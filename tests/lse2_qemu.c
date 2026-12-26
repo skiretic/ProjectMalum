@@ -678,7 +678,7 @@ __asm__(".section .text.boot, \"ax\"\n.global _start, other_start\n"
         "ldr x0, [sp, #0x100]\nmsr elr_el1, x0\nldr x0, [sp, #0x108]\nmsr spsr_el1, x0\n"
         "all ldp\nldr x30, [sp, #0xf8]\nldp x0, x1, [sp, #8]\nadd sp, sp, #0x120\neret\n"
 
-        ".global recovery\nrecovery:\nmov sp, x29\nldp x29, x30, [sp], #16\nret\n" /* 0xfffffe0009ed52fc */
+        ".global recovery\nrecovery:\nmov sp, x29\nldp x29, x30, [sp], #16\nret\n" /* 0xfffffe0009f0d2fc */
 
         ".balign 4\n.global adder, byte_adder, store_loop, load_loop, programs_end\n"
         "adder:\nmov x1, #1\n1: ldaddal x1, x3, [x0]\nsubs x2, x2, #1\nb.ne 1b\nsvc #0\n"

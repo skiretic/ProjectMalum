@@ -1,6 +1,6 @@
 /* Clean-room Radxa ROCK 5B (RK3588) freestanding C++20 kext entry point for macOS 27.2.1 (vma2).
  *
- * Hooked at bsd_init's call to _IOFindBSDRoot (0xfffffe000a474e8c):
+ * Hooked at bsd_init's call to _IOFindBSDRoot (0xfffffe000a4b5cc0):
  *   - Runs before root discovery so USB 3.0 mass storage devices attached via AppleUSBXHCIPCI
  *     can serve as macOS startup disks.
  *   - Keeps malum_trap_census_abi at KEXT_RW_VA (first qwords of RW) to match the EL1 shim ABI.

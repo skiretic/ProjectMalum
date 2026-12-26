@@ -1,8 +1,8 @@
 /*
- * malum_arm64e_el1_shim.c — Pure-EL1 arm64e (PAC/ARMv8.3+) Compatibility Shim for macOS 27.2.1 vma2
+ * malum_arm64e_el1_shim.c — Pure-EL1 arm64e (PAC/ARMv8.3+) Compatibility Shim for macOS 27.3.1 vma2
  *
  * Runs purely inside XNU at EL1 (HCR_EL2.VM = 0 — ZERO Stage-2 microKVM overhead!).
- * Hooked at sleh_synchronous ESR_EC == 0 (0xfffffe000a0a450c) so syscalls, page faults,
+ * Hooked at sleh_synchronous ESR_EC == 0 (0xfffffe000a0df878) so syscalls, page faults,
  * interrupts, and all normal ARMv8.2-A instructions incur literally ZERO extra instructions.
  *
  * Tier 1: Rewrite compatible instructions on ordinary writable code pages.
@@ -14,7 +14,7 @@
 #include "fcma_emulate.h"
 #include "gicv3_ns_dispatch.h"
 
-/* thread->translated bit 0 (vma2 26B131): set for Rosetta 2 (x86_64) threads; the EL0 vectors test it too. */
+/* thread->translated bit 0 (vma2 26C91): set for Rosetta 2 (x86_64) threads; the EL0 vectors test it too. */
 #define VMA2_THREAD_TRANSLATED_OFF 0x120u
 static inline int current_thread_translated(void) {
     uint64_t th;
@@ -22,10 +22,10 @@ static inline int current_thread_translated(void) {
     return (*(const volatile uint64_t *)(th + VMA2_THREAD_TRANSLATED_OFF) & 1ULL) != 0ULL;
 }
 
-/* XNU vma2 (26B131) phystokv @ 0xfffffe000a09e740 */
+/* XNU vma2 (26C91) phystokv @ 0xfffffe000a0d9aac */
 typedef uint64_t (*phystokv_fn_t)(uint64_t pa);
 #ifndef VMA2_PHYSTOKV_VA /* tests/lse2_qemu.c has its own */
-#define VMA2_PHYSTOKV_VA 0xfffffe000a09e740ULL
+#define VMA2_PHYSTOKV_VA 0xfffffe000a0d9aacULL
 #endif
 
 /* Raw PAR_EL1 after an EL0 read lookup of va (bit 0 set: the lookup faulted, FST in bits 6:1). */
@@ -186,7 +186,7 @@ static int el0_store(arm_saved_state64_t *ss, uint64_t va, uint32_t n, uint64_t 
  * Byte 64 is the interrupt relay switch: malum_el2.c writes 1 when no CPU uses the relay, so sleh_irq can skip
  * the acknowledge call. Bytes 128 up are one interrupt counter per CPU, written by the shim. */
 #ifndef TRAP_ABI_VA /* tests/early_irq_qemu.c has its own */
-#define TRAP_ABI_VA 0xfffffe000ad1e000ULL
+#define TRAP_ABI_VA 0xfffffe000ad8e000ULL
 #endif
 #define TRAP_ABI_NO_RELAY 8u /* word index */
 #define TRAP_ABI_IRQS 16u
@@ -198,7 +198,7 @@ static int el0_store(arm_saved_state64_t *ss, uint64_t va, uint32_t n, uint64_t 
 #define TRAP_ABI_FLAGM_KEPT_SLOTS 16384u
 #define TRAP_ABI_ROSETTA_CPU_SHIFT 8u
 #define TRAP_ABI_ROSETTA_CPU_MASK 0xff00ULL
-#define TRAP_KEXT_RX_VA 0xfffffe0008d88000ULL
+#define TRAP_KEXT_RX_VA 0xfffffe0008db4000ULL
 #define TRAP_KEXT_RX_MAX 0x6f000ULL
 
 #define CENSUS_PAGE_REWRITE 0u /* Tier 1: whole page rewritten */
@@ -538,7 +538,7 @@ static int shim_translate(arm_saved_state64_t *ss, uint64_t pc, struct shim_note
  * thread_bind() binds the current thread; AST_URGENT|AST_PREEMPT makes ast_taken_user block it on the way
  * back to EL0, and thread_select/thread_setrun then put it on the bound CPU before it runs another x86
  * instruction. (AST_PREEMPT alone goes through csw_check, which would keep it here.)
- * Offsets and addresses are vma2 26B131: thread_bind, thread->bound_processor, the translated flag tested by
+ * Offsets and addresses are vma2 26C91: thread_bind, thread->bound_processor, the translated flag tested by
  * the EL0 vectors, machine.CpuDatap, cpu_data.cpu_pending_ast and the packed CPU number.
  *
  * The CPU is TRANSLATED_CPU unless the boot-arg malum_rosetta_cpu names another (the kext passes it in the
@@ -546,8 +546,8 @@ static int shim_translate(arm_saved_state64_t *ss, uint64_t pc, struct shim_note
  * at the last CPU that exists: cpu_to_processor() does not check its index, and past the real CPUs
  * CpuDataEntries can hold junk, so walking down from 63 on the Pi bound threads to a bad processor.
  */
-#define VMA2_THREAD_BIND_VA 0xfffffe0009f5fa5cULL
-#define VMA2_CPU_TO_PROCESSOR_VA 0xfffffe000a09b8d8ULL
+#define VMA2_THREAD_BIND_VA 0xfffffe0009f98760ULL
+#define VMA2_CPU_TO_PROCESSOR_VA 0xfffffe000a0d6c44ULL
 #define VMA2_THREAD_BOUND_PROCESSOR_OFF 0x270u
 #define VMA2_THREAD_CPU_NUMBER_OFF 0x190u
 #define VMA2_THREAD_CPUDATAP_OFF 0x198u
@@ -615,14 +615,14 @@ uint32_t flagm_fp_regs(uint32_t w, uint64_t v[2], uint32_t fpcr) {
 /*
  * Universal GICv2 / GICv3 helpers for pe_fiq.c and sleh_fiq (Raspberry Pi 5 GIC-400 + Orange Pi GICv3!)
  * XNU globals populated by pe_fiq_init:
- *   g_gicd_va @ 0xfffffe000ac7d8f8 (reg[0])
- *   g_gicc_va @ 0xfffffe000ac7d900 (reg[1] = GICC on GICv2, GICR on GICv3)
+ *   g_gicd_va @ 0xfffffe000ace9098 (reg[0])
+ *   g_gicc_va @ 0xfffffe000ace90a0 (reg[1] = GICC on GICv2, GICR on GICv3)
  */
 #ifndef VMA2_GICD_VA_PTR /* tests/early_irq_qemu.c has its own */
-#define VMA2_GICD_VA_PTR 0xfffffe000ac7d8f8ULL
-#define VMA2_GICC_VA_PTR 0xfffffe000ac7d900ULL
-#define VMA2_RTCLOCK_INTR 0xfffffe000a0b17e4ULL
-#define VMA2_G_INT_CTRL 0xfffffe000ac7d8d0ULL
+#define VMA2_GICD_VA_PTR 0xfffffe000ace9098ULL
+#define VMA2_GICC_VA_PTR 0xfffffe000ace90a0ULL
+#define VMA2_RTCLOCK_INTR 0xfffffe000a0ecb50ULL
+#define VMA2_G_INT_CTRL 0xfffffe000ace9070ULL
 #endif
 /* Both groups on, FIQEn off, firmware's bypass-disable bits 5 and 6 kept. */
 #define GICC_CTLR_ON(gicc) (((gicc)[0] & 0x60u) | 7u)
@@ -667,8 +667,8 @@ static inline volatile uint32_t *gicv3_find_gicr_sgi(void) {
     return (volatile uint32_t *)0;
 }
 
-/* Called at 0xfffffe000a7f7b24 in pe_fiq_init.
- * Returns 1 if GICv2 handled (caller jumps straight to epilogue 0xfffffe000a7f7c88),
+/* Called at 0xfffffe000a83acf0 in pe_fiq_init.
+ * Returns 1 if GICv2 handled (caller jumps straight to epilogue 0xfffffe000a83ae54),
  * returns 0 if GICv3 (caller continues stock GICR/ICC setup). */
 __attribute__((section(".text.gicv2"))) int malum_gicv2_pe_fiq_init(void) {
     if (has_gicv3_sysregs()) {
@@ -738,7 +738,7 @@ __attribute__((section(".text.gicv2"))) void malum_gic_write_eoir0(uint64_t iar)
     }
 }
 
-/* Replaces AppleARMGICv2::initSharedInterface (0xfffffe0007fb06c8): its loops call
+/* Replaces AppleARMGICv2::initSharedInterface (0xfffffe0007fca848): its loops call
  * writeReg32() without the base, so they store to literal 0x408/0x808. */
 __attribute__((section(".text.gicv2"))) void malum_gicv2_init_dist(uint8_t *self) {
     uint32_t num_irqs = *(volatile uint32_t *)(self + 168);
@@ -757,7 +757,7 @@ __attribute__((section(".text.gicv2"))) void malum_gicv2_init_dist(uint8_t *self
     __asm__ volatile("dsb sy\nisb" ::: "memory");
 }
 
-/* Replaces AppleARMGICv2::initBankedInterface (0xfffffe0007fb072c): same missing-base
+/* Replaces AppleARMGICv2::initBankedInterface (0xfffffe0007fca8ac): same missing-base
  * writeReg32() calls, storing to literal 0x400/0x800. */
 __attribute__((section(".text.gicv2"))) void malum_gicv2_init_cpu(uint8_t *self) {
     volatile uint32_t *gicd = *(volatile uint32_t * volatile *)(self + 208);
@@ -779,9 +779,9 @@ __attribute__((section(".text.gicv2"))) void malum_gicv2_init_cpu(uint8_t *self)
 
 /* Non-Secure GICv2 delivers ARM Virtual Timer PPI 27 as an IRQ (not FIQ),
  * BOTH during early boot (before AppleARMGICv2 attaches) AND after IOKit starts.
- * Hooked at sleh_irq (0xfffffe000a0a7e38):
- *   Returns 0 if handled here (trampoline jumps to 0xfffffe000a0a7e64),
- *   Returns gInterruptController (in x0) to dispatch via handleInterrupt (0xfffffe000a0a7e40).
+ * Hooked at sleh_irq (0xfffffe000a0e31a4):
+ *   Returns 0 if handled here (trampoline jumps to 0xfffffe000a0e31d0),
+ *   Returns gInterruptController (in x0) to dispatch via handleInterrupt (0xfffffe000a0e31ac).
  *
  * gInterruptController is a PassthruInterruptController. IOKit creates it before any driver matches, but it has
  * no handler until AppleARMGIC::start registers one, and its externalInterrupt jumps through that pointer without
@@ -790,7 +790,7 @@ __attribute__((section(".text.gicv2"))) void malum_gicv2_init_cpu(uint8_t *self)
  * enough) made the kernel jump to 0. Until the handler exists, treat it like the time before the controller. */
 #define PASSTHRU_HANDLER_OFF 160u /* PassthruInterruptController: the child's handler */
 #ifndef VMA2_PL011_BASE_PTR
-#define VMA2_PL011_BASE_PTR 0xfffffe000ac7d9c0ULL
+#define VMA2_PL011_BASE_PTR 0xfffffe000ace9160ULL
 #endif
 
 __attribute__((section(".text.gicv2"))) static uint32_t gicv3_ns_hw_read_hppir1(void *ctx) {
@@ -948,7 +948,7 @@ __attribute__((section(".text.gicv2"))) uint64_t malum_gicv2_sleh_irq_hook(void)
 /*
  * DesignWare 8250 (DW-APB-UART, 32-bit MMIO, reg-shift = 2) serial hooks for XNU pe_serial_functions.
  * Active only when inject_el1_shim.py is invoked with --uart dw8250; reads the VA mapped by XNU's
- * serial_init() from /arm-io/uart0 at VMA2_PL011_BASE_PTR (0xfffffe000ac7d9c0).
+ * serial_init() from /arm-io/uart0 at VMA2_PL011_BASE_PTR (0xfffffe000ace9160).
  */
 __attribute__((section(".text.uart"))) void malum_dw8250_init(void) {
     /* Preserve firmware-configured baud divisor (1.5 Mbaud 8N1) and FIFO on RK3588 UART2. */

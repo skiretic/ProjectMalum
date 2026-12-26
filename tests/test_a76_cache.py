@@ -112,12 +112,12 @@ class TestCacheLink(unittest.TestCase):
     def test_attribute_rewrites_match_assembler(self) -> None:
         # b.eq keeps the original b.ne's offset, so it is checked as a raw word.
         sources = {
-            0xFFFFFE000A0924DC: ("tst w25, #0xc", None, "nop", "nop"),
-            0xFFFFFE000A0925A8: ("tst w23, #0xc", "cset w8, ne", "nop"),
+            0xFFFFFE000A0CD84C: ("tst w25, #0xc", None, "nop", "nop"),
+            0xFFFFFE000A0CD918: ("tst w23, #0xc", "cset w8, ne", "nop"),
         }
         patches = {va: new for va, _, new in m.CACHE_PATCHES}
         self.assertEqual(set(patches), set(sources))
-        self.assertEqual(patches[0xFFFFFE000A0924DC][1], 0x54FFF660)  # b.eq 0xfffffe000a0923ac
+        self.assertEqual(patches[0xFFFFFE000A0CD84C][1], 0x54FFF660)  # b.eq 0xfffffe000a0cd71c
         with tempfile.TemporaryDirectory() as td:
             for va, lines in sources.items():
                 src, obj, bin_ = (Path(td) / f"{va:x}.{e}" for e in ("S", "o", "bin"))

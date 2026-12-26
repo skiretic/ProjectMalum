@@ -22,10 +22,10 @@ struct tlb_pages_site {
 };
 
 static const struct tlb_pages_site tlb_pages_sites[] = {
-    {0xfffffe000a0825ccULL, 0xf148015fu, 0xf104015fu}, /* cmp x10, #0x200000 -> cmp x10, #256 */
-    {0xfffffe000a0825f0ULL, 0x54000483u, 0x14000024u}, /* b.lo -> b: any count takes the page loop */
-    {0xfffffe000a08adb0ULL, 0xd508831fu, 0xd508871fu}, /* was tlbi rvaae1: VMALLE1IS -> VMALLE1 */
-    {0xfffffe000a08adecULL, 0xd508831fu, 0xd508871fu}, /* the same */
+    {0xfffffe000a0bd914ULL, 0xf148015fu, 0xf104015fu}, /* cmp x10, #0x200000 -> cmp x10, #256 */
+    {0xfffffe000a0bd938ULL, 0x54000483u, 0x14000024u}, /* b.lo -> b: any count takes the page loop */
+    {0xfffffe000a0c6164ULL, 0xd508831fu, 0xd508871fu}, /* was tlbi rvaae1: VMALLE1IS -> VMALLE1 */
+    {0xfffffe000a0c61a0ULL, 0xd508831fu, 0xd508871fu}, /* the same */
 };
 #define TLB_PAGES_SITES (sizeof(tlb_pages_sites) / sizeof(tlb_pages_sites[0]))
 

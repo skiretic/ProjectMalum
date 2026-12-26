@@ -11,20 +11,20 @@ BUILD_SCRIPT = REPO_ROOT / "malum-kext" / "build_malum_kext.py"
 
 # macOS 27.2.1 vma2_arm64.img FairPlayIOKit and UDF segment bounds (from fileset headers)
 FAIRPLAY_TEXT_EXEC_START = 0xfffffe0008c5b0d0
-FAIRPLAY_TEXT_EXEC_END = 0xfffffe0008df73f4
+FAIRPLAY_TEXT_EXEC_END = 0xfffffe0008e24f84
 FAIRPLAY_DATA_START = 0xfffffe000ad18210
-FAIRPLAY_DATA_END = 0xfffffe000ad24328
-EL1_SHIM_START = 0xfffffe0008d80000
-EL1_SHIM_END = 0xfffffe0008d88000
-UDF_TEXT_EXEC_START = 0xfffffe0009e8f540
-UDF_TEXT_EXEC_END = 0xfffffe0009ec015c
-UDF_DATA_START = 0xfffffe000ae1d9b0
-UDF_DATA_END = 0xfffffe000ae1f7a5
-WEBDAV_DATA_START = 0xfffffe000ae1f7a8  # the last kext in __DATA
-WEBDAV_DATA_END = 0xfffffe000ae20338
-DATA_SEGMENT_END = 0xfffffe000ae24000
-HFS_TEXT_EXEC_START = 0xfffffe0008df7400  # hfs follows FairPlayIOKit in both segments
-HFS_DATA_START = 0xfffffe000ad24328
+FAIRPLAY_DATA_END = 0xfffffe000ad94598
+EL1_SHIM_START = 0xfffffe0008dac000
+EL1_SHIM_END = 0xfffffe0008db4000
+UDF_TEXT_EXEC_START = 0xfffffe0009ec86d0
+UDF_TEXT_EXEC_END = 0xfffffe0009ef9904
+UDF_DATA_START = 0xfffffe000ae8edb0
+UDF_DATA_END = 0xfffffe000ae90b9d
+WEBDAV_DATA_START = 0xfffffe000ae90ba0  # the last kext in __DATA
+WEBDAV_DATA_END = 0xfffffe000ae91730
+DATA_SEGMENT_END = 0xfffffe000ae94000
+HFS_TEXT_EXEC_START = 0xfffffe0008e24f90  # hfs follows FairPlayIOKit in both segments
+HFS_DATA_START = 0xfffffe000ad94598
 
 
 def _macho(segments, entries=()):
@@ -53,7 +53,7 @@ def _fake_kernelcache(extra=()):
         *extra,
     ]
     kc = bytearray(DATA_SEGMENT_END - 0xfffffe0007004000)
-    top = [("__TEXT_EXEC", 0xfffffe0007f98000, 0xfffffe000a868000), ("__DATA", 0xfffffe000ab64000, DATA_SEGMENT_END)]
+    top = [("__TEXT_EXEC", 0xfffffe0007fb4000, 0xfffffe000a8ac000), ("__DATA", 0xfffffe000abcc000, DATA_SEGMENT_END)]
     head = _macho(top, [(name, 0x4000 + 0x400 * i) for i, (name, _) in enumerate(kexts)])
     kc[: len(head)] = head
     for i, (_, segs) in enumerate(kexts):
@@ -136,11 +136,11 @@ class TestKextLayout(unittest.TestCase):
 
     def test_region_constants_aligned_non_overlapping_and_inside_fairplay(self):
         m = self.mod
-        self.assertEqual(m.KEXT_RO_VA, 0xfffffe0008d00000)
+        self.assertEqual(m.KEXT_RO_VA, 0xfffffe0008d2c000)
         self.assertEqual(m.KEXT_RO_MAX, 0x40000)
-        self.assertEqual(m.KEXT_RX_VA, 0xfffffe0008d88000)
+        self.assertEqual(m.KEXT_RX_VA, 0xfffffe0008db4000)
         self.assertEqual(m.KEXT_RX_MAX, 0x6f000)
-        self.assertEqual(m.KEXT_RW_VA, 0xfffffe000ad1e000)
+        self.assertEqual(m.KEXT_RW_VA, 0xfffffe000ad8e000)
         self.assertEqual(m.KEXT_RW_MAX, 0x6000)
 
         for va in (m.KEXT_RO_VA, m.KEXT_RX_VA, m.KEXT_RW_VA):
@@ -403,7 +403,7 @@ class TestKextLayout(unittest.TestCase):
             ("RO", 0x10, "RO ends at .* inside RX2"),
             ("RX2", 4, "RX2 ends at .* inside add-on slot"),
             ("add-on slot", 0x1004, "add-on slot ends at .* inside EL1 shim"),
-            ("RX", 0x1000, "RX .* overlaps com.apple.filesystems.hfs.kext __TEXT_EXEC"),
+            ("RX", 0x2000, "RX .* overlaps com.apple.filesystems.hfs.kext __TEXT_EXEC"),
             ("RW", 0x1000, "RW .* overlaps com.apple.filesystems.hfs.kext __DATA"),
             ("RW2", 0x40, "RW2 .* is not inside the kernelcache's __DATA"),
         ):

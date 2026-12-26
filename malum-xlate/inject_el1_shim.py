@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Compile the pure-EL1 shim (malum_el1_shim.c: EL0 arm64e emulation + GICv2/GICv3 helpers) and
-inject it into a macOS 27.2.1 (26B131) vma2 kernelcache inside FairPlayIOKit's unused RX body
-at 0xfffffe0008d80000.
+inject it into a macOS 27.3.1 (26C91) vma2 kernelcache inside FairPlayIOKit's unused RX body
+at 0xfffffe0008dac000.
 
 Fresh mode (default) patches a translated but not yet injected kernelcache: it checks every
 original instruction, installs the shim, its hooks and the one-time boot patches.
@@ -27,12 +27,12 @@ import clang_tools
 SRC = Path(__file__).resolve().parent
 
 VIRT_BASE = 0xFFFFFE0007004000
-SHIM_VA = 0xFFFFFE0008D80000
+SHIM_VA = 0xFFFFFE0008DAC000
 SHIM_REGION = 0x8000  # 32 KiB inside FairPlayIOKit dead cipher body; pi5 kext RX starts right after
-HOOK_VA = 0xFFFFFE000A0A450C  # sleh_synchronous, ESR_EC == 0 callout (10 instruction slots)
+HOOK_VA = 0xFFFFFE000A0DF878  # sleh_synchronous, ESR_EC == 0 callout (10 instruction slots)
 HOOK_SLOTS = 10
-RET_OK_VA = 0xFFFFFE000A0A4C7C
-FALL_VA = 0xFFFFFE000A0A4534
+RET_OK_VA = 0xFFFFFE000A0DFFE8
+FALL_VA = 0xFFFFFE000A0DF8A0
 TRAMP_STRIDE = 32
 TRAMP_COUNT = 4  # pe_fiq_init, sleh_fiq IAR0, sleh_fiq EOIR0, sleh_irq
 CACHE_SLOT = 0x400  # a76_cache.S, at the top of the shim region so --reinject never moves it
@@ -47,48 +47,48 @@ SS_FAR_OFF = 0x118
 SS_ESR_OFF = 0x120
 
 # Hook sites: (site VA, original instruction, kind)
-PE_VA, PE_ORIG = 0xFFFFFE000A7F7B24, 0xD53800A8  # pe_fiq_init: mrs x8, mpidr_el1
-IAR_VA, IAR_ORIG = 0xFFFFFE000A0A81B0, 0xD538C814  # sleh_fiq: mrs x20, icc_iar0_el1
-EOIR_VA, EOIR_ORIG = 0xFFFFFE000A0A81D0, 0xD518C834  # sleh_fiq: msr icc_eoir0_el1, x20
-IRQ_VA, IRQ_ORIG = 0xFFFFFE000A0A7E38, 0xD0005EA8  # sleh_irq
-INIT_DIST_VA = 0xFFFFFE0007FB06CC  # AppleARMGICv2::initSharedInterface + 4
-INIT_CPU_VA = 0xFFFFFE0007FB0730  # AppleARMGICv2::initBankedInterface + 4
+PE_VA, PE_ORIG = 0xFFFFFE000A83ACF0, 0xD53800A8  # pe_fiq_init: mrs x8, mpidr_el1
+IAR_VA, IAR_ORIG = 0xFFFFFE000A0E351C, 0xD538C814  # sleh_fiq: mrs x20, icc_iar0_el1
+EOIR_VA, EOIR_ORIG = 0xFFFFFE000A0E353C, 0xD518C834  # sleh_fiq: msr icc_eoir0_el1, x20
+IRQ_VA, IRQ_ORIG = 0xFFFFFE000A0E31A4, 0xD0006028  # sleh_irq
+INIT_DIST_VA = 0xFFFFFE0007FCA84C  # AppleARMGICv2::initSharedInterface + 4
+INIT_CPU_VA = 0xFFFFFE0007FCA8B0  # AppleARMGICv2::initBankedInterface + 4
 
 # sleh_fiq data-layout fingerprint right after IAR_VA: proves tpidr_el1[408]->rtcPop[+112] and VMA2_RTCLOCK_INTR
-SLEH_FIQ_RTCPOP_VA = 0xFFFFFE000A0A81B4
+SLEH_FIQ_RTCPOP_VA = 0xFFFFFE000A0E3520
 SLEH_FIQ_RTCPOP_ORIG = (
     0xD538D093,  # mrs x19, tpidr_el1
     0xF940CE68,  # ldr x8, [x19, #408]
     0x12800009,  # mov w9, #0xffffffff
     0xB9007109,  # str w9, [x8, #112]
-    0x94002588,  # bl  0xfffffe000a0b17e4 (VMA2_RTCLOCK_INTR)
+    0x94002588,  # bl  0xfffffe000a0ecb50 (VMA2_RTCLOCK_INTR)
 )
 
-# 26B131 PL011 pe_serial_functions (0xfffffe00079c10e8): full verified instructions of all 5 functions.
-# Used when --uart dw8250 redirects XNU's serial console to RK3588 DW-APB-UART (g_pl011_base @ 0xfffffe000ac7d9c0).
-PL011_BASE_VA = 0xFFFFFE000AC7D9C0
+# 26C91 PL011 pe_serial_functions (0xfffffe00079cd730): full verified instructions of all 5 functions.
+# Used when --uart dw8250 redirects XNU's serial console to RK3588 DW-APB-UART (g_pl011_base @ 0xfffffe000ace9160).
+PL011_BASE_VA = 0xFFFFFE000ACE9160
 PL011_UART_HOOKS: tuple[tuple[int, tuple[int, ...], str], ...] = (
-    # rd0 (RX data): adrp x8, 0xac7d000; ldr x8, [x8, #2496]; ldr w8, [x8]; and w0, w8, #0xff; ret
-    (0xFFFFFE000A7F99D0, (0x90002428, 0xF944E108, 0xB9400108, 0x12001D00, 0xD65F03C0), "malum_dw8250_rd0"),
+    # rd0 (RX data): adrp x8, 0xace9000; ldr x8, [x8, #352]; ldr w8, [x8]; and w0, w8, #0xff; ret
+    (0xFFFFFE000A83CB9C, (0xB0002568, 0xF940B108, 0xB9400108, 0x12001D00, 0xD65F03C0), "malum_dw8250_rd0"),
     # rr0 (RX ready): adrp; ldr; ldr w8, [x8, #24]; mov w9, #1; bic w0, w9, w8, lsr #4; ret
-    (0xFFFFFE000A7F99E4, (0x90002428, 0xF944E108, 0xB9401908, 0x52800029, 0x0A681120, 0xD65F03C0),
+    (0xFFFFFE000A83CBB0, (0xB0002568, 0xF940B108, 0xB9401908, 0x52800029, 0x0A681120, 0xD65F03C0),
      "malum_dw8250_rr0"),
     # td0 (TX data): adrp; ldr; str w0, [x8]; ret
-    (0xFFFFFE000A7F99FC, (0x90002428, 0xF944E108, 0xB9000100, 0xD65F03C0), "malum_dw8250_td0"),
+    (0xFFFFFE000A83CBC8, (0xB0002568, 0xF940B108, 0xB9000100, 0xD65F03C0), "malum_dw8250_td0"),
     # tr0 (TX ready): adrp; ldr; ldr w8, [x8, #24]; mov w9, #1; bic w0, w9, w8, lsr #5; ret
-    (0xFFFFFE000A7F9A0C, (0x90002428, 0xF944E108, 0xB9401908, 0x52800029, 0x0A681520, 0xD65F03C0),
+    (0xFFFFFE000A83CBD8, (0xB0002568, 0xF940B108, 0xB9401908, 0x52800029, 0x0A681520, 0xD65F03C0),
      "malum_dw8250_tr0"),
     # uart_init: adrp; ldr; mov w9, #0x300; str w9, [x8, #48]; mov w9, #0x70; str w9, [x8, #44]; mov w9, #0x301
-    (0xFFFFFE000A7F9A24, (0x90002428, 0xF944E108, 0x52806009, 0xB9003109, 0x52800E09, 0xB9002D09, 0x52806029),
+    (0xFFFFFE000A83CBF0, (0xB0002568, 0xF940B108, 0x52806009, 0xB9003109, 0x52800E09, 0xB9002D09, 0x52806029),
      "malum_dw8250_init"),
 )
 
-# 26B131 LowResetVectorBase secondary CPU lookup (0xfffffe0009ed0410..0xfffffe0009ed0418):
+# 26C91 LowResetVectorBase secondary CPU lookup (0xfffffe0009f08410..0xfffffe0009f08418):
 # Stock vma2 masks MPIDR_EL1 with #0xff (Aff0 only), while ml_get_cpu_number, pe_fiq_init, and
 # AppleARMGICv3 all mask with #0xffff (Aff1:Aff0). On MT=1 multi-cluster SoCs like RK3588
 # (Aff1=0..7, Aff0=0), #0xff maps every secondary CPU onto cpu0's cpu_data_t; --mpidr-16bit
 # widens this single mask to #0xffff (0x92403de0) while preserving exact Aff1==0 behavior.
-LOW_RESET_MPIDR_VA = 0xFFFFFE0009ED0410
+LOW_RESET_MPIDR_VA = 0xFFFFFE0009F08410
 LOW_RESET_MPIDR_ORIG = (
     0xD53800AF,  # mrs x15, mpidr_el1
     0x92401DE0,  # and x0, x15, #0xff
@@ -96,10 +96,10 @@ LOW_RESET_MPIDR_ORIG = (
 )
 LOW_RESET_MPIDR_16BIT_INSN = 0x92403DE0  # and x0, x15, #0xffff
 
-# XNU SIP (csr_active_config, bsd/sys/csr.h) addresses in vma2 26B131
-CSR_ACTIVE_CONFIG_VA = 0xFFFFFE000794A3F8
-CSR_BOOTSTRAP_ZERO_VA = 0xFFFFFE000A84A814
-CSR_BOOTSTRAP_ZERO_ORIG = 0xB903FA9F  # str wzr, [x20, #0x3f8]
+# XNU SIP (csr_active_config, bsd/sys/csr.h) addresses in vma2 26C91
+CSR_ACTIVE_CONFIG_VA = 0xFFFFFE0007956858
+CSR_BOOTSTRAP_ZERO_VA = 0xFFFFFE000A88DA20
+CSR_BOOTSTRAP_ZERO_ORIG = 0xB9085A9F  # str wzr, [x20, #0x858]
 NOP_INSN = 0xD503201F
 
 CSR_ALLOW_UNTRUSTED_KEXTS = 1 << 0              # 0x0001
@@ -282,7 +282,7 @@ def install(kc: bytearray, shim: bytes, syms: dict[str, int]) -> None:
         pe_t: [
             enc_bl(pe_t, syms["malum_gicv2_pe_fiq_init"]),
             enc_cbz_w0(pe_t + 4, pe_t + 12),  # GICv3 (0): run original instruction
-            enc_b(pe_t + 8, 0xFFFFFE000A7F7C88),  # GICv2: pe_fiq_init epilogue
+            enc_b(pe_t + 8, 0xFFFFFE000A83AE54),  # GICv2: pe_fiq_init epilogue
             PE_ORIG,
             enc_b(pe_t + 16, PE_VA + 4),
         ],
@@ -303,8 +303,8 @@ def install(kc: bytearray, shim: bytes, syms: dict[str, int]) -> None:
         irq_t: [
             enc_bl(irq_t, syms["malum_gicv2_sleh_irq_hook"]),
             0xB4000040,  # cbz x0, +8 -> already handled
-            enc_b(irq_t + 8, 0xFFFFFE000A0A7E40),  # handleInterrupt (x0 = interrupt controller)
-            enc_b(irq_t + 12, 0xFFFFFE000A0A7E64),  # handled in the hook
+            enc_b(irq_t + 8, 0xFFFFFE000A0E31AC),  # handleInterrupt (x0 = interrupt controller)
+            enc_b(irq_t + 12, 0xFFFFFE000A0E31D0),  # handled in the hook
         ],
     }
     for base, code in trampolines.items():
@@ -322,7 +322,7 @@ def install(kc: bytearray, shim: bytes, syms: dict[str, int]) -> None:
 
 
 def check_sleh_fiq_layout(kc: bytearray) -> None:
-    """Verify the 26B131 sleh_fiq cpu_data->rtcPop (+112) and VMA2_RTCLOCK_INTR layout."""
+    """Verify the 26C91 sleh_fiq cpu_data->rtcPop (+112) and VMA2_RTCLOCK_INTR layout."""
     got = struct.unpack_from(f"<{len(SLEH_FIQ_RTCPOP_ORIG)}I", kc, off(SLEH_FIQ_RTCPOP_VA))
     if got != SLEH_FIQ_RTCPOP_ORIG:
         raise RuntimeError(
@@ -454,7 +454,7 @@ HALT_PSCI_BYTES = struct.pack(f"<{len(HALT_PSCI)}I", *HALT_PSCI)
 HALT_STRINGS = (b"MACH Reboot\n\0", b"CPU halted\n\0")
 
 
-TEXT_EXEC_OFF, TEXT_EXEC_SIZE = 0x00F94000, 0x028D0000  # malum_xlate.py VMA2_TEXT_EXEC_*
+TEXT_EXEC_OFF, TEXT_EXEC_SIZE = 0x00FB0000, 0x028F8000  # malum_xlate.py VMA2_TEXT_EXEC_*
 
 
 def find_function_by_strings(kc: bytes, needles: tuple[bytes, ...],
@@ -538,7 +538,7 @@ def ensure_halt_psci(
 # waitForService("com_apple_driver_FairPlayIOKit", 30 s). FairPlayIOKit::start is stubbed (malum_xlate.py)
 # and its body holds the shim and the kext, so that wait always times out. start then fails, the match
 # category stays unmatched, and IOKit runs it again, for another 30 s, on every IOResources publish.
-TEXT_CRYPTER_START_VA = 0xFFFFFE000966EEA0
+TEXT_CRYPTER_START_VA = 0xFFFFFE00096A0220
 TEXT_CRYPTER_START_ORIG = (0xD503245F, 0xD503237F, 0xD100C3FF)  # bti c; pacibsp; sub sp, sp, #0x30
 TEXT_CRYPTER_TIMEOUT_OFF = 0x3C
 TEXT_CRYPTER_TIMEOUT_ORIG = 0x528003C8  # mov w8, #30 (the waitForService timeout, in seconds)
@@ -555,7 +555,7 @@ def ensure_text_crypter_stub(kc: bytearray, *, allow_already_patched: bool = Fal
     head = struct.unpack_from("<3I", kc, off(va))
     timeout = rd32(kc, va + TEXT_CRYPTER_TIMEOUT_OFF)
     if timeout != TEXT_CRYPTER_TIMEOUT_ORIG or head[0] != TEXT_CRYPTER_START_ORIG[0]:
-        raise RuntimeError(f"AppleFairplayTextCrypter::start @ {va:#x} is not the 26B131 function")
+        raise RuntimeError(f"AppleFairplayTextCrypter::start @ {va:#x} is not the 26C91 function")
     if head[1:] == RET_FALSE and allow_already_patched:
         return False
     if head != TEXT_CRYPTER_START_ORIG:
@@ -576,11 +576,11 @@ def _sysreg_x0(is_read: int, op1: int, crn: int, crm: int, op2: int) -> int:
 
 TRANSLATED_IMPDEF_SITES = tuple(
     [(va, _sysreg_x0(1, 6, 15, 8, 3), 0xD2800000)
-     for va in (0xFFFFFE0009ECDB54, 0xFFFFFE0009ECDD94, 0xFFFFFE0009ECDFD8, 0xFFFFFE0009ECE21C)]
+     for va in (0xFFFFFE0009F05B54, 0xFFFFFE0009F05D94, 0xFFFFFE0009F05FD8, 0xFFFFFE0009F0621C)]
     + [(va + 0xC, _sysreg_x0(1, 6, 15, 2, 5), 0xD2800000)
-       for va in (0xFFFFFE0009ECDB54, 0xFFFFFE0009ECDD94, 0xFFFFFE0009ECDFD8, 0xFFFFFE0009ECE21C)]
-    + [(0xFFFFFE0009ECE94C, _sysreg_x0(0, 6, 15, 8, 3), 0xD503201F),
-       (0xFFFFFE0009ECE954, _sysreg_x0(0, 6, 15, 2, 5), 0xD503201F)]
+       for va in (0xFFFFFE0009F05B54, 0xFFFFFE0009F05D94, 0xFFFFFE0009F05FD8, 0xFFFFFE0009F0621C)]
+    + [(0xFFFFFE0009F0694C, _sysreg_x0(0, 6, 15, 8, 3), 0xD503201F),
+       (0xFFFFFE0009F06954, _sysreg_x0(0, 6, 15, 2, 5), 0xD503201F)]
 )
 
 
@@ -603,7 +603,7 @@ def ensure_translated_impdef_inline(kc: bytearray, *, allow_already_patched: boo
 # pointer of a shared cache page: 601 on average, so 1202 trips to EL2, which works without caches, for 16 KiB.
 # The A76 has no keys and its PACIA1716 is a NOP; malum_el2.c returns 0 for every call 0xc100xxxx and does nothing
 # else. MOV x0, #0 is the same. On a CPU that has pointer authentication this would sign with the wrong key.
-PAC_KEY_FN_VA = 0xFFFFFE0009ED5128
+PAC_KEY_FN_VA = 0xFFFFFE0009F0D128
 PAC_KEY_FN = (
     0xAA0003E2, 0xF2E00000, 0xF2C00000, 0xF2B82000, 0xF28000A0,  # mov x2, x0; mov x0, #0xc1000005 in four steps
     0xD2800021, 0xD4000002, 0xB5000000,  # mov x1, #1; hvc #0; cbnz x0, .
@@ -632,10 +632,10 @@ def ensure_pac_key_inline(kc: bytearray, *, allow_already_patched: bool = False)
 # must be 0 and is dropped: x0 to x3 come back from the stack. An HVC also synchronises the CPU like an ISB, but
 # nothing here can need that, because the block skips both calls when the keys are equal.
 PAC_SWITCH_BLOCKS = (  # address; registers of the next thread, the CPU data, the new key, the old key, the ISB flag
-    (0xFFFFFE0009ED44D0, 0, 3, 1, 2, 4),
-    (0xFFFFFE0009ED45B0, 4, 7, 5, 6, 20),
-    (0xFFFFFE0009ED47F0, 2, 5, 3, 4, 6),
-    (0xFFFFFE0009ED4B08, 0, 3, 1, 2, 4),
+    (0xFFFFFE0009F0C4D0, 0, 3, 1, 2, 4),
+    (0xFFFFFE0009F0C5B0, 4, 7, 5, 6, 20),
+    (0xFFFFFE0009F0C7F0, 2, 5, 3, 4, 6),
+    (0xFFFFFE0009F0CB08, 0, 3, 1, 2, 4),
 )
 
 
@@ -674,7 +674,7 @@ def ensure_pac_switch_inline(kc: bytearray, *, allow_already_patched: bool = Fal
 
 # SECURITY: AMFI supplementalVnodeCheckSignature (the check behind F_ADDFILESUPPL, which Rosetta uses to
 # attach an AOT translation to the x86_64 file it came from). When the x86_64 file is in a trust cache, a
-# policy word (read by the function at AMFI_SUPPL_POLICY_FN, set on 26B131) requires the AOT file's CDHash to be
+# policy word (read by the function at AMFI_SUPPL_POLICY_FN, set on 26C91) requires the AOT file's CDHash to be
 # in a trust cache too. Apple ships the CDHashes of its own AOT files in the static trust cache, so this only
 # holds for AOT made by Apple's unmodified libRosettaAot; the patched one (rosetta_nep_patch.py) makes other
 # bytes, and every x86_64 launch failed with "Attachment of code signature supplement failed: 1". The call
@@ -682,9 +682,9 @@ def ensure_pac_switch_inline(kc: bytearray, *, allow_already_patched: bool = Fal
 # the AOT file must carry the AMFI signature that oahd-helper requests from the kernel (signer type LOCAL).
 # Supplements whose CDHash is in a trust cache still take the trust-cache path.
 AMFI_SUPPL_STRINGS = (b"supplementalVnodeCheckSignature\0", b"%s: entitlements present on supplemental signature")
-AMFI_SUPPL_FN_VA = 0xFFFFFE00086169FC
-AMFI_SUPPL_POLICY_CALL_VA = 0xFFFFFE0008616B38
-AMFI_SUPPL_POLICY_FN = 0xFFFFFE000861E0A4
+AMFI_SUPPL_FN_VA = 0xFFFFFE000863B9F0
+AMFI_SUPPL_POLICY_CALL_VA = 0xFFFFFE000863BB2C
+AMFI_SUPPL_POLICY_FN = 0xFFFFFE0008643098
 AMFI_SUPPL_POLICY_NEXT = 0x2A200348  # orn w8, w26, w0 (supplement in a trust cache, or policy off)
 MOV_W0_0 = 0x52800000
 
@@ -700,7 +700,7 @@ def ensure_rosetta_aot_supplement(
     fn = find_function_by_strings(bytes(kc), AMFI_SUPPL_STRINGS, text_off=text_off, text_size=text_size)
     va = AMFI_SUPPL_POLICY_CALL_VA
     if fn != AMFI_SUPPL_FN_VA or rd32(kc, va + 4) != AMFI_SUPPL_POLICY_NEXT:
-        raise RuntimeError(f"supplementalVnodeCheckSignature @ {fn:#x} is not the 26B131 function")
+        raise RuntimeError(f"supplementalVnodeCheckSignature @ {fn:#x} is not the 26C91 function")
     got = rd32(kc, va)
     if got == MOV_W0_0 and allow_already_patched:
         return False
@@ -710,13 +710,13 @@ def ensure_rosetta_aot_supplement(
     return True
 
 
-HW_CRYPT_VA = 0xFFFFFE00089A88E0
+HW_CRYPT_VA = 0xFFFFFE00089C65A0
 HW_CRYPT_SIZE = 0x1E0
 HW_CRYPT_CALLS = {  # nop slot -> corecrypto AES-256 routine
-    "bl_enc_key": 0xFFFFFE000A6B6C30,
-    "bl_enc_cbc": 0xFFFFFE000A6B6850,
-    "bl_dec_key": 0xFFFFFE000A6B6CC4,
-    "bl_dec_cbc": 0xFFFFFE000A6B69F0,
+    "bl_enc_key": 0xFFFFFE000A6F9C24,
+    "bl_enc_cbc": 0xFFFFFE000A6F9844,
+    "bl_dec_key": 0xFFFFFE000A6F9CB8,
+    "bl_dec_cbc": 0xFFFFFE000A6F99E4,
 }
 
 
@@ -746,16 +746,16 @@ def gnu_hw_crypt(work: Path, src: Path) -> tuple[bytearray, dict[str, int]]:
 
 # Cortex-A76 cache maintenance (a76_cache.S). Each hook: (site VA, original words from the site on, the
 # a76_cache.S symbol the site's first word branches to). Ported from Pectin (Cosmo/pectin 967b21c).
-WIMG_TO_PTE_VA = 0xFFFFFE000A082488
-BZERO_POST_A_VA = 0xFFFFFE000A0A3600
-BZERO_POST_B_VA = 0xFFFFFE000A0A3640
-BZERO_NEXT_VA = 0xFFFFFE000A0A3294  # where both cbz w25 go: advance pa (x20) by [sp, #0x28], next chunk
+WIMG_TO_PTE_VA = 0xFFFFFE000A0BD7D0
+BZERO_POST_A_VA = 0xFFFFFE000A0DE96C
+BZERO_POST_B_VA = 0xFFFFFE000A0DE9AC
+BZERO_NEXT_VA = 0xFFFFFE000A0DE600  # where both cbz w25 go: advance pa (x20) by [sp, #0x28], next chunk
 CACHE_HOOKS: tuple[tuple[int, tuple[int, ...], str], ...] = (
     # CleanPoC_DcacheRegion_internal: dsb sy; mov x9, #0x7f; ... lsr x1, x1, #7; dc civac, x0; add x0, x0, #0x80
-    (0xFFFFFE0009ECD56C, (0xD5033F9F, 0xD2800FE9, 0x8A090002, 0x8A290000, 0x8B020021, 0xD1000421,
+    (0xFFFFFE0009F0556C, (0xD5033F9F, 0xD2800FE9, 0x8A090002, 0x8A290000, 0x8B020021, 0xD1000421,
                           0xD347FC21, 0xD50B7E20, 0x91020000), "a76_clean_poc_dcache_region"),
     # CleanPoC_DcacheRegion_nobarrier: the same 128-byte loop without the barriers
-    (0xFFFFFE0009ECD5B8, (0xD2800FE9, 0x8A090002, 0x8A290000, 0x8B020021, 0xD1000421,
+    (0xFFFFFE0009F055B8, (0xD2800FE9, 0x8A090002, 0x8A290000, 0x8B020021, 0xD1000421,
                           0xD347FC21, 0xD50B7E20, 0x91020000), "a76_clean_poc_dcache_region_nobarrier"),
     # _wimg_to_pte: mov x8, x0; mov x0, #0x1c; movk x0, #0x60, lsl #48; and w8, w8, #0xff
     (WIMG_TO_PTE_VA, (0xAA0003E8, 0xD2800380, 0xF2E00C00, 0x12001D08), "a76_wimg_to_pte_hook"),
@@ -768,23 +768,23 @@ CACHE_HOOKS: tuple[tuple[int, tuple[int, ...], str], ...] = (
 CACHE_PATCHES: tuple[tuple[int, tuple[int, ...], tuple[int, ...]], ...] = (
     # _pmap_set_cache_attributes_priv flushes the page to PoC only when the new wimg (w25) is VM_WIMG_RT
     # (0x16) and the old one (w22) is not: cmp w25, #0x16; b.ne skip; cmp w22, #0x16; b.eq skip. Flush
-    # for every non-write-back wimg instead: tst w25, #0xc; b.eq skip (same target, 0xfffffe000a0923ac).
-    (0xFFFFFE000A0924DC, (0x71005B3F, 0x54FFF661, 0x71005ADF, 0x54FFF620),
+    # for every non-write-back wimg instead: tst w25, #0xc; b.eq skip (same target, 0xfffffe000a0cd71c).
+    (0xFFFFFE000A0CD84C, (0x71005B3F, 0x54FFF661, 0x71005ADF, 0x54FFF620),
      (0x721E073F, 0x54FFF660, NOP_INSN, NOP_INSN)),
     # _pmap_batch_set_cache_attributes_internal enables its pass-3 flush (w8) only for new wimg (w23) RT,
     # old (w25) not RT: cmp w23, #0x16; ccmp w25, #0x16, #4, eq; cset w8, ne. Becomes tst w23, #0xc; cset w8, ne.
-    (0xFFFFFE000A0925A8, (0x71005AFF, 0x7A560B24, 0x1A9F07E8), (0x721E06FF, 0x1A9F07E8, NOP_INSN)),
+    (0xFFFFFE000A0CD918, (0x71005AFF, 0x7A560B24, 0x1A9F07E8), (0x721E06FF, 0x1A9F07E8, NOP_INSN)),
 )
 # Kernel addresses a76_cache.S refers to. The six globals are the ones pmap's own phystokv() (ptov_table
 # {pa, va, len} x 8, then gPhysBase/gVirtBase/real_phys_size) and pa_valid() (vm_first/last_phys) read
-# in 26B131, at these addresses and with this layout.
+# in 26C91, at these addresses and with this layout.
 CACHE_DEFSYMS: dict[str, int] = {
-    "a76_vm_first_phys": 0xFFFFFE0007930150,
-    "a76_vm_last_phys": 0xFFFFFE0007930158,
-    "a76_ptov_table": 0xFFFFFE00078A5110,
-    "a76_real_phys_size": 0xFFFFFE00078A51D0,
-    "a76_gphys_base": 0xFFFFFE000796D210,
-    "a76_gvirt_base": 0xFFFFFE0007969508,
+    "a76_vm_first_phys": 0xFFFFFE000793C150,
+    "a76_vm_last_phys": 0xFFFFFE000793C158,
+    "a76_ptov_table": 0xFFFFFE00078B1118,
+    "a76_real_phys_size": 0xFFFFFE00078B11D8,
+    "a76_gphys_base": 0xFFFFFE0007979858,
+    "a76_gvirt_base": 0xFFFFFE0007975B50,
     "a76_wimg_to_pte_resume": WIMG_TO_PTE_VA + 4,
     "a76_bzero_phys_next": BZERO_NEXT_VA,
     "a76_bzero_phys_unmap": BZERO_POST_A_VA + 4,
@@ -876,17 +876,17 @@ def ensure_cache_support(
 
 
 # EL0 vector fast path for FlagM, FJCVTZS and FRINTTS (flagm_fast.S). The EL0 synchronous vector of the final
-# VBAR_EL1 (0xfffffe0009ec8000 + 0x400) is one branch to XNU's stub (stp x0, x1, [sp, #-16]!; SCTLR/ACTLR
+# VBAR_EL1 (0xfffffe0009f00000 + 0x400) is one branch to XNU's stub (stp x0, x1, [sp, #-16]!; SCTLR/ACTLR
 # switch; fleh_dispatch64); it is pointed at flagm_fast_entry, which branches on to the stub for everything it
 # does not handle. The fast path runs while the kext sets TRAP_ABI_FLAG_FLAGM_FAST (malum_flagm_patch bit 0, on
 # by default); otherwise it costs every EL0 synchronous exception one store pair, one load pair, an MRS and two
 # branches. The FP instructions are computed by the shim's flagm_fp_regs (fp_fast_regs).
-EL0_SYNC_VECTOR_VA = 0xFFFFFE0009EC8400
-XNU_EL0_SYNC_STUB_VA = 0xFFFFFE0009ECDADC
+EL0_SYNC_VECTOR_VA = 0xFFFFFE0009F00400
+XNU_EL0_SYNC_STUB_VA = 0xFFFFFE0009F05ADC
 XNU_EL0_SYNC_STUB_HEAD = 0xA9BF07E0  # stp x0, x1, [sp, #-16]!
 FLAGM_DEFSYMS: dict[str, int] = {
     "flagm_xnu_el0_sync": XNU_EL0_SYNC_STUB_VA,
-    "flagm_trap_abi": 0xFFFFFE000AD1E000,  # TRAP_ABI_VA, the kext RW region
+    "flagm_trap_abi": 0xFFFFFE000AD8E000,  # TRAP_ABI_VA, the kext RW region
     "flagm_ptov_table": CACHE_DEFSYMS["a76_ptov_table"],
     "flagm_real_phys_size": CACHE_DEFSYMS["a76_real_phys_size"],
     "flagm_gphys_base": CACHE_DEFSYMS["a76_gphys_base"],
@@ -924,27 +924,27 @@ def ensure_flagm_fast(
     return fresh
 
 
-# FEAT_LSE2 (lse2_emulate.h, lse2_ops.S). Three places in 26B131:
+# FEAT_LSE2 (lse2_emulate.h, lse2_ops.S). Three places in 26C91:
 #   - handle_user_abort's call for alignment faults goes to malum_lse2_align_fault, which passes on what it leaves.
 #   - The table of code that may fault on user memory ({start, end, recovery}, relative to the table) is full. Two
 #     neighbours, the 4 and 8 byte copyout, have the same recovery and only stack frame code in between: one entry
 #     covers both, and the other becomes lse2_ops.S.
 #   - handle_kernel_abort uses that table for fault codes above 0x30 as well (malum_lse2_kernel_fault).
-LSE2_CALL_VA = 0xFFFFFE000A0A5688
-LSE2_ALIGN_FAULT_VA = 0xFFFFFE000A0A70B8
-LSE2_KFAULT_VA = 0xFFFFFE000A0A6008
+LSE2_CALL_VA = 0xFFFFFE000A0E09F4
+LSE2_ALIGN_FAULT_VA = 0xFFFFFE000A0E2424
+LSE2_KFAULT_VA = 0xFFFFFE000A0E1374
 LSE2_KFAULT_ORIG = 0x7100C07F  # cmp w3, #0x30
-LSE2_TABLE_VA = 0xFFFFFE0007040E20
-LSE2_RECOVERY_VA = 0xFFFFFE0009ED52FC
-LSE2_COPYOUT_VA = 0xFFFFFE0009ED5548
+LSE2_TABLE_VA = 0xFFFFFE0007044F80
+LSE2_RECOVERY_VA = 0xFFFFFE0009F0D2FC
+LSE2_COPYOUT_VA = 0xFFFFFE0009F0D548
 LSE2_ENTRIES_VA = LSE2_TABLE_VA + 8 * 24
 LSE2_CONTEXT: tuple[tuple[int, tuple[int, ...]], ...] = (
     # str wzr, [sp, #0x20]; str xzr, [x22, #0x140]; str xzr, [x22, #0x128]; add x1, sp, #0x20; mov x0, x20
     (LSE2_CALL_VA - 20, (0xB90023FF, 0xF900A2DF, 0xF90096DF, 0x910083E1, 0xAA1403E0)),
     (LSE2_CALL_VA + 4, (0x35000540, 0x97FFFB71)),  # cbnz w0, signal; bl thread_exception_return
     (LSE2_ALIGN_FAULT_VA, (0xD503237F, 0xD10483FF, 0xA90C6FFC, 0xA90D67FA)),
-    (0xFFFFFE000A0A52B8, (0xD503237F, 0xD10343FF, 0xA9076FFC, 0xA90867FA)),  # handle_user_abort
-    (0xFFFFFE000A09909C, (0xD503237F, 0xD10183FF, 0xA9025FF8, 0xA90357F6)),  # copyin
+    (0xFFFFFE000A0E0624, (0xD503237F, 0xD10343FF, 0xA9076FFC, 0xA90867FA)),  # handle_user_abort
+    (0xFFFFFE000A0D4408, (0xD503237F, 0xD10183FF, 0xA9025FF8, 0xA90357F6)),  # copyin
     # b.hi panic; mov w8, w3; cmp x8, #0x21; b.ne; cbz x27, panic; str x23, [x22, #0x140]; str x21, [x22, #0x128];
     # mov w8, #14
     (LSE2_KFAULT_VA + 4, (0x540026C8, 0x2A0303E8, 0xF100851F, 0x540024A1, 0xB400275B, 0xF900A2D7, 0xF90096D5,
@@ -996,10 +996,10 @@ def ensure_lse2(kc: bytearray, syms: dict[str, int], *, allow_already_patched: b
 # starting, so IOKit never goes quiet, and InterfaceNamer (configd) times out after 240 s. The call goes to
 # image4_gate.S instead, which leaves the function out unless the boot-arg malum_image4_wait=1 asks for it.
 # Left out with it: Image4's boot UUID and nonces, which were never set behind the endless wait either.
-IMAGE4_FINALIZE_CALL_VA = 0xFFFFFE000844379C
-PE_PARSE_BOOT_ARGN_VA = 0xFFFFFE000A7F6874
+IMAGE4_FINALIZE_CALL_VA = 0xFFFFFE000845E2CC
+PE_PARSE_BOOT_ARGN_VA = 0xFFFFFE000A839A40
 IMAGE4_GATE_CALLEES: dict[str, tuple[int, tuple[int, ...]]] = {  # symbol in image4_gate.S: (VA, first words)
-    "image4_finalize": (0xFFFFFE0008450BC0, (0xD503245F, 0xD503237F)),  # bti c; pacibsp
+    "image4_finalize": (0xFFFFFE000846B6F0, (0xD503245F, 0xD503237F)),  # bti c; pacibsp
     "image4_parse_boot_argn": (PE_PARSE_BOOT_ARGN_VA, (0xAA0203E3, 0xAA0103E2)),  # mov x3, x2; mov x2, x1
 }
 
@@ -1020,7 +1020,7 @@ def ensure_image4_gate(
     va = IMAGE4_FINALIZE_CALL_VA
     for name, (fn, words) in IMAGE4_GATE_CALLEES.items():
         if struct.unpack_from(f"<{len(words)}I", kc, off(fn)) != words:
-            raise RuntimeError(f"{name} @ {fn:#x} is not the 26B131 function")
+            raise RuntimeError(f"{name} @ {fn:#x} is not the 26C91 function")
     got = rd32(kc, va)
     tgt = branch_target(va, got)
     ours = tgt is not None and IMAGE4_GATE_VA <= tgt < FLAGM_FAST_VA and got >> 26 == 0x25
@@ -1129,42 +1129,42 @@ def one_time_patches(
         struct.pack_into(f"<{len(new_words)}I", kc, off(va), *new_words)
 
     # Deferred IPIs on AppleARMGICv2: cbnz w2, panic -> nop (immediate SGI #1); cancelDeferredIPI -> ret
-    patch(0xFFFFFE0007FB0574, 0x35000242, (0xD503201F,))
-    wr32(kc, 0xFFFFFE0007FB1408, 0xD65F03C0)
+    patch(0xFFFFFE0007FCA6F4, 0x35000242, (0xD503201F,))
+    wr32(kc, 0xFFFFFE0007FCB588, 0xD65F03C0)
     # Standard ARM GICv2m MSI_TYPER (bit 31 clear) accepted by AppleVirtualPlatformPCIEMSIController
-    patch(0xFFFFFE0008AACA64, 0x36F80468, (0xD503201F,))
+    patch(0xFFFFFE0008ACA854, 0x36F80468, (0xD503201F,))
     # IOPCIDevice::extendedFindPCICapability: always walk the real capability list
-    patch(0xFFFFFE000952D1B8, 0xB40002C9, (0x14000016,))
+    patch(0xFFFFFE000955DE38, 0xB40002C9, (0x14000016,))
     # SECURITY: SIP configuration (default csr_active_config = 0x1ff7; bit 3 / 0x8 stays off because
     # debug=0x14e otherwise hangs boot), sealed-root hash authentication off, and the mandatory sealed
     # root snapshot lookup skipped. csr_bootstrap zeroes csr_active_config before reading
     # /chosen/asmb/lp-sip0 (absent here), so patch_csr_config NOPs that store as well.
     patch_csr_config(kc, csr_config, reinject=False)
-    patch(0xFFFFFE0009BCC3EC, 0xD503237F, (0x52800000, 0xD65F03C0))
-    patch(0xFFFFFE0009BD431C, 0x360016C0, (0xD503201F,))
+    patch(0xFFFFFE0009C04C40, 0xD503237F, (0x52800000, 0xD65F03C0))
+    patch(0xFFFFFE0009C0CB70, 0x360016C0, (0xD503201F,))
     # __darwin_trap_ignition_get_blob: return ENOENT instead of waiting forever for an AVP/SEP blob
-    patch(0xFFFFFE000844C74C, 0xD503237F, (0x52800040, 0xD65F03C0))
+    patch(0xFFFFFE000846727C, 0xD503237F, (0x52800040, 0xD65F03C0))
     # SECURITY: cs_validate_page accepts pages the shim rewrote in place (it would otherwise mark them
     # tainted and fail with EBADMACHO). This also hides any other modification of those pages.
-    patch(0xFFFFFE000A52FE20, 0x340003C0, (0x1400001E,))
+    patch(0xFFFFFE000A571424, 0x340003C0, (0x1400001E,))
     # waitQuiet timeouts shortened (di_root_ramfile_init -1 -> ~1 s, post-mountroot 30 s -> ~1 s)
-    patch(0xFFFFFE000A7BD7C0, 0x92800001, (0xD2A80001,))
-    patch(0xFFFFFE000A7E811C, 0xD2958001, (0xD2A80001, 0xD503201F, 0xD503201F))
+    patch(0xFFFFFE000A80089C, 0x92800001, (0xD2A80001,))
+    patch(0xFFFFFE000A82B20C, 0xD2958001, (0xD2A80001, 0xD503201F, 0xD503201F))
     # Skip blocking SecureRootName/xART callback and ARV rootvp check (ephemeral RestoreRamDisk)
-    patch(0xFFFFFE000A474EDC, 0x940D1D9F, (0xD503201F,))
-    patch(0xFFFFFE000A475128, 0x35004168, (0xD503201F,))
+    patch(0xFFFFFE000A4B5D10, 0x940D2649, (0xD503201F,))
+    patch(0xFFFFFE000A4B5F5C, 0x35004168, (0xD503201F,))
     # AppleKeyStore::secureRoot -> false: late_init otherwise blocks holding the workloop, hanging every IOServiceOpen
-    patch(0xFFFFFE00089AE00C, 0xD503237F, (0x52800000, 0xD65F03C0))
+    patch(0xFFFFFE00089CBCCC, 0xD503237F, (0x52800000, 0xD65F03C0))
     # AppleVPKeyStore _avp_late_init: skip the unbounded wait for AppleVirtualPlatformSealedRegisters (no Pi equivalent)
-    patch(0xFFFFFE00089A86A8, 0xF0FF52A0, (enc_b(0xFFFFFE00089A86A8, 0xFFFFFE00089A878C),))
+    patch(0xFFFFFE00089C6368, 0x90FF5200, (enc_b(0xFFFFFE00089C6368, 0xFFFFFE00089C644C),))
     # AppleVPKeyStore _xart_{seed,seed_storage,seed_status,locker}_call: callPlatformFunction waitForFunction 1 -> 0
-    for va in (0xFFFFFE00089A8B48, 0xFFFFFE00089A8BDC, 0xFFFFFE00089A8C70, 0xFFFFFE00089A8D04):
+    for va in (0xFFFFFE00089C6808, 0xFFFFFE00089C689C, 0xFFFFFE00089C6930, 0xFFFFFE00089C69C4):
         patch(va, 0x52800022, (0x52800002,))
     # SECURITY: AppleVirtualPlatformXART keeps xART seeds in memory only, with an all-zero derivation key:
     # skip initialize_key, load and save, which wait forever for IOAESAccelerator and AppleNVMeEAN (absent
     # on BCM2712) under the xART gate and hang every AppleKeyStore client
-    for va, expect in ((0xFFFFFE0008AAE410, 0x97FFFC78), (0xFFFFFE0008AAE428, 0x97FFFCD0),
-                       (0xFFFFFE0008AAE4C8, 0x97FFFD7D)):
+    for va, expect in ((0xFFFFFE0008ACC200, 0x97FFFC78), (0xFFFFFE0008ACC218, 0x97FFFCD0),
+                       (0xFFFFFE0008ACC2B8, 0x97FFFD7D)):
         patch(va, expect, (0xD503201F,))
     # SECURITY: AppleVPKeyStore _hw_crypt waits forever for IOAESAccelerator; replace it with software
     # AES keyed by a fixed UID baked into hw_crypt.S, so keybag protection is not device-unique

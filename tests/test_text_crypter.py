@@ -24,11 +24,11 @@ def image() -> bytearray:
 
 
 class TestTextCrypterStub(unittest.TestCase):
-    def test_constants_match_26b131(self) -> None:
+    def test_constants_match_26c91(self) -> None:
         # Verified against kernelcache.release.vma2 26B131: the fileset symbol
         # __ZN24AppleFairplayTextCrypter5startEP9IOService resolves here.
-        self.assertEqual(VA, 0xFFFFFE000966EEA0)
-        self.assertEqual(m.off(VA), 0x266AEA0)
+        self.assertEqual(VA, 0xFFFFFE00096A0220)
+        self.assertEqual(m.off(VA), 0x269C220)
 
     def test_patches_return_false_and_keeps_bti(self) -> None:
         kc = image()

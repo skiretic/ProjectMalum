@@ -184,14 +184,14 @@ static int lse2_access(const struct lse2_access *a, uint64_t operand, uint64_t s
 /* XNU 26B131. handle_user_abort(state, esr, far, fault code, 1 read or 3 write) resolves the fault and returns, or
  * sends the signal and does not. The alignment-fault helper emulates atomics for Rosetta only. */
 #ifndef VMA2_COPYIN_VA /* tests/lse2_qemu.c has its own */
-#define VMA2_COPYIN_VA 0xfffffe000a09909cULL
-#define VMA2_USER_ABORT_VA 0xfffffe000a0a52b8ULL
-#define VMA2_ALIGN_FAULT_VA 0xfffffe000a0a70b8ULL
+#define VMA2_COPYIN_VA 0xfffffe000a0d4408ULL
+#define VMA2_USER_ABORT_VA 0xfffffe000a0e0624ULL
+#define VMA2_ALIGN_FAULT_VA 0xfffffe000a0e2424ULL
 /* For malum_lse2_kernel_fault: the assembler can't branch to a constant, so the linker resolves these. */
 __asm__(".globl xnu_fault_code_low, xnu_fault_recover, xnu_fault_panic\n"
-        ".set xnu_fault_code_low, 0xfffffe000a0a6010\n"
-        ".set xnu_fault_recover, 0xfffffe000a0a6020\n"
-        ".set xnu_fault_panic, 0xfffffe000a0a64e4\n");
+        ".set xnu_fault_code_low, 0xfffffe000a0e137c\n"
+        ".set xnu_fault_recover, 0xfffffe000a0e138c\n"
+        ".set xnu_fault_panic, 0xfffffe000a0e1850\n");
 #endif
 typedef int (*lse2_copyin_t)(uint64_t user, void *kernel, uint64_t bytes);
 typedef void (*lse2_user_abort_t)(arm_saved_state64_t *ss, uint64_t esr, uint64_t far, uint32_t code,

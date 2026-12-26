@@ -461,13 +461,13 @@ void test_helpers() {
     l.ch(' ');
     l.hex(0x1a2bULL);
     l.ch(' ');
-    l.hex(0xfffffe000ad1e000ULL);
+    l.hex(0xfffffe000ad8e000ULL);
     l.ch(' ');
     l.dec(0);
     l.ch(' ');
     l.dec(18446744073709551615ULL);
     l.kv("k", 7);
-    assert(std::string(l.buf) == "0x0 0x1a2b 0xfffffe000ad1e000 0 18446744073709551615 k=7");
+    assert(std::string(l.buf) == "0x0 0x1a2b 0xfffffe000ad8e000 0 18446744073709551615 k=7");
 
     Line full;
     for (int i = 0; i < 1000; ++i)

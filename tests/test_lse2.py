@@ -41,7 +41,7 @@ class TestEmulation(unittest.TestCase):
 
 class TestPatch(unittest.TestCase):
     def setUp(self) -> None:
-        self.kc = bytearray(inj.off(0xFFFFFE000A0B0000))
+        self.kc = bytearray(inj.off(0xFFFFFE000A0EC000))
         for va, words in inj.LSE2_CONTEXT:
             struct.pack_into(f"<{len(words)}I", self.kc, inj.off(va), *words)
         inj.wr32(self.kc, inj.LSE2_CALL_VA, inj.enc_bl(inj.LSE2_CALL_VA, inj.LSE2_ALIGN_FAULT_VA))

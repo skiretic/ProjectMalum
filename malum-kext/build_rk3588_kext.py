@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Build and inject the freestanding C++20 Radxa ROCK 5B (RK3588) kext into macOS 27.2.1 vma2.
+"""Build and inject the freestanding C++20 Radxa ROCK 5B (RK3588) kext into macOS 27.3.1 vma2.
 
 Links into the same verified FairPlayIOKit RO/RX/RW regions as build_malum_kext.py, leaves the
 Raspberry Pi 5 builder untouched, and applies apple_usb_patches.py so AppleUSBXHCIPCI drives
@@ -104,17 +104,17 @@ RK3588_EXTRA_KPI_SYMS: tuple[tuple[str, str, int], ...] = (
     (
         "kpi_IOBufferMemoryDescriptor_getBytesNoCopy_range",
         "__ZN24IOBufferMemoryDescriptor14getBytesNoCopyEmm",
-        0xFFFFFE000A7388FC,
+        0xFFFFFE000A77B8A8,
     ),
     (
         "kpi_IOBufferMemoryDescriptor_free",
         "__ZN24IOBufferMemoryDescriptor4freeEv",
-        0xFFFFFE000A73908C,
+        0xFFFFFE000A77C038,
     ),
     (
         "kpi_IOBufferMemoryDescriptor_inTaskWithPhysicalMask",
         "__ZN24IOBufferMemoryDescriptor22inTaskWithPhysicalMaskEP4taskjyy",
-        0xFFFFFE000A73A04C,
+        0xFFFFFE000A77CFF8,
     ),
 )
 

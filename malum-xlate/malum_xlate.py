@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Static 1-to-1 same-PC ARMv8.3-A arm64e -> ARMv8.2-A Cortex-A76 translator
-for Apple macOS 27.2.1 (26B131) kernelcache.release.vma2 (little-endian ARM64, 16 KiB pages).
+for Apple macOS 27.3.1 (26C91) kernelcache.release.vma2 (little-endian ARM64, 16 KiB pages).
 
 Security note (AGENTS.md §4):
   Cortex-A76 lacks ARMv8.3-A FEAT_PAuth. Rewriting PAC*/AUT*/XPAC* to NOP/RET/BR/BLR
@@ -16,15 +16,15 @@ import time
 from pathlib import Path
 
 VMA2_VIRT_BASE = 0xFFFFFE0007004000
-VMA2_TEXT_EXEC_OFF = 0x00F94000
-VMA2_TEXT_EXEC_SIZE = 0x028D0000
+VMA2_TEXT_EXEC_OFF = 0x00FB0000
+VMA2_TEXT_EXEC_SIZE = 0x028F8000
 
 CORECRYPTO_FIPS_PATCHES = (
-    (0xFFFFFE0009D25118, 0x35002040),
-    (0xFFFFFE0009D254C8, 0x35000280),
-    (0xFFFFFE0009D254DC, 0x35000200),
+    (0xFFFFFE0009D5D9D8, 0x35002040),
+    (0xFFFFFE0009D5DD88, 0x35000280),
+    (0xFFFFFE0009D5DD9C, 0x35000200),
 )
-FAIRPLAY_START_VA = 0xFFFFFE0008C62A60
+FAIRPLAY_START_VA = 0xFFFFFE0008C905F0
 FAIRPLAY_START_ORIG = 0xA9BE4FF4
 
 
@@ -111,7 +111,7 @@ def translate_buffer(
 
 def main() -> None:
     work = Path(os.environ.get("MALUM_WORK_DIR", "build/work"))
-    ap = argparse.ArgumentParser(description="Static ARM64e -> ARMv8.2-A translator for macOS 27.2.1 vma2")
+    ap = argparse.ArgumentParser(description="Static ARM64e -> ARMv8.2-A translator for macOS 27.3.1 vma2")
     ap.add_argument("--in", dest="in_img", type=Path, default=work / "vma2_raw.img")
     ap.add_argument("--out", dest="out_img", type=Path, default=work / "vma2_arm64.img")
     ap.add_argument("--text-exec-off", type=lambda s: int(s, 0), default=VMA2_TEXT_EXEC_OFF)

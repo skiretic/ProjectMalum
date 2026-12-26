@@ -62,8 +62,8 @@ static inline void set_reg_sp(arm_saved_state64_t *ss, uint32_t r, uint64_t v) {
  *   +0x000 arm_saved_state64 (flavor 0x15)   +0x130 arm_neon_saved_state64 flavor (0x17)
  *   +0x140 q0..q31, 16 bytes each            +0x340 fpsr   +0x344 fpcr
  * 26B131: the EL0 exception entry spills Q0..Q31 here (stp q0, q1, [x0, #0x140] at
- * 0xfffffe0009ece420) and the return-to-user path reloads them from the same slots
- * (ldp q0, q1, [x0, #0x140] at 0xfffffe0009eceb24). A result written to a live V register
+ * 0xfffffe0009f06420) and the return-to-user path reloads them from the same slots
+ * (ldp q0, q1, [x0, #0x140] at 0xfffffe0009f06b24). A result written to a live V register
  * would be overwritten on the way out, so emulated instructions read and write these slots. */
 #define CTX_NEON_FLAVOR_OFF 0x130u
 #define CTX_NEON_Q_OFF 0x140u

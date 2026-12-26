@@ -13,7 +13,7 @@
 //
 // malum_lse2_start to malum_lse2_end is an entry of XNU's table of code that may fault on user memory. For a fault in
 // there the kernel's abort handler first tries vm_fault and repeats the instruction; if that fails it sets x0 = 14
-// and goes to 0xfffffe0009ed52fc (mov sp, x29; ldp x29, x30, [sp], #16; ret), so a frame must exist at each access.
+// and goes to 0xfffffe0009f0d2fc (mov sp, x29; ldp x29, x30, [sp], #16; ret), so a frame must exist at each access.
 .arch armv8.2-a
 
 #ifdef __APPLE__
@@ -55,7 +55,7 @@ malum_user_cas:
 malum_lse2_end:
 
 #if !defined(MALUM_LSE2_TEST) && !defined(__APPLE__)
-// XNU's abort handler for EL1 (from 0xfffffe000a0a6008) panics on fault codes above 0x30 without looking at that
+// XNU's abort handler for EL1 (from 0xfffffe000a0e1374) panics on fault codes above 0x30 without looking at that
 // table. Another thread can replace the page by uncached memory just before the CASP, which then ends in 0x35
 // (unsupported atomic). With a table entry (x27) go on where the handler deals with alignment faults. The
 // xnu_ addresses are in lse2_emulate.h.

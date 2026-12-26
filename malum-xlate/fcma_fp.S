@@ -7,11 +7,11 @@
 //   op bits 1:0: 1 half, 2 single, 3 double precision; bit 2: add instead of multiply-add
 //
 // Why this is safe at EL1 (vma2 26B131):
-//   - FP is on there. CPACR_EL1 is written once per CPU, with FPEN = 0b11 (0xfffffe0009ed4374); the other writes
+//   - FP is on there. CPACR_EL1 is written once per CPU, with FPEN = 0b11 (0xfffffe0009f0c374); the other writes
 //     only change the SME field. The entry of this very trap has stored q0-q31 at EL1.
 //   - The live registers belong to nobody by now: the entry has saved EL0's and the return reloads them from the
 //     saved context. They are put back all the same, for the kernel code around the shim.
-//   - An interrupt from EL1 goes through the same entry and return code (0xfffffe0009ece3e4, 0xfffffe0009ece964):
+//   - An interrupt from EL1 goes through the same entry and return code (0xfffffe0009f063e4, 0xfffffe0009f06964):
 //     q0-q31, FPSR and FPCR are saved and reloaded, and a preempted thread keeps them in that frame. But that
 //     path resets FPCR only when it comes from EL0, so the interrupt handler would run in the user's rounding
 //     mode. Interrupts are therefore masked while the user's FPCR is in place.

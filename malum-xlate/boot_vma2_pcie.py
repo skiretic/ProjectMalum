@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Test booting macOS 27.2.1 (26B131) BaseSystem / Full OS APFS disk image over
+"""Test booting macOS 27.3.1 (26C91) BaseSystem / Full OS APFS disk image over
 PCIe ECAM + GICv2m MSI + AppleVirtIOBlockStorageDevice (virtio-blk-pci) on Cortex-A76
 with Pure-EL1 (e) shim (HCR_EL2.VM = 0)!"""
 import argparse, os, struct, subprocess, sys, time
@@ -11,7 +11,7 @@ from nvram import NVRAMBootSpec, empty_bank
 
 SRC   = Path(__file__).resolve().parent
 WORK  = Path(os.environ.get("MALUM_WORK_DIR", "build/work"))
-DT_IN = Path(os.environ.get("MALUM_DOWNLOADS_DIR", "build/downloads/macos27-27.2.1-26B131")) / "DeviceTree.vma2macosap.bin"
+DT_IN = Path(os.environ.get("MALUM_DOWNLOADS_DIR", "build/downloads/macos27-27.3.1-26C91")) / "DeviceTree.vma2macosap.bin"
 KC_IMG = WORK / "vma2_arm64_e.img"
 
 ap = argparse.ArgumentParser()

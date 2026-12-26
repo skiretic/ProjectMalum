@@ -1,15 +1,15 @@
 #!/usr/bin/env python3
 """Build and inject the clean-room C++20 Raspberry Pi 5 (BCM2712) hardware driver
-suite (`pi5_kext`) into macOS 27.2.1 `vma2_arm64_e.img`.
+suite (`pi5_kext`) into macOS 27.3.1 `vma2_arm64_e.img`.
 
 Memory placement inside dead FairPlayIOKit cipher regions (zero live symbol overlap,
 com.apple.filesystems.udf is untouched), plus the padding after the last kext's __DATA:
-  - RO  (.rodata)       : 0xfffffe0008d00000 .. 0xfffffe0008d40000 (256 KiB max)
-  - RX2 (.text_far)     : 0xfffffe0008d40000 .. 0xfffffe0008d6f000 (188 KiB max), FAR_TEXT_SOURCES
-  - add-on slot         : 0xfffffe0008d6f000 .. 0xfffffe0008d7f000 ( 64 KiB), empty as built, addon_slot.h
-  - RX  (.text)         : 0xfffffe0008d88000 .. 0xfffffe0008df7000 (444 KiB max)
-  - RW  (.data + .bss)  : 0xfffffe000ad1e000 .. 0xfffffe000ad24000 ( 24 KiB max)
-  - RW2 (.bss_far)      : 0xfffffe000ae20340 .. 0xfffffe000ae24000 ( 15 KiB max), FAR_BSS_SOURCES
+  - RO  (.rodata)       : 0xfffffe0008d2c000 .. 0xfffffe0008d6c000 (256 KiB max)
+  - RX2 (.text_far)     : 0xfffffe0008d6c000 .. 0xfffffe0008d9b000 (188 KiB max), FAR_TEXT_SOURCES
+  - add-on slot         : 0xfffffe0008d9b000 .. 0xfffffe0008dab000 ( 64 KiB), empty as built, addon_slot.h
+  - RX  (.text)         : 0xfffffe0008db4000 .. 0xfffffe0008e23000 (444 KiB max)
+  - RW  (.data + .bss)  : 0xfffffe000ad8e000 .. 0xfffffe000ad94000 ( 24 KiB max)
+  - RW2 (.bss_far)      : 0xfffffe000ae91740 .. 0xfffffe000ae94000 ( 10 KiB max), FAR_BSS_SOURCES
 
 RX and RW cannot grow in place: com.apple.filesystems.hfs.kext starts right after both. RO and RX2 share the
 kernel's executable segment, so code may run from either. RW2 is the rest of the last __DATA page; no kext owns
@@ -19,7 +19,7 @@ RO/RX split and per-file optimisation layout adopted from Pectin by Cosmo
 (github.com/Cosmo/pectin), used with permission.
 
 Single-instruction hook in bsd_init:
-  - 0xfffffe000a474e8c: `bl _IOFindBSDRoot` -> `bl malum_pi5_before_find_bsd_root`
+  - 0xfffffe000a4b5cc0: `bl _IOFindBSDRoot` -> `bl malum_pi5_before_find_bsd_root`
 """
 
 from __future__ import annotations
@@ -39,23 +39,23 @@ import clang_tools  # noqa: E402
 import elflink  # noqa: E402
 
 VIRT_BASE = 0xfffffe0007004000
-KEXT_RO_VA = 0xfffffe0008d00000
+KEXT_RO_VA = 0xfffffe0008d2c000
 KEXT_RO_MAX = 0x40000
-KEXT_RX2_VA = 0xfffffe0008d40000
+KEXT_RX2_VA = 0xfffffe0008d6c000
 KEXT_RX2_MAX = 0x2f000
-ADDON_SLOT_VA = 0xfffffe0008d6f000  # addon_slot.h
+ADDON_SLOT_VA = 0xfffffe0008d9b000  # addon_slot.h
 ADDON_SLOT_BYTES = 0x10000
-EL1_SHIM_VA = 0xfffffe0008d80000  # inject_el1_shim.py SHIM_VA / SHIM_REGION
+EL1_SHIM_VA = 0xfffffe0008dac000  # inject_el1_shim.py SHIM_VA / SHIM_REGION
 EL1_SHIM_MAX = 0x8000
-KEXT_RX_VA = 0xfffffe0008d88000
+KEXT_RX_VA = 0xfffffe0008db4000
 KEXT_RX_MAX = 0x6f000
-KEXT_RW_VA = 0xfffffe000ad1e000
+KEXT_RW_VA = 0xfffffe000ad8e000
 KEXT_RW_MAX = 0x6000
-KEXT_RW2_VA = 0xfffffe000ae20340  # webdav's __DATA ends at ...338; the next cache line starts here
-KEXT_RW2_MAX = 0x3cc0
+KEXT_RW2_VA = 0xfffffe000ae91740  # webdav's __DATA ends at ...730; the next cache line starts here
+KEXT_RW2_MAX = 0x28c0
 HOST_KEXT = "com.apple.driver.FairPlayIOKit"
-HOOK_BL_VA = 0xfffffe000a474e8c
-HOOK_EXPECTED_INSN = 0x940d1847  # bl 0xfffffe000a7bafa8 (_IOFindBSDRoot)
+HOOK_BL_VA = 0xfffffe000a4b5cc0
+HOOK_EXPECTED_INSN = 0x940d20f1  # bl 0xfffffe000a7fe084 (_IOFindBSDRoot)
 BRK_DEAD_INSN = 0xd429a980  # brk #0x4d4c
 # inject_el1_shim.py replaces halt_all_cpus(reboot) with this. It never returns, and the 9 words after it are
 # the rest of the original function, so there is room for a call in front of it.

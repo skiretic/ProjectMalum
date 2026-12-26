@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Build vma2_el2.bin, patch DeviceTree.vma2macosap + boot_args for QEMU virt (-cpu cortex-a76),
-and boot REAL Apple macOS 27.2.1 (26B131) kernelcache.release.vma2 + Restore RAMDisk (rd=md0)!"""
+and boot REAL Apple macOS 27.3.1 (26C91) kernelcache.release.vma2 + Restore RAMDisk (rd=md0)!"""
 import os, struct, subprocess, sys
 from pathlib import Path
 
@@ -10,10 +10,10 @@ from nvram import NVRAMBootSpec, empty_bank
 
 SRC  = Path(__file__).resolve().parent
 WORK = Path(os.environ.get("MALUM_WORK_DIR", "build/work"))
-DT_IN = Path(os.environ.get("MALUM_DOWNLOADS_DIR", "build/downloads/macos27-27.2.1-26B131")) / "DeviceTree.vma2macosap.bin"
+DT_IN = Path(os.environ.get("MALUM_DOWNLOADS_DIR", "build/downloads/macos27-27.3.1-26C91")) / "DeviceTree.vma2macosap.bin"
 RD_IMG = WORK / "ramdisk.raw"
 TC_IMG = WORK / "ramdisk.trustcache"
-KC_IMG = WORK / "vma2_arm64.img"
+KC_IMG = WORK / "vma2_arm64_e.img"  # inject_el1_shim.py output
 
 # 1. Compile & link vma2_el2.bin at 0x40080000
 ld_script = SRC / "malum_el2.ld"
@@ -33,12 +33,14 @@ print(f"[BUILD] vma2_el2.bin: {(WORK / 'vma2_el2.bin').stat().st_size} bytes")
 dt = DeviceTree(DT_IN.read_bytes())
 dt.resolve_placeholders()
 
-PHYS_BASE = 0x43004000  # matches VIRT_BASE & 0x1ffffff (0x01004000) for 32 MiB L2 blocks!
+# As in malum_pack.py: XNU wants the TrustCache in the 1 MiB below the kernelcache (KC_PA).
+PHYS_BASE = 0x42F04000
 MEM_SIZE  = 0xBC000000  # ~2.93 GiB
-VIRT_BASE = 0xfffffe0007004000
+VIRT_BASE = 0xfffffe0006F04000
 DT_PA     = 0x48200000
 BA_PA     = 0x48280000
-TC_PA     = 0x48300000
+TC_PA     = PHYS_BASE
+PRAM_SIZE = 0x100000    # panic region: inside dram-size, above the managed memory
 TC_SZ     = TC_IMG.stat().st_size
 RD_PA     = 0x48400000
 RD_SZ     = RD_IMG.stat().st_size
@@ -48,7 +50,7 @@ QEMU_FREQ = 62500000
 dt.set_u32("/device-tree", "clock-frequency", QEMU_FREQ)
 dt.set("/device-tree", "platform-name", b"vma2macos\x00")
 dt.put_u64("/device-tree/chosen", "dram-base", PHYS_BASE)
-dt.put_u64("/device-tree/chosen", "dram-size", MEM_SIZE)
+dt.put_u64("/device-tree/chosen", "dram-size", MEM_SIZE + PRAM_SIZE)
 dt.put("/device-tree/chosen", "random-seed", os.urandom(256))
 dt.put("/device-tree/chosen", "protected-data-access", bytes(4))
 dt.put("/device-tree/chosen", "sepfw-load-at-boot", bytes(4))
@@ -59,6 +61,8 @@ dt.put("/device-tree/chosen", "nvram-bank-count", struct.pack("<I", 1))
 dt.put("/device-tree/chosen", "nvram-current-bank", struct.pack("<I", 0))
 dt.put("/device-tree/chosen", "nvram-total-size", struct.pack("<I", 0x4000))
 dt.set("/device-tree/memory", "reg", struct.pack("<QQ", PHYS_BASE, MEM_SIZE))
+
+dt.set("/device-tree/pram", "reg", struct.pack("<QQ", PHYS_BASE + MEM_SIZE, PRAM_SIZE))
 
 # Attach RAMDisk + TrustCache in /chosen/memory-map
 dt.put("/device-tree/chosen/memory-map", "RAMDisk", struct.pack("<QQ", RD_PA, RD_SZ))
@@ -101,7 +105,7 @@ struct.pack_into("<I", ba, 0x68, len(dt_blob))
 cmdline = b"debug=0x14e serial=3 -v -noprogressonce keepsyms=1 -vm_compressor_wk_sw rd=md0"
 ba[0x6c:0x6c + len(cmdline)] = cmdline
 struct.pack_into("<Q", ba, 0x470, 0)
-struct.pack_into("<Q", ba, 0x478, MEM_SIZE)
+struct.pack_into("<Q", ba, 0x478, MEM_SIZE + PRAM_SIZE)
 (WORK / "vma2_boot_args.bin").write_bytes(ba)
 
 # 4. Boot in QEMU virt (-cpu cortex-a76, EL2 virtualization=on, GICv3)
@@ -119,7 +123,7 @@ cmd = [
     "-device", f"loader,file={TC_IMG},addr={TC_PA:#x},force-raw=on",
     "-device", f"loader,file={RD_IMG},addr={RD_PA:#x},force-raw=on",
 ]
-print("[QEMU] Booting macOS 27.2.1 (26B131) + Restore RAMDisk (rd=md0) on Cortex-A76...", flush=True)
+print("[QEMU] Booting macOS 27.3.1 (26C91) + Restore RAMDisk (rd=md0) on Cortex-A76...", flush=True)
 try:
     r = subprocess.run(cmd, timeout=30, capture_output=True, text=True)
     print(r.stdout)

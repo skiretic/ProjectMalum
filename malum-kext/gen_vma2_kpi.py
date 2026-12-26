@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Auto-generate exact macOS 27.2.1 (vma2) IOKit KPI linker definitions and
+"""Auto-generate exact macOS 27.3.1 (vma2) IOKit KPI linker definitions and
 vtable slot indices directly from vma2_arm64.img (zero hardcoded magic offsets).
 
 Outputs:

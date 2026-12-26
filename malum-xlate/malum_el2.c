@@ -1,4 +1,4 @@
-/* vma2_el2.c — 4-Core SMP EL2 Micro-Hypervisor for macOS 27.2.1 (26B131) vma2 on Cortex-A76
+/* vma2_el2.c — 4-Core SMP EL2 Micro-Hypervisor for macOS 27.3.1 (26C91) vma2 on Cortex-A76
  *
  * Design invariants:
  *   - HCR_EL2.VM = 0 ALWAYS (zero Stage-2 overhead; native EL1 16 KiB hardware MMU).
@@ -70,7 +70,7 @@
 
 #define KERNEL_PA MALUM_KC_PA
 #ifndef KERNEL_ENTRY_PA
-#define KERNEL_ENTRY_PA (KERNEL_PA + (0x09ed0480ULL - 0x07004000ULL))
+#define KERNEL_ENTRY_PA (KERNEL_PA + (0x09f08480ULL - 0x07004000ULL))
 #endif
 #define BOOT_ARGS_PA    MALUM_BA_PA
 #define BOOT_CMDLINE_PA (BOOT_ARGS_PA + 0x6cULL) /* char[1024] */
@@ -490,11 +490,11 @@ static void el2_clean_poc_range(uint64_t pa, uint64_t len) {
 }
 
 static void el2_flush_xnu_smp_handoff(void) {
-    /* Offsets from KC_PA (0x43004000 -> 0x43890000, 0x438a4c40, 0x438a8000, 0x43930000). */
-    const uint64_t reset_data_pa = MALUM_KC_PA + 0x0088c000ULL;
-    const uint64_t boot_args_pa  = MALUM_KC_PA + 0x008a0c40ULL;
-    const uint64_t boot_pt_pa    = MALUM_KC_PA + 0x008a4000ULL;
-    const uint64_t cpu_ttep_pa   = MALUM_KC_PA + 0x0092c000ULL;
+    /* Offsets from KC_PA (0x43004000 -> 0x4389c000, 0x438b0c48, 0x438b4000, 0x4393c000). */
+    const uint64_t reset_data_pa = MALUM_KC_PA + 0x00898000ULL;
+    const uint64_t boot_args_pa  = MALUM_KC_PA + 0x008acc48ULL;
+    const uint64_t boot_pt_pa    = MALUM_KC_PA + 0x008b0000ULL;
+    const uint64_t cpu_ttep_pa   = MALUM_KC_PA + 0x00938000ULL;
 
     el2_clean_poc_range(reset_data_pa, 0x100ULL);
     el2_clean_poc_range(boot_args_pa,  0x1000ULL);
@@ -957,7 +957,7 @@ void el2_main(void) {
             __asm__ volatile("wfe");
     }
     uart_puts("[RK3588-M27-EL2] Radxa ROCK 5B (RK3588) EL2 Micro-Hypervisor Online!\n");
-    uart_puts("[RK3588-M27-EL2] Target: Apple macOS 27.2.1 (26B131) vma2 | boot_mpidr=");
+    uart_puts("[RK3588-M27-EL2] Target: Apple macOS 27.3.1 (26C91) vma2 | boot_mpidr=");
     uart_hex(MALUM_BOOT_MPIDR);
     uart_puts(" mask=");
     uart_hex(MALUM_ALLOWED_MPIDR_MASK);
@@ -974,7 +974,7 @@ void el2_main(void) {
         __asm__ volatile("wfe");
 #endif
 
-    uart_puts("[RK3588-M27-EL2] Entering macOS 27.2.1 (26B131) EL1 @ ");
+    uart_puts("[RK3588-M27-EL2] Entering macOS 27.3.1 (26C91) EL1 @ ");
     uart_hex(KERNEL_ENTRY_PA);
     uart_puts(" boot_args=");
     uart_hex(BOOT_ARGS_PA);
@@ -984,7 +984,7 @@ void el2_main(void) {
     enter_el1_kernel(KERNEL_ENTRY_PA, BOOT_ARGS_PA);
 #else
     uart_puts("[PI5-M27-EL2] 4-Core SMP Cortex-A76 EL2 Micro-Hypervisor Online!\n");
-    uart_puts("[PI5-M27-EL2] Target: Apple macOS 27.2.1 (26B131) vma2\n");
+    uart_puts("[PI5-M27-EL2] Target: Apple macOS 27.3.1 (26C91) vma2\n");
 
     uint64_t midr = 0, mmfr0 = 0, cntfrq = 0;
     __asm__ volatile("mrs %0, midr_el1" : "=r"(midr));
@@ -1000,7 +1000,7 @@ void el2_main(void) {
 #endif
 
     el2_tlb_pages();
-    uart_puts("[PI5-M27-EL2] Entering macOS 27.2.1 (26B131) EL1 @ ");
+    uart_puts("[PI5-M27-EL2] Entering macOS 27.3.1 (26C91) EL1 @ ");
     uart_hex(KERNEL_ENTRY_PA);
     uart_puts(" boot_args="); uart_hex(BOOT_ARGS_PA); uart_puts("\n");
     uart_puts("============================================================\n");

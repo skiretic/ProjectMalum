@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Extract the vma2 (VirtualMac2,1) boot inputs from a local macOS 27.2.1 (26B131) IPSW.
+"""Extract the vma2 (VirtualMac2,1) boot inputs from a local macOS 27.3.1 (26C91) IPSW.
 
 Writes the kernelcache Mach-O and DeviceTree to the downloads directory, the kernelcache again as
 WORK/vma2_raw.img (the malum_xlate.py input), and the vma2 TrustCaches to the rootfs directory.
@@ -25,7 +25,7 @@ from pathlib import Path
 
 from malum_xlate import VMA2_TEXT_EXEC_OFF, VMA2_TEXT_EXEC_SIZE, VMA2_VIRT_BASE
 
-DOWNLOADS = Path(os.environ.get("MALUM_DOWNLOADS_DIR", "build/downloads/macos27-27.2.1-26B131"))
+DOWNLOADS = Path(os.environ.get("MALUM_DOWNLOADS_DIR", "build/downloads/macos27-27.3.1-26C91"))
 ROOTFS = Path(os.environ.get("MALUM_ROOTFS_DIR", "build/macos27-rootfs"))
 WORK = Path(os.environ.get("MALUM_WORK_DIR", "build/work"))
 
@@ -164,7 +164,7 @@ def check_flat_layout(macho: bytes) -> list[tuple[str, int, int, int]]:
     if text_exec != [(VMA2_TEXT_EXEC_OFF, VMA2_TEXT_EXEC_SIZE)]:
         raise ValueError(
             f"__TEXT_EXEC {text_exec} does not match malum_xlate.py "
-            f"({VMA2_TEXT_EXEC_OFF:#x}, {VMA2_TEXT_EXEC_SIZE:#x}); this is not the 26B131 vma2 kernelcache"
+            f"({VMA2_TEXT_EXEC_OFF:#x}, {VMA2_TEXT_EXEC_SIZE:#x}); this is not the 26C91 vma2 kernelcache"
         )
     return segs
 
@@ -280,7 +280,7 @@ def write_atomic(path: Path, data: bytes) -> None:
 
 def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    ap.add_argument("ipsw", type=Path, help="UniversalMac_27.2.1_26B131_Restore.ipsw")
+    ap.add_argument("ipsw", type=Path, help="UniversalMac_27.3.1_26C91_Restore.ipsw")
     ap.add_argument("--downloads-dir", type=Path, default=DOWNLOADS)
     ap.add_argument("--rootfs-dir", type=Path, default=ROOTFS)
     ap.add_argument("--work-dir", type=Path, default=WORK)

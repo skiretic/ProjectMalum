@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Pack macOS 27.2.1 (26B131) vma2 for bare-metal Radxa ROCK 5B (RK3588, 16 GB) boot via U-Boot booti.
+"""Pack macOS 27.3.1 (26C91) vma2 for bare-metal Radxa ROCK 5B (RK3588, 16 GB) boot via U-Boot booti.
 
 Produces a standard ARM64 Linux Image (Stage-1 relocator + EL2 micro-hypervisor + optional
 TrustCache, Apple DeviceTree, boot_args, and translated kernelcache), a sibling JSON build
@@ -27,7 +27,7 @@ from trustcache_merge import merge_trustcaches
 
 SRC = Path(__file__).resolve().parent
 WORK = Path(os.environ.get("MALUM_WORK_DIR", "build/work"))
-DT_IN = Path(os.environ.get("MALUM_DOWNLOADS_DIR", "build/downloads/macos27-27.2.1-26B131")) / (
+DT_IN = Path(os.environ.get("MALUM_DOWNLOADS_DIR", "build/downloads/macos27-27.3.1-26C91")) / (
     "DeviceTree.vma2macosap.bin"
 )
 
@@ -774,7 +774,7 @@ def build_parser() -> argparse.ArgumentParser:
     ap.add_argument("--trustcaches", default="", help="Comma-separated TrustCache files merged into Module 0")
     ap.add_argument("--extra-bins", default="", help="Comma-separated Mach-O binaries added to TrustCache Module 0")
     ap.add_argument("--with-ramdisk", type=Path, default=None, help="External RAMDisk file to verify & relocate")
-    ap.add_argument("--build-id", default="26B131", help="Build identity recorded in manifest (e.g. 26B131)")
+    ap.add_argument("--build-id", default="26C91", help="Build identity recorded in manifest (e.g. 26C91)")
     ap.add_argument(
         "--no-rtc",
         action="store_true",
