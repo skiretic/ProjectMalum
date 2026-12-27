@@ -192,6 +192,7 @@ struct Model : Io {
                 if (!p) { fault(n, to); return true; }
                 *p = j[12];
             } else if (u32 status = 0; shade(a, va, type, &status, &bad)) {
+                if (x.stuck) return true;
                 if (bad) { fault(n, bad); return true; }
                 if (status != 1) { j[0] = status; end(n, status); return true; }
             } else if (type == 126) { x.stuck = true; return true;   // hangs, does not react to a stop

@@ -2,11 +2,14 @@
 // QEMU keeps the guest's memory in a file (-object memory-backend-file,share=on), or in shared memory: shm:/NAME. The kext finds no registers there but
 // a page (malum-boot/mt6893/pack.py QEMU_GPU_PA, malum-kext/mt6893_gpu.cpp GpuIo::ask) through which it asks for every
 // register access. This answers, walks the guest's own page tables, and runs the job chains that WindowServer made.
+// To see what the guest does with a GPU that fails: SIGUSR1 hangs the next job, SIGUSR2 lets it fault, SIGHUP hangs all
+// from then on, or no more.
 // Prints the counters every SECONDS (10), and whatever the software GPU complains about. Ends with QEMU's file's owner:
 // kill it, or let it notice that nobody asks for ten minutes.
 #include "soft_gpu.h"
 #include <atomic>
 #include <chrono>
+#include <csignal>
 #include <fcntl.h>
 #include <mutex>
 #include <sys/mman.h>
@@ -19,6 +22,9 @@ int errors;
 
 namespace {
 constexpr u64 RamBase = 0x40000000, Page = 0x7EFC8000; // of QEMU's machine "virt"; pack.py QEMU_GPU_PA
+
+std::atomic<int> hang_next, fault_next;
+std::atomic<bool> hang_all;
 
 struct Guest : Memory {
     char *ram;
@@ -39,6 +45,17 @@ struct Hardware : SoftGpu {
     double seconds = 0;
 
     bool shade(unsigned as, u64 job, unsigned type, u32 *status, u64 *bad) override {
+        if (hang_all || hang_next > 0) {
+            if (!hang_all) hang_next--;
+            printf("job %llx hangs\n", job);
+            return s[type == G77_JOB_FRAGMENT ? 0 : 1].stuck = true;
+        }
+        if (fault_next > 0) {
+            fault_next--;
+            printf("job %llx faults\n", job);
+            *bad = 0x1000;
+            return true;
+        }
         drawing = true;
         lock.unlock();
         const auto t = std::chrono::steady_clock::now();
@@ -80,6 +97,9 @@ int main(int argc, char **argv) {
     char *ram = (char *)mmap(nullptr, st.st_size, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
     if (ram == MAP_FAILED) return perror("mmap"), 2;
     setvbuf(stdout, nullptr, _IOLBF, 0);
+    signal(SIGUSR1, [](int) { hang_next++; });
+    signal(SIGUSR2, [](int) { fault_next++; });
+    signal(SIGHUP, [](int) { hang_all = !hang_all; });
     Guest memory(ram, st.st_size);
     static Hardware gpu(memory);
     const int every = argc > 2 ? atoi(argv[2]) : 10;
