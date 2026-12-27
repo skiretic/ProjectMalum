@@ -157,6 +157,9 @@ const uint8_t *command_line(uint64_t fdt, const char *key) {
 }
 
 #include "fan.h"
+#ifdef FAN
+#include "fuses.h"
+#endif
 
 /* "macos.thermal=" is a record from thermal_handover.py, in hexadecimal. The kext checks it (mt6893_safety_proto.hpp);
  * here it only gets to where the kext looks, behind the clock page. After set_clock(), which clears that memory. */
@@ -168,6 +171,9 @@ static void pass_thermal(uint64_t fdt) {
     *(volatile uint64_t *)(to + 8) = n;
     *(volatile uint64_t *)to = 0x444e483339383654ULL;   /* "T6893HND" */
     puts_("[loader] thermal record: "); hex(n); puts_(" bytes\n");
+#ifdef FAN
+    pass_fuses(fdt, to + 0x100);
+#endif
 }
 
 /* The page that stands in for a PL031: ApplePL031RTC reads the time from +0 when it starts. */

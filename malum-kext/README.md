@@ -262,6 +262,12 @@ microSD driver, USB and the amplifiers, and PSCI switches off. The same function
 restart. A driver with DMA of its own adds its stop function to `stop_devices()`. With a cable plugged in, the power chip starts
 the device again.
 
+A start without Linux, from the first bootloader, has no record from Linux, and nobody has set up the sensors. `loader.c` then passes the
+fuse values from the bootloader's device tree (`malum-boot/mt6893/fuses.h`), and the kext sets the sensors up itself (`mt6893_lvts.hpp`) and
+compares each with the board's sensor. The fan starts at full speed and slows down once the sensors are trusted. If the
+values are missing or damaged, it stays at full speed and only the board's sensor watches. The I2C buses get their timing from
+`set_up_buses()`. None of this has run on the device yet, only against a model.
+
 There is no sensor in the battery. No charger register is written: Linux's settings stay. `mt6893_i2c.hpp` and `mt6893_pmic.hpp` list
 everything that may be written over I2C and to the power chip, and are the only way to these buses: open a `Session`, which holds
 the bus until it ends. The speaker amplifiers are switched off at the start and read back.

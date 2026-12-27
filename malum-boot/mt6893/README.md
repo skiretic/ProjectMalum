@@ -20,6 +20,7 @@ at EL1, and flashes nothing.
 | `ramlog.h` | Layout of the RAM console page, with the watchdog's and the display's state |
 | `read_log.py` | Prints the RAM console after the watchdog has brought Linux back |
 | `thermal_handover.py` | Runs in Linux: prints the argument that passes the temperature sensors' calibration to macOS |
+| `fuses.h` | Part of `loader.c`: passes the chip's fuse values on when the first bootloader starts it without Linux |
 | `trace.S` | `--trace` build: early exceptions, panics and calls, copied out by a second core. Breaks user space |
 
 ## Status
