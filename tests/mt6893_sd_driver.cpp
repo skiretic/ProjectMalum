@@ -173,6 +173,8 @@ struct Card {
     uint32_t refuse_wide = 0u; /* 1: with an error bit, 2: without an answer */
     uint32_t state = 0u, error = 0u, width = 1u, read_at = 0u, write_at = 0u, power_cycles = 0u;
     bool high_speed = false, ddr = false, at_1v8 = false;
+    uint32_t count = 0u; /* CMD23 */
+    bool counted = false;
     uint32_t switching = 0u; /* to 1.8 V: 1 = lines low, waits for the clock to stop; 2 = stopped */
     uint64_t stopped_us = 0u;
 } g_card;
@@ -333,6 +335,10 @@ void execute(uint32_t raw) {
         g_data_block = (raw >> 16) & 0xFFFu;
     }
     g_card.error = 0u;
+    const uint32_t count = g_card.count; /* only for the very next command */
+    g_card.count = 0u;
+    if (count) CHECK(g_illegal_ok || (index == 25u && count == reg(kRegBlkNum)));
+    g_card.counted = count != 0u && index == 25u;
     switch (index) {
     case 0u: {
         g_card.state = 0u;
@@ -403,6 +409,11 @@ void execute(uint32_t raw) {
         return answer(status);
     }
     case 13u:
+        return answer(status);
+    case 23u:
+        if (g_card.state != 4u) return illegal();
+        CHECK(type == 1u && arg > 1u && arg <= 1024u);
+        g_card.count = arg;
         return answer(status);
     case 12u:
         CHECK(raw & (1u << 14));
@@ -503,7 +514,7 @@ void run_dma() {
         CHECK(at + bytes <= g_media.size());
         store(at, data, bytes);
         ++g_writes;
-        if (g_pending == 24u) start_program();
+        if (g_pending == 24u || g_card.counted) start_program();
     } else {
         std::memcpy(data, g_small, bytes);
     }
@@ -1329,6 +1340,22 @@ void test_scratch_test() {
     CHECK(!msdc::register_service() && logged("no write test") && g_write_commands == 0u);
 }
 
+void test_write_speed() {
+    using namespace model;
+    reset();
+    share_card("MALUM-SCRATCH");
+    g_boot_args += " malum_sd_write_speed=1";
+    const std::vector<uint8_t> before = g_media;
+    CHECK(!msdc::register_service() && !g_registered);
+    CHECK(logged("1024 blocks: ok") && logged("1024 blocks, not aligned: ok") &&
+          logged("1024 blocks, CMD23: ok") && !msdc::g_ctl.use_count);
+    CHECK(outside_unchanged(before) && !msdc::can_write());
+    reset();
+    share_card("macos"); /* never a real installation */
+    g_boot_args += " malum_sd_write_speed=1";
+    CHECK(!msdc::register_service() && logged("no speed test") && g_write_commands == 0u);
+}
+
 /* The window is wrong by one sector: the test must notice without writing anything out there. */
 void test_probes_do_not_write() {
     using namespace model;
@@ -1364,6 +1391,31 @@ IOReturn read_blocks(uint64_t block, uint64_t count) {
         std::memcmp(&model::g_media[24576u * 512u + block * 4096u], m.bytes.data(), m.bytes.size()) == 0;
     CHECK(r.status != kIOReturnSuccess || same);
     return r.status;
+}
+
+/* Writes with CMD23 instead of CMD12, with every kind of failure. */
+void test_counted_writes() {
+    using namespace model;
+    for (const uint32_t failing : {0u, 23u, 25u, 13u}) {
+        for (const Fault fault : {kNotReceived, kAnswerLost, kAnswerDamaged, kErrorBits}) {
+            reset();
+            share_card();
+            CHECK(msdc::register_service() && msdc::g_ctl.takes_count);
+            msdc::g_ctl.use_count = true;
+            g_illegal_ok = failing != 0u;
+            const std::vector<uint8_t> before = g_media;
+            uint32_t left = 1u, stops = 0u;
+            g_command_fault = [&](uint32_t index) {
+                stops += index == 12u;
+                return failing && index == failing && left && left-- ? fault : kNone;
+            };
+            CHECK(write_blocks(20u, 40u, 0x3Cu) == kIOReturnSuccess);
+            CHECK(outside_unchanged(before) && (failing || stops == 0u));
+            CHECK(write_blocks(90u, 1u, 0x3Du) == kIOReturnSuccess &&
+                  read_blocks(20u, 40u) == kIOReturnSuccess);
+            g_command_fault = nullptr;
+        }
+    }
 }
 
 void test_command_faults() {
@@ -1805,6 +1857,8 @@ int main() {
     test_write_errors();
     test_random_writes();
     test_scratch_test();
+    test_write_speed();
+    test_counted_writes();
     test_probes_do_not_write();
     test_command_faults();
     test_random_command_faults();

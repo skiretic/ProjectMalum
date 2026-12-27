@@ -277,27 +277,15 @@ static int test_command_words() {
         uint32_t raw, arg, blocks;
         bool app;
     };
-    const Good good[] = {{0x000u, 0u, 7u, false},
-                         {0x102u, 0u, 7u, false},
-                         {0x083u, 0u, 7u, false},
-                         {0x387u, 0xAAAA0000u, 7u, false},
-                         {0x088u, 0x1AAu, 7u, false},
-                         {0x109u, 0xAAAA0000u, 7u, false},
-                         {0x408Cu, 0u, 7u, false},
-                         {0x438Cu, 0u, 7u, false},
-                         {0x08Du, 0xAAAA0000u, 7u, false},
-                         {0x090u, 512u, 7u, false},
-                         {0x0B7u, 0xAAAA0000u, 7u, false},
-                         {0x086u, 2u, 7u, true},
-                         {0x086u, 0u, 7u, true},
-                         {0x4000008Bu, 0u, 7u, false},
-                         {0x1A9u, 0x40FF8000u, 7u, true},
-                         {0x000808B3u, 0u, 1u, true},
-                         {0x00400886u, 0x80FFFFF1u, 1u, false},
-                         {0x02000891u, 5u, 1u, false},
-                         {0x02001092u, 5u, 8u, false},
-                         {0x02002898u, 1000u, 1u, false},
-                         {0x02003099u, 1000u, 8u, false}};
+    const Good good[] = {
+        {0x000u, 0u, 7u, false},          {0x102u, 0u, 7u, false},      {0x083u, 0u, 7u, false},
+        {0x387u, 0xAAAA0000u, 7u, false}, {0x088u, 0x1AAu, 7u, false},  {0x109u, 0xAAAA0000u, 7u, false},
+        {0x408Cu, 0u, 7u, false},         {0x438Cu, 0u, 7u, false},     {0x08Du, 0xAAAA0000u, 7u, false},
+        {0x090u, 512u, 7u, false},        {0x097u, 8u, 7u, false},      {0x0B7u, 0xAAAA0000u, 7u, false},
+        {0x086u, 2u, 7u, true},           {0x086u, 0u, 7u, true},       {0x4000008Bu, 0u, 7u, false},
+        {0x1A9u, 0x40FF8000u, 7u, true},  {0x000808B3u, 0u, 1u, true},  {0x00400886u, 0x80FFFFF1u, 1u, false},
+        {0x02000891u, 5u, 1u, false},     {0x02001092u, 5u, 8u, false}, {0x02002898u, 1000u, 1u, false},
+        {0x02003099u, 1000u, 8u, false}};
     for (const Good &g : good) {
         CHECK(command_allowed(g.raw, g.arg, g.blocks, g.app, true, w));
         CHECK(!command_allowed(g.raw, g.arg, g.blocks, !g.app, true, w));
@@ -316,11 +304,15 @@ static int test_command_words() {
           !command_allowed(0x8Bu, 0u, 1u, false, true, w));
     CHECK(!command_allowed(0x086u, 1u, 1u, true, true, w) &&
           !command_allowed(0x090u, 1024u, 1u, false, true, w));
+    for (const uint32_t arg :
+         {0u, 1u, 1025u, 0x80000008u}) /* a count that no write of ours has, reliable write */
+        CHECK(!command_allowed(0x097u, arg, 1u, false, true, w));
+    CHECK(!command_allowed(0x097u, 8u, 1u, true, true, w)); /* ACMD23, erase in advance */
     for (uint32_t index = 0u; index < 64u;
          ++index) { /* no erase, lock, password or CSD commands in any shape */
         bool used = false;
         for (uint32_t ok :
-             {0u, 2u, 3u, 6u, 7u, 8u, 9u, 11u, 12u, 13u, 16u, 17u, 18u, 24u, 25u, 41u, 51u, 55u})
+             {0u, 2u, 3u, 6u, 7u, 8u, 9u, 11u, 12u, 13u, 16u, 17u, 18u, 23u, 24u, 25u, 41u, 51u, 55u})
             used = used || ok == index;
         for (uint32_t high = 0u; !used && high < 1024u; ++high)
             for (const bool app : {false, true})

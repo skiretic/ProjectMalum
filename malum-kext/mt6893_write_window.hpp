@@ -299,6 +299,8 @@ inline constexpr bool command_allowed(uint32_t raw, uint32_t arg, uint32_t block
         return plain(RespType::R1) || plain(RespType::R1b);
     case 16u:
         return plain(RespType::R1) && arg == kBlockSize;
+    case 23u: /* the block count of the next CMD25 */
+        return plain(RespType::R1) && arg > 1u && arg <= kMaxChunkBlocks;
     case 6u:
         return data(false, 64u) && one &&
                (arg == kSwitchToHighSpeed || arg == kSwitchToDdr50 || arg == kAskForDdr50);
