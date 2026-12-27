@@ -418,6 +418,8 @@ table of the device's unit, and checks that nothing outside macOS's partition ch
 | `malum_display_drag` | `0` | MT6893: so many seconds after the start, drag a selection on the desktop for 20 s with a mouse of its own, three times, and print the cost. For tests only. |
 | `malum_display_drag_x`, `malum_display_drag_y` | in the desktop's free area | MT6893: where that drag presses the button, in points; a window's title bar moves the window. For tests only. |
 | `malum_display_gpu` | `1` | MT6893: the Mali turns WindowServer's pictures onto the panel, with `malum_gpu=7`. `0`: the CPU does it. |
+| `malum_display_race` | `0` | MT6893, only with the simulated display: `1` takes the display's device tree node out of the registry for a second, the driver has to wait for it; `2` does not wait, which was the fault (WindowServer finds no display). |
+| `malum_gpu_apps` | `0` | MT6893, with `malum_gpu=7`: `1` lets the programs named in `mt6893_gpu_client.cpp` use the GPU next to WindowServer, `2` every program. Other values: WindowServer and root only. |
 | `malum_display_own_view` | `0` | MT6893: `1` maps the pictures that the CPU has to turn cached although the GPU draws them, and drops their cache lines before reading. Only once the GPU turns none itself. Wrong if a CPU also writes into them. |
 | `malum_display_test` | `0` | MT6893: for so many seconds, show a picture, a moving box and a moving pointer without WindowServer, then print the cost and return to the text console. |
 | `malum_pad` | `0` | `1` turns on the built-in gamepad. |
