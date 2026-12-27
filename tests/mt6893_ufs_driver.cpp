@@ -2,7 +2,9 @@
 /* Host test of the macOS part of the UFS driver: the real mt6893_ufs.cpp with a stand-in for the kernel, on
  * ufs_model.hpp. Memory has two sides, as on the device: what the CPU sees through its cache, and what the controller
  * sees. One host thread plays the callers and the collector in turn. With TEST_READ_ONLY it tests the build for the device. */
-#ifndef TEST_READ_ONLY
+#ifdef TEST_LINK_START
+#define MALUM_UFS_LINK_START
+#elif !defined(TEST_READ_ONLY)
 #define MALUM_UFS_WRITES
 #endif
 #include <algorithm>
@@ -449,6 +451,11 @@ void kpi_IOService_registerService(IOService *, IOOptionBits) {
 }
 
 namespace {
+#ifdef TEST_LINK_START
+constexpr bool kStarts = true;
+#else
+constexpr bool kStarts = false;
+#endif
 #ifdef TEST_READ_ONLY
 constexpr bool kReadOnly = true;
 #else
@@ -904,6 +911,39 @@ const std::vector<std::function<void(ufsmodel::Chip &)>> kNoLink = {
     }
 }
 
+/* What the link-start build has to do, with everything else open: reads go on, and nothing is ever written. */
+[[maybe_unused]] void link_restart_reads() {
+    uint32_t resets = 0;
+    for (uint64_t seed = 1; seed <= 12; ++seed) {
+        ChipRig r;
+        if (seed % 2) r.chip.after_shutdown();
+        CHECK(r.start((seed % 3 ? "" : kRead) + kCold));
+        const uint64_t offset = seed % 3 ? 0 : kFirst;
+        drv::g->core.policy.window.first = 0;
+        drv::g->core.policy.window.last = 65535;
+        drv::g->core.policy.window.open = true;
+        std::mt19937_64 rnd(seed);
+        r.m.fault = [&](const uint8_t *u) {
+            constexpr Fault all[] = {Fault::Fatal, Fault::LinkLost, Fault::PaInit, Fault::Drop, Fault::Busy};
+            return u[0] == 1 && u[16] != 0 && rnd() % 20 == 0 ? all[rnd() % 5] : Fault::None;
+        };
+        for (int i = 0; i < 200; ++i) {
+            const uint64_t blocks = rnd() % 32 + 1, at = rnd() % 30000;
+            const bool write = rnd() % 4 == 0;
+            IOMemoryDescriptor md{
+                nullptr, {{kBuffers + 0x4000, blocks * 4096}}, write ? kIODirectionOut : kIODirectionIn};
+            CHECK((whole(md, at, blocks, rnd() % 2) == 0) == !write);
+            if (!write) CHECK(shows(r, md, offset + at));
+            if (rnd() % 20 == 0) CHECK(flush() == kIOReturnIOError);
+        }
+        resets += drv::g->core.resets;
+        CHECK(r.m.starts >= drv::g->core.resets && !drv::g->core.policy.cold_start);
+        CHECK(r.m.writes == 0 && r.m.flushes == 0 && r.m.lun[2].cache.empty());
+        r.clean();
+    }
+    CHECK(resets > 40);
+}
+
 /* The build for the device does nothing of this, whatever the boot-args say. */
 [[maybe_unused]] void no_cold_start() {
     for (const auto &change : kNoLink) {
@@ -1130,7 +1170,7 @@ void checks() {
     }
     for (const std::string &args : {std::string(), kRead}) {
         Rig r;
-        CHECK(r.start(args) && logged("read-only build"));
+        CHECK(r.start(args) && logged(kStarts ? "link-start build, no data writes" : "read-only build"));
         const uint64_t offset = args.empty() ? 0 : kFirst;
         IOMemoryDescriptor in{nullptr, {{kBuffers, 8192}}, kIODirectionIn},
             out{nullptr, {{kBuffers, 8192}}, kIODirectionOut};
@@ -1156,10 +1196,15 @@ int main() {
     device();
     old_lines();
     quiesce();
+#ifdef TEST_LINK_START
+    cold_start();
+    link_restart_reads();
+#else
     no_cold_start();
+#endif
     interrupts();
     checks();
-    if (!g_failures) std::puts("mt6893_ufs_driver, read-only build: ok");
+    if (!g_failures) std::printf("mt6893_ufs_driver, %s build: ok\n", kStarts ? "link-start" : "read-only");
     return g_failures != 0;
 #endif
     what_macos_sees();

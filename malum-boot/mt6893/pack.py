@@ -269,12 +269,15 @@ def build_loader(t: Target, image_size: int, trace: bool, connsys: bool = False,
         return blob + bytes(-len(blob) % 64)
 
 
-def check_ufs_build(kc: bytes) -> None:
-    """The internal storage holds the firmware: only a kernel whose UFS driver is the read-only one may go to the device."""
+def check_ufs_build(kc: bytes, link_start: bool = False) -> None:
+    """The internal storage holds the firmware: only a kernel whose UFS driver cannot write data may go to the device, and
+    one that can start the link only if it was asked for."""
+    builds = (b"[UFS] read-only build", b"[UFS] link-start build, no data writes", b"[UFS] build with writes")
     if b"[UFS] build with writes" in kc:
         raise SystemExit("this kernel's UFS driver can write (build_mt6893_kext.py --ufs-writes): for QEMU only")
-    if b"[UFS] read-only build" not in kc:
-        raise SystemExit("this kernel does not say that its UFS driver is the read-only one")
+    if [text for text in builds if text in kc] != [builds[link_start]]:
+        raise SystemExit("this kernel's UFS driver is not the read-only build" if not link_start else
+                         "--ufs-link-start needs a kernel of build_mt6893_kext.py --ufs-link-start")
 
 
 def main() -> None:
@@ -297,6 +300,8 @@ def main() -> None:
                     "portrait, drawn straight to the panel, or a test pattern")
     ap.add_argument("--usb", type=Path, metavar="JSON",
                     help="usb.json of build_mt6893_kext.py: let macOS drive the USB port (not for QEMU)")
+    ap.add_argument("--ufs-link-start", action="store_true",
+                    help="mt6893: the kernel's UFS driver may start the link, which needs malum_ufs_cold=1 as well")
     ap.add_argument("--ufs-running", action="store_true", help="qemu-ufs: the loader brings up the link, as Linux would")
     ap.add_argument("--pad-test", action="store_true",
                     help="QEMU: feed gamepad, touchscreen and volume keys through the PL011 (tests/mt6893_pad_feed.py)")
@@ -350,7 +355,7 @@ def main() -> None:
     else:
         tc = unwrap_trustcache(blobs[0])
     if a.target == "mt6893":
-        check_ufs_build(kc)
+        check_ufs_build(kc, a.ufs_link_start)
     rd = a.ramdisk.read_bytes() if a.ramdisk else b""
     if len(tc) > KC_PA - PHYS_BASE or KC_PA + parse_macho_vm_span(kc) > DT_PA:
         raise SystemExit("the trust cache or the kernelcache does not fit its place")

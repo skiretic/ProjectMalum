@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: MIT
 /* The UFS driver as it is built for the device, without MALUM_UFS_WRITES: nothing but reads can reach the doorbell, even
  * with everything else in the driver set to allow writes. Which requests change a device is decided here, not with the
- * driver's own lists. */
+ * driver's own lists. With MALUM_UFS_LINK_START (ufs_link_start_test.cpp) the one exception is fDeviceInit during a cold
+ * start. */
 #ifdef MALUM_UFS_WRITES
 #error "this test is for the read-only build"
 #endif
@@ -18,6 +19,24 @@ static int g_failures = 0;
             ++g_failures;                                                                                    \
         }                                                                                                    \
     } while (0)
+
+#ifdef MALUM_UFS_LINK_START
+constexpr bool kStarts = true;
+#else
+constexpr bool kStarts = false;
+#endif
+constexpr const char *kName = kStarts ? "link-start" : "read-only";
+
+/* Set flag, fDeviceInit, index and selector 0, and nothing in any other field. */
+static bool device_init(const uint8_t *u, uint32_t direction) {
+    uint8_t want[32] = {};
+    want[0] = 0x16;
+    want[3] = u[3];
+    want[5] = 0x81;
+    want[12] = 0x06;
+    want[13] = 0x01;
+    return direction == 0 && !std::memcmp(u, want, 32);
+}
 
 /* JESD220E: the requests without any effect on stored data, settings or the boot unit. */
 static bool harmless(const uint8_t *u, uint32_t direction) {
@@ -42,9 +61,11 @@ static Policy everything_open() {
 static void guard() {
     std::mt19937_64 rnd(1);
     const uint64_t d = 0x1C0001000ULL;
-    uint64_t passed = 0, writes = 0;
-    Policy open = everything_open(), unknown = open;
+    uint64_t passed = 0, writes = 0, inits = 0;
+    Policy open = everything_open(), unknown = open, warm = open;
     unknown.unit = kNoUnit;
+    warm.cold_start = false;
+    const Policy *policies[] = {&open, &open, &open, &unknown, &warm};
     const Direction dirs[] = {Direction::None, Direction::ToDevice, Direction::ToHost};
     for (uint32_t round = 0; round < 12000000; ++round) {
         Upiu u{};
@@ -83,23 +104,66 @@ static void guard() {
                                      : Direction::None;
         TransferEntry e = transfer_entry(d, dir, segments);
         if (rnd() % 8 == 0) e.word[rnd() % 8] ^= 1u << (rnd() % 32);
-        const bool ok = !refuse(e, u, 1, d, segments, segments ? bytes : 0, rnd() % 8 ? open : unknown);
-        const bool changes = !harmless(u.byte, e.word[0] >> 25 & 3u);
-        CHECK(!(ok && changes));
+        if (rnd() % 200 == 0) { /* fDeviceInit, now and then with one wrong bit */
+            u = query_upiu(1, Query::SetFlag, 1, 0);
+            if (rnd() % 2) u.byte[rnd() % 32] ^= static_cast<uint8_t>(1u << (rnd() % 8));
+        }
+        const Policy &p = *policies[rnd() % 5];
+        const uint32_t way = e.word[0] >> 25 & 3u;
+        const bool ok = !refuse(e, u, 1, d, segments, segments ? bytes : 0, p);
+        const bool init = device_init(u.byte, way);
+        CHECK(!ok || harmless(u.byte, way) || (kStarts && p.cold_start && init));
+        inits += ok && init;
         passed += ok;
         writes += u.byte[0] == 1 && u.byte[16] == 0x2A;
     }
-    std::printf("read-only guard: %llu of 12000000 passed, all reads; %llu WRITE(10) refused\n",
-                static_cast<unsigned long long>(passed), static_cast<unsigned long long>(writes));
+    std::printf("%s guard: %llu of 12000000 passed, all reads but %llu fDeviceInit; %llu WRITE(10) refused\n",
+                kName, static_cast<unsigned long long>(passed), static_cast<unsigned long long>(inits),
+                static_cast<unsigned long long>(writes));
+    CHECK(kStarts ? inits > 1000 : inits == 0);
     CHECK(passed > 100000 && writes > 100000);
     CHECK(refuse(transfer_entry(d, Direction::None, 0), command_upiu(1, 2, Direction::None, 0, 0x35), 1, d, 0,
                  0, open));
-    CHECK(
-        refuse(transfer_entry(d, Direction::None, 0), query_upiu(1, Query::SetFlag, 1, 0), 1, d, 0, 0, open));
+    /* Every query with every target: write descriptor, write attribute, set, clear and toggle flag among them. */
+    for (const Policy *p : {&open, &warm})
+        for (uint32_t op = 0; op < 256; ++op)
+            for (uint32_t idn = 0; idn < 256; ++idn)
+                for (uint32_t index : {0u, 1u})
+                    for (uint32_t function : {0x01u, 0x81u}) {
+                        Upiu u = query_upiu(1, static_cast<Query>(op), static_cast<uint8_t>(idn),
+                                            static_cast<uint8_t>(index));
+                        u.byte[5] = static_cast<uint8_t>(function);
+                        const bool read = function == 0x01 && (op == 1 || op == 3 || op == 5);
+                        const bool init =
+                            kStarts && p->cold_start && function == 0x81 && op == 6 && idn == 1 && index == 0;
+                        CHECK(!refuse(transfer_entry(d, Direction::None, 0), u, 1, d, 0, 0, *p) ==
+                              (read || init));
+                    }
+    /* Every SCSI command, with data in each direction. */
+    for (uint32_t op = 0; op < 256; ++op)
+        for (Direction dir : dirs) {
+            Upiu u = command_upiu(1, 2, dir, dir == Direction::None ? 0 : 4096, static_cast<uint8_t>(op));
+            put16(u.byte + 23, 1);
+            const bool ok = !refuse(transfer_entry(d, dir, dir != Direction::None), u, 1, d,
+                                    dir != Direction::None, dir == Direction::None ? 0 : 4096, open);
+            CHECK(!ok || (op == 0x28 && dir == Direction::ToHost));
+        }
     for (uint32_t c = 0; c < 256; ++c)
         for (uint32_t id = 0; id < 65536; ++id)
-            CHECK(uic_allowed(c, id << 16, id % 5, true) == (c == 1 || c == 3));
-    CHECK(!cold_start_allowed(true));
+            for (uint32_t value : {0u, 1u, 2u, 3u, 0x11u, 8191u, 32767u, 65535u}) {
+                const bool get = c == 1 || c == 3;
+                /* Gear, lanes, termination, series, adapt, mode, timeouts, LCC, and four of MediaTek's. */
+                const bool link = id == 0x155E || id == 0x1560 || id == 0x1568 || id == 0x1569 ||
+                                  id == 0x156A || id == 0x1571 || id == 0x1580 || id == 0x1583 ||
+                                  id == 0x1584 || id == 0x15D4 || (id >= 0x15B0 && id <= 0x15B5) ||
+                                  (id >= 0xD041 && id <= 0xD043) || id == 0xD0A1 || id == 0xD0A6 ||
+                                  id == 0xD0A8;
+                CHECK(uic_allowed(c, id << 16, value, false) == get);
+                const bool ok = uic_allowed(c, id << 16, value, true);
+                CHECK(!ok || get || (kStarts && (c == 0x16 || (c == 2 && link))));
+                CHECK(ok || !get);
+            }
+    CHECK(cold_start_allowed(true) == kStarts && !cold_start_allowed(false));
 }
 
 static ufsmodel::Model *g_model;
@@ -143,9 +207,17 @@ static void core() {
         c.release(s);
     }
     CHECK(!c.submit_flush(c.acquire()) && m.flushes == 0);
-    m.is |= 1u << 16; /* a fatal error: the link cannot be started again, and no flag is set on the way */
+    m.is |= 1u << 16; /* a fatal error: the link cannot be started again, and no flag is set on the way,
+                          * but in the link-start build */
     (void)c.poll();
-    CHECK(c.dead && !m.init_flag && m.hce == 0 && m.starts == 0);
+    if (kStarts) {
+        CHECK(!c.dead && m.initialised && !m.init_flag && m.starts == 1 && !c.policy.cold_start);
+        const int s = c.acquire(); /* and still no write */
+        CHECK(c.add_segment(s, base + 0x100000, 4096) && !c.submit(s, true, false, 5000, 1));
+        CHECK(!c.submit_flush(s) && m.flushes == 0);
+    } else {
+        CHECK(c.dead && !m.init_flag && m.hce == 0 && m.starts == 0);
+    }
     CHECK(m.writes == 0 && m.stray == 0 && m.bad == 0);
     for (const auto &l : m.lun)
         CHECK(l.cache.empty() && l.stable.empty());
@@ -154,6 +226,6 @@ static void core() {
 int main() {
     guard();
     core();
-    if (!g_failures) std::puts("ufs_read_only_test: ok");
+    if (!g_failures) std::printf("%s build: ok\n", kName);
     return g_failures != 0;
 }

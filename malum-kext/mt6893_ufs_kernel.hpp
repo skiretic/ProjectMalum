@@ -34,7 +34,7 @@ struct KernelHost {
         klog("[UFS] %s: %#llx %#llx\n", text, a, b);
     }
 
-#ifdef MALUM_UFS_WRITES
+#if defined(MALUM_UFS_WRITES) || defined(MALUM_UFS_LINK_START)
     const MmioRegion &block(Block b) const noexcept {
         return b == Block::Topckgen ? top : b == Block::Infracfg ? infra : b == Block::Phy ? phy : regs;
     }

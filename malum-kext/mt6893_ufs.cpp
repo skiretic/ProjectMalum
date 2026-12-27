@@ -622,7 +622,7 @@ bool choose_disk(bool scratch) noexcept {
     }
     WriteWindow window;
     const char *why = "malum_ufs_read or malum_ufs_write is not one partition GUID";
-    if (arg == DiskArg::Write && kReadOnlyBuild)
+    if (arg == DiskArg::Write && !kWriteBuild)
         why = "this build is read only";
     else if (arg != DiskArg::Invalid)
         why = read_window(wanted, window);
@@ -958,8 +958,9 @@ bool register_service() noexcept {
     int gear = static_cast<int>(kMaxGear);
     if (kpi_PE_parse_boot_argn("malum_ufs_gear", &gear, sizeof(gear)) && (gear < 0 || gear > 4)) gear = 0;
     host.max_gear = static_cast<uint32_t>(gear);
-    klog(kReadOnlyBuild ? "[UFS] read-only build\n"
-                        : "[UFS] build with writes\n"); /* pack.py looks for the texts */
+    klog(kWriteBuild       ? "[UFS] build with writes\n"
+         : kLinkStartBuild ? "[UFS] link-start build, no data writes\n"
+                           : "[UFS] read-only build\n"); /* pack.py looks for the texts */
     if (cold && !host.restart) klog("[UFS] this build does not start a link\n");
     if (!generic && !host.link_from_linux()) {
         if (!host.restart) return false;

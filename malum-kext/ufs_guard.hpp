@@ -9,8 +9,11 @@
  * descriptor or attribute writes, and of the flags only fDeviceInit during a cold start. A cold start may also set
  * attributes of this end of the link, which is no storage (uic_allowed()).
  *
- * Without MALUM_UFS_WRITES, which is the default and the only build that malum-boot/mt6893/pack.py puts into a device
- * image, even these two are gone, with the cache flush and the link startup: only_reads() lets nothing pass but reads. */
+ * There are three builds, and only the first two may go to the device (malum-boot/mt6893/pack.py):
+ *   - the default: even these two are gone, with the cache flush and the link startup. only_reads() lets nothing pass but
+ *     reads.
+ *   - MALUM_UFS_LINK_START: the same, and a cold start with its link commands and fDeviceInit.
+ *   - MALUM_UFS_WRITES: everything above, for QEMU. */
 
 #include <stddef.h>
 #include <stdint.h>
@@ -23,10 +26,18 @@ namespace malum::ufs {
 using mt6893_msdc::Guid;
 using mt6893_msdc::WriteWindow;
 
+#if defined(MALUM_UFS_WRITES) && defined(MALUM_UFS_LINK_START)
+#error "one build either writes or is for the device"
+#endif
 #ifdef MALUM_UFS_WRITES
-inline constexpr bool kReadOnlyBuild = false;
+inline constexpr bool kWriteBuild = true;
 #else
-inline constexpr bool kReadOnlyBuild = true;
+inline constexpr bool kWriteBuild = false;
+#endif
+#ifdef MALUM_UFS_LINK_START
+inline constexpr bool kLinkStartBuild = true;
+#else
+inline constexpr bool kLinkStartBuild = false;
 #endif
 
 inline constexpr uint8_t kNoUnit = 0xFFu;
@@ -64,6 +75,14 @@ inline constexpr bool only_reads(const TransferEntry &e, const Upiu &u) noexcept
            (b[16] == kTestUnitReady || b[16] == kInquiry || b[16] == kReadCapacity10 || b[16] == kRead10);
 }
 
+/* Setting fDeviceInit, which only asks the device to finish its start. The device clears it by itself. */
+inline constexpr bool is_device_init(const TransferEntry &e, const Upiu &u) noexcept {
+    const uint8_t *b = u.byte;
+    return (e.word[0] >> 25 & 3u) == static_cast<uint32_t>(Direction::None) && b[0] == kQueryRequest &&
+           b[5] == 0x81u && b[12] == static_cast<uint8_t>(Query::SetFlag) && b[13] == kFlagDeviceInit &&
+           zero(b, 14u, kUpiuBytes);
+}
+
 /* Null if the request may go out, or why not. `descriptor` is the address that belongs to this tag, `segments` and
  * `data_bytes` what the driver put into its segment table. */
 inline constexpr const char *refuse(const TransferEntry &e, const Upiu &u, uint32_t tag, uint64_t descriptor,
@@ -76,7 +95,8 @@ inline constexpr const char *refuse(const TransferEntry &e, const Upiu &u, uint3
                         : segments == 0u && data_bytes == 0u;
     };
     const uint8_t *b = u.byte;
-    if (kReadOnlyBuild && !only_reads(e, u)) return "NOT A READ, in a read-only build";
+    if (!kWriteBuild && !only_reads(e, u) && !(kLinkStartBuild && policy.cold_start && is_device_init(e, u)))
+        return kLinkStartBuild ? "NOT A READ, in the link-start build" : "NOT A READ, in a read-only build";
     if (b[3] != tag || tag >= kMaxSlots) return "wrong tag";
 
     if (b[0] == kNopOut) {
@@ -177,9 +197,9 @@ inline constexpr const char *refuse(const TaskEntry &t, const Policy &policy) no
     return nullptr;
 }
 
-/* A cold start resets the device, starts the link and sets fDeviceInit. It is not for the read-only build. */
+/* A cold start resets the device, starts the link and sets fDeviceInit. It is not in the default build. */
 inline constexpr bool cold_start_allowed(bool wanted) noexcept {
-    return wanted && !kReadOnlyBuild;
+    return wanted && (kWriteBuild || kLinkStartBuild);
 }
 
 /* Link commands. Attributes are set only during a cold start, only at this end of the link, and only these: all are
