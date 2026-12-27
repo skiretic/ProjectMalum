@@ -278,6 +278,8 @@ void copier(void *) noexcept {
             if (!g.copying) continue;
         }
         const uint64_t started = now_usec();
+        if (g.picture.own_view)
+            cpu_cache_clean_inv(const_cast<uint8_t *>(g.picture.image.pixels), g.picture.image.pitch * g.picture.image.height);
         const Damage changed = take_over(g.picture);
         g.picture.release(g.picture.surface, g.picture.mapping);
         const uint64_t compared = now_usec();

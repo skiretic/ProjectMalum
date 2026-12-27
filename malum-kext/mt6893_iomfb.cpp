@@ -10,6 +10,7 @@
 #include "display_modes.hpp"
 #include "display_swap.hpp"
 #include "mt6893_display.hpp"
+#include "mt6893_hid.hpp"
 #include "v3d_service_class.hpp"
 
 namespace malum::mt6893_iomfb {
@@ -74,14 +75,41 @@ void release_surface(void *surface, void *mapping) noexcept {
     kpi_OSObject_release(static_cast<const OSObject *>(surface));
 }
 
+uint32_t memory_attribute(const void *at) noexcept;
+
+/* malum_display_own_view=1: map uncached pictures cached, for when somebody else than the CPU draws them. Their lines are
+ * dropped before we read (mt6893_display.cpp). XNU keeps one attribute for each page: this makes the clients' mappings cached,
+ * too, seen in QEMU (0x44 before, 0xff after). So it is right only while no CPU writes into the picture: a line written there
+ * would later go over what the GPU drew. */
+IOMemoryMap *own_view(IOMemoryDescriptor *memory) noexcept {
+    static int32_t wanted = -1;
+    static uint32_t told = 0u;
+    if (wanted < 0) wanted = mt6893_hid::number_arg("malum_display_own_view", 0) != 0;
+    if (!wanted) return nullptr;
+    const auto at = [](IOMemoryMap *m) {
+        return m ? memory_attribute(reinterpret_cast<const void *>(kpi_IOMemoryMap_getVirtualAddress(m))) : 0u;
+    };
+    IOMemoryMap *usual = told < 6u ? kpi_IOMemoryDescriptor_map(memory, 0u) : nullptr;
+    const uint32_t before = at(usual);
+    IOMemoryMap *own = kpi_IOMemoryDescriptor_map(memory, kIOMapCopybackCache);
+    if (usual) {
+        ++told;
+        klog("[MT6893-DISP] own view: the usual one %#x before and %#x after, ours %#x\n", before, at(usual), at(own));
+        kpi_OSObject_release(reinterpret_cast<const OSObject *>(usual));
+    }
+    return own;
+}
+
 /* The surface mapped and in use, until p.release(). False: nothing is held. */
-bool open_surface(task_t task, uint32_t id, disp::Picture &p) noexcept {
+bool open_surface(task_t task, uint32_t id, disp::Picture &p, bool desktop = false) noexcept {
     IOSurfaceRoot *root = surface_root();
     IOSurface *surface = root ? kpi_IOSurfaceRoot_lookupSurface(root, id, task) : nullptr;
     if (!surface) return false;
     kpi_IOSurface_increment_use_count(surface);
     IOMemoryDescriptor *memory = kpi_IOSurface_getMemoryDescriptor(surface);
-    IOMemoryMap *mapping = memory ? kpi_IOMemoryDescriptor_map(memory, 0u) : nullptr;
+    IOMemoryMap *mapping = memory && desktop ? own_view(memory) : nullptr;
+    p.own_view = mapping != nullptr;
+    if (!mapping && memory) mapping = kpi_IOMemoryDescriptor_map(memory, 0u);
     p.release = release_surface;
     p.surface = surface;
     p.mapping = mapping;
@@ -145,7 +173,7 @@ IOReturn submit(void *self, const void *record, uint32_t bytes) noexcept {
     }
 
     disp::Picture p;
-    if (!open_surface(c.task, swap.desktop.surface, p)) return kIOReturnNotFound;
+    if (!open_surface(c.task, swap.desktop.surface, p, true)) return kIOReturnNotFound;
     p.source = swap.desktop.source;
     if (p.source.width <= 0 || p.source.height <= 0)
         p.source = {0, 0, static_cast<int32_t>(p.image.width), static_cast<int32_t>(p.image.height)};
