@@ -7,6 +7,8 @@
  *   bool start(bool record);  bool tick(bool record);  void stop(bool record);  void rest();  bool quiesce();
  *   bool position(bool record, uint32_t &frame);
  *   int32_t *ring(bool record);  void wrote(uint32_t first, uint32_t count);  void will_read(uint32_t first, uint32_t count);
+ *   void alive(bool sounds);         at every turn; Guard watches it from another thread
+ *   bool silenced();                 Guard has fired
  *   jack::State plug();  uint64_t now_us();  void sleep_ms(uint32_t);
  *   void show(const char *big, const char *big2);  void say(const char *format, ...) */
 
@@ -22,6 +24,7 @@ enum class Do : uint8_t {
     Plug,     /* silence until the jack is as wanted, or the time is over */
     PlugBeep, /* the same with short tones */
     Cut,      /* the tone, and after a second the stop of a halt, which is for good: last */
+    Hang, /* the tone, and after a second this thread does nothing for five: Guard must end the tone. Last, too */
     Record,
 };
 inline constexpr uint8_t kLeft = 1u, kRight = 2u, kBoth = 3u;
@@ -102,6 +105,12 @@ inline constexpr Step kMicrophone[] = {
     {"BE QUIET", "AGAIN", Do::Record, 6u},
 };
 
+/* The headphones first: whoever tests the speakers wants to know that this works. */
+inline constexpr Step kHang[] = {
+    {"HEADPHONES IN", "NOT ON EARS", Do::Plug, 45u, 0u, kBoth, kPlugged},
+    {"TONE STOPS", "AFTER A MOMENT", Do::Hang, 5u, 4u},
+};
+
 struct Script {
     const Step *steps;
     uint32_t count;
@@ -110,7 +119,7 @@ template <uint32_t N> constexpr Script script_of(const Step (&steps)[N]) noexcep
     return {steps, N};
 }
 inline constexpr Script kScripts[] = {script_of(kJackEmpty), script_of(kJackPlugged), script_of(kHeadphones),
-                                      script_of(kSpeakers), script_of(kMicrophone)};
+                                      script_of(kSpeakers),  script_of(kMicrophone),  script_of(kHang)};
 inline constexpr uint32_t kTests = sizeof(kScripts) / sizeof(kScripts[0]);
 
 inline constexpr const char *name_of(jack::State s) noexcept {
@@ -125,6 +134,25 @@ inline constexpr int32_t word(uint64_t frame, uint32_t gain, uint32_t cap, bool 
     const int32_t v = limit_sample(s, cap) * kUnused;
     return coarse ? v / kCoarse * kCoarse : v;
 }
+
+/* If the thread that plays stands still, the ring repeats what is in it until the watchdog resets the machine, at the
+ * run's limit if everything else goes on. This, in a thread of its own, says when to silence the hardware. */
+class Guard {
+  public:
+    static constexpr uint32_t kHangUs = 1000000u;
+    bool hangs(uint32_t beat, bool sounds, uint64_t now_us) noexcept {
+        if (!sounds || beat != beat_) {
+            beat_ = beat;
+            since_ = now_us;
+            return false;
+        }
+        return now_us - since_ >= kHangUs;
+    }
+
+  private:
+    uint32_t beat_ = 0u;
+    uint64_t since_ = 0u;
+};
 
 template <class Out> class Runner {
   public:
@@ -171,6 +199,7 @@ template <class Out> class Runner {
     void halt(bool record) noexcept {
         (record ? recording_ : playing_) = false;
         out_.stop(record);
+        out_.alive(false);
     }
 
     /* The ring from where it has been written to kAhead before the hardware. */
@@ -252,6 +281,7 @@ template <class Out> class Runner {
         if (!out_.position(record, seen_)) return fail(record, 0u);
         written_ = (seen_ + kLead) % kRingFrames;
         const auto pump = [&](uint32_t wanted) noexcept {
+            out_.alive(level != 0u);
             out_.sleep_ms(kTickMs);
             const uint32_t before_ms = now_ms;
             now_ms = static_cast<uint32_t>((out_.now_us() - start) / 1000u);
@@ -289,12 +319,24 @@ template <class Out> class Runner {
                                : "AUDIO TEST: THE STREAM WAS NOT CUT, somebody holds the driver\n");
                 playing_ = false;
                 dead_ = true;
+                out_.alive(false);
                 out_.sleep_ms(4000u);
                 return ended;
+            }
+            if (s.what == Do::Hang && now_ms >= 1000u) {
+                for (uint32_t slept = 0u; slept < length_ms; slept += kTickMs)
+                    out_.sleep_ms(kTickMs);
+                const bool silenced = out_.silenced();
+                out_.say("AUDIO TEST: hung on purpose, the guard %s\n",
+                         silenced ? "ended the tone" : "DID NOTHING");
+                halt(false);
+                dead_ = true;
+                return silenced;
             }
         }
         for (uint32_t end = now_ms + kDrainMs; level != 0u && now_ms < end;)
             if (!pump(0u)) return fail(record, now_ms);
+        out_.alive(false);
         const uint32_t ran_ms = static_cast<uint32_t>((out_.now_us() - running) / 1000u);
         out_.say("AUDIO TEST: %u frames in %u ms, late %u times; the jack: %s, %u changes\n",
                  static_cast<uint32_t>(frames), ran_ms, late_, name_of(last), changes);

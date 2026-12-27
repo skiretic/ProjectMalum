@@ -38,8 +38,14 @@ struct Model {
         int step;
     };
     std::vector<Heard> heard;
+    Guard guard;
+    uint32_t beat = 0u;
+    bool sounds = false, muted = false, guarded = true;
     std::string log;
 
+    void watch() {
+        if (guarded && guard.hangs(beat, sounds, us)) muted = true;
+    }
     void pass(uint64_t us_more) {
         us += us_more;
         for (int r = 0; r < 2; ++r) {
@@ -48,7 +54,8 @@ struct Model {
                 moved[r] += 1000000u / 48000u + (read % 6u != 0u);
                 const uint32_t at = static_cast<uint32_t>(read % kRingFrames);
                 if (r == 0)
-                    heard.push_back({rings[0][2u * at], rings[0][2u * at + 1u], number});
+                    heard.push_back(
+                        {muted ? 0 : rings[0][2u * at], muted ? 0 : rings[0][2u * at + 1u], number});
                 else
                     rings[1][2u * at] = tone(read) / (number == 2 ? 1 : 100),
                                   rings[1][2u * at + 1u] = 12345678;
@@ -93,7 +100,20 @@ struct Model {
         return now;
     }
     uint64_t now_us() { return us; }
-    void sleep_ms(uint32_t ms) { pass(ms * 1000u + (late && ++sleeps % 100u == 0u ? 300000u : 0u)); }
+    void alive(bool now_sounds) {
+        ++beat;
+        sounds = now_sounds;
+    }
+    bool silenced() const { return muted; }
+    void sleep_ms(uint32_t ms) {
+        if (guarded)
+            for (; ms > 100u; ms -= 100u) {
+                pass(100000u);
+                watch();
+            }
+        watch();
+        pass(ms * 1000u + (late && ++sleeps % 100u == 0u ? 300000u : 0u));
+    }
     void show(const char *big, const char *big2) {
         char row[malum::mt6893_guide::kBannerColumns + 1u];
         CHECK(malum::mt6893_guide::banner_row(big, 0u, row) &&
@@ -148,12 +168,12 @@ static Sound sound_of(const Model &m, int step) {
 }
 
 static void scripts() {
-    CHECK(kTests == 5u);
+    CHECK(kTests == 6u);
     for (const Script &s : kScripts) {
         CHECK(s.count <= 32u);
         for (uint32_t i = 0; i < s.count; ++i) {
             CHECK(s.steps[i].level <= 4u && s.steps[i].seconds != 0u);
-            CHECK(s.steps[i].what != Do::Cut || i + 1u == s.count);
+            CHECK((s.steps[i].what != Do::Cut && s.steps[i].what != Do::Hang) || i + 1u == s.count);
         }
     }
     for (uint32_t gain = 0; gain <= 9000u; gain += 500u)
@@ -223,6 +243,26 @@ static void jack_steps() {
     CHECK(on_speakers.logged("the jack should be empty") && on_speakers.logged("not clear"));
 }
 
+static void hang() {
+    Model m;
+    play(m, 6u);
+    CHECK(m.logged("2 of 2 steps ok") && m.muted);
+    const Sound tone = sound_of(m, 2);
+    CHECK(tone.left > 60000000 && tone.frames > 85000u &&
+          tone.frames < 105000u); /* one second and one more */
+    Model alone;
+    alone.guarded = false;
+    play(alone, 6u);
+    CHECK(alone.logged("DID NOTHING") && sound_of(alone, 2).frames > 5u * 47000u);
+    for (uint32_t test = 1; test <= 5u; ++test) { /* it never fires in a test that runs */
+        Model good;
+        good.now = good.next = test == 2u ? kPlugged : kEmpty;
+        good.show_ms = 2500u;
+        play(good, test);
+        CHECK(!good.muted && !good.logged("NOT OK"));
+    }
+}
+
 static void errors() {
     for (int step = 1; step <= 5; ++step) { /* the stream fails: nothing more is played */
         Model m;
@@ -255,5 +295,6 @@ int main() {
     jack_steps();
     errors();
     microphone();
+    hang();
     std::puts("mt6893 audio steps: ok");
 }

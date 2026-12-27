@@ -1,4 +1,4 @@
-/* malum_audio_test=1 to 5: the hands-on audio test (mt6893_audio_steps.hpp) on the real hardware, or with malum_audio_sim=1
+/* malum_audio_test=1 to 6: the hands-on audio test (mt6893_audio_steps.hpp) on the real hardware, or with malum_audio_sim=1
  * on none, to look at its text and timing in QEMU. There is no audio device for CoreAudio then. At its end the machine
  * restarts. */
 
@@ -9,6 +9,7 @@
 #include "mt6893_audio_steps.hpp"
 #include "mt6893_audio_test.hpp"
 #include "mt6893_guide.hpp"
+#include "mt6893_safety.hpp"
 #include "vma2_kpi.hpp"
 
 extern "C" int kpi_reboot_kernel(int howto, const char *message);
@@ -19,6 +20,12 @@ namespace {
 constexpr uint32_t kStartMs = 45000u; /* the console is quiet by then */
 constexpr uint32_t kFrameBytes = 8u, kRingBytes = kRingFrames * kFrameBytes;
 constexpr IOOptionBits kPhysicallyContiguous = 0x10u;
+
+uint32_t g_test = 0u, g_cap = 0u;
+bool g_real = false;
+/* Between the thread that plays and the guard's; all atomic. */
+uint32_t g_beat = 0u;
+bool g_sounds = false, g_silenced = false, g_over = false;
 
 struct Memory {
     IOBufferMemoryDescriptor *descriptor = nullptr;
@@ -48,6 +55,11 @@ struct Common {
     }
     void wrote(uint32_t first, uint32_t count) noexcept { clean(false, first, count); }
     void will_read(uint32_t first, uint32_t count) noexcept { clean(true, first, count); }
+    void alive(bool sounds) noexcept {
+        __atomic_store_n(&g_sounds, sounds, __ATOMIC_RELEASE);
+        (void)__atomic_add_fetch(&g_beat, 1u, __ATOMIC_RELEASE);
+    }
+    bool silenced() noexcept { return __atomic_load_n(&g_silenced, __ATOMIC_ACQUIRE); }
     uint64_t now_us() noexcept { return now_usec(); }
     void sleep_ms(uint32_t ms) noexcept { kpi_IOSleep(ms); }
     void show(const char *big, const char *big2) noexcept {
@@ -109,9 +121,6 @@ struct Simulated : Common {
     }
 };
 
-uint32_t g_test = 0u, g_cap = 0u;
-bool g_real = false;
-
 template <class Out> void run() noexcept {
     Out out;
     if (!out.rings[0].make() || !out.rings[1].make()) {
@@ -122,13 +131,36 @@ template <class Out> void run() noexcept {
     runner.run(kScripts[g_test - 1u]);
 }
 
+/* The gain field needs no lock, so whatever the other thread holds, this ends the sound. Then the amplifiers, for good.
+ * True: it has fired. */
+bool guard_turn(Guard &watch) noexcept {
+    const bool sounds = __atomic_load_n(&g_sounds, __ATOMIC_ACQUIRE);
+    if (!watch.hangs(__atomic_load_n(&g_beat, __ATOMIC_ACQUIRE), sounds, now_usec())) return false;
+    if (g_real) hw::mute();
+    const bool off = !g_real || mt6893_safety::amplifiers_off(1000u, true);
+    __atomic_store_n(&g_silenced, true, __ATOMIC_RELEASE);
+    klog("AUDIO TEST: THE TEST HANGS: silenced, amplifiers %s\n", off ? "off" : "NOT CONFIRMED OFF");
+    return true;
+}
+
+void guard(void *) noexcept {
+    Guard watch;
+    while (!__atomic_load_n(&g_over, __ATOMIC_ACQUIRE) && !guard_turn(watch))
+        kpi_IOSleep(100u);
+}
+
 void thread(void *) noexcept {
     kpi_IOSleep(kStartMs);
     klog("AUDIO TEST %u%s, at most %u of 65536\n", g_test, g_real ? "" : " (simulated)", g_cap);
+    if (!kpi_IOCreateThread(guard, nullptr)) {
+        klog("AUDIO TEST: no guard, no test\n");
+        return;
+    }
     if (g_real)
         run<Real>();
     else
         run<Simulated>();
+    __atomic_store_n(&g_over, true, __ATOMIC_RELEASE);
     kpi_IOSleep(3000u);
     const int rc = kpi_reboot_kernel(0, "audio test"); /* the watchdog does it if this hangs */
     klog("AUDIO TEST: the restart was refused (%d)\n", rc);

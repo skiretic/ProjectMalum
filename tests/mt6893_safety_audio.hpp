@@ -147,13 +147,15 @@ static void audio_test() {
     make_up(settings);
     const std::string property(reinterpret_cast<const char *>(settings), sizeof(settings));
     const uint32_t left = 7u << 16 | 0x58u << 8 | 1u, right = 7u << 16 | 0x5Au << 8 | 1u;
-    constexpr const char *kArgs[] = {"malum_audio_jack=2", "malum_audio_jack=2", "malum_audio_jack=2", "",
-                                     ""};
+    constexpr const char *kJack = "malum_audio_jack=2";
+    constexpr const char *kArgs[test::kTests] = {kJack, kJack, kJack, "", "", kJack};
     for (uint32_t number = 1u; number <= test::kTests; ++number) {
         fresh_audio(kArgs[number - 1u], property);
         if (number == 2u) model::g_pmic[0x26BCu] = 0u;
         CHECK(hw::open());
         uint32_t spoke = 0u, before = 0u;
+        test::Guard watch;
+        test::g_sounds = test::g_silenced = false;
         model::g_nap = [&] {
             const bool on = model::g_chip[left] != 0u || model::g_chip[right] != 0u;
             const uint32_t gain = model::reg(model::kAfe + 0x10Cu) >> 16;
@@ -165,12 +167,14 @@ static void audio_test() {
             CHECK(!on || (number == 4u && model::g_pmic[0x26BCu] != 0u) || ++before < 5u);
             if (!on) before = 0u;
             spoke += on;
-            CHECK(gain <= 8000u);
+            CHECK(gain <= 8000u && (!test::g_silenced || gain == 0u));
+            if (!test::g_silenced) (void)test::guard_turn(watch);
         };
         test::g_test = number, test::g_real = true, test::g_cap = 2000u;
         test::run<test::Real>();
         model::g_nap = nullptr;
         CHECK(logged("steps ok") && model::g_log.find("NOT OK") == std::string::npos);
+        CHECK(test::g_silenced == (number == 6u) && hw::g_kernel.muted == (number == 6u));
         CHECK((spoke != 0u) == (number == 4u) && model::g_chip[left] == 0u && model::g_chip[right] == 0u);
         CHECK(model::reg(model::kAfe + 0x10Cu) == 0u && (model::g_pmic[0x2588u] & 0x4FFFu) == 0u);
     }
