@@ -657,4 +657,35 @@ bool aes128_decrypt_block(const uint8_t key[16], const uint8_t in[16], uint8_t o
     return true;
 }
 
+bool wpa2_key(ByteView password, ByteView ssid, uint8_t out[32]) noexcept {
+    if (!password.bytes || !ssid.bytes || !ssid.count || ssid.count > 32) return false;
+    if (password.count == 64) {
+        for (unsigned i = 0; i < 64; ++i) {
+            const uint8_t c = password.bytes[i], letter = c | 0x20;
+            const bool digit = c >= '0' && c <= '9';
+            if (!digit && (letter < 'a' || letter > 'f')) return false;
+            const auto value = static_cast<uint8_t>(digit ? c - '0' : letter - 'a' + 10);
+            out[i / 2] = static_cast<uint8_t>(i & 1 ? out[i / 2] | value : value << 4);
+        }
+        return true;
+    }
+    if (password.count < 8 || password.count > 63) return false;
+    uint8_t salt[32 + 4]{}, round[20], sum[20];
+    for (uint8_t block = 1; block <= 2; ++block) {
+        copy_b(salt, ssid.bytes, ssid.count);
+        salt[ssid.count + 3] = block;
+        Wpa2Supplicant::hmac_sha1(password.bytes, password.count, salt, ssid.count + 4, round);
+        copy_b(sum, round, sizeof(sum));
+        for (unsigned i = 1; i < 4096; ++i) {
+            Wpa2Supplicant::hmac_sha1(password.bytes, password.count, round, sizeof(round), round);
+            for (unsigned j = 0; j < sizeof(sum); ++j)
+                sum[j] ^= round[j];
+        }
+        copy_b(out + 20 * (block - 1), sum, block == 1 ? 20 : 12);
+    }
+    erase_secret(round, sizeof(round));
+    erase_secret(sum, sizeof(sum));
+    return true;
+}
+
 } // namespace malum::wifi_native::native

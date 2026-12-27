@@ -76,7 +76,7 @@ static void rv_raster_tri(RvRaster *R, const RvVert *a, const RvVert *b, const R
                     break;
                 }
             } else {
-                float t = -Cc / Ac;
+                float t = rv_edge_x(p->x, p->y, q->x, q->y, yc);
                 if (Ac > 0.0f) {
                     if (t > xl) {
                         xl = t;
@@ -179,11 +179,11 @@ static void rv_raster_tri(RvRaster *R, const RvVert *a, const RvVert *b, const R
             for (int i = 0; i < n; ++i, u0 += du0x, v0 += dv0x) {
                 int px = px0 + i;
                 float sd[4];
-                if (R->texFn == RV_TF_RIM && R->qcIn0 == RV_IN_REF) {
+                if (R->texFn == RV_TF_RIM && (R->qcIn0 == RV_IN_REF || R->qcIn0 == RV_IN_SCF)) {
                     /* fwidth by forward differences along the pixel axes */
-                    float d = rv_rect_field(u0, v0);
-                    float dx = rv_rect_field(u0 + du0x, v0 + dv0x) - d;
-                    float dy = rv_rect_field(u0 + du0y, v0 + dv0y) - d;
+                    float d = rv_rim_field(R, u0, v0);
+                    float dx = rv_rim_field(R, u0 + du0x, v0 + dv0x) - d;
+                    float dy = rv_rim_field(R, u0 + du0y, v0 + dv0y) - d;
                     float cov =
                         rv_sdf_rim(d, __builtin_fabsf(dx) + __builtin_fabsf(dy), R->hk[0], R->hk[1] != 0.0f);
                     if (cov <= 0.0f) continue;

@@ -26,6 +26,14 @@ inside the signed bundle. The fixed shader recipes and manifest come from the sa
 pectin revision. The bundled AIR headers were generated from pectin's Metal kernels
 by [mip_air_gen.m](tests/graphics/mfcs/mip_air_gen.m).
 
+### Mali-G77 back end
+
+`malum-metal/g77/` compiles shaders with the Valhall compiler of
+[Valkyrie](https://github.com/skiretic/valkyrie), a Mesa fork under the
+[Mesa licenses](licenses/mesa.txt), pinned as the submodule `third_party/valkyrie`.
+The descriptor encoder `malum-metal/g77/g77_desc.h` was written from Mesa's
+description of the v9 descriptors, and its test compares both.
+
 ### Generated AIR headers in `malum-air2v3d/runtime/`
 
 `mfcs_copy_bytes_air.h`, `mfcs_fill_buffer_air.h`, `mfcs_mip_air.h`,
@@ -196,6 +204,19 @@ so anyone who shares one must follow those terms.
    - Upstream repository: `https://gitlab.freedesktop.org/mesa/mesa`
    - License: MIT License (Copyright Broadcom / Intel / Mesa contributors).
    - Generated V3D 7.1 CLE packet packing headers (`v3d_packet_v71_pack.h`, `v3d_packet_helpers.h`) and offline QPU shader generation (`malum-metal/shaders/compile.cpp`, `malum-air2v3d`) use Mesa's MIT-licensed Broadcom V3D 7.1 compiler and CLE definitions.
+
+## MediaTek Wi-Fi interface (`malum-kext/mt6893_wifi_*.hpp`)
+
+The MT6893's Wi-Fi driver is our own code. Structure layouts, command numbers, ring numbers and the order of the DMA start
+come from two MediaTek sources, whose notices ship with this repository:
+
+- Linux's `drivers/net/wireless/mediatek/mt76` (`mt76_connac_mcu.{c,h}`, `mt76_connac2_mac.h`, `mt7921/mac.c`), copyright MediaTek Inc.,
+  [BSD-3-Clause-Clear](licenses/mediatek-bsd-clear.txt).
+- MediaTek's gen4m driver (`soc3_0.c`, `hal_pdma.c`, `hif_pdma.h`, `nic_cmd_event.h`, `nic_rxd_v2.c`, `scan_fsm.c`,
+  `nic_txd_v2.c`, `nic_rx.h`, `rlm_domain.c`, `wlan_lib.c`, `wlan_oid.c`, `privacy.c`),
+  copyright MediaTek Inc., dual licensed; used here under its [BSD licence](licenses/mediatek-bsd.txt).
+
+No firmware is included. The driver reads the files that the owner of a device supplies.
 
 ## License map for scanners
 

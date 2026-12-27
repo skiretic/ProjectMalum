@@ -95,6 +95,8 @@ enum {
     MFWS_IN_SAR,     /* t.grab */
     MFWS_IN_ARA,     /* t.abgr */
     MFWS_IN_ARX,     /* (t.abg, 1) */
+    MFWS_IN_SUP,     /* supercircle_image coverage, params st[s][0..1] (supercircle.h) */
+    MFWS_IN_SCF,     /* supercircle_field_image: the same, or the field for MFWS_OP_SDF_RIM */
     MFWS_IN_COUNT
 };
 /* Surface formats, decoded like the stand-in's malum_read_px_bgra_a */

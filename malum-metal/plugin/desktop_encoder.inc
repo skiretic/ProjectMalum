@@ -1148,11 +1148,11 @@ static inline const uint8_t *rv_enc_vbuf(MalumV3DRenderCommandEncoder *e, NSUInt
      * texture) that is either written raw into an RGBA16Float target (SDF build passes, optionally
      * merged with sdf_union) or turned into glass rim highlights (dkf). */
     if (R.fs == RV_FS_QC && R.qcOp == RV_OP_IMG) {
-        int sdfIn = (R.qcIn0 == RV_IN_RSD || R.qcIn0 == RV_IN_DFR || R.qcIn0 == RV_IN_DFA);
+        int sdfIn = (R.qcIn0 == RV_IN_RSD || R.qcIn0 == RV_IN_SCD || R.qcIn0 == RV_IN_DFR || R.qcIn0 == RV_IN_DFA);
         int srcF = (R.qcIn0 == RV_IN_SRC && tex0 && tex0->_pixelFormat == 115u);
         if ((R.texFn == RV_TF_DKF || R.texFn == RV_TF_DFF) && (sdfIn || srcF)) {
             R.sdfPath = 1;
-        } else if (R.texFn == RV_TF_RIM && (R.qcIn0 == RV_IN_REF || sdfIn || srcF)) {
+        } else if (R.texFn == RV_TF_RIM && (R.qcIn0 == RV_IN_REF || R.qcIn0 == RV_IN_SCF || sdfIn || srcF)) {
             R.sdfPath = 1;
         } else if (R.texFn == RV_TF_NONE && R.dstPf == 115u && (sdfIn || (srcF && pso->_rvFloatOut)) &&
                    !R.plusD &&

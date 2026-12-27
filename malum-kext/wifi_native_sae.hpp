@@ -5,7 +5,7 @@
  * here touches the radio, so the host tests run it against an independent access point written in Python.
  */
 
-#include "cyw43455_station.hpp"
+#include "wifi_80211.hpp"
 
 namespace malum::wifi_native::native {
 

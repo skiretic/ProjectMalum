@@ -1,0 +1,86 @@
+/* Mali v9 (Mali-G77) behind the renderer's mfv3d.h: what the shader and job halves share. */
+#ifndef MFV9_PRIVATE_H
+#define MFV9_PRIVATE_H
+#include "mfv3d.h"
+
+#include "air2mali.h"
+#include "g77_desc.h"
+
+struct nir_shader;
+
+/* Behind mf_shader.prog_data. The BO holds the code, then the shader program descriptors. */
+struct mfv9_program {
+    struct a2m_program p;
+    uint32_t program_va, varying_program_va; /* descriptors; the second: 0 = no varyings */
+    uint32_t varying_bytes;                  /* vertex: per vertex */
+    /* fragment */
+    enum mf_format formats[MF_MAX_RTS];
+    uint32_t targets;
+    struct nir_shader *source;           /* for variants that blend in the shader */
+    struct pan_varying_layout *varyings; /* of the vertex shader it is linked to */
+    struct mfv9_variant {
+        struct mfv9_variant *next;
+        uint32_t key[MF_MAX_RTS];
+        struct mf_shader sh;
+    } *variants;
+};
+static inline struct mfv9_program *mfv9_program(const struct mf_shader *sh) {
+    return (struct mfv9_program *)sh->prog_data;
+}
+
+enum {
+    MFV9_CORES = 23,          /* of the G77 MC9: the highest core number + 1 (shader-present 0x660067) */
+    MFV9_CORE_THREADS = 1024, /* that one core runs at once */
+    MFV9_MAX_STACK = 4096,    /* per thread */
+};
+/* The memory for threads of 'bytes' each, named in the storage descriptor. Kernels and fragment work of a device never
+ * run at the same time (g77_service.cpp), so they share one. NULL: no memory. */
+struct mf_bo *mfv9_stack(struct mf_device *dev, uint32_t bytes, uint32_t *storage);
+bool mfv9_grown(struct mf_device *dev, struct mf_bo **bo, uint32_t bytes, const char *name, bool map);
+
+struct mfv9_format {
+    bool ok, raw; /* raw: the shader reads and writes integers, no blending */
+    bool srgb;
+    uint32_t internal, writeback, swizzle, tile_bytes;
+    uint32_t tile_format; /* conversion for blending and LD_TILE */
+    uint32_t texture;     /* pixel format of a texture on the same memory */
+    uint32_t clump;       /* its plane's */
+    uint32_t cpp;
+};
+struct mfv9_format mfv9_format(enum mf_format f);
+/* of a vertex attribute (enum mf_attr_type) */
+uint32_t mfv9_attribute_format(uint8_t type, unsigned components);
+uint32_t mfv9_float_format(unsigned components); /* of a vertex attribute */
+
+/* up to MF_MAX_RTS targets */
+static inline uint32_t mfv9_targets(const struct mf_job *job) {
+    return job->general ? job->nrt : job->has_color1 ? 2 : 1;
+}
+static inline const struct mf_surface *mfv9_target(const struct mf_job *job, uint32_t i) {
+    return job->general ? &job->rt[i].surf : i ? &job->color1 : &job->color;
+}
+
+/* the program that loads a tile's old contents, for this mix of targets (raw: mask) */
+const struct mf_shader *mfv9_preload_shader(struct mf_device *dev, uint32_t targets, uint32_t raw);
+/* 'eq': per target rgb func | src << 4 | dst << 12, alpha the same << 32, mask << 60; blending the hardware
+ * lacks. NULL: out of memory */
+struct mfv9_blend {
+    uint8_t func[2], src[2], dst[2]; /* rgb, alpha; V3D_BLEND_* numbers as in struct mf_draw */
+    uint8_t mask;
+    bool enable;
+};
+const struct mf_shader *mfv9_blend_variant(struct mf_device *dev, const struct mf_shader *fs, uint32_t target,
+                                           const struct mfv9_blend *b);
+/* the equation word, false: not in hardware */
+bool mfv9_blend_equation(const struct mfv9_blend *b, bool is_float, uint32_t *equation, bool *reads,
+                         bool *opaque);
+
+/* For the software GPU of tests/g77, which cannot run machine code: a program's BO also holds its final NIR, serialized,
+ * and this 64 bytes behind its first descriptor. */
+enum { MFV9_NIR_MAGIC = 0x4E495239 };
+struct mfv9_nir {
+    uint32_t magic, bytes; /* the NIR begins 64 bytes behind this */
+    uint64_t hash;
+};
+extern bool mfv9_keep_nir; /* set by mf_device_init() when the kernel says that the GPU is that one */
+#endif

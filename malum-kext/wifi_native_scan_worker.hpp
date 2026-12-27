@@ -2,10 +2,7 @@
 /* Ported from Pectin (github.com/Cosmo/pectin, 60541f9) by Cosmo; used with permission. */
 
 #include "wifi_native_wcl_scan.hpp"
-
-namespace malum::wifi_native {
-class ControlLink;
-}
+#include "wifi_radio.hpp"
 
 namespace malum::wifi_native::native {
 
@@ -27,7 +24,7 @@ class ScanEvents {
     bool completed_ = false;
 };
 
-// Runs on the ControlLink owner thread, after a passive scan has been scheduled.
-bool run_passive_wcl_scan(ControlLink &radio, ScanEvents &events) noexcept;
+// Runs on the radio worker, after a passive scan has been scheduled.
+bool run_passive_wcl_scan(RadioLink &radio, ScanEvents &events) noexcept;
 
 } // namespace malum::wifi_native::native

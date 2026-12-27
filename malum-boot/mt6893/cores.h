@@ -10,7 +10,8 @@
 #define CORES_PA 0x2000fd000UL      /* pack.py keeps it free */
 #define CORES_MAX 8u
 #define CORES_MAGIC 0x5345524f43383654ULL           /* "T68CORES", little endian */
-enum { CH_MAGIC, CH_SMC, CH_GICR_PA, CH_SHIFT, CH_MASK, CH_CSRAM_PA, CH_MHZ, CH_BOOT, CH_ENTRY };   /* the page's first words */
+enum { CH_MAGIC, CH_SMC, CH_GICR_PA, CH_SHIFT, CH_MASK, CH_CSRAM_PA, CH_MHZ, CH_BOOT, CH_ENTRY,
+       CH_CLUSTERS };   /* bit: this cluster has been announced */   /* the page's first words */
 #define CORE_RECORD(base, core) ((volatile uint64_t *)((base) + 0x100UL + (core) * 0x100UL))
 #define CORE_STACK_TOP(base, core) ((base) + 0xa00UL + ((core) + 1) * 0x200UL)
 enum {
@@ -24,9 +25,14 @@ enum {
     CR_ID,                          /* MIDR, MPIDR, REVIDR, CTR, CLIDR, PFR0, PFR1, ISAR0, ISAR1, MMFR0, MMFR1, MMFR2 */
     CR_ID_COUNT = 12,
     CR_CLOCK = CR_ID + CR_ID_COUNT, /* what the clock firmware says: see clock_state() */
-    CR_SWITCHES                     /* thread switches so far, updated once a second by cave.S */
+    CR_SWITCHES,                    /* thread switches so far, updated once a second by cave.S */
+    CR_OFFSET,                      /* counter_offset(), COUNTERS_UNREAD while it is being read */
+    CR_CYCLES_KHZ,                  /* the clock by the cycle counter, 0 if that does not run */
+    CR_LOOP                         /* timer ticks for CORE_LOOP additions inside the running kernel, by cave.S */
 };
-enum { CORE_ARRIVED = 1, CORE_MEASURED, CORE_CLOCKED, CORE_LEFT };
+#define CORE_LOOP (2048u * 64u)
+enum { CORE_ARRIVED = 1, CORE_MEASURED, CORE_CLOCKED, CORE_LEFT, CORE_REFUSED };
+#define COUNTERS_UNREAD (1UL << 63)
 
 /* The clock firmware (MCUPM) reads its requests from this SRAM. Linux has started it, with the table of clocks and
  * voltages that it uses itself. Here a request only ever names a row of that table, so no other voltage can result.
@@ -37,8 +43,9 @@ enum { CORE_ARRIVED = 1, CORE_MEASURED, CORE_CLOCKED, CORE_LEFT };
 #define CLOCK_WANTED(cluster) (0x37cu + (cluster) * 4u)
 #define CLOCK_KHZ(cluster) (0x11e0u + (cluster) * 4u)
 #define CLOCK_POWER(cluster) (0x1224u + (cluster) * 4u)
-#define CLOCK_ON 0x43434f4eu
+#define CLOCK_ON 0x43434f4eu        /* a message: the firmware clears it within milliseconds, when it has acted on it */
 #define CLOCK_OFF 0x43434f46u
+enum { POWER_OFF_ASKED, POWER_ON_ASKED, POWER_ODD, POWER_SETTLED };
 #define CLOCK_KEEP 0xffu
 #define MAX_VOLT_STEPS 176u         /* 1.1 V. Linux's highest is 1.05 V, and at most 8 steps more below 18 C */
 
@@ -54,10 +61,29 @@ static inline uint64_t ticks(void) {
     return t;
 }
 
-/* Wanted row, current row, power mark (1 on, 0 off, 2 anything else) and kHz, as the firmware reports them. */
+/* CNTPCT - CNTVCT: what the hypervisor subtracts, CNTVOFF_EL2. The kernel compares CNTVCT values of different cores, so it
+ * has to be the same on all of them. The reads are not simultaneous and CNTPCT comes second: the smallest difference is
+ * the closest. */
+static inline int64_t counter_offset(void) {
+    int64_t least = INT64_MAX;
+    for (uint32_t i = 0; i < 64; ++i) {
+        uint64_t virt, phys;
+        __asm__ volatile("isb\n mrs %0, cntvct_el0\n isb\n mrs %1, cntpct_el0" : "=r"(virt), "=r"(phys));
+        if ((int64_t)(phys - virt) < least) least = (int64_t)(phys - virt);
+    }
+    return least;
+}
+
+/* Up to a microsecond is the reading's own. */
+static inline int same_time(int64_t a, int64_t b, uint64_t freq) {
+    const uint64_t apart = a > b ? (uint64_t)a - (uint64_t)b : (uint64_t)b - (uint64_t)a;
+    return apart <= freq / 1000000;
+}
+
+/* Wanted row, current row, power mark (POWER_*) and kHz, as the firmware reports them. */
 static inline uint64_t clock_state(uint64_t sram, uint32_t cluster) {
     const uint32_t power = clock_read(sram, CLOCK_POWER(cluster));
-    return (uint64_t)clock_read(sram, CLOCK_KHZ(cluster)) << 32 | (power == CLOCK_ON ? 1u : power == CLOCK_OFF ? 0 : 2u) << 16 |
+    return (uint64_t)clock_read(sram, CLOCK_KHZ(cluster)) << 32 | (uint64_t)(power == CLOCK_ON ? POWER_ON_ASKED : power == CLOCK_OFF ? POWER_OFF_ASKED : power ? POWER_ODD : POWER_SETTLED) << 16 |
            (clock_read(sram, CLOCK_NOW(cluster)) & 0xff) << 8 | (clock_read(sram, CLOCK_WANTED(cluster)) & 0xff);
 }
 
@@ -81,6 +107,22 @@ static inline uint32_t clock_row(uint64_t sram, uint32_t cluster, uint64_t mhz) 
     for (uint32_t i = 0; i < CLOCK_ROWS; ++i)
         if ((clock_read(sram, CLOCK_TABLE(cluster) + i * 4) & 0xffff) <= mhz) return i;
     return CLOCK_KEEP;
+}
+
+/* The cycle counter against the timer over 1 ms, whatever the core does meanwhile. The A78 does not cache instructions while
+ * its MMU is off, and measure_khz() then sees the memory, not the core. The counter is left as it was. */
+static inline uint64_t measure_cycles_khz(uint64_t freq) {
+    uint64_t control, enabled, filter, c0, c1, t0, t1;
+    __asm__ volatile("mrs %0, pmcr_el0\n mrs %1, pmcntenset_el0\n mrs %2, pmccfiltr_el0" : "=r"(control), "=r"(enabled), "=r"(filter));
+    __asm__ volatile("msr pmccfiltr_el0, xzr\n msr pmcntenset_el0, %0\n msr pmcr_el0, %1\n isb" ::
+                     "r"(1UL << 31), "r"((control & ~(1UL << 3)) | 1UL << 6 | 1UL));   /* every cycle, 64 bits, on */
+    t0 = ticks();
+    __asm__ volatile("mrs %0, pmccntr_el0" : "=r"(c0));
+    do t1 = ticks(); while (t1 - t0 < freq / 1000);
+    __asm__ volatile("mrs %0, pmccntr_el0" : "=r"(c1));
+    __asm__ volatile("msr pmcr_el0, %0\n msr pmccfiltr_el0, %1\n isb" :: "r"(control & ~6UL), "r"(filter));
+    if (!(enabled >> 31 & 1)) __asm__ volatile("msr pmcntenclr_el0, %0\n isb" :: "r"(1UL << 31));
+    return (c1 - c0) * freq / (t1 - t0) / 1000;
 }
 
 /* The clock of the core that runs this. Each addition waits for the one before it, on every core one cycle. Needs the

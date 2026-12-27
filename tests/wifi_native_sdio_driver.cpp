@@ -2,11 +2,12 @@
 #include "cyw43455_backplane.hpp"
 #include "cyw43455_control.hpp"
 #include "cyw43455_nvram.hpp"
+#include "cyw43455_reports.hpp"
 #include "cyw43455_scan.hpp"
 #include "cyw43455_station.hpp"
 #include "wifi_sdio_protocol.hpp"
 #include "wifi_boot_firmware.hpp"
-#include "wifi_io80211_26b131.hpp"
+#include "wifi_io80211_26c91.hpp"
 #include "wifi_native_wpa2.hpp"
 
 #include <array>
@@ -57,7 +58,8 @@ void native_availability_and_card_capabilities() {
     CHECK(std::memcmp(caps, expected, sizeof(expected)) == 0);
     CHECK(caps[native::kCardCapabilityBytes] == 0x5a);
     CHECK(native::write_card_capabilities(caps, native::kCardCapabilityBytes, true));
-    CHECK(caps[13] == (expected[13] | 8) && caps[16] == (expected[16] | 8) && caps[12] == expected[12]);
+    CHECK(caps[10] == (expected[10] | 0x10) && caps[13] == (expected[13] | 8) && caps[16] == (expected[16] | 8) &&
+          caps[12] == expected[12]);
 }
 
 void native_rssi_response() {
@@ -443,7 +445,7 @@ void bluetooth_handoff() {
             std::array<uint8_t, 12> copy{};
             copy_bytes([&](uint32_t off) {
                 CHECK(!(off & 3u) && off < original.size());
-                return load_le32(original.data() + off);
+                return malum::wifi_native::load_le32(original.data() + off);
             }, offset, copy.data(), size);
             CHECK(std::memcmp(copy.data(), original.data() + offset, size) == 0);
         }

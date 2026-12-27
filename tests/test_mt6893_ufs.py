@@ -43,7 +43,7 @@ class TestUfs(unittest.TestCase):
                  "WRITES": b"[UFS] build with writes"}
         for build, mark in marks.items():
             with tempfile.TemporaryDirectory() as td:
-                ro, rx = mt.build(Path(td), None, (f"-DMALUM_UFS_{build}",) if build else ())[:2]
+                ro, rx = mt.build(Path(td), None, defines=(f"-DMALUM_UFS_{build}",) if build else ())[:2]
                 self.assertEqual([m in ro for m in marks.values()], [m == mark for m in marks.values()])
                 for link_start, wanted in ((False, ""), (True, "LINK_START")):
                     if build == wanted:

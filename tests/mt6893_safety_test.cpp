@@ -6,6 +6,7 @@
 #include <functional>
 
 #include "mt6893_i2c.hpp"
+#include "mt6893_load.hpp"
 #include "mt6893_pmic.hpp"
 #include "mt6893_safety_policy.hpp"
 
@@ -348,20 +349,88 @@ static void permissions() {
                               value == 0u);
                     }
                     if (write_allowed(bus, static_cast<uint8_t>(address), data, 4u)) /* the card's supplies */
-                        CHECK(bus == Bus::I2c5 && address == 0x64u && (reg == 5u || reg == 9u || reg == 11u));
+                        CHECK(bus == Bus::I2c5 && address == 0x64u &&
+                              (reg == 5u || reg == 11u || (reg == 9u && (value == 0xD0u || value == 0x40u))));
                 }
     CHECK(allowed == 2u);
 
-    using pmic_allowed = bool (*)(uint16_t, uint16_t) noexcept;
+    using pmic_allowed = bool (*)(uint16_t, uint16_t, uint16_t) noexcept;
     constexpr pmic_allowed pmic = malum::mt6893_pmic::write_allowed;
+    struct Entry {
+        uint32_t reg, mask, value;
+        bool any_value;
+    };
+    static constexpr Entry kEntries[] = {
+        {0x0D0Au, 0x0001u, 0u, true},       {0x0D0Au, 0x0008u, 0u, true},
+        {0x0D0Au, 0x0009u, 0u, true},                                           /* gauge */
+        {0x1108u, 0x0001u, 0u, true},                                           /* converter */
+        {0x1B48u, 0x007Fu, 0x0028u, false}, {0x1F08u, 0x0001u, 0x0001u, false}, /* GPU */
+        {0x1C2Eu, 0x0001u, 0u, true},       {0x1C2Eu, 0x0002u, 0x0002u, false}, /* radios */
+        {0x1C36u, 0xFFFFu, 0x00F0u, false}, {0x1C3Eu, 0xFFFFu, 0x00F0u, false},
+        {0x1C1Cu, 0x0001u, 0u, true},       {0x1C1Cu, 0x0002u, 0x0002u, false},
+        {0x1C24u, 0xFFFFu, 0x00F0u, false}, {0x1C2Cu, 0xFFFFu, 0x00F0u, false},
+        {0x202Eu, 0x0F0Fu, 0x0400u, false}, {0x1BE2u, 0x0002u, 0u, false},
+        {0x1BEAu, 0xFFFFu, 0x0060u, false}, {0x1BECu, 0xFFFFu, 0x0060u, false},
+        {0x1BF2u, 0xFFFFu, 0x0060u, false}, {0x1F98u, 0x0F00u, 0x0D00u, false},
+        {0x1C08u, 0x0002u, 0u, false},      {0x1C10u, 0xFFFFu, 0x0040u, false},
+        {0x1C12u, 0xFFFFu, 0x0040u, false}, {0x1C18u, 0xFFFFu, 0x0040u, false},
+        {0x1F9Cu, 0x0F00u, 0x0D00u, false}};
+    const auto expected = [](uint32_t reg, uint32_t mask, uint32_t value) {
+        for (const Entry &e : kEntries)
+            if (e.reg == reg && e.mask == mask && (e.any_value ? (value & ~mask) == 0u : value == e.value))
+                return true;
+        return false;
+    };
+    static constexpr uint16_t kValues[] = {0u,     1u,     2u,     3u,     8u,     9u,
+                                           0x28u,  0x35u,  0x40u,  0x60u,  0xF0u,  0x400u,
+                                           0x500u, 0xD00u, 0xF00u, 0xF0Fu, 0xFFFFu};
+    /* Every register and mask of one bit or of all bits; then every mask, and every value, of the listed registers. */
+    uint32_t wrong = 0u;
+    const auto check = [&](uint32_t reg, uint32_t mask, uint32_t value) {
+        wrong += pmic(static_cast<uint16_t>(reg), static_cast<uint16_t>(mask),
+                      static_cast<uint16_t>(value)) != expected(reg, mask, value);
+    };
     for (uint32_t reg = 0u; reg < 0x10000u; ++reg)
-        for (uint32_t bit = 0u; bit < 16u; ++bit)
-            CHECK(pmic(static_cast<uint16_t>(reg), static_cast<uint16_t>(1u << bit)) ==
-                  ((reg == 0x0D0Au && (bit == 0u || bit == 3u)) || (reg == 0x1108u && bit == 0u)));
-    CHECK(!pmic(0x0D0Au, 0u) && !pmic(0x0D0Au, 0xFFFFu));
+        for (const uint16_t value : kValues) {
+            for (uint32_t bit = 0u; bit < 16u; ++bit)
+                check(reg, 1u << bit, value);
+            check(reg, 0xFFFFu, value);
+        }
+    for (const Entry &e : kEntries)
+        for (uint32_t x = 0u; x < 0x10000u; ++x) {
+            for (const uint16_t value : kValues)
+                check(e.reg, x, value); /* also the set and clear registers with a part of the mask */
+            check(e.reg, e.mask, x);
+        }
+    CHECK(wrong == 0u);
+    CHECK(!pmic(0x0D0Au, 0u, 0u) && !pmic(0x0D0Au, 0xFFFFu, 0u) && !pmic(0x0D0Au, 1u, 8u));
+    for (uint32_t value = 0u; value < 0x10000u; ++value) /* the GPU's memories: one voltage */
+        CHECK(pmic(0x1B48u, 0x7Fu, static_cast<uint16_t>(value)) == (value == 0x28u) &&
+              !pmic(0x1B48u, 0xFFu, static_cast<uint16_t>(value)));
+}
+
+/* malum_load: what ends it. */
+static void load() {
+    using malum::mt6893_load::must_end;
+    const Reading good = {true, false, true, true, true, 80000, 50000, 3900, -3000, {}, 255u, 10000u, 0u};
+    CHECK(must_end(good, 10900u) == nullptr && must_end(good, 13001u) != nullptr);
+    const auto ends = [&](const std::function<void(Reading &)> &change) {
+        Reading r = good;
+        change(r);
+        return must_end(r, 10000u) != nullptr;
+    };
+    CHECK(ends([](Reading &r) { r.protects = false; }) && ends([](Reading &r) { r.stopping = true; }));
+    CHECK(ends([](Reading &r) { r.soc_ok = false; }) && ends([](Reading &r) { r.board_ok = false; }));
+    CHECK(ends([](Reading &r) { r.exact = false; }) && ends([](Reading &r) { r.soc_mc = 95000; }));
+    CHECK(ends([](Reading &r) { r.board_mc = 60000; }) && !ends([](Reading &r) { r.soc_mc = 94999; }));
+    CHECK(must_end(Reading{}, 0u) != nullptr); /* before the first sample */
+    CHECK(malum::mt6893_load::kChipStopMc < Limits{}.soc_off_mc && malum::mt6893_load::kBoardStopMc < kBoardOffMc);
+    using malum::mt6893_load::core_of;
+    CHECK(core_of(0x81000700u) == 7u && core_of(0x80000003u) == 3u && core_of(0x81000000u) == 0u);
 }
 
 int main() {
+    load();
     conversions();
     handover();
     fan();

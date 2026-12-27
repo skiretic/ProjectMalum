@@ -9,12 +9,14 @@ import subprocess
 import sys
 import tempfile
 import unittest
+import zlib
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 KEXT, BOOT = ROOT / "malum-kext", ROOT / "malum-boot" / "mt6893"
 sys.path[:0] = [str(BOOT), str(KEXT), str(ROOT / "tests")]
 
+import pack  # noqa: E402
 import thermal_handover as handover  # noqa: E402
 import test_mt6893_kext as kext  # noqa: E402
 
@@ -39,6 +41,27 @@ def fuses(golden: int, words: int = 220) -> bytes:
     data = [words] + [0] * words
     data[1 + 116] = golden << 24 | 0x123456
     return struct.pack(f"<{len(data)}I", *data)
+
+
+def tree(nodes: list) -> bytes:
+    """A device tree: nodes of (name, properties, nodes below)."""
+    names, body = b"", b""
+
+    def add(name: str, properties: list, below: list) -> None:
+        nonlocal names, body
+        text = name.encode() + b"\0"
+        body += struct.pack(">I", 1) + text.ljust((len(text) + 3) & ~3, b"\0")
+        for key, value in properties:
+            body += struct.pack(">III", 3, len(value), len(names)) + value.ljust((len(value) + 3) & ~3, b"\0")
+            names += key.encode() + b"\0"
+        for node in below:
+            add(node[0], node[1], node[2] if len(node) > 2 else [])
+        body += struct.pack(">I", 2)
+    add("", [("compatible", b"x\0")], nodes)
+    body += struct.pack(">I", 9)
+    at = 40 + 16
+    return struct.pack(">10I", 0xD00DFEED, at + len(body) + len(names), at, at + len(body), 40, 17, 16, 0, len(names),
+                       len(body)) + bytes(16) + body + names
 
 
 class TestSafety(unittest.TestCase):
@@ -70,6 +93,54 @@ class TestSafety(unittest.TestCase):
                 for record, duty in [(r, 77) for r in (good, no_camera)] + [(r, limit) for r in warm + lost + damaged]:
                     subprocess.run([str(exe), f"x=1 macos.thermal={record} y", str(duty)], check=True)
                 subprocess.run([str(exe), "macos.time=5", str(limit)], check=True)
+
+
+    def test_fuses_of_the_loader(self) -> None:
+        """fuses.h with device trees that are whole, without the property, and damaged."""
+        value = fuses(50)
+        others = [("bootargs", b"atag,devinfo\0"), ("atag,devinfox", b"no!!"), ("reg", b"odd")]
+        good = tree([("memory", [("atag,devinfo", b"not this")]), ("chosen", [*others, ("atag,devinfo", value)])])
+        nested = tree([("firmware", [("x", b"")], [("chosen", [("atag,devinfo", b"not this")])]), ("chosen", others)])
+        large = tree([("chosen", [("atag,devinfo", bytes(0x404))])])
+        with tempfile.TemporaryDirectory() as td:
+            exe = Path(td) / "fuses"
+            subprocess.run(["clang", "-std=c11", "-Wall", "-Wextra", "-Werror", *kext.MODES["debug"], f"-I{BOOT}",
+                            str(ROOT / "tests" / "mt6893_fuses_test.c"), "-o", str(exe)], check=True)
+
+            def page(data: bytes) -> bytes:
+                return subprocess.run([str(exe)], input=data, check=True, capture_output=True).stdout
+            head = b"T6893FUS" + struct.pack("<II", len(value), zlib.crc32(value))
+            self.assertEqual(page(good), (head + value).ljust(0x1000, b"\0"))
+            for none in (nested, large, b"\0" * 64, bytes([good[0] ^ 1]) + good[1:]):
+                self.assertEqual(page(none), bytes(0x1000))
+            for at in range(0, 200 + len(value) // 8, 3):  # whatever is wrong, nothing outside the tree is read
+                for byte in (0xFF, 0x01):
+                    page(good[:at] + bytes([byte]) + good[at + 1:])
+
+
+class TestImageWithoutProtection(unittest.TestCase):
+    def test_warning(self) -> None:
+        choice = pack.safety_choice
+        self.assertEqual(choice(None, True, None, "debug=1"), ("debug=1 malum_safety=1", 100))  # the device
+        self.assertEqual(choice(None, True, None, "malum_safety_sim=1"), ("malum_safety_sim=1 malum_safety=1", 100))
+        self.assertEqual(choice(None, False, None, "debug=1"), ("debug=1", 100))  # QEMU
+        self.assertEqual(choice("on", False, 60, ""), ("malum_safety=1", 60))
+        self.assertEqual(choice("night", True, None, ""), ("malum_safety=2", 40))
+        self.assertEqual(choice("night", True, 30, ""), ("malum_safety=2", 30))
+        self.assertEqual(choice("none", True, None, "debug=1"), ("debug=1", 100))
+        for value in "012":
+            self.assertEqual(choice(None, True, None, f"malum_safety={value}"), (f"malum_safety={value}", 100))
+        for wrong in (("night", True, 41, ""), ("none", True, 40, ""), (None, False, 40, ""), ("none", True, None, "malum_safety_c=90"),
+                      ("on", True, None, "malum_safety=2")):
+            with self.assertRaises(ValueError):
+                choice(*wrong)
+        self.assertIsNone(pack.safety_warning(1, 300, ""))
+        self.assertIsNone(pack.safety_warning(0xFF, 86400, "debug=1 malum_safety=1"))
+        self.assertIsNone(pack.safety_warning(0xF, 300, "malum_safety=2"))
+        self.assertIn("4 cores:", pack.safety_warning(0xF, 300, ""))
+        self.assertIn("301 s:", pack.safety_warning(1, 301, ""))
+        self.assertIn("2 cores and a run limit of 900 s", pack.safety_warning(0x90, 900, "malum_safety=0"))
+        self.assertIsNotNone(pack.safety_warning(3, 60, "malum_safety_c=95"))
 
 
 class TestHandover(unittest.TestCase):
@@ -122,6 +193,11 @@ class TestSharedNumbers(unittest.TestCase):
         self.assertEqual(self.number(pack, r"LOG_PA, LOG_SIZE = (\w+)"), self.number(safety, r"kLogPhys = (\w+);"))
         self.assertEqual(self.number(BOOT / "loader.c", r"= (0x\w+);\s+/\* \"T6893HND"),
                          self.number(proto, r"kHandoverMagic = (\w+);"))
+        self.assertEqual(self.number(BOOT / "fuses.h", r"= (0x\w+);\s+/\* \"T6893FUS"),
+                         self.number(proto, r"kFusesMagic = (\w+);"))
+        self.assertEqual(self.number(BOOT / "fuses.h", r"FUSES_MAX (\w+)u"), self.number(proto, r"kFusesMaxBytes = (\w+)u;"))
+        self.assertEqual(self.number(BOOT / "loader.c", r"pass_fuses\(fdt, to \+ (\w+)\)"),
+                         self.number(proto, r"kFusesAt = (\w+)u;"))
         self.assertEqual(self.number(proto, r"kHandoverBytes = (\w+)u;"), len(handover.record(1, {}, 0)))
         self.assertEqual(self.number(proto, r"kSensors = (\w+)u;"), len(handover.ZONES))
 

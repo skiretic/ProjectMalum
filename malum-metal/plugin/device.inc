@@ -105,9 +105,14 @@ static id rv_addon_desktop_device(mach_port_t port) {
     } else {
         /* Apps can opt out with MALUM_NO_METAL_APP.
          * Do NOT call [self release] before [super init], as -[_MTLDevice dealloc] calls dispatch_release() on NULL ivars. */
+#ifdef MALUM_CPU_METAL
+        /* Without a device, macOS draws with Core Graphics and CoreImage on the CPU. With one that has no pipelines,
+         * MetalPerformanceShaders aborts the process: iconservicesagent did, and every app had a blank icon. */
+        return nil;
+#endif
         if (getenv("MALUM_NO_METAL_APP")) return nil;
     }
-#if defined(MALUM_RK3588_SW_METAL) || defined(MALUM_RK3588_MALI_METAL)
+#if defined(MALUM_CPU_METAL) || defined(MALUM_RK3588_MALI_METAL)
     gDev.useHwBo = 0;
 #else
     gDev.useHwBo = (!gDev.isWindowServer && !getenv("MALUM_CPU_ONLY")) ? 1 : 0;
@@ -199,10 +204,14 @@ static id rv_addon_desktop_device(mach_port_t port) {
 - (NSString *)vendorName { return [NSString stringWithUTF8String:"ARM"]; }
 - (NSString *)familyName { return [NSString stringWithUTF8String:"Mali-G610"]; }
 - (NSString *)productName { return [NSString stringWithUTF8String:"ARM Mali-G610 MP4 (RK3588 CSF)"]; }
-#elif defined(MALUM_RK3588_SW_METAL)
+#elif defined(MALUM_G77_METAL)
+- (NSString *)vendorName { return [NSString stringWithUTF8String:"ARM"]; }
+- (NSString *)familyName { return [NSString stringWithUTF8String:"Mali-G77"]; }
+- (NSString *)productName { return [NSString stringWithUTF8String:"ARM Mali-G77 MC9"]; }
+#elif defined(MALUM_CPU_METAL)
 - (NSString *)vendorName { return [NSString stringWithUTF8String:"Project Malum"]; }
-- (NSString *)familyName { return [NSString stringWithUTF8String:"RK3588 Software"]; }
-- (NSString *)productName { return [NSString stringWithUTF8String:"RK3588 Software Metal (Mali-G610 bring-up)"]; }
+- (NSString *)familyName { return [NSString stringWithUTF8String:"Software Metal"]; }
+- (NSString *)productName { return [NSString stringWithUTF8String:"Software Metal (CPU)"]; }
 #else
 - (NSString *)vendorName { return [NSString stringWithUTF8String:"Broadcom"]; }
 - (NSString *)familyName { return [NSString stringWithUTF8String:"VideoCore VII"]; }
@@ -1318,6 +1327,16 @@ static id rv_new_air_render_pipeline(MalumV3DMTLDevice *dev, id desc, NSError **
 static id rv_new_air_compute_pipeline(MalumV3DMTLDevice *dev, id fn, id desc, NSError **err) {
     char msg[384];
     NSString *nm = [fn respondsToSelector:@selector(name)] ? [fn name] : nil;
+#if defined(MALUM_CPU_METAL) && !defined(MALUM_G77_METAL)
+    if (gDev.isWindowServer && nm) { /* run by name, or not at all: cpu_kernels.inc */
+        MalumV3DComputePipelineState *byName = [[MalumV3DComputePipelineState alloc] init];
+        byName->_device = dev;
+        byName->_fnName = [nm retain];
+        snprintf(msg, sizeof(msg), "compute pipeline %s: no GPU, run by name", [nm UTF8String]);
+        malum_public_log(msg);
+        return byName;
+    }
+#endif
     const char *name = nm ? [nm UTF8String] : NULL;
     id bc = [fn respondsToSelector:@selector(bitcodeData)] ? [fn bitcodeData] : nil;
     const void *bytes = bc ? [bc bytes] : NULL;

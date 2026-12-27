@@ -26,7 +26,7 @@ el1_hvc:
     movz    w1, #0xc400, lsl #16
     movk    w1, #3
     eor     w1, w1, w0
-    cbz     w1, 6f                      /* CPU_ON: secondary.c */
+    cbz     w1, hvc_core_on             /* secondary.c */
     mov     x0, #-1                     /* not supported */
     b       4f
 1:  mov     x0, #0
@@ -34,7 +34,13 @@ el1_hvc:
 2:  mov     w0, #1
     movk    w0, #1, lsl #16
     b       4f
-3:  smc     #0
+3:  mrs     x1, id_aa64pfr0_el1         /* no EL3: QEMU, which answers PSCI by HVC */
+    ubfx    x1, x1, #12, #4
+    cbz     x1, hvc_firmware
+    smc     #0
+    b       4f
+hvc_firmware:
+    hvc     #0
 4:  ldr     x1, [sp, #8]
     ret
     .macro  call_c routine, arg0        /* with the caller's x1 to x17 and flags kept, and its x1 to x3 as arguments */
@@ -68,7 +74,8 @@ el1_hvc:
 5:  call_c  shim_message, "and w0, w0, #0xffff"
     mov     x0, #-1
     ret
-6:  call_c  core_on, "ldp x0, x1, [sp, #16]"        /* target, entry */
+hvc_core_on:
+    call_c  core_on, "ldp x0, x1, [sp, #16]"        /* target, entry */
     ret
 
 /* A new core, from the firmware: EL1, MMU and caches off, at the physical address. */
@@ -201,10 +208,32 @@ wdt_switch:
     adrp    x4, core_switches
     add     x4, x4, #:lo12:core_switches
     add     x4, x4, x3, lsl #6
-    ldr     x5, [x4]
+    ldp     x5, x6, [x4]                /* switches, loops timed */
     add     x5, x5, #1
     str     x5, [x4]
-    adrp    x3, g_pl011_base
+    cmp     x6, #8
+    b.hs    12f
+    /* The core's speed with MMU and caches on: 2048 * 64 additions, each waiting for the one before, about 0.1 ms.
+     * The shortest of eight counts, so that a cold cache or a slow start does not. */
+    add     x6, x6, #1
+    str     x6, [x4, #8]
+    mov     x7, #2048
+    isb
+    mrs     x5, cntvct_el0
+11: .rept   64
+    add     x8, x8, #1
+    .endr
+    subs    x7, x7, #1
+    b.ne    11b
+    isb
+    mrs     x6, cntvct_el0
+    sub     x6, x6, x5
+    ldr     x5, [x4, #16]
+    cbz     x5, 13f
+    cmp     x6, x5
+    b.hs    12f
+13: str     x6, [x4, #16]
+12: adrp    x3, g_pl011_base
     ldr     x3, [x3, #:lo12:g_pl011_base]
     cbz     x3, 1f
     ldr     x4, [x3, #RL_WDT_VA]
@@ -222,8 +251,10 @@ wdt_switch:
     adrp    x7, core_switches
     add     x7, x7, #:lo12:core_switches
     mov     w8, #8
-9:  ldr     x9, [x7], #64
+9:  ldr     x10, [x7, #16]
+    ldr     x9, [x7], #64
     str     x9, [x5, #0x1c0]            /* CORE_RECORD(core)[CR_SWITCHES] */
+    str     x10, [x5, #0x1d8]           /* CR_LOOP */
     add     x5, x5, #0x100
     subs    w8, w8, #1
     b.ne    9b

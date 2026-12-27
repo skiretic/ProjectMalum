@@ -2,8 +2,8 @@
  *
  * Linux's orderly shutdown (which kexec runs) deselects the card, switches off both of its supplies (MT6360 LDO5
  * and LDO3, on I2C5) and stops the MSDC1 clocks, so none of them can be taken over as they were.
- * Set up here: the MSDC1 clock gates and source, LDO3 and LDO5 over I2C5 (mt6893_i2c.cpp).
- * Relied on from Linux: MAINPLL running, the function, pull and drive strength of the MSDC1 pins, and LDO5's voltage
+ * Set up here: MSDCPLL, the MSDC1 multiplexer and clock gates (all that Linux's driver uses), LDO3 and LDO5 over I2C5 (mt6893_i2c.cpp).
+ * Relied on from Linux: MSDCPLL's multiplier, the function, pull and drive strength of the MSDC1 pins, and LDO5's voltage
  * setting. What can be checked is checked and logged.
  */
 
@@ -42,9 +42,20 @@ void select_mux(const Mux &mux, uint32_t input) noexcept {
 }
 
 /* The strobe must follow the gate, or an input selected while it was closed is not used. */
-void open_mux(const Mux &mux) noexcept {
+void open_mux(const Mux &mux, bool new_input) noexcept {
     g_top.wr32(mux.clear, mux.gate);
-    g_top.wr32(mux.update, mux.update_bit);
+    if (new_input) g_top.wr32(mux.update, mux.update_bit);
+}
+
+/* It keeps its multiplier while it is off. Left on afterwards: nothing else in macOS knows of it. */
+void start_pll() noexcept {
+    if ((g_apmixed.rd32(kMsdcPllCon0) & kPllEnable) != 0u) return;
+    g_apmixed.wr32(kMsdcPllPower, g_apmixed.rd32(kMsdcPllPower) | kPllPowerOn);
+    udelay(1u);
+    g_apmixed.wr32(kMsdcPllPower, g_apmixed.rd32(kMsdcPllPower) & ~kPllIsolated);
+    udelay(1u);
+    g_apmixed.wr32(kMsdcPllCon0, g_apmixed.rd32(kMsdcPllCon0) | kPllEnable);
+    udelay(20u);
 }
 
 /* Both are safe to repeat: they read, or write one absolute value. */
@@ -85,27 +96,35 @@ uint32_t start_clocks() noexcept {
         klog("[MT6893-SD] could not map the clock and GPIO registers\n");
         return 0u;
     }
-    const uint32_t con0 = g_apmixed.rd32(kMainPllCon0);
-    const uint32_t con1 = g_apmixed.rd32(kMainPllCon1);
-    klog("[MT6893-SD] from Linux: gates %#x, msdc mux %#x, mainpll %#x %#x\n",
-         g_infra.rd32(kGateMsdc1Bus.status), g_top.rd32(kMuxMsdc1.value), con0, con1);
-    const uint64_t source_hz = pll_hz(con1) / kMainPllToMsdc1;
-    if ((con0 & kPllEnable) == 0u || source_hz < kSourceMinHz || source_hz > kSourceMaxHz) {
-        klog("[MT6893-SD] MAINPLL is not usable as the card clock source (%llu Hz)\n", source_hz);
+    log_clocks("from Linux");
+    const uint64_t source_hz = pll_hz(g_apmixed.rd32(kMsdcPllCon1)) / kMsdcPllToMsdc1;
+    if (source_hz < kSourceMinHz || source_hz > kSourceMaxHz) {
+        klog("[MT6893-SD] MSDCPLL is not usable as the card clock source (%llu Hz)\n", source_hz);
         return 0u;
     }
     gate_source(false);
-    select_mux(kMuxMsdc1, kMsdc1FromMainPll);
-    open_mux(kMuxMsdc1);
+    start_pll();
+    const bool other_input =
+        ((g_top.rd32(kMuxMsdc1.value) >> kMuxMsdc1.shift) & kMuxMsdc1.mask) != kMsdc1FromMsdcPll;
+    if (other_input) select_mux(kMuxMsdc1, kMsdc1FromMsdcPll);
+    open_mux(kMuxMsdc1, other_input);
     udelay(10u);
     run_gate(kGateMsdc1Bus);
     gate_source(true);
     udelay(10u);
-    if (!gate_running(kGateMsdc1Bus) || !gate_running(kGateMsdc1Source)) {
-        klog("[MT6893-SD] the MSDC1 clocks did not start (gates %#x)\n", g_infra.rd32(kGateMsdc1Bus.status));
+    if (!gate_running(kGateMsdc1Bus) || !gate_running(kGateMsdc1Source) ||
+        (g_top.rd32(kMuxMsdc1.value) & kMuxMsdc1.gate) != 0u ||
+        (g_apmixed.rd32(kMsdcPllCon0) & kPllEnable) == 0u) {
+        log_clocks("the MSDC1 clocks did not start");
         return 0u;
     }
     return static_cast<uint32_t>(source_hz);
+}
+
+void log_clocks(const char *when) noexcept {
+    klog("[MT6893-SD] %s: gates %#x, msdc mux %#x, msdcpll %#x %#x power %#x\n", when,
+         g_infra.rd32(kGateMsdc1Bus.status), g_top.rd32(kMuxMsdc1.value), g_apmixed.rd32(kMsdcPllCon0),
+         g_apmixed.rd32(kMsdcPllCon1), g_apmixed.rd32(kMsdcPllPower));
 }
 
 void gate_source(bool running) noexcept {
@@ -145,7 +164,7 @@ bool power_cycle_card() noexcept {
         klog("[MT6893-SD] cannot reach the card supplies (MT6360)\n");
         return false;
     }
-    klog("[MT6893-SD] from Linux: LDO3 %#x at %#x, LDO5 %#x at %#x\n", io, io_volts, card, card_volts);
+    klog("[MT6893-SD] supplies found: LDO3 %#x at %#x, LDO5 %#x at %#x\n", io, io_volts, card, card_volts);
     const uint8_t io_off = static_cast<uint8_t>(io & ~(kLdoEnable | kLdoIsOn));
     const uint8_t card_off = static_cast<uint8_t>(card & ~(kLdoEnable | kLdoIsOn));
     if (!ldo_write(bus, kLdo5Control, card_off, kLdoControlBits) ||
@@ -164,6 +183,11 @@ bool power_cycle_card() noexcept {
         return false;
     }
     return true;
+}
+
+bool signal_1v8() noexcept {
+    Session bus(Bus::I2c5);
+    return ldo_write(bus, kLdo3Voltage, kLdo3At1v8, 0xFFu);
 }
 
 } // namespace malum::mt6893_sd

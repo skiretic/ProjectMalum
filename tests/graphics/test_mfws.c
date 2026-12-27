@@ -17,6 +17,7 @@
 #include "mfv3d_iokit.h"
 #include "mfv3d_offline.h"
 #include "mfws.h"
+#include "supercircle.h"
 
 int mfws_init_backend(const struct mf_backend_ops *ops, void *backend, const char *log_path, const char *cache_dir);
 
@@ -319,6 +320,7 @@ ref_input(int in, const struct rtex *t, float u, float v, float pu, float pv, fl
    case MFWS_IN_SQR: k = ref_edge(1.0f - fabsf(u), pu) * ref_edge(1.0f - fabsf(v), pv); break;
    case MFWS_IN_DST: memcpy(c, g_ref_dst, 16); return;
    case MFWS_IN_RRG: k = ref_rrg(u, v, g_ref_st); break;
+   case MFWS_IN_SUP: case MFWS_IN_SCF: k = rv_supercircle_coverage(u, v, pu, pv, g_ref_st); break;
    case MFWS_IN_RSD: {
       float a = fabsf(u) - g_ref_st[0], b = fabsf(v) - g_ref_st[1];
       k = ref_satf(0.5f - (a > b ? a : b));
@@ -707,7 +709,12 @@ ref_draw(uint32_t *img, int pitch_px, int fmt, const struct rdraw *r)
          }
          case MFWS_OP_SDF_RIM: {
             float dd, fw;
-            if (r->in[0] == MFWS_IN_REF) {
+            if (r->in[0] == MFWS_IN_SCF) {
+               float du = x & 1 ? -pu0 : pu0, dv = y & 1 ? -pv0 : pv0;
+               dd = rv_supercircle_field(uv0[0], uv0[1], r->st[0]);
+               fw = fabsf(rv_supercircle_field(uv0[0] + du, uv0[1], r->st[0]) - dd) +
+                    fabsf(rv_supercircle_field(uv0[0], uv0[1] + dv, r->st[0]) - dd);
+            } else if (r->in[0] == MFWS_IN_REF) {
                dd = fmaxf(fabsf(uv0[0]), fabsf(uv0[1])) - 1.0f;
                /* A GPU takes differences within 2x2 pixels: odd pixels look back, even ones ahead. */
                float du = x & 1 ? -pu0 : pu0, dv = y & 1 ? -pv0 : pv0;
@@ -1737,6 +1744,11 @@ main(int argc, char **argv)
       { "RRG", { RECT(570, 390, 64, 64), .uv = { { -1.5f, -1.5f, 1.5f, 1.5f } }, .col = { 0, 0, 0, .8f },
                  .op = MFWS_OP_IMG, .in = { MFWS_IN_RRG }, .blend = 1,
                  .st = { { .1f, -.2f, .3f, -.1f, .05f, 1.2f, .3f } } } },
+      { "SUP", { RECT(430, 310, 48, 48), .uv = { { -1.2f, -1.2f, 1.2f, 1.2f } }, .col = { .3f, .6f, .1f, .8f },
+                 .op = MFWS_OP_IMG, .in = { MFWS_IN_SUP }, .blend = 1, .st = { { .25f, .6f } } } },
+      { "MUA wht/SCF", { RECT(490, 310, 48, 48), .uv = { { 0, 0, 1, 1 }, { 1.1f, 0, 0, 1.1f } },
+                         .col = { 1, .5f, 0, 1 }, .op = MFWS_OP_MUA, .in = { MFWS_IN_WHT, MFWS_IN_SCF }, .blend = 1,
+                         .st = { { 0 }, { 0, 0 } } } },
       { "MUA wht/RSD", { RECT(300, 240, 64, 48), .uv = { { 0, 0, 1, 1 }, { -1.2f, -1.2f, 1.2f, 1.2f } },
                          .col = { 1, .5f, 0, 1 }, .op = MFWS_OP_MUA, .in = { MFWS_IN_WHT, MFWS_IN_RSD }, .blend = 1,
                          .st = { { 0 }, { .8f, .5f } } } },
@@ -2192,10 +2204,13 @@ main(int argc, char **argv)
    s_sdf_raw.normalized = 1;
    s_sdf_raw.linear = 1;
    const struct rtex rt_sdf_raw = { (const uint8_t *)ref_sdf, 64, 64, 64 * 8, MFWS_FMT_RGBA16F_RAW, 1, 1, NULL, 0 };
-   struct stage_case sdf_c[2] = {
+   struct stage_case sdf_c[3] = {
       { "sdf_rim rect", { RECT(192, 64, 64, 64), .uv = { { -1.2f, -1.2f, 1.2f, 1.2f } }, .col = { .9f, .8f, .3f, .9f },
                          .op = MFWS_OP_SDF_RIM, .in = { MFWS_IN_REF },
                          .hk = { 0.25f, 1.0f }, .blend = 1 } },
+      { "sdf_rim corner", { RECT(192, 0, 64, 64), .uv = { { 0, 0, 1.2f, 1.2f } }, .col = { .2f, .8f, .9f, .9f },
+                           .op = MFWS_OP_SDF_RIM, .in = { MFWS_IN_SCF }, .st = { { .4f, .7f } },
+                           .hk = { 0.25f, 1.0f }, .blend = 1 } },
       { "sdf_dkf glass", { RECT(192, 128, 64, 64), .uv = { { 0, 0, 1, 1 } }, .col = { 1, 1, 1, 1 },
                            .op = MFWS_OP_SDF_DKF, .in = { MFWS_IN_TEX }, .t = { &rt_sdf_raw },
                            .hk = { 6.0f, 0.1f, 0.5f, 0.707f, -0.707f, 5.0f, 0.15f, 0.4f, 0, 0, 1.0f, 0.0f,
@@ -2203,7 +2218,7 @@ main(int argc, char **argv)
                                    0.9f, 0.95f, 1.0f, 0.9f, 0.4f, 0.5f, 0.7f, 0.6f },
                            .blend = 1 }, { s_sdf_raw } },
    };
-   for (int i = 0; i < 2; i++) {
+   for (int i = 0; i < 3; i++) {
       squeued += gpu_rdraw(conn, dst4, &sdf_c[i].r, sdf_c[i].ts);
       ref_draw(ref4, 256, 0, &sdf_c[i].r);
    }
@@ -2985,7 +3000,7 @@ main(int argc, char **argv)
 
    mfws_flush();
    printf("%s\n", mfws_stats());
-   const int expect_sq = ncases + 2 + nxc + nxx + nw2 + nxf + 1 /* unbounded Bvcm */ + nw3 + 3 + nx2 + 4 + nx1 + 8 + 12;
+   const int expect_sq = ncases + 2 + nxc + nxx + nw2 + nxf + 1 /* unbounded Bvcm */ + nw3 + 3 + nx2 + 5 + nx1 + 8 + 12;
    if (queued != 7 || squeued != expect_sq) {
       printf("FAIL only %d of 7 + %d of %d draws were taken by the GPU path\n", queued, squeued, expect_sq);
       g_fail++;
@@ -3030,7 +3045,7 @@ main(int argc, char **argv)
          printf("\n");
          sb += rb > 0;
       }
-      for (int i = 0; i < 2; i++)
+      for (int i = 0; i < 3; i++)
          sb += compare_region(sdf_c[i].name, t4p, ref4, 256, sdf_c[i].r.x0, sdf_c[i].r.y0, sdf_c[i].r.x1,
                               sdf_c[i].r.y1, i == 0 ? 4 : 2) > 0;
       for (int i = 0; i < nx2; i++) {

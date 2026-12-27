@@ -4,7 +4,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#include "cyw43455_station.hpp"
+#include "wifi_80211.hpp"
 
 namespace malum::wifi_native::native {
 
@@ -228,5 +228,9 @@ EapolStep service_pending_eapol(PendingEapolReply &p, InstalledKey &key, Link &l
 
 bool aes128_decrypt_block(const uint8_t key[16], const uint8_t in[16], uint8_t out[16]) noexcept;
 void aes128_encrypt_block(const uint8_t key[16], const uint8_t in[16], uint8_t out[16]) noexcept;
+
+// The WPA2 key of a password: PBKDF2 with 4096 rounds, or the key itself when it is written as 64 hex digits.
+// Takes milliseconds. False if it cannot be a WPA2 password.
+bool wpa2_key(ByteView password, ByteView ssid, uint8_t out[32]) noexcept;
 
 } // namespace malum::wifi_native::native

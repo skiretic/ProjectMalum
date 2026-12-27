@@ -8,7 +8,8 @@
 
 /* Rectangle half extents and normal roundness in A0, normal transform in A1.
  * Output (distance, transformed normal.xy, 1). */
-static void rv_sdf_image(float u, float v, const float *A, float o[4]) {
+/* The same with continuous corners: straightness and radius in A2. */
+static void rv_sdf_image(int in, float u, float v, const float *A, float o[4]) {
     float ax = u < 0.0f ? -u : u, ay = v < 0.0f ? -v : v;
     float sx = u >= 0.0f ? 1.0f : -1.0f, sy = v >= 0.0f ? 1.0f : -1.0f;
     float r[3];
@@ -16,6 +17,7 @@ static void rv_sdf_image(float u, float v, const float *A, float o[4]) {
     r[0] = qx > qy ? qx : qy;
     r[1] = qx > qy ? 1.0f : 0.0f;
     r[2] = qx > qy ? 0.0f : 1.0f;
+    if (in == RV_IN_SCD) rv_supercircle_sdf(ax, ay, A, A + 8, r);
     float n1x = r[1] * sx, n1y = r[2] * sy;
     float n2x = u, n2y = A[1] != 0.0f ? A[0] * v / A[1] : v;
     float l2 = n2x * n2x + n2y * n2y;
@@ -122,11 +124,11 @@ static int rv_dkf(const float *U, const float *sdf, float fwScale, float o[4]) {
 
 static void rv_sample_h4(const RvTex *T, float u, float v, float o[4]);
 static inline uint32_t rv_sample(const RvTex *t, float u, float v);
-/* Stage-0 SDF sample for the float path: analytic rectangle SDF, a raw RGBA16Float SDF texture,
+/* Stage-0 SDF sample for the float path: analytic rectangle SDFs, a raw RGBA16Float SDF texture,
  * or a texture-encoded SDF decoded with Uniform.image_arg[0] (dfr: from rgb, dfa: distance from alpha). */
 static void rv_sdf_sample(const RvRaster *R, float u, float v, float sd[4]) {
-    if (R->qcIn0 == RV_IN_RSD) {
-        rv_sdf_image(u, v, R->stArg[0], sd);
+    if (R->qcIn0 == RV_IN_RSD || R->qcIn0 == RV_IN_SCD) {
+        rv_sdf_image(R->qcIn0, u, v, R->stArg[0], sd);
         return;
     }
     float t[4];
@@ -399,6 +401,11 @@ static float rv_rr_gaussian(float x, float y, const float *K) {
     return c < 0.0f ? 0.0f : (c > 1.0f ? 1.0f : c);
 }
 
+/* Distance to the edge for a rim: a rectangle or a corner with continuous curvature. */
+static float rv_rim_field(const RvRaster *R, float u, float v) {
+    return R->qcIn0 == RV_IN_SCF ? rv_supercircle_field(u, v, R->stArg[0]) : rv_rect_field(u, v);
+}
+
 /* The green channel of BGRA sample c; rv_texel puts the second channel of RG8 (30, 31) in alpha. */
 static inline uint32_t rv_second(const RvTex *t, uint32_t c) {
     return (t->pf == 30u || t->pf == 31u ? c >> 24 : c >> 8) & 0xffu;
@@ -412,15 +419,19 @@ static inline uint32_t rv_qc_input(const RvRaster *R, int in, const RvTex *t, in
         return 0u;
     case RV_IN_RRG:
         return rv_cov_bgra(rv_rr_gaussian(u, v, R->stArg[stage & 1]));
+    case RV_IN_SUP:
+    case RV_IN_SCF:
+        return rv_cov_bgra(rv_supercircle_coverage(u, v, pu, pv, R->stArg[stage & 1]));
     case RV_IN_REF:
         return rv_cov_bgra(rv_satf(
             0.5f - rv_rect_field(u, v) / (pu > pv ? (pu > 1e-4f ? pu : 1e-4f) : (pv > 1e-4f ? pv : 1e-4f))));
     case RV_IN_DFR:
     case RV_IN_DFA:
         return t && hasT ? rv_sample(t, u, v) : 0u;
+    case RV_IN_SCD:
     case RV_IN_RSD: {
         float o[4];
-        rv_sdf_image(u, v, R->stArg[stage & 1], o);
+        rv_sdf_image(in, u, v, R->stArg[stage & 1], o);
         return rv_cov_bgra(rv_satf(0.5f - o[0]));
     }
     case RV_IN_RRRG: {

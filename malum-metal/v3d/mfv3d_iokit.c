@@ -18,14 +18,20 @@ _Static_assert(MF_MAX_JOB_BOS <= MALUM_JOB_BUFFERS,
 
 static bool iokit_probe(struct mf_iokit *k, FILE *log);
 
+#ifdef MALUM_G77_METAL
+#define ACCELERATOR "MalumG77Accelerator"
+#else
+#define ACCELERATOR "MalumV3DAccelerator"
+#endif
+
 bool mf_iokit_open(struct mf_iokit *k, FILE *log) {
     memset(k, 0, sizeof(*k));
     io_service_t svc =
-        IOServiceGetMatchingService(kIOMainPortDefault, IOServiceMatching("MalumV3DAccelerator"));
+        IOServiceGetMatchingService(kIOMainPortDefault, IOServiceMatching(ACCELERATOR));
     if (!svc)
-        svc = IOServiceGetMatchingService(kIOMainPortDefault, IOServiceNameMatching("MalumV3DAccelerator"));
+        svc = IOServiceGetMatchingService(kIOMainPortDefault, IOServiceNameMatching(ACCELERATOR));
     if (!svc) {
-        if (log) fprintf(log, "iokit: MalumV3DAccelerator service unavailable\n");
+        if (log) fprintf(log, "iokit: " ACCELERATOR " service unavailable\n");
         return false;
     }
     io_connect_t conn = 0;
@@ -54,7 +60,11 @@ static bool iokit_probe(struct mf_iokit *k, FILE *log) {
         return false;
     }
     k->queued_compute = true;
+#ifdef MALUM_G77_METAL
+    k->wait_timeout_us = 10000000; /* the kernel ends a job that hangs after 2.25 s; there may be others before it */
+#else
     k->wait_timeout_us = 2000000;
+#endif
     return true;
 }
 
@@ -144,6 +154,31 @@ static void seq_note(uint64_t done, uint64_t failed) {
 }
 
 /* v2: wait for a seqno; true if it retired and did not fail on the GPU. */
+#ifdef MALUM_G77_METAL
+#include <pthread.h>
+
+#include "gpu_health.h"
+static pthread_mutex_t g_health_lock = PTHREAD_MUTEX_INITIALIZER;
+static struct gpu_health g_health; /* of the process: all its parts use one GPU */
+bool mf_iokit_gpu_off(void) {
+    pthread_mutex_lock(&g_health_lock);
+    const bool off = gpu_health_off(&g_health, mf_perf_now_ns());
+    pthread_mutex_unlock(&g_health_lock);
+    return off;
+}
+static void note_job(uint64_t seqno, bool worked) {
+    pthread_mutex_lock(&g_health_lock);
+    if (worked)
+        gpu_health_worked(&g_health);
+    else
+        (void)gpu_health_failed(&g_health, seqno, mf_perf_now_ns());
+    pthread_mutex_unlock(&g_health_lock);
+}
+#else
+bool mf_iokit_gpu_off(void) { return false; }
+static void note_job(uint64_t seqno, bool worked) { (void)seqno, (void)worked; }
+#endif
+
 static bool v2_wait(struct mf_iokit *k, uint64_t seqno) {
     uint64_t in[3] = {seqno, k->wait_timeout_us, MALUM_WAIT_RELEASE}, out[5] = {0};
     uint32_t no = 5;
@@ -157,14 +192,17 @@ static bool v2_wait(struct mf_iokit *k, uint64_t seqno) {
     if (kr != KERN_SUCCESS) {
         k->last_kr = kr;
         note_failed_wait(k, seqno, kr, waited_ns);
+        note_job(seqno, false);
         return false;
     }
     if (out[2] == seqno) {       /* last_failed */
         k->last_kr = 0xe00002ca; /* kIOReturnIOError, as v1 reports a GPU failure */
         note_failed_wait(k, seqno, (kern_return_t)0xe00002ca, waited_ns);
+        note_job(seqno, false);
         return false;
     }
     if (no >= 3) seq_note(out[0], out[2]);
+    note_job(seqno, true);
     return true;
 }
 
@@ -388,6 +426,7 @@ bool mf_iokit_wait_room = true;
 static kern_return_t submit_queued(struct mf_iokit *k, uint32_t method, const void *request, size_t bytes,
                                    uint64_t *seqno) {
     const uint64_t start = mf_perf_now_ns();
+    if (mf_iokit_gpu_off()) return kIOReturnOffline;
     for (unsigned attempt = 0;; attempt++) {
         uint32_t oc = 1;
         *seqno = 0;
@@ -587,7 +626,12 @@ static bool io_submit_csd(void *ctx, const struct mf_submit_csd *s) {
     uint32_t oc = 1;
     const uint64_t t0 = mf_perf_now_ns();
     kern_return_t kr;
-    if ((k->render_pending || k->csd_queue) && k->queued_compute) {
+#ifdef MALUM_G77_METAL
+    const bool queue = true; /* that kernel has no other way */
+#else
+    const bool queue = k->render_pending || k->csd_queue;
+#endif
+    if (queue && k->queued_compute) {
         // The CSD scratch arena is reused between slices. The first slice can
         // run beside an independent render, then must retire before reuse.
         MalumQueuedCsd q = {.csd = req, .bo_count = s->bo_handle_count};

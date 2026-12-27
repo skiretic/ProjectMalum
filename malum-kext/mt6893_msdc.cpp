@@ -1,9 +1,12 @@
 /* MT6893 MSDC1 microSD driver and IOBlockStorageDevice service for macOS 27.3.1, written from register facts
  * (mt6893_msdc_proto.hpp).
  *
- * The card is power-cycled and initialised from scratch at 3.3 V, 4-bit High Speed, at most 50 MHz: no UHS mode,
- * so no tuning and no voltage switch. Transfers go through one 64 KiB bounce buffer with descriptor DMA and are
- * polled; every wait has a deadline. MSDC1 is not cache-coherent and reaches 64 GiB, which covers all RAM here.
+ * The card is power-cycled and initialised from scratch at 3.3 V. Then 1.8 V signalling and DDR50 (up to 50 MB/s), or,
+ * with malum_sd_ddr=0, 4-bit High Speed (up to 25 MB/s). DDR50 is used only after a sweep of the receive delay and
+ * after repeated reads that equal those at low speed. If anything about it fails, now or later, the card is power-cycled
+ * and used in High Speed. No SDR50 and no SDR104. Transfers go through one 512 KiB bounce buffer with descriptor DMA and
+ * are polled, asleep for most of the time; every wait has a deadline. MSDC1 is not cache-coherent and reaches 64 GiB,
+ * which covers all RAM here.
  *
  * The card may hold another system. What macOS gets to see (mt6893_write_window.hpp):
  *   - nothing given: the whole card, READ ONLY, for diagnosis;
@@ -44,19 +47,22 @@ using rk3588_dwmmc::dwmmc_r2_to_sdhci;
 
 constexpr const char *kClassName = "MalumMt6893MSDC";
 constexpr uint32_t kInstanceSize = 0x200u;
+static_assert(kInstanceSize >= kpi::kSizeIOBlockStorageDevice);
 constexpr size_t kBounceBytes = static_cast<size_t>(kMaxChunkBlocks) * kBlockSize;
 constexpr uint32_t kIdentifyHz = 400000u;
 constexpr uint32_t kDefaultSpeedHz = 25000000u;
 constexpr uint32_t kHighSpeedHz = 50000000u;
+constexpr uint32_t kDdr50Hz = 50000000u;
 constexpr uint32_t kProbeBlocks = 34u; /* protective MBR, GPT header and its 32-block table */
 constexpr uint32_t kReadyTimeoutUs = 250000u;
 constexpr uint32_t kCommandTimeoutUs = 200000u;
 constexpr uint32_t kBusyTimeoutUs = 3000000u; /* SD allows 500 ms after a write; some cards take longer */
 constexpr uint32_t kReadTimeoutUs = 2000000u;
 constexpr uint32_t kWriteTimeoutUs = 5000000u; /* more than the controller's own */
-constexpr uint32_t kWriteTimeoutUnits = 130u;  /* the controller's own for one block: 3 s at 45.5 MHz */
-constexpr uint32_t kDataTimeoutUnits = 40u;    /* the controller's own timeout: 0.9 s at 45.5 MHz */
+constexpr uint32_t kWriteTimeoutUnits = 130u;  /* the controller's own for one block: 2.8 s at 48 MHz */
+constexpr uint32_t kDataTimeoutUnits = 40u;    /* the controller's own timeout: 0.9 s at 48 MHz */
 constexpr uint32_t kTransferAttempts = 3u;
+constexpr uint32_t kOcr1v8 = 1u << 24; /* ACMD41: 1.8 V signalling, asked for and accepted */
 
 struct Controller {
     MmioRegion regs;
@@ -72,6 +78,9 @@ struct Controller {
     uint32_t source_hz;
     uint32_t card_clock_hz;
     uint32_t rca;
+    uint32_t cid[4];
+    bool ddr;
+    uint8_t nap;          /* only its address counts */
     uint32_t last_events; /* MSDC_INT bits of the last command or transfer */
     uint32_t last_status; /* its R1 response */
     bool dma_stuck;
@@ -82,6 +91,11 @@ struct Controller {
     bool after_cmd55;
     bool csd_v2;
     uint32_t refused_writes;
+    bool takes_count; /* the card knows CMD23 */
+    bool use_count;   /* announce the length of a write with CMD23 instead of ending it with CMD12 */
+    struct {
+        uint64_t data_us, stop_us, store_us;
+    } spent;         /* on writes, for the speed test */
     bool closing;    /* quiesce(): no new requests */
     uint32_t active; /* requests that are past the check of `closing` */
     bool publish_deferred;
@@ -113,33 +127,51 @@ bool wait_set(uint32_t reg, uint32_t bits, uint32_t timeout_us) noexcept {
     return platform::wait_us_until(timeout_us, 2u, [=] { return (g_ctl.regs.rd32(reg) & bits) == bits; });
 }
 
-/* Spin for the common short case, then give the CPU away between looks. */
-bool wait_events(uint32_t events, uint32_t timeout_us) noexcept {
+/* Sleep without IOSleep's whole milliseconds. */
+void nap_us(uint32_t us) noexcept {
+    uint64_t now = 0u, delta = 0u;
+    kpi_clock_get_uptime(&now);
+    kpi_nanoseconds_to_absolutetime(static_cast<uint64_t>(us) * 1000u, &delta);
+    if (kpi_assert_wait_deadline(&g_ctl.nap, kThreadUnint, now + delta) == kThreadWaiting)
+        (void)kpi_thread_block(nullptr);
+}
+
+/* Between two looks at something that should take `expected_us`. The kernel may wake a thread late, by an eighth of the time
+ * it slept, so sleep in ever shorter pieces and spin at the end. Long after that, stop using so much CPU. */
+void pause_until(uint64_t elapsed, uint32_t expected_us) noexcept {
+    if (elapsed + 100u < expected_us)
+        nap_us(static_cast<uint32_t>(expected_us - elapsed) * 3u / 4u);
+    else if (elapsed < expected_us + 300u)
+        udelay(5u);
+    else if (elapsed < expected_us + 20000u)
+        nap_us(100u);
+    else
+        kpi_IOSleep(1u);
+}
+
+bool wait_events(uint32_t events, uint32_t timeout_us, uint32_t expected_us) noexcept {
     const uint64_t start = now_usec();
     for (;;) {
+        const uint64_t elapsed = now_usec() - start; /* before the look: a late wake-up is no timeout */
         g_ctl.last_events = g_ctl.regs.rd32(kRegInt);
         if ((g_ctl.last_events & events) != 0u) return true;
-        const uint64_t elapsed = now_usec() - start;
         if (elapsed >= timeout_us) return false;
-        if (elapsed < 500u)
-            udelay(5u);
-        else
-            kpi_IOSleep(1u);
+        pause_until(elapsed, expected_us);
     }
 }
 
-/* DAT0 is low while the card is busy. */
+bool card_busy() noexcept { /* it holds DAT0 low */
+    return (g_ctl.regs.rd32(kRegPs) & kPsDat0) == 0u;
+}
+
 bool wait_card_idle() noexcept {
     const uint64_t start = now_usec();
-    while ((g_ctl.regs.rd32(kRegPs) & kPsDat0) == 0u) {
+    for (;;) {
         const uint64_t elapsed = now_usec() - start;
+        if (!card_busy()) return true;
         if (elapsed >= kBusyTimeoutUs) return false;
-        if (elapsed < 500u)
-            udelay(5u);
-        else
-            kpi_IOSleep(1u);
+        pause_until(elapsed, 0u);
     }
-    return true;
 }
 
 bool reset_controller() noexcept {
@@ -151,18 +183,31 @@ bool reset_controller() noexcept {
     return ok;
 }
 
-bool set_card_clock(uint32_t max_hz) noexcept {
-    const uint32_t div = clock_div(g_ctl.source_hz, max_hz);
-    clear_bits(kRegCfg, kCfgClockOn);
-    mt6893_sd::gate_source(false);
-    g_ctl.regs.wr32(kRegCfg, cfg_with_div(g_ctl.regs.rd32(kRegCfg), div));
-    mt6893_sd::gate_source(true);
+void set_delay(uint32_t delay) noexcept {
+    g_ctl.top.wr32(kTopControl, top_control(delay));
+    g_ctl.top.wr32(kTopCmd, top_cmd(delay));
+}
+
+bool run_card_clock() noexcept {
     if (!wait_set(kRegCfg, kCfgClockStable, 20000u)) {
         klog("[MT6893-SD] the card clock did not settle (cfg %#x)\n", g_ctl.regs.rd32(kRegCfg));
         return false;
     }
     set_bits(kRegCfg, kCfgClockOn);
-    g_ctl.card_clock_hz = card_hz(g_ctl.source_hz, div);
+    return true;
+}
+
+/* DDR: only for a card that has been switched to it, and always at source / 4. */
+bool set_card_clock(uint32_t max_hz, bool ddr = false) noexcept {
+    const uint32_t div = ddr ? 0u : clock_div(g_ctl.source_hz, max_hz);
+    if (ddr && g_ctl.source_hz / 4u > max_hz) return false;
+    clear_bits(kRegCfg, kCfgClockOn);
+    mt6893_sd::gate_source(false);
+    g_ctl.regs.wr32(kRegCfg, cfg_with_div(g_ctl.regs.rd32(kRegCfg), div) | (ddr ? kCfgModeDdr : 0u));
+    mt6893_sd::gate_source(true);
+    if (!run_card_clock()) return false;
+    g_ctl.card_clock_hz = ddr ? g_ctl.source_hz / 4u : card_hz(g_ctl.source_hz, div);
+    g_ctl.ddr = ddr;
     return true;
 }
 
@@ -180,6 +225,7 @@ bool init_controller() noexcept {
     r.wr32(kRegCfg, (r.rd32(kRegCfg) | kCfgSdMode) & ~(kCfgPio | kCfgClockOn));
     if (!reset_controller()) {
         klog("[MT6893-SD] controller reset timed out (cfg %#x)\n", r.rd32(kRegCfg));
+        mt6893_sd::log_clocks("now");
         return false;
     }
     clear_bits(kRegPs, kPsCardDetectEn);
@@ -190,8 +236,7 @@ bool init_controller() noexcept {
     clear_bits(kRegFifoCfg, kFifoCfgValidSel);
     set_bits(kRegEmmc50Cfg0, kEmmc50CrcStatusSel);
     clear_bits(kRegAdvCfg0, kAdvDat1IrqTrigger);
-    g_ctl.top.wr32(kTopControl, kTopRxEnhance | kTopDataDelaySel); /* both delay lines at 0 */
-    g_ctl.top.wr32(kTopCmd, kTopCmdDelaySel);
+    set_delay(0u);
     const uint32_t cfg = r.rd32(kRegSdcCfg) & ~(kSdcInsertWakeup | kSdcSdio | kSdcWidthMask |
                                                 kSdcWriteTimeoutMask | (0xFFu << kSdcDataTimeoutShift));
     r.wr32(kRegSdcCfg,
@@ -219,7 +264,8 @@ bool issue(uint32_t raw, uint32_t arg, bool uses_data_line) noexcept {
     }
     r.wr32(kRegSdcCmd, raw);
     const bool busy = ((raw >> 7) & 7u) == static_cast<uint32_t>(RespType::R1b);
-    if (!wait_events(kIntCmdReady | kIntCmdErrors, busy ? kBusyTimeoutUs : kCommandTimeoutUs)) return false;
+    if (!wait_events(kIntCmdReady | kIntCmdErrors, busy ? kBusyTimeoutUs : kCommandTimeoutUs, 0u))
+        return false;
     r.wr32(kRegInt, g_ctl.last_events & (kIntCmdReady | kIntCmdErrors));
     g_ctl.last_status = r.rd32(kRegResp0);
     if ((g_ctl.last_events & kIntCmdErrors) != 0u) return false;
@@ -275,7 +321,10 @@ bool data_command(uint8_t index, uint32_t arg, bool write, uint32_t block_bytes,
     r.wr32(kRegDmaSa, address_low(g_ctl.descriptors.phys));
     set_bits(kRegDmaCtrl, kDmaStart);
 
-    const bool ended = wait_events(kIntXferDone | kIntDataErrors, write ? kWriteTimeoutUs : kReadTimeoutUs);
+    const bool four = (r.rd32(kRegSdcCfg) & kSdcWidthMask) == kSdcWidth4;
+    const bool ended = wait_events(
+        kIntXferDone | kIntDataErrors, write ? kWriteTimeoutUs : kReadTimeoutUs,
+        bus_us(bytes, g_ctl.card_clock_hz, four ? 4u : 1u, g_ctl.ddr && block_bytes == kBlockSize));
     const uint32_t events = g_ctl.last_events;
     const bool stopped = stop_dma();
     r.wr32(kRegInt, events);
@@ -338,14 +387,24 @@ bool settle_card() noexcept {
 bool transfer_once(uint32_t address, uint32_t blocks, bool write) noexcept {
     const bool multi = blocks > 1u;
     const uint8_t index = write ? (multi ? 25u : 24u) : (multi ? 18u : 17u);
+    const bool counted = write && multi && g_ctl.use_count;
+    uint32_t status = 0u;
+    if (counted && (!command(23u, blocks, RespType::R1, &status) || (status & kR1Errors) != 0u)) return false;
+    const uint64_t start = now_usec();
     if (!data_command(index, address, write, kBlockSize, blocks)) return false;
-    if (multi) {
-        uint32_t status = 0u;
+    const uint64_t sent = now_usec();
+    if (multi && !counted) {
         if (!command(12u, 0u, write ? RespType::R1b : RespType::R1, &status)) return false;
         /* Not for reads: a card may report the block after its last one, which it fetched in advance. */
         if (write && (status & kR1Errors) != 0u) return false;
     }
-    return !write || finish_write();
+    if (!write) return true;
+    const uint64_t stopped = now_usec();
+    const bool ok = finish_write();
+    g_ctl.spent.data_us += sent - start;
+    g_ctl.spent.stop_us += stopped - sent;
+    g_ctl.spent.store_us += now_usec() - stopped;
+    return ok;
 }
 
 /* Repeating a write of the same data to the same blocks is safe: the bounce buffer still holds it. */
@@ -368,22 +427,43 @@ bool transfer_blocks(uint64_t lba, uint32_t blocks, bool write) noexcept {
     return false;
 }
 
-uint64_t bounce_hash(uint32_t bytes) noexcept {
-    uint64_t hash = 0xCBF29CE484222325ULL; /* FNV-1a */
-    for (uint32_t i = 0u; i < bytes; ++i)
-        hash = (hash ^ g_ctl.bounce_va[i]) * 0x100000001B3ULL;
+uint64_t bounce_hash(uint32_t blocks) noexcept {
+    const auto *words = reinterpret_cast<const uint64_t *>(g_ctl.bounce_va);
+    uint64_t hash = 0xCBF29CE484222325ULL; /* FNV-1a, on words */
+    for (uint32_t i = 0u; i < blocks * (kBlockSize / 8u); ++i) {
+        hash = (hash ^ words[i]) * 0x100000001B3ULL;
+        hash ^= hash >> 32;
+    }
     return hash;
 }
 
 /* Read the partition table twice and compare: the bus must work and give the same data. */
 bool probe_read(uint32_t blocks) noexcept {
     if (!transfer_blocks(0u, blocks, false)) return false;
-    const uint64_t first = bounce_hash(blocks * kBlockSize);
+    const uint64_t first = bounce_hash(blocks);
     if (!transfer_blocks(0u, blocks, false)) return false;
-    return first == bounce_hash(blocks * kBlockSize);
+    return first == bounce_hash(blocks);
 }
 
-bool identify_card() noexcept {
+/* The card has said that it can signal at 1.8 V. After CMD11 it holds the lines low until it sees the clock again, at
+ * the new voltage. Once CMD11 is out, any failure needs a power cycle. */
+bool switch_to_1v8() noexcept {
+    uint32_t status = 0u;
+    if (!command(11u, 0u, RespType::R1, &status) || (status & kR1Errors) != 0u) return false;
+    kpi_IOSleep(1u);
+    if (!card_busy()) return false;
+    clear_bits(kRegCfg, kCfgClockOn);
+    if (!mt6893_sd::signal_1v8()) return false;
+    kpi_IOSleep(10u); /* at least 5 */
+    if (!run_card_clock()) return false;
+    kpi_IOSleep(2u); /* at least 1 */
+    return !card_busy();
+}
+
+/* `at_1v8`: in, ask for 1.8 V signalling; out, whether it is on. */
+bool identify_card(bool &at_1v8) noexcept {
+    const bool ask = at_1v8;
+    at_1v8 = false;
     bool version2 = false;
     for (uint32_t attempt = 0u; attempt < 3u && !version2; ++attempt) {
         (void)command(0u, 0u, RespType::None);
@@ -391,8 +471,8 @@ bool identify_card() noexcept {
         uint32_t echo = 0u;
         version2 = command(8u, 0x1AAu, RespType::R1, &echo) && (echo & 0xFFFu) == 0x1AAu;
     }
-    /* 2.7 to 3.6 V, high capacity if CMD8 was answered; no request for 1.8 V signalling */
-    const uint32_t arg = (version2 ? 1u << 30 : 0u) | 0x00FF8000u;
+    /* 2.7 to 3.6 V, high capacity if CMD8 was answered; and 1.8 V signalling if wanted */
+    const uint32_t arg = (version2 ? 1u << 30 : 0u) | (version2 && ask ? kOcr1v8 : 0u) | 0x00FF8000u;
     const uint64_t deadline = now_usec() + 1500000u;
     uint32_t ocr = 0u;
     for (;;) {
@@ -409,13 +489,21 @@ bool identify_card() noexcept {
         kpi_IOSleep(5u);
     }
     g_ctl.block_addressed = (ocr & (1u << 30)) != 0u;
+    if (ask && (ocr & kOcr1v8) != 0u) {
+        if (!switch_to_1v8()) {
+            klog("[MT6893-SD] the switch to 1.8 V failed (events %#x status %#x)\n", g_ctl.last_events,
+                 g_ctl.last_status);
+            return false;
+        }
+        at_1v8 = true;
+    }
 
-    uint32_t cid[4] = {}, csd[4] = {}, rca = 0u;
-    if (!command(2u, 0u, RespType::R2, cid) || !command(3u, 0u, RespType::R1, &rca)) return false;
+    uint32_t csd[4] = {}, rca = 0u;
+    if (!command(2u, 0u, RespType::R2, g_ctl.cid) || !command(3u, 0u, RespType::R1, &rca)) return false;
     g_ctl.rca = rca >> 16;
     if (g_ctl.rca == 0u || !command(9u, g_ctl.rca << 16, RespType::R2, csd)) return false;
     uint32_t cid_sdhci[4] = {};
-    dwmmc_r2_to_sdhci(cid, cid_sdhci);
+    dwmmc_r2_to_sdhci(g_ctl.cid, cid_sdhci);
     g_ctl.ident = sd::decode_sdhci_cid(cid_sdhci, g_ctl.block_addressed);
     if (!g_ctl.ident.valid) {
         sd::detail::copy_str(g_ctl.ident.vendor, sizeof(g_ctl.ident.vendor), "Generic");
@@ -444,24 +532,73 @@ bool use_four_lines() noexcept {
     return false;
 }
 
-/* 4 data lines and High Speed, each only if the card has it. */
-bool speed_up() noexcept {
+/* One quiet read of the first blocks of the card, compared with what they are. */
+bool sample(uint32_t blocks, uint64_t expected) noexcept {
+    return transfer_once(0u, blocks, false) && bounce_hash(blocks) == expected;
+}
+
+/* The card is at 1.8 V, with 4 data lines, at 25 MHz. */
+bool use_ddr50() noexcept {
+    const uint32_t blocks =
+        g_ctl.block_count < kMaxChunkBlocks ? static_cast<uint32_t>(g_ctl.block_count) : kMaxChunkBlocks;
+    if (!probe_read(blocks)) return false;
+    const uint64_t expected = bounce_hash(blocks);
+    /* Byte 13: functions 0 to 7 of group 1 that the card has. Byte 16, low half: the one selected. */
+    if (!data_command(6u, kAskForDdr50, false, 64u, 1u) || (g_ctl.bounce_va[13] & 0x10u) == 0u ||
+        (g_ctl.bounce_va[16] & 0xFu) != 4u) {
+        klog("[MT6893-SD] the card offers no DDR50\n");
+        return false;
+    }
+    if (!data_command(6u, kSwitchToDdr50, false, 64u, 1u) || (g_ctl.bounce_va[16] & 0xFu) != 4u) return false;
+    udelay(100u);
+    if (!set_card_clock(kDdr50Hz, true)) return false;
+
+    uint32_t good = 0u, delay = 0u, steps = 0u;
+    for (uint32_t at = 0u; at < kDelaySteps; ++at) {
+        set_delay(at);
+        if (sample(blocks, expected)) {
+            good |= 1u << at;
+            continue;
+        }
+        if ((good & 1u) == 0u) break; /* at 48 MHz the first step works, or something else is wrong */
+        set_delay(0u);
+        if (!settle_card()) return false;
+    }
+    if (!choose_delay(good, delay, steps)) {
+        klog("[MT6893-SD] DDR50: no safe receive delay (map %#x)\n", good);
+        return false;
+    }
+    set_delay(delay);
+    for (uint32_t n = 0u; n < 8u; ++n)
+        if (!sample(blocks, expected)) return false;
+    klog("[MT6893-SD] DDR50: receive delay %u of a window of %u (map %#x)\n", delay, steps, good);
+    return true;
+}
+
+/* 4 data lines and then DDR50 or High Speed, each only if the card has it. */
+bool speed_up(bool at_1v8) noexcept {
     if (!set_card_clock(kDefaultSpeedHz)) return false;
     bool wide = false, high_speed = false;
     uint32_t spec = 0u;
     if (command(55u, g_ctl.rca << 16, RespType::R1) && data_command(51u, 0u, false, 8u, 1u)) {
         spec = g_ctl.bounce_va[0] & 0xFu;
         wide = (g_ctl.bounce_va[1] & 0x04u) != 0u;
+        g_ctl.takes_count = (g_ctl.bounce_va[3] & 0x02u) != 0u;
     }
     wide = wide && use_four_lines();
-    /* CMD6 came with SD 1.10 (spec 1): set function 1 of group 1, leave the others */
-    if (spec >= 1u && data_command(6u, kSwitchToHighSpeed, false, 64u, 1u))
-        high_speed = (g_ctl.bounce_va[16] & 0xFu) == 1u;
-    udelay(100u);
-    if (high_speed && !set_card_clock(kHighSpeedHz)) return false;
+    if (at_1v8) {
+        if (!wide || !use_ddr50()) return false;
+    } else {
+        /* CMD6 came with SD 1.10 (spec 1) */
+        if (spec >= 1u && data_command(6u, kSwitchToHighSpeed, false, 64u, 1u))
+            high_speed = (g_ctl.bounce_va[16] & 0xFu) == 1u;
+        udelay(100u);
+        if (high_speed && !set_card_clock(kHighSpeedHz)) return false;
+    }
 
     const uint32_t blocks = g_ctl.block_count >= kProbeBlocks ? kProbeBlocks : 1u;
     if (!probe_read(blocks)) {
+        if (at_1v8) return false;
         klog("[MT6893-SD] reads fail at %u Hz, trying half the clock\n", g_ctl.card_clock_hz);
         if (!set_card_clock(g_ctl.card_clock_hz / 2u) || !probe_read(blocks)) return false;
     }
@@ -470,8 +607,49 @@ bool speed_up() noexcept {
         storage::gpt::prefix(g_ctl.bounce_va, blocks, [](const uint8_t *) { return false; }).hasApfs;
     klog("[MT6893-SD] ready: '%s' '%s', %llu MiB, %s bit, %s, %u Hz, APFS %s\n", g_ctl.ident.vendor,
          g_ctl.ident.product, g_ctl.block_count >> 11, wide ? "4" : "1",
-         high_speed ? "High Speed" : "Default Speed", g_ctl.card_clock_hz, g_ctl.has_apfs ? "yes" : "no");
+         at_1v8       ? "DDR50 at 1.8 V"
+         : high_speed ? "High Speed"
+                      : "Default Speed",
+         g_ctl.card_clock_hz, g_ctl.has_apfs ? "yes" : "no");
     return true;
+}
+
+/* From any state of the card to one that transfers data. Without the power cycle it must be in its power-on state. */
+bool set_up_card(bool power, bool fast) noexcept {
+    clear_bits(kRegCfg, kCfgClockOn); /* off while the supplies change */
+    if (!reset_controller()) return false;
+    set_delay(0u);
+    clear_bits(kRegSdcCfg, kSdcWidthMask);
+    g_ctl.rca = 0u;
+    g_ctl.after_cmd55 = g_ctl.block_addressed = false;
+    if (power && !mt6893_sd::power_cycle_card()) return false;
+    if (!set_card_clock(kIdentifyHz)) return false;
+    kpi_IOSleep(2u); /* more than the 74 clocks that a card needs before CMD0 */
+    bool at_1v8 = fast;
+    if (identify_card(at_1v8) && speed_up(at_1v8)) return true;
+    klog("[MT6893-SD] card setup failed (events %#x status %#x)\n", g_ctl.last_events, g_ctl.last_status);
+    return false;
+}
+
+/* DDR50 has stopped working while the card was in use: start it again in High Speed. The bounce buffer is overwritten.
+ * Only the same card may go on. Not once quiesce() has begun: nothing would use the card any more. */
+bool fall_back() noexcept {
+    if (!g_ctl.ddr || g_ctl.dma_stuck || __atomic_load_n(&g_ctl.closing, __ATOMIC_SEQ_CST) ||
+        !mt6893_sd::card_present())
+        return false;
+    const uint32_t cid[4] = {g_ctl.cid[0], g_ctl.cid[1], g_ctl.cid[2], g_ctl.cid[3]};
+    const uint64_t blocks = g_ctl.block_count;
+    const bool addressed = g_ctl.block_addressed;
+    klog("[MT6893-SD] DDR50 fails: starting the card again in High Speed\n");
+    bool same = set_up_card(true, false) && g_ctl.block_count == blocks && g_ctl.block_addressed == addressed;
+    for (uint32_t i = 0u; i < 4u; ++i)
+        same = same && g_ctl.cid[i] == cid[i];
+    if (!same) {
+        klog("[MT6893-SD] the card did not come back: no more transfers\n");
+        g_ctl.block_count = 0u;
+    }
+    g_ctl.write_failed = !same;
+    return same;
 }
 
 bool start_card() noexcept {
@@ -482,15 +660,14 @@ bool start_card() noexcept {
         return false;
     }
     if (!init_controller()) return false;
-    /* The clock is off here, as the card needs it to be while its supplies change. */
-    if (boot_flag("malum_sd_power", true) && !mt6893_sd::power_cycle_card()) return false;
-    if (!set_card_clock(kIdentifyHz)) return false;
-    kpi_IOSleep(2u); /* more than the 74 clocks that a card needs before CMD0 */
-    if (!identify_card() || !speed_up()) {
-        klog("[MT6893-SD] card setup failed (events %#x status %#x)\n", g_ctl.last_events, g_ctl.last_status);
-        return false;
+    const bool power = boot_flag("malum_sd_power", true);
+    /* 1.8 V can only be left with a power cycle, so not without one */
+    if (power && boot_flag("malum_sd_ddr", true)) {
+        if (set_up_card(true, true)) return true;
+        if (g_ctl.dma_stuck) return false;
+        klog("[MT6893-SD] no DDR50, trying High Speed\n");
     }
-    return true;
+    return set_up_card(power, false);
 }
 
 /* IOBlockStorageDevice vtable callbacks */
@@ -623,7 +800,10 @@ IOReturn blk_doAsyncReadWrite(void *, IOMemoryDescriptor *buffer, uint64_t block
             if (!write && __atomic_load_n(&g_ctl.closing, __ATOMIC_SEQ_CST)) break;
             if (write && kpi_IOMemoryDescriptor_readBytes(buffer, done, g_ctl.bounce_va, bytes) != bytes)
                 break;
-            if (!transfer_blocks(at, static_cast<uint32_t>(bytes / kBlockSize), write)) break;
+            if (!transfer_blocks(at, static_cast<uint32_t>(bytes / kBlockSize), write)) {
+                if (fall_back()) continue; /* this piece once more, with a buffer filled again */
+                break;
+            }
             if (!write && kpi_IOMemoryDescriptor_writeBytes(buffer, done, g_ctl.bounce_va, bytes) != bytes)
                 break;
             done += bytes;
@@ -686,7 +866,7 @@ bool choose_disk() noexcept {
                   ? "malum_sd_write needs the power cycle that malum_sd_power=0 skips"
                   : read_window(wanted);
         g_ctl.window.open = g_ctl.window.open && arg == DiskArg::Write;
-        if (!why && test_run_argument(kpi_PE_boot_args()) != 0u)
+        if (!why && (test_run_argument(kpi_PE_boot_args()) != 0u || boot_flag("malum_sd_write_speed", false)))
             return true; /* a scratch partition holds no disk */
         if (!why)
             why = transfer_blocks(g_ctl.window.first, 2u * kNestedBlockSectors, false)
@@ -814,6 +994,58 @@ void write_test(uint32_t run) noexcept {
     for (uint32_t n = 0u; n < kTestRanges && ok; ++n)
         ok = test_range(test_range_at(w, n).lba, test_range_at(w, n).count, run);
     klog("[MT6893-SD] write test run %u %s\n", run, ok && finish_write() ? "PASSED" : "FAILED");
+}
+
+/* What limits writing: 32 MiB in each way, in pieces of different sizes, over the start of the scratch partition. */
+void write_speed_test() noexcept {
+    const WriteWindow &w = g_ctl.window;
+    constexpr uint32_t kTotal = 65536u;
+    const uint64_t first = (w.first + 8191u) / 8192u * 8192u;
+    if (!is_scratch(w) || !w.allows(first, kTotal + 8u)) {
+        klog("[MT6893-SD] no speed test: needs a write window of 36 MiB or more named %s\n", kScratchName);
+        return;
+    }
+    struct Way {
+        uint32_t blocks, shift;
+        bool counted;
+    };
+    constexpr Way ways[] = {{128u, 0u, false}, {512u, 0u, false}, {1024u, 0u, false}, {1024u, 4u, false},
+                            {128u, 0u, true},  {512u, 0u, true},  {1024u, 0u, true}};
+    platform::ScopedIoLock guard(g_ctl.lock);
+    uint32_t run = 900000000u;
+    for (const Way &way : ways) {
+        ++run;
+        if (way.counted && !g_ctl.takes_count) continue;
+        g_ctl.spent = {};
+        g_ctl.use_count = way.counted;
+        uint64_t us = 0u, longest = 0u;
+        const char *bad = nullptr;
+        for (uint32_t done = 0u; done < kTotal && !bad; done += way.blocks) {
+            fill_pattern(first + way.shift + done, way.blocks, run);
+            const uint64_t start = now_usec();
+            if (!transfer_blocks(first + way.shift + done, way.blocks, true)) bad = "the write failed";
+            const uint64_t took = now_usec() - start;
+            us += took;
+            if (took > longest) longest = took;
+        }
+        g_ctl.use_count = false;
+        const auto spent = g_ctl.spent;
+        for (uint32_t done = 0u; done < kTotal && !bad; done += way.blocks) {
+            mem_zero(g_ctl.bounce_va, static_cast<size_t>(way.blocks) * kBlockSize);
+            if (!transfer_blocks(first + way.shift + done, way.blocks, false))
+                bad = "the read failed";
+            else if (!has_pattern(first + way.shift + done, way.blocks, run))
+                bad = "DIFFERENT DATA";
+        }
+        const uint32_t pieces = kTotal / way.blocks;
+        klog(
+            "[MT6893-SD] write speed, %u blocks%s%s: %s, %llu KB/s, each: data %llu stop %llu store %llu us, "
+            "longest %llu\n",
+            way.blocks, way.counted ? ", CMD23" : "", way.shift ? ", not aligned" : "", bad ? bad : "ok",
+            us ? static_cast<uint64_t>(kTotal) * kBlockSize * 1000u / us : 0u, spent.data_us / pieces,
+            spent.stop_us / pieces, spent.store_us / pieces, longest);
+        if (bad) return;
+    }
 }
 
 /* Size of a disk by its BSD name, 0 if there is none. */
@@ -989,6 +1221,11 @@ bool register_service() noexcept {
     if (!choose_disk()) return false;
     if (const uint32_t run = test_run_argument(kpi_PE_boot_args()); run != 0u) {
         write_test(run);
+        g_ctl.window = {};
+        return false;
+    }
+    if (boot_flag("malum_sd_write_speed", false)) {
+        write_speed_test();
         g_ctl.window = {};
         return false;
     }

@@ -141,6 +141,7 @@ struct mf_device {
     struct mf_shader_cache *shader_cache; /* compiled programs (mfv3d_shader.c) */
     struct mf_bo *csd_unif_bo;            /* reusable grow-only CSD uniform/state scratch BO */
     struct mf_bo *csd_shared_bo;          /* reusable grow-only CSD shared-memory scratch BO */
+    struct mf_bo *stack_bo;               /* Mali: memory of the threads that run out of registers */
 };
 
 bool mf_device_init(struct mf_device *dev, const struct mf_backend_ops *ops, void *backend);
@@ -596,6 +597,7 @@ struct mf_job {
     uint32_t bin_cfg_at;   /* TILE_BINNING_MODE_CFG's offset in the BCL */
     uint32_t st_w, st_h;   /* supertile size kept from the full frame (0: chosen by the frame) */
     uint32_t win_x, win_y; /* the corner, once applied */
+    uint64_t heap_used;    /* Mali: vertices and tile lists of the draws so far, about */
     struct mf_job_clip {
         uint32_t clip_at, vp_at; /* CLIP_WINDOW and VIEWPORT_OFFSET offsets in the BCL */
         uint16_t x0, y0, x1, y1;

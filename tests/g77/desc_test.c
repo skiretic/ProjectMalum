@@ -1,0 +1,180 @@
+/* Every function of g77_desc.h against the packers generated from Mesa's v9.xml; then a whole frame is
+ * decoded by pandecode, which follows the pointers like the hardware does. */
+#define PAN_ARCH 9
+#include "genxml/gen_macros.h"
+#include "genxml/decode.h"
+#include "g77_desc.h"
+#include <stdio.h>
+#include <stdlib.h>
+
+static int bad, checks;
+static void same(const char *what, const void *mine, const void *mesa, unsigned bytes) {
+    const uint32_t *a = mine, *b = mesa;
+    checks++;
+    for (unsigned i = 0; i < bytes / 4; i++)
+        if (a[i] != b[i]) { printf("FAIL %s word %u: %08x, Mesa %08x\n", what, i, a[i], b[i]); bad = 1; }
+}
+#define NEW(name, words) uint32_t name[words] = {0}, ref[words] = {0}
+
+static void env_fill(struct MALI_SHADER_ENVIRONMENT *c, const struct g77_shader_env *e) {
+    c->attribute_offset = e->attribute_offset; c->fau_count = e->fau_count; c->resources = e->resources;
+    c->shader = e->shader; c->thread_storage = e->thread_storage; c->fau = e->fau;
+}
+
+static void fields(void) {
+    { NEW(j, 32);
+      pan_section_pack(ref, WRITE_VALUE_JOB, HEADER, c) { c.type = MALI_JOB_TYPE_WRITE_VALUE; c.index = 7; c.dependency_1 = 5; c.dependency_2 = 6; c.barrier = true; c.next = 0x123456780ull; }
+      pan_section_pack(ref, WRITE_VALUE_JOB, PAYLOAD, c) { c.address = 0xabcdef1230ull; c.type = MALI_WRITE_VALUE_TYPE_IMMEDIATE_32; c.immediate_value = 0xcafe0000beefull; }
+      g77_job_header(j, G77_JOB_WRITE_VALUE, 7, 5, 6, 1, 0x123456780ull);
+      g77_write_value(j, G77_WRITE_U32, 0xabcdef1230ull, 0xcafe0000beefull); same("write value job", j, ref, 128); }
+    { NEW(j, 32);
+      pan_section_pack(ref, CACHE_FLUSH_JOB, PAYLOAD, c) {
+        c.clean_shader_core_ls = c.invalidate_shader_core_ls = c.invalidate_shader_core_other = true;
+        c.job_manager_clean = c.job_manager_invalidate = c.tiler_clean = c.tiler_invalidate = true;
+        c.l2_clean = c.l2_invalidate = true; }
+      g77_cache_flush(j, 1); same("cache flush job", j, ref, 128); }
+    const struct g77_shader_env env = {.resources = 0x1000040 | 6, .shader = 0x2000080, .thread_storage = 0x30000c0,
+                                       .fau = 0x4000100, .fau_count = 24, .attribute_offset = 3};
+    { NEW(j, 32);
+      pan_section_pack(ref, COMPUTE_JOB, PAYLOAD, c) {
+        c.workgroup_size_x = 8; c.workgroup_size_y = 4; c.workgroup_size_z = 2; c.workgroup_count_x = 100;
+        c.workgroup_count_y = 50; c.workgroup_count_z = 3; c.allow_merging_workgroups = true;
+        c.task_axis = MALI_TASK_AXIS_Z; env_fill(&c.compute, &env); }
+      g77_compute(j, (unsigned[]){8, 4, 2}, (unsigned[]){100, 50, 3}, 1, &env); same("compute job", j, ref, 128); }
+    { NEW(j, 32);
+      pan_section_pack(ref, FRAGMENT_JOB, PAYLOAD, c) { c.bound_min_x = 2; c.bound_min_y = 3; c.bound_max_x = 46; c.bound_max_y = 83; c.framebuffer = 0x5000041;
+        c.has_tile_enable_map = true; c.tile_enable_map = 0x6000040; c.tile_enable_map_row_stride = 8; }
+      g77_fragment(j, 32, 48, 749, 1333, 0x5000041); g77_fragment_tiles(j, 0x6000040, 8); same("fragment job", j, ref, 128); }
+    for (int variant = 0; variant < 3; variant++) {
+      NEW(f, 64); const int half = variant == 1, clear = variant != 2, two = variant == 0;
+      pan_section_pack(ref, FRAMEBUFFER, PARAMETERS, c) {
+        c.width = 750; c.height = 1334; c.bound_min_x = 16; c.bound_min_y = 32; c.bound_max_x = 749; c.bound_max_y = 1333;
+        c.sample_count = 1; c.effective_tile_size = 256; c.tie_break_rule = MALI_TIE_BREAK_RULE_MINUS_180_IN_0_OUT;
+        c.render_target_count = 1 + two; c.color_buffer_allocation = half || two ? 2048 : 1024; c.z_internal_format = MALI_Z_INTERNAL_FORMAT_D24;
+        c.tiler = 0x6000080; c.sample_locations = 0x8000040; c.point_sprite_coord_origin_max_y = false; c.first_provoking_vertex = true; c.frame_shader_dcds = clear ? 0 : 0x7000000;
+        c.pre_frame_0 = clear ? MALI_PRE_POST_FRAME_SHADER_MODE_NEVER : MALI_PRE_POST_FRAME_SHADER_MODE_INTERSECT; }
+      pan_cast_and_pack(ref + 32, RGB_RENDER_TARGET, c) {
+        c.write_enable = true; c.internal_format = half ? MALI_COLOR_BUFFER_INTERNAL_FORMAT_RGBA16F : MALI_COLOR_BUFFER_INTERNAL_FORMAT_R8G8B8A8;
+        c.writeback_format = half ? (enum mali_color_format)MALI_FLOAT_COLOR_FORMAT_RGBA16F : MALI_COLOR_FORMAT_R8G8B8A8; c.writeback_block_format = MALI_BLOCK_FORMAT_LINEAR;
+        c.swizzle = half ? G77_SWIZZLE_RGBA : G77_SWIZZLE_BGRA; c.clean_tile_write_enable = clear;
+        c.writeback_buffer.base = 0x7e7a0000; c.writeback_buffer.row_stride = 3008;
+        if (clear) { c.clear.color_0 = 1; c.clear.color_1 = 2; c.clear.color_2 = 3; c.clear.color_3 = 4; } }
+      if (two) pan_cast_and_pack(ref + 48, RGB_RENDER_TARGET, c) {
+        c.internal_buffer_offset = 1024; c.internal_format = MALI_COLOR_BUFFER_INTERNAL_FORMAT_RAW32; c.writeback_format = MALI_COLOR_FORMAT_RAW32;
+        c.writeback_block_format = MALI_BLOCK_FORMAT_LINEAR; c.swizzle = G77_SWIZZLE_RGBA; c.writeback_buffer.base = 0x7f000000; c.writeback_buffer.row_stride = 3072; }
+      const struct g77_framebuffer d = {.width = 750, .height = 1334, .x0 = 16, .y0 = 32, .x1 = 749, .y1 = 1333,
+        .tiler = 0x6000080, .sample_table = 0x8000040, .preload = !clear, .pre_frame_dcds = clear ? 0 : 0x7000000,
+        .target_count = 1 + two, .targets = (struct g77_target[]){{.base = 0x7e7a0000, .row_stride = 3008, .internal = half ? G77_INTERNAL_RGBA16F : G77_INTERNAL_RGBA8,
+          .writeback = half ? G77_COLOR_RGBA16F : G77_COLOR_RGBA8, .swizzle = half ? G77_SWIZZLE_RGBA : G77_SWIZZLE_BGRA,
+          .tile_bytes_per_pixel = half ? 8 : 4, .clear = clear, .clear_color = {1, 2, 3, 4}},
+          {.base = 0x7f000000, .row_stride = 3072, .internal = G77_INTERNAL_RAW32, .writeback = G77_COLOR_RAW32, .swizzle = G77_SWIZZLE_RGBA, .tile_bytes_per_pixel = 4, .discard = 1}}};
+      const uint32_t tag = g77_framebuffer(f, &d); same("framebuffer", f, ref, 256);
+      struct mali_framebuffer_pointer_packed p;
+      pan_pack(&p, FRAMEBUFFER_POINTER, c) { c.render_target_count = 1 + two; }
+      same("framebuffer pointer", &tag, &p, 4); }
+    { NEW(h, 8); pan_cast_and_pack(ref, TILER_HEAP, c) { c.size = 64 << 20; c.base = c.bottom = 0x10000000; c.top = 0x14000000; }
+      g77_tiler_heap(h, 0x10000000, 64 << 20); same("tiler heap", h, ref, 32); }
+    { NEW(t, 48); pan_cast_and_pack(ref, TILER_CONTEXT, c) { c.hierarchy_mask = 0x28; c.fb_width = 750; c.fb_height = 1334; c.heap = 0x20000040; c.first_provoking_vertex = true; }
+      g77_tiler(t, 750, 1334, 0x28, 0x20000040); same("tiler context", t, ref, 192); }
+    for (int s = 1; s <= 4; s++) { NEW(p, 8);
+      pan_cast_and_pack(ref, SHADER_PROGRAM, c) { c.stage = s > 3 ? 3 : s; if (s == 3) c.vertex_warp_limit = MALI_WARP_LIMIT_HALF; if (s == 2) { c.fragment_coverage_bitmask_type = MALI_COVERAGE_BITMASK_TYPE_GL; c.requires_helper_threads = true; }
+        c.register_allocation = s == 1 ? MALI_SHADER_REGISTER_ALLOCATION_64_PER_THREAD : MALI_SHADER_REGISTER_ALLOCATION_32_PER_THREAD;
+        c.preload.r60 = c.preload.r61 = true; c.binary = 0x30000080; }
+      g77_program(p, &(struct g77_program){.binary = 0x30000080, .stage = s > 3 ? 3 : s, .full_warps = s == 4, .registers = s == 1 ? 64 : 32, .preload = 3 << 12, .helper_threads = s == 2});
+      same("shader program", p, ref, 32); }
+    { NEW(l, 8); pan_cast_and_pack(ref, LOCAL_STORAGE, c) { c.wls_instances = MALI_LOCAL_STORAGE_NO_WORKGROUP_MEM; }
+      g77_no_local_storage(l); same("local storage", l, ref, 32); }
+    { NEW(l, 8); pan_cast_and_pack(ref, LOCAL_STORAGE, c) { c.wls_instances = 16; c.wls_size_scale = 10 /* pan_desc.h: log2 of the rounded size, plus 1 */; c.wls_base_pointer = 0x43000000; c.tls_size = 5; c.tls_base_pointer = 0x44000000; }
+      g77_stack(l, 512, 0x44000000); g77_workgroup_memory(l, 512, 16, 0x43000000); same("workgroup memory", l, ref, 32); }
+    { NEW(r, 4); pan_cast_and_pack(ref, RESOURCE, c) { c.address = 0x40000040; c.size = 64; }
+      g77_resource(r, 0x40000040, 64); same("resource", r, ref, 16); }
+    { NEW(b, 8); pan_cast_and_pack(ref, BUFFER, c) { c.size = 4096; c.address = 0x41000010; }
+      g77_buffer(b, 0x41000010, 4096); same("buffer", b, ref, 32); }
+    { NEW(a, 8); pan_cast_and_pack(ref, ATTRIBUTE, c) { c.attribute_type = MALI_ATTRIBUTE_TYPE_1D; c.offset_enable = true; c.format = MALI_RG32F << 12;
+        c.table = 2; c.offset = 12; c.buffer_index = 5; c.stride = 32; }
+      g77_attribute(a, 175 << 12, 12, 32, 2, 5); same("attribute", a, ref, 32); }
+    { NEW(a, 8); pan_cast_and_pack(ref, ATTRIBUTE, c) { c.attribute_type = MALI_ATTRIBUTE_TYPE_1D; c.format = MALI_RGBA32F << 12;
+        c.frequency = MALI_ATTRIBUTE_FREQUENCY_INSTANCE; c.offset = 16; c.buffer_index = 6; c.stride = 48; }
+      g77_attribute(a, 191 << 12, 16, 48, 0, 6); g77_attribute_per_instance(a); same("attribute per instance", a, ref, 32); }
+    for (int l = 0; l < 4; l++) { NEW(s, 8); pan_cast_and_pack(ref, SAMPLER, c) { c.minify_nearest = l & 1; c.magnify_nearest = l >> 1;
+        c.wrap_mode_s = l & 1 ? MALI_WRAP_MODE_REPEAT : MALI_WRAP_MODE_CLAMP_TO_BORDER; c.wrap_mode_t = l & 2 ? MALI_WRAP_MODE_MIRRORED_REPEAT : MALI_WRAP_MODE_MIRRORED_CLAMP_TO_EDGE;
+        const float white = l == 2, one = 1; memcpy(&c.border_color_r, &white, 4); memcpy(&c.border_color_g, &white, 4); memcpy(&c.border_color_b, &white, 4); if (l) memcpy(&c.border_color_a, &one, 4); }
+      g77_sampler_state(s, l & 1 ? G77_WRAP_REPEAT : G77_WRAP_BORDER, l & 2 ? G77_WRAP_MIRROR : G77_WRAP_MIRROR_ONCE, !(l & 1), !(l >> 1), l == 2, l > 0); same("sampler state", s, ref, 32); }
+    { NEW(t, 8); pan_cast_and_pack(ref, TEXTURE, c) { c.dimension = MALI_TEXTURE_DIMENSION_2D; c.format = MALI_RGB_COMPONENT_ORDER_BGRA | MALI_RGBA8_UNORM << 12;
+        c.width = 512; c.height = 256; c.swizzle = G77_SWIZZLE_RGBA; c.surfaces = 0x42000020; }
+      g77_texture_2d(t, 512, 256, G77_FORMAT_BGRA8, 0x42000020); same("texture", t, ref, 32); }
+    { NEW(p, 8); pan_cast_and_pack(ref, GENERIC_PLANE, c) { c.clump_ordering = MALI_CLUMP_ORDERING_LINEAR; c.clump_format = MALI_CLUMP_FORMAT_RAW32;
+        c.size = 2048 * 256; c.pointer = 0x43000000; c.row_stride = 2048; }
+      g77_plane_linear(p, 0x43000000, 2048, 256, 2); same("plane", p, ref, 32); }
+    for (int l = 0; l < 2; l++) { NEW(s, 8); pan_cast_and_pack(ref, SAMPLER, c) { c.minify_nearest = c.magnify_nearest = !l; }
+      g77_sampler(s, G77_WRAP_CLAMP, l, 1); same("sampler", s, ref, 32); }
+    for (int o = 0; o < 2; o++) { NEW(b, 4);
+      pan_cast_and_pack(ref, BLEND, c) { c.load_destination = !o; c.round_to_fb_precision = true; c.equation.color_mask = 15;
+        c.equation.rgb.a = c.equation.alpha.a = MALI_BLEND_OPERAND_A_SRC;
+        c.equation.rgb.b = c.equation.alpha.b = o ? MALI_BLEND_OPERAND_B_SRC : MALI_BLEND_OPERAND_B_DEST;
+        c.equation.rgb.c = c.equation.alpha.c = o ? MALI_BLEND_OPERAND_C_ZERO : MALI_BLEND_OPERAND_C_SRC_ALPHA;
+        c.equation.rgb.invert_c = c.equation.alpha.invert_c = !o;
+        c.internal.mode = o ? MALI_BLEND_MODE_OPAQUE : MALI_BLEND_MODE_FIXED_FUNCTION; c.internal.fixed_function.num_comps = 4;
+        c.internal.fixed_function.rt = o; c.internal.fixed_function.conversion.memory_format = G77_TILE_RGBA8; }
+      g77_blend(b, o, o ? G77_BLEND_REPLACE : G77_BLEND_PREMULTIPLIED_OVER, !o, o, G77_TILE_RGBA8, 0); same(o ? "blend replace" : "blend over", b, ref, 16); }
+    { NEW(b, 4); pan_cast_and_pack(ref, BLEND, c) { c.enable = false; c.internal.mode = MALI_BLEND_MODE_OFF; }
+      g77_blend_off(b); same("blend off", b, ref, 16); }
+    { NEW(z, 8); pan_cast_and_pack(ref, DEPTH_STENCIL, c) { c.front_compare_function = c.back_compare_function = c.depth_function = MALI_FUNC_ALWAYS; }
+      g77_no_depth(z); same("depth", z, ref, 32); }
+    for (int v = 0; v < 4; v++) { NEW(j, 96); const int o = v & 1, cull = v >> 1;
+      const struct g77_draw d = {.restart = cull, .cull_front = cull && o, .cull_back = cull && !o, .front_ccw = cull, .mode = G77_TRIANGLES, .first = 4, .vertices = 6, .instances = 2, .index_type = o ? 2 : 0, .base_vertex = -3,
+        .indices = o ? 0x44000000 : 0, .varying_bytes = 24, .x0 = 1, .y0 = 2, .x1 = 749, .y1 = 1333, .tiler = 0x45000040, .depth_stencil = 0x46000020,
+        .blend = 0x47000010, .targets = 1 + o, .opaque = o, .position = env, .varying = env, .fragment = env};
+      pan_section_pack(ref, MALLOC_VERTEX_JOB, PRIMITIVE, c) { c.draw_mode = MALI_DRAW_MODE_TRIANGLES; c.primitive_restart = cull && o; c.index_type = o ? MALI_INDEX_TYPE_UINT16 : 0; c.secondary_shader = true; c.base_vertex_offset = o ? -3 : 4; c.index_count = 6; }
+      pan_section_pack(ref, MALLOC_VERTEX_JOB, INSTANCE_COUNT, c) { c.count = 2; }
+      pan_section_pack(ref, MALLOC_VERTEX_JOB, ALLOCATION, c) { c.vertex_packet_stride = 40; c.vertex_attribute_stride = 24; }
+      pan_section_pack(ref, MALLOC_VERTEX_JOB, TILER, c) { c.address = 0x45000040; }
+      pan_section_pack(ref, MALLOC_VERTEX_JOB, SCISSOR, c) { c.scissor_minimum_x = 1; c.scissor_minimum_y = 2; c.scissor_maximum_x = 749; c.scissor_maximum_y = 1333; }
+      pan_section_pack(ref, MALLOC_VERTEX_JOB, PRIMITIVE_SIZE, c) { c.fixed_sized = 1.0f; }
+      pan_section_pack(ref, MALLOC_VERTEX_JOB, INDICES, c) { c.address = d.indices; }
+      pan_section_pack(ref, MALLOC_VERTEX_JOB, DRAW, c) { c.flags_0.zs_update_operation = c.flags_0.pixel_kill_operation = MALI_PIXEL_KILL_WEAK_EARLY; c.flags_0.allow_forward_pixel_to_kill = o;
+        c.flags_0.front_face_ccw = cull; c.flags_0.cull_front_face = cull && o; c.flags_0.cull_back_face = cull && !o; c.flags_0.allow_forward_pixel_to_be_killed = true;
+        c.flags_1.sample_mask = 0xffff; c.flags_1.render_target_mask = 1 + 2 * o; c.vertex_array.packet = true; c.maximum_z = 1.0f;
+        c.depth_stencil = 0x46000020; c.blend = 0x47000010; c.blend_count = 1 + o; env_fill(&c.shader, &env); }
+      pan_section_pack(ref, MALLOC_VERTEX_JOB, POSITION, c) { env_fill(&c, &env); }
+      pan_section_pack(ref, MALLOC_VERTEX_JOB, VARYING, c) { env_fill(&c, &env); }
+      g77_malloc_vertex(j, &d); same("malloc vertex job", j, ref, 384); }
+    { NEW(d, 32);
+      pan_cast_and_pack(ref, DRAW, c) { c.flags_0.zs_update_operation = c.flags_0.pixel_kill_operation = MALI_PIXEL_KILL_FORCE_EARLY;
+        c.flags_0.allow_forward_pixel_to_kill = c.flags_0.allow_forward_pixel_to_be_killed = c.flags_0.clean_fragment_write = true;
+        c.flags_1.sample_mask = 0xffff; c.flags_1.render_target_mask = 3; c.maximum_z = 1.0f; c.blend = 0x47000010; c.blend_count = 2;
+        c.depth_stencil = 0x46000020; env_fill(&c.shader, &env); }
+      g77_preload_draw(d, 2, 0x47000010, 0x46000020, &env); same("preload draw", d, ref, 128); }
+}
+
+/* write value -> flush in one chain, and a fragment job that clears the panel */
+static void decode(void) {
+    const uint64_t VA = 0x10000000;
+    uint32_t *m = NULL;
+    if (posix_memalign((void **)&m, 4096, 65536)) abort();
+    memset(m, 0, 65536);
+#define AT(off) (m + (off) / 4)
+    g77_job_header(AT(0), G77_JOB_WRITE_VALUE, 1, 0, 0, 0, VA + 128);
+    g77_write_value(AT(0), G77_WRITE_U32, VA + 0x8000, 0x47373737);
+    g77_job_header(AT(128), G77_JOB_CACHE_FLUSH, 2, 1, 0, 0, 0);
+    g77_cache_flush(AT(128), 0);
+    const struct g77_framebuffer f = {.width = 750, .height = 1334, .x1 = 749, .y1 = 1333, .sample_table = VA + 2048, .target_count = 1,
+        .targets = &(struct g77_target){.base = 0x7e7a0000, .row_stride = 3008, .internal = G77_INTERNAL_RGBA8, .writeback = G77_COLOR_RGBA8,
+                   .swizzle = G77_SWIZZLE_BGRA, .tile_bytes_per_pixel = 4, .clear = 1, .clear_color = {0xff8040ff, 0xff8040ff, 0xff8040ff, 0xff8040ff}}};
+    g77_sample_table(AT(2048));
+    const uint64_t tag = g77_framebuffer(AT(1024), &f);
+    g77_job_header(AT(512), G77_JOB_FRAGMENT, 1, 0, 0, 0, 0);
+    g77_fragment(AT(512), 0, 0, 749, 1333, (VA + 1024) | tag);
+    struct pandecode_context *ctx = pandecode_create_context(true);
+    pandecode_inject_mmap(ctx, VA, m, 65536, "jobs");
+    simple_mtx_lock(&ctx->lock);
+    pandecode_jc_v9(ctx, VA, 0x90800010);
+    pandecode_jc_v9(ctx, VA + 512, 0x90800010);
+}
+
+int main(int argc, char **argv) {
+    fields();
+    if (argc > 1) decode();
+    printf("%d comparisons with Mesa's v9 packers, %s\n", checks, bad ? "FAILED" : "all equal");
+    return bad;
+}

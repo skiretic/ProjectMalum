@@ -1,0 +1,547 @@
+/* The accelerator service of the Mali-G77 and its user client: the requests of v3d_jobs.h, answered by g77_service.
+ * Metal loads the plug-in that the properties name (MalumG77Metal, malum-metal/build_g77_metal.py). Pictures go to the
+ * display through SwapSubmit (mt6893_iomfb.cpp), as with the CPU plug-in's service (mt6893_accel.cpp); only one of the
+ * two services is published.
+ *
+ * All clients share one GPU address space, so only WindowServer and root get past the questions about the device. */
+
+#include "mt6893_gpu_client.hpp"
+
+#include "g77_service.hpp"
+#include "malum_platform.hpp"
+#include "v3d_jobs.h"
+#include "v3d_service_class.hpp"
+#include "vma2_kpi.hpp"
+
+/* What <new> would declare. */
+inline void *operator new(size_t, void *memory) noexcept {
+    return memory;
+}
+
+namespace malum::mt6893_gpu {
+namespace {
+
+using g77::u32;
+using g77::u64;
+
+constexpr uint32_t kTablePages = 1024;        /* one for every 2 MiB of buffers */
+constexpr uint64_t kLongestWaitUs = 10000000; /* a client cannot ask for more */
+/* Of one job, after which it is stopped. Clients wait longer than that (mfv3d_iokit.c), so that a job has ended before its
+ * client draws the same picture with the CPU. */
+#ifndef G77_SIMULATED_SLOWER
+#define G77_SIMULATED_SLOWER 60
+#endif
+constexpr uint64_t kJobLimitUs = 2000000, kSimulatedSlower = G77_SIMULATED_SLOWER;
+
+/* The memory of one buffer. */
+struct Block {
+    IOMemoryDescriptor *memory;
+    IOMemoryMap *map;   /* of a surface */
+    IOSurface *surface; /* or null */
+    uint8_t *at;
+};
+
+struct Memory final : g77::Platform {
+    platform::UncachedDmaRegion tables;
+    u64 used[kTablePages / 64] = {};
+    uint32_t search = 0;
+    KernelWait *spin = nullptr;
+    bool interrupts = false;
+
+    u64 alloc() override {
+        for (uint32_t n = 0; n < kTablePages / 64; ++n) {
+            const uint32_t w = (search + n) % (kTablePages / 64);
+            if (!~used[w]) continue;
+            const auto bit = static_cast<uint32_t>(__builtin_ctzll(~used[w]));
+            used[w] |= u64{1} << bit;
+            search = w;
+            const u64 pa = tables.phys + (w * 64 + bit) * u64{4096};
+            volatile u64 *words = at(pa);
+            for (uint32_t i = 0; i < 512; ++i)
+                words[i] = 0;
+            platform::dsb_sy();
+            return pa;
+        }
+        return 0;
+    }
+    void free(u64 pa) override {
+        const auto page = static_cast<uint32_t>((pa - tables.phys) / 4096);
+        used[page / 64] &= ~(u64{1} << page % 64);
+    }
+    u64 *at(u64 pa) override { return tables.as<u64>() + (pa - tables.phys) / 8; }
+    void clean(u64 *, size_t) override { platform::dsb_sy(); }
+
+    bool allocate(u64 bytes, g77::Pages &out) override {
+        const u64 size = (bytes + kHostPageSize - 1) & ~u64{kHostPageSize - 1};
+        auto *block = static_cast<Block *>(kpi_IOMallocData(sizeof(Block)));
+        if (!block) return false;
+        auto *buffer = kpi_IOBufferMemoryDescriptor_withOptions(kIOMemoryKernelUserShared | kIODirectionInOut,
+                                                                size, kHostPageSize);
+        *block = {reinterpret_cast<IOMemoryDescriptor *>(buffer), nullptr, nullptr, nullptr};
+        if (buffer) {
+            if (kpi_IOGeneralMemoryDescriptor_prepare(block->memory, kIODirectionInOut) == kIOReturnSuccess) {
+                block->at = static_cast<uint8_t *>(kpi_IOBufferMemoryDescriptor_getBytesNoCopy(buffer));
+                if (block->at) {
+                    kpi_bzero(block->at, size);
+                    cpu_cache_clean_inv(block->at, size);
+                    out = {block, size, false};
+                    return true;
+                }
+                kpi_IOGeneralMemoryDescriptor_complete(block->memory, kIODirectionInOut);
+            }
+            kpi_OSObject_release(reinterpret_cast<const OSObject *>(buffer));
+        }
+        kpi_IOFreeData(block, sizeof(Block));
+        return false;
+    }
+    void release(const g77::Pages &pages) override {
+        auto *block = static_cast<Block *>(pages.object);
+        if (block->map) kpi_OSObject_release(reinterpret_cast<const OSObject *>(block->map));
+        kpi_IOGeneralMemoryDescriptor_complete(block->memory, kIODirectionInOut);
+        /* a surface owns its descriptor */
+        kpi_OSObject_release(block->surface ? reinterpret_cast<const OSObject *>(block->surface)
+                                            : reinterpret_cast<const OSObject *>(block->memory));
+        kpi_IOFreeData(block, sizeof(Block));
+    }
+    u64 segment(const g77::Pages &pages, u64 offset, u64 *bytes) override {
+        IOByteCount length = 0;
+        const u64 pa = kpi_IOGeneralMemoryDescriptor_getPhysicalSegment(
+            static_cast<Block *>(pages.object)->memory, offset, &length, 0u);
+        *bytes = length & ~u64{4095};
+        return pa;
+    }
+    void clean_invalidate(const g77::Pages &pages, u64 offset, u64 bytes) override {
+        cpu_cache_clean_inv(static_cast<Block *>(pages.object)->at + offset, bytes);
+    }
+    void lock_gpu() override {
+        const bool held = spin->lock();
+        interrupts = held;
+    }
+    void unlock_gpu() override { spin->unlock(interrupts); }
+};
+
+struct Accelerator {
+    ClientHardware hardware;
+    Memory memory;
+    g77::Service service;
+    DeviceInterrupt wake{};
+    IOLock *lock = nullptr;
+    IOSurfaceRoot *surfaces = nullptr;
+    u64 failure_told = 0;
+    bool stopping = false;
+
+    explicit Accelerator(const ClientHardware &h) : hardware(h), service(*h.gpu, memory) {
+        memory.spin = h.lock;
+    }
+};
+Accelerator *g;
+
+struct Locked {
+    Locked() { kpi_IOLockLock(g->lock); }
+    ~Locked() { kpi_IOLockUnlock(g->lock); }
+    Locked(const Locked &) = delete;
+};
+
+/* Takes ended jobs back, tells who waits for them, and looks after a GPU that hangs. */
+void worker(void *) noexcept {
+    for (;;) {
+        const uint32_t ticket = g->wake.ticket();
+        bool busy = false;
+        {
+            const Locked l;
+            g->memory.lock_gpu();
+            if (!g->hardware.interrupts) g->hardware.poll();
+            g->hardware.gpu->watch(now_usec(), g->hardware.simulated ? kJobLimitUs * kSimulatedSlower : kJobLimitUs);
+            g->memory.unlock_gpu();
+            if (g->service.work_to_collect()) {
+                g->service.collect();
+                kpi_IOLockWakeup(g->lock, g, false);
+            }
+            busy = g->service.busy();
+            const u64 last = g->service.status(0).failed_last;
+            g77::Service::Failure f;
+            if (last != g->failure_told && g->service.failure(last, f)) {
+                klog("[MT6893-GPU] job %llu FAILED: %s, status %#x, address %#llx\n", f.number,
+                     malum_fail_name(f.reason), f.status, f.has_address ? f.address : 0u);
+                g->failure_told = last;
+            }
+        }
+        if (busy && !g->hardware.interrupts)
+            kpi_IOSleep(1);
+        else
+            (void)g->wake.sleep(ticket, busy ? 10000u : 1000000u);
+    }
+}
+
+/* ---- the user client ---- */
+
+struct Client {
+    task_t task;
+    bool allowed;
+};
+constexpr uint32_t kNodeBytes = kpi::kSizeIOService;
+constexpr uint32_t kClientState = (kpi::kSizeIOUserClient + 15u) & ~15u,
+                   kClientBytes = kClientState + sizeof(Client);
+constexpr uint32_t kServiceBytes =
+    kpi::kSizeIOGPU > kpi::kSizeIOAccelerator ? kpi::kSizeIOGPU : kpi::kSizeIOAccelerator;
+constexpr char kClientName[] = "IOAccelG77UserClient"; /* sandboxes allow clients by the prefix IOAccel */
+
+v3d_svc::ServiceClass<kNodeBytes> g_node{};
+v3d_svc::ServiceClass<kServiceBytes> g_service{};
+v3d_svc::ServiceClass<kClientBytes> g_clients{};
+v3d_svc::Publication g_live{};
+void (*g_client_base_dtor)(void *) = nullptr;
+
+const OSMetaClass *node_meta(const void *) noexcept { return g_node.type.as_meta(); }
+const OSMetaClass *service_meta(const void *) noexcept { return g_service.type.as_meta(); }
+const OSMetaClass *client_meta(const void *) noexcept { return g_clients.type.as_meta(); }
+OSObject *no_alloc(const OSMetaClass *) noexcept { return nullptr; }
+void never_freed(void *) noexcept {}
+
+Client &client(void *self) noexcept {
+    return *reinterpret_cast<Client *>(static_cast<uint8_t *>(self) + kClientState);
+}
+u64 owner(const void *self) noexcept { return reinterpret_cast<uintptr_t>(self); }
+
+bool window_server_or_root() noexcept {
+    const uint32_t uid = kpi_kauth_getuid();
+    if (uid != 88u || g->hardware.tests_only) return uid == 0u;
+    char name[32]{};
+    kpi_proc_selfname(name, sizeof(name));
+    constexpr char kExpected[] = "WindowServer";
+    for (size_t i = 0; i < sizeof(kExpected); ++i)
+        if (name[i] != kExpected[i]) return false;
+    return true;
+}
+
+IOReturn code(g77::Result r) noexcept {
+    switch (r) {
+    case g77::Result::Ok: return kIOReturnSuccess;
+    case g77::Result::BadArgument: return kIOReturnBadArgument;
+    case g77::Result::NotFound: return kIOReturnNotFound;
+    case g77::Result::NoMemory: return kIOReturnNoMemory;
+    case g77::Result::Busy: return kIOReturnBusy;
+    case g77::Result::Offline: return kIOReturnOffline;
+    default: return kIOReturnUnsupported;
+    }
+}
+
+void forget(const void *self) noexcept {
+    const Locked l;
+    g->service.owner_gone(owner(self));
+}
+void client_destroy(void *self) noexcept {
+    forget(self);
+    if (g_client_base_dtor) g_client_base_dtor(self);
+}
+void client_delete(void *self) noexcept {
+    client_destroy(self);
+    kpi_IOFreeData(self, kClientBytes);
+}
+IOReturn client_close(void *self) noexcept {
+    forget(self);
+    (void)kpi_IOService_terminate(static_cast<IOService *>(self), 0u);
+    return kIOReturnSuccess;
+}
+
+IOReturn client_memory(void *self, uint32_t type, IOOptionBits *options, IOMemoryDescriptor **memory) noexcept {
+    if (!memory) return kIOReturnBadArgument;
+    const Locked l;
+    g77::Pages *pages = g->service.pages(type, owner(self));
+    if (!pages || static_cast<Block *>(pages->object)->surface) return kIOReturnNotFound;
+    pages->cpu_mapped = true;
+    *memory = static_cast<Block *>(pages->object)->memory;
+    kpi_OSObject_retain(reinterpret_cast<const OSObject *>(*memory));
+    if (options) *options = kIOMapCopybackCache;
+    return kIOReturnSuccess;
+}
+
+/* The lock is held. */
+IOReturn import_surface(void *self, uint32_t id, u32 &handle, u32 &va, u64 &bytes) noexcept {
+    if (!g->surfaces) {
+        OSDictionary *match = kpi_IOService_serviceMatching("IOSurfaceRoot", nullptr);
+        if (!match) return kIOReturnNoMemory;
+        g->surfaces = reinterpret_cast<IOSurfaceRoot *>(kpi_IOService_copyMatchingService(match));
+        kpi_OSObject_release(reinterpret_cast<const OSObject *>(match));
+        if (!g->surfaces) return kIOReturnNotReady;
+    }
+    auto *surface = kpi_IOSurfaceRoot_lookupSurface(g->surfaces, id, client(self).task);
+    if (!surface) return kIOReturnNotFound;
+    auto *memory = kpi_IOSurface_getMemoryDescriptor(surface);
+    auto *block = memory ? static_cast<Block *>(kpi_IOMallocData(sizeof(Block))) : nullptr;
+    if (!block || kpi_IOGeneralMemoryDescriptor_prepare(memory, kIODirectionInOut) != kIOReturnSuccess) {
+        if (block) kpi_IOFreeData(block, sizeof(Block));
+        kpi_OSObject_release(reinterpret_cast<const OSObject *>(surface));
+        return kIOReturnNoMemory;
+    }
+    auto *map = kpi_IOMemoryDescriptor_map(memory, 0u);
+    *block = {memory, map, surface,
+              map ? reinterpret_cast<uint8_t *>(kpi_IOMemoryMap_getVirtualAddress(map)) : nullptr};
+    bytes = kpi_IOMemoryDescriptor_getLength(memory) & ~u64{4095};
+    const g77::Pages pages{block, bytes, true};
+    g77::Result r = g77::Result::NoMemory;
+    if (block->at) r = g->service.adopt(pages, owner(self), handle, va);
+    if (r != g77::Result::Ok) g->memory.release(pages);
+    return code(r);
+}
+
+/* The lock is held on entry and on return. */
+IOReturn wait(u64 number, u64 us, g77::Service::Status &status) noexcept {
+    if (us > kLongestWaitUs) us = kLongestWaitUs;
+    if (g->hardware.simulated) us *= kSimulatedSlower;
+    uint64_t now = 0, delta = 0;
+    kpi_clock_get_uptime(&now);
+    kpi_nanoseconds_to_absolutetime(us * 1000, &delta);
+    const uint64_t end = now + delta;
+    for (;;) {
+        status = g->service.status(number);
+        if (status.done) return status.failed ? kIOReturnIOError : kIOReturnSuccess;
+        if (number > status.submitted) return kIOReturnBadArgument;
+        kpi_clock_get_uptime(&now);
+        if (now >= end) return static_cast<IOReturn>(0xe00002d6U); /* kIOReturnTimeout */
+        (void)kpi_IOLockSleepDeadline(g->lock, g, end, kThreadUnint);
+    }
+}
+
+template <class Record> IOReturn submit(void *self, IOExternalMethodArguments &a) noexcept {
+    if (!a.structureInput || a.structureInputSize != sizeof(Record) || !a.scalarOutput ||
+        a.scalarOutputCount < 1u)
+        return kIOReturnBadArgument;
+    Record record;
+    mem_copy(&record, a.structureInput, sizeof(record));
+    u64 number = 0;
+    g77::Result r = g77::Result::Offline;
+    {
+        const Locked l;
+        if (!g->stopping) r = g->service.submit(record, owner(self), number);
+    }
+    if (r != g77::Result::Ok) return code(r);
+    g->wake.signal();
+    a.scalarOutput[0] = number;
+    a.scalarOutputCount = 1u;
+    return kIOReturnSuccess;
+}
+
+IOReturn answer_buffer(IOExternalMethodArguments &a, u32 handle, u32 va, u64 bytes) noexcept {
+    a.scalarOutput[0] = handle;
+    a.scalarOutput[1] = va;
+    a.scalarOutput[2] = bytes;
+    a.scalarOutputCount = 3u;
+    return kIOReturnSuccess;
+}
+
+IOReturn client_method(void *self, uint32_t method, IOExternalMethodArguments *args, IOExternalMethodDispatch *,
+                       OSObject *, void *) noexcept {
+    if (!args) return kIOReturnBadArgument;
+    IOExternalMethodArguments &a = *args;
+    method = malum_plain_method(method);
+    if (method == MALUM_GPU_INFO) {
+        if (!a.structureOutput || a.structureOutputSize < sizeof(MalumGpuInfo)) return kIOReturnBadArgument;
+        auto *info = static_cast<MalumGpuInfo *>(a.structureOutput);
+        mem_zero(info, sizeof(*info)); /* no V3D */
+        info->board_rev = MALUM_BOARD_G77;
+        info->hub_ident0 = g->hardware.gpu->info().id;
+        info->hub_ident1 = g->hardware.simulated ? uint32_t{MALUM_G77_SIMULATED} : 0u;
+        a.structureOutputSize = sizeof(*info);
+        return kIOReturnSuccess;
+    }
+    const uint64_t *in = a.scalarInput;
+    const uint32_t count = in ? a.scalarInputCount : 0u;
+    if (method != MALUM_QUERY_QUEUE && !client(self).allowed) return kIOReturnNotPrivileged;
+    switch (method) {
+    case MALUM_CREATE_BUFFER: {
+        if (count != 1u || !a.scalarOutput || a.scalarOutputCount < 3u) return kIOReturnBadArgument;
+        u32 handle = 0, va = 0;
+        const Locked l;
+        const g77::Result r = g->service.create(in[0], owner(self), handle, va);
+        if (r != g77::Result::Ok) return code(r);
+        return answer_buffer(a, handle, va, g->service.pages(handle, owner(self))->bytes);
+    }
+    case MALUM_IMPORT_SURFACE: {
+        if (count != 1u || in[0] > UINT32_MAX || !a.scalarOutput || a.scalarOutputCount < 3u)
+            return kIOReturnBadArgument;
+        u32 handle = 0, va = 0;
+        u64 bytes = 0;
+        const Locked l;
+        const IOReturn r = import_surface(self, static_cast<uint32_t>(in[0]), handle, va, bytes);
+        return r == kIOReturnSuccess ? answer_buffer(a, handle, va, bytes) : r;
+    }
+    case MALUM_RELEASE_BUFFER: {
+        if (count != 1u || in[0] > UINT32_MAX) return kIOReturnBadArgument;
+        const Locked l;
+        return code(g->service.destroy(static_cast<u32>(in[0]), owner(self)));
+    }
+    case MALUM_SYNC_BUFFER: {
+        const bool range = count == 3u;
+        if ((count != 1u && !range) || in[0] > UINT32_MAX || (range && !in[2])) return kIOReturnBadArgument;
+        const Locked l;
+        return code(g->service.sync(static_cast<u32>(in[0]), owner(self), range ? in[1] : 0u, range ? in[2] : 0u));
+    }
+    case MALUM_SUBMIT_CL2: return submit<MalumQueuedCl>(self, a);
+    case MALUM_SUBMIT_CSD2: return submit<MalumQueuedCsd>(self, a);
+    case MALUM_WAIT_SEQNO:
+    case MALUM_QUERY_QUEUE: {
+        const bool waits = method == MALUM_WAIT_SEQNO;
+        if (waits ? count != 2u && count != 3u : count > 1u) return kIOReturnBadArgument;
+        g77::Service::Status s{};
+        g77::Service::Failure f{};
+        IOReturn result = kIOReturnSuccess;
+        bool failed = false;
+        {
+            const Locked l;
+            if (waits)
+                result = wait(in[0], in[1], s);
+            else
+                s = g->service.status(0);
+            if (!waits && count) failed = g->service.failure(in[0], f);
+        }
+        const u64 words[MALUM_QUEUE_DETAIL_WORDS] = {
+            s.completed, s.submitted, s.failed_last, 0u, s.submitted - s.completed, 0u,
+            failed ? f.reason | (f.has_address ? u64{MALUM_FAILF_VA} << 16 : 0u) : 0u, failed ? f.address : 0u};
+        const uint32_t most = !waits && count ? uint32_t{MALUM_QUEUE_DETAIL_WORDS} : uint32_t{MALUM_QUEUE_WORDS};
+        if (!a.scalarOutput) a.scalarOutputCount = 0u;
+        if (a.scalarOutputCount > most) a.scalarOutputCount = most;
+        for (uint32_t i = 0; i < a.scalarOutputCount; ++i)
+            a.scalarOutput[i] = words[i];
+        return result;
+    }
+    case MALUM_ENABLE_DISPLAY_SWAPS: /* version 2 -> 2: SwapSubmit names the surface to show */
+        if (count != 1u || !a.scalarOutput || a.scalarOutputCount < 1u) return kIOReturnBadArgument;
+        if (in[0] != 2u) return kIOReturnUnsupported;
+        a.scalarOutput[0] = 2u;
+        a.scalarOutputCount = 1u;
+        return kIOReturnSuccess;
+    default: return kIOReturnUnsupported;
+    }
+}
+
+IOReturn new_client5(void *self, task_t task, void *security, uint32_t type, OSDictionary *properties,
+                     IOUserClient **reply) noexcept {
+    if (!task || type != 0u) return kIOReturnBadArgument;
+    return g_clients.open(static_cast<IOService *>(self), reply, [&](IOService *made) {
+        client(made) = {task, window_server_or_root()};
+        return kpi_IOUserClient_initWithTask4(made, task, security, type, properties);
+    });
+}
+IOReturn new_client4(void *self, task_t task, void *security, uint32_t type, IOUserClient **reply) noexcept {
+    return new_client5(self, task, security, type, nullptr, reply);
+}
+
+/* ---- publication, as in mt6893_accel.cpp ---- */
+
+bool publish_under(IOService *node, IOService *parent) noexcept {
+    if (!kpi_IOService_attach(node, parent)) return false;
+    if (!kpi_IOService_start(node, parent)) {
+        kpi_IOService_detach(node, parent);
+        return false;
+    }
+    kpi_IOService_registerService(node, 0u);
+    return true;
+}
+
+IOService *publish() noexcept {
+    if (kpi_OSKextLoadKextWithIdentifier("com.apple.iokit.IOGPUFamily") != 0) return nullptr;
+    void *module = kpi_OSMetaClass_preModLoad("com.apple.driver.FairPlayIOKit");
+    const bool ok =
+        g_node.type.init("MalumG77SGXNode", &kpi_gMetaClass_IOService, kNodeBytes, no_alloc) &&
+        g_clients.type.init(kClientName, &kpi_gMetaClass_IOUserClient, kClientBytes, no_alloc) &&
+        g_service.type.init("MalumG77Accelerator", &kpi_gMetaClass_IOGPU, kServiceBytes, no_alloc);
+    if (module) kpi_OSMetaClass_postModLoad(module);
+    if (!ok || !g_node.prepare(kpi_vtable_IOService, kpi::kVtableSlotsIOService, [](uint64_t *v) {
+            set_vslot(v, kpi::kSlotDtorD1, never_freed);
+            set_vslot(v, kpi::kSlotDtorD0, never_freed);
+            set_vslot(v, kpi::kSlotGetMetaClass, node_meta);
+        }) || !g_clients.prepare(kpi_vtable_IOUserClient, kpi::kVtableSlotsIOUserClient, [](uint64_t *v) {
+            g_client_base_dtor = reinterpret_cast<void (*)(void *)>(v[kpi::kSlotDtorD1]);
+            set_vslot(v, kpi::kSlotDtorD1, client_destroy);
+            set_vslot(v, kpi::kSlotDtorD0, client_delete);
+            set_vslot(v, kpi::kSlotGetMetaClass, client_meta);
+            set_vslot(v, kpi::kSlotUCClientClose, client_close);
+            set_vslot(v, kpi::kSlotUCClientMemoryForType, client_memory);
+            set_vslot(v, kpi::kSlotUCExternalMethod, client_method);
+        }) || !g_service.prepare(kpi_vtable_IOGPU, kpi::kVtableSlotsIOGPU, [](uint64_t *v) {
+            set_vslot(v, kpi::kSlotDtorD1, never_freed);
+            set_vslot(v, kpi::kSlotDtorD0, never_freed);
+            set_vslot(v, kpi::kSlotGetMetaClass, service_meta);
+            set_vslot(v, kpi::kSlotNewUserClient4, new_client4);
+            set_vslot(v, kpi::kSlotNewUserClient5, new_client5);
+        }))
+        return nullptr;
+
+    IOService *service = g_service.create(kpi_IOGPU_ctor), *node = g_node.create(kpi_IOService_ctor);
+    IOService *resources = kpi_IOService_getResourceService();
+    if (!service || !node || !resources || !kpi_IOService_init(service, nullptr) ||
+        !kpi_IOService_init(node, nullptr))
+        return nullptr;
+    const auto cores = static_cast<uint32_t>(__builtin_popcount(g->hardware.gpu->info().shader));
+    /* The node "sgx" is where Apple's tools look for the number of GPU cores. */
+    kpi_IORegistryEntry_setName(node, "sgx", nullptr);
+    kpi_IORegistryEntry_setPropStr(node, "device_type", "sgx");
+    kpi_IORegistryEntry_setPropU64(node, "gpu-core-count", cores, 32u);
+
+    kpi_IORegistryEntry_setName(service, "MalumG77Accelerator", nullptr);
+    const struct {
+        const char *key, *value;
+    } texts[] = {{"IOClass", "MalumG77Accelerator"},
+                 {"IOMatchCategory", "IOAccelerator"},
+                 {"IOUserClientClass", kClientName},
+                 {"model", g->hardware.simulated ? "Mali-G77 (simulated)" : "Mali-G77"}};
+    for (const auto &t : texts)
+        kpi_IORegistryEntry_setPropStr(service, t.key, t.value);
+    if (!g->hardware.tests_only) {
+        kpi_IORegistryEntry_setPropStr(service, "MetalPluginName", "MalumG77Metal");
+        kpi_IORegistryEntry_setPropStr(service, "MetalPluginClassName", "MalumV3DMTLDevice");
+    }
+    kpi_IORegistryEntry_setPropU64(service, "IOAccelRevision", 2u, 32u);
+    kpi_IORegistryEntry_setPropU64(service, "IOAcceleratorTypes", 1u, 32u);
+    kpi_IORegistryEntry_setPropU64(service, "GPUCoreCount", cores, 32u);
+    kpi_IORegistryEntry_setPropU64(service, "gpu-core-count", cores, 32u);
+
+    IOService *parent = publish_under(node, resources) ? node : resources;
+    return publish_under(service, parent) ? service : nullptr;
+}
+
+} // namespace
+
+void accelerator_interrupt() noexcept {
+    if (Accelerator *a = __atomic_load_n(&g, __ATOMIC_ACQUIRE)) a->wake.signal();
+}
+
+bool drain_accelerator(uint32_t wait_ms) noexcept {
+    if (!__atomic_load_n(&g, __ATOMIC_ACQUIRE)) return true;
+    const uint64_t start = now_usec();
+    for (;;) {
+        {
+            const Locked l;
+            g->stopping = true;
+            if (!g->service.busy()) return true;
+        }
+        if (now_usec() - start >= wait_ms * uint64_t{1000}) return false;
+        kpi_IOSleep(1);
+    }
+}
+
+bool start_accelerator(const ClientHardware &hardware, g77::Events *&events) noexcept {
+    void *memory = kpi_IOMallocData(sizeof(Accelerator));
+    if (!memory) return false;
+    auto *a = new (memory) Accelerator(hardware);
+    if (!a->memory.tables.alloc(kTablePages * 4096) || !(a->lock = kpi_IOLockAlloc()) || !a->wake.enable()) {
+        klog("[MT6893-GPU] accelerator: no memory\n");
+        return false;
+    }
+    a->memory.lock_gpu();
+    events = &a->service;
+    a->memory.unlock_gpu();
+    if (!a->service.start()) {
+        klog("[MT6893-GPU] accelerator: the MMU does not answer\n");
+        return false;
+    }
+    __atomic_store_n(&g, a, __ATOMIC_RELEASE);
+    if (!kpi_IOCreateThread(worker, nullptr) || !g_live.install(publish)) {
+        klog("[MT6893-GPU] accelerator: IOKit refuses it\n");
+        return false;
+    }
+    return true;
+}
+
+} // namespace malum::mt6893_gpu

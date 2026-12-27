@@ -157,6 +157,9 @@ const uint8_t *command_line(uint64_t fdt, const char *key) {
 }
 
 #include "fan.h"
+#ifdef FAN
+#include "fuses.h"
+#endif
 
 /* "macos.thermal=" is a record from thermal_handover.py, in hexadecimal. The kext checks it (mt6893_safety_proto.hpp);
  * here it only gets to where the kext looks, behind the clock page. After set_clock(), which clears that memory. */
@@ -168,6 +171,9 @@ static void pass_thermal(uint64_t fdt) {
     *(volatile uint64_t *)(to + 8) = n;
     *(volatile uint64_t *)to = 0x444e483339383654ULL;   /* "T6893HND" */
     puts_("[loader] thermal record: "); hex(n); puts_(" bytes\n");
+#ifdef FAN
+    pass_fuses(fdt, to + 0x100);
+#endif
 }
 
 /* The page that stands in for a PL031: ApplePL031RTC reads the time from +0 when it starts. */
@@ -186,55 +192,7 @@ static void set_clock(uint64_t fdt, uint64_t start, uint64_t freq) {
 }
 
 #ifdef DISP_PA
-/* Command engine threads of Linux's display driver may still run and write display registers. */
-static void stop_gce(void) {
-    for (uint64_t t = 0; t < 24; ++t) {
-        const uint64_t thread = GCE_PA + 0x100 + t * 0x80;
-        if (!(REG(thread + 0x04) & 1) && !REG(thread + 0x10)) continue;
-        REG(thread + 0x14) = 0;                     /* interrupts off, then warm reset, then disable */
-        REG(thread + 0x00) = 1;
-        for (uint32_t n = 0; n < 100000 && REG(thread + 0x00) & 1; ++n) {}
-        REG(thread + 0x04) = 0;
-        REG(thread + 0x10) = 0;
-        puts_(" gce thread "); hex(t);
-    }
-    __asm__ volatile("dsb sy");
-}
-
-/* How many frames RDMA0 finishes in 100 ms, which is 6 when the panel's 60 Hz stream runs. */
-static uint32_t count_frames(uint64_t freq) {
-    uint64_t start, now;
-    uint32_t frames = 0;
-    __asm__ volatile("isb\n mrs %0, cntvct_el0" : "=r"(start));
-    REG(DISP_PA + 0x3004) = 0;
-    do {
-        if (REG(DISP_PA + 0x3004) & 4) { ++frames; REG(DISP_PA + 0x3004) = 0; }
-        __asm__ volatile("isb\n mrs %0, cntvct_el0" : "=r"(now));
-    } while (now - start < freq / 10);
-    return frames;
-}
-
-/* Linux left its display running (its driver's shutdown must have been skipped): one plane on layer 0 of OVL0_2L, a
- * cursor on layer 3 of OVL0. Point the plane at our buffer. Returns 0 if this is not what is there. */
-static int take_over_display(uint64_t freq) {
-    const uint32_t size = REG(DISP_PA + 0x1038);
-    puts_("[loader] display: ovl "); hex(REG(DISP_PA + 0x100c)); puts_(" layers "); hex(REG(DISP_PA + 0x102c));
-    puts_(" con "); hex(REG(DISP_PA + 0x1030)); puts_(" size "); hex(size); puts_(" pitch "); hex(REG(DISP_PA + 0x1044));
-    puts_(" address "); hex(REG(DISP_PA + 0x1f40)); puts_(" backlight "); hex(REG(PWM_PA)); put(' ');
-    hex(REG(PWM_PA + 0x1c)); puts_(" frames in 100 ms "); hex(count_frames(freq)); put('\n');
-    if (!(REG(DISP_PA + 0x100c) & 1) || !(REG(DISP_PA + 0x102c) & 1) || size != (PANEL_HEIGHT << 16 | PANEL_WIDTH) ||
-        (REG(DISP_PA + 0x1030) & 0xf000) != 0x2000)
-        return 0;
-    puts_("[loader] display:");
-    stop_gce();
-    REG(DISP_PA + 0x002c) &= ~8u;                   /* no cursor */
-    REG(DISP_PA + 0x1044) = PANEL_PITCH;
-    REG(DISP_PA + 0x1f40) = PANEL_PA;
-    __asm__ volatile("dsb sy");
-    const uint32_t frames = count_frames(freq);
-    puts_(" now address "); hex(REG(DISP_PA + 0x1f40)); puts_(" frames in 100 ms "); hex(frames); put('\n');
-    return frames != 0;
-}
+#include "display_takeover.h"
 #endif
 
 /* A landscape picture that shows which way is up: white frame, an arrow pointing up, and a square in each corner: red

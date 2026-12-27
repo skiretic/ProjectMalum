@@ -1,5 +1,7 @@
 #include "wifi_native_sae_join.hpp"
 
+#include "vma2_kpi.hpp"
+
 namespace malum::wifi_native::native {
 
 void SaeJoin::reset() noexcept {
@@ -26,12 +28,13 @@ bool SaeJoin::arm(ByteView password, ByteView ssid, const uint8_t *own, uint64_t
     return true;
 }
 
-void SaeJoin::event(unsigned what, ByteView frame) noexcept {
-    if (what == 1) {
+void SaeJoin::event(RadioLink::Authentication what, ByteView frame) noexcept {
+    using What = RadioLink::Authentication;
+    if (what == What::Begin) {
         begin_ = true;
-    } else if (what == 3) {
+    } else if (what == What::Stop) {
         stop_ = true;
-    } else if (what == 2 && count_ < kFrames && frame.count <= kSaeFrameMax) {
+    } else if (what == What::Frame && count_ < kFrames && frame.count <= kSaeFrameMax) {
         auto &slot = frames_[(head_ + count_++) % kFrames];
         slot.bytes = static_cast<uint16_t>(frame.count);
         mem_copy(slot.data, frame.bytes, frame.count);
@@ -46,7 +49,7 @@ void SaeJoin::swap_method() noexcept {
         mem_copy(swapped_, peer_, sizeof(swapped_));
 }
 
-SaeJoin::Result SaeJoin::fail(ControlLink &radio, uint16_t reason) noexcept {
+SaeJoin::Result SaeJoin::fail(RadioLink &radio, uint16_t reason) noexcept {
     // Reason 15 means the access point understood us and the password is wrong. Anything else may be the method.
     if (reason != 15) swap_method();
     klog("[MALUM-WIFI-NATIVE] SAE failed (status=%u reason=%u tries=%u)\n", exchange_.status(), reason,
@@ -56,10 +59,10 @@ SaeJoin::Result SaeJoin::fail(ControlLink &radio, uint16_t reason) noexcept {
     return Result::Failed;
 }
 
-SaeJoin::Result SaeJoin::service(ControlLink &radio, const StationBss &bss, SaeExchange::Random random,
+SaeJoin::Result SaeJoin::service(RadioLink &radio, const StationBss &bss, SaeExchange::Random random,
                                  uint64_t now_us) noexcept {
     if (!armed_) return Result::Idle;
-    if (stop_ || radio.station() != ControlLink::Station::Joining) return fail(radio, 1);
+    if (stop_ || radio.station() != RadioLink::Station::Joining) return fail(radio, 1);
     bool send = false;
     if (begin_) {
         begin_ = false;
