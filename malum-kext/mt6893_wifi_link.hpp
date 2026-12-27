@@ -160,6 +160,9 @@ template <class Bus> class Link final : public wifi_native::RadioLink {
      * device a quiet link looked dead after 4 s. */
     static constexpr unsigned kQuestions = 7u;
     static constexpr uint64_t kQuestionUs = 1000000u;
+    /* On a radar channel nothing is sent to find that out: after kRadarQuietUs without a sign we listen for a beacon. */
+    static constexpr unsigned kListenings = 3u;
+    static constexpr uint64_t kRadarQuietUs = 1000000u, kListenLimitUs = 1000000u;
     static constexpr uint64_t kScanUs = 12000000u, kCommandUs = 2000000u, kPollUs = 1000000u;
     static constexpr uint8_t kRsnxe[3] = {244u, 1u, 0x20u}; /* SAE hash-to-element */
     static constexpr uint8_t kAll[6] = {255u, 255u, 255u, 255u, 255u, 255u};
@@ -182,7 +185,7 @@ template <class Bus> class Link final : public wifi_native::RadioLink {
         association_ = 0u;
         dbm_ = 0;
         rate_ = 0u;
-        probes_ = 0u;
+        probes_ = listened_ = 0u;
         journal_.forget();
     }
     /* Tells "never left" from "not answered" from "lost on the way up". Since the start of the radio, but for `refused`. */
@@ -262,6 +265,8 @@ template <class Bus> class Link final : public wifi_native::RadioLink {
             (void)mcu_.send(Command::LinkQuality, false, {nullptr, 0u});
             (void)mcu_.send(Command::StationStatistics, false, {ask, sizeof(ask)});
         }
+        const Range *const range = find_range(country_, common_.channel.band, common_.channel.primary);
+        if (!range || range->radar) return watch_radar_channel(now);
         if (now - heard_us_ < kBeaconLossMs * 1000u) {
             probes_ = 0u;
             return;
@@ -282,6 +287,42 @@ template <class Bus> class Link final : public wifi_native::RadioLink {
             if ((common_.rates & 1u << i) != 0u) body[n++] = kLegacyRates[i], ++rates;
         *count = static_cast<uint8_t>(rates);
         (void)send_management(0x40u, {body, n}, false);
+    }
+
+    /* The access point leaves such a channel when it finds a radar, and we may not go on sending there. It says so in its
+     * beacons, which the firmware keeps to itself but for a scan. */
+    void watch_radar_channel(uint64_t now) noexcept {
+        if (now - heard_us_ < kRadarQuietUs) {
+            listened_ = 0u;
+            return;
+        }
+        if (listening_ && now - listen_us_ < kListenLimitUs) return;
+        if (now - heard_us_ >= kBeaconLossMs * 1000u && listened_ >= kListenings)
+            return fail(1u, false, "no beacon on a radar channel");
+        listen(now);
+    }
+
+    /* A scan of our own channel, without sending and without waiting for its end. */
+    void listen(uint64_t now) noexcept {
+        if (scanning_ || (listening_ && now - listen_us_ < kListenLimitUs)) return;
+        stop_listening();
+        const ScanChannel here{common_.channel.band, common_.channel.primary};
+        next_scan();
+        listening_ = encode_scan(request_, {scan_sequence_, &here, 1u, nullptr, 0u, false, kListenMs}) &&
+                     tell(Command::Scan, request_);
+        listen_us_ = now;
+        ++listened_;
+    }
+    void stop_listening() noexcept {
+        if (listening_) cancel_scan();
+        listening_ = false;
+    }
+    void next_scan() noexcept {
+        scan_sequence_ = scan_sequence_ == 127u ? 1u : static_cast<uint8_t>(scan_sequence_ + 1u);
+    }
+    void cancel_scan() noexcept {
+        const uint8_t cancel[4] = {scan_sequence_, 0u, 0u, 0u};
+        (void)tell(Command::CancelScan, cancel);
     }
 
     /* --- joining --- */
@@ -311,7 +352,13 @@ template <class Bus> class Link final : public wifi_native::RadioLink {
         if (now - step_us_ > (own_limit ? kGrantMs * 1000u : limit_us(step_))) {
             constexpr const char *kWhat[] = {"", "the channel", "authentication", "association",
                                              "the station record"};
-            return fail(1u, false, kWhat[static_cast<unsigned>(step_)]);
+            return fail(1u, false, may_send_ ? kWhat[static_cast<unsigned>(step_)] : "its beacon was not heard");
+        }
+        if (step_ == Step::Channel && !channel_) { /* where we may only listen until it has been heard */
+            if (!may_send_) return listen(now);
+            stop_listening();
+            journal_.line("[MT6893-CONNSYS] join: its beacon was heard, listening %u\n", listened_);
+            if (!ask_channel()) return fail(1u, false, "no room for commands");
         }
         if (step_ == Step::Channel && granted_ && may_send_) {
             if (!tell_station(StationState::None, false)) return fail(1u, false, "no room for commands");
@@ -486,7 +533,9 @@ template <class Bus> class Link final : public wifi_native::RadioLink {
         const Bytes p = e.payload;
         switch (static_cast<EventId>(e.id)) {
         case EventId::ScanDone:
-            if (p.count >= 1u && p.data[0] == scan_sequence_) scan_done_ = true;
+            if (p.count < 1u || p.data[0] != scan_sequence_) break;
+            scan_done_ = true;
+            listening_ = false;
             break;
         case EventId::ChannelGranted: {
             ChannelGrant g;
@@ -618,7 +667,9 @@ template <class Bus> class Link final : public wifi_native::RadioLink {
                 const uint8_t yes[4] = {8u, 1u, body.data[2], body.data[3]};
                 (void)send_management(0xD0u, {yes, sizeof(yes)}, true);
             }
-            if (body.data[0] == 0u && body.data[1] == 4u) fail(1u, false, "it changes its channel");
+            /* Of the spectrum management kind, or the extended one of the public kind. */
+            if ((body.data[0] == 0u || body.data[0] == 4u) && body.data[1] == 4u)
+                fail(1u, false, "it changes its channel");
         }
     }
 
@@ -652,14 +703,15 @@ template <class Bus> class Link final : public wifi_native::RadioLink {
         heard_us_ = bus_.now_us();
         may_send_ = true;
         if (p.dtim != 0u) peer_.dtim = p.dtim;
+        if (!linked()) return;
+        if (wifi_native::find_ie(elements, 37u).count != 0u ||
+            wifi_native::find_ie(elements, 60u).count != 0u)
+            return fail(1u, false, "it changes its channel");
         /* A scan lets all beacons through. That says nothing about the time after it. */
-        if (!linked() || scanning_) return;
+        if (scanning_ || listening_) return;
         ++beacons_;
         ++totals_.beacons;
         if (p.dbm != 0) dbm_ = p.dbm;
-        if (wifi_native::find_ie(elements, 37u).count != 0u ||
-            wifi_native::find_ie(elements, 60u).count != 0u)
-            fail(1u, false, "it changes its channel");
     }
 
     void report(const Frame &f, const Peer &p, ByteView elements) noexcept {
@@ -734,7 +786,9 @@ template <class Bus> class Link final : public wifi_native::RadioLink {
     uint32_t rate_ = 0u; /* 0.5 Mbit/s */
     wifi_native::FirmwareTotals totals_{};
 
-    bool scanning_ = false, scan_done_ = false;
+    bool scanning_ = false, scan_done_ = false, listening_ = false;
+    uint64_t listen_us_ = 0u;
+    unsigned listened_ = 0u; /* times since the access point was heard */
     uint8_t scan_sequence_ = 0u;
     wifi_native::ScanReport scan_report_ = nullptr;
     void *scan_context_ = nullptr;
@@ -770,7 +824,7 @@ template <class Bus> bool Link<Bus>::join(const wifi_native::JoinParameters &net
     asked_rsn_bytes_ = rsn_bytes_ = static_cast<uint32_t>(network.rsn.count);
     may_send_ = !range->listen_only; /* else after its next beacon */
     journal_.begin();
-    if (!set_active(true) || !ask_channel()) {
+    if (!set_active(true) || (may_send_ && !ask_channel())) {
         reset_state();
         return false;
     }
@@ -785,6 +839,7 @@ template <class Bus> bool Link<Bus>::disconnect() noexcept {
         reset_state();
         return true;
     }
+    stop_listening();
     bool ok = true;
     if (registered_) {
         const uint8_t aborted[4] = {}, leaving[2] = {3u, 0u};
