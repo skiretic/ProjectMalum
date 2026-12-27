@@ -1,6 +1,7 @@
 /* Host test of playback and recording on the MT6893: mt6893_audio_path.hpp and mt6893_audio_capture.hpp against a model of the AFE, its clocks and pins, the codec in
  * the power chip and the two speaker amplifiers. The model is built from the same register facts as the driver, so it
  * checks order, limits and error handling, not those facts. After every single access it looks for what must never be. */
+#include <algorithm>
 #include <array>
 #include <cstdio>
 #include <cstdlib>
@@ -676,6 +677,24 @@ static void plug_detection() {
         for (size_t at = 0; (at = m.log.find("the jack: 0x26bc", at)) != std::string::npos; ++at)
             ++lines;
         CHECK(lines == 3u && m.ons == 0u);
+    }
+    { /* a bit that never rests does not fill the log, and the real changes are still in it */
+        Model m;
+        m.mode = jack::Mode::Test;
+        Player path(m);
+        CHECK(path.open());
+        for (int round = 0; round < 2; ++round) {
+            m.log.clear();
+            CHECK(path.start(kRing, kRingBytes));
+            for (int i = 0; i < 1000; ++i) {
+                m.jack = static_cast<uint16_t>((i < 500 ? kEmpty : kPlugged) | (i % 2) << 9 | (i % 3) << 1);
+                CHECK(speaking(m, path, 1) == 0u);
+            }
+            const auto lines = std::count(m.log.begin(), m.log.end(), '\n');
+            CHECK(lines > 50 && lines < 56 && m.logged("only bits 7 and 6"));
+            CHECK(m.log.rfind("the jack: 0x26bc") > m.log.find("only bits 7 and 6"));
+            path.stop();
+        }
     }
     { /* a supply that Linux has left on is told, not changed */
         Model m;

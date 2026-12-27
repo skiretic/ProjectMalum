@@ -14,7 +14,7 @@ enum class State : uint8_t { Empty, Plugged, Unknown };
 /* The boot argument malum_audio_jack. Ignore: as if it were always empty. Test: look and log, but the speakers never go on. */
 enum class Mode : uint32_t { Ignore, Follow, Test };
 
-inline constexpr uint16_t kStateRegister = 0x26BCu; /* bits 7:6 */
+inline constexpr uint16_t kStateRegister = 0x26BCu, kStateBits = 0x00C0u;
 
 inline constexpr State state_of(uint16_t value) noexcept {
     if (value == 0xFFFFu) return State::Unknown; /* nobody answers */

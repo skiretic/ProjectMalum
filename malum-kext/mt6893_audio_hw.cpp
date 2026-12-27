@@ -118,6 +118,26 @@ IORegistryEntry *node() noexcept {
     return plane ? kpi_IORegistryEntry_fromPath(kNode, plane, nullptr, nullptr, nullptr) : nullptr;
 }
 
+/* What Linux and the boot chain have left, before the driver changes it. Only reads, and none of the front end, which may
+ * have no clock. ffff: also a register that did not answer. */
+void log_state_found() noexcept {
+    constexpr uint16_t kCodec[] = {0x2588u, 0x260Cu, 0x1C9Au, 0x1C9Eu, 0x2396u,
+                                   0x230Cu, 0x2528u, 0x252Cu, 0x268Au, 0x26BCu};
+    uint16_t v[10] = {};
+    static_assert(sizeof(v) == sizeof(kCodec));
+    for (uint32_t i = 0u; i < 10u; ++i)
+        if (!g_kernel.pmic_read(kCodec[i], v[i])) v[i] = 0xFFFFu;
+    klog("[MT6893-AUDIO] found: 2588=%x 260c=%x 1c9a=%x 1c9e=%x 2396=%x 230c=%x\n", v[0], v[1], v[2], v[3],
+         v[4], v[5]);
+    klog("[MT6893-AUDIO] found: jack 2528=%x 252c=%x 268a=%x 26bc=%x\n", v[6], v[7], v[8], v[9]);
+    klog("[MT6893-AUDIO] found: domain %x %x %x, protection %x, gates %x %x, clocks %x %x\n",
+         g_kernel.read(Block::Spm, kDomainState1), g_kernel.read(Block::Spm, kDomainState2),
+         g_kernel.read(Block::Spm, kDomainControl), g_kernel.read(Block::Infra, kBusProtection),
+         g_kernel.read(Block::Infra, kAudioGates[0].state), g_kernel.read(Block::Infra, kAudioGates[1].state),
+         g_kernel.read(Block::Topckgen, kAudioMuxes[0].state),
+         g_kernel.read(Block::Topckgen, kAudioMuxes[1].state));
+}
+
 void take_tuning(IORegistryEntry *from) noexcept {
     OSObject *const property = kpi_IORegistryEntry_copyProperty(from, "speaker-tuning");
     if (!property) return;
@@ -157,6 +177,7 @@ bool open() noexcept {
             return false;
         }
     Turn turn;
+    log_state_found();
     g_open = g_path.open();
     if (!g_open) return false;
     g_microphone = g_capture.open(); /* playing goes on without it */

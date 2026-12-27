@@ -34,6 +34,8 @@ inline constexpr uint32_t kEmptyTicks = 50u;
 /* A contact that comes and goes must not switch the amplifiers for ever: after so many changes, of which one is forgotten
  * every six seconds, they stay off until the next start. */
 inline constexpr uint32_t kMostChanges = 10u, kForgetTicks = 600u;
+/* A test of the detection logs so many changes of any bit per start, then only those that mean something. */
+inline constexpr uint32_t kRawChanges = 50u;
 
 template <class Hw> class Path {
   public:
@@ -77,7 +79,7 @@ template <class Hw> class Path {
         if (!front_.moves([this](uint32_t &now) noexcept { return position(now); }, last_))
             return give_up("the stream does not run");
         if (!checked()) return give_up("no sound: the speakers stay off");
-        empty_ticks_ = changes_ = forget_ = 0u;
+        empty_ticks_ = changes_ = forget_ = jack_lines_ = 0u;
         unsteady_ = false;
         jack_ready_ = jack_set_up();
         const jack::State state = settled();
@@ -205,12 +207,17 @@ template <class Hw> class Path {
         if (hw_.jack_mode() == jack::Mode::Ignore) return jack::State::Empty;
         uint16_t value = 0u;
         if (!hw_.pmic_read(jack::kStateRegister, value)) return jack::State::Unknown;
-        if (hw_.jack_mode() == jack::Mode::Test && (!jack_seen_ || value != jack_value_)) {
-            jack_seen_ = true;
-            jack_value_ = value;
-            hw_.say("the jack", jack::kStateRegister, value);
-        }
+        if (hw_.jack_mode() == jack::Mode::Test) log_change(value);
         return jack_ready_ ? jack::state_of(value) : jack::State::Unknown;
+    }
+    void log_change(uint16_t value) noexcept {
+        const uint32_t bits = static_cast<uint32_t>(value ^ jack_value_);
+        const bool raw = jack_lines_ < kRawChanges;
+        if (jack_seen_ && (raw ? bits == 0u : (bits & jack::kStateBits) == 0u)) return;
+        jack_seen_ = true;
+        jack_value_ = value;
+        hw_.say("the jack", jack::kStateRegister, value);
+        if (raw && ++jack_lines_ == kRawChanges) hw_.say("the jack: from now on only bits 7 and 6");
     }
     jack::State settled() noexcept {
         for (uint32_t i = 0u; i < 5u; ++i) {
@@ -360,7 +367,7 @@ template <class Hw> class Path {
     Front<Hw> &front_;
     uint64_t ring_ = 0u;
     uint32_t bytes_ = 0u, level_ = 0u, last_ = 0u, still_ = 0u, empty_ticks_ = 0u, changes_ = 0u,
-             forget_ = 0u;
+             forget_ = 0u, jack_lines_ = 0u;
     uint16_t jack_value_ = 0u;
     bool opened_ = false, speaking_ = false, running_ = false, codec_on_ = false, failed_ = false,
          jack_ready_ = false, jack_seen_ = false, unsteady_ = false;

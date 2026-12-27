@@ -676,7 +676,10 @@ static void audio_driver() {
     uint32_t at = 0u;
 
     fresh();
+    model::g_pmic[0x2588u] = 0x3AFFu;
     CHECK(hw::open() && !hw::position(kOut, at) && off());
+    CHECK(logged("found: 2588=3aff 260c=0 ") && logged("26bc=c0") &&
+          logged("found: domain 200000 200000 0,"));
     CHECK(hw::start(kOut, kPhys, kRing) && hw::position(kOut, at) && at < kRing);
     CHECK(model::g_chip[left] == 7u && model::g_chip[right] == 7u);
     for (int i = 0; i < 20; ++i) {
