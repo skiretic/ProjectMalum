@@ -295,6 +295,8 @@ def main() -> None:
         t = replace(t, pad=PAD_TEST, polled=POLLED_TEST)
     if any(arg.startswith("malum_safety=") for arg in a.extra_args.split()):  # the loader's part of it is the fan
         t = replace(t, safety=True, defines=t.defines + (("-DFAN",) if t.msdc1 else ()))
+    if not t.safety and (a.fan_max < 100 or "malum_safety_" in a.extra_args):
+        ap.error("--fan-max and malum_safety_... do nothing without malum_safety= in --extra-args")
     test, _, test_s = a.test.partition(":")
     if test not in TESTS or (test != "none") != test_s.isdigit():
         ap.error("--test takes hang:SECONDS, panic:SECONDS or panic-console:SECONDS")
