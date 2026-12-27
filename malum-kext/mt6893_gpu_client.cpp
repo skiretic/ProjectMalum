@@ -279,14 +279,8 @@ Who who_asks(task_t task) noexcept {
     if (uid == 0u) return Who::Program;
     int apps = 0; /* a number is stored as 32 bits, whatever the buffer */
     if (!kpi_PE_parse_boot_argn("malum_gpu_apps", &apps, sizeof(apps))) return Who::Nobody;
-    char full[32];
-    mem_copy(full, name, sizeof(full));
-    name[16] = 0; /* names here have 16 letters at most, macOS may give more */
     for (Named &n : g_named)
         if (apps > 0 && is(n.name)) return let_in(n, task) ? Who::Program : Who::Nobody;
-    static uint32_t s_told;
-    if (apps != 2 && __atomic_fetch_add(&s_told, 1u, __ATOMIC_RELAXED) < 40u)
-        klog("[MT6893-GPU] no GPU for '%s' (user %u)\n", full, uid);
     return apps == 2 ? Who::Program : Who::Nobody;
 }
 
