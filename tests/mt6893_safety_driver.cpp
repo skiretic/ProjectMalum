@@ -417,16 +417,11 @@ bool logged(const char *text) {
 
 const std::string *g_tuning_property; /* speaker-tuning of the device tree */
 
-/* The amplifiers are off before anything else is waited for. After a start without Linux and without the bootloader's
- * record nobody has set up their bus: they cannot be reached, by the audio driver neither. */
+/* The amplifiers are off before anything else is waited for. */
 static void asked(const char *device) {
-    if (model::g_stopping.empty() && safety::g.real && !model::g_no_ack && !model::g_stuck_amplifier) {
-        CHECK(mt6893_i2c::amplifiers_forbidden());
-        if (model::g_cold && !safety::g.cold)
-            CHECK(!safety::amplifiers_confirmed());
-        else
-            CHECK(model::g_chip[7u << 16 | 0x58u << 8 | 1u] == 0u && model::g_chip[7u << 16 | 0x5Au << 8 | 1u] == 0u);
-    }
+    if (model::g_stopping.empty() && safety::g.real && !model::g_no_ack && !model::g_stuck_amplifier)
+        CHECK(mt6893_i2c::amplifiers_forbidden() && model::g_chip[7u << 16 | 0x58u << 8 | 1u] == 0u &&
+              model::g_chip[7u << 16 | 0x5Au << 8 | 1u] == 0u);
     model::g_stopping += device;
 }
 
@@ -704,6 +699,7 @@ static void without_linux() {
         model::reset_cold();
         model::hand_over_fuses(40u, damage);
         CHECK(!model::run(60u) && model::duty() == 255u && logged(why) && !safety::g.cold);
+        CHECK(safety::g.amplifiers_done && logged("second charger: off")); /* their buses work all the same */
     }
     model::reset_cold();
     model::hand_over_fuses(40u);
@@ -722,6 +718,7 @@ static void without_linux() {
     model::hand_over_fuses(50u);
     model::hand_over(40u, 47000, 42000);
     CHECK(!model::run(120u) && model::duty() == 77u && logged("Linux's record is there") && model::reg(page + 16u) == 0u);
+    CHECK(!logged("I2C3 set up")); /* the buses, too */
 }
 
 static void faults() {
