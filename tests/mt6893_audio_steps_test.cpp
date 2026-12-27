@@ -428,7 +428,7 @@ static void hearing() {
         Listener m;
         m.broken = broken;
         run(m);
-        CHECK(m.logged("PROOF: NO SOUND") && m.logged("step 4, FIRST TONE NOT ON EARS: NOT OK") &&
+        CHECK(m.logged("PROOF: NO SOUND") && m.logged("step 3, FIRST TONE NOT ON EARS: NOT OK") &&
               m.logged("STOPPED"));
         Model old;
         old.broken = broken;
