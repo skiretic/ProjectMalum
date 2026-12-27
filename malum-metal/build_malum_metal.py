@@ -52,6 +52,7 @@ INFO_PLIST = f"""<?xml version="1.0" encoding="UTF-8"?>
 </dict>
 </plist>
 """
+EXTRA_CFLAGS: list[str] = []
 INC = WORK / "inc"
 TBD = WORK / "tbd"
 
@@ -243,7 +244,7 @@ size_t strlen(const char *s);
         # synthesize the class variant. Disable both to get plain objc_msgSend calls.
         "-fno-objc-msgsend-selector-stubs", "-fno-objc-msgsend-class-selector-stubs",
         "-I", str(GRAPHICS / "compositor"), "-I", str(PROJECT / "malum-air2v3d/runtime"),
-        "-c", str(SRC_M), "-o", str(obj),
+        *EXTRA_CFLAGS, "-c", str(SRC_M), "-o", str(obj),
     ], check=True)
     # Mesa uses the SDK's libSystem and IOKit. Only emit stubs for the other dependencies.
     link_libs = [str(TBD / name) for name in TBDS]

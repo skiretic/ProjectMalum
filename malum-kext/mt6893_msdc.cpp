@@ -44,6 +44,7 @@ using rk3588_dwmmc::dwmmc_r2_to_sdhci;
 
 constexpr const char *kClassName = "MalumMt6893MSDC";
 constexpr uint32_t kInstanceSize = 0x200u;
+static_assert(kInstanceSize >= kpi::kSizeIOBlockStorageDevice);
 constexpr size_t kBounceBytes = static_cast<size_t>(kMaxChunkBlocks) * kBlockSize;
 constexpr uint32_t kIdentifyHz = 400000u;
 constexpr uint32_t kDefaultSpeedHz = 25000000u;

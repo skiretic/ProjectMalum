@@ -1,0 +1,49 @@
+#pragma once
+/* The MT6893's display: mt6893_display.cpp owns the overlays, mt6893_iomfb.cpp gives them to WindowServer. */
+#include "mt6893_display_proto.hpp"
+#include "vma2_kpi.hpp"
+
+namespace malum::mt6893_display {
+
+inline constexpr const char *kNode = "/arm-io/disp0"; /* pack.py */
+
+/* A finished landscape desktop. The driver reads `pixels` until release(), which it calls on its own thread. */
+struct Picture {
+    display::scanout::Image image{};
+    uint32_t format = 0u; /* IOSurface pixel format */
+    Rect source{};        /* the part to show, over the whole screen */
+    bool has_dirty = false;
+    Rect dirty{}; /* what changed since the last picture; counts only without scaling */
+    void (*release)(void *surface, void *mapping) = nullptr;
+    void *surface = nullptr, *mapping = nullptr;
+};
+
+/* A swap that is on the glass since `time` (absolute time). Called on the driver's thread. */
+struct Shown {
+    uint32_t id;
+    uint64_t requested, time;
+    const void *client; /* only to compare, it may be gone */
+};
+using ShownFn = void (*)(const Shown &);
+
+struct Statistics {
+    uint64_t frames, flips, underflows, pictures, pixels_turned, cursor_moves, cursor_shapes, late_flips;
+    bool interrupt;
+};
+
+/* False if the image has no display node, or the display does not run as expected. */
+bool start(ShownFn shown) noexcept;
+/* Takes the picture, also when it fails. Waits until the picture before it has been copied, so that WindowServer may
+ * draw into that one's surface as soon as this returns. May sleep. */
+IOReturn show(const Picture &picture, const Shown &swap) noexcept;
+bool can_show(const Picture &picture) noexcept;
+/* Move, reshape or hide the pointer. No picture is drawn for it. */
+IOReturn move_cursor(const display::scanout::Image &image, const SwapLayer &layer, const Shown &swap) noexcept;
+void hide_cursor(const Shown &swap) noexcept;
+/* A swap that changes nothing on this display is shown with the next frame. */
+void nothing_new(const Shown &swap) noexcept;
+void set_power(bool on) noexcept;
+Statistics statistics() noexcept;
+IOService *provider() noexcept;
+
+} // namespace malum::mt6893_display
