@@ -44,7 +44,8 @@ void print(const char *line) noexcept {
 
 void printer(void *arg) noexcept {
     auto *j = static_cast<Journal *>(arg);
-    for (const uint32_t seconds : {10u, 10u, 25u}) { /* a run of 90 s has all of them */
+    constexpr uint32_t kPauses[] = {10u, 10u, 25u}; /* a run of 90 s has all of the copies */
+    for (const uint32_t seconds : kPauses) {
         kpi_IOSleep(seconds * 1000u);
         uint32_t used = 0u;
         {
