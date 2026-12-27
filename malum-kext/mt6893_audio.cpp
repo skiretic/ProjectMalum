@@ -1,9 +1,9 @@
 /* Audio of the MT6893 (Retroid Pocket 4 Pro) for CoreAudio: an IOAudioDevice with two engines, the speakers and the
  * microphone. They are separate so that playing music does not switch the microphone on.
  *
- * With the boot argument malum_audio=1 they are the device's own (mt6893_audio_hw.hpp). With malum_audio_sim=1 both are a simulation: the position comes from the system clock, output ends
- * in memory and the microphone hears a sine. Without either nothing here runs. The IOAudioFamily part follows
- * hdmi_audio_engine.cpp. */
+ * With the boot argument malum_audio=1 they are the device's own (mt6893_audio_hw.hpp). With malum_audio_sim=1 both are a
+ * simulation: the position comes from the system clock, output ends in memory and the microphone hears a sine. Without
+ * either nothing here runs. The IOAudioFamily part follows hdmi_audio_engine.cpp. */
 
 #include <stddef.h>
 #include <stdint.h>
@@ -72,7 +72,6 @@ struct engine {
     uint64_t phys = 0u;
     uint32_t cleared = 0u; /* the ring is silent up to here */
     uint32_t seen = 0u;    /* atomic: position at the last tick */
-    uint32_t idle_ms = 0u; /* since the last stop */
     uint32_t failures = 0u;
     LoopClock clock{};
 
