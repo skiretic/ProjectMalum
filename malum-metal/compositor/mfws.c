@@ -3339,6 +3339,13 @@ static int decline(const char *why, const struct mfws_draw *d) {
     return 0;
 }
 
+/* pixels per side of a surface that is drawn into: the plug-in's largest texture (RV_MAX_TEX_DIM_2D) */
+#ifdef MALUM_G77_METAL
+enum { MAX_TARGET = 16384 };
+#else
+enum { MAX_TARGET = 8192 };
+#endif
+
 struct blur_region {
     uint32_t x, y, w, h, size;
 };
@@ -3746,7 +3753,7 @@ static int draw_locked(const struct mfws_draw *d) {
     if (d->blend == MFWS_BLEND_SDFU && n.op != MFWS_OP_SDF_OUT) return decline("sdfu-op", d);
     const uint32_t dbpp = f16 ? 8u : 4u;
     if (!d->dst.handle || !d->dst.va || (dfmt != MFWS_FMT_BGRA8 && dfmt != MFWS_FMT_RGBA8 && !xr && !f16) ||
-        d->dst.bpp == 1 || d->dst.width > 8192 || d->dst.height > 8192 ||
+        d->dst.bpp == 1 || d->dst.width > MAX_TARGET || d->dst.height > MAX_TARGET ||
         d->dst.pitch < d->dst.width * dbpp || (d->dst.bo_offset & 3u) != 0 ||
         (uint64_t)d->dst.bo_offset + (uint64_t)d->dst.pitch * d->dst.height > d->dst.len ||
         (xr2p &&
@@ -4388,8 +4395,8 @@ int mfws_clear(uint32_t conn, const struct mfws_surface *dst, const float rgba[4
     const bool can_hw_clear =
         dfmt == MFWS_FMT_BGRA8 || dfmt == MFWS_FMT_RGBA8 || f16_zero || dfmt == MFWS_FMT_RG16U;
     const uint32_t dbpp = dfmt == MFWS_FMT_RGBA16F ? 8u : 4u;
-    if (can_hw_clear && dst->handle && dst->va && dst->bpp != 1 && dst->width <= 8192 &&
-        dst->height <= 8192 && dst->pitch >= dst->width * dbpp && (dst->bo_offset & 3u) == 0 &&
+    if (can_hw_clear && dst->handle && dst->va && dst->bpp != 1 && dst->width <= MAX_TARGET &&
+        dst->height <= MAX_TARGET && dst->pitch >= dst->width * dbpp && (dst->bo_offset & 3u) == 0 &&
         (uint64_t)dst->bo_offset + (uint64_t)dst->pitch * dst->height <= dst->len) {
         pthread_mutex_lock(&g_lock);
         if (init_locked(conn)) {
