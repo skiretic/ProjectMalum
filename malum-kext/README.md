@@ -272,8 +272,12 @@ Give `pack.py` the `usb.json` from the build directory with `--usb`, or USB stay
 
 The Wi-Fi driver has not run on the device yet, only against a model of the chip on the host. `--wifi` builds it into the kext and `malum_wifi=1` turns
 it on; the image needs `--radio-files`. It starts the radio from nothing, then scans and joins open, WPA2 and WPA3 networks with
-802.11n and ac, up to 80 MHz and two streams. Not there: 802.11ax, 160 MHz, LDPC, power saving, roaming, noise level, interrupts (it polls). Bluetooth has its start and its serial link (`mt6893_bluetooth.hpp`), but no connection to macOS's Bluetooth yet. Transmit
+802.11n and ac, up to 80 MHz and two streams. Not there: 802.11ax, 160 MHz, LDPC, power saving, roaming, noise level, interrupts (it polls). Transmit
 power is limited to 16 dBm or less (`mt6893_wifi_country.hpp`).
+
+The Bluetooth driver has not run on the device either. `--bluetooth` builds it and the port `/dev/cu.BLTH` into the kext, `malum_bluetooth=1` turns it on, and the
+image needs `--radio-files`. `mt6893_bluetooth.hpp` starts the firmware, `mt6893_btif.hpp` is the serial link to it, polled; Wi-Fi and Bluetooth share the
+power code and work together in one kext (`--wifi --bluetooth`).
 
 `--sim-wifi` builds macOS's side of the Pi 5's driver into the kext, with a radio that is made up
 (`wifi_sim_*`): open, WPA2, WPA3 and hidden networks, and some that fail on purpose. Their password is `malum-simulated`, and the host
@@ -292,6 +296,7 @@ behind them, 10.77.0.1, answers ARP, ping and DHCP. `mt6893_wifi_mac.hpp` lists 
 | `malum_pci` | `0` | `1`: the PCIe bridge is the machine's own, not the one emulated for USB. `pack.py --target qemu-disk` sets it. |
 | `malum_usb_keys` | `0` | `1` asks for key presses on the console 45 seconds after USB starts, for 70 seconds, and prints the first 80 changes of the input reports, so also what is typed. Without it they are only counted. |
 | `malum_wifi_sim` | `0` | Only in a kext built with `--sim-wifi`. `1` adds a Wi-Fi interface with a simulated radio, `2` also runs a test client that scans, joins and pings. |
+| `malum_bluetooth` | off | `1`: macOS's Bluetooth with the device's radio, only in a kext built with `--bluetooth`. Not together with `malum_connsys`. |
 | `malum_bt_sim` | `0` | Only in a kext built with `--sim-bt`. `1` adds Bluetooth with a simulated controller, `2` one that dies once after five minutes, `3` one that never starts. |
 | `malum_sd` | `1` | `0` leaves the microSD slot alone. |
 | `malum_pad` | `0` | `1` turns on the built-in gamepad. |

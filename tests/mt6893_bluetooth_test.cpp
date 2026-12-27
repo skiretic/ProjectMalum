@@ -29,6 +29,8 @@ struct BtChip : model::ColdChip {
     unsigned chunk = 1000000; /* how much the firmware takes and gives in one step */
     std::vector<Buffer> heard;
     std::function<void()> on_command;
+    Buffer address = Buffer(6);
+    bool forgets_address = false;
     std::deque<uint8_t> out;     /* what the firmware still has to say */
     Buffer packet;               /* what it has of the next command */
     std::vector<MemoryImage> images;
@@ -173,7 +175,13 @@ struct BtChip : model::ColdChip {
             late_address = true;
         } else {
             say({4, 0x0F, 4, 0, 1, p[1], p[2]}); /* "being worked on" comes first */
-            if (p[1] == 1 && p[2] == 0x10) say({4, 0x0E, 12, 1, 1, 0x10, 0, 12, 0, 0, 12, 70, 0, 0, 0});
+            if (p[1] == 3 && p[2] == 0x0C && forgets_address) address = Buffer(6);
+            if (p[1] == 0x1A && p[2] == 0xFC) address.assign(p.begin() + 4, p.end());
+            if (p[1] == 9 && p[2] == 0x10) {
+                Buffer b{4, 0x0E, 10, 1, 9, 0x10, 0};
+                b.insert(b.end(), address.begin(), address.end());
+                say(b);
+            } else if (p[1] == 1 && p[2] == 0x10) say({4, 0x0E, 12, 1, 1, 0x10, 0, 12, 0, 0, 12, 70, 0, 0, 0});
             else say({4, 0x0E, 4, 1, p[1], p[2], 0});
         }
     }
@@ -339,6 +347,13 @@ static int kext_test() {
     shown = m.chip.text;
     CHECK(ok && m.chip.bt_starts == 3 && !m.chip.bad && m.chip.all_off());
     CHECK(shown.find("Bluetooth version 12, manufacturer 70\n") != std::string::npos && shown.find("PASSED, 3 of 3") != std::string::npos);
+    CHECK(shown.find("address: ours, after a reset: ours\n") != std::string::npos && shown.find("1:2:3") == std::string::npos);
+    {
+        Machine f;
+        f.chip.forgets_address = true;
+        auto forgets = std::make_unique<StartTest<BtChip>>(f.chip);
+        CHECK(forgets->run(f.files, 1) && f.chip.text.find("address: ours, after a reset: NOT ours") != std::string::npos);
+    }
     Machine n;
     n.chip.bt_idle = false;
     auto fails = std::make_unique<StartTest<BtChip>>(n.chip);
