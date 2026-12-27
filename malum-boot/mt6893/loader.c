@@ -109,7 +109,8 @@ void __attribute__((noreturn)) monitor_main(void) {
 
 static void start_monitor(void) {
     clean_invalidate(TRACE_PA, TRACE_SIZE);
-    for (uint64_t i = 0; i < TRACE_SIZE / 8; ++i) ((volatile uint64_t *)TRACE_PA)[i] = 0;
+    /* From trace.S's TRACE_AT on: the words before it belong to the shim. */
+    for (uint64_t i = 7; i < TRACE_SIZE / 8; ++i) ((volatile uint64_t *)TRACE_PA)[i] = 0;
     /* Set after the call above, which would overwrite them. */
     register uint64_t x0 __asm__("x0") = 0xc4000003, x1 __asm__("x1") = MONITOR_MPIDR;
     register uint64_t x2 __asm__("x2") = (uint64_t)&monitor_entry, x3 __asm__("x3") = 0;

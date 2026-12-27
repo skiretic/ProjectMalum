@@ -35,11 +35,17 @@ from build_malum_kext import (
 SOURCES = (
     ("osmetaclass_lock.cpp", "-Oz"),
     ("mt6893_entry.cpp", "-Oz"),
+    ("nvram_controller.cpp", "-Oz"),
+    ("mt6893_nvram.cpp", "-Oz"),
     ("mt6893_sd_power.cpp", "-Oz"),
     ("mt6893_msdc.cpp", "-O2"),
 )
 ENTRY = "malum_mt6893_before_find_bsd_root"
 TRACE_RING_BYTES = 0x4000  # el1_only.py TRACE_RING_VA = KEXT_RW_VA, pack.py TRACE_SIZE
+# malum_el1_shim.c TRAP_ABI_*, in the first words of the ring: magic, no census function, flags, no FlagM table. The flag
+# lets the shim rewrite libcorecrypto's pages like any others, instead of emulating their instructions every time. That
+# breaks the self-test in cc_fips_test, which build_mt6893_image.py replaces.
+SHIM_POLICY = struct.pack("<4Q", 0x32534E4350415254, 0, 1, 0)
 RW_VA, RW_MAX = KEXT_RW_VA + TRACE_RING_BYTES, KEXT_RW_MAX - TRACE_RING_BYTES
 # Cortex-A55 and Cortex-A78: code for the A55 runs on both.
 CXXFLAGS = (
@@ -132,9 +138,8 @@ def main(argv: list[str] | None = None) -> None:
     if "_IOFindBSDRoot" not in ref_symbols or enc_bl(HOOK_BL_VA, ref_symbols["_IOFindBSDRoot"]) != HOOK_EXPECTED_INSN:
         raise SystemExit(f"ERROR: {args.kc_ref} is not the kernel version that this script is for")
     inject_kext_regions(kc, ro, rx, rw, rw_span, rw_va=RW_VA, rw_max=RW_MAX)
-    # Also where malum_el1_shim.c looks for TRAP_ABI_MAGIC. Zeros: no trap census, no policy flags.
     ring = KEXT_RW_VA - VIRT_BASE
-    kc[ring:ring + TRACE_RING_BYTES] = bytes(TRACE_RING_BYTES)
+    kc[ring:ring + TRACE_RING_BYTES] = SHIM_POLICY.ljust(TRACE_RING_BYTES, b"\0")
     patch_hook(kc, syms[ENTRY])
     args.kc_out.parent.mkdir(parents=True, exist_ok=True)
     partial = args.kc_out.with_name(args.kc_out.name + ".tmp")

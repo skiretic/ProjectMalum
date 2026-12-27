@@ -1,12 +1,13 @@
 /* Diagnostic build only (el1_only.py --trace): records of the first kernel exceptions, panics and a few marks, for
  * the time before the console works. 64 bytes each in the unused driver data region, cleaned to memory at once so
  * that the loader's second core can copy them out. The first 128 are kept; with --trace-calls or --trace-last the last 128. Uses TPIDR_EL0 and TPIDRRO_EL0 as scratch: user space breaks. */
+#define TRACE_AT 56                     /* where the next record goes, less 64. malum_el1_shim.c reads the words before it */
     .text
     .macro  record id, vector=0, irq=0
     msr     tpidr_el0, x0
     msr     tpidrro_el0, x1
     adrp    x0, trace_ring
-    ldr     x1, [x0]
+    ldr     x1, [x0, #TRACE_AT]
     tbnz    x1, #13, 9f                 /* full */
     add     x0, x0, x1
     mov     x1, #\id
@@ -57,12 +58,12 @@
     cbz     x1, 9f
     .endif
     adrp    x0, trace_ring
-    ldr     x1, [x0]
+    ldr     x1, [x0, #TRACE_AT]
     add     x1, x1, #64
     .if TRACE_WRAP
     and     x1, x1, #0x1fff
     .endif
-    str     x1, [x0]
+    str     x1, [x0, #TRACE_AT]
     dc      civac, x0
     dsb     sy
 9:  mrs     x1, tpidrro_el0
@@ -96,7 +97,7 @@ trace_arm_init:
 trace_panic:                            /* x0 = format, x30 = caller, variable arguments on the stack */
     record  20
     adrp    x16, trace_ring
-    ldr     x17, [x16]
+    ldr     x17, [x16, #TRACE_AT]
     tbnz    x17, #13, 1f
     add     x16, x16, x17
     str     x0, [x16, #8]               /* over ESR, ELR, FAR: format and arguments */
@@ -118,7 +119,7 @@ trace_call:
     stp     x0, x1, [sp, #-32]!
     stp     x2, x17, [sp, #16]
     adrp    x16, trace_ring
-    ldr     x17, [x16]
+    ldr     x17, [x16, #TRACE_AT]
     tbnz    x17, #13, 1f
     add     x16, x16, x17
     mov     x2, #30
@@ -139,7 +140,7 @@ trace_call:
     .if TRACE_WRAP
     and     x17, x17, #0x1fff
     .endif
-    str     x17, [x16]
+    str     x17, [x16, #TRACE_AT]
     dc      civac, x16
     dsb     sy
 1:  ldp     x2, x17, [sp, #16]
