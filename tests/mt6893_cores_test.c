@@ -55,7 +55,9 @@ int main(void) {
 
     for (uint32_t core = 0; core < CORES_MAX; ++core) CHECK(core_cluster(core) == (core < 4 ? 0u : core < 7 ? 1u : 2u));
     CHECK((uint64_t)CORE_RECORD(CORES_PA, CORES_MAX) <= CORE_STACK_TOP(CORES_PA, 0) - 0x200);
-    CHECK(CORE_STACK_TOP(CORES_PA, CORES_MAX - 1) <= 0x200100000ULL && CR_SWITCHES * 8 < 0x100);
+    CHECK(CORE_STACK_TOP(CORES_PA, CORES_MAX - 1) <= 0x200100000ULL && CR_OFFSET * 8 < 0x100);
+    CHECK(same_time(0, 13, 13000000) && same_time(13, 0, 13000000) && !same_time(0, 14, 13000000));
+    CHECK(same_time(-5, 5, 13000000) && !same_time(INT64_MIN, 0, 13000000) && !same_time(INT64_MAX, -1, 13000000));
     puts("mt6893 cores: ok");
     return 0;
 }
