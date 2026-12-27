@@ -1,0 +1,230 @@
+// g77_jm.cpp against a model of the job manager, the MMU and a memory that the GPU does not snoop.
+#include "model.h"
+#include <memory>
+#include <stdio.h>
+#include <stdlib.h>
+#include <vector>
+using namespace g77;
+
+int errors;
+
+struct Log : Events {
+    struct Entry { Slot slot; u32 number, status; };
+    std::vector<Entry> jobs;
+    std::vector<std::pair<unsigned, u64>> faults;
+    void job_finished(Slot slot, u32 number, void *, u32 status) override { jobs.push_back({slot, number, status}); }
+    void mmu_fault(unsigned as, u32, u64 address) override { faults.push_back({as, address}); }
+};
+
+static void tables() {
+    Memory m(4096);
+    PageTable t;
+    CHECK(t.init(m));
+    struct Range { u64 pa, size; };
+    std::map<u64, Range> maps;
+    srand(1);
+    Model g(m); // only its walker
+    for (int round = 0; round < 4000; round++) {
+        const u64 va = (u64)(rand() % 64) * 0x200000 + (rand() % 3 ? (rand() % 512) * 0x1000ull : 0) + (rand() % 2 ? 0x7f0000000000ull : 0);
+        const u64 size = (1 + rand() % (rand() % 4 ? 40 : 1500)) * 0x1000ull;
+        const u64 pa = 0x200000000ull + (rand() % 2 ? va % 0x40000000 : (rand() % 100000) * 0x1000ull);
+        bool overlap = false;
+        for (auto &[v, x] : maps) overlap |= va < v + x.size && v < va + size;
+        const bool ok = t.map(va, pa, size, MapWrite);
+        CHECK(ok == !overlap, "map %llx + %llx", va, size);
+        if (ok) maps[va] = {pa, size};
+        if (maps.size() > 20) {
+            auto i = maps.begin();
+            std::advance(i, rand() % maps.size());
+            t.unmap(i->first, i->second.size);
+            maps.erase(i);
+        }
+        if (round % 50) continue;
+        // everything mapped is found by a walk in RAM, and one page around it is not unless mapped
+        g.as[0] = {t.root(), true};
+        for (auto &[v, x] : maps)
+            for (u64 o = 0; o < x.size; o += 0x1000) {
+                g.tlb.clear();
+                g.translate(0, v + o, false);
+                CHECK(g.tlb.size() == 1 && (g.tlb.begin()->second & 0xfffffffff000ull) == x.pa + o);
+            }
+    }
+    for (auto &[v, x] : maps) t.unmap(v, x.size);
+    g.tlb.clear();
+    for (u64 v = 0; v < 64 * 0x200000ull; v += 0x1000) CHECK(!g.translate(0, v, false) && g.tlb.empty());
+    t.destroy();
+    CHECK(m.used == 0, "%zu table pages lost", m.used);
+}
+
+struct Rig {
+    Memory m{2048};
+    Model g{m};
+    Log log;
+    Gpu gpu{g, log};
+    PageTable t[2];
+    u64 data[2]; // 1 MiB each at VA 0x10000000
+    static constexpr u64 VA = 0x10000000;
+    Rig() {
+        for (int i = 0; i < 2; i++) {
+            CHECK(t[i].init(m));
+            data[i] = 0;
+            for (int p = 0; p < 256; p++) {
+                const u64 pa = m.alloc();
+                if (!p) data[i] = pa;
+                CHECK(pa == data[i] + p * 4096ull || p);
+                pages[i].push_back(pa);
+                CHECK(t[i].map(VA + p * 4096ull, pa, 4096, MapWrite));
+            }
+        }
+        CHECK(gpu.start() == Gpu::Error::None);
+        CHECK(gpu.bind(0, t[0]) && gpu.bind(1, t[1]));
+    }
+    std::vector<u64> pages[2];
+    u32 *at(int as, u32 off) { return (u32 *)m.at(pages[as][off >> 12]) + (off & 4095) / 4; }
+    u32 result(int as, u32 off) { return *(u32 *)m.gpu(pages[as][off >> 12] + (off & 4095)); }
+    u64 job(int as, u32 slot_index, unsigned type, u32 value, u64 target) { // at 256 * index
+        u32 *j = at(as, slot_index * 256);
+        memset(j, 0, 256);
+        g77_job_header(j, type, 1, 0, 0, 0, 0);
+        if (type == G77_JOB_WRITE_VALUE) g77_write_value(j, G77_WRITE_U32, target, value);
+        m.clean((u64 *)j, 32);
+        return VA + slot_index * 256;
+    }
+    void run() { // until nothing moves
+        for (bool moved = true; moved;) {
+            moved = (int)g.step(0) | (int)g.step(1);
+            if (g.mmu_raw) gpu.mmu_interrupt(), moved = true;
+            if (g.raw) gpu.job_interrupt(), moved = true;
+        }
+    }
+};
+
+static void simple() {
+    auto r = std::make_unique<Rig>();
+    CHECK(r->g.resets == 2);
+    const u32 out = 0x80000;
+    // the first job runs, and two jobs are in the hardware without an interrupt between them
+    CHECK(r->gpu.submit(Vertex, {.chain = r->job(0, 1, G77_JOB_WRITE_VALUE, 0x11, Rig::VA + out)}) == 1);
+    CHECK(r->gpu.submit(Vertex, {.chain = r->job(0, 2, G77_JOB_WRITE_VALUE, 0x22, Rig::VA + out + 4)}) == 2);
+    CHECK(r->g.s[1].pending);
+    while (r->g.step(1)) {}
+    CHECK(r->log.jobs.empty());
+    r->gpu.job_interrupt(); // one interrupt for both
+    CHECK(r->log.jobs.size() == 2 && r->log.jobs[1].status == Done);
+    CHECK(r->result(0, out) == 0x11 && r->result(0, out + 4) == 0x22);
+    // a page fault: the job ends, the other address space goes on
+    r->gpu.submit(Fragment, {.chain = r->job(0, 3, G77_JOB_WRITE_VALUE, 1, 0xdead0000)});
+    r->gpu.submit(Fragment, {.chain = r->job(1, 3, G77_JOB_WRITE_VALUE, 0x33, Rig::VA + out), .as = 1});
+    r->run();
+    CHECK(r->log.faults.size() == 1 && r->log.faults[0].second == 0xdead0000);
+    CHECK(r->log.jobs[2].status == Terminated && r->log.jobs[3].status == Done && r->result(1, out) == 0x33);
+    // a fragment job whose vertex job failed is not run
+    const u32 bad = r->gpu.submit(Vertex, {.chain = r->job(0, 4, 99, 0, 0)});
+    r->gpu.submit(Fragment, {.chain = r->job(0, 5, G77_JOB_WRITE_VALUE, 0x55, Rig::VA + out + 8), .after_slot = Vertex, .after = bad});
+    CHECK(!r->g.s[0].pending);
+    r->run();
+    CHECK(r->log.jobs[4].status == 0x58 && r->log.jobs[5].status == Terminated && r->result(0, out + 8) == 0);
+    // stale translations are gone after a flush
+    r->gpu.submit(Vertex, {.chain = r->job(0, 6, G77_JOB_WRITE_VALUE, 0x65, Rig::VA + 0x90010)});
+    r->run();
+    CHECK(r->result(0, 0x90010) == 0x65);
+    r->t[0].unmap(Rig::VA + 0x90000, 4096);
+    r->t[0].map(Rig::VA + 0x90000, r->pages[0][0x91], 4096, MapWrite);
+    CHECK(r->gpu.flush(0, Rig::VA + 0x90000, 4096));
+    r->gpu.submit(Vertex, {.chain = r->job(0, 6, G77_JOB_WRITE_VALUE, 0x66, Rig::VA + 0x90010)});
+    r->run();
+    CHECK(r->result(0, 0x91010) == 0x66 && r->result(0, 0x90010) == 0x65);
+    // hangs: one that can be stopped, one that needs a reset; the job behind it still runs
+    for (unsigned type : {125u, 126u}) {
+        const size_t n = r->log.jobs.size();
+        const u32 before = r->gpu.resets();
+        r->gpu.submit(Vertex, {.chain = r->job(0, 7, type, 0, 0)});
+        r->gpu.submit(Vertex, {.chain = r->job(0, 8, G77_JOB_WRITE_VALUE, type, Rig::VA + out + 12)});
+        for (u64 t = 0; t < 2000000; t += 100000) { r->run(); r->gpu.watch(t + type * 10000000ull, 500000); }
+        CHECK(r->log.jobs.size() == n + 2 && r->log.jobs[n].status == Terminated && r->log.jobs[n + 1].status == Done);
+        CHECK(r->result(0, out + 12) == type && r->gpu.resets() - before == (type == 126));
+    }
+    // a GPU that does not reset: every job ends, new ones are refused
+    r->gpu.submit(Vertex, {.chain = r->job(0, 9, 126, 0, 0)});
+    for (int i = 0; i < 9; i++) r->gpu.submit(Vertex, {.chain = r->job(0, 10, G77_JOB_NULL, 0, 0)});
+    r->run();
+    r->g.reset_fails = true;
+    for (u64 t = 0; t < 2000000; t += 100000) r->gpu.watch(t + 9000000000ull, 500000);
+    CHECK(r->gpu.dead() && !r->gpu.queued(Vertex) && !r->gpu.submit(Vertex, {.chain = 1}));
+}
+
+// Any order of submits, GPU progress, late interrupts, faults and hangs.
+static u64 random_run(unsigned seed, int count) {
+    srand(seed);
+    auto r = std::make_unique<Rig>();
+    r->g.slow_start = seed & 4;
+    struct Want { u32 value; u32 off; int as; bool good; Slot after_slot; u32 after; };
+    std::vector<Want> want[2];
+    u64 now = 0;
+    int left = count;
+    const int trouble = seed % 4; // 0: none
+    while (left || r->gpu.queued(Fragment) || r->gpu.queued(Vertex)) {
+        now += 1;
+        switch (rand() % 8) {
+        case 0: case 1: case 2: if (left) {
+            const Slot s = (Slot)(rand() % 2);
+            const u32 index = 4 + (u32)want[s].size() % 300 + s * 400;
+            if (r->gpu.queued(s) >= 60) break;
+            const int as = rand() % 2, dice = trouble ? rand() % 100 : 50;
+            Want w{(u32)rand() | 1, 0x80000 + ((u32)want[s].size() % 8000 + s * 8000) * 4, as, true, Fragment, 0};
+            unsigned type = G77_JOB_WRITE_VALUE; u64 target = Rig::VA + w.off;
+            if (dice < 3) type = 99, w.good = false;
+            else if (dice < 6) target = 0x5000, w.good = false;
+            else if (dice < 8 && trouble > 1) type = 125, w.good = false;
+            else if (dice < 9 && trouble > 2) type = 126, w.good = false;
+            const Slot o = (Slot)!s;
+            // on a job that was given out already and not longer ago than the driver remembers
+            if (rand() % 3 == 0 && want[o].size()) { w.after_slot = o; w.after = (u32)want[o].size(); }
+            Job j{.chain = r->job(as, index, type, w.value, target), .as = (uint8_t)as, .after_slot = w.after_slot, .after = w.after};
+            const u32 number = r->gpu.submit(s, j);
+            CHECK(number == want[s].size() + 1);
+            want[s].push_back(w);
+            left--;
+        } break;
+        case 3: case 4: r->g.step(0); break;
+        case 5: r->g.step(1); break;
+        case 6: if (r->g.raw && rand() % 2) r->gpu.job_interrupt(); break;
+        case 7: if (r->g.mmu_raw && rand() % 2) r->gpu.mmu_interrupt(); {
+            bool stuck = false; // time passes only when a slot hangs; a job that merely waits its turn is not late
+            for (auto &x : r->g.s) stuck |= x.stuck || (x.faulted && !r->g.mmu_raw);
+            for (auto &x : r->g.s) stuck &= !x.active || x.stuck || x.faulted;
+            if (stuck && !r->g.raw) now += 300000;
+            r->gpu.watch(now, 500000);
+        } break;
+        }
+    }
+    u32 next[2] = {1, 1};
+    std::vector<bool> ok[2] = {std::vector<bool>(want[0].size() + 1), std::vector<bool>(want[1].size() + 1)};
+    for (auto &e : r->log.jobs) {
+        CHECK(e.number == next[e.slot], "job %u.%u ended out of order", e.slot, e.number);
+        next[e.slot] = e.number + 1;
+        const Want &w = want[e.slot][e.number - 1];
+        if (w.after) CHECK(next[w.after_slot] > w.after, "ran before the job it waits for");
+        if (w.after && !ok[w.after_slot][w.after]) CHECK(e.status == Terminated);
+        else CHECK((e.status == Done) == w.good || (e.status == Terminated && w.good && r->log.faults.size()), "seed %u job %u.%u status %x good %d", seed, e.slot, e.number, e.status, w.good);
+        ok[e.slot][e.number] = e.status == Done;
+        if (e.status == Done && want[e.slot].size() - e.number < 300) CHECK(r->result(w.as, w.off) == w.value);
+    }
+    CHECK(next[0] + next[1] == (u32)count + 2, "%u of %d jobs ended", next[0] + next[1] - 2, count);
+    return r->log.jobs.size();
+}
+
+int main() {
+    tables();
+    simple();
+    u64 jobs = 0;
+    for (unsigned seed = 0; seed < 400; seed++) jobs += random_run(seed, 500);
+    {   // what a job costs in register accesses
+        auto r = std::make_unique<Rig>();
+        const u32 a = r->g.reads, b = r->g.writes;
+        for (int i = 0; i < 1000; i++) { r->gpu.submit(Vertex, {.chain = r->job(0, 1 + i % 300, G77_JOB_NULL, 0, 0)}); r->run(); }
+        printf("register accesses per job, submit to end: %.1f reads, %.1f writes\n", (r->g.reads - a) / 1000.0, (r->g.writes - b) / 1000.0);
+    }
+    printf("job manager: %llu jobs in 400 random runs, %s\n", (unsigned long long)jobs, errors ? "FAILED" : "all as expected");
+    return errors != 0;
+}

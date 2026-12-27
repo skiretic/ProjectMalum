@@ -1,0 +1,46 @@
+/* Runs the NIR that the Valhall code generator gets, four invocations (a quad) at a time. */
+#ifndef NIR_EXEC_H
+#define NIR_EXEC_H
+#include <stdbool.h>
+#include <stdint.h>
+#ifdef __cplusplus
+extern "C" {
+#endif
+struct nir_shader;
+enum { NX_LANES = 4 };
+
+/* What surrounds the shader. Memory accesses return false when they fault. */
+struct nx_env {
+    void *ctx;
+    const uint32_t *fau;
+    uint32_t fau_words;
+    uint32_t vertex[NX_LANES], instance[NX_LANES], outputs; /* vertex: 1 position, 4 varyings */
+    uint32_t pixel_x[NX_LANES], pixel_y[NX_LANES];
+    bool front;
+    bool (*load)(void *ctx, uint64_t va, void *to, uint32_t bytes);
+    bool (*store)(void *ctx, uint64_t va, const void *from, uint32_t bytes);
+    bool (*buffer)(void *ctx, uint32_t handle, uint64_t *va, uint64_t *bytes); /* resource table look-up */
+    bool (*attribute)(void *ctx, uint32_t handle, uint32_t vertex, uint32_t instance, uint32_t out[4]);
+    bool (*vertex_out)(void *ctx, bool varying, uint32_t vertex, uint32_t offset, const void *from, uint32_t bytes);
+    bool (*varying)(void *ctx, uint32_t offset, unsigned lane, uint32_t components, float *out);
+    bool (*texture)(void *ctx, uint32_t texture, uint32_t sampler, bool fetch, const float *uv, const int32_t *xy,
+                    uint32_t out[4]);
+    bool (*tile_load)(void *ctx, unsigned lane, uint32_t target, uint32_t conversion, bool integer, uint32_t out[4]);
+    uint64_t (*blend_descriptor)(void *ctx, uint32_t target);
+    bool (*blend)(void *ctx, unsigned lane, uint32_t target, uint64_t descriptor, bool integer, const uint32_t color[4]);
+    char *error; /* 256 bytes */
+};
+struct nx_program;
+struct nx_program *nx_create(struct nir_shader *s); /* takes the shader */
+void nx_destroy(struct nx_program *p);
+bool nx_reads_tile(const struct nx_program *p);
+bool nx_discards(const struct nx_program *p);
+const char *nx_name(const struct nx_program *p);
+/* 'live': invocations with effects; the others only help with derivatives. False: a fault, or something
+ * unknown (then error is set) */
+bool nx_run(struct nx_program *p, struct nx_env *e, uint32_t live);
+extern uint64_t nx_instructions;
+#ifdef __cplusplus
+}
+#endif
+#endif
