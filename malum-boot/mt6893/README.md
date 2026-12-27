@@ -112,7 +112,7 @@ environment boots from such a disk in QEMU.
 ```bash
 python3 malum-boot/mt6893/pack.py --target qemu-disk --root system --kernel KC --trustcache OS.trustcache \
   SYSTEMOS.trustcache APPOS.trustcache --out build/work/full-qemu.img
-qemu-system-aarch64 -M virt,gic-version=3,msi=gicv2m,highmem-ecam=off -cpu cortex-a55 -m 8G -display none \
+qemu-system-aarch64 -nic none -M virt,gic-version=3,msi=gicv2m,highmem-ecam=off -cpu cortex-a55 -m 8G -display none \
   -kernel build/work/full-qemu.img -drive if=none,id=hd0,file=DISK,format=raw,snapshot=on \
   -device virtio-blk-pci,drive=hd0,disable-legacy=on,logical_block_size=4096,physical_block_size=4096
 ```
