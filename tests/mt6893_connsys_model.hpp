@@ -198,9 +198,15 @@ struct Chip {
         }
         if (regs[kDma0 + kDmaControl] & kRxOn)
             while (!data.empty() && store(kDma0 + kDmaRxRing, data.front())) data.pop_front();
+        if (regs[kDma0 + kDmaControl] & kRxOn)
+            while (!done.empty() && store(kDma0 + kDmaRxRing + 2 * 16, done.front())) done.pop_front();
     }
     void fetch(uint32_t at, uint32_t &index) {
         while (fetches && index != regs[at + 8]) {
+            if (at == kDma1 + kDmaTxRing) {
+                data_frame(at, index);
+                continue;
+            }
             if (at != kDma1 + kDmaTxRing + 17 * 16) return wrong("something sent on another ring", at), void(index = regs[at + 8]);
             const uint32_t d = regs[at] + index * 16, buffer = load(d), control = load(d + 4);
             const uint32_t bytes = control >> 16 & 0x3FFF;
@@ -214,6 +220,54 @@ struct Chip {
             command(c);
         }
     }
+    /* Data frames: descriptor and appendix come through the ring, the frame when it is sent. */
+    struct Sending {
+        uint16_t token;
+        Buffer head;
+        uint32_t address, bytes;
+    };
+    std::deque<Sending> sending;
+    std::vector<std::pair<Buffer, Buffer>> sent; /* head, Ethernet frame as it was when it left */
+    bool returns_tokens = true;
+    unsigned report_version = 2;
+    void data_frame(uint32_t at, uint32_t &index) {
+        const uint32_t d = regs[at] + index * 16, buffer = load(d), control = load(d + 4);
+        if (control >> 31 || !(control & kWhole) || (control >> 16 & 0x3FFF) != 64 || !inside(buffer, 64))
+            return wrong("bad data descriptor", d), void(index = regs[at + 8]);
+        Buffer head(memory.begin() + (buffer - kDmaMemory), memory.begin() + (buffer - kDmaMemory) + 64);
+        const uint32_t address = load(buffer + 40), length = load(buffer + 44), token = load(buffer + 32);
+        const uint32_t bytes = length & 0xFFF, whole = load(buffer) & 0xFFFF;
+        if ((token >> 15) != 1 || !(length & 0x8000) || length >> 16 || whole != bytes + 32 || !inside(address, bytes))
+            wrong("bad appendix", buffer);
+        for (const Sending &s : sending)
+            if (s.token == (token & 0x7FFF)) wrong("token used twice", buffer);
+        sending.push_back({static_cast<uint16_t>(token & 0x7FFF), head, address, bytes});
+        const uint32_t done = control | 1u << 31;
+        std::memcpy(&memory[d + 4 - kDmaMemory], &done, 4);
+        index = (index + 1) % regs[at + 4];
+    }
+    /* Sends up to n frames that wait and returns their tokens in one report, which counts to 127. */
+    void transmit(unsigned n) {
+        Buffer report(8);
+        unsigned count = 0;
+        for (; count < n && count < 127 && !sending.empty(); ++count) {
+            const Sending s = sending.front();
+            sending.pop_front();
+            sent.push_back({s.head, Buffer(memory.begin() + (s.address - kDmaMemory), memory.begin() + (s.address - kDmaMemory) + s.bytes)});
+            if (report_version == 3) {
+                put32(report, report.size(), 1u << 31 | 123);
+                put32(report, report.size(), static_cast<uint32_t>(s.token) << 16 | 5);
+            } else {
+                put32(report, report.size(), s.token | 5u << 15 | 1u << 25);
+            }
+        }
+        if (!count || !returns_tokens) return;
+        put32(report, 0, static_cast<uint32_t>(report.size()) | count << 16 | 6u << 27);
+        put32(report, 4, report_version << 16);
+        done.push_back(report);
+    }
+    std::deque<Buffer> done;
+
     bool store(uint32_t at, const Buffer &b) {
         uint32_t &index = rx_chip[at];
         if (index == regs[at + 8]) return false; /* full: the last entry is never used */

@@ -46,19 +46,41 @@ struct Bytes {
 enum class Command : uint8_t {
     BasicConfig = 0x02,
     Scan = 0x03,
+    Key = 0x07,
     ReceiveFilter = 0x0A,
     Channels = 0x0F,
     BssActive = 0x11,
+    Bss = 0x12,
+    Station = 0x13,
+    StationRemove = 0x14,
+    Connected = 0x16,
+    Aborted = 0x17,
     CancelScan = 0x1B,
+    Channel = 0x1C,
+    Wmm = 0x1D,
     PowerSave = 0x21,
     DeviceData = 0x48,
     PowerLimits = 0x49,
+    LinkQuality = 0x81,
+    StationStatistics = 0x85,
     Capability = 0x8A,
 };
 /* Before the main firmware runs, a loader answers. It has numbers of its own, and shorter event headers. */
 enum class LoaderCommand : uint8_t { Calibrate = 0x08, PatchDone = 0x40, FirmwareDone = 0x41 };
 enum class LoaderEvent : uint8_t { Result = 1, Calibrated = 5 };
-enum class EventId : uint8_t { ScanDone = 0x0D, Capability = 0xEC, Assert = 0xF0 };
+enum class EventId : uint8_t {
+    LinkQuality = 0x02,
+    BlockAckStart = 0x0A,
+    BlockAckEnd = 0x0B,
+    StationReady = 0x0C,
+    ScanDone = 0x0D,
+    SendDone = 0x0F,
+    ChannelGranted = 0x10,
+    BeaconLost = 0x13,
+    StationStatistics = 0x21,
+    Capability = 0xEC,
+    Assert = 0xF0,
+};
 
 inline constexpr uint32_t kCommandHeader = 64u; /* send descriptor and command header */
 
@@ -89,13 +111,21 @@ struct Event {
     Bytes loader_payload; /* if it came from the loader */
 };
 
+/* The chip may take an aggregate of Ethernet frames apart and hand over one part at a time. */
+enum class Part : uint8_t { Whole, Last, Middle, First };
+
 struct Frame {
     bool ethernet; /* the chip has already replaced the 802.11 header */
     bool decrypted, protected_frame;
+    bool unicast; /* sent to one station */
+    Part part;
     uint8_t channel; /* 0: not told */
     int8_t dbm;      /* 0: not told */
-    uint8_t tid;
-    uint16_t entry; /* station table */
+    uint8_t tid, key;
+    uint16_t entry;  /* station table */
+    uint64_t number; /* packet number, if it was encrypted */
+    const uint8_t
+        *head; /* of the 802.11 header: control 2, sender 6, sequence 2, QoS 2, HT 4. Null: not told */
     Bytes data;
 };
 
@@ -104,12 +134,12 @@ enum class Received : uint8_t { Nothing, Event, Frame, Sent, Bad };
 /* One received buffer. The views point into it. */
 inline Received decode(Bytes in, Event &event, Frame &frame) noexcept {
     constexpr uint32_t kFixed = 24u;
-    if (in.count < kFixed) return Received::Bad;
-    const uint32_t word0 = le32(in.data), word1 = le32(in.data + 4), word2 = le32(in.data + 8),
-                   word3 = le32(in.data + 12);
+    if (in.count < 8u) return Received::Bad;
+    const uint32_t word0 = le32(in.data), word1 = le32(in.data + 4);
     const uint32_t bytes = word0 & 0xFFFFu, type = word0 >> 27, flag = word0 >> 16 & 0xFu;
-    if (bytes < kFixed || bytes > in.count) return Received::Bad;
-    if (type == 6u) return Received::Sent;
+    if (type == 6u) return Received::Sent; /* another layout, and with few tokens shorter: decode_sent() */
+    if (in.count < kFixed || bytes < kFixed || bytes > in.count) return Received::Bad;
+    const uint32_t word2 = le32(in.data + 8), word3 = le32(in.data + 12);
     if (type == 7u && flag == 0u) {
         constexpr uint32_t kHeader = kFixed + 12u, kLoaderHeader = kFixed + 8u;
         if (bytes < kLoaderHeader) return Received::Bad;
@@ -120,12 +150,20 @@ inline Received decode(Bytes in, Event &event, Frame &frame) noexcept {
     }
     /* 2: from the air. The others are frames that the firmware looked at first. */
     if (type != 2u && type != 8u && !(type == 7u && flag == 1u)) return Received::Nothing;
-    if ((word1 & (1u << 25 | 1u << 26 | 1u << 27)) != 0u) return Received::Bad; /* ICV, MIC, FCS */
+    /* Integrity check, MIC, checksum; an aggregate that makes no sense, a frame that is too long. */
+    if ((word1 & (1u << 25 | 1u << 26 | 1u << 27)) != 0u || (word2 & (1u << 23 | 1u << 24)) != 0u)
+        return Received::Bad;
 
     uint32_t at = kFixed;
-    const uint8_t *signal = nullptr;
-    if ((word1 & 1u << 14) != 0u) at += 16u;
-    if ((word1 & 1u << 11) != 0u) at += 16u;
+    const uint8_t *signal = nullptr, *head = nullptr, *number = nullptr;
+    if ((word1 & 1u << 14) != 0u) {
+        head = in.data + at;
+        at += 16u;
+    }
+    if ((word1 & 1u << 11) != 0u) {
+        number = in.data + at;
+        at += 16u;
+    }
     if ((word1 & 1u << 12) != 0u) at += 8u;
     if ((word1 & 1u << 13) != 0u) {
         signal = in.data + at + 4u;
@@ -136,8 +174,19 @@ inline Received decode(Bytes in, Event &event, Frame &frame) noexcept {
     if (at >= bytes) return Received::Bad;
     frame = {};
     frame.ethernet = (word2 & 1u << 13) != 0u;
-    frame.protected_frame = (word1 >> 16 & 0x1Fu) != 0u;
-    frame.decrypted = frame.protected_frame && (word1 >> 31) != 0u;
+    frame.data = {in.data + at, bytes - at};
+    frame.head = head;
+    /* The chip had a key for it, and neither of its two complaints: not encrypted at all, or with another cipher. */
+    frame.decrypted = (word1 >> 16 & 0x1Fu) != 0u && (word1 & (1u << 23 | 1u << 24)) == 0u;
+    const uint8_t *const control = frame.ethernet ? head : frame.data.data;
+    frame.protected_frame = frame.decrypted || (control && (frame.ethernet || frame.data.count >= 2u) &&
+                                                (control[1] & 0x40u) != 0u);
+    if (number && frame.decrypted)
+        for (unsigned i = 6u; i-- != 0u;)
+            frame.number = frame.number << 8 | number[i];
+    frame.key = static_cast<uint8_t>(word1 >> 21 & 3u);
+    frame.unicast = (word3 >> 16 & 3u) == 1u;
+    frame.part = static_cast<Part>(le32(in.data + 16) & 3u);
     frame.channel = static_cast<uint8_t>(word3 >> 8);
     frame.tid = static_cast<uint8_t>(word2 >> 16 & 0xFu);
     frame.entry = static_cast<uint16_t>(word1 & 0x3FFu);
@@ -148,7 +197,6 @@ inline Received decode(Bytes in, Event &event, Frame &frame) noexcept {
         if (best != 0u && best < 220u)
             frame.dbm = static_cast<int8_t>((static_cast<int32_t>(best) - 220) / 2);
     }
-    frame.data = {in.data + at, bytes - at};
     return Received::Frame;
 }
 
@@ -220,7 +268,7 @@ struct ScanRequest {
     uint8_t sequence; /* 1 to 127 */
     const ScanChannel *channels;
     unsigned channel_count; /* at most 64 */
-    /* Names to ask for; none: only listen. At most 4. */
+    /* Names to ask for; none: only listen. At most 10. */
     const Bytes *names;
     unsigned name_count;
     bool active;       /* without names: ask for any network */
@@ -233,21 +281,25 @@ inline bool encode_scan(uint8_t (&out)[kScanRequestBytes], const ScanRequest &sc
     constexpr uint32_t kNames = 8u, kNameBytes = 36u, kTimes = 152u, kChannels = 160u, kElements = 224u;
     constexpr uint32_t kMore = kElements + 2u + 600u, kMoreChannels = kMore + 4u;
     /* Then, two bytes later than in mt76: six more names, an address to ask for, a random one of ours, 64 zeros. */
-    static_assert(kMoreChannels + 64u + 2u + 6u * kNameBytes + 6u + 6u + 64u == kScanRequestBytes);
-    if (scan.channel_count == 0u || scan.channel_count > kScanChannelsMax || scan.name_count > 4u)
+    constexpr uint32_t kMoreNames = kMoreChannels + 64u + 2u;
+    static_assert(kMoreNames == 896u &&
+                  kMoreChannels + 64u + 2u + 6u * kNameBytes + 6u + 6u + 64u == kScanRequestBytes);
+    if (scan.channel_count == 0u || scan.channel_count > kScanChannelsMax || scan.name_count > 10u)
         return false;
     clear(out, sizeof(out));
     const bool active = scan.active || scan.name_count != 0u;
     out[0] = scan.sequence;
     out[2] = active ? 1u : 0u;
     out[3] = scan.name_count != 0u ? 8u : active ? 1u : 0u; /* only these names, or any */
-    out[4] = static_cast<uint8_t>(scan.name_count);
+    out[4] = static_cast<uint8_t>(scan.name_count < 4u ? scan.name_count : 4u);
     out[5] = active ? 2u : 0u; /* probe requests for each */
     out[7] = 1u;               /* the fields from kMore on are valid */
+    out[kMore + 1u] = static_cast<uint8_t>(scan.name_count - out[4]);
     for (unsigned i = 0u; i < scan.name_count; ++i) {
         if (scan.names[i].count > 32u) return false;
-        put32(out + kNames + i * kNameBytes, scan.names[i].count);
-        copy(out + kNames + i * kNameBytes + 4u, scan.names[i].data, scan.names[i].count);
+        uint8_t *const p = out + (i < 4u ? kNames + i * kNameBytes : kMoreNames + (i - 4u) * kNameBytes);
+        put32(p, scan.names[i].count);
+        copy(p + 4u, scan.names[i].data, scan.names[i].count);
     }
     put16(out + kTimes + 2u, scan.dwell_ms);
     out[kTimes + 6u] = 4u; /* the channels below */

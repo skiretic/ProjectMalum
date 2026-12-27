@@ -61,6 +61,7 @@ class TestMt6893Kext(unittest.TestCase):
     def test_radio_against_model(self) -> None:
         self.run_cpp("mt6893_connsys_test.cpp")
         self.run_cpp("mt6893_radio_start_test.cpp")
+        self.run_cpp("mt6893_wifi_data_test.cpp")
 
     def test_radio_files_reach_the_driver(self) -> None:
         with tempfile.TemporaryDirectory() as td:

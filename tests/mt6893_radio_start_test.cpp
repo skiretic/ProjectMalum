@@ -43,18 +43,18 @@ static Buffer patch() {
     b.insert(b.end(), body.begin(), body.end());
     return b;
 }
-struct Part {
+struct MainPart {
     uint32_t address, bytes;
     uint8_t features;
 };
-static Buffer main_file(const std::vector<Part> &parts) {
+static Buffer main_file(const std::vector<MainPart> &parts) {
     Buffer b;
-    for (const Part &p : parts) {
+    for (const MainPart &p : parts) {
         const Buffer body = filler(p.bytes, static_cast<uint8_t>(p.address >> 12));
         b.insert(b.end(), body.begin(), body.end());
     }
     b.resize(b.size() + 0x6C, 'v');
-    for (const Part &p : parts) {
+    for (const MainPart &p : parts) {
         const size_t at = b.size();
         b.resize(at + 40);
         put32(b, at + 16, p.address);
@@ -65,7 +65,7 @@ static Buffer main_file(const std::vector<Part> &parts) {
     b[b.size() - 34] = static_cast<uint8_t>(parts.size());
     return b;
 }
-static const std::vector<Part> kParts = {{0x00104000, 0x1650, 0}, {0x00201C00, 0x1401, 0}, {0x00404000, 0x72E0, 0},
+static const std::vector<MainPart> kParts = {{0x00104000, 0x1650, 0}, {0x00201C00, 0x1401, 0}, {0x00404000, 0x72E0, 0},
                                          {0xF031E000, 0x8000, 0x80}, {0xF03C1800, 0x3003, 0x80}};
 static Buffer device_data() {
     Buffer b(256);

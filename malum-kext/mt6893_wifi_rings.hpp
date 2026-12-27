@@ -132,6 +132,14 @@ template <class Bus> class Rings {
         return true;
     }
 
+    /* Send one data frame: the chip fetches `bytes` of descriptor from `buffer`, which lies in kDataBuffers. */
+    bool send_data(uint32_t buffer, uint32_t bytes) noexcept {
+        constexpr unsigned kRing = static_cast<unsigned>(TxRing::Data0);
+        if (!running_ || !tx_room(kRing)) return false;
+        push(kRing, buffer, bytes);
+        return true;
+    }
+
     /* Entries of a send ring that the chip has fetched since the last call. */
     uint32_t reap(TxRing which) noexcept {
         const unsigned r = static_cast<unsigned>(which);

@@ -11,6 +11,7 @@ struct Listener {
     void *context;
     void (*event)(void *, const Event &);
     void (*frame)(void *, const Frame &);
+    void (*sent)(void *, Bytes report) = nullptr; /* frames whose buffers come back: decode_sent() */
 };
 
 struct ReceiveCounts {
@@ -119,6 +120,7 @@ template <class Bus> class Mcu {
             break;
         case Received::Sent:
             ++counts_.sent;
+            if (listener_.sent) listener_.sent(listener_.context, buffer);
             break;
         case Received::Bad:
             ++counts_.bad;
