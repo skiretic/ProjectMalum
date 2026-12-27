@@ -5315,6 +5315,32 @@ test_depth_random(const char *dir)
 #undef R
    printf("  random depth and stencil: %u passes, %u draws, cut %u times%s\n", passes, draws, cuts, wrong ? ", WRONG" : "");
    if (!wrong) g_pass++;
+   if (g_hw) { /* a mask of 20000 instances, more than a job's usual tile lists hold: each adds one to the stencil */
+      struct mf_bo *tb = mf_bo_create(&g_tdev, cp * H, "rz_col"), *vb = mf_bo_create(&g_tdev, 4096, "rz_vtx");
+      struct mf_bo *sb = mf_bo_create(&g_tdev, sp * H + 4096, "rz_s");
+      struct { float p[4], c[4]; } *v = vb->map;
+      const float P[6][2] = { { -1, 1 }, { 1, 1 }, { -1, -1 }, { 1, 1 }, { 1, -1 }, { -1, -1 } };
+      for (int i = 0; i < 6; i++) memset(&v[i], 0, sizeof(v[i])), v[i].p[0] = P[i][0], v[i].p[1] = P[i][1], v[i].p[3] = 1;
+      struct mfrp_pass_desc pd = { .width = W, .height = H };
+      pd.color[0] = (struct mfrp_attachment){ .pixel_format = 70, .handle = tb->handle, .va = tb->offset, .width = W, .height = H,
+         .pitch = cp, .load = 2, .store = 1 };
+      pd.stencil = (struct mfrp_attachment){ .pixel_format = 253, .handle = sb->handle, .va = sb->offset, .width = W, .height = H,
+         .pitch = sp, .load = 2, .store = 1 };
+      struct mfrp_draw_state st = { .pipeline = masks[2], .depth_compare = 7, .stencil_enabled = 1 };
+      st.vs.buffers[0] = (struct mfcs_buffer){ .handle = vb->handle, .va = vb->offset, .size = 4096 };
+      st.viewport[2] = W; st.viewport[3] = H; st.viewport[5] = 1.0;
+      st.stencil_front = st.stencil_back = (struct mfrp_stencil_face){ .compare = 7, .pass = 6, .read_mask = 255, .write_mask = 255 };
+      const struct mfrp_draw d = { .primitive = 3, .vertex_count = 6, .instance_count = 20000 };
+      struct mfrp_pass *ps = mfrp_pass_begin(&pd, err, sizeof(err));
+      int good = ps && mfrp_draw(ps, &st, &d, err, sizeof(err));
+      if (ps && !good) mfrp_pass_abort(ps);
+      if (good) good = mfrp_pass_end(ps, NULL, err, sizeof(err));
+      uint32_t off = 0;
+      for (int y = 0; good && y < H; y++) for (int x = 0; x < W; x++) off += ((uint8_t *)sb->map)[y * sp + x] != 20000 % 256;
+      CHECK(good && !off, "large mask: %s, %u pixels wrong, first %u", good ? "drawn" : err, off, ((uint8_t *)sb->map)[0]);
+      if (good && !off) printf("  large mask: 20000 instances, all counted\n");
+      mf_bo_destroy(&g_tdev, tb), mf_bo_destroy(&g_tdev, vb), mf_bo_destroy(&g_tdev, sb);
+   }
    for (int k = 0; k < 3; k++) mfrp_pipeline_destroy(rp[k]), mfrp_pipeline_destroy(masks[k]);
    free(vs), free(fs);
 }
