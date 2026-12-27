@@ -4,21 +4,19 @@
  * Who runs what:
  *   - WindowServer's thread, in show(): hands a picture over. It waits only while the picture before it is still being
  *     copied.
- *   - copier(): compares with the last picture, turns what changed into the hidden buffer and asks for a flip. Also tells clients about shown swaps.
+ *   - copier(): has the GPU turn the picture into the hidden buffer, sleeps meanwhile, and asks for a flip. Without a GPU, or for a
+ *     picture of another size, it compares with the last picture itself and turns what changed. Also tells clients about shown swaps.
  *   - The frame interrupt of RDMA0: writes the registers. Without a working interrupt, or without the hardware (QEMU,
  *     where the "registers" are a page of RAM that a test tool reads), frame_thread() does the same.
  * g_lock is a spin lock with interrupts off. It guards g_scanout and everything in State. */
 
 #include "mt6893_display.hpp"
+#include "mt6893_gpu_client.hpp"
 #include "mt6893_load_log.hpp"
 
 #include "../malum-boot/mt6893/ramlog.h"
 #include "../malum-boot/mt6893/rotate.h"
 #include "irq_kernel.hpp"
-
-namespace malum::mt6893_gpu {
-void report_load(uint64_t us, uint64_t pictures) noexcept;
-}
 
 namespace malum::mt6893_display {
 namespace {
@@ -42,6 +40,7 @@ struct State {
     IOService *node;
     ShownFn shown;
     uint8_t *panel;     /* the three framebuffers, write-combined */
+    uint64_t panel_at;  /* their physical address */
     LastPicture last;
     uint64_t *line; /* one converted row */
     CursorPicture *shape;
@@ -57,7 +56,7 @@ struct State {
     Told *told; /* kTold of them */
     uint32_t told_count;
     uint64_t frame_time;
-    uint64_t pictures, whole, pixels, moves, shapes, late, same, compare_us, turn_us;
+    uint64_t pictures, whole, pixels, moves, shapes, late, same, compare_us, turn_us, by_gpu, gpu_us;
     uint32_t report_s; /* malum_display_stats=SECONDS: print the load that often */
     uint32_t events; /* changes with everything a thread may wait for */
 };
@@ -228,13 +227,13 @@ void tell_shown() noexcept {
 
 /* What the last seconds cost. A still screen should print zeros. */
 void report_load() noexcept {
-    static uint64_t at, pictures, whole, pixels, moves, shapes, same, compare_us, turn_us;
+    static uint64_t at, pictures, whole, pixels, moves, shapes, same, compare_us, turn_us, by_gpu, gpu_us;
     const uint64_t now = now_usec();
     if (!g.report_s || now - at < g.report_s * 1000000ull) return;
     klog("[MT6893-DISP] %llu s: %llu pictures (%llu without a dirty rectangle, %llu with nothing new) compared in %llu "
-         "us, %llu kpixels turned in %llu us, pointer %llu moves %llu shapes, late %llu\n",
+         "us, %llu kpixels turned in %llu us, %llu by the GPU in %llu us, pointer %llu moves %llu shapes, late %llu\n",
          (now - at) / 1000000u, g.pictures - pictures, g.whole - whole, g.same - same, g.compare_us - compare_us,
-         (g.pixels - pixels) / 1000u, g.turn_us - turn_us, g.moves - moves, g.shapes - shapes, g.late);
+         (g.pixels - pixels) / 1000u, g.turn_us - turn_us, g.by_gpu - by_gpu, g.gpu_us - gpu_us, g.moves - moves, g.shapes - shapes, g.late);
     load_log::Text t;
     const auto add = [&t](const char *what, uint64_t value) {
         t.word(what);
@@ -245,6 +244,8 @@ void report_load() noexcept {
     add(", ms to compare ", (g.compare_us - compare_us) / 1000u);
     add(", to turn ", (g.turn_us - turn_us) / 1000u);
     add(", kpixels ", (g.pixels - pixels) / 1000u);
+    add("; by GPU ", g.by_gpu - by_gpu);
+    add(", ms waited ", (g.gpu_us - gpu_us) / 1000u);
     load_log::keep(t.get());
     load_log::count_picture(g.pictures - pictures);
     mt6893_gpu::report_load(now - at, g.pictures - pictures);
@@ -257,6 +258,8 @@ void report_load() noexcept {
     turn_us = g.turn_us;
     same = g.same;
     compare_us = g.compare_us;
+    by_gpu = g.by_gpu;
+    gpu_us = g.gpu_us;
 }
 
 /* The picture is copied: swaps up to it are on the glass with the next frame, and show() may return. */
@@ -278,6 +281,26 @@ int32_t take_buffer() noexcept {
     return g_scanout.free_buffer();
 }
 
+/* The whole picture into the hidden buffer, which it returns; -1: the CPU has to do it. The GPU starts when it has drawn what
+ * WindowServer sent before. */
+int32_t turn_by_gpu(const Picture &p) noexcept {
+    if (!p.map || !one_to_one(p) || !mt6893_gpu::can_turn()) return -1;
+    const int32_t buffer = take_buffer();
+    const uint64_t started = now_usec();
+    const uint32_t texel = p.format == kBgra ? 4u : 8u;
+    const bool turned = mt6893_gpu::turn(
+        {static_cast<IOSurface *>(p.surface),
+         static_cast<uint64_t>(p.source.y) * p.image.pitch + static_cast<uint32_t>(p.source.x) * texel, p.image.pitch,
+         p.format != kBgra, g.panel_at, 3u * kBufferStep, kBufferAt[buffer], kPanelPitch});
+    g.gpu_us += now_usec() - started;
+    /* The CPU's copy of the picture is old now, and so may be both buffers when it has to go on. */
+    g.whole_next = true;
+    Guard guard;
+    for (auto &d : g.missed)
+        d.all();
+    return turned ? buffer : -1;
+}
+
 void copier(void *) noexcept {
     (void)make_current_thread_realtime(kFrameUs, 8000u);
     uint64_t frames = 0u;
@@ -291,14 +314,30 @@ void copier(void *) noexcept {
         frames = g_scanout.frames;
         tell_shown();
         report_load();
+        if (!work) mt6893_gpu::turn_idle();
         {
             Guard guard;
             if (!g.copying) continue;
         }
+        if (const int32_t buffer = turn_by_gpu(g.picture); buffer >= 0) {
+            g.picture.release(g.picture.surface, g.picture.mapping);
+            {
+                Guard guard;
+                g_scanout.flip(buffer);
+                finish_locked();
+                ++g.by_gpu;
+            }
+            wake();
+            continue;
+        }
         const uint64_t started = now_usec();
-        if (g.picture.own_view)
-            cpu_cache_clean_inv(const_cast<uint8_t *>(g.picture.image.pixels), g.picture.image.pitch * g.picture.image.height);
-        const Damage changed = take_over(g.picture);
+        if (g.whole_next) g.picture.has_dirty = false; /* the last picture here is an older one */
+        Damage changed;
+        if (!g.picture.map || g.picture.map(g.picture)) {
+            if (g.picture.own_view)
+                cpu_cache_clean_inv(const_cast<uint8_t *>(g.picture.image.pixels), g.picture.image.pitch * g.picture.image.height);
+            changed = take_over(g.picture);
+        }
         g.picture.release(g.picture.surface, g.picture.mapping);
         const uint64_t compared = now_usec();
         g.compare_us += compared - started;
@@ -397,6 +436,7 @@ bool start(ShownFn shown) noexcept {
         return false;
     }
     g.panel = map_panel(place[2]);
+    g.panel_at = place[2];
     g.last.pixels = static_cast<uint32_t *>(kpi_IOMallocData(static_cast<size_t>(kLastPitch) * kHeight));
     g.last.halves = static_cast<uint64_t *>(kpi_IOMallocData(static_cast<size_t>(kWidth) * kHeight * 8u));
     g.line = static_cast<uint64_t *>(kpi_IOMallocData(kLastPitch));
@@ -450,7 +490,7 @@ bool start(ShownFn shown) noexcept {
 
 bool can_show(const Picture &p) noexcept {
     const uint32_t bytes = p.format == kBgra ? 4u : p.format == kRgba16f ? 8u : 0u;
-    return bytes && p.image.pixels && p.source.fits(p.image.width, p.image.height) && !(p.image.pitch % bytes) &&
+    return bytes && (p.image.pixels || p.map) && p.source.fits(p.image.width, p.image.height) && !(p.image.pitch % bytes) &&
            !(reinterpret_cast<uintptr_t>(p.image.pixels) % 8u) &&
            static_cast<uint64_t>(p.image.width) * bytes <= p.image.pitch &&
            static_cast<uint64_t>(p.image.pitch) * p.image.height <= p.image.bytes && p.image.width <= 8192u &&
@@ -533,7 +573,7 @@ void set_power(bool on) noexcept {
 Statistics statistics() noexcept {
     Guard guard;
     return {g_scanout.frames, g_scanout.flips, g_scanout.underflows, g.pictures, g.pixels,
-            g.moves, g.shapes, g.late, g.same, g.compare_us, g.turn_us, g.interrupt};
+            g.moves, g.shapes, g.late, g.same, g.compare_us, g.turn_us, g.by_gpu, g.gpu_us, g.interrupt};
 }
 
 void show_console() noexcept {
