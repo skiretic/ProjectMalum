@@ -765,15 +765,7 @@ bool Sensor::encrypt(const uint8_t *random, uint16_t diversifier, const uint8_t 
         if (!wifi_native::same_bytes(key, short_key_, 16)) return false;
         encrypted_ = true;
         pairing_ = 0;
-        if (response_[6] & 1) {
-            uint8_t out[17]{6};
-            mem_copy(out + 1, kLongTermKey, 16);
-            wire_.send(wire_.context, kSecurity, out, 17);
-            uint8_t which[11]{7};
-            put16(which + 1, kDiversifier);
-            mem_copy(which + 3, kKeyRandom, 8);
-            wire_.send(wire_.context, kSecurity, which, 11);
-        }
+        keys_due_ = response_[6] & 1;
         wire_.say("sensor paired", 1);
         return true;
     }
@@ -794,6 +786,17 @@ void Sensor::receive(uint16_t channel, const uint8_t *data, uint32_t bytes) noex
 }
 
 void Sensor::tick(uint64_t now) noexcept {
+    // Its keys, once macOS knows that the link is encrypted: before that it refuses them.
+    if (keys_due_) {
+        keys_due_ = false;
+        uint8_t out[17]{6};
+        mem_copy(out + 1, kLongTermKey, 16);
+        wire_.send(wire_.context, kSecurity, out, 17);
+        uint8_t which[11]{7};
+        put16(which + 1, kDiversifier);
+        mem_copy(which + 3, kKeyRandom, 8);
+        wire_.send(wire_.context, kSecurity, which, 11);
+    }
     if (!notify_ || !encrypted_ || now < next_us_) return;
     if (next_us_) {
         level_ = level_ > 10 ? static_cast<uint8_t>(level_ - 1) : 87;

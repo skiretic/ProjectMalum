@@ -13,6 +13,7 @@ template <class Bus> class StartTest {
 
     bool run(const Files &files, unsigned rounds) noexcept {
         unsigned good = 0u;
+        bluetooth_.log_copies(3u);
         bool ok = switch_off_linux(bus_, power_);
         for (unsigned i = 1u; ok && i <= rounds; ++i) {
             MT6893_RADIO_LOG(bus_, "Bluetooth start %u of %u\n", i, rounds);
