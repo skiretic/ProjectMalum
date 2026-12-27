@@ -50,7 +50,8 @@ struct State {
     Told *told; /* kTold of them */
     uint32_t told_count;
     uint64_t frame_time;
-    uint64_t pictures, pixels, moves, shapes, late;
+    uint64_t pictures, pixels, moves, shapes, late, turn_us;
+    uint32_t report_s; /* malum_display_stats=SECONDS: print the load that often */
     uint32_t events; /* changes with everything a thread may wait for */
 };
 State g{};
@@ -228,6 +229,22 @@ void tell_shown() noexcept {
     }
 }
 
+/* What the last seconds cost. A still screen should print zeros. */
+void report_load() noexcept {
+    static uint64_t at, pictures, pixels, moves, shapes, turn_us;
+    const uint64_t now = now_usec();
+    if (!g.report_s || now - at < g.report_s * 1000000ull) return;
+    klog("[MT6893-DISP] %llu s: %llu pictures, %llu kpixels turned in %llu us, pointer %llu moves %llu shapes, late %llu\n",
+         (now - at) / 1000000u, g.pictures - pictures, (g.pixels - pixels) / 1000u, g.turn_us - turn_us,
+         g.moves - moves, g.shapes - shapes, g.late);
+    at = now;
+    pictures = g.pictures;
+    pixels = g.pixels;
+    moves = g.moves;
+    shapes = g.shapes;
+    turn_us = g.turn_us;
+}
+
 void copier(void *) noexcept {
     (void)make_current_thread_realtime(kFrameUs, 8000u);
     uint64_t frames = 0u;
@@ -240,6 +257,7 @@ void copier(void *) noexcept {
         }
         frames = g_scanout.frames;
         tell_shown();
+        report_load();
         {
             Guard guard;
             if (!g.copying) continue;
@@ -258,7 +276,9 @@ void copier(void *) noexcept {
             damage = g.missed[buffer];
             g.missed[buffer] = Damage{};
         }
+        const uint64_t started = now_usec();
         copy(g.picture, static_cast<uint32_t>(buffer), damage);
+        g.turn_us += now_usec() - started;
         g.picture.release(g.picture.surface, g.picture.mapping);
         {
             Guard guard;
@@ -351,6 +371,7 @@ bool start(ShownFn shown) noexcept {
     }
     mem_zero(g.shape, sizeof(CursorPicture));
     g.shown = shown;
+    if (!kpi_PE_parse_boot_argn("malum_display_stats", &g.report_s, sizeof(g.report_s))) g.report_s = 0u;
     for (auto &d : g.missed)
         d.all();
     if (place[4] && g.ram_log.map(place[4], kHostPageSize)) {

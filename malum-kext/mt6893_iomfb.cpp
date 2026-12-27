@@ -51,7 +51,7 @@ hotplug::NotifyTable<void> *g_notify = nullptr; /* 2 KB: the kext has 8 KB of st
 uint32_t g_display_id = 1u;
 uint8_t *g_gamma = nullptr;
 struct Counters {
-    uint64_t swaps, whole, refused;
+    uint64_t swaps, desktops, whole, refused;
 } g_count{};
 
 Client *client(void *self) noexcept { return reinterpret_cast<Client *>(static_cast<uint8_t *>(self) + kClientState); }
@@ -141,7 +141,7 @@ IOReturn submit(void *self, const void *record, uint32_t bytes) noexcept {
         p.source = {0, 0, static_cast<int32_t>(p.image.width), static_cast<int32_t>(p.image.height)};
     p.has_dirty = swap.has_dirty;
     p.dirty = swap.dirty;
-    const bool first = g_count.swaps < 4u, known = disp::can_show(p), placed = whole_screen(swap.desktop.destination);
+    const bool first = g_count.desktops++ < 4u, known = disp::can_show(p), placed = whole_screen(swap.desktop.destination);
     if ((!known || !placed || first) && g_count.refused++ < 16u)
         klog("[MT6893-DISP] swap %u: surface %u, %ux%u, format %#x, row %u, from %d,%d %dx%d to %d,%d %dx%d, "
              "dirty %d: %d,%d %dx%d%s\n",
