@@ -164,7 +164,7 @@ bool power_cycle_card() noexcept {
         klog("[MT6893-SD] cannot reach the card supplies (MT6360)\n");
         return false;
     }
-    klog("[MT6893-SD] from Linux: LDO3 %#x at %#x, LDO5 %#x at %#x\n", io, io_volts, card, card_volts);
+    klog("[MT6893-SD] supplies found: LDO3 %#x at %#x, LDO5 %#x at %#x\n", io, io_volts, card, card_volts);
     const uint8_t io_off = static_cast<uint8_t>(io & ~(kLdoEnable | kLdoIsOn));
     const uint8_t card_off = static_cast<uint8_t>(card & ~(kLdoEnable | kLdoIsOn));
     if (!ldo_write(bus, kLdo5Control, card_off, kLdoControlBits) ||
@@ -183,6 +183,11 @@ bool power_cycle_card() noexcept {
         return false;
     }
     return true;
+}
+
+bool signal_1v8() noexcept {
+    Session bus(Bus::I2c5);
+    return ldo_write(bus, kLdo3Voltage, kLdo3At1v8, 0xFFu);
 }
 
 } // namespace malum::mt6893_sd
