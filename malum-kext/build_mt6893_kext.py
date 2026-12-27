@@ -65,6 +65,7 @@ SOURCES = (
     ("mt6893_display_check.cpp", "-Oz"),
     ("mt6893_iomfb.cpp", "-Oz"),
     ("mt6893_accel.cpp", "-Oz"),
+    ("mt6893_clock_identity.cpp", "-Oz"),
     ("../malum-boot/mt6893/rotate.c", "-O2"),  # also in the kernel's text console
     ("mt6893_hid.cpp", "-Oz"),
     ("mt6893_pad.cpp", "-Oz"),
@@ -114,7 +115,13 @@ WATCH_HOOKS = (
      0xFFFFFE00071F0900),
 )
 # Called, not hooked.
-EXTRA_KPI = (("kpi_IOBufferMemoryDescriptor_setLength", "__ZN24IOBufferMemoryDescriptor9setLengthEm", 0xFFFFFE00071F0A00),)
+CLOCK_MANAGER = "__ZN22IOTimeSyncClockManager"
+EXTRA_KPI = (
+    ("kpi_IOBufferMemoryDescriptor_setLength", "__ZN24IOBufferMemoryDescriptor9setLengthEm", 0xFFFFFE00071F0A00),
+    ("kpi_IOTimeSyncClockManager_sharedClockManager", CLOCK_MANAGER + "18sharedClockManagerEv", 0xFFFFFE00071F0B00),
+    ("kpi_IOTimeSyncClockManager_updateTranslationService", CLOCK_MANAGER + "24updateTranslationServiceEv",
+     0xFFFFFE00071F0C00),
+)
 # (function, instruction that must be in it, what it shows). The kext reads and writes private fields of Apple's
 # classes at fixed offsets.
 FIELD_USES = (
@@ -130,6 +137,15 @@ FIELD_USES = (
     ("__ZN18IOUSBHostHIDDevice27readInterruptPipeAsyncGatedEv", 0xF9407C08, "ldr x8, [x0, #248]: the interrupt pipe"),
     ("__ZN18IOUSBHostHIDDevice27readInterruptPipeAsyncGatedEv", 0xF9408668, "ldr x8, [x19, #264]: the input buffer"),
     ("__ZN18IOUSBHostHIDDevice21interruptReadCompleteEPvij", 0xF9408660, "ldr x0, [x19, #264]: the input buffer"),
+    # mt6893_clock_identity.cpp
+    (CLOCK_MANAGER + "23findTimeSyncTimeClockIDEv", 0xF9005268, "str x8, [x19, #160]: the clock's identity"),
+    (CLOCK_MANAGER + "23findTimeSyncTimeClockIDEv", 0xB940AA62, "ldr w2, [x19, #168]: the audio clock domain"),
+    (CLOCK_MANAGER + "23findTimeSyncTimeClockIDEv", 0xB2480108, "orr x8, x8, #0x100000000000000: base of dynamic ones"),
+    (CLOCK_MANAGER + "23findTimeSyncTimeClockIDEv", 0xF9005A68, "str x8, [x19, #176]: the same"),
+    (CLOCK_MANAGER + "23findTimeSyncTimeClockIDEv", 0x7901727F, "strh wzr, [x19, #184]: the next dynamic one"),
+    (CLOCK_MANAGER + "23findTimeSyncTimeClockIDEv", 0x3902EE68, "strb w8, [x19, #187]: there is an identity"),
+    (CLOCK_MANAGER + "24updateTranslationServiceEv", 0xF9407C00, "ldr x0, [x0, #248]: the lock"),
+    (CLOCK_MANAGER + "5startEP9IOService", 0xF940A268, "ldr x8, [x19, #320]: the translation service"),
 )
 # Apple's functions that apple_usb_patches.py replaces and that a machine with PCIe of its own still needs.
 PCI = "__ZN24AppleVirtualPlatformPCIE"
