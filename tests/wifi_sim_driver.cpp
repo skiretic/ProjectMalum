@@ -2,6 +2,7 @@
  * somebody sleeps. */
 #include "vma2_kpi.hpp"
 #include "wifi_native_sae_join.hpp"
+#include "mt6893_wifi_mac.hpp"
 #include "wifi_sim_radio.hpp"
 
 #include <algorithm>
