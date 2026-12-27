@@ -176,6 +176,11 @@ void test_commands() {
     CHECK(host.values(0x1009) == Bytes(sim::kOwnAddress, sim::kOwnAddress + 6));
     CHECK(host.values(0x1005) == Bytes({0xfd, 3, 64, 8, 0, 8, 0}) &&
           host.values(0x2002) == Bytes({251, 0, 8}));
+    Host newer({0, false, false, nullptr, true});
+    CHECK(newer.start() && newer.values(0x2003) == Bytes({0xfd, 0x7d, 1, 0xfc, 0, 0, 0, 0}));
+    CHECK(newer.values(0x2060) == Bytes({251, 0, 8, 0, 0, 0}) && newer.values(0x203a) == Bytes({251, 0}));
+    CHECK(newer.ask(0x2042, {0, 0, 0, 0, 0, 0})[0][6] == 0 && host.ask(0x2060)[0][6] == 1);
+    CHECK(host.start());
     Bytes name(248);
     std::memcpy(name.data(), "malum", 5);
     CHECK(host.values(0x0c13, name).empty() && host.values(0x0c14) == name);
@@ -644,15 +649,15 @@ void test_wrong_pairing_and_bad_data() {
 }
 
 void test_faults() {
-    Host dies({3000000, false, false, nullptr});
+    Host dies({3000000, false, false, nullptr, false});
     CHECK(dies.start() && dies.pass(1000000) && !dies.pass(3000000));
     const uint8_t reset[]{1, 3, 0x0c, 0};
     CHECK(!dies.radio.send(reset, 4) && !dies.radio.service());
     dies.radio.stop();
     CHECK(dies.start() && dies.values(0x0c03).empty() && dies.pass(9000000) && dies.radio.starts() == 2);
-    Host never({0, true, false, nullptr});
+    Host never({0, true, false, nullptr, false});
     CHECK(!never.start());
-    Host stays({3000000, false, true, nullptr});
+    Host stays({3000000, false, true, nullptr, false});
     CHECK(stays.start() && !stays.pass(4000000));
     stays.radio.stop();
     CHECK(!stays.start());

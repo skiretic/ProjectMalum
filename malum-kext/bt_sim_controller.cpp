@@ -13,17 +13,19 @@ constexpr uint8_t kUnknownCommand = 0x01, kUnknownConnection = 0x02, kPageTimeou
 constexpr uint8_t kFeatures[8]{0xbf, 0xfe, 0xcf, 0xfe, 0xdb, 0xff, 0x7b, 0x87};
 // Encryption, extended reject, slave feature exchange, ping, longer packets, privacy, extended filters.
 constexpr uint8_t kLeFeatures[8]{0xff, 0, 0, 0, 0, 0, 0, 0};
+constexpr uint8_t kNewerLeFeatures[8]{0xfd, 0x7d, 0x01, 0xfc, 0, 0, 0, 0};
 
 // Which commands there are, as the MT6635 says it: macOS does not send what is missing here.
-constexpr uint8_t kCommands[]{0xbf, 0xff, 0xff, 0x03, 0xcc, 0xff, 0xff, 0xff, 0x3f, 0xff, 0xfc, 0x1f, 0xf2, 0x0f, 0xe8, 0xfe,
-                              0x3f, 0xf7, 0x83, 0xff, 0x1c, 0x00, 0x04, 0x07, 0x61, 0xf7, 0xff, 0xff, 0x7f, 0x38, 0x00, 0x00,
-                              0xfe, 0xc0, 0xff, 0xff, 0xff, 0xff, 0xff, 0x07, 0x20, 0xfc, 0xff, 0xff, 0x07, 0x3c};
+constexpr uint8_t kCommands[]{0xbf, 0xff, 0xff, 0x03, 0xcc, 0xff, 0xff, 0xff, 0x3f, 0xff, 0xfc, 0x1f,
+                              0xf2, 0x0f, 0xe8, 0xfe, 0x3f, 0xf7, 0x83, 0xff, 0x1c, 0x00, 0x04, 0x07,
+                              0x61, 0xf7, 0xff, 0xff, 0x7f, 0x38, 0x00, 0x00, 0xfe, 0xc0, 0xff, 0xff,
+                              0xff, 0xff, 0xff, 0x07, 0x20, 0xfc, 0xff, 0xff, 0x07, 0x3c};
 // Commands that only set something: answered with status 0.
 constexpr uint16_t kAccepted[]{
-    0x0c01, 0x0c05, 0x0c08, 0x0c16, 0x0c18, 0x0c1c, 0x0c1e, 0x0c20, 0x0c22, 0x0c26, 0x0c2a,
-    0x0c2f, 0x0c31, 0x0c33, 0x0c39, 0x0c3a, 0x0c3c, 0x0c3f, 0x0c43, 0x0c47, 0x0c49, 0x0c52, 0x0c59,
-    0x0c63, 0x0c74, 0x0c78, 0x0c80, 0x0c82, 0x080f, 0x0402, 0x0403, 0x0404, 0x2001, 0x2006,
-    0x2008, 0x2009, 0x200a, 0x200b, 0x2024, 0x2027, 0x2028, 0x2029, 0x202d, 0x202e, 0x2031, 0x204e,
+    0x0c01, 0x0c05, 0x0c08, 0x0c16, 0x0c18, 0x0c1c, 0x0c1e, 0x0c20, 0x0c22, 0x0c26, 0x0c2a, 0x0c2f,
+    0x0c31, 0x0c33, 0x0c39, 0x0c3a, 0x0c3c, 0x0c3f, 0x0c43, 0x0c47, 0x0c49, 0x0c52, 0x0c59, 0x0c63,
+    0x0c74, 0x0c78, 0x0c80, 0x0c82, 0x080f, 0x0402, 0x0403, 0x0404, 0x2001, 0x2006, 0x2008, 0x2009,
+    0x200a, 0x200b, 0x2024, 0x2027, 0x2028, 0x2029, 0x202d, 0x202e, 0x2031, 0x204e,
 };
 
 // Commands that read a setting which this controller does not keep: the bytes after the status, all zero.
@@ -36,6 +38,13 @@ constexpr Zeros kZeros[]{
     {0x0c25, 2},  {0x0c2e, 1}, {0x0c38, 1}, {0x0c42, 1}, {0x0c46, 1}, {0x0c48, 1}, {0x0c51, 241},
     {0x0c57, 32}, {0x0c58, 1}, {0x0c5a, 1}, {0x0c62, 1}, {0x0c64, 1}, {0x0c73, 4}, {0x0c79, 1},
     {0x0c7b, 2},  {0x080e, 2}, {0x100b, 2}, {0x2007, 1}, {0x200f, 1}, {0x202a, 1}, {0x204b, 2},
+};
+
+// For faults_.newer: extended advertising and scanning, which are accepted and find nothing.
+constexpr Zeros kNewer[]{
+    {0x2035, 0}, {0x2036, 1}, {0x2037, 0}, {0x2038, 0}, {0x2039, 0}, {0x203a, 2}, {0x203b, 1},
+    {0x203c, 0}, {0x203d, 0}, {0x203e, 0}, {0x203f, 0}, {0x2040, 0}, {0x2041, 0}, {0x2042, 0},
+    {0x2047, 0}, {0x2048, 0}, {0x2049, 0}, {0x204a, 1}, {0x2059, 0}, {0x2074, 0},
 };
 
 void put16(uint8_t *to, uint32_t value) noexcept {
@@ -138,8 +147,8 @@ void Controller::command(const uint8_t *packet) noexcept {
     case 0x0c35: // Host number of completed packets: never answered.
         return;
     case 0x1001:
-        out[1] = out[4] = 0x0b; // 5.2
-        put16(out + 5, 0x0046); // MediaTek
+        out[1] = out[4] = faults_.newer ? 0x0d : 0x0b; // 5.4 or 5.2
+        put16(out + 5, 0x0046);                        // MediaTek
         put16(out + 7, 0x0001);
         return done(8);
     case 0x1002:
@@ -153,7 +162,7 @@ void Controller::command(const uint8_t *packet) noexcept {
         out[2] = 2;
         if (in[0] == 0) mem_copy(out + 3, kFeatures, sizeof(kFeatures));
         if (in[0] == 1) out[3] = static_cast<uint8_t>(simple_pairing_ | le_host_ << 1 | secure_host_ << 3);
-        if (in[0] == 2) out[4] = 3; // Secure connections, ping.
+        if (in[0] == 2) out[3] = faults_.newer ? 5 : 0, out[4] = 3; // Secure connections, ping.
         return count == 1 && in[0] <= 2 ? done(10) : refuse(kInvalid);
     case 0x1005:
         put16(out + 1, kClassicBytes);
@@ -244,8 +253,13 @@ void Controller::command(const uint8_t *packet) noexcept {
         out[3] = kLowEnergyBuffers;
         return done(3);
     case 0x2003:
-        mem_copy(out + 1, kLeFeatures, sizeof(kLeFeatures));
+        mem_copy(out + 1, faults_.newer ? kNewerLeFeatures : kLeFeatures, sizeof(kLeFeatures));
         return done(8);
+    case 0x2060: // As 0x2002, and no buffers for isochronous data.
+        if (!faults_.newer) break;
+        put16(out + 1, kLowEnergyBytes);
+        out[3] = kLowEnergyBuffers;
+        return done(6);
     case 0x200b:
         le_active_ = in[0] == 1;
         return done(0);
@@ -321,6 +335,13 @@ void Controller::command(const uint8_t *packet) noexcept {
         if (opcode == 0x200f || opcode == 0x202a) out[1] = 16; // Room in the accept and resolving lists.
         return done(known.bytes);
     }
+    if (faults_.newer)
+        for (const auto &known : kNewer) {
+            if (known.opcode != opcode) continue;
+            if (opcode == 0x203a) put16(out + 1, 251);
+            if (opcode == 0x203b) out[1] = 4;
+            return done(known.bytes);
+        }
     refuse(kUnknownCommand);
 }
 
