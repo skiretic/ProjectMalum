@@ -290,6 +290,9 @@ template <class Out> class Runner {
         if (playing_) halt(false);
         if (recording_) halt(true);
         out_.rest();
+        if (compared_) shot_.tell(out_);
+        for (uint32_t i = 0u; i < kept_; ++i)
+            tones_[i].proof.sum_up(out_, tones_[i].step, tones_[i].level, tones_[i].missing);
         for (uint32_t i = 0u; i < ran; ++i)
             if ((good >> i & 1u) == 0u)
                 out_.say("AUDIO TEST RESULT: step %u, %s %s: NOT OK\n", i + 1u, script.steps[i].big,
@@ -378,6 +381,9 @@ template <class Out> class Runner {
         }
     }
 
+    void keep(const Proof &proof, uint32_t step, uint32_t level, const char *missing) noexcept {
+        if (kept_ < sizeof(tones_) / sizeof(tones_[0])) tones_[kept_++] = {proof, step, level, missing};
+    }
     bool fail(bool record, uint32_t after_ms) noexcept {
         out_.say("AUDIO TEST: THE STREAM HAS FAILED after %u ms\n", after_ms);
         halt(record);
@@ -415,7 +421,6 @@ template <class Out> class Runner {
         if (s.what == Do::Rise) asked_ = level;
         Proof proof;
         ramp_ms_ = s.what == Do::Rise || heard_at_ != 0u ? 300u : 50u;
-        bool compares = false;
         /* The beeps are too short for it, and every script with them has tones, too. */
         const bool proves = level != 0u && s.what != Do::PlugBeep && s.what != Do::Beep;
         if (s.what == Do::SetUp && !out_.set_up_jack()) {
@@ -470,11 +475,12 @@ template <class Out> class Runner {
                     playing_ = false;
                     dead_ = true;
                     proof.tell(out_);
+                    keep(proof, number, level, "louder than it should be");
                     out_.say("AUDIO TEST PROOF: LOUDER THAN IT SHOULD BE after %u ms: %s\n", now_ms,
                              ended ? "ended" : "NOT ENDED, somebody holds the driver");
                     return false;
                 }
-                if (!compared_ && s.what != Do::Measure) compared_ = compares = out_.snapshot(shot_);
+                if (!compared_ && s.what != Do::Measure) compared_ = out_.snapshot(shot_);
             }
             const jack::State state = out_.plug();
             if (state != last) {
@@ -529,8 +535,10 @@ template <class Out> class Runner {
                  static_cast<uint32_t>(frames), ran_ms, late_, name_of(last), changes);
         const char *const missing =
             !proves ? nullptr : proof.missing((s.side & kLeft) != 0u, (s.side & kRight) != 0u, kGainFieldMax);
-        if (proves) proof.tell(out_);
-        if (compares) shot_.tell(out_);
+        if (proves) {
+            proof.tell(out_);
+            keep(proof, number, level, missing);
+        }
         if (s.what == Do::Measure) {
             halt(false);
             out_.other_word(false);
@@ -597,6 +605,12 @@ template <class Out> class Runner {
     uint64_t frame_ = 0u, sum_ = 0u;
     uint32_t gain_ = 0u, tone_ = 0u, seen_ = 0u, written_ = 0u, late_ = 0u, peak_ = 0u, heard_ = 0u;
     Snapshot shot_ = {};
+    struct {
+        Proof proof;
+        uint32_t step, level;
+        const char *missing;
+    } tones_[10] = {};
+    uint32_t kept_ = 0u;
     uint32_t ramp_ms_ = 50u, asked_ = 0u;
     bool compared_ = false;
     uint32_t heard_at_ = 0u;                   /* Do::Rise */

@@ -66,6 +66,13 @@ class Proof {
                 last_.right, last_.out, last_.data, last_.fifo, last_.link);
     }
 
+    /* All that counts, in one line: the middle of a long log is lost on the handheld, its end is not. */
+    template <class Out>
+    void sum_up(Out &out, uint32_t step, uint32_t level, const char *missing) const noexcept {
+        out.say("AUDIO TEST PROOF: step %u at %u: peak %u, %u, after the gain %u; codec %u, %u; %s\n", step,
+                level, left_, right_, out_, data_left_, data_right_, missing == nullptr ? "ok" : missing);
+    }
+
   private:
     static uint32_t size(int32_t v) noexcept {
         return v < 0 ? 0u - static_cast<uint32_t>(v) : static_cast<uint32_t>(v);
