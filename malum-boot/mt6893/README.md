@@ -1,7 +1,7 @@
 # MediaTek MT6893 (Retroid Pocket 4 Pro)
 
-Experimental. macOS 27.3.1 (26C91) boots to its restore environment on the device, with a console in RAM only: no
-screen, storage or USB. The hardware watchdog ends each run and brings Linux back.
+Experimental. macOS 27.3.1 (26C91) boots to its restore environment on the device, with its console on the panel and in
+RAM: no storage, USB or input. The hardware watchdog ends each run and brings Linux back.
 
 The vendor hypervisor keeps EL2, so Linux on the device runs at EL1. This port starts the kernel from Linux with kexec,
 at EL1, and flashes nothing.
@@ -9,9 +9,9 @@ at EL1, and flashes nothing.
 | File | What it does |
 |---|---|
 | `el1_probe.S`, `read_probe.py` | First test: records what EL1 may do, then resets |
-| `el1_only.py`, `cave.S` | Replaces the kernel's HVC calls and Apple register accesses, and moves its serial console to RAM |
+| `el1_only.py`, `cave.S` | Replaces the kernel's HVC calls and Apple register accesses, and sends its console to RAM and the screen |
 | `loader.S`, `loader.c`, `pack.py` | arm64 Image for kexec: puts the kernel and its boot data in place and starts it |
-| `ramlog.h` | Layout of the RAM console page, with the watchdog's state |
+| `ramlog.h` | Layout of the RAM console page, with the watchdog's and the display's state |
 | `read_log.py` | Prints the RAM console after the watchdog has brought Linux back |
 | `trace.S` | `--trace` build: early exceptions, panics and calls, copied out by a second core. Breaks user space |
 
@@ -25,6 +25,7 @@ at EL1, and flashes nothing.
 | Device: kernel | Boots to Apple's restore environment in user space, from the RAM disk, on one core |
 | Device: watchdog | A healthy run lasts until its limit (300 s: reset at 299 s). A hang with interrupts on and a panic, both made on purpose at 40 s, reset 31 s after the last restart |
 | Device: clock | macOS starts with the time that Linux passed, some seconds behind. It is not kept over a run |
+| Device: screen | The kernel's console text is on the panel, seen by eye and photographed. The panel kept getting new frames until the reset |
 | `--trace` build | Works on the device. In QEMU it runs until launchd fails, as expected |
 
 What the device needs and QEMU's machine, without EL3 and started cleanly, does not show:
@@ -35,6 +36,17 @@ What the device needs and QEMU's machine, without EL3 and started cleanly, does 
 - AppleVirtualPlatform reads registers at fixed physical addresses. They are reported absent.
 - The device tree may only describe the redistributors that exist, 8 of them.
 - Some private interrupts are always asserted. Only the timer's is enabled.
+
+## Screen
+
+There is no display driver. Linux's display has to be left running: its driver must not shut the pipeline down at kexec,
+so remove the `shutdown` hook of the `mediatek-drm` and `pwm-backlight` platform drivers first, with a small module.
+`loader.c` then checks for the one 750x1334 plane that Linux shows, stops the command engine, points the plane at the
+bootloader's second framebuffer, draws colour bars and describes the buffer in boot_args. The text is upright in
+portrait, with the A, B, X and Y buttons at the bottom. If the display is off, the console is in RAM only.
+
+`pack.py --screen pattern` leaves the colour bars up, `--screen off` does not touch the display. In QEMU the text goes to
+the same address, 0x7e7a0000, 3008 bytes per row, BGRA.
 
 ## Build
 

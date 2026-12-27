@@ -13,8 +13,9 @@ else:
     fd = os.open("/dev/mem", os.O_RDONLY | os.O_SYNC)
     with mmap.mmap(fd, LOG_SIZE + TRACE_SIZE, mmap.MAP_SHARED, mmap.PROT_READ, offset=LOG_PA) as memory:
         raw = memory[:]
-TEXT, TAIL = 0x80, 0x4000  # ramlog.h
-magic, count, size, beats, _, wdt, kick_next, last, kicks, start, test, test_at, alive, hz = struct.unpack_from("<14Q", raw)
+TEXT, TAIL = 0x100, 0x4000  # ramlog.h
+magic, count, size, beats, _, wdt, _, last, kicks, start, test, test_at, alive, hz, disp, _, checks, frames, \
+    frame_at, scanout, kicked = struct.unpack_from("<21Q", raw)
 if (magic ^ LOG_MAGIC).bit_count() > 4:
     sys.exit(f"no log here (first word {magic:#x})")
 print(f"--- {count} bytes, room for {size}, monitor beats {beats}", file=sys.stderr)
@@ -25,8 +26,11 @@ if count > size:  # the end is a ring
     text = head + f"\n--- {count - size} bytes lost here ---\n".encode() + ring[at:] + ring[:at]
 sys.stdout.write(text.decode("latin1").replace("\r", ""))
 if start and hz:
-    print(f"\n--- watchdog: mapped {wdt:#x}, {kicks} restarts, the last at {(kick_next - start) / hz - 1:.1f} s, "
+    print(f"\n--- watchdog: mapped {wdt:#x}, {kicks} restarts, the last at {(kicked - start) / hz:.1f} s, "
           f"none after {(last - start) / hz:.1f} s")
+    if disp:
+        print(f"--- display: new frames at {frames} of {checks} looks, the last at {(frame_at - start) / hz:.1f} s, "
+              f"on screen {scanout:#x}")
     if test:
         print(f"--- test {test} at {(test_at - start) / hz:.1f} s" + (f", hang seen until {(alive - start) / hz:.1f} s" if alive else ""))
 

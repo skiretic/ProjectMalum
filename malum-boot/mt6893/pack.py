@@ -33,6 +33,10 @@ LOG_PA, LOG_SIZE = 0x2000E0000, 0x14000
 TRACE_SIZE = 0x4000  # after the console: the monitor core's copy of trace.S's records
 TRACE_VA = 0xFFFFFE000AD8E000  # el1_only.py TRACE_RING_VA
 RTC_PA, RTC_SIZE = 0x2000F8000, 0x4000
+# The middle one of the bootloader's three framebuffers. The device's Linux device tree reserves them, so neither Linux
+# nor macOS puts anything there. The bootloader clears it at a reset.
+FB_PA, FB_SIZE, FB_WIDTH, FB_HEIGHT, FB_PITCH = 0x7E7A0000, 0x3F0000, 750, 1334, 3008
+SCREENS = ("off", "pattern", "console")  # loader.c SCREEN_*
 QEMU_WDT_PA = 0x2000FC000  # where the QEMU build writes instead of watchdog registers
 TESTS = {"none": 0, "hang": 1, "panic": 2}  # ramlog.h RL_TEST_*
 LOG_MAGIC = 0x474F4C3339383654
@@ -52,7 +56,8 @@ class Target:
 
 TARGETS = {
     "mt6893": Target(13_000_000, 0x0C000000, (0x0C000000, 0x40000, 0x0C040000, 0x100000),
-                     ("-DWDT_PA=0x10007000UL", "-DGICD_PA=0x0C000000UL", "-DGICR_PA=0x0C040000UL"),
+                     ("-DWDT_PA=0x10007000UL", "-DGICD_PA=0x0C000000UL", "-DGICR_PA=0x0C040000UL",
+                      "-DDISP_PA=0x14000000UL", "-DGCE_PA=0x10228000UL", "-DPWM_PA=0x1100E000UL"),
                      ('-DPSCI="smc"', "-DMONITOR_MPIDR=0x100UL")),
     "qemu": Target(62_500_000, 0x08000000, (0x08000000, 0x10000, 0x080A0000, 0x40000),
                    (f"-DWDT_PA={QEMU_WDT_PA:#x}UL",),
@@ -141,6 +146,8 @@ def build_loader(t: Target, image_size: int, trace: bool) -> bytes:
                           if trace else []),
                         f"-DLOG_PA={LOG_PA:#x}UL", f"-DLOG_SIZE={LOG_SIZE:#x}UL",
                         f"-DRTC_PA={RTC_PA:#x}UL", f"-DRTC_SIZE={RTC_SIZE:#x}UL", f"-DIMAGE_SIZE={image_size:#x}",
+                        f"-DFB_PA={FB_PA:#x}UL", f"-DFB_SIZE={FB_SIZE:#x}", f"-DFB_WIDTH={FB_WIDTH}",
+                        f"-DFB_HEIGHT={FB_HEIGHT}", f"-DFB_PITCH={FB_PITCH}",
                         "-Wl,--build-id=none,-no-pie,--no-warn-rwx-segments", f"-Wl,-T,{lds}", str(HERE / "loader.S"), str(HERE / "loader.c"),
                         "-o", str(elf)], check=True)
         subprocess.run([prefix + "objcopy", "-O", "binary", str(elf), str(raw)], check=True)
@@ -159,6 +166,8 @@ def main() -> None:
                     help="reset the device this long after the loader started, healthy or not (default 300, 31 or more)")
     ap.add_argument("--test", default="none", metavar="hang:SECONDS|panic:SECONDS",
                     help="break the kernel on purpose after this time, to test the watchdog")
+    ap.add_argument("--screen", choices=SCREENS, default="console",
+                    help="what to show if Linux left its display running: a test pattern, or the console (default)")
     ap.add_argument("--extra-args", default="")
     ap.add_argument("--out", type=Path, required=True)
     a = ap.parse_args()
@@ -185,8 +194,9 @@ def main() -> None:
         layout.append((at, dest, len(data)))
         at += (len(data) + 0xFFF) & ~0xFFF
     loader = build_loader(t, at, a.trace)
-    table = struct.pack("<8Q", LOG_MAGIC, KC_PA + KERNEL_ENTRY - KC_VIRT, BA_PA, len(layout),
-                        a.run_limit, TESTS[test], int(test_s or 0), int(time.time()))
+    table = struct.pack("<9Q", LOG_MAGIC, KC_PA + KERNEL_ENTRY - KC_VIRT, BA_PA, len(layout),
+                        a.run_limit, TESTS[test], int(test_s or 0), int(time.time()),
+                        SCREENS.index(a.screen))
     table += b"".join(struct.pack("<3Q", *p) for p in layout)
     if len(loader) + len(table) > head:
         raise SystemExit("the loader is too large")

@@ -8,11 +8,14 @@ struct table {
     uint64_t magic, entry, boot_args, count;
     uint64_t run_s, test, test_s;                   /* seconds from the loader's start; test: RL_TEST_* */
     uint64_t time;                                  /* Unix time of the build */
+    uint64_t screen;                                /* SCREEN_* */
     struct part part[8];
 };
 extern const struct table payload __attribute__((visibility("hidden"))); /* appended by pack.py */
 extern void enter_kernel(uint64_t entry, uint64_t boot_args) __attribute__((noreturn));
 
+enum { SCREEN_OFF, SCREEN_PATTERN, SCREEN_CONSOLE };
+#define REG(at) (*(volatile uint32_t *)(at))
 #define FIELD(at) (*(volatile uint64_t *)(LOG_PA + (at)))
 #define WDT_S 31u                                   /* the longest the watchdog can wait */
 #define LOG_MAGIC 0x474f4c3339383654ULL             /* "T6893LOG", little endian */
@@ -148,6 +151,90 @@ static void set_clock(uint64_t fdt, uint64_t start, uint64_t freq) {
     *(volatile uint32_t *)RTC_PA = (uint32_t)time;
 }
 
+#ifdef DISP_PA
+/* Command engine threads of Linux's display driver may still run and write display registers. */
+static void stop_gce(void) {
+    for (uint64_t t = 0; t < 24; ++t) {
+        const uint64_t thread = GCE_PA + 0x100 + t * 0x80;
+        if (!(REG(thread + 0x04) & 1) && !REG(thread + 0x10)) continue;
+        REG(thread + 0x14) = 0;                     /* interrupts off, then warm reset, then disable */
+        REG(thread + 0x00) = 1;
+        for (uint32_t n = 0; n < 100000 && REG(thread + 0x00) & 1; ++n) {}
+        REG(thread + 0x04) = 0;
+        REG(thread + 0x10) = 0;
+        puts_(" gce thread "); hex(t);
+    }
+    __asm__ volatile("dsb sy");
+}
+
+/* How many frames RDMA0 finishes in 100 ms, which is 6 when the panel's 60 Hz stream runs. */
+static uint32_t count_frames(uint64_t freq) {
+    uint64_t start, now;
+    uint32_t frames = 0;
+    __asm__ volatile("isb\n mrs %0, cntvct_el0" : "=r"(start));
+    REG(DISP_PA + 0x3004) = 0;
+    do {
+        if (REG(DISP_PA + 0x3004) & 4) { ++frames; REG(DISP_PA + 0x3004) = 0; }
+        __asm__ volatile("isb\n mrs %0, cntvct_el0" : "=r"(now));
+    } while (now - start < freq / 10);
+    return frames;
+}
+
+/* Linux left its display running (its driver's shutdown must have been skipped): one plane on layer 0 of OVL0_2L, a
+ * cursor on layer 3 of OVL0. Point the plane at our buffer. Returns 0 if this is not what is there. */
+static int take_over_display(uint64_t freq) {
+    const uint32_t size = REG(DISP_PA + 0x1038);
+    puts_("[loader] display: ovl "); hex(REG(DISP_PA + 0x100c)); puts_(" layers "); hex(REG(DISP_PA + 0x102c));
+    puts_(" con "); hex(REG(DISP_PA + 0x1030)); puts_(" size "); hex(size); puts_(" pitch "); hex(REG(DISP_PA + 0x1044));
+    puts_(" address "); hex(REG(DISP_PA + 0x1f40)); puts_(" backlight "); hex(REG(PWM_PA)); put(' ');
+    hex(REG(PWM_PA + 0x1c)); puts_(" frames in 100 ms "); hex(count_frames(freq)); put('\n');
+    if (!(REG(DISP_PA + 0x100c) & 1) || !(REG(DISP_PA + 0x102c) & 1) || size != (FB_HEIGHT << 16 | FB_WIDTH) ||
+        (REG(DISP_PA + 0x1030) & 0xf000) != 0x2000)
+        return 0;
+    puts_("[loader] display:");
+    stop_gce();
+    REG(DISP_PA + 0x002c) &= ~8u;                   /* no cursor */
+    REG(DISP_PA + 0x1044) = FB_PITCH;
+    REG(DISP_PA + 0x1f40) = FB_PA;
+    __asm__ volatile("dsb sy");
+    const uint32_t frames = count_frames(freq);
+    puts_(" now address "); hex(REG(DISP_PA + 0x1f40)); puts_(" frames in 100 ms "); hex(frames); put('\n');
+    return frames != 0;
+}
+#endif
+
+/* Eight colour bars in a white frame, with a white square in the corner of the first pixel. */
+static void draw_pattern(void) {
+    static const uint32_t bars[8] = { 0xff0000, 0xff8000, 0xffff00, 0x00ff00, 0x00ffff, 0x0000ff, 0xff00ff, 0x404040 };
+    for (uint32_t y = 0; y < FB_HEIGHT; ++y) {
+        volatile uint32_t *const row = (volatile uint32_t *)(FB_PA + (uint64_t)y * FB_PITCH);
+        for (uint32_t x = 0; x < FB_WIDTH; ++x) {
+            const int edge = x < 8 || y < 8 || x >= FB_WIDTH - 8 || y >= FB_HEIGHT - 8 || (x < 100 && y < 100);
+            row[x] = 0xff000000 | (edge ? 0xffffff : bars[y * 8 / FB_HEIGHT]);
+        }
+    }
+    __asm__ volatile("dsb sy");
+}
+
+/* Boot_Video in boot_args: address, display (0: text), bytes per row, width, height, depth. Checked in the kernel's
+ * PE_init_platform, 0xfffffe000a83bbec. The kernel maps the buffer as device memory (GRE) and clears it with 16-byte
+ * stores, so a row must be a multiple of 16 bytes. */
+static void set_up_screen(uint64_t freq) {
+    if (payload.screen == SCREEN_OFF) return;
+    clean_invalidate(FB_PA, FB_SIZE);
+    draw_pattern();
+#ifdef DISP_PA
+    if (!take_over_display(freq)) { puts_("[loader] no usable display\n"); return; }
+    FIELD(RL_DISP_PA) = DISP_PA;
+#else
+    (void)freq;
+#endif
+    if (payload.screen != SCREEN_CONSOLE) return;
+    const uint64_t video[6] = { FB_PA, 0, FB_PITCH, FB_WIDTH, FB_HEIGHT, 32 };
+    for (uint32_t i = 0; i < 6; ++i) ((volatile uint64_t *)(payload.boot_args + 0x28))[i] = video[i];
+    __asm__ volatile("dsb sy");
+}
+
 void loader_main(uint64_t base, uint64_t fdt) {
     /* Plain reset, restart without the power key: a hang comes back to Linux with its log. */
     wdt(0x04, (WDT_S * 64) << 5 | 8u); wdt(0x08, 0x1971); wdt(0x00, 0x22000035);
@@ -198,6 +285,7 @@ void loader_main(uint64_t base, uint64_t fdt) {
 #ifdef TRACE_PA
     start_monitor();
 #endif
+    set_up_screen(freq);
     set_clock(fdt, start, freq);
     /* The kernel restarts the watchdog (cave.S) until the run would exceed its limit. */
     if (payload.run_s > WDT_S) {

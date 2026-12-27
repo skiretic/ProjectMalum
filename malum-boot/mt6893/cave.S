@@ -3,6 +3,7 @@
 #include "ramlog.h"
     .text
     .global el1_hvc, gic_bpr0, gic_igrpen0, ramlog_init, ramlog_tr0, ramlog_td0, ramlog_rr0, ramlog_rd0, wdt_switch
+    .global console_both
 
 /* Answers one HVC. A per-site stub saved x30 at [sp]; [sp, #8] is free. Changes x0 only and keeps the
  * flags, as the EL2 stub does. */
@@ -88,11 +89,16 @@ ramlog_init:
     mov     x1, #0x1000
     bl      ml_io_map
     str     x0, [x19, #RL_WDT_VA]
+    ldr     x0, [x19, #RL_DISP_PA]
+    cbz     x0, 1f
+    mov     x1, #0x4000
+    bl      ml_io_map
+    str     x0, [x19, #RL_DISP_VA]
 1:  ldr     x19, [sp, #16]
     ldp     x29, x30, [sp], #32
     ret
 
-/* Restart the watchdog, at most once a second and not after RL_LAST. In place of machine_switch_context's PACIBSP,
+/* Restart the watchdog, at most once a second and not after RL_LAST, and look whether the display runs. In place of machine_switch_context's PACIBSP,
  * where x3 to x17 are free.
  * Thread switches show health better than timer ticks do: ticks go on while a thread spins with preemption off or an
  * interrupt keeps coming back. An idle kernel still switches threads, for its timers. */
@@ -106,18 +112,35 @@ wdt_switch:
     mrs     x6, cntvct_el0
     cmp     x6, x5
     b.lo    1f
-    ldr     x5, [x3, #RL_LAST]
-    cmp     x6, x5
-    b.hs    1f
-    mov     w7, #0x1971
-    str     w7, [x4, #8]                /* WDT_RESTART */
     mrs     x7, cntfrq_el0
     add     x7, x6, x7
     str     x7, [x3, #RL_NEXT]
+    ldr     x5, [x3, #RL_LAST]
+    cmp     x6, x5
+    b.hs    4f
+    mov     w7, #0x1971
+    str     w7, [x4, #8]                /* WDT_RESTART */
+    str     x6, [x3, #RL_KICKED]
     ldr     x7, [x3, #RL_KICKS]
     add     x7, x7, #1
     str     x7, [x3, #RL_KICKS]
-    ldr     x7, [x3, #RL_TEST]
+4:    ldr     x4, [x3, #RL_DISP_VA]
+    cbz     x4, 3f
+    add     x7, x4, #0x3000             /* RDMA0: has a frame ended since the last time? */
+    ldr     w5, [x7, #4]
+    str     wzr, [x7, #4]
+    tbz     w5, #2, 5f
+    str     x6, [x3, #RL_FRAME_AT]
+    ldr     x7, [x3, #RL_FRAMES]
+    add     x7, x7, #1
+    str     x7, [x3, #RL_FRAMES]
+5:  ldr     x7, [x3, #RL_CHECKS]
+    add     x7, x7, #1
+    str     x7, [x3, #RL_CHECKS]
+    add     x7, x4, #0x1000             /* OVL0_2L, layer 0's address */
+    ldr     w5, [x7, #0xf40]
+    str     x5, [x3, #RL_SCANOUT]
+3:  ldr     x7, [x3, #RL_TEST]
     cbnz    x7, 2f
 1:  b       wdt_switch_back
 /* Deliberate failures (pack.py --test) to prove that the watchdog still ends a broken run. */
@@ -125,12 +148,20 @@ wdt_switch:
     cmp     x6, x5
     b.lo    1b
     cmp     x7, #RL_TEST_PANIC
-    b.eq    4f
+    b.eq    7f
     msr     daifclr, #3                 /* the harder case: preemption is off, but timer ticks go on */
-3:  mrs     x6, cntvct_el0
+6:  mrs     x6, cntvct_el0
     str     x6, [x3, #RL_ALIVE]
-    b       3b
-4:  adr     x0, 5f
+    b       6b
+7:  adr     x0, 8f
     bl      panic
-5:  .asciz  "deliberate panic (pack.py --test)"
+8:  .asciz  "deliberate panic (pack.py --test)"
     .balign 4
+
+/* The kernel sends its console to the serial port or to the screen. In place of the branch from serial_putc_options to
+ * its body: first there, then also to the screen, where the video console ignores it until it has one. */
+console_both:
+    stp     x0, x30, [sp, #-16]!
+    bl      serial_putc_body
+    ldp     x0, x30, [sp], #16
+    b       vcputc_options
