@@ -257,6 +257,10 @@ bool Gpu::command(unsigned as, u32 op) {
     io_.write(as_reg(as, AsCommand), op);
     return poll(as_reg(as, AsStatus), 1, 0, MmuTimeout);
 }
+void Gpu::region(unsigned as, u64 region) {
+    io_.write(as_reg(as, AsLockAddress), (u32)region);
+    io_.write(as_reg(as, AsLockAddress) + 4, (u32)(region >> 32));
+}
 bool Gpu::program(unsigned as) {
     configure(as, roots_[as]);
     return command(as, AsUpdate);
@@ -293,11 +297,11 @@ Gpu::Flush Gpu::flush_run(u32 wait_us) {
         if (flush_.update_due) { // a fault was reported meanwhile; the update ends the lock, so from the start again
             flush_.update_due = false;
             flush_.step = 0;
+            configure(flush_.as, off_ >> flush_.as & 1 ? 0 : roots_[flush_.as]);
             io_.write(command, AsUpdate);
         } else if (flush_.step == 0) {
             flush_.step = 1;
-            io_.write(as_reg(flush_.as, AsLockAddress), (u32)flush_.region);
-            io_.write(as_reg(flush_.as, AsLockAddress) + 4, (u32)(flush_.region >> 32));
+            region(flush_.as, flush_.region);
             io_.write(command, AsLock);
         } else if (flush_.step == 1) {
             flush_.step = 2;
@@ -461,13 +465,14 @@ void Gpu::switch_off(unsigned as) {
     fault_mask_ &= ~both(as);
     io_.write(MmuMask, fault_mask_);
     io_.write(MmuClear, both(as));
-    configure(as, 0);
+    // The registers are written only while no command runs: it is not known when the MMU looks at them.
     // Nobody waits for the command here: the next one does.
     if (flush_.active && flush_.as == as)
         flush_.update_due = true; // not between its commands: whoever waits for the flush sends it, or resets the GPU
-    else if (poll(as_reg(as, AsStatus), 1, 0, 50))
+    else if (poll(as_reg(as, AsStatus), 1, 0, 50)) {
+        configure(as, 0);
         io_.write(as_reg(as, AsCommand), AsUpdate);
-    else
+    } else
         hung_ = true;
     fault_looks_[1] = look(as);
 }
@@ -479,7 +484,9 @@ void Gpu::switch_on() {
             for (unsigned i = 0; i < s.running; i++)
                 used |= s.ring[(s.head + i) % Queue].job.as == as;
         if (used) continue;
-        if (!program(as)) {
+        // What a stopped job left in the L2 goes to memory now, not later on top of what the CPU draws there.
+        if (!poll(as_reg(as, AsStatus), 1, 0, MmuTimeout) || !(region(as, 47), command(as, AsLock)) ||
+            !command(as, AsFlushMemory) || !program(as)) {
             hung_ = true;
             continue;
         }

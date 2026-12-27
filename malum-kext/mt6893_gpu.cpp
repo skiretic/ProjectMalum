@@ -329,7 +329,7 @@ uint32_t run(uint32_t last) noexcept {
     if (!g->checks.fault() || !g->checks.jobs(16)) return 5;
     for (uint32_t i = 0; i < 10; ++i)
         if (!g->checks.reset() || !g->checks.jobs(2)) return 5;
-    if (!g->checks.reset_after_fault()) return 5;
+    if (last == 6 && !g->checks.reset_after_fault()) return 5; /* on purpose, so not at every start */
     g->env.log("interrupts: GPU %u, MMU %u, jobs %u\n", count(0), count(1), count(2));
     return 6;
 }

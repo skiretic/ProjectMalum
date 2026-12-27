@@ -150,6 +150,7 @@ class Gpu {
     void switch_off(unsigned as);
     void switch_on();
     void configure(unsigned as, u64 table);
+    void region(unsigned as, u64 region);
     void report(unsigned as);
     void stop_jobs(unsigned as);
     bool reset();
