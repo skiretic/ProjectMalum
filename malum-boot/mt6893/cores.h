@@ -11,7 +11,10 @@
 #define CORES_MAX 8u
 #define CORES_MAGIC 0x5345524f43383654ULL           /* "T68CORES", little endian */
 enum { CH_MAGIC, CH_SMC, CH_GICR_PA, CH_SHIFT, CH_MASK, CH_CSRAM_PA, CH_MHZ, CH_BOOT, CH_ENTRY,
-       CH_CLUSTERS };   /* bit: this cluster has been announced */   /* the page's first words */
+       CH_CLUSTERS,     /* bit: this cluster has been announced */
+       CH_ROWS };       /* by malum-kext/mt6893_clock.cpp, see CORE_ROWS */   /* the page's first words */
+/* The rows that macOS asked for last, by cluster, and whether it had given up going faster. */
+#define CORE_ROWS(a, b, c, latched) (1UL << 63 | (uint64_t)(latched) << 24 | (uint64_t)(c) << 16 | (uint64_t)(b) << 8 | (a))
 #define CORE_RECORD(base, core) ((volatile uint64_t *)((base) + 0x100UL + (core) * 0x100UL))
 #define CORE_STACK_TOP(base, core) ((base) + 0xa00UL + ((core) + 1) * 0x200UL)
 enum {
