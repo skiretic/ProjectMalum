@@ -25,7 +25,7 @@ template <class Bus>
 bool Link<Bus>::scan_part(const ScanChannel *channels, unsigned count, bool ask, const Bytes *names,
                           unsigned name_count, wifi_native::ScanCompletion &result) noexcept {
     if (count == 0u) return true;
-    scan_sequence_ = scan_sequence_ == 127u ? 1u : static_cast<uint8_t>(scan_sequence_ + 1u);
+    next_scan();
     if (!encode_scan(request_, {scan_sequence_, channels, count, ask ? names : nullptr, ask ? name_count : 0u,
                                 ask, ask ? uint16_t{0u} : kListenMs}) ||
         !tell(Command::Scan, request_))
@@ -40,8 +40,7 @@ bool Link<Bus>::scan_part(const ScanChannel *channels, unsigned count, bool ask,
             result.stopped = true;
     }
     if (scan_done_) return true;
-    const uint8_t cancel[4] = {scan_sequence_, 0u, 0u, 0u};
-    (void)tell(Command::CancelScan, cancel);
+    cancel_scan();
     if (!result.stopped) MT6893_RADIO_LOG(bus_, "the scan does not end\n");
     return false;
 }
@@ -77,6 +76,7 @@ bool Link<Bus>::scan(wifi_native::ScanReport report, void *context, wifi_native:
     }
     if (events_.counters) ++events_.counters->scans;
     const uint64_t start = bus_.now_us();
+    stop_listening();
     scanning_ = true;
     scan_report_ = report;
     scan_context_ = context;

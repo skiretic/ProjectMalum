@@ -30,6 +30,7 @@
 #include <stdint.h>
 
 #include "malum_platform.hpp"
+#include "mt6893_disk_use.hpp"
 #include "mt6893_msdc_proto.hpp"
 #include "mt6893_sd_power.hpp"
 #include "mt6893_write_window.hpp"
@@ -96,6 +97,7 @@ struct Controller {
     struct {
         uint64_t data_us, stop_us, store_us;
     } spent;         /* on writes, for the speed test */
+    DiskUse use;     /* under the lock */
     bool closing;    /* quiesce(): no new requests */
     uint32_t active; /* requests that are past the check of `closing` */
     bool publish_deferred;
@@ -765,6 +767,18 @@ IOReturn blk_reportPollRequirements(void *, bool *required, bool *expensive) noe
     return kIOReturnSuccess;
 }
 
+/* With the lock held, at the end of a request. */
+void note_use(bool write, uint64_t bytes, uint64_t arrived, uint64_t begun) noexcept {
+    DiskUse &use = g_ctl.use;
+    const uint64_t now = now_usec(), wait = now - arrived;
+    const unsigned way = write ? 1u : 0u;
+    use.bytes[way] += bytes;
+    ++use.requests[way];
+    use.wait_us[way] += wait;
+    use.busy_us += now - begun;
+    if (wait > use.longest_us) use.longest_us = wait;
+}
+
 /* `block` and `count` are in blocks of the disk that macOS sees, everything after to_card() is in sectors of the card. */
 IOReturn blk_doAsyncReadWrite(void *, IOMemoryDescriptor *buffer, uint64_t block, uint64_t count,
                               IOStorageAttributes *, IOStorageCompletion *completion) noexcept {
@@ -787,10 +801,12 @@ IOReturn blk_doAsyncReadWrite(void *, IOMemoryDescriptor *buffer, uint64_t block
     const Request request;
     if (!request.open()) return kIOReturnOffline;
 
+    const uint64_t arrived = now_usec();
     const IOByteCount total = sectors * kBlockSize;
     IOByteCount done = 0u;
     {
         platform::ScopedIoLock guard(g_ctl.lock);
+        const uint64_t begun = now_usec();
         while (done < total) {
             const IOByteCount left = total - done;
             const IOByteCount bytes = left < kBounceBytes ? left : kBounceBytes;
@@ -808,6 +824,7 @@ IOReturn blk_doAsyncReadWrite(void *, IOMemoryDescriptor *buffer, uint64_t block
                 break;
             done += bytes;
         }
+        note_use(write, done, arrived, begun);
     }
     complete_storage(completion, done == total ? kIOReturnSuccess : kIOReturnIOError, done);
     return kIOReturnSuccess;
@@ -1237,6 +1254,14 @@ void root_device_resolved() noexcept {
     g_ctl.publish_deferred = false;
     kpi_IOService_registerService(g_ctl.svc, 0u);
     print_disks();
+}
+
+bool take_use(DiskUse &out) noexcept {
+    if (!g_ctl.svc) return false;
+    platform::ScopedIoLock guard(g_ctl.lock);
+    out = g_ctl.use;
+    g_ctl.use.longest_us = 0u;
+    return true;
 }
 
 /* For the end of a halt or restart: refuse new requests and wait for the running one. Each piece of a write ends only

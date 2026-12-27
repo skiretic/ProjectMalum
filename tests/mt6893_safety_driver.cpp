@@ -57,6 +57,7 @@ struct FakeMmio {
 
 #include "../malum-kext/mt6893_audio_hw.cpp"
 #include "../malum-kext/mt6893_audio_test.cpp"
+void malum::load_log::print_kept() noexcept {}
 
 using namespace malum;
 namespace safety = malum::mt6893_safety;
