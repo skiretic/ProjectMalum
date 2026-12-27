@@ -80,12 +80,13 @@ inline Buffer package(const std::vector<std::pair<File, Buffer>> &files) {
     put32(b, 12, static_cast<uint32_t>(b.size()));
     return b;
 }
-inline Buffer good_package() {
-    return package({{File::WifiMcuRom, rom(0xF0230000, 1001, 1)},
+inline std::vector<std::pair<File, Buffer>> good_files() {
+    return {{File::WifiMcuRom, rom(0xF0230000, 1001, 1)},
                     {File::WifiRom, rom(0xF02B0000, 5000, 2)},
                     {File::WifiPatch, patch()},
                     {File::WifiMain, main_file(kParts)},
-                    {File::WifiData, device_data()}});
+                    {File::WifiData, device_data()}};
 }
+inline Buffer good_package() { return package(good_files()); }
 
 } // namespace model

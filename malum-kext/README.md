@@ -267,7 +267,7 @@ Give `pack.py` the `usb.json` from the build directory with `--usb`, or USB stay
 
 The Wi-Fi driver has not run on the device yet, only against a model of the chip on the host. `--wifi` builds it into the kext and `malum_wifi=1` turns
 it on; the image needs `--radio-files`. It starts the radio from nothing, then scans and joins open, WPA2 and WPA3 networks with
-802.11n and ac, up to 80 MHz and two streams. Not there: 802.11ax, 160 MHz, LDPC, power saving, roaming, noise level, interrupts (it polls), Bluetooth. Transmit
+802.11n and ac, up to 80 MHz and two streams. Not there: 802.11ax, 160 MHz, LDPC, power saving, roaming, noise level, interrupts (it polls). Bluetooth has its start and its serial link (`mt6893_bluetooth.hpp`), but no connection to macOS's Bluetooth yet. Transmit
 power is limited to 16 dBm or less (`mt6893_wifi_country.hpp`).
 
 `--sim-wifi` builds macOS's side of the Pi 5's driver into the kext, with a radio that is made up
@@ -276,7 +276,7 @@ behind them, 10.77.0.1, answers ARP, ping and DHCP. `mt6893_wifi_mac.hpp` lists 
 
 | Boot-arg | Default | What it does |
 |---|---|---|
-| `malum_connsys` | off | Test of the radio subsystem as Linux leaves it over kexec. `1` reads its state, `2` also stops its DMA, `3` also asks the running Wi-Fi firmware what it can do, `4` also listens for networks. It never sends on the air. `5` switches it off and starts it from nothing, `malum_connsys_rounds` times (default 1), and listens. It needs an image with `pack.py --radio-files DIR`: the device's own firmware and calibration data, which are not in this repository. |
+| `malum_connsys` | off | Test of the radio subsystem as Linux leaves it over kexec. `1` reads its state, `2` also stops its DMA, `3` also asks the running Wi-Fi firmware what it can do, `4` also listens for networks. It never sends on the air. `5` switches it off and starts it from nothing, `malum_connsys_rounds` times (default 1), and listens. `6` does the same with Bluetooth and asks for its version; it sends nothing on the air. `5` and `6` need an image with `pack.py --radio-files DIR`: the device's own firmware and calibration data, which are not in this repository. |
 | `malum_wifi` | off | `1`: macOS's Wi-Fi interface with the device's radio. Not together with `malum_connsys`. |
 | `malum_safety` | `1` | `0`: no watching, the fan stays at full speed, the amplifiers are still switched off. `2`: watch and control the fan, but only report what would switch the power off. |
 | `malum_safety_c`, `malum_safety_mv` | `105`, `3450` | The chip's limit in C (70 to 110) and the battery's in mV (3350 to 3800). |

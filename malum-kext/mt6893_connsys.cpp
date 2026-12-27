@@ -2,12 +2,13 @@
  *
  * Boot argument malum_connsys: absent or 0 leaves the subsystem alone, 1 reads its state, 2 also takes it from the
  * firmware and stops its DMA, 3 also asks the running firmware what it can do, 4 also listens for networks. 5 is another
- * test: it switches the subsystem off and starts it from nothing, malum_connsys_rounds times (default 1), for which the
- * image needs pack.py --radio-files. malum_wifi=1 is no test but macOS's Wi-Fi interface; it needs the files too, and a
- * kext built with --wifi. Needs the device tree node of malum-boot/mt6893/pack.py. A test runs once, in a
+ * test: it switches the subsystem off and starts it from nothing, malum_connsys_rounds times (default 1). 6 does the same
+ * with Bluetooth. Both need pack.py --radio-files. malum_wifi=1 is no test but macOS's Wi-Fi interface; it needs the files
+ * too, and a kext built with --wifi. Needs the device tree node of malum-boot/mt6893/pack.py. A test runs once, in a
  * thread of its own, so a slow chip does not hold up the start. */
 
 #include "mt6893_connsys_kernel.hpp"
+#include "mt6893_bluetooth_test.hpp"
 #include "mt6893_wifi_coldtest.hpp"
 #ifdef MALUM_WIFI
 #include "mt6893_wifi_radio.hpp"
@@ -31,7 +32,8 @@ KernelBus g_bus;
 struct Files {
     mt6893_radio::Package package;
     mt6893_wifi::WifiFiles wifi;
-    bool wifi_good;
+    mt6893_bluetooth::Files bluetooth;
+    bool wifi_good, bluetooth_good;
 };
 Files g_files;
 
@@ -65,7 +67,10 @@ const char *take_files(IORegistryEntry *node) noexcept {
     }
     const char *const wrong = g_files.wifi.open(g_files.package);
     g_files.wifi_good = wrong == nullptr;
-    klog("[MT6893-CONNSYS] radio files: %u bytes, Wi-Fi: %s\n", bytes, wrong ? wrong : "complete");
+    const char *const lacks = g_files.bluetooth.open(g_files.package);
+    g_files.bluetooth_good = lacks == nullptr;
+    klog("[MT6893-CONNSYS] radio files: %u bytes, Wi-Fi: %s, Bluetooth: %s\n", bytes,
+         wrong ? wrong : "complete", lacks ? lacks : "complete");
     return nullptr;
 }
 
@@ -76,11 +81,16 @@ template <class T, class... A> T *make(A &&...a) noexcept { /* too large for a k
 
 void test_thread(void *argument) noexcept {
     const auto depth = static_cast<Depth>(reinterpret_cast<uintptr_t>(argument));
+    uint32_t rounds = 1u;
+    (void)kpi_PE_parse_boot_argn("malum_connsys_rounds", &rounds, sizeof(rounds));
     if (depth == Depth::ColdStart) {
-        uint32_t rounds = 1u;
-        (void)kpi_PE_parse_boot_argn("malum_connsys_rounds", &rounds, sizeof(rounds));
         if (auto *const test = make<mt6893_wifi::ColdTest<KernelBus>>(g_bus)) {
             (void)test->run(g_files.wifi, rounds);
+            kpi_IOFreeData(test, sizeof(*test));
+        }
+    } else if (depth == Depth::Bluetooth) {
+        if (auto *const test = make<mt6893_bluetooth::StartTest<KernelBus>>(g_bus)) {
+            (void)test->run(g_files.bluetooth, rounds);
             kpi_IOFreeData(test, sizeof(*test));
         }
     } else if (auto *const test = make<mt6893_wifi::Takeover<KernelBus>>(g_bus)) {
@@ -127,11 +137,12 @@ void start() noexcept {
     const char *const no_files = take_files(node);
     if (no_files) klog("[MT6893-CONNSYS] radio files: %s\n", no_files);
     kpi_OSObject_release(reinterpret_cast<const OSObject *>(node));
-    if (depth > static_cast<uint32_t>(Depth::ColdStart)) {
+    if (depth > static_cast<uint32_t>(Depth::Bluetooth)) {
         klog("[MT6893-CONNSYS] off: malum_connsys=%u is not known\n", depth);
         return;
     }
-    if (depth == static_cast<uint32_t>(Depth::ColdStart) && !g_files.wifi_good) {
+    if ((depth == static_cast<uint32_t>(Depth::ColdStart) && !g_files.wifi_good) ||
+        (depth == static_cast<uint32_t>(Depth::Bluetooth) && !g_files.bluetooth_good)) {
         klog("[MT6893-CONNSYS] off: a cold start needs the radio files\n");
         return;
     }

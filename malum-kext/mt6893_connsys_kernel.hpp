@@ -19,9 +19,17 @@ struct Window {
 };
 /* Mapping touches nothing. The windows from 0x18000000 on are only accessed when Subsystem has found them on. */
 constexpr Window kWindows[] = {
-    {0x10001000u, 0x1000u},   {0x10005000u, 0x3000u},        {0x1020E000u, 0x1000u},
-    {0x11EA0000u, 0x1000u},   {0x18000000u, 0x100000u},      {0x18400000u, 0x200000u},
-    {0x18800000u, 0x100000u}, {kDmaMemory, kDmaMemoryBytes}, {kFirmwareMemory, kFirmwareMemoryBytes},
+    {0x10001000u, 0x1000u},
+    {0x10005000u, 0x3000u},
+    {0x1020E000u, 0x1000u},
+    {0x11000000u, 0x1000u},
+    {0x1100C000u, 0x1000u},
+    {0x11EA0000u, 0x1000u},
+    {0x18000000u, 0x100000u},
+    {0x18400000u, 0x200000u},
+    {0x18800000u, 0x100000u},
+    {kDmaMemory, kDmaMemoryBytes},
+    {kFirmwareMemory, kFirmwareMemoryBytes},
 };
 constexpr unsigned kWindowCount = sizeof(kWindows) / sizeof(kWindows[0]);
 

@@ -177,7 +177,7 @@ struct ColdChip : Chip {
         }
         if (at == 0x18005008 && allowed(at)) return regs[0x18001900] & 2 ? 0 : 1u << 26;
         if (at == 0x184B0010 && allowed(at)) return wifi_bus() ? 0x20010000 : 0;
-        if (at >= 0x18500000 && allowed(at)) return window_works ? processor[regs[0x18001120] + at - 0x18500000] : 0;
+        if (at >= 0x18500000 && at < 0x18510000 && allowed(at)) return window_works ? processor[regs[0x18001120] + at - 0x18500000] : 0;
         if (at == 0x18060000) allowed(at);
         if (at < 0x18000000) return now += 1, regs[at];
         return Chip::rd(at);
@@ -247,7 +247,7 @@ struct ColdChip : Chip {
             if (idle_loop && starts != fail_start) idle_at = now + 5000;
             return;
         }
-        if (at >= 0x18500000) {
+        if (at >= 0x18500000 && at < 0x18510000) {
             if (!owned() && at != 0x185001DC && at != 0x185001E0) wrong("window without ownership", at);
             processor[regs[0x18001120] + at - 0x18500000] = value;
             return;
