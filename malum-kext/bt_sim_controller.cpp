@@ -57,7 +57,8 @@ void Controller::reset() noexcept {
 }
 
 bool Controller::start(const RadioEvents &events) noexcept {
-    if (faults_.never_starts) return false;
+    if (faults_.start_delay && !starts_) faults_.start_delay();
+    if (faults_.never_starts || (faults_.stays_dead && died_)) return false;
     events_ = events;
     if (!starts_++) first_start_us_ = clock_();
     reset();

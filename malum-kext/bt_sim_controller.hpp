@@ -15,6 +15,8 @@ inline constexpr char kLowEnergyName[] = "Malum Sensor";
 struct Faults {
     uint64_t dies_after_us; // Once, counted from the first start. 0: never.
     bool never_starts;
+    bool stays_dead;       // After dies_after_us.
+    void (*start_delay)(); // Or null.
 };
 
 class Controller final : public HciRadio {

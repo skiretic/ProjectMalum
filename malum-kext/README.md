@@ -284,7 +284,7 @@ behind them, 10.77.0.1, answers ARP, ping and DHCP. `mt6893_wifi_mac.hpp` lists 
 | `malum_pci` | `0` | `1`: the PCIe bridge is the machine's own, not the one emulated for USB. `pack.py --target qemu-disk` sets it. |
 | `malum_usb_keys` | `0` | `1` asks for key presses on the console 45 seconds after USB starts, for 70 seconds, and prints the first 80 changes of the input reports, so also what is typed. Without it they are only counted. |
 | `malum_wifi_sim` | `0` | Only in a kext built with `--sim-wifi`. `1` adds a Wi-Fi interface with a simulated radio, `2` also runs a test client that scans, joins and pings. |
-| `malum_bt_sim` | `0` | Only in a kext built with `--sim-bt`. `1` adds Bluetooth with a simulated controller, `2` one that dies once after five minutes, `3` one that never starts. |
+| `malum_bt_sim` | `0` | Only in a kext built with `--sim-bt`. `1` adds Bluetooth with a simulated controller, `2` one that dies once after five minutes, `3` one that never starts, `4` one that needs two minutes to start, `5` as `2`, but it stays dead. |
 | `malum_sd` | `1` | `0` leaves the microSD slot alone. |
 | `malum_pad` | `0` | `1` turns on the built-in gamepad. |
 | `malum_touch` | `0` | `1` turns on the touchscreen as a digitizer, `2` as a mouse with absolute positions. |
