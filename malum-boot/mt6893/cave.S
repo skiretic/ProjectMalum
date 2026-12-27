@@ -7,7 +7,7 @@
     .text
     .global el1_hvc, gic_bpr0, gic_igrpen0, ramlog_init, ramlog_tr0, ramlog_td0, ramlog_rr0, ramlog_rd0, wdt_switch
     .global console_both, screen_test_text, message_unknown, message_name, message_crumb, core_entry
-    .global ram_holes, ram_steal_panic
+    .global ram_holes, ram_steal_panic, ram_clean
 
 /* Answers one HVC. A per-site stub saved x30 at [sp]; [sp, #8] is free. Changes x0 only and keeps the
  * flags, as the EL2 stub does. */
@@ -315,6 +315,19 @@ ram_steal_panic:                        /* ram.c */
 ram_holes:
     RAM_HOLES(X)
     .quad   0, 0
+
+/* Before a76_cache.S cleans [x9, x9 + x14) through the kernel's mapping of its memory, for each page that somebody maps uncached:
+ * a hole is not mapped there, and has no lines in the caches. x16 = return address. Changes x9 to x15, as the original. */
+ram_clean:
+    cbz     x14, 3f
+    adr     x10, ram_holes
+1:  ldp     x11, x12, [x10], #16
+    cbz     x12, 2f
+    cmp     x9, x11
+    ccmp    x9, x12, #2, hs
+    b.hs    1b
+3:  br      x16
+2:  b       a76_clean_rest
 
 /* The kernel sends its console to the serial port or to the screen. In place of the branch from serial_putc_options to
  * its body: first there, then also to the screen, where the video console ignores it until it has one. */

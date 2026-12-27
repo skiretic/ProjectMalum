@@ -28,6 +28,8 @@ static uint64_t offset_now;
 extern "C" {
 uint64_t gVirtBase = 0xFFFFFE0006F04000ull, gPhysBase, vm_pages = 0xFFFFFE0010000000ull;
 uint32_t vm_pages_first_pnum;
+uint64_t vm_first_phys;
+uint16_t *pp_attr_table;
 extern const uint64_t ram_holes[][2];
 extern const char ram_steal_panic[];
 const uint64_t ram_holes[][2] = {RAM_HOLES(X){0, 0}};
@@ -73,6 +75,9 @@ static void run(uint64_t base, uint64_t from, uint64_t end) {
         CHECK(in_hole(at));
 
     freed.clear();
+    std::vector<uint16_t> attributes((end - base) / kPage);
+    pp_attr_table = attributes.data();
+    vm_first_phys = base;
     vm_pages_first_pnum = static_cast<uint32_t>(from / kPage);
     for (uint64_t pa = from; pa < end; pa += kPage) {
         const uint64_t page = vm_pages + (pa - from) / kPage * 48u;
@@ -80,7 +85,7 @@ static void run(uint64_t base, uint64_t from, uint64_t end) {
         ram_release(list, 4);
     }
     for (uint64_t pa = from; pa < end; pa += kPage)
-        CHECK(freed.count(pa / kPage) == (in_hole(pa) ? 0u : 1u));
+        CHECK(freed.count(pa / kPage) == (in_hole(pa) ? 0u : 1u) && attributes[(pa - base) / kPage] == (in_hole(pa) ? 7u : 0u));
 }
 
 int main() {
