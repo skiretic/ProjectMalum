@@ -4,7 +4,8 @@ vtable slot indices directly from vma2_arm64.img (zero hardcoded magic offsets).
 
 Outputs:
   - <out_dir>/vma2_kpi_addrs.ld   : Linker PROVIDE() bindings for all kernel KPIs
-  - <out_dir>/vma2_kpi_slots.hpp  : Verified vtable slot indices & sizes
+  - <out_dir>/vma2_kpi_slots.hpp  : Verified vtable slot indices & sizes, and Apple's class layouts
+    (kernel_layout.py)
 """
 
 from __future__ import annotations
@@ -15,6 +16,8 @@ import struct
 import subprocess
 import sys
 from pathlib import Path
+
+import kernel_layout
 
 VIRT_BASE = 0xfffffe0007004000
 
@@ -1022,6 +1025,7 @@ def main() -> None:
             "namespace malum::kpi {",
             "inline constexpr bool kMalumSyntheticKpiBuild = true;",
         ]
+        synth_slots += kernel_layout.SYNTHETIC.items()
         for name, val in synth_slots:
             hpp_lines.append(f"inline constexpr uint32_t {name} = {val}u;")
         hpp_lines.append("}  // namespace malum::kpi")
@@ -1359,6 +1363,8 @@ def main() -> None:
         ("kSlotMdGetPhysicalSegment", find_slot(vt_gmd, addr2sym, "18getPhysicalSegmentEyPyj")),
         ("kSlotMdGetLength", find_slot(vt_gmd, addr2sym, "18IOMemoryDescriptor9getLengthEv")),
     ]
+
+    slot_constants += kernel_layout.kernel_layout(raw, syms, VIRT_BASE).items()
 
     hpp_lines = [
         "#pragma once",
