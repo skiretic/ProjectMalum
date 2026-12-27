@@ -1,0 +1,555 @@
+/* Host test of the MT6893 safety driver. The real mt6893_safety.cpp, mt6893_shutdown.cpp, mt6893_pmic.cpp and mt6893_i2c.cpp
+ * run against a model of the clock gates, pins, PWM, both kinds of temperature sensor, the power chip behind its wrapper,
+ * and I2C3 and I2C7 with the second charger and the amplifiers. The model is built from the same register facts as the
+ * driver, so it checks the driver's logic, order and error handling, not those facts. */
+#include <csetjmp>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <functional>
+#include <map>
+#include <sstream>
+#include <string>
+
+#include "vma2_kpi.hpp"
+
+static int g_failures = 0;
+#define CHECK(cond)                                                                                          \
+    do {                                                                                                     \
+        if (!(cond)) {                                                                                       \
+            std::fprintf(stderr, "FAIL %s:%d: %s\n", __FILE__, __LINE__, #cond);                             \
+            ++g_failures;                                                                                    \
+        }                                                                                                    \
+    } while (0)
+
+namespace model {
+uint32_t read(uint64_t pa);
+void write(uint64_t pa, uint32_t value);
+} // namespace model
+
+namespace malum {
+struct FakeMmio {
+    uint64_t base = 0u;
+    bool map(uint64_t pa, size_t) {
+        base = pa;
+        return true;
+    }
+    bool valid() const { return base != 0u; }
+    uint32_t rd32(uint32_t off) const { return model::read(base + off); }
+    void wr32(uint32_t off, uint32_t v) const { model::write(base + off, v); }
+    uint16_t rd16(uint32_t off) const { return static_cast<uint16_t>(model::read(base + off)); }
+    void wr16(uint32_t off, uint16_t v) const { model::write(base + off, v); }
+    uint64_t rd64(uint32_t off) const { return rd32(off) | static_cast<uint64_t>(rd32(off + 4u)) << 32; }
+    void wr64(uint32_t off, uint64_t v) const {
+        wr32(off, static_cast<uint32_t>(v));
+        wr32(off + 4u, static_cast<uint32_t>(v >> 32));
+    }
+};
+} // namespace malum
+#define MALUM_HOST_TEST 1
+#define MmioRegion FakeMmio
+#define cpu_cache_clean_inv(va, len) ((void)(va), (void)(len))
+#include "../malum-kext/mt6893_i2c.cpp"
+#include "../malum-kext/mt6893_pmic.cpp"
+#include "../malum-kext/mt6893_safety.cpp"
+#include "../malum-kext/mt6893_shutdown.cpp"
+
+using namespace malum;
+namespace safety = malum::mt6893_safety;
+
+namespace model {
+constexpr uint64_t kInfra = 0x10001000u, kGpio = 0x10005000u, kPwm = 0x11006000u, kWrap = 0x10026000u;
+constexpr uint64_t kRam = 0x1C0000000ULL;
+alignas(16384) uint8_t g_ram[0x10000];
+size_t g_ram_used;
+std::map<uint64_t, uint32_t> g_regs;
+std::map<uint32_t, uint16_t> g_pmic;
+std::map<uint32_t, uint8_t> g_chip; /* bus << 16 | address << 8 | register */
+uint64_t g_now_us, g_end_us;
+std::string g_log, g_args, g_node;
+std::function<void()> g_every; /* before each look */
+int32_t g_soc_mc, g_board_raw, g_mv;
+int16_t g_current;
+uint32_t g_golden; /* what the sensors were calibrated with */
+bool g_lvts_dead, g_lvts_frozen, g_adc_dead, g_pmic_dead, g_no_ack, g_stuck_amplifier;
+uint32_t g_noise, g_pmic_writes, g_wait_value, g_i2c_writes;
+uint32_t g_halts, g_reboots;
+bool g_reboot_hangs, g_idle_storage;
+std::jmp_buf g_out;
+void (*g_thread)(void *);
+
+uint32_t &reg(uint64_t pa) {
+    return g_regs[pa];
+}
+bool stopped(uint32_t status, uint32_t bits) {
+    return (reg(kInfra + status) & bits) != 0u;
+}
+
+void i2c_start(uint32_t bus, uint64_t i2c, uint64_t dma) {
+    CHECK(!stopped(bus == 7u ? 0xC8u : 0x90u, bus == 7u ? 1u << 22 : 1u << 14) && !stopped(0xD8u, 1u << 31));
+    if (bus == 3u) CHECK((reg(0x11CB2E00u) & 1u) == 0u);
+    CHECK(reg(i2c + 0x20u) == 0x1234u && reg(i2c + 0x2Cu) == 0x77u);
+    const uint32_t address = reg(i2c + 0x04u) >> 1, tx_len = reg(dma + 0x24u);
+    CHECK(address == (bus == 7u ? address & 0x5Au : 0x1Au));
+    const uint8_t *tx = g_ram + (reg(dma + 0x1Cu) - static_cast<uint32_t>(kRam));
+    const uint32_t key = bus << 16 | address << 8 | tx[0];
+    reg(dma + 0x08u) = 0u;
+    if (g_no_ack) {
+        reg(i2c + 0x0Cu) |= 2u;
+        return;
+    }
+    if (reg(i2c + 0x10u) & 0x10u) {
+        CHECK(tx_len == 1u && reg(dma + 0x28u) == 1u);
+        g_ram[reg(dma + 0x20u) - static_cast<uint32_t>(kRam)] = g_chip[key];
+    } else {
+        ++g_i2c_writes;
+        CHECK(bus == 7u && tx_len == 2u && tx[0] == 1u && tx[1] == 0u);
+        if (!(g_stuck_amplifier && address == 0x5Au)) g_chip[key] = tx[1];
+    }
+    reg(i2c + 0x0Cu) |= 1u;
+}
+
+uint32_t read(uint64_t pa) {
+    if (pa >= kPwm && pa < kPwm + 0x1000u) CHECK(!stopped(FAN_GATE_STATUS, FAN_GATE_BITS));
+    for (const uint64_t base : {safety::kLvtsCpuPhys, safety::kLvtsSocPhys}) {
+        if (pa < base || pa >= base + 0x400u) continue;
+        CHECK(!stopped(0x90u, 1u << 10));
+        const uint32_t off = static_cast<uint32_t>(pa - base) & 0xFFu;
+        if (off < 0x90u || off >= 0xA0u) return reg(pa);
+        if (g_lvts_dead) return 0u;
+        if (!g_lvts_frozen) ++g_noise;
+        /* the reading for this temperature, which is what the hardware would give */
+        const int64_t raw = static_cast<int64_t>(static_cast<int32_t>(g_golden) * 500 + 252500 - g_soc_mc) * 16384 / 252500;
+        return static_cast<uint32_t>(raw + g_noise % 3u) | 1u << 16;
+    }
+    if (pa == safety::kAuxadcPhys + 0x14u) {
+        CHECK(!stopped(0x94u, 1u << 10) && (reg(safety::kAuxadcPhys + 0x94u) & 1u << 14));
+        const bool asked = (reg(safety::kAuxadcPhys + 4u) & 1u) != 0u;
+        return asked && !g_adc_dead ? static_cast<uint32_t>(g_board_raw) | 1u << 12 : 0u;
+    }
+    if (pa == kWrap + 0xCA8u) return 1u << 15 | (g_pmic_dead ? 2u : g_wait_value) << 1;
+    return reg(pa);
+}
+
+void pmic_command(uint32_t command) {
+    const uint32_t r = command & 0xFFFFu;
+    if (command & (1u << 29)) {
+        ++g_pmic_writes;
+        const auto v = static_cast<uint16_t>(reg(kWrap + 0xC84u));
+        CHECK((r == 0x0D0Au && ((v ^ g_pmic[r]) & ~0x0009u) == 0u) || (r == 0x1108u && v <= 1u));
+        g_pmic[r] = v;
+        if (r == 0x0D0Au) g_pmic[r] = static_cast<uint16_t>((v & 0x7FFFu) | ((v & 1u) << 15));
+        if (r == 0x1108u && v == 1u) g_pmic[0x1088u] = static_cast<uint16_t>(0x8000u | (g_mv * 32768 / 6300 + 1));
+        if (r == 0x1108u && v == 0u) g_pmic[0x1088u] = 0u;
+        return;
+    }
+    g_pmic[0x0D8Au] = static_cast<uint16_t>(g_current);
+    reg(kWrap + 0xC94u) = g_pmic[r];
+    g_wait_value = 6u;
+}
+
+void write(uint64_t pa, uint32_t v) {
+    if (pa >= kPwm && pa < kPwm + 0x1000u) CHECK(!stopped(FAN_GATE_STATUS, FAN_GATE_BITS));
+    CHECK(!(pa >= safety::kLvtsCpuPhys && pa < safety::kLvtsCpuPhys + 0x1000u)); /* only ever read */
+    CHECK(!(pa >= safety::kLvtsSocPhys && pa < safety::kLvtsSocPhys + 0x1000u));
+    const std::pair<uint32_t, uint32_t> gates[] = {{0x84u, 0x90u}, {0x8Cu, 0x94u}, {0xC4u, 0xC8u}, {0xD4u, 0xD8u}};
+    for (const auto &[run, status] : gates)
+        if (pa == kInfra + run) reg(kInfra + status) &= ~v;
+    if (pa == 0x11CB2E04u) reg(0x11CB2E00u) &= ~v;
+    if (pa == kWrap + 0xCA4u) g_wait_value = 0u;
+    if (pa == 0x11CB000Cu || pa == 0x11D0300Cu) {
+        reg(pa) &= ~v;
+        return;
+    }
+    if (pa >= 0x0C000180u && pa < 0x0C000200u) { /* interrupt disable registers */
+        reg(pa) &= ~v;
+        return;
+    }
+    reg(pa) = v;
+    if (pa == kWrap + 0xC80u) pmic_command(v);
+    if (pa == 0x11CB0024u && (v & 1u)) i2c_start(3u, 0x11CB0000u, 0x11000300u);
+    if (pa == 0x11D03024u && (v & 1u)) i2c_start(7u, 0x11D03000u, 0x11000600u);
+}
+
+uint32_t duty() {
+    const bool on = (reg(kPwm) & 2u) && (reg(kGpio + 0x100u) & reg(kGpio) & (1u << 18)) &&
+                    ((reg(kGpio + 0x420u) >> 16) & 15u) == 1u && ((reg(kGpio + 0x320u) >> 8) & 15u) == 0u;
+    const uint32_t period = reg(kPwm + 0x7Cu) + 1u;
+    return on ? ((reg(kPwm + 0x80u) + 1u) * 255u + period - 1u) / period : 0u;
+}
+uint64_t log64(uint32_t off) {
+    return reg(0x2000E0000ULL + off) | static_cast<uint64_t>(reg(0x2000E0004ULL + off)) << 32;
+}
+void set_log64(uint32_t off, uint64_t v) {
+    reg(0x2000E0000ULL + off) = static_cast<uint32_t>(v);
+    reg(0x2000E0004ULL + off) = static_cast<uint32_t>(v >> 32);
+}
+
+/* The record as loader.c leaves it. */
+void hand_over(uint32_t golden, int32_t soc_mc, int32_t board) {
+    uint8_t r[safety::kHandoverBytes] = {0x4D, 0x36, 0x54, 0x48, 1, 0, 56, 0, static_cast<uint8_t>(golden), 17};
+    const auto put = [&](uint32_t at, int32_t mc) {
+        r[at] = static_cast<uint8_t>(mc / 100);
+        r[at + 1u] = static_cast<uint8_t>((mc / 100) >> 8);
+    };
+    put(10u, board);
+    for (uint32_t i = 0u; i < 17u; ++i)
+        put(12u + 2u * i, soc_mc);
+    const uint32_t crc = safety::record_crc(r, 52u);
+    std::memcpy(r + 52, &crc, 4u);
+    const uint64_t page = safety::kHandoverPhys;
+    reg(page) = static_cast<uint32_t>(safety::kHandoverMagic);
+    reg(page + 4u) = static_cast<uint32_t>(safety::kHandoverMagic >> 32);
+    reg(page + 8u) = safety::kHandoverBytes;
+    for (uint32_t i = 0u; i < safety::kHandoverBytes; i += 4u)
+        std::memcpy(&reg(page + 16u + i), r + i, 4u);
+}
+
+/* After Linux's shutdown: fan off and without power, amplifiers left on, sensors measuring. */
+void reset(const std::string &args = "") {
+    g_regs.clear();
+    g_pmic.clear();
+    g_chip.clear();
+    std::memset(g_ram, 0, sizeof(g_ram));
+    g_ram_used = 0u;
+    reg(kInfra + 0x90u) = FAN_GATE_BITS | 1u << 14;
+    reg(kInfra + 0x94u) = reg(kInfra + 0xC8u) = reg(kInfra + 0xD8u) = ~0u;
+    reg(0x11CB2E00u) = 3u;
+    reg(kGpio + 0x420u) = 0x11121111u;
+    reg(0x11CB0020u) = reg(0x11D03020u) = 0x1234u;
+    reg(0x11CB002Cu) = reg(0x11D0302Cu) = 0x77u;
+    for (const safety::LvtsController &c : safety::kLvts) {
+        const uint64_t base = (c.cpu ? safety::kLvtsCpuPhys : safety::kLvtsSocPhys) + c.offset;
+        reg(base + 0xE4u) = 1u;
+        reg(base) = 0x200u | ((1u << c.sensors) - 1u);
+        for (uint32_t i = 0u; i < c.sensors; ++i)
+            reg(base + 0x54u + 4u * i) = 5000u;
+    }
+    g_chip[7u << 16 | 0x58u << 8 | 1u] = g_chip[7u << 16 | 0x5Au << 8 | 1u] = 7u;
+    g_chip[3u << 16 | 0x1Au << 8 | 1u] = 0x8Bu;
+    g_now_us = 5000000u;
+    set_log64(RL_HZ, 1000000u);
+    set_log64(RL_WDT_PA, 0x10007000u);
+    set_log64(RL_LAST, g_now_us + 86400ULL * 1000000u);
+    g_soc_mc = 45000;
+    g_board_raw = 1610; /* 41 C */
+    g_mv = 3900;
+    g_current = -800;
+    g_golden = 40u;
+    g_lvts_dead = g_lvts_frozen = g_adc_dead = g_pmic_dead = g_no_ack = g_stuck_amplifier = false;
+    g_noise = g_pmic_writes = g_wait_value = g_i2c_writes = g_halts = g_reboots = 0u;
+    g_reboot_hangs = false;
+    g_idle_storage = true;
+    g_every = nullptr;
+    g_thread = nullptr;
+    g_node = "/arm-io/mt6893-safety";
+    g_args = args;
+    g_log.clear();
+    safety::g = {};
+    mt6893_i2c::g_state = {};
+    mt6893_pmic::g_wrap = mt6893_pmic::g_infra = {};
+    mt6893_pmic::g_taken = 0u;
+    mt6893_shutdown::g_deadline_us = 0u;
+    mt6893_shutdown::g_asked = mt6893_shutdown::g_stopping = mt6893_shutdown::g_stopped = false;
+}
+
+/* Start the driver and let its thread run for so long. True: it ended by cutting the power. */
+bool run(uint32_t seconds) {
+    if (!g_thread) safety::start();
+    if (!g_thread) return false;
+    g_end_us = g_now_us + seconds * 1000000ULL;
+    const int why = setjmp(g_out);
+    if (why == 0) safety::watch(nullptr);
+    return why == 2;
+}
+bool logged(const char *text) {
+    const bool found = g_log.find(text) != std::string::npos;
+    if (!found) std::fprintf(stderr, "not logged: %s\n%s", text, g_log.c_str());
+    return found;
+}
+} // namespace model
+
+namespace malum::mt6893_msdc {
+bool quiesce(uint32_t) noexcept {
+    return model::g_idle_storage;
+}
+} // namespace malum::mt6893_msdc
+namespace malum::mt6893_usb {
+bool quiesce() noexcept {
+    return true;
+}
+} // namespace malum::mt6893_usb
+
+extern "C" {
+void malum_darwin_iolog_tramp(const char *fmt, const uint64_t *a, size_t n) {
+    uint64_t v[8] = {};
+    for (size_t i = 0; i < n && i < 8u; ++i)
+        v[i] = a[i];
+    char line[512];
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wformat-nonliteral"
+#pragma clang diagnostic ignored "-Wformat-security"
+    std::snprintf(line, sizeof(line), fmt, v[0], v[1], v[2], v[3], v[4], v[5], v[6], v[7]);
+#pragma clang diagnostic pop
+    model::g_log += line;
+    if (std::getenv("MT6893_TEST_LOG")) std::fputs(line, stdout);
+}
+void kpi_IODelay(unsigned us) {
+    model::g_now_us += us;
+}
+void kpi_IOSleep(unsigned ms) {
+    model::g_now_us += ms * 1000u;
+    if (ms != 250u && ms != 1000u) return;
+    if (model::g_every) model::g_every();
+    if (model::g_now_us >= model::g_end_us) std::longjmp(model::g_out, 1);
+}
+void kpi_clock_get_uptime(uint64_t *t) {
+    *t = ++model::g_now_us;
+}
+void kpi_absolutetime_to_nanoseconds(uint64_t t, uint64_t *ns) {
+    *ns = t * 1000u;
+}
+void *kpi_IOCreateThread(IOThreadFunc fn, void *arg) {
+    if (!model::g_thread) {
+        model::g_thread = fn;
+        return &model::g_thread;
+    }
+    if (!model::g_reboot_hangs) fn(arg);
+    return &model::g_thread;
+}
+int kpi_reboot_kernel(int howto, const char *) {
+    CHECK(howto == 8);
+    ++model::g_reboots;
+    kpi_halt_all_cpus(0);
+    return 0;
+}
+void kpi_halt_all_cpus(int reboot) {
+    malum_halt_hook(static_cast<uint32_t>(reboot));
+    ++model::g_halts;
+    std::longjmp(model::g_out, 2);
+}
+int kpi_PE_parse_boot_argn(const char *name, void *out, int size) {
+    CHECK(size == 4);
+    std::istringstream words(model::g_args);
+    int found = 0;
+    for (std::string word; words >> word;) {
+        const size_t equals = word.find('=');
+        if (word.substr(0, equals) != name) continue;
+        const int number = std::atoi(word.c_str() + equals + 1u);
+        std::memcpy(out, &number, 4u);
+        found = 1;
+    }
+    return found;
+}
+uintptr_t kpi_ml_io_map(uint64_t pa, uint64_t) {
+    return reinterpret_cast<uintptr_t>(model::g_ram + (pa - model::kRam));
+}
+IOBufferMemoryDescriptor *kpi_IOBufferMemoryDescriptor_withOptions(IOOptionBits, size_t n, size_t) {
+    if (model::g_ram_used + n > sizeof(model::g_ram)) return nullptr;
+    auto *p = model::g_ram + model::g_ram_used;
+    model::g_ram_used += n;
+    return reinterpret_cast<IOBufferMemoryDescriptor *>(p);
+}
+void *kpi_IOBufferMemoryDescriptor_getBytesNoCopy(IOBufferMemoryDescriptor *b) {
+    return b;
+}
+IOReturn kpi_IOGeneralMemoryDescriptor_prepare(IOMemoryDescriptor *, IODirection) {
+    return 0;
+}
+IOReturn kpi_IOGeneralMemoryDescriptor_complete(IOMemoryDescriptor *, IODirection) {
+    return 0;
+}
+addr64_t kpi_IOGeneralMemoryDescriptor_getPhysicalSegment(IOMemoryDescriptor *m, IOByteCount, IOByteCount *n,
+                                                          IOOptionBits) {
+    *n = sizeof(model::g_ram);
+    return model::kRam + static_cast<uint64_t>(reinterpret_cast<uint8_t *>(m) - model::g_ram);
+}
+void kpi_OSObject_release(const OSObject *) {}
+const IORegistryPlane *kpi_IORegistryEntry_getPlane(const char *) {
+    return reinterpret_cast<const IORegistryPlane *>(model::g_ram);
+}
+IORegistryEntry *kpi_IORegistryEntry_fromPath(const char *path, const IORegistryPlane *, char *, int *,
+                                              IORegistryEntry *) {
+    return model::g_node == path ? reinterpret_cast<IORegistryEntry *>(model::g_ram) : nullptr;
+}
+}
+
+using model::g_node;
+using model::logged;
+
+static void healthy() {
+    model::reset();
+    model::hand_over(40u, 47000, 42000);
+    CHECK(!model::run(1u));
+    CHECK(model::duty() == 255u && logged("calibration from Linux: ok") && logged("fan at full speed: ok"));
+    CHECK(model::g_chip[7u << 16 | 0x58u << 8 | 1u] == 0u && model::g_chip[7u << 16 | 0x5Au << 8 | 1u] == 0u);
+    CHECK(logged("amplifier 0x58 was on (0x7), now off") && logged("second charger: off"));
+    CHECK(model::reg(safety::kHandoverPhys) == 0u && model::reg(safety::kHandoverPhys + 24u) == 0u); /* taken */
+    model::reset();
+    model::hand_over(40u, 47000, 42000);
+    CHECK(!model::run(3600u));
+    CHECK(model::duty() == 77u && model::g_halts == 0u && !safety::g.suspect && safety::g.fan_repairs == 0u);
+    /* The watchdog may go on for a minute, not until the end of the run. */
+    CHECK(model::log64(RL_LAST) > model::g_now_us + 55000000u && model::log64(RL_LAST) < model::g_now_us + 61000000u);
+    CHECK(model::g_i2c_writes == 2u); /* the two amplifiers */
+    CHECK((model::g_pmic[0x0D0Au] & 0x8009u) == 0u && model::g_pmic[0x1108u] == 0u);
+    /* The other pins and channels are as they were. */
+    CHECK(model::reg(model::kGpio + 0x420u) == 0x11111111u);
+    /* Somebody stops the fan: it comes back. */
+    model::reg(model::kPwm) = 0u;
+    model::reg(model::kInfra + 0x90u) |= FAN_GATE_BITS;
+    model::run(2u);
+    CHECK(model::duty() == 255u && logged("fan set up again: ok"));
+}
+
+static void calibration() {
+    /* None, and one that does not fit: never cooler than it is, and the fan stays at full speed. */
+    for (const int what : {0, 1, 2}) {
+        model::reset();
+        model::g_soc_mc = 50000;
+        if (what == 1) model::hand_over(1u, 50000, 41000);  /* reads 30.5 C: cooler than the board, almost */
+        if (what == 2) model::hand_over(40u, 80000, 41000); /* Linux had 80 C a moment ago */
+        CHECK(!model::run(600u));
+        CHECK(model::duty() == 255u && model::g_halts == 0u);
+        if (what != 0) CHECK(safety::g.compared);
+        if (what == 0) CHECK(logged("none, Linux passed none") && logged("at most 60"));
+        if (what == 2) CHECK(safety::g.suspect && logged("fell by more than 20 C") && logged("at most 60"));
+        if (what == 1) CHECK(!safety::g.suspect || logged("cooler than the board"));
+        /* and the limit then comes 10.5 C early, never late */
+        model::g_soc_mc = 95000;
+        if (what != 1) CHECK(model::run(5u) && logged("the chip is too hot"));
+    }
+}
+
+static void faults() {
+    using Fault = std::function<void()>;
+    struct Case {
+        const char *log;
+        uint32_t within_s;
+        Fault fault;
+    };
+    const Case cases[] = {
+        {"the chip is too hot", 3u, [] { model::g_soc_mc = 106000; }},
+        {"no temperature sensor works", 125u, [] { model::g_lvts_dead = model::g_adc_dead = true; }},
+        {"no temperature sensor works", 145u, [] { model::g_lvts_frozen = model::g_adc_dead = true; }},
+        {"the board is too hot", 5u, [] { model::g_board_raw = 540; }},
+        {"the battery is low", 15u, [] { model::g_mv = 3400; }},
+        {"the battery is nearly flat", 5u, [] { model::g_mv = 3200; }},
+        {"the battery voltage cannot be read", 340u, [] { model::g_pmic_dead = true; }},
+        {"the battery is charged too far", 25u,
+         [] {
+             model::g_mv = 4380;
+             model::g_current = 200;
+             model::g_chip[3u << 16 | 0x1Au << 8 | 1u] = 0x9Bu;
+         }},
+    };
+    for (const Case &c : cases)
+        for (const bool hangs : {false, true}) {
+            model::reset();
+            model::hand_over(40u, 47000, 42000);
+            CHECK(!model::run(60u));
+            CHECK(model::duty() < 255u);
+            c.fault();
+            model::g_reboot_hangs = hangs;
+            const uint64_t start = model::g_now_us;
+            CHECK(model::run(c.within_s + (hangs ? 62u : 0u)));
+            CHECK(logged(c.log) && logged("microSD idle, USB stopped, amplifiers off"));
+            CHECK(model::duty() == 255u && model::g_halts == 1u && model::g_reboots == (hangs ? 0u : 1u));
+            if (hangs) CHECK(logged("cutting the power") && model::g_now_us - start > 14000000u);
+        }
+    /* One kind of sensor alone does not stop anything, but the fan is at full speed. */
+    for (const int which : {0, 1, 2}) {
+        model::reset();
+        model::hand_over(40u, 47000, 42000);
+        model::run(60u);
+        (which == 0 ? model::g_lvts_dead : which == 1 ? model::g_adc_dead : model::g_lvts_frozen) = true;
+        CHECK(!model::run(1800u) && model::duty() == 255u);
+    }
+    /* A single dead sensor of the CPU counts, one of the camera does not. */
+    model::reset();
+    model::hand_over(40u, 47000, 42000);
+    model::reg(safety::kLvtsSocPhys + 0x200u) = 0x201u;
+    CHECK(!model::run(120u) && model::duty() == 77u);
+    model::reg(safety::kLvtsCpuPhys + 0x200u) = 0x207u;
+    CHECK(!model::run(20u) && model::duty() == 255u);
+    /* What cannot be stopped is said, and does not keep the power on. */
+    model::reset();
+    model::g_idle_storage = false;
+    model::g_mv = 3200;
+    CHECK(model::run(20u) && logged("microSD NOT IDLE"));
+}
+
+static void amplifiers() {
+    model::reset();
+    model::g_stuck_amplifier = true;
+    model::run(1u);
+    CHECK(logged("AMPLIFIER 0x5a NOT CONFIRMED OFF (0x7)") && logged("trying again later"));
+    model::g_stuck_amplifier = false;
+    model::run(60u);
+    CHECK(model::g_chip[7u << 16 | 0x5Au << 8 | 1u] == 0u && safety::g.amplifiers_done);
+    model::reset();
+    model::g_no_ack = true;
+    CHECK(!model::run(60u) && !safety::g.amplifiers_done && logged("second charger: no answer"));
+    /* A bus that Linux never set up is left alone. */
+    model::reset();
+    model::reg(0x11D03020u) = 0u;
+    CHECK(!model::run(30u) && logged("I2C7 is not usable") && model::g_i2c_writes == 0u);
+    /* And one that somebody else keeps: no waiting for ever. */
+    model::reset();
+    mt6893_i2c::g_state.bus[2].taken = 1u;
+    CHECK(!model::run(30u) && logged("I2C7 stayed busy"));
+}
+
+static void arguments() {
+    model::reset("malum_safety=0");
+    CHECK(!model::run(10u) && model::g_thread == nullptr && model::duty() == 255u);
+    CHECK(model::g_chip[7u << 16 | 0x58u << 8 | 1u] == 0u && logged("NO PROTECTION"));
+    model::reset("malum_safety=2");
+    model::g_soc_mc = 120000;
+    CHECK(!model::run(300u) && model::g_halts == 0u && logged("WOULD POWER OFF: the chip is too hot"));
+    CHECK(model::duty() == 255u);
+    model::reset("malum_safety_c=80 malum_safety_mv=3600");
+    model::hand_over(40u, 47000, 42000);
+    model::run(30u);
+    model::g_soc_mc = 81000;
+    CHECK(model::run(5u));
+    /* The faults that can be tried on the device. */
+    const char *const said[] = {"the chip is too hot", "the battery is low", "no temperature sensor works",
+                                "the battery voltage cannot be read", "cutting the power"};
+    for (uint32_t sim = 1u; sim <= 5u; ++sim)
+        for (const char *node : {"/arm-io/mt6893-safety", "/arm-io/mt6893-safety-sim"}) {
+            model::reset("malum_safety_sim=" + std::to_string(sim));
+            model::hand_over(40u, 47000, 42000);
+            g_node = node;
+            CHECK(model::run(400u) && logged(said[sim - 1u]));
+        }
+    model::reset("malum_safety_sim=6");
+    model::run(100u);
+    CHECK(logged("the thread stops") && model::log64(RL_LAST) <= model::g_now_us + 61000000u);
+    /* A machine without the node: not one register is touched. */
+    model::reset();
+    model::g_regs.clear();
+    g_node = "";
+    CHECK(!model::run(10u) && model::g_regs.empty() && model::g_log.empty() && safety::amplifiers_off(1u));
+    /* The run limit still counts, and a run without watchdog restarts gets none. */
+    model::reset();
+    model::set_log64(RL_LAST, model::g_now_us + 10000000u);
+    const uint64_t limit = model::log64(RL_LAST);
+    model::run(30u);
+    CHECK(model::log64(RL_LAST) == limit);
+    model::reset();
+    model::set_log64(RL_WDT_PA, 0u);
+    model::set_log64(RL_LAST, 0u);
+    model::run(30u);
+    CHECK(model::log64(RL_LAST) == 0u);
+}
+
+int main() {
+    healthy();
+    calibration();
+    faults();
+    amplifiers();
+    arguments();
+    if (g_failures == 0) std::puts("mt6893 safety driver: ok");
+    return g_failures != 0;
+}
