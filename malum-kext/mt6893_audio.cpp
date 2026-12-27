@@ -1,7 +1,7 @@
 /* Audio of the MT6893 (Retroid Pocket 4 Pro) for CoreAudio: an IOAudioDevice with two engines, the speakers and the
  * microphone. They are separate so that playing music does not switch the microphone on.
  *
- * The hardware is not driven yet. With the boot argument mt6893_audio_sim=1 the device appears on a simulation: the
+ * The hardware is not driven yet. With the boot argument malum_audio_sim=1 the device appears on a simulation: the
  * position comes from the system clock, output ends in memory and the microphone hears a sine. Without it nothing here
  * runs. The IOAudioFamily part follows hdmi_audio_engine.cpp. */
 
@@ -474,9 +474,9 @@ bool make_classes() noexcept {
 
 bool register_service() noexcept {
     uint32_t simulate = 0u, wanted = 0u;
-    if (!kpi_PE_parse_boot_argn("mt6893_audio_sim", &simulate, sizeof(simulate)) || simulate != 1u)
+    if (!kpi_PE_parse_boot_argn("malum_audio_sim", &simulate, sizeof(simulate)) || simulate != 1u)
         return false;
-    g_cap = speaker_cap(wanted, kpi_PE_parse_boot_argn("mt6893_audio_cap", &wanted, sizeof(wanted)));
+    g_cap = speaker_cap(wanted, kpi_PE_parse_boot_argn("malum_audio_cap", &wanted, sizeof(wanted)));
     IOService *resources = kpi_IOService_getResourceService();
     if (!resources || !make_classes()) {
         klog("[MT6893-AUDIO] IOAudioFamily does not fit\n");
