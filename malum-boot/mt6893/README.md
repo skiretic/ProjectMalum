@@ -13,6 +13,8 @@ at EL1, and flashes nothing.
 | `el1_only.py`, `cave.S` | Replaces the kernel's HVC calls and Apple register accesses, and sends its console to RAM and the screen |
 | `loader.S`, `loader.c`, `pack.py` | arm64 Image for kexec: puts the kernel and its boot data in place and starts it |
 | `message.c` | Prints the EL1 shim's messages to the RAM console: instructions it does not know, with program, pc and page |
+| `rotate.c`, `rotate.h` | Copies rectangles of a landscape picture to the portrait panel. No state, usable anywhere |
+| `screen.c`, `screen.h` | Uses it for the kernel's console |
 | `cores.c`, `secondary.c`, `cores.h` | Several cores, and their clocks: the loader's part, the kernelcache's part, and the page of records that both write |
 | `usb_halt.h` | Part of `loader.c`: stops the USB host controller that Linux leaves running |
 | `ramlog.h` | Layout of the RAM console page, with the watchdog's and the display's state |
@@ -31,7 +33,8 @@ at EL1, and flashes nothing.
 | Device: kernel | Boots to Apple's restore environment in user space, from the RAM disk, on one core |
 | Device: watchdog | A healthy run lasts until its limit (300 s: reset at 299 s). A hang with interrupts on and a panic, both made on purpose at 40 s, reset 31 s after the last restart |
 | Device: clock | macOS starts with the time that Linux passed, some seconds behind. It is not kept over a run |
-| Device: screen | The kernel's console text is on the panel, seen by eye and photographed. The panel kept getting new frames until the reset |
+| Device: screen | The kernel's console text is on the panel, seen by eye and photographed, in portrait. The panel kept getting new frames until the reset |
+| Device: landscape | Not tried yet. In QEMU the panel's memory is the turned picture, pixel by pixel, also after a panic and a hang |
 | Device: USB | Apple's xHCI driver runs the port, with interrupts. A hub and a full-speed keyboard behind it enumerate, and key presses reach Apple's HID driver. USB disks have not been tried |
 | `--trace` build | Works on the device. In QEMU it runs until launchd fails, as expected |
 
@@ -67,16 +70,32 @@ the given clock. No other clock or voltage is ever requested, and without the op
 the firmware's state and the measured clock in any case. Nothing watches the temperature while macOS runs, and Linux
 turns its fan off at kexec unless the `shutdown` hook of the `pwm-fan` driver is removed too.
 
+`pack.py --connsys-state` is for test images: the loader prints five power and bus registers that show whether Linux left
+the Wi-Fi and Bluetooth subsystem running. It reads nothing inside that subsystem.
+
 ## Screen
 
 There is no display driver. Linux's display has to be left running: its driver must not shut the pipeline down at kexec,
 so remove the `shutdown` hook of the `mediatek-drm` and `pwm-backlight` platform drivers first, with a small module.
 `loader.c` then checks for the one 750x1334 plane that Linux shows, stops the command engine, points the plane at the
-bootloader's second framebuffer, draws colour bars and describes the buffer in boot_args. The text is upright in
-portrait, with the A, B, X and Y buttons at the bottom. If the display is off, the console is in RAM only.
+bootloader's second framebuffer, 0x7e7a0000, 3008 bytes per row, BGRA. If the display is off, the console is in RAM only.
 
-`pack.py --screen pattern` leaves the colour bars up, `--screen off` does not touch the display. In QEMU the text goes to
-the same address, 0x7e7a0000, 3008 bytes per row, BGRA.
+The panel is 750x1334 and mounted turned. XNU's text painter ignores the rotation it is given, so boot_args describe a
+picture of 1334x750 in RAM instead, and `screen.c` copies it: pixel (x, y) goes to pixel (749 - y, x) of the panel.
+
+- The picture is after the RAM disk and below topOfKernelData, so the kernel never hands out its pages and has it mapped
+  already, cacheable. The panel is mapped write-combined, so there is no cache to clean.
+- The copy happens in `vcputc_options`, before it releases its lock, so cores that print at the same time take turns. A character is on the panel when the call that
+  prints it returns. No timer or thread is involved, so a hang or panic cannot hold back the lines before it. If a panic
+  interrupts the console itself, on any core, its text takes over the lock after 0.1 s.
+- A character copies up to three cells. A full screen scrolls by 12 rows at once, because each scroll copies everything.
+- `read_log.py` prints how many copies there were and what they cost. Panic report, line wraps and escape sequences were
+  tested in QEMU.
+
+`pack.py --screen portrait` lets the kernel draw straight to the panel: upright with the A, B, X and Y buttons at the
+bottom. `--screen pattern` leaves up a landscape test picture: an arrow that points up, red top left, green top right,
+blue bottom left, yellow bottom right. `--screen off` does not touch the display. QEMU has the same picture and panel in
+its memory.
 
 ## Starting from a disk
 
@@ -118,7 +137,7 @@ nodes of the PCIe bridge through which Apple's driver finds the controller. Imag
 The watchdog can wait 31 seconds. The kernel restarts it when it switches threads, at most once a second, so a kernel
 that hangs, spins or panics is reset within 31 seconds. A healthy one is reset at its run limit, 300 seconds after the
 loader started. `pack.py --run-limit SECONDS` changes that; 31 turns the restarts off. `pack.py --test hang:SECONDS` or
-`--test panic:SECONDS` breaks the kernel on purpose.
+`--test panic:SECONDS` breaks the kernel on purpose, `--test panic-console:SECONDS` while it holds the console's lock.
 
 To trace, give both `el1_only.py` and `pack.py` `--trace`. `el1_only.py --trace-calls START:END` also records every call
 made from that range of kernel addresses, `--trace-entry ADDRESS` every entry to one function. Both keep the last 128
