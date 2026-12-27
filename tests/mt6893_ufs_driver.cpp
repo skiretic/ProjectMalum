@@ -927,6 +927,18 @@ const std::vector<std::function<void(ufsmodel::Chip &)>> kNoLink = {
     }
 }
 
+/* The link fails for good during the speed test, which must end. */
+[[maybe_unused]] void bench_ends() {
+    ChipRig r;
+    uint32_t reads = 0;
+    r.m.fault = [&](const uint8_t *u) {
+        return u[16] == 0x28 && ++reads > 20 ? Fault::LinkLost : Fault::None;
+    };
+    r.start(kCold + " malum_ufs_bench=16");
+    CHECK(reads > 20 && drv::g->core.dead && logged("bench: ") && logged("FAILED"));
+    r.clean();
+}
+
 /* A link that keeps failing: lower gears, then the end, so that the device is not reset for ever. */
 [[maybe_unused]] void gives_up() {
     for (const int top : {4, 2, 0}) {
@@ -1247,6 +1259,7 @@ int main() {
 #ifdef TEST_LINK_START
     cold_start();
     gives_up();
+    bench_ends();
     link_restart_reads();
 #else
     no_cold_start();
@@ -1262,6 +1275,7 @@ int main() {
     quiesce();
     cold_start();
     gives_up();
+    bench_ends();
     link_restart();
     buffers();
     chains();

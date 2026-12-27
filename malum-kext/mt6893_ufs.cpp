@@ -551,7 +551,10 @@ void bench_reads(uint64_t total, uint32_t blocks, uint32_t depth) noexcept {
     while ((ok && sent < total) || open != 0u) {
         while (ok && sent < total && open < depth) {
             const int slot = g->core.acquire();
-            if (slot < 0) break;
+            if (slot < 0) {
+                ok = open != 0u; /* none to wait for: the driver has given up */
+                break;
+            }
             seed = seed * 6364136223846793005ULL + 1442695040888963407ULL;
             const uint64_t lba = blocks >= 32u ? sent : (seed >> 33) % (g->core.policy.blocks - blocks);
             const uint64_t bytes = static_cast<uint64_t>(blocks) * kBlockBytes;
@@ -591,9 +594,9 @@ void bench() noexcept {
     if (blocks > g->core.policy.blocks) return;
     platform::ScopedIoLock guard(g->lock);
     for (const uint32_t depth : kDepths)
-        bench_reads(blocks, kMaxBlocks, depth);
+        if (!g->core.dead) bench_reads(blocks, kMaxBlocks, depth);
     for (const uint32_t depth : kSmallDepths)
-        bench_reads(blocks / 64u, 1u, depth);
+        if (!g->core.dead) bench_reads(blocks / 64u, 1u, depth);
 }
 
 /* Null and the policy's window, or why the unit's GPT does not give one. */
