@@ -83,6 +83,8 @@ class TestWifiNative(unittest.TestCase):
     _skywalk_exe: Path
     _sdio_exe: Path
     _link_exe: Path
+    _sim_exe: Path
+    _sim_checked_exe: Path
 
     @classmethod
     def setUpClass(cls) -> None:
@@ -137,6 +139,13 @@ class TestWifiNative(unittest.TestCase):
                 ],
             ),
         ]
+        simulation = [
+            str(TESTS / "wifi_sim_driver.cpp"),
+            *(str(KEXT / f"wifi_{name}.cpp") for name in (
+                "sim_ap", "sim_host", "sim_radio", "radio_join", "native_sae", "native_sae_join", "native_wpa2")),
+        ]
+        builds.append(("sim", simulation))
+        builds.append(("sim_checked", ["-g", "-fsanitize=address,undefined", "-fno-sanitize-recover=all", *simulation]))
         for name, srcs in builds:
             exe = out / name
             proc = subprocess.run([*base, *srcs, "-o", str(exe)], capture_output=True, text=True, check=False)
@@ -158,6 +167,13 @@ class TestWifiNative(unittest.TestCase):
         proc = subprocess.run([str(self._link_exe)], capture_output=True, text=True, check=False)
         self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
         self.assertIn("PASS:", proc.stdout)
+
+    def test_simulated_radio(self) -> None:
+        for exe in (self._sim_exe, self._sim_checked_exe):
+            with self.subTest(exe.name):
+                proc = subprocess.run([str(exe)], capture_output=True, text=True, check=False)
+                self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+                self.assertIn("PASS:", proc.stdout)
 
     def test_skywalk_rx_tx_packets(self) -> None:
         proc = subprocess.run([str(self._skywalk_exe)], capture_output=True, text=True, check=False)
