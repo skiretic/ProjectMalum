@@ -64,6 +64,7 @@ struct Common {
     uint64_t now_us() noexcept { return now_usec(); }
     void sleep_ms(uint32_t ms) noexcept { kpi_IOSleep(ms); }
     void show(const char *big, const char *big2) noexcept {
+        ++hw::jack_notes().step;
         mt6893_guide::banner(big);
         if (*big2 != '\0') mt6893_guide::banner(big2);
     }
@@ -122,10 +123,12 @@ struct SimulatedJack {
     void say(const char *what, uint32_t reg, uint32_t value) noexcept {
         klog("AUDIO TEST: %s: register %#x reads %#x\n", what, reg, value);
     }
-    void say_jack(uint16_t state, uint16_t interrupt, uint16_t status, uint16_t kind,
-                  uint16_t control) noexcept {
-        klog("AUDIO TEST: the jack at %u ms: 26bc=%x 26ac=%x 2334=%x 26ba=%x 268a=%x\n",
-             static_cast<uint32_t>(now_usec() / 1000u), state, interrupt, status, kind, control);
+    void say_jack(uint16_t state, uint16_t interrupt, uint16_t status, uint16_t kind, uint16_t control,
+                  uint32_t repairs) noexcept {
+        const uint32_t ms = static_cast<uint32_t>(now_usec() / 1000u);
+        hw::jack_notes().add(ms, state, repairs);
+        klog("AUDIO TEST: the jack at %u ms: 26bc=%x 26ac=%x 2334=%x 26ba=%x 268a=%x, repairs %u\n", ms,
+             state, interrupt, status, kind, control, repairs);
     }
 };
 
@@ -170,6 +173,9 @@ template <class Out> void run() noexcept {
     }
     Runner<Out> runner(out, g_cap);
     runner.run(kScripts[g_test - 1u]);
+    hw::jack_notes().tell([](const jack::Notes::Note &n) {
+        klog("AUDIO TEST JACK: %u ms, step %u: 26bc=%x, repairs %u\n", n.ms, n.step, n.state, n.repairs);
+    });
 }
 
 /* The gain field needs no lock, so whatever the other thread holds, this ends the sound. Then the amplifiers, for good.

@@ -17,6 +17,7 @@ static void fresh_audio(const char *args, const std::string &property) {
     model::reg(0x10006000u + 0x16Cu) = model::reg(0x10006000u + 0x170u) = 1u << 21;
     hw::g_kernel.have_tuning = hw::g_kernel.muted = false;
     hw::g_kernel.word = mt6893_audio::kDl1WordTop;
+    hw::g_kernel.notes = {};
     std::construct_at(&hw::g_front, hw::g_kernel);
     std::construct_at(&hw::g_path, hw::g_kernel, hw::g_front);
     std::construct_at(&hw::g_capture, hw::g_kernel, hw::g_front);
@@ -189,6 +190,14 @@ static void audio_test() {
         CHECK((model::g_log.find("is set up again") != std::string::npos) ==
               (stuck || (kind == SimChip::Kind::NeedsSetUp && number != 5u && number != 3u && number != 6u)));
         CHECK(!stuck || number != 1u || logged("7 of 12 steps ok"));
+        /* The end of the log alone tells what the detection did: the middle is lost on the device. */
+        const std::string end = model::g_log.substr(model::g_log.rfind("steps ok"));
+        const auto told = [&](const char *what) { return end.find(what) != std::string::npos; };
+        CHECK(end.size() < 6000u && hw::jack_notes().count < mt6893_audio::jack::Notes::kMost);
+        if (number == 7u)
+            CHECK(told("step 1: 26bc=ff, repairs 0") && told("step 2: 26bc=2001, repairs 0") &&
+                  told("step 3: 26bc=2003, repairs 0") && told("step 8: ") &&
+                  told("repairs 2") == (kind == SimChip::Kind::NeedsSetUp));
         CHECK(test::g_silenced == hangs && hw::g_kernel.muted == hangs);
         CHECK((model::g_log.find("AUDIO TEST: STOPPED") != std::string::npos) == (stuck && number >= 7u));
         CHECK((spoke != 0u) == speakers && model::g_chip[left] == 0u && model::g_chip[right] == 0u);

@@ -76,8 +76,29 @@ inline constexpr uint32_t kRawChanges = 100u;
 /* Until its first answer counts. The debounce time is a sixteenth of a second, and it may need several. */
 inline constexpr uint32_t kFirstAnswerUs = 300000u;
 
+/* What a test has seen, to be logged once more at its end: the log that survives the restart has lost its middle by then. */
+struct Notes {
+    static constexpr uint32_t kMost = 64u;
+    struct Note {
+        uint32_t ms;
+        uint16_t state;
+        uint8_t step, repairs;
+    } notes[kMost] = {};
+    uint32_t count = 0u; /* also of those without room */
+    uint8_t step = 0u;
+
+    void add(uint32_t ms, uint16_t state, uint32_t repairs) noexcept {
+        if (count++ < kMost) notes[count - 1u] = {ms, state, step, static_cast<uint8_t>(repairs)};
+    }
+    template <class Say> void tell(Say say) const noexcept {
+        const uint32_t kept = count < kMost ? count : kMost;
+        for (uint32_t i = 0u; i < kept; ++i)
+            say(notes[i]);
+    }
+};
+
 /* `Hw` as in mt6893_audio_path.hpp, and void say_jack(uint16_t state, uint16_t interrupt, uint16_t status, uint16_t kind,
- * uint16_t control), which adds the time. */
+ * uint16_t control, uint32_t repairs), which adds the time. repairs: since the last clear answer. */
 template <class Hw> class Watch {
   public:
     explicit constexpr Watch(Hw &hw) noexcept : hw_(hw) {}
@@ -185,7 +206,7 @@ template <class Hw> class Watch {
         constexpr uint16_t kMore[4] = {kInterrupt, kInterruptStatus, 0x26BAu, 0x268Au};
         for (uint32_t i = 0u; i < 4u; ++i)
             if (!hw_.pmic_read(kMore[i], more[i])) more[i] = 0xFFFFu;
-        hw_.say_jack(value, more[0], more[1], more[2], more[3]);
+        hw_.say_jack(value, more[0], more[1], more[2], more[3], repairs_);
         if (raw && ++lines_ == kRawChanges) hw_.say("the jack: from now on only changes of the answer");
     }
 

@@ -297,7 +297,9 @@ struct Model {
         std::snprintf(line, sizeof(line), "%s: %#x %#x\n", what, reg, value);
         log += line;
     }
-    void say_jack(uint16_t state, uint16_t, uint16_t, uint16_t, uint16_t) { say("the jack", 0x26BC, state); }
+    void say_jack(uint16_t state, uint16_t, uint16_t, uint16_t, uint16_t, uint32_t) {
+        say("the jack", 0x26BC, state);
+    }
     bool logged(const char *what) const { return log.find(what) != std::string::npos; }
 
     class Amplifier {
