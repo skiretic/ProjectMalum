@@ -62,6 +62,7 @@ class Target:
     mpidr_shift: int = 8  # core N is MPIDR N << this
     clock_sram: int = 0  # requests to the CPU clock firmware, cores.h
     msdc1: tuple[int, int, int, int] | None = None  # microSD: controller, size, top registers, size
+    connsys: bool = False  # the radio subsystem, for malum-kext/mt6893_connsys.cpp
     xhci: int | None = None  # the USB port's controller, for --usb
     pcie: tuple[int, int, int, int, int, int] | None = None  # ECAM, size, memory window, size, MSI frame, its first interrupt
 
@@ -73,7 +74,7 @@ TARGETS = {
                       "-DXHCI_PA=0x11200000UL", "-DIPPC_PA=0x11203E00UL", "-DINFRA_PA=0x10001000UL",
                       "-DTOPCK_PA=0x10000000UL"),
                      ('-DPSCI="smc"', "-DMONITOR_MPIDR=0x100UL"), clock_sram=0x0011BC00,
-                     msdc1=(0x11240000, 0x1000, 0x11E10000, 0x1000), xhci=0x11200000),
+                     msdc1=(0x11240000, 0x1000, 0x11E10000, 0x1000), connsys=True, xhci=0x11200000),
     "qemu": Target(62_500_000, 0x08000000, (0x08000000, 0x10000, 0x080A0000, 0),
                    (f"-DWDT_PA={QEMU_WDT_PA:#x}UL",),
                    ('-DPSCI="hvc"', "-DMONITOR_MPIDR=1UL"), psci_smc=False, mpidr_shift=0),
@@ -153,6 +154,12 @@ def device_tree(raw: bytes, t: Target, cores: int, tc_size: int, rd_size: int, r
         dt.set(path, "compatible", b"malum,mt6893-msdc\0")
         regs, regs_size, top, top_size = t.msdc1
         dt.set(path, "reg", struct.pack("<QQQQ", regs - t.io_base, regs_size, top - t.io_base, top_size))
+    if t.connsys:  # says only that it exists: malum-kext/mt6893_connsys_regs.hpp has the addresses
+        path = io + "/mt6893-connsys"
+        dt.nodes[path], dt.children[path] = {}, []
+        dt.children[io].append(path)
+        dt.set(path, "name", b"mt6893-connsys\0")
+        dt.set(path, "compatible", b"malum,mt6893-connsys\0")
     if t.xhci and usb_frame_va:
         # The bridge that malum-kext/mt6893_usb.cpp emulates: a page of the kext as configuration space and MSI frame,
         # and a window of one BAR (apple_usb_bridge.hpp) over the controller.
