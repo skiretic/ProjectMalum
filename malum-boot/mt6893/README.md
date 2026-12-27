@@ -132,14 +132,16 @@ python3 malum-boot/mt6893/pack.py --kernel build/work/vma2_mt_el1.img --trustcac
 `kexec -s -l macos-mt6893.img --command-line="macos.time=$(date +%s)" && systemctl kexec`. Without `macos.time`
 the clock starts at the time of the build. Then, once Linux is back, `python3 read_log.py`.
 
-Linux's shutdown stops the fan and cuts its power. `loader.c` turns it on again at full speed. The kext slows it down if
+Linux's shutdown stops the fan and cuts its power. `loader.c` turns it on again, and the kext drives it if
 it can trust the temperature sensors, for which it needs a value from the chip's fuses that only Linux has:
 
 ```bash
 kexec -s -l macos-mt6893.img --command-line="macos.time=$(date +%s) $(python3 thermal_handover.py)" && systemctl kexec
 ```
 
-Without it the fan stays at full speed. The value belongs to one device; do not publish it. What the kext does with it is in
+The fan starts at 30 % if this record is whole, all of the chip is below 50 C and the board below 42 C, else at full speed.
+Without the record it stays there. `--fan-max 40` makes a quiet image for a short test: nothing, not even heat or a failed
+sensor, makes the fan faster, so give it a short `--run-limit`. The value belongs to one device; do not publish it. What the kext does with it is in
 [malum-kext](../../malum-kext/README.md#mt6893). Not run on the device yet.
 
 For USB, build the kext first and give `pack.py` its `build/mt6893-kext/usb.json` with `--usb`: that adds the device tree

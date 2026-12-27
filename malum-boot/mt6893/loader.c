@@ -5,7 +5,6 @@
 #include "ramlog.h"
 #include "rotate.h"
 #include "screen.h"
-#include "../../malum-kext/mt6893_fan_regs.h"
 
 struct part { uint64_t offset, dest, size; };       /* offset from _start */
 struct table {
@@ -153,47 +152,19 @@ const uint8_t *command_line(uint64_t fdt, const char *key) {
     return 0;
 }
 
-static int hex_digit(uint8_t c) {
-    return c >= '0' && c <= '9' ? c - '0' : c >= 'a' && c <= 'f' ? c - 'a' + 10 : -1;
-}
+#include "fan.h"
 
 /* "macos.thermal=" is a record from thermal_handover.py, in hexadecimal. The kext checks it (mt6893_safety_proto.hpp);
  * here it only gets to where the kext looks, behind the clock page. After set_clock(), which clears that memory. */
 static void pass_thermal(uint64_t fdt) {
     const uint64_t to = RTC_PA + 0x2000;
-    const uint8_t *p = command_line(fdt, "macos.thermal=");
-    uint64_t n = 0;
-    for (; p && n < 0x70 && hex_digit(p[0]) >= 0 && hex_digit(p[1]) >= 0; ++n, p += 2)
-        *(volatile uint8_t *)(to + 16 + n) = (uint8_t)(hex_digit(p[0]) << 4 | hex_digit(p[1]));
+    uint8_t record[0x70];
+    const uint64_t n = thermal_record(fdt, record);
+    for (uint64_t i = 0; i < n; ++i) *(volatile uint8_t *)(to + 16 + i) = record[i];
     *(volatile uint64_t *)(to + 8) = n;
     *(volatile uint64_t *)to = 0x444e483339383654ULL;   /* "T6893HND" */
     puts_("[loader] thermal record: "); hex(n); puts_(" bytes\n");
 }
-
-#ifdef FAN
-/* Linux's shutdown has stopped the fan and cut its power. Full speed until the kext knows better. */
-static void start_fan(void) {
-    REG(FAN_TOPCKGEN_PA + FAN_MUX_CLEAR) = FAN_MUX_BITS;
-    REG(FAN_TOPCKGEN_PA + FAN_MUX_UPDATE) = FAN_MUX_UPDATE_BIT;
-    REG(FAN_INFRA_PA + FAN_GATE_RUN) = FAN_GATE_BITS;
-    __asm__ volatile("dsb sy");
-    if (REG(FAN_INFRA_PA + FAN_GATE_STATUS) & FAN_GATE_BITS) { puts_("[loader] the fan's clocks do not start\n"); return; }
-    puts_("[loader] fan from Linux: power "); hex(REG(FAN_GPIO_PA + FAN_POWER_OUT) & FAN_POWER_BIT);
-    puts_(" channels "); hex(REG(FAN_PWM_PA + FAN_PWM_ENABLE)); puts_(" control "); hex(REG(FAN_PWM_PA + FAN_PWM_CONTROL));
-    puts_(" period "); hex(REG(FAN_PWM_PA + FAN_PWM_PERIOD)); puts_(" duty "); hex(REG(FAN_PWM_PA + FAN_PWM_DUTY));
-    REG(FAN_GPIO_PA + FAN_POWER_OUT) |= FAN_POWER_BIT;
-    REG(FAN_GPIO_PA + FAN_POWER_DIR) |= FAN_POWER_BIT;
-    REG(FAN_GPIO_PA + FAN_POWER_MODE) &= ~FAN_POWER_MODE_MASK;
-    REG(FAN_GPIO_PA + FAN_PIN_MODE) = (REG(FAN_GPIO_PA + FAN_PIN_MODE) & ~FAN_PIN_MODE_MASK) | FAN_PIN_MODE_PWM;
-    REG(FAN_PWM_PA + FAN_PWM_ENABLE) |= FAN_PWM_CHANNEL;
-    REG(FAN_PWM_PA + FAN_PWM_CRYSTAL) = 0;
-    REG(FAN_PWM_PA + FAN_PWM_CONTROL) = FAN_PWM_CONTROL_VALUE;
-    REG(FAN_PWM_PA + FAN_PWM_PERIOD) = FAN_PERIOD_TICKS - 1;
-    REG(FAN_PWM_PA + FAN_PWM_DUTY) = FAN_PERIOD_TICKS - 1;
-    __asm__ volatile("dsb sy");
-    puts_("; now full, duty "); hex(REG(FAN_PWM_PA + FAN_PWM_DUTY)); put('\n');
-}
-#endif
 
 /* The page that stands in for a PL031: ApplePL031RTC reads the time from +0 when it starts. */
 static void set_clock(uint64_t fdt, uint64_t start, uint64_t freq) {
@@ -352,7 +323,7 @@ void loader_main(uint64_t base, uint64_t fdt) {
     puts_(" MIDR "); hex(midr); puts_(" MPIDR "); hex(mpidr); puts_(" timer "); hex(freq); put('\n');
     if (el >> 2 != 1) stop("not at EL1");
 #ifdef FAN
-    start_fan();
+    start_fan(fdt);
 #endif
     if (payload.magic != LOG_MAGIC || payload.count > 8) stop("no payload table");
 #ifdef XHCI_PA
