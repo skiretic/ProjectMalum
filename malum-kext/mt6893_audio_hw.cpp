@@ -248,12 +248,20 @@ jack::State plug() noexcept {
     return g_path.plug();
 }
 
+bool look_at_jack() noexcept {
+    Turn turn;
+    if (!g_open || __atomic_load_n(&g_ended, __ATOMIC_ACQUIRE)) return false;
+    g_path.look_at_jack();
+    return true;
+}
+
 jack::Notes &jack_notes() noexcept {
     return g_kernel.notes;
 }
 
 bool set_up_jack() noexcept {
     Turn turn;
+    if (__atomic_load_n(&g_ended, __ATOMIC_ACQUIRE)) return false;
     return g_path.set_up_jack();
 }
 

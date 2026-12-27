@@ -98,15 +98,25 @@ struct Model {
         frame = static_cast<uint32_t>(read % kRingFrames);
         return on[record];
     }
-    bool forgets = false;
+    /* The detection: Deaf misses the plugs that go in after the first, until it is set up again. Dead: also then. */
+    enum class Hears { All, Deaf, Dead } hears = Hears::All;
+    uint32_t set_ups = 0u, plugs = 0u;
     bool set_up_jack() {
-        if (forgets) now = next = kEmpty;
+        CHECK(!sounds);
+        ++set_ups;
         pass(300000u);
+        if (us - asked > 1500000u && hears != Hears::Dead) now = next;
+        return true;
+    }
+    bool look() {
+        CHECK(!on[0] && !on[1]);
         return true;
     }
     jack::State plug() {
-        if (us - asked > 1500000u) now = next;
-        return now;
+        if (us - asked <= 1500000u || now == next) return now;
+        if (next == kPlugged && plugs != 0u && hears != Hears::All) return now;
+        plugs += next == kPlugged;
+        return now = next;
     }
     uint64_t now_us() { return us; }
     void alive(bool now_sounds) {
@@ -183,7 +193,10 @@ static void scripts() {
         CHECK(s.count <= 32u);
         for (uint32_t i = 0; i < s.count; ++i) {
             CHECK(s.steps[i].level <= 16u && s.steps[i].seconds != 0u);
-            CHECK((s.steps[i].what != Do::Cut && s.steps[i].what != Do::Hang) || i + 1u == s.count);
+            CHECK(s.steps[i].what != Do::Cut || i + 1u == s.count);
+            CHECK(s.steps[i].what != Do::Hang || i + 1u == s.count || s.steps[i + 1u].what == Do::Look);
+            CHECK(s.steps[i].what != Do::Look || s.steps[i - 1u].what == Do::Look ||
+                  s.steps[i - 1u].what == Do::Hang);
         }
     }
     for (uint32_t gain = 0; gain <= 9000u; gain += 500u)
@@ -261,8 +274,8 @@ static void in_one_go() {
         for (uint32_t i = 0;; ++i)
             if (!std::strcmp(kScripts[test - 1u].steps[i].big, big)) return static_cast<int>(i) + 1;
     };
-    for (const auto &[test, refuses, last] : {std::tuple{7u, "ALL CLEAN", 17},
-                                              {7u, "TAKE THEM OFF", 25},
+    for (const auto &[test, refuses, last] : {std::tuple{7u, "ALL CLEAN", 9},
+                                              {7u, "TAKE THEM OFF", 17},
                                               {8u, "ALL CLEAN", 8},
                                               {8u, "IF THEY WERE", 10}}) {
         Model m;
@@ -273,16 +286,35 @@ static void in_one_go() {
         for (const Model::Heard &h : m.heard)
             CHECK(test == 7u || std::abs(h.left) <= 2000 << 15);
     }
-    Model blind; /* the detection does not see the plug go out */
-    blind.refuses = "PULL OUT";
-    play(blind, 7u);
-    CHECK(blind.logged("STOPPED, something before PLUG IN NOT ON EARS") && sound_of(blind, 9).frames == 0u);
-    for (const Model::Heard &h : blind.heard)
+    Model nobody; /* no headphones at all: not one tone */
+    nobody.refuses = "PLUG IN";
+    play(nobody, 7u);
+    CHECK(nobody.logged("step 1, PLUG IN NOT ON EARS: NOT OK") && nobody.logged("STOPPED"));
+    for (const Model::Heard &h : nobody.heard)
         CHECK(h.left == 0 && h.right == 0);
-    Model reset; /* the detection says "empty" with the plug in after its set-up */
-    reset.forgets = true;
-    play(reset, 7u);
-    CHECK(reset.logged("step 7, LEAVE IT IN : NOT OK") && reset.logged("STOPPED"));
+    CHECK(!nobody.muted && nobody.number - 1 == 1);
+    /* As on the handheld: plugs are missed until a set-up. Every sound comes, and the end tells it. */
+    Model deaf;
+    deaf.hears = Model::Hears::Deaf;
+    play(deaf, 7u);
+    CHECK(deaf.muted && deaf.number == 26 - 1 && deaf.logged("seen only after a new set-up"));
+    CHECK(deaf.logged("22 of 25 steps ok") && deaf.logged("step 21, PLUG IN ONE: NOT OK") &&
+          deaf.logged("step 25, PLUG IN THREE: NOT OK") && !deaf.logged("MISSED"));
+    for (uint32_t i = 0; i < kScripts[6].count; ++i)
+        CHECK((sound_of(deaf, static_cast<int>(i) + 1).frames != 0u) == (kScripts[6].steps[i].level != 0u));
+    Model dead; /* and nothing helps: the second part does not start */
+    dead.hears = Model::Hears::Dead;
+    play(dead, 7u);
+    CHECK(dead.logged("STOPPED, something before PLUG IN NOT ON EARS"));
+    CHECK(!dead.muted && dead.us < 300000000u);
+    Model good; /* how long it takes somebody who needs two seconds each time */
+    play(good, 7u);
+    CHECK(good.logged("25 of 25 steps ok") && good.set_ups == 0u && good.us < 110000000u);
+    /* The guard does nothing: no step after that. */
+    Model alone;
+    alone.guarded = false;
+    play(alone, 7u);
+    CHECK(alone.logged("DID NOTHING") && alone.logged("STOPPED, something before PULL OUT ONE"));
 }
 
 static void hang() {

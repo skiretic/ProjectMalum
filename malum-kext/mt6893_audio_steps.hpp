@@ -10,6 +10,7 @@
  *   void alive(bool sounds);         at every turn; Guard watches it from another thread
  *   bool silenced();                 Guard has fired
  *   bool set_up_jack();              from the beginning, as at the start of the machine; not with the speakers on
+ *   bool look();                     instead of tick() while nothing plays: only the jack
  *   jack::State plug();  uint64_t now_us();  void sleep_ms(uint32_t);
  *   void show(const char *big, const char *big2);  void say(const char *format, ...) */
 
@@ -26,7 +27,8 @@ enum class Do : uint8_t {
     PlugBeep, /* the same with short tones */
     Beep,     /* short tones, and the jack stays as wanted */
     Cut,      /* the tone, and after a second the stop of a halt, which is for good: last */
-    Hang, /* the tone, and after a second this thread does nothing for five: Guard must end the tone. Last, too */
+    Hang, /* the tone, and after a second this thread does nothing for so long: Guard must end the tone. Then only Look */
+    Look, /* without a stream: until the jack is as wanted. Help from set_up_jack() comes late, and counts as a failure */
     Record,
     SetUp, /* the plug detection is set up again, with the plug in: it must never look empty */
 };
@@ -115,35 +117,35 @@ inline constexpr Step kHang[] = {
     {"TONE STOPS", "AFTER A MOMENT", Do::Hang, 5u, 16u},
 };
 
-/* Everything for headphones in one run. Whoever does nothing when asked "all clean" ends it. */
+/* Everything for headphones in one run, the sound first. A plug that is not seen gets a new set-up of the detection, so
+ * that it holds nothing back; whether the detection sees each by itself is the business of the end. Whoever does not pull
+ * out when asked "all clean" ends the run, and the last tone waits until nobody has them on: pulled out and put in again. */
 inline constexpr Step kAllHeadphones[] = {
-    {"NOTHING IN", "THE JACK", Do::Plug, 60u, 0u, kBoth, kEmpty},
-    {"PLUG IN", "ONE", Do::Plug, 60u, 0u, kBoth, kPlugged},
-    {"PULL OUT", "ONE", Do::Plug, 45u, 0u, kBoth, kEmpty},
-    {"PLUG IN", "TWO", Do::Plug, 45u, 0u, kBoth, kPlugged},
-    {"PULL OUT", "TWO", Do::Plug, 45u, 0u, kBoth, kEmpty},
-    {"PLUG IN", "THREE", Do::Plug, 45u, 0u, kBoth, kPlugged},
-    {"LEAVE IT IN", "", Do::SetUp, 3u, 0u, kBoth, kPlugged},
-    {"PULL OUT", "THREE", Do::Plug, 45u, 0u, kBoth, kEmpty},
-    {"PLUG IN", "NOT ON EARS", Do::Plug, 45u, 0u, kBoth, kPlugged, true},
-    {"ANY CLICK", "NOT ON EARS", Do::Off, 2u},
-    {"ANY CLICK", "NOT ON EARS", Do::Play, 3u, 0u, kBoth, kPlugged},
-    {"TONE A", "NOT ON EARS", Do::Coarse, 3u, 16u},
-    {"PAUSE", "", Do::Play, 2u},
-    {"TONE B", "NOT ON EARS", Do::Play, 3u, 4u},
-    {"PAUSE", "", Do::Play, 2u},
-    {"TONE C", "NOT ON EARS", Do::Play, 3u, 16u},
+    {"PLUG IN", "NOT ON EARS", Do::Plug, 60u, 0u, kBoth, kPlugged},
+    {"ANY CLICK", "NOT ON EARS", Do::Off, 2u, 0u, kBoth, jack::State::Unknown, true},
+    {"ANY CLICK", "NOT ON EARS", Do::Play, 2u, 0u, kBoth, kPlugged},
+    {"TONE A", "NOT ON EARS", Do::Coarse, 2u, 16u},
+    {"PAUSE", "", Do::Play, 1u},
+    {"TONE B", "NOT ON EARS", Do::Play, 2u, 4u},
+    {"PAUSE", "", Do::Play, 1u},
+    {"TONE C", "NOT ON EARS", Do::Play, 2u, 16u},
     {"ALL CLEAN", "THEN PULL OUT", Do::Plug, 30u, 0u, kBoth, kEmpty},
-    {"PLUG IN", "PUT THEM ON", Do::Plug, 45u, 0u, kBoth, kPlugged, true},
-    {"PUT THEM ON", "", Do::Play, 6u},
-    {"LEFT", "", Do::Play, 3u, 16u, kLeft},
-    {"PAUSE", "", Do::Play, 2u},
-    {"RIGHT", "", Do::Play, 3u, 16u, kRight},
-    {"PAUSE", "", Do::Play, 2u},
-    {"BOTH", "", Do::Play, 3u, 16u},
-    {"TAKE THEM OFF", "AND PULL OUT", Do::Plug, 60u, 0u, kBoth, kEmpty},
-    {"PLUG IN", "NOT ON EARS", Do::Plug, 60u, 0u, kBoth, kPlugged, true},
-    {"TONE STOPS", "AFTER A MOMENT", Do::Hang, 5u, 16u},
+    {"PLUG IN", "THEN PUT ON", Do::Plug, 45u, 0u, kBoth, kPlugged, true},
+    {"PUT THEM ON", "", Do::Play, 5u},
+    {"LEFT", "", Do::Play, 2u, 16u, kLeft},
+    {"PAUSE", "", Do::Play, 1u},
+    {"RIGHT", "", Do::Play, 2u, 16u, kRight},
+    {"PAUSE", "", Do::Play, 1u},
+    {"BOTH", "", Do::Play, 2u, 16u},
+    {"TAKE THEM OFF", "AND PULL OUT", Do::Plug, 45u, 0u, kBoth, kEmpty},
+    {"PLUG IN", "NOT ON EARS", Do::Plug, 45u, 0u, kBoth, kPlugged, true},
+    {"TONE STOPS", "AFTER A MOMENT", Do::Hang, 4u, 16u},
+    {"PULL OUT", "ONE", Do::Look, 20u, 0u, kBoth, kEmpty, true},
+    {"PLUG IN", "ONE", Do::Look, 20u, 0u, kBoth, kPlugged},
+    {"PULL OUT", "TWO", Do::Look, 20u, 0u, kBoth, kEmpty},
+    {"PLUG IN", "TWO", Do::Look, 20u, 0u, kBoth, kPlugged},
+    {"PULL OUT", "THREE", Do::Look, 20u, 0u, kBoth, kEmpty},
+    {"PLUG IN", "THREE", Do::Look, 20u, 0u, kBoth, kPlugged},
 };
 /* With malum_audio_cap=8000: first at most a quarter of that. "Clean" is said with the plug, which must switch the speakers
  * off, too. */
@@ -248,6 +250,7 @@ template <class Out> class Runner {
                 stopped = true;
                 break;
             }
+            if (over_ && s.what != Do::Look) break;
             out_.show(s.big, s.big2);
             ran = i + 1u;
             const bool ok = step(s, ran);
@@ -273,6 +276,8 @@ template <class Out> class Runner {
     /* If it is as wanted from the start, the step before has gone wrong. Then the text stays long enough to follow it. */
     static constexpr uint32_t kUnmovedMs = 5000u;
     static constexpr uint32_t kLoud = 1u << 21;
+    /* A plug that is not seen for so long: the detection is set up again, and once more after each kHelpAgainMs. */
+    static constexpr uint32_t kHelpMs = 6000u, kLookHelpMs = 14000u, kHelpAgainMs = 4000u;
 
     bool begin(bool record) noexcept {
         bool &on = record ? recording_ : playing_;
@@ -359,6 +364,7 @@ template <class Out> class Runner {
             out_.sleep_ms(length_ms);
             return true;
         }
+        if (s.what == Do::Look) return look(s, start, length_ms);
         const bool record = s.what == Do::Record, waits = s.what == Do::Plug || s.what == Do::PlugBeep;
         if (!begin(record)) {
             dead_ = true;
@@ -375,6 +381,7 @@ template <class Out> class Runner {
         uint32_t changes = number != 1u && first != plug_, right_since = 0u, now_ms = 0u;
         uint64_t frames = 0u;
         bool right = false, done = false;
+        uint32_t help_at = s.what == Do::Plug && s.want == kPlugged ? kHelpMs : ~0u;
         late_ = peak_ = heard_ = 0u;
         sum_ = 0u;
         /* The ring is silent now: see the end. Whatever happened to the position during the writing on the panel is over. */
@@ -408,6 +415,15 @@ template <class Out> class Runner {
                 out_.say("AUDIO TEST: the jack is %s after %u ms\n", name_of(state), now_ms);
             }
             last = plug_ = state;
+            if (state == kEmpty && now_ms >= help_at) { /* the ring holds only silence in such a step */
+                const bool set_up = out_.set_up_jack();
+                now_ms = static_cast<uint32_t>((out_.now_us() - start) / 1000u);
+                help_at = set_up ? now_ms + kHelpAgainMs : ~0u;
+                if (!out_.position(record, seen_)) return fail(record, now_ms);
+                written_ = (seen_ + kLead) % kRingFrames;
+                if (out_.plug() == kPlugged) out_.say("AUDIO TEST: seen only after a new set-up\n");
+                continue;
+            }
             if (state != s.want) {
                 right = false;
             } else if (!right) {
@@ -433,7 +449,7 @@ template <class Out> class Runner {
                 out_.say("AUDIO TEST: hung on purpose, the guard %s\n",
                          silenced ? "ended the tone" : "DID NOTHING");
                 halt(false);
-                dead_ = true;
+                over_ = true;
                 return silenced;
             }
         }
@@ -455,6 +471,37 @@ template <class Out> class Runner {
         return late_ == 0u && (waits || (changes == 0u && first == s.want));
     }
 
+    /* No sound, and none can come any more. */
+    bool look(const Step &s, uint64_t start, uint32_t length_ms) noexcept {
+        uint32_t now_ms = 0u, changes = 0u, right_since = 0u,
+                 help_at = s.want == kPlugged ? kLookHelpMs : ~0u;
+        jack::State last = plug_;
+        bool right = false, helped = false;
+        while (now_ms < length_ms &&
+               !(right && now_ms - right_since >= (changes != 0u ? kHoldMs : kUnmovedMs))) {
+            out_.sleep_ms(kTickMs);
+            if (!out_.look()) break;
+            now_ms = static_cast<uint32_t>((out_.now_us() - start) / 1000u);
+            const jack::State state = out_.plug();
+            if (state != last) {
+                ++changes;
+                out_.say("AUDIO TEST: the jack is %s after %u ms\n", name_of(state), now_ms);
+            }
+            last = plug_ = state;
+            if (state == s.want && !right) right_since = now_ms;
+            right = state == s.want;
+            if (state != kEmpty || now_ms < help_at) continue;
+            help_at = out_.set_up_jack() ? now_ms + kHelpAgainMs : ~0u;
+            if (out_.plug() != kPlugged) continue;
+            helped = true;
+            out_.say("AUDIO TEST: seen only after a new set-up\n");
+        }
+        if (!right) out_.say("AUDIO TEST: MISSED, the jack should be %s\n", name_of(s.want));
+        if (right && changes == 0u)
+            out_.say("AUDIO TEST: NO CHANGE SEEN, the jack was %s before\n", name_of(s.want));
+        return right && changes != 0u && !helped;
+    }
+
     static constexpr uint32_t kLead = kRateHz / 20u; /* the first new samples after the hardware's position */
     Out &out_;
     const uint32_t cap_;
@@ -462,7 +509,8 @@ template <class Out> class Runner {
     uint32_t gain_ = 0u, tone_ = 0u, seen_ = 0u, written_ = 0u, late_ = 0u, peak_ = 0u, heard_ = 0u;
     uint32_t recorded_ = 0u, loud_until_ = 0u; /* frames since the microphone went on */
     jack::State plug_ = jack::State::Unknown;  /* at the end of the step before */
-    bool playing_ = false, recording_ = false, dead_ = false;
+    bool playing_ = false, recording_ = false, dead_ = false,
+         over_ = false; /* over_: nothing plays any more */
 };
 
 } // namespace malum::mt6893_audio::test

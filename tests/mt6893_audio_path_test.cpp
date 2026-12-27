@@ -389,8 +389,8 @@ static void plays() {
     for (int round = 0; round < 3; ++round) {
         const uint64_t before = m.now;
         CHECK(path.start(kRing, kRingBytes) && path.running() && m.amplifier_on());
-        CHECK(!path.start(kRing, kRingBytes));                  /* once */
-        CHECK(m.now - before < (round == 1 ? 10000u : 50000u)); /* the codec was still on */
+        CHECK(!path.start(kRing, kRingBytes));                    /* once */
+        CHECK(m.now - before < (round == 1 ? 320000u : 360000u)); /* the codec was still on */
         CHECK(m.ons == 2u * static_cast<uint32_t>(round + 1));
         uint32_t level = 0u, at = 0u, last = 0u;
         for (int i = 0; i < 100; ++i) {
@@ -563,7 +563,7 @@ static void headphones() {
         CHECK(speaking(m, path, 200) == 0u && path.level() == kGainFieldMax && m.ons == 0u);
         m.jack.plug(false);
         CHECK(speaking(m, path, kEmptyTicks + 4u) == 0u); /* it may be a bad contact */
-        CHECK(speaking(m, path, 60) > 30u && path.level() == kGainFieldMax && m.ons == 2u);
+        CHECK(speaking(m, path, 90) > 30u && path.level() == kGainFieldMax && m.ons == 2u);
         m.jack.plug(true);
         m.wait_us(10000u);
         CHECK(path.tick() && !m.amplifier_on() &&
@@ -617,7 +617,7 @@ static void headphones() {
         uint32_t ticks = 0;
         for (; path.tick(); ++ticks)
             m.wait_us(10000u);
-        CHECK(ticks < 60u && path.failed() && m.ons == 0u);
+        CHECK(ticks < 100u && path.failed() && m.ons == 0u);
         asleep(m);
     }
     { /* the boot argument that ignores the jack */
@@ -646,17 +646,26 @@ static void plug_detection() {
     /* A write of the set-up is lost. What is read back is right, or the speakers stay off. */
     uint32_t noticed = 0;
     constexpr uint32_t kWrites = sizeof(jack::kSetUp) / sizeof(jack::kSetUp[0]);
+    /* A start before the speakers has one of its own, after one write to switch it off and three to acknowledge. */
+    constexpr uint32_t kStart = 4u + kWrites;
     for (uint32_t lost = 0; lost < kWrites; ++lost) {
         Model m;
-        m.jack_lost = lost;
+        std::vector<std::pair<uint16_t, uint16_t>> fresh;
+        for (const uint16_t reg : {0x268A, 0x268C, 0x2528, 0x2532, 0x252C, 0x26AC})
+            fresh.emplace_back(reg, m.codec[reg]);
+        m.jack_lost = kStart + lost;
         Player path(m);
-        CHECK(path.open() && m.jack_writes == kWrites && path.start(kRing, kRingBytes));
+        CHECK(path.open() && m.jack_writes == kWrites);
+        for (const auto &[reg, value] : fresh) /* as before the first one */
+            m.codec[reg] = value;
+        CHECK(path.start(kRing, kRingBytes) && m.jack_writes == kWrites + kStart);
         bool right = true;
         for (const auto &[reg, mask, value] : {std::array<uint16_t, 3>{0x268A, 0x1443, 0x0040},
                                                {0x268C, 0xFFFF, 0x0067},
                                                {0x2528, 0x3074, 0x3004},
                                                {0x2532, 0x0103, 0x0103},
-                                               {0x252C, 0x188F, 0x008F}})
+                                               {0x252C, 0x188F, 0x008F},
+                                               {0x26AC, 0x7500, 0x1000}})
             right = right && (m.codec[reg] & mask) == value;
         CHECK(path.speaking() == right && m.logged("the plug detection is not as written") == !right);
         speaking(m, path, 100);
@@ -664,17 +673,14 @@ static void plug_detection() {
         noticed += !right;
         CHECK(path.level() == kGainFieldMax); /* headphones would play */
     }
-    CHECK(noticed == 12u);
-    { /* one failed read at one start is not for ever, and what is lost later is noticed at the next start */
+    CHECK(noticed == 13u);
+    { /* what is lost later is set right by the next start, before the speakers go on */
         Model m;
         Player path(m);
         CHECK(path.open() && path.start(kRing, kRingBytes) && path.speaking());
         path.stop();
         m.codec[0x268C] = 0u;
-        CHECK(path.start(kRing, kRingBytes) && !path.speaking());
-        path.stop();
-        m.codec[0x268C] = 0x0067u;
-        CHECK(path.start(kRing, kRingBytes) && path.speaking());
+        CHECK(path.start(kRing, kRingBytes) && path.speaking() && m.codec[0x268C] == 0x0067u);
     }
     { /* a test of the detection: every change is logged once, and the speakers never go on */
         Model m;
@@ -724,9 +730,9 @@ static void plug_detection() {
             m.jack.plug(true);
             speaking(m, path, 1);
             m.jack.plug(false);
-            speaking(m, path, kEmptyTicks + 40u);
+            speaking(m, path, kEmptyTicks + 80u);
         }
-        CHECK(m.ons == 12u && !path.speaking() && m.logged("comes and goes"));
+        CHECK(m.ons == 14u && !path.speaking() && m.logged("comes and goes"));
         CHECK(speaking(m, path, 10000) == 0u && path.level() == kGainFieldMax);
         path.stop();
         CHECK(path.start(kRing, kRingBytes) && path.speaking());
@@ -751,9 +757,9 @@ static void old_answers() {
         CHECK((jack::state_of(v) == jack::State::Empty) == ((v & 0xFFu) == 0xFFu && v != 0xFFFFu));
         CHECK(!jack::is_old(v) || jack::state_of(v) == jack::State::Unknown);
     }
-    for (const auto kind :
-         {SimChip::Kind::AcknowledgeIsEnough, SimChip::Kind::NeedsSetUp, SimChip::Kind::Stuck}) {
-        const bool stuck = kind == SimChip::Kind::Stuck;
+    for (const auto kind : {SimChip::Kind::AcknowledgeIsEnough, SimChip::Kind::NeedsSetUp,
+                            SimChip::Kind::Stuck, SimChip::Kind::AsSeen, SimChip::Kind::Blind}) {
+        const bool stuck = kind == SimChip::Kind::Stuck || kind == SimChip::Kind::Blind;
         Model m;
         m.jack = SimChip(false, kind);
         Player path(m);
@@ -763,11 +769,10 @@ static void old_answers() {
             CHECK(speaking(m, path, 300) == 0u && path.level() == kGainFieldMax);
             m.jack.plug(false);
             const uint32_t on = speaking(m, path, 1000);
-            CHECK(stuck ? on == 0u : on > 900u);
+            CHECK(stuck ? on == 0u : on > 850u);
             CHECK(path.level() == kGainFieldMax); /* the stream goes on */
         }
-        CHECK(m.logged("is stuck") == stuck && m.logged("acknowledged"));
-        CHECK(m.logged("set up again") == (kind != SimChip::Kind::AcknowledgeIsEnough));
+        CHECK(m.logged("is stuck") == stuck && m.logged("set up again"));
         const uint32_t writes = m.jack_writes;
         CHECK((speaking(m, path, 3000) == 0u) == stuck &&
               m.jack_writes == writes); /* it leaves the chip alone */
@@ -775,13 +780,36 @@ static void old_answers() {
         path.rest();
         codec_off(m);
     }
-    { /* pulled out while nothing plays: the next start finds the old answer */
+    { /* The log of 2026-12-27: the first plug is acknowledged while the detection runs, and the second is not seen. The
+       * waiting change tells it while something plays, and the next start sees the plug. */
+        Model m;
+        Player path(m);
+        const auto acknowledge = [&] {
+            m.jack.plug(true);
+            m.jack.plug(false);
+            m.jack.written(0x26AC, 0x1500u);
+            m.jack.written(0x26AC, 0x1000u);
+            m.jack.plug(true);
+            CHECK(m.jack.read(0x26BC, 0) == 0x20FFu && m.jack.read(0x26AC, 0x1000) == 0x1004u);
+        };
+        CHECK(path.open() && path.start(kRing, kRingBytes) && path.speaking());
+        acknowledge();
+        CHECK(path.tick() && !m.amplifier_on() && speaking(m, path, 1000) == 0u);
+        CHECK(path.plug() == jack::State::Plugged);
+        path.stop();
+        m.jack = SimChip();
+        acknowledge();
+        const uint32_t ons = m.ons;
+        CHECK(path.start(kRing, kRingBytes) && m.logged("headphones: the speakers stay off"));
+        CHECK(speaking(m, path, 1000) == 0u && m.ons == ons);
+    }
+    { /* pulled out while nothing plays: the next start does not keep the old answer */
         Model m;
         Player path(m);
         CHECK(path.open());
         m.jack.plug(true);
         m.jack.plug(false);
-        CHECK(path.start(kRing, kRingBytes) && !path.speaking() && speaking(m, path, 200) > 100u);
+        CHECK(path.start(kRing, kRingBytes) && path.speaking() && speaking(m, path, 200) == 200u);
     }
     /* The machine stops before or in the middle of a repair, which ends at its next look: nothing half acknowledged. */
     uint32_t cut_short = 0u;
@@ -858,10 +886,10 @@ static void old_answers() {
         m.jack.plug(false);
         m.seen_refused = 1u;
         speaking(m, path, 10);
-        CHECK(m.logged("acknowledged") && !m.logged("does not answer"));
+        CHECK(m.logged("set up again") && !m.logged("does not answer"));
         /* An acknowledgement is ended even if its beginning was not confirmed. */
         m.jack.plug(true);
-        speaking(m, path, 10);
+        speaking(m, path, 200);
         m.jack.plug(false);
         m.seen_unsure = 2u;
         speaking(m, path, 10);
@@ -874,7 +902,7 @@ static void old_answers() {
     };
     for (int run = 0; run < 60; ++run) {
         Model m;
-        m.jack = SimChip(false, static_cast<SimChip::Kind>(run % 3));
+        m.jack = SimChip(false, static_cast<SimChip::Kind>(run % SimChip::kKinds));
         Player path(m);
         CHECK(path.open() && path.start(kRing, kRingBytes));
         for (int i = 0; i < 40; ++i) {

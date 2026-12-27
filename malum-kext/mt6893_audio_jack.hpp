@@ -6,8 +6,12 @@
  *
  * The state register holds the answer twice. Bits 1 and 0 follow the contact. Bits 7 and 6 are the debounced answer, and
  * they stay at the first change until somebody acknowledges it: on the handheld, five plugs pulled out after that did not
- * move them. So "empty" is only what both say, and if they differ for a while, Watch acknowledges the change, and if
- * that does not help, sets the detection up again. */
+ * move them. So "empty" is only what both say, and if they differ for a while, Watch sets the detection up again.
+ *
+ * To acknowledge the change alone is not enough: the answer goes back to "empty", but that is a new change, which waits in
+ * kInterrupt, and until the next set-up nothing moves any more, not even bits 1 and 0. On the handheld two plugs that
+ * went in after that were not seen for 45 s each, and a set-up showed the third at once. So "empty" also counts only while
+ * no change waits, and each start of a stream that may use the speakers begins with a set-up. */
 
 #include <stdint.h>
 
@@ -62,13 +66,21 @@ inline constexpr CodecWrite kOff[] = {{0x268Au, 0x0040u, 0x0000u, 0u}};
 
 /* The detection is on and as it was set up. Otherwise its answer means nothing. */
 inline constexpr CodecWrite kReady[] = {
-    {0x268Au, 0x1443u, 0x0040u, 0u}, {0x268Cu, 0xFFFFu, 0x0067u, 0u}, {0x2528u, 0x3074u, 0x3004u, 0u},
-    {0x2532u, 0x0103u, 0x0103u, 0u}, {0x252Cu, 0x188Fu, 0x008Fu, 0u},
+    {0x268Au, 0x1443u, 0x0040u, 0u},
+    {0x268Cu, 0xFFFFu, 0x0067u, 0u},
+    {0x2528u, 0x3074u, 0x3004u, 0u},
+    {0x2532u, 0x0103u, 0x0103u, 0u},
+    {0x252Cu, 0x188Fu, 0x008Fu, 0u},
+    {kInterrupt, 0x7500u, 0x1000u, 0u}, /* and no acknowledgement under way */
 };
 /* The supply of a headset's microphone. Linux may leave it on; what it should be is not known, so it is only logged. */
 inline constexpr uint16_t kHeadsetSupply = 0x2528u;
 
-/* In ticks of 10 ms: how long the two answers may differ, the time for one repair to work, and the pause between later ones.
+inline constexpr uint16_t kPlugWaits = 0x0004u; /* in kInterrupt: a change that nobody has acknowledged */
+
+/* In ticks of 10 ms: after a set-up its answer does not count yet. */
+inline constexpr uint32_t kSettleTicks = 30u;
+/* Also in ticks: how long the two answers may differ, the time for one repair to work, and the pause between later ones.
  * After kMostRepairs without an effect the jack stays "not clear", and the speakers off, until the next start. */
 inline constexpr uint32_t kOldTicks = 5u, kRepairTicks = 20u, kPauseTicks = 100u, kMostRepairs = 6u;
 /* A test of the detection logs so many changes per start, then only those of the answer. */
@@ -116,13 +128,17 @@ template <class Hw> class Watch {
         if (hw_.jack_mode() != Mode::Test) return false;
         const bool good = all(kOff) && set_up();
         ready_ = is_ready();
+        settle_ = old_ = 0u;
         (void)look();
         return good && ready_;
     }
 
     /* At each start of the stream. Anything but a clear and steady "empty" keeps the speakers off. */
     State begin() noexcept {
-        lines_ = old_ = repairs_ = 0u;
+        lines_ = old_ = repairs_ = settle_ = 0u;
+        /* Whatever the detection has missed since the last stream ends here, before the speakers go on. */
+        if (hw_.jack_mode() == Mode::Follow && !(all(kOff) && acknowledge() && set_up()))
+            hw_.say("the plug detection does not answer");
         ready_ = is_ready();
         for (uint32_t i = 0u; i < 5u; ++i) {
             if (look() != State::Empty) return state_;
@@ -135,7 +151,11 @@ template <class Hw> class Watch {
     State follow() noexcept {
         (void)look();
         if (hw_.jack_mode() == Mode::Ignore) return state_;
-        if (ready_ && !is_old(value_)) {
+        if (settle_ != 0u) {
+            if (--settle_ == 0u) say_waiting();
+            return state_ = State::Unknown;
+        }
+        if (ready_ && !is_old(value_) && !blind_) {
             old_ = 0u;
             if (state_ != State::Unknown) repairs_ = 0u;
         } else if (repairs_ < kMostRepairs && ++old_ >= (repairs_ == 0u   ? kOldTicks
@@ -177,15 +197,15 @@ template <class Hw> class Watch {
         return true;
     }
 
-    /* The first try is the short one. */
+    /* The set-up comes last: a change that is acknowledged while the detection runs leaves it blind. */
     void repair() noexcept {
         if (hw_.ending()) return;
-        const bool whole = repairs_++ != 0u || !ready_;
-        const bool good = (!whole || all(kOff)) && acknowledge() && (!whole || all(kSetUp));
-        if (whole) ready_ = is_ready();
-        hw_.say(!good   ? "the plug detection does not answer"
-                : whole ? "the plug detection is set up again"
-                        : "a change of the jack is acknowledged");
+        ++repairs_;
+        const bool good = all(kOff) && acknowledge() && all(kSetUp);
+        ready_ = is_ready();
+        settle_ = kSettleTicks;
+        state_ = State::Unknown;
+        hw_.say(good ? "the plug detection is set up again" : "the plug detection does not answer");
         if (repairs_ == kMostRepairs) hw_.say("the plug detection is stuck: the speakers stay off");
     }
 
@@ -195,7 +215,21 @@ template <class Hw> class Watch {
         if (!hw_.pmic_read(kStateRegister, value)) value = 0xFFFFu;
         if (hw_.jack_mode() == Mode::Test) log_change(value);
         value_ = value;
-        return state_ = ready_ ? state_of(value) : State::Unknown;
+        state_ = ready_ ? state_of(value) : State::Unknown;
+        blind_ = false;
+        if (state_ == State::Empty) {
+            uint16_t waiting = 0u;
+            blind_ = !hw_.pmic_read(kInterrupt, waiting) || (waiting & kPlugWaits) != 0u;
+            if (blind_ && hw_.jack_mode() != Mode::Test) state_ = State::Unknown;
+        }
+        return state_;
+    }
+    void say_waiting() noexcept {
+        uint16_t waiting = 0xFFFFu;
+        (void)hw_.pmic_read(kInterrupt, waiting);
+        hw_.say((waiting & kPlugWaits) == 0u ? "the plug detection waits for a plug"
+                                             : "the plug detection holds a change",
+                kInterrupt, waiting);
     }
 
     void log_change(uint16_t value) noexcept {
@@ -212,10 +246,10 @@ template <class Hw> class Watch {
     }
 
     Hw &hw_;
-    uint32_t lines_ = 0u, old_ = 0u, repairs_ = 0u;
+    uint32_t lines_ = 0u, old_ = 0u, repairs_ = 0u, settle_ = 0u;
     uint16_t value_ = 0xFFFFu, logged_ = 0u;
     State state_ = State::Unknown;
-    bool ready_ = false, seen_ = false;
+    bool ready_ = false, seen_ = false, blind_ = false;
 };
 
 } // namespace malum::mt6893_audio::jack
