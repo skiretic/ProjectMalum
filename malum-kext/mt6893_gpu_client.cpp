@@ -237,8 +237,15 @@ Client &client(void *self) noexcept {
 }
 u64 owner(const void *self) noexcept { return reinterpret_cast<uintptr_t>(self); }
 
+/* malum_gpu_apps=1: every program may use the GPU. For tests: all clients share one GPU address space, so a program can
+ * then read and change what WindowServer draws with. */
+bool everyone() noexcept {
+    int value = 0; /* a number is stored as 32 bits, whatever the buffer */
+    return kpi_PE_parse_boot_argn("malum_gpu_apps", &value, sizeof(value)) && value == 1;
+}
 bool window_server_or_root() noexcept {
     const uint32_t uid = kpi_kauth_getuid();
+    if (!g->hardware.tests_only && everyone()) return true;
     if (uid != 88u || g->hardware.tests_only) return uid == 0u;
     char name[32]{};
     kpi_proc_selfname(name, sizeof(name));
