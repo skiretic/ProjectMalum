@@ -166,7 +166,7 @@ macOS starts from a running Linux with kexec. Build on the output of `inject_el1
 ```sh
 python3 malum-kext/build_mt6893_kext.py --kc-ref build/work/vma2_arm64.img \
     --kc-in build/work/vma2_mt.img --kc-out build/work/vma2_mt_kext.img
-python3 -m unittest tests.test_mt6893_kext   # encodings, and the driver against a model of the hardware
+python3 -m unittest tests.test_mt6893_kext tests.test_mt6893_safety   # encodings, and the drivers against models
 ```
 
 `pack.py` adds the device tree node `/arm-io/mt6893-msdc1` for the handheld only. Without it, as in QEMU, the driver stays off and
@@ -186,9 +186,11 @@ state or the DMA cannot be stopped. `malum_sd_write` together with `malum_sd_pow
 A reset can therefore only lose or tear requests that had not completed.
 
 An orderly Linux shutdown, which kexec runs, switches off the card's supplies and stops its clocks. The driver
-disables the I2C5 interrupt in the GIC and sets up the MSDC1, I2C5 and AP DMA clock gates, the MSDC1 clock source (MAINPLL / 12), the MT6360's LDO3 (3.3 V) and
+disables the I2C5 interrupt in the GIC (`mt6893_i2c.cpp`) and sets up the MSDC1, I2C5 and AP DMA clock gates, the MSDC1 clock source (MAINPLL / 12), the MT6360's LDO3 (3.3 V) and
 LDO5 (on/off only), every MSDC1 register it depends on, and the card itself. It relies on Linux for MAINPLL, the I2C5 clock source
 and bus timing, the function, pulls and drive strength of GPIO51 to 56 and the I2C5 pins, and LDO5's voltage.
+
+### Gamepad, touchscreen and volume keys
 
 The built-in gamepad is a mouse and a keyboard. On the device all buttons, the D-pad and both sticks arrive, 125 reports a
 second and none damaged. Nothing has used them in the desktop yet. `pack.py` adds the node `/arm-io/mt6893-pad` for the handheld.
@@ -203,21 +205,65 @@ second and none damaged. Nothing has used them in the desktop yet. `pack.py` add
 
 The table is `kControls` in `mt6893_pad_proto.hpp`. Directions are right for the device in landscape, A/B/X/Y on the right, if the
 picture is upright that way, whether a display driver or macOS turned it. `malum_rotate=90` is for the panel's own
-portrait picture. `malum_pad=0` turns the driver off. `malum_pad_log=1` prints what is pressed, for tests; otherwise no input is logged.
+portrait picture. `malum_pad=1` turns the driver on. `malum_pad_log=1` prints what is pressed, for tests; otherwise no input is logged.
 `malum_input_guide=1` leads through a test of a USB keyboard and the pad in large letters on the panel, and logs the result;
 `malum_input_guide=2` does the same for the volume keys, the touchscreen and the pad's directions.
-To play them to macOS in QEMU, pack with `--target qemu --pad-test` and see `tests/mt6893_pad_feed.py`.
+The drivers that it tests must be turned on as well. To play them to macOS in QEMU, pack with `--target qemu --pad-test` and see `tests/mt6893_pad_feed.py`.
 
 The touchscreen, a Hynitron CST3xx on I2C0, is a digitizer for one finger. It has not run on the device yet: tested against a model of the chip and its
 bus, and in QEMU with frames made for the test. A tap clicks,
 moving the finger drags, resting it for 0.6 s is a secondary click. The driver polls: it looks at the chip's signal every 8 ms
 and uses the bus only if there is one, while a finger is down, and ten times a second. It resets the chip and sends it nothing but
 the few commands of `write_allowed()` in `mt6893_touch_proto.hpp`. It relies on Linux for the chip's supply and the bus timing.
-`malum_touch=0` turns it off, `malum_touch=2` makes it a mouse with absolute positions, `malum_rotate` is shared with the pad,
+`malum_touch=1` turns it on, `malum_touch=2` too, but as a mouse with absolute positions, `malum_rotate` is shared with the pad,
 `malum_touch_log=1` prints touches.
 
-The volume keys are a consumer control device, polled on the keypad block (`malum_buttons=0`, `malum_buttons_log=1`). The power
+The volume keys are a consumer control device, polled on the keypad block (`malum_buttons=1` turns them on, `malum_buttons_log=1` prints them). The power
 key is not read: it is behind the power chip.
+
+### MT6893 display
+
+macOS sees one landscape mode, 1334x750 at 60 Hz. Linux has set up panel, clocks and data path; the driver only moves what the overlays read.
+
+| File | Contents |
+|---|---|
+| `mt6893_display_proto.hpp` | Geometry, damage, swap record, page flips and pointer layer. No kernel calls: `tests/mt6893_display_test.cpp` runs it against a register model. |
+| `mt6893_display.cpp` | Keeps the last picture, turns what differs into the hidden one of two panel buffers and flips after RDMA0's frame-end interrupt. The pointer is a layer of its own, so moving it draws nothing. |
+| `mt6893_iomfb.cpp` | The IOMobileFramebuffer service and its user client. Apple's class sizes and field places come from the kernel at build time (`kernel_layout.py`). |
+| `mt6893_accel.cpp` | The accelerator service that makes WindowServer load `MalumCpuMetal.bundle` (`malum-metal/build_cpu_metal.py`), which draws on the CPU. |
+| `mt6893_display_check.cpp` | `malum_display_test`. |
+
+If the overlays are not running as expected, the driver stays off and the text console stays on. While a desktop is shown, console text, panics too,
+goes to the other buffer and cannot be seen; the RAM log still has it. In QEMU the registers are a page of RAM and frames end by a timer.
+
+## Fan, temperature, battery and power off
+
+Host tests and QEMU only so far, not run on the device. `mt6893_safety.cpp` starts before everything else and
+watches once a second, four times a second when it is hot. `mt6893_safety_policy.hpp` has the rules, without hardware:
+
+| What happens | What it does |
+|---|---|
+| Nothing special | Fan from the hotter of two curves: board 30 % up to 42 C and 100 % from 46 C, chip 30 % up to 65 C and 100 % from 85 C. Up at once, down in steps |
+| A temperature sensor gives nothing for 3 s, or the same value for 20 s | Fan at full speed until it has been back for 10 readings |
+| The calibration from Linux is missing, damaged, or does not fit | Fan at full speed. The chip counts as hot as it can be with any calibration, up to 30 C more than it is |
+| Chip at 105 C twice in a row, or silent after 95 C | Orderly stop, power cut after 15 s at the latest |
+| Board at 70 C, or at 60 C without the chip's sensors | Orderly stop, 45 s |
+| No temperature at all for 2 minutes, no battery voltage for 5 minutes | Orderly stop, 60 s |
+| Battery below 3.45 V on average over 10 s and not charging | Orderly stop, 45 s |
+| Battery below 3.30 V three times in a row | Orderly stop, 15 s |
+| Battery at 4.42 V, or at 4.36 V while the second charger is on | Orderly stop, 60 s. With a cable, Linux then starts and takes charge of it |
+| The thread itself stops | The watchdog is no longer restarted after a minute, and resets the device into Linux 31 s later |
+
+An orderly stop is XNU's own `reboot_kernel()`: programs end, the file systems are unmounted. Then `mt6893_shutdown.cpp` stops the
+microSD driver, USB and the amplifiers, and PSCI switches off. The same function runs in front of every other halt and
+restart. A driver with DMA of its own adds its stop function to `stop_devices()`. With a cable plugged in, the power chip starts
+the device again.
+
+There is no sensor in the battery. No charger register is written: Linux's settings stay. `mt6893_i2c.hpp` and `mt6893_pmic.hpp` list
+everything that may be written over I2C and to the power chip, and are the only way to these buses: open a `Session`, which holds
+the bus until it ends. The speaker amplifiers are switched off at the start and read back.
+
+### USB
 
 The USB-C port works as a USB 2.0 host with Apple's `AppleUSBXHCIPCI`, which finds the controller behind an emulated PCIe
 bridge, as in the [Apple USB stack](../docs/APPLE-USB-STACK.md) of the Pi 5. On the device a high-speed hub and a full-speed
@@ -237,10 +283,23 @@ Give `pack.py` the `usb.json` from the build directory with `--usb`, or USB stay
 
 | Boot-arg | Default | What it does |
 |---|---|---|
+| `malum_safety` | — | Only with this argument in `pack.py --extra-args` is the safety layer in the image, also the loader's part of it, the fan. `1`: on. `0`: no watching, the fan stays at full speed, the amplifiers are still switched off. `2`: watch and control the fan, but only report what would switch the power off. |
+| `malum_fan_max` | `100` | Percent, 30 or more: the fan never runs faster, **not even when it is hot or a sensor fails**. For short tests; `pack.py --fan-max` sets it for the loader too. |
+| `malum_safety_c`, `malum_safety_mv` | `105`, `3450` | The chip's limit in C (70 to 110) and the battery's in mV (3350 to 3800). |
+| `malum_safety_sim` | `0` | Pretends a fault 20 s after the start, for tests: `1` hot chip, `2` empty battery, `3` no temperature sensors, `4` no battery voltage, `5` hot chip and an orderly stop that hangs, `6` the thread stops. **The power off is real.** |
 | `malum_usb` | on | `0` leaves the USB controller alone. `poll` raises its interrupt from a thread, `noplan` leaves out the schedule of interrupt endpoints, both for tests. |
 | `malum_pci` | `0` | `1`: the PCIe bridge is the machine's own, not the one emulated for USB. `pack.py --target qemu-disk` sets it. |
 | `malum_usb_keys` | `0` | `1` asks for key presses on the console 45 seconds after USB starts, for 70 seconds, and prints the first 80 changes of the input reports, so also what is typed. Without it they are only counted. |
 | `malum_sd` | `1` | `0` leaves the microSD slot alone. |
+| `malum_display` | `0` | MT6893: only `1` in `pack.py --extra-args` puts the display into the image: a 1334x750 framebuffer service and an accelerator for WindowServer, which needs `MalumCpuMetal.bundle`. |
+| `malum_display_stats` | `0` | MT6893: every so many seconds, print how many pictures and pixels were shown and what they cost. |
+| `malum_display_test` | `0` | MT6893: for so many seconds, show a picture, a moving box and a moving pointer without WindowServer, then print the cost and return to the text console. |
+| `malum_pad` | `0` | `1` turns on the built-in gamepad. |
+| `malum_touch` | `0` | `1` turns on the touchscreen as a digitizer, `2` as a mouse with absolute positions. |
+| `malum_buttons` | `0` | `1` turns on the volume keys. |
+| `malum_rotate` | `0` | How far the picture is turned against landscape, for the gamepad and the touchscreen: `90` is the panel's own portrait picture. |
+| `malum_pad_log`, `malum_touch_log`, `malum_buttons_log` | `0` | `1` prints what is pressed or touched, for tests. |
+| `malum_input_guide` | `0` | `1` leads through a test of a USB keyboard and the gamepad on the panel, `2` of volume keys, touchscreen and the pad's directions. |
 | `malum_sd_write` | — | The unique GUID of the outer partition (`lsblk -o NAME,PARTUUID`): macOS sees only the disk nested in it, and may write it. |
 | `malum_sd_read` | — | The same disk, read-only. Without either argument macOS sees the whole card, read-only. |
 | `malum_sd_write_test` | — | A run number, `1` to `999999999`: **overwrites** parts of that partition with a pattern that contains the number, and reads them back. Only if its GPT name is `MALUM-SCRATCH`, and only with a number that is not on the card yet. |

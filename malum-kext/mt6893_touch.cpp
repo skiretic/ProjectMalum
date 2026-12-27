@@ -8,7 +8,7 @@
  * chip's supply (a regulator behind I2C5, always on there), the I2C clock source and bus timing (100 kHz), the function
  * and strength of the bus's pins. Only the bytes of write_allowed() are ever sent to the chip.
  *
- * Boot-args: malum_touch=0 leaves it alone, malum_touch=2 reports a mouse with absolute positions instead of a
+ * Boot-args: malum_touch=1 turns it on, malum_touch=2 as well, but it then reports a mouse with absolute positions instead of a
  * digitizer, malum_rotate as for the gamepad, malum_touch_log=1 prints touches, for tests: without it none is ever
  * logged.
  *
@@ -236,6 +236,7 @@ Pins g_pins;
 bool g_test_source;
 IOService *g_provider;
 mt6893_hid::Device g_device;
+bool g_running, g_stop; /* atomic */
 
 /* Reset, then what the vendor's driver does: enter the information mode, check the code, leave it. */
 bool start_chip() noexcept {
@@ -308,6 +309,7 @@ void run(uint32_t quarters, bool log) noexcept {
     const uint64_t start = now_usec();
     for (;;) {
         kpi_IOSleep(kStepMs);
+        if (__atomic_load_n(&g_stop, __ATOMIC_ACQUIRE)) return;
         const uint32_t now = static_cast<uint32_t>((now_usec() - start) / 1000u);
         const bool fallen = !g_test_source && g_pins.fallen(), low = !g_test_source && g_pins.low();
         if (fallen || low || touch.down || g_test_source || now - looked >= kSlowLookMs) {
@@ -352,9 +354,9 @@ void run(uint32_t quarters, bool log) noexcept {
     }
 }
 
-void thread(void *) noexcept {
+void drive() noexcept {
     const uint32_t quarters = mt6893_hid::picture_quarters();
-    const bool tablet = mt6893_hid::number_arg("malum_touch", 1) == 2;
+    const bool tablet = mt6893_hid::number_arg("malum_touch", 0) == 2;
     if (!g_test_source) {
         klog("[MT6893-TOUCH] switching on I2C0\n"); /* the last line if that hangs */
         if (!g_pins.open() || !g_bus.open() || !start_chip()) {
@@ -372,6 +374,11 @@ void thread(void *) noexcept {
     klog("[MT6893-TOUCH] published as a %s, picture turned by %u degrees\n", tablet ? "tablet" : "digitizer",
          quarters * 90u);
     run(quarters, mt6893_hid::number_arg("malum_touch_log", 0) != 0);
+}
+
+void thread(void *) noexcept {
+    drive();
+    __atomic_store_n(&g_running, false, __ATOMIC_RELEASE);
 }
 
 /* The last frame of a test, in one word so that a reader never sees half of one. */
@@ -410,11 +417,23 @@ void start() noexcept {
     }
     if (!g_provider) {
         klog("[MT6893-TOUCH] off: not in the device tree\n");
-    } else if (mt6893_hid::number_arg("malum_touch", 1) == 0) {
-        klog("[MT6893-TOUCH] off (malum_touch=0)\n");
-    } else if (!kpi_IOCreateThread(thread, nullptr)) {
+    } else if (mt6893_hid::number_arg("malum_touch", 0) == 0) {
+        klog("[MT6893-TOUCH] off (malum_touch=1 turns it on)\n");
+    } else {
+        __atomic_store_n(&g_running, true, __ATOMIC_RELEASE);
+        if (kpi_IOCreateThread(thread, nullptr)) return;
+        __atomic_store_n(&g_running, false, __ATOMIC_RELEASE);
         klog("[MT6893-TOUCH] no thread\n");
     }
+}
+
+bool quiesce(uint32_t wait_ms) noexcept {
+    __atomic_store_n(&g_stop, true, __ATOMIC_RELEASE);
+    for (uint32_t waited = 0u; __atomic_load_n(&g_running, __ATOMIC_ACQUIRE); ++waited) {
+        if (waited >= wait_ms) return false;
+        kpi_IOSleep(1u);
+    }
+    return true;
 }
 
 } // namespace malum::mt6893_touch

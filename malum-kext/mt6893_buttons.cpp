@@ -3,7 +3,7 @@
  * A thread looks at them every 20 ms. Linux leaves the block scanning; if it does not run, it is started. The power key
  * is not here: it is behind the power chip's bus, which must have one owner.
  *
- * Boot-args: malum_buttons=0 leaves it alone, malum_buttons_log=1 prints the keys, for tests. */
+ * Boot-args: malum_buttons=1 turns it on, malum_buttons_log=1 prints the keys, for tests. */
 
 #include "mt6893_guide.hpp"
 #include "mt6893_hid.hpp"
@@ -75,8 +75,8 @@ void start() noexcept {
     }
     if (!g_provider) {
         klog("[MT6893-KEYS] off: not in the device tree\n");
-    } else if (mt6893_hid::number_arg("malum_buttons", 1) == 0) {
-        klog("[MT6893-KEYS] off (malum_buttons=0)\n");
+    } else if (mt6893_hid::number_arg("malum_buttons", 0) == 0) {
+        klog("[MT6893-KEYS] off (malum_buttons=1 turns it on)\n");
     } else if (!kpi_IOCreateThread(thread, nullptr)) {
         klog("[MT6893-KEYS] no thread\n");
     }

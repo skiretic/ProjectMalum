@@ -9,7 +9,7 @@
  * and the UART's clock on. This driver switches on what is off, never off what is on, sets every UART register that
  * matters, and repeats the command whenever the pad asks or stays silent.
  *
- * Boot-args: malum_pad=0 leaves it all alone, malum_rotate=90 for a picture that nobody turned
+ * Boot-args: malum_pad=1 turns it on, malum_rotate=90 for a picture that nobody turned
  * (mt6893_orientation.hpp), malum_pad_log=1 prints what is pressed, for tests: without it no input is ever
  * logged.
  *
@@ -519,8 +519,8 @@ void start() noexcept {
         g_provider = mt6893_hid::find_node(node.path);
         if (!g_provider) continue;
         g_node = &node;
-        if (mt6893_hid::number_arg("malum_pad", 1) == 0) {
-            klog("[MT6893-PAD] off (malum_pad=0)\n");
+        if (mt6893_hid::number_arg("malum_pad", 0) == 0) {
+            klog("[MT6893-PAD] off (malum_pad=1 turns it on)\n");
             return;
         }
         if (!kpi_IOCreateThread(thread, nullptr)) klog("[MT6893-PAD] no thread\n");

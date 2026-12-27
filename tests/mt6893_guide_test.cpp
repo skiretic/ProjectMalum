@@ -82,7 +82,8 @@ template <uint32_t N> static void test(const Step (&steps)[N]) {
         uint32_t now = 0u;
         while (!g.finished())
             (void)wait(g, now, {}, 100000u);
-        CHECK(now < (N == count_of(kTouchSteps) ? 235000u : 310000u) && g.passed() == 1u); /* hands off is all that worked */
+        CHECK(now < (N == count_of(kTouchSteps) ? 235000u : 310000u) &&
+              g.passed() == 1u); /* hands off is all that worked */
     }
     { /* each wrong answer is told, and the right one still counts */
         for (uint32_t skip = 0u; skip < N; ++skip) {
