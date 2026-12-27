@@ -59,6 +59,8 @@ const char *g_why = nullptr;
 uint64_t g_deadline_us = 0u;
 uint64_t g_step_us = 0u; /* when the last step of stop_devices() began */
 bool g_asked = false, g_stopping = false, g_stopped = false;
+bool g_cut = false; /* atomic */
+constexpr uint32_t kLastWordsMs = 50u;
 
 constexpr uint64_t kLogPhys = 0x2000E0000ULL; /* pack.py LOG_PA */
 constexpr uint64_t kLogMagic = 0x474F4C3339383654ULL;
@@ -137,6 +139,14 @@ void power_off(const char *why, uint32_t grace_ms, bool orderly) noexcept {
         klog("[MT6893-STOP] no thread for an orderly stop\n");
 }
 
+void cut_power(const char *why) noexcept {
+    mt6893_safety::take_clocks_back();
+    __atomic_store_n(&g_cut, true, __ATOMIC_RELEASE);
+    klog("[MT6893-STOP] CUTTING THE POWER NOW: %s\n", why);
+    kpi_IOSleep(kLastWordsMs); /* for the log */
+    kpi_halt_all_cpus(0);
+}
+
 void check_deadline() noexcept {
     const uint64_t deadline = __atomic_load_n(&g_deadline_us, __ATOMIC_ACQUIRE);
     if (deadline == 0u || now_usec() < deadline) return;
@@ -155,6 +165,7 @@ extern "C" void malum_halt_hook(uint32_t reboot) {
     __asm__ volatile("mrs %0, daif" : "=r"(daif));
 #endif
     if ((daif & 0x80u) != 0u) return; /* interrupts are off: not a thread that may wait */
+    if (__atomic_load_n(&mt6893_shutdown::g_cut, __ATOMIC_ACQUIRE)) return;
     klog("[MT6893-STOP] %s\n", reboot ? "restart" : "halt");
     mt6893_shutdown::stop_devices();
 }

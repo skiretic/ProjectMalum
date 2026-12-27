@@ -399,8 +399,10 @@ static void driver() {
     run_thread([&] { return g_now_us < 40000000u; });
     g_write = nullptr;
     CHECK(g_driver->check(g_now_us + 600000u) && are(6u, 10u, 11u)); /* asked for, but not there */
+    CHECK(g_driver->still_fast());
     for (uint32_t c = 0; c < 3; ++c)
         g_regs[kSram + CLOCK_NOW(c)] = wanted(c);
+    CHECK(!g_driver->still_fast());
     CHECK(!g_driver->check(g_now_us + 700000u));
 
     /* The clocks' thread stops: the other one takes them back, and says it once. */

@@ -354,6 +354,7 @@ void reset(const std::string &args = "") {
     mt6893_shutdown::g_deadline_us = 0u;
     mt6893_shutdown::g_asked = mt6893_shutdown::g_stopping = mt6893_shutdown::g_stopped = false;
     mt6893_shutdown::g_step_us = 0u;
+    mt6893_shutdown::g_cut = false;
 }
 
 /* After the first bootloader: nobody has touched the sensors or I2C3 and I2C7. */
@@ -739,7 +740,7 @@ static void faults() {
 /* The deadline passes while the orderly stop is still stopping the devices. */
 /* A driver that has raised the clocks. */
 static uint32_t g_taken_back, g_checks;
-static bool g_clocks_good;
+static bool g_clocks_good, g_fast_rows;
 static constexpr safety::ClockDriver kClocks = {[](uint64_t) noexcept {
                                                     ++g_checks;
                                                     return g_clocks_good;
@@ -747,7 +748,8 @@ static constexpr safety::ClockDriver kClocks = {[](uint64_t) noexcept {
                                                 []() noexcept {
                                                     CHECK(model::g_halts == 0u);
                                                     ++g_taken_back;
-                                                }};
+                                                },
+                                                []() noexcept { return g_fast_rows; }};
 static void clocks() {
     const auto begin = [](const char *args = "") {
         model::reset(args);
@@ -844,6 +846,108 @@ static void clocks() {
     begin("malum_safety_sim=8");
     CHECK(!model::run(19u) && safety::last_reading().soc_ok);
     CHECK(!model::run(23u) && !safety::last_reading().soc_ok);
+}
+
+/* No orderly stop: the devices are not even asked. */
+static bool was_cut(const char *why) {
+    return logged(why) && model::g_halts == 1u && model::g_log.find("microSD") == std::string::npos &&
+           g_taken_back >= 1u;
+}
+static void cuts() {
+    static uint64_t from;
+    static uint32_t looks;
+    const auto begin = [](const char *args = "", bool fast_rows = false, bool hangs = true) {
+        model::reset(args);
+        model::hand_over(40u, 47000, 41000);
+        model::g_reboot_hangs = hangs; /* the orderly stop gets nowhere: what follows is the cut's */
+        g_taken_back = g_checks = looks = 0u;
+        g_clocks_good = true;
+        g_fast_rows = fast_rows;
+        safety::set_clock_driver(&kClocks);
+        safety::clocks_up(fast_rows);
+        from = model::g_now_us;
+    };
+    const auto since = [] { return (model::g_now_us - from) / 1000u; };
+    /* The firmware does not obey: 45 C and 50 C more each second. 112 C is there after 1.34 s. */
+    begin("", true);
+    model::g_every = [] {
+        const uint64_t t = (model::g_now_us - from) / 1000u;
+        model::g_soc_mc = t < 5000u ? 45000 : 45000 + static_cast<int32_t>(t - 5000u) * 50;
+        if (model::g_soc_mc > 140000) model::g_soc_mc = 140000;
+    };
+    CHECK(model::run(20u) && was_cut("CUTTING THE POWER NOW: the chip is too hot"));
+    CHECK(since() > 6340u && since() < 6700u);
+    /* The same, unseen by any driver of the clocks. */
+    begin();
+    model::g_every = [] {
+        const uint64_t t = (model::g_now_us - from) / 1000u;
+        model::g_soc_mc = t < 5000u ? 45000 : 45000 + static_cast<int32_t>(t - 5000u) * 50;
+        if (model::g_soc_mc > 140000) model::g_soc_mc = 140000;
+    };
+    CHECK(model::run(20u) && was_cut("CUTTING THE POWER NOW") && since() < 7700u);
+    /* It jumps and stays there. */
+    begin();
+    CHECK(!model::run(5u));
+    model::g_soc_mc = 125000;
+    from = model::g_now_us;
+    CHECK(model::run(5u) && was_cut("CUTTING THE POWER NOW") && since() < 1500u);
+    /* The second look comes soon even if somebody else holds the power chip. */
+    begin();
+    CHECK(!model::run(5u));
+    model::g_soc_mc = 125000;
+    mt6893_pmic::g_taken = 1u;
+    static uint64_t first;
+    first = 0u;
+    model::g_every = [] {
+        if (first == 0u && safety::g.last.soc_mc > 120000) first = model::g_now_us;
+    };
+    CHECK(model::run(5u) && was_cut("CUTTING THE POWER NOW") && first != 0u &&
+          model::g_now_us - first < 300000u);
+    /* One wrong reading now and then, also with the clocks up: nothing happens. */
+    for (const bool fast : {false, true}) {
+        begin("", false, false);
+        safety::clocks_up(fast);
+        model::g_every = [] { model::g_soc_mc = ++looks % 3u == 0u ? 140000 : 45000; };
+        CHECK(!model::run(120u) && looks > 100u && model::g_halts == 0u);
+    }
+    /* Two at the limit and less than 112 C: an orderly stop, and the power stays on for its 15 s. */
+    begin();
+    CHECK(!model::run(5u));
+    model::g_soc_mc = 110000;
+    from = model::g_now_us;
+    CHECK(model::run(30u) && since() > 14900u && logged("microSD") &&
+          model::g_log.find("CUTTING THE POWER NOW") == std::string::npos);
+    /* 106 C, then silence. */
+    begin();
+    CHECK(!model::run(5u));
+    model::g_soc_mc = 106000;
+    from = model::g_now_us;
+    model::g_every = [] { model::g_lvts_dead = model::g_now_us - from > 1500000u; };
+    CHECK(model::run(30u) && was_cut("CUTTING THE POWER NOW: the chip is too hot") && since() > 2400u &&
+          since() < 3500u);
+    /* Silence while nothing slows the cores down; the same with the cores at the start rows is no reason for a stop. */
+    for (const bool fast_rows : {true, false}) {
+        begin("", fast_rows);
+        from = model::g_now_us + 5000000u;
+        model::g_every = [] { model::g_lvts_dead = model::g_now_us > from; };
+        CHECK(model::run(30u) == fast_rows);
+        if (fast_rows) CHECK(was_cut("CUTTING THE POWER NOW") && since() > 900u && since() < 2500u);
+        if (!fast_rows) CHECK(model::g_halts == 0u);
+    }
+    /* A test image that never powers off does not do it here either. */
+    begin("malum_safety=2");
+    model::g_soc_mc = 125000;
+    CHECK(!model::run(60u) && logged("WOULD POWER OFF") && model::g_halts == 0u);
+    /* The simulations. */
+    begin("malum_safety_sim=9");
+    CHECK(model::run(60u) && was_cut("CUTTING THE POWER NOW") && since() > 20000u && since() < 22700u);
+    begin("malum_safety_sim=10");
+    CHECK(!model::run(60u) && model::g_halts == 0u);
+    begin("malum_safety_sim=11");
+    CHECK(model::run(60u) && was_cut("CUTTING THE POWER NOW") && since() > 22000u && since() < 24000u);
+    begin("malum_safety_sim=1", false, false);
+    CHECK(model::run(80u) && logged("microSD idle") &&
+          model::g_log.find("CUTTING THE POWER NOW") == std::string::npos);
 }
 
 static void two_stops() {
@@ -988,6 +1092,7 @@ int main() {
     without_linux();
     faults();
     clocks();
+    cuts();
     two_stops();
     good_end();
     amplifiers();

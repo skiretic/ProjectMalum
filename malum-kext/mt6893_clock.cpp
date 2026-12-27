@@ -212,7 +212,7 @@ const char *prepare() noexcept {
     return nullptr;
 }
 
-constexpr mt6893_safety::ClockDriver kDriver = {check, to_start_rows};
+constexpr mt6893_safety::ClockDriver kDriver = {check, to_start_rows, still_fast};
 
 } // namespace
 

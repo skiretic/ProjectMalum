@@ -37,6 +37,8 @@ void clocks_up(bool up) noexcept;
 struct ClockDriver {
     bool (*check)(uint64_t now_us) noexcept;
     void (*to_start_rows)() noexcept;
+    /* Do cores run faster than the start rows, by what the firmware says and not by what it was asked? */
+    bool (*still_fast)() noexcept = nullptr;
 };
 void set_clock_driver(const ClockDriver *driver) noexcept; /* it has to stay where it is */
 void take_clocks_back() noexcept;                          /* to_start_rows(), if there is one */

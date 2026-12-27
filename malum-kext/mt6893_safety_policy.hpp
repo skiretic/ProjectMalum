@@ -76,6 +76,11 @@ inline constexpr Limits limits_from(int32_t soc_c, int32_t low_mv) noexcept { /*
 inline constexpr int32_t kSocFastMc = 90000;      /* look more often from here on */
 /* While the clocks are up: eight busy cores pass 82 C within a second. */
 inline constexpr uint32_t kFastMs = 100u;
+/* No time left for an orderly stop: the file systems matter less than the chip. Above any limit from limits_from(), below
+ * the 117 C at which Android's firmware resets. */
+inline constexpr int32_t kCutMc = 112000;
+inline constexpr int32_t kNearLimitMc = 100000; /* look as often as with the clocks up */
+inline constexpr uint32_t kCutSilentMs = 1000u;
 inline constexpr int32_t kSocLostHotMc = 95000;   /* Linux's "hot" */
 inline constexpr int32_t kBoardOffMc = 70000;     /* 52 C is the most it had in Linux under full load */
 inline constexpr int32_t kBoardOnlyOffMc = 60000; /* without the chip's own sensors */
@@ -120,6 +125,7 @@ struct Sample {
     bool ma_ok = false;
     int32_t ma = 0; /* positive: charging */
     bool second_charger_on = false;
+    bool still_fast = false; /* the cores run faster than the fan can cool, whatever was asked for */
     bool clocks_up = false; /* the whole fan before it gets warm: later it cannot keep up */
 };
 
@@ -128,6 +134,7 @@ struct Decision {
     uint32_t next_ms = 1000u; /* when to look again */
     Stop stop = Stop::None;   /* stays, once set */
     int32_t average_mv = 0;   /* 0: not known yet */
+    bool cut = false;         /* the power, now; stays, once set */
     bool fan_forced = true;   /* full because of a sensor, not of a temperature */
 };
 
@@ -177,10 +184,18 @@ class Policy {
         const Stop battery = check_battery(s, d);
         if (stop_ == Stop::None) stop_ = heat != Stop::None ? heat : battery;
         d.stop = stop_;
+        /* Never for a single reading. Without readings: the chip was too hot just now, or nothing slows it down. The clocks'
+         * driver leaves the fast rows within half a second of the last good reading, if the firmware obeys. */
+        count(boiling_, s.soc_ok, s.soc_mc >= kCutMc);
+        const bool silent = soc_.silent_ms(s.now_ms) >= kCutSilentMs;
+        cut_ = cut_ || boiling_ >= 2u || (silent && (stop_ == Stop::SocHot || s.still_fast));
+        if (cut_ && stop_ == Stop::None) d.stop = stop_ = Stop::SocLostHot;
+        d.cut = cut_;
         set_fan(s, d);
         const bool hurry =
             stop_ != Stop::None || hot_ != 0u || (soc_.value() != kUnknownMc && soc_.value() >= kSocFastMc);
-        d.next_ms = s.clocks_up ? kFastMs : hurry ? 250u : 1000u;
+        const bool near = soc_.value() != kUnknownMc && soc_.value() >= kNearLimitMc;
+        d.next_ms = s.clocks_up || s.still_fast || near ? kFastMs : hurry ? 250u : 1000u;
         return d;
     }
 
@@ -259,7 +274,8 @@ class Policy {
     bool vouched_;
     Watched soc_, board_;
     Stop stop_ = Stop::None;
-    uint32_t hot_ = 0u, board_hot_ = 0u, flat_ = 0u;
+    uint32_t hot_ = 0u, board_hot_ = 0u, flat_ = 0u, boiling_ = 0u;
+    bool cut_ = false;
     int32_t mv_[kBatterySamples] = {}, ma_[kBatterySamples] = {};
     uint32_t filled_ = 0u, next_ = 0u, battery_seen_ms_ = 0u;
     bool battery_started_ = false, exact_ = false;

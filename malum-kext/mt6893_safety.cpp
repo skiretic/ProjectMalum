@@ -16,7 +16,8 @@
  * malum_safety_c=95 and malum_safety_mv=3500 change the two limits. malum_safety_sim=N pretends a fault, 20 seconds
  * after the start: 1 a hot chip, 2 an empty battery, 3 no temperature sensors, 4 no battery voltage, 5 a hot chip and an
  * orderly stop that hangs, 6 the thread stops, 7 a chip that heats by 50 C a second while the clocks are up, 8 no more
- * readings of the chip. The fan and the power off are real. */
+ * readings of the chip, 9 a chip that heats as fast whatever is asked for, 10 one reading of 125 C every second, 11 like 9 up
+ * to 106 C, and then no more readings. The fan and the power off are real. */
 
 #include <stddef.h>
 #include <stdint.h>
@@ -56,7 +57,10 @@ enum Sim : uint32_t {
     kSimHang,
     kSimThread,
     kSimClocks,
-    kSimLost
+    kSimLost,
+    kSimDeaf,
+    kSimJumps,
+    kSimHotLost
 };
 
 struct State {
@@ -239,8 +243,8 @@ bool read_gauge(mt6893_pmic::Session &pmic, uint16_t &current, uint32_t &charge)
     return ok;
 }
 
-void read_battery(Sample &s) noexcept {
-    mt6893_pmic::Session pmic(s.clocks_up ? kFastMs : 500u);
+void read_battery(Sample &s, bool fast) noexcept {
+    mt6893_pmic::Session pmic(fast ? kFastMs : 500u);
     if (!pmic.ready()) return;
     uint16_t raw = 0u;
     if (pmic.update(kVoltageRequest, 1u, 1u)) {
@@ -310,16 +314,16 @@ void compare_with_linux(const int32_t (&mc)[kSensors], const Sample &s) noexcept
 }
 
 /* `slow`: also the board and the battery, which need not be known more than once a second. */
-Sample measure(uint32_t now, bool fast, bool slow) noexcept {
+Sample measure(uint32_t now, bool up, bool fast, bool slow) noexcept {
     Sample s;
     s.now_ms = now;
-    s.clocks_up = fast;
+    s.clocks_up = up;
     if (g.real) {
         int32_t mc[kSensors];
         s.soc_ok = read_soc(now, fast, mc, s.soc_mc);
         if (slow) {
             s.board_ok = read_board(s.board_mc);
-            read_battery(s);
+            read_battery(s, fast);
         }
         compare_with_linux(mc, s);
         for (uint32_t i = 0u; i < kCpuSensors; ++i)
@@ -343,7 +347,7 @@ Sample measure(uint32_t now, bool fast, bool slow) noexcept {
     switch (g.sim) {
     case kSimHot:
     case kSimHang:
-        s.soc_mc = after > 35000 ? 115000 : 45000 + after * 2;
+        s.soc_mc = after > 32500 ? 110000 : 45000 + after * 2;
         break;
     case kSimEmpty:
         s.mv = after > 40000 ? 3400 : 3800 - after / 100;
@@ -355,11 +359,23 @@ Sample measure(uint32_t now, bool fast, bool slow) noexcept {
     case kSimClocks: {
         const auto ms = static_cast<int32_t>(now - g.sim_ms < 1000u ? now - g.sim_ms : 1000u);
         g.sim_ms = now;
-        g.sim_mc += fast ? 50 * ms : -10 * ms;
+        g.sim_mc += up ? 50 * ms : -10 * ms;
         g.sim_mc = g.sim_mc < 45000 ? 45000 : g.sim_mc > 100000 ? 100000 : g.sim_mc;
         s.soc_mc = g.sim_mc;
         break;
     }
+    case kSimDeaf:
+        s.soc_mc = after > 1600 ? 125000 : 45000 + after * 50;
+        break;
+    case kSimHotLost:
+        s.soc_mc = after > 1220 ? 106000 : 45000 + after * 50;
+        s.soc_ok = after < 2000;
+        break;
+    case kSimJumps:
+        if (now - g.sim_ms < 1000u) break;
+        g.sim_ms = now;
+        s.soc_mc = 125000;
+        break;
     case kSimLost:
         s.soc_ok = false;
         break;
@@ -424,7 +440,7 @@ void watch(void *) {
     __atomic_store_n(&g.start_us, start, __ATOMIC_RELEASE);
     uint32_t log_at = 0u, bus_at = 0u, bus_every = kBusEveryMs, slow_at = 0u;
     Sample known; /* with the last board and battery */
-    bool forced = false;
+    bool forced = false, soon = false;
     Stop reported = Stop::None;
     for (;;) {
         const auto now = static_cast<uint32_t>((now_usec() - start) / 1000u);
@@ -432,7 +448,8 @@ void watch(void *) {
             klog("[MT6893-SAFETY] simulated: the thread stops at %u s\n", now / 1000u);
             return;
         }
-        const bool fast = __atomic_load_n(&g.clocks_up, __ATOMIC_ACQUIRE) != 0u;
+        const bool up = __atomic_load_n(&g.clocks_up, __ATOMIC_ACQUIRE) != 0u, fast = up || soon;
+        const ClockDriver *const clocks = __atomic_load_n(&g.clocks, __ATOMIC_ACQUIRE);
         const bool slow = !fast || now >= slow_at;
         if (slow) slow_at = now + kBatteryEveryMs;
         /* With the clocks up not both in one round: a reading must not get old. */
@@ -447,11 +464,14 @@ void watch(void *) {
                                                          : kBusSlowestMs;
             bus_at = now + bus_every;
         }
-        Sample s = measure(now, fast, slow);
+        Sample s = measure(now, up, fast, slow);
+        s.still_fast = clocks && clocks->still_fast && clocks->still_fast();
         if (!g.real) /* every simulated core is as warm as the chip */
             for (int32_t &t : g.cpu_mc)
                 t = s.soc_ok ? s.soc_mc : kUnknownMc;
         const Decision d = policy.step(s);
+        if (d.cut && g.mode != 2u) mt6893_shutdown::cut_power(stop_name(d.stop));
+        soon = d.next_ms <= kFastMs;
         const bool fan_ok = set_fan(d.duty);
         hold_watchdog(kHoldS);
         if (!slow) {
@@ -464,7 +484,6 @@ void watch(void *) {
         }
         known = s;
         publish(s, d, fan_ok);
-        const ClockDriver *const clocks = __atomic_load_n(&g.clocks, __ATOMIC_ACQUIRE);
         if (clocks && !clocks->check(now_usec())) clocks_up(false);
         if (now >= log_at || d.fan_forced != forced || d.stop != reported) {
             print(s, d, now / 1000u);

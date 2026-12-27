@@ -73,6 +73,28 @@ static void clocks_up() {
     CHECK(at > 1.2 && at < 1.45);
 }
 
+/* When the power goes without an orderly stop. */
+static void cut() {
+    /* 112 C twice in a row, not once, not with a good reading in between; a missing one does not count as good. */
+    Run r;
+    CHECK(kCutMc > limits_from(500, 0).soc_off_mc);
+    r.go(60.0);
+    Sample s = healthy();
+    const auto step = [&](bool ok, int32_t mc) {
+        s.now_ms = r.now += 100u;
+        s.soc_ok = ok;
+        s.soc_mc = mc;
+        return r.policy.step(s);
+    };
+    CHECK(!step(true, 150000).cut && !step(true, 60000).cut && !step(true, 150000).cut);
+    CHECK(!step(false, 0).cut && !step(true, 60000).cut);
+    CHECK(!step(true, kCutMc - 1).cut);
+    Decision d = step(true, kCutMc - 1);
+    CHECK(d.stop == Stop::SocHot && !d.cut && d.next_ms == 100u);
+    CHECK(!step(true, kCutMc).cut && step(true, kCutMc).cut);
+    CHECK(step(true, 50000).cut); /* it stays decided */
+}
+
 static void conversions() {
     /* The same integer arithmetic as Linux's, worked out by hand. */
     CHECK(lvts_mc(16384u, 50u) == 25000);
@@ -450,6 +472,7 @@ static void load() {
 
 int main() {
     clocks_up();
+    cut();
     load();
     conversions();
     handover();
