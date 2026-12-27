@@ -394,6 +394,7 @@ nothing outside macOS's partition changed, `ufs_power_cut.py` makes from a log o
 | `malum_display_stats` | `0` | MT6893: every so many seconds, print how many pictures and pixels were shown and what they cost. |
 | `malum_cached_pictures` | `1` | MT6893: `0` leaves WindowServer's pictures in write-combined memory while the CPU draws, to compare the cost. |
 | `malum_display_drag` | `0` | MT6893: so many seconds after the start, drag a selection on the desktop for 20 s with a mouse of its own, three times, and print the cost. For tests only. |
+| `malum_display_drag_x`, `malum_display_drag_y` | in the desktop's free area | MT6893: where that drag presses the button, in points; a window's title bar moves the window. For tests only. |
 | `malum_display_test` | `0` | MT6893: for so many seconds, show a picture, a moving box and a moving pointer without WindowServer, then print the cost and return to the text console. |
 | `malum_pad` | `0` | `1` turns on the built-in gamepad. |
 | `malum_touch` | `0` | `1` or `2` turns on the touchscreen, as a mouse with absolute positions; `3` as a digitizer, with which taps do not click yet. |

@@ -4,7 +4,8 @@
  * each for a third of the time, prints what it cost, and gives the screen back to the text console.
  *
  * And one with the desktop: malum_display_drag=SECONDS. So long after the start a mouse of our own presses on the empty
- * desktop and drags a selection around for 20 s, three times, a minute apart, and each time the cost is printed. */
+ * desktop and drags a selection around for 20 s, three times, a minute apart, and each time the cost is printed.
+ * malum_display_drag_x and _y: where it presses, for example on the title bar of a window. */
 
 #include "mt6893_display.hpp"
 #include "mt6893_hid.hpp"
@@ -145,16 +146,17 @@ void drag(void *) noexcept {
         return;
     }
     kpi_IOSleep(5000u); /* until Apple's event driver has it */
-    constexpr int32_t kX = 200, kY = 150;
+    const int32_t x = mt6893_hid::number_arg("malum_display_drag_x", 200),
+                  y = mt6893_hid::number_arg("malum_display_drag_y", 150);
     for (uint32_t round = 0u; round < 3u; ++round) {
         for (uint32_t i = 0u; i < 30u; ++i)
-            point(kX, kY, false);
+            point(x, y, false);
         const Statistics before = statistics();
         const uint64_t start = now_usec();
-        for (int32_t n = 0; now_usec() - start < 20000000u; ++n)
-            point(kX + 50 + swing(8 * n, 900), kY + 50 + swing(5 * n, 380), true);
+        for (int32_t n = 0; now_usec() - start < 20000000u; n += n != 0 || now_usec() - start > 500000u)
+            point(x + swing(8 * n, kW - 150 - x), y + swing(5 * n, kH - 150 - y), true);
         report("dragging on the desktop", before, statistics(), now_usec() - start);
-        point(kX, kY, false);
+        point(x, y, false);
         kpi_IOSleep(60000u);
     }
 }

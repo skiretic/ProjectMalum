@@ -1605,6 +1605,7 @@ static inline const uint8_t *rv_enc_vbuf(MalumV3DRenderCommandEncoder *e, NSUInt
                 "CPU rasteriser: variable blur read summed-area cells outside the window it filled");
         }
     }
+    if (tris) rv_profile(&R, verts, mach_absolute_time() - t0Ticks);
     if (verts != stackVerts) free(verts);
     if (vok != stackOk) free(vok);
     rv_sat_release(&R);
