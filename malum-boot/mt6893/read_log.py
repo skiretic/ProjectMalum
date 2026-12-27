@@ -16,13 +16,11 @@ print(f"--- {count} of {size} bytes, monitor beats {beats}", file=sys.stderr)
 text = raw[0x40:0x40 + min(count, LOG_SIZE - 0x40)]
 sys.stdout.write(text.decode("latin1").replace("\r", ""))
 
-KINDS = {1: "exception (SP0)", 2: "exception (SPx)", 3: "SError", 10: "MMU on", 11: "arm_init", 20: "panic"}
+KINDS = {1: "exception (SP0)", 2: "exception (SPx)", 3: "SError", 10: "MMU on", 11: "arm_init", 20: "panic", 30: "call"}
 if beats:
-    for at in range(LOG_SIZE + 64, LOG_SIZE + TRACE_SIZE - 64, 64):
-        kind, esr, elr, far, sp, lr, spsr, ticks = struct.unpack_from("<8Q", raw, at)
-        if not kind:
-            break
+    records = [struct.unpack_from("<8Q", raw, at) for at in range(LOG_SIZE + 64, LOG_SIZE + TRACE_SIZE - 64, 64)]
+    for kind, esr, elr, far, sp, lr, spsr, ticks in sorted((r for r in records if r[0]), key=lambda r: r[7]):
         names = ("format", "arg0", "arg1", "arg2", "caller", "arg3") if kind == 20 else (
-            "esr", "elr", "far", "sp", "lr", "spsr")
+            "x0", "x1", "-", "sp", "return", "daif") if kind == 30 else ("esr", "elr", "far", "sp", "lr", "spsr")
         print(f"[trace {ticks}] {KINDS.get(kind, kind)}", *(f"{n}={v:#x}" for n, v in
                                                           zip(names, (esr, elr, far, sp, lr, spsr))))

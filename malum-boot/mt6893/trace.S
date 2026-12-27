@@ -1,8 +1,8 @@
 /* Diagnostic build only (el1_only.py --trace): records of the first kernel exceptions, panics and a few marks, for
  * the time before the console works. 64 bytes each in the unused driver data region, cleaned to memory at once so
- * that the loader's second core can copy them out. Uses TPIDR_EL0 and TPIDRRO_EL0 as scratch: user space breaks. */
+ * that the loader's second core can copy them out. The first 128 are kept; with --trace-calls the last 128. Uses TPIDR_EL0 and TPIDRRO_EL0 as scratch: user space breaks. */
     .text
-    .macro  record id
+    .macro  record id, vector=0
     msr     tpidr_el0, x0
     msr     tpidrro_el0, x1
     adrp    x0, trace_ring
@@ -17,7 +17,11 @@
     str     x1, [x0, #80]
     mrs     x1, far_el1
     str     x1, [x0, #88]
+    .if \vector
     mrs     x1, sp_el0
+    .else                               /* the kernel runs on SP_EL0, where reading it by name is undefined */
+    mov     x1, sp
+    .endif
     str     x1, [x0, #96]
     str     x30, [x0, #104]
     mrs     x1, spsr_el1
@@ -29,6 +33,9 @@
     adrp    x0, trace_ring
     ldr     x1, [x0]
     add     x1, x1, #64
+    .if TRACE_WRAP
+    and     x1, x1, #0x1fff
+    .endif
     str     x1, [x0]
     dc      civac, x0
     dsb     sy
@@ -36,15 +43,15 @@
     mrs     x0, tpidr_el0
     .endm
 
-    .global trace_sync_sp0, trace_sync_spx, trace_serror_sp0, trace_mmu, trace_arm_init, trace_panic
+    .global trace_call, trace_sync_sp0, trace_sync_spx, trace_serror_sp0, trace_mmu, trace_arm_init, trace_panic
 trace_sync_sp0:
-    record  1
+    record  1, vector=1
     b       vec_sync_sp0
 trace_sync_spx:
-    record  2
+    record  2, vector=1
     b       vec_sync_spx
 trace_serror_sp0:
-    record  3
+    record  3, vector=1
     b       vec_serror_sp0
 trace_mmu:
     record  10
@@ -73,3 +80,36 @@ trace_panic:                            /* x0 = format, x30 = caller, variable a
     dsb     sy
 1:  nop
     b       site_panic + 4
+
+/* --trace-calls: a per-site stub saved x16 and x30 (the traced call's return address) at [sp]. Keeps all registers. */
+trace_call:
+    stp     x0, x1, [sp, #-32]!
+    stp     x2, x17, [sp, #16]
+    adrp    x16, trace_ring
+    ldr     x17, [x16]
+    tbnz    x17, #13, 1f
+    add     x16, x16, x17
+    mov     x2, #30
+    stp     x2, x0, [x16, #64]          /* kind, first two arguments, stack, return address */
+    str     x1, [x16, #80]
+    add     x2, sp, #48
+    str     x2, [x16, #96]
+    ldr     x2, [sp, #40]
+    str     x2, [x16, #104]
+    mrs     x2, daif
+    str     x2, [x16, #112]
+    mrs     x2, cntvct_el0
+    str     x2, [x16, #120]
+    add     x2, x16, #64
+    dc      civac, x2
+    adrp    x16, trace_ring
+    add     x17, x17, #64
+    .if TRACE_WRAP
+    and     x17, x17, #0x1fff
+    .endif
+    str     x17, [x16]
+    dc      civac, x16
+    dsb     sy
+1:  ldp     x2, x17, [sp, #16]
+    ldp     x0, x1, [sp], #32
+    ret

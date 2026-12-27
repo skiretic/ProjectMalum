@@ -46,7 +46,8 @@ static void __attribute__((noreturn)) stop(const char *why) {
 }
 
 #ifdef TRACE_PA
-extern void monitor_entry(void);
+/* Hidden, as payload is: a GOT entry would hold the address before relocation. */
+extern void monitor_entry(void) __attribute__((visibility("hidden")));
 /* Second core: keep copying the kernel's trace records (trace.S) next to the console. It starts from zero, so
  * records of a former boot are not mistaken for new ones. */
 void __attribute__((noreturn)) monitor_main(void) {
@@ -59,10 +60,11 @@ void __attribute__((noreturn)) monitor_main(void) {
 }
 
 static void start_monitor(void) {
-    register uint64_t x0 __asm__("x0") = 0xc4000003, x1 __asm__("x1") = MONITOR_MPIDR;
-    register uint64_t x2 __asm__("x2") = (uint64_t)&monitor_entry, x3 __asm__("x3") = 0;
     clean_invalidate(TRACE_PA, TRACE_SIZE);
     for (uint64_t i = 0; i < TRACE_SIZE / 8; ++i) ((volatile uint64_t *)TRACE_PA)[i] = 0;
+    /* Set after the call above, which would overwrite them. */
+    register uint64_t x0 __asm__("x0") = 0xc4000003, x1 __asm__("x1") = MONITOR_MPIDR;
+    register uint64_t x2 __asm__("x2") = (uint64_t)&monitor_entry, x3 __asm__("x3") = 0;
     __asm__ volatile("dsb sy\n" PSCI " #0" : "+r"(x0), "+r"(x1), "+r"(x2), "+r"(x3) :: "x4", "x5", "x6", "x7", "x8",
                      "x9", "x10", "x11", "x12", "x13", "x14", "x15", "x16", "x17", "memory");
     puts_("[loader] monitor core: "); hex(x0); put('\n');

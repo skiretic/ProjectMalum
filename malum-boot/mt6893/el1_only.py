@@ -17,6 +17,7 @@ import struct
 import subprocess
 import sys
 import tempfile
+from collections.abc import Sequence
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -50,13 +51,14 @@ UART_NAMES = {"malum_dw8250_rd0": "ramlog_rd0", "malum_dw8250_rr0": "ramlog_rr0"
               "malum_dw8250_tr0": "ramlog_tr0", "malum_dw8250_init": "ramlog_init"}
 
 
-def build_cave(symbols: dict[str, int] | None = None) -> tuple[bytes, dict[str, int]]:
+def build_cave(symbols: dict[str, int] | None = None, wrap: bool = False) -> tuple[bytes, dict[str, int]]:
     """Link cave.S, and trace.S when the symbols it branches back to are given."""
     prefix = os.environ.get("CROSS_COMPILE", "aarch64-linux-gnu-")
     with tempfile.TemporaryDirectory() as td:
         elf, raw = Path(td) / "cave.elf", Path(td) / "cave.bin"
         subprocess.run([prefix + "gcc", "-nostdlib", "-static", "-Wl,--build-id=none", f"-Wl,-Ttext={CAVE_VA:#x}",
-                        f"-Wl,--defsym=g_pl011_base={PL011_BASE_VA:#x}", "-Wl,-e,el1_hvc", str(HERE / "cave.S"),
+                        f"-Wl,--defsym=g_pl011_base={PL011_BASE_VA:#x}", "-Wl,-e,el1_hvc",
+                        f"-Wa,--defsym,TRACE_WRAP={int(wrap)}", str(HERE / "cave.S"),
                         *([str(HERE / "trace.S")] if symbols else []),
                         *[f"-Wl,--defsym={k}={v:#x}" for k, v in (symbols or {}).items()], "-o", str(elf)], check=True)
         subprocess.run([prefix + "objcopy", "-O", "binary", "-j", ".text", str(elf), str(raw)], check=True)
@@ -83,8 +85,8 @@ def trace_symbols(kc: bytearray) -> dict[str, int]:
     return out
 
 
-def patch(kc: bytearray, trace: bool = False) -> dict[str, int]:
-    cave, syms = build_cave(trace_symbols(kc) if trace else None)
+def patch(kc: bytearray, trace: bool = False, trace_calls: Sequence[tuple[int, int]] = ()) -> dict[str, int]:
+    cave, syms = build_cave(trace_symbols(kc) if trace else None, bool(trace_calls))
     if any(kc[off(CAVE_VA):off(CAVE_VA) + CAVE_MAX]) and kc[off(CAVE_VA):off(CAVE_VA) + 4] == cave[:4]:
         raise RuntimeError("this kernelcache already has the EL1-only patches")
     code, at = bytearray(cave), CAVE_VA + len(cave)
@@ -118,6 +120,15 @@ def patch(kc: bytearray, trace: bool = False) -> dict[str, int]:
     if trace:
         for va, _expected, stub, _back in TRACE_SITES:
             struct.pack_into("<I", kc, off(va), enc_b(va, syms[stub]))
+    for start, end in trace_calls:  # every BL in the range goes through a stub that records it
+        for va in range(start, end, 4):
+            insn = struct.unpack_from("<I", kc, off(va))[0]
+            if insn >> 26 != 0x25:
+                continue
+            code += struct.pack("<4I", 0xA9BF7BF0, enc_bl(at + 4, syms["trace_call"]), 0xA8C17BF0,
+                                enc_b(at + 12, branch_target(va, insn)))  # stp x16, x30, [sp, #-16]!; bl; ldp; b
+            struct.pack_into("<I", kc, off(va), enc_bl(va, at))
+            at += 16
     if len(code) > CAVE_MAX:
         raise RuntimeError(f"EL1-only code is {len(code):#x} bytes, max {CAVE_MAX:#x}")
     kc[off(CAVE_VA):off(CAVE_VA) + len(code)] = code
@@ -129,9 +140,13 @@ def main() -> None:
     ap.add_argument("kc_in", type=Path)
     ap.add_argument("kc_out", type=Path)
     ap.add_argument("--trace", action="store_true", help="record early exceptions and panics (breaks user space)")
+    ap.add_argument("--trace-calls", action="append", default=[], metavar="START:END", type=lambda v: tuple(
+        int(x, 16) for x in v.split(":")), help="with --trace: record every call made from this code")
     a = ap.parse_args()
+    if a.trace_calls and not a.trace:
+        ap.error("--trace-calls needs --trace")
     kc = bytearray(a.kc_in.read_bytes())
-    counts = patch(kc, a.trace)
+    counts = patch(kc, a.trace, a.trace_calls)
     a.kc_out.write_bytes(kc)
     print(f"[EL1-ONLY] {counts['hvc']} HVC and {counts['sysreg']} register sites -> {a.kc_out}")
 
