@@ -1,6 +1,6 @@
 /* Ported from Pectin (github.com/Cosmo/pectin, 60541f9) by Cosmo; used with permission. */
 #include "wifi_native_skywalk.hpp"
-#include "cyw43455_station.hpp"
+#include "wifi_80211.hpp"
 #include "wifi_sdio_perf.hpp"
 
 struct IOSkywalkNetworkPacket;

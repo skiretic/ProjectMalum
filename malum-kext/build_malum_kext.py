@@ -103,6 +103,8 @@ SOURCES = [
     "wifi_sdio_dat1.cpp",
     "cyw43455_firmware.cpp",
     "cyw43455_link.cpp",
+    "cyw43455_radio.cpp",
+    "wifi_radio_join.cpp",
     "wifi_native_wcl_scan.cpp",
     "wifi_native_scan_worker.cpp",
     "wifi_native_scan_events.cpp",
@@ -172,6 +174,8 @@ COMPACT_OPT_SOURCES: frozenset[str] = frozenset({
     "wifi_sdio_dat1.cpp",
     "cyw43455_firmware.cpp",
     "cyw43455_link.cpp",
+    "cyw43455_radio.cpp",
+    "wifi_radio_join.cpp",
     "wifi_native_wcl_scan.cpp",
     "wifi_native_scan_worker.cpp",
     "wifi_native_scan_events.cpp",
@@ -215,6 +219,8 @@ FAR_TEXT_SOURCES: tuple[str, ...] = (
     "wifi_sdio_dat1.cpp",
     "cyw43455_firmware.cpp",
     "cyw43455_link.cpp",
+    "cyw43455_radio.cpp",
+    "wifi_radio_join.cpp",
     "wifi_native_wcl_scan.cpp",
     "wifi_native_scan_worker.cpp",
     "wifi_native_scan_events.cpp",
@@ -229,11 +235,10 @@ FAR_TEXT_SOURCES: tuple[str, ...] = (
     "wifi_native.cpp",
 )
 
-# Zero-initialised data linked into RW2 instead of RW: the three largest users. Initialised data stays in RW.
+# Zero-initialised data linked into RW2 instead of RW: the two largest users. Initialised data stays in RW.
 FAR_BSS_SOURCES: tuple[str, ...] = (
     "display_bcm2712.cpp",
     "sdhci_bcm2712.cpp",
-    "v3d71_hw.cpp",
 )
 
 # name, address, size, kernelcache segment it must lie in, kext whose dead body it may cover (None: unowned)
