@@ -6,11 +6,14 @@
 #include <stdint.h>
 
 #include "malum_platform.hpp"
+#include "mt6893_i2c.hpp"
 #include "mt6893_pmic.hpp"
 #include "mt6893_sd_power_proto.hpp"
 
 namespace malum::mt6893_pmic {
 namespace {
+
+bool g_loud_headphones = false; /* atomic */
 
 constexpr uint64_t kWrapPhys = 0x10026000ULL;
 constexpr uint32_t kCommand = 0xC80u;
@@ -58,6 +61,12 @@ Session::~Session() noexcept {
     if (held_) __atomic_store_n(&g_taken, 0u, __ATOMIC_RELEASE);
 }
 
+bool allow_loud_headphones() noexcept {
+    const bool locked = mt6893_i2c::amplifiers_forbidden();
+    __atomic_store_n(&g_loud_headphones, locked, __ATOMIC_RELEASE);
+    return locked;
+}
+
 bool Session::read(uint16_t reg, uint16_t &value) noexcept {
     if (!ready_ || !wait_idle()) return false;
     g_wrap.wr32(kCommand, reg);
@@ -74,7 +83,8 @@ bool Session::update_from(uint16_t expected, uint16_t reg, uint16_t mask, uint16
     return change(&expected, reg, mask, value);
 }
 bool Session::change(const uint16_t *expected, uint16_t reg, uint16_t mask, uint16_t value) noexcept {
-    if (!write_allowed(reg, mask, value)) {
+    if (!write_allowed(reg, mask, value) &&
+        !(__atomic_load_n(&g_loud_headphones, __ATOMIC_ACQUIRE) && loud_headphones_write(reg, mask, value))) {
         klog("[MT6893-PMIC] BUG: write to %#x, bits %#x = %#x, not sent\n", reg, mask, value);
         return false;
     }

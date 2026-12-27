@@ -14,6 +14,8 @@ inline constexpr uint16_t kCodecGain = 0x260Cu;     /* left 4:0, right 11:7, cou
 inline constexpr uint16_t kCodecGainMask = 0x0F9Fu; /* 31: off */
 inline constexpr uint16_t kCodecSupplyState = 0x1C9Eu;
 inline constexpr uint32_t kGainOff = 31u, kGainQuiet = 30u, kGainInUse = 18u;
+inline constexpr uint32_t kGainLoud =
+    9u; /* -1 dB, stock Android's for a headset. Never with the amplifiers. */
 
 inline constexpr uint16_t both(uint32_t index) noexcept {
     return static_cast<uint16_t>(index << 7 | index);
@@ -157,8 +159,8 @@ template <class Put> inline bool set_up(Put &&put) noexcept {
     return put(kCodecGain, 0xFFFFu, both(kGainOff), 0u) && all(put, kSetUp);
 }
 
-/* About 25 ms. The amplifiers must be off. It ends with kCodecRunning. */
-template <class Put> inline bool up(Put &&put) noexcept {
+/* About 25 ms. The amplifiers must be off. It ends with kCodecRunning, the gain at `step`. */
+template <class Put> inline bool up(Put &&put, uint32_t step = kGainInUse) noexcept {
     if (!all(put, kSupplies) || !pull(put, true) || !all(put, kDigital) || !all(put, kBuffer)) return false;
     for (uint32_t n = 0u; n < 8u; ++n) { /* the main stage grows */
         const uint32_t before = n == 0u ? 0u : n - 1u;
@@ -169,16 +171,16 @@ template <class Put> inline bool up(Put &&put) noexcept {
     for (uint32_t n = 0u; n < 16u; ++n) /* the helper leaves */
         if (!put(0x259Au, 0xFFFFu, static_cast<uint16_t>(0x0200u | n << 12), 600u)) return false;
     if (!put(0x258Au, 0xFFFFu, 0x77CFu, 0u)) return false;
-    for (uint32_t i = kGainQuiet - 1u; i >= kGainInUse; --i)
+    for (uint32_t i = kGainQuiet - 1u; i >= step; --i)
         if (!put(kCodecGain, kCodecGainMask, both(i), 600u)) return false;
     return all(put, kConnect) && pull(put, false);
 }
 
 /* Quietly, from kCodecRunning. */
-template <class Put> inline bool down(Put &&put, bool keep = false) noexcept {
+template <class Put> inline bool down(Put &&put, bool keep = false, uint32_t step = kGainInUse) noexcept {
     bool good = pull(put, true);
     good = every(put, kDisconnect) && good;
-    for (uint32_t i = kGainInUse + 1u; i <= kGainQuiet; ++i)
+    for (uint32_t i = step + 1u; i <= kGainQuiet; ++i)
         good = put(kCodecGain, kCodecGainMask, both(i), 600u) && good;
     good = put(0x258Au, 0xFFFFu, 0x77FFu, 0u) && good;
     for (uint32_t n = 16u; n-- > 0u;)

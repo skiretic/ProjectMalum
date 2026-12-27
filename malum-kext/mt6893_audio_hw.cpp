@@ -34,7 +34,8 @@ struct Kernel {
 
     uint32_t read(Block block, uint32_t reg) noexcept { return regs[static_cast<uint32_t>(block)].rd32(reg); }
     void write(Block block, uint32_t reg, uint32_t value) noexcept {
-        if (block == Block::Afe && !afe_write_allowed(reg, value)) {
+        if (block == Block::Afe && !afe_write_allowed(reg, value) &&
+            !(louder && afe_write_loud(reg, value))) {
             klog("[MT6893-AUDIO] BUG: %#x to AFE register %#x, not written\n", value, reg);
             return;
         }
@@ -58,6 +59,7 @@ struct Kernel {
     const uint8_t *tuning() noexcept { return have_tuning ? settings : nullptr; }
     uint32_t word_mode() noexcept { return other_word ? word ^ (kDl1WordTop ^ kDl1Word32) : word; }
     jack::Mode jack_mode() noexcept { return jack; }
+    bool loud() noexcept { return louder; }
     bool ending() const noexcept;
     void wait_us(uint32_t us) noexcept {
         if (us >= 500u)
@@ -84,7 +86,7 @@ struct Kernel {
     bool have_tuning = false;
     bool muted = false; /* atomic, for good */
     uint32_t word = kDl1Word32;
-    bool other_word = false;
+    bool other_word = false, louder = false;
     jack::Mode jack = jack::Mode::Follow;
 };
 
@@ -185,6 +187,14 @@ bool open() noexcept {
             return false;
         }
     }
+    uint32_t loud = 0u, test = 0u;
+    if (!kpi_PE_parse_boot_argn("malum_audio_loud", &loud, sizeof(loud))) loud = 0u;
+    if (!kpi_PE_parse_boot_argn("malum_audio_test", &test, sizeof(test))) test = 0u;
+    if (loud == 1u && test == 0u &&
+        headphones_only()) { /* the lock first: from here on nothing can switch a speaker on */
+        mt6893_i2c::forbid_amplifiers();
+        g_kernel.louder = mt6893_pmic::allow_loud_headphones();
+    }
     uint32_t word = 1u;
     if (kpi_PE_parse_boot_argn("malum_audio_word", &word, sizeof(word)) && word == 1u)
         g_kernel.word = kDl1WordTop;
@@ -246,6 +256,10 @@ void stop(Stream stream) noexcept {
 
 bool headphones() noexcept {
     return !g_path.speaking();
+}
+
+bool loud() noexcept {
+    return g_kernel.louder;
 }
 
 bool headphones_only() noexcept {

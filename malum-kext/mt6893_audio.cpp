@@ -113,6 +113,7 @@ engines g_engines = {};
 void *g_device = nullptr;
 uint32_t g_cap = 0u;
 bool g_headphones = false; /* and nothing else, malum_audio_jack=3 */
+bool g_loud = false;       /* as loud as in Android, malum_audio_loud=1 */
 bool g_real = false;       /* malum_audio=1 */
 constexpr uint32_t kRestMs = 5000u;
 constexpr uint32_t kFrameBytes = 8u; /* of the hardware: two channels, also for the one microphone */
@@ -120,7 +121,7 @@ CustomMetaClass g_device_meta = {}, g_engine_meta = {};
 uint64_t *g_device_vtable = nullptr, *g_engine_vtable = nullptr;
 
 const Range &range() noexcept {
-    return g_headphones ? kHeadphones : kSpeakers;
+    return !g_headphones ? kSpeakers : g_loud ? kHeadphonesLoud : kHeadphones;
 }
 
 engine *engine_for(const void *self) noexcept {
@@ -724,9 +725,12 @@ bool register_service() noexcept {
     const bool lower = kpi_PE_parse_boot_argn("malum_audio_cap", &wanted, sizeof(wanted)) != 0;
     if (g_real) {
         g_headphones = hw::headphones_only();
+        g_loud = hw::loud();
     } else {
-        uint32_t jack = 0u;
+        uint32_t jack = 0u, loud = 0u;
         g_headphones = kpi_PE_parse_boot_argn("malum_audio_jack", &jack, sizeof(jack)) && jack == 3u;
+        g_loud =
+            g_headphones && kpi_PE_parse_boot_argn("malum_audio_loud", &loud, sizeof(loud)) && loud == 1u;
     }
     g_cap = output_cap(range(), wanted, lower);
     uint32_t number = 0u;
@@ -756,13 +760,13 @@ bool register_service() noexcept {
     }
     widen_rt_limits();
     kpi_IOService_registerService(service, 0u);
-    klog("[MT6893-AUDIO] %s, output limit %u of 65536\n",
+    klog("[MT6893-AUDIO] %s, output limit %u of 65536%s\n",
          !g_real ? g_headphones ? "simulated headphones and microphone" : "simulated speakers and microphone"
          : hw::headphones_only()
              ? hw::has_microphone() ? "headphones and microphone" : "headphones, no microphone"
          : hw::has_microphone() ? "speakers and microphone"
                                 : "speakers, no microphone",
-         g_cap);
+         g_cap, g_loud ? ", as loud as in Android" : "");
     return true;
 }
 

@@ -18,6 +18,7 @@
  *   class Hw::Amplifier(Hw &, address): bool read(reg, uint8_t &), write(reg, value); holds the bus while it lives
  *   uint32_t word_mode();            kDl1WordTop or kDl1Word32
  *   jack::Mode jack_mode();
+ *   bool loud();                     the amplifiers are locked off for good, and the headphones may be as loud as in Android
  *   bool ending();                   the machine stops and waits for this
  *   void say(const char *, uint32_t reg, uint32_t value);
  *   void say_jack(...);              mt6893_audio_jack.hpp
@@ -31,7 +32,7 @@
 namespace malum::mt6893_audio {
 
 inline constexpr uint8_t kAmplifierId = 0x76u;
-inline constexpr uint32_t kRampSteps = 5u; /* of kGainFieldMax, 10 ms each */
+inline constexpr uint32_t kRampSteps = 5u; /* of the gain field's top, 10 ms each */
 /* The jack must have been empty for so many ticks before the speakers go on again: half a second. */
 inline constexpr uint32_t kEmptyTicks = 50u;
 /* A contact that comes and goes must not switch the amplifiers for ever: after so many changes, of which one is forgotten
@@ -70,7 +71,7 @@ template <class Hw> class Path {
         if (!codec_on_) {
             codec_on_ = true;
             front_.codec_used(kPlay, true);
-            if (!codec::up(front_.put())) return give_up("the codec does not start");
+            if (!codec::up(front_.put(), step())) return give_up("the codec does not start");
         }
         front_.write(kAfeStreams, front_.read(kAfeStreams) | kDl1On);
         ring_ = ring;
@@ -120,7 +121,7 @@ template <class Hw> class Path {
     void stop() noexcept {
         if (!running_) return;
         while (level_ != 0u) {
-            gain(level_ > kGainFieldMax / kRampSteps ? level_ - kGainFieldMax / kRampSteps : 0u);
+            gain(level_ > top() / kRampSteps ? level_ - top() / kRampSteps : 0u);
             hw_.wait_us(10000u);
         }
         cut_sound();
@@ -130,7 +131,7 @@ template <class Hw> class Path {
     void rest() noexcept {
         if (!front_.awake(kPlay) || running_) return;
         const bool keep = front_.codec_shared(kPlay);
-        if (codec_on_ && !codec::down(front_.put(), keep)) {
+        if (codec_on_ && !codec::down(front_.put(), keep, step())) {
             hw_.say("the codec did not go off in order");
             (void)codec::cut(front_.put(), keep);
         }
@@ -215,9 +216,15 @@ template <class Hw> class Path {
         return p(0x00DCu, 0xFFFFu, 0x0FF8u, 0u) && p(0x0088u, 0x0E00u, 0u, 0u);
     }
 
+    /* The two gains behind the samples. The speakers hang on the same buffer, so the louder ones are only for a mode in which
+     * they never go on. */
+    bool loud() noexcept { return hw_.jack_mode() == jack::Mode::Headphones && hw_.loud(); }
+    uint32_t top() noexcept { return loud() ? kGainFieldLoud : kGainFieldMax; }
+    uint32_t step() noexcept { return loud() ? kGainLoud : kGainInUse; }
+
     /* The only way to the gain. */
     void gain(uint32_t field) noexcept {
-        level_ = field < kGainFieldMax ? field : kGainFieldMax;
+        level_ = field < top() ? field : top();
         front_.write(kGain, level_ << 16);
     }
 
@@ -278,16 +285,16 @@ template <class Hw> class Path {
                 hw_.say("the jack comes and goes: the speakers stay off until the next start");
             }
         } else if (!speaking_ && empty_ticks_ == kEmptyTicks && may_speak()) {
-            constexpr uint32_t kStep = kGainFieldMax / kRampSteps;
+            const uint32_t less = top() / kRampSteps;
             if (level_ != 0u) {
-                gain(level_ > kStep ? level_ - kStep : 0u);
+                gain(level_ > less ? level_ - less : 0u);
                 return true;
             }
             if (!checked() || !amplifiers_on()) return give_up("the speakers stay off");
             hw_.say("no headphones: the speakers are on");
             ++changes_;
-        } else if (level_ < kGainFieldMax) {
-            gain(level_ + kGainFieldMax / kRampSteps);
+        } else if (level_ < top()) {
+            gain(level_ + top() / kRampSteps);
         }
         return true;
     }
@@ -332,7 +339,8 @@ template <class Hw> class Path {
     bool codec_checked() noexcept {
         for (const CodecWrite &w : kCodecRunning) {
             uint16_t now = 0u;
-            if (!hw_.pmic_read(w.reg, now) || (now & w.mask) != w.value) return false;
+            const uint16_t value = w.reg == kCodecGain ? both(step()) : w.value;
+            if (!hw_.pmic_read(w.reg, now) || (now & w.mask) != value) return false;
         }
         return true;
     }

@@ -68,6 +68,11 @@ inline constexpr uint32_t kAfeState = 0x2ECu, kIrqEnable = 0x3A0u, kIrqClear = 0
 /* The hard limit of the sound, behind all software: it also holds for a buffer that repeats. The field's usual value is
  * 0xF74F, which the speakers do not stand for long. */
 inline constexpr uint32_t kGainFieldMax = 8000u;
+/* -0.3 dB, stock Android's. Only for headphones, while no amplifier can go on: mt6893_audio_path.hpp, loud(). */
+inline constexpr uint32_t kGainFieldLoud = 63311u;
+inline constexpr bool afe_write_loud(uint32_t reg, uint32_t value) noexcept {
+    return reg == kGain && (value & 0xFFFFu) == 0u && (value >> 16) <= kGainFieldLoud;
+}
 
 /* What the driver may write to the AFE. Everything else is a mistake in the driver. */
 inline constexpr bool afe_write_allowed(uint32_t reg, uint32_t value) noexcept {
