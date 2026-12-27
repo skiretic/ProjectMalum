@@ -255,8 +255,11 @@ static int failures() {
     const auto fails = [](auto change, const char *message) {
         Machine m;
         change(m);
+        const uint64_t began = m.chip.now_us();
         const bool ok = m.start();
         shown = m.chip.text;
+        /* bluetoothd gives up 30 s after it opened the port, and the port tries twice. */
+        CHECK(m.chip.now_us() - began < 8000000u);
         CHECK(!ok && m.chip.text.find(message) != std::string::npos && !m.chip.bad && m.chip.all_off() && !m.bt->service());
         return 0;
     };

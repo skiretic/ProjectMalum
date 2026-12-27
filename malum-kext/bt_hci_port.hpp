@@ -4,8 +4,9 @@
 
 namespace malum::bt {
 
-/* Only during the single-threaded start of the kernel, once. `radio` stays for good. A worker thread starts it and then
- * publishes the port; if it does not start, bluetoothd finds no Bluetooth. */
+/* Only during the single-threaded start of the kernel, once. `radio` stays for good. A worker thread publishes
+ * the port and starts the radio; bluetoothd's open waits for that. A radio that does not
+ * start twice in a row, now or after a crash, takes the port away with it. */
 bool register_hci_port(HciRadio &radio, const char *class_name) noexcept;
 
 } // namespace malum::bt

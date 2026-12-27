@@ -171,14 +171,18 @@ void test_low_energy() {
 }
 
 void test_faults() {
-    Host dies({3000000, false});
+    Host dies({3000000, false, false, nullptr});
     CHECK(dies.start() && dies.pass(1000000) && !dies.pass(3000000));
     const uint8_t reset[]{1, 3, 0x0c, 0};
     CHECK(!dies.radio.send(reset, 4) && !dies.radio.service());
     dies.radio.stop();
     CHECK(dies.start() && dies.values(0x0c03).empty() && dies.pass(9000000) && dies.radio.starts() == 2);
-    Host never({0, true});
+    Host never({0, true, false, nullptr});
     CHECK(!never.start());
+    Host stays({3000000, false, true, nullptr});
+    CHECK(stays.start() && !stays.pass(4000000));
+    stays.radio.stop();
+    CHECK(!stays.start());
     // More commands than there is room for answers: refused, not lost.
     Host host;
     CHECK(host.start());

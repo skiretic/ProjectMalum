@@ -350,7 +350,7 @@ nothing outside macOS's partition changed, `ufs_power_cut.py` makes from a log o
 | `malum_usb_keys` | `0` | `1` asks for key presses on the console 45 seconds after USB starts, for 70 seconds, and prints the first 80 changes of the input reports, so also what is typed. Without it they are only counted. |
 | `malum_wifi_sim` | `0` | Only in a kext built with `--sim-wifi`. `1` adds a Wi-Fi interface with a simulated radio, `2` also runs a test client that scans, joins and pings. |
 | `malum_bluetooth` | off | `1`: macOS's Bluetooth with the device's radio, only in a kext built with `--bluetooth`. Not together with `malum_connsys`. |
-| `malum_bt_sim` | `0` | Only in a kext built with `--sim-bt`. `1` adds Bluetooth with a simulated controller, `2` one that dies once after five minutes, `3` one that never starts. |
+| `malum_bt_sim` | `0` | Only in a kext built with `--sim-bt`. `1` adds Bluetooth with a simulated controller, `2` one that dies once after five minutes, `3` one that never starts, `4` one that needs two minutes to start, `5` as `2`, but it stays dead. |
 | `malum_sd` | `1` | `0` leaves the microSD slot alone. |
 | `malum_display` | `0` | MT6893: only `1` in `pack.py --extra-args` puts the display into the image: a 1334x750 framebuffer service and an accelerator for WindowServer, which needs `MalumCpuMetal.bundle`. |
 | `malum_display_stats` | `0` | MT6893: every so many seconds, print how many pictures and pixels were shown and what they cost. |

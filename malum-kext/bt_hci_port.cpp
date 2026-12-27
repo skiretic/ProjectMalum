@@ -19,6 +19,7 @@ struct HciPort : SerialPort {
 
     // Under the port's lock.
     bool prepare_wanted, prepare_done, prepared;
+    bool gone; // No controller any more, and no worker.
     uint32_t
         epoch; // Changes when the port is opened, closed or emptied: what the worker holds is then stale.
 
@@ -182,15 +183,35 @@ bool send_packets(HciPort *s) noexcept {
     return moved;
 }
 
+// The controller is off for good. An open that fails again and again is no way out: bluetoothd would try several times
+// a second. Without the port it leaves Bluetooth off. The object stays: this driver keeps its own reference.
+void withdraw(HciPort *s) noexcept {
+    klog("[MALUM-BT] no controller; Bluetooth is off until the next start of macOS\n");
+    s->radio->stop();
+    show_vm_to_bluetoothd(true);
+    kpi_IOLockLock(s->lock);
+    s->gone = true;
+    s->prepared = false;
+    s->prepare_done = true;
+    kpi_IOLockWakeup(s->lock, &s->prepare_chan, false);
+    kpi_IOLockUnlock(s->lock);
+    (void)kpi_IOService_terminate(reinterpret_cast<IOService *>(static_cast<SerialPort *>(s)), 0u);
+}
+
 void worker(void *arg) {
     auto *s = static_cast<HciPort *>(arg);
-    if (!start_radio(s) || !attach_serial_port(*s)) {
+    // The port comes first: bluetoothd looks for it once, when it starts, and without it settles on PCIe for good.
+    // Opening it waits for the controller, in prepare().
+    if (!attach_serial_port(*s)) {
         show_vm_to_bluetoothd(true);
-        klog("[MALUM-BT] no controller; Bluetooth stays off\n");
+        klog("[MALUM-BT] no serial port; Bluetooth stays off\n");
         return;
     }
-    (void)make_current_thread_realtime(2000u, 500u); // A mouse or a headset must not wait for a time slice.
     publish_serial_port(*s);
+    const uint64_t begin = now_usec();
+    if (!start_radio(s)) return withdraw(s);
+    klog("[MALUM-BT] the controller started in %u ms\n", static_cast<uint32_t>((now_usec() - begin) / 1000u));
+    (void)make_current_thread_realtime(2000u, 500u); // A mouse or a headset must not wait for a time slice.
     uint64_t last_traffic = now_usec();
     for (;;) {
         kpi_IOLockLock(s->lock);
@@ -201,6 +222,7 @@ void worker(void *arg) {
         kpi_IOLockUnlock(s->lock);
         if (prepare) {
             const bool ready = bring_in_step(s);
+            if (!s->running) return withdraw(s);
             kpi_IOLockLock(s->lock);
             s->prepared = ready;
             s->prepare_done = true;
@@ -213,10 +235,10 @@ void worker(void *arg) {
             continue;
         }
         const uint64_t before = s->packets_in;
-        bool moved = s->running && send_packets(s);
-        if (s->running && room && !s->radio->service()) {
+        bool moved = send_packets(s);
+        if (room && !s->radio->service()) {
             klog("[MALUM-BT] the link to the controller is dead (%u restarts before)\n", s->restarts);
-            (void)restart_radio(s);
+            if (!restart_radio(s)) return withdraw(s);
             s->held_bytes = 0;
             // bluetoothd then resets the controller and sets it up again.
             constexpr uint8_t kHardwareError[]{4, 0x10, 1, 0};
@@ -231,7 +253,7 @@ void worker(void *arg) {
             continue;
         }
         const bool busy = now - last_traffic < 100000u;
-        const bool sleep = !s->running || (s->radio->interrupt_driven() && !s->held_bytes);
+        const bool sleep = s->radio->interrupt_driven() && !s->held_bytes;
         wait(s, sleep ? 1000000u : (busy ? 1000u : 10000u));
     }
 }
@@ -248,7 +270,7 @@ bool prepare(SerialPort &port) noexcept {
     auto *s = of(port);
     kpi_IOLockLock(s->lock);
     s->prepare_wanted = true;
-    s->prepare_done = false;
+    s->prepare_done = s->gone;
     wake(s);
     while (!s->prepare_done)
         (void)kpi_IOLockSleep(s->lock, &s->prepare_chan, kThreadUnint); // The worker always gets there.

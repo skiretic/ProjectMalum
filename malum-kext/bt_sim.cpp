@@ -26,7 +26,8 @@ void register_simulated_bluetooth() noexcept {
                   [](uint16_t opcode, uint8_t status) {
                       klog("[MALUM-BT-SIM] command %04x -> status %u\n", opcode, status);
                   },
-                  {mode == 2 ? 300000000ull : 0ull, mode == 3});
+                  {mode == 2 || mode == 5 ? 300000000ull : 0ull, mode == 3, mode == 5,
+                   mode == 4 ? +[] { kpi_IOSleep(120000u); } : nullptr});
     klog("[MALUM-BT-SIM] simulated controller, port=%u\n",
          register_hci_port(*radio, "MalumSimulatedBluetoothUART"));
 }
