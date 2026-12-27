@@ -564,6 +564,18 @@ bool ensure_meta() noexcept {
     return true;
 }
 
+/* malum-boot/mt6893/pack.py describes the slot only for the handheld. Elsewhere (QEMU) the driver's fixed addresses
+ * belong to other devices or to none, and touching them can abort. */
+#define MT6893_SD_NODE "/arm-io/mt6893-msdc1"
+bool on_mt6893() noexcept {
+    const IORegistryPlane *plane = kpi_IORegistryEntry_getPlane("IODeviceTree");
+    IORegistryEntry *node =
+        plane ? kpi_IORegistryEntry_fromPath(MT6893_SD_NODE, plane, nullptr, nullptr, nullptr) : nullptr;
+    if (!node) return false;
+    kpi_OSObject_release(reinterpret_cast<const OSObject *>(node));
+    return true;
+}
+
 /* rd=md0 and the like: the root is a RAM disk, so the card must not take part in the search for it. */
 bool root_is_ram_disk() noexcept {
     char rd[24] = {};
@@ -623,6 +635,10 @@ bool allocate() noexcept {
 } // namespace
 
 bool register_service() noexcept {
+    if (!on_mt6893()) {
+        klog("[MT6893-SD] off: no " MT6893_SD_NODE " in the device tree\n");
+        return false;
+    }
     if (!boot_flag("malum_sd", true)) {
         klog("[MT6893-SD] off (malum_sd=0)\n");
         return false;

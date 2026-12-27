@@ -169,7 +169,8 @@ python3 malum-kext/build_mt6893_kext.py --kc-ref build/work/vma2_arm64.img \
 python3 -m unittest tests.test_mt6893_kext   # encodings, and the driver against a model of the hardware
 ```
 
-`el1_only.py --trace` keeps its trace ring at the start of the kext's RW region, so it cannot be combined with this kext.
+`pack.py` adds the device tree node `/arm-io/mt6893-msdc1` for the handheld only. Without it, as in QEMU, the driver stays off and
+touches no register. The kext leaves the first 16 KiB of its RW region to the ring of `el1_only.py --trace`.
 
 An orderly Linux shutdown, which kexec runs, switches off the card's supplies and stops its clocks. The driver
 disables the I2C5 interrupt in the GIC and sets up the MSDC1, I2C5 and AP DMA clock gates, the MSDC1 clock source (MAINPLL / 12), the MT6360's LDO3 (3.3 V) and

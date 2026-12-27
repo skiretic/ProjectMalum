@@ -89,8 +89,8 @@ void open_mux(const Mux &mux) noexcept {
     g_top.wr32(mux.update, mux.update_bit);
 }
 
-/* Transfers unmask the controller's interrupt to poll its events, and nobody handles it. Linux does not disable
- * its interrupts for a normal kexec and AppleARMGICv3 does not clear what it finds enabled, so do it here. */
+/* Transfers unmask the controller's interrupt to poll its events, and nobody handles it. loader.c
+ * has disabled all that Linux left on. Make sure: AppleARMGICv3 does not clear what it finds enabled. */
 bool disable_i2c_interrupt() noexcept {
     const uint32_t reg = gicd_disable_reg(kI2c5Interrupt), bit = gicd_bit(kI2c5Interrupt);
     if (!g_gicd.valid() && !g_gicd.map(kGicdPhys, kBlockBytes)) return false;

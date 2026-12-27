@@ -5,10 +5,6 @@
 
 #include "vma2_kpi.hpp"
 
-/* First 3 qwords of RW: the trap census words that malum-xlate/malum_el1_shim.c reads. Zero = off. */
-extern "C" __attribute__((section(".data.malum_trap_abi"), aligned(8),
-                          used)) uint64_t malum_trap_census_abi[3] = {0ULL, 0ULL, 0ULL};
-
 /* The compiler calls these for structure copies and clears. */
 extern "C" void *memcpy(void *dst, const void *src, size_t n) {
     auto *d = static_cast<volatile uint8_t *>(dst);

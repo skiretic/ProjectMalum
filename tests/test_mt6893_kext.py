@@ -52,6 +52,24 @@ class TestMt6893Kext(unittest.TestCase):
             mt.main(["--compile-only", "--synthetic-kpi", "--build-dir", td])
             self.assertEqual([p.name for p in Path(td).iterdir() if p.suffix in (".elf", ".bin")], [])
 
+    def test_kext_code_is_checked(self) -> None:
+        nop = struct.pack("<I", 0xD503201F)
+        mt.check_instructions(nop * 4 + struct.pack("<I", 0xD53BE040))  # mrs x0, cntvct_el0
+        for insn in (0xD4000002, 0xD4000003, 0xD5381100 | 0xB000, 0xD518F000):  # hvc, smc, CRn 11, CRn 15
+            with self.assertRaises(RuntimeError):
+                mt.check_instructions(nop + struct.pack("<I", insn))
+
+    def test_regions_match_the_boot_scripts(self) -> None:
+        boot = ROOT / "malum-boot" / "mt6893"
+        el1, pack = (boot / "el1_only.py").read_text(), (boot / "pack.py").read_text()
+        ring = int(re.search(r"^TRACE_RING_VA = (\w+)", el1, re.M)[1], 16)
+        self.assertEqual(ring, int(re.search(r"^TRACE_VA = (\w+)", pack, re.M)[1], 16))
+        size = int(re.search(r"^TRACE_SIZE = (\w+)", pack, re.M)[1], 16)
+        self.assertLessEqual(ring + size, mt.RW_VA)
+        slot, slot_size = (int(x, 16) for x in re.search(r"^CAVE_VA, CAVE_MAX = (\w+), (\w+)", el1, re.M).groups())
+        self.assertLessEqual(mt.KEXT_RO_VA, slot)
+        self.assertLessEqual(slot + slot_size, mt.KEXT_RX_VA)
+
     def test_hook_refuses_other_kernels(self) -> None:
         kc = bytearray(mt.HOOK_BL_VA - mt.VIRT_BASE + 4)
         with self.assertRaises(RuntimeError):

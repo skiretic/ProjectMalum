@@ -45,12 +45,13 @@ class Target:
     gic: tuple[int, int, int, int]
     defines: tuple[str, ...]
     monitor: tuple[str, ...]  # second core, for --trace
+    msdc1: tuple[int, int, int, int] | None = None  # microSD: controller, size, top registers, size
 
 
 TARGETS = {
     "mt6893": Target(13_000_000, 0x0C000000, (0x0C000000, 0x40000, 0x0C040000, 0x100000),
                      ("-DWDT_PA=0x10007000UL", "-DGICD_PA=0x0C000000UL", "-DGICR_PA=0x0C040000UL"),
-                     ('-DPSCI="smc"', "-DMONITOR_MPIDR=0x100UL")),
+                     ('-DPSCI="smc"', "-DMONITOR_MPIDR=0x100UL"), (0x11240000, 0x1000, 0x11E10000, 0x1000)),
     "qemu": Target(62_500_000, 0x08000000, (0x08000000, 0x10000, 0x080A0000, 0x40000), (),
                    ('-DPSCI="hvc"', "-DMONITOR_MPIDR=1UL")),
 }
@@ -103,6 +104,14 @@ def device_tree(raw: bytes, t: Target, tc_size: int, rd_size: int) -> bytes:
     dt.set(io + "/gic", "compatible", b"gic,vmapple1\0ARM,gicv3\0")
     dt.set(io + "/gic", "reg", struct.pack("<QQQQQQ", gicd - t.io_base, gicd_size, gicr - t.io_base, gicr_size,
                                            gicd - t.io_base, 0x1000))
+    if t.msdc1:  # its presence turns on malum-kext/mt6893_msdc.cpp, which polls and needs no interrupt
+        path = io + "/mt6893-msdc1"
+        dt.nodes[path], dt.children[path] = {}, []
+        dt.children[io].append(path)
+        dt.set(path, "name", b"mt6893-msdc1\0")
+        dt.set(path, "compatible", b"malum,mt6893-msdc\0")
+        regs, regs_size, top, top_size = t.msdc1
+        dt.set(path, "reg", struct.pack("<QQQQ", regs - t.io_base, regs_size, top - t.io_base, top_size))
     for name in ("aes", "avp-ctrr", "avp-rtc", "avp-sealed-registers", "gfx", "pl061-buttons", "pvpanic",
                  "iosurface-mapper", "pcie"):
         drop(f"{io}/{name}")

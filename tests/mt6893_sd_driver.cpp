@@ -68,6 +68,8 @@ alignas(16384) uint8_t g_ram[kRamBytes];
 size_t g_ram_used;
 uint64_t g_now_us;
 std::string g_boot_args;
+bool g_has_node;
+int g_node_refs;
 std::string g_log;
 bool g_registered, g_lock_held;
 
@@ -86,7 +88,7 @@ bool gated(uint32_t status, uint32_t bit) {
 }
 
 /* A multiplexer takes the selected input over only on an update strobe, and only while its gate is open. */
-uint32_t g_msdc_input, g_i2c_input;
+uint32_t g_msdc_input, g_i2c_input, g_accesses;
 uint32_t selected(const power::Mux &m) {
     return (g_plain[power::kTopckgenPhys + m.value] >> m.shift) & m.mask;
 }
@@ -347,6 +349,7 @@ bool is_msdc(uint64_t pa) {
 }
 
 uint32_t read(uint64_t pa) {
+    ++g_accesses;
     using namespace msdc;
     if (!is_msdc(pa)) {
         if (pa == power::kGpioPhys + 0x200u) return g_card.present ? 0u : 1u << 23;
@@ -362,6 +365,7 @@ uint32_t read(uint64_t pa) {
 }
 
 void write(uint64_t pa, uint32_t v) {
+    ++g_accesses;
     using namespace msdc;
     using namespace power;
     if (is_msdc(pa)) {
@@ -440,6 +444,8 @@ void reset() {
     g_dma_stuck = false;
     g_ram_used = 0u;
     g_boot_args.clear();
+    g_has_node = true;
+    g_node_refs = 0;
     g_log.clear();
     g_registered = false;
     g_media.assign(static_cast<size_t>(kCardBlocks) * 512u, 0u);
@@ -457,7 +463,7 @@ extern "C" {
 const uint64_t kpi_vtable_IOBlockStorageDevice[1024] = {};
 const uint64_t kpi_vtable_OSMetaClass[256] = {};
 const OSMetaClass kpi_gMetaClass_IOBlockStorageDevice = {};
-uint8_t g_resources[64];
+uint8_t g_resources[64], g_node[64];
 
 void malum_darwin_iolog_tramp(const char *fmt, const uint64_t *a, size_t n) {
     uint64_t v[12] = {};
@@ -543,7 +549,19 @@ addr64_t kpi_IOGeneralMemoryDescriptor_getPhysicalSegment(IOMemoryDescriptor *m,
     *n = model::kRamBytes;
     return model::kRam + static_cast<uint64_t>(reinterpret_cast<uint8_t *>(m) - model::g_ram);
 }
-void kpi_OSObject_release(const OSObject *) {}
+void kpi_OSObject_release(const OSObject *o) {
+    if (reinterpret_cast<const uint8_t *>(o) == g_node) --model::g_node_refs;
+}
+const IORegistryPlane *kpi_IORegistryEntry_getPlane(const char *name) {
+    return std::strcmp(name, "IODeviceTree") == 0 ? reinterpret_cast<const IORegistryPlane *>(g_node)
+                                                  : nullptr;
+}
+IORegistryEntry *kpi_IORegistryEntry_fromPath(const char *path, const IORegistryPlane *, char *, int *,
+                                              IORegistryEntry *) {
+    if (!model::g_has_node || std::strcmp(path, "/arm-io/mt6893-msdc1") != 0) return nullptr;
+    ++model::g_node_refs;
+    return reinterpret_cast<IORegistryEntry *>(g_node);
+}
 IODirection kpi_IOMemoryDescriptor_getDirection(const IOMemoryDescriptor *m) {
     return m->direction;
 }
@@ -634,6 +652,7 @@ bool logged(const char *text) {
 void test_start_and_read() {
     model::reset();
     CHECK(msdc::register_service());
+    CHECK(model::g_node_refs == 0);
     CHECK(model::g_card.power_cycles == 1u && model::g_ldo[power::kLdo3Voltage] == power::kLdo3At3v3);
     CHECK(model::g_ldo[power::kLdo5Voltage] == 0x70u); /* the card supply's voltage is not touched */
     CHECK(model::g_msdc_input == power::kMsdc1FromMainPll);
@@ -762,6 +781,11 @@ void test_start_failures() {
         msdc::root_device_resolved();
         CHECK(!model::g_registered && model::g_writes == 0u);
     };
+    model::reset(); /* another machine, such as QEMU's: no register may be touched */
+    model::g_has_node = false;
+    model::g_accesses = 0u;
+    fails_with("no /arm-io/mt6893-msdc1");
+    CHECK(model::g_accesses == 0u && !power::g_top.valid());
     model::reset();
     model::g_boot_args = "malum_sd=0";
     const uint32_t transfers = model::g_i2c_transfers;

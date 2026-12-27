@@ -3,8 +3,9 @@
 
 usage: build_mt6893_kext.py --kc-ref VMA2 --kc-in INJECTED --kc-out OUT, or --compile-only [--synthetic-kpi]
 
-Uses the FairPlayIOKit RO/RX/RW regions of build_malum_kext.py and the same bsd_init hook. The add-on slot stays
-free for malum-boot/mt6893/el1_only.py, which runs on the output of this script.
+Uses the FairPlayIOKit RO/RX/RW regions of build_malum_kext.py and the same bsd_init hook. The add-on slot and the
+first 16 KiB of RW stay free for malum-boot/mt6893/el1_only.py (code, --trace ring), which runs on the output of this
+script. It does not scan the kext, so this script refuses HVC, SMC and implementation-defined registers in it.
 """
 from __future__ import annotations
 
@@ -20,6 +21,7 @@ from build_malum_kext import (
     HOOK_BL_VA,
     HOOK_EXPECTED_INSN,
     KEXT_RO_VA,
+    KEXT_RW_MAX,
     KEXT_RW_VA,
     KEXT_RX_VA,
     VIRT_BASE,
@@ -37,6 +39,8 @@ SOURCES = (
     ("mt6893_msdc.cpp", "-O2"),
 )
 ENTRY = "malum_mt6893_before_find_bsd_root"
+TRACE_RING_BYTES = 0x4000  # el1_only.py TRACE_RING_VA = KEXT_RW_VA, pack.py TRACE_SIZE
+RW_VA, RW_MAX = KEXT_RW_VA + TRACE_RING_BYTES, KEXT_RW_MAX - TRACE_RING_BYTES
 # Cortex-A55 and Cortex-A78: code for the A55 runs on both.
 CXXFLAGS = (
     "--target=aarch64-none-elf", "-mcpu=cortex-a55", "-std=c++20", "-ffreestanding", "-nostdinc++", "-nostdlib",
@@ -60,11 +64,10 @@ def build(out: Path, kc_ref: Path | None) -> tuple[bytes, bytes, bytes, dict[str
                        check=True)
         objs.append(str(obj))
     script = out / "mt6893_kext.ld"
-    text = generate_linker_script(out / "vma2_kpi_addrs.ld")
+    text = generate_linker_script(out / "vma2_kpi_addrs.ld", rw_va=RW_VA)
     script.write_text(text.replace("ENTRY(malum_pi5_before_find_bsd_root)", f"ENTRY({ENTRY})"))
     elf = out / "mt6893_kext.elf"
-    subprocess.run(["ld.lld", "-T", str(script), "--gc-sections", "-z", "max-page-size=16384", "-u", ENTRY,
-                    "-u", "malum_trap_census_abi", *objs, "-o", str(elf)], check=True)
+    subprocess.run(["ld.lld", "-T", str(script), "--gc-sections", "-z", "max-page-size=16384", "-u", ENTRY, *objs, "-o", str(elf)], check=True)
 
     def section(name: str) -> bytes:
         raw = out / f"mt6893_kext{name}.bin"
@@ -79,6 +82,15 @@ def build(out: Path, kc_ref: Path | None) -> tuple[bytes, bytes, bytes, dict[str
     if not kc_ref:
         elf.unlink()  # nothing with made-up addresses is left to deploy
     return ro, rx, rw, syms
+
+
+def check_instructions(rx: bytes) -> None:
+    """Fail on what the vendor hypervisor or the firmware would answer, and on registers that only Apple's CPUs have."""
+    for i, (insn,) in enumerate(struct.iter_unpack("<I", rx[:len(rx) & ~3])):
+        call = insn & 0xFFE0001F in (0xD4000002, 0xD4000003)  # HVC, SMC
+        impl_defined = insn & 0xFFD00000 == 0xD5100000 and insn >> 12 & 15 in (11, 15)
+        if call or impl_defined:
+            raise RuntimeError(f"instruction {insn:#010x} at {KEXT_RX_VA + i * 4:#x} cannot run on the MT6893")
 
 
 def patch_hook(kc: bytearray, entry_va: int) -> None:
@@ -106,11 +118,10 @@ def main(argv: list[str] | None = None) -> None:
         ap.error("--kc-in and --kc-out are needed without --compile-only")
 
     ro, rx, rw, syms = build(args.build_dir, None if args.synthetic_kpi else args.kc_ref)
-    if syms["malum_trap_census_abi"] != KEXT_RW_VA:
-        raise SystemExit(f"ERROR: malum_trap_census_abi is at {syms['malum_trap_census_abi']:#x}, not {KEXT_RW_VA:#x}")
+    check_instructions(rx)
     ro_span, rx_span, rw_span = (syms[f"_{n}_end"] - va for n, va in
-                                 (("ro", KEXT_RO_VA), ("rx", KEXT_RX_VA), ("rw", KEXT_RW_VA)))
-    validate_region_sizes(len(ro), ro_span, len(rx), rx_span, rw_span)
+                                 (("ro", KEXT_RO_VA), ("rx", KEXT_RX_VA), ("rw", RW_VA)))
+    validate_region_sizes(len(ro), ro_span, len(rx), rx_span, rw_span, rw_max=RW_MAX)
     print(f"[MT6893-KEXT] RX {rx_span}, RO {ro_span}, RW {rw_span} bytes, entry {syms[ENTRY]:#x}")
     if args.compile_only:
         return
@@ -120,7 +131,10 @@ def main(argv: list[str] | None = None) -> None:
     ref_symbols, _ = gen_vma2_kpi.load_symbols(args.kc_ref)
     if "_IOFindBSDRoot" not in ref_symbols or enc_bl(HOOK_BL_VA, ref_symbols["_IOFindBSDRoot"]) != HOOK_EXPECTED_INSN:
         raise SystemExit(f"ERROR: {args.kc_ref} is not the kernel version that this script is for")
-    inject_kext_regions(kc, ro, rx, rw, rw_span)
+    inject_kext_regions(kc, ro, rx, rw, rw_span, rw_va=RW_VA, rw_max=RW_MAX)
+    # Also where malum_el1_shim.c looks for TRAP_ABI_MAGIC. Zeros: no trap census, no policy flags.
+    ring = KEXT_RW_VA - VIRT_BASE
+    kc[ring:ring + TRACE_RING_BYTES] = bytes(TRACE_RING_BYTES)
     patch_hook(kc, syms[ENTRY])
     args.kc_out.parent.mkdir(parents=True, exist_ok=True)
     partial = args.kc_out.with_name(args.kc_out.name + ".tmp")
