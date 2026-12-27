@@ -54,6 +54,17 @@ struct Target {
     }
 };
 
+// depth and stencil of the tile buffer, and where they go
+struct Depth {
+    u32 width = 0;
+    std::vector<float> z;
+    std::vector<uint8_t> s;
+    u64 z_base = 0, s_base = 0;
+    u32 z_stride = 0, s_stride = 0;
+    bool clean = false;
+};
+bool compare(u32 f, float a, float b) { return f == 7 || (f & 1 && a < b) || (f & 2 && a == b) || (f & 4 && a > b); }
+
 // one shader, with everything its descriptors name
 struct Stage {
     SoftGpu &g;
@@ -215,6 +226,76 @@ struct FragmentStage : Stage {
     double bary[NX_QUAD][3] = {};
     u32 x = 0, y = 0;
     bool preload = false, front_ccw = false, cull_front = false, cull_back = false;
+
+    // ---- depth and stencil
+    Depth *zs = nullptr;
+    u32 ds[8] = {}, kill = 2, update = 2, tested = 0;
+    bool clip = false, front = true;
+    float slope = 0, unit = 0, emitted_z[NX_QUAD] = {};
+    u32 emitted_s[NX_QUAD] = {};
+    void load_depth(const u32 *dcd, bool clips) {
+        g.get(addr(dcd, 10), ds, 32);
+        kill = bits(dcd, 0, 2, 2), update = bits(dcd, 0, 4, 2), clip = clips;
+        CHECK(bits(ds, 0, 0, 4) == 7 && addr(dcd, 10) % 32 == 0 && kill != 1 && update != 1, "depth descriptor");
+        const bool emits = nx_emits_depth(p), writes = bits(ds, 4, 27, 1) || ds[0] >> 31;
+        CHECK(!emits || (kill == 3 && update == 3), "%s emits depth, and the test is early", nx_name(p));
+        CHECK(!(nx_discards(p) && writes) || update == 3, "%s discards, and depth or stencil is written before", nx_name(p));
+        CHECK(!(dcd[0] & 1) || kill != 3, "%s: a late test, and what is below is killed before", nx_name(p));
+        CHECK(zs || (!writes && ds[4] >> 29 == 7), "a depth test in a pass without depth");
+    }
+    float depth(unsigned lane) const {
+        double v = 0;
+        for (int k = 0; k < 3; k++) v += bary[lane][k] * z[k];
+        if (bits(ds, 4, 28, 1)) {
+            float bias = as_float(ds[5]) * unit + as_float(ds[6]) * slope;
+            const float limit = as_float(ds[7]);
+            if (limit > 0) bias = std::min(bias, limit);
+            if (limit < 0) bias = std::max(bias, limit);
+            v += bias;
+        }
+        return (float)v;
+    }
+    // One pixel. 'write': depth and stencil change; what fails changes stencil in any case.
+    bool test(unsigned lane, bool write) {
+        const size_t at = (size_t)(y + (lane >> 1)) * zs->width + x + (lane & 1);
+        float z = bits(ds, 4, 25, 2) == 3 ? emitted_z[lane] : depth(lane);
+        z = std::clamp(z, 0.0f, 1.0f);
+        const bool depth_ok = compare(ds[4] >> 29, z, zs->z[at]);
+        uint8_t &s = zs->s[at];
+        if (ds[0] >> 31) {
+            const unsigned f = front ? 0 : 1, face = ds[0] >> (4 + 12 * f), mask = ds[1] >> (16 + 8 * f) & 255, change = ds[1] >> 8 * f & 255;
+            const u32 ref = ds[0] >> 30 & 1 ? emitted_s[lane] & 255 : ds[2] >> 8 * f & 255;
+            const bool stencil_ok = compare(face & 7, ref & mask, s & mask);
+            const u32 op = face >> (!stencil_ok ? 3 : !depth_ok ? 6 : 9) & 7;
+            const u32 made[8] = {s, ref, 0, ~(u32)s, s + 1u, s - 1u, std::min(s + 1u, 255u), s ? s - 1u : 0u};
+            if (write || !stencil_ok || !depth_ok) s = (uint8_t)((s & ~change) | (made[op] & change));
+            if (!stencil_ok) return false;
+        }
+        if (depth_ok && write && bits(ds, 4, 27, 1)) zs->z[at] = z;
+        return depth_ok;
+    }
+    // before the shader: what is left of 'cover'
+    u32 early(u32 cover) {
+        for (unsigned l = 0; l < NX_QUAD; l++)
+            if (cover >> l & 1) {
+                if (clip) { const float v = depth(l); if (v < 0 || v > 1) { cover &= ~(1u << l); continue; } }
+                if (kill != 3 && !test(l, update != 3)) cover &= ~(1u << l);
+            }
+        return cover;
+    }
+    void fill_depth(nx_env &e) {
+        e.atest = [](void *c, unsigned lane) {
+            FragmentStage &s = *(FragmentStage *)c;
+            s.tested |= 1u << lane;
+            return !s.zs || nx_emits_depth(s.p) || (s.kill != 3 && s.update != 3) || s.test(lane, true);
+        };
+        e.emit = [](void *c, unsigned lane, const float *z, const uint32_t *stencil) {
+            FragmentStage &s = *(FragmentStage *)c;
+            if (z) s.emitted_z[lane] = *z;
+            if (stencil) s.emitted_s[lane] = *stencil;
+            return !s.zs || s.test(lane, true);
+        };
+    }
 
     void define(unsigned target, unsigned lane) { (*targets)[target].defined[(size_t)(y + (lane >> 1)) * width + x + (lane & 1)] = 1; }
     Pixel &pixel(unsigned target, unsigned lane) { return (*targets)[target].px[(size_t)(y + (lane >> 1)) * width + x + (lane & 1)]; }
@@ -729,8 +810,9 @@ void SoftGpu::fragment_job(u64 job, u32 *status) {
     get(job, j, sizeof(j));
     const u64 tagged = addr(j, 10), fbd = tagged & ~63ull;
     const unsigned count = (tagged >> 2 & 15) + 1;
-    CHECK((tagged & 3) == 1 && !(j[9] >> 31), "framebuffer pointer %llx", tagged);
     get(fbd, f, sizeof(f));
+    const bool extension = tagged >> 1 & 1;
+    CHECK((tagged & 1) && extension == bits(f, 12, 21, 1) && !(j[9] >> 31), "framebuffer pointer %llx", tagged);
     CHECK(bits(f, 11, 19, 4) + 1 == count, "number of targets");
     const u32 W = bits(f, 8, 0, 16) + 1, H = bits(f, 8, 16, 16) + 1, tile = 1u << bits(f, 11, 9, 4);
     const u32 bx0 = bits(f, 9, 0, 16), by0 = bits(f, 9, 16, 16), bx1 = bits(f, 10, 0, 16), by1 = bits(f, 10, 16, 16);
@@ -742,7 +824,7 @@ void SoftGpu::fragment_job(u64 job, u32 *status) {
     u32 bytes = 0;
     for (unsigned i = 0; i < count; i++) {
         u32 t[16];
-        get(fbd + 128 + 64 * i, t, 64);
+        get(fbd + 128 + 64 * (i + extension), t, 64);
         Target &x = targets[i];
         x.internal = bits(t, 0, 26, 6), x.writeback = bits(t, 1, 3, 5), x.swizzle = bits(t, 1, 16, 12), x.stride = t[10];
         x.base = addr(t, 8), x.store = t[1] & 1, x.clean_store = t[1] >> 31;
@@ -767,6 +849,28 @@ void SoftGpu::fragment_job(u64 job, u32 *status) {
     }
     CHECK(tile * 0 + bits(f, 11, 24, 8) * 1024 >= bytes && bytes <= 4096, "tile buffer: %u bytes", bytes);
     CHECK(tile <= 256 && (tile == 256 || tile * 2 * bytes / tile > 4096), "tiles of %u pixels", tile);
+    Depth depth;
+    const bool has_depth = bits(f, 12, 16, 2) == 2;
+    if (has_depth) {
+        depth.width = (W + 1) & ~1u;
+        depth.z.assign((size_t)depth.width * ((H + 1) & ~1u), as_float(f[13]));
+        depth.s.assign(depth.z.size(), (uint8_t)f[12]);
+    }
+    const bool z_stored = bits(f, 12, 18, 1), s_stored = bits(f, 12, 8, 1);
+    CHECK((z_stored || s_stored) == extension && (has_depth || !extension), "depth target");
+    if (extension) {
+        u32 t[16];
+        get(fbd + 128, t, 64);
+        depth.clean = t[0] >> 31;
+        if (z_stored) {
+            depth.z_base = addr(t, 8), depth.z_stride = t[10];
+            CHECK((t[0] & 0xff) == (14 | 2 << 4) && !((depth.z_base | depth.z_stride) & 63), "depth target");
+        }
+        if (s_stored) {
+            depth.s_base = addr(t, 12), depth.s_stride = t[14];
+            CHECK((t[0] >> 16 & 0xff) == (1 | 2 << 4) && !((depth.s_base | depth.s_stride) & 63), "stencil target");
+        }
+    }
     const u32 tw = (W + 15) / 16, th = (H + 15) / 16;
     std::vector<uint8_t> touched(tw * th);
     const u32 tx0 = std::max(bx0 / 16, bits(j, 8, 0, 12)), ty0 = std::max(by0 / 16, bits(j, 8, 16, 12));
@@ -780,14 +884,16 @@ void SoftGpu::fragment_job(u64 job, u32 *status) {
         todo = lists[list];
         lists.erase(list);
     } else {
-        CHECK(!(f[0] & 7), "tiles are loaded for primitives, and there are none");
+        CHECK(!(f[0] & 7) && (f[0] >> 3 & 7) < 2, "tiles are loaded for primitives, and there are none");
     }
 
     strips(ty0, ty1, status, [&](u32 ty0, u32 ty1, u32 *status) {
     const auto run = [&](FragmentStage &s, nx_env &e, u32 live) {
+        s.tested = 0;
         for (unsigned l = 0; l < NX_QUAD; l++) e.pixel_x[l] = s.x + (l & 1), e.pixel_y[l] = s.y + (l >> 1);
         worker().quads++;
         CHECK(nx_run(s.p, &e, live), "%s", s.error);
+        if (s.zs && (s.kill == 3 || s.update == 3) && !nx_discards(s.p)) CHECK(s.tested == live, "%s has no late test", nx_name(s.p));
     };
     FragmentStage load(*this);
     nx_env load_env = {};
@@ -806,16 +912,35 @@ void SoftGpu::fragment_job(u64 job, u32 *status) {
         for (unsigned i = 0; i < n; i++) get((addr(d, 12) & ~15ull) + 16 * i, load.blends[i].data(), 16);
         load.fill_fragment(load_env);
     }
-    const auto touch = [&](u32 tx, u32 ty) { // a primitive comes to this tile for the first time
-        if (touched[ty * tw + tx]) return;
-        touched[ty * tw + tx] = 1;
-        if (!pre) return;
+    FragmentStage load_depth(*this);
+    nx_env load_depth_env = {};
+    const unsigned pre_depth = bits(f, 0, 3, 3);
+    CHECK(!pre_depth || ((pre_depth == 1 || pre_depth == 2) && has_depth));
+    if (pre_depth) {
+        u32 d[32];
+        get(addr(f, 6) + 128, d, sizeof(d));
+        load_depth.targets = &targets, load_depth.width = (W + 1) & ~1u, load_depth.zs = &depth;
+        if (!load_depth.open(d + 16, G77_STAGE_FRAGMENT)) { *status = 0x58; return; }
+        load_depth.load_depth(d, false);
+        load_depth.preload = true;
+        CHECK(!bits(d, 12, 0, 4) && nx_emits_depth(load_depth.p) && load_depth.kill == 3);
+        load_depth.fill_fragment(load_depth_env);
+        load_depth.fill_depth(load_depth_env);
+    }
+    const auto load_tile = [&](u32 tx, u32 ty, bool color, bool zs) {
         worker().loaded++;
         for (u32 y = ty * 16; y < std::min(H, ty * 16 + 16); y += 2)
             for (u32 x = tx * 16; x < std::min(W, tx * 16 + 16); x += 2) {
-                load.x = x, load.y = y;
-                run(load, load_env, 1u | (x + 1 < W) << 1 | (y + 1 < H) << 2 | (x + 1 < W && y + 1 < H) << 3);
+                const u32 live = 1u | (x + 1 < W) << 1 | (y + 1 < H) << 2 | (x + 1 < W && y + 1 < H) << 3;
+                load.x = load_depth.x = x, load.y = load_depth.y = y;
+                if (color) run(load, load_env, live);
+                if (zs) run(load_depth, load_depth_env, live);
             }
+    };
+    const auto touch = [&](u32 tx, u32 ty) { // a primitive comes to this tile for the first time
+        if (touched[ty * tw + tx]) return;
+        touched[ty * tw + tx] = 1;
+        if (pre || pre_depth) load_tile(tx, ty, pre, pre_depth);
     };
 
     {
@@ -831,7 +956,10 @@ void SoftGpu::fragment_job(u64 job, u32 *status) {
                 CHECK(bits(d, 0, 20, 1) == nx_discards(s.p) || !nx_discards(s.p), "%s discards, the draw does not say so", nx_name(s.p));
                 s.load_blends(d);
                 s.front_ccw = bits(d, 0, 16, 1), s.cull_front = bits(d, 0, 17, 1), s.cull_back = bits(d, 0, 18, 1);
+                s.zs = has_depth ? &depth : nullptr;
+                s.load_depth(d, has_depth && (get<u32>(p.dcd - 128 + 32) >> 16 & 3) == 3); // word 8 of the job
                 s.fill_fragment(e);
+                s.fill_depth(e);
                 open = p.dcd;
             }
             float pos[3][4];
@@ -858,6 +986,15 @@ void SoftGpu::fragment_job(u64 job, u32 *status) {
             const int sign = area > 0 ? 1 : -1;
             e.front = (area < 0) == s.front_ccw; // y goes down
             if (e.front ? s.cull_front : s.cull_back) continue;
+            s.front = e.front;
+            if (has_depth) {
+                const double ax = pos[1][0] - pos[0][0], ay = pos[1][1] - pos[0][1], bx = pos[2][0] - pos[0][0], by = pos[2][1] - pos[0][1];
+                const double az = pos[1][2] - pos[0][2], bz = pos[2][2] - pos[0][2], n = ax * by - bx * ay;
+                s.slope = (float)std::max(std::fabs((az * by - bz * ay) / n), std::fabs((bz * ax - az * bx) / n));
+                int exponent;
+                std::frexp(std::max({std::fabs(pos[0][2]), std::fabs(pos[1][2]), std::fabs(pos[2][2])}), &exponent);
+                s.unit = std::ldexp(1.0f, exponent - 1 - 23);
+            }
             area *= sign;
             const int64_t lx = std::max<int64_t>(std::max(p.x0, tx0 * 16), (std::min({X[0], X[1], X[2]}) - 128) >> 8);
             const int64_t ly = std::max<int64_t>(std::max(p.y0, ty0 * 16), (std::min({Y[0], Y[1], Y[2]}) - 128) >> 8);
@@ -882,10 +1019,15 @@ void SoftGpu::fragment_job(u64 job, u32 *status) {
                     if (!cover) continue;
                     touch((u32)x / 16, (u32)y / 16);
                     s.x = (u32)x, s.y = (u32)y;
+                    if (s.zs && !(cover = s.early(cover))) continue;
                     run(s, e, cover);
                 }
         }
     }
+    if (pre_depth == 1)
+        for (u32 ty = ty0; ty <= ty1; ty++)
+            for (u32 tx = tx0; tx <= tx1; tx++)
+                if (!touched[ty * tw + tx]) load_tile(tx, ty, false, true);
     });
     if (*status != 1) return;
 
@@ -921,6 +1063,15 @@ void SoftGpu::fragment_job(u64 job, u32 *status) {
                     put(x.base + (u64)y * x.stride + (u64)x0 * x.cpp(), row, (size_t)(x1 - x0 + 1) * x.cpp());
                 }
                 CHECK(!undefined, "target %zu, tile %u, %u: %u pixels stored that were neither loaded nor drawn", (size_t)(&x - targets.data()), tx, ty, undefined);
+            }
+            if (extension && (touched[ty * tw + tx] || depth.clean)) {
+                any = true;
+                const u32 x0 = std::max(tx * 16, bx0), n = std::min(tx * 16 + 15, bx1) - x0 + 1;
+                for (u32 y = std::max(ty * 16, by0); y <= std::min(ty * 16 + 15, by1); y++) {
+                    const size_t at = (size_t)y * depth.width + x0;
+                    if (z_stored) put(depth.z_base + (u64)y * depth.z_stride + x0 * 4, &depth.z[at], n * 4);
+                    if (s_stored) put(depth.s_base + (u64)y * depth.s_stride + x0, &depth.s[at], n);
+                }
             }
             worker().stored += any;
         }

@@ -122,7 +122,7 @@ static inline void g77_fragment_tiles(g77_u32 *job, g77_u64 map, unsigned stride
 }
 
 /* ---- framebuffer: 64-byte aligned, 32 words + 16 per target ---------------------------------------- */
-enum { G77_FRAMEBUFFER_WORDS = 32, G77_TARGET_WORDS = 16, G77_TILE_BYTES = 4096 };
+enum { G77_FRAMEBUFFER_WORDS = 32, G77_DEPTH_TARGET_WORDS = 16, G77_TARGET_WORDS = 16, G77_TILE_BYTES = 4096 };
 enum {
     G77_INTERNAL_RGBA8 = 1,
     G77_INTERNAL_RGB10A2 = 2,
@@ -151,6 +151,14 @@ struct g77_target {
     int discard;            /* only in the tile buffer: not written */
     g77_u32 clear_color[4]; /* in the internal format */
 };
+/* Depth as 32-bit float and stencil as 8 bits, each in linear memory of its own, 64-byte aligned. 0: only in the tile buffer. */
+struct g77_depth_target {
+    g77_u64 depth, stencil;
+    unsigned depth_stride, stencil_stride;
+    float clear_depth;
+    unsigned clear_stencil;
+    int clean_depth, clean_stencil; /* tiles without a primitive are written too: they hold the clear value */
+};
 struct g77_framebuffer {
     unsigned width, height;
     unsigned x0, y0, x1, y1; /* pixels that are written, inclusive */
@@ -158,6 +166,8 @@ struct g77_framebuffer {
     g77_u64 tiler;           /* 0: nothing was binned */
     g77_u64 pre_frame_dcds;  /* 3 draws, 0: none. The first loads the old contents. */
     int preload;
+    int preload_depth; /* the second draw loads depth and stencil. 1: where primitives touch the tile, 2: in every tile */
+    const struct g77_depth_target *depth; /* or NULL */
     const struct g77_target *targets; /* 1..8 */
     unsigned target_count;
 };
@@ -166,7 +176,7 @@ static inline void g77_sample_table(g77_u32 *w) {
     w[0] = w[32] = 128 | 128 << 16;
 }
 
-/* w: 32 + 16 per target words, zeroed. Returns the bits to add to the address. */
+/* w: 32 + 16 per target words, and 16 if depth or stencil has memory; zeroed. Returns the bits to add to the address. */
 static inline g77_u32 g77_framebuffer(g77_u32 *w, const struct g77_framebuffer *f) {
     unsigned bytes = 0;
     for (unsigned i = 0; i < f->target_count; i++)
@@ -176,6 +186,7 @@ static inline g77_u32 g77_framebuffer(g77_u32 *w, const struct g77_framebuffer *
         tile &= tile - 1;
     if (tile > 256) tile = 256;
     g77_bits(w, 0, 0, 3, f->preload ? 2 : 0); /* where primitives or damage touch the tile */
+    g77_bits(w, 0, 3, 3, f->preload_depth ? 3 - f->preload_depth : 0);
     g77_addr(w, 4, f->sample_table);
     g77_addr(w, 6, f->pre_frame_dcds);
     g77_bits(w, 8, 0, 16, f->width - 1);
@@ -189,13 +200,39 @@ static inline g77_u32 g77_framebuffer(g77_u32 *w, const struct g77_framebuffer *
     g77_bits(w, 11, 14, 1, 1); /* first vertex provokes, as for the tiler */
     g77_bits(w, 11, 19, 4, f->target_count - 1);
     g77_bits(w, 11, 24, 8, (tile * bytes + 1023) >> 10);
-    g77_bits(w, 12, 16, 2, 1); /* 24-bit depth in the tile buffer; no surface */
+    g77_bits(w, 12, 16, 2, f->depth ? 2 : 1); /* depth in the tile buffer: 32-bit float, or 24 bits that nobody uses */
+    unsigned at = G77_FRAMEBUFFER_WORDS;
+    if (f->depth) {
+        const struct g77_depth_target *d = f->depth;
+        g77_bits(w, 12, 0, 8, d->clear_stencil);
+        g77_bits(w, 12, 8, 1, d->stencil != 0);
+        g77_bits(w, 12, 18, 1, d->depth != 0);
+        g77_float(w, 13, d->clear_depth);
+        if (d->depth || d->stencil) {
+            g77_u32 *t = w + at;
+            at += G77_DEPTH_TARGET_WORDS;
+            g77_bits(w, 12, 21, 1, 1);
+            if (d->depth) {
+                g77_bits(t, 0, 0, 4, 14); /* 32-bit float */
+                g77_bits(t, 0, 4, 4, 2);  /* linear */
+                g77_addr(t, 8, d->depth);
+                g77_bits(t, 10, 0, 32, d->depth_stride);
+            }
+            if (d->stencil) {
+                g77_bits(t, 0, 16, 4, 1); /* 8 bits */
+                g77_bits(t, 0, 20, 4, 2);
+                g77_addr(t, 12, d->stencil);
+                g77_bits(t, 14, 0, 32, d->stencil_stride);
+            }
+            g77_bits(t, 0, 31, 1, (d->depth && d->clean_depth) || (d->stencil && d->clean_stencil));
+        }
+    }
     g77_addr(w, 14, f->tiler);
 
     unsigned offset = 0;
     for (unsigned n = 0; n < f->target_count; n++) {
         const struct g77_target *c = &f->targets[n];
-        g77_u32 *t = w + G77_FRAMEBUFFER_WORDS + n * G77_TARGET_WORDS;
+        g77_u32 *t = w + at + n * G77_TARGET_WORDS;
         g77_bits(t, 0, 4, 12, offset >> 4);
         g77_bits(t, 0, 26, 6, c->internal);
         g77_bits(t, 1, 0, 1, !c->discard);
@@ -211,7 +248,7 @@ static inline g77_u32 g77_framebuffer(g77_u32 *w, const struct g77_framebuffer *
                 t[12 + i] = c->clear_color[i];
         offset += tile * c->tile_bytes_per_pixel;
     }
-    return 1 | (f->target_count - 1) << 2; /* a framebuffer, its targets, no depth extension */
+    return 1 | (at != G77_FRAMEBUFFER_WORDS) << 1 | (f->target_count - 1) << 2; /* a framebuffer, depth target, targets */
 }
 
 /* ---- tiler ------------------------------------------------------------------------------------------ */
@@ -380,8 +417,51 @@ static inline void g77_no_depth(g77_u32 *w) { /* always passes, never written */
     g77_bits(w, 4, 29, 3, 7);
 }
 
+struct g77_stencil_face {
+    unsigned function, fail, depth_fail, pass; /* function as for depth; what to do: enum below */
+    unsigned write_mask, compare_mask, reference;
+};
+enum {
+    G77_STENCIL_KEEP, G77_STENCIL_REPLACE, G77_STENCIL_ZERO, G77_STENCIL_INVERT, G77_STENCIL_INCREMENT_WRAP,
+    G77_STENCIL_DECREMENT_WRAP, G77_STENCIL_INCREMENT, G77_STENCIL_DECREMENT
+};
+struct g77_depth_state {
+    unsigned function; /* 0 never, 1 less, 2 equal, 3 at most, 4 greater, 5 not equal, 6 at least, 7 always */
+    int write, from_shader;
+    int bias;
+    float bias_units, bias_slope, bias_clamp;
+    int stencil, stencil_from_shader;
+    struct g77_stencil_face front, back;
+};
+static inline void g77_depth_state(g77_u32 *w, const struct g77_depth_state *d) {
+    const struct g77_stencil_face *f[2] = {&d->front, &d->back};
+    w[0] = 7; /* the type */
+    for (unsigned i = 0; i < 2; i++) {
+        g77_bits(w, 0, 4 + 12 * i, 3, d->stencil ? f[i]->function : 7);
+        g77_bits(w, 0, 7 + 12 * i, 3, f[i]->fail);
+        g77_bits(w, 0, 10 + 12 * i, 3, f[i]->depth_fail);
+        g77_bits(w, 0, 13 + 12 * i, 3, f[i]->pass);
+        g77_bits(w, 1, 8 * i, 8, f[i]->write_mask);
+        g77_bits(w, 1, 16 + 8 * i, 8, f[i]->compare_mask);
+        g77_bits(w, 2, 8 * i, 8, f[i]->reference);
+    }
+    g77_bits(w, 0, 30, 1, d->stencil_from_shader != 0);
+    g77_bits(w, 0, 31, 1, d->stencil != 0);
+    w[4] = 0;
+    g77_bits(w, 4, 22, 1, 1);
+    g77_bits(w, 4, 23, 2, 1); /* clamp to 0..1 */
+    g77_bits(w, 4, 25, 2, d->from_shader ? 3 : 2);
+    g77_bits(w, 4, 27, 1, d->write != 0);
+    g77_bits(w, 4, 28, 1, d->bias != 0);
+    g77_bits(w, 4, 29, 3, d->function);
+    g77_float(w, 5, d->bias_units);
+    g77_float(w, 6, d->bias_slope);
+    g77_float(w, 7, d->bias_clamp);
+}
+
 /* ---- a draw: vertices are shaded, binned and stored by the hardware ---------------------------------- */
 enum { G77_POINTS = 1, G77_LINES = 2, G77_TRIANGLES = 8, G77_TRIANGLE_STRIP = 10 };
+enum { G77_EARLY = 0, G77_AS_IT_LIKES = 2, G77_LATE = 3 }; /* before the shader, or after it */
 struct g77_draw {
     unsigned mode, first, vertices, instances;
     unsigned index_type; /* 0 none, 2: 16 bit, 3: 32 bit */
@@ -395,6 +475,9 @@ struct g77_draw {
     int discards;
     int restart;               /* the highest index starts a new strip */
     int cull_front, cull_back, front_ccw;
+    int no_depth_clip; /* what lies before the near or behind the far plane is kept */
+    int keep; /* it writes memory: a later pixel in front of it must not stop it */
+    unsigned kill, update; /* when pixels are dropped, and depth and stencil written: enum below */
     struct g77_shader_env position, varying, fragment;
 };
 static inline void g77_malloc_vertex(g77_u32 *job, const struct g77_draw *d) {
@@ -402,7 +485,7 @@ static inline void g77_malloc_vertex(g77_u32 *job, const struct g77_draw *d) {
     g77_bits(job, 8, 0, 8, d->mode);
     g77_bits(job, 8, 8, 3, d->index_type);
     g77_bits(job, 8, 15, 1, 1); /* may rotate primitives */
-    g77_bits(job, 8, 16, 2, 3); /* near and far clipping */
+    g77_bits(job, 8, 16, 2, d->no_depth_clip ? 0 : 3); /* near and far clipping */
     g77_bits(job, 8, 18, 1, varying);
     g77_bits(job, 8, 19, 1, d->restart && d->index_type);
     g77_bits(job, 9, 0, 32, d->index_type ? (g77_u32)d->base_vertex : d->first);
@@ -420,9 +503,9 @@ static inline void g77_malloc_vertex(g77_u32 *job, const struct g77_draw *d) {
 
     g77_u32 *w = job + 32;
     g77_bits(w, 0, 0, 1, d->opaque && !d->discards);
-    g77_bits(w, 0, 1, 1, 1);
-    g77_bits(w, 0, 2, 2, 2); /* the depth test always passes and writes nothing: early or late, */
-    g77_bits(w, 0, 4, 2, 2); /* as the hardware likes (weak early) */
+    g77_bits(w, 0, 1, 1, !d->keep);
+    g77_bits(w, 0, 2, 2, d->kill);
+    g77_bits(w, 0, 4, 2, d->update);
     g77_bits(w, 0, 16, 1, d->front_ccw);
     g77_bits(w, 0, 17, 1, d->cull_front);
     g77_bits(w, 0, 18, 1, d->cull_back);
@@ -449,6 +532,17 @@ static inline void g77_preload_draw(g77_u32 *w, unsigned targets, g77_u64 blend,
     g77_addr(w, 10, depth_stencil);
     g77_bits(w, 12, 0, 4, targets);
     g77_addr(w, 12, blend);
+    g77_shader_env(w + 16, fragment);
+}
+/* the second of them: depth and stencil, which the shader emits. That is possible only late. */
+static inline void g77_preload_depth_draw(g77_u32 *w, g77_u64 depth_stencil, const struct g77_shader_env *fragment) {
+    g77_bits(w, 0, 1, 1, 1);
+    g77_bits(w, 0, 2, 2, G77_LATE);
+    g77_bits(w, 0, 4, 2, G77_LATE);
+    g77_bits(w, 0, 9, 1, 1); /* what it writes is what memory holds */
+    g77_bits(w, 1, 0, 16, 0xffff);
+    g77_float(w, 7, 1.0f);
+    g77_addr(w, 10, depth_stencil);
     g77_shader_env(w + 16, fragment);
 }
 enum { G77_DRAW_WORDS = 32 };

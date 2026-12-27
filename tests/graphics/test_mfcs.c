@@ -47,6 +47,7 @@ static struct mf_cl_stats g_cl_stats;
 static bool
 checked_submit_cl(void *ctx, const struct mf_submit_cl *s)
 {
+#ifndef MALUM_G77_METAL /* the check reads V3D commands */
    if (g_cl_check && g_off) {
       struct mf_cl_stats st;
       const uint32_t e = mf_validate_submit(&g_tdev, s, g_off->bos, g_off->bo_count, &st, NULL);
@@ -58,6 +59,7 @@ checked_submit_cl(void *ctx, const struct mf_submit_cl *s)
          g_cl_stats.depth_bounds_max = st.depth_bounds_max;
       }
    }
+#endif
    return mf_offline_ops.submit_cl(ctx, s);
 }
 
@@ -5170,6 +5172,148 @@ test_rg16(void)
    return !ok;
 }
 
+/* Depth and stencil against a plain CPU calculation: random quads with random tests, operations, masks and
+ * faces, in passes that clear or load, store or not, and are cut into several jobs at random. */
+struct zs_model { float z[64 * 16]; uint8_t s[64 * 16], c[64 * 16]; };
+static bool zs_ok(unsigned f, double a, double b)
+{
+   switch (f) {
+   case 0: return false; case 1: return a < b; case 2: return a == b; case 3: return a <= b;
+   case 4: return a > b; case 5: return a != b; case 6: return a >= b; default: return true;
+   }
+}
+static uint8_t zs_op(unsigned op, uint8_t s, uint8_t ref)
+{
+   switch (op) { /* MTLStencilOperation */
+   case 0: return s; case 1: return 0; case 2: return ref; case 3: return s == 255 ? s : s + 1; case 4: return s ? s - 1 : 0;
+   case 5: return ~s; case 6: return s + 1; default: return s - 1;
+   }
+}
+static void
+test_depth_random(const char *dir)
+{
+   char path[1200], err[512] = "";
+   struct mfrp_pipeline *rp[3];
+   size_t vn = 0, fn = 0;
+   snprintf(path, sizeof(path), "%s/dep/dep_vs.bc", dir);
+   void *vs = read_file(path, &vn);
+   snprintf(path, sizeof(path), "%s/dep/dep_fs.bc", dir);
+   void *fs = read_file(path, &fn);
+   if (!vs || !fs) { printf("  (skipping random depth: no %s)\n", path); return; }
+   for (int k = 0; k < 3; k++) { /* depth and stencil, depth, stencil */
+      struct mfrp_pipeline_desc d = { .vs_bitcode = vs, .vs_size = vn, .vs_name = "dep_vs", .fs_bitcode = fs, .fs_size = fn,
+         .fs_name = "dep_fs", .rasterization_enabled = 1, .sample_count = 1, .depth_format = k == 2 ? 0 : k ? 252 : 260,
+         .stencil_format = k == 1 ? 0 : k ? 253 : 260 };
+      d.color[0] = (struct mfrp_color_desc){ .pixel_format = 70, .write_mask = 0xf };
+      rp[k] = mfrp_pipeline_create(&d, err, sizeof(err));
+      CHECK(rp[k], "random depth: %s", err);
+      if (!rp[k]) return;
+   }
+   enum { W = 64, H = 16 };
+   const uint32_t cp = W * 4, zp = mfrp_zs_pitch(W, H) / 2, sp = mfrp_s8_pitch(W, H), quads = 24;
+   uint32_t seed = 1, passes = 0, draws = 0, cuts = 0, wrong = 0;
+#define R(n) (((seed = seed * 1664525u + 1013904223u) >> 8) % (n))
+   for (int run = 0; run < 150 && !wrong; run++) {
+      static struct zs_model m;
+      const int k = R(3);
+      const bool z_on = k != 2, s_on = k != 1;
+      const uint32_t dp = k ? zp : 2 * zp;
+      struct mf_bo *tb = mf_bo_create(&g_tdev, cp * H, "rz_col"), *vb = mf_bo_create(&g_tdev, 65536, "rz_vtx");
+      struct mf_bo *zb = mf_bo_create(&g_tdev, 2 * zp * H + 4096, "rz_z"), *sb = mf_bo_create(&g_tdev, sp * H + 4096, "rz_s");
+      const int parts = 1 + R(3);
+      uint32_t at = 0;
+      struct { float p[4], c[4]; } *v = vb->map;
+      for (int part = 0; part < parts && !wrong; part++) {
+         const bool clear_z = !part || !R(4), clear_s = !part || !R(4), last = part == parts - 1;
+         const bool keep = !last || R(2);
+         const float cz = R(17) / 16.0f;
+         const uint8_t cs = R(256);
+         struct mfrp_pass_desc pd = { .width = W, .height = H };
+         pd.color[0] = (struct mfrp_attachment){ .pixel_format = 70, .handle = tb->handle, .va = tb->offset, .width = W, .height = H,
+            .pitch = cp, .load = part ? 1 : 2, .store = 1 };
+         if (z_on) pd.depth = (struct mfrp_attachment){ .pixel_format = k ? 252 : 260, .handle = zb->handle, .va = zb->offset,
+            .width = W, .height = H, .pitch = dp, .load = clear_z ? 2 : 1, .store = keep, .clear = { cz } };
+         if (s_on) { pd.stencil = (struct mfrp_attachment){ .pixel_format = k ? 253 : 260, .handle = k ? sb->handle : zb->handle,
+            .va = k ? sb->offset : zb->offset, .width = W, .height = H, .pitch = k ? sp : dp, .load = clear_s ? 2 : 1, .store = keep };
+            pd.stencil.clear[1] = cs; }
+         if (!part) memset(m.c, 0, sizeof(m.c));
+         for (int i = 0; i < W * H; i++) { if (clear_z) m.z[i] = cz; if (clear_s) m.s[i] = cs; }
+         struct mfrp_pass *ps = mfrp_pass_begin(&pd, err, sizeof(err));
+         CHECK(ps, "random depth run %d: %s", run, err);
+         if (!ps) { wrong = 1; break; }
+         passes++;
+         const int n = R(9);
+         int good = 1;
+         for (int q = 0; q < n && good && at < quads; q++, at++) {
+            const int x0 = R(W), x1 = x0 + 1 + R(W - x0), y0 = R(H), y1 = y0 + 1 + R(H - y0);
+            const bool flip = R(2);
+            const float z = R(17) / 16.0f, col = (1 + at) * 10 / 255.0f;
+            const float X0 = x0 * 2.0f / W - 1, X1 = x1 * 2.0f / W - 1, Y0 = 1 - y0 * 2.0f / H, Y1 = 1 - y1 * 2.0f / H;
+            const float P[6][2] = { { X0, Y0 }, { X1, Y0 }, { X0, Y1 }, { X1, Y0 }, { X1, Y1 }, { X0, Y1 } }; /* clockwise */
+            for (int i = 0; i < 6; i++) {
+               const int j = flip ? 5 - i : i;
+               memcpy(v[at * 6 + i].p, (float[]){ P[j][0], P[j][1], z, 1 }, 16);
+               memcpy(v[at * 6 + i].c, (float[]){ col, 0, 0, 1 }, 16);
+            }
+            struct mfrp_draw_state st = { .pipeline = rp[k], .depth_compare = z_on ? R(8) : 7, .depth_write = z_on && R(2) };
+            st.vs.buffers[0] = (struct mfcs_buffer){ .handle = vb->handle, .va = vb->offset, .size = 65536 };
+            st.viewport[2] = W; st.viewport[3] = H; st.viewport[5] = 1.0;
+            st.stencil_enabled = s_on && R(4);
+            struct mfrp_stencil_face f[2];
+            uint8_t ref[2];
+            for (int i = 0; i < 2; i++) {
+               f[i] = (struct mfrp_stencil_face){ .compare = R(8), .fail = R(8), .depth_fail = R(8), .pass = R(8),
+                  .read_mask = R(2) ? 255 : R(256), .write_mask = R(2) ? 255 : R(256) };
+               ref[i] = R(256);
+            }
+            st.stencil_front = f[0], st.stencil_back = f[1], st.stencil_ref_front = ref[0], st.stencil_ref_back = ref[1];
+            const struct mfrp_draw d = { .primitive = 3, .vertex_start = at * 6, .vertex_count = 6, .instance_count = 1 };
+            good = mfrp_draw(ps, &st, &d, err, sizeof(err));
+            if (good && !R(4)) good = mfrp_pass_barrier(ps, err, sizeof(err)), cuts++;
+            draws++;
+            const int b = flip; /* clockwise is the front (winding 0) */
+            for (int y = y0; y < y1; y++) for (int x = x0; x < x1; x++) {
+               const int i = y * W + x;
+               const bool so = !st.stencil_enabled || zs_ok(f[b].compare, ref[b] & f[b].read_mask, m.s[i] & f[b].read_mask);
+               const bool zo = zs_ok(st.depth_compare, z, m.z[i]);
+               if (st.stencil_enabled) {
+                  const uint8_t to = zs_op(!so ? f[b].fail : !zo ? f[b].depth_fail : f[b].pass, m.s[i], ref[b]);
+                  m.s[i] = (m.s[i] & ~f[b].write_mask) | (to & f[b].write_mask);
+               }
+               if (!so || !zo) continue;
+               if (st.depth_write) m.z[i] = z;
+               m.c[i] = (1 + at) * 10;
+            }
+         }
+         if (!good) mfrp_pass_abort(ps);
+         else good = mfrp_pass_end(ps, NULL, err, sizeof(err));
+         CHECK(good, "random depth run %d: %s", run, err);
+         if (!good) { wrong = 1; break; }
+         if (!g_hw) continue;
+         for (int i = 0; i < W * H && !wrong; i++) {
+            const int x = i % W, y = i / W;
+            const uint8_t c = ((uint8_t *)tb->map)[y * cp + x * 4];
+            const float z = z_on && keep ? *(float *)((char *)zb->map + y * dp / (k ? 1 : 2) + x * 4) : m.z[i];
+            const uint8_t s = !s_on || !keep ? m.s[i] : k ? ((uint8_t *)sb->map)[y * sp + x] : ((uint8_t *)zb->map)[zp * H + y * sp + x];
+            if (c != m.c[i] || z != m.z[i] || s != m.s[i]) {
+               wrong = 1;
+               printf("  random depth run %d part %d of %d: %d draws, depth %s %g, stencil %s %u, kept %d\n", run, part, parts, n,
+                      clear_z ? "cleared" : "loaded", cz, clear_s ? "cleared" : "loaded", cs, keep);
+               printf("  random depth run %d part %d kind %d (%d,%d): colour %u depth %g stencil %u, should be %u %g %u\n",
+                      run, part, k, x, y, c, z, s, m.c[i], m.z[i], m.s[i]);
+            }
+         }
+         CHECK(!wrong, "random depth run %d", run);
+      }
+      mf_bo_destroy(&g_tdev, tb), mf_bo_destroy(&g_tdev, vb), mf_bo_destroy(&g_tdev, zb), mf_bo_destroy(&g_tdev, sb);
+   }
+#undef R
+   printf("  random depth and stencil: %u passes, %u draws, cut %u times%s\n", passes, draws, cuts, wrong ? ", WRONG" : "");
+   if (!wrong) g_pass++;
+   for (int k = 0; k < 3; k++) mfrp_pipeline_destroy(rp[k]);
+   free(vs), free(fs);
+}
+
 int
 main(int argc, char **argv)
 {
@@ -5224,6 +5368,14 @@ main(int argc, char **argv)
       return test_rp(argc > ai + 1 ? argv[ai + 1] : ".", 1);
    if (!strcmp(dir, "--rp"))
       return argc > ai + 1 ? test_rp(argv[ai + 1], 0) : 2;
+   if (!strcmp(dir, "--passes")) { /* only the render passes captured from Apple's GPU; needs no compiled kernels */
+      dir = argc > ai + 1 ? argv[ai + 1] : ".";
+      test_depth_state(dir);
+      test_depth_random(dir);
+      test_vertex_stride(dir);
+      printf("%s: %d failure(s), %d checked case(s) passed\n", g_fail ? "FAILED" : "PASSED", g_fail, g_pass);
+      return g_fail ? 1 : 0;
+   }
    char path[1024];
    snprintf(path, sizeof(path), "%s/mfcs_kernels.air", dir);
    size_t n;

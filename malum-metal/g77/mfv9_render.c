@@ -86,11 +86,6 @@ bool mf_job_copy_rt0(struct mf_job *job, const struct mf_surface *dst) {
     (void)job, (void)dst;
     return false;
 }
-void mf_job_set_zs_targets(struct mf_job *job, const struct mf_zs_target targets[2], enum mf_format format,
-                           float clear_depth, uint8_t clear_stencil) {
-    (void)targets, (void)format, (void)clear_depth, (void)clear_stencil;
-    job->failed = true;
-}
 void mf_job_count_samples(struct mf_job *job, struct mf_bo *bo, uint32_t offset) {
     (void)offset;
     if (bo) job->failed = true;
