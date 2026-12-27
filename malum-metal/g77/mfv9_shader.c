@@ -1,5 +1,6 @@
 /* Shaders of the Mali v9 back end: NIR through air2mali, one BO per program. */
 #define PAN_ARCH 9
+#include "mfv9_cache.h"
 #include "mfv9_private.h"
 
 #include <pthread.h>
@@ -131,6 +132,64 @@ static uint64_t hash(const uint8_t *p, size_t n) {
     return h;
 }
 
+/* ---- the cache on disk: what the code generator made ---- */
+struct stored {
+    struct a2m_program p; /* 'code' says nothing */
+    struct pan_varying_layout varyings;
+    uint32_t nir_bytes; /* behind the code: for the software GPU. An entry without it is of no use there. */
+};
+
+static void key_of(struct mfv9_cache_key *k, nir_shader *s, const struct pan_varying_layout *varyings,
+                   const struct a2m_options *o) {
+    struct blob b;
+    blob_init(&b);
+    nir_serialize(&b, s, true);
+    mfv9_cache_key(k, "program");
+    mfv9_cache_key_add(k, b.data, b.size);
+    const uint32_t options[] = {s->info.stage, o->push_buffers, o->raw_targets, o->preload, b.out_of_memory};
+    blob_finish(&b);
+    mfv9_cache_key_add(k, options, sizeof(options));
+    if (varyings && s->info.stage != MESA_SHADER_VERTEX) mfv9_cache_key_add(k, varyings, sizeof(*varyings));
+    const nir_lower_blend_options *blend = o->blend;
+    for (int i = 0; blend && i < 8; i++) { /* the fields: what is between them may be anything */
+        const nir_lower_blend_rt *r = &blend->rt[i];
+        const uint32_t f[] = {r->format,          r->colormask,  r->rgb.func,         r->rgb.src_factor,
+                              r->rgb.dst_factor,  r->alpha.func, r->alpha.src_factor, r->alpha.dst_factor};
+        mfv9_cache_key_add(k, f, sizeof(f));
+    }
+}
+
+static bool restore(struct mf_device *dev, struct mfv9_cache_key *k, struct a2m_program *p,
+                    struct pan_varying_layout *varyings, struct blob *final) {
+    size_t n = 0;
+    struct stored *e = mfv9_cache_read(dev, k, &n);
+    bool ok = e && n > sizeof(*e) && e->p.size && n == sizeof(*e) + (size_t)e->p.size + e->nir_bytes &&
+              (!mfv9_keep_nir || e->nir_bytes);
+    uint8_t *code = ok ? malloc(e->p.size) : NULL;
+    if (code) {
+        *p = e->p;
+        p->code = memcpy(code, e + 1, e->p.size);
+        if (varyings && p->stage == MESA_SHADER_VERTEX) *varyings = e->varyings;
+        if (mfv9_keep_nir) blob_write_bytes(final, (uint8_t *)(e + 1) + e->p.size, e->nir_bytes);
+    }
+    free(e);
+    return code;
+}
+
+static void keep(struct mf_device *dev, const struct mfv9_cache_key *k, const struct a2m_program *p,
+                 const struct pan_varying_layout *varyings, const struct blob *final) {
+    const size_t n = sizeof(struct stored) + p->size + final->size;
+    struct stored *e = final->out_of_memory ? NULL : calloc(1, n);
+    if (!e) return;
+    e->p = *p;
+    e->p.code = NULL;
+    if (varyings) e->varyings = *varyings;
+    e->nir_bytes = (uint32_t)final->size;
+    memcpy(e + 1, p->code, p->size);
+    if (final->size) memcpy((uint8_t *)(e + 1) + p->size, final->data, final->size);
+    mfv9_cache_write(dev, k, e, n);
+}
+
 /* consumes 's' */
 static bool build(struct mf_device *dev, nir_shader *s, struct pan_varying_layout *varyings,
                   const struct a2m_options *options, struct mf_shader *out, FILE *log) {
@@ -148,11 +207,17 @@ static bool build(struct mf_device *dev, nir_shader *s, struct pan_varying_layou
         o.ctx = &final;
     }
     const uint64_t t0 = mf_perf_now_ns();
-    if (!a2m_compile_ex(s, varyings, &o, &g->p, err, sizeof(err)) || g->p.tls_size > MFV9_MAX_STACK ||
+    struct mfv9_cache_key key;
+    key_of(&key, s, varyings, options);
+    const bool cached = restore(dev, &key, &g->p, varyings, &final);
+    if (cached)
+        ralloc_free(s);
+    else if (!a2m_compile_ex(s, varyings, &o, &g->p, err, sizeof(err)) || g->p.tls_size > MFV9_MAX_STACK ||
         (g->p.tls_size && g->p.stage == MESA_SHADER_VERTEX)) {
         if (log) fprintf(log, "mfv9: %s (%u bytes per thread)\n", err[0] ? err : "too much thread storage", g->p.tls_size);
         goto fail;
     }
+    if (!cached) keep(dev, &key, &g->p, varyings, &final);
     const uint32_t descriptors = (g->p.size + 63) & ~63u;
     struct mf_bo *bo = final.out_of_memory ? NULL : mf_bo_create(dev, descriptors + 128 + final.size, "shader");
     if (!bo) goto fail;
@@ -184,7 +249,7 @@ static bool build(struct mf_device *dev, nir_shader *s, struct pan_varying_layou
     }
     *out = (struct mf_shader){
         .stage = g->p.stage, .bo = bo, .qpu_count = g->p.instrs, .prog_data = (struct v3d_prog_data *)g};
-    mf_perf_record_compile(mf_perf_now_ns() - t0, mf_perf_now_ns() - t0, false, false, false);
+    mf_perf_record_compile(cached ? 0 : mf_perf_now_ns() - t0, mf_perf_now_ns() - t0, cached, cached, false);
     return true;
 fail:
     blob_finish(&final);
@@ -474,7 +539,9 @@ const struct mf_shader *mfv9_blend_variant(struct mf_device *dev, const struct m
         if (v->key[target] == key) found = &v->sh;
     if (!found) {
         nir_lower_blend_options o = {0};
-        o.rt[target].format = PIPE_FORMAT_R8G8B8A8_UNORM;
+        o.rt[target].format = mfv9_format(g->formats[target]).internal >= G77_INTERNAL_R16F
+                                  ? PIPE_FORMAT_R16G16B16A16_FLOAT
+                                  : PIPE_FORMAT_R8G8B8A8_UNORM; /* what is clamped */
         o.rt[target].colormask = b->mask;
         o.rt[target].rgb =
             (nir_lower_blend_channel){function(b->func[0]), factor(b->src[0]), factor(b->dst[0])};
@@ -482,7 +549,8 @@ const struct mf_shader *mfv9_blend_variant(struct mf_device *dev, const struct m
             (nir_lower_blend_channel){function(b->func[1]), factor(b->src[1]), factor(b->dst[1])};
         struct mfv9_variant *v = calloc(1, sizeof(*v));
         nir_shader *s = nir_shader_clone(NULL, g->source);
-        const struct a2m_options a = {.push_buffers = push_buffers(s), .blend = &o};
+        const struct a2m_options a = {
+            .push_buffers = push_buffers(s), .raw_targets = raw_targets(g->formats, g->targets), .blend = &o};
         if (v && build(dev, s, g->varyings, &a, &v->sh, stderr)) {
             v->key[target] = key;
             v->next = g->variants;

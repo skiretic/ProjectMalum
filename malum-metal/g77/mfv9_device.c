@@ -32,18 +32,7 @@ void mf_device_finish(struct mf_device *dev) {
     if (dev->stack_bo) mf_bo_destroy(dev, dev->stack_bo);
     if (dev->csd_shared_bo) mf_bo_destroy(dev, dev->csd_shared_bo);
     if (dev->csd_unif_bo) mf_bo_destroy(dev, dev->csd_unif_bo);
+    mf_shader_cache_free(dev);
     glsl_type_singleton_decref();
     memset(dev, 0, sizeof(*dev));
-}
-/* No program cache on disk yet: every process compiles what it uses. */
-bool mf_device_use_user_cache(struct mf_device *dev) {
-    (void)dev;
-    return false;
-}
-bool mf_device_set_shader_cache_dir(struct mf_device *dev, const char *dir) {
-    (void)dev, (void)dir;
-    return true;
-}
-void mf_shader_cache_free(struct mf_device *dev) {
-    (void)dev;
 }

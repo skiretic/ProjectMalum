@@ -125,13 +125,3 @@ uint32_t mf_job_draw_new_bos(const struct mf_job *job, const struct mf_draw *d) 
     }
     return fresh + 1; /* the stacks */
 }
-
-/* ---- translations on disk: not yet, every process makes its own ------------------------------------- */
-void *mf_air_cache_read(struct mf_device *dev, const uint8_t digest[32], size_t *n) {
-    (void)dev, (void)digest;
-    *n = 0;
-    return NULL;
-}
-void mf_air_cache_write(struct mf_device *dev, const uint8_t digest[32], const void *data, size_t n) {
-    (void)dev, (void)digest, (void)data, (void)n;
-}
