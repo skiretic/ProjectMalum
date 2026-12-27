@@ -705,6 +705,10 @@ fail:
                     } else {
                         done = rv_gpu_cs_capture_ds(t0, t1, u, ul, u9, ul9);
                     }
+#ifdef MALUM_CPU_METAL
+                } else if (rv_cpu_kernel(cfn, t0, t1, u, ul)) {
+                    done = 1;
+#endif
                 } else {
                     done = rv_gpu_cs_run_blur(cfn, t0, t1, u, ul);
                 }

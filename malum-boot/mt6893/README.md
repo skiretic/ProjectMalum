@@ -77,10 +77,12 @@ the Wi-Fi and Bluetooth subsystem running. It reads nothing inside that subsyste
 
 ## Screen
 
-There is no display driver. Linux's display has to be left running: its driver must not shut the pipeline down at kexec,
+Nothing here sets up a display. Linux's has to be left running: its driver must not shut the pipeline down at kexec,
 so remove the `shutdown` hook of the `mediatek-drm` and `pwm-backlight` platform drivers first, with a small module.
 `loader.c` then checks for the one 750x1334 plane that Linux shows, stops the command engine, points the plane at the
 bootloader's second framebuffer, 0x7e7a0000, 3008 bytes per row, BGRA. If the display is off, the console is in RAM only.
+`malum_display=1` in `--extra-args` adds the display driver for WindowServer (`malum-kext/README.md`, MT6893 display). It uses the
+bootloader's other two framebuffers.
 
 The panel is 750x1334 and mounted turned. XNU's text painter ignores the rotation it is given, so boot_args describe a
 picture of 1334x750 in RAM instead, and `screen.c` copies it: pixel (x, y) goes to pixel (749 - y, x) of the panel.

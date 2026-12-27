@@ -36,6 +36,9 @@ namespace {
 inline constexpr uint32_t kPEGraphicsMode = 1u;
 inline constexpr uint32_t kProvInstanceSize = 0x180u;
 inline constexpr uint32_t kMfbInstanceSize  = 0x2000u;
+/* The size and the two places are typed in for 26B131; another kernel stops the build here (kernel_layout.py). */
+static_assert(kMfbInstanceSize >= kpi::kSizeIOMobileFramebufferLegacy && kpi::kSwapRecordBytes == 0x6E0u &&
+              kpi::kMfbWidthOffset == 0x1BF0u && kpi::kMfbHeightOffset == 0x1BF4u);
 inline constexpr uint32_t kUcInstanceSize = 0x280u;
 
 CustomMetaClass g_prov_meta{};

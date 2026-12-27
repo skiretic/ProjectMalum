@@ -18,6 +18,7 @@
 #include "plugin/pipeline_objects.inc"
 #include "plugin/heaps_events.inc"
 #include "plugin/blit_encoder.inc"
+#include "plugin/cpu_kernels.inc"
 #include "plugin/compute_encoder.inc"
 #include "plugin/blit_kernels.inc"
 #include "plugin/ycbcr_target.inc"

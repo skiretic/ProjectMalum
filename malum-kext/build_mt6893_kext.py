@@ -58,6 +58,11 @@ SOURCES = (
     ("mt6893_msdc.cpp", "-O2"),
     ("mt6893_usb.cpp", "-Oz"),
     ("mt6893_usb_dma.cpp", "-O2"),
+    ("mt6893_display.cpp", "-O2"),
+    ("mt6893_display_check.cpp", "-Oz"),
+    ("mt6893_iomfb.cpp", "-Oz"),
+    ("mt6893_accel.cpp", "-Oz"),
+    ("../malum-boot/mt6893/rotate.c", "-O2"),  # also in the kernel's text console
     ("mt6893_hid.cpp", "-Oz"),
     ("mt6893_pad.cpp", "-Oz"),
     ("mt6893_touch.cpp", "-Oz"),
@@ -144,6 +149,8 @@ CXXFLAGS = (
     "-fno-stack-protector", "-fno-threadsafe-statics", "-fno-use-cxa-atexit", "-fno-builtin", "-Wall", "-Wextra",
     "-Werror",
 )
+CFLAGS = ("-std=c11", *(f for f in CXXFLAGS if f not in ("-std=c++20", "-nostdinc++", "-fno-rtti",
+                                                         "-fno-threadsafe-statics", "-fno-use-cxa-atexit")))
 
 
 def find_unexported(ref: bytes) -> dict[str, int]:
@@ -165,7 +172,8 @@ def build(out: Path, kc_ref: Path | None, sim_wifi: bool = False) -> tuple[bytes
     flags = (*CXXFLAGS, "-DMALUM_WIFI_SIM") if sim_wifi else CXXFLAGS
     for name, opt in SOURCES + (WIFI_SOURCES + SIM_WIFI_SOURCES if sim_wifi else ()):
         obj = out / f"{Path(name).stem}.o"
-        subprocess.run(["clang++", *flags, opt, f"-I{here}", f"-I{out}", "-c", str(here / name), "-o", str(obj)],
+        base = flags if name.endswith(".cpp") else CFLAGS
+        subprocess.run(["clang", *base, opt, f"-I{here}", f"-I{out}", "-c", str(here / name), "-o", str(obj)],
                        check=True)
         objs.append(str(obj))
     script = out / "mt6893_kext.ld"
