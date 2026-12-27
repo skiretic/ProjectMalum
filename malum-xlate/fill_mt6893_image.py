@@ -29,14 +29,23 @@ WRITABLE = ("system", "data", "preboot")
 STOP_SIGNALS = (signal.SIGINT, signal.SIGTERM, signal.SIGHUP)
 REPORT = "local.malum.report"
 # To the console, which the RAM log keeps: proof that launchd runs our job, then a sign of life and what is slow.
+# The boot-arg malum_run=SECONDS ends a test in an orderly way: a restart, that long after the kernel's start.
 REPORT_SCRIPT = """exec >/dev/console 2>&1
 echo "[report] $(sw_vers | tr '\\n' ' ')"
 echo "[report] $(sysctl -n kern.version)"
 mount
+run=$(sysctl -n kern.bootargs | tr ' ' '\\n' | sed -n 's/^malum_run=\\([0-9][0-9]*\\)$/\\1/p')
+boot=$(sysctl -n kern.boottime | sed 's/^{ sec = \\([0-9]*\\).*/\\1/')
 n=0
 while :; do
   echo "[report] $((n * 60)) s: $(uptime) | $(sysctl -n vm.swapusage) | cores $(sysctl -n hw.activecpu)"
   ps -Aceo pcpu,rss,comm -r | head -6
+  if [ -n "$run" ] && [ $(($(date +%s) - boot)) -ge "$run" ]; then
+    echo "[report] malum_run=$run: restarting"
+    sync
+    shutdown -r now
+    exit
+  fi
   n=$((n + 1))
   sleep 60
 done
