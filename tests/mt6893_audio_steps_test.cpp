@@ -25,7 +25,8 @@ struct Model {
     std::vector<int32_t> rings[2] = {std::vector<int32_t>(2u * kRingFrames),
                                      std::vector<int32_t>(2u * kRingFrames)};
     uint64_t us = 1000000u, moved[2] = {};
-    uint64_t read = 0u; /* frames since the start */
+    uint64_t read = 0u;  /* frames since the start */
+    uint64_t click = 0u; /* so many full-scale frames when the microphone goes on */
     bool on[2] = {}, quiet = false, late = false, dead = false, held = false;
     bool obeys = true; /* the user */
     uint32_t show_ms = 400u, say_ms = 25u, starts = 0u, rests = 0u, sleeps = 0u;
@@ -57,7 +58,7 @@ struct Model {
                     heard.push_back(
                         {muted ? 0 : rings[0][2u * at], muted ? 0 : rings[0][2u * at + 1u], number});
                 else
-                    rings[1][2u * at] = tone(read) / (number == 2 ? 1 : 100),
+                    rings[1][2u * at] = read < click ? 1 << 30 : tone(read) / (number == 2 ? 1 : 100),
                                   rings[1][2u * at + 1u] = 12345678;
                 ++read;
             }
@@ -287,6 +288,11 @@ static void microphone() {
     CHECK(m.logged("3 of 3 steps ok") && m.heard.empty());
     /* -20 dBFS and 12 dB more, and a hundredth of it */
     CHECK(m.logged("peak 3355444, ") && m.logged("peak 33555, "));
+    CHECK(m.logged("until 0 ms after the start"));
+    Model clicks;
+    clicks.click = 48u * 230u; /* the test starts to look some 60 ms after the start */
+    play(clicks, 5u);
+    CHECK(clicks.logged("range until 1") && !clicks.logged("until 0 ms") && clicks.logged("peak 8388607, "));
 }
 
 int main() {

@@ -323,7 +323,8 @@ the amplifiers go off at once, and the sound comes back from 0 in 50 ms, with th
 when the jack has been empty for half a second. If they do not go off, everything does. After ten changes in a
 short time they stay off until the next start. The detection is read back at every start, and counts as unclear if it is not as it was set up. On the handheld the chip
 kept its first answer, "plugged", through five plugs pulled out, while two other bits of the same register followed the contact. So only what both say counts as empty. If
-they differ, the driver acknowledges the change, and if that does not help, sets the detection up again, six times at most; until then the speakers stay off.
+they differ, or a register of the set-up has changed, the driver acknowledges the change, and if that does not help, sets the detection up again, six times at most;
+until then the speakers stay off.
 Whether that gets it going on the handheld has not been tried yet. The microphone and the buttons
 of a headset do not work.
 

@@ -60,7 +60,9 @@ struct Model {
     bool confirmed = true, tuned = true, forbidden = false;
     jack::Mode mode = jack::Mode::Follow;
     jack::SimChip jack{};
-    int jack_reads = -1;                       /* not what the chip says */
+    uint32_t seen_refused = 0,
+             seen_unsure = 0; /* so many of the next "seen": not written, or written but not confirmed */
+    int jack_reads = -1;      /* not what the chip says */
     std::vector<uint16_t> jack_answers;        /* before that one */
     uint32_t jack_writes = 0, jack_lost = ~0u; /* one write that does not arrive, and nobody says so */
     uint32_t edge[2] = {2, 1}, cycles[2] = {3, 3}, silent_lanes = 0; /* the link: where its counts change */
@@ -250,10 +252,13 @@ struct Model {
             CHECK(mode != jack::Mode::Ignore);
             if (jack_writes++ == jack_lost) return true;
         }
+        const bool seen = reg == 0x26AC && value == 0x0500;
+        if (seen && seen_refused != 0u) return --seen_refused, false;
         codec[reg] = static_cast<uint16_t>((codec[reg] & ~mask) | value);
         jack.written(reg, codec[reg]);
         if (reg == 0x1C9A) codec[0x1C9E] = value;
         watch();
+        if (seen && seen_unsure != 0u) return --seen_unsure, false;
         return true;
     }
     bool pmic_read(uint16_t reg, uint16_t &value) {
@@ -648,8 +653,9 @@ static void plug_detection() {
                                                {0x2532, 0x0103, 0x0103},
                                                {0x252C, 0x188F, 0x008F}})
             right = right && (m.codec[reg] & mask) == value;
-        CHECK((speaking(m, path, 100) == 100u) == right && (right || speaking(m, path, 100) == 0u));
-        CHECK(m.logged("the plug detection is not as written") == !right);
+        CHECK(path.speaking() == right && m.logged("the plug detection is not as written") == !right);
+        speaking(m, path, 100);
+        CHECK(speaking(m, path, 100) == 100u && m.logged("set up again") == !right); /* it repairs that */
         noticed += !right;
         CHECK(path.level() == kGainFieldMax); /* headphones would play */
     }
@@ -787,6 +793,54 @@ static void old_answers() {
             CHECK(path.speaking() == m.amplifier_on());
         }
         CHECK(!m.amplifier_on() || m.fault == Fault::Pmic || m.ops < m.fault_at);
+    }
+    /* A register has changed by itself, and any one write of the repair is lost, or refused once: no speakers until all is
+     * as it should be. */
+    const auto as_set_up = [](Model &m) {
+        for (const CodecWrite &w : jack::kReady)
+            if ((m.codec[w.reg] & w.mask) != w.value) return false;
+        return true;
+    };
+    for (const uint16_t changed : {0x268C, 0x2528, 0x2532, 0x252C})
+        for (uint32_t which = 0; which < 45u; ++which)
+            for (const bool refused : {false, true}) {
+                Model m;
+                Player path(m);
+                CHECK(path.open() && path.start(kRing, kRingBytes));
+                m.jack.plug(true);
+                speaking(m, path, 10);
+                m.codec[changed] = 0x1800u;
+                m.jack.plug(false);
+                if (refused)
+                    m.fault = Fault::Pmic, m.fault_at = m.ops + 8u * which;
+                else
+                    m.jack_lost = m.jack_writes + which;
+                for (uint32_t i = 0; i < 600 && path.tick(); ++i) {
+                    CHECK(!m.amplifier_on() || as_set_up(m));
+                    m.wait_us(10000u);
+                }
+                /* A refused access may also hit the look at the codec before the amplifiers go on. */
+                CHECK(m.amplifier_on() != path.failed() && (refused || !path.failed()));
+                CHECK((m.codec[0x26AC] & 0x0500u) == 0u);
+            }
+    { /* the chip's own bits in that register change between reading and writing: once is no matter */
+        Model m;
+        m.jack = SimChip(false, SimChip::Kind::AcknowledgeIsEnough);
+        Player path(m);
+        CHECK(path.open() && path.start(kRing, kRingBytes));
+        m.jack.plug(true);
+        speaking(m, path, 10);
+        m.jack.plug(false);
+        m.seen_refused = 1u;
+        speaking(m, path, 10);
+        CHECK(m.logged("acknowledged") && !m.logged("does not answer"));
+        /* An acknowledgement is ended even if its beginning was not confirmed. */
+        m.jack.plug(true);
+        speaking(m, path, 10);
+        m.jack.plug(false);
+        m.seen_unsure = 2u;
+        speaking(m, path, 10);
+        CHECK(m.logged("does not answer") && m.seen_unsure == 0u && (m.codec[0x26AC] & 0x0500u) == 0u);
     }
     /* Any plugging and unplugging, also in the middle of a repair: never the speakers with a plug in. */
     uint32_t random = 1u, spoke = 0u;

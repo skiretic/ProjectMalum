@@ -185,6 +185,7 @@ template <class Out> class Runner {
     static constexpr uint32_t kHoldMs = 1000u; /* the jack must stay as wanted for so long */
     /* If it is as wanted from the start, the step before has gone wrong. Then the text stays long enough to follow it. */
     static constexpr uint32_t kUnmovedMs = 5000u;
+    static constexpr uint32_t kLoud = 1u << 21;
 
     bool begin(bool record) noexcept {
         bool &on = record ? recording_ : playing_;
@@ -194,6 +195,7 @@ template <class Out> class Runner {
             ring[i] = 0;
         out_.wrote(0u, kRingFrames);
         gain_ = 0u;
+        recorded_ = loud_until_ = 0u;
         on = out_.start(record);
         if (!on) out_.say("AUDIO TEST: the stream does not start\n");
         return on;
@@ -237,6 +239,11 @@ template <class Out> class Runner {
             const int32_t s = louder(ring[2u * from]) >> 8;
             const uint32_t size = static_cast<uint32_t>(s < 0 ? -s : s);
             if (size > peak_) peak_ = size;
+            if (size >= kLoud) loud_until_ = recorded_ + 1u;
+            /* The driver keeps the first 100 ms from CoreAudio, because of a click. Is that enough? */
+            if (++recorded_ == kRateHz)
+                out_.say("AUDIO TEST: louder than a quarter of the range until %u ms after the start\n",
+                         loud_until_ / (kRateHz / 1000u));
             sum_ += size;
             if (++heard_ < kRateHz) continue;
             /* of 8388607 */
@@ -361,7 +368,8 @@ template <class Out> class Runner {
     const uint32_t cap_;
     uint64_t frame_ = 0u, sum_ = 0u;
     uint32_t gain_ = 0u, seen_ = 0u, written_ = 0u, late_ = 0u, peak_ = 0u, heard_ = 0u;
-    jack::State plug_ = jack::State::Unknown; /* at the end of the step before */
+    uint32_t recorded_ = 0u, loud_until_ = 0u; /* frames since the microphone went on */
+    jack::State plug_ = jack::State::Unknown;  /* at the end of the step before */
     bool playing_ = false, recording_ = false, dead_ = false;
 };
 

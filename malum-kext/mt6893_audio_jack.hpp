@@ -54,11 +54,10 @@ inline constexpr CodecWrite kSetUp[] = {
 };
 
 /* "Seen", for both interrupts: the chip clears its own bits 2 and 0 within a millisecond. */
-inline constexpr CodecWrite kAcknowledge[] = {
-    {kInterrupt, 0x0500u, 0x0500u, 1000u},
-    {kInterrupt, 0x0500u, 0x0000u, 0u},
-    {kInterruptStatus, 0xFFFFu, 0x0060u, 0u}, /* the two to clear, no other */
-};
+inline constexpr CodecWrite kSeen = {kInterrupt, 0x0500u, 0x0500u, 1000u},
+                            kSeenEnd = {kInterrupt, 0x0500u, 0x0000u, 0u},
+                            kClear = {kInterruptStatus, 0xFFFFu, 0x0060u,
+                                      0u}; /* the two to clear, no other */
 inline constexpr CodecWrite kOff[] = {{0x268Au, 0x0040u, 0x0000u, 0u}};
 
 /* The detection is on and as it was set up. Otherwise its answer means nothing. */
@@ -74,6 +73,8 @@ inline constexpr uint16_t kHeadsetSupply = 0x2528u;
 inline constexpr uint32_t kOldTicks = 5u, kRepairTicks = 20u, kPauseTicks = 100u, kMostRepairs = 6u;
 /* A test of the detection logs so many changes per start, then only those of the answer. */
 inline constexpr uint32_t kRawChanges = 100u;
+/* Until its first answer counts. The debounce time is a sixteenth of a second, and it may need several. */
+inline constexpr uint32_t kFirstAnswerUs = 300000u;
 
 /* `Hw` as in mt6893_audio_path.hpp, and void say_jack(uint16_t state, uint16_t interrupt, uint16_t status, uint16_t kind,
  * uint16_t control), which adds the time. */
@@ -82,7 +83,12 @@ template <class Hw> class Watch {
     explicit constexpr Watch(Hw &hw) noexcept : hw_(hw) {}
 
     /* Once, with the codec set up. */
-    bool set_up() noexcept { return hw_.jack_mode() == Mode::Ignore || all(kSetUp); }
+    bool set_up() noexcept {
+        if (hw_.jack_mode() == Mode::Ignore) return true;
+        if (!all(kSetUp)) return false;
+        hw_.wait_us(kFirstAnswerUs);
+        return true;
+    }
 
     /* At each start of the stream. Anything but a clear and steady "empty" keeps the speakers off. */
     State begin() noexcept {
@@ -99,7 +105,7 @@ template <class Hw> class Watch {
     State follow() noexcept {
         (void)look();
         if (hw_.jack_mode() == Mode::Ignore) return state_;
-        if (!is_old(value_)) {
+        if (ready_ && !is_old(value_)) {
             old_ = 0u;
             if (state_ != State::Unknown) repairs_ = 0u;
         } else if (repairs_ < kMostRepairs && ++old_ >= (repairs_ == 0u   ? kOldTicks
@@ -114,12 +120,20 @@ template <class Hw> class Watch {
     State state() const noexcept { return state_; } /* as last seen */
 
   private:
+    /* Twice: a write of some bits is refused if one of the others changes just then, as those of kInterrupt do by themselves. */
+    bool put(const CodecWrite &w) noexcept {
+        const bool good = hw_.pmic(w.reg, w.mask, w.value) || hw_.pmic(w.reg, w.mask, w.value);
+        if (good && w.wait_us != 0u) hw_.wait_us(w.wait_us);
+        return good;
+    }
     template <uint32_t n> bool all(const CodecWrite (&list)[n]) noexcept {
-        for (const CodecWrite &w : list) {
-            if (!hw_.pmic(w.reg, w.mask, w.value)) return false;
-            if (w.wait_us != 0u) hw_.wait_us(w.wait_us);
-        }
+        for (const CodecWrite &w : list)
+            if (!put(w)) return false;
         return true;
+    }
+    bool acknowledge() noexcept {
+        const bool seen = put(kSeen), ended = put(kSeenEnd); /* the end in any case */
+        return seen && ended && put(kClear);
     }
 
     bool is_ready() noexcept {
@@ -135,8 +149,8 @@ template <class Hw> class Watch {
 
     /* The first try is the short one. */
     void repair() noexcept {
-        const bool whole = repairs_++ != 0u;
-        const bool good = (!whole || all(kOff)) && all(kAcknowledge) && (!whole || all(kSetUp));
+        const bool whole = repairs_++ != 0u || !ready_;
+        const bool good = (!whole || all(kOff)) && acknowledge() && (!whole || all(kSetUp));
         if (whole) ready_ = is_ready();
         hw_.say(!good   ? "the plug detection does not answer"
                 : whole ? "the plug detection is set up again"
