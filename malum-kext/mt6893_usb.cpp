@@ -348,6 +348,14 @@ void config_write(uint32_t space, uint32_t offset, uint32_t width, uint32_t valu
 }
 
 } // namespace
+
+/* For the end of a halt or restart: stop the controller's DMA. Its devices have been given up by then. */
+bool quiesce() noexcept {
+    if (__atomic_load_n(&g_init_state, __ATOMIC_ACQUIRE) != kReady) return true;
+    constexpr uint32_t kRunAndInterrupts = 5u, kHalted = 1u;
+    g_xhci.wr32(g_op, g_xhci.rd32(g_op) & ~kRunAndInterrupts);
+    return platform::wait_us_until(20000u, 100u, [] { return (g_xhci.rd32(g_op + 4u) & kHalted) != 0u; });
+}
 } // namespace malum::mt6893_usb
 
 using namespace malum;

@@ -1530,7 +1530,41 @@ void test_recoverable_start() {
 }
 } // namespace
 
+/* The end of a halt: the running request finishes its piece, nothing starts after it, and nothing claims to be done. */
+void test_quiesce() {
+    model::reset();
+    model::share_card();
+    CHECK(msdc::register_service());
+    msdc::root_device_resolved();
+    Result r;
+    IOMemoryDescriptor m{std::vector<uint8_t>(4096u, 0x5Au), kIODirectionOut};
+    CHECK(request(m, 100u, 1u, r) == kIOReturnSuccess && r.status == kIOReturnSuccess);
+    msdc::g_ctl.active = 1u; /* one is still under way */
+    const uint64_t start = model::g_now_us;
+    CHECK(!msdc::quiesce(50u) && model::g_now_us - start >= 50000u && model::g_now_us - start < 60000u);
+    msdc::g_ctl.active = 0u;
+    CHECK(msdc::quiesce(50u));
+    const uint32_t commands = model::g_write_commands, transfers = model::g_transfers;
+    CHECK(request(m, 101u, 1u, r) == kIOReturnOffline && synchronize() == kIOReturnOffline);
+    CHECK(!msdc::can_write() && !msdc::transfer_blocks(model::kFirst + 9u, 1u, true));
+    m.direction = kIODirectionIn;
+    CHECK(request(m, 100u, 1u, r) == kIOReturnOffline);
+    CHECK(model::g_write_commands == commands && model::g_transfers == transfers && msdc::g_ctl.active == 0u);
+    /* A long write that was running when it began: the first piece is on the card, the caller hears of an error. */
+    model::reset();
+    model::share_card();
+    CHECK(msdc::register_service());
+    IOMemoryDescriptor big{std::vector<uint8_t>(3u * 65536u, 0x77u), kIODirectionOut};
+    model::g_command_fault = [](uint32_t index) {
+        if (index == 25u) __atomic_store_n(&msdc::g_ctl.closing, true, __ATOMIC_SEQ_CST);
+        return model::kNone;
+    };
+    CHECK(request(big, 200u, 48u, r) == kIOReturnSuccess && r.status == kIOReturnIOError && r.bytes == 65536u);
+    CHECK(msdc::quiesce(1u) && model::g_stray_writes == 0u && model::g_busy == 0u);
+}
+
 int main() {
+    test_quiesce();
     test_start_and_read();
     test_requests_are_checked();
     test_nested_disk();
