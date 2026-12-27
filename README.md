@@ -15,15 +15,16 @@ State of 27 December 2026. Some of this is still in test and not pushed yet.
 | Desktop | ✅ Runs from the internal storage. Moving windows is still slow, roughly 20 pictures per second. |
 | CPU | ✅ All eight cores (4x Cortex-A55, 4x Cortex-A78), up to 2.0 and 2.6 GHz |
 | Memory | ✅ 7.7 of 8 GB |
-| Graphics | 🟡 The desktop and Safari are drawn by the GPU. Most apps can't use it yet, so some icons and lists stay empty. |
+| Graphics | 🟡 The GPU draws the desktop, Safari, Activity Monitor and System Settings, and turns the picture to landscape. Most other apps can't use it yet, and some icons are missing. |
 | Screen, touch, buttons, stick | ✅ Landscape |
+| Brightness | ❌ Fixed at the level set before the start |
 | Storage | ✅ Internal storage (UFS) and microSD |
 | Wi-Fi | ✅ 2.4 and 5 GHz |
 | USB | ✅ Hub, keyboard and mouse |
 | Fan and overheating protection | ✅ |
 | Microphone | ✅ |
 | Headphones | ✅ Sound in macOS with the volume slider, still capped at a low level |
-| Bluetooth | 🟡 The chip starts, not switched on in macOS yet |
+| Bluetooth | 🟡 The chip starts and receives, but macOS doesn't switch Bluetooth on yet |
 | Speakers | ❌ Not yet |
 | Starting without Debian | ❌ Not yet |
 
