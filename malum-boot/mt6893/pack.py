@@ -343,6 +343,28 @@ def build_loader(t: Target, image_size: int, trace: bool, connsys: bool = False,
         return blob + bytes(-len(blob) % 64)
 
 
+NIGHT_FAN_MAX = 40
+
+
+def safety_choice(choice: str | None, device: bool, fan_max: int | None, extra_args: str) -> tuple[str, int]:
+    """The boot arguments with the safety layer's, and the fan's limit. Without a choice every image of the device has the
+    protection, and QEMU, which has nothing to protect, does not. malum_safety= in --extra-args counts, too."""
+    if any(arg.startswith("malum_safety=") for arg in extra_args.split()):
+        if choice:
+            raise ValueError("give either --safety or malum_safety= in --extra-args")
+        return extra_args, fan_max or 100
+    choice = choice or ("on" if device else "none")
+    if choice == "none":
+        if fan_max or any(arg.startswith("malum_safety_") for arg in extra_args.split()):
+            raise ValueError("--fan-max and malum_safety_... do nothing without the safety layer (--safety)")
+        return extra_args, 100
+    if choice == "night":
+        if (fan_max or NIGHT_FAN_MAX) > NIGHT_FAN_MAX:
+            raise ValueError(f"--safety night takes a --fan-max of {NIGHT_FAN_MAX} at most")
+        fan_max = fan_max or NIGHT_FAN_MAX
+    return f"{extra_args} malum_safety={2 if choice == 'night' else 1}".strip(), fan_max or 100
+
+
 def safety_warning(cpus: int, run_limit: int, extra_args: str) -> str | None:
     """For an image of the device: a long or multi-core run heats it, and Linux has switched the fan off."""
     if any(arg in ("malum_safety=1", "malum_safety=2") for arg in extra_args.split()):
@@ -351,7 +373,7 @@ def safety_warning(cpus: int, run_limit: int, extra_args: str) -> str | None:
     if not why:
         return None
     return (f"[PACK] WARNING: NO PROTECTION with {' and '.join(why)}: nothing watches temperature and battery, and the fan stays "
-            "off. Add malum_safety=1 to --extra-args")
+            "off. Leave out --safety none (or malum_safety=0)")
 
 
 def check_ufs_build(kc: bytes) -> None:
@@ -385,6 +407,9 @@ def main() -> None:
     ap.add_argument("--ufs-running", action="store_true", help="qemu-ufs: the loader brings up the link, as Linux would")
     ap.add_argument("--pad-test", action="store_true",
                     help="QEMU: feed gamepad, touchscreen and volume keys through the PL011 (tests/mt6893_pad_feed.py)")
+    ap.add_argument("--timer-hz", type=int, metavar="HZ",
+                    help="QEMU: the timer that macOS is told. 13000000 together with -cpu cortex-a55,cntfrq=13000000 is the "
+                         "device's, and shows what assumes Apple's 24 MHz. It has to be what QEMU has (62500000)")
     ap.add_argument("--cores", type=int, choices=range(1, MAX_CORES + 1), metavar="N",
                     help="cores to describe: 8 on the device, all that exist in QEMU (-smp, default 2 there). "
                          "How many of them start is up to --cpus")
@@ -402,7 +427,12 @@ def main() -> None:
     ap.add_argument("--radio-files", type=Path, metavar="DIR",
                     help="the device's own Wi-Fi and Bluetooth firmware and calibration files. The image then holds them: "
                          "do not pass it on")
-    ap.add_argument("--fan-max", type=int, choices=range(30, 101), default=100, metavar="PERCENT",
+    ap.add_argument("--safety", choices=("on", "night", "none"),
+                    help="on (default for the device): the fan follows the temperature, and heat or an empty battery switch the "
+                    "power off, so that somebody must press the button. night: for runs that nobody watches, the fan at "
+                    f"{NIGHT_FAN_MAX} %% at most, and it only reports what would switch off. none: no fan and no protection, for "
+                    "short runs on one core (default for QEMU)")
+    ap.add_argument("--fan-max", type=int, choices=range(30, 101), metavar="PERCENT",
                     help="short test images only: the fan never runs faster, not even when it is hot or a sensor fails")
     ap.add_argument("--backlight", type=int, choices=range(256), metavar="LEVEL",
                     help="0 to 255; default: as Linux or the bootloader left it")
@@ -412,6 +442,10 @@ def main() -> None:
     ap.add_argument("--out", type=Path, required=True)
     a = ap.parse_args()
     t = TARGETS[a.target]
+    if a.timer_hz is not None:
+        if a.target == "mt6893" or not 1_000_000 <= a.timer_hz < 1_000_000_000:
+            ap.error("--timer-hz is for the QEMU targets, 1 MHz to 1 GHz")
+        t = replace(t, timer_hz=a.timer_hz)
     if a.ufs_running:
         if a.target != "qemu-ufs":
             ap.error("--ufs-running is for --target qemu-ufs")
@@ -420,10 +454,12 @@ def main() -> None:
         if t.pad:
             ap.error("--pad-test is for the QEMU targets")
         t = replace(t, pad=PAD_TEST, polled=POLLED_TEST)
+    try:
+        a.extra_args, a.fan_max = safety_choice(a.safety, bool(t.msdc1), a.fan_max, a.extra_args)
+    except ValueError as e:
+        ap.error(str(e))
     if any(arg.startswith("malum_safety=") for arg in a.extra_args.split()):  # the loader's part of it is the fan
         t = replace(t, safety=True, defines=t.defines + (("-DFAN",) if t.msdc1 else ()))
-    if not t.safety and (a.fan_max < 100 or "malum_safety_" in a.extra_args):
-        ap.error("--fan-max and malum_safety_... do nothing without malum_safety= in --extra-args")
     test, _, test_s = a.test.partition(":")
     if test not in TESTS or (test != "none") != test_s.isdigit():
         ap.error("--test takes hang:SECONDS, panic:SECONDS or panic-console:SECONDS")

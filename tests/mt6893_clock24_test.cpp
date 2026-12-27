@@ -47,6 +47,37 @@ static void table() {
           !find(kPages[0].file_offset + (1ull << 32)));
 }
 
+/* What the instructions of sleep_sum() compute, read from their encoding. */
+static uint64_t ticks(const uint32_t (&sum)[kSumWords], uint64_t ns) {
+    uint64_t x9 = 0;
+    for (uint32_t i = 0; i < 4; ++i) {
+        CHECK((sum[i] & 0xFFE0001F) == ((i ? 0xF2800009 : 0xD2800009) | i << 21));
+        x9 |= uint64_t{sum[i] >> 5 & 0xFFFF} << 16 * i;
+    }
+    CHECK(sum[4] == 0x9BC97D15);
+    return static_cast<uint64_t>(static_cast<unsigned __int128>(ns) * x9 >> 64);
+}
+
+static void sleeps() {
+    for (uint32_t hz : {2u, 13000000u, 24000000u, 26000000u, 54000000u, 62500000u, 999999999u}) {
+        uint32_t sum[kSumWords];
+        sleep_sum(sum, hz);
+        uint64_t ns = 1;
+        for (int i = 0; i < 1000000; ++i) {
+            const auto exact = static_cast<uint64_t>(static_cast<unsigned __int128>(ns) * hz / 1000000000u);
+            const uint64_t got = ticks(sum, ns);
+            CHECK(got == exact || got == exact + 1);
+            ns = i < 1000 ? ns + 1 : (ns * 6364136223846793005ull + 1442695040888963407ull) >> (1 + i % 40);
+        }
+        CHECK(ticks(sum, 0) == 0 && ticks(sum, 0x7FFFFFFFFFFFFFFEull) <= 0x7FFFFFFFFFFFFFFEull);
+    }
+    CHECK(kSwiftSleep.file_offset % kPageBytes == 0 && !find(kSwiftSleep.file_offset));
+    CHECK(kSwiftSleep.branch < kSwiftSleep.sum && kSwiftSleep.sum + 4 * kSumWords < kPageBytes);
+    std::vector<uint64_t> words(kPageBytes / 8, 7);
+    CHECK(correct(words.data(), kSwiftSleep.file_offset, 13000000, [](const void *) { return true; }) == result::foreign);
+    CHECK(words == std::vector<uint64_t>(kPageBytes / 8, 7));
+}
+
 /* No page of Apple's is here, so none of these has the right hash. */
 static void other_pages() {
     const page &p = kPages[4];
@@ -73,8 +104,22 @@ static void apples_page(const char *offset, const char *path) {
     std::fclose(f);
     const uint64_t at = std::strtoull(offset, nullptr, 0);
     const page *p = find(at);
-    CHECK(p);
     const std::vector<uint64_t> before = words;
+    if (at == kSwiftSleep.file_offset) {
+        const auto *old = reinterpret_cast<const uint32_t *>(before.data());
+        const auto *now = reinterpret_cast<const uint32_t *>(words.data());
+        const uint32_t branch = kSwiftSleep.branch / 4, sum = kSwiftSleep.sum / 4;
+        CHECK(old[branch] == (0x54000003 | (sum - branch) << 5)); /* b.cc to the sum */
+        CHECK(old[sum] == 0x8B080508 && old[sum + 8] == 0xD346FD15); /* x8 *= 3 ... x21 = the ticks */
+        CHECK(correct(words.data(), at, 13000000, [](const void *) { return false; }) == result::foreign && words == before);
+        CHECK(correct(words.data(), at, 13000000, [](const void *) { return true; }) == result::changed_code);
+        for (uint32_t i = 0; i < kPageBytes / 4; ++i)
+            CHECK(now[i] == old[i] || i == branch || (i >= sum && i < sum + kSumWords));
+        CHECK(now[branch] == (0x14000000 | (sum - branch)));
+        CHECK(correct(words.data(), at, 13000000, [](const void *) { return true; }) == result::foreign);
+        return;
+    }
+    CHECK(p);
     CHECK(correct(words.data(), at, 13000000, [](const void *) { return false; }) == result::foreign &&
           words == before);
     CHECK(correct(words.data(), at, 13000000, [](const void *) { return true; }) == result::changed);
@@ -95,6 +140,7 @@ int main(int argc, char **argv) {
     numbers();
     table();
     other_pages();
+    sleeps();
     for (int i = 1; i + 1 < argc; i += 2)
         apples_page(argv[i], argv[i + 1]);
     std::puts("ok");
