@@ -190,8 +190,8 @@ disables the I2C5 interrupt in the GIC and sets up the MSDC1, I2C5 and AP DMA cl
 LDO5 (on/off only), every MSDC1 register it depends on, and the card itself. It relies on Linux for MAINPLL, the I2C5 clock source
 and bus timing, the function, pulls and drive strength of GPIO51 to 56 and the I2C5 pins, and LDO5's voltage.
 
-The built-in gamepad is a mouse and a keyboard. It has not run on the device yet: tested against frames recorded there, and in
-QEMU, where Apple's HID event drivers attach to both. `pack.py` adds the node `/arm-io/mt6893-pad` for the handheld.
+The built-in gamepad is a mouse and a keyboard. On the device all buttons, the D-pad and both sticks arrive, 125 reports a
+second and none damaged. Nothing has used them in the desktop yet. `pack.py` adds the node `/arm-io/mt6893-pad` for the handheld.
 
 | Control | macOS |
 |---|---|
@@ -208,7 +208,8 @@ portrait picture. `malum_pad=0` turns the driver off. `malum_pad_log=1` prints w
 `malum_input_guide=2` does the same for the volume keys and the touchscreen.
 To play them to macOS in QEMU, pack with `--target qemu --pad-test` and see `tests/mt6893_pad_feed.py`.
 
-The touchscreen, a Hynitron CST3xx on I2C0, is a digitizer for one finger, and has not run on the device yet either. A tap clicks,
+The touchscreen, a Hynitron CST3xx on I2C0, is a digitizer for one finger. It has not run on the device yet: tested against a model of the chip and its
+bus, and in QEMU with frames made for the test. A tap clicks,
 moving the finger drags, resting it for 0.6 s is a secondary click. The driver polls: it looks at the chip's signal every 8 ms
 and uses the bus only if there is one, while a finger is down, and ten times a second. It resets the chip and sends it nothing but
 the few commands of `write_allowed()` in `mt6893_touch_proto.hpp`. It relies on Linux for the chip's supply and the bus timing.

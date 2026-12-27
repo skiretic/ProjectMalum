@@ -302,7 +302,7 @@ void run(uint32_t quarters, bool log) noexcept {
     constexpr uint32_t kMaxLines = 200u, kListMs = 10000u, kCountMs = 60000u;
     Finger finger(quarters);
     Touch touch = {};
-    TouchReport last = {};
+    TouchReport last = finger.release(); /* nothing is sent before the first touch: it would move a pointer */
     uint32_t looked = 0u, heard = 0u, errors = 0u, restarts = 0u, lines = 0u, count_at = kCountMs;
     bool listed = !log;
     const uint64_t start = now_usec();
@@ -328,7 +328,7 @@ void run(uint32_t quarters, bool log) noexcept {
         const bool lost = errors >= kMaxErrors || (touch.down && now - heard >= kSilentMs);
         if (lost) touch.down = false;
         const TouchReport report = lost ? finger.release() : finger.update(now, touch);
-        const IOReturn result = mt6893_hid::deliver_change(g_device, &report);
+        const IOReturn result = report == last ? kIOReturnSuccess : mt6893_hid::deliver(g_device, &report);
         if (mt6893_guide::enabled())
             mt6893_guide::touch_report(report.bits, report.x_low | report.x_high << 8,
                                        report.y_low | report.y_high << 8);

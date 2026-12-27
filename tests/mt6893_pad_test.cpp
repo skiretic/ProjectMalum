@@ -164,6 +164,17 @@ static void test_losses() {
     CHECK(plain_xor_accepts > 0u); /* the test does reach the case */
 }
 
+/* The driver starts in the middle of a frame: that one is skipped and counted, nothing else. On the device it was 18 bytes. */
+static void test_late_start() {
+    const Bytes one = input(1u, {}), two = input(2u, {});
+    for (size_t at = 1u; at < one.size(); ++at) {
+        FrameParser parser;
+        CHECK(parse(parser, Bytes(one.begin() + static_cast<long>(at), one.end()) + two).size() == 1u);
+        const ParserStats &s = parser.stats();
+        CHECK(s.skipped == one.size() - at && s.bad_checksum + s.bad_length + s.spliced == 0u);
+    }
+}
+
 static void test_noise() {
     uint32_t seed = 12345u;
     const auto random = [&] { return (seed = seed * 1103515245u + 12345u) >> 16; };
@@ -434,6 +445,7 @@ int main(int argc, char **argv) {
     test_frames();
     test_bounds();
     test_losses();
+    test_late_start();
     test_noise();
     test_buttons();
     test_directions();
