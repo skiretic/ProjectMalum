@@ -399,6 +399,11 @@ static float rv_rr_gaussian(float x, float y, const float *K) {
     return c < 0.0f ? 0.0f : (c > 1.0f ? 1.0f : c);
 }
 
+/* Distance to the edge for a rim: a rectangle or a corner with continuous curvature. */
+static float rv_rim_field(const RvRaster *R, float u, float v) {
+    return R->qcIn0 == RV_IN_SCF ? rv_supercircle_field(u, v, R->stArg[0]) : rv_rect_field(u, v);
+}
+
 /* The green channel of BGRA sample c; rv_texel puts the second channel of RG8 (30, 31) in alpha. */
 static inline uint32_t rv_second(const RvTex *t, uint32_t c) {
     return (t->pf == 30u || t->pf == 31u ? c >> 24 : c >> 8) & 0xffu;
@@ -412,6 +417,9 @@ static inline uint32_t rv_qc_input(const RvRaster *R, int in, const RvTex *t, in
         return 0u;
     case RV_IN_RRG:
         return rv_cov_bgra(rv_rr_gaussian(u, v, R->stArg[stage & 1]));
+    case RV_IN_SUP:
+    case RV_IN_SCF:
+        return rv_cov_bgra(rv_supercircle_coverage(u, v, pu, pv, R->stArg[stage & 1]));
     case RV_IN_REF:
         return rv_cov_bgra(rv_satf(
             0.5f - rv_rect_field(u, v) / (pu > pv ? (pu > 1e-4f ? pu : 1e-4f) : (pv > 1e-4f ? pv : 1e-4f))));
