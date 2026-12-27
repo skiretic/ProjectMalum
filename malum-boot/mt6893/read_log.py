@@ -64,7 +64,7 @@ if len(raw) >= CORES_AT + CORES_SIZE and (struct.unpack_from("<Q", raw, CORES_AT
         print(f"--- core {core}: {note}; EL{el}, {khz / 1000:.0f} MHz measured, timer {freq} Hz")
         if state := r[23]:
             print(f"---   clock firmware: row {state >> 8 & 0xFF}, wanted {state & 0xFF}, "
-                  f"cluster {('off', 'on', 'in an unknown state', '?')[state >> 16 & 3]}, {state >> 32} kHz")
+                  f"cluster {('off asked', 'on asked', 'mark unknown', 'settled')[state >> 16 & 3]}, {state >> 32} kHz")
         offset = r[25] - (1 << 64) if r[25] >> 63 else r[25]
         print(f"---   {r[24]} thread switches, CNTPCT - CNTVCT " + ("NOT READ" if r[25] == 1 << 63 else f"{offset} ticks"))
         if any(r[11:23]):
