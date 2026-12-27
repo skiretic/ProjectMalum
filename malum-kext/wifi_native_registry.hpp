@@ -92,6 +92,8 @@ struct StationEndpoint {
 
 bool start_mac80211_service(StationEndpoint &station) noexcept;
 bool publish_mac80211_availability(bool available) noexcept;
+// Fills in Apple's side of the interface once macOS can use it. From any thread.
+bool station_target(WclKernelTarget &target) noexcept;
 void service_mac80211_scan(StationEndpoint &station) noexcept;
 void stop_mac80211_requests(StationEndpoint &station) noexcept;
 // Shows the counters on the Wi-Fi interface in the IORegistry. `in_use`: the malum_wifi_fast bits in effect.

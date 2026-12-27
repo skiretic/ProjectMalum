@@ -34,7 +34,6 @@ namespace {
 constexpr RadioIdentity kIdentity{
     "MalumSimulatedWiFiController", "MalumSimulatedWiFiInterface", "SimulatedWiFi",
     "SimulatedWiFiFaults",          "Malum simulated radio",       "None"};
-constexpr uint8_t kAddress[6]{2, 0x51, 0x4d, 0xff, 0, 1};
 
 constexpr unsigned kActiveDwellMs = 30, kPassiveDwellMs = 110;
 constexpr unsigned kAuthenticationMs = 20, kEapolMs = 20, kDataMs = 1;
@@ -63,7 +62,7 @@ class SimLink final : public RadioLink {
   public:
     void start(const RadioEvents &events) noexcept {
         events_ = events;
-        mem_copy(own_, kAddress, sizeof(own_));
+        mem_copy(own_, kOwnAddress, sizeof(own_));
         broken_ = false;
         powered_ = true;
     }
@@ -155,7 +154,7 @@ class SimLink final : public RadioLink {
         (void)static_cast<SimLink *>(context)->put(true, kind, data, key, delay_ms);
     }
     void run_air(uint64_t now) noexcept;
-    void hear(AirFrame &frame) noexcept;
+    void hear(AirFrame &frame, uint64_t now) noexcept;
     void transmit(AirFrame &frame, uint64_t now) noexcept;
     void run_join(uint64_t now) noexcept;
     void associate(const uint8_t *pmkid, uint64_t now) noexcept;
@@ -212,7 +211,7 @@ bool SimLink::put(bool to_station, FrameKind kind, ByteView data, const FrameKey
     return false;
 }
 
-void SimLink::hear(AirFrame &frame) noexcept {
+void SimLink::hear(AirFrame &frame, uint64_t now) noexcept {
     const ByteView data{frame.data, frame.bytes};
     switch (frame.kind) {
     case FrameKind::Authentication:
@@ -226,7 +225,7 @@ void SimLink::hear(AirFrame &frame) noexcept {
             return;
         }
         wait_ = Wait::None;
-        linked_us_ = now_usec();
+        linked_us_ = now;
         station_ = network_->security == Security::Open ? Station::Connected : Station::Associated;
         return;
     case FrameKind::Deauthentication:
@@ -279,7 +278,7 @@ void SimLink::run_air(uint64_t now) noexcept {
                 next = &frame;
         if (!next) return;
         if (next->to_station) {
-            if (network_ && in_range(*network_, now)) hear(*next);
+            if (network_ && in_range(*network_, now)) hear(*next, now);
         } else {
             transmit(*next, now);
         }
@@ -551,7 +550,7 @@ class SimRadio final : public RadioDevice {
     RadioLink &link() noexcept override { return link_; }
     bool start(const RadioEvents &events, uint8_t (&address)[6]) noexcept override {
         link_.start(events);
-        mem_copy(address, kAddress, sizeof(address));
+        mem_copy(address, kOwnAddress, sizeof(address));
         return true;
     }
     void stop() noexcept override { link_.stop(); }

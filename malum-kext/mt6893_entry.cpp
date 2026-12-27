@@ -5,6 +5,7 @@
 
 #include "nvram_controller.hpp"
 #include "vma2_kpi.hpp"
+#include "wifi_sim.hpp"
 
 /* The compiler calls these for structure copies and clears. */
 extern "C" void *memcpy(void *dst, const void *src, size_t n) {
@@ -60,6 +61,9 @@ extern "C" int malum_mt6893_before_find_bsd_root(char *rootName, unsigned int ro
         malum::klog("[MT6893-KEXT] online\n");
         (void)malum::nvram::register_controller();
         (void)malum::mt6893_msdc::register_service();
+#ifdef MALUM_WIFI_SIM
+        malum::wifi_native::sim::register_simulated_wifi();
+#endif
     }
     const int rc = kpi_IOFindBSDRoot(rootName, rootNameSize, rootDev, flags);
     malum::mt6893_msdc::root_device_resolved();

@@ -13,6 +13,7 @@ inline constexpr uint64_t kVanishAfterUs = 8000000, kGoneUs = 15000000, kBreakAf
 
 // The networks in range. All passwords are kPassword.
 inline constexpr char kPassword[] = "malum-simulated";
+inline constexpr uint8_t kOwnAddress[6]{2, 0x51, 0x4d, 0xff, 0, 1};
 extern const Network kNetworks[];
 extern const unsigned kNetworkCount;
 const Network *find_network(ByteView name) noexcept;

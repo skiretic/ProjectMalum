@@ -52,8 +52,9 @@ class TestMt6893Kext(unittest.TestCase):
 
     def test_kext_builds_and_leaves_nothing_to_deploy(self) -> None:
         with tempfile.TemporaryDirectory() as td:
-            mt.main(["--compile-only", "--synthetic-kpi", "--build-dir", td])
-            self.assertEqual([p.name for p in Path(td).iterdir() if p.suffix in (".elf", ".bin")], [])
+            for option in ([], ["--sim-wifi"]):
+                mt.main(["--compile-only", "--synthetic-kpi", "--build-dir", td, *option])
+                self.assertEqual([p.name for p in Path(td).iterdir() if p.suffix in (".elf", ".bin")], [])
 
     def test_kext_code_is_checked(self) -> None:
         nop = struct.pack("<I", 0xD503201F)
