@@ -25,7 +25,9 @@ void stop(Stream stream) noexcept;
 bool headphones() noexcept;
 /* What the last tick saw at the jack. For the thread that calls tick(). */
 jack::State plug() noexcept;
-/* For a test of the detection: sets it up from the beginning while it plays. */
+/* For a test, instead of tick() while nothing plays. */
+bool look_at_jack() noexcept;
+/* For a test of the detection: sets it up from the beginning, about 300 ms. */
 bool set_up_jack() noexcept;
 /* Where tick() notes what the jack does, or null. For the thread that calls tick(), which owns them. */
 void keep_jack_notes(jack::Notes *notes) noexcept;

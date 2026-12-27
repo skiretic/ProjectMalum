@@ -324,10 +324,11 @@ the amplifiers go off at once, and the sound comes back from 0 in 50 ms, with th
 when the jack has been empty for half a second. If they do not go off, everything does. After ten changes in a
 short time they stay off until the next start. The detection is read back at every start, and counts as unclear if it is not as it was set up. On the handheld the chip
 kept its first answer, "plugged", through five plugs pulled out, while two other bits of the same register followed the contact. So only what both say counts as empty. If
-they differ, or a register of the set-up has changed, the driver acknowledges the change, and if that does not help, sets the detection up again, six times at most;
-until then the speakers stay off.
-Whether that gets it going on the handheld has not been tried yet. The microphone and the buttons
-of a headset do not work.
+they differ, or a register of the set-up has changed, the driver sets the detection up again, six times at most; until then the speakers stay off.
+To acknowledge the change alone is not enough: on the handheld the chip then said "empty" and missed the next two plugs, until a new set-up. The one
+sign of that is a change that waits in 0x26AC, so with one waiting, "empty" does not count either. Each start of a stream that may use the speakers begins with
+a new set-up, which takes 0.3 s. Whether the detection then sees every plug by itself has not been shown on the handheld yet.
+The microphone and the buttons of a headset do not work.
 
 The microphone (`mt6893_audio_capture.hpp`) is on, with its supply, only while a program records. At the start of the kext the two lanes between the
 power chip and the front end are measured, before anything can play. The recording gets 12 dB more in software, and its first 100 ms are silent.
@@ -337,9 +338,10 @@ Playing and recording share clocks, the converter and the codec's digital part (
 after the kernel, says in large letters what to do, logs `AUDIO TEST` lines with a verdict for each step, and restarts the machine at the end.
 `1`: silence for a minute, then plugging and unplugging five times. `2`: the same after a start with a plug in. `3`: tones for headphones, first not on the ears.
 `4`: tones for the speakers, plugging while they play, and the stop of a halt. `5`: the microphone. `6`: a tone for headphones during which the test hangs on purpose:
-a second thread must silence it after a second, as it would in 3 and 4. `7` and `8` are for a device in the hand: `7` has the plugging (three rounds, and a new set-up of
-the detection with the plug in), the tones for headphones and the hang, `8` the speakers, quiet and then at the normal limit. They go on to the next part only if everything
-before was right and the user says "clean" with the plug. Use `malum_audio_jack=2` with 1 to 3, 6 and 7, so that the speakers stay off
+a second thread must silence it after a second, as it would in 3 and 4. `7` and `8` are for a device in the hand: `7` has the tones for headphones, the hang, and at the end, when no sound
+can come any more, three rounds of plugging, `8` the speakers, quiet and then at the normal limit. They go on to the next part only if everything
+before was right and the user says "clean" with the plug. In `1` to `3`, `6` and `7` a plug that is not seen for 6 s gets a new set-up of the detection; in the
+rounds at the end of `7` only after 14 s, and the step then counts as failed. Use `malum_audio_jack=2` with 1 to 3, 6 and 7, so that the speakers stay off
 whatever the detection says, and `malum_audio_cap=2000` with 3, 6, 7 and the first run of 4. The tones are 480 Hz, at most `malum_audio_cap`, and pass the limits above.
 `mt6893_audio_steps.hpp` has the steps.
 

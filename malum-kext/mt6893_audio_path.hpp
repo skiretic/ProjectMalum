@@ -150,7 +150,11 @@ template <class Hw> class Path {
     bool speaking() const noexcept { return speaking_; } /* the speakers' amplifiers are on */
     uint32_t level() const noexcept { return level_; }
     jack::State plug() const noexcept { return jack_.state(); } /* as last seen */
-    bool set_up_jack() noexcept { return running_ && jack_.set_up_again(); }
+    bool set_up_jack() noexcept { return opened_ && jack_.set_up_again(); }
+    /* For a test, between two streams: the detection runs without one. */
+    void look_at_jack() noexcept {
+        if (opened_ && !running_) (void)jack_.follow();
+    }
 
   private:
     bool set_codec_pins_off() noexcept {

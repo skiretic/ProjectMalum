@@ -157,14 +157,15 @@ static void audio_test() {
     constexpr const char *kJack = "malum_audio_jack=2";
     constexpr const char *kArgs[test::kTests] = {kJack, kJack, kJack, "", "", kJack, kJack, ""};
     using mt6893_audio::jack::SimChip;
-    /* Every test, and those of the jack again on a chip that is easier to get going, and on one that never does. */
-    for (uint32_t run = 0u; run < 3u * test::kTests; ++run) {
+    /* Every test, and those of the jack again on other chips. */
+    for (uint32_t run = 0u; run < SimChip::kKinds * test::kTests; ++run) {
         const uint32_t number = run % test::kTests + 1u;
-        constexpr SimChip::Kind kKinds[] = {SimChip::Kind::NeedsSetUp, SimChip::Kind::AcknowledgeIsEnough,
-                                            SimChip::Kind::Stuck};
+        constexpr SimChip::Kind kKinds[] = {SimChip::Kind::AsSeen, SimChip::Kind::NeedsSetUp,
+                                            SimChip::Kind::AcknowledgeIsEnough, SimChip::Kind::Stuck,
+                                            SimChip::Kind::Blind};
         const SimChip::Kind kind = kKinds[run / test::kTests];
-        const bool stuck = kind == SimChip::Kind::Stuck;
-        if (kind != SimChip::Kind::NeedsSetUp && number != 1u && number != 2u && number != 4u && number < 7u)
+        const bool stuck = kind == SimChip::Kind::Stuck || kind == SimChip::Kind::Blind;
+        if (kind != SimChip::Kind::AsSeen && number != 1u && number != 2u && number != 4u && number < 7u)
             continue;
         const bool speakers = number == 4u || number == 8u, hangs = number == 6u || (number == 7u && !stuck);
         fresh_audio(kArgs[number - 1u], property);
@@ -195,16 +196,18 @@ static void audio_test() {
         CHECK(logged("steps ok") && (model::g_log.find("NOT OK") == std::string::npos) != stuck);
         CHECK((model::g_log.find("the plug detection is stuck") != std::string::npos) == stuck);
         CHECK((model::g_log.find("is set up again") != std::string::npos) ==
-              (stuck || (kind == SimChip::Kind::NeedsSetUp && number != 5u && number != 3u && number != 6u)));
-        CHECK(!stuck || number != 1u || logged("7 of 12 steps ok"));
+              (number != 5u && number != 3u && number != 6u));
+        CHECK(model::g_log.find("seen only after") == std::string::npos);
+        CHECK(!stuck || number != 1u ||
+              logged(kind == SimChip::Kind::Stuck ? "7 of 12 steps ok" : "4 of 12 steps ok"));
+        CHECK(stuck || number != 7u || logged("25 of 25 steps ok"));
         /* The end of the log alone tells what the detection did: the middle is lost on the device. */
         const std::string end = model::g_log.substr(model::g_log.rfind("steps ok"));
         const auto told = [&](const char *what) { return end.find(what) != std::string::npos; };
         CHECK(end.size() < 6000u && notes_told(end) < mt6893_audio::jack::Notes::kMost && !hw::g_kernel.notes);
         if (number == 7u)
-            CHECK(told("step 1: 26bc=ff, repairs 0") && told("step 2: 26bc=2001, repairs 0") &&
-                  told("step 3: 26bc=2003, repairs 0") && told("step 8: ") &&
-                  told("repairs 2") == (kind == SimChip::Kind::NeedsSetUp));
+            CHECK(told("step 1: 26bc=2001, repairs 0") && told("step 9: 26bc=2003, repairs 0") &&
+                  told("step 25: 26bc=2001, repairs 0") == !stuck);
         CHECK(test::g_silenced == hangs && hw::g_kernel.muted == hangs);
         CHECK((model::g_log.find("AUDIO TEST: STOPPED") != std::string::npos) == (stuck && number >= 7u));
         CHECK((spoke != 0u) == speakers && model::g_chip[left] == 0u && model::g_chip[right] == 0u);

@@ -88,6 +88,7 @@ struct Real : Common {
         return true;
     }
     bool set_up_jack() noexcept { return hw::set_up_jack(); }
+    bool look() noexcept { return hw::look_at_jack(); }
     jack::State plug() noexcept { return hw::plug(); }
 };
 
@@ -159,6 +160,7 @@ struct Simulated : Common {
         return true;
     }
     bool set_up_jack() noexcept { return watch.set_up_again(); }
+    bool look() noexcept { return tick(false); }
     jack::State plug() noexcept { return watch.state(); }
     void show(const char *big, const char *big2) noexcept {
         Common::show(big, big2);
