@@ -66,6 +66,7 @@ class Target:
     xhci: int | None = None  # the USB port's controller, for --usb
     pad: tuple[str, int, int] | None = None  # the gamepad: node, UART, its interrupt
     polled: tuple[tuple[str, int], ...] = ()  # touchscreen and volume keys: node, registers; no interrupt
+    safety: bool = False  # the boot-arg malum_safety is given: watch temperature and battery, drive the fan
     pcie: tuple[int, int, int, int, int, int] | None = None  # ECAM, size, memory window, size, MSI frame, its first interrupt
 
 
@@ -160,7 +161,7 @@ def device_tree(raw: bytes, t: Target, cores: int, tc_size: int, rd_size: int, r
         dt.set(path, "compatible", b"malum,mt6893-msdc\0")
         regs, regs_size, top, top_size = t.msdc1
         dt.set(path, "reg", struct.pack("<QQQQ", regs - t.io_base, regs_size, top - t.io_base, top_size))
-    # Their presence turns on malum-kext/mt6893_pad.cpp, mt6893_touch.cpp and mt6893_buttons.cpp.
+    # For malum-kext/mt6893_pad.cpp, mt6893_touch.cpp and mt6893_buttons.cpp, if their boot-args turn them on.
     for name, regs, interrupt in ([t.pad] if t.pad else []) + [(*polled, None) for polled in t.polled]:
         path = f"{io}/{name}"
         dt.nodes[path], dt.children[path] = {}, []
@@ -171,6 +172,12 @@ def device_tree(raw: bytes, t: Target, cores: int, tc_size: int, rd_size: int, r
         if interrupt is not None:
             dt.set(path, "interrupt-parent", dt.get(io + "/gic", "AAPL,phandle"))
             dt.set(path, "interrupts", struct.pack("<II", interrupt, 1))  # level, active high
+    if t.safety:  # turns on malum-kext/mt6893_safety.cpp. QEMU has none of its hardware: there the readings are made up
+        path = io + ("/mt6893-safety" if t.msdc1 else "/mt6893-safety-sim")
+        dt.nodes[path], dt.children[path] = {}, []
+        dt.children[io].append(path)
+        dt.set(path, "name", path.rsplit("/", 1)[1].encode() + b"\0")
+        dt.set(path, "compatible", b"malum,mt6893-safety\0")
     if t.xhci and usb_frame_va:
         # The bridge that malum-kext/mt6893_usb.cpp emulates: a page of the kext as configuration space and MSI frame,
         # and a window of one BAR (apple_usb_bridge.hpp) over the controller.
@@ -284,6 +291,8 @@ def main() -> None:
         if t.pad:
             ap.error("--pad-test is for the QEMU targets")
         t = replace(t, pad=PAD_TEST, polled=POLLED_TEST)
+    if any(arg.startswith("malum_safety=") for arg in a.extra_args.split()):  # the loader's part of it is the fan
+        t = replace(t, safety=True, defines=t.defines + (("-DFAN",) if t.msdc1 else ()))
     test, _, test_s = a.test.partition(":")
     if test not in TESTS or (test != "none") != test_s.isdigit():
         ap.error("--test takes hang:SECONDS, panic:SECONDS or panic-console:SECONDS")

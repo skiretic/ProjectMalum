@@ -36,16 +36,24 @@ from build_malum_kext import (
     check_kernelcache_room,
     enc_bl,
     generate_linker_script,
+    hook_halt,
     inject_kext_regions,
     validate_region_sizes,
 )
 from build_rk3588_kext import apply_single_interrupter_patches
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "malum-xlate"))
+from inject_el1_shim import HALT_STRINGS, find_function_by_strings  # noqa: E402
 
 SOURCES = (
     ("osmetaclass_lock.cpp", "-Oz"),
     ("mt6893_entry.cpp", "-Oz"),
     ("nvram_controller.cpp", "-Oz"),
     ("mt6893_nvram.cpp", "-Oz"),
+    ("mt6893_i2c.cpp", "-Oz"),
+    ("mt6893_pmic.cpp", "-Oz"),
+    ("mt6893_safety.cpp", "-Oz"),
+    ("mt6893_shutdown.cpp", "-Oz"),
     ("mt6893_sd_power.cpp", "-Oz"),
     ("mt6893_msdc.cpp", "-O2"),
     ("mt6893_usb.cpp", "-Oz"),
@@ -58,6 +66,13 @@ SOURCES = (
 )
 ENTRY = "malum_mt6893_before_find_bsd_root"
 MSI_FRAME = "malum_apple_usb_msi_frame"
+HALT_HOOK = "malum_halt_hook"
+# Functions that XNU does not export: name, strings that only they use, first instructions, address with --synthetic-kpi.
+# reboot_kernel(howto, message) looks at RB_PANIC | RB_QUICK first. halt_all_cpus(reboot) is what hook_halt() changes.
+FOUND_BY_STRINGS = (
+    ("kpi_reboot_kernel", (b"syncing disks... \0", b"vfs_unmountall\0"), (0xD503237F, 0xD10203FF), 0xFFFFFE00071F0F00),
+    ("kpi_halt_all_cpus", HALT_STRINGS, (0xD503237F,), 0xFFFFFE00071F1000),
+)
 # Not in gen_vma2_kpi.py, since only this target uses them: (kext name, symbol, hook, address with --synthetic-kpi)
 CONTEXTS = "EjjPN15StandardUSBXHCI26StandardUSBXHCISlotContextEPNS0_30StandardUSBXHCIEndpointContextE"
 WATCH_HOOKS = (
@@ -118,6 +133,15 @@ CXXFLAGS = (
 )
 
 
+def find_unexported(ref: bytes) -> dict[str, int]:
+    found = {}
+    for name, strings, start, _ in FOUND_BY_STRINGS:
+        va = found[name] = find_function_by_strings(ref, strings)
+        if struct.unpack_from(f"<{len(start)}I", ref, va - VIRT_BASE) != start:
+            raise RuntimeError(f"unexpected instructions at {name} ({va:#x})")
+    return found
+
+
 def build(out: Path, kc_ref: Path | None) -> tuple[bytes, bytes, bytes, dict[str, int]]:
     """Compile and link; without kc_ref against synthetic KPI addresses. Returns RO, RX, RW and the symbols."""
     here = Path(__file__).resolve().parent
@@ -137,9 +161,11 @@ def build(out: Path, kc_ref: Path | None) -> tuple[bytes, bytes, bytes, dict[str
                     for name, symbol, synthetic in [(n, s, a) for n, s, _, a in WATCH_HOOKS] + [*EXTRA_KPI])
     text += "".join(f"PROVIDE({name} = {ref_symbols[symbol] + 4 if kc_ref else 0xFFFFFE00071F1000 + 0x100 * i:#x});\n"
                     for i, (name, symbol) in enumerate(HOOKED_BODIES.items()))
+    unexported = find_unexported(kc_ref.read_bytes()) if kc_ref else {f[0]: f[3] for f in FOUND_BY_STRINGS}
+    text += "".join(f"PROVIDE({name} = {va:#x});\n" for name, va in unexported.items())
     script.write_text(text.replace("ENTRY(malum_pi5_before_find_bsd_root)", f"ENTRY({ENTRY})"))
     elf = out / "mt6893_kext.elf"
-    subprocess.run(["ld.lld", "-T", str(script), "--gc-sections", "-z", "max-page-size=16384", "-u", ENTRY, "-u", MSI_FRAME, *objs, "-o", str(elf)], check=True)
+    subprocess.run(["ld.lld", "-T", str(script), "--gc-sections", "-z", "max-page-size=16384", "-u", ENTRY, "-u", MSI_FRAME, "-u", HALT_HOOK, *objs, "-o", str(elf)], check=True)
 
     def section(name: str) -> bytes:
         raw = out / f"mt6893_kext{name}.bin"
@@ -251,6 +277,10 @@ def main(argv: list[str] | None = None) -> None:
     ring = KEXT_RW_VA - VIRT_BASE
     kc[ring:ring + TRACE_RING_BYTES] = SHIM_POLICY.ljust(TRACE_RING_BYTES, b"\0")
     patch_hook(kc, syms[ENTRY])
+    halt_va = hook_halt(kc, syms[HALT_HOOK])
+    if halt_va != syms["kpi_halt_all_cpus"]:
+        raise RuntimeError(f"halt_all_cpus is not the shim's: {halt_va} instead of {syms['kpi_halt_all_cpus']:#x}")
+    print(f"[MT6893-KEXT] halt and restart stop the devices first: {halt_va:#x}")
     print(f"[MT6893-KEXT] {patch_usb(kc, args.kc_ref.read_bytes(), ref_symbols, syms)} changes to Apple's USB stack")
     if args.early_usb_hid:
         print(f"[MT6893-KEXT] {start_hid_early(kc)} HID personalities no longer deferred")

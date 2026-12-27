@@ -19,6 +19,7 @@ at EL1, and flashes nothing.
 | `usb_halt.h` | Part of `loader.c`: stops the USB host controller that Linux leaves running |
 | `ramlog.h` | Layout of the RAM console page, with the watchdog's and the display's state |
 | `read_log.py` | Prints the RAM console after the watchdog has brought Linux back |
+| `thermal_handover.py` | Runs in Linux: prints the argument that passes the temperature sensors' calibration to macOS |
 | `trace.S` | `--trace` build: early exceptions, panics and calls, copied out by a second core. Breaks user space |
 
 ## Status
@@ -130,6 +131,16 @@ python3 malum-boot/mt6893/pack.py --kernel build/work/vma2_mt_el1.img --trustcac
 `RAMDISK` is the bare APFS volume, without the partition table that `extract_ipsw.py` adds. On the device, as root:
 `kexec -s -l macos-mt6893.img --command-line="macos.time=$(date +%s)" && systemctl kexec`. Without `macos.time`
 the clock starts at the time of the build. Then, once Linux is back, `python3 read_log.py`.
+
+Linux's shutdown stops the fan and cuts its power. `loader.c` turns it on again at full speed. The kext slows it down if
+it can trust the temperature sensors, for which it needs a value from the chip's fuses that only Linux has:
+
+```bash
+kexec -s -l macos-mt6893.img --command-line="macos.time=$(date +%s) $(python3 thermal_handover.py)" && systemctl kexec
+```
+
+Without it the fan stays at full speed. The value belongs to one device; do not publish it. What the kext does with it is in
+[malum-kext](../../malum-kext/README.md#mt6893). Not run on the device yet.
 
 For USB, build the kext first and give `pack.py` its `build/mt6893-kext/usb.json` with `--usb`: that adds the device tree
 nodes of the PCIe bridge through which Apple's driver finds the controller. Images without it leave USB alone.
