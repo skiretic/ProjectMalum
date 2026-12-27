@@ -59,7 +59,8 @@ the one that Linux used last, core 0. `pack.py --cpus MASK` names the cores to u
 The kernel starts a core with PSCI CPU_ON. `secondary.c` cleans what the new core reads with its caches off, checks the
 core against the mask and calls the firmware with SMC. The core first runs our own code: it notes its ID registers and
 how the firmware left it, turns off the private interrupts that Linux had enabled, measures its clock and goes on to
-the kernel's entry. `read_log.py` prints the record of each core, how far it got and how many threads it has switched.
+the kernel's entry. A core whose CNTPCT - CNTVCT is not the first core's is stopped there: the kernel compares times of
+different cores. `read_log.py` prints the record of each core, how far it got and how many threads it has switched.
 
 The kernel has one scheduler for all cores and does not know that they differ: `cluster-type` in the device tree is
 left out, and a thread can land on a slow or a fast core. The A78 needs broadcast TLB invalidations done twice (Arm
