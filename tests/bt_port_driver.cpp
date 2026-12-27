@@ -282,6 +282,11 @@ void pair_keyboard(Link &link) {
     CHECK(link.event(0x32) && link.event(0x33));
     link.command(0x042c, kKeyboard);
     const auto *key = link.event(0x18), *done = link.event(6);
+    // Confirmed once more: refused, and nothing happens twice.
+    const auto count = link.events.size();
+    const auto again = link.host.ask(0x042c, kKeyboard);
+    CHECK(again.size() == 1 && again[0][6] == 0x0c && link.events.size() == count);
+    g_received.clear();
     CHECK(key && !std::memcmp(key->data() + 9, sim::kLinkKey, 16) && done && !(*done)[3]);
 }
 
@@ -375,14 +380,22 @@ void test_keyboard_returns() {
         link.run(7000000);
         CHECK(link.event(4) && !link.event(3));
         link.command(0x0409, join(kKeyboard, {0}));
+        // It asks for its first channel at once; macOS lets it wait and checks the key.
+        const Bytes call = link.next(1);
+        CHECK(call.size() == 8 && call[0] == 2 && get16(call, 4) == 0x11);
+        link.send(1, join(join(Bytes{3, call[1], 8, 0, 0x70, 0}, {call[6], call[7]}), {1, 0, 2, 0}));
+        link.run(1000000);
+        CHECK(link.next(1).empty());
         link.command(0x0411, {1, 0});
         Bytes key(sim::kLinkKey, sim::kLinkKey + 16);
         key[3] = static_cast<uint8_t>(key[3] ^ !right);
         link.command(0x040b, join(kKeyboard, key));
         CHECK(link.event(6) && ((*link.event(6))[3] == 0) == right);
         link.command(0x0413, {1, 0, 1});
-        const Bytes call = link.next(1);
-        CHECK((call.size() == 8 && call[0] == 2 && get16(call, 4) == 0x11) == right);
+        if (!right) continue;
+        link.send(1, join(join(Bytes{3, call[1], 8, 0, 0x70, 0}, {call[6], call[7]}), {0, 0, 0, 0}));
+        const Bytes asked = link.next(1);
+        CHECK(asked.size() == 12 && asked[0] == 4 && get16(asked, 4) == 0x70);
     }
     Host host; // A macOS that does not know it: three calls, then quiet.
     CHECK(host.start() && host.values(0x0c1a, {2}).empty());

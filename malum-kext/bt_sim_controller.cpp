@@ -398,6 +398,7 @@ void Controller::link_up(bool low_energy, bool ours) noexcept {
         say_};
     if (!low_energy) {
         secured_ = false;
+        question_ = 0;
         keyboard_.connect(wire, ours);
         uint8_t v[11]{};
         put16(v + 1, kClassicHandle);
@@ -515,13 +516,19 @@ bool Controller::link_command(uint16_t opcode, const uint8_t *in, uint8_t count)
         put16(v + 1, handle);
         complete(opcode, v, bytes);
     };
-    const auto done_address = [&] {
-        v[0] = link_[0].up && wifi_native::same_bytes(in, kClassicAddress, 6) ? 0 : kUnknownConnection;
+    // An answer to a question of the controller. A second one, or one that nobody asked for, is refused.
+    const auto done_address = [&](uint8_t question) {
+        v[0] = !link_[0].up || !wifi_native::same_bytes(in, kClassicAddress, 6) ? kUnknownConnection
+               : question_ != question                                          ? 0x0c
+                                                                                : 0;
+        if (!v[0]) question_ = 0;
+        if (v[0] == 0x0c) say_("an answer that nobody asked for, command", opcode);
         mem_copy(v + 1, in, 6);
         complete(opcode, v, 7);
         return !v[0];
     };
     const auto keyboard_event = [&](uint8_t code, uint32_t bytes) { // Starts with the keyboard's address.
+        if (code == 0x16 || code == 0x17 || code == 0x31 || code == 0x33) question_ = code;
         mem_copy(v, kClassicAddress, 6);
         event(code, v, bytes);
     };
@@ -581,11 +588,11 @@ bool Controller::link_command(uint16_t opcode, const uint8_t *in, uint8_t count)
         keyboard_event(0x17, 6);
         return true;
     case 0x040b:
-        if (!done_address()) return true;
+        if (!done_address(0x17)) return true;
         authenticated(wifi_native::same_bytes(in + 6, kLinkKey, 16) ? 0 : 0x05);
         return true;
     case 0x040c: // None: pair.
-        if (!done_address()) return true;
+        if (!done_address(0x17)) return true;
         if (!simple_pairing_) {
             say_("macOS wants a PIN instead of simple pairing", 0);
             keyboard_event(0x16, 6);
@@ -595,10 +602,10 @@ bool Controller::link_command(uint16_t opcode, const uint8_t *in, uint8_t count)
         return true;
     case 0x040d: // PIN pairing is not supported by the keyboard.
     case 0x040e:
-        if (done_address()) authenticated(0x05);
+        if (done_address(0x16)) authenticated(0x05);
         return true;
     case 0x042b:
-        if (!done_address()) return true;
+        if (!done_address(0x31)) return true;
         say_("keyboard pairing, macOS's abilities", in[6]);
         v[6] = 3; // Neither display nor keys for a code: pairs without one.
         v[7] = 0;
@@ -611,7 +618,7 @@ bool Controller::link_command(uint16_t opcode, const uint8_t *in, uint8_t count)
         return true;
     case 0x0434:
     case 0x042d:
-        if (!done_address()) return true;
+        if (!done_address(opcode == 0x0434 ? 0x31 : 0x33)) return true;
         mem_zero(v, sizeof(v));
         v[0] = 0x05;
         mem_copy(v + 1, kClassicAddress, 6);
@@ -619,7 +626,7 @@ bool Controller::link_command(uint16_t opcode, const uint8_t *in, uint8_t count)
         authenticated(0x05);
         return true;
     case 0x042c: {
-        if (!done_address()) return true;
+        if (!done_address(0x33)) return true;
         mem_zero(v, sizeof(v));
         mem_copy(v + 1, kClassicAddress, 6);
         event(0x36, v, 7);

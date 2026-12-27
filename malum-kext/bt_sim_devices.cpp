@@ -462,7 +462,8 @@ void Keyboard::receive(uint16_t channel, const uint8_t *data, uint32_t bytes) no
 }
 
 void Keyboard::tick(uint64_t now) noexcept {
-    if (ours_ && encrypted_) {
+    // The caller opens the first channel at once, and that makes macOS ask for the key. Until then macOS says "wait".
+    if (ours_) {
         if (!called_[1]) call(1);
         if (!called_[2] && open_[1].ready()) call(2);
     }

@@ -94,6 +94,7 @@ class Controller final : public HciRadio {
     uint64_t connect_us_, call_us_;
     uint32_t overruns_, calls_;
     bool le_connecting_, le_any_, call_waits_, secured_;
+    uint8_t question_; // What the keyboard's side of a pairing waits for: 0, or the event that asked.
     uint8_t le_target_[6], own_type_, random_address_[6], accept_[6];
     uint8_t queue2_[4096];
     uint16_t seen_[160];
