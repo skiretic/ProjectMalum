@@ -58,6 +58,16 @@ struct WifiFiles {
     }
 };
 
+/* As MediaTek's driver: the address in the device's data comes first, then the firmware's. This chip's firmware has been seen
+ * to give none. */
+inline bool choose_address(const mt6893_radio::DeviceData &data, const Capability &able,
+                           uint8_t (&out)[6]) noexcept {
+    const bool ours = data.valid() && station_address(data.address());
+    if (!ours && !able.has_address) return false;
+    copy(out, ours ? data.address() : able.address, sizeof(out));
+    return true;
+}
+
 inline constexpr uint32_t kCalibrationMax = 8u + 4u * 4u + 4u + 512u + 104u + 40u;
 /* The one command of the radio's calibration. Returns its length, 0 if the data does not fit. */
 inline uint32_t encode_calibration(uint8_t (&out)[kCalibrationMax],

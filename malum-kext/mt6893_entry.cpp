@@ -3,6 +3,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#include "bt_sim.hpp"
 #include "mt6893_guide.hpp"
 #include "mt6893_safety.hpp"
 #include "mt6893_touch.hpp"
@@ -103,6 +104,9 @@ extern "C" int malum_mt6893_before_find_bsd_root(char *rootName, unsigned int ro
         malum::mt6893_guide::start();
 #ifdef MALUM_WIFI_SIM
         malum::wifi_native::sim::register_simulated_wifi();
+#endif
+#ifdef MALUM_BT_SIM
+        malum::bt::sim::register_simulated_bluetooth();
 #endif
     }
     const int rc = kpi_IOFindBSDRoot(rootName, rootNameSize, rootDev, flags);

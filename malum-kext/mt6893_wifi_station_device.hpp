@@ -61,12 +61,14 @@ template <class Bus> class StationDevice {
         const int32_t bytes =
             mcu_.ask(Command::Capability, false, {nullptr, 0u}, EventId::Capability, answer, sizeof(answer));
         if (bytes < 0) return false;
-        if (!decode_capability({answer, static_cast<uint32_t>(bytes)}, able) || !able.has_address ||
-            !able.has_radio) {
-            MT6893_RADIO_LOG(bus_, "the firmware's answer has no address or no radio in it\n");
+        if (!decode_capability({answer, static_cast<uint32_t>(bytes)}, able) || !able.has_radio) {
+            MT6893_RADIO_LOG(bus_, "the firmware's answer has no radio in it\n");
             return false;
         }
-        copy(address, able.address, sizeof(address));
+        if (!choose_address(files.data, able, address)) {
+            MT6893_RADIO_LOG(bus_, "neither the device's data nor the firmware has an address\n");
+            return false;
+        }
         return send_settings(bus_, mcu_, files.data, kWorld) && link_.start(events, address);
     }
 
