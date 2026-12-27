@@ -2,7 +2,7 @@
 #include "wifi_native.hpp"
 
 #include "board_info.hpp"
-#include "cyw43455_firmware.hpp"
+#include "cyw43455_radio.hpp"
 #include "vc_mailbox.hpp"
 #include "wifi_native_registry.hpp"
 
@@ -128,7 +128,16 @@ bool register_wifi() noexcept {
     }
 
     const bool is_d0 = board::is_bcm2712_d0(board.board_rev);
-    if (!native::start_native_station(is_d0, firmware, descriptor, identify_chip)) {
+    uint32_t value = 0, diagnostics = 0, wpa3 = 0;
+    const bool given = kpi_PE_parse_boot_argn("malum_wifi_fast", &value, sizeof(value)) != 0;
+    const uint32_t fast = fast_options(given, value);
+    (void)kpi_PE_parse_boot_argn("malum_wifi_diag", &diagnostics, sizeof(diagnostics));
+    (void)kpi_PE_parse_boot_argn("malum_wifi_wpa3", &wpa3, sizeof(wpa3));
+    const native::StationOptions options{(fast & kFastBusy) != 0, (fast & kFastPool) != 0,
+                                         (diagnostics & kDiagNoScans) != 0, !(diagnostics & kDiagNoNoise),
+                                         wpa3 != 0};
+    auto *radio = make_cyw43455_radio(is_d0, firmware, descriptor, identify_chip, fast, diagnostics);
+    if (!radio || !native::start_native_station(*radio, options)) {
         klog("[MALUM-WIFI-NATIVE] native station initialization failed before IOKit start\n");
         return false;
     }

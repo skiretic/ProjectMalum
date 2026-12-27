@@ -16,6 +16,8 @@ import subprocess
 import sys
 from pathlib import Path
 
+import wifi_abi
+
 VIRT_BASE = 0xfffffe0007004000
 
 # Required kernel KPI symbols exported to C++20 pi5_kext via linker PROVIDE().
@@ -902,7 +904,7 @@ def main() -> None:
             ("kVtableSlotsAppleSMC", 311), ("kVtableSlotsIOHIDEventService", 326),
             ("kVtableSlotsIORS232SerialStreamSync", 301),
             ("kVtableSlotsIOAudioDevice", 330), ("kVtableSlotsIOAudioEngine", 390),
-            ("kVtableSlotsIO80211Controller", 471), ("kVtableSlotsIO80211InfraProtocol", 684),
+            ("kVtableSlotsIO80211Controller", 471), ("kVtableSlotsIO80211InfraProtocol", 690),
             ("kSlotDtorD1", 0), ("kSlotDtorD0", 1), ("kSlotGetMetaClass", 7),
             ("kSlotFree", 22), ("kSlotConfigureReport", 137), ("kSlotUpdateReport", 138),
             ("kSlotStart", 190), ("kSlotStop", 191), ("kSlotCallPlatformFunction", 221),
@@ -974,12 +976,12 @@ def main() -> None:
             ("kSlotWifiStaSetMacAddress", 483), ("kSlotWifiStaChannel", 484),
             ("kSlotWifiStaRate", 487), ("kSlotWifiStaOpMode", 488),
             ("kSlotWifiStaRSSI", 489), ("kSlotWifiStaSupportedChannels", 490),
-            ("kSlotWifiStaHwAddr", 524), ("kSlotWifiStaBssInfo", 537),
-            ("kSlotWifiStaTrafficCounters", 538), ("kSlotWifiStaSetKey", 562),
-            ("kSlotWifiStaBssBlacklist", 598), ("kSlotWifiStaLeaveNetwork", 603),
-            ("kSlotWifiStaScanAbort", 609), ("kSlotWifiStaJoinAbort", 612),
-            ("kSlotWifiStaScan", 614), ("kSlotWifiStaAssociate", 615),
-            ("kSlotWifiStaLinkUpDone", 617),
+            ("kSlotWifiStaHwAddr", 524), ("kSlotWifiStaBssInfo", 539),
+            ("kSlotWifiStaTrafficCounters", 540), ("kSlotWifiStaSetKey", 566),
+            ("kSlotWifiStaBssBlacklist", 602), ("kSlotWifiStaLeaveNetwork", 609),
+            ("kSlotWifiStaScanAbort", 615), ("kSlotWifiStaJoinAbort", 618),
+            ("kSlotWifiStaScan", 620), ("kSlotWifiStaAssociate", 621),
+            ("kSlotWifiStaLinkUpDone", 623),
             ("kSlotWifiFaultRegisterCallbacks", 40), ("kSlotWifiFaultUnregisterCallbacks", 41),
             ("kSlotInitDict", 70),
             ("kSlotGetWorkLoop", 215),
@@ -1014,6 +1016,7 @@ def main() -> None:
             ("kSlotMfbHotPlugNotify", 382),
             ("kSlotMdGetPhysicalSegment", 43), ("kSlotMdGetLength", 62),
         ]
+        synth_slots += wifi_abi.synthetic()
         hpp_lines = [
             "#pragma once",
             "/* MALUM_SYNTHETIC_KPI_DO_NOT_DEPLOY — CI/host -Werror verification only */",
@@ -1359,6 +1362,17 @@ def main() -> None:
         ("kSlotMdGetPhysicalSegment", find_slot(vt_gmd, addr2sym, "18getPhysicalSegmentEyPyj")),
         ("kSlotMdGetLength", find_slot(vt_gmd, addr2sym, "18IOMemoryDescriptor9getLengthEv")),
     ]
+
+    wifi_vtables: dict[str, list[list[str]]] = {}
+
+    def wifi_vtable(cls: str) -> list[list[str]]:
+        if cls not in wifi_vtables:
+            wifi_vtables[cls] = [addr2sym.get(va, []) for va in vtable_slots(raw, syms[f"__ZTV{cls}"])]
+        return wifi_vtables[cls]
+
+    pointer_format = chained_pointer_format(raw)
+    slot_constants += wifi_abi.check(raw, syms, wifi_vtable, lambda v: decode_chained_ptr(v, pointer_format),
+                                     dict(slot_constants))
 
     hpp_lines = [
         "#pragma once",

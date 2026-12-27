@@ -429,7 +429,7 @@ constexpr uint32_t kChunk = 4096;
     if (!scan) return true;
     host.begin_firmware_probe(); // Give the optional radio-off-at-exit test its own deadline.
     sdio::Dat1Interrupt dat1(host);
-    if (control.passive_scan(irq ? &dat1 : nullptr)) return true;
+    if (control.scan(irq ? &dat1 : nullptr, nullptr, nullptr, nullptr, nullptr)) return true;
     klog("[MALUM-WIFI-NATIVE] passive scan probe failed\n");
     return false;
 }

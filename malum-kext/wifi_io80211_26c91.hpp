@@ -1,8 +1,8 @@
 #pragma once
 /* Ported from Pectin (github.com/Cosmo/pectin, 60541f9) by Cosmo; used with permission. */
 
-#include "cyw43455_control.hpp"
 #include "wifi_link_report.hpp"
+#include "wifi_radio.hpp"
 
 namespace malum::wifi_native::native {
 
@@ -175,29 +175,6 @@ constexpr bool write_rate_data(uint8_t *destination, size_t capacity, uint32_t m
     store_le32(destination + 4, 1);
     store_le32(destination + 8, mbps);
     return true;
-}
-
-// What the firmware's rate word says about the last data frame. Only 802.11n and 802.11ac rates have an index.
-struct RateDetails {
-    uint8_t mcs, streams;
-    uint16_t mhz, guard_ns;
-    bool vht;
-};
-
-constexpr bool decode_rate_word(uint32_t word, RateDetails &out) noexcept {
-    const unsigned encoding = (word >> 24) & 7u, width = (word >> 16) & 7u;
-    if ((encoding != 1 && encoding != 2) || width < 1 || width > 3) return false;
-    out.vht = encoding == 2;
-    out.mhz = static_cast<uint16_t>(10u << width);
-    out.guard_ns = (word & (1u << 23)) ? 400 : 800;
-    if (out.vht) {
-        out.mcs = word & 15u;
-        out.streams = (word >> 4) & 15u;
-        return out.mcs <= 9 && out.streams >= 1 && out.streams <= 8;
-    }
-    out.mcs = word & 0x7fu;
-    out.streams = static_cast<uint8_t>(out.mcs / 8u + 1u);
-    return out.mcs <= 31;
 }
 
 // 10^(quarter_dbm / 40), rounded to the nearest milliwatt.

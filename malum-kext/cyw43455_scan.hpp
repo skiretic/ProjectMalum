@@ -2,6 +2,7 @@
 /* Ported from Pectin (github.com/Cosmo/pectin, 60541f9) by Cosmo; used with permission. */
 
 #include "cyw43455_control.hpp"
+#include "wifi_radio.hpp"
 
 namespace malum::wifi_native {
 
@@ -14,23 +15,6 @@ inline constexpr uint32_t kEventPartial = 8;
 inline constexpr uint32_t kEventAborted = 4;
 inline constexpr unsigned kEscanV1Bytes = 72;
 inline constexpr unsigned kEscanV2Bytes = 80;
-
-constexpr uint16_t load_le16(const uint8_t *bytes) noexcept {
-    return static_cast<uint16_t>(bytes[0] | (static_cast<uint16_t>(bytes[1]) << 8));
-}
-
-constexpr uint16_t net_u16(const uint8_t *bytes) noexcept {
-    return static_cast<uint16_t>((static_cast<uint16_t>(bytes[0]) << 8) | bytes[1]);
-}
-
-constexpr uint32_t net_u32(const uint8_t *bytes) noexcept {
-    return (static_cast<uint32_t>(net_u16(bytes)) << 16) | net_u16(bytes + 2);
-}
-
-struct ByteView {
-    const uint8_t *bytes;
-    size_t count;
-};
 
 struct BdcFrame {
     ByteView ethernet;
@@ -105,24 +89,14 @@ constexpr unsigned abort_escan(uint8_t (&request)[kEscanV2Bytes], bool version2,
     return bytes;
 }
 
-inline constexpr unsigned kEscanMaxChannels = 400;
-inline constexpr unsigned kEscanMaxSsids = 10;
 inline constexpr unsigned kEscanSsidBytes = 36;
 inline constexpr unsigned kEscanTargetedBytes =
-    kEscanV2Bytes + kEscanMaxChannels * sizeof(uint16_t) + kEscanMaxSsids * kEscanSsidBytes;
-
-struct EscanTarget {
-    bool active;
-    const uint16_t *channels;
-    unsigned channel_count;
-    const ByteView *ssids;
-    unsigned ssid_count;
-};
+    kEscanV2Bytes + kScanMaxChannels * sizeof(uint16_t) + kScanMaxSsids * kEscanSsidBytes;
 
 constexpr unsigned targeted_escan(uint8_t (&request)[kEscanTargetedBytes], bool version2, uint16_t sync_id,
-                                  const EscanTarget &target) noexcept {
-    if (target.channel_count > kEscanMaxChannels || (target.channel_count && !target.channels) ||
-        target.ssid_count > kEscanMaxSsids || (target.ssid_count && !target.ssids))
+                                  const ScanTarget &target) noexcept {
+    if (target.channel_count > kScanMaxChannels || (target.channel_count && !target.channels) ||
+        target.ssid_count > kScanMaxSsids || (target.ssid_count && !target.ssids))
         return 0;
     const unsigned ssid_count = target.active && !target.ssid_count ? 1 : target.ssid_count;
     const unsigned channel_bytes = (target.channel_count * sizeof(uint16_t) + 3u) & ~3u;
@@ -149,31 +123,6 @@ constexpr unsigned targeted_escan(uint8_t (&request)[kEscanTargetedBytes], bool 
     return bytes;
 }
 
-struct ScanBss {
-    uint8_t bssid[6];
-    uint16_t chanspec;
-    uint8_t control_channel;
-    int16_t rssi;
-    int8_t phy_noise;
-    int16_t snr;
-    uint8_t firmware_flags;
-    uint16_t beacon_interval;
-    uint16_t capability;
-    ByteView ssid;
-    ByteView information_elements;
-};
-
-constexpr bool valid_ies(ByteView ies) noexcept {
-    while (ies.count) {
-        if (ies.count < 2) return false;
-        const unsigned next = 2u + ies.bytes[1];
-        if (next > ies.count) return false;
-        ies.bytes += next;
-        ies.count -= next;
-    }
-    return true;
-}
-
 constexpr bool parse_bss_info(ByteView record, ScanBss &out) noexcept {
     constexpr unsigned bss_minimum = 128;
     if (!record.bytes || record.count < bss_minimum) return false;
@@ -193,7 +142,7 @@ constexpr bool parse_bss_info(ByteView record, ScanBss &out) noexcept {
     out.rssi = static_cast<int16_t>(load_le16(bss + 78));
     out.phy_noise = static_cast<int8_t>(bss[80]);
     out.snr = static_cast<int16_t>(load_le16(bss + 124));
-    out.firmware_flags = bss[96];
+    out.rssi_on_channel = (bss[96] & 4u) != 0;
     out.beacon_interval = load_le16(bss + 14);
     out.capability = load_le16(bss + 16);
     out.ssid = {bss + 19, bss[18]};

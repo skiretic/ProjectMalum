@@ -1,5 +1,7 @@
 /* Ported from Pectin (github.com/Cosmo/pectin, 60541f9) by Cosmo; used with permission. */
 #include "wifi_native_scan_worker.hpp"
+#include "cyw43455_reports.hpp"
+#include "cyw43455_scan.hpp"
 #include "wifi_native_channels.hpp"
 #include "wifi_native_wcl_join.hpp"
 #include "wifi_native_wpa2.hpp"
@@ -135,7 +137,7 @@ void test_targeted_firmware_scan() {
         CHECK(!std::memcmp(target, baseline, fixed));
     }
     CHECK(!targeted_escan(target, false, 1, {true, nullptr, 1, nullptr, 0}));
-    CHECK(!targeted_escan(target, false, 1, {true, channels, 3, ssids, kEscanMaxSsids + 1}));
+    CHECK(!targeted_escan(target, false, 1, {true, channels, 3, ssids, kScanMaxSsids + 1}));
 }
 
 void test_join_request() {

@@ -4,7 +4,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#include "cyw43455_station.hpp"
+#include "wifi_80211.hpp"
 
 namespace malum::wifi_native::native {
 
