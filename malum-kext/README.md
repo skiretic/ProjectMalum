@@ -277,7 +277,9 @@ With QEMU's timer at 24 MHz (`-cpu cortex-a55,cntfrq=24000000`, and the same `ti
 sample with buffers of 512 to 4096 frames. At the 13 MHz of the device it skips ahead several times a second, in
 recording and in playback, with the same driver. The kernel's limits for real-time threads were part of it: CoreAudio asks for 1200 to 1,200,000
 ticks of computing time, so at 13 MHz nothing started with buffers of 2048 frames or more, and at QEMU's own 62.5 MHz nothing at all.
-The driver widens these limits. The rest needs a change of CoreAudio's constant.
+The driver widens these limits. The rest hangs on one 8-byte constant of CoreAudio, the double 24000000.0 in its `__TEXT,__const`: with
+13000000.0 in its place, written into the memory of the running QEMU guest, all dropouts were gone at 13 MHz too. An image for the
+device needs this change in its shared cache; nothing here makes it yet.
 
 Give `pack.py` the `usb.json` from the build directory with `--usb`, or USB stays off.
 
