@@ -247,6 +247,21 @@ static void set_up_screen(uint64_t freq) {
     __asm__ volatile("dsb sy");
 }
 
+#ifdef CONNSYS_STATE
+/* Is the Wi-Fi and Bluetooth subsystem still powered after kexec? Only looks, and never at the subsystem itself: an
+ * access to it hangs the bus when it is off. Each address is in the log before it is read, so a hang names it.
+ * SPM and infracfg_ao are always on. The last one, in infracfg, has no clock gate that Linux knows, and Linux's driver
+ * reads it while the subsystem is off; it has not been read after a kexec before. */
+static void show_connsys(void) {
+    static const uint64_t at[] = { 0x10001724, 0x10001228, 0x1000616c, 0x10006504, 0x1020e504 };
+    puts_("[loader] connsys power:");
+    for (uint32_t i = 0; i < sizeof at / sizeof *at; ++i) {
+        put(' '); hex(at[i]); put('='); hex(REG(at[i]));
+    }
+    puts_(" done\n");
+}
+#endif
+
 void loader_main(uint64_t base, uint64_t fdt) {
     /* Plain reset, restart without the power key: a hang comes back to Linux with its log. */
     wdt(0x04, (WDT_S * 64) << 5 | 8u); wdt(0x08, 0x1971); wdt(0x00, 0x22000035);
@@ -312,6 +327,9 @@ void loader_main(uint64_t base, uint64_t fdt) {
         FIELD(RL_TEST_AT) = start + payload.test_s * freq;
         FIELD(RL_WDT_PA) = WDT_PA;
     }
+#ifdef CONNSYS_STATE
+    show_connsys();
+#endif
     puts_("[loader] run limit "); hex(payload.run_s); puts_(" s\n");
     puts_("[loader] kernel entry "); hex(payload.entry); puts_(" boot_args "); hex(payload.boot_args); put('\n');
     wdt(0x08, 0x1971);

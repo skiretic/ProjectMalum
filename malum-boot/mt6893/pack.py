@@ -191,7 +191,7 @@ def boot_args(dt_size: int, top: int, extra: str) -> bytes:
     return bytes(ba)
 
 
-def build_loader(t: Target, image_size: int, trace: bool) -> bytes:
+def build_loader(t: Target, image_size: int, trace: bool, connsys: bool = False) -> bytes:
     prefix = os.environ.get("CROSS_COMPILE", "aarch64-linux-gnu-")
     script = ("ENTRY(_start) SECTIONS { . = 0; .all : { *(.text.head) *(.text*) *(.rodata*) *(.data*) *(.got*) *(.bss*) } "
               ". = ALIGN(64); payload = .; /DISCARD/ : { *(.comment) *(.note*) *(.eh_frame*) } }")
@@ -201,6 +201,7 @@ def build_loader(t: Target, image_size: int, trace: bool) -> bytes:
         subprocess.run([prefix + "gcc", "-Os", "-Wall", "-Wextra", "-Werror", "-ffreestanding", "-nostdlib", "-static",
                         "-fpie", "-mcpu=cortex-a55", "-mgeneral-regs-only", "-mstrict-align", "-fno-stack-protector",
                         "-fno-builtin", "-fno-tree-loop-distribute-patterns", "-ffixed-x18", *t.defines,
+                        *(["-DCONNSYS_STATE"] if connsys else []),
                         *([*t.monitor, f"-DTRACE_PA={KC_PA + TRACE_VA - KC_VIRT:#x}UL", f"-DTRACE_SIZE={TRACE_SIZE:#x}UL"]
                           if trace else []),
                         f"-DLOG_PA={LOG_PA:#x}UL", f"-DLOG_SIZE={LOG_SIZE:#x}UL",
@@ -242,6 +243,8 @@ def main() -> None:
     ap.add_argument("--mhz", default="0", metavar="A55[,A78[,PRIME]]",
                     help="highest clock per cluster, rounded down to one that Linux uses; 0 leaves it alone (default). "
                          "Also macos.mhz= on the kexec command line")
+    ap.add_argument("--connsys-state", action="store_true",
+                    help="test images: print whether Linux left the Wi-Fi and Bluetooth subsystem powered (reads only)")
     ap.add_argument("--extra-args", default="")
     ap.add_argument("--out", type=Path, required=True)
     a = ap.parse_args()
@@ -256,6 +259,8 @@ def main() -> None:
     cores = 1 if a.trace else a.cores or (MAX_CORES if t.mpidr_shift else 2)  # trace.S has one writer
     if a.cpus >> cores or not a.cpus:
         ap.error(f"--cpus {a.cpus:x} names cores beyond the {cores} described" + (" (one with --trace)" if a.trace else ""))
+    if a.connsys_state and not t.xhci:
+        ap.error("--connsys-state reads registers that only the device has")
     limits = [int(v) for v in a.mhz.split(",")]
     if len(limits) > 3 or not all(0 <= v <= 2600 for v in limits):
         ap.error("--mhz takes up to three clocks of at most 2600 MHz")
@@ -286,7 +291,7 @@ def main() -> None:
     for dest, data in parts:
         layout.append((at, dest, len(data)))
         at += (len(data) + 0xFFF) & ~0xFFF
-    loader = build_loader(t, at, a.trace)
+    loader = build_loader(t, at, a.trace, a.connsys_state)
     table = struct.pack("<9Q", LOG_MAGIC, KC_PA + KERNEL_ENTRY - KC_VIRT, BA_PA, len(layout),
                         a.run_limit, TESTS[test], int(test_s or 0), int(time.time()),
                         SCREENS.index(a.screen))

@@ -67,6 +67,9 @@ the given clock. No other clock or voltage is ever requested, and without the op
 the firmware's state and the measured clock in any case. Nothing watches the temperature while macOS runs, and Linux
 turns its fan off at kexec unless the `shutdown` hook of the `pwm-fan` driver is removed too.
 
+`pack.py --connsys-state` is for test images: the loader prints five power and bus registers that show whether Linux left
+the Wi-Fi and Bluetooth subsystem running. It reads nothing inside that subsystem.
+
 ## Screen
 
 There is no display driver. Linux's display has to be left running: its driver must not shut the pipeline down at kexec,
