@@ -231,6 +231,7 @@ macOS sees one landscape mode, 1334x750 at 60 Hz. Linux has set up panel, clocks
 | `mt6893_display.cpp` | Keeps the last picture, turns what differs into the hidden one of two panel buffers and flips after RDMA0's frame-end interrupt. The pointer is a layer of its own, so moving it draws nothing. |
 | `mt6893_iomfb.cpp` | The IOMobileFramebuffer service and its user client. Apple's class sizes and field places come from the kernel at build time (`kernel_layout.py`). |
 | `mt6893_accel.cpp` | The accelerator service that makes WindowServer load `MalumCpuMetal.bundle` (`malum-metal/build_cpu_metal.py`), which draws on the CPU. |
+| `mt6893_clock_identity.cpp` | Without an Ethernet interface macOS has no clock identity, and WindowServer waits for one at its start. 15 seconds after the kext has started, this makes one up if there is still none. |
 | `mt6893_display_check.cpp` | `malum_display_test`. |
 
 If the overlays are not running as expected, the driver stays off and the text console stays on. While a desktop is shown, console text, panics too,
