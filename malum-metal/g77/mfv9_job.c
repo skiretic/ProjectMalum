@@ -880,8 +880,8 @@ bool mf_job_end(struct mf_job *job, struct mf_submit_cl *submit) {
     submit->qms = job->tile_alloc->size;
 
     /* This memory belongs to the job alone. What the hardware writes in it (a job's status, the tiler's state) nobody reads. */
-    job->bcl_bo->used = draws * size;
-    job->indirect_bo->used = offset(&job->indirect);
+    job->bcl_bo->used = draws ? draws * size : 64;
+    job->indirect_bo->used = offset(&job->indirect) ? offset(&job->indirect) : 64;
     job->rcl_bo->used = offset(&job->rcl);
     const bool marks = job->dev->ops->submit_cl == mf_iokit_ops.submit_cl && mf_iokit_takes_clean(job->dev->backend);
     uint64_t synced = 0, skipped = 0;
@@ -894,7 +894,7 @@ bool mf_job_end(struct mf_job *job, struct mf_submit_cl *submit) {
         if (b->no_sync) {
             submit->bo_nosync_mask |= 1ull << i;
             if (mapped) skipped += bytes;
-            if (mapped && !marks && b->size >= 65536u && b->size != ~0u) submit->prefer_userspace_sync = true;
+            if (mapped && !marks && !b->used && b->size >= 65536u && b->size != ~0u) submit->prefer_userspace_sync = true;
         } else if (mapped) {
             synced += bytes;
         }

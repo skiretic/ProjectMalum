@@ -249,6 +249,8 @@ static bool build(struct mf_device *dev, nir_shader *s, struct pan_varying_layou
         g->varying_program_va = g->program_va + 32;
         g->varying_bytes = varyings ? varyings->generic_size_B : 0;
     }
+    /* written once: cleaned here, and never again before a job */
+    if (dev->ops->bo_sync && dev->ops->bo_sync(dev->backend, bo)) bo->no_sync = true, bo->used = bo->size;
     *out = (struct mf_shader){
         .stage = g->p.stage, .bo = bo, .qpu_count = g->p.instrs, .prog_data = (struct v3d_prog_data *)g};
     mf_perf_record_compile(cached ? 0 : mf_perf_now_ns() - t0, mf_perf_now_ns() - t0, cached, cached, false);
