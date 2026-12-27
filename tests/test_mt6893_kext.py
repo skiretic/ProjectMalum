@@ -45,6 +45,14 @@ class TestMt6893Kext(unittest.TestCase):
     def test_write_window(self) -> None:
         self.run_cpp("mt6893_write_window_test.cpp")
 
+    def test_loader_halts_usb(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            exe = Path(td) / "loader"
+            subprocess.run(["clang", "-std=c11", "-Wall", "-Wextra", "-Werror", *MODES["debug"],
+                            f"-I{ROOT / 'malum-boot' / 'mt6893'}", str(ROOT / "tests" / "mt6893_loader_test.c"),
+                            "-o", str(exe)], check=True)
+            subprocess.run([str(exe)], check=True)
+
     def test_driver_against_model(self) -> None:
         with tempfile.TemporaryDirectory() as td:
             subprocess.run([sys.executable, str(KEXT / "gen_vma2_kpi.py"), "--out-dir", td, "--synthetic"], check=True)
