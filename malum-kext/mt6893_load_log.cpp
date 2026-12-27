@@ -23,6 +23,8 @@ struct State {
     Share processes[kRoom], threads[kRoom];
     uint32_t busy[kCores], idle[kCores];
     char kept[kKept][kLineBytes];
+    mt6893_msdc::DiskUse card; /* what the last report saw */
+    uint64_t paged_in, compressed, decompressed, storage_us;
     uint32_t lines;        /* atomic: ever written */
     uint32_t filling;      /* atomic */
     uint32_t owes[kCores]; /* atomic: asked, and no answer yet */
@@ -30,13 +32,23 @@ struct State {
 };
 State *g_state = nullptr;
 
+/* struct processor: the thread that runs when nothing else does. processor_start() makes it here if there is none. */
+void *idle_thread(void *processor) noexcept {
+    return *reinterpret_cast<void *const *>(static_cast<const char *>(processor) + 16);
+}
+
 /* On the asked core, in its interrupt. */
 void answer(void *arg) {
     auto *s = static_cast<State *>(arg);
     const int cpu = kpi_cpu_number();
     if (cpu < 0 || static_cast<uint32_t>(cpu) >= s->count) return;
     const uint32_t side = __atomic_load_n(&s->filling, __ATOMIC_ACQUIRE);
-    s->cores[side][cpu].add(kpi_proc_pid(kpi_current_proc()), kpi_thread_tid(kpi_current_thread()));
+    Core &core = s->cores[side][cpu];
+    void *const thread = kpi_current_thread(), *const processor = kpi_cpu_to_processor(cpu);
+    if (processor && thread == idle_thread(processor))
+        ++core.total;
+    else
+        core.add(kpi_proc_pid(kpi_current_proc()), kpi_thread_tid(thread));
     __atomic_store_n(&s->owes[cpu], 0u, __ATOMIC_RELEASE);
 }
 
@@ -83,12 +95,13 @@ void report(State &s, const Core *cores) noexcept {
     r.cores = s.count;
     read_ticks(s, r);
     const uint32_t n = add_up(cores, s.count, s.processes, kRoom);
-    uint32_t all = 0u, programs = 0u;
-    for (uint32_t i = 0u; i < s.count; ++i)
-        all += r.busy[i];
     for (uint32_t i = 0u; i < n; ++i) {
         const Share &p = s.processes[i];
-        programs += p.tenths;
+        if (p.key == 0u) {
+            r.kernel = p.tenths;
+            if (add_up(cores, s.count, s.threads, kRoom, 0) != 0u) r.kernel_thread = s.threads[0].tenths;
+            continue;
+        }
         char name[20] = {};
         const int pid = static_cast<int>(p.key);
         if (r.tops < kTop || r.window_server == 0u) kpi_proc_name(pid, name, sizeof(name) - 1);
@@ -96,6 +109,8 @@ void report(State &s, const Core *cores) noexcept {
             auto &top = r.top[r.tops++];
             mem_copy(top.name, name[0] ? name : "(ended)", name[0] ? sizeof(name) : sizeof("(ended)"));
             top.tenths = p.tenths;
+        } else {
+            r.others += p.tenths;
         }
         if (r.window_server == 0u && is_window_server(name)) {
             r.window_server = p.tenths;
@@ -105,7 +120,6 @@ void report(State &s, const Core *cores) noexcept {
                 ++r.busy_threads;
         }
     }
-    r.kernel = all > programs ? all - programs : 0u;
     const auto heat = mt6893_safety::last_reading();
     if (heat.soc_ok) {
         r.chip_mc = heat.soc_mc;
@@ -114,15 +128,62 @@ void report(State &s, const Core *cores) noexcept {
     Text line;
     write(r, line);
     klog("[MALUM-LOAD] %s\n", line.get());
-    const uint32_t at = __atomic_load_n(&s.lines, __ATOMIC_RELAXED);
-    mem_copy(s.kept[at % kKept], line.get(), kLineBytes);
-    __atomic_store_n(&s.lines, at + 1u, __ATOMIC_RELEASE);
+    keep(line.get());
+}
+
+/* The first 40 words of vm_statistics64. */
+union Memory {
+    int words[104];
+    struct {
+        uint32_t free, active, inactive, wired;
+        uint64_t zero_filled, reactivated, paged_in, paged_out, faults, cow, lookups, hits, purges;
+        uint32_t purgeable, speculative;
+        uint64_t decompressed, compressed;
+    } v;
+};
+static_assert(offsetof(Memory, v.paged_in) == 32 && offsetof(Memory, v.compressed) == 104);
+
+void report_storage(State &s, bool quiet) noexcept {
+    Storage now = {};
+    const uint64_t us = now_usec();
+    now.seconds = static_cast<uint32_t>(us / 1000000u);
+    now.period_us = us - s.storage_us;
+    s.storage_us = us;
+    mt6893_msdc::DiskUse card = {};
+    now.has_card = mt6893_msdc::take_use(card);
+    if (now.has_card) {
+        for (unsigned way = 0u; way < 2u; ++way) {
+            now.card.bytes[way] = card.bytes[way] - s.card.bytes[way];
+            now.card.requests[way] = card.requests[way] - s.card.requests[way];
+            now.card.wait_us[way] = card.wait_us[way] - s.card.wait_us[way];
+        }
+        now.card.busy_us = card.busy_us - s.card.busy_us;
+        now.card.longest_us = card.longest_us;
+        s.card = card;
+    }
+    Memory memory = {};
+    uint32_t count = 40u;
+    if (kpi_vm_stats(memory.words, &count) == 0) {
+        now.paged_in = memory.v.paged_in - s.paged_in;
+        now.compressed = memory.v.compressed - s.compressed;
+        now.decompressed = memory.v.decompressed - s.decompressed;
+        now.free_pages = memory.v.free;
+        s.paged_in = memory.v.paged_in;
+        s.compressed = memory.v.compressed;
+        s.decompressed = memory.v.decompressed;
+    }
+    if (quiet) return;
+    Text line;
+    write(now, line);
+    klog("[MALUM-LOAD] %s\n", line.get());
+    keep(line.get());
 }
 
 void observe(void *arg) {
     auto &s = *static_cast<State *>(arg);
     Report ignored = {};
     read_ticks(s, ignored);
+    report_storage(s, true);
     for (uint32_t reports = 1u;; ++reports) {
         const uint64_t end = now_usec() + s.period * 1000000ull;
         for (uint32_t round = 0u; now_usec() < end; ++round) {
@@ -136,11 +197,22 @@ void observe(void *arg) {
         __atomic_store_n(&s.filling, side ^ 1u, __ATOMIC_RELEASE);
         kpi_IOSleep(kSettleMs); /* the last answers of the old side */
         report(s, s.cores[side]);
+        report_storage(s, false);
         if (reports % kRepeatEvery == 0u) print_kept();
     }
 }
 
 } // namespace
+
+void keep(const char *line) noexcept {
+    State *s = __atomic_load_n(&g_state, __ATOMIC_ACQUIRE);
+    if (!s) return;
+    char *to = s->kept[__atomic_fetch_add(&s->lines, 1u, __ATOMIC_ACQ_REL) % kKept];
+    uint32_t i = 0u;
+    for (; line[i] != '\0' && line[i] != '\n' && i < kLineBytes - 1u; ++i)
+        to[i] = line[i];
+    to[i] = '\0'; /* the last byte is never anything else, so a reader always finds an end */
+}
 
 /* The device keeps the last 16 KiB of the console: with this, the last minutes are among them. */
 void print_kept() noexcept {

@@ -75,6 +75,7 @@ REQUIRED_KPIS: list[tuple[str, str]] = [
     ("kpi_proc_pid", "_proc_pid"),
     ("kpi_proc_name", "_proc_name"),
     ("kpi_thread_tid", "_thread_tid"),
+    ("kpi_vm_stats", "_vm_stats"),
     ("kpi_hz", "_hz"),
     ("kpi_IOFindBSDRoot", "_IOFindBSDRoot"),
     ("kpi_OSKextLoadKextWithIdentifier", "_OSKextLoadKextWithIdentifier"),

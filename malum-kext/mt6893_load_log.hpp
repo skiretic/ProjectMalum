@@ -8,9 +8,11 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#include "mt6893_disk_use.hpp"
+
 namespace malum::load_log {
 
-inline constexpr uint32_t kCores = 8u, kRows = 96u, kTop = 5u, kLineBytes = 256u, kKept = 16u;
+inline constexpr uint32_t kCores = 8u, kRows = 256u, kTop = 5u, kLineBytes = 256u, kKept = 40u;
 
 /* The answers of one core in one period. Only this core writes, with interrupts off. */
 struct Core {
@@ -38,19 +40,21 @@ struct Share {
     uint32_t tenths;
 };
 
-/* Adds up by process, or the threads of one process. Kernel threads (0) are left out: the idle ones are among them. Sorted, the
+inline constexpr int32_t kProcesses = -1;
+
+/* Adds up by process, or the threads of one process. The kernel is process 0; an idle core is only in the total. Sorted, the
  * largest first. Returns how many there are. */
 inline uint32_t add_up(const Core *cores, uint32_t n, Share *out, uint32_t room,
-                       int32_t threads_of = 0) noexcept {
+                       int32_t threads_of = kProcesses) noexcept {
     uint32_t used = 0u;
     for (uint32_t c = 0u; c < n; ++c) {
         const Core &core = cores[c];
         if (core.total == 0u) continue;
         for (uint32_t i = 0u; i < core.used; ++i) {
             const Core::Row &row = core.rows[i];
-            if (row.pid == 0 || (threads_of != 0 && row.pid != threads_of)) continue;
+            if (threads_of != kProcesses && row.pid != threads_of) continue;
             const uint64_t key =
-                threads_of != 0 ? row.thread : static_cast<uint64_t>(static_cast<uint32_t>(row.pid));
+                threads_of != kProcesses ? row.thread : static_cast<uint64_t>(static_cast<uint32_t>(row.pid));
             /* In millionths first, so that many small ones do not vanish. */
             const uint32_t part = static_cast<uint32_t>(row.count * 1000000ull / core.total);
             uint32_t at = 0u;
@@ -100,6 +104,11 @@ class Text {
         while ((v /= 10u) != 0u);
         word(digits + at);
     }
+    void tenths(uint64_t v) noexcept {
+        number(v / 10u);
+        const char rest[]{'.', static_cast<char>('0' + v % 10u), '\0'};
+        word(rest);
+    }
     void percent(uint32_t tenths) noexcept { number((tenths + 5u) / 10u); }
     const char *get() const noexcept { return text_; }
 
@@ -110,13 +119,13 @@ class Text {
 
 struct Report {
     uint32_t seconds, cores;
-    uint32_t busy[kCores]; /* tenths */
-    uint32_t kernel;       /* tenths, without idle */
+    uint32_t busy[kCores];          /* tenths */
+    uint32_t kernel, kernel_thread; /* tenths, without idle; its busiest thread */
     struct {
         char name[20];
         uint32_t tenths;
     } top[kTop];
-    uint32_t tops;
+    uint32_t tops, others; /* tenths of all the rest */
     uint32_t window_server, busiest_thread,
         busy_threads; /* tenths; threads with a tenth of a core and more */
     int32_t chip_mc;  /* 0: unknown */
@@ -133,12 +142,17 @@ inline void write(const Report &r, Text &t) noexcept {
     }
     t.word("; kernel ");
     t.percent(r.kernel);
+    t.word(" (one thread ");
+    t.percent(r.kernel_thread);
+    t.word(")");
     for (uint32_t i = 0u; i < r.tops && i < kTop; ++i) {
         t.word(", ");
         t.word(r.top[i].name);
         t.word(" ");
         t.percent(r.top[i].tenths);
     }
+    t.word(", others ");
+    t.percent(r.others);
     if (r.window_server != 0u) {
         t.word("; WindowServer ");
         t.percent(r.window_server);
@@ -155,7 +169,58 @@ inline void write(const Report &r, Text &t) noexcept {
     }
 }
 
+/* Microseconds, bytes and pages of one period, for a second line. */
+struct Storage {
+    uint32_t seconds; /* since the start */
+    uint64_t period_us;
+    bool has_card;
+    mt6893_msdc::DiskUse card;
+    uint64_t paged_in, compressed, decompressed; /* pages of 16 KiB */
+    uint64_t free_pages;
+};
+
+/* Tenths of MB/s: a byte per microsecond is one MB/s. */
+inline constexpr uint64_t speed(uint64_t bytes, uint64_t us) noexcept {
+    return us == 0u ? 0u : bytes * 10u / us;
+}
+
+inline void write(const Storage &s, Text &t) noexcept {
+    const uint64_t us = s.period_us;
+    t.word("t=");
+    t.number(s.seconds);
+    if (s.has_card) {
+        const auto &c = s.card;
+        t.word(" card busy ");
+        t.number(us == 0u ? 0u : c.busy_us * 100u / us);
+        t.word("%");
+        for (unsigned way = 0u; way < 2u; ++way) {
+            const uint64_t n = c.requests[way];
+            t.word(way == 0u ? ", read " : ", written ");
+            t.tenths(speed(c.bytes[way], us));
+            t.word(" MB/s in ");
+            t.number(n);
+            t.word(", wait ");
+            t.tenths(n == 0u ? 0u : c.wait_us[way] / n / 100u);
+            t.word(" ms");
+        }
+        t.word(", longest ");
+        t.number(c.longest_us / 1000u);
+        t.word(" ms;");
+    }
+    t.word(" paged in ");
+    t.tenths(speed(s.paged_in * 16384u, us));
+    t.word(" MB/s, compressed ");
+    t.tenths(speed(s.compressed * 16384u, us));
+    t.word(", decompressed ");
+    t.tenths(speed(s.decompressed * 16384u, us));
+    t.word(", free ");
+    t.number(s.free_pages / 64u);
+    t.word(" MB");
+}
+
 void start() noexcept;
+/* Stores a line without its end, to be printed once more with the others; only with malum_load_log. */
+void keep(const char *line) noexcept;
 void print_kept() noexcept; /* the newest lines once more */
 
 } // namespace malum::load_log

@@ -267,6 +267,7 @@ void *kpi_current_proc(void);
 int kpi_proc_pid(void *proc);
 void kpi_proc_name(int pid, char *name, int bytes);
 uint64_t kpi_thread_tid(void *thread);
+int kpi_vm_stats(void *vm_statistics64, uint32_t *words);
 extern int kpi_hz;
 int kpi_IOFindBSDRoot(char *rootName, unsigned int rootNameSize, uint32_t *rootDev, uint32_t *flags);
 int kpi_OSKextLoadKextWithIdentifier(const char *kext_id);
