@@ -206,6 +206,7 @@ Gpu::Error Gpu::reset_and_power() {
         if (info_.as_present >> as & 1 && !program(as)) return Error::Mmu;
     hung_ = false;
     fault_mask_ = ~0u;
+    maybe_old_ = 0;
     for (uint8_t &f : faults_)
         f = 0;
     io_.write(JobClear, ~0u);
@@ -369,6 +370,7 @@ void Gpu::job_interrupt() {
 
 // A job of this address space has ended: its faults count from the start again.
 void Gpu::allow_faults(unsigned as) {
+    if (faults_[as]) maybe_old_ |= 1u << as;
     faults_[as] = 0;
     if (dead_ || fault_mask_ >> as & 1) return;
     fault_mask_ |= 0x10001u << as; // one that waits is reported now
@@ -379,6 +381,13 @@ void Gpu::mmu_interrupt() {
     const u32 raw = io_.read(MmuRaw) & fault_mask_;
     for (unsigned as = 0; as < 16; as++) {
         if (!(raw & 0x10001u << as)) continue;
+        // The job that this report is about may have ended, and the one that runs now has done nothing: it is not stopped.
+        // If the report is its own after all, the walk that the update below starts again reports it once more.
+        if (maybe_old_ >> as & 1) {
+            maybe_old_ &= ~(1u << as);
+            walk_again(as);
+            continue;
+        }
         const u32 status = io_.read(as_reg(as, AsFaultStatus));
         const u64 address =
             io_.read(as_reg(as, AsFaultAddress)) | (u64)io_.read(as_reg(as, AsFaultAddress) + 4) << 32;
@@ -397,14 +406,16 @@ void Gpu::mmu_interrupt() {
             fault_mask_ &= ~(0x10001u << as);
             io_.write(MmuMask, fault_mask_);
         }
-        io_.write(MmuClear, 0x10001u << as);
-        // Translation goes on; nothing is mapped at the address, so the walk fails and the job ends. Nobody waits for
-        // the command here: the next one does.
-        if (poll(as_reg(as, AsStatus), 1, 0, 50))
-            io_.write(as_reg(as, AsCommand), AsUpdate);
-        else
-            hung_ = true;
+        walk_again(as); // nothing is mapped at the address, so the walk fails and the job ends
     }
+}
+// Clears the report and lets translation go on. Nobody waits for the command here: the next one does.
+void Gpu::walk_again(unsigned as) {
+    io_.write(MmuClear, 0x10001u << as);
+    if (poll(as_reg(as, AsStatus), 1, 0, 50))
+        io_.write(as_reg(as, AsCommand), AsUpdate);
+    else
+        hung_ = true;
 }
 void Gpu::gpu_interrupt() {
     const u32 raw = io_.read(GpuRaw);

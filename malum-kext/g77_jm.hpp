@@ -124,6 +124,7 @@ class Gpu {
     bool poll(u32 reg, u32 mask, u32 value, u32 timeout_us);
     bool command(unsigned as, u32 op);
     void allow_faults(unsigned as);
+    void walk_again(unsigned as);
     void fill();
     void finish(Slot slot, u32 status);
     Error reset_and_power();
@@ -138,6 +139,7 @@ class Gpu {
     u32 resets_ = 0;
     uint8_t faults_[16] = {}; // since a job of this address space ended
     u32 fault_mask_ = ~0u;    // what MmuMask holds while the GPU runs
+    u32 maybe_old_ = 0;       // bit n: a job of address space n faulted and has ended; one more report may be on its way
     bool hung_ = false;       // the MMU does not take commands: watch() resets
     bool dead_ = true;
 };

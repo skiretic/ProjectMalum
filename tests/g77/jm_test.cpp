@@ -162,6 +162,28 @@ static void simple() {
         r->run();
         CHECK(r->log.jobs.size() == n + 2 && r->log.faults.back().second == 0xdead0000);
     }
+    // The last report of a job that faulted comes when it has ended and the next one runs. That one must not be stopped;
+    // if it faults itself, it must be. Without and with the interrupt masked in between.
+    for (unsigned more : {0u, 3u})
+        for (bool good : {true, false}) {
+            const size_t n = r->log.jobs.size();
+            const u32 before = r->gpu.resets();
+            r->g.refaults = more;
+            r->gpu.submit(Vertex, {.chain = r->job(0, 14, G77_JOB_WRITE_VALUE, 1, 0xdead0000)});
+            r->gpu.submit(Vertex, {.chain = r->job(0, 15, G77_JOB_WRITE_VALUE, 0x79 + more, good ? Rig::VA + out + 20 : 0xbad0000)});
+            while (!r->g.mmu_raw) r->g.step(1);
+            while (r->g.read(0x200c)) r->gpu.mmu_interrupt();
+            CHECK(!r->g.s[1].active && (r->g.r[0x2008] & 1) == (more == 0));
+            r->g.mmu_raw |= 1; // late
+            r->gpu.job_interrupt();
+            while (!r->g.s[1].active) r->g.step(1);
+            CHECK(r->g.read(0x200c));
+            r->gpu.mmu_interrupt();
+            r->run();
+            CHECK(r->log.jobs.size() == n + 2 && r->log.jobs[n].status == Terminated && r->gpu.resets() == before);
+            CHECK(r->log.jobs.back().status == (good ? Done : Terminated) && (!good || r->result(0, out + 20) == 0x79 + more));
+            CHECK(good || r->log.faults.back().second == 0xbad0000);
+        }
     {   // the MMU stops answering: the interrupt does not wait for it, watch() resets, and the next job runs
         const size_t n = r->log.jobs.size();
         const u32 before = r->gpu.resets();
@@ -205,6 +227,7 @@ static u64 random_run(unsigned seed, int count) {
     srand(seed);
     auto r = std::make_unique<Rig>();
     r->g.slow_start = seed & 4;
+    r->g.late_report = seed & 8;
     struct Want { u32 value; u32 off; int as; bool good; Slot after_slot; u32 after; };
     std::vector<Want> want[2];
     u64 now = 0;
