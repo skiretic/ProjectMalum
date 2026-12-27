@@ -45,6 +45,7 @@ SOURCES = (
     ("mt6893_entry.cpp", "-Oz"),
     ("nvram_controller.cpp", "-Oz"),
     ("mt6893_nvram.cpp", "-Oz"),
+    ("mt6893_i2c.cpp", "-Oz"),
     ("mt6893_sd_power.cpp", "-Oz"),
     ("mt6893_msdc.cpp", "-O2"),
     ("mt6893_usb.cpp", "-Oz"),

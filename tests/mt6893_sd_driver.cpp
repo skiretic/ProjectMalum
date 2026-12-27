@@ -50,6 +50,7 @@ void test_cache_clean(void *va, size_t len) noexcept;
 }
 #define MmioRegion FakeMmio
 #define cpu_cache_clean_inv test_cache_clean
+#include "../malum-kext/mt6893_i2c.cpp"
 #include "../malum-kext/mt6893_sd_power.cpp"
 #include "../malum-kext/mt6893_msdc.cpp"
 
@@ -587,9 +588,8 @@ void reset() {
     g_write_commands = g_stray_writes = g_busy = g_program_error = g_partial = g_writes_left = 0u;
     g_busy_after = 3u;
     msdc::g_ctl = {};
-    power::g_top = power::g_infra = power::g_gpio = power::g_apmixed = power::g_gicd = power::g_i2c =
-        power::g_i2c_dma = {};
-    power::g_i2c_buffer = {};
+    power::g_top = power::g_infra = power::g_gpio = power::g_apmixed = {};
+    malum::mt6893_i2c::g_state = {};
 }
 } // namespace model
 
