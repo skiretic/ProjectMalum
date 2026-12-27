@@ -1,6 +1,9 @@
 /* The plug-in itself on the host: its IOKit calls go to the simulated GPU (iokit_host.cpp, whose functions are
  * renamed for this), everybody else's to the kernel. Loaded with the program, as only then its calls are taken over. */
+#include "v3d_jobs.h"
 #include <IOKit/IOKitLib.h>
+#include <stdbool.h>
+#include <stdlib.h>
 #define SERVICE 0x6893
 #define CONNECTION 0x77
 #define TAKE(name) __attribute__((used, section("__DATA,__interpose"))) static const struct { const void *mine, *theirs; } take_##name = {(const void *)my_##name, (const void *)name}
@@ -8,7 +11,15 @@
 unsigned host_service(void) { return SERVICE; }
 void host_coherent(void);
 __attribute__((constructor)) static void begin(void) { host_coherent(); }
+/* HOST_GONE=n: the kernel gives the GPU up after n jobs */
+static bool gone(uint32_t m) {
+    static int jobs, last = -1;
+    if (last < 0) last = getenv("HOST_GONE") ? atoi(getenv("HOST_GONE")) : 1 << 30;
+    m = malum_plain_method(m);
+    return (m == MALUM_SUBMIT_CL2 || m == MALUM_SUBMIT_CSD2) && __atomic_add_fetch(&jobs, 1, __ATOMIC_RELAXED) > last;
+}
 SIM(kern_return_t, IOConnectCallMethod, mach_port_t c, uint32_t m, const uint64_t *in, uint32_t nin, const void *is, size_t isn, uint64_t *out, uint32_t *nout, void *os, size_t *osn) {
+    if (c == CONNECTION && gone(m)) return kIOReturnOffline;
     return (c == CONNECTION ? sim_IOConnectCallMethod : IOConnectCallMethod)(c, m, in, nin, is, isn, out, nout, os, osn); }
 SIM(kern_return_t, IOConnectCallScalarMethod, mach_port_t c, uint32_t m, const uint64_t *in, uint32_t nin, uint64_t *out, uint32_t *nout) {
     return (c == CONNECTION ? sim_IOConnectCallScalarMethod : IOConnectCallScalarMethod)(c, m, in, nin, out, nout); }
