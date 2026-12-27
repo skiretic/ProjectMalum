@@ -77,12 +77,12 @@ template <uint32_t N> static void test(const Step (&steps)[N]) {
         CHECK(g.finished() && g.passed() == (1u << N) - 1u && g.wrong() == 0u);
         CHECK(wait(g, now, in, 1000u) == Event::None);
     }
-    { /* nobody there: it ends in time for a run limit of 360 s, which starts before the 45 s wait */
+    { /* nobody there: it ends in time for a run limit of 370 s, or 300 s for touch, which starts before the 45 s wait */
         Guide g(steps);
         uint32_t now = 0u;
         while (!g.finished())
             (void)wait(g, now, {}, 100000u);
-        CHECK(now < 310000u && g.passed() == 1u); /* hands off is all that worked */
+        CHECK(now < (N == count_of(kTouchSteps) ? 235000u : 310000u) && g.passed() == 1u); /* hands off is all that worked */
     }
     { /* each wrong answer is told, and the right one still counts */
         for (uint32_t skip = 0u; skip < N; ++skip) {

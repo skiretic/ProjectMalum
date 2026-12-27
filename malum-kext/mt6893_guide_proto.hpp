@@ -62,13 +62,19 @@ inline constexpr Step kSteps[] = {
 };
 /* malum_input_guide=2 */
 inline constexpr Step kTouchSteps[] = {
-    {"HANDS OFF", Kind::HandsOff, 0u},       {"VOLUME UP", Kind::Volume, 1u},
-    {"VOLUME DOWN", Kind::Volume, 2u},       {"TOUCH MIDDLE", Kind::Tap, kMiddle},
-    {"TOUCH TOP LEFT", Kind::Tap, kTopLeft}, {"TOUCH TOP RIGHT", Kind::Tap, kTopRight},
-    {"TOUCH LOW LEFT", Kind::Tap, kLowLeft}, {"TOUCH LOW RIGHT", Kind::Tap, kLowRight},
-    {"HOLD MIDDLE", Kind::Hold, 0u},         {"DRAG UP", Kind::Drag, kUp},
-    {"DRAG DOWN", Kind::Drag, kDown},        {"DRAG LEFT", Kind::Drag, kLeft},
-    {"DRAG RIGHT", Kind::Drag, kRight},
+    {"HANDS OFF", Kind::HandsOff, 0u},        {"VOLUME UP", Kind::Volume, 1u},
+    {"VOLUME DOWN", Kind::Volume, 2u},        {"TOUCH MIDDLE", Kind::Tap, kMiddle},
+    {"TOUCH TOP LEFT", Kind::Tap, kTopLeft},  {"TOUCH TOP RIGHT", Kind::Tap, kTopRight},
+    {"TOUCH LOW LEFT", Kind::Tap, kLowLeft},  {"TOUCH LOW RIGHT", Kind::Tap, kLowRight},
+    {"HOLD MIDDLE", Kind::Hold, 0u},          {"DRAG UP", Kind::Drag, kUp},
+    {"DRAG DOWN", Kind::Drag, kDown},         {"DRAG LEFT", Kind::Drag, kLeft},
+    {"DRAG RIGHT", Kind::Drag, kRight},       {"CROSS UP", Kind::Arrow, kUp},
+    {"CROSS DOWN", Kind::Arrow, kDown},       {"CROSS LEFT", Kind::Arrow, kLeft},
+    {"CROSS RIGHT", Kind::Arrow, kRight},     {"L STICK UP", Kind::Pointer, kUp},
+    {"L STICK DOWN", Kind::Pointer, kDown},   {"L STICK LEFT", Kind::Pointer, kLeft},
+    {"L STICK RIGHT", Kind::Pointer, kRight}, {"R STICK UP", Kind::Scroll, kUp},
+    {"R STICK DOWN", Kind::Scroll, kDown},    {"R STICK LEFT", Kind::Scroll, kLeft},
+    {"R STICK RIGHT", Kind::Scroll, kRight},
 };
 template <uint32_t N> constexpr uint32_t count_of(const Step (&)[N]) noexcept {
     static_assert(N <= 32u);

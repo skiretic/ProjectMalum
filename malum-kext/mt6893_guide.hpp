@@ -1,5 +1,5 @@
 #pragma once
-/* The hands-on input test, malum_input_guide=1 for keyboard and gamepad, 2 for volume keys and touchscreen. The drivers pass on what arrives only while it runs. */
+/* The hands-on input test, malum_input_guide=1 for keyboard and gamepad, 2 for volume keys, touchscreen and the pad's directions. The drivers pass on what arrives only while it runs. */
 #include <stdint.h>
 
 namespace malum::mt6893_guide {

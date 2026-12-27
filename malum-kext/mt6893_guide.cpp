@@ -1,6 +1,7 @@
 /* The hands-on input test: prints what to press in large letters and what arrived (mt6893_guide_proto.hpp).
  *
- * Only with malum_input_guide=1, keyboard and gamepad, or 2, volume keys and touchscreen. It replaces the prompts of malum_usb_keys=1 and malum_pad_log=1. Its last lines are a
+ * Only with malum_input_guide=1, keyboard and gamepad, or 2, volume keys, touchscreen
+ * and the pad's directions. It replaces the prompts of malum_usb_keys=1 and malum_pad_log=1. Its last lines are a
  * summary, since the RAM console keeps only the end of a long run. */
 
 #include "mt6893_guide.hpp"
@@ -71,7 +72,7 @@ void banner(const char *text) noexcept {
 }
 
 void received(const char *verdict, const Step &s, const Input &in) noexcept {
-    if (s.kind >= Kind::Volume || mode() == 2u) {
+    if (s.kind >= Kind::Volume || (s.kind == Kind::HandsOff && mode() == 2u)) {
         klog("GUIDE %s: %s. Volume presses %u, last %s; %u lifts, last from %d, %d to %d, %d; %u holds; pad "
              "presses %u\n",
              s.label, verdict, in.volume_presses,

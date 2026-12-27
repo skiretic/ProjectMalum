@@ -205,7 +205,7 @@ The table is `kControls` in `mt6893_pad_proto.hpp`. Directions are right for the
 picture is upright that way, whether a display driver or macOS turned it. `malum_rotate=90` is for the panel's own
 portrait picture. `malum_pad=0` turns the driver off. `malum_pad_log=1` prints what is pressed, for tests; otherwise no input is logged.
 `malum_input_guide=1` leads through a test of a USB keyboard and the pad in large letters on the panel, and logs the result;
-`malum_input_guide=2` does the same for the volume keys and the touchscreen.
+`malum_input_guide=2` does the same for the volume keys, the touchscreen and the pad's directions.
 To play them to macOS in QEMU, pack with `--target qemu --pad-test` and see `tests/mt6893_pad_feed.py`.
 
 The touchscreen, a Hynitron CST3xx on I2C0, is a digitizer for one finger. It has not run on the device yet: tested against a model of the chip and its
