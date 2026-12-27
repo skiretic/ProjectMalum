@@ -40,7 +40,7 @@ struct Memory : TableMemory {
 struct Model : Io {
     Memory &m;
     std::map<u32, u32> r;
-    struct S { bool active = false, pending = false, halted = false, stuck = false, faulted = false, stop = false; u64 head = 0; u32 config = 0, status = 0; } s[Slots];
+    struct S { bool active = false, pending = false, halted = false, stuck = false, faulted = false, stop = false, walking = false; u64 head = 0, at = 0; u32 config = 0, status = 0; } s[Slots];
     std::map<std::pair<unsigned, u64>, u64> tlb;
     struct As { u64 root = 0; bool on = false; } as[16];
     u32 raw = 0, state = 0, mmu_raw = 0, gpu_raw = 0, reads = 0, writes = 0;
@@ -51,6 +51,7 @@ struct Model : Io {
     unsigned refaults = 0;
     bool mmu_busy = false;
     u32 raw_stuck = 0;
+    bool late_report = false; // a stopped job faults once more just before it ends
     bool first_job_lost = true, reset_fails = false, slow_start = false;
     explicit Model(Memory &memory) : m(memory) {}
 
@@ -115,8 +116,9 @@ struct Model : Io {
                 for (unsigned n = 0; n < Slots; n++) // the walk goes on and fails
                     if (s[n].active && s[n].faulted && (s[n].config & 15) == a && s[n].stop) {
                         if (refaults) { refaults--; fault(n, r[b + 0x20] | (u64)r[b + 0x24] << 32); }
-                        else end(n, 4);
-                    }
+                        else end(n, 4), mmu_raw |= late_report && rand() % 2 ? 1u << a : 0;
+                    } else if (s[n].active && s[n].walking && (s[n].config & 15) == a && !s[n].stop)
+                        fault(n, s[n].at);
                 as[a].on = (r[b + 0x30] & 15) == 6;
                 as[a].root = r[b] | (u64)r[b + 4] << 32;
                 CHECK(!as[a].on || (r[b + 0x30] == 0x420001c6 && r[b + 8] == 0x8f4c));
@@ -156,13 +158,13 @@ struct Model : Io {
         return m.gpu((e & 0xfffffffff000ull) + (va & 0xfff));
     }
     void end(unsigned n, u32 status) {
-        s[n].active = false; s[n].status = status; s[n].stuck = s[n].faulted = false;
+        s[n].active = false; s[n].status = status; s[n].stuck = s[n].faulted = s[n].walking = false;
         if (status == 1) raw |= 1u << n;
         else { raw |= 0x10000u << n; s[n].halted = true; }
     }
     void fault(unsigned n, u64 va) {
         const unsigned a = s[n].config & 15;
-        s[n].faulted = true; // the job waits for the translation
+        s[n].faulted = s[n].walking = true, s[n].at = va; // the job waits for the translation
         r[0x2400 + a * 0x40 + 0x1c] = 0x2c3; r[0x2400 + a * 0x40 + 0x20] = (u32)va; r[0x2400 + a * 0x40 + 0x24] = va >> 32;
         mmu_raw |= 1u << a;
     }
