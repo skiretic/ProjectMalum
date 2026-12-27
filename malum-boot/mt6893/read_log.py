@@ -16,11 +16,17 @@ print(f"--- {count} of {size} bytes, monitor beats {beats}", file=sys.stderr)
 text = raw[0x40:0x40 + min(count, LOG_SIZE - 0x40)]
 sys.stdout.write(text.decode("latin1").replace("\r", ""))
 
-KINDS = {1: "exception (SP0)", 2: "exception (SPx)", 3: "SError", 10: "MMU on", 11: "arm_init", 20: "panic", 30: "call"}
+EXCEPTION = ("esr", "elr", "far", "sp", "lr", "spsr")
+KINDS = {  # trace.S and loader.c: name, fields
+    1: ("exception (SP0)", EXCEPTION), 2: ("exception (SPx)", EXCEPTION), 3: ("SError", EXCEPTION),
+    4: ("IRQ", ("caller", "elr", "irq", "sp", "caller2", "spsr")), 5: ("FIQ", EXCEPTION),
+    10: ("MMU on", EXCEPTION), 11: ("arm_init", EXCEPTION),
+    20: ("panic", ("format", "arg0", "arg1", "arg2", "caller", "arg3")),
+    30: ("call", ("x0", "x1", "-", "sp", "return", "daif")),
+    40: ("GIC", ("ctlr:waker", "group:enabled", "pending:active", "sgi_prio", "ppi_prio")),
+}
 if beats:
     records = [struct.unpack_from("<8Q", raw, at) for at in range(LOG_SIZE + 64, LOG_SIZE + TRACE_SIZE - 64, 64)]
-    for kind, esr, elr, far, sp, lr, spsr, ticks in sorted((r for r in records if r[0]), key=lambda r: r[7]):
-        names = ("format", "arg0", "arg1", "arg2", "caller", "arg3") if kind == 20 else (
-            "x0", "x1", "-", "sp", "return", "daif") if kind == 30 else ("esr", "elr", "far", "sp", "lr", "spsr")
-        print(f"[trace {ticks}] {KINDS.get(kind, kind)}", *(f"{n}={v:#x}" for n, v in
-                                                          zip(names, (esr, elr, far, sp, lr, spsr))))
+    for kind, *values, ticks in sorted((r for r in records if r[0]), key=lambda r: r[7]):
+        name, fields = KINDS.get(kind, (kind, EXCEPTION))
+        print(f"[trace {ticks}] {name}", *(f"{n}={v:#x}" for n, v in zip(fields, values)))

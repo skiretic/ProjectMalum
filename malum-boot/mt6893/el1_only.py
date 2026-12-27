@@ -53,6 +53,8 @@ TRACE_SITES = (
     (VBAR + 0x000, None, "trace_sync_sp0", "vec_sync_sp0"),
     (VBAR + 0x200, None, "trace_sync_spx", "vec_sync_spx"),
     (VBAR + 0x180, None, "trace_serror_sp0", "vec_serror_sp0"),
+    (VBAR + 0x080, None, "trace_irq_sp0", "vec_irq_sp0"),
+    (VBAR + 0x100, None, "trace_fiq_sp0", "vec_fiq_sp0"),
     (0xFFFFFE0009F0C370, 0xD2A00600, "trace_mmu", "site_mmu"),
     (0xFFFFFE000A88B444, PACIBSP, "trace_arm_init", "site_arm_init"),
     (0xFFFFFE000A87D194, PACIBSP, "trace_panic", "site_panic"),
@@ -104,8 +106,9 @@ def trace_symbols(kc: bytearray) -> dict[str, int]:
     return out
 
 
-def patch(kc: bytearray, trace: bool = False, trace_calls: Sequence[tuple[int, int]] = ()) -> dict[str, int]:
-    cave, syms = build_cave(trace_symbols(kc) if trace else None, bool(trace_calls))
+def patch(kc: bytearray, trace: bool = False, trace_calls: Sequence[tuple[int, int]] = (),
+          trace_last: bool = False, trace_entries: Sequence[int] = ()) -> dict[str, int]:
+    cave, syms = build_cave(trace_symbols(kc) if trace else None, trace_last or bool(trace_calls or trace_entries))
     if any(kc[off(CAVE_VA):off(CAVE_VA) + CAVE_MAX]) and kc[off(CAVE_VA):off(CAVE_VA) + 4] == cave[:4]:
         raise RuntimeError("this kernelcache already has the EL1-only patches")
     code, at = bytearray(cave), CAVE_VA + len(cave)
@@ -171,6 +174,12 @@ def patch(kc: bytearray, trace: bool = False, trace_calls: Sequence[tuple[int, i
                                 enc_b(at + 12, branch_target(va, insn)))  # stp x16, x30, [sp, #-16]!; bl; ldp; b
             struct.pack_into("<I", kc, off(va), enc_bl(va, at))
             at += 16
+    for va in trace_entries:  # a function's PACIBSP: the record's return address is its caller
+        if struct.unpack_from("<I", kc, off(va))[0] != PACIBSP:
+            raise RuntimeError(f"no PACIBSP at {va:#x}")
+        code += struct.pack("<4I", 0xA9BF7BF0, enc_bl(at + 4, syms["trace_call"]), 0xA8C17BF0, enc_b(at + 12, va + 4))
+        struct.pack_into("<I", kc, off(va), enc_b(va, at))
+        at += 16
     if len(code) > CAVE_MAX:
         raise RuntimeError(f"EL1-only code is {len(code):#x} bytes, max {CAVE_MAX:#x}")
     kc[off(CAVE_VA):off(CAVE_VA) + len(code)] = code
@@ -184,11 +193,14 @@ def main() -> None:
     ap.add_argument("--trace", action="store_true", help="record early exceptions and panics (breaks user space)")
     ap.add_argument("--trace-calls", action="append", default=[], metavar="START:END", type=lambda v: tuple(
         int(x, 16) for x in v.split(":")), help="with --trace: record every call made from this code")
+    ap.add_argument("--trace-entry", action="append", default=[], metavar="ADDRESS", type=lambda v: int(v, 16),
+                    help="with --trace: record every entry to the function whose PACIBSP is here")
+    ap.add_argument("--trace-last", action="store_true", help="with --trace: keep the last records, not the first")
     a = ap.parse_args()
-    if a.trace_calls and not a.trace:
-        ap.error("--trace-calls needs --trace")
+    if (a.trace_calls or a.trace_entry or a.trace_last) and not a.trace:
+        ap.error("--trace-calls, --trace-entry and --trace-last need --trace")
     kc = bytearray(a.kc_in.read_bytes())
-    counts = patch(kc, a.trace, a.trace_calls)
+    counts = patch(kc, a.trace, a.trace_calls, a.trace_last, a.trace_entry)
     a.kc_out.write_bytes(kc)
     print(f"[EL1-ONLY] {counts['hvc']} + {counts['shim hvc']} HVC and {counts['sysreg']} register sites -> {a.kc_out}")
 

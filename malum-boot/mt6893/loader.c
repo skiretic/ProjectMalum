@@ -83,6 +83,18 @@ void __attribute__((noreturn)) monitor_main(void) {
     volatile uint64_t *from = (volatile uint64_t *)TRACE_PA, *to = (volatile uint64_t *)(LOG_PA + LOG_SIZE);
     for (uint64_t beat = 1;; ++beat) {
         for (uint64_t i = 0; i < TRACE_SIZE / 8; ++i) to[i] = from[i];
+#ifdef GICD_PA
+        /* The boot CPU's interrupt state, as one more record. */
+        volatile uint32_t *const gicd = (volatile uint32_t *)GICD_PA;
+        volatile uint32_t *const sgi = (volatile uint32_t *)(GICR_PA + 0x10000);
+        volatile uint64_t *const r = to + 0x3000 / 8;
+        r[0] = 40;
+        r[1] = (uint64_t)gicd[0] << 32 | *(volatile uint32_t *)(GICR_PA + 0x14);  /* GICD_CTLR, GICR_WAKER */
+        r[2] = (uint64_t)sgi[0x080 / 4] << 32 | sgi[0x100 / 4];                   /* group, enabled */
+        r[3] = (uint64_t)sgi[0x200 / 4] << 32 | sgi[0x300 / 4];                   /* pending, active */
+        r[4] = sgi[0x400 / 4];                                                    /* priority of SGI 0 to 3 */
+        r[5] = sgi[0x418 / 4];                                                    /* and of PPI 24 to 27 */
+#endif
         LOG[3] = beat;
         __asm__ volatile("dsb sy");
     }
