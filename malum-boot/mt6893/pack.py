@@ -69,7 +69,7 @@ class Target:
     clock_sram: int = 0  # requests to the CPU clock firmware, cores.h
     msdc1: tuple[int, int, int, int] | None = None  # microSD: controller, size, top registers, size
     xhci: int | None = None  # the USB port's controller, for --usb
-    display: tuple[int, int | None] = (QEMU_DISP_PA, None)  # registers, interrupt (None: no hardware), for --display
+    display: tuple[int, int | None] = (QEMU_DISP_PA, None)  # registers, interrupt (None: no hardware)
     pad: tuple[str, int, int] | None = None  # the gamepad: node, UART, its interrupt
     polled: tuple[tuple[str, int], ...] = ()  # touchscreen and volume keys: node, registers; no interrupt
     # registers, size, interrupts (GPU, MMU, jobs), for --gpu; without interrupts: a simulated one
@@ -170,7 +170,7 @@ def device_tree(raw: bytes, t: Target, cores: int, tc_size: int, rd_size: int, r
         dt.set(path, "compatible", b"malum,mt6893-msdc\0")
         regs, regs_size, top, top_size = t.msdc1
         dt.set(path, "reg", struct.pack("<QQQQ", regs - t.io_base, regs_size, top - t.io_base, top_size))
-    if display:  # turns on malum-kext/mt6893_iomfb.cpp. IOMobileFramebuffer.framework counts nodes of this device_type
+    if display:  # malum_display=1: turns on malum-kext/mt6893_iomfb.cpp. IOMobileFramebuffer.framework counts nodes of this device_type
         path, (regs, interrupt) = io + "/disp0", t.display
         dt.nodes[path], dt.children[path] = {}, []
         dt.children[io].append(path)
@@ -328,7 +328,6 @@ def main() -> None:
                          "Also macos.mhz= on the kexec command line")
     ap.add_argument("--connsys-state", action="store_true",
                     help="test images: print whether Linux left the Wi-Fi and Bluetooth subsystem powered (reads only)")
-    ap.add_argument("--display", action="store_true", help="a 1334x750 display and an accelerator for WindowServer")
     ap.add_argument("--gpu", type=int, choices=range(1, 8), metavar="STEP",
                     help="bring the GPU up as far as this step, 1 (print its state) to 6 (page fault) or 7 (draw the desktop); "
                          "malum-kext/mt6893_gpu.cpp")
@@ -375,7 +374,7 @@ def main() -> None:
         raise SystemExit("the trust cache or the kernelcache does not fit its place")
     dt = device_tree((DOWNLOADS / "DeviceTree.vma2macosap.bin").read_bytes(), t, cores, len(tc), len(rd), bool(a.root),
                      check_usb_frame(kc, int(json.loads(a.usb.read_text())["msi_frame_va"], 0)) if a.usb else None,
-                     a.display, bool(a.gpu))
+                     "malum_display=1" in a.extra_args.split(), bool(a.gpu))
     if len(dt) > BA_PA - DT_PA:
         raise SystemExit("the device tree does not fit its place")
     picture, top = place_picture(len(rd))

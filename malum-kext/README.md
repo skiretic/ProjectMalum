@@ -221,7 +221,22 @@ the few commands of `write_allowed()` in `mt6893_touch_proto.hpp`. It relies on 
 The volume keys are a consumer control device, polled on the keypad block (`malum_buttons=1` turns them on, `malum_buttons_log=1` prints them). The power
 key is not read: it is behind the power chip.
 
-### Fan, temperature, battery and power off
+### MT6893 display
+
+macOS sees one landscape mode, 1334x750 at 60 Hz. Linux has set up panel, clocks and data path; the driver only moves what the overlays read.
+
+| File | Contents |
+|---|---|
+| `mt6893_display_proto.hpp` | Geometry, damage, swap record, page flips and pointer layer. No kernel calls: `tests/mt6893_display_test.cpp` runs it against a register model. |
+| `mt6893_display.cpp` | Keeps the last picture, turns what differs into the hidden one of two panel buffers and flips after RDMA0's frame-end interrupt. The pointer is a layer of its own, so moving it draws nothing. |
+| `mt6893_iomfb.cpp` | The IOMobileFramebuffer service and its user client. Apple's class sizes and field places come from the kernel at build time (`kernel_layout.py`). |
+| `mt6893_accel.cpp` | The accelerator service that makes WindowServer load `MalumCpuMetal.bundle` (`malum-metal/build_cpu_metal.py`), which draws on the CPU. |
+| `mt6893_display_check.cpp` | `malum_display_test`. |
+
+If the overlays are not running as expected, the driver stays off and the text console stays on. While a desktop is shown, console text, panics too,
+goes to the other buffer and cannot be seen; the RAM log still has it. In QEMU the registers are a page of RAM and frames end by a timer.
+
+## Fan, temperature, battery and power off
 
 Host tests and QEMU only so far, not run on the device. `mt6893_safety.cpp` starts before everything else and
 watches once a second, four times a second when it is hot. `mt6893_safety_policy.hpp` has the rules, without hardware:
@@ -276,9 +291,12 @@ Give `pack.py` the `usb.json` from the build directory with `--usb`, or USB stay
 | `malum_pci` | `0` | `1`: the PCIe bridge is the machine's own, not the one emulated for USB. `pack.py --target qemu-disk` sets it. |
 | `malum_usb_keys` | `0` | `1` asks for key presses on the console 45 seconds after USB starts, for 70 seconds, and prints the first 80 changes of the input reports, so also what is typed. Without it they are only counted. |
 | `malum_sd` | `1` | `0` leaves the microSD slot alone. |
+| `malum_display` | `0` | MT6893: only `1` in `pack.py --extra-args` puts the display into the image: a 1334x750 framebuffer service and an accelerator for WindowServer, which needs `MalumCpuMetal.bundle`. |
+| `malum_display_stats` | `0` | MT6893: every so many seconds, print how many pictures and pixels were shown and what they cost. |
+| `malum_display_test` | `0` | MT6893: for so many seconds, show a picture, a moving box and a moving pointer without WindowServer, then print the cost and return to the text console. |
 | `malum_pad` | `0` | `1` turns on the built-in gamepad. |
 | `malum_touch` | `0` | `1` turns on the touchscreen as a digitizer, `2` as a mouse with absolute positions. |
-| `malum_gpu` | `0` | `1` prints the state of the Mali-G77's power and clocks, `2` to `6` bring it up step by step and test it (the steps are at the top of `mt6893_gpu.cpp`). `7` lets WindowServer draw with it, through `mt6893_gpu_client.cpp`; if a step fails, the CPU draws. Needs the device tree node of `pack.py --gpu`, which sets the argument too, and for `7` also `--display`. |
+| `malum_gpu` | `0` | `1` prints the state of the Mali-G77's power and clocks, `2` to `6` bring it up step by step and test it (the steps are at the top of `mt6893_gpu.cpp`). `7` lets WindowServer draw with it, through `mt6893_gpu_client.cpp`; if a step fails, the CPU draws. Needs the device tree node of `pack.py --gpu`, which sets the argument too, and for `7` also `malum_display=1` and `MalumG77Metal.bundle` (`malum-metal/build_g77_metal.py`). |
 | `malum_buttons` | `0` | `1` turns on the volume keys. |
 | `malum_rotate` | `0` | How far the picture is turned against landscape, for the gamepad and the touchscreen: `90` is the panel's own portrait picture. |
 | `malum_pad_log`, `malum_touch_log`, `malum_buttons_log` | `0` | `1` prints what is pressed or touched, for tests. |

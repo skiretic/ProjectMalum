@@ -165,48 +165,34 @@ void frame_thread(void *) noexcept {
     }
 }
 
-/* Half float to 8 bits: extended sRGB as WindowServer renders it, so only clamped. */
-uint32_t half_to_8(uint16_t h) noexcept {
-    if (h & 0x8000u) return 0u;
-    const uint32_t exponent = h >> 10, mantissa = (h & 0x3FFu) | 0x400u;
-    if (exponent >= 15u) return 255u;
-    if (exponent < 5u) return 0u;
-    const uint32_t shift = 25u - exponent; /* value = mantissa / 2^shift */
-    return (mantissa * 255u + (1u << (shift - 1u))) >> shift;
+bool one_to_one(const Picture &p) noexcept {
+    return p.source.width == static_cast<int32_t>(kWidth) && p.source.height == static_cast<int32_t>(kHeight);
 }
 
-/* Row y of the screen in the panel's format, from any part of the surface. */
-const uint32_t *converted_row(const Picture &p, int32_t y) noexcept {
+/* Row y of the screen in the panel's format, from a scaled or oddly placed picture. */
+const uint32_t *scaled_row(const Picture &p, int32_t y) noexcept {
     const uint32_t sy = static_cast<uint32_t>(p.source.y) +
                         static_cast<uint32_t>(y) * static_cast<uint32_t>(p.source.height) / kHeight;
     const uint8_t *row = p.image.pixels + static_cast<uint64_t>(sy) * p.image.pitch;
     auto *out = reinterpret_cast<uint32_t *>(g.line);
     for (uint32_t x = 0u; x < kWidth; ++x) {
         const uint32_t sx = static_cast<uint32_t>(p.source.x) + x * static_cast<uint32_t>(p.source.width) / kWidth;
-        if (p.format == kBgra) {
-            out[x] = reinterpret_cast<const uint32_t *>(row)[sx];
-        } else {
-            const auto *h = reinterpret_cast<const uint16_t *>(row) + 4u * sx;
-            out[x] = 0xFF000000u | half_to_8(h[0]) << 16 | half_to_8(h[1]) << 8 | half_to_8(h[2]);
-        }
+        out[x] = p.format == kBgra ? reinterpret_cast<const uint32_t *>(row)[sx]
+                                   : g.last.table->pixel(reinterpret_cast<const uint64_t *>(row)[sx]);
     }
     return out;
-}
-
-bool one_to_one(const Picture &p) noexcept {
-    return p.source.width == static_cast<int32_t>(kWidth) && p.source.height == static_cast<int32_t>(kHeight);
 }
 
 /* Keep the picture, and find out what is new in it. */
 Damage take_over(const Picture &p) noexcept {
     const Rect all{0, 0, static_cast<int32_t>(kWidth), static_cast<int32_t>(kHeight)};
-    const Rect within = p.has_dirty && one_to_one(p) ? p.dirty : all;
-    if (p.format == kBgra && one_to_one(p) && !(p.image.pitch & 7u) && !(p.source.x & 1))
-        return g.last.update(within, [&](int32_t y) {
-            return p.image.pixels + static_cast<uint64_t>(p.source.y + y) * p.image.pitch +
-                   static_cast<uint32_t>(p.source.x) * 4u;
-        });
-    return g.last.update(within, [&](int32_t y) { return converted_row(p, y); });
+    const uint32_t texel = p.format == kBgra ? 4u : 8u;
+    if (!one_to_one(p) || (p.image.pitch & 7u) || (static_cast<uint32_t>(p.source.x) * texel & 7u))
+        return g.last.update(all, false, [&](int32_t y) { return scaled_row(p, y); });
+    return g.last.update(p.has_dirty ? p.dirty : all, p.format != kBgra, [&](int32_t y) {
+        return p.image.pixels + static_cast<uint64_t>(p.source.y + y) * p.image.pitch +
+               static_cast<uint32_t>(p.source.x) * texel;
+    });
 }
 
 void turn(uint32_t buffer, const Damage &damage) noexcept {
@@ -392,17 +378,21 @@ bool start(ShownFn shown) noexcept {
     }
     g.panel = map_panel(place[2]);
     g.last.pixels = static_cast<uint32_t *>(kpi_IOMallocData(static_cast<size_t>(kLastPitch) * kHeight));
+    g.last.halves = static_cast<uint64_t *>(kpi_IOMallocData(static_cast<size_t>(kWidth) * kHeight * 8u));
     g.line = static_cast<uint64_t *>(kpi_IOMallocData(kLastPitch));
+    auto *table = static_cast<HalfTable *>(kpi_IOMallocData(sizeof(HalfTable)));
+    g.last.table = table;
     g.shape = static_cast<CursorPicture *>(kpi_IOMallocData(sizeof(CursorPicture)));
     g.cursor_lock = kpi_IOLockAlloc();
     g.told = static_cast<Told *>(kpi_IOMallocData(kTold * sizeof(Told)));
-    if (!g.panel || !g.last.pixels || !g.line || !g.shape || !g.cursor_lock || !g.told) {
+    if (!g.panel || !g.last.pixels || !g.last.halves || !table || !g.line || !g.shape || !g.cursor_lock || !g.told) {
         klog("[MT6893-DISP] off: no memory\n");
         return false;
     }
     mem_zero(g.shape, sizeof(CursorPicture));
     g.shown = shown;
     if (!kpi_PE_parse_boot_argn("malum_display_stats", &g.report_s, sizeof(g.report_s))) g.report_s = 0u;
+    table->fill();
     mem_zero(g.last.pixels, static_cast<size_t>(kLastPitch) * kHeight);
     g.whole_next = true;
     for (auto &d : g.missed)
@@ -523,7 +513,14 @@ void set_power(bool on) noexcept {
 Statistics statistics() noexcept {
     Guard guard;
     return {g_scanout.frames, g_scanout.flips, g_scanout.underflows, g.pictures, g.pixels,
-            g.moves, g.shapes, g.late, g.interrupt};
+            g.moves, g.shapes, g.late, g.same, g.compare_us, g.turn_us, g.interrupt};
+}
+
+void show_console() noexcept {
+    if (!g.started) return;
+    Guard guard;
+    g_scanout.cursor_next.visible = false;
+    if (g_scanout.next < 0) g_scanout.flip(kConsoleBuffer);
 }
 
 } // namespace malum::mt6893_display

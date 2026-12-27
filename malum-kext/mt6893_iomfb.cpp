@@ -631,6 +631,7 @@ bool register_service() noexcept {
     kpi_IORegistryEntry_setPropU64(mfb, "DisplayID", g_display_id, 32u);
     kpi_IOService_registerService(mfb, 0u);
     klog("[MT6893-DISP] framebuffer service online, display %u\n", g_display_id);
+    disp::start_check();
     return true;
 }
 

@@ -1,6 +1,7 @@
 // Host test of malum-kext/mt6893_display_proto.hpp: geometry, damage, the swap record, and page flips and the cursor
 // layer against a model of the MT6893's overlays that scans a frame out of memory, as the panel would show it.
 #include <algorithm>
+#include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -176,38 +177,66 @@ void test_cursor_picture() {
     CHECK(c.draw(image, {0, 0, 2, 2}, 100000, 100000) == CursorPicture::changed && c.width == int32_t(kCursorSide));
 }
 
-void test_last_picture() {
+void test_half_table() {
+    static HalfTable t;
+    t.fill();
+    const auto as_float = [](uint32_t h) {
+        const int e = int(h >> 10), m = int(h & 1023u);
+        return e ? std::ldexp(double(1024 + m), e - 25) : std::ldexp(double(m), -24);
+    };
+    for (uint32_t h = 0; h <= HalfTable::kOne; ++h)
+        CHECK(std::abs(double(t.channel(h)) - as_float(h) * 255.0) <= 0.502);
+    CHECK(t.channel(0x3C01u) == 255u && t.channel(0x7C00u) == 255u && t.channel(0x8000u) == 0u && t.channel(0xBC00u) == 0u);
+    CHECK(t.pixel(0x3C00000000003C00ull) == 0xFFFF0000u); // red alone
+}
+
+void test_last_picture(bool half) {
     std::mt19937 rng(3);
-    std::vector<uint64_t> kept(kWidth * kHeight / 2), source((kWidth + 10u) * kHeight / 2);
+    static HalfTable table;
+    table.fill();
+    std::vector<uint64_t> kept(kWidth * kHeight / 2), halves(kWidth * kHeight), source((kWidth + 10u) * kHeight);
+    const uint32_t words = half ? 2u : 1u; // a pixel
     auto *s = reinterpret_cast<uint32_t *>(source.data()), *k = reinterpret_cast<uint32_t *>(kept.data());
-    LastPicture last{k};
+    LastPicture last{k, halves.data(), &table};
     const Rect all{0, 0, int32_t(kWidth), int32_t(kHeight)};
-    const auto row = [&](int32_t y) { return s + uint32_t(y) * (kWidth + 10u); };
-    CHECK(!last.update(all, row).count);
+    const auto row = [&](int32_t y) { return s + uint32_t(y) * (kWidth + 10u) * words; };
+    const auto shown = [&](uint32_t x, uint32_t y) {
+        if (!half) return row(int32_t(y))[x];
+        uint64_t v;
+        std::memcpy(&v, row(int32_t(y)) + 2u * x, 8u);
+        return table.pixel(v);
+    };
+    CHECK(last.update(all, half, row).count == (half ? 1u : 0u)); // the first half-float picture is converted whole
     for (int round = 0; round < 60; ++round) {
         std::vector<uint8_t> want(kWidth * kHeight);
         for (unsigned n = 1u + rng() % 5u; n; --n) {
             const uint32_t x = rng() % kWidth, y = rng() % kHeight;
             for (uint32_t j = y; j < std::min(kHeight, y + 1u + rng() % 30u); ++j)
                 for (uint32_t i = x; i < std::min(kWidth, x + 1u + rng() % 60u); ++i) {
-                    row(int32_t(j))[i] ^= 1u + rng() % 9u;
-                    want[j * kWidth + i] = row(int32_t(j))[i] != k[j * kWidth + i];
+                    row(int32_t(j))[i * words] ^= half ? 0x100u * (1u + rng() % 9u) : 1u + rng() % 9u;
+                    want[j * kWidth + i] = shown(i, j) != k[j * kWidth + i];
                 }
         }
-        const Damage d = last.update(all, row);
+        const Damage d = last.update(all, half, row);
         for (uint32_t y = 0; y < kHeight; ++y)
-            CHECK(!std::memcmp(k + y * kWidth, row(int32_t(y)), kWidth * 4u));
+            for (uint32_t x = 0; x < kWidth; ++x)
+                CHECK(k[y * kWidth + x] == shown(x, y));
         for (uint32_t i = 0; i < d.count; ++i)
             for (int32_t y = d.rects[i].y; y < d.rects[i].y + d.rects[i].height; ++y)
                 std::memset(&want[uint32_t(y) * kWidth + uint32_t(d.rects[i].x)], 0, size_t(d.rects[i].width));
         CHECK(std::find(want.begin(), want.end(), 1) == want.end());
-        CHECK(!last.update(all, row).count);
+        CHECK(!last.update(all, half, row).count);
     }
-    row(100)[333] ^= 1u; // one pixel: a tiny rectangle
-    row(500)[333] ^= 1u; // outside of what is looked at
-    const Damage d = last.update({0, 0, int32_t(kWidth), 200}, row);
-    CHECK(d.count == 1u && d.pixels() == 2 && d.rects[0].y == 100 && d.rects[0].x == 332);
-    CHECK(last.update(all, row).count == 1u);
+    row(100)[333 * words] ^= 1u; // one pixel: a tiny rectangle
+    row(500)[333 * words] ^= 1u; // outside of what is looked at
+    const Damage d = last.update({0, 0, int32_t(kWidth), 200}, half, row);
+    CHECK(d.count == 1u && d.pixels() <= 2 && d.rects[0].y == 100 && d.rects[0].x == (half ? 333 : 332));
+    CHECK(last.update(all, half, row).count == 1u);
+    if (half) { // after a picture of the other kind everything counts again
+        std::vector<uint64_t> plain(kWidth / 2);
+        (void)last.update(all, false, [&](int32_t) { return plain.data(); });
+        CHECK(last.update({0, 0, 1, 1}, true, row).pixels() == int64_t(kWidth) * kHeight);
+    }
 }
 
 void test_scanout() {
@@ -330,6 +359,10 @@ void test_scanout() {
     (void)frame(false);
     CHECK(m.scan() == shown);
 
+    s.flip(kConsoleBuffer);
+    (void)frame(true);
+    CHECK(m.r[kOvl0_2l + ovl_address(0u)] == kBase + kConsoleAt && s.free_buffer() == 0);
+
     m.r[kRdma0 + kRdmaIntStatus] = kUnderflow;
     CHECK(!s.frame_ended() && s.underflows == 1u);
 }
@@ -341,7 +374,9 @@ int main() {
     test_damage();
     test_swap_record();
     test_cursor_picture();
-    test_last_picture();
+    test_half_table();
+    test_last_picture(false);
+    test_last_picture(true);
     test_scanout();
     std::puts("mt6893 display: PASS");
 }

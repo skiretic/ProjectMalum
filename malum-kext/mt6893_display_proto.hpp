@@ -25,8 +25,9 @@ inline constexpr uint32_t kRefreshMilliHz = 60088u; /* 74.927 MHz / (901 x 1384)
 /* The bootloader's three framebuffers. macOS's text console is in the middle one and stays there. */
 inline constexpr uint32_t kBuffers = 2u;
 inline constexpr uint32_t kBufferStep = 0x3F0000u;
-inline constexpr uint32_t kBufferAt[kBuffers] = {0u, 2u * kBufferStep};
 inline constexpr uint32_t kConsoleAt = kBufferStep;
+inline constexpr uint32_t kBufferAt[kBuffers + 1u] = {0u, 2u * kBufferStep, kConsoleAt};
+inline constexpr int32_t kConsoleBuffer = kBuffers; /* flip() to it brings the text back */
 inline constexpr uint32_t kFrameBytes = kPanelPitch * kPanelHeight;
 /* Cursor pictures lie behind the pixels of each framebuffer. */
 inline constexpr uint32_t kCursorSide = 160u, kCursorPitch = kCursorSide * 4u, kCursorBanks = 3u;
@@ -101,40 +102,88 @@ struct Damage {
     }
 };
 
+/* RGBA half float to the panel's B, G, R, A bytes. WindowServer's pictures are sRGB with an extended range: clamped. */
+struct HalfTable {
+    static constexpr uint32_t kOne = 0x3C00u;
+    uint8_t to8[kOne + 1u];
+
+    void fill() noexcept {
+        for (uint32_t h = 0u; h <= kOne; ++h) {
+            const uint32_t exponent = h >> 10, shift = 25u - exponent; /* value = mantissa / 2^shift */
+            const uint32_t mantissa = (h & 0x3FFu) | 0x400u;
+            to8[h] = exponent < 5u ? 0u : static_cast<uint8_t>((mantissa * 255u + (1u << (shift - 1u))) >> shift);
+        }
+    }
+    uint32_t channel(uint64_t h) const noexcept { /* negative: 0. Above 1, infinity, not a number: 255. */
+        const uint32_t v = static_cast<uint32_t>(h) & 0xFFFFu;
+        return v <= kOne ? to8[v] : v & 0x8000u ? 0u : 255u;
+    }
+    uint32_t pixel(uint64_t p) const noexcept {
+        return 0xFF000000u | channel(p) << 16 | channel(p >> 16) << 8 | channel(p >> 32);
+    }
+};
+
 /* The last landscape picture, kept in cached memory. WindowServer hands over a whole picture although little of it is
  * new, and usually names no dirty rectangle. Comparing costs far less than turning: cached reads against writes to a
- * panel buffer that cannot be cached. The panel is then turned from here, so WindowServer's surface is free early. */
+ * panel buffer that cannot be cached. The panel is then turned from here, so WindowServer's surface is free early.
+ * Its half-float pictures are kept as they are too, so that only new pixels have to be converted. */
 struct LastPicture {
-    uint32_t *pixels; /* kWidth x kHeight, 8-byte aligned; its content does not matter at first */
+    uint32_t *pixels; /* for the panel: kWidth x kHeight, 8-byte aligned */
+    uint64_t *halves; /* the same as half floats, once there was such a picture */
+    const HalfTable *table;
+    bool halves_valid = false;
 
     static constexpr int32_t kBand = 16; /* rows that share one rectangle */
 
-    /* Take over `within` of a picture whose row y is row(y): kWidth pixels, 8-byte aligned. Returns what has changed. */
-    template <class Row> Damage update(Rect within, Row row) noexcept {
-        Damage changed;
+    /* Take over `within` of a picture whose row y is row(y), 8-byte aligned. Returns what has changed. */
+    template <class Row> Damage update(Rect within, bool half, Row row) noexcept {
         within = clip(within, static_cast<int32_t>(kWidth), static_cast<int32_t>(kHeight));
-        const int32_t left = within.x & ~1, right = (within.x + within.width + 1) & ~1; /* kWidth is even */
+        const bool fresh = half && !halves_valid;
+        if (fresh) within = {0, 0, static_cast<int32_t>(kWidth), static_cast<int32_t>(kHeight)};
+        halves_valid = half;
+        Damage changed;
         Rect band{};
+        const int32_t x = within.x, w = within.width;
         for (int32_t y = within.y; y < within.y + within.height; ++y) {
             if (band.width && y % kBand == 0) {
                 changed.add(band);
                 band = {};
             }
             const auto *from = reinterpret_cast<const uint64_t *>(row(y));
-            auto *to = reinterpret_cast<uint64_t *>(pixels + static_cast<uint32_t>(y) * kWidth);
-            int32_t a = left / 2, b = right / 2;
-            while (a < b && from[a] == to[a])
-                ++a;
-            if (a == b) continue;
-            while (from[b - 1] == to[b - 1])
-                --b;
-            for (int32_t i = a; i < b; ++i)
-                to[i] = from[i];
-            const Rect line{2 * a, y, 2 * (b - a), 1};
-            band = band.width ? both(band, line) : line;
+            uint32_t *out = pixels + static_cast<uint32_t>(y) * kWidth;
+            Rect line{0, y, 0, 1};
+            if (half) {
+                uint64_t *kept = halves + static_cast<uint32_t>(y) * kWidth;
+                int32_t a = x, b = x + w;
+                if (!fresh) differing(from, kept, a, b);
+                for (int32_t i = a; i < b; ++i) {
+                    kept[i] = from[i];
+                    out[i] = table->pixel(from[i]);
+                }
+                line.x = a;
+                line.width = b - a;
+            } else { /* two pixels at a time; kWidth is even */
+                auto *kept = reinterpret_cast<uint64_t *>(out);
+                int32_t a = x / 2, b = (x + w + 1) / 2;
+                differing(from, kept, a, b);
+                for (int32_t i = a; i < b; ++i)
+                    kept[i] = from[i];
+                line.x = 2 * a;
+                line.width = 2 * (b - a);
+            }
+            if (line.width) band = band.width ? both(band, line) : line;
         }
         if (band.width) changed.add(band);
         return changed;
+    }
+
+  private:
+    /* Narrow [a, b) to what differs at its ends; empty if nothing does. */
+    static void differing(const uint64_t *from, const uint64_t *kept, int32_t &a, int32_t &b) noexcept {
+        while (a < b && from[a] == kept[a])
+            ++a;
+        while (a < b && from[b - 1] == kept[b - 1])
+            --b;
     }
 };
 
@@ -196,7 +245,7 @@ template <typename Regs> struct Scanout {
         if (next >= 0) return -1;
         return front == 0 ? 1 : 0;
     }
-    void flip(int32_t buffer) noexcept { next = buffer; }
+    void flip(int32_t buffer) noexcept { next = buffer; } /* one that free_buffer() gave, or kConsoleBuffer */
 
     /* A bank that nothing reads. Of three, one is on screen and one may be waiting. */
     uint32_t free_bank() const noexcept {
