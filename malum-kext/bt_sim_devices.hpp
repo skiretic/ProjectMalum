@@ -75,7 +75,7 @@ class Sensor {
     void (*random_fill_)(uint8_t *, uint32_t);
     uint8_t host_[6], own_[6], host_type_, level_;
     uint16_t mtu_;
-    bool encrypted_, notify_;
+    bool encrypted_, notify_, keys_due_;
     uint8_t request_[7], response_[7], host_confirm_[16], random_[16], short_key_[16];
     uint8_t pairing_; // 0 none, 1 answered, 2 confirmed, 3 short key made.
     uint64_t next_us_;
