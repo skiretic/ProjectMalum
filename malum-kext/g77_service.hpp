@@ -136,12 +136,16 @@ class Service : public Events {
         u32 count, handles[MALUM_JOB_BUFFERS], left; // left: hardware jobs that have not ended
         u32 space, as;
         u32 status;
-        bool sync, marks_reads;
+        bool sync;
+        u32 marks; // which bits of the handles are marks
     };
     Result insert(const Pages &pages, Space &s, bool adopted, u32 &handle, u32 &va);
     void remove(u32 index);
     Buffer *find(u32 handle, u64 owner);
     u32 place(u32 space, u64 bytes) const;
+    static u32 marks(u32 flags) { // the bits of a handle that are not its number
+        return (flags & MALUM_JOB_MARKS_READS ? MALUM_JOB_READS : 0) | (flags & MALUM_JOB_MARKS_CLEAN ? MALUM_JOB_CLEAN : 0);
+    }
     Result begin(const u32 *handles, u32 count, u32 flags, u64 owner, Work *&w);
     void finish(Work &w);
 
@@ -150,7 +154,7 @@ class Service : public Events {
     Tables tables_{platform_};
     Space spaces_[Spaces] = {};
     Space *in_[Hardware] = {}; // by hardware address space
-    u64 desktops_[Desktops] = {};
+    u64 desktops_[Desktops] = {}; // WindowServer opens several, the display driver has one
     u32 live_spaces_ = 0, moves_ = 0, foreign_buffers_ = 0, foreign_jobs_ = 0; // foreign: not the desktop's
     Buffer buffers_[Buffers] = {};
     u16 order_[Buffers] = {}; // live buffers by space, then by address

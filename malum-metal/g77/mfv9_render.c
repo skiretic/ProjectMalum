@@ -1,6 +1,6 @@
 /* What general render passes need beside mfv9_job.c and mfv9_shader.c: pipelines from Metal's functions (mfcs/render_*.inc).
  *
- * Refused, so that the caller draws by other means: depth and stencil, multisampling, layers, points and lines, counters
+ * Refused, so that the caller draws by other means: multisampling, layers, points and lines, counters
  * of visible pixels, and what mf_pipeline_compile_fs_targets_cb() lists. */
 #include "mfv9_private.h"
 
@@ -85,11 +85,6 @@ void mf_job_new_part(struct mf_job *job) {
 bool mf_job_copy_rt0(struct mf_job *job, const struct mf_surface *dst) {
     (void)job, (void)dst;
     return false;
-}
-void mf_job_set_zs_targets(struct mf_job *job, const struct mf_zs_target targets[2], enum mf_format format,
-                           float clear_depth, uint8_t clear_stencil) {
-    (void)targets, (void)format, (void)clear_depth, (void)clear_stencil;
-    job->failed = true;
 }
 void mf_job_count_samples(struct mf_job *job, struct mf_bo *bo, uint32_t offset) {
     (void)offset;

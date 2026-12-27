@@ -8,6 +8,7 @@
  *   rcl       tiler context, framebuffer, fragment job, the draw that loads tiles
  * Memory that is not drawn on is left alone: a tile is loaded and stored only if a primitive touches it. */
 #include "mfv9_private.h"
+#include "mfv3d_iokit.h"
 
 #include <math.h>
 #include <stdlib.h>
@@ -18,7 +19,8 @@ enum {
     DRAWS_BYTES = 128 * 1024, /* 341 draws */
     INDIRECT_BYTES = 512 * 1024,
     RCL_BYTES = 8 * 1024,
-    HEAP_BYTES = 2 * 1024 * 1024, /* tile lists, positions and varyings */
+    HEAP_BYTES = 2 * 1024 * 1024, /* tile lists, positions and varyings; half of it is counted on */
+    HEAP_MOST = 64 * 1024 * 1024, /* for a job with large draws */
 };
 
 /* ---- memory --------------------------------------------------------------------------------------- */
@@ -73,8 +75,8 @@ void mf_surface_init_raster(struct mf_surface *s, struct mf_bo *bo, uint32_t off
 /* There is no tiling unit to copy into another layout, and textures can be sampled as they are: size 0
  * makes the compositor keep to them. */
 uint32_t mf_surface_uif_size_fmt(uint32_t w, uint32_t h, enum mf_format fmt) {
-    (void)w, (void)h, (void)fmt;
-    return 0;
+    /* but depth and stencil between two jobs of a pass, in rows */
+    return fmt == MF_FORMAT_D32F ? ((w * 4 + 63) & ~63u) * h : fmt == MF_FORMAT_S8 ? ((w + 63) & ~63u) * h : 0;
 }
 void mf_surface_init_uif(struct mf_surface *s, struct mf_bo *bo, uint32_t offset_, uint32_t w, uint32_t h,
                          enum mf_format fmt) {
@@ -106,6 +108,7 @@ static bool begin(struct mf_job *job, struct mf_job_pool *pool) {
     struct mf_job_pool own = {0};
     if (!pool) pool = &own;
     job->pooled = pool != &own;
+    job->pool = job->pooled ? pool : NULL;
     if (!pool->bcl) pool->bcl = mf_bo_create(dev, pool->bcl_size ? pool->bcl_size : DRAWS_BYTES, "draws");
     if (!pool->indirect)
         pool->indirect =
@@ -184,7 +187,7 @@ void mf_job_destroy(struct mf_job *job) {
 }
 
 bool mf_job_has_room(const struct mf_job *job, uint32_t bcl_bytes, uint32_t indirect_bytes) {
-    return !job->failed && (!job->draw_count || job->heap_used < HEAP_BYTES / 2) &&
+    return !job->failed && (!job->draw_count || job->heap_used < job->tile_alloc->size / 2) &&
            offset(&job->bcl) + bcl_bytes < job->bcl.size &&
            offset(&job->indirect) + indirect_bytes < job->indirect.size;
 }
@@ -220,9 +223,10 @@ void mf_job_cover(struct mf_job *job, const struct mf_rect *touch, uint32_t ntou
 }
 
 /* the pixels the fragment job goes over; empty: none */
+static bool zs_cleared(const struct mf_job *job);
 static struct mf_rect extent(const struct mf_job *job) {
     const struct mf_rect all = {0, 0, (int)job->width, (int)job->height};
-    if ((!job->general && job->load != MF_LOAD_LOAD) || !job->render_bbox_only) return all;
+    if ((!job->general && job->load != MF_LOAD_LOAD) || !job->render_bbox_only || zs_cleared(job)) return all;
     const struct mf_rect draws = {(int)job->bb_x0, (int)job->bb_y0, (int)job->bb_x1, (int)job->bb_y1};
     return job->tile_cover && job->draw_count && job->cover_draws == job->draw_count ? job->store_bounds
                                                                                      : draws;
@@ -309,7 +313,7 @@ static void texture(struct mf_job *job, const struct mf_texture_binding *b, uint
         static const uint8_t wrap[] = {G77_WRAP_REPEAT, G77_WRAP_CLAMP, G77_WRAP_MIRROR, G77_WRAP_BORDER,
                                        G77_WRAP_MIRROR_ONCE};
         g77_sampler_state(sm, wrap[b->wrap_s < 5 ? b->wrap_s : 1], wrap[b->wrap_t < 5 ? b->wrap_t : 1], b->min_linear,
-                          b->mag_linear, b->border == 2, b->border >= 1);
+                          b->mag_linear, b->border == 2, b->border >= 1, !b->texels);
     }
     mf_job_add_bo(job, x->bo);
 }
@@ -368,14 +372,94 @@ static uint64_t resources(struct mf_job *job, const struct mf_draw *d) {
     return table | A2M_TABLE_SLOTS;
 }
 
+/* ---- depth and stencil ------------------------------------------------------------------------------- */
+void mf_job_set_zs_targets(struct mf_job *job, const struct mf_zs_target targets[2], enum mf_format format,
+                           float clear_depth, uint8_t clear_stencil) {
+    (void)format; /* 32-bit float in the tile buffer, whatever it is called */
+    job->has_zs = true;
+    job->clear_depth = clear_depth;
+    job->clear_stencil = clear_stencil;
+    for (int i = 0; i < 2; i++) {
+        const struct mf_surface *s = &targets[i].surf;
+        job->zs[i] = targets[i];
+        if (!s->bo) continue;
+        if (s->format != (i ? MF_FORMAT_S8 : MF_FORMAT_D32F) || ((s->bo->offset + s->offset) | s->stride) & 63 ||
+            s->width < job->width || s->height < job->height)
+            job->failed = true;
+        else
+            mf_job_add_bo(job, s->bo);
+    }
+}
+static bool zs_cleared(const struct mf_job *job) { /* memory gets the clear value, also where nothing is drawn */
+    for (int i = 0; i < 2; i++)
+        if (job->has_zs && job->zs[i].surf.bo && job->zs[i].store && !job->zs[i].load) return true;
+    return false;
+}
+
+static struct g77_stencil_face stencil_face(const struct mf_stencil_face *f) {
+    static const uint8_t op[8] = {
+        [MF_STENCIL_ZERO] = G77_STENCIL_ZERO,         [MF_STENCIL_KEEP] = G77_STENCIL_KEEP,
+        [MF_STENCIL_REPLACE] = G77_STENCIL_REPLACE,   [MF_STENCIL_INCR] = G77_STENCIL_INCREMENT,
+        [MF_STENCIL_DECR] = G77_STENCIL_DECREMENT,    [MF_STENCIL_INVERT] = G77_STENCIL_INVERT,
+        [MF_STENCIL_INCWRAP] = G77_STENCIL_INCREMENT_WRAP, [MF_STENCIL_DECWRAP] = G77_STENCIL_DECREMENT_WRAP};
+    return (struct g77_stencil_face){.function = f->func, .fail = op[f->fail_op & 7], .depth_fail = op[f->depth_fail_op & 7],
+                                     .pass = op[f->pass_op & 7], .write_mask = f->write_mask,
+                                     .compare_mask = f->compare_mask, .reference = f->ref};
+}
+/* The depth and stencil of a draw, and when its test comes: before the shader if that changes nothing. */
+static void depth_state(const struct mf_job *job, const struct mf_draw *d, const struct a2m_program *fs, uint32_t *w,
+                        struct g77_draw *g) {
+    const bool depth = job->has_zs && d->depth_enable, stencil = job->has_zs && d->stencil_enable;
+    const bool bias = depth && d->depth_bias_enable;
+    const struct g77_depth_state s = {
+        .function = depth ? d->depth_func : 7,
+        .write = depth && d->depth_write,
+        .from_shader = depth && fs->late & A2M_WRITES_DEPTH,
+        .bias = bias,
+        .bias_units = bias ? d->depth_bias_units : 0,
+        .bias_slope = bias ? d->depth_bias_factor : 0,
+        .bias_clamp = bias ? d->depth_bias_limit : 0,
+        .stencil = stencil,
+        .stencil_from_shader = stencil && fs->late & A2M_WRITES_STENCIL,
+        .front = stencil_face(&d->stencil_front),
+        .back = stencil_face(d->stencil_two_sided ? &d->stencil_back : &d->stencil_front)};
+    g77_depth_state(w, &s);
+    const bool tests = depth || stencil, writes = s.write || stencil;
+    const bool emits = fs->late & (A2M_WRITES_DEPTH | A2M_WRITES_STENCIL);
+    const unsigned early = tests ? G77_EARLY : G77_AS_IT_LIKES;
+    g->kill = emits || fs->late & A2M_WRITES_MEMORY ? G77_LATE : early;
+    g->update = emits || (fs->can_discard && writes) ? G77_LATE : early;
+    g->keep = (fs->late & A2M_WRITES_MEMORY) != 0;
+    g->no_depth_clip = d->depth_clamp;
+    if (fs->late) g->opaque = 0;
+}
+
+/* A larger heap for a job that is not submitted yet: only its end says where the heap is. */
+static bool more_heap(struct mf_job *job, uint64_t need) {
+    uint32_t bytes = HEAP_BYTES;
+    while (bytes / 2 < need && bytes < HEAP_MOST) bytes *= 2;
+    struct mf_bo *old = job->tile_alloc;
+    struct mf_bo *bo = bytes / 2 < need ? NULL : mf_bo_create_ex(job->dev, bytes, "tiler heap", false);
+    if (!bo) return false;
+    for (uint32_t i = 0; i < job->bo_count; i++)
+        if (job->bos[i] == old) job->bos[i] = bo;
+    job->tile_alloc = bo;
+    if (job->pool) job->pool->tile_alloc = bo;
+    mf_bo_destroy(job->dev, old);
+    return true;
+}
+#define REFUSE(...) return snprintf(job->why, sizeof(job->why), __VA_ARGS__), false
+
 bool mf_job_draw(struct mf_job *job, const struct mf_draw *d) {
     const struct mf_render_pipeline *p = d->pipeline;
     const uint32_t targets = mfv9_targets(job);
-    if (job->failed || !p->vs.bo || !p->fs.bo) return false;
-    /* Not there: depth and stencil (mf_job_set_zs_targets refuses them), points, lines and what goes with them. */
-    if (d->depth_enable || d->stencil_enable || d->wireframe || d->discard || d->prim_type > MF_PRIM_TRIANGLE_STRIP ||
+    if (job->failed || !p->vs.bo || !p->fs.bo) REFUSE("job failed %d, shaders %d %d", job->failed, !!p->vs.bo, !!p->fs.bo);
+    const bool line = d->prim_type == MF_PRIM_LINES || d->prim_type == MF_PRIM_LINE_STRIP;
+    /* Not there: points, and triangles drawn as lines or fans. */
+    if (d->depth_bounds_enable || d->wireframe || d->discard || (d->prim_type > MF_PRIM_TRIANGLE_STRIP && !line) ||
         d->num_textures > MF_MAX_DRAW_TEXTURES || p->num_vattrs > 16 || (d->index_bo && d->index_type > MF_INDEX_U32))
-        return false;
+        REFUSE("bounds %d lines %d discard %d primitive %d textures %u attributes %u", d->depth_bounds_enable, d->wireframe,
+               d->discard, d->prim_type, d->num_textures, p->num_vattrs);
 
     /* pixels it can touch */
     uint32_t x0 = clip(floorf(d->vp_x), job->width), y0 = clip(floorf(d->vp_y), job->height);
@@ -390,7 +474,8 @@ bool mf_job_draw(struct mf_job *job, const struct mf_draw *d) {
     const uint32_t instances = d->instance_count ? d->instance_count : 1;
     /* what the hardware keeps of the vertices, and 16 bytes a primitive for the tile lists */
     const uint64_t heap = (uint64_t)d->vertex_count * instances * (mfv9_program(&p->vs)->varying_bytes + 32);
-    if (heap > HEAP_BYTES / 2) return false;
+    if (job->heap_used + heap > job->tile_alloc->size / 2 && !more_heap(job, job->heap_used + heap))
+        REFUSE("%u vertices, %u instances, %llu bytes of tile lists", d->vertex_count, instances, (unsigned long long)heap);
     job->draw_count++;
     if (x0 >= x1 || y0 >= y1 || !d->vertex_count) return true;
 
@@ -424,7 +509,7 @@ bool mf_job_draw(struct mf_job *job, const struct mf_draw *d) {
         const bool is_float = f.internal == G77_INTERNAL_RGBA16F;
         if (!mfv9_blend_equation(&b, is_float, &eq[i].equation, &eq[i].reads, &eq[i].opaque)) {
             fs = mfv9_blend_variant(job->dev, fs, i, &b);
-            if (!fs) return false;
+            if (!fs) REFUSE("no shader for this blending");
             eq[i].equation = G77_BLEND_REPLACE;
             eq[i].reads = false;
             eq[i].opaque = true;
@@ -454,15 +539,18 @@ bool mf_job_draw(struct mf_job *job, const struct mf_draw *d) {
         mf_job_add_bo(job, stack);
     }
     s.storage = va;
-    g77_no_depth(take(&job->indirect, 32, 32, &depth));
+    uint32_t *depth_words = take(&job->indirect, 32, 32, &depth);
     struct g77_draw g = {
-        .mode = d->prim_type == MF_PRIM_TRIANGLES ? G77_TRIANGLES : G77_TRIANGLE_STRIP,
+        .mode = d->prim_type == MF_PRIM_LINES        ? G77_LINES
+                : d->prim_type == MF_PRIM_LINE_STRIP ? G77_LINE_STRIP
+                : d->prim_type == MF_PRIM_TRIANGLES  ? G77_TRIANGLES
+                                                     : G77_TRIANGLE_STRIP,
         .first = d->first_vertex,
         .vertices = d->vertex_count,
         .instances = instances,
         .restart = d->primitive_restart,
-        .cull_front = d->cull_mode == MF_CULL_FRONT,
-        .cull_back = d->cull_mode == MF_CULL_BACK,
+        .cull_front = !line && d->cull_mode == MF_CULL_FRONT, /* a line has no back */
+        .cull_back = !line && d->cull_mode == MF_CULL_BACK,
         .front_ccw = d->front_ccw,
         .varying_bytes = vp->varying_bytes,
         .x0 = x0,
@@ -476,6 +564,7 @@ bool mf_job_draw(struct mf_job *job, const struct mf_draw *d) {
         .discards = fp->p.can_discard,
         /* .tiler: mf_job_end */
     };
+    depth_state(job, d, &fp->p, depth_words, &g);
     if (d->index_bo) {
         const uint32_t size = d->index_type == MF_INDEX_U32 ? 4 : 2;
         g.index_type = d->index_type == MF_INDEX_U32 ? 3 : 2;
@@ -510,7 +599,7 @@ static bool same_target(const struct mf_surface *a, const struct mf_surface *b) 
 }
 
 bool mf_job_append(struct mf_job *dst, const struct mf_job *src) {
-    if (dst->failed || src->failed || dst->general || src->general || dst->heap_used + src->heap_used > HEAP_BYTES / 2 ||
+    if (dst->failed || src->failed || dst->general || src->general || dst->heap_used + src->heap_used > dst->tile_alloc->size / 2 ||
         dst->color1_store || (dst->has_color1 && !dst->color1_out) ||
         (src->has_color1 != dst->has_color1) || !same_target(&dst->color, &src->color))
         return false;
@@ -518,6 +607,7 @@ bool mf_job_append(struct mf_job *dst, const struct mf_job *src) {
     if (!src->draw_count) return true;
     struct mf_bo *fresh[MF_MAX_JOB_BOS];
     uint32_t nfresh = 0;
+    src->indirect_bo->used = offset(&src->indirect); /* the draws go on using it */
     for (uint32_t i = 0; i < src->bo_count; i++) {
         struct mf_bo *bo = src->bos[i];
         bool have = bo == src->bcl_bo || bo == src->rcl_bo || bo == src->tile_alloc;
@@ -636,14 +726,14 @@ static void clear_words(const struct mfv9_format *f, const double c[4], uint32_t
 }
 
 /* the draw that puts the old contents into a tile; 0: failed */
-static uint32_t preload(struct mf_job *job, uint32_t targets, const struct mfv9_format *f, uint32_t loaded) {
+static bool preload(struct mf_job *job, uint32_t targets, const struct mfv9_format *f, uint32_t loaded, uint32_t *draw) {
     uint32_t raw = 0;
     for (uint32_t i = 0; i < targets; i++)
         raw |= (uint32_t)f[i].raw << i;
     const struct mf_shader *sh = mfv9_preload_shader(job->dev, targets, raw);
-    if (!sh) return 0;
+    if (!sh) return false;
     const struct mfv9_program *g = mfv9_program(sh);
-    uint32_t planes, textures, samplers, table, storage, blend, depth, fau = 0, draw;
+    uint32_t planes, textures, samplers, table, storage, blend, depth, fau = 0;
     uint32_t *p = take(&job->rcl, targets * 32, 64, &planes);
     uint32_t *t = take(&job->rcl, targets * 32, 64, &textures);
     uint32_t *b = take(&job->rcl, targets * 16, 16, &blend);
@@ -669,9 +759,44 @@ static uint32_t preload(struct mf_job *job, uint32_t targets, const struct mfv9_
                                      .thread_storage = storage,
                                      .fau = fau,
                                      .fau_count = (g->p.fau_words + 1) / 2};
-    g77_preload_draw(take(&job->rcl, 3 * G77_DRAW_WORDS * 4, 128, &draw), targets, blend, depth, &e);
+    g77_preload_draw(draw, targets, blend, depth, &e);
     mf_job_add_bo(job, sh->bo);
-    return draw;
+    return true;
+}
+/* the same for depth and stencil: read as integers, written through the shader */
+static bool preload_depth(struct mf_job *job, bool load_z, bool load_s, uint32_t *draw) {
+    const struct mf_shader *sh = mfv9_preload_depth_shader(job->dev, load_z, load_s);
+    if (!sh) return false;
+    const struct mfv9_program *g = mfv9_program(sh);
+    uint32_t planes, textures, samplers, table, storage, depth, fau = 0;
+    uint32_t *p = take(&job->rcl, 2 * 32, 64, &planes), *t = take(&job->rcl, 2 * 32, 64, &textures);
+    for (uint32_t i = 0; i < 2; i++) { /* one that is not loaded is not read either; its place holds the other */
+        const bool have = i ? load_s : load_z;
+        const struct mf_surface *c = &job->zs[have ? i : !i].surf;
+        const struct mfv9_format f = mfv9_format(c->format == MF_FORMAT_S8 ? MF_FORMAT_R8_UINT : MF_FORMAT_R32_UINT);
+        g77_plane_linear(p + 8 * i, c->bo->offset + c->offset, c->stride, job->height, f.clump);
+        g77_texture_2d(t + 8 * i, job->width, job->height, f.texture, planes + 32 * i);
+    }
+    g77_sampler(take(&job->rcl, 32, 32, &samplers), G77_WRAP_CLAMP, 0, 0);
+    uint32_t *r = take(&job->rcl, A2M_TABLE_SLOTS * 16, 64, &table);
+    g77_resource(r + 4 * A2M_TABLE_SAMPLER, samplers, 32);
+    g77_resource(r + 4 * A2M_TABLE_TEXTURE, textures, 2 * 32);
+    g77_no_local_storage(take(&job->rcl, 32, 64, &storage));
+    const struct g77_stencil_face all = {.function = 7, .fail = G77_STENCIL_REPLACE, .depth_fail = G77_STENCIL_REPLACE,
+                                         .pass = G77_STENCIL_REPLACE, .write_mask = 0xff, .compare_mask = 0xff};
+    const struct g77_depth_state s = {.function = 7, .write = load_z, .from_shader = load_z, .stencil = load_s,
+                                      .stencil_from_shader = load_s, .front = all, .back = all};
+    g77_depth_state(take(&job->rcl, 32, 32, &depth), &s);
+    if (g->p.fau_words)
+        memcpy(take(&job->rcl, (g->p.fau_words * 4 + 7) & ~7u, 64, &fau), g->p.fau, g->p.fau_words * 4);
+    const struct g77_shader_env e = {.resources = table | A2M_TABLE_SLOTS,
+                                     .shader = g->program_va,
+                                     .thread_storage = storage,
+                                     .fau = fau,
+                                     .fau_count = (g->p.fau_words + 1) / 2};
+    g77_preload_depth_draw(draw, depth, &e);
+    mf_job_add_bo(job, sh->bo);
+    return true;
 }
 
 bool mf_job_end(struct mf_job *job, struct mf_submit_cl *submit) {
@@ -717,7 +842,26 @@ bool mf_job_end(struct mf_job *job, struct mf_submit_cl *submit) {
         clear_words(&f[i], c, t[i].clear_color);
     }
     uint32_t dcds = 0;
-    if (loaded && draws && !(dcds = preload(job, job->color1_out ? 1 : targets, f, loaded))) return false;
+    uint32_t *dcd = NULL;
+    const bool load_z = job->has_zs && job->zs[0].load && job->zs[0].surf.bo,
+               load_s = job->has_zs && job->zs[1].load && job->zs[1].surf.bo;
+    /* A tile without primitives is written with both or neither. If one has a new value, the old one of the other
+     * must be there. */
+    const bool all_tiles = zs_cleared(job) && ((load_z && job->zs[0].store) || (load_s && job->zs[1].store));
+    if (all_tiles || (draws && (loaded || load_z || load_s))) dcd = take(&job->rcl, 3 * G77_DRAW_WORDS * 4, 128, &dcds);
+    if (loaded && dcd && !preload(job, job->color1_out ? 1 : targets, f, loaded, dcd)) return false;
+    if ((load_z || load_s) && dcd && !preload_depth(job, load_z, load_s, dcd + G77_DRAW_WORDS)) return false;
+    struct g77_depth_target zs = {.clear_depth = job->clear_depth, .clear_stencil = job->clear_stencil};
+    if (job->has_zs && job->zs[0].store && job->zs[0].surf.bo) {
+        zs.depth = job->zs[0].surf.bo->offset + job->zs[0].surf.offset;
+        zs.depth_stride = job->zs[0].surf.stride;
+        zs.clean_depth = !job->zs[0].load;
+    }
+    if (job->has_zs && job->zs[1].store && job->zs[1].surf.bo) {
+        zs.stencil = job->zs[1].surf.bo->offset + job->zs[1].surf.offset;
+        zs.stencil_stride = job->zs[1].surf.stride;
+        zs.clean_stencil = !job->zs[1].load;
+    }
     const struct g77_framebuffer fb = {
         .width = job->width,
         .height = job->height,
@@ -730,11 +874,13 @@ bool mf_job_end(struct mf_job *job, struct mf_submit_cl *submit) {
         .sample_table = samples,
         .tiler = tiler,
         .pre_frame_dcds = dcds,
-        .preload = dcds != 0,
+        .preload = !dcds || !loaded ? 0 : all_tiles ? 2 : 1,
+        .preload_depth = !dcds || !(load_z || load_s) ? 0 : all_tiles ? 2 : 1,
+        .depth = job->has_zs ? &zs : NULL,
         .targets = t,
         .target_count = targets};
     const uint32_t tag =
-        g77_framebuffer(take(&job->rcl, (G77_FRAMEBUFFER_WORDS + MF_MAX_RTS * G77_TARGET_WORDS) * 4, 64, &fbd), &fb);
+        g77_framebuffer(take(&job->rcl, (G77_FRAMEBUFFER_WORDS + G77_DEPTH_TARGET_WORDS + MF_MAX_RTS * G77_TARGET_WORDS) * 4, 64, &fbd), &fb);
     uint32_t *j = take(&job->rcl, G77_JOB_WORDS * 4, G77_JOB_ALIGN, &va);
     g77_job_header(j, G77_JOB_FRAGMENT, 1, 0, 0, 0, 0);
     g77_fragment(j, fb.x0, fb.y0, fb.x1, fb.y1, fbd | tag);
@@ -757,16 +903,22 @@ bool mf_job_end(struct mf_job *job, struct mf_submit_cl *submit) {
     submit->qma = job->tile_alloc->offset;
     submit->qms = job->tile_alloc->size;
 
+    /* This memory belongs to the job alone. What the hardware writes in it (a job's status, the tiler's state) nobody reads. */
+    job->bcl_bo->used = draws ? draws * size : 64;
+    job->indirect_bo->used = offset(&job->indirect) ? offset(&job->indirect) : 64;
+    job->rcl_bo->used = offset(&job->rcl);
+    const bool marks = job->dev->ops->submit_cl == mf_iokit_ops.submit_cl && mf_iokit_takes_clean(job->dev->backend);
     uint64_t synced = 0, skipped = 0;
     for (uint32_t i = 0; i < job->bo_count; i++) {
         const struct mf_bo *b = job->bos[i];
         const uint64_t bytes = b->size != ~0u ? b->size : 0;
         const bool mapped = b->map || b->client_mapped;
         submit->bo_handles[i] = b->handle;
+        if (b->used && b->map) submit->bo_filled[i] = b->map, submit->bo_used[i] = b->used;
         if (b->no_sync) {
             submit->bo_nosync_mask |= 1ull << i;
             if (mapped) skipped += bytes;
-            if (mapped && b->size >= 65536u && b->size != ~0u) submit->prefer_userspace_sync = true;
+            if (mapped && !marks && !b->used && b->size >= 65536u && b->size != ~0u) submit->prefer_userspace_sync = true;
         } else if (mapped) {
             synced += bytes;
         }

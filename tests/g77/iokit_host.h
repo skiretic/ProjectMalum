@@ -8,9 +8,11 @@
 #include <mutex>
 
 struct HostMemory : g77::Memory, g77::Platform { // TableMemory twice: Platform's is forwarded
-    struct Block { std::vector<uint8_t> ram, shadow; uint8_t *cpu; g77::u64 bytes; g77::u64 pa; };
+    struct Block { std::vector<uint8_t> ram, shadow; uint8_t *cpu; g77::u64 bytes; g77::u64 pa; void *surface = nullptr; };
+    bool import(unsigned id, g77::Pages &out); // an IOSurface; for coherent memory
     std::map<g77::u64, std::unique_ptr<Block>> blocks; // by physical address
-    g77::u64 next = 0x800000000ull, live_bytes = 0, synced_bytes = 0;
+    g77::u64 next = 0x800000000ull, live_bytes = 0, synced_bytes = 0, cleaned_here = 0;
+    bool coherent = false; // the GPU sees what the CPU has: for a finished plug-in, whose cache instructions nobody sees here
     // the kext's spin lock: held around the hardware, never where the kernel may sleep or be busy for long
     bool gpu_locked = false;
     std::function<void()> during_sync; // something else happens on the machine
@@ -29,6 +31,7 @@ struct HostMemory : g77::Memory, g77::Platform { // TableMemory twice: Platform'
     void release(const g77::Pages &p) override;
     g77::u64 segment(const g77::Pages &p, g77::u64 offset, g77::u64 *bytes) override;
     void clean_invalidate(const g77::Pages &p, g77::u64 offset, g77::u64 bytes) override;
+    void clean_here(const void *at, size_t bytes); // by the program itself: written lines go to memory, the copy stays
 };
 struct Host {
     HostMemory memory;

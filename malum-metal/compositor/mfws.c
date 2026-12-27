@@ -2581,6 +2581,19 @@ static void submit_other_locked(char why) {
     g_cur = other_batch();
 }
 
+/* What the batch has put into its slot's buffers: only that is cleaned before the job. */
+static void slot_filled(const struct batch *b) {
+    struct sub_slot *sl = &g_slots[b->slot];
+    const uint32_t in[] = {COMPACT_BYTES, b->vb_used, b->upload_sm_used, b->upload_lg_used};
+    struct mf_bo *const bo[] = {sl->compact, sl->vb, sl->upload_sm, sl->upload_lg};
+    for (unsigned i = 0; i < 4; i++)
+        if (bo[i]) bo[i]->used = in[i] ? in[i] : 64;
+    for (unsigned i = 0; i < PARAM_BUFFERS; i++) {
+        const uint32_t n = b->param_used > i * PARAM_SIZE ? b->param_used - i * PARAM_SIZE : 64;
+        if (sl->params[i]) sl->params[i]->used = n < PARAM_SIZE ? n : PARAM_SIZE;
+    }
+}
+
 static bool submit_batch_locked(bool wait_all) {
     g_submitted_seq = 0;
     if (!wait_all && g_batch.active && g_batch.draws == 0 && g_batch.job.load == MF_LOAD_CLEAR &&
@@ -2629,6 +2642,7 @@ static bool submit_batch_locked(bool wait_all) {
                 copied += (uint32_t)__builtin_popcount(jb->cover_touch[i] & ~jb->cover_drawn[i]);
             const char ended = wait_all ? 'F' : g_submit_why;
             g_submit_why = '?';
+            slot_filled(&g_batch);
             if (!mf_job_end(&g_batch.job, &sub)) {
                 mf_job_destroy(&g_batch.job);
                 go_dead("job encoding overflowed");
@@ -3642,6 +3656,7 @@ static struct snap snapshot_locked(const struct mfws_draw *d, const struct stage
         g_cur = cur;
         return none;
     }
+    slot_filled(pic); /* its draws are drawn here too */
     if (!mf_job_snapshot(&g_batch.job, &pic->job, &plan, g_snap_bo)) {
         mf_job_destroy(&g_batch.job);
         batch_close_locked();

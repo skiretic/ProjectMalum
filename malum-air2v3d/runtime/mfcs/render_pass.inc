@@ -211,6 +211,7 @@ static struct mf_bo *rp_bo_take_locked(uint32_t size, bool need_map, const char 
         for (uint32_t i = best + 1u; i < g_rp_bo_pool_n; i++)
             g_rp_bo_pool[i - 1u] = g_rp_bo_pool[i];
         g_rp_bo_pool[--g_rp_bo_pool_n] = NULL;
+        b->used = 0;
         return b;
     }
     struct mf_bo *bo = mf_bo_create_ex(&g_dev, size, tag, need_map);

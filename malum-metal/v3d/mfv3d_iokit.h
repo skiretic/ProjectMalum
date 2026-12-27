@@ -62,6 +62,11 @@ extern bool mf_iokit_wait_room;
  * job for buffers it cannot write. Both need a kernel that knows them, which is asked once. */
 void mf_iokit_set_cleaning(bool ranges, bool reads);
 bool mf_iokit_cleans_reads(void);
+/* The kernel knows buffers that need no maintenance (MALUM_JOB_CLEAN). Then a job is never synced from here, and nobody
+ * has to wait for the one before it. */
+struct mf_iokit;
+bool mf_iokit_takes_clean(struct mf_iokit *k);
+void mf_iokit_clean_lines(const void *at, size_t bytes);
 /* who asks, for the frame log */
 enum mf_clean_caller {
     MF_CLEAN_RENDER,

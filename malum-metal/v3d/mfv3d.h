@@ -47,6 +47,9 @@ struct mf_bo {
     bool gpu_writes; /* wrapper of a queued compute job only: the job stores to it */
     /* compute binding only: the job uses no other bytes of the BO through it (GPU address; 0 bytes: unknown) */
     uint32_t touch_va, touch_bytes;
+    /* memory that only the CPU fills and only the GPU reads: the job reads nothing after these first bytes. Then they
+     * alone are cleaned, before the job, and nothing after it. 0: not known */
+    uint32_t used;
     char name[32];
     uint32_t surface_id; /* IOSurface aliases can have distinct GPU handles. */
     uint32_t alias;      /* the IOSurface behind it, in any process; 0: none */
@@ -74,6 +77,8 @@ struct mf_submit_cl {
     uint32_t bo_handle_count;
     uint64_t bo_nosync_mask;
     uint64_t bo_reads_mask;     /* the job cannot write these: no cache maintenance after it. 0: not known */
+    const void *bo_filled[MF_MAX_JOB_BOS]; /* mf_bo.used: that memory, NULL: not known */
+    uint32_t bo_used[MF_MAX_JOB_BOS];
     bool prefer_userspace_sync; /* v2: bypass K_V2_FLAG_CACHE_SYNC for large mapped no_sync BOs */
 };
 
@@ -545,6 +550,8 @@ struct mf_job {
     uint32_t draw_count;
     bool failed;
     bool pooled; /* per-job BOs belong to a struct mf_job_pool */
+    struct mf_job_pool *pool; /* that one (Mali) */
+    char why[80]; /* why mf_job_draw returned false, if it says so (Mali) */
     /* union of the draws' clip windows; with 'render_bbox_only' the RCL only
     * covers supertiles touching it (the rest of the target is not loaded or
     * stored, so it keeps its memory contents - right for MF_LOAD_LOAD) */
@@ -700,6 +707,7 @@ struct mf_texture_binding {
     bool clamp_to_edge;
     /* explicit sampler state (application samplers) instead of the two flags */
     bool sampler_explicit;
+    bool texels; /* with sampler_explicit: coordinates in texels, not 0..1. On V3D the shader says so */
     uint8_t min_linear, mag_linear;
     uint8_t wrap_s, wrap_t; /* V3D_WRAP_MODE_* */
     uint8_t border;         /* V3D_BORDER_COLOR_* */

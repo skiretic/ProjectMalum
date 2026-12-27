@@ -41,6 +41,12 @@ enum a2m_sysval {
     A2M_SYS_GROUP_SIZE = 6,    /* uint[3], kernel whose threadgroup size comes with the dispatch */
 };
 
+enum a2m_late { /* why a fragment shader's depth and stencil test must wait for it */
+    A2M_WRITES_DEPTH = 1,
+    A2M_WRITES_STENCIL = 2,
+    A2M_WRITES_MEMORY = 4,
+};
+
 struct a2m_program {
     uint8_t *code;
     uint32_t size;
@@ -54,6 +60,7 @@ struct a2m_program {
     bool reads_tile;             /* framebuffer fetch: LD_TILE, no copy of the target */
     bool can_discard;
     bool needs_helpers;        /* derivatives or barriers */
+    uint8_t late;              /* enum a2m_late; in what was padding: the shader files on disk stay valid */
     uint32_t triangles_offset; /* vertex: entry for anything but points (no point size written) */
     uint32_t secondary_offset, secondary_regs; /* vertex: the varying shader of IDVS (0: none) */
     uint64_t secondary_preload;
