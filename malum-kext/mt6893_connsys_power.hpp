@@ -28,19 +28,23 @@ inline constexpr uint32_t kRadiosOn = kSysram + 0x2834u, kClockVotes = kSysram +
 /* --- rails --- */
 
 struct Rail {
-    uint16_t control, enable_set, mode_set, voltage, selector;
+    uint16_t control, state, enable_set, mode_set;
+    uint16_t voltage, voltage_mask, voltage_code; /* 0: fixed */
 };
-/* Clear registers are 2 after the set registers. The selector is the coarse field of the voltage register; the bits next
- * to it stay as they are. */
-inline constexpr uint16_t kSelector = 0x0F00u;
-inline constexpr Rail kVcn18 = {0x1C2Eu, 0x1C36u, 0x1C3Cu, 0u, 0u};             /* fixed at 1.8 V */
-inline constexpr Rail kVcn13 = {0x1C1Cu, 0x1C24u, 0x1C2Au, 0x202Eu, 4u << 8};   /* 1.3 V */
-inline constexpr Rail kVcn33a = {0x1BE2u, 0x1BEAu, 0x1BF0u, 0x1F98u, 13u << 8}; /* 3.3 V, both radios */
-inline constexpr Rail kVcn33b = {0x1C08u, 0x1C10u, 0x1C16u, 0x1F9Cu, 13u << 8}; /* 3.3 V, Wi-Fi */
-inline constexpr uint16_t kVs2Voltage = 0x18B4u, kVs2Mask = 0x7Fu,
-                          kVs2Value = 0x35u; /* 1.4625 V, feeds VCN13 */
+/* Clear registers are 2 after the set registers. VCN13 has a fine field too, which Linux raises for Bluetooth. The low
+ * bits of the others are not described and stay as they are. */
+inline constexpr Rail kVcn18 = {0x1C2Eu, 0x1C32u, 0x1C36u, 0x1C3Cu, 0u, 0u, 0u};                /* 1.8 V */
+inline constexpr Rail kVcn13 = {0x1C1Cu, 0x1C20u, 0x1C24u, 0x1C2Au, 0x202Eu, 0x0F0Fu, 0x0400u}; /* 1.3 V */
+inline constexpr Rail kVcn33a = {0x1BE2u, 0x1BE6u, 0x1BEAu, 0x1BF0u,
+                                 0x1F98u, 0x0F00u, 0x0D00u}; /* 3.3 V, both radios */
+inline constexpr Rail kVcn33b = {0x1C08u, 0x1C0Cu, 0x1C10u, 0x1C16u,
+                                 0x1F9Cu, 0x0F00u, 0x0D00u}; /* 3.3 V, Wi-Fi */
+/* The converter in front of VCN13 also feeds the memory cells of the processors and of the GPU: only ever read it.
+ * 1.35 to 1.4625 V has been seen with a working radio. */
+inline constexpr uint16_t kVs2Voltage = 0x18B4u, kVs2Mask = 0x7Fu, kVs2Lowest = 0x2Cu, kVs2Highest = 0x35u;
 inline constexpr uint16_t kCommonBits = 0xF0u, kRailABits = 0x60u, kRailBBits = 0x40u;
 inline constexpr uint16_t kRailEnable = 1u, kRailLowPower = 2u;
+inline constexpr uint32_t kRailSettleUs = 240u;
 
 /* What this driver may write to the power chip, which also feeds the processors and memory. */
 inline constexpr bool rail_write_allowed(uint16_t reg, uint16_t mask, uint16_t value) noexcept {
@@ -53,11 +57,10 @@ inline constexpr bool rail_write_allowed(uint16_t reg, uint16_t mask, uint16_t v
                ((reg == r.enable_set || reg == r.enable_set + 2u || reg == r.mode_set + 2u) && value == bits);
     };
     const auto voltage = [&](const Rail &r) {
-        return reg == r.voltage && mask == kSelector && value == r.selector;
+        return reg == r.voltage && mask == r.voltage_mask && value == r.voltage_code;
     };
     return common(kVcn18) || common(kVcn13) || radio(kVcn33a, kRailABits) || radio(kVcn33b, kRailBBits) ||
-           voltage(kVcn13) || voltage(kVcn33a) || voltage(kVcn33b) ||
-           (reg == kVs2Voltage && mask == kVs2Mask && value == kVs2Value);
+           voltage(kVcn13) || voltage(kVcn33a) || voltage(kVcn33b);
 }
 
 /* --- tables --- */
@@ -145,10 +148,15 @@ template <class Bus> class Power {
             MT6893_RADIO_LOG(bus_, "the power chip does not follow the clock request: not supported\n");
             return false;
         }
+        if (left_on_ && !force_off()) {
+            MT6893_RADIO_LOG(bus_, "not switched on: it did not go off the last time\n");
+            return false;
+        }
         const uint64_t start = bus_.now_us();
+        if (!rails_as_expected()) return false; /* nothing was written */
         if (!common_rails(true)) {
-            MT6893_RADIO_LOG(bus_, "rails: the power chip does not answer\n");
-            (void)common_rails(false);
+            MT6893_RADIO_LOG(bus_, "power-on failed: common rails\n");
+            if (!common_rails(false)) left_on_ = true;
             return false;
         }
         pins(true);
@@ -166,40 +174,40 @@ template <class Bus> class Power {
         } else {
             MT6893_RADIO_LOG(bus_, "power-on failed: %s\n", failed);
         }
-        force_off();
+        (void)force_off();
         return false;
     }
 
-    /* The radio's own part is off. */
-    void switch_off(Radio radio) noexcept {
-        if (!has(radio)) return;
+    /* The radio's own part is off. False: some of it stays on, and the log says what. */
+    bool switch_off(Radio radio) noexcept {
+        if (!has(radio)) return true;
         if (radios_ == mask(radio)) {
             (void)wake(radio);
-            force_off();
-            return;
+            return force_off();
         }
-        (void)radio_rails(radio, false);
+        const bool ok = radio_rails(radio, false);
         radios_ &= ~mask(radio);
         if (wake(other(radio))) {
             change(bus_, kRadiosOn, mask(radio), 0u);
             (void)configure_radios();
             release(other(radio));
         }
+        return ok;
     }
 
     /* For a subsystem that no longer answers, and for one that Linux left on: touches nothing inside it. Both radios
      * lose everything. */
-    void force_off() noexcept {
+    bool force_off() noexcept {
         radios_ = 0u; /* so that no rail counts as shared */
-        (void)radio_rails(Radio::Wifi, false);
-        (void)radio_rails(Radio::Bluetooth, false);
-        /* A bus that does not close is normal here: Linux sees that too, and the next power-on works. */
+        open_power_registers();
+        bool ok = radio_rails(Radio::Wifi, false);
         bus_.wr(0x100012A0u, 0x2000u);
         const bool tx = poll(bus_, 100u, 1000u, [&] { return (bus_.rd(kBusSleepTx) & bit(13)) != 0u; });
         bus_.wr(0x100012A0u, 0x4000u);
         const bool tx2 = poll(bus_, 100u, 1000u, [&] { return (bus_.rd(kBusSleepTx) & bit(14)) != 0u; });
         bus_.wr(0x10001714u, 0x2u);
         const bool rx = poll(bus_, 10u, 1000u, [&] { return (bus_.rd(kBusSleepRx) & bit(2)) != 0u; });
+        /* 1 1 0 is normal: Linux never sees the third one either, and the next power-on works. */
         if (!tx || !tx2 || !rx) MT6893_RADIO_LOG(bus_, "bus did not close: %u %u %u\n", tx, tx2, rx);
         change(bus_, kPowerControl, bit(1), bit(1));
         change(bus_, kPowerControl, bit(0), 0u);
@@ -208,16 +216,29 @@ template <class Bus> class Power {
         bus_.us(1u);
         change(bus_, kPowerControl, bit(2), 0u);
         change(bus_, kPowerControl, bit(3), 0u);
+        const bool dark = poll(bus_, 10u, 500u, [&] {
+            return ((bus_.rd(kPowerStatus) | bus_.rd(kPowerStatus2)) & bit(1)) == 0u;
+        });
+        if (!dark)
+            MT6893_RADIO_LOG(bus_, "conn_infra STAYS ON: %#x %#x\n", bus_.rd(kPowerStatus),
+                             bus_.rd(kPowerStatus2));
         change(bus_, kHostClock, bit(0), 0u);
         pins(false);
-        (void)common_rails(false);
+        ok = common_rails(false) && ok && dark;
+        log_rails();
         on_ = false;
+        left_on_ = !ok;
         clear_counts();
+        return ok;
     }
 
     /* Each radio has a wake request of its own; nested requests are counted. */
     bool wake(Radio radio) noexcept {
         if (!on_) return false;
+        if (!read_bus_state(bus_).on()) { /* an access through a closed gate can stop the whole bus */
+            MT6893_RADIO_LOG(bus_, "conn_infra is off or closed\n");
+            return false;
+        }
         const uint32_t at = wake_register(radio);
         if (wakes_[index(radio)]++ == 0u) bus_.wr(at, bus_.rd(at) | 1u);
         if (poll(bus_, 10u, 1000u, [&] { return (bus_.rd(kSleepStatus) & bit(5)) == 0u; }) &&
@@ -274,7 +295,7 @@ template <class Bus> class Power {
     }
 
   private:
-    static constexpr uint32_t kPowerControl = 0x10006304u;
+    static constexpr uint32_t kPowerControl = 0x10006304u, kPowerStatus2 = 0x10006170u;
     static constexpr unsigned kSemSpi = 11u, kSemClockVotes = 19u, kSemBusClock = 20u;
     static constexpr uint32_t mask(Radio r) noexcept { return bit(static_cast<unsigned>(r)); }
     static constexpr unsigned index(Radio r) noexcept { return r == Radio::Wifi ? 1u : 0u; }
@@ -286,52 +307,103 @@ template <class Bus> class Power {
     }
     void clear_counts() noexcept { wakes_[0] = wakes_[1] = bus_clocks_ = 0u; }
 
-    /* Not enabled unless the voltage reads back right. */
+    /* The power chip may be busy with others. A write that is lost must not go unnoticed. */
+    bool rail_write(uint16_t reg, uint16_t mask, uint16_t value) noexcept {
+        for (unsigned i = 0u; i < 3u; ++i) {
+            if (mask == 0xFFFFu ? bus_.pmic_write(reg, value) : bus_.pmic_update(reg, mask, value))
+                return true;
+            bus_.ms(2u);
+        }
+        MT6893_RADIO_LOG(bus_, "rails: the power chip does not take %#x for %#x\n", value, reg);
+        return false;
+    }
+
+    /* Before the first write. */
+    bool rails_as_expected() noexcept {
+        uint16_t vs2 = 0u, a = 0u, b = 0u;
+        if (!bus_.pmic_read(kVs2Voltage, vs2) || !bus_.pmic_read(kVcn33a.control, a) ||
+            !bus_.pmic_read(kVcn33b.control, b)) {
+            MT6893_RADIO_LOG(bus_, "rails: the power chip does not answer\n");
+            return false;
+        }
+        const uint16_t code = vs2 & kVs2Mask;
+        if (code < kVs2Lowest || code > kVs2Highest) {
+            MT6893_RADIO_LOG(bus_, "rails: VS2 has the unexpected code %#x, not touched\n", code);
+            return false;
+        }
+        if (((a | b) & kRailEnable) != 0u) {
+            MT6893_RADIO_LOG(bus_, "rails: somebody holds VCN33 on (%#x %#x), not touched\n", a, b);
+            return false;
+        }
+        return true;
+    }
+
+    void log_rails() noexcept {
+        uint16_t v[4] = {0xFFFFu, 0xFFFFu, 0xFFFFu, 0xFFFFu};
+        const uint16_t at[4] = {kVcn13.state, kVcn18.state, kVcn33a.state, kVcn33b.state};
+        for (unsigned i = 0u; i < 4u; ++i)
+            (void)bus_.pmic_read(at[i], v[i]);
+        MT6893_RADIO_LOG(bus_, "rail states: VCN13 %u VCN18 %u VCN33 %u %u\n", v[0] & 1u, v[1] & 1u,
+                         v[2] & 1u, v[3] & 1u);
+    }
+
+    /* The rail is off. It is not enabled unless the voltage reads back right. */
     bool voltage(const Rail &r) noexcept {
         if (r.voltage == 0u) return true;
         uint16_t now = 0u;
         if (!bus_.pmic_read(r.voltage, now)) return false;
-        if ((now & kSelector) == r.selector) return true;
-        if (!bus_.pmic_update(r.voltage, kSelector, r.selector) || !bus_.pmic_read(r.voltage, now))
+        if ((now & r.voltage_mask) == r.voltage_code) return true;
+        MT6893_RADIO_LOG(bus_, "rail %#x: voltage code %#x -> %#x\n", r.control, now & r.voltage_mask,
+                         r.voltage_code);
+        if (!rail_write(r.voltage, r.voltage_mask, r.voltage_code) || !bus_.pmic_read(r.voltage, now))
             return false;
-        if ((now & kSelector) == r.selector) return true;
+        if ((now & r.voltage_mask) == r.voltage_code) return true;
         MT6893_RADIO_LOG(bus_, "rail %#x keeps the voltage code %#x\n", r.control, now);
         return false;
     }
 
     bool common_rails(bool want) noexcept {
         if (!want) {
-            const bool a = bus_.pmic_update(kVcn13.control, kRailEnable, 0u);
-            return bus_.pmic_update(kVcn18.control, kRailEnable, 0u) && a;
+            const bool a = rail_write(kVcn13.control, kRailEnable, 0u);
+            return rail_write(kVcn18.control, kRailEnable, 0u) && a;
         }
-        uint16_t vs2 = 0u;
-        if (!bus_.pmic_read(kVs2Voltage, vs2)) return false;
-        if ((vs2 & kVs2Mask) != kVs2Value && !bus_.pmic_update(kVs2Voltage, kVs2Mask, kVs2Value))
-            return false;
         const auto one = [&](const Rail &r) {
-            return bus_.pmic_write(r.enable_set, kCommonBits) &&
-                   bus_.pmic_write(static_cast<uint16_t>(r.mode_set + 2u), kCommonBits) &&
-                   bus_.pmic_update(r.control, kRailLowPower, kRailLowPower) && voltage(r) &&
-                   bus_.pmic_update(r.control, kRailEnable, kRailEnable);
+            if (!rail_write(r.enable_set, 0xFFFFu, kCommonBits) ||
+                !rail_write(static_cast<uint16_t>(r.mode_set + 2u), 0xFFFFu, kCommonBits) ||
+                !rail_write(r.control, kRailLowPower, kRailLowPower) || !voltage(r) ||
+                !rail_write(r.control, kRailEnable, kRailEnable))
+                return false;
+            bus_.us(kRailSettleUs);
+            return true;
         };
         return one(kVcn18) && one(kVcn13);
     }
 
-    /* 3.3 V for the transmitters. The hardware switches them with its clock request; only the permission is ours. */
+    /* 3.3 V for the transmitters. The hardware switches them with its clock request; only the permission is ours. Linux
+     * leaves another voltage behind, and it is only changed while the rail is not permitted. */
     bool radio_rails(Radio radio, bool want) noexcept {
         const bool shared = has(other(radio));
-        const auto one = [&](const Rail &r, uint16_t bits) {
-            if (!want) return bus_.pmic_write(static_cast<uint16_t>(r.enable_set + 2u), bits);
-            return voltage(r) && bus_.pmic_write(r.enable_set, bits) &&
-                   bus_.pmic_write(static_cast<uint16_t>(r.mode_set + 2u), bits) &&
-                   bus_.pmic_update(r.control, kRailLowPower, 0u);
+        const auto forbid = [&](const Rail &r, uint16_t bits) {
+            return rail_write(static_cast<uint16_t>(r.enable_set + 2u), 0xFFFFu, bits);
         };
-        bool ok = true;
-        if (want || !shared || !on_) ok = one(kVcn33a, kRailABits);
-        if (radio == Radio::Wifi) ok = one(kVcn33b, kRailBBits) && ok;
-        if (want) bus_.us(240u);
-        return ok;
+        const auto permit = [&](const Rail &r, uint16_t bits) {
+            return voltage(r) && rail_write(r.enable_set, 0xFFFFu, bits) &&
+                   rail_write(static_cast<uint16_t>(r.mode_set + 2u), 0xFFFFu, bits) &&
+                   rail_write(r.control, kRailLowPower, 0u);
+        };
+        const bool wifi = radio == Radio::Wifi;
+        if (!want) {
+            const bool a = shared || forbid(kVcn33a, kRailABits);
+            return (!wifi || forbid(kVcn33b, kRailBBits)) && a;
+        }
+        if (!shared && (!forbid(kVcn33a, kRailABits) || !permit(kVcn33a, kRailABits))) return false;
+        if (wifi && (!forbid(kVcn33b, kRailBBits) || !permit(kVcn33b, kRailBBits))) return false;
+        bus_.us(kRailSettleUs);
+        return true;
     }
+
+    /* Writes to kPowerControl may be ignored without this, also the ones that switch off what others switched on. */
+    void open_power_registers() noexcept { change(bus_, 0x10006000u, 0xFFFF0001u, 0x0B160001u); }
 
     void pins(bool want) noexcept {
         change(bus_, 0x10005450u, 0xFFFF0000u, want ? 0x11110000u : 0u);
@@ -354,12 +426,12 @@ template <class Bus> class Power {
         const auto set = [&](uint32_t at, uint32_t b, uint32_t tries, uint32_t every, bool level) {
             return poll(bus_, tries, every, [&] { return ((bus_.rd(at) & b) != 0u) == level; });
         };
-        change(bus_, 0x10006000u, 0xFFFF0001u, 0x0B160001u);
+        open_power_registers();
         change(bus_, kHostClock, bit(0), bit(0));
         change(bus_, kPowerControl, bit(2), bit(2));
         if (!set(kPowerStatus, bit(1), 10u, 500u, true)) return "first power switch";
         change(bus_, kPowerControl, bit(3), bit(3));
-        if (!set(0x10006170u, bit(1), 10u, 500u, true)) return "second power switch";
+        if (!set(kPowerStatus2, bit(1), 10u, 500u, true)) return "second power switch";
         change(bus_, kPowerControl, bit(4), 0u);
         bus_.us(1u);
         change(bus_, kPowerControl, bit(1), 0u);
@@ -412,7 +484,8 @@ template <class Bus> class Power {
         if (ok)
             radios_ |= mask(radio);
         else
-            change(bus_, kRadiosOn, mask(radio), 0u), (void)configure_radios();
+            change(bus_, kRadiosOn, mask(radio), 0u), (void)configure_radios(),
+                (void)radio_rails(radio, false);
         release(running);
         return ok;
     }
@@ -569,7 +642,7 @@ template <class Bus> class Power {
                                           {0x394, ~0u, 0x2008}};
 
     Bus &bus_;
-    bool on_ = false;
+    bool on_ = false, left_on_ = false; /* left_on_: the last switch-off did not work */
     uint32_t radios_ = 0u;
     uint32_t wakes_[2] = {};
     uint32_t bus_clocks_ = 0u;

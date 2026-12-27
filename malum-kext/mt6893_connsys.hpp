@@ -73,6 +73,7 @@ template <class Bus> class Subsystem {
     bool firmware_ready() const noexcept { return firmware_ready_; }
 
     bool wake() noexcept {
+        if (!read_bus_state(bus_).on()) return false;
         bus_.wr(kWakeWifi, bus_.rd(kWakeWifi) | 1u);
         const bool awake = poll(bus_, 10u, 1000u, [&] { return (bus_.rd(kSleepStatus) & bit(5)) == 0u; });
         const uint32_t id = awake ? bus_.rd(kInfraId) : 0u;

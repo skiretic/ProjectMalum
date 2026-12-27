@@ -105,9 +105,14 @@ template <class Bus> class Rings {
         return true;
     }
 
-    /* No interrupts, no transfers. False: still busy. */
+    /* No interrupts, no transfers. False: still busy, or out of reach: an access through a closed gate can stop the
+     * whole bus. */
     bool stop() noexcept {
         running_ = false;
+        if (!read_bus_state(bus_).on()) {
+            MT6893_RADIO_LOG(bus_, "DMA out of reach: conn_infra is off or closed\n");
+            return false;
+        }
         for (const uint32_t dma : kDmaEngines)
             bus_.wr(dma + kDmaInterruptEnable, 0u);
         return disable();

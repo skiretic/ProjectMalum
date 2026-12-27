@@ -107,25 +107,26 @@ template <class Bus> class WifiStart {
             return true;
         }
         MT6893_RADIO_LOG(bus_, "Wi-Fi start failed: %s\n", failed);
-        stop();
+        (void)stop();
         return false;
     }
 
-    /* Also after a crash: every wait is bounded, and what does not answer is switched off anyway. */
-    void stop() noexcept {
+    /* Also after a crash: every wait is bounded, and what does not answer is switched off anyway. False: some of it
+     * stays on. */
+    bool stop() noexcept {
         running_ = false;
-        if (!power_.has(Radio::Wifi)) return;
+        if (!power_.has(Radio::Wifi)) return true;
         if (owned_) (void)mcu_.rings().stop();
         owned_ = false;
         processor_off();
-        power_.switch_off(Radio::Wifi);
+        return power_.switch_off(Radio::Wifi);
     }
 
     /* For a subsystem that hangs: no access inside it. Bluetooth is off afterwards too. */
-    void abandon() noexcept {
+    bool abandon() noexcept {
         running_ = owned_ = false;
         mcu_.rings().forget();
-        power_.force_off();
+        return power_.force_off();
     }
 
   private:

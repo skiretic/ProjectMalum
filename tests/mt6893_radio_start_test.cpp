@@ -179,7 +179,8 @@ static int starts() {
         CHECK(m.mcu.ask(Command::Capability, false, {nullptr, 0}, EventId::Capability, answer, sizeof(answer)) > 0);
         CHECK(m.chip.regs[0x18052834] == 8 && m.chip.regs[0x18052830] == 0 && m.chip.top[0x070] == 5);
         CHECK((m.chip.top[0x034] & 0xF000) == 0x6000 && m.chip.top[0x038] >> 23 == 5); /* the trim from the fuses */
-        CHECK(m.chip.pmic_regs[kVcn13.voltage] == 0x407 && m.chip.pmic_regs[kVcn33b.voltage] == 0xD00 && m.chip.permitted(kVcn33b));
+        CHECK(m.chip.pmic_regs[kVcn13.voltage] == 0x400 && m.chip.pmic_regs[kVcn33b.voltage] == 0xD05 &&
+              m.chip.pmic_regs[kVs2Voltage] == 0x35 && m.chip.permitted(kVcn33b));
         for (bool taken : m.chip.semaphore) CHECK(!taken);
         m.wifi.stop();
         CHECK(m.chip.all_off() && !m.chip.bad);
@@ -240,16 +241,56 @@ static int failures() {
     FAILS(m.chip.firmware_status = 1, "firmware refused");
     FAILS(m.chip.firmware_starts = false, "firmware not ready");
     FAILS(m.chip.voltage_sticks = false, "keeps the voltage code");
-    /* Only our rails, only their values. */
+    /* What is not as expected is not touched at all. */
+    for (int i = 0; i < 4; ++i) {
+        Machine m;
+        if (i < 2) m.chip.pmic_regs[kVs2Voltage] = i ? 0x36 : 0x2B;
+        if (i >= 2) m.chip.pmic_regs[i == 2 ? kVcn33a.control : kVcn33b.control] = 1;
+        const auto before = m.chip.pmic_regs;
+        CHECK(!m.wifi.start(m.files, true) && m.chip.text.find("not touched") != std::string::npos && !m.chip.bad);
+        for (const auto &[reg, value] : before) CHECK(m.chip.pmic_regs[reg] == value);
+    }
+    {
+        Machine m; /* a power chip that is busy for a moment */
+        m.chip.pmic_regs[kVs2Voltage] = 0x2C;
+        m.chip.lost_writes = 2;
+        CHECK(m.wifi.start(m.files, true) && m.wifi.stop() && m.chip.all_off() && !m.chip.bad);
+        /* One that is gone when it is time to switch off: said, not hidden, and tried again before the next start. */
+        CHECK(m.wifi.start(m.files, true));
+        m.chip.dead_after = 0;
+        CHECK(!m.wifi.stop() && m.chip.text.find("does not take") != std::string::npos && !m.wifi.start(m.files, true));
+        CHECK(m.chip.text.find("did not go off the last time") != std::string::npos && !m.chip.bad);
+        m.chip.dead_after = -1;
+        CHECK(m.wifi.start(m.files, true) && m.wifi.stop() && m.chip.all_off() && !m.chip.bad);
+    }
+    {
+        Machine m; /* Linux had switched it off, which leaves the permission of VCN33 at 3.5 V */
+        m.chip.pmic_regs[kVcn33a.enable_set] = 0x8060;
+        m.chip.pmic_regs[kVcn33b.enable_set] = 0x8040;
+        CHECK(m.wifi.start(m.files, true) && m.wifi.stop() && m.chip.all_off() && !m.chip.bad);
+    }
+    {
+        Machine m; /* conn_infra keeps its power */
+        CHECK(m.wifi.start(m.files, true));
+        m.chip.powers_down = false;
+        CHECK(!m.wifi.stop() && m.chip.text.find("STAYS ON") != std::string::npos && !m.chip.bad);
+    }
+    {
+        Machine m; /* somebody closed the gates: nothing inside is touched any more */
+        CHECK(m.wifi.start(m.files, true));
+        m.chip.regs[kBusSleepTx] |= 1u << 13;
+        m.chip.power_changed();
+        CHECK(!m.power.wake(Radio::Wifi) && !m.mcu.rings().stop() && m.wifi.stop() && !m.chip.bad && m.chip.all_off());
+    }
+    /* Only our rails, only their values. Never the converter that feeds the processors. */
     std::map<uint32_t, unsigned> allowed;
     for (uint32_t reg = 0; reg < 0x10000; ++reg)
         for (uint16_t value : {0, 1, 2, 3, 0x35, 0x36, 0x40, 0x60, 0xF0, 0x400, 0x500, 0xD00, 0xF00, 0xFFFF})
             for (uint16_t mask : {1, 2, 3, 4, 0x7F, 0xF, 0xF00, 0xF0F, 0xFFFF})
                 allowed[reg] += rail_write_allowed(static_cast<uint16_t>(reg), mask, value);
     std::erase_if(allowed, [](const auto &r) { return !r.second; });
-    CHECK(allowed.size() == 18 && allowed.count(0x18B4) && !allowed.count(0x2010));
-    CHECK(allowed[0x202E] == 1 && allowed[0x1F98] == 1 && allowed[0x1F9C] == 1 && allowed[0x18B4] == 1);
-    CHECK(!rail_write_allowed(0x1BE2, 1, 1) && !rail_write_allowed(0x18B4, 0x7F, 0x36));
+    CHECK(allowed.size() == 17 && !allowed.count(0x18B4) && !allowed.count(0x2010) && !allowed.count(0x188E));
+    CHECK(allowed[0x202E] == 1 && allowed[0x1F98] == 1 && allowed[0x1F9C] == 1 && !rail_write_allowed(0x1BE2, 1, 1));
     return 0;
 }
 
@@ -262,6 +303,7 @@ static int cold_test() {
         m.chip.on_air.push_back(model::Chip::air(6, 120, model::Chip::beacon(bssid, 6)));
         auto test = std::make_unique<ColdTest<ColdChip>>(m.chip);
         CHECK(test->run(m.files, 3) && !m.chip.bad && m.chip.all_off());
+        CHECK(text.find("rail states: VCN13 0 VCN18 0 VCN33 0 0") != std::string::npos);
         CHECK(m.chip.starts == 3 && m.chip.data_parts == 3 * 12 && m.chip.channel_lists == 6 && m.chip.power_tables == 6);
         CHECK(text.find("PASSED, 3 of 3 cold starts") != std::string::npos);
     }
@@ -271,6 +313,12 @@ static int cold_test() {
     m.chip.fail_start = 2;
     auto test = std::make_unique<ColdTest<ColdChip>>(m.chip);
     CHECK(!test->run(m.files, 3) && !m.chip.bad && m.chip.all_off() && text.find("FAILED, 1 of 3") != std::string::npos);
+    Machine n; /* does not go off after the first round */
+    n.chip.on_air.push_back(model::Chip::air(6, 120, model::Chip::beacon({2, 3, 4, 5, 6, 7}, 6)));
+    n.chip.fail_off = 1;
+    auto stuck = std::make_unique<ColdTest<ColdChip>>(n.chip);
+    CHECK(!stuck->run(n.files, 3) && n.chip.starts == 1 && !n.chip.bad);
+    CHECK(n.chip.text.find("no further round") != std::string::npos && n.chip.text.find("cold start 2") == std::string::npos);
     return 0;
 }
 

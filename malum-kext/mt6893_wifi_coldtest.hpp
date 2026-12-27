@@ -16,7 +16,8 @@ template <class Bus> class ColdTest {
     bool run(const WifiFiles &files, unsigned rounds) noexcept {
         if (!silence()) return false;
         MT6893_RADIO_LOG(bus_, "switching off what Linux left\n");
-        power_.force_off();
+        if (!power_.force_off()) return ended(0u, rounds);
+        bus_.ms(kRestMs);
         unsigned good = 0u;
         for (unsigned i = 1u; i <= rounds; ++i) {
             MT6893_RADIO_LOG(bus_, "cold start %u of %u\n", i, rounds);
@@ -24,19 +25,26 @@ template <class Bus> class ColdTest {
             bool ok = start_.start(files, false) && survey_.ask_capability() &&
                       send_settings(bus_, mcu_, files.data, kWorld) && survey_.scan();
             ok = survey_.report() && ok;
-            start_.stop();
+            const bool off = start_.stop();
             const mt6893_connsys::BusState s = mt6893_connsys::read_bus_state(bus_);
             MT6893_RADIO_LOG(bus_, "off: power %#x bus %#x %#x clock %#x\n", s.power, s.rx, s.tx, s.clock);
-            if (!ok) break;
+            if (!off) MT6893_RADIO_LOG(bus_, "it did not go off: no further round\n");
+            if (!ok || !off) break;
             ++good;
-            bus_.ms(50u);
+            bus_.ms(kRestMs);
         }
+        return ended(good, rounds);
+    }
+
+  private:
+    static constexpr uint32_t kRestMs = 50u; /* between off and on; Linux leaves about 20 */
+
+    bool ended(unsigned good, unsigned rounds) noexcept {
         MT6893_RADIO_LOG(bus_, "end: %s, %u of %u cold starts\n", good == rounds ? "PASSED" : "FAILED", good,
                          rounds);
         return good == rounds;
     }
 
-  private:
     /* Linux's DMA must be quiet before its power goes: a transfer cut in the middle can block the bus. */
     bool silence() noexcept {
         mt6893_connsys::Subsystem<Bus> chip(bus_);
@@ -47,7 +55,8 @@ template <class Bus> class ColdTest {
             return true;
         }
         if (chip.stop_dma()) return true;
-        MT6893_RADIO_LOG(bus_, "end: FAILED, the DMA does not stop\n");
+        MT6893_RADIO_LOG(
+            bus_, "end: FAILED, the DMA does not stop. Subsystem and rails stay on, as Linux left them\n");
         return false;
     }
 

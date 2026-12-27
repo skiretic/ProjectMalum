@@ -13,9 +13,13 @@ struct ColdChip : Chip {
     bool idle_loop = true, window_works = true, firmware_starts = true;
     uint8_t patch_status = 0, calibration_status = 0, firmware_status = 0;
     int stuck_semaphore = -1;
-    unsigned fail_start = 0;
+    unsigned fail_start = 0, fail_off = 0; /* the start that hangs; the one that cannot be switched off */
 
     bool voltage_sticks = true;
+    int lost_writes = 0;    /* the power chip refuses this many */
+    int dead_after = -1;    /* and all after this many */
+    bool powers_down = true;
+    uint64_t rail_on_at[2] = {}; /* VCN18, VCN13 */
     std::map<uint16_t, uint16_t> pmic_regs;
     std::vector<uint8_t> firmware_memory = std::vector<uint8_t>(kFirmwareMemoryBytes);
     std::map<uint32_t, uint32_t> top;       /* registers of the radio chip */
@@ -39,15 +43,20 @@ struct ColdChip : Chip {
         regs[0x10007018] = 0x200;
         regs[0x10005450] = 0x00002222; /* somebody else's pins */
         regs[0x10005460] = 0x30000000;
-        pmic_regs[kVcn13.voltage] = 0x0307; /* another voltage, and a fine field that is not ours */
+        pmic_regs[kVs2Voltage] = 0x35;
+        pmic_regs[kVcn13.voltage] = 0x0407; /* as Linux leaves it with Bluetooth on: 1.37 V */
+        pmic_regs[kVcn33a.voltage] = pmic_regs[kVcn33b.voltage] = 0x0F05; /* 3.5 V, and bits that are not ours */
         top[0x02C] = kRadioChipId;
         top[0x134] = 0x00AB00B5; /* conditions 1 and 3 */
     }
 
     /* As Linux leaves it: powered, its firmware running, its DMA too. */
     void left_by_linux() {
-        for (const Rail &r : {kVcn18, kVcn13}) pmic_regs[r.control] = 1;
-        regs[0x10006000] = 0x0B160001;
+        for (const Rail &r : {kVcn18, kVcn13}) pmic_regs[r.control] = 3;
+        pmic_regs[kVcn33a.enable_set] = 0x8060;
+        pmic_regs[kVcn33b.enable_set] = 0x8040;
+        regs[0x10006000] = 0; /* writes to the power switches need the key again */
+        key = true;
         regs[0x10005450] |= 0x11110000;
         regs[0x10005460] = 0x31111111;
         regs[0x10006304] = 0x0D;
@@ -55,6 +64,7 @@ struct ColdChip : Chip {
         regs[kBusSleepRx] = regs[kBusSleepTx] = 0;
         regs[kHostClock] = 1;
         power_changed();
+        key = false;
         released_at = 0;
         regs[0x18001860] = 1;
         regs[kWifiReady] = 3;
@@ -65,24 +75,44 @@ struct ColdChip : Chip {
         value = pmic_regs[reg];
         return pmic;
     }
+    bool takes_write() {
+        if (dead_after == 0) return false;
+        if (dead_after > 0) --dead_after;
+        if (lost_writes > 0) return --lost_writes, false;
+        return pmic;
+    }
     bool pmic_update(uint16_t reg, uint16_t mask, uint16_t value) {
         if (!rail_write_allowed(reg, mask, value)) return wrong("power chip write not allowed", reg), false;
-        if (mask == kSelector && !voltage_sticks) return true;
-        if (pmic) pmic_regs[reg] = static_cast<uint16_t>((pmic_regs[reg] & ~mask) | (value & mask));
-        return pmic;
+        if (!takes_write()) return false;
+        for (const Rail &r : {kVcn13, kVcn33a, kVcn33b})
+            if (reg == r.voltage) {
+                if (r.control == kVcn13.control ? rail(r) : permitted(r)) wrong("voltage changed while the rail is on", reg);
+                if (!voltage_sticks) return true;
+            }
+        for (int i : {0, 1}) {
+            const Rail &r = i ? kVcn13 : kVcn18;
+            if (reg != r.control || !(mask & value & 1)) continue;
+            if (i && (!rail(kVcn18) || now_us() - rail_on_at[0] < 240)) wrong("VCN13 before VCN18 is steady", reg);
+            if (i && pmic_regs[r.voltage] != 0x0400) wrong("VCN13 with another voltage", reg);
+            rail_on_at[i] = now_us();
+        }
+        pmic_regs[reg] = static_cast<uint16_t>((pmic_regs[reg] & ~mask) | (value & mask));
+        return true;
     }
     bool pmic_write(uint16_t reg, uint16_t value) {
         if (!rail_write_allowed(reg, 0xFFFF, value)) return wrong("power chip write not allowed", reg), false;
+        if (!takes_write()) return false;
         for (const Rail &r : {kVcn18, kVcn13, kVcn33a, kVcn33b}) {
-            if (reg == r.enable_set && r.voltage && (pmic_regs[r.voltage] & kSelector) != r.selector && r.control != kVcn13.control)
+            if (reg == r.enable_set && (r.control == kVcn33a.control || r.control == kVcn33b.control) &&
+                (pmic_regs[r.voltage] & r.voltage_mask) != r.voltage_code)
                 wrong("rail permitted before its voltage is right", reg);
             if (reg == r.enable_set) pmic_regs[r.enable_set] |= value;
             if (reg == r.enable_set + 2) pmic_regs[r.enable_set] &= static_cast<uint16_t>(~value);
         }
-        return pmic;
+        return true;
     }
     bool rail(const Rail &r) { return pmic_regs[r.control] & 1; }
-    bool permitted(const Rail &r) { return pmic_regs[r.enable_set] != 0; }
+    bool permitted(const Rail &r) { return (pmic_regs[r.enable_set] & 0x7FFF) != 0; }
 
     /* Everything is as before the first start. */
     bool all_off() {
@@ -91,11 +121,13 @@ struct ColdChip : Chip {
                (regs[0x10006304] & 0x1F) == 0x12 && (regs[0x10007018] & 0x200);
     }
 
+    bool key = false;
     void power_changed() {
         const uint32_t c = regs[0x10006304];
-        const bool rails = rail(kVcn18) && rail(kVcn13), good = power_good && (regs[0x10006000] & 0xFFFF0001) == 0x0B160001;
+        const bool rails = rail(kVcn18) && rail(kVcn13), good = power_good;
         if ((c & 4) && !rails) wrong("power switch without rails", 0x10006304);
-        regs[kPowerStatus] = (c & 4) && good ? 2 : 0;
+        if ((c & 4) && !regs[kPowerStatus] && now_us() - rail_on_at[1] < 240) wrong("power switch before VCN13 is steady", 0x10006304);
+        regs[kPowerStatus] = ((c & 4) && good) || (!powers_down && regs[kPowerStatus]) ? 2 : 0;
         regs[0x10006170] = (c & 8) && good ? 2 : 0;
         const bool runs = (regs[kPowerStatus] & 2) && (regs[0x10006170] & 2) && !(c & 0x12) && (c & 1) &&
                           !(regs[0x10007018] & 0x200);
@@ -173,6 +205,8 @@ struct ColdChip : Chip {
                 bool known = false;
                 for (uint32_t s : shared) known |= s == at;
                 if (!known) return wrong("write to a shared block", at);
+                if (at == 0x10006000) key = (value & 0xFFFF0001) == 0x0B160001;
+                if (at == 0x10006304 && !key) return wrong("power switch without the key", at);
                 regs[at] = value;
             }
             return power_changed();
@@ -203,6 +237,7 @@ struct ColdChip : Chip {
             regs[at] = value;
             if (!run) return;
             ++starts;
+            if (starts == fail_off) powers_down = false;
             if (!wifi_bus()) wrong("processor started without its bus", at);
             if ((regs[0x18003008] >> 20 & 3) != 3) wrong("processor started without bus clocks", at);
             if (regs[0x18001120] != 0x89040000) wrong("processor started without its start address", at);
