@@ -33,6 +33,10 @@ inline constexpr bool write_allowed(Bus bus, uint8_t address, const uint8_t *dat
     return false;
 }
 
+/* After a start without Linux: the timing of every bus here, 100 kHz, and the pins of I2C3. Before the first Session. The
+ * first bootloader has set up the pins of the other two. */
+void set_up_buses() noexcept;
+
 class Session {
   public:
     static constexpr uint32_t kForever = ~0u;
