@@ -41,6 +41,7 @@ int malum_drm_ioctl(int fd, unsigned long request, void *arg) {
     return mf_devinfo_ioctl(fd, request, arg);
 }
 
+#ifndef MALUM_G77_METAL /* the Mali's are in g77/mfv9_device.c */
 bool mf_device_init(struct mf_device *dev, const struct mf_backend_ops *ops, void *backend) {
     memset(dev, 0, sizeof(*dev));
     dev->ops = ops;
@@ -73,6 +74,7 @@ void mf_device_finish(struct mf_device *dev) {
     free(dev->devinfo);
     memset(dev, 0, sizeof(*dev));
 }
+#endif
 
 /* Shaders are compiled (and their code uploaded) on several threads at once,
  * outside the callers' locks: the back ends' allocation bookkeeping is

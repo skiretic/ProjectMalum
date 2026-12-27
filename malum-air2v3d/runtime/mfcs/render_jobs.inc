@@ -409,6 +409,23 @@ static enum mf_format rp_zs_format(uint32_t depth_fmt, uint32_t stencil_fmt) {
     return MF_FORMAT_D24S8; /* Depth24Unorm_Stencil8, Stencil8 */
 }
 
+#ifdef MALUM_G77_METAL
+/* Stencil is stored in rows here; with depth, depth is in the first half of the image. */
+uint32_t mfrp_zs_pitch(uint32_t width, uint32_t height) {
+    return width && height ? 2 * ((width * 4 + 63) & ~63u) : 0;
+}
+uint32_t mfrp_s8_pitch(uint32_t width, uint32_t height) {
+    return width && height ? (width + 63) & ~63u : 0;
+}
+void mfrp_s8_move(void *image, uint32_t width, uint32_t height, uint32_t x, uint32_t y, uint32_t w,
+                  uint32_t h, void *rows, uint32_t pitch, int load) {
+    const uint32_t stride = mfrp_s8_pitch(width, height);
+    for (uint32_t i = 0; i < h; i++) {
+        uint8_t *in = (uint8_t *)image + (size_t)(y + i) * stride + x, *row = (uint8_t *)rows + (size_t)i * pitch;
+        memcpy(load ? row : in, load ? in : row, w);
+    }
+}
+#else
 /* Depth32Float_Stencil8 has no packed V3D load/store format. Within
  * each driver-owned image the first half holds D32F rows and the second
  * holds UIF S8. Raster S8 loads can stall on a narrow final tile. Keep
@@ -444,6 +461,7 @@ void mfrp_s8_move(void *image, uint32_t width, uint32_t height, uint32_t x, uint
     else
         v3d_store_tiled_image(image, s.stride, rows, pitch, tiling, 1, padded, &box);
 }
+#endif
 
 void mfcs_bind_depth_plane(struct mfcs_texture *tex) {
     /* Each mip starts with D32F. Preserve its offset past all preceding

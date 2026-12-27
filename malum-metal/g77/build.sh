@@ -51,8 +51,8 @@ backend() { # options
   local f SAN="$SAN $*"
   for f in shader compute render job device present; do cc mfv9_$f "$G/mfv9_$f.c" $SAN $WARN; done
   cc air2mali "$G/air2mali.c" $SAN $WARN -Wno-unused-function
-  # buffers and statistics are the V3D device's; its two functions for the chip itself are ours
-  cc v3d_device "$MM/v3d/mfv3d_device.c" $SAN -w -Dmf_device_init=mf_v3d_device_init -Dmf_device_finish=mf_v3d_device_finish
+  # buffers and statistics are the V3D device's
+  cc v3d_device "$MM/v3d/mfv3d_device.c" $SAN -w -DMALUM_G77_METAL
   cc iokit "$MM/v3d/mfv3d_iokit.c" $SAN -w -DMALUM_G77_METAL
   cc offline "$MM/v3d/mfv3d_offline.c" $SAN -w
   cc mfws "$MM/compositor/mfws.c" $SAN -w
@@ -80,8 +80,8 @@ for t; do
     FLAGS=(-O2 -mcpu=cortex-a76 -mmacosx-version-min=15.0 -isysroot "$(xcrun --sdk macosx --show-sdk-path)" -DNDEBUG
            "-DMALUM_GRAPHICS_DIAGNOSTICS=${MALUM_GRAPHICS_DIAGNOSTICS:-0}" -Wno-macro-redefined -fno-math-errno -fno-trapping-math -fno-common)
     SAN= backend "${FLAGS[@]}"
-    cc no_air "$G/no_air.c" $WARN "${FLAGS[@]}"
-    rm -f "$O/libg77.a"; ar rcs "$O/libg77.a" $(objects "${BACKEND[@]}" no_air)
+    air "${FLAGS[@]}"
+    rm -f "$O/libg77.a"; ar rcs "$O/libg77.a" $(objects "${BACKEND[@]}")
     for f in "${LIBS[@]}"; do case "$f" in */genxml/*) ;; *) echo "$f" ;; esac; done > "$O/plugin.libs" ;; # not the job decoder
   qemu)
     SAN= cc nir_exec_fast "$T/nir_exec.c" -Wall -Wno-gnu-variable-sized-type-not-at-end -O3

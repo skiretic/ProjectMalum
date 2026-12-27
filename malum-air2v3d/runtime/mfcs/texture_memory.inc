@@ -350,6 +350,21 @@ static nir_def *address(nir_builder *b, nir_def *i, nir_def *n, unsigned mode, n
     }
 }
 
+/* of a format that is not an integer one */
+static unsigned fmt_channels(const struct fmt_desc *f) {
+    switch (f->id) {
+    case F_R8:
+    case F_R16F:
+    case F_R32F:
+    case F_R16UN: return 1;
+    case F_RG8:
+    case F_RG16F:
+    case F_RG32F:
+    case F_RG16UN: return 2;
+    case F_SNORM: return f->nc;
+    default: return 4;
+    }
+}
 static nir_def *border_color(nir_builder *b, const struct fmt_desc *f, const struct sampler_key *s) {
     if (fmt_is_int(f)) {
         const bool bc = s->addr_s == MFCS_ADDR_CLAMP_BORDER || s->addr_t == MFCS_ADDR_CLAMP_BORDER;
@@ -358,7 +373,9 @@ static nir_def *border_color(nir_builder *b, const struct fmt_desc *f, const str
                              rgb || (bc && s->border == MFCS_BORDER_OPAQUE_BLACK) || !f->has_alpha);
     }
     if (s->addr_s == MFCS_ADDR_CLAMP_BORDER || s->addr_t == MFCS_ADDR_CLAMP_BORDER) {
-        if (s->border == MFCS_BORDER_OPAQUE_WHITE) return nir_imm_vec4(b, 1, 1, 1, 1);
+        if (s->border == MFCS_BORDER_OPAQUE_WHITE) /* white in the channels that the format has */
+            return nir_imm_vec4(b, f->id != F_A8, f->id != F_A8 && fmt_channels(f) > 1,
+                                f->id != F_A8 && fmt_channels(f) > 2, 1);
         if (s->border == MFCS_BORDER_OPAQUE_BLACK) return nir_imm_vec4(b, 0, 0, 0, 1);
     }
     /* transparent black; formats without alpha read alpha 1 (Metal) */
