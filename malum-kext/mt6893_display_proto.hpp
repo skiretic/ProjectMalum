@@ -101,6 +101,43 @@ struct Damage {
     }
 };
 
+/* The last landscape picture, kept in cached memory. WindowServer hands over a whole picture although little of it is
+ * new, and usually names no dirty rectangle. Comparing costs far less than turning: cached reads against writes to a
+ * panel buffer that cannot be cached. The panel is then turned from here, so WindowServer's surface is free early. */
+struct LastPicture {
+    uint32_t *pixels; /* kWidth x kHeight, 8-byte aligned; its content does not matter at first */
+
+    static constexpr int32_t kBand = 16; /* rows that share one rectangle */
+
+    /* Take over `within` of a picture whose row y is row(y): kWidth pixels, 8-byte aligned. Returns what has changed. */
+    template <class Row> Damage update(Rect within, Row row) noexcept {
+        Damage changed;
+        within = clip(within, static_cast<int32_t>(kWidth), static_cast<int32_t>(kHeight));
+        const int32_t left = within.x & ~1, right = (within.x + within.width + 1) & ~1; /* kWidth is even */
+        Rect band{};
+        for (int32_t y = within.y; y < within.y + within.height; ++y) {
+            if (band.width && y % kBand == 0) {
+                changed.add(band);
+                band = {};
+            }
+            const auto *from = reinterpret_cast<const uint64_t *>(row(y));
+            auto *to = reinterpret_cast<uint64_t *>(pixels + static_cast<uint32_t>(y) * kWidth);
+            int32_t a = left / 2, b = right / 2;
+            while (a < b && from[a] == to[a])
+                ++a;
+            if (a == b) continue;
+            while (from[b - 1] == to[b - 1])
+                --b;
+            for (int32_t i = a; i < b; ++i)
+                to[i] = from[i];
+            const Rect line{2 * a, y, 2 * (b - a), 1};
+            band = band.width ? both(band, line) : line;
+        }
+        if (band.width) changed.add(band);
+        return changed;
+    }
+};
+
 /* ---- registers, as offsets from 0x14000000 ---- */
 
 inline constexpr uint32_t kOvl0 = 0x0000u, kOvl0_2l = 0x1000u, kRdma0 = 0x3000u, kRegsSize = 0x4000u;

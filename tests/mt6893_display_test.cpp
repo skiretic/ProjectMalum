@@ -176,6 +176,40 @@ void test_cursor_picture() {
     CHECK(c.draw(image, {0, 0, 2, 2}, 100000, 100000) == CursorPicture::changed && c.width == int32_t(kCursorSide));
 }
 
+void test_last_picture() {
+    std::mt19937 rng(3);
+    std::vector<uint64_t> kept(kWidth * kHeight / 2), source((kWidth + 10u) * kHeight / 2);
+    auto *s = reinterpret_cast<uint32_t *>(source.data()), *k = reinterpret_cast<uint32_t *>(kept.data());
+    LastPicture last{k};
+    const Rect all{0, 0, int32_t(kWidth), int32_t(kHeight)};
+    const auto row = [&](int32_t y) { return s + uint32_t(y) * (kWidth + 10u); };
+    CHECK(!last.update(all, row).count);
+    for (int round = 0; round < 60; ++round) {
+        std::vector<uint8_t> want(kWidth * kHeight);
+        for (unsigned n = 1u + rng() % 5u; n; --n) {
+            const uint32_t x = rng() % kWidth, y = rng() % kHeight;
+            for (uint32_t j = y; j < std::min(kHeight, y + 1u + rng() % 30u); ++j)
+                for (uint32_t i = x; i < std::min(kWidth, x + 1u + rng() % 60u); ++i) {
+                    row(int32_t(j))[i] ^= 1u + rng() % 9u;
+                    want[j * kWidth + i] = row(int32_t(j))[i] != k[j * kWidth + i];
+                }
+        }
+        const Damage d = last.update(all, row);
+        for (uint32_t y = 0; y < kHeight; ++y)
+            CHECK(!std::memcmp(k + y * kWidth, row(int32_t(y)), kWidth * 4u));
+        for (uint32_t i = 0; i < d.count; ++i)
+            for (int32_t y = d.rects[i].y; y < d.rects[i].y + d.rects[i].height; ++y)
+                std::memset(&want[uint32_t(y) * kWidth + uint32_t(d.rects[i].x)], 0, size_t(d.rects[i].width));
+        CHECK(std::find(want.begin(), want.end(), 1) == want.end());
+        CHECK(!last.update(all, row).count);
+    }
+    row(100)[333] ^= 1u; // one pixel: a tiny rectangle
+    row(500)[333] ^= 1u; // outside of what is looked at
+    const Damage d = last.update({0, 0, int32_t(kWidth), 200}, row);
+    CHECK(d.count == 1u && d.pixels() == 2 && d.rects[0].y == 100 && d.rects[0].x == 332);
+    CHECK(last.update(all, row).count == 1u);
+}
+
 void test_scanout() {
     Model m;
     Scanout<Model> s;
@@ -307,6 +341,7 @@ int main() {
     test_damage();
     test_swap_record();
     test_cursor_picture();
+    test_last_picture();
     test_scanout();
     std::puts("mt6893 display: PASS");
 }

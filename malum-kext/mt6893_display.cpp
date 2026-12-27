@@ -4,7 +4,7 @@
  * Who runs what:
  *   - WindowServer's thread, in show(): hands a picture over. It waits only while the picture before it is still being
  *     copied.
- *   - copier(): turns what changed into the hidden buffer and asks for a flip. Also tells clients about shown swaps.
+ *   - copier(): compares with the last picture, turns what changed into the hidden buffer and asks for a flip. Also tells clients about shown swaps.
  *   - The frame interrupt of RDMA0: writes the registers. Without a working interrupt, or without the hardware (QEMU,
  *     where the "registers" are a page of RAM that a test tool reads), frame_thread() does the same.
  * g_lock is a spin lock with interrupts off. It guards g_scanout and everything in State. */
@@ -21,7 +21,7 @@ namespace {
 constexpr uint32_t kFrameUs = 16642u;
 constexpr uint32_t kLateUs = 100000u; /* no frame end for this long: the interrupt is missing, or the stream stands */
 constexpr uint32_t kPollUs = 1000u;
-constexpr uint32_t kScratchPitch = kWidth * 4u;
+constexpr uint32_t kLastPitch = kWidth * 4u;
 constexpr uint32_t kBgra = 0x42475241u, kRgba16f = 0x52476841u; /* 'BGRA', 'RGhA' */
 
 struct Told {
@@ -37,7 +37,8 @@ struct State {
     IOService *node;
     ShownFn shown;
     uint8_t *panel;     /* the three framebuffers, write-combined */
-    uint32_t *scratch;  /* a landscape picture, for formats that need converting */
+    LastPicture last;
+    uint64_t *line; /* one converted row */
     CursorPicture *shape;
     IOLock *cursor_lock; /* move_cursor() is not reentrant */
     MmioRegion ram_log; /* the once-a-second look at the display in cave.S, taken over */
@@ -47,10 +48,11 @@ struct State {
     bool copying;
     uint32_t picture_id;
     Damage missed[kBuffers];
+    bool whole_next; /* nothing of the desktop is on the panel yet */
     Told *told; /* kTold of them */
     uint32_t told_count;
     uint64_t frame_time;
-    uint64_t pictures, whole, pixels, moves, shapes, late, turn_us;
+    uint64_t pictures, whole, pixels, moves, shapes, late, same, compare_us, turn_us;
     uint32_t report_s; /* malum_display_stats=SECONDS: print the load that often */
     uint32_t events; /* changes with everything a thread may wait for */
 };
@@ -173,41 +175,45 @@ uint32_t half_to_8(uint16_t h) noexcept {
     return (mantissa * 255u + (1u << (shift - 1u))) >> shift;
 }
 
-/* Into the landscape scratch picture: `r` of the screen, from any part of the surface. */
-void convert(const Picture &p, Rect r) noexcept {
-    for (int32_t y = r.y; y < r.y + r.height; ++y) {
-        const uint32_t sy = static_cast<uint32_t>(p.source.y) +
-                            static_cast<uint32_t>(y) * static_cast<uint32_t>(p.source.height) / kHeight;
-        const uint8_t *row = p.image.pixels + static_cast<uint64_t>(sy) * p.image.pitch;
-        uint32_t *out = g.scratch + static_cast<uint32_t>(y) * kWidth;
-        for (int32_t x = r.x; x < r.x + r.width; ++x) {
-            const uint32_t sx = static_cast<uint32_t>(p.source.x) +
-                                static_cast<uint32_t>(x) * static_cast<uint32_t>(p.source.width) / kWidth;
-            if (p.format == kBgra) {
-                out[x] = reinterpret_cast<const uint32_t *>(row)[sx];
-            } else {
-                const auto *h = reinterpret_cast<const uint16_t *>(row) + 4u * sx;
-                out[x] = 0xFF000000u | half_to_8(h[0]) << 16 | half_to_8(h[1]) << 8 | half_to_8(h[2]);
-            }
+/* Row y of the screen in the panel's format, from any part of the surface. */
+const uint32_t *converted_row(const Picture &p, int32_t y) noexcept {
+    const uint32_t sy = static_cast<uint32_t>(p.source.y) +
+                        static_cast<uint32_t>(y) * static_cast<uint32_t>(p.source.height) / kHeight;
+    const uint8_t *row = p.image.pixels + static_cast<uint64_t>(sy) * p.image.pitch;
+    auto *out = reinterpret_cast<uint32_t *>(g.line);
+    for (uint32_t x = 0u; x < kWidth; ++x) {
+        const uint32_t sx = static_cast<uint32_t>(p.source.x) + x * static_cast<uint32_t>(p.source.width) / kWidth;
+        if (p.format == kBgra) {
+            out[x] = reinterpret_cast<const uint32_t *>(row)[sx];
+        } else {
+            const auto *h = reinterpret_cast<const uint16_t *>(row) + 4u * sx;
+            out[x] = 0xFF000000u | half_to_8(h[0]) << 16 | half_to_8(h[1]) << 8 | half_to_8(h[2]);
         }
     }
+    return out;
 }
 
 bool one_to_one(const Picture &p) noexcept {
     return p.source.width == static_cast<int32_t>(kWidth) && p.source.height == static_cast<int32_t>(kHeight);
 }
 
-void copy(const Picture &p, uint32_t buffer, const Damage &damage) noexcept {
-    const bool direct = p.format == kBgra && one_to_one(p) && (p.image.pitch & 7u) == 0u && (p.source.x & 1) == 0;
-    rotation turn{g.scratch, g.panel + kBufferAt[buffer], kScratchPitch, kPanelPitch, kWidth, kHeight};
-    if (direct) {
-        turn.picture = p.image.pixels + static_cast<uint64_t>(p.source.y) * p.image.pitch + static_cast<uint32_t>(p.source.x) * 4u;
-        turn.picture_pitch = p.image.pitch;
-    }
+/* Keep the picture, and find out what is new in it. */
+Damage take_over(const Picture &p) noexcept {
+    const Rect all{0, 0, static_cast<int32_t>(kWidth), static_cast<int32_t>(kHeight)};
+    const Rect within = p.has_dirty && one_to_one(p) ? p.dirty : all;
+    if (p.format == kBgra && one_to_one(p) && !(p.image.pitch & 7u) && !(p.source.x & 1))
+        return g.last.update(within, [&](int32_t y) {
+            return p.image.pixels + static_cast<uint64_t>(p.source.y + y) * p.image.pitch +
+                   static_cast<uint32_t>(p.source.x) * 4u;
+        });
+    return g.last.update(within, [&](int32_t y) { return converted_row(p, y); });
+}
+
+void turn(uint32_t buffer, const Damage &damage) noexcept {
+    const rotation to{g.last.pixels, g.panel + kBufferAt[buffer], kLastPitch, kPanelPitch, kWidth, kHeight};
     for (uint32_t i = 0u; i < damage.count; ++i) {
         const Rect r = damage.rects[i];
-        if (!direct) convert(p, r);
-        rotate_rect(&turn, static_cast<uint32_t>(r.x), static_cast<uint32_t>(r.y), static_cast<uint32_t>(r.width),
+        rotate_rect(&to, static_cast<uint32_t>(r.x), static_cast<uint32_t>(r.y), static_cast<uint32_t>(r.width),
                     static_cast<uint32_t>(r.height));
     }
     __asm__ volatile("dsb sy" ::: "memory");
@@ -231,12 +237,13 @@ void tell_shown() noexcept {
 
 /* What the last seconds cost. A still screen should print zeros. */
 void report_load() noexcept {
-    static uint64_t at, pictures, whole, pixels, moves, shapes, turn_us;
+    static uint64_t at, pictures, whole, pixels, moves, shapes, same, compare_us, turn_us;
     const uint64_t now = now_usec();
     if (!g.report_s || now - at < g.report_s * 1000000ull) return;
-    klog("[MT6893-DISP] %llu s: %llu pictures (%llu without a dirty rectangle), %llu kpixels turned in %llu us, pointer %llu moves %llu shapes, late %llu\n",
-         (now - at) / 1000000u, g.pictures - pictures, g.whole - whole, (g.pixels - pixels) / 1000u, g.turn_us - turn_us,
-         g.moves - moves, g.shapes - shapes, g.late);
+    klog("[MT6893-DISP] %llu s: %llu pictures (%llu without a dirty rectangle, %llu with nothing new) compared in %llu "
+         "us, %llu kpixels turned in %llu us, pointer %llu moves %llu shapes, late %llu\n",
+         (now - at) / 1000000u, g.pictures - pictures, g.whole - whole, g.same - same, g.compare_us - compare_us,
+         (g.pixels - pixels) / 1000u, g.turn_us - turn_us, g.moves - moves, g.shapes - shapes, g.late);
     at = now;
     pictures = g.pictures;
     whole = g.whole;
@@ -244,6 +251,27 @@ void report_load() noexcept {
     moves = g.moves;
     shapes = g.shapes;
     turn_us = g.turn_us;
+    same = g.same;
+    compare_us = g.compare_us;
+}
+
+/* The picture is copied: swaps up to it are on the glass with the next frame, and show() may return. */
+void finish_locked() noexcept {
+    for (uint32_t i = 0u; i < g.told_count; ++i)
+        g.told[i].waits_for_copy = false;
+    ++g.pictures;
+    g.copying = false;
+    changed_locked();
+}
+
+/* A buffer to draw into. While both are in use, one is on screen and the other waits for the end of the frame. */
+int32_t take_buffer() noexcept {
+    int32_t buffer = -1;
+    if (wait_for(kLateUs, [&] { return (buffer = g_scanout.free_buffer()) >= 0; })) return buffer;
+    Guard guard; /* the stream stands still or its interrupt is lost: nobody else will write the registers */
+    ++g.late;
+    (void)g_scanout.commit();
+    return g_scanout.free_buffer();
 }
 
 void copier(void *) noexcept {
@@ -263,33 +291,34 @@ void copier(void *) noexcept {
             Guard guard;
             if (!g.copying) continue;
         }
-        /* Both buffers in use: one is on screen and the other waits for the end of the frame. */
-        int32_t buffer = -1;
-        if (!wait_for(kLateUs, [&] { return (buffer = g_scanout.free_buffer()) >= 0; })) {
-            Guard guard; /* the stream stands still or its interrupt is lost: nobody else will write the registers */
-            ++g.late;
-            (void)g_scanout.commit();
-            buffer = g_scanout.free_buffer();
-        }
-        Damage damage;
-        {
-            Guard guard;
-            damage = g.missed[buffer];
-            g.missed[buffer] = Damage{};
-        }
         const uint64_t started = now_usec();
-        copy(g.picture, static_cast<uint32_t>(buffer), damage);
-        g.turn_us += now_usec() - started;
+        const Damage changed = take_over(g.picture);
         g.picture.release(g.picture.surface, g.picture.mapping);
-        {
+        const uint64_t compared = now_usec();
+        g.compare_us += compared - started;
+        const bool same = !changed.count && !g.whole_next;
+        g.whole_next = false;
+        if (same) { /* nothing to turn; the swap counts as shown with the next frame */
+            Guard guard;
+            finish_locked();
+            ++g.same;
+        } else {
+            Damage damage;
+            const int32_t buffer = take_buffer();
+            {
+                Guard guard;
+                for (auto &d : g.missed)
+                    d.join(changed);
+                damage = g.missed[buffer];
+                g.missed[buffer] = Damage{};
+            }
+            const uint64_t ready = now_usec();
+            turn(static_cast<uint32_t>(buffer), damage);
+            g.turn_us += now_usec() - ready;
             Guard guard;
             g_scanout.flip(buffer);
-            for (uint32_t i = 0u; i < g.told_count; ++i)
-                g.told[i].waits_for_copy = false;
-            ++g.pictures;
             g.pixels += static_cast<uint64_t>(damage.pixels());
-            g.copying = false;
-            changed_locked();
+            finish_locked();
         }
         wake();
     }
@@ -362,17 +391,20 @@ bool start(ShownFn shown) noexcept {
         return false;
     }
     g.panel = map_panel(place[2]);
-    g.scratch = static_cast<uint32_t *>(kpi_IOMallocData(static_cast<size_t>(kScratchPitch) * kHeight));
+    g.last.pixels = static_cast<uint32_t *>(kpi_IOMallocData(static_cast<size_t>(kLastPitch) * kHeight));
+    g.line = static_cast<uint64_t *>(kpi_IOMallocData(kLastPitch));
     g.shape = static_cast<CursorPicture *>(kpi_IOMallocData(sizeof(CursorPicture)));
     g.cursor_lock = kpi_IOLockAlloc();
     g.told = static_cast<Told *>(kpi_IOMallocData(kTold * sizeof(Told)));
-    if (!g.panel || !g.scratch || !g.shape || !g.cursor_lock || !g.told) {
+    if (!g.panel || !g.last.pixels || !g.line || !g.shape || !g.cursor_lock || !g.told) {
         klog("[MT6893-DISP] off: no memory\n");
         return false;
     }
     mem_zero(g.shape, sizeof(CursorPicture));
     g.shown = shown;
     if (!kpi_PE_parse_boot_argn("malum_display_stats", &g.report_s, sizeof(g.report_s))) g.report_s = 0u;
+    mem_zero(g.last.pixels, static_cast<size_t>(kLastPitch) * kHeight);
+    g.whole_next = true;
     for (auto &d : g.missed)
         d.all();
     if (place[4] && g.ram_log.map(place[4], kHostPageSize)) {
@@ -420,22 +452,14 @@ IOReturn show(const Picture &picture, const Shown &swap) noexcept {
         picture.release(picture.surface, picture.mapping);
         return g.started ? kIOReturnUnsupported : kIOReturnNotReady;
     }
-    Damage damage;
-    if (picture.has_dirty && one_to_one(picture))
-        damage.add(picture.dirty);
-    else
-        damage.all();
-    bool taken = false;
     const auto take = [&] {
         if (g.copying) return false;
         g.picture = picture;
         if (!picture.has_dirty) ++g.whole;
         g.copying = true;
-        for (auto &d : g.missed)
-            d.join(damage);
         remember_locked(swap, true);
         changed_locked();
-        return taken = true;
+        return true;
     };
     if (!wait_for(1000000u, take)) {
         picture.release(picture.surface, picture.mapping);
