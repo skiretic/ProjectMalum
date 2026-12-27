@@ -208,10 +208,32 @@ wdt_switch:
     adrp    x4, core_switches
     add     x4, x4, #:lo12:core_switches
     add     x4, x4, x3, lsl #6
-    ldr     x5, [x4]
+    ldp     x5, x6, [x4]                /* switches, loops timed */
     add     x5, x5, #1
     str     x5, [x4]
-    adrp    x3, g_pl011_base
+    cmp     x6, #8
+    b.hs    12f
+    /* The core's speed with MMU and caches on: 2048 * 64 additions, each waiting for the one before, about 0.1 ms.
+     * The shortest of eight counts, so that a cold cache or a slow start does not. */
+    add     x6, x6, #1
+    str     x6, [x4, #8]
+    mov     x7, #2048
+    isb
+    mrs     x5, cntvct_el0
+11: .rept   64
+    add     x8, x8, #1
+    .endr
+    subs    x7, x7, #1
+    b.ne    11b
+    isb
+    mrs     x6, cntvct_el0
+    sub     x6, x6, x5
+    ldr     x5, [x4, #16]
+    cbz     x5, 13f
+    cmp     x6, x5
+    b.hs    12f
+13: str     x6, [x4, #16]
+12: adrp    x3, g_pl011_base
     ldr     x3, [x3, #:lo12:g_pl011_base]
     cbz     x3, 1f
     ldr     x4, [x3, #RL_WDT_VA]
@@ -229,8 +251,10 @@ wdt_switch:
     adrp    x7, core_switches
     add     x7, x7, #:lo12:core_switches
     mov     w8, #8
-9:  ldr     x9, [x7], #64
+9:  ldr     x10, [x7, #16]
+    ldr     x9, [x7], #64
     str     x9, [x5, #0x1c0]            /* CORE_RECORD(core)[CR_SWITCHES] */
+    str     x10, [x5, #0x1d8]           /* CR_LOOP */
     add     x5, x5, #0x100
     subs    w8, w8, #1
     b.ne    9b

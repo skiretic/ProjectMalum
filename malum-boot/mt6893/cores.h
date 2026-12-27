@@ -26,8 +26,11 @@ enum {
     CR_ID_COUNT = 12,
     CR_CLOCK = CR_ID + CR_ID_COUNT, /* what the clock firmware says: see clock_state() */
     CR_SWITCHES,                    /* thread switches so far, updated once a second by cave.S */
-    CR_OFFSET                       /* counter_offset(), COUNTERS_UNREAD while it is being read */
+    CR_OFFSET,                      /* counter_offset(), COUNTERS_UNREAD while it is being read */
+    CR_CYCLES_KHZ,                  /* the clock by the cycle counter, 0 if that does not run */
+    CR_LOOP                         /* timer ticks for CORE_LOOP additions inside the running kernel, by cave.S */
 };
+#define CORE_LOOP (2048u * 64u)
 enum { CORE_ARRIVED = 1, CORE_MEASURED, CORE_CLOCKED, CORE_LEFT, CORE_REFUSED };
 #define COUNTERS_UNREAD (1UL << 63)
 
@@ -104,6 +107,22 @@ static inline uint32_t clock_row(uint64_t sram, uint32_t cluster, uint64_t mhz) 
     for (uint32_t i = 0; i < CLOCK_ROWS; ++i)
         if ((clock_read(sram, CLOCK_TABLE(cluster) + i * 4) & 0xffff) <= mhz) return i;
     return CLOCK_KEEP;
+}
+
+/* The cycle counter against the timer over 1 ms, whatever the core does meanwhile. The A78 does not cache instructions while
+ * its MMU is off, and measure_khz() then sees the memory, not the core. The counter is left as it was. */
+static inline uint64_t measure_cycles_khz(uint64_t freq) {
+    uint64_t control, enabled, filter, c0, c1, t0, t1;
+    __asm__ volatile("mrs %0, pmcr_el0\n mrs %1, pmcntenset_el0\n mrs %2, pmccfiltr_el0" : "=r"(control), "=r"(enabled), "=r"(filter));
+    __asm__ volatile("msr pmccfiltr_el0, xzr\n msr pmcntenset_el0, %0\n msr pmcr_el0, %1\n isb" ::
+                     "r"(1UL << 31), "r"((control & ~(1UL << 3)) | 1UL << 6 | 1UL));   /* every cycle, 64 bits, on */
+    t0 = ticks();
+    __asm__ volatile("mrs %0, pmccntr_el0" : "=r"(c0));
+    do t1 = ticks(); while (t1 - t0 < freq / 1000);
+    __asm__ volatile("mrs %0, pmccntr_el0" : "=r"(c1));
+    __asm__ volatile("msr pmcr_el0, %0\n msr pmccfiltr_el0, %1\n isb" :: "r"(control & ~6UL), "r"(filter));
+    if (!(enabled >> 31 & 1)) __asm__ volatile("msr pmcntenclr_el0, %0\n isb" :: "r"(1UL << 31));
+    return (c1 - c0) * freq / (t1 - t0) / 1000;
 }
 
 /* The clock of the core that runs this. Each addition waits for the one before it, on every core one cycle. Needs the
