@@ -7,9 +7,9 @@
  *
  * Beyond mt6893_connsys.hpp, Bus has
  *   bool pmic_read(uint16_t reg, uint16_t &value);              the MT6359 power chip
- *   bool pmic_update(uint16_t reg, uint16_t mask, uint16_t value);
+ *   bool pmic_update(uint16_t expected, uint16_t reg, uint16_t mask, uint16_t value);   only if it still reads as expected
  *   bool pmic_write(uint16_t reg, uint16_t value);              for registers that set or clear the written bits
- * and must refuse whatever rail_write_allowed() refuses. */
+ * and must refuse whatever radio_write() of mt6893_pmic.hpp refuses. */
 
 #include "mt6893_connsys.hpp"
 
@@ -45,23 +45,6 @@ inline constexpr uint16_t kVs2Voltage = 0x18B4u, kVs2Mask = 0x7Fu, kVs2Lowest = 
 inline constexpr uint16_t kCommonBits = 0xF0u, kRailABits = 0x60u, kRailBBits = 0x40u;
 inline constexpr uint16_t kRailEnable = 1u, kRailLowPower = 2u;
 inline constexpr uint32_t kRailSettleUs = 240u;
-
-/* What this driver may write to the power chip, which also feeds the processors and memory. */
-inline constexpr bool rail_write_allowed(uint16_t reg, uint16_t mask, uint16_t value) noexcept {
-    const auto common = [&](const Rail &r) {
-        return (reg == r.control && mask != 0u && (mask & ~(kRailEnable | kRailLowPower)) == 0) ||
-               ((reg == r.enable_set || reg == r.mode_set + 2u) && value == kCommonBits);
-    };
-    const auto radio = [&](const Rail &r, uint16_t bits) {
-        return (reg == r.control && mask == kRailLowPower && value == 0u) ||
-               ((reg == r.enable_set || reg == r.enable_set + 2u || reg == r.mode_set + 2u) && value == bits);
-    };
-    const auto voltage = [&](const Rail &r) {
-        return reg == r.voltage && mask == r.voltage_mask && value == r.voltage_code;
-    };
-    return common(kVcn18) || common(kVcn13) || radio(kVcn33a, kRailABits) || radio(kVcn33b, kRailBBits) ||
-           voltage(kVcn13) || voltage(kVcn33a) || voltage(kVcn33b);
-}
 
 /* --- tables --- */
 
@@ -310,7 +293,9 @@ template <class Bus> class Power {
     /* The power chip may be busy with others. A write that is lost must not go unnoticed. */
     bool rail_write(uint16_t reg, uint16_t mask, uint16_t value) noexcept {
         for (unsigned i = 0u; i < 3u; ++i) {
-            if (mask == 0xFFFFu ? bus_.pmic_write(reg, value) : bus_.pmic_update(reg, mask, value))
+            uint16_t now = 0u;
+            if (mask == 0xFFFFu ? bus_.pmic_write(reg, value)
+                                : bus_.pmic_read(reg, now) && bus_.pmic_update(now, reg, mask, value))
                 return true;
             bus_.ms(2u);
         }
@@ -355,8 +340,12 @@ template <class Bus> class Power {
         if ((now & r.voltage_mask) == r.voltage_code) return true;
         MT6893_RADIO_LOG(bus_, "rail %#x: voltage code %#x -> %#x\n", r.control, now & r.voltage_mask,
                          r.voltage_code);
-        if (!rail_write(r.voltage, r.voltage_mask, r.voltage_code) || !bus_.pmic_read(r.voltage, now))
+        /* Only on top of the value that was looked at: the other bits of this register are a regulator's too. */
+        if (!bus_.pmic_update(now, r.voltage, r.voltage_mask, r.voltage_code)) {
+            MT6893_RADIO_LOG(bus_, "rails: the power chip does not take the voltage of %#x\n", r.control);
             return false;
+        }
+        if (!bus_.pmic_read(r.voltage, now)) return false;
         if ((now & r.voltage_mask) == r.voltage_code) return true;
         MT6893_RADIO_LOG(bus_, "rail %#x keeps the voltage code %#x\n", r.control, now);
         return false;

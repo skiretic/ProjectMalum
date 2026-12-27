@@ -1,6 +1,7 @@
 /* mt6893_connsys_model.hpp's chip from the state without power: rails, power switches, bus gates, semaphores, the radio
  * chip behind its serial link, the Wi-Fi processor and its loader. */
 #pragma once
+#include "mt6893_pmic.hpp"
 #include "mt6893_connsys_model.hpp"
 #include "mt6893_wifi_start.hpp"
 
@@ -81,9 +82,9 @@ struct ColdChip : Chip {
         if (lost_writes > 0) return --lost_writes, false;
         return pmic;
     }
-    bool pmic_update(uint16_t reg, uint16_t mask, uint16_t value) {
-        if (!rail_write_allowed(reg, mask, value)) return wrong("power chip write not allowed", reg), false;
-        if (!takes_write()) return false;
+    bool pmic_update(uint16_t expected, uint16_t reg, uint16_t mask, uint16_t value) {
+        if (mask == 0xFFFF || !malum::mt6893_pmic::radio_write(reg, mask, value)) return wrong("power chip write not allowed", reg), false;
+        if (!takes_write() || pmic_regs[reg] != expected) return false;
         for (const Rail &r : {kVcn13, kVcn33a, kVcn33b})
             if (reg == r.voltage) {
                 if (r.control == kVcn13.control ? rail(r) : permitted(r)) wrong("voltage changed while the rail is on", reg);
@@ -100,7 +101,7 @@ struct ColdChip : Chip {
         return true;
     }
     bool pmic_write(uint16_t reg, uint16_t value) {
-        if (!rail_write_allowed(reg, 0xFFFF, value)) return wrong("power chip write not allowed", reg), false;
+        if (!malum::mt6893_pmic::radio_write(reg, 0xFFFF, value)) return wrong("power chip write not allowed", reg), false;
         if (!takes_write()) return false;
         for (const Rail &r : {kVcn18, kVcn13, kVcn33a, kVcn33b}) {
             if (reg == r.enable_set && (r.control == kVcn33a.control || r.control == kVcn33b.control) &&

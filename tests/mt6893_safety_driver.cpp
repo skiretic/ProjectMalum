@@ -140,7 +140,8 @@ void pmic_command(uint32_t command) {
         ++g_pmic_writes;
         const auto v = static_cast<uint16_t>(reg(kWrap + 0xC84u));
         CHECK((r == 0x0D0Au && ((v ^ g_pmic[r]) & ~0x0009u) == 0u) || (r == 0x1108u && v <= 1u) ||
-              (r == 0x1B48u && v == ((g_pmic[r] & ~0x7Fu) | 0x28u)) || (r == 0x1F08u && v == (g_pmic[r] | 1u)));
+              (r == 0x1B48u && v == ((g_pmic[r] & ~0x7Fu) | 0x28u)) || (r == 0x1F08u && v == (g_pmic[r] | 1u)) ||
+              (r == 0x1BEAu && v == 0x60u) || (r == 0x1F98u && v == ((g_pmic[r] & ~0x0F00u) | 0x0D00u)));
         g_pmic[r] = v;
         if (r == 0x0D0Au) g_pmic[r] = static_cast<uint16_t>((v & 0x7FFFu) | ((v & 1u) << 15));
         if (r == 0x1108u && v == 1u)
@@ -607,6 +608,19 @@ void gpu_supply() {
     CHECK(model::g_pmic[0x1B48u] == 0x0A28u && model::g_pmic[0x1F08u] == 0x0A01u);
 }
 
+/* The radios' supplies (mt6893_connsys_power.hpp): whole words only to the registers that set and clear bits. */
+void radio_supplies() {
+    model::reset();
+    model::g_pmic[0x1BEAu] = 0x8000u;
+    model::g_pmic[0x1F98u] = 0x0F05u;
+    const uint32_t before = model::g_pmic_writes;
+    malum::mt6893_pmic::Session pmic;
+    CHECK(!pmic.update(0x1BEAu, 0x60u, 0x60u) && !pmic.update(0x1BECu, 0x00FFu, 0x60u) && !pmic.update(0x18B4u, 0x7Fu, 0x35u));
+    CHECK(!pmic.update_from(0x0D05u, 0x1F98u, 0x0F00u, 0x0D00u) && model::g_pmic_writes == before);
+    CHECK(pmic.update(0x1BEAu, 0xFFFFu, 0x60u) && model::g_pmic[0x1BEAu] == 0x60u); /* the word that was sent */
+    CHECK(pmic.update_from(0x0F05u, 0x1F98u, 0x0F00u, 0x0D00u) && model::g_pmic[0x1F98u] == 0x0D05u);
+}
+
 int main() {
     healthy();
     quiet_start();
@@ -615,6 +629,7 @@ int main() {
     amplifiers();
     arguments();
     gpu_supply();
+    radio_supplies();
     if (g_failures == 0) std::puts("mt6893 safety driver: ok");
     return g_failures != 0;
 }

@@ -98,16 +98,19 @@ class KernelBus {
         platform::dsb_sy();
     }
 
-    /* The rails of the radios, and no others: rail_write_allowed(). */
+    /* The rails of the radios, and no others: radio_write() in mt6893_pmic.hpp. */
     bool pmic_read(uint16_t reg, uint16_t &value) noexcept {
         mt6893_pmic::Session pmic(500u);
         return pmic.read(reg, value);
     }
-    bool pmic_update(uint16_t reg, uint16_t mask, uint16_t value) noexcept {
+    bool pmic_update(uint16_t expected, uint16_t reg, uint16_t mask, uint16_t value) noexcept {
         mt6893_pmic::Session pmic(500u);
-        return pmic.update(reg, mask, value);
+        return pmic.update_from(expected, reg, mask, value);
     }
-    bool pmic_write(uint16_t reg, uint16_t value) noexcept { return pmic_update(reg, 0xFFFFu, value); }
+    bool pmic_write(uint16_t reg, uint16_t value) noexcept {
+        mt6893_pmic::Session pmic(500u);
+        return pmic.update(reg, 0xFFFFu, value);
+    }
 
     template <class... A> void log(const char *format, A... a) noexcept { klog(format, a...); }
 

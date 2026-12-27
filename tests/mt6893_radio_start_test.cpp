@@ -198,15 +198,16 @@ static int failures() {
         m.chip.power_changed();
         CHECK(!m.power.wake(Radio::Wifi) && !m.mcu.rings().stop() && m.wifi.stop() && !m.chip.bad && m.chip.all_off());
     }
-    /* Only our rails, only their values. Never the converter that feeds the processors. */
-    std::map<uint32_t, unsigned> allowed;
-    for (uint32_t reg = 0; reg < 0x10000; ++reg)
-        for (uint16_t value : {0, 1, 2, 3, 0x35, 0x36, 0x40, 0x60, 0xF0, 0x400, 0x500, 0xD00, 0xF00, 0xFFFF})
-            for (uint16_t mask : {1, 2, 3, 4, 0x7F, 0xF, 0xF00, 0xF0F, 0xFFFF})
-                allowed[reg] += rail_write_allowed(static_cast<uint16_t>(reg), mask, value);
-    std::erase_if(allowed, [](const auto &r) { return !r.second; });
-    CHECK(allowed.size() == 17 && !allowed.count(0x18B4) && !allowed.count(0x2010) && !allowed.count(0x188E));
-    CHECK(allowed[0x202E] == 1 && allowed[0x1F98] == 1 && allowed[0x1F9C] == 1 && !rail_write_allowed(0x1BE2, 1, 1));
+    /* The table of rails and the list of the power chip's writes are about the same registers. */
+    const auto listed = malum::mt6893_pmic::radio_write;
+    for (const Rail &r : {kVcn18, kVcn13, kVcn33a, kVcn33b}) {
+        const bool common = r.control == kVcn18.control || r.control == kVcn13.control;
+        const uint16_t bits = common ? kCommonBits : r.control == kVcn33a.control ? kRailABits : kRailBBits;
+        CHECK(listed(r.control, 2, common ? 2 : 0) && listed(r.enable_set, 0xFFFF, bits) && listed(static_cast<uint16_t>(r.mode_set + 2), 0xFFFF, bits));
+        CHECK(listed(r.control, 1, 0) == common && listed(static_cast<uint16_t>(r.enable_set + 2), 0xFFFF, bits) == !common);
+        CHECK(!r.voltage || listed(r.voltage, r.voltage_mask, r.voltage_code));
+        CHECK(!listed(r.state, 1, 1) && !listed(kVs2Voltage, kVs2Mask, 0x35));
+    }
     return 0;
 }
 
