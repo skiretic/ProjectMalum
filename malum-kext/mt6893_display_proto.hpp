@@ -19,7 +19,7 @@ using display::scanout::Rect;
 
 inline constexpr uint32_t kWidth = 1334u, kHeight = 750u; /* what macOS sees */
 inline constexpr uint32_t kPanelWidth = kHeight, kPanelHeight = kWidth;
-inline constexpr uint32_t kPanelPitch = 3008u; /* bytes; pack.py FB_PITCH */
+inline constexpr uint32_t kPanelPitch = 3008u; /* bytes; pack.py, screen.h */
 inline constexpr uint32_t kRefreshMilliHz = 60088u; /* 74.927 MHz / (901 x 1384) */
 
 /* The bootloader's three framebuffers. macOS's text console is in the middle one and stays there. */

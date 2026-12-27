@@ -54,6 +54,11 @@ SOURCES = (
     ("mt6893_iomfb.cpp", "-Oz"),
     ("mt6893_accel.cpp", "-Oz"),
     ("../malum-boot/mt6893/rotate.c", "-O2"),  # also in the kernel's text console
+    ("mt6893_hid.cpp", "-Oz"),
+    ("mt6893_pad.cpp", "-Oz"),
+    ("mt6893_touch.cpp", "-Oz"),
+    ("mt6893_buttons.cpp", "-Oz"),
+    ("mt6893_guide.cpp", "-Oz"),
 )
 ENTRY = "malum_mt6893_before_find_bsd_root"
 MSI_FRAME = "malum_apple_usb_msi_frame"

@@ -86,7 +86,8 @@ inline constexpr uint8_t kChargerControl1 = 0x11u;
 inline constexpr uint8_t kChargerStatus = 0x4Au;
 inline constexpr uint8_t kPortI2cAddress = 0x4Eu;
 inline constexpr uint8_t kPortPowerStatus = 0x1Eu;
-inline constexpr uint8_t kPortFaultStatus = 0x1Fu;
+inline constexpr uint8_t kPortFaultStatus =
+    0x1Fu; /* bit 7, always seen: it was reset at some time, not a fault */
 
 /* MT6360 LDO block: its own I2C address, 6-bit registers, CRC-8 (polynomial 7) over the 8-bit address, the
  * register and the data. A one-byte write is register, data, CRC, dummy; a read returns data, CRC. */

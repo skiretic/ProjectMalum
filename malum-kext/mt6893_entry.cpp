@@ -3,6 +3,8 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#include "mt6893_guide.hpp"
+#include "mt6893_touch.hpp"
 #include "nvram_controller.hpp"
 #include "vma2_kpi.hpp"
 
@@ -58,6 +60,9 @@ bool register_service() noexcept;
 namespace malum::mt6893_accel {
 bool register_service() noexcept;
 }
+namespace malum::mt6893_pad {
+void start() noexcept;
+} // namespace malum::mt6893_pad
 
 extern "C" int malum_mt6893_before_find_bsd_root(char *rootName, unsigned int rootNameSize, uint32_t *rootDev,
                                                  uint32_t *flags) {
@@ -68,6 +73,10 @@ extern "C" int malum_mt6893_before_find_bsd_root(char *rootName, unsigned int ro
         (void)malum::nvram::register_controller();
         (void)malum::mt6893_msdc::register_service();
         if (malum::mt6893_iomfb::register_service()) (void)malum::mt6893_accel::register_service();
+        malum::mt6893_pad::start();
+        malum::mt6893_touch::start();
+        malum::mt6893_buttons::start();
+        malum::mt6893_guide::start();
     }
     const int rc = kpi_IOFindBSDRoot(rootName, rootNameSize, rootDev, flags);
     malum::mt6893_msdc::root_device_resolved();
