@@ -83,7 +83,8 @@ template <class Bus> class Survey {
 
     bool scan() noexcept {
         heard_.scan_sequence = 0x5Au; /* not one that Linux has just used */
-        if (!encode_scan(request_, {heard_.scan_sequence, kListenTo, kListenCount, nullptr, 0u, false, 0u}) ||
+        if (!encode_scan(request_,
+                         {heard_.scan_sequence, kListenTo, kListenCount, nullptr, 0u, false, kListenMs}) ||
             !set_active(true) || !mcu_.send(Command::Scan, true, {request_, sizeof(request_)}))
             return false;
         const uint64_t start = bus_.now_us();

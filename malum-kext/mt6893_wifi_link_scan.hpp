@@ -27,7 +27,7 @@ bool Link<Bus>::scan_part(const ScanChannel *channels, unsigned count, bool ask,
     if (count == 0u) return true;
     scan_sequence_ = scan_sequence_ == 127u ? 1u : static_cast<uint8_t>(scan_sequence_ + 1u);
     if (!encode_scan(request_, {scan_sequence_, channels, count, ask ? names : nullptr, ask ? name_count : 0u,
-                                ask, 0u}) ||
+                                ask, ask ? uint16_t{0u} : kListenMs}) ||
         !tell(Command::Scan, request_))
         return false;
     scan_done_ = false;

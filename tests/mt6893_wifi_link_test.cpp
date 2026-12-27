@@ -321,6 +321,7 @@ struct AirChip : model::ColdChip {
 
     void scan(const uint8_t *p, size_t n) {
         if (n != 1188 || !active || scanning || p[158] != 4) return wrong("scan", 3);
+        if (!p[2] && !listens_long(p)) return wrong("listens too short", 3);
         std::vector<uint8_t> channels;
         for (int i = 0; i < p[159]; ++i) channels.push_back(p[161 + i * 2]);
         for (int i = 0; i < p[826]; ++i) channels.push_back(p[831 + i * 2]);

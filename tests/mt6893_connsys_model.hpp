@@ -333,6 +333,9 @@ struct Chip {
         return b;
     }
 
+    /* Both times that the request has: longer than from one beacon to the next. */
+    static bool listens_long(const uint8_t *p) { return p[154] + p[155] * 256 > 103 && p[828] + p[829] * 256 > 103; }
+
     virtual ~Chip() = default;
     virtual void command(const Buffer &c) {
         uint32_t word0, word1;
@@ -357,6 +360,7 @@ struct Chip {
             break;
         case 0x03: {
             if (n != 1188 || p[2] != 0 || p[3] != 0 || p[4] || p[5] || p[158] != 4 || !active) wrong("not a passive scan", 3);
+            if (!listens_long(p)) wrong("listens too short", 3);
             scan_sequence = p[0];
             scanning = true;
             scan_ends = now + 4000000;
