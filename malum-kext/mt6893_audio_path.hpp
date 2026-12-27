@@ -148,6 +148,19 @@ template <class Hw> class Path {
     bool running() const noexcept { return running_; }
     bool codec_on() const noexcept { return codec_on_; }
     bool failed() const noexcept { return failed_; }
+    /* Their registers "on", left in 7:0. Both on, or both off, as this believes? */
+    bool amplifiers(uint32_t &now) noexcept {
+        now = 0u;
+        bool good = true;
+        for (uint32_t i = 0u; i < 2u; ++i) {
+            typename Hw::Amplifier chip(hw_, mt6893_i2c::kAmplifiers[i]);
+            uint8_t on = 0xFFu;
+            good = chip.read(mt6893_i2c::kAmplifierControl, on) && good;
+            good = good && on == (speaking_ ? mt6893_i2c::kAmplifierOn : 0u);
+            now |= static_cast<uint32_t>(on) << (8u * i);
+        }
+        return good;
+    }
     bool speaking() const noexcept { return speaking_; } /* the speakers' amplifiers are on */
     uint32_t level() const noexcept { return level_; }
     jack::State plug() const noexcept { return jack_.state(); } /* as last seen */

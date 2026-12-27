@@ -34,6 +34,7 @@ bool look_at_jack() noexcept;
 bool reading(Reading &r) noexcept;
 bool monitors(Reading &r) noexcept;
 bool snapshot(Snapshot &s) noexcept;
+bool amplifiers(uint32_t &now) noexcept; /* only reads; see AudioPath */
 /* For a test, before start(): the other of the two word settings. */
 void other_word(bool other) noexcept;
 /* For a test of the detection: sets it up from the beginning, about 300 ms. */

@@ -549,6 +549,8 @@ static uint32_t speaking(Model &m, Player &path, uint32_t ticks) {
     for (uint32_t i = 0; i < ticks; ++i) {
         m.wait_us(10000u);
         CHECK(path.tick() && path.speaking() == m.amplifier_on());
+        uint32_t amplifiers = 1u;
+        CHECK(path.amplifiers(amplifiers) && amplifiers == (path.speaking() ? 0x0707u : 0u));
         on += m.amplifier_on();
     }
     return on;
