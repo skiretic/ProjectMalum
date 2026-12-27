@@ -3,6 +3,7 @@
 #include "mt6893_hid.hpp"
 
 #include "mt6893_orientation.hpp"
+#include "mt6893_registry.hpp"
 
 namespace malum::mt6893_hid {
 namespace {
@@ -128,7 +129,8 @@ bool publish(Device &d, IOService *provider) noexcept {
     kpi_IORegistryEntry_setName(service, kHidClass, nullptr);
     kpi_IORegistryEntry_setPropStr(service, "IOClass", kHidClass);
     kpi_IORegistryEntry_setPropStr(service, "HIDDefaultBehavior", ""); /* events go to the window server */
-    if (!kpi_IOService_attach(service, provider)) return false;
+    provider = registry::provider_for(provider, "input device");
+    if (!provider || !kpi_IOService_attach(service, provider)) return false;
     if (!kpi_IOHIDDevice_start(object, provider)) {
         kpi_IOService_detach(service, provider);
         return false;

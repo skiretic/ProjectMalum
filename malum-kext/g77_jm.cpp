@@ -338,6 +338,16 @@ bool Gpu::unbind(unsigned as) {
     return flush(as, 0, 1ull << 48) && program(as);
 }
 
+bool Gpu::assign(unsigned as, u64 root) {
+    if (!(info_.as_present >> as & 1) || off_ >> as & 1) return false;
+    const u64 before = roots_[as];
+    roots_[as] = root;
+    if (dead_ || program(as)) return true;
+    roots_[as] = before;
+    hung_ = true;
+    return false;
+}
+
 // ---- jobs ----------------------------------------------------------------------------------------------
 u32 Gpu::submit(Slot slot, const Job &job) {
     State &s = slots_[slot];
@@ -537,10 +547,11 @@ void Gpu::watch(u64 now_us, u64 limit_us) {
             continue;
         }
         const u32 number = s.ring[s.head].number;
+        const u64 limit = s.ring[s.head].job.brief ? limit_us / 4 : limit_us;
         if (s.watched != number) {
             s.watched = number;
             s.since_us = now_us;
-        } else if (now_us - s.since_us > (s.stopping ? limit_us / 8 : limit_us)) {
+        } else if (now_us - s.since_us > (s.stopping ? limit_us / 8 : limit)) {
             if (s.stopping) return recover();
             s.stopping = true;
             s.since_us = now_us; // it has an eighth of that to react
@@ -555,10 +566,11 @@ void Gpu::end_all() {
 }
 void Gpu::recover() {
     resets_++;
-    // The first job of each slot is lost. The second never started, or is run again.
+    // The first job of each slot is lost. The second never started, or is run again. Only one that did not stop when it was
+    // told to is to blame.
     for (unsigned n = 0; n < Slots; n++)
         if (slots_[n].running) {
-            finish((Slot)n, Terminated);
+            finish((Slot)n, slots_[n].stopping ? Terminated : Lost);
             slots_[n].running = 0;
         }
     if (reset_and_power() != Error::None) {

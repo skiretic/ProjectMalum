@@ -11,32 +11,106 @@ constexpr u32 Guard = PageSize;
 } // namespace
 
 bool Service::start() {
-    if (!table_.init(platform_)) return false;
     GpuLock l(platform_);
-    return gpu_.bind(0, table_);
+    return !gpu_.dead();
 }
 void Service::stop() {
-    {
-        GpuLock l(platform_);
-        gpu_.unbind(0);
-    }
     for (u32 i = 0; i < Buffers; i++)
         if (buffers_[i].live) remove(i);
-    if (!gpu_.stuck()) table_.destroy();
+    for (Space &s : spaces_)
+        if (s.live) s.leaving = true, drop(s);
 }
-bool Service::flush(u64 va, u64 bytes, bool new_only) {
+bool Service::flush(const Space &s, u64 va, u64 bytes, bool new_only) {
+    if (s.as == None) return true; // leave() has flushed all of it
     // Usually done at once. If not, the interrupt handlers must get at the GPU meanwhile, and no other core may spin for
     // the lock that long.
     for (u32 ms = 0;; ms++) {
         {
             GpuLock l(platform_);
-            if (!ms) gpu_.flush_start(0, va, bytes, new_only);
+            if (!ms) gpu_.flush_start(s.as, va, bytes, new_only);
             constexpr u32 patience = Gpu::FlushPatience / 1000;
             if (ms && ms % patience == 0) gpu_.flush_late(ms > patience);
             if (const Gpu::Flush f = gpu_.flush_run(50); f != Gpu::Flush::Waits) return f == Gpu::Flush::Done;
         }
         platform_.sleep_ms();
     }
+}
+
+// ---- address spaces ------------------------------------------------------------------------------------
+void Service::desktop(u64 owner) {
+    for (u64 &d : desktops_)
+        if (!d) {
+            d = owner;
+            return;
+        }
+}
+bool Service::is_desktop(u64 owner) const {
+    for (const u64 d : desktops_)
+        if (d == owner) return true;
+    return false;
+}
+Service::Space *Service::space(u64 owner, bool create) {
+    Space *empty = nullptr;
+    if (create)
+        for (Space &s : spaces_)
+            drop(s);
+    for (Space &s : spaces_) {
+        if (s.live && !s.leaving && s.owner == owner) return &s;
+        if (!s.live && !empty) empty = &s;
+    }
+    const bool desktop = is_desktop(owner);
+    if (!create || !empty || (!desktop && live_spaces_ + Desktops >= Spaces)) return nullptr;
+    *empty = {};
+    empty->owner = owner;
+    empty->as = None;
+    empty->desktop = desktop;
+    if (!empty->table.init(desktop ? static_cast<TableMemory &>(platform_) : tables_)) return nullptr;
+    empty->live = true;
+    live_spaces_++;
+    return empty;
+}
+bool Service::leave(Space &s) {
+    if (s.as == None) return true;
+    if (!flush(s, 0, 1ull << 48)) return false;
+    GpuLock l(platform_);
+    if (!gpu_.assign(s.as, 0)) return false;
+    in_[s.as] = nullptr;
+    s.as = None;
+    return true;
+}
+bool Service::enter(Space &s) {
+    if (s.as != None) return true;
+    u32 present;
+    {
+        GpuLock l(platform_);
+        present = gpu_.info().as_present;
+    }
+    // 0 is the desktop's; its further clients take what everybody takes.
+    u32 as = s.desktop && !in_[0] ? 0 : None;
+    for (u32 i = 1; i < Hardware && as == None; i++)
+        if (present >> i & 1 && !in_[i]) as = i;
+    if (as == None) {
+        Space *idle = nullptr;
+        for (u32 i = 1; i < Hardware; i++)
+            if (in_[i] && !in_[i]->jobs && (!idle || in_[i]->used < idle->used)) idle = in_[i];
+        if (!idle) return false;
+        as = idle->as;
+        if (!leave(*idle)) return false;
+        moves_++;
+    }
+    GpuLock l(platform_);
+    if (!gpu_.assign(as, s.table.root())) return false;
+    faults_[as].seen = false;
+    in_[as] = &s;
+    s.as = as;
+    return true;
+}
+void Service::drop(Space &s) {
+    if (!s.live || !s.leaving || s.buffers || s.jobs) return;
+    if (!leave(s)) return; // the GPU may still walk the table; space() tries again
+    s.table.destroy();
+    s.live = false;
+    live_spaces_--;
 }
 
 // ---- buffers -------------------------------------------------------------------------------------------
@@ -51,7 +125,7 @@ Pages *Service::pages(u32 handle, u64 owner) {
 }
 
 // the first gap that fits, in address order
-u32 Service::place(u64 bytes) const {
+u32 Service::place(u32 space, u64 bytes) const {
     const auto fit = [&](u64 at) {
         if (bytes <= CodeSpan && (at / CodeSpan) != (at + bytes - 1) / CodeSpan)
             at = (at / CodeSpan + 1) * CodeSpan;
@@ -60,17 +134,20 @@ u32 Service::place(u64 bytes) const {
     u64 at = fit(First);
     for (u32 i = 0; i < live_; i++) {
         const Buffer &b = buffers_[order_[i]];
+        if (b.space != space) continue;
         if (at + bytes + Guard <= b.va) return (u32)at;
         at = fit(b.va + b.pages.bytes + Guard);
     }
     return at + bytes <= End ? (u32)at : 0;
 }
 
-Result Service::insert(const Pages &pages, u64 owner, bool adopted, u32 &handle, u32 &va) {
+Result Service::insert(const Pages &pages, Space &s, bool adopted, u32 &handle, u32 &va) {
+    if (!s.desktop && foreign_buffers_ >= Buffers - DesktopBuffers) return Result::NoMemory;
+    const u32 number = (u32)(&s - spaces_);
     u32 index = 0;
     while (index < Buffers && buffers_[index].live)
         index++;
-    va = index < Buffers ? place(pages.bytes) : 0;
+    va = index < Buffers ? place(number, pages.bytes) : 0;
     if (!va) return Result::NoMemory;
     bool stuck;
     {
@@ -83,23 +160,26 @@ Result Service::insert(const Pages &pages, u64 owner, bool adopted, u32 &handle,
         const u64 pa = platform_.segment(pages, done, &run);
         if (run > pages.bytes - done) run = pages.bytes - done;
         // Everything may hold shader code: the request to create a buffer does not say what it is for.
-        if (!pa || !run || !table_.map(va + done, pa, run, MapWrite | MapExecute)) {
-            table_.unmap(va, done);
-            if (flush(va, pages.bytes)) return Result::NoMemory;
+        if (!pa || !run || !s.table.map(va + done, pa, run, MapWrite | MapExecute)) {
+            s.table.unmap(va, done);
+            if (flush(s, va, pages.bytes)) return Result::NoMemory;
             lost_++;
             return Result::Offline;
         }
         done += run;
     }
     // The GPU may hold the empty entries that were there before.
-    if (!stuck && !flush(va, pages.bytes, true)) {
-        table_.unmap(va, pages.bytes);
+    if (!stuck && !flush(s, va, pages.bytes, true)) {
+        s.table.unmap(va, pages.bytes);
         lost_++;
         return Result::Offline;
     }
-    buffers_[index] = {pages, owner, va, 0, true, false, adopted, !stuck};
+    buffers_[index] = {pages, s.owner, va, 0, number, true, false, adopted, !stuck};
+    s.buffers++;
+    foreign_buffers_ += !s.desktop;
     u32 at = live_++;
-    for (; at && buffers_[order_[at - 1]].va > va; at--)
+    const auto after = [&](const Buffer &b) { return b.space != number ? b.space > number : b.va > va; };
+    for (; at && after(buffers_[order_[at - 1]]); at--)
         order_[at] = order_[at - 1];
     order_[at] = (u16)index;
     handle = index + 1;
@@ -107,21 +187,25 @@ Result Service::insert(const Pages &pages, u64 owner, bool adopted, u32 &handle,
 }
 Result Service::create(u64 bytes, u64 owner, u32 &handle, u32 &va) {
     if (!bytes || bytes > End - First) return Result::BadArgument;
+    Space *s = space(owner, true);
+    if (!s) return Result::NoMemory;
     Pages p;
     if (!platform_.allocate((bytes + PageSize - 1) & ~(u64)(PageSize - 1), p)) return Result::NoMemory;
-    const Result r = insert(p, owner, false, handle, va);
+    const Result r = insert(p, *s, false, handle, va);
     if (r != Result::Ok && r != Result::Offline) platform_.release(p);
     return r;
 }
 Result Service::adopt(const Pages &pages, u64 owner, u32 &handle, u32 &va) {
     if (!pages.bytes || pages.bytes % PageSize) return Result::BadArgument;
-    return insert(pages, owner, true, handle, va);
+    Space *s = space(owner, true);
+    return s ? insert(pages, *s, true, handle, va) : Result::NoMemory;
 }
 void Service::remove(u32 index) {
     Buffer &b = buffers_[index];
-    if (b.mapped) table_.unmap(b.va, b.pages.bytes);
+    Space &s = spaces_[b.space];
+    if (b.mapped) s.table.unmap(b.va, b.pages.bytes);
     // before the pages belong to somebody else
-    if (!b.mapped || flush(b.va, b.pages.bytes)) platform_.release(b.pages);
+    if (!b.mapped || flush(s, b.va, b.pages.bytes)) platform_.release(b.pages);
     else lost_++;
     u32 at = 0;
     while (at < live_ && order_[at] != index)
@@ -129,6 +213,9 @@ void Service::remove(u32 index) {
     for (live_--; at < live_; at++)
         order_[at] = order_[at + 1];
     b = {};
+    s.buffers--;
+    foreign_buffers_ -= !s.desktop;
+    drop(s);
 }
 Result Service::destroy(u32 handle, u64 owner) {
     Buffer *b = find(handle, owner);
@@ -142,6 +229,12 @@ Result Service::destroy(u32 handle, u64 owner) {
 void Service::owner_gone(u64 owner) {
     for (u32 i = 0; i < Buffers; i++)
         if (buffers_[i].live && !buffers_[i].dying && buffers_[i].owner == owner) destroy(i + 1, owner);
+    if (Space *s = space(owner, false)) {
+        s->leaving = true;
+        drop(*s); // or when its last job has ended
+    }
+    for (u64 &d : desktops_)
+        if (d == owner) d = 0;
 }
 Result Service::sync(u32 handle, u64 owner, u64 va, u64 bytes) {
     Buffer *b = find(handle, owner);
@@ -162,14 +255,26 @@ Result Service::begin(const u32 *handles, u32 count, u32 flags, u64 owner, Work 
     if (count > MALUM_JOB_BUFFERS || flags & ~(u32)(MALUM_JOB_CACHE_SYNC | MALUM_JOB_MARKS_READS))
         return Result::BadArgument;
     if (submitted_ - completed_ >= Depth) return Result::Busy;
+    Space *const s = space(owner, false);
+    if (!s) return Result::NotFound; // it has no buffer, so no job either
+    if (!s->desktop) {
+        if (s->failures >= OwnerFailures) return Result::Offline;
+        if (s->jobs >= OwnerDepth || foreign_jobs_ >= Depth - DesktopDepth) return Result::Busy;
+    }
     const bool marks = flags & MALUM_JOB_MARKS_READS;
     for (u32 i = 0; i < count; i++)
         if (!find(marks ? handles[i] & ~MALUM_JOB_READS : handles[i], owner)) return Result::NotFound;
+    if (!enter(*s)) return Result::Busy;
+    s->jobs++;
+    s->used = submitted_ + 1;
+    foreign_jobs_ += !s->desktop;
     w = &work_[(submitted_ + 1) % Depth];
     *w = {.number = submitted_ + 1,
           .count = count,
           .handles = {},
           .left = 0,
+          .space = (u32)(s - spaces_),
+          .as = s->as,
           .status = Done,
           .sync = (flags & MALUM_JOB_CACHE_SYNC) != 0,
           .marks_reads = marks};
@@ -194,20 +299,23 @@ Result Service::submit(const MalumQueuedCl &q, u64 owner, u64 &number) {
     if (const Result r = begin(q.bo_handles, q.bo_count, q.flags, owner, w); r != Result::Ok) return r;
     number = ++submitted_;
     GpuLock l(platform_);
+    const bool brief = !spaces_[w->space].desktop;
     // Set first: a job can end inside of submit(), when the one it waits for has failed.
     w->left = draws ? 2 : 1;
     // A GPU that has died since then takes nothing: the work is over, and has failed.
     u32 vertex = 0;
-    if (draws && !(vertex = gpu_.submit(Vertex, {.chain = q.cl.bcl_start, .cookie = w}))) {
+    if (draws && !(vertex = gpu_.submit(Vertex, {.chain = q.cl.bcl_start, .as = (uint8_t)w->as, .brief = brief, .cookie = w}))) {
         job_finished(Vertex, 0, w, Terminated);
         job_finished(Fragment, 0, w, Terminated);
     } else {
         if (vertex) last_[Vertex] = vertex;
         // Without draws it still comes after the kernels that were sent before.
         const u32 fragment = gpu_.submit(Fragment, {.chain = q.cl.rcl_start,
+                                                    .as = (uint8_t)w->as,
                                                     .after_slot = Vertex,
                                                     .after = last_[Vertex],
                                                     .only_order = !vertex,
+                                                    .brief = brief,
                                                     .cookie = w});
         if (fragment) last_[Fragment] = fragment;
         else job_finished(Fragment, 0, w, Terminated);
@@ -226,29 +334,29 @@ Result Service::submit(const MalumQueuedCsd &q, u64 owner, u64 &number) {
     GpuLock l(platform_);
     w->left = 1;
     // A kernel may read what was drawn before.
-    const u32 kernel = gpu_.submit(Vertex, {.chain = q.csd.cfg[0], .after_slot = Fragment, .after = last_[Fragment],
-                                            .only_order = true, .cookie = w});
+    const u32 kernel = gpu_.submit(Vertex, {.chain = q.csd.cfg[0], .as = (uint8_t)w->as, .after_slot = Fragment, .after = last_[Fragment],
+                                            .only_order = true, .brief = !spaces_[w->space].desktop, .cookie = w});
     if (kernel) last_[Vertex] = kernel;
     else job_finished(Vertex, 0, w, Terminated);
     return Result::Ok;
 }
 
-void Service::mmu_fault(unsigned, u32, u64 address) {
-    fault_address_ = address;
-    fault_seen_ = true;
+void Service::mmu_fault(unsigned as, u32, u64 address) {
+    faults_[as % Hardware] = {address, true};
 }
 void Service::job_finished(Slot slot, u32, void *cookie, u32 status) {
     Work &w = *static_cast<Work *>(cookie);
     if (status != Done && w.status == Done) {
         w.status = status;
-        const bool fault = fault_seen_;
+        auto &seen = faults_[w.as % Hardware];
+        const bool fault = seen.seen;
         failures_[failure_next_++ % 8] = {w.number,
                                           (u32)(slot == Vertex
                                                     ? fault ? MALUM_FAIL_BCL_MMU : MALUM_FAIL_BCL_TIMEOUT
                                                 : fault ? MALUM_FAIL_RCL_MMU
                                                         : MALUM_FAIL_RCL_TIMEOUT),
-                                          status, fault_address_, fault};
-        fault_seen_ = false;
+                                          status, seen.address, fault};
+        seen.seen = false;
     }
     w.left--;
 }
@@ -268,6 +376,11 @@ void Service::finish(Work &w) {
         failed_last_ = w.number;
         failed_++;
     }
+    Space &s = spaces_[w.space];
+    if (w.status != Done && w.status != Lost) {
+        s.failures++;
+        desktop_failed_ += s.desktop;
+    }
     for (u32 i = 0; i < w.count; i++) {
         const u32 handle = w.marks_reads ? w.handles[i] & ~MALUM_JOB_READS : w.handles[i];
         Buffer &b = buffers_[handle - 1];
@@ -276,6 +389,9 @@ void Service::finish(Work &w) {
             platform_.clean_invalidate(b.pages, 0, b.pages.bytes);
         if (!--b.uses && b.dying) remove(handle - 1);
     }
+    s.jobs--;
+    foreign_jobs_ -= !s.desktop;
+    drop(s);
 }
 Service::Status Service::status(u64 number) const {
     Failure ignored;

@@ -52,6 +52,8 @@ static const struct unit_case cases[] = {
      "argument kind air.indirect_buffer not supported yet"},
     {"dp5_as_pair", "as_vertex", NULL, MESA_SHADER_VERTEX, 0x1, ANY, 0, ANY, NULL},
     {"dp5_as_pair", "as_fragment", "as_vertex", MESA_SHADER_FRAGMENT, 0x3, ANY, 0, 0x1, NULL},
+    /* vertex_id, instance_id, base_vertex and base_instance as ushort */
+    {"ushort_ids", "ushort_ids", NULL, MESA_SHADER_VERTEX, 0, ANY, 0, ANY, NULL},
     /* an image write and a uint4 render target 2 */
     {"dp5_image_write", "image_write", NULL, MESA_SHADER_COMPUTE, 0, 0, 0x1, 0, NULL},
     {"dp5_rt2uint", "rt2uint", NULL, MESA_SHADER_FRAGMENT, 0, ANY, 0, 0x4, NULL},

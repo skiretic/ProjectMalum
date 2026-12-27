@@ -10,7 +10,9 @@
 #include "display_modes.hpp"
 #include "display_swap.hpp"
 #include "mt6893_display.hpp"
+#include "mt6893_gpu_client.hpp"
 #include "mt6893_hid.hpp"
+#include "mt6893_registry.hpp"
 #include "v3d_service_class.hpp"
 
 namespace malum::mt6893_iomfb {
@@ -100,26 +102,36 @@ IOMemoryMap *own_view(IOMemoryDescriptor *memory) noexcept {
     return own;
 }
 
-/* The surface mapped and in use, until p.release(). False: nothing is held. */
+bool map_with(disp::Picture &p, bool ours) noexcept {
+    IOMemoryDescriptor *memory = kpi_IOSurface_getMemoryDescriptor(static_cast<IOSurface *>(p.surface));
+    IOMemoryMap *mapping = memory && ours ? own_view(memory) : nullptr;
+    p.own_view = mapping != nullptr;
+    if (!mapping && memory) mapping = kpi_IOMemoryDescriptor_map(memory, 0u);
+    p.mapping = mapping;
+    p.map = nullptr;
+    if (!mapping) return false;
+    p.image.pixels = reinterpret_cast<const uint8_t *>(kpi_IOMemoryMap_getVirtualAddress(mapping));
+    return p.image.pixels && !(reinterpret_cast<uintptr_t>(p.image.pixels) % 8u);
+}
+/* For the pictures that the CPU has to turn. While the GPU does the others, nothing may make them cached: see own_view(). */
+bool map_desktop(disp::Picture &p) noexcept { return map_with(p, !mt6893_gpu::can_turn()); }
+
+/* The surface in use, until p.release(), and mapped unless it is a desktop. False: nothing is held. */
 bool open_surface(task_t task, uint32_t id, disp::Picture &p, bool desktop = false) noexcept {
     IOSurfaceRoot *root = surface_root();
     IOSurface *surface = root ? kpi_IOSurfaceRoot_lookupSurface(root, id, task) : nullptr;
     if (!surface) return false;
     kpi_IOSurface_increment_use_count(surface);
     IOMemoryDescriptor *memory = kpi_IOSurface_getMemoryDescriptor(surface);
-    IOMemoryMap *mapping = memory && desktop ? own_view(memory) : nullptr;
-    p.own_view = mapping != nullptr;
-    if (!mapping && memory) mapping = kpi_IOMemoryDescriptor_map(memory, 0u);
     p.release = release_surface;
     p.surface = surface;
-    p.mapping = mapping;
-    if (!mapping) {
-        release_surface(surface, nullptr);
+    if (!memory || (!desktop && !map_with(p, false))) {
+        release_surface(surface, p.mapping);
         return false;
     }
-    p.image = {reinterpret_cast<const uint8_t *>(kpi_IOMemoryMap_getVirtualAddress(mapping)),
-               kpi_IOSurface_getWidth(surface), kpi_IOSurface_getHeight(surface), kpi_IOSurface_getBytesPerRow(surface),
-               kpi_IOMemoryDescriptor_getLength(memory)};
+    if (desktop) p.map = map_desktop;
+    p.image = {p.image.pixels, kpi_IOSurface_getWidth(surface), kpi_IOSurface_getHeight(surface),
+               kpi_IOSurface_getBytesPerRow(surface), kpi_IOMemoryDescriptor_getLength(memory)};
     p.format = kpi_IOSurface_getPixelFormat(surface);
     return true;
 }
@@ -182,11 +194,11 @@ IOReturn submit(void *self, const void *record, uint32_t bytes) noexcept {
     const bool first = g_count.desktops++ < 4u, known = disp::can_show(p), placed = whole_screen(swap.desktop.destination);
     if ((!known || !placed || first) && g_count.refused++ < 16u)
         klog("[MT6893-DISP] swap %u: surface %u, %ux%u, format %#x, row %u, from %d,%d %dx%d to %d,%d %dx%d, "
-             "dirty %d: %d,%d %dx%d, memory %#x%s\n",
+             "dirty %d: %d,%d %dx%d%s\n",
              swap.id, swap.desktop.surface, p.image.width, p.image.height, p.format, p.image.pitch, p.source.x, p.source.y,
              p.source.width, p.source.height, swap.desktop.destination.x, swap.desktop.destination.y,
              swap.desktop.destination.width, swap.desktop.destination.height, swap.has_dirty, swap.dirty.x, swap.dirty.y,
-             swap.dirty.width, swap.dirty.height, memory_attribute(p.image.pixels), known ? "" : ": REFUSED");
+             swap.dirty.width, swap.dirty.height, known ? "" : ": REFUSED");
     if (!p.has_dirty) ++g_count.whole;
     const uint32_t id = swap.id;
     kpi_IOLockUnlock(c.lock);
@@ -609,6 +621,28 @@ bool register_classes() noexcept {
 
 } // namespace
 
+/* QEMU only, malum_display_race: 1 takes the display's node out of the registry for a second, as macOS may still have
+ * to connect it on the handheld; 2 does so without waiting for it below, which was the fault. */
+int race_test(IOService *node) noexcept {
+    int race = 0;
+    if (!kpi_PE_parse_boot_argn("malum_display_race", &race, sizeof(race)) || race <= 0) return 0;
+    OSObject *simulated = kpi_IORegistryEntry_copyProperty(node, "malum-simulated");
+    if (!simulated) return 0;
+    kpi_OSObject_release(simulated);
+    static IOService *s_node, *s_parent;
+    s_node = node;
+    s_parent = reinterpret_cast<IOService *>(kpi_IORegistryEntry_copyParentEntry(node, kpi_gIOServicePlane));
+    if (!s_parent) return 0;
+    kpi_IOService_detach(s_node, s_parent);
+    klog("[MT6893-DISP] race test %d: node taken out, connected %d\n", race, registry::connected(s_node));
+    kpi_IOCreateThread([](void *) {
+        kpi_IOSleep(1000u);
+        const bool back = kpi_IOService_attach(s_node, s_parent);
+        klog("[MT6893-DISP] race test: node put back %d, connected %d\n", back, registry::connected(s_node));
+    }, nullptr);
+    return race;
+}
+
 bool register_service() noexcept {
     static bool tried = false;
     if (tried) return false;
@@ -658,7 +692,8 @@ bool register_service() noexcept {
     publish_attributes(mfb);
     if (!publish_mode(mfb)) klog("[MT6893-DISP] IOAVFamily made no mode\n");
 
-    IOService *provider = disp::provider();
+    const bool no_wait = race_test(disp::provider()) == 2;
+    IOService *provider = no_wait ? disp::provider() : registry::provider_for(disp::provider(), "display");
     if (!kpi_IOService_attach(mfb, provider)) return false;
     if (!kpi_IOService_start(mfb, provider)) {
         kpi_IOService_detach(mfb, provider);
@@ -667,8 +702,10 @@ bool register_service() noexcept {
     const auto id = static_cast<uint32_t>(kpi_IORegistryEntry_getRegistryEntryID(mfb));
     g_display_id = id ? id : 1u;
     kpi_IORegistryEntry_setPropU64(mfb, "DisplayID", g_display_id, 32u);
+    const bool found = registry::connected(mfb);
     kpi_IOService_registerService(mfb, 0u);
-    klog("[MT6893-DISP] framebuffer service online, display %u\n", g_display_id);
+    if (found) klog("[MT6893-DISP] framebuffer service online, display %u\n", g_display_id);
+    else klog("[MT6893-DISP] THE FRAMEBUFFER SERVICE IS NOT IN THE REGISTRY: WindowServer will not find the display\n");
     disp::start_check();
     return true;
 }

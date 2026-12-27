@@ -10,6 +10,7 @@
 
 #include "g77_service.hpp"
 #include "malum_platform.hpp"
+#include "mt6893_turn.hpp"
 #include "v3d_jobs.h"
 #include "v3d_service_class.hpp"
 #include "vma2_kpi.hpp"
@@ -25,7 +26,7 @@ namespace {
 using g77::u32;
 using g77::u64;
 
-constexpr uint32_t kTablePages = 1024;        /* one for every 2 MiB of buffers */
+constexpr uint32_t kTablePages = 2048;        /* one for every 2 MiB of buffers, and three for each client */
 constexpr uint64_t kLongestWaitUs = 10000000; /* a client cannot ask for more */
 /* Of one job, after which it is stopped. Clients wait longer than that (mfv3d_iokit.c), so that a job has ended before its
  * client draws the same picture with the CPU. */
@@ -187,7 +188,7 @@ void worker(void *) noexcept {
             }
             /* Test programs never hang the GPU or let a job fail on purpose: nothing runs after the first one. A display
              * that has seen too many goes on with the CPU: the plug-in is told Offline from now on. */
-            const bool enough = (g->hardware.failures && g->service.failed() >= g->hardware.failures) ||
+            const bool enough = (g->hardware.failures && g->service.desktop_failed() >= g->hardware.failures) ||
                                 (g->hardware.tests_only && resets);
             if ((enough || stuck) && !g->given_up) {
                 g->given_up = true;
@@ -237,15 +238,50 @@ Client &client(void *self) noexcept {
 }
 u64 owner(const void *self) noexcept { return reinterpret_cast<uintptr_t>(self); }
 
-bool window_server_or_root() noexcept {
+/* Who asks for a client. malum_gpu_apps: 1 lets the programs named here in as well, 2 every program. */
+enum class Who { Nobody, Program, WindowServer };
+/* The programs of malum_gpu_apps=1; the kernel knows 16 letters of a name. A program that starts again and again
+ * probably dies of what it gets here. It then goes on without the GPU, as if this driver was not there. */
+struct Named {
+    const char *name;
+    task_t last = nullptr;
+    uint32_t starts = 0;
+    uint64_t since_us = 0;
+    bool refused = false;
+};
+constexpr uint32_t kStarts = 5;
+constexpr uint64_t kStartsUs = 180'000'000u;
+Named g_named[] = {{"Activity Monitor"}, {"System Settings"}, {"iconservicesagen"}};
+
+bool let_in(Named &n, task_t task) noexcept {
+    const Locked l;
+    if (n.refused || n.last == task) return !n.refused; /* one process opens several */
+    const uint64_t now = now_usec();
+    if (!n.starts || now - n.since_us > kStartsUs) n.starts = 0, n.since_us = now;
+    n.last = task;
+    n.refused = ++n.starts > kStarts;
+    klog("[MT6893-GPU] %s %s\n", n.name, n.refused ? "starts again and again: no GPU for it any more" : "may use the GPU");
+    return !n.refused;
+}
+
+Who who_asks(task_t task) noexcept {
     const uint32_t uid = kpi_kauth_getuid();
-    if (uid != 88u || g->hardware.tests_only) return uid == 0u;
+    if (g->hardware.tests_only) return uid == 0u ? Who::Program : Who::Nobody;
     char name[32]{};
     kpi_proc_selfname(name, sizeof(name));
-    constexpr char kExpected[] = "WindowServer";
-    for (size_t i = 0; i < sizeof(kExpected); ++i)
-        if (name[i] != kExpected[i]) return false;
-    return true;
+    const auto is = [&](const char *expected) {
+        size_t i = 0;
+        while (name[i] && name[i] == expected[i])
+            ++i;
+        return name[i] == expected[i];
+    };
+    if (uid == 88u && is("WindowServer")) return Who::WindowServer;
+    if (uid == 0u) return Who::Program;
+    int apps = 0; /* a number is stored as 32 bits, whatever the buffer */
+    if (!kpi_PE_parse_boot_argn("malum_gpu_apps", &apps, sizeof(apps))) return Who::Nobody;
+    for (Named &n : g_named)
+        if (apps > 0 && is(n.name)) return let_in(n, task) ? Who::Program : Who::Nobody;
+    return apps == 2 ? Who::Program : Who::Nobody;
 }
 
 IOReturn code(g77::Result r) noexcept {
@@ -459,7 +495,12 @@ IOReturn new_client5(void *self, task_t task, void *security, uint32_t type, OSD
                      IOUserClient **reply) noexcept {
     if (!task || type != 0u) return kIOReturnBadArgument;
     return g_clients.open(static_cast<IOService *>(self), reply, [&](IOService *made) {
-        client(made) = {task, window_server_or_root()};
+        const Who who = who_asks(task);
+        client(made) = {task, who != Who::Nobody};
+        if (who == Who::WindowServer) {
+            const Locked l;
+            g->service.desktop(owner(made));
+        }
         return kpi_IOUserClient_initWithTask4(made, task, security, type, properties);
     });
 }
@@ -631,6 +672,146 @@ bool start_accelerator(const ClientHardware &hardware, g77::Events *&events) noe
         return false;
     }
     return true;
+}
+
+/* ---- turning pictures onto the panel ---- */
+
+namespace {
+/* An owner like any client of the desktop, so with an address space of its own: the shader, the panel, and the few surfaces that
+ * WindowServer takes turns with. They stay mapped from one picture to the next. No cache maintenance: the CPU sees these surfaces
+ * uncached (mt6893_iomfb.cpp), and the GPU cleans its own caches at the end of a job. */
+struct Turner {
+    static constexpr u64 kOwner = 1; /* no address of a client */
+    static constexpr uint32_t kKept = 4;
+    static constexpr u64 kIdleUs = 5000000, kPatienceUs = 3000000; /* longer than a job may take */
+    enum { Unknown, Off, Fresh, Ready, Broken } state = Unknown;
+    u32 job = 0, job_va = 0, panel = 0, panel_va = 0;
+    uint8_t *memory = nullptr;
+    struct Kept {
+        IOSurface *surface;
+        u32 handle, va;
+        u64 bytes, used;
+    } kept[kKept] = {};
+};
+Turner g_turner;
+
+/* Memory of somebody else for the GPU only. `surface` or null: who owns `memory`; one reference is taken over. */
+bool turn_adopt(IOMemoryDescriptor *memory, IOSurface *surface, u32 &handle, u32 &va, u64 &bytes) noexcept {
+    auto *block = memory ? static_cast<Block *>(kpi_IOMallocData(sizeof(Block))) : nullptr;
+    if (!block || kpi_IOGeneralMemoryDescriptor_prepare(memory, kIODirectionInOut) != kIOReturnSuccess) {
+        if (block) kpi_IOFreeData(block, sizeof(Block));
+        if (surface || memory)
+            kpi_OSObject_release(surface ? reinterpret_cast<const OSObject *>(surface) : reinterpret_cast<const OSObject *>(memory));
+        return false;
+    }
+    *block = {memory, nullptr, surface, nullptr};
+    bytes = kpi_IOMemoryDescriptor_getLength(memory) & ~u64{4095};
+    const g77::Pages pages{block, bytes, false};
+    const g77::Result r = g->service.adopt(pages, Turner::kOwner, handle, va);
+    if (r != g77::Result::Ok && r != g77::Result::Offline) g->memory.release(pages);
+    return r == g77::Result::Ok;
+}
+
+bool turn_prepare(const TurnRequest &r) noexcept {
+    Turner &t = g_turner;
+    if (t.state != Turner::Fresh) return t.state == Turner::Ready;
+    t.state = Turner::Broken;
+    g->service.desktop(Turner::kOwner);
+    u64 bytes = 0;
+    if (g->service.create(mt6893_turn::kBytes, Turner::kOwner, t.job, t.job_va) != g77::Result::Ok ||
+        !turn_adopt(kpi_IOMemoryDescriptor_withPhysicalAddress(r.panel, r.panel_bytes, kIODirectionInOut), nullptr, t.panel,
+                    t.panel_va, bytes) || bytes != r.panel_bytes) {
+        klog("[MT6893-GPU] no memory to turn pictures: the CPU does it\n");
+        return false;
+    }
+    t.memory = static_cast<Block *>(g->service.pages(t.job, Turner::kOwner)->object)->at;
+    mt6893_turn::write_programs(t.memory, t.job_va);
+    cpu_cache_clean_inv(t.memory, mt6893_turn::kBytes);
+    t.state = Turner::Ready;
+    klog("[MT6893-GPU] turns the pictures onto the panel\n");
+    return true;
+}
+
+Turner::Kept *turn_surface(IOSurface *surface) noexcept {
+    Turner::Kept *place = nullptr;
+    for (auto &k : g_turner.kept) {
+        if (k.surface == surface) return &k;
+        if (!place || (place->surface && (!k.surface || k.used < place->used))) place = &k;
+    }
+    if (place->surface) (void)g->service.destroy(place->handle, Turner::kOwner);
+    *place = {};
+    kpi_OSObject_retain(reinterpret_cast<const OSObject *>(surface));
+    Turner::Kept k{surface, 0, 0, 0, 0};
+    if (!turn_adopt(kpi_IOSurface_getMemoryDescriptor(surface), surface, k.handle, k.va, k.bytes)) return nullptr;
+    *place = k;
+    return place;
+}
+} // namespace
+
+bool can_turn() noexcept {
+    const Accelerator *a = __atomic_load_n(&g, __ATOMIC_ACQUIRE);
+    if (!a || a->given_up || a->stopping || a->hardware.tests_only) return false;
+    Turner &t = g_turner;
+    if (t.state == Turner::Unknown) {
+        uint32_t wanted = 1;
+        if (!kpi_PE_parse_boot_argn("malum_display_gpu", &wanted, sizeof(wanted))) wanted = 1;
+        t.state = wanted ? Turner::Fresh : Turner::Off;
+    }
+    return t.state == Turner::Fresh || t.state == Turner::Ready;
+}
+
+bool turn(const TurnRequest &r, uint64_t &handed_over) noexcept {
+    if (!can_turn()) return false;
+    Turner &t = g_turner;
+    const Locked l;
+    if (!turn_prepare(r)) return false;
+    Turner::Kept *k = turn_surface(r.surface);
+    constexpr uint32_t kRows = 750, kColumns = 1334;
+    if (!k || r.offset + u64{r.pitch} * (kRows - 1) + kColumns * (r.half ? 8u : 4u) > k->bytes ||
+        r.panel_offset + u64{r.panel_pitch} * (kColumns - 1) + kRows * 4u > r.panel_bytes)
+        return false;
+    kpi_clock_get_uptime(&k->used);
+    mt6893_turn::write_job(t.memory, t.job_va, {static_cast<u32>(k->va + r.offset), r.pitch, static_cast<u32>(t.panel_va + r.panel_offset),
+                                             r.panel_pitch, r.half});
+    cpu_cache_clean_inv(t.memory, mt6893_turn::kProgramsAt);
+    MalumQueuedCsd q{};
+    q.csd.cfg[0] = t.job_va + mt6893_turn::kJobAt;
+    q.bo_count = 3;
+    q.bo_handles[0] = t.job;
+    q.bo_handles[1] = t.panel;
+    q.bo_handles[2] = k->handle;
+    u64 number = 0;
+    g77::Result result;
+    for (uint32_t tries = 0; (result = g->stopping ? g77::Result::Offline : g->service.submit(q, Turner::kOwner, number)) ==
+                             g77::Result::Busy && tries < 100; ++tries) { /* WindowServer has filled the queue */
+        uint64_t now = 0, delta = 0;
+        kpi_clock_get_uptime(&now);
+        kpi_nanoseconds_to_absolutetime(5000000u, &delta);
+        (void)kpi_IOLockSleepDeadline(g->lock, g, now + delta, kThreadUnint);
+    }
+    if (result != g77::Result::Ok) return false;
+    g->wake.signal();
+    handed_over = now_usec();
+    g77::Service::Status status{};
+    if (wait(number, Turner::kPatienceUs, status) == kIOReturnSuccess) return true;
+    /* Its memory may still be in use: never write into it again. */
+    if (!status.done) t.state = Turner::Broken;
+    return false;
+}
+
+void turn_idle() noexcept {
+    if (!__atomic_load_n(&g, __ATOMIC_ACQUIRE) || g_turner.state != Turner::Ready) return;
+    uint64_t now = 0, delta = 0, newest = 0;
+    kpi_clock_get_uptime(&now);
+    kpi_nanoseconds_to_absolutetime(Turner::kIdleUs * 1000u, &delta);
+    const Locked l;
+    for (const auto &k : g_turner.kept)
+        if (k.used > newest) newest = k.used;
+    for (auto &k : g_turner.kept)
+        if (k.surface && k.used != newest && now - k.used > delta) {
+            (void)g->service.destroy(k.handle, Turner::kOwner);
+            k = {};
+        }
 }
 
 } // namespace malum::mt6893_gpu

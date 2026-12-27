@@ -48,7 +48,7 @@ class PageTable {
 };
 
 enum Slot : unsigned { Fragment = 0, Vertex = 1, Slots = 2 };     // Vertex: vertex, tiler and compute chains
-enum : u32 { Done = 1, Stopped = 3, Terminated = 4, Active = 8 }; // job status; from 0x40 on a fault
+enum : u32 { Done = 1, Stopped = 3, Terminated = 4, Lost = 5, Active = 8 }; // job status; from 0x40 on a fault. Lost: ended by a reset that another job caused
 constexpr bool is_fault(u32 status) {
     return status >= 0x40;
 }
@@ -62,6 +62,7 @@ struct Job {
     Slot after_slot = Fragment;
     u32 after = 0; // a number that submit() returned for after_slot; 0 = none
     bool only_order = false; // starts even if that one has failed; otherwise it fails too
+    bool brief = false;      // may run only for a quarter of watch()'s limit: others wait for it
     void *cookie = nullptr;
 };
 
@@ -96,6 +97,9 @@ class Gpu {
 
     bool bind(unsigned as, const PageTable &table);
     bool unbind(unsigned as);
+    // Another table, 0 for none, without a flush: the caller has flushed all of the old one, and none of its jobs is queued.
+    // False: the MMU did not answer. The old one stays, and watch() resets the GPU.
+    bool assign(unsigned as, u64 root);
     // After any change of a mapping; new_only: nothing was mapped there before. If the MMU does not answer, the jobs of the
     // address space are stopped, and then the GPU is reset. True: no old translation is left, and no access that used one.
     // False: the GPU did not reset (stuck()), and whatever it could reach must never be used for anything else.

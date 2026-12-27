@@ -68,6 +68,28 @@ static id rv_addon_desktop_device(mach_port_t port) {
     return make ? make(port) : nil;
 }
 
+#ifdef MALUM_G77_METAL
+/* Which applications get a device: those named here, if the kext lets them in (malum_gpu_apps=1). Without one, macOS
+ * draws with Core Graphics and CoreImage. A device that cannot do anything is worse than none: MetalPerformanceShaders
+ * aborts the process (iconservicesagent did with the CPU plug-in's device). So the first buffer is tried here. The kext
+ * stops letting a program in that starts again and again. */
+static BOOL rv_g77_serves(const char *program, mach_port_t port) {
+    static const char *const kPrograms[] = {"Activity Monitor", "System Settings", "iconservicesagent"};
+    BOOL named = getenv("MALUM_G77_APP") != NULL;
+    for (size_t i = 0; program && i < sizeof(kPrograms) / sizeof(kPrograms[0]); ++i)
+        named = named || !strcmp(program, kPrograms[i]);
+    mach_port_t conn = 0;
+    if (!named || IOServiceOpen(port, mach_task_self(), 0, &conn) != KERN_SUCCESS) return NO;
+    uint64_t buffer[3] = {0, 0, 0};
+    const BOOL works = rv_create_bo(conn, 4096, buffer);
+    if (works)
+        IOConnectCallScalarMethod(conn, malum_request(conn, MALUM_RELEASE_BUFFER), buffer, 1, NULL, NULL);
+    IOServiceClose(conn);
+    malum_public_log(works ? "this application draws with the GPU" : "the kext does not let this application use the GPU");
+    return works;
+}
+#endif
+
 @implementation MalumV3DMTLDevice
 - (uint64_t)globalTraceObjectID {
     return (uint64_t)(uintptr_t)self;
@@ -105,14 +127,16 @@ static id rv_addon_desktop_device(mach_port_t port) {
     } else {
         /* Apps can opt out with MALUM_NO_METAL_APP.
          * Do NOT call [self release] before [super init], as -[_MTLDevice dealloc] calls dispatch_release() on NULL ivars. */
-#ifdef MALUM_CPU_METAL
+#ifdef MALUM_G77_METAL
+        if (!rv_g77_serves(prog, port)) return nil;
+#elif defined(MALUM_CPU_METAL)
         /* Without a device, macOS draws with Core Graphics and CoreImage on the CPU. With one that has no pipelines,
          * MetalPerformanceShaders aborts the process: iconservicesagent did, and every app had a blank icon. */
         return nil;
 #endif
         if (getenv("MALUM_NO_METAL_APP")) return nil;
     }
-#if defined(MALUM_CPU_METAL) || defined(MALUM_RK3588_MALI_METAL)
+#if (defined(MALUM_CPU_METAL) && !defined(MALUM_G77_METAL)) || defined(MALUM_RK3588_MALI_METAL)
     gDev.useHwBo = 0;
 #else
     gDev.useHwBo = (!gDev.isWindowServer && !getenv("MALUM_CPU_ONLY")) ? 1 : 0;
@@ -368,6 +392,9 @@ static id rv_addon_desktop_device(mach_port_t port) {
      * here and ends the command buffer with an error: more than four colour attachments.
      * Everybody else, CoreGraphics and QuartzCore in the same process included, keeps
      * the answer of this device. "webglfam" in malum_off: no WebGL, as before. */
+#ifdef MALUM_G77_METAL
+    return NO; /* WebGL needs depth, stencil and 4x targets: mfv9_job.c has none of them yet */
+#endif
     if (family == 2002 && rv_caller_is_webgl(__builtin_return_address(0)) && !rv_off("webglfam")) {
         static int sLogged = 0;
         if (!__atomic_exchange_n(&sLogged, 1, __ATOMIC_RELAXED))
@@ -385,7 +412,11 @@ static id rv_addon_desktop_device(mach_port_t port) {
 /* V3D's tile buffer holds 1 or 4 samples per pixel (TILE_RENDERING_MODE_CFG multisample_mode_4x);
  * 4x textures, render passes, resolves, sample masks, per-sample shading and texture2d_ms reads */
 - (BOOL)supportsTextureSampleCount:(NSUInteger)count {
+#ifdef MALUM_G77_METAL
+    return count == 1; /* mfv9_job.c has no multisampled targets yet */
+#else
     return count == 1 || count == 4;
+#endif
 }
 /* The encoder and pipeline accept one view. V3D has no multiview support. */
 - (BOOL)supportsVertexAmplificationCount:(NSUInteger)count {
@@ -575,6 +606,10 @@ static const char *rv_tex_desc_refusal(id desc, BOOL iosurface, char *buf, size_
                  "texture type %lu, sample count %lu: WindowServer's compositor renders single-sampled (4x "
                  "render passes are the application encoder's)",
                  (unsigned long)tt, (unsigned long)sc);
+#ifdef MALUM_G77_METAL
+    else if (tt == 4u)
+        snprintf(buf, n, "a multisampled texture: not on the Mali yet");
+#endif
     else if (tt == 4u && sc != 4u)
         snprintf(
             buf, n,
@@ -1304,6 +1339,12 @@ static id rv_new_air_render_pipeline(MalumV3DMTLDevice *dev, id desc, NSError **
                  "render pipeline (%s, %s): colour attachment %u: V3D render pipelines have %u "
                  "(maxColorAttachments)",
                  d.vs_name, d.fs_name, rt_over, (unsigned)MFRP_MAX_RTS);
+#ifdef MALUM_G77_METAL
+    /* What mfv9_job.c cannot do yet is refused here, where the program can still take another way, and not by its draws. */
+    } else if (d.sample_count > 1 || d.depth_format || d.stencil_format) {
+        snprintf(msg, sizeof(msg), "render pipeline (%s, %s): not on the Mali yet: %s", d.vs_name, d.fs_name,
+                 d.sample_count > 1 ? "multisampling" : "depth and stencil");
+#endif
     } else if (!linked_ok) {
         snprintf(msg, sizeof(msg), "render pipeline (%s, %s): %s", d.vs_name, d.fs_name, why);
     } else if (!mfrp_backend_available(gDev.conn)) {

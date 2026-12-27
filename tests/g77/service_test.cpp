@@ -108,6 +108,165 @@ void dies_in_submit() {
     released_under_a_job(); // and it works again
 }
 
+// ---- address spaces: every owner for itself ----
+
+uint8_t *cpu(u32 handle, u64 owner) { return ((HostMemory::Block *)h.service.pages(handle, owner)->object)->cpu; }
+struct Program {
+    u64 owner;
+    u32 code, code_va, data, data_va;
+    explicit Program(u64 o) : owner(o) {
+        CHECK(h.service.create(4096, owner, code, code_va) == Result::Ok && h.service.create(16384, owner, data, data_va) == Result::Ok);
+        h.service.pages(code, owner)->cpu_mapped = h.service.pages(data, owner)->cpu_mapped = true;
+    }
+    // one job of its own kind: writes 'value' to 'to', or hangs
+    Result run(u32 to, u32 value, u64 &number, unsigned type = G77_JOB_WRITE_VALUE) {
+        u32 *at = (u32 *)cpu(code, owner);
+        memset(at, 0, 64);
+        g77_job_header(at, type, 1, 0, 0, 0, 0);
+        if (type == G77_JOB_WRITE_VALUE) g77_write_value(at, G77_WRITE_U32, to, value);
+        CHECK(h.service.sync(code, owner, 0, 0) == Result::Ok);
+        return again(number);
+    }
+    Result again(u64 &number) {
+        MalumQueuedCsd q = {};
+        q.csd.cfg[0] = code_va, q.bo_count = 2, q.bo_handles[0] = code, q.bo_handles[1] = data;
+        return h.service.submit(q, owner, number);
+    }
+    u32 value(u32 offset = 0) {
+        CHECK(h.service.sync(data, owner, 0, 0) == Result::Ok);
+        u32 v;
+        memcpy(&v, cpu(data, owner) + offset, 4);
+        return v;
+    }
+};
+void clock_runs(unsigned halves) { // of the limit for the desktop
+    static u64 now = 1000000000;
+    while (halves--) {
+        h.memory.lock_gpu();
+        h.gpu.watch(now += 500000, 1000000);
+        h.memory.unlock_gpu();
+        h.progress(true);
+    }
+}
+
+void apart() {
+    const u32 spaces = h.service.spaces();
+    const u64 bytes = h.memory.live_bytes;
+    Program a(Mine), b(Other);
+    u64 na, nb;
+    CHECK(a.data_va == b.data_va); // the same address, not the same memory
+    CHECK(a.run(a.data_va, 11, na) == Result::Ok && b.run(b.data_va, 22, nb) == Result::Ok);
+    h.progress(true);
+    CHECK(a.value() == 11 && b.value() == 22);
+    // what only the desktop has mapped is a fault for the other, and only the other one's jobs fail
+    u32 secret, va;
+    CHECK(h.service.create(4096, Mine, secret, va) == Result::Ok);
+    const u64 failed = h.service.desktop_failed();
+    CHECK(b.run(va, 33, nb) == Result::Ok && a.run(a.data_va + 4, 12, na) == Result::Ok);
+    h.progress(true);
+    Service::Failure f{};
+    CHECK(h.service.status(nb).failed && h.service.failure(nb, f) && f.has_address && f.address == va);
+    CHECK(h.service.status(na).done && !h.service.status(na).failed && a.value(4) == 12 && h.service.desktop_failed() == failed);
+    CHECK(h.service.sync(secret, Mine, 0, 0) == Result::Ok && *(u32 *)cpu(secret, Mine) == 0);
+    // it hangs and does not stop: the reset costs the desktop nothing that waited behind it
+    const u32 resets = h.gpu.resets();
+    CHECK(b.run(0, 0, nb, 126) == Result::Ok && a.run(a.data_va + 8, 13, na) == Result::Ok);
+    h.progress(true);
+    clock_runs(4);
+    CHECK(h.gpu.resets() == resets + 1 && h.service.status(nb).failed);
+    CHECK(h.service.status(na).done && !h.service.status(na).failed && a.value(8) == 13 && h.service.desktop_failed() == failed);
+    // it goes while its job runs: the memory stays until the job has ended
+    b.run(b.data_va, 44, nb);
+    const u64 with = h.memory.live_bytes;
+    h.service.owner_gone(Other);
+    CHECK(h.memory.live_bytes == with && h.service.spaces() == spaces + 2);
+    h.progress(true);
+    CHECK(h.service.status(nb).done && h.service.spaces() == spaces + 1 && h.memory.live_bytes == bytes + 4096 * 2 + 16384);
+    h.service.owner_gone(Mine);
+    h.service.desktop(Mine);
+    CHECK(h.service.spaces() == spaces && h.memory.live_bytes == bytes);
+}
+
+void more_than_the_hardware_has() {
+    Program desktop(Mine);
+    std::vector<Program> all;
+    for (u64 o = 100; o < 120; o++) all.emplace_back(o);
+    const u32 moves = h.service.moves();
+    u64 n;
+    for (u32 round = 0; round < 200; round++) {
+        Program &p = all[(round * 7 + round / 20) % all.size()];
+        CHECK(p.run(p.data_va + 4, round + 1, n) == Result::Ok);
+        CHECK(desktop.run(desktop.data_va, round, n) == Result::Ok);
+        h.progress(true);
+        CHECK(p.value(4) == round + 1 && desktop.value() == round, "round %u", round);
+    }
+    CHECK(h.service.moves() > moves);
+    // all at once: seven get in, the others are told to come again, the desktop always gets in
+    unsigned taken = 0, busy = 0;
+    for (Program &p : all) {
+        const Result r = p.run(p.data_va, 5, n);
+        taken += r == Result::Ok, busy += r == Result::Busy;
+    }
+    CHECK(taken == 7 && busy == 13 && desktop.run(desktop.data_va, 77, n) == Result::Ok, "%u %u", taken, busy);
+    h.progress(true);
+    CHECK(desktop.value() == 77);
+    // One owner cannot fill the queue, all together cannot either.
+    taken = 0;
+    while (all[0].again(n) == Result::Ok) taken++;
+    CHECK(taken == Service::OwnerDepth, "%u", taken);
+    for (unsigned i = 1; i < 7; i++) while (all[i].again(n) == Result::Ok) taken++;
+    CHECK(taken == Service::Depth - Service::DesktopDepth, "%u", taken);
+    for (unsigned i = 0; i < Service::DesktopDepth; i++) CHECK(desktop.again(n) == Result::Ok);
+    h.progress(true);
+    // who fails too often is not served any more; the others are
+    for (unsigned i = 0; i < Service::OwnerFailures; i++) {
+        CHECK(all[0].run(0x1000, 1, n) == Result::Ok);
+        h.progress(true);
+    }
+    CHECK(all[0].run(all[0].data_va, 1, n) == Result::Offline && all[1].run(all[1].data_va, 1, n) == Result::Ok);
+    h.progress(true);
+    for (Program &p : all) h.service.owner_gone(p.owner);
+    h.service.owner_gone(Mine);
+    h.service.desktop(Mine);
+    CHECK(h.service.spaces() == 0 && h.service.buffers() == 0 && h.memory.live_bytes == 0);
+}
+
+// Programs come, work, fail, hang and go in any order; what the desktop draws is always right.
+void any_order(unsigned seed) {
+    srand(seed);
+    Program desktop(Mine);
+    const u64 failed = h.service.desktop_failed();
+    std::map<u64, Program> live;
+    u64 next = 1000, n;
+    u32 drawn = 0;
+    for (unsigned i = 0; i < 1500; i++) {
+        const auto pick = [&] { return std::next(live.begin(), rand() % live.size()); };
+        switch (rand() % 8) {
+        case 0: if (live.size() < 14) { live.emplace(next, Program(next)); next++; } break;
+        case 1: if (live.size() && rand() % 3 == 0) { auto p = pick(); h.service.owner_gone(p->first); live.erase(p); } break;
+        case 2: case 3: if (live.size()) {
+            Program &p = pick()->second;
+            const int dice = rand() % 40;
+            const Result r = p.run(dice == 0 ? 0x1000 : p.data_va, i, n, dice == 1 ? 126 : dice == 2 ? 125 : G77_JOB_WRITE_VALUE);
+            CHECK(r == Result::Ok || r == Result::Busy || r == Result::Offline);
+        } break;
+        case 4: case 5:
+            // finish the last picture first: its job is overwritten
+            for (unsigned t = 0; h.service.busy() && t < 200; t++) clock_runs(1);
+            CHECK(desktop.value() == drawn, "seed %u step %u", seed, i);
+            CHECK(desktop.run(desktop.data_va, drawn = i + 1, n) == Result::Ok);
+            break;
+        default: h.progress(false);
+        }
+    }
+    for (unsigned t = 0; h.service.busy() && t < 200; t++) clock_runs(1);
+    CHECK(!h.service.busy() && desktop.value() == drawn && h.service.desktop_failed() == failed);
+    for (auto &p : live) h.service.owner_gone(p.first);
+    h.service.owner_gone(Mine);
+    h.service.desktop(Mine);
+    CHECK(h.service.spaces() == 0 && h.service.buffers() == 0 && h.memory.live_bytes == 0);
+}
+
 // A job faults while a flush waits for the MMU, or has faulted before. The lock is free while the flush waits, so the interrupt
 // handler can answer the fault; otherwise the flush does it first. If the job stays all the same, a reset ends it.
 void flush_waits() {
@@ -189,6 +348,11 @@ int main() {
     released_under_a_job();
     full_queue();
     dies_in_submit();
+    h.service.owner_gone(Mine), h.service.owner_gone(Other);
+    h.service.desktop(Mine);
+    apart();
+    more_than_the_hardware_has();
+    for (unsigned seed = 0; seed < 60; seed++) any_order(seed);
     CHECK(h.service.buffers() == 0 && h.memory.live_bytes == 0, "%u buffers, %llu bytes left", h.service.buffers(), h.memory.live_bytes);
     flush_waits();
     never_resets();
