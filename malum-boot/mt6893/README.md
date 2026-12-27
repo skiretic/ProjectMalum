@@ -33,6 +33,21 @@ What the device needs and QEMU's machine, without EL3 and started cleanly, does 
 - The device tree may only describe the redistributors that exist, 8 of them.
 - Some private interrupts are always asserted. Only the timer's is enabled.
 
+## Build
+
+After `extract_ipsw.py --ramdisk` and `malum_xlate.py` (see [malum-xlate](../../malum-xlate/README.md)):
+
+```bash
+python3 malum-xlate/inject_el1_shim.py --mpidr-16bit --kc-out build/work/vma2_mt.img
+python3 malum-boot/mt6893/el1_only.py build/work/vma2_mt.img build/work/vma2_mt_el1.img
+python3 malum-boot/mt6893/pack.py --kernel build/work/vma2_mt_el1.img --trustcache TRUSTCACHE \
+  --ramdisk RAMDISK --out build/work/macos-mt6893.img      # --target qemu for QEMU's virt machine, 8 GB of RAM
+```
+
+`RAMDISK` is the bare APFS volume, without the partition table that `extract_ipsw.py` adds. On the device, as root:
+`kexec -s -l macos-mt6893.img && systemctl kexec`. The watchdog resets it after about 31 seconds.
+Then `python3 read_log.py`.
+
 To trace, give both `el1_only.py` and `pack.py` `--trace`. `el1_only.py --trace-calls START:END` also records every call
 made from that range of kernel addresses, `--trace-entry ADDRESS` every entry to one function. Both keep the last 128
 records instead of the first, as `--trace-last` does alone. A timer tick's record shows where the core was, and is
