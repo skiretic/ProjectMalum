@@ -66,6 +66,7 @@ class Target:
     xhci: int | None = None  # the USB port's controller, for --usb
     pad: tuple[str, int, int] | None = None  # the gamepad: node, UART, its interrupt
     polled: tuple[tuple[str, int], ...] = ()  # touchscreen and volume keys: node, registers; no interrupt
+    gpu: tuple[int, int, tuple[int, ...]] | None = None  # registers, size, interrupts (GPU, MMU, jobs), for --gpu
     pcie: tuple[int, int, int, int, int, int] | None = None  # ECAM, size, memory window, size, MSI frame, its first interrupt
 
 
@@ -78,7 +79,8 @@ TARGETS = {
                      ('-DPSCI="smc"', "-DMONITOR_MPIDR=0x100UL"), clock_sram=0x0011BC00,
                      msdc1=(0x11240000, 0x1000, 0x11E10000, 0x1000), xhci=0x11200000,
                      pad=("mt6893-pad", 0x11003000, 32 + 110),
-                     polled=(("mt6893-touch", 0x11015000), ("mt6893-keys", 0x10010000))),
+                     polled=(("mt6893-touch", 0x11015000), ("mt6893-keys", 0x10010000)),
+                     gpu=(0x13000000, 0x4000, (32 + 362, 32 + 363, 32 + 364))),
     "qemu": Target(62_500_000, 0x08000000, (0x08000000, 0x10000, 0x080A0000, 0),
                    (f"-DWDT_PA={QEMU_WDT_PA:#x}UL",),
                    ('-DPSCI="hvc"', "-DMONITOR_MPIDR=1UL"), psci_smc=False, mpidr_shift=0),
@@ -99,7 +101,7 @@ def check_usb_frame(kc: bytes, va: int) -> int:
 
 
 def device_tree(raw: bytes, t: Target, cores: int, tc_size: int, rd_size: int, root_system: bool = False,
-                usb_frame_va: int | None = None) -> bytes:
+                usb_frame_va: int | None = None, gpu: bool = False) -> bytes:
     dt = DeviceTree(raw)
     dt.resolve_placeholders()
     managed = MEM_SIZE - PANIC_SIZE
@@ -171,6 +173,15 @@ def device_tree(raw: bytes, t: Target, cores: int, tc_size: int, rd_size: int, r
         if interrupt is not None:
             dt.set(path, "interrupt-parent", dt.get(io + "/gic", "AAPL,phandle"))
             dt.set(path, "interrupts", struct.pack("<II", interrupt, 1))  # level, active high
+    if gpu and t.gpu:  # its presence lets malum-kext/mt6893_gpu.cpp do what the boot argument malum_gpu asks for
+        path, (regs, regs_size, interrupts) = io + "/mt6893-gpu", t.gpu
+        dt.nodes[path], dt.children[path] = {}, []
+        dt.children[io].append(path)
+        dt.set(path, "name", b"mt6893-gpu\0")
+        dt.set(path, "compatible", b"malum,mt6893-gpu\0")
+        dt.set(path, "reg", struct.pack("<QQ", regs - t.io_base, regs_size))
+        dt.set(path, "interrupt-parent", dt.get(io + "/gic", "AAPL,phandle"))
+        dt.set(path, "interrupts", b"".join(struct.pack("<II", i, 1) for i in interrupts))  # level, active high
     if t.xhci and usb_frame_va:
         # The bridge that malum-kext/mt6893_usb.cpp emulates: a page of the kext as configuration space and MSI frame,
         # and a window of one BAR (apple_usb_bridge.hpp) over the controller.
@@ -276,6 +287,9 @@ def main() -> None:
                          "Also macos.mhz= on the kexec command line")
     ap.add_argument("--connsys-state", action="store_true",
                     help="test images: print whether Linux left the Wi-Fi and Bluetooth subsystem powered (reads only)")
+    ap.add_argument("--gpu", type=int, choices=range(1, 7), metavar="STEP",
+                    help="test images: bring the GPU up as far as this step, 1 (print its state) to 6 (page fault); "
+                         "malum-kext/mt6893_gpu.cpp")
     ap.add_argument("--extra-args", default="")
     ap.add_argument("--out", type=Path, required=True)
     a = ap.parse_args()
@@ -310,12 +324,13 @@ def main() -> None:
     if len(tc) > KC_PA - PHYS_BASE or KC_PA + parse_macho_vm_span(kc) > DT_PA:
         raise SystemExit("the trust cache or the kernelcache does not fit its place")
     dt = device_tree((DOWNLOADS / "DeviceTree.vma2macosap.bin").read_bytes(), t, cores, len(tc), len(rd), bool(a.root),
-                     check_usb_frame(kc, int(json.loads(a.usb.read_text())["msi_frame_va"], 0)) if a.usb else None)
+                     check_usb_frame(kc, int(json.loads(a.usb.read_text())["msi_frame_va"], 0)) if a.usb else None, bool(a.gpu))
     if len(dt) > BA_PA - DT_PA:
         raise SystemExit("the device tree does not fit its place")
     picture, top = place_picture(len(rd))
     # malum_pci: the kext's PCIe bridge for USB steps aside for the machine's own.
-    ba = boot_args(len(dt), top, f"{'rd=md0 ' if rd else ''}{'malum_pci=1 ' if t.pcie else ''}{a.extra_args}")
+    ba = boot_args(len(dt), top, f"{'rd=md0 ' if rd else ''}{'malum_pci=1 ' if t.pcie else ''}"
+                   f"{f'malum_gpu={a.gpu} ' if a.gpu else ''}{a.extra_args}")
     regs = [dt.index(struct.pack("<I", CORE_REG + i)) + DT_PA for i in range(cores)]
     cores_config = [cores, a.cpus, mhz, int(t.psci_smc), t.mpidr_shift, t.gic[2] if t.mpidr_shift else 0, t.clock_sram,
                     BA_PA + ba.index(b" cpus=1 ") + 6, *regs, *[0] * (MAX_CORES - cores)]

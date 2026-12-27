@@ -57,6 +57,9 @@ void root_device_resolved() noexcept;
 namespace malum::mt6893_pad {
 void start() noexcept;
 } // namespace malum::mt6893_pad
+namespace malum::mt6893_gpu {
+void start() noexcept;
+} // namespace malum::mt6893_gpu
 
 extern "C" int malum_mt6893_before_find_bsd_root(char *rootName, unsigned int rootNameSize, uint32_t *rootDev,
                                                  uint32_t *flags) {
@@ -70,6 +73,7 @@ extern "C" int malum_mt6893_before_find_bsd_root(char *rootName, unsigned int ro
         malum::mt6893_touch::start();
         malum::mt6893_buttons::start();
         malum::mt6893_guide::start();
+        malum::mt6893_gpu::start();
     }
     const int rc = kpi_IOFindBSDRoot(rootName, rootNameSize, rootDev, flags);
     malum::mt6893_msdc::root_device_resolved();
