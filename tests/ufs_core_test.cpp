@@ -33,6 +33,10 @@ struct TestHost {
     void sync() {
         if (g_on_sync) g_on_sync();
     }
+    bool is_ram(uint64_t pa, uint64_t n) const {
+        return pa >= g_model->ram_base && n <= ufsmodel::Model::kRamBytes &&
+               pa - g_model->ram_base <= ufsmodel::Model::kRamBytes - n;
+    }
     bool can_restart() { return g_can_restart; }
     void note(const char *t, uint64_t a, uint64_t b) {
         g_log += std::string(t) + " " + std::to_string(a) + " " + std::to_string(b) + "\n";
@@ -265,6 +269,33 @@ static void damaged_requests() {
         }
     std::printf("damaged requests: %u stopped, %u harmless\n", stopped, sent);
     CHECK(sent < 40 && stopped > 900); /* only the block number inside the window, FUA */
+}
+
+/* The same for the segment table, where every bit counts, and tables that were built wrong. */
+static void damaged_segments() {
+    for (bool write : {true, false})
+        for (uint32_t where = 0; where < 3 * 16 * 8; ++where) {
+            Rig r;
+            CHECK(r.up());
+            r.window(4096, 8191);
+            const uint32_t before = r.m.commands;
+            g_on_sync = [&] {
+                g_on_sync = nullptr;
+                r.m.at(kDesc + 1024, 48)[where / 8] ^= static_cast<uint8_t>(1u << (where % 8));
+            };
+            CHECK(r.send(write, write ? 4096 : 100, 12, kData + 0x10000) == -1); /* three segments */
+            CHECK(r.m.commands == before && r.m.doorbell == 0 && r.m.writes == 0 && r.c.refused == 1);
+            CHECK(r.io(write, write ? 4096 : 100, 12) == 1);
+            r.clean();
+        }
+    for (uint64_t pa : {kList, kList + 3072, kDesc, kDesc + 31 * 4096, kList - 4096,
+                        kList + (16u << 20) - 2048, uint64_t{0x11270000}, uint64_t{0}}) {
+        Rig r;
+        CHECK(r.up());
+        const uint32_t before = r.m.commands;
+        CHECK(r.send(false, 100, 1, pa) == -1 && r.m.commands == before);
+        r.clean();
+    }
 }
 
 /* Every kind of command, built by hand, against refuse(). */
@@ -572,6 +603,7 @@ int main() {
     write_window();
     command_list();
     damaged_requests();
+    damaged_segments();
     faults();
     for (uint64_t seed = 1; seed <= 16; ++seed)
         storm(seed);

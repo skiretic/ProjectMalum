@@ -60,6 +60,7 @@ struct KernelHost {
     void pause(uint32_t us) const noexcept { udelay(us); }
     void nap(uint32_t ms) const noexcept { kpi_IOSleep(ms); }
     void sync() const noexcept { platform::dsb_sy(); }
+    bool is_ram(uint64_t phys, uint64_t bytes) const noexcept { return mt6893_usb::dma_in_ram(phys, bytes); }
     bool can_restart() const noexcept { return restart; }
     void note(const char *text, uint64_t a, uint64_t b) const noexcept {
         klog("[UFS] %s: %#llx %#llx\n", text, a, b);
@@ -812,6 +813,18 @@ bool publish_block_device() noexcept {
     return true;
 }
 
+/* Memory that is used uncached may still have dirty lines from its former use in the caches, through the kernel's cached
+ * view of all RAM. Written back later, they would overwrite a list. */
+void zero_lists(const platform::UncachedDmaRegion &region, size_t bytes) noexcept {
+    for (size_t at = 0u; at < bytes; at += kHostPageSize) {
+        const size_t left = bytes - at;
+        cpu_cache_clean_inv(reinterpret_cast<void *>(kpi_ml_static_ptovirt(region.phys + at)),
+                            left < kHostPageSize ? left : kHostPageSize);
+    }
+    mem_zero(region.as<uint8_t>(), bytes);
+    platform::dsb_sy();
+}
+
 bool allocate() noexcept {
     uint64_t ctr = 0u;
 #ifdef MALUM_HOST_TEST
@@ -825,6 +838,8 @@ bool allocate() noexcept {
     if (!g.lock || !g_irq.enable() || !g.lists.alloc_combined(kListBytes) ||
         !g.descriptors.alloc_combined(static_cast<size_t>(kMaxSlots) * kDescriptorBytes))
         return false;
+    zero_lists(g.lists, kListBytes);
+    zero_lists(g.descriptors, static_cast<size_t>(kMaxSlots) * kDescriptorBytes);
     for (uint32_t i = 0u; i < kBounces; ++i) {
         if (!g.bounce[i].alloc(kMaxRequestBytes, kHostPageSize)) return false;
         g.bounce_va[i] =

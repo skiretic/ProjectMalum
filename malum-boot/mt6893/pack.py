@@ -235,6 +235,14 @@ def build_loader(t: Target, image_size: int, trace: bool, connsys: bool = False)
         return blob + bytes(-len(blob) % 64)
 
 
+def check_ufs_build(kc: bytes) -> None:
+    """The internal storage holds the firmware: only a kernel whose UFS driver is the read-only one may go to the device."""
+    if b"[UFS] build with writes" in kc:
+        raise SystemExit("this kernel's UFS driver can write (build_mt6893_kext.py --ufs-writes): for QEMU only")
+    if b"[UFS] read-only build" not in kc:
+        raise SystemExit("this kernel does not say that its UFS driver is the read-only one")
+
+
 def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--kernel", type=Path, required=True)
@@ -295,8 +303,8 @@ def main() -> None:
         print(f"[PACK] {len(blobs)} trust caches and {len(a.extra_bins)} programs: {count:,} entries, {len(tc):,} bytes")
     else:
         tc = unwrap_trustcache(blobs[0])
-    if a.target == "mt6893" and b"[UFS] build with writes" in kc:
-        raise SystemExit("this kernel's UFS driver can write (build_mt6893_kext.py --ufs-writes): for QEMU only")
+    if a.target == "mt6893":
+        check_ufs_build(kc)
     rd = a.ramdisk.read_bytes() if a.ramdisk else b""
     if len(tc) > KC_PA - PHYS_BASE or KC_PA + parse_macho_vm_span(kc) > DT_PA:
         raise SystemExit("the trust cache or the kernelcache does not fit its place")

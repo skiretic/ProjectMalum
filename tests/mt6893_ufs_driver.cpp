@@ -32,6 +32,7 @@ std::vector<uint8_t> cpu,
     clean; /* the CPU's view, and what each line held when both sides were last the same */
 size_t used;
 uint32_t top_mux, infra_gates, ref_clock = 3, link = 2, other_writes;
+bool combined = true; /* the kernel maps memory uncached if asked */
 bool generic = true, node = true, irq_works = true, registered, locked;
 std::string args, log;
 int thread = 1; /* 1: a caller, 2: the collector */
@@ -52,6 +53,8 @@ uint32_t read(uint64_t pa) {
     if (pa - base == 0x22C8) return link << 28;
     return ufs->rd(static_cast<uint32_t>(pa - base));
 }
+uint64_t evictions; /* not 0: before each register write some lines are written back */
+void evict(uint64_t seed, uint32_t one_in = 4);
 void write(uint64_t pa, uint32_t v) {
     if (!generic && pa >= 0x0C000000ULL && pa < 0x0C010000ULL) return; /* the interrupt's route */
     const uint64_t base = generic ? kUfs : 0x11270000ULL;
@@ -61,6 +64,7 @@ void write(uint64_t pa, uint32_t v) {
     }
     if (pa - base == 0x22C0) return;
     if (pa - base > 0xA0) ++other_writes;
+    if (evictions) evict(++evictions, 40);
     ufs->wr(static_cast<uint32_t>(pa - base), v);
 }
 void cache_clean(void *va, size_t len) {
@@ -76,10 +80,10 @@ void cache_clean(void *va, size_t len) {
     }
 }
 /* The CPU may drop or write back any line at any time. */
-void evict(uint64_t seed) {
+void evict(uint64_t seed, uint32_t one_in) {
     std::mt19937_64 rnd(seed);
     for (size_t at = 0; at < used; at += 64)
-        if (rnd() % 4 == 0) cache_clean(&cpu[at], 64);
+        if (rnd() % one_in == 0) cache_clean(&cpu[at], 64);
 }
 } // namespace world
 
@@ -96,8 +100,9 @@ struct FakeMmio {
 inline void test_cache_clean(void *va, size_t len) noexcept {
     world::cache_clean(va, len);
 }
-inline uint32_t test_attribute(const void *) noexcept {
-    return 0u;
+inline uint32_t test_attribute(const void *va) noexcept {
+    const auto *p = static_cast<const uint8_t *>(va), *ram = world::ufs->ram.get();
+    return p >= ram && p < ram + ufsmodel::Model::kRamBytes ? 0x44u : 0xFFu;
 }
 struct IOLock {
     bool held;
@@ -304,10 +309,14 @@ uintptr_t kpi_ml_io_map(uint64_t pa, uint64_t n) {
 uintptr_t kpi_ml_static_ptovirt(uint64_t pa) {
     return reinterpret_cast<uintptr_t>(&world::cpu.at(pa - world::ufs->ram_base));
 }
-IOBufferMemoryDescriptor *kpi_IOBufferMemoryDescriptor_withOptions(IOOptionBits, size_t n, size_t align) {
+IOBufferMemoryDescriptor *kpi_IOBufferMemoryDescriptor_withOptions(IOOptionBits options, size_t n,
+                                                                   size_t align) {
     world::used = (world::used + align - 1u) & ~(align - 1u);
     if (world::used + n > world::cpu.size()) return nullptr;
     auto *p = &world::cpu[world::used];
+    /* What the last user left in the caches: written back at any time from now on. */
+    std::memset(p, 0xEE, n);
+    if (world::combined && (options & kIOMapWriteCombineCache)) p = world::ufs->ram.get() + world::used;
     world::used += n;
     return reinterpret_cast<IOBufferMemoryDescriptor *>(p);
 }
@@ -322,7 +331,9 @@ IOReturn kpi_IOGeneralMemoryDescriptor_complete(IOMemoryDescriptor *, IODirectio
 }
 addr64_t kpi_IOGeneralMemoryDescriptor_getPhysicalSegment(IOMemoryDescriptor *m, IOByteCount, IOByteCount *n,
                                                           IOOptionBits) {
-    const auto at = static_cast<uint64_t>(reinterpret_cast<uint8_t *>(m) - world::cpu.data());
+    auto *p = reinterpret_cast<uint8_t *>(m), *ram = world::ufs->ram.get();
+    const bool direct = p >= ram && p < ram + ufsmodel::Model::kRamBytes;
+    const auto at = static_cast<uint64_t>(p - (direct ? ram : world::cpu.data()));
     *n = world::cpu.size() - at;
     return world::ufs->ram_base + at;
 }
@@ -433,7 +444,7 @@ struct Rig {
         world::top_mux = world::infra_gates = world::other_writes = 0;
         world::ref_clock = 3;
         world::link = 2;
-        world::generic = world::node = world::irq_works = true;
+        world::generic = world::node = world::irq_works = world::combined = true;
         world::registered = false;
         world::handler = nullptr;
         world::log.clear();
@@ -597,6 +608,21 @@ bool shows(Rig &r, const IOMemoryDescriptor &m, uint64_t lba) {
         CHECK(!r.start(kWrite) && logged("no nested disk"));
         r.clean();
     }
+}
+
+/* Whatever the caches still hold of the lists' memory must not come back over them. */
+[[maybe_unused]] void old_lines() {
+    for (const bool combined : {true, false})
+        for (uint64_t seed = 1; seed <= 20; ++seed) {
+            Rig r;
+            world::combined = combined;
+            world::evictions = seed << 32;
+            CHECK(r.start("") && drv::g.lists.uncached_va != 0);
+            IOMemoryDescriptor in{nullptr, {{kBuffers, 8192}}, kIODirectionIn};
+            CHECK(whole(in, 77, 2) == 0 && shows(r, in, 77));
+            world::evictions = 0;
+            r.clean();
+        }
 }
 
 /* The MT6893: what Linux left decides whether anything is touched. */
@@ -860,6 +886,7 @@ int main() {
 #ifdef TEST_READ_ONLY
     read_only_build();
     device();
+    old_lines();
     interrupts();
     checks();
     if (!g_failures) std::puts("mt6893_ufs_driver, read-only build: ok");
@@ -867,6 +894,7 @@ int main() {
 #endif
     what_macos_sees();
     device();
+    old_lines();
     buffers();
     chains();
     interrupts();

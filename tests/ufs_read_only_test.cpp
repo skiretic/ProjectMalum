@@ -108,6 +108,7 @@ struct TestHost {
     void pause(uint32_t us) { g_model->now += us; }
     void nap(uint32_t ms) { g_model->now += ms * 1000ULL; }
     void sync() {}
+    bool is_ram(uint64_t, uint64_t) const { return true; }
     bool can_restart() { return true; } /* even then */
     void note(const char *, uint64_t, uint64_t) {}
 };

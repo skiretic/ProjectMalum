@@ -7,7 +7,7 @@
  * finished requests, sends others again and recovers from errors.
  *
  * Host: rd(offset), wr(offset, value), now_us(), pause(us), nap(ms), sync() (a full barrier for normal and device memory),
- * can_restart() (whether a cold start works on this machine) and note(text, a, b) (a line in the log).
+ * is_ram(address, bytes) (whether the device may read and write there), can_restart() (whether a cold start works on this machine) and note(text, a, b) (a line in the log).
  *
  * The device has a volatile write cache. If it is reset while that may hold data which was reported as written, this data
  * may be gone, and nobody but this driver knows: then writes and flushes fail from there on (writes_lost). */
@@ -53,6 +53,7 @@ template <class Host> class Controller {
         SlotState state;
         bool write, flush, fua, ok;
         uint32_t segments, bytes; /* what its segment table holds */
+        uint64_t digest;          /* of its segments, to compare with what lies in memory at last */
         uint32_t attempts;
         uint64_t since, first, again; /* sent, first sent, to be sent */
         uint64_t mark;                /* flush: the writes that it covers */
@@ -171,6 +172,7 @@ template <class Host> class Controller {
         const Segment s{static_cast<uint32_t>(phys), static_cast<uint32_t>(phys >> 32), 0u, bytes - 1u};
         put_words(descriptor(static_cast<uint32_t>(i)) + kSegmentsOffset + slot.segments * sizeof(Segment),
                   &s, sizeof(s));
+        slot.digest = digest(slot.digest, s);
         ++slot.segments;
         slot.bytes += bytes;
         return true;
@@ -298,6 +300,7 @@ template <class Host> class Controller {
         get_words(&u, descriptor(tag), sizeof(u));
         const char *no =
             refuse(e, u, tag, descriptor_phys(tag), slots[tag].segments, slots[tag].bytes, policy);
+        if (!no) no = refuse_segments(tag);
         if (!no && writes_lost && u.byte[0] == kCommand && u.byte[16] == kWrite10)
             no = "a write after a lost one";
         if (!no && (host.rd(kRegTrlDoorbell) & (1u << tag)) != 0u) no = "a tag in use";
@@ -308,6 +311,40 @@ template <class Host> class Controller {
         }
         host.wr(kRegTrlDoorbell, 1u << tag);
         return true;
+    }
+
+    static uint64_t digest(uint64_t so_far, const Segment &s) noexcept {
+        constexpr uint64_t odd = 0x9E3779B97F4A7C15ULL;
+        so_far = (so_far ^ s.address ^ (uint64_t{s.address_high} << 32)) * odd;
+        so_far = (so_far ^ (so_far >> 32) ^ s.reserved ^ (uint64_t{s.bytes_minus_1} << 32)) * odd;
+        return so_far ^ (so_far >> 32);
+    }
+
+    /* The segment table as it lies in memory: the entries that add_segment() put there, all in RAM, and none in the lists,
+     * which only the controller itself uses. This driver's own commands have a place there. */
+    const char *refuse_segments(uint32_t tag) const noexcept {
+        const Slot &slot = slots[tag];
+        const volatile uint8_t *at = descriptor(tag) + kSegmentsOffset;
+        const uint64_t own_data = list_.phys + kScratchOffset;
+        const auto touches = [](uint64_t a, uint64_t a_bytes, uint64_t b, uint64_t b_bytes) {
+            return a < b + b_bytes && b < a + a_bytes;
+        };
+        uint64_t found = 0u;
+        for (uint32_t i = 0u; i < slot.segments; ++i, at += sizeof(Segment)) {
+            Segment s{};
+            get_words(&s, at, sizeof(s));
+            if (const char *no = refuse(s)) return no;
+            const uint64_t phys = (uint64_t{s.address_high} << 32) | s.address,
+                           bytes = s.bytes_minus_1 + 1ULL;
+            if (!host.is_ram(phys, bytes)) return "A SEGMENT OUTSIDE RAM";
+            const bool in_lists =
+                touches(phys, bytes, list_.phys, kListBytes) ||
+                touches(phys, bytes, descriptors_.phys, kMaxSlots * uint64_t{kDescriptorBytes});
+            if (in_lists && !(tag == own() && phys == own_data && bytes <= kListBytes - kScratchOffset))
+                return "a segment in the driver's lists";
+            found = digest(found, s);
+        }
+        return found == slot.digest ? nullptr : "a segment table that changed";
     }
 
     bool send(uint32_t tag) noexcept {

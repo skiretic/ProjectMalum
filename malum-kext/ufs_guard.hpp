@@ -154,6 +154,14 @@ inline constexpr const char *refuse(const TransferEntry &e, const Upiu &u, uint3
     }
 }
 
+/* One entry of a request's segment table, by its form alone. */
+inline constexpr const char *refuse(const Segment &s) noexcept {
+    if ((s.address & 3u) != 0u || s.reserved != 0u) return "a bad segment";
+    if (s.bytes_minus_1 >= kMaxSegmentBytes || (s.bytes_minus_1 & 3u) != 3u)
+        return "a segment of a wrong size";
+    return nullptr;
+}
+
 /* Task management: only for one task of the data unit. */
 inline constexpr const char *refuse(const TaskEntry &t, const Policy &policy) noexcept {
     const uint8_t *b = t.request.byte;

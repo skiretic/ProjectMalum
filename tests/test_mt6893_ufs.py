@@ -10,7 +10,7 @@ import unittest
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from test_mt6893_kext import KEXT, TestMt6893Kext, mt  # noqa: E402
+from test_mt6893_kext import KEXT, TestMt6893Kext, mt, pack  # noqa: E402
 
 
 class TestUfs(unittest.TestCase):
@@ -39,6 +39,12 @@ class TestUfs(unittest.TestCase):
             with tempfile.TemporaryDirectory() as td:
                 ro = mt.build(Path(td), None, ("-DMALUM_UFS_WRITES",) if options else ())[0]
                 self.assertEqual([m in ro for m in marks.values()], [m == mark for m in marks.values()])
+                if options:
+                    self.assertRaises(SystemExit, pack.check_ufs_build, ro)
+                else:
+                    pack.check_ufs_build(ro)
+        for kernel in (b"", b"".join(marks.values())):
+            self.assertRaises(SystemExit, pack.check_ufs_build, kernel)
 
     def test_loader_stops_linux_requests(self) -> None:
         with tempfile.TemporaryDirectory() as td:
