@@ -74,6 +74,7 @@ Host::Host() {
     CHECK(gpu.start() == Gpu::Error::None);
     memory.unlock_gpu();
     CHECK(service.start());
+    service.desktop(1);
 }
 Host &host() {
     static Host &h = *new Host;

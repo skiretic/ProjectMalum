@@ -4,7 +4,9 @@
 #ifndef G77_DESC_H
 #define G77_DESC_H
 #include <stdint.h>
+#if __STDC_HOSTED__
 #include <string.h>
+#endif
 
 typedef uint32_t g77_u32;
 typedef uint64_t g77_u64;
@@ -18,7 +20,7 @@ static inline void g77_addr(g77_u32 *w, unsigned word, g77_u64 a) {
     w[word + 1] |= (g77_u32)(a >> 32);
 }
 static inline void g77_float(g77_u32 *w, unsigned word, float f) {
-    memcpy(&w[word], &f, 4);
+    __builtin_memcpy(&w[word], &f, 4);
 }
 static inline unsigned g77_log2(unsigned v) { /* rounds up */
     unsigned n = 0;

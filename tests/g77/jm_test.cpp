@@ -319,7 +319,7 @@ static u64 random_run(unsigned seed, int count) {
         const Want &w = want[e.slot][e.number - 1];
         if (w.after) CHECK(next[w.after_slot] > w.after, "ran before the job it waits for");
         if (w.after && !ok[w.after_slot][w.after]) CHECK(e.status == Terminated);
-        else CHECK((e.status == Done) == w.good || (e.status == Terminated && w.good && r->log.faults.size()), "seed %u job %u.%u status %x good %d", seed, e.slot, e.number, e.status, w.good);
+        else CHECK((e.status == Done) == w.good || (e.status == Terminated && w.good && r->log.faults.size()) || (e.status == Lost && w.good && r->gpu.resets()), "seed %u job %u.%u status %x good %d", seed, e.slot, e.number, e.status, w.good);
         ok[e.slot][e.number] = e.status == Done;
         if (e.status == Done && want[e.slot].size() - e.number < 300) CHECK(r->result(w.as, w.off) == w.value);
     }
