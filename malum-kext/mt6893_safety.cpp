@@ -1,0 +1,467 @@
+/* Fan, temperatures and battery of the Retroid Pocket 4 Pro. The decisions are in mt6893_safety_policy.hpp.
+ *
+ * Linux's shutdown, which kexec runs, stops the fan and cuts its power. loader.c turns it on again (mt6893_fan_start.h), and
+ * the thread here lowers it once it trusts the sensors. The chip's sensors go on measuring as Linux set them up; the one
+ * calibration value that is not in their registers comes from Linux (thermal_handover.py). Without it, or if it does not
+ * fit, the readings are taken as hot as they can be and the fan stays at full speed.
+ *
+ * The thread also holds the watchdog: it moves the time until which the kernel may restart it (ramlog.h, RL_LAST) a
+ * minute ahead. If the thread stops, the device resets into Linux, which has its own protection.
+ *
+ * Charging is left as Linux set it up. No charger register is written here; the state of the second charger is read,
+ * because it could charge beyond the battery's limit.
+ *
+ * Boot-args: malum_safety=0 leaves only the fan at full speed and the amplifiers off, malum_safety=2 never powers off.
+ * malum_safety_c=95 and malum_safety_mv=3500 change the two limits. malum_safety_sim=N pretends a fault, 20 seconds
+ * after the start: 1 a hot chip, 2 an empty battery, 3 no temperature sensors, 4 no battery voltage, 5 a hot chip and an
+ * orderly stop that hangs, 6 the thread stops. The fan and the power off are real. */
+
+#include <stddef.h>
+#include <stdint.h>
+
+#include "../malum-boot/mt6893/ramlog.h"
+#include "malum_platform.hpp"
+#include "mt6893_fan_start.h"
+#include "mt6893_i2c.hpp"
+#include "mt6893_pmic.hpp"
+#include "mt6893_safety.hpp"
+#include "mt6893_safety_policy.hpp"
+#include "mt6893_shutdown.hpp"
+#include "vma2_kpi.hpp"
+
+namespace malum::mt6893_safety {
+namespace {
+
+constexpr uint64_t kLogPhys = 0x2000E0000ULL; /* pack.py LOG_PA */
+constexpr size_t kBlock = 0x1000u;
+constexpr uint32_t kHoldS = 60u; /* the thread may stand still this long */
+constexpr uint32_t kLogEveryMs = 60000u;
+constexpr uint32_t kBusEveryMs = 10000u; /* second charger, and amplifiers that did not answer */
+constexpr uint32_t kBusSlowestMs = 600000u;
+constexpr uint32_t kFrozenMs = 20000u; /* the last digit always moves */
+constexpr uint32_t kSimAtMs = 20000u;
+constexpr int32_t kTooCoolMc = 20000; /* below what Linux read, or below the board */
+
+enum Sim : uint32_t { kSimNone, kSimHot, kSimEmpty, kSimNoSensor, kSimNoBattery, kSimHang, kSimThread };
+
+struct State {
+    bool real; /* false: QEMU, no hardware at all */
+    MmioRegion top, infra, gpio, pwm, lvts_cpu, lvts_soc, auxadc, log;
+    Handover linux_values;
+    bool suspect; /* the calibration gives values that cannot be */
+    bool compared;
+    uint32_t raw_sum, raw_same_since;
+    uint32_t sensors_on; /* bit per sensor, for the log */
+    uint64_t run_end;    /* RL_LAST as loader.c set it, 0: the watchdog is not restarted */
+    uint32_t mode, sim;
+    uint32_t fan_repairs, fan_start, fan_max;
+    bool amplifiers_done;
+    int32_t charger2; /* -1: no answer, -2: not asked yet */
+    uint32_t charge_start, charge_now;
+    bool charge_known;
+} g;
+
+uint64_t counter() noexcept {
+    uint64_t value = 0u;
+#if defined(__aarch64__) && !defined(MALUM_HOST_TEST)
+    __asm__ volatile("isb\nmrs %0, cntvct_el0" : "=r"(value));
+#else
+    value = now_usec();
+#endif
+    return value;
+}
+
+uint32_t argument(const char *name, uint32_t fallback) noexcept {
+    int value = 0; /* a number is stored as 32 bits, whatever the buffer */
+    return kpi_PE_parse_boot_argn(name, &value, sizeof(value)) ? static_cast<uint32_t>(value) : fallback;
+}
+
+bool has_node(const char *path) noexcept {
+    const IORegistryPlane *plane = kpi_IORegistryEntry_getPlane("IODeviceTree");
+    IORegistryEntry *node =
+        plane ? kpi_IORegistryEntry_fromPath(path, plane, nullptr, nullptr, nullptr) : nullptr;
+    if (!node) return false;
+    kpi_OSObject_release(reinterpret_cast<const OSObject *>(node));
+    return true;
+}
+
+bool clock_runs(const Clock &c) noexcept {
+    if ((g.infra.rd32(c.status) & c.bit) != 0u) {
+        g.infra.wr32(c.run, c.bit);
+        udelay(100u);
+    }
+    return (g.infra.rd32(c.status) & c.bit) == 0u;
+}
+
+/* Fan. The same steps as in loader.c. */
+bool fan_is(uint32_t ticks) noexcept {
+    return (g.infra.rd32(FAN_GATE_STATUS) & FAN_GATE_BITS) == 0u &&
+           (g.gpio.rd32(FAN_POWER_OUT) & g.gpio.rd32(FAN_POWER_DIR) & FAN_POWER_BIT) != 0u &&
+           (g.gpio.rd32(FAN_POWER_MODE) & FAN_POWER_MODE_MASK) == 0u &&
+           (g.gpio.rd32(FAN_PIN_MODE) & FAN_PIN_MODE_MASK) == FAN_PIN_MODE_PWM &&
+           (g.pwm.rd32(FAN_PWM_ENABLE) & FAN_PWM_CHANNEL) != 0u &&
+           g.pwm.rd32(FAN_PWM_PERIOD) == FAN_PERIOD_TICKS - 1u && g.pwm.rd32(FAN_PWM_DUTY) == ticks;
+}
+
+/* The PWM runs before the fan has power, so that the fan never sees another speed. */
+void set_up_fan(uint32_t ticks) noexcept {
+    g.top.wr32(FAN_MUX_CLEAR, FAN_MUX_BITS);
+    g.top.wr32(FAN_MUX_UPDATE, FAN_MUX_UPDATE_BIT);
+    g.infra.wr32(FAN_GATE_RUN, FAN_GATE_BITS);
+    udelay(10u);
+    g.pwm.wr32(FAN_PWM_CRYSTAL, 0u);
+    g.pwm.wr32(FAN_PWM_CONTROL, FAN_PWM_CONTROL_VALUE);
+    g.pwm.wr32(FAN_PWM_PERIOD, FAN_PERIOD_TICKS - 1u);
+    g.pwm.wr32(FAN_PWM_DUTY, ticks);
+    g.pwm.wr32(FAN_PWM_ENABLE, g.pwm.rd32(FAN_PWM_ENABLE) | FAN_PWM_CHANNEL);
+    g.gpio.wr32(FAN_PIN_MODE, (g.gpio.rd32(FAN_PIN_MODE) & ~FAN_PIN_MODE_MASK) | FAN_PIN_MODE_PWM);
+    g.gpio.wr32(FAN_POWER_OUT, g.gpio.rd32(FAN_POWER_OUT) | FAN_POWER_BIT);
+    g.gpio.wr32(FAN_POWER_DIR, g.gpio.rd32(FAN_POWER_DIR) | FAN_POWER_BIT);
+    g.gpio.wr32(FAN_POWER_MODE, g.gpio.rd32(FAN_POWER_MODE) & ~FAN_POWER_MODE_MASK);
+}
+
+bool set_fan(uint32_t duty) noexcept {
+    if (!g.real) return true;
+    if (duty > g.fan_max) duty = g.fan_max;
+    const uint32_t ticks = FAN_PERIOD_TICKS * duty / FAN_FULL - 1u;
+    /* Reads of the block with its clock stopped could hang: fan_is() looks at the clock first. */
+    if (fan_is(ticks)) return true;
+    if ((g.infra.rd32(FAN_GATE_STATUS) & FAN_GATE_BITS) == 0u) {
+        g.pwm.wr32(FAN_PWM_DUTY, ticks);
+        if (fan_is(ticks)) return true;
+    }
+    set_up_fan(ticks);
+    const bool ok = fan_is(ticks);
+    if (++g.fan_repairs <= 10u)
+        klog("[MT6893-SAFETY] fan set up again: %s\n", ok ? "ok" : "ITS REGISTERS DO NOT KEEP THE VALUES");
+    return ok;
+}
+
+/* One reading of the chip's sensors: the hottest, if all of the CPU's answer. */
+bool read_soc(uint32_t now, int32_t (&mc)[kSensors], int32_t &hottest) noexcept {
+    if (!clock_runs(kClockLvts)) return false;
+    const uint32_t golden = g.linux_values.golden != 0u && !g.suspect ? g.linux_values.golden : kGoldenMax;
+    uint32_t index = 0u, sum = 0u, working = 0u;
+    hottest = kUnknownMc;
+    for (const LvtsController &c : kLvts) {
+        const MmioRegion &r = c.cpu ? g.lvts_cpu : g.lvts_soc;
+        const uint32_t on = (r.rd32(c.offset + kLvtsClock) & 1u) != 0u ? r.rd32(c.offset + kLvtsEnable) : 0u;
+        for (uint32_t i = 0u; i < c.sensors; ++i, ++index) {
+            mc[index] = kUnknownMc;
+            if ((on & (1u << i)) == 0u || r.rd32(c.offset + kLvtsScale + 4u * i) == 0u) continue;
+            uint32_t value = 0u;
+            const bool answered = platform::wait_us_until(kLvtsTimeoutUs, 50u, [&] {
+                value = r.rd32(c.offset + kLvtsReading + 4u * i);
+                return (value & kLvtsValid) != 0u && (value & 0xFFFFu) != 0u;
+            });
+            const int32_t t = lvts_mc(value, golden);
+            if (!answered || !plausible_mc(t)) continue;
+            mc[index] = t;
+            working |= 1u << index;
+            if (index < kCpuSensors) sum = sum * 31u + (value & 0xFFFFu);
+            if (t > hottest) hottest = t;
+        }
+    }
+    g.sensors_on = working;
+    if (sum != g.raw_sum) {
+        g.raw_sum = sum;
+        g.raw_same_since = now;
+    }
+    constexpr uint32_t all = (1u << kCpuSensors) - 1u;
+    return (working & all) == all && now - g.raw_same_since < kFrozenMs;
+}
+
+bool read_board(int32_t &mc) noexcept {
+    MmioRegion &r = g.auxadc;
+    if (!clock_runs(kClockAuxadc)) return false;
+    if ((r.rd32(kAuxadcPower) & kAuxadcPowerOn) == 0u) {
+        r.wr32(kAuxadcPower, r.rd32(kAuxadcPower) | kAuxadcPowerOn);
+        kpi_IOSleep(1u);
+    }
+    r.wr32(kAuxadcRequest, r.rd32(kAuxadcRequest) & ~1u);
+    if (!platform::wait_us_until(kAuxadcTimeoutUs, 20u,
+                                 [&] { return (r.rd32(kAuxadcData) & kAuxadcReady) == 0u; }))
+        return false;
+    r.wr32(kAuxadcRequest, r.rd32(kAuxadcRequest) | 1u);
+    udelay(25u);
+    uint32_t value = 0u;
+    const bool ready = platform::wait_us_until(kAuxadcTimeoutUs, 20u, [&] {
+        if ((r.rd32(kAuxadcStatus) & 1u) != 0u) return false;
+        value = r.rd32(kAuxadcData);
+        return (value & kAuxadcReady) != 0u;
+    });
+    return ready && board_mc(value, mc);
+}
+
+/* The latch keeps the halves of the counter together. It is released whatever happens in between. */
+bool read_gauge(mt6893_pmic::Session &pmic, uint16_t &current, uint32_t &charge) noexcept {
+    const auto latched = [&](bool wanted) {
+        uint16_t v = 0u;
+        return platform::wait_us_until(
+            20000u, 20u, [&] { return pmic.read(kGaugeLatch, v) && ((v & kGaugeLatched) != 0u) == wanted; });
+    };
+    if (!pmic.update(kGaugeLatch, kGaugeLatchRead, kGaugeLatchRead)) return false;
+    uint16_t low = 0u, high = 0u;
+    const bool ok = latched(true) && pmic.read(kGaugeCurrent, current) && pmic.read(kGaugeCharge, low) &&
+                    pmic.read(kGaugeCharge + 2u, high);
+    (void)pmic.update(kGaugeLatch, kGaugeLatchClear, kGaugeLatchClear);
+    (void)pmic.update(kGaugeLatch, kGaugeLatchRead, 0u);
+    (void)latched(false);
+    (void)pmic.update(kGaugeLatch, kGaugeLatchClear, 0u);
+    charge = static_cast<uint32_t>(high) << 16 | low;
+    return ok;
+}
+
+void read_battery(Sample &s) noexcept {
+    mt6893_pmic::Session pmic(500u);
+    if (!pmic.ready()) return;
+    uint16_t raw = 0u;
+    if (pmic.update(kVoltageRequest, 1u, 1u)) {
+        kpi_IOSleep(2u); /* 128 samples of 10 us */
+        const bool ready = platform::wait_us_until(
+            32000u, 100u, [&] { return pmic.read(kVoltageData, raw) && (raw & kVoltageReady) != 0u; });
+        (void)pmic.update(kVoltageRequest, 1u, 0u);
+        s.mv = battery_mv(raw);
+        s.mv_ok = ready && plausible_mv(s.mv);
+    }
+    uint16_t current = 0u;
+    uint32_t charge = 0u;
+    s.ma_ok = read_gauge(pmic, current, charge);
+    if (!s.ma_ok) return;
+    s.ma = gauge_ma(current);
+    if (!g.charge_known) g.charge_start = charge;
+    g.charge_known = true;
+    g.charge_now = charge;
+}
+
+/* Linux switches the second charger off before kexec. If it is on, only the battery's voltage protects it. */
+void check_second_charger() noexcept {
+    uint8_t control = 0u;
+    int32_t state = -1;
+    {
+        mt6893_i2c::Session bus(mt6893_i2c::Bus::I2c3, 500u);
+        if (bus.read(mt6893_i2c::kSecondCharger, kCharger2Control, &control, 1u))
+            state = (control & kCharger2On) != 0u;
+    }
+    if (state != g.charger2)
+        klog("[MT6893-SAFETY] second charger: %s (%#x)\n",
+             state < 0    ? "no answer"
+             : state != 0 ? "ON, WITHOUT CONTROL"
+                          : "off",
+             control);
+    g.charger2 = state;
+}
+
+/* Readings that Linux's values contradict mean that the calibration does not belong to this start. Only "too cool" is
+ * in doubt; anything hotter is believed. */
+void compare_with_linux(const int32_t (&mc)[kSensors], const Sample &s) noexcept {
+    if (g.linux_values.golden == 0u || g.compared || !s.soc_ok || !s.board_ok) return;
+    g.compared = true;
+    const char *why = s.soc_mc < s.board_mc - 10000 ? "the chip seems cooler than the board" : nullptr;
+    for (uint32_t i = 0u; i < kSensors; ++i) {
+        const int32_t before = g.linux_values.sensor_mc[i];
+        if (mc[i] == kUnknownMc || before == kUnknownMc) continue;
+        klog("[MT6893-SAFETY] sensor %u: Linux %d, now %d\n", i, before, mc[i]);
+        if (mc[i] < before - kTooCoolMc) why = "a sensor fell by more than 20 C since Linux";
+    }
+    if (g.linux_values.board_mc != kUnknownMc)
+        klog("[MT6893-SAFETY] board: Linux %d, now %d\n", g.linux_values.board_mc, s.board_mc);
+    if (!why) return;
+    g.suspect = true;
+    klog("[MT6893-SAFETY] calibration not used: %s\n", why);
+}
+
+Sample measure(uint32_t now) noexcept {
+    Sample s;
+    s.now_ms = now;
+    if (g.real) {
+        int32_t mc[kSensors];
+        s.soc_ok = read_soc(now, mc, s.soc_mc);
+        s.board_ok = read_board(s.board_mc);
+        read_battery(s);
+        compare_with_linux(mc, s);
+        s.soc_exact = g.linux_values.golden != 0u && !g.suspect;
+        s.second_charger_on = g.charger2 > 0;
+    } else {
+        s.soc_ok = s.soc_exact = s.board_ok = s.mv_ok = s.ma_ok = true;
+        s.soc_mc = 45000;
+        s.board_mc = 38000;
+        s.mv = 3900;
+        s.ma = -500;
+    }
+    if (now < kSimAtMs) return s;
+    const auto after = static_cast<int32_t>(now - kSimAtMs);
+    switch (g.sim) {
+    case kSimHot:
+    case kSimHang:
+        s.soc_mc = after > 35000 ? 115000 : 45000 + after * 2;
+        break;
+    case kSimEmpty:
+        s.mv = after > 40000 ? 3400 : 3800 - after / 100;
+        s.ma = -500;
+        break;
+    case kSimNoSensor:
+        s.soc_ok = s.board_ok = false;
+        break;
+    case kSimNoBattery:
+        s.mv_ok = s.ma_ok = false;
+        break;
+    default:
+        break;
+    }
+    return s;
+}
+
+/* Let the kernel restart the watchdog for another `seconds`, but not beyond the run limit. */
+void hold_watchdog(uint32_t seconds) noexcept {
+    if (g.run_end == 0u) return;
+    const uint64_t until = counter() + seconds * g.log.rd64(RL_HZ);
+    g.log.wr64(RL_LAST, until < g.run_end ? until : g.run_end);
+}
+
+void print(const Sample &s, const Decision &d, uint32_t seconds) noexcept {
+    klog("[MT6893-SAFETY] t=%u s: chip %s%d (sensors %#x), board %d, fan %u/255%s\n", seconds,
+         !s.soc_ok     ? "? "
+         : s.soc_exact ? ""
+                       : "at most ",
+         s.soc_ok ? s.soc_mc : 0, g.sensors_on, s.board_ok ? s.board_mc : -1,
+         d.duty < g.fan_max ? d.duty : g.fan_max, d.fan_forced ? " (sensors)" : "");
+    klog("[MT6893-SAFETY] t=%u s: battery %d mV, average %d, %s%d mA, about %u %%, %d uAh since the start\n",
+         seconds, s.mv_ok ? s.mv : -1, d.average_mv, s.ma_ok ? "" : "? ", s.ma,
+         s.mv_ok ? battery_percent(s.mv, s.ma) : 0u, gauge_uah(g.charge_start, g.charge_now));
+}
+
+void watch(void *) {
+    Policy policy(limits_from(static_cast<int32_t>(argument("malum_safety_c", 0u)),
+                              static_cast<int32_t>(argument("malum_safety_mv", 0u))),
+                  g.fan_start);
+    const uint64_t start = now_usec();
+    uint32_t log_at = 0u, bus_at = 0u, bus_every = kBusEveryMs;
+    bool forced = false;
+    Stop reported = Stop::None;
+    for (;;) {
+        const auto now = static_cast<uint32_t>((now_usec() - start) / 1000u);
+        if (g.sim == kSimThread && now >= kSimAtMs) {
+            klog("[MT6893-SAFETY] simulated: the thread stops at %u s\n", now / 1000u);
+            return;
+        }
+        if (g.real && now >= bus_at) {
+            check_second_charger();
+            if (!g.amplifiers_done) g.amplifiers_done = amplifiers_off(500u);
+            /* A chip that does not answer is asked less and less often: each time fills the console. */
+            const bool all_well = g.amplifiers_done && g.charger2 >= 0;
+            bus_every = all_well                         ? kBusEveryMs
+                        : bus_every < kBusSlowestMs / 2u ? 2u * bus_every
+                                                         : kBusSlowestMs;
+            bus_at = now + bus_every;
+        }
+        const Sample s = measure(now);
+        const Decision d = policy.step(s);
+        (void)set_fan(d.duty);
+        hold_watchdog(kHoldS);
+        if (now >= log_at || d.fan_forced != forced || d.stop != reported) {
+            print(s, d, now / 1000u);
+            if (now >= log_at) log_at = now < 60000u ? now + 10000u : now + kLogEveryMs;
+        }
+        forced = d.fan_forced;
+        if (d.stop != Stop::None) {
+            if (d.stop != reported && g.mode == 2u)
+                klog("[MT6893-SAFETY] WOULD POWER OFF: %s (malum_safety=2)\n", stop_name(d.stop));
+            if (g.mode != 2u) {
+                mt6893_shutdown::power_off(stop_name(d.stop), grace_ms(d.stop), g.sim != kSimHang);
+                mt6893_shutdown::check_deadline();
+            }
+        }
+        reported = d.stop;
+        kpi_IOSleep(d.next_ms);
+    }
+}
+
+bool map_all() noexcept {
+    return g.top.map(FAN_TOPCKGEN_PA, kBlock) && g.infra.map(FAN_INFRA_PA, kBlock) &&
+           g.gpio.map(FAN_GPIO_PA, kBlock) && g.pwm.map(FAN_PWM_PA, kBlock) &&
+           g.lvts_cpu.map(kLvtsCpuPhys, kBlock) && g.lvts_soc.map(kLvtsSocPhys, kBlock) &&
+           g.auxadc.map(kAuxadcPhys, kBlock);
+}
+
+/* Take the record out of the memory that loader.c left it in. */
+void take_handover() noexcept {
+    uint8_t record[kHandoverBytes] = {};
+    uint64_t size = 0u;
+    MmioRegion page;
+    if (page.map(kHandoverPhys, kBlock) && page.rd64(0u) == kHandoverMagic) {
+        size = page.rd64(8u);
+        for (uint32_t i = 0u; i < kHandoverBytes; i += 4u) {
+            const uint32_t word = page.rd32(kHandoverData + i);
+            for (uint32_t b = 0u; b < 4u; ++b)
+                record[i + b] = static_cast<uint8_t>(word >> (8u * b));
+            page.wr32(kHandoverData + i, 0u);
+        }
+        page.wr64(0u, 0u);
+    }
+    const char *why = read_handover(record, size, g.linux_values);
+    g.fan_start = fan_start_duty(record, size);
+    klog("[MT6893-SAFETY] calibration from Linux: %s%s\n", why ? "none, " : "ok", why ? why : "");
+    if (why) klog("[MT6893-SAFETY] the chip is taken as hot as it can be, and the fan stays at full speed\n");
+}
+
+} // namespace
+
+bool amplifiers_off(uint32_t wait_ms) noexcept {
+    if (!g.real) return true;
+    mt6893_i2c::Session bus(mt6893_i2c::Bus::I2c7, wait_ms);
+    bool all = bus.ready();
+    for (const uint8_t address : mt6893_i2c::kAmplifiers) {
+        const uint8_t off[2] = {mt6893_i2c::kAmplifierControl, 0u};
+        uint8_t before = 0u, after = 0xFFu;
+        bool ok = false;
+        for (uint32_t attempt = 0u; attempt < 3u && !ok && bus.ready(); ++attempt) {
+            const bool read = bus.read(address, off[0], &before, 1u);
+            ok = bus.write(address, off, sizeof(off)) && bus.read(address, off[0], &after, 1u) && after == 0u;
+            if (ok && (!read || before != 0u))
+                klog("[MT6893-SAFETY] amplifier %#x was on (%#x), now off\n", address, before);
+        }
+        if (!ok) klog("[MT6893-SAFETY] AMPLIFIER %#x NOT CONFIRMED OFF (%#x)\n", address, after);
+        all = all && ok;
+    }
+    return all;
+}
+
+void start() noexcept {
+    g.real = has_node("/arm-io/mt6893-safety");
+    if (!g.real && !has_node("/arm-io/mt6893-safety-sim")) return;
+    g.mode = argument("malum_safety", 1u);
+    g.sim = argument("malum_safety_sim", kSimNone);
+    g.charger2 = -2;
+    g.fan_start = g.fan_max = kDutyFull;
+    const uint32_t percent = argument("malum_fan_max", 100u);
+    if (percent < 100u) {
+        g.fan_max = kDutyFull * (percent < 30u ? 30u : percent) / 100u;
+        klog("[MT6893-SAFETY] TEST ONLY: the fan never runs faster than %u/255, whatever happens\n",
+             g.fan_max);
+    }
+    take_handover();
+    if (g.real) {
+        if (!map_all()) {
+            klog("[MT6893-SAFETY] could not map the registers: NO PROTECTION, the fan stays as it is\n");
+            return;
+        }
+        const uint32_t duty = g.mode != 0u ? g.fan_start : kDutyFull;
+        klog("[MT6893-SAFETY] fan starts at %u/255: %s\n", duty < g.fan_max ? duty : g.fan_max,
+             set_fan(duty) ? "ok" : "FAILED");
+        g.fan_repairs = 0u;
+        g.amplifiers_done = amplifiers_off(500u);
+        klog("[MT6893-SAFETY] speaker amplifiers: %s\n", g.amplifiers_done ? "off" : "trying again later");
+    }
+    if (g.mode == 0u) {
+        klog("[MT6893-SAFETY] off (malum_safety=0): NO PROTECTION, the fan stays at full speed\n");
+        return;
+    }
+    if (g.log.map(kLogPhys, kBlock) && g.log.rd64(RL_WDT_PA) != 0u) g.run_end = g.log.rd64(RL_LAST);
+    hold_watchdog(2u * kHoldS);
+    klog("[MT6893-SAFETY] watching%s%s\n", g.mode == 2u ? ", never powering off" : "",
+         g.sim != kSimNone ? ", WITH A SIMULATED FAULT" : "");
+    if (!kpi_IOCreateThread(watch, nullptr)) klog("[MT6893-SAFETY] no thread: the watchdog will reset\n");
+}
+
+} // namespace malum::mt6893_safety

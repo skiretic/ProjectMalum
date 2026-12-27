@@ -4,6 +4,7 @@
 #include <stdint.h>
 
 #include "mt6893_guide.hpp"
+#include "mt6893_safety.hpp"
 #include "mt6893_touch.hpp"
 #include "nvram_controller.hpp"
 #include "vma2_kpi.hpp"
@@ -65,6 +66,7 @@ extern "C" int malum_mt6893_before_find_bsd_root(char *rootName, unsigned int ro
     if (!s_started) {
         s_started = true;
         malum::klog("[MT6893-KEXT] online\n");
+        malum::mt6893_safety::start();
         (void)malum::nvram::register_controller();
         (void)malum::mt6893_msdc::register_service();
         malum::mt6893_pad::start();

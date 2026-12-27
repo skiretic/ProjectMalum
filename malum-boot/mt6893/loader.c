@@ -143,13 +143,27 @@ const uint8_t *command_line(uint64_t fdt, const char *key) {
     const uint8_t *p = (const uint8_t *)fdt;
     if (!fdt || fdt & 7 || *(const uint32_t *)fdt != 0xedfe0dd0) return 0;
     const uint32_t size = __builtin_bswap32(((const uint32_t *)fdt)[1]);
-    if (size > 0x200000) return 0;
+    if (size > 0x200000 || size < 0x200) return 0;
     for (const uint8_t *const end = p + size - length - 1; p < end; ++p) {
         uint32_t n = 0;
         while (n < length && p[n] == key[n]) ++n;
         if (n == length) return p + n;
     }
     return 0;
+}
+
+#include "fan.h"
+
+/* "macos.thermal=" is a record from thermal_handover.py, in hexadecimal. The kext checks it (mt6893_safety_proto.hpp);
+ * here it only gets to where the kext looks, behind the clock page. After set_clock(), which clears that memory. */
+static void pass_thermal(uint64_t fdt) {
+    const uint64_t to = RTC_PA + 0x2000;
+    uint8_t record[0x70];
+    const uint64_t n = thermal_record(fdt, record);
+    for (uint64_t i = 0; i < n; ++i) *(volatile uint8_t *)(to + 16 + i) = record[i];
+    *(volatile uint64_t *)(to + 8) = n;
+    *(volatile uint64_t *)to = 0x444e483339383654ULL;   /* "T6893HND" */
+    puts_("[loader] thermal record: "); hex(n); puts_(" bytes\n");
 }
 
 /* The page that stands in for a PL031: ApplePL031RTC reads the time from +0 when it starts. */
@@ -308,6 +322,9 @@ void loader_main(uint64_t base, uint64_t fdt) {
     puts_("[loader] at "); hex(base); puts_(" fdt "); hex(fdt); puts_(" EL"); put((char)('0' + (el >> 2)));
     puts_(" MIDR "); hex(midr); puts_(" MPIDR "); hex(mpidr); puts_(" timer "); hex(freq); put('\n');
     if (el >> 2 != 1) stop("not at EL1");
+#ifdef FAN
+    start_fan(fdt);
+#endif
     if (payload.magic != LOG_MAGIC || payload.count > 8) stop("no payload table");
 #ifdef XHCI_PA
     halt_usb(freq);
@@ -348,6 +365,7 @@ void loader_main(uint64_t base, uint64_t fdt) {
 #endif
     set_up_screen(freq);
     set_clock(fdt, start, freq);
+    pass_thermal(fdt);
     /* The kernel restarts the watchdog (cave.S) until the run would exceed its limit. */
     if (payload.run_s > WDT_S) {
         FIELD(RL_START) = start;
