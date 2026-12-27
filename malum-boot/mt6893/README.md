@@ -20,6 +20,11 @@ at EL1, and flashes nothing.
 | `ramlog.h` | Layout of the RAM console page, with the watchdog's and the display's state |
 | `read_log.py` | Prints the RAM console after the watchdog has brought Linux back |
 | `thermal_handover.py` | Runs in Linux: prints the argument that passes the temperature sensors' calibration to macOS |
+| `start/store.h`, `start/image_store.py` | The partition that holds kernel images and the choice what to start, and the tool that fills it |
+| `start/start.c` | `start_macos`: starts macOS from that partition out of Linux's early start-up, with kexec |
+| `start/stage1.c`, `stage1.S`, `bare.cpp`, `card.inc`, `pack_stage1.py` | The first stage: does the same without Linux, started by the bootloader. **Never run on the device** |
+| `start/read_note.py` | Prints in Linux what the first stage wrote down |
+| `start/record.inc` | Its `--record` build: writes down the registers that the bootloader leaves, then starts Linux |
 | `trace.S` | `--trace` build: early exceptions, panics and calls, copied out by a second core. Breaks user space |
 
 ## Status
@@ -119,6 +124,35 @@ qemu-system-aarch64 -nic none -M virt,gic-version=3,msi=gicv2m,highmem-ecam=off 
 
 This needs the kext (`build_mt6893_kext.py`, before `el1_only.py`): its NVRAM controller, in memory only, publishes the `IONVRAM`
 resource that Apple's services wait for.
+
+## Starting macOS from the card
+
+A partition of its own holds two kernel images from `pack.py`, each with its size, SHA-256 and loader arguments, and a
+small record of what to start. `image_store.py` writes the older image and its header last, so one good image is always left. The
+partition is found by its GPT number, never by its position or name.
+
+```bash
+python3 start/image_store.py format DISK --partition NUMBER
+python3 start/image_store.py put DISK macos-mt6893.img --name first --args "macos.cpus=f"
+python3 start/image_store.py next DISK macos        # once; "set DISK --standard macos" for good
+```
+
+Linux is the standard. For two seconds at the start, holding Vol-Down takes the other system. A start of macOS is counted before it
+happens. The kext marks a restart or power-off that it completed in the RAM console (`RL_END`). If the last start did not end like that,
+or two starts were counted without a good end, Linux starts. Linux also starts if the card, the table, the record or both images are
+damaged.
+
+There are two ways to use it:
+
+- `start_macos` runs in the RAM disk of the Linux that the bootloader starts. It checks the image, adds the time and the sensor
+  record of `thermal_handover.py`, and uses kexec. It refuses above 60 C. Nothing is flashed.
+- The first stage lies behind Linux in the same boot image, and Linux's first instruction leads to it. It reads the card with the
+  kext's own SD, I2C and power chip drivers, with the MMU off, and starts the loader or puts the instruction back and starts
+  Linux. An exception in it starts Linux too. If it hangs, the watchdog resets, and the next start is Linux.
+  `pack_stage1.py --boot-image` builds the boot image; it does not flash it.
+
+Tested in QEMU with a card in memory, and the card code against the chip model of the kext's tests. macOS after a start without Linux
+has not been tried, and needs drivers for what Linux sets up now.
 
 ## Build
 
