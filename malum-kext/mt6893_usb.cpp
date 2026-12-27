@@ -270,15 +270,13 @@ void watch(void *) {
 }
 
 bool bring_up() noexcept {
-    char mode[16] = {};
-    if (kpi_PE_parse_boot_argn("malum_usb", mode, sizeof(mode) - 1)) {
-        if (mode[0] == '0') {
-            klog("[MT6893-USB] off (malum_usb=0)\n");
-            return false;
-        }
-        g_polled = mode[0] == 'p';
-        g_no_plan = mode[0] == 'n';
+    const UsbMode mode = usb_mode(kpi_PE_parse_boot_argn);
+    if (mode == UsbMode::Off) {
+        klog("[MT6893-USB] off (malum_usb=0)\n");
+        return false;
     }
+    g_polled = mode == UsbMode::Polled;
+    g_no_plan = mode == UsbMode::NoPlan;
     if (!map_all()) {
         klog("[MT6893-USB] could not map the registers\n");
         return false;

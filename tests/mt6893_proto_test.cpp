@@ -1,6 +1,8 @@
 /* Host unit test of the MT6893 microSD and USB encodings: command words, clock divider, DMA descriptors, clock and
  * supply helpers, USB roles and the plan of periodic endpoints. The expected numbers are worked out by hand from the register layout, not taken from the code. */
+#include <algorithm>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <initializer_list>
 
@@ -193,9 +195,41 @@ static int test_usb_plan() {
     return 0;
 }
 
+static const char *g_boot_arg;
+/* As the kernel: a number is stored as a 32-bit integer, everything else as text. */
+static int parse_boot_arg(const char *, void *to, int size) {
+    if (!g_boot_arg) return 0;
+    const size_t digits = std::strspn(g_boot_arg, "0123456789");
+    if (digits != 0u && g_boot_arg[digits] == 0) {
+        const uint32_t value = static_cast<uint32_t>(std::atoi(g_boot_arg));
+        std::memcpy(to, &value, sizeof(value));
+    } else {
+        const size_t n = std::min(std::strlen(g_boot_arg), static_cast<size_t>(size - 1));
+        std::memcpy(to, g_boot_arg, n);
+        static_cast<char *>(to)[n] = 0;
+    }
+    return 1;
+}
+
+static int test_usb_mode() {
+    using namespace malum::mt6893_usb;
+    const struct {
+        const char *arg;
+        UsbMode mode;
+    } cases[] = {{nullptr, UsbMode::On},      {"0", UsbMode::Off},
+                 {"1", UsbMode::On},          {"poll", UsbMode::Polled},
+                 {"noplan", UsbMode::NoPlan}, {"nothing", UsbMode::On},
+                 {"112", UsbMode::On},        {"", UsbMode::On}};
+    for (const auto &c : cases) {
+        g_boot_arg = c.arg;
+        CHECK(usb_mode(parse_boot_arg) == c.mode);
+    }
+    return 0;
+}
+
 int main() {
     if (test_commands() || test_clock() || test_descriptors() || test_write_boot_arg() || test_checks() ||
-        test_supplies_and_pins() || test_usb_roles() || test_usb_plan())
+        test_supplies_and_pins() || test_usb_roles() || test_usb_plan() || test_usb_mode())
         return 1;
     std::puts("mt6893 encodings: ok");
     return 0;
