@@ -23,7 +23,7 @@ State of 27 December 2026. Some of this is still in test and not pushed yet.
 | USB | ✅ Hub, keyboard and mouse |
 | Fan and overheating protection | ✅ |
 | Microphone | ✅ |
-| Headphones | ✅ Sound in macOS with the volume slider, still capped at a low level |
+| Headphones | ✅ Sound in macOS with the volume slider, as loud as in Android (on the branch `mt6893-sound-loud`) |
 | Bluetooth | ✅ Sound over Bluetooth plays, with Wi-Fi in use (on the branch `mt6893-connsys`) |
 | Speakers | ❌ Not yet |
 | Starting without Debian | ❌ Not yet |
