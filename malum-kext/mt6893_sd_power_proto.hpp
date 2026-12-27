@@ -37,13 +37,17 @@ struct Mux {
 inline constexpr Mux kMuxMsdc1 = {0x080u, 0x084u, 0x088u, 16u, 7u, 1u << 23, 0x004u, 1u << 30};
 inline constexpr Mux kMuxI2c = {0x0B0u, 0x0B4u, 0x0B8u, 8u, 3u, 1u << 15, 0x008u, 1u << 10};
 
-/* msdc30_1_sel input 2 is MAINPLL / 6 / 2, 182 MHz. Linux uses input 4, MSDCPLL / 2, but switches that PLL off
- * with its last user; MAINPLL feeds the buses and always runs. */
-inline constexpr uint32_t kMsdc1FromMainPll = 2u;
-inline constexpr uint32_t kMainPllToMsdc1 = 12u;
-inline constexpr uint32_t kMainPllCon0 = 0x340u;
-inline constexpr uint32_t kMainPllCon1 = 0x344u;
-inline constexpr uint32_t kPllEnable = 1u << 0;
+/* msdc30_1_sel stays on Linux's input 4, MSDCPLL / 2 = 192 MHz. Linux stops this PLL with its last user, so it may be off
+ * here. Then the multiplexer cannot be moved to a running clock either: once, with everything closed, it was set to
+ * input 2 (MAINPLL / 12), and the controller still had no clock. */
+inline constexpr uint32_t kMsdc1FromMsdcPll = 4u;
+inline constexpr uint32_t kMsdcPllToMsdc1 = 2u;
+inline constexpr uint32_t kMsdcPllCon0 = 0x350u;
+inline constexpr uint32_t kMsdcPllCon1 = 0x354u;
+inline constexpr uint32_t kMsdcPllPower = 0x35Cu;
+inline constexpr uint32_t kPllEnable = 1u << 0; /* CON0 */
+inline constexpr uint32_t kPllPowerOn = 1u << 0;
+inline constexpr uint32_t kPllIsolated = 1u << 1;
 inline constexpr uint32_t kCrystalHz = 26000000u;
 inline constexpr uint32_t kSourceMinHz = 100000000u;
 inline constexpr uint32_t kSourceMaxHz = 200000000u;

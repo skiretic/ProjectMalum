@@ -1,6 +1,7 @@
 #pragma once
 /* Ported from Pectin (github.com/Cosmo/pectin, 60541f9) by Cosmo; used with permission. */
 
+#include "wifi_80211.hpp"
 #include "wifi_boot_firmware.hpp"
 
 namespace malum::wifi_native {
@@ -30,11 +31,6 @@ inline constexpr unsigned kControlFrameMax =
     sdpcm_round_block(kSdpcmHeader + kBcdcHeader + kControlPayloadMax);
 inline constexpr unsigned kControlRxMaximum =
     kSdpcmFirstRead + sdpcm_round_block(kSdpcmHeader + kBcdcHeader + kControlPayloadMax - kSdpcmFirstRead);
-
-constexpr void store_le16(uint8_t *bytes, uint16_t value) noexcept {
-    bytes[0] = static_cast<uint8_t>(value);
-    bytes[1] = static_cast<uint8_t>(value >> 8);
-}
 
 constexpr void pack_sdpcm_control(uint8_t *frame, uint16_t size, uint8_t sequence) noexcept {
     store_le16(frame, size);
@@ -122,13 +118,6 @@ constexpr bool validate_sdpcm_glom(const uint8_t *buffer, const SdpcmGlom &glom,
 
 inline constexpr uint32_t kGetIovar = 262;
 inline constexpr uint32_t kSetIovar = 263;
-
-constexpr void store_le32(uint8_t *bytes, uint32_t value) noexcept {
-    bytes[0] = static_cast<uint8_t>(value);
-    bytes[1] = static_cast<uint8_t>(value >> 8);
-    bytes[2] = static_cast<uint8_t>(value >> 16);
-    bytes[3] = static_cast<uint8_t>(value >> 24);
-}
 
 constexpr void pack_bcdc(uint8_t *header, uint32_t command, uint32_t bytes, uint16_t id, bool set) noexcept {
     store_le32(header, command);

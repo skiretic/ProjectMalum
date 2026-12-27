@@ -3,6 +3,7 @@
  * The model is built from the same register facts as the driver, so it checks the driver's logic, order and
  * error handling, not those facts. */
 #include <algorithm>
+#include <chrono>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -114,16 +115,25 @@ bool gated(uint32_t status, uint32_t bit) {
     return (g_plain[power::kInfraAoPhys + status] & bit) != 0u;
 }
 
-/* A multiplexer takes the selected input over only on an update strobe, and only while its gate is open. */
+/* A multiplexer takes the selected input over only on an update strobe, and only while its gate is open. The card's
+ * also stays on an input that has stopped. That is the likely reason for a start that failed on the device. */
 uint32_t g_msdc_input, g_i2c_input, g_accesses;
+constexpr uint64_t kMsdcPll = power::kApmixedPhys + 0x350u; /* control, multiplier; power at + 0xC */
+std::chrono::steady_clock::time_point g_pll_since; /* enabled at. Real time, as udelay() waits in real time */
+bool g_pll_dead;
 uint32_t selected(const power::Mux &m) {
     return (g_plain[power::kTopckgenPhys + m.value] >> m.shift) & m.mask;
 }
 bool mux_open(const power::Mux &m) {
     return (g_plain[power::kTopckgenPhys + m.value] & m.gate) == 0u;
 }
-bool card_source_runs() { /* MAINPLL / 12; Linux's MSDCPLL is off */
-    return !gated(0x94u, 1u << 16) && mux_open(power::kMuxMsdc1) && g_msdc_input == power::kMsdc1FromMainPll;
+bool input_runs(uint32_t input) {
+    if (input == 2u) return (g_plain[power::kApmixedPhys + 0x340u] & 1u) != 0u; /* MAINPLL / 12 */
+    return input == 4u && !g_pll_dead && (g_plain[kMsdcPll] & 1u) && (g_plain[kMsdcPll + 0xCu] & 3u) == 1u &&
+           std::chrono::steady_clock::now() - g_pll_since >= std::chrono::microseconds(19); /* MSDCPLL / 2 */
+}
+bool card_source_runs() {
+    return !gated(0x94u, 1u << 16) && mux_open(power::kMuxMsdc1) && input_runs(g_msdc_input);
 }
 
 /* GIC: Linux leaves the I2C5 interrupt enabled, and a disable takes a while to have effect. */
@@ -492,7 +502,7 @@ void write(uint64_t pa, uint32_t v) {
             reg(off) &= ~v;
         } else if (off == kRegCfg) {
             if ((reg(off) ^ v) & 0x7FFF00u) CHECK(gated(0x94u, 1u << 16) && !(v & kCfgClockOn));
-            reg(off) = v & ~(kCfgReset | kCfgClockStable);
+            reg(off) = v & ~(kCfgClockStable | (card_source_runs() ? kCfgReset : 0u));
         } else if (off == kRegFifoCs) {
             reg(off) = 0u;
         } else if (off == kRegSdcArg) {
@@ -517,7 +527,14 @@ void write(uint64_t pa, uint32_t v) {
         if (pa == kTopckgenPhys + m.set) g_plain[kTopckgenPhys + m.value] |= v;
         if (pa == kTopckgenPhys + m.clear) g_plain[kTopckgenPhys + m.value] &= ~v;
     }
-    if (pa == kTopckgenPhys + kMuxMsdc1.update && (v & kMuxMsdc1.update_bit) && mux_open(kMuxMsdc1))
+    if (pa == kMsdcPll && (v & ~g_plain[pa] & 1u)) {
+        CHECK((g_plain[kMsdcPll + 0xCu] & 3u) == 1u); /* it has power and is not isolated */
+        g_pll_since = std::chrono::steady_clock::now();
+    }
+    if (pa == kMsdcPll + 0xCu) CHECK(!(~v & g_plain[pa] & 2u) || (g_plain[pa] & 1u)); /* power comes first */
+    CHECK(pa != kMsdcPll + 4u && pa != kApmixedPhys + 0x340u && pa != kApmixedPhys + 0x344u);
+    if (pa == kTopckgenPhys + kMuxMsdc1.update && (v & kMuxMsdc1.update_bit) && mux_open(kMuxMsdc1) &&
+        input_runs(g_msdc_input))
         g_msdc_input = selected(kMuxMsdc1);
     if (pa == kTopckgenPhys + kMuxI2c.update && (v & kMuxI2c.update_bit) && mux_open(kMuxI2c))
         g_i2c_input = selected(kMuxI2c);
@@ -558,7 +575,12 @@ void reset() {
     g_gic_busy = 0u;
     g_gic_stuck = false;
     g_plain[kApmixedPhys + 0x340u] = 1u;
-    g_plain[kApmixedPhys + 0x344u] = 84u << 14; /* 26 MHz x 84 = 2184 MHz */
+    g_plain[kApmixedPhys + 0x344u] = 84u << 14;     /* 26 MHz x 84 = 2184 MHz */
+    g_plain[kMsdcPll] = 0u;                         /* off: the card was its last user */
+    g_plain[kMsdcPll + 4u] = (2u << 24) | 0xEC4ECu; /* 26 MHz x 59.08 / 4 = 384 MHz */
+    g_plain[kMsdcPll + 0xCu] = 2u;
+    g_pll_since = {};
+    g_pll_dead = false;
     g_plain[kGpioPhys + 0x360u] = 0x11111000u;
     g_plain[kGpioPhys + 0x370u] = 1u;
     g_plain[kI2c5Phys + 0x20u] = 0x1234u;
@@ -846,10 +868,10 @@ void test_start_and_read() {
     CHECK(model::g_node_refs == 0);
     CHECK(model::g_card.power_cycles == 1u && model::g_ldo[power::kLdo3Voltage] == power::kLdo3At3v3);
     CHECK(model::g_ldo[power::kLdo5Voltage] == 0x70u); /* the card supply's voltage is not touched */
-    CHECK(model::g_msdc_input == power::kMsdc1FromMainPll);
+    CHECK(model::g_msdc_input == power::kMsdc1FromMsdcPll);
     CHECK(model::g_plain[model::kGicDisable] == 1u); /* only the I2C5 interrupt was turned off */
     CHECK(model::g_card.high_speed && model::g_card.width == 4u);
-    CHECK(msdc::g_ctl.block_count == model::kCardBlocks && msdc::g_ctl.card_clock_hz == 45500000u);
+    CHECK(msdc::g_ctl.block_count == model::kCardBlocks && msdc::g_ctl.card_clock_hz == 47999984u);
     CHECK(logged("SanDisk") && logged("whole card, read only"));
     CHECK(!model::g_registered); /* no APFS on it: only after the root is found */
     msdc::root_device_resolved();
@@ -1498,8 +1520,12 @@ void test_start_failures() {
     model::g_plain[power::kGpioPhys + 0x360u] = 0x11011000u;
     fails_with("GPIO53 has function 0");
     model::reset();
-    model::g_plain[power::kApmixedPhys + 0x340u] = 0u;
-    fails_with("MAINPLL is not usable");
+    model::g_plain[model::kMsdcPll + 4u] = 0u;
+    fails_with("MSDCPLL is not usable");
+    model::reset();
+    model::g_pll_dead = true; /* it does not tick although all is switched on */
+    fails_with("controller reset timed out");
+    CHECK(logged("now: gates 0xfffeffef, msdc mux 0x40000, msdcpll 0x1 0x20ec4ec power 0x1"));
     model::reset();
     model::g_plain[power::kI2c5Phys + 0x20u] = 0u;
     fails_with("I2C5 is not usable");
@@ -1529,6 +1555,28 @@ void test_recoverable_start() {
     CHECK(msdc::register_service());
 }
 } // namespace
+
+/* Linux's driver stops its clocks 50 ms after the last command, so its shutdown leaves each of them open or closed. */
+void test_clocks_as_linux_left_them() {
+    using namespace power;
+    for (uint32_t state = 0u; state < 32u; ++state) {
+        model::reset();
+        uint32_t &mux = model::g_plain[kTopckgenPhys + kMuxMsdc1.value];
+        uint32_t &gates = model::g_plain[kInfraAoPhys + kGateMsdc1Bus.status];
+        if (state & 1u) { /* MSDCPLL is on */
+            model::g_plain[model::kMsdcPll] = model::g_plain[model::kMsdcPll + 0xCu] = 1u;
+        }
+        if (state & 2u) mux &= ~kMuxMsdc1.gate;
+        if (state & 4u) gates &= ~kGateMsdc1Source.bit;
+        if (state & 8u) gates &= ~kGateMsdc1Bus.bit;
+        if (state & 16u) { /* another input, though Linux never uses one */
+            mux ^= 6u << 16;
+            model::g_msdc_input = 2u;
+        }
+        CHECK(msdc::register_service() && logged("High Speed, 47999984 Hz"));
+        CHECK(model::g_msdc_input == kMsdc1FromMsdcPll && (model::g_plain[model::kMsdcPll] & 1u) != 0u);
+    }
+}
 
 /* The end of a halt: the running request finishes its piece, nothing starts after it, and nothing claims to be done. */
 void test_quiesce() {
@@ -1584,6 +1632,7 @@ int main() {
     test_transfer_errors();
     test_stuck_dma_ends_all_transfers();
     test_start_failures();
+    test_clocks_as_linux_left_them();
     test_recoverable_start();
     if (g_failures) return 1;
     std::puts("mt6893 sd driver: ok");

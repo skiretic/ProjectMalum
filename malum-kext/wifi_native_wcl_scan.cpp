@@ -1,6 +1,5 @@
 /* Ported from Pectin (github.com/Cosmo/pectin, 60541f9) by Cosmo; used with permission. */
 #include "wifi_native_wcl_scan.hpp"
-#include "cyw43455_station.hpp"
 
 namespace malum::wifi_native::native {
 namespace {
@@ -91,7 +90,7 @@ size_t write_wcl_beacon(const ScanBss &bss, uint8_t *destination, size_t capacit
     store_le16(destination + 0x38, bss.beacon_interval);
     store_le16(destination + 0x3a, bss.capability);
     // The version-109 record carries SSID, PHY noise and SNR.
-    const unsigned flags = 0x3002u | ((bss.firmware_flags & 4u) << 4);
+    const unsigned flags = 0x3002u | (bss.rssi_on_channel ? 0x40u : 0u);
     store_le32(destination + 0x40, flags);
     copy_bytes(destination + kWclBeaconHeaderBytes, ies.bytes, ies.count);
     return kWclBeaconHeaderBytes + ies.count;

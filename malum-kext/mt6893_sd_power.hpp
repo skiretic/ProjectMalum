@@ -8,6 +8,8 @@ namespace malum::mt6893_sd {
 
 /* Map the clock and GPIO blocks, start MSDC1's clocks and return its source clock in Hz. 0 = failure, logged. */
 uint32_t start_clocks() noexcept;
+/* Everything that the controller's clock depends on. After start_clocks(). */
+void log_clocks(const char *when) noexcept;
 
 /* The source gate must be closed while the MSDC clock divider changes. */
 void gate_source(bool running) noexcept;

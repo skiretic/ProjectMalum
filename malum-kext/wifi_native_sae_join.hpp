@@ -2,7 +2,7 @@
 /* Runs the SAE exchange for one join: takes the firmware's authentication events, answers them from the radio
  * worker and gives the result back to the firmware, which then associates. */
 
-#include "cyw43455_link.hpp"
+#include "wifi_radio.hpp"
 #include "wifi_native_sae.hpp"
 
 namespace malum::wifi_native::native {
@@ -14,10 +14,10 @@ class SaeJoin {
     void reset() noexcept;
     // The join has been handed to the firmware, which will ask for the exchange.
     bool arm(ByteView password, ByteView ssid, const uint8_t *own, uint64_t now_us) noexcept;
-    // ControlLink::ExternalAuth. Called while a frame is being received, so it only takes notes.
-    void event(unsigned what, ByteView frame) noexcept;
+    // RadioEvents::authentication. Called while a frame is being received, so it only takes notes.
+    void event(RadioLink::Authentication what, ByteView frame) noexcept;
     // Accepted and Failed are reported once. Failed has already told the firmware.
-    Result service(ControlLink &radio, const StationBss &bss, SaeExchange::Random random,
+    Result service(RadioLink &radio, const StationBss &bss, SaeExchange::Random random,
                    uint64_t now_us) noexcept;
     bool waiting() const noexcept { return armed_; }
     const uint8_t *pmk() const noexcept { return exchange_.pmk(); }
@@ -28,7 +28,7 @@ class SaeJoin {
     static constexpr uint64_t kAnswerUs = 1000000, kRequestUs = 5000000;
     static constexpr unsigned kTries = 4, kFrames = 3;
 
-    Result fail(ControlLink &radio, uint16_t reason) noexcept;
+    Result fail(RadioLink &radio, uint16_t reason) noexcept;
     void swap_method() noexcept;
 
     SaeExchange exchange_;

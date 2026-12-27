@@ -1,14 +1,7 @@
 #pragma once
 /* Ported from Pectin (github.com/Cosmo/pectin, 60541f9) by Cosmo; used with permission. */
 
-#include "cyw43455_scan.hpp"
-#include "wifi_native_channels.hpp"
-
-namespace malum::wifi_native {
-class ControlLink;
-struct JoinScan;
-struct StationBss;
-} // namespace malum::wifi_native
+#include "wifi_radio.hpp"
 
 namespace malum::wifi_native::native {
 
@@ -57,8 +50,8 @@ void capture_selected_beacon(void *context, const ScanBss &bss) noexcept;
 
 // Runs on the radio worker. Success means the firmware accepted the join
 // command. Association and authorization arrive separately.
-bool begin_wcl_personal_join(ControlLink &radio, ByteView wire, StationBss &selected) noexcept;
-bool begin_wcl_native_join(ControlLink &radio, ByteView wire, const uint8_t *pmk, unsigned pmk_len,
+bool begin_wcl_personal_join(RadioLink &radio, ByteView wire, StationBss &selected) noexcept;
+bool begin_wcl_native_join(RadioLink &radio, ByteView wire, const uint8_t *pmk, unsigned pmk_len,
                            bool pmk_passphrase, StationBss &selected, uint8_t *beacon_out = nullptr,
                            size_t *beacon_len = nullptr,
                            const FirmwareScanChannels *allowed = nullptr) noexcept;

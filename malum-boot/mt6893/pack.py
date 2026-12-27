@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Pack an EL1-only 26C91 kernel and its boot data into an arm64 Image that Linux starts with kexec.
 
-usage: pack.py --kernel KC --trustcache TC... [--ramdisk RD | --root system] [--target mt6893|qemu|qemu-disk] --out IMAGE
+usage: pack.py --kernel KC --trustcache TC... [--ramdisk RD | --root system] [--target mt6893|qemu|qemu-disk|qemu-ufs] --out IMAGE
 """
 from __future__ import annotations
 
@@ -13,6 +13,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import zlib
 from dataclasses import dataclass, replace
 from pathlib import Path
 
@@ -51,6 +52,7 @@ MSI_TYPER = 0x80000000 | 1000 << 16 | 8  # malum-kext/mt6893_usb.cpp kMsiTyper
 LOG_MAGIC = 0x474F4C3339383654
 CORES_PA = 0x2000FD000  # cores.h, 0x1a00 bytes
 MAX_CORES = 8
+RADIO_PA, RADIO_MAX = 0x1FA000000, 0x800000  # DRAM above macOS's: the radios' private files, for the kext
 CORE_REG = 0xC04E0000  # marks the "reg" of a cpu node until its address is known
 DOWNLOADS = Path(os.environ.get("MALUM_DOWNLOADS_DIR", "build/downloads/macos27-27.3.1-26C91"))
 
@@ -68,8 +70,10 @@ class Target:
     mpidr_shift: int = 8  # core N is MPIDR N << this
     clock_sram: int = 0  # requests to the CPU clock firmware, cores.h
     msdc1: tuple[int, int, int, int] | None = None  # microSD: controller, size, top registers, size
+    connsys: bool = False  # the radio subsystem, for malum-kext/mt6893_connsys.cpp
     xhci: int | None = None  # the USB port's controller, for --usb
     display: tuple[int, int | None] = (QEMU_DISP_PA, None)  # registers, interrupt (None: no hardware)
+    ufs: tuple[int, int, int] | None = None  # controller, size, interrupt
     pad: tuple[str, int, int] | None = None  # the gamepad: node, UART, its interrupt
     polled: tuple[tuple[str, int], ...] = ()  # touchscreen and volume keys: node, registers; no interrupt
     # registers, size, interrupts (GPU, MMU, jobs), for --gpu; without interrupts: a simulated one
@@ -83,9 +87,10 @@ TARGETS = {
                      ("-DWDT_PA=0x10007000UL", "-DGICD_PA=0x0C000000UL", "-DGICR_PA=0x0C040000UL",
                       "-DDISP_PA=0x14000000UL", "-DGCE_PA=0x10228000UL", "-DPWM_PA=0x1100E000UL",
                       "-DXHCI_PA=0x11200000UL", "-DIPPC_PA=0x11203E00UL", "-DINFRA_PA=0x10001000UL",
-                      "-DTOPCK_PA=0x10000000UL"),
+                      "-DTOPCK_PA=0x10000000UL", "-DUFS_PA=0x11270000UL"),
                      ('-DPSCI="smc"', "-DMONITOR_MPIDR=0x100UL"), clock_sram=0x0011BC00,
-                     msdc1=(0x11240000, 0x1000, 0x11E10000, 0x1000), xhci=0x11200000,
+                     msdc1=(0x11240000, 0x1000, 0x11E10000, 0x1000), connsys=True, xhci=0x11200000,
+                     ufs=(0x11270000, 0x2300, 137),
                      pad=("mt6893-pad", 0x11003000, 32 + 110),
                      display=(0x14000000, 32 + 255), polled=(("mt6893-touch", 0x11015000), ("mt6893-keys", 0x10010000)),
                      gpu=(0x13000000, 0x4000, (32 + 362, 32 + 363, 32 + 364))),
@@ -98,6 +103,10 @@ TARGETS = {
 PAD_TEST = ("mt6893-pad-test", 0x09000000, 32 + 1)  # QEMU's PL011, for --pad-test; it also carries touches and volume keys
 POLLED_TEST = (("mt6893-touch-test", 0x09000000), ("mt6893-keys-test", 0x09000000))
 TARGETS["qemu-disk"] = replace(TARGETS["qemu"], pcie=(0x3F000000, 0x01000000, 0x10000000, 0x2EFF0000, 0x08020000, 80))
+# For -device ufs,addr=1: -M virt,gic-version=3,highmem-ecam=off. The loader gives the controller its address, and macOS
+# finds it as on the device, without PCIe.
+TARGETS["qemu-ufs"] = replace(TARGETS["qemu"], ufs=(0x10000000, 0x1000, 36), defines=(
+    *TARGETS["qemu"].defines, "-DUFS_PA=0x10000000UL", "-DUFS_PCI_CONFIG=0x3F008000UL"))
 
 
 def check_usb_frame(kc: bytes, va: int) -> int:
@@ -108,8 +117,34 @@ def check_usb_frame(kc: bytes, va: int) -> int:
     return va
 
 
+# malum-kext/mt6893_radio_files.hpp, enum File
+RADIO_FILES = ("soc3_0_ram_wmmcu_1a_1_hdr.bin", "soc3_0_ram_wifi_1a_1_hdr.bin", "soc3_0_patch_wmmcu_1a_1_hdr.bin",
+               "WIFI_RAM_CODE_soc3_0_1a_1.bin", "soc3_0_ram_mcu_1a_1_hdr.bin", "soc3_0_ram_bt_1a_1_hdr.bin",
+               "WIFI", "BT_Addr")
+
+
+def radio_package(directory: Path) -> bytes:
+    """The firmware and calibration files of the owner's device in one block. What is missing is left
+    out, and the kext says what it lacks."""
+    found = []
+    for kind, name in enumerate(RADIO_FILES, 1):
+        if (directory / name).is_file():
+            found.append((kind, (directory / name).read_bytes()))
+        else:
+            print(f"[PACK] radio files: no {name}")
+    at = 16 + 16 * len(found)
+    table, body = b"", b""
+    for kind, data in found:
+        table += struct.pack("<4I", kind, at + len(body), len(data), zlib.crc32(data))
+        body += data + bytes(-len(data) % 16)
+    total = at + len(body)
+    if not found or total > RADIO_MAX:
+        raise SystemExit(f"{directory} has no usable radio files")
+    return struct.pack("<8s2I", b"MRADIO01", len(found), total) + table + body
+
+
 def device_tree(raw: bytes, t: Target, cores: int, tc_size: int, rd_size: int, root_system: bool = False,
-                usb_frame_va: int | None = None, display: bool = False, gpu: bool = False) -> bytes:
+                usb_frame_va: int | None = None, *, display: bool = False, gpu: bool = False, radio_size: int = 0) -> bytes:
     dt = DeviceTree(raw)
     dt.resolve_placeholders()
     managed = MEM_SIZE - PANIC_SIZE
@@ -183,6 +218,27 @@ def device_tree(raw: bytes, t: Target, cores: int, tc_size: int, rd_size: int, r
         else:
             dt.set(path, "interrupt-parent", dt.get(io + "/gic", "AAPL,phandle"))
             dt.set(path, "interrupts", struct.pack("<II", interrupt, 1))  # level, active high
+    if t.ufs:  # malum-kext/mt6893_ufs.cpp, which needs malum_ufs=1 as well
+        path = io + "/mt6893-ufs"
+        dt.nodes[path], dt.children[path] = {}, []
+        dt.children[io].append(path)
+        regs, regs_size, interrupt = t.ufs
+        dt.set(path, "name", b"mt6893-ufs\0")
+        dt.set(path, "compatible", b"malum,mt6893-ufs\0")
+        dt.set(path, "reg", struct.pack("<QQ", regs - t.io_base, regs_size))
+        dt.set(path, "malum-regs", struct.pack("<QQ", regs, regs_size))
+        dt.set(path, "interrupt-parent", dt.get(io + "/gic", "AAPL,phandle"))
+        dt.set(path, "interrupts", struct.pack("<II", interrupt, 1))
+        if any(d.startswith("-DUFS_PCI_CONFIG") for d in t.defines):
+            dt.set(path, "malum-generic", struct.pack("<I", 1))
+    if t.connsys:  # says only that it exists: malum-kext/mt6893_connsys_regs.hpp has the addresses
+        path = io + "/mt6893-connsys"
+        dt.nodes[path], dt.children[path] = {}, []
+        dt.children[io].append(path)
+        dt.set(path, "name", b"mt6893-connsys\0")
+        dt.set(path, "compatible", b"malum,mt6893-connsys\0")
+        if radio_size:
+            dt.set(path, "radio-files", struct.pack("<QQ", RADIO_PA, radio_size))
     # For malum-kext/mt6893_pad.cpp, mt6893_touch.cpp and mt6893_buttons.cpp, if their boot-args turn them on.
     for name, regs, interrupt in ([t.pad] if t.pad else []) + [(*polled, None) for polled in t.polled]:
         path = f"{io}/{name}"
@@ -295,6 +351,14 @@ def safety_warning(cpus: int, run_limit: int, extra_args: str) -> str | None:
             "off. Add malum_safety=1 to --extra-args")
 
 
+def check_ufs_build(kc: bytes) -> None:
+    """The internal storage holds the firmware: only a kernel whose UFS driver is the read-only one may go to the device."""
+    if b"[UFS] build with writes" in kc:
+        raise SystemExit("this kernel's UFS driver can write (build_mt6893_kext.py --ufs-writes): for QEMU only")
+    if b"[UFS] read-only build" not in kc:
+        raise SystemExit("this kernel does not say that its UFS driver is the read-only one")
+
+
 def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--kernel", type=Path, required=True)
@@ -315,6 +379,7 @@ def main() -> None:
                     "portrait, drawn straight to the panel, or a test pattern")
     ap.add_argument("--usb", type=Path, metavar="JSON",
                     help="usb.json of build_mt6893_kext.py: let macOS drive the USB port (not for QEMU)")
+    ap.add_argument("--ufs-running", action="store_true", help="qemu-ufs: the loader brings up the link, as Linux would")
     ap.add_argument("--pad-test", action="store_true",
                     help="QEMU: feed gamepad, touchscreen and volume keys through the PL011 (tests/mt6893_pad_feed.py)")
     ap.add_argument("--cores", type=int, choices=range(1, MAX_CORES + 1), metavar="N",
@@ -331,12 +396,19 @@ def main() -> None:
     ap.add_argument("--gpu", type=int, choices=range(1, 8), metavar="STEP",
                     help="bring the GPU up as far as this step, 1 (print its state) to 6 (page fault) or 7 (draw the desktop); "
                          "malum-kext/mt6893_gpu.cpp")
+    ap.add_argument("--radio-files", type=Path, metavar="DIR",
+                    help="the device's own Wi-Fi and Bluetooth firmware and calibration files. The image then holds them: "
+                         "do not pass it on")
     ap.add_argument("--fan-max", type=int, choices=range(30, 101), default=100, metavar="PERCENT",
                     help="short test images only: the fan never runs faster, not even when it is hot or a sensor fails")
     ap.add_argument("--extra-args", default="")
     ap.add_argument("--out", type=Path, required=True)
     a = ap.parse_args()
     t = TARGETS[a.target]
+    if a.ufs_running:
+        if a.target != "qemu-ufs":
+            ap.error("--ufs-running is for --target qemu-ufs")
+        t = replace(t, defines=(*t.defines, "-DUFS_RUNNING"))
     if a.pad_test:
         if t.pad:
             ap.error("--pad-test is for the QEMU targets")
@@ -369,12 +441,18 @@ def main() -> None:
         print(f"[PACK] {len(blobs)} trust caches and {len(a.extra_bins)} programs: {count:,} entries, {len(tc):,} bytes")
     else:
         tc = unwrap_trustcache(blobs[0])
+    if a.target == "mt6893":
+        check_ufs_build(kc)
     rd = a.ramdisk.read_bytes() if a.ramdisk else b""
     if len(tc) > KC_PA - PHYS_BASE or KC_PA + parse_macho_vm_span(kc) > DT_PA:
         raise SystemExit("the trust cache or the kernelcache does not fit its place")
+    if a.radio_files and not t.connsys:
+        ap.error("--radio-files is for the device")
+    radio = radio_package(a.radio_files) if a.radio_files else b""
     dt = device_tree((DOWNLOADS / "DeviceTree.vma2macosap.bin").read_bytes(), t, cores, len(tc), len(rd), bool(a.root),
                      check_usb_frame(kc, int(json.loads(a.usb.read_text())["msi_frame_va"], 0)) if a.usb else None,
-                     "malum_display=1" in a.extra_args.split(), bool(a.gpu))
+                     display="malum_display=1" in a.extra_args.split(), gpu=bool(a.gpu),
+                     radio_size=len(radio))
     if len(dt) > BA_PA - DT_PA:
         raise SystemExit("the device tree does not fit its place")
     picture, top = place_picture(len(rd))
@@ -387,6 +465,7 @@ def main() -> None:
                     BA_PA + ba.index(b" cpus=1 ") + 6, *regs, *[0] * (MAX_CORES - cores)]
     kc += bytes(parse_macho_vm_span(kc) - len(kc))
     parts = [(PHYS_BASE, tc), (KC_PA, kc), (DT_PA, dt), (BA_PA, ba)] + ([(RD_PA, rd)] if rd else [])
+    parts += [(RADIO_PA, radio)] if radio else []
     head = 0x8000
     layout, at = [], head
     for dest, data in parts:

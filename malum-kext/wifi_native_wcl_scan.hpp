@@ -1,7 +1,7 @@
 #pragma once
 /* Ported from Pectin (github.com/Cosmo/pectin, 60541f9) by Cosmo; used with permission. */
 
-#include "cyw43455_scan.hpp"
+#include "wifi_80211.hpp"
 
 namespace malum::wifi_native::native {
 
