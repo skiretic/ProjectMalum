@@ -10,7 +10,7 @@
 
 namespace malum::load_log {
 
-inline constexpr uint32_t kCores = 8u, kRows = 96u, kTop = 5u, kLineBytes = 256u, kKept = 16u;
+inline constexpr uint32_t kCores = 8u, kRows = 256u, kTop = 5u, kLineBytes = 256u, kKept = 16u;
 
 /* The answers of one core in one period. Only this core writes, with interrupts off. */
 struct Core {
