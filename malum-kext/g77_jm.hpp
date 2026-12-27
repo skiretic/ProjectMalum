@@ -111,6 +111,7 @@ class Gpu {
     u32 latest_flush_id() { return io_.read(0x38); }
     u32 submit(Slot slot, const Job &job); // the job's number, 0 = queue full
     unsigned queued(Slot slot) const { return slots_[slot].count; }
+    bool active(Slot slot) const { return slots_[slot].running != 0; } // as far as the interrupts have told
 
     void job_interrupt();
     void mmu_interrupt();

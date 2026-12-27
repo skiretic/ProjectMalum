@@ -42,6 +42,7 @@ struct Block {
 };
 
 struct Memory final : g77::Platform {
+    u64 entered = 0; /* when the lock was taken */
     platform::UncachedDmaRegion tables;
     u64 used[kTablePages / 64] = {};
     uint32_t search = 0;
@@ -116,8 +117,12 @@ struct Memory final : g77::Platform {
     void lock_gpu() override {
         const bool held = spin->lock();
         interrupts = held;
+        entered = now_usec();
     }
-    void unlock_gpu() override { spin->unlock(interrupts); }
+    void unlock_gpu() override {
+        accelerator_account(entered);
+        spin->unlock(interrupts);
+    }
     void sleep_ms() override { kpi_IOSleep(1); }
 };
 
@@ -131,6 +136,11 @@ struct Accelerator {
     u64 failure_told = 0;
     u32 resets_told = 0;
     bool stopping = false, given_up = false;
+    struct {
+        u64 seen, any_us, vertex_us, fragment_us, held_us, longest_us;
+        bool vertex, fragment;
+    } load{}; /* under the GPU's lock */
+    u64 jobs_told = 0;
 
     explicit Accelerator(const ClientHardware &h) : hardware(h), service(*h.gpu, memory) {
         memory.spin = h.lock;
@@ -528,6 +538,39 @@ IOService *publish() noexcept {
 
 void accelerator_interrupt() noexcept {
     if (Accelerator *a = __atomic_load_n(&g, __ATOMIC_ACQUIRE)) a->wake.signal();
+}
+
+void accelerator_account(uint64_t entered) noexcept {
+    Accelerator *a = __atomic_load_n(&g, __ATOMIC_ACQUIRE);
+    if (!a) return;
+    auto &l = a->load;
+    const u64 now = now_usec(), us = now - l.seen;
+    if (l.seen) {
+        if (l.vertex || l.fragment) l.any_us += us;
+        if (l.vertex) l.vertex_us += us;
+        if (l.fragment) l.fragment_us += us;
+        l.held_us += now - entered;
+        if (now - entered > l.longest_us) l.longest_us = now - entered;
+    }
+    l.seen = now;
+    l.vertex = a->hardware.gpu->active(g77::Vertex);
+    l.fragment = a->hardware.gpu->active(g77::Fragment);
+}
+
+void report_load(uint64_t us, uint64_t pictures) noexcept {
+    if (!__atomic_load_n(&g, __ATOMIC_ACQUIRE) || !us) return;
+    const Locked l;
+    g->memory.lock_gpu();
+    accelerator_account(now_usec());
+    const auto load = g->load;
+    g->load.any_us = g->load.vertex_us = g->load.fragment_us = g->load.held_us = g->load.longest_us = 0;
+    g->memory.unlock_gpu();
+    const u64 jobs = g->service.status(0).completed - g->jobs_told;
+    g->jobs_told += jobs;
+    klog("[MT6893-GPU] load: busy %llu %%, %llu jobs, %llu failed so far, vertex and compute %llu us, pixels %llu us, for each "
+         "picture %llu us, lock held %llu us, longest %llu us\n",
+         load.any_us * 100u / us, jobs, g->service.failed(), load.vertex_us, load.fragment_us,
+         pictures ? load.any_us / pictures : 0u, load.held_us, load.longest_us);
 }
 
 bool drain_accelerator(uint32_t wait_ms) noexcept {

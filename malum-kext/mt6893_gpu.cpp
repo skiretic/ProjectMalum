@@ -208,6 +208,7 @@ void on_interrupt(OSObject *, void *context, IOService *nub, int source) noexcep
     const auto i = static_cast<uint32_t>(reinterpret_cast<uintptr_t>(context));
     if (i >= kInterrupts) return;
     kpi_IOSimpleLockLock(g->env.kernel.simple);
+    const uint64_t entered = now_usec();
     __atomic_fetch_add(&g->counts[i], 1, __ATOMIC_RELAXED);
     const bool cause = g->io.read(kStatus[i]) != 0;
     if (cause) {
@@ -216,6 +217,7 @@ void on_interrupt(OSObject *, void *context, IOService *nub, int source) noexcep
         if (i == 1) g->gpu.mmu_interrupt();
         if (i == 2) g->gpu.job_interrupt();
     }
+    accelerator_account(entered);
     const bool stuck =
         !cause && ++g->idle[i] >= kMaxIdle; /* not from the GPU: it would keep the core busy for good */
     kpi_IOSimpleLockUnlock(g->env.kernel.simple);

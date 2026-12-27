@@ -15,6 +15,10 @@
 #include "../malum-boot/mt6893/rotate.h"
 #include "irq_kernel.hpp"
 
+namespace malum::mt6893_gpu {
+void report_load(uint64_t us, uint64_t pictures) noexcept;
+}
+
 namespace malum::mt6893_display {
 namespace {
 
@@ -230,6 +234,7 @@ void report_load() noexcept {
          "us, %llu kpixels turned in %llu us, pointer %llu moves %llu shapes, late %llu\n",
          (now - at) / 1000000u, g.pictures - pictures, g.whole - whole, g.same - same, g.compare_us - compare_us,
          (g.pixels - pixels) / 1000u, g.turn_us - turn_us, g.moves - moves, g.shapes - shapes, g.late);
+    mt6893_gpu::report_load(now - at, g.pictures - pictures);
     at = now;
     pictures = g.pictures;
     whole = g.whole;

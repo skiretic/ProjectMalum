@@ -19,6 +19,10 @@ struct ClientHardware {
 bool start_accelerator(const ClientHardware &hardware, g77::Events *&events) noexcept;
 /* From the interrupt handlers, after the GPU's: a job may have ended. */
 void accelerator_interrupt() noexcept;
+/* At the end of each time that the lock is held, since `entered`: how long the GPU works and the lock is taken. */
+void accelerator_account(uint64_t entered) noexcept;
+/* What the last `us` cost, in the log. */
+void report_load(uint64_t us, uint64_t pictures) noexcept;
 /* For the halt: takes no more jobs, and waits for those it has. False: some are still running. */
 bool drain_accelerator(uint32_t wait_ms) noexcept;
 
