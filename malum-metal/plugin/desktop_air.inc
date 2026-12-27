@@ -598,15 +598,19 @@ static MalumByteRange rv_ptr_reads(uint64_t off, uint64_t c, uint64_t v, uint64_
 /* The Mali-G77's load report names WindowServer's draws by the path they took: gRvStat* of a picture, sent about once a
  * second. A kernel that does not know the call is not asked again. Under the lock that guards gRvStat*. */
 static void rv_count_draws(void) {
+    static uint32_t seen[3];
     static uint64_t sum[4], declined, last;
     static int off;
     if (off || !gDev.conn) return;
-    sum[0] += gRvStatDraws - gRvStatCpu;
-    sum[1] += gRvStatCpu;
-    sum[2] += gRvStatSkips;
-    const uint64_t now = rv_uptime_ns();
-    if (now - last < 1000000000u) return;
-    last = now;
+    /* A present through doPresent sets the counters back, the display's own route never does. */
+    const uint32_t now[3] = {gRvStatDraws - gRvStatCpu, gRvStatCpu, gRvStatSkips};
+    for (int i = 0; i < 3; ++i) {
+        sum[i] += now[i] >= seen[i] ? now[i] - seen[i] : now[i];
+        seen[i] = now[i];
+    }
+    const uint64_t at = rv_uptime_ns();
+    if (at - last < 1000000000u) return;
+    last = at;
     sum[3] = gRvAirStat.declined - declined;
     declined = gRvAirStat.declined;
     off = IOConnectCallScalarMethod(gDev.conn, MALUM_COUNT_DRAWS, sum, 4u, NULL, NULL) != KERN_SUCCESS;

@@ -25,7 +25,7 @@ namespace {
 using g77::u32;
 using g77::u64;
 
-constexpr uint32_t kTablePages = 1024;        /* one for every 2 MiB of buffers */
+constexpr uint32_t kTablePages = 2048;        /* one for every 2 MiB of buffers, and three for each client */
 constexpr uint64_t kLongestWaitUs = 10000000; /* a client cannot ask for more */
 /* Of one job, after which it is stopped. Clients wait longer than that (mfv3d_iokit.c), so that a job has ended before its
  * client draws the same picture with the CPU. */
@@ -187,7 +187,7 @@ void worker(void *) noexcept {
             }
             /* Test programs never hang the GPU or let a job fail on purpose: nothing runs after the first one. A display
              * that has seen too many goes on with the CPU: the plug-in is told Offline from now on. */
-            const bool enough = (g->hardware.failures && g->service.failed() >= g->hardware.failures) ||
+            const bool enough = (g->hardware.failures && g->service.desktop_failed() >= g->hardware.failures) ||
                                 (g->hardware.tests_only && resets);
             if ((enough || stuck) && !g->given_up) {
                 g->given_up = true;
@@ -237,15 +237,24 @@ Client &client(void *self) noexcept {
 }
 u64 owner(const void *self) noexcept { return reinterpret_cast<uintptr_t>(self); }
 
-bool window_server_or_root() noexcept {
+/* Who asks for a client. malum_gpu_apps: 1 lets the programs named here in as well, 2 every program. */
+enum class Who { Nobody, Program, WindowServer };
+Who who_asks() noexcept {
     const uint32_t uid = kpi_kauth_getuid();
-    if (uid != 88u || g->hardware.tests_only) return uid == 0u;
+    if (g->hardware.tests_only) return uid == 0u ? Who::Program : Who::Nobody;
     char name[32]{};
     kpi_proc_selfname(name, sizeof(name));
-    constexpr char kExpected[] = "WindowServer";
-    for (size_t i = 0; i < sizeof(kExpected); ++i)
-        if (name[i] != kExpected[i]) return false;
-    return true;
+    const auto is = [&](const char *expected) {
+        size_t i = 0;
+        while (name[i] && name[i] == expected[i])
+            ++i;
+        return name[i] == expected[i];
+    };
+    if (uid == 88u && is("WindowServer")) return Who::WindowServer;
+    if (uid == 0u) return Who::Program;
+    int apps = 0; /* a number is stored as 32 bits, whatever the buffer */
+    if (!kpi_PE_parse_boot_argn("malum_gpu_apps", &apps, sizeof(apps))) return Who::Nobody;
+    return apps == 2 || (apps == 1 && is("Activity Monitor")) ? Who::Program : Who::Nobody;
 }
 
 IOReturn code(g77::Result r) noexcept {
@@ -459,7 +468,12 @@ IOReturn new_client5(void *self, task_t task, void *security, uint32_t type, OSD
                      IOUserClient **reply) noexcept {
     if (!task || type != 0u) return kIOReturnBadArgument;
     return g_clients.open(static_cast<IOService *>(self), reply, [&](IOService *made) {
-        client(made) = {task, window_server_or_root()};
+        const Who who = who_asks();
+        client(made) = {task, who != Who::Nobody};
+        if (who == Who::WindowServer) {
+            const Locked l;
+            g->service.desktop(owner(made));
+        }
         return kpi_IOUserClient_initWithTask4(made, task, security, type, properties);
     });
 }

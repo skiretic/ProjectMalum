@@ -1319,6 +1319,7 @@ static int malum_present_timing_fd(void) {
         mfws_flush();
         if (folded) rv_render_barrier(self);
     }
+    if (gIsWindowServer) rv_count_draws();
     if (gDev.displayDirectedSwaps) {
         /* The IOMFB route bypasses doPresent. Count one CA framebuffer
          * per staging commit, excluding captures and offscreen work. */
@@ -1578,7 +1579,7 @@ static int malum_present_timing_fd(void) {
                            (unsigned)gRvSkipTab[i].w, (unsigned)gRvSkipTab[i].h);
             }
             gRvSkipCount = 0;
-            rv_count_draws();
+            rv_count_draws(); /* before they are set back */
             gRvStatDraws = gRvStatTris = gRvStatSkips = gRvStatLegacy = gRvStatCpu = 0;
             gRvStatPixels = gRvStatTicks = 0;
         }
