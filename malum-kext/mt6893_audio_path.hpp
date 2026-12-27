@@ -171,6 +171,16 @@ template <class Hw> class Path {
             s.where[i] = front_.read(kWhere[i]);
         return good;
     }
+    /* For a test, while it runs: only what the front end has. */
+    bool monitors(Reading &r) noexcept {
+        if (!running_) return false;
+        r = {};
+        r.left = front_.read(kMonitorLeft);
+        r.right = front_.read(kMonitorRight);
+        r.out = front_.read(kMonitorOut);
+        r.gain = front_.read(kGain) >> 16;
+        return true;
+    }
     /* For a test, while it runs: what passes. False: it does not run, or the codec does not answer. */
     bool reading(Reading &r) noexcept {
         if (!running_) return false;

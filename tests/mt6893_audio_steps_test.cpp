@@ -81,7 +81,8 @@ struct Model {
         return true;
     }
     bool tick(bool record) {
-        CHECK(on[record]);
+        CHECK(on[record] && (record || looked != 0u)); /* never the gain before a look */
+        ++ticks;
         return number != fail_at;
     }
     void stop(bool record) { on[record] = false; }
@@ -110,7 +111,7 @@ struct Model {
     }
     /* What the chip shows. 1: silence from the memory, 2: nothing reaches the codec, 3: the right side is dead,
      * 4: the codec is not on, 5: the gain field is too low, 6: samples get lost, 7: too little leaves the front end,
-     * 8: too loud from the second level on */
+     * 8: too loud from the second level on, 9: other memory, now and then */
     int broken = 0;
     bool reading(Reading &r) {
         CHECK(on[0]);
@@ -131,9 +132,15 @@ struct Model {
              static_cast<uint16_t>(broken == 6),
              0u,
              broken != 4};
-        if (broken == 8 && number >= 6) r.left = r.left * 2u;
+        if (broken == 8 && number >= 7) r.left = r.left * 2u;
+        if (broken == 9 && read % 6u == 0u) r.left = 0x7ABCDE00u; /* some other memory */
         return true;
     }
+    bool monitors(Reading &r) {
+        ++looked;
+        return reading(r);
+    }
+    uint32_t looked = 0u, ticks = 0u;
     bool other = false;
     uint32_t snapshots = 0u;
     void other_word(bool now) {
@@ -363,10 +370,10 @@ struct Listener : Model {
     int64_t from = 0;
     uint64_t slow_us = 0u, heard_at = 0u;
     jack::State plug() {
-        if (heard_at == 0u && number >= 4 && number <= 8 && !heard.empty() &&
+        if (heard_at == 0u && number >= 5 && number <= 9 && !heard.empty() &&
             std::llabs(heard.back().left) >= from)
             heard_at = us;
-        if (heard_at != 0u && next == kPlugged && number <= 8 && us - heard_at >= slow_us) {
+        if (heard_at != 0u && next == kPlugged && number <= 9 && us - heard_at >= slow_us) {
             next = kEmpty;
             asked = us;
         }
@@ -384,7 +391,7 @@ static void hearing() {
         Runner<Listener> runner(m, 8000u);
         runner.run(kScripts[8]);
     };
-    int step = 4;
+    int step = 5;
     for (const uint32_t level : {2000u, 4000u, 8000u}) {
         const int64_t top = int64_t{level} << 15;
         /* At once, and only when the text for the next level is there. */
@@ -395,33 +402,33 @@ static void hearing() {
             run(m);
             char text[60];
             std::snprintf(text, sizeof(text), "HEARD at %u of 65536", level);
-            if (!m.logged(text) || !m.logged("17 of 17 steps ok")) std::fputs(m.log.c_str(), stderr);
-            CHECK(m.logged(text) && m.logged("17 of 17 steps ok") && !m.other && m.snapshots == 1u);
+            if (!m.logged(text) || !m.logged("18 of 18 steps ok")) std::fputs(m.log.c_str(), stderr);
+            CHECK(m.logged(text) && m.logged("18 of 18 steps ok") && !m.other && m.snapshots == 1u);
             CHECK(m.logged("other word setting: the front end reads something else"));
             CHECK(m.logged("AUDIO TEST REGISTERS: 1 different from Linux"));
-            for (int i = step + 1; i <= 8; ++i)
+            for (int i = step + 1; i <= 9; ++i)
                 CHECK(sound_of(m, i).frames == 0u);
             for (const int i :
-                 {step, 11, 13, 15}) { /* never louder than it was heard, and it starts softly */
+                 {step, 12, 14, 16}) { /* never louder than it was heard, and it starts softly */
                 const Sound s = sound_of(m, i);
                 CHECK(std::max(s.left, s.right) <= top && std::max(s.left, s.right) > top * 7 / 10);
                 CHECK(s.jump <= top / 10);
             }
-            CHECK(sound_of(m, 11).right == 0 && sound_of(m, 13).left == 0 && m.now == kEmpty);
+            CHECK(sound_of(m, 12).right == 0 && sound_of(m, 14).left == 0 && m.now == kEmpty);
         }
         step += 2;
     }
     Listener never; /* the level goes up in three steps, and then it is over */
     never.from = INT64_MAX;
     run(never);
-    CHECK(never.logged("NOTHING HEARD at 8000") && never.logged("STOPPED") && never.number - 1 == 8);
-    CHECK(!never.logged("NO SOUND") && sound_of(never, 4).left <= 2000 << 15 &&
-          sound_of(never, 6).left <= 4000 << 15);
+    CHECK(never.logged("NOTHING HEARD at 8000") && never.logged("STOPPED") && never.number - 1 == 9);
+    CHECK(!never.logged("NO SOUND") && sound_of(never, 5).left <= 2000 << 15 &&
+          sound_of(never, 7).left <= 4000 << 15);
     for (int broken = 1; broken <= 7; ++broken) { /* no step with a tone is ok, whatever the listener says */
         Listener m;
         m.broken = broken;
         run(m);
-        CHECK(m.logged("PROOF: NO SOUND") && m.logged("step 4, IF YOU HEAR IT PULL OUT: NOT OK") &&
+        CHECK(m.logged("PROOF: NO SOUND") && m.logged("step 4, FIRST TONE NOT ON EARS: NOT OK") &&
               m.logged("STOPPED"));
         Model old;
         old.broken = broken;
@@ -432,8 +439,13 @@ static void hearing() {
     loud.broken = 8;
     loud.from = INT64_MAX;
     run(loud);
-    CHECK(loud.logged("LOUDER THAN IT SHOULD BE") && loud.dead && loud.number == 6);
-    CHECK(sound_of(loud, 6).frames < 48u * 800u);
+    CHECK(loud.logged("LOUDER THAN IT SHOULD BE") && loud.dead && loud.number == 7);
+    CHECK(sound_of(loud, 7).frames < 48u * 300u);
+    Listener wrong; /* another memory: over before the first tick, so before the gain is up */
+    wrong.broken = 9;
+    run(wrong);
+    CHECK(wrong.logged("LOUDER THAN IT SHOULD BE after 0 ms") && wrong.dead && wrong.ticks == 0u &&
+          wrong.number == 1);
 }
 
 static void hang() {

@@ -90,6 +90,7 @@ struct Real : Common {
     bool set_up_jack() noexcept { return hw::set_up_jack(); }
     bool look() noexcept { return hw::look_at_jack(); }
     bool reading(Reading &r) noexcept { return hw::reading(r); }
+    bool monitors(Reading &r) noexcept { return hw::monitors(r); }
     bool snapshot(Snapshot &s) noexcept { return hw::snapshot(s); }
     void other_word(bool other) noexcept { hw::other_word(other); }
     jack::State plug() noexcept { return hw::plug(); }
@@ -163,6 +164,7 @@ struct Simulated : Common {
     bool set_up_jack() noexcept { return watch.set_up_again(); }
     bool look() noexcept { return tick(false); }
     void other_word(bool) noexcept {}
+    bool monitors(Reading &r) noexcept { return reading(r); }
     bool snapshot(Snapshot &s) noexcept {
         s = {};
         return true;

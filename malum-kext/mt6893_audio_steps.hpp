@@ -12,6 +12,7 @@
  *   bool set_up_jack();              from the beginning, as at the start of the machine; not with the speakers on
  *   bool look();                     instead of tick() while nothing plays: only the jack
  *   bool reading(Reading &);         what passes the chip now
+ *   bool monitors(Reading &);        the same, but only the front end's part of it, which is quick
  *   bool snapshot(Snapshot &);       the registers, while it runs
  *   void other_word(bool);           from the next start(): the word setting that is not in use, or the usual one again
  *   jack::State plug();  uint64_t now_us();  void sleep_ms(uint32_t);
@@ -187,7 +188,8 @@ inline constexpr Step kAllSpeakers[] = {
 inline constexpr Step kHearing[] = {
     {"PLUG IN", "NOT ON EARS", Do::Plug, 60u, 0u, kBoth, kPlugged},
     {"ANY CLICK", "NOT ON EARS", Do::Play, 4u, 0u, kBoth, kPlugged, true},
-    {"HOLD THEM", "NEAR THE EAR", Do::Play, 6u, 0u, kBoth, kPlugged},
+    {"FIRST TONE", "NOT ON EARS", Do::Play, 4u, 4u, kBoth, kPlugged, true},
+    {"HOLD THEM", "NEAR THE EAR", Do::Play, 6u, 0u, kBoth, kPlugged, true},
     {"IF YOU HEAR IT", "PULL OUT", Do::Rise, 20u, 4u, kBoth, kEmpty, true},
     {"LOUDER NOW", "", Do::Louder, 4u, 0u, kBoth, kEmpty, true},
     {"IF YOU HEAR IT", "PULL OUT", Do::Rise, 20u, 8u, kBoth, kEmpty, true},
@@ -324,7 +326,7 @@ template <class Out> class Runner {
         recorded_ = loud_until_ = 0u;
         on = out_.start(record);
         if (!on) out_.say("AUDIO TEST: the stream does not start\n");
-        return on;
+        return on && (record || silent());
     }
     void halt(bool record) noexcept {
         (record ? recording_ : playing_) = false;
@@ -381,10 +383,36 @@ template <class Out> class Runner {
         }
     }
 
+    /* The ring is silent, and the gain still 0 until the first tick: whatever else the front end reads, from a wrong address or in
+     * a wrong format, shows now, before anybody can hear it. Once round the ring and a little more. */
+    bool silent() noexcept {
+        const uint64_t end = out_.now_us() + kRingFrames * 1000000ull / kRateHz + 50000u;
+        uint32_t looks = 0u;
+        while (out_.now_us() < end) {
+            Reading r = {};
+            if (!out_.monitors(r) || louder_than(r, 0u)) return loud(r, 0u, 0u);
+            ++looks;
+            out_.sleep_ms(1u);
+        }
+        out_.say("AUDIO TEST: the ring is silent before the gain goes up, seen %u times\n", looks);
+        return true;
+    }
+    /* Not what this has written: the end of the run. */
+    bool loud(const Reading &r, uint32_t level, uint32_t after_ms) noexcept {
+        const bool ended = out_.quiesce();
+        out_.alive(false);
+        playing_ = false;
+        dead_ = true;
+        out_.say("AUDIO TEST PROOF: LOUDER THAN IT SHOULD BE after %u ms, at %u of 65536: %s\n", after_ms,
+                 level, ended ? "ended" : "NOT ENDED, somebody holds the driver");
+        out_.say("AUDIO TEST PROOF: bc8=%x bc4=%x c64=%x, gain %u\n", r.left, r.right, r.out, r.gain);
+        return false;
+    }
     void keep(const Proof &proof, uint32_t step, uint32_t level, const char *missing) noexcept {
         if (kept_ < sizeof(tones_) / sizeof(tones_[0])) tones_[kept_++] = {proof, step, level, missing};
     }
     bool fail(bool record, uint32_t after_ms) noexcept {
+        if (dead_) return false; /* loud() has done it */
         out_.say("AUDIO TEST: THE STREAM HAS FAILED after %u ms\n", after_ms);
         halt(record);
         dead_ = true;
@@ -449,6 +477,11 @@ template <class Out> class Runner {
             now_ms = static_cast<uint32_t>((out_.now_us() - start) / 1000u);
             const bool away = now_ms - before_ms >= kAheadMs; /* the position may have gone round */
             uint32_t at = 0u;
+            if (!record) { /* before the tick, which raises the gain */
+                Reading r = {};
+                if (!out_.monitors(r)) return false;
+                if (louder_than(r, level)) return loud(r, level, now_ms);
+            }
             if (!out_.position(record, at) || !out_.tick(record)) return false;
             frames += (at + kRingFrames - seen_) % kRingFrames;
             if (record)
@@ -469,17 +502,6 @@ template <class Out> class Runner {
             if (Reading r = {}; proves && sounding_ms > kAheadMs + ramp_ms_ + 100u) {
                 if (!out_.reading(r)) return fail(record, now_ms);
                 proof.add(r, level);
-                if (proof.over()) {
-                    const bool ended = out_.quiesce();
-                    out_.alive(false);
-                    playing_ = false;
-                    dead_ = true;
-                    proof.tell(out_);
-                    keep(proof, number, level, "louder than it should be");
-                    out_.say("AUDIO TEST PROOF: LOUDER THAN IT SHOULD BE after %u ms: %s\n", now_ms,
-                             ended ? "ended" : "NOT ENDED, somebody holds the driver");
-                    return false;
-                }
                 if (!compared_ && s.what != Do::Measure) compared_ = out_.snapshot(shot_);
             }
             const jack::State state = out_.plug();

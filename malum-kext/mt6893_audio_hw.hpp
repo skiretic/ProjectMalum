@@ -30,6 +30,7 @@ jack::State plug() noexcept;
 bool look_at_jack() noexcept;
 /* For a test, while the speakers' stream runs. */
 bool reading(Reading &r) noexcept;
+bool monitors(Reading &r) noexcept;
 bool snapshot(Snapshot &s) noexcept;
 /* For a test, before start(): the other of the two word settings. */
 void other_word(bool other) noexcept;

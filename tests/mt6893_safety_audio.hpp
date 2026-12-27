@@ -204,7 +204,7 @@ static void audio_test() {
               logged(kind == SimChip::Kind::Stuck ? "7 of 12 steps ok" : "4 of 12 steps ok"));
         CHECK(stuck || number != 7u || logged("25 of 25 steps ok"));
         CHECK(stuck || number != 9u ||
-              (logged("17 of 17 steps ok") && logged("HEARD at 2000 of 65536") &&
+              (logged("18 of 18 steps ok") && logged("HEARD at 2000 of 65536") &&
                logged("that was the other word setting: the front end reads something else") &&
                logged("AUDIO TEST REGISTER: codec 2588 = 3aff, in Linux 3aff") &&
                logged("AUDIO TEST REGISTER: the ring starts at ") &&

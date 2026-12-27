@@ -21,6 +21,17 @@ struct Reading {
     bool codec; /* kCodecRunning is as written */
 };
 
+/* Before anybody listens to it: is what the front end has louder than `level` of 65536 allows? `r` needs only the monitors and
+ * the gain. Silence may be this far from 0: */
+inline constexpr uint32_t kSilence = 32u;
+inline constexpr bool louder_than(const Reading &r, uint32_t level) noexcept {
+    const auto size = [](int32_t v) { return v < 0 ? -int64_t{v} : int64_t{v}; };
+    const int64_t most = level < kSilence ? kSilence : level;
+    const int64_t before = (most << 15) * 105 / 100, after = most * int64_t{r.gain} / 512 * 105 / 100 + 2;
+    return size(static_cast<int32_t>(r.left)) > before || size(static_cast<int32_t>(r.right)) > before ||
+           size(static_cast<int32_t>(r.out << 4) >> 4) > after;
+}
+
 class Proof {
   public:
     static constexpr uint32_t kEnough = 5u, kReadings = 20u;
@@ -53,8 +64,6 @@ class Proof {
             return "nothing arrives in the codec";
         return fifo_ != 0u ? "the codec loses samples" : nullptr;
     }
-    /* Louder than it should be: silence, at once. */
-    bool over() const noexcept { return left_ > kMost || right_ > kMost || out_ > kMost; }
     template <class Out> void tell(Out &out) const noexcept {
         out.say("AUDIO TEST PROOF: %u readings; peak in thousandths of the tone: left %u, right %u, left "
                 "after the gain %u\n",

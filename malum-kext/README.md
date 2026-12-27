@@ -344,7 +344,8 @@ rounds at the end of `7` only after 14 s, and the step then counts as failed. Us
 whatever the detection says, and `malum_audio_cap=2000` with 3, 6, 7 and the first run of 4. The tones are 480 Hz, at most `malum_audio_cap`, and pass the limits above.
 `9` asks one question: is anything heard? With `malum_audio_jack=2 malum_audio_cap=8000` a tone comes for 20 s each at a quarter of the limit, half and all of it, and who
 hears it pulls the plug out; then left, right and both, no louder than that. During every tone except the short beeps the test compares the peak at the front end's monitors, before and
-after the gain, with what it should be, and sees whether samples arrive in the codec. A tone without this proof is not ok; one that is louder ends the sound and the run. Nothing in
+after the gain, with what it should be, and sees whether samples arrive in the codec. A tone without this proof is not ok; one that is louder ends the sound and the run. That
+watch begins before the gain goes up: once round the silent ring first, then at every turn. Nothing in
 the chip shows what comes out of the jack. During the first tone it also logs every register of the path beside the value that Linux had, and at the end of `9` it measures the other word setting.
 `mt6893_audio_steps.hpp` has the steps.
 

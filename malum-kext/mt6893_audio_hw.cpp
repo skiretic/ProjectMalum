@@ -261,6 +261,11 @@ bool reading(Reading &r) noexcept {
     return g_path.reading(r);
 }
 
+bool monitors(Reading &r) noexcept {
+    Turn turn;
+    return g_path.monitors(r);
+}
+
 bool snapshot(Snapshot &s) noexcept {
     Turn turn;
     return g_path.snapshot(s);
