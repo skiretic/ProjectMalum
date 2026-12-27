@@ -151,8 +151,12 @@ There are two ways to use it:
   Linux. An exception in it starts Linux too. If it hangs, the watchdog resets, and the next start is Linux.
   `pack_stage1.py --boot-image` builds the boot image; it does not flash it.
 
-Tested in QEMU with a card in memory, and the card code against the chip model of the kext's tests. macOS after a start without Linux
-has not been tried, and needs drivers for what Linux sets up now.
+`start_macos` needs a Linux kernel with `CONFIG_KEXEC_FILE`.
+
+Tested in QEMU, with a small stand-in for macOS: both ways start it with the right arguments, and every failure above ends in Linux,
+except the watchdog's reset. The card was a disk image, or memory for the first stage. The first stage's card code runs only against
+the chip model of the kext's tests. Nothing of this has run on the device, and macOS after a start without Linux needs drivers
+for what Linux sets up now.
 
 ## Build
 
