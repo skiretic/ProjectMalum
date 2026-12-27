@@ -70,6 +70,10 @@ namespace malum::mt6893_connsys {
 void start() noexcept;
 } // namespace malum::mt6893_connsys
 
+namespace malum::mt6893_audio {
+bool register_service() noexcept;
+} // namespace malum::mt6893_audio
+
 namespace malum::mt6893_pad {
 void start() noexcept;
 } // namespace malum::mt6893_pad
@@ -86,6 +90,7 @@ extern "C" int malum_mt6893_before_find_bsd_root(char *rootName, unsigned int ro
         if (malum::mt6893_iomfb::register_service()) (void)malum::mt6893_accel::register_service();
         (void)malum::mt6893_ufs::register_service();
         malum::mt6893_connsys::start();
+        (void)malum::mt6893_audio::register_service();
         malum::mt6893_pad::start();
         malum::mt6893_touch::start();
         malum::mt6893_buttons::start();

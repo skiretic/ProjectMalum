@@ -58,6 +58,7 @@ SOURCES = (
     ("mt6893_msdc.cpp", "-O2"),
     ("mt6893_ufs.cpp", "-O2"),
     ("mt6893_connsys.cpp", "-Oz"),
+    ("mt6893_audio.cpp", "-Oz"),
     ("mt6893_usb.cpp", "-Oz"),
     ("mt6893_usb_dma.cpp", "-O2"),
     ("mt6893_display.cpp", "-O2"),
@@ -166,6 +167,27 @@ def find_unexported(ref: bytes) -> dict[str, int]:
     return found
 
 
+# thread_policy_set() checks a real-time thread's request, and nothing exports the limits: ldr w10 (max) and ldr w11 (min),
+# each after its adrp, cmp w9, w8 (constraint, computation), ccmp w8, w10, ccmp w8, w11, b.lo to the error.
+RT_LIMITS = ("kpi_max_rt_quantum", "kpi_min_rt_quantum")
+RT_CHECK = struct.pack("<3I", 0x6B08013F, 0x7A4A2102, 0x7A4B9100)
+
+
+def find_rt_limits(ref: bytes) -> dict[str, int]:
+    at = ref.find(RT_CHECK)
+    if at < 16 or ref.find(RT_CHECK, at + 4) >= 0:
+        raise RuntimeError("the kernel's check of real-time threads is not the known one")
+    found = {}
+    for name, off, reg in zip(RT_LIMITS, (at - 16, at - 8), (10, 11)):
+        adrp, ldr = struct.unpack_from("<2I", ref, off)
+        if adrp & 0x9F00001F != 0x90000000 | reg or ldr & 0xFFC003FF != 0xB9400000 | reg << 5 | reg:
+            raise RuntimeError(f"unexpected load of {name}")
+        pages = (adrp >> 5 & 0x7FFFF) << 2 | adrp >> 29 & 3
+        pages -= (pages & 1 << 20) << 1
+        found[name] = (VIRT_BASE + off & ~0xFFF) + (pages << 12) + ((ldr >> 10 & 0xFFF) << 2)
+    return found
+
+
 def build(out: Path, kc_ref: Path | None, *, sim_wifi: bool = False, wifi: bool = False,
           defines: tuple[str, ...] = ()) -> tuple[bytes, bytes, bytes, dict[str, int]]:
     """Compile and link; without kc_ref against synthetic KPI addresses. Returns RO, RX, RW and the symbols."""
@@ -190,7 +212,11 @@ def build(out: Path, kc_ref: Path | None, *, sim_wifi: bool = False, wifi: bool 
                     for name, symbol, synthetic in [(n, s, a) for n, s, _, a in WATCH_HOOKS] + [*EXTRA_KPI])
     text += "".join(f"PROVIDE({name} = {ref_symbols[symbol] + 4 if kc_ref else 0xFFFFFE00071F1000 + 0x100 * i:#x});\n"
                     for i, (name, symbol) in enumerate(HOOKED_BODIES.items()))
-    unexported = find_unexported(kc_ref.read_bytes()) if kc_ref else {f[0]: f[3] for f in FOUND_BY_STRINGS}
+    if kc_ref:
+        ref = kc_ref.read_bytes()
+        unexported = find_unexported(ref) | find_rt_limits(ref)
+    else:
+        unexported = {f[0]: f[3] for f in FOUND_BY_STRINGS} | {n: 0xFFFFFE00071F3000 + 4 * i for i, n in enumerate(RT_LIMITS)}
     text += "".join(f"PROVIDE({name} = {va:#x});\n" for name, va in unexported.items())
     if sim_wifi or wifi:
         text += "".join(f"PROVIDE({name} = {ref_symbols[symbol] if kc_ref else 0xFFFFFE00071F2000 + 0x100 * i:#x});\n"

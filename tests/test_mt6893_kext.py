@@ -75,6 +75,9 @@ class TestMt6893Kext(unittest.TestCase):
         with tempfile.TemporaryDirectory() as td, self.assertRaises(SystemExit):
             pack.radio_package(Path(td))
 
+    def test_audio_limits(self) -> None:
+        self.run_cpp("mt6893_audio_test.cpp")
+
     def test_field_offsets_are_checked(self) -> None:
         nop, use = 0xD503201F, 0xF9403815
         ref = bytes(16) + struct.pack("<4I", nop, use, nop, use + 1)
@@ -82,6 +85,20 @@ class TestMt6893Kext(unittest.TestCase):
         mt.check_fields(ref, symbols, (("_f", use, "field"),))
         with self.assertRaisesRegex(RuntimeError, "_g has no field"):  # only the function before uses it
             mt.check_fields(ref, symbols, (("_g", use, "field"),))
+
+    def test_real_time_limits_are_found(self) -> None:
+        def load(reg: int, pages: int, offset: int) -> tuple[int, int]:
+            return (0x90000000 | (pages & 3) << 29 | (pages >> 2 & 0x7FFFF) << 5 | reg,
+                    0xB9400000 | offset >> 2 << 10 | reg << 5 | reg)
+
+        good = struct.pack("<4I", *load(10, 3, 0xB70), *load(11, -1, 0xB74)) + mt.RT_CHECK
+        ref = bytes(0x2000) + good
+        self.assertEqual(mt.find_rt_limits(ref), {"kpi_max_rt_quantum": mt.VIRT_BASE + 0x5B70,
+                                                  "kpi_min_rt_quantum": mt.VIRT_BASE + 0x1B74})
+        swapped = struct.pack("<4I", *load(11, 3, 0xB70), *load(10, -1, 0xB74)) + mt.RT_CHECK
+        for bad in (bytes(64), ref + good, bytes(0x2000) + swapped):
+            with self.assertRaises(RuntimeError):
+                mt.find_rt_limits(bad)
 
     def test_usb_json_must_fit_the_kernel(self) -> None:
         source = (KEXT / "mt6893_usb.cpp").read_text()
