@@ -250,6 +250,17 @@ def build_loader(t: Target, image_size: int, trace: bool, connsys: bool = False,
         return blob + bytes(-len(blob) % 64)
 
 
+def safety_warning(cpus: int, run_limit: int, extra_args: str) -> str | None:
+    """For an image of the device: a long or multi-core run heats it, and Linux has switched the fan off."""
+    if any(arg in ("malum_safety=1", "malum_safety=2") for arg in extra_args.split()):
+        return None
+    why = [f"{cpus.bit_count()} cores"] * (cpus.bit_count() > 1) + [f"a run limit of {run_limit} s"] * (run_limit > 300)
+    if not why:
+        return None
+    return (f"[PACK] WARNING: NO PROTECTION with {' and '.join(why)}: nothing watches temperature and battery, and the fan stays "
+            "off. Add malum_safety=1 to --extra-args")
+
+
 def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--kernel", type=Path, required=True)
@@ -313,6 +324,8 @@ def main() -> None:
     if len(limits) > 3 or not all(0 <= v <= 2600 for v in limits):
         ap.error("--mhz takes up to three clocks of at most 2600 MHz")
     mhz = sum(v << i * 16 for i, v in enumerate(limits))
+    if t.msdc1 and (warning := safety_warning(a.cpus, a.run_limit, a.extra_args)):
+        print(warning, file=sys.stderr)
     kc, blobs = a.kernel.read_bytes(), [p.read_bytes() for p in a.trustcache]
     if len(blobs) > 1 or a.extra_bins:
         tc, count = merge_trustcaches(blobs, extra_bins=a.extra_bins)

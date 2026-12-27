@@ -140,6 +140,9 @@ it can trust the temperature sensors, for which it needs a value from the chip's
 kexec -s -l macos-mt6893.img --command-line="macos.time=$(date +%s) $(python3 thermal_handover.py)" && systemctl kexec
 ```
 
+The safety layer and the fan are only in an image with `malum_safety=1` or `2` in `--extra-args`. `pack.py` warns if it is
+left out of a device image with several cores or a run limit over 300 s. A core mask given to kexec is not checked.
+
 The fan starts at 30 % if this record is whole, all of the chip is below 50 C and the board below 42 C, else at full speed.
 Without the record it stays there. `--fan-max 40 --extra-args malum_safety=2` makes a quiet image for a short test: nothing, not even heat or a failed
 sensor, makes the fan faster, so give it a short `--run-limit`. The value belongs to one device; do not publish it. What the kext does with it is in
