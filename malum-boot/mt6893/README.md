@@ -20,6 +20,7 @@ at EL1, and flashes nothing.
 | `ramlog.h` | Layout of the RAM console page, with the watchdog's and the display's state |
 | `read_log.py` | Prints the RAM console after the watchdog has brought Linux back |
 | `thermal_handover.py` | Runs in Linux: prints the argument that passes the temperature sensors' calibration to macOS |
+| `fuses.h` | Part of `loader.c`: passes the chip's fuse values on when the first bootloader starts it without Linux |
 | `start/store.h`, `start/image_store.py` | The partition that holds kernel images and the choice what to start, and the tool that fills it |
 | `start/start.c` | `start_macos`: starts macOS from that partition out of Linux's early start-up, with kexec |
 | `start/stage1.c`, `stage1.S`, `bare.cpp`, `card.inc`, `pack_stage1.py` | The first stage: does the same without Linux, started by the bootloader. **Never run on the device** |
