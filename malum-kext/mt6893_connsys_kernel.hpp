@@ -105,16 +105,13 @@ class KernelBus {
     }
     bool pmic_update(uint16_t reg, uint16_t mask, uint16_t value) noexcept {
         mt6893_pmic::Session pmic(500u);
-        return pmic.update(reg, mask, value, allowed, nullptr);
+        return pmic.update(reg, mask, value);
     }
     bool pmic_write(uint16_t reg, uint16_t value) noexcept { return pmic_update(reg, 0xFFFFu, value); }
 
     template <class... A> void log(const char *format, A... a) noexcept { klog(format, a...); }
 
   private:
-    static bool allowed(const void *, uint16_t reg, uint16_t mask, uint16_t value) noexcept {
-        return rail_write_allowed(reg, mask, value);
-    }
     volatile uint32_t *find(uint32_t at, uint32_t bytes) noexcept {
         for (unsigned i = 0u; i < kWindowCount; ++i) {
             const Window &w = kWindows[i];
