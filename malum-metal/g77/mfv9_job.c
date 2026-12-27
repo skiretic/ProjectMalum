@@ -19,7 +19,8 @@ enum {
     DRAWS_BYTES = 128 * 1024, /* 341 draws */
     INDIRECT_BYTES = 512 * 1024,
     RCL_BYTES = 8 * 1024,
-    HEAP_BYTES = 2 * 1024 * 1024, /* tile lists, positions and varyings */
+    HEAP_BYTES = 2 * 1024 * 1024, /* tile lists, positions and varyings; half of it is counted on */
+    HEAP_MOST = 64 * 1024 * 1024, /* for a job with large draws */
 };
 
 /* ---- memory --------------------------------------------------------------------------------------- */
@@ -107,6 +108,7 @@ static bool begin(struct mf_job *job, struct mf_job_pool *pool) {
     struct mf_job_pool own = {0};
     if (!pool) pool = &own;
     job->pooled = pool != &own;
+    job->pool = job->pooled ? pool : NULL;
     if (!pool->bcl) pool->bcl = mf_bo_create(dev, pool->bcl_size ? pool->bcl_size : DRAWS_BYTES, "draws");
     if (!pool->indirect)
         pool->indirect =
@@ -185,7 +187,7 @@ void mf_job_destroy(struct mf_job *job) {
 }
 
 bool mf_job_has_room(const struct mf_job *job, uint32_t bcl_bytes, uint32_t indirect_bytes) {
-    return !job->failed && (!job->draw_count || job->heap_used < HEAP_BYTES / 2) &&
+    return !job->failed && (!job->draw_count || job->heap_used < job->tile_alloc->size / 2) &&
            offset(&job->bcl) + bcl_bytes < job->bcl.size &&
            offset(&job->indirect) + indirect_bytes < job->indirect.size;
 }
@@ -432,14 +434,31 @@ static void depth_state(const struct mf_job *job, const struct mf_draw *d, const
     if (fs->late) g->opaque = 0;
 }
 
+/* A larger heap for a job that is not submitted yet: only its end says where the heap is. */
+static bool more_heap(struct mf_job *job, uint64_t need) {
+    uint32_t bytes = HEAP_BYTES;
+    while (bytes / 2 < need && bytes < HEAP_MOST) bytes *= 2;
+    struct mf_bo *old = job->tile_alloc;
+    struct mf_bo *bo = bytes / 2 < need ? NULL : mf_bo_create_ex(job->dev, bytes, "tiler heap", false);
+    if (!bo) return false;
+    for (uint32_t i = 0; i < job->bo_count; i++)
+        if (job->bos[i] == old) job->bos[i] = bo;
+    job->tile_alloc = bo;
+    if (job->pool) job->pool->tile_alloc = bo;
+    mf_bo_destroy(job->dev, old);
+    return true;
+}
+#define REFUSE(...) return snprintf(job->why, sizeof(job->why), __VA_ARGS__), false
+
 bool mf_job_draw(struct mf_job *job, const struct mf_draw *d) {
     const struct mf_render_pipeline *p = d->pipeline;
     const uint32_t targets = mfv9_targets(job);
-    if (job->failed || !p->vs.bo || !p->fs.bo) return false;
+    if (job->failed || !p->vs.bo || !p->fs.bo) REFUSE("job failed %d, shaders %d %d", job->failed, !!p->vs.bo, !!p->fs.bo);
     /* Not there: points, lines and what goes with them. */
     if (d->depth_bounds_enable || d->wireframe || d->discard || d->prim_type > MF_PRIM_TRIANGLE_STRIP ||
         d->num_textures > MF_MAX_DRAW_TEXTURES || p->num_vattrs > 16 || (d->index_bo && d->index_type > MF_INDEX_U32))
-        return false;
+        REFUSE("bounds %d lines %d discard %d primitive %d textures %u attributes %u", d->depth_bounds_enable, d->wireframe,
+               d->discard, d->prim_type, d->num_textures, p->num_vattrs);
 
     /* pixels it can touch */
     uint32_t x0 = clip(floorf(d->vp_x), job->width), y0 = clip(floorf(d->vp_y), job->height);
@@ -454,7 +473,8 @@ bool mf_job_draw(struct mf_job *job, const struct mf_draw *d) {
     const uint32_t instances = d->instance_count ? d->instance_count : 1;
     /* what the hardware keeps of the vertices, and 16 bytes a primitive for the tile lists */
     const uint64_t heap = (uint64_t)d->vertex_count * instances * (mfv9_program(&p->vs)->varying_bytes + 32);
-    if (heap > HEAP_BYTES / 2) return false;
+    if (job->heap_used + heap > job->tile_alloc->size / 2 && !more_heap(job, job->heap_used + heap))
+        REFUSE("%u vertices, %u instances, %llu bytes of tile lists", d->vertex_count, instances, (unsigned long long)heap);
     job->draw_count++;
     if (x0 >= x1 || y0 >= y1 || !d->vertex_count) return true;
 
@@ -488,7 +508,7 @@ bool mf_job_draw(struct mf_job *job, const struct mf_draw *d) {
         const bool is_float = f.internal == G77_INTERNAL_RGBA16F;
         if (!mfv9_blend_equation(&b, is_float, &eq[i].equation, &eq[i].reads, &eq[i].opaque)) {
             fs = mfv9_blend_variant(job->dev, fs, i, &b);
-            if (!fs) return false;
+            if (!fs) REFUSE("no shader for this blending");
             eq[i].equation = G77_BLEND_REPLACE;
             eq[i].reads = false;
             eq[i].opaque = true;
@@ -575,7 +595,7 @@ static bool same_target(const struct mf_surface *a, const struct mf_surface *b) 
 }
 
 bool mf_job_append(struct mf_job *dst, const struct mf_job *src) {
-    if (dst->failed || src->failed || dst->general || src->general || dst->heap_used + src->heap_used > HEAP_BYTES / 2 ||
+    if (dst->failed || src->failed || dst->general || src->general || dst->heap_used + src->heap_used > dst->tile_alloc->size / 2 ||
         dst->color1_store || (dst->has_color1 && !dst->color1_out) ||
         (src->has_color1 != dst->has_color1) || !same_target(&dst->color, &src->color))
         return false;

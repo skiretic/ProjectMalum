@@ -843,7 +843,7 @@ static int rp_draw(struct mfrp_pass *ps, const struct mfrp_draw_state *st, const
         goto out_free;
     }
     if (!mf_job_draw(&ps->job, &d)) {
-        snprintf(err, err_size, "%s: draw encoding failed", p->name);
+        snprintf(err, err_size, "%s: draw encoding failed%s%s", p->name, ps->job.why[0] ? ": " : "", ps->job.why);
         goto out_free;
     }
     mf_job_cover(&ps->job, &ps->job.last_clip, 1, NULL, 0); /* (only with tile_cover) */

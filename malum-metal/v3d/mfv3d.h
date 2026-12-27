@@ -550,6 +550,8 @@ struct mf_job {
     uint32_t draw_count;
     bool failed;
     bool pooled; /* per-job BOs belong to a struct mf_job_pool */
+    struct mf_job_pool *pool; /* that one (Mali) */
+    char why[80]; /* why mf_job_draw returned false, if it says so (Mali) */
     /* union of the draws' clip windows; with 'render_bbox_only' the RCL only
     * covers supertiles touching it (the rest of the target is not loaded or
     * stored, so it keeps its memory contents - right for MF_LOAD_LOAD) */
