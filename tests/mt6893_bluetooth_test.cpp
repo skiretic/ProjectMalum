@@ -1,7 +1,9 @@
 /* Host test of the MT6893's Bluetooth: the shared start next to Wi-Fi, the serial link's DMA, HCI packets, failures. */
+#include "mt6893_bluetooth_radio.hpp"
 #include "mt6893_bluetooth_test.hpp"
 #include "mt6893_radio_files_model.hpp"
 
+#include <functional>
 #include <memory>
 #include <random>
 
@@ -26,6 +28,7 @@ struct BtChip : model::ColdChip {
     bool late_address = false, echo = false;
     unsigned chunk = 1000000; /* how much the firmware takes and gives in one step */
     std::vector<Buffer> heard;
+    std::function<void()> on_command;
     std::deque<uint8_t> out;     /* what the firmware still has to say */
     Buffer packet;               /* what it has of the next command */
     std::vector<MemoryImage> images;
@@ -157,6 +160,7 @@ struct BtChip : model::ColdChip {
         const Buffer p = packet;
         packet.clear();
         heard.push_back(p);
+        if (on_command) on_command();
         if (p[0] != 1) {
             if (echo) say(p);
             return;
@@ -342,6 +346,67 @@ static int kext_test() {
     return 0;
 }
 
+/* As in the kext: behind HciRadio, next to Wi-Fi. */
+struct SharedPower {
+    Machine &m;
+    int held = 0;
+    bool clean = false;
+    Power<BtChip> &power() { return m.power; }
+    void lock() { if (held++) m.chip.wrong("lock taken twice", 0); }
+    void unlock() { --held; }
+    bool prepare() { return held == 1 && (clean = clean || switch_off_linux(m.chip, m.power)); }
+};
+static int device() {
+    Machine m;
+    m.chip.left_by_linux();
+    SharedPower shared{m};
+    HciDevice<BtChip, SharedPower> radio(m.chip, shared, m.files);
+    const malum::bt::RadioEvents events{&m.got, [](void *g, const uint8_t *d, uint32_t n) { static_cast<std::vector<Buffer> *>(g)->emplace_back(d, d + n); }, [](void *) {}};
+    const Buffer ask{1, 9, 0x10, 0};
+    for (int i = 0; i < 3; ++i) {
+        CHECK(radio.start(events) && radio.send(ask.data(), 4));
+        m.chip.ms(1);
+        m.got.clear();
+        CHECK(radio.service() && m.got.size() == 2 && m.got[1][4] == 9 && !shared.held);
+        radio.stop();
+        CHECK(m.chip.all_off() && !radio.service() && !radio.send(ask.data(), 4));
+    }
+    /* One look does not hand on more than the port has room for. */
+    CHECK(radio.start(events));
+    for (int i = 0; i < 40; ++i) m.chip.say([] { Buffer b(1029, 7); b[0] = 2, b[3] = 0, b[4] = 4; return b; }());
+    size_t most = 0, packets = 0;
+    for (int i = 0; i < 200; ++i) {
+        m.got.clear();
+        CHECK(radio.service());
+        size_t bytes = 0;
+        for (const Buffer &b : m.got) bytes += b.size();
+        most = std::max(most, bytes), packets += m.got.size();
+    }
+    CHECK(packets == 40 && most > 2000 && most <= malum::bt::kMaxServiceBytes);
+    /* The end: the DMA stops, the clock that the worker may be using goes on, and nothing starts again. */
+    CHECK(radio.quiesce() && !(m.chip.regs[kReceiveDma + 8] & 1) && !(m.chip.regs[kSendDma + 8] & 1) && m.chip.link_clocked());
+    CHECK(!radio.service() && !radio.send(ask.data(), 4));
+    radio.stop();
+    CHECK(!radio.start(events) && m.chip.all_off() && !m.chip.bad);
+    {
+        Machine n; /* the end in the middle of a start */
+        SharedPower s{n};
+        HciDevice<BtChip, SharedPower> r(n.chip, s, n.files);
+        int answer = -1;
+        n.chip.on_command = [&] { if (answer < 0) answer = r.quiesce(); };
+        CHECK(!r.start(events) && answer == 0 && n.chip.all_off());
+    }
+    {
+        Machine n; /* DMA that does not stop is not called quiet */
+        SharedPower s{n};
+        HciDevice<BtChip, SharedPower> r(n.chip, s, n.files);
+        CHECK(r.start(events));
+        n.chip.dma_halts = false;
+        CHECK(!r.quiesce());
+    }
+    return 0;
+}
+
 static int real(const std::string &directory) {
     std::vector<std::pair<File, Buffer>> list;
     const std::pair<File, const char *> names[] = {{File::BluetoothMcu, "soc3_0_ram_mcu_1a_1_hdr.bin"},
@@ -366,4 +431,4 @@ static int real(const std::string &directory) {
     return 0;
 }
 
-int main(int argc, char **argv) { return starts() || failures() || traffic() || kext_test() || (argc > 1 && real(argv[1])); }
+int main(int argc, char **argv) { return starts() || failures() || traffic() || kext_test() || device() || (argc > 1 && real(argv[1])); }
