@@ -171,6 +171,15 @@ class TestAppleUsbPatches(unittest.TestCase):
         with self.assertRaises(ValueError):
             patches.enc_b(0, 1 << 28)
 
+    def test_retarget_pointer(self) -> None:
+        target = patches.VIRT_BASE + 0x1234568
+        self.assertEqual(patches.retarget_ptr(patches.VIRT_BASE + 0x4000, None, target), target)
+        fmt = patches.DYLD_CHAINED_PTR_64_KERNEL_CACHE
+        raw = 0x8123_4000_0000_4000  # key, next link, offset 0x4000
+        self.assertEqual(patches.retarget_ptr(raw, fmt, target), 0x8123_4000_0123_4568)
+        with self.assertRaises(ValueError):
+            patches.retarget_ptr(raw, fmt, patches.VIRT_BASE + (1 << 30))
+
     def test_got_slots(self) -> None:
         kc = bytearray(0x4000)
         entry_hdr, got_addr = 0x1000, patches.VIRT_BASE + 0x3000

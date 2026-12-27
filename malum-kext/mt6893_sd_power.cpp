@@ -67,6 +67,16 @@ constexpr uint32_t kSupplyOffMs = 100u; /* the card must fall below 0.5 V to res
 constexpr uint32_t kSupplyOnMs = 20u;
 constexpr size_t kRxOffset = 64u; /* its own cache line */
 
+/* The card's supplies and the USB port's state share the bus. */
+struct BusOwner {
+    static inline uint32_t s_taken = 0u;
+    BusOwner() noexcept {
+        while (__atomic_exchange_n(&s_taken, 1u, __ATOMIC_ACQUIRE) != 0u)
+            kpi_IOSleep(1u);
+    }
+    ~BusOwner() noexcept { __atomic_store_n(&s_taken, 0u, __ATOMIC_RELEASE); }
+};
+
 MmioRegion g_top, g_infra, g_gpio, g_apmixed, g_gicd, g_i2c, g_i2c_dma;
 platform::UncachedDmaRegion g_i2c_buffer;
 
@@ -214,7 +224,19 @@ bool ldo_write(uint8_t reg, uint8_t value, uint8_t known) noexcept {
     return false;
 }
 
+bool read_register(uint8_t address, uint8_t reg, uint8_t &value) noexcept {
+    volatile uint8_t *buffer = g_i2c_buffer.as<volatile uint8_t>();
+    buffer[0] = reg;
+    if (!i2c_transfer(address, 1u, 1u)) return false;
+    platform::dsb_sy();
+    value = buffer[kRxOffset];
+    return true;
+}
+
 bool start_i2c() noexcept {
+    if ((!g_top.valid() && !g_top.map(kTopckgenPhys, kBlockBytes)) ||
+        (!g_infra.valid() && !g_infra.map(kInfraAoPhys, kBlockBytes)))
+        return false;
     if (!g_i2c.valid() && !g_i2c.map(kI2c5Phys, kBlockBytes)) return false;
     if (!g_i2c_dma.valid() && !g_i2c_dma.map(kI2c5DmaPhys, kI2cDmaBytes)) return false;
     if (!g_i2c_buffer.valid() && !g_i2c_buffer.alloc(kHostPageSize, kHostPageSize)) return false;
@@ -290,7 +312,16 @@ bool card_present() noexcept {
     return (g_gpio.rd32(pin_input_reg(kCardDetectPin)) & (1u << (kCardDetectPin % 32u))) == 0u;
 }
 
+bool read_port_power(PortPower &power) noexcept {
+    const BusOwner owner;
+    return start_i2c() && read_register(kChargerI2cAddress, kChargerControl1, power.charger_control) &&
+           read_register(kChargerI2cAddress, kChargerStatus, power.charger_status) &&
+           read_register(kPortI2cAddress, kPortPowerStatus, power.status) &&
+           read_register(kPortI2cAddress, kPortFaultStatus, power.fault);
+}
+
 bool power_cycle_card() noexcept {
+    const BusOwner owner;
     uint8_t io = 0u, io_volts = 0u, card = 0u, card_volts = 0u;
     if (!start_i2c() || !ldo_read(kLdo3Control, io) || !ldo_read(kLdo3Voltage, io_volts) ||
         !ldo_read(kLdo5Control, card) || !ldo_read(kLdo5Voltage, card_volts)) {

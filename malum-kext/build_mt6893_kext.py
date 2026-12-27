@@ -6,16 +6,22 @@ usage: build_mt6893_kext.py --kc-ref VMA2 --kc-in INJECTED --kc-out OUT, or --co
 Uses the FairPlayIOKit RO/RX/RW regions of build_malum_kext.py and the same bsd_init hook. The add-on slot and the
 first 16 KiB of RW stay free for malum-boot/mt6893/el1_only.py (code, --trace ring), which runs on the output of this
 script. It does not scan the kext, so this script refuses HVC, SMC and implementation-defined registers in it.
+
+Also patches Apple's USB stack for the USB controller (docs/APPLE-USB-STACK.md) and writes BUILD_DIR/usb.json, which
+malum-boot/mt6893/pack.py --usb takes. Without that option nothing drives the controller.
 """
 from __future__ import annotations
 
 import argparse
+import json
 import os
+import re
 import struct
 import subprocess
 import sys
 from pathlib import Path
 
+import apple_usb_patches
 import gen_vma2_kpi
 from build_malum_kext import (
     HOOK_BL_VA,
@@ -23,6 +29,7 @@ from build_malum_kext import (
     KEXT_RO_VA,
     KEXT_RW_MAX,
     KEXT_RW_VA,
+    KEXT_RX_MAX,
     KEXT_RX_VA,
     VIRT_BASE,
     check_kernelcache_room,
@@ -31,14 +38,30 @@ from build_malum_kext import (
     inject_kext_regions,
     validate_region_sizes,
 )
+from build_rk3588_kext import apply_single_interrupter_patches
 
 SOURCES = (
     ("osmetaclass_lock.cpp", "-Oz"),
     ("mt6893_entry.cpp", "-Oz"),
     ("mt6893_sd_power.cpp", "-Oz"),
     ("mt6893_msdc.cpp", "-O2"),
+    ("mt6893_usb.cpp", "-Oz"),
+    ("mt6893_usb_dma.cpp", "-O2"),
 )
 ENTRY = "malum_mt6893_before_find_bsd_root"
+MSI_FRAME = "malum_apple_usb_msi_frame"
+# Not in gen_vma2_kpi.py, since only this target uses them: (kext name, symbol, hook, address with --synthetic-kpi)
+CONTEXTS = "EjjPN15StandardUSBXHCI26StandardUSBXHCISlotContextEPNS0_30StandardUSBXHCIEndpointContextE"
+WATCH_HOOKS = (
+    ("kpi_AppleUSBXHCICommandRing_addEndpoint", "__ZN23AppleUSBXHCICommandRing11addEndpoint" + CONTEXTS,
+     "malum_mt6893_usb_add_endpoint_hook", 0xFFFFFE00071F0400),
+    ("kpi_AppleUSBXHCICommandRing_updateEndpoint", "__ZN23AppleUSBXHCICommandRing14updateEndpoint" + CONTEXTS,
+     "malum_mt6893_usb_update_endpoint_hook", 0xFFFFFE00071F0500),
+    ("kpi_IOUSBHostHIDDevice_interruptReadComplete", "__ZN18IOUSBHostHIDDevice21interruptReadCompleteEPvij",
+     "malum_mt6893_usb_report_hook", 0xFFFFFE00071F0600),
+    ("kpi_IOUSBHostHIDDevice_readInterruptPipeAsyncGated",
+     "__ZN18IOUSBHostHIDDevice27readInterruptPipeAsyncGatedEv", "malum_mt6893_usb_read_hook", 0xFFFFFE00071F0700),
+)
 TRACE_RING_BYTES = 0x4000  # el1_only.py TRACE_RING_VA = KEXT_RW_VA, pack.py TRACE_SIZE
 RW_VA, RW_MAX = KEXT_RW_VA + TRACE_RING_BYTES, KEXT_RW_MAX - TRACE_RING_BYTES
 # Cortex-A55 and Cortex-A78: code for the A55 runs on both.
@@ -65,9 +88,12 @@ def build(out: Path, kc_ref: Path | None) -> tuple[bytes, bytes, bytes, dict[str
         objs.append(str(obj))
     script = out / "mt6893_kext.ld"
     text = generate_linker_script(out / "vma2_kpi_addrs.ld", rw_va=RW_VA)
+    ref_symbols = gen_vma2_kpi.load_symbols(kc_ref)[0] if kc_ref else {}
+    text += "".join(f"PROVIDE({name} = {ref_symbols[symbol] if kc_ref else synthetic:#x});\n"
+                    for name, symbol, _, synthetic in WATCH_HOOKS)
     script.write_text(text.replace("ENTRY(malum_pi5_before_find_bsd_root)", f"ENTRY({ENTRY})"))
     elf = out / "mt6893_kext.elf"
-    subprocess.run(["ld.lld", "-T", str(script), "--gc-sections", "-z", "max-page-size=16384", "-u", ENTRY, *objs, "-o", str(elf)], check=True)
+    subprocess.run(["ld.lld", "-T", str(script), "--gc-sections", "-z", "max-page-size=16384", "-u", ENTRY, "-u", MSI_FRAME, *objs, "-o", str(elf)], check=True)
 
     def section(name: str) -> bytes:
         raw = out / f"mt6893_kext{name}.bin"
@@ -93,6 +119,36 @@ def check_instructions(rx: bytes) -> None:
             raise RuntimeError(f"instruction {insn:#010x} at {KEXT_RX_VA + i * 4:#x} cannot run on the MT6893")
 
 
+def patch_usb(kc: bytearray, ref: bytes, ref_symbols: dict[str, int], syms: dict[str, int]) -> int:
+    """Hand the controller to AppleUSBXHCIPCI. It has two interrupters and Apple's driver wants three, so send all
+    events to the first one, as on the RK3588."""
+    set_spec = gen_vma2_kpi.find_iodmacommand_set_specification(ref, ref_symbols)
+    log = apple_usb_patches.apply(kc, ref, ref_symbols, set_spec, syms, KEXT_RX_VA, KEXT_RX_VA + KEXT_RX_MAX)
+    for _, symbol, hook, _ in WATCH_HOOKS:
+        site = ref_symbols[symbol]
+        if apple_usb_patches.u32(kc, site) not in (apple_usb_patches.BTI_C, apple_usb_patches.PACIBSP):
+            raise RuntimeError(f"unexpected instruction at {symbol} ({site:#x})")
+        struct.pack_into("<I", kc, site - VIRT_BASE, apple_usb_patches.enc_b(site, syms[hook]))
+    return len(log) + len(apply_single_interrupter_patches(kc, ref_symbols)) + len(WATCH_HOOKS)
+
+
+def start_hid_early(kc: bytearray) -> int:
+    """The kernel's own USB HID drivers without their wait for user space. Their matching is deferred until the system
+    can say if a user-space driver takes the device; the restore environment never does. Renames the key in their
+    personalities, which keeps the size."""
+    old, new = b"<key>IOMatchDefer</key>", b"<key>IOMatchDefeR</key>"
+    count, at = 0, kc.find(old)
+    while at >= 0:
+        personality = kc[kc.rindex(b"<dict>", 0, at):kc.index(b"</dict>", at)]
+        if re.search(rb"<key>IOClass</key>\s*<string>(IOUSBHostHIDDevice|IOHIDEventDriver)</string>", personality):
+            kc[at:at + len(new)] = new
+            count += 1
+        at = kc.find(old, at + 1)
+    if count != 15:
+        raise RuntimeError(f"expected 15 deferred HID personalities, found {count}")
+    return count
+
+
 def patch_hook(kc: bytearray, entry_va: int) -> None:
     offset = HOOK_BL_VA - VIRT_BASE
     current = struct.unpack_from("<I", kc, offset)[0]
@@ -109,6 +165,8 @@ def main(argv: list[str] | None = None) -> None:
     ap.add_argument("--kc-in", type=Path, help="inject_el1_shim.py output")
     ap.add_argument("--kc-out", type=Path)
     ap.add_argument("--build-dir", type=Path, default=Path("build/mt6893-kext"))
+    ap.add_argument("--early-usb-hid", action="store_true",
+                    help="USB keyboards and mice without user-space drivers, for the restore environment")
     ap.add_argument("--compile-only", action="store_true", help="do not touch a kernelcache")
     ap.add_argument("--synthetic-kpi", action="store_true", help="made-up KPI addresses, needs --compile-only")
     args = ap.parse_args(argv)
@@ -136,6 +194,10 @@ def main(argv: list[str] | None = None) -> None:
     ring = KEXT_RW_VA - VIRT_BASE
     kc[ring:ring + TRACE_RING_BYTES] = bytes(TRACE_RING_BYTES)
     patch_hook(kc, syms[ENTRY])
+    print(f"[MT6893-KEXT] {patch_usb(kc, args.kc_ref.read_bytes(), ref_symbols, syms)} changes to Apple's USB stack")
+    if args.early_usb_hid:
+        print(f"[MT6893-KEXT] {start_hid_early(kc)} HID personalities no longer deferred")
+    (args.build_dir / "usb.json").write_text(json.dumps({"msi_frame_va": hex(syms[MSI_FRAME])}) + "\n")
     args.kc_out.parent.mkdir(parents=True, exist_ok=True)
     partial = args.kc_out.with_name(args.kc_out.name + ".tmp")
     partial.write_bytes(kc)

@@ -1,11 +1,12 @@
-/* Host unit test of the MT6893 microSD encodings: command words, clock divider, DMA descriptors, clock and supply
- * helpers. The expected numbers are worked out by hand from the register layout, not taken from the code. */
+/* Host unit test of the MT6893 microSD and USB encodings: command words, clock divider, DMA descriptors, clock and
+ * supply helpers, USB roles and the plan of periodic endpoints. The expected numbers are worked out by hand from the register layout, not taken from the code. */
 #include <cstdio>
 #include <cstring>
 #include <initializer_list>
 
 #include "mt6893_msdc_proto.hpp"
 #include "mt6893_sd_power_proto.hpp"
+#include "mt6893_usb_proto.hpp"
 
 #define CHECK(cond)                                                                                          \
     do {                                                                                                     \
@@ -157,9 +158,44 @@ static int test_supplies_and_pins() {
     return 0;
 }
 
+static int test_usb_roles() {
+    using namespace malum::mt6893_usb;
+    /* Values read on the device while Linux had the port in each role. */
+    CHECK(port_is_host(0xACCu) && !port_is_host(0x18C8u) && !port_is_host(0xACFu));
+    CHECK(port_off(0x18C8u) == 0x8CBu && port_host(0x18C8u) == 0xACCu && port_host(0xACCu) == 0xACCu);
+    CHECK(phy_is_host(0x3624u) && !phy_is_host(0x3424u) && phy_host(0x3426u) == 0x3624u);
+    CHECK(gicd_word(kGicdEnabled, kXhciInterrupt) == 0x110u && gicd_bit(kXhciInterrupt) == 2u);
+    CHECK(gicd_route(kXhciInterrupt) == 0x6408u);
+    CHECK(dma_in_ram(0x140000000u, 0x1000u) && dma_in_ram(0x1FFFFF000u, 0x1000u));
+    CHECK(!dma_in_ram(0x1FFFFF000u, 0x1001u) && !dma_in_ram(0x13FFFFFFFu, 1u) &&
+          !dma_in_ram(0x150000000u, ~0ull));
+    return 0;
+}
+
+static int test_usb_plan() {
+    using namespace malum::mt6893_usb;
+    PeriodicPlan plan = {};
+    const uint32_t high[3] = {3u << 20, 0u, 0u}, full_behind_hub[3] = {1u << 20, 0u, 1u},
+                   full[3] = {1u << 20, 0u, 0u};
+    const uint32_t hub[2] = {0x000B0000u, 0x0001003Eu}, keyboard[2] = {0x00060000u, 0x0008003Eu};
+    const uint32_t bulk[2] = {0u, 0x02000036u}, video[2] = {0u, 0x0400022Eu},
+                   audio[2] = {0x00030000u, 0x00C0002Eu};
+    CHECK(plan_periodic(high, hub, 0u, plan) && plan.word5 == 1u && plan.word6 == 0u);
+    CHECK(plan_periodic(high, hub, 65u, plan) && plan.word6 == 1u);
+    CHECK(plan_periodic(high, video, 7u, plan) && plan.word5 == 3u && plan.word6 == 0u);
+    /* One complete-split and two spare ones. The fifth endpoint goes to the next frame. */
+    CHECK(plan_periodic(full_behind_hub, keyboard, 1u, plan) && plan.word5 == 0x301u && plan.word6 == 1u);
+    CHECK(plan_periodic(full_behind_hub, keyboard, 4u, plan) && plan.word5 == 0x301u && plan.word6 == 8u);
+    /* 192 bytes take two microframes. */
+    CHECK(plan_periodic(full_behind_hub, audio, 0u, plan) && plan.word5 == 0x401u && plan.word6 == 0u);
+    CHECK(plan_periodic(full, keyboard, 3u, plan) && plan.word5 == 1u && plan.word6 == 0u);
+    CHECK(!plan_periodic(high, bulk, 0u, plan));
+    return 0;
+}
+
 int main() {
     if (test_commands() || test_clock() || test_descriptors() || test_write_boot_arg() || test_checks() ||
-        test_supplies_and_pins())
+        test_supplies_and_pins() || test_usb_roles() || test_usb_plan())
         return 1;
     std::puts("mt6893 encodings: ok");
     return 0;

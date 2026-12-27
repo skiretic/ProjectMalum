@@ -18,4 +18,18 @@ bool card_present() noexcept;
 /* Switch both card supplies off and on again, with 3.3 V signalling. Leaves the card in its power-on state. */
 bool power_cycle_card() noexcept;
 
+/* State of the USB port's supplies in the same chip, for the log. Reads only. */
+struct PortPower {
+    uint8_t charger_control; /* bit 0: the boost converter drives 5 V out of the port */
+    uint8_t charger_status;
+    uint8_t status; /* USB-C port controller, POWER_STATUS */
+    uint8_t fault;
+    bool boost_on() const noexcept { return (charger_control & 1u) != 0u; }
+    bool vbus_present() const noexcept { return (status & 4u) != 0u; }
+    bool sinking() const noexcept { return (status & 1u) != 0u; }
+    bool sourcing() const noexcept { return (status & 0x10u) != 0u; }
+};
+/* May be called at any time from a thread, unlike the functions above. */
+bool read_port_power(PortPower &power) noexcept;
+
 } // namespace malum::mt6893_sd

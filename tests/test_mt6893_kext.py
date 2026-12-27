@@ -70,6 +70,17 @@ class TestMt6893Kext(unittest.TestCase):
         self.assertLessEqual(mt.KEXT_RO_VA, slot)
         self.assertLessEqual(slot + slot_size, mt.KEXT_RX_VA)
 
+    def test_usb_hid_drivers_do_not_wait(self) -> None:
+        def personality(cls: str) -> bytes:
+            return f"<dict><key>IOClass</key> <string>{cls}</string><key>IOMatchDefer</key><true/></dict>".encode()
+        audio = personality("AppleUSBAudioDevice")
+        kc = bytearray(audio + personality("IOUSBHostHIDDevice") * 3 + personality("IOHIDEventDriver") * 12)
+        size = len(kc)
+        self.assertEqual(mt.start_hid_early(kc), 15)
+        self.assertEqual((len(kc), kc.count(b"IOMatchDefer<"), kc[:len(audio)]), (size, 1, audio))
+        with self.assertRaises(RuntimeError):
+            mt.start_hid_early(bytearray(audio))
+
     def test_hook_refuses_other_kernels(self) -> None:
         kc = bytearray(mt.HOOK_BL_VA - mt.VIRT_BASE + 4)
         with self.assertRaises(RuntimeError):

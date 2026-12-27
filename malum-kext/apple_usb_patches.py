@@ -9,6 +9,8 @@ from __future__ import annotations
 import struct
 from dataclasses import dataclass
 
+from gen_vma2_kpi import DYLD_CHAINED_PTR_64_KERNEL_CACHE, chained_pointer_format, decode_chained_ptr
+
 VIRT_BASE = 0xfffffe0007004000
 LC_SEGMENT_64 = 0x19
 LC_FILESET_ENTRY = 0x80000035
@@ -182,6 +184,16 @@ def _segment_got_slots(kc: bytes | bytearray, header: int) -> list[int]:
     return slots
 
 
+def retarget_ptr(raw: int, fmt: int | None, target: int) -> int:
+    """The raw GOT word with another target. A chained pointer keeps its link to the next one and its key."""
+    if decode_chained_ptr(raw, fmt) == raw:  # plain address
+        return target
+    bits = 30 if fmt == DYLD_CHAINED_PTR_64_KERNEL_CACHE else 32 if raw >> 63 else 43
+    if not 0 <= target - VIRT_BASE < 1 << bits:
+        raise ValueError(f"{target:#x} does not fit a chained pointer")
+    return raw & ~((1 << bits) - 1) | target - VIRT_BASE
+
+
 def check_iodmacommand_layout(kc: bytes, set_spec: int, prepare: int) -> None:
     """The prepare/complete hooks read fOutSeg at +80; prove this kernelcache stores and reads it there."""
     spec_words = {u32(kc, set_spec + i) for i in range(0, 0x400, 4)}
@@ -228,13 +240,15 @@ def apply(kc: bytearray, ref: bytes, syms: dict[str, int], set_spec: int, kext_s
         struct.pack_into("<I", kc, site - VIRT_BASE, enc_b(site, hook))
         log.append(f"b  {site:#x} -> {p.hook}")
 
+    fmt = chained_pointer_format(kc)
     for p in GOT_PATCHES:
         want, wrapper = syms[p.imported], kext_syms[p.wrapper]
         hits = [s for s in got_slots(kc, p.bundle)
-                if struct.unpack_from("<Q", kc, s - VIRT_BASE)[0] in (want, wrapper)]
+                if decode_chained_ptr(struct.unpack_from("<Q", kc, s - VIRT_BASE)[0], fmt) in (want, wrapper)]
         if len(hits) != 1:
             raise RuntimeError(f"{p.bundle}: expected one GOT slot for {p.imported}, found {len(hits)}")
-        struct.pack_into("<Q", kc, hits[0] - VIRT_BASE, wrapper)
+        raw = struct.unpack_from("<Q", kc, hits[0] - VIRT_BASE)[0]
+        struct.pack_into("<Q", kc, hits[0] - VIRT_BASE, retarget_ptr(raw, fmt, wrapper))
         log.append(f"got {hits[0]:#x} {p.bundle} -> {p.wrapper}")
     log.extend(widen_barriers(kc, syms))
     return log

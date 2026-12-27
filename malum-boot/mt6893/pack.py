@@ -6,6 +6,7 @@ usage: pack.py --kernel KC --trustcache TC [--ramdisk RD] [--target mt6893|qemu]
 from __future__ import annotations
 
 import argparse
+import json
 import os
 import struct
 import subprocess
@@ -53,20 +54,21 @@ class Target:
     defines: tuple[str, ...]
     monitor: tuple[str, ...]  # second core, for --trace
     msdc1: tuple[int, int, int, int] | None = None  # microSD: controller, size, top registers, size
+    xhci: int | None = None
 
 
 TARGETS = {
     "mt6893": Target(13_000_000, 0x0C000000, (0x0C000000, 0x40000, 0x0C040000, 0x100000),
                      ("-DWDT_PA=0x10007000UL", "-DGICD_PA=0x0C000000UL", "-DGICR_PA=0x0C040000UL",
                       "-DDISP_PA=0x14000000UL", "-DGCE_PA=0x10228000UL", "-DPWM_PA=0x1100E000UL"),
-                     ('-DPSCI="smc"', "-DMONITOR_MPIDR=0x100UL"), (0x11240000, 0x1000, 0x11E10000, 0x1000)),
+                     ('-DPSCI="smc"', "-DMONITOR_MPIDR=0x100UL"), (0x11240000, 0x1000, 0x11E10000, 0x1000), 0x11200000),
     "qemu": Target(62_500_000, 0x08000000, (0x08000000, 0x10000, 0x080A0000, 0x40000),
                    (f"-DWDT_PA={QEMU_WDT_PA:#x}UL",),
                    ('-DPSCI="hvc"', "-DMONITOR_MPIDR=1UL")),
 }
 
 
-def device_tree(raw: bytes, t: Target, tc_size: int, rd_size: int) -> bytes:
+def device_tree(raw: bytes, t: Target, tc_size: int, rd_size: int, usb_frame_va: int | None = None) -> bytes:
     dt = DeviceTree(raw)
     dt.resolve_placeholders()
     managed = MEM_SIZE - PANIC_SIZE
@@ -121,8 +123,18 @@ def device_tree(raw: bytes, t: Target, tc_size: int, rd_size: int) -> bytes:
         dt.set(path, "compatible", b"malum,mt6893-msdc\0")
         regs, regs_size, top, top_size = t.msdc1
         dt.set(path, "reg", struct.pack("<QQQQ", regs - t.io_base, regs_size, top - t.io_base, top_size))
+    if t.xhci and usb_frame_va:
+        # The bridge that malum-kext/mt6893_usb.cpp emulates: a page of the kext as configuration space and MSI frame,
+        # and a window of one BAR (apple_usb_bridge.hpp) over the controller.
+        frame = struct.pack("<QQ", KC_PA + usb_frame_va - KC_VIRT - t.io_base, 0x1000)
+        dt.set(io + "/pcie", "reg", frame)
+        dt.set(io + "/pcie", "ranges", struct.pack("<IQQQ", 0x02000000, 0x40000000, t.xhci - t.io_base, 0x100000))
+        dt.set(io + "/pcie", "msi-frame-index", struct.pack("<I", 2))
+        dt.set(io + "/gic", "reg", struct.pack("<QQQQ", gicd - t.io_base, gicd_size, gicr - t.io_base, gicr_size) + frame)
+    else:
+        drop(io + "/pcie")
     for name in ("aes", "avp-ctrr", "avp-rtc", "avp-sealed-registers", "gfx", "pl061-buttons", "pvpanic",
-                 "iosurface-mapper", "pcie"):
+                 "iosurface-mapper"):
         drop(f"{io}/{name}")
     drop("/device-tree/port-virtual-1")
     drop("/device-tree/product/util")  # Virtualization's VirtIO storage, at a fixed 0x30010000
@@ -177,6 +189,8 @@ def main() -> None:
                     help="break the kernel on purpose after this time, to test the watchdog")
     ap.add_argument("--screen", choices=SCREENS, default="console",
                     help="what to show if Linux left its display running: a test pattern, or the console (default)")
+    ap.add_argument("--usb", type=Path, metavar="JSON",
+                    help="usb.json of build_mt6893_kext.py: let macOS drive the USB port (not for QEMU)")
     ap.add_argument("--extra-args", default="")
     ap.add_argument("--out", type=Path, required=True)
     a = ap.parse_args()
@@ -190,7 +204,8 @@ def main() -> None:
     rd = a.ramdisk.read_bytes() if a.ramdisk else b""
     if len(tc) > KC_PA - PHYS_BASE or KC_PA + parse_macho_vm_span(kc) > DT_PA:
         raise SystemExit("the trust cache or the kernelcache does not fit its place")
-    dt = device_tree((DOWNLOADS / "DeviceTree.vma2macosap.bin").read_bytes(), t, len(tc), len(rd))
+    dt = device_tree((DOWNLOADS / "DeviceTree.vma2macosap.bin").read_bytes(), t, len(tc), len(rd),
+                     int(json.loads(a.usb.read_text())["msi_frame_va"], 0) if a.usb else None)
     if len(dt) > BA_PA - DT_PA:
         raise SystemExit("the device tree does not fit its place")
     top = ((RD_PA + len(rd)) + 0x3FFFFF) & ~0x3FFFFF

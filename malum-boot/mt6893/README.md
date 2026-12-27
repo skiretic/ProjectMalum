@@ -1,7 +1,8 @@
 # MediaTek MT6893 (Retroid Pocket 4 Pro)
 
 Experimental. macOS 27.3.1 (26C91) boots to its restore environment on the device, with its console on the panel and in
-RAM: no storage, USB or input. The hardware watchdog ends each run and brings Linux back.
+RAM. With the [kext](../../malum-kext/README.md#mt6893) it also reads the microSD card and takes input from a USB
+keyboard. The hardware watchdog ends each run and brings Linux back.
 
 The vendor hypervisor keeps EL2, so Linux on the device runs at EL1. This port starts the kernel from Linux with kexec,
 at EL1, and flashes nothing.
@@ -26,6 +27,7 @@ at EL1, and flashes nothing.
 | Device: watchdog | A healthy run lasts until its limit (300 s: reset at 299 s). A hang with interrupts on and a panic, both made on purpose at 40 s, reset 31 s after the last restart |
 | Device: clock | macOS starts with the time that Linux passed, some seconds behind. It is not kept over a run |
 | Device: screen | The kernel's console text is on the panel, seen by eye and photographed. The panel kept getting new frames until the reset |
+| Device: USB | Apple's xHCI driver runs the port, with interrupts. A hub and a full-speed keyboard behind it enumerate, and key presses reach Apple's HID driver. USB disks have not been tried |
 | `--trace` build | Works on the device. In QEMU it runs until launchd fails, as expected |
 
 What the device needs and QEMU's machine, without EL3 and started cleanly, does not show:
@@ -62,6 +64,9 @@ python3 malum-boot/mt6893/pack.py --kernel build/work/vma2_mt_el1.img --trustcac
 `RAMDISK` is the bare APFS volume, without the partition table that `extract_ipsw.py` adds. On the device, as root:
 `kexec -s -l macos-mt6893.img --command-line="macos.time=$(date +%s)" && systemctl kexec`. Without `macos.time`
 the clock starts at the time of the build. Then, once Linux is back, `python3 read_log.py`.
+
+For USB, build the kext first and give `pack.py` its `build/mt6893-kext/usb.json` with `--usb`: that adds the device tree
+nodes of the PCIe bridge through which Apple's driver finds the controller. Images without it leave USB alone.
 
 The watchdog can wait 31 seconds. The kernel restarts it when it switches threads, at most once a second, so a kernel
 that hangs, spins or panics is reset within 31 seconds. A healthy one is reset at its run limit, 300 seconds after the
