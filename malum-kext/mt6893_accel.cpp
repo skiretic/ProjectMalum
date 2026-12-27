@@ -7,6 +7,25 @@
 #include "v3d_service_class.hpp"
 #include "vma2_kpi.hpp"
 
+/* WindowServer asks for screen pictures in write-combined memory, for a GPU that writes them. Here the CPU draws them and
+ * mt6893_display.cpp compares them, and a CPU read from such memory takes over 100 ns each: 133 ms for a whole picture on
+ * the device. So with this renderer they get normal, cached memory. The panel never reads them: it has its own buffer.
+ * IOSurface::parse_properties jumps here where it stores IOSurfaceCacheMode (w9, IOMemoryDescriptor's kIOMap bits; the
+ * surface is x19). Only x16 and x17 may change, and no flags. */
+extern "C" {
+__attribute__((used, visibility("hidden"))) uint32_t g_mt6893_cpu_draws = 0u;
+__attribute__((naked, used)) void mt6893_iosurface_cache_mode() {
+    __asm__("adrp x16, g_mt6893_cpu_draws\n"
+            "ldr w16, [x16, :lo12:g_mt6893_cpu_draws]\n"
+            "cbz w16, 1f\n"
+            "sub w17, w9, #0x400\n" /* kIOMapWriteCombineCache */
+            "cbnz w17, 1f\n"
+            "mov w9, wzr\n" /* the memory's default */
+            "1: str w9, [x19, #156]\n"
+            "b kpi_IOSurface_cache_mode_stored\n");
+}
+}
+
 namespace malum::mt6893_accel {
 namespace {
 
@@ -149,6 +168,10 @@ IOService *publish() noexcept {
 
 } // namespace
 
-bool register_service() noexcept { return g_live.install(publish); }
+bool register_service() noexcept {
+    if (!g_live.install(publish)) return false;
+    __atomic_store_n(&g_mt6893_cpu_draws, 1u, __ATOMIC_RELEASE);
+    return true;
+}
 
 } // namespace malum::mt6893_accel

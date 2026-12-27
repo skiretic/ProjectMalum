@@ -83,6 +83,21 @@ class TestMt6893Kext(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, "_g has no field"):  # only the function before uses it
             mt.check_fields(ref, symbols, (("_g", use, "field"),))
 
+    def test_cache_mode_of_surfaces(self) -> None:
+        code = struct.pack("<7I", 0xD503245F, *mt.CACHE_MODE_STORE, 0xD65F03C0, 0)
+        symbols = {mt.PARSE_SURFACE: mt.VIRT_BASE, "_next": mt.VIRT_BASE + len(code)}
+        site = mt.VIRT_BASE + 16
+        self.assertEqual(mt.find_cache_mode_store(code + code, symbols), site)
+        kc, hook = bytearray(code), {mt.CACHE_MODE_HOOK: site + 0x1000}
+        self.assertEqual(mt.patch_cache_mode(kc, code, symbols, hook), site)
+        self.assertEqual(struct.unpack_from("<I", kc, 16)[0], 0x14000000 | 0x1000 // 4)
+        self.assertEqual(kc[:16] + kc[20:], code[:16] + code[20:])
+        with self.assertRaises(RuntimeError):  # already changed
+            mt.patch_cache_mode(kc, code, symbols, hook)
+        for other in (bytes(len(code)), code[:-8] + code[4:20] + code[-8:]):  # not there, or twice
+            with self.assertRaises(RuntimeError):
+                mt.find_cache_mode_store(other, {**symbols, "_next": mt.VIRT_BASE + len(other)})
+
     def test_usb_json_must_fit_the_kernel(self) -> None:
         source = (KEXT / "mt6893_usb.cpp").read_text()
         self.assertIn("kMsiTyper = 0x80000000u | (1000u << 16) | 8u;", source)
