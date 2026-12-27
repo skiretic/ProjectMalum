@@ -3,6 +3,7 @@
  * is no GPU work here at all: this only says who we are, and that finished pictures come through SwapSubmit
  * (mt6893_iomfb.cpp) and not from the plug-in. Goes away when the Mali-G77 has a driver. */
 
+#include "mt6893_hid.hpp"
 #include "v3d_jobs.h"
 #include "v3d_service_class.hpp"
 #include "vma2_kpi.hpp"
@@ -170,7 +171,7 @@ IOService *publish() noexcept {
 
 bool register_service() noexcept {
     if (!g_live.install(publish)) return false;
-    __atomic_store_n(&g_mt6893_cpu_draws, 1u, __ATOMIC_RELEASE);
+    if (mt6893_hid::number_arg("malum_cached_pictures", 1) != 0) __atomic_store_n(&g_mt6893_cpu_draws, 1u, __ATOMIC_RELEASE);
     return true;
 }
 
