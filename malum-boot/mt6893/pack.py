@@ -8,6 +8,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import re
 import struct
 import subprocess
 import sys
@@ -477,6 +478,10 @@ def main() -> None:
     limits = [int(v) for v in a.mhz.split(",")]
     if len(limits) > 3 or not all(0 <= v <= 2600 for v in limits):
         ap.error("--mhz takes up to three clocks of at most 2600 MHz")
+    if "malum_cpu=1" in a.extra_args.split() and not all(limits + [0] * (3 - len(limits))):
+        ap.error("malum_cpu=1 needs --mhz with a clock for each of the three clusters to start from, 1350,1335,1370")
+    if "malum_cpu=1" in a.extra_args.split() and any(0 < int(v) < 95 for v in re.findall(r"\bmalum_safety_c=(\d+)", a.extra_args)):
+        ap.error("malum_cpu=1 slows the cores down between 80 and 90 C: malum_safety_c below 95 would power off instead")
     mhz = sum(v << i * 16 for i, v in enumerate(limits))
     if t.msdc1 and (warning := safety_warning(a.cpus, a.run_limit, a.extra_args)):
         print(warning, file=sys.stderr)

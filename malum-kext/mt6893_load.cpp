@@ -1,16 +1,26 @@
-/* Keeps every core of the Retroid Pocket 4 Pro busy for a while, to see whether fan and safety layer hold the temperature.
+/* Keeps every core of the Retroid Pocket 4 Pro busy for a while, to see whether fan, safety layer and clocks hold the
+ * temperature, and whether the cores still count right.
  *
- * malum_load=300 starts 20 s after the kernel, with eight threads (malum_load_threads) that multiply, load and store without
- * a pause, for 300 s. They have a low priority: whatever else wants to run, does, and they fill what is left of each core. The
- * kext may not use the vector unit, so this is less than the worst that a program could do.
+ * malum_load=300 starts 20 s after the kernel, with eight threads (malum_load_threads) that work without a pause, for 300 s.
+ * They have a low priority: whatever else wants to run, does, and they fill what is left of each core. Each round is half
+ * integers, half vectors, with a result that is known: the first round's, at the start rows. A different one ends the test.
  *
- * Every 5 s the log gets the temperatures, for another half minute after the end, and every 30 s how much each core has done.
- * The load needs malum_safety=1 with the whole fan, and ends by itself when must_end() says so. */
+ * malum_load_plan, with malum_cpu=1:
+ *   1  the clusters one after the other: up to the top, 60 s there, back
+ *   2  all clusters up, until something says "no further"
+ *   3  all clusters up, for the whole time (also without a plan)
+ *   4  1, then 2, then 3 for 300 s: about eleven minutes, malum_load=720
+ *
+ * Every 5 s the log gets the temperatures, for another half minute after the end, and every 30 s how much each core has done
+ * and its clock. The load needs malum_safety=1 with the whole fan, and ends by itself when must_end() says so, and when a
+ * core's clock is not the one that the clock firmware was asked for. */
 
 #include <stddef.h>
 #include <stdint.h>
 
 #include "malum_platform.hpp"
+#include "mt6893_clock.hpp"
+#include "mt6893_clock_policy.hpp"
 #include "mt6893_load.hpp"
 #include "vma2_kpi.hpp"
 
@@ -18,12 +28,22 @@ namespace malum::mt6893_load {
 namespace {
 
 constexpr uint32_t kStartMs = 20000u, kLogMs = 5000u, kWorkMs = 30000u, kCoolMs = 30000u;
-constexpr uint32_t kThreadsMax = 16u, kRounds = 20000u;
+constexpr uint32_t kThreadsMax = 16u, kRounds = 10000u, kVectorRounds = 6000u, kAdditions = 32768u;
+constexpr uint32_t kNoBatteryMs = 5000u; /* one reading that fails is harmless */
+constexpr uint32_t kAtTopMs = 60000u,
+                   kUpMs = 60000u; /* plan 1: there, and the most that the way up may take */
+/* A row is there for at least two seconds, and each one is checked: wait after a change, then so many wrong
+ * comparisons in a row, a quarter of a second apart. */
+constexpr uint32_t kClockMs = 600u, kWrongMax = 4u;
 
 uint32_t g_seconds, g_threads;
-uint32_t g_run;     /* atomic */
-uint32_t g_working; /* atomic: threads that have not ended yet */
-uint64_t g_work[8]; /* atomic: bursts by core */
+uint32_t g_run;      /* atomic */
+uint32_t g_working;  /* atomic: threads that have not ended yet */
+uint64_t g_work[8];  /* atomic: bursts by core */
+uint32_t g_khz[8];   /* atomic: the fastest that a core was measured at since somebody took the number */
+uint64_t g_known[2]; /* atomic: what a burst has to give, 0: nobody knows yet */
+uint32_t g_wrong;    /* atomic: bursts that gave something else */
+uint32_t g_plan;
 
 uint32_t argument(const char *name, uint32_t fallback) noexcept {
     int value = 0; /* a number is stored as 32 bits, whatever the buffer */
@@ -55,14 +75,50 @@ uint32_t this_core() noexcept {
     return core_of(mpidr);
 }
 
+void measure_clock() noexcept {
+#if defined(__aarch64__) && !defined(MALUM_HOST_TEST)
+    const uint32_t core = this_core();
+    uint64_t from, to, hz, x = 0u, n = kAdditions / 64u;
+    __asm__ volatile("mrs %0, cntfrq_el0" : "=r"(hz));
+    __asm__ volatile("isb\n mrs %0, cntvct_el0\n"
+                     "1: .rept 64\n add %2, %2, #1\n .endr\n subs %3, %3, #1\n b.ne 1b\n"
+                     "isb\n mrs %1, cntvct_el0"
+                     : "=&r"(from), "=&r"(to), "+r"(x), "+r"(n)::"cc");
+    if (this_core() != core) return;
+    const uint32_t now = khz(kAdditions, to - from, hz); /* an interrupt in between only makes it slower */
+    if (now > __atomic_load_n(&g_khz[core], __ATOMIC_RELAXED))
+        __atomic_store_n(&g_khz[core], now, __ATOMIC_RELAXED);
+#endif
+}
+
+/* All threads have to give the same. The first one sets it, at the start rows: nothing goes up before that. */
+void compare(uint32_t which, uint64_t result) noexcept {
+    uint64_t known = 0u;
+    if (__atomic_compare_exchange_n(&g_known[which], &known, result, false, __ATOMIC_ACQ_REL,
+                                    __ATOMIC_ACQUIRE) ||
+        known == result)
+        return;
+    const uint32_t before = __atomic_fetch_add(&g_wrong, 1u, __ATOMIC_ACQ_REL);
+    if (before < 8u)
+        klog("[MT6893-LOAD] WRONG RESULT on core %u, %s: %#llx, not %#llx\n", this_core(),
+             which == 0u ? "integers" : "vectors", result, known);
+}
+
 void work(void *) noexcept {
     constexpr uint32_t kPrecedence = 3u; /* THREAD_PRECEDENCE_POLICY */
     const auto importance = static_cast<uint32_t>(-60);
     const int refused = kpi_thread_policy_set(kpi_current_thread(), kPrecedence, &importance, 1u);
     if (refused == 0) {
-        uint64_t data[64] = {}, seed = 1u;
         while (__atomic_load_n(&g_run, __ATOMIC_ACQUIRE) != 0u) {
-            seed = burst(data, seed);
+            uint64_t data[64] = {};
+            compare(0u, burst(data, 1u));
+#if defined(__aarch64__) && !defined(MALUM_HOST_TEST)
+            alignas(64) uint64_t vectors[sizeof(Vectors) / 8u];
+            vectors_begin(vectors);
+            vectors_run(vectors, kVectorRounds);
+            compare(1u, vectors_sum(vectors));
+#endif
+            measure_clock();
             __atomic_fetch_add(&g_work[this_core()], 1u, __ATOMIC_RELAXED);
         }
     } else {
@@ -95,6 +151,93 @@ void print_work(uint64_t (&before)[8], uint32_t ms) noexcept {
          rate[3], rate[4], rate[5], rate[6], rate[7]);
 }
 
+/* What each core's clock was since the last call, against what the firmware was asked for. */
+class Clocks {
+  public:
+    const char *look(const mt6893_clock::State &s) noexcept {
+        for (uint32_t i = 0u; i < 8u; ++i)
+            khz_[i] = __atomic_exchange_n(&g_khz[i], 0u, __ATOMIC_ACQ_REL);
+        if (!s.runs || s.simulated || s.settled_ms < kClockMs) {
+            wrong_ = 0u;
+            return nullptr;
+        }
+        bool wrong = false;
+        for (uint32_t i = 0u; i < 8u; ++i) /* 0: no thread was there */
+            wrong = wrong || (khz_[i] != 0u && !same_clock(khz_[i], s.mhz[i < 4u ? 0u : i < 7u ? 1u : 2u]));
+        wrong_ = wrong ? wrong_ + 1u : 0u;
+        return wrong_ >= kWrongMax ? "A CLOCK IS NOT THE ONE ASKED FOR" : nullptr;
+    }
+    void print() const noexcept {
+        klog("[MT6893-LOAD] measured MHz by core: %u %u %u %u, %u %u %u %u\n", khz_[0] / 1000u,
+             khz_[1] / 1000u, khz_[2] / 1000u, khz_[3] / 1000u, khz_[4] / 1000u, khz_[5] / 1000u,
+             khz_[6] / 1000u, khz_[7] / 1000u);
+    }
+
+  private:
+    uint32_t khz_[8] = {}, wrong_ = 0u;
+};
+
+/* Which clusters may go up now. Plan 4 is the plans 1 to 3, one after the other. */
+class Plan {
+  public:
+    explicit Plan(uint32_t number) noexcept : all_(number == 4u), part_(number == 4u ? 1u : number) {}
+    /* False: the plan is done. */
+    bool step(const mt6893_clock::State &s, uint32_t now) noexcept {
+        /* Known results first, and every core at its start row for a while; the same between two parts. */
+        if (now - rest_ < kRestMs || __atomic_load_n(&g_known[0], __ATOMIC_ACQUIRE) == 0u) {
+            mt6893_clock::allow(0u);
+            from_ = now;
+            return true;
+        }
+        const bool goes_on = part_ == 1u ? clusters(s, now) : part_ == 2u ? up(s, now) : hold(now);
+        if (goes_on) return true;
+        klog("[MT6893-LOAD] part %u is done\n", part_);
+        if (!all_ || part_ >= 3u) return false;
+        ++part_;
+        rest_ = now;
+        return true;
+    }
+
+  private:
+    bool clusters(const mt6893_clock::State &s, uint32_t now) noexcept {
+        mt6893_clock::allow(1u << cluster_);
+        if (s.at_top && now - from_ > kSettledMs && !reached_) {
+            reached_ = true;
+            top_ = now;
+            klog("[MT6893-LOAD] cluster %u is at the top, %u MHz\n", cluster_, s.mhz[cluster_]);
+        }
+        if (reached_ ? now - top_ < kAtTopMs : now - from_ < kUpMs) return true;
+        klog("[MT6893-LOAD] cluster %u: %s\n", cluster_, reached_ ? "done" : "DID NOT REACH THE TOP");
+        ++cluster_;
+        reached_ = false;
+        from_ = now;
+        return cluster_ <= 2u;
+    }
+    bool up(const mt6893_clock::State &s, uint32_t now) noexcept {
+        mt6893_clock::allow(7u);
+        /* Warm, hot, or whatever else is not "up" or "hold". */
+        const bool stopped = s.why > static_cast<uint32_t>(mt6893_clock::Why::Hold) &&
+                             s.why != static_cast<uint32_t>(mt6893_clock::Why::NotAllowed) &&
+                             now - from_ > kSettledMs;
+        if (!stopped && !(s.at_top && s.settled_ms >= kAtTopMs) && now - from_ < 2u * kUpMs) return true;
+        klog("[MT6893-LOAD] all cores went up to %u %u %u MHz: %s\n", s.mhz[0], s.mhz[1], s.mhz[2],
+             stopped    ? mt6893_clock::name(static_cast<mt6893_clock::Why>(s.why))
+             : s.at_top ? "the top"
+                        : "no higher in two minutes");
+        return false;
+    }
+    /* Plan 3 has no end of its own. */
+    bool hold(uint32_t now) noexcept {
+        mt6893_clock::allow(7u);
+        return !all_ || now - from_ < kLongMs;
+    }
+
+    static constexpr uint32_t kRestMs = 5000u, kSettledMs = 3000u, kLongMs = 300000u;
+    bool all_;
+    uint32_t part_, cluster_ = 0u, rest_ = 0u, from_ = 0u, top_ = 0u;
+    bool reached_ = false;
+};
+
 void conduct(void *) noexcept {
     kpi_IOSleep(kStartMs);
     const uint64_t start = now_usec();
@@ -105,24 +248,38 @@ void conduct(void *) noexcept {
         klog("[MT6893-LOAD] not started: %s\n", why);
         return;
     }
-    klog("[MT6893-LOAD] %u threads for %u s\n", g_threads, g_seconds);
+    const bool clocks_run = mt6893_clock::state().runs;
+    klog("[MT6893-LOAD] %u threads for %u s, plan %u%s\n", g_threads, g_seconds, g_plan,
+         clocks_run ? "" : ", the clocks stay as they are");
     __atomic_store_n(&g_run, 1u, __ATOMIC_RELEASE);
     for (uint32_t i = 0u; i < g_threads; ++i) {
         __atomic_fetch_add(&g_working, 1u, __ATOMIC_ACQ_REL);
         if (!kpi_IOCreateThread(work, nullptr)) __atomic_fetch_sub(&g_working, 1u, __ATOMIC_ACQ_REL);
     }
     uint64_t before[8] = {};
-    int32_t hottest = 0, board = 0;
-    uint32_t log_at = 0u, work_at = kWorkMs, work_from = 0u, fan = 0u;
+    Clocks clocks;
+    Plan plan(g_plan);
+    int32_t hottest = 0, board = 0, least_mv = INT32_MAX, most_ma = 0;
+    uint32_t log_at = 0u, work_at = kWorkMs, work_from = 0u, fan = 0u, battery_ms = 0u;
     while (!why && elapsed() < g_seconds * 1000u) {
         r = mt6893_safety::last_reading();
+        const mt6893_clock::State s = mt6893_clock::state();
         why = must_end(r, r.now_ms);
+        const uint32_t now = elapsed();
+        if (r.battery_ok) battery_ms = now;
+        if (!why && now - battery_ms >= kNoBatteryMs) why = "the battery's current is missing";
+        const char *const clock = clocks.look(s);
+        if (!why) why = clock;
+        if (!why && __atomic_load_n(&g_wrong, __ATOMIC_ACQUIRE) != 0u) why = "A CORE COUNTED WRONG";
+        if (!why && clocks_run && !s.runs) why = "THE CLOCKS' DRIVER GAVE UP";
         if (r.soc_mc > hottest) hottest = r.soc_mc;
         if (r.board_mc > board) board = r.board_mc;
         if (r.duty > fan) fan = r.duty;
-        const uint32_t now = elapsed();
-        if (now >= log_at) {
+        if (r.mv < least_mv) least_mv = r.mv;
+        if (-r.ma > most_ma) most_ma = -r.ma;
+        if (now >= log_at || why) {
             print(r, now / 1000u, true);
+            clocks.print();
             log_at += kLogMs;
         }
         if (now >= work_at) {
@@ -130,13 +287,21 @@ void conduct(void *) noexcept {
             work_from = now;
             work_at += kWorkMs;
         }
+        if (clocks_run && !why && !plan.step(s, now)) break;
         kpi_IOSleep(250u);
     }
     const uint32_t ran = elapsed();
+    /* The clocks go down first: less heat, and no jump in the current. */
+    if (why && clocks_run)
+        mt6893_clock::to_start_rows();
+    else
+        mt6893_clock::allow(0u);
     __atomic_store_n(&g_run, 0u, __ATOMIC_RELEASE);
     klog("[MT6893-LOAD] %s after %u s: chip at most %d.%d C, board %d.%d C, fan %u/255%s%s\n",
          why ? "ENDED EARLY" : "done", ran / 1000u, hottest / 1000, hottest % 1000 / 100, board / 1000,
          board % 1000 / 100, fan, why ? ": " : "", why ? why : "");
+    klog("[MT6893-LOAD] battery at least %d mV, at most %d mA, %u wrong results\n", least_mv, most_ma,
+         __atomic_load_n(&g_wrong, __ATOMIC_ACQUIRE));
     for (uint32_t waited = 0u; waited < kCoolMs; waited += kLogMs) {
         kpi_IOSleep(kLogMs);
         print(mt6893_safety::last_reading(), elapsed() / 1000u, false);
@@ -151,7 +316,9 @@ void start() noexcept {
     if (g_seconds == 0u) return;
     if (g_seconds > kSecondsMax) g_seconds = kSecondsMax;
     g_threads = argument("malum_load_threads", 8u);
+    g_plan = argument("malum_load_plan", 3u);
     if (g_threads == 0u || g_threads > kThreadsMax) g_threads = 8u;
+    mt6893_clock::allow(0u); /* until the plan says so */
     if (!kpi_IOCreateThread(conduct, nullptr)) klog("[MT6893-LOAD] no thread\n");
 }
 
