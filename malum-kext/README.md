@@ -172,6 +172,9 @@ python3 -m unittest tests.test_mt6893_kext   # encodings, and the driver against
 `pack.py` adds the device tree node `/arm-io/mt6893-msdc1` for the handheld only. Without it, as in QEMU, the driver stays off and
 touches no register. The kext leaves the first 16 KiB of its RW region to the ring of `el1_only.py --trace`.
 
+The microSD driver works on the device, read-only: 4-bit High Speed at 45.5 MHz, about 16 MB/s. Checksums of ranges from the
+first to the last block match Linux's, and macOS finds the card's partitions. Writes have not been tried on the device.
+
 An orderly Linux shutdown, which kexec runs, switches off the card's supplies and stops its clocks. The driver
 disables the I2C5 interrupt in the GIC and sets up the MSDC1, I2C5 and AP DMA clock gates, the MSDC1 clock source (MAINPLL / 12), the MT6360's LDO3 (3.3 V) and
 LDO5 (on/off only), every MSDC1 register it depends on, and the card itself. It relies on Linux for MAINPLL, the I2C5 clock source
