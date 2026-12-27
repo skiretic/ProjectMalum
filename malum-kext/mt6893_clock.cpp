@@ -5,7 +5,8 @@
  * never writes anything else. So no clock and no voltage can result that Linux does not use on this very device.
  *
  * Boot-args: malum_cpu=1 lets every cluster go up row by row, as long as mt6893_clock_policy.hpp sees no reason against it.
- * malum_cpu_mhz=2000 is the fastest that any cluster may get. malum_cpu=2 does the same without a clock firmware and
+ * malum_cpu_mhz=2000 is the fastest that any cluster may get. malum_cpu_c=82 (80 to 84): the big cores hold that temperature
+ * and give way before the small ones; without it all go up below 70 C and down from 80 C. malum_cpu=2 does the same without a clock firmware and
  * writes nothing (QEMU). Needs malum_safety=1 with the whole fan.
  *
  * Whatever does not fit ends it for good, with the start rows: a table or a guard word that changes, a firmware that does
@@ -37,6 +38,7 @@ struct Driver {
     bool simulated;
     uint32_t clusters; /* the ones whose cores macOS runs */
     uint32_t allowed;  /* atomic */
+    int32_t limit;     /* atomic */
     Table table;
     uint32_t start[kClusters];
     uint32_t asked[kClusters]; /* atomic */
@@ -117,11 +119,13 @@ void run(void *) noexcept {
     uint32_t printed_ms = 0u;
     Why printed = Why::NotAllowed;
     bool pending = true;
+    int32_t limit = 0;
     for (;;) {
         put(g.alive_us, now_usec());
         const mt6893_safety::Reading r = mt6893_safety::last_reading();
         const uint32_t allowed = get(g.allowed) & g.clusters;
         mt6893_safety::clocks_up(allowed != 0u);
+        if (get(g.limit) != limit) g.governor.limit(limit = get(g.limit), g.table);
         const Why why = g.governor.step(r, allowed);
         for (uint32_t c = 0u; c < kClusters; ++c) {
             const uint32_t row = g.governor.row(c);
@@ -206,7 +210,10 @@ const char *prepare() noexcept {
                             1u << core_cluster(static_cast<uint32_t>(g.page.rd64(8u * CH_BOOT)) & 7u);
         const uint32_t left = g.clusters & ~on;
         for (uint32_t c = 0u; c < kClusters; ++c)
-            if ((left >> c & 1u) != 0u && g.table.mhz(c, g.sram.rd32(CLOCK_NOW(c)) & kSlowest) > kCalmMhz)
+            /* The firmware may say "slowest" for a cluster that it takes to be off: what it was asked for counts, too. */
+            if ((left >> c & 1u) != 0u &&
+                (g.table.mhz(c, g.sram.rd32(CLOCK_NOW(c)) & kSlowest) > kCalmMhz ||
+                 g.table.mhz(c, g.sram.rd32(CLOCK_WANTED(c)) & kSlowest) > kCalmMhz))
                 return "a cluster runs fast and is not announced to the firmware: nobody could slow it down";
         if (left != 0u)
             klog("[MT6893-CPU] clusters %#x are not announced to the firmware: they stay as they are\n",
@@ -267,11 +274,17 @@ void allow(uint32_t clusters) noexcept {
     put(g.allowed, clusters);
 }
 
+void limit(int32_t mc) noexcept {
+    put(g.limit, mc);
+}
+
 void start() noexcept {
     const uint32_t mode = argument("malum_cpu", 0u);
     if (mode == 0u) return;
     g.simulated = mode == 2u;
     put(g.allowed, (1u << kClusters) - 1u);
+    const uint32_t celsius = argument("malum_cpu_c", 0u);
+    limit(celsius < 200u ? static_cast<int32_t>(celsius * 1000u) : 0);
     const char *why = prepare();
     if (why) {
         klog("[MT6893-CPU] the clocks stay as they are: %s\n", why);

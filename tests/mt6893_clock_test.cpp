@@ -301,6 +301,81 @@ static void governor() {
     CHECK(step(100u, 0u) == clk::Why::NotAllowed && gov.row(1) == 10u && !gov.at_top(0u));
 }
 
+/* Eight busy cores on a die that heats up as it did on the device: 15 C above the board at the start rows, 32 C at
+ * 2000/2200/2127 MHz. `heat`: percent of that. The numbers in the table's voltages are made up, so are the ones here. */
+struct Ran {
+    uint32_t late_changes, least_small;
+    int32_t hottest, end;
+    uint32_t rows[3];
+};
+static Ran busy(int32_t limit, uint32_t heat, uint32_t seconds, int32_t small_offset = -3000,
+                int32_t others = 0) {
+    clk::Table t;
+    for (uint32_t c = 0; c < 3; ++c)
+        for (uint32_t i = 0; i < 16; ++i)
+            t.word[c][i] = (168u - 4u * i) << 16 | kMhz[c][i];
+    const uint32_t start[3] = {6u, 10u, 11u}, top[3] = {};
+    clk::Governor gov;
+    gov.begin(start, top, 0u);
+    gov.limit(limit, t);
+    safety::Reading r = cool();
+    r.fast = true;
+    Ran ran = {0u, 9999u, 0, 0, {}};
+    double die = 45000, last[3] = {};
+    for (uint32_t ms = 100u; ms <= seconds * 1000u; ms += 100u) {
+        double rise = others;
+        for (uint32_t c = 0; c < 3; ++c) {
+            const double volt = (t.word[c][gov.row(c)] >> 16) * 0.00625;
+            rise += (c == 0u   ? 4000.0
+                     : c == 1u ? 8250.0
+                               : 2750.0) *
+                    t.mhz(c, gov.row(c)) / 1000.0 * volt * volt * heat / 100.0;
+        }
+        r.board_mc = 40000 + static_cast<int32_t>(ms < 100000u ? ms / 25u : 4000u);
+        die += (r.board_mc + rise - die) * 0.1; /* a second */
+        r.now_ms = r.at_ms = ms;
+        r.soc_mc = static_cast<int32_t>(die);
+        for (uint32_t i = 0; i < 8; ++i)
+            r.cpu_mc[i] = r.soc_mc + (i < 4u ? 0 : small_offset);
+        gov.step(r, 7u);
+        for (uint32_t c = 0; c < 3; ++c) {
+            if (ms > 60000u && last[c] != gov.row(c)) ++ran.late_changes;
+            last[c] = gov.row(c);
+        }
+        if (r.soc_mc > ran.hottest) ran.hottest = r.soc_mc;
+        if (ms > 30000u && t.mhz(0u, gov.row(0)) < ran.least_small) ran.least_small = t.mhz(0u, gov.row(0));
+    }
+    ran.end = r.soc_mc;
+    for (uint32_t c = 0; c < 3; ++c)
+        ran.rows[c] = gov.row(c);
+    return ran;
+}
+static void limits() {
+    for (const int32_t limit : {0, 82000, 84000})
+        for (const uint32_t heat : {100u, 130u, 160u, 200u}) {
+            const Ran a = busy(limit, heat, 600u);
+            if (std::getenv("SHOW"))
+                std::printf(
+                    "limit %d heat %u%%: %u %u %u MHz, %d at the end, %d most, small %u, %u changes\n", limit,
+                    heat, kMhz[0][a.rows[0]], kMhz[1][a.rows[1]], kMhz[2][a.rows[2]], a.end, a.hottest,
+                    a.least_small, a.late_changes);
+            if (limit == 0) continue;
+            CHECK(a.hottest < 88000);
+            CHECK(a.least_small == 2000u);
+            CHECK(a.late_changes <= 60u);
+        }
+    /* The small cores' own sensors are the hottest: they give way only once the big ones are at their start rows. */
+    const Ran own = busy(82000, 200u, 600u, 6000);
+    CHECK(own.hottest < 92000);
+    /* Something else heats the chip by 25 C: the big cores go, the small ones stay where they got to. */
+    const Ran others = busy(82000, 100u, 600u, -8000, 25000);
+    if (std::getenv("SHOW"))
+        std::printf("others: rows %u %u %u, %d most, %d end, small %u\n", others.rows[0], others.rows[1],
+                    others.rows[2], others.hottest, others.end, others.least_small);
+    CHECK(others.least_small >= 1900u && others.rows[1] == 10u && others.rows[2] == 11u &&
+          others.hottest < 88000);
+}
+
 static void tables() {
     reset();
     clk::start();
@@ -326,6 +401,13 @@ static void tables() {
                  g_regs[kSram + CLOCK_NOW(2u)] = 8u;
     });
     refused([] { put64(CORES_PA + 8u * CH_CSRAM_PA, 0u); });
+    /* Asked to be fast, whatever it says that it is. */
+    reset();
+    put64(CORES_PA + 8u * CH_CLUSTERS, 2u);
+    g_regs[kSram + CLOCK_WANTED(2u)] = 8u;
+    g_regs[kSram + CLOCK_NOW(2u)] = 15u;
+    clk::start();
+    CHECK(!g_thread && !g_driver && are(6u, 10u, 8u) && g_log.find("not announced") != std::string::npos);
     /* Off without the argument. */
     reset();
     g_args = " ";
@@ -551,6 +633,7 @@ static void load() {
 int main() {
     load();
     governor();
+    limits();
     tables();
     driver();
     if (g_failures == 0) std::puts("ok");

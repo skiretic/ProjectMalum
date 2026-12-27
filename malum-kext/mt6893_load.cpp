@@ -10,6 +10,8 @@
  *   2  all clusters up, until something says "no further"
  *   3  all clusters up, for the whole time (also without a plan)
  *   4  1, then 2, then 3 for 300 s: about eleven minutes, malum_load=720
+ *   5  which limit gives the most work: each cluster alone at the top for 15 s, then all of them for 210 s with each of
+ *      kLimits, always from the start rows. About 13 minutes, malum_load=800. The results come at the very end.
  *
  * Every 5 s the log gets the temperatures, for another half minute after the end, and every 30 s how much each core has done
  * and its clock. The load needs malum_safety=1 with the whole fan, and ends by itself when must_end() says so, and when a
@@ -177,6 +179,119 @@ class Clocks {
     uint32_t khz_[8] = {}, wrong_ = 0u;
 };
 
+/* Plan 5. */
+class Comparison {
+  public:
+    bool step(const mt6893_clock::State &s, const mt6893_safety::Reading &r, uint32_t now) noexcept {
+        if (now - rest_ < kRestMs || __atomic_load_n(&g_known[0], __ATOMIC_ACQUIRE) == 0u) {
+            mt6893_clock::allow(0u);
+            from_ = now;
+            for (uint32_t i = 0u; i < 3u; ++i)
+                begun_[i] = late_[i] = rounds(i);
+            return true;
+        }
+        return part_ < 3u ? alone(s, r, now) : together(s, r, now);
+    }
+    void print() const noexcept {
+        for (uint32_t c = 0u; c < 3u; ++c)
+            klog("[MT6893-LOAD] RESULT cluster %u alone: %u MHz%s, chip %d C, %d mA\n", c, alone_[c].mhz,
+                 alone_[c].top ? ", held for 15 s" : ", NOT THE TOP", degrees(alone_[c].mc), alone_[c].ma);
+        for (uint32_t i = 0u; i < kLegs; ++i) {
+            const Leg &l = legs_[i];
+            if (l.looks == 0u) continue;
+            const auto mean = [&l](uint64_t sum) { return static_cast<uint32_t>(sum / l.looks); };
+            klog("[MT6893-LOAD] RESULT limit %d, %u s: A55 %llu, 3 A78 %llu, A78 %llu rounds; the last %u s: "
+                 "%llu, "
+                 "%llu, %llu\n",
+                 kLimits[i] / 1000, l.ms / 1000u, l.rounds[0], l.rounds[1], l.rounds[2], kLateMs / 1000u,
+                 l.late[0], l.late[1], l.late[2]);
+            klog("[MT6893-LOAD] RESULT limit %d: mean %u %u %u MHz, least %u %u %u after 60 s, %u changes, "
+                 "mean "
+                 "%u mA, A78 up to %d C, A55 %d, board %d to %d\n",
+                 kLimits[i] / 1000, mean(l.mhz[0]), mean(l.mhz[1]), mean(l.mhz[2]), l.least[0], l.least[1],
+                 l.least[2], l.changes, mean(l.ma), degrees(l.big), degrees(l.little), degrees(l.board_from),
+                 degrees(l.board));
+        }
+    }
+
+  private:
+    static constexpr uint32_t kRestMs = 5000u, kAloneMs = 15000u, kLegMs = 210000u, kLateMs = 120000u;
+    static constexpr uint32_t kSettledMs = 3000u, kLegs = 3u;
+    /* 0: as without malum_cpu_c. */
+    static constexpr int32_t kLimits[kLegs] = {0, 82000, 84000};
+    struct Alone {
+        uint32_t mhz;
+        bool top;
+        int32_t mc, ma;
+    };
+    struct Leg {
+        uint32_t looks, ms, changes, least[3], last[3];
+        uint64_t rounds[3], late[3], mhz[3], ma;
+        int32_t big, little, board_from, board;
+    };
+    static uint64_t rounds(uint32_t cluster) noexcept {
+        uint64_t n = 0u;
+        for (uint32_t i = cluster == 0u   ? 0u
+                          : cluster == 1u ? 4u
+                                          : 7u;
+             i < (cluster == 0u   ? 4u
+                  : cluster == 1u ? 7u
+                                  : 8u);
+             ++i)
+            n += __atomic_load_n(&g_work[i], __ATOMIC_RELAXED);
+        return n;
+    }
+    void next(uint32_t now) noexcept {
+        ++part_;
+        rest_ = now;
+        top_ = 0u;
+        mt6893_clock::allow(0u);
+    }
+    bool alone(const mt6893_clock::State &s, const mt6893_safety::Reading &r, uint32_t now) noexcept {
+        mt6893_clock::allow(1u << part_);
+        Alone &a = alone_[part_];
+        if (s.mhz[part_] > a.mhz) a.mhz = s.mhz[part_];
+        if (r.soc_mc > a.mc) a.mc = r.soc_mc;
+        if (-r.ma > a.ma) a.ma = -r.ma;
+        const bool top = s.at_top && now - from_ > kSettledMs;
+        if (!top) top_ = 0u;
+        if (top && top_ == 0u) top_ = now;
+        a.top = top && now - top_ >= kAloneMs;
+        if (a.top || now - from_ >= 3u * kAloneMs) next(now);
+        return true;
+    }
+    bool together(const mt6893_clock::State &s, const mt6893_safety::Reading &r, uint32_t now) noexcept {
+        Leg &l = legs_[part_ - 3u];
+        mt6893_clock::limit(kLimits[part_ - 3u]);
+        mt6893_clock::allow(7u);
+        l.ms = now - from_;
+        for (uint32_t i = 0u; i < 3u; ++i) {
+            if (l.ms <= kLegMs - kLateMs) late_[i] = rounds(i);
+            l.rounds[i] = rounds(i) - begun_[i];
+            l.late[i] = rounds(i) - late_[i];
+            l.mhz[i] += s.mhz[i];
+            if (l.looks != 0u && s.mhz[i] != l.last[i]) ++l.changes;
+            l.last[i] = s.mhz[i];
+            if (l.ms >= 60000u && (l.least[i] == 0u || s.mhz[i] < l.least[i])) l.least[i] = s.mhz[i];
+        }
+        if (l.looks++ == 0u) l.board_from = r.board_mc;
+        if (r.ma < 0) l.ma += static_cast<uint32_t>(-r.ma);
+        l.board = r.board_mc;
+        for (uint32_t i = 0u; i < 8u; ++i) {
+            int32_t &most = i < 4u ? l.big : l.little;
+            if (r.cpu_mc[i] > most) most = r.cpu_mc[i];
+        }
+        if (l.ms < kLegMs) return true;
+        next(now);
+        return part_ < 3u + kLegs;
+    }
+
+    uint32_t part_ = 0u, rest_ = 0u, from_ = 0u, top_ = 0u;
+    uint64_t begun_[3] = {}, late_[3] = {};
+    Alone alone_[3] = {};
+    Leg legs_[kLegs] = {};
+};
+
 /* Which clusters may go up now. Plan 4 is the plans 1 to 3, one after the other. */
 class Plan {
   public:
@@ -259,6 +374,8 @@ void conduct(void *) noexcept {
     uint64_t before[8] = {};
     Clocks clocks;
     Plan plan(g_plan);
+    static Comparison comparison; /* too large for the stack */
+    const uint32_t log_every = g_plan == 5u ? 3u * kLogMs : kLogMs;
     int32_t hottest = 0, board = 0, least_mv = INT32_MAX, most_ma = 0;
     uint32_t log_at = 0u, work_at = kWorkMs, work_from = 0u, fan = 0u, battery_ms = 0u;
     while (!why && elapsed() < g_seconds * 1000u) {
@@ -280,14 +397,14 @@ void conduct(void *) noexcept {
         if (now >= log_at || why) {
             print(r, now / 1000u, true);
             clocks.print();
-            log_at += kLogMs;
+            log_at += log_every;
         }
         if (now >= work_at) {
             print_work(before, now - work_from);
             work_from = now;
             work_at += kWorkMs;
         }
-        if (clocks_run && !why && !plan.step(s, now)) break;
+        if (clocks_run && !why && !(g_plan == 5u ? comparison.step(s, r, now) : plan.step(s, now))) break;
         kpi_IOSleep(250u);
     }
     const uint32_t ran = elapsed();
@@ -306,6 +423,7 @@ void conduct(void *) noexcept {
         kpi_IOSleep(kLogMs);
         print(mt6893_safety::last_reading(), elapsed() / 1000u, false);
     }
+    if (g_plan == 5u) comparison.print();
     klog("[MT6893-LOAD] end, %u threads still running\n", __atomic_load_n(&g_working, __ATOMIC_ACQUIRE));
 }
 

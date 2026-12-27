@@ -28,5 +28,7 @@ struct State {
 State state() noexcept;
 /* Clusters that may leave their start rows, one bit each. All of them, unless somebody says otherwise. */
 void allow(uint32_t clusters) noexcept;
+/* The temperature that the big cores may hold, malum_cpu_c. 0: up only below 70 C and down from 80 C, all together. */
+void limit(int32_t mc) noexcept;
 
 } // namespace malum::mt6893_clock
