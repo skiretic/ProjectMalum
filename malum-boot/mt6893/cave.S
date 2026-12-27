@@ -4,7 +4,7 @@
 #define THREAD_PREEMPTION 416           /* the thread's count of disable_preemption, as in lck_ticket_lock */
     .text
     .global el1_hvc, gic_bpr0, gic_igrpen0, ramlog_init, ramlog_tr0, ramlog_td0, ramlog_rr0, ramlog_rd0, wdt_switch
-    .global console_both, message_unknown, message_name, message_crumb
+    .global console_both, clear_hook, screen_test_text, message_unknown, message_name, message_crumb
 
 /* Answers one HVC. A per-site stub saved x30 at [sp]; [sp, #8] is free. Changes x0 only and keeps the
  * flags, as the EL2 stub does. */
@@ -188,6 +188,7 @@ wdt_switch:
     b.lo    1b
     cmp     x7, #RL_TEST_PANIC
     b.eq    7f
+    b.hi    1b                          /* screen.c's */
     mrs     x7, tpidr_el1               /* the harder case: preemption is off, but timer ticks go on */
     ldr     w6, [x7, #THREAD_PREEMPTION]
     add     w6, w6, #1
@@ -199,6 +200,8 @@ wdt_switch:
 7:  adr     x0, 8f
     bl      panic
 8:  .asciz  "deliberate panic (pack.py --test)"
+screen_test_text:
+    .asciz  "deliberate panic in the console (pack.py --test)"
     .balign 4
 
 /* The kernel sends its console to the serial port or to the screen. In place of the branch from serial_putc_options to
@@ -208,3 +211,10 @@ console_both:
     bl      serial_putc_body
     ldp     x0, x30, [sp], #16
     b       vcputc_options
+
+/* In place of gc_enable's PACIBSP. */
+clear_hook:
+    stp     x0, x30, [sp, #-16]!
+    bl      screen_cleared
+    ldp     x0, x30, [sp], #16
+    b       clear_hook_back

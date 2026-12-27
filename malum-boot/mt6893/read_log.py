@@ -13,7 +13,7 @@ else:
     fd = os.open("/dev/mem", os.O_RDONLY | os.O_SYNC)
     with mmap.mmap(fd, LOG_SIZE + TRACE_SIZE, mmap.MAP_SHARED, mmap.PROT_READ, offset=LOG_PA) as memory:
         raw = memory[:]
-TEXT, TAIL = 0x100, 0x4000  # ramlog.h
+TEXT, TAIL = 0x180, 0x4000  # ramlog.h
 magic, count, size, beats, _, wdt, _, last, kicks, start, test, test_at, alive, hz, disp, _, checks, frames, \
     frame_at, scanout, kicked, unknown, rewritten, crumbs = struct.unpack_from("<24Q", raw)
 if (magic ^ LOG_MAGIC).bit_count() > 4:
@@ -34,6 +34,14 @@ if start and hz:
     if test:
         print(f"--- test {test} at {(test_at - start) / hz:.1f} s" + (f", hang seen until {(alive - start) / hz:.1f} s" if alive else ""))
 
+panel, panel_va, _, _, _, _, full, full_ticks, full_max, cells, cell_ticks, cell_max, scrolls, scroll_ticks = \
+    struct.unpack_from("<14Q", raw, 0x100)
+if panel and panel_va and full and cells and hz:  # screen.c
+    ms = 1000 / hz
+    print(f"--- landscape: {full} full copies to the panel, {full_ticks / full * ms:.2f} ms each, at most {full_max * ms:.2f} ms; "
+          f"{cells} characters, {cell_ticks / cells * ms * 1000:.1f} us each, at most {cell_max * ms * 1000:.0f} us; "
+          f"{scrolls} scrolls, {scroll_ticks / max(scrolls, 1) * ms:.2f} ms each; "
+          f"{(full_ticks + cell_ticks + scroll_ticks) / hz:.2f} s in all")
 print(f"--- EL1 shim: {rewritten} code pages rewritten, {unknown} unknown instructions, {crumbs} other messages")
 if unknown:
     print("--- unknown:", *(f"{insn:#010x}" for insn in struct.unpack_from("<16I", raw, 0xC0) if insn))

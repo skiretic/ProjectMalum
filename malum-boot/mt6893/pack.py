@@ -37,10 +37,11 @@ TRACE_VA = 0xFFFFFE000AD8E000  # el1_only.py TRACE_RING_VA
 RTC_PA, RTC_SIZE = 0x2000F8000, 0x4000
 # The middle one of the bootloader's three framebuffers. The device's Linux device tree reserves them, so neither Linux
 # nor macOS puts anything there. The bootloader clears it at a reset.
-FB_PA, FB_SIZE, FB_WIDTH, FB_HEIGHT, FB_PITCH = 0x7E7A0000, 0x3F0000, 750, 1334, 3008
-SCREENS = ("off", "pattern", "console")  # loader.c SCREEN_*
+PANEL_PA, PANEL_SIZE = 0x7E7A0000, 0x3F0000
+PICTURE_SIZE = 5376 * 750  # screen.h: the landscape picture that the kernel draws and screen.c copies to the panel
+SCREENS = ("off", "pattern", "console", "portrait")  # loader.c SCREEN_*
 QEMU_WDT_PA = 0x2000FC000  # where the QEMU build writes instead of watchdog registers
-TESTS = {"none": 0, "hang": 1, "panic": 2}  # ramlog.h RL_TEST_*
+TESTS = {"none": 0, "hang": 1, "panic": 2, "panic-console": 3}  # ramlog.h RL_TEST_*
 LOG_MAGIC = 0x474F4C3339383654
 DOWNLOADS = Path(os.environ.get("MALUM_DOWNLOADS_DIR", "build/downloads/macos27-27.3.1-26C91"))
 
@@ -158,6 +159,16 @@ def device_tree(raw: bytes, t: Target, tc_size: int, rd_size: int, root_system: 
     return dt.serialize()
 
 
+def place_picture(rd_size: int) -> tuple[int, int]:
+    """Where the picture goes, and the end of the memory that the kernel keeps out of its free pages. The picture is
+    inside it, after the RAM disk, so the kernel maps it, cacheable, and gives it to nobody."""
+    picture = (RD_PA + rd_size + 0x3FFF) & ~0x3FFF
+    top = (picture + PICTURE_SIZE + 0x3FFFFF) & ~0x3FFFFF
+    if top > PHYS_BASE + MEM_SIZE - PANIC_SIZE or picture < PANEL_PA + PANEL_SIZE and PANEL_PA < top:
+        raise SystemExit("no room for the RAM disk and the screen")
+    return picture, top
+
+
 def boot_args(dt_size: int, top: int, extra: str) -> bytes:
     ba = bytearray(0x1000)
     struct.pack_into("<HHIQQQQ", ba, 0, 2, 2, 0, VIRT_BASE, PHYS_BASE, MEM_SIZE - PANIC_SIZE, top)
@@ -184,9 +195,9 @@ def build_loader(t: Target, image_size: int, trace: bool) -> bytes:
                           if trace else []),
                         f"-DLOG_PA={LOG_PA:#x}UL", f"-DLOG_SIZE={LOG_SIZE:#x}UL",
                         f"-DRTC_PA={RTC_PA:#x}UL", f"-DRTC_SIZE={RTC_SIZE:#x}UL", f"-DIMAGE_SIZE={image_size:#x}",
-                        f"-DFB_PA={FB_PA:#x}UL", f"-DFB_SIZE={FB_SIZE:#x}", f"-DFB_WIDTH={FB_WIDTH}",
-                        f"-DFB_HEIGHT={FB_HEIGHT}", f"-DFB_PITCH={FB_PITCH}",
-                        "-Wl,--build-id=none,-no-pie,--no-warn-rwx-segments", f"-Wl,-T,{lds}", str(HERE / "loader.S"), str(HERE / "loader.c"),
+                        f"-DPANEL_PA={PANEL_PA:#x}UL",
+                        "-Wl,--build-id=none,-no-pie,--no-warn-rwx-segments", f"-Wl,-T,{lds}",
+                        *[str(HERE / name) for name in ("loader.S", "loader.c", "rotate.c")],
                         "-o", str(elf)], check=True)
         subprocess.run([prefix + "objcopy", "-O", "binary", str(elf), str(raw)], check=True)
         blob = raw.read_bytes()
@@ -205,10 +216,12 @@ def main() -> None:
     ap.add_argument("--trace", action="store_true", help="for an el1_only.py --trace kernel")
     ap.add_argument("--run-limit", type=int, default=300, metavar="SECONDS",
                     help="reset the device this long after the loader started, healthy or not (default 300, 31 or more)")
-    ap.add_argument("--test", default="none", metavar="hang:SECONDS|panic:SECONDS",
-                    help="break the kernel on purpose after this time, to test the watchdog")
+    ap.add_argument("--test", default="none", metavar="hang:SECONDS|panic:SECONDS|panic-console:SECONDS",
+                    help="break the kernel on purpose after this time, to test the watchdog, or the console after a panic "
+                    "that interrupts it")
     ap.add_argument("--screen", choices=SCREENS, default="console",
-                    help="what to show if Linux left its display running: a test pattern, or the console (default)")
+                    help="what to show if Linux left its display running: the console in landscape (default), the same in "
+                    "portrait, drawn straight to the panel, or a test pattern")
     ap.add_argument("--usb", type=Path, metavar="JSON",
                     help="usb.json of build_mt6893_kext.py: let macOS drive the USB port (not for QEMU)")
     ap.add_argument("--extra-args", default="")
@@ -217,7 +230,7 @@ def main() -> None:
     t = TARGETS[a.target]
     test, _, test_s = a.test.partition(":")
     if test not in TESTS or (test != "none") != test_s.isdigit():
-        ap.error("--test takes hang:SECONDS or panic:SECONDS")
+        ap.error("--test takes hang:SECONDS, panic:SECONDS or panic-console:SECONDS")
     if not 31 <= a.run_limit <= 86400:
         ap.error("--run-limit takes 31 to 86400 seconds")
     if bool(a.ramdisk) == bool(a.root):
@@ -235,7 +248,7 @@ def main() -> None:
                      int(json.loads(a.usb.read_text())["msi_frame_va"], 0) if a.usb else None)
     if len(dt) > BA_PA - DT_PA:
         raise SystemExit("the device tree does not fit its place")
-    top = ((RD_PA + len(rd)) + 0x3FFFFF) & ~0x3FFFFF
+    picture, top = place_picture(len(rd))
     # malum_pci: the kext's PCIe bridge for USB steps aside for the machine's own.
     ba = boot_args(len(dt), top, f"{'rd=md0 ' if rd else ''}{'malum_pci=1 ' if t.pcie else ''}{a.extra_args}")
     kc += bytes(parse_macho_vm_span(kc) - len(kc))
@@ -246,9 +259,9 @@ def main() -> None:
         layout.append((at, dest, len(data)))
         at += (len(data) + 0xFFF) & ~0xFFF
     loader = build_loader(t, at, a.trace)
-    table = struct.pack("<9Q", LOG_MAGIC, KC_PA + KERNEL_ENTRY - KC_VIRT, BA_PA, len(layout),
+    table = struct.pack("<11Q", LOG_MAGIC, KC_PA + KERNEL_ENTRY - KC_VIRT, BA_PA, len(layout),
                         a.run_limit, TESTS[test], int(test_s or 0), int(time.time()),
-                        SCREENS.index(a.screen))
+                        SCREENS.index(a.screen), picture, VIRT_BASE + picture - PHYS_BASE)
     table += b"".join(struct.pack("<3Q", *p) for p in layout)
     if len(loader) + len(table) > head:
         raise SystemExit("the loader is too large")
