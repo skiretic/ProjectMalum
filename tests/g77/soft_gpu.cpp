@@ -2,6 +2,7 @@
 #include "mfv9_private.h"
 #include "nir_exec.h"
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstdarg>
 
