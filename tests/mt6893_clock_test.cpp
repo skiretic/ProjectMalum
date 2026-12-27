@@ -57,7 +57,8 @@ safety::Reading g_reading;
 bool g_up;
 const safety::ClockDriver *g_driver;
 void (*g_thread)(void *);
-std::function<bool()> g_every; /* at each sleep: false ends the thread */
+std::function<void()> g_in_reading; /* while the thread looks at the temperatures */
+std::function<bool()> g_every;      /* at each sleep: false ends the thread */
 std::jmp_buf g_out;
 
 constexpr uint32_t kMhz[3][16] = {
@@ -99,6 +100,7 @@ void reset(uint32_t mask = 0xFFu) {
     g_driver = nullptr;
     g_thread = nullptr;
     g_every = nullptr;
+    g_in_reading = nullptr;
     clk::g = {};
     put64(CORES_PA + 8u * CH_MAGIC, CORES_MAGIC);
     put64(CORES_PA + 8u * CH_MASK, mask);
@@ -139,6 +141,7 @@ void run_thread(std::function<bool()> every) {
 namespace malum {
 namespace mt6893_safety {
 Reading last_reading() noexcept {
+    if (const auto meanwhile = model::g_in_reading) meanwhile();
     Reading r = model::g_reading;
     r.now_ms = static_cast<uint32_t>(model::g_now_us / 1000u);
     if (r.at_ms == 0u) r.at_ms = r.now_ms - r.now_ms % 100u; /* 0: a watcher that is on time */
@@ -472,6 +475,23 @@ static void driver() {
             run_thread([&] { return g_now_us < 60000000u; });
             CHECK(writes >= at && are(6u, 10u, 11u));
         }
+
+    /* The clocks are taken back while the thread is between its look at the temperatures and its writes: after that it
+     * must not ask for a fast row even once. In a panic its core may be stopped right there. */
+    for (const char *mode : {" malum_cpu=1 ", " malum_cpu=2 "}) {
+        reset();
+        g_args = mode;
+        clk::start();
+        run_thread([&] { return g_now_us < 40000000u; });
+        CHECK(clk::state().at_top);
+        g_in_reading = [] {
+            g_in_reading = nullptr;
+            malum_mt6893_panicked();
+            g_write = [](uint64_t, uint32_t) { CHECK(!"a request after the clocks were taken back"); };
+        };
+        run_thread([&] { return false; });
+        CHECK(noted() == CORE_ROWS(clk::g.start[0], clk::g.start[1], clk::g.start[2], 1u));
+    }
 
     /* Without a firmware: the same decisions, no write. */
     reset();

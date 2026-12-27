@@ -125,6 +125,8 @@ void run(void *) noexcept {
         const Why why = g.governor.step(r, allowed);
         for (uint32_t c = 0u; c < kClusters; ++c) {
             const uint32_t row = g.governor.row(c);
+            /* Not after to_start_rows(): in a panic this core may be stopped before it can take the row back. */
+            if (get(g.latched) != 0u) break;
             if ((g.clusters >> c & 1u) == 0u || row == get(g.asked[c])) continue;
             ask(c, row);
             pending = true;
