@@ -26,6 +26,8 @@ enum {
     RV_IN_ZERO, /* (0, 0, 0, 0) */
     RV_IN_SQR,  /* coverage of a square */
     RV_IN_CIR,  /* coverage of a circle */
+    RV_IN_SUP,  /* supercircle_image: coverage of a corner with continuous curvature */
+    RV_IN_SCF,  /* supercircle_field_image: the distance from its edge */
     RV_IN_RRG,  /* rr_gaussian_image: shadow of a rounded rectangle */
     RV_IN_REF,  /* rect_field_image: max(|x|, |y|) - 1 */
     RV_IN_RSD,  /* rect_sdf_image: (distance, normal.xy, 1) */
@@ -33,7 +35,9 @@ enum {
 };
 #define RV_IN_TEXTURED(x) ((x) >= RV_IN_SRC && (x) <= RV_IN_LAST_TEXTURED)
 /* inputs with parameters in the shader's image_arg */
-#define RV_IN_HAS_ARG(x) ((x) == RV_IN_RRG || (x) == RV_IN_RSD || (x) == RV_IN_DFR || (x) == RV_IN_DFA)
+#define RV_IN_HAS_ARG(x)                                                                                     \
+    ((x) == RV_IN_SUP || (x) == RV_IN_SCF || (x) == RV_IN_RRG || (x) == RV_IN_RSD || (x) == RV_IN_DFR ||     \
+     (x) == RV_IN_DFA)
 
 /* CA::OGL::ImageFunction. The generic shader selects an input by number, a specialized one by name. */
 static const struct {
@@ -47,7 +51,7 @@ static const struct {
     {23, "clr", RV_IN_ZERO}, {24, "red", RV_IN_RED},  {25, "alp", RV_IN_ALP},  {32, "inv", RV_IN_INV},
     {33, "sa1", RV_IN_AAA1}, {34, "sr1", RV_IN_RRR1}, {35, "srg", RV_IN_RRRG}, {37, "wht", RV_IN_WHT},
     {38, "grn", RV_IN_GRN},  {39, "blu", RV_IN_BLU},  {42, "dst", RV_IN_DST},  {46, "dfr", RV_IN_DFR},
-    {47, "dfa", RV_IN_DFA},
+    {47, "dfa", RV_IN_DFA},  {11, "sup", RV_IN_SUP},  {18, "scf", RV_IN_SCF},
 };
 
 /* RV_IN_NONE: an input the built-in renderer does not know */
