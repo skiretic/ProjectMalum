@@ -203,20 +203,20 @@ second and none damaged. Nothing has used them in the desktop yet. `pack.py` add
 
 The table is `kControls` in `mt6893_pad_proto.hpp`. Directions are right for the device in landscape, A/B/X/Y on the right, if the
 picture is upright that way, whether a display driver or macOS turned it. `malum_rotate=90` is for the panel's own
-portrait picture. `malum_pad=0` turns the driver off. `malum_pad_log=1` prints what is pressed, for tests; otherwise no input is logged.
+portrait picture. `malum_pad=1` turns the driver on. `malum_pad_log=1` prints what is pressed, for tests; otherwise no input is logged.
 `malum_input_guide=1` leads through a test of a USB keyboard and the pad in large letters on the panel, and logs the result;
 `malum_input_guide=2` does the same for the volume keys, the touchscreen and the pad's directions.
-To play them to macOS in QEMU, pack with `--target qemu --pad-test` and see `tests/mt6893_pad_feed.py`.
+The drivers that it tests must be turned on as well. To play them to macOS in QEMU, pack with `--target qemu --pad-test` and see `tests/mt6893_pad_feed.py`.
 
 The touchscreen, a Hynitron CST3xx on I2C0, is a digitizer for one finger. It has not run on the device yet: tested against a model of the chip and its
 bus, and in QEMU with frames made for the test. A tap clicks,
 moving the finger drags, resting it for 0.6 s is a secondary click. The driver polls: it looks at the chip's signal every 8 ms
 and uses the bus only if there is one, while a finger is down, and ten times a second. It resets the chip and sends it nothing but
 the few commands of `write_allowed()` in `mt6893_touch_proto.hpp`. It relies on Linux for the chip's supply and the bus timing.
-`malum_touch=0` turns it off, `malum_touch=2` makes it a mouse with absolute positions, `malum_rotate` is shared with the pad,
+`malum_touch=1` turns it on, `malum_touch=2` too, but as a mouse with absolute positions, `malum_rotate` is shared with the pad,
 `malum_touch_log=1` prints touches.
 
-The volume keys are a consumer control device, polled on the keypad block (`malum_buttons=0`, `malum_buttons_log=1`). The power
+The volume keys are a consumer control device, polled on the keypad block (`malum_buttons=1` turns them on, `malum_buttons_log=1` prints them). The power
 key is not read: it is behind the power chip.
 
 The USB-C port works as a USB 2.0 host with Apple's `AppleUSBXHCIPCI`, which finds the controller behind an emulated PCIe

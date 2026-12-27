@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
 """Play the Retroid Pocket 4 Pro's gamepad to macOS in QEMU: not a unit test.
 
-usage: mt6893_pad_feed.py SOCKET [touch], for an image of pack.py --target qemu --pad-test --extra-args malum_pad_log=1 (or
-"malum_touch_log=1 malum_buttons_log=1") and
+usage: mt6893_pad_feed.py SOCKET [touch], for an image of pack.py --target qemu --pad-test --extra-args
+"malum_pad=1 malum_pad_log=1" (for touch "malum_pad=1 malum_touch=1 malum_touch_log=1 malum_buttons=1
+malum_buttons_log=1") and
 qemu-system-aarch64 ... -serial unix:SOCKET,server,nowait
 
 Says "ready" until macOS sends the set-up command, then uses every control once, with bytes lost on the way, and goes

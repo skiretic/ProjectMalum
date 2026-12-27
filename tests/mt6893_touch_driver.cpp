@@ -196,6 +196,7 @@ void write(uint64_t pa, uint32_t value) {
 
 void set_up() {
     g = State{};
+    g.args = {{"malum_touch", 1}, {"malum_buttons", 1}};
     g_log.clear();
     mt6893_touch::g_counts = {};
     std::memset(g_ram, 0, sizeof(g_ram));
@@ -390,7 +391,7 @@ int main() {
                                             [] { g.regs[kI2c + 0x20u] = 0u; },
                                             [] { g.regs[kGpio + 0x490u] = 0u; },
                                             [] { g.regs[kGpio + 0x320u] = 1u << 16; },
-                                            [] { g.args["malum_touch"] = 0; }};
+                                            [] { g.args.erase("malum_touch"); }};
     for (const auto &breaks : broken) {
         set_up();
         breaks();
@@ -423,7 +424,7 @@ int main() {
     CHECK(!buttons(1000u) && reg(kKeypad + 0x24u) == 1u && reg(kKeypad + 0x18u) == 0x400u &&
           g.reports.empty());
     set_up();
-    g.args["malum_buttons"] = 0;
+    g.args.erase("malum_buttons");
     CHECK(buttons(1000u) && !g.published);
     return 0;
 }

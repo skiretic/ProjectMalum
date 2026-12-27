@@ -8,7 +8,7 @@
  * chip's supply (a regulator behind I2C5, always on there), the I2C clock source and bus timing (100 kHz), the function
  * and strength of the bus's pins. Only the bytes of write_allowed() are ever sent to the chip.
  *
- * Boot-args: malum_touch=0 leaves it alone, malum_touch=2 reports a mouse with absolute positions instead of a
+ * Boot-args: malum_touch=1 turns it on, malum_touch=2 as well, but it then reports a mouse with absolute positions instead of a
  * digitizer, malum_rotate as for the gamepad, malum_touch_log=1 prints touches, for tests: without it none is ever
  * logged.
  *
@@ -354,7 +354,7 @@ void run(uint32_t quarters, bool log) noexcept {
 
 void thread(void *) noexcept {
     const uint32_t quarters = mt6893_hid::picture_quarters();
-    const bool tablet = mt6893_hid::number_arg("malum_touch", 1) == 2;
+    const bool tablet = mt6893_hid::number_arg("malum_touch", 0) == 2;
     if (!g_test_source) {
         klog("[MT6893-TOUCH] switching on I2C0\n"); /* the last line if that hangs */
         if (!g_pins.open() || !g_bus.open() || !start_chip()) {
@@ -410,8 +410,8 @@ void start() noexcept {
     }
     if (!g_provider) {
         klog("[MT6893-TOUCH] off: not in the device tree\n");
-    } else if (mt6893_hid::number_arg("malum_touch", 1) == 0) {
-        klog("[MT6893-TOUCH] off (malum_touch=0)\n");
+    } else if (mt6893_hid::number_arg("malum_touch", 0) == 0) {
+        klog("[MT6893-TOUCH] off (malum_touch=1 turns it on)\n");
     } else if (!kpi_IOCreateThread(thread, nullptr)) {
         klog("[MT6893-TOUCH] no thread\n");
     }
