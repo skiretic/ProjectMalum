@@ -2,7 +2,12 @@
 /* Whether something is plugged into the 3.5 mm jack. The jack and the speakers' amplifiers hang on the same headphone buffer
  * of the MT6359, and nothing in the hardware switches the speakers off for headphones: mt6893_audio_path.hpp does, by
  * looking here at every tick. The power chip debounces the contact itself. Its two interrupts and the detection of
- * the plug's kind (a headset's microphone and buttons) are not used. */
+ * the plug's kind (a headset's microphone and buttons) are not used.
+ *
+ * The state register holds the answer twice. Bits 1 and 0 follow the contact. Bits 7 and 6 are the debounced answer, and
+ * they stay at the first change until somebody acknowledges it: on the handheld, five plugs pulled out after that did not
+ * move them. So "empty" is only what both say, and if they differ for a while, Watch acknowledges the change, and if
+ * that does not help, sets the detection up again. */
 
 #include <stdint.h>
 
@@ -14,18 +19,18 @@ enum class State : uint8_t { Empty, Plugged, Unknown };
 /* The boot argument malum_audio_jack. Ignore: as if it were always empty. Test: look and log, but the speakers never go on. */
 enum class Mode : uint32_t { Ignore, Follow, Test };
 
-inline constexpr uint16_t kStateRegister = 0x26BCu, kStateBits = 0x00C0u;
+inline constexpr uint16_t kStateRegister = 0x26BCu, kInterrupt = 0x26ACu, kInterruptStatus = 0x2334u;
 
 inline constexpr State state_of(uint16_t value) noexcept {
     if (value == 0xFFFFu) return State::Unknown; /* nobody answers */
-    switch (value >> 6 & 3u) {
-    case 0u:
-        return State::Plugged;
-    case 3u:
-        return State::Empty;
-    default:
-        return State::Unknown;
-    }
+    if ((value & 0xFFu) == 0xFFu) return State::Empty;
+    return (value & 0xC0u) == 0u && (value & 3u) != 3u ? State::Plugged : State::Unknown;
+}
+
+/* The two answers differ: the debounced one is an old one. */
+inline constexpr bool is_old(uint16_t value) noexcept {
+    const uint16_t kept = value & 0xC0u;
+    return value != 0xFFFFu && ((kept == 0u && (value & 3u) == 3u) || (kept == 0xC0u && (value & 3u) != 3u));
 }
 
 /* Once, after codec::set_up(). It runs on the 32 kHz clock and stays on. */
@@ -48,6 +53,14 @@ inline constexpr CodecWrite kSetUp[] = {
     {0x268Cu, 0xFFFFu, 0x0067u, 0u},    {0x268Au, 0x0040u, 0x0040u, 0u}, /* on */
 };
 
+/* "Seen", for both interrupts: the chip clears its own bits 2 and 0 within a millisecond. */
+inline constexpr CodecWrite kAcknowledge[] = {
+    {kInterrupt, 0x0500u, 0x0500u, 1000u},
+    {kInterrupt, 0x0500u, 0x0000u, 0u},
+    {kInterruptStatus, 0xFFFFu, 0x0060u, 0u}, /* the two to clear, no other */
+};
+inline constexpr CodecWrite kOff[] = {{0x268Au, 0x0040u, 0x0000u, 0u}};
+
 /* The detection is on and as it was set up. Otherwise its answer means nothing. */
 inline constexpr CodecWrite kReady[] = {
     {0x268Au, 0x1443u, 0x0040u, 0u}, {0x268Cu, 0xFFFFu, 0x0067u, 0u}, {0x2528u, 0x3074u, 0x3004u, 0u},
@@ -55,5 +68,109 @@ inline constexpr CodecWrite kReady[] = {
 };
 /* The supply of a headset's microphone. Linux may leave it on; what it should be is not known, so it is only logged. */
 inline constexpr uint16_t kHeadsetSupply = 0x2528u;
+
+/* In ticks of 10 ms: how long the two answers may differ, the time for one repair to work, and the pause between later ones.
+ * After kMostRepairs without an effect the jack stays "not clear", and the speakers off, until the next start. */
+inline constexpr uint32_t kOldTicks = 5u, kRepairTicks = 20u, kPauseTicks = 100u, kMostRepairs = 6u;
+/* A test of the detection logs so many changes per start, then only those of the answer. */
+inline constexpr uint32_t kRawChanges = 100u;
+
+/* `Hw` as in mt6893_audio_path.hpp, and void say_jack(uint16_t state, uint16_t interrupt, uint16_t status, uint16_t kind,
+ * uint16_t control), which adds the time. */
+template <class Hw> class Watch {
+  public:
+    explicit constexpr Watch(Hw &hw) noexcept : hw_(hw) {}
+
+    /* Once, with the codec set up. */
+    bool set_up() noexcept { return hw_.jack_mode() == Mode::Ignore || all(kSetUp); }
+
+    /* At each start of the stream. Anything but a clear and steady "empty" keeps the speakers off. */
+    State begin() noexcept {
+        lines_ = old_ = repairs_ = 0u;
+        ready_ = is_ready();
+        for (uint32_t i = 0u; i < 5u; ++i) {
+            if (look() != State::Empty) return state_;
+            hw_.wait_us(1000u);
+        }
+        return state_;
+    }
+
+    /* At every tick. */
+    State follow() noexcept {
+        (void)look();
+        if (hw_.jack_mode() == Mode::Ignore) return state_;
+        if (!is_old(value_)) {
+            old_ = 0u;
+            if (state_ != State::Unknown) repairs_ = 0u;
+        } else if (repairs_ < kMostRepairs && ++old_ >= (repairs_ == 0u   ? kOldTicks
+                                                         : repairs_ == 1u ? kRepairTicks
+                                                                          : kPauseTicks)) {
+            old_ = 0u;
+            repair();
+        }
+        return state_;
+    }
+
+    State state() const noexcept { return state_; } /* as last seen */
+
+  private:
+    template <uint32_t n> bool all(const CodecWrite (&list)[n]) noexcept {
+        for (const CodecWrite &w : list) {
+            if (!hw_.pmic(w.reg, w.mask, w.value)) return false;
+            if (w.wait_us != 0u) hw_.wait_us(w.wait_us);
+        }
+        return true;
+    }
+
+    bool is_ready() noexcept {
+        if (hw_.jack_mode() == Mode::Ignore) return true;
+        for (const CodecWrite &w : kReady) {
+            uint16_t now = 0u;
+            if (hw_.pmic_read(w.reg, now) && (now & w.mask) == w.value) continue;
+            hw_.say("the plug detection is not as written", w.reg, now);
+            return false;
+        }
+        return true;
+    }
+
+    /* The first try is the short one. */
+    void repair() noexcept {
+        const bool whole = repairs_++ != 0u;
+        const bool good = (!whole || all(kOff)) && all(kAcknowledge) && (!whole || all(kSetUp));
+        if (whole) ready_ = is_ready();
+        hw_.say(!good   ? "the plug detection does not answer"
+                : whole ? "the plug detection is set up again"
+                        : "a change of the jack is acknowledged");
+        if (repairs_ == kMostRepairs) hw_.say("the plug detection is stuck: the speakers stay off");
+    }
+
+    State look() noexcept {
+        if (hw_.jack_mode() == Mode::Ignore) return state_ = State::Empty;
+        uint16_t value = 0xFFFFu;
+        if (!hw_.pmic_read(kStateRegister, value)) value = 0xFFFFu;
+        if (hw_.jack_mode() == Mode::Test) log_change(value);
+        value_ = value;
+        return state_ = ready_ ? state_of(value) : State::Unknown;
+    }
+
+    void log_change(uint16_t value) noexcept {
+        const bool raw = lines_ < kRawChanges;
+        if (seen_ && (raw ? value == logged_ : state_of(value) == state_of(logged_))) return;
+        seen_ = true;
+        logged_ = value;
+        uint16_t more[4] = {};
+        constexpr uint16_t kMore[4] = {kInterrupt, kInterruptStatus, 0x26BAu, 0x268Au};
+        for (uint32_t i = 0u; i < 4u; ++i)
+            if (!hw_.pmic_read(kMore[i], more[i])) more[i] = 0xFFFFu;
+        hw_.say_jack(value, more[0], more[1], more[2], more[3]);
+        if (raw && ++lines_ == kRawChanges) hw_.say("the jack: from now on only changes of the answer");
+    }
+
+    Hw &hw_;
+    uint32_t lines_ = 0u, old_ = 0u, repairs_ = 0u;
+    uint16_t value_ = 0xFFFFu, logged_ = 0u;
+    State state_ = State::Unknown;
+    bool ready_ = false, seen_ = false;
+};
 
 } // namespace malum::mt6893_audio::jack

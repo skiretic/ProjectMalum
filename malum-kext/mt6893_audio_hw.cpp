@@ -68,6 +68,11 @@ struct Kernel {
     void say(const char *what, uint32_t reg, uint32_t value) noexcept {
         klog("[MT6893-AUDIO] %s: register %#x reads %#x\n", what, reg, value);
     }
+    void say_jack(uint16_t state, uint16_t interrupt, uint16_t status, uint16_t kind,
+                  uint16_t control) noexcept {
+        klog("[MT6893-AUDIO] the jack at %u ms: 26bc=%x 26ac=%x 2334=%x 26ba=%x 268a=%x\n",
+             static_cast<uint32_t>(now_usec() / 1000u), state, interrupt, status, kind, control);
+    }
 
     MmioRegion regs[kBlocks] = {};
     uint8_t settings[mt6893_i2c::kTuningBytes] = {};

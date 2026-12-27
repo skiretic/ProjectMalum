@@ -183,6 +183,8 @@ template <class Out> class Runner {
     static constexpr uint32_t kAheadMs = 150u, kAhead = kRateHz / 1000u * kAheadMs;
     static constexpr uint32_t kDrainMs = 500u; /* longer than the ring and what is ahead */
     static constexpr uint32_t kHoldMs = 1000u; /* the jack must stay as wanted for so long */
+    /* If it is as wanted from the start, the step before has gone wrong. Then the text stays long enough to follow it. */
+    static constexpr uint32_t kUnmovedMs = 5000u;
 
     bool begin(bool record) noexcept {
         bool &on = record ? recording_ : playing_;
@@ -270,7 +272,8 @@ template <class Out> class Runner {
         const uint32_t level = static_cast<uint32_t>(static_cast<uint64_t>(cap_) * s.level / 4u);
         const jack::State first = out_.plug();
         jack::State last = first;
-        uint32_t changes = 0u, right_since = 0u, now_ms = 0u;
+        /* Also what happened since the step before looked. */
+        uint32_t changes = number != 1u && first != plug_, right_since = 0u, now_ms = 0u;
         uint64_t frames = 0u;
         bool right = false, done = false;
         late_ = peak_ = heard_ = 0u;
@@ -305,14 +308,15 @@ template <class Out> class Runner {
                 ++changes;
                 out_.say("AUDIO TEST: the jack is %s after %u ms\n", name_of(state), now_ms);
             }
-            last = state;
+            last = plug_ = state;
             if (state != s.want) {
                 right = false;
             } else if (!right) {
                 right = true;
                 right_since = now_ms;
             }
-            done = waits && s.want != jack::State::Unknown && right && now_ms - right_since >= kHoldMs;
+            done = waits && s.want != jack::State::Unknown && right &&
+                   now_ms - right_since >= (number == 1u || changes != 0u ? kHoldMs : kUnmovedMs);
             if (s.what == Do::Cut && now_ms >= 1000u) {
                 const bool ended = out_.quiesce();
                 out_.say(ended ? "AUDIO TEST: cut while the tone plays\n"
@@ -345,6 +349,10 @@ template <class Out> class Runner {
             out_.say("AUDIO TEST: MISSED, the jack should be %s\n", name_of(s.want));
             return false;
         }
+        if (waits && number != 1u && changes == 0u) {
+            out_.say("AUDIO TEST: NO CHANGE SEEN, the jack was %s before\n", name_of(s.want));
+            return false;
+        }
         return late_ == 0u && (waits || (changes == 0u && first == s.want));
     }
 
@@ -353,6 +361,7 @@ template <class Out> class Runner {
     const uint32_t cap_;
     uint64_t frame_ = 0u, sum_ = 0u;
     uint32_t gain_ = 0u, seen_ = 0u, written_ = 0u, late_ = 0u, peak_ = 0u, heard_ = 0u;
+    jack::State plug_ = jack::State::Unknown; /* at the end of the step before */
     bool playing_ = false, recording_ = false, dead_ = false;
 };
 

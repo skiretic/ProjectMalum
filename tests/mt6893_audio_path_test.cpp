@@ -11,6 +11,7 @@
 
 #define MALUM_HOST_TEST 1
 #include "mt6893_audio_capture.hpp"
+#include "mt6893_audio_jack_sim.hpp"
 #include "mt6893_audio_path.hpp"
 #include "mt6893_pmic.hpp"
 
@@ -41,6 +42,7 @@ static std::vector<uint8_t> made_up() {
     return t;
 }
 
+using mt6893_audio::jack::SimChip;
 enum class Fault { None, Pmic, Bus, PmicForGood, BusForGood, Standstill, Forbidden, StuckGain, DeafCodec };
 
 struct Model {
@@ -57,7 +59,8 @@ struct Model {
     Fault fault = Fault::None;
     bool confirmed = true, tuned = true, forbidden = false;
     jack::Mode mode = jack::Mode::Follow;
-    uint16_t jack = 0x00C0u;                   /* empty */
+    jack::SimChip jack{};
+    int jack_reads = -1;                       /* not what the chip says */
     std::vector<uint16_t> jack_answers;        /* before that one */
     uint32_t jack_writes = 0, jack_lost = ~0u; /* one write that does not arrive, and nobody says so */
     uint32_t edge[2] = {2, 1}, cycles[2] = {3, 3}, silent_lanes = 0; /* the link: where its counts change */
@@ -248,21 +251,21 @@ struct Model {
             if (jack_writes++ == jack_lost) return true;
         }
         codec[reg] = static_cast<uint16_t>((codec[reg] & ~mask) | value);
+        jack.written(reg, codec[reg]);
         if (reg == 0x1C9A) codec[0x1C9E] = value;
         watch();
         return true;
     }
     bool pmic_read(uint16_t reg, uint16_t &value) {
         if (strikes(Fault::Pmic, Fault::PmicForGood)) return false;
-        value = codec[reg];
+        value = jack.read(reg, codec[reg]);
         if (reg == mt6893_audio::jack::kStateRegister) {
             CHECK(mode != jack::Mode::Ignore);
-            uint16_t answer = jack;
+            if (jack_reads >= 0) value = static_cast<uint16_t>(jack_reads);
             if (!jack_answers.empty()) {
-                answer = jack_answers.front();
+                value = jack_answers.front();
                 jack_answers.erase(jack_answers.begin());
             }
-            value = answer == 0xFFFFu ? answer : static_cast<uint16_t>(answer | 0x5515u);
         }
         return true;
     }
@@ -289,6 +292,7 @@ struct Model {
         std::snprintf(line, sizeof(line), "%s: %#x %#x\n", what, reg, value);
         log += line;
     }
+    void say_jack(uint16_t state, uint16_t, uint16_t, uint16_t, uint16_t) { say("the jack", 0x26BC, state); }
     bool logged(const char *what) const { return log.find(what) != std::string::npos; }
 
     class Amplifier {
@@ -541,25 +545,24 @@ static uint32_t speaking(Model &m, Player &path, uint32_t ticks) {
 }
 
 static void headphones() {
-    constexpr uint16_t kPlugged = 0u, kEmpty = 0x00C0u;
     { /* there from the start, taken out, put in again */
         Model m;
-        m.jack = kPlugged;
+        m.jack = SimChip(true);
         Player path(m);
         CHECK(path.open() && path.start(kRing, kRingBytes) && !path.speaking());
         CHECK(speaking(m, path, 200) == 0u && path.level() == kGainFieldMax && m.ons == 0u);
-        m.jack = kEmpty;
-        CHECK(speaking(m, path, kEmptyTicks - 1u) == 0u); /* it may be a bad contact */
-        CHECK(speaking(m, path, 20) > 10u && path.level() == kGainFieldMax && m.ons == 2u);
-        m.jack = kPlugged;
+        m.jack.plug(false);
+        CHECK(speaking(m, path, kEmptyTicks + 4u) == 0u); /* it may be a bad contact */
+        CHECK(speaking(m, path, 60) > 30u && path.level() == kGainFieldMax && m.ons == 2u);
+        m.jack.plug(true);
         m.wait_us(10000u);
         CHECK(path.tick() && !m.amplifier_on() &&
               path.level() == 0u); /* at once, then the sound comes back */
         CHECK(speaking(m, path, 5) == 0u && path.level() == kGainFieldMax);
         for (int i = 0; i < 20; ++i) { /* a contact that comes and goes */
-            m.jack = kEmpty;
+            m.jack.plug(false);
             CHECK(speaking(m, path, kEmptyTicks - 2u) == 0u);
-            m.jack = kPlugged;
+            m.jack.plug(true);
             CHECK(speaking(m, path, 1) == 0u);
         }
         path.stop();
@@ -571,7 +574,7 @@ static void headphones() {
         Model m;
         Player path(m);
         CHECK(path.open() && path.start(kRing, kRingBytes) && speaking(m, path, 10) == 10u);
-        m.jack = unclear;
+        m.jack_reads = unclear;
         CHECK(speaking(m, path, 200) == 0u);
         CHECK(m.logged("the jack is not clear") && !m.logged("headphones:"));
     }
@@ -589,18 +592,18 @@ static void headphones() {
         CHECK(path.open() && path.start(kRing, kRingBytes) && speaking(m, path, 10) == 10u);
         m.fault = Fault::BusForGood;
         m.fault_at = m.ops;
-        m.jack = kPlugged;
+        m.jack.plug(true);
         CHECK(!path.tick() && path.failed() && (m.codec[kCodecCore] & 0x0F00u) == 0u);
         silent(m);
     }
     { /* or do not go on again */
         Model m;
-        m.jack = kPlugged;
+        m.jack = SimChip(true);
         Player path(m);
         CHECK(path.open() && path.start(kRing, kRingBytes));
         m.fault = Fault::Forbidden;
         m.fault_at = m.ops;
-        m.jack = kEmpty;
+        m.jack.plug(false);
         uint32_t ticks = 0;
         for (; path.tick(); ++ticks)
             m.wait_us(10000u);
@@ -609,7 +612,7 @@ static void headphones() {
     }
     { /* the boot argument that ignores the jack */
         Model m;
-        m.jack = kPlugged;
+        m.jack = SimChip(true);
         m.mode = jack::Mode::Ignore;
         Player path(m);
         CHECK(path.open() && path.start(kRing, kRingBytes) && speaking(m, path, 100) == 100u);
@@ -617,7 +620,7 @@ static void headphones() {
 }
 
 static void plug_detection() {
-    constexpr uint16_t kPlugged = 0u, kEmpty = 0x00C0u;
+    constexpr uint16_t kPlugged = 0x2001u, kEmpty = 0x20FFu;
     /* A start looks five times: one other answer among them, and the speakers wait. */
     for (uint32_t at = 0; at < 6; ++at)
         for (const uint16_t other : {kPlugged, uint16_t{0x0040}, uint16_t{0xFFFF}}) {
@@ -669,14 +672,14 @@ static void plug_detection() {
         CHECK(path.open());
         for (int round = 0; round < 2; ++round) {
             CHECK(path.start(kRing, kRingBytes) && speaking(m, path, 200) == 0u);
-            m.jack = round == 0 ? kPlugged : kEmpty;
+            m.jack.plug(round == 0);
             CHECK(speaking(m, path, 200) == 0u && path.level() == kGainFieldMax);
             path.stop();
         }
         uint32_t lines = 0;
         for (size_t at = 0; (at = m.log.find("the jack: 0x26bc", at)) != std::string::npos; ++at)
             ++lines;
-        CHECK(lines == 3u && m.ons == 0u);
+        CHECK(lines == 4u && m.ons == 0u); /* ff, 2001, 2003, and ff after the repair */
     }
     { /* a bit that never rests does not fill the log, and the real changes are still in it */
         Model m;
@@ -687,12 +690,12 @@ static void plug_detection() {
             m.log.clear();
             CHECK(path.start(kRing, kRingBytes));
             for (int i = 0; i < 1000; ++i) {
-                m.jack = static_cast<uint16_t>((i < 500 ? kEmpty : kPlugged) | (i % 2) << 9 | (i % 3) << 1);
+                m.jack_reads = (i < 500 ? 0xFF : 1) | (i % 2) << 9;
                 CHECK(speaking(m, path, 1) == 0u);
             }
             const auto lines = std::count(m.log.begin(), m.log.end(), '\n');
-            CHECK(lines > 50 && lines < 56 && m.logged("only bits 7 and 6"));
-            CHECK(m.log.rfind("the jack: 0x26bc") > m.log.find("only bits 7 and 6"));
+            CHECK(lines > 100 && lines < 106 && m.logged("only changes of the answer"));
+            CHECK(m.log.rfind("the jack: 0x26bc") > m.log.find("only changes of the answer"));
             path.stop();
         }
     }
@@ -707,10 +710,10 @@ static void plug_detection() {
         Player path(m);
         CHECK(path.open() && path.start(kRing, kRingBytes) && m.ons == 2u);
         for (int i = 0; i < 40; ++i) {
-            m.jack = kPlugged;
+            m.jack.plug(true);
             speaking(m, path, 1);
-            m.jack = kEmpty;
-            speaking(m, path, kEmptyTicks + 10u);
+            m.jack.plug(false);
+            speaking(m, path, kEmptyTicks + 40u);
         }
         CHECK(m.ons == 12u && !path.speaking() && m.logged("comes and goes"));
         CHECK(speaking(m, path, 10000) == 0u && path.level() == kGainFieldMax);
@@ -718,12 +721,94 @@ static void plug_detection() {
         CHECK(path.start(kRing, kRingBytes) && path.speaking());
         /* Somebody who plugs and unplugs now and then never gets there. */
         for (int i = 0; i < 40; ++i) {
-            m.jack = kPlugged;
+            m.jack.plug(true);
             CHECK(speaking(m, path, 700) == 0u);
-            m.jack = kEmpty;
+            m.jack.plug(false);
             CHECK(speaking(m, path, 700) > 600u);
         }
     }
+}
+
+/* The detection keeps its first answer, as on the handheld, until it is acknowledged or set up again. */
+static void old_answers() {
+    CHECK(jack::state_of(0x00FF) == jack::State::Empty && jack::state_of(0x2001) == jack::State::Plugged);
+    CHECK(jack::state_of(0x2009) == jack::State::Plugged && jack::state_of(0x2003) == jack::State::Unknown);
+    CHECK(jack::is_old(0x2003) && jack::is_old(0x20FD) && !jack::is_old(0x00FF) && !jack::is_old(0x2001) &&
+          !jack::is_old(0xFFFF));
+    for (uint32_t value = 0; value < 0x10000u; ++value) { /* both answers say so, or it is not empty */
+        const auto v = static_cast<uint16_t>(value);
+        CHECK((jack::state_of(v) == jack::State::Empty) == ((v & 0xFFu) == 0xFFu && v != 0xFFFFu));
+        CHECK(!jack::is_old(v) || jack::state_of(v) == jack::State::Unknown);
+    }
+    for (const auto kind :
+         {SimChip::Kind::AcknowledgeIsEnough, SimChip::Kind::NeedsSetUp, SimChip::Kind::Stuck}) {
+        const bool stuck = kind == SimChip::Kind::Stuck;
+        Model m;
+        m.jack = SimChip(false, kind);
+        Player path(m);
+        CHECK(path.open() && path.start(kRing, kRingBytes) && speaking(m, path, 10) == 10u);
+        for (int round = 0; round < 5; ++round) {
+            m.jack.plug(true);
+            CHECK(speaking(m, path, 300) == 0u && path.level() == kGainFieldMax);
+            m.jack.plug(false);
+            const uint32_t on = speaking(m, path, 1000);
+            CHECK(stuck ? on == 0u : on > 900u);
+            CHECK(path.level() == kGainFieldMax); /* the stream goes on */
+        }
+        CHECK(m.logged("is stuck") == stuck && m.logged("acknowledged"));
+        CHECK(m.logged("set up again") == (kind != SimChip::Kind::AcknowledgeIsEnough));
+        const uint32_t writes = m.jack_writes;
+        CHECK((speaking(m, path, 3000) == 0u) == stuck &&
+              m.jack_writes == writes); /* it leaves the chip alone */
+        path.stop();
+        path.rest();
+        codec_off(m);
+    }
+    { /* pulled out while nothing plays: the next start finds the old answer */
+        Model m;
+        Player path(m);
+        CHECK(path.open());
+        m.jack.plug(true);
+        m.jack.plug(false);
+        CHECK(path.start(kRing, kRingBytes) && !path.speaking() && speaking(m, path, 200) > 100u);
+    }
+    /* The power chip fails at any point of a repair: the speakers stay off or come later, and the headphones play. */
+    for (uint32_t at = 0; at < 200; ++at) {
+        Model m;
+        m.jack = SimChip(true);
+        Player path(m);
+        CHECK(path.open() && path.start(kRing, kRingBytes));
+        speaking(m, path, 10);
+        m.jack.plug(false);
+        m.fault = at % 2 ? Fault::PmicForGood : Fault::Pmic;
+        m.fault_at = m.ops + at / 2;
+        for (uint32_t i = 0; i < 300 && path.tick(); ++i) {
+            m.wait_us(10000u);
+            CHECK(path.speaking() == m.amplifier_on());
+        }
+        CHECK(!m.amplifier_on() || m.fault == Fault::Pmic || m.ops < m.fault_at);
+    }
+    /* Any plugging and unplugging, also in the middle of a repair: never the speakers with a plug in. */
+    uint32_t random = 1u, spoke = 0u;
+    const auto next = [&](uint32_t below) {
+        return (random = random * 1664525u + 1013904223u) / 65536u % below;
+    };
+    for (int run = 0; run < 60; ++run) {
+        Model m;
+        m.jack = SimChip(false, static_cast<SimChip::Kind>(run % 3));
+        Player path(m);
+        CHECK(path.open() && path.start(kRing, kRingBytes));
+        for (int i = 0; i < 40; ++i) {
+            m.jack.plug(!m.jack.plugged());
+            for (uint32_t ticks = next(next(3u) ? 12u : 400u); ticks-- > 0u;) {
+                CHECK(path.tick());
+                CHECK(!m.amplifier_on() || !m.jack.plugged());
+                spoke += m.amplifier_on();
+                m.wait_us(10000u);
+            }
+        }
+    }
+    CHECK(spoke > 1000u);
 }
 
 static void microphone_off(Model &m) {
@@ -906,6 +991,7 @@ int main() {
     while_playing();
     headphones();
     plug_detection();
+    old_answers();
     records();
     link();
     together();

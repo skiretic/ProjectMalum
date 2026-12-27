@@ -69,6 +69,7 @@ alignas(16384) uint8_t g_ram[0x40000];
 size_t g_ram_used;
 std::map<uint64_t, uint32_t> g_regs;
 std::map<uint32_t, uint16_t> g_pmic;
+mt6893_audio::jack::SimChip g_jack;
 std::map<uint32_t, uint8_t> g_chip; /* bus << 16 | address << 8 | register */
 uint64_t g_now_us, g_end_us;
 std::string g_log, g_args, g_node;
@@ -91,8 +92,8 @@ void (*g_thread)(void *);
 /* A start without Linux: controllers that nobody has set up, and what is behind their command register. */
 bool g_cold;
 struct Lvts {
-    bool dead;       /* does not answer at all */
-    uint32_t count;  /* of its oscillator, 0: a broken one */
+    bool dead;      /* does not answer at all */
+    uint32_t count; /* of its oscillator, 0: a broken one */
     uint32_t connect;
     std::map<uint32_t, uint32_t> analog;
 };
@@ -112,7 +113,8 @@ uint32_t clock_of(uint32_t controller) {
 int32_t controller(uint64_t pa, uint32_t &first) {
     first = 0u;
     for (uint32_t i = 0u; i < safety::kControllers; first += safety::kLvts[i++].sensors) {
-        const uint64_t base = (safety::kLvts[i].cpu ? safety::kLvtsCpuPhys : safety::kLvtsSocPhys) + safety::kLvts[i].offset;
+        const uint64_t base =
+            (safety::kLvts[i].cpu ? safety::kLvtsCpuPhys : safety::kLvtsSocPhys) + safety::kLvts[i].offset;
         if (pa >= base && pa < base + 0x100u) return static_cast<int32_t>(i);
     }
     return -1;
@@ -131,9 +133,12 @@ void lvts_write(uint64_t pa, uint32_t v) {
     CHECK((v & 1u << 24) && !(reg(base) & 15u)); /* never while it measures */
     if (l.dead) return;
     reg(pa) = v & ~(1u << 24);
-    if (v == 0x8103FFFFu) l.connect = 1u;
-    else if (v == 0x8502FC55u && l.connect == 1u) reg(base + 0x4Cu) = 0x81u + static_cast<uint32_t>(number);
-    else if (v == 0x81020000u) reg(base + 0xB0u) = l.analog[3u] == 2u ? l.count | 1u << 28 : 0u;
+    if (v == 0x8103FFFFu)
+        l.connect = 1u;
+    else if (v == 0x8502FC55u && l.connect == 1u)
+        reg(base + 0x4Cu) = 0x81u + static_cast<uint32_t>(number);
+    else if (v == 0x81020000u)
+        reg(base + 0xB0u) = l.analog[3u] == 2u ? l.count | 1u << 28 : 0u;
     else {
         CHECK((v & 0xFFFF0000u) == 0x81030000u && (reg(base + 0x4Cu) & 0x80u));
         l.analog[v >> 8 & 0xFFu] = v & 0xFFu;
@@ -191,9 +196,11 @@ uint32_t read(uint64_t pa) {
             if (!(reg(at) >> i & 1u) || !(reg(at) & 1u << 9) || l.dead) return 0u;
             CHECK(reg(at + 0x40u) == 0x13121110u && reg(at + 0x48u) == 0x300u && reg(at + 0x38u) == 0x492u &&
                   reg(at + 4u) == 0x10000Cu && reg(at + 8u) == 0x10001u && reg(at + 0x0Cu) == 0u);
-            CHECK(l.analog[0x0Du] == 0x10u && l.analog[6u] == 0xB8u && l.analog[8u] == 0xF1u && l.analog[7u] == 0xA6u);
+            CHECK(l.analog[0x0Du] == 0x10u && l.analog[6u] == 0xB8u && l.analog[8u] == 0xF1u &&
+                  l.analog[7u] == 0xA6u);
             const bool other = static_cast<int32_t>(first + i) == g_cool_sensor;
-            return static_cast<uint32_t>(raw * reg(at + 0x54u + 4u * i) / right * (other ? 110 : 100) / 100 + g_noise % 3u) |
+            return static_cast<uint32_t>(raw * reg(at + 0x54u + 4u * i) / right * (other ? 110 : 100) / 100 +
+                                         g_noise % 3u) |
                    1u << 16;
         }
         return static_cast<uint32_t>(raw + g_noise % 3u) | 1u << 16;
@@ -237,10 +244,11 @@ void pmic_command(uint32_t command) {
             g_pmic[0x1088u] = static_cast<uint16_t>(0x8000u | (g_mv * 32768 / 6300 + 1));
         if (r == 0x1108u && v == 0u) g_pmic[0x1088u] = 0u;
         if (r == 0x1C9Au) g_pmic[0x1C9Eu] = v;
+        g_jack.written(static_cast<uint16_t>(r), v);
         return;
     }
     g_pmic[0x0D8Au] = static_cast<uint16_t>(g_current);
-    reg(kWrap + 0xC94u) = g_pmic[r];
+    reg(kWrap + 0xC94u) = g_jack.read(static_cast<uint16_t>(r), g_pmic[r]);
     g_wait_value = 6u;
 }
 
@@ -388,7 +396,8 @@ void reset_cold(const std::string &args = "") {
     g_cold = true;
     reg(kInfra + 0x90u) |= 1u << 10;
     for (uint32_t i = 0u; i < safety::kControllers; ++i) {
-        const uint64_t base = (safety::kLvts[i].cpu ? safety::kLvtsCpuPhys : safety::kLvtsSocPhys) + safety::kLvts[i].offset;
+        const uint64_t base =
+            (safety::kLvts[i].cpu ? safety::kLvtsCpuPhys : safety::kLvtsSocPhys) + safety::kLvts[i].offset;
         for (uint32_t off = 0u; off < 0x100u; off += 4u)
             reg(base + off) = 0u;
         g_lvts[base] = {false, clock_of(i), 0u, {}};
@@ -644,13 +653,15 @@ static void without_linux() {
     model::reset_cold();
     model::hand_over_fuses(40u);
     CHECK(!model::run(2u) && model::duty() == 255u);
-    CHECK(logged("fuse values from the bootloader: ok") && logged("sensors set up: 7 of 7 controllers, 0 sensors") &&
-          logged("I2C3 set up for 100 kHz: ok") && logged("second charger: off"));
+    CHECK(logged("fuse values from the bootloader: ok") &&
+          logged("sensors set up: 7 of 7 controllers, 0 sensors") && logged("I2C3 set up for 100 kHz: ok") &&
+          logged("second charger: off"));
     for (uint32_t i = 0u; i < 0x400u; i += 4u) /* taken */
         CHECK(model::reg(page + i) == 0u);
     CHECK(model::reg(model::kGpio + 0x440u) == 0x11000011u && model::reg(0x11EA0050u) == 1u &&
           model::reg(0x11EA0070u) == 0x01800000u && model::reg(0x11EA0020u) == 0x3Fu);
-    CHECK(!model::run(120u) && model::duty() == 77u && !safety::g.suspect && safety::g.sensors_on == 0x1FFFFu);
+    CHECK(!model::run(120u) && model::duty() == 77u && !safety::g.suspect &&
+          safety::g.sensors_on == 0x1FFFFu);
     CHECK(model::reg(safety::kLvtsCpuPhys + 0x54u) == model::clock_of(0u) * model::gain(0u) >> 14);
     /* The limit is where it should be. */
     model::g_soc_mc = 104000;
@@ -718,7 +729,8 @@ static void without_linux() {
     model::reset();
     model::hand_over_fuses(50u);
     model::hand_over(40u, 47000, 42000);
-    CHECK(!model::run(120u) && model::duty() == 77u && logged("Linux's record is there") && model::reg(page + 16u) == 0u);
+    CHECK(!model::run(120u) && model::duty() == 77u && logged("Linux's record is there") &&
+          model::reg(page + 16u) == 0u);
     CHECK(!logged("I2C3 set up")); /* the buses, too */
 }
 

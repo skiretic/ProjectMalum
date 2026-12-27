@@ -6,6 +6,7 @@
 
 #include "malum_platform.hpp"
 #include "mt6893_audio_hw.hpp"
+#include "mt6893_audio_jack_sim.hpp"
 #include "mt6893_audio_steps.hpp"
 #include "mt6893_audio_test.hpp"
 #include "mt6893_guide.hpp"
@@ -87,15 +88,61 @@ struct Real : Common {
     jack::State plug() noexcept { return hw::plug(); }
 };
 
+/* The driver's plug detection on a simulated chip. */
+struct SimulatedJack {
+    static constexpr uint32_t kRegisters = 32u;
+    jack::SimChip chip = jack::SimChip();
+    struct {
+        uint16_t reg, value;
+    } kept[kRegisters] = {};
+
+    uint16_t *find(uint16_t reg) noexcept {
+        for (auto &k : kept) {
+            if (k.reg == 0u) k.reg = reg;
+            if (k.reg == reg) return &k.value;
+        }
+        return nullptr;
+    }
+    bool pmic(uint16_t reg, uint16_t mask, uint16_t value) noexcept {
+        uint16_t *const at = find(reg);
+        if (!at) return false;
+        *at = static_cast<uint16_t>((*at & ~mask) | value);
+        chip.written(reg, *at);
+        return true;
+    }
+    bool pmic_read(uint16_t reg, uint16_t &value) noexcept {
+        const uint16_t *const at = find(reg);
+        if (at) value = chip.read(reg, *at);
+        return at != nullptr;
+    }
+    jack::Mode jack_mode() noexcept { return jack::Mode::Test; }
+    void wait_us(uint32_t us) noexcept { kpi_IOSleep((us + 999u) / 1000u); }
+    void say(const char *what) noexcept { klog("AUDIO TEST: %s\n", what); }
+    void say(const char *what, uint32_t reg, uint32_t value) noexcept {
+        klog("AUDIO TEST: %s: register %#x reads %#x\n", what, reg, value);
+    }
+    void say_jack(uint16_t state, uint16_t interrupt, uint16_t status, uint16_t kind,
+                  uint16_t control) noexcept {
+        klog("AUDIO TEST: the jack at %u ms: 26bc=%x 26ac=%x 2334=%x 26ba=%x 268a=%x\n",
+             static_cast<uint32_t>(now_usec() / 1000u), state, interrupt, status, kind, control);
+    }
+};
+
 /* Somebody who does what the panel says, two seconds later. */
 struct Simulated : Common {
     uint64_t begun = 0u, asked = 0u;
-    jack::State now = jack::State::Empty, next = jack::State::Empty;
-    bool start(bool) noexcept {
+    SimulatedJack chip;
+    jack::Watch<SimulatedJack> watch{chip};
+    bool next = false;
+    bool start(bool record) noexcept {
         begun = now_us();
+        return record || (watch.set_up() && (watch.begin(), true));
+    }
+    bool tick(bool record) noexcept {
+        if (now_us() - asked >= 2000000u && chip.chip.plugged() != next) chip.chip.plug(next);
+        if (!record) (void)watch.follow();
         return true;
     }
-    bool tick(bool) noexcept { return true; }
     void stop(bool) noexcept {}
     void rest() noexcept {}
     bool quiesce() noexcept { return true; }
@@ -103,10 +150,7 @@ struct Simulated : Common {
         frame = static_cast<uint32_t>((now_us() - begun) * 48u / 1000u % kRingFrames);
         return true;
     }
-    jack::State plug() noexcept {
-        if (now_us() - asked >= 2000000u) now = next;
-        return now;
-    }
+    jack::State plug() noexcept { return watch.state(); }
     void show(const char *big, const char *big2) noexcept {
         Common::show(big, big2);
         const auto is = [big](const char *start) noexcept {
@@ -114,9 +158,9 @@ struct Simulated : Common {
                 if (*at != *start) return false;
             return true;
         };
-        if (is("PLUG") || is("HEADPHONES") || is("LEAVE")) next = jack::State::Plugged;
-        if (is("PULL") || is("NOTHING")) next = jack::State::Empty;
-        if (is("LEAVE")) now = next;
+        if (is("PLUG") || is("HEADPHONES") || is("LEAVE")) next = true;
+        if (is("PULL") || is("NOTHING")) next = false;
+        if (is("LEAVE")) chip.chip = jack::SimChip(true);
         asked = now_us();
     }
 };

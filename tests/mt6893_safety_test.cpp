@@ -453,7 +453,9 @@ static void permissions() {
                                                         {0x2532u, 0x0100u, 0x0100u},
                                                         {0x2532u, 0x0003u, 0x0003u},
                                                         {0x268Au, 0x1000u, 0u},
-                                                        {0x268Au, 0x0040u, 0x0040u},
+                                                        {0x2334u, 0xFFFFu, 0x0060u},
+                                                        {0x26ACu, 0x0500u, 0x0500u},
+                                                        {0x26ACu, 0x0500u, 0u},
                                                         {0x268Au, 0x0001u, 0u},
                                                         {0x268Au, 0x0400u, 0u},
                                                         {0x252Cu, 0x1800u, 0u},
@@ -480,6 +482,7 @@ static void permissions() {
                                                                                   {0x2512u, 1u},
                                                                                   {0x2526u, 1u},
                                                                                   {0x2320u, 2u},
+                                                                                  {0x268Au, 0x40u},
                                                                                   {0x268Au, 2u}})
         entries.push_back({reg, mask, 0u, true});
     /* Two phases, with and without the test pattern on each lane: too many for a list, so `value` is 0 here. */

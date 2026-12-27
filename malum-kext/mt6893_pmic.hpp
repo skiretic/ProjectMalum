@@ -169,12 +169,14 @@ inline constexpr bool audio_write(uint16_t reg, uint16_t mask, uint16_t value) n
     }
 }
 
-/* mt6893_audio_jack.hpp: exactly its one sequence. */
+/* mt6893_audio_jack.hpp: exactly its sequences. */
 inline constexpr bool jack_write(uint16_t reg, uint16_t mask, uint16_t value) noexcept {
     const bool whole = mask == 0xFFFFu;
     switch (reg) {
     case 0x2320u:
         return mask == 0x0002u;
+    case 0x2334u: /* writing 1 clears: only the detection's own two interrupts */
+        return whole && value == 0x0060u;
     case 0x24E2u:
         return mask == 0x0001u && value == 0x0001u;
     case 0x2528u: /* the voltage on the contact. The same register would supply a headset's microphone. */
@@ -188,8 +190,8 @@ inline constexpr bool jack_write(uint16_t reg, uint16_t mask, uint16_t value) no
     case 0x2532u:
         return (mask == 0x0100u && value == 0x0100u) || (mask == 0x0003u && value == 0x0003u);
     case 0x268Au:
-        return mask == 0x0002u || ((mask == 0x0001u || mask == 0x0400u || mask == 0x1000u) && value == 0u) ||
-               (mask == 0x0040u && value == 0x0040u);
+        return mask == 0x0002u || mask == 0x0040u ||
+               ((mask == 0x0001u || mask == 0x0400u || mask == 0x1000u) && value == 0u);
     case 0x268Cu:
         return whole && value == 0x0067u;
     case 0x268Eu:
@@ -211,7 +213,8 @@ inline constexpr bool jack_write(uint16_t reg, uint16_t mask, uint16_t value) no
     case 0x26A6u:
         return whole && value == 0x000Eu;
     case 0x26ACu:
-        return mask == 0x7000u && value == 0x1000u;
+        return (mask == 0x7000u && value == 0x1000u) ||
+               (mask == 0x0500u && (value == 0x0500u || value == 0u));
     case 0x26AEu:
         return whole && value == 0x0027u;
     case 0x26B0u:

@@ -231,7 +231,8 @@ static void jack_steps() {
         lazy.now = lazy.next = test == 2u ? kPlugged : kEmpty;
         play(lazy, test);
         CHECK(lazy.logged("MISSED, the jack should be plugged") == (test == 1u) && lazy.logged("NOT OK"));
-        CHECK(lazy.logged(test == 1u ? "7 of 12 steps ok" : "3 of 5 steps ok") && lazy.us < 330000000u);
+        CHECK(lazy.logged(test == 1u ? "2 of 12 steps ok" : "1 of 5 steps ok") && lazy.us < 330000000u);
+        CHECK(lazy.logged("NO CHANGE SEEN"));
     }
     Model odd; /* a start with a plug in that is not seen */
     play(odd, 2u);
