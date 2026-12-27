@@ -335,6 +335,27 @@ static void test_directions() {
         CHECK(!quarter_turns(bad, q));
 }
 
+/* The panel's corners as the user sees them in landscape: its first pixel is at the bottom left, its x runs upwards and
+ * its y to the right. */
+static void test_places() {
+    const auto is = [](Vector v, int x, int y) { return v.x == x && v.y == y; };
+    const Vector top_left = {749, 0}, top_right = {749, 1333}, bottom_right = {0, 1333}, bottom_left = {0, 0};
+    CHECK(is(place(top_left, 0u), 0, 0) && is(place(top_right, 0u), 1333, 0));
+    CHECK(is(place(bottom_right, 0u), 1333, 749) && is(place(bottom_left, 0u), 0, 749));
+    CHECK(is(place({734, 56}, 0u), 56, 15)); /* measured under Linux at the top left */
+    for (const Vector v : {top_left, top_right, bottom_right, bottom_left, Vector{3, 1000}}) {
+        CHECK(is(place(v, 1u), v.x, v.y)); /* the panel's own picture */
+        CHECK(is(place(v, 3u), 749 - v.x, 1333 - v.y));
+        CHECK(is(place(v, 2u), 1333 - v.y, v.x));
+    }
+    /* A finger that moves and a stick that is pushed the same way agree. */
+    for (uint32_t q = 0u; q < 4u; ++q) {
+        const Vector a = place({400, 600}, q), up = place({410, 600}, q), right = place({400, 610}, q);
+        CHECK(is(turn(Vector{0, -10}, q), up.x - a.x, up.y - a.y));
+        CHECK(is(turn(Vector{10, 0}, q), right.x - a.x, right.y - a.y));
+    }
+}
+
 static void test_motion() {
     /* Rest positions seen on the device, and the edge of the dead zone. */
     for (const int32_t x : {-91, -57, 0, 80, 160}) {
@@ -416,6 +437,7 @@ int main(int argc, char **argv) {
     test_noise();
     test_buttons();
     test_directions();
+    test_places();
     test_motion();
     check_descriptor(kMouseDescriptor, sizeof(MouseReport), 2u);
     check_descriptor(kKeyboardDescriptor, sizeof(KeyboardReport), 6u);

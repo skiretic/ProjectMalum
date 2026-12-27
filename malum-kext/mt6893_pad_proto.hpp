@@ -14,7 +14,11 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#include "mt6893_orientation.hpp"
+
 namespace malum::mt6893_pad {
+
+using namespace mt6893_orientation;
 
 /* 26 MHz / 115200 = 225.7 clocks a bit: 225, and one more in 7 of a frame's 10 bits (the bits set in kExtraClocks). */
 inline constexpr uint32_t kClockHz = 26000000u, kBaud = 115200u;
@@ -192,7 +196,6 @@ inline constexpr bool decode_report(const Frame &frame, Report &out) noexcept {
 /* --- What the controls do ------------------------------------------------------------------------------------- */
 
 enum class Action : uint8_t { Key, Modifier, Click, Arrow };
-enum Direction : uint8_t { kUp, kRight, kDown, kLeft }; /* clockwise, so that turning is an addition */
 
 struct Control {
     const char *name;
@@ -233,31 +236,6 @@ struct StickTuning {
 };
 inline constexpr StickTuning kPointer = {160, 1200, 900u};
 inline constexpr StickTuning kScroll = {240, 1200, 25u}; /* this stick rests less exactly */
-
-struct Vector {
-    int32_t x, y; /* right and down are positive */
-};
-
-/* ORIENTATION, the one place for it. The setting is the angle by which someone who holds the device in landscape,
- * A/B/X/Y on the right, would have to turn it clockwise to see the picture upright.
- *   0: the picture is upright in landscape. It does not matter who turned it, a display driver or macOS itself: macOS
- *      applies mouse movements and arrow keys to the picture as the user sees it.
- *   90: nobody turned it. The panel's own picture is portrait, with its bottom at A/B/X/Y.
- * In every case the pointer moves towards the side of the device that the stick is pushed to. */
-inline constexpr bool quarter_turns(int degrees, uint32_t &quarters) noexcept {
-    if (degrees < 0 || degrees >= 360 || degrees % 90 != 0) return false;
-    quarters = static_cast<uint32_t>(degrees / 90);
-    return true;
-}
-/* From the device's directions to the picture's. */
-inline constexpr Vector turn(Vector v, uint32_t quarters) noexcept {
-    for (uint32_t i = 0u; i < quarters; ++i)
-        v = {-v.y, v.x};
-    return v;
-}
-inline constexpr uint32_t turn(uint32_t direction, uint32_t quarters) noexcept {
-    return (direction + quarters) % 4u;
-}
 
 inline constexpr uint32_t square_root(uint32_t v) noexcept {
     uint32_t root = 0u;

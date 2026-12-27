@@ -9,8 +9,8 @@
  * and the UART's clock on. This driver switches on what is off, never off what is on, sets every UART register that
  * matters, and repeats the command whenever the pad asks or stays silent.
  *
- * Boot-args: malum_pad=0 leaves it all alone, malum_pad_rotate=90 for a picture that nobody turned
- * (mt6893_pad_proto.hpp, ORIENTATION), malum_pad_log=1 prints what is pressed, for tests: without it no input is ever
+ * Boot-args: malum_pad=0 leaves it all alone, malum_rotate=90 for a picture that nobody turned
+ * (mt6893_orientation.hpp), malum_pad_log=1 prints what is pressed, for tests: without it no input is ever
  * logged.
  *
  * pack.py describes the pad for the handheld. For QEMU, pack.py --pad-test describes a PL011 instead, to which the
@@ -20,6 +20,7 @@
 #include <stdint.h>
 
 #include "irq_kernel.hpp"
+#include "mt6893_guide.hpp"
 #include "mt6893_pad_proto.hpp"
 #include "mt6893_usb_proto.hpp"
 #include "vma2_kpi.hpp"
@@ -530,6 +531,12 @@ void deliver_changes() noexcept {
         if (result == kIOReturnSuccess) result = keys;
     }
     g_test.update(g_mapper, result);
+    if (mt6893_guide::enabled()) {
+        static uint32_t s_held;
+        const uint32_t held = g_mapper.held();
+        mt6893_guide::pad_report(held, held & ~s_held, k.keys, kKeySlots, m.x, m.y, m.wheel, m.pan);
+        s_held = held;
+    }
 }
 
 void command(const uint8_t *payload, uint32_t length) noexcept {
@@ -662,10 +669,11 @@ int number_arg(const char *name, int fallback) noexcept {
 
 void thread(void *) noexcept {
     uint32_t quarters = 0u;
-    if (!quarter_turns(number_arg("malum_pad_rotate", 0), quarters))
-        klog("[MT6893-PAD] malum_pad_rotate takes 0, 90, 180 or 270: using 0\n");
+    if (!quarter_turns(number_arg("malum_rotate", 0), quarters))
+        klog("[MT6893-PAD] malum_rotate takes 0, 90, 180 or 270: using 0\n");
     g_mapper = Mapper(quarters);
-    g_test.on = number_arg("malum_pad_log", 0) != 0;
+    g_test.on = number_arg("malum_pad_log", 0) != 0 && !mt6893_guide::enabled();
+    if (g_node->test == false) klog("[MT6893-PAD] switching on the UART\n"); /* the last line if that hangs */
     if (!g_port.open(g_node->test)) return;
     if (!register_class() || !publish(g_mouse, g_provider) || !publish(g_keyboard, g_provider)) {
         klog("[MT6893-PAD] could not publish the HID devices\n");
