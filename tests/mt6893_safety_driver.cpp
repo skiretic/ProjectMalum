@@ -555,6 +555,24 @@ static void two_stops() {
     CHECK(wait_s(4u, 100u) == 20u && !mt6893_shutdown::g_stopped);
 }
 
+/* Only an orderly end with idle storage says so in the log's page. */
+static void good_end() {
+    const auto marked = [](bool idle, bool emergency, uint64_t magic) {
+        model::reset();
+        model::set_log64(RL_MAGIC, magic);
+        model::set_log64(RL_END, 0u);
+        model::g_idle_storage = idle;
+        mt6893_shutdown::g_asked = emergency;
+        mt6893_shutdown::stop_devices();
+        return model::log64(RL_END);
+    };
+    constexpr uint64_t magic = 0x474F4C3339383654ULL;
+    CHECK(marked(true, false, magic) == RL_END_GOOD);
+    CHECK(marked(false, false, magic) == 0u);
+    CHECK(marked(true, true, magic) == 0u);
+    CHECK(marked(true, false, 0u) == 0u);
+}
+
 static void amplifiers() {
     model::reset();
     model::g_stuck_amplifier = true;
@@ -657,6 +675,7 @@ int main() {
     calibration();
     faults();
     two_stops();
+    good_end();
     amplifiers();
     arguments();
     gpu_supply();
