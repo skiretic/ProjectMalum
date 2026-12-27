@@ -304,8 +304,10 @@ argument there is no audio device. `malum-audio/probe/mt6893_audio_check.c` chec
 audio front end, its digital gain, the MT6359's codec and headphone buffer (`mt6893_audio_codec.hpp`), two AW87390 amplifiers on I2C7.
 The amplifiers do not protect the speakers, and at this path's usual settings they rattle. So there are several limits, one behind the other:
 
-- samples: at most 8000 / 65536 of full scale (-18.3 dB), after the volume and also for a mix above full scale. The volume starts at 0
-  (with `malum_audio_jack=3` at a quarter of the limit), every start fades in over 50 ms. For the speakers nothing passes below 300 Hz, and a loud sound that lasts is turned down;
+- samples: at most the volume's own gain, also for a mix above full scale, and at most 8000 / 65536 of full scale (-18.3 dB); with
+  `malum_audio_jack=3` (headphones, the amplifiers cannot be switched on) up to full scale. The volume starts at 0, for headphones at 7,900 /
+  65536, the middle of the slider; more is refused until something has been heard since the start, so a remembered position cannot be too
+  loud. The chip's own peaks are compared with the gain 100 times a second, 5 % more ends the sound. Every start fades in over 50 ms. For the speakers nothing passes below 300 Hz, and a loud sound that lasts is turned down;
 - the front end's monitors, read 100 times a second: if they show more than the limit, the sound ends. `ioreg -r -c MalumMT6893AudioEngine` has their peaks since the last second
   (`MalumAudioChipLeft`, `Right`, `Out`; 8388608 would be full scale) and the plug (`MalumAudioPlug`: 1 plugged in);
 - the front end's gain field, at most 8000 (`afe_write_allowed()`), and the headphone buffer, never above -10 dB (`audio_write()` in
@@ -452,7 +454,7 @@ table of the device's unit, and checks that nothing outside macOS's partition ch
 | `malum_audio_test` | `0` | `1` to `9`: the hands-on test instead of the audio device, with `malum_audio=1`, or `malum_audio_sim=1` to look at its text only. See below. |
 | `malum_audio_word` | `2` | How the front end reads the ring: `1` 24 bits at the top of a word, `2` 32 bits, as Linux does on the handheld, where that was heard. |
 | `malum_audio_sim` | `0` | `1`: the speakers and the microphone appear, simulated. |
-| `malum_audio_cap` | `8000` | A lower limit for the speakers, out of 65536 of full scale. It cannot be raised. |
+| `malum_audio_cap` | `8000`, with `malum_audio_jack=3` `65536` | A lower limit, out of 65536 of full scale. It cannot be raised. |
 | `malum_clock24` | `0` | `1`: Apple's audio libraries and Swift's sleep get the machine's timer frequency instead of 24 MHz. The device needs it. |
 | `malum_usb_keys` | `0` | `1` asks for key presses on the console 45 seconds after USB starts, for 70 seconds, and prints the first 80 changes of the input reports, so also what is typed. Without it they are only counted. |
 | `malum_radio_log` | `0` | `N`: prints the newest lines of the Wi-Fi and Bluetooth drivers (5 KiB) again every `N` seconds, at least 5. The device keeps only the start and the last 16 KiB of the console; with 15 one complete copy is among those. For tests. |

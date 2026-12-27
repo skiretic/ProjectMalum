@@ -31,55 +31,84 @@ static float real(uint32_t u) {
 }
 
 static void gains() {
-    CHECK(kStartVolume == 0 && speaker_gain(kStartVolume, false, kSpeakerCap) == 0);
-    CHECK(speaker_gain(kVolumeSteps, false, kSpeakerCap) == kSpeakerCap);
-    CHECK(std::abs(kMaxDb / 65536.0 - 20 * std::log10(kSpeakerCap / 65536.0)) < 1e-4);
-    CHECK(speaker_gain(kHeadphonesStart, false, kSpeakerCap) == kSpeakerCap / 4);
-    uint32_t last = 0;
-    for (int v = 1; v <= int(kVolumeSteps); ++v) {
-        const uint32_t g = speaker_gain(v, false, kSpeakerCap);
-        CHECK(g >= last && g <= kSpeakerCap);
-        last = g;
-        CHECK(speaker_gain(v, true, kSpeakerCap) == 0);
-        CHECK(speaker_gain(v, false, 0) == 0);
-        CHECK(speaker_gain(v, false, 100) <= 100);
-        CHECK(speaker_gain(v, false, 0xFFFFFFFFu) == g); /* no cap above the constant */
+    CHECK(output_gain(kSpeakers, kSpeakers.start, false, kSpeakerCap) == 0);
+    for (const Range &r : {kSpeakers, kHeadphones}) {
+        CHECK(output_gain(r, r.steps, false, r.top) == r.top);
+        CHECK(std::abs(r.max_db / 65536.0 - 20 * std::log10(r.top / 65536.0)) < 1e-4);
+        const double low = 20 * std::log10(output_gain(r, 1, false, r.top) / 65536.0);
+        CHECK(std::abs(r.min_db() / 65536.0 - low) < 0.6);
+        uint32_t last = 0;
+        for (int v = 1; v <= int(r.steps); ++v) {
+            const uint32_t g = output_gain(r, v, false, r.top);
+            CHECK(g >= last && g <= r.top);
+            last = g;
+            CHECK(output_gain(r, v, true, r.top) == 0);
+            CHECK(output_gain(r, v, false, 0) == 0);
+            CHECK(output_gain(r, v, false, 100) <= 100);
+            CHECK(output_gain(r, v, false, 0xFFFFFFFFu) == g); /* no cap above the constant */
+        }
+        for (int64_t v : {int64_t(-1), int64_t(r.steps) + 1, INT64_MIN, INT64_MAX, int64_t(1) << 32 | 5})
+            CHECK(output_gain(r, v, false, r.top) == 0);
+        CHECK(output_cap(r, 0, false) == r.top && output_cap(r, 0, true) == 0);
+        CHECK(output_cap(r, 500, true) == 500 && output_cap(r, 0xFFFFFFFFu, true) == r.top);
     }
-    for (int64_t v : {int64_t(-1), int64_t(kVolumeSteps) + 1, INT64_MIN, INT64_MAX, int64_t(1) << 32 | 5})
-        CHECK(speaker_gain(v, false, kSpeakerCap) == 0);
+    CHECK(kSpeakers.top == 8000 && output_cap(kSpeakers, 65535, true) == 8000);
 
-    CHECK(speaker_cap(0, false) == kSpeakerCap && speaker_cap(0, true) == 0);
-    CHECK(speaker_cap(500, true) == 500 && speaker_cap(65535, true) == kSpeakerCap);
+    /* Headphones start just below the level that was worn, and an old position at the top is not taken over. */
+    const uint32_t start = output_gain(kHeadphones, kHeadphones.start, false, 65536);
+    CHECK(start > 7500 && start <= kHeardLevel &&
+          output_gain(kHeadphones, kHeadphones.start + 1, false, 65536) > kHeardLevel);
+    CHECK(allowed(kHeadphones, start, false) && !allowed(kHeadphones, 65536, false) &&
+          allowed(kHeadphones, 65536, true));
+    CHECK(allowed(kSpeakers, kSpeakerCap, false));
 }
 
 static void ramp() {
-    uint32_t g = 0, frames = 0;
-    for (; g != kSpeakerCap; frames += 128) {
-        const uint32_t n = next_gain(g, kSpeakerCap, 128);
-        CHECK(n > g && n <= kSpeakerCap);
-        g = n;
+    for (uint32_t top : {kSpeakerCap, 65536u}) {
+        uint32_t g = 0, frames = 0;
+        for (; g != top; frames += 128) {
+            const uint32_t n = next_gain(g, top, 128, top);
+            CHECK(n > g && n <= top);
+            g = n;
+        }
+        CHECK(frames >= kRampFrames - 128 && frames <= kRampFrames + 128);
+        while (g != 0) {
+            const uint32_t n = next_gain(g, 0, 512, top);
+            CHECK(n < g);
+            g = n;
+        }
     }
-    CHECK(frames >= kRampFrames - 128 && frames <= kRampFrames + 128);
-    while (g != 0) {
-        const uint32_t n = next_gain(g, 0, 512);
-        CHECK(n < g);
-        g = n;
+    CHECK(next_gain(5, 5, 0, kSpeakerCap) == 5 && next_gain(0, 100, 0, kSpeakerCap) == 0);
+
+    /* What was written with a gain is allowed for as long as it can be in the ring, and not much longer. */
+    for (uint32_t phase = 0; phase < Loudest::kKeepTicks; ++phase) {
+        Loudest l;
+        for (uint32_t i = 0; i < phase; ++i)
+            CHECK(l.tick() == 0);
+        l.raise(65536);
+        l.raise(100);
+        for (uint32_t i = 0; i * kTickMs * kRateHz / 1000 <= kRingFrames; ++i)
+            CHECK(l.tick() == 65536);
+        for (uint32_t i = 0; i < 2 * Loudest::kKeepTicks; ++i) {
+            l.raise(100);
+            (void)l.tick();
+        }
+        CHECK(l.tick() == 100);
     }
-    CHECK(next_gain(5, 5, 0) == 5 && next_gain(0, 100, 0) == 0);
 }
 
 /* The whole output path: nothing a program can send gets past the limit. */
 static void output() {
     const float loud[] = {1.0f,   -1.0f,    0.5f,      31.0f, -31.0f, 1e30f,
                           -1e30f, INFINITY, -INFINITY, NAN,   1e-30f, 0.0f};
-    for (uint32_t cap : {kSpeakerCap, 1000u, 0u}) {
-        const int32_t top = int32_t(cap * 128);
+    for (uint32_t cap : {65536u, 7843u, kSpeakerCap, 1000u, 0u}) {
+        const int32_t top = std::min(int32_t(cap * 128), 0x7FFFFF);
         std::vector<calc::mix_word> mix;
         for (float f : loud)
             mix.push_back(bits(f));
         uint64_t rng = calc::kDitherSeed;
         std::vector<int32_t> out;
-        const uint32_t g = speaker_gain(kVolumeSteps, false, cap);
+        const uint32_t g = output_gain(kHeadphones, kHeadphones.steps, false, cap);
         calc::convert_mix(mix.data(), uint32_t(mix.size() / 2), 2, kSampleBits, g, g, 0, rng,
                           [&](uint32_t, const int32_t *s) {
                               for (int c = 0; c < 2; ++c)
@@ -92,7 +121,7 @@ static void output() {
         CHECK(std::abs(out[2] - top / 2) <= 1);
         CHECK(out[9] == 0 && out[11] == 0);
     }
-    CHECK(limit_sample(INT32_MIN, 0xFFFFFFFFu) == -int32_t(kSpeakerCap * 128));
+    CHECK(limit_sample(INT32_MIN, 0xFFFFFFFFu) == -0x7FFFFF && limit_sample(INT32_MAX, 65536) == 0x7FFFFF);
 }
 
 static void input() {
