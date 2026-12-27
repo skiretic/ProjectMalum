@@ -203,6 +203,9 @@ struct Link {
             partial.insert(partial.end(), p.begin() + 5, p.end());
             if (partial.size() < 4 || partial.size() < 4u + get16(partial, 0)) continue;
             CHECK(partial.size() == 4u + get16(partial, 0));
+            // Keys belong on an encrypted link, and macOS has to have heard that it is one.
+            if (get16(partial, 2) == 6 && partial.size() > 4 && (partial[4] == 6 || partial[4] == 7))
+                CHECK(event(8) && !(*event(8))[3]);
             inbox.emplace_back(get16(partial, 2), Bytes(partial.begin() + 4, partial.end()));
             partial.clear();
         }
