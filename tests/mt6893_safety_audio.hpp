@@ -23,7 +23,6 @@ static void fresh_audio(const char *args, const std::string &property) {
     model::g_audio = true;
     model::reg(0x10006000u + 0x16Cu) = model::reg(0x10006000u + 0x170u) = 1u << 21;
     hw::g_kernel.have_tuning = hw::g_kernel.muted = false;
-    hw::g_kernel.word = mt6893_audio::kDl1WordTop;
     hw::g_kernel.notes = nullptr;
     std::construct_at(&hw::g_front, hw::g_kernel);
     std::construct_at(&hw::g_path, hw::g_kernel, hw::g_front);
@@ -123,6 +122,24 @@ static void audio_driver() {
     CHECK(safety::amplifiers_off(200u, true) && off());
     hw::stop(kOut);
     CHECK(!hw::start(kOut, kPhys, kRing) && off() && logged("an amplifier did not take its settings"));
+    /* Headphones only: also without settings in the image, and if there are any, they are not taken. */
+    for (const bool there : {false, true}) {
+        fresh("malum_audio_jack=3");
+        if (!there) g_tuning_property = nullptr;
+        CHECK(hw::open() && hw::headphones_only() && !hw::g_kernel.have_tuning);
+        CHECK(hw::start(kOut, kPhys, kRing));
+        for (int i = 0; i < 300; ++i) {
+            kpi_IOSleep(10u);
+            if (i == 100) model::g_jack.plug(true);
+            if (i == 200) model::g_jack.plug(false);
+            CHECK(hw::tick(kOut) && off() && hw::headphones());
+            if (i == 99 || i == 299) CHECK(model::reg(model::kAfe + 0x10Cu) == 0u);
+            if (i == 199) CHECK(model::reg(model::kAfe + 0x10Cu) >> 16 == 8000u);
+        }
+        hw::stop(kOut);
+        const uint8_t on[2] = {1u, mt6893_i2c::kAmplifierOn};
+        CHECK(!mt6893_i2c::Session(mt6893_i2c::Bus::I2c7, 10u).write(0x58u, on, 2u) && off());
+    }
     /* The bus is held by somebody for good: no waiting for ever, no sound. */
     fresh();
     CHECK(hw::open());
@@ -219,7 +236,8 @@ static void audio_test() {
         /* The end of the log alone tells what the detection did: the middle is lost on the device. */
         const std::string end = model::g_log.substr(model::g_log.rfind("steps ok"));
         const auto told = [&](const char *what) { return end.find(what) != std::string::npos; };
-        CHECK(end.size() < 6000u && notes_told(end) < mt6893_audio::jack::Notes::kMost && !hw::g_kernel.notes);
+        CHECK(end.size() < 6000u && notes_told(end) < mt6893_audio::jack::Notes::kMost &&
+              !hw::g_kernel.notes);
         if (number == 7u)
             CHECK(told("step 1: 26bc=2001, repairs 0") && told("step 9: 26bc=2003, repairs 0") &&
                   told("step 25: 26bc=2001, repairs 0") == !stuck);

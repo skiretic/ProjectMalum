@@ -5,7 +5,7 @@
 #include <stdint.h>
 
 #include "malum_platform.hpp"
-#include "mt6893_audio_afe.hpp"
+#include "mt6893_audio_front.hpp"
 #include "mt6893_audio_hw.hpp"
 #include "mt6893_audio_jack_sim.hpp"
 #include "mt6893_audio_steps.hpp"
@@ -45,7 +45,7 @@ struct Memory {
             return false;
         uint64_t length = 0u;
         phys = kpi_IOGeneralMemoryDescriptor_getPhysicalSegment(memory, 0u, &length, 0u);
-        return phys != 0u && length >= kRingBytes;
+        return phys != 0u && length >= kRingBytes && usable_ring(phys, kRingBytes);
     }
 };
 

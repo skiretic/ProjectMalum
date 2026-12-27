@@ -24,6 +24,8 @@ bool tick(Stream stream) noexcept;
 void stop(Stream stream) noexcept;
 /* The sound goes to the headphones, or nowhere: the speakers are off. */
 bool headphones() noexcept;
+/* malum_audio_jack=3: the speakers never go on, and without a plug there is no sound. After open(). */
+bool headphones_only() noexcept;
 /* What the last tick saw at the jack. For the thread that calls tick(). */
 jack::State plug() noexcept;
 /* For a test, instead of tick() while nothing plays. */

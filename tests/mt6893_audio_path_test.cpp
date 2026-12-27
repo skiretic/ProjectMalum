@@ -698,6 +698,34 @@ static void plug_detection() {
             ++lines;
         CHECK(lines == 4u && m.ons == 0u); /* ff, 2001, 2003, and ff after the repair */
     }
+    { /* headphones only: no settings, no speakers, and sound only while something is plugged in */
+        Model m;
+        m.mode = jack::Mode::Headphones;
+        m.tuned = false;
+        Player path(m);
+        CHECK(path.open());
+        for (int round = 0; round < 3; ++round) {
+            CHECK(path.start(kRing, kRingBytes));
+            CHECK(speaking(m, path, 200) == 0u && path.level() == 0u && path.plug() == jack::State::Empty);
+            m.jack.plug(true);
+            CHECK(speaking(m, path, 100) == 0u && path.level() == kGainFieldMax);
+            m.jack.plug(false);
+            m.wait_us(200000u); /* the chip's own debounce */
+            CHECK(path.tick() && path.level() == 0u && (m.r(Block::Afe, kGain) >> 16) == 0u);
+            CHECK(speaking(m, path, 200) == 0u && path.level() == 0u);
+            path.stop();
+            m.jack.plug(true); /* and out, while nothing plays: seen by the next start */
+            m.wait_us(500000u);
+            if (round == 0) m.jack.plug(false);
+            m.wait_us(500000u);
+            CHECK(path.start(kRing, kRingBytes));
+            CHECK(speaking(m, path, 100) == 0u && path.level() == (round == 0 ? 0u : kGainFieldMax));
+            path.stop();
+            m.jack.plug(false);
+            m.wait_us(500000u);
+        }
+        CHECK(m.ons == 0u && !path.failed());
+    }
     { /* a bit that never rests does not fill the log, and the real changes are still in it */
         Model m;
         m.mode = jack::Mode::Test;

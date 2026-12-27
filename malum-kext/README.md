@@ -299,12 +299,14 @@ the hub has its own supply.
 hears a 480 Hz sine at -20 dBFS. `malum_audio=1` is the real way to the speakers, the headphones and the built-in microphone. Without either
 argument there is no audio device. `malum-audio/probe/mt6893_audio_check.c` checks both directions through CoreAudio inside macOS.
 
-**`malum_audio=1` has only run against a model in the host tests, never on the device.** The way to the speakers is: ring in memory, DL1 of the
+**On the device headphones have played a test tone, measured in the chip and heard, and the microphone has recorded speech. The speakers have only run against a model.** The way to the speakers is: ring in memory, DL1 of the
 audio front end, its digital gain, the MT6359's codec and headphone buffer (`mt6893_audio_codec.hpp`), two AW87390 amplifiers on I2C7.
 The amplifiers do not protect the speakers, and at this path's usual settings they rattle. So there are several limits, one behind the other:
 
-- samples: at most 8000 / 65536 of full scale (-18.3 dB), after the volume and also for a mix above full scale. The volume starts at 0,
-  every start fades in over 50 ms. Below 300 Hz nothing passes, and a loud sound that lasts is turned down;
+- samples: at most 8000 / 65536 of full scale (-18.3 dB), after the volume and also for a mix above full scale. The volume starts at 0
+  (with `malum_audio_jack=3` in the middle), every start fades in over 50 ms. For the speakers nothing passes below 300 Hz, and a loud sound that lasts is turned down;
+- the front end's monitors, read 100 times a second: if they show more than the limit, the sound ends. `ioreg -r -c MalumMT6893AudioEngine` has their peaks since the last second
+  (`MalumAudioChipLeft`, `Right`, `Out`; 8388608 would be full scale) and the plug (`MalumAudioPlug`: 1 plugged in);
 - the front end's gain field, at most 8000 (`afe_write_allowed()`), and the headphone buffer, never above -10 dB (`audio_write()` in
   `mt6893_pmic.hpp`). They also hold when the CPU no longer runs;
 - the amplifiers' own settings. They are the vendor's data and not in this repository: `pack.py --speaker-tuning FILE` takes them from a private
@@ -444,8 +446,8 @@ table of the device's unit, and checks that nothing outside macOS's partition ch
 | `malum_safety_sim` | `0` | Pretends a fault 20 s after the start, for tests: `1` hot chip, `2` empty battery, `3` no temperature sensors, `4` no battery voltage, `5` hot chip and an orderly stop that hangs, `6` the thread stops, `7` a chip that heats by 50 C a second while the clocks are up (`clocks_up()`) and cools by 10 when not, `8` no more readings of the chip, `9` a chip that heats as fast whatever is asked for, `10` one reading of 125 C every second, `11` 106 C and then no more readings. **The power off is real.** |
 | `malum_usb` | on | `0` leaves the USB controller alone. `poll` raises its interrupt from a thread, `noplan` leaves out the schedule of interrupt endpoints, both for tests. |
 | `malum_pci` | `0` | `1`: the PCIe bridge is the machine's own, not the one emulated for USB. `pack.py --target qemu-disk` sets it. |
-| `malum_audio` | `0` | `1`: the device's speakers, headphones and microphone, only with `pack.py --speaker-tuning` and `malum_safety=1`. Never tried on the device. |
-| `malum_audio_jack` | `1` | For tests of the plug detection. `2`: changes of its registers are logged with their time while something plays, and the speakers never go on. `0`: it is not used, and **the speakers play even with headphones plugged in**. |
+| `malum_audio` | `0` | `1`: the device's speakers, headphones and microphone, only with `malum_safety=1`, and with `pack.py --speaker-tuning` unless `malum_audio_jack=3`. Headphones and microphone have worked on the device, the speakers have not been tried. |
+| `malum_audio_jack` | `1` | `3`: headphones only. The speakers never go on, the image needs no speaker settings, and without a plug there is no sound. The other values are for tests of the plug detection. `2`: changes of its registers are logged with their time while something plays, and the speakers never go on. `0`: it is not used, and **the speakers play even with headphones plugged in**. |
 | `malum_audio_test` | `0` | `1` to `9`: the hands-on test instead of the audio device, with `malum_audio=1`, or `malum_audio_sim=1` to look at its text only. See below. |
 | `malum_audio_word` | `2` | How the front end reads the ring: `1` 24 bits at the top of a word, `2` 32 bits, as Linux does on the handheld, where that was heard. |
 | `malum_audio_sim` | `0` | `1`: the speakers and the microphone appear, simulated. |

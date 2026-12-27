@@ -82,8 +82,8 @@ template <class Hw> class Path {
         empty_ticks_ = changes_ = forget_ = 0u;
         unsteady_ = false;
         const jack::State state = jack_.begin();
-        if (hw_.jack_mode() == jack::Mode::Test) {
-            hw_.say("a test of the jack: the speakers stay off");
+        if (!speakers()) {
+            if (hw_.jack_mode() == jack::Mode::Test) hw_.say("a test of the jack: the speakers stay off");
         } else if (state != jack::State::Empty) {
             hw_.say(state == jack::State::Plugged ? "headphones: the speakers stay off"
                                                   : "the jack is not clear: the speakers stay off");
@@ -236,12 +236,19 @@ template <class Hw> class Path {
         still_ = 0u;
     }
 
-    bool may_speak() noexcept { return hw_.jack_mode() != jack::Mode::Test && !unsteady_; }
+    bool speakers() noexcept {
+        return hw_.jack_mode() == jack::Mode::Follow || hw_.jack_mode() == jack::Mode::Ignore;
+    }
+    bool may_speak() noexcept { return speakers() && !unsteady_; }
 
     /* The gain goes up to its limit, and through 0 when the sound changes between the speakers and the headphones. */
     bool follow_jack() noexcept {
         const jack::State state = jack_.follow();
         const bool is_empty = state == jack::State::Empty;
+        if (hw_.jack_mode() == jack::Mode::Headphones && state != jack::State::Plugged) {
+            if (level_ != 0u) gain(0u);
+            return true;
+        }
         if (++forget_ >= kForgetTicks) {
             forget_ = 0u;
             if (changes_ != 0u) --changes_;
@@ -358,6 +365,7 @@ template <class Hw> class Path {
                now == mt6893_i2c::kAmplifierOn;
     }
     bool amplifiers_on() noexcept {
+        if (!speakers()) return false;
         const uint8_t *tuning = hw_.tuning();
         if (!hw_.amplifiers_ready() || !tuning) {
             hw_.say(tuning ? "the amplifiers were never confirmed off" : "the image has no speaker settings");

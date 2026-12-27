@@ -27,18 +27,21 @@ inline constexpr uint32_t speaker_cap(uint32_t wanted, bool given) noexcept {
     return given && wanted < kSpeakerCap ? wanted : kSpeakerCap;
 }
 
-inline constexpr uint32_t kVolumeSteps = 176u; /* calc::volume_gain(), 0.376 dB each; 0 is silence */
-inline constexpr uint32_t kStartVolume = 0u;
+/* The upper steps of calc::volume_gain(), 0.376 dB each; 0 is silence. 48 dB, since the lowest third of its 66 dB was below
+ * anything that can be heard at this limit. */
+inline constexpr uint32_t kVolumeSteps = 128u, kStepsBelow = 176u - kVolumeSteps;
+inline constexpr uint32_t kStartVolume = 0u, kHeadphonesStart = 64u;
 /* In 16.16 dB: 20 log10(kSpeakerCap / 65536), and that minus the range of the volume control. */
 inline constexpr int32_t kMaxDb = -1197198;
-inline constexpr int32_t kMinDb = kMaxDb - 4340226;
+inline constexpr int32_t kMinDb = kMaxDb - 3156528;
 
 /* The only way to a gain (Q0.16). A volume outside the control's range is silence. */
 inline constexpr uint32_t speaker_gain(int64_t volume, bool muted, uint32_t cap) noexcept {
     if (muted || volume <= 0 || volume > static_cast<int64_t>(kVolumeSteps)) return 0u;
     const uint32_t limit = cap < kSpeakerCap ? cap : kSpeakerCap;
     return static_cast<uint32_t>(
-        (static_cast<uint64_t>(calc::volume_gain(static_cast<uint32_t>(volume))) * limit) >> 16);
+        (static_cast<uint64_t>(calc::volume_gain(static_cast<uint32_t>(volume) + kStepsBelow)) * limit) >>
+        16);
 }
 
 /* A mix may exceed full scale and would then pass the gain too loud: the last word on every sample. */

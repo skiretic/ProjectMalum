@@ -169,22 +169,25 @@ void forget(Stream stream) noexcept {
 } // namespace
 
 bool open() noexcept {
-    IORegistryEntry *const from = node();
-    if (!from) {
-        klog("[MT6893-AUDIO] not this machine, or an image without --speaker-tuning\n");
-        return false;
-    }
-    take_tuning(from);
-    if (!g_kernel.have_tuning) {
-        klog("[MT6893-AUDIO] the speaker settings of the image are not the known ones\n");
-        return false;
+    uint32_t mode = 1u;
+    if (kpi_PE_parse_boot_argn("malum_audio_jack", &mode, sizeof(mode)) && mode <= 3u)
+        g_kernel.jack = static_cast<jack::Mode>(mode);
+    /* For headphones alone the image needs no speaker settings, and none are taken: without them nothing can switch the amplifiers on. */
+    if (!headphones_only()) {
+        IORegistryEntry *const from = node();
+        if (!from) {
+            klog("[MT6893-AUDIO] not this machine, or an image without --speaker-tuning\n");
+            return false;
+        }
+        take_tuning(from);
+        if (!g_kernel.have_tuning) {
+            klog("[MT6893-AUDIO] the speaker settings of the image are not the known ones\n");
+            return false;
+        }
     }
     uint32_t word = 1u;
     if (kpi_PE_parse_boot_argn("malum_audio_word", &word, sizeof(word)) && word == 1u)
         g_kernel.word = kDl1WordTop;
-    uint32_t mode = 1u;
-    if (kpi_PE_parse_boot_argn("malum_audio_jack", &mode, sizeof(mode)) && mode <= 2u)
-        g_kernel.jack = static_cast<jack::Mode>(mode);
     for (uint32_t i = 0u; i < kBlocks; ++i)
         if (!g_kernel.regs[i].map(kBlockInfo[i].phys, kBlockInfo[i].bytes)) {
             klog("[MT6893-AUDIO] could not map %#llx\n", kBlockInfo[i].phys);
@@ -243,6 +246,10 @@ void stop(Stream stream) noexcept {
 
 bool headphones() noexcept {
     return !g_path.speaking();
+}
+
+bool headphones_only() noexcept {
+    return g_kernel.jack == jack::Mode::Headphones;
 }
 
 jack::State plug() noexcept {

@@ -20,8 +20,9 @@
 namespace malum::mt6893_audio::jack {
 
 enum class State : uint8_t { Empty, Plugged, Unknown };
-/* The boot argument malum_audio_jack. Ignore: as if it were always empty. Test: look and log, but the speakers never go on. */
-enum class Mode : uint32_t { Ignore, Follow, Test };
+/* The boot argument malum_audio_jack. Ignore: as if it were always empty. Test: look and log, but the speakers never go on.
+ * Headphones: the speakers never go on, and there is sound only while something is plugged in. */
+enum class Mode : uint32_t { Ignore, Follow, Test, Headphones };
 
 inline constexpr uint16_t kStateRegister = 0x26BCu, kInterrupt = 0x26ACu, kInterruptStatus = 0x2334u;
 
@@ -137,8 +138,12 @@ template <class Hw> class Watch {
     State begin() noexcept {
         lines_ = old_ = repairs_ = settle_ = 0u;
         /* Whatever the detection has missed since the last stream ends here, before the speakers go on. */
-        if (hw_.jack_mode() == Mode::Follow && !(all(kOff) && acknowledge() && set_up()))
-            hw_.say("the plug detection does not answer");
+        const Mode mode = hw_.jack_mode();
+        ready_ = mode == Mode::Headphones && is_ready();
+        const bool plugged = ready_ && look() == State::Plugged; /* then nothing can have been missed */
+        if ((mode == Mode::Follow || mode == Mode::Headphones) && !plugged) {
+            if (!(all(kOff) && acknowledge() && set_up())) hw_.say("the plug detection does not answer");
+        }
         ready_ = is_ready();
         for (uint32_t i = 0u; i < 5u; ++i) {
             if (look() != State::Empty) return state_;
