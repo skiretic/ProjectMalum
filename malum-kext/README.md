@@ -310,6 +310,13 @@ Not covered: about a hundred places that have the ratio 125/3 or the number 2400
 controllers, external display synchronisation and Rosetta. The kernel's limits for real-time threads are widened too, by the audio driver, because
 CoreAudio asks for 1200 to 1,200,000 ticks of computing time.
 
+Swift has the same mistake in its code: `Task.sleep` and `Clock.sleep` (libswift_Concurrency, `swift_dispatchEnqueueWithDeadline`) turn a
+deadline, counted from the start of the system, into ticks as nanoseconds * 3 / 125. At 13 MHz a sleep ends when 24/13 of that time has
+passed, so ten minutes after the start one of a second lasts more than eight minutes. At QEMU's 62.5 MHz it ends at once, and `homed` keeps
+a core busy with it. `malum_clock24=1` replaces the calculation in that one page, too. In QEMU at 13 MHz, 7 and 11 minutes after the start, a sleep of 2 s took 2.1 s with it; without
+it, it was not back after 20 s. Dispatch itself and the kernel's timers ask for the
+real frequency.
+
 Give `pack.py` the `usb.json` from the build directory with `--usb`, or USB stays off.
 
 The Wi-Fi driver has not run on the device yet, only against a model of the chip on the host. `--wifi` builds it into the kext and `malum_wifi=1` turns
@@ -374,7 +381,7 @@ nothing outside macOS's partition changed, `ufs_power_cut.py` makes from a log o
 | `malum_pci` | `0` | `1`: the PCIe bridge is the machine's own, not the one emulated for USB. `pack.py --target qemu-disk` sets it. |
 | `malum_audio_sim` | `0` | `1`: the speakers and the microphone appear, simulated. |
 | `malum_audio_cap` | `8000` | A lower limit for the speakers, out of 65536 of full scale. It cannot be raised. |
-| `malum_clock24` | `0` | `1`: Apple's audio libraries get the machine's timer frequency instead of 24 MHz. Audio needs it on the device. |
+| `malum_clock24` | `0` | `1`: Apple's audio libraries and Swift's sleep get the machine's timer frequency instead of 24 MHz. The device needs it. |
 | `malum_usb_keys` | `0` | `1` asks for key presses on the console 45 seconds after USB starts, for 70 seconds, and prints the first 80 changes of the input reports, so also what is typed. Without it they are only counted. |
 | `malum_wifi_sim` | `0` | Only in a kext built with `--sim-wifi`. `1` adds a Wi-Fi interface with a simulated radio, `2` also runs a test client that scans, joins and pings. |
 | `malum_bluetooth` | off | `1`: macOS's Bluetooth with the device's radio, only in a kext built with `--bluetooth`. Not together with `malum_connsys`. |

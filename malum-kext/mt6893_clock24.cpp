@@ -1,7 +1,7 @@
-/* Gives Apple's audio libraries the machine's own timer frequency (mt6893_clock24.hpp says why).
+/* Gives Apple's audio libraries and Swift's sleep the machine's own timer frequency (mt6893_clock24.hpp says why).
  *
  * The kernel checks the hash of every page of a signed file once after reading it, before anybody can use it.
- * build_mt6893_kext.py leads the calls to that check through the hook below, which changes the two constants right after
+ * build_mt6893_kext.py leads the calls to that check through the hook below, which changes them right after
  * it, in memory only: the file on the disk and its signature stay as they are. A page that is thrown out and read again
  * comes through here again. */
 #include <stddef.h>
@@ -36,6 +36,17 @@ bool writable(const void *va) noexcept {
     return (par & 1u) == 0u;
 }
 
+/* The kernel may make the page executable without another look at the caches: new code has to be in memory as far as the
+ * instruction caches read it, and out of those. 64 bytes is the shortest line of both kinds of core. */
+void sync_code(const void *page) noexcept {
+    const auto at = reinterpret_cast<uintptr_t>(page);
+    for (uintptr_t va = at; va < at + kPageBytes; va += 64u) __asm__ volatile("dc cvau, %0" ::"r"(va) : "memory");
+    __asm__ volatile("dsb ish" ::: "memory");
+    for (uintptr_t va = at; va < at + kPageBytes; va += 64u) __asm__ volatile("ic ivau, %0" ::"r"(va) : "memory");
+    __asm__ volatile("dsb ish\n"
+                     "isb" ::: "memory");
+}
+
 } // namespace
 
 void start() noexcept {
@@ -48,7 +59,7 @@ void start() noexcept {
         klog("[MT6893-CLOCK24] BUG: a timer of %llu Hz\n", hz);
         return;
     }
-    klog("[MT6893-CLOCK24] the audio libraries get a timer of %llu Hz\n", hz);
+    klog("[MT6893-CLOCK24] the audio libraries and Swift get a timer of %llu Hz\n", hz);
     if (hz != kAppleHz) __atomic_store_n(&g_hz, static_cast<uint32_t>(hz), __ATOMIC_RELEASE);
 }
 
@@ -69,6 +80,9 @@ extern "C" __attribute__((used)) int malum_mt6893_cs_validate_hook(void *blobs, 
     case result::foreign:
         (void)__atomic_add_fetch(&g_foreign, 1u, __ATOMIC_RELAXED);
         break;
+    case result::changed_code:
+        sync_code(data);
+        [[fallthrough]];
     case result::changed:
         klog("[MT6893-CLOCK24] page %#llx corrected, %u so far, %u pages at such places left alone\n", offset,
              __atomic_add_fetch(&g_changed, 1u, __ATOMIC_RELAXED),
