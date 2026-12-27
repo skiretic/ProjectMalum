@@ -1,0 +1,140 @@
+#!/usr/bin/env python3
+"""Make an injected 26C91 kernelcache run without an EL2 stub, with its serial console in RAM.
+
+usage: el1_only.py IN OUT   (IN: inject_el1_shim.py --mpidr-16bit output)
+
+On the MT6893 the vendor hypervisor holds EL2, so whatever malum_el2.c does by trapping has to be in the
+kernel itself:
+  - HVC calls branch to cave.S.
+  - Apple's implementation-defined registers read as 0 and ignore writes, as in the EL2 stub. Without
+    HCR_EL2.TIDCP they are undefined at EL1, or belong to the Cortex core and could trap to EL3.
+"""
+from __future__ import annotations
+
+import argparse
+import os
+import struct
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE.parents[1] / "malum-xlate"))
+from inject_el1_shim import PL011_BASE_VA, PL011_UART_HOOKS, branch_target, enc_b, enc_bl, off  # noqa: E402
+
+CAVE_VA, CAVE_MAX = 0xFFFFFE0008D9B000, 0x10000  # build_malum_kext.py's add-on slot, empty as built
+KERNEL_TEXT = (0xFFFFFE0009F00000, 0xFFFFFE000A8AC000)  # com.apple.kernel's part of __TEXT_EXEC
+HVC, SMC, NOP, MOV_X0_0 = 0xD4000002, 0xD4000003, 0xD503201F, 0xD2800000
+PACIBSP = 0xD503237F  # a hint: does nothing on these cores
+# Run before there is a stack, or never return.
+NO_STACK_SITES = {
+    0xFFFFFE0009F0C350: MOV_X0_0,  # start: Apple CPU service 0xc1000000, must succeed
+    0xFFFFFE0009F0D994: SMC,  # PSCI SYSTEM_SUSPEND
+    0xFFFFFE0009F0D9AC: SMC,  # PSCI CPU_OFF
+}
+PLATFORM_HVC = 0xFFFFFE0008AD3980  # AppleVirtualPlatform's only one
+EXPECTED_HVC, EXPECTED_SYSREG = 37, 46
+# --trace: (site, expected instruction or None for a vector's branch, stub, symbol for the way back)
+TRACE_RING_VA = 0xFFFFFE000AD8E000  # build_malum_kext.py KEXT_RW, empty until a kext is linked in
+VBAR = 0xFFFFFE0009F00000
+TRACE_SITES = (
+    (VBAR + 0x000, None, "trace_sync_sp0", "vec_sync_sp0"),
+    (VBAR + 0x200, None, "trace_sync_spx", "vec_sync_spx"),
+    (VBAR + 0x180, None, "trace_serror_sp0", "vec_serror_sp0"),
+    (0xFFFFFE0009F0C370, 0xD2A00600, "trace_mmu", "site_mmu"),
+    (0xFFFFFE000A88B444, PACIBSP, "trace_arm_init", "site_arm_init"),
+    (0xFFFFFE000A87D194, PACIBSP, "trace_panic", "site_panic"),
+)
+UART_NAMES = {"malum_dw8250_rd0": "ramlog_rd0", "malum_dw8250_rr0": "ramlog_rr0", "malum_dw8250_td0": "ramlog_td0",
+              "malum_dw8250_tr0": "ramlog_tr0", "malum_dw8250_init": "ramlog_init"}
+
+
+def build_cave(symbols: dict[str, int] | None = None) -> tuple[bytes, dict[str, int]]:
+    """Link cave.S, and trace.S when the symbols it branches back to are given."""
+    prefix = os.environ.get("CROSS_COMPILE", "aarch64-linux-gnu-")
+    with tempfile.TemporaryDirectory() as td:
+        elf, raw = Path(td) / "cave.elf", Path(td) / "cave.bin"
+        subprocess.run([prefix + "gcc", "-nostdlib", "-static", "-Wl,--build-id=none", f"-Wl,-Ttext={CAVE_VA:#x}",
+                        f"-Wl,--defsym=g_pl011_base={PL011_BASE_VA:#x}", "-Wl,-e,el1_hvc", str(HERE / "cave.S"),
+                        *([str(HERE / "trace.S")] if symbols else []),
+                        *[f"-Wl,--defsym={k}={v:#x}" for k, v in (symbols or {}).items()], "-o", str(elf)], check=True)
+        subprocess.run([prefix + "objcopy", "-O", "binary", "-j", ".text", str(elf), str(raw)], check=True)
+        out = subprocess.run([prefix + "nm", str(elf)], check=True, capture_output=True, text=True).stdout
+        return raw.read_bytes(), {p[2]: int(p[0], 16) for p in map(str.split, out.splitlines()) if len(p) == 3}
+
+
+def is_impl_defined(insn: int) -> bool:
+    """MRS or MSR (register) with op0 = 3 and CRn 11 or 15."""
+    return (insn & 0xFFD00000) == 0xD5100000 and (insn >> 12) & 15 in (11, 15)
+
+
+def trace_symbols(kc: bytearray) -> dict[str, int]:
+    out = {"trace_ring": TRACE_RING_VA}
+    for va, expected, _stub, back in TRACE_SITES:
+        insn = struct.unpack_from("<I", kc, off(va))[0]
+        target = branch_target(va, insn)
+        if expected is None and target is not None:
+            out[back] = target
+        elif insn == expected:
+            out[back] = va
+        else:
+            raise RuntimeError(f"unexpected instruction {insn:#010x} at trace site {va:#x}")
+    return out
+
+
+def patch(kc: bytearray, trace: bool = False) -> dict[str, int]:
+    cave, syms = build_cave(trace_symbols(kc) if trace else None)
+    if any(kc[off(CAVE_VA):off(CAVE_VA) + CAVE_MAX]) and kc[off(CAVE_VA):off(CAVE_VA) + 4] == cave[:4]:
+        raise RuntimeError("this kernelcache already has the EL1-only patches")
+    code, at = bytearray(cave), CAVE_VA + len(cave)
+    counts = {"hvc": 0, "sysreg": 0}
+    lo, hi = KERNEL_TEXT
+    words = struct.unpack_from(f"<{(hi - lo) // 4}I", kc, off(lo))
+    sites = [(lo + i * 4, w) for i, w in enumerate(words) if w == HVC or is_impl_defined(w)]
+    sites.append((PLATFORM_HVC, struct.unpack_from("<I", kc, off(PLATFORM_HVC))[0]))
+    for va, insn in sites:
+        if insn == HVC:
+            counts["hvc"] += 1
+            if va in NO_STACK_SITES:
+                new = NO_STACK_SITES[va]
+            else:
+                new = enc_b(va, at)
+                code += struct.pack("<4I", 0xF81F0FFE, enc_bl(at + 4, syms["el1_hvc"]), 0xF84107FE,
+                                    enc_b(at + 12, va + 4))  # str x30, [sp, #-16]!; bl; ldr x30, [sp], #16; b
+                at += 16
+        elif is_impl_defined(insn):
+            counts["sysreg"] += 1
+            new = 0xAA1F03E0 | (insn & 31) if insn & (1 << 21) else NOP  # mov xt, xzr
+        else:
+            raise RuntimeError(f"unexpected instruction {insn:#010x} at {va:#x}")
+        struct.pack_into("<I", kc, off(va), new)
+    if counts != {"hvc": EXPECTED_HVC, "sysreg": EXPECTED_SYSREG}:
+        raise RuntimeError(f"expected {EXPECTED_HVC} HVC and {EXPECTED_SYSREG} register sites, found {counts}")
+    for va, words, name in PL011_UART_HOOKS:
+        if struct.unpack_from(f"<{len(words)}I", kc, off(va)) != words:
+            raise RuntimeError(f"unexpected serial code at {va:#x}: inject with --uart pl011")
+        struct.pack_into("<I", kc, off(va), enc_b(va, syms[UART_NAMES[name]]))
+    if trace:
+        for va, _expected, stub, _back in TRACE_SITES:
+            struct.pack_into("<I", kc, off(va), enc_b(va, syms[stub]))
+    if len(code) > CAVE_MAX:
+        raise RuntimeError(f"EL1-only code is {len(code):#x} bytes, max {CAVE_MAX:#x}")
+    kc[off(CAVE_VA):off(CAVE_VA) + len(code)] = code
+    return counts
+
+
+def main() -> None:
+    ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    ap.add_argument("kc_in", type=Path)
+    ap.add_argument("kc_out", type=Path)
+    ap.add_argument("--trace", action="store_true", help="record early exceptions and panics (breaks user space)")
+    a = ap.parse_args()
+    kc = bytearray(a.kc_in.read_bytes())
+    counts = patch(kc, a.trace)
+    a.kc_out.write_bytes(kc)
+    print(f"[EL1-ONLY] {counts['hvc']} HVC and {counts['sysreg']} register sites -> {a.kc_out}")
+
+
+if __name__ == "__main__":
+    main()

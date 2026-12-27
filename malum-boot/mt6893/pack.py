@@ -1,0 +1,184 @@
+#!/usr/bin/env python3
+"""Pack an EL1-only 26C91 kernel and its boot data into an arm64 Image that Linux starts with kexec.
+
+usage: pack.py --kernel KC --trustcache TC [--ramdisk RD] [--target mt6893|qemu] --out IMAGE
+"""
+from __future__ import annotations
+
+import argparse
+import os
+import struct
+import subprocess
+import sys
+import tempfile
+from dataclasses import dataclass
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE.parents[1] / "malum-xlate"))
+from appledt import DeviceTree  # noqa: E402
+from malum_pack_rk3588 import parse_macho_vm_span, unwrap_trustcache  # noqa: E402
+from nvram import NVRAMBootSpec, empty_bank  # noqa: E402
+
+VIRT_BASE, KC_VIRT = 0xFFFFFE0006F04000, 0xFFFFFE0007004000
+KERNEL_ENTRY = 0xFFFFFE0009F08480
+# DRAM from 0x140000000 to 0x200000000 has no firmware reservations. PHYS_BASE needs VIRT_BASE's 32 MiB offset.
+PHYS_BASE = 0x140F04000
+MEM_SIZE, PANIC_SIZE = 0xB8000000, 0x100000
+KC_PA = PHYS_BASE + KC_VIRT - VIRT_BASE
+DT_PA, BA_PA, RD_PA = 0x146200000, 0x146280000, 0x146400000
+# Tail of the megabyte that the Linux device tree reserves for ramoops: console, then a page that stands in for the RTC.
+LOG_PA, LOG_SIZE = 0x2000E0000, 0x14000
+TRACE_SIZE = 0x4000  # after the console: the monitor core's copy of trace.S's records
+TRACE_VA = 0xFFFFFE000AD8E000  # el1_only.py TRACE_RING_VA
+RTC_PA, RTC_SIZE = 0x2000F8000, 0x4000
+LOG_MAGIC = 0x474F4C3339383654
+DOWNLOADS = Path(os.environ.get("MALUM_DOWNLOADS_DIR", "build/downloads/macos27-27.3.1-26C91"))
+
+
+@dataclass(frozen=True)
+class Target:
+    timer_hz: int
+    io_base: int
+    gic: tuple[int, int, int, int]  # distributor, size, redistributors, size
+    defines: tuple[str, ...]
+    monitor: tuple[str, ...]  # second core, for --trace
+
+
+TARGETS = {
+    "mt6893": Target(13_000_000, 0x0C000000, (0x0C000000, 0x40000, 0x0C040000, 0x200000), ("-DWDT_PA=0x10007000UL",),
+                     ('-DPSCI="smc"', "-DMONITOR_MPIDR=0x100UL")),
+    "qemu": Target(62_500_000, 0x08000000, (0x08000000, 0x10000, 0x080A0000, 0xF60000), (),
+                   ('-DPSCI="hvc"', "-DMONITOR_MPIDR=1UL")),
+}
+
+
+def device_tree(raw: bytes, t: Target, tc_size: int, rd_size: int) -> bytes:
+    dt = DeviceTree(raw)
+    dt.resolve_placeholders()
+    managed = MEM_SIZE - PANIC_SIZE
+    chosen, io = "/device-tree/chosen", "/device-tree/arm-io"
+    dt.set_u32("/device-tree", "clock-frequency", t.timer_hz)
+    dt.set("/device-tree", "platform-name", b"vma2macos\0")
+    dt.put_u64(chosen, "dram-base", PHYS_BASE)
+    dt.put_u64(chosen, "dram-size", MEM_SIZE)
+    dt.put(chosen, "random-seed", os.urandom(256))
+    dt.put(chosen, "protected-data-access", bytes(4))
+    dt.put(chosen, "sepfw-load-at-boot", bytes(4))
+    for name in ("has-xart", "force-sep-nonce"):
+        dt.nodes.get("/device-tree/defaults", {}).pop(name, None)
+    dt.nodes.get("/device-tree/filesystems-props", {}).pop("isc_size", None)
+    dt.put(chosen, "nvram-proxy-data",
+           empty_bank(NVRAMBootSpec(format="chrp-v2", bank_size=0x4000, bank_count=1, common_end=0x2000)))
+    for name, value in (("nvram-bank-size", 0x4000), ("nvram-bank-count", 1), ("nvram-current-bank", 0),
+                        ("nvram-total-size", 0x4000), ("embedded-panic-log-size", PANIC_SIZE)):
+        dt.put(chosen, name, struct.pack("<I", value))
+    dt.set("/device-tree/memory", "reg", struct.pack("<QQ", PHYS_BASE, managed))
+    dt.set("/device-tree/pram", "reg", struct.pack("<QQ", PHYS_BASE + managed, PANIC_SIZE))
+    dt.put(chosen + "/memory-map", "TrustCache", struct.pack("<QQ", PHYS_BASE, tc_size))
+    if rd_size:
+        dt.put(chosen + "/memory-map", "RAMDisk", struct.pack("<QQ", RD_PA, rd_size))
+
+    def drop(path: str) -> None:
+        parent = path.rsplit("/", 1)[0]
+        if path in dt.nodes and path in dt.children.get(parent, []):
+            dt.children[parent].remove(path)
+            del dt.nodes[path]
+
+    for i in range(1, 32):  # one CPU until PSCI CPU_ON is handled at EL1
+        drop(f"/device-tree/cpus/cpu{i}")
+    cpu = "/device-tree/cpus/cpu0"
+    dt.set(cpu, "reg", struct.pack("<I", 0))
+    dt.set(cpu, "state", b"running\0")
+    for name in ("timebase-frequency", "clock-frequency", "fixed-frequency"):
+        dt.set(cpu, name, struct.pack("<Q", t.timer_hz))
+    # One window over the peripherals and the log pages above DRAM.
+    dt.set(io, "ranges", struct.pack("<QQQ", 0, t.io_base, RTC_PA + RTC_SIZE - t.io_base))
+    dt.set(io + "/uart0", "reg", struct.pack("<QQ", LOG_PA - t.io_base, LOG_SIZE))
+    dt.set(io + "/pl031-rtc", "reg", struct.pack("<QQ", RTC_PA - t.io_base, 0x1000))
+    gicd, gicd_size, gicr, gicr_size = t.gic
+    dt.set(io + "/gic", "compatible", b"gic,vmapple1\0ARM,gicv3\0")
+    dt.set(io + "/gic", "reg", struct.pack("<QQQQQQ", gicd - t.io_base, gicd_size, gicr - t.io_base, gicr_size,
+                                           gicd - t.io_base, 0x1000))
+    for name in ("aes", "avp-ctrr", "avp-rtc", "avp-sealed-registers", "gfx", "pl061-buttons", "pvpanic",
+                 "iosurface-mapper", "pcie"):
+        drop(f"{io}/{name}")
+    drop("/device-tree/port-virtual-1")
+    return dt.serialize()
+
+
+def boot_args(dt_size: int, top: int, extra: str) -> bytes:
+    ba = bytearray(0x1000)
+    struct.pack_into("<HHIQQQQ", ba, 0, 2, 2, 0, VIRT_BASE, PHYS_BASE, MEM_SIZE - PANIC_SIZE, top)
+    struct.pack_into("<QI", ba, 0x60, VIRT_BASE + DT_PA - PHYS_BASE, dt_size)
+    line = f"debug=0x14e serial=3 -v -noprogressonce keepsyms=1 -vm_compressor_wk_sw cpus=1 {extra}".strip().encode()
+    if len(line) > 1023:
+        raise ValueError("boot-args too long")
+    ba[0x6C:0x6C + len(line)] = line
+    struct.pack_into("<Q", ba, 0x478, MEM_SIZE)
+    return bytes(ba)
+
+
+def build_loader(t: Target, image_size: int, trace: bool) -> bytes:
+    prefix = os.environ.get("CROSS_COMPILE", "aarch64-linux-gnu-")
+    script = ("ENTRY(_start) SECTIONS { . = 0; .all : { *(.text.head) *(.text*) *(.rodata*) *(.data*) *(.got*) *(.bss*) } "
+              ". = ALIGN(64); payload = .; /DISCARD/ : { *(.comment) *(.note*) *(.eh_frame*) } }")
+    with tempfile.TemporaryDirectory() as td:
+        lds, elf, raw = Path(td) / "l.ld", Path(td) / "l.elf", Path(td) / "l.bin"
+        lds.write_text(script)
+        subprocess.run([prefix + "gcc", "-Os", "-Wall", "-Wextra", "-Werror", "-ffreestanding", "-nostdlib", "-static",
+                        "-fpie", "-mcpu=cortex-a55", "-mgeneral-regs-only", "-mstrict-align", "-fno-stack-protector",
+                        "-fno-builtin", "-fno-tree-loop-distribute-patterns", "-ffixed-x18", *t.defines,
+                        *([*t.monitor, f"-DTRACE_PA={KC_PA + TRACE_VA - KC_VIRT:#x}UL", f"-DTRACE_SIZE={TRACE_SIZE:#x}UL"]
+                          if trace else []),
+                        f"-DLOG_PA={LOG_PA:#x}UL", f"-DLOG_SIZE={LOG_SIZE:#x}UL", f"-DIMAGE_SIZE={image_size:#x}",
+                        "-Wl,--build-id=none,-no-pie,--no-warn-rwx-segments", f"-Wl,-T,{lds}", str(HERE / "loader.S"), str(HERE / "loader.c"),
+                        "-o", str(elf)], check=True)
+        subprocess.run([prefix + "objcopy", "-O", "binary", str(elf), str(raw)], check=True)
+        blob = raw.read_bytes()
+        return blob + bytes(-len(blob) % 64)
+
+
+def main() -> None:
+    ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    ap.add_argument("--kernel", type=Path, required=True)
+    ap.add_argument("--trustcache", type=Path, required=True)
+    ap.add_argument("--ramdisk", type=Path, help="raw APFS image, used as rd=md0")
+    ap.add_argument("--target", choices=TARGETS, default="mt6893")
+    ap.add_argument("--trace", action="store_true", help="for an el1_only.py --trace kernel")
+    ap.add_argument("--extra-args", default="")
+    ap.add_argument("--out", type=Path, required=True)
+    a = ap.parse_args()
+    t = TARGETS[a.target]
+    kc, tc = a.kernel.read_bytes(), unwrap_trustcache(a.trustcache.read_bytes())
+    rd = a.ramdisk.read_bytes() if a.ramdisk else b""
+    if len(tc) > KC_PA - PHYS_BASE or KC_PA + parse_macho_vm_span(kc) > DT_PA:
+        raise SystemExit("the trust cache or the kernelcache does not fit its place")
+    dt = device_tree((DOWNLOADS / "DeviceTree.vma2macosap.bin").read_bytes(), t, len(tc), len(rd))
+    if len(dt) > BA_PA - DT_PA:
+        raise SystemExit("the device tree does not fit its place")
+    top = ((RD_PA + len(rd)) + 0x3FFFFF) & ~0x3FFFFF
+    ba = boot_args(len(dt), top, f"{'rd=md0 ' if rd else ''}{a.extra_args}")
+    kc += bytes(parse_macho_vm_span(kc) - len(kc))
+    parts = [(PHYS_BASE, tc), (KC_PA, kc), (DT_PA, dt), (BA_PA, ba)] + ([(RD_PA, rd)] if rd else [])
+    head = 0x8000
+    layout, at = [], head
+    for dest, data in parts:
+        layout.append((at, dest, len(data)))
+        at += (len(data) + 0xFFF) & ~0xFFF
+    loader = build_loader(t, at, a.trace)
+    table = struct.pack("<4Q", LOG_MAGIC, KC_PA + KERNEL_ENTRY - KC_VIRT, BA_PA, len(layout))
+    table += b"".join(struct.pack("<3Q", *p) for p in layout)
+    if len(loader) + len(table) > head:
+        raise SystemExit("the loader is too large")
+    with a.out.open("wb") as f:
+        f.write((loader + table).ljust(head, b"\0"))
+        for (offset, _, _), (_, data) in zip(layout, parts):
+            f.seek(offset)
+            f.write(data)
+        f.truncate(at)
+    print(f"[PACK] {a.target}: {a.out} ({at:,} bytes, loader {len(loader)}), kernel at {KC_PA:#x}, top {top:#x}")
+
+
+if __name__ == "__main__":
+    main()
