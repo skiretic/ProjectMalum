@@ -1,13 +1,19 @@
 /* Puts the macOS kernel, device tree, trust cache, boot_args and RAM disk where they belong and starts the kernel.
  * Runs from the kexec image, MMU and caches off. Its messages open the RAM console that the kernel continues. */
 #include <stdint.h>
+#include "ramlog.h"
 
 struct part { uint64_t offset, dest, size; };       /* offset from _start */
-struct table { uint64_t magic, entry, boot_args, count; struct part part[8]; };
+struct table {
+    uint64_t magic, entry, boot_args, count;
+    uint64_t run_s, test, test_s;                   /* seconds from the loader's start; test: RL_TEST_* */
+    struct part part[8];
+};
 extern const struct table payload __attribute__((visibility("hidden"))); /* appended by pack.py */
 extern void enter_kernel(uint64_t entry, uint64_t boot_args) __attribute__((noreturn));
 
-#define LOG ((volatile uint64_t *)LOG_PA)
+#define FIELD(at) (*(volatile uint64_t *)(LOG_PA + (at)))
+#define WDT_S 31u                                   /* the longest the watchdog can wait */
 #define LOG_MAGIC 0x474f4c3339383654ULL             /* "T6893LOG", little endian */
 
 static void clean_invalidate(uint64_t at, uint64_t size) {
@@ -19,10 +25,10 @@ static void clean_invalidate(uint64_t at, uint64_t size) {
 }
 
 static void put(char c) {
-    const uint64_t n = LOG[1];
-    if (n < LOG[2]) {
-        ((volatile char *)LOG_PA)[0x40 + n] = c;
-        LOG[1] = n + 1;
+    const uint64_t n = FIELD(RL_COUNT);
+    if (n < FIELD(RL_SIZE)) {
+        ((volatile char *)LOG_PA)[RL_TEXT + n] = c;
+        FIELD(RL_COUNT) = n + 1;
     }
     __asm__ volatile("dsb sy");
 }
@@ -34,14 +40,11 @@ static void hex(uint64_t v) {
     for (; shift >= 0; shift -= 4) put("0123456789abcdef"[(v >> shift) & 15]);
 }
 
-#ifdef WDT_PA
+/* TOPRGU. For QEMU, WDT_PA is a page of RAM. */
 static void wdt(uint32_t reg, uint32_t v) { *(volatile uint32_t *)(WDT_PA + reg) = v; __asm__ volatile("dsb sy"); }
-#endif
 static void __attribute__((noreturn)) stop(const char *why) {
     puts_("[loader] stopped: "); puts_(why); put('\n');
-#ifdef WDT_PA
     wdt(0x00, 0x22000034); wdt(0x14, 0x1209);
-#endif
     for (;;) __asm__ volatile("wfe");
 }
 
@@ -95,7 +98,7 @@ void __attribute__((noreturn)) monitor_main(void) {
         r[4] = sgi[0x400 / 4];                                                    /* priority of SGI 0 to 3 */
         r[5] = sgi[0x418 / 4];                                                    /* and of PPI 24 to 27 */
 #endif
-        LOG[3] = beat;
+        FIELD(RL_BEATS) = beat;
         __asm__ volatile("dsb sy");
     }
 }
@@ -113,14 +116,14 @@ static void start_monitor(void) {
 #endif
 
 void loader_main(uint64_t base, uint64_t fdt) {
-#ifdef WDT_PA
-    /* 31 s, plain reset, restart without the power key: a hang comes back to Linux with its log. */
-    wdt(0x04, (1984u << 5) | 8u); wdt(0x08, 0x1971); wdt(0x00, 0x22000035);
-#endif
+    /* Plain reset, restart without the power key: a hang comes back to Linux with its log. */
+    wdt(0x04, (WDT_S * 64) << 5 | 8u); wdt(0x08, 0x1971); wdt(0x00, 0x22000035);
+    uint64_t start;
+    __asm__ volatile("isb\n mrs %0, cntvct_el0" : "=r"(start));
     clean_invalidate(LOG_PA, LOG_SIZE);
-    for (uint64_t i = 0; i < LOG_SIZE / 8; ++i) LOG[i] = 0;
-    LOG[2] = LOG_SIZE - 0x40;
-    LOG[0] = LOG_MAGIC;
+    for (uint64_t i = 0; i < LOG_SIZE; i += 8) FIELD(i) = 0;
+    FIELD(RL_SIZE) = LOG_SIZE - RL_TEXT;
+    FIELD(RL_MAGIC) = LOG_MAGIC;
     uint64_t el, midr, mpidr, freq;
     __asm__ volatile("mrs %0, CurrentEL" : "=r"(el));
     __asm__ volatile("mrs %0, midr_el1" : "=r"(midr));
@@ -162,9 +165,17 @@ void loader_main(uint64_t base, uint64_t fdt) {
 #ifdef TRACE_PA
     start_monitor();
 #endif
+    /* The kernel restarts the watchdog (cave.S) until the run would exceed its limit. */
+    if (payload.run_s > WDT_S) {
+        FIELD(RL_START) = start;
+        FIELD(RL_HZ) = freq;
+        FIELD(RL_LAST) = start + (payload.run_s - WDT_S) * freq;
+        FIELD(RL_TEST) = payload.test;
+        FIELD(RL_TEST_AT) = start + payload.test_s * freq;
+        FIELD(RL_WDT_PA) = WDT_PA;
+    }
+    puts_("[loader] run limit "); hex(payload.run_s); puts_(" s\n");
     puts_("[loader] kernel entry "); hex(payload.entry); puts_(" boot_args "); hex(payload.boot_args); put('\n');
-#ifdef WDT_PA
     wdt(0x08, 0x1971);
-#endif
     enter_kernel(payload.entry, payload.boot_args);
 }

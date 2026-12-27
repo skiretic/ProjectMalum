@@ -11,6 +11,7 @@ kernel itself:
   - Interrupt group 0 is left alone where the firmware owns it (GICD_CTLR.DS = 0). Touching it hangs the core in EL3.
   - Virtualization's registers at fixed physical addresses are reported absent.
   - Of the private interrupts only the timer's is enabled.
+  - The thread switch restarts the hardware watchdog, until the run limit that loader.c set.
 """
 from __future__ import annotations
 
@@ -31,6 +32,8 @@ CAVE_VA, CAVE_MAX = 0xFFFFFE0008D9B000, 0x10000  # build_malum_kext.py's add-on 
 KERNEL_TEXT = (0xFFFFFE0009F00000, 0xFFFFFE000A8AC000)  # com.apple.kernel's part of __TEXT_EXEC
 HVC, SMC, NOP, MOV_X0_0 = 0xD4000002, 0xD4000003, 0xD503201F, 0xD2800000
 PACIBSP = 0xD503237F  # a hint: does nothing on these cores
+ML_IO_MAP_VA, PANIC_VA = 0xFFFFFE000A0E6298, 0xFFFFFE000A87D194
+SWITCH_VA = 0xFFFFFE000A0EA784  # machine_switch_context
 # Run before there is a stack, or never return.
 NO_STACK_SITES = {
     0xFFFFFE0009F0C350: MOV_X0_0,  # start: Apple CPU service 0xc1000000, must succeed
@@ -57,7 +60,7 @@ TRACE_SITES = (
     (VBAR + 0x100, None, "trace_fiq_sp0", "vec_fiq_sp0"),
     (0xFFFFFE0009F0C370, 0xD2A00600, "trace_mmu", "site_mmu"),
     (0xFFFFFE000A88B444, PACIBSP, "trace_arm_init", "site_arm_init"),
-    (0xFFFFFE000A87D194, PACIBSP, "trace_panic", "site_panic"),
+    (PANIC_VA, PACIBSP, "trace_panic", "site_panic"),
 )
 # AppleVirtualPlatformARMPE's readDMAConfigRegister and readStringRegisters: Virtualization's registers at the fixed
 # physical addresses 0x4ffff8 and 0x4006cc. Both return 0 when there are none, and their callers expect that.
@@ -78,7 +81,9 @@ def build_cave(symbols: dict[str, int] | None = None, wrap: bool = False) -> tup
         elf, raw = Path(td) / "cave.elf", Path(td) / "cave.bin"
         subprocess.run([prefix + "gcc", "-nostdlib", "-static", "-Wl,--build-id=none", f"-Wl,-Ttext={CAVE_VA:#x}",
                         f"-Wl,--defsym=g_pl011_base={PL011_BASE_VA:#x}",
-                        f"-Wl,--defsym=g_gicd_va={GICD_VA_PTR:#x}", "-Wl,-e,el1_hvc",
+                        f"-Wl,--defsym=g_gicd_va={GICD_VA_PTR:#x}", f"-Wl,--defsym=ml_io_map={ML_IO_MAP_VA:#x}",
+                        f"-Wl,--defsym=panic={PANIC_VA:#x}", f"-Wl,--defsym=wdt_switch_back={SWITCH_VA + 4:#x}",
+                        "-Wl,-e,el1_hvc",
                         f"-Wa,--defsym,TRACE_WRAP={int(wrap)}", str(HERE / "cave.S"),
                         *([str(HERE / "trace.S")] if symbols else []),
                         *[f"-Wl,--defsym={k}={v:#x}" for k, v in (symbols or {}).items()], "-o", str(elf)], check=True)
@@ -162,6 +167,9 @@ def patch(kc: bytearray, trace: bool = False, trace_calls: Sequence[tuple[int, i
         if struct.unpack_from(f"<{len(words)}I", kc, off(va)) != words:
             raise RuntimeError(f"unexpected serial code at {va:#x}: inject with --uart pl011")
         struct.pack_into("<I", kc, off(va), enc_b(va, syms[UART_NAMES[name]]))
+    if struct.unpack_from("<I", kc, off(SWITCH_VA))[0] != PACIBSP:
+        raise RuntimeError(f"unexpected instruction at the thread switch {SWITCH_VA:#x}")
+    struct.pack_into("<I", kc, off(SWITCH_VA), enc_b(SWITCH_VA, syms["wdt_switch"]))
     if trace:
         for va, _expected, stub, _back in TRACE_SITES:
             struct.pack_into("<I", kc, off(va), enc_b(va, syms[stub]))
