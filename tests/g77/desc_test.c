@@ -124,7 +124,7 @@ static void fields(void) {
     for (int v = 0; v < 4; v++) { NEW(j, 96); const int o = v & 1, cull = v >> 1;
       const struct g77_draw d = {.restart = cull, .cull_front = cull && o, .cull_back = cull && !o, .front_ccw = cull, .mode = G77_TRIANGLES, .first = 4, .vertices = 6, .instances = 2, .index_type = o ? 2 : 0, .base_vertex = -3,
         .indices = o ? 0x44000000 : 0, .varying_bytes = 24, .x0 = 1, .y0 = 2, .x1 = 749, .y1 = 1333, .tiler = 0x45000040, .depth_stencil = 0x46000020,
-        .blend = 0x47000010, .targets = 1 + o, .opaque = o, .position = env, .varying = env, .fragment = env};
+        .blend = 0x47000010, .targets = 1 + o, .opaque = o, .kill = G77_AS_IT_LIKES, .update = G77_AS_IT_LIKES, .position = env, .varying = env, .fragment = env};
       pan_section_pack(ref, MALLOC_VERTEX_JOB, PRIMITIVE, c) { c.draw_mode = MALI_DRAW_MODE_TRIANGLES; c.primitive_restart = cull && o; c.index_type = o ? MALI_INDEX_TYPE_UINT16 : 0; c.secondary_shader = true; c.base_vertex_offset = o ? -3 : 4; c.index_count = 6; }
       pan_section_pack(ref, MALLOC_VERTEX_JOB, INSTANCE_COUNT, c) { c.count = 2; }
       pan_section_pack(ref, MALLOC_VERTEX_JOB, ALLOCATION, c) { c.vertex_packet_stride = 40; c.vertex_attribute_stride = 24; }
@@ -139,12 +139,61 @@ static void fields(void) {
       pan_section_pack(ref, MALLOC_VERTEX_JOB, POSITION, c) { env_fill(&c, &env); }
       pan_section_pack(ref, MALLOC_VERTEX_JOB, VARYING, c) { env_fill(&c, &env); }
       g77_malloc_vertex(j, &d); same("malloc vertex job", j, ref, 384); }
+    for (int v = 0; v < 2; v++) { NEW(j, 96); /* only what depth and stencil change in a draw */
+      const struct g77_draw d = {.mode = G77_TRIANGLES, .vertices = 3, .instances = 1, .kill = v ? G77_LATE : G77_EARLY, .update = v ? G77_EARLY : G77_LATE, .keep = v, .no_depth_clip = 1, .position = env, .fragment = env};
+      struct g77_draw plain = d; plain.kill = plain.update = 0, plain.keep = 0;
+      g77_malloc_vertex(ref, &plain); g77_malloc_vertex(j, &d);
+      struct mali_dcd_flags_0_packed now;
+      pan_pack(&now, DCD_FLAGS_0, c) { c.allow_forward_pixel_to_be_killed = !v;
+        c.pixel_kill_operation = v ? MALI_PIXEL_KILL_FORCE_LATE : MALI_PIXEL_KILL_FORCE_EARLY; c.zs_update_operation = v ? MALI_PIXEL_KILL_FORCE_EARLY : MALI_PIXEL_KILL_FORCE_LATE; }
+      memcpy(ref + 32, &now, 4); same("draw with depth", j, ref, 384);
+      struct mali_primitive_packed near_far;
+      pan_pack(&near_far, PRIMITIVE, c) { c.draw_mode = MALI_DRAW_MODE_TRIANGLES; c.low_depth_cull = c.high_depth_cull = false; c.index_count = 3; }
+      same("no near and far planes", j + 8, &near_far, 4); }
+    for (int v = 0; v < 4; v++) { NEW(z, 8); const int o = v & 1, two = v >> 1; /* depth and stencil of a draw */
+      const struct g77_depth_state d = {.function = 1 + v, .write = o, .from_shader = two, .bias = o, .bias_units = o ? 2 : 0, .bias_slope = o ? 1.5f : 0, .bias_clamp = o ? 0.25f : 0,
+        .stencil = 1, .stencil_from_shader = two,
+        .front = {4, G77_STENCIL_REPLACE, G77_STENCIL_INVERT, G77_STENCIL_INCREMENT, 0x12, 0x34, 0x56},
+        .back = {6, G77_STENCIL_ZERO, G77_STENCIL_DECREMENT_WRAP, G77_STENCIL_DECREMENT, 0x9a, 0xbc, 0xde}};
+      pan_cast_and_pack(ref, DEPTH_STENCIL, c) { c.depth_function = 1 + v; c.depth_write_enable = o; c.depth_source = two ? MALI_DEPTH_SOURCE_SHADER : MALI_DEPTH_SOURCE_FIXED_FUNCTION;
+        c.depth_bias_enable = o; c.depth_units = o ? 2 : 0; c.depth_factor = o ? 1.5f : 0; c.depth_bias_clamp = o ? 0.25f : 0; c.stencil_test_enable = true; c.stencil_from_shader = two;
+        c.front_compare_function = MALI_FUNC_GREATER; c.front_stencil_fail = MALI_STENCIL_OP_REPLACE; c.front_depth_fail = MALI_STENCIL_OP_INVERT; c.front_depth_pass = MALI_STENCIL_OP_INCR_SAT;
+        c.front_write_mask = 0x12; c.front_value_mask = 0x34; c.front_reference_value = 0x56;
+        c.back_compare_function = MALI_FUNC_GEQUAL; c.back_stencil_fail = MALI_STENCIL_OP_ZERO; c.back_depth_fail = MALI_STENCIL_OP_DECR_WRAP; c.back_depth_pass = MALI_STENCIL_OP_DECR_SAT;
+        c.back_write_mask = 0x9a; c.back_value_mask = 0xbc; c.back_reference_value = 0xde; }
+      g77_depth_state(z, &d); same("depth and stencil", z, ref, 32); }
+    for (int v = 0; v < 4; v++) { NEW(f, 64); const int z = v & 1, st = v >> 1; /* where depth and stencil go */
+      const struct g77_depth_target d = {.depth = z ? 0x51000000 : 0, .stencil = st ? 0x52000000 : 0, .depth_stride = z ? 3008 : 0, .stencil_stride = st ? 768 : 0, .clear_depth = 0.5f, .clear_stencil = 0x7f, .clean_depth = z, .clean_stencil = !z};
+      const struct g77_target t = {.base = 0x7e7a0000, .row_stride = 3008, .internal = G77_INTERNAL_RGBA8, .writeback = G77_COLOR_RGBA8, .swizzle = G77_SWIZZLE_RGBA, .tile_bytes_per_pixel = 4};
+      struct g77_framebuffer g = {.width = 750, .height = 1334, .x1 = 749, .y1 = 1333, .preload_depth = 1, .pre_frame_dcds = 0x7000000, .target_count = 1, .targets = &t};
+      g77_framebuffer(ref, &g);
+      uint32_t moved[16]; memcpy(moved, ref + 32, 64);
+      if (v) { memset(ref + 32, 0, 64); memcpy(ref + 48, moved, 64); }
+      struct mali_framebuffer_parameters_packed part = {0}, none = {0};
+      pan_pack(&part, FRAMEBUFFER_PARAMETERS, c) { c.width = 750; c.height = 1334; c.effective_tile_size = 256; c.render_target_count = 1; c.color_buffer_allocation = 1024; c.pre_frame_1 = MALI_PRE_POST_FRAME_SHADER_MODE_INTERSECT; c.z_internal_format = MALI_Z_INTERNAL_FORMAT_D32; c.z_clear = 0.5f; c.s_clear = 0x7f;
+        c.z_write_enable = z; c.s_write_enable = st; c.has_zs_crc_extension = v != 0; }
+      pan_pack(&none, FRAMEBUFFER_PARAMETERS, c) { c.width = 750; c.height = 1334; c.effective_tile_size = 256; c.render_target_count = 1; c.color_buffer_allocation = 1024; c.pre_frame_1 = MALI_PRE_POST_FRAME_SHADER_MODE_INTERSECT; c.z_internal_format = MALI_Z_INTERNAL_FORMAT_D24; }
+      for (int i = 0; i < 16; i++) ref[i] ^= ((uint32_t *)&part)[i] ^ ((uint32_t *)&none)[i];
+      if (z) { struct mali_zs_target_packed p; pan_pack(&p, ZS_TARGET, c) { c.write_format = MALI_ZS_FORMAT_D32; c.block_format = MALI_BLOCK_FORMAT_LINEAR; c.msaa = 0; c.clean_tile_write_enable = true; c.base = d.depth; c.row_stride = 3008; }
+        for (int i = 0; i < 16; i++) ref[32 + i] |= ((uint32_t *)&p)[i]; }
+      if (st) { struct mali_s_target_packed p; pan_pack(&p, S_TARGET, c) { c.write_format = MALI_S_FORMAT_S8; c.block_format = MALI_BLOCK_FORMAT_LINEAR; c.msaa = 0; c.clean_tile_write_enable = true; c.base = d.stencil; c.row_stride = 768; }
+        for (int i = 0; i < 16; i++) ref[32 + i] |= ((uint32_t *)&p)[i]; }
+      g.depth = &d;
+      const uint32_t tag = g77_framebuffer(f, &g); same("framebuffer with depth", f, ref, 256);
+      struct mali_framebuffer_pointer_packed p;
+      pan_pack(&p, FRAMEBUFFER_POINTER, c) { c.render_target_count = 1; c.zs_crc_extension_present = v != 0; }
+      same("framebuffer pointer with depth", &tag, &p, 4); }
     { NEW(d, 32);
       pan_cast_and_pack(ref, DRAW, c) { c.flags_0.zs_update_operation = c.flags_0.pixel_kill_operation = MALI_PIXEL_KILL_FORCE_EARLY;
         c.flags_0.allow_forward_pixel_to_kill = c.flags_0.allow_forward_pixel_to_be_killed = c.flags_0.clean_fragment_write = true;
         c.flags_1.sample_mask = 0xffff; c.flags_1.render_target_mask = 3; c.maximum_z = 1.0f; c.blend = 0x47000010; c.blend_count = 2;
         c.depth_stencil = 0x46000020; env_fill(&c.shader, &env); }
       g77_preload_draw(d, 2, 0x47000010, 0x46000020, &env); same("preload draw", d, ref, 128); }
+    { NEW(d, 32);
+      pan_cast_and_pack(ref, DRAW, c) { c.flags_0.zs_update_operation = c.flags_0.pixel_kill_operation = MALI_PIXEL_KILL_FORCE_LATE;
+        c.flags_0.allow_forward_pixel_to_be_killed = c.flags_0.clean_fragment_write = true;
+        c.flags_1.sample_mask = 0xffff; c.maximum_z = 1.0f; c.depth_stencil = 0x46000020; env_fill(&c.shader, &env); }
+      g77_preload_depth_draw(d, 0x46000020, &env); same("depth preload draw", d, ref, 128); }
 }
 
 /* write value -> flush in one chain, and a fragment job that clears the panel */

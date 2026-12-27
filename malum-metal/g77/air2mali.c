@@ -385,7 +385,11 @@ bool a2m_compile_ex(nir_shader *s, struct pan_varying_layout *varyings, const st
     out->needs_helpers = info.contains_barrier;
     if (stage == MESA_SHADER_VERTEX) out->triangles_offset = info.vs.no_psiz_offset;
     pan_fau_foreach_imm(&info.fau, i) out->fau[i] = info.fau.words[i].constant;
-    if (stage == MESA_SHADER_FRAGMENT) out->can_discard = info.fs.can_discard;
+    if (stage == MESA_SHADER_FRAGMENT) {
+        out->can_discard = info.fs.can_discard;
+        out->late = (info.fs.writes_depth ? A2M_WRITES_DEPTH : 0) | (info.fs.writes_stencil ? A2M_WRITES_STENCIL : 0) |
+                    (info.writes_global && !info.fs.early_fragment_tests ? A2M_WRITES_MEMORY : 0);
+    }
     if (stage == MESA_SHADER_VERTEX && info.vs.idvs && info.vs.secondary_enable) {
         out->secondary_offset = info.vs.secondary_offset;
         out->secondary_regs = info.vs.secondary_work_reg_count;

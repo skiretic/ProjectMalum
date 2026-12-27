@@ -107,7 +107,7 @@ for t; do
     link $t $(objects "test_$t" "${BACKEND[@]}" "${GPU[@]}") "${LIBS[@]}" -framework IOKit -framework CoreFoundation ;;
   kernels)
     [ -n "$done_backend" ] || { backend; simulator; }; done_backend=1
-    air $SAN; cc test_mfcs "$ROOT/tests/graphics/test_mfcs.c" $SAN -w -I"$ROOT/tests/graphics"
+    air $SAN; cc test_mfcs "$ROOT/tests/graphics/test_mfcs.c" $SAN -w -DMALUM_G77_METAL -I"$ROOT/tests/graphics"
     link kernels $(objects test_mfcs "${BACKEND[@]}" "${GPU[@]}" "${AIR[@]}") "${LIBS[@]}" "${AIR_LIBS[@]}" -framework IOKit -framework CoreFoundation ;;
   air)
     [ -n "$done_backend" ] || { backend; simulator; }; done_backend=1

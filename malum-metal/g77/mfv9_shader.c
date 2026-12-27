@@ -64,6 +64,8 @@ static enum pipe_format pipe_format(enum mf_format f) {
 }
 
 uint32_t mf_format_cpp(enum mf_format f) {
+    if (f == MF_FORMAT_S8) return 1;
+    if (f == MF_FORMAT_D32F) return 4;
     return util_format_get_blocksize(pipe_format(f));
 }
 
@@ -562,4 +564,35 @@ const struct mf_shader *mfv9_blend_variant(struct mf_device *dev, const struct m
     }
     pthread_mutex_unlock(&g_lock);
     return found;
+}
+/* texture 0 holds depth, texture 1 stencil */
+const struct mf_shader *mfv9_preload_depth_shader(struct mf_device *dev, bool depth, bool stencil) {
+    static struct mf_shader shaders[4];
+    if (!depth && !stencil) return NULL;
+    pthread_mutex_lock(&g_lock);
+    struct mf_shader *sh = &shaders[depth | stencil << 1];
+    if (!sh->bo) {
+        nir_builder b = nir_builder_init_simple_shader(MESA_SHADER_FRAGMENT, mf_nir_options(dev), "preload depth");
+        nir_def *at = nir_u2u32(&b, nir_load_pixel_coord(&b));
+        for (uint32_t i = 0; i < 2; i++) {
+            if (!(i ? stencil : depth)) continue;
+            nir_tex_instr *t = nir_tex_instr_create(b.shader, 2);
+            t->op = nir_texop_txf;
+            t->sampler_dim = GLSL_SAMPLER_DIM_2D;
+            t->dest_type = nir_type_uint32;
+            t->texture_index = i;
+            t->coord_components = 2;
+            t->src[0] = nir_tex_src_for_ssa(nir_tex_src_coord, at);
+            t->src[1] = nir_tex_src_for_ssa(nir_tex_src_lod, nir_imm_int(&b, 0));
+            nir_def_init(&t->instr, &t->def, 4, 32);
+            nir_builder_instr_insert(&b, &t->instr);
+            nir_variable *o = nir_variable_create(b.shader, nir_var_shader_out, i ? glsl_int_type() : glsl_float_type(),
+                                                  i ? "stencil" : "depth");
+            o->data.location = i ? FRAG_RESULT_STENCIL : FRAG_RESULT_DEPTH;
+            nir_store_var(&b, o, nir_channel(&b, &t->def, 0), 1); /* the bits, for depth too */
+        }
+        if (!build(dev, b.shader, NULL, &(struct a2m_options){.preload = true}, sh, stderr)) sh = NULL;
+    }
+    pthread_mutex_unlock(&g_lock);
+    return sh && sh->bo ? sh : NULL;
 }

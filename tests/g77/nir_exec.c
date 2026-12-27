@@ -20,7 +20,7 @@ struct nx_program {
     uint32_t *at; /* ssa index -> first value */
     uint32_t values;
     nir_const_value *v; /* [value][lane] */
-    bool reads_tile, discards, barrier;
+    bool reads_tile, discards, barrier, emits;
 };
 
 struct run {
@@ -52,6 +52,7 @@ struct nx_program *nx_create(nir_shader *s) {
         p->reads_tile |= op == nir_intrinsic_load_tile_pan || op == nir_intrinsic_load_tile_res_pan;
         p->barrier |= op == nir_intrinsic_barrier && nir_intrinsic_execution_scope(nir_instr_as_intrinsic(i)) == SCOPE_WORKGROUP;
         p->discards |= op == nir_intrinsic_demote || op == nir_intrinsic_terminate;
+        p->emits |= op == nir_intrinsic_zs_emit_pan;
     }
     p->discards |= s->info.fs.uses_discard;
     p->v = calloc((size_t)p->values * NX_LANES + 1, sizeof(nir_const_value));
@@ -73,6 +74,7 @@ void nx_destroy(struct nx_program *p) {
 }
 bool nx_reads_tile(const struct nx_program *p) { return p->reads_tile; }
 bool nx_discards(const struct nx_program *p) { return p->discards; }
+bool nx_emits_depth(const struct nx_program *p) { return p->emits; }
 bool nx_has_barrier(const struct nx_program *p) { return p->barrier; }
 size_t nx_values(const struct nx_program *p) { return ((size_t)p->values * NX_LANES + 1) * sizeof(nir_const_value); }
 const char *nx_name(const struct nx_program *p) { return p->s->info.name ? p->s->info.name : "?"; }
@@ -263,7 +265,27 @@ static void intrinsic(struct run *r, nir_intrinsic_instr *in, uint32_t mask) {
         break;
     }
     case nir_intrinsic_load_cumulative_coverage_pan: FOR_LANES(mask) { w[0] = r->live >> l & 1; put(r, &in->def, l, w); } break;
-    case nir_intrinsic_atest_pan: FOR_LANES(mask) { w[0] = u32(r, in->src[0], 0, l); put(r, &in->def, l, w); } break;
+    case nir_intrinsic_atest_pan:
+        FOR_LANES(mask) {
+            w[0] = u32(r, in->src[0], 0, l);
+            if (w[0] && effects >> l & 1 && e->atest && !e->atest(e->ctx, l)) w[0] = 0;
+            put(r, &in->def, l, w);
+        }
+        break;
+    case nir_intrinsic_zs_emit_pan: {
+        const unsigned flags = nir_intrinsic_flags(in);
+        FOR_LANES(mask) {
+            const float z = flags & BITFIELD_BIT(FRAG_RESULT_DEPTH) ? f32(r, in->src[1], 0, l) : 0;
+            const uint32_t s = flags & BITFIELD_BIT(FRAG_RESULT_STENCIL) ? u32(r, in->src[2], 0, l) : 0;
+            if (!e->emit) return fail(r, "no place for", "zs_emit");
+            w[0] = u32(r, in->src[0], 0, l);
+            if (w[0] && effects >> l & 1 && !e->emit(e->ctx, l, flags & BITFIELD_BIT(FRAG_RESULT_DEPTH) ? &z : NULL,
+                                                     flags & BITFIELD_BIT(FRAG_RESULT_STENCIL) ? &s : NULL))
+                w[0] = 0;
+            put(r, &in->def, l, w);
+        }
+        break;
+    }
     case nir_intrinsic_demote: case nir_intrinsic_terminate: r->live &= ~mask; break;
     case nir_intrinsic_demote_if: case nir_intrinsic_terminate_if:
         FOR_LANES(mask) if (val(r, in->src[0].ssa, 0, l)->b) r->live &= ~(1u << l);
