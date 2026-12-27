@@ -462,7 +462,7 @@ static inline void g77_depth_state(g77_u32 *w, const struct g77_depth_state *d) 
 }
 
 /* ---- a draw: vertices are shaded, binned and stored by the hardware ---------------------------------- */
-enum { G77_POINTS = 1, G77_LINES = 2, G77_TRIANGLES = 8, G77_TRIANGLE_STRIP = 10 };
+enum { G77_POINTS = 1, G77_LINES = 2, G77_LINE_STRIP = 4, G77_TRIANGLES = 8, G77_TRIANGLE_STRIP = 10 };
 enum { G77_EARLY = 0, G77_AS_IT_LIKES = 2, G77_LATE = 3 }; /* before the shader, or after it */
 struct g77_draw {
     unsigned mode, first, vertices, instances;
@@ -482,11 +482,12 @@ struct g77_draw {
     unsigned kill, update; /* when pixels are dropped, and depth and stencil written: enum below */
     struct g77_shader_env position, varying, fragment;
 };
+static inline int g77_is_line(unsigned mode) { return mode == G77_LINES || mode == G77_LINE_STRIP; }
 static inline void g77_malloc_vertex(g77_u32 *job, const struct g77_draw *d) {
     const int varying = d->varying_bytes != 0;
     g77_bits(job, 8, 0, 8, d->mode);
     g77_bits(job, 8, 8, 3, d->index_type);
-    g77_bits(job, 8, 15, 1, 1); /* may rotate primitives */
+    g77_bits(job, 8, 15, 1, !g77_is_line(d->mode)); /* may rotate primitives */
     g77_bits(job, 8, 16, 2, d->no_depth_clip ? 0 : 3); /* near and far clipping */
     g77_bits(job, 8, 18, 1, varying);
     g77_bits(job, 8, 19, 1, d->restart && d->index_type);
@@ -508,6 +509,7 @@ static inline void g77_malloc_vertex(g77_u32 *job, const struct g77_draw *d) {
     g77_bits(w, 0, 1, 1, !d->keep);
     g77_bits(w, 0, 2, 2, d->kill);
     g77_bits(w, 0, 4, 2, d->update);
+    g77_bits(w, 0, 13, 1, g77_is_line(d->mode)); /* ends as OpenGL and Metal have them, not a rectangle's */
     g77_bits(w, 0, 16, 1, d->front_ccw);
     g77_bits(w, 0, 17, 1, d->cull_front);
     g77_bits(w, 0, 18, 1, d->cull_back);

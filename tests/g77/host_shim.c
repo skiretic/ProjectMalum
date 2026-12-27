@@ -1,0 +1,52 @@
+/* The plug-in itself on the host: its IOKit calls go to the simulated GPU (iokit_host.cpp, whose functions are
+ * renamed for this), everybody else's to the kernel. Loaded with the program, as only then its calls are taken over. */
+#include <IOKit/IOKitLib.h>
+#define SERVICE 0x6893
+#define CONNECTION 0x77
+#define TAKE(name) __attribute__((used, section("__DATA,__interpose"))) static const struct { const void *mine, *theirs; } take_##name = {(const void *)my_##name, (const void *)name}
+#define SIM(ret, name, ...) ret sim_##name(__VA_ARGS__); static ret my_##name(__VA_ARGS__)
+unsigned host_service(void) { return SERVICE; }
+SIM(kern_return_t, IOConnectCallMethod, mach_port_t c, uint32_t m, const uint64_t *in, uint32_t nin, const void *is, size_t isn, uint64_t *out, uint32_t *nout, void *os, size_t *osn) {
+    return (c == CONNECTION ? sim_IOConnectCallMethod : IOConnectCallMethod)(c, m, in, nin, is, isn, out, nout, os, osn); }
+SIM(kern_return_t, IOConnectCallScalarMethod, mach_port_t c, uint32_t m, const uint64_t *in, uint32_t nin, uint64_t *out, uint32_t *nout) {
+    return (c == CONNECTION ? sim_IOConnectCallScalarMethod : IOConnectCallScalarMethod)(c, m, in, nin, out, nout); }
+SIM(kern_return_t, IOConnectCallStructMethod, mach_port_t c, uint32_t m, const void *is, size_t isn, void *os, size_t *osn) {
+    return (c == CONNECTION ? sim_IOConnectCallStructMethod : IOConnectCallStructMethod)(c, m, is, isn, os, osn); }
+SIM(kern_return_t, IOConnectMapMemory64, io_connect_t c, uint32_t t, task_port_t k, mach_vm_address_t *at, mach_vm_size_t *n, IOOptionBits o) {
+    return (c == CONNECTION ? sim_IOConnectMapMemory64 : IOConnectMapMemory64)(c, t, k, at, n, o); }
+SIM(kern_return_t, IOConnectUnmapMemory64, io_connect_t c, uint32_t t, task_port_t k, mach_vm_address_t at) {
+    return (c == CONNECTION ? sim_IOConnectUnmapMemory64 : IOConnectUnmapMemory64)(c, t, k, at); }
+SIM(kern_return_t, IOServiceOpen, io_service_t s, task_port_t k, uint32_t t, io_connect_t *c) {
+    return (s == SERVICE ? sim_IOServiceOpen : IOServiceOpen)(s, k, t, c); }
+SIM(kern_return_t, IOServiceClose, io_connect_t c) { return c == CONNECTION ? KERN_SUCCESS : IOServiceClose(c); }
+SIM(kern_return_t, IOObjectRelease, io_object_t o) { return o == SERVICE || o == CONNECTION ? KERN_SUCCESS : IOObjectRelease(o); }
+static kern_return_t my_IORegistryEntryGetRegistryEntryID(io_registry_entry_t e, uint64_t *id) {
+    if (e != SERVICE) return IORegistryEntryGetRegistryEntryID(e, id);
+    return *id = 0x100006893, KERN_SUCCESS; }
+static CFTypeRef my_IORegistryEntryCreateCFProperty(io_registry_entry_t e, CFStringRef k, CFAllocatorRef a, IOOptionBits o) {
+    return e == SERVICE ? NULL : IORegistryEntryCreateCFProperty(e, k, a, o); }
+TAKE(IOConnectCallMethod); TAKE(IOConnectCallScalarMethod); TAKE(IOConnectCallStructMethod); TAKE(IOConnectMapMemory64);
+TAKE(IOConnectUnmapMemory64); TAKE(IOServiceOpen); TAKE(IOServiceClose); TAKE(IOObjectRelease);
+TAKE(IORegistryEntryGetRegistryEntryID); TAKE(IORegistryEntryCreateCFProperty);
+
+/* errors in the unified log, with the strings that it keeps private */
+#include <os/log.h>
+#include <stdio.h>
+#include <string.h>
+static void print_log(const char *format, const uint8_t *b, uint32_t size) {
+    fprintf(stderr, "log: %s", format);
+    for (uint32_t i = 0, at = 2; size >= 2 && i < b[1] && at + 2 <= size; i++) { /* items: type, bytes, value */
+        const unsigned type = b[at] >> 4, n = b[at + 1];
+        uint64_t v = 0;
+        memcpy(&v, b + at + 2, n < 8 ? n : 8);
+        if (type == 2 && v) fprintf(stderr, " | %s", (const char *)v); else fprintf(stderr, " | %lld", (long long)v);
+        at += 2 + n;
+    }
+    fprintf(stderr, "\n");
+}
+#define LOG(name) \
+    static void my_##name(void *d, os_log_t l, os_log_type_t t, const char *f, uint8_t *b, uint32_t n) { \
+        if (t >= OS_LOG_TYPE_ERROR || strstr(f, "malum") || strstr(f, "encod")) print_log(f, b, n); \
+        name(d, l, t, f, b, n); } \
+    TAKE(name)
+LOG(_os_log_impl); LOG(_os_log_error_impl); LOG(_os_log_fault_impl);

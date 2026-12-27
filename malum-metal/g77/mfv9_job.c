@@ -454,8 +454,9 @@ bool mf_job_draw(struct mf_job *job, const struct mf_draw *d) {
     const struct mf_render_pipeline *p = d->pipeline;
     const uint32_t targets = mfv9_targets(job);
     if (job->failed || !p->vs.bo || !p->fs.bo) REFUSE("job failed %d, shaders %d %d", job->failed, !!p->vs.bo, !!p->fs.bo);
-    /* Not there: points, lines and what goes with them. */
-    if (d->depth_bounds_enable || d->wireframe || d->discard || d->prim_type > MF_PRIM_TRIANGLE_STRIP ||
+    const bool line = d->prim_type == MF_PRIM_LINES || d->prim_type == MF_PRIM_LINE_STRIP;
+    /* Not there: points, and triangles drawn as lines or fans. */
+    if (d->depth_bounds_enable || d->wireframe || d->discard || (d->prim_type > MF_PRIM_TRIANGLE_STRIP && !line) ||
         d->num_textures > MF_MAX_DRAW_TEXTURES || p->num_vattrs > 16 || (d->index_bo && d->index_type > MF_INDEX_U32))
         REFUSE("bounds %d lines %d discard %d primitive %d textures %u attributes %u", d->depth_bounds_enable, d->wireframe,
                d->discard, d->prim_type, d->num_textures, p->num_vattrs);
@@ -540,13 +541,16 @@ bool mf_job_draw(struct mf_job *job, const struct mf_draw *d) {
     s.storage = va;
     uint32_t *depth_words = take(&job->indirect, 32, 32, &depth);
     struct g77_draw g = {
-        .mode = d->prim_type == MF_PRIM_TRIANGLES ? G77_TRIANGLES : G77_TRIANGLE_STRIP,
+        .mode = d->prim_type == MF_PRIM_LINES        ? G77_LINES
+                : d->prim_type == MF_PRIM_LINE_STRIP ? G77_LINE_STRIP
+                : d->prim_type == MF_PRIM_TRIANGLES  ? G77_TRIANGLES
+                                                     : G77_TRIANGLE_STRIP,
         .first = d->first_vertex,
         .vertices = d->vertex_count,
         .instances = instances,
         .restart = d->primitive_restart,
-        .cull_front = d->cull_mode == MF_CULL_FRONT,
-        .cull_back = d->cull_mode == MF_CULL_BACK,
+        .cull_front = !line && d->cull_mode == MF_CULL_FRONT, /* a line has no back */
+        .cull_back = !line && d->cull_mode == MF_CULL_BACK,
         .front_ccw = d->front_ccw,
         .varying_bytes = vp->varying_bytes,
         .x0 = x0,

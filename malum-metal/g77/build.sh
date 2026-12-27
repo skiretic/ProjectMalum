@@ -10,8 +10,10 @@
 #               With VALKYRIE_BUILD of build_valkyrie.sh PLUGIN=1
 #   device      compositor and frame as programs for a macOS whose kext runs with malum_gpu=7: for root, without display
 #   turn        the display driver's shader (malum-kext/mt6893_turn_shader.h) is what its source gives, and its job turns a picture right
+#   host        the plug-in itself, loaded into a program of this Mac, on the software Mali-G77: RenderBox draws with it as with
+#               this Mac's GPU. build/g77/host/renderbox MalumG77Metal.bundle [FOLDER]
 #   qemu        the software Mali-G77 as the GPU of a macOS in QEMU (tests/g77/qemu_gpu.cpp), without sanitizers
-# Without a name, all but the last two. Builds only; run them from build/g77. SAN= builds without sanitizers.
+# Without a name, all but the last three. Builds only; run them from build/g77. SAN= builds without sanitizers.
 # Needs build_valkyrie.sh first.
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
@@ -93,6 +95,14 @@ for t; do
     SAN= cc nir_exec_fast "$T/nir_exec.c" -Wall -Wno-gnu-variable-sized-type-not-at-end -O3
     SAN= cxx soft_gpu_fast "$T/soft_gpu.cpp" -O3; SAN= cxx qemu_gpu "$T/qemu_gpu.cpp"
     SAN= link qemu_gpu $(objects nir_exec_fast soft_gpu_fast qemu_gpu) "${LIBS[@]}" ;;
+  host)
+    ( SAN= ; O="$O/host"; mkdir -p "$O/obj"; D=()
+      for f in ConnectCallMethod ConnectCallScalarMethod ConnectCallStructMethod ConnectMapMemory64 ConnectUnmapMemory64 ServiceGetMatchingService ServiceOpen ServiceClose ObjectRelease; do D+=("-DIO$f=sim_IO$f"); done
+      cc nir_exec "$T/nir_exec.c" -Wall -Wno-gnu-variable-sized-type-not-at-end -O3
+      for f in "$T"/soft_gpu.cpp "$T"/iokit_host.cpp "$K"/g77_jm.cpp "$K"/g77_service.cpp; do cxx "$(basename "$f" .cpp)" "$f" "${D[@]}" -O3; done
+      cc host_shim "$T/host_shim.c"
+      link libhostgpu.dylib -dynamiclib -install_name @rpath/libhostgpu.dylib $(objects host_shim "${GPU[@]}") "${LIBS[@]}" -framework IOKit -framework CoreFoundation
+      clang -arch arm64 -fno-objc-arc -g -w -o "$O/renderbox" "$T/renderbox.m" "$O/libhostgpu.dylib" -Wl,-rpath,"$O" -framework AppKit -framework Metal ) ;;
   cache)
     cc mfv9_cache "$G/mfv9_cache.c" $SAN $WARN "-DMFV9_COMPILER_ID='\"$COMPILER\"'"; cc cache_test "$T/cache_test.c" $SAN $WARN
     link cache $(objects mfv9_cache cache_test) "${LIBS[@]}" ;;

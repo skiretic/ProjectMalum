@@ -5312,7 +5312,6 @@ test_depth_random(const char *dir)
       }
       mf_bo_destroy(&g_tdev, tb), mf_bo_destroy(&g_tdev, vb), mf_bo_destroy(&g_tdev, zb), mf_bo_destroy(&g_tdev, sb);
    }
-#undef R
    printf("  random depth and stencil: %u passes, %u draws, cut %u times%s\n", passes, draws, cuts, wrong ? ", WRONG" : "");
    if (!wrong) g_pass++;
    if (g_hw) { /* a mask of 20000 instances, more than a job's usual tile lists hold: each adds one to the stencil */
@@ -5341,6 +5340,52 @@ test_depth_random(const char *dir)
       if (good && !off) printf("  large mask: 20000 instances, all counted\n");
       mf_bo_destroy(&g_tdev, tb), mf_bo_destroy(&g_tdev, vb), mf_bo_destroy(&g_tdev, sb);
    }
+   uint32_t lines = 0;
+   for (int run = 0; g_hw && run < 40 && !wrong; run++) { /* lines from middle to middle of pixels: all but the last one */
+      const bool strip = run & 1, mask = run & 2;
+      static uint8_t want[W * H];
+      memset(want, 0, sizeof(want));
+      struct mf_bo *tb = mf_bo_create(&g_tdev, cp * H, "rz_col"), *vb = mf_bo_create(&g_tdev, 4096, "rz_vtx");
+      struct mf_bo *sb = mf_bo_create(&g_tdev, sp * H + 4096, "rz_s");
+      struct { float p[4], c[4]; } *v = vb->map;
+      int x = 0, y = 0, n = 0;
+      memset(vb->map, 0, 4096);
+      for (int i = 0; i < 12; i++) {
+         if (!i || !strip) {
+            x = R(W), y = R(H);
+            v[n].p[0] = (x + .5f) * 2 / W - 1, v[n].p[1] = 1 - (y + .5f) * 2 / H, v[n].p[3] = 1, v[n++].c[0] = 1;
+         }
+         const int dx = (int)R(3) - 1, dy = (int)R(3) - 1;
+         for (int len = R(20); len && x + dx >= 0 && x + dx < W && y + dy >= 0 && y + dy < H && (dx || dy); len--) want[y * W + x] = 1, x += dx, y += dy;
+         v[n].p[0] = (x + .5f) * 2 / W - 1, v[n].p[1] = 1 - (y + .5f) * 2 / H, v[n].p[3] = 1, v[n++].c[0] = 1;
+      }
+      struct mfrp_pass_desc pd = { .width = W, .height = H };
+      pd.color[0] = (struct mfrp_attachment){ .pixel_format = 70, .handle = tb->handle, .va = tb->offset, .width = W, .height = H,
+         .pitch = cp, .load = 2, .store = 1 };
+      pd.stencil = (struct mfrp_attachment){ .pixel_format = 253, .handle = sb->handle, .va = sb->offset, .width = W, .height = H,
+         .pitch = sp, .load = 2, .store = 1 };
+      struct mfrp_draw_state st = { .pipeline = mask ? masks[2] : rp[2], .depth_compare = 7, .stencil_enabled = 1, .cull_mode = R(3) };
+      st.vs.buffers[0] = (struct mfcs_buffer){ .handle = vb->handle, .va = vb->offset, .size = 4096 };
+      st.viewport[2] = W; st.viewport[3] = H; st.viewport[5] = 1.0;
+      st.stencil_front = st.stencil_back = (struct mfrp_stencil_face){ .compare = 7, .pass = 2, .read_mask = 255, .write_mask = 255 };
+      st.stencil_ref_front = 77;
+      const struct mfrp_draw d = { .primitive = strip ? 2 : 1, .vertex_count = n, .instance_count = 1 };
+      struct mfrp_pass *ps = mfrp_pass_begin(&pd, err, sizeof(err));
+      int good = ps && mfrp_draw(ps, &st, &d, err, sizeof(err));
+      if (ps && !good) mfrp_pass_abort(ps);
+      if (good) good = mfrp_pass_end(ps, NULL, err, sizeof(err));
+      for (int i = 0; good && i < W * H && !wrong; i++) {
+         const uint8_t c = ((uint8_t *)tb->map)[i / W * cp + i % W * 4], z = ((uint8_t *)sb->map)[i / W * sp + i % W];
+         wrong = z != (want[i] ? 77 : 0) || c != (want[i] && !mask ? 255 : 0);
+         if (wrong) printf("  lines run %d (%d,%d): colour %u stencil %u, should be drawn: %u\n", run, i % W, i / W, c, z, want[i]);
+         lines += want[i];
+      }
+      wrong |= !good;
+      CHECK(!wrong, "lines run %d: %s", run, good ? "wrong" : err);
+      mf_bo_destroy(&g_tdev, tb), mf_bo_destroy(&g_tdev, vb), mf_bo_destroy(&g_tdev, sb);
+   }
+#undef R
+   printf("  lines: %u pixels as they should be\n", lines);
    for (int k = 0; k < 3; k++) mfrp_pipeline_destroy(rp[k]), mfrp_pipeline_destroy(masks[k]);
    free(vs), free(fs);
 }

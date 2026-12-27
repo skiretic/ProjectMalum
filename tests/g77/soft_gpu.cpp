@@ -709,7 +709,9 @@ void SoftGpu::vertex_job(u64 job, u32 *status) {
     get(job, j, sizeof(j));
     const unsigned mode = j[8] & 255, count = j[11], packet = j[13] & 0xffff, attributes = j[13] >> 16;
     const bool varying = bits(j, 8, 18, 1);
-    CHECK(mode == G77_TRIANGLES || mode == G77_TRIANGLE_STRIP, "draw mode %u", mode);
+    const bool line = g77_is_line(mode);
+    CHECK(mode == G77_TRIANGLES || mode == G77_TRIANGLE_STRIP || line, "draw mode %u", mode);
+    CHECK(!line || (!bits(j, 8, 15, 1) && bits(j, 32, 13, 1) && !bits(j, 32, 17, 2)), "a line may not be rotated or culled, and its ends are aligned");
     const unsigned type = j[8] >> 8 & 7, instances = j[12];
     const bool restart = bits(j, 8, 19, 1);
     CHECK((!type || type == 2 || type == 3) && (type || !restart) && instances);
@@ -774,11 +776,15 @@ void SoftGpu::vertex_job(u64 job, u32 *status) {
     vertices += total;
     instructions += nx_instructions, nx_instructions = 0;
     auto &out = lists[list];
-    const unsigned n = mode == G77_TRIANGLES ? count / 3 : count > 2 ? count - 2 : 0;
-    CHECK(!restart || mode == G77_TRIANGLE_STRIP);
+    const unsigned n = mode == G77_TRIANGLES ? count / 3 : mode == G77_LINES ? count / 2 : mode == G77_LINE_STRIP ? (count ? count - 1 : 0) : count > 2 ? count - 2 : 0;
+    CHECK(!restart || mode == G77_TRIANGLE_STRIP || mode == G77_LINE_STRIP);
     for (unsigned instance = 0, i = 0, strip = 0; instance < instances; ++i >= n ? instance++, i = 0, strip = 0 : 0) {
         if (!n) break;
         unsigned v[3] = {3 * i, 3 * i + 1, 3 * i + 2};
+        if (line) {
+            v[0] = mode == G77_LINES ? 2 * i : i, v[1] = v[2] = v[0] + 1;
+            if (ends(v[0]) || ends(v[1])) continue;
+        }
         if (mode == G77_TRIANGLE_STRIP) {
             if (ends(i) || ends(i + 1) || ends(i + 2)) {
                 if (ends(i + 2)) strip = i + 3; // the next one starts here
@@ -789,7 +795,7 @@ void SoftGpu::vertex_job(u64 job, u32 *status) {
             const unsigned odd = (i - strip) & 1; // the first vertex stays, the way around, too
             v[0] = i, v[1] = i + 1 + odd, v[2] = i + 2 - odd;
         }
-        Primitive p = {.dcd = job + 128, .x0 = j[26] & 0xffff, .y0 = j[26] >> 16, .x1 = j[27] & 0xffff, .y1 = j[27] >> 16, .varyings = varying, .stride = packet};
+        Primitive p = {.dcd = job + 128, .x0 = j[26] & 0xffff, .y0 = j[26] >> 16, .x1 = j[27] & 0xffff, .y1 = j[27] >> 16, .varyings = varying, .stride = packet, .line = line};
         for (unsigned k = 0; k < 3; k++) p.packet[k] = packets + (u64)(instance * count + v[k]) * packet;
         out.push_back(p);
     }
@@ -995,15 +1001,19 @@ void SoftGpu::fragment_job(u64 job, u32 *status) {
             }
             if (!finite) continue;
             int64_t area = (X[1] - X[0]) * (Y[2] - Y[0]) - (X[2] - X[0]) * (Y[1] - Y[0]);
+            // a line is a pixel wide: one in each column, or row, that it goes through the middle of; its last end is not there
+            const int64_t DX = X[1] - X[0], DY = Y[1] - Y[0];
+            const bool flat = llabs(DX) >= llabs(DY);
+            if (p.line) area = DX || DY ? -1 : 0;
             if (!area) continue;
             const int sign = area > 0 ? 1 : -1;
-            e.front = (area < 0) == s.front_ccw; // y goes down
+            e.front = p.line || (area < 0) == s.front_ccw; // y goes down
             if (e.front ? s.cull_front : s.cull_back) continue;
             s.front = e.front;
             if (has_depth) {
                 const double ax = pos[1][0] - pos[0][0], ay = pos[1][1] - pos[0][1], bx = pos[2][0] - pos[0][0], by = pos[2][1] - pos[0][1];
                 const double az = pos[1][2] - pos[0][2], bz = pos[2][2] - pos[0][2], n = ax * by - bx * ay;
-                s.slope = (float)std::max(std::fabs((az * by - bz * ay) / n), std::fabs((bz * ax - az * bx) / n));
+                s.slope = p.line ? (float)std::fabs(az / std::max(std::fabs(ax), std::fabs(ay))) : (float)std::max(std::fabs((az * by - bz * ay) / n), std::fabs((bz * ax - az * bx) / n));
                 int exponent;
                 std::frexp(std::max({std::fabs(pos[0][2]), std::fabs(pos[1][2]), std::fabs(pos[2][2])}), &exponent);
                 s.unit = std::ldexp(1.0f, exponent - 1 - 23);
@@ -1019,7 +1029,12 @@ void SoftGpu::fragment_job(u64 job, u32 *status) {
                     for (unsigned l = 0; l < NX_QUAD; l++) {
                         const int64_t px = x + (l & 1), py = y + (l >> 1), sx = px * 256 + 128, sy = py * 256 + 128;
                         bool in = px >= lx && px <= hx && py >= ly && py <= hy;
-                        for (int k = 0; k < 3; k++) {
+                        if (p.line) {
+                            const double t = flat ? (double)(sx - X[0]) / DX : (double)(sy - Y[0]) / DY;
+                            const double at = flat ? Y[0] + t * DY : X[0] + t * DX;
+                            in = in && t >= 0 && t < 1 && (int64_t)std::floor(at / 256) == (flat ? py : px);
+                            s.bary[l][0] = 1 - t, s.bary[l][1] = t, s.bary[l][2] = 0;
+                        } else for (int k = 0; k < 3; k++) {
                             const int a = (k + 1) % 3, b = (k + 2) % 3;
                             const int64_t dx = (X[b] - X[a]) * sign, dy = (Y[b] - Y[a]) * sign;
                             const int64_t v = dx * (sy - Y[a]) - dy * (sx - X[a]);
