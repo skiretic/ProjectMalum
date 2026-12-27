@@ -141,7 +141,7 @@ kexec -s -l macos-mt6893.img --command-line="macos.time=$(date +%s) $(python3 th
 ```
 
 The fan starts at 30 % if this record is whole, all of the chip is below 50 C and the board below 42 C, else at full speed.
-Without the record it stays there. `--fan-max 40` makes a quiet image for a short test: nothing, not even heat or a failed
+Without the record it stays there. `--fan-max 40 --extra-args malum_safety=2` makes a quiet image for a short test: nothing, not even heat or a failed
 sensor, makes the fan faster, so give it a short `--run-limit`. The value belongs to one device; do not publish it. What the kext does with it is in
 [malum-kext](../../malum-kext/README.md#mt6893). Not run on the device yet.
 
