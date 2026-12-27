@@ -3,8 +3,11 @@
 #include "nir_exec.h"
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <cmath>
 #include <cstdarg>
+#include <optional>
+#include <thread>
 
 namespace g77 {
 namespace {
@@ -212,7 +215,7 @@ struct FragmentStage : Stage {
             Pixel &p = s.pixel(t, lane);
             CHECK(integer == x.raw(), "%s writes %s to target %u", nx_name(s.p), integer ? "integers" : "floats", t);
             const u32 eq = s.blends[t][1], mask = eq >> 28;
-            s.g.pixels++;
+            s.g.worker().pixels++;
             if (mask) s.define(t, lane);
             if (x.raw()) {
                 CHECK(mask == 15);
@@ -299,12 +302,44 @@ struct FragmentStage : Stage {
 };
 } // namespace
 
-SoftGpu::~SoftGpu() { for (auto &[va, p] : programs_) nx_destroy(p); }
+thread_local unsigned SoftGpu::self_ = 0;
+SoftGpu::~SoftGpu() { for (auto &w : workers_) for (auto &[va, p] : w.programs) nx_destroy(p); }
+
+// Calls f for all rows of tiles, some at a time, on several threads.
+void SoftGpu::strips(u32 first, u32 last, u32 *status, const std::function<void(u32, u32, u32 *)> &f) {
+    constexpr u32 rows = 4;
+    std::atomic<u32> next{first};
+    std::mutex m;
+    std::optional<Fault> fault;
+    const auto work = [&](unsigned self) {
+        self_ = self;
+        u32 s = 1;
+        try {
+            for (u32 ty; s == 1 && (ty = next.fetch_add(rows)) <= last;) f(ty, std::min(ty + rows - 1, last), &s);
+        } catch (const Fault &x) {
+            const std::lock_guard l(m);
+            if (!fault || x.va < fault->va) fault = x;
+        }
+        const std::lock_guard l(m);
+        if (s != 1) *status = s;
+        Worker &w = worker();
+        quads += w.quads, pixels += w.pixels, tiles_loaded += w.loaded, tiles_stored += w.stored;
+        instructions += nx_instructions, nx_instructions = 0;
+        w.quads = w.pixels = w.loaded = w.stored = 0;
+    };
+    const unsigned n = std::min({threads, (unsigned)MaxThreads, (last - first) / rows + 1});
+    std::vector<std::thread> t;
+    for (unsigned i = 1; i < n; i++) t.emplace_back(work, i);
+    work(0);
+    for (auto &x : t) x.join();
+    if (fault) throw *fault;
+}
+
 nx_program *SoftGpu::find(u64 descriptor) {
     const u64 at = (descriptor & ~63ull) + 64;
     const auto h = get<mfv9_nir>(at);
     if (h.magic != MFV9_NIR_MAGIC || h.bytes > 16 << 20) return nullptr;
-    nx_program *&p = programs_[h.hash];
+    nx_program *&p = worker().programs[h.hash];
     if (!p) {
         std::vector<char> nir(h.bytes);
         get(at + 64, nir.data(), nir.size());
@@ -314,8 +349,9 @@ nx_program *SoftGpu::find(u64 descriptor) {
 }
 void *SoftGpu::page(u64 va, bool wr) {
     const u64 tag = va >> 12 << 8 | as_ << 1 | 1 | (u64)wr << 7;
-    Entry &e = cache_[(va >> 12 ^ (u64)wr << 12) % 8192];
+    Entry &e = worker().cache[(va >> 12 ^ (u64)wr << 12) % 8192];
     if (e.tag != tag) {
+        const std::lock_guard l(tables_);
         char *h = (char *)translate(as_, va & ~0xfffull, wr);
         if (!h) throw Fault{va};
         e = {tag, h};
@@ -399,6 +435,7 @@ void SoftGpu::vertex_job(u64 job, u32 *status) {
         }
     }
     vertices += count;
+    instructions += nx_instructions, nx_instructions = 0;
     auto &out = lists[list];
     const unsigned n = mode == G77_TRIANGLES ? count / 3 : count > 2 ? count - 2 : 0;
     for (unsigned i = 0; i < n; i++) {
@@ -456,9 +493,20 @@ void SoftGpu::fragment_job(u64 job, u32 *status) {
     const u32 tx1 = std::min(bx1 / 16, bits(j, 9, 0, 12)), ty1 = std::min(by1 / 16, bits(j, 9, 16, 12));
     tiles_visited += (u64)(tx1 - tx0 + 1) * (ty1 - ty0 + 1);
 
+    std::vector<Primitive> todo;
+    if (const u64 context = addr(f, 14)) {
+        const u64 list = get<u64>(context);
+        CHECK(lists.count(list), "nothing was binned: the vertex chain has not run");
+        todo = lists[list];
+        lists.erase(list);
+    } else {
+        CHECK(!(f[0] & 7), "tiles are loaded for primitives, and there are none");
+    }
+
+    strips(ty0, ty1, status, [&](u32 ty0, u32 ty1, u32 *status) {
     const auto run = [&](FragmentStage &s, nx_env &e, u32 live) {
         for (unsigned l = 0; l < NX_LANES; l++) e.pixel_x[l] = s.x + (l & 1), e.pixel_y[l] = s.y + (l >> 1);
-        quads++;
+        worker().quads++;
         CHECK(nx_run(s.p, &e, live), "%s", s.error);
     };
     FragmentStage load(*this);
@@ -482,7 +530,7 @@ void SoftGpu::fragment_job(u64 job, u32 *status) {
         if (touched[ty * tw + tx]) return;
         touched[ty * tw + tx] = 1;
         if (!pre) return;
-        tiles_loaded++;
+        worker().loaded++;
         for (u32 y = ty * 16; y < std::min(H, ty * 16 + 16); y += 2)
             for (u32 x = tx * 16; x < std::min(W, tx * 16 + 16); x += 2) {
                 load.x = x, load.y = y;
@@ -490,11 +538,7 @@ void SoftGpu::fragment_job(u64 job, u32 *status) {
             }
     };
 
-    if (const u64 context = addr(f, 14)) {
-        const u64 list = get<u64>(context);
-        CHECK(lists.count(list), "nothing was binned: the vertex chain has not run");
-        const std::vector<Primitive> todo = lists[list];
-        lists.erase(list);
+    {
         FragmentStage s(*this);
         nx_env e = {};
         u64 open = 0;
@@ -558,10 +602,11 @@ void SoftGpu::fragment_job(u64 job, u32 *status) {
                     run(s, e, cover);
                 }
         }
-    } else {
-        CHECK(!pre, "tiles are loaded for primitives, and there are none");
     }
+    });
+    if (*status != 1) return;
 
+    strips(ty0, ty1, status, [&](u32 ty0, u32 ty1, u32 *) {
     for (u32 ty = ty0; ty <= ty1; ty++)
         for (u32 tx = tx0; tx <= tx1; tx++) {
             bool any = false;
@@ -586,8 +631,8 @@ void SoftGpu::fragment_job(u64 job, u32 *status) {
                 }
                 CHECK(!undefined, "target %zu, tile %u, %u: %u pixels stored that were neither loaded nor drawn", (size_t)(&x - targets.data()), tx, ty, undefined);
             }
-            tiles_stored += any;
+            worker().stored += any;
         }
-    (void)status;
+    });
 }
 } // namespace g77

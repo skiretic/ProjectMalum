@@ -11,7 +11,7 @@
 #include "util/blob.h"
 #include "util/ralloc.h"
 
-uint64_t nx_instructions;
+__thread uint64_t nx_instructions;
 
 struct nx_program {
     nir_shader *s;

@@ -188,6 +188,6 @@ void host_report() {
     printf("software GPU: %llu vertices, %llu triangles, %llu quads, %llu pixels written, tiles: %llu visited, %llu loaded, %llu stored; "
            "heap up to %llu KiB; %llu NIR instructions; %d complaints\n",
            h.soft.vertices, h.soft.primitives, h.soft.quads, h.soft.pixels, h.soft.tiles_visited, h.soft.tiles_loaded, h.soft.tiles_stored,
-           h.soft.heap_peak >> 10, nx_instructions, errors);
+           h.soft.heap_peak >> 10, h.soft.instructions, errors);
 }
 __attribute__((destructor)) static void report() { host_report(); fflush(stdout); if (errors) _exit(1); }

@@ -41,7 +41,7 @@ const char *nx_name(const struct nx_program *p);
 /* 'live': invocations with effects; the others only help with derivatives. False: a fault, or something
  * unknown (then error is set) */
 bool nx_run(struct nx_program *p, struct nx_env *e, uint32_t live);
-extern uint64_t nx_instructions;
+extern __thread uint64_t nx_instructions; /* run by this thread */
 #ifdef __cplusplus
 }
 #endif

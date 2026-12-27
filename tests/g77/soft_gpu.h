@@ -4,6 +4,8 @@
 // is right, what the hardware thinks of the descriptors beyond the fields checked here, and speed.
 #pragma once
 #include "model.h"
+#include <functional>
+#include <mutex>
 struct nx_program;
 
 namespace g77 {
@@ -11,11 +13,14 @@ struct SoftGpu : Model {
     using Model::Model;
     ~SoftGpu();
     bool shade(unsigned as, u64 job, unsigned type, u32 *status, u64 *bad) override;
-    void translations_dropped() override { memset(cache_, 0, sizeof(cache_)); }
+    void translations_dropped() override { for (auto &w : workers_) memset(w.cache, 0, sizeof(w.cache)); }
 
     // counted since the start
-    u64 vertices = 0, primitives = 0, quads = 0, pixels = 0, tiles_loaded = 0, tiles_stored = 0, tiles_visited = 0;
+    u64 vertices = 0, primitives = 0, quads = 0, pixels = 0, tiles_loaded = 0, tiles_stored = 0, tiles_visited = 0, instructions = 0;
     u64 heap_peak = 0;
+    enum { MaxThreads = 8 };
+    // that draw; the result is the same with any number
+    unsigned threads = getenv("G77_THREADS") ? (unsigned)atoi(getenv("G77_THREADS")) : 1;
 
     struct Fault { u64 va; };
     void get(u64 va, void *to, size_t n);
@@ -33,7 +38,17 @@ private:
     void fragment_job(u64 job, u32 *status);
     void *page(u64 va, bool wr);
     struct Entry { u64 tag; char *host; };
-    Entry cache_[8192] = {};
-    std::map<u64, nx_program *> programs_; // by the hash of the NIR
+    struct Worker { // what a thread has for itself
+        Entry cache[8192] = {};
+        std::map<u64, nx_program *> programs; // by the hash of the NIR; each holds the values of its running quad
+        u64 quads = 0, pixels = 0, loaded = 0, stored = 0;
+    };
+    Worker workers_[MaxThreads];
+    std::mutex tables_; // translate() keeps what it finds
+    static thread_local unsigned self_;
+    void strips(u32 first, u32 last, u32 *status, const std::function<void(u32 ty0, u32 ty1, u32 *status)> &f);
+
+public:
+    Worker &worker() { return workers_[self_]; }
 };
 } // namespace g77
