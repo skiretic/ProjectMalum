@@ -74,9 +74,10 @@
  *
  * 8. The link ends: Failed
  *    Beacon loss: the firmware reports it or, after kBeaconLossMs without one, the host asks with a probe request
- *    and gives up after kFrameTries. Deauthentication and disassociation: last_disconnect_reason() is the reason of the
- *    frame. Reason 15 only if it was really given: macOS then asks the user for the password. In disconnect() the
- *    access point gets a deauthentication frame, but its delivery is not waited for.
+ *    and gives up when nothing comes back. On a radar channel it only listens for a beacon and never asks.
+ *    Deauthentication and disassociation: last_disconnect_reason() is the reason of the frame. Reason 15 only if it was
+ *    really given: macOS then asks the user for the password. In disconnect() the access point gets a deauthentication
+ *    frame, but its delivery is not waited for.
  *
  * 9. Always
  *    - No call takes more than kCallMs, except start(), stop() and scan(). A command whose answer takes longer has to be
