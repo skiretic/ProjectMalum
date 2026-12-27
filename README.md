@@ -1,3 +1,47 @@
+# macOS on the Retroid Pocket 4 Pro
+
+**This fork runs macOS 27.3.1 on a handheld game console.** The Retroid Pocket 4 Pro has a MediaTek Dimensity 1100 (MT6893), a Mali-G77 GPU, 8 GB of memory and a 4.7" touchscreen. macOS runs directly on it, not in a virtual machine: full desktop, drawn by the Mali through our own Metal driver.
+
+It's based on [Project Malum](https://github.com/Cam396/ProjectMalum) by Cam396, which runs macOS on a Raspberry Pi 5. Malum gets Apple's kernel to run on a chip that isn't Apple's. This fork adds what the handheld needs: start-up code and drivers for its chip.
+
+> **It's an experiment, and there is nothing to install yet.** No download, no installer, and it needs a Debian system on the handheld to start from. The code is here to read and follow.
+
+## How far it is
+
+State of 27 December 2026. Some of this is still in test and not pushed yet.
+
+| Part | State |
+|---|---|
+| Desktop | ✅ Runs from the internal storage. Moving windows is still slow, roughly 20 pictures per second. |
+| CPU | ✅ All eight cores (4x Cortex-A55, 4x Cortex-A78), up to 2.0 and 2.6 GHz |
+| Memory | ✅ 7.7 of 8 GB |
+| Graphics | 🟡 The desktop and Safari are drawn by the GPU. Most apps can't use it yet, so some icons and lists stay empty. |
+| Screen, touch, buttons, stick | ✅ Landscape |
+| Storage | ✅ Internal storage (UFS) and microSD |
+| Wi-Fi | ✅ 2.4 and 5 GHz |
+| USB | ✅ Hub and keyboard |
+| Fan and overheating protection | ✅ |
+| Microphone | 🟡 Records in our tests, not in macOS apps yet |
+| Headphones | 🟡 First test tone heard, no sound in the desktop yet |
+| Bluetooth | 🟡 The chip starts, not switched on in macOS yet |
+| Speakers | ❌ Not yet |
+| Starting without Debian | ❌ Not yet |
+
+**Next:** a faster desktop, the GPU for every app, then sound and Bluetooth.
+
+## Follow along
+
+- **[Issues](https://github.com/skiretic/ProjectMalum/issues):** one per part, with what was tried and what came out.
+- **Code:** the `mt6893-*` branches. `mt6893-merged` brings them together.
+
+macOS itself, Apple's files and MediaTek's firmware are not in this repository.
+
+---
+
+# Project Malum, the original
+
+Everything below is Project Malum's own README. It's about the **Raspberry Pi 5**: its installer, pictures and numbers are not for the Retroid Pocket.
+
 <h1 align="center">
   <a href="docs/assets/logo/malum-light.svg#gh-light-mode-only"><img src="docs/assets/logo/malum-light.svg" alt="Malum" width="350"></a>
   <a href="docs/assets/logo/malum-dark.svg#gh-dark-mode-only"><img src="docs/assets/logo/malum-dark.svg" alt="Malum" width="350"></a>
