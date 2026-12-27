@@ -37,7 +37,7 @@ static NSData *pixels(id rb, void (^draw)(id)) {
     [d setCompletedHandler:^{ dispatch_semaphore_signal(done); }];
     [d renderDisplayList:list flags:0];
     [d finish];
-    const bool late = dispatch_semaphore_wait(done, dispatch_time(DISPATCH_TIME_NOW, 60 * NSEC_PER_SEC));
+    const bool late = dispatch_semaphore_wait(done, dispatch_time(DISPATCH_TIME_NOW, 10 * NSEC_PER_SEC));
     if (late || failed) printf("  %s\n", late ? "not finished" : "RenderBox reports an error");
     NSMutableData *m = [NSMutableData dataWithLength:W * W * 4];
     [to getBytes:m.mutableBytes bytesPerRow:W * 4 fromRegion:MTLRegionMake2D(0, 0, W, W) mipmapLevel:0];

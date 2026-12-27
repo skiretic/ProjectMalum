@@ -6,6 +6,8 @@
 #define TAKE(name) __attribute__((used, section("__DATA,__interpose"))) static const struct { const void *mine, *theirs; } take_##name = {(const void *)my_##name, (const void *)name}
 #define SIM(ret, name, ...) ret sim_##name(__VA_ARGS__); static ret my_##name(__VA_ARGS__)
 unsigned host_service(void) { return SERVICE; }
+void host_coherent(void);
+__attribute__((constructor)) static void begin(void) { host_coherent(); }
 SIM(kern_return_t, IOConnectCallMethod, mach_port_t c, uint32_t m, const uint64_t *in, uint32_t nin, const void *is, size_t isn, uint64_t *out, uint32_t *nout, void *os, size_t *osn) {
     return (c == CONNECTION ? sim_IOConnectCallMethod : IOConnectCallMethod)(c, m, in, nin, is, isn, out, nout, os, osn); }
 SIM(kern_return_t, IOConnectCallScalarMethod, mach_port_t c, uint32_t m, const uint64_t *in, uint32_t nin, uint64_t *out, uint32_t *nout) {

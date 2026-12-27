@@ -25,7 +25,7 @@ void *HostMemory::gpu(u64 pa) {
     if (i == blocks.begin()) return nullptr;
     Block &b = *std::prev(i)->second;
     if (pa >= b.pa + b.bytes) return nullptr;
-    return b.ram.data() + (gather(b, (pa - b.pa) >> 12) << 12) + (pa & PageMask);
+    return (coherent ? b.cpu : b.ram.data()) + (gather(b, (pa - b.pa) >> 12) << 12) + (pa & PageMask);
 }
 bool HostMemory::allocate(u64 bytes, Pages &out) {
     CHECK(!gpu_locked);
@@ -60,6 +60,7 @@ void HostMemory::clean_invalidate(const Pages &p, u64 offset, u64 bytes) {
     if (during_sync) during_sync();
     Block &b = *(Block *)p.object;
     synced_bytes += bytes;
+    if (coherent) return;
     for (u64 i = offset & ~63ull; i < offset + bytes; i += 64) {
         if (memcmp(b.cpu + i, b.shadow.data() + i, 64)) memcpy(b.ram.data() + i, b.cpu + i, 64);
         if (memcmp(b.cpu + i, b.ram.data() + i, 64)) memcpy(b.cpu + i, b.ram.data() + i, 64);
@@ -185,6 +186,7 @@ kern_return_t call(uint32_t method, const uint64_t *in, uint32_t nin, const void
 } // namespace
 
 extern "C" {
+void host_coherent(void) { host().memory.coherent = true; }
 void mf_iokit_clean_lines(const void *at, size_t bytes) { host().memory.clean_here(at, bytes); }
 kern_return_t IOConnectCallMethod(mach_port_t, uint32_t m, const uint64_t *in, uint32_t nin, const void *is, size_t isn, uint64_t *out,
                                   uint32_t *nout, void *os, size_t *osn) { return call(m, in, nin, is, isn, out, nout, os, osn); }
