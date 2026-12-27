@@ -37,6 +37,7 @@ enum class Result { Ok, BadArgument, NotFound, NoMemory, Busy, Offline, Unsuppor
 class Service : public Events {
   public:
     static constexpr u32 Buffers = 8192, Depth = 48, Spaces = 64;
+    static constexpr u32 Desktops = 8; // each client of WindowServer, and the job that turns its pictures
     // What others leave to the desktop, and how many jobs one of them can have waiting.
     static constexpr u32 DesktopBuffers = 2048, OtherTables = 1024 /* table pages */, DesktopDepth = 16, OwnerDepth = 16;
     static constexpr u32 OwnerFailures = 8; // an owner with so many failed jobs gets no more; the desktop's are counted only
@@ -149,7 +150,7 @@ class Service : public Events {
     Tables tables_{platform_};
     Space spaces_[Spaces] = {};
     Space *in_[Hardware] = {}; // by hardware address space
-    u64 desktops_[4] = {};
+    u64 desktops_[Desktops] = {};
     u32 live_spaces_ = 0, moves_ = 0, foreign_buffers_ = 0, foreign_jobs_ = 0; // foreign: not the desktop's
     Buffer buffers_[Buffers] = {};
     u16 order_[Buffers] = {}; // live buffers by space, then by address

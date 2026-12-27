@@ -59,7 +59,7 @@ Service::Space *Service::space(u64 owner, bool create) {
         if (!s.live && !empty) empty = &s;
     }
     const bool desktop = is_desktop(owner);
-    if (!create || !empty || (!desktop && live_spaces_ + sizeof(desktops_) / sizeof(desktops_[0]) >= Spaces)) return nullptr;
+    if (!create || !empty || (!desktop && live_spaces_ + Desktops >= Spaces)) return nullptr;
     *empty = {};
     empty->owner = owner;
     empty->as = None;
