@@ -109,6 +109,12 @@ for t; do
     [ -n "$done_backend" ] || { backend; simulator; }; done_backend=1
     air $SAN; cc test_mfcs "$ROOT/tests/graphics/test_mfcs.c" $SAN -w -I"$ROOT/tests/graphics"
     link kernels $(objects test_mfcs "${BACKEND[@]}" "${GPU[@]}" "${AIR[@]}") "${LIBS[@]}" "${AIR_LIBS[@]}" -framework IOKit -framework CoreFoundation ;;
+  air)
+    [ -n "$done_backend" ] || { backend; simulator; }; done_backend=1
+    air $SAN; cc air_test "$T/air_test.c" $SAN -w
+    link air_test $(objects air_test "${BACKEND[@]}" "${GPU[@]}" "${AIR[@]}") "${LIBS[@]}" "${AIR_LIBS[@]}" -framework IOKit -framework CoreFoundation
+    "$("$LLVM_CONFIG" --bindir)/llvm-as" "$ROOT/tests/graphics/air-unit/ushort_ids.ll" -o "$O/ushort_ids.bc"
+    "$O/air_test" "$O/ushort_ids.bc" ushort_ids ;;
   device)
     ( SAN= ; backend; for f in frame compositor; do
       if [ $f = frame ]; then s="$T/frame.c"; else s="$ROOT/tests/graphics/test_mfws.c"; fi
