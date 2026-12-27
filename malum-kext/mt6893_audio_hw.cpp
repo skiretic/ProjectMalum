@@ -273,6 +273,11 @@ bool monitors(Reading &r) noexcept {
     return g_path.monitors(r);
 }
 
+bool amplifiers(uint32_t &now) noexcept {
+    Turn turn;
+    return g_path.amplifiers(now);
+}
+
 bool snapshot(Snapshot &s) noexcept {
     Turn turn;
     return g_path.snapshot(s);

@@ -14,6 +14,7 @@
  *   bool reading(Reading &);         what passes the chip now
  *   bool monitors(Reading &);        the same, but only the front end's part of it, which is quick
  *   bool snapshot(Snapshot &);       the registers, while it runs
+ *   bool amplifiers(uint32_t &);     their registers "on", left in 7:0, right in 15:8. False: not as they should be now
  *   void other_word(bool);           from the next start(): the word setting that is not in use, or the usual one again
  *   jack::State plug();  uint64_t now_us();  void sleep_ms(uint32_t);
  *   void show(const char *big, const char *big2);  void say(const char *format, ...) */
@@ -313,6 +314,7 @@ template <class Out> class Runner {
     static constexpr uint32_t kUnmovedMs = 5000u;
     static constexpr uint32_t kLoud = 1u << 21;
     /* A plug that is not seen for so long: the detection is set up again, and once more after each kHelpAgainMs. */
+    static constexpr uint32_t kLookAtAmplifiers = 10u; /* at this reading of a tone */
     static constexpr uint32_t kHelpMs = 6000u, kLookHelpMs = 14000u, kHelpAgainMs = 4000u;
 
     bool begin(bool record) noexcept {
@@ -461,7 +463,8 @@ template <class Out> class Runner {
         uint32_t changes = number != 1u && first != plug_, right_since = 0u, now_ms = 0u;
         uint64_t frames = 0u;
         bool right = false, done = false;
-        uint32_t sounding_ms = 0u, heard_now = 0u;
+        uint32_t sounding_ms = 0u, heard_now = 0u, proven = 0u, amplifiers = 0u;
+        bool amplified = true;
         uint32_t help_at = s.what == Do::Plug && s.want == kPlugged ? kHelpMs : ~0u;
         late_ = peak_ = heard_ = 0u;
         sum_ = 0u;
@@ -503,6 +506,7 @@ template <class Out> class Runner {
                 if (!out_.reading(r)) return fail(record, now_ms);
                 proof.add(r, level);
                 if (!compared_ && s.what != Do::Measure) compared_ = out_.snapshot(shot_);
+                if (++proven == kLookAtAmplifiers) amplified = out_.amplifiers(amplifiers);
             }
             const jack::State state = out_.plug();
             if (state != last) {
@@ -555,9 +559,11 @@ template <class Out> class Runner {
         const uint32_t ran_ms = static_cast<uint32_t>((out_.now_us() - running) / 1000u);
         out_.say("AUDIO TEST: %u frames in %u ms, late %u times; the jack: %s, %u changes\n",
                  static_cast<uint32_t>(frames), ran_ms, late_, name_of(last), changes);
-        const char *const missing =
+        const char *missing =
             !proves ? nullptr : proof.missing((s.side & kLeft) != 0u, (s.side & kRight) != 0u, kGainFieldMax);
+        if (!amplified && missing == nullptr) missing = "the amplifiers are not as they should be";
         if (proves) {
+            out_.say("AUDIO TEST PROOF: the amplifiers while it plays: %x\n", amplifiers);
             proof.tell(out_);
             keep(proof, number, level, missing);
         }

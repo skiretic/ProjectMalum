@@ -93,6 +93,7 @@ struct Real : Common {
     bool reading(Reading &r) noexcept { return hw::reading(r); }
     bool monitors(Reading &r) noexcept { return hw::monitors(r); }
     bool snapshot(Snapshot &s) noexcept { return hw::snapshot(s); }
+    bool amplifiers(uint32_t &now) noexcept { return hw::amplifiers(now); }
     void other_word(bool other) noexcept { hw::other_word(other); }
     jack::State plug() noexcept { return hw::plug(); }
 };
@@ -168,6 +169,10 @@ struct Simulated : Common {
     bool look() noexcept { return tick(false); }
     void other_word(bool) noexcept {}
     bool monitors(Reading &r) noexcept { return reading(r); }
+    bool amplifiers(uint32_t &now) noexcept {
+        now = 0u;
+        return true;
+    }
     bool snapshot(Snapshot &s) noexcept {
         s = {};
         return true;

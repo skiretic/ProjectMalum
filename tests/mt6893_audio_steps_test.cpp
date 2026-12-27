@@ -140,6 +140,11 @@ struct Model {
         ++looked;
         return reading(r);
     }
+    bool amplifiers(uint32_t &now) {
+        CHECK(on[0]);
+        now = broken == 10 ? 0x0007u : 0x0707u;
+        return broken != 10;
+    }
     uint32_t looked = 0u, ticks = 0u;
     bool other = false;
     uint32_t snapshots = 0u;
@@ -435,6 +440,11 @@ static void hearing() {
         play(old, 3u);
         CHECK(old.logged("TONE C NOT ON EARS: NOT OK"));
     }
+    Model half; /* one amplifier is off */
+    half.broken = 10;
+    play(half, 8u, 8000u);
+    CHECK(half.logged("the amplifiers while it plays: 7") &&
+          half.logged("the amplifiers are not as they should be") && half.logged("STOPPED"));
     Listener loud; /* twice as loud as it should be: over within a tenth of a second */
     loud.broken = 8;
     loud.from = INT64_MAX;
