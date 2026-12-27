@@ -1,7 +1,9 @@
 /* EL1-only support code, linked into the add-on slot of the kernelcache by el1_only.py.
  * The vendor hypervisor keeps EL2, so nothing below the kernel can answer its HVC calls. */
+#include "ramlog.h"
     .text
-    .global el1_hvc, gic_bpr0, gic_igrpen0, ramlog_init, ramlog_tr0, ramlog_td0, ramlog_rr0, ramlog_rd0
+    .global el1_hvc, gic_bpr0, gic_igrpen0, ramlog_init, ramlog_tr0, ramlog_td0, ramlog_rr0, ramlog_rd0, wdt_switch
+    .global console_both
 
 /* Answers one HVC. A per-site stub saved x30 at [sp]; [sp, #8] is free. Changes x0 only and keeps the
  * flags, as the EL2 stub does. */
@@ -45,20 +47,23 @@ gic_bpr0:
 gic_igrpen0:
     if_group0 S3_0_C12_C12_6, x8
 
-/* Serial console in RAM: { u64 magic, u64 bytes written, u64 capacity }, text from +0x40. It does not wrap:
- * the start of a boot is worth more than its end. Mapped as a device through /arm-io/uart0. */
+/* Serial console in RAM, see ramlog.h. Mapped as a device through /arm-io/uart0. When it is full, the last RL_TAIL
+ * bytes become a ring: the start of a boot and its end are both worth keeping. */
 ramlog_td0:
     adrp    x8, g_pl011_base
     ldr     x8, [x8, #:lo12:g_pl011_base]
     cbz     x8, 1f
-    ldr     x9, [x8, #8]
-    ldr     x10, [x8, #16]
-    sub     x10, x10, x9
-    cbz     x10, 1f
-    add     x10, x8, x9
-    strb    w0, [x10, #0x40]
-    add     x9, x9, #1
-    str     x9, [x8, #8]
+    ldr     x9, [x8, #RL_COUNT]
+    add     x11, x9, #1
+    ldr     x10, [x8, #RL_SIZE]
+    subs    x12, x9, x10
+    b.lo    2f
+    and     x12, x12, #(RL_TAIL - 1)
+    sub     x9, x10, #RL_TAIL
+    add     x9, x9, x12
+2:  add     x10, x8, x9
+    strb    w0, [x10, #RL_TEXT]
+    str     x11, [x8, #RL_COUNT]
     dsb     sy
 1:  ret
 ramlog_tr0:
@@ -67,5 +72,96 @@ ramlog_tr0:
 ramlog_rr0:
 ramlog_rd0:
     mov     w0, #0
-ramlog_init:
     ret
+
+/* The serial port's init function, called once its registers are mapped: map the watchdog's too. */
+ramlog_init:
+    stp     x29, x30, [sp, #-32]!
+    mov     x29, sp
+    str     x19, [sp, #16]
+    adrp    x19, g_pl011_base
+    ldr     x19, [x19, #:lo12:g_pl011_base]
+    cbz     x19, 1f
+    ldr     x0, [x19, #RL_WDT_VA]
+    cbnz    x0, 1f
+    ldr     x0, [x19, #RL_WDT_PA]
+    cbz     x0, 1f
+    mov     x1, #0x1000
+    bl      ml_io_map
+    str     x0, [x19, #RL_WDT_VA]
+    ldr     x0, [x19, #RL_DISP_PA]
+    cbz     x0, 1f
+    mov     x1, #0x4000
+    bl      ml_io_map
+    str     x0, [x19, #RL_DISP_VA]
+1:  ldr     x19, [sp, #16]
+    ldp     x29, x30, [sp], #32
+    ret
+
+/* Restart the watchdog, at most once a second and not after RL_LAST, and look whether the display runs. In place of machine_switch_context's PACIBSP,
+ * where x3 to x17 are free.
+ * Thread switches show health better than timer ticks do: ticks go on while a thread spins with preemption off or an
+ * interrupt keeps coming back. An idle kernel still switches threads, for its timers. */
+wdt_switch:
+    adrp    x3, g_pl011_base
+    ldr     x3, [x3, #:lo12:g_pl011_base]
+    cbz     x3, 1f
+    ldr     x4, [x3, #RL_WDT_VA]
+    cbz     x4, 1f
+    ldr     x5, [x3, #RL_NEXT]
+    mrs     x6, cntvct_el0
+    cmp     x6, x5
+    b.lo    1f
+    mrs     x7, cntfrq_el0
+    add     x7, x6, x7
+    str     x7, [x3, #RL_NEXT]
+    ldr     x5, [x3, #RL_LAST]
+    cmp     x6, x5
+    b.hs    4f
+    mov     w7, #0x1971
+    str     w7, [x4, #8]                /* WDT_RESTART */
+    str     x6, [x3, #RL_KICKED]
+    ldr     x7, [x3, #RL_KICKS]
+    add     x7, x7, #1
+    str     x7, [x3, #RL_KICKS]
+4:    ldr     x4, [x3, #RL_DISP_VA]
+    cbz     x4, 3f
+    add     x7, x4, #0x3000             /* RDMA0: has a frame ended since the last time? */
+    ldr     w5, [x7, #4]
+    str     wzr, [x7, #4]
+    tbz     w5, #2, 5f
+    str     x6, [x3, #RL_FRAME_AT]
+    ldr     x7, [x3, #RL_FRAMES]
+    add     x7, x7, #1
+    str     x7, [x3, #RL_FRAMES]
+5:  ldr     x7, [x3, #RL_CHECKS]
+    add     x7, x7, #1
+    str     x7, [x3, #RL_CHECKS]
+    add     x7, x4, #0x1000             /* OVL0_2L, layer 0's address */
+    ldr     w5, [x7, #0xf40]
+    str     x5, [x3, #RL_SCANOUT]
+3:  ldr     x7, [x3, #RL_TEST]
+    cbnz    x7, 2f
+1:  b       wdt_switch_back
+/* Deliberate failures (pack.py --test) to prove that the watchdog still ends a broken run. */
+2:  ldr     x5, [x3, #RL_TEST_AT]
+    cmp     x6, x5
+    b.lo    1b
+    cmp     x7, #RL_TEST_PANIC
+    b.eq    7f
+    msr     daifclr, #3                 /* the harder case: preemption is off, but timer ticks go on */
+6:  mrs     x6, cntvct_el0
+    str     x6, [x3, #RL_ALIVE]
+    b       6b
+7:  adr     x0, 8f
+    bl      panic
+8:  .asciz  "deliberate panic (pack.py --test)"
+    .balign 4
+
+/* The kernel sends its console to the serial port or to the screen. In place of the branch from serial_putc_options to
+ * its body: first there, then also to the screen, where the video console ignores it until it has one. */
+console_both:
+    stp     x0, x30, [sp, #-16]!
+    bl      serial_putc_body
+    ldp     x0, x30, [sp], #16
+    b       vcputc_options

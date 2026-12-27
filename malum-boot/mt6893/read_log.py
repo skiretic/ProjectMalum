@@ -1,20 +1,38 @@
 #!/usr/bin/env python3
-"""Print the console that loader.c and the macOS kernel left in RAM. Run on the device as root."""
+"""Print the console that loader.c and the macOS kernel left in RAM. Run on the device as root, or give it a dump."""
 import mmap
 import os
 import struct
 import sys
+from pathlib import Path
 
 LOG_PA, LOG_SIZE, TRACE_SIZE, LOG_MAGIC = 0x2000E0000, 0x14000, 0x4000, 0x474F4C3339383654
-fd = os.open("/dev/mem", os.O_RDONLY | os.O_SYNC)
-with mmap.mmap(fd, LOG_SIZE + TRACE_SIZE, mmap.MAP_SHARED, mmap.PROT_READ, offset=LOG_PA) as memory:
-    raw = memory[:]
-magic, count, size, beats = struct.unpack_from("<4Q", raw)
+if len(sys.argv) > 1:
+    raw = Path(sys.argv[1]).read_bytes()
+else:
+    fd = os.open("/dev/mem", os.O_RDONLY | os.O_SYNC)
+    with mmap.mmap(fd, LOG_SIZE + TRACE_SIZE, mmap.MAP_SHARED, mmap.PROT_READ, offset=LOG_PA) as memory:
+        raw = memory[:]
+TEXT, TAIL = 0x100, 0x4000  # ramlog.h
+magic, count, size, beats, _, wdt, _, last, kicks, start, test, test_at, alive, hz, disp, _, checks, frames, \
+    frame_at, scanout, kicked = struct.unpack_from("<21Q", raw)
 if (magic ^ LOG_MAGIC).bit_count() > 4:
     sys.exit(f"no log here (first word {magic:#x})")
-print(f"--- {count} of {size} bytes, monitor beats {beats}", file=sys.stderr)
-text = raw[0x40:0x40 + min(count, LOG_SIZE - 0x40)]
+print(f"--- {count} bytes, room for {size}, monitor beats {beats}", file=sys.stderr)
+size = LOG_SIZE - TEXT
+text = raw[TEXT:TEXT + min(count, size)]
+if count > size:  # the end is a ring
+    head, ring, at = text[:-TAIL], text[-TAIL:], (count - size) % TAIL
+    text = head + f"\n--- {count - size} bytes lost here ---\n".encode() + ring[at:] + ring[:at]
 sys.stdout.write(text.decode("latin1").replace("\r", ""))
+if start and hz:
+    print(f"\n--- watchdog: mapped {wdt:#x}, {kicks} restarts, the last at {(kicked - start) / hz:.1f} s, "
+          f"none after {(last - start) / hz:.1f} s")
+    if disp:
+        print(f"--- display: new frames at {frames} of {checks} looks, the last at {(frame_at - start) / hz:.1f} s, "
+              f"on screen {scanout:#x}")
+    if test:
+        print(f"--- test {test} at {(test_at - start) / hz:.1f} s" + (f", hang seen until {(alive - start) / hz:.1f} s" if alive else ""))
 
 EXCEPTION = ("esr", "elr", "far", "sp", "lr", "spsr")
 KINDS = {  # trace.S and loader.c: name, fields

@@ -1,13 +1,23 @@
 /* Puts the macOS kernel, device tree, trust cache, boot_args and RAM disk where they belong and starts the kernel.
  * Runs from the kexec image, MMU and caches off. Its messages open the RAM console that the kernel continues. */
 #include <stdint.h>
+#include "ramlog.h"
 
 struct part { uint64_t offset, dest, size; };       /* offset from _start */
-struct table { uint64_t magic, entry, boot_args, count; struct part part[8]; };
+struct table {
+    uint64_t magic, entry, boot_args, count;
+    uint64_t run_s, test, test_s;                   /* seconds from the loader's start; test: RL_TEST_* */
+    uint64_t time;                                  /* Unix time of the build */
+    uint64_t screen;                                /* SCREEN_* */
+    struct part part[8];
+};
 extern const struct table payload __attribute__((visibility("hidden"))); /* appended by pack.py */
 extern void enter_kernel(uint64_t entry, uint64_t boot_args) __attribute__((noreturn));
 
-#define LOG ((volatile uint64_t *)LOG_PA)
+enum { SCREEN_OFF, SCREEN_PATTERN, SCREEN_CONSOLE };
+#define REG(at) (*(volatile uint32_t *)(at))
+#define FIELD(at) (*(volatile uint64_t *)(LOG_PA + (at)))
+#define WDT_S 31u                                   /* the longest the watchdog can wait */
 #define LOG_MAGIC 0x474f4c3339383654ULL             /* "T6893LOG", little endian */
 
 static void clean_invalidate(uint64_t at, uint64_t size) {
@@ -19,10 +29,10 @@ static void clean_invalidate(uint64_t at, uint64_t size) {
 }
 
 static void put(char c) {
-    const uint64_t n = LOG[1];
-    if (n < LOG[2]) {
-        ((volatile char *)LOG_PA)[0x40 + n] = c;
-        LOG[1] = n + 1;
+    const uint64_t n = FIELD(RL_COUNT);
+    if (n < FIELD(RL_SIZE)) {
+        ((volatile char *)LOG_PA)[RL_TEXT + n] = c;
+        FIELD(RL_COUNT) = n + 1;
     }
     __asm__ volatile("dsb sy");
 }
@@ -34,14 +44,11 @@ static void hex(uint64_t v) {
     for (; shift >= 0; shift -= 4) put("0123456789abcdef"[(v >> shift) & 15]);
 }
 
-#ifdef WDT_PA
+/* TOPRGU. For QEMU, WDT_PA is a page of RAM. */
 static void wdt(uint32_t reg, uint32_t v) { *(volatile uint32_t *)(WDT_PA + reg) = v; __asm__ volatile("dsb sy"); }
-#endif
 static void __attribute__((noreturn)) stop(const char *why) {
     puts_("[loader] stopped: "); puts_(why); put('\n');
-#ifdef WDT_PA
     wdt(0x00, 0x22000034); wdt(0x14, 0x1209);
-#endif
     for (;;) __asm__ volatile("wfe");
 }
 
@@ -95,7 +102,7 @@ void __attribute__((noreturn)) monitor_main(void) {
         r[4] = sgi[0x400 / 4];                                                    /* priority of SGI 0 to 3 */
         r[5] = sgi[0x418 / 4];                                                    /* and of PPI 24 to 27 */
 #endif
-        LOG[3] = beat;
+        FIELD(RL_BEATS) = beat;
         __asm__ volatile("dsb sy");
     }
 }
@@ -112,15 +119,131 @@ static void start_monitor(void) {
 }
 #endif
 
-void loader_main(uint64_t base, uint64_t fdt) {
-#ifdef WDT_PA
-    /* 31 s, plain reset, restart without the power key: a hang comes back to Linux with its log. */
-    wdt(0x04, (1984u << 5) | 8u); wdt(0x08, 0x1971); wdt(0x00, 0x22000035);
+/* The value of "macos.time=" in the kernel command line that kexec put in the device tree, or 0. Searches the bytes of
+ * the tree, since nothing else in it looks like that. */
+static uint64_t command_line_time(uint64_t fdt) {
+    static const char key[] = "macos.time=";
+    const uint8_t *p = (const uint8_t *)fdt;
+    if (!fdt || fdt & 7 || *(const uint32_t *)fdt != 0xedfe0dd0) return 0;
+    const uint32_t size = __builtin_bswap32(((const uint32_t *)fdt)[1]);
+    if (size > 0x200000) return 0;
+    for (const uint8_t *const end = p + size - sizeof key; p < end; ++p) {
+        uint32_t n = 0;
+        while (n < sizeof key - 1 && p[n] == key[n]) ++n;
+        if (n < sizeof key - 1) continue;
+        uint64_t v = 0;
+        for (p += n; p < end && *p >= '0' && *p <= '9' && v < 1ULL << 32; ++p) v = v * 10 + (*p - '0');
+        return v;
+    }
+    return 0;
+}
+
+/* The page that stands in for a PL031: ApplePL031RTC reads the time from +0 when it starts. */
+static void set_clock(uint64_t fdt, uint64_t start, uint64_t freq) {
+    uint64_t now, time = command_line_time(fdt);
+    puts_(time ? "[loader] time from the command line: " : "[loader] time of the build: ");
+    if (!time) time = payload.time;
+    __asm__ volatile("isb\n mrs %0, cntvct_el0" : "=r"(now));
+    time += (now - start) / freq;
+    hex(time); put('\n');
+    clean_invalidate(RTC_PA, RTC_SIZE);
+    for (uint64_t i = 0; i < RTC_SIZE; i += 8) *(volatile uint64_t *)(RTC_PA + i) = 0;
+    *(volatile uint32_t *)RTC_PA = (uint32_t)time;
+}
+
+#ifdef DISP_PA
+/* Command engine threads of Linux's display driver may still run and write display registers. */
+static void stop_gce(void) {
+    for (uint64_t t = 0; t < 24; ++t) {
+        const uint64_t thread = GCE_PA + 0x100 + t * 0x80;
+        if (!(REG(thread + 0x04) & 1) && !REG(thread + 0x10)) continue;
+        REG(thread + 0x14) = 0;                     /* interrupts off, then warm reset, then disable */
+        REG(thread + 0x00) = 1;
+        for (uint32_t n = 0; n < 100000 && REG(thread + 0x00) & 1; ++n) {}
+        REG(thread + 0x04) = 0;
+        REG(thread + 0x10) = 0;
+        puts_(" gce thread "); hex(t);
+    }
+    __asm__ volatile("dsb sy");
+}
+
+/* How many frames RDMA0 finishes in 100 ms, which is 6 when the panel's 60 Hz stream runs. */
+static uint32_t count_frames(uint64_t freq) {
+    uint64_t start, now;
+    uint32_t frames = 0;
+    __asm__ volatile("isb\n mrs %0, cntvct_el0" : "=r"(start));
+    REG(DISP_PA + 0x3004) = 0;
+    do {
+        if (REG(DISP_PA + 0x3004) & 4) { ++frames; REG(DISP_PA + 0x3004) = 0; }
+        __asm__ volatile("isb\n mrs %0, cntvct_el0" : "=r"(now));
+    } while (now - start < freq / 10);
+    return frames;
+}
+
+/* Linux left its display running (its driver's shutdown must have been skipped): one plane on layer 0 of OVL0_2L, a
+ * cursor on layer 3 of OVL0. Point the plane at our buffer. Returns 0 if this is not what is there. */
+static int take_over_display(uint64_t freq) {
+    const uint32_t size = REG(DISP_PA + 0x1038);
+    puts_("[loader] display: ovl "); hex(REG(DISP_PA + 0x100c)); puts_(" layers "); hex(REG(DISP_PA + 0x102c));
+    puts_(" con "); hex(REG(DISP_PA + 0x1030)); puts_(" size "); hex(size); puts_(" pitch "); hex(REG(DISP_PA + 0x1044));
+    puts_(" address "); hex(REG(DISP_PA + 0x1f40)); puts_(" backlight "); hex(REG(PWM_PA)); put(' ');
+    hex(REG(PWM_PA + 0x1c)); puts_(" frames in 100 ms "); hex(count_frames(freq)); put('\n');
+    if (!(REG(DISP_PA + 0x100c) & 1) || !(REG(DISP_PA + 0x102c) & 1) || size != (FB_HEIGHT << 16 | FB_WIDTH) ||
+        (REG(DISP_PA + 0x1030) & 0xf000) != 0x2000)
+        return 0;
+    puts_("[loader] display:");
+    stop_gce();
+    REG(DISP_PA + 0x002c) &= ~8u;                   /* no cursor */
+    REG(DISP_PA + 0x1044) = FB_PITCH;
+    REG(DISP_PA + 0x1f40) = FB_PA;
+    __asm__ volatile("dsb sy");
+    const uint32_t frames = count_frames(freq);
+    puts_(" now address "); hex(REG(DISP_PA + 0x1f40)); puts_(" frames in 100 ms "); hex(frames); put('\n');
+    return frames != 0;
+}
 #endif
+
+/* Eight colour bars in a white frame, with a white square in the corner of the first pixel. */
+static void draw_pattern(void) {
+    static const uint32_t bars[8] = { 0xff0000, 0xff8000, 0xffff00, 0x00ff00, 0x00ffff, 0x0000ff, 0xff00ff, 0x404040 };
+    for (uint32_t y = 0; y < FB_HEIGHT; ++y) {
+        volatile uint32_t *const row = (volatile uint32_t *)(FB_PA + (uint64_t)y * FB_PITCH);
+        for (uint32_t x = 0; x < FB_WIDTH; ++x) {
+            const int edge = x < 8 || y < 8 || x >= FB_WIDTH - 8 || y >= FB_HEIGHT - 8 || (x < 100 && y < 100);
+            row[x] = 0xff000000 | (edge ? 0xffffff : bars[y * 8 / FB_HEIGHT]);
+        }
+    }
+    __asm__ volatile("dsb sy");
+}
+
+/* Boot_Video in boot_args: address, display (0: text), bytes per row, width, height, depth. Checked in the kernel's
+ * PE_init_platform, 0xfffffe000a83bbec. The kernel maps the buffer as device memory (GRE) and clears it with 16-byte
+ * stores, so a row must be a multiple of 16 bytes. */
+static void set_up_screen(uint64_t freq) {
+    if (payload.screen == SCREEN_OFF) return;
+    clean_invalidate(FB_PA, FB_SIZE);
+    draw_pattern();
+#ifdef DISP_PA
+    if (!take_over_display(freq)) { puts_("[loader] no usable display\n"); return; }
+    FIELD(RL_DISP_PA) = DISP_PA;
+#else
+    (void)freq;
+#endif
+    if (payload.screen != SCREEN_CONSOLE) return;
+    const uint64_t video[6] = { FB_PA, 0, FB_PITCH, FB_WIDTH, FB_HEIGHT, 32 };
+    for (uint32_t i = 0; i < 6; ++i) ((volatile uint64_t *)(payload.boot_args + 0x28))[i] = video[i];
+    __asm__ volatile("dsb sy");
+}
+
+void loader_main(uint64_t base, uint64_t fdt) {
+    /* Plain reset, restart without the power key: a hang comes back to Linux with its log. */
+    wdt(0x04, (WDT_S * 64) << 5 | 8u); wdt(0x08, 0x1971); wdt(0x00, 0x22000035);
+    uint64_t start;
+    __asm__ volatile("isb\n mrs %0, cntvct_el0" : "=r"(start));
     clean_invalidate(LOG_PA, LOG_SIZE);
-    for (uint64_t i = 0; i < LOG_SIZE / 8; ++i) LOG[i] = 0;
-    LOG[2] = LOG_SIZE - 0x40;
-    LOG[0] = LOG_MAGIC;
+    for (uint64_t i = 0; i < LOG_SIZE; i += 8) FIELD(i) = 0;
+    FIELD(RL_SIZE) = LOG_SIZE - RL_TEXT;
+    FIELD(RL_MAGIC) = LOG_MAGIC;
     uint64_t el, midr, mpidr, freq;
     __asm__ volatile("mrs %0, CurrentEL" : "=r"(el));
     __asm__ volatile("mrs %0, midr_el1" : "=r"(midr));
@@ -162,9 +285,19 @@ void loader_main(uint64_t base, uint64_t fdt) {
 #ifdef TRACE_PA
     start_monitor();
 #endif
+    set_up_screen(freq);
+    set_clock(fdt, start, freq);
+    /* The kernel restarts the watchdog (cave.S) until the run would exceed its limit. */
+    if (payload.run_s > WDT_S) {
+        FIELD(RL_START) = start;
+        FIELD(RL_HZ) = freq;
+        FIELD(RL_LAST) = start + (payload.run_s - WDT_S) * freq;
+        FIELD(RL_TEST) = payload.test;
+        FIELD(RL_TEST_AT) = start + payload.test_s * freq;
+        FIELD(RL_WDT_PA) = WDT_PA;
+    }
+    puts_("[loader] run limit "); hex(payload.run_s); puts_(" s\n");
     puts_("[loader] kernel entry "); hex(payload.entry); puts_(" boot_args "); hex(payload.boot_args); put('\n');
-#ifdef WDT_PA
     wdt(0x08, 0x1971);
-#endif
     enter_kernel(payload.entry, payload.boot_args);
 }
