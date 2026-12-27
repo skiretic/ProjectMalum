@@ -22,6 +22,7 @@ struct Platform : TableMemory {
     virtual void clean_invalidate(const Pages &p, u64 offset, u64 bytes) = 0;
     virtual void lock_gpu() = 0;
     virtual void unlock_gpu() = 0;
+    virtual void sleep_ms() = 0; // about one, without the spin lock
 
   protected:
     ~Platform() = default;

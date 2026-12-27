@@ -5,7 +5,8 @@
  *   malum_gpu=3  reset, L2, cores and tiler on, MMU
  *   malum_gpu=4  jobs that write a value, and the time stamp, polled
  *   malum_gpu=5  the same with interrupts
- *   malum_gpu=6  a page fault and what must still work after it, then ten resets with a job after each
+ *   malum_gpu=6  a page fault and what must still work after it, ten resets with a job after each, and a page fault that
+ *                nobody answers, which a reset has to end
  *   malum_gpu=7  the accelerator for WindowServer (mt6893_gpu_client.cpp) in place of the CPU's (mt6893_accel.cpp),
  *                which is published instead if any step fails
  *
@@ -144,6 +145,7 @@ struct Env {
         return result;
     }
     template <class Pred> bool wait(uint32_t us, Pred pred) noexcept;
+    void counts(uint32_t (&c)[3]) const noexcept;
     template <class... Args> void log(const char *format, Args... args) const noexcept {
         klog("[MT6893-GPU] ");
         klog(format, args...);
@@ -221,6 +223,11 @@ void on_interrupt(OSObject *, void *context, IOService *nub, int source) noexcep
     if (cause) accelerator_interrupt();
 }
 
+void Env::counts(uint32_t (&c)[3]) const noexcept {
+    for (uint32_t i = 0; i < kInterrupts; ++i)
+        c[i] = __atomic_load_n(&g->counts[i], __ATOMIC_RELAXED);
+}
+
 bool start_interrupts() noexcept {
     MmioRegion gicd;
     if (!gicd.map(mt6893_usb::kGicdPhys, 0x10000)) return false;
@@ -274,7 +281,7 @@ uint32_t run(uint32_t last) noexcept {
         const uint32_t id = g->io.read(0);
         g->env.log("simulated GPU, ID %#x\n", id);
         const bool good = id >> 16 == 0x9080 && g->checks.reset() && g->checks.jobs(16) && g->checks.fault() &&
-                          g->checks.jobs(16) && g->checks.reset() && g->checks.jobs(2);
+                          g->checks.jobs(16) && g->checks.reset() && g->checks.jobs(2) && g->checks.reset_after_fault();
         return good ? 6 : 0;
     }
     if (!g->soc.map() || !g->io.region.map(kGpuPhys, kGpuBytes) || !ready()) {
@@ -322,6 +329,7 @@ uint32_t run(uint32_t last) noexcept {
     if (!g->checks.fault() || !g->checks.jobs(16)) return 5;
     for (uint32_t i = 0; i < 10; ++i)
         if (!g->checks.reset() || !g->checks.jobs(2)) return 5;
+    if (!g->checks.reset_after_fault()) return 5;
     g->env.log("interrupts: GPU %u, MMU %u, jobs %u\n", count(0), count(1), count(2));
     return 6;
 }

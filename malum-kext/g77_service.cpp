@@ -25,8 +25,18 @@ void Service::stop() {
     if (!gpu_.stuck()) table_.destroy();
 }
 bool Service::flush(u64 va, u64 bytes, bool new_only) {
-    GpuLock l(platform_);
-    return gpu_.flush(0, va, bytes, new_only);
+    // Usually done at once. If not, the interrupt handlers must get at the GPU meanwhile, and no other core may spin for
+    // the lock that long.
+    for (u32 ms = 0;; ms++) {
+        {
+            GpuLock l(platform_);
+            if (!ms) gpu_.flush_start(0, va, bytes, new_only);
+            constexpr u32 patience = Gpu::FlushPatience / 1000;
+            if (ms && ms % patience == 0) gpu_.flush_late(ms > patience);
+            if (const Gpu::Flush f = gpu_.flush_run(50); f != Gpu::Flush::Waits) return f == Gpu::Flush::Done;
+        }
+        platform_.sleep_ms();
+    }
 }
 
 // ---- buffers -------------------------------------------------------------------------------------------

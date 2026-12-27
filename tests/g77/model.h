@@ -46,14 +46,18 @@ struct Model : Io {
     u32 raw = 0, state = 0, mmu_raw = 0, gpu_raw = 0, reads = 0, writes = 0;
     unsigned resets = 0;
     u64 us = 0, executed = 0;
-    // failures: a job faults again after each of the next 'refaults' answers and ignores stops until then; the MMU takes no
+    // A job whose access has no translation waits, also after a hard stop, and an update with the same tables does not end it:
+    // seen on the device on 2026-12-27. It ends when its address space is switched off or the GPU is reset. The update looks
+    // the address up again; it is not known if that is reported ('repeats').
+    bool repeats = false;
+    // failures: a job does not even end when its address space is switched off, so many times; the MMU takes no
     // commands until a reset; job interrupts that no clear removes
-    unsigned refaults = 0;
+    unsigned offs_ignored = 0;
     bool mmu_busy = false;
     u32 raw_stuck = 0;
     bool lock_waits = false; // a LOCK is not done while a job of its address space waits for a translation
     u32 locking = 0;
-    unsigned stops_ignored = 0, resets_while_waiting = 0;
+    unsigned resets_while_waiting = 0;
     bool waits(unsigned a) {
         bool w = false;
         for (auto &x : s) w |= x.active && x.faulted && (x.config & 15) == a;
@@ -87,7 +91,7 @@ struct Model : Io {
             for (auto &x : s) resets_while_waiting += x.active && x.faulted;
             locking = 0;
             for (auto &x : s) x = S{};
-            mmu_busy = false; refaults = 0;
+            mmu_busy = false; offs_ignored = 0;
             r.clear(); tlb.clear(); translations_dropped(); raw = state = mmu_raw = 0;
             for (auto &a : as) a = As{};
             gpu_raw |= 1 << 8; resets++;
@@ -116,8 +120,7 @@ struct Model : Io {
             if (o == 0x60) { CHECK(r[0x140] == 0x660067 && r[0x150] == 1 && r[0x160] == 1); s[n].pending = v == 1; if (v == 1 && !s[n].active && !(slow_start && rand() % 2)) step(n); return; }
             if (o == 0x20) {
                 CHECK(v == 5 || v == 7);
-                if (s[n].active && s[n].faulted && stops_ignored) { stops_ignored--; return; }
-                if (s[n].active && (s[n].config >> 11 & 1) == (v == 7) && !s[n].stuck) { if (s[n].faulted && refaults) s[n].stop = true; else end(n, 4); }
+                if (s[n].active && (s[n].config >> 11 & 1) == (v == 7) && !s[n].stuck) { if (s[n].walking) s[n].stop = true; else end(n, 4); }
                 return;
             }
         }
@@ -128,13 +131,14 @@ struct Model : Io {
             if (v == 2) {
                 if (lock_waits) locking |= 1u << a;
             } else if (v == 1) {
-                for (unsigned n = 0; n < Slots; n++) // the walk goes on and fails
-                    if (s[n].active && s[n].faulted && (s[n].config & 15) == a && s[n].stop) {
-                        if (refaults) { refaults--; fault(n, r[b + 0x20] | (u64)r[b + 0x24] << 32); }
-                        else end(n, 4), mmu_raw |= late_report && rand() % 2 ? 1u << a : 0;
-                    } else if (s[n].active && s[n].walking && (s[n].config & 15) == a && !s[n].stop)
-                        fault(n, s[n].at);
                 as[a].on = (r[b + 0x30] & 15) == 6;
+                for (unsigned n = 0; n < Slots; n++)
+                    if (s[n].active && s[n].walking && (s[n].config & 15) == a) {
+                        if (as[a].on) {
+                            if (repeats) fault(n, s[n].at);
+                        } else if (offs_ignored) offs_ignored--;
+                        else end(n, s[n].stop ? 4 : 0xc3), mmu_raw |= late_report && rand() % 2 ? 1u << a : 0;
+                    }
                 as[a].root = r[b] | (u64)r[b + 4] << 32;
                 CHECK(!as[a].on || (r[b + 0x30] == 0x420001c6 && r[b + 8] == 0x8f4c));
             } else if (v == 5 || v == 4) {

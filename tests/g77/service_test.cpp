@@ -108,6 +108,45 @@ void dies_in_submit() {
     released_under_a_job(); // and it works again
 }
 
+// A job faults while a flush waits for the MMU, or has faulted before. The lock is free while the flush waits, so the interrupt
+// handler can answer the fault; otherwise the flush does it first. If the job stays all the same, a reset ends it.
+void flush_waits() {
+    for (int kind = 0; kind < 3; kind++) { // the handler comes; the flush is first; the job stays
+        const Job j = null_jobs(3);
+        Pages *p = h.service.pages(j.handle, Mine);
+        u32 *at = (u32 *)((HostMemory::Block *)p->object)->cpu;
+        memset(at, 0, 48);
+        g77_job_header(at, G77_JOB_WRITE_VALUE, 1, 0, 0, 0, 0);
+        g77_write_value(at, G77_WRITE_U32, 0x1000, 1);
+        CHECK(h.service.sync(j.handle, Mine, 0, 0) == Result::Ok);
+        u64 number = 0;
+        CHECK(h.service.submit(render(j, true), Mine, number) == Result::Ok);
+        if (kind) while (!h.soft.mmu_raw) CHECK(h.soft.step(Vertex));
+        h.soft.mmu_busy = !kind;
+        h.soft.lock_waits = true, h.soft.offs_ignored = kind == 2;
+        const u32 resets = h.gpu.resets(), sleeps = h.memory.sleeps;
+        h.memory.asleep = [&] {
+            if (kind) return;
+            while (!h.soft.mmu_raw) CHECK(h.soft.step(Vertex));
+            h.memory.lock_gpu();
+            h.gpu.mmu_interrupt();
+            h.memory.unlock_gpu();
+            h.soft.mmu_busy = false;
+        };
+        const Job k = null_jobs(2);
+        CHECK(h.memory.sleeps - sleeps == (kind == 0 ? 1 : kind == 1 ? 0 : 20), "%u", h.memory.sleeps - sleeps);
+        CHECK(h.gpu.resets() - resets == (kind == 2));
+        h.memory.asleep = nullptr, h.soft.lock_waits = false;
+        h.progress(true);
+        Service::Failure f{};
+        CHECK(h.service.status(number).failed && h.service.failure(number, f) && f.has_address && f.address == 0x1000, "kind %d", kind);
+        CHECK(h.service.submit(render(k, true), Mine, number) == Result::Ok);
+        h.progress(true);
+        CHECK(h.service.status(number).done && !h.service.status(number).failed, "kind %d", kind);
+        CHECK(h.service.destroy(j.handle, Mine) == Result::Ok && h.service.destroy(k.handle, Mine) == Result::Ok);
+    }
+}
+
 // It hangs and does not reset. What it can reach is never given back; what is made afterwards it cannot reach.
 void never_resets() {
     const u64 bytes = h.memory.live_bytes;
@@ -151,6 +190,7 @@ int main() {
     full_queue();
     dies_in_submit();
     CHECK(h.service.buffers() == 0 && h.memory.live_bytes == 0, "%u buffers, %llu bytes left", h.service.buffers(), h.memory.live_bytes);
+    flush_waits();
     never_resets();
     puts(errors ? "service: FAILED" : "service: as expected");
     return errors != 0;

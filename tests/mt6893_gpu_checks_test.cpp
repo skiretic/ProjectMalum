@@ -34,7 +34,8 @@ enum class Break {
     WrongAddress,
     NoTimestamp,
     OtherGpu,
-    MmuStuck
+    MmuStuck,
+    FaultStays
 };
 
 struct Memory final : TableMemory {
@@ -121,9 +122,11 @@ struct Model final : Io {
             slot.waiting = v == 1;
         } else if (reg == 0x18A0) {
             CHECK(v == 5 || v == 7);
-            if (slot.active) end(4);
+            if (slot.active && !slot.faulted) end(4); /* a waiting access holds the job, as on the device */
         } else if (reg == 0x2418) {
-            if (v == 1) root = (r[0x2430] & 15) == 6 ? r[0x2400] | u64{r[0x2404]} << 32 : 0;
+            if (v != 1) return;
+            root = (r[0x2430] & 15) == 6 ? r[0x2400] | u64{r[0x2404]} << 32 : 0;
+            if (!root && slot.faulted && broken != Break::FaultStays) end(4);
         } else {
             r[reg] = v;
         }
@@ -211,6 +214,7 @@ struct Env {
         }
         return false;
     }
+    void counts(uint32_t (&c)[3]) { c[0] = 0, c[1] = 0, c[2] = taken; }
     void log(const char *format, ...) {
         char line[512];
         va_list args;
@@ -240,6 +244,7 @@ static int run(Break b, std::string *text = nullptr) {
         if (!checks.fault() || !checks.jobs(16)) return 5;
         for (int i = 0; i < 10; ++i)
             if (!checks.reset() || !checks.jobs(2)) return 5;
+        if (!checks.reset_after_fault()) return 5;
         return 6;
     }();
     if (text) *text = env->text;
@@ -255,13 +260,19 @@ int main() {
         int last;
     } broken[] = {{Break::NoReset, 2},       {Break::OtherGpu, 2},      {Break::MmuStuck, 2},
                   {Break::FirstJobsLost, 3}, {Break::NoWrite, 3},       {Break::NoTimestamp, 6},
-                  {Break::NoInterrupt, 4},   {Break::NoFaultReport, 5}, {Break::WrongAddress, 5}};
+                  {Break::NoInterrupt, 4},   {Break::NoFaultReport, 5}, {Break::WrongAddress, 5},
+                  {Break::FaultStays, 5}};
     for (const auto &b : broken) {
         const int last = run(b.what, &text);
         if (last != b.last)
             std::fprintf(stderr, "break %d: step %d\n%s", static_cast<int>(b.what), last, text.c_str());
         CHECK(last == b.last);
         CHECK(text.find("FAILED") != std::string::npos || b.what == Break::NoTimestamp);
+        /* the step goes on as far as the reset, and says that it frees the slot */
+        if (b.what == Break::FaultStays || b.what == Break::NoFaultReport) {
+            CHECK(text.find("the watch: 1 resets, GPU answers, the slot is FREE") != std::string::npos);
+            CHECK(text.find("jobs after that: good") != std::string::npos);
+        }
     }
     if (!g_failures) std::puts("mt6893_gpu_checks: passed");
     return g_failures != 0;

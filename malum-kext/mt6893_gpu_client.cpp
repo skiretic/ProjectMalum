@@ -118,6 +118,7 @@ struct Memory final : g77::Platform {
         interrupts = held;
     }
     void unlock_gpu() override { spin->unlock(interrupts); }
+    void sleep_ms() override { kpi_IOSleep(1); }
 };
 
 struct Accelerator {
