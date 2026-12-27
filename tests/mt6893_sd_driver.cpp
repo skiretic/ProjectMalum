@@ -180,6 +180,7 @@ struct Card {
 } g_card;
 /* What the card and the board can do. */
 bool g_offers_1v8, g_offers_ddr, g_switch_fails, g_no_switch;
+bool g_slow = true;       /* malum_sd_ddr=0, but for the tests that ask for DDR50 */
 uint32_t g_silent_delays; /* here it is damaged, and no CRC error tells */
 uint32_t g_good_delays;   /* bit n: DDR50 data arrives intact at receive delay n */
 uint32_t g_ddr_bad_after; /* so many DDR50 transfers work, then none */
@@ -353,7 +354,7 @@ void execute(uint32_t raw) {
         return answer(status | 0x20u);
     case 41u:
         CHECK(app && type == 3u);
-        CHECK((arg & (1u << 24)) == 0u || g_boot_args.find("malum_sd_ddr=1") != std::string::npos);
+        CHECK((arg & (1u << 24)) == 0u || !g_slow || g_boot_args.find("malum_sd_ddr=1") != std::string::npos);
         g_resp[0] = 0x40FF8000u | (g_card.ready ? 0x80000000u : 0u);
         if (g_card.ready && g_offers_1v8) g_resp[0] |= arg & (1u << 24);
         g_card.ready = true; /* ready at the second question */
@@ -786,7 +787,7 @@ char *kpi_PE_boot_args() {
  * wanted, and the last of several wins. */
 int kpi_PE_parse_boot_argn(const char *name, void *out, int size) {
     int found = 0;
-    std::istringstream words(model::g_boot_args);
+    std::istringstream words((model::g_slow ? "malum_sd_ddr=0 " : "") + model::g_boot_args);
     for (std::string word; words >> word;) {
         const size_t equals = word.find('=');
         if (word.substr(0, equals) != name) continue;
@@ -1344,6 +1345,7 @@ void test_write_speed() {
     using namespace model;
     reset();
     share_card("MALUM-SCRATCH");
+    std::memset(&g_media[kFirst * 512u], 0xA5, 65536u); /* no disk in it, as on the real card */
     g_boot_args += " malum_sd_write_speed=1";
     const std::vector<uint8_t> before = g_media;
     CHECK(!msdc::register_service() && !g_registered);
@@ -1543,6 +1545,13 @@ void test_ddr50() {
         change();
         return msdc::register_service();
     };
+    g_slow = false; /* it is the default, and malum_sd_ddr=0 the way back */
+    reset();
+    CHECK(msdc::register_service() && logged("DDR50 at 1.8 V") && g_card.power_cycles == 1u);
+    reset();
+    g_boot_args = "malum_sd_ddr=0";
+    CHECK(msdc::register_service() && logged("High Speed, ") && !g_card.at_1v8 && g_card.power_cycles == 1u);
+    g_slow = true;
     CHECK(start() && g_card.ddr && g_card.at_1v8 && !g_card.high_speed && g_card.width == 4u);
     CHECK(logged("DDR50 at 1.8 V, 47999984 Hz") && logged("receive delay 10 of a window of 32"));
     CHECK(g_ldo[power::kLdo3Voltage] == power::kLdo3At1v8 && g_ldo[power::kLdo5Voltage] == 0x70u);

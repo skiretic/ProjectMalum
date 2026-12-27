@@ -1,8 +1,8 @@
 /* MT6893 MSDC1 microSD driver and IOBlockStorageDevice service for macOS 27.3.1, written from register facts
  * (mt6893_msdc_proto.hpp).
  *
- * The card is power-cycled and initialised from scratch at 3.3 V. Then either 4-bit High Speed (up to 25 MB/s), or, with
- * malum_sd_ddr=1, 1.8 V signalling and DDR50 (up to 50 MB/s). DDR50 is used only after a sweep of the receive delay and
+ * The card is power-cycled and initialised from scratch at 3.3 V. Then 1.8 V signalling and DDR50 (up to 50 MB/s), or,
+ * with malum_sd_ddr=0, 4-bit High Speed (up to 25 MB/s). DDR50 is used only after a sweep of the receive delay and
  * after repeated reads that equal those at low speed. If anything about it fails, now or later, the card is power-cycled
  * and used in High Speed. No SDR50 and no SDR104. Transfers go through one 512 KiB bounce buffer with descriptor DMA and
  * are polled, asleep for most of the time; every wait has a deadline. MSDC1 is not cache-coherent and reaches 64 GiB,
@@ -662,7 +662,7 @@ bool start_card() noexcept {
     if (!init_controller()) return false;
     const bool power = boot_flag("malum_sd_power", true);
     /* 1.8 V can only be left with a power cycle, so not without one */
-    if (power && boot_flag("malum_sd_ddr", false)) {
+    if (power && boot_flag("malum_sd_ddr", true)) {
         if (set_up_card(true, true)) return true;
         if (g_ctl.dma_stuck) return false;
         klog("[MT6893-SD] no DDR50, trying High Speed\n");
@@ -866,7 +866,7 @@ bool choose_disk() noexcept {
                   ? "malum_sd_write needs the power cycle that malum_sd_power=0 skips"
                   : read_window(wanted);
         g_ctl.window.open = g_ctl.window.open && arg == DiskArg::Write;
-        if (!why && test_run_argument(kpi_PE_boot_args()) != 0u)
+        if (!why && (test_run_argument(kpi_PE_boot_args()) != 0u || boot_flag("malum_sd_write_speed", false)))
             return true; /* a scratch partition holds no disk */
         if (!why)
             why = transfer_blocks(g_ctl.window.first, 2u * kNestedBlockSectors, false)
