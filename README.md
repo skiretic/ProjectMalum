@@ -24,11 +24,11 @@ State of 27 December 2026. Some of this is still in test and not pushed yet.
 | Fan and overheating protection | ✅ |
 | Microphone | ✅ |
 | Headphones | ✅ Sound in macOS with the volume slider, still capped at a low level |
-| Bluetooth | 🟡 The chip starts and receives, but macOS doesn't switch Bluetooth on yet |
+| Bluetooth | ✅ Sound over Bluetooth plays, with Wi-Fi in use (on the branch `mt6893-connsys`) |
 | Speakers | ❌ Not yet |
 | Starting without Debian | ❌ Not yet |
 
-**Next:** a faster desktop, the GPU for every app, then the speakers and Bluetooth.
+**Next:** a faster desktop, the GPU for every app, multitouch and brightness, then the speakers.
 
 ## Follow along
 
