@@ -58,7 +58,7 @@ void record_power_chips() noexcept {
         }
     }
     group(3u, "MT6360");
-    if (!give_i2c5_its_timing()) return;
+    if (!mt6893_i2c::set_up_bus(mt6893_i2c::Bus::I2c5)) return;
     mt6893_i2c::Session bus(mt6893_i2c::Bus::I2c5, 100u);
     const auto byte = [&](uint8_t chip, uint8_t reg) {
         uint8_t v = 0u;

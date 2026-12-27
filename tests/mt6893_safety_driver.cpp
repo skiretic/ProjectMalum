@@ -590,6 +590,9 @@ static void without_linux() {
     CHECK(!model::run(2u) && model::duty() == 255u);
     CHECK(logged("fuse values from the bootloader: ok") && logged("sensors set up: 7 of 7 controllers, 0 sensors") &&
           logged("I2C3 set up for 100 kHz: ok") && logged("second charger: off"));
+    CHECK(logged("I2C5 set up for 400 kHz: ok") && model::reg(0x11F00020u) == 0x1Bu &&
+          model::reg(0x11F00028u) == 0x1201u && model::reg(0x11F0002Cu) == 0x23u &&
+          model::reg(0x11F0003Cu) == 0x100Au && logged("I2C7 set up for 100 kHz: ok"));
     for (uint32_t i = 0u; i < 0x400u; i += 4u) /* taken */
         CHECK(model::reg(page + i) == 0u);
     CHECK(model::reg(model::kGpio + 0x440u) == 0x11000011u && model::reg(0x11EA0050u) == 1u &&

@@ -9,24 +9,6 @@ void use_buffer(uint8_t *at) noexcept {
     mt6893_msdc::g_ctl.bounce_va = at;
     mt6893_msdc::g_ctl.bounce.phys = dma_address(at);
 }
-
-/* The bootloader does not use this bus, and the driver refuses one without timing. These are the values that Linux calculates
- * for 400 kHz from 124.8 MHz / 5 (i2c-mt65xx.c). If the bus still gets 26 MHz it is slower, which the card supplies allow. */
-bool give_i2c5_its_timing() noexcept {
-    using namespace mt6893_i2c;
-    constexpr uint32_t kI2c5 = static_cast<uint32_t>(Bus::I2c5);
-    State::Channel &c = g_state.bus[kI2c5];
-    if (!map(c, kInfo[kI2c5])) return false;
-    open_clocks(c, kInfo[kI2c5]);
-    if (!mt6893_i2c::gate_running(kInfo[kI2c5].gate) || !mt6893_i2c::gate_running(kGateApDma)) return false;
-    if (c.regs.rd16(kI2cTiming) != 0u && c.regs.rd16(kI2cLowTiming) != 0u) return true;
-    constexpr uint16_t kValues[] = {0x001Bu, 0x1201u, 0x0023u, 0u,
-                                    0x100Au, 0u,      0u}; /* in the order of kI2cTimingRegs */
-    static_assert(sizeof(kValues) / sizeof(kValues[0]) == sizeof(kI2cTimingRegs) / sizeof(kI2cTimingRegs[0]));
-    for (uint32_t i = 0u; i < sizeof(kValues) / sizeof(kValues[0]); ++i)
-        c.regs.wr16(kI2cTimingRegs[i], kValues[i]);
-    return true;
-}
 } // namespace
 
 extern "C" uint64_t card_start(void) {
@@ -35,7 +17,7 @@ extern "C" uint64_t card_start(void) {
     g_ctl.descriptors_va = &g_descriptors;
     g_ctl.descriptors.phys = dma_address(&g_descriptors);
     if (!g_ctl.regs.map(kMsdcPhys, kMsdcSize) || !g_ctl.top.map(kMsdcTopPhys, kMsdcSize) ||
-        !give_i2c5_its_timing() || !start_card())
+        !mt6893_i2c::set_up_bus(mt6893_i2c::Bus::I2c5) || !start_card())
         return 0u;
     return g_ctl.block_count;
 }
