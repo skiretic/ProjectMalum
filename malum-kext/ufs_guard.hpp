@@ -1,0 +1,155 @@
+// SPDX-License-Identifier: MIT
+#pragma once
+/* What may be sent to the UFS device. The internal storage also holds the machine's firmware and calibration data, so this
+ * is a list of what is allowed, checked in the one place that rings a doorbell, on the request as it lies in memory for
+ * the controller. It does not trust the code that built the request.
+ *
+ * Data is written only by WRITE(10), only to one logical unit and only inside its write window. There is no other
+ * command that changes stored data or settings: no format, unmap, write buffer or mode select, no RPMB or boot unit, no
+ * descriptor or attribute writes, and of the flags only fDeviceInit during a cold start. */
+
+#include <stddef.h>
+#include <stdint.h>
+
+#include "mt6893_write_window.hpp"
+#include "ufs_proto.hpp"
+
+namespace malum::ufs {
+
+using mt6893_msdc::Guid;
+using mt6893_msdc::WriteWindow;
+
+inline constexpr uint8_t kNoUnit = 0xFFu;
+inline constexpr uint8_t kMaxUnits = 8u; /* bit 7 selects well-known units: RPMB, boot, device, report LUNs */
+
+struct Policy {
+    uint8_t unit = kNoUnit; /* the logical unit with the data, once it is known */
+    uint64_t blocks = 0u;   /* and its size */
+    bool unit_writable =
+        false; /* its own descriptor says: normal memory, not a boot unit, not write protected */
+    bool cold_start = false; /* fDeviceInit may be set */
+    WriteWindow window;      /* in blocks of that unit */
+
+    constexpr bool may_write(uint64_t lba, uint64_t count) const noexcept {
+        return unit < kMaxUnits && unit_writable && window.allows(lba, count) && lba < blocks &&
+               count <= blocks - lba;
+    }
+};
+
+inline constexpr bool zero(const uint8_t *p, uint32_t from, uint32_t to) noexcept {
+    for (uint32_t i = from; i < to; ++i)
+        if (p[i] != 0u) return false;
+    return true;
+}
+
+/* Null if the request may go out, or why not. `descriptor` is the address that belongs to this tag, `segments` and
+ * `data_bytes` what the driver put into its segment table. */
+inline constexpr const char *refuse(const TransferEntry &e, const Upiu &u, uint32_t tag, uint64_t descriptor,
+                                    uint32_t segments, uint32_t data_bytes, const Policy &policy) noexcept {
+    const auto entry_is = [&](Direction dir, bool has_data) {
+        const TransferEntry want = transfer_entry(descriptor, dir, segments);
+        for (uint32_t i = 0u; i < 8u; ++i)
+            if (e.word[i] != want.word[i]) return false;
+        return has_data ? segments != 0u && segments <= kMaxSegments && data_bytes == get32(u.byte + 12)
+                        : segments == 0u && data_bytes == 0u;
+    };
+    const uint8_t *b = u.byte;
+    if (b[3] != tag || tag >= kMaxSlots) return "wrong tag";
+
+    if (b[0] == kNopOut) {
+        if (!entry_is(Direction::None, false) || !zero(b, 1u, 3u) || !zero(b, 4u, kUpiuBytes))
+            return "a NOP with contents";
+        return nullptr;
+    }
+
+    if (b[0] == kQueryRequest) {
+        /* The descriptor comes back in the response, not through segments. */
+        if (!entry_is(Direction::None, false) || !zero(b, 1u, 3u) || b[4] != 0u || !zero(b, 6u, 12u) ||
+            !zero(b, 15u, 18u) || !zero(b, 20u, kUpiuBytes))
+            return "a query with unexpected fields";
+        const uint32_t length = get16(b + 18);
+        switch (b[12]) {
+        case static_cast<uint8_t>(Query::ReadDescriptor):
+            return b[5] == 0x01u && length == kMaxDescriptorBytes ? nullptr : "a bad descriptor read";
+        case static_cast<uint8_t>(Query::ReadAttribute):
+        case static_cast<uint8_t>(Query::ReadFlag):
+            return b[5] == 0x01u && length == 0u ? nullptr : "a bad attribute or flag read";
+        case static_cast<uint8_t>(Query::SetFlag):
+            return b[5] == 0x81u && length == 0u && b[13] == kFlagDeviceInit && b[14] == 0u &&
+                           policy.cold_start
+                       ? nullptr
+                       : "a flag write";
+        default:
+            return "a query that changes settings";
+        }
+    }
+
+    if (b[0] != kCommand) return "an unknown transaction";
+    if (!zero(b, 4u, 12u)) return "a command with unexpected fields";
+    if (b[2] >= kMaxUnits) return "a well-known logical unit";
+    if (policy.unit != kNoUnit && b[2] != policy.unit) return "another logical unit";
+    const uint32_t bytes = get32(b + 12);
+    const uint8_t *cdb = b + 16;
+    switch (cdb[0]) {
+    case kTestUnitReady:
+        return entry_is(Direction::None, false) && b[1] == 0u && bytes == 0u && zero(cdb, 1u, 16u)
+                   ? nullptr
+                   : "a bad TEST UNIT READY";
+    case kInquiry:
+        return entry_is(Direction::ToHost, true) && b[1] == kFlagRead && bytes == kInquiryBytes &&
+                       zero(cdb, 1u, 3u) && get16(cdb + 3) == bytes && zero(cdb, 5u, 16u)
+                   ? nullptr
+                   : "a bad INQUIRY";
+    case kReadCapacity10:
+        return entry_is(Direction::ToHost, true) && b[1] == kFlagRead && bytes == kCapacityBytes &&
+                       zero(cdb, 1u, 16u)
+                   ? nullptr
+                   : "a bad READ CAPACITY";
+    case kSynchronizeCache10:
+        /* The whole unit. It stores what the device has accepted before, so without a window it is not needed. */
+        if (policy.unit == kNoUnit || !policy.unit_writable || !policy.window.open)
+            return "a cache flush without a write window";
+        return entry_is(Direction::None, false) && b[1] == 0u && bytes == 0u && zero(cdb, 1u, 16u)
+                   ? nullptr
+                   : "a bad SYNCHRONIZE CACHE";
+    case kRead10:
+    case kWrite10: {
+        const bool write = cdb[0] == kWrite10;
+        const uint32_t lba = get32(cdb + 2), count = get16(cdb + 7);
+        if (policy.unit == kNoUnit) return "a transfer before the logical unit is known";
+        if (!entry_is(write ? Direction::ToDevice : Direction::ToHost, true) ||
+            b[1] != (write ? kFlagWrite : kFlagRead) || (cdb[1] & ~kForceUnitAccess) != 0u || cdb[6] != 0u ||
+            !zero(cdb, 9u, 16u))
+            return "a bad READ or WRITE";
+        if (count == 0u || count > kMaxRequestBytes / kBlockBytes || bytes != count * kBlockBytes)
+            return "a transfer of a wrong size";
+        if (lba >= policy.blocks || count > policy.blocks - lba) return "a transfer past the end";
+        if (write && !policy.may_write(lba, count)) return "A WRITE OUTSIDE THE WINDOW";
+        return nullptr;
+    }
+    default:
+        return "a SCSI command that is not on the list";
+    }
+}
+
+/* Task management: only for one task of the data unit. */
+inline constexpr const char *refuse(const TaskEntry &t, const Policy &policy) noexcept {
+    const uint8_t *b = t.request.byte;
+    const auto function = static_cast<Task>(b[5]);
+    if (function != Task::Abort && function != Task::Query) return "a task function that is not on the list";
+    if (b[2] >= kMaxUnits || b[2] != policy.unit || b[19] >= kMaxSlots) return "a task of another unit";
+    const TaskEntry want = task_entry(function, b[2], b[19], b[3]);
+    for (uint32_t i = 0u; i < 4u; ++i)
+        if (t.word[i] != want.word[i]) return "a bad task entry";
+    for (uint32_t i = 0u; i < kUpiuBytes; ++i)
+        if (b[i] != want.request.byte[i]) return "a bad task request";
+    return nullptr;
+}
+
+/* Link commands. None of them sets an attribute: the link stays as whoever started it left it, or in the slow mode that
+ * a link startup gives. */
+inline constexpr bool uic_allowed(uint32_t command, bool cold_start) noexcept {
+    return command == kUicGet || command == kUicPeerGet || (command == kUicLinkStartup && cold_start);
+}
+
+} // namespace malum::ufs
