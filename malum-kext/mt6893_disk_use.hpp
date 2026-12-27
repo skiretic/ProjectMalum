@@ -1,5 +1,5 @@
 #pragma once
-/* What the microSD driver counts for the load report (mt6893_load_log.hpp). Index 0 is reading, 1 writing. */
+/* What the storage drivers count for the load report (mt6893_load_log.hpp). Index 0 is reading, 1 writing. */
 
 #include <stdint.h>
 
@@ -16,3 +16,8 @@ struct DiskUse {
 bool take_use(DiskUse &out) noexcept;
 
 } // namespace malum::mt6893_msdc
+
+namespace malum::mt6893_ufs {
+/* The same for the internal storage, but busy_us stays 0. */
+bool take_use(mt6893_msdc::DiskUse &out) noexcept;
+} // namespace malum::mt6893_ufs

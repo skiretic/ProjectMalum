@@ -337,7 +337,7 @@ uint32_t run(uint32_t last) noexcept {
     return 6;
 }
 
-bool g_display = false;
+bool g_display = false, g_mapped = false; /* g_mapped: the clock registers can be read */
 
 bool publish() noexcept {
     (void)g->env.locked([] { return g->gpu.unbind(0); });
@@ -351,6 +351,7 @@ bool publish() noexcept {
 void bring_up(void *argument) noexcept {
     const auto last = static_cast<uint32_t>(reinterpret_cast<uintptr_t>(argument));
     const uint32_t passed = run(last);
+    __atomic_store_n(&g_mapped, passed >= 2u && !g->io.simulated, __ATOMIC_RELEASE);
     if (last == 7) {
         if (passed == 6 && publish()) {
             g->env.log("result: step 7 of 7 PASSED, %s\n",
@@ -405,6 +406,13 @@ bool start(bool display) noexcept {
         return false;
     }
     return last == 7 && display;
+}
+
+/* The PLL's, read from it; the GPU runs from nothing else. 0: unknown. */
+uint32_t clock_khz() noexcept {
+    const Device *device = __atomic_load_n(&g, __ATOMIC_ACQUIRE);
+    if (!device || device->io.simulated || !__atomic_load_n(&g_mapped, __ATOMIC_ACQUIRE)) return 0u;
+    return pll_khz(device->soc.rd(Block::Apmixed, kPllRate));
 }
 
 /* For the halt: the GPU writes to memory by itself. */

@@ -263,6 +263,16 @@ State state() noexcept {
     return s;
 }
 
+bool now_mhz(uint32_t (&mhz)[3]) noexcept {
+    if (get(g.ready) == 0u || g.simulated) return false;
+    for (uint32_t c = 0u; c < kClusters; ++c) {
+        const uint32_t row = g.sram.rd32(CLOCK_NOW(c));
+        if (row >= kRows) return false;
+        mhz[c] = g.table.mhz(c, row);
+    }
+    return true;
+}
+
 void allow(uint32_t clusters) noexcept {
     put(g.allowed, clusters);
 }

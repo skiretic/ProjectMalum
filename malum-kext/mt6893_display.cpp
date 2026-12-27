@@ -246,6 +246,7 @@ void report_load() noexcept {
     add(", to turn ", (g.turn_us - turn_us) / 1000u);
     add(", kpixels ", (g.pixels - pixels) / 1000u);
     load_log::keep(t.get());
+    load_log::count_picture(g.pictures - pictures);
     mt6893_gpu::report_load(now - at, g.pictures - pictures);
     at = now;
     pictures = g.pictures;

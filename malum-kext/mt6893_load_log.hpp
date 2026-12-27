@@ -12,7 +12,9 @@
 
 namespace malum::load_log {
 
-inline constexpr uint32_t kCores = 8u, kRows = 256u, kTop = 5u, kLineBytes = 256u, kKept = 40u;
+inline constexpr uint32_t kCores = 8u, kRows = 256u, kTop = 5u, kLineBytes = 256u;
+/* Printed at the end, together within the 16 KiB that the device keeps of it. */
+inline constexpr uint32_t kKept = 10u, kHistory = 48u;
 
 /* The answers of one core in one period. Only this core writes, with interrupts off. */
 struct Core {
@@ -218,9 +220,151 @@ inline void write(const Storage &s, Text &t) noexcept {
     t.word(" MB");
 }
 
+/* What one report has, or several one after the other: sums, so that two become one without loss. A share is in tenths of a
+ * percent times milliseconds. */
+struct Brief {
+    uint32_t seconds; /* since the start, at its end */
+    uint64_t ms;
+    uint64_t busy[3], cores[3]; /* small, big and prime cores; how many times ms */
+    uint64_t kernel, thread, window_server, top; /* thread: the kernel's busiest one */
+    char name[20];                               /* of the busiest other process */
+    uint64_t mhz[4], looks[4];                   /* small, big and prime cores, GPU: the clocks each time that they were read */
+    uint32_t chip_c;                             /* the hottest */
+    uint64_t pictures, gpu_us, jobs, failed;
+    uint64_t requests[2], bytes[2], wait_us[2], longest_us; /* internal storage, read and written */
+    uint64_t paged_in, compressed, free_mb;                 /* pages of 16 KiB; free: the least */
+    uint64_t draws[4];                                      /* enum Draws */
+};
+/* WindowServer's: drawn by the GPU, by the CPU, not drawn at all; pipelines that the GPU path declined. */
+enum Draws { kDrawsGpu, kDrawsCpu, kDrawsSkipped, kDeclined, kDraws };
+
+inline void merge(Brief &a, const Brief &b) noexcept {
+    const auto add = [](auto &to, const auto &from) {
+        for (uint32_t i = 0u; i < sizeof(to) / sizeof(to[0]); ++i)
+            to[i] += from[i];
+    };
+    a.seconds = b.seconds;
+    a.ms += b.ms;
+    add(a.busy, b.busy);
+    add(a.cores, b.cores);
+    a.kernel += b.kernel;
+    a.thread += b.thread;
+    a.window_server += b.window_server;
+    if (b.top > a.top) {
+        a.top = b.top;
+        for (uint32_t i = 0u; i < sizeof(a.name); ++i)
+            a.name[i] = b.name[i];
+    }
+    add(a.mhz, b.mhz);
+    add(a.looks, b.looks);
+    if (b.chip_c > a.chip_c) a.chip_c = b.chip_c;
+    a.pictures += b.pictures;
+    a.gpu_us += b.gpu_us;
+    a.jobs += b.jobs;
+    a.failed += b.failed;
+    add(a.requests, b.requests);
+    add(a.bytes, b.bytes);
+    add(a.wait_us, b.wait_us);
+    if (b.longest_us > a.longest_us) a.longest_us = b.longest_us;
+    a.paged_in += b.paged_in;
+    a.compressed += b.compressed;
+    if (b.free_mb < a.free_mb) a.free_mb = b.free_mb;
+    add(a.draws, b.draws);
+}
+
+/* The whole run in a fixed number of lines: when they are used up, each two become one. */
+struct History {
+    Brief lines[kHistory];
+    uint32_t used, per_line; /* reports in a full line */
+    uint32_t in_last;
+
+    void add(const Brief &b) noexcept {
+        if (per_line == 0u) per_line = 1u;
+        if (used != 0u && in_last < per_line) {
+            merge(lines[used - 1u], b);
+            ++in_last;
+            return;
+        }
+        if (used == kHistory) {
+            for (uint32_t i = 0u; i < kHistory / 2u; ++i) {
+                lines[i] = lines[2u * i];
+                merge(lines[i], lines[2u * i + 1u]);
+            }
+            used = kHistory / 2u;
+            per_line *= 2u;
+        }
+        lines[used++] = b;
+        in_last = 1u;
+    }
+};
+
+inline constexpr char kLegend[] =
+    "end s/length s: % of a core, small big prime, k kernel (busiest thread), w WindowServer, busiest other; MHz the same and "
+    "GPU; pictures; GPU busy, jobs, failed; storage read and written: number*ms each, longest; MB/s paged in, compressed; free "
+    "MB; draws GPU/CPU/not drawn, declined pipelines";
+
+inline void write(const Brief &b, Text &t) noexcept {
+    const uint64_t ms = b.ms == 0u ? 1u : b.ms;
+    const auto share = [&](const char *what, uint64_t sum) {
+        t.word(what);
+        t.percent(static_cast<uint32_t>(sum / ms));
+    };
+    const auto number = [&](const char *what, uint64_t n) {
+        t.word(what);
+        t.number(n);
+    };
+    number("", b.seconds);
+    number("/", (b.ms + 500u) / 1000u);
+    t.word(":");
+    for (uint32_t i = 0u; i < 3u; ++i) {
+        t.word(" ");
+        t.percent(static_cast<uint32_t>(b.cores[i] == 0u ? 0u : b.busy[i] / b.cores[i]));
+    }
+    share(" k", b.kernel);
+    share("(", b.thread);
+    share(") w", b.window_server);
+    if (b.name[0]) {
+        t.word(" ");
+        t.word(b.name);
+        share(" ", b.top);
+    }
+    t.word(";");
+    for (uint32_t i = 0u; i < 4u; ++i) {
+        if (b.looks[i] == 0u)
+            t.word(" ?");
+        else
+            number(" ", b.mhz[i] / b.looks[i]);
+    }
+    number(" ", b.chip_c);
+    number("C; ", b.pictures);
+    number(" pic, ", b.gpu_us / 10u / ms);
+    number("% ", b.jobs);
+    number(" ", b.failed);
+    for (uint32_t way = 0u; way < 2u; ++way) {
+        number(way == 0u ? "; r" : " w", b.requests[way]);
+        t.word("*");
+        t.tenths(b.requests[way] == 0u ? 0u : b.wait_us[way] / b.requests[way] / 100u);
+    }
+    number(" max ", b.longest_us / 1000u);
+    t.word("; ");
+    t.tenths(speed(b.paged_in * 16384u, ms * 1000u));
+    t.word(" ");
+    t.tenths(speed(b.compressed * 16384u, ms * 1000u));
+    number(" ", b.free_mb);
+    number("; ", b.draws[kDrawsGpu]);
+    number("/", b.draws[kDrawsCpu]);
+    number("/", b.draws[kDrawsSkipped]);
+    number(" ", b.draws[kDeclined]);
+}
+
+/* What others count; it is in the next report. Without malum_load_log these do nothing. */
+void count_picture(uint64_t pictures) noexcept;
+void count_gpu(uint64_t busy_us, uint64_t jobs, uint64_t failed) noexcept;
+void count_draws(const uint64_t (&draws)[kDraws]) noexcept;
+
 void start() noexcept;
 /* Stores a line without its end, to be printed once more with the others; only with malum_load_log. */
 void keep(const char *line) noexcept;
-void print_kept() noexcept; /* the newest lines once more */
+void print_kept() noexcept; /* the whole run in short, then the newest lines once more */
 
 } // namespace malum::load_log
