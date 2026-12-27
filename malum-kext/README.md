@@ -172,7 +172,7 @@ python3 -m unittest tests.test_mt6893_kext tests.test_mt6893_safety   # encoding
 `pack.py` adds the device tree node `/arm-io/mt6893-msdc1` for the handheld only. Without it, as in QEMU, the driver stays off and
 touches no register. The kext leaves the first 16 KiB of its RW region to the ring of `el1_only.py --trace`.
 
-The microSD driver works on the device: 4-bit High Speed at 45.5 MHz, about 16 MB/s for reads and 11 MB/s for writes. Checksums of
+The microSD driver works on the device: 4-bit High Speed at 45.5 MHz (now 48), about 16 MB/s for reads and 11 MB/s for writes. Checksums of
 ranges from the first to the last block match Linux's, and macOS finds the card's partitions. The write test has passed twice, and Linux
 found nothing changed outside its window in the parts of the card that were compared. The nested disk has not been used on the device yet.
 
@@ -187,8 +187,8 @@ state or the DMA cannot be stopped. `malum_sd_write` together with `malum_sd_pow
 A reset can therefore only lose or tear requests that had not completed.
 
 An orderly Linux shutdown, which kexec runs, switches off the card's supplies and stops its clocks. The driver
-disables the I2C5 interrupt in the GIC (`mt6893_i2c.cpp`) and sets up the MSDC1, I2C5 and AP DMA clock gates, the MSDC1 clock source (MAINPLL / 12), the MT6360's LDO3 (3.3 V, or 1.8 V for DDR50) and
-LDO5 (on/off only), every MSDC1 register it depends on, and the card itself. It relies on Linux for MAINPLL, the I2C5 clock source
+disables the I2C5 interrupt in the GIC (`mt6893_i2c.cpp`) and sets up the MSDC1, I2C5 and AP DMA clock gates, the MSDC1 clock source (MSDCPLL / 2, as in Linux; the PLL is started if Linux has stopped it), the MT6360's LDO3 (3.3 V, or 1.8 V for DDR50) and
+LDO5 (on/off only), every MSDC1 register it depends on, and the card itself. It relies on Linux for MAINPLL, MSDCPLL's multiplier, the I2C5 clock source
 and bus timing, the function, pulls and drive strength of GPIO51 to 56 and the I2C5 pins, and LDO5's voltage.
 
 ### Gamepad, touchscreen and volume keys
@@ -286,7 +286,7 @@ Give `pack.py` the `usb.json` from the build directory with `--usb`, or USB stay
 | `malum_sd_write` | — | The unique GUID of the outer partition (`lsblk -o NAME,PARTUUID`): macOS sees only the disk nested in it, and may write it. |
 | `malum_sd_read` | — | The same disk, read-only. Without either argument macOS sees the whole card, read-only. |
 | `malum_sd_write_test` | — | A run number, `1` to `999999999`: **overwrites** parts of that partition with a pattern that contains the number, and reads them back. Only if its GPT name is `MALUM-SCRATCH`, and only with a number that is not on the card yet. |
-| `malum_sd_ddr` | `0` | `1`: 1.8 V signalling and DDR50, 45.5 MB/s on the bus instead of 22.7. **Not run on hardware yet.** Used only if a sweep of the receive delay finds a safe window and repeated reads equal those at low speed. If it fails, at the start or later, the card is power-cycled and used in High Speed. Needs `malum_sd_power=1`. SDR104 is not supported. |
+| `malum_sd_ddr` | `0` | `1`: 1.8 V signalling and DDR50, 48 MB/s on the bus instead of 24. **Not run on hardware yet.** Used only if a sweep of the receive delay finds a safe window and repeated reads equal those at low speed. If it fails, at the start or later, the card is power-cycled and used in High Speed. Needs `malum_sd_power=1`. SDR104 is not supported. |
 | `malum_sd_power` | `1` | `0` skips the power cycle of the card and all I2C traffic to the MT6360. The card must then be powered already. |
 | `malum_sd_check` | — | `LBA:COUNT,...` in decimal blocks: reads these ranges at the start and prints their CRC-32 (as Python's `zlib.crc32`) and the speed, then the disks found on the card. |
 | `rd` | — | With `rd=md...` the card is registered only after the root is found, as is any card without an APFS partition. |

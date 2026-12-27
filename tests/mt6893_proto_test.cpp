@@ -72,6 +72,8 @@ static int test_clock() {
         CHECK(choose_delay(w.good, delay, steps) == w.ok && delay == w.delay && steps == w.steps);
     }
     CHECK(malum::mt6893_sd::pll_hz(84u << 14) == 2184000000ULL);
+    CHECK(malum::mt6893_sd::pll_hz((2u << 24) | 0xEC4ECu) == 383999877ULL ||
+          malum::mt6893_sd::pll_hz((2u << 24) | 0xEC4ECu) == 383999878ULL);
     CHECK(malum::mt6893_sd::pll_hz((84u << 14) | (1u << 24) | (1u << 31)) == 1092000000ULL);
     return 0;
 }
