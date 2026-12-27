@@ -261,11 +261,13 @@ inline const char *find_nested_disk(const uint8_t *start, const WriteWindow &out
     return nullptr;
 }
 
-inline constexpr uint32_t kSwitchToHighSpeed =
-    0x80FFFFF1u; /* CMD6: set function 1 of group 1, leave the others */
+/* CMD6: function 1 or 4 of group 1, leave the other groups. Without bit 31 the card only says whether it could. */
+inline constexpr uint32_t kSwitchToHighSpeed = 0x80FFFFF1u;
+inline constexpr uint32_t kSwitchToDdr50 = 0x80FFFFF4u;
+inline constexpr uint32_t kAskForDdr50 = 0x00FFFFF4u;
 
 /* The last check, on the register values that are about to act: the raw command word, its argument and the block
- * count. The word must be exactly one that this driver builds, so no other bit of it (automatic commands, voltage switch)
+ * count. The word must be exactly one that this driver builds, so no other bit of it (automatic commands and the like)
  * can be set. Of the commands that change the card, only CMD24 and CMD25 inside the window pass. `app`: the previous
  * command was CMD55, which gives most numbers another meaning. */
 inline constexpr bool command_allowed(uint32_t raw, uint32_t arg, uint32_t blocks, bool app,
@@ -299,6 +301,8 @@ inline constexpr bool command_allowed(uint32_t raw, uint32_t arg, uint32_t block
     case 13u:
     case 55u:
         return plain(RespType::R1);
+    case 11u: /* to 1.8 V signalling */
+        return plain(RespType::R1) && arg == 0u;
     case 7u:
         return plain(RespType::R1b);
     case 12u:
@@ -306,7 +310,8 @@ inline constexpr bool command_allowed(uint32_t raw, uint32_t arg, uint32_t block
     case 16u:
         return plain(RespType::R1) && arg == kBlockSize;
     case 6u:
-        return data(false, 64u) && one && arg == kSwitchToHighSpeed;
+        return data(false, 64u) && one &&
+               (arg == kSwitchToHighSpeed || arg == kSwitchToDdr50 || arg == kAskForDdr50);
     case 17u:
         return data(false, kBlockSize) && one;
     case 18u:
