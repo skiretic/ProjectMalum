@@ -239,7 +239,8 @@ goes to the other buffer and cannot be seen; the RAM log still has it. In QEMU t
 
 ## Fan, temperature, battery and power off
 
-Host tests and QEMU only so far, not run on the device. `mt6893_safety.cpp` starts before everything else and
+Seen on the device, in one run: all sensors, the battery's readings, the fan's quiet start and the amplifiers switched off.
+Host tests and QEMU only: every stop, the power off itself and the fan at higher speeds. `mt6893_safety.cpp` starts before everything else and
 watches once a second, four times a second when it is hot. `mt6893_safety_policy.hpp` has the rules, without hardware:
 
 | What happens | What it does |

@@ -68,6 +68,7 @@ std::map<uint32_t, uint8_t> g_chip; /* bus << 16 | address << 8 | register */
 uint64_t g_now_us, g_end_us;
 std::string g_log, g_args, g_node;
 std::function<void()> g_every; /* before each look */
+std::function<void()> g_nap;   /* while one thread waits for the other in stop_devices() */
 int32_t g_soc_mc, g_board_raw, g_mv;
 int16_t g_current;
 uint32_t g_peak; /* fastest that the fan ran */
@@ -251,7 +252,7 @@ void reset(const std::string &args = "") {
     g_noise = g_pmic_writes = g_wait_value = g_i2c_writes = g_halts = g_reboots = 0u;
     g_reboot_hangs = false;
     g_idle_storage = true;
-    g_every = nullptr;
+    g_every = g_nap = nullptr;
     g_thread = nullptr;
     g_node = "/arm-io/mt6893-safety";
     g_args = args;
@@ -262,6 +263,7 @@ void reset(const std::string &args = "") {
     mt6893_pmic::g_taken = 0u;
     mt6893_shutdown::g_deadline_us = 0u;
     mt6893_shutdown::g_asked = mt6893_shutdown::g_stopping = mt6893_shutdown::g_stopped = false;
+    mt6893_shutdown::g_step_us = 0u;
 }
 
 /* Start the driver and let its thread run for so long. True: it ended by cutting the power. */
@@ -320,6 +322,7 @@ void kpi_IODelay(unsigned us) {
 }
 void kpi_IOSleep(unsigned ms) {
     model::g_now_us += ms * 1000u;
+    if (ms == 10u && model::g_nap) model::g_nap();
     if (ms != 250u && ms != 1000u) return;
     if (model::g_every) model::g_every();
     if (model::g_now_us >= model::g_end_us) std::longjmp(model::g_out, 1);
@@ -530,6 +533,28 @@ static void faults() {
     CHECK(model::run(20u) && logged("microSD NOT IDLE, UFS NOT IDLE"));
 }
 
+/* The deadline passes while the orderly stop is still stopping the devices. */
+static void two_stops() {
+    const auto wait_s = [](uint32_t step_s, uint32_t steps) { /* steps of so long, then done; no more steps: hangs */
+        model::reset();
+        const uint64_t start = model::g_now_us;
+        mt6893_shutdown::g_stopping = true;
+        mt6893_shutdown::g_step_us = start - 3000000u; /* the first one has been running for a while */
+        model::g_nap = [=] {
+            const uint64_t n = (model::g_now_us - start) / 1000000u / step_s;
+            if (n > steps) mt6893_shutdown::g_stopped = true;
+            else if (n != 0u && model::g_now_us - start < (n * step_s + 1u) * 1000000u)
+                mt6893_shutdown::g_step_us = start + n * step_s * 1000000u;
+        };
+        mt6893_shutdown::stop_devices();
+        return static_cast<uint32_t>((model::g_now_us - start) / 1000000u);
+    };
+    CHECK(wait_s(4u, 2u) == 12u && mt6893_shutdown::g_stopped); /* longer than any single step may take */
+    CHECK(wait_s(1u, 3u) == 4u && mt6893_shutdown::g_stopped);
+    CHECK(wait_s(60u, 1u) == 8u && !mt6893_shutdown::g_stopped && logged("stopping the devices hangs"));
+    CHECK(wait_s(4u, 100u) == 20u && !mt6893_shutdown::g_stopped);
+}
+
 static void amplifiers() {
     model::reset();
     model::g_stuck_amplifier = true;
@@ -631,6 +656,7 @@ int main() {
     quiet_start();
     calibration();
     faults();
+    two_stops();
     amplifiers();
     arguments();
     gpu_supply();
