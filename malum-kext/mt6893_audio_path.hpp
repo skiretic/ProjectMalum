@@ -167,6 +167,8 @@ template <class Hw> class Path {
             good = hw_.pmic_read(kCodecPins[i], s.pins[i]) && good;
         for (uint32_t i = 0u; i < many(kLinuxFront); ++i)
             s.front[i] = front_.read(kLinuxFront[i].reg);
+        for (uint32_t i = 0u; i < many(kWhere); ++i)
+            s.where[i] = front_.read(kWhere[i]);
         return good;
     }
     /* For a test, while it runs: what passes. False: it does not run, or the codec does not answer. */

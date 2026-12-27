@@ -112,13 +112,16 @@ inline constexpr Known kLinuxFront[] = {
 /* The power chip's pins, not read in Linux: drive strength and mode. */
 inline constexpr uint16_t kCodecPins[] = {0x0032u, 0x003Cu, 0x003Eu, 0x0040u,
                                           0x00DAu, 0x00DCu, 0x00E0u, 0x00E2u};
+/* Where DL1 reads: start, position, last byte, each the upper half first. In Linux the ring was below 4 GB, ours is above: only
+ * the upper halves tell the chip, and the reference says nothing about them. */
+inline constexpr uint32_t kWhere[] = {0x050u, 0x054u, 0x058u, 0x05Cu, 0x060u, 0x064u};
 template <class T, uint32_t n> constexpr uint32_t many(const T (&)[n]) noexcept {
     return n;
 }
 
 struct Snapshot {
     uint16_t codec[many(kLinuxCodec)], pins[many(kCodecPins)];
-    uint32_t front[many(kLinuxFront)];
+    uint32_t front[many(kLinuxFront)], where[many(kWhere)];
 
     /* After the sound: a line takes a while. */
     template <class Out> void tell(Out &out) const noexcept {
@@ -134,6 +137,8 @@ struct Snapshot {
             line("front end", kLinuxFront[i].reg, front[i], kLinuxFront[i].linux);
         for (uint32_t i = 0u; i < many(kCodecPins); ++i)
             out.say("AUDIO TEST REGISTER: pins %x = %x\n", uint32_t{kCodecPins[i]}, uint32_t{pins[i]});
+        out.say("AUDIO TEST REGISTER: the ring starts at %x %x, now at %x %x, ends at %x %x\n", where[0],
+                where[1], where[2], where[3], where[4], where[5]);
         out.say("AUDIO TEST REGISTERS: %u different from Linux\n", differ);
     }
 };

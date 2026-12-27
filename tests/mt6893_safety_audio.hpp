@@ -207,6 +207,7 @@ static void audio_test() {
               (logged("17 of 17 steps ok") && logged("HEARD at 2000 of 65536") &&
                logged("that was the other word setting: the front end reads something else") &&
                logged("AUDIO TEST REGISTER: codec 2588 = 3aff, in Linux 3aff") &&
+               logged("AUDIO TEST REGISTER: the ring starts at ") &&
                logged("AUDIO TEST REGISTER: front end 10c = 1f400000, in Linux")));
         /* The end of the log alone tells what the detection did: the middle is lost on the device. */
         const std::string end = model::g_log.substr(model::g_log.rfind("steps ok"));
