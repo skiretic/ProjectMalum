@@ -1,0 +1,286 @@
+#pragma once
+/* Pure, host-testable storage layout and write protection of the MT6893 microSD driver. The card may hold another
+ * system, so macOS gets one partition of it, the outer partition. That one contains a complete disk of its own, the
+ * nested disk, with its own GPT and 4096-byte blocks, and macOS sees only this disk.
+ *
+ * The outer partition is named by its unique GUID in the boot-args and looked up in the card's own GPT (UEFI 2.10,
+ * chapter 5). Any doubt about the card's table means no disk at all. Independently of how a request got its place on the
+ * card, writes are confined to the outer partition.
+ */
+
+#include <stddef.h>
+#include <stdint.h>
+
+#include "mt6893_msdc_proto.hpp"
+#include "partition_map.hpp"
+
+namespace malum::mt6893_msdc {
+
+/* CRC-32 as zlib, Python's zlib.crc32 and the GPT compute it. Start with 0. */
+inline uint32_t crc32(uint32_t crc, const uint8_t *data, size_t len) noexcept {
+    uint32_t table[256];
+    for (uint32_t i = 0u; i < 256u; ++i) {
+        uint32_t v = i;
+        for (uint32_t bit = 0u; bit < 8u; ++bit)
+            v = (v >> 1) ^ ((v & 1u) ? 0xEDB88320u : 0u);
+        table[i] = v;
+    }
+    crc = ~crc;
+    for (size_t i = 0u; i < len; ++i)
+        crc = (crc >> 8) ^ table[(crc ^ data[i]) & 0xFFu];
+    return ~crc;
+}
+
+struct Guid {
+    uint8_t bytes[16]; /* in GPT order: the first three groups are little-endian */
+};
+
+/* "XXXXXXXX-XXXX-XXXX-XXXX-XXXXXXXXXXXX", exactly 36 characters and not all zero. */
+inline constexpr bool parse_guid(const char *text, uint32_t len, Guid &out) noexcept {
+    constexpr uint8_t order[16] = {3, 2, 1, 0, 5, 4, 7, 6, 8, 9, 10, 11, 12, 13, 14, 15};
+    if (len != 36u) return false;
+    uint32_t digits = 0u, value = 0u, any = 0u;
+    for (uint32_t i = 0u; i < 36u; ++i) {
+        const char c = text[i];
+        if (i == 8u || i == 13u || i == 18u || i == 23u) {
+            if (c != '-') return false;
+            continue;
+        }
+        const bool number = c >= '0' && c <= '9';
+        const bool upper = c >= 'A' && c <= 'F', lower = c >= 'a' && c <= 'f';
+        if (!number && !upper && !lower) return false;
+        value = (value << 4) | static_cast<uint32_t>(c - (number ? '0' : upper ? 'A' - 10 : 'a' - 10));
+        if ((++digits & 1u) == 0u) {
+            out.bytes[order[digits / 2u - 1u]] = static_cast<uint8_t>(value & 0xFFu);
+            any |= value & 0xFFu;
+        }
+    }
+    return any != 0u;
+}
+
+/* The partition type of the outer partition, E6A24632-D35E-4B1C-AB80-D920F695FDF8. It is ours alone, so no system mounts it, and
+ * neither Debian's partition nor any other can be chosen by mistake. */
+inline constexpr uint8_t kOuterType[16] = {0x32, 0x46, 0xA2, 0xE6, 0x5E, 0xD3, 0x1C, 0x4B,
+                                           0xAB, 0x80, 0xD9, 0x20, 0xF6, 0x95, 0xFD, 0xF8};
+
+enum class DiskArg : uint8_t { None, Invalid, Read, Write };
+
+/* malum_sd_read=GUID or malum_sd_write=GUID, once. Any other form of these arguments, or a second one, is Invalid. */
+inline constexpr DiskArg disk_argument(const char *args, Guid &out) noexcept {
+    DiskArg result = DiskArg::None;
+    while (args && *args) {
+        if (*args == ' ' || *args == '\t') {
+            ++args;
+            continue;
+        }
+        uint32_t len = 0u;
+        while (args[len] && args[len] != ' ' && args[len] != '\t')
+            ++len;
+        const auto is = [&](const char *name, uint32_t name_len) {
+            for (uint32_t i = 0u; i < name_len; ++i)
+                if (i >= len || args[i] != name[i]) return false;
+            return len == name_len || args[name_len] == '=';
+        };
+        const uint32_t name_len = is("malum_sd_write", 14u) ? 14u : is("malum_sd_read", 13u) ? 13u : 0u;
+        if (name_len != 0u) {
+            if (result != DiskArg::None || len == name_len ||
+                !parse_guid(args + name_len + 1u, len - name_len - 1u, out))
+                return DiskArg::Invalid;
+            result = name_len == 14u ? DiskArg::Write : DiskArg::Read;
+        }
+        args += len;
+    }
+    return result;
+}
+
+/* The outer partition: the only sectors that may be written, and only while `open`. */
+struct WriteWindow {
+    uint64_t first = 0u, last = 0u;
+    bool open = false;
+    uint32_t partition = 0u; /* counted from 1 */
+    char name[37] = {};      /* its GPT name, other than ASCII as '?' */
+
+    constexpr bool allows(uint64_t lba, uint64_t count) const noexcept {
+        return open && count != 0u && lba >= first && lba <= last && count - 1u <= last - lba;
+    }
+};
+
+inline constexpr uint32_t kGptEntries = 128u;
+inline constexpr uint32_t kGptEntryBytes = 128u;
+inline constexpr uint32_t kGptTableBlocks = 32u;
+inline constexpr uint32_t kNestedTableBlocks = 4u;                  /* the same table in 4096-byte blocks */
+inline constexpr uint32_t kGptPrimaryBlocks = 2u + kGptTableBlocks; /* MBR, header, table */
+inline constexpr uint32_t kGptBackupBlocks = kGptTableBlocks + 1u;  /* table, header */
+/* The window must start on a 4 MiB boundary. A card rewrites whole flash blocks, so a window that starts inside a
+ * flash block could take its neighbour's data with it when the power fails. */
+inline constexpr uint64_t kWindowAlignBlocks = 8192u;
+
+inline bool gpt_header_ok(const uint8_t *header, uint64_t self, uint64_t other, uint64_t table,
+                          uint64_t disk_blocks, uint32_t table_blocks) noexcept {
+    using storage::gpt::read;
+    const uint32_t size = read<uint32_t>(header + 12);
+    if (read<uint64_t>(header) != 0x5452415020494645ULL || read<uint32_t>(header + 8) != 0x00010000u ||
+        size < 92u || size > kBlockSize)
+        return false;
+    uint8_t copy[kBlockSize];
+    for (uint32_t i = 0u; i < kBlockSize; ++i)
+        copy[i] = i >= 16u && i < 20u ? 0u : header[i];
+    return crc32(0u, copy, size) == read<uint32_t>(header + 16) && read<uint64_t>(header + 24) == self &&
+           read<uint64_t>(header + 32) == other && read<uint64_t>(header + 40) >= 2u + table_blocks &&
+           read<uint64_t>(header + 40) <= read<uint64_t>(header + 48) &&
+           read<uint64_t>(header + 48) < disk_blocks - 1u - table_blocks &&
+           read<uint64_t>(header + 72) == table && read<uint32_t>(header + 80) == kGptEntries &&
+           read<uint32_t>(header + 84) == kGptEntryBytes;
+}
+
+inline bool bytes_equal(const uint8_t *a, const uint8_t *b, size_t len) noexcept {
+    uint32_t different = 0u;
+    for (size_t i = 0u; i < len; ++i)
+        different |= static_cast<uint32_t>(a[i] ^ b[i]);
+    return different == 0u;
+}
+
+inline bool bytes_zero(const uint8_t *p, size_t len) noexcept {
+    uint32_t any = 0u;
+    for (size_t i = 0u; i < len; ++i)
+        any |= p[i];
+    return any == 0u;
+}
+
+/* `primary` holds the card's first 34 blocks, `backup` its last 33. Opens the window and returns null, or returns why
+ * there is none. */
+inline const char *find_write_window(const uint8_t *primary, const uint8_t *backup, uint64_t card_blocks,
+                                     const Guid &wanted, WriteWindow &window) noexcept {
+    using storage::gpt::read;
+    window = {};
+    if (card_blocks < 2u * kWindowAlignBlocks || card_blocks > (1ULL << 32)) return "unsupported card size";
+    const uint8_t *mbr = primary + 446;
+    if (primary[510] != 0x55u || primary[511] != 0xAAu || mbr[4] != 0xEEu || read<uint32_t>(mbr + 8) != 1u ||
+        !bytes_zero(mbr + 16, 48u))
+        return "no plain protective MBR";
+    const uint8_t *header = primary + kBlockSize, *table = primary + 2u * kBlockSize;
+    const uint8_t *header2 = backup + kGptTableBlocks * kBlockSize;
+    const uint64_t end = card_blocks - 1u;
+    if (!gpt_header_ok(header, 1u, end, 2u, card_blocks, kGptTableBlocks))
+        return "the primary GPT header is not valid";
+    if (!gpt_header_ok(header2, end, 1u, end - kGptTableBlocks, card_blocks, kGptTableBlocks))
+        return "the backup GPT header is not valid";
+    constexpr size_t kTableBytes = kGptEntries * kGptEntryBytes;
+    if (crc32(0u, table, kTableBytes) != read<uint32_t>(header + 88) ||
+        crc32(0u, backup, kTableBytes) != read<uint32_t>(header2 + 88))
+        return "a GPT table has a wrong CRC";
+    if (!bytes_equal(header + 40, header2 + 40, 32u) || !bytes_equal(table, backup, kTableBytes))
+        return "the two GPTs differ";
+
+    const uint64_t usable_first = read<uint64_t>(header + 40), usable_last = read<uint64_t>(header + 48);
+    const uint8_t *found = nullptr;
+    for (uint32_t i = 0u; i < kGptEntries; ++i) {
+        const uint8_t *e = table + i * kGptEntryBytes;
+        if (bytes_zero(e, 16u)) {
+            if (!bytes_zero(e, kGptEntryBytes)) return "an unused GPT entry is not empty";
+            continue;
+        }
+        const uint64_t first = read<uint64_t>(e + 32), last = read<uint64_t>(e + 40);
+        if (bytes_zero(e + 16, 16u)) return "a partition has no GUID";
+        if (first > last || first < usable_first || last > usable_last) return "a partition is out of range";
+        for (uint32_t j = 0u; j < i; ++j) {
+            const uint8_t *o = table + j * kGptEntryBytes;
+            if (bytes_zero(o, 16u)) continue;
+            if (bytes_equal(e + 16, o + 16, 16u)) return "two partitions have the same GUID";
+            if (first <= read<uint64_t>(o + 40) && read<uint64_t>(o + 32) <= last)
+                return "partitions overlap";
+        }
+        if (bytes_equal(e + 16, wanted.bytes, 16u)) {
+            found = e;
+            window.partition = i + 1u;
+        }
+    }
+    if (!found) return "no partition has this GUID";
+    if (!bytes_equal(found, kOuterType, 16u)) return "the partition is not of our own type";
+    const uint64_t first = read<uint64_t>(found + 32), last = read<uint64_t>(found + 40);
+    if (first % kWindowAlignBlocks != 0u) return "the partition does not start on a 4 MiB boundary";
+    if ((last + 1u) % 8u != 0u) return "the partition does not end on a 4 KiB boundary";
+    for (uint32_t i = 0u; i < 36u; ++i) {
+        const uint16_t c = read<uint16_t>(found + 56 + i * 2u);
+        if (c == 0u) break;
+        window.name[i] = c >= 0x20u && c < 0x7Fu ? static_cast<char>(c) : '?';
+    }
+    window.first = first;
+    window.last = last;
+    window.open = true;
+    return nullptr;
+}
+
+/* The disk that macOS sees. The only place where its block numbers become sectors of the card. */
+struct Disk {
+    uint64_t offset = 0u; /* its first sector */
+    uint64_t blocks = 0u;
+    uint32_t block_sectors = 1u; /* 1 or 8 */
+
+    constexpr uint32_t block_bytes() const noexcept { return block_sectors * kBlockSize; }
+
+    /* False if the request does not lie on the disk, or its buffer does not hold exactly these blocks. */
+    constexpr bool to_card(uint64_t block, uint64_t count, uint64_t buffer_bytes, uint64_t &sector,
+                           uint64_t &sectors) const noexcept {
+        if (count == 0u || block >= blocks || count > blocks - block) return false;
+        if (buffer_bytes % block_bytes() != 0u || buffer_bytes / block_bytes() != count) return false;
+        sector = offset + block * block_sectors;
+        sectors = count * block_sectors;
+        return true;
+    }
+};
+
+inline constexpr uint32_t kNestedBlockSectors = 8u;
+inline constexpr uint64_t kNestedMinBlocks = 64u;
+
+/* `start` holds the first 16 sectors of the outer partition. The nested disk's own GPT says how large it is. Returns
+ * null and the disk, or why there is none. Only its primary header is checked: what is inside is macOS's business. */
+inline const char *find_nested_disk(const uint8_t *start, const WriteWindow &outer, Disk &disk) noexcept {
+    using storage::gpt::read;
+    disk = {};
+    const uint8_t *header = start + static_cast<size_t>(kNestedBlockSectors) * kBlockSize;
+    if (read<uint64_t>(start + kBlockSize) == 0x5452415020494645ULL)
+        return "the nested disk has 512-byte blocks";
+    if (read<uint64_t>(header) != 0x5452415020494645ULL) return "the partition holds no nested disk";
+    const uint64_t room = (outer.last - outer.first + 1u) / kNestedBlockSectors;
+    const uint64_t last = read<uint64_t>(header + 32);
+    if (last >= room) return "the nested disk is larger than its partition";
+    if (last + 1u < kNestedMinBlocks || !gpt_header_ok(header, 1u, last, 2u, last + 1u, kNestedTableBlocks))
+        return "the nested disk's GPT header is not valid";
+    disk = {outer.first, last + 1u, kNestedBlockSectors};
+    return nullptr;
+}
+
+/* The last check, on the register values that are about to act: the raw command word, its argument and the block
+ * count. Only commands that this driver needs pass, and of those that change the card only CMD24 and CMD25 inside
+ * the window. `app`: the previous command was CMD55, which gives most numbers another meaning. */
+inline constexpr bool command_allowed(uint32_t raw, uint32_t arg, uint32_t blocks, bool app,
+                                      bool block_addressed, const WriteWindow &window) noexcept {
+    const uint32_t index = raw & 63u, transfer = (raw >> 11) & 3u, block_bytes = (raw >> 16) & 0xFFFu;
+    const bool write = (raw & (1u << 13)) != 0u;
+    if (app) return !write && (index == 6u || index == 41u || index == 51u);
+    if (index == 24u || index == 25u)
+        return write && block_addressed && block_bytes == kBlockSize && blocks <= kMaxChunkBlocks &&
+               (index == 24u ? transfer == 1u && blocks == 1u : transfer == 2u && blocks > 1u) &&
+               window.allows(arg, blocks);
+    constexpr uint64_t harmless = (1ULL << 0) | (1ULL << 2) | (1ULL << 3) | (1ULL << 6) | (1ULL << 7) |
+                                  (1ULL << 8) | (1ULL << 9) | (1ULL << 12) | (1ULL << 13) | (1ULL << 16) |
+                                  (1ULL << 17) | (1ULL << 18) | (1ULL << 55);
+    return !write && ((harmless >> index) & 1u) != 0u;
+}
+
+/* What the write test puts into word `i` of block `lba`. */
+inline constexpr uint64_t test_word(uint64_t lba, uint32_t i) noexcept {
+    uint64_t v = ((lba << 6) | i) + 0x9E3779B97F4A7C15ULL;
+    v = (v ^ (v >> 30)) * 0xBF58476D1CE4E5B9ULL;
+    return v ^ (v >> 27);
+}
+
+inline constexpr char kScratchName[] = "MALUM-SCRATCH";
+inline constexpr bool is_scratch(const WriteWindow &window) noexcept {
+    for (uint32_t i = 0u; i < sizeof(kScratchName); ++i)
+        if (window.name[i] != kScratchName[i]) return false;
+    return window.open;
+}
+
+} // namespace malum::mt6893_msdc

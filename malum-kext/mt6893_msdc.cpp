@@ -5,10 +5,19 @@
  * so no tuning and no voltage switch. Transfers go through one 64 KiB bounce buffer with descriptor DMA and are
  * polled; every wait has a deadline. MSDC1 is not cache-coherent and reaches 64 GiB, which covers all RAM here.
  *
- * READ ONLY unless the boot-args hold exactly malum_sd_write=1: the card may hold another system.
+ * The card may hold another system. What macOS gets to see (mt6893_write_window.hpp):
+ *   - nothing given: the whole card, READ ONLY, for diagnosis;
+ *   - malum_sd_write=GUID: only the disk nested in that partition, with 4096-byte blocks. issue() checks on the register
+ *     values, right before each command, that a write stays inside the partition;
+ *   - malum_sd_read=GUID: the same disk, READ ONLY;
+ *   - no disk at all if such an argument is given but anything about it or the card's GPT is wrong.
+ * A write completes only after the card has stored it, so there is no write cache: a reset loses only requests that had
+ * not completed.
+ * malum_sd_write_test=1 fills parts of the partition with a pattern, but only if its GPT name is MALUM-SCRATCH, and
+ * shows macOS no disk.
  * Boot-args: malum_sd=0 leaves the slot alone, malum_sd_power=0 skips the card power cycle.
  *
- * malum_sd_check=LBA:COUNT,... reads these ranges at the start, prints their CRC-32 and the speed, and prints the
+ * malum_sd_check=LBA:COUNT,... (sectors of the card) reads these ranges at the start, prints their CRC-32 and the speed, and prints the
  * disks that macOS finds on the card. It is for a comparison with another system and writes nothing.
  *
  * All controller state belongs to g_ctl.lock. Nothing here runs in interrupt context.
@@ -20,6 +29,7 @@
 #include "malum_platform.hpp"
 #include "mt6893_msdc_proto.hpp"
 #include "mt6893_sd_power.hpp"
+#include "mt6893_write_window.hpp"
 #include "partition_map.hpp"
 #include "rk3588_dwmmc_proto.hpp"
 #include "sd_cid.hpp"
@@ -31,7 +41,6 @@ namespace {
 
 using rk3588_dwmmc::decode_csd_blocks;
 using rk3588_dwmmc::dwmmc_r2_to_sdhci;
-using rk3588_dwmmc::validate_io_range;
 
 constexpr const char *kClassName = "MalumMt6893MSDC";
 constexpr uint32_t kInstanceSize = 0x200u;
@@ -42,9 +51,11 @@ constexpr uint32_t kHighSpeedHz = 50000000u;
 constexpr uint32_t kProbeBlocks = 34u; /* protective MBR, GPT header and its 32-block table */
 constexpr uint32_t kReadyTimeoutUs = 250000u;
 constexpr uint32_t kCommandTimeoutUs = 200000u;
-constexpr uint32_t kBusyTimeoutUs = 1000000u; /* SD: a write or stop may keep the card busy for 500 ms */
-constexpr uint32_t kDataTimeoutUs = 2000000u;
-constexpr uint32_t kDataTimeoutUnits = 40u; /* the controller's own timeout: 0.9 s at 45.5 MHz */
+constexpr uint32_t kBusyTimeoutUs = 3000000u; /* SD allows 500 ms after a write; some cards take longer */
+constexpr uint32_t kReadTimeoutUs = 2000000u;
+constexpr uint32_t kWriteTimeoutUs = 5000000u; /* more than the controller's own */
+constexpr uint32_t kWriteTimeoutUnits = 130u;  /* the controller's own for one block: 3 s at 45.5 MHz */
+constexpr uint32_t kDataTimeoutUnits = 40u;    /* the controller's own timeout: 0.9 s at 45.5 MHz */
 constexpr uint32_t kTransferAttempts = 3u;
 
 struct Controller {
@@ -65,7 +76,12 @@ struct Controller {
     uint32_t last_status; /* its R1 response */
     bool dma_stuck;
     bool block_addressed;
-    bool writable;
+    WriteWindow window; /* these two are set once at the start */
+    Disk disk;
+    bool write_failed; /* the card did not recover from a failed write: no more of them */
+    bool after_cmd55;
+    bool csd_v2;
+    uint32_t refused_writes;
     bool publish_deferred;
     bool has_apfs;
     sd::CardIdentity ident;
@@ -74,6 +90,10 @@ struct Controller {
 Controller g_ctl{};
 CustomMetaClass g_meta{};
 uint64_t *g_vptr = nullptr;
+
+bool can_write() noexcept {
+    return g_ctl.window.open && !g_ctl.write_failed;
+}
 
 void set_bits(uint32_t reg, uint32_t bits) noexcept {
     g_ctl.regs.wr32(reg, g_ctl.regs.rd32(reg) | bits);
@@ -169,9 +189,10 @@ bool init_controller() noexcept {
     clear_bits(kRegAdvCfg0, kAdvDat1IrqTrigger);
     g_ctl.top.wr32(kTopControl, kTopRxEnhance | kTopDataDelaySel); /* both delay lines at 0 */
     g_ctl.top.wr32(kTopCmd, kTopCmdDelaySel);
-    const uint32_t cfg =
-        r.rd32(kRegSdcCfg) & ~(kSdcInsertWakeup | kSdcSdio | kSdcWidthMask | (0xFFu << kSdcDataTimeoutShift));
-    r.wr32(kRegSdcCfg, cfg | (kDataTimeoutUnits << kSdcDataTimeoutShift));
+    const uint32_t cfg = r.rd32(kRegSdcCfg) & ~(kSdcInsertWakeup | kSdcSdio | kSdcWidthMask |
+                                                kSdcWriteTimeoutMask | (0xFFu << kSdcDataTimeoutShift));
+    r.wr32(kRegSdcCfg,
+           cfg | (kDataTimeoutUnits << kSdcDataTimeoutShift) | (kWriteTimeoutUnits << kSdcWriteTimeoutShift));
     return true;
 }
 
@@ -184,12 +205,23 @@ bool issue(uint32_t raw, uint32_t arg, bool uses_data_line) noexcept {
     if ((r.rd32(kRegFifoCs) & kFifoCounts) != 0u && !reset_controller()) return false;
     r.wr32(kRegInt, r.rd32(kRegInt));
     r.wr32(kRegSdcArg, arg);
+    const bool app = g_ctl.after_cmd55;
+    g_ctl.after_cmd55 = false;
+    /* The only place that starts a command. What counts is what the controller now holds. */
+    const uint32_t sent_arg = r.rd32(kRegSdcArg), sent_blocks = r.rd32(kRegBlkNum);
+    if (sent_arg != arg ||
+        !command_allowed(raw, sent_arg, sent_blocks, app, g_ctl.block_addressed, g_ctl.window)) {
+        klog("[MT6893-SD] BUG: command %#x argument %#x blocks %u not sent\n", raw, sent_arg, sent_blocks);
+        return false;
+    }
     r.wr32(kRegSdcCmd, raw);
     const bool busy = ((raw >> 7) & 7u) == static_cast<uint32_t>(RespType::R1b);
     if (!wait_events(kIntCmdReady | kIntCmdErrors, busy ? kBusyTimeoutUs : kCommandTimeoutUs)) return false;
     r.wr32(kRegInt, g_ctl.last_events & (kIntCmdReady | kIntCmdErrors));
     g_ctl.last_status = r.rd32(kRegResp0);
-    return (g_ctl.last_events & kIntCmdErrors) == 0u;
+    if ((g_ctl.last_events & kIntCmdErrors) != 0u) return false;
+    g_ctl.after_cmd55 = (raw & 63u) == 55u;
+    return true;
 }
 
 bool command(uint8_t index, uint32_t arg, RespType resp, uint32_t *out = nullptr) noexcept {
@@ -240,7 +272,7 @@ bool data_command(uint8_t index, uint32_t arg, bool write, uint32_t block_bytes,
     r.wr32(kRegDmaSa, address_low(g_ctl.descriptors.phys));
     set_bits(kRegDmaCtrl, kDmaStart);
 
-    const bool ended = wait_events(kIntXferDone | kIntDataErrors, kDataTimeoutUs);
+    const bool ended = wait_events(kIntXferDone | kIntDataErrors, write ? kWriteTimeoutUs : kReadTimeoutUs);
     const uint32_t events = g_ctl.last_events;
     const bool stopped = stop_dma();
     r.wr32(kRegInt, events);
@@ -258,15 +290,44 @@ bool data_command(uint8_t index, uint32_t arg, bool write, uint32_t block_bytes,
     return true;
 }
 
-/* After a write: wait until the card has stored it, and collect errors that it found on the way. */
+bool boot_flag(const char *name, bool fallback) noexcept {
+    int value = 0;
+    return kpi_PE_parse_boot_argn(name, &value, sizeof(value)) ? value != 0 : fallback;
+}
+
+bool card_status(uint32_t &status) noexcept {
+    return command(13u, g_ctl.rca << 16, RespType::R1, &status);
+}
+
+/* Wait until the card has stored all it was sent. False if it reports an error on the way: reading the status clears
+ * the error bits, so the first one counts. */
 bool finish_write() noexcept {
-    if (!wait_card_idle()) return false;
     const uint64_t deadline = now_usec() + kBusyTimeoutUs;
     do {
         uint32_t status = 0u;
-        if (!command(13u, g_ctl.rca << 16, RespType::R1, &status) || (status & kR1Errors) != 0u) return false;
+        if (!wait_card_idle() || !card_status(status) || (status & kR1Errors) != 0u) return false;
         if (r1_write_finished(status)) return true;
+        if (r1_state(status) != kR1StateProgram && r1_state(status) != kR1StateTran) return false;
         udelay(100u);
+    } while (now_usec() < deadline);
+    return false;
+}
+
+/* After a failure: end what the card is still doing and wait until it takes commands again. */
+bool settle_card() noexcept {
+    const uint64_t deadline = now_usec() + kBusyTimeoutUs;
+    do {
+        uint32_t status = 0u;
+        if (!wait_card_idle()) return false;
+        if (card_status(status)) {
+            const uint32_t state = r1_state(status);
+            if (r1_write_finished(status)) return true;
+            if (state == kR1StateData || state == kR1StateReceive)
+                (void)command(12u, 0u, RespType::R1b);
+            else if (state != kR1StateProgram && state != kR1StateTran)
+                return false; /* deselected or reset: not the card that was set up */
+        }
+        kpi_IOSleep(1u);
     } while (now_usec() < deadline);
     return false;
 }
@@ -275,24 +336,33 @@ bool transfer_once(uint32_t address, uint32_t blocks, bool write) noexcept {
     const bool multi = blocks > 1u;
     const uint8_t index = write ? (multi ? 25u : 24u) : (multi ? 18u : 17u);
     if (!data_command(index, address, write, kBlockSize, blocks)) return false;
-    if (multi && !command(12u, 0u, write ? RespType::R1b : RespType::R1)) return false;
+    if (multi) {
+        uint32_t status = 0u;
+        if (!command(12u, 0u, write ? RespType::R1b : RespType::R1, &status)) return false;
+        /* Not for reads: a card may report the block after its last one, which it fetched in advance. */
+        if (write && (status & kR1Errors) != 0u) return false;
+    }
     return !write || finish_write();
 }
 
-/* Repeating a write of the same data to the same blocks is safe. */
+/* Repeating a write of the same data to the same blocks is safe: the bounce buffer still holds it. */
 bool transfer_blocks(uint64_t lba, uint32_t blocks, bool write) noexcept {
-    if (blocks == 0u || blocks > kMaxChunkBlocks || (write && !g_ctl.writable)) return false;
+    if (blocks == 0u || blocks > kMaxChunkBlocks) return false;
+    if (write && (!can_write() || !g_ctl.window.allows(lba, blocks))) return false;
     const uint64_t address = g_ctl.block_addressed ? lba : lba * kBlockSize;
-    if (address > UINT32_MAX) return false;
+    if (lba >= g_ctl.block_count || blocks > g_ctl.block_count - lba || address > UINT32_MAX) return false;
     for (uint32_t attempt = 0u; attempt < kTransferAttempts && !g_ctl.dma_stuck; ++attempt) {
         if (transfer_once(static_cast<uint32_t>(address), blocks, write)) return true;
         klog("[MT6893-SD] %s of %u blocks at %llu failed: events %#x status %#x (attempt %u)\n",
              write ? "write" : "read", blocks, lba, g_ctl.last_events, g_ctl.last_status, attempt + 1u);
-        /* The card may still be sending or receiving. An error here only means that it was not. */
-        (void)command(12u, 0u, RespType::R1b);
-        if (!wait_card_idle()) return false;
-        (void)command(13u, g_ctl.rca << 16, RespType::R1); /* reading the status clears its error bits */
+        if (!settle_card()) {
+            klog("[MT6893-SD] the card does not come back (status %#x)%s\n", g_ctl.last_status,
+                 write ? ": no more writes" : "");
+            g_ctl.write_failed = g_ctl.write_failed || write;
+            return false;
+        }
     }
+    g_ctl.write_failed = g_ctl.write_failed || (write && g_ctl.dma_stuck);
     return false;
 }
 
@@ -350,6 +420,7 @@ bool identify_card() noexcept {
         sd::detail::copy_str(g_ctl.ident.product, sizeof(g_ctl.ident.product), "microSD");
     }
     g_ctl.block_count = decode_csd_blocks(csd);
+    g_ctl.csd_v2 = (csd[3] >> 30) == 1u;
     if (g_ctl.block_count == 0u) {
         klog("[MT6893-SD] unsupported CSD %#x %#x %#x %#x\n", csd[3], csd[2], csd[1], csd[0]);
         return false;
@@ -395,16 +466,10 @@ bool speed_up() noexcept {
     g_ctl.has_apfs =
         blocks == kProbeBlocks &&
         storage::gpt::prefix(g_ctl.bounce_va, blocks, [](const uint8_t *) { return false; }).hasApfs;
-    klog("[MT6893-SD] ready: '%s' '%s', %llu MiB, %s bit, %s, %u Hz, %s, APFS %s\n", g_ctl.ident.vendor,
+    klog("[MT6893-SD] ready: '%s' '%s', %llu MiB, %s bit, %s, %u Hz, APFS %s\n", g_ctl.ident.vendor,
          g_ctl.ident.product, g_ctl.block_count >> 11, wide ? "4" : "1",
-         high_speed ? "High Speed" : "Default Speed", g_ctl.card_clock_hz,
-         g_ctl.writable ? "WRITABLE" : "read only", g_ctl.has_apfs ? "yes" : "no");
+         high_speed ? "High Speed" : "Default Speed", g_ctl.card_clock_hz, g_ctl.has_apfs ? "yes" : "no");
     return true;
-}
-
-bool boot_flag(const char *name, bool fallback) noexcept {
-    int value = 0;
-    return kpi_PE_parse_boot_argn(name, &value, sizeof(value)) ? value != 0 : fallback;
 }
 
 bool start_card() noexcept {
@@ -445,15 +510,20 @@ IOReturn blk_unsupported_flag(void *, bool) noexcept {
     return kIOReturnUnsupported;
 }
 uint32_t blk_doGetFormatCapacities(const void *, uint64_t *capacities, uint32_t max_count) noexcept {
-    if (capacities && max_count >= 1u) capacities[0] = g_ctl.block_count * kBlockSize;
+    if (capacities && max_count >= 1u) capacities[0] = g_ctl.disk.blocks * g_ctl.disk.block_bytes();
     return 1u;
 }
-/* Nothing to flush: a write completes only after CMD13 has shown that the card stored it. */
+/* Writes complete only after the card has stored them, and its optional cache is never turned on. So this waits for a
+ * running request, then asks the card whether it is really done. */
 IOReturn blk_doSynchronizeCache(void *) noexcept {
+    if (!g_ctl.window.open) return kIOReturnSuccess; /* nothing was ever written */
+    if (!mt6893_sd::card_present()) return kIOReturnOffline;
+    platform::ScopedIoLock guard(g_ctl.lock);
+    if (g_ctl.dma_stuck || g_ctl.write_failed || !finish_write()) return kIOReturnIOError;
     return kIOReturnSuccess;
 }
-IOReturn blk_doSynchronize(void *, uint64_t, uint64_t, uint32_t) noexcept {
-    return kIOReturnSuccess;
+IOReturn blk_doSynchronize(void *self, uint64_t, uint64_t, uint32_t) noexcept {
+    return blk_doSynchronizeCache(self);
 }
 
 char *blk_getVendorString(void *) noexcept {
@@ -476,16 +546,16 @@ template <typename T> IOReturn report(T *out, T value) noexcept {
     return kIOReturnSuccess;
 }
 IOReturn blk_reportBlockSize(void *, uint64_t *out) noexcept {
-    return report<uint64_t>(out, kBlockSize);
+    return report<uint64_t>(out, g_ctl.disk.block_bytes());
 }
 IOReturn blk_reportMaxValidBlock(void *, uint64_t *out) noexcept {
-    return report<uint64_t>(out, g_ctl.block_count - 1u);
+    return report<uint64_t>(out, g_ctl.disk.blocks - 1u);
 }
 IOReturn blk_report_false(void *, bool *out) noexcept {
     return report(out, false);
 }
 IOReturn blk_reportWriteProtection(void *, bool *out) noexcept {
-    return report(out, !g_ctl.writable);
+    return report(out, !g_ctl.window.open);
 }
 IOReturn blk_reportMediaState(void *, bool *present, bool *changed) noexcept {
     if (present) *present = mt6893_sd::card_present();
@@ -498,36 +568,43 @@ IOReturn blk_reportPollRequirements(void *, bool *required, bool *expensive) noe
     return kIOReturnSuccess;
 }
 
+/* `block` and `count` are in blocks of the disk that macOS sees, everything after to_card() is in sectors of the card. */
 IOReturn blk_doAsyncReadWrite(void *, IOMemoryDescriptor *buffer, uint64_t block, uint64_t count,
                               IOStorageAttributes *, IOStorageCompletion *completion) noexcept {
     if (!buffer || !completion || !completion->action) return kIOReturnBadArgument;
     const IODirection dir = kpi_IOMemoryDescriptor_getDirection(buffer) & kIODirectionInOut;
-    if (!validate_io_range(block, count, g_ctl.block_count, kpi_IOMemoryDescriptor_getLength(buffer)) ||
+    uint64_t sector = 0u, sectors = 0u;
+    if (!g_ctl.disk.to_card(block, count, kpi_IOMemoryDescriptor_getLength(buffer), sector, sectors) ||
         (dir != kIODirectionIn && dir != kIODirectionOut))
         return kIOReturnBadArgument;
     const bool write = dir == kIODirectionOut;
-    if (write && !g_ctl.writable) return kIOReturnLockedWrite;
+    if (write && !g_ctl.window.allows(sector, sectors)) {
+        const uint32_t n = __atomic_add_fetch(&g_ctl.refused_writes, 1u, __ATOMIC_RELAXED);
+        if (n <= 16u || (n & (n - 1u)) == 0u) /* then only at powers of 2 */
+            klog("[MT6893-SD] refused write %u: %llu sectors at %llu may not be written\n", n, sectors,
+                 sector);
+        return kIOReturnNotWritable; /* EROFS */
+    }
     /* A card put in later was never selected, so it answers no command: it cannot be mistaken for this one. */
     if (!mt6893_sd::card_present()) return kIOReturnOffline;
 
+    const IOByteCount total = sectors * kBlockSize;
     IOByteCount done = 0u;
     {
         platform::ScopedIoLock guard(g_ctl.lock);
-        const IOByteCount total = count * kBlockSize;
         while (done < total) {
             const IOByteCount left = total - done;
             const IOByteCount bytes = left < kBounceBytes ? left : kBounceBytes;
-            const uint32_t blocks = static_cast<uint32_t>(bytes / kBlockSize);
-            const uint64_t lba = block + done / kBlockSize;
+            const uint64_t at = sector + done / kBlockSize;
             if (write && kpi_IOMemoryDescriptor_readBytes(buffer, done, g_ctl.bounce_va, bytes) != bytes)
                 break;
-            if (!transfer_blocks(lba, blocks, write)) break;
+            if (!transfer_blocks(at, static_cast<uint32_t>(bytes / kBlockSize), write)) break;
             if (!write && kpi_IOMemoryDescriptor_writeBytes(buffer, done, g_ctl.bounce_va, bytes) != bytes)
                 break;
             done += bytes;
         }
     }
-    complete_storage(completion, done == count * kBlockSize ? kIOReturnSuccess : kIOReturnIOError, done);
+    complete_storage(completion, done == total ? kIOReturnSuccess : kIOReturnIOError, done);
     return kIOReturnSuccess;
 }
 
@@ -550,6 +627,146 @@ void check_ranges() noexcept {
         klog("[MT6893-SD] check %llu:%llu %s, CRC-32 %#010x, %llu us, %llu KB/s\n", lba, count,
              done == count ? "read" : "FAILED", crc, us, us ? done * kBlockSize * 1000u / us : 0u);
     }
+}
+
+/* Null and g_ctl.window, or why the card's GPT does not give one. */
+const char *read_window(const Guid &wanted) noexcept {
+    if (!g_ctl.block_addressed || !g_ctl.csd_v2) return "not an SDHC or SDXC card";
+    constexpr size_t primary_bytes = static_cast<size_t>(kGptPrimaryBlocks) * kBlockSize;
+    auto *primary = static_cast<uint8_t *>(kpi_IOMallocData(primary_bytes));
+    if (!primary) return "out of memory";
+    const char *why = "the card's GPT cannot be read";
+    if (transfer_blocks(0u, kGptPrimaryBlocks, false)) {
+        mem_copy(primary, g_ctl.bounce_va, primary_bytes);
+        if (transfer_blocks(g_ctl.block_count - kGptBackupBlocks, kGptBackupBlocks, false))
+            why = find_write_window(primary, g_ctl.bounce_va, g_ctl.block_count, wanted, g_ctl.window);
+    }
+    kpi_IOFreeData(primary, primary_bytes);
+    return why;
+}
+
+bool write_test_requested() noexcept {
+    int value = 0;
+    return kpi_PE_parse_boot_argn("malum_sd_write_test", &value, sizeof(value)) && value == 1;
+}
+
+/* Decide what macOS gets to see. False: nothing. */
+bool choose_disk() noexcept {
+    Guid wanted = {};
+    const DiskArg arg = disk_argument(kpi_PE_boot_args(), wanted);
+    if (arg == DiskArg::None) {
+        g_ctl.disk = {0u, g_ctl.block_count, 1u};
+        klog("[MT6893-SD] showing the whole card, read only\n");
+        return true;
+    }
+    const char *why = "malum_sd_read or malum_sd_write is not one partition GUID";
+    if (arg != DiskArg::Invalid) {
+        platform::ScopedIoLock guard(g_ctl.lock);
+        why = read_window(wanted);
+        g_ctl.window.open = g_ctl.window.open && arg == DiskArg::Write;
+        if (!why && write_test_requested()) return true; /* a scratch partition holds no disk */
+        if (!why)
+            why = transfer_blocks(g_ctl.window.first, 2u * kNestedBlockSectors, false)
+                      ? find_nested_disk(g_ctl.bounce_va, g_ctl.window, g_ctl.disk)
+                      : "the partition cannot be read";
+    }
+    if (why) {
+        g_ctl.window = {};
+        klog("[MT6893-SD] no disk for macOS: %s\n", why);
+        return false;
+    }
+    klog("[MT6893-SD] showing the disk in partition %u '%s': %llu blocks of %u bytes from sector %llu, %s\n",
+         g_ctl.window.partition, g_ctl.window.name, g_ctl.disk.blocks, g_ctl.disk.block_bytes(),
+         g_ctl.disk.offset, g_ctl.window.open ? "WRITABLE" : "read only");
+    return true;
+}
+
+void fill_pattern(uint64_t lba, uint32_t blocks) noexcept {
+    auto *words = reinterpret_cast<uint64_t *>(g_ctl.bounce_va);
+    for (uint32_t b = 0u; b < blocks; ++b)
+        for (uint32_t i = 0u; i < 64u; ++i)
+            *words++ = test_word(lba + b, i);
+}
+
+bool has_pattern(uint64_t lba, uint32_t blocks) noexcept {
+    const auto *words = reinterpret_cast<const uint64_t *>(g_ctl.bounce_va);
+    uint64_t different = 0u;
+    for (uint32_t b = 0u; b < blocks; ++b)
+        for (uint32_t i = 0u; i < 64u; ++i)
+            different |= *words++ ^ test_word(lba + b, i);
+    return different == 0u;
+}
+
+/* Write the pattern to a range, wait for the card, read it back. */
+bool test_range(uint64_t lba, uint64_t count) noexcept {
+    uint64_t us = 0u;
+    const char *bad = nullptr;
+    for (uint32_t pass = 0u; pass < 2u && !bad; ++pass) {
+        for (uint64_t done = 0u; done < count && !bad;) {
+            const uint64_t left = count - done;
+            const uint32_t blocks = left < kMaxChunkBlocks ? static_cast<uint32_t>(left) : kMaxChunkBlocks;
+            if (pass == 0u) {
+                fill_pattern(lba + done, blocks);
+                const uint64_t start = now_usec();
+                if (!transfer_blocks(lba + done, blocks, true)) bad = "the write failed";
+                us += now_usec() - start;
+            } else {
+                mem_zero(g_ctl.bounce_va, static_cast<size_t>(blocks) * kBlockSize);
+                if (!transfer_blocks(lba + done, blocks, false))
+                    bad = "the read failed";
+                else if (!has_pattern(lba + done, blocks))
+                    bad = "DIFFERENT DATA";
+            }
+            done += blocks;
+        }
+    }
+    klog("[MT6893-SD] write test %llu:%llu %s, %llu us, %llu KB/s\n", lba, count, bad ? bad : "ok", us,
+         us ? count * kBlockSize * 1000u / us : 0u);
+    return !bad;
+}
+
+/* Everything around the window must be refused, by the first check and by the last one alone. */
+uint32_t count_accepted_outside() noexcept {
+    const WriteWindow &w = g_ctl.window;
+    const uint64_t end = g_ctl.block_count;
+    const uint64_t outside[][2] = {{0u, 1u},           {1u, 1u},
+                                   {2u, 32u},          {w.first - 1u, 1u},
+                                   {w.first - 1u, 2u}, {w.first - 1u, 128u},
+                                   {w.last, 2u},       {w.last - 63u, 128u},
+                                   {w.last + 1u, 1u},  {end - 33u, 32u},
+                                   {end - 1u, 1u}};
+    uint32_t accepted = 0u;
+    for (const auto &r : outside) {
+        const auto blocks = static_cast<uint32_t>(r[1]);
+        fill_pattern(r[0], blocks);
+        const uint32_t raw = encode_data_cmd(blocks > 1u ? 25u : 24u, true, kBlockSize, blocks);
+        if (transfer_blocks(r[0], blocks, true) ||
+            command_allowed(raw, static_cast<uint32_t>(r[0]), blocks, false, g_ctl.block_addressed, w))
+            ++accepted;
+    }
+    return accepted;
+}
+
+void write_test() noexcept {
+    const WriteWindow &w = g_ctl.window;
+    if (!is_scratch(w) || w.last - w.first < 65535u) {
+        klog("[MT6893-SD] no write test: needs a write window of 32 MiB or more named %s\n", kScratchName);
+        return;
+    }
+    platform::ScopedIoLock guard(g_ctl.lock);
+    const uint32_t accepted = count_accepted_outside();
+    klog("[MT6893-SD] write test: %u of 11 writes outside the window accepted\n", accepted);
+    if (accepted != 0u) {
+        g_ctl.window.open = false;
+        return;
+    }
+    const uint64_t middle = w.first + (w.last - w.first) / 2u;
+    const uint64_t ranges[][2] = {{w.first, 1u},         {w.first + 1u, 2u},    {w.first + 3u, 300u},
+                                  {middle + 5u, 16384u}, {w.last - 127u, 127u}, {w.last, 1u}};
+    bool ok = true;
+    for (const auto &r : ranges)
+        ok = ok && test_range(r[0], r[1]);
+    klog("[MT6893-SD] write test %s\n", ok && finish_write() ? "PASSED" : "FAILED");
 }
 
 /* Size of a disk by its BSD name, 0 if there is none. */
@@ -576,7 +793,7 @@ uint64_t media_bytes(const char *name) noexcept {
 
 /* The disks appear a moment after the registration, from another thread. */
 void print_disks() noexcept {
-    if (!check_list(kpi_PE_boot_args())) return;
+    if (!check_list(kpi_PE_boot_args()) && g_ctl.disk.block_sectors == 1u) return;
     kpi_IOSleep(1000u);
     char name[] = "disk0s0";
     for (char unit = '0'; unit <= '3'; ++unit) {
@@ -665,8 +882,10 @@ bool publish_block_device() noexcept {
     kpi_IORegistryEntry_setPropStr(svc, "IOClass", kClassName);
     kpi_IORegistryEntry_setPropU64(svc, "IOMaximumByteCountRead", kBounceBytes, 64u);
     kpi_IORegistryEntry_setPropU64(svc, "IOMaximumByteCountWrite", kBounceBytes, 64u);
-    kpi_IORegistryEntry_setPropU64(svc, "IOMaximumBlockCountRead", kMaxChunkBlocks, 64u);
-    kpi_IORegistryEntry_setPropU64(svc, "IOMaximumBlockCountWrite", kMaxChunkBlocks, 64u);
+    kpi_IORegistryEntry_setPropU64(svc, "IOMaximumBlockCountRead", kMaxChunkBlocks / g_ctl.disk.block_sectors,
+                                   64u);
+    kpi_IORegistryEntry_setPropU64(svc, "IOMaximumBlockCountWrite",
+                                   kMaxChunkBlocks / g_ctl.disk.block_sectors, 64u);
     storage_props::publish(svc, {g_ctl.ident.vendor, g_ctl.ident.product, g_ctl.ident.revision, nullptr,
                                  "Solid State", "Secure Digital", "Internal"});
     IOService *resources = kpi_IOService_getResourceService();
@@ -675,7 +894,8 @@ bool publish_block_device() noexcept {
         return false;
     }
     g_ctl.svc = svc;
-    if (g_ctl.has_apfs && !root_is_ram_disk()) {
+    const bool nested = g_ctl.disk.block_sectors != 1u;
+    if ((nested || g_ctl.has_apfs) && !root_is_ram_disk()) {
         kpi_IOService_registerService(svc, 0u);
     } else {
         g_ctl.publish_deferred = true;
@@ -706,7 +926,6 @@ bool register_service() noexcept {
         klog("[MT6893-SD] off (malum_sd=0)\n");
         return false;
     }
-    g_ctl.writable = write_requested(kpi_PE_boot_args());
     if (!allocate()) {
         klog("[MT6893-SD] out of memory\n");
         return false;
@@ -720,6 +939,12 @@ bool register_service() noexcept {
         if (!start_card()) return false;
     }
     check_ranges();
+    if (!choose_disk()) return false;
+    if (write_test_requested()) {
+        write_test();
+        g_ctl.window = {};
+        return false;
+    }
     return publish_block_device();
 }
 

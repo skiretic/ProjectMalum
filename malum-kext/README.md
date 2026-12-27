@@ -175,6 +175,13 @@ touches no register. The kext leaves the first 16 KiB of its RW region to the ri
 The microSD driver works on the device, read-only: 4-bit High Speed at 45.5 MHz, about 16 MB/s. Checksums of ranges from the
 first to the last block match Linux's, and macOS finds the card's partitions. Writes have not been tried on the device.
 
+macOS shares the card with Linux. It gets one partition of the card, of type `E6A24632-D35E-4B1C-AB80-D920F695FDF8`, which holds a complete
+disk of its own: a GPT and APFS containers, in 4096-byte blocks. The driver shows macOS this nested disk and nothing else, so whatever
+macOS does to "its" disk, partition table included, stays inside the partition. Every write command is checked against the partition
+once more on the controller's registers. macOS gets no disk, and the log says why, unless both GPTs of the card are valid and agree,
+the partition has this type, starts on a 4 MiB boundary, and the nested disk fits into it.
+A write completes only after the card has stored it. A reset can therefore only lose or tear requests that had not completed.
+
 An orderly Linux shutdown, which kexec runs, switches off the card's supplies and stops its clocks. The driver
 disables the I2C5 interrupt in the GIC and sets up the MSDC1, I2C5 and AP DMA clock gates, the MSDC1 clock source (MAINPLL / 12), the MT6360's LDO3 (3.3 V) and
 LDO5 (on/off only), every MSDC1 register it depends on, and the card itself. It relies on Linux for MAINPLL, the I2C5 clock source
@@ -183,7 +190,9 @@ and bus timing, the function, pulls and drive strength of GPIO51 to 56 and the I
 | Boot-arg | Default | What it does |
 |---|---|---|
 | `malum_sd` | `1` | `0` leaves the microSD slot alone. |
-| `malum_sd_write` | off | Exactly `malum_sd_write=1`, given once, makes every block of the card writable, including any Linux installation on it. All other forms (`=yes`, no value, given twice) keep it read-only. |
+| `malum_sd_write` | — | The unique GUID of the outer partition (`lsblk -o NAME,PARTUUID`): macOS sees only the disk nested in it, and may write it. |
+| `malum_sd_read` | — | The same disk, read-only. Without either argument macOS sees the whole card, read-only. |
+| `malum_sd_write_test` | `0` | `1` **overwrites** parts of that partition with a pattern and reads them back, if its GPT name is `MALUM-SCRATCH`. |
 | `malum_sd_power` | `1` | `0` skips the power cycle of the card and all I2C traffic to the MT6360. The card must then be powered already. |
 | `malum_sd_check` | — | `LBA:COUNT,...` in decimal blocks: reads these ranges at the start and prints their CRC-32 (as Python's `zlib.crc32`) and the speed, then the disks found on the card. |
 | `rd` | — | With `rd=md...` the card is registered only after the root is found, as is any card without an APFS partition. |
