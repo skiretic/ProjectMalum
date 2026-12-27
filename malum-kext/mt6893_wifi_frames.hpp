@@ -52,6 +52,7 @@ enum class Command : uint8_t {
     CancelScan = 0x1B,
     PowerSave = 0x21,
     DeviceData = 0x48,
+    PowerLimits = 0x49,
     Capability = 0x8A,
 };
 /* Before the main firmware runs, a loader answers. It has numbers of its own, and shorter event headers. */

@@ -91,22 +91,21 @@ class KernelBus {
     }
 
     /* The rails of the radios, and no others: rail_write_allowed(). */
-    void set_rails(const RailVoltages &volts) noexcept { volts_ = volts; }
     bool pmic_read(uint16_t reg, uint16_t &value) noexcept {
         mt6893_pmic::Session pmic(500u);
         return pmic.read(reg, value);
     }
     bool pmic_update(uint16_t reg, uint16_t mask, uint16_t value) noexcept {
         mt6893_pmic::Session pmic(500u);
-        return pmic.update(reg, mask, value, allowed, this);
+        return pmic.update(reg, mask, value, allowed, nullptr);
     }
     bool pmic_write(uint16_t reg, uint16_t value) noexcept { return pmic_update(reg, 0xFFFFu, value); }
 
     template <class... A> void log(const char *format, A... a) noexcept { klog(format, a...); }
 
   private:
-    static bool allowed(const void *self, uint16_t reg, uint16_t mask, uint16_t value) noexcept {
-        return rail_write_allowed(static_cast<const KernelBus *>(self)->volts_, reg, mask, value);
+    static bool allowed(const void *, uint16_t reg, uint16_t mask, uint16_t value) noexcept {
+        return rail_write_allowed(reg, mask, value);
     }
     volatile uint32_t *find(uint32_t at, uint32_t bytes) noexcept {
         for (unsigned i = 0u; i < kWindowCount; ++i) {
@@ -118,7 +117,6 @@ class KernelBus {
         return nullptr;
     }
     uintptr_t va_[kWindowCount] = {};
-    RailVoltages volts_{};
 };
 
 } // namespace malum::mt6893_connsys

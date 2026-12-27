@@ -94,23 +94,21 @@ def check_usb_frame(kc: bytes, va: int) -> int:
     return va
 
 
-# malum-kext/mt6893_radio_files.hpp, enum File. The first name that exists is taken.
-RADIO_FILES = (("soc3_0_ram_wmmcu_1a_1_hdr.bin",), ("soc3_0_ram_wifi_1a_1_hdr.bin",), ("soc3_0_patch_wmmcu_1a_1_hdr.bin",),
-               ("WIFI_RAM_CODE_soc3_0_1a_1.bin",), ("soc3_0_ram_mcu_1a_1_hdr.bin",), ("soc3_0_ram_bt_1a_1_hdr.bin",),
-               ("WIFI",), ("BT_Addr",), ("rails.bin",))
+# malum-kext/mt6893_radio_files.hpp, enum File
+RADIO_FILES = ("soc3_0_ram_wmmcu_1a_1_hdr.bin", "soc3_0_ram_wifi_1a_1_hdr.bin", "soc3_0_patch_wmmcu_1a_1_hdr.bin",
+               "WIFI_RAM_CODE_soc3_0_1a_1.bin", "soc3_0_ram_mcu_1a_1_hdr.bin", "soc3_0_ram_bt_1a_1_hdr.bin",
+               "WIFI", "BT_Addr")
 
 
 def radio_package(directory: Path) -> bytes:
-    """The firmware and calibration files of the owner's device in one block. rails.bin: the voltage fields of VCN18, VCN13,
-    VCN33_1 and VCN33_2 as Linux leaves them, 16 bits each. What is missing is left out, and the kext says what it lacks."""
+    """The firmware and calibration files of the owner's device in one block. What is missing is left
+    out, and the kext says what it lacks."""
     found = []
-    for kind, names in enumerate(RADIO_FILES, 1):
-        for name in names:
-            if (directory / name).is_file():
-                found.append((kind, (directory / name).read_bytes()))
-                break
+    for kind, name in enumerate(RADIO_FILES, 1):
+        if (directory / name).is_file():
+            found.append((kind, (directory / name).read_bytes()))
         else:
-            print(f"[PACK] radio files: no {names[0]}")
+            print(f"[PACK] radio files: no {name}")
     at = 16 + 16 * len(found)
     table, body = b"", b""
     for kind, data in found:

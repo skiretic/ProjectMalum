@@ -31,7 +31,7 @@ struct Chip {
     Buffer capability;
     /* What a test may look at. */
     unsigned bad = 0, dropped = 0, data_parts = 0;
-    size_t channels = 0;
+    unsigned channel_lists = 0, power_tables = 0;
     std::vector<Buffer> commands;
     std::string text;
     uint64_t now = 1000;
@@ -304,8 +304,11 @@ struct Chip {
         case 0x48: ++data_parts; if (n != 1500) wrong("device data", 0x48); break;
         case 0x02: if (n != 12) wrong("basic config", 2); break;
         case 0x0F:
-            channels = p[8] + p[9];
-            if (n != 12 + 8 * channels || p[10] || !channels) wrong("channel list", 0x0F);
+            if (n != 56 || p[2] != (channel_lists++ & 1 ? 0 : 1) || p[0] == 0) wrong("channel list", 0x0F);
+            break;
+        case 0x49:
+            if (n != 1472 || p[3] != 61 || (p[4] ? p[6] != 8 : p[6] != 1)) wrong("power limits", 0x49);
+            ++power_tables;
             break;
         case 0x0A: if (n != 68 || p[0] != 0x0B) wrong("receive filter", 0x0A); break;
         case 0x21: if (n != 4 || p[1]) wrong("power save", 0x21); break;

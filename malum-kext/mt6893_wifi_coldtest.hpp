@@ -8,24 +8,10 @@
 
 namespace malum::mt6893_wifi {
 
-/* Allowed everywhere: 2.4 GHz 1 to 11; 5 GHz only to listen. */
-inline constexpr AllowedChannel kEverywhere[] = {
-    {1, 1, false, false},  {1, 2, false, false},  {1, 3, false, false},  {1, 4, false, false},
-    {1, 5, false, false},  {1, 6, false, false},  {1, 7, false, false},  {1, 8, false, false},
-    {1, 9, false, false},  {1, 10, false, false}, {1, 11, false, false}, {1, 12, true, false},
-    {1, 13, true, false},  {2, 36, true, false},  {2, 40, true, false},  {2, 44, true, false},
-    {2, 48, true, false},  {2, 52, true, true},   {2, 56, true, true},   {2, 60, true, true},
-    {2, 64, true, true},   {2, 100, true, true},  {2, 104, true, true},  {2, 108, true, true},
-    {2, 112, true, true},  {2, 116, true, true},  {2, 120, true, true},  {2, 124, true, true},
-    {2, 128, true, true},  {2, 132, true, true},  {2, 136, true, true},  {2, 140, true, true},
-    {2, 144, true, true},  {2, 149, true, false}, {2, 153, true, false}, {2, 157, true, false},
-    {2, 161, true, false}, {2, 165, true, false}};
-inline constexpr unsigned kEverywhereCount = sizeof(kEverywhere) / sizeof(kEverywhere[0]);
-
 template <class Bus> class ColdTest {
   public:
-    ColdTest(Bus &bus, const mt6893_connsys::RailVoltages &volts) noexcept
-        : bus_(bus), power_(bus, volts), mcu_(bus), start_(bus, power_, mcu_), survey_(bus, mcu_) {}
+    explicit ColdTest(Bus &bus) noexcept
+        : bus_(bus), power_(bus), mcu_(bus), start_(bus, power_, mcu_), survey_(bus, mcu_) {}
 
     bool run(const WifiFiles &files, unsigned rounds) noexcept {
         if (!silence()) return false;
@@ -36,8 +22,7 @@ template <class Bus> class ColdTest {
             MT6893_RADIO_LOG(bus_, "cold start %u of %u\n", i, rounds);
             survey_.begin();
             bool ok = start_.start(files, false) && survey_.ask_capability() &&
-                      send_settings(bus_, mcu_, files.data, "00", kEverywhere, kEverywhereCount) &&
-                      survey_.scan();
+                      send_settings(bus_, mcu_, files.data, kWorld) && survey_.scan();
             ok = survey_.report() && ok;
             start_.stop();
             const mt6893_connsys::BusState s = mt6893_connsys::read_bus_state(bus_);

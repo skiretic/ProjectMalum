@@ -1,5 +1,5 @@
 #pragma once
-/* The private files of the MT6893's radios: firmware, this device's calibration data, its rail voltages. They are neither in
+/* The private files of the MT6893's radios: firmware and this device's calibration data. They are neither in
  * this repository nor in the kext. malum-boot/mt6893/pack.py --radio-files packs them into an image, and the loader puts them
  * at the address that the device tree names. This is that package, and the formats of the firmware files.
  *
@@ -29,7 +29,6 @@ enum class File : uint32_t {
     BluetoothMain,  /* soc3_0_ram_bt */
     WifiData,       /* WIFI: calibration data and address of this device */
     BluetoothAddress,
-    Rails, /* four 16-bit voltage fields: VCN18, VCN13, VCN33_1, VCN33_2 */
 };
 inline constexpr uint32_t kPackageMax = 8u << 20;
 

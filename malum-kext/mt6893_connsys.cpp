@@ -27,7 +27,6 @@ KernelBus g_bus;
 struct Files {
     mt6893_radio::Package package;
     mt6893_wifi::WifiFiles wifi;
-    RailVoltages volts;
     bool wifi_good;
 };
 Files g_files;
@@ -60,17 +59,9 @@ const char *take_files(IORegistryEntry *node) noexcept {
         kpi_IOFreeData(copy, rounded);
         return "damaged";
     }
-    if (const mt6893_radio::Bytes v = g_files.package.find(File::Rails); v.count == 8u) {
-        const auto one = [&](unsigned i) {
-            return static_cast<uint16_t>(mt6893_wifi::le16(v.data + i * 2u));
-        };
-        g_files.volts = {true, one(0u), one(1u), one(2u), one(3u)};
-    }
-    g_bus.set_rails(g_files.volts);
     const char *const wrong = g_files.wifi.open(g_files.package);
     g_files.wifi_good = wrong == nullptr;
-    klog("[MT6893-CONNSYS] radio files: %u bytes, rail voltages %s, Wi-Fi: %s\n", bytes,
-         g_files.volts.known ? "present" : "missing", wrong ? wrong : "complete");
+    klog("[MT6893-CONNSYS] radio files: %u bytes, Wi-Fi: %s\n", bytes, wrong ? wrong : "complete");
     return nullptr;
 }
 
@@ -84,7 +75,7 @@ void test_thread(void *argument) noexcept {
     if (depth == Depth::ColdStart) {
         uint32_t rounds = 1u;
         (void)kpi_PE_parse_boot_argn("malum_connsys_rounds", &rounds, sizeof(rounds));
-        if (auto *const test = make<mt6893_wifi::ColdTest<KernelBus>>(g_bus, g_files.volts)) {
+        if (auto *const test = make<mt6893_wifi::ColdTest<KernelBus>>(g_bus)) {
             (void)test->run(g_files.wifi, rounds);
             kpi_IOFreeData(test, sizeof(*test));
         }
@@ -113,8 +104,8 @@ void start() noexcept {
         klog("[MT6893-CONNSYS] off: malum_connsys=%u is not known\n", depth);
         return;
     }
-    if (depth == static_cast<uint32_t>(Depth::ColdStart) && !(g_files.wifi_good && g_files.volts.known)) {
-        klog("[MT6893-CONNSYS] off: a cold start needs the radio files and the rail voltages\n");
+    if (depth == static_cast<uint32_t>(Depth::ColdStart) && !g_files.wifi_good) {
+        klog("[MT6893-CONNSYS] off: a cold start needs the radio files\n");
         return;
     }
     if (!g_bus.map()) {

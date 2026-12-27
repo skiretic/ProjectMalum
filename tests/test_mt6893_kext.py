@@ -55,9 +55,9 @@ class TestMt6893Kext(unittest.TestCase):
 
     def test_radio_files_reach_the_driver(self) -> None:
         with tempfile.TemporaryDirectory() as td:
-            for kind, names in enumerate(pack.RADIO_FILES, 1):
-                if names != ("BT_Addr",):
-                    (Path(td) / names[0]).write_bytes(bytes([kind]) * kind * 5)
+            for kind, name in enumerate(pack.RADIO_FILES, 1):
+                if name != "WIFI":
+                    (Path(td) / name).write_bytes(bytes([kind]) * kind * 5)
             package = Path(td) / "package"
             package.write_bytes(pack.radio_package(Path(td)))
             self.run_cpp("mt6893_radio_start_test.cpp", args=("--package", str(package)))

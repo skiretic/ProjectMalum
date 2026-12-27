@@ -111,7 +111,7 @@ static int formats() {
     const Buffer good = good_package();
     Package p;
     WifiFiles files;
-    CHECK(p.open(view(good)) && !files.open(p) && !p.find(File::Rails).count);
+    CHECK(p.open(view(good)) && !files.open(p));
     CHECK(files.mcu_rom.offset == 0x230000 && files.mcu_rom.body.count == 1001 && files.patch.count == 5698);
     CHECK(files.main.count == 5 && files.main.regions[4].address == 0x3C1800 && files.main.regions[4].to_memory);
     CHECK(files.data.front_end().count == 3 * 3 + 57 + 58 + 59 && files.data.front_end().data[0] == 7);
@@ -157,7 +157,7 @@ struct Machine {
     Package package;
     WifiFiles files;
     ColdChip chip;
-    Power<ColdChip> power{chip, chip.volts};
+    Power<ColdChip> power{chip};
     Mcu<ColdChip> mcu{chip};
     WifiStart<ColdChip> wifi{chip, power, mcu};
     Machine() {
@@ -179,7 +179,7 @@ static int starts() {
         CHECK(m.mcu.ask(Command::Capability, false, {nullptr, 0}, EventId::Capability, answer, sizeof(answer)) > 0);
         CHECK(m.chip.regs[0x18052834] == 8 && m.chip.regs[0x18052830] == 0 && m.chip.top[0x070] == 5);
         CHECK((m.chip.top[0x034] & 0xF000) == 0x6000 && m.chip.top[0x038] >> 23 == 5); /* the trim from the fuses */
-        CHECK((m.chip.pmic_regs[kVcn13.voltage] & 0xF0F) == 0x300 && m.chip.permitted(kVcn33b));
+        CHECK(m.chip.pmic_regs[kVcn13.voltage] == 0x407 && m.chip.pmic_regs[kVcn33b.voltage] == 0xD00 && m.chip.permitted(kVcn33b));
         for (bool taken : m.chip.semaphore) CHECK(!taken);
         m.wifi.stop();
         CHECK(m.chip.all_off() && !m.chip.bad);
@@ -239,21 +239,17 @@ static int failures() {
     FAILS(m.chip.calibration_status = 1, "calibration");
     FAILS(m.chip.firmware_status = 1, "firmware refused");
     FAILS(m.chip.firmware_starts = false, "firmware not ready");
-    /* Voltages that nobody has read back: not one access. */
-    ColdChip chip;
-    Power<ColdChip> power(chip, RailVoltages{});
-    const auto regs = chip.regs;
-    CHECK(!power.switch_on(Radio::Wifi) && chip.regs == regs);
+    FAILS(m.chip.voltage_sticks = false, "keeps the voltage code");
     /* Only our rails, only their values. */
-    const RailVoltages v = chip.volts;
-    unsigned allowed = 0;
+    std::map<uint32_t, unsigned> allowed;
     for (uint32_t reg = 0; reg < 0x10000; ++reg)
-        for (uint16_t value : {0, 1, 2, 3, 0x35, 0x40, 0x60, 0xF0, 0x300, 0xB00, 0xC00, 0xFFFF})
-            for (uint16_t mask : {1, 2, 3, 0x7F, 0xF00, 0xF0F, 0xFFFF})
-                allowed += rail_write_allowed(v, static_cast<uint16_t>(reg), mask, value) &&
-                           (reg < 0x18B4 || (reg > 0x18B4 && reg < 0x1BE2) || (reg > 0x1C3E && reg < 0x1F98) || reg > 0x202E);
-    CHECK(allowed == 0 && !rail_write_allowed(v, 0x2010, 0x0F0F, 0x0C01) && !rail_write_allowed(v, 0x1BE2, 1, 1));
-    CHECK(!rail_write_allowed(v, 0x18B4, 0x7F, 0x36) && !rail_write_allowed(RailVoltages{}, 0x2010, 0x0F0F, 0));
+        for (uint16_t value : {0, 1, 2, 3, 0x35, 0x36, 0x40, 0x60, 0xF0, 0x400, 0x500, 0xD00, 0xF00, 0xFFFF})
+            for (uint16_t mask : {1, 2, 3, 4, 0x7F, 0xF, 0xF00, 0xF0F, 0xFFFF})
+                allowed[reg] += rail_write_allowed(static_cast<uint16_t>(reg), mask, value);
+    std::erase_if(allowed, [](const auto &r) { return !r.second; });
+    CHECK(allowed.size() == 18 && allowed.count(0x18B4) && !allowed.count(0x2010));
+    CHECK(allowed[0x202E] == 1 && allowed[0x1F98] == 1 && allowed[0x1F9C] == 1 && allowed[0x18B4] == 1);
+    CHECK(!rail_write_allowed(0x1BE2, 1, 1) && !rail_write_allowed(0x18B4, 0x7F, 0x36));
     return 0;
 }
 
@@ -264,23 +260,40 @@ static int cold_test() {
         if (linux) m.chip.left_by_linux();
         const uint8_t bssid[6] = {2, 3, 4, 5, 6, 7};
         m.chip.on_air.push_back(model::Chip::air(6, 120, model::Chip::beacon(bssid, 6)));
-        auto test = std::make_unique<ColdTest<ColdChip>>(m.chip, m.chip.volts);
+        auto test = std::make_unique<ColdTest<ColdChip>>(m.chip);
         CHECK(test->run(m.files, 3) && !m.chip.bad && m.chip.all_off());
-        CHECK(m.chip.starts == 3 && m.chip.data_parts == 3 * 12 && m.chip.channels == kEverywhereCount);
+        CHECK(m.chip.starts == 3 && m.chip.data_parts == 3 * 12 && m.chip.channel_lists == 6 && m.chip.power_tables == 6);
         CHECK(text.find("PASSED, 3 of 3 cold starts") != std::string::npos);
     }
     Machine m; /* fails in the second round and stays off */
     const std::string &text = m.chip.text;
     m.chip.on_air.push_back(model::Chip::air(6, 120, model::Chip::beacon({2, 3, 4, 5, 6, 7}, 6)));
     m.chip.fail_start = 2;
-    auto test = std::make_unique<ColdTest<ColdChip>>(m.chip, m.chip.volts);
+    auto test = std::make_unique<ColdTest<ColdChip>>(m.chip);
     CHECK(!test->run(m.files, 3) && !m.chip.bad && m.chip.all_off() && text.find("FAILED, 1 of 3") != std::string::npos);
-    /* The country's list. */
-    uint8_t out[kChannelListMax];
-    CHECK(encode_channels(out, "DE", kEverywhere, kEverywhereCount) == 12 + 8 * 38 && out[8] == 13 && out[9] == 25);
-    CHECK(out[12] == 1 && out[16] == 0 && out[12 + 8 * 11 + 4] == 2 && out[12 + 8 * 17 + 4] == 10);
-    const AllowedChannel mixed[] = {{2, 36, false, false}, {1, 1, false, false}};
-    CHECK(!encode_channels(out, "DE", mixed, 2) && !encode_channels(out, "DE", kEverywhere, 0));
+    return 0;
+}
+
+static int countries() {
+    uint8_t list[kChannelListBytes], power[kPowerBytes];
+    encode_channels(list, country_rules("US"), false);
+    const uint8_t us[] = {0x53, 0x55, 0, 0, 81, 1, 1, 1, 11, 0, 0, 0, 115, 2, 4, 36, 4, 0, 0, 0, 118, 2, 4, 52, 4, 0, 0, 0,
+                          121, 2, 4, 100, 12, 0, 0, 0, 125, 2, 4, 149, 5, 0, 0, 0};
+    CHECK(!std::memcmp(list, us, sizeof(us)) && !list[52]);
+    encode_channels(list, country_rules("US"), true);
+    CHECK(list[2] == 1 && list[8] == 0 && list[16] == 0 && list[24] == 4 && list[32] == 12 && list[40] == 0);
+    const Country fr = country_rules("FR"), unknown = country_rules("XX");
+    CHECK(fr.code[0] == 'F' && find_range(fr, 1, 13) && !find_range(fr, 1, 14) && !find_range(fr, 2, 144));
+    CHECK(unknown.code[0] == '0' && find_range(unknown, 2, 36)->listen_only && find_range(fr, 2, 140)->radar);
+    CHECK(!find_range(fr, 2, 38) && !find_range(fr, 2, 1) && !find_range(country_rules("JP"), 2, 149));
+    for (const PowerTable table : {PowerTable::Legacy, PowerTable::Ax}) {
+        encode_power(power, fr, table);
+        const unsigned size = table == PowerTable::Legacy ? 15 : 24;
+        CHECK(power[0] == 'R' && power[1] == 'F' && power[3] == 61 && power[8] == 1 && power[8 + 60 * size] == 165);
+        CHECK(power[8 + 14 * size] == 36 && power[8 + 14 * size + 1] == kLoud && power[8 + 60 * size + 1] == kQuiet);
+        CHECK(power[8 + 14 * size + size - 1] == 0);
+        for (unsigned i = 0; i < 61; ++i) CHECK(power[8 + i * size + 1] <= kLoud && power[8 + i * size + 1] >= kQuiet);
+    }
     return 0;
 }
 
@@ -322,14 +335,14 @@ static int packed(const std::string &path) {
     const Buffer b(std::istreambuf_iterator<char>(f), {});
     Package p;
     CHECK(p.open(view(b)));
-    for (uint32_t kind = 1; kind <= 9; ++kind) {
+    for (uint32_t kind = 1; kind <= 8; ++kind) {
         const Bytes file = p.find(static_cast<File>(kind));
-        CHECK(kind == 8 ? file.count == 0 : file.count == kind * 5 && file.data[0] == kind);
+        CHECK(kind == 7 ? file.count == 0 : file.count == kind * 5 && file.data[0] == kind);
     }
     return 0;
 }
 
 int main(int argc, char **argv) {
     if (argc == 3) return packed(argv[2]);
-    return formats() || starts() || failures() || cold_test() || (argc > 1 && real_files(argv[1]));
+    return formats() || starts() || failures() || cold_test() || countries() || (argc > 1 && real_files(argv[1]));
 }

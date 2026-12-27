@@ -15,7 +15,7 @@ struct ColdChip : Chip {
     int stuck_semaphore = -1;
     unsigned fail_start = 0;
 
-    RailVoltages volts{true, 0x0C00, 0x0300, 0x0B00, 0x0B00};
+    bool voltage_sticks = true;
     std::map<uint16_t, uint16_t> pmic_regs;
     std::vector<uint8_t> firmware_memory = std::vector<uint8_t>(kFirmwareMemoryBytes);
     std::map<uint32_t, uint32_t> top;       /* registers of the radio chip */
@@ -39,8 +39,7 @@ struct ColdChip : Chip {
         regs[0x10007018] = 0x200;
         regs[0x10005450] = 0x00002222; /* somebody else's pins */
         regs[0x10005460] = 0x30000000;
-        pmic_regs[kVcn18.voltage] = 0x0C00;
-        pmic_regs[kVcn13.voltage] = 0x0100;
+        pmic_regs[kVcn13.voltage] = 0x0307; /* another voltage, and a fine field that is not ours */
         top[0x02C] = kRadioChipId;
         top[0x134] = 0x00AB00B5; /* conditions 1 and 3 */
     }
@@ -67,13 +66,16 @@ struct ColdChip : Chip {
         return pmic;
     }
     bool pmic_update(uint16_t reg, uint16_t mask, uint16_t value) {
-        if (!rail_write_allowed(volts, reg, mask, value)) return wrong("power chip write not allowed", reg), false;
+        if (!rail_write_allowed(reg, mask, value)) return wrong("power chip write not allowed", reg), false;
+        if (mask == kSelector && !voltage_sticks) return true;
         if (pmic) pmic_regs[reg] = static_cast<uint16_t>((pmic_regs[reg] & ~mask) | (value & mask));
         return pmic;
     }
     bool pmic_write(uint16_t reg, uint16_t value) {
-        if (!rail_write_allowed(volts, reg, 0xFFFF, value)) return wrong("power chip write not allowed", reg), false;
+        if (!rail_write_allowed(reg, 0xFFFF, value)) return wrong("power chip write not allowed", reg), false;
         for (const Rail &r : {kVcn18, kVcn13, kVcn33a, kVcn33b}) {
+            if (reg == r.enable_set && r.voltage && (pmic_regs[r.voltage] & kSelector) != r.selector && r.control != kVcn13.control)
+                wrong("rail permitted before its voltage is right", reg);
             if (reg == r.enable_set) pmic_regs[r.enable_set] |= value;
             if (reg == r.enable_set + 2) pmic_regs[r.enable_set] &= static_cast<uint16_t>(~value);
         }

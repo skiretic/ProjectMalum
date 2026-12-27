@@ -28,27 +28,22 @@ inline constexpr uint32_t kRadiosOn = kSysram + 0x2834u, kClockVotes = kSysram +
 /* --- rails --- */
 
 struct Rail {
-    uint16_t control, enable_set, mode_set, voltage, voltage_mask;
+    uint16_t control, enable_set, mode_set, voltage, selector;
 };
-/* Clear registers are 2 after the set registers. */
-inline constexpr Rail kVcn18 = {0x1C2Eu, 0x1C36u, 0x1C3Cu, 0x2010u, 0x0F0Fu};
-inline constexpr Rail kVcn13 = {0x1C1Cu, 0x1C24u, 0x1C2Au, 0x202Eu, 0x0F0Fu};
-inline constexpr Rail kVcn33a = {0x1BE2u, 0x1BEAu, 0x1BF0u, 0x1F98u, 0x0F00u}; /* both radios */
-inline constexpr Rail kVcn33b = {0x1C08u, 0x1C10u, 0x1C16u, 0x1F9Cu, 0x0F00u}; /* Wi-Fi */
+/* Clear registers are 2 after the set registers. The selector is the coarse field of the voltage register; the bits next
+ * to it stay as they are. */
+inline constexpr uint16_t kSelector = 0x0F00u;
+inline constexpr Rail kVcn18 = {0x1C2Eu, 0x1C36u, 0x1C3Cu, 0u, 0u};             /* fixed at 1.8 V */
+inline constexpr Rail kVcn13 = {0x1C1Cu, 0x1C24u, 0x1C2Au, 0x202Eu, 4u << 8};   /* 1.3 V */
+inline constexpr Rail kVcn33a = {0x1BE2u, 0x1BEAu, 0x1BF0u, 0x1F98u, 13u << 8}; /* 3.3 V, both radios */
+inline constexpr Rail kVcn33b = {0x1C08u, 0x1C10u, 0x1C16u, 0x1F9Cu, 13u << 8}; /* 3.3 V, Wi-Fi */
 inline constexpr uint16_t kVs2Voltage = 0x18B4u, kVs2Mask = 0x7Fu,
                           kVs2Value = 0x35u; /* 1.4625 V, feeds VCN13 */
 inline constexpr uint16_t kCommonBits = 0xF0u, kRailABits = 0x60u, kRailBBits = 0x40u;
 inline constexpr uint16_t kRailEnable = 1u, kRailLowPower = 2u;
 
-/* The voltage fields as Linux leaves them for 1.8, 1.3 and 3.3 V, read back on the device. */
-struct RailVoltages {
-    bool known;
-    uint16_t vcn18, vcn13, vcn33a, vcn33b;
-};
-
 /* What this driver may write to the power chip, which also feeds the processors and memory. */
-inline constexpr bool rail_write_allowed(const RailVoltages &volts, uint16_t reg, uint16_t mask,
-                                         uint16_t value) noexcept {
+inline constexpr bool rail_write_allowed(uint16_t reg, uint16_t mask, uint16_t value) noexcept {
     const auto common = [&](const Rail &r) {
         return (reg == r.control && mask != 0u && (mask & ~(kRailEnable | kRailLowPower)) == 0) ||
                ((reg == r.enable_set || reg == r.mode_set + 2u) && value == kCommonBits);
@@ -57,12 +52,12 @@ inline constexpr bool rail_write_allowed(const RailVoltages &volts, uint16_t reg
         return (reg == r.control && mask == kRailLowPower && value == 0u) ||
                ((reg == r.enable_set || reg == r.enable_set + 2u || reg == r.mode_set + 2u) && value == bits);
     };
-    const auto voltage = [&](const Rail &r, uint16_t want) {
-        return volts.known && reg == r.voltage && mask == r.voltage_mask && value == want;
+    const auto voltage = [&](const Rail &r) {
+        return reg == r.voltage && mask == kSelector && value == r.selector;
     };
     return common(kVcn18) || common(kVcn13) || radio(kVcn33a, kRailABits) || radio(kVcn33b, kRailBBits) ||
-           voltage(kVcn18, volts.vcn18) || voltage(kVcn13, volts.vcn13) || voltage(kVcn33a, volts.vcn33a) ||
-           voltage(kVcn33b, volts.vcn33b) || (reg == kVs2Voltage && mask == kVs2Mask && value == kVs2Value);
+           voltage(kVcn13) || voltage(kVcn33a) || voltage(kVcn33b) ||
+           (reg == kVs2Voltage && mask == kVs2Mask && value == kVs2Value);
 }
 
 /* --- tables --- */
@@ -136,7 +131,7 @@ template <class Bus, unsigned N> void apply(Bus &bus, const Step (&steps)[N], ui
 
 template <class Bus> class Power {
   public:
-    Power(Bus &bus, const RailVoltages &volts) noexcept : bus_(bus), volts_(volts) {}
+    explicit Power(Bus &bus) noexcept : bus_(bus) {}
 
     bool on() const noexcept { return on_; }
     bool has(Radio r) const noexcept { return (radios_ & mask(r)) != 0u; }
@@ -146,11 +141,6 @@ template <class Bus> class Power {
     bool switch_on(Radio radio) noexcept {
         if (has(radio)) return true;
         if (on_) return add_radio(radio);
-        if (!volts_.known) {
-            MT6893_RADIO_LOG(bus_,
-                             "the rail voltages have not been read back on this device: not switching on\n");
-            return false;
-        }
         if ((bus_.rd(kRailMode) & 1u) == 0u) {
             MT6893_RADIO_LOG(bus_, "the power chip does not follow the clock request: not supported\n");
             return false;
@@ -296,10 +286,17 @@ template <class Bus> class Power {
     }
     void clear_counts() noexcept { wakes_[0] = wakes_[1] = bus_clocks_ = 0u; }
 
-    bool voltage(const Rail &r, uint16_t want) noexcept {
+    /* Not enabled unless the voltage reads back right. */
+    bool voltage(const Rail &r) noexcept {
+        if (r.voltage == 0u) return true;
         uint16_t now = 0u;
         if (!bus_.pmic_read(r.voltage, now)) return false;
-        return (now & r.voltage_mask) == want || bus_.pmic_update(r.voltage, r.voltage_mask, want);
+        if ((now & kSelector) == r.selector) return true;
+        if (!bus_.pmic_update(r.voltage, kSelector, r.selector) || !bus_.pmic_read(r.voltage, now))
+            return false;
+        if ((now & kSelector) == r.selector) return true;
+        MT6893_RADIO_LOG(bus_, "rail %#x keeps the voltage code %#x\n", r.control, now);
+        return false;
     }
 
     bool common_rails(bool want) noexcept {
@@ -311,27 +308,27 @@ template <class Bus> class Power {
         if (!bus_.pmic_read(kVs2Voltage, vs2)) return false;
         if ((vs2 & kVs2Mask) != kVs2Value && !bus_.pmic_update(kVs2Voltage, kVs2Mask, kVs2Value))
             return false;
-        const auto one = [&](const Rail &r, uint16_t volts) {
+        const auto one = [&](const Rail &r) {
             return bus_.pmic_write(r.enable_set, kCommonBits) &&
                    bus_.pmic_write(static_cast<uint16_t>(r.mode_set + 2u), kCommonBits) &&
-                   bus_.pmic_update(r.control, kRailLowPower, kRailLowPower) && voltage(r, volts) &&
+                   bus_.pmic_update(r.control, kRailLowPower, kRailLowPower) && voltage(r) &&
                    bus_.pmic_update(r.control, kRailEnable, kRailEnable);
         };
-        return one(kVcn18, volts_.vcn18) && one(kVcn13, volts_.vcn13);
+        return one(kVcn18) && one(kVcn13);
     }
 
     /* 3.3 V for the transmitters. The hardware switches them with its clock request; only the permission is ours. */
     bool radio_rails(Radio radio, bool want) noexcept {
         const bool shared = has(other(radio));
-        const auto one = [&](const Rail &r, uint16_t bits, uint16_t volts) {
+        const auto one = [&](const Rail &r, uint16_t bits) {
             if (!want) return bus_.pmic_write(static_cast<uint16_t>(r.enable_set + 2u), bits);
-            return voltage(r, volts) && bus_.pmic_write(r.enable_set, bits) &&
+            return voltage(r) && bus_.pmic_write(r.enable_set, bits) &&
                    bus_.pmic_write(static_cast<uint16_t>(r.mode_set + 2u), bits) &&
                    bus_.pmic_update(r.control, kRailLowPower, 0u);
         };
         bool ok = true;
-        if (want || !shared || !on_) ok = one(kVcn33a, kRailABits, volts_.vcn33a);
-        if (radio == Radio::Wifi) ok = one(kVcn33b, kRailBBits, volts_.vcn33b) && ok;
+        if (want || !shared || !on_) ok = one(kVcn33a, kRailABits);
+        if (radio == Radio::Wifi) ok = one(kVcn33b, kRailBBits) && ok;
         if (want) bus_.us(240u);
         return ok;
     }
@@ -572,7 +569,6 @@ template <class Bus> class Power {
                                           {0x394, ~0u, 0x2008}};
 
     Bus &bus_;
-    RailVoltages volts_;
     bool on_ = false;
     uint32_t radios_ = 0u;
     uint32_t wakes_[2] = {};
