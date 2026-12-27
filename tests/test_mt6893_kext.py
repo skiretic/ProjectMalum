@@ -3,6 +3,7 @@
 hardware, the freestanding build and the kernelcache hook."""
 from __future__ import annotations
 
+import os
 import platform
 import re
 import shutil
@@ -18,6 +19,7 @@ KEXT = ROOT / "malum-kext"
 sys.path[:0] = [str(KEXT), str(ROOT / "malum-boot" / "mt6893")]
 
 import build_mt6893_kext as mt  # noqa: E402
+import find_clock_constants as clock  # noqa: E402
 import pack  # noqa: E402
 
 MODES = {"debug": ["-O0", "-g", "-fsanitize=address,undefined", "-fno-sanitize-recover=all"],
@@ -57,6 +59,63 @@ class TestMt6893Kext(unittest.TestCase):
 
     def test_usb_input_next_to_other_data(self) -> None:
         self.run_cpp("mt6893_usb_bounce_test.cpp")
+
+    def test_clock_constants(self) -> None:
+        """With MALUM_DYLD_CACHE=.../dyld_shared_cache_arm64e also against Apple's own pages."""
+        cache = os.environ.get("MALUM_DYLD_CACHE")
+        with tempfile.TemporaryDirectory() as td:
+            args = []
+            table = clock.find(Path(cache)) if cache else []
+            for path in sorted(Path(cache).parent.glob("*.[0-9]*")) if cache else ():
+                data = path.read_bytes()
+                for _, page, digest, _, _ in table:
+                    if clock.page_hash(data[page:page + clock.PAGE].ljust(clock.PAGE, b"\0")) == digest:
+                        out = Path(td) / f"{page:x}"
+                        out.write_bytes(data[page:page + clock.PAGE])
+                        args += [hex(page), str(out)]
+            self.assertEqual(len(args), 2 * len(clock.LIBRARIES) if cache else 0)
+            self.run_cpp("mt6893_clock24_test.cpp", args=tuple(args))
+
+    def test_clock_constants_are_found(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            cache = Path(td) / "cache"
+            table, paths = b"", b""
+            for i, name in enumerate(clock.LIBRARIES):
+                table += struct.pack("<16xQ2I", 0x180000000 + 0x8000 * i, 0x8000, 0x1000 + len(paths))
+                paths += f"/System/Library/{name}\0".encode()
+            main = bytearray(0x2000)
+            struct.pack_into("<2Q", main, 136, 0x200, len(clock.LIBRARIES))
+            main[0x200:0x200 + len(table)], main[0x1000:0x1000 + len(paths)] = table, paths
+            cache.write_bytes(main)
+            text = bytearray(0x8000 * len(clock.LIBRARIES))
+            struct.pack_into("<2I", text, 16, 0x100, 1)
+            struct.pack_into("<3Q", text, 0x100, 0x180000000, len(text), 0)
+            text[0x4510:0x4518], text[0x4558:0x4560] = clock.FREQUENCY, clock.RECIPROCAL
+            text[0x8C04:0x8C0C] = clock.FREQUENCY  # not aligned
+            text[0xCC58:0xCC60] = clock.FREQUENCY
+            part = cache.with_name("cache.01")
+            part.write_bytes(text)
+            self.assertEqual(clock.find(cache), [
+                ("AVFAudio", 0x4000, clock.page_hash(text[0x4000:0x8000]), 0x510, 0x558),
+                ("AudioDSPGraph", 0xC000, clock.page_hash(text[0xC000:0x10000]), 0xC58, clock.NONE)])
+            text[0x5000:0x5008] = clock.FREQUENCY
+            part.write_bytes(text)
+            with self.assertRaises(SystemExit):
+                clock.find(cache)
+
+    def test_page_checks_are_hooked(self) -> None:
+        function, hook = mt.VIRT_BASE + mt.TEXT_EXEC_OFF + 0x1000, mt.VIRT_BASE + 0x2000
+        kc = bytearray(mt.TEXT_EXEC_OFF + 0x2000)
+        calls = [mt.VIRT_BASE + mt.TEXT_EXEC_OFF + at for at in (0, 0x40, 0x44, 0x1004, 0x1FFC)]
+        for va in calls:
+            struct.pack_into("<I", kc, va - mt.VIRT_BASE, mt.enc_bl(va, function))
+        before = bytes(kc)
+        mt.hook_page_checks(kc, function, hook)
+        for va in calls:
+            self.assertEqual(struct.unpack_from("<I", kc, va - mt.VIRT_BASE)[0], mt.enc_bl(va, hook))
+        for wrong in (kc, bytearray(before[:-4]) + bytes(4)):  # done before, a call less
+            with self.assertRaises(RuntimeError):
+                mt.hook_page_checks(wrong, function, hook)
 
     def test_radio_against_model(self) -> None:
         self.run_cpp("mt6893_connsys_test.cpp")

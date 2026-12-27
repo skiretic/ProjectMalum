@@ -44,7 +44,7 @@ from build_malum_kext import (
 from build_rk3588_kext import apply_single_interrupter_patches
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "malum-xlate"))
-from inject_el1_shim import HALT_STRINGS, find_function_by_strings  # noqa: E402
+from inject_el1_shim import HALT_STRINGS, TEXT_EXEC_OFF, TEXT_EXEC_SIZE, find_function_by_strings  # noqa: E402
 
 SOURCES = (
     ("osmetaclass_lock.cpp", "-Oz"),
@@ -57,6 +57,7 @@ SOURCES = (
     ("mt6893_shutdown.cpp", "-Oz"),
     ("mt6893_sd_power.cpp", "-Oz"),
     ("mt6893_msdc.cpp", "-O2"),
+    ("mt6893_clock24.cpp", "-Oz"),
     ("mt6893_ufs.cpp", "-O2"),
     ("mt6893_connsys.cpp", "-Oz"),
     ("mt6893_audio.cpp", "-Oz"),
@@ -107,11 +108,14 @@ VMM_HOOK = "malum_hv_vmm_present_hook"
 ENTRY = "malum_mt6893_before_find_bsd_root"
 MSI_FRAME = "malum_apple_usb_msi_frame"
 HALT_HOOK = "malum_halt_hook"
+VALIDATE, VALIDATE_HOOK, VALIDATE_CALLS = "kpi_cs_validate_hash", "malum_mt6893_cs_validate_hook", 5
 # Functions that XNU does not export: name, strings that only they use, first instructions, address with --synthetic-kpi.
 # reboot_kernel(howto, message) looks at RB_PANIC | RB_QUICK first. halt_all_cpus(reboot) is what hook_halt() changes.
 FOUND_BY_STRINGS = (
     ("kpi_reboot_kernel", (b"syncing disks... \0", b"vfs_unmountall\0"), (0xD503237F, 0xD10203FF), 0xFFFFFE00071F0F00),
     ("kpi_halt_all_cpus", HALT_STRINGS, (0xD503237F,), 0xFFFFFE00071F1000),
+    (VALIDATE, (b"CODE SIGNING: cs_validate_page: mobj %p off 0x%llx: no hash to validate !?\n\0",),
+     (0xD503237F,), 0xFFFFFE00071F1080),
 )
 # Not in gen_vma2_kpi.py, since only this target uses them: (kext name, symbol, hook, address with --synthetic-kpi)
 CONTEXTS = "EjjPN15StandardUSBXHCI26StandardUSBXHCISlotContextEPNS0_30StandardUSBXHCIEndpointContextE"
@@ -254,7 +258,7 @@ def build(out: Path, kc_ref: Path | None, *, parts: tuple[str, ...] = (),
     script.write_text(text.replace("ENTRY(malum_pi5_before_find_bsd_root)", f"ENTRY({ENTRY})"))
     elf = out / "mt6893_kext.elf"
     subprocess.run(["ld.lld", "-T", str(script), "--gc-sections", "-z", "max-page-size=16384", "-u", ENTRY, "-u", MSI_FRAME, "-u", HALT_HOOK,
-                    *(("-u", VMM_HOOK) if BT_PORT_PARTS & set(parts) else ()), *objs, "-o", str(elf)], check=True)
+                    "-u", VALIDATE_HOOK, *(("-u", VMM_HOOK) if BT_PORT_PARTS & set(parts) else ()), *objs, "-o", str(elf)], check=True)
 
     def section(name: str) -> bytes:
         raw = out / f"mt6893_kext{name}.bin"
@@ -324,6 +328,19 @@ def start_hid_early(kc: bytearray) -> int:
     return count
 
 
+def hook_page_checks(kc: bytearray, function: int, hook: int) -> None:
+    """Lead every call of the kernel's check of a signed page through mt6893_clock24.cpp."""
+    calls = []
+    for va in range(VIRT_BASE + TEXT_EXEC_OFF, VIRT_BASE + min(TEXT_EXEC_OFF + TEXT_EXEC_SIZE, len(kc)), 4):
+        insn = struct.unpack_from("<I", kc, va - VIRT_BASE)[0]
+        if insn >> 26 == 0b100101 and (function - va >> 2) & 0x3FFFFFF == insn & 0x3FFFFFF:
+            calls.append(va)
+    if len(calls) != VALIDATE_CALLS:
+        raise RuntimeError(f"expected {VALIDATE_CALLS} calls of the page check, found {len(calls)}")
+    for va in calls:
+        struct.pack_into("<I", kc, va - VIRT_BASE, enc_bl(va, hook))
+
+
 def patch_hook(kc: bytearray, entry_va: int) -> None:
     offset = HOOK_BL_VA - VIRT_BASE
     current = struct.unpack_from("<I", kc, offset)[0]
@@ -385,6 +402,7 @@ def main(argv: list[str] | None = None) -> None:
     ref_symbols, _ = gen_vma2_kpi.load_symbols(args.kc_ref)
     if "_IOFindBSDRoot" not in ref_symbols or enc_bl(HOOK_BL_VA, ref_symbols["_IOFindBSDRoot"]) != HOOK_EXPECTED_INSN:
         raise SystemExit(f"ERROR: {args.kc_ref} is not the kernel version that this script is for")
+    hook_page_checks(kc, syms[VALIDATE], syms[VALIDATE_HOOK])  # before the kext, which calls the function too
     inject_kext_regions(kc, ro, rx, rw, rw_span, rw_va=RW_VA, rw_max=RW_MAX)
     ring = KEXT_RW_VA - VIRT_BASE
     kc[ring:ring + TRACE_RING_BYTES] = SHIM_POLICY.ljust(TRACE_RING_BYTES, b"\0")
