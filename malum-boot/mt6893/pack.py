@@ -385,6 +385,9 @@ def main() -> None:
     ap.add_argument("--ufs-running", action="store_true", help="qemu-ufs: the loader brings up the link, as Linux would")
     ap.add_argument("--pad-test", action="store_true",
                     help="QEMU: feed gamepad, touchscreen and volume keys through the PL011 (tests/mt6893_pad_feed.py)")
+    ap.add_argument("--timer-hz", type=int, metavar="HZ",
+                    help="QEMU: the timer that macOS is told. 13000000 together with -cpu cortex-a55,cntfrq=13000000 is the "
+                         "device's, and shows what assumes Apple's 24 MHz. It has to be what QEMU has (62500000)")
     ap.add_argument("--cores", type=int, choices=range(1, MAX_CORES + 1), metavar="N",
                     help="cores to describe: 8 on the device, all that exist in QEMU (-smp, default 2 there). "
                          "How many of them start is up to --cpus")
@@ -412,6 +415,10 @@ def main() -> None:
     ap.add_argument("--out", type=Path, required=True)
     a = ap.parse_args()
     t = TARGETS[a.target]
+    if a.timer_hz is not None:
+        if a.target == "mt6893" or not 1_000_000 <= a.timer_hz < 1_000_000_000:
+            ap.error("--timer-hz is for the QEMU targets, 1 MHz to 1 GHz")
+        t = replace(t, timer_hz=a.timer_hz)
     if a.ufs_running:
         if a.target != "qemu-ufs":
             ap.error("--ufs-running is for --target qemu-ufs")

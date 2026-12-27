@@ -118,12 +118,15 @@ Give all trust caches of the OS image and the cryptexes at once, they are merged
 environment boots from such a disk in QEMU.
 
 ```bash
-python3 malum-boot/mt6893/pack.py --target qemu-disk --root system --kernel KC --trustcache OS.trustcache \
-  SYSTEMOS.trustcache APPOS.trustcache --out build/work/full-qemu.img
-qemu-system-aarch64 -nic none -M virt,gic-version=3,msi=gicv2m,highmem-ecam=off -cpu cortex-a55 -m 8G -display none \
+python3 malum-boot/mt6893/pack.py --target qemu-disk --timer-hz 13000000 --root system --kernel KC --trustcache OS.trustcache \
+  SYSTEMOS.trustcache APPOS.trustcache --extra-args malum_clock24=1 --out build/work/full-qemu.img
+qemu-system-aarch64 -nic none -M virt,gic-version=3,msi=gicv2m,highmem-ecam=off -cpu cortex-a55,cntfrq=13000000 -m 8G -display none \
   -kernel build/work/full-qemu.img -drive if=none,id=hd0,file=DISK,format=raw,snapshot=on \
   -device virtio-blk-pci,drive=hd0,disable-legacy=on,logical_block_size=4096,physical_block_size=4096
 ```
+
+`--timer-hz` and `cntfrq` give the guest the device's timer; both or neither. QEMU's own 62.5 MHz hides faults of the device, or makes
+others: parts of macOS assume Apple's 24 MHz, see `malum_clock24` in [malum-kext](../../malum-kext/README.md).
 
 This needs the kext (`build_mt6893_kext.py`, before `el1_only.py`): its NVRAM controller, in memory only, publishes the `IONVRAM`
 resource that Apple's services wait for.
