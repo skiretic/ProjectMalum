@@ -51,6 +51,9 @@ if unknown:
 if len(raw) >= CORES_AT + CORES_SIZE and (struct.unpack_from("<Q", raw, CORES_AT)[0] ^ CORES_MAGIC).bit_count() <= 4:
     _, _, _, shift, mask, _, mhz, boot = struct.unpack_from("<8Q", raw, CORES_AT)
     print(f"--- cores: mask {mask:#x}, started by core {boot}, MHz limits {mhz & 0xFFFF},{mhz >> 16 & 0xFFFF},{mhz >> 32 & 0xFFFF}")
+    if (rows := struct.unpack_from("<Q", raw, CORES_AT + 80)[0]) >> 63:  # CH_ROWS
+        print(f"--- clocks: last asked for rows {rows & 0xFF}, {rows >> 8 & 0xFF}, {rows >> 16 & 0xFF}"
+              + (", back at the start rows for good" if rows >> 24 & 1 else ""))
     stages = ("never arrived", "arrived", "interrupts cleared", "clock looked at", "went on to the kernel",
               "REFUSED: its counter differs from the first core's")
     names = "midr mpidr revidr ctr clidr pfr0 pfr1 isar0 isar1 mmfr0 mmfr1 mmfr2".split()
