@@ -387,6 +387,7 @@ nothing outside macOS's partition changed, `ufs_power_cut.py` makes from a log o
 | `malum_display_test` | `0` | MT6893: for so many seconds, show a picture, a moving box and a moving pointer without WindowServer, then print the cost and return to the text console. |
 | `malum_pad` | `0` | `1` turns on the built-in gamepad. |
 | `malum_touch` | `0` | `1` turns on the touchscreen as a digitizer, `2` as a mouse with absolute positions. |
+| `malum_gpu` | `0` | `1` prints the state of the Mali-G77's power and clocks, `2` to `6` bring it up step by step and test it (the steps are at the top of `mt6893_gpu.cpp`). `7` lets WindowServer draw with it, through `mt6893_gpu_client.cpp`; if a step fails, the CPU draws. Needs the device tree node of `pack.py --gpu`, which sets the argument too, and for `7` also `malum_display=1` and `MalumG77Metal.bundle` (`malum-metal/build_g77_metal.py`). Without `malum_display`, `7` is for root's test programs only (`malum-metal/g77/build.sh device`). |
 | `malum_buttons` | `0` | `1` turns on the volume keys. |
 | `malum_rotate` | `0` | How far the picture is turned against landscape, for the gamepad and the touchscreen: `90` is the panel's own portrait picture. |
 | `malum_pad_log`, `malum_touch_log`, `malum_buttons_log` | `0` | `1` prints what is pressed or touched, for tests. |

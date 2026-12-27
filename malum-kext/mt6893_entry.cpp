@@ -115,6 +115,9 @@ void start() noexcept;
 namespace malum::mt6893_pad {
 void start() noexcept;
 } // namespace malum::mt6893_pad
+namespace malum::mt6893_gpu {
+bool start(bool display) noexcept;
+} // namespace malum::mt6893_gpu
 
 extern "C" int malum_mt6893_before_find_bsd_root(char *rootName, unsigned int rootNameSize, uint32_t *rootDev,
                                                  uint32_t *flags) {
@@ -126,10 +129,9 @@ extern "C" int malum_mt6893_before_find_bsd_root(char *rootName, unsigned int ro
         malum::mt6893_safety::start();
         (void)malum::nvram::register_controller();
         (void)malum::mt6893_msdc::register_service();
-        if (malum::mt6893_iomfb::register_service()) {
-            (void)malum::mt6893_accel::register_service();
-            malum::mt6893_clock_identity::start(); /* WindowServer waits for it */
-        }
+        const bool display = malum::mt6893_iomfb::register_service();
+        if (!malum::mt6893_gpu::start(display) && display) (void)malum::mt6893_accel::register_service();
+        if (display) malum::mt6893_clock_identity::start(); /* WindowServer waits for it */
         malum::mt6893_clock24::start();
         (void)malum::mt6893_ufs::register_service();
         malum::mt6893_connsys::start();

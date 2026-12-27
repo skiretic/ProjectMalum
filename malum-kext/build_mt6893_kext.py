@@ -76,6 +76,10 @@ SOURCES = (
     ("mt6893_touch.cpp", "-Oz"),
     ("mt6893_buttons.cpp", "-Oz"),
     ("mt6893_guide.cpp", "-Oz"),
+    ("g77_jm.cpp", "-O2"),
+    ("g77_service.cpp", "-O2"),
+    ("mt6893_gpu.cpp", "-Oz"),
+    ("mt6893_gpu_client.cpp", "-Oz"),
 )
 # --sim-wifi: macOS's side of Wi-Fi with a simulated radio.
 WIFI_SOURCES = tuple((f"wifi_{name}.cpp", "-Oz") for name in (

@@ -3947,7 +3947,11 @@ static nir_def *copy_sign(nir_builder *b, nir_def *mag, nir_def *sgn) {
 /* NIR takes shift counts of 32 bits whatever the size of the value; LLVM's have the value's type.
  * With a 64-bit count, lowering a 64-bit shift compared the count's halves and shifted by count & 31. */
 static nir_def *shift_count(nir_builder *b, nir_def *n) {
+#ifdef MALUM_G77_METAL
+    return nir_u2u32(b, n);
+#else
     return n->bit_size == 64 ? nir_u2u32(b, n) : n; /* V3D's compiler widens 8 and 16 bits itself */
+#endif
 }
 
 /* sinh, cosh, tanh from exp2. Near 0, where the difference of the two exponentials would cancel,

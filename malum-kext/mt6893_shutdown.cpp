@@ -42,6 +42,10 @@ bool quiesce_bluetooth() noexcept;
 }
 #endif
 
+namespace malum::mt6893_gpu {
+bool quiesce(uint32_t wait_ms) noexcept;
+}
+
 namespace malum::mt6893_shutdown {
 namespace {
 
@@ -93,11 +97,12 @@ void stop_devices() noexcept {
         klog("[MT6893-STOP] Bluetooth's DMA DOES NOT STOP\n");
 #endif
     const bool usb = step([] { return mt6893_usb::quiesce(); });
+    const bool gpu = step([] { return mt6893_gpu::quiesce(500u); });
     const bool amplifiers = step([] { return mt6893_safety::amplifiers_off(200u); });
     const bool touch = step([] { return mt6893_touch::quiesce(200u); });
-    klog("[MT6893-STOP] microSD %s, UFS %s, USB %s, amplifiers %s, touchscreen %s, after %llu ms\n",
+    klog("[MT6893-STOP] microSD %s, UFS %s, USB %s, GPU %s, amplifiers %s, touchscreen %s, after %llu ms\n",
          card ? "idle" : "NOT IDLE", ufs ? "idle" : "NOT IDLE", usb ? "stopped" : "NOT STOPPED",
-         amplifiers ? "off" : "NOT CONFIRMED OFF", touch ? "stopped" : "NOT STOPPED",
+         gpu ? "stopped" : "NOT STOPPED", amplifiers ? "off" : "NOT CONFIRMED OFF", touch ? "stopped" : "NOT STOPPED",
          (now_usec() - start) / 1000u);
     kpi_IOSleep(kConsoleMs);
     __atomic_store_n(&g_stopped, true, __ATOMIC_RELEASE);
