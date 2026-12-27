@@ -4,6 +4,10 @@
 // The caller serialises all calls with a lock that may sleep. The hardware and what its interrupts write are behind
 // a second one, a spin lock: Platform's, which the service takes for a moment at a time, never around the
 // allocation or cache maintenance of a buffer. The interrupt handler holds it when it calls Gpu.
+//
+// Every owner has a GPU address space of its own: it cannot reach another one's memory, and its faults end only its own jobs.
+// The hardware has 8 at a time. An owner gets one with its first job; the one that has been idle longest gives its own back.
+// The desktop's owner keeps address space 0, and room in the queue and among the buffers.
 #pragma once
 #include "g77_jm.hpp"
 #include "v3d_jobs.h"
@@ -32,11 +36,15 @@ enum class Result { Ok, BadArgument, NotFound, NoMemory, Busy, Offline, Unsuppor
 
 class Service : public Events {
   public:
-    static constexpr u32 Buffers = 4096, Depth = 48;
+    static constexpr u32 Buffers = 8192, Depth = 48, Spaces = 64;
+    // What others leave to the desktop, and how many jobs one of them can have waiting.
+    static constexpr u32 DesktopBuffers = 2048, OtherTables = 1024 /* table pages */, DesktopDepth = 16, OwnerDepth = 16;
+    static constexpr u32 OwnerFailures = 8; // an owner with so many failed jobs gets no more; the desktop's are counted only
 
     Service(Gpu &gpu, Platform &platform) : gpu_(gpu), platform_(platform) {}
     bool start(); // the GPU has started
     void stop();
+    void desktop(u64 owner); // before its first buffer
 
     Result create(u64 bytes, u64 owner, u32 &handle, u32 &va);
     // Memory of somebody else (a surface). Offline: the GPU may still reach it, so it must never be given back.
@@ -71,6 +79,9 @@ class Service : public Events {
     bool work_to_collect() const;
     bool busy() const { return completed_ < submitted_; }
     u64 failed() const { return failed_; } // jobs since the start
+    u64 desktop_failed() const { return desktop_failed_; } // the desktop's, by their own fault
+    u32 spaces() const { return live_spaces_; }
+    u32 moves() const { return moves_; } // how often an address space was taken from one owner for another
 
     // Events, from Gpu's calls, so under the spin lock and also in the interrupt: they only take notes
     void job_finished(Slot slot, u32 number, void *cookie, u32 status) override;
@@ -83,38 +94,73 @@ class Service : public Events {
         ~GpuLock() { p.unlock_gpu(); }
         GpuLock(const GpuLock &) = delete;
     };
-    bool flush(u64 va, u64 bytes, bool new_only = false); // false: the GPU may still reach the memory
+    static constexpr u32 Hardware = 16, None = ~0u;
+    struct Tables final : TableMemory { // for the others: they must not use up what the desktop needs
+        TableMemory &memory;
+        u32 used = 0;
+        explicit Tables(TableMemory &m) : memory(m) {}
+        u64 alloc() override {
+            const u64 pa = used < OtherTables ? memory.alloc() : 0;
+            used += pa != 0;
+            return pa;
+        }
+        void free(u64 pa) override {
+            used--;
+            memory.free(pa);
+        }
+        u64 *at(u64 pa) override { return memory.at(pa); }
+        void clean(u64 *entry, size_t count) override { memory.clean(entry, count); }
+    };
+    struct Space {
+        PageTable table;
+        u64 owner, used; // used: when it last had a job, by job number
+        u32 as, buffers, jobs, failures; // as: None while it is not in the hardware
+        bool live, leaving, desktop;     // leaving: its owner has gone, but jobs still run
+    };
+    bool flush(const Space &s, u64 va, u64 bytes, bool new_only = false); // false: the GPU may still reach the memory
+    Space *space(u64 owner, bool create);
+    bool enter(Space &s); // into the hardware; false: all are busy
+    bool leave(Space &s); // out of it; false: the GPU may still use its table
+    void drop(Space &s);  // if nothing needs it any more
+    bool is_desktop(u64 owner) const;
     struct Buffer {
         Pages pages;
         u64 owner;
         u32 va;
-        u32 uses;
+        u32 uses, space;
         bool live, dying, adopted, mapped;
     };
     struct Work {
         u64 number;
         u32 count, handles[MALUM_JOB_BUFFERS], left; // left: hardware jobs that have not ended
+        u32 space, as;
         u32 status;
         bool sync, marks_reads;
     };
-    Result insert(const Pages &pages, u64 owner, bool adopted, u32 &handle, u32 &va);
+    Result insert(const Pages &pages, Space &s, bool adopted, u32 &handle, u32 &va);
     void remove(u32 index);
     Buffer *find(u32 handle, u64 owner);
-    u32 place(u64 bytes) const;
+    u32 place(u32 space, u64 bytes) const;
     Result begin(const u32 *handles, u32 count, u32 flags, u64 owner, Work *&w);
     void finish(Work &w);
 
     Gpu &gpu_;
     Platform &platform_;
-    PageTable table_;
+    Tables tables_{platform_};
+    Space spaces_[Spaces] = {};
+    Space *in_[Hardware] = {}; // by hardware address space
+    u64 desktops_[4] = {};
+    u32 live_spaces_ = 0, moves_ = 0, foreign_buffers_ = 0, foreign_jobs_ = 0; // foreign: not the desktop's
     Buffer buffers_[Buffers] = {};
-    u16 order_[Buffers] = {}; // live buffers by address
+    u16 order_[Buffers] = {}; // live buffers by space, then by address
     u32 live_ = 0, lost_ = 0;
     Work work_[Depth] = {}; // work number n is in entry n % Depth
     u32 last_[Slots] = {}; // what submit() of the GPU returned: the slots do not wait for one another by themselves
-    u64 submitted_ = 0, completed_ = 0, failed_last_ = 0, failed_ = 0;
-    u64 fault_address_ = 0; // from here on: under the spin lock, as is Work's left and status
-    bool fault_seen_ = false;
+    u64 submitted_ = 0, completed_ = 0, failed_last_ = 0, failed_ = 0, desktop_failed_ = 0;
+    struct {
+        u64 address;
+        bool seen;
+    } faults_[Hardware] = {}; // from here on: under the spin lock, as is Work's left and status
     Failure failures_[8] = {};
     u32 failure_next_ = 0;
 };
