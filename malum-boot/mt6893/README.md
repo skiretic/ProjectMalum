@@ -100,7 +100,8 @@ picture of 1334x750 in RAM instead, and `screen.c` copies it: pixel (x, y) goes 
 bottom. `--screen pattern` leaves up a landscape test picture: an arrow that points up, red top left, green top right,
 blue bottom left, yellow bottom right. `--screen off` does not touch the display. QEMU has the same picture and panel in
 its memory.
-`--backlight LEVEL` (0 to 255) sets the brightness in the loader; without it, it stays as it was.
+`--backlight LEVEL` (0 to 255) sets the brightness in the loader; without it, it stays as it was. `--from-bootloader` is for a
+start without Linux before it (not run yet).
 
 ## Starting from a disk
 
