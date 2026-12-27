@@ -5,7 +5,7 @@ usage: el1_only.py IN OUT   (IN: inject_el1_shim.py --mpidr-16bit output)
 
 On the MT6893 the vendor hypervisor holds EL2, so whatever malum_el2.c does by trapping has to be in the
 kernel itself:
-  - HVC calls branch to cave.S.
+  - HVC calls branch to cave.S. PSCI CPU_ON goes to the firmware from there (secondary.c).
   - Apple's implementation-defined registers read as 0 and ignore writes, as in the EL2 stub. Without
     HCR_EL2.TIDCP they are undefined at EL1, or belong to the Cortex core and could trap to EL3.
   - Interrupt group 0 is left alone where the firmware owns it (GICD_CTLR.DS = 0). Touching it hangs the core in EL3.
@@ -34,6 +34,14 @@ KERNEL_TEXT = (0xFFFFFE0009F00000, 0xFFFFFE000A8AC000)  # com.apple.kernel's par
 HVC, SMC, NOP, MOV_X0_0 = 0xD4000002, 0xD4000003, 0xD503201F, 0xD2800000
 PACIBSP = 0xD503237F  # a hint: does nothing on these cores
 PROC_SELFPID_VA, PROC_SELFNAME_VA = 0xFFFFFE000A50F318, 0xFFFFFE000A50FD1C  # for message.c
+# For secondary.c: LowResetVectorBase, ResetHandlerData, const_boot_args, the boot page tables, cpu_ttep. The same as in
+# malum_el2.c's el2_flush_xnu_smp_handoff().
+SMP_SYMBOLS = {"low_reset_vector": 0xFFFFFE0009F08000, "reset_handler_data": 0xFFFFFE000789C000,
+               "kernel_boot_args": 0xFFFFFE00078B0C48, "kernel_boot_tables": 0xFFFFFE00078B0000,
+               "kernel_ttep": 0xFFFFFE000793C000}
+# The end of the data region that --trace uses for its ring: a counter for each core, 64 bytes apart, and one address.
+CORE_DATA_VA, CORE_DATA_SIZE = 0xFFFFFE000AD91E00, 0x200
+SMP_SYMBOLS |= {"core_switches": CORE_DATA_VA, "g_cores_va": CORE_DATA_VA + 0x1F8}
 ML_IO_MAP_VA, PANIC_VA = 0xFFFFFE000A0E6298, 0xFFFFFE000A87D194
 SWITCH_VA = 0xFFFFFE000A0EA784  # machine_switch_context
 # cons_ops[] at 0xfffffe00078b0400 has serial_putc_options, one branch to its body, and vcputc_options.
@@ -96,6 +104,7 @@ def build_cave(symbols: dict[str, int] | None = None, wrap: bool = False) -> tup
                         f"-Wl,--defsym=proc_selfpid={PROC_SELFPID_VA:#x}",
                         f"-Wl,--defsym=proc_selfname={PROC_SELFNAME_VA:#x}",
                         f"-Wa,--defsym,TRACE_WRAP={int(wrap)}", str(HERE / "cave.S"), str(HERE / "message.c"),
+                        str(HERE / "secondary.c"), *[f"-Wl,--defsym={k}={v:#x}" for k, v in SMP_SYMBOLS.items()],
                         *([str(HERE / "trace.S")] if symbols else []),
                         *[f"-Wl,--defsym={k}={v:#x}" for k, v in (symbols or {}).items()], "-o", str(elf)], check=True)
         sections = subprocess.run([prefix + "readelf", "-SW", str(elf)], check=True, capture_output=True, text=True).stdout
@@ -133,6 +142,8 @@ def patch(kc: bytearray, trace: bool = False, trace_calls: Sequence[tuple[int, i
     cave, syms = build_cave(trace_symbols(kc) if trace else None, trace_last or bool(trace_calls or trace_entries))
     if any(kc[off(CAVE_VA):off(CAVE_VA) + CAVE_MAX]) and kc[off(CAVE_VA):off(CAVE_VA) + 4] == cave[:4]:
         raise RuntimeError("this kernelcache already has the EL1-only patches")
+    if any(kc[off(CORE_DATA_VA):off(CORE_DATA_VA) + CORE_DATA_SIZE]):
+        raise RuntimeError(f"the data for the cores at {CORE_DATA_VA:#x} is in use")
     code, at = bytearray(cave), CAVE_VA + len(cave)
     counts = {"hvc": 0, "sysreg": 0}
     lo, hi = KERNEL_TEXT
