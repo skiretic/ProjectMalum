@@ -166,7 +166,8 @@ struct Card {
     uint64_t stopped_us = 0u;
 } g_card;
 /* What the card and the board can do. */
-bool g_offers_1v8, g_offers_ddr, g_switch_fails;
+bool g_offers_1v8, g_offers_ddr, g_switch_fails, g_no_switch;
+uint32_t g_silent_delays; /* here it is damaged, and no CRC error tells */
 uint32_t g_good_delays;   /* bit n: DDR50 data arrives intact at receive delay n */
 uint32_t g_ddr_bad_after; /* so many DDR50 transfers work, then none */
 uint32_t g_other_card;    /* the next card to be powered has another serial number */
@@ -341,7 +342,7 @@ void execute(uint32_t raw) {
         return raise(kIntCmdReady);
     case 11u:
         CHECK(raw == 0x4000008Bu && arg == 0u && g_offers_1v8 && !g_card.at_1v8 && g_card.state == 0u);
-        g_card.switching = 1u;
+        g_card.switching = g_no_switch ? 0u : 1u;
         return answer(status);
     case 2u:
         g_resp[3] = 0x03534453u; /* SanDisk, "SD", "SD128", 8.0 */
@@ -482,6 +483,8 @@ void run_dma() {
     const uint64_t at = static_cast<uint64_t>(g_card.read_at) * 512u;
     if (g_pending == 17u || g_pending == 18u) {
         std::memcpy(data, &g_media.at(at), bytes);
+        if (g_card.ddr && ((g_silent_delays >> ((g_plain[kMsdcTopPhys] >> 7) & 31u)) & 1u))
+            data[bytes / 2u] ^= 4u;
         CHECK(at + bytes <= g_media.size());
         if (g_pending == 17u) g_card.state = 4u;
     } else if (g_pending == 24u || g_pending == 25u) {
@@ -623,7 +626,8 @@ void reset() {
     g_ldo[kLdo5Voltage] = 0x70u;
     g_card = {};
     g_offers_1v8 = g_offers_ddr = true;
-    g_switch_fails = false;
+    g_switch_fails = g_no_switch = false;
+    g_silent_delays = 0u;
     g_good_delays = ~0u;
     g_ddr_bad_after = g_other_card = 0u;
     std::memset(g_msdc, 0, sizeof(g_msdc));
@@ -1493,6 +1497,9 @@ void test_ddr50() {
     slow("no safe receive delay", [] { g_good_delays = ~1u; });
     slow("offers no DDR50", [] { g_offers_ddr = false; });
     slow("the switch to 1.8 V failed", [] { g_switch_fails = true; });
+    slow("the switch to 1.8 V failed", [] { g_no_switch = true; });
+    slow("no safe receive delay", [] { g_silent_delays = ~0u; });
+    CHECK(start([] { g_silent_delays = 0xFFF00000u; }) && logged("receive delay 6 of a window of 20"));
     slow("setup failed", [] { g_ddr_bad_after = 34u; });
     /* A card without 1.8 V: High Speed at once. */
     CHECK(start([] { g_offers_1v8 = false; }) && g_card.power_cycles == 1u &&
