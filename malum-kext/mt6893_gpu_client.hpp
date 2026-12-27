@@ -23,6 +23,8 @@ void accelerator_interrupt() noexcept;
 void accelerator_account(uint64_t entered) noexcept;
 /* What the last `us` cost, in the log. */
 void report_load(uint64_t us, uint64_t pictures) noexcept;
+/* The GPU's clock now; 0: unknown (mt6893_gpu.cpp). */
+uint32_t clock_khz() noexcept;
 /* For the halt: takes no more jobs, and waits for those it has. False: some are still running. */
 bool drain_accelerator(uint32_t wait_ms) noexcept;
 

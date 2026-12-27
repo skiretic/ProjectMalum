@@ -141,7 +141,7 @@ struct Accelerator {
         u64 seen, any_us, vertex_us, fragment_us, held_us, longest_us;
         bool vertex, fragment;
     } load{}; /* under the GPU's lock */
-    u64 jobs_told = 0;
+    u64 jobs_told = 0, failed_told = 0;
 
     explicit Accelerator(const ClientHardware &h) : hardware(h), service(*h.gpu, memory) {
         memory.spin = h.lock;
@@ -439,6 +439,12 @@ IOReturn client_method(void *self, uint32_t method, IOExternalMethodArguments *a
             a.scalarOutput[i] = words[i];
         return result;
     }
+    case MALUM_COUNT_DRAWS: { /* for the load report; about once a second */
+        if (count != load_log::kDraws) return kIOReturnBadArgument;
+        const uint64_t draws[load_log::kDraws] = {in[0], in[1], in[2], in[3]};
+        load_log::count_draws(draws);
+        return kIOReturnSuccess;
+    }
     case MALUM_ENABLE_DISPLAY_SWAPS: /* version 2 -> 2: SwapSubmit names the surface to show */
         if (count != 1u || !a.scalarOutput || a.scalarOutputCount < 1u) return kIOReturnBadArgument;
         if (in[0] != 2u) return kIOReturnUnsupported;
@@ -585,6 +591,9 @@ void report_load(uint64_t us, uint64_t pictures) noexcept {
     add(", longest ", load.longest_us);
     klog("[MT6893-GPU] %s\n", t.get());
     load_log::keep(t.get());
+    const u64 failed = g->service.failed();
+    load_log::count_gpu(load.any_us, jobs, failed - g->failed_told);
+    g->failed_told = failed;
 }
 
 bool drain_accelerator(uint32_t wait_ms) noexcept {

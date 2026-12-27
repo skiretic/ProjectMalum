@@ -60,7 +60,7 @@ backend() { # options
   cc v3d_device "$MM/v3d/mfv3d_device.c" $SAN -w -DMALUM_G77_METAL
   cc iokit "$MM/v3d/mfv3d_iokit.c" $SAN -w -DMALUM_G77_METAL
   cc offline "$MM/v3d/mfv3d_offline.c" $SAN -w
-  cc mfws "$MM/compositor/mfws.c" $SAN -w
+  cc mfws "$MM/compositor/mfws.c" $SAN -w -DMALUM_G77_METAL
   cc pan_blend "$M/src/panfrost/lib/pan_blend.c" -w "$@"
 }
 simulator() {
@@ -103,7 +103,7 @@ for t; do
   compositor | frame)
     [ -n "$done_backend" ] || { backend; simulator; }; done_backend=1
     if [ $t = frame ]; then s="$T/frame.c"; else s="$ROOT/tests/graphics/test_mfws.c"; fi
-    cc "test_$t" "$s" $SAN -w -I"$ROOT/tests/graphics"
+    cc "test_$t" "$s" $SAN -w -DMALUM_G77_METAL -I"$ROOT/tests/graphics"
     link $t $(objects "test_$t" "${BACKEND[@]}" "${GPU[@]}") "${LIBS[@]}" -framework IOKit -framework CoreFoundation ;;
   kernels)
     [ -n "$done_backend" ] || { backend; simulator; }; done_backend=1
@@ -112,7 +112,7 @@ for t; do
   device)
     ( SAN= ; backend; for f in frame compositor; do
       if [ $f = frame ]; then s="$T/frame.c"; else s="$ROOT/tests/graphics/test_mfws.c"; fi
-      cc "test_$f" "$s" -w -I"$ROOT/tests/graphics"
+      cc "test_$f" "$s" -w -DMALUM_G77_METAL -I"$ROOT/tests/graphics"
       link "device-$f" $(objects "test_$f" "${BACKEND[@]}") "${LIBS[@]}" -framework IOKit -framework CoreFoundation
       codesign -f -s - "$O/device-$f"
     done ); done_backend= ;;

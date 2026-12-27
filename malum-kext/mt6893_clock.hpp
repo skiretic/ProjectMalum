@@ -26,6 +26,8 @@ struct State {
     uint32_t settled_ms; /* for how long nothing has changed */
 };
 State state() noexcept;
+/* The clocks that the firmware reports now, by cluster. False: unknown, or simulated. */
+bool now_mhz(uint32_t (&mhz)[3]) noexcept;
 /* Clusters that may leave their start rows, one bit each. All of them, unless somebody says otherwise. */
 void allow(uint32_t clusters) noexcept;
 

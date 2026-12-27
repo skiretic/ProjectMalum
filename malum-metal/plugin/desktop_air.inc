@@ -595,6 +595,23 @@ static MalumByteRange rv_ptr_reads(uint64_t off, uint64_t c, uint64_t v, uint64_
     *tail = !malum_affine_end(c, v, i, sh, lim, V, I, &end);
     return *tail ? malum_range_clip(off, len, len) : malum_range_clip(off, malum_sat_add(off, end), len);
 }
+/* The Mali-G77's load report names WindowServer's draws by the path they took: gRvStat* of a picture, sent about once a
+ * second. A kernel that does not know the call is not asked again. Under the lock that guards gRvStat*. */
+static void rv_count_draws(void) {
+    static uint64_t sum[4], declined, last;
+    static int off;
+    if (off || !gDev.conn) return;
+    sum[0] += gRvStatDraws - gRvStatCpu;
+    sum[1] += gRvStatCpu;
+    sum[2] += gRvStatSkips;
+    const uint64_t now = rv_uptime_ns();
+    if (now - last < 1000000000u) return;
+    last = now;
+    sum[3] = gRvAirStat.declined - declined;
+    declined = gRvAirStat.declined;
+    off = IOConnectCallScalarMethod(gDev.conn, MALUM_COUNT_DRAWS, sum, 4u, NULL, NULL) != KERN_SUCCESS;
+    memset(sum, 0, sizeof(sum));
+}
 static void rv_ws_air_decline(MalumV3DRenderPipelineState *pso, const char *why) {
     static int sLogs = 0;
     RvWsAir *w = (RvWsAir *)pso->_rvAir;

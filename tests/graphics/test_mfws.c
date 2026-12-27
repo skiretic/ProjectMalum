@@ -1034,6 +1034,77 @@ test_clearfold_synctrack(uint32_t conn, struct mf_offline *off)
    g_fail += fails;
 }
 
+#ifdef MALUM_G77_METAL
+/* Surfaces as tall or wide as the plug-in makes them: a list is one, as tall as all of its rows. Rectangles near both ends
+ * and in the middle, then a small target that samples the far end. */
+static void
+test_tall(uint32_t conn)
+{
+   static const struct { uint32_t w, h; } size[] = { { 960, 9000 }, { 64, 16384 }, { 16384, 64 } };
+   struct mf_bo *small = mf_bo_create(&g_dev, 64 * 4 * 64, "tall_small");
+   int fails = 0;
+   for (unsigned k = 0; k < sizeof(size) / sizeof(size[0]); k++) {
+      const uint32_t w = size[k].w, h = size[k].h, bg = 0xff203040u, red = 0xffff0000u;
+      struct mf_bo *b = mf_bo_create(&g_dev, w * 4 * h, "tall");
+      if (!b || !small) {
+         printf("FAIL tall: no memory\n");
+         g_fail++;
+         return;
+      }
+      uint32_t *px = b->map, *sp = small->map;
+      for (uint32_t i = 0; i < w * h; i++)
+         px[i] = bg;
+      const struct mfws_surface dst = surf(b, w, h, w * 4, 4), sd = surf(small, 64, 64, 256, 4);
+      const float c[4] = { 1, 0, 0, 1 };
+      const uint32_t at[4][2] = { { 0, 0 }, { (w - 32) / 2, (h - 32) / 2 }, { w - 32, h - 33 }, { w - 40, h - 72 < h ? h - 72 : 0 } };
+      for (unsigned i = 0; i < 4; i++) {
+         struct mfws_vertex v[4];
+         struct mfws_draw d;
+         rect(v, at[i][0], at[i][1], at[i][0] + 32, at[i][1] + 32, 0, 0, 0, 0, c);
+         memset(&d, 0, sizeof(d));
+         d.dst = dst; d.fs = MFWS_FS_COLOR; d.clip_x1 = w; d.clip_y1 = h; d.verts = v; d.count = 4; d.strip = 1;
+         if (!mfws_draw(conn, &d)) {
+            printf("FAIL tall: %ux%u declined\n", w, h);
+            fails++;
+         }
+      }
+      mfws_flush();
+      uint32_t bad = 0;
+      for (uint32_t y = 0; y < h; y++)
+         for (uint32_t x = 0; x < w; x++) {
+            bool in = false;
+            for (unsigned i = 0; i < 4; i++)
+               in |= x - at[i][0] < 32 && y - at[i][1] < 32;
+            bad += px[y * w + x] != (in ? red : bg);
+         }
+      /* the last 64x64 pixels, one to one */
+      const float white[4] = { 1, 1, 1, 1 };
+      struct mfws_vertex v[4];
+      struct mfws_draw d;
+      rect(v, 0, 0, 64, 64, w - 64, h - 64, w, h, white);
+      memset(&d, 0, sizeof(d));
+      d.dst = sd; d.fs = MFWS_FS_TEX; d.blend = 1; d.clip_x1 = 64; d.clip_y1 = 64; d.verts = v; d.count = 4; d.strip = 1;
+      d.tex[0] = dst;
+      if (!mfws_draw(conn, &d)) {
+         printf("FAIL tall: sampling %ux%u declined\n", w, h);
+         fails++;
+      }
+      mfws_flush();
+      uint32_t wrong = 0;
+      for (uint32_t y = 0; y < 64; y++)
+         for (uint32_t x = 0; x < 64; x++)
+            wrong += sp[y * 64 + x] != px[(h - 64 + y) * w + w - 64 + x];
+      if (bad || wrong) {
+         printf("FAIL tall: %ux%u, %u pixels wrong, %u sampled wrong\n", w, h, bad, wrong);
+         fails++;
+      }
+      mf_bo_destroy(&g_dev, b);
+   }
+   if (!fails) printf("tall: 3 sizes up to 16384 drawn and sampled\n");
+   g_fail += fails;
+}
+#endif
+
 /* mfws_submit_pending (ws-unwait): everything an AIR pass may depend on is submitted, the held
  * clear included, in the same jobs mfws_flush would make; a later flush has nothing left to do. */
 static void test_submit_pending(uint32_t conn, struct mf_offline *off) {
@@ -1391,6 +1462,10 @@ main(int argc, char **argv)
    if (hw && argc > 2 && !strcmp(argv[2], "--coverage")) return coverage_test(conn, 1);
    if (hw && argc > 2 && !strcmp(argv[2], "--short")) return short_draws(conn, 1);
    if (!hw && coverage_test(conn, 0)) return 1;
+#ifdef MALUM_G77_METAL
+   if (hw) test_tall(conn);
+   if (hw && argc > 2 && !strcmp(argv[2], "--tall")) return g_fail != 0;
+#endif
    struct mf_bo *target = mf_bo_create(&g_dev, W * 4 * H, "target");
    struct mf_bo *tex = mf_bo_create(&g_dev, TW * 4 * TH, "tex");
    struct mf_bo *mask = mf_bo_create(&g_dev, TW * TH, "mask");
