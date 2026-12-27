@@ -1,4 +1,4 @@
-/* The Retroid Pocket 4 Pro's touchscreen as a one-finger HID digitizer for macOS (mt6893_touch_proto.hpp).
+/* The Retroid Pocket 4 Pro's touchscreen as a one-finger HID pointer for macOS (mt6893_touch_proto.hpp).
  *
  * A thread looks every 8 ms, without bus traffic, whether the chip has signalled a frame, and reads one over I2C0 then,
  * while a finger is down, and ten times a second in any case. No interrupt: the chip's line ends at the pin interrupt
@@ -8,8 +8,8 @@
  * chip's supply (a regulator behind I2C5, always on there), the I2C clock source and bus timing (100 kHz), the function
  * and strength of the bus's pins. Only the bytes of write_allowed() are ever sent to the chip.
  *
- * Boot-args: malum_touch=1 turns it on, malum_touch=2 as well, but it then reports a mouse with absolute positions instead of a
- * digitizer, malum_rotate as for the gamepad, malum_touch_log=1 prints touches, for tests: without it none is ever
+ * Boot-args: malum_touch=1 turns it on, as a mouse with absolute positions (2 is the same). malum_touch=3 reports a digitizer
+ * instead: taps do not click in macOS's desktop then, and the pointer disappears. malum_rotate as for the gamepad, malum_touch_log=1 prints touches, for tests: without it none is ever
  * logged.
  *
  * I2C register facts from Linux: i2c-mt65xx.c (MT8192 layout), mtk-eint.c, clk-mt6893-infra_ao.c, the device tree. */
@@ -359,7 +359,7 @@ void run(uint32_t quarters, bool log) noexcept {
 
 void drive() noexcept {
     const uint32_t quarters = mt6893_hid::picture_quarters();
-    const bool tablet = mt6893_hid::number_arg("malum_touch", 0) == 2;
+    const bool tablet = mt6893_hid::number_arg("malum_touch", 0) != 3;
     if (!g_test_source) {
         klog("[MT6893-TOUCH] switching on I2C0\n"); /* the last line if that hangs */
         if (!g_pins.open() || !g_bus.open() || !start_chip()) {
