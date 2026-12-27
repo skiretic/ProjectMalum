@@ -1,4 +1,5 @@
-/* Runs the NIR that the Valhall code generator gets, four invocations (a quad) at a time. */
+/* Runs the NIR that the Valhall code generator gets, up to 16 invocations at a time: a warp of vertices or of a kernel, or the four of a
+ * quad. */
 #ifndef NIR_EXEC_H
 #define NIR_EXEC_H
 #include <stdbool.h>
@@ -8,7 +9,7 @@
 extern "C" {
 #endif
 struct nir_shader;
-enum { NX_LANES = 4 };
+enum { NX_LANES = 16, NX_QUAD = 4 };
 
 /* What surrounds the shader. Memory accesses return false when they fault. */
 struct nx_env {
@@ -18,6 +19,12 @@ struct nx_env {
     uint32_t vertex[NX_LANES], instance[NX_LANES], outputs; /* vertex: 1 position, 4 varyings */
     uint32_t pixel_x[NX_LANES], pixel_y[NX_LANES];
     bool front;
+    /* kernels */
+    uint32_t local[NX_LANES][3], global[NX_LANES][3], group[3], subgroup[NX_LANES];
+    uint32_t shared_bytes;
+    uint64_t shared;            /* address of the workgroup's memory */
+    void (*barrier)(void *ctx); /* returns when all of the workgroup came here */
+    void *values;               /* nx_values() bytes of its own if quads take turns; else NULL */
     bool (*load)(void *ctx, uint64_t va, void *to, uint32_t bytes);
     bool (*store)(void *ctx, uint64_t va, const void *from, uint32_t bytes);
     bool (*buffer)(void *ctx, uint32_t handle, uint64_t *va, uint64_t *bytes); /* resource table look-up */
@@ -37,8 +44,10 @@ struct nx_program *nx_load(const void *serialized, size_t bytes);
 void nx_destroy(struct nx_program *p);
 bool nx_reads_tile(const struct nx_program *p);
 bool nx_discards(const struct nx_program *p);
+bool nx_has_barrier(const struct nx_program *p);
+size_t nx_values(const struct nx_program *p);
 const char *nx_name(const struct nx_program *p);
-/* 'live': invocations with effects; the others only help with derivatives. False: a fault, or something
+/* 'live': invocations with effects. In a fragment shader the rest of the quad helps with derivatives. False: a fault, or something
  * unknown (then error is set) */
 bool nx_run(struct nx_program *p, struct nx_env *e, uint32_t live);
 extern __thread uint64_t nx_instructions; /* run by this thread */

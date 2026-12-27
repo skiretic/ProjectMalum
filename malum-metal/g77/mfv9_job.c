@@ -377,7 +377,13 @@ bool mf_job_draw(struct mf_job *job, const struct mf_draw *d) {
     struct draw_state s = {.job = job, .draw = d};
     uint32_t va, depth;
     s.resources = resources(job, d);
-    g77_no_local_storage(take(&job->indirect, 32, 64, &va));
+    uint32_t *storage = take(&job->indirect, 32, 64, &va);
+    g77_no_local_storage(storage);
+    if (fp->p.tls_size) {
+        struct mf_bo *stack = mfv9_stack(job->dev, fp->p.tls_size, storage);
+        if (!stack) return false;
+        mf_job_add_bo(job, stack);
+    }
     s.storage = va;
     g77_no_depth(take(&job->indirect, 32, 32, &depth));
     struct g77_draw g = {

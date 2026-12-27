@@ -177,8 +177,16 @@ Result Service::submit(const MalumQueuedCl &q, u64 owner, u64 &number) {
     if (draws && !(vertex = gpu_.submit(Vertex, {.chain = q.cl.bcl_start, .cookie = w}))) {
         job_finished(Vertex, 0, w, Terminated);
         job_finished(Fragment, 0, w, Terminated);
-    } else if (!gpu_.submit(Fragment, {.chain = q.cl.rcl_start, .after_slot = Vertex, .after = vertex, .cookie = w})) {
-        job_finished(Fragment, 0, w, Terminated);
+    } else {
+        if (vertex) last_[Vertex] = vertex;
+        // Without draws it still comes after the kernels that were sent before.
+        const u32 fragment = gpu_.submit(Fragment, {.chain = q.cl.rcl_start,
+                                                    .after_slot = Vertex,
+                                                    .after = last_[Vertex],
+                                                    .only_order = !vertex,
+                                                    .cookie = w});
+        if (fragment) last_[Fragment] = fragment;
+        else job_finished(Fragment, 0, w, Terminated);
     }
     return Result::Ok;
 }
@@ -193,7 +201,11 @@ Result Service::submit(const MalumQueuedCsd &q, u64 owner, u64 &number) {
     number = ++submitted_;
     GpuLock l(platform_);
     w->left = 1;
-    if (!gpu_.submit(Vertex, {.chain = q.csd.cfg[0], .cookie = w})) job_finished(Vertex, 0, w, Terminated);
+    // A kernel may read what was drawn before.
+    const u32 kernel = gpu_.submit(Vertex, {.chain = q.csd.cfg[0], .after_slot = Fragment, .after = last_[Fragment],
+                                            .only_order = true, .cookie = w});
+    if (kernel) last_[Vertex] = kernel;
+    else job_finished(Vertex, 0, w, Terminated);
     return Result::Ok;
 }
 

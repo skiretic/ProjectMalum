@@ -6,8 +6,10 @@
 #include <atomic>
 #include <cmath>
 #include <cstdarg>
+#include <memory>
 #include <optional>
 #include <thread>
+#include <utility>
 
 namespace g77 {
 namespace {
@@ -43,6 +45,8 @@ struct Stage {
     unsigned table_count = 0;
     u32 attribute_offset = 0;
     char error[256] = "";
+    u64 shared = 0; // workgroup memory
+    u32 shared_bytes = 0, shared_instances = 0;
     explicit Stage(SoftGpu &gpu) : g(gpu) {}
 
     bool open(const u32 *env, unsigned want_stage) {
@@ -57,7 +61,18 @@ struct Stage {
         CHECK(bits(spd, 0, 0, 4) == 8 && bits(spd, 0, 4, 4) == want_stage, "shader program: %08x", spd[0]);
         CHECK(addr(env, 12) && addr(env, 12) % 64 == 0);
         g.get(addr(env, 12), storage, 32);
-        CHECK((storage[0] & 31) == 0, "thread storage in use");
+        if (u64 stack = addr(storage, 2)) { // spilled registers; the NIR knows nothing of them
+            u32 word;
+            g.get(stack, &word, 4), g.get(stack + (16ull << (storage[0] & 31)) * 1024 * 23 - 4, &word, 4);
+        } else {
+            CHECK((storage[0] & 31) == 0);
+        }
+        if ((storage[1] & 31) != 31) {
+            shared = addr(storage, 4), shared_instances = 1u << (storage[1] & 31);
+            const u32 scale = bits(storage, 1, 8, 5);
+            CHECK(want_stage == G77_STAGE_COMPUTE && shared && shared % 4096 == 0 && scale >= 8 && !bits(storage, 1, 5, 2), "workgroup memory");
+            shared_bytes = 1u << (scale - 1);
+        }
         CHECK(addr(spd, 2) && addr(spd, 2) < at);
         p = g.find(at);
         CHECK(p, "no program at %llx", at);
@@ -135,7 +150,7 @@ struct FragmentStage : Stage {
     u32 varying_bytes = 0;
     std::vector<float> varyings[3];
     float w[3] = {1, 1, 1};
-    double bary[NX_LANES][3] = {};
+    double bary[NX_QUAD][3] = {};
     u32 x = 0, y = 0;
     bool preload = false;
 
@@ -300,6 +315,135 @@ struct FragmentStage : Stage {
         };
     }
 };
+
+// Quads of a workgroup with barriers take turns on one thread, each with a stack of its own.
+extern "C" void g77_switch(void **save, void *to);
+__asm__(R"(
+.globl _g77_switch
+.p2align 2
+_g77_switch:
+    sub sp, sp, #160
+    stp x19, x20, [sp]
+    stp x21, x22, [sp, #16]
+    stp x23, x24, [sp, #32]
+    stp x25, x26, [sp, #48]
+    stp x27, x28, [sp, #64]
+    stp x29, x30, [sp, #80]
+    stp d8, d9, [sp, #96]
+    stp d10, d11, [sp, #112]
+    stp d12, d13, [sp, #128]
+    stp d14, d15, [sp, #144]
+    mov x9, sp
+    str x9, [x0]
+    mov sp, x1
+    ldp x19, x20, [sp]
+    ldp x21, x22, [sp, #16]
+    ldp x23, x24, [sp, #32]
+    ldp x25, x26, [sp, #48]
+    ldp x27, x28, [sp, #64]
+    ldp x29, x30, [sp, #80]
+    ldp d8, d9, [sp, #96]
+    ldp d10, d11, [sp, #112]
+    ldp d12, d13, [sp, #128]
+    ldp d14, d15, [sp, #144]
+    add sp, sp, #160
+    ret
+)");
+struct Kernel : Stage {
+    using Stage::Stage;
+    struct Fiber {
+        std::vector<char> stack = std::vector<char>(256 << 10), values;
+        void *sp = nullptr;
+        bool done = false;
+        nx_env e = {};
+        u32 live = 0;
+    };
+    std::vector<std::unique_ptr<Fiber>> fibers;
+    void *home = nullptr;
+    Fiber *current = nullptr;
+    std::optional<SoftGpu::Fault> fault;
+    bool failed = false;
+    static thread_local Kernel *starting;
+
+    static void enter() {
+        Kernel &k = *starting;
+        Fiber &f = *k.current;
+        try {
+            if (!nx_run(k.p, &f.e, f.live)) k.failed = true;
+        } catch (const SoftGpu::Fault &x) {
+            k.fault = x;
+        }
+        f.done = true;
+        g77_switch(&f.sp, k.home);
+        abort();
+    }
+    static void wait(void *c) {
+        Kernel &k = *(Kernel *)c;
+        Fiber &f = *k.current;
+        g77_switch(&f.sp, k.home);
+    }
+    void group(const u32 size[3], const u32 id[3], u64 memory) {
+        const u32 n = size[0] * size[1] * size[2];
+        const bool turns = nx_has_barrier(p) && n > NX_LANES;
+        if (memory) {
+            const std::vector<uint8_t> junk(shared_bytes, 0xa5); // it starts undefined
+            g.put(memory, junk.data(), junk.size());
+        }
+        const unsigned quads = (n + NX_LANES - 1) / NX_LANES;
+        while (turns && fibers.size() < quads) {
+            fibers.push_back(std::make_unique<Fiber>());
+            fibers.back()->values.resize(nx_values(p));
+        }
+        const auto prepare = [&](nx_env &e, unsigned quad) {
+            e = {};
+            fill(e);
+            e.shared = memory, e.shared_bytes = shared_bytes;
+            e.barrier = [](void *) {};
+            memcpy(e.group, id, 12);
+            for (u32 l = 0; l < NX_LANES; l++) {
+                const u32 i = std::min(quad * NX_LANES + l, n - 1);
+                e.local[l][0] = i % size[0], e.local[l][1] = i / size[0] % size[1], e.local[l][2] = i / size[0] / size[1];
+                for (int c = 0; c < 3; c++) e.global[l][c] = id[c] * size[c] + e.local[l][c];
+                e.subgroup[l] = i % 16;
+            }
+            return n - quad * NX_LANES >= NX_LANES ? (1u << NX_LANES) - 1 : (1u << (n - quad * NX_LANES)) - 1;
+        };
+        if (!turns) {
+            for (unsigned q = 0; q < quads; q++) {
+                nx_env e;
+                const u32 live = prepare(e, q);
+                CHECK(nx_run(p, &e, live), "%s", error);
+            }
+            return;
+        }
+        for (unsigned q = 0; q < quads; q++) {
+            Fiber &f = *fibers[q];
+            f.live = prepare(f.e, q);
+            f.e.barrier = wait, f.e.values = f.values.data();
+            f.done = false;
+            void **top = (void **)(((uintptr_t)f.stack.data() + f.stack.size()) & ~15ull) - 20;
+            memset(top, 0, 160);
+            top[11] = (void *)enter; // x30
+            f.sp = top;
+        }
+        for (bool more = true; more;) {
+            more = false;
+            unsigned ended = 0;
+            for (unsigned q = 0; q < quads; q++) {
+                current = fibers[q].get();
+                if (current->done) { ended++; continue; }
+                starting = this;
+                g77_switch(&home, current->sp);
+                if (fault) throw *std::exchange(fault, std::nullopt);
+                CHECK(!failed, "%s", error);
+                if (current->done) ended++;
+                else more = true;
+            }
+            CHECK(!ended || ended == quads, "%s: some invocations wait at a barrier, others ended", nx_name(p));
+        }
+    }
+};
+thread_local Kernel *Kernel::starting;
 } // namespace
 
 thread_local unsigned SoftGpu::self_ = 0;
@@ -374,12 +518,13 @@ void SoftGpu::put(u64 va, const void *from, size_t n) {
 }
 
 bool SoftGpu::shade(unsigned as, u64 job, unsigned type, u32 *status, u64 *bad) {
-    if (type != G77_JOB_MALLOC_VERTEX && type != G77_JOB_FRAGMENT) return false;
+    if (type != G77_JOB_MALLOC_VERTEX && type != G77_JOB_FRAGMENT && type != G77_JOB_COMPUTE) return false;
     as_ = as;
     *status = 1;
     CHECK(job % 128 == 0, "job at %llx", job);
     try {
         if (type == G77_JOB_FRAGMENT) fragment_job(job, status);
+        else if (type == G77_JOB_COMPUTE) compute_job(job, status);
         else vertex_job(job, status);
     } catch (const Fault &f) {
         *bad = f.va ? f.va : 1;
@@ -431,7 +576,7 @@ void SoftGpu::vertex_job(u64 job, u32 *status) {
         e.outputs = pass ? 4 : 1;
         for (unsigned v = 0; v < count; v += NX_LANES) {
             for (unsigned l = 0; l < NX_LANES; l++) e.vertex[l] = j[9] + std::min(v + l, count - 1);
-            CHECK(nx_run(s.p, &e, count - v >= NX_LANES ? 15 : (1u << (count - v)) - 1), "%s", s.error);
+            CHECK(nx_run(s.p, &e, count - v >= NX_LANES ? (1u << NX_LANES) - 1 : (1u << (count - v)) - 1), "%s", s.error);
         }
     }
     vertices += count;
@@ -444,6 +589,28 @@ void SoftGpu::vertex_job(u64 job, u32 *status) {
         out.push_back(p);
     }
     primitives += n;
+}
+
+void SoftGpu::compute_job(u64 job, u32 *status) {
+    u32 j[32];
+    get(job, j, sizeof(j));
+    const u32 size[3] = {bits(j, 8, 0, 10) + 1, bits(j, 8, 10, 10) + 1, bits(j, 8, 20, 10) + 1};
+    const u32 *count = j + 10, n = size[0] * size[1] * size[2];
+    CHECK(!j[13] && !j[14] && !j[15], "offsets of groups: what the hardware does with them is not known here");
+    CHECK(count[0] && count[1] && count[2] && n <= 1024 && bits(j, 9, 0, 14) == 1 && bits(j, 9, 14, 2) == 2);
+    const u64 all = (u64)count[0] * count[1] * count[2];
+    CHECK(all < 1u << 30);
+    strips(0, (u32)all - 1, status, [&](u32 a, u32 b, u32 *st) {
+        Kernel k(*this);
+        if (!k.open(j + 16, G77_STAGE_COMPUTE)) { *st = 0x58; return; }
+        CHECK(!k.shared || k.shared_instances * n <= 1024 || k.shared_instances == 1);
+        for (u32 i = a; i <= b; i++) {
+            const u32 id[3] = {i % count[0], i / count[0] % count[1], i / count[0] / count[1]};
+            // as if each thread was a core: 23 of them have memory
+            k.group(size, id, k.shared ? k.shared + (u64)self_ * k.shared_instances * k.shared_bytes : 0);
+        }
+    });
+    groups += all;
 }
 
 void SoftGpu::fragment_job(u64 job, u32 *status) {
@@ -505,7 +672,7 @@ void SoftGpu::fragment_job(u64 job, u32 *status) {
 
     strips(ty0, ty1, status, [&](u32 ty0, u32 ty1, u32 *status) {
     const auto run = [&](FragmentStage &s, nx_env &e, u32 live) {
-        for (unsigned l = 0; l < NX_LANES; l++) e.pixel_x[l] = s.x + (l & 1), e.pixel_y[l] = s.y + (l >> 1);
+        for (unsigned l = 0; l < NX_QUAD; l++) e.pixel_x[l] = s.x + (l & 1), e.pixel_y[l] = s.y + (l >> 1);
         worker().quads++;
         CHECK(nx_run(s.p, &e, live), "%s", s.error);
     };
@@ -583,7 +750,7 @@ void SoftGpu::fragment_job(u64 job, u32 *status) {
             for (int64_t y = ly & ~1; y <= hy; y += 2)
                 for (int64_t x = lx & ~1; x <= hx; x += 2) {
                     u32 cover = 0;
-                    for (unsigned l = 0; l < NX_LANES; l++) {
+                    for (unsigned l = 0; l < NX_QUAD; l++) {
                         const int64_t px = x + (l & 1), py = y + (l >> 1), sx = px * 256 + 128, sy = py * 256 + 128;
                         bool in = px >= lx && px <= hx && py >= ly && py <= hy;
                         for (int k = 0; k < 3; k++) {

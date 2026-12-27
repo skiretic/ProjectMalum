@@ -19,13 +19,15 @@ struct nx_program {
     uint32_t *at; /* ssa index -> first value */
     uint32_t values;
     nir_const_value *v; /* [value][lane] */
-    bool reads_tile, discards;
+    bool reads_tile, discards, barrier;
 };
 
 struct run {
+    nir_const_value *v;
     struct nx_program *p;
     struct nx_env *e;
     uint32_t live;                       /* not demoted */
+    uint32_t all;                        /* lanes that started */
     const nir_block *from[NX_LANES];     /* where each lane came from, for phis */
     uint32_t broke, continued;           /* lanes that left the innermost loop / its iteration */
     bool failed;
@@ -47,6 +49,7 @@ struct nx_program *nx_create(nir_shader *s) {
         if (i->type != nir_instr_type_intrinsic) continue;
         const nir_intrinsic_op op = nir_instr_as_intrinsic(i)->intrinsic;
         p->reads_tile |= op == nir_intrinsic_load_tile_pan || op == nir_intrinsic_load_tile_res_pan;
+        p->barrier |= op == nir_intrinsic_barrier && nir_intrinsic_execution_scope(nir_instr_as_intrinsic(i)) == SCOPE_WORKGROUP;
         p->discards |= op == nir_intrinsic_demote || op == nir_intrinsic_terminate;
     }
     p->discards |= s->info.fs.uses_discard;
@@ -69,10 +72,12 @@ void nx_destroy(struct nx_program *p) {
 }
 bool nx_reads_tile(const struct nx_program *p) { return p->reads_tile; }
 bool nx_discards(const struct nx_program *p) { return p->discards; }
+bool nx_has_barrier(const struct nx_program *p) { return p->barrier; }
+size_t nx_values(const struct nx_program *p) { return ((size_t)p->values * NX_LANES + 1) * sizeof(nir_const_value); }
 const char *nx_name(const struct nx_program *p) { return p->s->info.name ? p->s->info.name : "?"; }
 
 static inline nir_const_value *val(struct run *r, const nir_def *d, unsigned c, unsigned lane) {
-    return &r->p->v[(r->p->at[d->index] + c) * NX_LANES + lane];
+    return &r->v[(r->p->at[d->index] + c) * NX_LANES + lane];
 }
 static inline uint32_t u32(struct run *r, nir_src s, unsigned c, unsigned lane) { return val(r, s.ssa, c, lane)->u32; }
 static inline float f32(struct run *r, nir_src s, unsigned c, unsigned lane) { return val(r, s.ssa, c, lane)->f32; }
@@ -82,7 +87,7 @@ static void fail(struct run *r, const char *what, const char *name) {
         snprintf(r->e->error, 256, "%s %s in %s", what, name, nx_name(r->p));
     r->failed = true;
 }
-#define FOR_LANES(m) for (unsigned l = 0; l < NX_LANES; l++) if ((m) >> l & 1)
+#define FOR_LANES(m) for (uint32_t rest = (m), l; rest && ((l = (uint32_t)__builtin_ctz(rest)), 1); rest &= rest - 1)
 
 static void alu(struct run *r, nir_alu_instr *a, uint32_t mask) {
     const nir_op_info *info = &nir_op_infos[a->op];
@@ -266,6 +271,107 @@ static void intrinsic(struct run *r, nir_intrinsic_instr *in, uint32_t mask) {
                 return fail(r, "fault,", "blend");
         }
         break;
+    case nir_intrinsic_ballot: case nir_intrinsic_ballot_relaxed: {
+        uint32_t yes = 0;
+        FOR_LANES(mask) if (u32(r, in->src[0], 0, l)) yes |= 1u << l;
+        FOR_LANES(mask) put(r, &in->def, l, &yes);
+        break;
+    }
+    case nir_intrinsic_clper_pan: case nir_intrinsic_clper_xor_pan: case nir_intrinsic_clper_accum_pan:
+    case nir_intrinsic_clper_shift_pan: case nir_intrinsic_clper_rotate_pan: {
+        uint32_t got[NX_LANES];
+        FOR_LANES(mask) {
+            uint32_t from = val(r, in->src[1].ssa, 0, l)->u8;
+            if (in->intrinsic == nir_intrinsic_clper_xor_pan) from ^= l;
+            else if (in->intrinsic == nir_intrinsic_clper_accum_pan) from = (l ^ from) & (from - 1);
+            else if (in->intrinsic == nir_intrinsic_clper_shift_pan) from = (l + from) & 255;
+            else if (in->intrinsic == nir_intrinsic_clper_rotate_pan) from = (l + from) % 16;
+            got[l] = from < NX_LANES && mask >> from & 1 ? u32(r, in->src[0], 0, from) : u32(r, in->src[2], 0, l);
+        }
+        FOR_LANES(mask) put(r, &in->def, l, &got[l]);
+        break;
+    }
+    case nir_intrinsic_load_local_invocation_id: FOR_LANES(mask) put(r, &in->def, l, e->local[l]); break;
+    case nir_intrinsic_load_global_invocation_id: FOR_LANES(mask) put(r, &in->def, l, e->global[l]); break;
+    case nir_intrinsic_load_workgroup_id: FOR_LANES(mask) put(r, &in->def, l, e->group); break;
+    case nir_intrinsic_load_subgroup_invocation: FOR_LANES(mask) put(r, &in->def, l, &e->subgroup[l]); break;
+    case nir_intrinsic_load_shared_base_ptr:
+        FOR_LANES(mask) { nir_const_value v = {0}; v.u64 = e->shared; *val(r, &in->def, 0, l) = v; }
+        break;
+    case nir_intrinsic_barrier:
+        if (nir_intrinsic_execution_scope(in) == SCOPE_WORKGROUP) {
+            if (mask != r->all) return fail(r, "not all invocations reach the", "barrier");
+            e->barrier(e->ctx);
+        }
+        break;
+    case nir_intrinsic_load_ssbo_address: /* a reference to a buffer is (offset, handle) */
+        FOR_LANES(mask) {
+            uint64_t va, size;
+            if (!e->buffer(e->ctx, u32(r, in->src[0], 0, l), &va, &size)) return fail(r, "no buffer for", "load_ssbo_address");
+            nir_const_value v = {0};
+            v.u64 = u32(r, in->src[1], 0, l) < size ? va + u32(r, in->src[1], 0, l) : 0;
+            *val(r, &in->def, 0, l) = v;
+        }
+        break;
+    case nir_intrinsic_load_ssbo:
+        FOR_LANES(mask) {
+            uint64_t va, size;
+            if (!e->buffer(e->ctx, u32(r, in->src[0], 0, l), &va, &size)) return fail(r, "no buffer for", "load_ssbo");
+            const uint32_t at = u32(r, in->src[1], 0, l), bytes = in->def.bit_size / 8;
+            for (unsigned c = 0; c < n; c++) {
+                nir_const_value v = {0};
+                const uint64_t a = (uint64_t)at + c * bytes;
+                if (a + bytes <= size && !e->load(e->ctx, va + a, &v, bytes)) return fail(r, "page fault,", "load_ssbo");
+                *val(r, &in->def, c, l) = v;
+            }
+        }
+        break;
+    case nir_intrinsic_load_shared:
+        FOR_LANES(mask) for (unsigned c = 0; c < n; c++) {
+            nir_const_value v = {0};
+            const uint32_t at = nir_intrinsic_base(in) + u32(r, in->src[0], 0, l) + c * in->def.bit_size / 8;
+            if (at + in->def.bit_size / 8 > e->shared_bytes) return fail(r, "outside of the threadgroup's memory,", "load_shared");
+            if (!e->load(e->ctx, e->shared + at, &v, in->def.bit_size / 8)) return fail(r, "page fault,", "load_shared");
+            *val(r, &in->def, c, l) = v;
+        }
+        break;
+    case nir_intrinsic_store_shared:
+        FOR_LANES(effects) for (unsigned c = 0; c < nir_src_num_components(in->src[0]); c++) {
+            const unsigned bytes = nir_src_bit_size(in->src[0]) / 8;
+            if (!(nir_intrinsic_write_mask(in) >> c & 1)) continue;
+            const uint32_t at = nir_intrinsic_base(in) + u32(r, in->src[1], 0, l) + c * bytes;
+            if (at + bytes > e->shared_bytes) return fail(r, "outside of the threadgroup's memory,", "store_shared");
+            if (!e->store(e->ctx, e->shared + at, val(r, in->src[0].ssa, c, l), bytes)) return fail(r, "page fault,", "store_shared");
+        }
+        break;
+    case nir_intrinsic_global_atomic: case nir_intrinsic_global_atomic_swap:
+    case nir_intrinsic_shared_atomic: case nir_intrinsic_shared_atomic_swap:
+        FOR_LANES(effects) {
+            const bool shared = in->intrinsic == nir_intrinsic_shared_atomic || in->intrinsic == nir_intrinsic_shared_atomic_swap;
+            const uint64_t a = shared ? e->shared + nir_intrinsic_base(in) + u32(r, in->src[0], 0, l) : val(r, in->src[0].ssa, 0, l)->u64;
+            uint32_t old;
+            if (in->def.bit_size != 32) return fail(r, "size of", "atomic");
+            if (!e->load(e->ctx, a, &old, 4)) return fail(r, "page fault,", "atomic");
+            const uint32_t x = u32(r, in->src[1], 0, l);
+            uint32_t v;
+            switch (nir_intrinsic_atomic_op(in)) {
+            case nir_atomic_op_iadd: v = old + x; break;
+            case nir_atomic_op_imin: v = (int32_t)x < (int32_t)old ? x : old; break;
+            case nir_atomic_op_umin: v = x < old ? x : old; break;
+            case nir_atomic_op_imax: v = (int32_t)x > (int32_t)old ? x : old; break;
+            case nir_atomic_op_umax: v = x > old ? x : old; break;
+            case nir_atomic_op_iand: v = old & x; break;
+            case nir_atomic_op_ior: v = old | x; break;
+            case nir_atomic_op_ixor: v = old ^ x; break;
+            case nir_atomic_op_xchg: v = x; break;
+            case nir_atomic_op_fadd: { float p, q; memcpy(&p, &old, 4), memcpy(&q, &x, 4); p += q; memcpy(&v, &p, 4); break; }
+            case nir_atomic_op_cmpxchg: v = old == x ? u32(r, in->src[2], 0, l) : old; break;
+            default: return fail(r, "unknown", "atomic");
+            }
+            if (!e->store(e->ctx, a, &v, 4)) return fail(r, "page fault,", "atomic");
+            put(r, &in->def, l, &old);
+        }
+        break;
     default:
         fail(r, "unknown intrinsic", nir_intrinsic_infos[in->intrinsic].name);
     }
@@ -372,7 +478,8 @@ static uint32_t list(struct run *r, struct exec_list *cf, uint32_t mask) {
 }
 
 bool nx_run(struct nx_program *p, struct nx_env *e, uint32_t live) {
-    struct run r = {.p = p, .e = e, .live = live};
-    list(&r, &p->impl->body, (1u << NX_LANES) - 1);
+    struct run r = {.v = e->values ? e->values : p->v, .p = p, .e = e, .live = live};
+    r.all = p->s->info.stage == MESA_SHADER_FRAGMENT ? (1u << NX_QUAD) - 1 : live;
+    list(&r, &p->impl->body, r.all);
     return !r.failed;
 }

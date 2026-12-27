@@ -1,5 +1,5 @@
-// A software Mali-G77 for tests on the host: the job manager and MMU of model.h, plus vertex, tiler
-// and fragment work. It follows the job chains and descriptors in the memory the GPU would see, and runs
+// A software Mali-G77 for tests on the host: the job manager and MMU of model.h, plus vertex, tiler,
+// fragment and compute work. It follows the job chains and descriptors in the memory the GPU would see, and runs
 // the shaders' NIR as the code generator got it. What it does not show: whether the generated machine code
 // is right, what the hardware thinks of the descriptors beyond the fields checked here, and speed.
 #pragma once
@@ -16,7 +16,7 @@ struct SoftGpu : Model {
     void translations_dropped() override { for (auto &w : workers_) memset(w.cache, 0, sizeof(w.cache)); }
 
     // counted since the start
-    u64 vertices = 0, primitives = 0, quads = 0, pixels = 0, tiles_loaded = 0, tiles_stored = 0, tiles_visited = 0, instructions = 0;
+    u64 vertices = 0, groups = 0, primitives = 0, quads = 0, pixels = 0, tiles_loaded = 0, tiles_stored = 0, tiles_visited = 0, instructions = 0;
     u64 heap_peak = 0;
     enum { MaxThreads = 8 };
     // that draw; the result is the same with any number
@@ -36,6 +36,7 @@ struct SoftGpu : Model {
 private:
     void vertex_job(u64 job, u32 *status);
     void fragment_job(u64 job, u32 *status);
+    void compute_job(u64 job, u32 *status);
     void *page(u64 va, bool wr);
     struct Entry { u64 tag; char *host; };
     struct Worker { // what a thread has for itself

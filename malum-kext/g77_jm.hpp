@@ -61,6 +61,7 @@ struct Job {
     u32 flush_id = 0;               // latest_flush_id() from when the CPU last wrote the job's memory
     Slot after_slot = Fragment;
     u32 after = 0; // a number that submit() returned for after_slot; 0 = none
+    bool only_order = false; // starts even if that one has failed; otherwise it fails too
     void *cookie = nullptr;
 };
 

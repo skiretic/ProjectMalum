@@ -135,8 +135,9 @@ static bool build(struct mf_device *dev, nir_shader *s, struct pan_varying_layou
         o.ctx = &final;
     }
     const uint64_t t0 = mf_perf_now_ns();
-    if (!a2m_compile_ex(s, varyings, &o, &g->p, err, sizeof(err)) || g->p.tls_size) {
-        if (log) fprintf(log, "mfv9: %s\n", err[0] ? err : "shader needs thread storage");
+    if (!a2m_compile_ex(s, varyings, &o, &g->p, err, sizeof(err)) || g->p.tls_size > MFV9_MAX_STACK ||
+        (g->p.tls_size && g->p.stage == MESA_SHADER_VERTEX)) {
+        if (log) fprintf(log, "mfv9: %s (%u bytes per thread)\n", err[0] ? err : "too much thread storage", g->p.tls_size);
         goto fail;
     }
     const uint32_t descriptors = (g->p.size + 63) & ~63u;
@@ -149,7 +150,9 @@ static bool build(struct mf_device *dev, nir_shader *s, struct pan_varying_layou
     }
     blob_finish(&final);
     memcpy(bo->map, g->p.code, g->p.size);
-    const unsigned stage = g->p.stage == MESA_SHADER_FRAGMENT ? G77_STAGE_FRAGMENT : G77_STAGE_VERTEX;
+    const unsigned stage = g->p.stage == MESA_SHADER_FRAGMENT  ? G77_STAGE_FRAGMENT
+                           : g->p.stage == MESA_SHADER_COMPUTE ? G77_STAGE_COMPUTE
+                                                               : G77_STAGE_VERTEX;
     uint32_t *d = (uint32_t *)((uint8_t *)bo->map + descriptors);
     g77_program(d, &(struct g77_program){.binary = bo->offset + g->p.triangles_offset,
                                          .stage = stage,
@@ -279,6 +282,17 @@ void mf_pipeline_destroy(struct mf_device *dev, struct mf_render_pipeline *p) {
     mf_shader_destroy(dev, &p->vs);
     mf_shader_destroy(dev, &p->fs);
     memset(p, 0, sizeof(*p));
+}
+
+/* consumes 's' */
+bool mf_compute_compile(struct mf_device *dev, nir_shader *s, uint32_t tex_32bit_mask, struct mf_compute_pipeline *out,
+                        FILE *log) {
+    (void)tex_32bit_mask;
+    memset(out, 0, sizeof(*out));
+    for (int i = 0; i < 3; i++)
+        out->local_size[i] = s->info.workgroup_size[i];
+    out->shared_size = s->info.shared_size;
+    return build(dev, s, NULL, &(struct a2m_options){0}, &out->cs, log);
 }
 
 /* ---- loading a tile ------------------------------------------------------------------------------- */

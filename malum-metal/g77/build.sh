@@ -5,6 +5,7 @@
 #   service     buffers and job queue at their edges, on a software Mali-G77
 #   compositor  the compositor's own pixel test (tests/graphics/test_mfws.c) on a software Mali-G77
 #   frame       whole desktop frames, turned and scaled onto the panel, on the same
+#   kernels     Metal kernels and drawing from AIR (tests/graphics/test_mfcs.c) on the same; needs LLVM
 #   plugin      the back end for MalumG77Metal.bundle (build_g77_metal.py): libg77.a, and plugin.libs with what it needs.
 #               With VALKYRIE_BUILD of build_valkyrie.sh PLUGIN=1
 #   device      compositor and frame as programs for a macOS whose kext runs with malum_gpu=7: for root, without display
@@ -44,11 +45,11 @@ LIBS=("$P"/genxml/libpan*.a $(find "$P" -name "*disasm*.a") "$P"/{lib/libpan-arc
 objects() { local f; for f; do echo "$O/obj/$f.o"; done; }
 link() { local out="$O/$1"; shift; clang++ -arch arm64 $SAN -o "$out" "$@" -lz -lexpat -Wl,-dead_strip; }
 
-BACKEND=(mfv9_shader mfv9_job mfv9_device mfv9_present air2mali v3d_device iokit mfws pan_blend offline)
+BACKEND=(mfv9_shader mfv9_compute mfv9_render mfv9_job mfv9_device mfv9_present air2mali v3d_device iokit mfws pan_blend offline)
 GPU=(nir_exec soft_gpu iokit_host g77_jm g77_service)
 backend() { # options
   local f SAN="$SAN $*"
-  for f in shader job device present; do cc mfv9_$f "$G/mfv9_$f.c" $SAN $WARN; done
+  for f in shader compute render job device present; do cc mfv9_$f "$G/mfv9_$f.c" $SAN $WARN; done
   cc air2mali "$G/air2mali.c" $SAN $WARN -Wno-unused-function
   # buffers and statistics are the V3D device's; its two functions for the chip itself are ours
   cc v3d_device "$MM/v3d/mfv3d_device.c" $SAN -w -Dmf_device_init=mf_v3d_device_init -Dmf_device_finish=mf_v3d_device_finish
@@ -61,6 +62,14 @@ simulator() {
   cc nir_exec "$T/nir_exec.c" $SAN -Wall -Wno-gnu-variable-sized-type-not-at-end -O2
   for f in "$T"/soft_gpu.cpp "$T"/iokit_host.cpp "$K"/g77_jm.cpp "$K"/g77_service.cpp; do cxx "$(basename "$f" .cpp)" "$f"; done
 }
+air() { # options: Metal functions from AIR, and the LLVM that reads them
+  LLVM_CONFIG="${LLVM_CONFIG:-/opt/homebrew/opt/llvm/bin/llvm-config}"
+  local a="$ROOT/malum-air2v3d/runtime" i; i="$("$LLVM_CONFIG" --includedir)"
+  for f in air2nir air_stitch air_reflect mfcs mfcs_zstd_stubs; do cc $f "$a/$f.c" -w -I"$i" -DMALUM_G77_METAL "$@"; done
+  clang++ -arch arm64 -std=c++17 -fno-rtti -fno-exceptions -DNDEBUG -O2 "$@" -I"$i" -c "$a/air2nir_passes.cpp" -o "$O/obj/air2nir_passes.o"
+  AIR_LIBS=("-L$("$LLVM_CONFIG" --libdir)" $("$LLVM_CONFIG" --link-static --libs core bitreader ipo instcombine scalaropts transformutils analysis target))
+}
+AIR=(air2nir air_stitch air_reflect mfcs mfcs_zstd_stubs air2nir_passes)
 [ $# -gt 0 ] || set -- desc jm service compositor frame
 done_backend=
 for t; do
@@ -87,6 +96,10 @@ for t; do
     if [ $t = frame ]; then s="$T/frame.c"; else s="$ROOT/tests/graphics/test_mfws.c"; fi
     cc "test_$t" "$s" $SAN -w -I"$ROOT/tests/graphics"
     link $t $(objects "test_$t" "${BACKEND[@]}" "${GPU[@]}") "${LIBS[@]}" -framework IOKit -framework CoreFoundation ;;
+  kernels)
+    [ -n "$done_backend" ] || { backend; simulator; }; done_backend=1
+    air $SAN; cc test_mfcs "$ROOT/tests/graphics/test_mfcs.c" $SAN -w -I"$ROOT/tests/graphics"
+    link kernels $(objects test_mfcs "${BACKEND[@]}" "${GPU[@]}" "${AIR[@]}") "${LIBS[@]}" "${AIR_LIBS[@]}" -framework IOKit -framework CoreFoundation ;;
   device)
     ( SAN= ; backend; for f in frame compositor; do
       if [ $f = frame ]; then s="$T/frame.c"; else s="$ROOT/tests/graphics/test_mfws.c"; fi

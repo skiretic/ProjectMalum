@@ -141,6 +141,15 @@ kern_return_t call(uint32_t method, const uint64_t *in, uint32_t nin, const void
         *nout = 1;
         return kIOReturnSuccess;
     }
+    case MALUM_SUBMIT_CSD2: {
+        CHECK(isn == sizeof(MalumQueuedCsd));
+        const Result r = h.service.submit(*(const MalumQueuedCsd *)is, Owner, number);
+        h.progress(false);
+        if (r != Result::Ok) return code(r);
+        out[0] = number;
+        *nout = 1;
+        return kIOReturnSuccess;
+    }
     case MALUM_WAIT_SEQNO: case MALUM_QUERY_QUEUE: {
         if (method == MALUM_WAIT_SEQNO) h.progress(true);
         const Service::Status s = h.service.status(nin ? in[0] : 0);
@@ -185,9 +194,9 @@ kern_return_t IOObjectRelease(io_object_t) { return kIOReturnSuccess; }
 
 void host_report() {
     Host &h = host();
-    printf("software GPU: %llu vertices, %llu triangles, %llu quads, %llu pixels written, tiles: %llu visited, %llu loaded, %llu stored; "
+    printf("software GPU: %llu threadgroups, %llu vertices, %llu triangles, %llu quads, %llu pixels written, tiles: %llu visited, %llu loaded, %llu stored; "
            "heap up to %llu KiB; %llu NIR instructions; %d complaints\n",
-           h.soft.vertices, h.soft.primitives, h.soft.quads, h.soft.pixels, h.soft.tiles_visited, h.soft.tiles_loaded, h.soft.tiles_stored,
+           h.soft.groups, h.soft.vertices, h.soft.primitives, h.soft.quads, h.soft.pixels, h.soft.tiles_visited, h.soft.tiles_loaded, h.soft.tiles_stored,
            h.soft.heap_peak >> 10, h.soft.instructions, errors);
 }
 __attribute__((destructor)) static void report() { host_report(); fflush(stdout); if (errors) _exit(1); }

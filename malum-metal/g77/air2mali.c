@@ -82,6 +82,23 @@ static bool lower_fixed_inputs(nir_builder *b, nir_intrinsic_instr *in, void *da
     return true;
 }
 
+/* The hardware counts a job's threadgroups from 0. A long dispatch runs as several jobs, each a part of it. */
+static bool add_first_group(nir_builder *b, nir_intrinsic_instr *in, void *data) {
+    (void)data;
+    const bool thread = in->intrinsic == nir_intrinsic_load_global_invocation_id;
+    if (!thread && in->intrinsic != nir_intrinsic_load_workgroup_id) return false;
+    b->cursor = nir_after_instr(&in->instr);
+    nir_def *first = nir_load_base_workgroup_id(b, in->def.bit_size);
+    if (thread) {
+        const uint16_t *n = b->shader->info.workgroup_size;
+        first = nir_imul(b, first, nir_vec3(b, nir_imm_intN_t(b, n[0], in->def.bit_size), nir_imm_intN_t(b, n[1], in->def.bit_size),
+                                            nir_imm_intN_t(b, n[2], in->def.bit_size)));
+    }
+    nir_def *sum = nir_iadd(b, &in->def, first);
+    nir_def_rewrite_uses_after(&in->def, sum);
+    return true;
+}
+
 static nir_def *handle(nir_builder *b, unsigned table, nir_def *index) {
     return pan_nir_res_handle(b, table, 0, index);
 }
@@ -290,6 +307,8 @@ bool a2m_compile_ex(nir_shader *s, struct pan_varying_layout *varyings, const st
     NIR_PASS(_, s, nir_lower_system_values);
     const nir_lower_compute_system_values_options cs = {.shuffle_local_ids_for_quad_derivatives = true};
     NIR_PASS(_, s, nir_lower_compute_system_values, &cs);
+    if (stage == MESA_SHADER_COMPUTE)
+        NIR_PASS(_, s, nir_shader_intrinsics_pass, add_first_group, nir_metadata_control_flow, NULL);
     if (stage == MESA_SHADER_FRAGMENT) NIR_PASS(_, s, nir_lower_wpos_center);
     pan_preprocess_nir(s, ARCH);
 

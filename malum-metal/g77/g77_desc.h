@@ -252,6 +252,18 @@ static inline void g77_program(g77_u32 *w, const struct g77_program *p) {
 static inline void g77_no_local_storage(g77_u32 *w) {
     g77_bits(w, 1, 0, 5, 31);
 } /* no workgroup memory */
+/* 'bytes' for each thread, a power of two from 16 on; the memory holds that for every thread of every core. */
+static inline void g77_stack(g77_u32 *w, unsigned bytes, g77_u64 memory) {
+    g77_bits(w, 0, 0, 5, g77_log2(bytes) - 4);
+    g77_addr(w, 2, memory);
+}
+/* 'bytes' for each workgroup, a power of two from 128 on; 'instances', a power of two: workgroups that a core runs at
+ * once. The memory holds bytes * instances * (highest core number + 1), page aligned. */
+static inline void g77_workgroup_memory(g77_u32 *w, unsigned bytes, unsigned instances, g77_u64 memory) {
+    g77_bits(w, 1, 0, 5, g77_log2(instances));
+    g77_bits(w, 1, 8, 5, g77_log2(bytes) + 1);
+    g77_addr(w, 4, memory);
+}
 static inline void g77_resource(g77_u32 *w, g77_u64 table, g77_u32 bytes) {
     g77_addr(w, 0, table);
     g77_bits(w, 1, 24, 1, 1);

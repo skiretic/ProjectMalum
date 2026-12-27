@@ -28,6 +28,16 @@ static inline struct mfv9_program *mfv9_program(const struct mf_shader *sh) {
     return (struct mfv9_program *)sh->prog_data;
 }
 
+enum {
+    MFV9_CORES = 23,          /* of the G77 MC9: the highest core number + 1 (shader-present 0x660067) */
+    MFV9_CORE_THREADS = 1024, /* that one core runs at once */
+    MFV9_MAX_STACK = 4096,    /* per thread */
+};
+/* The memory for threads of 'bytes' each, named in the storage descriptor. Kernels and fragment work of a device never
+ * run at the same time (g77_service.cpp), so they share one. NULL: no memory. */
+struct mf_bo *mfv9_stack(struct mf_device *dev, uint32_t bytes, uint32_t *storage);
+bool mfv9_grown(struct mf_device *dev, struct mf_bo **bo, uint32_t bytes, const char *name, bool map);
+
 struct mfv9_format {
     bool ok, raw; /* raw: the shader reads and writes integers, no blending */
     uint32_t internal, writeback, swizzle, tile_bytes;

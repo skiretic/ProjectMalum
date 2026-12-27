@@ -309,7 +309,7 @@ void Gpu::fill() {
                 const State &o = slots_[q.job.after_slot];
                 if ((int32_t)(o.finished - q.job.after) < 0) break;
                 const u32 age = o.finished - q.job.after;
-                if (age < 64 && o.failed >> age & 1) {
+                if (!q.job.only_order && age < 64 && o.failed >> age & 1) {
                     if (s.running) break; // finishes in order
                     finish((Slot)n, Terminated);
                     n = ~0u; // others may wait for this one

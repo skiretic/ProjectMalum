@@ -107,6 +107,7 @@ class Service : public Events {
     u16 order_[Buffers] = {}; // live buffers by address
     u32 live_ = 0;
     Work work_[Depth] = {}; // work number n is in entry n % Depth
+    u32 last_[Slots] = {}; // what submit() of the GPU returned: the slots do not wait for one another by themselves
     u64 submitted_ = 0, completed_ = 0, failed_last_ = 0;
     u64 fault_address_ = 0; // from here on: under the spin lock, as is Work's left and status
     bool fault_seen_ = false;
