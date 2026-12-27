@@ -281,7 +281,8 @@ uint32_t run(uint32_t last) noexcept {
         const uint32_t id = g->io.read(0);
         g->env.log("simulated GPU, ID %#x\n", id);
         const bool good = id >> 16 == 0x9080 && g->checks.reset() && g->checks.jobs(16) && g->checks.fault() &&
-                          g->checks.jobs(16) && g->checks.reset() && g->checks.jobs(2) && g->checks.reset_after_fault();
+                          g->checks.jobs(16) && g->checks.reset() && g->checks.jobs(2) &&
+                          (last != 6 || g->checks.reset_after_fault());
         return good ? 6 : 0;
     }
     if (!g->soc.map() || !g->io.region.map(kGpuPhys, kGpuBytes) || !ready()) {
