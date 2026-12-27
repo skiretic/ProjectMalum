@@ -6,11 +6,11 @@
  * worker's thread, and nothing waits for the firmware except scan() and the short farewell in disconnect(): what comes
  * later is collected by service(). */
 
+#include "mt6893_wifi_journal.hpp"
 #include "mt6893_wifi_mac.hpp"
 #include "mt6893_wifi_receive.hpp"
 #include "mt6893_wifi_settings.hpp"
 #include "mt6893_wifi_station.hpp"
-#include "mt6893_wifi_transmit.hpp"
 
 namespace malum::mt6893_wifi {
 
@@ -19,7 +19,7 @@ template <class Bus> class Link final : public wifi_native::RadioLink {
     using ScanBss = wifi_native::ScanBss;
     using StationBss = wifi_native::StationBss;
 
-    Link(Bus &bus, Mcu<Bus> &mcu) noexcept : bus_(bus), mcu_(mcu), sender_(bus, mcu.rings()) {}
+    Link(Bus &bus, Mcu<Bus> &mcu) noexcept : bus_(bus), mcu_(mcu), sender_(bus, mcu.rings()), journal_(bus) {}
 
     /* The firmware runs and has its settings, all but the country's. */
     bool start(const wifi_native::RadioEvents &events, const uint8_t own[6]) noexcept {
@@ -51,6 +51,7 @@ template <class Bus> class Link final : public wifi_native::RadioLink {
         (void)mcu_.service(32u);
         const uint64_t now = bus_.now_us();
         receiver_.tick(now);
+        journal_.tick(now);
         watch_radio(now);
         if (dead_) return false;
         run_join(now);
@@ -109,6 +110,7 @@ template <class Bus> class Link final : public wifi_native::RadioLink {
         if (how_ != Protection::Open && (!group || !keys_[kPairwise])) return false;
         if (sae() && !keys_[4] && !keys_[5]) return false; /* broadcast management frames need theirs */
         station_ = Station::Connected;
+        journal_.line("[MT6893-CONNSYS] join: data may flow\n");
         leave_channel();
         return true;
     }
@@ -176,6 +178,18 @@ template <class Bus> class Link final : public wifi_native::RadioLink {
         dbm_ = 0;
         rate_ = 0u;
         probes_ = 0u;
+        journal_.forget();
+    }
+    /* Tells "never left" from "not answered" from "lost on the way up". Since the start of the radio, but for `refused`. */
+    void log_counts() noexcept {
+        const ReceiveCounts &c = mcu_.counts();
+        const ReceiveDrops &d = receiver_.drops();
+        MT6893_RADIO_LOG(
+            bus_,
+            "counts: %u events, %u frames, %u returns, %u bad, %u lost in the rings, %u on their way out; "
+            "refused: %u bad, %u foreign, %u plain, %u replayed, %u twice, %u late, %u no room\n",
+            c.events, c.frames, c.sent, c.bad, static_cast<unsigned>(mcu_.rings().rx_dropped()),
+            sender_.pending(), d.bad, d.foreign, d.plain, d.replayed, d.twice, d.late, d.no_room);
     }
 
     template <uint32_t N> bool tell(Command id, const uint8_t (&payload)[N]) noexcept {
@@ -198,6 +212,7 @@ template <class Bus> class Link final : public wifi_native::RadioLink {
         if (station_ == Station::Idle || station_ == Station::Failed) return;
         MT6893_RADIO_LOG(bus_, "%s ended (%04x): %s, reason %u\n", linked() ? "link" : "join",
                          wifi_native::mac_tag(peer_.bssid), why, reason);
+        log_counts();
         if (linked() && events_.counters) ++events_.counters->links_lost;
         reason_ = reason;
         deauthenticated_ = deauthenticated;
@@ -326,6 +341,7 @@ template <class Bus> class Link final : public wifi_native::RadioLink {
     void associated(Bytes body, uint64_t now) noexcept {
         if (body.count < 6u) return;
         const uint32_t status = le16(body.data + 2);
+        journal_.line("[MT6893-CONNSYS] join: association answer, status %u\n", status);
         const ByteView elements{body.data + 6, body.count - 6u};
         if (!wifi_native::valid_ies(elements)) return;
         if (status == 30u) { /* "come back later", and when: time units of 1024 us */
@@ -372,6 +388,7 @@ template <class Bus> class Link final : public wifi_native::RadioLink {
                          common_.vht  ? "ac"
                          : common_.ht ? "n"
                                       : "abg");
+        if (open) journal_.line("[MT6893-CONNSYS] join: data may flow\n");
     }
 
     bool ask_channel() noexcept {
@@ -423,9 +440,13 @@ template <class Bus> class Link final : public wifi_native::RadioLink {
         copy(frame + 10, own_, 6u);
         copy(frame + 16, peer_.bssid, 6u);
         copy(frame + 24, body.data, body.count);
-        const uint32_t n = encode_management(management_, kPeerEntry, band5(), encrypt, next_report(),
-                                             {frame, 24u + body.count});
-        return n != 0u && mcu_.rings().send_command(management_, n);
+        const uint8_t report = next_report();
+        const uint32_t n =
+            encode_management(management_, kPeerEntry, band5(), encrypt, report, {frame, 24u + body.count});
+        if (n == 0u || !mcu_.rings().send_command(management_, n)) return false;
+        if (kind == 0xB0u) journal_.sent("authentication", report);
+        if (kind == 0x00u) journal_.sent("association request", report);
+        return true;
     }
     uint8_t next_report() noexcept {
         return report_ = report_ == 127u ? 1u : static_cast<uint8_t>(report_ + 1u);
@@ -450,6 +471,8 @@ template <class Bus> class Link final : public wifi_native::RadioLink {
             ChannelGrant g;
             if (!decode_channel_grant(p, g) || !channel_ || g.token != channel_token_) break;
             if (g.status == 0u) {
+                if (!granted_)
+                    journal_.line("[MT6893-CONNSYS] join: channel %u granted\n", common_.channel.primary);
                 granted_ = true;
             } else if (station_ == Station::Joining) {
                 channel_ = false;
@@ -459,6 +482,9 @@ template <class Bus> class Link final : public wifi_native::RadioLink {
             }
             break;
         }
+        case EventId::SendDone:
+            journal_.reported(p);
+            break;
         case EventId::StationReady:
             if (step_ == Step::Station && p.count >= 6u && same(p.data, peer_.bssid, 6u))
                 station_ready(bus_.now_us());
@@ -520,6 +546,13 @@ template <class Bus> class Link final : public wifi_native::RadioLink {
     }
 
     void ethernet(Bytes frame) noexcept {
+        if (const ByteView view{frame.data, frame.count}; wifi_native::eapol_frame(view))
+            journal_.line("[MT6893-CONNSYS] join: handshake frame received, %u bytes, key information %#x\n",
+                          frame.count, key_information(frame));
+        else if (const bool group = (frame.data[0] & 1u) != 0u;
+                 journal_.first(group ? Journal<Bus>::GroupIn : Journal<Bus>::DataIn))
+            journal_.line("[MT6893-CONNSYS] join: first data frame received %s, %u bytes\n",
+                          group ? "for all" : "for us", frame.count);
         if (station_ == Station::Joining) { /* until the firmware has the station */
             if (early_count_ < kEarly && frame.count <= sizeof(early_[0])) {
                 copy(early_[early_count_], frame.data, frame.count);
@@ -566,6 +599,9 @@ template <class Bus> class Link final : public wifi_native::RadioLink {
     void authentication(Bytes body, uint64_t now) noexcept {
         if (step_ != Step::Authenticate || body.count < 6u) return;
         const uint32_t algorithm = le16(body.data);
+        journal_.line("[MT6893-CONNSYS] join: authentication answer, method %u, step %u, status %u\n",
+                      algorithm, static_cast<unsigned>(le16(body.data + 2)),
+                      static_cast<unsigned>(le16(body.data + 4)));
         if (sae()) {
             if (algorithm == 3u)
                 events_.authentication(events_.context, Authentication::Frame, {body.data, body.count});
@@ -640,6 +676,7 @@ template <class Bus> class Link final : public wifi_native::RadioLink {
     Bus &bus_;
     Mcu<Bus> &mcu_;
     Sender<Bus> sender_;
+    Journal<Bus> journal_;
     Receiver receiver_;
     wifi_native::RadioEvents events_{};
     Country country_ = kWorld;
@@ -705,6 +742,7 @@ template <class Bus> bool Link<Bus>::join(const wifi_native::JoinParameters &net
     copy(rsn_, network.rsn.bytes, static_cast<uint32_t>(network.rsn.count));
     asked_rsn_bytes_ = rsn_bytes_ = static_cast<uint32_t>(network.rsn.count);
     may_send_ = !range->listen_only; /* else after its next beacon */
+    journal_.begin();
     if (!set_active(true) || !ask_channel()) {
         reset_state();
         return false;
@@ -725,6 +763,7 @@ template <class Bus> bool Link<Bus>::disconnect() noexcept {
         const uint8_t aborted[4] = {}, leaving[2] = {3u, 0u};
         const bool was_up = linked();
         if (was_up) {
+            log_counts();
             ok = tell(Command::Aborted, aborted);
             if (send_management(0xC0u, {leaving, sizeof(leaving)}, sae() && keys_[kPairwise])) {
                 quiet_ = true; /* time to leave the antenna before the station is forgotten */
@@ -770,6 +809,12 @@ bool Link<Bus>::set_ccmp_key(bool pairwise, unsigned index, const uint8_t *key, 
     wifi_native::erase_secret(payload, sizeof(payload));
     if (!ok) return false;
     keys_[slot] = key != nullptr;
+    if (key)
+        journal_.line("[MT6893-CONNSYS] join: %s key %u given to the firmware\n",
+                      pairwise ? "pairwise"
+                      : bip    ? "management"
+                               : "group",
+                      index);
     if (pairwise)
         receiver_.pairwise_key(key != nullptr);
     else if (!bip)
@@ -797,9 +842,15 @@ template <class Bus> wifi_native::RadioLink::Tx Link<Bus>::send_data(ByteView pa
     o.encrypt = keys_[kPairwise] && !pairwise;
     o.basic_rate = eapol || arp || dhcp;
     o.band5 = band5();
-    o.report = eapol ? next_report() : 0u;
+    const bool first = !eapol && !journal_.seen(Journal<Bus>::DataOut);
+    o.report = eapol || first ? next_report() : 0u;
     switch (sender_.send(o, frame)) {
     case Sent::Yes:
+        if (eapol)
+            journal_.line("[MT6893-CONNSYS] join: handshake frame out, %u bytes, key information %#x\n",
+                          frame.count, key_information(frame));
+        if (first) (void)journal_.first(Journal<Bus>::DataOut);
+        if (o.report != 0u) journal_.sent(eapol ? "handshake frame" : "first data frame", o.report);
         return Tx::Sent;
     case Sent::Full:
         if (events_.counters) ++events_.counters->tx_blocked;

@@ -168,7 +168,7 @@ static struct variant *get_variant(struct mfcs_pipeline *p, const struct variant
         .fetches = &v->fetches,
         .nunits = &v->nunits,
         .tex32 = &tex32,
-#ifdef MALUM_MALI_COMPUTE
+#if defined(MALUM_MALI_COMPUTE) || defined(MALUM_G77_METAL)
         .tmu_forbidden_mask = ~0u,
 #else
         .tmu_forbidden_mask = p->tex_write_mask | exact_mem | key->raster_reads,

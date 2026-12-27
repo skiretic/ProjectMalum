@@ -73,6 +73,8 @@ void set_up_cores(uint64_t fdt, const struct cores_config *c, uint64_t freq) {
     puts_("[loader] CNTPCT - CNTVCT: "); hex(r[CR_OFFSET]); puts_(" ticks\n");
     r[CR_KHZ] = measure_khz(freq);
     puts_("[loader] this core runs at "); hex(r[CR_KHZ]); puts_(" kHz\n");
+    r[CR_CYCLES_KHZ] = measure_cycles_khz(freq);
+    puts_("[loader] cycle counter: "); hex(r[CR_CYCLES_KHZ]); puts_(" kHz\n");
     if (c->sram) {
         show_clocks(c->sram, 3);
         const uint32_t cluster = core_cluster(boot);
@@ -85,6 +87,7 @@ void set_up_cores(uint64_t fdt, const struct cores_config *c, uint64_t freq) {
             for (const uint64_t from = ticks(); ticks() - from < freq / 100;) {}    /* and time for the clock itself */
             r[CR_KHZ] = measure_khz(freq);
             puts_("[loader] asked for row "); hex(row); puts_(", now "); hex(r[CR_KHZ]); puts_(" kHz\n");
+            r[CR_CYCLES_KHZ] = measure_cycles_khz(freq);
             show_clocks(c->sram, 1);
         } else if (limit)
             puts_("[loader] the clock stays as it is\n");

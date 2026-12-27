@@ -45,6 +45,7 @@ SCREENS = ("off", "pattern", "console", "portrait")  # loader.c SCREEN_*
 FBS_PA, FBS_SIZE = 0x7E3B0000, 0xBD0000
 DISP_SIZE = 0x4000  # OVL0, OVL0_2L, one more, RDMA0
 QEMU_DISP_PA = 0x7EFC0000  # where the QEMU build keeps display registers: RAM behind the framebuffers
+QEMU_GPU_PA = 0x7EFC8000  # and where tests/g77/qemu_gpu.cpp answers for the GPU
 QEMU_WDT_PA = 0x2000FC000  # where the QEMU build writes instead of watchdog registers
 TESTS = {"none": 0, "hang": 1, "panic": 2, "panic-console": 3}  # ramlog.h RL_TEST_*
 MSI_TYPER = 0x80000000 | 1000 << 16 | 8  # malum-kext/mt6893_usb.cpp kMsiTyper
@@ -75,6 +76,8 @@ class Target:
     ufs: tuple[int, int, int] | None = None  # controller, size, interrupt
     pad: tuple[str, int, int] | None = None  # the gamepad: node, UART, its interrupt
     polled: tuple[tuple[str, int], ...] = ()  # touchscreen and volume keys: node, registers; no interrupt
+    # registers, size, interrupts (GPU, MMU, jobs), for --gpu; without interrupts: a simulated one
+    gpu: tuple[int, int, tuple[int, ...]] = (QEMU_GPU_PA, 0x1000, ())
     safety: bool = False  # the boot-arg malum_safety is given: watch temperature and battery, drive the fan
     pcie: tuple[int, int, int, int, int, int] | None = None  # ECAM, size, memory window, size, MSI frame, its first interrupt
 
@@ -89,7 +92,8 @@ TARGETS = {
                      msdc1=(0x11240000, 0x1000, 0x11E10000, 0x1000), connsys=True, xhci=0x11200000,
                      ufs=(0x11270000, 0x2300, 137),
                      pad=("mt6893-pad", 0x11003000, 32 + 110),
-                     display=(0x14000000, 32 + 255), polled=(("mt6893-touch", 0x11015000), ("mt6893-keys", 0x10010000))),
+                     display=(0x14000000, 32 + 255), polled=(("mt6893-touch", 0x11015000), ("mt6893-keys", 0x10010000)),
+                     gpu=(0x13000000, 0x4000, (32 + 362, 32 + 363, 32 + 364))),
     "qemu": Target(62_500_000, 0x08000000, (0x08000000, 0x10000, 0x080A0000, 0),
                    (f"-DWDT_PA={QEMU_WDT_PA:#x}UL",),
                    ('-DPSCI="hvc"', "-DMONITOR_MPIDR=1UL"), psci_smc=False, mpidr_shift=0),
@@ -140,7 +144,7 @@ def radio_package(directory: Path) -> bytes:
 
 
 def device_tree(raw: bytes, t: Target, cores: int, tc_size: int, rd_size: int, root_system: bool = False,
-                usb_frame_va: int | None = None, *, display: bool = False, radio_size: int = 0) -> bytes:
+                usb_frame_va: int | None = None, *, display: bool = False, gpu: bool = False, radio_size: int = 0) -> bytes:
     dt = DeviceTree(raw)
     dt.resolve_placeholders()
     managed = MEM_SIZE - PANIC_SIZE
@@ -246,6 +250,18 @@ def device_tree(raw: bytes, t: Target, cores: int, tc_size: int, rd_size: int, r
         if interrupt is not None:
             dt.set(path, "interrupt-parent", dt.get(io + "/gic", "AAPL,phandle"))
             dt.set(path, "interrupts", struct.pack("<II", interrupt, 1))  # level, active high
+    if gpu:  # its presence lets malum-kext/mt6893_gpu.cpp do what the boot argument malum_gpu asks for
+        path, (regs, regs_size, interrupts) = io + "/mt6893-gpu", t.gpu
+        dt.nodes[path], dt.children[path] = {}, []
+        dt.children[io].append(path)
+        dt.set(path, "name", b"mt6893-gpu\0")
+        dt.set(path, "compatible", b"malum,mt6893-gpu\0")
+        if interrupts:
+            dt.set(path, "reg", struct.pack("<QQ", regs - t.io_base, regs_size))
+            dt.set(path, "interrupt-parent", dt.get(io + "/gic", "AAPL,phandle"))
+            dt.set(path, "interrupts", b"".join(struct.pack("<II", i, 1) for i in interrupts))  # level, active high
+        else:
+            dt.set(path, "malum-simulated", struct.pack("<Q", regs))
     if t.safety:  # turns on malum-kext/mt6893_safety.cpp. QEMU has none of its hardware: there the readings are made up
         path = io + ("/mt6893-safety" if t.msdc1 else "/mt6893-safety-sim")
         dt.nodes[path], dt.children[path] = {}, []
@@ -380,6 +396,9 @@ def main() -> None:
                          "Also macos.mhz= on the kexec command line")
     ap.add_argument("--connsys-state", action="store_true",
                     help="test images: print whether Linux left the Wi-Fi and Bluetooth subsystem powered (reads only)")
+    ap.add_argument("--gpu", type=int, choices=range(1, 8), metavar="STEP",
+                    help="bring the GPU up as far as this step, 1 (print its state) to 6 (page fault) or 7 (draw the desktop); "
+                         "malum-kext/mt6893_gpu.cpp")
     ap.add_argument("--radio-files", type=Path, metavar="DIR",
                     help="the device's own Wi-Fi and Bluetooth firmware and calibration files. The image then holds them: "
                          "do not pass it on")
@@ -441,12 +460,14 @@ def main() -> None:
     radio = radio_package(a.radio_files) if a.radio_files else b""
     dt = device_tree((DOWNLOADS / "DeviceTree.vma2macosap.bin").read_bytes(), t, cores, len(tc), len(rd), bool(a.root),
                      check_usb_frame(kc, int(json.loads(a.usb.read_text())["msi_frame_va"], 0)) if a.usb else None,
-                     display="malum_display=1" in a.extra_args.split(), radio_size=len(radio))
+                     display="malum_display=1" in a.extra_args.split(), gpu=bool(a.gpu),
+                     radio_size=len(radio))
     if len(dt) > BA_PA - DT_PA:
         raise SystemExit("the device tree does not fit its place")
     picture, top = place_picture(len(rd))
     # malum_pci: the kext's PCIe bridge for USB steps aside for the machine's own.
     ba = boot_args(len(dt), top, f"{'rd=md0 ' if rd else ''}{'malum_pci=1 ' if t.pcie else ''}"
+                   f"{f'malum_gpu={a.gpu} ' if a.gpu else ''}"
                    f"{f'malum_fan_max={a.fan_max} ' if a.fan_max < 100 else ''}{a.extra_args}")
     regs = [dt.index(struct.pack("<I", CORE_REG + i)) + DT_PA for i in range(cores)]
     cores_config = [cores, a.cpus, mhz, int(t.psci_smc), t.mpidr_shift, t.gic[2] if t.mpidr_shift else 0, t.clock_sram,

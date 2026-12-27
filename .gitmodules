@@ -1,0 +1,5 @@
+[submodule "third_party/valkyrie"]
+	path = third_party/valkyrie
+	url = https://github.com/skiretic/valkyrie.git
+	branch = valkyrie
+	shallow = true

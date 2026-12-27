@@ -18,14 +18,20 @@ _Static_assert(MF_MAX_JOB_BOS <= MALUM_JOB_BUFFERS,
 
 static bool iokit_probe(struct mf_iokit *k, FILE *log);
 
+#ifdef MALUM_G77_METAL
+#define ACCELERATOR "MalumG77Accelerator"
+#else
+#define ACCELERATOR "MalumV3DAccelerator"
+#endif
+
 bool mf_iokit_open(struct mf_iokit *k, FILE *log) {
     memset(k, 0, sizeof(*k));
     io_service_t svc =
-        IOServiceGetMatchingService(kIOMainPortDefault, IOServiceMatching("MalumV3DAccelerator"));
+        IOServiceGetMatchingService(kIOMainPortDefault, IOServiceMatching(ACCELERATOR));
     if (!svc)
-        svc = IOServiceGetMatchingService(kIOMainPortDefault, IOServiceNameMatching("MalumV3DAccelerator"));
+        svc = IOServiceGetMatchingService(kIOMainPortDefault, IOServiceNameMatching(ACCELERATOR));
     if (!svc) {
-        if (log) fprintf(log, "iokit: MalumV3DAccelerator service unavailable\n");
+        if (log) fprintf(log, "iokit: " ACCELERATOR " service unavailable\n");
         return false;
     }
     io_connect_t conn = 0;
@@ -587,7 +593,12 @@ static bool io_submit_csd(void *ctx, const struct mf_submit_csd *s) {
     uint32_t oc = 1;
     const uint64_t t0 = mf_perf_now_ns();
     kern_return_t kr;
-    if ((k->render_pending || k->csd_queue) && k->queued_compute) {
+#ifdef MALUM_G77_METAL
+    const bool queue = true; /* that kernel has no other way */
+#else
+    const bool queue = k->render_pending || k->csd_queue;
+#endif
+    if (queue && k->queued_compute) {
         // The CSD scratch arena is reused between slices. The first slice can
         // run beside an independent render, then must retire before reuse.
         MalumQueuedCsd q = {.csd = req, .bo_count = s->bo_handle_count};

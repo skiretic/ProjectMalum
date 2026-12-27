@@ -2,6 +2,7 @@
 
 import shutil
 import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -25,7 +26,7 @@ class TestBluetoothHost(unittest.TestCase):
         tmp = tempfile.TemporaryDirectory()
         cls.addClassCleanup(tmp.cleanup)
         cls.dir = Path(tmp.name)
-        source = (KEXT / "bluetooth_cyw43455.cpp").read_text()
+        source = (KEXT / "bt_serial_port.cpp").read_text()
         (cls.dir / "bluetooth_port.inc").write_text(
             "".join(cut(source, f) for f in ("IOReturn bt_acquire_port(", "IOReturn bt_release_port(")))
         for name in ("bluetooth_driver", "bluetooth_uart_driver", "bluetooth_port_driver"):
@@ -59,6 +60,19 @@ class TestBluetoothHost(unittest.TestCase):
 
     def test_port_closed_while_opening(self):
         self.run_case("closed_while_opening", "bluetooth_port_driver")
+
+    def test_packets_and_simulated_controller(self):
+        cxx = shutil.which("clang++") or shutil.which("g++")
+        subprocess.run([sys.executable, KEXT / "gen_vma2_kpi.py", "--synthetic", "--out-dir", self.dir], check=True,
+                       stdout=subprocess.DEVNULL)
+        for name, flags in (("plain", ["-O2"]), ("checked", ["-O1", "-g", "-fsanitize=address,undefined",
+                                                             "-fno-sanitize-recover=all"])):
+            with self.subTest(name):
+                exe = self.dir / f"bt_port_{name}"
+                subprocess.run([cxx, "-std=c++20", "-Wall", "-Wextra", "-Werror", *flags, "-I", KEXT, "-I", self.dir,
+                                TESTS / "bt_port_driver.cpp", KEXT / "bt_sim_controller.cpp", KEXT / "bt_sim_devices.cpp",
+                                KEXT / "wifi_native_wpa2.cpp", KEXT / "wifi_native_sae.cpp", "-o", exe], check=True)
+                subprocess.run([exe], check=True)
 
     def test_h4_fragmented(self):
         self.run_case("h4_fragmented")

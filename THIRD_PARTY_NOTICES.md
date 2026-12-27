@@ -26,6 +26,14 @@ inside the signed bundle. The fixed shader recipes and manifest come from the sa
 pectin revision. The bundled AIR headers were generated from pectin's Metal kernels
 by [mip_air_gen.m](tests/graphics/mfcs/mip_air_gen.m).
 
+### Mali-G77 back end
+
+`malum-metal/g77/` compiles shaders with the Valhall compiler of
+[Valkyrie](https://github.com/skiretic/valkyrie), a Mesa fork under the
+[Mesa licenses](licenses/mesa.txt), pinned as the submodule `third_party/valkyrie`.
+The descriptor encoder `malum-metal/g77/g77_desc.h` was written from Mesa's
+description of the v9 descriptors, and its test compares both.
+
 ### Generated AIR headers in `malum-air2v3d/runtime/`
 
 `mfcs_copy_bytes_air.h`, `mfcs_fill_buffer_air.h`, `mfcs_mip_air.h`,

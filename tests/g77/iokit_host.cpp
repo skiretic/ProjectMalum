@@ -1,0 +1,202 @@
+#include "iokit_host.h"
+#include "mfv9_private.h"
+#include "nir_exec.h"
+#include <IOKit/IOKitLib.h>
+#include <cstring>
+
+using namespace g77;
+int errors;
+
+// ---- memory: pages lie scattered, the GPU sees 'ram', the CPU its cache ----------------------------------
+namespace {
+constexpr u64 PageMask = 0xfff;
+u64 scatter(const HostMemory::Block &b, u64 page) { // another order within every 64 pages, where 64 are there
+    const u64 group = page / 64 * 64;
+    return b.bytes < (group + 64) << 12 || b.bytes >= 2 << 20 ? page : group + (page % 64 * 37 + 11) % 64;
+}
+u64 gather(const HostMemory::Block &b, u64 page) {
+    const u64 group = page / 64 * 64;
+    return b.bytes < (group + 64) << 12 || b.bytes >= 2 << 20 ? page : group + ((page % 64 + 64 - 11) * 45) % 64; // 37 * 45 = 1 mod 64
+}
+} // namespace
+void *HostMemory::gpu(u64 pa) {
+    if (void *t = Memory::gpu(pa)) return t;
+    auto i = blocks.upper_bound(pa);
+    if (i == blocks.begin()) return nullptr;
+    Block &b = *std::prev(i)->second;
+    if (pa >= b.pa + b.bytes) return nullptr;
+    return b.ram.data() + (gather(b, (pa - b.pa) >> 12) << 12) + (pa & PageMask);
+}
+bool HostMemory::allocate(u64 bytes, Pages &out) {
+    CHECK(!gpu_locked);
+    auto b = std::make_unique<Block>();
+    b->bytes = bytes;
+    b->ram.resize(bytes);
+    b->shadow.resize(bytes);
+    if (posix_memalign((void **)&b->cpu, 16384, bytes)) return false;
+    memset(b->cpu, 0, bytes);
+    b->pa = next;
+    next += (bytes + (4u << 20)) & ~(u64)((2u << 20) - 1);
+    out = {b.get(), bytes, false};
+    live_bytes += bytes;
+    blocks[b->pa] = std::move(b);
+    return true;
+}
+void HostMemory::release(const Pages &p) {
+    CHECK(!gpu_locked);
+    Block *b = (Block *)p.object;
+    ::free(b->cpu);
+    live_bytes -= b->bytes;
+    blocks.erase(b->pa);
+}
+u64 HostMemory::segment(const Pages &p, u64 offset, u64 *bytes) {
+    Block &b = *(Block *)p.object;
+    *bytes = b.bytes >= 2 << 20 ? b.bytes - offset : 4096;
+    return b.pa + (scatter(b, offset >> 12) << 12);
+}
+// Lines the CPU wrote go to memory; then its copy is dropped, so it sees what memory holds.
+void HostMemory::clean_invalidate(const Pages &p, u64 offset, u64 bytes) {
+    CHECK(!gpu_locked);
+    if (during_sync) during_sync();
+    Block &b = *(Block *)p.object;
+    synced_bytes += bytes;
+    for (u64 i = offset & ~63ull; i < offset + bytes; i += 64) {
+        if (memcmp(b.cpu + i, b.shadow.data() + i, 64)) memcpy(b.ram.data() + i, b.cpu + i, 64);
+        if (memcmp(b.cpu + i, b.ram.data() + i, 64)) memcpy(b.cpu + i, b.ram.data() + i, 64);
+        memcpy(b.shadow.data() + i, b.ram.data() + i, 64);
+    }
+}
+
+// ---- the device ------------------------------------------------------------------------------------------
+Host::Host() {
+    events.to = &service;
+    memory.lock_gpu();
+    CHECK(gpu.start() == Gpu::Error::None);
+    memory.unlock_gpu();
+    CHECK(service.start());
+}
+Host &host() {
+    static Host &h = *new Host;
+    return h;
+}
+__attribute__((constructor)) static void start() { host(); }
+
+void Host::progress(bool all) {
+    for (int turns = all ? 1 << 20 : rand_r(&seed) % 3; turns--;) {
+        bool moved = false;
+        if (all || rand_r(&seed) % 2) moved |= soft.step(0);
+        if (all || rand_r(&seed) % 2) moved |= soft.step(1);
+        memory.lock_gpu();
+        if (soft.mmu_raw) gpu.mmu_interrupt(), moved = true;
+        if (soft.raw && (all || rand_r(&seed) % 2)) gpu.job_interrupt(), moved = true;
+        memory.unlock_gpu();
+        if (all && !moved) break;
+    }
+    service.collect();
+}
+
+namespace {
+constexpr u64 Owner = 1;
+kern_return_t code(Result r) {
+    switch (r) {
+    case Result::Ok: return kIOReturnSuccess;
+    case Result::BadArgument: return kIOReturnBadArgument;
+    case Result::NotFound: return kIOReturnNotFound;
+    case Result::NoMemory: return kIOReturnNoMemory;
+    case Result::Busy: return kIOReturnBusy;
+    case Result::Offline: return kIOReturnOffline;
+    default: return kIOReturnUnsupported;
+    }
+}
+kern_return_t call(uint32_t method, const uint64_t *in, uint32_t nin, const void *is, size_t isn, uint64_t *out, uint32_t *nout,
+                   void *os, size_t *osn) {
+    Host &h = host();
+    std::lock_guard l(h.lock);
+    method = malum_plain_method(method);
+    u32 handle = 0, va = 0;
+    u64 number = 0;
+    switch (method) {
+    case MALUM_GPU_INFO: {
+        if (!os || *osn < sizeof(MalumGpuInfo)) return kIOReturnBadArgument;
+        MalumGpuInfo i = {};
+        i.board_rev = MALUM_BOARD_G77, i.hub_ident1 = MALUM_G77_SIMULATED;
+        memcpy(os, &i, sizeof(i));
+        return kIOReturnSuccess;
+    }
+    case MALUM_CREATE_BUFFER: {
+        const Result r = h.service.create(in[0], Owner, handle, va);
+        if (r != Result::Ok) return code(r);
+        out[0] = handle, out[1] = va, out[2] = h.service.pages(handle, Owner)->bytes;
+        *nout = 3;
+        return kIOReturnSuccess;
+    }
+    case MALUM_RELEASE_BUFFER: return code(h.service.destroy((u32)in[0], Owner));
+    case MALUM_SYNC_BUFFER: return code(h.service.sync((u32)in[0], Owner, nin == 3 ? in[1] : 0, nin == 3 ? in[2] : 0));
+    case MALUM_SUBMIT_CL2: {
+        CHECK(isn == sizeof(MalumQueuedCl));
+        const Result r = h.service.submit(*(const MalumQueuedCl *)is, Owner, number);
+        h.progress(false);
+        if (r != Result::Ok) return code(r);
+        out[0] = number;
+        *nout = 1;
+        return kIOReturnSuccess;
+    }
+    case MALUM_SUBMIT_CSD2: {
+        CHECK(isn == sizeof(MalumQueuedCsd));
+        const Result r = h.service.submit(*(const MalumQueuedCsd *)is, Owner, number);
+        h.progress(false);
+        if (r != Result::Ok) return code(r);
+        out[0] = number;
+        *nout = 1;
+        return kIOReturnSuccess;
+    }
+    case MALUM_WAIT_SEQNO: case MALUM_QUERY_QUEUE: {
+        if (method == MALUM_WAIT_SEQNO) h.progress(true);
+        const Service::Status s = h.service.status(nin ? in[0] : 0);
+        const u64 v[6] = {s.completed, s.submitted, s.failed_last, 0, 0, 0};
+        for (u32 i = 0; i < *nout && i < 6; i++) out[i] = v[i];
+        *nout = std::min<u32>(*nout, 6);
+        if (method == MALUM_QUERY_QUEUE) return kIOReturnSuccess;
+        if (!s.done) return in[0] > s.submitted ? kIOReturnBadArgument : kIOReturnTimeout;
+        return s.failed ? kIOReturnIOError : kIOReturnSuccess;
+    }
+    default: return kIOReturnUnsupported;
+    }
+}
+} // namespace
+
+extern "C" {
+kern_return_t IOConnectCallMethod(mach_port_t, uint32_t m, const uint64_t *in, uint32_t nin, const void *is, size_t isn, uint64_t *out,
+                                  uint32_t *nout, void *os, size_t *osn) { return call(m, in, nin, is, isn, out, nout, os, osn); }
+kern_return_t IOConnectCallScalarMethod(mach_port_t, uint32_t m, const uint64_t *in, uint32_t nin, uint64_t *out, uint32_t *nout) {
+    uint32_t none = 0;
+    return call(m, in, nin, nullptr, 0, out, nout ? nout : &none, nullptr, nullptr);
+}
+kern_return_t IOConnectCallStructMethod(mach_port_t, uint32_t m, const void *is, size_t isn, void *os, size_t *osn) {
+    uint32_t none = 0;
+    return call(m, nullptr, 0, is, isn, nullptr, &none, os, osn);
+}
+kern_return_t IOConnectMapMemory64(io_connect_t, uint32_t type, task_port_t, mach_vm_address_t *at, mach_vm_size_t *size, IOOptionBits) {
+    std::lock_guard l(host().lock);
+    Pages *p = host().service.pages(type, Owner);
+    if (!p) return kIOReturnNotFound;
+    p->cpu_mapped = true;
+    *at = (mach_vm_address_t)((HostMemory::Block *)p->object)->cpu;
+    *size = p->bytes;
+    return kIOReturnSuccess;
+}
+kern_return_t IOConnectUnmapMemory64(io_connect_t, uint32_t, task_port_t, mach_vm_address_t) { return kIOReturnSuccess; }
+io_service_t IOServiceGetMatchingService(mach_port_t, CFDictionaryRef d) { if (d) CFRelease(d); return 0x6893; }
+kern_return_t IOServiceOpen(io_service_t, task_port_t, uint32_t, io_connect_t *c) { *c = 0x77; return kIOReturnSuccess; }
+kern_return_t IOServiceClose(io_connect_t) { return kIOReturnSuccess; }
+kern_return_t IOObjectRelease(io_object_t) { return kIOReturnSuccess; }
+}
+
+void host_report() {
+    Host &h = host();
+    printf("software GPU: %llu threadgroups, %llu vertices, %llu triangles, %llu quads, %llu pixels written, tiles: %llu visited, %llu loaded, %llu stored; "
+           "heap up to %llu KiB; %llu NIR instructions; %d complaints\n",
+           h.soft.groups, h.soft.vertices, h.soft.primitives, h.soft.quads, h.soft.pixels, h.soft.tiles_visited, h.soft.tiles_loaded, h.soft.tiles_stored,
+           h.soft.heap_peak >> 10, h.soft.instructions, errors);
+}
+__attribute__((destructor)) static void report() { host_report(); fflush(stdout); if (errors) _exit(1); }

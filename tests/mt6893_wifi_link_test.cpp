@@ -50,7 +50,8 @@ struct AirChip : model::ColdChip {
     };
     Key keys[8];
     bool recorded = false, associated = false, bss = false, connected = false, beacon_heard = false, granted = false;
-    uint8_t channel = 0, token = 0;
+    uint8_t channel = 0, token = 0, send_status = 0;
+    bool reports = true;
     uint16_t interval = 100;
     uint32_t sequence = 4000, group_sequence = 0;
     uint64_t number = 0, linked_us = 0, gone_until = 0, next_beacon = 0;
@@ -127,6 +128,14 @@ struct AirChip : model::ColdChip {
         if (in_range(*net)) ap.tick(now);
     }
 
+    void report_sent(uint8_t report) {
+        if (!reports) return;
+        Buffer e(92);
+        e[0] = report, e[1] = send_status, e[4] = 5, e[5] = 1, e[8] = 3;
+        model::put32(e, 28, send_status ? 1u << 16 : 0);
+        events.push_back(event(0x0F, 0, e));
+    }
+
     /* A data frame leaves. */
     void deliver(const Buffer &head, const Buffer &frame) {
         const uint32_t word1 = mw::le32(&head[4]), word3 = mw::le32(&head[12]);
@@ -141,7 +150,7 @@ struct AirChip : model::ColdChip {
             ++sent_plain;
         }
         if (eapol_frame(view) && !(mw::le32(&head[8]) >> 31)) wrong("handshake at a high rate", 0);
-        if (const uint8_t report = head[20]) after(1, [=, this] { events.push_back(event(0x0F, 0, {report, 0, 0, 0, 5, 1, 0, 0})); });
+        if (const uint8_t report = head[20]) after(1, [=, this] { report_sent(report); });
         if (in_range(*net) && net->trait != Trait::Silent) ap.receive(view, key, now);
     }
 
@@ -321,6 +330,7 @@ struct AirChip : model::ColdChip {
 
     void scan(const uint8_t *p, size_t n) {
         if (n != 1188 || !active || scanning || p[158] != 4) return wrong("scan", 3);
+        if (!p[2] && !listens_long(p)) return wrong("listens too short", 3);
         std::vector<uint8_t> channels;
         for (int i = 0; i < p[159]; ++i) channels.push_back(p[161 + i * 2]);
         for (int i = 0; i < p[826]; ++i) channels.push_back(p[831 + i * 2]);
@@ -360,7 +370,7 @@ struct AirChip : model::ColdChip {
         if (must_listen(primary(*net)) && !beacon_heard) wrong("sends where nobody was heard", channel);
         const Buffer f(c.begin() + 32, c.end());
         if (std::memcmp(&f[4], net->bssid, 6) || std::memcmp(&f[10], sim::kOwnAddress, 6)) return wrong("addresses", 0);
-        after(1, [=, this, report = c[20]] { events.push_back(event(0x0F, 0, {report, 0, 0, 0, 5, 1, 0, 0})); });
+        after(1, [=, this, report = c[20]] { report_sent(report); });
         if (!in_range(*net)) return;
         const Buffer body(f.begin() + 24, f.end());
         const bool silent = net->trait == Trait::Silent;
@@ -403,7 +413,12 @@ struct AirChip : model::ColdChip {
 class AirRadio final : public RadioDevice {
   public:
     std::unique_ptr<AirChip> chip = std::make_unique<AirChip>();
-    Buffer package_ = model::good_package();
+    Buffer package_ = [] { /* the address is the one in the device's data */
+        auto files = model::good_files();
+        for (auto &[kind, bytes] : files)
+            if (kind == malum::mt6893_radio::File::WifiData) std::copy_n(sim::kOwnAddress, 6, &bytes[4]);
+        return model::package(files);
+    }();
     malum::mt6893_radio::Package files_;
     mw::WifiFiles wifi_;
     malum::mt6893_connsys::Power<AirChip> power_{*chip};
@@ -415,9 +430,6 @@ class AirRadio final : public RadioDevice {
         chip->expected.assign(wifi_.main.regions, wifi_.main.regions + wifi_.main.count);
         chip->roms = {wifi_.mcu_rom, wifi_.rom};
         chip->capability = model::Chip::default_capability();
-        const uint8_t made_up[2] = {0x02, 0xAA};
-        const auto at = std::search(chip->capability.begin(), chip->capability.end(), made_up, made_up + 2);
-        std::copy_n(sim::kOwnAddress, 6, at);
         chip->left_by_linux();
         CHECK(malum::mt6893_connsys::switch_off_linux(*chip, power_) && chip->all_off());
     }
@@ -505,6 +517,61 @@ void link_open(Station &s, AirChip &chip) {
     CHECK(s.radio.read_totals(totals) && totals.tx >= 1 && totals.beacons > 40 && totals.beacons < 60);
     CHECK(!s.radio.set_cur_etheraddr(s.own));
     CHECK(s.radio.disconnect() && s.radio.station() == State::Idle && chip.deauthenticated == 1 && !chip.active && !chip.bad);
+}
+
+/* The steps of a join in the log, in this order; and nothing in it that names the network or us. */
+void link_log(Station &s, AirChip &chip) {
+    const auto has = [&](const char *line) { return chip.text.find(line) != std::string::npos; };
+    const auto joined = [&](const char *name, std::vector<const char *> wanted) {
+        chip.text.clear();
+        CHECK(s.join(name, sim::kPassword));
+        s.settle(State::Connected, 5);
+        s.run(0.2);
+        s.exchange();
+        s.exchange();
+        size_t at = 0;
+        for (const char *const line : wanted) {
+            at = chip.text.find(line, at);
+            if (at == std::string::npos) std::fprintf(stderr, "missing: %s\n", line);
+            CHECK(at != std::string::npos);
+            ++at;
+        }
+        for (const char *const once : {"granted", "data may flow", "first data frame given", "first data frame: send status 0", "first data frame received for us"})
+            CHECK(has(once) && chip.text.find(once) == chip.text.rfind(once));
+        CHECK(!has(name) && !has(sim::kPassword));
+        for (const char *const form : {"%02x%02x%02x", "%02x:%02x:%02x"}) {
+            char address[16];
+            std::snprintf(address, sizeof(address), form, sim::kOwnAddress[3], sim::kOwnAddress[4], sim::kOwnAddress[5]);
+            CHECK(!has(address));
+        }
+    };
+    joined("Malum Open", {"granted", "authentication given", "authentication: send status 0, 1 tries", "authentication answer, method 0, step 2, status 0",
+                          "association request given", "association answer, status 0", "associated with", "first data frame given"});
+    CHECK(!has("handshake") && !has("no report"));
+    joined("Malum WPA2", {"authentication answer", "association answer, status 0", "handshake frame received", "handshake frame out", "handshake frame: send status 0",
+                          "handshake frame received", "pairwise key 0", "group key", "data may flow"});
+    /* The end tells the counts; frames that repeat themselves do not fill the log. */
+    chip.text.clear();
+    Bytes key(99);
+    key[0] = 2, key[1] = 3, key[3] = 95, key[4] = 2, key[6] = 8;
+    for (int i = 0; i < 100; ++i) {
+        CHECK(s.radio.send_data(view(s.frame(0x888E, key))) == RadioLink::Tx::Sent);
+        s.run(0.002);
+    }
+    CHECK(has("join: ") && std::count(chip.text.begin(), chip.text.end(), '\n') <= 32);
+    CHECK(s.radio.disconnect() && has("counts: "));
+    /* Not acknowledged, and nothing known about it, are two things. */
+    for (const bool reports : {true, false}) {
+        chip.text.clear();
+        chip.send_status = 3, chip.reports = reports;
+        CHECK(s.join("Malum Silent", sim::kPassword));
+        s.settle(State::Failed, 10);
+        CHECK(has("authentication: send status 3, 1 tries") == reports && has("hardware says 0x10000") == reports);
+        CHECK(has("authentication: no report") == !reports && !has("authentication answer"));
+        CHECK(has("counts: ") && has("join ended"));
+    }
+    chip.send_status = 0, chip.reports = true;
+    CHECK(s.radio.disconnect() && !chip.bad);
 }
 
 /* Two joins with everything between, with frames in the wrong order, and two new group keys. */
@@ -707,6 +774,7 @@ int main() {
     Station s(*radio);
     link_scan(s, chip);
     link_open(s, chip);
+    link_log(s, chip);
     link_personal(s, chip, "Malum WPA2");
     link_personal(s, chip, "Malum WPA3");
     link_failures(s, *radio);

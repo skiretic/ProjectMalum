@@ -130,6 +130,8 @@ inline constexpr uint32_t battery_percent(int32_t mv, int32_t ma) noexcept {
 /* Second charger (SGM41513), read only. */
 inline constexpr uint8_t kCharger2Control = 0x01u;
 inline constexpr uint8_t kCharger2On = 1u << 4;
+inline constexpr uint8_t kCharger2Status = 0x08u;
+inline constexpr uint8_t kCharger2Charging = 3u << 3; /* 0: not charging */
 
 /* What thermal_handover.py puts on the kernel command line in Linux and loader.c leaves in memory. Little endian. */
 inline constexpr uint64_t kHandoverPhys = 0x2000FA000ULL;
@@ -179,6 +181,70 @@ inline const char *read_handover(const uint8_t *r, uint64_t size, Handover &out)
     for (uint32_t i = 0u; i < kSensors; ++i)
         out.sensor_mc[i] = mc(12u + 2u * i);
     return nullptr;
+}
+
+/* The chip's fuse values, if the first bootloader started loader.c without Linux in between: behind the record above, its
+ * property /chosen/atag,devinfo as it is (malum-boot/mt6893/fuses.h). A count of words, then the words. */
+inline constexpr uint32_t kFusesAt = 0x100u; /* magic, length, CRC-32 */
+inline constexpr uint32_t kFusesData = 0x110u;
+inline constexpr uint64_t kFusesMagic = 0x5355463339383654ULL; /* "T6893FUS" */
+inline constexpr uint32_t kFusesMaxBytes = 0x400u;
+inline constexpr uint32_t kControllers = sizeof(kLvts) / sizeof(kLvts[0]);
+
+/* The sensors' values are 22 of the words, 116 to 119 and 190 to 207, here seen as one row of bytes. */
+inline constexpr uint32_t kFuseWordsMin = 208u;
+inline constexpr uint32_t fuse_byte(uint32_t at) noexcept { /* in the property */
+    const uint32_t word = at < 16u ? 116u + at / 4u : 190u + (at - 16u) / 4u;
+    return 4u * (1u + word) + at % 4u;
+}
+/* A controller's oscillator count: its three bytes, the lowest first, lie between the sensors' values. */
+inline constexpr uint8_t kFuseClock[kControllers][3] = {
+    {0x54u, 0x55u, 0x56u}, {0x0Fu, 0x0Bu, 0x07u}, {0x1Bu, 0x17u, 0x13u}, {0x27u, 0x23u, 0x1Fu},
+    {0x33u, 0x2Fu, 0x2Bu}, {0x3Fu, 0x3Bu, 0x37u}, {0x4Bu, 0x47u, 0x43u}};
+/* What a chip without values gets from Linux, and so the usual size. Far from it, the words are not what they should be. */
+inline constexpr uint32_t kUsualGain = 35000u;
+inline constexpr uint32_t kUsualClock = 2750u;
+inline constexpr bool near_usual(uint32_t value, uint32_t usual) noexcept {
+    return value > usual - usual / 4u && value < usual + usual / 4u;
+}
+
+struct Fuses {
+    uint32_t golden;
+    uint32_t gain[kSensors];
+    uint32_t clock[kControllers];
+};
+
+/* Null, or why they are not used. */
+inline const char *read_fuses(const uint8_t *p, uint32_t size, uint32_t crc, Fuses &out) noexcept {
+    out = {};
+    if (size < 4u * (1u + kFuseWordsMin) || size > kFusesMaxBytes) return "wrong length";
+    if (record_crc(p, size) != crc) return "wrong checksum";
+    if ((p[0] | static_cast<uint32_t>(p[1]) << 8) < kFuseWordsMin || p[2] != 0u || p[3] != 0u)
+        return "wrong count";
+    const auto three = [p](uint32_t a, uint32_t b, uint32_t c) {
+        return p[fuse_byte(a)] | static_cast<uint32_t>(p[fuse_byte(b)]) << 8 |
+               static_cast<uint32_t>(p[fuse_byte(c)]) << 16;
+    };
+    Fuses f = {};
+    f.golden = p[fuse_byte(3u)];
+    if (f.golden == 0u || f.golden > kGoldenMax) return "the temperature is out of range";
+    for (uint32_t i = 0u; i < kSensors; ++i) {
+        f.gain[i] = three(4u + 4u * i, 5u + 4u * i, 6u + 4u * i);
+        if (!near_usual(f.gain[i], kUsualGain)) return "a sensor's value is out of range";
+    }
+    for (uint32_t i = 0u; i < kControllers; ++i) {
+        f.clock[i] = three(kFuseClock[i][0], kFuseClock[i][1], kFuseClock[i][2]);
+        if (!near_usual(f.clock[i], kUsualClock)) return "a controller's value is out of range";
+    }
+    out = f;
+    return nullptr;
+}
+
+/* The count that the controller measures now is used unless it is more than 6.1 % from the factory's. */
+inline constexpr uint32_t clock_count(uint32_t measured, uint32_t factory) noexcept {
+    const uint32_t high = measured > factory ? measured : factory,
+                   low = measured > factory ? factory : measured;
+    return low == 0u || static_cast<uint64_t>(high) * 1000u / low > 1061u ? factory : measured;
 }
 
 } // namespace malum::mt6893_safety

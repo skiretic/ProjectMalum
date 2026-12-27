@@ -1,7 +1,8 @@
 /* I2C controllers of the MT6893 (mt6893_i2c.hpp), polled, with their AP DMA channels.
  *
  * Set up here: the clock gates. The interrupt of the bus is turned off in the GIC.
- * Relied on from Linux: MAINPLL, the I2C clock source, the bus timing, and the function and pulls of the pins. A bus that
+ * After a start without Linux, set_up_buses() also sets the timing, and the function and pulls of the pins of I2C3.
+ * Relied on from Linux otherwise: MAINPLL, the I2C clock source, the bus timing, and the function and pulls of the pins. A bus that
  * Linux never used has no timing and is refused.
  *
  * Register facts from Linux: i2c-mt65xx.c (MT8192 layout), clk-mt6893-{infra_ao,imp_iic_wrap}.c and the MT6893 device
@@ -77,6 +78,7 @@ struct Info {
     uint32_t interrupt;
     uint64_t wrap_phys; /* 0: none */
     uint32_t wrap_bit;
+    uint32_t khz; /* as in Linux's device tree */
 };
 constexpr Info kInfo[kBuses] = {
     {"I2C3",
@@ -85,9 +87,10 @@ constexpr Info kInfo[kBuses] = {
      {0x80u, 0x84u, 0x90u, 1u << 14},
      32u + 115u,
      0x11CB2000ULL,
-     1u << 0},
-    {"I2C5", kI2c5Phys, kI2c5DmaPhys, kGateI2c5, kI2c5Interrupt, 0u, 0u},
-    {"I2C7", 0x11D03000ULL, 0x11000600ULL, {0xC0u, 0xC4u, 0xC8u, 1u << 22}, 32u + 119u, 0u, 0u},
+     1u << 0,
+     100u},
+    {"I2C5", kI2c5Phys, kI2c5DmaPhys, kGateI2c5, kI2c5Interrupt, 0u, 0u, 400u},
+    {"I2C7", 0x11D03000ULL, 0x11000600ULL, {0xC0u, 0xC4u, 0xC8u, 1u << 22}, 32u + 119u, 0u, 0u, 100u},
 };
 
 struct State {
@@ -236,14 +239,18 @@ void open_clocks(State::Channel &c, const Info &info) noexcept {
     udelay(10u);
 }
 
+/* Not a register of the controller before its clock runs. */
+bool clocks_run(const State::Channel &c, const Info &info) noexcept {
+    return gate_running(info.gate) && gate_running(kGateApDma) &&
+           (info.wrap_phys == 0u || (c.wrap.rd32(kWrapStatus) & info.wrap_bit) == 0u);
+}
+
 bool start(uint32_t bus) noexcept {
     const Info &info = kInfo[bus];
     State::Channel &c = g_state.bus[bus];
     if (!map(c, info) || !disable_interrupt(info)) return false;
     open_clocks(c, info);
-    /* Not a register of the controller before its clock runs. */
-    const bool runs = gate_running(info.gate) && gate_running(kGateApDma) &&
-                      (info.wrap_phys == 0u || (c.wrap.rd32(kWrapStatus) & info.wrap_bit) == 0u);
+    const bool runs = clocks_run(c, info);
     const uint16_t high = runs ? c.regs.rd16(kI2cTiming) : 0u;
     const uint16_t low = runs ? c.regs.rd16(kI2cLowTiming) : 0u;
     if (high == 0u || low == 0u) {
@@ -256,7 +263,56 @@ bool start(uint32_t bus) noexcept {
     return true;
 }
 
+/* What Linux's search gives for 100 and 400 kHz from 124.8 MHz / 5. If the bootloader left the source at the 26 MHz crystal, the
+ * bus is only slower. In the order of kI2cTimingRegs. */
+constexpr uint16_t kI2cStandard[] = {0x013Bu, 0x7E01u, 0x007Fu, 0u, 0x1013u, 0u, 0u};
+constexpr uint16_t kI2cFast[] = {0x001Bu, 0x1201u, 0x0023u, 0u, 0x100Au, 0u, 0u};
+static_assert(sizeof(kI2cStandard) / sizeof(uint16_t) == sizeof(kI2cTimingRegs) / sizeof(uint32_t));
+static_assert(sizeof(kI2cFast) == sizeof(kI2cStandard));
+
+/* GPIO160 clock and GPIO161 data: function 1, pull-up of the third strength, 1 mA, as in Linux's device tree. */
+constexpr uint64_t kPadsPhys = 0x11EA0000ULL;
+struct Field {
+    uint32_t reg, mask, value;
+};
+constexpr Field kI2c3Pads[] = {
+    {0x20u, 0x3Fu, 0x3Fu}, {0x50u, 3u << 23, 0u}, {0x70u, 3u << 23, 3u << 23}, {0xB0u, 0xFu, 0xFu}};
+constexpr Field kI2c3Pins = {pin_mode_reg(160u), 0xFFu, 0x11u};
+
+void set_field(const MmioRegion &r, const Field &f) noexcept {
+    r.wr32(f.reg, (r.rd32(f.reg) & ~f.mask) | f.value);
+}
+
 } // namespace
+
+bool set_up_bus(Bus which) noexcept {
+    const uint32_t bus = static_cast<uint32_t>(which);
+    const Info &info = kInfo[bus];
+    State::Channel &c = g_state.bus[bus];
+    if (!take(c.taken, 1000u)) return false;
+    bool ok = map(c, info);
+    if (ok) open_clocks(c, info);
+    ok = ok && clocks_run(c, info);
+    const uint16_t *value = info.khz == 400u ? kI2cFast : kI2cStandard;
+    if (ok)
+        for (const uint32_t reg : kI2cTimingRegs)
+            c.regs.wr16(reg, *value++);
+    klog("[MT6893-I2C] %s set up for %u kHz: %s\n", info.name, info.khz,
+         ok ? "ok" : "ITS CLOCK DOES NOT RUN");
+    give(c.taken);
+    return ok;
+}
+
+void set_up_buses() noexcept {
+    MmioRegion pads, pins;
+    if (pads.map(kPadsPhys, kBlockBytes) && pins.map(kGpioPhys, kBlockBytes)) {
+        for (const Field &f : kI2c3Pads)
+            set_field(pads, f);
+        set_field(pins, kI2c3Pins);
+    }
+    for (uint32_t bus = 0u; bus < kBuses; ++bus)
+        (void)set_up_bus(static_cast<Bus>(bus));
+}
 
 Session::Session(Bus bus, uint32_t wait_ms, bool quiet) noexcept : bus_(static_cast<uint32_t>(bus)) {
     held_ = take(g_state.bus[bus_].taken, wait_ms);

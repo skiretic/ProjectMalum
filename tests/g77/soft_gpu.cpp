@@ -1,0 +1,805 @@
+#include "soft_gpu.h"
+#include "mfv9_private.h"
+#include "nir_exec.h"
+#include <algorithm>
+#include <array>
+#include <atomic>
+#include <cmath>
+#include <cstdarg>
+#include <memory>
+#include <optional>
+#include <thread>
+#include <utility>
+
+namespace g77 {
+namespace {
+u32 bits(const u32 *w, unsigned word, unsigned bit, unsigned size) { return w[word] >> bit & (size == 32 ? ~0u : (1u << size) - 1); }
+u64 addr(const u32 *w, unsigned word) { return w[word] | (u64)w[word + 1] << 32; }
+float half_to_float(uint16_t h) { __fp16 f; memcpy(&f, &h, 2); return (float)f; }
+uint16_t float_to_half(float f) { __fp16 h = (__fp16)f; uint16_t u; memcpy(&u, &h, 2); return u; }
+float as_float(u32 u) { float f; memcpy(&f, &u, 4); return f; }
+u32 as_u32(float f) { u32 u; memcpy(&u, &f, 4); return u; }
+float unorm8(float f) { return f > 0 ? std::floor(std::min(f, 1.0f) * 255.0f + 0.5f) / 255.0f : 0.0f; }
+
+struct Pixel { u32 w[4]; };
+struct Target {
+    u32 internal, writeback, swizzle, stride, clear[4];
+    u64 base;
+    bool store, clean_store;
+    std::vector<Pixel> px;
+    std::vector<uint8_t> defined; // per pixel: loaded, cleared or drawn
+    bool raw() const { return internal >= 32; }
+    u32 cpp() const { return internal == 18 ? 8 : internal == 32 ? 1 : 4; }
+    u32 tile_format() const {
+        return internal == 1 ? G77_TILE_RGBA8 : internal == 2 ? G77_TILE_RGB10A2 : internal == 18 ? G77_TILE_RGBA16F
+             : internal == 34 ? G77_RAW_R32UI : internal == 32 ? G77_RAW_R8UI : ~0u;
+    }
+};
+
+// one shader, with everything its descriptors name
+struct Stage {
+    SoftGpu &g;
+    nx_program *p = nullptr;
+    std::vector<u32> fau;
+    u64 tables = 0;
+    unsigned table_count = 0;
+    u32 attribute_offset = 0;
+    char error[256] = "";
+    u64 shared = 0; // workgroup memory
+    u32 shared_bytes = 0, shared_instances = 0;
+    explicit Stage(SoftGpu &gpu) : g(gpu) {}
+
+    bool open(const u32 *env, unsigned want_stage) {
+        attribute_offset = env[0];
+        tables = addr(env, 8) & ~63ull;
+        table_count = env[8] & 63;
+        CHECK(table_count % 4 == 0 && table_count, "resource tables come in fours");
+        u32 spd[8], storage[8];
+        const u64 at = addr(env, 10);
+        CHECK(at && at % 32 == 0, "shader program descriptor %llx", at);
+        g.get(at, spd, 32);
+        CHECK(bits(spd, 0, 0, 4) == 8 && bits(spd, 0, 4, 4) == want_stage, "shader program: %08x", spd[0]);
+        CHECK(addr(env, 12) && addr(env, 12) % 64 == 0);
+        g.get(addr(env, 12), storage, 32);
+        if (u64 stack = addr(storage, 2)) { // spilled registers; the NIR knows nothing of them
+            u32 word;
+            g.get(stack, &word, 4), g.get(stack + (16ull << (storage[0] & 31)) * 1024 * 23 - 4, &word, 4);
+        } else {
+            CHECK((storage[0] & 31) == 0);
+        }
+        if ((storage[1] & 31) != 31) {
+            shared = addr(storage, 4), shared_instances = 1u << (storage[1] & 31);
+            const u32 scale = bits(storage, 1, 8, 5);
+            CHECK(want_stage == G77_STAGE_COMPUTE && shared && shared % 4096 == 0 && scale >= 8 && !bits(storage, 1, 5, 2), "workgroup memory");
+            shared_bytes = 1u << (scale - 1);
+        }
+        CHECK(addr(spd, 2) && addr(spd, 2) < at);
+        p = g.find(at);
+        CHECK(p, "no program at %llx", at);
+        fau.resize(2 * (env[1] & 255));
+        if (fau.size()) {
+            CHECK(addr(env, 14) && addr(env, 14) % 8 == 0);
+            g.get(addr(env, 14), fau.data(), fau.size() * 4);
+        }
+        return p;
+    }
+    // the descriptor of 'bytes' that a handle names; false: outside of its table
+    bool descriptor(u32 handle, void *to, unsigned bytes) {
+        const unsigned t = handle >> 24, i = handle & 0xffffff;
+        if (t >= table_count) return false;
+        u32 r[4];
+        g.get(tables + 16 * t, r, 16);
+        if (!(r[1] >> 24 & 1) || (u64)(i + 1) * bytes > r[2]) return false;
+        g.get((r[0] | (u64)(r[1] & 0xffffff) << 32) + i * bytes, to, bytes);
+        return true;
+    }
+    void fill(nx_env &e) {
+        e.ctx = this;
+        e.fau = fau.data();
+        e.fau_words = (u32)fau.size();
+        e.error = error;
+        e.load = [](void *c, uint64_t va, void *to, uint32_t n) { ((Stage *)c)->g.get(va, to, n); return true; };
+        e.store = [](void *c, uint64_t va, const void *from, uint32_t n) { ((Stage *)c)->g.put(va, from, n); return true; };
+        e.buffer = [](void *c, uint32_t handle, uint64_t *va, uint64_t *bytes) {
+            u32 d[8];
+            if (!((Stage *)c)->descriptor(handle, d, 32) || bits(d, 0, 0, 4) != 9 || bits(d, 0, 4, 4) != 1) return false;
+            *va = addr(d, 2);
+            *bytes = d[1];
+            return true;
+        };
+    }
+};
+
+struct VertexStage : Stage {
+    using Stage::Stage;
+    u64 packets = 0;
+    u32 stride = 0, first = 0;
+    void fill_vertex(nx_env &e) {
+        fill(e);
+        e.attribute = [](void *c, uint32_t handle, uint32_t vertex, uint32_t, uint32_t out[4]) {
+            VertexStage &s = *(VertexStage *)c;
+            u32 a[8], b[8];
+            if (!s.descriptor(handle, a, 32) || bits(a, 0, 0, 4) != 5) return false;
+            if (!s.descriptor(bits(a, 1, 0, 6) << 24 | a[3], b, 32) || bits(b, 0, 0, 4) != 9) return false;
+            const u32 format = bits(a, 0, 22, 10) << 0;
+            (void)format;
+            const u32 type = bits(a, 0, 10, 22) >> 12;
+            const unsigned n = type == 167 ? 1 : type == 175 ? 2 : type == 183 ? 3 : type == 191 ? 4 : 0;
+            if (!n) return false;
+            const u64 at = (u64)a[4] * (vertex + (bits(a, 0, 8, 1) ? s.attribute_offset : 0)) + a[2];
+            out[0] = out[1] = out[2] = 0;
+            out[3] = as_u32(1.0f);
+            if (at + 4 * n <= b[1]) s.g.get(addr(b, 2) + at, out, 4 * n);
+            return true;
+        };
+        e.vertex_out = [](void *c, bool varying, uint32_t vertex, uint32_t offset, const void *from, uint32_t n) {
+            VertexStage &s = *(VertexStage *)c;
+            const u32 at = (varying ? 16 : 0) + offset;
+            if (at + n > (varying ? s.stride : 16)) return false;
+            s.g.put(s.packets + (u64)(vertex - s.first) * s.stride + at, from, n);
+            return true;
+        };
+    }
+};
+
+struct FragmentStage : Stage {
+    using Stage::Stage;
+    std::vector<Target> *targets = nullptr;
+    u32 width = 0;
+    std::vector<std::array<u32, 4>> blends;
+    u32 varying_bytes = 0;
+    std::vector<float> varyings[3];
+    float w[3] = {1, 1, 1};
+    double bary[NX_QUAD][3] = {};
+    u32 x = 0, y = 0;
+    bool preload = false;
+
+    void define(unsigned target, unsigned lane) { (*targets)[target].defined[(size_t)(y + (lane >> 1)) * width + x + (lane & 1)] = 1; }
+    Pixel &pixel(unsigned target, unsigned lane) { return (*targets)[target].px[(size_t)(y + (lane >> 1)) * width + x + (lane & 1)]; }
+    void load_blends(const u32 *dcd) {
+        const unsigned n = bits(dcd, 12, 0, 4);
+        const u64 at = addr(dcd, 12) & ~15ull;
+        CHECK(n == targets->size() && bits(dcd, 1, 16, 8) == (1u << n) - 1, "%u blend descriptors, %zu targets", n, targets->size());
+        blends.resize(n);
+        for (unsigned i = 0; i < n; i++) g.get(at + 16 * i, blends[i].data(), 16);
+        const bool kills = dcd[0] & 1;
+        for (unsigned i = 0; i < n; i++) {
+            const u32 *b = blends[i].data(), mode = bits(b, 2, 0, 2);
+            if (mode == 3) { CHECK(!kills, "a draw that leaves a target alone must not kill what is below"); continue; }
+            CHECK(mode == 1 || mode == 2);
+            const u32 rgb = bits(b, 1, 0, 12), a = bits(b, 1, 12, 12);
+            const auto reads = [](u32 f) { return (f & 3) == 3 || (f >> 4 & 3) != 2 || (f >> 8 & 7) == 3 || (f >> 8 & 7) == 6; };
+            CHECK(!(kills && (((reads(rgb) || reads(a)) && mode != 1) || b[1] >> 28 != 15)), "a draw that blends must not kill what is below");
+            CHECK((mode == 2) == (bool)(b[0] & 1) || b[1] >> 28 != 15 || !(reads(rgb) || reads(a)), "load destination %u, mode %u, equation %08x", b[0] & 1, mode, b[1]);
+            CHECK(bits(b, 3, 0, 22) == (*targets)[i].tile_format(), "blend format %x, tile buffer %x", bits(b, 3, 0, 22), (*targets)[i].tile_format());
+            CHECK(bits(b, 2, 16, 4) == i && bits(b, 2, 3, 2) == 3 && bits(b, 0, 9, 1));
+        }
+        if (kills && p) CHECK(!nx_reads_tile(p) && !nx_discards(p), "%s reads the tile or discards, and kills what is below", nx_name(p));
+    }
+    static float operand(unsigned c, const float *s, const float *d, unsigned i) {
+        switch (c) {
+        case 1: return 0;
+        case 2: return s[i];
+        case 3: return d[i];
+        case 4: return 2 * s[i];
+        case 5: return s[3];
+        case 6: return d[3];
+        default: CHECK(0, "blend operand C %u", c); return 0;
+        }
+    }
+    static float function(u32 f, const float *s, const float *d, unsigned i) {
+        float a = (f & 3) == 1 ? 0 : (f & 3) == 2 ? s[i] : d[i];
+        if (f >> 3 & 1) a = -a;
+        float b = (f >> 4 & 3) == 0 ? s[i] - d[i] : (f >> 4 & 3) == 1 ? s[i] + d[i] : (f >> 4 & 3) == 2 ? s[i] : d[i];
+        if (f >> 7 & 1) b = -b;
+        float c = operand(f >> 8 & 7, s, d, i);
+        if (f >> 11 & 1) c = 1 - c;
+        return a + b * c;
+    }
+    void fill_fragment(nx_env &e) {
+        fill(e);
+        e.varying = [](void *c, uint32_t offset, unsigned lane, uint32_t n, float *out) {
+            FragmentStage &s = *(FragmentStage *)c;
+            if (offset % 4 || offset / 4 + n > s.varyings[0].size()) return false;
+            const double *b = s.bary[lane], q = b[0] * s.w[0] + b[1] * s.w[1] + b[2] * s.w[2];
+            for (u32 i = 0; i < n; i++) {
+                double v = 0;
+                for (int k = 0; k < 3; k++) v += b[k] * s.w[k] * s.varyings[k][offset / 4 + i];
+                out[i] = (float)(v / q);
+            }
+            return true;
+        };
+        e.tile_load = [](void *c, unsigned lane, uint32_t t, uint32_t conversion, bool integer, uint32_t out[4]) {
+            FragmentStage &s = *(FragmentStage *)c;
+            if (t >= s.targets->size()) return false;
+            const Target &x = (*s.targets)[t];
+            CHECK(conversion == x.tile_format(), "LD_TILE conversion %x, tile buffer %x", conversion, x.tile_format());
+            CHECK(integer == x.raw());
+            memcpy(out, s.pixel(t, lane).w, 16);
+            return true;
+        };
+        e.blend_descriptor = [](void *c, uint32_t t) -> uint64_t {
+            FragmentStage &s = *(FragmentStage *)c;
+            return t < s.blends.size() ? s.blends[t][2] | (u64)s.blends[t][3] << 32 : 3;
+        };
+        e.blend = [](void *c, unsigned lane, uint32_t t, uint64_t descriptor, bool integer, const uint32_t in[4]) {
+            FragmentStage &s = *(FragmentStage *)c;
+            if ((descriptor & 3) == 3) return true;
+            if (t >= s.blends.size()) return false;
+            Target &x = (*s.targets)[t];
+            Pixel &p = s.pixel(t, lane);
+            CHECK(integer == x.raw(), "%s writes %s to target %u", nx_name(s.p), integer ? "integers" : "floats", t);
+            const u32 eq = s.blends[t][1], mask = eq >> 28;
+            s.g.worker().pixels++;
+            if (mask) s.define(t, lane);
+            if (x.raw()) {
+                CHECK(mask == 15);
+                p.w[0] = x.internal == 32 ? in[0] & 0xff : in[0];
+                return true;
+            }
+            float src[4], dst[4];
+            for (int i = 0; i < 4; i++) {
+                src[i] = as_float(in[i]);
+                if (x.internal == 1) src[i] = src[i] > 0 ? std::min(src[i], 1.0f) : 0; /* NaN: 0 */
+                dst[i] = as_float(p.w[i]);
+            }
+            for (int i = 0; i < 4; i++) {
+                if (!(mask >> i & 1)) continue;
+                const float v = function(i < 3 ? eq & 0xfff : eq >> 12 & 0xfff, src, dst, (unsigned)i);
+                p.w[i] = as_u32(x.internal == 1 ? unorm8(v) : half_to_float(float_to_half(v)));
+            }
+            return true;
+        };
+        e.texture = [](void *c, uint32_t texture, uint32_t sampler, bool fetch, const float *uv, const int32_t *xy, uint32_t out[4]) {
+            FragmentStage &s = *(FragmentStage *)c;
+            u32 t[8], pl[8], sm[8];
+            if (!s.descriptor(texture, t, 32) || bits(t, 0, 0, 4) != 2 || bits(t, 0, 4, 3) != 2) return false;
+            s.g.get(addr(t, 4), pl, 32);
+            if (bits(pl, 0, 0, 4) != 10 || bits(pl, 0, 8, 4) != 2) return false;
+            const u32 format = bits(t, 0, 10, 22), W = bits(t, 1, 0, 16) + 1, H = bits(t, 1, 16, 16) + 1;
+            const u64 base = addr(pl, 2);
+            const auto texel = [&](int x, int y, float *f, u32 *raw) {
+                f[0] = f[1] = f[2] = f[3] = 0;
+                raw[0] = 0;
+                if (x < 0 || y < 0 || x >= (int)W || y >= (int)H) return true;
+                const u64 row = base + (u64)y * pl[4];
+                switch (format) {
+                case 0xbb000: case 0xbb004: {
+                    uint8_t b[4];
+                    s.g.get(row + 4 * x, b, 4);
+                    if (format == 0xbb004) std::swap(b[0], b[2]);
+                    for (int i = 0; i < 4; i++) f[i] = b[i] / 255.0f;
+                    CHECK(bits(pl, 0, 24, 8) == 2);
+                    return true;
+                }
+                case 0xdf000: {
+                    uint16_t h[4];
+                    s.g.get(row + 8 * x, h, 8);
+                    for (int i = 0; i < 4; i++) f[i] = half_to_float(h[i]);
+                    CHECK(bits(pl, 0, 24, 8) == 3);
+                    return true;
+                }
+                case 0x85010: s.g.get(row + 4 * x, raw, 4); CHECK(bits(pl, 0, 24, 8) == 2); return true;
+                case 0x83010: { uint8_t b; s.g.get(row + x, &b, 1); raw[0] = b; CHECK(bits(pl, 0, 24, 8) == 0); return true; }
+                default: return false;
+                }
+            };
+            float f[4];
+            u32 raw[4] = {0, 0, 0, 1};
+            if (fetch) {
+                if (!texel(xy[0], xy[1], f, raw)) return false;
+            } else {
+                if (!s.descriptor(sampler, sm, 32) || bits(sm, 0, 0, 4) != 1) return false;
+                float u = uv[0], v = uv[1];
+                if (bits(sm, 0, 25, 1)) u *= W, v *= H;
+                const auto wrap = [](int i, u32 mode, int n) { return mode == G77_WRAP_REPEAT ? ((i % n) + n) % n : std::clamp(i, 0, n - 1); };
+                const u32 mu = bits(sm, 0, 8, 4), mv = bits(sm, 0, 12, 4);
+                if (bits(sm, 0, 27, 1)) {
+                    if (!texel(wrap((int)std::floor(u), mu, W), wrap((int)std::floor(v), mv, H), f, raw)) return false;
+                } else {
+                    u -= 0.5f, v -= 0.5f;
+                    const int x0 = (int)std::floor(u), y0 = (int)std::floor(v);
+                    const float fx = std::floor((u - x0) * 256) / 256, fy = std::floor((v - y0) * 256) / 256;
+                    memset(f, 0, sizeof(f));
+                    for (int k = 0; k < 4; k++) {
+                        float g[4];
+                        if (!texel(wrap(x0 + (k & 1), mu, W), wrap(y0 + (k >> 1), mv, H), g, raw)) return false;
+                        const float m = (k & 1 ? fx : 1 - fx) * (k >> 1 ? fy : 1 - fy);
+                        for (int i = 0; i < 4; i++) f[i] += m * g[i];
+                    }
+                }
+            }
+            if (format == 0x85010 || format == 0x83010) memcpy(out, raw, 16);
+            else for (int i = 0; i < 4; i++) out[i] = as_u32(f[i]);
+            return true;
+        };
+    }
+};
+
+// Quads of a workgroup with barriers take turns on one thread, each with a stack of its own.
+extern "C" void g77_switch(void **save, void *to);
+__asm__(R"(
+.globl _g77_switch
+.p2align 2
+_g77_switch:
+    sub sp, sp, #160
+    stp x19, x20, [sp]
+    stp x21, x22, [sp, #16]
+    stp x23, x24, [sp, #32]
+    stp x25, x26, [sp, #48]
+    stp x27, x28, [sp, #64]
+    stp x29, x30, [sp, #80]
+    stp d8, d9, [sp, #96]
+    stp d10, d11, [sp, #112]
+    stp d12, d13, [sp, #128]
+    stp d14, d15, [sp, #144]
+    mov x9, sp
+    str x9, [x0]
+    mov sp, x1
+    ldp x19, x20, [sp]
+    ldp x21, x22, [sp, #16]
+    ldp x23, x24, [sp, #32]
+    ldp x25, x26, [sp, #48]
+    ldp x27, x28, [sp, #64]
+    ldp x29, x30, [sp, #80]
+    ldp d8, d9, [sp, #96]
+    ldp d10, d11, [sp, #112]
+    ldp d12, d13, [sp, #128]
+    ldp d14, d15, [sp, #144]
+    add sp, sp, #160
+    ret
+)");
+struct Kernel : Stage {
+    using Stage::Stage;
+    struct Fiber {
+        std::vector<char> stack = std::vector<char>(256 << 10), values;
+        void *sp = nullptr;
+        bool done = false;
+        nx_env e = {};
+        u32 live = 0;
+    };
+    std::vector<std::unique_ptr<Fiber>> fibers;
+    void *home = nullptr;
+    Fiber *current = nullptr;
+    std::optional<SoftGpu::Fault> fault;
+    bool failed = false;
+    static thread_local Kernel *starting;
+
+    static void enter() {
+        Kernel &k = *starting;
+        Fiber &f = *k.current;
+        try {
+            if (!nx_run(k.p, &f.e, f.live)) k.failed = true;
+        } catch (const SoftGpu::Fault &x) {
+            k.fault = x;
+        }
+        f.done = true;
+        g77_switch(&f.sp, k.home);
+        abort();
+    }
+    static void wait(void *c) {
+        Kernel &k = *(Kernel *)c;
+        Fiber &f = *k.current;
+        g77_switch(&f.sp, k.home);
+    }
+    void group(const u32 size[3], const u32 id[3], u64 memory) {
+        const u32 n = size[0] * size[1] * size[2];
+        const bool turns = nx_has_barrier(p) && n > NX_LANES;
+        if (memory) {
+            const std::vector<uint8_t> junk(shared_bytes, 0xa5); // it starts undefined
+            g.put(memory, junk.data(), junk.size());
+        }
+        const unsigned quads = (n + NX_LANES - 1) / NX_LANES;
+        while (turns && fibers.size() < quads) {
+            fibers.push_back(std::make_unique<Fiber>());
+            fibers.back()->values.resize(nx_values(p));
+        }
+        const auto prepare = [&](nx_env &e, unsigned quad) {
+            e = {};
+            fill(e);
+            e.shared = memory, e.shared_bytes = shared_bytes;
+            e.barrier = [](void *) {};
+            memcpy(e.group, id, 12);
+            for (u32 l = 0; l < NX_LANES; l++) {
+                const u32 i = std::min(quad * NX_LANES + l, n - 1);
+                e.local[l][0] = i % size[0], e.local[l][1] = i / size[0] % size[1], e.local[l][2] = i / size[0] / size[1];
+                for (int c = 0; c < 3; c++) e.global[l][c] = id[c] * size[c] + e.local[l][c];
+                e.subgroup[l] = i % 16;
+            }
+            return n - quad * NX_LANES >= NX_LANES ? (1u << NX_LANES) - 1 : (1u << (n - quad * NX_LANES)) - 1;
+        };
+        if (!turns) {
+            for (unsigned q = 0; q < quads; q++) {
+                nx_env e;
+                const u32 live = prepare(e, q);
+                CHECK(nx_run(p, &e, live), "%s", error);
+            }
+            return;
+        }
+        for (unsigned q = 0; q < quads; q++) {
+            Fiber &f = *fibers[q];
+            f.live = prepare(f.e, q);
+            f.e.barrier = wait, f.e.values = f.values.data();
+            f.done = false;
+            void **top = (void **)(((uintptr_t)f.stack.data() + f.stack.size()) & ~15ull) - 20;
+            memset(top, 0, 160);
+            top[11] = (void *)enter; // x30
+            f.sp = top;
+        }
+        for (bool more = true; more;) {
+            more = false;
+            unsigned ended = 0;
+            for (unsigned q = 0; q < quads; q++) {
+                current = fibers[q].get();
+                if (current->done) { ended++; continue; }
+                starting = this;
+                g77_switch(&home, current->sp);
+                if (fault) throw *std::exchange(fault, std::nullopt);
+                CHECK(!failed, "%s", error);
+                if (current->done) ended++;
+                else more = true;
+            }
+            CHECK(!ended || ended == quads, "%s: some invocations wait at a barrier, others ended", nx_name(p));
+        }
+    }
+};
+thread_local Kernel *Kernel::starting;
+} // namespace
+
+thread_local unsigned SoftGpu::self_ = 0;
+SoftGpu::~SoftGpu() { for (auto &w : workers_) for (auto &[va, p] : w.programs) nx_destroy(p); }
+
+// Calls f for all rows of tiles, some at a time, on several threads.
+void SoftGpu::strips(u32 first, u32 last, u32 *status, const std::function<void(u32, u32, u32 *)> &f) {
+    constexpr u32 rows = 4;
+    std::atomic<u32> next{first};
+    std::mutex m;
+    std::optional<Fault> fault;
+    const auto work = [&](unsigned self) {
+        self_ = self;
+        u32 s = 1;
+        try {
+            for (u32 ty; s == 1 && (ty = next.fetch_add(rows)) <= last;) f(ty, std::min(ty + rows - 1, last), &s);
+        } catch (const Fault &x) {
+            const std::lock_guard l(m);
+            if (!fault || x.va < fault->va) fault = x;
+        }
+        const std::lock_guard l(m);
+        if (s != 1) *status = s;
+        Worker &w = worker();
+        quads += w.quads, pixels += w.pixels, tiles_loaded += w.loaded, tiles_stored += w.stored;
+        instructions += nx_instructions, nx_instructions = 0;
+        w.quads = w.pixels = w.loaded = w.stored = 0;
+    };
+    const unsigned n = std::min({threads, (unsigned)MaxThreads, (last - first) / rows + 1});
+    std::vector<std::thread> t;
+    for (unsigned i = 1; i < n; i++) t.emplace_back(work, i);
+    work(0);
+    for (auto &x : t) x.join();
+    if (fault) throw *fault;
+}
+
+nx_program *SoftGpu::find(u64 descriptor) {
+    const u64 at = (descriptor & ~63ull) + 64;
+    const auto h = get<mfv9_nir>(at);
+    if (h.magic != MFV9_NIR_MAGIC || h.bytes > 16 << 20) return nullptr;
+    nx_program *&p = worker().programs[h.hash];
+    if (!p) {
+        std::vector<char> nir(h.bytes);
+        get(at + 64, nir.data(), nir.size());
+        p = nx_load(nir.data(), nir.size());
+    }
+    return p;
+}
+void *SoftGpu::page(u64 va, bool wr) {
+    const u64 tag = va >> 12 << 8 | as_ << 1 | 1 | (u64)wr << 7;
+    Entry &e = worker().cache[(va >> 12 ^ (u64)wr << 12) % 8192];
+    if (e.tag != tag) {
+        const std::lock_guard l(tables_);
+        char *h = (char *)translate(as_, va & ~0xfffull, wr);
+        if (!h) throw Fault{va};
+        e = {tag, h};
+    }
+    return e.host + (va & 0xfff);
+}
+void SoftGpu::get(u64 va, void *to, size_t n) {
+    for (char *t = (char *)to; n;) {
+        const size_t k = std::min<size_t>(n, 4096 - (va & 4095));
+        memcpy(t, page(va, false), k);
+        t += k, va += k, n -= k;
+    }
+}
+void SoftGpu::put(u64 va, const void *from, size_t n) {
+    for (const char *f = (const char *)from; n;) {
+        const size_t k = std::min<size_t>(n, 4096 - (va & 4095));
+        memcpy(page(va, true), f, k);
+        f += k, va += k, n -= k;
+    }
+}
+
+bool SoftGpu::shade(unsigned as, u64 job, unsigned type, u32 *status, u64 *bad) {
+    if (type != G77_JOB_MALLOC_VERTEX && type != G77_JOB_FRAGMENT && type != G77_JOB_COMPUTE) return false;
+    as_ = as;
+    *status = 1;
+    CHECK(job % 128 == 0, "job at %llx", job);
+    try {
+        if (type == G77_JOB_FRAGMENT) fragment_job(job, status);
+        else if (type == G77_JOB_COMPUTE) compute_job(job, status);
+        else vertex_job(job, status);
+    } catch (const Fault &f) {
+        *bad = f.va ? f.va : 1;
+    }
+    return true;
+}
+
+void SoftGpu::vertex_job(u64 job, u32 *status) {
+    u32 j[96];
+    get(job, j, sizeof(j));
+    const unsigned mode = j[8] & 255, count = j[11], packet = j[13] & 0xffff, attributes = j[13] >> 16;
+    const bool varying = bits(j, 8, 18, 1);
+    CHECK(mode == G77_TRIANGLES || mode == G77_TRIANGLE_STRIP, "draw mode %u", mode);
+    CHECK(!(j[8] >> 8 & 7) && j[12] == 1, "indices or instances");
+    CHECK(varying ? packet == attributes + 16 : packet == 16 && !attributes);
+    // the tiler: its context gets a number for the list that this chain builds
+    const u64 context = addr(j, 14);
+    CHECK(context && context % 64 == 0);
+    u32 t[48], h[8];
+    get(context, t, sizeof(t));
+    get(addr(t, 6), h, sizeof(h));
+    CHECK(addr(h, 2) == addr(h, 4) && addr(h, 6) == addr(h, 2) + h[1] && !(h[1] & 4095) && !(h[2] & 4095), "tiler heap");
+    u64 list = addr(t, 0), used;
+    const u32 W = bits(t, 3, 0, 16) + 1, H = bits(t, 3, 16, 16) + 1;
+    if (!list) {
+        list = next_list++;
+        lists[list].clear();
+        used = ((u64)((W + 15) / 16) * ((H + 15) / 16) * 11 + 4095) & ~4095ull; // the lists of 8 levels, about
+        CHECK((j[4] >> 16) == 1, "a tiler context starts with the first job of a chain");
+        if (lists.size() > 64) lists.erase(lists.begin());
+    } else {
+        used = t[40]; // kept here by this model only
+        CHECK((j[5] >> 16) == (j[4] >> 16) - 1, "tiler jobs wait for one another");
+    }
+    const u64 packets = addr(h, 2) + used, size = ((u64)count * packet + 63) & ~63ull;
+    used += size;
+    heap_peak = std::max(heap_peak, used);
+    if (used > h[1]) { *status = 0x60; return; } // out of memory
+    put(context, &list, 8);
+    const u32 mark = (u32)used;
+    put(context + 160, &mark, 4);
+
+    for (int pass = 0; pass < (varying ? 2 : 1); pass++) {
+        VertexStage s(*this);
+        if (!s.open(j + (pass ? 80 : 64), G77_STAGE_VERTEX)) { *status = 0x58; return; }
+        s.packets = packets, s.stride = packet, s.first = j[9];
+        nx_env e = {};
+        s.fill_vertex(e);
+        e.outputs = pass ? 4 : 1;
+        for (unsigned v = 0; v < count; v += NX_LANES) {
+            for (unsigned l = 0; l < NX_LANES; l++) e.vertex[l] = j[9] + std::min(v + l, count - 1);
+            CHECK(nx_run(s.p, &e, count - v >= NX_LANES ? (1u << NX_LANES) - 1 : (1u << (count - v)) - 1), "%s", s.error);
+        }
+    }
+    vertices += count;
+    instructions += nx_instructions, nx_instructions = 0;
+    auto &out = lists[list];
+    const unsigned n = mode == G77_TRIANGLES ? count / 3 : count > 2 ? count - 2 : 0;
+    for (unsigned i = 0; i < n; i++) {
+        Primitive p = {.dcd = job + 128, .x0 = j[26] & 0xffff, .y0 = j[26] >> 16, .x1 = j[27] & 0xffff, .y1 = j[27] >> 16, .varyings = varying};
+        for (unsigned k = 0; k < 3; k++) p.packet[k] = packets + (u64)(mode == G77_TRIANGLES ? 3 * i + k : i + k) * packet;
+        out.push_back(p);
+    }
+    primitives += n;
+}
+
+void SoftGpu::compute_job(u64 job, u32 *status) {
+    u32 j[32];
+    get(job, j, sizeof(j));
+    const u32 size[3] = {bits(j, 8, 0, 10) + 1, bits(j, 8, 10, 10) + 1, bits(j, 8, 20, 10) + 1};
+    const u32 *count = j + 10, n = size[0] * size[1] * size[2];
+    CHECK(!j[13] && !j[14] && !j[15], "offsets of groups: what the hardware does with them is not known here");
+    CHECK(count[0] && count[1] && count[2] && n <= 1024 && bits(j, 9, 0, 14) == 1 && bits(j, 9, 14, 2) == 2);
+    const u64 all = (u64)count[0] * count[1] * count[2];
+    CHECK(all < 1u << 30);
+    strips(0, (u32)all - 1, status, [&](u32 a, u32 b, u32 *st) {
+        Kernel k(*this);
+        if (!k.open(j + 16, G77_STAGE_COMPUTE)) { *st = 0x58; return; }
+        CHECK(!k.shared || k.shared_instances * n <= 1024 || k.shared_instances == 1);
+        for (u32 i = a; i <= b; i++) {
+            const u32 id[3] = {i % count[0], i / count[0] % count[1], i / count[0] / count[1]};
+            // as if each thread was a core: 23 of them have memory
+            k.group(size, id, k.shared ? k.shared + (u64)self_ * k.shared_instances * k.shared_bytes : 0);
+        }
+    });
+    groups += all;
+}
+
+void SoftGpu::fragment_job(u64 job, u32 *status) {
+    u32 j[32], f[32];
+    get(job, j, sizeof(j));
+    const u64 tagged = addr(j, 10), fbd = tagged & ~63ull;
+    const unsigned count = (tagged >> 2 & 15) + 1;
+    CHECK((tagged & 3) == 1 && !(j[9] >> 31), "framebuffer pointer %llx", tagged);
+    get(fbd, f, sizeof(f));
+    CHECK(bits(f, 11, 19, 4) + 1 == count, "number of targets");
+    const u32 W = bits(f, 8, 0, 16) + 1, H = bits(f, 8, 16, 16) + 1, tile = 1u << bits(f, 11, 9, 4);
+    const u32 bx0 = bits(f, 9, 0, 16), by0 = bits(f, 9, 16, 16), bx1 = bits(f, 10, 0, 16), by1 = bits(f, 10, 16, 16);
+    CHECK(bx1 < W && by1 < H && bx0 <= bx1 && by0 <= by1);
+    u32 samples[1];
+    get(addr(f, 4), samples, 4);
+    CHECK(samples[0] == (128 | 128 << 16), "sample position");
+    std::vector<Target> targets(count);
+    u32 bytes = 0;
+    for (unsigned i = 0; i < count; i++) {
+        u32 t[16];
+        get(fbd + 128 + 64 * i, t, 64);
+        Target &x = targets[i];
+        x.internal = bits(t, 0, 26, 6), x.writeback = bits(t, 1, 3, 5), x.swizzle = bits(t, 1, 16, 12), x.stride = t[10];
+        x.base = addr(t, 8), x.store = t[1] & 1, x.clean_store = t[1] >> 31;
+        memcpy(x.clear, t + 12, 16);
+        CHECK(bits(t, 0, 4, 12) << 4 == bytes, "place in the tile buffer");
+        CHECK(!((x.base | x.stride) & 63), "linear target %llx, stride %u", x.base, x.stride);
+        CHECK((x.internal == 1 && x.writeback == 19) || (x.internal == 18 && x.writeback == 19) || (x.internal == 34 && x.writeback == 3) ||
+              (x.internal == 32 && x.writeback == 0), "internal format %u with %u", x.internal, x.writeback);
+        CHECK(bits(t, 1, 8, 4) == 2);
+        bytes += tile * x.cpp();
+        x.px.resize((size_t)((W + 1) & ~1u) * ((H + 1) & ~1u));
+        Pixel c = {};
+        if (x.internal == 1) for (int k = 0; k < 4; k++) c.w[k] = as_u32((x.clear[0] >> 8 * k & 255) / 255.0f);
+        else if (x.internal == 18) for (int k = 0; k < 4; k++) c.w[k] = as_u32(half_to_float((uint16_t)(x.clear[k / 2] >> 16 * (k & 1))));
+        else c.w[0] = x.internal == 32 ? x.clear[0] & 255 : x.clear[0];
+        // without a clear the tile buffer starts with whatever was in it: something visible
+        if (!x.clean_store) c = x.raw() ? Pixel{{0xa5a5a5a5u & (x.internal == 32 ? 255u : ~0u)}} : Pixel{{as_u32(1), as_u32(0), as_u32(1), as_u32(1)}};
+        std::fill(x.px.begin(), x.px.end(), c);
+        x.defined.assign(x.px.size(), x.clean_store);
+    }
+    CHECK(tile * 0 + bits(f, 11, 24, 8) * 1024 >= bytes && bytes <= 4096, "tile buffer: %u bytes", bytes);
+    CHECK(tile == 256, "tiles of %u pixels", tile);
+    const u32 tw = (W + 15) / 16, th = (H + 15) / 16;
+    std::vector<uint8_t> touched(tw * th);
+    const u32 tx0 = std::max(bx0 / 16, bits(j, 8, 0, 12)), ty0 = std::max(by0 / 16, bits(j, 8, 16, 12));
+    const u32 tx1 = std::min(bx1 / 16, bits(j, 9, 0, 12)), ty1 = std::min(by1 / 16, bits(j, 9, 16, 12));
+    tiles_visited += (u64)(tx1 - tx0 + 1) * (ty1 - ty0 + 1);
+
+    std::vector<Primitive> todo;
+    if (const u64 context = addr(f, 14)) {
+        const u64 list = get<u64>(context);
+        CHECK(lists.count(list), "nothing was binned: the vertex chain has not run");
+        todo = lists[list];
+        lists.erase(list);
+    } else {
+        CHECK(!(f[0] & 7), "tiles are loaded for primitives, and there are none");
+    }
+
+    strips(ty0, ty1, status, [&](u32 ty0, u32 ty1, u32 *status) {
+    const auto run = [&](FragmentStage &s, nx_env &e, u32 live) {
+        for (unsigned l = 0; l < NX_QUAD; l++) e.pixel_x[l] = s.x + (l & 1), e.pixel_y[l] = s.y + (l >> 1);
+        worker().quads++;
+        CHECK(nx_run(s.p, &e, live), "%s", s.error);
+    };
+    FragmentStage load(*this);
+    nx_env load_env = {};
+    const unsigned pre = f[0] & 7;
+    CHECK(pre == 0 || pre == 2);
+    if (pre) {
+        u32 d[32];
+        CHECK(addr(f, 6) % 128 == 0);
+        get(addr(f, 6), d, sizeof(d));
+        load.targets = &targets, load.width = (W + 1) & ~1u;
+        if (!load.open(d + 16, G77_STAGE_FRAGMENT)) { *status = 0x58; return; }
+        load.preload = true;
+        // a target that is not loaded must not be named; the shader writes only those it loads
+        const unsigned n = bits(d, 12, 0, 4);
+        load.blends.resize(n);
+        for (unsigned i = 0; i < n; i++) get((addr(d, 12) & ~15ull) + 16 * i, load.blends[i].data(), 16);
+        load.fill_fragment(load_env);
+    }
+    const auto touch = [&](u32 tx, u32 ty) { // a primitive comes to this tile for the first time
+        if (touched[ty * tw + tx]) return;
+        touched[ty * tw + tx] = 1;
+        if (!pre) return;
+        worker().loaded++;
+        for (u32 y = ty * 16; y < std::min(H, ty * 16 + 16); y += 2)
+            for (u32 x = tx * 16; x < std::min(W, tx * 16 + 16); x += 2) {
+                load.x = x, load.y = y;
+                run(load, load_env, 1u | (x + 1 < W) << 1 | (y + 1 < H) << 2 | (x + 1 < W && y + 1 < H) << 3);
+            }
+    };
+
+    {
+        FragmentStage s(*this);
+        nx_env e = {};
+        u64 open = 0;
+        for (const Primitive &p : todo) {
+            if (open != p.dcd) {
+                u32 d[32];
+                get(p.dcd, d, sizeof(d));
+                s.targets = &targets, s.width = (W + 1) & ~1u;
+                if (!s.open(d + 16, G77_STAGE_FRAGMENT)) { *status = 0x58; return; }
+                CHECK(bits(d, 0, 20, 1) == nx_discards(s.p) || !nx_discards(s.p), "%s discards, the draw does not say so", nx_name(s.p));
+                s.load_blends(d);
+                s.fill_fragment(e);
+                open = p.dcd;
+            }
+            float pos[3][4];
+            for (int k = 0; k < 3; k++) {
+                get(p.packet[k], pos[k], 16);
+                s.w[k] = pos[k][3];
+                s.varyings[k].clear();
+                if (p.varyings) {
+                    const u32 stride = (u32)((p.packet[1] - p.packet[0]));
+                    s.varyings[k].resize((stride - 16) / 4);
+                    get(p.packet[k] + 16, s.varyings[k].data(), stride - 16);
+                }
+            }
+            int64_t X[3], Y[3];
+            bool finite = true;
+            for (int k = 0; k < 3; k++) {
+                finite = finite && std::isfinite(pos[k][0]) && std::isfinite(pos[k][1]) && std::fabs(pos[k][0]) < 1e6f && std::fabs(pos[k][1]) < 1e6f;
+                X[k] = finite ? std::llrint((double)pos[k][0] * 256) : 0;
+                Y[k] = finite ? std::llrint((double)pos[k][1] * 256) : 0;
+            }
+            if (!finite) continue;
+            int64_t area = (X[1] - X[0]) * (Y[2] - Y[0]) - (X[2] - X[0]) * (Y[1] - Y[0]);
+            if (!area) continue;
+            const int sign = area > 0 ? 1 : -1;
+            area *= sign;
+            const int64_t lx = std::max<int64_t>(std::max(p.x0, tx0 * 16), (std::min({X[0], X[1], X[2]}) - 128) >> 8);
+            const int64_t ly = std::max<int64_t>(std::max(p.y0, ty0 * 16), (std::min({Y[0], Y[1], Y[2]}) - 128) >> 8);
+            const int64_t hx = std::min<int64_t>(std::min({p.x1, W - 1, tx1 * 16 + 15}), (std::max({X[0], X[1], X[2]}) + 128) >> 8);
+            const int64_t hy = std::min<int64_t>(std::min({p.y1, H - 1, ty1 * 16 + 15}), (std::max({Y[0], Y[1], Y[2]}) + 128) >> 8);
+            for (int64_t y = ly & ~1; y <= hy; y += 2)
+                for (int64_t x = lx & ~1; x <= hx; x += 2) {
+                    u32 cover = 0;
+                    for (unsigned l = 0; l < NX_QUAD; l++) {
+                        const int64_t px = x + (l & 1), py = y + (l >> 1), sx = px * 256 + 128, sy = py * 256 + 128;
+                        bool in = px >= lx && px <= hx && py >= ly && py <= hy;
+                        for (int k = 0; k < 3; k++) {
+                            const int a = (k + 1) % 3, b = (k + 2) % 3;
+                            const int64_t dx = (X[b] - X[a]) * sign, dy = (Y[b] - Y[a]) * sign;
+                            const int64_t v = dx * (sy - Y[a]) - dy * (sx - X[a]);
+                            const bool top_left = dy < 0 || (dy == 0 && dx > 0);
+                            in = in && (v > 0 || (v == 0 && top_left));
+                            s.bary[l][k] = (double)v / (double)area;
+                        }
+                        cover |= (u32)in << l;
+                    }
+                    if (!cover) continue;
+                    touch((u32)x / 16, (u32)y / 16);
+                    s.x = (u32)x, s.y = (u32)y;
+                    run(s, e, cover);
+                }
+        }
+    }
+    });
+    if (*status != 1) return;
+
+    strips(ty0, ty1, status, [&](u32 ty0, u32 ty1, u32 *) {
+    for (u32 ty = ty0; ty <= ty1; ty++)
+        for (u32 tx = tx0; tx <= tx1; tx++) {
+            bool any = false;
+            for (Target &x : targets) {
+                if (!x.store || !(touched[ty * tw + tx] || x.clean_store)) continue;
+                any = true;
+                const u32 x0 = std::max(tx * 16, bx0), x1 = std::min(tx * 16 + 15, bx1);
+                u32 undefined = 0;
+                for (u32 y = std::max(ty * 16, by0); y <= std::min(ty * 16 + 15, by1); y++) {
+                    uint8_t row[16 * 8];
+                    for (u32 px = x0; px <= x1; px++) {
+                        const u32 *w = x.px[(size_t)y * ((W + 1) & ~1u) + px].w;
+                        undefined += !x.defined[(size_t)y * ((W + 1) & ~1u) + px];
+                        uint8_t *o = row + (px - x0) * x.cpp();
+                        if (x.internal == 1)
+                            for (int k = 0; k < 4; k++) o[k] = (uint8_t)std::lrint(as_float(w[x.swizzle >> 3 * k & 7]) * 255);
+                        else if (x.internal == 18)
+                            for (int k = 0; k < 4; k++) { const uint16_t q = float_to_half(as_float(w[k])); memcpy(o + 2 * k, &q, 2); }
+                        else memcpy(o, w, x.cpp());
+                    }
+                    put(x.base + (u64)y * x.stride + (u64)x0 * x.cpp(), row, (size_t)(x1 - x0 + 1) * x.cpp());
+                }
+                CHECK(!undefined, "target %zu, tile %u, %u: %u pixels stored that were neither loaded nor drawn", (size_t)(&x - targets.data()), tx, ty, undefined);
+            }
+            worker().stored += any;
+        }
+    });
+}
+} // namespace g77

@@ -19,7 +19,7 @@ template <class Bus> class ColdTest {
         for (unsigned i = 1u; i <= rounds; ++i) {
             MT6893_RADIO_LOG(bus_, "cold start %u of %u\n", i, rounds);
             survey_.begin();
-            bool ok = start_.start(files, false) && survey_.ask_capability() &&
+            bool ok = start_.start(files, false) && survey_.ask_capability() && take_address(files) &&
                       send_settings(bus_, mcu_, files.data, kWorld) && survey_.scan();
             ok = survey_.report() && ok;
             const bool off = start_.stop();
@@ -35,6 +35,17 @@ template <class Bus> class ColdTest {
 
   private:
     static constexpr uint32_t kRestMs = mt6893_connsys::kOffMs;
+
+    bool take_address(const WifiFiles &files) noexcept {
+        uint8_t address[6];
+        const bool known = choose_address(files.data, survey_.able(), address);
+        if (known) survey_.use_address(address);
+        MT6893_RADIO_LOG(bus_, "station address: %s\n",
+                         !known                       ? "NONE"
+                         : survey_.able().has_address ? "the device's data and the firmware have one"
+                                                      : "from the device's data");
+        return known;
+    }
 
     bool ended(unsigned good, unsigned rounds) noexcept {
         MT6893_RADIO_LOG(bus_, "end: %s, %u of %u cold starts\n", good == rounds ? "PASSED" : "FAILED", good,

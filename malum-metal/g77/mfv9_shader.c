@@ -1,0 +1,413 @@
+/* Shaders of the Mali v9 back end: NIR through air2mali, one BO per program. */
+#define PAN_ARCH 9
+#include "mfv9_private.h"
+
+#include <pthread.h>
+#include <stdlib.h>
+#include <string.h>
+
+#include "compiler/glsl_types.h"
+#include "compiler/nir/nir.h"
+#include "compiler/nir/nir_builder.h"
+#include "compiler/nir/nir_lower_blend.h"
+#include "compiler/nir/nir_serialize.h"
+#include "genxml/gen_macros.h"
+#include "pan_blend.h"
+#include "pan_format.h"
+#include "panfrost/compiler/pan_compiler.h"
+#include "util/blob.h"
+#include "util/format/u_format.h"
+#include "util/ralloc.h"
+
+bool mfv9_keep_nir;
+
+static enum pipe_format pipe_format(enum mf_format f) {
+    switch (f) {
+    case MF_FORMAT_BGRA8_UNORM:
+        return PIPE_FORMAT_B8G8R8A8_UNORM;
+    case MF_FORMAT_RGBA8_UNORM:
+        return PIPE_FORMAT_R8G8B8A8_UNORM;
+    case MF_FORMAT_BGRA8_SRGB:
+        return PIPE_FORMAT_B8G8R8A8_SRGB;
+    case MF_FORMAT_RGBA8_SRGB:
+        return PIPE_FORMAT_R8G8B8A8_SRGB;
+    case MF_FORMAT_R32_UINT:
+        return PIPE_FORMAT_R32_UINT;
+    case MF_FORMAT_R8_UINT:
+        return PIPE_FORMAT_R8_UINT;
+    case MF_FORMAT_RG16_UINT:
+        return PIPE_FORMAT_R16G16_UINT;
+    case MF_FORMAT_R8_UNORM:
+        return PIPE_FORMAT_R8_UNORM;
+    case MF_FORMAT_RG8_UNORM:
+        return PIPE_FORMAT_R8G8_UNORM;
+    case MF_FORMAT_RGB10A2_UNORM:
+        return PIPE_FORMAT_R10G10B10A2_UNORM;
+    case MF_FORMAT_BGR10A2_UNORM:
+        return PIPE_FORMAT_B10G10R10A2_UNORM;
+    case MF_FORMAT_R16F:
+        return PIPE_FORMAT_R16_FLOAT;
+    case MF_FORMAT_RG16F:
+        return PIPE_FORMAT_R16G16_FLOAT;
+    case MF_FORMAT_RGBA16F:
+        return PIPE_FORMAT_R16G16B16A16_FLOAT;
+    case MF_FORMAT_R32F:
+        return PIPE_FORMAT_R32_FLOAT;
+    case MF_FORMAT_RG32F:
+        return PIPE_FORMAT_R32G32_FLOAT;
+    case MF_FORMAT_RGBA32F:
+        return PIPE_FORMAT_R32G32B32A32_FLOAT;
+    default:
+        return PIPE_FORMAT_NONE;
+    }
+}
+
+uint32_t mf_format_cpp(enum mf_format f) {
+    return util_format_get_blocksize(pipe_format(f));
+}
+
+struct mfv9_format mfv9_format(enum mf_format f) {
+    const enum pipe_format p = pipe_format(f);
+    struct mfv9_format out = {0};
+    if (p == PIPE_FORMAT_NONE) return out;
+    const struct util_format_description *d = util_format_description(p);
+    const struct pan_blendable_format *b = GENX(pan_blendable_format_from_pipe_format)(p);
+    out.ok = true;
+    out.swizzle = G77_SWIZZLE_RGBA;
+    out.cpp = d->block.bits / 8;
+    out.texture = GENX(pan_format_from_pipe_format)(p)->hw;
+    out.clump = util_logbase2(out.cpp); /* RAW8, 16, 32, 64, 128 */
+    if (b->internal) {
+        out.internal = b->internal;
+        out.writeback = b->writeback;
+        out.tile_format = b->bifrost[0];
+        out.tile_bytes = b->internal == MALI_COLOR_BUFFER_INTERNAL_FORMAT_RGBA16F ? 8
+                         : b->internal == MALI_COLOR_BUFFER_INTERNAL_FORMAT_R16F  ? 2
+                                                                                  : 4;
+        out.swizzle = d->swizzle[0] == PIPE_SWIZZLE_Z ? G77_SWIZZLE_BGRA : G77_SWIZZLE_RGBA;
+    } else {
+        static const uint8_t writeback[] = {0, 1, 3, 5, 7}; /* RAW8, 16, 32, 64, 128 */
+        out.raw = util_format_is_pure_integer(p);
+        out.internal = MALI_COLOR_BUFFER_INTERNAL_FORMAT_RAW8 + out.clump;
+        out.writeback = writeback[out.clump];
+        out.tile_format = out.texture;
+        out.tile_bytes = out.cpp;
+    }
+    return out;
+}
+
+uint32_t mfv9_float_format(unsigned n) {
+    static const uint16_t p[] = {PIPE_FORMAT_R32_FLOAT, PIPE_FORMAT_R32G32_FLOAT, PIPE_FORMAT_R32G32B32_FLOAT,
+                                 PIPE_FORMAT_R32G32B32A32_FLOAT};
+    return GENX(pan_format_from_pipe_format)(p[(n - 1) & 3])->hw;
+}
+
+uint32_t mf_shader_threads(const struct mf_shader *sh) {
+    return sh->prog_data ? (mfv9_program(sh)->p.work_regs <= 32 ? 2 : 1) : 0; /* full or half thread count */
+}
+
+static void keep_final(void *ctx, nir_shader *s) {
+    struct blob *out = ctx;
+    out->size = 0; /* the last call counts */
+    nir_serialize(out, s, true);
+}
+static uint64_t hash(const uint8_t *p, size_t n) {
+    uint64_t h = 0xcbf29ce484222325;
+    while (n--)
+        h = (h ^ *p++) * 0x100000001b3;
+    return h;
+}
+
+/* consumes 's' */
+static bool build(struct mf_device *dev, nir_shader *s, struct pan_varying_layout *varyings,
+                  const struct a2m_options *options, struct mf_shader *out, FILE *log) {
+    struct mfv9_program *g = calloc(1, sizeof(*g));
+    if (!g) {
+        ralloc_free(s);
+        return false;
+    }
+    char err[256] = "";
+    struct blob final;
+    blob_init(&final);
+    struct a2m_options o = *options;
+    if (mfv9_keep_nir) {
+        o.final_nir = keep_final;
+        o.ctx = &final;
+    }
+    const uint64_t t0 = mf_perf_now_ns();
+    if (!a2m_compile_ex(s, varyings, &o, &g->p, err, sizeof(err)) || g->p.tls_size > MFV9_MAX_STACK ||
+        (g->p.tls_size && g->p.stage == MESA_SHADER_VERTEX)) {
+        if (log) fprintf(log, "mfv9: %s (%u bytes per thread)\n", err[0] ? err : "too much thread storage", g->p.tls_size);
+        goto fail;
+    }
+    const uint32_t descriptors = (g->p.size + 63) & ~63u;
+    struct mf_bo *bo = final.out_of_memory ? NULL : mf_bo_create(dev, descriptors + 128 + final.size, "shader");
+    if (!bo) goto fail;
+    if (final.size) {
+        *(struct mfv9_nir *)((uint8_t *)bo->map + descriptors + 64) =
+            (struct mfv9_nir){MFV9_NIR_MAGIC, final.size, hash(final.data, final.size)};
+        memcpy((uint8_t *)bo->map + descriptors + 128, final.data, final.size);
+    }
+    blob_finish(&final);
+    memcpy(bo->map, g->p.code, g->p.size);
+    const unsigned stage = g->p.stage == MESA_SHADER_FRAGMENT  ? G77_STAGE_FRAGMENT
+                           : g->p.stage == MESA_SHADER_COMPUTE ? G77_STAGE_COMPUTE
+                                                               : G77_STAGE_VERTEX;
+    uint32_t *d = (uint32_t *)((uint8_t *)bo->map + descriptors);
+    g77_program(d, &(struct g77_program){.binary = bo->offset + g->p.triangles_offset,
+                                         .stage = stage,
+                                         .registers = g->p.work_regs,
+                                         .preload = (uint32_t)(g->p.preload >> 48),
+                                         .helper_threads = g->p.needs_helpers});
+    g->program_va = bo->offset + descriptors;
+    if (g->p.secondary_offset) {
+        g77_program(d + 8, &(struct g77_program){.binary = bo->offset + g->p.secondary_offset,
+                                                 .stage = stage,
+                                                 .registers = g->p.secondary_regs,
+                                                 .full_warps = 1,
+                                                 .preload = (uint32_t)(g->p.secondary_preload >> 48)});
+        g->varying_program_va = g->program_va + 32;
+        g->varying_bytes = varyings ? varyings->generic_size_B : 0;
+    }
+    *out = (struct mf_shader){
+        .stage = g->p.stage, .bo = bo, .qpu_count = g->p.instrs, .prog_data = (struct v3d_prog_data *)g};
+    mf_perf_record_compile(mf_perf_now_ns() - t0, mf_perf_now_ns() - t0, false, false, false);
+    return true;
+fail:
+    blob_finish(&final);
+    a2m_program_finish(&g->p);
+    free(g);
+    return false;
+}
+
+void mf_shader_destroy(struct mf_device *dev, struct mf_shader *sh) {
+    struct mfv9_program *g = mfv9_program(sh);
+    mf_bo_destroy(dev, sh->bo);
+    if (g) {
+        for (struct mfv9_variant *v = g->variants, *next; v; v = next) {
+            next = v->next;
+            mf_shader_destroy(dev, &v->sh);
+            free(v);
+        }
+        ralloc_free(g->source);
+        free(g->varyings); /* the vertex shader only reads it while it is built */
+        a2m_program_finish(&g->p);
+        free(g);
+    }
+    memset(sh, 0, sizeof(*sh));
+}
+
+/* The compositor's parameters (uniform buffer 1) are written before the draw is encoded and not after, so
+ * they can go into the draw's constants. Nothing is known about other shaders' buffers. */
+static uint32_t push_buffers(const nir_shader *s) {
+    return s->info.name && !strncmp(s->info.name, "mfws", 4) ? 1u << 1 : 0;
+}
+
+static uint32_t raw_targets(const enum mf_format *f, uint32_t n) {
+    uint32_t m = 0;
+    for (uint32_t i = 0; i < n; i++)
+        m |= (uint32_t)mfv9_format(f[i]).raw << i;
+    return m;
+}
+
+static bool compile(struct mf_device *dev, nir_shader *vs, nir_shader *fs, uint32_t num_vattrs,
+                    const uint8_t *components, const enum mf_format *formats, uint32_t nrt,
+                    struct mf_render_pipeline *out, FILE *log) {
+    memset(out, 0, sizeof(*out));
+    out->num_vattrs = num_vattrs;
+    memcpy(out->vattr_components, components, num_vattrs);
+    struct pan_varying_layout *l = calloc(1, sizeof(*l));
+    for (uint32_t i = 0; i < nrt; i++)
+        if (!mfv9_format(formats[i]).ok) goto fail;
+    if (!l) goto fail;
+    nir_shader *v = vs;
+    vs = NULL;
+    if (!build(dev, v, l, &(struct a2m_options){.push_buffers = push_buffers(v)}, &out->vs, log)) goto fail;
+    nir_shader *source = nir_shader_clone(NULL, fs), *f = fs;
+    fs = NULL;
+    const struct a2m_options o = {.push_buffers = push_buffers(f), .raw_targets = raw_targets(formats, nrt)};
+    if (!build(dev, f, l, &o, &out->fs, log)) {
+        ralloc_free(source);
+        goto fail;
+    }
+    struct mfv9_program *g = mfv9_program(&out->fs);
+    g->source = source;
+    g->varyings = l;
+    g->targets = nrt;
+    memcpy(g->formats, formats, nrt * sizeof(formats[0]));
+    return true;
+fail:
+    ralloc_free(vs);
+    ralloc_free(fs);
+    free(l);
+    mf_shader_destroy(dev, &out->vs);
+    return false;
+}
+
+bool mf_pipeline_compile(struct mf_device *dev, nir_shader *vs, nir_shader *fs, uint32_t num_vattrs,
+                         const uint8_t *components, bool swap_rb, bool blend, struct mf_render_pipeline *out,
+                         FILE *log) {
+    (void)swap_rb;                                  /* the target descriptor orders the channels */
+    const enum mf_format f = MF_FORMAT_RGBA8_UNORM; /* any that is not raw: they share the code */
+    const bool ok = compile(dev, vs, fs, num_vattrs, components, &f, 1, out, log);
+    out->blend_enable = blend;
+    return ok;
+}
+bool mf_pipeline_compile_uint(struct mf_device *dev, nir_shader *vs, nir_shader *fs, uint32_t num_vattrs,
+                              const uint8_t *components, struct mf_render_pipeline *out, FILE *log) {
+    const enum mf_format f = MF_FORMAT_R32_UINT;
+    const bool ok = compile(dev, vs, fs, num_vattrs, components, &f, 1, out, log);
+    out->rt_uint = true;
+    return ok;
+}
+bool mf_pipeline_compile_xr10_2p(struct mf_device *dev, nir_shader *vs, nir_shader *fs, uint32_t num_vattrs,
+                                 const uint8_t *components, struct mf_render_pipeline *out, FILE *log) {
+    const enum mf_format f[2] = {MF_FORMAT_R32_UINT, MF_FORMAT_R8_UINT};
+    const bool ok = compile(dev, vs, fs, num_vattrs, components, f, 2, out, log);
+    out->rt_uint = true;
+    return ok;
+}
+bool mf_pipeline_compile_targets(struct mf_device *dev, nir_shader *vs, nir_shader *fs, uint32_t num_vattrs,
+                                 const uint8_t *components, const enum mf_format *formats, uint32_t nrt,
+                                 uint32_t tex_32bit_mask, struct mf_render_pipeline *out, FILE *log) {
+    (void)tex_32bit_mask; /* a property of V3D's texture unit */
+    if (nrt > MF_MAX_RTS) {
+        ralloc_free(vs);
+        ralloc_free(fs);
+        return false;
+    }
+    return compile(dev, vs, fs, num_vattrs, components, formats, nrt, out, log);
+}
+void mf_pipeline_destroy(struct mf_device *dev, struct mf_render_pipeline *p) {
+    mf_shader_destroy(dev, &p->vs);
+    mf_shader_destroy(dev, &p->fs);
+    memset(p, 0, sizeof(*p));
+}
+
+/* consumes 's' */
+bool mf_compute_compile(struct mf_device *dev, nir_shader *s, uint32_t tex_32bit_mask, struct mf_compute_pipeline *out,
+                        FILE *log) {
+    (void)tex_32bit_mask;
+    memset(out, 0, sizeof(*out));
+    for (int i = 0; i < 3; i++)
+        out->local_size[i] = s->info.workgroup_size[i];
+    out->shared_size = s->info.shared_size;
+    return build(dev, s, NULL, &(struct a2m_options){0}, &out->cs, log);
+}
+
+/* ---- loading a tile ------------------------------------------------------------------------------- */
+static pthread_mutex_t g_lock = PTHREAD_MUTEX_INITIALIZER;
+static struct mf_shader g_preload[2][4]; /* one device per process, as in the compositor */
+
+const struct mf_shader *mfv9_preload_shader(struct mf_device *dev, uint32_t targets, uint32_t raw) {
+    if (targets < 1 || targets > 2) return NULL;
+    pthread_mutex_lock(&g_lock);
+    struct mf_shader *sh = &g_preload[targets - 1][raw & 3];
+    if (!sh->bo) {
+        nir_builder b = nir_builder_init_simple_shader(MESA_SHADER_FRAGMENT, mf_nir_options(dev), "preload");
+        nir_def *at = nir_u2u32(&b, nir_load_pixel_coord(&b));
+        for (uint32_t i = 0; i < targets; i++) {
+            const bool integer = raw >> i & 1;
+            nir_tex_instr *t = nir_tex_instr_create(b.shader, 2);
+            t->op = nir_texop_txf;
+            t->sampler_dim = GLSL_SAMPLER_DIM_2D;
+            t->dest_type = integer ? nir_type_uint32 : nir_type_float32;
+            t->texture_index = i;
+            t->coord_components = 2;
+            t->src[0] = nir_tex_src_for_ssa(nir_tex_src_coord, at);
+            t->src[1] = nir_tex_src_for_ssa(nir_tex_src_lod, nir_imm_int(&b, 0));
+            nir_def_init(&t->instr, &t->def, 4, 32);
+            nir_builder_instr_insert(&b, &t->instr);
+            nir_variable *o = nir_variable_create(b.shader, nir_var_shader_out,
+                                                  integer ? glsl_uint_type() : glsl_vec4_type(), "o");
+            o->data.location = FRAG_RESULT_DATA0 + i;
+            nir_store_var(&b, o, integer ? nir_channel(&b, &t->def, 0) : &t->def, integer ? 1 : 0xf);
+        }
+        if (!build(dev, b.shader, NULL, &(struct a2m_options){.preload = true, .raw_targets = raw}, sh,
+                   stderr))
+            sh = NULL;
+    }
+    pthread_mutex_unlock(&g_lock);
+    return sh && sh->bo ? sh : NULL;
+}
+
+/* ---- blending -------------------------------------------------------------------------------------- */
+static enum pipe_blendfactor factor(uint8_t f) {
+    static const uint8_t map[] = {PIPE_BLENDFACTOR_ZERO,
+                                  PIPE_BLENDFACTOR_ONE,
+                                  PIPE_BLENDFACTOR_SRC_COLOR,
+                                  PIPE_BLENDFACTOR_INV_SRC_COLOR,
+                                  PIPE_BLENDFACTOR_DST_COLOR,
+                                  PIPE_BLENDFACTOR_INV_DST_COLOR,
+                                  PIPE_BLENDFACTOR_SRC_ALPHA,
+                                  PIPE_BLENDFACTOR_INV_SRC_ALPHA,
+                                  PIPE_BLENDFACTOR_DST_ALPHA,
+                                  PIPE_BLENDFACTOR_INV_DST_ALPHA,
+                                  PIPE_BLENDFACTOR_CONST_COLOR,
+                                  PIPE_BLENDFACTOR_INV_CONST_COLOR,
+                                  PIPE_BLENDFACTOR_CONST_ALPHA,
+                                  PIPE_BLENDFACTOR_INV_CONST_ALPHA,
+                                  PIPE_BLENDFACTOR_SRC_ALPHA_SATURATE};
+    return f < ARRAY_SIZE(map) ? map[f] : PIPE_BLENDFACTOR_ONE;
+}
+static enum pipe_blend_func function(uint8_t f) {
+    static const uint8_t map[] = {PIPE_BLEND_ADD, PIPE_BLEND_SUBTRACT, PIPE_BLEND_REVERSE_SUBTRACT,
+                                  PIPE_BLEND_MIN, PIPE_BLEND_MAX};
+    return f < ARRAY_SIZE(map) ? map[f] : PIPE_BLEND_ADD;
+}
+
+bool mfv9_blend_equation(const struct mfv9_blend *b, bool is_float, uint32_t *equation, bool *reads,
+                         bool *opaque) {
+    const struct pan_blend_equation e = {
+        .blend_enable = b->enable,
+        .is_float = is_float,
+        .rgb_func = function(b->func[0]),
+        .rgb_src_factor = factor(b->src[0]),
+        .rgb_dst_factor = factor(b->dst[0]),
+        .alpha_func = function(b->func[1]),
+        .alpha_src_factor = factor(b->src[1]),
+        .alpha_dst_factor = factor(b->dst[1]),
+        .color_mask = b->mask,
+    };
+    if (!pan_blend_can_fixed_function(PAN_ARCH, e, pan_blend_supports_2src(PAN_ARCH)) ||
+        pan_blend_constant_mask(e))
+        return false;
+    *equation = pan_pack_blend(e);
+    *reads = pan_blend_reads_dest(e);
+    *opaque = pan_blend_is_opaque(e);
+    return true;
+}
+
+const struct mf_shader *mfv9_blend_variant(struct mf_device *dev, const struct mf_shader *fs, uint32_t target,
+                                           const struct mfv9_blend *b) {
+    struct mfv9_program *g = mfv9_program(fs);
+    if (!g->source || target >= g->targets || mfv9_format(g->formats[target]).raw) return NULL;
+    const uint32_t key = 1u << 31 | b->func[0] | b->src[0] << 3 | b->dst[0] << 7 | b->func[1] << 11 |
+                         b->src[1] << 14 | b->dst[1] << 18 | b->mask << 22;
+    struct mf_shader *found = NULL;
+    pthread_mutex_lock(&g_lock);
+    for (struct mfv9_variant *v = g->variants; v && !found; v = v->next)
+        if (v->key[target] == key) found = &v->sh;
+    if (!found) {
+        nir_lower_blend_options o = {0};
+        o.rt[target].format = PIPE_FORMAT_R8G8B8A8_UNORM;
+        o.rt[target].colormask = b->mask;
+        o.rt[target].rgb =
+            (nir_lower_blend_channel){function(b->func[0]), factor(b->src[0]), factor(b->dst[0])};
+        o.rt[target].alpha =
+            (nir_lower_blend_channel){function(b->func[1]), factor(b->src[1]), factor(b->dst[1])};
+        struct mfv9_variant *v = calloc(1, sizeof(*v));
+        nir_shader *s = nir_shader_clone(NULL, g->source);
+        const struct a2m_options a = {.push_buffers = push_buffers(s), .blend = &o};
+        if (v && build(dev, s, g->varyings, &a, &v->sh, stderr)) {
+            v->key[target] = key;
+            v->next = g->variants;
+            g->variants = v;
+            found = &v->sh;
+        } else {
+            free(v);
+        }
+    }
+    pthread_mutex_unlock(&g_lock);
+    return found;
+}

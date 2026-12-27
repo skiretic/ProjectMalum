@@ -1,0 +1,148 @@
+// Job manager and MMU of the Mali-G77 behind three small interfaces, so that the same code runs in a kext
+// and against the model in jm_test.cpp. No allocation, no locks: the caller serialises the calls (in the
+// kext: a spin lock that the interrupt handler takes too).
+#pragma once
+#include <stddef.h>
+#include <stdint.h>
+
+namespace g77 {
+using u16 = uint16_t;
+using u32 = uint32_t;
+using u64 = uint64_t;
+
+struct Io {
+    virtual u32 read(u32 reg) = 0;
+    virtual void write(u32 reg, u32 value) = 0;
+    virtual void delay_us(u32 us) = 0;
+
+  protected:
+    ~Io() = default;
+};
+
+// Page tables: AArch64, 4 KiB granule, 4 levels, 48-bit GPU addresses.
+struct TableMemory {
+    virtual u64 alloc() = 0; // physical address of a zeroed 4 KiB page, 0 = none left
+    virtual void free(u64 pa) = 0;
+    virtual u64 *at(u64 pa) = 0;
+    virtual void clean(u64 *entry, size_t count) = 0; // to memory: the GPU does not snoop
+
+  protected:
+    ~TableMemory() = default;
+};
+enum : u32 { MapWrite = 1, MapExecute = 2, MapUncached = 4 };
+
+class PageTable {
+  public:
+    bool init(TableMemory &memory);
+    void destroy();
+    // 4 KiB units; 2 MiB blocks where both addresses allow it. On failure nothing stays mapped.
+    bool map(u64 va, u64 pa, u64 size, u32 flags);
+    void unmap(u64 va, u64 size); // the caller flushes the GPU before it reuses the pages
+    u64 root() const { return root_; }
+
+  private:
+    u64 *entry(u64 va, unsigned level, bool create);
+    void drop(u64 table, unsigned level);
+    TableMemory *memory_ = nullptr;
+    u64 root_ = 0;
+};
+
+enum Slot : unsigned { Fragment = 0, Vertex = 1, Slots = 2 };     // Vertex: vertex, tiler and compute chains
+enum : u32 { Done = 1, Stopped = 3, Terminated = 4, Active = 8 }; // job status; from 0x40 on a fault
+constexpr bool is_fault(u32 status) {
+    return status >= 0x40;
+}
+
+struct Job {
+    u64 chain = 0;
+    uint8_t as = 0;
+    bool keep_caches_before = false,
+         keep_caches_after = false; // only between jobs that share no memory with the CPU
+    u32 flush_id = 0;               // latest_flush_id() from when the CPU last wrote the job's memory
+    Slot after_slot = Fragment;
+    u32 after = 0; // a number that submit() returned for after_slot; 0 = none
+    bool only_order = false; // starts even if that one has failed; otherwise it fails too
+    void *cookie = nullptr;
+};
+
+struct Events {
+    virtual void job_finished(Slot slot, u32 number, void *cookie, u32 status) = 0; // must not call Gpu
+    virtual void mmu_fault(unsigned as, u32 status, u64 address) = 0;
+
+  protected:
+    ~Events() = default;
+};
+
+struct Info {
+    u32 id, mmu_features, as_present, js_present, l2, shader, tiler;
+};
+
+class Gpu {
+  public:
+    static constexpr unsigned Queue = 64;
+    enum class Error { None, WrongGpu, Reset, L2, Shader, Tiler, Mmu };
+
+    constexpr Gpu(Io &io, Events &events) : io_(io), events_(events) {}
+
+    // Power, clock and MFG islands are up. Leaves the interrupts on.
+    Error start();
+    void stop(); // cores off; L2 stays on (erratum GPU2017-1336)
+    bool halt(); // whatever runs: ends every access to memory with a reset. Nothing starts afterwards
+    const Info &info() const { return info_; }
+
+    bool bind(unsigned as, const PageTable &table);
+    bool unbind(unsigned as);
+    // After unmap() or a change of a mapping. An MMU that does not answer is reset with the rest of the GPU: when this
+    // returns, no old translation is left. False: the GPU is dead.
+    bool flush(unsigned as, u64 va, u64 size);
+
+    u32 latest_flush_id() { return io_.read(0x38); }
+    u32 submit(Slot slot, const Job &job); // the job's number, 0 = queue full
+    unsigned queued(Slot slot) const { return slots_[slot].count; }
+
+    void job_interrupt();
+    void mmu_interrupt();
+    void gpu_interrupt();
+    // Once in a while with a clock: ends jobs that run longer than limit, resets a GPU that does not react.
+    void watch(u64 now_us, u64 limit_us);
+    bool dead() const { return dead_; }
+    u32 resets() const { return resets_; }
+
+  private:
+    struct Queued {
+        Job job;
+        u32 number = 0;
+    };
+    struct State {
+        Queued ring[Queue];
+        unsigned head = 0, count = 0; // the first 'running' of them are in the hardware
+        unsigned running = 0;
+        u32 next_number = 1, finished = 0; // numbers complete in order
+        u64 failed = 0;                    // bit n: job 'finished - n' failed
+        u32 watched = 0;
+        u64 since_us = 0;
+        bool stopping = false;
+    };
+    bool poll(u32 reg, u32 mask, u32 value, u32 timeout_us);
+    bool command(unsigned as, u32 op);
+    void allow_faults(unsigned as);
+    void walk_again(unsigned as);
+    void fill();
+    void finish(Slot slot, u32 status);
+    Error reset_and_power();
+    void recover();
+    bool program(unsigned as);
+
+    Io &io_;
+    Events &events_;
+    Info info_{};
+    State slots_[Slots];
+    u64 roots_[16] = {};
+    u32 resets_ = 0;
+    uint8_t faults_[16] = {}; // since a job of this address space ended
+    u32 fault_mask_ = ~0u;    // what MmuMask holds while the GPU runs
+    u32 maybe_old_ = 0;       // bit n: a job of address space n faulted and has ended; one more report may be on its way
+    bool hung_ = false;       // the MMU does not take commands: watch() resets
+    bool dead_ = true;
+};
+} // namespace g77

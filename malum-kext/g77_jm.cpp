@@ -1,0 +1,476 @@
+#include "g77_jm.hpp"
+
+namespace g77 {
+namespace {
+enum : u32 {
+    GpuId = 0x000,
+    MmuFeatures = 0x014,
+    AsPresent = 0x018,
+    JsPresent = 0x01c,
+    GpuRaw = 0x020,
+    GpuClear = 0x024,
+    GpuMask = 0x028,
+    GpuCommand = 0x030,
+    ShaderPresent = 0x100,
+    TilerPresent = 0x110,
+    L2Present = 0x120,
+    ShaderReady = 0x140,
+    TilerReady = 0x150,
+    L2Ready = 0x160,
+    ShaderOn = 0x180,
+    TilerOn = 0x190,
+    L2On = 0x1a0,
+    ShaderOff = 0x1c0,
+    TilerOff = 0x1d0,
+    CoherencyEnable = 0x304,
+    JmConfig = 0xf00,
+    ShaderConfig = 0xf04,
+    JobRaw = 0x1000,
+    JobClear = 0x1004,
+    JobMask = 0x1008,
+    JobState = 0x1010,
+    MmuRaw = 0x2000,
+    MmuClear = 0x2004,
+    MmuMask = 0x2008,
+};
+enum : u32 { SoftReset = 1, HardReset = 2, ResetDone = 1u << 8, GpuFaults = 1u << 0 | 1u << 7 };
+enum : u32 { AsUpdate = 1, AsLock = 2, AsFlushTables = 4, AsFlushMemory = 5 };
+constexpr u32 MmuTimeout = 2000; // us, with interrupts off
+constexpr unsigned FaultsPerJob = 4;
+enum : u32 { CommandNone = 0, CommandStart = 1, HardStop0 = 5, HardStop1 = 7 };
+
+constexpr u32 js(unsigned slot, u32 reg) {
+    return 0x1800 + slot * 0x80 + reg;
+}
+enum : u32 {
+    JsStatus = 0x24,
+    JsHeadNext = 0x40,
+    JsAffinityNext = 0x50,
+    JsConfigNext = 0x58,
+    JsCommand = 0x20,
+    JsCommandNext = 0x60,
+    JsFlushIdNext = 0x70
+};
+constexpr u32 as_reg(unsigned as, u32 reg) {
+    return 0x2400 + as * 0x40 + reg;
+}
+enum : u32 {
+    AsTable = 0x00,
+    AsAttributes = 0x08,
+    AsLockAddress = 0x10,
+    AsCommand = 0x18,
+    AsFaultStatus = 0x1c,
+    AsFaultAddress = 0x20,
+    AsStatus = 0x28,
+    AsConfig = 0x30
+};
+
+constexpr u32 both(unsigned slot) {
+    return 0x10001u << slot;
+}
+
+// attribute 0: uncached, 1: write-back in the GPU's L2
+constexpr u64 Attributes = 0x4c | 0x8f << 8;
+// 4 KiB AArch64 tables, 48-bit input, tables read through the L2
+constexpr u64 TableConfig = 6 | 7 << 6 | 2 << 24 | 1 << 30;
+
+constexpr u64 Valid = 1, Table = 2, Page = 2, AddressMask = 0x0000fffffffff000ull;
+constexpr unsigned shift(unsigned level) {
+    return 39 - 9 * level;
+}
+} // namespace
+
+// ---- page tables ---------------------------------------------------------------------------------------
+bool PageTable::init(TableMemory &memory) {
+    memory_ = &memory;
+    root_ = memory.alloc();
+    return root_ != 0;
+}
+void PageTable::drop(u64 table, unsigned level) {
+    if (level < 3)
+        for (unsigned i = 0; i < 512; i++) {
+            const u64 e = memory_->at(table)[i];
+            if ((e & 3) == (Valid | Table)) drop(e & AddressMask, level + 1);
+        }
+    memory_->free(table);
+}
+void PageTable::destroy() {
+    if (root_) drop(root_, 0);
+    root_ = 0;
+}
+u64 *PageTable::entry(u64 va, unsigned level, bool create) {
+    u64 table = root_;
+    for (unsigned l = 0;; l++) {
+        u64 *e = memory_->at(table) + (va >> shift(l) & 511);
+        if (l == level) return e;
+        if (!(*e & Valid)) {
+            if (!create) return nullptr;
+            const u64 next = memory_->alloc();
+            if (!next) return nullptr;
+            *e = next | Valid | Table;
+            memory_->clean(e, 1);
+        } else if (!(*e & Table)) {
+            return nullptr; // a block is in the way
+        }
+        table = *e & AddressMask;
+    }
+}
+bool PageTable::map(u64 va, u64 pa, u64 size, u32 flags) {
+    if (!size || (va | pa | size) & 0xfff || va + size > 1ull << 48 || va + size < va) return false;
+    // not global, accessed, inner shareable, unprivileged; read-only unless asked
+    u64 bits = Valid | (flags & MapUncached ? 0 : 1 << 2) | 1 << 6 | 3 << 8 | 1 << 10 | 1 << 11;
+    if (!(flags & MapWrite)) bits |= 1 << 7;
+    if (!(flags & MapExecute)) bits |= 3ull << 53;
+    for (u64 done = 0; done < size;) {
+        const u64 v = va + done, p = pa + done;
+        u64 *e = nullptr;
+        if (!((v | p) & 0x1fffff) && size - done >= 0x200000) {
+            // A table that is left from smaller pages stays: the GPU may still hold it, so it cannot be freed here.
+            e = entry(v, 2, true);
+            if (e && !*e) {
+                *e = p | bits;
+                memory_->clean(e, 1);
+                done += 0x200000;
+                continue;
+            }
+        }
+        e = entry(v, 3, true);
+        if (!e || *e & Valid) {
+            unmap(va, done);
+            return false;
+        }
+        // the rest of this table in one go, one clean for all of it
+        size_t n = 0;
+        const size_t room = 512 - (v >> 12 & 511);
+        while (n < room && done < size && !(e[n] & Valid)) {
+            e[n++] = (pa + done) | bits | Page;
+            done += 0x1000;
+        }
+        memory_->clean(e, n);
+        if (done < size && n < room) {
+            unmap(va, done);
+            return false;
+        }
+    }
+    return true;
+}
+void PageTable::unmap(u64 va, u64 size) {
+    for (u64 done = 0; done < size;) {
+        const u64 v = va + done;
+        u64 *e2 = entry(v, 2, false);
+        if (e2 && (*e2 & 3) == Valid) {
+            *e2 = 0;
+            memory_->clean(e2, 1);
+            done += 0x200000;
+            continue;
+        }
+        const size_t n0 = 512 - (v >> 12 & 511), left = (size - done) >> 12, n = n0 < left ? n0 : left;
+        if (u64 *e = e2 ? entry(v, 3, false) : nullptr) {
+            for (size_t i = 0; i < n; i++)
+                e[i] = 0;
+            memory_->clean(e, n);
+        }
+        done += (u64)n << 12;
+    }
+}
+
+// ---- power ---------------------------------------------------------------------------------------------
+bool Gpu::poll(u32 reg, u32 mask, u32 value, u32 timeout_us) {
+    for (u32 t = 0;; t += 2) {
+        if ((io_.read(reg) & mask) == value) return true;
+        if (t >= timeout_us) return false;
+        io_.delay_us(2);
+    }
+}
+Gpu::Error Gpu::reset_and_power() {
+    io_.write(GpuMask, 0);
+    io_.write(JobMask, 0);
+    io_.write(MmuMask, 0);
+    io_.write(GpuClear, ResetDone);
+    io_.write(GpuCommand, SoftReset);
+    if (!poll(GpuRaw, ResetDone, ResetDone, 10000)) {
+        io_.write(GpuCommand, HardReset);
+        if (!poll(GpuRaw, ResetDone, ResetDone, 10000)) return Error::Reset;
+    }
+    io_.write(GpuClear, ~0u);
+    io_.write(CoherencyEnable, 31);    // no snooping on this SoC
+    io_.write(ShaderConfig, 1u << 29); // TTRX_2968, TTRX_3162
+    io_.write(JmConfig, 0xf << 16);    // vertices per IDVS group
+    io_.write(L2On, info_.l2);
+    if (!poll(L2Ready, info_.l2, info_.l2, 20000)) return Error::L2;
+    io_.write(ShaderOn, info_.shader);
+    if (!poll(ShaderReady, info_.shader, info_.shader, 20000)) return Error::Shader;
+    io_.write(TilerOn, info_.tiler);
+    if (!poll(TilerReady, info_.tiler, info_.tiler, 20000)) return Error::Tiler;
+    for (unsigned as = 0; as < 16; as++)
+        if (info_.as_present >> as & 1 && !program(as)) return Error::Mmu;
+    hung_ = false;
+    fault_mask_ = ~0u;
+    maybe_old_ = 0;
+    for (uint8_t &f : faults_)
+        f = 0;
+    io_.write(JobClear, ~0u);
+    io_.write(MmuClear, ~0u);
+    io_.write(GpuMask, GpuFaults);
+    io_.write(JobMask, both(Fragment) | both(Vertex));
+    io_.write(MmuMask, ~0u);
+    return Error::None;
+}
+Gpu::Error Gpu::start() {
+    info_ = {io_.read(GpuId), io_.read(MmuFeatures), io_.read(AsPresent), io_.read(JsPresent), 0, 0, 0};
+    if (info_.id >> 16 != 0x9080) return Error::WrongGpu;
+    info_.l2 = io_.read(L2Present);
+    info_.shader = io_.read(ShaderPresent);
+    info_.tiler = io_.read(TilerPresent);
+    if (Error e = reset_and_power(); e != Error::None) return e;
+    // Seen on this chip under Linux: the first job after the first power-up is taken and never runs, and
+    // runs after a second reset.
+    if (Error e = reset_and_power(); e != Error::None) return e;
+    dead_ = false;
+    return Error::None;
+}
+void Gpu::stop() {
+    io_.write(JobMask, 0);
+    io_.write(MmuMask, 0);
+    io_.write(GpuMask, 0);
+    io_.write(TilerOff, info_.tiler);
+    io_.write(ShaderOff, info_.shader);
+}
+bool Gpu::halt() {
+    if (dead_) return true;
+    dead_ = true;
+    io_.write(GpuMask, 0);
+    io_.write(JobMask, 0);
+    io_.write(MmuMask, 0);
+    io_.write(GpuClear, ResetDone);
+    io_.write(GpuCommand, SoftReset);
+    if (poll(GpuRaw, ResetDone, ResetDone, 10000)) return true;
+    io_.write(GpuCommand, HardReset);
+    return poll(GpuRaw, ResetDone, ResetDone, 10000);
+}
+
+// ---- address spaces ------------------------------------------------------------------------------------
+bool Gpu::command(unsigned as, u32 op) {
+    if (!poll(as_reg(as, AsStatus), 1, 0, MmuTimeout)) return false;
+    io_.write(as_reg(as, AsCommand), op);
+    return poll(as_reg(as, AsStatus), 1, 0, MmuTimeout);
+}
+bool Gpu::program(unsigned as) {
+    const u64 table = roots_[as], config = table ? TableConfig : 1; // 1: nothing is mapped
+    const u64 attributes = table ? Attributes : 0;
+    io_.write(as_reg(as, AsTable), (u32)table);
+    io_.write(as_reg(as, AsTable) + 4, (u32)(table >> 32));
+    io_.write(as_reg(as, AsAttributes), (u32)attributes);
+    io_.write(as_reg(as, AsAttributes) + 4, (u32)(attributes >> 32));
+    io_.write(as_reg(as, AsConfig), (u32)config);
+    io_.write(as_reg(as, AsConfig) + 4, (u32)(config >> 32));
+    return command(as, AsUpdate);
+}
+bool Gpu::flush(unsigned as, u64 va, u64 size) {
+    if (!size) return true;
+    unsigned width = 15; // the smallest region is 32 KiB
+    while (width < 48 && (va ^ (va + size - 1)) >> width)
+        width++;
+    const u64 region = (va & ~((1ull << width) - 1)) | (width - 1);
+    io_.write(as_reg(as, AsLockAddress), (u32)region);
+    io_.write(as_reg(as, AsLockAddress) + 4, (u32)(region >> 32));
+    // the flush ends the lock
+    if (command(as, AsLock) && command(as, AsFlushMemory)) return true;
+    if (!dead_) recover();
+    return !dead_;
+}
+bool Gpu::bind(unsigned as, const PageTable &table) {
+    if (!(info_.as_present >> as & 1) || !table.root()) return false;
+    roots_[as] = table.root();
+    return flush(as, 0, 1ull << 48) && program(as);
+}
+bool Gpu::unbind(unsigned as) {
+    roots_[as] = 0;
+    return flush(as, 0, 1ull << 48) && program(as);
+}
+
+// ---- jobs ----------------------------------------------------------------------------------------------
+u32 Gpu::submit(Slot slot, const Job &job) {
+    State &s = slots_[slot];
+    if (dead_ || s.count == Queue || !job.chain) return 0;
+    const u32 number = s.next_number++;
+    s.ring[(s.head + s.count++) % Queue] = {job, number};
+    fill();
+    return number;
+}
+
+// Two jobs per slot are in the hardware: the second starts without the CPU.
+void Gpu::fill() {
+    for (unsigned n = 0; n < Slots; n++) {
+        State &s = slots_[n];
+        while (s.running < 2 && s.running < s.count && !s.stopping) {
+            const Queued &q = s.ring[(s.head + s.running) % Queue];
+            if (q.job.after) {
+                const State &o = slots_[q.job.after_slot];
+                if ((int32_t)(o.finished - q.job.after) < 0) break;
+                const u32 age = o.finished - q.job.after;
+                if (!q.job.only_order && age < 64 && o.failed >> age & 1) {
+                    if (s.running) break; // finishes in order
+                    finish((Slot)n, Terminated);
+                    n = ~0u; // others may wait for this one
+                    break;
+                }
+            }
+            if (io_.read(js(n, JsCommandNext)) != CommandNone) break;
+            u32 config = q.job.as | 8 << 16 | (q.number & 1) << 11;
+            if (!q.job.keep_caches_before) config |= 3 << 8;
+            if (!q.job.keep_caches_after) config |= 3 << 12;
+            if (q.job.flush_id) config |= 1 << 14; // the start flush is skipped if one happened since
+            io_.write(js(n, JsHeadNext), (u32)q.job.chain);
+            io_.write(js(n, JsHeadNext) + 4, (u32)(q.job.chain >> 32));
+            io_.write(js(n, JsAffinityNext), info_.shader);
+            io_.write(js(n, JsAffinityNext) + 4, 0);
+            io_.write(js(n, JsConfigNext), config);
+            io_.write(js(n, JsFlushIdNext), q.job.flush_id);
+            io_.write(js(n, JsCommandNext), CommandStart);
+            s.running++;
+        }
+    }
+}
+void Gpu::finish(Slot slot, u32 status) {
+    State &s = slots_[slot];
+    const Queued q = s.ring[s.head];
+    s.head = (s.head + 1) % Queue;
+    s.count--;
+    if (s.running) s.running--;
+    s.finished = q.number;
+    s.failed = s.failed << 1 | (status != Done);
+    s.stopping = false;
+    allow_faults(q.job.as);
+    events_.job_finished(slot, q.number, q.job.cookie, status);
+}
+
+void Gpu::job_interrupt() {
+    // Two jobs per slot and what they let start: more rounds than these are left to the next interrupt.
+    for (unsigned round = 0; round < 8; round++) {
+        const u32 raw = io_.read(JobRaw) & (both(Fragment) | both(Vertex));
+        if (!raw) return;
+        u32 failed_status[Slots] = {};
+        bool next_waits[Slots] = {};
+        for (unsigned n = 0; n < Slots; n++)
+            if (raw >> (16 + n) & 1) {
+                // A slot that failed starts nothing until the interrupt is cleared: take the next job back.
+                failed_status[n] = io_.read(js(n, JsStatus));
+                next_waits[n] = io_.read(js(n, JsCommandNext)) != CommandNone;
+                io_.write(js(n, JsCommandNext), CommandNone);
+            }
+        io_.write(JobClear, raw);
+        const u32 state = io_.read(JobState); // sampled by the clear: bit n runs, bit 16 + n waits
+        for (unsigned n = 0; n < Slots; n++) {
+            State &s = slots_[n];
+            if (!(raw & both(n))) continue;
+            if (raw >> (16 + n) & 1) {
+                while (s.running > (next_waits[n] ? 2u : 1u))
+                    finish((Slot)n, Done);
+                if (s.running) finish((Slot)n, failed_status[n]);
+                s.running = 0; // the one that was taken back is first in the queue again
+            } else {
+                // Two jobs can end in one interrupt; what the slot still holds says how many did.
+                const unsigned left = (state >> n & 1) + (state >> (16 + n) & 1);
+                while (s.running > left)
+                    finish((Slot)n, Done);
+            }
+        }
+        fill();
+    }
+}
+
+// A job of this address space has ended: its faults count from the start again.
+void Gpu::allow_faults(unsigned as) {
+    if (faults_[as]) maybe_old_ |= 1u << as;
+    faults_[as] = 0;
+    if (dead_ || fault_mask_ >> as & 1) return;
+    fault_mask_ |= 0x10001u << as; // one that waits is reported now
+    io_.write(MmuMask, fault_mask_);
+}
+
+void Gpu::mmu_interrupt() {
+    const u32 raw = io_.read(MmuRaw) & fault_mask_;
+    for (unsigned as = 0; as < 16; as++) {
+        if (!(raw & 0x10001u << as)) continue;
+        // The job that this report is about may have ended, and the one that runs now has done nothing: it is not stopped.
+        // If the report is its own after all, the walk that the update below starts again reports it once more.
+        if (maybe_old_ >> as & 1) {
+            maybe_old_ &= ~(1u << as);
+            walk_again(as);
+            continue;
+        }
+        const u32 status = io_.read(as_reg(as, AsFaultStatus));
+        const u64 address =
+            io_.read(as_reg(as, AsFaultAddress)) | (u64)io_.read(as_reg(as, AsFaultAddress) + 4) << 32;
+        events_.mmu_fault(as, status, address);
+        // End this address space's jobs first: a job that waits for a translation would hold up every
+        // command to the MMU, and with it the next client.
+        for (unsigned n = 0; n < Slots; n++) {
+            State &s = slots_[n];
+            if (!s.running || s.ring[s.head].job.as != as || s.stopping) continue;
+            s.stopping = true;
+            io_.write(js(n, JsCommand), s.ring[s.head].number & 1 ? HardStop1 : HardStop0);
+        }
+        // A stopped job that faults over and over would keep this core here: silence until it has ended, or until
+        // watch() resets the GPU.
+        if (++faults_[as] >= FaultsPerJob) {
+            fault_mask_ &= ~(0x10001u << as);
+            io_.write(MmuMask, fault_mask_);
+        }
+        walk_again(as); // nothing is mapped at the address, so the walk fails and the job ends
+    }
+}
+// Clears the report and lets translation go on. Nobody waits for the command here: the next one does.
+void Gpu::walk_again(unsigned as) {
+    io_.write(MmuClear, 0x10001u << as);
+    if (poll(as_reg(as, AsStatus), 1, 0, 50))
+        io_.write(as_reg(as, AsCommand), AsUpdate);
+    else
+        hung_ = true;
+}
+void Gpu::gpu_interrupt() {
+    const u32 raw = io_.read(GpuRaw);
+    io_.write(GpuClear, raw & GpuFaults);
+}
+
+void Gpu::watch(u64 now_us, u64 limit_us) {
+    if (dead_) return;
+    if (hung_) return recover();
+    job_interrupt(); // a lost interrupt must not look like a hang
+    for (unsigned n = 0; n < Slots; n++) {
+        State &s = slots_[n];
+        if (!s.running) {
+            s.watched = 0;
+            continue;
+        }
+        const u32 number = s.ring[s.head].number;
+        if (s.watched != number) {
+            s.watched = number;
+            s.since_us = now_us;
+        } else if (now_us - s.since_us > limit_us) {
+            if (s.stopping) return recover();
+            s.stopping = true;
+            s.since_us = now_us; // as long again to react
+            io_.write(js(n, JsCommand), number & 1 ? HardStop1 : HardStop0);
+        }
+    }
+}
+void Gpu::recover() {
+    resets_++;
+    // The first job of each slot is lost. The second never started, or is run again.
+    for (unsigned n = 0; n < Slots; n++)
+        if (slots_[n].running) {
+            finish((Slot)n, Terminated);
+            slots_[n].running = 0;
+        }
+    if (reset_and_power() != Error::None) {
+        dead_ = true;
+        for (unsigned n = 0; n < Slots; n++)
+            while (slots_[n].count)
+                finish((Slot)n, Terminated);
+        return;
+    }
+    fill();
+}
+} // namespace g77

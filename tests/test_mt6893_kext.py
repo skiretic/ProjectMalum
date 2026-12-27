@@ -3,6 +3,7 @@
 hardware, the freestanding build and the kernelcache hook."""
 from __future__ import annotations
 
+import os
 import platform
 import re
 import shutil
@@ -18,6 +19,7 @@ KEXT = ROOT / "malum-kext"
 sys.path[:0] = [str(KEXT), str(ROOT / "malum-boot" / "mt6893")]
 
 import build_mt6893_kext as mt  # noqa: E402
+import find_clock_constants as clock  # noqa: E402
 import pack  # noqa: E402
 
 MODES = {"debug": ["-O0", "-g", "-fsanitize=address,undefined", "-fno-sanitize-recover=all"],
@@ -58,6 +60,63 @@ class TestMt6893Kext(unittest.TestCase):
     def test_usb_input_next_to_other_data(self) -> None:
         self.run_cpp("mt6893_usb_bounce_test.cpp")
 
+    def test_clock_constants(self) -> None:
+        """With MALUM_DYLD_CACHE=.../dyld_shared_cache_arm64e also against Apple's own pages."""
+        cache = os.environ.get("MALUM_DYLD_CACHE")
+        with tempfile.TemporaryDirectory() as td:
+            args = []
+            table = clock.find(Path(cache)) if cache else []
+            for path in sorted(Path(cache).parent.glob("*.[0-9]*")) if cache else ():
+                data = path.read_bytes()
+                for _, page, digest, _, _ in table:
+                    if clock.page_hash(data[page:page + clock.PAGE].ljust(clock.PAGE, b"\0")) == digest:
+                        out = Path(td) / f"{page:x}"
+                        out.write_bytes(data[page:page + clock.PAGE])
+                        args += [hex(page), str(out)]
+            self.assertEqual(len(args), 2 * len(clock.LIBRARIES) if cache else 0)
+            self.run_cpp("mt6893_clock24_test.cpp", args=tuple(args))
+
+    def test_clock_constants_are_found(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            cache = Path(td) / "cache"
+            table, paths = b"", b""
+            for i, name in enumerate(clock.LIBRARIES):
+                table += struct.pack("<16xQ2I", 0x180000000 + 0x8000 * i, 0x8000, 0x1000 + len(paths))
+                paths += f"/System/Library/{name}\0".encode()
+            main = bytearray(0x2000)
+            struct.pack_into("<2Q", main, 136, 0x200, len(clock.LIBRARIES))
+            main[0x200:0x200 + len(table)], main[0x1000:0x1000 + len(paths)] = table, paths
+            cache.write_bytes(main)
+            text = bytearray(0x8000 * len(clock.LIBRARIES))
+            struct.pack_into("<2I", text, 16, 0x100, 1)
+            struct.pack_into("<3Q", text, 0x100, 0x180000000, len(text), 0)
+            text[0x4510:0x4518], text[0x4558:0x4560] = clock.FREQUENCY, clock.RECIPROCAL
+            text[0x8C04:0x8C0C] = clock.FREQUENCY  # not aligned
+            text[0xCC58:0xCC60] = clock.FREQUENCY
+            part = cache.with_name("cache.01")
+            part.write_bytes(text)
+            self.assertEqual(clock.find(cache), [
+                ("AVFAudio", 0x4000, clock.page_hash(text[0x4000:0x8000]), 0x510, 0x558),
+                ("AudioDSPGraph", 0xC000, clock.page_hash(text[0xC000:0x10000]), 0xC58, clock.NONE)])
+            text[0x5000:0x5008] = clock.FREQUENCY
+            part.write_bytes(text)
+            with self.assertRaises(SystemExit):
+                clock.find(cache)
+
+    def test_page_checks_are_hooked(self) -> None:
+        function, hook = mt.VIRT_BASE + mt.TEXT_EXEC_OFF + 0x1000, mt.VIRT_BASE + 0x2000
+        kc = bytearray(mt.TEXT_EXEC_OFF + 0x2000)
+        calls = [mt.VIRT_BASE + mt.TEXT_EXEC_OFF + at for at in (0, 0x40, 0x44, 0x1004, 0x1FFC)]
+        for va in calls:
+            struct.pack_into("<I", kc, va - mt.VIRT_BASE, mt.enc_bl(va, function))
+        before = bytes(kc)
+        mt.hook_page_checks(kc, function, hook)
+        for va in calls:
+            self.assertEqual(struct.unpack_from("<I", kc, va - mt.VIRT_BASE)[0], mt.enc_bl(va, hook))
+        for wrong in (kc, bytearray(before[:-4]) + bytes(4)):  # done before, a call less
+            with self.assertRaises(RuntimeError):
+                mt.hook_page_checks(wrong, function, hook)
+
     def test_radio_against_model(self) -> None:
         self.run_cpp("mt6893_connsys_test.cpp")
         self.run_cpp("mt6893_radio_start_test.cpp")
@@ -74,6 +133,9 @@ class TestMt6893Kext(unittest.TestCase):
             self.run_cpp("mt6893_radio_start_test.cpp", args=("--package", str(package)))
         with tempfile.TemporaryDirectory() as td, self.assertRaises(SystemExit):
             pack.radio_package(Path(td))
+
+    def test_audio_limits(self) -> None:
+        self.run_cpp("mt6893_audio_test.cpp")
 
     def test_field_offsets_are_checked(self) -> None:
         nop, use = 0xD503201F, 0xF9403815
@@ -98,6 +160,20 @@ class TestMt6893Kext(unittest.TestCase):
             with self.assertRaises(RuntimeError):
                 mt.find_cache_mode_store(other, {**symbols, "_next": mt.VIRT_BASE + len(other)})
 
+    def test_real_time_limits_are_found(self) -> None:
+        def load(reg: int, pages: int, offset: int) -> tuple[int, int]:
+            return (0x90000000 | (pages & 3) << 29 | (pages >> 2 & 0x7FFFF) << 5 | reg,
+                    0xB9400000 | offset >> 2 << 10 | reg << 5 | reg)
+
+        good = struct.pack("<4I", *load(10, 3, 0xB70), *load(11, -1, 0xB74)) + mt.RT_CHECK
+        ref = bytes(0x2000) + good
+        self.assertEqual(mt.find_rt_limits(ref), {"kpi_max_rt_quantum": mt.VIRT_BASE + 0x5B70,
+                                                  "kpi_min_rt_quantum": mt.VIRT_BASE + 0x1B74})
+        swapped = struct.pack("<4I", *load(11, 3, 0xB70), *load(10, -1, 0xB74)) + mt.RT_CHECK
+        for bad in (bytes(64), ref + good, bytes(0x2000) + swapped):
+            with self.assertRaises(RuntimeError):
+                mt.find_rt_limits(bad)
+
     def test_usb_json_must_fit_the_kernel(self) -> None:
         source = (KEXT / "mt6893_usb.cpp").read_text()
         self.assertIn("kMsiTyper = 0x80000000u | (1000u << 16) | 8u;", source)
@@ -119,6 +195,15 @@ class TestMt6893Kext(unittest.TestCase):
                             f"-I{ROOT / 'malum-boot' / 'mt6893'}", str(ROOT / "tests" / "mt6893_loader_test.c"),
                             "-o", str(exe)], check=True)
             subprocess.run([str(exe)], check=True)
+    def test_gpu_power(self) -> None:
+        self.run_cpp("mt6893_gpu_power_test.cpp")
+
+    def test_gpu_checks_against_model(self) -> None:
+        self.run_cpp("mt6893_gpu_checks_test.cpp")
+
+    def test_radio_journal(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            self.run_cpp("radio_journal_test.cpp", Path(td))
 
     def test_driver_against_model(self) -> None:
         with tempfile.TemporaryDirectory() as td:
@@ -129,7 +214,7 @@ class TestMt6893Kext(unittest.TestCase):
 
     def test_kext_builds_and_leaves_nothing_to_deploy(self) -> None:
         with tempfile.TemporaryDirectory() as td:
-            for option in ([], ["--sim-wifi"], ["--wifi"]):
+            for option in ([], ["--sim-wifi"], ["--sim-bt"], ["--sim-wifi", "--sim-bt"], ["--wifi"], ["--wifi", "--bluetooth"]):
                 mt.main(["--compile-only", "--synthetic-kpi", "--build-dir", td, *option])
                 self.assertEqual([p.name for p in Path(td).iterdir() if p.suffix in (".elf", ".bin")], [])
 

@@ -26,6 +26,7 @@ VIRT_BASE = 0xfffffe0007004000
 # Tuple: (linker_symbol_name, mach_o_symbol_name)
 REQUIRED_KPIS: list[tuple[str, str]] = [
     ("kpi_IOLog", "_IOLog"),
+    ("kpi_snprintf", "_snprintf"),
     ("kpi_IODelay", "_IODelay"),
     ("kpi_IOSleep", "_IOSleep"),
     ("kpi_ml_io_map", "_ml_io_map"),
@@ -960,6 +961,7 @@ def main() -> None:
             ("kSlotAudioFormatExtended", 272), ("kSlotAudioErase", 277),
             ("kSlotAudioEngineInitHardware", 322), ("kSlotAudioStartEngine", 338),
             ("kSlotAudioStopEngine", 339), ("kSlotAudioClip", 351),
+            ("kSlotAudioConvertInput", 353),
             ("kSlotAudioFormat", 357), ("kSlotAudioStartClient", 384),
             ("kSlotAudioIncrementClients", 386),
             ("kSlotAudioCurrentFrame", 333), ("kSlotAudioHiRes", 389),
@@ -1266,6 +1268,9 @@ def main() -> None:
         ("kSlotAudioClip", find_slot_exact(
             vt_aud_eng, addr2sym,
             "__ZN13IOAudioEngine17clipOutputSamplesEPKvPvjjPK20_IOAudioStreamFormatP13IOAudioStream")),
+        ("kSlotAudioConvertInput", find_slot_exact(
+            vt_aud_eng, addr2sym,
+            "__ZN13IOAudioEngine19convertInputSamplesEPKvPvjjPK20_IOAudioStreamFormatP13IOAudioStream")),
         ("kSlotAudioFormat", find_slot_exact(
             vt_aud_eng, addr2sym,
             "__ZN13IOAudioEngine19performFormatChangeEP13IOAudioStreamPK20_IOAudioStreamFormatPK18_IOAudioSampleRate")),
