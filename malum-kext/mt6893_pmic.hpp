@@ -180,7 +180,7 @@ inline constexpr bool jack_write(uint16_t reg, uint16_t mask, uint16_t value) no
     case 0x2528u: /* the voltage on the contact. The same register would supply a headset's microphone. */
         return (mask == 0x3070u && value == 0u) || (mask == 0x3004u && value == 0x3004u);
     case 0x252Cu:
-        return mask == 0x008Fu && value == 0x008Fu;
+        return (mask == 0x008Fu && value == 0x008Fu) || (mask == 0x1800u && value == 0u);
     case 0x252Eu:
         return whole && value == 0u;
     case 0x2530u:
@@ -188,7 +188,8 @@ inline constexpr bool jack_write(uint16_t reg, uint16_t mask, uint16_t value) no
     case 0x2532u:
         return (mask == 0x0100u && value == 0x0100u) || (mask == 0x0003u && value == 0x0003u);
     case 0x268Au:
-        return mask == 0x0002u || (mask == 0x1000u && value == 0u) || (mask == 0x0040u && value == 0x0040u);
+        return mask == 0x0002u || ((mask == 0x0001u || mask == 0x0400u || mask == 0x1000u) && value == 0u) ||
+               (mask == 0x0040u && value == 0x0040u);
     case 0x268Cu:
         return whole && value == 0x0067u;
     case 0x268Eu:

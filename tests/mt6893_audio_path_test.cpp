@@ -1,6 +1,7 @@
 /* Host test of playback and recording on the MT6893: mt6893_audio_path.hpp and mt6893_audio_capture.hpp against a model of the AFE, its clocks and pins, the codec in
  * the power chip and the two speaker amplifiers. The model is built from the same register facts as the driver, so it
  * checks order, limits and error handling, not those facts. After every single access it looks for what must never be. */
+#include <array>
 #include <cstdio>
 #include <cstdlib>
 #include <map>
@@ -54,8 +55,10 @@ struct Model {
     uint32_t ops = 0, fault_at = ~0u, ons = 0, loudest = 0;
     Fault fault = Fault::None;
     bool confirmed = true, tuned = true, forbidden = false;
-    bool jack_watched = true, jack_ready = false;
-    uint16_t jack = 0x00C0u;                                         /* empty */
+    jack::Mode mode = jack::Mode::Follow;
+    uint16_t jack = 0x00C0u;                   /* empty */
+    std::vector<uint16_t> jack_answers;        /* before that one */
+    uint32_t jack_writes = 0, jack_lost = ~0u; /* one write that does not arrive, and nobody says so */
     uint32_t edge[2] = {2, 1}, cycles[2] = {3, 3}, silent_lanes = 0; /* the link: where its counts change */
     bool recording = false; /* set by a test: from now on nothing may disturb it */
     std::string log;
@@ -77,6 +80,9 @@ struct Model {
         codec[0x2508] = 0x5443;
         codec[0x2526] = 0x0021;
         codec[0x238E] = 1;
+        codec[0x268A] = 0x1403; /* a plug was in */
+        codec[0x252C] = 0x1800;
+        codec[0x2528] = 0x0070;
         for (Chip &c : chips)
             c.regs[0] = kAmplifierId;
     }
@@ -236,10 +242,12 @@ struct Model {
         if (amplifier_on() && bus_dead())
             CHECK((reg == kCodecCore && mask == 0x0F00u && value == 0u) ||
                   (codec[kCodecCore] & 0x0F00u) == 0u);
+        if (mt6893_pmic::jack_write(reg, mask, value)) {
+            CHECK(mode != jack::Mode::Ignore);
+            if (jack_writes++ == jack_lost) return true;
+        }
         codec[reg] = static_cast<uint16_t>((codec[reg] & ~mask) | value);
         if (reg == 0x1C9A) codec[0x1C9E] = value;
-        if (mt6893_pmic::jack_write(reg, mask, value)) CHECK(jack_watched);
-        if (reg == 0x268A) jack_ready = mask == 0x0040u;
         watch();
         return true;
     }
@@ -247,8 +255,13 @@ struct Model {
         if (strikes(Fault::Pmic, Fault::PmicForGood)) return false;
         value = codec[reg];
         if (reg == mt6893_audio::jack::kStateRegister) {
-            CHECK(jack_ready && jack_watched);
-            value = static_cast<uint16_t>(jack | 0x5515u);
+            CHECK(mode != jack::Mode::Ignore);
+            uint16_t answer = jack;
+            if (!jack_answers.empty()) {
+                answer = jack_answers.front();
+                jack_answers.erase(jack_answers.begin());
+            }
+            value = answer == 0xFFFFu ? answer : static_cast<uint16_t>(answer | 0x5515u);
         }
         return true;
     }
@@ -267,9 +280,15 @@ struct Model {
     }
     const uint8_t *tuning() { return tuned ? settings.data() : nullptr; }
     uint32_t word_mode() { return kDl1WordTop; }
-    bool watch_jack() { return jack_watched; }
+    jack::Mode jack_mode() { return mode; }
     void wait_us(uint32_t us) { now += us; }
     void say(const char *what) { log += std::string(what) + "\n"; }
+    void say(const char *what, uint32_t reg, uint32_t value) {
+        char line[160];
+        std::snprintf(line, sizeof(line), "%s: %#x %#x\n", what, reg, value);
+        log += line;
+    }
+    bool logged(const char *what) const { return log.find(what) != std::string::npos; }
 
     class Amplifier {
       public:
@@ -547,12 +566,13 @@ static void headphones() {
         asleep(m);
         codec_off(m);
     }
-    for (const uint16_t unclear : {uint16_t{0x0040}, uint16_t{0x0080}}) {
+    for (const uint16_t unclear : {uint16_t{0x0040}, uint16_t{0x0080}, uint16_t{0xFFFF}}) {
         Model m;
         Player path(m);
         CHECK(path.open() && path.start(kRing, kRingBytes) && speaking(m, path, 10) == 10u);
         m.jack = unclear;
         CHECK(speaking(m, path, 200) == 0u);
+        CHECK(m.logged("the jack is not clear") && !m.logged("headphones:"));
     }
     { /* the power chip does not answer any more */
         Model m;
@@ -589,9 +609,101 @@ static void headphones() {
     { /* the boot argument that ignores the jack */
         Model m;
         m.jack = kPlugged;
-        m.jack_watched = false;
+        m.mode = jack::Mode::Ignore;
         Player path(m);
         CHECK(path.open() && path.start(kRing, kRingBytes) && speaking(m, path, 100) == 100u);
+    }
+}
+
+static void plug_detection() {
+    constexpr uint16_t kPlugged = 0u, kEmpty = 0x00C0u;
+    /* A start looks five times: one other answer among them, and the speakers wait. */
+    for (uint32_t at = 0; at < 6; ++at)
+        for (const uint16_t other : {kPlugged, uint16_t{0x0040}, uint16_t{0xFFFF}}) {
+            Model m;
+            Player path(m);
+            CHECK(path.open());
+            m.jack_answers.assign(at, kEmpty);
+            m.jack_answers.push_back(other);
+            CHECK(path.start(kRing, kRingBytes) && path.speaking() == (at == 5u));
+            CHECK(m.logged("headphones: the speakers stay off") == (at < 5u && other == kPlugged));
+            CHECK(m.logged("the jack is not clear: the speakers stay off") == (at < 5u && other != kPlugged));
+        }
+    /* A write of the set-up is lost. What is read back is right, or the speakers stay off. */
+    uint32_t noticed = 0;
+    constexpr uint32_t kWrites = sizeof(jack::kSetUp) / sizeof(jack::kSetUp[0]);
+    for (uint32_t lost = 0; lost < kWrites; ++lost) {
+        Model m;
+        m.jack_lost = lost;
+        Player path(m);
+        CHECK(path.open() && m.jack_writes == kWrites && path.start(kRing, kRingBytes));
+        bool right = true;
+        for (const auto &[reg, mask, value] : {std::array<uint16_t, 3>{0x268A, 0x1443, 0x0040},
+                                               {0x268C, 0xFFFF, 0x0067},
+                                               {0x2528, 0x3074, 0x3004},
+                                               {0x2532, 0x0103, 0x0103},
+                                               {0x252C, 0x188F, 0x008F}})
+            right = right && (m.codec[reg] & mask) == value;
+        CHECK((speaking(m, path, 100) == 100u) == right && (right || speaking(m, path, 100) == 0u));
+        CHECK(m.logged("the plug detection is not as written") == !right);
+        noticed += !right;
+        CHECK(path.level() == kGainFieldMax); /* headphones would play */
+    }
+    CHECK(noticed == 12u);
+    { /* one failed read at one start is not for ever, and what is lost later is noticed at the next start */
+        Model m;
+        Player path(m);
+        CHECK(path.open() && path.start(kRing, kRingBytes) && path.speaking());
+        path.stop();
+        m.codec[0x268C] = 0u;
+        CHECK(path.start(kRing, kRingBytes) && !path.speaking());
+        path.stop();
+        m.codec[0x268C] = 0x0067u;
+        CHECK(path.start(kRing, kRingBytes) && path.speaking());
+    }
+    { /* a test of the detection: every change is logged once, and the speakers never go on */
+        Model m;
+        m.mode = jack::Mode::Test;
+        Player path(m);
+        CHECK(path.open());
+        for (int round = 0; round < 2; ++round) {
+            CHECK(path.start(kRing, kRingBytes) && speaking(m, path, 200) == 0u);
+            m.jack = round == 0 ? kPlugged : kEmpty;
+            CHECK(speaking(m, path, 200) == 0u && path.level() == kGainFieldMax);
+            path.stop();
+        }
+        uint32_t lines = 0;
+        for (size_t at = 0; (at = m.log.find("the jack: 0x26bc", at)) != std::string::npos; ++at)
+            ++lines;
+        CHECK(lines == 3u && m.ons == 0u);
+    }
+    { /* a supply that Linux has left on is told, not changed */
+        Model m;
+        m.codec[0x2528] = 0x0071;
+        Player path(m);
+        CHECK(path.open() && m.logged("supply on: 0x2528 0x3005") && m.codec[0x2528] == 0x3005u);
+    }
+    { /* a bad contact: a few changes, then the speakers stay off until the next start */
+        Model m;
+        Player path(m);
+        CHECK(path.open() && path.start(kRing, kRingBytes) && m.ons == 2u);
+        for (int i = 0; i < 40; ++i) {
+            m.jack = kPlugged;
+            speaking(m, path, 1);
+            m.jack = kEmpty;
+            speaking(m, path, kEmptyTicks + 10u);
+        }
+        CHECK(m.ons == 12u && !path.speaking() && m.logged("comes and goes"));
+        CHECK(speaking(m, path, 10000) == 0u && path.level() == kGainFieldMax);
+        path.stop();
+        CHECK(path.start(kRing, kRingBytes) && path.speaking());
+        /* Somebody who plugs and unplugs now and then never gets there. */
+        for (int i = 0; i < 40; ++i) {
+            m.jack = kPlugged;
+            CHECK(speaking(m, path, 700) == 0u);
+            m.jack = kEmpty;
+            CHECK(speaking(m, path, 700) > 600u);
+        }
     }
 }
 
@@ -774,6 +886,7 @@ int main() {
     faults();
     while_playing();
     headphones();
+    plug_detection();
     records();
     link();
     together();

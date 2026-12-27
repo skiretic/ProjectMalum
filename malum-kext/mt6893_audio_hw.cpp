@@ -57,7 +57,7 @@ struct Kernel {
     bool amplifiers_off() noexcept { return mt6893_safety::amplifiers_off(200u, false); }
     const uint8_t *tuning() noexcept { return have_tuning ? settings : nullptr; }
     uint32_t word_mode() noexcept { return word; }
-    bool watch_jack() noexcept { return jack; }
+    jack::Mode jack_mode() noexcept { return jack; }
     void wait_us(uint32_t us) noexcept {
         if (us >= 500u)
             kpi_IOSleep((us + 999u) / 1000u);
@@ -65,13 +65,16 @@ struct Kernel {
             kpi_IODelay(us);
     }
     void say(const char *what) noexcept { klog("[MT6893-AUDIO] %s\n", what); }
+    void say(const char *what, uint32_t reg, uint32_t value) noexcept {
+        klog("[MT6893-AUDIO] %s: register %#x reads %#x\n", what, reg, value);
+    }
 
     MmioRegion regs[kBlocks] = {};
     uint8_t settings[mt6893_i2c::kTuningBytes] = {};
     bool have_tuning = false;
     bool muted = false; /* atomic, for good */
     uint32_t word = kDl1WordTop;
-    bool jack = true;
+    jack::Mode jack = jack::Mode::Follow;
 };
 
 constinit Kernel g_kernel;
@@ -145,8 +148,9 @@ bool open() noexcept {
     uint32_t word = 1u;
     if (kpi_PE_parse_boot_argn("malum_audio_word", &word, sizeof(word)) && word == 2u)
         g_kernel.word = kDl1Word32;
-    uint32_t jack = 1u;
-    if (kpi_PE_parse_boot_argn("malum_audio_jack", &jack, sizeof(jack)) && jack == 0u) g_kernel.jack = false;
+    uint32_t mode = 1u;
+    if (kpi_PE_parse_boot_argn("malum_audio_jack", &mode, sizeof(mode)) && mode <= 2u)
+        g_kernel.jack = static_cast<jack::Mode>(mode);
     for (uint32_t i = 0u; i < kBlocks; ++i)
         if (!g_kernel.regs[i].map(kBlockInfo[i].phys, kBlockInfo[i].bytes)) {
             klog("[MT6893-AUDIO] could not map %#llx\n", kBlockInfo[i].phys);

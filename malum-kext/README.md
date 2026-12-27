@@ -314,7 +314,8 @@ Both limits of -18.3 dB together are nearly silent. That is meant for the first 
 The headphones hang on the same buffer as the speakers' amplifiers, and nothing in the hardware switches between them. The driver sets up the
 MT6359's plug detection (`mt6893_audio_jack.hpp`) and looks at it at every tick, 100 times a second, while it plays. Plugged, unclear or unreadable:
 the amplifiers go off at once, and the sound comes back from 0 in 50 ms, with the low tones that the speakers do not get. They go on again
-when the jack has been empty for half a second. If they do not go off, everything does. `malum_audio_jack=0` ignores the jack. The microphone and the buttons
+when the jack has been empty for half a second. If they do not go off, everything does. After ten changes in a
+short time they stay off until the next start. The detection is read back at every start, and counts as unclear if it is not as it was set up. The microphone and the buttons
 of a headset do not work.
 
 The microphone (`mt6893_audio_capture.hpp`) is on, with its supply, only while a program records. At the start of the kext the two lanes between the
@@ -394,7 +395,7 @@ nothing outside macOS's partition changed, `ufs_power_cut.py` makes from a log o
 | `malum_usb` | on | `0` leaves the USB controller alone. `poll` raises its interrupt from a thread, `noplan` leaves out the schedule of interrupt endpoints, both for tests. |
 | `malum_pci` | `0` | `1`: the PCIe bridge is the machine's own, not the one emulated for USB. `pack.py --target qemu-disk` sets it. |
 | `malum_audio` | `0` | `1`: the device's speakers, headphones and microphone, only with `pack.py --speaker-tuning` and `malum_safety=1`. Never tried on the device. |
-| `malum_audio_jack` | `1` | `0`: the speakers play even with headphones plugged in, for tests of the detection. |
+| `malum_audio_jack` | `1` | For tests of the plug detection. `2`: every change of its register is logged while something plays, and the speakers never go on. `0`: it is not used, and **the speakers play even with headphones plugged in**. |
 | `malum_audio_word` | `1` | How the front end reads the ring: `1` 24 bits at the top of a word, `2` 32 bits. Which one is right is not known yet. |
 | `malum_audio_sim` | `0` | `1`: the speakers and the microphone appear, simulated. |
 | `malum_audio_cap` | `8000` | A lower limit for the speakers, out of 65536 of full scale. It cannot be raised. |

@@ -17,7 +17,8 @@
  *   const uint8_t *tuning();         kTuningPairs pairs, or null
  *   class Hw::Amplifier(Hw &, address): bool read(reg, uint8_t &), write(reg, value); holds the bus while it lives
  *   uint32_t word_mode();            kDl1WordTop or kDl1Word32
- *   bool watch_jack();               false: the jack counts as empty
+ *   jack::Mode jack_mode();
+ *   void say(const char *, uint32_t reg, uint32_t value);
  *   void wait_us(uint32_t);  void say(const char *) */
 
 #include "mt6893_audio_front.hpp"
@@ -30,6 +31,9 @@ inline constexpr uint8_t kAmplifierId = 0x76u;
 inline constexpr uint32_t kRampSteps = 5u; /* of kGainFieldMax, 10 ms each */
 /* The jack must have been empty for so many ticks before the speakers go on again: half a second. */
 inline constexpr uint32_t kEmptyTicks = 50u;
+/* A contact that comes and goes must not switch the amplifiers for ever: after so many changes, of which one is forgotten
+ * every six seconds, they stay off until the next start. */
+inline constexpr uint32_t kMostChanges = 10u, kForgetTicks = 600u;
 
 template <class Hw> class Path {
   public:
@@ -43,9 +47,11 @@ template <class Hw> class Path {
         gain(0u);
         auto put = front_.put();
         const bool good = codec::cut(put) && codec::set_up(put) && set_codec_pins_off() &&
-                          (!hw_.watch_jack() || codec::all(put, jack::kSetUp));
+                          (hw_.jack_mode() == jack::Mode::Ignore || codec::all(put, jack::kSetUp));
         rest_afe();
         if (!good) return fail("the codec does not answer");
+        if (uint16_t left = 0u; hw_.pmic_read(jack::kHeadsetSupply, left) && (left & 1u) != 0u)
+            hw_.say("a headset's microphone has its supply on", jack::kHeadsetSupply, left);
         opened_ = true;
         return true;
     }
@@ -71,9 +77,15 @@ template <class Hw> class Path {
         if (!front_.moves([this](uint32_t &now) noexcept { return position(now); }, last_))
             return give_up("the stream does not run");
         if (!checked()) return give_up("no sound: the speakers stay off");
-        empty_ticks_ = 0u;
-        if (!empty_now()) {
-            hw_.say("headphones: the speakers stay off");
+        empty_ticks_ = changes_ = forget_ = 0u;
+        unsteady_ = false;
+        jack_ready_ = jack_set_up();
+        const jack::State state = settled();
+        if (hw_.jack_mode() == jack::Mode::Test) {
+            hw_.say("a test of the jack: the speakers stay off");
+        } else if (state != jack::State::Empty) {
+            hw_.say(state == jack::State::Plugged ? "headphones: the speakers stay off"
+                                                  : "the jack is not clear: the speakers stay off");
         } else if (!amplifiers_on()) {
             return give_up("no sound: the speakers stay off");
         }
@@ -178,30 +190,57 @@ template <class Hw> class Path {
         still_ = 0u;
     }
 
-    /* Anything but a clear answer counts as plugged. */
-    bool empty() noexcept {
-        uint16_t value = 0u;
-        return !hw_.watch_jack() ||
-               (hw_.pmic_read(jack::kStateRegister, value) && jack::state_of(value) == jack::State::Empty);
-    }
-    bool empty_now() noexcept {
-        for (uint32_t i = 0u; i < 5u; ++i) {
-            if (!empty()) return false;
-            hw_.wait_us(1000u);
+    bool jack_set_up() noexcept {
+        if (hw_.jack_mode() == jack::Mode::Ignore) return true;
+        for (const CodecWrite &w : jack::kReady) {
+            uint16_t now = 0u;
+            if (hw_.pmic_read(w.reg, now) && (now & w.mask) == w.value) continue;
+            hw_.say("the plug detection is not as written", w.reg, now);
+            return false;
         }
         return true;
     }
+    /* Anything but a clear "empty" keeps the speakers off. */
+    jack::State look() noexcept {
+        if (hw_.jack_mode() == jack::Mode::Ignore) return jack::State::Empty;
+        uint16_t value = 0u;
+        if (!hw_.pmic_read(jack::kStateRegister, value)) return jack::State::Unknown;
+        if (hw_.jack_mode() == jack::Mode::Test && (!jack_seen_ || value != jack_value_)) {
+            jack_seen_ = true;
+            jack_value_ = value;
+            hw_.say("the jack", jack::kStateRegister, value);
+        }
+        return jack_ready_ ? jack::state_of(value) : jack::State::Unknown;
+    }
+    jack::State settled() noexcept {
+        for (uint32_t i = 0u; i < 5u; ++i) {
+            if (const jack::State state = look(); state != jack::State::Empty) return state;
+            hw_.wait_us(1000u);
+        }
+        return jack::State::Empty;
+    }
+    bool may_speak() noexcept { return hw_.jack_mode() != jack::Mode::Test && !unsteady_; }
 
     /* The gain goes up to its limit, and through 0 when the sound changes between the speakers and the headphones. */
     bool follow_jack() noexcept {
-        const bool is_empty = empty();
+        const jack::State state = look();
+        const bool is_empty = state == jack::State::Empty;
+        if (++forget_ >= kForgetTicks) {
+            forget_ = 0u;
+            if (changes_ != 0u) --changes_;
+        }
         empty_ticks_ = !is_empty ? 0u : empty_ticks_ < kEmptyTicks ? empty_ticks_ + 1u : kEmptyTicks;
         if (speaking_ && !is_empty) {
             if (!hw_.amplifiers_off()) return give_up("an amplifier does not go off for the headphones");
             speaking_ = false;
             gain(0u);
-            hw_.say("headphones: the speakers are off");
-        } else if (!speaking_ && empty_ticks_ == kEmptyTicks) {
+            hw_.say(state == jack::State::Plugged ? "headphones: the speakers are off"
+                                                  : "the jack is not clear: the speakers are off");
+            if (++changes_ > kMostChanges) {
+                unsteady_ = true;
+                hw_.say("the jack comes and goes: the speakers stay off until the next start");
+            }
+        } else if (!speaking_ && empty_ticks_ == kEmptyTicks && may_speak()) {
             constexpr uint32_t kStep = kGainFieldMax / kRampSteps;
             if (level_ != 0u) {
                 gain(level_ > kStep ? level_ - kStep : 0u);
@@ -209,6 +248,7 @@ template <class Hw> class Path {
             }
             if (!checked() || !amplifiers_on()) return give_up("the speakers stay off");
             hw_.say("no headphones: the speakers are on");
+            ++changes_;
         } else if (level_ < kGainFieldMax) {
             gain(level_ + kGainFieldMax / kRampSteps);
         }
@@ -319,8 +359,11 @@ template <class Hw> class Path {
     Hw &hw_;
     Front<Hw> &front_;
     uint64_t ring_ = 0u;
-    uint32_t bytes_ = 0u, level_ = 0u, last_ = 0u, still_ = 0u, empty_ticks_ = 0u;
-    bool opened_ = false, speaking_ = false, running_ = false, codec_on_ = false, failed_ = false;
+    uint32_t bytes_ = 0u, level_ = 0u, last_ = 0u, still_ = 0u, empty_ticks_ = 0u, changes_ = 0u,
+             forget_ = 0u;
+    uint16_t jack_value_ = 0u;
+    bool opened_ = false, speaking_ = false, running_ = false, codec_on_ = false, failed_ = false,
+         jack_ready_ = false, jack_seen_ = false, unsteady_ = false;
 };
 
 } // namespace malum::mt6893_audio

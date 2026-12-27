@@ -661,7 +661,7 @@ static void audio_driver() {
         std::construct_at(&hw::g_front, hw::g_kernel);
         std::construct_at(&hw::g_path, hw::g_kernel, hw::g_front);
         std::construct_at(&hw::g_capture, hw::g_kernel, hw::g_front);
-        hw::g_kernel.jack = true;
+        hw::g_kernel.jack = mt6893_audio::jack::Mode::Follow;
         model::g_pmic[0x26BCu] = 0x00C0u; /* the jack is empty */
         hw::g_taken = 0u;
         hw::g_open = hw::g_microphone = hw::g_ended = false;
@@ -706,6 +706,18 @@ static void audio_driver() {
     kpi_IOSleep(10u);
     CHECK(hw::tick(kOut) && hw::headphones() && off() && logged("headphones: the speakers are off"));
     hw::stop(kOut);
+    CHECK(!logged("the jack: register"));
+    fresh(
+        "malum_audio_jack=2"); /* a test of the detection: the amplifiers stay off with an empty jack, too */
+    CHECK(hw::open() && hw::start(kOut, kPhys, kRing) && off() &&
+          logged("the jack: register 0x26bc reads 0xc0"));
+    for (int i = 0; i < 100; ++i) {
+        kpi_IOSleep(10u);
+        CHECK(hw::tick(kOut) && off());
+    }
+    hw::stop(kOut);
+    fresh();
+    CHECK(hw::open());
     /* A halt while it plays and records: off for good, and no DMA. */
     model::g_pmic[0x26BCu] = 0x00C0u;
     CHECK(hw::start(kOut, kPhys, kRing) && hw::start(kIn, kPhysIn, kRing) && !off());

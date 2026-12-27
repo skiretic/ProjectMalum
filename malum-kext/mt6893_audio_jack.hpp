@@ -11,10 +11,13 @@
 namespace malum::mt6893_audio::jack {
 
 enum class State : uint8_t { Empty, Plugged, Unknown };
+/* The boot argument malum_audio_jack. Ignore: as if it were always empty. Test: look and log, but the speakers never go on. */
+enum class Mode : uint32_t { Ignore, Follow, Test };
 
 inline constexpr uint16_t kStateRegister = 0x26BCu; /* bits 7:6 */
 
 inline constexpr State state_of(uint16_t value) noexcept {
+    if (value == 0xFFFFu) return State::Unknown; /* nobody answers */
     switch (value >> 6 & 3u) {
     case 0u:
         return State::Plugged;
@@ -27,8 +30,10 @@ inline constexpr State state_of(uint16_t value) noexcept {
 
 /* Once, after codec::set_up(). It runs on the 32 kHz clock and stays on. */
 inline constexpr CodecWrite kSetUp[] = {
-    {0x268Au, 0x0002u, 0x0002u, 2000u}, {0x268Au, 0x0002u, 0x0000u, 1000u}, /* reset of its state machine */
-    {0x2698u, 0xFFFFu, 0x0800u, 0u},    {0x269Au, 0xFFFFu, 0x0800u, 0u},    /* debounce times */
+    {0x268Au, 0x0001u, 0x0000u, 0u},    {0x268Au, 0x0400u, 0x0000u, 0u}, /* Linux sets these for a plug */
+    {0x252Cu, 0x1800u, 0x0000u, 0u},    {0x268Au, 0x0002u, 0x0002u, 2000u},
+    {0x268Au, 0x0002u, 0x0000u, 1000u},                                  /* reset of its state machine */
+    {0x2698u, 0xFFFFu, 0x0800u, 0u},    {0x269Au, 0xFFFFu, 0x0800u, 0u}, /* debounce times */
     {0x269Eu, 0xFFFFu, 0x0020u, 0u},    {0x26A0u, 0xFFFFu, 0x0044u, 0u},
     {0x26A4u, 0xF0FFu, 0x5035u, 0u},    {0x26A6u, 0xFFFFu, 0x000Eu, 0u},
     {0x2320u, 0x0002u, 0x0002u, 0u},    {0x2320u, 0x0002u, 0x0000u, 0u}, /* reset of the block */
@@ -42,5 +47,13 @@ inline constexpr CodecWrite kSetUp[] = {
     {0x26B0u, 0xFFFFu, 0x0100u, 0u},    {0x268Au, 0x1000u, 0x0000u, 0u},
     {0x268Cu, 0xFFFFu, 0x0067u, 0u},    {0x268Au, 0x0040u, 0x0040u, 0u}, /* on */
 };
+
+/* The detection is on and as it was set up. Otherwise its answer means nothing. */
+inline constexpr CodecWrite kReady[] = {
+    {0x268Au, 0x1443u, 0x0040u, 0u}, {0x268Cu, 0xFFFFu, 0x0067u, 0u}, {0x2528u, 0x3074u, 0x3004u, 0u},
+    {0x2532u, 0x0103u, 0x0103u, 0u}, {0x252Cu, 0x188Fu, 0x008Fu, 0u},
+};
+/* The supply of a headset's microphone. Linux may leave it on; what it should be is not known, so it is only logged. */
+inline constexpr uint16_t kHeadsetSupply = 0x2528u;
 
 } // namespace malum::mt6893_audio::jack
