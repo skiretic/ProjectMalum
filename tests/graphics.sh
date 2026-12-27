@@ -20,6 +20,9 @@ xcrun clang -std=c11 -O2 -Wall -Werror -DMALUM_GRAPHICS_DIAGNOSTICS=0 -I"$root/m
 xcrun clang -fno-objc-arc -O1 -Wall -Werror -fsanitize=undefined,address -I"$root/malum-metal" \
     "$root/tests/graphics/test_handlers.m" -framework Foundation -o handlers
 ./handlers
+xcrun clang -fno-objc-arc -O2 -Wall -Wno-unused-function -Werror -DMALUM_CPU_METAL=1 -I"$root/malum-metal" \
+    -I"$root/malum-metal/compositor" "$root/tests/graphics/test_bands.m" -framework Foundation -o bands
+./bands
 xcrun clang -std=c11 -O2 -Wall -Werror -fno-builtin -fsanitize=undefined,address \
     "$root/tests/graphics/test_scanout.c" -o scanout
 ./scanout

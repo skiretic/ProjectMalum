@@ -10,10 +10,15 @@
  * g_lock is a spin lock with interrupts off. It guards g_scanout and everything in State. */
 
 #include "mt6893_display.hpp"
+#include "mt6893_load_log.hpp"
 
 #include "../malum-boot/mt6893/ramlog.h"
 #include "../malum-boot/mt6893/rotate.h"
 #include "irq_kernel.hpp"
+
+namespace malum::mt6893_gpu {
+void report_load(uint64_t us, uint64_t pictures) noexcept;
+}
 
 namespace malum::mt6893_display {
 namespace {
@@ -230,6 +235,18 @@ void report_load() noexcept {
          "us, %llu kpixels turned in %llu us, pointer %llu moves %llu shapes, late %llu\n",
          (now - at) / 1000000u, g.pictures - pictures, g.whole - whole, g.same - same, g.compare_us - compare_us,
          (g.pixels - pixels) / 1000u, g.turn_us - turn_us, g.moves - moves, g.shapes - shapes, g.late);
+    load_log::Text t;
+    const auto add = [&t](const char *what, uint64_t value) {
+        t.word(what);
+        t.number(value);
+    };
+    add("pictures ", g.pictures - pictures);
+    add(", same ", g.same - same);
+    add(", ms to compare ", (g.compare_us - compare_us) / 1000u);
+    add(", to turn ", (g.turn_us - turn_us) / 1000u);
+    add(", kpixels ", (g.pixels - pixels) / 1000u);
+    load_log::keep(t.get());
+    mt6893_gpu::report_load(now - at, g.pictures - pictures);
     at = now;
     pictures = g.pictures;
     whole = g.whole;
@@ -278,6 +295,8 @@ void copier(void *) noexcept {
             if (!g.copying) continue;
         }
         const uint64_t started = now_usec();
+        if (g.picture.own_view)
+            cpu_cache_clean_inv(const_cast<uint8_t *>(g.picture.image.pixels), g.picture.image.pitch * g.picture.image.height);
         const Damage changed = take_over(g.picture);
         g.picture.release(g.picture.surface, g.picture.mapping);
         const uint64_t compared = now_usec();

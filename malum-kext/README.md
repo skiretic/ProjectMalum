@@ -455,10 +455,13 @@ table of the device's unit, and checks that nothing outside macOS's partition ch
 | `malum_display_stats` | `0` | MT6893: every so many seconds, print how many pictures and pixels were shown and what they cost. |
 | `malum_cached_pictures` | `1` | MT6893: `0` leaves WindowServer's pictures in write-combined memory while the CPU draws, to compare the cost. |
 | `malum_display_drag` | `0` | MT6893: so many seconds after the start, drag a selection on the desktop for 20 s with a mouse of its own, three times, and print the cost. For tests only. |
+| `malum_display_drag_x`, `malum_display_drag_y` | in the desktop's free area | MT6893: where that drag presses the button, in points; a window's title bar moves the window. For tests only. |
+| `malum_display_own_view` | `0` | MT6893: `1` maps the pictures cached although the GPU draws them, and drops their cache lines before reading. Not tried on the device yet; wrong if a CPU also writes into them. |
 | `malum_display_test` | `0` | MT6893: for so many seconds, show a picture, a moving box and a moving pointer without WindowServer, then print the cost and return to the text console. |
 | `malum_pad` | `0` | `1` turns on the built-in gamepad. |
 | `malum_touch` | `0` | `1` or `2` turns on the touchscreen, as a mouse with absolute positions; `3` as a digitizer, with which taps do not click yet. |
 | `malum_gpu` | `0` | `1` prints the state of the Mali-G77's power and clocks, `2` to `6` bring it up step by step and test it (the steps are at the top of `mt6893_gpu.cpp`). `7` lets WindowServer draw with it, through `mt6893_gpu_client.cpp`; if a step fails, the CPU draws. Needs the device tree node of `pack.py --gpu`, which sets the argument too, and for `7` also `malum_display=1` and `MalumG77Metal.bundle` (`malum-metal/build_g77_metal.py`). Without `malum_display`, `7` is for root's test programs only (`malum-metal/g77/build.sh device`). |
+| `malum_gpu_failures` | `0` | With `malum_gpu=7`: after so many failed jobs the GPU stays off until the next start and the CPU draws. `0`: the plug-in alone decides, and tries the GPU again after a pause. |
 | `malum_buttons` | `0` | `1` turns on the volume keys. |
 | `malum_rotate` | `0` | How far the picture is turned against landscape, for the gamepad and the touchscreen: `90` is the panel's own portrait picture. |
 | `malum_pad_log`, `malum_touch_log`, `malum_buttons_log` | `0` | `1` prints what is pressed or touched, for tests. |

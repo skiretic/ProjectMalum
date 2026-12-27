@@ -6,6 +6,7 @@
  * All clients share one GPU address space, so only WindowServer and root get past the questions about the device. */
 
 #include "mt6893_gpu_client.hpp"
+#include "mt6893_load_log.hpp"
 
 #include "g77_service.hpp"
 #include "malum_platform.hpp"
@@ -42,6 +43,7 @@ struct Block {
 };
 
 struct Memory final : g77::Platform {
+    u64 entered = 0; /* when the lock was taken */
     platform::UncachedDmaRegion tables;
     u64 used[kTablePages / 64] = {};
     uint32_t search = 0;
@@ -116,8 +118,13 @@ struct Memory final : g77::Platform {
     void lock_gpu() override {
         const bool held = spin->lock();
         interrupts = held;
+        entered = now_usec();
     }
-    void unlock_gpu() override { spin->unlock(interrupts); }
+    void unlock_gpu() override {
+        accelerator_account(entered);
+        spin->unlock(interrupts);
+    }
+    void sleep_ms() override { kpi_IOSleep(1); }
 };
 
 struct Accelerator {
@@ -128,7 +135,13 @@ struct Accelerator {
     IOLock *lock = nullptr;
     IOSurfaceRoot *surfaces = nullptr;
     u64 failure_told = 0;
-    bool stopping = false;
+    u32 resets_told = 0;
+    bool stopping = false, given_up = false;
+    struct {
+        u64 seen, any_us, vertex_us, fragment_us, held_us, longest_us;
+        bool vertex, fragment;
+    } load{}; /* under the GPU's lock */
+    u64 jobs_told = 0;
 
     explicit Accelerator(const ClientHardware &h) : hardware(h), service(*h.gpu, memory) {
         memory.spin = h.lock;
@@ -152,7 +165,14 @@ void worker(void *) noexcept {
             g->memory.lock_gpu();
             if (!g->hardware.interrupts) g->hardware.poll();
             g->hardware.gpu->watch(now_usec(), g->hardware.simulated ? kJobLimitUs * kSimulatedSlower : kJobLimitUs);
+            const u32 resets = g->hardware.gpu->resets();
+            const bool stuck = g->hardware.gpu->stuck();
             g->memory.unlock_gpu();
+            if (resets != g->resets_told) {
+                klog("[MT6893-GPU] reset %u because of a hang%s\n", resets,
+                     stuck ? ": the GPU did NOT react. Its memory is kept" : "");
+                g->resets_told = resets;
+            }
             if (g->service.work_to_collect()) {
                 g->service.collect();
                 kpi_IOLockWakeup(g->lock, g, false);
@@ -164,6 +184,20 @@ void worker(void *) noexcept {
                 klog("[MT6893-GPU] job %llu FAILED: %s, status %#x, address %#llx\n", f.number,
                      malum_fail_name(f.reason), f.status, f.has_address ? f.address : 0u);
                 g->failure_told = last;
+            }
+            /* Test programs never hang the GPU or let a job fail on purpose: nothing runs after the first one. A display
+             * that has seen too many goes on with the CPU: the plug-in is told Offline from now on. */
+            const bool enough = (g->hardware.failures && g->service.failed() >= g->hardware.failures) ||
+                                (g->hardware.tests_only && resets);
+            if ((enough || stuck) && !g->given_up) {
+                g->given_up = true;
+                g->memory.lock_gpu();
+                const bool quiet = g->hardware.gpu->halt();
+                g->memory.unlock_gpu();
+                klog("[MT6893-GPU] %s, the GPU is %s\n", g->hardware.tests_only ? "tests STOPPED" : "GIVEN UP, the CPU draws",
+                     quiet ? "reset and off" : "STILL RUNNING");
+                g->service.collect();
+                kpi_IOLockWakeup(g->lock, g, false);
             }
         }
         if (busy && !g->hardware.interrupts)
@@ -281,7 +315,7 @@ IOReturn import_surface(void *self, uint32_t id, u32 &handle, u32 &va, u64 &byte
     const g77::Pages pages{block, bytes, true};
     g77::Result r = g77::Result::NoMemory;
     if (block->at) r = g->service.adopt(pages, owner(self), handle, va);
-    if (r != g77::Result::Ok) g->memory.release(pages);
+    if (r != g77::Result::Ok && r != g77::Result::Offline) g->memory.release(pages);
     return code(r);
 }
 
@@ -505,6 +539,52 @@ IOService *publish() noexcept {
 
 void accelerator_interrupt() noexcept {
     if (Accelerator *a = __atomic_load_n(&g, __ATOMIC_ACQUIRE)) a->wake.signal();
+}
+
+void accelerator_account(uint64_t entered) noexcept {
+    Accelerator *a = __atomic_load_n(&g, __ATOMIC_ACQUIRE);
+    if (!a) return;
+    auto &l = a->load;
+    const u64 now = now_usec(), us = now - l.seen;
+    if (l.seen) {
+        if (l.vertex || l.fragment) l.any_us += us;
+        if (l.vertex) l.vertex_us += us;
+        if (l.fragment) l.fragment_us += us;
+        l.held_us += now - entered;
+        if (now - entered > l.longest_us) l.longest_us = now - entered;
+    }
+    l.seen = now;
+    l.vertex = a->hardware.gpu->active(g77::Vertex);
+    l.fragment = a->hardware.gpu->active(g77::Fragment);
+}
+
+void report_load(uint64_t us, uint64_t pictures) noexcept {
+    if (!__atomic_load_n(&g, __ATOMIC_ACQUIRE) || !us) return;
+    const Locked l;
+    g->memory.lock_gpu();
+    accelerator_account(now_usec());
+    const auto load = g->load;
+    g->load.any_us = g->load.vertex_us = g->load.fragment_us = g->load.held_us = g->load.longest_us = 0;
+    g->memory.unlock_gpu();
+    const u64 jobs = g->service.status(0).completed - g->jobs_told;
+    g->jobs_told += jobs;
+    load_log::Text t;
+    const auto add = [&t](const char *what, u64 value) {
+        t.word(what);
+        t.number(value);
+    };
+    add("GPU busy ", load.any_us * 100u / us);
+    add("%, pictures ", pictures);
+    add(" in ", us / 1000000u);
+    add(" s, jobs ", jobs);
+    add(", failed so far ", g->service.failed());
+    add(", ms vertex and compute ", load.vertex_us / 1000u);
+    add(", pixels ", load.fragment_us / 1000u);
+    add(", us for each picture ", pictures ? load.any_us / pictures : 0u);
+    add(", lock held ", load.held_us);
+    add(", longest ", load.longest_us);
+    klog("[MT6893-GPU] %s\n", t.get());
+    load_log::keep(t.get());
 }
 
 bool drain_accelerator(uint32_t wait_ms) noexcept {

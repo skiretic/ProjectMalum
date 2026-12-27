@@ -255,10 +255,12 @@ static inline void g77_program(g77_u32 *w, const struct g77_program *p) {
 static inline void g77_no_local_storage(g77_u32 *w) {
     g77_bits(w, 1, 0, 5, 31);
 } /* no workgroup memory */
-/* 'bytes' for each thread, a power of two from 16 on; the memory holds that for every thread of every core. */
+/* 'bytes' for each thread, a power of two from 16 on; the memory, page aligned, holds that for every thread of every core.
+ * Packed addressing, as Mesa does it: the compiler's code has no fix-up for flat addresses. */
 static inline void g77_stack(g77_u32 *w, unsigned bytes, g77_u64 memory) {
     g77_bits(w, 0, 0, 5, g77_log2(bytes) - 4);
-    g77_addr(w, 2, memory);
+    g77_addr(w, 2, memory >> 8);
+    g77_bits(w, 3, 28, 4, 1); /* packed */
 }
 /* 'bytes' for each workgroup, a power of two from 128 on; 'instances', a power of two: workgroups that a core runs at
  * once. The memory holds bytes * instances * (highest core number + 1), page aligned. */

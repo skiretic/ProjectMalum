@@ -16,6 +16,9 @@ struct HostMemory : g77::Memory, g77::Platform { // TableMemory twice: Platform'
     std::function<void()> during_sync; // something else happens on the machine
     void lock_gpu() override { CHECK(!gpu_locked); gpu_locked = true; }
     void unlock_gpu() override { CHECK(gpu_locked); gpu_locked = false; }
+    std::function<void()> asleep; // what happens meanwhile
+    unsigned sleeps = 0;
+    void sleep_ms() override { CHECK(!gpu_locked); sleeps++; if (asleep) asleep(); }
     HostMemory() : Memory(8192) {}
     g77::u64 alloc() override { return Memory::alloc(); }
     void free(g77::u64 pa) override { Memory::free(pa); }

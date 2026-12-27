@@ -91,9 +91,10 @@ extern bool mf_iokit_seq_cache, mf_iokit_wait_room; /* mfv3d_iokit.h */
 extern void mfws_set_pre_flush(void (*fn)(void));
 #ifdef MALUM_G77_METAL
 /* The GPU failed too often: until it is tried again, WindowServer draws as in the build without one. */
-extern bool mf_iokit_gpu_off(void);
+extern bool mf_iokit_gpu_off(void), mf_iokit_force_off;
 static int rv_gpu_off(void) {
     static int sOff;
+    mf_iokit_force_off = rv_off_word("gpu"); /* to see what the CPU draws */
     const int off = mf_iokit_gpu_off();
     if (__atomic_exchange_n(&sOff, off, __ATOMIC_RELAXED) != off)
         malum_public_log(off ? "GPU: too many failed jobs, the CPU draws for now" : "GPU: tried again");

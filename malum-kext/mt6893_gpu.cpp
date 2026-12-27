@@ -5,7 +5,8 @@
  *   malum_gpu=3  reset, L2, cores and tiler on, MMU
  *   malum_gpu=4  jobs that write a value, and the time stamp, polled
  *   malum_gpu=5  the same with interrupts
- *   malum_gpu=6  a page fault and what must still work after it, then ten resets with a job after each
+ *   malum_gpu=6  a page fault and what must still work after it, ten resets with a job after each, and a page fault that
+ *                nobody answers, which a reset has to end
  *   malum_gpu=7  the accelerator for WindowServer (mt6893_gpu_client.cpp) in place of the CPU's (mt6893_accel.cpp),
  *                which is published instead if any step fails
  *
@@ -144,6 +145,7 @@ struct Env {
         return result;
     }
     template <class Pred> bool wait(uint32_t us, Pred pred) noexcept;
+    void counts(uint32_t (&c)[3]) const noexcept;
     template <class... Args> void log(const char *format, Args... args) const noexcept {
         klog("[MT6893-GPU] ");
         klog(format, args...);
@@ -170,6 +172,14 @@ struct Device {
     uint32_t counts[kInterrupts] = {}, idle[kInterrupts] = {};
 };
 Device *g;
+bool g_halting = false;
+
+/* quiesce() sets the flag and then looks for the lock, this the other way round: one of the two sees the other. */
+bool ready() noexcept {
+    if (!g->env.init()) return false;
+    __atomic_thread_fence(__ATOMIC_SEQ_CST);
+    return !__atomic_load_n(&g_halting, __ATOMIC_SEQ_CST);
+}
 
 void poll_gpu() noexcept {
     if (g->io.read(kStatus[1])) g->gpu.mmu_interrupt();
@@ -198,6 +208,7 @@ void on_interrupt(OSObject *, void *context, IOService *nub, int source) noexcep
     const auto i = static_cast<uint32_t>(reinterpret_cast<uintptr_t>(context));
     if (i >= kInterrupts) return;
     kpi_IOSimpleLockLock(g->env.kernel.simple);
+    const uint64_t entered = now_usec();
     __atomic_fetch_add(&g->counts[i], 1, __ATOMIC_RELAXED);
     const bool cause = g->io.read(kStatus[i]) != 0;
     if (cause) {
@@ -206,11 +217,17 @@ void on_interrupt(OSObject *, void *context, IOService *nub, int source) noexcep
         if (i == 1) g->gpu.mmu_interrupt();
         if (i == 2) g->gpu.job_interrupt();
     }
+    accelerator_account(entered);
     const bool stuck =
         !cause && ++g->idle[i] >= kMaxIdle; /* not from the GPU: it would keep the core busy for good */
     kpi_IOSimpleLockUnlock(g->env.kernel.simple);
     if (stuck) (void)kpi_IOService_disableInterrupt(nub, source);
     if (cause) accelerator_interrupt();
+}
+
+void Env::counts(uint32_t (&c)[3]) const noexcept {
+    for (uint32_t i = 0; i < kInterrupts; ++i)
+        c[i] = __atomic_load_n(&g->counts[i], __ATOMIC_RELAXED);
 }
 
 bool start_interrupts() noexcept {
@@ -262,15 +279,16 @@ void print(const char *when, const State &s) noexcept {
 /* The number of the last step that passed. */
 uint32_t run(uint32_t last) noexcept {
     if (g->io.simulated) {
-        if (!g->env.init()) return 0;
+        if (!ready()) return 0;
         const uint32_t id = g->io.read(0);
         g->env.log("simulated GPU, ID %#x\n", id);
         const bool good = id >> 16 == 0x9080 && g->checks.reset() && g->checks.jobs(16) && g->checks.fault() &&
-                          g->checks.jobs(16) && g->checks.reset() && g->checks.jobs(2);
+                          g->checks.jobs(16) && g->checks.reset() && g->checks.jobs(2) &&
+                          (last != 6 || g->checks.reset_after_fault());
         return good ? 6 : 0;
     }
-    if (!g->soc.map() || !g->io.region.map(kGpuPhys, kGpuBytes) || !g->env.init()) {
-        g->env.log("no memory\n");
+    if (!g->soc.map() || !g->io.region.map(kGpuPhys, kGpuBytes) || !ready()) {
+        g->env.log("no memory, or macOS is stopping\n");
         return 0;
     }
     Power<SocBus> power(g->soc);
@@ -314,6 +332,7 @@ uint32_t run(uint32_t last) noexcept {
     if (!g->checks.fault() || !g->checks.jobs(16)) return 5;
     for (uint32_t i = 0; i < 10; ++i)
         if (!g->checks.reset() || !g->checks.jobs(2)) return 5;
+    if (last == 6 && !g->checks.reset_after_fault()) return 5; /* on purpose, so not at every start */
     g->env.log("interrupts: GPU %u, MMU %u, jobs %u\n", count(0), count(1), count(2));
     return 6;
 }
@@ -322,7 +341,10 @@ bool g_display = false;
 
 bool publish() noexcept {
     (void)g->env.locked([] { return g->gpu.unbind(0); });
-    return start_accelerator({&g->gpu, &g->env.kernel, g->env.interrupts, g->io.simulated, !g_display, poll_gpu},
+    uint32_t failures = 0;
+    if (!kpi_PE_parse_boot_argn("malum_gpu_failures", &failures, sizeof(failures))) failures = 0;
+    return start_accelerator({&g->gpu, &g->env.kernel, g->env.interrupts, g->io.simulated, g_display ? failures : 1u, !g_display,
+                              poll_gpu},
                              g->events.to);
 }
 
@@ -387,6 +409,8 @@ bool start(bool display) noexcept {
 
 /* For the halt: the GPU writes to memory by itself. */
 bool quiesce(uint32_t wait_ms) noexcept {
+    __atomic_store_n(&g_halting, true, __ATOMIC_SEQ_CST);
+    __atomic_thread_fence(__ATOMIC_SEQ_CST);
     if (!__atomic_load_n(&g, __ATOMIC_ACQUIRE) || !g->env.kernel.simple) return true;
     (void)drain_accelerator(wait_ms);
     return g->env.locked([] { return g->gpu.halt(); });

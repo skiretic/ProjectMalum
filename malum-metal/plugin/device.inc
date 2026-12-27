@@ -353,7 +353,14 @@ static id rv_addon_desktop_device(mach_port_t port) {
      * fallback, which takes about twice the render passes. QuartzCore uses none of the
      * features these families imply that V3D lacks. "wsfam" in malum_off: Common1 only, as
      * for applications (read when WindowServer starts). */
-    if (gIsWindowServer && family >= 1001 && family <= 1004 && !rv_off("wsfam")) return YES;
+#ifdef MALUM_CPU_METAL
+    /* The CPU renderer runs none of those compute kernels: glass had no backdrop and came out black. It draws the fragment
+     * variant. */
+    enum { kWindowServerFamily = 1003 };
+#else
+    enum { kWindowServerFamily = 1004 };
+#endif
+    if (gIsWindowServer && family >= 1001 && family <= kWindowServerFamily && !rv_off("wsfam")) return YES;
     /* WebKit has no WebGL without Mac2, and asks for nothing between that and none. Of what the family
      * promises, WebKit's two callers use: 4x multisampling, instancing with base vertex and instance,
      * texture swizzles, non-uniform dispatches, passes without attachments, argument buffers of

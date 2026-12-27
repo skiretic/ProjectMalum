@@ -79,7 +79,9 @@ struct Stage {
         CHECK(bits(spd, 0, 0, 4) == 8 && bits(spd, 0, 4, 4) == want_stage, "shader program: %08x", spd[0]);
         CHECK(addr(env, 12) && addr(env, 12) % 64 == 0);
         g.get(addr(env, 12), storage, 32);
-        if (u64 stack = addr(storage, 2)) { // spilled registers; the NIR knows nothing of them
+        if (storage[2] | storage[3]) { // spilled registers; the NIR knows nothing of them
+            const u64 stack = (addr(storage, 2) & ~(15ull << 60)) << 8;
+            CHECK(bits(storage, 3, 28, 4) == 1 && stack && stack % 4096 == 0, "stacks: packed addressing, page aligned");
             u32 word;
             g.get(stack, &word, 4), g.get(stack + (16ull << (storage[0] & 31)) * 1024 * 23 - 4, &word, 4);
         } else {

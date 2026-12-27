@@ -18,10 +18,11 @@ struct gpu_health {
     uint64_t failed_at[GPU_BAD_JOBS]; /* a ring; 0: none */
     uint64_t retry_at, pause, back_at, last_job;
     unsigned next;
-    bool off, on_trial;
+    bool off, on_trial, gone; /* gone: the kernel takes no more jobs, until the next start */
 };
 
 static inline bool gpu_health_off(struct gpu_health *h, uint64_t now) {
+    if (h->gone) return true;
     if (h->off && now >= h->retry_at) {
         h->off = false;
         h->on_trial = true;

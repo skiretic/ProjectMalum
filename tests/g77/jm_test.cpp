@@ -144,28 +144,26 @@ static void simple() {
         CHECK(r->log.jobs.size() == n + 2 && r->log.jobs[n].status == Terminated && r->log.jobs[n + 1].status == Done);
         CHECK(r->result(0, out + 12) == type && r->gpu.resets() - before == (type == 126));
     }
-    // a job that faults again and again: a few reports, then silence until it ends; the reset ends one that never does
-    for (unsigned times : {2u, 1000u}) {
-        const size_t n = r->log.jobs.size(), faults = r->log.faults.size();
-        const u32 before = r->gpu.resets();
-        r->g.refaults = times;
-        r->gpu.submit(Vertex, {.chain = r->job(0, 11, G77_JOB_WRITE_VALUE, 1, 0xdead0000)});
-        r->run();
-        CHECK(r->log.faults.size() - faults == (times == 2 ? 3 : 4), "%zu", r->log.faults.size() - faults);
-        CHECK((r->log.jobs.size() == n + 1) == (times == 2) && (r->g.r[0x2008] == ~0u) == (times == 2));
-        CHECK(r->g.r[0x2008] >> 1 & 1); // the other address space's stay on
-        for (u64 t = 0; t < 2000000; t += 100000) { r->run(); r->gpu.watch(t + times * 100000000ull, 500000); }
-        CHECK(r->log.jobs.size() == n + 1 && r->log.jobs[n].status == Terminated && r->g.r[0x2008] == ~0u);
-        CHECK(r->gpu.resets() - before == (times != 2));
-        r->g.refaults = 0;
-        r->gpu.submit(Vertex, {.chain = r->job(0, 11, G77_JOB_WRITE_VALUE, 1, 0xdead0000)}); // reported again
-        r->run();
-        CHECK(r->log.jobs.size() == n + 2 && r->log.faults.back().second == 0xdead0000);
-    }
+    // A job that waits for a translation. Its address space is switched off, once, and the other one's reports stay on. If not
+    // even that ends it, the reset does. Then the next job runs, and the next fault is reported again.
+    for (unsigned ignored : {0u, 1u})
+        for (bool repeats : {false, true}) {
+            const size_t n = r->log.jobs.size(), faults = r->log.faults.size();
+            const u32 before = r->gpu.resets();
+            r->g.offs_ignored = ignored, r->g.repeats = repeats;
+            r->gpu.submit(Vertex, {.chain = r->job(0, 11, G77_JOB_WRITE_VALUE, 1, 0xdead0000)});
+            r->gpu.submit(Vertex, {.chain = r->job(0, 12, G77_JOB_WRITE_VALUE, 0x90 + ignored, Rig::VA + out + 24)});
+            r->run();
+            CHECK(r->log.faults.size() == faults + 1);
+            CHECK(r->g.r[0x2008] == (ignored ? ~0x10001u : ~0u) && (r->log.jobs.size() == n + 2) == !ignored);
+            for (u64 t = 0; t < 2000000; t += 100000) { r->run(); r->gpu.watch(t + (4 * n + ignored) * 100000000ull, 500000); }
+            CHECK(r->log.jobs.size() == n + 2 && r->log.jobs[n].status == Terminated && r->log.jobs[n + 1].status == Done);
+            CHECK(r->result(0, out + 24) == 0x90 + ignored && r->gpu.resets() - before == ignored && r->g.r[0x2008] == ~0u);
+        }
     {   // a job that has run for long before it faults has its time to react, too
         const u32 before = r->gpu.resets();
         const u64 t = 700000000000ull;
-        r->g.refaults = 1000;
+        r->g.offs_ignored = 1;
         r->gpu.submit(Vertex, {.chain = r->job(0, 11, G77_JOB_WRITE_VALUE, 1, 0xdead0000)});
         r->gpu.watch(t, 500000);
         r->run();
@@ -173,31 +171,34 @@ static void simple() {
         CHECK(r->gpu.resets() == before);
         r->gpu.watch(t + 400000 + 70000, 500000);
         CHECK(r->gpu.resets() == before + 1);
-        r->g.refaults = 0;
         r->run();
     }
-    // The last report of a job that faulted comes when it has ended and the next one runs. That one must not be stopped;
-    // if it faults itself, it must be. Without and with the interrupt masked in between.
-    for (unsigned more : {0u, 3u})
-        for (bool good : {true, false}) {
-            const size_t n = r->log.jobs.size();
-            const u32 before = r->gpu.resets();
-            r->g.refaults = more;
-            r->gpu.submit(Vertex, {.chain = r->job(0, 14, G77_JOB_WRITE_VALUE, 1, 0xdead0000)});
-            r->gpu.submit(Vertex, {.chain = r->job(0, 15, G77_JOB_WRITE_VALUE, 0x79 + more, good ? Rig::VA + out + 20 : 0xbad0000)});
-            while (!r->g.mmu_raw) r->g.step(1);
-            while (r->g.read(0x200c)) r->gpu.mmu_interrupt();
-            CHECK(!r->g.s[1].active && (r->g.r[0x2008] & 1) == (more == 0));
-            r->g.mmu_raw |= 1; // late
-            r->gpu.job_interrupt();
-            while (!r->g.s[1].active) r->g.step(1);
-            CHECK(r->g.read(0x200c));
-            r->gpu.mmu_interrupt();
-            r->run();
-            CHECK(r->log.jobs.size() == n + 2 && r->log.jobs[n].status == Terminated && r->gpu.resets() == before);
-            CHECK(r->log.jobs.back().status == (good ? Done : Terminated) && (!good || r->result(0, out + 20) == 0x79 + more));
-            CHECK(good || r->log.faults.back().second == 0xbad0000);
-        }
+    // A second report comes late, when the job is ending. It is not taken for one of the next job, whose own fault is reported.
+    for (bool good : {true, false}) {
+        const size_t n = r->log.jobs.size(), faults = r->log.faults.size();
+        const u32 before = r->gpu.resets();
+        r->gpu.submit(Vertex, {.chain = r->job(0, 14, G77_JOB_WRITE_VALUE, 1, 0xdead0000)});
+        r->gpu.submit(Vertex, {.chain = r->job(0, 15, G77_JOB_WRITE_VALUE, 0x79, good ? Rig::VA + out + 20 : 0xbad0000)});
+        while (!r->g.mmu_raw) r->g.step(1);
+        r->gpu.mmu_interrupt();
+        CHECK(!r->g.s[1].active);
+        r->g.mmu_raw |= 1; // late
+        r->run();
+        CHECK(r->log.jobs.size() == n + 2 && r->log.jobs[n].status == Terminated && r->gpu.resets() == before);
+        CHECK(r->log.jobs.back().status == (good ? Done : Terminated) && (!good || r->result(0, out + 20) == 0x79));
+        CHECK(r->log.faults.size() == faults + (good ? 1 : 2) && (good || r->log.faults.back().second == 0xbad0000));
+    }
+    {   // the watch stops a job that hangs, just as it reports a fault: the report is this job's, and the next one runs
+        const size_t n = r->log.jobs.size(), faults = r->log.faults.size();
+        r->gpu.submit(Vertex, {.chain = r->job(0, 14, 125, 0, 0)});
+        r->gpu.submit(Vertex, {.chain = r->job(0, 15, G77_JOB_WRITE_VALUE, 0x7b, Rig::VA + out + 20)});
+        r->g.step(1), r->g.step(1);
+        r->gpu.watch(800000000000ull, 500000), r->gpu.watch(800000600000ull, 500000);
+        r->g.mmu_raw |= 1;
+        r->run();
+        CHECK(r->log.faults.size() == faults + 1 && r->log.jobs.size() == n + 2 && r->log.jobs.back().status == Done);
+        CHECK(r->result(0, out + 20) == 0x7b);
+    }
     {   // the MMU stops answering: the interrupt does not wait for it, watch() resets, and the next job runs
         const size_t n = r->log.jobs.size();
         const u32 before = r->gpu.resets();
@@ -215,7 +216,34 @@ static void simple() {
         // before a flush: no translation may survive it, so it resets
         r->g.mmu_busy = true;
         const u64 start = r->g.us;
-        CHECK(r->gpu.flush(0, Rig::VA + 0x90000, 4096) && r->gpu.resets() == before + 2 && r->g.us - start < 10000);
+        CHECK(r->gpu.flush(0, Rig::VA + 0x90000, 4096) && r->gpu.resets() == before + 2 && r->g.us - start < 30000);
+    }
+    {   // a job has faulted when a flush begins: it is answered first, and no reset is needed, unless the job stays
+        r->g.lock_waits = true;
+        for (unsigned ignored : {0u, 1u}) {
+            const size_t n = r->log.jobs.size(), faults = r->log.faults.size();
+            const u32 before = r->gpu.resets(), waiting = r->g.resets_while_waiting;
+            r->g.offs_ignored = ignored;
+            r->gpu.submit(Vertex, {.chain = r->job(0, 12, G77_JOB_WRITE_VALUE, 1, 0xdead0000)});
+            r->gpu.submit(Vertex, {.chain = r->job(0, 13, G77_JOB_WRITE_VALUE, 0x7a + ignored, Rig::VA + out + 16)});
+            while (!r->g.mmu_raw) r->g.step(1);
+            CHECK(r->gpu.flush(0, Rig::VA + 0x90000, 4096) && r->gpu.resets() == before + ignored);
+            CHECK(r->log.faults.size() == faults + 1 && r->log.faults.back().second == 0xdead0000);
+            CHECK(r->g.resets_while_waiting - waiting == ignored); // only after the stop had its time
+            r->run();
+            CHECK(r->log.jobs.size() == n + 2 && r->log.jobs[n].status == Terminated && r->log.jobs[n + 1].status == Done);
+            CHECK(r->result(0, out + 16) == 0x7a + ignored);
+        }
+        r->g.lock_waits = false;
+    }
+    {   // halt() ends all jobs, and start() stays without effect
+        const size_t n = r->log.jobs.size();
+        for (int i = 0; i < 5; i++) r->gpu.submit(Vertex, {.chain = r->job(0, 10, 126, 0, 0)});
+        r->g.step(1), r->g.step(1);
+        CHECK(r->gpu.halt() && !r->gpu.stuck() && r->log.jobs.size() == n + 5 && !r->gpu.queued(Vertex));
+        CHECK(r->gpu.start() == Gpu::Error::Halted && r->gpu.dead() && r->gpu.halt() && r->gpu.flush(0, Rig::VA, 4096));
+        r->gpu.allow_start();
+        CHECK(r->gpu.start() == Gpu::Error::None);
     }
     {   // an interrupt that cannot be cleared does not keep the handler
         r->g.raw_stuck = 1;
@@ -234,6 +262,7 @@ static void simple() {
     r->g.reset_fails = true;
     for (u64 t = 0; t < 2000000; t += 100000) r->gpu.watch(t + 9000000000ull, 500000);
     CHECK(r->gpu.dead() && !r->gpu.queued(Vertex) && !r->gpu.submit(Vertex, {.chain = 1}));
+    CHECK(r->gpu.stuck() && !r->gpu.halt() && !r->gpu.flush(0, Rig::VA, 4096));
 }
 
 // Any order of submits, GPU progress, late interrupts, faults and hangs.
@@ -241,7 +270,7 @@ static u64 random_run(unsigned seed, int count) {
     srand(seed);
     auto r = std::make_unique<Rig>();
     r->g.slow_start = seed & 4;
-    r->g.late_report = seed & 8;
+    r->g.late_report = seed & 8, r->g.repeats = seed & 16;
     struct Want { u32 value; u32 off; int as; bool good; Slot after_slot; u32 after; };
     std::vector<Want> want[2];
     u64 now = 0;

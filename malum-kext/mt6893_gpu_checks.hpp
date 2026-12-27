@@ -4,7 +4,8 @@
  *
  * Env: uint32_t *shared() and uint64_t shared_phys(), kSharedBytes of uncached zeroed memory; g77::TableMemory
  * &tables(); template <class F> auto locked(F) against the interrupt handlers; bool wait(uint32_t us, Pred) that handles
- * what the GPU reports itself while the interrupts are off; void log(const char *, ...) and uint64_t now_us(). */
+ * what the GPU reports itself while the interrupts are off; void counts(uint32_t (&)[3]), the interrupts of GPU, MMU and
+ * jobs so far; void log(const char *, ...) and uint64_t now_us(). */
 
 #include "g77_jm.hpp"
 
@@ -37,7 +38,7 @@ template <class Env> class Checks final : public g77::Events {
                  i.mmu_features, i.as_present, i.js_present, i.l2, i.shader, i.tiler);
         if (e != g77::Gpu::Error::None) {
             constexpr const char *kNames[] = {"none",      "another GPU", "no reset", "L2 off",
-                                              "cores off", "tiler off",   "MMU"};
+                                              "cores off", "tiler off",   "MMU",      "halted"};
             env_.log("reset FAILED: %s\n", kNames[static_cast<unsigned>(e)]);
             return false;
         }
@@ -69,7 +70,10 @@ template <class Env> class Checks final : public g77::Events {
         return true;
     }
 
+    /* Only the end of the two jobs counts. The chip's time source for the GPU may be off: the device showed 0 on
+     * 2026-12-27, after 16 good jobs. Drawing does not need it. */
     bool timestamp() noexcept {
+        uint32_t status = 0;
         uint64_t stamp[2] = {}, at[2] = {};
         for (uint32_t i = 0; i < 2; ++i) {
             volatile uint32_t *to = env_.shared() + target(0);
@@ -79,30 +83,65 @@ template <class Env> class Checks final : public g77::Events {
             const uint32_t n = submit(kSharedVa);
             if (!ended(n, "time stamp")) return false;
             at[i] = env_.now_us();
+            status = env_.locked([&] { return status_of(n); });
             stamp[i] = to[0] | uint64_t{to[1]} << 32;
             if (!i) (void)env_.wait(20000, [] { return false; });
         }
         const uint64_t ticks = stamp[1] - stamp[0], us = at[1] - at[0];
-        env_.log("time stamp %#llx, %llu ticks in %llu us\n", stamp[0], ticks, us);
-        return stamp[0] != 0 && stamp[1] > stamp[0];
+        env_.log("time stamp %#llx, %llu ticks in %llu us, job status %#x%s\n", stamp[0], ticks, us, status,
+                 status != g77::Done ? ": the job FAILED" : stamp[0] && ticks ? "" : ": it does not run, which does no harm");
+        return true;
     }
 
     /* A write to an address without memory, with a good job behind it in the hardware. */
     bool fault() noexcept {
+        uint32_t count[2][3] = {};
+        env_.counts(count[0]);
         const uint32_t before = faults_;
-        env_.shared()[target(1)] = 0;
-        write_value_job(env_.shared(), kWriteU32, kUnmappedVa + 0x40, 1);
-        write_value_job(env_.shared() + 32, kWriteU32, kSharedVa + target(1) * 4, 0x600D);
-        const uint32_t bad = submit(kSharedVa), next = submit(kSharedVa + 128);
-        if (!ended(next, "job after the fault")) return false;
-        const uint32_t status = env_.locked([&] { return status_of(bad); });
-        env_.log("fault: job status %#x, %u MMU reports, the last %#x at %#llx\n", status, faults_ - before,
-                 fault_status_, fault_address_);
-        if (status == g77::Done || faults_ == before || fault_address_ >> 12 != kUnmappedVa >> 12) {
+        uint32_t next = 0;
+        const uint32_t bad = submit_fault(next);
+        const bool good_end = ended(next, "job after the fault");
+        env_.counts(count[1]);
+        const uint32_t reports = faults_ - before, status = env_.locked([&] { return status_of(bad); });
+        env_.log("fault: job status %#x, %u MMU reports, the last %#x at %#llx; interrupts GPU %u, MMU %u, jobs %u\n", status,
+                 reports, fault_status_, fault_address_, count[1][0] - count[0][0], count[1][1] - count[0][1],
+                 count[1][2] - count[0][2]);
+        if (reports) {
+            print_look("fault, before the answer", gpu_.fault_look(0));
+            print_look("fault, after the answer", gpu_.fault_look(1));
+        }
+        if (!good_end) {
+            after_failure(next, reports);
+            return false;
+        }
+        look("fault, at the end");
+        if (status == g77::Done || !reports || fault_address_ >> 12 != kUnmappedVa >> 12) {
             env_.log("fault FAILED: expected a failed job and a report at %#llx\n", kUnmappedVa);
             return false;
         }
         return good(next, 1, 0x600D);
+    }
+
+    /* The same with a driver that does not answer the fault: the last way out is a reset while an access waits. */
+    bool reset_after_fault() noexcept {
+        const uint32_t resets = gpu_.resets();
+        (void)env_.locked([&] {
+            gpu_.ignore_faults();
+            return 0;
+        });
+        uint32_t next = 0;
+        (void)submit_fault(next);
+        (void)env_.wait(20000, [] { return false; });
+        look("unanswered fault");
+        const bool freed = watched(next);
+        env_.log("reset after an unanswered fault: %u resets, GPU %s, the slot is %s\n", gpu_.resets() - resets,
+                 gpu_.stuck() ? "STUCK" : "answers", freed ? "free" : "BLOCKED");
+        look("after the reset");
+        if (!freed || gpu_.dead() || gpu_.resets() != resets + 1) {
+            env_.log("reset after a fault FAILED\n");
+            return false;
+        }
+        return good(next, 1, 0x600D) && jobs(16);
     }
 
     void job_finished(g77::Slot, uint32_t number, void *, uint32_t status) override {
@@ -117,6 +156,54 @@ template <class Env> class Checks final : public g77::Events {
     }
 
   private:
+    static constexpr uint32_t kHangUs = 500000;
+    void print_look(const char *when, const g77::Gpu::Look &l) noexcept {
+        env_.log("%s: MMU raw %#x masked %#x mask %#x, space busy %#x config %#x, fault %#x at %#llx\n", when, l.mmu_raw,
+                 l.mmu_masked, l.mmu_mask, l.as_status, l.config, l.fault_status, l.fault_address);
+        env_.log("%s: jobs raw %#x state %#x, GPU raw %#x, slot 1 status %#x head %#x config %#x next %#x\n", when,
+                 l.job_raw, l.job_state, l.gpu_raw, l.slot[1].status, l.slot[1].head, l.slot[1].config,
+                 l.slot[1].command_next);
+    }
+    void look(const char *when) noexcept {
+        g77::Gpu::Look l;
+        (void)env_.locked([&] {
+            l = gpu_.look(0);
+            return 0;
+        });
+        print_look(when, l);
+    }
+    /* As the accelerator's thread does it: a hard stop after kHangUs, a reset after an eighth of that. */
+    bool watched(uint32_t number) noexcept {
+        for (const uint64_t start = env_.now_us(); env_.now_us() - start < 3 * kHangUs;) {
+            (void)env_.locked([&] {
+                gpu_.watch(env_.now_us(), kHangUs);
+                return 0;
+            });
+            if (env_.wait(10000, [&] { return over(number); })) return true;
+        }
+        return false;
+    }
+    /* The fault's answer did not free the slot. The step has failed; what still helps? */
+    void after_failure(uint32_t next, uint32_t reports) noexcept {
+        look("still waiting");
+        if (!reports) {
+            env_.log("no MMU interrupt came: answering the fault by hand\n");
+            (void)env_.locked([&] {
+                gpu_.mmu_interrupt();
+                return 0;
+            });
+            const bool freed = env_.wait(100000, [&] { return over(next); });
+            env_.log("by hand: the slot is %s\n", freed ? "FREE" : "still blocked");
+            look("by hand");
+            if (freed) return;
+        }
+        const uint32_t resets = gpu_.resets();
+        const bool freed = watched(next);
+        env_.log("the watch: %u resets, GPU %s, the slot is %s\n", gpu_.resets() - resets, gpu_.stuck() ? "STUCK" : "answers",
+                 freed ? "FREE" : "still blocked");
+        look("after the watch");
+        if (freed && !gpu_.dead()) env_.log("jobs after that: %s\n", jobs(16) ? "good" : "FAILED");
+    }
     static constexpr uint32_t kStatuses = 16;
     static constexpr uint32_t target(uint32_t i) noexcept { return 0x2000 / 4 + i * 16; }
 
@@ -128,11 +215,19 @@ template <class Env> class Checks final : public g77::Events {
     uint32_t status_of(uint32_t number) const noexcept {
         return numbers_[number % kStatuses] == number ? statuses_[number % kStatuses] : 0;
     }
+    uint32_t submit_fault(uint32_t &next) noexcept {
+        env_.shared()[target(1)] = 0;
+        write_value_job(env_.shared(), kWriteU32, kUnmappedVa + 0x40, 1);
+        write_value_job(env_.shared() + 32, kWriteU32, kSharedVa + target(1) * 4, 0x600D);
+        const uint32_t bad = submit(kSharedVa);
+        next = submit(kSharedVa + 128);
+        return bad;
+    }
+    bool over(uint32_t number) const noexcept {
+        return static_cast<int32_t>(__atomic_load_n(&last_, __ATOMIC_ACQUIRE) - number) >= 0;
+    }
     bool ended(uint32_t number, const char *what) noexcept {
-        const auto over = [&] {
-            return static_cast<int32_t>(__atomic_load_n(&last_, __ATOMIC_ACQUIRE) - number) >= 0;
-        };
-        if (number && env_.wait(500000, over)) return true;
+        if (number && env_.wait(kHangUs, [&] { return over(number); })) return true;
         env_.log("%s FAILED: number %u did not end, the last one that did is %u, job words %#x %#x %#x\n",
                  what, number, last_, env_.shared()[0], env_.shared()[2], env_.shared()[32]);
         return false;

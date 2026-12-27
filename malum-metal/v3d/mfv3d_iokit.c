@@ -160,7 +160,9 @@ static void seq_note(uint64_t done, uint64_t failed) {
 #include "gpu_health.h"
 static pthread_mutex_t g_health_lock = PTHREAD_MUTEX_INITIALIZER;
 static struct gpu_health g_health; /* of the process: all its parts use one GPU */
+bool mf_iokit_force_off; /* for tests */
 bool mf_iokit_gpu_off(void) {
+    if (mf_iokit_force_off) return true;
     pthread_mutex_lock(&g_health_lock);
     const bool off = gpu_health_off(&g_health, mf_perf_now_ns());
     pthread_mutex_unlock(&g_health_lock);
@@ -174,7 +176,14 @@ static void note_job(uint64_t seqno, bool worked) {
         (void)gpu_health_failed(&g_health, seqno, mf_perf_now_ns());
     pthread_mutex_unlock(&g_health_lock);
 }
+static void note_refused(kern_return_t kr) {
+    if (kr != kIOReturnOffline) return;
+    pthread_mutex_lock(&g_health_lock);
+    g_health.gone = true;
+    pthread_mutex_unlock(&g_health_lock);
+}
 #else
+static void note_refused(kern_return_t kr) { (void)kr; }
 bool mf_iokit_gpu_off(void) { return false; }
 static void note_job(uint64_t seqno, bool worked) { (void)seqno, (void)worked; }
 #endif
@@ -432,6 +441,7 @@ static kern_return_t submit_queued(struct mf_iokit *k, uint32_t method, const vo
         *seqno = 0;
         const kern_return_t kr = IOConnectCallMethod(k->conn, malum_request(k->conn, method), NULL, 0,
                                                      request, bytes, seqno, &oc, NULL, NULL);
+        note_refused(kr);
         if (kr != kIOReturnBusy) return kr;
         mf_perf_record_kcall(MF_PERF_K_BUSY, 0, 0);
         if (mf_iokit_wait_room) {

@@ -37,6 +37,8 @@ int main(void) {
     t += GPU_PAUSE_LONGEST;
     for (int i = 0; i < 4; i++) gpu_health_failed(&h, 1000 + i, ++t);
     expect(gpu_health_off(&h, t) && h.retry_at - t == GPU_PAUSE_FIRST, "after 15 good minutes the pauses begin anew");
+    h.gone = true;
+    expect(gpu_health_off(&h, t + 10 * GPU_PAUSE_LONGEST), "a GPU that the kernel has given up stays off");
     printf("%s\n", bad ? "FAILED" : "PASS");
     return bad != 0;
 }
