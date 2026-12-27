@@ -105,6 +105,7 @@ def device_tree(raw: bytes, t: Target, tc_size: int, rd_size: int) -> bytes:
                  "iosurface-mapper", "pcie"):
         drop(f"{io}/{name}")
     drop("/device-tree/port-virtual-1")
+    drop("/device-tree/product/util")  # Virtualization's VirtIO storage, at a fixed 0x30010000
     return dt.serialize()
 
 

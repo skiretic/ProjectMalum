@@ -9,6 +9,7 @@ kernel itself:
   - Apple's implementation-defined registers read as 0 and ignore writes, as in the EL2 stub. Without
     HCR_EL2.TIDCP they are undefined at EL1, or belong to the Cortex core and could trap to EL3.
   - Interrupt group 0 is left alone where the firmware owns it (GICD_CTLR.DS = 0). Touching it hangs the core in EL3.
+  - Virtualization's registers at fixed physical addresses are reported absent.
 """
 from __future__ import annotations
 
@@ -55,6 +56,10 @@ TRACE_SITES = (
     (0xFFFFFE000A88B444, PACIBSP, "trace_arm_init", "site_arm_init"),
     (0xFFFFFE000A87D194, PACIBSP, "trace_panic", "site_panic"),
 )
+# AppleVirtualPlatformARMPE's readDMAConfigRegister and readStringRegisters: Virtualization's registers at the fixed
+# physical addresses 0x4ffff8 and 0x4006cc. Both return 0 when there are none, and their callers expect that.
+VZ_REGISTER_READERS = (0xFFFFFE0008AD5E5C, 0xFFFFFE0008AD600C)
+RET = 0xD65F03C0
 UART_NAMES = {"malum_dw8250_rd0": "ramlog_rd0", "malum_dw8250_rr0": "ramlog_rr0", "malum_dw8250_td0": "ramlog_td0",
               "malum_dw8250_tr0": "ramlog_tr0", "malum_dw8250_init": "ramlog_init"}
 
@@ -137,6 +142,10 @@ def patch(kc: bytearray, trace: bool = False, trace_calls: Sequence[tuple[int, i
         if struct.unpack_from("<I", kc, off(va))[0] != expected:
             raise RuntimeError(f"unexpected instruction at the interrupt group 0 site {va:#x}")
         call_stub(va, routine)
+    for va in VZ_REGISTER_READERS:
+        if struct.unpack_from("<I", kc, off(va))[0] != PACIBSP:
+            raise RuntimeError(f"unexpected instruction at {va:#x}")
+        struct.pack_into("<2I", kc, off(va), MOV_X0_0, RET)
     for va, words, name in PL011_UART_HOOKS:
         if struct.unpack_from(f"<{len(words)}I", kc, off(va)) != words:
             raise RuntimeError(f"unexpected serial code at {va:#x}: inject with --uart pl011")
