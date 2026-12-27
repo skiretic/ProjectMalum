@@ -193,7 +193,7 @@ def build(out: Path, kc_ref: Path | None, *, sim_wifi: bool = False, wifi: bool 
     unexported = find_unexported(kc_ref.read_bytes()) if kc_ref else {f[0]: f[3] for f in FOUND_BY_STRINGS}
     text += "".join(f"PROVIDE({name} = {va:#x});\n" for name, va in unexported.items())
     if sim_wifi or wifi:
-        text += "".join(f"PROVIDE({name} = {ref_symbols[symbol] if kc_ref else 0xFFFFFE00071F1000 + 0x100 * i:#x});\n"
+        text += "".join(f"PROVIDE({name} = {ref_symbols[symbol] if kc_ref else 0xFFFFFE00071F2000 + 0x100 * i:#x});\n"
                         for i, (name, symbol) in enumerate(SIM_WIFI_SYMBOLS.items()))
     script.write_text(text.replace("ENTRY(malum_pi5_before_find_bsd_root)", f"ENTRY({ENTRY})"))
     elf = out / "mt6893_kext.elf"

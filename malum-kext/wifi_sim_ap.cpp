@@ -109,22 +109,6 @@ unsigned beacon_elements(const Network &network, bool show_name, uint8_t *out) n
     return ies.count;
 }
 
-void passphrase_key(ByteView password, ByteView ssid, uint8_t out[32]) noexcept {
-    for (uint8_t block = 1; block <= 2; ++block) {
-        uint8_t salt[32 + 4]{}, round[20], sum[20];
-        mem_copy(salt, ssid.bytes, ssid.count);
-        salt[ssid.count + 3] = block;
-        Wpa2Supplicant::hmac_sha1(password.bytes, password.count, salt, ssid.count + 4, round);
-        mem_copy(sum, round, sizeof(sum));
-        for (unsigned i = 1; i < 4096; ++i) {
-            Wpa2Supplicant::hmac_sha1(password.bytes, password.count, round, sizeof(round), round);
-            for (unsigned j = 0; j < sizeof(sum); ++j)
-                sum[j] ^= round[j];
-        }
-        mem_copy(out + 20 * (block - 1), sum, block == 1 ? 20 : 12);
-    }
-}
-
 void aes_key_wrap(const uint8_t kek[16], const uint8_t *plain, size_t bytes, uint8_t *out) noexcept {
     uint8_t block[16];
     for (unsigned i = 0; i < 8; ++i)
@@ -221,7 +205,7 @@ void AccessPoint::associate(ByteView ies, const uint8_t *pmkid, uint64_t now_us)
     if (sae())
         mem_copy(pmk_, exchange_.pmk(), sizeof(pmk_));
     else
-        passphrase_key(text(network_->password), text(network_->name), pmk_);
+        (void)native::wpa2_key(text(network_->password), text(network_->name), pmk_);
     random_(anonce_, sizeof(anonce_));
     random_(igtk_, sizeof(igtk_));
     new_group_key();

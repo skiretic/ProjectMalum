@@ -139,11 +139,7 @@ int associate(Client &client, const char *name, const char *password) noexcept {
     mem_copy(data + 20, ssid.bytes, ssid.count);
     auto *key = data + 60;
     store_le32(key, 1);
-    if (network->security == Security::Wpa2) {
-        store_le32(key + 4, 32);
-        store_le32(key + 8, 6); // The PMK.
-        passphrase_key(secret, ssid, key + 16);
-    } else if (network->security == Security::Wpa3) {
+    if (network->security != Security::Open) { // As airportd does it, for WPA2 too: the password.
         store_le32(key + 4, static_cast<uint32_t>(secret.count));
         store_le32(key + 8, native::kCipherSaePassword);
         mem_copy(key + 16, secret.bytes, secret.count);
