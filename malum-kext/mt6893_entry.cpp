@@ -78,6 +78,10 @@ namespace malum::mt6893_audio {
 bool register_service() noexcept;
 } // namespace malum::mt6893_audio
 
+namespace malum::mt6893_clock24 {
+void start() noexcept;
+} // namespace malum::mt6893_clock24
+
 namespace malum::mt6893_pad {
 void start() noexcept;
 } // namespace malum::mt6893_pad
@@ -95,6 +99,7 @@ extern "C" int malum_mt6893_before_find_bsd_root(char *rootName, unsigned int ro
             (void)malum::mt6893_accel::register_service();
             malum::mt6893_clock_identity::start(); /* WindowServer waits for it */
         }
+        malum::mt6893_clock24::start();
         (void)malum::mt6893_ufs::register_service();
         malum::mt6893_connsys::start();
         (void)malum::mt6893_audio::register_service();
