@@ -279,6 +279,7 @@ behind them, 10.77.0.1, answers ARP, ping and DHCP. `mt6893_wifi_mac.hpp` lists 
 | Boot-arg | Default | What it does |
 |---|---|---|
 | `malum_connsys` | off | Test of the radio subsystem as Linux leaves it over kexec. `1` reads its state, `2` also stops its DMA, `3` also asks the running Wi-Fi firmware what it can do, `4` also listens for networks. It never sends on the air. `5` switches it off and starts it from nothing, `malum_connsys_rounds` times (default 1), and listens. `6` does the same with Bluetooth and asks for its version; it sends nothing on the air. `5` and `6` need an image with `pack.py --radio-files DIR`: the device's own firmware and calibration data, which are not in this repository. |
+| `malum_connsys_rounds` | `1` | How often `malum_connsys=5` and `6` start the radio from nothing. |
 | `malum_wifi` | off | `1`: macOS's Wi-Fi interface with the device's radio. Not together with `malum_connsys`. |
 | `malum_safety` | — | Only with this argument in `pack.py --extra-args` is the safety layer in the image, also the loader's part of it, the fan. `1`: on. `0`: no watching, the fan stays at full speed, the amplifiers are still switched off. `2`: watch and control the fan, but only report what would switch the power off. |
 | `malum_fan_max` | `100` | Percent, 30 or more: the fan never runs faster, **not even when it is hot or a sensor fails**. For short tests; `pack.py --fan-max` sets it for the loader too. |
