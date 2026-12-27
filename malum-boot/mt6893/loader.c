@@ -186,8 +186,10 @@ static void set_clock(uint64_t fdt, uint64_t start, uint64_t freq) {
 }
 
 #ifdef DISP_PA
-/* Command engine threads of Linux's display driver may still run and write display registers. */
+/* Command engine threads of Linux's display driver may still run and write display registers. Without its clock the
+ * engine does nothing, and an access to it could hang the bus. */
 static void stop_gce(void) {
+    if (REG(INFRA_PA + 0x90) & 1u << 8) { puts_(" gce off"); return; }
     for (uint64_t t = 0; t < 24; ++t) {
         const uint64_t thread = GCE_PA + 0x100 + t * 0x80;
         if (!(REG(thread + 0x04) & 1) && !REG(thread + 0x10)) continue;
@@ -214,8 +216,18 @@ static uint32_t count_frames(uint64_t freq) {
     return frames;
 }
 
-/* Linux left its display running (its driver's shutdown must have been skipped): one plane on layer 0 of OVL0_2L, a
- * cursor on layer 3 of OVL0. Point the plane at our buffer. Returns 0 if this is not what is there. */
+#ifdef BACKLIGHT
+/* 0 to 255, on the 1024 steps that the bootloader uses. */
+static void set_backlight(void) {
+    REG(PWM_PA + 0x1c) = 0x3ffu | (BACKLIGHT * 1023u / 255u) << 16;
+    REG(PWM_PA + 0x0c) = 1; /* take it over with the next period */
+    REG(PWM_PA + 0x0c) = 0;
+}
+#endif
+
+/* The display was left running, by Linux (its driver's shutdown must have been skipped) or by the bootloader: one plane
+ * on layer 0 of OVL0_2L, above it Linux's cursor on layer 3 of OVL0 or the bootloader's second plane on layer 1. Point
+ * the plane at our buffer. Returns 0 if this is not what is there. */
 static int take_over_display(uint64_t freq) {
     const uint32_t size = REG(DISP_PA + 0x1038);
     puts_("[loader] display: ovl "); hex(REG(DISP_PA + 0x100c)); puts_(" layers "); hex(REG(DISP_PA + 0x102c));
@@ -227,11 +239,14 @@ static int take_over_display(uint64_t freq) {
         return 0;
     puts_("[loader] display:");
     stop_gce();
-    REG(DISP_PA + 0x002c) &= ~8u;                   /* no cursor */
+    REG(DISP_PA + 0x002c) &= ~0xfu;                 /* nothing above the plane */
     REG(DISP_PA + 0x1044) = PANEL_PITCH;
     REG(DISP_PA + 0x1f40) = PANEL_PA;
     __asm__ volatile("dsb sy");
     const uint32_t frames = count_frames(freq);
+#ifdef BACKLIGHT
+    set_backlight();
+#endif
     puts_(" now address "); hex(REG(DISP_PA + 0x1f40)); puts_(" frames in 100 ms "); hex(frames); put('\n');
     return frames != 0;
 }

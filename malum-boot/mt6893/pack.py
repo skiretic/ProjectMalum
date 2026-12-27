@@ -300,7 +300,8 @@ def boot_args(dt_size: int, top: int, extra: str) -> bytes:
     return bytes(ba)
 
 
-def build_loader(t: Target, image_size: int, trace: bool, connsys: bool = False, fan_max: int = 100) -> bytes:
+def build_loader(t: Target, image_size: int, trace: bool, connsys: bool = False, fan_max: int = 100,
+                 backlight: int | None = None) -> bytes:
     prefix = os.environ.get("CROSS_COMPILE", "aarch64-linux-gnu-")
     script = ("ENTRY(_start) SECTIONS { . = 0; .all : { *(.text.head) *(.text*) *(.rodata*) *(.data*) *(.got*) *(.bss*) } "
               ". = ALIGN(64); payload = .; /DISCARD/ : { *(.comment) *(.note*) *(.eh_frame*) } }")
@@ -310,7 +311,8 @@ def build_loader(t: Target, image_size: int, trace: bool, connsys: bool = False,
         subprocess.run([prefix + "gcc", "-Os", "-Wall", "-Wextra", "-Werror", "-ffreestanding", "-nostdlib", "-static",
                         "-fpie", "-mcpu=cortex-a55", "-mgeneral-regs-only", "-mstrict-align", "-fno-stack-protector",
                         "-fno-builtin", "-fno-tree-loop-distribute-patterns", "-ffixed-x18", *t.defines,
-                        *(["-DCONNSYS_STATE"] if connsys else []), f"-DFAN_MAX_DUTY={255 * fan_max // 100}u",
+                        *(["-DCONNSYS_STATE"] if connsys else []),
+                        *([f"-DBACKLIGHT={backlight}u"] if backlight is not None else []), f"-DFAN_MAX_DUTY={255 * fan_max // 100}u",
                         *([*t.monitor, f"-DTRACE_PA={KC_PA + TRACE_VA - KC_VIRT:#x}UL", f"-DTRACE_SIZE={TRACE_SIZE:#x}UL"]
                           if trace else []),
                         f"-DLOG_PA={LOG_PA:#x}UL", f"-DLOG_SIZE={LOG_SIZE:#x}UL",
@@ -382,6 +384,8 @@ def main() -> None:
                          "do not pass it on")
     ap.add_argument("--fan-max", type=int, choices=range(30, 101), default=100, metavar="PERCENT",
                     help="short test images only: the fan never runs faster, not even when it is hot or a sensor fails")
+    ap.add_argument("--backlight", type=int, choices=range(256), metavar="LEVEL",
+                    help="0 to 255; default: as Linux or the bootloader left it")
     ap.add_argument("--extra-args", default="")
     ap.add_argument("--out", type=Path, required=True)
     a = ap.parse_args()
@@ -410,6 +414,8 @@ def main() -> None:
         ap.error(f"--cpus {a.cpus:x} names cores beyond the {cores} described" + (" (one with --trace)" if a.trace else ""))
     if a.connsys_state and not t.xhci:
         ap.error("--connsys-state reads registers that only the device has")
+    if a.backlight is not None and not t.xhci:
+        ap.error("--backlight is for the device")
     limits = [int(v) for v in a.mhz.split(",")]
     if len(limits) > 3 or not all(0 <= v <= 2600 for v in limits):
         ap.error("--mhz takes up to three clocks of at most 2600 MHz")
@@ -450,7 +456,7 @@ def main() -> None:
     for dest, data in parts:
         layout.append((at, dest, len(data)))
         at += (len(data) + 0xFFF) & ~0xFFF
-    loader = build_loader(t, at, a.trace, a.connsys_state, a.fan_max)
+    loader = build_loader(t, at, a.trace, a.connsys_state, a.fan_max, a.backlight)
     table = struct.pack("<11Q", LOG_MAGIC, KC_PA + KERNEL_ENTRY - KC_VIRT, BA_PA, len(layout),
                         a.run_limit, TESTS[test], int(test_s or 0), int(time.time()),
                         SCREENS.index(a.screen), picture, VIRT_BASE + picture - PHYS_BASE)
