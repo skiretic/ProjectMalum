@@ -283,6 +283,11 @@ bool quiesce(uint32_t) noexcept {
     return model::g_idle_storage;
 }
 } // namespace malum::mt6893_msdc
+namespace malum::mt6893_ufs {
+bool quiesce(uint32_t) noexcept {
+    return model::g_idle_storage;
+}
+} // namespace malum::mt6893_ufs
 namespace malum::mt6893_usb {
 bool quiesce() noexcept {
     return true;
@@ -497,7 +502,7 @@ static void faults() {
             model::g_reboot_hangs = hangs;
             const uint64_t start = model::g_now_us;
             CHECK(model::run(c.within_s + (hangs ? 62u : 0u)));
-            CHECK(logged(c.log) && logged("microSD idle, USB stopped, amplifiers off"));
+            CHECK(logged(c.log) && logged("microSD idle, UFS idle, USB stopped, amplifiers off"));
             CHECK(model::duty() == 255u && model::g_halts == 1u && model::g_reboots == (hangs ? 0u : 1u));
             if (hangs) CHECK(logged("cutting the power") && model::g_now_us - start > 14000000u);
         }
@@ -520,7 +525,7 @@ static void faults() {
     model::reset();
     model::g_idle_storage = false;
     model::g_mv = 3200;
-    CHECK(model::run(20u) && logged("microSD NOT IDLE"));
+    CHECK(model::run(20u) && logged("microSD NOT IDLE, UFS NOT IDLE"));
 }
 
 static void amplifiers() {
