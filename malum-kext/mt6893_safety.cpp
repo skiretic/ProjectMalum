@@ -51,8 +51,10 @@ struct State {
     bool real; /* false: QEMU, no hardware at all */
     MmioRegion top, infra, gpio, pwm, lvts_cpu, lvts_soc, auxadc, log;
     Handover linux_values;
-    Fuses fuses;  /* after a start without Linux, until the sensors are set up */
-    bool cold;    /* started without Linux: linux_values has only `golden`, and it is from the fuses */
+    Fuses fuses; /* after a start without Linux, until the sensors are set up */
+    /* The bootloader's fuse values are there, good or bad, and no record of Linux: nobody has set up the buses. */
+    bool no_linux;
+    bool cold;    /* and the values are good: linux_values has only `golden`, and it is from the fuses */
     bool suspect; /* the calibration gives values that cannot be */
     bool compared;
     uint32_t raw_sum, raw_same_since;
@@ -434,6 +436,7 @@ bool map_all() noexcept {
 void take_fuses(const MmioRegion &page) noexcept {
     uint8_t data[kFusesMaxBytes]; /* 1 KiB of the stack: the kext has little room for static data */
     if (page.rd64(kFusesAt) != kFusesMagic) return;
+    g.no_linux = g.linux_values.golden == 0u;
     const uint32_t size = page.rd32(kFusesAt + 8u), crc = page.rd32(kFusesAt + 12u);
     const uint32_t bytes = size < kFusesMaxBytes ? size : kFusesMaxBytes;
     mem_zero(data, sizeof(data));
@@ -445,8 +448,7 @@ void take_fuses(const MmioRegion &page) noexcept {
     }
     page.wr64(kFusesAt, 0u);
     page.wr64(kFusesAt + 8u, 0u);
-    const char *why =
-        g.linux_values.golden != 0u ? "Linux's record is there" : read_fuses(data, size, crc, g.fuses);
+    const char *why = !g.no_linux ? "Linux's record is there" : read_fuses(data, size, crc, g.fuses);
     for (uint8_t &b : data)
         *const_cast<volatile uint8_t *>(&b) = 0u;
     klog("[MT6893-SAFETY] fuse values from the bootloader: %s%s\n", why ? "not used, " : "ok",
@@ -554,10 +556,8 @@ void start() noexcept {
         klog("[MT6893-SAFETY] fan starts at %u/255: %s\n", duty < g.fan_max ? duty : g.fan_max,
              set_fan(duty) ? "ok" : "FAILED");
         g.fan_repairs = 0u;
-        if (g.cold) {
-            set_up_sensors();
-            mt6893_i2c::set_up_buses();
-        }
+        if (g.cold) set_up_sensors();
+        if (g.no_linux) mt6893_i2c::set_up_buses(); /* the amplifiers must go off whatever the sensors do */
         g.amplifiers_done = amplifiers_off(500u);
         klog("[MT6893-SAFETY] speaker amplifiers: %s\n", g.amplifiers_done ? "off" : "trying again later");
     }
