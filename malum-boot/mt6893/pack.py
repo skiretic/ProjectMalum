@@ -16,9 +16,9 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parents[1] / "malum-xlate"))
-from appledt import DeviceTree  # noqa: E402
-from malum_pack_rk3588 import parse_macho_vm_span, unwrap_trustcache  # noqa: E402
-from nvram import NVRAMBootSpec, empty_bank  # noqa: E402
+from appledt import DeviceTree
+from malum_pack_rk3588 import parse_macho_vm_span, unwrap_trustcache
+from nvram import NVRAMBootSpec, empty_bank
 
 VIRT_BASE, KC_VIRT = 0xFFFFFE0006F04000, 0xFFFFFE0007004000
 KERNEL_ENTRY = 0xFFFFFE0009F08480
@@ -40,15 +40,18 @@ DOWNLOADS = Path(os.environ.get("MALUM_DOWNLOADS_DIR", "build/downloads/macos27-
 class Target:
     timer_hz: int
     io_base: int
-    gic: tuple[int, int, int, int]  # distributor, size, redistributors, size
+    # Distributor, size, redistributors, size: 0x20000 for each core that exists (QEMU: two). AppleARMGICv3 looks for its
+    # core in the whole window, and the ID register of an empty frame reads as 0, which is core 0, or aborts.
+    gic: tuple[int, int, int, int]
     defines: tuple[str, ...]
     monitor: tuple[str, ...]  # second core, for --trace
 
 
 TARGETS = {
-    "mt6893": Target(13_000_000, 0x0C000000, (0x0C000000, 0x40000, 0x0C040000, 0x200000), ("-DWDT_PA=0x10007000UL",),
+    "mt6893": Target(13_000_000, 0x0C000000, (0x0C000000, 0x40000, 0x0C040000, 0x100000),
+                     ("-DWDT_PA=0x10007000UL", "-DGICD_PA=0x0C000000UL", "-DGICR_PA=0x0C040000UL"),
                      ('-DPSCI="smc"', "-DMONITOR_MPIDR=0x100UL")),
-    "qemu": Target(62_500_000, 0x08000000, (0x08000000, 0x10000, 0x080A0000, 0xF60000), (),
+    "qemu": Target(62_500_000, 0x08000000, (0x08000000, 0x10000, 0x080A0000, 0x40000), (),
                    ('-DPSCI="hvc"', "-DMONITOR_MPIDR=1UL")),
 }
 
@@ -104,6 +107,7 @@ def device_tree(raw: bytes, t: Target, tc_size: int, rd_size: int) -> bytes:
                  "iosurface-mapper", "pcie"):
         drop(f"{io}/{name}")
     drop("/device-tree/port-virtual-1")
+    drop("/device-tree/product/util")  # Virtualization's VirtIO storage, at a fixed 0x30010000
     return dt.serialize()
 
 

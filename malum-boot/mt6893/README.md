@@ -1,6 +1,7 @@
 # MediaTek MT6893 (Retroid Pocket 4 Pro)
 
-Experimental. macOS 27.3.1 (26C91) does not boot on the device yet.
+Experimental. macOS 27.3.1 (26C91) boots to its restore environment on the device, with a console in RAM only: no
+screen, storage or USB, and the watchdog ends it after 31 seconds.
 
 The vendor hypervisor keeps EL2, so Linux on the device runs at EL1. This port starts the kernel from Linux with kexec,
 at EL1, and flashes nothing.
@@ -11,7 +12,7 @@ at EL1, and flashes nothing.
 | `el1_only.py`, `cave.S` | Replaces the kernel's HVC calls and Apple register accesses, and moves its serial console to RAM |
 | `loader.S`, `loader.c`, `pack.py` | arm64 Image for kexec: puts the kernel and its boot data in place and starts it |
 | `read_log.py` | Prints the RAM console after the watchdog has brought Linux back |
-| `trace.S` | `--trace` build: early exceptions and panics, copied out by a second core. Does not work yet |
+| `trace.S` | `--trace` build: early exceptions, panics and calls, copied out by a second core. Breaks user space |
 
 ## Status
 
@@ -20,8 +21,17 @@ at EL1, and flashes nothing.
 | QEMU, Cortex-A55, EL1, no EL2 stub, one core, restore RAM disk | Reaches Apple's restore environment in user space |
 | Device: probe | Works. 16 KB pages, PSCI through SMC |
 | Device: loader | Works. Copies and checks 466 MB, enters the kernel |
-| Device: kernel | No output. Cause unknown |
-| QEMU: `--trace` build | Fails. The monitor core does not run and the kernel panics before its console starts |
+| Device: kernel | Boots to Apple's restore environment in user space, from the RAM disk, on one core |
+| `--trace` build | Works on the device. In QEMU it runs until launchd fails, as expected |
+
+What the device needs and QEMU's machine, without EL3 and started cleanly, does not show:
+
+- Interrupt group 0 belongs to the firmware (GICD_CTLR.DS = 0). An access to ICC_BPR0_EL1 from EL1 never returns.
+  `el1_only.py` skips the kernel's four group 0 writes in that case.
+- Interrupts that Linux left enabled stay enabled over kexec. `loader.c` turns them all off.
+- AppleVirtualPlatform reads registers at fixed physical addresses. They are reported absent.
+- The device tree may only describe the redistributors that exist, 8 of them.
+- Some private interrupts are always asserted. Only the timer's is enabled.
 
 ## Build
 
@@ -37,6 +47,12 @@ python3 malum-boot/mt6893/pack.py --kernel build/work/vma2_mt_el1.img --trustcac
 `RAMDISK` is the bare APFS volume, without the partition table that `extract_ipsw.py` adds. On the device, as root:
 `kexec -s -l macos-mt6893.img && systemctl kexec`. The watchdog resets it after about 31 seconds.
 Then `python3 read_log.py`.
+
+To trace, give both `el1_only.py` and `pack.py` `--trace`. `el1_only.py --trace-calls START:END` also records every call
+made from that range of kernel addresses, `--trace-entry ADDRESS` every entry to one function. Both keep the last 128
+records instead of the first, as `--trace-last` does alone. A timer tick's record shows where the core was, and is
+replaced by the next record. On the device the second core adds the interrupt controller's state. In QEMU a trace image
+needs `-smp 2` for its second core.
 
 The console lives at 0x2000e0000, in memory that the device's Linux device tree reserves. Do not use these images on
 another device.

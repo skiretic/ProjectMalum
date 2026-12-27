@@ -11,7 +11,7 @@ NAMES = {
     10: "MMFR1", 11: "MMFR2", 12: "ISAR0", 13: "ISAR1", 14: "DFR0", 15: "SCTLR", 16: "CNTFRQ", 17: "CNTVCT",
     18: "CNTPCT", 19: "CNTP_CTL", 20: "ICC_SRE", 21: "ICC_IGRPEN1", 22: "ICC_PMR", 23: "PMCR", 30: "load address",
     40: "SMC PSCI_VERSION", 41: "SMC PSCI_FEATURES", 42: "HVC PSCI_VERSION", 43: "HVC 0xc1000005", 44: "WFE",
-    50: "S3_4_C15_C0_4", 51: "HID4", 52: "HID0", 53: "ACTLR", 99: "end",
+    50: "S3_4_C15_C0_4", 51: "HID4", 52: "HID0", 53: "ACTLR", 54: "ICC_BPR0", 99: "end",
 }
 
 
@@ -26,7 +26,7 @@ def main() -> None:
     os.close(fd)
     copies = [struct.unpack_from(f"<{COPY_SIZE // 8}Q", raw, i * COPY_SIZE) for i in range(3)]
     words = [majority(*w) for w in zip(*copies)]
-    flips = sum(bin((x ^ w)).count("1") for copy in copies for x, w in zip(copy, words))
+    flips = sum((x ^ w).bit_count() for copy in copies for x, w in zip(copy, words))
     if words[0] != MAGIC:
         raise SystemExit(f"no probe log (first word {words[0]:#x}, {flips} differing bits)")
     print(f"differing bits between the copies: {flips}")

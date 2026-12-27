@@ -130,6 +130,7 @@ entry:
     sysreg  51, S3_0_C15_C4_0       /* Apple HID4 */
     sysreg  52, S3_0_C15_C0_0       /* Apple HID0 */
     sysreg  53, ACTLR_EL1
+    sysreg  54, S3_0_C12_C8_3       /* ICC_BPR0_EL1: interrupt group 0 belongs to EL3 when SCR_EL3.FIQ is set */
     begin   99
     finish
 

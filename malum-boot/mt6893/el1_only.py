@@ -8,6 +8,9 @@ kernel itself:
   - HVC calls branch to cave.S.
   - Apple's implementation-defined registers read as 0 and ignore writes, as in the EL2 stub. Without
     HCR_EL2.TIDCP they are undefined at EL1, or belong to the Cortex core and could trap to EL3.
+  - Interrupt group 0 is left alone where the firmware owns it (GICD_CTLR.DS = 0). Touching it hangs the core in EL3.
+  - Virtualization's registers at fixed physical addresses are reported absent.
+  - Of the private interrupts only the timer's is enabled.
 """
 from __future__ import annotations
 
@@ -17,11 +20,12 @@ import struct
 import subprocess
 import sys
 import tempfile
+from collections.abc import Sequence
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parents[1] / "malum-xlate"))
-from inject_el1_shim import PL011_BASE_VA, PL011_UART_HOOKS, branch_target, enc_b, enc_bl, off  # noqa: E402
+from inject_el1_shim import CACHE_VA, PL011_BASE_VA, PL011_UART_HOOKS, SHIM_VA, branch_target, enc_b, enc_bl, off
 
 CAVE_VA, CAVE_MAX = 0xFFFFFE0008D9B000, 0x10000  # build_malum_kext.py's add-on slot, empty as built
 KERNEL_TEXT = (0xFFFFFE0009F00000, 0xFFFFFE000A8AC000)  # com.apple.kernel's part of __TEXT_EXEC
@@ -33,8 +37,15 @@ NO_STACK_SITES = {
     0xFFFFFE0009F0D994: SMC,  # PSCI SYSTEM_SUSPEND
     0xFFFFFE0009F0D9AC: SMC,  # PSCI CPU_OFF
 }
+GICD_VA_PTR = 0xFFFFFE000ACE9098  # malum_el1_shim.c VMA2_GICD_VA_PTR, set by pe_fiq_init before its first GIC access
+GROUP0_SITES = (  # pe_fiq_init, then AppleARMGIC
+    (0xFFFFFE000A83AE20, 0xD518C87F, "gic_bpr0"),  # msr icc_bpr0_el1, xzr
+    (0xFFFFFE000A83AE4C, 0xD518CCC8, "gic_igrpen0"),  # msr icc_igrpen0_el1, x8
+    (0xFFFFFE0007FCA12C, 0xD518C87F, "gic_bpr0"),
+    (0xFFFFFE0007FCA14C, 0xD518CCC8, "gic_igrpen0"),
+)
 PLATFORM_HVC = 0xFFFFFE0008AD3980  # AppleVirtualPlatform's only one
-EXPECTED_HVC, EXPECTED_SYSREG = 37, 46
+EXPECTED_HVC, EXPECTED_SYSREG = 37, 46  # without the shim's own HVC calls, whose number depends on its build
 # --trace: (site, expected instruction or None for a vector's branch, stub, symbol for the way back)
 TRACE_RING_VA = 0xFFFFFE000AD8E000  # build_malum_kext.py KEXT_RW, empty until a kext is linked in
 VBAR = 0xFFFFFE0009F00000
@@ -42,21 +53,33 @@ TRACE_SITES = (
     (VBAR + 0x000, None, "trace_sync_sp0", "vec_sync_sp0"),
     (VBAR + 0x200, None, "trace_sync_spx", "vec_sync_spx"),
     (VBAR + 0x180, None, "trace_serror_sp0", "vec_serror_sp0"),
+    (VBAR + 0x080, None, "trace_irq_sp0", "vec_irq_sp0"),
+    (VBAR + 0x100, None, "trace_fiq_sp0", "vec_fiq_sp0"),
     (0xFFFFFE0009F0C370, 0xD2A00600, "trace_mmu", "site_mmu"),
     (0xFFFFFE000A88B444, PACIBSP, "trace_arm_init", "site_arm_init"),
     (0xFFFFFE000A87D194, PACIBSP, "trace_panic", "site_panic"),
 )
+# AppleVirtualPlatformARMPE's readDMAConfigRegister and readStringRegisters: Virtualization's registers at the fixed
+# physical addresses 0x4ffff8 and 0x4006cc. Both return 0 when there are none, and their callers expect that.
+VZ_REGISTER_READERS = (0xFFFFFE0008AD5E5C, 0xFFFFFE0008AD600C)
+RET = 0xD65F03C0
+# AppleARMGICv3::initBankedInterface enables the private interrupts 16 to 31. Some of them are always asserted on the
+# MT6893 and have no driver, so they would interrupt forever. Only the virtual timer, 27, is used.
+PPI_LOOP = ((0xFFFFFE0007FCA0E4, 0x52800214, 0x52800374),  # mov w20, #16 -> #27
+            (0xFFFFFE0007FCA114, 0x7100829F, 0x7100729F))  # cmp w20, #32 -> #28
 UART_NAMES = {"malum_dw8250_rd0": "ramlog_rd0", "malum_dw8250_rr0": "ramlog_rr0", "malum_dw8250_td0": "ramlog_td0",
               "malum_dw8250_tr0": "ramlog_tr0", "malum_dw8250_init": "ramlog_init"}
 
 
-def build_cave(symbols: dict[str, int] | None = None) -> tuple[bytes, dict[str, int]]:
+def build_cave(symbols: dict[str, int] | None = None, wrap: bool = False) -> tuple[bytes, dict[str, int]]:
     """Link cave.S, and trace.S when the symbols it branches back to are given."""
     prefix = os.environ.get("CROSS_COMPILE", "aarch64-linux-gnu-")
     with tempfile.TemporaryDirectory() as td:
         elf, raw = Path(td) / "cave.elf", Path(td) / "cave.bin"
         subprocess.run([prefix + "gcc", "-nostdlib", "-static", "-Wl,--build-id=none", f"-Wl,-Ttext={CAVE_VA:#x}",
-                        f"-Wl,--defsym=g_pl011_base={PL011_BASE_VA:#x}", "-Wl,-e,el1_hvc", str(HERE / "cave.S"),
+                        f"-Wl,--defsym=g_pl011_base={PL011_BASE_VA:#x}",
+                        f"-Wl,--defsym=g_gicd_va={GICD_VA_PTR:#x}", "-Wl,-e,el1_hvc",
+                        f"-Wa,--defsym,TRACE_WRAP={int(wrap)}", str(HERE / "cave.S"),
                         *([str(HERE / "trace.S")] if symbols else []),
                         *[f"-Wl,--defsym={k}={v:#x}" for k, v in (symbols or {}).items()], "-o", str(elf)], check=True)
         subprocess.run([prefix + "objcopy", "-O", "binary", "-j", ".text", str(elf), str(raw)], check=True)
@@ -83,8 +106,9 @@ def trace_symbols(kc: bytearray) -> dict[str, int]:
     return out
 
 
-def patch(kc: bytearray, trace: bool = False) -> dict[str, int]:
-    cave, syms = build_cave(trace_symbols(kc) if trace else None)
+def patch(kc: bytearray, trace: bool = False, trace_calls: Sequence[tuple[int, int]] = (),
+          trace_last: bool = False, trace_entries: Sequence[int] = ()) -> dict[str, int]:
+    cave, syms = build_cave(trace_symbols(kc) if trace else None, trace_last or bool(trace_calls or trace_entries))
     if any(kc[off(CAVE_VA):off(CAVE_VA) + CAVE_MAX]) and kc[off(CAVE_VA):off(CAVE_VA) + 4] == cave[:4]:
         raise RuntimeError("this kernelcache already has the EL1-only patches")
     code, at = bytearray(cave), CAVE_VA + len(cave)
@@ -93,24 +117,47 @@ def patch(kc: bytearray, trace: bool = False) -> dict[str, int]:
     words = struct.unpack_from(f"<{(hi - lo) // 4}I", kc, off(lo))
     sites = [(lo + i * 4, w) for i, w in enumerate(words) if w == HVC or is_impl_defined(w)]
     sites.append((PLATFORM_HVC, struct.unpack_from("<I", kc, off(PLATFORM_HVC))[0]))
+    shim = struct.unpack_from(f"<{(CACHE_VA - SHIM_VA) // 4}I", kc, off(SHIM_VA))
+    shim_hvc = [SHIM_VA + i * 4 for i, w in enumerate(shim) if w == HVC]
+
+    def call_stub(va: int, routine: str) -> None:
+        """Replace the instruction at va with a call that saves x30 around the routine."""
+        nonlocal at
+        code.extend(struct.pack("<4I", 0xF81F0FFE, enc_bl(at + 4, syms[routine]), 0xF84107FE,
+                                enc_b(at + 12, va + 4)))  # str x30, [sp, #-16]!; bl; ldr x30, [sp], #16; b
+        struct.pack_into("<I", kc, off(va), enc_b(va, at))
+        at += 16
+
     for va, insn in sites:
         if insn == HVC:
             counts["hvc"] += 1
             if va in NO_STACK_SITES:
-                new = NO_STACK_SITES[va]
+                struct.pack_into("<I", kc, off(va), NO_STACK_SITES[va])
             else:
-                new = enc_b(va, at)
-                code += struct.pack("<4I", 0xF81F0FFE, enc_bl(at + 4, syms["el1_hvc"]), 0xF84107FE,
-                                    enc_b(at + 12, va + 4))  # str x30, [sp, #-16]!; bl; ldr x30, [sp], #16; b
-                at += 16
+                call_stub(va, "el1_hvc")
         elif is_impl_defined(insn):
             counts["sysreg"] += 1
             new = 0xAA1F03E0 | (insn & 31) if insn & (1 << 21) else NOP  # mov xt, xzr
+            struct.pack_into("<I", kc, off(va), new)
         else:
             raise RuntimeError(f"unexpected instruction {insn:#010x} at {va:#x}")
-        struct.pack_into("<I", kc, off(va), new)
     if counts != {"hvc": EXPECTED_HVC, "sysreg": EXPECTED_SYSREG}:
         raise RuntimeError(f"expected {EXPECTED_HVC} HVC and {EXPECTED_SYSREG} register sites, found {counts}")
+    for va in shim_hvc:
+        call_stub(va, "el1_hvc")
+    counts["shim hvc"] = len(shim_hvc)
+    for va, expected, routine in GROUP0_SITES:
+        if struct.unpack_from("<I", kc, off(va))[0] != expected:
+            raise RuntimeError(f"unexpected instruction at the interrupt group 0 site {va:#x}")
+        call_stub(va, routine)
+    for va in VZ_REGISTER_READERS:
+        if struct.unpack_from("<I", kc, off(va))[0] != PACIBSP:
+            raise RuntimeError(f"unexpected instruction at {va:#x}")
+        struct.pack_into("<2I", kc, off(va), MOV_X0_0, RET)
+    for va, expected, new in PPI_LOOP:
+        if struct.unpack_from("<I", kc, off(va))[0] != expected:
+            raise RuntimeError(f"unexpected instruction at {va:#x}")
+        struct.pack_into("<I", kc, off(va), new)
     for va, words, name in PL011_UART_HOOKS:
         if struct.unpack_from(f"<{len(words)}I", kc, off(va)) != words:
             raise RuntimeError(f"unexpected serial code at {va:#x}: inject with --uart pl011")
@@ -118,6 +165,21 @@ def patch(kc: bytearray, trace: bool = False) -> dict[str, int]:
     if trace:
         for va, _expected, stub, _back in TRACE_SITES:
             struct.pack_into("<I", kc, off(va), enc_b(va, syms[stub]))
+    for start, end in trace_calls:  # every BL in the range goes through a stub that records it
+        for va in range(start, end, 4):
+            insn = struct.unpack_from("<I", kc, off(va))[0]
+            if insn >> 26 != 0x25:
+                continue
+            code += struct.pack("<4I", 0xA9BF7BF0, enc_bl(at + 4, syms["trace_call"]), 0xA8C17BF0,
+                                enc_b(at + 12, branch_target(va, insn)))  # stp x16, x30, [sp, #-16]!; bl; ldp; b
+            struct.pack_into("<I", kc, off(va), enc_bl(va, at))
+            at += 16
+    for va in trace_entries:  # a function's PACIBSP: the record's return address is its caller
+        if struct.unpack_from("<I", kc, off(va))[0] != PACIBSP:
+            raise RuntimeError(f"no PACIBSP at {va:#x}")
+        code += struct.pack("<4I", 0xA9BF7BF0, enc_bl(at + 4, syms["trace_call"]), 0xA8C17BF0, enc_b(at + 12, va + 4))
+        struct.pack_into("<I", kc, off(va), enc_b(va, at))
+        at += 16
     if len(code) > CAVE_MAX:
         raise RuntimeError(f"EL1-only code is {len(code):#x} bytes, max {CAVE_MAX:#x}")
     kc[off(CAVE_VA):off(CAVE_VA) + len(code)] = code
@@ -129,11 +191,18 @@ def main() -> None:
     ap.add_argument("kc_in", type=Path)
     ap.add_argument("kc_out", type=Path)
     ap.add_argument("--trace", action="store_true", help="record early exceptions and panics (breaks user space)")
+    ap.add_argument("--trace-calls", action="append", default=[], metavar="START:END", type=lambda v: tuple(
+        int(x, 16) for x in v.split(":")), help="with --trace: record every call made from this code")
+    ap.add_argument("--trace-entry", action="append", default=[], metavar="ADDRESS", type=lambda v: int(v, 16),
+                    help="with --trace: record every entry to the function whose PACIBSP is here")
+    ap.add_argument("--trace-last", action="store_true", help="with --trace: keep the last records, not the first")
     a = ap.parse_args()
+    if (a.trace_calls or a.trace_entry or a.trace_last) and not a.trace:
+        ap.error("--trace-calls, --trace-entry and --trace-last need --trace")
     kc = bytearray(a.kc_in.read_bytes())
-    counts = patch(kc, a.trace)
+    counts = patch(kc, a.trace, a.trace_calls, a.trace_last, a.trace_entry)
     a.kc_out.write_bytes(kc)
-    print(f"[EL1-ONLY] {counts['hvc']} HVC and {counts['sysreg']} register sites -> {a.kc_out}")
+    print(f"[EL1-ONLY] {counts['hvc']} + {counts['shim hvc']} HVC and {counts['sysreg']} register sites -> {a.kc_out}")
 
 
 if __name__ == "__main__":
