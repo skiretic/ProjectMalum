@@ -7,6 +7,7 @@ struct part { uint64_t offset, dest, size; };       /* offset from _start */
 struct table {
     uint64_t magic, entry, boot_args, count;
     uint64_t run_s, test, test_s;                   /* seconds from the loader's start; test: RL_TEST_* */
+    uint64_t time;                                  /* Unix time of the build */
     struct part part[8];
 };
 extern const struct table payload __attribute__((visibility("hidden"))); /* appended by pack.py */
@@ -115,6 +116,38 @@ static void start_monitor(void) {
 }
 #endif
 
+/* The value of "macos.time=" in the kernel command line that kexec put in the device tree, or 0. Searches the bytes of
+ * the tree, since nothing else in it looks like that. */
+static uint64_t command_line_time(uint64_t fdt) {
+    static const char key[] = "macos.time=";
+    const uint8_t *p = (const uint8_t *)fdt;
+    if (!fdt || fdt & 7 || *(const uint32_t *)fdt != 0xedfe0dd0) return 0;
+    const uint32_t size = __builtin_bswap32(((const uint32_t *)fdt)[1]);
+    if (size > 0x200000) return 0;
+    for (const uint8_t *const end = p + size - sizeof key; p < end; ++p) {
+        uint32_t n = 0;
+        while (n < sizeof key - 1 && p[n] == key[n]) ++n;
+        if (n < sizeof key - 1) continue;
+        uint64_t v = 0;
+        for (p += n; p < end && *p >= '0' && *p <= '9' && v < 1ULL << 32; ++p) v = v * 10 + (*p - '0');
+        return v;
+    }
+    return 0;
+}
+
+/* The page that stands in for a PL031: ApplePL031RTC reads the time from +0 when it starts. */
+static void set_clock(uint64_t fdt, uint64_t start, uint64_t freq) {
+    uint64_t now, time = command_line_time(fdt);
+    puts_(time ? "[loader] time from the command line: " : "[loader] time of the build: ");
+    if (!time) time = payload.time;
+    __asm__ volatile("isb\n mrs %0, cntvct_el0" : "=r"(now));
+    time += (now - start) / freq;
+    hex(time); put('\n');
+    clean_invalidate(RTC_PA, RTC_SIZE);
+    for (uint64_t i = 0; i < RTC_SIZE; i += 8) *(volatile uint64_t *)(RTC_PA + i) = 0;
+    *(volatile uint32_t *)RTC_PA = (uint32_t)time;
+}
+
 void loader_main(uint64_t base, uint64_t fdt) {
     /* Plain reset, restart without the power key: a hang comes back to Linux with its log. */
     wdt(0x04, (WDT_S * 64) << 5 | 8u); wdt(0x08, 0x1971); wdt(0x00, 0x22000035);
@@ -165,6 +198,7 @@ void loader_main(uint64_t base, uint64_t fdt) {
 #ifdef TRACE_PA
     start_monitor();
 #endif
+    set_clock(fdt, start, freq);
     /* The kernel restarts the watchdog (cave.S) until the run would exceed its limit. */
     if (payload.run_s > WDT_S) {
         FIELD(RL_START) = start;

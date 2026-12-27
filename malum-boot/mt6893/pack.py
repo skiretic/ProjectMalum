@@ -11,6 +11,7 @@ import struct
 import subprocess
 import sys
 import tempfile
+import time
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -139,7 +140,7 @@ def build_loader(t: Target, image_size: int, trace: bool) -> bytes:
                         *([*t.monitor, f"-DTRACE_PA={KC_PA + TRACE_VA - KC_VIRT:#x}UL", f"-DTRACE_SIZE={TRACE_SIZE:#x}UL"]
                           if trace else []),
                         f"-DLOG_PA={LOG_PA:#x}UL", f"-DLOG_SIZE={LOG_SIZE:#x}UL",
-                        f"-DIMAGE_SIZE={image_size:#x}",
+                        f"-DRTC_PA={RTC_PA:#x}UL", f"-DRTC_SIZE={RTC_SIZE:#x}UL", f"-DIMAGE_SIZE={image_size:#x}",
                         "-Wl,--build-id=none,-no-pie,--no-warn-rwx-segments", f"-Wl,-T,{lds}", str(HERE / "loader.S"), str(HERE / "loader.c"),
                         "-o", str(elf)], check=True)
         subprocess.run([prefix + "objcopy", "-O", "binary", str(elf), str(raw)], check=True)
@@ -184,8 +185,8 @@ def main() -> None:
         layout.append((at, dest, len(data)))
         at += (len(data) + 0xFFF) & ~0xFFF
     loader = build_loader(t, at, a.trace)
-    table = struct.pack("<7Q", LOG_MAGIC, KC_PA + KERNEL_ENTRY - KC_VIRT, BA_PA, len(layout),
-                        a.run_limit, TESTS[test], int(test_s or 0))
+    table = struct.pack("<8Q", LOG_MAGIC, KC_PA + KERNEL_ENTRY - KC_VIRT, BA_PA, len(layout),
+                        a.run_limit, TESTS[test], int(test_s or 0), int(time.time()))
     table += b"".join(struct.pack("<3Q", *p) for p in layout)
     if len(loader) + len(table) > head:
         raise SystemExit("the loader is too large")
