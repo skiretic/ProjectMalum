@@ -30,6 +30,7 @@ sys.path.insert(0, str(HERE.parents[1] / "malum-xlate"))
 from inject_el1_shim import CACHE_VA, PL011_BASE_VA, PL011_UART_HOOKS, SHIM_VA, branch_target, enc_b, enc_bl, off
 
 CAVE_VA, CAVE_MAX = 0xFFFFFE0008D9B000, 0x10000  # build_malum_kext.py's add-on slot, empty as built
+EXEC_TEXT = (0xFFFFFE0007FB4000, 0xFFFFFE000A8AC000)  # __TEXT_EXEC of all
 KERNEL_TEXT = (0xFFFFFE0009F00000, 0xFFFFFE000A8AC000)  # com.apple.kernel's part of __TEXT_EXEC
 HVC, SMC, NOP, MOV_X0_0 = 0xD4000002, 0xD4000003, 0xD503201F, 0xD2800000
 PACIBSP = 0xD503237F  # a hint: does nothing on these cores
@@ -86,6 +87,8 @@ PPI_LOOP = ((0xFFFFFE0007FCA0E4, 0x52800214, 0x52800374),  # mov w20, #16 -> #27
 CFLAGS = ("-Os", "-Wall", "-Wextra", "-Werror", "-ffreestanding", "-fno-pic", "-mcpu=cortex-a55", "-mgeneral-regs-only",
           "-mstrict-align", "-ffixed-x18", "-fno-stack-protector", "-fno-builtin", "-fno-tree-loop-distribute-patterns",
           "-fno-asynchronous-unwind-tables", "-fno-jump-tables")
+TLBI_IS, TLBI_IS_MASK, DSB_ISH = 0xD5088300, 0xFFFFFF00, 0xD5033B9F  # TLBI <op>IS, Xt
+EXPECTED_TLBI = 21
 UART_NAMES = {"malum_dw8250_rd0": "ramlog_rd0", "malum_dw8250_rr0": "ramlog_rr0", "malum_dw8250_td0": "ramlog_td0",
               "malum_dw8250_tr0": "ramlog_tr0", "malum_dw8250_init": "ramlog_init"}
 
@@ -135,7 +138,7 @@ def trace_symbols(kc: bytearray) -> dict[str, int]:
 
 
 def patch(kc: bytearray, trace: bool = False, trace_calls: Sequence[tuple[int, int]] = (),
-          trace_last: bool = False, trace_entries: Sequence[int] = ()) -> dict[str, int]:
+          trace_last: bool = False, trace_entries: Sequence[int] = (), repeat_tlbi: bool = False) -> dict[str, int]:
     for va in (PROC_SELFPID_VA, PROC_SELFNAME_VA):
         if struct.unpack_from("<I", kc, off(va))[0] != PACIBSP:
             raise RuntimeError(f"unexpected instruction at {va:#x}")
@@ -220,6 +223,16 @@ def patch(kc: bytearray, trace: bool = False, trace_calls: Sequence[tuple[int, i
         code += struct.pack("<4I", 0xA9BF7BF0, enc_bl(at + 4, syms["trace_call"]), 0xA8C17BF0, enc_b(at + 12, va + 4))
         struct.pack_into("<I", kc, off(va), enc_b(va, at))
         at += 16
+    if repeat_tlbi:  # after everything else, over all executable code of the kernel and the kexts
+        lo, hi = EXEC_TEXT
+        words = struct.unpack_from(f"<{(hi - lo) // 4}I", kc, off(lo))
+        sites = [(lo + i * 4, w) for i, w in enumerate(words) if w & TLBI_IS_MASK == TLBI_IS]
+        if len(sites) != EXPECTED_TLBI:
+            raise RuntimeError(f"expected {EXPECTED_TLBI} broadcast TLBI, found {len(sites)}")
+        for va, insn in sites:
+            code += struct.pack("<4I", insn, DSB_ISH, insn, enc_b(at + 12, va + 4))
+            struct.pack_into("<I", kc, off(va), enc_b(va, at))
+            at += 16
     if len(code) > CAVE_MAX:
         raise RuntimeError(f"EL1-only code is {len(code):#x} bytes, max {CAVE_MAX:#x}")
     kc[off(CAVE_VA):off(CAVE_VA) + len(code)] = code
@@ -236,11 +249,13 @@ def main() -> None:
     ap.add_argument("--trace-entry", action="append", default=[], metavar="ADDRESS", type=lambda v: int(v, 16),
                     help="with --trace: record every entry to the function whose PACIBSP is here")
     ap.add_argument("--trace-last", action="store_true", help="with --trace: keep the last records, not the first")
+    ap.add_argument("--repeat-tlbi", action="store_true",
+                    help="for the Cortex-A78 cores: do every broadcast TLB invalidation twice (Arm erratum 4193791)")
     a = ap.parse_args()
     if (a.trace_calls or a.trace_entry or a.trace_last) and not a.trace:
         ap.error("--trace-calls, --trace-entry and --trace-last need --trace")
     kc = bytearray(a.kc_in.read_bytes())
-    counts = patch(kc, a.trace, a.trace_calls, a.trace_last, a.trace_entry)
+    counts = patch(kc, a.trace, a.trace_calls, a.trace_last, a.trace_entry, a.repeat_tlbi)
     a.kc_out.write_bytes(kc)
     print(f"[EL1-ONLY] {counts['hvc']} + {counts['shim hvc']} HVC and {counts['sysreg']} register sites -> {a.kc_out}")
 

@@ -55,7 +55,8 @@ how the firmware left it, turns off the private interrupts that Linux had enable
 the kernel's entry. `read_log.py` prints the record of each core, how far it got and how many threads it has switched.
 
 The kernel has one scheduler for all cores and does not know that they differ: `cluster-type` in the device tree is
-left out, and a thread can land on a slow or a fast core.
+left out, and a thread can land on a slow or a fast core. The A78 needs broadcast TLB invalidations done twice (Arm
+erratum 4193791): build with `el1_only.py --repeat-tlbi` before using cores 4 to 7.
 
 A small processor (MCUPM) sets clocks and voltages. Linux gives it a table and then only writes a row number for each
 cluster; both stay over kexec. `pack.py --mhz A55[,A78[,PRIME]]`, or `macos.mhz=`, asks for the fastest row that is not above
