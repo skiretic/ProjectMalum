@@ -27,7 +27,7 @@ inline constexpr uint32_t kAllConnections24 = 0x048u, kAllConnections24b = 0x994
 inline constexpr uint32_t kDl1Format = 0x04Cu;
 inline constexpr uint32_t kDl1FormatMask = 0x0F000113u, kDl1FormatValue = 10u << 24; /* 48 kHz, stereo */
 /* The ring has 24 bits at the top of a 32-bit word. Two settings fit: 24 bits at the top, or a 32-bit sample. Which one
- * DL1 plays without noise is not known yet. */
+ * DL1 plays: Linux uses the second, and that was heard on the handheld (12-27). With the first nothing was heard. */
 inline constexpr uint32_t kDl1WordTop = 0x11u, kDl1Word32 = 0x02u;
 inline constexpr uint32_t kDl1StartHigh = 0x050u, kDl1Start = 0x054u, kDl1EndHigh = 0x060u, kDl1End = 0x064u;
 inline constexpr uint32_t kDl1Position = 0x05Cu;

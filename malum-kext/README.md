@@ -342,6 +342,10 @@ can come any more, three rounds of plugging, `8` the speakers, quiet and then at
 before was right and the user says "clean" with the plug. In `1` to `3`, `6` and `7` a plug that is not seen for 6 s gets a new set-up of the detection; in the
 rounds at the end of `7` only after 14 s, and the step then counts as failed. Use `malum_audio_jack=2` with 1 to 3, 6 and 7, so that the speakers stay off
 whatever the detection says, and `malum_audio_cap=2000` with 3, 6, 7 and the first run of 4. The tones are 480 Hz, at most `malum_audio_cap`, and pass the limits above.
+`9` asks one question: is anything heard? With `malum_audio_jack=2 malum_audio_cap=8000` a tone comes for 20 s each at a quarter of the limit, half and all of it, and who
+hears it pulls the plug out; then left, right and both, no louder than that. During every tone except the short beeps the test compares the peak at the front end's monitors, before and
+after the gain, with what it should be, and sees whether samples arrive in the codec. A tone without this proof is not ok; one that is louder ends the sound and the run. Nothing in
+the chip shows what comes out of the jack. During the first tone it also logs every register of the path beside the value that Linux had, and at the end of `9` it measures the other word setting.
 `mt6893_audio_steps.hpp` has the steps.
 
 **The timer.** CoreAudio, AudioToolbox and seven more of Apple's audio libraries are built for a 24 MHz timer, as in all of Apple's machines, and do not
@@ -418,8 +422,8 @@ nothing outside macOS's partition changed, `ufs_power_cut.py` makes from a log o
 | `malum_pci` | `0` | `1`: the PCIe bridge is the machine's own, not the one emulated for USB. `pack.py --target qemu-disk` sets it. |
 | `malum_audio` | `0` | `1`: the device's speakers, headphones and microphone, only with `pack.py --speaker-tuning` and `malum_safety=1`. Never tried on the device. |
 | `malum_audio_jack` | `1` | For tests of the plug detection. `2`: changes of its registers are logged with their time while something plays, and the speakers never go on. `0`: it is not used, and **the speakers play even with headphones plugged in**. |
-| `malum_audio_test` | `0` | `1` to `8`: the hands-on test instead of the audio device, with `malum_audio=1`, or `malum_audio_sim=1` to look at its text only. See below. |
-| `malum_audio_word` | `1` | How the front end reads the ring: `1` 24 bits at the top of a word, `2` 32 bits. Which one is right is not known yet. |
+| `malum_audio_test` | `0` | `1` to `9`: the hands-on test instead of the audio device, with `malum_audio=1`, or `malum_audio_sim=1` to look at its text only. See below. |
+| `malum_audio_word` | `2` | How the front end reads the ring: `1` 24 bits at the top of a word, `2` 32 bits, as Linux does on the handheld, where that was heard. |
 | `malum_audio_sim` | `0` | `1`: the speakers and the microphone appear, simulated. |
 | `malum_audio_cap` | `8000` | A lower limit for the speakers, out of 65536 of full scale. It cannot be raised. |
 | `malum_clock24` | `0` | `1`: Apple's audio libraries get the machine's timer frequency instead of 24 MHz. Audio needs it on the device. |

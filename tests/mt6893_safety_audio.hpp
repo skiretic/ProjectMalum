@@ -22,6 +22,8 @@ static void fresh_audio(const char *args, const std::string &property) {
     std::construct_at(&hw::g_path, hw::g_kernel, hw::g_front);
     std::construct_at(&hw::g_capture, hw::g_kernel, hw::g_front);
     hw::g_kernel.jack = mt6893_audio::jack::Mode::Follow;
+    hw::g_kernel.word = mt6893_audio::kDl1Word32;
+    hw::g_kernel.other_word = false;
     model::g_jack = mt6893_audio::jack::SimChip();
     hw::g_taken = 0u;
     hw::g_open = hw::g_microphone = hw::g_ended = false;
@@ -109,8 +111,8 @@ static void audio_driver() {
     CHECK(!hw::tick(kOut) && model::reg(model::kAfe + 0x10Cu) == 0u && off());
     CHECK(!hw::start(kOut, kPhys, kRing) || (hw::tick(kOut), model::reg(model::kAfe + 0x10Cu) == 0u));
     /* An emergency, long before the halt: the next start fails. */
-    fresh("malum_audio_word=2");
-    CHECK(hw::open() && hw::start(kOut, kPhys, kRing) && (model::reg(model::kAfe + 0x4Cu) & 0x13u) == 2u);
+    fresh("malum_audio_word=1");
+    CHECK(hw::open() && hw::start(kOut, kPhys, kRing) && (model::reg(model::kAfe + 0x4Cu) & 0x13u) == 0x11u);
     CHECK(safety::amplifiers_off(200u, true) && off());
     hw::stop(kOut);
     CHECK(!hw::start(kOut, kPhys, kRing) && off() && logged("an amplifier did not take its settings"));
@@ -148,7 +150,7 @@ static void audio_test() {
     const std::string property(reinterpret_cast<const char *>(settings), sizeof(settings));
     const uint32_t left = 7u << 16 | 0x58u << 8 | 1u, right = 7u << 16 | 0x5Au << 8 | 1u;
     constexpr const char *kJack = "malum_audio_jack=2";
-    constexpr const char *kArgs[test::kTests] = {kJack, kJack, kJack, "", "", kJack, kJack, ""};
+    constexpr const char *kArgs[test::kTests] = {kJack, kJack, kJack, "", "", kJack, kJack, "", kJack};
     using mt6893_audio::jack::SimChip;
     /* Every test, and those of the jack again on other chips. */
     for (uint32_t run = 0u; run < SimChip::kKinds * test::kTests; ++run) {
@@ -160,11 +162,14 @@ static void audio_test() {
         const bool stuck = kind == SimChip::Kind::Stuck || kind == SimChip::Kind::Blind;
         if (kind != SimChip::Kind::AsSeen && number != 1u && number != 2u && number != 4u && number < 7u)
             continue;
+        if (stuck && number == 9u) continue; /* the listener's answer is a plug that is seen */
         const bool speakers = number == 4u || number == 8u, hangs = number == 6u || (number == 7u && !stuck);
         fresh_audio(kArgs[number - 1u], property);
         model::g_jack = SimChip(number == 2u, kind);
         CHECK(hw::open());
         uint32_t spoke = 0u, before = 0u;
+        std::string text;
+        uint64_t since = 0u;
         test::Guard watch;
         test::g_sounds = test::g_silenced = false;
         model::g_nap = [&] {
@@ -173,7 +178,11 @@ static void audio_test() {
             const size_t at = model::g_log.rfind("AUDIO TEST step ");
             const std::string now =
                 at == std::string::npos ? "" : model::g_log.substr(at, model::g_log.find('\n', at) - at);
-            const auto wanted = test::asked_for(now.c_str(), "");
+            if (now != text) text = now, since = model::g_now_us;
+            const bool listens = now.find("IF YOU HEAR") != std::string::npos; /* two seconds */
+            const auto wanted = listens && model::g_now_us - since < 2000000u
+                                    ? mt6893_audio::jack::State::Unknown
+                                    : test::asked_for(now.c_str(), "");
             if (wanted != mt6893_audio::jack::State::Unknown &&
                 wanted != mt6893_audio::jack::State(model::g_jack.plugged()))
                 model::g_jack.plug(wanted == mt6893_audio::jack::State::Plugged);
@@ -183,7 +192,7 @@ static void audio_test() {
             CHECK(gain <= 8000u && (!test::g_silenced || gain == 0u));
             if (!test::g_silenced) (void)test::guard_turn(watch);
         };
-        test::g_test = number, test::g_real = true, test::g_cap = 2000u;
+        test::g_test = number, test::g_real = true, test::g_cap = number == 9u ? 8000u : 2000u;
         test::run<test::Real>();
         model::g_nap = nullptr;
         CHECK(logged("steps ok") && (model::g_log.find("NOT OK") == std::string::npos) != stuck);
@@ -194,6 +203,11 @@ static void audio_test() {
         CHECK(!stuck || number != 1u ||
               logged(kind == SimChip::Kind::Stuck ? "7 of 12 steps ok" : "4 of 12 steps ok"));
         CHECK(stuck || number != 7u || logged("25 of 25 steps ok"));
+        CHECK(stuck || number != 9u ||
+              (logged("17 of 17 steps ok") && logged("HEARD at 2000 of 65536") &&
+               logged("that was the other word setting: the front end reads something else") &&
+               logged("AUDIO TEST REGISTER: codec 2588 = 3aff, in Linux 3aff") &&
+               logged("AUDIO TEST REGISTER: front end 10c = 1f400000, in Linux")));
         /* The end of the log alone tells what the detection did: the middle is lost on the device. */
         const std::string end = model::g_log.substr(model::g_log.rfind("steps ok"));
         const auto told = [&](const char *what) { return end.find(what) != std::string::npos; };

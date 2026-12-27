@@ -56,7 +56,7 @@ struct Kernel {
     bool amplifiers_ready() noexcept { return mt6893_safety::amplifiers_confirmed(); }
     bool amplifiers_off() noexcept { return mt6893_safety::amplifiers_off(200u, false); }
     const uint8_t *tuning() noexcept { return have_tuning ? settings : nullptr; }
-    uint32_t word_mode() noexcept { return word; }
+    uint32_t word_mode() noexcept { return other_word ? word ^ (kDl1WordTop ^ kDl1Word32) : word; }
     jack::Mode jack_mode() noexcept { return jack; }
     bool ending() const noexcept;
     void wait_us(uint32_t us) noexcept {
@@ -83,7 +83,8 @@ struct Kernel {
     uint8_t settings[mt6893_i2c::kTuningBytes] = {};
     bool have_tuning = false;
     bool muted = false; /* atomic, for good */
-    uint32_t word = kDl1WordTop;
+    uint32_t word = kDl1Word32;
+    bool other_word = false;
     jack::Mode jack = jack::Mode::Follow;
 };
 
@@ -179,8 +180,8 @@ bool open() noexcept {
         return false;
     }
     uint32_t word = 1u;
-    if (kpi_PE_parse_boot_argn("malum_audio_word", &word, sizeof(word)) && word == 2u)
-        g_kernel.word = kDl1Word32;
+    if (kpi_PE_parse_boot_argn("malum_audio_word", &word, sizeof(word)) && word == 1u)
+        g_kernel.word = kDl1WordTop;
     uint32_t mode = 1u;
     if (kpi_PE_parse_boot_argn("malum_audio_jack", &mode, sizeof(mode)) && mode <= 2u)
         g_kernel.jack = static_cast<jack::Mode>(mode);
@@ -253,6 +254,21 @@ bool look_at_jack() noexcept {
     if (!g_open || __atomic_load_n(&g_ended, __ATOMIC_ACQUIRE)) return false;
     g_path.look_at_jack();
     return true;
+}
+
+bool reading(Reading &r) noexcept {
+    Turn turn;
+    return g_path.reading(r);
+}
+
+bool snapshot(Snapshot &s) noexcept {
+    Turn turn;
+    return g_path.snapshot(s);
+}
+
+void other_word(bool other) noexcept {
+    Turn turn;
+    g_kernel.other_word = other;
 }
 
 jack::Notes &jack_notes() noexcept {

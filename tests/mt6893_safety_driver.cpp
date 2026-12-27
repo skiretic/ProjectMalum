@@ -175,6 +175,15 @@ void i2c_start(uint32_t bus, uint64_t i2c, uint64_t dma) {
     reg(i2c + 0x0Cu) |= 1u;
 }
 
+/* What DL1 reads from the ring now, with the word setting that Linux uses; with the other, nothing. */
+int32_t playing(uint32_t side) {
+    const uint64_t at = uint64_t{reg(kAfe + 0x50u)} << 32 | read(kAfe + 0x5Cu);
+    int32_t word = 0;
+    if ((reg(kAfe + 0x4Cu) & 0x13u) == 2u && at >= kRam && at + 8u <= kRam + sizeof(g_ram))
+        std::memcpy(&word, g_ram + (at - kRam) + 4u * side, sizeof(word));
+    return word;
+}
+
 uint32_t read(uint64_t pa) {
     if (pa >= kPwm && pa < kPwm + 0x1000u) CHECK(!stopped(FAN_GATE_STATUS, FAN_GATE_BITS));
     for (const uint64_t base : {safety::kLvtsCpuPhys, safety::kLvtsSocPhys}) {
@@ -224,6 +233,10 @@ uint32_t read(uint64_t pa) {
         const bool runs = (reg(kAfe + 0x10u) & 0x11u) == 0x11u && (reg(kAfe) & 0x06000004u) == 0u;
         return runs ? start + static_cast<uint32_t>(g_now_us * 48u / 1000u * 8u % size) : 0u;
     }
+    if (pa == kAfe + 0xBC8u) return static_cast<uint32_t>(playing(0u));
+    if (pa == kAfe + 0xBC4u) return static_cast<uint32_t>(playing(1u));
+    if (pa == kAfe + 0xC64u)
+        return static_cast<uint32_t>(int64_t{playing(0u)} * (reg(kAfe + 0x10Cu) >> 16) >> 24) & 0xFFFFFFFu;
     if (pa == kWrap + 0xCA8u) return 1u << 15 | (g_pmic_dead ? 2u : g_wait_value) << 1;
     return reg(pa);
 }
@@ -248,6 +261,8 @@ void pmic_command(uint32_t command) {
         return;
     }
     g_pmic[0x0D8Au] = static_cast<uint16_t>(g_current);
+    if (r == 0x23C6u)
+        g_pmic[r] = static_cast<uint16_t>((playing(0u) >> 19 & 0xFF) | (playing(1u) >> 19 & 0xFF) << 8);
     reg(kWrap + 0xC94u) = g_jack.read(static_cast<uint16_t>(r), g_pmic[r]);
     g_wait_value = 6u;
 }
