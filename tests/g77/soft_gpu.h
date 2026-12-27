@@ -29,7 +29,7 @@ struct SoftGpu : Model {
     nx_program *find(u64 descriptor); // of a shader program: its NIR lies behind it (mfv9_private.h)
     unsigned as_ = 0;
 
-    struct Primitive { u64 dcd, packet[3]; u32 x0, y0, x1, y1; bool varyings; };
+    struct Primitive { u64 dcd, packet[3]; u32 x0, y0, x1, y1; bool varyings; u32 stride; };
     std::map<u64, std::vector<Primitive>> lists; // by the number put into the tiler context
     u64 next_list = 1;
 

@@ -126,6 +126,8 @@ enum { G77_FRAMEBUFFER_WORDS = 32, G77_TARGET_WORDS = 16, G77_TILE_BYTES = 4096 
 enum {
     G77_INTERNAL_RGBA8 = 1,
     G77_INTERNAL_RGB10A2 = 2,
+    G77_INTERNAL_R16F = 16,
+    G77_INTERNAL_RG16F = 17,
     G77_INTERNAL_RGBA16F = 18,
     G77_INTERNAL_RAW8 = 32,
     G77_INTERNAL_RAW32 = 34
@@ -184,6 +186,7 @@ static inline g77_u32 g77_framebuffer(g77_u32 *w, const struct g77_framebuffer *
     g77_bits(w, 10, 16, 16, f->y1);
     g77_bits(w, 11, 6, 3, 2); /* tie break */
     g77_bits(w, 11, 9, 4, g77_log2(tile));
+    g77_bits(w, 11, 14, 1, 1); /* first vertex provokes, as for the tiler */
     g77_bits(w, 11, 19, 4, f->target_count - 1);
     g77_bits(w, 11, 24, 8, (tile * bytes + 1023) >> 10);
     g77_bits(w, 12, 16, 2, 1); /* 24-bit depth in the tile buffer; no surface */
@@ -287,6 +290,10 @@ static inline void g77_attribute(g77_u32 *w, unsigned format, unsigned offset, u
     g77_bits(w, 3, 0, 32, index);
     g77_bits(w, 4, 0, 32, stride);
 }
+static inline void g77_attribute_per_instance(g77_u32 *w) {
+    w[0] &= ~(1u << 8);
+    g77_bits(w, 1, 6, 2, 1);
+}
 /* pixel formats: index << 12 | component order */
 #define G77_FORMAT_RGBA8 (187u << 12)
 #define G77_FORMAT_BGRA8 (187u << 12 | 4)
@@ -318,7 +325,7 @@ static inline void g77_plane_linear(g77_u32 *w, g77_u64 address, unsigned row_st
     g77_addr(w, 2, address);
     g77_bits(w, 4, 0, 32, row_stride);
 }
-enum { G77_WRAP_REPEAT = 8, G77_WRAP_CLAMP = 9 };
+enum { G77_WRAP_REPEAT = 8, G77_WRAP_CLAMP = 9, G77_WRAP_BORDER = 11, G77_WRAP_MIRROR = 12, G77_WRAP_MIRROR_ONCE = 13 };
 static inline void g77_sampler(g77_u32 *w, unsigned wrap, int linear, int normalized) {
     g77_bits(w, 0, 0, 4, 1);
     g77_bits(w, 0, 8, 4, wrap);
@@ -329,6 +336,18 @@ static inline void g77_sampler(g77_u32 *w, unsigned wrap, int linear, int normal
     g77_bits(w, 0, 25, 1, normalized != 0);
     g77_bits(w, 0, 26, 1, 1);
     g77_bits(w, 0, 27, 2, linear ? 0 : 3);
+}
+
+/* coordinates 0..1. border: white or black, opaque or transparent */
+static inline void g77_sampler_state(g77_u32 *w, unsigned wrap_s, unsigned wrap_t, int min_linear, int mag_linear,
+                                     int white, int opaque) {
+    g77_sampler(w, wrap_s, 1, 1);
+    g77_bits(w, 0, 12, 4, 0);
+    w[0] = (w[0] & ~(0xfffu << 8)) | G77_WRAP_CLAMP << 8 | wrap_t << 12 | wrap_s << 16;
+    g77_bits(w, 0, 27, 1, !min_linear);
+    g77_bits(w, 0, 28, 1, !mag_linear);
+    if (white) g77_float(w, 4, 1.0f), g77_float(w, 5, 1.0f), g77_float(w, 6, 1.0f);
+    if (opaque) g77_float(w, 7, 1.0f);
 }
 
 /* ---- blending: 16 bytes per target. Equations: rgb | alpha << 12 | write mask << 28 ------------------ */
@@ -372,6 +391,8 @@ struct g77_draw {
     unsigned targets; /* blend descriptors */
     int opaque;       /* hides what is below it: earlier pixels may be killed */
     int discards;
+    int restart;               /* the highest index starts a new strip */
+    int cull_front, cull_back, front_ccw;
     struct g77_shader_env position, varying, fragment;
 };
 static inline void g77_malloc_vertex(g77_u32 *job, const struct g77_draw *d) {
@@ -381,6 +402,7 @@ static inline void g77_malloc_vertex(g77_u32 *job, const struct g77_draw *d) {
     g77_bits(job, 8, 15, 1, 1); /* may rotate primitives */
     g77_bits(job, 8, 16, 2, 3); /* near and far clipping */
     g77_bits(job, 8, 18, 1, varying);
+    g77_bits(job, 8, 19, 1, d->restart && d->index_type);
     g77_bits(job, 9, 0, 32, d->index_type ? (g77_u32)d->base_vertex : d->first);
     g77_bits(job, 11, 0, 32, d->vertices);
     g77_bits(job, 12, 0, 32, d->instances);
@@ -399,6 +421,9 @@ static inline void g77_malloc_vertex(g77_u32 *job, const struct g77_draw *d) {
     g77_bits(w, 0, 1, 1, 1);
     g77_bits(w, 0, 2, 2, 2); /* the depth test always passes and writes nothing: early or late, */
     g77_bits(w, 0, 4, 2, 2); /* as the hardware likes (weak early) */
+    g77_bits(w, 0, 16, 1, d->front_ccw);
+    g77_bits(w, 0, 17, 1, d->cull_front);
+    g77_bits(w, 0, 18, 1, d->cull_back);
     g77_bits(w, 0, 20, 1, d->discards != 0);
     g77_bits(w, 1, 0, 16, 0xffff);
     g77_bits(w, 1, 16, 8, (1u << d->targets) - 1);

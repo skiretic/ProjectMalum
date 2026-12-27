@@ -66,6 +66,28 @@ static int rp_bind_stage(struct mfrp_pass *ps, const struct mfrp_pipeline *p, co
     return 1;
 }
 
+#ifdef MALUM_G77_METAL
+static bool rp_is_attachment(const struct mfrp_pass *ps, const struct mfcs_texture *bt);
+static const struct mf_surface *rp_texture(struct mfrp_pass *ps, const struct mfcs_texture *bt, enum mf_format mf,
+                                           struct mf_surface *out, char *err, size_t err_size) {
+    if (!mf_format_cpp(mf) || rp_is_attachment(ps, bt)) {
+        snprintf(err, err_size, "a texture of format %u%s", bt->pixel_format,
+                 rp_is_attachment(ps, bt) ? " that is a target of the pass, read at other pixels" : "");
+        return NULL;
+    }
+    struct mf_bo *bo =
+        rp_wrap_use(ps, bt->handle, bt->va, tex_byte_span(bt), bt->gpu_clean != 0, true, bt->owned_bo, false);
+    if (!bo) {
+        snprintf(err, err_size, "out of memory");
+        return NULL;
+    }
+    if (bt->surface_id) bo->surface_id = bt->surface_id;
+    if (bt->alias) bo->alias = bt->alias;
+    mf_surface_init_raster(out, bo, bt->offset, bt->width, bt->height, bt->pitch, mf);
+    return out;
+}
+#endif
+
 static const struct mf_surface *rp_shadow(struct mfrp_pass *ps, const struct mfcs_texture *bt,
                                           enum mf_format mf, char *err, size_t err_size) {
     const uint32_t lvls = bt->levels > 1 ? bt->levels : 1;
@@ -439,6 +461,9 @@ static int rp_draw(struct mfrp_pass *ps, const struct mfrp_draw_state *st, const
     memset(&key, 0, sizeof(key));
     const uint32_t self_reads = mfrp_self_read_mask(ps, st);
     key.raster_fragment_mask = (st->raster_fragment_mask | self_reads) & p->fs.tex_mask;
+#ifdef MALUM_G77_METAL
+    key.raster_fragment_mask |= rp_not_sampled(p, &st->fs);
+#endif
     if (!rp_stage_key(p, &p->vs, &st->vs, key.vertex.format, key.vertex.swizzle, key.vertex.sampler, "vertex",
                       err, err_size) ||
         !rp_stage_key(p, &p->fs, &st->fs, key.fs_tex, key.fs_swz, key.fs_smp, "fragment", err, err_size))
@@ -551,6 +576,9 @@ static int rp_draw(struct mfrp_pass *ps, const struct mfrp_draw_state *st, const
         if (f && tmu_format(f, &mf, sw, &is32) && !is32) copied |= 1u << t;
     }
     copied &= p->fs.tmu_tex_mask & ~key.raster_fragment_mask;
+#ifdef MALUM_G77_METAL
+    copied = 0;
+#endif
     if (!rp_bind_stage(ps, p, &p->vs, &st->vs, 0, RP_UBO_VS_TEX, 0, ubos, offs, "vertex", err, err_size) ||
         !rp_bind_stage(ps, p, &p->fs, &st->fs, RP_UBO_FS_BUF, RP_UBO_FS_TEX, copied, ubos, offs, "fragment",
                        err, err_size))
@@ -755,6 +783,9 @@ static int rp_draw(struct mfrp_pass *ps, const struct mfrp_draw_state *st, const
                 goto out_free;
         }
     }
+#ifdef MALUM_G77_METAL
+    struct mf_surface direct[MFCS_MAX_TEXTURES]; /* until mf_job_draw() */
+#endif
     for (uint32_t u = 0; u < v->nunits; u++) {
         const struct rp_unit *un = &v->units[u];
         const struct mfcs_texture *bt = &st->fs.textures[un->tex];
@@ -779,7 +810,11 @@ static int rp_draw(struct mfrp_pass *ps, const struct mfrp_draw_state *st, const
         if (!p->fs.read_only) bt_eff.owned_bo = 0;
         if (un->smp != 0xff && (!sk || sk->mip == 0) && bt_eff.levels > 1) bt_eff.levels = 1;
         const uint32_t copies = ps->nshadow;
+#ifdef MALUM_G77_METAL
+        tb->surface = rp_texture(ps, &bt_eff, mf, &direct[u], err, err_size);
+#else
         tb->surface = rp_shadow(ps, &bt_eff, mf, err, err_size);
+#endif
         if (!tb->surface) goto out_free;
         if (g_log)
             logf_("mfrp:   unit %u reads va 0x%x+%u, %u level(s), gen %llu, mip %d: %s", u, bt->va,

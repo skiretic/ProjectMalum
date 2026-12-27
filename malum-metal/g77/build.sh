@@ -42,17 +42,20 @@ P="$B/src/panfrost"
 LIBS=("$P"/genxml/libpan*.a $(find "$P" -name "*disasm*.a") "$P"/{lib/libpan-arch-v9.a,lib/libpan-format-v9.a,model/libpanfrost_model_lib.a,shared/libpanfrost_shared.a}
   "$P"/compiler/libpanfrost_compiler.a "$P"/compiler/bifrost/libpanfrost_bifrost.a "$P"/compiler/midgard/libpanfrost_midgard.a
   "$B"/src/compiler/nir/libnir.a "$B"/src/compiler/libcompiler.a "$B"/src/util/libmesa_util.a "$B"/src/util/blake3/libblake3.a "$B"/src/c11/impl/libmesa_util_c11.a)
+# names what makes the shaders: a cache on disk is only good for the same (mfv9_cache.c)
+COMPILER="$({ shasum "${LIBS[@]}" "$G"/*.[ch] "$ROOT"/malum-air2v3d/runtime/*.[ch]* "$ROOT"/malum-air2v3d/runtime/mfcs/* \
+  | cut -d' ' -f1; "${LLVM_CONFIG:-/opt/homebrew/opt/llvm/bin/llvm-config}" --version; } | shasum | cut -c1-32)"
 objects() { local f; for f; do echo "$O/obj/$f.o"; done; }
 link() { local out="$O/$1"; shift; clang++ -arch arm64 $SAN -o "$out" "$@" -lz -lexpat -Wl,-dead_strip; }
 
-BACKEND=(mfv9_shader mfv9_compute mfv9_render mfv9_job mfv9_device mfv9_present air2mali v3d_device iokit mfws pan_blend offline)
+BACKEND=(mfv9_cache mfv9_shader mfv9_compute mfv9_render mfv9_job mfv9_device mfv9_present air2mali v3d_device iokit mfws pan_blend offline)
 GPU=(nir_exec soft_gpu iokit_host g77_jm g77_service)
 backend() { # options
-  local f SAN="$SAN $*"
-  for f in shader compute render job device present; do cc mfv9_$f "$G/mfv9_$f.c" $SAN $WARN; done
+  local f SAN="$SAN $* -DMFV9_COMPILER_ID='\"$COMPILER\"'"
+  for f in cache shader compute render job device present; do cc mfv9_$f "$G/mfv9_$f.c" $SAN $WARN; done
   cc air2mali "$G/air2mali.c" $SAN $WARN -Wno-unused-function
-  # buffers and statistics are the V3D device's; its two functions for the chip itself are ours
-  cc v3d_device "$MM/v3d/mfv3d_device.c" $SAN -w -Dmf_device_init=mf_v3d_device_init -Dmf_device_finish=mf_v3d_device_finish
+  # buffers and statistics are the V3D device's
+  cc v3d_device "$MM/v3d/mfv3d_device.c" $SAN -w -DMALUM_G77_METAL
   cc iokit "$MM/v3d/mfv3d_iokit.c" $SAN -w -DMALUM_G77_METAL
   cc offline "$MM/v3d/mfv3d_offline.c" $SAN -w
   cc mfws "$MM/compositor/mfws.c" $SAN -w
@@ -70,7 +73,7 @@ air() { # options: Metal functions from AIR, and the LLVM that reads them
   AIR_LIBS=("-L$("$LLVM_CONFIG" --libdir)" $("$LLVM_CONFIG" --link-static --libs core bitreader ipo instcombine scalaropts transformutils analysis target))
 }
 AIR=(air2nir air_stitch air_reflect mfcs mfcs_zstd_stubs air2nir_passes)
-[ $# -gt 0 ] || set -- desc jm service compositor frame
+[ $# -gt 0 ] || set -- desc cache health jm service compositor frame
 done_backend=
 for t; do
   case $t in
@@ -80,13 +83,17 @@ for t; do
     FLAGS=(-O2 -mcpu=cortex-a76 -mmacosx-version-min=15.0 -isysroot "$(xcrun --sdk macosx --show-sdk-path)" -DNDEBUG
            "-DMALUM_GRAPHICS_DIAGNOSTICS=${MALUM_GRAPHICS_DIAGNOSTICS:-0}" -Wno-macro-redefined -fno-math-errno -fno-trapping-math -fno-common)
     SAN= backend "${FLAGS[@]}"
-    cc no_air "$G/no_air.c" $WARN "${FLAGS[@]}"
-    rm -f "$O/libg77.a"; ar rcs "$O/libg77.a" $(objects "${BACKEND[@]}" no_air)
+    air "${FLAGS[@]}"
+    rm -f "$O/libg77.a"; ar rcs "$O/libg77.a" $(objects "${BACKEND[@]}")
     for f in "${LIBS[@]}"; do case "$f" in */genxml/*) ;; *) echo "$f" ;; esac; done > "$O/plugin.libs" ;; # not the job decoder
   qemu)
     SAN= cc nir_exec_fast "$T/nir_exec.c" -Wall -Wno-gnu-variable-sized-type-not-at-end -O3
     SAN= cxx soft_gpu_fast "$T/soft_gpu.cpp" -O3; SAN= cxx qemu_gpu "$T/qemu_gpu.cpp"
     SAN= link qemu_gpu $(objects nir_exec_fast soft_gpu_fast qemu_gpu) "${LIBS[@]}" ;;
+  cache)
+    cc mfv9_cache "$G/mfv9_cache.c" $SAN $WARN "-DMFV9_COMPILER_ID='\"$COMPILER\"'"; cc cache_test "$T/cache_test.c" $SAN $WARN
+    link cache $(objects mfv9_cache cache_test) "${LIBS[@]}" ;;
+  health) cc health_test "$T/health_test.c" $SAN $WARN; link health $(objects health_test) ;;
   jm) cxx g77_jm "$K/g77_jm.cpp"; cxx jm_test "$T/jm_test.cpp"; link jm $(objects g77_jm jm_test) ;;
   service)
     simulator; cxx service_test "$T/service_test.cpp"

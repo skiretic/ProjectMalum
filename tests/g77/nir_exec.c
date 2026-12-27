@@ -8,6 +8,7 @@
 #include "compiler/nir/nir_constant_expressions.h"
 #include "compiler/nir/nir_serialize.h"
 #include "panfrost/compiler/pan_compiler.h"
+#include "panfrost/compiler/pan_nir.h"
 #include "util/blob.h"
 #include "util/ralloc.h"
 
@@ -167,10 +168,10 @@ static void intrinsic(struct run *r, nir_intrinsic_instr *in, uint32_t mask) {
             }
         }
         break;
-    case nir_intrinsic_load_raw_vertex_id: FOR_LANES(mask) put(r, &in->def, l, &e->vertex[l]); break;
+    case nir_intrinsic_load_raw_vertex_id: case nir_intrinsic_load_vertex_id: FOR_LANES(mask) put(r, &in->def, l, &e->vertex[l]); break;
     case nir_intrinsic_load_instance_id: FOR_LANES(mask) put(r, &in->def, l, &e->instance[l]); break;
     case nir_intrinsic_load_shader_output_pan: FOR_LANES(mask) put(r, &in->def, l, &e->outputs); break;
-    case nir_intrinsic_load_idvs_output_buf_index_pan: FOR_LANES(mask) put(r, &in->def, l, &e->vertex[l]); break;
+    case nir_intrinsic_load_idvs_output_buf_index_pan: FOR_LANES(mask) put(r, &in->def, l, &e->packet[l]); break;
     case nir_intrinsic_load_attr_pan:
         FOR_LANES(mask) {
             if (!e->attribute(e->ctx, u32(r, in->src[2], 0, l), u32(r, in->src[0], 0, l), u32(r, in->src[1], 0, l), w))
@@ -209,15 +210,34 @@ static void intrinsic(struct run *r, nir_intrinsic_instr *in, uint32_t mask) {
             *val(r, &in->def, c, l) = v;
         }
         break;
+    case nir_intrinsic_load_var_buf_flat_pan:
+        if (in->def.bit_size != 32) return fail(r, "size of", "load_var_buf_flat");
+        FOR_LANES(mask) {
+            if (!e->varying(e->ctx, u32(r, in->src[0], 0, l), l, n, true, w)) return fail(r, "fault,", "load_var_buf_flat");
+            put(r, &in->def, l, w);
+        }
+        break;
     case nir_intrinsic_load_var_buf_pan:
         if (in->def.bit_size != 32 || nir_src_bit_size(in->src[0]) != 32) return fail(r, "size of", "load_var_buf");
         FOR_LANES(mask) {
             float f[4] = {0};
-            if (!e->varying(e->ctx, u32(r, in->src[0], 0, l), l, n, f)) return fail(r, "fault,", "load_var_buf");
+            if (!e->varying(e->ctx, u32(r, in->src[0], 0, l), l, n, false, f)) return fail(r, "fault,", "load_var_buf");
             memcpy(w, f, sizeof(w));
             put(r, &in->def, l, w);
         }
         break;
+    case nir_intrinsic_load_var_special_pan: {
+        const unsigned name = nir_intrinsic_flags(in) & 3, place = nir_intrinsic_flags(in) >> 2 & 3;
+        if (name == PAN_VARYING_NAME_POINT) { /* there are no points here: something that shows if it is used */
+            w[0] = w[1] = 0x7fc00000;
+            FOR_LANES(mask) put(r, &in->def, l, w);
+            break;
+        }
+        if ((name != PAN_VARYING_NAME_FRAG_Z && name != PAN_VARYING_NAME_FRAG_W) || place == PAN_SAMPLE_LOC_EXPLICIT)
+            return fail(r, "unknown", "load_var_special");
+        FOR_LANES(mask) { float f; e->special(e->ctx, l, name == PAN_VARYING_NAME_FRAG_W, &f); put(r, &in->def, l, (uint32_t *)&f); }
+        break;
+    }
     case nir_intrinsic_load_pixel_coord:
         FOR_LANES(mask) {
             nir_const_value v = {0};
@@ -383,15 +403,21 @@ static void texture(struct run *r, nir_tex_instr *t, uint32_t mask) {
     int at = nir_tex_instr_src_index(t, nir_tex_src_backend1);
     if (at < 0) at = nir_tex_instr_src_index(t, nir_tex_src_coord);
     if (th < 0 || at < 0 || t->sampler_dim != GLSL_SAMPLER_DIM_2D || t->is_array || t->is_shadow ||
-        (t->op != nir_texop_tex && t->op != nir_texop_txl && t->op != nir_texop_txf))
+        (t->op != nir_texop_tex && t->op != nir_texop_txl && t->op != nir_texop_txf && t->op != nir_texop_txb) ||
+        (t->backend_flags & 0xe) /* arrays, offsets, comparisons */)
         return fail(r, "unknown", "texture operation");
+    float all[NX_LANES][2]; /* a quad's, for its derivatives */
+    for (unsigned l = 0; l < NX_LANES; l++)
+        for (unsigned c = 0; c < 2; c++) all[l][c] = f32(r, t->src[at].src, c, l);
     FOR_LANES(mask) {
-        const float uv[2] = {f32(r, t->src[at].src, 0, l), f32(r, t->src[at].src, 1, l)};
+        const float *uv = all[l];
         const int32_t xy[2] = {(int32_t)u32(r, t->src[at].src, 0, l), (int32_t)u32(r, t->src[at].src, 1, l)};
         uint32_t w[4], h = u32(r, t->src[th].src, 0, l), sampler = u32(r, t->src[th].src, 1, l);
         if (!wide) sampler = (h >> 11 & 31) << 24 | (h & 1023), h = h >> 27 << 24 | (h >> 16 & 1023);
-        if (!r->e->texture(r->e->ctx, h, sampler,
-                           t->op == nir_texop_txf, uv, xy, w))
+        /* behind the coordinates: the level or what is added to it, in 1/256 */
+        const float lod = (t->op == nir_texop_txb || t->op == nir_texop_txl) && nir_src_num_components(t->src[at].src) > 2
+                              ? (int16_t)u32(r, t->src[at].src, 2, l) / 256.0f : 0;
+        if (!r->e->texture(r->e->ctx, l & 3, h, sampler, t->op == nir_texop_txf, t->op != nir_texop_txl, lod, uv, xy, w))
             return fail(r, "fault,", "texture");
         put(r, &t->def, l, w);
     }

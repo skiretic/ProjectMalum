@@ -68,7 +68,8 @@ static bool lower_fixed_inputs(nir_builder *b, nir_intrinsic_instr *in, void *da
         v = nir_load_front_face(b, 1);
         break;
     case VARYING_SLOT_POS:
-        v = nir_load_frag_coord(b);
+        /* it becomes load_pixel_coord, a whole number; the shader wants the middle of the pixel */
+        v = nir_fadd(b, nir_load_frag_coord(b), nir_imm_vec4(b, 0.5, 0.5, 0, 0));
         break;
     case VARYING_SLOT_PNTC:
         v = nir_load_point_coord(b);

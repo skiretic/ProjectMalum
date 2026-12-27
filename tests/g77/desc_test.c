@@ -51,7 +51,7 @@ static void fields(void) {
         c.width = 750; c.height = 1334; c.bound_min_x = 16; c.bound_min_y = 32; c.bound_max_x = 749; c.bound_max_y = 1333;
         c.sample_count = 1; c.effective_tile_size = 256; c.tie_break_rule = MALI_TIE_BREAK_RULE_MINUS_180_IN_0_OUT;
         c.render_target_count = 1 + two; c.color_buffer_allocation = half || two ? 2048 : 1024; c.z_internal_format = MALI_Z_INTERNAL_FORMAT_D24;
-        c.tiler = 0x6000080; c.sample_locations = 0x8000040; c.point_sprite_coord_origin_max_y = false; c.frame_shader_dcds = clear ? 0 : 0x7000000;
+        c.tiler = 0x6000080; c.sample_locations = 0x8000040; c.point_sprite_coord_origin_max_y = false; c.first_provoking_vertex = true; c.frame_shader_dcds = clear ? 0 : 0x7000000;
         c.pre_frame_0 = clear ? MALI_PRE_POST_FRAME_SHADER_MODE_NEVER : MALI_PRE_POST_FRAME_SHADER_MODE_INTERSECT; }
       pan_cast_and_pack(ref + 32, RGB_RENDER_TARGET, c) {
         c.write_enable = true; c.internal_format = half ? MALI_COLOR_BUFFER_INTERNAL_FORMAT_RGBA16F : MALI_COLOR_BUFFER_INTERNAL_FORMAT_R8G8B8A8;
@@ -93,6 +93,13 @@ static void fields(void) {
     { NEW(a, 8); pan_cast_and_pack(ref, ATTRIBUTE, c) { c.attribute_type = MALI_ATTRIBUTE_TYPE_1D; c.offset_enable = true; c.format = MALI_RG32F << 12;
         c.table = 2; c.offset = 12; c.buffer_index = 5; c.stride = 32; }
       g77_attribute(a, 175 << 12, 12, 32, 2, 5); same("attribute", a, ref, 32); }
+    { NEW(a, 8); pan_cast_and_pack(ref, ATTRIBUTE, c) { c.attribute_type = MALI_ATTRIBUTE_TYPE_1D; c.format = MALI_RGBA32F << 12;
+        c.frequency = MALI_ATTRIBUTE_FREQUENCY_INSTANCE; c.offset = 16; c.buffer_index = 6; c.stride = 48; }
+      g77_attribute(a, 191 << 12, 16, 48, 0, 6); g77_attribute_per_instance(a); same("attribute per instance", a, ref, 32); }
+    for (int l = 0; l < 4; l++) { NEW(s, 8); pan_cast_and_pack(ref, SAMPLER, c) { c.minify_nearest = l & 1; c.magnify_nearest = l >> 1;
+        c.wrap_mode_s = l & 1 ? MALI_WRAP_MODE_REPEAT : MALI_WRAP_MODE_CLAMP_TO_BORDER; c.wrap_mode_t = l & 2 ? MALI_WRAP_MODE_MIRRORED_REPEAT : MALI_WRAP_MODE_MIRRORED_CLAMP_TO_EDGE;
+        const float white = l == 2, one = 1; memcpy(&c.border_color_r, &white, 4); memcpy(&c.border_color_g, &white, 4); memcpy(&c.border_color_b, &white, 4); if (l) memcpy(&c.border_color_a, &one, 4); }
+      g77_sampler_state(s, l & 1 ? G77_WRAP_REPEAT : G77_WRAP_BORDER, l & 2 ? G77_WRAP_MIRROR : G77_WRAP_MIRROR_ONCE, !(l & 1), !(l >> 1), l == 2, l > 0); same("sampler state", s, ref, 32); }
     { NEW(t, 8); pan_cast_and_pack(ref, TEXTURE, c) { c.dimension = MALI_TEXTURE_DIMENSION_2D; c.format = MALI_RGB_COMPONENT_ORDER_BGRA | MALI_RGBA8_UNORM << 12;
         c.width = 512; c.height = 256; c.swizzle = G77_SWIZZLE_RGBA; c.surfaces = 0x42000020; }
       g77_texture_2d(t, 512, 256, G77_FORMAT_BGRA8, 0x42000020); same("texture", t, ref, 32); }
@@ -114,18 +121,19 @@ static void fields(void) {
       g77_blend_off(b); same("blend off", b, ref, 16); }
     { NEW(z, 8); pan_cast_and_pack(ref, DEPTH_STENCIL, c) { c.front_compare_function = c.back_compare_function = c.depth_function = MALI_FUNC_ALWAYS; }
       g77_no_depth(z); same("depth", z, ref, 32); }
-    for (int o = 0; o < 2; o++) { NEW(j, 96);
-      const struct g77_draw d = {.mode = G77_TRIANGLES, .first = 4, .vertices = 6, .instances = 2, .index_type = o ? 2 : 0, .base_vertex = -3,
+    for (int v = 0; v < 4; v++) { NEW(j, 96); const int o = v & 1, cull = v >> 1;
+      const struct g77_draw d = {.restart = cull, .cull_front = cull && o, .cull_back = cull && !o, .front_ccw = cull, .mode = G77_TRIANGLES, .first = 4, .vertices = 6, .instances = 2, .index_type = o ? 2 : 0, .base_vertex = -3,
         .indices = o ? 0x44000000 : 0, .varying_bytes = 24, .x0 = 1, .y0 = 2, .x1 = 749, .y1 = 1333, .tiler = 0x45000040, .depth_stencil = 0x46000020,
         .blend = 0x47000010, .targets = 1 + o, .opaque = o, .position = env, .varying = env, .fragment = env};
-      pan_section_pack(ref, MALLOC_VERTEX_JOB, PRIMITIVE, c) { c.draw_mode = MALI_DRAW_MODE_TRIANGLES; c.index_type = o ? MALI_INDEX_TYPE_UINT16 : 0; c.secondary_shader = true; c.base_vertex_offset = o ? -3 : 4; c.index_count = 6; }
+      pan_section_pack(ref, MALLOC_VERTEX_JOB, PRIMITIVE, c) { c.draw_mode = MALI_DRAW_MODE_TRIANGLES; c.primitive_restart = cull && o; c.index_type = o ? MALI_INDEX_TYPE_UINT16 : 0; c.secondary_shader = true; c.base_vertex_offset = o ? -3 : 4; c.index_count = 6; }
       pan_section_pack(ref, MALLOC_VERTEX_JOB, INSTANCE_COUNT, c) { c.count = 2; }
       pan_section_pack(ref, MALLOC_VERTEX_JOB, ALLOCATION, c) { c.vertex_packet_stride = 40; c.vertex_attribute_stride = 24; }
       pan_section_pack(ref, MALLOC_VERTEX_JOB, TILER, c) { c.address = 0x45000040; }
       pan_section_pack(ref, MALLOC_VERTEX_JOB, SCISSOR, c) { c.scissor_minimum_x = 1; c.scissor_minimum_y = 2; c.scissor_maximum_x = 749; c.scissor_maximum_y = 1333; }
       pan_section_pack(ref, MALLOC_VERTEX_JOB, PRIMITIVE_SIZE, c) { c.fixed_sized = 1.0f; }
       pan_section_pack(ref, MALLOC_VERTEX_JOB, INDICES, c) { c.address = d.indices; }
-      pan_section_pack(ref, MALLOC_VERTEX_JOB, DRAW, c) { c.flags_0.zs_update_operation = c.flags_0.pixel_kill_operation = MALI_PIXEL_KILL_WEAK_EARLY; c.flags_0.allow_forward_pixel_to_kill = o; c.flags_0.allow_forward_pixel_to_be_killed = true;
+      pan_section_pack(ref, MALLOC_VERTEX_JOB, DRAW, c) { c.flags_0.zs_update_operation = c.flags_0.pixel_kill_operation = MALI_PIXEL_KILL_WEAK_EARLY; c.flags_0.allow_forward_pixel_to_kill = o;
+        c.flags_0.front_face_ccw = cull; c.flags_0.cull_front_face = cull && o; c.flags_0.cull_back_face = cull && !o; c.flags_0.allow_forward_pixel_to_be_killed = true;
         c.flags_1.sample_mask = 0xffff; c.flags_1.render_target_mask = 1 + 2 * o; c.vertex_array.packet = true; c.maximum_z = 1.0f;
         c.depth_stencil = 0x46000020; c.blend = 0x47000010; c.blend_count = 1 + o; env_fill(&c.shader, &env); }
       pan_section_pack(ref, MALLOC_VERTEX_JOB, POSITION, c) { env_fill(&c, &env); }

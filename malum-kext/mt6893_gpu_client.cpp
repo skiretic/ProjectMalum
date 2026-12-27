@@ -26,7 +26,12 @@ using g77::u64;
 
 constexpr uint32_t kTablePages = 1024;        /* one for every 2 MiB of buffers */
 constexpr uint64_t kLongestWaitUs = 10000000; /* a client cannot ask for more */
-constexpr uint64_t kJobLimitUs = 2000000, kSimulatedSlower = 60;
+/* Of one job, after which it is stopped. Clients wait longer than that (mfv3d_iokit.c), so that a job has ended before its
+ * client draws the same picture with the CPU. */
+#ifndef G77_SIMULATED_SLOWER
+#define G77_SIMULATED_SLOWER 60
+#endif
+constexpr uint64_t kJobLimitUs = 2000000, kSimulatedSlower = G77_SIMULATED_SLOWER;
 
 /* The memory of one buffer. */
 struct Block {

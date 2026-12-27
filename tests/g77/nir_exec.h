@@ -17,6 +17,7 @@ struct nx_env {
     const uint32_t *fau;
     uint32_t fau_words;
     uint32_t vertex[NX_LANES], instance[NX_LANES], outputs; /* vertex: 1 position, 4 varyings */
+    uint32_t packet[NX_LANES]; /* where a vertex goes */
     uint32_t pixel_x[NX_LANES], pixel_y[NX_LANES];
     bool front;
     /* kernels */
@@ -30,8 +31,10 @@ struct nx_env {
     bool (*buffer)(void *ctx, uint32_t handle, uint64_t *va, uint64_t *bytes); /* resource table look-up */
     bool (*attribute)(void *ctx, uint32_t handle, uint32_t vertex, uint32_t instance, uint32_t out[4]);
     bool (*vertex_out)(void *ctx, bool varying, uint32_t vertex, uint32_t offset, const void *from, uint32_t bytes);
-    bool (*varying)(void *ctx, uint32_t offset, unsigned lane, uint32_t components, float *out);
-    bool (*texture)(void *ctx, uint32_t texture, uint32_t sampler, bool fetch, const float *uv, const int32_t *xy,
+    bool (*varying)(void *ctx, uint32_t offset, unsigned lane, uint32_t components, bool flat, void *out);
+    void (*special)(void *ctx, unsigned lane, bool w, float *out); /* depth or 1/w */
+    bool (*texture)(void *ctx, unsigned lane, uint32_t texture, uint32_t sampler, bool fetch, bool computed, float lod, const float *uv,
+                    const int32_t *xy,
                     uint32_t out[4]);
     bool (*tile_load)(void *ctx, unsigned lane, uint32_t target, uint32_t conversion, bool integer, uint32_t out[4]);
     uint64_t (*blend_descriptor)(void *ctx, uint32_t target);

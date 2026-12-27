@@ -129,10 +129,10 @@ extern void *method_getImplementation(void *m);
 extern void *method_setImplementation(void *m, void *imp);
 extern SEL sel_registerName(const char *name);
 #include "mfcs.h"       /* Metal compute pipelines from AIR (V3D CSD or RK3588 Mali-G610 CSF) */
-#ifdef MALUM_CPU_METAL
+#if defined(MALUM_CPU_METAL) && !defined(MALUM_G77_METAL)
 #define mfcs_init(conn) (0)
 #endif
-#if defined(MALUM_CPU_METAL) || defined(MALUM_RK3588_MALI_METAL)
+#if (defined(MALUM_CPU_METAL) && !defined(MALUM_G77_METAL)) || defined(MALUM_RK3588_MALI_METAL)
 /* V3D 3D render pipeline (mfrp) targets VideoCore VII only; RK3588 Mali-G610 uses mfws_mali + mfcs_mali. */
 #define mfrp_backend_available(conn) (0)
 #else

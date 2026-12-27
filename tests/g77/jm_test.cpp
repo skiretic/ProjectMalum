@@ -162,6 +162,20 @@ static void simple() {
         r->run();
         CHECK(r->log.jobs.size() == n + 2 && r->log.faults.back().second == 0xdead0000);
     }
+    {   // a job that has run for long before it faults has its time to react, too
+        const u32 before = r->gpu.resets();
+        const u64 t = 700000000000ull;
+        r->g.refaults = 1000;
+        r->gpu.submit(Vertex, {.chain = r->job(0, 11, G77_JOB_WRITE_VALUE, 1, 0xdead0000)});
+        r->gpu.watch(t, 500000);
+        r->run();
+        r->gpu.watch(t + 400000, 500000);
+        CHECK(r->gpu.resets() == before);
+        r->gpu.watch(t + 400000 + 70000, 500000);
+        CHECK(r->gpu.resets() == before + 1);
+        r->g.refaults = 0;
+        r->run();
+    }
     // The last report of a job that faulted comes when it has ended and the next one runs. That one must not be stopped;
     // if it faults itself, it must be. Without and with the interrupt masked in between.
     for (unsigned more : {0u, 3u})
