@@ -84,6 +84,8 @@ void on_packet(void *context, const uint8_t *packet, uint32_t bytes) noexcept {
     ++s->packets_in;
     s->stats.got(packet, bytes, now_usec());
     s->journal.note(packet, bytes);
+    uint8_t settled[kSettledBytes];
+    if (settle_refusal(packet, bytes, settled)) packet = settled; // The log names the refusal once.
     kpi_IOLockLock(s->lock);
     if (!give(s, packet, bytes)) ++s->dropped;
     kpi_IOLockUnlock(s->lock);

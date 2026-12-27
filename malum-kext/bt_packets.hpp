@@ -64,4 +64,27 @@ inline uint32_t vendor_answer(const uint8_t *command, uint8_t (&out)[kVendorAnsw
     return 13u;
 }
 
+/* macOS gives up on a controller that refuses any of the settings it writes at the start, also two that a controller may
+ * leave out: 0x0C2C, what to do in hold mode, which newer versions of the specification no longer have, and 0x0C5B, whether
+ * damaged voice packets are marked. The MT6635 knows neither. If `event` is such a refusal, `out` gets the answer that lets
+ * macOS go on. Nothing but voice loses by it. */
+inline constexpr uint32_t kSettledBytes = 7u;
+inline bool settle_refusal(const uint8_t *event, uint32_t bytes, uint8_t (&out)[kSettledBytes]) noexcept {
+    constexpr uint8_t kUnknown = 1u;
+    if (bytes != 7u || event[0] != 4u) return false;
+    const bool status = event[1] == 0x0fu && event[2] == 4u && event[3] == kUnknown;
+    const bool complete = event[1] == 0x0eu && event[2] == 4u && event[6] == kUnknown;
+    if (!status && !complete) return false;
+    const uint8_t *const opcode = event + (status ? 5 : 4);
+    if (opcode[1] != 0x0cu || (opcode[0] != 0x2cu && opcode[0] != 0x5bu)) return false;
+    out[0] = 4u;
+    out[1] = 0x0eu;
+    out[2] = 4u;
+    out[3] = event[status ? 4 : 3];
+    out[4] = opcode[0];
+    out[5] = opcode[1];
+    out[6] = 0u;
+    return true;
+}
+
 } // namespace malum::bt

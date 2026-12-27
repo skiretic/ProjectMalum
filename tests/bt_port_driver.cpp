@@ -138,6 +138,22 @@ void test_stats() {
     }
 }
 
+void test_settled() {
+    uint8_t out[kSettledBytes];
+    const auto settled = [&](Bytes e) { return settle_refusal(e.data(), static_cast<uint32_t>(e.size()), out); };
+    for (const uint8_t low : {0x5b, 0x2c}) { // As the device sent them, and in the other form.
+        CHECK(settled({4, 0x0f, 4, 1, 5, low, 0x0c}) && !std::memcmp(out, Bytes({4, 0x0e, 4, 5, low, 0x0c, 0}).data(), 7));
+        CHECK(settled({4, 0x0e, 4, 3, low, 0x0c, 1}) && !std::memcmp(out, Bytes({4, 0x0e, 4, 3, low, 0x0c, 0}).data(), 7));
+    }
+    CHECK(!settled({4, 0x0f, 4, 1, 1, 0x56, 0x0c}) && !settled({4, 0x0f, 4, 0x0c, 1, 0x5b, 0x0c}));
+    CHECK(!settled({4, 0x0e, 4, 1, 0x5b, 0x0c, 0}) && !settled({4, 0x0f, 4, 1, 1, 0x5b, 0x04}) && !settled({4, 0x0f, 0}));
+    CHECK(!settled({2, 0x0f, 4, 1, 1, 0x5b, 0x0c}));
+    Host host;
+    CHECK(host.start());
+    const auto refusal = host.ask(0x0c5b, {0});
+    CHECK(refusal.size() == 1 && settled(refusal[0]));
+}
+
 void test_commands() {
     Host host;
     const uint8_t reset[]{1, 3, 0x0c, 0};
@@ -645,6 +661,7 @@ int main() {
     test_packets();
     test_vendor();
     test_stats();
+    test_settled();
     test_commands();
     test_inquiry();
     test_low_energy();
