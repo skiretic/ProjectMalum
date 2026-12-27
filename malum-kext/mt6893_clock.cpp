@@ -16,6 +16,7 @@
 
 #include "../malum-boot/mt6893/cores.h"
 #include "malum_platform.hpp"
+#include "mt6893_backlight.hpp"
 #include "mt6893_clock.hpp"
 #include "mt6893_clock_policy.hpp"
 #include "mt6893_safety.hpp"
@@ -303,6 +304,7 @@ void start() noexcept {
 /* Every panic passes through here, on its way into panic_trap_to_debugger() (build_mt6893_kext.py, hook_calls()). After
  * it no thread watches the temperatures any more, and the watchdog may take half a minute to reset the device. */
 extern "C" void malum_mt6893_panicked() {
+    malum::mt6893_backlight::panicked();
     malum::mt6893_clock::to_start_rows();
 }
 #if defined(__aarch64__) && !defined(MALUM_HOST_TEST)

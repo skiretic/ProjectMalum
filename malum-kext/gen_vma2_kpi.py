@@ -949,7 +949,7 @@ def main() -> None:
             ("kSlotHidNewProductString", 277), ("kSlotHidNewVendorIDNumber", 278),
             ("kSlotHidNewProductIDNumber", 279), ("kSlotHidNewPrimaryUsageNumber", 282),
             ("kSlotHidNewPrimaryUsagePageNumber", 283), ("kSlotHidNewReportDescriptor", 284),
-            ("kSlotHidSetReport", 287), ("kSlotHidSetReportAsync", 298),
+            ("kSlotHidGetReport", 286), ("kSlotHidSetReport", 287), ("kSlotHidSetReportAsync", 298),
             ("kSlotHidSvcHandleStart", 272), ("kSlotHidSvcGetPrimaryUsagePage", 303),
             ("kSlotHidSvcGetPrimaryUsage", 304), ("kSlotHidSvcCopyEvent", 305),
             ("kSlotHidSvcGetWorkLoop", 215),
@@ -1202,6 +1202,8 @@ def main() -> None:
         ("kSlotHidNewPrimaryUsageNumber", find_slot(vt_hid, addr2sym, "21newPrimaryUsageNumberEv")),
         ("kSlotHidNewPrimaryUsagePageNumber", find_slot(vt_hid, addr2sym, "25newPrimaryUsagePageNumberEv")),
         ("kSlotHidNewReportDescriptor", find_slot(vt_hid, addr2sym, "25newPrimaryUsagePageNumberEv") + 1),
+        ("kSlotHidGetReport", find_slot_exact(vt_hid, addr2sym,
+                                              "__ZN11IOHIDDevice9getReportEP18IOMemoryDescriptor15IOHIDReportTypej")),
         ("kSlotHidSetReport", find_slot_exact(vt_hid, addr2sym,
                                               "__ZN11IOHIDDevice9setReportEP18IOMemoryDescriptor15IOHIDReportTypej")),
         ("kSlotHidSetReportAsync", find_slot_exact(

@@ -118,6 +118,9 @@ void start() noexcept;
 namespace malum::mt6893_pad {
 void start() noexcept;
 } // namespace malum::mt6893_pad
+namespace malum::mt6893_backlight {
+void start() noexcept;
+} // namespace malum::mt6893_backlight
 namespace malum::mt6893_gpu {
 bool start(bool display) noexcept;
 } // namespace malum::mt6893_gpu
@@ -143,6 +146,7 @@ extern "C" int malum_mt6893_before_find_bsd_root(char *rootName, unsigned int ro
         malum::mt6893_pad::start();
         malum::mt6893_touch::start();
         malum::mt6893_buttons::start();
+        if (display) malum::mt6893_backlight::start();
         malum::mt6893_guide::start();
         malum::mt6893_clock::start();
         malum::mt6893_load::start();
