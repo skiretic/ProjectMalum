@@ -38,19 +38,21 @@ struct Share {
     uint32_t tenths;
 };
 
-/* Adds up by process, or the threads of one process. Kernel threads (0) are left out: the idle ones are among them. Sorted, the
+inline constexpr int32_t kProcesses = -1;
+
+/* Adds up by process, or the threads of one process. The kernel is process 0; an idle core is only in the total. Sorted, the
  * largest first. Returns how many there are. */
 inline uint32_t add_up(const Core *cores, uint32_t n, Share *out, uint32_t room,
-                       int32_t threads_of = 0) noexcept {
+                       int32_t threads_of = kProcesses) noexcept {
     uint32_t used = 0u;
     for (uint32_t c = 0u; c < n; ++c) {
         const Core &core = cores[c];
         if (core.total == 0u) continue;
         for (uint32_t i = 0u; i < core.used; ++i) {
             const Core::Row &row = core.rows[i];
-            if (row.pid == 0 || (threads_of != 0 && row.pid != threads_of)) continue;
+            if (threads_of != kProcesses && row.pid != threads_of) continue;
             const uint64_t key =
-                threads_of != 0 ? row.thread : static_cast<uint64_t>(static_cast<uint32_t>(row.pid));
+                threads_of != kProcesses ? row.thread : static_cast<uint64_t>(static_cast<uint32_t>(row.pid));
             /* In millionths first, so that many small ones do not vanish. */
             const uint32_t part = static_cast<uint32_t>(row.count * 1000000ull / core.total);
             uint32_t at = 0u;
@@ -110,13 +112,13 @@ class Text {
 
 struct Report {
     uint32_t seconds, cores;
-    uint32_t busy[kCores]; /* tenths */
-    uint32_t kernel;       /* tenths, without idle */
+    uint32_t busy[kCores];          /* tenths */
+    uint32_t kernel, kernel_thread; /* tenths, without idle; its busiest thread */
     struct {
         char name[20];
         uint32_t tenths;
     } top[kTop];
-    uint32_t tops;
+    uint32_t tops, others; /* tenths of all the rest */
     uint32_t window_server, busiest_thread,
         busy_threads; /* tenths; threads with a tenth of a core and more */
     int32_t chip_mc;  /* 0: unknown */
@@ -133,12 +135,17 @@ inline void write(const Report &r, Text &t) noexcept {
     }
     t.word("; kernel ");
     t.percent(r.kernel);
+    t.word(" (one thread ");
+    t.percent(r.kernel_thread);
+    t.word(")");
     for (uint32_t i = 0u; i < r.tops && i < kTop; ++i) {
         t.word(", ");
         t.word(r.top[i].name);
         t.word(" ");
         t.percent(r.top[i].tenths);
     }
+    t.word(", others ");
+    t.percent(r.others);
     if (r.window_server != 0u) {
         t.word("; WindowServer ");
         t.percent(r.window_server);
