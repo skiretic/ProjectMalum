@@ -1667,6 +1667,24 @@ void test_card_that_refuses_four_lines() {
     }
 }
 
+void test_use() {
+    model::reset();
+    msdc::DiskUse use{};
+    CHECK(!msdc::take_use(use));
+    CHECK(msdc::register_service() && msdc::take_use(use) && use.requests[0] == 0u && use.busy_us == 0u);
+    IOMemoryDescriptor m{std::vector<uint8_t>(8u * 512u), kIODirectionIn};
+    const uint64_t start = model::g_now_us;
+    for (int i = 0; i < 3; ++i) {
+        Result r;
+        CHECK(request(m, 40u, 8u, r) == kIOReturnSuccess && r.status == kIOReturnSuccess);
+    }
+    const uint64_t passed = model::g_now_us - start;
+    CHECK(msdc::take_use(use) && use.requests[0] == 3u && use.bytes[0] == 3u * 4096u && use.requests[1] == 0u);
+    CHECK(use.busy_us != 0u && use.busy_us <= use.wait_us[0] && use.wait_us[0] <= passed);
+    CHECK(use.longest_us * 3u >= use.wait_us[0] && use.longest_us <= use.wait_us[0]);
+    CHECK(msdc::take_use(use) && use.requests[0] == 3u && use.longest_us == 0u);
+}
+
 void test_check() {
     model::reset();
     model::g_boot_args = "rd=md0 malum_sd_check=0:300,131071:1,131071:2";
@@ -1946,6 +1964,7 @@ int main() {
     test_ddr50();
     model::reset();
     test_card_that_refuses_four_lines();
+    test_use();
     test_check();
     test_transfer_errors();
     test_stuck_dma_ends_all_transfers();

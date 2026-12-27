@@ -12,6 +12,7 @@
 #include "../malum-boot/mt6893/ramlog.h"
 #include "malum_platform.hpp"
 #include "mt6893_i2c.hpp"
+#include "mt6893_load_log.hpp"
 #include "mt6893_safety.hpp"
 #include "mt6893_shutdown.hpp"
 #include "mt6893_touch.hpp"
@@ -116,6 +117,7 @@ void stop_devices() noexcept {
          (now_usec() - start) / 1000u);
     /* Not after an emergency: a cable starts the device again, and macOS should not come back by itself then. */
     if (card && ufs && !__atomic_load_n(&g_asked, __ATOMIC_ACQUIRE)) mark_good_end();
+    if (!__atomic_load_n(&g_asked, __ATOMIC_ACQUIRE)) load_log::print_kept();
     kpi_IOSleep(kConsoleMs);
     __atomic_store_n(&g_stopped, true, __ATOMIC_RELEASE);
 }

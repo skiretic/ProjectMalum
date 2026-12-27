@@ -67,6 +67,25 @@ int main() {
                        "100, its busiest thread 90 of 1; "
                        "chip 42 C, fan 80"),
           t.get());
+    Storage s = {};
+    s.seconds = 90;
+    s.period_us = 30000000;
+    s.has_card = true;
+    s.card = {{600000000, 3000000}, {1000, 10}, {22100000, 0}, 24900000, 812345};
+    s.paged_in = 18000;
+    s.free_pages = 6400;
+    Text d;
+    write(s, d);
+    check(!std::strcmp(
+              d.get(),
+              "t=90 card busy 83%, read 20.0 MB/s in 1000, wait 22.1 ms, written 0.1 MB/s in 10, wait 0.0 "
+              "ms, longest 812 ms; paged in 9.8 MB/s, compressed 0.0, decompressed 0.0, free 100 MB"),
+          d.get());
+    s = {};
+    Text none;
+    write(s, none);
+    check(!std::strcmp(none.get(), "t=0 paged in 0.0 MB/s, compressed 0.0, decompressed 0.0, free 0 MB"),
+          none.get());
     Text cut;
     for (int i = 0; i < 100; ++i)
         cut.word("0123456789");

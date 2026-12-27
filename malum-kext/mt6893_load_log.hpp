@@ -8,9 +8,11 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#include "mt6893_disk_use.hpp"
+
 namespace malum::load_log {
 
-inline constexpr uint32_t kCores = 8u, kRows = 256u, kTop = 5u, kLineBytes = 256u, kKept = 16u;
+inline constexpr uint32_t kCores = 8u, kRows = 256u, kTop = 5u, kLineBytes = 256u, kKept = 40u;
 
 /* The answers of one core in one period. Only this core writes, with interrupts off. */
 struct Core {
@@ -102,6 +104,11 @@ class Text {
         while ((v /= 10u) != 0u);
         word(digits + at);
     }
+    void tenths(uint64_t v) noexcept {
+        number(v / 10u);
+        const char rest[]{'.', static_cast<char>('0' + v % 10u), '\0'};
+        word(rest);
+    }
     void percent(uint32_t tenths) noexcept { number((tenths + 5u) / 10u); }
     const char *get() const noexcept { return text_; }
 
@@ -162,7 +169,58 @@ inline void write(const Report &r, Text &t) noexcept {
     }
 }
 
+/* Microseconds, bytes and pages of one period, for a second line. */
+struct Storage {
+    uint32_t seconds; /* since the start */
+    uint64_t period_us;
+    bool has_card;
+    mt6893_msdc::DiskUse card;
+    uint64_t paged_in, compressed, decompressed; /* pages of 16 KiB */
+    uint64_t free_pages;
+};
+
+/* Tenths of MB/s: a byte per microsecond is one MB/s. */
+inline constexpr uint64_t speed(uint64_t bytes, uint64_t us) noexcept {
+    return us == 0u ? 0u : bytes * 10u / us;
+}
+
+inline void write(const Storage &s, Text &t) noexcept {
+    const uint64_t us = s.period_us;
+    t.word("t=");
+    t.number(s.seconds);
+    if (s.has_card) {
+        const auto &c = s.card;
+        t.word(" card busy ");
+        t.number(us == 0u ? 0u : c.busy_us * 100u / us);
+        t.word("%");
+        for (unsigned way = 0u; way < 2u; ++way) {
+            const uint64_t n = c.requests[way];
+            t.word(way == 0u ? ", read " : ", written ");
+            t.tenths(speed(c.bytes[way], us));
+            t.word(" MB/s in ");
+            t.number(n);
+            t.word(", wait ");
+            t.tenths(n == 0u ? 0u : c.wait_us[way] / n / 100u);
+            t.word(" ms");
+        }
+        t.word(", longest ");
+        t.number(c.longest_us / 1000u);
+        t.word(" ms;");
+    }
+    t.word(" paged in ");
+    t.tenths(speed(s.paged_in * 16384u, us));
+    t.word(" MB/s, compressed ");
+    t.tenths(speed(s.compressed * 16384u, us));
+    t.word(", decompressed ");
+    t.tenths(speed(s.decompressed * 16384u, us));
+    t.word(", free ");
+    t.number(s.free_pages / 64u);
+    t.word(" MB");
+}
+
 void start() noexcept;
+/* Stores a line without its end, to be printed once more with the others; only with malum_load_log. */
+void keep(const char *line) noexcept;
 void print_kept() noexcept; /* the newest lines once more */
 
 } // namespace malum::load_log
