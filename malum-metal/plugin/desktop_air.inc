@@ -1316,7 +1316,7 @@ static BOOL rv_ws_air_draw(MalumV3DRenderCommandEncoder *e, MalumV3DRenderPipeli
     RvWsAir *w = (RvWsAir *)pso->_rvAir;
     char err[360];
     if (pso->_rvAirState == 1) rv_ws_air_make(pso);
-    if (pso->_rvAirState != 2) return NO;
+    if (pso->_rvAirState != 2 || rv_gpu_off()) return NO;
     MalumV3DTexture *dst = e->_colorTex;
     struct rv_mirror_set mir; /* this draw's mirrored buffers (the pass keeps them) */
     memset(&mir, 0, sizeof(mir));

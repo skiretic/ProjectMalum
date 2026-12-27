@@ -544,8 +544,8 @@ fail:
 - (void)dispatchThreadgroups:(MTLSize)grid threadsPerThreadgroup:(MTLSize)tg {
     if (!_cb || !_pso) return;
     if (_pso->_mfcs) {
-        gRvAirFailed = 0;
-        [self rvDispatchAir:grid threadsPerThreadgroup:tg threads:NULL];
+        gRvAirFailed = gIsWindowServer && rv_gpu_off();
+        if (!gRvAirFailed) [self rvDispatchAir:grid threadsPerThreadgroup:tg threads:NULL];
 #ifdef MALUM_G77_METAL
         /* without the GPU the compositor's kernels run by name, as in the build that has none */
         if (!gIsWindowServer || !gRvAirFailed)

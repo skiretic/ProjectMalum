@@ -73,7 +73,7 @@ air() { # options: Metal functions from AIR, and the LLVM that reads them
   AIR_LIBS=("-L$("$LLVM_CONFIG" --libdir)" $("$LLVM_CONFIG" --link-static --libs core bitreader ipo instcombine scalaropts transformutils analysis target))
 }
 AIR=(air2nir air_stitch air_reflect mfcs mfcs_zstd_stubs air2nir_passes)
-[ $# -gt 0 ] || set -- desc cache jm service compositor frame
+[ $# -gt 0 ] || set -- desc cache health jm service compositor frame
 done_backend=
 for t; do
   case $t in
@@ -93,6 +93,7 @@ for t; do
   cache)
     cc mfv9_cache "$G/mfv9_cache.c" $SAN $WARN "-DMFV9_COMPILER_ID='\"$COMPILER\"'"; cc cache_test "$T/cache_test.c" $SAN $WARN
     link cache $(objects mfv9_cache cache_test) "${LIBS[@]}" ;;
+  health) cc health_test "$T/health_test.c" $SAN $WARN; link health $(objects health_test) ;;
   jm) cxx g77_jm "$K/g77_jm.cpp"; cxx jm_test "$T/jm_test.cpp"; link jm $(objects g77_jm jm_test) ;;
   service)
     simulator; cxx service_test "$T/service_test.cpp"

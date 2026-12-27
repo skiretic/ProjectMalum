@@ -154,6 +154,31 @@ static void seq_note(uint64_t done, uint64_t failed) {
 }
 
 /* v2: wait for a seqno; true if it retired and did not fail on the GPU. */
+#ifdef MALUM_G77_METAL
+#include <pthread.h>
+
+#include "gpu_health.h"
+static pthread_mutex_t g_health_lock = PTHREAD_MUTEX_INITIALIZER;
+static struct gpu_health g_health; /* of the process: all its parts use one GPU */
+bool mf_iokit_gpu_off(void) {
+    pthread_mutex_lock(&g_health_lock);
+    const bool off = gpu_health_off(&g_health, mf_perf_now_ns());
+    pthread_mutex_unlock(&g_health_lock);
+    return off;
+}
+static void note_job(uint64_t seqno, bool worked) {
+    pthread_mutex_lock(&g_health_lock);
+    if (worked)
+        gpu_health_worked(&g_health);
+    else
+        (void)gpu_health_failed(&g_health, seqno, mf_perf_now_ns());
+    pthread_mutex_unlock(&g_health_lock);
+}
+#else
+bool mf_iokit_gpu_off(void) { return false; }
+static void note_job(uint64_t seqno, bool worked) { (void)seqno, (void)worked; }
+#endif
+
 static bool v2_wait(struct mf_iokit *k, uint64_t seqno) {
     uint64_t in[3] = {seqno, k->wait_timeout_us, MALUM_WAIT_RELEASE}, out[5] = {0};
     uint32_t no = 5;
@@ -167,14 +192,17 @@ static bool v2_wait(struct mf_iokit *k, uint64_t seqno) {
     if (kr != KERN_SUCCESS) {
         k->last_kr = kr;
         note_failed_wait(k, seqno, kr, waited_ns);
+        note_job(seqno, false);
         return false;
     }
     if (out[2] == seqno) {       /* last_failed */
         k->last_kr = 0xe00002ca; /* kIOReturnIOError, as v1 reports a GPU failure */
         note_failed_wait(k, seqno, (kern_return_t)0xe00002ca, waited_ns);
+        note_job(seqno, false);
         return false;
     }
     if (no >= 3) seq_note(out[0], out[2]);
+    note_job(seqno, true);
     return true;
 }
 
@@ -398,6 +426,7 @@ bool mf_iokit_wait_room = true;
 static kern_return_t submit_queued(struct mf_iokit *k, uint32_t method, const void *request, size_t bytes,
                                    uint64_t *seqno) {
     const uint64_t start = mf_perf_now_ns();
+    if (mf_iokit_gpu_off()) return kIOReturnOffline;
     for (unsigned attempt = 0;; attempt++) {
         uint32_t oc = 1;
         *seqno = 0;
