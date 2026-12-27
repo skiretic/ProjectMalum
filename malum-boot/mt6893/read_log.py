@@ -10,7 +10,7 @@ fd = os.open("/dev/mem", os.O_RDONLY | os.O_SYNC)
 with mmap.mmap(fd, LOG_SIZE + TRACE_SIZE, mmap.MAP_SHARED, mmap.PROT_READ, offset=LOG_PA) as memory:
     raw = memory[:]
 magic, count, size, beats = struct.unpack_from("<4Q", raw)
-if bin(magic ^ LOG_MAGIC).count("1") > 4:
+if (magic ^ LOG_MAGIC).bit_count() > 4:
     sys.exit(f"no log here (first word {magic:#x})")
 print(f"--- {count} of {size} bytes, monitor beats {beats}", file=sys.stderr)
 text = raw[0x40:0x40 + min(count, LOG_SIZE - 0x40)]

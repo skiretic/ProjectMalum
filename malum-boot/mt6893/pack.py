@@ -16,9 +16,9 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parents[1] / "malum-xlate"))
-from appledt import DeviceTree  # noqa: E402
-from malum_pack_rk3588 import parse_macho_vm_span, unwrap_trustcache  # noqa: E402
-from nvram import NVRAMBootSpec, empty_bank  # noqa: E402
+from appledt import DeviceTree
+from malum_pack_rk3588 import parse_macho_vm_span, unwrap_trustcache
+from nvram import NVRAMBootSpec, empty_bank
 
 VIRT_BASE, KC_VIRT = 0xFFFFFE0006F04000, 0xFFFFFE0007004000
 KERNEL_ENTRY = 0xFFFFFE0009F08480

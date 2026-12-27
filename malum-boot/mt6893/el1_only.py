@@ -23,7 +23,7 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parents[1] / "malum-xlate"))
-from inject_el1_shim import CACHE_VA, PL011_BASE_VA, PL011_UART_HOOKS, SHIM_VA, branch_target, enc_b, enc_bl, off  # noqa: E402
+from inject_el1_shim import CACHE_VA, PL011_BASE_VA, PL011_UART_HOOKS, SHIM_VA, branch_target, enc_b, enc_bl, off
 
 CAVE_VA, CAVE_MAX = 0xFFFFFE0008D9B000, 0x10000  # build_malum_kext.py's add-on slot, empty as built
 KERNEL_TEXT = (0xFFFFFE0009F00000, 0xFFFFFE000A8AC000)  # com.apple.kernel's part of __TEXT_EXEC

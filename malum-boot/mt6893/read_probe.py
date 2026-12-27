@@ -26,7 +26,7 @@ def main() -> None:
     os.close(fd)
     copies = [struct.unpack_from(f"<{COPY_SIZE // 8}Q", raw, i * COPY_SIZE) for i in range(3)]
     words = [majority(*w) for w in zip(*copies)]
-    flips = sum(bin((x ^ w)).count("1") for copy in copies for x, w in zip(copy, words))
+    flips = sum((x ^ w).bit_count() for copy in copies for x, w in zip(copy, words))
     if words[0] != MAGIC:
         raise SystemExit(f"no probe log (first word {words[0]:#x}, {flips} differing bits)")
     print(f"differing bits between the copies: {flips}")
