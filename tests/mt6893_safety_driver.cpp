@@ -523,6 +523,9 @@ static void healthy() {
     model::hand_over(40u, 47000, 42000);
     CHECK(!model::run(3600u));
     CHECK(model::duty() == 77u && model::g_halts == 0u && !safety::g.suspect && safety::g.fan_repairs == 0u);
+    const safety::Reading r = safety::last_reading();
+    CHECK(r.protects && !r.stopping && r.soc_ok && r.board_ok && r.exact && r.duty == 77u && r.now_ms - r.at_ms < 1100u);
+    CHECK(r.soc_mc > 44000 && r.soc_mc < 46000 && r.cpu_mc[7] > 44000 && r.cpu_mc[7] <= r.soc_mc);
     /* The watchdog may go on for a minute, not until the end of the run. */
     CHECK(model::log64(RL_LAST) > model::g_now_us + 55000000u &&
           model::log64(RL_LAST) < model::g_now_us + 61000000u);
