@@ -11,6 +11,9 @@
 #include "mt6893_audio_policy.hpp"
 #include "vma2_kpi.hpp"
 
+/* Not exported: build_mt6893_kext.py finds them in thread_policy_set(). */
+extern "C" uint32_t kpi_max_rt_quantum, kpi_min_rt_quantum;
+
 namespace malum::mt6893_audio {
 namespace {
 
@@ -60,7 +63,7 @@ struct engine {
     uint64_t begun = 0u; /* Mach time of frame 0 */
     uint64_t loops = 0u; /* atomic: loops reported to IOAudioFamily */
     uint64_t last_stamp = 0u;
-    uint64_t simulated = 0u; /* input: frames the simulation has written */
+    uint64_t simulated = 0u; /* atomic, input: frames the simulation has written */
 
     /* Output. The volume word is written on the work loop and read by the thread that mixes. */
     uint32_t volume = 0u; /* atomic: the wanted gain, and kMutedBit */
@@ -104,12 +107,17 @@ uint64_t time_of_frame(const engine &e, uint64_t frame) noexcept {
     return e.begun + ticks;
 }
 
-/* The microphone's samples up to three ticks ahead, since nothing writes between the ticks. */
+/* The microphone's samples up to three ticks ahead. Both the tick and a reader call it, so that a late tick does not
+ * leave the reader with old samples, as DMA would not either. A frame always gets the same sample, so two at once do
+ * no harm. */
 void simulate_input(engine &e, uint64_t frames) noexcept {
     const uint64_t end = frames + 3u * kTickMs * kRateHz / 1000u;
-    if (end - e.simulated > kRingFrames) e.simulated = end - kRingFrames;
-    for (; e.simulated < end; ++e.simulated)
-        e.ring[e.simulated % kRingFrames] = tone(e.simulated);
+    uint64_t at = __atomic_load_n(&e.simulated, __ATOMIC_ACQUIRE);
+    if (at >= end) return;
+    if (end - at > kRingFrames) at = end - kRingFrames;
+    for (; at < end; ++at)
+        e.ring[at % kRingFrames] = tone(at);
+    __atomic_store_n(&e.simulated, end, __ATOMIC_RELEASE);
 }
 
 /* The engines. */
@@ -261,6 +269,7 @@ IOReturn engine_convert_input(void *self, const void *ring, void *out, uint32_t 
     engine *e = engine_for(self);
     if (!e || !e->input) return kIOReturnError;
     if (!valid(*e, ring, out, first, frames, format, stream) || ring != e->ring) return kIOReturnBadArgument;
+    simulate_input(*e, frames_since_start(*e, kpi_mach_absolute_time()));
     auto *to = static_cast<calc::mix_word *>(out);
     uint32_t peak = 0u;
     for (uint32_t i = 0u; i < frames * e->channels; ++i) {
@@ -470,6 +479,16 @@ bool make_classes() noexcept {
     return true;
 }
 
+void widen_rt_limits() noexcept {
+    const rt_limits now = {__atomic_load_n(&kpi_min_rt_quantum, __ATOMIC_RELAXED),
+                           __atomic_load_n(&kpi_max_rt_quantum, __ATOMIC_RELAXED)};
+    const rt_limits then = wider(now);
+    if (then.least != now.least) __atomic_store_n(&kpi_min_rt_quantum, then.least, __ATOMIC_RELAXED);
+    if (then.most != now.most) __atomic_store_n(&kpi_max_rt_quantum, then.most, __ATOMIC_RELAXED);
+    klog("[MT6893-AUDIO] real-time threads: %u to %u ticks, were %u to %u\n", then.least, then.most,
+         now.least, now.most);
+}
+
 } // namespace
 
 bool register_service() noexcept {
@@ -498,6 +517,7 @@ bool register_service() noexcept {
         g_device = nullptr;
         return false;
     }
+    widen_rt_limits();
     kpi_IOService_registerService(service, 0u);
     klog("[MT6893-AUDIO] simulated speakers and microphone, output limit %u of 65536\n", g_cap);
     return true;

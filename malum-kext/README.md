@@ -272,6 +272,13 @@ The speakers' amplifiers have no protection of their own. So the driver limits e
 scale (-18.3 dB), after the volume and also for a mix above full scale. The volume starts at 0 and every start fades in over
 50 ms. `malum-audio/probe/mt6893_audio_check.c` checks both directions through CoreAudio inside macOS.
 
+**Not usable at 13 MHz yet.** CoreAudio is built for a 24 MHz timer, as in all of Apple's machines, and does not ask how fast it is.
+With QEMU's timer at 24 MHz (`-cpu cortex-a55,cntfrq=24000000`, and the same `timer_hz` in `pack.py`) recordings are exact to the
+sample with buffers of 512 to 4096 frames. At the 13 MHz of the device it skips ahead several times a second, in
+recording and in playback, with the same driver. The kernel's limits for real-time threads were part of it: CoreAudio asks for 1200 to 1,200,000
+ticks of computing time, so at 13 MHz nothing started with buffers of 2048 frames or more, and at QEMU's own 62.5 MHz nothing at all.
+The driver widens these limits. The rest needs a change of CoreAudio's constant.
+
 Give `pack.py` the `usb.json` from the build directory with `--usb`, or USB stays off.
 
 | Boot-arg | Default | What it does |

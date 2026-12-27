@@ -66,6 +66,19 @@ inline constexpr uint32_t float_bits(int32_t s) noexcept {
     return sign | ((127u - zeros) << 23) | (((m << zeros) >> 8) & 0x7FFFFFu);
 }
 
+/* CoreAudio asks for real-time threads as if every Mac's timer ran at 24 MHz: always between 1200 and 1,200,000 ticks of
+ * computing time, 50 us and 50 ms there. Those are the kernel's limits too, but in real time. With another timer they
+ * are other numbers, the request is refused, and playing or recording fails to start: at 13 MHz with every buffer above
+ * 1300 frames. */
+inline constexpr uint32_t kLeastTicks = 1200u, kMostTicks = 1200000u;
+
+struct rt_limits {
+    uint32_t least, most;
+};
+inline constexpr rt_limits wider(rt_limits now) noexcept {
+    return {now.least > kLeastTicks ? kLeastTicks : now.least, now.most < kMostTicks ? kMostTicks : now.most};
+}
+
 /* Position in a stream that has run for `frames` frames, as IOAudioFamily wants it: inside the loop it has been told of.
  * Between the wrap and the tick that reports it, the last frame of the old loop. */
 inline constexpr uint32_t frame_in_loop(uint64_t frames, uint64_t loops) noexcept {

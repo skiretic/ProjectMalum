@@ -117,7 +117,16 @@ static void position() {
     CHECK(kOffsetFrames > 2 * kTickMs * kRateHz / 1000);
 }
 
+static void rt() {
+    const rt_limits device = wider({650, 650000}), qemu = wider({3125, 3125000}),
+                    apple = wider({1200, 1200000});
+    CHECK(device.least == 650 && device.most == 1200000);
+    CHECK(qemu.least == 1200 && qemu.most == 3125000);
+    CHECK(apple.least == 1200 && apple.most == 1200000);
+}
+
 int main() {
+    rt();
     gains();
     ramp();
     output();

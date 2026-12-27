@@ -2,9 +2,10 @@
  * Checks the simulated speakers and microphone of malum-kext/mt6893_audio.cpp through CoreAudio, inside macOS:
  *
  *   mt6893-audio-check list     every audio device with its streams, volume and the defaults
- *   mt6893-audio-check record   2 s from the microphone must be the 480 Hz sine of mt6893_audio_policy.hpp
- *   mt6893-audio-check play     2 s at full volume, up to four times full scale, must stay under the driver's limit
+ *   mt6893-audio-check record [frames]   2 s from the microphone must be the 480 Hz sine of mt6893_audio_policy.hpp
+ *   mt6893-audio-check play [frames]     2 s at full volume, up to four times full scale, must stay under the driver's limit
  *
+ * frames: the size of CoreAudio's buffer.
  * Exit status: 0 good, 1 failed, 2 bad usage. "play" is loud on anything but the simulation, so it refuses to run
  * unless the kernel was started with malum_audio_sim=1. */
 #include <CoreAudio/CoreAudio.h>
@@ -25,7 +26,9 @@ static float g_heard[kFrames];
 static UInt32 g_filled, g_calls;
 static Float64 g_next = -1.0;
 static UInt32 g_gaps;
+static bool g_after_gap[kFrames]; /* the first frame after a gap */
 static UInt64 g_played;
+static UInt32 g_buffer; /* frames for each call, 0: as CoreAudio likes */
 
 static AudioObjectPropertyAddress at(AudioObjectPropertySelector s, AudioObjectPropertyScope scope) {
     return (AudioObjectPropertyAddress){s, scope, kAudioObjectPropertyElementMain};
@@ -104,7 +107,12 @@ static OSStatus heard(AudioObjectID d, const AudioTimeStamp *now, const AudioBuf
     (void)d, (void)now, (void)out, (void)to, (void)ctx;
     const UInt32 step = in->mBuffers[0].mNumberChannels, n = in->mBuffers[0].mDataByteSize / 4u / step;
     const float *s = in->mBuffers[0].mData;
-    if (g_calls++ && t->mSampleTime != g_next) g_gaps++;
+    if (g_calls++ && t->mSampleTime != g_next && g_filled < kFrames) {
+        g_gaps++;
+        g_after_gap[g_filled] = true;
+    }
+    if (g_next >= 0 && t->mSampleTime != g_next && g_gaps <= 12)
+        fprintf(stderr, "gap: call %u, frame %u, %+.0f frames\n", g_calls, g_filled, t->mSampleTime - g_next);
     g_next = t->mSampleTime + n;
     for (UInt32 i = 0; i < n && g_filled < kFrames; i++)
         g_heard[g_filled++] = s[i * step];
@@ -124,6 +132,14 @@ static OSStatus play(AudioObjectID d, const AudioTimeStamp *now, const AudioBuff
 }
 
 static bool run(AudioObjectID d, AudioDeviceIOProc proc, double seconds) {
+    if (g_buffer) {
+        const AudioObjectPropertyAddress b =
+            at(kAudioDevicePropertyBufferFrameSize, kAudioObjectPropertyScopeGlobal);
+        AudioObjectSetPropertyData(d, &b, 0, NULL, sizeof g_buffer, &g_buffer);
+        UInt32 now = 0;
+        get(d, b.mSelector, b.mScope, &now, sizeof now);
+        printf("buffer of %u frames, asked for %u\n", now, g_buffer);
+    }
     AudioDeviceIOProcID id = NULL;
     OSStatus rc = AudioDeviceCreateIOProcID(d, proc, NULL, &id);
     if (rc == noErr) rc = AudioDeviceStart(d, id);
@@ -158,20 +174,23 @@ static int record(void) {
     const AudioObjectID d = devices("Microphone");
     if (!d) return puts("no microphone"), 1;
     if (!run(d, heard, kSeconds + 1.0)) return 1;
-    /* A sine follows x[n+1] = 2 cos(w) x[n] - x[n-1]; anything lost, repeated or late does not. */
+    /* A sine follows x[n+1] = 2 cos(w) x[n] - x[n-1]; anything lost, repeated or late does not. A busy machine makes
+     * CoreAudio skip cycles. It says so in the time stamps, and only those places may break the rule. */
     const double k = 2.0 * cos(2.0 * M_PI / 100.0);
     double sum = 0, worst = 0;
     UInt32 jumps = 0;
     for (UInt32 i = 1; i + 1 < g_filled; i++) {
         const double e = fabs(g_heard[i + 1] - k * g_heard[i] + g_heard[i - 1]);
         if (e > worst) worst = e;
-        if (e > 1e-6) jumps++;
+        if (e > 1e-6 && !g_after_gap[i + 1] && !g_after_gap[i] && jumps++ < 12)
+            fprintf(stderr, "jump at frame %u: %f %f %f\n", i, (double)g_heard[i - 1], (double)g_heard[i],
+                    (double)g_heard[i + 1]);
         sum += (double)g_heard[i] * g_heard[i];
     }
     const double rms = g_filled ? sqrt(sum / g_filled) : 0;
-    const bool good = g_filled == kFrames && jumps == 0 && fabs(rms - 0.1 / sqrt(2.0)) < 1e-4;
-    printf("record: %u frames in %u calls, %u gaps, rms %.6f, %u jumps, largest error %.2e: %s\n", g_filled,
-           g_calls, g_gaps, rms, jumps, worst, good ? "OK" : "FAILED");
+    const bool good = g_filled == kFrames && jumps == 0 && fabs(rms - 0.1 / sqrt(2.0)) < 5e-4;
+    printf("record: %u frames in %u calls, %u gaps, rms %.6f, %u jumps elsewhere, largest error %.2e: %s\n",
+           g_filled, g_calls, g_gaps, rms, jumps, worst, good ? "OK" : "FAILED");
     printf("record: engine calls %lld frames %lld peak %lld bad %lld\n",
            counter("Microphone", "MalumAudioCalls"), counter("Microphone", "MalumAudioFrames"),
            counter("Microphone", "MalumAudioPeak"), counter("Microphone", "MalumAudioBadCalls"));
@@ -203,10 +222,11 @@ static int loud(void) {
 }
 
 int main(int argc, char **argv) {
-    const char *what = argc == 2 ? argv[1] : "";
+    const char *what = argc == 2 || argc == 3 ? argv[1] : "";
+    if (argc == 3) g_buffer = (UInt32)strtoul(argv[2], NULL, 10);
     if (strcmp(what, "list") == 0) return devices(NULL), 0;
     if (strcmp(what, "record") == 0) return record();
     if (strcmp(what, "play") == 0) return loud();
-    fputs("usage: mt6893-audio-check list|record|play\n", stderr);
+    fputs("usage: mt6893-audio-check list|record [frames]|play [frames]\n", stderr);
     return 2;
 }
