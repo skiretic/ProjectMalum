@@ -255,7 +255,7 @@ int mfws_enabled(void) {
         g_env = (e && e[0] == '0') ? 0 : 1;
     }
     if (g_dead) maybe_revive();
-    return g_env && !g_dead;
+    return g_env && !g_dead && !mf_iokit_gpu_off();
 }
 
 static bool init_slots(void) {

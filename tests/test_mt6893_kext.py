@@ -65,15 +65,15 @@ class TestMt6893Kext(unittest.TestCase):
         cache = os.environ.get("MALUM_DYLD_CACHE")
         with tempfile.TemporaryDirectory() as td:
             args = []
-            table = clock.find(Path(cache)) if cache else []
+            table = [entry[1:3] for entry in clock.find(Path(cache))] + [clock.find_sleep(Path(cache))[:2]] if cache else []
             for path in sorted(Path(cache).parent.glob("*.[0-9]*")) if cache else ():
                 data = path.read_bytes()
-                for _, page, digest, _, _ in table:
+                for page, digest in table:
                     if clock.page_hash(data[page:page + clock.PAGE].ljust(clock.PAGE, b"\0")) == digest:
                         out = Path(td) / f"{page:x}"
                         out.write_bytes(data[page:page + clock.PAGE])
                         args += [hex(page), str(out)]
-            self.assertEqual(len(args), 2 * len(clock.LIBRARIES) if cache else 0)
+            self.assertEqual(len(args), 2 * len(clock.LIBRARIES) + 2 if cache else 0)
             self.run_cpp("mt6893_clock24_test.cpp", args=tuple(args))
 
     def test_clock_constants_are_found(self) -> None:
@@ -102,6 +102,20 @@ class TestMt6893Kext(unittest.TestCase):
             part.write_bytes(text)
             with self.assertRaises(SystemExit):
                 clock.find(cache)
+
+    def test_sleep_code_is_found(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            cache = Path(td) / "cache"
+            text = bytearray(0x10000)
+            text[0x6D1C:0x6D40] = text[0xA000:0xA024] = clock.SLEEP  # the second without a branch to it
+            struct.pack_into("<I", text, 0x6C48, 0x540006A3)
+            part = cache.with_name("cache.01")
+            part.write_bytes(text)
+            self.assertEqual(clock.find_sleep(cache), (0x4000, clock.page_hash(text[0x4000:0x8000]), 0x2C48, 0x2D1C))
+            struct.pack_into("<I", text, 0x6C48, 0)
+            part.write_bytes(text)
+            with self.assertRaises(SystemExit):
+                clock.find_sleep(cache)
 
     def test_page_checks_are_hooked(self) -> None:
         function, hook = mt.VIRT_BASE + mt.TEXT_EXEC_OFF + 0x1000, mt.VIRT_BASE + 0x2000

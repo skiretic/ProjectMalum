@@ -79,7 +79,7 @@ inline constexpr TouchReport touch_report(uint8_t bits, Vector panel, uint32_t q
             static_cast<uint8_t>(y >> 8)};
 }
 
-/* One finger on a touchscreen. The barrel switch is the secondary click. */
+/* One finger on a touchscreen: malum_touch=3. The barrel switch is the secondary click. */
 inline constexpr uint8_t kDigitizerDescriptor[] = {
     0x05, 0x0D, 0x09, 0x04, 0xA1, 0x01,             /* Digitizer, Touch Screen, application */
     0x09, 0x22, 0xA1, 0x02,                         /*   Finger, logical */
@@ -91,7 +91,7 @@ inline constexpr uint8_t kDigitizerDescriptor[] = {
     0x81, 0x02,                                     /*     absolute */
     0xC0, 0xC0,
 };
-/* The same report as a mouse with absolute positions, like a virtual machine's tablet: malum_touch=2. */
+/* The same report as a mouse with absolute positions, like a virtual machine's tablet: the default. */
 inline constexpr uint8_t kTabletDescriptor[] = {
     0x05, 0x01, 0x09, 0x02, 0xA1, 0x01, 0x09, 0x01, 0xA1, 0x00, /* Mouse, Pointer */
     0x05, 0x09, 0x19, 0x01, 0x29, 0x02, 0x15, 0x00, 0x25, 0x01, /*     buttons 1 and 2 */
@@ -102,10 +102,12 @@ inline constexpr uint8_t kTabletDescriptor[] = {
 };
 
 /* One finger as a pointer with two buttons. Putting it down only moves the pointer: a tap clicks when it ends, a
- * movement presses at the place where it started and drags, resting the finger is a secondary click. */
+ * movement presses at the place where it started and drags, resting the finger is a secondary click. A button goes up while
+ * the finger is still in range, and only then does the finger leave: with both in one report, macOS kept the button of the
+ * digitizer pressed. */
 class Finger {
   public:
-    static constexpr uint32_t kHoldMs = 600u, kClickMs = 30u;
+    static constexpr uint32_t kHoldMs = 600u, kClickMs = 30u, kLiftMs = 16u;
     static constexpr int32_t kStill = 14; /* pixels, about 1 mm */
 
     explicit constexpr Finger(uint32_t quarters = 0u) noexcept : quarters_(quarters) {}
@@ -136,29 +138,39 @@ class Finger {
         case State::Dragging:
         case State::Secondary:
             if (!touch.down || other) {
-                state_ = State::Up;
+                lift(now_ms);
             } else if (state_ != State::Secondary) {
                 state_ = State::Dragging;
                 at_ = touch.at;
             }
             break;
         case State::Clicking:
-            if (now_ms - since_ >= kClickMs) state_ = State::Up;
+            if (now_ms - since_ >= kClickMs) lift(now_ms);
+            break;
+        case State::Lifting:
+            if (now_ms - since_ >= kLiftMs) state_ = State::Up;
             break;
         }
         return report();
     }
 
-    /* The chip went silent: everything up, and no click. */
-    TouchReport release() noexcept {
-        state_ = State::Up;
+    /* The chip went silent: every button up, and no click. */
+    TouchReport release(uint32_t now_ms) noexcept {
+        if (state_ == State::Waiting)
+            state_ = State::Up;
+        else if (state_ != State::Up && state_ != State::Lifting)
+            lift(now_ms);
         return report();
     }
     bool busy() const noexcept { return state_ != State::Up; }
 
   private:
-    enum class State : uint8_t { Up, Waiting, Pressing, Dragging, Secondary, Clicking };
+    enum class State : uint8_t { Up, Waiting, Pressing, Dragging, Secondary, Clicking, Lifting };
 
+    void lift(uint32_t now_ms) noexcept {
+        since_ = now_ms;
+        state_ = State::Lifting;
+    }
     bool moved(Vector to) const noexcept {
         const int32_t dx = to.x - start_.x, dy = to.y - start_.y;
         return dx * dx + dy * dy > kStill * kStill;

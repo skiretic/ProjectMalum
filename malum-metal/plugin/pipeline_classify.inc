@@ -89,6 +89,19 @@ extern void mfws_flush_before_pass(void);
 extern void mfws_wait_queued(const struct mf_submit_cl *next);
 extern bool mf_iokit_seq_cache, mf_iokit_wait_room; /* mfv3d_iokit.h */
 extern void mfws_set_pre_flush(void (*fn)(void));
+#ifdef MALUM_G77_METAL
+/* The GPU failed too often: until it is tried again, WindowServer draws as in the build without one. */
+extern bool mf_iokit_gpu_off(void);
+static int rv_gpu_off(void) {
+    static int sOff;
+    const int off = mf_iokit_gpu_off();
+    if (__atomic_exchange_n(&sOff, off, __ATOMIC_RELAXED) != off)
+        malum_public_log(off ? "GPU: too many failed jobs, the CPU draws for now" : "GPU: tried again");
+    return off;
+}
+#else
+#define rv_gpu_off() (0)
+#endif
 extern void mf_waitstat_frame(const char *path); /* mfv3d.h: wait statistics, written once a second */
 /* WindowServer's GPU work all goes through the kernel's one in-order queue (uAPI v2): the
  * compositor's jobs (mfws), the AIR render passes (mfrp) and their texture copies. A job queued

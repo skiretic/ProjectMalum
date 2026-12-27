@@ -1,7 +1,9 @@
 #pragma once
 /* Apple's audio libraries are built for a 24 MHz timer, as in all of Apple's machines: they turn ticks into seconds with
  * the doubles 24000000.0 and 1 / 24000000.0 and never ask how fast the timer is. mt6893_clock24.cpp gives those
- * constants the machine's own frequency when their pages are read. This part has nothing of the kernel in it:
+ * constants the machine's own frequency when their pages are read. Swift's Task.sleep and Clock.sleep have the same
+ * number in their code: they turn a deadline into ticks as nanoseconds * 3 / 125. With a slower timer each such sleep ends far
+ * too late, with a faster one at once. This part has nothing of the kernel in it:
  * tests/mt6893_clock24_test.cpp runs it. */
 
 #include <stddef.h>
@@ -33,6 +35,38 @@ inline constexpr page kPages[] = {
     {0x1CDC000u, 0xBD40F61FE3B1D041ull, 0x0D60u, 0x0BC8u}, /* VoiceProcessor */
     {0x7B60000u, 0xF55A6E1C7953713Aull, 0x0C58u, kNone},   /* caulk */
 };
+
+/* swift_dispatchEnqueueWithDeadline in libswift_Concurrency: x8 has the deadline in nanoseconds, below 2^63, and x21 gets
+ * the ticks. Up to 2^64 / 3 it goes to `sum`, ten instructions that multiply first; above, it divides first. */
+struct sleep_code {
+    uint32_t file_offset;
+    uint64_t hash;
+    uint16_t branch, sum;
+};
+
+inline constexpr sleep_code kSwiftSleep = {0x42AC000u, 0x2DD419AF0C0C7C48ull, 0x2C48u, 0x2D1Cu};
+
+inline constexpr uint32_t kSumWords = 9u; /* the tenth goes back */
+
+/* ceil(2^64 * hz / 10^9), for hz below 10^9: nanoseconds * this / 2^64 are the ticks, at most one too many, never too few. */
+inline constexpr uint64_t ticks_factor(uint32_t hz) noexcept {
+    uint64_t factor = 0u, rest = hz;
+    for (uint32_t i = 0u; i < 2u; ++i) {
+        const uint64_t part = rest << 32;
+        factor = (factor << 32) + part / 1000000000u;
+        rest = part % 1000000000u;
+    }
+    return factor + (rest != 0u);
+}
+
+inline constexpr void sleep_sum(uint32_t (&out)[kSumWords], uint32_t hz) noexcept {
+    const uint64_t factor = ticks_factor(hz);
+    for (uint32_t i = 0u; i < 4u; ++i) /* movz, movk x9, #part, lsl #16 * i */
+        out[i] = (i == 0u ? 0xD2800009u : 0xF2800009u) | i << 21 |
+                 static_cast<uint32_t>(factor >> (16u * i) & 0xFFFFu) << 5;
+    out[4] = 0x9BC97D15u;                                      /* umulh x21, x8, x9 */
+    for (uint32_t i = 5u; i < kSumWords; ++i) out[i] = 0xD503201Fu; /* nop */
+}
 
 inline constexpr uint64_t page_hash(const uint64_t *words) noexcept {
     uint64_t h = 0u;
@@ -74,6 +108,7 @@ enum class result : uint8_t {
     other,   /* not one of the pages */
     foreign, /* the place is right, the content is not: another build, or changed before */
     changed,
+    changed_code, /* the caller makes the instruction caches see it */
 };
 
 inline constexpr const page *find(uint64_t file_offset) noexcept {
@@ -87,7 +122,17 @@ inline constexpr const page *find(uint64_t file_offset) noexcept {
 template <class Writable>
 inline result correct(uint64_t *words, uint64_t file_offset, uint32_t hz, Writable writable) noexcept {
     const page *p = find(file_offset);
-    if (!p || hz < 2u || hz == kAppleHz) return result::other;
+    if (hz < 2u || hz == kAppleHz) return result::other;
+    if (file_offset == kSwiftSleep.file_offset) {
+        if (hz >= 1000000000u || page_hash(words) != kSwiftSleep.hash || !writable(words)) return result::foreign;
+        auto *code = reinterpret_cast<uint32_t *>(words);
+        uint32_t sum[kSumWords] = {};
+        sleep_sum(sum, hz);
+        for (uint32_t i = 0u; i < kSumWords; ++i) code[kSwiftSleep.sum / 4u + i] = sum[i];
+        code[kSwiftSleep.branch / 4u] = 0x14000000u | (kSwiftSleep.sum - kSwiftSleep.branch) / 4u; /* b, always */
+        return result::changed_code;
+    }
+    if (!p) return result::other;
     if (p->frequency != kNone && words[p->frequency / 8u] != frequency_bits(kAppleHz)) return result::foreign;
     if (p->reciprocal != kNone && words[p->reciprocal / 8u] != reciprocal_bits(kAppleHz))
         return result::foreign;

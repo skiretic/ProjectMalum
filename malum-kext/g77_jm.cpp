@@ -410,6 +410,7 @@ void Gpu::mmu_interrupt() {
             State &s = slots_[n];
             if (!s.running || s.ring[s.head].job.as != as || s.stopping) continue;
             s.stopping = true;
+            s.watched = 0; // watch() counts the time to react from now on
             io_.write(js(n, JsCommand), s.ring[s.head].number & 1 ? HardStop1 : HardStop0);
         }
         // A stopped job that faults over and over would keep this core here: silence until it has ended, or until
@@ -448,10 +449,10 @@ void Gpu::watch(u64 now_us, u64 limit_us) {
         if (s.watched != number) {
             s.watched = number;
             s.since_us = now_us;
-        } else if (now_us - s.since_us > limit_us) {
+        } else if (now_us - s.since_us > (s.stopping ? limit_us / 8 : limit_us)) {
             if (s.stopping) return recover();
             s.stopping = true;
-            s.since_us = now_us; // as long again to react
+            s.since_us = now_us; // it has an eighth of that to react
             io_.write(js(n, JsCommand), number & 1 ? HardStop1 : HardStop0);
         }
     }

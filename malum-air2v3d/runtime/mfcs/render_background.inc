@@ -516,6 +516,21 @@ int mfrp_can_join(struct mfrp_pipeline *p) {
     return ok;
 }
 
+#ifdef MALUM_G77_METAL
+/* The Mali's texture unit reads the texture's own memory. It takes one level, from an address and with rows in steps of 64
+ * bytes; the shader reads other textures itself. */
+static uint32_t rp_not_sampled(const struct mfrp_pipeline *p, const struct mfrp_stage_bindings *b) {
+    uint32_t mask = 0;
+    for (unsigned t = 0; t < MFCS_MAX_TEXTURES; t++) {
+        const struct mfcs_texture *x = &b->textures[t];
+        if ((p->fs.tex_mask & (1u << t)) &&
+            (x->levels > 1 || x->layers > 1 || x->kind != MFCS_TEX_2D || (x->va + x->offset) % 64 || x->pitch % 64))
+            mask |= 1u << t;
+    }
+    return mask;
+}
+#endif
+
 /* Whether the variant a draw with 'st' needs is compiled (1), still being or
  * waiting to be compiled (0: its compile is queued now if nobody started it),
  * or failed to compile (-1, the reason in err). A caller that must not wait
@@ -545,6 +560,9 @@ int mfrp_draw_ready(const struct mfrp_draw_state *st, char *err, size_t err_size
     struct rp_key key;
     memset(&key, 0, sizeof(key));
     key.raster_fragment_mask = st->raster_fragment_mask & p->fs.tex_mask;
+#ifdef MALUM_G77_METAL
+    key.raster_fragment_mask |= rp_not_sampled(p, &st->fs);
+#endif
     if (!rp_stage_key(p, &p->vs, &st->vs, key.vertex.format, key.vertex.swizzle, key.vertex.sampler, "vertex",
                       err, err_size) ||
         !rp_stage_key(p, &p->fs, &st->fs, key.fs_tex, key.fs_swz, key.fs_smp, "fragment", err, err_size))

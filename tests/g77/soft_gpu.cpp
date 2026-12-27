@@ -19,20 +19,38 @@ float half_to_float(uint16_t h) { __fp16 f; memcpy(&f, &h, 2); return (float)f; 
 uint16_t float_to_half(float f) { __fp16 h = (__fp16)f; uint16_t u; memcpy(&u, &h, 2); return u; }
 float as_float(u32 u) { float f; memcpy(&f, &u, 4); return f; }
 u32 as_u32(float f) { u32 u; memcpy(&u, &f, 4); return u; }
+float to_linear(float c) { return c <= 0.04045f ? c / 12.92f : std::pow((c + 0.055f) / 1.055f, 2.4f); }
+float to_srgb(float c) { return c <= 0.0031308f ? c * 12.92f : 1.055f * std::pow(c, 1 / 2.4f) - 0.055f; }
 float unorm8(float f) { return f > 0 ? std::floor(std::min(f, 1.0f) * 255.0f + 0.5f) / 255.0f : 0.0f; }
 
 struct Pixel { u32 w[4]; };
 struct Target {
     u32 internal, writeback, swizzle, stride, clear[4];
     u64 base;
-    bool store, clean_store;
+    bool store, clean_store, srgb;
     std::vector<Pixel> px;
     std::vector<uint8_t> defined; // per pixel: loaded, cleared or drawn
     bool raw() const { return internal >= 32; }
-    u32 cpp() const { return internal == 18 ? 8 : internal == 32 ? 1 : 4; }
+    bool unorm() const { return internal <= 2; }
+    u32 cpp() const { // 0: not known here
+        switch (internal << 8 | writeback) {
+        case 0x110: case 0x2000: return 1;
+        case 0x111: case 0x1010: return 2;
+        case 0x113: case 0x218: case 0x1111: case 0x2203: return 4;
+        case 0x1213: return 8;
+        default: return 0;
+        }
+    }
+    u32 tile_bytes() const { return raw() ? cpp() : internal == 16 ? 2 : internal == 18 ? 8 : 4; }
+    u32 raw_mask() const { return cpp() == 1 ? 0xff : ~0u; }
     u32 tile_format() const {
-        return internal == 1 ? G77_TILE_RGBA8 : internal == 2 ? G77_TILE_RGB10A2 : internal == 18 ? G77_TILE_RGBA16F
-             : internal == 34 ? G77_RAW_R32UI : internal == 32 ? G77_RAW_R8UI : ~0u;
+        return (u32)srgb << 20 | (internal == 1 ? G77_TILE_RGBA8 : internal == 2 ? G77_TILE_RGB10A2 : internal == 16 ? 199u << 12
+             : internal == 17 ? 207u << 12 : internal == 18 ? G77_TILE_RGBA16F : internal == 34 ? G77_RAW_R32UI : internal == 32 ? G77_RAW_R8UI : 0);
+    }
+    float kept(float v, int channel) const {
+        if (internal == 2) { const float most = channel < 3 ? 1023 : 3; return v > 0 ? std::floor(std::min(v, 1.0f) * most + 0.5f) / most : 0; }
+        if (internal > 2) return half_to_float(float_to_half(v));
+        return srgb && channel < 3 ? to_linear(unorm8(to_srgb(std::max(v, 0.0f)))) : unorm8(v);
     }
 };
 
@@ -102,6 +120,13 @@ struct Stage {
         e.store = [](void *c, uint64_t va, const void *from, uint32_t n) { ((Stage *)c)->g.put(va, from, n); return true; };
         e.buffer = [](void *c, uint32_t handle, uint64_t *va, uint64_t *bytes) {
             u32 d[8];
+            if (handle >> 24 == 62) { // the memory of a table, to read a texture's size
+                Stage &s = *(Stage *)c;
+                if ((handle & 0xffffff) >= s.table_count) return false;
+                s.g.get(s.tables + 16 * (handle & 0xffffff), d, 16);
+                *va = d[0] | (u64)(d[1] & 0xffffff) << 32, *bytes = d[2];
+                return (d[1] >> 24 & 1) != 0;
+            }
             if (!((Stage *)c)->descriptor(handle, d, 32) || bits(d, 0, 0, 4) != 9 || bits(d, 0, 4, 4) != 1) return false;
             *va = addr(d, 2);
             *bytes = d[1];
@@ -110,33 +135,68 @@ struct Stage {
     }
 };
 
+// A pixel or an attribute in memory; 'type' is the hardware's number
+struct Format {
+    enum { Snorm = 3, Uint, Unorm, Int };
+    u32 type, kind, n, size; // size: 3, 4, 5: bits of an integer, or of a float in the place of snorm or unorm: 7
+    explicit Format(u32 t) : type(t), kind(t / 32), n(t / 8 % 4 + 1), size(t % 8) {}
+    u32 one() const {
+        if (type == 67 || type == 237) return 4;
+        if (kind < Snorm || kind > Int) return 0;
+        return size == 3 ? 1 : size == 4 ? 2 : size == 5 ? 4 : size != 7 ? 0 : kind == Unorm ? 4 : kind == Int ? 2 : 0;
+    }
+    u32 bytes() const { return type == 67 ? 4 : one() * n; }
+    bool integer() const { return type != 67 && size != 7 && (kind == Uint || kind == Int); }
+    void read(const uint8_t *p, u32 out[4]) const {
+        out[0] = out[1] = out[2] = 0;
+        out[3] = integer() ? 1 : as_u32(1.0f);
+        if (type == 67) {
+            u32 v;
+            memcpy(&v, p, 4);
+            for (int i = 0; i < 4; i++) out[i] = as_u32(i < 3 ? (v >> 10 * i & 1023) / 1023.0f : (v >> 30) / 3.0f);
+            return;
+        }
+        for (u32 i = 0; i < n; i++) {
+            u32 v = 0;
+            memcpy(&v, p + i * one(), one());
+            const u32 up = 32 - 8 * one();
+            const int32_t s = (int32_t)(v << up) >> up;
+            if (size == 7) out[i] = kind == Unorm ? v : as_u32(half_to_float((uint16_t)v));
+            else if (kind == Uint) out[i] = v;
+            else if (kind == Int) out[i] = (u32)s;
+            else if (kind == Unorm) out[i] = as_u32((float)(v / (double)(0xffffffffu >> up)));
+            else out[i] = as_u32(std::max(-1.0f, (float)(s / (double)(0x7fffffffu >> up))));
+        }
+    }
+};
+
 struct VertexStage : Stage {
     using Stage::Stage;
     u64 packets = 0;
-    u32 stride = 0, first = 0;
+    u32 stride = 0;
     void fill_vertex(nx_env &e) {
         fill(e);
-        e.attribute = [](void *c, uint32_t handle, uint32_t vertex, uint32_t, uint32_t out[4]) {
+        e.attribute = [](void *c, uint32_t handle, uint32_t vertex, uint32_t instance, uint32_t out[4]) {
             VertexStage &s = *(VertexStage *)c;
             u32 a[8], b[8];
             if (!s.descriptor(handle, a, 32) || bits(a, 0, 0, 4) != 5) return false;
             if (!s.descriptor(bits(a, 1, 0, 6) << 24 | a[3], b, 32) || bits(b, 0, 0, 4) != 9) return false;
-            const u32 format = bits(a, 0, 22, 10) << 0;
-            (void)format;
             const u32 type = bits(a, 0, 10, 22) >> 12;
-            const unsigned n = type == 167 ? 1 : type == 175 ? 2 : type == 183 ? 3 : type == 191 ? 4 : 0;
+            const unsigned n = Format(type).bytes();
             if (!n) return false;
-            const u64 at = (u64)a[4] * (vertex + (bits(a, 0, 8, 1) ? s.attribute_offset : 0)) + a[2];
-            out[0] = out[1] = out[2] = 0;
-            out[3] = as_u32(1.0f);
-            if (at + 4 * n <= b[1]) s.g.get(addr(b, 2) + at, out, 4 * n);
+            const u32 frequency = bits(a, 1, 6, 2);
+            CHECK(frequency < 2 && !bits(a, 1, 24, 6) && !(frequency && bits(a, 0, 8, 1)), "attribute %08x %08x", a[0], a[1]);
+            const u64 at = (u64)a[4] * (frequency ? instance : vertex + (bits(a, 0, 8, 1) ? s.attribute_offset : 0)) + a[2];
+            uint8_t data[16] = {};
+            if (at + n <= b[1]) s.g.get(addr(b, 2) + at, data, n);
+            Format(type).read(data, out);
             return true;
         };
         e.vertex_out = [](void *c, bool varying, uint32_t vertex, uint32_t offset, const void *from, uint32_t n) {
             VertexStage &s = *(VertexStage *)c;
             const u32 at = (varying ? 16 : 0) + offset;
             if (at + n > (varying ? s.stride : 16)) return false;
-            s.g.put(s.packets + (u64)(vertex - s.first) * s.stride + at, from, n);
+            s.g.put(s.packets + (u64)vertex * s.stride + at, from, n);
             return true;
         };
     }
@@ -149,10 +209,10 @@ struct FragmentStage : Stage {
     std::vector<std::array<u32, 4>> blends;
     u32 varying_bytes = 0;
     std::vector<float> varyings[3];
-    float w[3] = {1, 1, 1};
+    float w[3] = {1, 1, 1}, z[3] = {};
     double bary[NX_QUAD][3] = {};
     u32 x = 0, y = 0;
-    bool preload = false;
+    bool preload = false, front_ccw = false, cull_front = false, cull_back = false;
 
     void define(unsigned target, unsigned lane) { (*targets)[target].defined[(size_t)(y + (lane >> 1)) * width + x + (lane & 1)] = 1; }
     Pixel &pixel(unsigned target, unsigned lane) { return (*targets)[target].px[(size_t)(y + (lane >> 1)) * width + x + (lane & 1)]; }
@@ -198,9 +258,11 @@ struct FragmentStage : Stage {
     }
     void fill_fragment(nx_env &e) {
         fill(e);
-        e.varying = [](void *c, uint32_t offset, unsigned lane, uint32_t n, float *out) {
+        e.varying = [](void *c, uint32_t offset, unsigned lane, uint32_t n, bool flat, void *to) {
             FragmentStage &s = *(FragmentStage *)c;
+            float *out = (float *)to;
             if (offset % 4 || offset / 4 + n > s.varyings[0].size()) return false;
+            if (flat) { memcpy(out, s.varyings[0].data() + offset / 4, 4 * n); return true; }
             const double *b = s.bary[lane], q = b[0] * s.w[0] + b[1] * s.w[1] + b[2] * s.w[2];
             for (u32 i = 0; i < n; i++) {
                 double v = 0;
@@ -208,6 +270,12 @@ struct FragmentStage : Stage {
                 out[i] = (float)(v / q);
             }
             return true;
+        };
+        e.special = [](void *c, unsigned lane, bool w, float *out) {
+            FragmentStage &s = *(FragmentStage *)c;
+            double v = 0;
+            for (int k = 0; k < 3; k++) v += s.bary[lane][k] * (w ? s.w[k] : s.z[k]);
+            *out = (float)v;
         };
         e.tile_load = [](void *c, unsigned lane, uint32_t t, uint32_t conversion, bool integer, uint32_t out[4]) {
             FragmentStage &s = *(FragmentStage *)c;
@@ -234,83 +302,91 @@ struct FragmentStage : Stage {
             if (mask) s.define(t, lane);
             if (x.raw()) {
                 CHECK(mask == 15);
-                p.w[0] = x.internal == 32 ? in[0] & 0xff : in[0];
+                p.w[0] = in[0] & x.raw_mask();
                 return true;
             }
             float src[4], dst[4];
             for (int i = 0; i < 4; i++) {
                 src[i] = as_float(in[i]);
-                if (x.internal == 1) src[i] = src[i] > 0 ? std::min(src[i], 1.0f) : 0; /* NaN: 0 */
+                if (x.unorm()) src[i] = src[i] > 0 ? std::min(src[i], 1.0f) : 0; /* NaN: 0 */
                 dst[i] = as_float(p.w[i]);
             }
             for (int i = 0; i < 4; i++) {
                 if (!(mask >> i & 1)) continue;
                 const float v = function(i < 3 ? eq & 0xfff : eq >> 12 & 0xfff, src, dst, (unsigned)i);
-                p.w[i] = as_u32(x.internal == 1 ? unorm8(v) : half_to_float(float_to_half(v)));
+                p.w[i] = as_u32(x.kept(v, i));
             }
             return true;
         };
-        e.texture = [](void *c, uint32_t texture, uint32_t sampler, bool fetch, const float *uv, const int32_t *xy, uint32_t out[4]) {
+        e.texture = [](void *c, unsigned lane, uint32_t texture, uint32_t sampler, bool fetch, bool computed, float lod, const float *uv, const int32_t *xy, uint32_t out[4]) {
             FragmentStage &s = *(FragmentStage *)c;
             u32 t[8], pl[8], sm[8];
             if (!s.descriptor(texture, t, 32) || bits(t, 0, 0, 4) != 2 || bits(t, 0, 4, 3) != 2) return false;
             s.g.get(addr(t, 4), pl, 32);
             if (bits(pl, 0, 0, 4) != 10 || bits(pl, 0, 8, 4) != 2) return false;
-            const u32 format = bits(t, 0, 10, 22), W = bits(t, 1, 0, 16) + 1, H = bits(t, 1, 16, 16) + 1;
+            const u32 format = bits(t, 0, 10, 22), W = bits(t, 1, 0, 16) + 1, H = bits(t, 1, 16, 16) + 1, order = format & 0xfff;
+            const Format type(format >> 12 & 255);
+            const bool srgb = format >> 20 & 1;
             const u64 base = addr(pl, 2);
-            const auto texel = [&](int x, int y, float *f, u32 *raw) {
-                f[0] = f[1] = f[2] = f[3] = 0;
-                raw[0] = 0;
-                if (x < 0 || y < 0 || x >= (int)W || y >= (int)H) return true;
-                const u64 row = base + (u64)y * pl[4];
-                switch (format) {
-                case 0xbb000: case 0xbb004: {
-                    uint8_t b[4];
-                    s.g.get(row + 4 * x, b, 4);
-                    if (format == 0xbb004) std::swap(b[0], b[2]);
-                    for (int i = 0; i < 4; i++) f[i] = b[i] / 255.0f;
-                    CHECK(bits(pl, 0, 24, 8) == 2);
-                    return true;
-                }
-                case 0xdf000: {
-                    uint16_t h[4];
-                    s.g.get(row + 8 * x, h, 8);
-                    for (int i = 0; i < 4; i++) f[i] = half_to_float(h[i]);
-                    CHECK(bits(pl, 0, 24, 8) == 3);
-                    return true;
-                }
-                case 0x85010: s.g.get(row + 4 * x, raw, 4); CHECK(bits(pl, 0, 24, 8) == 2); return true;
-                case 0x83010: { uint8_t b; s.g.get(row + x, &b, 1); raw[0] = b; CHECK(bits(pl, 0, 24, 8) == 0); return true; }
-                default: return false;
-                }
+            const u32 bytes = type.bytes();
+            if (!bytes || (bytes & (bytes - 1)) || (order != 0 && order != 4 && order != 16 && order != 20 && order != 240)) return false;
+            CHECK(1u << bits(pl, 0, 24, 8) == bytes && !(base & 63) && !(pl[4] & 63), "plane of %u-byte pixels", bytes);
+            const bool integer = type.integer();
+            u32 edge[4] = {0, 0, 0, 0};
+            const auto texel = [&](int x, int y, u32 *w) {
+                if (x < 0 || y < 0 || x >= (int)W || y >= (int)H) { memcpy(w, edge, 16); return; }
+                uint8_t b[16];
+                s.g.get(base + (u64)y * pl[4] + (u64)x * bytes, b, bytes);
+                type.read(b, w);
+                if (order & 4) std::swap(w[0], w[2]);
+                if (srgb) for (int i = 0; i < 3; i++) w[i] = as_u32(to_linear(as_float(w[i])));
             };
-            float f[4];
-            u32 raw[4] = {0, 0, 0, 1};
+            u32 w[4];
             if (fetch) {
-                if (!texel(xy[0], xy[1], f, raw)) return false;
+                texel(xy[0], xy[1], w);
             } else {
                 if (!s.descriptor(sampler, sm, 32) || bits(sm, 0, 0, 4) != 1) return false;
+                memcpy(edge, sm + 4, 16);
                 float u = uv[0], v = uv[1];
                 if (bits(sm, 0, 25, 1)) u *= W, v *= H;
-                const auto wrap = [](int i, u32 mode, int n) { return mode == G77_WRAP_REPEAT ? ((i % n) + n) % n : std::clamp(i, 0, n - 1); };
-                const u32 mu = bits(sm, 0, 8, 4), mv = bits(sm, 0, 12, 4);
-                if (bits(sm, 0, 27, 1)) {
-                    if (!texel(wrap((int)std::floor(u), mu, W), wrap((int)std::floor(v), mv, H), f, raw)) return false;
+                const auto wrap = [](int i, u32 mode, int n) {
+                    switch (mode) {
+                    case G77_WRAP_REPEAT: return ((i % n) + n) % n;
+                    case G77_WRAP_MIRROR: i = ((i % (2 * n)) + 2 * n) % (2 * n); return i < n ? i : 2 * n - 1 - i;
+                    case G77_WRAP_MIRROR_ONCE: return std::clamp(i < 0 ? -1 - i : i, 0, n - 1);
+                    case G77_WRAP_BORDER: return std::clamp(i, -1, n);
+                    default: return std::clamp(i, 0, n - 1);
+                    }
+                };
+                const u32 mu = bits(sm, 0, 16, 4), mv = bits(sm, 0, 12, 4);
+                if (computed) { // from the quad's coordinates
+                    const float *q = uv - 2 * lane;
+                    const float ax = (q[2] - q[0]) * W, ay = (q[3] - q[1]) * H, bx = (q[4] - q[0]) * W, by = (q[5] - q[1]) * H;
+                    lod += 0.5f * std::log2(std::max(ax * ax + ay * ay, bx * bx + by * by));
+                }
+                const bool nearest = bits(sm, 0, lod > 0 ? 27 : 28, 1);
+                if (!std::isfinite(u) || !std::isfinite(v)) u = v = 0;
+                u = std::clamp(u, -1e8f, 1e8f), v = std::clamp(v, -1e8f, 1e8f);
+                if (nearest) {
+                    texel(wrap((int)std::floor(u), mu, W), wrap((int)std::floor(v), mv, H), w);
                 } else {
+                    if (integer) return false;
                     u -= 0.5f, v -= 0.5f;
                     const int x0 = (int)std::floor(u), y0 = (int)std::floor(v);
                     const float fx = std::floor((u - x0) * 256) / 256, fy = std::floor((v - y0) * 256) / 256;
-                    memset(f, 0, sizeof(f));
+                    float f[4] = {};
                     for (int k = 0; k < 4; k++) {
-                        float g[4];
-                        if (!texel(wrap(x0 + (k & 1), mu, W), wrap(y0 + (k >> 1), mv, H), g, raw)) return false;
+                        texel(wrap(x0 + (k & 1), mu, W), wrap(y0 + (k >> 1), mv, H), w);
                         const float m = (k & 1 ? fx : 1 - fx) * (k >> 1 ? fy : 1 - fy);
-                        for (int i = 0; i < 4; i++) f[i] += m * g[i];
+                        if (m) for (int i = 0; i < 4; i++) f[i] += m * as_float(w[i]);
                     }
+                    memcpy(w, f, 16);
                 }
             }
-            if (format == 0x85010 || format == 0x83010) memcpy(out, raw, 16);
-            else for (int i = 0; i < 4; i++) out[i] = as_u32(f[i]);
+            for (int i = 0; i < 4; i++) {
+                const u32 c = bits(t, 2, 3 * i, 3);
+                out[i] = c < 4 ? w[c] : c == 4 ? 0 : integer ? 1 : as_u32(1.0f);
+            }
             return true;
         };
     }
@@ -538,7 +614,22 @@ void SoftGpu::vertex_job(u64 job, u32 *status) {
     const unsigned mode = j[8] & 255, count = j[11], packet = j[13] & 0xffff, attributes = j[13] >> 16;
     const bool varying = bits(j, 8, 18, 1);
     CHECK(mode == G77_TRIANGLES || mode == G77_TRIANGLE_STRIP, "draw mode %u", mode);
-    CHECK(!(j[8] >> 8 & 7) && j[12] == 1, "indices or instances");
+    const unsigned type = j[8] >> 8 & 7, instances = j[12];
+    const bool restart = bits(j, 8, 19, 1);
+    CHECK((!type || type == 2 || type == 3) && (type || !restart) && instances);
+    std::vector<u32> index(count);
+    if (type) {
+        const u64 at = addr(j, 30);
+        CHECK(at % (type == 3 ? 4 : 2) == 0);
+        std::vector<uint16_t> half(type == 2 ? count : 0);
+        if (type == 2) get(at, half.data(), 2 * count), std::copy(half.begin(), half.end(), index.begin());
+        else get(at, index.data(), 4 * count);
+    } else {
+        for (unsigned i = 0; i < count; i++) index[i] = i;
+    }
+    const u32 none = type == 2 ? 0xffff : ~0u;
+    const auto ends = [&](unsigned i) { return restart && index[i] == none; };
+    const u32 total = count * instances;
     CHECK(varying ? packet == attributes + 16 : packet == 16 && !attributes);
     // the tiler: its context gets a number for the list that this chain builds
     const u64 context = addr(j, 14);
@@ -559,7 +650,7 @@ void SoftGpu::vertex_job(u64 job, u32 *status) {
         used = t[40]; // kept here by this model only
         CHECK((j[5] >> 16) == (j[4] >> 16) - 1, "tiler jobs wait for one another");
     }
-    const u64 packets = addr(h, 2) + used, size = ((u64)count * packet + 63) & ~63ull;
+    const u64 packets = addr(h, 2) + used, size = ((u64)total * packet + 63) & ~63ull;
     used += size;
     heap_peak = std::max(heap_peak, used);
     if (used > h[1]) { *status = 0x60; return; } // out of memory
@@ -570,25 +661,43 @@ void SoftGpu::vertex_job(u64 job, u32 *status) {
     for (int pass = 0; pass < (varying ? 2 : 1); pass++) {
         VertexStage s(*this);
         if (!s.open(j + (pass ? 80 : 64), G77_STAGE_VERTEX)) { *status = 0x58; return; }
-        s.packets = packets, s.stride = packet, s.first = j[9];
+        s.packets = packets, s.stride = packet;
         nx_env e = {};
         s.fill_vertex(e);
         e.outputs = pass ? 4 : 1;
-        for (unsigned v = 0; v < count; v += NX_LANES) {
-            for (unsigned l = 0; l < NX_LANES; l++) e.vertex[l] = j[9] + std::min(v + l, count - 1);
-            CHECK(nx_run(s.p, &e, count - v >= NX_LANES ? (1u << NX_LANES) - 1 : (1u << (count - v)) - 1), "%s", s.error);
+        for (unsigned v = 0; v < total; v += NX_LANES) {
+            u32 live = 0;
+            for (unsigned l = 0; l < NX_LANES; l++) {
+                const u32 at = std::min(v + l, total - 1), i = at % count;
+                e.vertex[l] = j[9] + index[i], e.instance[l] = at / count, e.packet[l] = at;
+                live |= (u32)(v + l < total && !ends(i)) << l;
+            }
+            if (live) CHECK(nx_run(s.p, &e, live), "%s", s.error);
         }
     }
-    vertices += count;
+    vertices += total;
     instructions += nx_instructions, nx_instructions = 0;
     auto &out = lists[list];
     const unsigned n = mode == G77_TRIANGLES ? count / 3 : count > 2 ? count - 2 : 0;
-    for (unsigned i = 0; i < n; i++) {
-        Primitive p = {.dcd = job + 128, .x0 = j[26] & 0xffff, .y0 = j[26] >> 16, .x1 = j[27] & 0xffff, .y1 = j[27] >> 16, .varyings = varying};
-        for (unsigned k = 0; k < 3; k++) p.packet[k] = packets + (u64)(mode == G77_TRIANGLES ? 3 * i + k : i + k) * packet;
+    CHECK(!restart || mode == G77_TRIANGLE_STRIP);
+    for (unsigned instance = 0, i = 0, strip = 0; instance < instances; ++i >= n ? instance++, i = 0, strip = 0 : 0) {
+        if (!n) break;
+        unsigned v[3] = {3 * i, 3 * i + 1, 3 * i + 2};
+        if (mode == G77_TRIANGLE_STRIP) {
+            if (ends(i) || ends(i + 1) || ends(i + 2)) {
+                if (ends(i + 2)) strip = i + 3; // the next one starts here
+                else if (ends(i + 1)) strip = i + 2;
+                else strip = i + 1;
+                continue;
+            }
+            const unsigned odd = (i - strip) & 1; // the first vertex stays, the way around, too
+            v[0] = i, v[1] = i + 1 + odd, v[2] = i + 2 - odd;
+        }
+        Primitive p = {.dcd = job + 128, .x0 = j[26] & 0xffff, .y0 = j[26] >> 16, .x1 = j[27] & 0xffff, .y1 = j[27] >> 16, .varyings = varying, .stride = packet};
+        for (unsigned k = 0; k < 3; k++) p.packet[k] = packets + (u64)(instance * count + v[k]) * packet;
         out.push_back(p);
     }
-    primitives += n;
+    primitives += n * instances;
 }
 
 void SoftGpu::compute_job(u64 job, u32 *status) {
@@ -638,22 +747,24 @@ void SoftGpu::fragment_job(u64 job, u32 *status) {
         memcpy(x.clear, t + 12, 16);
         CHECK(bits(t, 0, 4, 12) << 4 == bytes, "place in the tile buffer");
         CHECK(!((x.base | x.stride) & 63), "linear target %llx, stride %u", x.base, x.stride);
-        CHECK((x.internal == 1 && x.writeback == 19) || (x.internal == 18 && x.writeback == 19) || (x.internal == 34 && x.writeback == 3) ||
-              (x.internal == 32 && x.writeback == 0), "internal format %u with %u", x.internal, x.writeback);
+        CHECK(x.cpp(), "internal format %u with %u", x.internal, x.writeback);
+        x.srgb = bits(t, 1, 14, 1);
         CHECK(bits(t, 1, 8, 4) == 2);
-        bytes += tile * x.cpp();
+        bytes += tile * x.tile_bytes();
         x.px.resize((size_t)((W + 1) & ~1u) * ((H + 1) & ~1u));
         Pixel c = {};
         if (x.internal == 1) for (int k = 0; k < 4; k++) c.w[k] = as_u32((x.clear[0] >> 8 * k & 255) / 255.0f);
-        else if (x.internal == 18) for (int k = 0; k < 4; k++) c.w[k] = as_u32(half_to_float((uint16_t)(x.clear[k / 2] >> 16 * (k & 1))));
-        else c.w[0] = x.internal == 32 ? x.clear[0] & 255 : x.clear[0];
+        else if (x.internal == 2) Format(67).read((const uint8_t *)x.clear, c.w);
+        else if (x.internal >= 16 && x.internal <= 18) for (int k = 0; k < 4; k++) c.w[k] = as_u32(half_to_float((uint16_t)(x.clear[k / 2] >> 16 * (k & 1))));
+        else c.w[0] = x.clear[0] & x.raw_mask();
+        if (x.srgb) for (int k = 0; k < 3; k++) c.w[k] = as_u32(to_linear(as_float(c.w[k])));
         // without a clear the tile buffer starts with whatever was in it: something visible
-        if (!x.clean_store) c = x.raw() ? Pixel{{0xa5a5a5a5u & (x.internal == 32 ? 255u : ~0u)}} : Pixel{{as_u32(1), as_u32(0), as_u32(1), as_u32(1)}};
+        if (!x.clean_store) c = x.raw() ? Pixel{{0xa5a5a5a5u & x.raw_mask()}} : Pixel{{as_u32(1), as_u32(0), as_u32(1), as_u32(1)}};
         std::fill(x.px.begin(), x.px.end(), c);
         x.defined.assign(x.px.size(), x.clean_store);
     }
     CHECK(tile * 0 + bits(f, 11, 24, 8) * 1024 >= bytes && bytes <= 4096, "tile buffer: %u bytes", bytes);
-    CHECK(tile == 256, "tiles of %u pixels", tile);
+    CHECK(tile <= 256 && (tile == 256 || tile * 2 * bytes / tile > 4096), "tiles of %u pixels", tile);
     const u32 tw = (W + 15) / 16, th = (H + 15) / 16;
     std::vector<uint8_t> touched(tw * th);
     const u32 tx0 = std::max(bx0 / 16, bits(j, 8, 0, 12)), ty0 = std::max(by0 / 16, bits(j, 8, 16, 12));
@@ -717,16 +828,17 @@ void SoftGpu::fragment_job(u64 job, u32 *status) {
                 if (!s.open(d + 16, G77_STAGE_FRAGMENT)) { *status = 0x58; return; }
                 CHECK(bits(d, 0, 20, 1) == nx_discards(s.p) || !nx_discards(s.p), "%s discards, the draw does not say so", nx_name(s.p));
                 s.load_blends(d);
+                s.front_ccw = bits(d, 0, 16, 1), s.cull_front = bits(d, 0, 17, 1), s.cull_back = bits(d, 0, 18, 1);
                 s.fill_fragment(e);
                 open = p.dcd;
             }
             float pos[3][4];
             for (int k = 0; k < 3; k++) {
                 get(p.packet[k], pos[k], 16);
-                s.w[k] = pos[k][3];
+                s.w[k] = pos[k][3], s.z[k] = pos[k][2];
                 s.varyings[k].clear();
                 if (p.varyings) {
-                    const u32 stride = (u32)((p.packet[1] - p.packet[0]));
+                    const u32 stride = p.stride;
                     s.varyings[k].resize((stride - 16) / 4);
                     get(p.packet[k] + 16, s.varyings[k].data(), stride - 16);
                 }
@@ -742,6 +854,8 @@ void SoftGpu::fragment_job(u64 job, u32 *status) {
             int64_t area = (X[1] - X[0]) * (Y[2] - Y[0]) - (X[2] - X[0]) * (Y[1] - Y[0]);
             if (!area) continue;
             const int sign = area > 0 ? 1 : -1;
+            e.front = (area < 0) == s.front_ccw; // y goes down
+            if (e.front ? s.cull_front : s.cull_back) continue;
             area *= sign;
             const int64_t lx = std::max<int64_t>(std::max(p.x0, tx0 * 16), (std::min({X[0], X[1], X[2]}) - 128) >> 8);
             const int64_t ly = std::max<int64_t>(std::max(p.y0, ty0 * 16), (std::min({Y[0], Y[1], Y[2]}) - 128) >> 8);
@@ -783,15 +897,23 @@ void SoftGpu::fragment_job(u64 job, u32 *status) {
                 const u32 x0 = std::max(tx * 16, bx0), x1 = std::min(tx * 16 + 15, bx1);
                 u32 undefined = 0;
                 for (u32 y = std::max(ty * 16, by0); y <= std::min(ty * 16 + 15, by1); y++) {
-                    uint8_t row[16 * 8];
+                    uint8_t row[16 * 16];
                     for (u32 px = x0; px <= x1; px++) {
                         const u32 *w = x.px[(size_t)y * ((W + 1) & ~1u) + px].w;
                         undefined += !x.defined[(size_t)y * ((W + 1) & ~1u) + px];
                         uint8_t *o = row + (px - x0) * x.cpp();
                         if (x.internal == 1)
-                            for (int k = 0; k < 4; k++) o[k] = (uint8_t)std::lrint(as_float(w[x.swizzle >> 3 * k & 7]) * 255);
-                        else if (x.internal == 18)
-                            for (int k = 0; k < 4; k++) { const uint16_t q = float_to_half(as_float(w[k])); memcpy(o + 2 * k, &q, 2); }
+                            for (u32 k = 0; k < x.cpp(); k++) {
+                                const u32 from = x.swizzle >> 3 * k & 7;
+                                const float v = as_float(w[from]);
+                                o[k] = (uint8_t)std::lrint((x.srgb && from < 3 ? to_srgb(v) : v) * 255);
+                            }
+                        else if (x.internal == 2) {
+                            u32 v = (u32)std::lrint(as_float(w[3]) * 3) << 30;
+                            for (int k = 0; k < 3; k++) v |= (u32)std::lrint(as_float(w[x.swizzle >> 3 * k & 7]) * 1023) << 10 * k;
+                            memcpy(o, &v, 4);
+                        } else if (x.internal <= 18)
+                            for (u32 k = 0; k < x.cpp() / 2; k++) { const uint16_t q = float_to_half(as_float(w[k])); memcpy(o + 2 * k, &q, 2); }
                         else memcpy(o, w, x.cpp());
                     }
                     put(x.base + (u64)y * x.stride + (u64)x0 * x.cpp(), row, (size_t)(x1 - x0 + 1) * x.cpp());

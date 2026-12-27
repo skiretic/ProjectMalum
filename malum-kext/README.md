@@ -215,12 +215,13 @@ portrait picture. `malum_pad=1` turns the driver on. `malum_pad_log=1` prints wh
 `malum_input_guide=2` does the same for the volume keys, the touchscreen and the pad's directions.
 The drivers that it tests must be turned on as well. To play them to macOS in QEMU, pack with `--target qemu --pad-test` and see `tests/mt6893_pad_feed.py`.
 
-The touchscreen, a Hynitron CST3xx on I2C0, is a digitizer for one finger. It has not run on the device yet: tested against a model of the chip and its
+The touchscreen, a Hynitron CST3xx on I2C0, is a pointer for one finger. It has not run on the device yet: tested against a model of the chip and its
 bus, and in QEMU with frames made for the test. A tap clicks,
 moving the finger drags, resting it for 0.6 s is a secondary click. The driver polls: it looks at the chip's signal every 8 ms
 and uses the bus only if there is one, while a finger is down, and ten times a second. It resets the chip and sends it nothing but
 the few commands of `write_allowed()` in `mt6893_touch_proto.hpp`. It relies on Linux for the chip's supply and the bus timing.
-`malum_touch=1` turns it on, `malum_touch=2` too, but as a mouse with absolute positions, `malum_rotate` is shared with the pad,
+`malum_touch=1` turns it on, as a mouse with absolute positions (`2` is the same). `3` makes it a digitizer, for experiments: in the desktop in
+QEMU taps did not click then, and the pointer disappeared. `malum_rotate` is shared with the pad,
 `malum_touch_log=1` prints touches.
 
 The volume keys are a consumer control device, polled on the keypad block (`malum_buttons=1` turns them on, `malum_buttons_log=1` prints them). The power
@@ -310,6 +311,13 @@ Not covered: about a hundred places that have the ratio 125/3 or the number 2400
 controllers, external display synchronisation and Rosetta. The kernel's limits for real-time threads are widened too, by the audio driver, because
 CoreAudio asks for 1200 to 1,200,000 ticks of computing time.
 
+Swift has the same mistake in its code: `Task.sleep` and `Clock.sleep` (libswift_Concurrency, `swift_dispatchEnqueueWithDeadline`) turn a
+deadline, counted from the start of the system, into ticks as nanoseconds * 3 / 125. At 13 MHz a sleep ends when 24/13 of that time has
+passed, so ten minutes after the start one of a second lasts more than eight minutes. At QEMU's 62.5 MHz it ends at once, and `homed` keeps
+a core busy with it. `malum_clock24=1` replaces the calculation in that one page, too. In QEMU at 13 MHz, 7 and 11 minutes after the start, a sleep of 2 s took 2.1 s with it; without
+it, it was not back after 20 s. Dispatch itself and the kernel's timers ask for the
+real frequency.
+
 Give `pack.py` the `usb.json` from the build directory with `--usb`, or USB stays off.
 
 The Wi-Fi driver has not run on the device yet, only against a model of the chip on the host. `--wifi` builds it into the kext and `malum_wifi=1` turns
@@ -375,7 +383,7 @@ nothing outside macOS's partition changed, `ufs_power_cut.py` makes from a log o
 | `malum_pci` | `0` | `1`: the PCIe bridge is the machine's own, not the one emulated for USB. `pack.py --target qemu-disk` sets it. |
 | `malum_audio_sim` | `0` | `1`: the speakers and the microphone appear, simulated. |
 | `malum_audio_cap` | `8000` | A lower limit for the speakers, out of 65536 of full scale. It cannot be raised. |
-| `malum_clock24` | `0` | `1`: Apple's audio libraries get the machine's timer frequency instead of 24 MHz. Audio needs it on the device. |
+| `malum_clock24` | `0` | `1`: Apple's audio libraries and Swift's sleep get the machine's timer frequency instead of 24 MHz. The device needs it. |
 | `malum_usb_keys` | `0` | `1` asks for key presses on the console 45 seconds after USB starts, for 70 seconds, and prints the first 80 changes of the input reports, so also what is typed. Without it they are only counted. |
 | `malum_radio_log` | `0` | `N`: prints the newest lines of the Wi-Fi and Bluetooth drivers (5 KiB) again every `N` seconds, at least 5. The device keeps only the start and the last 16 KiB of the console; with 15 one complete copy is among those. For tests. |
 | `malum_wifi_sim` | `0` | Only in a kext built with `--sim-wifi`. `1` adds a Wi-Fi interface with a simulated radio, `2` also runs a test client that scans, joins and pings. |
@@ -388,7 +396,7 @@ nothing outside macOS's partition changed, `ufs_power_cut.py` makes from a log o
 | `malum_display_drag` | `0` | MT6893: so many seconds after the start, drag a selection on the desktop for 20 s with a mouse of its own, three times, and print the cost. For tests only. |
 | `malum_display_test` | `0` | MT6893: for so many seconds, show a picture, a moving box and a moving pointer without WindowServer, then print the cost and return to the text console. |
 | `malum_pad` | `0` | `1` turns on the built-in gamepad. |
-| `malum_touch` | `0` | `1` turns on the touchscreen as a digitizer, `2` as a mouse with absolute positions. |
+| `malum_touch` | `0` | `1` or `2` turns on the touchscreen, as a mouse with absolute positions; `3` as a digitizer, with which taps do not click yet. |
 | `malum_gpu` | `0` | `1` prints the state of the Mali-G77's power and clocks, `2` to `6` bring it up step by step and test it (the steps are at the top of `mt6893_gpu.cpp`). `7` lets WindowServer draw with it, through `mt6893_gpu_client.cpp`; if a step fails, the CPU draws. Needs the device tree node of `pack.py --gpu`, which sets the argument too, and for `7` also `malum_display=1` and `MalumG77Metal.bundle` (`malum-metal/build_g77_metal.py`). Without `malum_display`, `7` is for root's test programs only (`malum-metal/g77/build.sh device`). |
 | `malum_buttons` | `0` | `1` turns on the volume keys. |
 | `malum_rotate` | `0` | How far the picture is turned against landscape, for the gamepad and the touchscreen: `90` is the panel's own portrait picture. |
