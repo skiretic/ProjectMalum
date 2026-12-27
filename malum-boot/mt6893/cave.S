@@ -1,6 +1,7 @@
 /* EL1-only support code, linked into the add-on slot of the kernelcache by el1_only.py.
  * The vendor hypervisor keeps EL2, so nothing below the kernel can answer its HVC calls. */
 #include "ramlog.h"
+#define THREAD_PREEMPTION 416           /* the thread's count of disable_preemption, as in lck_ticket_lock */
     .text
     .global el1_hvc, gic_bpr0, gic_igrpen0, ramlog_init, ramlog_tr0, ramlog_td0, ramlog_rr0, ramlog_rd0, wdt_switch
     .global console_both, message_unknown, message_name, message_crumb
@@ -187,7 +188,11 @@ wdt_switch:
     b.lo    1b
     cmp     x7, #RL_TEST_PANIC
     b.eq    7f
-    msr     daifclr, #3                 /* the harder case: preemption is off, but timer ticks go on */
+    mrs     x7, tpidr_el1               /* the harder case: preemption is off, but timer ticks go on */
+    ldr     w6, [x7, #THREAD_PREEMPTION]
+    add     w6, w6, #1
+    str     w6, [x7, #THREAD_PREEMPTION]
+    msr     daifclr, #3
 6:  mrs     x6, cntvct_el0
     str     x6, [x3, #RL_ALIVE]
     b       6b
