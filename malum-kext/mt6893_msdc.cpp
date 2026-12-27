@@ -90,6 +90,8 @@ struct Controller {
     bool after_cmd55;
     bool csd_v2;
     uint32_t refused_writes;
+    bool closing;    /* quiesce(): no new requests */
+    uint32_t active; /* requests that are past the check of `closing` */
     bool publish_deferred;
     bool has_apfs;
     sd::CardIdentity ident;
@@ -100,7 +102,8 @@ CustomMetaClass g_meta{};
 uint64_t *g_vptr = nullptr;
 
 bool can_write() noexcept {
-    return g_ctl.window.open && !g_ctl.write_failed && !g_ctl.dma_stuck;
+    return g_ctl.window.open && !g_ctl.write_failed && !g_ctl.dma_stuck &&
+           !__atomic_load_n(&g_ctl.closing, __ATOMIC_SEQ_CST);
 }
 
 void set_bits(uint32_t reg, uint32_t bits) noexcept {
@@ -611,9 +614,11 @@ bool set_up_card(bool power, bool fast) noexcept {
 }
 
 /* DDR50 has stopped working while the card was in use: start it again in High Speed. The bounce buffer is overwritten.
- * Only the same card may go on. */
+ * Only the same card may go on. Not once quiesce() has begun: nothing would use the card any more. */
 bool fall_back() noexcept {
-    if (!g_ctl.ddr || g_ctl.dma_stuck || !mt6893_sd::card_present()) return false;
+    if (!g_ctl.ddr || g_ctl.dma_stuck || __atomic_load_n(&g_ctl.closing, __ATOMIC_SEQ_CST) ||
+        !mt6893_sd::card_present())
+        return false;
     const uint32_t cid[4] = {g_ctl.cid[0], g_ctl.cid[1], g_ctl.cid[2], g_ctl.cid[3]};
     const uint64_t blocks = g_ctl.block_count;
     const bool addressed = g_ctl.block_addressed;
@@ -669,11 +674,29 @@ uint32_t blk_doGetFormatCapacities(const void *, uint64_t *capacities, uint32_t 
     if (capacities && max_count >= 1u) capacities[0] = g_ctl.disk.blocks * g_ctl.disk.block_bytes();
     return 1u;
 }
+/* Counts a request from the outside, so that quiesce() can wait for it. */
+class Request {
+  public:
+    Request() noexcept {
+        __atomic_add_fetch(&g_ctl.active, 1u, __ATOMIC_SEQ_CST);
+        open_ = !__atomic_load_n(&g_ctl.closing, __ATOMIC_SEQ_CST);
+    }
+    ~Request() noexcept { __atomic_sub_fetch(&g_ctl.active, 1u, __ATOMIC_SEQ_CST); }
+    Request(const Request &) = delete;
+    Request &operator=(const Request &) = delete;
+    bool open() const noexcept { return open_; }
+
+  private:
+    bool open_;
+};
+
 /* Writes complete only after the card has stored them, and its optional cache is never turned on. So this waits for a
  * running request, then asks the card whether it is really done. */
 IOReturn blk_doSynchronizeCache(void *) noexcept {
     if (!g_ctl.window.open) return kIOReturnSuccess; /* nothing was ever written */
     if (!mt6893_sd::card_present()) return kIOReturnOffline;
+    const Request request;
+    if (!request.open()) return kIOReturnOffline;
     platform::ScopedIoLock guard(g_ctl.lock);
     if (g_ctl.dma_stuck || g_ctl.write_failed || !finish_write()) return kIOReturnIOError;
     return kIOReturnSuccess;
@@ -743,6 +766,8 @@ IOReturn blk_doAsyncReadWrite(void *, IOMemoryDescriptor *buffer, uint64_t block
     }
     /* A card put in later was never selected, so it answers no command: it cannot be mistaken for this one. */
     if (!mt6893_sd::card_present()) return kIOReturnOffline;
+    const Request request;
+    if (!request.open()) return kIOReturnOffline;
 
     const IOByteCount total = sectors * kBlockSize;
     IOByteCount done = 0u;
@@ -754,6 +779,7 @@ IOReturn blk_doAsyncReadWrite(void *, IOMemoryDescriptor *buffer, uint64_t block
             const uint64_t at = sector + done / kBlockSize;
             /* A DMA that did not stop may still be sending the bounce buffer: leave it as it is. */
             if (g_ctl.dma_stuck || (write && !can_write())) break;
+            if (!write && __atomic_load_n(&g_ctl.closing, __ATOMIC_SEQ_CST)) break;
             if (write && kpi_IOMemoryDescriptor_readBytes(buffer, done, g_ctl.bounce_va, bytes) != bytes)
                 break;
             if (!transfer_blocks(at, static_cast<uint32_t>(bytes / kBlockSize), write)) {
@@ -1136,6 +1162,18 @@ void root_device_resolved() noexcept {
     g_ctl.publish_deferred = false;
     kpi_IOService_registerService(g_ctl.svc, 0u);
     print_disks();
+}
+
+/* For the end of a halt or restart: refuse new requests and wait for the running one. Each piece of a write ends only
+ * when the card has stored it, so nothing is under way after that. A request that is cut short fails; it is not
+ * reported as done. */
+bool quiesce(uint32_t wait_ms) noexcept {
+    __atomic_store_n(&g_ctl.closing, true, __ATOMIC_SEQ_CST);
+    for (uint32_t waited = 0u; __atomic_load_n(&g_ctl.active, __ATOMIC_SEQ_CST) != 0u; ++waited) {
+        if (waited >= wait_ms) return false;
+        kpi_IOSleep(1u);
+    }
+    return !g_ctl.dma_stuck;
 }
 
 } // namespace malum::mt6893_msdc

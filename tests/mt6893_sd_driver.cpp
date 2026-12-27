@@ -50,6 +50,7 @@ void test_cache_clean(void *va, size_t len) noexcept;
 }
 #define MmioRegion FakeMmio
 #define cpu_cache_clean_inv test_cache_clean
+#include "../malum-kext/mt6893_i2c.cpp"
 #include "../malum-kext/mt6893_sd_power.cpp"
 #include "../malum-kext/mt6893_msdc.cpp"
 
@@ -214,7 +215,7 @@ void i2c_start() {
     CHECK(g_plain[i2c + 0x20u] == 0x1234u &&
           g_plain[i2c + 0x2Cu] == 0x77u); /* Linux's timing survives resets */
     CHECK(g_plain[dma + 0x08u] == 1u);
-    CHECK(BusOwner::s_taken == 1u); /* the USB port's driver uses the bus, too */
+    CHECK(malum::mt6893_i2c::g_state.bus[1].taken == 1u); /* the USB port's driver uses the bus, too */
     ++g_i2c_transfers;
     g_plain[dma + 0x08u] = 0u;
     uint32_t &events = g_plain[i2c + 0x0Cu];
@@ -652,9 +653,8 @@ void reset() {
     g_write_commands = g_stray_writes = g_busy = g_program_error = g_partial = g_writes_left = 0u;
     g_busy_after = 3u;
     msdc::g_ctl = {};
-    power::g_top = power::g_infra = power::g_gpio = power::g_apmixed = power::g_gicd = power::g_i2c =
-        power::g_i2c_dma = {};
-    power::g_i2c_buffer = {};
+    power::g_top = power::g_infra = power::g_gpio = power::g_apmixed = {};
+    malum::mt6893_i2c::g_state = {};
 }
 } // namespace model
 
@@ -1690,7 +1690,65 @@ void test_recoverable_start() {
 }
 } // namespace
 
+/* The end of a halt: the running request finishes its piece, nothing starts after it, and nothing claims to be done. */
+void test_quiesce() {
+    model::reset();
+    model::share_card();
+    CHECK(msdc::register_service());
+    msdc::root_device_resolved();
+    Result r;
+    IOMemoryDescriptor m{std::vector<uint8_t>(4096u, 0x5Au), kIODirectionOut};
+    CHECK(request(m, 100u, 1u, r) == kIOReturnSuccess && r.status == kIOReturnSuccess);
+    msdc::g_ctl.active = 1u; /* one is still under way */
+    const uint64_t start = model::g_now_us;
+    CHECK(!msdc::quiesce(50u) && model::g_now_us - start >= 50000u && model::g_now_us - start < 60000u);
+    msdc::g_ctl.active = 0u;
+    CHECK(msdc::quiesce(50u));
+    const uint32_t commands = model::g_write_commands, transfers = model::g_transfers;
+    CHECK(request(m, 101u, 1u, r) == kIOReturnOffline && synchronize() == kIOReturnOffline);
+    CHECK(!msdc::can_write() && !msdc::transfer_blocks(model::kFirst + 9u, 1u, true));
+    m.direction = kIODirectionIn;
+    CHECK(request(m, 100u, 1u, r) == kIOReturnOffline);
+    CHECK(model::g_write_commands == commands && model::g_transfers == transfers && msdc::g_ctl.active == 0u);
+    /* A long write that was running when it began: the first piece is on the card, the caller hears of an error. */
+    model::reset();
+    model::share_card();
+    CHECK(msdc::register_service());
+    constexpr uint32_t kPiece = msdc::kBounceBytes;
+    IOMemoryDescriptor big{std::vector<uint8_t>(3u * kPiece, 0x77u), kIODirectionOut};
+    const auto close_at = [](uint32_t command) {
+        model::g_command_fault = [command](uint32_t index) {
+            if (index == command) __atomic_store_n(&msdc::g_ctl.closing, true, __ATOMIC_SEQ_CST);
+            return model::kNone;
+        };
+    };
+    close_at(25u);
+    CHECK(request(big, 200u, 3u * kPiece / 4096u, r) == kIOReturnSuccess && r.status == kIOReturnIOError &&
+          r.bytes == kPiece);
+    CHECK(msdc::quiesce(1u) && model::g_stray_writes == 0u && model::g_busy == 0u);
+
+    /* DDR50 that fails while the end begins: no new start of the card. If that is under way already, it ends within the
+     * time that stop_devices() waits, and nothing is written after it. */
+    for (const bool under_way : {false, true}) {
+        model::reset();
+        model::share_card();
+        model::g_boot_args += " malum_sd_ddr=1";
+        CHECK(msdc::register_service() && msdc::g_ctl.ddr);
+        model::g_ddr_bad_after = 1u;
+        close_at(under_way ? 0u : 25u);
+        const uint32_t writes = model::g_write_commands;
+        const uint64_t began = model::g_now_us;
+        CHECK(request(big, 200u, 3u * kPiece / 4096u, r) == kIOReturnSuccess &&
+              r.status == kIOReturnIOError && r.bytes == 0u);
+        CHECK(model::g_now_us - began < 4000000u && model::g_write_commands - writes == 3u);
+        CHECK(model::g_card.power_cycles == (under_way ? 2u : 1u) && msdc::g_ctl.ddr == !under_way);
+        CHECK(logged("DDR50 fails") == under_way);
+        CHECK(msdc::quiesce(1u) && model::g_stray_writes == 0u && model::g_busy == 0u);
+    }
+}
+
 int main() {
+    test_quiesce();
     test_start_and_read();
     test_requests_are_checked();
     test_nested_disk();
