@@ -50,6 +50,10 @@ SOURCES = (
     ("mt6893_msdc.cpp", "-O2"),
     ("mt6893_usb.cpp", "-Oz"),
     ("mt6893_usb_dma.cpp", "-O2"),
+    ("mt6893_display.cpp", "-O2"),
+    ("mt6893_iomfb.cpp", "-Oz"),
+    ("mt6893_accel.cpp", "-Oz"),
+    ("../malum-boot/mt6893/rotate.c", "-O2"),  # also in the kernel's text console
 )
 ENTRY = "malum_mt6893_before_find_bsd_root"
 MSI_FRAME = "malum_apple_usb_msi_frame"
@@ -111,6 +115,8 @@ CXXFLAGS = (
     "-fno-stack-protector", "-fno-threadsafe-statics", "-fno-use-cxa-atexit", "-fno-builtin", "-Wall", "-Wextra",
     "-Werror",
 )
+CFLAGS = ("-std=c11", *(f for f in CXXFLAGS if f not in ("-std=c++20", "-nostdinc++", "-fno-rtti",
+                                                         "-fno-threadsafe-statics", "-fno-use-cxa-atexit")))
 
 
 def build(out: Path, kc_ref: Path | None) -> tuple[bytes, bytes, bytes, dict[str, int]]:
@@ -122,7 +128,8 @@ def build(out: Path, kc_ref: Path | None) -> tuple[bytes, bytes, bytes, dict[str
     objs = []
     for name, opt in SOURCES:
         obj = out / f"{Path(name).stem}.o"
-        subprocess.run(["clang++", *CXXFLAGS, opt, f"-I{here}", f"-I{out}", "-c", str(here / name), "-o", str(obj)],
+        flags = CXXFLAGS if name.endswith(".cpp") else CFLAGS
+        subprocess.run(["clang", *flags, opt, f"-I{here}", f"-I{out}", "-c", str(here / name), "-o", str(obj)],
                        check=True)
         objs.append(str(obj))
     script = out / "mt6893_kext.ld"

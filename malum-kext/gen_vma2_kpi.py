@@ -164,6 +164,8 @@ REQUIRED_KPIS: list[tuple[str, str]] = [
     # IOSurface
     ("kpi_IOSurfaceRoot_lookupSurface", "__ZN13IOSurfaceRoot13lookupSurfaceEjP4task"),
     ("kpi_IOSurface_getMemoryDescriptor", "__ZNK9IOSurface19getMemoryDescriptorEv"),
+    ("kpi_IOSurface_increment_use_count", "__ZN9IOSurface19increment_use_countEv"),
+    ("kpi_IOSurface_decrement_use_count", "__ZN9IOSurface19decrement_use_countEv"),
     ("kpi_IOSurface_getWidth", "__ZNK9IOSurface8getWidthEv"),
     ("kpi_IOSurface_getHeight", "__ZNK9IOSurface9getHeightEv"),
     ("kpi_IOSurface_getBytesPerRow", "__ZNK9IOSurface14getBytesPerRowEv"),

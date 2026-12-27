@@ -39,6 +39,10 @@ RTC_PA, RTC_SIZE = 0x2000F8000, 0x4000
 # nor macOS puts anything there. The bootloader clears it at a reset.
 FB_PA, FB_SIZE, FB_WIDTH, FB_HEIGHT, FB_PITCH = 0x7E7A0000, 0x3F0000, 750, 1334, 3008
 SCREENS = ("off", "pattern", "console")  # loader.c SCREEN_*
+# All three framebuffers, for the desktop: malum-kext/mt6893_display.cpp flips between the other two.
+FBS_PA, FBS_SIZE = 0x7E3B0000, 0xBD0000
+DISP_SIZE = 0x4000  # OVL0, OVL0_2L, one more, RDMA0
+QEMU_DISP_PA = 0x7EFC0000  # where the QEMU build keeps display registers: RAM behind the framebuffers
 QEMU_WDT_PA = 0x2000FC000  # where the QEMU build writes instead of watchdog registers
 TESTS = {"none": 0, "hang": 1, "panic": 2}  # ramlog.h RL_TEST_*
 MSI_TYPER = 0x80000000 | 1000 << 16 | 8  # malum-kext/mt6893_usb.cpp kMsiTyper
@@ -63,6 +67,7 @@ class Target:
     clock_sram: int = 0  # requests to the CPU clock firmware, cores.h
     msdc1: tuple[int, int, int, int] | None = None  # microSD: controller, size, top registers, size
     xhci: int | None = None  # the USB port's controller, for --usb
+    display: tuple[int, int | None] = (QEMU_DISP_PA, None)  # registers, interrupt (None: no hardware), for --display
     pcie: tuple[int, int, int, int, int, int] | None = None  # ECAM, size, memory window, size, MSI frame, its first interrupt
 
 
@@ -73,7 +78,7 @@ TARGETS = {
                       "-DXHCI_PA=0x11200000UL", "-DIPPC_PA=0x11203E00UL", "-DINFRA_PA=0x10001000UL",
                       "-DTOPCK_PA=0x10000000UL"),
                      ('-DPSCI="smc"', "-DMONITOR_MPIDR=0x100UL"), clock_sram=0x0011BC00,
-                     msdc1=(0x11240000, 0x1000, 0x11E10000, 0x1000), xhci=0x11200000),
+                     msdc1=(0x11240000, 0x1000, 0x11E10000, 0x1000), xhci=0x11200000, display=(0x14000000, 32 + 255)),
     "qemu": Target(62_500_000, 0x08000000, (0x08000000, 0x10000, 0x080A0000, 0),
                    (f"-DWDT_PA={QEMU_WDT_PA:#x}UL",),
                    ('-DPSCI="hvc"', "-DMONITOR_MPIDR=1UL"), psci_smc=False, mpidr_shift=0),
@@ -92,7 +97,7 @@ def check_usb_frame(kc: bytes, va: int) -> int:
 
 
 def device_tree(raw: bytes, t: Target, cores: int, tc_size: int, rd_size: int, root_system: bool = False,
-                usb_frame_va: int | None = None) -> bytes:
+                usb_frame_va: int | None = None, display: bool = False) -> bytes:
     dt = DeviceTree(raw)
     dt.resolve_placeholders()
     managed = MEM_SIZE - PANIC_SIZE
@@ -153,6 +158,19 @@ def device_tree(raw: bytes, t: Target, cores: int, tc_size: int, rd_size: int, r
         dt.set(path, "compatible", b"malum,mt6893-msdc\0")
         regs, regs_size, top, top_size = t.msdc1
         dt.set(path, "reg", struct.pack("<QQQQ", regs - t.io_base, regs_size, top - t.io_base, top_size))
+    if display:  # turns on malum-kext/mt6893_iomfb.cpp. IOMobileFramebuffer.framework counts nodes of this device_type
+        path, (regs, interrupt) = io + "/disp0", t.display
+        dt.nodes[path], dt.children[path] = {}, []
+        dt.children[io].append(path)
+        dt.set(path, "name", b"disp0\0")
+        dt.set(path, "device_type", b"display-subsystem\0")
+        dt.set(path, "compatible", b"malum,mt6893-display\0")
+        dt.set(path, "malum-memory", struct.pack("<5Q", regs, DISP_SIZE, FBS_PA, FBS_SIZE, LOG_PA))
+        if interrupt is None:
+            dt.set(path, "malum-simulated", bytes(4))
+        else:
+            dt.set(path, "interrupt-parent", dt.get(io + "/gic", "AAPL,phandle"))
+            dt.set(path, "interrupts", struct.pack("<II", interrupt, 1))  # level, active high
     if t.xhci and usb_frame_va:
         # The bridge that malum-kext/mt6893_usb.cpp emulates: a page of the kext as configuration space and MSI frame,
         # and a window of one BAR (apple_usb_bridge.hpp) over the controller.
@@ -245,6 +263,7 @@ def main() -> None:
                          "Also macos.mhz= on the kexec command line")
     ap.add_argument("--connsys-state", action="store_true",
                     help="test images: print whether Linux left the Wi-Fi and Bluetooth subsystem powered (reads only)")
+    ap.add_argument("--display", action="store_true", help="a 1334x750 display and an accelerator for WindowServer")
     ap.add_argument("--extra-args", default="")
     ap.add_argument("--out", type=Path, required=True)
     a = ap.parse_args()
@@ -275,7 +294,8 @@ def main() -> None:
     if len(tc) > KC_PA - PHYS_BASE or KC_PA + parse_macho_vm_span(kc) > DT_PA:
         raise SystemExit("the trust cache or the kernelcache does not fit its place")
     dt = device_tree((DOWNLOADS / "DeviceTree.vma2macosap.bin").read_bytes(), t, cores, len(tc), len(rd), bool(a.root),
-                     check_usb_frame(kc, int(json.loads(a.usb.read_text())["msi_frame_va"], 0)) if a.usb else None)
+                     check_usb_frame(kc, int(json.loads(a.usb.read_text())["msi_frame_va"], 0)) if a.usb else None,
+                     a.display)
     if len(dt) > BA_PA - DT_PA:
         raise SystemExit("the device tree does not fit its place")
     top = ((RD_PA + len(rd)) + 0x3FFFFF) & ~0x3FFFFF
