@@ -1318,6 +1318,16 @@ static id rv_new_air_render_pipeline(MalumV3DMTLDevice *dev, id desc, NSError **
 static id rv_new_air_compute_pipeline(MalumV3DMTLDevice *dev, id fn, id desc, NSError **err) {
     char msg[384];
     NSString *nm = [fn respondsToSelector:@selector(name)] ? [fn name] : nil;
+#ifdef MALUM_CPU_METAL
+    if (gDev.isWindowServer && nm) { /* run by name, or not at all: cpu_kernels.inc */
+        MalumV3DComputePipelineState *byName = [[MalumV3DComputePipelineState alloc] init];
+        byName->_device = dev;
+        byName->_fnName = [nm retain];
+        snprintf(msg, sizeof(msg), "compute pipeline %s: no GPU, run by name", [nm UTF8String]);
+        malum_public_log(msg);
+        return byName;
+    }
+#endif
     const char *name = nm ? [nm UTF8String] : NULL;
     id bc = [fn respondsToSelector:@selector(bitcodeData)] ? [fn bitcodeData] : nil;
     const void *bytes = bc ? [bc bytes] : NULL;

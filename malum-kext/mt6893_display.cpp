@@ -50,7 +50,7 @@ struct State {
     Told *told; /* kTold of them */
     uint32_t told_count;
     uint64_t frame_time;
-    uint64_t pictures, pixels, moves, shapes, late, turn_us;
+    uint64_t pictures, whole, pixels, moves, shapes, late, turn_us;
     uint32_t report_s; /* malum_display_stats=SECONDS: print the load that often */
     uint32_t events; /* changes with everything a thread may wait for */
 };
@@ -231,14 +231,15 @@ void tell_shown() noexcept {
 
 /* What the last seconds cost. A still screen should print zeros. */
 void report_load() noexcept {
-    static uint64_t at, pictures, pixels, moves, shapes, turn_us;
+    static uint64_t at, pictures, whole, pixels, moves, shapes, turn_us;
     const uint64_t now = now_usec();
     if (!g.report_s || now - at < g.report_s * 1000000ull) return;
-    klog("[MT6893-DISP] %llu s: %llu pictures, %llu kpixels turned in %llu us, pointer %llu moves %llu shapes, late %llu\n",
-         (now - at) / 1000000u, g.pictures - pictures, (g.pixels - pixels) / 1000u, g.turn_us - turn_us,
+    klog("[MT6893-DISP] %llu s: %llu pictures (%llu without a dirty rectangle), %llu kpixels turned in %llu us, pointer %llu moves %llu shapes, late %llu\n",
+         (now - at) / 1000000u, g.pictures - pictures, g.whole - whole, (g.pixels - pixels) / 1000u, g.turn_us - turn_us,
          g.moves - moves, g.shapes - shapes, g.late);
     at = now;
     pictures = g.pictures;
+    whole = g.whole;
     pixels = g.pixels;
     moves = g.moves;
     shapes = g.shapes;
@@ -428,6 +429,7 @@ IOReturn show(const Picture &picture, const Shown &swap) noexcept {
     const auto take = [&] {
         if (g.copying) return false;
         g.picture = picture;
+        if (!picture.has_dirty) ++g.whole;
         g.copying = true;
         for (auto &d : g.missed)
             d.join(damage);
