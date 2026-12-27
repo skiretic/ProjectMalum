@@ -10,6 +10,7 @@ struct ClientHardware {
     KernelWait *lock; /* the interrupt handlers' */
     bool interrupts;  /* false: the client's thread asks the GPU */
     bool simulated;   /* a software GPU: seconds for a picture, and shaders carry their NIR (mfv9_shader.c) */
+    bool tests_only;  /* no display: for root's test programs, and no Metal plug-in is named */
     void (*poll)();   /* handles what the GPU reports; called with the lock held */
 };
 

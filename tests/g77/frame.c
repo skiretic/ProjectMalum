@@ -1,5 +1,5 @@
 /* frame: complete frames of a desktop through the renderer's compositor and the last pass, on the software
- * GPU: 1334x750 and the scaled 2000x1124, as 8-bit and as half-float pictures, whole and with small damage.
+ * GPU, or on the real one (build.sh device): 1334x750 and the scaled 2000x1124, as 8-bit and as half-float pictures, whole and with small damage.
  * The CPU references are those of the compositor's own test (tests/graphics/test_mfws.c), which this includes.
  *   frame [directory]   also writes the pictures and panels there, as PPM */
 #define main compositor_test_main
@@ -273,6 +273,6 @@ main(int argc, char **argv)
       printf("last pass, %s: %u instructions\n", g_present.pipe[i].scaled ? "scaled" : "1:1", g_present.pipe[i].p.fs.qpu_count);
    mfv9_present_finish(&g_present);
    puts(mfws_stats());
-   puts(g_bad ? "FAILED" : "PASSED: complete frames, turned, on the software GPU");
+   puts(g_bad ? "FAILED" : "PASSED: complete frames, turned");
    return g_bad != 0;
 }

@@ -200,7 +200,7 @@ u64 owner(const void *self) noexcept { return reinterpret_cast<uintptr_t>(self);
 
 bool window_server_or_root() noexcept {
     const uint32_t uid = kpi_kauth_getuid();
-    if (uid != 88u) return uid == 0u;
+    if (uid != 88u || g->hardware.tests_only) return uid == 0u;
     char name[32]{};
     kpi_proc_selfname(name, sizeof(name));
     constexpr char kExpected[] = "WindowServer";
@@ -480,11 +480,13 @@ IOService *publish() noexcept {
     } texts[] = {{"IOClass", "MalumG77Accelerator"},
                  {"IOMatchCategory", "IOAccelerator"},
                  {"IOUserClientClass", kClientName},
-                 {"MetalPluginName", "MalumG77Metal"},
-                 {"MetalPluginClassName", "MalumV3DMTLDevice"},
                  {"model", g->hardware.simulated ? "Mali-G77 (simulated)" : "Mali-G77"}};
     for (const auto &t : texts)
         kpi_IORegistryEntry_setPropStr(service, t.key, t.value);
+    if (!g->hardware.tests_only) {
+        kpi_IORegistryEntry_setPropStr(service, "MetalPluginName", "MalumG77Metal");
+        kpi_IORegistryEntry_setPropStr(service, "MetalPluginClassName", "MalumV3DMTLDevice");
+    }
     kpi_IORegistryEntry_setPropU64(service, "IOAccelRevision", 2u, 32u);
     kpi_IORegistryEntry_setPropU64(service, "IOAcceleratorTypes", 1u, 32u);
     kpi_IORegistryEntry_setPropU64(service, "GPUCoreCount", cores, 32u);

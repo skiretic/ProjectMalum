@@ -18,14 +18,20 @@ _Static_assert(MF_MAX_JOB_BOS <= MALUM_JOB_BUFFERS,
 
 static bool iokit_probe(struct mf_iokit *k, FILE *log);
 
+#ifdef MALUM_G77_METAL
+#define ACCELERATOR "MalumG77Accelerator"
+#else
+#define ACCELERATOR "MalumV3DAccelerator"
+#endif
+
 bool mf_iokit_open(struct mf_iokit *k, FILE *log) {
     memset(k, 0, sizeof(*k));
     io_service_t svc =
-        IOServiceGetMatchingService(kIOMainPortDefault, IOServiceMatching("MalumV3DAccelerator"));
+        IOServiceGetMatchingService(kIOMainPortDefault, IOServiceMatching(ACCELERATOR));
     if (!svc)
-        svc = IOServiceGetMatchingService(kIOMainPortDefault, IOServiceNameMatching("MalumV3DAccelerator"));
+        svc = IOServiceGetMatchingService(kIOMainPortDefault, IOServiceNameMatching(ACCELERATOR));
     if (!svc) {
-        if (log) fprintf(log, "iokit: MalumV3DAccelerator service unavailable\n");
+        if (log) fprintf(log, "iokit: " ACCELERATOR " service unavailable\n");
         return false;
     }
     io_connect_t conn = 0;

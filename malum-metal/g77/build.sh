@@ -7,6 +7,7 @@
 #   frame       whole desktop frames, turned and scaled onto the panel, on the same
 #   plugin      the back end for MalumG77Metal.bundle (build_g77_metal.py): libg77.a, and plugin.libs with what it needs.
 #               With VALKYRIE_BUILD of build_valkyrie.sh PLUGIN=1
+#   device      compositor and frame as programs for a macOS whose kext runs with malum_gpu=7: for root, without display
 #   qemu        the software Mali-G77 as the GPU of a macOS in QEMU (tests/g77/qemu_gpu.cpp), without sanitizers
 # Without a name, all but the last two. Builds only; run them from build/g77. SAN= builds without sanitizers.
 # Needs build_valkyrie.sh first.
@@ -86,6 +87,13 @@ for t; do
     if [ $t = frame ]; then s="$T/frame.c"; else s="$ROOT/tests/graphics/test_mfws.c"; fi
     cc "test_$t" "$s" $SAN -w -I"$ROOT/tests/graphics"
     link $t $(objects "test_$t" "${BACKEND[@]}" "${GPU[@]}") "${LIBS[@]}" -framework IOKit -framework CoreFoundation ;;
+  device)
+    ( SAN= ; backend; for f in frame compositor; do
+      if [ $f = frame ]; then s="$T/frame.c"; else s="$ROOT/tests/graphics/test_mfws.c"; fi
+      cc "test_$f" "$s" -w -I"$ROOT/tests/graphics"
+      link "device-$f" $(objects "test_$f" "${BACKEND[@]}") "${LIBS[@]}" -framework IOKit -framework CoreFoundation
+      codesign -f -s - "$O/device-$f"
+    done ); done_backend= ;;
   *) echo "no test $t" >&2; exit 2 ;;
   esac
 done

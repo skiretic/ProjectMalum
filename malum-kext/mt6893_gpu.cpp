@@ -318,9 +318,11 @@ uint32_t run(uint32_t last) noexcept {
     return 6;
 }
 
+bool g_display = false;
+
 bool publish() noexcept {
     (void)g->env.locked([] { return g->gpu.unbind(0); });
-    return start_accelerator({&g->gpu, &g->env.kernel, g->env.interrupts, g->io.simulated, poll_gpu},
+    return start_accelerator({&g->gpu, &g->env.kernel, g->env.interrupts, g->io.simulated, !g_display, poll_gpu},
                              g->events.to);
 }
 
@@ -329,10 +331,11 @@ void bring_up(void *argument) noexcept {
     const uint32_t passed = run(last);
     if (last == 7) {
         if (passed == 6 && publish()) {
-            g->env.log("result: step 7 of 7 PASSED, MalumG77Metal.bundle draws the desktop\n");
+            g->env.log("result: step 7 of 7 PASSED, %s\n",
+                       g_display ? "MalumG77Metal.bundle draws the desktop" : "ready for test programs");
             return kpi_IOExitThread();
         }
-        (void)mt6893_accel::register_service();
+        if (g_display) (void)mt6893_accel::register_service();
     }
     stop_interrupts();
     if (last >= 3 && passed >= 2)
@@ -352,7 +355,7 @@ bool start(bool display) noexcept {
     uint32_t last = 0;
     if (!kpi_PE_parse_boot_argn("malum_gpu", &last, sizeof(last)) || last == 0) return false;
     if (last > 7) last = 7;
-    if (last == 7 && !display) last = 6;
+    g_display = display;
     IORegistryEntry *entry = kpi_IOBSDRegistryEntryForDeviceTree(kNode);
     if (!entry) {
         klog("[MT6893-GPU] off: no device tree node\n");
@@ -379,7 +382,7 @@ bool start(bool display) noexcept {
         klog("[MT6893-GPU] no thread\n");
         return false;
     }
-    return last == 7;
+    return last == 7 && display;
 }
 
 /* For the halt: the GPU writes to memory by itself. */
