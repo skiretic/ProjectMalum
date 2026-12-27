@@ -12,6 +12,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from array import array
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -19,6 +20,7 @@ KEXT = ROOT / "malum-kext"
 sys.path[:0] = [str(KEXT), str(ROOT / "malum-boot" / "mt6893")]
 
 import build_mt6893_kext as mt  # noqa: E402
+import find_clock_code as code  # noqa: E402
 import find_clock_constants as clock  # noqa: E402
 import pack  # noqa: E402
 
@@ -61,7 +63,8 @@ class TestMt6893Kext(unittest.TestCase):
         self.run_cpp("mt6893_usb_bounce_test.cpp")
 
     def test_clock_constants(self) -> None:
-        """With MALUM_DYLD_CACHE=.../dyld_shared_cache_arm64e also against Apple's own pages."""
+        """With MALUM_DYLD_CACHE=.../dyld_shared_cache_arm64e also against Apple's own pages, and with
+        MALUM_AUDIO_PROGRAMS=audiomxd:systemsoundserverd against those of the two programs."""
         cache = os.environ.get("MALUM_DYLD_CACHE")
         with tempfile.TemporaryDirectory() as td:
             args = []
@@ -74,7 +77,38 @@ class TestMt6893Kext(unittest.TestCase):
                         out.write_bytes(data[page:page + clock.PAGE])
                         args += [hex(page), str(out)]
             self.assertEqual(len(args), 2 * len(clock.LIBRARIES) + 2 if cache else 0)
+            code_pages = code.find_cache(Path(cache)) if cache else []
+            programs = [Path(p) for p in os.environ.get("MALUM_AUDIO_PROGRAMS", "").split(":") if p]
+            files = [p for p in Path(cache).parent.glob("*.[0-9]*")] + programs if cache else []
+            code_pages += [entry for p in programs for entry in code.find_program(p)]
+            data = {p: p.read_bytes() for p in files}
+            for i, (_, page, digest, _) in enumerate(code_pages):
+                text = next(d for d in (b[page:page + clock.PAGE] for b in data.values())
+                            if len(d) == clock.PAGE and clock.page_hash(d) == digest)
+                out = Path(td) / f"code{i}"
+                out.write_bytes(text)
+                args += [hex(page), str(out)]
+            if cache and programs:
+                self.assertEqual((KEXT / "mt6893_clock24_code.hpp").read_text().split(),  # clang-format moves the line breaks
+                                 code.header(sorted(code_pages), "macOS 27.3.1 (26C91)").split())
             self.run_cpp("mt6893_clock24_test.cpp", args=tuple(args))
+
+    def test_clock_code_is_found(self) -> None:
+        call, zero = 0x94000000, 0xD2800003
+        nop = 0xD503201F
+        to_ns = [0x52800FA8, 0x9B087C09, 0x9BC87C01, 0xAA0903E0, 0x52800062, zero, call]  # mov w8, #125; mul x9, x0, x8 ...
+        to_ticks = [0x52800068, 0x9BC87C01, 0x8B000400, 0x52800FA2, zero, call]
+        second = [0x5286C008, 0x72A02DC8, 0x8B080008]  # w8 = 24000000; add x8, x0, x8
+        found = code.changes(array("I", [nop] * 9 + to_ns + [nop] * 9 + to_ticks + [nop] * 9 + second))
+        self.assertEqual(found, {9: code.NUMERATOR, 13: code.DENOMINATOR, 25: code.DENOMINATOR, 27: code.TRIPLE_X8,
+                                 28: code.NUMERATOR, 40: code.HZ_LOW, 41: code.HZ_HIGH})
+        # an argument of 3 for another function, and 24000000 as an argument
+        self.assertEqual(code.changes(array("I", [nop] * 9 + [0x52800062, zero, call, 0x5286C004, 0x72A02DC4, call])), {})
+        for broken in ([*to_ns[:1], 0x8B080000, *to_ns[1:]],  # add x0, x0, x8: the constant has another use
+                       [*to_ns[:1], nop, *to_ns[2:]],  # no low half
+                       [*to_ticks[:2], nop, *to_ticks[3:]]):
+            with self.assertRaises(SystemExit):
+                code.changes(array("I", [nop] * 9 + broken))
 
     def test_clock_constants_are_found(self) -> None:
         with tempfile.TemporaryDirectory() as td:
