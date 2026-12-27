@@ -30,7 +30,8 @@ struct Chip {
     std::vector<Buffer> on_air;            /* frames that a scan finds */
     Buffer capability;
     /* What a test may look at. */
-    unsigned bad = 0, dropped = 0;
+    unsigned bad = 0, dropped = 0, data_parts = 0;
+    size_t channels = 0;
     std::vector<Buffer> commands;
     std::string text;
     uint64_t now = 1000;
@@ -300,6 +301,14 @@ struct Chip {
             break;
         }
         case 0x1B: scanning = false; break;
+        case 0x48: ++data_parts; if (n != 1500) wrong("device data", 0x48); break;
+        case 0x02: if (n != 12) wrong("basic config", 2); break;
+        case 0x0F:
+            channels = p[8] + p[9];
+            if (n != 12 + 8 * channels || p[10] || !channels) wrong("channel list", 0x0F);
+            break;
+        case 0x0A: if (n != 68 || p[0] != 0x0B) wrong("receive filter", 0x0A); break;
+        case 0x21: if (n != 4 || p[1]) wrong("power save", 0x21); break;
         default: wrong("unknown command", c[36]);
         }
     }

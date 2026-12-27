@@ -2,8 +2,10 @@
  * With a directory as argument also parses the real files of a device; it prints no contents. */
 #include <fstream>
 #include <iterator>
+#include <memory>
 
 #include "mt6893_connsys_cold_model.hpp"
+#include "mt6893_wifi_coldtest.hpp"
 
 using namespace malum::mt6893_wifi;
 using namespace malum::mt6893_radio;
@@ -255,6 +257,33 @@ static int failures() {
     return 0;
 }
 
+static int cold_test() {
+    for (const bool linux : {false, true}) {
+        Machine m;
+        const std::string &text = m.chip.text;
+        if (linux) m.chip.left_by_linux();
+        const uint8_t bssid[6] = {2, 3, 4, 5, 6, 7};
+        m.chip.on_air.push_back(model::Chip::air(6, 120, model::Chip::beacon(bssid, 6)));
+        auto test = std::make_unique<ColdTest<ColdChip>>(m.chip, m.chip.volts);
+        CHECK(test->run(m.files, 3) && !m.chip.bad && m.chip.all_off());
+        CHECK(m.chip.starts == 3 && m.chip.data_parts == 3 * 12 && m.chip.channels == kEverywhereCount);
+        CHECK(text.find("PASSED, 3 of 3 cold starts") != std::string::npos);
+    }
+    Machine m; /* fails in the second round and stays off */
+    const std::string &text = m.chip.text;
+    m.chip.on_air.push_back(model::Chip::air(6, 120, model::Chip::beacon({2, 3, 4, 5, 6, 7}, 6)));
+    m.chip.fail_start = 2;
+    auto test = std::make_unique<ColdTest<ColdChip>>(m.chip, m.chip.volts);
+    CHECK(!test->run(m.files, 3) && !m.chip.bad && m.chip.all_off() && text.find("FAILED, 1 of 3") != std::string::npos);
+    /* The country's list. */
+    uint8_t out[kChannelListMax];
+    CHECK(encode_channels(out, "DE", kEverywhere, kEverywhereCount) == 12 + 8 * 38 && out[8] == 13 && out[9] == 25);
+    CHECK(out[12] == 1 && out[16] == 0 && out[12 + 8 * 11 + 4] == 2 && out[12 + 8 * 17 + 4] == 10);
+    const AllowedChannel mixed[] = {{2, 36, false, false}, {1, 1, false, false}};
+    CHECK(!encode_channels(out, "DE", mixed, 2) && !encode_channels(out, "DE", kEverywhere, 0));
+    return 0;
+}
+
 static int real_files(const std::string &directory) {
     const std::pair<File, const char *> names[] = {{File::WifiMcuRom, "soc3_0_ram_wmmcu_1a_1_hdr.bin"},
                                                    {File::WifiRom, "soc3_0_ram_wifi_1a_1_hdr.bin"},
@@ -287,4 +316,20 @@ static int real_files(const std::string &directory) {
     return 0;
 }
 
-int main(int argc, char **argv) { return formats() || starts() || failures() || (argc > 1 && real_files(argv[1])); }
+/* A package made by pack.py. */
+static int packed(const std::string &path) {
+    std::ifstream f(path, std::ios::binary);
+    const Buffer b(std::istreambuf_iterator<char>(f), {});
+    Package p;
+    CHECK(p.open(view(b)));
+    for (uint32_t kind = 1; kind <= 9; ++kind) {
+        const Bytes file = p.find(static_cast<File>(kind));
+        CHECK(kind == 8 ? file.count == 0 : file.count == kind * 5 && file.data[0] == kind);
+    }
+    return 0;
+}
+
+int main(int argc, char **argv) {
+    if (argc == 3) return packed(argv[2]);
+    return formats() || starts() || failures() || cold_test() || (argc > 1 && real_files(argv[1]));
+}

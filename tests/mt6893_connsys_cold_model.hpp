@@ -13,6 +13,7 @@ struct ColdChip : Chip {
     bool idle_loop = true, window_works = true, firmware_starts = true;
     uint8_t patch_status = 0, calibration_status = 0, firmware_status = 0;
     int stuck_semaphore = -1;
+    unsigned fail_start = 0;
 
     RailVoltages volts{true, 0x0C00, 0x0300, 0x0B00, 0x0B00};
     std::map<uint16_t, uint16_t> pmic_regs;
@@ -42,6 +43,23 @@ struct ColdChip : Chip {
         pmic_regs[kVcn13.voltage] = 0x0100;
         top[0x02C] = kRadioChipId;
         top[0x134] = 0x00AB00B5; /* conditions 1 and 3 */
+    }
+
+    /* As Linux leaves it: powered, its firmware running, its DMA too. */
+    void left_by_linux() {
+        for (const Rail &r : {kVcn18, kVcn13}) pmic_regs[r.control] = 1;
+        regs[0x10006000] = 0x0B160001;
+        regs[0x10005450] |= 0x11110000;
+        regs[0x10005460] = 0x31111111;
+        regs[0x10006304] = 0x0D;
+        regs[0x10007018] = 0;
+        regs[kBusSleepRx] = regs[kBusSleepTx] = 0;
+        regs[kHostClock] = 1;
+        power_changed();
+        released_at = 0;
+        regs[0x18001860] = 1;
+        regs[kWifiReady] = 3;
+        for (uint32_t dma : kDmaEngines) regs[dma + kDmaControl] = 0x5820D075 | kTxBusy;
     }
 
     bool pmic_read(uint16_t reg, uint16_t &value) {
@@ -189,7 +207,7 @@ struct ColdChip : Chip {
             barrier_check();
             for (const MemoryImage &r : roms)
                 if (std::memcmp(&firmware_memory[r.offset], r.body.data, r.body.count)) wrong("ROM addition missing", r.offset);
-            if (idle_loop) idle_at = now + 5000;
+            if (idle_loop && starts != fail_start) idle_at = now + 5000;
             return;
         }
         if (at >= 0x18500000) {

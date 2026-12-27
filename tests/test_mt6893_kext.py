@@ -25,7 +25,7 @@ MODES = {"debug": ["-O0", "-g", "-fsanitize=address,undefined", "-fno-sanitize-r
 
 
 class TestMt6893Kext(unittest.TestCase):
-    def run_cpp(self, name: str, *include: Path) -> None:
+    def run_cpp(self, name: str, *include: Path, args: tuple[str, ...] = ()) -> None:
         with tempfile.TemporaryDirectory() as td:
             root = ROOT
             if platform.machine() not in ("arm64", "aarch64"):  # malum_platform.hpp holds bare Arm barriers
@@ -38,7 +38,7 @@ class TestMt6893Kext(unittest.TestCase):
                 exe = Path(td) / mode
                 subprocess.run(["clang++", "-std=c++20", "-Wall", "-Wextra", "-Werror", *flags, f"-I{root / 'malum-kext'}",
                                 *[f"-I{i}" for i in include], str(root / "tests" / name), "-o", str(exe)], check=True)
-                subprocess.run([str(exe)], check=True)
+                subprocess.run([str(exe), *args], check=True)
 
     def test_encodings(self) -> None:
         self.run_cpp("mt6893_proto_test.cpp")
@@ -52,6 +52,17 @@ class TestMt6893Kext(unittest.TestCase):
     def test_radio_against_model(self) -> None:
         self.run_cpp("mt6893_connsys_test.cpp")
         self.run_cpp("mt6893_radio_start_test.cpp")
+
+    def test_radio_files_reach_the_driver(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            for kind, names in enumerate(pack.RADIO_FILES, 1):
+                if names != ("BT_Addr",):
+                    (Path(td) / names[0]).write_bytes(bytes([kind]) * kind * 5)
+            package = Path(td) / "package"
+            package.write_bytes(pack.radio_package(Path(td)))
+            self.run_cpp("mt6893_radio_start_test.cpp", args=("--package", str(package)))
+        with tempfile.TemporaryDirectory() as td, self.assertRaises(SystemExit):
+            pack.radio_package(Path(td))
 
     def test_field_offsets_are_checked(self) -> None:
         nop, use = 0xD503201F, 0xF9403815

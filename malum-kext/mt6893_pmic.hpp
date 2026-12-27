@@ -24,8 +24,13 @@ class Session {
     bool read(uint16_t reg, uint16_t &value) noexcept;
     /* Changes only the bits of `mask`. */
     bool update(uint16_t reg, uint16_t mask, uint16_t value) noexcept;
+    /* For a driver that has rails of its own, with a list that knows the values too. A full `mask` writes without reading
+     * first, for the registers that set or clear the written bits. */
+    using Allowed = bool (*)(const void *context, uint16_t reg, uint16_t mask, uint16_t value);
+    bool update(uint16_t reg, uint16_t mask, uint16_t value, Allowed allowed, const void *context) noexcept;
 
   private:
+    bool store(uint16_t reg, uint16_t mask, uint16_t value) noexcept;
     bool held_ = false, ready_ = false;
 };
 

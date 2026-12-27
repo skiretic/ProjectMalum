@@ -44,9 +44,14 @@ struct Bytes {
 };
 
 enum class Command : uint8_t {
+    BasicConfig = 0x02,
     Scan = 0x03,
+    ReceiveFilter = 0x0A,
+    Channels = 0x0F,
     BssActive = 0x11,
     CancelScan = 0x1B,
+    PowerSave = 0x21,
+    DeviceData = 0x48,
     Capability = 0x8A,
 };
 /* Before the main firmware runs, a loader answers. It has numbers of its own, and shorter event headers. */

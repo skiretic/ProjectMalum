@@ -67,16 +67,25 @@ bool Session::read(uint16_t reg, uint16_t &value) noexcept {
     return true;
 }
 
-bool Session::update(uint16_t reg, uint16_t mask, uint16_t value) noexcept {
-    if (!write_allowed(reg, mask)) {
-        klog("[MT6893-PMIC] BUG: write to %#x, bits %#x, not sent\n", reg, mask);
-        return false;
-    }
+bool Session::store(uint16_t reg, uint16_t mask, uint16_t value) noexcept {
     uint16_t now = 0u;
-    if (!read(reg, now) || !wait_idle()) return false;
+    if ((mask != 0xFFFFu && !read(reg, now)) || !ready_ || !wait_idle()) return false;
     g_wrap.wr32(kWriteData, (now & ~static_cast<uint32_t>(mask)) | (value & mask));
     g_wrap.wr32(kCommand, kWriteCommand | reg);
     return wait_idle();
+}
+
+bool Session::update(uint16_t reg, uint16_t mask, uint16_t value) noexcept {
+    if (write_allowed(reg, mask)) return store(reg, mask, value);
+    klog("[MT6893-PMIC] BUG: write to %#x, bits %#x, not sent\n", reg, mask);
+    return false;
+}
+
+bool Session::update(uint16_t reg, uint16_t mask, uint16_t value, Allowed allowed,
+                     const void *context) noexcept {
+    if (allowed(context, reg, mask, value)) return store(reg, mask, value);
+    klog("[MT6893-PMIC] BUG: write of %#x to %#x, bits %#x, not sent\n", value, reg, mask);
+    return false;
 }
 
 } // namespace malum::mt6893_pmic

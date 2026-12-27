@@ -13,6 +13,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import zlib
 from dataclasses import dataclass, replace
 from pathlib import Path
 
@@ -45,6 +46,7 @@ MSI_TYPER = 0x80000000 | 1000 << 16 | 8  # malum-kext/mt6893_usb.cpp kMsiTyper
 LOG_MAGIC = 0x474F4C3339383654
 CORES_PA = 0x2000FD000  # cores.h, 0x1a00 bytes
 MAX_CORES = 8
+RADIO_PA, RADIO_MAX = 0x1FA000000, 0x800000  # DRAM above macOS's: the radios' private files, for the kext
 CORE_REG = 0xC04E0000  # marks the "reg" of a cpu node until its address is known
 DOWNLOADS = Path(os.environ.get("MALUM_DOWNLOADS_DIR", "build/downloads/macos27-27.3.1-26C91"))
 
@@ -92,8 +94,36 @@ def check_usb_frame(kc: bytes, va: int) -> int:
     return va
 
 
+# malum-kext/mt6893_radio_files.hpp, enum File. The first name that exists is taken.
+RADIO_FILES = (("soc3_0_ram_wmmcu_1a_1_hdr.bin",), ("soc3_0_ram_wifi_1a_1_hdr.bin",), ("soc3_0_patch_wmmcu_1a_1_hdr.bin",),
+               ("WIFI_RAM_CODE_soc3_0_1a_1.bin",), ("soc3_0_ram_mcu_1a_1_hdr.bin",), ("soc3_0_ram_bt_1a_1_hdr.bin",),
+               ("WIFI",), ("BT_Addr",), ("rails.bin",))
+
+
+def radio_package(directory: Path) -> bytes:
+    """The firmware and calibration files of the owner's device in one block. rails.bin: the voltage fields of VCN18, VCN13,
+    VCN33_1 and VCN33_2 as Linux leaves them, 16 bits each. What is missing is left out, and the kext says what it lacks."""
+    found = []
+    for kind, names in enumerate(RADIO_FILES, 1):
+        for name in names:
+            if (directory / name).is_file():
+                found.append((kind, (directory / name).read_bytes()))
+                break
+        else:
+            print(f"[PACK] radio files: no {names[0]}")
+    at = 16 + 16 * len(found)
+    table, body = b"", b""
+    for kind, data in found:
+        table += struct.pack("<4I", kind, at + len(body), len(data), zlib.crc32(data))
+        body += data + bytes(-len(data) % 16)
+    total = at + len(body)
+    if not found or total > RADIO_MAX:
+        raise SystemExit(f"{directory} has no usable radio files")
+    return struct.pack("<8s2I", b"MRADIO01", len(found), total) + table + body
+
+
 def device_tree(raw: bytes, t: Target, cores: int, tc_size: int, rd_size: int, root_system: bool = False,
-                usb_frame_va: int | None = None) -> bytes:
+                usb_frame_va: int | None = None, radio_size: int = 0) -> bytes:
     dt = DeviceTree(raw)
     dt.resolve_placeholders()
     managed = MEM_SIZE - PANIC_SIZE
@@ -160,6 +190,8 @@ def device_tree(raw: bytes, t: Target, cores: int, tc_size: int, rd_size: int, r
         dt.children[io].append(path)
         dt.set(path, "name", b"mt6893-connsys\0")
         dt.set(path, "compatible", b"malum,mt6893-connsys\0")
+        if radio_size:
+            dt.set(path, "radio-files", struct.pack("<QQ", RADIO_PA, radio_size))
     # Turns on malum-kext/mt6893_safety.cpp. QEMU has none of its hardware: there the readings are made up.
     path = io + ("/mt6893-safety" if t.msdc1 else "/mt6893-safety-sim")
     dt.nodes[path], dt.children[path] = {}, []
@@ -258,6 +290,9 @@ def main() -> None:
                          "Also macos.mhz= on the kexec command line")
     ap.add_argument("--connsys-state", action="store_true",
                     help="test images: print whether Linux left the Wi-Fi and Bluetooth subsystem powered (reads only)")
+    ap.add_argument("--radio-files", type=Path, metavar="DIR",
+                    help="the device's own Wi-Fi and Bluetooth firmware and calibration files. The image then holds them: "
+                         "do not pass it on")
     ap.add_argument("--extra-args", default="")
     ap.add_argument("--out", type=Path, required=True)
     a = ap.parse_args()
@@ -287,8 +322,11 @@ def main() -> None:
     rd = a.ramdisk.read_bytes() if a.ramdisk else b""
     if len(tc) > KC_PA - PHYS_BASE or KC_PA + parse_macho_vm_span(kc) > DT_PA:
         raise SystemExit("the trust cache or the kernelcache does not fit its place")
+    if a.radio_files and not t.connsys:
+        ap.error("--radio-files is for the device")
+    radio = radio_package(a.radio_files) if a.radio_files else b""
     dt = device_tree((DOWNLOADS / "DeviceTree.vma2macosap.bin").read_bytes(), t, cores, len(tc), len(rd), bool(a.root),
-                     check_usb_frame(kc, int(json.loads(a.usb.read_text())["msi_frame_va"], 0)) if a.usb else None)
+                     check_usb_frame(kc, int(json.loads(a.usb.read_text())["msi_frame_va"], 0)) if a.usb else None, len(radio))
     if len(dt) > BA_PA - DT_PA:
         raise SystemExit("the device tree does not fit its place")
     top = ((RD_PA + len(rd)) + 0x3FFFFF) & ~0x3FFFFF
@@ -299,6 +337,7 @@ def main() -> None:
                     BA_PA + ba.index(b" cpus=1 ") + 6, *regs, *[0] * (MAX_CORES - cores)]
     kc += bytes(parse_macho_vm_span(kc) - len(kc))
     parts = [(PHYS_BASE, tc), (KC_PA, kc), (DT_PA, dt), (BA_PA, ba)] + ([(RD_PA, rd)] if rd else [])
+    parts += [(RADIO_PA, radio)] if radio else []
     head = 0x8000
     layout, at = [], head
     for dest, data in parts:
