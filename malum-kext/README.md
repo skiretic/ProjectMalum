@@ -199,7 +199,7 @@ Give `pack.py` the `usb.json` from the build directory with `--usb`, or USB stay
 | Boot-arg | Default | What it does |
 |---|---|---|
 | `malum_usb` | on | `0` leaves the USB controller alone. `poll` raises its interrupt from a thread, `noplan` leaves out the schedule of interrupt endpoints, both for tests. |
-| `malum_usb_keys` | `0` | `1` asks for key presses on the console 45 seconds after USB starts, for 70 seconds. The first 80 changes of the input reports are always printed. |
+| `malum_usb_keys` | `0` | `1` asks for key presses on the console 45 seconds after USB starts, for 70 seconds, and prints the first 80 changes of the input reports, so also what is typed. Without it they are only counted. |
 | `malum_sd` | `1` | `0` leaves the microSD slot alone. |
 | `malum_sd_write` | off | Exactly `malum_sd_write=1`, given once, makes every block of the card writable, including any Linux installation on it. All other forms (`=yes`, no value, given twice) keep it read-only. |
 | `malum_sd_power` | `1` | `0` skips the power cycle of the card and all I2C traffic to the MT6360. The card must then be powered already. |
