@@ -28,7 +28,12 @@ el1_hvc:
 2:  mov     w0, #1
     movk    w0, #1, lsl #16
     b       4f
-3:  smc     #0
+3:  mrs     x1, id_aa64pfr0_el1         /* no EL3: QEMU, which answers PSCI by HVC */
+    ubfx    x1, x1, #12, #4
+    cbz     x1, 6f
+    smc     #0
+    b       4f
+6:  hvc     #0
 4:  ldr     x1, [sp, #8]
     ret
 5:  ldr     x1, [sp, #8]
