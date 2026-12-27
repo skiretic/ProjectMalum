@@ -68,7 +68,9 @@ SOURCES = (
     ("mt6893_buttons.cpp", "-Oz"),
     ("mt6893_guide.cpp", "-Oz"),
     ("g77_jm.cpp", "-O2"),
+    ("g77_service.cpp", "-O2"),
     ("mt6893_gpu.cpp", "-Oz"),
+    ("mt6893_gpu_client.cpp", "-Oz"),
 )
 ENTRY = "malum_mt6893_before_find_bsd_root"
 MSI_FRAME = "malum_apple_usb_msi_frame"

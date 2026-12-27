@@ -22,7 +22,7 @@ CLANG = os.environ.get("MALUM_CLANG", "/opt/homebrew/opt/llvm/bin/clang")
 LD64_LLD = os.environ.get("MALUM_LD64_LLD", "/opt/homebrew/opt/lld/bin/ld64.lld")
 BUNDLE = SCRATCH / (NAME + ".bundle")
 MFWS_LIBS = [OUT / "lib/libmfv3d.a", OUT / "lib/libmalum_mesa.a"]
-MFCS_LIB = OUT / "lib/libair2nir.a"
+MFCS_OBJECTS = [OUT / "lib/libair2nir.a"]
 MFCS_ZSTD = OUT / "obj/mfcs_zstd_stubs.o"
 MFCS_LLVM_LIST = OUT / "llvm-static.libs"
 LLVM_CONFIG = os.environ.get("LLVM_CONFIG", "/opt/homebrew/opt/llvm/bin/llvm-config")
@@ -251,7 +251,7 @@ size_t strlen(const char *s);
     sdk = subprocess.check_output(["xcrun", "--sdk", "macosx", "--show-sdk-path"], text=True).strip()
     rt = Path(subprocess.check_output(["xcrun", "clang", "-print-resource-dir"], text=True).strip())
     llvm_libdir = subprocess.check_output([LLVM_CONFIG, "--libdir"], text=True).strip()
-    mfcs_libs = [str(MFCS_LIB), str(MFCS_ZSTD), "-L" + llvm_libdir] + MFCS_LLVM_LIST.read_text().split()
+    mfcs_libs = [*map(str, MFCS_OBJECTS), str(MFCS_ZSTD), "-L" + llvm_libdir] + MFCS_LLVM_LIST.read_text().split()
     print(f"[METAL] linking the AIR compute back end (mfcs, static LLVM from {llvm_libdir})")
     link_libs = mfcs_libs + [str(p) for p in MFWS_LIBS] + link_libs + [
         "-syslibroot", sdk, "-framework", "IOKit", "-lexpat", "-lz", "-lc++", "-lSystem",

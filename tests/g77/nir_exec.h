@@ -2,6 +2,7 @@
 #ifndef NIR_EXEC_H
 #define NIR_EXEC_H
 #include <stdbool.h>
+#include <stddef.h>
 #include <stdint.h>
 #ifdef __cplusplus
 extern "C" {
@@ -32,6 +33,7 @@ struct nx_env {
 };
 struct nx_program;
 struct nx_program *nx_create(struct nir_shader *s); /* takes the shader */
+struct nx_program *nx_load(const void *serialized, size_t bytes);
 void nx_destroy(struct nx_program *p);
 bool nx_reads_tile(const struct nx_program *p);
 bool nx_discards(const struct nx_program *p);

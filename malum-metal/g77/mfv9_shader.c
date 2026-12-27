@@ -10,14 +10,16 @@
 #include "compiler/nir/nir.h"
 #include "compiler/nir/nir_builder.h"
 #include "compiler/nir/nir_lower_blend.h"
+#include "compiler/nir/nir_serialize.h"
 #include "genxml/gen_macros.h"
 #include "pan_blend.h"
 #include "pan_format.h"
 #include "panfrost/compiler/pan_compiler.h"
+#include "util/blob.h"
 #include "util/format/u_format.h"
 #include "util/ralloc.h"
 
-void (*mfv9_program_hook)(uint32_t code_va, struct nir_shader *nir);
+bool mfv9_keep_nir;
 
 static enum pipe_format pipe_format(enum mf_format f) {
     switch (f) {
@@ -105,9 +107,15 @@ uint32_t mf_shader_threads(const struct mf_shader *sh) {
 }
 
 static void keep_final(void *ctx, nir_shader *s) {
-    nir_shader **out = ctx;
-    ralloc_free(*out);
-    *out = nir_shader_clone(NULL, s);
+    struct blob *out = ctx;
+    out->size = 0; /* the last call counts */
+    nir_serialize(out, s, true);
+}
+static uint64_t hash(const uint8_t *p, size_t n) {
+    uint64_t h = 0xcbf29ce484222325;
+    while (n--)
+        h = (h ^ *p++) * 0x100000001b3;
+    return h;
 }
 
 /* consumes 's' */
@@ -119,9 +127,10 @@ static bool build(struct mf_device *dev, nir_shader *s, struct pan_varying_layou
         return false;
     }
     char err[256] = "";
-    nir_shader *final = NULL;
+    struct blob final;
+    blob_init(&final);
     struct a2m_options o = *options;
-    if (mfv9_program_hook) {
+    if (mfv9_keep_nir) {
         o.final_nir = keep_final;
         o.ctx = &final;
     }
@@ -131,8 +140,14 @@ static bool build(struct mf_device *dev, nir_shader *s, struct pan_varying_layou
         goto fail;
     }
     const uint32_t descriptors = (g->p.size + 63) & ~63u;
-    struct mf_bo *bo = mf_bo_create(dev, descriptors + 128, "shader");
+    struct mf_bo *bo = final.out_of_memory ? NULL : mf_bo_create(dev, descriptors + 128 + final.size, "shader");
     if (!bo) goto fail;
+    if (final.size) {
+        *(struct mfv9_nir *)((uint8_t *)bo->map + descriptors + 64) =
+            (struct mfv9_nir){MFV9_NIR_MAGIC, final.size, hash(final.data, final.size)};
+        memcpy((uint8_t *)bo->map + descriptors + 128, final.data, final.size);
+    }
+    blob_finish(&final);
     memcpy(bo->map, g->p.code, g->p.size);
     const unsigned stage = g->p.stage == MESA_SHADER_FRAGMENT ? G77_STAGE_FRAGMENT : G77_STAGE_VERTEX;
     uint32_t *d = (uint32_t *)((uint8_t *)bo->map + descriptors);
@@ -153,11 +168,10 @@ static bool build(struct mf_device *dev, nir_shader *s, struct pan_varying_layou
     }
     *out = (struct mf_shader){
         .stage = g->p.stage, .bo = bo, .qpu_count = g->p.instrs, .prog_data = (struct v3d_prog_data *)g};
-    if (final) mfv9_program_hook(bo->offset, final);
     mf_perf_record_compile(mf_perf_now_ns() - t0, mf_perf_now_ns() - t0, false, false, false);
     return true;
 fail:
-    ralloc_free(final);
+    blob_finish(&final);
     a2m_program_finish(&g->p);
     free(g);
     return false;

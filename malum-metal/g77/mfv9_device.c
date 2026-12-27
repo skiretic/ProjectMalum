@@ -2,6 +2,8 @@
  * (mfv3d_device.c, mfv3d_iokit.c); mfv3d_device.c is built with its two V3D functions renamed. */
 #include "mfv9_private.h"
 
+#include "mfv3d_iokit.h"
+
 #include <string.h>
 
 #include "compiler/glsl_types.h"
@@ -9,6 +11,7 @@
 bool mf_device_init(struct mf_device *dev, const struct mf_backend_ops *ops, void *backend) {
     *dev = (struct mf_device){.ops = ops, .backend = backend};
     glsl_type_singleton_init_or_ref();
+    if (ops == &mf_iokit_ops) mfv9_keep_nir = ((struct mf_iokit *)backend)->info.hub_ident1 == MALUM_G77_SIMULATED;
     return true;
 }
 void mf_device_finish(struct mf_device *dev) {

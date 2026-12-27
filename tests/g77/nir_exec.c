@@ -6,6 +6,9 @@
 
 #include "compiler/nir/nir.h"
 #include "compiler/nir/nir_constant_expressions.h"
+#include "compiler/nir/nir_serialize.h"
+#include "panfrost/compiler/pan_compiler.h"
+#include "util/blob.h"
 #include "util/ralloc.h"
 
 uint64_t nx_instructions;
@@ -49,6 +52,13 @@ struct nx_program *nx_create(nir_shader *s) {
     p->discards |= s->info.fs.uses_discard;
     p->v = calloc((size_t)p->values * NX_LANES + 1, sizeof(nir_const_value));
     return p;
+}
+struct nx_program *nx_load(const void *serialized, size_t bytes) {
+    glsl_type_singleton_init_or_ref();
+    struct blob_reader r;
+    blob_reader_init(&r, serialized, bytes);
+    nir_shader *s = nir_deserialize(NULL, pan_get_nir_shader_compiler_options(9, MESA_SHADER_FRAGMENT, false), &r);
+    return s && !r.overrun ? nx_create(s) : NULL;
 }
 void nx_destroy(struct nx_program *p) {
     if (!p) return;

@@ -11,13 +11,22 @@ constexpr u32 Guard = PageSize;
 } // namespace
 
 bool Service::start() {
-    return table_.init(platform_) && gpu_.bind(0, table_);
+    if (!table_.init(platform_)) return false;
+    GpuLock l(platform_);
+    return gpu_.bind(0, table_);
 }
 void Service::stop() {
-    gpu_.unbind(0);
+    {
+        GpuLock l(platform_);
+        gpu_.unbind(0);
+    }
     for (u32 i = 0; i < Buffers; i++)
         if (buffers_[i].live) remove(i);
     table_.destroy();
+}
+void Service::flush(u64 va, u64 bytes) {
+    GpuLock l(platform_);
+    gpu_.flush(0, va, bytes);
 }
 
 // ---- buffers -------------------------------------------------------------------------------------------
@@ -60,7 +69,7 @@ Result Service::insert(const Pages &pages, u64 owner, bool adopted, u32 &handle,
         // Everything may hold shader code: the request to create a buffer does not say what it is for.
         if (!pa || !run || !table_.map(va + done, pa, run, MapWrite | MapExecute)) {
             table_.unmap(va, done);
-            gpu_.flush(0, va, pages.bytes);
+            flush(va, pages.bytes);
             return Result::NoMemory;
         }
         done += run;
@@ -88,7 +97,7 @@ Result Service::adopt(const Pages &pages, u64 owner, u32 &handle, u32 &va) {
 void Service::remove(u32 index) {
     Buffer &b = buffers_[index];
     table_.unmap(b.va, b.pages.bytes);
-    gpu_.flush(0, b.va, b.pages.bytes); // before the pages belong to somebody else
+    flush(b.va, b.pages.bytes); // before the pages belong to somebody else
     platform_.release(b.pages);
     u32 at = 0;
     while (at < live_ && order_[at] != index)
@@ -122,7 +131,10 @@ Result Service::sync(u32 handle, u64 owner, u64 va, u64 bytes) {
 
 // ---- jobs ----------------------------------------------------------------------------------------------
 Result Service::begin(const u32 *handles, u32 count, u32 flags, u64 owner, Work *&w) {
-    if (gpu_.dead()) return Result::Offline;
+    {
+        GpuLock l(platform_);
+        if (gpu_.dead()) return Result::Offline;
+    }
     if (count > MALUM_JOB_BUFFERS || flags & ~(u32)(MALUM_JOB_CACHE_SYNC | MALUM_JOB_MARKS_READS))
         return Result::BadArgument;
     if (submitted_ - completed_ >= Depth) return Result::Busy;
@@ -150,25 +162,38 @@ Result Service::submit(const MalumQueuedCl &q, u64 owner, u64 &number) {
     if (!q.cl.rcl_start || (q.cl.bcl_start | q.cl.rcl_start) & 127) return Result::BadArgument;
     const bool draws = q.cl.bcl_end > q.cl.bcl_start;
     // both hardware queues must take it: half a job is worse than none
-    if (gpu_.queued(Vertex) == Gpu::Queue || gpu_.queued(Fragment) == Gpu::Queue) return Result::Busy;
+    {
+        GpuLock l(platform_); // nobody else submits, so what is free now stays free
+        if (gpu_.queued(Vertex) == Gpu::Queue || gpu_.queued(Fragment) == Gpu::Queue) return Result::Busy;
+    }
     Work *w;
     if (const Result r = begin(q.bo_handles, q.bo_count, q.flags, owner, w); r != Result::Ok) return r;
     number = ++submitted_;
+    GpuLock l(platform_);
     // Set first: a job can end inside of submit(), when the one it waits for has failed.
     w->left = draws ? 2 : 1;
+    // A GPU that has died since then takes nothing: the work is over, and has failed.
     u32 vertex = 0;
-    if (draws) vertex = gpu_.submit(Vertex, {.chain = q.cl.bcl_start, .cookie = w});
-    gpu_.submit(Fragment, {.chain = q.cl.rcl_start, .after_slot = Vertex, .after = vertex, .cookie = w});
+    if (draws && !(vertex = gpu_.submit(Vertex, {.chain = q.cl.bcl_start, .cookie = w}))) {
+        job_finished(Vertex, 0, w, Terminated);
+        job_finished(Fragment, 0, w, Terminated);
+    } else if (!gpu_.submit(Fragment, {.chain = q.cl.rcl_start, .after_slot = Vertex, .after = vertex, .cookie = w})) {
+        job_finished(Fragment, 0, w, Terminated);
+    }
     return Result::Ok;
 }
 Result Service::submit(const MalumQueuedCsd &q, u64 owner, u64 &number) {
     if (!q.csd.cfg[0] || q.csd.cfg[0] & 127) return Result::BadArgument;
-    if (gpu_.queued(Vertex) == Gpu::Queue) return Result::Busy;
+    {
+        GpuLock l(platform_);
+        if (gpu_.queued(Vertex) == Gpu::Queue) return Result::Busy;
+    }
     Work *w;
     if (const Result r = begin(q.bo_handles, q.bo_count, 0, owner, w); r != Result::Ok) return r;
     number = ++submitted_;
+    GpuLock l(platform_);
     w->left = 1;
-    gpu_.submit(Vertex, {.chain = q.csd.cfg[0], .cookie = w});
+    if (!gpu_.submit(Vertex, {.chain = q.csd.cfg[0], .cookie = w})) job_finished(Vertex, 0, w, Terminated);
     return Result::Ok;
 }
 
@@ -191,6 +216,11 @@ void Service::job_finished(Slot slot, u32, void *cookie, u32 status) {
     }
     w.left--;
 }
+bool Service::work_to_collect() const {
+    if (completed_ == submitted_) return false;
+    GpuLock l(platform_);
+    return !work_[(completed_ + 1) % Depth].left;
+}
 // The two slots end jobs in their own order; the numbers are given back in order.
 void Service::collect() {
     while (work_to_collect())
@@ -209,11 +239,16 @@ void Service::finish(Work &w) {
     }
 }
 Service::Status Service::status(u64 number) const {
-    return {submitted_, completed_, failed_last_, number <= completed_, failure(number) != nullptr};
+    Failure ignored;
+    return {submitted_, completed_, failed_last_, number <= completed_, failure(number, ignored)};
 }
-const Service::Failure *Service::failure(u64 number) const {
+bool Service::failure(u64 number, Failure &out) const {
+    GpuLock l(platform_);
     for (const Failure &f : failures_)
-        if (number && f.number == number) return &f;
-    return nullptr;
+        if (number && f.number == number) {
+            out = f;
+            return true;
+        }
+    return false;
 }
 } // namespace g77

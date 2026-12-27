@@ -44,6 +44,7 @@ SCREENS = ("off", "pattern", "console", "portrait")  # loader.c SCREEN_*
 FBS_PA, FBS_SIZE = 0x7E3B0000, 0xBD0000
 DISP_SIZE = 0x4000  # OVL0, OVL0_2L, one more, RDMA0
 QEMU_DISP_PA = 0x7EFC0000  # where the QEMU build keeps display registers: RAM behind the framebuffers
+QEMU_GPU_PA = 0x7EFC8000  # and where tests/g77/qemu_gpu.cpp answers for the GPU
 QEMU_WDT_PA = 0x2000FC000  # where the QEMU build writes instead of watchdog registers
 TESTS = {"none": 0, "hang": 1, "panic": 2, "panic-console": 3}  # ramlog.h RL_TEST_*
 MSI_TYPER = 0x80000000 | 1000 << 16 | 8  # malum-kext/mt6893_usb.cpp kMsiTyper
@@ -71,7 +72,8 @@ class Target:
     display: tuple[int, int | None] = (QEMU_DISP_PA, None)  # registers, interrupt (None: no hardware), for --display
     pad: tuple[str, int, int] | None = None  # the gamepad: node, UART, its interrupt
     polled: tuple[tuple[str, int], ...] = ()  # touchscreen and volume keys: node, registers; no interrupt
-    gpu: tuple[int, int, tuple[int, ...]] | None = None  # registers, size, interrupts (GPU, MMU, jobs), for --gpu
+    # registers, size, interrupts (GPU, MMU, jobs), for --gpu; without interrupts: a simulated one
+    gpu: tuple[int, int, tuple[int, ...]] = (QEMU_GPU_PA, 0x1000, ())
     safety: bool = False  # the boot-arg malum_safety is given: watch temperature and battery, drive the fan
     pcie: tuple[int, int, int, int, int, int] | None = None  # ECAM, size, memory window, size, MSI frame, its first interrupt
 
@@ -192,15 +194,18 @@ def device_tree(raw: bytes, t: Target, cores: int, tc_size: int, rd_size: int, r
         if interrupt is not None:
             dt.set(path, "interrupt-parent", dt.get(io + "/gic", "AAPL,phandle"))
             dt.set(path, "interrupts", struct.pack("<II", interrupt, 1))  # level, active high
-    if gpu and t.gpu:  # its presence lets malum-kext/mt6893_gpu.cpp do what the boot argument malum_gpu asks for
+    if gpu:  # its presence lets malum-kext/mt6893_gpu.cpp do what the boot argument malum_gpu asks for
         path, (regs, regs_size, interrupts) = io + "/mt6893-gpu", t.gpu
         dt.nodes[path], dt.children[path] = {}, []
         dt.children[io].append(path)
         dt.set(path, "name", b"mt6893-gpu\0")
         dt.set(path, "compatible", b"malum,mt6893-gpu\0")
-        dt.set(path, "reg", struct.pack("<QQ", regs - t.io_base, regs_size))
-        dt.set(path, "interrupt-parent", dt.get(io + "/gic", "AAPL,phandle"))
-        dt.set(path, "interrupts", b"".join(struct.pack("<II", i, 1) for i in interrupts))  # level, active high
+        if interrupts:
+            dt.set(path, "reg", struct.pack("<QQ", regs - t.io_base, regs_size))
+            dt.set(path, "interrupt-parent", dt.get(io + "/gic", "AAPL,phandle"))
+            dt.set(path, "interrupts", b"".join(struct.pack("<II", i, 1) for i in interrupts))  # level, active high
+        else:
+            dt.set(path, "malum-simulated", struct.pack("<Q", regs))
     if t.safety:  # turns on malum-kext/mt6893_safety.cpp. QEMU has none of its hardware: there the readings are made up
         path = io + ("/mt6893-safety" if t.msdc1 else "/mt6893-safety-sim")
         dt.nodes[path], dt.children[path] = {}, []
@@ -313,8 +318,8 @@ def main() -> None:
     ap.add_argument("--connsys-state", action="store_true",
                     help="test images: print whether Linux left the Wi-Fi and Bluetooth subsystem powered (reads only)")
     ap.add_argument("--display", action="store_true", help="a 1334x750 display and an accelerator for WindowServer")
-    ap.add_argument("--gpu", type=int, choices=range(1, 7), metavar="STEP",
-                    help="test images: bring the GPU up as far as this step, 1 (print its state) to 6 (page fault); "
+    ap.add_argument("--gpu", type=int, choices=range(1, 8), metavar="STEP",
+                    help="bring the GPU up as far as this step, 1 (print its state) to 6 (page fault) or 7 (draw the desktop); "
                          "malum-kext/mt6893_gpu.cpp")
     ap.add_argument("--fan-max", type=int, choices=range(30, 101), default=100, metavar="PERCENT",
                     help="short test images only: the fan never runs faster, not even when it is hot or a sensor fails")

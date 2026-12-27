@@ -28,6 +28,7 @@ void *HostMemory::gpu(u64 pa) {
     return b.ram.data() + (gather(b, (pa - b.pa) >> 12) << 12) + (pa & PageMask);
 }
 bool HostMemory::allocate(u64 bytes, Pages &out) {
+    CHECK(!gpu_locked);
     auto b = std::make_unique<Block>();
     b->bytes = bytes;
     b->ram.resize(bytes);
@@ -42,6 +43,7 @@ bool HostMemory::allocate(u64 bytes, Pages &out) {
     return true;
 }
 void HostMemory::release(const Pages &p) {
+    CHECK(!gpu_locked);
     Block *b = (Block *)p.object;
     ::free(b->cpu);
     live_bytes -= b->bytes;
@@ -54,6 +56,8 @@ u64 HostMemory::segment(const Pages &p, u64 offset, u64 *bytes) {
 }
 // Lines the CPU wrote go to memory; then its copy is dropped, so it sees what memory holds.
 void HostMemory::clean_invalidate(const Pages &p, u64 offset, u64 bytes) {
+    CHECK(!gpu_locked);
+    if (during_sync) during_sync();
     Block &b = *(Block *)p.object;
     synced_bytes += bytes;
     for (u64 i = offset & ~63ull; i < offset + bytes; i += 64) {
@@ -66,12 +70,10 @@ void HostMemory::clean_invalidate(const Pages &p, u64 offset, u64 bytes) {
 // ---- the device ------------------------------------------------------------------------------------------
 Host::Host() {
     events.to = &service;
+    memory.lock_gpu();
     CHECK(gpu.start() == Gpu::Error::None);
+    memory.unlock_gpu();
     CHECK(service.start());
-    mfv9_program_hook = [](uint32_t va, nir_shader *s) {
-        std::lock_guard l(host().lock);
-        host().soft.program(va, nx_create(s));
-    };
 }
 Host &host() {
     static Host &h = *new Host;
@@ -84,8 +86,10 @@ void Host::progress(bool all) {
         bool moved = false;
         if (all || rand_r(&seed) % 2) moved |= soft.step(0);
         if (all || rand_r(&seed) % 2) moved |= soft.step(1);
+        memory.lock_gpu();
         if (soft.mmu_raw) gpu.mmu_interrupt(), moved = true;
         if (soft.raw && (all || rand_r(&seed) % 2)) gpu.job_interrupt(), moved = true;
+        memory.unlock_gpu();
         if (all && !moved) break;
     }
     service.collect();
@@ -115,7 +119,7 @@ kern_return_t call(uint32_t method, const uint64_t *in, uint32_t nin, const void
     case MALUM_GPU_INFO: {
         if (!os || *osn < sizeof(MalumGpuInfo)) return kIOReturnBadArgument;
         MalumGpuInfo i = {};
-        i.ver = 71, i.iprev = 1, i.total_qpus = 9; // the probe of the V3D plug-in asks for these
+        i.board_rev = MALUM_BOARD_G77, i.hub_ident1 = MALUM_G77_SIMULATED;
         memcpy(os, &i, sizeof(i));
         return kIOReturnSuccess;
     }

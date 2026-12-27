@@ -17,7 +17,7 @@
  * Statistics: every few seconds of drawing, /private/tmp/mfws.log gets the
  * GPU/CPU split (draws and pixels) and the CPU fallback reasons by pixels. */
 #include "mfws.h"
-#ifdef MALUM_CPU_METAL
+#if defined(MALUM_CPU_METAL) && !defined(MALUM_G77_METAL)
 #define mfws_enabled() (0)
 #endif
 

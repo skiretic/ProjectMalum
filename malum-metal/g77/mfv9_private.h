@@ -54,6 +54,12 @@ const struct mf_shader *mfv9_blend_variant(struct mf_device *dev, const struct m
 bool mfv9_blend_equation(const struct mfv9_blend *b, bool is_float, uint32_t *equation, bool *reads,
                          bool *opaque);
 
-/* Tests: called with every program's final NIR and the GPU address of its code (the software GPU). */
-extern void (*mfv9_program_hook)(uint32_t code_va, struct nir_shader *nir);
+/* For the software GPU of tests/g77, which cannot run machine code: a program's BO also holds its final NIR, serialized,
+ * and this 64 bytes behind its first descriptor. */
+enum { MFV9_NIR_MAGIC = 0x4E495239 };
+struct mfv9_nir {
+    uint32_t magic, bytes; /* the NIR begins 64 bytes behind this */
+    uint64_t hash;
+};
+extern bool mfv9_keep_nir; /* set by mf_device_init() when the kernel says that the GPU is that one */
 #endif

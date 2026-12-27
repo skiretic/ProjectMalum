@@ -86,6 +86,7 @@ class Gpu {
     // Power, clock and MFG islands are up. Leaves the interrupts on.
     Error start();
     void stop(); // cores off; L2 stays on (erratum GPU2017-1336)
+    bool halt(); // whatever runs: ends every access to memory with a reset. Nothing starts afterwards
     const Info &info() const { return info_; }
 
     bool bind(unsigned as, const PageTable &table);

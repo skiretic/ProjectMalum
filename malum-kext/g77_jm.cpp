@@ -235,6 +235,18 @@ void Gpu::stop() {
     io_.write(TilerOff, info_.tiler);
     io_.write(ShaderOff, info_.shader);
 }
+bool Gpu::halt() {
+    if (dead_) return true;
+    dead_ = true;
+    io_.write(GpuMask, 0);
+    io_.write(JobMask, 0);
+    io_.write(MmuMask, 0);
+    io_.write(GpuClear, ResetDone);
+    io_.write(GpuCommand, SoftReset);
+    if (poll(GpuRaw, ResetDone, ResetDone, 10000)) return true;
+    io_.write(GpuCommand, HardReset);
+    return poll(GpuRaw, ResetDone, ResetDone, 10000);
+}
 
 // ---- address spaces ------------------------------------------------------------------------------------
 bool Gpu::command(unsigned as, u32 op) {

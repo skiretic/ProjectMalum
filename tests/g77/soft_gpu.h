@@ -10,7 +10,6 @@ namespace g77 {
 struct SoftGpu : Model {
     using Model::Model;
     ~SoftGpu();
-    void program(u64 code, nx_program *p); // the shader whose machine code is at this address
     bool shade(unsigned as, u64 job, unsigned type, u32 *status, u64 *bad) override;
     void translations_dropped() override { memset(cache_, 0, sizeof(cache_)); }
 
@@ -22,7 +21,7 @@ struct SoftGpu : Model {
     void get(u64 va, void *to, size_t n);
     void put(u64 va, const void *from, size_t n);
     template <class T> T get(u64 va) { T t; get(va, &t, sizeof(t)); return t; }
-    nx_program *find(u64 code) const;
+    nx_program *find(u64 descriptor); // of a shader program: its NIR lies behind it (mfv9_private.h)
     unsigned as_ = 0;
 
     struct Primitive { u64 dcd, packet[3]; u32 x0, y0, x1, y1; bool varyings; };
@@ -35,6 +34,6 @@ private:
     void *page(u64 va, bool wr);
     struct Entry { u64 tag; char *host; };
     Entry cache_[8192] = {};
-    std::map<u64, nx_program *> programs_;
+    std::map<u64, nx_program *> programs_; // by the hash of the NIR
 };
 } // namespace g77

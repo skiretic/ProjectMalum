@@ -284,6 +284,11 @@ bool quiesce(uint32_t) noexcept {
     return model::g_idle_storage;
 }
 } // namespace malum::mt6893_msdc
+namespace malum::mt6893_gpu {
+bool quiesce(uint32_t) noexcept {
+    return !model::g_reboot_hangs; // both answers are seen
+}
+} // namespace malum::mt6893_gpu
 namespace malum::mt6893_usb {
 bool quiesce() noexcept {
     return true;
@@ -498,7 +503,8 @@ static void faults() {
             model::g_reboot_hangs = hangs;
             const uint64_t start = model::g_now_us;
             CHECK(model::run(c.within_s + (hangs ? 62u : 0u)));
-            CHECK(logged(c.log) && logged("microSD idle, USB stopped, amplifiers off"));
+            CHECK(logged(c.log) && logged("microSD idle"));
+            CHECK(logged(hangs ? "USB stopped, GPU NOT STOPPED, amplifiers off" : "USB stopped, GPU stopped, amplifiers off"));
             CHECK(model::duty() == 255u && model::g_halts == 1u && model::g_reboots == (hangs ? 0u : 1u));
             if (hangs) CHECK(logged("cutting the power") && model::g_now_us - start > 14000000u);
         }

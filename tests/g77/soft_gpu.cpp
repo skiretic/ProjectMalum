@@ -1,4 +1,5 @@
 #include "soft_gpu.h"
+#include "mfv9_private.h"
 #include "nir_exec.h"
 #include <algorithm>
 #include <cmath>
@@ -53,8 +54,9 @@ struct Stage {
         CHECK(addr(env, 12) && addr(env, 12) % 64 == 0);
         g.get(addr(env, 12), storage, 32);
         CHECK((storage[0] & 31) == 0, "thread storage in use");
-        p = g.find(addr(spd, 2));
-        CHECK(p, "no program at %llx", addr(spd, 2));
+        CHECK(addr(spd, 2) && addr(spd, 2) < at);
+        p = g.find(at);
+        CHECK(p, "no program at %llx", at);
         fau.resize(2 * (env[1] & 255));
         if (fau.size()) {
             CHECK(addr(env, 14) && addr(env, 14) % 8 == 0);
@@ -297,13 +299,17 @@ struct FragmentStage : Stage {
 } // namespace
 
 SoftGpu::~SoftGpu() { for (auto &[va, p] : programs_) nx_destroy(p); }
-void SoftGpu::program(u64 code, nx_program *p) {
-    nx_destroy(programs_[code]);
-    programs_[code] = p;
-}
-nx_program *SoftGpu::find(u64 code) const {
-    auto i = programs_.upper_bound(code);
-    return i == programs_.begin() ? nullptr : std::prev(i)->second;
+nx_program *SoftGpu::find(u64 descriptor) {
+    const u64 at = (descriptor & ~63ull) + 64;
+    const auto h = get<mfv9_nir>(at);
+    if (h.magic != MFV9_NIR_MAGIC || h.bytes > 16 << 20) return nullptr;
+    nx_program *&p = programs_[h.hash];
+    if (!p) {
+        std::vector<char> nir(h.bytes);
+        get(at + 64, nir.data(), nir.size());
+        p = nx_load(nir.data(), nir.size());
+    }
+    return p;
 }
 void *SoftGpu::page(u64 va, bool wr) {
     const u64 tag = va >> 12 << 8 | as_ << 1 | 1 | (u64)wr << 7;

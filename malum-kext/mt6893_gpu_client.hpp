@@ -1,0 +1,23 @@
+#pragma once
+/* The accelerator that WindowServer draws through once the Mali-G77 runs: mt6893_gpu_client.cpp. */
+#include "g77_jm.hpp"
+#include "irq_kernel.hpp"
+
+namespace malum::mt6893_gpu {
+
+struct ClientHardware {
+    g77::Gpu *gpu;    /* started, no address space bound */
+    KernelWait *lock; /* the interrupt handlers' */
+    bool interrupts;  /* false: the client's thread asks the GPU */
+    bool simulated;   /* a software GPU: seconds for a picture, and shaders carry their NIR (mfv9_shader.c) */
+    void (*poll)();   /* handles what the GPU reports; called with the lock held */
+};
+
+/* Takes the GPU over and publishes the service. `events` is where the GPU's reports go. False: nothing is published. */
+bool start_accelerator(const ClientHardware &hardware, g77::Events *&events) noexcept;
+/* From the interrupt handlers, after the GPU's: a job may have ended. */
+void accelerator_interrupt() noexcept;
+/* For the halt: takes no more jobs, and waits for those it has. False: some are still running. */
+bool drain_accelerator(uint32_t wait_ms) noexcept;
+
+} // namespace malum::mt6893_gpu

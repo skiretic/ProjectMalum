@@ -204,6 +204,10 @@ static id rv_addon_desktop_device(mach_port_t port) {
 - (NSString *)vendorName { return [NSString stringWithUTF8String:"ARM"]; }
 - (NSString *)familyName { return [NSString stringWithUTF8String:"Mali-G610"]; }
 - (NSString *)productName { return [NSString stringWithUTF8String:"ARM Mali-G610 MP4 (RK3588 CSF)"]; }
+#elif defined(MALUM_G77_METAL)
+- (NSString *)vendorName { return [NSString stringWithUTF8String:"ARM"]; }
+- (NSString *)familyName { return [NSString stringWithUTF8String:"Mali-G77"]; }
+- (NSString *)productName { return [NSString stringWithUTF8String:"ARM Mali-G77 MC9"]; }
 #elif defined(MALUM_CPU_METAL)
 - (NSString *)vendorName { return [NSString stringWithUTF8String:"Project Malum"]; }
 - (NSString *)familyName { return [NSString stringWithUTF8String:"Software Metal"]; }

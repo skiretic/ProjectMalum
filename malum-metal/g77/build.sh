@@ -2,9 +2,13 @@
 # malum-metal/g77/build.sh [TEST...]: the renderer's back end for the Mali-G77 and its tests, into build/g77.
 #   desc        descriptors against the packers that Mesa generates
 #   jm          job queue, faults and resets against a model of the job manager
+#   service     buffers and job queue at their edges, on a software Mali-G77
 #   compositor  the compositor's own pixel test (tests/graphics/test_mfws.c) on a software Mali-G77
 #   frame       whole desktop frames, turned and scaled onto the panel, on the same
-# Without a name, all of them. Builds only; run them from build/g77. SAN= builds without sanitizers.
+#   plugin      the back end for MalumG77Metal.bundle (build_g77_metal.py): libg77.a, and plugin.libs with what it needs.
+#               With VALKYRIE_BUILD of build_valkyrie.sh PLUGIN=1
+#   qemu        the software Mali-G77 as the GPU of a macOS in QEMU (tests/g77/qemu_gpu.cpp), without sanitizers
+# Without a name, all but the last two. Builds only; run them from build/g77. SAN= builds without sanitizers.
 # Needs build_valkyrie.sh first.
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
@@ -41,27 +45,44 @@ link() { local out="$O/$1"; shift; clang++ -arch arm64 $SAN -o "$out" "$@" -lz -
 
 BACKEND=(mfv9_shader mfv9_job mfv9_device mfv9_present air2mali v3d_device iokit mfws pan_blend offline)
 GPU=(nir_exec soft_gpu iokit_host g77_jm g77_service)
-backend() {
-  local f
+backend() { # options
+  local f SAN="$SAN $*"
   for f in shader job device present; do cc mfv9_$f "$G/mfv9_$f.c" $SAN $WARN; done
   cc air2mali "$G/air2mali.c" $SAN $WARN -Wno-unused-function
   # buffers and statistics are the V3D device's; its two functions for the chip itself are ours
   cc v3d_device "$MM/v3d/mfv3d_device.c" $SAN -w -Dmf_device_init=mf_v3d_device_init -Dmf_device_finish=mf_v3d_device_finish
-  cc iokit "$MM/v3d/mfv3d_iokit.c" $SAN -w
+  cc iokit "$MM/v3d/mfv3d_iokit.c" $SAN -w -DMALUM_G77_METAL
   cc offline "$MM/v3d/mfv3d_offline.c" $SAN -w
   cc mfws "$MM/compositor/mfws.c" $SAN -w
-  cc pan_blend "$M/src/panfrost/lib/pan_blend.c" -w
+  cc pan_blend "$M/src/panfrost/lib/pan_blend.c" -w "$@"
+}
+simulator() {
   cc nir_exec "$T/nir_exec.c" $SAN -Wall -Wno-gnu-variable-sized-type-not-at-end -O2
   for f in "$T"/soft_gpu.cpp "$T"/iokit_host.cpp "$K"/g77_jm.cpp "$K"/g77_service.cpp; do cxx "$(basename "$f" .cpp)" "$f"; done
 }
-[ $# -gt 0 ] || set -- desc jm compositor frame
+[ $# -gt 0 ] || set -- desc jm service compositor frame
 done_backend=
 for t; do
   case $t in
   desc) cc desc_test "$T/desc_test.c" -w; SAN= link desc $(objects desc_test) "${LIBS[@]}" ;;
+  plugin)
+    O="$O/plugin"; mkdir -p "$O/obj"
+    FLAGS=(-O2 -mcpu=cortex-a76 -mmacosx-version-min=15.0 -isysroot "$(xcrun --sdk macosx --show-sdk-path)" -DNDEBUG
+           "-DMALUM_GRAPHICS_DIAGNOSTICS=${MALUM_GRAPHICS_DIAGNOSTICS:-0}" -Wno-macro-redefined -fno-math-errno -fno-trapping-math -fno-common)
+    SAN= backend "${FLAGS[@]}"
+    cc no_air "$G/no_air.c" $WARN "${FLAGS[@]}"
+    rm -f "$O/libg77.a"; ar rcs "$O/libg77.a" $(objects "${BACKEND[@]}" no_air)
+    for f in "${LIBS[@]}"; do case "$f" in */genxml/*) ;; *) echo "$f" ;; esac; done > "$O/plugin.libs" ;; # not the job decoder
+  qemu)
+    SAN= cc nir_exec_fast "$T/nir_exec.c" -Wall -Wno-gnu-variable-sized-type-not-at-end -O3
+    SAN= cxx soft_gpu_fast "$T/soft_gpu.cpp" -O3; SAN= cxx qemu_gpu "$T/qemu_gpu.cpp"
+    SAN= link qemu_gpu $(objects nir_exec_fast soft_gpu_fast qemu_gpu) "${LIBS[@]}" ;;
   jm) cxx g77_jm "$K/g77_jm.cpp"; cxx jm_test "$T/jm_test.cpp"; link jm $(objects g77_jm jm_test) ;;
+  service)
+    simulator; cxx service_test "$T/service_test.cpp"
+    link service $(objects service_test "${GPU[@]}") "${LIBS[@]}" -framework IOKit -framework CoreFoundation ;;
   compositor | frame)
-    [ -n "$done_backend" ] || backend; done_backend=1
+    [ -n "$done_backend" ] || { backend; simulator; }; done_backend=1
     if [ $t = frame ]; then s="$T/frame.c"; else s="$ROOT/tests/graphics/test_mfws.c"; fi
     cc "test_$t" "$s" $SAN -w -I"$ROOT/tests/graphics"
     link $t $(objects "test_$t" "${BACKEND[@]}" "${GPU[@]}") "${LIBS[@]}" -framework IOKit -framework CoreFoundation ;;

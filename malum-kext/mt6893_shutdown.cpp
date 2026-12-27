@@ -29,6 +29,10 @@ namespace malum::mt6893_usb {
 bool quiesce() noexcept;
 }
 
+namespace malum::mt6893_gpu {
+bool quiesce(uint32_t wait_ms) noexcept;
+}
+
 namespace malum::mt6893_shutdown {
 namespace {
 
@@ -51,10 +55,11 @@ void stop_devices() noexcept {
     const uint64_t start = now_usec();
     const bool card = mt6893_msdc::quiesce(4000u);
     const bool usb = mt6893_usb::quiesce();
+    const bool gpu = mt6893_gpu::quiesce(500u);
     const bool amplifiers = mt6893_safety::amplifiers_off(200u);
     const bool touch = mt6893_touch::quiesce(200u);
-    klog("[MT6893-STOP] microSD %s, USB %s, amplifiers %s, touchscreen %s, after %llu ms\n",
-         card ? "idle" : "NOT IDLE", usb ? "stopped" : "NOT STOPPED",
+    klog("[MT6893-STOP] microSD %s, USB %s, GPU %s, amplifiers %s, touchscreen %s, after %llu ms\n",
+         card ? "idle" : "NOT IDLE", usb ? "stopped" : "NOT STOPPED", gpu ? "stopped" : "NOT STOPPED",
          amplifiers ? "off" : "NOT CONFIRMED OFF", touch ? "stopped" : "NOT STOPPED",
          (now_usec() - start) / 1000u);
     kpi_IOSleep(kConsoleMs);

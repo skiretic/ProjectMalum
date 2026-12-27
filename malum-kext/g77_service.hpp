@@ -1,7 +1,9 @@
 // Buffers and the job queue behind the plug-in's requests (malum-kext/v3d_jobs.h), on top of g77_jm. The
 // requests and their records are those of the V3D driver: a render job names its first draw job in bcl_start
 // and its fragment job in rcl_start. Portable: the kext and the host tests supply Platform.
-// The caller serialises all calls (a spin lock that the interrupt handler takes too), except where noted.
+// The caller serialises all calls with a lock that may sleep. The hardware and what its interrupts write are behind
+// a second one, a spin lock: Platform's, which the service takes for a moment at a time, never around the
+// allocation or cache maintenance of a buffer. The interrupt handler holds it when it calls Gpu.
 #pragma once
 #include "g77_jm.hpp"
 #include "v3d_jobs.h"
@@ -18,6 +20,8 @@ struct Platform : TableMemory {
     virtual u64 segment(const Pages &p, u64 offset,
                         u64 *bytes) = 0; // physical address, and how far it goes on
     virtual void clean_invalidate(const Pages &p, u64 offset, u64 bytes) = 0;
+    virtual void lock_gpu() = 0;
+    virtual void unlock_gpu() = 0;
 
   protected:
     ~Platform() = default;
@@ -56,18 +60,26 @@ class Service : public Events {
         u64 address;
         bool has_address;
     };
-    const Failure *failure(u64 number) const;
+    bool failure(u64 number, Failure &out) const;
 
     // From a thread after an interrupt, and before status() is asked: hands the memory of ended jobs back to the
     // CPU, frees what was released meanwhile, and counts the jobs as completed, in order.
     void collect();
-    bool work_to_collect() const { return completed_ < submitted_ && !work_[(completed_ + 1) % Depth].left; }
+    bool work_to_collect() const;
+    bool busy() const { return completed_ < submitted_; }
 
-    // Events, from Gpu's calls, so also in the interrupt: they only take notes
+    // Events, from Gpu's calls, so under the spin lock and also in the interrupt: they only take notes
     void job_finished(Slot slot, u32 number, void *cookie, u32 status) override;
     void mmu_fault(unsigned as, u32 status, u64 address) override;
 
   private:
+    struct GpuLock {
+        Platform &p;
+        explicit GpuLock(Platform &platform) : p(platform) { p.lock_gpu(); }
+        ~GpuLock() { p.unlock_gpu(); }
+        GpuLock(const GpuLock &) = delete;
+    };
+    void flush(u64 va, u64 bytes);
     struct Buffer {
         Pages pages;
         u64 owner;
@@ -96,7 +108,7 @@ class Service : public Events {
     u32 live_ = 0;
     Work work_[Depth] = {}; // work number n is in entry n % Depth
     u64 submitted_ = 0, completed_ = 0, failed_last_ = 0;
-    u64 fault_address_ = 0;
+    u64 fault_address_ = 0; // from here on: under the spin lock, as is Work's left and status
     bool fault_seen_ = false;
     Failure failures_[8] = {};
     u32 failure_next_ = 0;

@@ -6,14 +6,20 @@
  *   malum_gpu=4  jobs that write a value, and the time stamp, polled
  *   malum_gpu=5  the same with interrupts
  *   malum_gpu=6  a page fault and what must still work after it, then ten resets with a job after each
+ *   malum_gpu=7  the accelerator for WindowServer (mt6893_gpu_client.cpp) in place of the CPU's (mt6893_accel.cpp),
+ *                which is published instead if any step fails
  *
  * Each step includes the ones before it, and the first failure ends the run: the cores are switched off and the
- * interrupts masked. The GPU keeps its power, as under Linux. Needs the node of pack.py --gpu. */
+ * interrupts masked. The GPU keeps its power, as under Linux. Needs the node of pack.py --gpu.
+ *
+ * In QEMU the node names a page of RAM instead, where tests/g77/qemu_gpu.cpp answers register accesses from outside: it
+ * is the GPU. There are no supplies and no interrupts, so those steps are left out. */
 
 #include "g77_jm.hpp"
 #include "irq_kernel.hpp"
 #include "malum_platform.hpp"
 #include "mt6893_gpu_checks.hpp"
+#include "mt6893_gpu_client.hpp"
 #include "mt6893_gpu_power.hpp"
 #include "mt6893_pmic.hpp"
 #include "mt6893_usb_proto.hpp"
@@ -21,6 +27,10 @@
 /* What <new> would declare. */
 inline void *operator new(size_t, void *memory) noexcept {
     return memory;
+}
+
+namespace malum::mt6893_accel {
+bool register_service() noexcept;
 }
 
 namespace malum::mt6893_gpu {
@@ -65,8 +75,30 @@ struct SocBus {
 
 struct GpuIo final : g77::Io {
     MmioRegion region;
-    uint32_t read(uint32_t reg) override { return region.rd32(reg); }
-    void write(uint32_t reg, uint32_t value) override { region.wr32(reg, value); }
+    bool simulated = false, gone = false;
+    uint32_t sequence = 0;
+    uint32_t read(uint32_t reg) override { return simulated ? ask(reg, 0) : region.rd32(reg); }
+    void write(uint32_t reg, uint32_t value) override {
+        if (simulated)
+            (void)ask(reg | 1u, value);
+        else
+            region.wr32(reg, value);
+    }
+    /* The simulated GPU's page: number of the request, register (bit 0: write), value; number answered, answer. */
+    uint32_t ask(uint32_t what, uint32_t value) noexcept {
+        if (gone) return 0;
+        region.wr32(4, what);
+        region.wr32(8, value);
+        platform::dsb_sy();
+        region.wr32(0, ++sequence);
+        for (const uint64_t start = now_usec(); region.rd32(12) != sequence;)
+            if (now_usec() - start > 3000000) {
+                gone = true;
+                return 0;
+            }
+        platform::dsb_sy();
+        return region.rd32(16);
+    }
     void delay_us(uint32_t us) override { udelay(us); }
 };
 
@@ -123,20 +155,33 @@ struct Device {
     SocBus soc;
     GpuIo io;
     Env env;
-    g77::Gpu gpu{io, checks};
+    struct Relay final : g77::Events {
+        g77::Events *to = nullptr;
+        void job_finished(g77::Slot slot, uint32_t number, void *cookie, uint32_t status) override {
+            to->job_finished(slot, number, cookie, status);
+        }
+        void mmu_fault(unsigned as, uint32_t status, uint64_t address) override {
+            to->mmu_fault(as, status, address);
+        }
+    } events;
+    g77::Gpu gpu{io, events};
     Checks<Env> checks{env, gpu};
     IOService *nubs[kInterrupts] = {};
     uint32_t counts[kInterrupts] = {}, idle[kInterrupts] = {};
 };
 Device *g;
 
+void poll_gpu() noexcept {
+    if (g->io.read(kStatus[1])) g->gpu.mmu_interrupt();
+    g->gpu.job_interrupt();
+}
+
 template <class Pred> bool Env::wait(uint32_t us, Pred pred) noexcept {
     const uint64_t start = now_usec();
     for (;;) {
         if (!interrupts)
             (void)locked([] {
-                if (g->io.read(kStatus[1])) g->gpu.mmu_interrupt();
-                g->gpu.job_interrupt();
+                poll_gpu();
                 return 0;
             });
         platform::dsb_sy();
@@ -165,6 +210,7 @@ void on_interrupt(OSObject *, void *context, IOService *nub, int source) noexcep
         !cause && ++g->idle[i] >= kMaxIdle; /* not from the GPU: it would keep the core busy for good */
     kpi_IOSimpleLockUnlock(g->env.kernel.simple);
     if (stuck) (void)kpi_IOService_disableInterrupt(nub, source);
+    if (cause) accelerator_interrupt();
 }
 
 bool start_interrupts() noexcept {
@@ -215,6 +261,14 @@ void print(const char *when, const State &s) noexcept {
 
 /* The number of the last step that passed. */
 uint32_t run(uint32_t last) noexcept {
+    if (g->io.simulated) {
+        if (!g->env.init()) return 0;
+        const uint32_t id = g->io.read(0);
+        g->env.log("simulated GPU, ID %#x\n", id);
+        const bool good = id >> 16 == 0x9080 && g->checks.reset() && g->checks.jobs(16) && g->checks.fault() &&
+                          g->checks.jobs(16) && g->checks.reset() && g->checks.jobs(2);
+        return good ? 6 : 0;
+    }
     if (!g->soc.map() || !g->io.region.map(kGpuPhys, kGpuBytes) || !g->env.init()) {
         g->env.log("no memory\n");
         return 0;
@@ -264,9 +318,22 @@ uint32_t run(uint32_t last) noexcept {
     return 6;
 }
 
+bool publish() noexcept {
+    (void)g->env.locked([] { return g->gpu.unbind(0); });
+    return start_accelerator({&g->gpu, &g->env.kernel, g->env.interrupts, g->io.simulated, poll_gpu},
+                             g->events.to);
+}
+
 void bring_up(void *argument) noexcept {
     const auto last = static_cast<uint32_t>(reinterpret_cast<uintptr_t>(argument));
     const uint32_t passed = run(last);
+    if (last == 7) {
+        if (passed == 6 && publish()) {
+            g->env.log("result: step 7 of 7 PASSED, MalumG77Metal.bundle draws the desktop\n");
+            return kpi_IOExitThread();
+        }
+        (void)mt6893_accel::register_service();
+    }
     stop_interrupts();
     if (last >= 3 && passed >= 2)
         (void)g->env.locked([] {
@@ -280,18 +347,46 @@ void bring_up(void *argument) noexcept {
 
 } // namespace
 
-void start() noexcept {
+/* True: a thread publishes an accelerator when it is ready, this one's or the CPU's. */
+bool start(bool display) noexcept {
     uint32_t last = 0;
-    if (!kpi_PE_parse_boot_argn("malum_gpu", &last, sizeof(last)) || last == 0) return;
-    if (last > 6) last = 6;
+    if (!kpi_PE_parse_boot_argn("malum_gpu", &last, sizeof(last)) || last == 0) return false;
+    if (last > 7) last = 7;
+    if (last == 7 && !display) last = 6;
     IORegistryEntry *entry = kpi_IOBSDRegistryEntryForDeviceTree(kNode);
-    if (!entry) return klog("[MT6893-GPU] off: no device tree node\n");
+    if (!entry) {
+        klog("[MT6893-GPU] off: no device tree node\n");
+        return false;
+    }
+    uint64_t page = 0;
+    if (OSObject *property = kpi_IORegistryEntry_copyProperty(entry, "malum-simulated")) {
+        if (kpi_OSMetaClassBase_metaCast(property, "OSData") && kpi_OSData_getLength(property) == sizeof(page))
+            mem_copy(&page, kpi_OSData_getBytesNoCopy(property), sizeof(page));
+        kpi_OSObject_release(property);
+    }
     kpi_OSObject_release(reinterpret_cast<const OSObject *>(entry));
     void *memory = kpi_IOMallocData(sizeof(Device));
-    if (!memory) return klog("[MT6893-GPU] no memory\n");
-    g = new (memory) Device;
-    if (!kpi_IOCreateThread(bring_up, reinterpret_cast<void *>(uintptr_t{last})))
+    if (!memory) {
+        klog("[MT6893-GPU] no memory\n");
+        return false;
+    }
+    auto *device = new (memory) Device;
+    device->events.to = &device->checks;
+    device->io.simulated = page != 0;
+    if (page && !device->io.region.map(page, 0x1000)) return false;
+    __atomic_store_n(&g, device, __ATOMIC_RELEASE);
+    if (!kpi_IOCreateThread(bring_up, reinterpret_cast<void *>(uintptr_t{last}))) {
         klog("[MT6893-GPU] no thread\n");
+        return false;
+    }
+    return last == 7;
+}
+
+/* For the halt: the GPU writes to memory by itself. */
+bool quiesce(uint32_t wait_ms) noexcept {
+    if (!__atomic_load_n(&g, __ATOMIC_ACQUIRE) || !g->env.kernel.simple) return true;
+    (void)drain_accelerator(wait_ms);
+    return g->env.locked([] { return g->gpu.halt(); });
 }
 
 } // namespace malum::mt6893_gpu
