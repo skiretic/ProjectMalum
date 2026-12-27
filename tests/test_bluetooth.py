@@ -25,7 +25,7 @@ class TestBluetoothHost(unittest.TestCase):
         tmp = tempfile.TemporaryDirectory()
         cls.addClassCleanup(tmp.cleanup)
         cls.dir = Path(tmp.name)
-        source = (KEXT / "bluetooth_cyw43455.cpp").read_text()
+        source = (KEXT / "bt_serial_port.cpp").read_text()
         (cls.dir / "bluetooth_port.inc").write_text(
             "".join(cut(source, f) for f in ("IOReturn bt_acquire_port(", "IOReturn bt_release_port(")))
         for name in ("bluetooth_driver", "bluetooth_uart_driver", "bluetooth_port_driver"):
