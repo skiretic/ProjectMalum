@@ -107,6 +107,7 @@ HIDDEN void core_main(uint32_t core, uint64_t sctlr) {
     }
     r[CR_STAGE] = CORE_CLOCKED;
     r[CR_KHZ] = measure_khz(r[CR_FREQ]);
+    r[CR_CYCLES_KHZ] = measure_cycles_khz(r[CR_FREQ]);
     r[CR_LEFT] = ticks();
     r[CR_STAGE] = CORE_LEFT;
     __asm__ volatile("dsb sy");

@@ -61,7 +61,9 @@ if len(raw) >= CORES_AT + CORES_SIZE and (struct.unpack_from("<Q", raw, CORES_AT
             if stage and freq:
                 note += f", {(entered - asked) / freq * 1e6:.0f} us after the request and {(left - entered) / freq * 1e6:.0f} us here"
             note += f", interrupts left over: enabled {gic >> 32:#x} pending {gic & 0xFFFFFFFF:#x}, SCTLR {sctlr:#x}"
-        print(f"--- core {core}: {note}; EL{el}, {khz / 1000:.0f} MHz measured, timer {freq} Hz")
+        print(f"--- core {core}: {note}; EL{el}, {r[26] / 1000:.0f} MHz by the cycle counter, {khz / 1000:.0f} by additions, timer {freq} Hz")
+        if r[27] and freq:
+            print(f"---   in macOS: {2048 * 64 * freq / r[27] / 1e6:.0f} MHz, {r[27]} ticks for 131072 additions")
         if state := r[23]:
             print(f"---   clock firmware: row {state >> 8 & 0xFF}, wanted {state & 0xFF}, "
                   f"cluster {('off asked', 'on asked', 'mark unknown', 'settled')[state >> 16 & 3]}, {state >> 32} kHz")
