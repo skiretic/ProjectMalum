@@ -264,19 +264,73 @@ static int test_edges() {
     CHECK(!command_allowed(command_word(2u), 1000u, 129u, false, true, w));
     CHECK(!command_allowed(command_word(1u), 1000u, 1u, true, true, w));   /* after CMD55: secure write */
     CHECK(!command_allowed(command_word(1u), 1000u, 1u, false, false, w)); /* a card that counts in bytes */
-    CHECK(!command_allowed(command_word(1u) & ~(1u << 13), 1000u, 1u, false, true, w));
-    CHECK(!command_allowed(encode_data_cmd(24u, true, 1024u, 1u), 1000u, 1u, false, true, w));
-    CHECK(!command_allowed(encode_data_cmd(17u, true, 512u, 1u), 1000u, 1u, false, true, w));
-    for (uint32_t index = 0u; index < 64u; ++index) {
-        const uint32_t raw = encode_cmd(static_cast<uint8_t>(index), RespType::R1);
-        bool plain = false, app = false;
-        for (uint32_t ok : {0u, 2u, 3u, 6u, 7u, 8u, 9u, 12u, 13u, 16u, 17u, 18u, 55u})
-            plain = plain || ok == index;
-        for (uint32_t ok : {6u, 41u, 51u})
-            app = app || ok == index;
-        CHECK(command_allowed(raw, 1000u, 1u, false, true, w) == plain); /* no erase, lock or CSD commands */
-        CHECK(command_allowed(raw, 1000u, 1u, true, true, w) == app);
+    return 0;
+}
+
+/* Exactly these command words, written out by hand, and no other bit in any of them. */
+static int test_command_words() {
+    WriteWindow w;
+    w.first = 1000u;
+    w.last = 1999u;
+    w.open = true;
+    struct Good {
+        uint32_t raw, arg, blocks;
+        bool app;
+    };
+    const Good good[] = {{0x000u, 0u, 7u, false},          {0x102u, 0u, 7u, false},
+                         {0x083u, 0u, 7u, false},          {0x387u, 0xAAAA0000u, 7u, false},
+                         {0x088u, 0x1AAu, 7u, false},      {0x109u, 0xAAAA0000u, 7u, false},
+                         {0x408Cu, 0u, 7u, false},         {0x438Cu, 0u, 7u, false},
+                         {0x08Du, 0xAAAA0000u, 7u, false}, {0x090u, 512u, 7u, false},
+                         {0x0B7u, 0xAAAA0000u, 7u, false}, {0x086u, 2u, 7u, true},
+                         {0x086u, 0u, 7u, true},           {0x1A9u, 0x40FF8000u, 7u, true},
+                         {0x000808B3u, 0u, 1u, true},      {0x00400886u, 0x80FFFFF1u, 1u, false},
+                         {0x02000891u, 5u, 1u, false},     {0x02001092u, 5u, 8u, false},
+                         {0x02002898u, 1000u, 1u, false},  {0x02003099u, 1000u, 8u, false}};
+    for (const Good &g : good) {
+        CHECK(command_allowed(g.raw, g.arg, g.blocks, g.app, true, w));
+        CHECK(!command_allowed(g.raw, g.arg, g.blocks, !g.app, true, w));
+        for (uint32_t bit = 0u; bit < 32u; ++bit) {
+            const uint32_t raw = g.raw ^ (1u << bit);
+            bool other = false; /* one flipped bit away from another good one */
+            for (const Good &o : good)
+                other = other || (o.raw == raw && o.app == g.app);
+            CHECK(other || !command_allowed(raw, g.arg, g.blocks, g.app, true, w));
+        }
     }
+    for (const uint32_t arg : {0x80FFFFEFu, 0x80FFFF1Fu, 0x80FFF1FFu, 0x80FFFFF0u, 0x00FFFFF1u, 0u})
+        CHECK(!command_allowed(0x00400886u, arg, 1u, false, true, w));
+    CHECK(!command_allowed(0x086u, 1u, 1u, true, true, w) &&
+          !command_allowed(0x090u, 1024u, 1u, false, true, w));
+    for (uint32_t index = 0u; index < 64u;
+         ++index) { /* no erase, lock, password or CSD commands in any shape */
+        bool used = false;
+        for (uint32_t ok : {0u, 2u, 3u, 6u, 7u, 8u, 9u, 12u, 13u, 16u, 17u, 18u, 24u, 25u, 41u, 51u, 55u})
+            used = used || ok == index;
+        for (uint32_t high = 0u; !used && high < 1024u; ++high)
+            for (const bool app : {false, true})
+                CHECK(!command_allowed(index | (high << 6), 1000u, 1u, app, true, w) &&
+                      !command_allowed(index | (high << 6) | (512u << 16), 1000u, 8u, app, true, w));
+    }
+    return 0;
+}
+
+static int test_run_numbers() {
+    CHECK(test_run_argument("rd=md0 malum_sd_write_test=1") == 1u);
+    CHECK(test_run_argument("malum_sd_write_test=999999999 -v malum_sd_write=1") == 999999999u);
+    for (const char *none :
+         {"", "malum_sd_write_test", "malum_sd_write_test=", "malum_sd_write_test=0",
+          "malum_sd_write_test=no", "malum_sd_write_test=1000000000", "malum_sd_write_test=0x1",
+          "malum_sd_write_test=1k", "malum_sd_write_test=-1", "malum_sd_write_test=1 malum_sd_write_test=1",
+          "malum_sd_write_test=1 malum_sd_write_test", "xmalum_sd_write_test=1", "malum_sd_write_tests=1"})
+        CHECK(test_run_argument(none) == 0u);
+    CHECK(test_run_argument(nullptr) == 0u);
+    for (uint32_t i = 0u; i < 64u; ++i) {
+        const bool fixed = i % 8u < 3u;
+        CHECK(fixed ||
+              (test_word(5u, 1u, i) != test_word(5u, 2u, i) && test_word(5u, 1u, i) != test_word(6u, 1u, i)));
+    }
+    CHECK(test_word(5u, 9u, 8u) == kTestMark && test_word(5u, 9u, 9u) == 5u && test_word(5u, 9u, 10u) == 9u);
     return 0;
 }
 
@@ -303,7 +357,7 @@ static int test_random_ranges() {
 
 int main() {
     if (test_argument() || test_find() || test_nested() || test_conversion() || test_flipped_bits() ||
-        test_edges() || test_random_ranges())
+        test_edges() || test_command_words() || test_run_numbers() || test_random_ranges())
         return 1;
     std::puts("mt6893 write window: ok");
     return 0;

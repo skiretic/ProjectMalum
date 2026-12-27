@@ -45,7 +45,11 @@ struct FakeMmio {
     void wr16(uint32_t off, uint16_t v) const { model::write(base + off, v); }
 };
 } // namespace malum
+namespace malum {
+void test_cache_clean(void *va, size_t len) noexcept;
+}
 #define MmioRegion FakeMmio
+#define cpu_cache_clean_inv test_cache_clean
 #include "../malum-kext/mt6893_sd_power.cpp"
 #include "../malum-kext/mt6893_msdc.cpp"
 
@@ -69,7 +73,10 @@ struct OSMetaClass {
 namespace model {
 constexpr uint64_t kRam = 0x1C0000000ULL; /* above 4 GiB, as on the handheld */
 constexpr size_t kRamBytes = 0x40000u;
-alignas(16384) uint8_t g_ram[kRamBytes];
+alignas(16384) uint8_t g_ram[kRamBytes]; /* as the CPU sees it, through its cache */
+uint8_t g_dram[kRamBytes];               /* as devices see it */
+uint8_t g_clean[kRamBytes];              /* what each cache line held when both were last the same */
+bool g_uncached[kRamBytes / 4096u];
 size_t g_ram_used;
 uint64_t g_now_us;
 std::string g_boot_args;
@@ -84,7 +91,20 @@ uint8_t *ram(uint64_t pa, size_t bytes) {
         CHECK(!"DMA outside the driver's memory");
         std::abort();
     }
-    return g_ram + (pa - kRam);
+    return (g_uncached[(pa - kRam) / 4096u] ? g_ram : g_dram) + (pa - kRam);
+}
+
+/* Clean and invalidate: a line that the CPU changed goes to memory, any other is read from there again. */
+void cache_clean(void *va, size_t len) {
+    const size_t start = static_cast<size_t>(static_cast<uint8_t *>(va) - g_ram);
+    CHECK(start < kRamBytes && len <= kRamBytes - start);
+    for (size_t at = start & ~size_t{63u}; at < start + len; at += 64u) {
+        if (std::memcmp(g_ram + at, g_clean + at, 64u) != 0)
+            std::memcpy(g_dram + at, g_ram + at, 64u);
+        else
+            std::memcpy(g_ram + at, g_dram + at, 64u);
+        std::memcpy(g_clean + at, g_ram + at, 64u);
+    }
 }
 
 /* Clocks and pins */
@@ -128,6 +148,15 @@ uint32_t g_program_error; /* so many writes are found to have failed while they 
 uint32_t g_partial;       /* blocks that a failing write still stores */
 uint32_t g_writes_left;   /* then the card is gone, in the middle of a write */
 bool g_card_dead;
+/* What goes wrong with a command. */
+enum Fault { kNone, kNotReceived, kAnswerLost, kAnswerDamaged, kErrorBits };
+std::function<Fault(uint32_t index)> g_command_fault;
+uint32_t g_illegal; /* commands that the card's state does not allow: a driver that keeps track sends none */
+bool g_illegal_ok;
+uint32_t g_arg_flip; /* bits that the next write command's argument register gets wrong */
+bool g_drop_writes;  /* the card says all is well and stores nothing */
+std::vector<uint8_t> g_undo;
+uint64_t g_undo_at;
 struct Card {
     bool present = true, app = false, selected = false, ready = false;
     uint32_t refuse_wide = 0u; /* 1: with an error bit, 2: without an answer */
@@ -219,21 +248,59 @@ void start_program() {
     g_busy = g_busy_after + 1u;
 }
 
+/* No answer, and the next status says why. */
+void illegal() {
+    ++g_illegal;
+    g_card.error |= 1u << 22;
+    raise(msdc::kIntCmdTimeout);
+}
+
+void store(uint64_t at, const uint8_t *data, size_t bytes) {
+    g_undo_at = at;
+    g_undo.assign(&g_media.at(at), &g_media.at(at) + bytes);
+    if (!g_drop_writes) std::memcpy(&g_media.at(at), data, bytes);
+}
+
+void execute(uint32_t raw);
 void send_command(uint32_t raw) {
+    using namespace msdc;
+    const uint32_t index = raw & 63u;
+    const Fault fault = g_command_fault ? g_command_fault(index) : kNone;
+    if (fault == kNotReceived) return raise(kIntCmdTimeout);
+    execute(raw);
+    if (fault == kAnswerLost || fault == kAnswerDamaged) {
+        reg(kRegInt) &= ~(kIntCmdReady | kIntCmdTimeout);
+        raise(fault == kAnswerLost ? kIntCmdTimeout : kIntRespCrc);
+    } else if (fault == kErrorBits && (reg(kRegInt) & kIntCmdReady)) {
+        g_resp[0] |= 1u << 19;
+        if (index == 12u && !g_undo.empty())
+            std::memcpy(&g_media.at(g_undo_at), g_undo.data(), g_undo.size());
+    }
+    if (index == 12u) g_undo.clear();
+}
+
+void execute(uint32_t raw) {
     using namespace msdc;
     const uint32_t index = raw & 63u, type = (raw >> 7) & 7u, arg = reg(kRegSdcArg);
     CHECK((reg(kRegCfg) & kCfgClockOn) && card_source_runs());
     CHECK((reg(kRegSdcSts) & kStsCmdBusy) == 0u);
+    if (!g_card.present || !card_powered() || g_card_dead) return raise(kIntCmdTimeout);
     const bool app = g_card.app;
     g_card.app = false;
-    if (!g_card.present || !card_powered() || g_card_dead) return raise(kIntCmdTimeout);
+    /* These name the card by the address it got from CMD3. Another card, or one that was reset, keeps silent. */
+    const uint32_t address = g_card.state >= 3u ? 0xAAAAu : 0u;
+    if ((index == 7u || index == 9u || index == 13u || index == 55u) && arg >> 16 != address)
+        return raise(kIntCmdTimeout);
+    if (index == 13u && address == 0u) return raise(kIntCmdTimeout);
+    if ((index == 6u || index == 16u || index == 51u) && g_card.state != 4u) return illegal();
     if (g_busy) CHECK(index == 13u || index == 12u); /* nothing else while it stores data */
-    if (g_card.state < 3u) CHECK(card_hz(182000000u, (reg(kRegCfg) >> 8) & 0xFFFu) <= 400000u);
+    if (g_card.state < 3u && !g_illegal_ok)
+        CHECK(card_hz(182000000u, (reg(kRegCfg) >> 8) & 0xFFFu) <= 400000u);
     const uint32_t status = (g_card.state << 9) | (g_card.state == 7u ? 0u : 0x100u) | g_card.error;
     const bool data = (raw & (3u << 11)) != 0u;
     if (data) {
         CHECK(((raw & (1u << 12)) != 0u) == (reg(kRegBlkNum) > 1u));
-        CHECK((reg(kRegSdcCfg) & kSdcWidthMask) == (g_card.width == 4u ? kSdcWidth4 : 0u));
+        CHECK(g_illegal_ok || (reg(kRegSdcCfg) & kSdcWidthMask) == (g_card.width == 4u ? kSdcWidth4 : 0u));
         g_pending = index;
         g_data_block = (raw >> 16) & 0xFFFu;
     }
@@ -297,10 +364,7 @@ void send_command(uint32_t raw) {
         return answer(status);
     case 12u:
         CHECK(raw & (1u << 14));
-        if (g_card.state == 4u) { /* illegal here: no answer, and the next status says so */
-            g_card.error = 1u << 22;
-            return raise(kIntCmdTimeout);
-        }
+        if (g_card.state != 5u && g_card.state != 6u) return illegal();
         if (g_card.state == 6u)
             start_program();
         else
@@ -310,7 +374,8 @@ void send_command(uint32_t raw) {
     case 18u:
     case 24u:
     case 25u:
-        CHECK(g_card.state == 4u && g_data_block == 512u && type == 1u);
+        if (g_card.state != 4u) return illegal();
+        CHECK(g_data_block == 512u && type == 1u);
         if (index >= 24u) {
             ++g_write_commands;
             const uint64_t end = static_cast<uint64_t>(arg) + reg(kRegBlkNum);
@@ -351,13 +416,12 @@ void run_dma() {
     const bool writing = g_pending == 24u || g_pending == 25u;
     if (writing && g_writes_left && --g_writes_left == 0u) {
         g_card_dead = true;
-        std::memcpy(&g_media.at(static_cast<uint64_t>(g_card.write_at) * 512u), data,
-                    std::min(bytes, g_partial * 512u));
+        store(static_cast<uint64_t>(g_card.write_at) * 512u, data, std::min(bytes, g_partial * 512u));
         return; /* and no event */
     }
     if ((g_hang_data || g_fail_data) && writing) {
         const uint32_t stored = std::min(bytes, g_partial * 512u);
-        std::memcpy(&g_media.at(static_cast<uint64_t>(g_card.write_at) * 512u), data, stored);
+        store(static_cast<uint64_t>(g_card.write_at) * 512u, data, stored);
         if (g_pending == 24u) start_program();
     }
     if ((g_hang_data || g_fail_data) && g_pending == 17u) g_card.state = 4u;
@@ -378,7 +442,7 @@ void run_dma() {
         if (g_pending == 17u) g_card.state = 4u;
     } else if (g_pending == 24u || g_pending == 25u) {
         CHECK(at + bytes <= g_media.size());
-        std::memcpy(&g_media.at(at), data, bytes);
+        store(at, data, bytes);
         ++g_writes;
         if (g_pending == 24u) start_program();
     } else {
@@ -430,6 +494,9 @@ void write(uint64_t pa, uint32_t v) {
             reg(off) = v & ~(kCfgReset | kCfgClockStable);
         } else if (off == kRegFifoCs) {
             reg(off) = 0u;
+        } else if (off == kRegSdcArg) {
+            reg(off) = v ^ g_arg_flip;
+            g_arg_flip = 0u;
         } else if (off == kRegSdcCmd) {
             send_command(v);
         } else if (off == kRegDmaCtrl) {
@@ -471,6 +538,15 @@ void write(uint64_t pa, uint32_t v) {
 /* What an orderly Linux shutdown leaves behind: gates closed, supplies off, signalling still set to 1.8 V. */
 void reset() {
     using namespace power;
+    CHECK(g_illegal == 0u || g_illegal_ok);
+    g_illegal = g_arg_flip = 0u;
+    g_illegal_ok = g_drop_writes = false;
+    g_command_fault = nullptr;
+    g_undo.clear();
+    std::memset(g_ram, 0, sizeof(g_ram));
+    std::memset(g_dram, 0, sizeof(g_dram));
+    std::memset(g_clean, 0, sizeof(g_clean));
+    std::memset(g_uncached, 0, sizeof(g_uncached));
     g_plain.clear();
     g_plain[kInfraAoPhys + 0x94u] = g_plain[kInfraAoPhys + 0xD8u] = g_plain[kInfraAoPhys + 0xACu] = ~0u;
     g_plain[kTopckgenPhys + 0x80u] = (4u << 16) | (1u << 23);
@@ -541,6 +617,9 @@ bool outside_unchanged(const std::vector<uint8_t> &before) {
 }
 
 } // namespace model
+void malum::test_cache_clean(void *va, size_t len) noexcept {
+    model::cache_clean(va, len);
+}
 
 /* Kernel functions */
 extern "C" {
@@ -594,9 +673,10 @@ void kpi_IOLockUnlock(IOLock *l) {
 char *kpi_PE_boot_args() {
     return model::g_boot_args.data();
 }
-/* As XNU does it: a bare name is the number 1, and a value that is not a number is copied as text, whatever the
- * caller wanted. */
+/* As XNU does it: a bare name is the number 1, a value that is not a number is copied as text, whatever the caller
+ * wanted, and the last of several wins. */
 int kpi_PE_parse_boot_argn(const char *name, void *out, int size) {
+    int found = 0;
     std::istringstream words(model::g_boot_args);
     for (std::string word; words >> word;) {
         const size_t equals = word.find('=');
@@ -608,12 +688,15 @@ int kpi_PE_parse_boot_argn(const char *name, void *out, int size) {
             std::memcpy(out, &number, sizeof(number));
         else
             std::snprintf(static_cast<char *>(out), static_cast<size_t>(size), "%s", value.c_str());
-        return 1;
+        found = 1;
     }
-    return 0;
+    return found;
 }
 uintptr_t kpi_ml_io_map(uint64_t pa, uint64_t n) {
-    return reinterpret_cast<uintptr_t>(model::ram(pa, n));
+    (void)model::ram(pa, n);
+    for (uint64_t at = pa - model::kRam; at < pa - model::kRam + n; at += 4096u)
+        model::g_uncached[at / 4096u] = true;
+    return reinterpret_cast<uintptr_t>(model::g_ram + (pa - model::kRam));
 }
 IOBufferMemoryDescriptor *kpi_IOBufferMemoryDescriptor_withOptions(IOOptionBits, size_t n, size_t align) {
     model::g_ram_used = (model::g_ram_used + align - 1u) & ~(align - 1u);
@@ -956,6 +1039,11 @@ void test_no_disk() {
     });
     no_disk("nested disk's GPT header", [] { g_media[kFirst * 512u + 4096u + 41u] ^= 1u; });
 
+    no_disk("malum_sd_power=0", [] {
+        g_boot_args += " malum_sd_power=0";
+        g_ldo[power::kLdo3Control] = g_ldo[power::kLdo5Control] = 0x44u; /* supplies already on */
+    });
+
     /* Without an argument: the whole card, never writable. */
     reset();
     share_card();
@@ -1087,39 +1175,228 @@ void test_random_writes() {
     }
 }
 
+void scratch_card(const std::string &run) {
+    model::share_card("MALUM-SCRATCH");
+    model::g_boot_args += " malum_sd_write_test=" + run;
+}
+
 void test_scratch_test() {
     using namespace model;
     reset();
-    share_card("MALUM-SCRATCH");
+    scratch_card("7");
     const std::vector<uint8_t> before = g_media;
-    g_boot_args += " malum_sd_write_test=1";
-    CHECK(!msdc::register_service() && logged("0 of 11 writes outside") && logged("write test PASSED"));
-    CHECK(outside_unchanged(before) && g_write_commands > 100u);
-    uint64_t word = 0u;
-    std::memcpy(&word, &g_media[kLast * 512u + 8u], 8u);
-    CHECK(word == msdc::test_word(kLast, 1u));
+    CHECK(!msdc::register_service() && logged("run 7: 0 of 11 writes outside") && logged("run 7 PASSED"));
+    CHECK(outside_unchanged(before) && g_write_commands > 100u && !g_registered);
+    uint64_t words[3];
+    std::memcpy(words, &g_media[kLast * 512u], sizeof(words));
+    CHECK(words[0] == msdc::kTestMark && words[1] == kLast && words[2] == 7u);
+    const std::vector<uint8_t> once = g_media;
+
+    /* The same card again: not with the same number, and a card that stores nothing does not pass with a new one. */
+    const auto again = [&](const char *run, bool drop) {
+        reset();
+        g_media = once;
+        g_boot_args = "rd=md0 malum_sd_write=" + testgpt::kMacId + " malum_sd_write_test=" + run;
+        g_may_first = kFirst;
+        g_may_last = kLast;
+        g_may_write = true;
+        g_drop_writes = drop;
+        CHECK(!msdc::register_service());
+    };
+    again("7", false);
+    CHECK(logged("no write test") && !logged("PASSED") && g_write_commands == 0u);
+    again("8", true);
+    CHECK(logged("DIFFERENT DATA") && logged("run 8 FAILED") && !logged("PASSED") && g_media == once);
+    again("8", false);
+    CHECK(logged("run 8 PASSED"));
 
     reset();
-    share_card("MALUM-SCRATCH");
-    g_boot_args += " malum_sd_write_test=1";
+    scratch_card("1");
     g_program_error = 1000u;
-    CHECK(!msdc::register_service() && logged("write test FAILED") && !logged("PASSED"));
+    CHECK(!msdc::register_service() && logged("FAILED") && !logged("PASSED"));
 
     reset(); /* read only wins */
     share_card("MALUM-SCRATCH");
     g_may_write = false;
     g_boot_args = "rd=md0 malum_sd_write_test=1 malum_sd_read=" + testgpt::kMacId;
     CHECK(!msdc::register_service() && logged("no write test") && g_write_commands == 0u);
-    for (const char *args : {" malum_sd_write_test=no", " malum_sd_write_test=2", ""}) {
+    for (const char *run : {"no", "0", "", "-1", "1x", "1000000000", "1 malum_sd_write_test=2"}) {
         reset();
-        share_card("MALUM-SCRATCH");
-        g_boot_args += args;
+        scratch_card(run);
         CHECK(msdc::register_service() && g_write_commands == 0u);
     }
     reset();
     share_card("macOS"); /* a real installation is never the target */
     g_boot_args += " malum_sd_write_test=1";
     CHECK(!msdc::register_service() && logged("no write test") && g_write_commands == 0u);
+}
+
+/* The window is wrong by one sector: the test must notice without writing anything out there. */
+void test_probes_do_not_write() {
+    using namespace model;
+    for (const uint64_t shift : {0u, 1u}) {
+        reset();
+        share_card("MALUM-SCRATCH");
+        CHECK(msdc::register_service());
+        g_boot_args = "rd=md0";
+        const std::vector<uint8_t> before = g_media;
+        g_log.clear();
+        msdc::g_ctl.block_count = kLast + 1u;           /* now the two places at the card's end lie inside */
+        msdc::g_ctl.window.first = shift ? kFirst : 1u; /* and two at its start */
+        msdc::write_test(9u);
+        CHECK(logged(shift ? " 2 of 11" : " 4 of 11") && logged("write test FAILED") && !logged("PASSED"));
+        CHECK(g_write_commands == 0u && g_media == before);
+    }
+}
+
+IOReturn write_blocks(uint64_t block, uint64_t count, uint8_t fill) {
+    IOMemoryDescriptor m{std::vector<uint8_t>(count * 4096u, fill), kIODirectionOut};
+    Result r;
+    CHECK(request(m, block, count, r) == kIOReturnSuccess && r.calls == 1);
+    const bool stored =
+        std::memcmp(&model::g_media[24576u * 512u + block * 4096u], m.bytes.data(), m.bytes.size()) == 0;
+    CHECK(r.status != kIOReturnSuccess || stored);
+    return r.status;
+}
+IOReturn read_blocks(uint64_t block, uint64_t count) {
+    IOMemoryDescriptor m{std::vector<uint8_t>(count * 4096u), kIODirectionIn};
+    Result r;
+    CHECK(request(m, block, count, r) == kIOReturnSuccess && r.calls == 1);
+    const bool same =
+        std::memcmp(&model::g_media[24576u * 512u + block * 4096u], m.bytes.data(), m.bytes.size()) == 0;
+    CHECK(r.status != kIOReturnSuccess || same);
+    return r.status;
+}
+
+void test_command_faults() {
+    using namespace model;
+    reset();
+    share_card();
+    const std::vector<uint8_t> before = g_media;
+    CHECK(msdc::register_service());
+    uint32_t left = 0u, which = 0u;
+    Fault fault = kNone;
+    g_command_fault = [&](uint32_t index) { return index == which && left ? (--left, fault) : kNone; };
+    uint8_t fill = 0u;
+    for (const uint32_t index : {12u, 13u, 25u}) {
+        for (const Fault f : {kNotReceived, kAnswerLost, kAnswerDamaged, kErrorBits}) {
+            which = index;
+            fault = f;
+            left = 1u;
+            const uint32_t commands = g_write_commands;
+            CHECK(write_blocks(20u, 3u, ++fill) == kIOReturnSuccess && left == 0u && g_busy == 0u);
+            CHECK(g_write_commands - commands ==
+                  (index == 25u && f == kNotReceived ? 1u : 2u)); /* written again */
+        }
+    }
+    for (const uint32_t index : {12u, 18u}) {
+        for (const Fault f : {kNotReceived, kAnswerLost, kAnswerDamaged}) {
+            which = index;
+            fault = f;
+            left = 1u;
+            CHECK(read_blocks(20u, 3u) == kIOReturnSuccess && left == 0u);
+            CHECK(read_blocks(30u, 3u) == kIOReturnSuccess);
+        }
+    }
+    for (const uint32_t index : {17u, 24u}) {
+        for (const Fault f : {kNotReceived, kAnswerLost, kAnswerDamaged}) {
+            which = index;
+            fault = f;
+            left = 1u;
+            CHECK(msdc::transfer_blocks(kFirst + 9u, 1u, index == 24u) && left == 0u);
+        }
+    }
+    /* The card says at the end of the write that it did not store the data. */
+    which = 12u;
+    fault = kErrorBits;
+    left = 3u;
+    CHECK(write_blocks(40u, 2u, 0x99u) == kIOReturnIOError && left == 0u);
+    /* This one request failed; the card is fine, so later ones go on. */
+    CHECK(synchronize() == kIOReturnSuccess && write_blocks(41u, 1u, 0x9Au) == kIOReturnSuccess);
+    CHECK(outside_unchanged(before) && g_illegal == 0u);
+
+    /* The argument register does not hold what was written to it: inside the window, and out of it. */
+    for (const uint32_t flip : {8u, 1u << 16, 1u << 31}) {
+        const std::vector<uint8_t> now = g_media;
+        for (uint32_t i = 0u; i < 512u; ++i)
+            msdc::g_ctl.bounce_va[i] = 0x31u;
+        const uint32_t commands = g_write_commands;
+        g_arg_flip = flip;
+        CHECK(!msdc::data_command(24u, static_cast<uint32_t>(kFirst) + 800u, true, 512u, 1u));
+        CHECK(g_write_commands == commands && g_media == now);
+    }
+}
+
+void test_random_command_faults() {
+    using namespace model;
+    uint32_t ok = 0u, failed = 0u, off = 0u;
+    for (uint32_t seed = 1u; seed <= 24u; ++seed) {
+        std::mt19937_64 rng(seed);
+        reset();
+        share_card();
+        CHECK(msdc::register_service());
+        const std::vector<uint8_t> before = g_media;
+        const uint32_t rate = seed % 3u == 0u ? 3u : 40u;
+        g_illegal_ok = true; /* after a card that did not come back, reads still try */
+        g_command_fault = [&](uint32_t index) {
+            const bool mine = index == 12u || index == 13u || (index >= 17u && index <= 25u);
+            return mine && rng() % rate == 0u ? static_cast<Fault>(1u + rng() % 4u) : kNone;
+        };
+        for (int n = 0; n < 250; ++n) {
+            const uint64_t count = 1u + rng() % 20u, block = rng() % (kNested - count);
+            if (rng() % 20u == 0u) {
+                g_fail_data = 1u;
+                g_fail_events = msdc::kIntDataCrc;
+                g_partial = static_cast<uint32_t>(rng() % 128u);
+            }
+            ++(write_blocks(block, count, static_cast<uint8_t>(rng())) == kIOReturnSuccess ? ok : failed);
+            (void)read_blocks(block, count);
+        }
+        off += msdc::g_ctl.write_failed ? 1u : 0u;
+        CHECK(outside_unchanged(before) && g_stray_writes == 0u);
+    }
+    CHECK(ok > 1000u && failed > 100u && off < 24u);
+}
+
+/* Another card, powered but never set up, while card detect says "present" all the time. */
+void test_swapped_card() {
+    using namespace model;
+    for (const uint32_t after : {0u, 1u, 5u, 9u}) {
+        reset();
+        share_card();
+        CHECK(msdc::register_service());
+        const std::vector<uint8_t> before = g_media;
+        uint32_t seen = 0u;
+        uint32_t at_swap = 0u;
+        g_command_fault = [&](uint32_t) {
+            if (seen++ == after) {
+                g_card = {};
+                g_busy = 0u;
+                at_swap = g_write_commands;
+            }
+            return kNone;
+        };
+        g_illegal_ok = true;
+        CHECK(write_blocks(100u, 60u, 0x5Au) == kIOReturnIOError);
+        CHECK(write_blocks(100u, 60u, 0x5Bu) == kIOReturnIOError && synchronize() == kIOReturnIOError);
+        CHECK(g_card.state == 0u && g_stray_writes == 0u && outside_unchanged(before));
+        CHECK(g_write_commands - at_swap <= 1u && msdc::g_ctl.write_failed); /* sent once, never answered */
+    }
+}
+
+/* A DMA that goes on for ever may still read the bounce buffer. */
+void test_stuck_write_dma() {
+    using namespace model;
+    reset();
+    share_card();
+    CHECK(msdc::register_service());
+    g_hang_data = 1u;
+    g_dma_stuck = true;
+    CHECK(write_blocks(10u, 8u, 0xAAu) == kIOReturnIOError && msdc::g_ctl.dma_stuck);
+    const uint32_t commands = g_write_commands;
+    CHECK(write_blocks(500u, 8u, 0xBBu) == kIOReturnIOError && read_blocks(500u, 8u) == kIOReturnIOError);
+    CHECK(msdc::g_ctl.bounce_va[100] == 0xAAu && g_write_commands == commands);
+    CHECK(!msdc::can_write() && synchronize() == kIOReturnIOError);
 }
 
 void test_card_that_refuses_four_lines() {
@@ -1207,7 +1484,10 @@ void test_start_failures() {
     fails_with("no /arm-io/mt6893-msdc1");
     CHECK(model::g_accesses == 0u && !power::g_top.valid());
     model::reset();
-    model::g_boot_args = "malum_sd=0";
+    model::g_boot_args = "malum_sd=0 malum_sd=1"; /* the last one counts */
+    CHECK(msdc::register_service());
+    model::reset();
+    model::g_boot_args = "malum_sd=1 malum_sd=0";
     const uint32_t transfers = model::g_i2c_transfers;
     fails_with("off");
     CHECK(model::g_i2c_transfers == transfers);
@@ -1259,6 +1539,12 @@ int main() {
     test_write_errors();
     test_random_writes();
     test_scratch_test();
+    test_probes_do_not_write();
+    test_command_faults();
+    test_random_command_faults();
+    test_swapped_card();
+    test_stuck_write_dma();
+    model::reset();
     test_card_that_refuses_four_lines();
     test_check();
     test_transfer_errors();

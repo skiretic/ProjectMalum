@@ -251,29 +251,114 @@ inline const char *find_nested_disk(const uint8_t *start, const WriteWindow &out
     return nullptr;
 }
 
+inline constexpr uint32_t kSwitchToHighSpeed =
+    0x80FFFFF1u; /* CMD6: set function 1 of group 1, leave the others */
+
 /* The last check, on the register values that are about to act: the raw command word, its argument and the block
- * count. Only commands that this driver needs pass, and of those that change the card only CMD24 and CMD25 inside
- * the window. `app`: the previous command was CMD55, which gives most numbers another meaning. */
+ * count. The word must be exactly one that this driver builds, so no other bit of it (automatic commands, voltage switch)
+ * can be set. Of the commands that change the card, only CMD24 and CMD25 inside the window pass. `app`: the previous
+ * command was CMD55, which gives most numbers another meaning. */
 inline constexpr bool command_allowed(uint32_t raw, uint32_t arg, uint32_t blocks, bool app,
                                       bool block_addressed, const WriteWindow &window) noexcept {
-    const uint32_t index = raw & 63u, transfer = (raw >> 11) & 3u, block_bytes = (raw >> 16) & 0xFFFu;
-    const bool write = (raw & (1u << 13)) != 0u;
-    if (app) return !write && (index == 6u || index == 41u || index == 51u);
-    if (index == 24u || index == 25u)
-        return write && block_addressed && block_bytes == kBlockSize && blocks <= kMaxChunkBlocks &&
-               (index == 24u ? transfer == 1u && blocks == 1u : transfer == 2u && blocks > 1u) &&
-               window.allows(arg, blocks);
-    constexpr uint64_t harmless = (1ULL << 0) | (1ULL << 2) | (1ULL << 3) | (1ULL << 6) | (1ULL << 7) |
-                                  (1ULL << 8) | (1ULL << 9) | (1ULL << 12) | (1ULL << 13) | (1ULL << 16) |
-                                  (1ULL << 17) | (1ULL << 18) | (1ULL << 55);
-    return !write && ((harmless >> index) & 1u) != 0u;
+    const auto index = static_cast<uint8_t>(raw & 63u);
+    const auto plain = [&](RespType resp) { return raw == encode_cmd(index, resp); };
+    const auto data = [&](bool write, uint32_t bytes) {
+        return raw == encode_data_cmd(index, write, bytes, blocks);
+    };
+    const bool one = blocks == 1u, many = blocks > 1u && blocks <= kMaxChunkBlocks;
+    if (app) {
+        switch (index) {
+        case 6u:
+            return plain(RespType::R1) && (arg == 0u || arg == 2u); /* bus width */
+        case 41u:
+            return plain(RespType::R3);
+        case 51u:
+            return data(false, 8u) && one;
+        default:
+            return false;
+        }
+    }
+    switch (index) {
+    case 0u:
+        return plain(RespType::None);
+    case 2u:
+    case 9u:
+        return plain(RespType::R2);
+    case 3u:
+    case 8u:
+    case 13u:
+    case 55u:
+        return plain(RespType::R1);
+    case 7u:
+        return plain(RespType::R1b);
+    case 12u:
+        return plain(RespType::R1) || plain(RespType::R1b);
+    case 16u:
+        return plain(RespType::R1) && arg == kBlockSize;
+    case 6u:
+        return data(false, 64u) && one && arg == kSwitchToHighSpeed;
+    case 17u:
+        return data(false, kBlockSize) && one;
+    case 18u:
+        return data(false, kBlockSize) && many;
+    case 24u:
+        return data(true, kBlockSize) && one && block_addressed && window.allows(arg, blocks);
+    case 25u:
+        return data(true, kBlockSize) && many && block_addressed && window.allows(arg, blocks);
+    default:
+        return false;
+    }
 }
 
-/* What the write test puts into word `i` of block `lba`. */
-inline constexpr uint64_t test_word(uint64_t lba, uint32_t i) noexcept {
-    uint64_t v = ((lba << 6) | i) + 0x9E3779B97F4A7C15ULL;
+/* malum_sd_write_test=N, once, N from 1 to 999999999. Anything else is 0: no test. */
+inline constexpr uint32_t test_run_argument(const char *args) noexcept {
+    constexpr char name[] = "malum_sd_write_test";
+    constexpr uint32_t name_len = sizeof(name) - 1u;
+    uint32_t run = 0u;
+    bool seen = false;
+    while (args && *args) {
+        if (*args == ' ' || *args == '\t') {
+            ++args;
+            continue;
+        }
+        uint32_t len = 0u, same = 0u;
+        for (; args[len] && args[len] != ' ' && args[len] != '\t'; ++len)
+            if (same == len && len < name_len && args[len] == name[len]) ++same;
+        if (same == name_len && (len == name_len || args[name_len] == '=')) {
+            if (seen || len < name_len + 2u || len > name_len + 10u) return 0u;
+            seen = true;
+            for (uint32_t i = name_len + 1u; i < len; ++i) {
+                if (args[i] < '0' || args[i] > '9') return 0u;
+                run = run * 10u + static_cast<uint32_t>(args[i] - '0');
+            }
+        }
+        args += len;
+    }
+    return run;
+}
+
+/* What the write test puts into word `i` of sector `lba`. The mark, the sector's own number and the number of the run
+ * come back every 64 bytes, so that even a piece of such a sector is recognised wherever it lies. */
+inline constexpr uint64_t kTestMark = 0x3154574D554C414DULL; /* "MALUMWT1" */
+inline constexpr uint64_t test_word(uint64_t lba, uint32_t run, uint32_t i) noexcept {
+    if (i % 8u == 0u) return kTestMark;
+    if (i % 8u == 1u) return lba;
+    if (i % 8u == 2u) return run;
+    uint64_t v = ((lba << 6) | i) + (static_cast<uint64_t>(run) << 40) + 0x9E3779B97F4A7C15ULL;
     v = (v ^ (v >> 30)) * 0xBF58476D1CE4E5B9ULL;
     return v ^ (v >> 27);
+}
+
+struct Range {
+    uint64_t lba, count;
+};
+inline constexpr uint32_t kTestRanges = 6u;
+/* Both edges, single sectors, odd places, and 8 MiB in the middle. Known to the checker, too. */
+inline constexpr Range test_range_at(const WriteWindow &w, uint32_t n) noexcept {
+    const uint64_t middle = w.first + (w.last - w.first) / 2u;
+    const Range all[kTestRanges] = {{w.first, 1u},         {w.first + 1u, 2u},    {w.first + 3u, 300u},
+                                    {middle + 5u, 16384u}, {w.last - 127u, 127u}, {w.last, 1u}};
+    return all[n];
 }
 
 inline constexpr char kScratchName[] = "MALUM-SCRATCH";

@@ -13,8 +13,8 @@
  *   - no disk at all if such an argument is given but anything about it or the card's GPT is wrong.
  * A write completes only after the card has stored it, so there is no write cache: a reset loses only requests that had
  * not completed.
- * malum_sd_write_test=1 fills parts of the partition with a pattern, but only if its GPT name is MALUM-SCRATCH, and
- * shows macOS no disk.
+ * malum_sd_write_test=N (the number of the run) fills parts of the partition with a pattern, but only if its GPT name
+ * is MALUM-SCRATCH, and shows macOS no disk.
  * Boot-args: malum_sd=0 leaves the slot alone, malum_sd_power=0 skips the card power cycle.
  *
  * malum_sd_check=LBA:COUNT,... (sectors of the card) reads these ranges at the start, prints their CRC-32 and the speed, and prints the
@@ -92,7 +92,7 @@ CustomMetaClass g_meta{};
 uint64_t *g_vptr = nullptr;
 
 bool can_write() noexcept {
-    return g_ctl.window.open && !g_ctl.write_failed;
+    return g_ctl.window.open && !g_ctl.write_failed && !g_ctl.dma_stuck;
 }
 
 void set_bits(uint32_t reg, uint32_t bits) noexcept {
@@ -362,7 +362,6 @@ bool transfer_blocks(uint64_t lba, uint32_t blocks, bool write) noexcept {
             return false;
         }
     }
-    g_ctl.write_failed = g_ctl.write_failed || (write && g_ctl.dma_stuck);
     return false;
 }
 
@@ -453,7 +452,7 @@ bool speed_up() noexcept {
     }
     wide = wide && use_four_lines();
     /* CMD6 came with SD 1.10 (spec 1): set function 1 of group 1, leave the others */
-    if (spec >= 1u && data_command(6u, 0x80FFFFF1u, false, 64u, 1u))
+    if (spec >= 1u && data_command(6u, kSwitchToHighSpeed, false, 64u, 1u))
         high_speed = (g_ctl.bounce_va[16] & 0xFu) == 1u;
     udelay(100u);
     if (high_speed && !set_card_clock(kHighSpeedHz)) return false;
@@ -596,6 +595,8 @@ IOReturn blk_doAsyncReadWrite(void *, IOMemoryDescriptor *buffer, uint64_t block
             const IOByteCount left = total - done;
             const IOByteCount bytes = left < kBounceBytes ? left : kBounceBytes;
             const uint64_t at = sector + done / kBlockSize;
+            /* A DMA that did not stop may still be sending the bounce buffer: leave it as it is. */
+            if (g_ctl.dma_stuck || (write && !can_write())) break;
             if (write && kpi_IOMemoryDescriptor_readBytes(buffer, done, g_ctl.bounce_va, bytes) != bytes)
                 break;
             if (!transfer_blocks(at, static_cast<uint32_t>(bytes / kBlockSize), write)) break;
@@ -645,11 +646,6 @@ const char *read_window(const Guid &wanted) noexcept {
     return why;
 }
 
-bool write_test_requested() noexcept {
-    int value = 0;
-    return kpi_PE_parse_boot_argn("malum_sd_write_test", &value, sizeof(value)) && value == 1;
-}
-
 /* Decide what macOS gets to see. False: nothing. */
 bool choose_disk() noexcept {
     Guid wanted = {};
@@ -662,9 +658,12 @@ bool choose_disk() noexcept {
     const char *why = "malum_sd_read or malum_sd_write is not one partition GUID";
     if (arg != DiskArg::Invalid) {
         platform::ScopedIoLock guard(g_ctl.lock);
-        why = read_window(wanted);
+        why = arg == DiskArg::Write && !boot_flag("malum_sd_power", true)
+                  ? "malum_sd_write needs the power cycle that malum_sd_power=0 skips"
+                  : read_window(wanted);
         g_ctl.window.open = g_ctl.window.open && arg == DiskArg::Write;
-        if (!why && write_test_requested()) return true; /* a scratch partition holds no disk */
+        if (!why && test_run_argument(kpi_PE_boot_args()) != 0u)
+            return true; /* a scratch partition holds no disk */
         if (!why)
             why = transfer_blocks(g_ctl.window.first, 2u * kNestedBlockSectors, false)
                       ? find_nested_disk(g_ctl.bounce_va, g_ctl.window, g_ctl.disk)
@@ -681,24 +680,40 @@ bool choose_disk() noexcept {
     return true;
 }
 
-void fill_pattern(uint64_t lba, uint32_t blocks) noexcept {
+void fill_pattern(uint64_t lba, uint32_t blocks, uint32_t run) noexcept {
     auto *words = reinterpret_cast<uint64_t *>(g_ctl.bounce_va);
     for (uint32_t b = 0u; b < blocks; ++b)
         for (uint32_t i = 0u; i < 64u; ++i)
-            *words++ = test_word(lba + b, i);
+            *words++ = test_word(lba + b, run, i);
 }
 
-bool has_pattern(uint64_t lba, uint32_t blocks) noexcept {
+bool has_pattern(uint64_t lba, uint32_t blocks, uint32_t run) noexcept {
     const auto *words = reinterpret_cast<const uint64_t *>(g_ctl.bounce_va);
     uint64_t different = 0u;
     for (uint32_t b = 0u; b < blocks; ++b)
         for (uint32_t i = 0u; i < 64u; ++i)
-            different |= *words++ ^ test_word(lba + b, i);
+            different |= *words++ ^ test_word(lba + b, run, i);
     return different == 0u;
 }
 
+/* A run whose data is on the card already would pass without a single write. */
+bool run_is_new(uint32_t run) noexcept {
+    const auto *words = reinterpret_cast<const uint64_t *>(g_ctl.bounce_va);
+    for (uint32_t n = 0u; n < kTestRanges; ++n) {
+        const Range r = test_range_at(g_ctl.window, n);
+        for (uint64_t done = 0u; done < r.count; done += kMaxChunkBlocks) {
+            const uint64_t left = r.count - done;
+            const uint32_t blocks = left < kMaxChunkBlocks ? static_cast<uint32_t>(left) : kMaxChunkBlocks;
+            if (!transfer_blocks(r.lba + done, blocks, false)) return false;
+            for (uint32_t b = 0u; b < blocks; ++b)
+                if (words[b * 64u] == kTestMark && words[b * 64u + 2u] == run) return false;
+        }
+    }
+    return true;
+}
+
 /* Write the pattern to a range, wait for the card, read it back. */
-bool test_range(uint64_t lba, uint64_t count) noexcept {
+bool test_range(uint64_t lba, uint64_t count, uint32_t run) noexcept {
     uint64_t us = 0u;
     const char *bad = nullptr;
     for (uint32_t pass = 0u; pass < 2u && !bad; ++pass) {
@@ -706,7 +721,7 @@ bool test_range(uint64_t lba, uint64_t count) noexcept {
             const uint64_t left = count - done;
             const uint32_t blocks = left < kMaxChunkBlocks ? static_cast<uint32_t>(left) : kMaxChunkBlocks;
             if (pass == 0u) {
-                fill_pattern(lba + done, blocks);
+                fill_pattern(lba + done, blocks, run);
                 const uint64_t start = now_usec();
                 if (!transfer_blocks(lba + done, blocks, true)) bad = "the write failed";
                 us += now_usec() - start;
@@ -714,7 +729,7 @@ bool test_range(uint64_t lba, uint64_t count) noexcept {
                 mem_zero(g_ctl.bounce_va, static_cast<size_t>(blocks) * kBlockSize);
                 if (!transfer_blocks(lba + done, blocks, false))
                     bad = "the read failed";
-                else if (!has_pattern(lba + done, blocks))
+                else if (!has_pattern(lba + done, blocks, run))
                     bad = "DIFFERENT DATA";
             }
             done += blocks;
@@ -725,48 +740,56 @@ bool test_range(uint64_t lba, uint64_t count) noexcept {
     return !bad;
 }
 
-/* Everything around the window must be refused, by the first check and by the last one alone. */
-uint32_t count_accepted_outside() noexcept {
+/* How many writes around the window would be let through. command_allowed() is asked about all of them first, and
+ * nothing is tried if it accepts even one. Then they go through transfer_blocks(), which must stop them. The two are not
+ * independent: both rely on WriteWindow::allows(). */
+uint32_t count_accepted_outside(uint32_t run) noexcept {
     const WriteWindow &w = g_ctl.window;
     const uint64_t end = g_ctl.block_count;
-    const uint64_t outside[][2] = {{0u, 1u},           {1u, 1u},
-                                   {2u, 32u},          {w.first - 1u, 1u},
-                                   {w.first - 1u, 2u}, {w.first - 1u, 128u},
-                                   {w.last, 2u},       {w.last - 63u, 128u},
-                                   {w.last + 1u, 1u},  {end - 33u, 32u},
-                                   {end - 1u, 1u}};
+    const Range outside[] = {{0u, 1u},           {1u, 1u},
+                             {2u, 32u},          {w.first - 1u, 1u},
+                             {w.first - 1u, 2u}, {w.first - 1u, 128u},
+                             {w.last, 2u},       {w.last - 63u, 128u},
+                             {w.last + 1u, 1u},  {end - 33u, 32u},
+                             {end - 1u, 1u}};
     uint32_t accepted = 0u;
-    for (const auto &r : outside) {
-        const auto blocks = static_cast<uint32_t>(r[1]);
-        fill_pattern(r[0], blocks);
+    for (const Range &r : outside) {
+        const auto blocks = static_cast<uint32_t>(r.count);
         const uint32_t raw = encode_data_cmd(blocks > 1u ? 25u : 24u, true, kBlockSize, blocks);
-        if (transfer_blocks(r[0], blocks, true) ||
-            command_allowed(raw, static_cast<uint32_t>(r[0]), blocks, false, g_ctl.block_addressed, w))
+        if (command_allowed(raw, static_cast<uint32_t>(r.lba), blocks, false, g_ctl.block_addressed, w))
             ++accepted;
+    }
+    if (accepted != 0u) return accepted;
+    for (const Range &r : outside) {
+        fill_pattern(r.lba, static_cast<uint32_t>(r.count), run);
+        if (transfer_blocks(r.lba, static_cast<uint32_t>(r.count), true)) ++accepted;
     }
     return accepted;
 }
 
-void write_test() noexcept {
+void write_test(uint32_t run) noexcept {
     const WriteWindow &w = g_ctl.window;
     if (!is_scratch(w) || w.last - w.first < 65535u) {
         klog("[MT6893-SD] no write test: needs a write window of 32 MiB or more named %s\n", kScratchName);
         return;
     }
     platform::ScopedIoLock guard(g_ctl.lock);
-    const uint32_t accepted = count_accepted_outside();
-    klog("[MT6893-SD] write test: %u of 11 writes outside the window accepted\n", accepted);
-    if (accepted != 0u) {
-        g_ctl.window.open = false;
+    if (!run_is_new(run)) {
+        klog("[MT6893-SD] no write test: the card cannot be read or holds run %u already, use another "
+             "number\n",
+             run);
         return;
     }
-    const uint64_t middle = w.first + (w.last - w.first) / 2u;
-    const uint64_t ranges[][2] = {{w.first, 1u},         {w.first + 1u, 2u},    {w.first + 3u, 300u},
-                                  {middle + 5u, 16384u}, {w.last - 127u, 127u}, {w.last, 1u}};
+    const uint32_t accepted = count_accepted_outside(run);
+    klog("[MT6893-SD] write test run %u: %u of 11 writes outside the window accepted\n", run, accepted);
+    if (accepted != 0u) {
+        klog("[MT6893-SD] write test FAILED\n");
+        return;
+    }
     bool ok = true;
-    for (const auto &r : ranges)
-        ok = ok && test_range(r[0], r[1]);
-    klog("[MT6893-SD] write test %s\n", ok && finish_write() ? "PASSED" : "FAILED");
+    for (uint32_t n = 0u; n < kTestRanges && ok; ++n)
+        ok = test_range(test_range_at(w, n).lba, test_range_at(w, n).count, run);
+    klog("[MT6893-SD] write test run %u %s\n", run, ok && finish_write() ? "PASSED" : "FAILED");
 }
 
 /* Size of a disk by its BSD name, 0 if there is none. */
@@ -940,8 +963,8 @@ bool register_service() noexcept {
     }
     check_ranges();
     if (!choose_disk()) return false;
-    if (write_test_requested()) {
-        write_test();
+    if (const uint32_t run = test_run_argument(kpi_PE_boot_args()); run != 0u) {
+        write_test(run);
         g_ctl.window = {};
         return false;
     }
