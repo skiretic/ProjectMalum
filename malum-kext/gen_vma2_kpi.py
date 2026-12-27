@@ -26,6 +26,7 @@ VIRT_BASE = 0xfffffe0007004000
 # Tuple: (linker_symbol_name, mach_o_symbol_name)
 REQUIRED_KPIS: list[tuple[str, str]] = [
     ("kpi_IOLog", "_IOLog"),
+    ("kpi_snprintf", "_snprintf"),
     ("kpi_IODelay", "_IODelay"),
     ("kpi_IOSleep", "_IOSleep"),
     ("kpi_ml_io_map", "_ml_io_map"),

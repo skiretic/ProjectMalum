@@ -49,6 +49,7 @@ from inject_el1_shim import HALT_STRINGS, TEXT_EXEC_OFF, TEXT_EXEC_SIZE, find_fu
 SOURCES = (
     ("osmetaclass_lock.cpp", "-Oz"),
     ("mt6893_entry.cpp", "-Oz"),
+    ("radio_journal.cpp", "-Oz"),
     ("nvram_controller.cpp", "-Oz"),
     ("mt6893_nvram.cpp", "-Oz"),
     ("mt6893_i2c.cpp", "-Oz"),
