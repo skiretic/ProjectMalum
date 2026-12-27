@@ -239,7 +239,31 @@ u64 owner(const void *self) noexcept { return reinterpret_cast<uintptr_t>(self);
 
 /* Who asks for a client. malum_gpu_apps: 1 lets the programs named here in as well, 2 every program. */
 enum class Who { Nobody, Program, WindowServer };
-Who who_asks() noexcept {
+/* The programs of malum_gpu_apps=1; the kernel knows 16 letters of a name. A program that starts again and again
+ * probably dies of what it gets here. It then goes on without the GPU, as if this driver was not there. */
+struct Named {
+    const char *name;
+    task_t last = nullptr;
+    uint32_t starts = 0;
+    uint64_t since_us = 0;
+    bool refused = false;
+};
+constexpr uint32_t kStarts = 5;
+constexpr uint64_t kStartsUs = 180'000'000u;
+Named g_named[] = {{"Activity Monitor"}, {"System Settings"}, {"iconservicesagen"}};
+
+bool let_in(Named &n, task_t task) noexcept {
+    const Locked l;
+    if (n.refused || n.last == task) return !n.refused; /* one process opens several */
+    const uint64_t now = now_usec();
+    if (!n.starts || now - n.since_us > kStartsUs) n.starts = 0, n.since_us = now;
+    n.last = task;
+    n.refused = ++n.starts > kStarts;
+    klog("[MT6893-GPU] %s %s\n", n.name, n.refused ? "starts again and again: no GPU for it any more" : "may use the GPU");
+    return !n.refused;
+}
+
+Who who_asks(task_t task) noexcept {
     const uint32_t uid = kpi_kauth_getuid();
     if (g->hardware.tests_only) return uid == 0u ? Who::Program : Who::Nobody;
     char name[32]{};
@@ -254,7 +278,9 @@ Who who_asks() noexcept {
     if (uid == 0u) return Who::Program;
     int apps = 0; /* a number is stored as 32 bits, whatever the buffer */
     if (!kpi_PE_parse_boot_argn("malum_gpu_apps", &apps, sizeof(apps))) return Who::Nobody;
-    return apps == 2 || (apps == 1 && is("Activity Monitor")) ? Who::Program : Who::Nobody;
+    for (Named &n : g_named)
+        if (apps > 0 && is(n.name)) return let_in(n, task) ? Who::Program : Who::Nobody;
+    return apps == 2 ? Who::Program : Who::Nobody;
 }
 
 IOReturn code(g77::Result r) noexcept {
@@ -468,7 +494,7 @@ IOReturn new_client5(void *self, task_t task, void *security, uint32_t type, OSD
                      IOUserClient **reply) noexcept {
     if (!task || type != 0u) return kIOReturnBadArgument;
     return g_clients.open(static_cast<IOService *>(self), reply, [&](IOService *made) {
-        const Who who = who_asks();
+        const Who who = who_asks(task);
         client(made) = {task, who != Who::Nobody};
         if (who == Who::WindowServer) {
             const Locked l;

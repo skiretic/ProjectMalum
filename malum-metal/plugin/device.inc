@@ -71,9 +71,10 @@ static id rv_addon_desktop_device(mach_port_t port) {
 #ifdef MALUM_G77_METAL
 /* Which applications get a device: those named here, if the kext lets them in (malum_gpu_apps=1). Without one, macOS
  * draws with Core Graphics and CoreImage. A device that cannot do anything is worse than none: MetalPerformanceShaders
- * aborts the process. So the first buffer is tried here. */
+ * aborts the process (iconservicesagent did with the CPU plug-in's device). So the first buffer is tried here. The kext
+ * stops letting a program in that starts again and again. */
 static BOOL rv_g77_serves(const char *program, mach_port_t port) {
-    static const char *const kPrograms[] = {"Activity Monitor"};
+    static const char *const kPrograms[] = {"Activity Monitor", "System Settings", "iconservicesagent"};
     BOOL named = getenv("MALUM_G77_APP") != NULL;
     for (size_t i = 0; program && i < sizeof(kPrograms) / sizeof(kPrograms[0]); ++i)
         named = named || !strcmp(program, kPrograms[i]);
