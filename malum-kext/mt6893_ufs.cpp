@@ -15,7 +15,7 @@
  * itself (mt6893_ufs_power.hpp), when Linux left none and after a fatal error; malum_ufs_gear=N limits its gear, 0 is slow.
  * Not in the read-only build.
  *
- * g.lock guards the core and the requests' states. Callers submit and return; one thread, the collector, is woken by the
+ * g->lock guards the core and the requests' states. Callers submit and return; one thread, the collector, is woken by the
  * interrupt, takes what is finished and calls the completions without the lock. A completion may start the next request
  * right there, so a collector that finds no free slot collects instead of sleeping. The handler only turns the interrupt
  * off. */
@@ -89,23 +89,24 @@ struct Driver {
     uint32_t interrupt;
     bool interrupts, running, publish_deferred, all_bounce;
     bool woken;
+    bool closing, stopped; /* quiesce() asked for the end, and the collector has reached it */
     uint32_t missed, refused_writes, bounced;
     uint64_t reads, writes, flushes, failures, bytes, max_depth, told, told_us;
 };
 
-Driver g{};
+Driver *g = nullptr; /* on the heap: the kext's static data has little room */
 DeviceInterrupt g_irq{};
 CustomMetaClass g_meta{};
 uint64_t *g_vptr = nullptr;
 
 Extent *extents_of(int slot) noexcept {
-    return g.extents + static_cast<uint32_t>(slot) * kMaxSegments;
+    return g->extents + static_cast<uint32_t>(slot) * kMaxSegments;
 }
 
 /* Write back and drop the cache lines of a buffer that consists of whole lines. */
 void maintain(const Request &r, int slot) noexcept {
     if (r.bounce >= 0) {
-        cpu_cache_clean_inv(g.bounce_va[r.bounce], r.bytes);
+        cpu_cache_clean_inv(g->bounce_va[r.bounce], r.bytes);
         return;
     }
     const Extent *e = extents_of(slot);
@@ -122,7 +123,7 @@ void maintain(const Request &r, int slot) noexcept {
 /* The buffer's place in memory. False if the device may not use it: it does not see the caches, so a buffer that shares a
  * line with other data would take that data's changes with it, or lose them. */
 bool find_extents(int slot, IOMemoryDescriptor *buffer, uint64_t total) noexcept {
-    if (g.all_bounce || !request_memory::has_segments(buffer)) return false;
+    if (g->all_bounce || !request_memory::has_segments(buffer)) return false;
     Extent *e = extents_of(slot);
     uint32_t n = 0u;
     for (uint64_t done = 0u; done < total;) {
@@ -140,70 +141,71 @@ bool find_extents(int slot, IOMemoryDescriptor *buffer, uint64_t total) noexcept
         if (n == kMaxSegments) return false;
         e[n++] = {pa, static_cast<uint32_t>(len)};
     }
-    g.requests[slot].extents = n;
+    g->requests[slot].extents = n;
     return true;
 }
 
 void wake_waiters() noexcept {
-    kpi_IOLockWakeup(g.lock, &g.requests, false);
+    kpi_IOLockWakeup(g->lock, &g->requests, false);
 }
 void collect_or_nap() noexcept;
 /* With the lock held; it is given up meanwhile. Look again afterwards. */
 void wait_for_change() noexcept {
-    if (kpi_current_thread() != g.collector) {
-        (void)kpi_IOLockSleep(g.lock, &g.requests, kThreadUnint);
+    if (kpi_current_thread() != g->collector) {
+        (void)kpi_IOLockSleep(g->lock, &g->requests, kThreadUnint);
         return;
     }
-    kpi_IOLockUnlock(g.lock);
+    kpi_IOLockUnlock(g->lock);
     collect_or_nap();
-    kpi_IOLockLock(g.lock);
+    kpi_IOLockLock(g->lock);
 }
 
 /* -1 once the unit is gone. */
 int take_slot() noexcept {
-    platform::ScopedIoLock guard(g.lock);
+    platform::ScopedIoLock guard(g->lock);
     for (;;) {
-        if (g.core.dead) return -1;
-        const int slot = g.core.acquire();
+        const bool closed = __atomic_load_n(&g->closing, __ATOMIC_ACQUIRE);
+        if (g->core.dead || (closed && kpi_current_thread() != g->collector)) return -1;
+        const int slot = g->core.acquire();
         if (slot >= 0) {
-            g.requests[slot] = {};
-            g.requests[slot].bounce = -1;
+            g->requests[slot] = {};
+            g->requests[slot].bounce = -1;
             return slot;
         }
         wait_for_change();
     }
 }
 int take_bounce() noexcept {
-    platform::ScopedIoLock guard(g.lock);
+    platform::ScopedIoLock guard(g->lock);
     for (;;) {
         for (uint32_t i = 0u; i < kBounces; ++i)
-            if (!g.bounce_used[i]) {
-                g.bounce_used[i] = true;
-                ++g.bounced;
+            if (!g->bounce_used[i]) {
+                g->bounce_used[i] = true;
+                ++g->bounced;
                 return static_cast<int>(i);
             }
-        if (g.core.stuck) return -1; /* the other requests never end */
+        if (g->core.stuck) return -1; /* the other requests never end */
         wait_for_change();
     }
 }
 void give_back_locked(int slot) noexcept {
-    if (g.requests[slot].bounce >= 0) g.bounce_used[g.requests[slot].bounce] = false;
-    g.core.release(slot);
+    if (g->requests[slot].bounce >= 0) g->bounce_used[g->requests[slot].bounce] = false;
+    g->core.release(slot);
     wake_waiters();
 }
 
 bool add_segments(int slot) noexcept {
-    const Request &r = g.requests[slot];
+    const Request &r = g->requests[slot];
     if (r.bounce < 0) {
         const Extent *e = extents_of(slot);
         for (uint32_t i = 0u; i < r.extents; ++i)
-            if (!g.core.add_segment(slot, e[i].phys, e[i].bytes)) return false;
+            if (!g->core.add_segment(slot, e[i].phys, e[i].bytes)) return false;
         return true;
     }
     for (uint64_t done = 0u; done < r.bytes; done += kMaxSegmentBytes) {
         const uint64_t left = r.bytes - done;
-        if (!g.core.add_segment(slot, g.bounce[r.bounce].phys + done,
-                                static_cast<uint32_t>(left < kMaxSegmentBytes ? left : kMaxSegmentBytes)))
+        if (!g->core.add_segment(slot, g->bounce[r.bounce].phys + done,
+                                 static_cast<uint32_t>(left < kMaxSegmentBytes ? left : kMaxSegmentBytes)))
             return false;
     }
     return true;
@@ -211,41 +213,42 @@ bool add_segments(int slot) noexcept {
 
 /* Hands a slot to the device; false gives it back. */
 bool send(int slot, bool flush, bool fua, uint64_t lba) noexcept {
-    const Request &r = g.requests[slot];
+    const Request &r = g->requests[slot];
     bool ok = flush;
     if (!flush) {
         maintain(r, slot);
         ok = add_segments(slot);
     }
-    platform::ScopedIoLock guard(g.lock);
-    ok = ok && (flush ? g.core.submit_flush(slot)
-                      : g.core.submit(slot, r.write, fua, lba, static_cast<uint32_t>(r.bytes / kBlockBytes)));
+    platform::ScopedIoLock guard(g->lock);
+    ok =
+        ok && (flush ? g->core.submit_flush(slot)
+                     : g->core.submit(slot, r.write, fua, lba, static_cast<uint32_t>(r.bytes / kBlockBytes)));
     if (!ok) {
         give_back_locked(slot);
         return false;
     }
-    const uint32_t depth = g.core.pending();
-    if (depth > g.max_depth) g.max_depth = depth;
-    ++(flush ? g.flushes : r.write ? g.writes : g.reads);
-    g.bytes += r.bytes;
+    const uint32_t depth = g->core.pending();
+    if (depth > g->max_depth) g->max_depth = depth;
+    ++(flush ? g->flushes : r.write ? g->writes : g->reads);
+    g->bytes += r.bytes;
     return true;
 }
 
 /* The device is done with a slot. Without the lock. */
 void finish(int slot) noexcept {
-    Request &r = g.requests[slot];
-    bool ok = g.core.slots[slot].ok;
+    Request &r = g->requests[slot];
+    bool ok = g->core.slots[slot].ok;
     if (!r.write && r.bytes != 0u) maintain(r, slot); /* drop what the CPU fetched ahead meanwhile */
     if (ok && r.buffer && r.bounce >= 0 && !r.write)
-        ok = kpi_IOMemoryDescriptor_writeBytes(r.buffer, 0u, g.bounce_va[r.bounce], r.bytes) == r.bytes;
+        ok = kpi_IOMemoryDescriptor_writeBytes(r.buffer, 0u, g->bounce_va[r.bounce], r.bytes) == r.bytes;
     if (Note *note = r.note) {
         note->ok = ok;
         note->next = nullptr;
-        (g.first ? g.last->next : g.first) = note;
-        g.last = note;
+        (g->first ? g->last->next : g->first) = note;
+        g->last = note;
     }
-    platform::ScopedIoLock guard(g.lock);
-    if (!ok) ++g.failures;
+    platform::ScopedIoLock guard(g->lock);
+    if (!ok) ++g->failures;
     if (r.note) {
         give_back_locked(slot);
     } else {
@@ -259,16 +262,16 @@ void finish(int slot) noexcept {
 uint32_t collect(uint32_t &pending) noexcept {
     uint32_t done = 0u;
     {
-        platform::ScopedIoLock guard(g.lock);
-        done = g.core.poll();
-        for (uint32_t i = 0u; i < g.core.slot_count; ++i)
-            if (g.requests[i].finished) done &= ~(1u << i);
-        pending = g.core.pending();
-        if (g.interrupts) g.core.arm();
-        if (g.core.dead) wake_waiters();
+        platform::ScopedIoLock guard(g->lock);
+        done = g->core.poll();
+        for (uint32_t i = 0u; i < g->core.slot_count; ++i)
+            if (g->requests[i].finished) done &= ~(1u << i);
+        pending = g->core.pending();
+        if (g->interrupts) g->core.arm();
+        if (g->core.dead) wake_waiters();
     }
     uint32_t n = 0u;
-    for (uint32_t i = 0u; i < g.core.slot_count; ++i)
+    for (uint32_t i = 0u; i < g->core.slot_count; ++i)
         if ((done >> i & 1u) != 0u) {
             finish(static_cast<int>(i));
             ++n;
@@ -278,20 +281,20 @@ uint32_t collect(uint32_t &pending) noexcept {
 
 void print_counters(const char *when) noexcept {
     klog("[UFS] %s: %llu reads, %llu writes, %llu flushes, %llu MiB, %llu at once, %u bounced, %llu failed\n",
-         when, g.reads, g.writes, g.flushes, g.bytes >> 20, g.max_depth, g.bounced, g.failures);
+         when, g->reads, g->writes, g->flushes, g->bytes >> 20, g->max_depth, g->bounced, g->failures);
     klog("[UFS] %s: %u retries, %u resets, %u link errors, %u refused by the guard, %s\n", when,
-         g.core.retries, g.core.resets, g.core.link_errors, g.core.refused,
-         g.interrupts ? "interrupts" : "polling");
+         g->core.retries, g->core.resets, g->core.link_errors, g->core.refused,
+         g->interrupts ? "interrupts" : "polling");
 }
 
 /* A finished request that no interrupt announced: after a few in a row the interrupt is taken for dead. */
 void count_missed(bool woken) noexcept {
     if (woken) {
-        g.missed = 0u;
-    } else if (++g.missed == kMaxMissed) {
-        platform::ScopedIoLock guard(g.lock);
-        g.interrupts = false;
-        g.core.quiet();
+        g->missed = 0u;
+    } else if (++g->missed == kMaxMissed) {
+        platform::ScopedIoLock guard(g->lock);
+        g->interrupts = false;
+        g->core.quiet();
         klog("[UFS] the interrupt does not arrive: polling\n");
     }
 }
@@ -301,52 +304,67 @@ void collect_or_nap() noexcept {
     const uint32_t ticket = g_irq.ticket();
     uint32_t pending = 0u;
     if (collect(pending) != 0u) {
-        if (g.interrupts) count_missed(g.woken);
-        g.woken = true; /* what the next look finds came while this one was busy */
+        if (g->interrupts) count_missed(g->woken);
+        g->woken = true; /* what the next look finds came while this one was busy */
         return;
     }
-    if (!g.running) {
+    if (!g->running) {
         udelay(5u);
         return;
     }
-    g.woken = g_irq.sleep(ticket, pending == 0u ? kIdleNapUs : g.interrupts ? kNapUs : kPollNapUs);
+    g->woken = g_irq.sleep(ticket, pending == 0u ? kIdleNapUs : g->interrupts ? kNapUs : kPollNapUs);
+}
+
+bool flush() noexcept;
+/* The end: once all requests are back, what the device still holds in its cache is stored, and the lists stop. */
+void stop_if_asked() noexcept {
+    if (!__atomic_load_n(&g->closing, __ATOMIC_ACQUIRE) || g->stopped) return;
+    {
+        platform::ScopedIoLock guard(g->lock);
+        wake_waiters(); /* who waits for a slot gets none any more */
+        if (g->core.slots_in_use() != 0u) return;
+    }
+    const bool flushed = !g->core.policy.window.open || flush();
+    platform::ScopedIoLock guard(g->lock);
+    if (g->core.shut_down() && flushed) __atomic_store_n(&g->stopped, true, __ATOMIC_RELEASE);
 }
 
 void collector_round() noexcept {
-    while (Note *note = g.first) {
-        g.first = note->next;
+    while (Note *note = g->first) {
+        g->first = note->next;
         Note n = *note;
         kpi_IOFreeData(note, sizeof(Note));
         complete_storage(&n.completion, n.ok ? kIOReturnSuccess : kIOReturnIOError, n.ok ? n.bytes : 0u);
     }
-    const uint64_t requests = g.reads + g.writes + g.flushes, now = now_usec();
-    if (requests != g.told && now - g.told_us > 30000000u) {
-        g.told = requests;
-        g.told_us = now;
+    stop_if_asked();
+    const uint64_t requests = g->reads + g->writes + g->flushes, now = now_usec();
+    if (requests != g->told && now - g->told_us > 30000000u) {
+        g->told = requests;
+        g->told_us = now;
         print_counters("so far");
     }
     collect_or_nap();
 }
 
 void collector(void *) noexcept {
-    g.collector = kpi_current_thread();
-    g.running = true;
+    g->collector = kpi_current_thread();
+    g->running = true;
     for (;;)
         collector_round();
 }
 
 void handle_interrupt(OSObject *, void *, IOService *, int) noexcept {
-    g.core.quiet();
+    g->core.quiet();
     g_irq.signal();
 }
 
 /* Waits for a request without a completion and gives its slot back. */
 bool wait_and_give_back(int slot) noexcept {
-    Request &r = g.requests[slot];
-    if (g.running && !g.interrupts) g_irq.signal();
-    platform::ScopedIoLock guard(g.lock);
+    Request &r = g->requests[slot];
+    if (g->running && !g->interrupts) g_irq.signal();
+    platform::ScopedIoLock guard(g->lock);
     while (!r.finished) {
-        if (g.core.stuck) return false;
+        if (g->core.stuck) return false;
         wait_for_change();
     }
     const bool ok = r.ok;
@@ -358,7 +376,7 @@ bool wait_and_give_back(int slot) noexcept {
 bool own_transfer(bool write, uint64_t lba, uint32_t blocks) noexcept {
     const int slot = take_slot();
     if (slot < 0) return false;
-    Request &r = g.requests[slot];
+    Request &r = g->requests[slot];
     r.bounce = 0;
     r.bytes = static_cast<uint64_t>(blocks) * kBlockBytes;
     r.write = write;
@@ -388,11 +406,11 @@ IOReturn blk_unsupported_flag(void *, bool) noexcept {
     return kIOReturnUnsupported;
 }
 uint32_t blk_doGetFormatCapacities(const void *, uint64_t *capacities, uint32_t max_count) noexcept {
-    if (capacities && max_count >= 1u) capacities[0] = g.disk.blocks * kBlockBytes;
+    if (capacities && max_count >= 1u) capacities[0] = g->disk.blocks * kBlockBytes;
     return 1u;
 }
 IOReturn blk_doSynchronizeCache(void *) noexcept {
-    if (!g.core.policy.window.open) return kIOReturnSuccess; /* nothing was ever written */
+    if (!g->core.policy.window.open) return kIOReturnSuccess; /* nothing was ever written */
     return flush() ? kIOReturnSuccess : kIOReturnIOError;
 }
 IOReturn blk_doSynchronize(void *self, uint64_t, uint64_t, uint32_t) noexcept {
@@ -400,13 +418,13 @@ IOReturn blk_doSynchronize(void *self, uint64_t, uint64_t, uint32_t) noexcept {
 }
 
 char *blk_getVendorString(void *) noexcept {
-    return g.vendor;
+    return g->vendor;
 }
 char *blk_getProductString(void *) noexcept {
-    return g.product;
+    return g->product;
 }
 char *blk_getRevisionString(void *) noexcept {
-    return g.revision;
+    return g->revision;
 }
 char *blk_getAdditionalInfo(void *) noexcept {
     static char s[] = "Project Malum UFS";
@@ -422,16 +440,16 @@ IOReturn blk_reportBlockSize(void *, uint64_t *out) noexcept {
     return report<uint64_t>(out, kBlockBytes);
 }
 IOReturn blk_reportMaxValidBlock(void *, uint64_t *out) noexcept {
-    return report<uint64_t>(out, g.disk.blocks - 1u);
+    return report<uint64_t>(out, g->disk.blocks - 1u);
 }
 IOReturn blk_report_false(void *, bool *out) noexcept {
     return report(out, false);
 }
 IOReturn blk_reportWriteProtection(void *, bool *out) noexcept {
-    return report(out, !g.core.policy.window.open);
+    return report(out, !g->core.policy.window.open);
 }
 IOReturn blk_getWriteCacheState(void *, bool *out) noexcept {
-    return report(out, g.core.policy.window.open);
+    return report(out, g->core.policy.window.open);
 }
 IOReturn blk_reportMediaState(void *, bool *present, bool *changed) noexcept {
     if (present) *present = true;
@@ -451,11 +469,11 @@ IOReturn blk_doAsyncReadWrite(void *, IOMemoryDescriptor *buffer, uint64_t block
     const IODirection dir = kpi_IOMemoryDescriptor_getDirection(buffer) & kIODirectionInOut;
     const uint64_t total = kpi_IOMemoryDescriptor_getLength(buffer);
     uint64_t lba = 0u;
-    if (!g.disk.to_unit(block, count, total, lba) || (dir != kIODirectionIn && dir != kIODirectionOut))
+    if (!g->disk.to_unit(block, count, total, lba) || (dir != kIODirectionIn && dir != kIODirectionOut))
         return kIOReturnBadArgument;
     const bool write = dir == kIODirectionOut;
-    if (write && !g.core.policy.may_write(lba, count)) {
-        const uint32_t n = __atomic_add_fetch(&g.refused_writes, 1u, __ATOMIC_RELAXED);
+    if (write && !g->core.policy.may_write(lba, count)) {
+        const uint32_t n = __atomic_add_fetch(&g->refused_writes, 1u, __ATOMIC_RELAXED);
         if (n <= 16u || (n & (n - 1u)) == 0u) /* then only at powers of 2 */
             klog("[UFS] refused write %u: %llu blocks at %llu may not be written\n", n, count, lba);
         return kIOReturnNotWritable; /* EROFS */
@@ -473,7 +491,7 @@ IOReturn blk_doAsyncReadWrite(void *, IOMemoryDescriptor *buffer, uint64_t block
         kpi_IOFreeData(note, sizeof(Note));
         return kIOReturnIOError;
     }
-    Request &r = g.requests[slot];
+    Request &r = g->requests[slot];
     r.buffer = buffer;
     r.note = note;
     r.bytes = total;
@@ -482,9 +500,9 @@ IOReturn blk_doAsyncReadWrite(void *, IOMemoryDescriptor *buffer, uint64_t block
     if (!find_extents(slot, buffer, total)) {
         r.bounce = take_bounce();
         ok = r.bounce >= 0 &&
-             (!write || kpi_IOMemoryDescriptor_readBytes(buffer, 0u, g.bounce_va[r.bounce], total) == total);
+             (!write || kpi_IOMemoryDescriptor_readBytes(buffer, 0u, g->bounce_va[r.bounce], total) == total);
         if (!ok) {
-            platform::ScopedIoLock guard(g.lock);
+            platform::ScopedIoLock guard(g->lock);
             give_back_locked(slot);
         }
     }
@@ -493,7 +511,7 @@ IOReturn blk_doAsyncReadWrite(void *, IOMemoryDescriptor *buffer, uint64_t block
         kpi_IOFreeData(note, sizeof(Note));
         return kIOReturnIOError;
     }
-    if (!g.interrupts) g_irq.signal(); /* the thread may be in a long sleep */
+    if (!g->interrupts) g_irq.signal(); /* the thread may be in a long sleep */
     return kIOReturnSuccess;
 }
 
@@ -505,7 +523,7 @@ bool boot_flag(const char *name, bool fallback) noexcept {
 void check_ranges() noexcept {
     const char *list = mt6893_msdc::check_list(kpi_PE_boot_args(), "malum_ufs_check=");
     uint64_t lba = 0u, count = 0u;
-    while (mt6893_msdc::next_check(list, g.core.policy.blocks, lba, count)) {
+    while (mt6893_msdc::next_check(list, g->core.policy.blocks, lba, count)) {
         uint64_t us = 0u, done = 0u;
         uint32_t crc = 0u;
         while (done < count) {
@@ -514,7 +532,7 @@ void check_ranges() noexcept {
             const uint64_t start = now_usec();
             if (!own_transfer(false, lba + done, blocks)) break;
             us += now_usec() - start;
-            crc = mt6893_msdc::crc32(crc, g.bounce_va[0], static_cast<size_t>(blocks) * kBlockBytes);
+            crc = mt6893_msdc::crc32(crc, g->bounce_va[0], static_cast<size_t>(blocks) * kBlockBytes);
             done += blocks;
         }
         klog("[UFS] check %llu:%llu %s, CRC-32 %#010x, %llu us, %llu MB/s\n", lba, count,
@@ -531,32 +549,32 @@ void bench_reads(uint64_t total, uint32_t blocks, uint32_t depth) noexcept {
     const uint64_t start = now_usec();
     while ((ok && sent < total) || open != 0u) {
         while (ok && sent < total && open < depth) {
-            const int slot = g.core.acquire();
+            const int slot = g->core.acquire();
             if (slot < 0) break;
             seed = seed * 6364136223846793005ULL + 1442695040888963407ULL;
-            const uint64_t lba = blocks >= 32u ? sent : (seed >> 33) % (g.core.policy.blocks - blocks);
+            const uint64_t lba = blocks >= 32u ? sent : (seed >> 33) % (g->core.policy.blocks - blocks);
             const uint64_t bytes = static_cast<uint64_t>(blocks) * kBlockBytes;
             for (uint64_t at = 0u; at < bytes; at += kMaxSegmentBytes)
-                ok = ok && g.core.add_segment(
-                               slot, g.bounce[0].phys + at,
+                ok = ok && g->core.add_segment(
+                               slot, g->bounce[0].phys + at,
                                static_cast<uint32_t>(bytes < kMaxSegmentBytes ? bytes : kMaxSegmentBytes));
-            ok = ok && g.core.submit(slot, false, false, lba, blocks);
+            ok = ok && g->core.submit(slot, false, false, lba, blocks);
             if (!ok) {
-                g.core.release(slot);
+                g->core.release(slot);
                 break;
             }
             sent += blocks;
             ++open;
         }
-        const uint32_t done = g.core.poll();
-        for (uint32_t i = 0u; i < g.core.slot_count; ++i)
+        const uint32_t done = g->core.poll();
+        for (uint32_t i = 0u; i < g->core.slot_count; ++i)
             if ((done >> i & 1u) != 0u) {
-                ok = ok && g.core.slots[i].ok;
-                g.core.release(static_cast<int>(i));
+                ok = ok && g->core.slots[i].ok;
+                g->core.release(static_cast<int>(i));
                 finished += blocks;
                 --open;
             }
-        if (g.core.stuck) return;
+        if (g->core.stuck) return;
     }
     const uint64_t us = now_usec() - start;
     klog("[UFS] bench: %u KiB x %u: %s, %llu MB/s, %llu requests/s\n", blocks * (kBlockBytes / 1024u), depth,
@@ -569,8 +587,8 @@ void bench() noexcept {
     int mib = 0;
     if (!kpi_PE_parse_boot_argn("malum_ufs_bench", &mib, sizeof(mib)) || mib <= 0 || mib > 16384) return;
     const uint64_t blocks = static_cast<uint64_t>(mib) * 256u;
-    if (blocks > g.core.policy.blocks) return;
-    platform::ScopedIoLock guard(g.lock);
+    if (blocks > g->core.policy.blocks) return;
+    platform::ScopedIoLock guard(g->lock);
     for (const uint32_t depth : kDepths)
         bench_reads(blocks, kMaxBlocks, depth);
     for (const uint32_t depth : kSmallDepths)
@@ -584,9 +602,9 @@ const char *read_window(const Guid &wanted, WriteWindow &window) noexcept {
     if (!primary) return "out of memory";
     const char *why = "the GPT cannot be read";
     if (own_transfer(false, 0u, kPrimaryBlocks)) {
-        mem_copy(primary, g.bounce_va[0], primary_bytes);
-        if (own_transfer(false, g.core.policy.blocks - kBackupBlocks, kBackupBlocks))
-            why = find_window(primary, g.bounce_va[0], g.core.policy.blocks, wanted, window);
+        mem_copy(primary, g->bounce_va[0], primary_bytes);
+        if (own_transfer(false, g->core.policy.blocks - kBackupBlocks, kBackupBlocks))
+            why = find_window(primary, g->bounce_va[0], g->core.policy.blocks, wanted, window);
     }
     kpi_IOFreeData(primary, primary_bytes);
     return why;
@@ -598,7 +616,7 @@ bool choose_disk(bool scratch) noexcept {
     const DiskArg arg =
         mt6893_msdc::disk_argument(kpi_PE_boot_args(), wanted, "malum_ufs_write", "malum_ufs_read");
     if (arg == DiskArg::None) {
-        g.disk = {0u, g.core.policy.blocks, false};
+        g->disk = {0u, g->core.policy.blocks, false};
         klog("[UFS] showing the whole unit, read only\n");
         return true;
     }
@@ -608,18 +626,18 @@ bool choose_disk(bool scratch) noexcept {
         why = "this build is read only";
     else if (arg != DiskArg::Invalid)
         why = read_window(wanted, window);
-    if (!why && arg == DiskArg::Write && !g.core.policy.unit_writable) why = "the unit is write protected";
+    if (!why && arg == DiskArg::Write && !g->core.policy.unit_writable) why = "the unit is write protected";
     if (!why && !scratch)
-        why = own_transfer(false, window.first, 2u) ? find_nested_disk(g.bounce_va[0], window, g.disk)
+        why = own_transfer(false, window.first, 2u) ? find_nested_disk(g->bounce_va[0], window, g->disk)
                                                     : "the partition cannot be read";
     if (why) {
         klog("[UFS] no disk for macOS: %s\n", why);
         return false;
     }
-    if (arg == DiskArg::Write) g.core.policy.window = window;
+    if (arg == DiskArg::Write) g->core.policy.window = window;
     klog("[UFS] partition %u '%s', blocks %llu to %llu: %s\n", window.partition, window.name, window.first,
          window.last, arg == DiskArg::Write ? "WRITABLE" : "read only");
-    if (!scratch) klog("[UFS] showing the disk in it: %llu blocks of 4096 bytes\n", g.disk.blocks);
+    if (!scratch) klog("[UFS] showing the disk in it: %llu blocks of 4096 bytes\n", g->disk.blocks);
     return true;
 }
 
@@ -630,7 +648,7 @@ uint64_t pattern(uint64_t lba, uint32_t run, uint32_t i) noexcept {
 
 /* Write a range, flush, read it back. */
 bool test_range(uint64_t lba, uint64_t count, uint32_t run) noexcept {
-    auto *words = reinterpret_cast<uint64_t *>(g.bounce_va[0]);
+    auto *words = reinterpret_cast<uint64_t *>(g->bounce_va[0]);
     const char *bad = nullptr;
     uint64_t us = 0u;
     for (uint32_t pass = 0u; pass < 2u && !bad; ++pass) {
@@ -655,7 +673,7 @@ bool test_range(uint64_t lba, uint64_t count, uint32_t run) noexcept {
         if (pass == 0u) {
             if (!bad && !flush()) bad = "the flush failed";
             us = now_usec() - start;
-            mem_zero(g.bounce_va[0], kMaxRequestBytes);
+            mem_zero(g->bounce_va[0], kMaxRequestBytes);
         }
     }
     klog("[UFS] write test %llu:%llu %s, %llu us\n", lba, count, bad ? bad : "ok", us);
@@ -665,7 +683,7 @@ bool test_range(uint64_t lba, uint64_t count, uint32_t run) noexcept {
 /* How many writes around the window would be let through. refuse() is asked about all of them first, and nothing is tried
  * if it accepts even one. Then they go the normal way, where submit() has to stop them before refuse() sees them. */
 uint32_t accepted_outside() noexcept {
-    const Policy &p = g.core.policy;
+    const Policy &p = g->core.policy;
     const WriteWindow &w = p.window;
     const struct {
         uint64_t lba;
@@ -679,8 +697,8 @@ uint32_t accepted_outside() noexcept {
     uint32_t accepted = 0u;
     for (const auto &o : outside) {
         const Upiu u = read_write_upiu(0u, p.unit, true, false, static_cast<uint32_t>(o.lba), o.blocks);
-        const TransferEntry e = transfer_entry(g.descriptors.phys, Direction::ToDevice, 1u);
-        if (!refuse(e, u, 0u, g.descriptors.phys, 1u, o.blocks * kBlockBytes, p)) ++accepted;
+        const TransferEntry e = transfer_entry(g->descriptors.phys, Direction::ToDevice, 1u);
+        if (!refuse(e, u, 0u, g->descriptors.phys, 1u, o.blocks * kBlockBytes, p)) ++accepted;
     }
     if (accepted != 0u) return accepted;
     for (const auto &o : outside)
@@ -689,13 +707,13 @@ uint32_t accepted_outside() noexcept {
 }
 
 void write_test(uint32_t run) noexcept {
-    const WriteWindow &w = g.core.policy.window;
+    const WriteWindow &w = g->core.policy.window;
     if (!mt6893_msdc::is_scratch(w) || w.last - w.first < 8191u) {
         klog("[UFS] no write test: needs a write window of 32 MiB or more named %s\n",
              mt6893_msdc::kScratchName);
         return;
     }
-    const auto *words = reinterpret_cast<const uint64_t *>(g.bounce_va[0]);
+    const auto *words = reinterpret_cast<const uint64_t *>(g->bounce_va[0]);
     if (!own_transfer(false, w.first, 1u) || (words[0] == mt6893_msdc::kTestMark && words[2] == run)) {
         klog(
             "[UFS] no write test: the partition cannot be read or holds run %u already, use another number\n",
@@ -778,19 +796,19 @@ bool publish_block_device() noexcept {
                   {"IOMaximumSegmentCountWrite", kMaxSegments},
                   {"IOMaximumSegmentByteCountRead", kMaxSegmentBytes},
                   {"IOMaximumSegmentByteCountWrite", kMaxSegmentBytes},
-                  {"IOCommandPoolSize", g.core.slot_count}};
+                  {"IOCommandPoolSize", g->core.slot_count}};
     for (const auto &limit : limits)
         kpi_IORegistryEntry_setPropU64(svc, limit.key, limit.value, 64u);
-    storage_props::publish(svc, {g.vendor, g.product, g.revision, nullptr, "Solid State",
+    storage_props::publish(svc, {g->vendor, g->product, g->revision, nullptr, "Solid State",
                                  "Universal Flash Storage", "Internal"});
     IOService *resources = kpi_IOService_getResourceService();
     if (!resources || !kpi_IOService_attach(svc, resources) || !kpi_IOService_start(svc, resources))
         return false;
-    g.svc = svc;
-    if (g.disk.nested && !root_is_ram_disk()) {
+    g->svc = svc;
+    if (g->disk.nested && !root_is_ram_disk()) {
         kpi_IOService_registerService(svc, 0u);
     } else {
-        g.publish_deferred = true;
+        g->publish_deferred = true;
         klog("[UFS] not the startup disk: registering it after the root is found\n");
     }
     return true;
@@ -816,23 +834,23 @@ bool allocate() noexcept {
     __asm__ volatile("mrs %0, ctr_el0" : "=r"(ctr));
 #endif
     const uint64_t granule = 4ULL << ((ctr >> 24) & 0xFu); /* the most that one write-back can touch */
-    g.all_bounce = ((ctr >> 24) & 0xFu) == 0u || granule > kLine;
-    g.lock = kpi_IOLockAlloc();
-    if (!g.lock || !g_irq.enable() || !g.lists.alloc_combined(kListBytes) ||
-        !g.descriptors.alloc_combined(static_cast<size_t>(kMaxSlots) * kDescriptorBytes))
+    g->all_bounce = ((ctr >> 24) & 0xFu) == 0u || granule > kLine;
+    g->lock = kpi_IOLockAlloc();
+    if (!g->lock || !g_irq.enable() || !g->lists.alloc_combined(kListBytes) ||
+        !g->descriptors.alloc_combined(static_cast<size_t>(kMaxSlots) * kDescriptorBytes))
         return false;
-    zero_lists(g.lists, kListBytes);
-    zero_lists(g.descriptors, static_cast<size_t>(kMaxSlots) * kDescriptorBytes);
+    zero_lists(g->lists, kListBytes);
+    zero_lists(g->descriptors, static_cast<size_t>(kMaxSlots) * kDescriptorBytes);
     for (uint32_t i = 0u; i < kBounces; ++i) {
-        if (!g.bounce[i].alloc(kMaxRequestBytes, kHostPageSize)) return false;
-        g.bounce_va[i] =
-            static_cast<uint8_t *>(kpi_IOBufferMemoryDescriptor_getBytesNoCopy(g.bounce[i].desc));
-        if (!g.bounce_va[i]) return false;
+        if (!g->bounce[i].alloc(kMaxRequestBytes, kHostPageSize)) return false;
+        g->bounce_va[i] =
+            static_cast<uint8_t *>(kpi_IOBufferMemoryDescriptor_getBytesNoCopy(g->bounce[i].desc));
+        if (!g->bounce_va[i]) return false;
     }
-    g.extents = static_cast<Extent *>(kpi_IOMallocData(sizeof(Extent) * kMaxSegments * kMaxSlots));
-    g.core.set_memory({g.lists.as<volatile uint8_t>(), g.lists.phys},
-                      {g.descriptors.as<volatile uint8_t>(), g.descriptors.phys});
-    return g.extents != nullptr;
+    g->extents = static_cast<Extent *>(kpi_IOMallocData(sizeof(Extent) * kMaxSegments * kMaxSlots));
+    g->core.set_memory({g->lists.as<volatile uint8_t>(), g->lists.phys},
+                       {g->descriptors.as<volatile uint8_t>(), g->descriptors.phys});
+    return g->extents != nullptr;
 }
 
 /* The node that malum-boot/mt6893/pack.py adds: malum-regs holds the controller's address and size, and malum-generic is
@@ -872,27 +890,27 @@ void take_names(const uint8_t *inquiry) noexcept {
         }
         out[end] = '\0';
     };
-    take(g.vendor, 8u, 8u);
-    take(g.product, 16u, 16u);
-    take(g.revision, 32u, 4u);
+    take(g->vendor, 8u, 8u);
+    take(g->product, 16u, 16u);
+    take(g->revision, 32u, 4u);
 }
 
 bool start_unit() noexcept {
-    g.collector = kpi_current_thread(); /* until the thread runs */
-    platform::ScopedIoLock guard(g.lock);
+    g->collector = kpi_current_thread(); /* until the thread runs */
+    platform::ScopedIoLock guard(g->lock);
     uint8_t inquiry[kInquiryBytes] = {};
-    if (!g.core.start() || !g.core.identify(inquiry)) {
-        klog("[UFS] no disk: %s\n", g.core.why);
+    if (!g->core.start() || !g->core.identify(inquiry)) {
+        klog("[UFS] no disk: %s\n", g->core.why);
         return false;
     }
     take_names(inquiry);
-    klog("[UFS] '%s' '%s' '%s', UFS %#x, unit %u, %llu MiB, %u requests at once\n", g.vendor, g.product,
-         g.revision, g.core.device_version(), static_cast<uint32_t>(g.core.policy.unit),
-         g.core.policy.blocks >> 8, g.core.slot_count);
-    klog("[UFS] link: gear %u/%u, lanes %u/%u, series %u, mode %#x\n", g.core.link_attribute(kPaTxGear),
-         g.core.link_attribute(kPaRxGear), g.core.link_attribute(kPaActiveTxLanes),
-         g.core.link_attribute(kPaActiveRxLanes), g.core.link_attribute(kPaHsSeries),
-         g.core.link_attribute(kPaPowerMode));
+    klog("[UFS] '%s' '%s' '%s', UFS %#x, unit %u, %llu MiB, %u requests at once\n", g->vendor, g->product,
+         g->revision, g->core.device_version(), static_cast<uint32_t>(g->core.policy.unit),
+         g->core.policy.blocks >> 8, g->core.slot_count);
+    klog("[UFS] link: gear %u/%u, lanes %u/%u, series %u, mode %#x\n", g->core.link_attribute(kPaTxGear),
+         g->core.link_attribute(kPaRxGear), g->core.link_attribute(kPaActiveTxLanes),
+         g->core.link_attribute(kPaActiveRxLanes), g->core.link_attribute(kPaHsSeries),
+         g->core.link_attribute(kPaPowerMode));
     return true;
 }
 
@@ -904,15 +922,15 @@ void start_interrupt(bool generic) noexcept {
         if (!gicd.map(mt6893_usb::kGicdPhys, 0x10000u)) return;
         if (gicd.rd32(route) != 0u) gicd.wr32(route, 0u);
     }
-    g.interrupts = take_interrupt(kNode, 0, handle_interrupt, nullptr) != nullptr;
-    if (!g.interrupts) klog("[UFS] no interrupt: polling\n");
+    g->interrupts = take_interrupt(kNode, 0, handle_interrupt, nullptr) != nullptr;
+    if (!g->interrupts) klog("[UFS] no interrupt: polling\n");
 }
 
 /* A failed start must not leave a controller that still writes to memory of ours. */
 void leave() noexcept {
-    platform::ScopedIoLock guard(g.lock);
-    g.core.policy.window = {};
-    if (!g.core.shut_down()) klog("[UFS] the controller does not become idle\n");
+    platform::ScopedIoLock guard(g->lock);
+    g->core.policy.window = {};
+    if (!g->core.shut_down()) klog("[UFS] the controller does not become idle\n");
 }
 
 } // namespace
@@ -926,11 +944,14 @@ bool register_service() noexcept {
         return false;
     }
     if (!generic && (phys != kUfsPhys || bytes != kUfsBytes)) return false;
-    if (!allocate() || !g.core.host.regs.map(phys, bytes)) {
+    void *memory = kpi_IOMallocData(sizeof(Driver));
+    if (!memory) return false;
+    g = new (memory) Driver{};
+    if (!allocate() || !g->core.host.regs.map(phys, bytes)) {
         klog("[UFS] out of memory\n");
         return false;
     }
-    KernelHost &host = g.core.host;
+    KernelHost &host = g->core.host;
     const bool cold = generic || boot_flag("malum_ufs_cold", false);
     host.generic = generic;
     host.restart = cold_start_allowed(cold);
@@ -970,10 +991,22 @@ bool register_service() noexcept {
     return true;
 }
 
+/* For the end of a halt or restart. The collector does the work, so that a stuck device cannot hold up the caller. */
+bool quiesce(uint32_t wait_ms) noexcept {
+    if (!g || !g->running) return true;
+    __atomic_store_n(&g->closing, true, __ATOMIC_RELEASE);
+    for (uint32_t waited = 0u; !__atomic_load_n(&g->stopped, __ATOMIC_ACQUIRE); ++waited) {
+        if (waited >= wait_ms) return false;
+        g_irq.signal();
+        kpi_IOSleep(1u);
+    }
+    return true;
+}
+
 void root_device_resolved() noexcept {
-    if (!g.publish_deferred) return;
-    g.publish_deferred = false;
-    kpi_IOService_registerService(g.svc, 0u);
+    if (!g || !g->publish_deferred) return;
+    g->publish_deferred = false;
+    kpi_IOService_registerService(g->svc, 0u);
 }
 
 } // namespace malum::mt6893_ufs

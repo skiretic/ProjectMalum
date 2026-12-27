@@ -237,6 +237,13 @@ template <class Host> class Controller {
         return n;
     }
 
+    uint32_t slots_in_use() const noexcept {
+        uint32_t n = 0u;
+        for (uint32_t t = 0u; t < slot_count; ++t)
+            n += slots[t].state != SlotState::Free ? 1u : 0u;
+        return n;
+    }
+
     void arm() noexcept {
         if (!dead) host.wr(kRegIe, kIeWanted);
     }

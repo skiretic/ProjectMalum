@@ -34,6 +34,7 @@ std::vector<uint8_t> cpu,
     clean; /* the CPU's view, and what each line held when both sides were last the same */
 size_t used;
 uint32_t top_mux, infra_gates, ref_clock = 3, link = 2, other_writes;
+bool in_quiesce = false;
 bool combined = true; /* the kernel maps memory uncached if asked */
 bool generic = true, node = true, irq_works = true, registered, locked;
 std::string args, log;
@@ -197,6 +198,11 @@ void kpi_IODelay(unsigned us) {
 }
 void kpi_IOSleep(unsigned ms) {
     world::ufs->now += ms * 1000u;
+    if (world::in_quiesce && world::thread == 1) { /* the collector gets the CPU */
+        world::thread = 2;
+        world::collector_round();
+        world::thread = 1;
+    }
 }
 void kpi_clock_get_uptime(uint64_t *t) {
     *t = ++world::ufs->now;
@@ -276,8 +282,8 @@ void *kpi_current_thread() {
     return reinterpret_cast<void *>(static_cast<intptr_t>(world::thread));
 }
 void *kpi_IOCreateThread(IOThreadFunc, void *) {
-    drv::g.collector = reinterpret_cast<void *>(2);
-    drv::g.running = true;
+    drv::g->collector = reinterpret_cast<void *>(2);
+    drv::g->running = true;
     return g_something;
 }
 IOReturn kpi_IOService_registerInterrupt(IOService *, int, OSObject *, IOInterruptHandlerFn h, void *) {
@@ -443,6 +449,11 @@ void kpi_IOService_registerService(IOService *, IOOptionBits) {
 }
 
 namespace {
+#ifdef TEST_READ_ONLY
+constexpr bool kReadOnly = true;
+#else
+constexpr bool kReadOnly = false;
+#endif
 constexpr uint64_t kFirst = 4096, kLast = 36863; /* ufs_gpt.hpp */
 const std::string kWrite = " malum_ufs_write=" + testgpt::kMacId,
                   kRead = " malum_ufs_read=" + testgpt::kMacId;
@@ -464,7 +475,8 @@ struct Rig {
         world::log.clear();
         world::thread = 1;
         world::collector_round = drv::collector_round;
-        drv::g = {};
+        std::free(drv::g);
+        drv::g = nullptr;
         drv::g_irq = {};
         m.running();
         m.lun[2].blocks = 65536;
@@ -517,7 +529,7 @@ void completed(void *target, void *, IOReturn status, uint64_t bytes) {
     r->status = status;
     r->bytes = bytes;
     r->when = world::ufs->now;
-    CHECK(!drv::g.lock->held && world::thread == 2);
+    CHECK(!drv::g->lock->held && world::thread == 2);
     if (r->next) r->next();
 }
 template <class R, class... A> R call(uint32_t slot, A... a) {
@@ -605,7 +617,7 @@ bool shows(Rig &r, const IOMemoryDescriptor &m, uint64_t lba) {
         Rig r; /* without the boot-arg nothing is touched */
         const uint64_t before = r.m.now;
         world::args = "-v" + kWrite;
-        CHECK(!drv::register_service() && r.m.now == before);
+        CHECK(!drv::register_service() && r.m.now == before && !drv::g && drv::quiesce(0));
         world::node = false;
         world::args = "malum_ufs=1";
         CHECK(!drv::register_service() && r.m.commands == 0);
@@ -668,6 +680,38 @@ struct ChipRig : Rig {
 };
 const std::string kCold = " malum_ufs_cold=1";
 
+/* The halt: requests under way still finish, the cache is stored, then nothing more. */
+[[maybe_unused]] void quiesce() {
+    const auto stop = [](uint32_t ms) {
+        world::in_quiesce = true;
+        const bool ok = drv::quiesce(ms);
+        world::in_quiesce = false;
+        return ok;
+    };
+    for (const bool write : {!kReadOnly, false})
+        for (const char *irq : {"", " malum_ufs_irq=0"}) {
+            Rig r;
+            r.window();
+            CHECK(r.start((write ? kWrite : std::string()) + irq));
+            IOMemoryDescriptor md{nullptr, {{kBuffers, 8192}}, write ? kIODirectionOut : kIODirectionIn};
+            Result open;
+            CHECK(request(md, 100, 2, open) == 0);
+            CHECK(stop(100) && open.calls == 1 && open.status == 0 && r.m.run == 0 && r.m.doorbell == 0);
+            CHECK(r.m.lun[2].cache.empty() && r.m.flushes == (write ? 1u : 0u));
+            const uint32_t before = r.m.commands;
+            Result late;
+            CHECK(request(md, 100, 2, late) == kIOReturnIOError && late.calls == 0 && r.m.commands == before);
+            CHECK(stop(0) && r.m.commands == before);
+            r.clean();
+        }
+    Rig r; /* a device that hangs costs only the time given */
+    CHECK(r.start(""));
+    r.m.fault = [](const uint8_t *) { return Fault::Drop; };
+    IOMemoryDescriptor in{nullptr, {{kBuffers, 8192}}, kIODirectionIn};
+    Result open;
+    CHECK(request(in, 100, 2, open) == 0 && !stop(50) && open.calls == 0);
+}
+
 /* Whatever the caches still hold of the lists' memory must not come back over them. */
 [[maybe_unused]] void old_lines() {
     for (const bool combined : {true, false})
@@ -675,7 +719,7 @@ const std::string kCold = " malum_ufs_cold=1";
             Rig r;
             world::combined = combined;
             world::evictions = seed << 32;
-            CHECK(r.start("") && drv::g.lists.uncached_va != 0);
+            CHECK(r.start("") && drv::g->lists.uncached_va != 0);
             IOMemoryDescriptor in{nullptr, {{kBuffers, 8192}}, kIODirectionIn};
             CHECK(whole(in, 77, 2) == 0 && shows(r, in, 77));
             world::evictions = 0;
@@ -805,7 +849,7 @@ const std::vector<std::function<void(ufsmodel::Chip &)>> kNoLink = {
                 pump(done[i]);
                 CHECK(done[i].calls == 1 && done[i].status == 0 && shows(r, d[i], kFirst + 200 + 10 * i));
             }
-            CHECK(r.m.starts == before + 1 && drv::g.core.resets == 1 && !drv::g.core.writes_lost);
+            CHECK(r.m.starts == before + 1 && drv::g->core.resets == 1 && !drv::g->core.writes_lost);
             CHECK(logged("the link was started again") && r.m.attr[0x1583] == 4 && flush() == 0);
             CHECK(r.reads(100, kFirst) && *out.byte(0) == 0x5A && r.reads(200, kFirst));
             /* Now with a write that was not flushed: it is gone, and macOS must hear of it. Reads go on. */
@@ -814,7 +858,7 @@ const std::vector<std::function<void(ufsmodel::Chip &)>> kNoLink = {
             r.m.fault = [&](const uint8_t *u) {
                 return u[0] == 1 && u[16] == 0x28 && std::exchange(once, false) ? f : Fault::None;
             };
-            CHECK(r.reads(100, kFirst) && drv::g.core.resets == 2 && drv::g.core.writes_lost);
+            CHECK(r.reads(100, kFirst) && drv::g->core.resets == 2 && drv::g->core.writes_lost);
             CHECK(flush() == kIOReturnIOError && whole(out, 300, 2) == kIOReturnIOError);
             r.clean();
         }
@@ -825,7 +869,7 @@ const std::vector<std::function<void(ufsmodel::Chip &)>> kNoLink = {
         r.m.fault = [](const uint8_t *u) { return u[16] == 0x28 ? Fault::LinkLost : Fault::None; };
         IOMemoryDescriptor in{nullptr, {{kBuffers, 4096}}, kIODirectionIn};
         CHECK(whole(in, 5, 1) == kIOReturnIOError && whole(in, 5, 1) == kIOReturnIOError);
-        CHECK(drv::g.core.dead && !drv::g.core.stuck && r.m.hce == 0);
+        CHECK(drv::g->core.dead && !drv::g->core.stuck && r.m.hce == 0);
         r.clean();
     }
     { /* without the boot-arg the link that Linux left is the only one */
@@ -855,7 +899,7 @@ const std::vector<std::function<void(ufsmodel::Chip &)>> kNoLink = {
                     *md.byte(k) = static_cast<uint8_t>(rnd());
             CHECK(whole(md, at, blocks, true) == 0 && shows(r, md, kFirst + at));
         }
-        CHECK(drv::g.core.resets > 3 && !drv::g.core.writes_lost);
+        CHECK(drv::g->core.resets > 3 && !drv::g->core.writes_lost);
         r.clean();
     }
 }
@@ -870,8 +914,8 @@ const std::vector<std::function<void(ufsmodel::Chip &)>> kNoLink = {
     }
     ChipRig r;
     CHECK(r.start(kCold) && r.reads(5));
-    drv::g.core.host.restart = true; /* by some mistake */
-    drv::g.core.policy.cold_start = true;
+    drv::g->core.host.restart = true; /* by some mistake */
+    drv::g->core.policy.cold_start = true;
     r.m.fault = [](const uint8_t *u) { return u[16] == 0x28 ? Fault::LinkLost : Fault::None; };
     IOMemoryDescriptor in{nullptr, {{kBuffers, 4096}}, kIODirectionIn};
     CHECK(whole(in, 5, 1) == kIOReturnIOError && r.m.starts == 0 && r.chip.changes == 0 && !r.m.init_flag);
@@ -932,7 +976,7 @@ const std::vector<std::function<void(ufsmodel::Chip &)>> kNoLink = {
                 if (md.pieces.size() < 5) world::evict(3);
                 pump(result);
                 CHECK(result.calls == 1 && result.status == 0 &&
-                      drv::g.bounced == (bounced || !segments ? 1u : 0u));
+                      drv::g->bounced == (bounced || !segments ? 1u : 0u));
                 CHECK(shows(r, md, kFirst + 200));
                 if (write)
                     for (uint64_t i = 0; i < want.size(); ++i)
@@ -998,11 +1042,11 @@ void interrupts() {
     IOMemoryDescriptor in{nullptr, {{kBuffers, 4096}}, kIODirectionIn};
     for (int i = 0; i < 20; ++i)
         CHECK(whole(in, 7, 1) == 0);
-    CHECK(drv::g.interrupts && drv::g.missed == 0);
+    CHECK(drv::g->interrupts && drv::g->missed == 0);
     world::irq_works = false; /* it never comes again: poll, and lose nothing */
     for (int i = 0; i < 20; ++i)
         CHECK(whole(in, 7, 1) == 0);
-    CHECK(!drv::g.interrupts && logged("polling"));
+    CHECK(!drv::g->interrupts && logged("polling"));
     const uint64_t before = r.m.now;
     Result last;
     CHECK(request(in, 7, 1, last) == 0);
@@ -1095,9 +1139,9 @@ void checks() {
         bool wp = false;
         CHECK(call<IOReturn>(kpi::kSlotBlkReportWriteProtection, &wp) == 0 && wp);
         /* The window opened by some mistake: the guard still sends nothing. */
-        drv::g.core.policy.window.first = 0;
-        drv::g.core.policy.window.last = 65535;
-        drv::g.core.policy.window.open = true;
+        drv::g->core.policy.window.first = 0;
+        drv::g->core.policy.window.last = 65535;
+        drv::g->core.policy.window.open = true;
         CHECK(whole(out, 100, 2) == kIOReturnIOError && flush() == kIOReturnIOError);
         CHECK(logged("NOT A READ") && r.m.writes == 0 && r.m.flushes == 0);
         CHECK(whole(in, 100, 2) == 0 && shows(r, in, offset + 100));
@@ -1111,6 +1155,7 @@ int main() {
     read_only_build();
     device();
     old_lines();
+    quiesce();
     no_cold_start();
     interrupts();
     checks();
@@ -1120,6 +1165,7 @@ int main() {
     what_macos_sees();
     device();
     old_lines();
+    quiesce();
     cold_start();
     link_restart();
     buffers();

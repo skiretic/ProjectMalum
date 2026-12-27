@@ -8,6 +8,12 @@
 #include "ufs_core.hpp"
 #include "vma2_kpi.hpp"
 
+#ifndef MALUM_HOST_TEST /* no C++ library in the kernel */
+inline void *operator new(size_t, void *memory) noexcept {
+    return memory;
+}
+#endif
+
 namespace malum::mt6893_ufs {
 
 struct KernelHost {
