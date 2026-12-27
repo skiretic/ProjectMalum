@@ -27,8 +27,8 @@ bool headphones() noexcept;
 jack::State plug() noexcept;
 /* For a test of the detection: sets it up from the beginning while it plays. */
 bool set_up_jack() noexcept;
-/* For the thread that calls tick(). */
-jack::Notes &jack_notes() noexcept;
+/* Where tick() notes what the jack does, or null. For the thread that calls tick(), which owns them. */
+void keep_jack_notes(jack::Notes *notes) noexcept;
 /* Powers the playing half of the codec down, some seconds after stop(). */
 void rest() noexcept;
 /* In a panic: the gain field to 0, so that a ring that repeats is not heard. One register write, from any context. */

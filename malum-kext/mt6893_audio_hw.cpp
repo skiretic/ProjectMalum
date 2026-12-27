@@ -72,12 +72,12 @@ struct Kernel {
     void say_jack(uint16_t state, uint16_t interrupt, uint16_t status, uint16_t kind, uint16_t control,
                   uint32_t repairs) noexcept {
         const uint32_t ms = static_cast<uint32_t>(now_usec() / 1000u);
-        notes.add(ms, state, repairs);
+        if (notes) notes->add(ms, state, repairs);
         klog("[MT6893-AUDIO] the jack at %u ms: 26bc=%x 26ac=%x 2334=%x 26ba=%x 268a=%x, repairs %u\n", ms,
              state, interrupt, status, kind, control, repairs);
     }
 
-    jack::Notes notes;
+    jack::Notes *notes = nullptr; /* the hands-on test's */
 
     MmioRegion regs[kBlocks] = {};
     uint8_t settings[mt6893_i2c::kTuningBytes] = {};
@@ -248,8 +248,8 @@ jack::State plug() noexcept {
     return g_path.plug();
 }
 
-jack::Notes &jack_notes() noexcept {
-    return g_kernel.notes;
+void keep_jack_notes(jack::Notes *notes) noexcept {
+    g_kernel.notes = notes;
 }
 
 bool set_up_jack() noexcept {

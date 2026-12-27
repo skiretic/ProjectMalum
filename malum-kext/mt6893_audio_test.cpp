@@ -50,6 +50,7 @@ struct Memory {
 
 struct Common {
     Memory rings[2] = {};
+    jack::Notes notes; /* on this thread's stack: the kext has little room for static data */
     int32_t *ring(bool record) noexcept { return rings[record].words; }
     void clean(bool record, uint32_t first, uint32_t count) noexcept {
         cpu_cache_clean_inv(rings[record].words + 2u * first, count * kFrameBytes);
@@ -64,7 +65,7 @@ struct Common {
     uint64_t now_us() noexcept { return now_usec(); }
     void sleep_ms(uint32_t ms) noexcept { kpi_IOSleep(ms); }
     void show(const char *big, const char *big2) noexcept {
-        ++hw::jack_notes().step;
+        ++notes.step;
         mt6893_guide::banner(big);
         if (*big2 != '\0') mt6893_guide::banner(big2);
     }
@@ -94,6 +95,7 @@ struct Real : Common {
 struct SimulatedJack {
     static constexpr uint32_t kRegisters = 32u;
     jack::SimChip chip = jack::SimChip();
+    jack::Notes *notes = nullptr;
     struct {
         uint16_t reg, value;
     } kept[kRegisters] = {};
@@ -127,7 +129,7 @@ struct SimulatedJack {
     void say_jack(uint16_t state, uint16_t interrupt, uint16_t status, uint16_t kind, uint16_t control,
                   uint32_t repairs) noexcept {
         const uint32_t ms = static_cast<uint32_t>(now_usec() / 1000u);
-        hw::jack_notes().add(ms, state, repairs);
+        if (notes) notes->add(ms, state, repairs);
         klog("AUDIO TEST: the jack at %u ms: 26bc=%x 26ac=%x 2334=%x 26ba=%x 268a=%x, repairs %u\n", ms,
              state, interrupt, status, kind, control, repairs);
     }
@@ -141,6 +143,7 @@ struct Simulated : Common {
     bool next = false;
     bool start(bool record) noexcept {
         begun = now_us();
+        chip.notes = &notes;
         return record || (watch.set_up() && (watch.begin(), true));
     }
     bool tick(bool record) noexcept {
@@ -172,9 +175,11 @@ template <class Out> void run() noexcept {
         klog("AUDIO TEST: no memory\n");
         return;
     }
+    hw::keep_jack_notes(&out.notes);
     Runner<Out> runner(out, g_cap);
     runner.run(kScripts[g_test - 1u]);
-    hw::jack_notes().tell([](const jack::Notes::Note &n) {
+    hw::keep_jack_notes(nullptr);
+    out.notes.tell([](const jack::Notes::Note &n) {
         klog("AUDIO TEST JACK: %u ms, step %u: 26bc=%x, repairs %u\n", n.ms, n.step, n.state, n.repairs);
     });
 }

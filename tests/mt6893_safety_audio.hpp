@@ -10,6 +10,13 @@ static void make_up(uint8_t (&settings)[mt6893_i2c::kTuningBytes]) {
     mt6893_i2c::kTuningHash = mt6893_i2c::tuning_hash(settings);
 }
 
+static size_t notes_told(const std::string &log) {
+    size_t n = 0;
+    for (size_t at = 0; (at = log.find("AUDIO TEST JACK:", at)) != std::string::npos; ++at)
+        ++n;
+    return n;
+}
+
 static void fresh_audio(const char *args, const std::string &property) {
     namespace hw = mt6893_audio::hw;
     model::reset(args);
@@ -17,7 +24,7 @@ static void fresh_audio(const char *args, const std::string &property) {
     model::reg(0x10006000u + 0x16Cu) = model::reg(0x10006000u + 0x170u) = 1u << 21;
     hw::g_kernel.have_tuning = hw::g_kernel.muted = false;
     hw::g_kernel.word = mt6893_audio::kDl1WordTop;
-    hw::g_kernel.notes = {};
+    hw::g_kernel.notes = nullptr;
     std::construct_at(&hw::g_front, hw::g_kernel);
     std::construct_at(&hw::g_path, hw::g_kernel, hw::g_front);
     std::construct_at(&hw::g_capture, hw::g_kernel, hw::g_front);
@@ -193,7 +200,7 @@ static void audio_test() {
         /* The end of the log alone tells what the detection did: the middle is lost on the device. */
         const std::string end = model::g_log.substr(model::g_log.rfind("steps ok"));
         const auto told = [&](const char *what) { return end.find(what) != std::string::npos; };
-        CHECK(end.size() < 6000u && hw::jack_notes().count < mt6893_audio::jack::Notes::kMost);
+        CHECK(end.size() < 6000u && notes_told(end) < mt6893_audio::jack::Notes::kMost && !hw::g_kernel.notes);
         if (number == 7u)
             CHECK(told("step 1: 26bc=ff, repairs 0") && told("step 2: 26bc=2001, repairs 0") &&
                   told("step 3: 26bc=2003, repairs 0") && told("step 8: ") &&
