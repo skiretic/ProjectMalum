@@ -46,7 +46,8 @@ class Target:
 
 
 TARGETS = {
-    "mt6893": Target(13_000_000, 0x0C000000, (0x0C000000, 0x40000, 0x0C040000, 0x200000), ("-DWDT_PA=0x10007000UL",),
+    "mt6893": Target(13_000_000, 0x0C000000, (0x0C000000, 0x40000, 0x0C040000, 0x200000),
+                     ("-DWDT_PA=0x10007000UL", "-DGICD_PA=0x0C000000UL", "-DGICR_PA=0x0C040000UL"),
                      ('-DPSCI="smc"', "-DMONITOR_MPIDR=0x100UL")),
     "qemu": Target(62_500_000, 0x08000000, (0x08000000, 0x10000, 0x080A0000, 0xF60000), (),
                    ('-DPSCI="hvc"', "-DMONITOR_MPIDR=1UL")),

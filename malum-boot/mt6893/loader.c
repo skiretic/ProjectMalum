@@ -45,6 +45,35 @@ static void __attribute__((noreturn)) stop(const char *why) {
     for (;;) __asm__ volatile("wfe");
 }
 
+/* Turn off every interrupt that Linux left enabled. Its devices may still raise them, and until the kernel's
+ * interrupt controller driver starts, nothing would ever silence a level interrupt. */
+#ifdef GICD_PA
+static void quiet_gic(void) {
+    volatile uint32_t *const gicd = (volatile uint32_t *)GICD_PA;
+    volatile uint32_t *const sgi = (volatile uint32_t *)(GICR_PA + 0x10000); /* the boot CPU's redistributor */
+    const uint32_t banks = (gicd[1] & 31) + 1;
+    uint32_t enabled = 0, pending = 0;
+    puts_("[loader] interrupts enabled and pending:");
+    for (uint32_t i = 0; i < banks; ++i) {
+        volatile uint32_t *const r = i ? gicd : sgi;
+        const uint32_t on = r[0x100 / 4 + i], both = on & r[0x200 / 4 + i];
+        for (uint32_t b = 0; b < 32; ++b) {
+            enabled += on >> b & 1;
+            if (both >> b & 1) { ++pending; put(' '); hex(i * 32 + b); }
+        }
+        r[0x180 / 4 + i] = 0xffffffff;              /* ICENABLER, then ICPENDR and ICACTIVER */
+        __asm__ volatile("dsb sy");
+        /* Until the disable has taken effect: GICD_CTLR.RWP, or GICR_CTLR.RWP for the first bank. */
+        for (uint32_t n = 0; n < 100000; ++n)
+            if (!(i ? gicd[0] >> 31 : *(volatile uint32_t *)GICR_PA >> 3 & 1)) break;
+        r[0x280 / 4 + i] = 0xffffffff;
+        r[0x380 / 4 + i] = 0xffffffff;
+    }
+    __asm__ volatile("dsb sy");
+    puts_(" ("); hex(pending); puts_(" of "); hex(enabled); puts_(")\n");
+}
+#endif
+
 #ifdef TRACE_PA
 /* Hidden, as payload is: a GOT entry would hold the address before relocation. */
 extern void monitor_entry(void) __attribute__((visibility("hidden")));
@@ -115,6 +144,9 @@ void loader_main(uint64_t base, uint64_t fdt) {
         puts_(" sum "); hex(sum); put('\n');
         if (check) stop("the copy differs");
     }
+#ifdef GICD_PA
+    quiet_gic();
+#endif
 #ifdef TRACE_PA
     start_monitor();
 #endif
