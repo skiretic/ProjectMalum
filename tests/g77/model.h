@@ -40,12 +40,17 @@ struct Memory : TableMemory {
 struct Model : Io {
     Memory &m;
     std::map<u32, u32> r;
-    struct S { bool active = false, pending = false, halted = false, stuck = false, faulted = false; u64 head = 0; u32 config = 0, status = 0; } s[Slots];
+    struct S { bool active = false, pending = false, halted = false, stuck = false, faulted = false, stop = false; u64 head = 0; u32 config = 0, status = 0; } s[Slots];
     std::map<std::pair<unsigned, u64>, u64> tlb;
     struct As { u64 root = 0; bool on = false; } as[16];
     u32 raw = 0, state = 0, mmu_raw = 0, gpu_raw = 0, reads = 0, writes = 0;
     unsigned resets = 0;
     u64 us = 0, executed = 0;
+    // failures: a job faults again after each of the next 'refaults' answers and ignores stops until then; the MMU takes no
+    // commands until a reset; job interrupts that no clear removes
+    unsigned refaults = 0;
+    bool mmu_busy = false;
+    u32 raw_stuck = 0;
     bool first_job_lost = true, reset_fails = false, slow_start = false;
     explicit Model(Memory &memory) : m(memory) {}
 
@@ -54,7 +59,9 @@ struct Model : Io {
         switch (reg) {
         case 0x000: return 0x90800010; case 0x014: return 0x2830; case 0x018: return 0xff; case 0x01c: return 7;
         case 0x100: return 0x660067; case 0x110: return 1; case 0x120: return 1; case 0x020: return gpu_raw;
-        case 0x1000: return raw; case 0x1010: return state; case 0x2000: return mmu_raw; }
+        case 0x1000: return raw | raw_stuck; case 0x1010: return state; case 0x2000: return mmu_raw;
+        case 0x02c: return gpu_raw & r[0x028]; case 0x100c: return raw & r[0x1008]; case 0x200c: return mmu_raw & r[0x2008]; }
+        if (mmu_busy && reg >= 0x2400 && reg < 0x2800 && (reg & 0x3f) == 0x28) return 1;
         for (unsigned n = 0; n < Slots; n++) {
             if (reg == 0x1824 + n * 0x80) return s[n].status;
             if (reg == 0x1860 + n * 0x80) return s[n].pending;
@@ -67,6 +74,7 @@ struct Model : Io {
             CHECK(v == 1 || v == 2);
             if (reset_fails) return;
             for (auto &x : s) x = S{};
+            mmu_busy = false; refaults = 0;
             r.clear(); tlb.clear(); translations_dropped(); raw = state = mmu_raw = 0;
             for (auto &a : as) a = As{};
             gpu_raw |= 1 << 8; resets++;
@@ -95,14 +103,20 @@ struct Model : Io {
             if (o == 0x60) { CHECK(r[0x140] == 0x660067 && r[0x150] == 1 && r[0x160] == 1); s[n].pending = v == 1; if (v == 1 && !s[n].active && !(slow_start && rand() % 2)) step(n); return; }
             if (o == 0x20) {
                 CHECK(v == 5 || v == 7);
-                if (s[n].active && (s[n].config >> 11 & 1) == (v == 7) && !s[n].stuck) end(n, 4);
+                if (s[n].active && (s[n].config >> 11 & 1) == (v == 7) && !s[n].stuck) { if (s[n].faulted && refaults) s[n].stop = true; else end(n, 4); }
                 return;
             }
         }
         if (reg >= 0x2400 && reg < 0x2800 && (reg & 0x3f) == 0x18) {
             const unsigned a = (reg - 0x2400) / 0x40;
             const u32 b = reg - 0x18;
+            CHECK(!mmu_busy, "a command to a busy MMU");
             if (v == 1) {
+                for (unsigned n = 0; n < Slots; n++) // the walk goes on and fails
+                    if (s[n].active && s[n].faulted && (s[n].config & 15) == a && s[n].stop) {
+                        if (refaults) { refaults--; fault(n, r[b + 0x20] | (u64)r[b + 0x24] << 32); }
+                        else end(n, 4);
+                    }
                 as[a].on = (r[b + 0x30] & 15) == 6;
                 as[a].root = r[b] | (u64)r[b + 4] << 32;
                 CHECK(!as[a].on || (r[b + 0x30] == 0x420001c6 && r[b + 8] == 0x8f4c));

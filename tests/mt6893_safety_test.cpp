@@ -352,13 +352,20 @@ static void permissions() {
                 }
     CHECK(allowed == 2u);
 
-    using pmic_allowed = bool (*)(uint16_t, uint16_t) noexcept;
+    using pmic_allowed = bool (*)(uint16_t, uint16_t, uint16_t) noexcept;
     constexpr pmic_allowed pmic = malum::mt6893_pmic::write_allowed;
     for (uint32_t reg = 0u; reg < 0x10000u; ++reg)
         for (uint32_t bit = 0u; bit < 16u; ++bit)
-            CHECK(pmic(static_cast<uint16_t>(reg), static_cast<uint16_t>(1u << bit)) ==
-                  ((reg == 0x0D0Au && (bit == 0u || bit == 3u)) || (reg == 0x1108u && bit == 0u)));
-    CHECK(!pmic(0x0D0Au, 0u) && !pmic(0x0D0Au, 0xFFFFu));
+            for (const bool set : {false, true}) {
+                const auto mask = static_cast<uint16_t>(1u << bit);
+                CHECK(pmic(static_cast<uint16_t>(reg), mask, set ? mask : uint16_t{0}) ==
+                      ((reg == 0x0D0Au && (bit == 0u || bit == 3u)) || (reg == 0x1108u && bit == 0u) ||
+                       (reg == 0x1F08u && bit == 0u && set)));
+            }
+    CHECK(!pmic(0x0D0Au, 0u, 0u) && !pmic(0x0D0Au, 0xFFFFu, 0u) && !pmic(0x0D0Au, 1u, 8u));
+    for (uint32_t value = 0u; value < 0x10000u; ++value) /* the GPU's memories: one voltage */
+        CHECK(pmic(0x1B48u, 0x7Fu, static_cast<uint16_t>(value)) == (value == 0x28u) &&
+              !pmic(0x1B48u, 0xFFu, static_cast<uint16_t>(value)));
 }
 
 int main() {

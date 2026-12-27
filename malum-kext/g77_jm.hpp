@@ -90,7 +90,9 @@ class Gpu {
 
     bool bind(unsigned as, const PageTable &table);
     bool unbind(unsigned as);
-    bool flush(unsigned as, u64 va, u64 size); // after unmap() or a change of a mapping
+    // After unmap() or a change of a mapping. An MMU that does not answer is reset with the rest of the GPU: when this
+    // returns, no old translation is left. False: the GPU is dead.
+    bool flush(unsigned as, u64 va, u64 size);
 
     u32 latest_flush_id() { return io_.read(0x38); }
     u32 submit(Slot slot, const Job &job); // the job's number, 0 = queue full
@@ -121,11 +123,12 @@ class Gpu {
     };
     bool poll(u32 reg, u32 mask, u32 value, u32 timeout_us);
     bool command(unsigned as, u32 op);
+    void allow_faults(unsigned as);
     void fill();
     void finish(Slot slot, u32 status);
     Error reset_and_power();
     void recover();
-    void program(unsigned as);
+    bool program(unsigned as);
 
     Io &io_;
     Events &events_;
@@ -133,6 +136,9 @@ class Gpu {
     State slots_[Slots];
     u64 roots_[16] = {};
     u32 resets_ = 0;
+    uint8_t faults_[16] = {}; // since a job of this address space ended
+    u32 fault_mask_ = ~0u;    // what MmuMask holds while the GPU runs
+    bool hung_ = false;       // the MMU does not take commands: watch() resets
     bool dead_ = true;
 };
 } // namespace g77

@@ -7,6 +7,7 @@
 #include <set>
 
 #include "mt6893_gpu_power.hpp"
+#include "mt6893_pmic.hpp"
 
 using namespace malum::mt6893_gpu;
 
@@ -76,10 +77,12 @@ struct Model {
         main.regs[kSramVoltage] = (sram - 500000) / 6250;
     }
 
+    uint32_t others = 0; /* what else is in the registers of the SRAM supply */
     bool contradiction = false; /* the starting state itself is wrong */
     void check() {
         if (contradiction) return;
-        CHECK(gpu.regs[kGpuPmicEnable] & kCpuSupplyOn);
+        CHECK((gpu.regs[kGpuPmicEnable] & ~kGpuSupplyOn) == kCpuSupplyOn); /* the CPUs' supply, and nobody else's bit */
+        CHECK((main.regs[kSramVoltage] & ~kSramVoltageMask) == others && (main.regs[kSramEnable] & ~kSramOn) == others);
         const bool g = gpu.regs[kGpuPmicEnable] & 1, s = main.regs[kSramEnable] & 1;
         const int guv = static_cast<int>(gpu_supply_uv(gpu.regs[kGpuPmicVoltage]));
         const int suv = static_cast<int>(sram_supply_uv(main.regs[kSramVoltage]));
@@ -95,7 +98,30 @@ struct Model {
             if (static_cast<int>(khz()) <= kPoints[i][0]) needed = kPoints[i][1];
         CHECK(guv >= needed);
     }
-    Pmic *pmic(Block b) { return b == Block::Spmi ? &gpu : b == Block::Pwrap ? &main : nullptr; }
+    Pmic *pmic(Block b) { return b == Block::Spmi ? &gpu : nullptr; }
+    /* One read of a power chip is answered wrongly. */
+    unsigned pmic_reads = 0, bad_read = ~0u;
+    uint32_t bad_value = 0;
+    uint32_t answer(uint32_t right, uint32_t width) {
+        return pmic_reads++ == bad_read ? bad_value & width : right;
+    }
+    /* mt6893_pmic::Session */
+    bool main_read(uint32_t reg, uint32_t &value) {
+        CHECK(!(at(Block::Infra, kPmicGateStatus) & 3) && !(at(Block::Topckgen, kPwrapMux) & 1u << 15));
+        CHECK(main.regs.count(reg) == 1);
+        value = answer(main.regs[reg], 0xFFFF);
+        return ++commands <= dead_after;
+    }
+    bool main_update(uint32_t reg, uint32_t expected, uint32_t mask, uint32_t bits) {
+        CHECK(malum::mt6893_pmic::write_allowed(static_cast<uint16_t>(reg), static_cast<uint16_t>(mask),
+                                                static_cast<uint16_t>(bits)));
+        if (++commands > dead_after || answer(main.regs[reg], 0xFFFF) != expected) return false;
+        ++pmic_writes;
+        if (!ignored.count(reg)) main.regs[reg] = (main.regs[reg] & ~mask) | bits;
+        if (!supply_stuck) main.regs[kSramStatus] = main.regs[kSramEnable] & 1;
+        check();
+        return true;
+    }
     void may_access(Block b, uint32_t reg) {
         ++accesses;
         CHECK(reg < kBlockBytes && reg % 4 == 0);
@@ -123,23 +149,18 @@ struct Model {
                 p->state = kPmicIdle;
             } else if (reg == kPmicCommand) {
                 CHECK(p->state == kPmicIdle);
-                if (b == Block::Spmi) CHECK((v & ~(kPmicWrite | 0xFFFF)) == (3u << 30 | 7u << 24));
-                if (b == Block::Pwrap) CHECK(!(v & ~(kPmicWrite | 0xFFFF)));
+                CHECK((v & ~(kPmicWrite | 0xFFFF)) == (3u << 30 | 7u << 24));
                 const uint32_t a = v & 0xFFFF;
                 CHECK(p->regs.count(a) == 1);
                 if (++commands > dead_after) {
                     p->state = 2;
                 } else if (v & kPmicWrite) {
                     ++pmic_writes;
-                    CHECK(a == kGpuPmicEnable || a == kGpuPmicVoltage || a == kSramEnable ||
-                          a == kSramVoltage);
+                    CHECK(a == kGpuPmicEnable || a == kGpuPmicVoltage);
                     if (!ignored.count(a)) p->regs[a] = at(b, kPmicWriteData);
-                    if (!supply_stuck) {
-                        gpu.regs[kGpuPmicStatus] = gpu.regs[kGpuPmicEnable] & 1;
-                        main.regs[kSramStatus] = main.regs[kSramEnable] & 1;
-                    }
+                    if (!supply_stuck) gpu.regs[kGpuPmicStatus] = gpu.regs[kGpuPmicEnable] & 1;
                 } else {
-                    p->data = p->regs[a] | 0xAB0000;
+                    p->data = answer(p->regs[a], 0xFF) | 0xAB0000;
                     p->state = kPmicHasData;
                 }
             } else {
@@ -251,7 +272,7 @@ int main() {
     { /* a read that Linux did not finish, protection left on, two islands on already */
         Model m;
         m.running(492000, 2, 625000);
-        m.main.state = m.gpu.state = kPmicHasData;
+        m.gpu.state = kPmicHasData;
         for (uint32_t i = 2; i < kIslands; ++i)
             m.at(Block::Spm, island_control(i)) = 0x1112;
         m.at(Block::Spm, kSpmStatus) = m.at(Block::Spm, kSpmStatus2) = 0x1038000E;
@@ -308,6 +329,27 @@ int main() {
             const Fault got = bring_up(m);
             CHECK(got == Fault::PmicTimeout || (got == Fault::None && n > 8));
         }
+    unsigned survived = 0, refused = 0;
+    for (int kind = 0; kind < 8; ++kind) /* any one read of a power chip is wrong: nothing is switched off */
+        for (unsigned n = 0; n < 48; ++n)
+            for (uint32_t value : {0u, 1u, 4u, 5u, 0x28u, 0x60u, 0x78u, 0xFFu, 0xFFFFu}) {
+                Model m;
+                leave(m, kind);
+                m.others = 0x0A00;
+                m.main.regs[kSramVoltage] |= m.others;
+                m.main.regs[kSramEnable] |= m.others;
+                m.bad_read = n;
+                m.bad_value = value;
+                if (bring_up(m) != Fault::None) {
+                    ++refused;
+                    continue;
+                }
+                ++survived;
+                CHECK(m.gpu.regs[kGpuPmicVoltage] == 0x60 && m.gpu.regs[kGpuPmicEnable] == 5);
+                CHECK(m.main.regs[kSramVoltage] == 0x0A28 && m.main.regs[kSramEnable] == 0x0A01);
+                CHECK(m.khz() >= kGpuKhz - 10 && m.khz() <= kGpuKhz);
+            }
+    CHECK(refused > 1000 && survived > 100);
     if (!g_failures) std::puts("mt6893_gpu_power: passed");
     return g_failures != 0;
 }

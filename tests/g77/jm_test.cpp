@@ -93,7 +93,7 @@ struct Rig {
     void run() { // until nothing moves
         for (bool moved = true; moved;) {
             moved = (int)g.step(0) | (int)g.step(1);
-            if (g.mmu_raw) gpu.mmu_interrupt(), moved = true;
+            if (g.read(0x200c)) gpu.mmu_interrupt(), moved = true;
             if (g.raw) gpu.job_interrupt(), moved = true;
         }
     }
@@ -143,6 +143,53 @@ static void simple() {
         for (u64 t = 0; t < 2000000; t += 100000) { r->run(); r->gpu.watch(t + type * 10000000ull, 500000); }
         CHECK(r->log.jobs.size() == n + 2 && r->log.jobs[n].status == Terminated && r->log.jobs[n + 1].status == Done);
         CHECK(r->result(0, out + 12) == type && r->gpu.resets() - before == (type == 126));
+    }
+    // a job that faults again and again: a few reports, then silence until it ends; the reset ends one that never does
+    for (unsigned times : {2u, 1000u}) {
+        const size_t n = r->log.jobs.size(), faults = r->log.faults.size();
+        const u32 before = r->gpu.resets();
+        r->g.refaults = times;
+        r->gpu.submit(Vertex, {.chain = r->job(0, 11, G77_JOB_WRITE_VALUE, 1, 0xdead0000)});
+        r->run();
+        CHECK(r->log.faults.size() - faults == (times == 2 ? 3 : 4), "%zu", r->log.faults.size() - faults);
+        CHECK((r->log.jobs.size() == n + 1) == (times == 2) && (r->g.r[0x2008] == ~0u) == (times == 2));
+        CHECK(r->g.r[0x2008] >> 1 & 1); // the other address space's stay on
+        for (u64 t = 0; t < 2000000; t += 100000) { r->run(); r->gpu.watch(t + times * 100000000ull, 500000); }
+        CHECK(r->log.jobs.size() == n + 1 && r->log.jobs[n].status == Terminated && r->g.r[0x2008] == ~0u);
+        CHECK(r->gpu.resets() - before == (times != 2));
+        r->g.refaults = 0;
+        r->gpu.submit(Vertex, {.chain = r->job(0, 11, G77_JOB_WRITE_VALUE, 1, 0xdead0000)}); // reported again
+        r->run();
+        CHECK(r->log.jobs.size() == n + 2 && r->log.faults.back().second == 0xdead0000);
+    }
+    {   // the MMU stops answering: the interrupt does not wait for it, watch() resets, and the next job runs
+        const size_t n = r->log.jobs.size();
+        const u32 before = r->gpu.resets();
+        r->gpu.submit(Vertex, {.chain = r->job(0, 12, G77_JOB_WRITE_VALUE, 1, 0xdead0000)});
+        while (!r->g.mmu_raw) r->g.step(1);
+        r->g.mmu_busy = true;
+        const u64 us = r->g.us;
+        r->gpu.mmu_interrupt();
+        CHECK(r->g.us - us <= 60 && r->gpu.resets() == before);
+        r->gpu.watch(4000000000ull, 500000);
+        CHECK(r->gpu.resets() == before + 1);
+        r->gpu.submit(Vertex, {.chain = r->job(0, 13, G77_JOB_WRITE_VALUE, 0x77, Rig::VA + out + 16)});
+        r->run();
+        CHECK(r->log.jobs.size() == n + 2 && r->result(0, out + 16) == 0x77);
+        // before a flush: no translation may survive it, so it resets
+        r->g.mmu_busy = true;
+        const u64 start = r->g.us;
+        CHECK(r->gpu.flush(0, Rig::VA + 0x90000, 4096) && r->gpu.resets() == before + 2 && r->g.us - start < 10000);
+    }
+    {   // an interrupt that cannot be cleared does not keep the handler
+        r->g.raw_stuck = 1;
+        const u32 reads = r->g.reads;
+        r->gpu.job_interrupt();
+        CHECK(r->g.reads - reads < 100);
+        r->g.raw_stuck = 0;
+        r->gpu.submit(Vertex, {.chain = r->job(0, 13, G77_JOB_WRITE_VALUE, 0x78, Rig::VA + out + 16)});
+        r->run();
+        CHECK(r->result(0, out + 16) == 0x78);
     }
     // a GPU that does not reset: every job ends, new ones are refused
     r->gpu.submit(Vertex, {.chain = r->job(0, 9, 126, 0, 0)});

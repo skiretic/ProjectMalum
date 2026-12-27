@@ -16,9 +16,9 @@
 
 namespace malum::mt6893_gpu {
 
-enum class Block : uint8_t { Spm, Infra, Topckgen, Apmixed, Spmi, Pwrap, Mfg, Count };
+enum class Block : uint8_t { Spm, Infra, Topckgen, Apmixed, Spmi, Mfg, Count };
 inline constexpr uint64_t kBlockPhys[] = {0x10006000, 0x10001000, 0x10000000, 0x1000C000,
-                                          0x10027000, 0x10026000, 0x13FBF000};
+                                          0x10027000, 0x13FBF000};
 inline constexpr size_t kBlockBytes = 0x1000;
 static_assert(sizeof(kBlockPhys) / sizeof(kBlockPhys[0]) == static_cast<size_t>(Block::Count));
 
@@ -69,8 +69,8 @@ inline constexpr uint32_t kMfgGateStatus = 0x000, kMfgGateRun = 0x008, kMfgGate 
 inline constexpr uint32_t kMfgAsync = 0x020, kMfgAsync1 = 0x024, kMfgAsync3 = 0x02C, kMfgGlobal = 0x0B0,
                           kMfgQChannel = 0x0B4, kMfgTimestamp = 0x130;
 
-/* Both PMIC buses have the same software channel. Channel 2 belongs to the application processor; other channels to
- * its power firmware. */
+/* The software channel of the SPMI bus to the MT6315. Channel 2 belongs to the application processor; other channels to
+ * its power firmware. The MT6359 behind the PMIC wrapper is reached through mt6893_pmic.hpp. */
 inline constexpr uint32_t kPmicCommand = 0xC80, kPmicWriteData = 0xC84, kPmicReadData = 0xC94,
                           kPmicDone = 0xCA4, kPmicState = 0xCA8;
 inline constexpr uint32_t kPmicWrite = 1u << 29;
@@ -79,14 +79,7 @@ inline constexpr uint32_t pmic_state(uint32_t reg) noexcept {
 }
 inline constexpr uint32_t kPmicIdle = 0, kPmicHasData = 6;
 
-struct PmicBus {
-    Block block;
-    uint32_t prefix; /* of every command */
-    uint32_t mask;   /* data width */
-};
-/* MT6315 at SPMI address 7, one byte with an extended long address; MT6359 behind the PMIC wrapper, 16 bits. */
-inline constexpr PmicBus kGpuPmic = {Block::Spmi, 3u << 30 | 7u << 24, 0xFF};
-inline constexpr PmicBus kMainPmic = {Block::Pwrap, 0, 0xFFFF};
+inline constexpr uint32_t kGpuPmicPrefix = 3u << 30 | 7u << 24; /* address 7, one byte, extended long */
 
 /* MT6315 number 7: output 1 supplies the GPU and nothing else, output 3 the Cortex-A55 cluster and the CPU bus. */
 inline constexpr uint32_t kGpuPmicEnable = 0x1440, kGpuPmicVoltage = 0x1449, kGpuPmicActual = 0x1499,
@@ -153,8 +146,9 @@ struct State {
     bool sram_supplied() const noexcept { return (sram_enable & kSramOn) && (sram_status & 1); }
 };
 
-/* Bus: uint32_t rd(Block, uint32_t), void wr(Block, uint32_t, uint32_t), void delay_us(uint32_t). Not reentrant, and
- * nothing else in macOS may use channel 2 of the PMIC buses at the same time. */
+/* Bus: uint32_t rd(Block, uint32_t), void wr(Block, uint32_t, uint32_t), void delay_us(uint32_t), and for the MT6359
+ * bool main_read(uint32_t reg, uint32_t &value) and bool main_update(uint32_t reg, uint32_t expected, uint32_t mask,
+ * uint32_t bits), which writes only if the register still reads as `expected`. Not reentrant, and nothing else in macOS may use channel 2 of the SPMI bus at the same time. */
 template <class Bus> class Power {
   public:
     explicit Power(Bus &bus) noexcept : bus_(bus) {}
@@ -208,33 +202,43 @@ template <class Bus> class Power {
         }
     }
 
-    bool pmic_idle(const PmicBus &bus) noexcept {
-        const auto idle = [&] { return pmic_state(bus_.rd(bus.block, kPmicState)) == kPmicIdle; };
+    bool pmic_idle() noexcept {
+        const auto idle = [&] { return pmic_state(bus_.rd(Block::Spmi, kPmicState)) == kPmicIdle; };
         if (wait(10000, idle)) return true;
         /* Linux was stopped between a read and its acknowledgement. */
-        if (pmic_state(bus_.rd(bus.block, kPmicState)) != kPmicHasData) return false;
-        bus_.wr(bus.block, kPmicDone, 1);
+        if (pmic_state(bus_.rd(Block::Spmi, kPmicState)) != kPmicHasData) return false;
+        bus_.wr(Block::Spmi, kPmicDone, 1);
         return wait(10000, idle);
     }
-    Fault pmic_read(const PmicBus &bus, uint32_t reg, uint32_t &value) noexcept {
-        if (!pmic_idle(bus)) return Fault::PmicTimeout;
-        bus_.wr(bus.block, kPmicCommand, bus.prefix | reg);
-        if (!wait(10000, [&] { return pmic_state(bus_.rd(bus.block, kPmicState)) == kPmicHasData; }))
+    enum class Chip : uint8_t { Gpu, Main };
+    Fault pmic_read(Chip chip, uint32_t reg, uint32_t &value) noexcept {
+        if (chip == Chip::Main) return bus_.main_read(reg, value) ? Fault::None : Fault::PmicTimeout;
+        if (!pmic_idle()) return Fault::PmicTimeout;
+        bus_.wr(Block::Spmi, kPmicCommand, kGpuPmicPrefix | reg);
+        if (!wait(10000, [&] { return pmic_state(bus_.rd(Block::Spmi, kPmicState)) == kPmicHasData; }))
             return Fault::PmicTimeout;
-        value = bus_.rd(bus.block, kPmicReadData) & bus.mask;
-        bus_.wr(bus.block, kPmicDone, 1);
+        value = bus_.rd(Block::Spmi, kPmicReadData) & 0xFF;
+        bus_.wr(Block::Spmi, kPmicDone, 1);
         return Fault::None;
     }
-    /* Changes the bits of `mask`, and checks that the register took them. */
-    Fault pmic_change(const PmicBus &bus, uint32_t reg, uint32_t mask, uint32_t bits) noexcept {
+    /* Changes the bits of `mask`, and checks that the register took them. `known` is its value in read_state(), which
+     * has been checked: nothing is written unless it reads the same again. A register of the MT6315 also switches the
+     * supply of the CPUs that run this, so one wrong answer must not be written back. */
+    Fault pmic_change(Chip chip, uint32_t reg, uint32_t known, uint32_t mask, uint32_t bits) noexcept {
         uint32_t old = 0, now = 0;
-        if (Fault f = pmic_read(bus, reg, old); f != Fault::None) return f;
+        if (Fault f = pmic_read(chip, reg, old); f != Fault::None) return f;
+        if (old != known) return Fault::PmicMismatch;
+        if (reg == kGpuPmicEnable && !(old & kCpuSupplyOn)) return Fault::PmicMismatch;
         const uint32_t wanted = (old & ~mask) | bits;
         if (old == wanted) return Fault::None;
-        if (!pmic_idle(bus)) return Fault::PmicTimeout;
-        bus_.wr(bus.block, kPmicWriteData, wanted);
-        bus_.wr(bus.block, kPmicCommand, bus.prefix | kPmicWrite | reg);
-        if (Fault f = pmic_read(bus, reg, now); f != Fault::None) return f;
+        if (chip == Chip::Main) {
+            if (!bus_.main_update(reg, old, mask, bits)) return Fault::PmicTimeout;
+        } else {
+            if (!pmic_idle()) return Fault::PmicTimeout;
+            bus_.wr(Block::Spmi, kPmicWriteData, wanted);
+            bus_.wr(Block::Spmi, kPmicCommand, kGpuPmicPrefix | kPmicWrite | reg);
+        }
+        if (Fault f = pmic_read(chip, reg, now); f != Fault::None) return f;
         return now == wanted ? Fault::None : Fault::PmicMismatch;
     }
 
@@ -244,15 +248,15 @@ template <class Bus> class Power {
             (bus_.rd(Block::Topckgen, kSpmiMux) & kSpmiMuxGate))
             return Fault::PmicClock;
         const struct {
-            const PmicBus &bus;
+            Chip chip;
             uint32_t reg;
             uint32_t &value;
-        } reads[] = {{kGpuPmic, kGpuPmicEnable, s.gpu_enable}, {kGpuPmic, kGpuPmicVoltage, s.gpu_code},
-                     {kGpuPmic, kGpuPmicActual, s.gpu_actual}, {kGpuPmic, kGpuPmicStatus, s.gpu_status},
-                     {kMainPmic, kMainPmicId, s.main_id},      {kMainPmic, kSramEnable, s.sram_enable},
-                     {kMainPmic, kSramVoltage, s.sram_code},   {kMainPmic, kSramStatus, s.sram_status}};
+        } reads[] = {{Chip::Gpu, kGpuPmicEnable, s.gpu_enable}, {Chip::Gpu, kGpuPmicVoltage, s.gpu_code},
+                     {Chip::Gpu, kGpuPmicActual, s.gpu_actual}, {Chip::Gpu, kGpuPmicStatus, s.gpu_status},
+                     {Chip::Main, kMainPmicId, s.main_id},      {Chip::Main, kSramEnable, s.sram_enable},
+                     {Chip::Main, kSramVoltage, s.sram_code},   {Chip::Main, kSramStatus, s.sram_status}};
         for (const auto &r : reads)
-            if (Fault f = pmic_read(r.bus, r.reg, r.value); f != Fault::None) return f;
+            if (Fault f = pmic_read(r.chip, r.reg, r.value); f != Fault::None) return f;
         /* This code runs on what output 3 supplies. If it reads as off, the answers are not from that chip. */
         if (!(s.gpu_enable & kCpuSupplyOn) || s.main_id < kMainPmicIdP || s.main_id == 0xFFFF)
             return Fault::PmicMismatch;
@@ -261,9 +265,19 @@ template <class Bus> class Power {
 
     /* SRAM minus GPU supply must stay within -100 to 300 mV while both are on. */
     Fault set_supplies(const State &s) noexcept {
-        const auto gpu = [&] { return settle(pmic_change(kGpuPmic, kGpuPmicVoltage, 0xFF, kGpuCode)); };
+        if (Fault f = change_supplies(s); f != Fault::None) return f;
+        /* Everything again before a clock or an island relies on it. */
+        State now{};
+        if (Fault f = read_supplies(now); f != Fault::None) return f;
+        return now.gpu_supplied() && now.sram_supplied() && now.gpu_code == kGpuCode &&
+                       (now.sram_code & kSramVoltageMask) == kSramCode
+                   ? Fault::None
+                   : Fault::Supplies;
+    }
+    Fault change_supplies(const State &s) noexcept {
+        const auto gpu = [&] { return settle(pmic_change(Chip::Gpu, kGpuPmicVoltage, s.gpu_code, 0xFF, kGpuCode)); };
         const auto sram = [&] {
-            return settle(pmic_change(kMainPmic, kSramVoltage, kSramVoltageMask, kSramCode));
+            return settle(pmic_change(Chip::Main, kSramVoltage, s.sram_code, kSramVoltageMask, kSramCode));
         };
         const uint32_t gpu_uv = gpu_supply_uv(s.gpu_code), sram_uv = sram_supply_uv(s.sram_code);
         if (s.gpu_supplied() && s.sram_supplied()) {
@@ -274,21 +288,23 @@ template <class Bus> class Power {
         }
         if (Fault f = gpu(); f != Fault::None) return f;
         if (Fault f = sram(); f != Fault::None) return f;
-        if (Fault f = pmic_change(kGpuPmic, kGpuPmicEnable, kGpuSupplyOn, kGpuSupplyOn); f != Fault::None)
+        if (Fault f = pmic_change(Chip::Gpu, kGpuPmicEnable, s.gpu_enable, kGpuSupplyOn, kGpuSupplyOn);
+            f != Fault::None)
             return f;
-        if (Fault f = supply_up(kGpuPmic, kGpuPmicStatus); f != Fault::None) return f;
-        if (Fault f = pmic_change(kMainPmic, kSramEnable, kSramOn, kSramOn); f != Fault::None) return f;
-        return supply_up(kMainPmic, kSramStatus);
+        if (Fault f = supply_up(Chip::Gpu, kGpuPmicStatus); f != Fault::None) return f;
+        if (Fault f = pmic_change(Chip::Main, kSramEnable, s.sram_enable, kSramOn, kSramOn); f != Fault::None)
+            return f;
+        return supply_up(Chip::Main, kSramStatus);
     }
     Fault settle(Fault f) noexcept {
         bus_.delay_us(200);
         return f;
     }
-    Fault supply_up(const PmicBus &bus, uint32_t reg) noexcept {
+    Fault supply_up(Chip chip, uint32_t reg) noexcept {
         for (uint32_t tries = 0; tries < 20; ++tries) {
             uint32_t value = 0;
             bus_.delay_us(200);
-            if (Fault f = pmic_read(bus, reg, value); f != Fault::None) return f;
+            if (Fault f = pmic_read(chip, reg, value); f != Fault::None) return f;
             if (value & 1) return Fault::None;
         }
         return Fault::Supplies;

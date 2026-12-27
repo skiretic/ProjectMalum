@@ -6,10 +6,14 @@
 
 namespace malum::mt6893_pmic {
 
-/* What may be written: the gauge's read latch and the request for a battery voltage sample. Regulators, the charger
+/* What may be written: the gauge's read latch, the request for a battery voltage sample, and the voltage and the switch
+ * of vsram_others, which supplies the GPU's memories (mt6893_gpu_power.hpp). The other regulators, the charger
  * detection and the power hold bit live in the same chip: add to this list with care. */
-inline constexpr bool write_allowed(uint16_t reg, uint16_t mask) noexcept {
-    return mask != 0u && ((reg == 0x0D0Au && (mask & ~0x0009u) == 0u) || (reg == 0x1108u && mask == 0x0001u));
+inline constexpr bool write_allowed(uint16_t reg, uint16_t mask, uint16_t value) noexcept {
+    return mask != 0u && (value & ~mask) == 0u &&
+           ((reg == 0x0D0Au && (mask & ~0x0009u) == 0u) || (reg == 0x1108u && mask == 0x0001u) ||
+            (reg == 0x1B48u && mask == 0x007Fu && value == 0x0028u) || /* 750 mV and nothing else */
+            (reg == 0x1F08u && mask == 0x0001u && value == 0x0001u));  /* on, never off */
 }
 
 class Session {
@@ -24,8 +28,12 @@ class Session {
     bool read(uint16_t reg, uint16_t &value) noexcept;
     /* Changes only the bits of `mask`. */
     bool update(uint16_t reg, uint16_t mask, uint16_t value) noexcept;
+    /* The same, but nothing is written unless the register still reads as `expected`: a wrong answer from the chip
+     * must not become the other bits of a regulator's register. */
+    bool update_from(uint16_t expected, uint16_t reg, uint16_t mask, uint16_t value) noexcept;
 
   private:
+    bool change(const uint16_t *expected, uint16_t reg, uint16_t mask, uint16_t value) noexcept;
     bool held_ = false, ready_ = false;
 };
 

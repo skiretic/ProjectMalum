@@ -15,6 +15,7 @@
 #include "malum_platform.hpp"
 #include "mt6893_gpu_checks.hpp"
 #include "mt6893_gpu_power.hpp"
+#include "mt6893_pmic.hpp"
 #include "mt6893_usb_proto.hpp"
 
 /* What <new> would declare. */
@@ -30,7 +31,7 @@ constexpr uint64_t kGpuPhys = 0x13000000;
 constexpr size_t kGpuBytes = 0x4000;
 constexpr uint32_t kFirstInterrupt = 32 + 362; /* GPU, MMU, jobs */
 constexpr uint32_t kInterrupts = 3, kMaxIdle = 1000;
-constexpr uint32_t kStatus[kInterrupts] = {0x002C, 0x200C, 0x100C};
+constexpr uint32_t kStatus[kInterrupts] = {0x002C, 0x200C, 0x100C}, kL2Ready = 0x0160;
 
 struct SocBus {
     MmioRegion regions[static_cast<size_t>(Block::Count)];
@@ -43,6 +44,16 @@ struct SocBus {
     uint32_t rd(Block b, uint32_t reg) const noexcept { return regions[static_cast<size_t>(b)].rd32(reg); }
     void wr(Block b, uint32_t reg, uint32_t v) const noexcept {
         regions[static_cast<size_t>(b)].wr32(reg, v);
+    }
+    bool main_read(uint32_t reg, uint32_t &value) const noexcept {
+        uint16_t word = 0;
+        if (!mt6893_pmic::Session(1000u).read(static_cast<uint16_t>(reg), word)) return false;
+        value = word;
+        return true;
+    }
+    bool main_update(uint32_t reg, uint32_t expected, uint32_t mask, uint32_t bits) const noexcept {
+        return mt6893_pmic::Session(1000u).update_from(static_cast<uint16_t>(expected), static_cast<uint16_t>(reg),
+                                                       static_cast<uint16_t>(mask), static_cast<uint16_t>(bits));
     }
     void delay_us(uint32_t us) const noexcept {
         if (us >= 1000)
@@ -224,7 +235,7 @@ uint32_t run(uint32_t last) noexcept {
     }
     g->env.log("reading the GPU's ID\n");
     const uint32_t id = g->io.read(0);
-    g->env.log("GPU ID %#x\n", id);
+    g->env.log("GPU ID %#x, L2_READY %#x\n", id, g->io.read(kL2Ready)); /* not 0: Linux had it running */
     if (id >> 16 != 0x9080) return 1;
     if (last < 3) return 2;
 
