@@ -35,7 +35,8 @@ struct Run {
     Policy policy;
     uint32_t now = 1000u;
     Decision last;
-    explicit Run(const Limits &l = {}, uint32_t start = 1000u) : policy(l), now(start) {}
+    explicit Run(const Limits &l = {}, uint32_t start = 1000u, uint32_t duty = kDutyFull)
+        : policy(l, duty), now(start) {}
     /* Seconds until it stops, or -1. */
     double go(double seconds, const std::function<void(Sample &, double)> &change = {}) {
         const uint32_t start = now;
@@ -56,7 +57,8 @@ static void conversions() {
     /* The same integer arithmetic as Linux's, worked out by hand. */
     CHECK(lvts_mc(16384u, 50u) == 25000);
     CHECK(lvts_mc(0x1FFFFu & 0xFFFFu, 50u) < -700000);
-    CHECK(lvts_mc(14000u, 60u) == 282500 - 215760); /* 14000 * 252500 / 16384 = 215759.3, rounded down when negative */
+    CHECK(lvts_mc(14000u, 60u) ==
+          282500 - 215760); /* 14000 * 252500 / 16384 = 215759.3, rounded down when negative */
     CHECK(lvts_mc(14000u, 60u) - lvts_mc(14000u, 40u) == 10000);
     for (uint32_t golden = 1u; golden <= kGoldenMax; ++golden) /* not knowing it never reads cooler */
         CHECK(lvts_mc(12000u, kGoldenMax) >= lvts_mc(12000u, golden));
@@ -75,10 +77,12 @@ static void conversions() {
     }
     CHECK(before > 120000);
 
-    CHECK(battery_mv(0x7FFFu) == 6299 && battery_mv(0x8000u | 20000u) == 3845 && !plausible_mv(battery_mv(0u)));
+    CHECK(battery_mv(0x7FFFu) == 6299 && battery_mv(0x8000u | 20000u) == 3845 &&
+          !plausible_mv(battery_mv(0u)));
     CHECK(gauge_ma(0u) == 0 && gauge_ma(1000u) == 610 && gauge_ma(static_cast<uint16_t>(-1000)) == -610);
     CHECK(gauge_uah(0xFFFFFF00u, 0x100u) == 43 && gauge_uah(1000u, 0u) == -85);
-    CHECK(battery_percent(4400, 0) == 100u && battery_percent(3500, 0) == 0u && battery_percent(3806, 0) == 50u);
+    CHECK(battery_percent(4400, 0) == 100u && battery_percent(3500, 0) == 0u &&
+          battery_percent(3806, 0) == 50u);
     CHECK(battery_percent(3690, -1000) == 50u); /* 116 mV more without the load */
 }
 
@@ -120,7 +124,8 @@ static void handover() {
 static void fan() {
     CHECK(board_duty(0) == 77u && board_duty(42000) == 77u && board_duty(44000) == 166u);
     CHECK(board_duty(46000) == 255u && board_duty(90000) == 255u);
-    CHECK(soc_duty(65000) == 77u && soc_duty(85000) == 255u && soc_duty(200000) == 255u && soc_duty(-40000) == 77u);
+    CHECK(soc_duty(65000) == 77u && soc_duty(85000) == 255u && soc_duty(200000) == 255u &&
+          soc_duty(-40000) == 77u);
 
     Run r;
     r.go(5.0);
@@ -147,6 +152,25 @@ static void fan() {
         r.go(90.0);
         CHECK(r.last.duty == 77u);
     }
+    { /* Linux's record vouches for the first readings, but only as long as there are any */
+        Run q({}, 1000u, kDutyQuiet);
+        q.go(1.0);
+        CHECK(q.last.duty == 77u && !q.last.fan_forced);
+        q.go(4.0, [](Sample &s, double) { s.soc_ok = false; });
+        CHECK(q.last.duty == 255u && q.last.fan_forced);
+        q.go(5.0);
+        CHECK(q.last.duty == 255u); /* from now on as without the record */
+        for (int what = 0; what < 4; ++what) {
+            Run bad({}, 1000u, kDutyQuiet);
+            bad.go(1.0, [what](Sample &s, double) {
+                if (what == 0) s.soc_ok = false;
+                if (what == 1) s.board_ok = false;
+                if (what == 2) s.soc_exact = false;
+                if (what == 3) s.soc_mc = 85000;
+            });
+            CHECK(bad.last.duty == 255u);
+        }
+    }
     /* Doubtful calibration: full speed for as long as it lasts. */
     r.go(600.0, [](Sample &s, double) { s.soc_exact = false; });
     CHECK(r.last.duty == 255u && r.last.stop == Stop::None);
@@ -160,7 +184,8 @@ static void heat() {
     { /* 4 C a second, as the big cores do under full load: stops before Linux's 110 C */
         Run r;
         r.go(60.0);
-        double t = r.go(60.0, [](Sample &s, double at) { s.soc_mc = 45000 + static_cast<int32_t>(at * 4000.0); });
+        double t =
+            r.go(60.0, [](Sample &s, double at) { s.soc_mc = 45000 + static_cast<int32_t>(at * 4000.0); });
         CHECK(r.last.stop == Stop::SocHot && 45.0 + 4.0 * t < 107.0 && r.last.duty == 255u);
         r.now += 1000u;
         r.go(1.0); /* stays, although it is cool again */
@@ -169,32 +194,44 @@ static void heat() {
     { /* a single wrong value is not enough, whatever follows after a gap is */
         Run r;
         r.go(30.0);
-        CHECK(r.go(60.0, [](Sample &s, double at) { if (at >= 5.0 && at < 5.1) s.soc_mc = 149000; }) < 0.0);
+        CHECK(r.go(60.0, [](Sample &s, double at) {
+            if (at >= 5.0 && at < 5.1) s.soc_mc = 149000;
+        }) < 0.0);
         int n = 0;
         CHECK(r.go(5.0, [&](Sample &s, double) {
             ++n;
-            if (n == 1 || n == 4) s.soc_mc = 106000;
-            else s.soc_ok = false;
+            if (n == 1 || n == 4)
+                s.soc_mc = 106000;
+            else
+                s.soc_ok = false;
         }) >= 0.0);
         CHECK(r.last.stop == Stop::SocHot);
     }
     {
         Run r;
         r.go(30.0);
-        const double t = r.go(60.0, [](Sample &s, double at) { s.soc_mc = 96000; if (at > 2.0) s.soc_ok = false; });
+        const double t = r.go(60.0, [](Sample &s, double at) {
+            s.soc_mc = 96000;
+            if (at > 2.0) s.soc_ok = false;
+        });
         CHECK(r.last.stop == Stop::SocLostHot && t >= 4.0 && t < 7.0);
     }
     {
         Run r;
-        CHECK(r.go(3600.0, [](Sample &s, double) { s.soc_ok = false; }) < 0.0); /* the board's sensor is left */
+        CHECK(r.go(3600.0, [](Sample &s, double) { s.soc_ok = false; }) <
+              0.0); /* the board's sensor is left */
         CHECK(r.last.duty == 255u);
-        CHECK(r.go(60.0, [](Sample &s, double) { s.soc_ok = false; s.board_mc = 61000; }) >= 0.0);
+        CHECK(r.go(60.0, [](Sample &s, double) {
+            s.soc_ok = false;
+            s.board_mc = 61000;
+        }) >= 0.0);
         CHECK(r.last.stop == Stop::BoardHot);
     }
     {
         Run r;
         CHECK(r.go(3600.0, [](Sample &s, double) { s.board_mc = 69000; }) < 0.0);
-        CHECK(r.go(10.0, [](Sample &s, double) { s.board_mc = 70000; }) >= 0.0 && r.last.stop == Stop::BoardHot);
+        CHECK(r.go(10.0, [](Sample &s, double) { s.board_mc = 70000; }) >= 0.0 &&
+              r.last.stop == Stop::BoardHot);
     }
     for (const uint32_t start : {0u, 1000u, 0xFFFFFF00u}) { /* the clock may wrap */
         Run r({}, start);
@@ -217,26 +254,34 @@ static void battery() {
     }
     { /* dips: 2 seconds in 20 down to 3.31 V */
         Run r;
-        CHECK(r.go(600.0, [](Sample &s, double at) {
-            s.mv = static_cast<int>(at) % 20 < 2 ? 3310 : 3560;
-        }) < 0.0);
+        CHECK(r.go(600.0, [](Sample &s, double at) { s.mv = static_cast<int>(at) % 20 < 2 ? 3310 : 3560; }) <
+              0.0);
     }
     { /* but a load that comes back all the time counts as what it is */
         Run r;
-        CHECK(r.go(600.0, [](Sample &s, double at) {
-            s.mv = static_cast<int>(at) % 2 ? 3350 : 3500;
-        }) >= 0.0);
+        CHECK(r.go(600.0, [](Sample &s, double at) { s.mv = static_cast<int>(at) % 2 ? 3350 : 3500; }) >=
+              0.0);
         CHECK(r.last.stop == Stop::BatteryLow);
     }
     { /* below the limit while it is being charged: wait; much lower: do not */
         Run r;
-        CHECK(r.go(600.0, [](Sample &s, double) { s.mv = 3400; s.ma = 800; }) < 0.0);
-        CHECK(r.go(20.0, [](Sample &s, double) { s.mv = 3290; s.ma = 800; }) >= 0.0);
+        CHECK(r.go(600.0, [](Sample &s, double) {
+            s.mv = 3400;
+            s.ma = 800;
+        }) < 0.0);
+        CHECK(r.go(20.0, [](Sample &s, double) {
+            s.mv = 3290;
+            s.ma = 800;
+        }) >= 0.0);
         CHECK(r.last.stop == Stop::BatteryFlat);
     }
     { /* without a current it cannot be known to charge */
         Run r;
-        CHECK(r.go(60.0, [](Sample &s, double) { s.mv = 3400; s.ma = 800; s.ma_ok = false; }) >= 0.0);
+        CHECK(r.go(60.0, [](Sample &s, double) {
+            s.mv = 3400;
+            s.ma = 800;
+            s.ma_ok = false;
+        }) >= 0.0);
     }
     { /* flat at once: quicker than the average */
         Run r;
@@ -246,11 +291,21 @@ static void battery() {
     }
     {
         Run r;
-        CHECK(r.go(600.0, [](Sample &s, double) { s.mv = 4390; s.ma = 100; }) < 0.0); /* seen on Android near full */
-        CHECK(r.go(60.0, [](Sample &s, double) { s.mv = 4390; s.ma = 100; s.second_charger_on = true; }) >= 0.0);
+        CHECK(r.go(600.0, [](Sample &s, double) {
+            s.mv = 4390;
+            s.ma = 100;
+        }) < 0.0); /* seen on Android near full */
+        CHECK(r.go(60.0, [](Sample &s, double) {
+            s.mv = 4390;
+            s.ma = 100;
+            s.second_charger_on = true;
+        }) >= 0.0);
         CHECK(r.last.stop == Stop::BatteryHigh);
         Run q;
-        CHECK(q.go(60.0, [](Sample &s, double) { s.mv = 4430; s.ma = 100; }) >= 0.0);
+        CHECK(q.go(60.0, [](Sample &s, double) {
+            s.mv = 4430;
+            s.ma = 100;
+        }) >= 0.0);
     }
     { /* no voltage: five minutes. A gap does not mix old values with new ones. */
         Run r;
@@ -265,7 +320,10 @@ static void battery() {
     { /* looking four times a second does not shorten the filter */
         Run r;
         r.go(60.0);
-        const double t = r.go(60.0, [](Sample &s, double) { s.soc_mc = 92000; s.mv = 3440; });
+        const double t = r.go(60.0, [](Sample &s, double) {
+            s.soc_mc = 92000;
+            s.mv = 3440;
+        });
         CHECK(r.last.stop == Stop::BatteryLow && t > 8.0);
     }
     for (const Stop s : {Stop::SocHot, Stop::SocLostHot, Stop::BoardHot, Stop::NoSensor, Stop::BatteryLow,
@@ -286,7 +344,8 @@ static void permissions() {
                     for (uint32_t length = 1u; length <= 3u; ++length) {
                         if (!write_allowed(bus, static_cast<uint8_t>(address), data, length)) continue;
                         ++allowed;
-                        CHECK(bus == Bus::I2c7 && (address == 0x58u || address == 0x5Au) && reg == 1u && value == 0u);
+                        CHECK(bus == Bus::I2c7 && (address == 0x58u || address == 0x5Au) && reg == 1u &&
+                              value == 0u);
                     }
                     if (write_allowed(bus, static_cast<uint8_t>(address), data, 4u)) /* the card's supplies */
                         CHECK(bus == Bus::I2c5 && address == 0x64u && (reg == 5u || reg == 9u || reg == 11u));

@@ -3,8 +3,8 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#include "mt6893_safety.hpp"
 #include "mt6893_guide.hpp"
+#include "mt6893_safety.hpp"
 #include "mt6893_touch.hpp"
 #include "nvram_controller.hpp"
 #include "vma2_kpi.hpp"

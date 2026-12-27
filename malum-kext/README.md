@@ -191,32 +191,7 @@ disables the I2C5 interrupt in the GIC (`mt6893_i2c.cpp`) and sets up the MSDC1,
 LDO5 (on/off only), every MSDC1 register it depends on, and the card itself. It relies on Linux for MAINPLL, the I2C5 clock source
 and bus timing, the function, pulls and drive strength of GPIO51 to 56 and the I2C5 pins, and LDO5's voltage.
 
-### Fan, temperature, battery and power off
-
-Host tests and QEMU only so far, not run on the device. `mt6893_safety.cpp` starts before everything else and
-watches once a second, four times a second when it is hot. `mt6893_safety_policy.hpp` has the rules, without hardware:
-
-| What happens | What it does |
-|---|---|
-| Nothing special | Fan from the hotter of two curves: board 30 % up to 42 C and 100 % from 46 C, chip 30 % up to 65 C and 100 % from 85 C. Up at once, down in steps |
-| A temperature sensor gives nothing for 3 s, or the same value for 20 s | Fan at full speed until it has been back for 10 readings |
-| The calibration from Linux is missing, damaged, or does not fit | Fan at full speed. The chip counts as hot as it can be with any calibration, up to 30 C more than it is |
-| Chip at 105 C twice in a row, or silent after 95 C | Orderly stop, power cut after 15 s at the latest |
-| Board at 70 C, or at 60 C without the chip's sensors | Orderly stop, 45 s |
-| No temperature at all for 2 minutes, no battery voltage for 5 minutes | Orderly stop, 60 s |
-| Battery below 3.45 V on average over 10 s and not charging | Orderly stop, 45 s |
-| Battery below 3.30 V three times in a row | Orderly stop, 15 s |
-| Battery at 4.42 V, or at 4.36 V while the second charger is on | Orderly stop, 60 s. With a cable, Linux then starts and takes charge of it |
-| The thread itself stops | The watchdog is no longer restarted after a minute, and resets the device into Linux 31 s later |
-
-An orderly stop is XNU's own `reboot_kernel()`: programs end, the file systems are unmounted. Then `mt6893_shutdown.cpp` stops the
-microSD driver, USB and the amplifiers, and PSCI switches off. The same function runs in front of every other halt and
-restart. A driver with DMA of its own adds its stop function to `stop_devices()`. With a cable plugged in, the power chip starts
-the device again.
-
-There is no sensor in the battery. No charger register is written: Linux's settings stay. `mt6893_i2c.hpp` and `mt6893_pmic.hpp` list
-everything that may be written over I2C and to the power chip, and are the only way to these buses: open a `Session`, which holds
-the bus until it ends. The speaker amplifiers are switched off at the start and read back.
+### Gamepad, touchscreen and volume keys
 
 The built-in gamepad is a mouse and a keyboard. On the device all buttons, the D-pad and both sticks arrive, 125 reports a
 second and none damaged. Nothing has used them in the desktop yet. `pack.py` adds the node `/arm-io/mt6893-pad` for the handheld.
@@ -246,6 +221,33 @@ the few commands of `write_allowed()` in `mt6893_touch_proto.hpp`. It relies on 
 
 The volume keys are a consumer control device, polled on the keypad block (`malum_buttons=1` turns them on, `malum_buttons_log=1` prints them). The power
 key is not read: it is behind the power chip.
+
+### Fan, temperature, battery and power off
+
+Host tests and QEMU only so far, not run on the device. `mt6893_safety.cpp` starts before everything else and
+watches once a second, four times a second when it is hot. `mt6893_safety_policy.hpp` has the rules, without hardware:
+
+| What happens | What it does |
+|---|---|
+| Nothing special | Fan from the hotter of two curves: board 30 % up to 42 C and 100 % from 46 C, chip 30 % up to 65 C and 100 % from 85 C. Up at once, down in steps |
+| A temperature sensor gives nothing for 3 s, or the same value for 20 s | Fan at full speed until it has been back for 10 readings |
+| The calibration from Linux is missing, damaged, or does not fit | Fan at full speed. The chip counts as hot as it can be with any calibration, up to 30 C more than it is |
+| Chip at 105 C twice in a row, or silent after 95 C | Orderly stop, power cut after 15 s at the latest |
+| Board at 70 C, or at 60 C without the chip's sensors | Orderly stop, 45 s |
+| No temperature at all for 2 minutes, no battery voltage for 5 minutes | Orderly stop, 60 s |
+| Battery below 3.45 V on average over 10 s and not charging | Orderly stop, 45 s |
+| Battery below 3.30 V three times in a row | Orderly stop, 15 s |
+| Battery at 4.42 V, or at 4.36 V while the second charger is on | Orderly stop, 60 s. With a cable, Linux then starts and takes charge of it |
+| The thread itself stops | The watchdog is no longer restarted after a minute, and resets the device into Linux 31 s later |
+
+An orderly stop is XNU's own `reboot_kernel()`: programs end, the file systems are unmounted. Then `mt6893_shutdown.cpp` stops the
+microSD driver, USB and the amplifiers, and PSCI switches off. The same function runs in front of every other halt and
+restart. A driver with DMA of its own adds its stop function to `stop_devices()`. With a cable plugged in, the power chip starts
+the device again.
+
+There is no sensor in the battery. No charger register is written: Linux's settings stay. `mt6893_i2c.hpp` and `mt6893_pmic.hpp` list
+everything that may be written over I2C and to the power chip, and are the only way to these buses: open a `Session`, which holds
+the bus until it ends. The speaker amplifiers are switched off at the start and read back.
 
 ### USB
 
@@ -278,7 +280,8 @@ behind them, 10.77.0.1, answers ARP, ping and DHCP. `mt6893_wifi_mac.hpp` lists 
 |---|---|---|
 | `malum_connsys` | off | Test of the radio subsystem as Linux leaves it over kexec. `1` reads its state, `2` also stops its DMA, `3` also asks the running Wi-Fi firmware what it can do, `4` also listens for networks. It never sends on the air. `5` switches it off and starts it from nothing, `malum_connsys_rounds` times (default 1), and listens. `6` does the same with Bluetooth and asks for its version; it sends nothing on the air. `5` and `6` need an image with `pack.py --radio-files DIR`: the device's own firmware and calibration data, which are not in this repository. |
 | `malum_wifi` | off | `1`: macOS's Wi-Fi interface with the device's radio. Not together with `malum_connsys`. |
-| `malum_safety` | `1` | `0`: no watching, the fan stays at full speed, the amplifiers are still switched off. `2`: watch and control the fan, but only report what would switch the power off. |
+| `malum_safety` | — | Only with this argument in `pack.py --extra-args` is the safety layer in the image, also the loader's part of it, the fan. `1`: on. `0`: no watching, the fan stays at full speed, the amplifiers are still switched off. `2`: watch and control the fan, but only report what would switch the power off. |
+| `malum_fan_max` | `100` | Percent, 30 or more: the fan never runs faster, **not even when it is hot or a sensor fails**. For short tests; `pack.py --fan-max` sets it for the loader too. |
 | `malum_safety_c`, `malum_safety_mv` | `105`, `3450` | The chip's limit in C (70 to 110) and the battery's in mV (3350 to 3800). |
 | `malum_safety_sim` | `0` | Pretends a fault 20 s after the start, for tests: `1` hot chip, `2` empty battery, `3` no temperature sensors, `4` no battery voltage, `5` hot chip and an orderly stop that hangs, `6` the thread stops. **The power off is real.** |
 | `malum_usb` | on | `0` leaves the USB controller alone. `poll` raises its interrupt from a thread, `noplan` leaves out the schedule of interrupt endpoints, both for tests. |
@@ -286,6 +289,12 @@ behind them, 10.77.0.1, answers ARP, ping and DHCP. `mt6893_wifi_mac.hpp` lists 
 | `malum_usb_keys` | `0` | `1` asks for key presses on the console 45 seconds after USB starts, for 70 seconds, and prints the first 80 changes of the input reports, so also what is typed. Without it they are only counted. |
 | `malum_wifi_sim` | `0` | Only in a kext built with `--sim-wifi`. `1` adds a Wi-Fi interface with a simulated radio, `2` also runs a test client that scans, joins and pings. |
 | `malum_sd` | `1` | `0` leaves the microSD slot alone. |
+| `malum_pad` | `0` | `1` turns on the built-in gamepad. |
+| `malum_touch` | `0` | `1` turns on the touchscreen as a digitizer, `2` as a mouse with absolute positions. |
+| `malum_buttons` | `0` | `1` turns on the volume keys. |
+| `malum_rotate` | `0` | How far the picture is turned against landscape, for the gamepad and the touchscreen: `90` is the panel's own portrait picture. |
+| `malum_pad_log`, `malum_touch_log`, `malum_buttons_log` | `0` | `1` prints what is pressed or touched, for tests. |
+| `malum_input_guide` | `0` | `1` leads through a test of a USB keyboard and the gamepad on the panel, `2` of volume keys, touchscreen and the pad's directions. |
 | `malum_sd_write` | — | The unique GUID of the outer partition (`lsblk -o NAME,PARTUUID`): macOS sees only the disk nested in it, and may write it. |
 | `malum_sd_read` | — | The same disk, read-only. Without either argument macOS sees the whole card, read-only. |
 | `malum_sd_write_test` | — | A run number, `1` to `999999999`: **overwrites** parts of that partition with a pattern that contains the number, and reads them back. Only if its GPT name is `MALUM-SCRATCH`, and only with a number that is not on the card yet. |

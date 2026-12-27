@@ -13,6 +13,7 @@
 #include "mt6893_i2c.hpp"
 #include "mt6893_safety.hpp"
 #include "mt6893_shutdown.hpp"
+#include "mt6893_touch.hpp"
 #include "vma2_kpi.hpp"
 
 extern "C" {
@@ -53,14 +54,16 @@ void stop_devices() noexcept {
         return;
     }
     const uint64_t start = now_usec();
+    const bool card = mt6893_msdc::quiesce(4000u);
 #ifdef MALUM_WIFI
     if (!mt6893_wifi::quiesce_wifi()) klog("[MT6893-STOP] Wi-Fi's DMA DOES NOT STOP\n");
 #endif
-    const bool card = mt6893_msdc::quiesce(4000u);
     const bool usb = mt6893_usb::quiesce();
     const bool amplifiers = mt6893_safety::amplifiers_off(200u);
-    klog("[MT6893-STOP] microSD %s, USB %s, amplifiers %s, after %llu ms\n", card ? "idle" : "NOT IDLE",
-         usb ? "stopped" : "NOT STOPPED", amplifiers ? "off" : "NOT CONFIRMED OFF",
+    const bool touch = mt6893_touch::quiesce(200u);
+    klog("[MT6893-STOP] microSD %s, USB %s, amplifiers %s, touchscreen %s, after %llu ms\n",
+         card ? "idle" : "NOT IDLE", usb ? "stopped" : "NOT STOPPED",
+         amplifiers ? "off" : "NOT CONFIRMED OFF", touch ? "stopped" : "NOT STOPPED",
          (now_usec() - start) / 1000u);
     kpi_IOSleep(kConsoleMs);
     __atomic_store_n(&g_stopped, true, __ATOMIC_RELEASE);

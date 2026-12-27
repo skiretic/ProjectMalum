@@ -51,6 +51,27 @@ class TestSafety(unittest.TestCase):
             kext.TestMt6893Kext.run_cpp(self, "mt6893_safety_driver.cpp", Path(td))
 
 
+    def test_fan_of_the_loader(self) -> None:
+        """fan.h with records as thermal_handover.py makes them, and the most that pack.py --fan-max allows."""
+        cool = {zone: 36000 for zone in [*handover.ZONES, "board-thermal"]}
+        good = handover.record(50, cool, 1).hex()
+        warm = [handover.record(50, cool | {zone: t}, 1).hex() for zone, t in
+                (("cpu-big3-thermal", 50000), ("md2-thermal", 50000), ("board-thermal", 42000))]
+        lost = [handover.record(50, {z: t for z, t in cool.items() if z != zone}, 1).hex()
+                for zone in ("cpu-little3-thermal", "board-thermal")]
+        no_camera = handover.record(50, {z: t for z, t in cool.items() if z != "cam-thermal"}, 1).hex()
+        damaged = [good[:-2], good + "00", good[:20] + ("0" if good[20] != "0" else "1") + good[21:], "", "zz"]
+        with tempfile.TemporaryDirectory() as td:
+            exe = Path(td) / "fan"
+            for limit in (255, 102):
+                subprocess.run(["clang", "-std=c11", "-Wall", "-Wextra", "-Werror", *kext.MODES["debug"], "-DFAN",
+                                f"-DFAN_MAX_DUTY={limit}u", f"-I{BOOT}", str(ROOT / "tests" / "mt6893_fan_test.c"),
+                                "-o", str(exe)], check=True)
+                for record, duty in [(r, 77) for r in (good, no_camera)] + [(r, limit) for r in warm + lost + damaged]:
+                    subprocess.run([str(exe), f"x=1 macos.thermal={record} y", str(duty)], check=True)
+                subprocess.run([str(exe), "macos.time=5", str(limit)], check=True)
+
+
 class TestHandover(unittest.TestCase):
     def test_fuses(self) -> None:
         self.assertEqual(handover.golden(fuses(50)), 50)

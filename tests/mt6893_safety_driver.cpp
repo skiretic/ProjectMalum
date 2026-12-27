@@ -70,6 +70,8 @@ std::string g_log, g_args, g_node;
 std::function<void()> g_every; /* before each look */
 int32_t g_soc_mc, g_board_raw, g_mv;
 int16_t g_current;
+uint32_t g_peak; /* fastest that the fan ran */
+uint32_t duty();
 uint32_t g_golden; /* what the sensors were calibrated with */
 bool g_lvts_dead, g_lvts_frozen, g_adc_dead, g_pmic_dead, g_no_ack, g_stuck_amplifier;
 uint32_t g_noise, g_pmic_writes, g_wait_value, g_i2c_writes;
@@ -119,7 +121,8 @@ uint32_t read(uint64_t pa) {
         if (g_lvts_dead) return 0u;
         if (!g_lvts_frozen) ++g_noise;
         /* the reading for this temperature, which is what the hardware would give */
-        const int64_t raw = static_cast<int64_t>(static_cast<int32_t>(g_golden) * 500 + 252500 - g_soc_mc) * 16384 / 252500;
+        const int64_t raw =
+            static_cast<int64_t>(static_cast<int32_t>(g_golden) * 500 + 252500 - g_soc_mc) * 16384 / 252500;
         return static_cast<uint32_t>(raw + g_noise % 3u) | 1u << 16;
     }
     if (pa == safety::kAuxadcPhys + 0x14u) {
@@ -139,7 +142,8 @@ void pmic_command(uint32_t command) {
         CHECK((r == 0x0D0Au && ((v ^ g_pmic[r]) & ~0x0009u) == 0u) || (r == 0x1108u && v <= 1u));
         g_pmic[r] = v;
         if (r == 0x0D0Au) g_pmic[r] = static_cast<uint16_t>((v & 0x7FFFu) | ((v & 1u) << 15));
-        if (r == 0x1108u && v == 1u) g_pmic[0x1088u] = static_cast<uint16_t>(0x8000u | (g_mv * 32768 / 6300 + 1));
+        if (r == 0x1108u && v == 1u)
+            g_pmic[0x1088u] = static_cast<uint16_t>(0x8000u | (g_mv * 32768 / 6300 + 1));
         if (r == 0x1108u && v == 0u) g_pmic[0x1088u] = 0u;
         return;
     }
@@ -152,7 +156,8 @@ void write(uint64_t pa, uint32_t v) {
     if (pa >= kPwm && pa < kPwm + 0x1000u) CHECK(!stopped(FAN_GATE_STATUS, FAN_GATE_BITS));
     CHECK(!(pa >= safety::kLvtsCpuPhys && pa < safety::kLvtsCpuPhys + 0x1000u)); /* only ever read */
     CHECK(!(pa >= safety::kLvtsSocPhys && pa < safety::kLvtsSocPhys + 0x1000u));
-    const std::pair<uint32_t, uint32_t> gates[] = {{0x84u, 0x90u}, {0x8Cu, 0x94u}, {0xC4u, 0xC8u}, {0xD4u, 0xD8u}};
+    const std::pair<uint32_t, uint32_t> gates[] = {
+        {0x84u, 0x90u}, {0x8Cu, 0x94u}, {0xC4u, 0xC8u}, {0xD4u, 0xD8u}};
     for (const auto &[run, status] : gates)
         if (pa == kInfra + run) reg(kInfra + status) &= ~v;
     if (pa == 0x11CB2E04u) reg(0x11CB2E00u) &= ~v;
@@ -166,6 +171,8 @@ void write(uint64_t pa, uint32_t v) {
         return;
     }
     reg(pa) = v;
+    if ((pa >= kPwm && pa < kPwm + 0x1000u) || pa - kGpio < 0x1000u)
+        g_peak = duty() > g_peak ? duty() : g_peak;
     if (pa == kWrap + 0xC80u) pmic_command(v);
     if (pa == 0x11CB0024u && (v & 1u)) i2c_start(3u, 0x11CB0000u, 0x11000300u);
     if (pa == 0x11D03024u && (v & 1u)) i2c_start(7u, 0x11D03000u, 0x11000600u);
@@ -187,7 +194,8 @@ void set_log64(uint32_t off, uint64_t v) {
 
 /* The record as loader.c leaves it. */
 void hand_over(uint32_t golden, int32_t soc_mc, int32_t board) {
-    uint8_t r[safety::kHandoverBytes] = {0x4D, 0x36, 0x54, 0x48, 1, 0, 56, 0, static_cast<uint8_t>(golden), 17};
+    uint8_t r[safety::kHandoverBytes] = {0x4D, 0x36, 0x54, 0x48, 1, 0, 56, 0, static_cast<uint8_t>(golden),
+                                         17};
     const auto put = [&](uint32_t at, int32_t mc) {
         r[at] = static_cast<uint8_t>(mc / 100);
         r[at + 1u] = static_cast<uint8_t>((mc / 100) >> 8);
@@ -236,6 +244,7 @@ void reset(const std::string &args = "") {
     g_mv = 3900;
     g_current = -800;
     g_golden = 40u;
+    g_peak = 0u;
     g_lvts_dead = g_lvts_frozen = g_adc_dead = g_pmic_dead = g_no_ack = g_stuck_amplifier = false;
     g_noise = g_pmic_writes = g_wait_value = g_i2c_writes = g_halts = g_reboots = 0u;
     g_reboot_hangs = false;
@@ -279,6 +288,11 @@ bool quiesce() noexcept {
     return true;
 }
 } // namespace malum::mt6893_usb
+namespace malum::mt6893_touch {
+bool quiesce(uint32_t) noexcept {
+    return true;
+}
+} // namespace malum::mt6893_touch
 
 extern "C" {
 void malum_darwin_iolog_tramp(const char *fmt, const uint64_t *a, size_t n) {
@@ -381,16 +395,19 @@ static void healthy() {
     model::reset();
     model::hand_over(40u, 47000, 42000);
     CHECK(!model::run(1u));
-    CHECK(model::duty() == 255u && logged("calibration from Linux: ok") && logged("fan at full speed: ok"));
+    CHECK(model::duty() == 255u && logged("calibration from Linux: ok") &&
+          logged("fan starts at 255/255: ok"));
     CHECK(model::g_chip[7u << 16 | 0x58u << 8 | 1u] == 0u && model::g_chip[7u << 16 | 0x5Au << 8 | 1u] == 0u);
     CHECK(logged("amplifier 0x58 was on (0x7), now off") && logged("second charger: off"));
-    CHECK(model::reg(safety::kHandoverPhys) == 0u && model::reg(safety::kHandoverPhys + 24u) == 0u); /* taken */
+    CHECK(model::reg(safety::kHandoverPhys) == 0u &&
+          model::reg(safety::kHandoverPhys + 24u) == 0u); /* taken */
     model::reset();
     model::hand_over(40u, 47000, 42000);
     CHECK(!model::run(3600u));
     CHECK(model::duty() == 77u && model::g_halts == 0u && !safety::g.suspect && safety::g.fan_repairs == 0u);
     /* The watchdog may go on for a minute, not until the end of the run. */
-    CHECK(model::log64(RL_LAST) > model::g_now_us + 55000000u && model::log64(RL_LAST) < model::g_now_us + 61000000u);
+    CHECK(model::log64(RL_LAST) > model::g_now_us + 55000000u &&
+          model::log64(RL_LAST) < model::g_now_us + 61000000u);
     CHECK(model::g_i2c_writes == 2u); /* the two amplifiers */
     CHECK((model::g_pmic[0x0D0Au] & 0x8009u) == 0u && model::g_pmic[0x1108u] == 0u);
     /* The other pins and channels are as they were. */
@@ -400,6 +417,33 @@ static void healthy() {
     model::reg(model::kInfra + 0x90u) |= FAN_GATE_BITS;
     model::run(2u);
     CHECK(model::duty() == 255u && logged("fan set up again: ok"));
+}
+
+/* The fan starts quiet if Linux's record says that all is cool, and nothing speeds it up while it is. */
+static void quiet_start() {
+    model::reset();
+    model::hand_over(40u, 47000, 41000);
+    CHECK(!model::run(3600u));
+    CHECK(model::g_peak == 77u && model::duty() == 77u && logged("fan starts at 77/255: ok"));
+    model::g_soc_mc = 86000;
+    model::run(3u);
+    CHECK(model::duty() == 255u);
+    /* Linux's record does not excuse sensors that say nothing. */
+    for (const bool adc : {false, true}) {
+        model::reset();
+        model::hand_over(40u, 47000, 41000);
+        (adc ? model::g_adc_dead : model::g_lvts_dead) = true;
+        CHECK(!model::run(3u) && model::duty() == 255u);
+    }
+    /* malum_fan_max, for tests at night: no failure at all makes it louder. */
+    for (const int what : {0, 1, 2, 3, 4}) {
+        model::reset("malum_fan_max=40 malum_safety=2");
+        if (what != 0) model::hand_over(40u, what == 1 ? 80000 : 47000, 41000);
+        if (what == 2) model::g_lvts_dead = model::g_adc_dead = model::g_pmic_dead = true;
+        if (what == 3) model::g_soc_mc = 112000;
+        CHECK(!model::run(400u) && logged("TEST ONLY"));
+        CHECK(model::g_peak == (what == 4 ? 77u : 102u) && model::g_halts == 0u);
+    }
 }
 
 static void calibration() {
@@ -546,6 +590,7 @@ static void arguments() {
 
 int main() {
     healthy();
+    quiet_start();
     calibration();
     faults();
     amplifiers();
