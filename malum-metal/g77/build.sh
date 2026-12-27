@@ -9,6 +9,7 @@
 #   plugin      the back end for MalumG77Metal.bundle (build_g77_metal.py): libg77.a, and plugin.libs with what it needs.
 #               With VALKYRIE_BUILD of build_valkyrie.sh PLUGIN=1
 #   device      compositor and frame as programs for a macOS whose kext runs with malum_gpu=7: for root, without display
+#   turn        the display driver's shader (malum-kext/mt6893_turn_shader.h) is what its source gives, and its job turns a picture right
 #   qemu        the software Mali-G77 as the GPU of a macOS in QEMU (tests/g77/qemu_gpu.cpp), without sanitizers
 # Without a name, all but the last two. Builds only; run them from build/g77. SAN= builds without sanitizers.
 # Needs build_valkyrie.sh first.
@@ -75,7 +76,7 @@ air() { # options: Metal functions from AIR, and the LLVM that reads them
   AIR_LIBS=("-L$("$LLVM_CONFIG" --libdir)" $("$LLVM_CONFIG" --link-static --libs core bitreader ipo instcombine scalaropts transformutils analysis target))
 }
 AIR=(air2nir air_stitch air_reflect mfcs mfcs_zstd_stubs air2nir_passes)
-[ $# -gt 0 ] || set -- desc cache health jm service compositor frame
+[ $# -gt 0 ] || set -- desc cache health jm service turn compositor frame
 done_backend=
 for t; do
   case $t in
@@ -95,6 +96,13 @@ for t; do
   cache)
     cc mfv9_cache "$G/mfv9_cache.c" $SAN $WARN "-DMFV9_COMPILER_ID='\"$COMPILER\"'"; cc cache_test "$T/cache_test.c" $SAN $WARN
     link cache $(objects mfv9_cache cache_test) "${LIBS[@]}" ;;
+  turn)
+    cc air2mali "$G/air2mali.c" $SAN $WARN -Wno-unused-function; cc turn_shader "$T/turn_shader.c" $SAN $WARN
+    link turn_shader $(objects turn_shader air2mali) "${LIBS[@]}"
+    "$O/turn_shader" "$O/turn_shader.h" > "$O/turn_shader.txt"
+    cmp "$O/turn_shader.h" "$K/mt6893_turn_shader.h" || { echo "another shader: copy $O/turn_shader.h over the kept one if that is wanted"; [ -n "${G77_NEW_TURN:-}" ] && cp "$O/turn_shader.h" "$K/mt6893_turn_shader.h"; }
+    simulator; cxx turn_test "$T/turn_test.cpp"
+    link turn $(objects turn_test "${GPU[@]}") "${LIBS[@]}" -framework IOKit -framework CoreFoundation ;;
   health) cc health_test "$T/health_test.c" $SAN $WARN; link health $(objects health_test) ;;
   jm) cxx g77_jm "$K/g77_jm.cpp"; cxx jm_test "$T/jm_test.cpp"; link jm $(objects g77_jm jm_test) ;;
   service)
