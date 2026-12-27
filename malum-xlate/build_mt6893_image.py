@@ -238,7 +238,8 @@ def attach(args: argparse.Namespace) -> None:
             detach(path)
         raise
     mount_dir = args.out.parent.resolve() / "mnt"
-    mount_dir.mkdir(exist_ok=True)
+    for name in ("system", "data", "preboot", "systemos", "appos"):  # here, so that they do not belong to root
+        (mount_dir / name).mkdir(parents=True, exist_ok=True)
     python = sys.executable if args.rehearse else "/Library/Developer/CommandLineTools/usr/bin/python3"
     words = [python, "-I", "-B", str(fill.resolve()), "--mount-dir", str(mount_dir)]
     for name, volume, image in zip(("system", "data", "preboot", "systemos", "appos"), volumes,
