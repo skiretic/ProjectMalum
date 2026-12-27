@@ -197,6 +197,18 @@ so anyone who shares one must follow those terms.
    - License: MIT License (Copyright Broadcom / Intel / Mesa contributors).
    - Generated V3D 7.1 CLE packet packing headers (`v3d_packet_v71_pack.h`, `v3d_packet_helpers.h`) and offline QPU shader generation (`malum-metal/shaders/compile.cpp`, `malum-air2v3d`) use Mesa's MIT-licensed Broadcom V3D 7.1 compiler and CLE definitions.
 
+## MediaTek Wi-Fi interface (`malum-kext/mt6893_wifi_*.hpp`)
+
+The MT6893's Wi-Fi driver is our own code. Structure layouts, command numbers, ring numbers and the order of the DMA start
+come from two MediaTek sources, whose notices ship with this repository:
+
+- Linux's `drivers/net/wireless/mediatek/mt76` (`mt76_connac_mcu.{c,h}`, `mt76_connac2_mac.h`), copyright MediaTek Inc.,
+  [BSD-3-Clause-Clear](licenses/mediatek-bsd-clear.txt).
+- MediaTek's gen4m driver (`soc3_0.c`, `hal_pdma.c`, `hif_pdma.h`, `nic_cmd_event.h`, `nic_rxd_v2.c`, `scan_fsm.c`),
+  copyright MediaTek Inc., dual licensed; used here under its [BSD licence](licenses/mediatek-bsd.txt).
+
+No firmware is included. The driver reads the files that the owner of a device supplies.
+
 ## License map for scanners
 
 [`REUSE.toml`](REUSE.toml) records the license of every tracked file that is not
