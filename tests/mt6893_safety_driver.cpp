@@ -56,6 +56,7 @@ struct FakeMmio {
 #include "../malum-kext/mt6893_shutdown.cpp"
 
 #include "../malum-kext/mt6893_audio_hw.cpp"
+#include "../malum-kext/mt6893_audio_test.cpp"
 
 using namespace malum;
 namespace safety = malum::mt6893_safety;
@@ -64,7 +65,7 @@ namespace model {
 constexpr uint64_t kInfra = 0x10001000u, kGpio = 0x10005000u, kPwm = 0x11006000u, kWrap = 0x10026000u;
 constexpr uint64_t kAfe = 0x11210000u;
 constexpr uint64_t kRam = 0x1C0000000ULL;
-alignas(16384) uint8_t g_ram[0x10000];
+alignas(16384) uint8_t g_ram[0x40000];
 size_t g_ram_used;
 std::map<uint64_t, uint32_t> g_regs;
 std::map<uint32_t, uint16_t> g_pmic;
@@ -827,6 +828,9 @@ static void amplifiers() {
     CHECK(!model::run(30u) && logged("I2C7 stayed busy"));
 }
 
+namespace malum::mt6893_guide {
+void banner(const char *) noexcept {}
+} // namespace malum::mt6893_guide
 #include "mt6893_safety_audio.hpp"
 
 static void arguments() {
@@ -917,6 +921,7 @@ int main() {
     amplifiers();
     audio_lock();
     audio_driver();
+    audio_test();
     arguments();
     gpu_supply();
     radio_supplies();

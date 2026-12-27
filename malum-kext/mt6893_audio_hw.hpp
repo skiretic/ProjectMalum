@@ -4,6 +4,8 @@
 
 #include <stdint.h>
 
+#include "mt6893_audio_jack.hpp"
+
 namespace malum::mt6893_audio::hw {
 
 enum class Stream : uint32_t { Speakers, Microphone };
@@ -21,6 +23,8 @@ bool tick(Stream stream) noexcept;
 void stop(Stream stream) noexcept;
 /* The sound goes to the headphones, or nowhere: the speakers are off. */
 bool headphones() noexcept;
+/* What the last tick saw at the jack. For the thread that calls tick(). */
+jack::State plug() noexcept;
 /* Powers the playing half of the codec down, some seconds after stop(). */
 void rest() noexcept;
 /* In a panic: the gain field to 0, so that a ring that repeats is not heard. One register write, from any context. */

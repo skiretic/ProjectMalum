@@ -5,6 +5,8 @@
 namespace malum::mt6893_guide {
 
 bool enabled() noexcept;
+/* Prints a text in large letters: capital letters and spaces, up to about 15. */
+void banner(const char *text) noexcept;
 void keyboard_key(char letter) noexcept; /* 'A' to 'Z', or 0 for another key */
 void pad_report(uint32_t held, uint32_t pressed, const uint8_t *keys, uint32_t key_count, int32_t x,
                 int32_t y, int32_t up, int32_t right) noexcept;

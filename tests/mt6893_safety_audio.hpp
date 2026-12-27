@@ -10,6 +10,25 @@ static void make_up(uint8_t (&settings)[mt6893_i2c::kTuningBytes]) {
     mt6893_i2c::kTuningHash = mt6893_i2c::tuning_hash(settings);
 }
 
+static void fresh_audio(const char *args, const std::string &property) {
+    namespace hw = mt6893_audio::hw;
+    model::reset(args);
+    model::g_audio = true;
+    model::reg(0x10006000u + 0x16Cu) = model::reg(0x10006000u + 0x170u) = 1u << 21;
+    hw::g_kernel.have_tuning = hw::g_kernel.muted = false;
+    hw::g_kernel.word = mt6893_audio::kDl1WordTop;
+    std::construct_at(&hw::g_front, hw::g_kernel);
+    std::construct_at(&hw::g_path, hw::g_kernel, hw::g_front);
+    std::construct_at(&hw::g_capture, hw::g_kernel, hw::g_front);
+    hw::g_kernel.jack = mt6893_audio::jack::Mode::Follow;
+    model::g_pmic[0x26BCu] = 0x00C0u; /* the jack is empty */
+    hw::g_taken = 0u;
+    hw::g_open = hw::g_microphone = hw::g_ended = false;
+    hw::g_rings[0] = hw::g_rings[1] = {};
+    g_tuning_property = &property;
+    CHECK(!model::run(1u));
+}
+
 /* mt6893_audio_hw.cpp on the real drivers of both buses. mt6893_audio_path_test.cpp has the rest. */
 static void audio_driver() {
     namespace hw = mt6893_audio::hw;
@@ -17,23 +36,7 @@ static void audio_driver() {
     make_up(settings);
     const std::string property(reinterpret_cast<const char *>(settings), sizeof(settings));
     const uint32_t left = 7u << 16 | 0x58u << 8 | 1u, right = 7u << 16 | 0x5Au << 8 | 1u;
-    const auto fresh = [&](const char *args = "") {
-        model::reset(args);
-        model::g_audio = true;
-        model::reg(0x10006000u + 0x16Cu) = model::reg(0x10006000u + 0x170u) = 1u << 21;
-        hw::g_kernel.have_tuning = hw::g_kernel.muted = false;
-        hw::g_kernel.word = mt6893_audio::kDl1WordTop;
-        std::construct_at(&hw::g_front, hw::g_kernel);
-        std::construct_at(&hw::g_path, hw::g_kernel, hw::g_front);
-        std::construct_at(&hw::g_capture, hw::g_kernel, hw::g_front);
-        hw::g_kernel.jack = mt6893_audio::jack::Mode::Follow;
-        model::g_pmic[0x26BCu] = 0x00C0u; /* the jack is empty */
-        hw::g_taken = 0u;
-        hw::g_open = hw::g_microphone = hw::g_ended = false;
-        hw::g_rings[0] = hw::g_rings[1] = {};
-        g_tuning_property = &property;
-        CHECK(!model::run(1u));
-    };
+    const auto fresh = [&](const char *args = "") { fresh_audio(args, property); };
     const auto off = [&] { return model::g_chip[left] == 0u && model::g_chip[right] == 0u; };
     constexpr uint32_t kRing = 98304u;
     constexpr uint64_t kPhys = 0x150000000ull, kPhysIn = 0x150100000ull;
@@ -132,6 +135,45 @@ static void audio_driver() {
     fresh();
     safety::g = {};
     CHECK(!hw::open() && logged("malum_safety= is needed") && model::reg(model::kAfe) == 0u);
+    g_tuning_property = nullptr;
+    mt6893_i2c::kTuningHash = 0u;
+}
+
+/* The hands-on test on the driver, with somebody who does what the panel says. */
+static void audio_test() {
+    namespace hw = mt6893_audio::hw;
+    namespace test = mt6893_audio::test;
+    uint8_t settings[mt6893_i2c::kTuningBytes];
+    make_up(settings);
+    const std::string property(reinterpret_cast<const char *>(settings), sizeof(settings));
+    const uint32_t left = 7u << 16 | 0x58u << 8 | 1u, right = 7u << 16 | 0x5Au << 8 | 1u;
+    constexpr const char *kArgs[] = {"malum_audio_jack=2", "malum_audio_jack=2", "malum_audio_jack=2", "",
+                                     ""};
+    for (uint32_t number = 1u; number <= test::kTests; ++number) {
+        fresh_audio(kArgs[number - 1u], property);
+        if (number == 2u) model::g_pmic[0x26BCu] = 0u;
+        CHECK(hw::open());
+        uint32_t spoke = 0u, before = 0u;
+        model::g_nap = [&] {
+            const bool on = model::g_chip[left] != 0u || model::g_chip[right] != 0u;
+            const uint32_t gain = model::reg(model::kAfe + 0x10Cu) >> 16;
+            const size_t at = model::g_log.rfind("AUDIO TEST step ");
+            const std::string now = at == std::string::npos ? "" : model::g_log.substr(at, 40u);
+            const auto says = [&](const char *what) { return now.find(what) != std::string::npos; };
+            if (says(": PLUG IN") || says(": HEADPHONES IN")) model::g_pmic[0x26BCu] = 0u;
+            if (says(": PULL OUT")) model::g_pmic[0x26BCu] = 0x00C0u;
+            CHECK(!on || (number == 4u && model::g_pmic[0x26BCu] != 0u) || ++before < 5u);
+            if (!on) before = 0u;
+            spoke += on;
+            CHECK(gain <= 8000u);
+        };
+        test::g_test = number, test::g_real = true, test::g_cap = 2000u;
+        test::run<test::Real>();
+        model::g_nap = nullptr;
+        CHECK(logged("steps ok") && model::g_log.find("NOT OK") == std::string::npos);
+        CHECK((spoke != 0u) == (number == 4u) && model::g_chip[left] == 0u && model::g_chip[right] == 0u);
+        CHECK(model::reg(model::kAfe + 0x10Cu) == 0u && (model::g_pmic[0x2588u] & 0x4FFFu) == 0u);
+    }
     g_tuning_property = nullptr;
     mt6893_i2c::kTuningHash = 0u;
 }

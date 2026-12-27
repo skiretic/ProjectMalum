@@ -62,6 +62,7 @@ SOURCES = (
     ("mt6893_connsys.cpp", "-Oz"),
     ("mt6893_audio.cpp", "-Oz"),
     ("mt6893_audio_hw.cpp", "-Oz"),
+    ("mt6893_audio_test.cpp", "-Oz"),
     ("mt6893_usb.cpp", "-Oz"),
     ("mt6893_usb_dma.cpp", "-O2"),
     ("mt6893_display.cpp", "-O2"),

@@ -66,6 +66,9 @@ class TestMt6893Kext(unittest.TestCase):
     def test_audio_path_against_model(self) -> None:
         self.run_cpp("mt6893_audio_path_test.cpp")
 
+    def test_audio_steps(self) -> None:
+        self.run_cpp("mt6893_audio_steps_test.cpp")
+
     def test_speaker_tuning_is_the_known_one(self) -> None:
         """With MALUM_SPEAKER_TUNING=FILE also that the private file still is."""
         with tempfile.TemporaryDirectory() as td:

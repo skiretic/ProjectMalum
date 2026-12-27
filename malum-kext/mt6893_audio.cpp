@@ -10,6 +10,7 @@
 
 #include "mt6893_audio_hw.hpp"
 #include "mt6893_audio_policy.hpp"
+#include "mt6893_audio_test.hpp"
 #include "vma2_kpi.hpp"
 
 /* Not exported: build_mt6893_kext.py finds them in thread_policy_set(). */
@@ -651,6 +652,9 @@ bool register_service() noexcept {
         g_real = true;
     }
     g_cap = speaker_cap(wanted, kpi_PE_parse_boot_argn("malum_audio_cap", &wanted, sizeof(wanted)));
+    uint32_t number = 0u;
+    if (kpi_PE_parse_boot_argn("malum_audio_test", &number, sizeof(number)) && number != 0u)
+        return test::start(number, g_real, g_cap);
     IOService *resources = kpi_IOService_getResourceService();
     if (!resources || !make_classes()) {
         klog("[MT6893-AUDIO] IOAudioFamily does not fit\n");

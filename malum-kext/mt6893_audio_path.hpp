@@ -151,6 +151,7 @@ template <class Hw> class Path {
     bool failed() const noexcept { return failed_; }
     bool speaking() const noexcept { return speaking_; } /* the speakers' amplifiers are on */
     uint32_t level() const noexcept { return level_; }
+    jack::State plug() const noexcept { return plug_; } /* as last seen */
 
   private:
     bool set_codec_pins_off() noexcept {
@@ -203,7 +204,8 @@ template <class Hw> class Path {
         return true;
     }
     /* Anything but a clear "empty" keeps the speakers off. */
-    jack::State look() noexcept {
+    jack::State look() noexcept { return plug_ = see(); }
+    jack::State see() noexcept {
         if (hw_.jack_mode() == jack::Mode::Ignore) return jack::State::Empty;
         uint16_t value = 0u;
         if (!hw_.pmic_read(jack::kStateRegister, value)) return jack::State::Unknown;
@@ -369,6 +371,7 @@ template <class Hw> class Path {
     uint32_t bytes_ = 0u, level_ = 0u, last_ = 0u, still_ = 0u, empty_ticks_ = 0u, changes_ = 0u,
              forget_ = 0u, jack_lines_ = 0u;
     uint16_t jack_value_ = 0u;
+    jack::State plug_ = jack::State::Unknown;
     bool opened_ = false, speaking_ = false, running_ = false, codec_on_ = false, failed_ = false,
          jack_ready_ = false, jack_seen_ = false, unsteady_ = false;
 };

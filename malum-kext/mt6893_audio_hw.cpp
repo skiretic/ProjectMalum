@@ -231,6 +231,10 @@ bool headphones() noexcept {
     return !g_path.speaking();
 }
 
+jack::State plug() noexcept {
+    return g_path.plug();
+}
+
 void rest() noexcept {
     Turn turn;
     g_path.rest();

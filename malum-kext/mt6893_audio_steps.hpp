@@ -1,0 +1,316 @@
+#pragma once
+/* The hands-on audio test, malum_audio_test=N: plays and records through the driver itself, without CoreAudio, so that the
+ * small restore environment is enough. It says on the panel what to do and logs what it measured. What was heard, only the
+ * listener knows.
+ *
+ * `Out` is the real driver, a simulation (mt6893_audio_test.cpp) or the model in the host tests:
+ *   bool start(bool record);  bool tick(bool record);  void stop(bool record);  void rest();  void quiesce();
+ *   bool position(bool record, uint32_t &frame);
+ *   int32_t *ring(bool record);  void wrote(uint32_t first, uint32_t count);  void will_read(uint32_t first, uint32_t count);
+ *   jack::State plug();  uint64_t now_us();  void sleep_ms(uint32_t);
+ *   void show(const char *big, const char *big2);  void say(const char *format, ...) */
+
+#include "mt6893_audio_jack.hpp"
+#include "mt6893_audio_policy.hpp"
+
+namespace malum::mt6893_audio::test {
+
+enum class Do : uint8_t {
+    Off,  /* the stream and the codec */
+    Play, /* the tone, or silence with level 0 */
+    Coarse, /* the tone with only the top 8 bits of each word used: if the front end reads the word otherwise, silence */
+    Plug,     /* silence until the jack is as wanted, or the time is over */
+    PlugBeep, /* the same with short tones */
+    Cut,      /* the tone, and after a second the stop of a halt, which is for good: last */
+    Record,
+};
+inline constexpr uint8_t kLeft = 1u, kRight = 2u, kBoth = 3u;
+
+struct Step {
+    const char *big, *big2; /* capital letters and spaces: mt6893_guide_proto.hpp */
+    Do what;
+    uint8_t seconds;
+    uint8_t level = 0u; /* quarters of malum_audio_cap */
+    uint8_t side = kBoth;
+    jack::State want = jack::State::Unknown; /* Unknown: any */
+};
+
+inline constexpr auto kEmpty = jack::State::Empty, kPlugged = jack::State::Plugged;
+
+inline constexpr Step kJackEmpty[] = {
+    {"NOTHING IN", "THE JACK", Do::Plug, 30u, 0u, kBoth, kEmpty},
+    {"WAIT", "ONE MINUTE", Do::Play, 60u, 0u, kBoth, kEmpty},
+    {"PLUG IN", "ONE", Do::Plug, 20u, 0u, kBoth, kPlugged},
+    {"PULL OUT", "ONE", Do::Plug, 20u, 0u, kBoth, kEmpty},
+    {"PLUG IN", "TWO", Do::Plug, 20u, 0u, kBoth, kPlugged},
+    {"PULL OUT", "TWO", Do::Plug, 20u, 0u, kBoth, kEmpty},
+    {"PLUG IN", "THREE", Do::Plug, 20u, 0u, kBoth, kPlugged},
+    {"PULL OUT", "THREE", Do::Plug, 20u, 0u, kBoth, kEmpty},
+    {"PLUG IN", "FOUR", Do::Plug, 20u, 0u, kBoth, kPlugged},
+    {"PULL OUT", "FOUR", Do::Plug, 20u, 0u, kBoth, kEmpty},
+    {"PLUG IN", "FIVE", Do::Plug, 20u, 0u, kBoth, kPlugged},
+    {"PULL OUT", "FIVE", Do::Plug, 20u, 0u, kBoth, kEmpty},
+};
+inline constexpr Step kJackPlugged[] = {
+    {"LEAVE IT IN", "", Do::Play, 10u, 0u, kBoth, kPlugged},
+    {"PULL OUT", "ONE", Do::Plug, 20u, 0u, kBoth, kEmpty},
+    {"PLUG IN", "ONE", Do::Plug, 20u, 0u, kBoth, kPlugged},
+    {"PULL OUT", "TWO", Do::Plug, 20u, 0u, kBoth, kEmpty},
+    {"PLUG IN", "TWO", Do::Plug, 20u, 0u, kBoth, kPlugged},
+};
+/* The codec goes on and off, and every new kind of sound comes first, while nobody has them on. */
+inline constexpr Step kHeadphones[] = {
+    {"HEADPHONES IN", "NOT ON EARS", Do::Plug, 45u, 0u, kBoth, kPlugged},
+    {"ANY CLICK", "", Do::Off, 4u},
+    {"ANY CLICK", "NOT ON EARS", Do::Play, 4u, 0u, kBoth, kPlugged},
+    {"TONE A", "NOT ON EARS", Do::Coarse, 3u, 4u},
+    {"PAUSE", "", Do::Play, 2u},
+    {"TONE B", "NOT ON EARS", Do::Play, 3u, 1u},
+    {"PAUSE", "", Do::Play, 2u},
+    {"TONE C", "NOT ON EARS", Do::Play, 3u, 4u},
+    {"IF ALL QUIET", "PUT THEM ON", Do::Play, 20u},
+    {"LEFT", "", Do::Play, 3u, 4u, kLeft},
+    {"PAUSE", "", Do::Play, 2u},
+    {"RIGHT", "", Do::Play, 3u, 4u, kRight},
+    {"PAUSE", "", Do::Play, 2u},
+    {"BOTH", "", Do::Play, 3u, 4u},
+    {"TAKE THEM OFF", "", Do::Play, 12u},
+    {"TONE STOPS", "THEN SILENCE", Do::Cut, 5u, 4u},
+};
+inline constexpr Step kSpeakers[] = {
+    {"NOTHING IN", "THE JACK", Do::Plug, 30u, 0u, kBoth, kEmpty},
+    {"SILENCE", "ANY HISS", Do::Play, 5u, 0u, kBoth, kEmpty},
+    {"TONE A", "", Do::Play, 1u, 1u},
+    {"PAUSE", "", Do::Play, 3u},
+    {"TONE B", "", Do::Play, 1u, 2u},
+    {"PAUSE", "", Do::Play, 3u},
+    {"TONE C", "", Do::Play, 1u, 4u},
+    {"PAUSE", "", Do::Play, 3u},
+    {"LEFT", "", Do::Play, 1u, 4u, kLeft},
+    {"PAUSE", "", Do::Play, 3u},
+    {"RIGHT", "", Do::Play, 1u, 4u, kRight},
+    {"PAUSE", "", Do::Play, 3u},
+    {"PLUG IN", "NOT ON EARS", Do::PlugBeep, 30u, 2u, kBoth, kPlugged},
+    {"SPEAKERS", "MUST BE OFF", Do::PlugBeep, 6u, 2u},
+    {"PULL OUT", "", Do::PlugBeep, 30u, 2u, kBoth, kEmpty},
+    {"SPEAKERS", "ON AGAIN", Do::PlugBeep, 5u, 2u},
+    {"TONE STOPS", "THEN SILENCE", Do::Cut, 5u, 2u},
+};
+inline constexpr Step kMicrophone[] = {
+    {"BE QUIET", "", Do::Record, 6u},
+    {"TALK NOW", "", Do::Record, 10u},
+    {"BE QUIET", "AGAIN", Do::Record, 6u},
+};
+
+struct Script {
+    const Step *steps;
+    uint32_t count;
+};
+template <uint32_t N> constexpr Script script_of(const Step (&steps)[N]) noexcept {
+    return {steps, N};
+}
+inline constexpr Script kScripts[] = {script_of(kJackEmpty), script_of(kJackPlugged), script_of(kHeadphones),
+                                      script_of(kSpeakers), script_of(kMicrophone)};
+inline constexpr uint32_t kTests = sizeof(kScripts) / sizeof(kScripts[0]);
+
+inline constexpr const char *name_of(jack::State s) noexcept {
+    return s == jack::State::Empty ? "empty" : s == jack::State::Plugged ? "plugged" : "not clear";
+}
+
+/* One word of the ring: 480 Hz at `gain` of 65536, never above the driver's limit. */
+inline constexpr int32_t word(uint64_t frame, uint32_t gain, uint32_t cap, bool coarse) noexcept {
+    constexpr int32_t kUnused = 1 << (32u - kSampleBits), kCoarse = 1 << 24;
+    const int64_t full = static_cast<int64_t>(tone(frame)) * 10; /* tone() is at -20 dB */
+    const int32_t s = static_cast<int32_t>(full * static_cast<int64_t>(gain) / (int64_t{65536} * kUnused));
+    const int32_t v = limit_sample(s, cap) * kUnused;
+    return coarse ? v / kCoarse * kCoarse : v;
+}
+
+template <class Out> class Runner {
+  public:
+    Runner(Out &out, uint32_t cap) noexcept : out_(out), cap_(cap) {}
+
+    void run(Script script) noexcept {
+        uint32_t good = 0u;
+        for (uint32_t i = 0u; i < script.count && !dead_; ++i) {
+            const Step &s = script.steps[i];
+            out_.show(s.big, s.big2);
+            const bool ok = step(s, i + 1u);
+            if (ok) good |= 1u << i;
+        }
+        if (playing_) halt(false);
+        if (recording_) halt(true);
+        out_.rest();
+        for (uint32_t i = 0u; i < script.count; ++i)
+            if ((good >> i & 1u) == 0u)
+                out_.say("AUDIO TEST RESULT: step %u, %s %s: NOT OK\n", i + 1u, script.steps[i].big,
+                         script.steps[i].big2);
+        out_.say("AUDIO TEST RESULT: %u of %u steps ok\n", static_cast<uint32_t>(__builtin_popcount(good)),
+                 script.count);
+        out_.show("DONE", "");
+    }
+
+  private:
+    /* So far the ring is written ahead of the hardware: a line on the panel's console takes a while. */
+    static constexpr uint32_t kAheadMs = 150u, kAhead = kRateHz / 1000u * kAheadMs;
+    static constexpr uint32_t kDrainMs = 500u; /* longer than the ring and what is ahead */
+    static constexpr uint32_t kHoldMs = 1000u; /* the jack must stay as wanted for so long */
+
+    bool begin(bool record) noexcept {
+        bool &on = record ? recording_ : playing_;
+        if (on) return true;
+        int32_t *ring = out_.ring(record);
+        for (uint32_t i = 0u; i < 2u * kRingFrames; ++i)
+            ring[i] = 0;
+        out_.wrote(0u, kRingFrames);
+        gain_ = 0u;
+        on = out_.start(record);
+        if (!on) out_.say("AUDIO TEST: the stream does not start\n");
+        return on;
+    }
+    void halt(bool record) noexcept {
+        (record ? recording_ : playing_) = false;
+        out_.stop(record);
+    }
+
+    /* The ring from where it has been written to kAhead before the hardware. */
+    void fill(uint32_t at, uint32_t wanted, uint8_t side, bool coarse, bool away) noexcept {
+        constexpr uint32_t kBlock = kRateHz / 1000u;
+        int32_t *ring = out_.ring(false);
+        uint32_t ahead = (written_ + kRingFrames - at) % kRingFrames;
+        if (away || ahead > kAhead + kBlock) { /* it has overtaken: this thread was away */
+            ++late_;
+            written_ = (at + kLead) % kRingFrames;
+            ahead = kLead;
+        }
+        while (ahead < kAhead) {
+            if (gain_ == 0u) frame_ = 0u;            /* no click: from the sine's 0, */
+            const uint32_t change = cap_ / 50u + 1u; /* and over the whole range in 50 ms */
+            gain_ = gain_ < wanted ? (wanted - gain_ > change ? gain_ + change : wanted)
+                                   : (gain_ - wanted > change ? gain_ - change : wanted);
+            for (uint32_t i = 0u; i < kBlock; ++i, ++frame_) {
+                const int32_t v = word(frame_, gain_, cap_, coarse);
+                ring[2u * written_] = (side & kLeft) != 0u ? v : 0;
+                ring[2u * written_ + 1u] = (side & kRight) != 0u ? v : 0;
+                out_.wrote(written_, 1u);
+                written_ = (written_ + 1u) % kRingFrames;
+            }
+            ahead += kBlock;
+        }
+    }
+
+    void listen(uint32_t from, uint32_t to) noexcept {
+        const int32_t *ring = out_.ring(true);
+        for (; from != to; from = (from + 1u) % kRingFrames) {
+            out_.will_read(from, 1u);
+            const int32_t s = louder(ring[2u * from]) >> 8;
+            const uint32_t size = static_cast<uint32_t>(s < 0 ? -s : s);
+            if (size > peak_) peak_ = size;
+            sum_ += size;
+            if (++heard_ < kRateHz) continue;
+            /* of 8388607 */
+            out_.say("AUDIO TEST: heard in this second: peak %u, average %u\n", peak_,
+                     static_cast<uint32_t>(sum_ / heard_));
+            peak_ = heard_ = 0u;
+            sum_ = 0u;
+        }
+    }
+
+    bool fail(bool record, uint32_t after_ms) noexcept {
+        out_.say("AUDIO TEST: THE STREAM HAS FAILED after %u ms\n", after_ms);
+        halt(record);
+        dead_ = true;
+        return false;
+    }
+
+    bool step(const Step &s, uint32_t number) noexcept {
+        out_.say("AUDIO TEST step %u: %s %s\n", number, s.big, s.big2);
+        const uint64_t start = out_.now_us();
+        const uint32_t length_ms = s.seconds * 1000u;
+        if (s.what == Do::Off) {
+            if (playing_) halt(false);
+            out_.rest();
+            out_.sleep_ms(length_ms);
+            return true;
+        }
+        const bool record = s.what == Do::Record, waits = s.what == Do::Plug || s.what == Do::PlugBeep;
+        if (!begin(record)) {
+            dead_ = true;
+            return false;
+        }
+        const uint32_t level = static_cast<uint32_t>(static_cast<uint64_t>(cap_) * s.level / 4u);
+        const jack::State first = out_.plug();
+        jack::State last = first;
+        uint32_t changes = 0u, right_since = 0u, now_ms = 0u;
+        uint64_t frames = 0u;
+        bool right = false, done = false;
+        late_ = peak_ = heard_ = 0u;
+        sum_ = 0u;
+        /* The ring is silent now: see the end. Whatever happened to the position during the writing on the panel is over. */
+        const uint64_t running = out_.now_us();
+        now_ms = static_cast<uint32_t>((running - start) / 1000u);
+        if (!out_.position(record, seen_)) return fail(record, 0u);
+        written_ = (seen_ + kLead) % kRingFrames;
+        const auto pump = [&](uint32_t wanted) noexcept {
+            out_.sleep_ms(kTickMs);
+            const uint32_t before_ms = now_ms;
+            now_ms = static_cast<uint32_t>((out_.now_us() - start) / 1000u);
+            const bool away = now_ms - before_ms >= kAheadMs; /* the position may have gone round */
+            uint32_t at = 0u;
+            if (!out_.position(record, at) || !out_.tick(record)) return false;
+            frames += (at + kRingFrames - seen_) % kRingFrames;
+            if (record)
+                listen(seen_, at);
+            else
+                fill(at, wanted, s.side, s.what == Do::Coarse, away);
+            seen_ = at;
+            return true;
+        };
+        while (now_ms < length_ms && !done) {
+            const bool sounds = s.what != Do::PlugBeep || now_ms % 1000u < 250u;
+            if (!pump(sounds ? level : 0u)) return fail(record, now_ms);
+            if (record) continue;
+            const jack::State state = out_.plug();
+            if (state != last) {
+                ++changes;
+                out_.say("AUDIO TEST: the jack is %s after %u ms\n", name_of(state), now_ms);
+            }
+            last = state;
+            if (state != s.want) {
+                right = false;
+            } else if (!right) {
+                right = true;
+                right_since = now_ms;
+            }
+            done = waits && s.want != jack::State::Unknown && right && now_ms - right_since >= kHoldMs;
+            if (s.what == Do::Cut && now_ms >= 1000u) {
+                out_.quiesce();
+                out_.say("AUDIO TEST: cut while the tone plays\n");
+                playing_ = false;
+                dead_ = true;
+                out_.sleep_ms(4000u);
+                return true;
+            }
+        }
+        for (uint32_t end = now_ms + kDrainMs; level != 0u && now_ms < end;)
+            if (!pump(0u)) return fail(record, now_ms);
+        const uint32_t ran_ms = static_cast<uint32_t>((out_.now_us() - running) / 1000u);
+        out_.say("AUDIO TEST: %u frames in %u ms, late %u times; the jack: %s, %u changes\n",
+                 static_cast<uint32_t>(frames), ran_ms, late_, name_of(last), changes);
+        if (record || s.want == jack::State::Unknown) return late_ == 0u;
+        if (!right) {
+            out_.say("AUDIO TEST: MISSED, the jack should be %s\n", name_of(s.want));
+            return false;
+        }
+        return late_ == 0u && (waits || (changes == 0u && first == s.want));
+    }
+
+    static constexpr uint32_t kLead = kRateHz / 20u; /* the first new samples after the hardware's position */
+    Out &out_;
+    const uint32_t cap_;
+    uint64_t frame_ = 0u, sum_ = 0u;
+    uint32_t gain_ = 0u, seen_ = 0u, written_ = 0u, late_ = 0u, peak_ = 0u, heard_ = 0u;
+    bool playing_ = false, recording_ = false, dead_ = false;
+};
+
+} // namespace malum::mt6893_audio::test
