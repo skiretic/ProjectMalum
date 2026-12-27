@@ -32,11 +32,14 @@ TAKE(IOConnectUnmapMemory64); TAKE(IOServiceOpen); TAKE(IOServiceClose); TAKE(IO
 TAKE(IORegistryEntryGetRegistryEntryID); TAKE(IORegistryEntryCreateCFProperty);
 
 /* errors in the unified log, with the strings that it keeps private */
+#include <dlfcn.h>
 #include <os/log.h>
 #include <stdio.h>
 #include <string.h>
-static void print_log(const char *format, const uint8_t *b, uint32_t size) {
-    fprintf(stderr, "log: %s", format);
+static void print_log(const void *caller, const char *format, const uint8_t *b, uint32_t size) {
+    Dl_info i = {0};
+    dladdr(caller, &i);
+    fprintf(stderr, "log: [%s %s+%ld] %s", i.dli_fname && strrchr(i.dli_fname, '/') ? strrchr(i.dli_fname, '/') + 1 : "?", i.dli_sname ? i.dli_sname : "?", i.dli_saddr ? (long)((const char *)caller - (const char *)i.dli_saddr) : 0, format);
     for (uint32_t i = 0, at = 2; size >= 2 && i < b[1] && at + 2 <= size; i++) { /* items: type, bytes, value */
         const unsigned type = b[at] >> 4, n = b[at + 1];
         uint64_t v = 0;
@@ -48,7 +51,7 @@ static void print_log(const char *format, const uint8_t *b, uint32_t size) {
 }
 #define LOG(name) \
     static void my_##name(void *d, os_log_t l, os_log_type_t t, const char *f, uint8_t *b, uint32_t n) { \
-        if (t >= OS_LOG_TYPE_ERROR || strstr(f, "malum") || strstr(f, "encod")) print_log(f, b, n); \
+        if (t >= OS_LOG_TYPE_ERROR || strstr(f, "malum") || strstr(f, "encod")) print_log(__builtin_return_address(0), f, b, n); \
         name(d, l, t, f, b, n); } \
     TAKE(name)
 LOG(_os_log_impl); LOG(_os_log_error_impl); LOG(_os_log_fault_impl);

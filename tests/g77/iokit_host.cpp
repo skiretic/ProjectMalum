@@ -2,6 +2,7 @@
 #include "mfv9_private.h"
 #include "nir_exec.h"
 #include <IOKit/IOKitLib.h>
+#include <IOSurface/IOSurfaceRef.h>
 #include <cstring>
 
 using namespace g77;
@@ -45,9 +46,24 @@ bool HostMemory::allocate(u64 bytes, Pages &out) {
 void HostMemory::release(const Pages &p) {
     CHECK(!gpu_locked);
     Block *b = (Block *)p.object;
-    ::free(b->cpu);
+    if (b->surface) IOSurfaceUnlock((IOSurfaceRef)b->surface, 0, nullptr), CFRelease(b->surface);
+    else ::free(b->cpu);
     live_bytes -= b->bytes;
     blocks.erase(b->pa);
+}
+bool HostMemory::import(unsigned id, Pages &out) {
+    IOSurfaceRef s = coherent ? IOSurfaceLookup(id) : nullptr;
+    if (!s) return false;
+    IOSurfaceLock(s, 0, nullptr); // its memory stays where it is
+    auto b = std::make_unique<Block>();
+    b->surface = (void *)s;
+    b->bytes = IOSurfaceGetAllocSize(s) & ~(u64)PageMask;
+    b->cpu = (uint8_t *)IOSurfaceGetBaseAddress(s);
+    b->pa = next;
+    next += (b->bytes + (4u << 20)) & ~(u64)((2u << 20) - 1);
+    out = {b.get(), b->bytes, true};
+    blocks[b->pa] = std::move(b);
+    return true;
 }
 u64 HostMemory::segment(const Pages &p, u64 offset, u64 *bytes) {
     Block &b = *(Block *)p.object;
@@ -148,6 +164,15 @@ kern_return_t call(uint32_t method, const uint64_t *in, uint32_t nin, const void
         *nout = 3;
         return kIOReturnSuccess;
     }
+    case MALUM_IMPORT_SURFACE: {
+        Pages p;
+        if (!h.memory.import((unsigned)in[0], p)) return kIOReturnNotFound;
+        const Result r = h.service.adopt(p, Owner, handle, va);
+        if (r != Result::Ok) return h.memory.release(p), code(r);
+        out[0] = handle, out[1] = va, out[2] = p.bytes;
+        *nout = 3;
+        return kIOReturnSuccess;
+    }
     case MALUM_RELEASE_BUFFER: return code(h.service.destroy((u32)in[0], Owner));
     case MALUM_SYNC_BUFFER:
         if (nin == 4) return getenv("G77_OLD_KERNEL") ? kIOReturnBadArgument : kIOReturnNotFound;
@@ -186,6 +211,7 @@ kern_return_t call(uint32_t method, const uint64_t *in, uint32_t nin, const void
 } // namespace
 
 extern "C" {
+unsigned long host_jobs(void) { std::lock_guard l(host().lock); return host().service.status(0).submitted; }
 void host_coherent(void) { host().memory.coherent = true; }
 void mf_iokit_clean_lines(const void *at, size_t bytes) { host().memory.clean_here(at, bytes); }
 kern_return_t IOConnectCallMethod(mach_port_t, uint32_t m, const uint64_t *in, uint32_t nin, const void *is, size_t isn, uint64_t *out,

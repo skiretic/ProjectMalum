@@ -11,7 +11,7 @@
 #   device      compositor and frame as programs for a macOS whose kext runs with malum_gpu=7: for root, without display
 #   turn        the display driver's shader (malum-kext/mt6893_turn_shader.h) is what its source gives, and its job turns a picture right
 #   host        the plug-in itself, loaded into a program of this Mac, on the software Mali-G77: RenderBox draws with it as with
-#               this Mac's GPU. build/g77/host/renderbox MalumG77Metal.bundle [FOLDER]
+#               this Mac's GPU, and IconServices makes app icons. build/g77/host/renderbox MalumG77Metal.bundle [FOLDER]
 #   qemu        the software Mali-G77 as the GPU of a macOS in QEMU (tests/g77/qemu_gpu.cpp), without sanitizers
 # Without a name, all but the last three. Builds only; run them from build/g77. SAN= builds without sanitizers.
 # Needs build_valkyrie.sh first.
@@ -101,8 +101,8 @@ for t; do
       cc nir_exec "$T/nir_exec.c" -Wall -Wno-gnu-variable-sized-type-not-at-end -O3
       for f in "$T"/soft_gpu.cpp "$T"/iokit_host.cpp "$K"/g77_jm.cpp "$K"/g77_service.cpp; do cxx "$(basename "$f" .cpp)" "$f" "${D[@]}" -O3; done
       cc host_shim "$T/host_shim.c"
-      link libhostgpu.dylib -dynamiclib -install_name @rpath/libhostgpu.dylib $(objects host_shim "${GPU[@]}") "${LIBS[@]}" -framework IOKit -framework CoreFoundation
-      clang -arch arm64 -fno-objc-arc -g -w -o "$O/renderbox" "$T/renderbox.m" "$O/libhostgpu.dylib" -Wl,-rpath,"$O" -framework AppKit -framework Metal ) ;;
+      link libhostgpu.dylib -dynamiclib -install_name @rpath/libhostgpu.dylib $(objects host_shim "${GPU[@]}") "${LIBS[@]}" -framework IOKit -framework CoreFoundation -framework IOSurface
+      for f in renderbox icons; do clang -arch arm64 -fno-objc-arc -g -w -o "$O/$f" "$T/$f.m" "$O/libhostgpu.dylib" -Wl,-rpath,"$O" -framework AppKit -framework Metal; done ) ;;
   cache)
     cc mfv9_cache "$G/mfv9_cache.c" $SAN $WARN "-DMFV9_COMPILER_ID='\"$COMPILER\"'"; cc cache_test "$T/cache_test.c" $SAN $WARN
     link cache $(objects mfv9_cache cache_test) "${LIBS[@]}" ;;
@@ -112,32 +112,32 @@ for t; do
     "$O/turn_shader" "$O/turn_shader.h" > "$O/turn_shader.txt"
     cmp "$O/turn_shader.h" "$K/mt6893_turn_shader.h" || { echo "another shader: copy $O/turn_shader.h over the kept one if that is wanted"; [ -n "${G77_NEW_TURN:-}" ] && cp "$O/turn_shader.h" "$K/mt6893_turn_shader.h"; }
     simulator; cxx turn_test "$T/turn_test.cpp"
-    link turn $(objects turn_test "${GPU[@]}") "${LIBS[@]}" -framework IOKit -framework CoreFoundation ;;
+    link turn $(objects turn_test "${GPU[@]}") "${LIBS[@]}" -framework IOKit -framework CoreFoundation -framework IOSurface ;;
   health) cc health_test "$T/health_test.c" $SAN $WARN; link health $(objects health_test) ;;
   jm) cxx g77_jm "$K/g77_jm.cpp"; cxx jm_test "$T/jm_test.cpp"; link jm $(objects g77_jm jm_test) ;;
   service)
     simulator; cxx service_test "$T/service_test.cpp"
-    link service $(objects service_test "${GPU[@]}") "${LIBS[@]}" -framework IOKit -framework CoreFoundation ;;
+    link service $(objects service_test "${GPU[@]}") "${LIBS[@]}" -framework IOKit -framework CoreFoundation -framework IOSurface ;;
   compositor | frame)
     [ -n "$done_backend" ] || { backend; simulator; }; done_backend=1
     if [ $t = frame ]; then s="$T/frame.c"; else s="$ROOT/tests/graphics/test_mfws.c"; fi
     cc "test_$t" "$s" $SAN -w -DMALUM_G77_METAL -I"$ROOT/tests/graphics"
-    link $t $(objects "test_$t" "${BACKEND[@]}" "${GPU[@]}") "${LIBS[@]}" -framework IOKit -framework CoreFoundation ;;
+    link $t $(objects "test_$t" "${BACKEND[@]}" "${GPU[@]}") "${LIBS[@]}" -framework IOKit -framework CoreFoundation -framework IOSurface ;;
   kernels)
     [ -n "$done_backend" ] || { backend; simulator; }; done_backend=1
     air $SAN; cc test_mfcs "$ROOT/tests/graphics/test_mfcs.c" $SAN -w -DMALUM_G77_METAL -I"$ROOT/tests/graphics"
-    link kernels $(objects test_mfcs "${BACKEND[@]}" "${GPU[@]}" "${AIR[@]}") "${LIBS[@]}" "${AIR_LIBS[@]}" -framework IOKit -framework CoreFoundation ;;
+    link kernels $(objects test_mfcs "${BACKEND[@]}" "${GPU[@]}" "${AIR[@]}") "${LIBS[@]}" "${AIR_LIBS[@]}" -framework IOKit -framework CoreFoundation -framework IOSurface ;;
   air)
     [ -n "$done_backend" ] || { backend; simulator; }; done_backend=1
     air $SAN; cc air_test "$T/air_test.c" $SAN -w
-    link air_test $(objects air_test "${BACKEND[@]}" "${GPU[@]}" "${AIR[@]}") "${LIBS[@]}" "${AIR_LIBS[@]}" -framework IOKit -framework CoreFoundation
+    link air_test $(objects air_test "${BACKEND[@]}" "${GPU[@]}" "${AIR[@]}") "${LIBS[@]}" "${AIR_LIBS[@]}" -framework IOKit -framework CoreFoundation -framework IOSurface
     "$("$LLVM_CONFIG" --bindir)/llvm-as" "$ROOT/tests/graphics/air-unit/ushort_ids.ll" -o "$O/ushort_ids.bc"
     "$O/air_test" "$O/ushort_ids.bc" ushort_ids ;;
   device)
     ( SAN= ; backend; for f in frame compositor; do
       if [ $f = frame ]; then s="$T/frame.c"; else s="$ROOT/tests/graphics/test_mfws.c"; fi
       cc "test_$f" "$s" -w -DMALUM_G77_METAL -I"$ROOT/tests/graphics"
-      link "device-$f" $(objects "test_$f" "${BACKEND[@]}") "${LIBS[@]}" -framework IOKit -framework CoreFoundation
+      link "device-$f" $(objects "test_$f" "${BACKEND[@]}") "${LIBS[@]}" -framework IOKit -framework CoreFoundation -framework IOSurface
       codesign -f -s - "$O/device-$f"
     done ); done_backend= ;;
   *) echo "no test $t" >&2; exit 2 ;;

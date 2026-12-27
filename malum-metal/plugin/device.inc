@@ -90,6 +90,40 @@ static BOOL rv_g77_serves(const char *program, mach_port_t port) {
 }
 #endif
 
+/* Metal keeps a device's limits in a structure too, and IconRendering reads that one: with zeros in it, icons had no
+ * glass, highlights or shadows. Each field gets what this class answers for it. Its order is macOS 27.3's, so another
+ * type of the structure is left alone. */
+extern const char *method_getTypeEncoding(void *method);
+extern void *method_getImplementation(void *method);
+static void rv_fill_limits(id device) {
+    static const char kType[] =
+        "r^{?=IIIIIIIIIIIIIIIIIIIIIIIIIIffIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIQ}16@0:8";
+    static const char *const kFields[] = {
+        "maxFramebufferStorageBits", "linearTextureArrayAlignmentBytes", "linearTextureArrayAlignmentSlice",
+        "maxTileBuffers", "maxTileTextures", "maxTileSamplers", "maxTileInlineDataSize", "minTilePixels",
+        "maxColorAttachments", "maxVertexAttributes", "maxVertexBuffers", "maxVertexTextures", "maxVertexSamplers",
+        "maxVertexInlineDataSize", "maxInterpolants", "maxFragmentBuffers", "maxFragmentTextures",
+        "maxFragmentSamplers", "maxFragmentInlineDataSize", "maxComputeBuffers", "maxComputeTextures",
+        "maxComputeSamplers", "maxComputeInlineDataSize", "maxComputeLocalMemorySizes",
+        "maxTotalComputeThreadsPerThreadgroup", "maxComputeThreadgroupMemory", NULL /* line width */,
+        NULL /* point size */, "maxVisibilityQueryOffset", NULL /* no name */, "minConstantBufferAlignmentBytes",
+        "minBufferNoCopyAlignmentBytes", "maxTextureWidth1D", "maxTextureWidth2D", "maxTextureHeight2D",
+        "maxTextureWidth3D", "maxTextureHeight3D", "maxTextureDepth3D", "maxTextureDimensionCube", "maxTextureLayers",
+        "linearTextureAlignmentBytes", "iosurfaceTextureAlignmentBytes", "iosurfaceReadOnlyTextureAlignmentBytes",
+        "deviceLinearTextureAlignmentBytes", "deviceLinearReadOnlyTextureAlignmentBytes",
+        "maxFunctionConstantIndices", "maxComputeThreadgroupMemoryAlignmentBytes"};
+    const id base = (id)objc_getClass("_MTLDevice");
+    void *get = class_getInstanceMethod(base, sel_registerName("limits"));
+    const char *type = get ? method_getTypeEncoding(get) : NULL;
+    if (!type || strcmp(type, kType)) return;
+    uint32_t *to = ((uint32_t * (*)(id, SEL)) method_getImplementation(get))(device, sel_registerName("limits"));
+    for (size_t i = 0; to && i < sizeof(kFields) / sizeof(kFields[0]); ++i) {
+        const SEL name = kFields[i] ? sel_registerName(kFields[i]) : NULL;
+        void *mine = name ? class_getInstanceMethod((id)object_getClass(device), name) : NULL;
+        if (mine && mine != class_getInstanceMethod(base, name)) to[i] = (uint32_t)rv_msg_u(device, name, 0);
+    }
+}
+
 @implementation MalumV3DMTLDevice
 - (uint64_t)globalTraceObjectID {
     return (uint64_t)(uintptr_t)self;
@@ -157,6 +191,7 @@ static BOOL rv_g77_serves(const char *program, mach_port_t port) {
     }
     gDev.accelPort = port;
     gDev.conn = conn;
+    rv_fill_limits(self);
     IORegistryEntryGetRegistryEntryID(port, &gDev.registryID);
     gDev.ver = info.ver;
     gDev.iprev = info.iprev;
