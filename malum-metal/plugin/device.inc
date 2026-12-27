@@ -107,7 +107,7 @@ static id rv_addon_desktop_device(mach_port_t port) {
          * Do NOT call [self release] before [super init], as -[_MTLDevice dealloc] calls dispatch_release() on NULL ivars. */
         if (getenv("MALUM_NO_METAL_APP")) return nil;
     }
-#if defined(MALUM_RK3588_SW_METAL) || defined(MALUM_RK3588_MALI_METAL)
+#if defined(MALUM_CPU_METAL) || defined(MALUM_RK3588_MALI_METAL)
     gDev.useHwBo = 0;
 #else
     gDev.useHwBo = (!gDev.isWindowServer && !getenv("MALUM_CPU_ONLY")) ? 1 : 0;
@@ -199,10 +199,10 @@ static id rv_addon_desktop_device(mach_port_t port) {
 - (NSString *)vendorName { return [NSString stringWithUTF8String:"ARM"]; }
 - (NSString *)familyName { return [NSString stringWithUTF8String:"Mali-G610"]; }
 - (NSString *)productName { return [NSString stringWithUTF8String:"ARM Mali-G610 MP4 (RK3588 CSF)"]; }
-#elif defined(MALUM_RK3588_SW_METAL)
+#elif defined(MALUM_CPU_METAL)
 - (NSString *)vendorName { return [NSString stringWithUTF8String:"Project Malum"]; }
-- (NSString *)familyName { return [NSString stringWithUTF8String:"RK3588 Software"]; }
-- (NSString *)productName { return [NSString stringWithUTF8String:"RK3588 Software Metal (Mali-G610 bring-up)"]; }
+- (NSString *)familyName { return [NSString stringWithUTF8String:"Software Metal"]; }
+- (NSString *)productName { return [NSString stringWithUTF8String:"Software Metal (CPU)"]; }
 #else
 - (NSString *)vendorName { return [NSString stringWithUTF8String:"Broadcom"]; }
 - (NSString *)familyName { return [NSString stringWithUTF8String:"VideoCore VII"]; }
