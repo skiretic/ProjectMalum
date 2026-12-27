@@ -167,6 +167,7 @@ void run(void *) noexcept {
             else if (trusted(r, 3000u) && r.soc_mc < kDownMc && row > g.start[c])
                 ask(c, g.start[c]);
         }
+        note();
         kpi_IOSleep(200u);
     }
 }

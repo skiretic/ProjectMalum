@@ -77,8 +77,6 @@ inline constexpr int32_t kChipStopMc = 95000;  /* well before the safety layer p
 inline constexpr int32_t kBoardStopMc = 60000; /* the same, 70 */
 inline constexpr uint32_t kOldMs = 3000u;
 inline constexpr int32_t kLeastMv = 3500; /* the safety layer powers off at 3450, by the average */
-inline constexpr int32_t kMostMa =
-    3000; /* out of the battery; a careful guess until there are measurements */
 
 /* Null, or why the load has to end now. */
 inline constexpr const char *must_end(const mt6893_safety::Reading &r, uint32_t now_ms) noexcept {

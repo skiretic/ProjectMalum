@@ -450,7 +450,7 @@ static void driver() {
         if (g_now_us == 13900000u) CHECK(are(15u, 15u, 15u));
         return g_now_us < 16000000u;
     });
-    CHECK(are(6u, 10u, 11u));
+    CHECK(are(6u, 10u, 11u) && noted() == CORE_ROWS(6u, 10u, 11u, 1u));
 
     /* to_start_rows() from another thread right before or after each of the 27 writes on the way up. */
     for (int at = 1; at <= 27; ++at)
