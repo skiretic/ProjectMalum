@@ -51,6 +51,7 @@ class TestMt6893Kext(unittest.TestCase):
 
     def test_radio_against_model(self) -> None:
         self.run_cpp("mt6893_connsys_test.cpp")
+        self.run_cpp("mt6893_radio_start_test.cpp")
 
     def test_field_offsets_are_checked(self) -> None:
         nop, use = 0xD503201F, 0xF9403815

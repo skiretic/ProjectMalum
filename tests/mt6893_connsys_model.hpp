@@ -77,12 +77,13 @@ struct Chip {
         std::fprintf(stderr, "MODEL: %s at %#x\n", what, at);
     }
     bool owned() { return (regs[kWifiOwn] & 4) == 0; }
-    static bool engine(uint32_t at) { return (at >= kDma0 && at < 0x18028000) || at >= 0x18400000; }
+    virtual bool asleep() { return regs[kSleepStatus] & 0x20; }
+    static bool engine(uint32_t at) { return (at >= kDma0 && at < 0x18028000) || (at >= 0x18402000 && at < 0x18410000); }
     bool allowed(uint32_t at) {
         if (at < 0x18000000 || at > 0x18FFFFFF) return true;
         if (!on) return wrong("access while off", at), false;
         if (at >= 0x18060000 && at < 0x18070000) return true;
-        if (regs[kSleepStatus] & 0x20) return wrong("access while asleep", at), false;
+        if (asleep()) return wrong("access while asleep", at), false;
         if (engine(at) && !owned()) return wrong("access without ownership", at), false;
         return true;
     }
@@ -180,7 +181,9 @@ struct Chip {
         std::memcpy(&v, &memory[at - kDmaMemory], 4);
         return v;
     }
+    virtual void on_time() {}
     void step() {
+        on_time();
         if (scanning && now >= scan_ends) {
             scanning = false;
             if (crashes) events.push_back(event(0xF0, 0, Buffer(16, 'x')));
@@ -268,7 +271,8 @@ struct Chip {
         return b;
     }
 
-    void command(const Buffer &c) {
+    virtual ~Chip() = default;
+    virtual void command(const Buffer &c) {
         uint32_t word0, word1;
         std::memcpy(&word0, &c[0], 4);
         std::memcpy(&word1, &c[4], 4);

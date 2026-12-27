@@ -113,6 +113,8 @@ template <class Bus> class Rings {
         return disable();
     }
     bool running() const noexcept { return running_; }
+    /* The chip has lost its power: no more access. */
+    void forget() noexcept { running_ = false; }
 
     /* Send one buffer of the command ring: a command, or a management frame. False: the ring is full. */
     bool send_command(const void *data, uint32_t bytes) noexcept {

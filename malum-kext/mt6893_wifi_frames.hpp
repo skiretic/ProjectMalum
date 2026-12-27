@@ -49,6 +49,9 @@ enum class Command : uint8_t {
     CancelScan = 0x1B,
     Capability = 0x8A,
 };
+/* Before the main firmware runs, a loader answers. It has numbers of its own, and shorter event headers. */
+enum class LoaderCommand : uint8_t { Calibrate = 0x08, PatchDone = 0x40, FirmwareDone = 0x41 };
+enum class LoaderEvent : uint8_t { Result = 1, Calibrated = 5 };
 enum class EventId : uint8_t { ScanDone = 0x0D, Capability = 0xEC, Assert = 0xF0 };
 
 inline constexpr uint32_t kCommandHeader = 64u; /* send descriptor and command header */
@@ -69,9 +72,15 @@ inline uint32_t encode_command(uint8_t *out, Command id, bool set, uint8_t seque
     return total;
 }
 
+inline uint32_t encode_loader_command(uint8_t *out, LoaderCommand id, uint8_t sequence,
+                                      Bytes payload) noexcept {
+    return encode_command(out, static_cast<Command>(id), false, sequence, payload);
+}
+
 struct Event {
     uint8_t id, sequence; /* sequence 0: nobody asked for it */
     Bytes payload;
+    Bytes loader_payload; /* if it came from the loader */
 };
 
 struct Frame {
@@ -96,9 +105,11 @@ inline Received decode(Bytes in, Event &event, Frame &frame) noexcept {
     if (bytes < kFixed || bytes > in.count) return Received::Bad;
     if (type == 6u) return Received::Sent;
     if (type == 7u && flag == 0u) {
-        constexpr uint32_t kHeader = kFixed + 12u;
-        if (bytes < kHeader) return Received::Bad;
-        event = {in.data[kFixed + 4u], in.data[kFixed + 5u], {in.data + kHeader, bytes - kHeader}};
+        constexpr uint32_t kHeader = kFixed + 12u, kLoaderHeader = kFixed + 8u;
+        if (bytes < kLoaderHeader) return Received::Bad;
+        event = {
+            in.data[kFixed + 4u], in.data[kFixed + 5u], {}, {in.data + kLoaderHeader, bytes - kLoaderHeader}};
+        if (bytes > kHeader) event.payload = {in.data + kHeader, bytes - kHeader};
         return Received::Event;
     }
     /* 2: from the air. The others are frames that the firmware looked at first. */
