@@ -30,13 +30,23 @@ struct State {
 };
 State *g_state = nullptr;
 
+/* struct processor: the thread that runs when nothing else does. processor_start() makes it here if there is none. */
+void *idle_thread(void *processor) noexcept {
+    return *reinterpret_cast<void *const *>(static_cast<const char *>(processor) + 16);
+}
+
 /* On the asked core, in its interrupt. */
 void answer(void *arg) {
     auto *s = static_cast<State *>(arg);
     const int cpu = kpi_cpu_number();
     if (cpu < 0 || static_cast<uint32_t>(cpu) >= s->count) return;
     const uint32_t side = __atomic_load_n(&s->filling, __ATOMIC_ACQUIRE);
-    s->cores[side][cpu].add(kpi_proc_pid(kpi_current_proc()), kpi_thread_tid(kpi_current_thread()));
+    Core &core = s->cores[side][cpu];
+    void *const thread = kpi_current_thread(), *const processor = kpi_cpu_to_processor(cpu);
+    if (processor && thread == idle_thread(processor))
+        ++core.total;
+    else
+        core.add(kpi_proc_pid(kpi_current_proc()), kpi_thread_tid(thread));
     __atomic_store_n(&s->owes[cpu], 0u, __ATOMIC_RELEASE);
 }
 
@@ -83,12 +93,13 @@ void report(State &s, const Core *cores) noexcept {
     r.cores = s.count;
     read_ticks(s, r);
     const uint32_t n = add_up(cores, s.count, s.processes, kRoom);
-    uint32_t all = 0u, programs = 0u;
-    for (uint32_t i = 0u; i < s.count; ++i)
-        all += r.busy[i];
     for (uint32_t i = 0u; i < n; ++i) {
         const Share &p = s.processes[i];
-        programs += p.tenths;
+        if (p.key == 0u) {
+            r.kernel = p.tenths;
+            if (add_up(cores, s.count, s.threads, kRoom, 0) != 0u) r.kernel_thread = s.threads[0].tenths;
+            continue;
+        }
         char name[20] = {};
         const int pid = static_cast<int>(p.key);
         if (r.tops < kTop || r.window_server == 0u) kpi_proc_name(pid, name, sizeof(name) - 1);
@@ -96,6 +107,8 @@ void report(State &s, const Core *cores) noexcept {
             auto &top = r.top[r.tops++];
             mem_copy(top.name, name[0] ? name : "(ended)", name[0] ? sizeof(name) : sizeof("(ended)"));
             top.tenths = p.tenths;
+        } else {
+            r.others += p.tenths;
         }
         if (r.window_server == 0u && is_window_server(name)) {
             r.window_server = p.tenths;
@@ -105,7 +118,6 @@ void report(State &s, const Core *cores) noexcept {
                 ++r.busy_threads;
         }
     }
-    r.kernel = all > programs ? all - programs : 0u;
     const auto heat = mt6893_safety::last_reading();
     if (heat.soc_ok) {
         r.chip_mc = heat.soc_mc;

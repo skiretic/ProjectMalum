@@ -14,16 +14,21 @@ int main() {
         if (!ok) std::fprintf(stderr, "FAIL %s\n", what), ++failures;
     };
     auto cores = std::make_unique<Core[]>(3);
-    /* Core 0: half WindowServer (7) thread 70, half idle. Core 1: all of it, two threads. Core 2 was not asked. */
+    /* Core 0: half WindowServer (7) thread 70, half the kernel. Then the same again as idle. Core 1: all of it, two threads. Core 2 was not asked. */
     for (int i = 0; i < 1000; ++i) {
         cores[0].add(i % 2 ? 7 : 0, i % 2 ? 70 : 1);
         cores[1].add(7, i % 4 ? 71 : 70);
     }
     Share out[8];
-    check(add_up(cores.get(), 3, out, 8) == 1 && out[0].key == 7 && out[0].tenths == 1500, "by process");
+    check(add_up(cores.get(), 3, out, 8) == 2 && out[0].key == 7 && out[0].tenths == 1500 &&
+              out[1].key == 0 && out[1].tenths == 500,
+          "by process");
     check(add_up(cores.get(), 3, out, 8, 7) == 2 && out[0].tenths == 750 && out[1].tenths == 750,
           "by thread");
+    check(add_up(cores.get(), 3, out, 8, 0) == 1 && out[0].tenths == 500, "kernel threads");
     check(add_up(cores.get(), 3, out, 8, 9) == 0, "unknown process");
+    cores[0].total += 1000; /* idle */
+    check(add_up(cores.get(), 3, out, 8, 0) == 1 && out[0].tenths == 250, "idle");
     /* More threads than rows: the total still counts them. */
     auto full = std::make_unique<Core[]>(1);
     for (uint32_t i = 0; i < kRows * 2; ++i)
@@ -45,9 +50,11 @@ int main() {
     r.busy[0] = 1000;
     r.busy[1] = 55;
     r.kernel = 304;
+    r.kernel_thread = 100;
     std::strcpy(r.top[0].name, "Safari\n%s");
     r.top[0].tenths = 1204;
     r.tops = 1;
+    r.others = 21;
     r.window_server = 996;
     r.busiest_thread = 900;
     r.busy_threads = 1;
@@ -55,10 +62,10 @@ int main() {
     r.fan = 80;
     Text t;
     write(r, t);
-    check(!std::strcmp(
-              t.get(),
-              "t=90 cores 100 6; kernel 30, Safari?%s 120; WindowServer 100, its busiest thread 90 of 1; "
-              "chip 42 C, fan 80"),
+    check(!std::strcmp(t.get(),
+                       "t=90 cores 100 6; kernel 30 (one thread 10), Safari?%s 120, others 2; WindowServer "
+                       "100, its busiest thread 90 of 1; "
+                       "chip 42 C, fan 80"),
           t.get());
     Text cut;
     for (int i = 0; i < 100; ++i)
