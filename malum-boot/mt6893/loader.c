@@ -263,7 +263,7 @@ void loader_main(uint64_t base, uint64_t fdt) {
     if (el >> 2 != 1) stop("not at EL1");
     if (payload.magic != LOG_MAGIC || payload.count > 8) stop("no payload table");
 #ifdef XHCI_PA
-    halt_xhci(freq);
+    halt_usb(freq);
 #endif
     const uint64_t end = base + IMAGE_SIZE;
     for (uint64_t i = 0; i < payload.count; ++i) {
