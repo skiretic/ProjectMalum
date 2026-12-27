@@ -173,8 +173,9 @@ python3 -m unittest tests.test_mt6893_kext tests.test_mt6893_safety tests.test_m
 `pack.py` adds the device tree node `/arm-io/mt6893-msdc1` for the handheld only. Without it, as in QEMU, the driver stays off and
 touches no register. The kext leaves the first 16 KiB of its RW region to the ring of `el1_only.py --trace`.
 
-The microSD driver works on the device, read-only: 4-bit High Speed at 45.5 MHz, about 16 MB/s. Checksums of ranges from the
-first to the last block match Linux's, and macOS finds the card's partitions. Writes have not been tried on the device.
+The microSD driver works on the device: 4-bit High Speed at 45.5 MHz (now 48), about 16 MB/s for reads and 11 MB/s for writes. Checksums of
+ranges from the first to the last block match Linux's, and macOS finds the card's partitions. The write test has passed twice, and Linux
+found nothing changed outside its window in the parts of the card that were compared. The nested disk has not been used on the device yet.
 
 macOS shares the card with Linux. It gets one partition of the card, of type `E6A24632-D35E-4B1C-AB80-D920F695FDF8`, which holds a complete
 disk of its own: a GPT and APFS containers, in 4096-byte blocks. The driver shows macOS this nested disk and nothing else, so whatever
@@ -187,8 +188,8 @@ state or the DMA cannot be stopped. `malum_sd_write` together with `malum_sd_pow
 A reset can therefore only lose or tear requests that had not completed.
 
 An orderly Linux shutdown, which kexec runs, switches off the card's supplies and stops its clocks. The driver
-disables the I2C5 interrupt in the GIC (`mt6893_i2c.cpp`) and sets up the MSDC1, I2C5 and AP DMA clock gates, the MSDC1 clock source (MAINPLL / 12), the MT6360's LDO3 (3.3 V) and
-LDO5 (on/off only), every MSDC1 register it depends on, and the card itself. It relies on Linux for MAINPLL, the I2C5 clock source
+disables the I2C5 interrupt in the GIC (`mt6893_i2c.cpp`) and sets up the MSDC1, I2C5 and AP DMA clock gates, the MSDC1 clock source (MSDCPLL / 2, as in Linux; the PLL is started if Linux has stopped it), the MT6360's LDO3 (3.3 V) and
+LDO5 (on/off only), every MSDC1 register it depends on, and the card itself. It relies on Linux for MAINPLL, MSDCPLL's multiplier, the I2C5 clock source
 and bus timing, the function, pulls and drive strength of GPIO51 to 56 and the I2C5 pins, and LDO5's voltage.
 
 ### Gamepad, touchscreen and volume keys
