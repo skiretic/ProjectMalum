@@ -243,6 +243,7 @@ Give `pack.py` the `usb.json` from the build directory with `--usb`, or USB stay
 | `malum_sd` | `1` | `0` leaves the microSD slot alone. |
 | `malum_pad` | `0` | `1` turns on the built-in gamepad. |
 | `malum_touch` | `0` | `1` turns on the touchscreen as a digitizer, `2` as a mouse with absolute positions. |
+| `malum_gpu` | `0` | `1` prints the state of the Mali-G77's power and clocks, `2` to `6` bring it up step by step and test it (the steps are at the top of `mt6893_gpu.cpp`). Needs the device tree node of `pack.py --gpu`, which sets the argument too. Drawing stays on the CPU. |
 | `malum_buttons` | `0` | `1` turns on the volume keys. |
 | `malum_rotate` | `0` | How far the picture is turned against landscape, for the gamepad and the touchscreen: `90` is the panel's own portrait picture. |
 | `malum_pad_log`, `malum_touch_log`, `malum_buttons_log` | `0` | `1` prints what is pressed or touched, for tests. |
