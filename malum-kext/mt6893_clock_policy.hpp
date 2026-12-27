@@ -32,7 +32,7 @@ inline constexpr uint32_t kCurrentEveryMs = 1000u; /* the battery is read about 
 /* With malum_cpu_c: the big cores hold a temperature near a limit of their own, instead of all of them stopping at
  * kUpBelowMc. They share the die with the small ones and heat them, so they give way first, one cluster and one row at a
  * time, and the small ones only for their own sensors. Under Linux a limit of 90 C for the big cores pushed the small ones
- * from 2.0 to 1.3 GHz, for about the same work. From 85 C the table's voltages are not the right ones any more. */
+ * from 2.0 to 1.3 GHz, and took more current. From 85 C the table's voltages are not the right ones any more. */
 inline constexpr int32_t kLimitLeastMc = 80000, kLimitMostMc = 84000;
 inline constexpr int32_t kLimitStartRowsMc = 88000, kLimitSlowestMc = 92000;
 inline constexpr int32_t kLimitQuickMc = 2000; /* above the limit: with every reading */
