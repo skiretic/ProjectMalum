@@ -183,6 +183,16 @@ static double through(double hz, double size, double constant = 0) {
     }
     return top / size;
 }
+/* 12 dB more, and never past full scale. */
+static void microphone_level() {
+    for (int64_t s = INT32_MIN; s <= INT32_MAX; s += 65521) {
+        const int64_t wanted = std::clamp<int64_t>(s * 4, -int64_t(INT32_MAX), INT32_MAX);
+        CHECK(std::abs(louder(static_cast<int32_t>(s)) - wanted) <= 3);
+    }
+    CHECK(louder(0) == 0 && louder(INT32_MIN) == -INT32_MAX && louder(INT32_MAX) == INT32_MAX);
+    CHECK(louder(-256) == -1024 && louder(256) == 1024);
+}
+
 static void high_pass() {
     CHECK(std::abs(through(300, 1e6) - std::sqrt(0.5)) < 0.002);
     CHECK(through(30, 1e6) < 0.0102 && through(3000, 1e6) > 0.98 &&
@@ -222,6 +232,7 @@ int main() {
     loop_clock();
     played_once();
     high_pass();
+    microphone_level();
     average_limit();
     rt();
     gains();

@@ -3,6 +3,7 @@
 #include <stdint.h>
 
 #include "malum_platform.hpp"
+#include "mt6893_audio_capture.hpp"
 #include "mt6893_audio_hw.hpp"
 #include "mt6893_audio_path.hpp"
 #include "mt6893_i2c.hpp"
@@ -56,6 +57,7 @@ struct Kernel {
     bool amplifiers_off() noexcept { return mt6893_safety::amplifiers_off(200u, false); }
     const uint8_t *tuning() noexcept { return have_tuning ? settings : nullptr; }
     uint32_t word_mode() noexcept { return word; }
+    bool watch_jack() noexcept { return jack; }
     void wait_us(uint32_t us) noexcept {
         if (us >= 500u)
             kpi_IOSleep((us + 999u) / 1000u);
@@ -69,14 +71,24 @@ struct Kernel {
     bool have_tuning = false;
     bool muted = false; /* atomic, for good */
     uint32_t word = kDl1WordTop;
+    bool jack = true;
 };
 
 constinit Kernel g_kernel;
-constinit Path<Kernel> g_path(g_kernel);
+constinit Front<Kernel> g_front(g_kernel);
+constinit Path<Kernel> g_path(g_kernel, g_front);
+constinit Capture<Kernel> g_capture(g_kernel, g_front);
 uint32_t g_taken = 0u;
-bool g_open = false, g_ended = false; /* atomic: no start after the halt has begun */
-uint64_t g_ring = 0u;                 /* atomic, 0: not playing */
-uint32_t g_ring_bytes = 0u;
+bool g_open = false, g_microphone = false,
+     g_ended = false; /* the last atomic: no start after the halt has begun */
+struct Ring {
+    uint64_t phys = 0u; /* atomic, 0: not running */
+    uint32_t bytes = 0u;
+};
+Ring g_rings[2] = {};
+Ring &ring_of(Stream stream) noexcept {
+    return g_rings[static_cast<uint32_t>(stream)];
+}
 
 class Turn {
   public:
@@ -113,8 +125,8 @@ void take_tuning(IORegistryEntry *from) noexcept {
     kpi_OSObject_release(property);
 }
 
-void publish_ring() noexcept {
-    if (!g_path.running()) __atomic_store_n(&g_ring, 0u, __ATOMIC_RELEASE);
+void forget(Stream stream) noexcept {
+    __atomic_store_n(&ring_of(stream).phys, 0u, __ATOMIC_RELEASE);
 }
 
 } // namespace
@@ -133,6 +145,8 @@ bool open() noexcept {
     uint32_t word = 1u;
     if (kpi_PE_parse_boot_argn("malum_audio_word", &word, sizeof(word)) && word == 2u)
         g_kernel.word = kDl1Word32;
+    uint32_t jack = 1u;
+    if (kpi_PE_parse_boot_argn("malum_audio_jack", &jack, sizeof(jack)) && jack == 0u) g_kernel.jack = false;
     for (uint32_t i = 0u; i < kBlocks; ++i)
         if (!g_kernel.regs[i].map(kBlockInfo[i].phys, kBlockInfo[i].bytes)) {
             klog("[MT6893-AUDIO] could not map %#llx\n", kBlockInfo[i].phys);
@@ -140,37 +154,56 @@ bool open() noexcept {
         }
     Turn turn;
     g_open = g_path.open();
-    return g_open;
-}
-
-bool start(uint64_t phys, uint32_t bytes) noexcept {
-    Turn turn;
-    if (!g_open || __atomic_load_n(&g_ended, __ATOMIC_ACQUIRE) || !g_path.start(phys, bytes)) return false;
-    g_ring_bytes = bytes;
-    __atomic_store_n(&g_ring, phys, __ATOMIC_RELEASE);
+    if (!g_open) return false;
+    g_microphone = g_capture.open(); /* playing goes on without it */
+    if (const Link &link = g_capture.link(); link.measured)
+        klog("[MT6893-AUDIO] the microphone's lanes: phases %u and %u, counts %u and %u\n", link.phase[0],
+             link.phase[1], link.count[0], link.count[1]);
     return true;
 }
 
-bool position(uint32_t &at) noexcept {
-    const uint64_t ring = __atomic_load_n(&g_ring, __ATOMIC_ACQUIRE);
-    if (ring == 0u) return false;
-    const uint32_t offset = g_kernel.read(Block::Afe, kDl1Position) - static_cast<uint32_t>(ring);
-    if (offset >= g_ring_bytes) return false;
+bool has_microphone() noexcept {
+    return g_microphone;
+}
+
+bool start(Stream stream, uint64_t phys, uint32_t bytes) noexcept {
+    Turn turn;
+    if (!g_open || __atomic_load_n(&g_ended, __ATOMIC_ACQUIRE)) return false;
+    if (stream == Stream::Speakers ? !g_path.start(phys, bytes) : !g_capture.start(phys, bytes)) return false;
+    ring_of(stream).bytes = bytes;
+    __atomic_store_n(&ring_of(stream).phys, phys, __ATOMIC_RELEASE);
+    return true;
+}
+
+bool position(Stream stream, uint32_t &at) noexcept {
+    const Ring &ring = ring_of(stream);
+    const uint64_t phys = __atomic_load_n(&ring.phys, __ATOMIC_ACQUIRE);
+    if (phys == 0u) return false;
+    const uint32_t reg = stream == Stream::Speakers ? kDl1Position : kVul12Position;
+    const uint32_t offset = g_kernel.read(Block::Afe, reg) - static_cast<uint32_t>(phys);
+    if (offset >= ring.bytes) return false;
     at = offset;
     return true;
 }
 
-bool tick() noexcept {
+bool tick(Stream stream) noexcept {
     Turn turn;
-    const bool good = g_path.tick();
-    publish_ring();
+    const bool good = stream == Stream::Speakers ? g_path.tick() : g_capture.tick();
+    if (!good) forget(stream);
     return good;
 }
 
-void stop() noexcept {
+void stop(Stream stream) noexcept {
     Turn turn;
-    g_path.stop();
-    __atomic_store_n(&g_ring, 0u, __ATOMIC_RELEASE); /* last: until here mute() may be needed */
+    if (stream == Stream::Speakers)
+        g_path.stop();
+    else
+        g_capture.stop();
+    forget(stream); /* last: until here mute() may be needed */
+}
+
+bool headphones() noexcept {
+    return !g_path.speaking();
 }
 
 void rest() noexcept {
@@ -184,14 +217,17 @@ bool quiesce(uint32_t wait_ms) noexcept {
     Turn turn(wait_ms);
     if (!turn) return false;
     g_path.quick_stop();
-    __atomic_store_n(&g_ring, 0u, __ATOMIC_RELEASE);
+    g_capture.quick_stop();
+    forget(Stream::Speakers);
+    forget(Stream::Microphone);
     return true;
 }
 
 void mute() noexcept {
     __atomic_store_n(&g_kernel.muted, true, __ATOMIC_RELEASE);
     /* Without a ring the front end may be without a clock, and there is nothing to be heard. */
-    if (__atomic_load_n(&g_ring, __ATOMIC_ACQUIRE) != 0u) g_kernel.write(Block::Afe, kGain, 0u);
+    if (__atomic_load_n(&ring_of(Stream::Speakers).phys, __ATOMIC_ACQUIRE) != 0u)
+        g_kernel.write(Block::Afe, kGain, 0u);
 }
 
 } // namespace malum::mt6893_audio::hw

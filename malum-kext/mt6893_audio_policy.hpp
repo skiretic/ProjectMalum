@@ -184,6 +184,14 @@ class AverageLimit {
     uint32_t factor_ = kFull;
 };
 
+/* A sample of the real microphone, of the 32 bits in the ring. Speech arrives at -30 to -37 dBFS after the preamp, so 12 dB
+ * more. The first tenth of a second is the microphone's supply coming up, not sound. */
+inline constexpr uint32_t kMicrophoneSettleFrames = kRateHz / 10u;
+inline constexpr int32_t louder(int32_t s) noexcept {
+    constexpr int32_t kTop = INT32_MAX / 4;
+    return s > kTop ? INT32_MAX : s < -kTop ? -INT32_MAX : s * 4;
+}
+
 /* The microphone of the simulation: a 480 Hz sine at -20 dBFS. Its period of 100 frames does not divide the ring, so
  * old samples that are read again show as a jump. */
 inline constexpr uint32_t kTonePeriod = 100u;

@@ -137,6 +137,15 @@ uint32_t read(uint64_t pa) {
         const bool asked = (reg(safety::kAuxadcPhys + 4u) & 1u) != 0u;
         return asked && !g_adc_dead ? static_cast<uint32_t>(g_board_raw) | 1u << 12 : 0u;
     }
+    if (pa == kAfe + 0x384u) { /* where VUL12 writes */
+        const bool runs = (reg(kAfe + 0x10u) & 0x80000001u) == 0x80000001u && (reg(kAfe) & 0x01000004u) == 0u;
+        const uint32_t start = reg(kAfe + 0x37Cu), size = reg(kAfe + 0x38Cu) + 1u - start;
+        return runs ? start + static_cast<uint32_t>(g_now_us * 48u / 125u / 64u * 64u % size) : 0u;
+    }
+    if (pa == 0x10000330u) { /* the link's phases */
+        const uint32_t phase = g_pmic[0x23E4u] & 0x7Fu;
+        return (reg(0x1000032Cu) & 1u) != 0u ? 0x30000033u + (phase >= 2u ? 0x11u : 0u) : 0u;
+    }
     if (pa == kAfe + 0x5Cu) { /* where DL1 reads */
         const uint32_t start = reg(kAfe + 0x54u), size = reg(kAfe + 0x64u) + 1u - start;
         const bool runs = (reg(kAfe + 0x10u) & 0x11u) == 0x11u && (reg(kAfe) & 0x06000004u) == 0u;
@@ -649,60 +658,84 @@ static void audio_driver() {
         model::reg(0x10006000u + 0x16Cu) = model::reg(0x10006000u + 0x170u) = 1u << 21;
         hw::g_kernel.have_tuning = hw::g_kernel.muted = false;
         hw::g_kernel.word = mt6893_audio::kDl1WordTop;
-        std::destroy_at(&hw::g_path);
-        std::construct_at(&hw::g_path, hw::g_kernel);
+        std::construct_at(&hw::g_front, hw::g_kernel);
+        std::construct_at(&hw::g_path, hw::g_kernel, hw::g_front);
+        std::construct_at(&hw::g_capture, hw::g_kernel, hw::g_front);
+        hw::g_kernel.jack = true;
+        model::g_pmic[0x26BCu] = 0x00C0u; /* the jack is empty */
         hw::g_taken = 0u;
-        hw::g_open = hw::g_ended = false;
-        hw::g_ring = 0u;
+        hw::g_open = hw::g_microphone = hw::g_ended = false;
+        hw::g_rings[0] = hw::g_rings[1] = {};
         g_tuning_property = &property;
         CHECK(!model::run(1u));
     };
     const auto off = [&] { return model::g_chip[left] == 0u && model::g_chip[right] == 0u; };
     constexpr uint32_t kRing = 98304u;
-    constexpr uint64_t kPhys = 0x150000000ull;
+    constexpr uint64_t kPhys = 0x150000000ull, kPhysIn = 0x150100000ull;
+    constexpr auto kOut = hw::Stream::Speakers, kIn = hw::Stream::Microphone;
     uint32_t at = 0u;
 
     fresh();
-    CHECK(hw::open() && !hw::position(at) && off());
-    CHECK(hw::start(kPhys, kRing) && hw::position(at) && at < kRing);
+    CHECK(hw::open() && !hw::position(kOut, at) && off());
+    CHECK(hw::start(kOut, kPhys, kRing) && hw::position(kOut, at) && at < kRing);
     CHECK(model::g_chip[left] == 7u && model::g_chip[right] == 7u);
     for (int i = 0; i < 20; ++i) {
         kpi_IOSleep(10u);
-        CHECK(hw::tick());
+        CHECK(hw::tick(kOut));
     }
     CHECK(model::reg(model::kAfe + 0x10Cu) == 8000u << 16 && (model::g_pmic[0x260Cu] & 31u) == 18u);
-    hw::stop();
-    CHECK(off() && !hw::position(at) && model::reg(model::kAfe + 0x10Cu) == 0u);
+    hw::stop(kOut);
+    CHECK(off() && !hw::position(kOut, at) && model::reg(model::kAfe + 0x10Cu) == 0u);
     hw::rest();
     CHECK(model::g_pmic[0x2588u] == 0x3000u);
-    /* A halt while it plays: off for good, and no DMA. */
-    CHECK(hw::start(kPhys, kRing));
+    /* The microphone, alone and beside the speakers. */
+    CHECK(hw::has_microphone() && logged("phases 1 and 1, counts 3 and 3"));
+    CHECK(hw::start(kIn, kPhysIn, kRing) && hw::position(kIn, at) && !hw::position(kOut, at) && off());
+    CHECK((model::g_pmic[0x2508u] & 0x77C7u) == 0x5443u);
+    CHECK(hw::start(kOut, kPhys, kRing) && hw::position(kOut, at) && !off());
+    for (int i = 0; i < 10; ++i) {
+        kpi_IOSleep(10u);
+        CHECK(hw::tick(kOut) && hw::tick(kIn));
+    }
+    hw::stop(kIn);
+    CHECK(!hw::position(kIn, at) && (model::g_pmic[0x2508u] & 0x1007u) == 0u && model::g_pmic[0x2526u] == 0u);
+    kpi_IOSleep(10u);
+    CHECK(hw::tick(kOut) && !hw::headphones() && !off());
+    /* Headphones: the speakers are off with the next tick. */
+    model::g_pmic[0x26BCu] = 0u;
+    kpi_IOSleep(10u);
+    CHECK(hw::tick(kOut) && hw::headphones() && off() && logged("headphones: the speakers are off"));
+    hw::stop(kOut);
+    /* A halt while it plays and records: off for good, and no DMA. */
+    model::g_pmic[0x26BCu] = 0x00C0u;
+    CHECK(hw::start(kOut, kPhys, kRing) && hw::start(kIn, kPhysIn, kRing) && !off());
     mt6893_shutdown::stop_devices();
-    CHECK(off() && !hw::position(at) && (model::reg(model::kAfe + 0x10u) & 0x10u) == 0u);
-    CHECK(!hw::start(kPhys, kRing) && off());
+    CHECK(off() && !hw::position(kOut, at) && !hw::position(kIn, at) &&
+          (model::reg(model::kAfe + 0x10u) & 0x80000010u) == 0u);
+    CHECK(!hw::start(kOut, kPhys, kRing) && !hw::start(kIn, kPhysIn, kRing) && off());
     /* A panic: no thread runs any more, only this. Also in the middle of a tick on another core. */
     fresh();
     malum_mt6893_halt_restart(7u);
     CHECK(model::reg(model::kAfe + 0x10Cu) == 0u && hw::g_kernel.muted);
     fresh();
-    CHECK(hw::open() && hw::start(kPhys, kRing) && hw::tick() && hw::tick());
+    CHECK(hw::open() && hw::start(kOut, kPhys, kRing) && hw::tick(kOut) && hw::tick(kOut));
     malum_mt6893_halt_restart(6u);
     CHECK(model::reg(model::kAfe + 0x10Cu) != 0u);
     malum_mt6893_halt_restart(7u);
     CHECK(model::reg(model::kAfe + 0x10Cu) == 0u);
-    CHECK(!hw::tick() && model::reg(model::kAfe + 0x10Cu) == 0u && off());
-    CHECK(!hw::start(kPhys, kRing) || (hw::tick(), model::reg(model::kAfe + 0x10Cu) == 0u));
+    CHECK(!hw::tick(kOut) && model::reg(model::kAfe + 0x10Cu) == 0u && off());
+    CHECK(!hw::start(kOut, kPhys, kRing) || (hw::tick(kOut), model::reg(model::kAfe + 0x10Cu) == 0u));
     /* An emergency, long before the halt: the next start fails. */
     fresh("malum_audio_word=2");
-    CHECK(hw::open() && hw::start(kPhys, kRing) && (model::reg(model::kAfe + 0x4Cu) & 0x13u) == 2u);
+    CHECK(hw::open() && hw::start(kOut, kPhys, kRing) && (model::reg(model::kAfe + 0x4Cu) & 0x13u) == 2u);
     CHECK(safety::amplifiers_off(200u, true) && off());
-    hw::stop();
-    CHECK(!hw::start(kPhys, kRing) && off() && logged("an amplifier did not take its settings"));
+    hw::stop(kOut);
+    CHECK(!hw::start(kOut, kPhys, kRing) && off() && logged("an amplifier did not take its settings"));
     /* The bus is held by somebody for good: no waiting for ever, no sound. */
     fresh();
     CHECK(hw::open());
     mt6893_i2c::g_state.bus[2].taken = 1u;
-    CHECK(!hw::start(kPhys, kRing) && off());
+    CHECK(!hw::start(kOut, kPhys, kRing) && off());
     /* The driver hangs in the middle: a halt does not. */
     fresh();
     CHECK(hw::open());
@@ -714,7 +747,7 @@ static void audio_driver() {
     for (const std::string *given : {&wrong, &little, static_cast<const std::string *>(nullptr)}) {
         fresh();
         g_tuning_property = given;
-        CHECK(!hw::open() && !hw::start(kPhys, kRing) && off() && model::reg(model::kAfe) == 0u);
+        CHECK(!hw::open() && !hw::start(kOut, kPhys, kRing) && off() && model::reg(model::kAfe) == 0u);
     }
     fresh();
     safety::g = {};

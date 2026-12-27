@@ -1,5 +1,5 @@
 #pragma once
-/* Registers of the MT6893's audio front end (AFE) for playback, with the clocks, the power domain and the pins that belong
+/* Registers of the MT6893's audio front end (AFE), with the clocks, the power domain and the pins that belong
  * to it, and the limits of what may be written to the AFE. Without anything of the kernel. */
 
 #include <stdint.h>
@@ -37,6 +37,32 @@ inline constexpr uint32_t kGain = 0x10Cu;               /* bits 31:16, 65536 wou
 inline constexpr uint32_t kAdda = 0x124u, kPredistortion1 = 0x260u, kPredistortion2 = 0x264u;
 inline constexpr uint32_t kModulator = 0xC50u, kModulatorRestart = 0xC74u;
 inline constexpr uint32_t kModulatorMask = 1u << 28 | 0x3Fu, kModulatorValue = 0x1Du;
+/* Recording: ADDA left -> O21, O22 -> VUL12 -> memory. The one microphone is on both channels. */
+inline constexpr uint32_t kGateUplink = 1u << 24, kVul12On = 1u << 31;
+inline constexpr uint32_t kVul12Format = 0x374u,
+                          kVul12FormatMask = 0x0F000913u; /* as DL1's; bit 11: four channels */
+inline constexpr uint32_t kVul12StartHigh = 0x378u, kVul12Start = 0x37Cu, kVul12EndHigh = 0x388u,
+                          kVul12End = 0x38Cu, kVul12Position = 0x384u;
+inline constexpr uint32_t kO21Sources = 0x470u, kO22Sources = 0x474u, kFromMicrophone = 1u << 3;
+inline constexpr uint32_t kUplink = 0x114u, kUplinkValue = 0x00060400u; /* 48 kHz, filter on, off */
+inline constexpr uint32_t kDigitalMicrophone1 = 0x120u, kDigitalMicrophone2 = 0xE20u; /* bit 0 */
+struct AfeWrite {
+    uint32_t reg, value;
+};
+inline constexpr AfeWrite kUplinkFilter[] = {/* high-pass, 35 Hz */
+                                             {0x290u, 0u},
+                                             {0x294u, 0x00003FB8u},
+                                             {0x298u, 0x3FB80000u},
+                                             {0x29Cu, 0x3FB80000u},
+                                             {0x2A0u, 0x0000C048u}};
+/* The link's receiver: FIFO, protocol, and how the two lanes are aligned (mt6893_audio_capture.hpp measures it). */
+inline constexpr uint32_t kReceiver = 0xE40u, kReceiverOff = 0x38u, kReceiverOn = 0x39u;
+inline constexpr uint32_t kLink = 0xE00u, kLinkProtocol2 = 0x00010000u, kLinkCalibrated = 1u << 31;
+inline constexpr uint32_t kLinkDelay = 0xE28u, kLinkDelayMask = 0xF100u;
+inline constexpr uint32_t kPhaseMeter = 0x32Cu, kPhaseCounts = 0x330u; /* topckgen */
+inline constexpr uint32_t kPhaseMeterSetup = 4u, kPhaseMeterRun = 1u, kPhaseLane0 = 1u << 28,
+                          kPhaseLane1 = 1u << 29;
+
 inline constexpr uint32_t kAfeState = 0x2ECu, kIrqEnable = 0x3A0u, kIrqClear = 0x3A8u;
 
 /* The hard limit of the sound, behind all software: it also holds for a buffer that repeats. The field's usual value is
@@ -62,7 +88,19 @@ inline constexpr bool afe_write_allowed(uint32_t reg, uint32_t value) noexcept {
         return value == 0u;
     case kDl1StartHigh:
     case kDl1EndHigh:
+    case kVul12StartHigh:
+    case kVul12EndHigh:
         return value < 4u;
+    case kO21Sources:
+    case kO22Sources:
+        return value == kFromMicrophone;
+    case kUplink:
+        return value == kUplinkValue || value == (kUplinkValue | 1u);
+    case kLink:
+        return (value & ~kLinkCalibrated) == kLinkProtocol2;
+    case kDigitalMicrophone1:
+    case kDigitalMicrophone2:
+        return (value & 1u) == 0u;
     case kAfeGates:
     case kAfeStreams:
     case kAllConnections24:
@@ -75,8 +113,15 @@ inline constexpr bool afe_write_allowed(uint32_t reg, uint32_t value) noexcept {
     case kModulator:
     case kModulatorRestart:
     case kIrqClear:
+    case kVul12Format:
+    case kVul12Start:
+    case kVul12End:
+    case kReceiver:
+    case kLinkDelay:
         return true;
     default:
+        for (const AfeWrite &w : kUplinkFilter)
+            if (w.reg == reg) return value == w.value;
         return false;
     }
 }
@@ -102,12 +147,15 @@ inline constexpr uint32_t kDomainControl = 0x354u;
 inline constexpr uint32_t kDomainMemoryOff = 1u << 8, kDomainMemoryState = 1u << 12;
 inline constexpr uint32_t kBusProtection = 0x724u, kAudioProtected = 1u << 4;
 
-/* Pins 214 to 217 of the link to the power chip: clock, sync, two lanes. Function 1; set and clear registers at +4, +8. */
+/* Pins 214 to 219 of the link to the power chip: clock, sync, two lanes out, two lanes in. Function 1; set and clear
+ * registers at +4, +8. `pull_bits`: which of them are pulled down while they are off. */
 struct Pins {
-    uint32_t mode_reg, mode_mask, mode_value, direction_bits, pad_bits;
+    uint32_t mode_reg, mode_mask, mode_value, direction_bits, pad_bits, pull_bits;
 };
-inline constexpr Pins kClockPins = {0x4A0u, 0xFFu << 24, 0x11u << 24, 3u << 22, 1u << 0 | 1u << 9};
-inline constexpr Pins kDataPins = {0x4B0u, 0xFFu, 0x11u, 3u << 24, 1u << 4 | 1u << 5};
+inline constexpr Pins kClockPins = {0x4A0u,   0xFFu << 24,       0x11u << 24,
+                                    3u << 22, 1u << 0 | 1u << 9, 1u << 0 | 1u << 9};
+inline constexpr Pins kDataPins = {0x4B0u, 0xFFu, 0x11u, 3u << 24, 1u << 4 | 1u << 5, 1u << 4 | 1u << 5};
+inline constexpr Pins kMicrophonePins = {0x4B0u, 0xFF00u, 0x1100u, 3u << 26, 1u << 1 | 1u << 2, 1u << 1};
 inline constexpr uint32_t kPinSet = 4u, kPinClear = 8u, kPinDirection = 0x060u;
 inline constexpr uint32_t kPadInput = 0x050u, kPadDown = 0x070u, kPadUp = 0x090u, kPadSchmitt = 0x0F0u;
 

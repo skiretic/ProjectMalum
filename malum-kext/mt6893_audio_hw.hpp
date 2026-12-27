@@ -1,21 +1,27 @@
 #pragma once
-/* The real speakers of the MT6893 (mt6893_audio_hw.cpp). One caller at a time, from a thread that may sleep, except where
+/* The real speakers, headphones and microphone of the MT6893 (mt6893_audio_hw.cpp). One caller at a time, from a thread that may sleep, except where
  * noted. */
 
 #include <stdint.h>
 
 namespace malum::mt6893_audio::hw {
 
+enum class Stream : uint32_t { Speakers, Microphone };
+
 /* Once, before the audio device is made: everything off, whatever Linux left. False: no real audio, the reason is logged. */
 bool open() noexcept;
-/* Plays the silent ring from its start. Takes about 60 ms, or 10 if the last stop was less than rest() ago. */
-bool start(uint64_t phys, uint32_t bytes) noexcept;
+bool has_microphone() noexcept; /* after open() */
+/* Plays the silent ring from its start, or records into it, 8 bytes a frame. Playing takes about 60 ms to start, or 10 if the
+ * last stop was less than rest() ago, recording 10. */
+bool start(Stream stream, uint64_t phys, uint32_t bytes) noexcept;
 /* Byte offset in the ring. May be called at any time and from any thread. */
-bool position(uint32_t &at) noexcept;
-/* Every 10 ms while it plays. False: it has failed, and the speakers are off. */
-bool tick() noexcept;
-void stop() noexcept;
-/* Powers the codec down, some seconds after stop(). */
+bool position(Stream stream, uint32_t &at) noexcept;
+/* Every 10 ms while it runs. False: it has failed and is off. */
+bool tick(Stream stream) noexcept;
+void stop(Stream stream) noexcept;
+/* The sound goes to the headphones, or nowhere: the speakers are off. */
+bool headphones() noexcept;
+/* Powers the playing half of the codec down, some seconds after stop(). */
 void rest() noexcept;
 /* In a panic: the gain field to 0, so that a ring that repeats is not heard. One register write, from any context. */
 void mute() noexcept;

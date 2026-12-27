@@ -6,7 +6,8 @@
  *
  * The amplifiers do not watch the speakers, and the usual settings of this path make them rattle. So the order matters:
  * the amplifiers are the last thing that goes on, after everything before them has been read back, and the first that
- * goes off. Any error ends with them off, and they stay off until the next start.
+ * goes off. Any error ends with them off, and they stay off until the next start. They are also off while something is
+ * plugged into the jack, and whenever that is not known.
  *
  * `Hw` is the kernel (mt6893_audio_hw.cpp) or the model in tests/mt6893_audio_path_test.cpp:
  *   uint32_t read(Block, uint32_t);  void write(Block, uint32_t, uint32_t);
@@ -16,34 +17,36 @@
  *   const uint8_t *tuning();         kTuningPairs pairs, or null
  *   class Hw::Amplifier(Hw &, address): bool read(reg, uint8_t &), write(reg, value); holds the bus while it lives
  *   uint32_t word_mode();            kDl1WordTop or kDl1Word32
+ *   bool watch_jack();               false: the jack counts as empty
  *   void wait_us(uint32_t);  void say(const char *) */
 
-#include "mt6893_audio_afe.hpp"
-#include "mt6893_audio_codec.hpp"
+#include "mt6893_audio_front.hpp"
+#include "mt6893_audio_jack.hpp"
 #include "mt6893_i2c.hpp"
 
 namespace malum::mt6893_audio {
 
 inline constexpr uint8_t kAmplifierId = 0x76u;
 inline constexpr uint32_t kRampSteps = 5u; /* of kGainFieldMax, 10 ms each */
+/* The jack must have been empty for so many ticks before the speakers go on again: half a second. */
+inline constexpr uint32_t kEmptyTicks = 50u;
 
 template <class Hw> class Path {
   public:
-    constexpr explicit Path(Hw &hw) noexcept : hw_(hw) {}
+    constexpr Path(Hw &hw, Front<Hw> &front) noexcept : hw_(hw), front_(front) {}
 
     /* Once: everything off, whatever Linux left. No sound can come before start(). */
     bool open() noexcept {
         if (!hw_.amplifiers_ready())
             return fail("the speaker amplifiers are not confirmed off: malum_safety= is needed");
-        if (!clocks() || !domain()) return false;
-        gates(kGateAfe, false);
-        if ((read(kAfeGates) & kGateAfe) != 0u) return fail("the AFE's clock does not run");
+        if (!front_.wake(kPlay)) return fail("no playback");
         gain(0u);
-        silence_streams();
-        if (!codec::cut(put()) || !codec::set_up(put()) || !set_codec_pins_off())
-            return fail("the codec does not answer");
-        opened_ = awake_ = true;
+        auto put = front_.put();
+        const bool good = codec::cut(put) && codec::set_up(put) && set_codec_pins_off() &&
+                          (!hw_.watch_jack() || codec::all(put, jack::kSetUp));
         rest_afe();
+        if (!good) return fail("the codec does not answer");
+        opened_ = true;
         return true;
     }
 
@@ -51,35 +54,43 @@ template <class Hw> class Path {
      * About 40 ms if the codec was off. */
     bool start(uint64_t ring, uint32_t bytes) noexcept {
         if (!opened_ || running_) return false;
-        if ((ring & 15u) != 0u || (bytes & 15u) != 0u || bytes == 0u || (ring + bytes) >> 34 != 0u ||
-            ring >> 32 != (ring + bytes - 1u) >> 32)
-            return fail("bad ring");
+        if (!usable_ring(ring, bytes)) return fail("bad ring");
         failed_ = false;
         if (!hw_.amplifiers_off()) return fail("an amplifier is not confirmed off");
-        if (!clocks() || !domain()) return false;
+        if (!front_.wake(kPlay)) return fail("no playback");
         afe_on(ring, bytes);
         if (!codec_on_) {
             codec_on_ = true;
-            if (!codec::up(put())) return give_up("the codec does not start");
+            front_.codec_used(kPlay, true);
+            if (!codec::up(front_.put())) return give_up("the codec does not start");
         }
-        write(kAfeStreams, read(kAfeStreams) | kDl1On);
+        front_.write(kAfeStreams, front_.read(kAfeStreams) | kDl1On);
         ring_ = ring;
         bytes_ = bytes;
         running_ = true;
-        if (!moves()) return give_up("the stream does not run");
-        if (!checked() || !amplifiers_on()) return give_up("no sound: the speakers stay off");
+        if (!front_.moves([this](uint32_t &now) noexcept { return position(now); }, last_))
+            return give_up("the stream does not run");
+        if (!checked()) return give_up("no sound: the speakers stay off");
+        empty_ticks_ = 0u;
+        if (!empty_now()) {
+            hw_.say("headphones: the speakers stay off");
+        } else if (!amplifiers_on()) {
+            return give_up("no sound: the speakers stay off");
+        }
         return true;
     }
 
     /* Bytes from the start of the ring. False: not started yet, or nonsense. */
     bool position(uint32_t &at) noexcept {
-        const uint32_t low = read(kDl1Position), first = static_cast<uint32_t>(ring_);
-        if (!running_ || low - first >= bytes_) return false;
+        if (!running_) return false; /* the front end may have no clock */
+        const uint32_t low = front_.read(kDl1Position), first = static_cast<uint32_t>(ring_);
+        if (low - first >= bytes_) return false;
         at = low - first;
         return true;
     }
 
-    /* Every 10 ms or so while it runs: raises the gain, and watches the stream. False: it has failed and is off. */
+    /* Every 10 ms or so while it runs: raises the gain, and watches the stream and the jack. False: it has failed and is
+     * off. */
     bool tick() noexcept {
         if (!running_) return false;
         uint32_t at = 0u;
@@ -87,8 +98,8 @@ template <class Hw> class Path {
         last_ = at;
         still_ = good ? 0u : still_ + 1u;
         if (still_ >= 3u) return give_up("the stream stands still");
-        if (level_ < kGainFieldMax) gain(level_ + kGainFieldMax / kRampSteps);
-        if (read(kGain) != level_ << 16) return give_up("the gain field is not as written");
+        if (!follow_jack()) return false;
+        if (front_.read(kGain) != level_ << 16) return give_up("the gain field is not as written");
         return true;
     }
 
@@ -104,12 +115,14 @@ template <class Hw> class Path {
 
     /* Everything off that is not needed for the next start. */
     void rest() noexcept {
-        if (!awake_ || running_) return;
-        if (codec_on_ && !codec::down(put())) {
+        if (!front_.awake(kPlay) || running_) return;
+        const bool keep = front_.codec_shared(kPlay);
+        if (codec_on_ && !codec::down(front_.put(), keep)) {
             hw_.say("the codec did not go off in order");
-            (void)codec::cut(put());
+            (void)codec::cut(front_.put(), keep);
         }
         codec_on_ = false;
+        front_.codec_used(kPlay, false);
         rest_afe();
     }
 
@@ -122,32 +135,19 @@ template <class Hw> class Path {
     bool running() const noexcept { return running_; }
     bool codec_on() const noexcept { return codec_on_; }
     bool failed() const noexcept { return failed_; }
+    bool speaking() const noexcept { return speaking_; } /* the speakers' amplifiers are on */
     uint32_t level() const noexcept { return level_; }
 
   private:
-    uint32_t read(uint32_t reg) noexcept { return hw_.read(Block::Afe, reg); }
-    void write(uint32_t reg, uint32_t value) noexcept { hw_.write(Block::Afe, reg, value); }
-    void change(Block block, uint32_t reg, uint32_t mask, uint32_t value) noexcept {
-        hw_.write(block, reg, (hw_.read(block, reg) & ~mask) | value);
-    }
-    void gates(uint32_t bits, bool stop) noexcept { change(Block::Afe, kAfeGates, bits, stop ? bits : 0u); }
-
-    auto put() noexcept {
-        return [this](uint16_t reg, uint16_t mask, uint16_t value, uint32_t wait_us) noexcept {
-            const bool good = hw_.pmic(reg, mask, value);
-            if (wait_us != 0u) hw_.wait_us(wait_us);
-            return good;
-        };
-    }
     bool set_codec_pins_off() noexcept {
-        auto p = put();
+        auto p = front_.put();
         return p(0x00DCu, 0xFFFFu, 0x0FF8u, 0u) && p(0x0088u, 0x0E00u, 0u, 0u);
     }
 
     /* The only way to the gain. */
     void gain(uint32_t field) noexcept {
         level_ = field < kGainFieldMax ? field : kGainFieldMax;
-        write(kGain, level_ << 16);
+        front_.write(kGain, level_ << 16);
     }
 
     bool fail(const char *why) noexcept {
@@ -158,141 +158,97 @@ template <class Hw> class Path {
     /* After an error, from any point of start() on. */
     bool give_up(const char *why) noexcept {
         cut_sound();
-        (void)codec::cut(put());
+        (void)codec::cut(front_.put(), front_.codec_shared(kPlay));
         codec_on_ = false;
+        front_.codec_used(kPlay, false);
         rest_afe();
         return fail(why);
     }
 
     void cut_sound() noexcept {
         const bool off = hw_.amplifiers_off();
+        speaking_ = false;
         gain(0u);
         if (!off) { /* the last thing between the DACs and them */
             hw_.say("an amplifier is not confirmed off: opening the codec's inputs");
             (void)hw_.pmic(kCodecCore, 0x0F00u, 0u);
         }
-        silence_streams();
+        front_.write(kAfeStreams, front_.read(kAfeStreams) & ~kDl1On);
         running_ = false;
         still_ = 0u;
     }
-    void silence_streams() noexcept {
-        write(kAfeStreams, read(kAfeStreams) & kAfeOn);
-        write(kIrqEnable, 0u);
-        write(kIrqClear, ~0u);
-    }
 
-    static constexpr bool stopped(uint32_t state, uint32_t bits) noexcept { return (state & bits) != 0u; }
-
-    void open_mux(const ClockMux &m) noexcept {
-        hw_.write(Block::Topckgen, m.clear, m.mask | m.gate);
-        hw_.write(Block::Topckgen, kMuxUpdate, m.update_bit);
+    /* Anything but a clear answer counts as plugged. */
+    bool empty() noexcept {
+        uint16_t value = 0u;
+        return !hw_.watch_jack() ||
+               (hw_.pmic_read(jack::kStateRegister, value) && jack::state_of(value) == jack::State::Empty);
     }
-    bool clocks() noexcept {
-        for (const ClockGate &g : kAudioGates)
-            hw_.write(Block::Infra, g.run, g.bit);
-        for (const ClockMux &m : kAudioMuxes)
-            open_mux(m);
-        hw_.wait_us(10u);
-        for (const ClockGate &g : kAudioGates)
-            if (stopped(hw_.read(Block::Infra, g.state), g.bit)) return fail("a clock does not run");
-        for (const ClockMux &m : kAudioMuxes)
-            if (stopped(hw_.read(Block::Topckgen, m.state), m.mask | m.gate))
-                return fail("a clock is not on 26 MHz");
+    bool empty_now() noexcept {
+        for (uint32_t i = 0u; i < 5u; ++i) {
+            if (!empty()) return false;
+            hw_.wait_us(1000u);
+        }
         return true;
     }
 
-    /* Linux leaves the domain on. It is not switched on here: nobody has seen it off yet, and the steps for that are
-     * better tried when it is known to be needed. */
-    bool domain() noexcept {
-        const bool on =
-            (hw_.read(Block::Spm, kDomainState1) & hw_.read(Block::Spm, kDomainState2) & kDomainOn) != 0u &&
-            !stopped(hw_.read(Block::Spm, kDomainControl), kDomainMemoryOff | kDomainMemoryState) &&
-            !stopped(hw_.read(Block::Infra, kBusProtection), kAudioProtected);
-        return on || fail("the power domain of the audio block is off");
-    }
-
-    void pins(const Pins &p, bool on) noexcept {
-        if (on) {
-            hw_.write(Block::Gpio, p.mode_reg + kPinClear, p.mode_mask & ~p.mode_value);
-            change(Block::Pads, kPadSchmitt, 1u, 1u);
-            change(Block::Pads, kPadDown, p.pad_bits, 0u);
-            change(Block::Pads, kPadUp, p.pad_bits, 0u);
-            hw_.write(Block::Gpio, p.mode_reg + kPinSet, p.mode_value);
-            return;
+    /* The gain goes up to its limit, and through 0 when the sound changes between the speakers and the headphones. */
+    bool follow_jack() noexcept {
+        const bool is_empty = empty();
+        empty_ticks_ = !is_empty ? 0u : empty_ticks_ < kEmptyTicks ? empty_ticks_ + 1u : kEmptyTicks;
+        if (speaking_ && !is_empty) {
+            if (!hw_.amplifiers_off()) return give_up("an amplifier does not go off for the headphones");
+            speaking_ = false;
+            gain(0u);
+            hw_.say("headphones: the speakers are off");
+        } else if (!speaking_ && empty_ticks_ == kEmptyTicks) {
+            constexpr uint32_t kStep = kGainFieldMax / kRampSteps;
+            if (level_ != 0u) {
+                gain(level_ > kStep ? level_ - kStep : 0u);
+                return true;
+            }
+            if (!checked() || !amplifiers_on()) return give_up("the speakers stay off");
+            hw_.say("no headphones: the speakers are on");
+        } else if (level_ < kGainFieldMax) {
+            gain(level_ + kGainFieldMax / kRampSteps);
         }
-        hw_.write(Block::Gpio, p.mode_reg + kPinClear, p.mode_mask);
-        hw_.write(Block::Gpio, kPinDirection + kPinClear, p.direction_bits);
-        change(Block::Pads, kPadInput, p.pad_bits, p.pad_bits);
-        change(Block::Pads, kPadUp, p.pad_bits, 0u);
-        change(Block::Pads, kPadDown, p.pad_bits, p.pad_bits);
+        return true;
     }
 
     /* Up to the ADDA, which sends zeros until DL1 runs, with the gain field at 0. */
     void afe_on(uint64_t ring, uint32_t bytes) noexcept {
-        awake_ = true;
-        gates(kGateAfe, false);
         gain(0u);
-        silence_streams();
-        write(kAllConnections24, ~0u);
-        write(kAllConnections24b, ~0u);
-        change(Block::Afe, kConnectionMode, 2u, 0u);
-        write(kO3Sources, 1u << 5);
-        write(kO4Sources, 1u << 6);
-        write(kO3Sources2, 0u);
-        write(kO4Sources2, 0u);
-        write(kAfeStreams, read(kAfeStreams) | kAfeOn);
-        gates(kGateDownlink, false);
-        pins(kClockPins, true);
-        pins(kDataPins, true);
+        front_.write(kO3Sources, 1u << 5);
+        front_.write(kO4Sources, 1u << 6);
+        front_.write(kO3Sources2, 0u);
+        front_.write(kO4Sources2, 0u);
+        front_.gates(kGateDownlink, false);
+        front_.pins(kDataPins, true);
 
         const uint64_t last = ring + bytes - 1u;
-        write(kDl1StartHigh, static_cast<uint32_t>(ring >> 32));
-        write(kDl1Start, static_cast<uint32_t>(ring));
-        write(kDl1EndHigh, static_cast<uint32_t>(last >> 32));
-        write(kDl1End, static_cast<uint32_t>(last));
-        change(Block::Afe, kDl1Format, kDl1FormatMask, kDl1FormatValue | hw_.word_mode());
+        front_.write(kDl1StartHigh, static_cast<uint32_t>(ring >> 32));
+        front_.write(kDl1Start, static_cast<uint32_t>(ring));
+        front_.write(kDl1EndHigh, static_cast<uint32_t>(last >> 32));
+        front_.write(kDl1End, static_cast<uint32_t>(last));
+        front_.change(Block::Afe, kDl1Format, kDl1FormatMask, kDl1FormatValue | hw_.word_mode());
 
-        write(kPredistortion1, 0u);
-        write(kPredistortion2, 0u);
-        write(kDownlink, kDownlinkValue);
+        front_.write(kPredistortion1, 0u);
+        front_.write(kPredistortion2, 0u);
+        front_.write(kDownlink, kDownlinkValue);
         gain(0u);
-        change(Block::Afe, kModulator, kModulatorMask, kModulatorValue);
-        write(kModulatorRestart, 0x00190000u);
-        write(kModulatorRestart, 0x80190000u);
-        change(Block::Afe, kAdda, 1u, 1u);
-        write(kDownlink, kDownlinkValue | 1u);
+        front_.change(Block::Afe, kModulator, kModulatorMask, kModulatorValue);
+        front_.write(kModulatorRestart, 0x00190000u);
+        front_.write(kModulatorRestart, 0x80190000u);
+        front_.converter_on();
+        front_.write(kDownlink, kDownlinkValue | 1u);
     }
 
     void rest_afe() noexcept {
-        if (!awake_) return;
-        awake_ = false;
-        write(kDownlink, kDownlinkValue);
+        if (!front_.awake(kPlay)) return;
+        front_.write(kDownlink, kDownlinkValue);
         hw_.wait_us(125u);
-        change(Block::Afe, kAdda, 1u, 0u);
-        pins(kDataPins, false); /* the clock pins stay: the codec's other half hangs on them, too */
-        write(kAfeStreams, 0u);
-        for (uint32_t i = 0u; i < 50u && (read(kAfeState) & 1u) != 0u; ++i)
-            hw_.wait_us(20u);
-        write(kIrqClear, ~0u);
-        gates(kGateDownlink | kGateAfe, true);
-        hw_.write(Block::Topckgen, kAudioSel.set, kAudioSel.gate);
-        hw_.write(Block::Topckgen, kMuxUpdate, kAudioSel.update_bit);
-    }
-
-    bool moves() noexcept {
-        uint32_t first = 0u, now = 0u;
-        bool seen = false;
-        for (uint32_t i = 0u; i < 50u; ++i) {
-            hw_.wait_us(1000u);
-            if (!position(now)) continue;
-            if (seen && now != first) {
-                last_ = now;
-                return true;
-            }
-            if (!seen) first = now;
-            seen = true;
-        }
-        return false;
+        front_.pins(kDataPins, false);
+        front_.rest(kPlay, kGateDownlink);
     }
 
     /* Everything in front of the amplifiers is what it should be. */
@@ -304,7 +260,7 @@ template <class Hw> class Path {
                 return false;
             }
         }
-        if (read(kGain) != 0u || read(kDownlink) != (kDownlinkValue | 1u)) {
+        if (front_.read(kGain) != 0u || front_.read(kDownlink) != (kDownlinkValue | 1u)) {
             hw_.say("the AFE is not as written");
             return false;
         }
@@ -356,13 +312,15 @@ template <class Hw> class Path {
                 hw_.say("an amplifier did not go on");
                 return false;
             }
+        speaking_ = true;
         return true;
     }
 
     Hw &hw_;
+    Front<Hw> &front_;
     uint64_t ring_ = 0u;
-    uint32_t bytes_ = 0u, level_ = 0u, last_ = 0u, still_ = 0u;
-    bool opened_ = false, awake_ = false, running_ = false, codec_on_ = false, failed_ = false;
+    uint32_t bytes_ = 0u, level_ = 0u, last_ = 0u, still_ = 0u, empty_ticks_ = 0u;
+    bool opened_ = false, speaking_ = false, running_ = false, codec_on_ = false, failed_ = false;
 };
 
 } // namespace malum::mt6893_audio

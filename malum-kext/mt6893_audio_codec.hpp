@@ -43,11 +43,18 @@ template <class Put, uint32_t n> inline bool all(Put &put, const CodecWrite (&li
         if (!put(w.reg, w.mask, w.value, w.wait_us)) return false;
     return true;
 }
-/* Off must not end half way: the rest is still worth writing. */
-template <class Put, uint32_t n> inline bool every(Put &put, const CodecWrite (&list)[n]) noexcept {
+/* What playback and recording both need: the digital part, the clocks, the global bias, the crystal's audio output. */
+inline constexpr bool shared(uint16_t reg, uint16_t mask) noexcept {
+    return (reg == 0x2388u && mask == 1u) || (reg == 0x2396u && (mask == 0x0080u || mask == 0x0005u)) ||
+           (reg == 0x230Cu && (mask == 0x0002u || mask == 0x0004u)) || (reg == 0x2536u && mask == 1u) ||
+           (reg == 0x25A2u && mask == 0x0010u) || (reg == 0x07A8u && mask == 0x2000u);
+}
+/* Off must not end half way: the rest is still worth writing. `keep`: the other direction runs, so leave the shared parts. */
+template <class Put, uint32_t n>
+inline bool every(Put &put, const CodecWrite (&list)[n], bool keep = false) noexcept {
     bool good = true;
     for (const CodecWrite &w : list)
-        good = put(w.reg, w.mask, w.value, w.wait_us) && good;
+        if (!keep || !shared(w.reg, w.mask)) good = put(w.reg, w.mask, w.value, w.wait_us) && good;
     return good;
 }
 
@@ -168,7 +175,7 @@ template <class Put> inline bool up(Put &&put) noexcept {
 }
 
 /* Quietly, from kCodecRunning. */
-template <class Put> inline bool down(Put &&put) noexcept {
+template <class Put> inline bool down(Put &&put, bool keep = false) noexcept {
     bool good = pull(put, true);
     good = every(put, kDisconnect) && good;
     for (uint32_t i = kGainInUse + 1u; i <= kGainQuiet; ++i)
@@ -179,17 +186,17 @@ template <class Put> inline bool down(Put &&put) noexcept {
     for (uint32_t n = 8u; n-- > 0u;)
         good = put(0x258Au, 0xFFFFu, static_cast<uint16_t>(0x00FFu | n << 12 | n << 8), 600u) && good;
     good = every(put, kBufferOff) && good;
-    good = every(put, kPowerOff) && good;
+    good = every(put, kPowerOff, keep) && good;
     good = pull(put, false) && good;
-    return every(put, kSuppliesOff) && good;
+    return every(put, kSuppliesOff, keep) && good;
 }
 
 /* From any state, for the start and after an error. */
-template <class Put> inline bool cut(Put &&put) noexcept {
+template <class Put> inline bool cut(Put &&put, bool keep = false) noexcept {
     bool good = every(put, kBufferCut);
-    good = every(put, kPowerOff) && good;
+    good = every(put, kPowerOff, keep) && good;
     good = pull(put, false) && good;
-    return every(put, kSuppliesOff) && good;
+    return every(put, kSuppliesOff, keep) && good;
 }
 
 } // namespace codec

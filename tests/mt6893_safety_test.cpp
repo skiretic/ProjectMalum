@@ -4,6 +4,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <functional>
+#include <array>
 #include <map>
 #include <set>
 #include <vector>
@@ -410,16 +411,84 @@ static void permissions() {
         for (const uint32_t mask : {0x0F9Fu, 0xFFFFu})
             values(0x260Cu, mask, {index * 129u});
     const std::pair<uint32_t, uint32_t> any_bits[] = {
-        {0x230Cu, 0x66u}, {0x2396u, 0xC5u}, {0x25A2u, 0x11u}, {0x25A4u, 0x15u}};
+        {0x230Cu, 0x66u}, {0x2396u, 0xFDu}, {0x25A2u, 0x11u}, {0x25A4u, 0x15u}};
     for (const auto &[reg, bits] : any_bits)
         for (uint32_t mask = 1u; mask < 0x100u; ++mask)
             if ((mask & ~bits) == 0u) entries.push_back({reg, mask, 0u, true});
+    /* The microphone. */
+    for (const auto &[reg, mask, value] :
+         std::initializer_list<std::array<uint32_t, 3>>{{0x0088u, 0xE000u, 0u},
+                                                        {0x008Eu, 0x0003u, 0u},
+                                                        {0x00E0u, 0xFFFFu, 0x0200u},
+                                                        {0x00E2u, 0xFFFFu, 0x0E00u},
+                                                        {0x00E6u, 0xFFFFu, 0x0009u},
+                                                        {0x00E8u, 0xFFFFu, 0x003Fu},
+                                                        {0x238Eu, 0x0002u, 0u},
+                                                        {0x23CAu, 0xFFFFu, 0x0210u},
+                                                        {0x23E0u, 0xFFF7u, 0x2060u},
+                                                        {0x23E0u, 0xFFF7u, 0x2061u},
+                                                        {0x23E0u, 0xFFF7u, 0x2062u},
+                                                        {0x23E2u, 0xFFFFu, 0x0100u},
+                                                        {0x23E8u, 0xFF00u, 0x3000u},
+                                                        {0x23E8u, 0xFF00u, 0x3800u},
+                                                        {0x23E8u, 0xFF00u, 0x3900u},
+                                                        {0x23FAu, 0x000Fu, 0u},
+                                                        {0x2508u, 0x00C0u, 0x0040u},
+                                                        {0x2508u, 0x6000u, 0x4000u},
+                                                        {0x2508u, 0x0700u, 0x0400u},
+                                                        {0x2512u, 0x0018u, 0u},
+                                                        {0x2512u, 0x0006u, 0u},
+                                                        {0x2512u, 0x0060u, 0u},
+                                                        {0x2512u, 0x0060u, 0x0020u},
+                                                        {0x2524u, 0xFFFFu, 0x0004u},
+                                                        {0x2526u, 0xFFFFu, 0u},
+                                                        {0x2526u, 0xFFFFu, 0x0020u},
+                                                        /* The jack. */
+                                                        {0x24E2u, 0x0001u, 0x0001u},
+                                                        {0x2528u, 0x3070u, 0u},
+                                                        {0x2528u, 0x3004u, 0x3004u},
+                                                        {0x252Cu, 0x008Fu, 0x008Fu},
+                                                        {0x252Eu, 0xFFFFu, 0u},
+                                                        {0x2530u, 0x0004u, 0x0004u},
+                                                        {0x2532u, 0x0100u, 0x0100u},
+                                                        {0x2532u, 0x0003u, 0x0003u},
+                                                        {0x268Au, 0x1000u, 0u},
+                                                        {0x268Au, 0x0040u, 0x0040u},
+                                                        {0x268Cu, 0xFFFFu, 0x0067u},
+                                                        {0x268Eu, 0xFFFFu, 0x04FFu},
+                                                        {0x2690u, 0xFFFFu, 0x04FFu},
+                                                        {0x2692u, 0xFFFFu, 0x81F0u},
+                                                        {0x2694u, 0xFFFFu, 0x0041u},
+                                                        {0x2698u, 0xFFFFu, 0x0800u},
+                                                        {0x269Au, 0xFFFFu, 0x0800u},
+                                                        {0x269Eu, 0xFFFFu, 0x0020u},
+                                                        {0x26A0u, 0xFFFFu, 0x0044u},
+                                                        {0x26A4u, 0xF0FFu, 0x5035u},
+                                                        {0x26A6u, 0xFFFFu, 0x000Eu},
+                                                        {0x26ACu, 0x7000u, 0x1000u},
+                                                        {0x26AEu, 0xFFFFu, 0x0027u},
+                                                        {0x26B0u, 0xFFFFu, 0x0100u}})
+        entries.push_back({reg, mask, value, false});
+    for (const auto &[reg, mask] : std::initializer_list<std::array<uint32_t, 2>>{{0x238Eu, 1u},
+                                                                                  {0x2508u, 1u},
+                                                                                  {0x2508u, 2u},
+                                                                                  {0x2508u, 4u},
+                                                                                  {0x2508u, 0x1000u},
+                                                                                  {0x2512u, 1u},
+                                                                                  {0x2526u, 1u},
+                                                                                  {0x2320u, 2u},
+                                                                                  {0x268Au, 2u}})
+        entries.push_back({reg, mask, 0u, true});
+    /* Two phases, with and without the test pattern on each lane: too many for a list, so `value` is 0 here. */
+    constexpr uint32_t kPhases = 0x23E4u;
+    values(kPhases, 0xFFFFu, {0u});
     std::map<uint32_t, std::vector<Entry>> listed;
     for (const Entry &e : entries)
         listed[e.reg].push_back(e);
     const auto expected = [&](uint32_t reg, uint32_t mask, uint32_t value) {
         const auto at = listed.find(reg);
         if (at == listed.end()) return false;
+        if (reg == kPhases) return mask == 0xFFFFu && value % 128u < 43u && value / 256u % 128u < 43u;
         for (const Entry &e : at->second)
             if (e.mask == mask && (e.any_value ? (value & ~mask) == 0u : value == e.value)) return true;
         return false;
