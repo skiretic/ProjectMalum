@@ -15,6 +15,8 @@ at EL1, and flashes nothing.
 | `message.c` | Prints the EL1 shim's messages to the RAM console: instructions it does not know, with program, pc and page |
 | `rotate.c`, `rotate.h` | Copies rectangles of a landscape picture to the portrait panel. No state, usable anywhere |
 | `screen.c`, `screen.h` | Uses it for the kernel's console |
+| `cores.c`, `secondary.c`, `cores.h` | Several cores, and their clocks: the loader's part, the kernelcache's part, and the page of records that both write |
+| `usb_halt.h` | Part of `loader.c`: stops the USB host controller that Linux leaves running |
 | `ramlog.h` | Layout of the RAM console page, with the watchdog's and the display's state |
 | `read_log.py` | Prints the RAM console after the watchdog has brought Linux back |
 | `trace.S` | `--trace` build: early exceptions, panics and calls, copied out by a second core. Breaks user space |
@@ -24,6 +26,8 @@ at EL1, and flashes nothing.
 | Test | Result |
 |---|---|
 | QEMU, Cortex-A55, EL1, no EL2 stub, one core, restore RAM disk | Reaches Apple's restore environment in user space |
+| QEMU, two to eight cores | The same. Also with a QEMU changed to number its cores as this chip does (MPIDR 0x100 apart), to take PSCI calls by SMC and to mix Cortex-A55 and A78 |
+| Device: more than one core, clocks | **Not tried yet** |
 | Device: probe | Works. 16 KB pages, PSCI through SMC |
 | Device: loader | Works. Copies and checks 466 MB, enters the kernel |
 | Device: kernel | Boots to Apple's restore environment in user space, from the RAM disk, on one core |
@@ -39,9 +43,32 @@ What the device needs and QEMU's machine, without EL3 and started cleanly, does 
 - Interrupt group 0 belongs to the firmware (GICD_CTLR.DS = 0). An access to ICC_BPR0_EL1 from EL1 never returns.
   `el1_only.py` skips the kernel's four group 0 writes in that case.
 - Interrupts that Linux left enabled stay enabled over kexec. `loader.c` turns them all off.
+- Linux leaves its USB host controller running over kexec, and it goes on writing into memory. `loader.c` halts it before it
+  copies the kernel, also when macOS does not use USB.
 - AppleVirtualPlatform reads registers at fixed physical addresses. They are reported absent.
 - The device tree may only describe the redistributors that exist, 8 of them.
 - Some private interrupts are always asserted. Only the timer's is enabled.
+
+## Cores and clocks
+
+The chip has four Cortex-A55 (cores 0 to 3) and four Cortex-A78 (4 to 6, and 7 with a larger cache). macOS starts on
+the one that Linux used last, core 0. `pack.py --cpus MASK` names the cores to use, in hexadecimal: `f` is the four A55,
+`1f` adds the first A78. `macos.cpus=MASK` on the kexec command line overrides it, so one image serves for all sets. The default is one core.
+
+The kernel starts a core with PSCI CPU_ON. `secondary.c` cleans what the new core reads with its caches off, checks the
+core against the mask and calls the firmware with SMC. The core first runs our own code: it notes its ID registers and
+how the firmware left it, turns off the private interrupts that Linux had enabled, measures its clock and goes on to
+the kernel's entry. `read_log.py` prints the record of each core, how far it got and how many threads it has switched.
+
+The kernel has one scheduler for all cores and does not know that they differ: `cluster-type` in the device tree is
+left out, and a thread can land on a slow or a fast core. The A78 needs broadcast TLB invalidations done twice (Arm
+erratum 4193791): build with `el1_only.py --repeat-tlbi` before using cores 4 to 7.
+
+A small processor (MCUPM) sets clocks and voltages. Linux gives it a table and then only writes a row number for each
+cluster; both stay over kexec. `pack.py --mhz A55[,A78[,PRIME]]`, or `macos.mhz=`, asks for the fastest row that is not above
+the given clock. No other clock or voltage is ever requested, and without the option nothing is written. The loader prints
+the firmware's state and the measured clock in any case. Nothing watches the temperature while macOS runs, and Linux
+turns its fan off at kexec unless the `shutdown` hook of the `pwm-fan` driver is removed too.
 
 ## Screen
 
@@ -55,9 +82,9 @@ picture of 1334x750 in RAM instead, and `screen.c` copies it: pixel (x, y) goes 
 
 - The picture is after the RAM disk and below topOfKernelData, so the kernel never hands out its pages and has it mapped
   already, cacheable. The panel is mapped write-combined, so there is no cache to clean.
-- The copy happens in `vcputc_options`, before it releases its lock. A character is on the panel when the call that
+- The copy happens in `vcputc_options`, before it releases its lock, so cores that print at the same time take turns. A character is on the panel when the call that
   prints it returns. No timer or thread is involved, so a hang or panic cannot hold back the lines before it. If a panic
-  interrupts the console itself, its text takes over the lock.
+  interrupts the console itself, on any core, its text takes over the lock after 0.1 s.
 - A character copies up to three cells. A full screen scrolls by 12 rows at once, because each scroll copies everything.
 - `read_log.py` prints how many copies there were and what they cost. Panic report, line wraps and escape sequences were
   tested in QEMU.

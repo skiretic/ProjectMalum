@@ -2,9 +2,10 @@
  * The vendor hypervisor keeps EL2, so nothing below the kernel can answer its HVC calls. */
 #include "ramlog.h"
 #define THREAD_PREEMPTION 416           /* the thread's count of disable_preemption, as in lck_ticket_lock */
+#define CORES_PA 0x2000fd000            /* cores.h */
     .text
     .global el1_hvc, gic_bpr0, gic_igrpen0, ramlog_init, ramlog_tr0, ramlog_td0, ramlog_rr0, ramlog_rd0, wdt_switch
-    .global console_both, clear_hook, screen_test_text, message_unknown, message_name, message_crumb
+    .global console_both, screen_test_text, message_unknown, message_name, message_crumb, core_entry
 
 /* Answers one HVC. A per-site stub saved x30 at [sp]; [sp, #8] is free. Changes x0 only and keeps the
  * flags, as the EL2 stub does. */
@@ -22,7 +23,11 @@ el1_hvc:
     sub     w1, w1, #8                  /* SYSTEM_OFF and SYSTEM_RESET: firmware */
     lsr     w1, w1, #1
     cbz     w1, 3f
-    mov     x0, #-1                     /* not supported. CPU_ON too, until secondaries are brought up */
+    movz    w1, #0xc400, lsl #16
+    movk    w1, #3
+    eor     w1, w1, w0
+    cbz     w1, 6f                      /* CPU_ON: secondary.c */
+    mov     x0, #-1                     /* not supported */
     b       4f
 1:  mov     x0, #0
     b       4f
@@ -32,7 +37,8 @@ el1_hvc:
 3:  smc     #0
 4:  ldr     x1, [sp, #8]
     ret
-5:  ldr     x1, [sp, #8]
+    .macro  call_c routine, arg0        /* with the caller's x1 to x17 and flags kept, and its x1 to x3 as arguments */
+    ldr     x1, [sp, #8]
     stp     x29, x30, [sp, #-176]!
     mov     x29, sp
     stp     x1, x2, [sp, #16]
@@ -45,8 +51,8 @@ el1_hvc:
     stp     x15, x16, [sp, #128]
     mrs     x4, nzcv
     stp     x17, x4, [sp, #144]
-    and     w0, w0, #0xffff
-    bl      shim_message
+    \arg0
+    bl      \routine
     ldp     x17, x4, [sp, #144]
     msr     nzcv, x4
     ldp     x15, x16, [sp, #128]
@@ -58,8 +64,47 @@ el1_hvc:
     ldp     x3, x4, [sp, #32]
     ldp     x1, x2, [sp, #16]
     ldp     x29, x30, [sp], #176
+    .endm
+5:  call_c  shim_message, "and w0, w0, #0xffff"
     mov     x0, #-1
     ret
+6:  call_c  core_on, "ldp x0, x1, [sp, #16]"        /* target, entry */
+    ret
+
+/* A new core, from the firmware: EL1, MMU and caches off, at the physical address. */
+core_entry:
+    msr     daifset, #0xf
+    mrs     x1, sctlr_el1               /* for the record */
+    ldr     x9, =0x30d00800             /* as loader.S's enter_kernel */
+    msr     sctlr_el1, x9
+    mov     x9, #(3 << 20)
+    msr     cpacr_el1, x9
+    isb
+    movz    x10, #(CORES_PA >> 32), lsl #32
+    movk    x10, #((CORES_PA >> 16) & 0xffff), lsl #16
+    movk    x10, #(CORES_PA & 0xffff)
+    ldr     x20, [x10, #64]             /* CH_ENTRY */
+    ldr     x11, [x10, #24]             /* CH_SHIFT */
+    mrs     x0, mpidr_el1
+    and     x0, x0, #0xffff
+    lsr     x0, x0, x11
+    add     x9, x0, #1                  /* CORE_STACK_TOP */
+    add     x9, x10, x9, lsl #9
+    add     x9, x9, #0xa00
+    mov     sp, x9
+    bl      core_main
+    mrs     x9, S3_0_C12_C12_5          /* ICC_SRE_EL1.SRE */
+    orr     x9, x9, #1
+    msr     S3_0_C12_C12_5, x9
+    isb
+    mov     x9, #0xf0
+    msr     S3_0_C4_C6_0, x9            /* ICC_PMR_EL1 */
+    dsb     sy
+    ic      iallu
+    dsb     sy
+    isb
+    br      x20
+    .ltorg
 message_unknown:
     .asciz  "[EL1-SHIM] unknown instruction, pc, pa: "
 message_name:
@@ -128,6 +173,14 @@ ramlog_init:
     mov     x1, #0x1000
     bl      ml_io_map
     str     x0, [x19, #RL_WDT_VA]
+    movz    x0, #(CORES_PA >> 32), lsl #32
+    movk    x0, #((CORES_PA >> 16) & 0xffff), lsl #16
+    movk    x0, #(CORES_PA & 0xc000)
+    mov     x1, #0x4000
+    bl      ml_io_map
+    add     x0, x0, #(CORES_PA & 0x3000)
+    adrp    x1, g_cores_va
+    str     x0, [x1, #:lo12:g_cores_va]
     ldr     x0, [x19, #RL_DISP_PA]
     cbz     x0, 1f
     mov     x1, #0x4000
@@ -138,10 +191,19 @@ ramlog_init:
     ret
 
 /* Restart the watchdog, at most once a second and not after RL_LAST, and look whether the display runs. In place of machine_switch_context's PACIBSP,
- * where x3 to x17 are free.
+ * where x3 to x17 are free. Also counts the switches of each core.
  * Thread switches show health better than timer ticks do: ticks go on while a thread spins with preemption off or an
  * interrupt keeps coming back. An idle kernel still switches threads, for its timers. */
 wdt_switch:
+    mrs     x3, mpidr_el1               /* the core's number is in Aff1 on the MT6893, in Aff0 in QEMU */
+    orr     x3, x3, x3, lsr #8
+    and     x3, x3, #7
+    adrp    x4, core_switches
+    add     x4, x4, #:lo12:core_switches
+    add     x4, x4, x3, lsl #6
+    ldr     x5, [x4]
+    add     x5, x5, #1
+    str     x5, [x4]
     adrp    x3, g_pl011_base
     ldr     x3, [x3, #:lo12:g_pl011_base]
     cbz     x3, 1f
@@ -154,7 +216,18 @@ wdt_switch:
     mrs     x7, cntfrq_el0
     add     x7, x6, x7
     str     x7, [x3, #RL_NEXT]
-    ldr     x5, [x3, #RL_LAST]
+    adrp    x5, g_cores_va
+    ldr     x5, [x5, #:lo12:g_cores_va]
+    cbz     x5, 10f
+    adrp    x7, core_switches
+    add     x7, x7, #:lo12:core_switches
+    mov     w8, #8
+9:  ldr     x9, [x7], #64
+    str     x9, [x5, #0x1c0]            /* CORE_RECORD(core)[CR_SWITCHES] */
+    add     x5, x5, #0x100
+    subs    w8, w8, #1
+    b.ne    9b
+10: ldr     x5, [x3, #RL_LAST]
     cmp     x6, x5
     b.hs    4f
     mov     w7, #0x1971
@@ -211,10 +284,3 @@ console_both:
     bl      serial_putc_body
     ldp     x0, x30, [sp], #16
     b       vcputc_options
-
-/* In place of gc_enable's PACIBSP. */
-clear_hook:
-    stp     x0, x30, [sp, #-16]!
-    bl      screen_cleared
-    ldp     x0, x30, [sp], #16
-    b       clear_hook_back

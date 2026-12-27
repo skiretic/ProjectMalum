@@ -6,6 +6,9 @@
  * A character costs three cells of 8x16 pixels. Only a scroll copies the whole picture, and it moves SCROLL_ROWS rows at
  * once, so that it is rare.
  *
+ * Several cores: the lock is held from before the text is drawn until its copy has reached memory, and it covers all state
+ * here. gc_enable is the one place that draws without it; screen_enable() makes up for that.
+ *
  * Only .text of this file reaches the kernelcache, so its state is in the RAM console's page (ramlog.h). */
 #include <stdint.h>
 #include "ramlog.h"
@@ -16,12 +19,13 @@
 #define CELL_WIDTH 8u
 #define CELL_HEIGHT 16u
 #define SCROLL_ROWS 12u
+#define THREAD_CPU 400              /* the thread's core, low 16 bits, as the debugger compares it with debugger_cpu */
 #define MAP_WRITE_COMBINED 6u       /* VM_WIMG_WCOMB: Device-GRE in this kernel */
 
 extern volatile uint64_t *g_pl011_base HIDDEN;
 /* osfmk/console/video_console.c, addresses in el1_only.py */
 extern volatile uint32_t gc_x HIDDEN, gc_y HIDDEN, gc_enabled HIDDEN, gc_escape HIDDEN, gc_columns HIDDEN, gc_rows HIDDEN;
-extern volatile uint32_t vc_background HIDDEN, panics HIDDEN, debugger_entries HIDDEN;
+extern volatile uint32_t vc_background HIDDEN, panics HIDDEN, debugger_entries HIDDEN, debugger_cpu HIDDEN;
 extern uint8_t *gc_attributes HIDDEN, *gc_characters HIDDEN, *gc_colors HIDDEN;
 extern volatile uint8_t gc_color HIDDEN;
 extern void lck_ticket_lock(void *lock, void *group) HIDDEN, lck_ticket_unlock(void *lock) HIDDEN;
@@ -59,20 +63,36 @@ HIDDEN uint64_t screen_map(uint64_t pa, uint64_t size, uint32_t flags, uint32_t 
     return *field(RL_PICTURE_VA);
 }
 
-/* gc_enable clears the picture without the lock: copy all of it with the next character. */
-HIDDEN void screen_cleared(void) {
+/* In place of gc_enable's last step, gc_enabled = 1. It has cleared the picture without the lock: copy all of it with the
+ * next character, on whichever core. If the text was already on, another core may have copied a half cleared picture;
+ * this comes after the clearing, so that copy is not the last. */
+HIDDEN void screen_enable(void) {
+    __asm__ volatile("dmb sy");
     if (turned()) *field(RL_COPY_ALL) = 1;
+    __asm__ volatile("dmb sy");
+    gc_enabled = 1;
+}
+
+/* A panic stops the other cores and prints from one, the debugger's. What it interrupted, here or there, may hold the
+ * lock and will never go on. A core that could not be stopped may still finish its character: give it time, then take
+ * the lock. Ticket lock: byte 10 is served, bit 0 of it a flag, byte 11 is the next ticket. */
+static void free_lock_in_panic(void *lock) {
+    volatile uint8_t *const ticket = (volatile uint8_t *)lock + 10;
+    const uint8_t *thread;
+    __asm__ volatile("mrs %0, tpidr_el1" : "=r"(thread));
+    if (!panics || !debugger_entries || debugger_cpu != *(const volatile uint16_t *)(thread + THREAD_CPU)) return;
+    uint64_t freq;
+    __asm__ volatile("mrs %0, cntfrq_el0" : "=r"(freq));
+    for (const uint64_t from = ticks(); (ticket[0] & 0xfeu) != ticket[1];) {
+        if (ticks() - from < freq / 10) continue;
+        ticket[0] = ticket[1];
+        if (turned()) *field(RL_COPY_ALL) = 1;
+        break;
+    }
 }
 
 HIDDEN void screen_lock(void *lock, void *group) {
-    /* A panic can interrupt this very function's caller, which will never go on. All other cores are stopped by then:
-     * take the lock from it, or the panic's text would wait forever. Ticket lock: byte 10 is served, bit 0 of it a
-     * flag, byte 11 is the next ticket. */
-    volatile uint8_t *const ticket = (volatile uint8_t *)lock + 10;
-    if (panics && debugger_entries && (ticket[0] & 0xfeu) != ticket[1]) {
-        ticket[0] = ticket[1];
-        if (turned()) *field(RL_COPY_ALL) = 1;
-    }
+    free_lock_in_panic(lock);
     lck_ticket_lock(lock, group);
     if (turned()) *field(RL_CURSOR) = gc_x | (uint64_t)gc_y << 16 | (uint64_t)!!gc_escape << 32;
     if (g_pl011_base && *field(RL_TEST) == RL_TEST_PANIC_CONSOLE && !panics && ticks() >= *field(RL_TEST_AT))
@@ -87,6 +107,7 @@ HIDDEN void screen_unlock(void *lock) {
         const int all = *field(RL_COPY_ALL) || (before >> 32 && !gc_escape);
         if (all) {
             *field(RL_COPY_ALL) = 0;
+            __asm__ volatile("dmb sy");             /* screen_enable: the clearing is visible before the flag */
             copy(0, 0, PICTURE_WIDTH, PICTURE_HEIGHT);
         } else {
             copy_cell(old_x, old_y);                /* the character, or the old cursor */

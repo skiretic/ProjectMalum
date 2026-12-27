@@ -13,6 +13,7 @@ malum-boot/mt6893/pack.py --usb takes. Without that option nothing drives the co
 from __future__ import annotations
 
 import argparse
+import bisect
 import json
 import os
 import re
@@ -63,6 +64,29 @@ WATCH_HOOKS = (
      "malum_mt6893_usb_report_hook", 0xFFFFFE00071F0600),
     ("kpi_IOUSBHostHIDDevice_readInterruptPipeAsyncGated",
      "__ZN18IOUSBHostHIDDevice27readInterruptPipeAsyncGatedEv", "malum_mt6893_usb_read_hook", 0xFFFFFE00071F0700),
+    ("kpi_IODMACommand_synchronize", "__ZN12IODMACommand11synchronizeEj", "malum_mt6893_usb_synchronize_hook",
+     0xFFFFFE00071F0800),
+    ("kpi_AppleUSBHostControllerDMACommand_createCopyBuffer",
+     "__ZN32AppleUSBHostControllerDMACommand16createCopyBufferEjy", "malum_mt6893_usb_copy_buffer_hook",
+     0xFFFFFE00071F0900),
+)
+# Called, not hooked.
+EXTRA_KPI = (("kpi_IOBufferMemoryDescriptor_setLength", "__ZN24IOBufferMemoryDescriptor9setLengthEm", 0xFFFFFE00071F0A00),)
+# (function, instruction that must be in it, what it shows). The kext reads and writes private fields of Apple's
+# classes at fixed offsets.
+FIELD_USES = (
+    ("__ZN12IODMACommand7prepareEyybb", 0xF9403815, "ldr x21, [x0, #112]: IODMACommand::reserved"),
+    ("__ZN12IODMACommand7prepareEyybb", 0xF94022A2, "ldr x2, [x21, #64]: fMDSummary.fLength"),
+    ("__ZN12IODMACommand7prepareEyybb", 0xB900680A, "str w10, [x0, #104]: fActive"),
+    ("__ZN12IODMACommand7prepareEyybb", 0xF94026E0, "ldr x0, [x23, #72]: fMemory"),
+    ("__ZN12IODMACommand7prepareEyybb", 0xA9060AA1, "stp x1, x2, [x21, #96]: fPreparedOffset, fPreparedLength"),
+    ("__ZN12IODMACommand7prepareEyybb", 0x3941DAA9, "ldrb w9, [x21, #118]: fIterateOnly"),
+    ("__ZN12IODMACommand7prepareEyybb", 0x3941D6A9, "ldrb w9, [x21, #117]: fCheckAddressing"),
+    ("__ZN12IODMACommand7prepareEyybb", 0xF9405AA0, "ldr x0, [x21, #176]: fCopyMD"),
+    ("__ZN12IODMACommand11synchronizeEj", 0x3901F695, "strb w21, [x20, #125]: fForceDoubleBuffer"),
+    ("__ZN18IOUSBHostHIDDevice27readInterruptPipeAsyncGatedEv", 0xF9407C08, "ldr x8, [x0, #248]: the interrupt pipe"),
+    ("__ZN18IOUSBHostHIDDevice27readInterruptPipeAsyncGatedEv", 0xF9408668, "ldr x8, [x19, #264]: the input buffer"),
+    ("__ZN18IOUSBHostHIDDevice21interruptReadCompleteEPvij", 0xF9408660, "ldr x0, [x19, #264]: the input buffer"),
 )
 # Apple's functions that apple_usb_patches.py replaces and that a machine with PCIe of its own still needs.
 PCI = "__ZN24AppleVirtualPlatformPCIE"
@@ -105,8 +129,8 @@ def build(out: Path, kc_ref: Path | None) -> tuple[bytes, bytes, bytes, dict[str
     text = generate_linker_script(out / "vma2_kpi_addrs.ld", rw_va=RW_VA)
     ref_symbols = gen_vma2_kpi.load_symbols(kc_ref)[0] if kc_ref else {}
     text += "".join(f"PROVIDE({name} = {ref_symbols[symbol] if kc_ref else synthetic:#x});\n"
-                    for name, symbol, _, synthetic in WATCH_HOOKS)
-    text += "".join(f"PROVIDE({name} = {ref_symbols[symbol] + 4 if kc_ref else 0xFFFFFE00071F0800 + 0x100 * i:#x});\n"
+                    for name, symbol, synthetic in [(n, s, a) for n, s, _, a in WATCH_HOOKS] + [*EXTRA_KPI])
+    text += "".join(f"PROVIDE({name} = {ref_symbols[symbol] + 4 if kc_ref else 0xFFFFFE00071F1000 + 0x100 * i:#x});\n"
                     for i, (name, symbol) in enumerate(HOOKED_BODIES.items()))
     script.write_text(text.replace("ENTRY(malum_pi5_before_find_bsd_root)", f"ENTRY({ENTRY})"))
     elf = out / "mt6893_kext.elf"
@@ -139,6 +163,7 @@ def check_instructions(rx: bytes) -> None:
 def patch_usb(kc: bytearray, ref: bytes, ref_symbols: dict[str, int], syms: dict[str, int]) -> int:
     """Hand the controller to AppleUSBXHCIPCI. It has two interrupters and Apple's driver wants three, so send all
     events to the first one, as on the RK3588."""
+    check_fields(ref, ref_symbols)
     set_spec = gen_vma2_kpi.find_iodmacommand_set_specification(ref, ref_symbols)
     log = apple_usb_patches.apply(kc, ref, ref_symbols, set_spec, syms, KEXT_RX_VA, KEXT_RX_VA + KEXT_RX_MAX)
     for _, symbol, hook, _ in WATCH_HOOKS:
@@ -147,6 +172,17 @@ def patch_usb(kc: bytearray, ref: bytes, ref_symbols: dict[str, int], syms: dict
             raise RuntimeError(f"unexpected instruction at {symbol} ({site:#x})")
         struct.pack_into("<I", kc, site - VIRT_BASE, apple_usb_patches.enc_b(site, syms[hook]))
     return len(log) + len(apply_single_interrupter_patches(kc, ref_symbols)) + len(WATCH_HOOKS)
+
+
+def check_fields(ref: bytes, ref_symbols: dict[str, int], uses: tuple[tuple[str, int, str], ...] = FIELD_USES) -> None:
+    """Refuse a kernel whose classes are laid out differently: each function up to the next symbol must still use the
+    field in the known way."""
+    starts = sorted(set(ref_symbols.values()))
+    for symbol, insn, what in uses:
+        at = ref_symbols[symbol]
+        end = starts[bisect.bisect_right(starts, at)]
+        if struct.pack("<I", insn) not in [ref[i:i + 4] for i in range(at - VIRT_BASE, end - VIRT_BASE, 4)]:
+            raise RuntimeError(f"{symbol} has no {what}")
 
 
 def start_hid_early(kc: bytearray) -> int:
