@@ -49,6 +49,9 @@ class TestMt6893Kext(unittest.TestCase):
     def test_usb_input_next_to_other_data(self) -> None:
         self.run_cpp("mt6893_usb_bounce_test.cpp")
 
+    def test_audio_limits(self) -> None:
+        self.run_cpp("mt6893_audio_test.cpp")
+
     def test_field_offsets_are_checked(self) -> None:
         nop, use = 0xD503201F, 0xF9403815
         ref = bytes(16) + struct.pack("<4I", nop, use, nop, use + 1)
