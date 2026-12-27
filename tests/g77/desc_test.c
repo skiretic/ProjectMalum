@@ -84,7 +84,7 @@ static void fields(void) {
       same("shader program", p, ref, 32); }
     { NEW(l, 8); pan_cast_and_pack(ref, LOCAL_STORAGE, c) { c.wls_instances = MALI_LOCAL_STORAGE_NO_WORKGROUP_MEM; }
       g77_no_local_storage(l); same("local storage", l, ref, 32); }
-    { NEW(l, 8); pan_cast_and_pack(ref, LOCAL_STORAGE, c) { c.wls_instances = 16; c.wls_size_scale = 10 /* pan_desc.h: log2 of the rounded size, plus 1 */; c.wls_base_pointer = 0x43000000; c.tls_size = 5; c.tls_base_pointer = 0x44000000; }
+    { NEW(l, 8); pan_cast_and_pack(ref, LOCAL_STORAGE, c) { c.wls_instances = 16; c.wls_size_scale = 10 /* pan_desc.h: log2 of the rounded size, plus 1 */; c.wls_base_pointer = 0x43000000; c.tls_size = 5; c.tls_address_mode = MALI_ADDRESS_MODE_PACKED; c.tls_base_pointer = 0x44000000 >> 8 /* as pan_emit_tls */; }
       g77_stack(l, 512, 0x44000000); g77_workgroup_memory(l, 512, 16, 0x43000000); same("workgroup memory", l, ref, 32); }
     { NEW(r, 4); pan_cast_and_pack(ref, RESOURCE, c) { c.address = 0x40000040; c.size = 64; }
       g77_resource(r, 0x40000040, 64); same("resource", r, ref, 16); }

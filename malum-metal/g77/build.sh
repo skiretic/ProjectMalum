@@ -45,6 +45,8 @@ LIBS=("$P"/genxml/libpan*.a $(find "$P" -name "*disasm*.a") "$P"/{lib/libpan-arc
 # names what makes the shaders: a cache on disk is only good for the same (mfv9_cache.c)
 COMPILER="$({ shasum "${LIBS[@]}" "$G"/*.[ch] "$ROOT"/malum-air2v3d/runtime/*.[ch]* "$ROOT"/malum-air2v3d/runtime/mfcs/* \
   | cut -d' ' -f1; "${LLVM_CONFIG:-/opt/homebrew/opt/llvm/bin/llvm-config}" --version; } | shasum | cut -c1-32)"
+# G77_COMPILER_ID=... keeps the name of an earlier build whose shaders are the same byte for byte: compare them first
+COMPILER="${G77_COMPILER_ID:-$COMPILER}"
 objects() { local f; for f; do echo "$O/obj/$f.o"; done; }
 link() { local out="$O/$1"; shift; clang++ -arch arm64 $SAN -o "$out" "$@" -lz -lexpat -Wl,-dead_strip; }
 
