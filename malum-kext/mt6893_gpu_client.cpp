@@ -6,6 +6,7 @@
  * All clients share one GPU address space, so only WindowServer and root get past the questions about the device. */
 
 #include "mt6893_gpu_client.hpp"
+#include "mt6893_load_log.hpp"
 
 #include "g77_service.hpp"
 #include "malum_platform.hpp"
@@ -567,10 +568,23 @@ void report_load(uint64_t us, uint64_t pictures) noexcept {
     g->memory.unlock_gpu();
     const u64 jobs = g->service.status(0).completed - g->jobs_told;
     g->jobs_told += jobs;
-    klog("[MT6893-GPU] load: busy %llu %%, %llu jobs, %llu failed so far, vertex and compute %llu us, pixels %llu us, for each "
-         "picture %llu us, lock held %llu us, longest %llu us\n",
-         load.any_us * 100u / us, jobs, g->service.failed(), load.vertex_us, load.fragment_us,
-         pictures ? load.any_us / pictures : 0u, load.held_us, load.longest_us);
+    load_log::Text t;
+    const auto add = [&t](const char *what, u64 value) {
+        t.word(what);
+        t.number(value);
+    };
+    add("GPU busy ", load.any_us * 100u / us);
+    add("%, pictures ", pictures);
+    add(" in ", us / 1000000u);
+    add(" s, jobs ", jobs);
+    add(", failed so far ", g->service.failed());
+    add(", ms vertex and compute ", load.vertex_us / 1000u);
+    add(", pixels ", load.fragment_us / 1000u);
+    add(", us for each picture ", pictures ? load.any_us / pictures : 0u);
+    add(", lock held ", load.held_us);
+    add(", longest ", load.longest_us);
+    klog("[MT6893-GPU] %s\n", t.get());
+    load_log::keep(t.get());
 }
 
 bool drain_accelerator(uint32_t wait_ms) noexcept {
