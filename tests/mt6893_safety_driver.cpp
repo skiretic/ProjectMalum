@@ -452,7 +452,7 @@ void *kpi_IOCreateThread(IOThreadFunc fn, void *arg) {
         model::g_thread = fn;
         return &model::g_thread;
     }
-    if (!model::g_reboot_hangs) fn(arg);
+    if (!model::g_reboot_hangs || fn == mt6893_shutdown::last_words) fn(arg);
     return &model::g_thread;
 }
 int kpi_reboot_kernel(int howto, const char *) {
