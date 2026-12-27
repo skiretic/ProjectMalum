@@ -611,7 +611,13 @@ static const char *rv_tex_desc_refusal(id desc, BOOL iosurface, char *buf, size_
 #define RV_MAX_TEX_DIM 4096u
 /* plain 2D textures without multisampling: what Mesa's v3d_nonmsaa_texture_size_limit reports. Geekbench's
  * RAW test needs 4208 x 3122; MetalPerformanceShaders retries a refused temporary texture without end. */
+#ifdef MALUM_CPU_METAL
+/* Neither the CPU nor the Mali-G77 has V3D's limit: Apple's own. A list is one surface as tall as all of its rows, and
+ * WindowServer draws it: above the limit that surface stays empty (_rvTooLarge). Activity Monitor has 374 rows of 24 pixels. */
+#define RV_MAX_TEX_DIM_2D 16384u
+#else
 #define RV_MAX_TEX_DIM_2D 7680u
+#endif
 #define RV_MAX_TEX_DIM_3D 2048u
 #define RV_MAX_TEX_LAYERS 2048u
 static const char *rv_tex_size_refusal(id desc, char *buf, size_t n) {
@@ -623,7 +629,7 @@ static const char *rv_tex_size_refusal(id desc, char *buf, size_t n) {
                            : tt == 2u || tt == 3u       ? RV_MAX_TEX_DIM_2D
                                                         : RV_MAX_TEX_DIM;
     if (w > lim || h > lim || (rv_mtl_kind(tt) == RV_TEX_3D && d > lim))
-        snprintf(buf, n, "above %lu texels per dimension (the largest texture V3D is known to handle)",
+        snprintf(buf, n, "above %lu texels per dimension (the largest texture this plug-in makes)",
                  (unsigned long)lim);
     else if (al > RV_MAX_TEX_LAYERS)
         snprintf(buf, n, "array length %lu above %u", (unsigned long)al, RV_MAX_TEX_LAYERS);

@@ -298,9 +298,12 @@ void loader_main(uint64_t base, uint64_t fdt) {
     stop_ufs(freq);
 #endif
     const uint64_t end = base + IMAGE_SIZE;
+    /* Its command line is read again after the copies. */
+    const uint64_t fdt_end = command_line(fdt, "") ? fdt + __builtin_bswap32(((const uint32_t *)fdt)[1]) : fdt;
     for (uint64_t i = 0; i < payload.count; ++i) {
         const struct part *p = &payload.part[i];
         if (p->dest < end && base < p->dest + p->size) stop("the image overlaps its destination");
+        if (p->dest < fdt_end && fdt < p->dest + p->size) stop("the device tree is where a part belongs");
     }
     if (payload.picture < end && base < payload.picture + PICTURE_SIZE) stop("the image overlaps the picture");
     for (uint64_t i = 0; i < payload.count; ++i) {

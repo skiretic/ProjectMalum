@@ -27,6 +27,7 @@ enum MalumV3DMethod {
     MALUM_REGISTER_SCANOUT_CONVERSION = 20,
     MALUM_DIRECT_SCANOUT = 21,
     MALUM_SUBMIT_CSD2 = 22,
+    MALUM_COUNT_DRAWS = 23, // Mali-G77: since the last call, WindowServer's draws by GPU, by CPU, not drawn; declined pipelines
 
     // The frequent requests again, under numbers that the message filter in WebKit's GPU sandbox profile allows
     // without a report. It allows the plain ones too, but the kernel logs each call: about 500 lines a second

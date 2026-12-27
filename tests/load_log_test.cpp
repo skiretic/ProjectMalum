@@ -86,6 +86,45 @@ int main() {
     write(s, none);
     check(!std::strcmp(none.get(), "t=0 paged in 0.0 MB/s, compressed 0.0, decompressed 0.0, free 0 MB"),
           none.get());
+    /* The run in short: two reports in one line, and more reports than lines. */
+    Brief b = {};
+    b.seconds = 540;
+    b.ms = 30000;
+    b.busy[0] = 60 * b.ms, b.cores[0] = b.ms;
+    b.kernel = 330 * b.ms, b.thread = 150 * b.ms, b.window_server = 80 * b.ms, b.top = 100 * b.ms;
+    std::strcpy(b.name, "Activity Monitor");
+    b.mhz[0] = 2700, b.looks[0] = 2;
+    b.mhz[3] = 350, b.looks[3] = 1;
+    b.chip_c = 50;
+    b.pictures = 125, b.gpu_us = 437000, b.jobs = 2747;
+    b.requests[0] = 120, b.wait_us[0] = 48000, b.longest_us = 35400;
+    b.paged_in = 1300, b.free_mb = 118;
+    b.draws[kDrawsGpu] = 800, b.draws[kDrawsCpu] = 20, b.draws[kDrawsSkipped] = 3, b.draws[kDeclined] = 1;
+    Text one;
+    write(b, one);
+    check(!std::strcmp(one.get(), "540/30: 6 0 0 k33(15) w8 Activity Monitor 10; 1350 ? ? 350 50C; 125 pic, 1% 2747 0; r120*0.4 "
+                                  "w0*0.0 max 35; 0.7 0.0 118; 800/20/3 1"),
+          one.get());
+    Brief c = b;
+    merge(c, b);
+    check(c.ms == 60000 && c.kernel / c.ms == 330 && c.pictures == 250 && c.free_mb == 118 && c.top / c.ms == 50, "merge");
+    auto history = std::make_unique<History>();
+    *history = {};
+    uint64_t pictures = 0;
+    for (uint32_t i = 1; i <= 1000; ++i) {
+        b.seconds = i;
+        b.pictures = i;
+        history->add(b);
+        pictures += i;
+        uint64_t sum = 0, ms = 0;
+        for (uint32_t k = 0; k < history->used; ++k)
+            sum += history->lines[k].pictures, ms += history->lines[k].ms;
+        check(history->used <= kHistory && sum == pictures && ms == i * 30000ull && history->lines[history->used - 1].seconds == i,
+              "history");
+    }
+    check(history->used > kHistory / 2 && history->per_line == 32, "lines per report");
+    /* All of it at the end: 16 KiB, of which the shutdown itself takes some. */
+    check((kHistory + kKept) * 200u + sizeof(kLegend) < 12u * 1024u, "room");
     Text cut;
     for (int i = 0; i < 100; ++i)
         cut.word("0123456789");

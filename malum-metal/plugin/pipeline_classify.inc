@@ -318,6 +318,7 @@ static void rv_cs_mark(const void *p, int dirty) {
     }
 }
 static uint32_t gRvStatDraws = 0, gRvStatSkips = 0, gRvStatLegacy = 0, gRvStatTris = 0;
+static uint32_t gRvStatCpu = 0; /* of gRvStatDraws: by the CPU rasteriser */
 static uint64_t gRvStatPixels = 0, gRvStatTicks = 0;
 /* Per-present histogram of skipped pipelines (diagnostics: which effects are missing on screen). */
 typedef struct {

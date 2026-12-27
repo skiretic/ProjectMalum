@@ -27,16 +27,47 @@ from trustcache_merge import merge_trustcaches
 
 VIRT_BASE, KC_VIRT = 0xFFFFFE0006F04000, 0xFFFFFE0007004000
 KERNEL_ENTRY = 0xFFFFFE0009F08480
-# DRAM from 0x140000000 to 0x200000000 has no firmware reservations. PHYS_BASE needs VIRT_BASE's 32 MiB offset.
-PHYS_BASE = 0x140F04000
-MEM_SIZE, PANIC_SIZE = 0xB8000000, 0x100000
-KC_PA = PHYS_BASE + KC_VIRT - VIRT_BASE
-DT_PA, BA_PA, RD_PA = 0x146200000, 0x146280000, 0x146400000
-# Tail of the megabyte that the Linux device tree reserves for ramoops: console, then a page that stands in for the RTC.
+RAM_H = (Path(__file__).resolve().parent / "ram.h").read_text()
+RAM = {name: int(value, 16) for name, value in re.findall(r"#define (\w+) (0x[0-9a-f]+)UL", RAM_H)}
+HOLES = [(int(a, 16), int(b, 16)) for a, b in re.findall(r"X\((0x[0-9a-f]+), (0x[0-9a-f]+)\)", RAM_H)]
+PANIC_SIZE = 0x100000
+DRAM = (0x40000000, 0x200000000)
+# First address, size, and the end of what the kernel maps for its start (ram.c), which has to come before the first hole.
+# PHYS_BASE needs VIRT_BASE's 32 MiB offset. "small" is one piece without a hole, for the large RAM disk.
+LAYOUTS = {"all": (RAM["RAM_BASE"], RAM["RAM_END"] - RAM["RAM_BASE"], 0x5E000000),
+           "small": (0x140F04000, 0xB8000000, 0x1F8000000)}
+
+
+def use_layout(name: str) -> None:
+    global PHYS_BASE, MEM_SIZE, EARLY_MAP, KC_PA, DT_PA, BA_PA, RD_PA
+    PHYS_BASE, MEM_SIZE, early_end = LAYOUTS[name]
+    KC_PA = PHYS_BASE + KC_VIRT - VIRT_BASE
+    # _start takes 1 MiB off for the start of the kernelcache and maps blocks of 32 MiB from its block on.
+    EARLY_MAP = early_end - (KC_PA & ~0x1FFFFFF) + KC_PA - PHYS_BASE
+    DT_PA, BA_PA, RD_PA = (PHYS_BASE + at for at in (0x52FC000, 0x537C000, 0x54FC000))
+
+
+use_layout("all")
+
+
+def usable_ram() -> list[tuple[int, int]]:
+    """The pieces of macOS's memory between the holes, without the panic area."""
+    at, end, out = PHYS_BASE, PHYS_BASE + MEM_SIZE - PANIC_SIZE, []
+    for first, after in HOLES:
+        if after <= at or first >= end:
+            continue
+        if first > at:
+            out.append((at, first - at))
+        at = after
+    return out + [(at, end - at)] * (at < end)
+
+
+# Tail of the megabyte that the Linux device tree reserves for ramoops. A hole in macOS's memory.
 LOG_PA, LOG_SIZE = 0x2000E0000, 0x14000
 TRACE_SIZE = 0x4000  # after the console: the monitor core's copy of trace.S's records
 TRACE_VA = 0xFFFFFE000AD8E000  # el1_only.py TRACE_RING_VA
-RTC_PA, RTC_SIZE = 0x2000F8000, 0x4000
+# Outside macOS's memory: a driver maps the clock's page as a device, and the kernel must not know it as RAM.
+RTC_PA, RTC_SIZE = RAM["RAM_LOW"], 0x4000
 # The middle one of the bootloader's three framebuffers. The device's Linux device tree reserves them, so neither Linux
 # nor macOS puts anything there. The bootloader clears it at a reset.
 PANEL_PA, PANEL_SIZE = 0x7E7A0000, 0x3F0000
@@ -53,7 +84,7 @@ MSI_TYPER = 0x80000000 | 1000 << 16 | 8  # malum-kext/mt6893_usb.cpp kMsiTyper
 LOG_MAGIC = 0x474F4C3339383654
 CORES_PA = 0x2000FD000  # cores.h, 0x1a00 bytes
 MAX_CORES = 8
-RADIO_PA, RADIO_MAX = 0x1FA000000, 0x800000  # DRAM above macOS's: the radios' private files, for the kext
+RADIO_PA, RADIO_MAX = RAM["RAM_LOW"] + 0x100000, 0x800000  # DRAM below macOS's: the radios' private files, for the kext
 CORE_REG = 0xC04E0000  # marks the "reg" of a cpu node until its address is known
 DOWNLOADS = Path(os.environ.get("MALUM_DOWNLOADS_DIR", "build/downloads/macos27-27.3.1-26C91"))
 
@@ -167,8 +198,8 @@ def device_tree(raw: bytes, t: Target, cores: int, tc_size: int, rd_size: int, r
     chosen, io = "/device-tree/chosen", "/device-tree/arm-io"
     dt.set_u32("/device-tree", "clock-frequency", t.timer_hz)
     dt.set("/device-tree", "platform-name", b"vma2macos\0")
-    dt.put_u64(chosen, "dram-base", PHYS_BASE)
-    dt.put_u64(chosen, "dram-size", MEM_SIZE)
+    dt.put_u64(chosen, "dram-base", DRAM[0])  # what the machine has, not what macOS gets
+    dt.put_u64(chosen, "dram-size", DRAM[1])
     dt.put(chosen, "random-seed", os.urandom(256))
     dt.put(chosen, "protected-data-access", bytes(4))
     dt.put(chosen, "sepfw-load-at-boot", bytes(4))
@@ -182,6 +213,7 @@ def device_tree(raw: bytes, t: Target, cores: int, tc_size: int, rd_size: int, r
                         ("nvram-total-size", 0x4000), ("embedded-panic-log-size", PANIC_SIZE)):
         dt.put(chosen, name, struct.pack("<I", value))
     dt.set("/device-tree/memory", "reg", struct.pack("<QQ", PHYS_BASE, managed))
+    dt.put(chosen, "malum-ram", b"".join(struct.pack("<QQ", *piece) for piece in usable_ram()))  # mt6893_ram.cpp
     dt.set("/device-tree/pram", "reg", struct.pack("<QQ", PHYS_BASE + managed, PANIC_SIZE))
     dt.put(chosen + "/memory-map", "TrustCache", struct.pack("<QQ", PHYS_BASE, tc_size))
     if rd_size:
@@ -205,7 +237,7 @@ def device_tree(raw: bytes, t: Target, cores: int, tc_size: int, rd_size: int, r
         for name in ("timebase-frequency", "clock-frequency", "fixed-frequency"):
             dt.set(cpu, name, struct.pack("<Q", t.timer_hz))
     # One window over the peripherals and the log pages above DRAM.
-    dt.set(io, "ranges", struct.pack("<QQQ", 0, t.io_base, RTC_PA + RTC_SIZE - t.io_base))
+    dt.set(io, "ranges", struct.pack("<QQQ", 0, t.io_base, LOG_PA + 0x20000 - t.io_base))
     dt.set(io + "/uart0", "reg", struct.pack("<QQ", LOG_PA - t.io_base, LOG_SIZE))
     dt.set(io + "/pl031-rtc", "reg", struct.pack("<QQ", RTC_PA - t.io_base, 0x1000))
     gicd, gicd_size, gicr, gicr_size = t.gic
@@ -322,7 +354,9 @@ def place_picture(rd_size: int) -> tuple[int, int]:
     inside it, after the RAM disk, so the kernel maps it, cacheable, and gives it to nobody."""
     picture = (RD_PA + rd_size + 0x3FFF) & ~0x3FFF
     top = (picture + PICTURE_SIZE + 0x3FFFFF) & ~0x3FFFFF
-    if top > PHYS_BASE + MEM_SIZE - PANIC_SIZE or picture < PANEL_PA + PANEL_SIZE and PANEL_PA < top:
+    # Behind it the kernel puts its page tables, the lists of its pages and 48 bytes for each page, before ram_release() can look.
+    room = min([first for first, _ in HOLES if first > PHYS_BASE] + [PHYS_BASE + MEM_SIZE - PANIC_SIZE])
+    if top + 0x4000000 > min(room, PHYS_BASE + EARLY_MAP) or picture < PANEL_PA + PANEL_SIZE and PANEL_PA < top:
         raise SystemExit("no room for the RAM disk and the screen")
     return picture, top
 
@@ -335,7 +369,8 @@ def boot_args(dt_size: int, top: int, extra: str) -> bytes:
     if len(line) > 1023:
         raise ValueError("boot-args too long")
     ba[0x6C:0x6C + len(line)] = line
-    struct.pack_into("<Q", ba, 0x478, MEM_SIZE)
+    struct.pack_into("<Q", ba, 0x478, DRAM[1])  # the kernel compares it with dram-size
+    struct.pack_into("<Q", ba, RAM["BA_EARLY_MAP"], EARLY_MAP)
     return bytes(ba)
 
 
@@ -475,6 +510,9 @@ def main() -> None:
                     help="0 to 255; default: as Linux or the bootloader left it")
     ap.add_argument("--from-bootloader", action="store_true",
                     help="for a start without Linux before it: take the display over as the bootloader leaves it")
+    ap.add_argument("--ram", choices=LAYOUTS,
+                    help="all: everything that is not the firmware's, about 7.7 GiB, in pieces (default). small: 2.9 GiB in one "
+                    "piece, as before, and for a RAM disk that is too large for the first piece")
     ap.add_argument("--extra-args", default="")
     ap.add_argument("--out", type=Path, required=True)
     a = ap.parse_args()
@@ -532,6 +570,8 @@ def main() -> None:
     if a.target == "mt6893":
         check_ufs_build(kc, "link-start" if a.ufs_link_start else "userdata" if a.ufs_userdata else "read-only")
     rd = a.ramdisk.read_bytes() if a.ramdisk else b""
+    layout_name = a.ram or ("small" if len(rd) > 0x8000000 else "all")
+    use_layout(layout_name)
     if len(tc) > KC_PA - PHYS_BASE or KC_PA + parse_macho_vm_span(kc) > DT_PA:
         raise SystemExit("the trust cache or the kernelcache does not fit its place")
     if a.radio_files and not t.connsys:
@@ -559,6 +599,9 @@ def main() -> None:
     for dest, data in parts:
         layout.append((at, dest, len(data)))
         at += (len(data) + 0xFFF) & ~0xFFF
+    for _, dest, size in layout:
+        if any(dest < after and first < dest + size for first, after in HOLES):
+            raise SystemExit(f"{dest:#x} + {size:#x} reaches into the firmware's memory")
     loader = build_loader(t, at, a.trace, a.connsys_state, a.fan_max, a.backlight, a.from_bootloader)
     table = struct.pack("<11Q", LOG_MAGIC, KC_PA + KERNEL_ENTRY - KC_VIRT, BA_PA, len(layout),
                         a.run_limit, TESTS[test], int(test_s or 0), int(time.time()),
@@ -573,7 +616,8 @@ def main() -> None:
             f.seek(offset)
             f.write(data)
         f.truncate(at)
-    print(f"[PACK] {a.target}: {a.out} ({at:,} bytes, loader {len(loader)}), kernel at {KC_PA:#x}, top {top:#x}")
+    print(f"[PACK] {a.target}: {a.out} ({at:,} bytes, loader {len(loader)}), kernel at {KC_PA:#x}, top {top:#x}, "
+          f"RAM {layout_name}: {sum(size for _, size in usable_ram()) / (1 << 30):.2f} GiB in {len(usable_ram())} pieces")
 
 
 if __name__ == "__main__":

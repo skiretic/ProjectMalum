@@ -8,6 +8,8 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#include "../malum-boot/mt6893/ram.h"
+
 namespace malum::mt6893_usb {
 
 inline constexpr uint64_t kXhciPhys = 0x11200000ULL; /* one USB 2.0 port, xHCI 1.1, 64-bit addresses */
@@ -154,11 +156,14 @@ template <class Parse> UsbMode usb_mode(Parse &&parse) noexcept {
     return is("poll") ? UsbMode::Polled : is("noplan") ? UsbMode::NoPlan : UsbMode::On;
 }
 
-/* The RAM that pack.py gives macOS lies in here. */
-inline constexpr uint64_t kDmaRamStart = 0x140000000ULL;
-inline constexpr uint64_t kDmaRamEnd = 0x200000000ULL;
+/* The RAM that pack.py gives macOS lies in here, without the firmware's holes. */
 inline constexpr bool dma_in_ram(uint64_t pa, uint64_t len) noexcept {
-    return pa >= kDmaRamStart && pa < kDmaRamEnd && len <= kDmaRamEnd - pa;
+    if (pa < RAM_BASE || pa >= RAM_END || len > RAM_END - pa) return false;
+#define MALUM_HOLE(from, to) \
+    if (pa < (to) && pa + len > (from)) return false;
+    RAM_HOLES(MALUM_HOLE)
+#undef MALUM_HOLE
+    return true;
 }
 
 } // namespace malum::mt6893_usb

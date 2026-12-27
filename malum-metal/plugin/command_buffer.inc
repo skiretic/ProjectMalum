@@ -1,5 +1,6 @@
 /* MTLCommandBuffer: ordering, presentation, commit.
  * Part of MalumV3DMetal.m, which is compiled as a whole. */
+static void rv_count_draws(void); /* desktop_air.inc */
 @interface MalumV3DCommandBuffer (MalumDefer)
 - (void)rvFinishDeferred;
 @end
@@ -1577,7 +1578,8 @@ static int malum_present_timing_fd(void) {
                            (unsigned)gRvSkipTab[i].w, (unsigned)gRvSkipTab[i].h);
             }
             gRvSkipCount = 0;
-            gRvStatDraws = gRvStatTris = gRvStatSkips = gRvStatLegacy = 0;
+            rv_count_draws();
+            gRvStatDraws = gRvStatTris = gRvStatSkips = gRvStatLegacy = gRvStatCpu = 0;
             gRvStatPixels = gRvStatTicks = 0;
         }
         static int sDumpPpm = -1;

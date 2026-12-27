@@ -161,6 +161,9 @@ static int test_usb_roles() {
     CHECK(dma_in_ram(0x140000000u, 0x1000u) && dma_in_ram(0x1FFFFF000u, 0x1000u));
     CHECK(!dma_in_ram(0x1FFFFF000u, 0x1001u) && !dma_in_ram(0x13FFFFFFFu, 1u) &&
           !dma_in_ram(0x150000000u, ~0ull));
+    CHECK(dma_in_ram(0x4AF04000u, 1u) && !dma_in_ram(0x4AF03FFFu, 1u) && dma_in_ram(0x23FFFF000u, 0x1000u) &&
+          !dma_in_ram(0x23FFFF000u, 0x1001u) && dma_in_ram(0x80000000u, 0xFB00000u) && !dma_in_ram(0x80000000u, 0xFB00001u) &&
+          !dma_in_ram(0xBC000000u, 0x40u) && !dma_in_ram(0x7E3B0000u, 0x40u) && dma_in_ram(0x200100000u, 0x1000u));
     return 0;
 }
 

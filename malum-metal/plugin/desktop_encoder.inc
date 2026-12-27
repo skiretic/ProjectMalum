@@ -1535,6 +1535,7 @@ static inline const uint8_t *rv_enc_vbuf(MalumV3DRenderCommandEncoder *e, NSUInt
         if (verts != stackVerts) free(verts);
         if (vok != stackOk) free(vok);
         rv_sat_release(&R);
+        ++gRvStatDraws;
         gRvStatTicks += mach_absolute_time() - t0Ticks;
         return YES;
     }
@@ -1616,6 +1617,7 @@ static inline const uint8_t *rv_enc_vbuf(MalumV3DRenderCommandEncoder *e, NSUInt
         if (_cb && _colorTex == _cb->_presentTex) _cb->_cpuWrotePresent = YES;
     }
     ++gRvStatDraws;
+    if (tris) ++gRvStatCpu;
     gRvStatTris += tris;
     gRvStatPixels += R.pixels;
     gRvStatTicks += mach_absolute_time() - t0Ticks;

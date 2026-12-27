@@ -135,7 +135,7 @@ inline constexpr uint8_t kCharger2Status = 0x08u;
 inline constexpr uint8_t kCharger2Charging = 3u << 3; /* 0: not charging */
 
 /* What thermal_handover.py puts on the kernel command line in Linux and loader.c leaves in memory. Little endian. */
-inline constexpr uint64_t kHandoverPhys = 0x2000FA000ULL;
+inline constexpr uint64_t kHandoverPhys = 0x49102000ULL;
 inline constexpr uint64_t kHandoverMagic = 0x444E483339383654ULL; /* "T6893HND" */
 inline constexpr uint32_t kHandoverData = 0x10u;                  /* after the magic and the length */
 inline constexpr uint32_t kHandoverBytes = 56u;

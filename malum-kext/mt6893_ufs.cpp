@@ -26,6 +26,7 @@
 
 #include "irq_kernel.hpp"
 #include "malum_platform.hpp"
+#include "mt6893_disk_use.hpp"
 #include "mt6893_msdc_proto.hpp"
 #include "mt6893_ufs_kernel.hpp"
 #include "mt6893_usb_proto.hpp"
@@ -67,6 +68,7 @@ struct Request {
     IOMemoryDescriptor *buffer; /* null: a flush, or this driver's own read or write */
     Note *note;                 /* null: somebody waits for `finished` */
     uint64_t bytes;
+    uint64_t came_us; /* when the system asked for it; 0: nobody counts it */
     int bounce; /* -1: the device reads and writes the buffer itself */
     uint32_t extents;
     bool write;
@@ -94,6 +96,7 @@ struct Driver {
     bool closing, stopped; /* quiesce() asked for the end, and the collector has reached it */
     uint32_t missed, refused_writes, bounced;
     uint64_t reads, writes, flushes, failures, bytes, max_depth, told, told_us;
+    mt6893_msdc::DiskUse use;
 };
 
 Driver *g = nullptr; /* on the heap: the kext's static data has little room */
@@ -240,6 +243,7 @@ bool send(int slot, bool flush, bool fua, uint64_t lba) noexcept {
 void finish(int slot) noexcept {
     Request &r = g->requests[slot];
     bool ok = g->core.slots[slot].ok;
+    const uint64_t now = now_usec();
     if (!r.write && r.bytes != 0u) maintain(r, slot); /* drop what the CPU fetched ahead meanwhile */
     if (ok && r.buffer && r.bounce >= 0 && !r.write)
         ok = kpi_IOMemoryDescriptor_writeBytes(r.buffer, 0u, g->bounce_va[r.bounce], r.bytes) == r.bytes;
@@ -251,6 +255,13 @@ void finish(int slot) noexcept {
     }
     platform::ScopedIoLock guard(g->lock);
     if (!ok) ++g->failures;
+    if (r.came_us != 0u) {
+        const uint64_t us = now - r.came_us;
+        ++g->use.requests[r.write];
+        g->use.bytes[r.write] += r.bytes;
+        g->use.wait_us[r.write] += us;
+        if (us > g->use.longest_us) g->use.longest_us = us;
+    }
     if (r.note) {
         give_back_locked(slot);
     } else {
@@ -485,6 +496,7 @@ IOReturn blk_doAsyncReadWrite(void *, IOMemoryDescriptor *buffer, uint64_t block
         return kIOReturnBadArgument;
     }
 
+    const uint64_t came = now_usec();
     auto *note = static_cast<Note *>(kpi_IOMallocData(sizeof(Note)));
     if (!note) return kIOReturnNoMemory;
     *note = {nullptr, *completion, total, false};
@@ -497,6 +509,7 @@ IOReturn blk_doAsyncReadWrite(void *, IOMemoryDescriptor *buffer, uint64_t block
     r.buffer = buffer;
     r.note = note;
     r.bytes = total;
+    r.came_us = came;
     r.write = write;
     bool ok = true;
     if (!find_extents(slot, buffer, total)) {
@@ -1022,6 +1035,14 @@ bool quiesce(uint32_t wait_ms) noexcept {
         g_irq.signal();
         kpi_IOSleep(1u);
     }
+    return true;
+}
+
+bool take_use(mt6893_msdc::DiskUse &out) noexcept {
+    if (!g || !g->running) return false;
+    platform::ScopedIoLock guard(g->lock);
+    out = g->use;
+    g->use.longest_us = 0u;
     return true;
 }
 

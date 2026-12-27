@@ -7,14 +7,20 @@
 #include "mt6893_load_log.hpp"
 
 #include "malum_platform.hpp"
+#include "mt6893_clock.hpp"
 #include "mt6893_safety.hpp"
 #include "vma2_kpi.hpp"
+
+namespace malum::mt6893_gpu {
+uint32_t clock_khz() noexcept;
+}
 
 namespace malum::load_log {
 namespace {
 
 constexpr uint32_t kRoom = 256u; /* processes, or threads of one */
-constexpr uint32_t kSecondsMin = 5u, kRepeatEvery = 2u, kSettleMs = 20u;
+constexpr uint32_t kSecondsMin = 5u, kRepeatEvery = 2u, kSettleMs = 20u,
+                   kClockEvery = 25u; /* rounds: about twice a second */
 constexpr int kCpuBasic = 1,
               kCpuLoad = 2; /* PROCESSOR_BASIC_INFO; PROCESSOR_CPU_LOAD_INFO: user, system, idle, nice */
 
@@ -23,7 +29,10 @@ struct State {
     Share processes[kRoom], threads[kRoom];
     uint32_t busy[kCores], idle[kCores];
     char kept[kKept][kLineBytes];
-    mt6893_msdc::DiskUse card; /* what the last report saw */
+    History history;
+    Brief brief;               /* the report that is being made; only the observing thread's */
+    uint64_t pictures, gpu_us, jobs, failed, draws[kDraws]; /* atomic: counted since the last report */
+    mt6893_msdc::DiskUse card, ufs; /* what the last report saw */
     uint64_t paged_in, compressed, decompressed, storage_us;
     uint32_t lines;        /* atomic: ever written */
     uint32_t filling;      /* atomic */
@@ -31,6 +40,13 @@ struct State {
     uint32_t period, count;
 };
 State *g_state = nullptr;
+
+void more(uint64_t &sum, uint64_t n) noexcept {
+    (void)__atomic_fetch_add(&sum, n, __ATOMIC_RELAXED);
+}
+uint64_t taken(uint64_t &sum) noexcept {
+    return __atomic_exchange_n(&sum, uint64_t{0}, __ATOMIC_RELAXED);
+}
 
 /* struct processor: the thread that runs when nothing else does. processor_start() makes it here if there is none. */
 void *idle_thread(void *processor) noexcept {
@@ -125,6 +141,24 @@ void report(State &s, const Core *cores) noexcept {
         r.chip_mc = heat.soc_mc;
         r.fan = heat.duty;
     }
+    /* Cores 0 to 3 are the small ones, 7 is the prime core. */
+    Brief &b = s.brief;
+    for (uint32_t i = 0u; i < r.cores; ++i) {
+        const uint32_t kind = i < 4u ? 0u : i < 7u ? 1u : 2u;
+        b.busy[kind] += r.busy[i];
+        ++b.cores[kind];
+    }
+    b.seconds = r.seconds;
+    b.kernel = r.kernel;
+    b.thread = r.kernel_thread;
+    b.window_server = r.window_server;
+    for (uint32_t i = 0u; i < r.tops; ++i) {
+        if (is_window_server(r.top[i].name)) continue;
+        mem_copy(b.name, r.top[i].name, sizeof(b.name));
+        b.top = r.top[i].tenths;
+        break;
+    }
+    b.chip_c = r.chip_mc > 0 ? static_cast<uint32_t>(r.chip_mc + 500) / 1000u : 0u;
     Text line;
     write(r, line);
     klog("[MALUM-LOAD] %s\n", line.get());
@@ -148,6 +182,7 @@ void report_storage(State &s, bool quiet) noexcept {
     const uint64_t us = now_usec();
     now.seconds = static_cast<uint32_t>(us / 1000000u);
     now.period_us = us - s.storage_us;
+    s.brief.ms = now.period_us / 1000u;
     s.storage_us = us;
     mt6893_msdc::DiskUse card = {};
     now.has_card = mt6893_msdc::take_use(card);
@@ -168,6 +203,9 @@ void report_storage(State &s, bool quiet) noexcept {
         now.compressed = memory.v.compressed - s.compressed;
         now.decompressed = memory.v.decompressed - s.decompressed;
         now.free_pages = memory.v.free;
+        s.brief.paged_in = now.paged_in;
+        s.brief.compressed = now.compressed;
+        s.brief.free_mb = now.free_pages / 64u;
         s.paged_in = memory.v.paged_in;
         s.compressed = memory.v.compressed;
         s.decompressed = memory.v.decompressed;
@@ -179,17 +217,67 @@ void report_storage(State &s, bool quiet) noexcept {
     keep(line.get());
 }
 
+void look_at_clocks(Brief &b) noexcept {
+    uint32_t mhz[3] = {};
+    if (mt6893_clock::now_mhz(mhz))
+        for (uint32_t c = 0u; c < 3u; ++c) {
+            b.mhz[c] += mhz[c];
+            ++b.looks[c];
+        }
+    if (const uint32_t khz = mt6893_gpu::clock_khz()) {
+        b.mhz[3] += khz / 1000u;
+        ++b.looks[3];
+    }
+}
+
+/* After report() and report_storage(): what others counted, the line of its own, and the run's history. */
+void finish(State &s) noexcept {
+    Brief &b = s.brief;
+    b.pictures = taken(s.pictures);
+    b.gpu_us = taken(s.gpu_us);
+    b.jobs = taken(s.jobs);
+    b.failed = taken(s.failed);
+    for (uint32_t i = 0u; i < kDraws; ++i)
+        b.draws[i] = taken(s.draws[i]);
+    mt6893_msdc::DiskUse now = {};
+    if (mt6893_ufs::take_use(now)) {
+        for (unsigned way = 0u; way < 2u; ++way) {
+            b.requests[way] = now.requests[way] - s.ufs.requests[way];
+            b.bytes[way] = now.bytes[way] - s.ufs.bytes[way];
+            b.wait_us[way] = now.wait_us[way] - s.ufs.wait_us[way];
+        }
+        b.longest_us = now.longest_us;
+        s.ufs = now;
+    }
+    /* A share holds for the whole period: history adds shares times milliseconds. */
+    for (uint32_t i = 0u; i < 3u; ++i) {
+        if (b.cores[i] != 0u) b.busy[i] = b.busy[i] * b.ms / b.cores[i];
+        b.cores[i] = b.cores[i] != 0u ? b.ms : 0u;
+    }
+    b.kernel *= b.ms;
+    b.thread *= b.ms;
+    b.window_server *= b.ms;
+    b.top *= b.ms;
+    Text line;
+    write(b, line);
+    klog("[MALUM-LOAD] %s\n", line.get());
+    s.history.add(b);
+    mem_zero(&b, sizeof(b));
+}
+
 void observe(void *arg) {
     auto &s = *static_cast<State *>(arg);
     Report ignored = {};
     read_ticks(s, ignored);
     report_storage(s, true);
+    mem_zero(&s.brief, sizeof(s.brief));
     for (uint32_t reports = 1u;; ++reports) {
         const uint64_t end = now_usec() + s.period * 1000000ull;
         for (uint32_t round = 0u; now_usec() < end; ++round) {
             const int self = kpi_cpu_number(); /* a move to another core right now costs one answer */
             for (uint32_t i = 0u; i < s.count; ++i)
                 if (static_cast<int>(i) != self) ask(s, i);
+            if (round % kClockEvery == 0u) look_at_clocks(s.brief);
             kpi_IOSleep(17u + round * 5u % 7u); /* not in step with anything else */
         }
         const uint32_t side = s.filling;
@@ -198,6 +286,7 @@ void observe(void *arg) {
         kpi_IOSleep(kSettleMs); /* the last answers of the old side */
         report(s, s.cores[side]);
         report_storage(s, false);
+        finish(s);
         if (reports % kRepeatEvery == 0u) print_kept();
     }
 }
@@ -214,9 +303,33 @@ void keep(const char *line) noexcept {
     to[i] = '\0'; /* the last byte is never anything else, so a reader always finds an end */
 }
 
-/* The device keeps the last 16 KiB of the console: with this, the last minutes are among them. */
+void count_picture(uint64_t pictures) noexcept {
+    if (State *s = __atomic_load_n(&g_state, __ATOMIC_ACQUIRE)) more(s->pictures, pictures);
+}
+void count_gpu(uint64_t busy_us, uint64_t jobs, uint64_t failed) noexcept {
+    State *s = __atomic_load_n(&g_state, __ATOMIC_ACQUIRE);
+    if (!s) return;
+    more(s->gpu_us, busy_us);
+    more(s->jobs, jobs);
+    more(s->failed, failed);
+}
+void count_draws(const uint64_t (&draws)[kDraws]) noexcept {
+    State *s = __atomic_load_n(&g_state, __ATOMIC_ACQUIRE);
+    for (uint32_t i = 0u; s && i < kDraws; ++i)
+        more(s->draws[i], draws[i]);
+}
+
+/* The device keeps the last 16 KiB of the console: with this, the whole run is among them. A line of the history that is
+ * being changed at this moment may come out wrong; the numbers are plain, so nothing worse happens. */
 void print_kept() noexcept {
     const State *s = __atomic_load_n(&g_state, __ATOMIC_ACQUIRE);
+    for (uint32_t i = 0u; s && i < 2u; ++i)
+        klog("[H] %s\n", kLegend[i]);
+    for (uint32_t i = 0u; s && i < s->history.used && i < kHistory; ++i) {
+        Text line;
+        write(s->history.lines[i], line);
+        klog("[H] %s\n", line.get());
+    }
     const uint32_t lines = s ? __atomic_load_n(&s->lines, __ATOMIC_ACQUIRE) : 0u;
     for (uint32_t i = lines > kKept ? lines - kKept : 0u; i < lines; ++i)
         klog("[L] %s\n", s->kept[i % kKept]);
