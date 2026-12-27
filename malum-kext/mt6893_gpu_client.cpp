@@ -279,8 +279,14 @@ Who who_asks(task_t task) noexcept {
     if (uid == 0u) return Who::Program;
     int apps = 0; /* a number is stored as 32 bits, whatever the buffer */
     if (!kpi_PE_parse_boot_argn("malum_gpu_apps", &apps, sizeof(apps))) return Who::Nobody;
+    char full[32];
+    mem_copy(full, name, sizeof(full));
+    name[16] = 0; /* names here have 16 letters at most, macOS may give more */
     for (Named &n : g_named)
         if (apps > 0 && is(n.name)) return let_in(n, task) ? Who::Program : Who::Nobody;
+    static uint32_t s_told;
+    if (apps != 2 && __atomic_fetch_add(&s_told, 1u, __ATOMIC_RELAXED) < 40u)
+        klog("[MT6893-GPU] no GPU for '%s' (user %u)\n", full, uid);
     return apps == 2 ? Who::Program : Who::Nobody;
 }
 
@@ -443,6 +449,7 @@ IOReturn client_method(void *self, uint32_t method, IOExternalMethodArguments *a
     }
     case MALUM_SYNC_BUFFER: {
         const bool range = count == 3u;
+        if (count == 4u) return kIOReturnNotFound; /* MALUM_JOB_MARKS_CLEAN is known here */
         if ((count != 1u && !range) || in[0] > UINT32_MAX || (range && !in[2])) return kIOReturnBadArgument;
         const Locked l;
         return code(g->service.sync(static_cast<u32>(in[0]), owner(self), range ? in[1] : 0u, range ? in[2] : 0u));

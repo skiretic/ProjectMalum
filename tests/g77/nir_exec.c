@@ -20,7 +20,7 @@ struct nx_program {
     uint32_t *at; /* ssa index -> first value */
     uint32_t values;
     nir_const_value *v; /* [value][lane] */
-    bool reads_tile, discards, barrier;
+    bool reads_tile, discards, barrier, emits;
 };
 
 struct run {
@@ -52,6 +52,7 @@ struct nx_program *nx_create(nir_shader *s) {
         p->reads_tile |= op == nir_intrinsic_load_tile_pan || op == nir_intrinsic_load_tile_res_pan;
         p->barrier |= op == nir_intrinsic_barrier && nir_intrinsic_execution_scope(nir_instr_as_intrinsic(i)) == SCOPE_WORKGROUP;
         p->discards |= op == nir_intrinsic_demote || op == nir_intrinsic_terminate;
+        p->emits |= op == nir_intrinsic_zs_emit_pan;
     }
     p->discards |= s->info.fs.uses_discard;
     p->v = calloc((size_t)p->values * NX_LANES + 1, sizeof(nir_const_value));
@@ -73,6 +74,7 @@ void nx_destroy(struct nx_program *p) {
 }
 bool nx_reads_tile(const struct nx_program *p) { return p->reads_tile; }
 bool nx_discards(const struct nx_program *p) { return p->discards; }
+bool nx_emits_depth(const struct nx_program *p) { return p->emits; }
 bool nx_has_barrier(const struct nx_program *p) { return p->barrier; }
 size_t nx_values(const struct nx_program *p) { return ((size_t)p->values * NX_LANES + 1) * sizeof(nir_const_value); }
 const char *nx_name(const struct nx_program *p) { return p->s->info.name ? p->s->info.name : "?"; }
@@ -263,7 +265,27 @@ static void intrinsic(struct run *r, nir_intrinsic_instr *in, uint32_t mask) {
         break;
     }
     case nir_intrinsic_load_cumulative_coverage_pan: FOR_LANES(mask) { w[0] = r->live >> l & 1; put(r, &in->def, l, w); } break;
-    case nir_intrinsic_atest_pan: FOR_LANES(mask) { w[0] = u32(r, in->src[0], 0, l); put(r, &in->def, l, w); } break;
+    case nir_intrinsic_atest_pan:
+        FOR_LANES(mask) {
+            w[0] = u32(r, in->src[0], 0, l);
+            if (w[0] && effects >> l & 1 && e->atest && !e->atest(e->ctx, l)) w[0] = 0;
+            put(r, &in->def, l, w);
+        }
+        break;
+    case nir_intrinsic_zs_emit_pan: {
+        const unsigned flags = nir_intrinsic_flags(in);
+        FOR_LANES(mask) {
+            const float z = flags & BITFIELD_BIT(FRAG_RESULT_DEPTH) ? f32(r, in->src[1], 0, l) : 0;
+            const uint32_t s = flags & BITFIELD_BIT(FRAG_RESULT_STENCIL) ? u32(r, in->src[2], 0, l) : 0;
+            if (!e->emit) return fail(r, "no place for", "zs_emit");
+            w[0] = u32(r, in->src[0], 0, l);
+            if (w[0] && effects >> l & 1 && !e->emit(e->ctx, l, flags & BITFIELD_BIT(FRAG_RESULT_DEPTH) ? &z : NULL,
+                                                     flags & BITFIELD_BIT(FRAG_RESULT_STENCIL) ? &s : NULL))
+                w[0] = 0;
+            put(r, &in->def, l, w);
+        }
+        break;
+    }
     case nir_intrinsic_demote: case nir_intrinsic_terminate: r->live &= ~mask; break;
     case nir_intrinsic_demote_if: case nir_intrinsic_terminate_if:
         FOR_LANES(mask) if (val(r, in->src[0].ssa, 0, l)->b) r->live &= ~(1u << l);
@@ -402,10 +424,16 @@ static void texture(struct run *r, nir_tex_instr *t, uint32_t mask) {
     const bool wide = t->backend_flags & 1; /* two full handles; otherwise both in one word */
     int at = nir_tex_instr_src_index(t, nir_tex_src_backend1);
     if (at < 0) at = nir_tex_instr_src_index(t, nir_tex_src_coord);
-    if (th < 0 || at < 0 || t->sampler_dim != GLSL_SAMPLER_DIM_2D || t->is_array || t->is_shadow ||
-        (t->op != nir_texop_tex && t->op != nir_texop_txl && t->op != nir_texop_txf && t->op != nir_texop_txb) ||
+    if (th < 0 || at < 0 || (t->sampler_dim != GLSL_SAMPLER_DIM_2D && t->sampler_dim != GLSL_SAMPLER_DIM_RECT) || t->is_array || t->is_shadow ||
+        (t->op != nir_texop_tex && t->op != nir_texop_txl && t->op != nir_texop_txf && t->op != nir_texop_txb &&
+         t->op != nir_texop_txd && t->op != nir_texop_gradient_pan) ||
         (t->backend_flags & 0xe) /* arrays, offsets, comparisons */)
-        return fail(r, "unknown", "texture operation");
+    {
+        static char what[96];
+        snprintf(what, sizeof(what), "texture operation %d, dimension %d%s%s, flags %#x, sources %d %d", t->op, t->sampler_dim,
+                 t->is_array ? " array" : "", t->is_shadow ? " shadow" : "", t->backend_flags, th, at);
+        return fail(r, "unknown", what);
+    }
     float all[NX_LANES][2]; /* a quad's, for its derivatives */
     for (unsigned l = 0; l < NX_LANES; l++)
         for (unsigned c = 0; c < 2; c++) all[l][c] = f32(r, t->src[at].src, c, l);
@@ -414,10 +442,27 @@ static void texture(struct run *r, nir_tex_instr *t, uint32_t mask) {
         const int32_t xy[2] = {(int32_t)u32(r, t->src[at].src, 0, l), (int32_t)u32(r, t->src[at].src, 1, l)};
         uint32_t w[4], h = u32(r, t->src[th].src, 0, l), sampler = u32(r, t->src[th].src, 1, l);
         if (!wide) sampler = (h >> 11 & 31) << 24 | (h & 1023), h = h >> 27 << 24 | (h >> 16 & 1023);
+        if (t->op == nir_texop_gradient_pan) { /* a level in 1/256 from du/dx, du/dy, dv/dx, dv/dy, for txd; or from the quad */
+            uint32_t size[2], g[4] = {0, 0, 0, 0};
+            if (!r->e->texture_size(r->e->ctx, h, size)) return fail(r, "fault,", "texture");
+            float d[4];
+            if (t->backend_flags & 1 << 7) for (unsigned c = 0; c < 4; c++) d[c] = f32(r, t->src[at].src, c, l);
+            else {
+                const float (*q)[2] = (const float (*)[2])all + (l & ~3u);
+                for (unsigned c = 0; c < 2; c++) d[2 * c] = q[1][c] - q[0][c], d[2 * c + 1] = q[2][c] - q[0][c];
+            }
+            for (unsigned c = 0; c < 4; c++) d[c] *= (float)size[c / 2];
+            const float x = d[0] * d[0] + d[2] * d[2], y = d[1] * d[1] + d[3] * d[3];
+            const float level = 0.5f * log2f(x > y ? x : y) * 256;
+            g[0] = (uint16_t)(int16_t)(level > 32767 ? 32767 : level > -32768 ? level : -32768);
+            put(r, &t->def, l, g);
+            continue;
+        }
+        const unsigned lod_mode = t->backend_flags >> 4 & 7; /* BI_VA_LOD_MODE_* */
         /* behind the coordinates: the level or what is added to it, in 1/256 */
-        const float lod = (t->op == nir_texop_txb || t->op == nir_texop_txl) && nir_src_num_components(t->src[at].src) > 2
+        const float lod = (t->op == nir_texop_txb || t->op == nir_texop_txl || t->op == nir_texop_txd) && nir_src_num_components(t->src[at].src) > 2
                               ? (int16_t)u32(r, t->src[at].src, 2, l) / 256.0f : 0;
-        if (!r->e->texture(r->e->ctx, l & 3, h, sampler, t->op == nir_texop_txf, t->op != nir_texop_txl, lod, uv, xy, w))
+        if (!r->e->texture(r->e->ctx, l & 3, h, sampler, t->op == nir_texop_txf, lod_mode == 1 || lod_mode == 3, lod, uv, xy, w))
             return fail(r, "fault,", "texture");
         put(r, &t->def, l, w);
     }

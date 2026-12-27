@@ -63,14 +63,6 @@ uint32_t mode() noexcept {
     return mode - 1u;
 }
 
-void banner(const char *text) noexcept {
-    char row[kBannerColumns + 1u];
-    klog("\n");
-    for (uint32_t i = 0u; i < kBannerRows; ++i)
-        if (banner_row(text, i, row)) klog("%s\n", row);
-    klog("\n");
-}
-
 void received(const char *verdict, const Step &s, const Input &in) noexcept {
     if (s.kind >= Kind::Volume || (s.kind == Kind::HandsOff && mode() == 2u)) {
         klog("GUIDE %s: %s. Volume presses %u, last %s; %u lifts, last from %d, %d to %d, %d; %u holds; pad "
@@ -133,6 +125,14 @@ void thread(void *) noexcept {
 }
 
 } // namespace
+
+void banner(const char *text) noexcept {
+    char row[kBannerColumns + 1u];
+    klog("\n");
+    for (uint32_t i = 0u; i < kBannerRows; ++i)
+        if (banner_row(text, i, row)) klog("%s\n", row);
+    klog("\n");
+}
 
 bool enabled() noexcept {
     return mode() != 0u;

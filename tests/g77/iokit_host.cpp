@@ -2,6 +2,7 @@
 #include "mfv9_private.h"
 #include "nir_exec.h"
 #include <IOKit/IOKitLib.h>
+#include <IOSurface/IOSurfaceRef.h>
 #include <cstring>
 
 using namespace g77;
@@ -25,7 +26,7 @@ void *HostMemory::gpu(u64 pa) {
     if (i == blocks.begin()) return nullptr;
     Block &b = *std::prev(i)->second;
     if (pa >= b.pa + b.bytes) return nullptr;
-    return b.ram.data() + (gather(b, (pa - b.pa) >> 12) << 12) + (pa & PageMask);
+    return (coherent ? b.cpu : b.ram.data()) + (gather(b, (pa - b.pa) >> 12) << 12) + (pa & PageMask);
 }
 bool HostMemory::allocate(u64 bytes, Pages &out) {
     CHECK(!gpu_locked);
@@ -45,9 +46,24 @@ bool HostMemory::allocate(u64 bytes, Pages &out) {
 void HostMemory::release(const Pages &p) {
     CHECK(!gpu_locked);
     Block *b = (Block *)p.object;
-    ::free(b->cpu);
+    if (b->surface) IOSurfaceUnlock((IOSurfaceRef)b->surface, 0, nullptr), CFRelease(b->surface);
+    else ::free(b->cpu);
     live_bytes -= b->bytes;
     blocks.erase(b->pa);
+}
+bool HostMemory::import(unsigned id, Pages &out) {
+    IOSurfaceRef s = coherent ? IOSurfaceLookup(id) : nullptr;
+    if (!s) return false;
+    IOSurfaceLock(s, 0, nullptr); // its memory stays where it is
+    auto b = std::make_unique<Block>();
+    b->surface = (void *)s;
+    b->bytes = IOSurfaceGetAllocSize(s) & ~(u64)PageMask;
+    b->cpu = (uint8_t *)IOSurfaceGetBaseAddress(s);
+    b->pa = next;
+    next += (b->bytes + (4u << 20)) & ~(u64)((2u << 20) - 1);
+    out = {b.get(), b->bytes, true};
+    blocks[b->pa] = std::move(b);
+    return true;
 }
 u64 HostMemory::segment(const Pages &p, u64 offset, u64 *bytes) {
     Block &b = *(Block *)p.object;
@@ -60,11 +76,28 @@ void HostMemory::clean_invalidate(const Pages &p, u64 offset, u64 bytes) {
     if (during_sync) during_sync();
     Block &b = *(Block *)p.object;
     synced_bytes += bytes;
+    if (coherent) return;
     for (u64 i = offset & ~63ull; i < offset + bytes; i += 64) {
         if (memcmp(b.cpu + i, b.shadow.data() + i, 64)) memcpy(b.ram.data() + i, b.cpu + i, 64);
         if (memcmp(b.cpu + i, b.ram.data() + i, 64)) memcpy(b.cpu + i, b.ram.data() + i, 64);
         memcpy(b.shadow.data() + i, b.ram.data() + i, 64);
     }
+}
+
+void HostMemory::clean_here(const void *at, size_t bytes) {
+    for (auto &[pa, b] : blocks) {
+        if (at < b->cpu || at >= b->cpu + b->bytes) continue;
+        const u64 first = (const uint8_t *)at - b->cpu;
+        CHECK(first + bytes <= b->bytes);
+        cleaned_here += bytes;
+        for (u64 i = first & ~63ull; i < first + bytes; i += 64)
+            if (memcmp(b->cpu + i, b->shadow.data() + i, 64)) {
+                memcpy(b->ram.data() + i, b->cpu + i, 64);
+                memcpy(b->shadow.data() + i, b->cpu + i, 64);
+            }
+        return;
+    }
+    CHECK(!"memory that no buffer has");
 }
 
 // ---- the device ------------------------------------------------------------------------------------------
@@ -131,8 +164,19 @@ kern_return_t call(uint32_t method, const uint64_t *in, uint32_t nin, const void
         *nout = 3;
         return kIOReturnSuccess;
     }
+    case MALUM_IMPORT_SURFACE: {
+        Pages p;
+        if (!h.memory.import((unsigned)in[0], p)) return kIOReturnNotFound;
+        const Result r = h.service.adopt(p, Owner, handle, va);
+        if (r != Result::Ok) return h.memory.release(p), code(r);
+        out[0] = handle, out[1] = va, out[2] = p.bytes;
+        *nout = 3;
+        return kIOReturnSuccess;
+    }
     case MALUM_RELEASE_BUFFER: return code(h.service.destroy((u32)in[0], Owner));
-    case MALUM_SYNC_BUFFER: return code(h.service.sync((u32)in[0], Owner, nin == 3 ? in[1] : 0, nin == 3 ? in[2] : 0));
+    case MALUM_SYNC_BUFFER:
+        if (nin == 4) return getenv("G77_OLD_KERNEL") ? kIOReturnBadArgument : kIOReturnNotFound;
+        return code(h.service.sync((u32)in[0], Owner, nin == 3 ? in[1] : 0, nin == 3 ? in[2] : 0));
     case MALUM_SUBMIT_CL2: {
         CHECK(isn == sizeof(MalumQueuedCl));
         const Result r = h.service.submit(*(const MalumQueuedCl *)is, Owner, number);
@@ -167,6 +211,9 @@ kern_return_t call(uint32_t method, const uint64_t *in, uint32_t nin, const void
 } // namespace
 
 extern "C" {
+unsigned long host_jobs(void) { std::lock_guard l(host().lock); return host().service.status(0).submitted; }
+void host_coherent(void) { host().memory.coherent = true; }
+void mf_iokit_clean_lines(const void *at, size_t bytes) { host().memory.clean_here(at, bytes); }
 kern_return_t IOConnectCallMethod(mach_port_t, uint32_t m, const uint64_t *in, uint32_t nin, const void *is, size_t isn, uint64_t *out,
                                   uint32_t *nout, void *os, size_t *osn) { return call(m, in, nin, is, isn, out, nout, os, osn); }
 kern_return_t IOConnectCallScalarMethod(mach_port_t, uint32_t m, const uint64_t *in, uint32_t nin, uint64_t *out, uint32_t *nout) {
@@ -195,6 +242,8 @@ kern_return_t IOObjectRelease(io_object_t) { return kIOReturnSuccess; }
 
 void host_report() {
     Host &h = host();
+    printf("caches: %llu MiB cleaned by the kernel, %llu MiB in the program, for %llu jobs\n", h.memory.synced_bytes >> 20, h.memory.cleaned_here >> 20,
+           h.service.status(0).completed);
     printf("software GPU: %llu threadgroups, %llu vertices, %llu triangles, %llu quads, %llu pixels written, tiles: %llu visited, %llu loaded, %llu stored; "
            "heap up to %llu KiB; %llu NIR instructions; %d complaints\n",
            h.soft.groups, h.soft.vertices, h.soft.primitives, h.soft.quads, h.soft.pixels, h.soft.tiles_visited, h.soft.tiles_loaded, h.soft.tiles_stored,

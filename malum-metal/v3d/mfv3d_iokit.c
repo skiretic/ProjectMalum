@@ -250,6 +250,24 @@ static bool clean_kernel(uint32_t conn) {
     }
     return known == 1;
 }
+/* Whether the kernel leaves buffers alone that this side has cleaned (MALUM_JOB_CLEAN). */
+static int g_takes_clean; /* 0: not asked yet, 1: yes, 2: no */
+bool mf_iokit_takes_clean(struct mf_iokit *k) {
+    int known = k ? __atomic_load_n(&g_takes_clean, __ATOMIC_RELAXED) : 2;
+    if (!known) {
+        const uint64_t in[4] = {0};
+        known = IOConnectCallScalarMethod(k->conn, MALUM_SYNC_BUFFER, in, 4, NULL, NULL) == kIOReturnNotFound ? 1 : 2;
+        __atomic_store_n(&g_takes_clean, known, __ATOMIC_RELAXED);
+    }
+    return known == 1;
+}
+/* No kernel call: a program may clean what it has mapped. The lines stay valid, for the next job in this memory. */
+__attribute__((weak)) void mf_iokit_clean_lines(const void *at, size_t bytes) { /* weak: tests on the host have theirs */
+    for (uintptr_t p = (uintptr_t)at & ~(uintptr_t)63, end = (uintptr_t)at + bytes; p < end; p += 64)
+        __asm__ volatile("dc cvac, %0" ::"r"(p));
+    __asm__ volatile("dsb sy" ::: "memory");
+}
+
 bool mf_iokit_cleans_reads(void) {
     return __atomic_load_n(&g_clean_reads, __ATOMIC_RELAXED);
 }
@@ -469,7 +487,16 @@ uint64_t mf_iokit_submit_cl_async(struct mf_iokit *k, const struct mf_submit_cl 
                          .qma = s->qma,
                          .qms = s->qms,
                          .qts = s->qts};
-    if (s->prefer_userspace_sync) {
+    if (mf_iokit_takes_clean(k)) {
+        r2.flags = MALUM_JOB_CACHE_SYNC | MALUM_JOB_MARKS_READS | MALUM_JOB_MARKS_CLEAN;
+        for (uint32_t i = 0; i < s->bo_handle_count; i++) {
+            const uint64_t bit = 1ull << i;
+            if (s->bo_filled[i] && !(s->bo_nosync_mask & bit)) mf_iokit_clean_lines(s->bo_filled[i], s->bo_used[i]);
+            r2.bo_handles[i] = s->bo_handles[i] | (s->bo_filled[i] || s->bo_nosync_mask & bit ? MALUM_JOB_CLEAN
+                                                   : s->bo_reads_mask & bit                 ? MALUM_JOB_READS
+                                                                                             : 0);
+        }
+    } else if (s->prefer_userspace_sync) {
         /* Pre-sync only the non-nosync BOs (skipping pre-synced large textures like big_cache);
        * still pass the full bo_handles[] list so the kernel pins every BO during execution. */
         if (!sync_handles(k, s->bo_handles, NULL, s->bo_handle_count, s->bo_nosync_mask, MF_CLEAN_RENDER))
@@ -480,8 +507,8 @@ uint64_t mf_iokit_submit_cl_async(struct mf_iokit *k, const struct mf_submit_cl 
         r2.flags = MALUM_JOB_CACHE_SYNC;
     }
     r2.bo_count = s->bo_handle_count;
-    memcpy(r2.bo_handles, s->bo_handles, s->bo_handle_count * sizeof(uint32_t));
-    if (r2.flags && s->bo_reads_mask && clean_kernel(k->conn)) {
+    if (!(r2.flags & MALUM_JOB_MARKS_CLEAN)) memcpy(r2.bo_handles, s->bo_handles, s->bo_handle_count * sizeof(uint32_t));
+    if (r2.flags && !(r2.flags & MALUM_JOB_MARKS_CLEAN) && s->bo_reads_mask && clean_kernel(k->conn)) {
         r2.flags |= MALUM_JOB_MARKS_READS;
         for (uint32_t i = 0; i < r2.bo_count; i++)
             if (s->bo_reads_mask & (1ull << i)) r2.bo_handles[i] |= MALUM_JOB_READS;

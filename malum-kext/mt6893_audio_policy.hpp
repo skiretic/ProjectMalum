@@ -23,39 +23,88 @@ inline constexpr uint32_t kSampleBits = 24u; /* at the top of a 32-bit word */
 inline constexpr uint32_t kSpeakerCap = 8000u;
 static_assert(kSpeakerCap <= 8000u, "a higher limit needs measurements on the speakers");
 
-inline constexpr uint32_t speaker_cap(uint32_t wanted, bool given) noexcept {
-    return given && wanted < kSpeakerCap ? wanted : kSpeakerCap;
+/* What an output may do. Volume 0 is silence; the others are the upper steps of calc::volume_gain(), 0.376 dB each. */
+struct Range {
+    uint32_t top;   /* of 65536, for every sample */
+    uint32_t steps; /* of the volume control */
+    uint32_t start;
+    uint32_t first; /* the most until something has been heard since the start of macOS */
+    int32_t max_db; /* 16.16, of `top` */
+    constexpr int32_t min_db() const noexcept {
+        return max_db - static_cast<int32_t>(static_cast<int64_t>(steps) * 24660375 / 1000);
+    }
+};
+/* 48 dB: the third below that could not be heard at this limit. */
+inline constexpr Range kSpeakers = {kSpeakerCap, 128u, 0u, kSpeakerCap, -1197198};
+/* Headphones, only while no amplifier can be switched on (jack::Mode::Headphones). The top is Linux's level after its start. A user wore
+ * them at 8000 ("not that loud at all"): macOS's slider gives that in its middle, and there it starts. A louder volume that macOS
+ * remembers is refused, see allowed(). */
+inline constexpr uint32_t kHeardLevel = 8000u;
+inline constexpr Range kHeadphones = {65536u, 160u, 111u, kHeardLevel, 0};
+
+/* The same with malum_audio_loud=1: the gains behind the samples are then stock Android's for a headset, -0.3 dB and -1 dB, together 27 dB
+ * more than the -18.3 and -10 dB of kHeadphones. The top is Android's, 66 dB below it the lowest step. The start and what may come before
+ * anything has been heard are as loud as they are there; its top is at a third of macOS's slider. */
+inline constexpr Range kHeadphonesLoud = {65536u, 176u, 55u, 358u, 0};
+
+inline constexpr uint32_t output_cap(const Range &r, uint32_t wanted, bool given) noexcept {
+    return given && wanted < r.top ? wanted : r.top;
 }
-
-inline constexpr uint32_t kVolumeSteps = 176u; /* calc::volume_gain(), 0.376 dB each; 0 is silence */
-inline constexpr uint32_t kStartVolume = 0u;
-/* In 16.16 dB: 20 log10(kSpeakerCap / 65536), and that minus the range of the volume control. */
-inline constexpr int32_t kMaxDb = -1197198;
-inline constexpr int32_t kMinDb = kMaxDb - 4340226;
-
 /* The only way to a gain (Q0.16). A volume outside the control's range is silence. */
-inline constexpr uint32_t speaker_gain(int64_t volume, bool muted, uint32_t cap) noexcept {
-    if (muted || volume <= 0 || volume > static_cast<int64_t>(kVolumeSteps)) return 0u;
-    const uint32_t limit = cap < kSpeakerCap ? cap : kSpeakerCap;
-    return static_cast<uint32_t>(
-        (static_cast<uint64_t>(calc::volume_gain(static_cast<uint32_t>(volume))) * limit) >> 16);
+inline constexpr uint32_t output_gain(const Range &r, int64_t volume, bool muted, uint32_t cap) noexcept {
+    if (muted || volume <= 0 || volume > static_cast<int64_t>(r.steps)) return 0u;
+    const uint32_t limit = cap < r.top ? cap : r.top;
+    const uint32_t v = static_cast<uint32_t>(volume) + 176u - r.steps;
+    return static_cast<uint32_t>((static_cast<uint64_t>(calc::volume_gain(v)) * limit) >> 16);
 }
 
-/* A mix may exceed full scale and would then pass the gain too loud: the last word on every sample. */
-inline constexpr int32_t limit_sample(int32_t s, uint32_t cap) noexcept {
-    const uint32_t limit = cap < kSpeakerCap ? cap : kSpeakerCap;
-    const int32_t top = static_cast<int32_t>(limit << (kSampleBits - 1u - 16u));
+/* May the volume become `gain` now? macOS sets the volume that it remembers before anything plays; what was a normal position under
+ * another limit can be much too loud. So louder than r.first is only for somebody who has heard something since the start. */
+inline constexpr bool allowed(const Range &r, uint32_t gain, bool heard) noexcept {
+    return heard || gain <= r.first;
+}
+
+/* A mix may exceed full scale and would then pass the gain too loud: the last word on every sample. `limit`, of 65536, is the gain,
+ * so that a low volume stays low whatever a program sends. */
+inline constexpr int32_t limit_sample(int32_t s, uint32_t limit) noexcept {
+    constexpr int32_t kFull = (1 << (kSampleBits - 1u)) - 1;
+    const int32_t top = limit >= 65536u ? kFull : static_cast<int32_t>(limit << (kSampleBits - 1u - 16u));
     return s > top ? top : s < -top ? -top : s;
 }
 
 /* The gain moves at most by the whole range in 50 ms: where it is after `frames` more frames. */
 inline constexpr uint32_t kRampFrames = kRateHz / 20u;
 
-inline constexpr uint32_t next_gain(uint32_t from, uint32_t target, uint32_t frames) noexcept {
-    const uint64_t step = (static_cast<uint64_t>(frames) * kSpeakerCap + kRampFrames - 1u) / kRampFrames;
+inline constexpr uint32_t next_gain(uint32_t from, uint32_t target, uint32_t frames, uint32_t top) noexcept {
+    const uint64_t step = (static_cast<uint64_t>(frames) * top + kRampFrames - 1u) / kRampFrames;
     if (from < target) return target - from > step ? static_cast<uint32_t>(from + step) : target;
     return from - target > step ? static_cast<uint32_t>(from - step) : target;
 }
+
+/* The loudest gain whose samples can still be on their way: the ring holds 256 ms, and what is remembered here is between one and two
+ * times kKeepTicks old at most. The mixing thread calls raise(), the timer the rest. */
+class Loudest {
+  public:
+    static constexpr uint32_t kKeepTicks = 50u;
+    static_assert(kKeepTicks * kTickMs * kRateHz / 1000u > kRingFrames);
+    void raise(uint32_t gain) noexcept { /* before the samples are written */
+        uint32_t now = __atomic_load_n(&now_, __ATOMIC_RELAXED);
+        while (gain > now &&
+               !__atomic_compare_exchange_n(&now_, &now, gain, false, __ATOMIC_RELEASE, __ATOMIC_RELAXED)) {
+        }
+    }
+    uint32_t tick() noexcept {
+        if (++ticks_ >= kKeepTicks) {
+            ticks_ = 0u;
+            before_ = __atomic_exchange_n(&now_, 0u, __ATOMIC_ACQ_REL);
+        }
+        const uint32_t now = __atomic_load_n(&now_, __ATOMIC_ACQUIRE);
+        return now > before_ ? now : before_;
+    }
+
+  private:
+    uint32_t now_ = 0u, before_ = 0u, ticks_ = 0u;
+};
 
 /* Bits of the float in [-1, 1) that a signed 32-bit sample stands for; the kext has no floating point. */
 inline constexpr uint32_t float_bits(int32_t s) noexcept {
@@ -83,6 +132,113 @@ inline constexpr rt_limits wider(rt_limits now) noexcept {
  * Between the wrap and the tick that reports it, the last frame of the old loop. */
 inline constexpr uint32_t frame_in_loop(uint64_t frames, uint64_t loops) noexcept {
     return frames / kRingFrames == loops ? static_cast<uint32_t>(frames % kRingFrames) : kRingFrames - 1u;
+}
+
+/* The time at which the stream passed the start of its ring, from positions that are read every tick. A position moves in
+ * the steps of the DMA's bursts, so each measurement is off by up to one of them; CoreAudio would hear that as a wavering
+ * clock. This takes an eighth of each deviation, and follows the crystal's real rate slowly. Times in nanoseconds. */
+class LoopClock {
+  public:
+    void begin(uint64_t start) noexcept {
+        at_ = start;
+        period_ = kNominal;
+    }
+    uint64_t next(uint64_t measured) noexcept {
+        const uint64_t expected = at_ + period_;
+        const int64_t off = static_cast<int64_t>(measured - expected);
+        if (off > kLost || off < -kLost) { /* not a burst: the tick was away, or the stream was */
+            at_ = measured > at_ ? measured : at_ + 1u;
+            period_ = kNominal;
+            return at_;
+        }
+        const int64_t rate = static_cast<int64_t>(period_) + off / 64;
+        const int64_t most = static_cast<int64_t>(kNominal / 1000u); /* no crystal is further off */
+        const int64_t low = static_cast<int64_t>(kNominal) - most,
+                      high = static_cast<int64_t>(kNominal) + most;
+        period_ = static_cast<uint64_t>(rate < low ? low : rate > high ? high : rate);
+        at_ = expected + static_cast<uint64_t>(off / 8);
+        return at_;
+    }
+
+  private:
+    static constexpr uint64_t kNominal = kRingFrames * 1000000000ull / kRateHz;
+    static constexpr int64_t kLost = 3000000;
+    uint64_t at_ = 0u, period_ = kNominal;
+};
+
+/* The part of the ring that has been played since `from`, to be silenced, so that sound is only ever ahead of the
+ * hardware: if programs stop writing, it plays what there is and then silence. If this driver stops, too, what was still
+ * ahead repeats, about 100 ms in every round of the ring; for a panic there is hw::mute(). `at` is where the hardware
+ * reads now; it has fetched a little more than that, never less. In frames; calls clear(first, count) up to twice. */
+template <class Clear> inline uint32_t clear_played(uint32_t from, uint32_t at, Clear clear) noexcept {
+    if (from >= kRingFrames || at >= kRingFrames) return from;
+    if (at < from) {
+        clear(from, kRingFrames - from);
+        from = 0u;
+    }
+    if (at > from) clear(from, at - from);
+    return at;
+}
+
+/* The speakers cannot play what is below 300 Hz, they only move and get warm from it. Butterworth, 2nd order, with 8
+ * more bits than a sample; it takes away a constant voltage, too. */
+class HighPass {
+  public:
+    int32_t step(int32_t x) noexcept {
+        const int64_t in = static_cast<int64_t>(x) * 256;
+        const int64_t sum = kB * (in - 2 * x1_ + x2_) + kA1 * y1_ - kA2 * y2_ + rest_;
+        const int64_t y = sum >> kBits;
+        rest_ = sum - (y << kBits); /* without it, quiet low tones would end in a small constant */
+        x2_ = x1_;
+        x1_ = in;
+        y2_ = y1_;
+        y1_ = y;
+        return static_cast<int32_t>((y + 128) >> 8);
+    }
+    void reset() noexcept { *this = {}; }
+
+  private:
+    /* 300 Hz at 48 kHz, times 2^28 */
+    static constexpr uint32_t kBits = 28u;
+    static constexpr int64_t kB = 261084055, kA1 = 521966747, kA2 = 253934019;
+    int64_t x1_ = 0, x2_ = 0, y1_ = 0, y2_ = 0, rest_ = 0;
+};
+
+/* Peaks are limited sample by sample, heat is not a matter of peaks: when the mean square over about a second is more than
+ * a sixteenth of the square of the peak limit (-12 dB), the volume goes down by 3 dB a second, and comes back slowly. The
+ * figure is a careful guess: nothing says what these speakers stand. */
+class AverageLimit {
+  public:
+    static constexpr uint32_t kFull = 65536u;
+    uint32_t factor() const noexcept { return factor_; }
+    void reset() noexcept { *this = {}; }
+    /* `sum`: squares of `count` samples of 24 bits after the volume, all channels; `frames`: how long that is. */
+    void add(uint64_t sum, uint32_t count, uint32_t frames, uint32_t cap) noexcept {
+        if (count == 0u || frames == 0u) return;
+        if (frames > kRateHz / 4u) frames = kRateHz / 4u;
+        const int64_t now = static_cast<int64_t>(sum / count), was = static_cast<int64_t>(mean_);
+        mean_ = static_cast<uint64_t>(was + (now - was) / static_cast<int64_t>(kRateHz) * frames);
+        const uint64_t top = static_cast<uint64_t>(cap < kSpeakerCap ? cap : kSpeakerCap)
+                             << (kSampleBits - 17u);
+        if (mean_ > top * top / 16u) {
+            factor_ -= static_cast<uint32_t>(static_cast<uint64_t>(factor_) * 3u * frames / (10u * kRateHz));
+        } else {
+            const uint32_t more = factor_ + factor_ / 8u * frames / kRateHz + 1u;
+            factor_ = more < kFull ? more : kFull;
+        }
+    }
+
+  private:
+    uint64_t mean_ = 0u;
+    uint32_t factor_ = kFull;
+};
+
+/* A sample of the real microphone, of the 32 bits in the ring. Speech arrives at -30 to -37 dBFS after the preamp, so 12 dB
+ * more. The first tenth of a second is the microphone's supply coming up, not sound. */
+inline constexpr uint32_t kMicrophoneSettleFrames = kRateHz / 10u;
+inline constexpr int32_t louder(int32_t s) noexcept {
+    constexpr int32_t kTop = INT32_MAX / 4;
+    return s > kTop ? INT32_MAX : s < -kTop ? -INT32_MAX : s * 4;
 }
 
 /* The microphone of the simulation: a 480 Hz sine at -20 dBFS. Its period of 100 frames does not divide the ring, so

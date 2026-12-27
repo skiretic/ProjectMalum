@@ -37,7 +37,7 @@ IOKit drivers for the Pi 5's BCM2712 and RP1 hardware. We build them as freestan
 | `wifi_radio.hpp`, `wifi_radio_join.cpp`, `wifi_80211.hpp`, `wifi_abi.py` | The line between macOS's side of Wi-Fi (`wifi_native_*`) and a chip: `RadioDevice` and `RadioLink`. `cyw43455_radio.cpp` is the Pi 5's, `wifi_sim_*` a simulated one for tests. `wifi_abi.py` compares the parts of Apple's Wi-Fi code that the driver relies on with the examined ones and stops the build when the kernelcache differs. |
 | `apple_usb.cpp/.hpp`, `apple_usb_bridge.hpp`, `xhci_handoff.hpp`, `apple_usb_patches.py`, `apple_usb_dt.py` | Apple's USB stack, experimental (`--apple-usb`). Hands both RP1 xHCIs to Apple's `AppleUSBXHCIPCI` through the `vma2` virtual PCIe bridge: emulated config space, an INTx resolver, RP1 MSI-X edge interrupts (or a polled GIC pend), DWC3 host setup with a bounded handoff, RC_BAR4 DMA addressing, write-combined rings and non-coherent `IODMACommand` for data. A controller that doesn't come back from reset, lacks AC64 or has an out-of-range runtime block stays offline and its `AppleUSBXHCIPCI::start` returns false. The MSI-X interrupts and the handoff come from Pectin PR #19 (Cosmo). On hardware, full-speed HID works on the polled path so far. Details in [`docs/APPLE-USB-STACK.md`](../docs/APPLE-USB-STACK.md). |
 | `rp1_msi.cpp/.hpp`, `rp1_interrupts.hpp` | RP1 MSI-X to MIP0 router, shared by the 40-pin header and the Apple USB path: message window (RC_BAR7), MSI-X table, APBS trigger mode, MIP0 masks and the EL2 SPI relay, plus firmware-FDT checks for the MIP0 wiring and the two RP1 USB hosts. From Pectin PR #19 (Cosmo). |
-| `mt6893_entry.cpp`, `mt6893_nvram.cpp`, `mt6893_msdc.cpp`, `mt6893_msdc_proto.hpp`, `mt6893_write_window.hpp`, `mt6893_sd_power.cpp/.hpp`, `mt6893_sd_power_proto.hpp`, `mt6893_audio.cpp`, `mt6893_audio_policy.hpp`, `mt6893_clock24.cpp/.hpp`, `find_clock_constants.py`, `mt6893_usb.cpp`, `mt6893_usb_dma.cpp`, `mt6893_ufs.cpp`, `mt6893_ufs_host.hpp`, `mt6893_ufs_kernel.hpp`, `mt6893_ufs_power.hpp`, `ufs_*.hpp`, `mt6893_usb_bounce.hpp`, `mt6893_usb_proto.hpp`, `mt6893_hid.cpp/.hpp`, `mt6893_pad.cpp`, `mt6893_pad_proto.hpp`, `mt6893_touch.cpp/.hpp`, `mt6893_touch_proto.hpp`, `mt6893_buttons.cpp`, `mt6893_orientation.hpp`, `mt6893_guide.cpp/.hpp`, `mt6893_guide_proto.hpp`, `build_mt6893_kext.py` | MediaTek MT6893 (Retroid Pocket 4 Pro), separate kext. microSD on MSDC1 as an `IOBlockStorageDevice`, read-only by default: 3.3 V High Speed or DDR50 at 1.8 V; polled 36-bit descriptor DMA. The USB 2.0 port through Apple's own xHCI driver. The built-in gamepad as a mouse and a keyboard, the touchscreen, the volume keys. An audio device for CoreAudio, so far on a simulation only. See [MT6893](#mt6893). |
+| `mt6893_entry.cpp`, `mt6893_nvram.cpp`, `mt6893_msdc.cpp`, `mt6893_msdc_proto.hpp`, `mt6893_write_window.hpp`, `mt6893_sd_power.cpp/.hpp`, `mt6893_sd_power_proto.hpp`, `mt6893_audio.cpp`, `mt6893_audio_policy.hpp`, `mt6893_audio_hw.cpp/.hpp`, `mt6893_audio_front.hpp`, `mt6893_audio_path.hpp`, `mt6893_audio_jack.hpp`, `mt6893_audio_jack_sim.hpp`, `mt6893_audio_capture.hpp`, `mt6893_audio_afe.hpp`, `mt6893_audio_codec.hpp`, `mt6893_audio_test.cpp/.hpp`, `mt6893_audio_steps.hpp`, `mt6893_clock24.cpp/.hpp`, `mt6893_clock24_code.hpp`, `find_clock_constants.py`, `find_clock_code.py`, `mt6893_usb.cpp`, `mt6893_usb_dma.cpp`, `mt6893_ufs.cpp`, `mt6893_ufs_host.hpp`, `mt6893_ufs_kernel.hpp`, `mt6893_ufs_power.hpp`, `ufs_*.hpp`, `mt6893_usb_bounce.hpp`, `mt6893_usb_proto.hpp`, `mt6893_hid.cpp/.hpp`, `mt6893_pad.cpp`, `mt6893_pad_proto.hpp`, `mt6893_touch.cpp/.hpp`, `mt6893_touch_proto.hpp`, `mt6893_buttons.cpp`, `mt6893_orientation.hpp`, `mt6893_guide.cpp/.hpp`, `mt6893_guide_proto.hpp`, `build_mt6893_kext.py` | MediaTek MT6893 (Retroid Pocket 4 Pro), separate kext. microSD on MSDC1 as an `IOBlockStorageDevice`, read-only by default: 3.3 V High Speed or DDR50 at 1.8 V; polled 36-bit descriptor DMA. The USB 2.0 port through Apple's own xHCI driver. The built-in gamepad as a mouse and a keyboard, the touchscreen, the volume keys. An audio device for CoreAudio, so far on a simulation only. See [MT6893](#mt6893). |
 | `gen_vma2_kpi.py` / `vma2_kpi.hpp` | KPI linker generator. Pulls 391 XNU KPIs and 196 IOKit vtable slot offsets (AppleSMC, IOHIDEventService, IOUserClient, IOReporter, IORS232SerialStreamSync, IOAudioFamily and IO80211/IOSkywalk among them) straight out of your `vma2` kernelcache. |
 | `build_malum_kext.py` | Builds and injects the kext. Compiles with per-file `-O2`/`-Os`/`-Oz` + `-fno-unroll-loops`, links with `ld.lld` into FairPlayIOKit's RO (`256 KiB @ 0xfffffe0008d2c000`), RX2 (`188 KiB @ 0xfffffe0008d6c000`, Wi-Fi and Bluetooth code), add-on slot (`64 KiB @ 0xfffffe0008d9b000`, empty, `addon_slot.h`), RX (`444 KiB @ 0xfffffe0008db4000`) and RW (`24 KiB @ 0xfffffe000ad8e000`) regions and into the padding at the end of `__DATA` (RW2, `15 KiB @ 0xfffffe000ae20340`, zero-initialised data of the files in `FAR_BSS_SOURCES`), checks each region's bounds and that no other kext owns it and patches the `bsd_init` entry hook. Takes `--brk-test-ro`. |
 
@@ -264,7 +264,8 @@ watches once a second, four times a second when it is hot. `mt6893_safety_policy
 | The thread itself stops | The watchdog is no longer restarted after a minute, and resets the device into Linux 31 s later |
 
 An orderly stop is XNU's own `reboot_kernel()`: programs end, the file systems are unmounted. Then `mt6893_shutdown.cpp` stops the
-microSD driver, USB and the amplifiers, and PSCI switches off. The same function runs in front of every other halt and
+drivers, the amplifiers first, and PSCI switches off. The amplifiers do not wait for that: every power off by the safety layer
+switches them off at once, and only the next boot can switch them on again. The same function runs in front of every other halt and
 restart. A driver with DMA of its own adds its stop function to `stop_devices()`. With a cable plugged in, the power chip starts
 the device again.
 
@@ -299,13 +300,67 @@ the hub has its own supply.
 - The kernel's USB HID drivers wait until user space can say whether it has a driver of its own. The restore environment
   never does. `--early-usb-hid` ends that wait.
 
-**Audio** is an `IOAudioFamily` device with two engines, "Speakers" (stereo) and "Microphone" (mono), 48 kHz and 24 bits. It does not
-touch the audio hardware yet. With `malum_audio_sim=1` it runs on a simulation: the position follows the system clock, output
-ends in memory, and the microphone hears a 480 Hz sine at -20 dBFS. Without the argument there is no audio device.
+**Audio** is an `IOAudioFamily` device with two engines, "Speakers" (stereo) and "Microphone" (mono), 48 kHz and 24 bits. With
+`malum_audio_sim=1` it runs on a simulation: the position follows the system clock, output ends in memory, and the microphone
+hears a 480 Hz sine at -20 dBFS. `malum_audio=1` is the real way to the speakers, the headphones and the built-in microphone. Without either
+argument there is no audio device. `malum-audio/probe/mt6893_audio_check.c` checks both directions through CoreAudio inside macOS.
 
-The speakers' amplifiers have no protection of their own. So the driver limits every sample to 8000 / 65536 of full
-scale (-18.3 dB), after the volume and also for a mix above full scale. The volume starts at 0 and every start fades in over
-50 ms. `malum-audio/probe/mt6893_audio_check.c` checks both directions through CoreAudio inside macOS.
+**On the device headphones have played a test tone, measured in the chip and heard, and the microphone has recorded speech. The speakers have only run against a model.** The way to the speakers is: ring in memory, DL1 of the
+audio front end, its digital gain, the MT6359's codec and headphone buffer (`mt6893_audio_codec.hpp`), two AW87390 amplifiers on I2C7.
+The amplifiers do not protect the speakers, and at this path's usual settings they rattle. So there are several limits, one behind the other:
+
+- samples: at most the volume's own gain, also for a mix above full scale, and at most 8000 / 65536 of full scale (-18.3 dB); with
+  `malum_audio_jack=3` (headphones, the amplifiers cannot be switched on) up to full scale. The volume starts at 0, for headphones at 7,900 /
+  65536, the middle of the slider; more is refused until something has been heard since the start, so a remembered position cannot be too
+  loud. The chip's own peaks are compared with the gain 100 times a second, 5 % more ends the sound. Every start fades in over 50 ms. For the speakers nothing passes below 300 Hz, and a loud sound that lasts is turned down;
+- the front end's monitors, read 100 times a second: if they show more than the limit, the sound ends. `ioreg -r -c MalumMT6893AudioEngine` has their peaks since the last second
+  (`MalumAudioChipLeft`, `Right`, `Out`; 8388608 would be full scale) and the plug (`MalumAudioPlug`: 1 plugged in);
+- (with `malum_audio_loud=1` the next two are stock Android's for a headset, 63311 and -1 dB, 27 dB more: only with `malum_audio_jack=3`, not in
+  a hands-on test, and after the amplifiers have been locked off until the next boot. The volume then has 66 dB, and starts as low as without it)
+- the front end's gain field, at most 8000 (`afe_write_allowed()`), and the headphone buffer, never above -10 dB (`audio_write()` in
+  `mt6893_pmic.hpp`). They also hold when the CPU no longer runs;
+- the amplifiers' own settings. They are the vendor's data and not in this repository: `pack.py --speaker-tuning FILE` takes them from a private
+  file, and only the one with the known hash counts, in `pack.py` and in the kext;
+- the amplifiers are the last thing that goes on, after everything before them has been read back, and the first that goes off. Any
+  error switches them off until the next start. They need the safety layer (`malum_safety=1`), which must have confirmed them off once.
+  At an emergency power off and at every halt it switches them off first and locks them until the next boot.
+
+What has been played is cleared from the ring. After a panic the hardware still goes on, and would repeat the last 100 ms or so in every
+round until the watchdog resets, half a minute or more: at its start a panic sets the gain field to 0 (`malum_mt6893_halt_restart_hook`).
+**If the kernel hangs without a panic, nothing does that**, and the stutter lasts until the reset, at the level of the limits above.
+Both limits of -18.3 dB together are nearly silent. That is meant for the first tests; the one on the samples can go when the path is proven.
+
+The headphones hang on the same buffer as the speakers' amplifiers, and nothing in the hardware switches between them. The driver sets up the
+MT6359's plug detection (`mt6893_audio_jack.hpp`) and looks at it at every tick, 100 times a second, while it plays. Plugged, unclear or unreadable:
+the amplifiers go off at once, and the sound comes back from 0 in 50 ms, with the low tones that the speakers do not get. They go on again
+when the jack has been empty for half a second. If they do not go off, everything does. After ten changes in a
+short time they stay off until the next start. The detection is read back at every start, and counts as unclear if it is not as it was set up. On the handheld the chip
+kept its first answer, "plugged", through five plugs pulled out, while two other bits of the same register followed the contact. So only what both say counts as empty. If
+they differ, or a register of the set-up has changed, the driver sets the detection up again, six times at most; until then the speakers stay off.
+To acknowledge the change alone is not enough: on the handheld the chip then said "empty" and missed the next two plugs, until a new set-up. The one
+sign of that is a change that waits in 0x26AC, so with one waiting, "empty" does not count either. Each start of a stream that may use the speakers begins with
+a new set-up, which takes 0.3 s. Whether the detection then sees every plug by itself has not been shown on the handheld yet.
+The microphone and the buttons of a headset do not work.
+
+The microphone (`mt6893_audio_capture.hpp`) is on, with its supply, only while a program records. At the start of the kext the two lanes between the
+power chip and the front end are measured, before anything can play. The recording gets 12 dB more in software, and its first 100 ms are silent.
+Playing and recording share clocks, the converter and the codec's digital part (`mt6893_audio_front.hpp`), which stay on as long as one of them runs.
+
+**The hands-on test.** `malum_audio_test=N` plays through the driver without CoreAudio, so the small restore environment is enough. It starts 45 seconds
+after the kernel, says in large letters what to do, logs `AUDIO TEST` lines with a verdict for each step, and restarts the machine at the end.
+`1`: silence for a minute, then plugging and unplugging five times. `2`: the same after a start with a plug in. `3`: tones for headphones, first not on the ears.
+`4`: tones for the speakers, plugging while they play, and the stop of a halt. `5`: the microphone. `6`: a tone for headphones during which the test hangs on purpose:
+a second thread must silence it after a second, as it would in 3 and 4. `7` and `8` are for a device in the hand: `7` has the tones for headphones, the hang, and at the end, when no sound
+can come any more, three rounds of plugging, `8` the speakers, quiet and then at the normal limit. They go on to the next part only if everything
+before was right and the user says "clean" with the plug. In `1` to `3`, `6` and `7` a plug that is not seen for 6 s gets a new set-up of the detection; in the
+rounds at the end of `7` only after 14 s, and the step then counts as failed. Use `malum_audio_jack=2` with 1 to 3, 6 and 7, so that the speakers stay off
+whatever the detection says, and `malum_audio_cap=2000` with 3, 6, 7 and the first run of 4. The tones are 480 Hz, at most `malum_audio_cap`, and pass the limits above.
+`9` asks one question: is anything heard? With `malum_audio_jack=2 malum_audio_cap=8000` a tone comes for 20 s each at a quarter of the limit, half and all of it, and who
+hears it pulls the plug out; then left, right and both, no louder than that. During every tone except the short beeps the test compares the peak at the front end's monitors, before and
+after the gain, with what it should be, and sees whether samples arrive in the codec. A tone without this proof is not ok; one that is louder ends the sound and the run. That
+watch begins before the gain goes up: once round the silent ring first, then at every turn. Nothing in
+the chip shows what comes out of the jack. During the first tone it also logs every register of the path beside the value that Linux had, and at the end of `9` it measures the other word setting.
+`mt6893_audio_steps.hpp` has the steps.
 
 **The timer.** CoreAudio, AudioToolbox and seven more of Apple's audio libraries are built for a 24 MHz timer, as in all of Apple's machines, and do not
 ask how fast it is. At the 13 MHz of the device they skip ahead several times a second. `malum_clock24=1` gives them the real
@@ -313,8 +368,11 @@ frequency (`mt6893_clock24.cpp`): the kernel checks the hash of each page of the
 the kext replaces the doubles 24000000.0 and 1/24000000.0 in nine pages, in memory only. The files and their signatures stay as
 they are. A page is only touched if its place and its whole content are those of macOS 27.3.1 (26C91); `find_clock_constants.py` makes the table
 for another version. Tried in QEMU with the simulated device: at 13 MHz recordings of 2 seconds had 4 to 10 gaps without it, and 0 to 2 with it.
-Not covered: about a hundred places that have the ratio 125/3 or the number 24000000 in their code, in logs, MIDI, some timeouts, haptics of game
-controllers, external display synchronisation and Rosetta. The kernel's limits for real-time threads are widened too, by the audio driver, because
+The same option corrects the instructions in those libraries, in AudioSession and CoreMIDI, and in `audiomxd` and `systemsoundserverd`
+that have the ratio 125/3 or times in ticks (1 s, 100 ms, and 50 us and 50 ms as limits of real-time threads) as numbers: 119 places in 58 pages, listed in `mt6893_clock24_code.hpp`, which `find_clock_code.py`
+writes. Among them is where CoreAudio's thread waits for its next buffer. At 13 MHz such a time is 1.85 times too short in nanoseconds
+without it. Not covered: AudioServerDriverTransports_IOA2, the checks of Audio Units, MediaToolbox, haptics of game controllers and external display
+synchronisation. The kernel's limits for real-time threads are widened too, by the audio driver, because
 CoreAudio asks for 1200 to 1,200,000 ticks of computing time.
 
 Swift has the same mistake in its code: `Task.sleep` and `Clock.sleep` (libswift_Concurrency, `swift_dispatchEnqueueWithDeadline`) turn a
@@ -403,8 +461,13 @@ table of the device's unit, and checks that nothing outside macOS's partition ch
 | `malum_safety_sim` | `0` | Pretends a fault 20 s after the start, for tests: `1` hot chip, `2` empty battery, `3` no temperature sensors, `4` no battery voltage, `5` hot chip and an orderly stop that hangs, `6` the thread stops, `7` a chip that heats by 50 C a second while the clocks are up (`clocks_up()`) and cools by 10 when not, `8` no more readings of the chip, `9` a chip that heats as fast whatever is asked for, `10` one reading of 125 C every second, `11` 106 C and then no more readings. **The power off is real.** |
 | `malum_usb` | on | `0` leaves the USB controller alone. `poll` raises its interrupt from a thread, `noplan` leaves out the schedule of interrupt endpoints, both for tests. |
 | `malum_pci` | `0` | `1`: the PCIe bridge is the machine's own, not the one emulated for USB. `pack.py --target qemu-disk` sets it. |
+| `malum_audio` | `0` | `1`: the device's speakers, headphones and microphone, only with `malum_safety=1`, and with `pack.py --speaker-tuning` unless `malum_audio_jack=3`. Headphones and microphone have worked on the device, the speakers have not been tried. |
+| `malum_audio_jack` | `1` | `3`: headphones only. The speakers never go on, the image needs no speaker settings, and without a plug there is no sound. The other values are for tests of the plug detection. `2`: changes of its registers are logged with their time while something plays, and the speakers never go on. `0`: it is not used, and **the speakers play even with headphones plugged in**. |
+| `malum_audio_test` | `0` | `1` to `9`: the hands-on test instead of the audio device, with `malum_audio=1`, or `malum_audio_sim=1` to look at its text only. See below. |
+| `malum_audio_word` | `2` | How the front end reads the ring: `1` 24 bits at the top of a word, `2` 32 bits, as Linux does on the handheld, where that was heard. |
 | `malum_audio_sim` | `0` | `1`: the speakers and the microphone appear, simulated. |
-| `malum_audio_cap` | `8000` | A lower limit for the speakers, out of 65536 of full scale. It cannot be raised. |
+| `malum_audio_loud` | `0` | `1`: headphones as loud as in stock Android at its highest. Only with `malum_audio_jack=3`. |
+| `malum_audio_cap` | `8000`, with `malum_audio_jack=3` `65536` | A lower limit, out of 65536 of full scale. It cannot be raised. |
 | `malum_clock24` | `0` | `1`: Apple's audio libraries and Swift's sleep get the machine's timer frequency instead of 24 MHz. The device needs it. |
 | `malum_usb_keys` | `0` | `1` asks for key presses on the console 45 seconds after USB starts, for 70 seconds, and prints the first 80 changes of the input reports, so also what is typed. Without it they are only counted. |
 | `malum_radio_log` | `0` | `N`: prints the newest lines of the Wi-Fi and Bluetooth drivers (5 KiB) again every `N` seconds, at least 5. The device keeps only the start and the last 16 KiB of the console; with 15 one complete copy is among those. For tests. |

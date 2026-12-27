@@ -36,7 +36,12 @@ struct nx_env {
     bool (*texture)(void *ctx, unsigned lane, uint32_t texture, uint32_t sampler, bool fetch, bool computed, float lod, const float *uv,
                     const int32_t *xy,
                     uint32_t out[4]);
+    bool (*texture_size)(void *ctx, uint32_t texture, uint32_t size[2]);
     bool (*tile_load)(void *ctx, unsigned lane, uint32_t target, uint32_t conversion, bool integer, uint32_t out[4]);
+    /* the late depth and stencil test: what is left of the coverage. NULL: passes */
+    bool (*atest)(void *ctx, unsigned lane);
+    /* depth and stencil from the shader, NULL: not; after atest, which then tests nothing. What is left again. */
+    bool (*emit)(void *ctx, unsigned lane, const float *depth, const uint32_t *stencil);
     uint64_t (*blend_descriptor)(void *ctx, uint32_t target);
     bool (*blend)(void *ctx, unsigned lane, uint32_t target, uint64_t descriptor, bool integer, const uint32_t color[4]);
     char *error; /* 256 bytes */
@@ -47,6 +52,7 @@ struct nx_program *nx_load(const void *serialized, size_t bytes);
 void nx_destroy(struct nx_program *p);
 bool nx_reads_tile(const struct nx_program *p);
 bool nx_discards(const struct nx_program *p);
+bool nx_emits_depth(const struct nx_program *p); /* or stencil */
 bool nx_has_barrier(const struct nx_program *p);
 size_t nx_values(const struct nx_program *p);
 const char *nx_name(const struct nx_program *p);
