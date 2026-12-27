@@ -31,6 +31,7 @@ struct BtChip : model::ColdChip {
     std::function<void()> on_command;
     Buffer address = Buffer(6);
     bool forgets_address = false;
+    Buffer address_answer; /* instead of the usual one */
     std::deque<uint8_t> out;     /* what the firmware still has to say */
     Buffer packet;               /* what it has of the next command */
     std::vector<MemoryImage> images;
@@ -182,6 +183,7 @@ struct BtChip : model::ColdChip {
                 b.insert(b.end(), address.begin(), address.end());
                 say(b);
             } else if (p[1] == 1 && p[2] == 0x10) say({4, 0x0E, 12, 1, 1, 0x10, 0, 12, 0, 0, 12, 70, 0, 0, 0});
+            else if (p[1] == 0x1A && !address_answer.empty()) say(address_answer);
             else say({4, 0x0E, 4, 1, p[1], p[2], 0});
         }
     }
@@ -267,7 +269,8 @@ static int failures() {
     if (fails([](Machine & m) { change; }, message)) return 1
     FAILS(m.chip.bt_power = false, "Bluetooth power");
     FAILS(m.chip.bt_bus = false, "Bluetooth bus");
-    FAILS(m.chip.bt_id = false, "Bluetooth id");
+    FAILS(m.chip.bt_id = false, "Bluetooth ids: 0 0 0");
+    FAILS(m.chip.bt_idle = false, "0x1880016c reads 0, wanted 0x1d1e");
     FAILS(m.chip.bt_idle = false, "idle loop");
     FAILS(m.chip.clocks = false, "does not start");
     FAILS(m.chip.gives_bt = false, "ownership");
@@ -351,6 +354,24 @@ static int kext_test() {
     CHECK(ok && m.chip.bt_starts == 3 && !m.chip.bad && m.chip.all_off());
     CHECK(shown.find("Bluetooth version 12, manufacturer 70\n") != std::string::npos && shown.find("PASSED, 3 of 3") != std::string::npos);
     CHECK(shown.find("address: ours, after a reset: ours\n") != std::string::npos && shown.find("1:2:3") == std::string::npos);
+    /* Every answer of the start three times, word by word, and nowhere the address 1 to 6. */
+    size_t copies = 0;
+    for (size_t at = 0; (at = shown.find("Bluetooth says, 8 bytes: 0205e404 00000106 00000000 00000000, checksum of 8 0x", at)) != std::string::npos; ++at) ++copies;
+    CHECK(copies == 3 * 3 * 2); /* on and off, three rounds */
+    for (const char *const part : {"0403", "0304", "0102", "0201"}) CHECK(shown.find(part) == std::string::npos);
+    {
+        Machine f; /* an answer that repeats the address, and one that is no packet */
+        f.chip.address_answer = {4, 0x0E, 10, 1, 0x1A, 0xFC, 0, 0xA1, 0xA2, 0xA3, 0xA4, 0xA5, 0xA6};
+        auto repeats = std::make_unique<StartTest<BtChip>>(f.chip);
+        CHECK(repeats->run(f.files, 1) && f.chip.text.find("13 bytes: 010a0e04 0000fc1a 00000000") != std::string::npos);
+        CHECK(f.chip.text.find("a1") == std::string::npos && f.chip.text.find("a2") == std::string::npos);
+        Machine g;
+        g.chip.on_command = [&] { g.chip.say({0x77, 0x66}); };
+        auto noise = std::make_unique<StartTest<BtChip>>(g.chip);
+        const bool passed = noise->run(g.files, 1);
+        shown = g.chip.text;
+        CHECK(!passed && shown.find("sends no packet, 10 bytes: e4046677") != std::string::npos && g.chip.all_off());
+    }
     {
         Machine f;
         f.chip.forgets_address = true;

@@ -1,0 +1,119 @@
+#!/bin/bash
+# malum-metal/g77/build.sh [TEST...]: the renderer's back end for the Mali-G77 and its tests, into build/g77.
+#   desc        descriptors against the packers that Mesa generates
+#   jm          job queue, faults and resets against a model of the job manager
+#   service     buffers and job queue at their edges, on a software Mali-G77
+#   compositor  the compositor's own pixel test (tests/graphics/test_mfws.c) on a software Mali-G77
+#   frame       whole desktop frames, turned and scaled onto the panel, on the same
+#   kernels     Metal kernels and drawing from AIR (tests/graphics/test_mfcs.c) on the same; needs LLVM
+#   plugin      the back end for MalumG77Metal.bundle (build_g77_metal.py): libg77.a, and plugin.libs with what it needs.
+#               With VALKYRIE_BUILD of build_valkyrie.sh PLUGIN=1
+#   device      compositor and frame as programs for a macOS whose kext runs with malum_gpu=7: for root, without display
+#   qemu        the software Mali-G77 as the GPU of a macOS in QEMU (tests/g77/qemu_gpu.cpp), without sanitizers
+# Without a name, all but the last two. Builds only; run them from build/g77. SAN= builds without sanitizers.
+# Needs build_valkyrie.sh first.
+set -euo pipefail
+ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
+M="${VALKYRIE:-$ROOT/third_party/valkyrie}"; O="$ROOT/build/g77"; B="${VALKYRIE_BUILD:-$O/valkyrie}"
+G="$ROOT/malum-metal/g77"; T="$ROOT/tests/g77"; MM="$ROOT/malum-metal"; K="$ROOT/malum-kext"
+mkdir -p "$O/obj"
+# the defines that meson uses for this Mesa, with its assertions on
+DEFS="$(python3 - "$B/compile_commands.json" <<'P'
+import json, shlex, sys
+args = next(shlex.split(c['command']) for c in json.load(open(sys.argv[1])) if c['file'].endswith('pan_compiler.c'))
+print(' '.join(shlex.quote(a) for a in args if a.startswith('-D') and a != '-DNDEBUG'))
+P
+)"
+SAN="${SAN--fsanitize=address,undefined -fno-sanitize=alignment}"
+INC="-I$G -I$T -I$ROOT/malum-air2v3d/runtime -I$MM/v3d -I$MM/compositor -I$K -I$MM/mesa/compat/include"
+for d in include src src/panfrost src/panfrost/lib src/panfrost/model src/panfrost/compiler src/compiler/nir src/gallium/include src/broadcom; do INC+=" -I$M/$d"; done
+for d in src src/compiler src/compiler/nir src/panfrost src/panfrost/compiler src/broadcom src/broadcom/cle; do INC+=" -I$B/$d"; done
+INC+=" -I$MM"
+WARN="-Wall -Wextra -Wno-unused-parameter -Wno-sign-compare -Wno-gnu-variable-sized-type-not-at-end -Wno-missing-field-initializers"
+cc() { # OBJECT SOURCE options: ours
+  local o="$O/obj/$1.o" s="$2"; shift 2
+  eval clang -arch arm64 -O1 -g -std=gnu11 -D_DARWIN_C_SOURCE -DMALUM_GRAPHICS_DIAGNOSTICS=0 "$DEFS" $INC "$@" -c '"$s"' -o '"$o"'
+}
+cxx() { # OBJECT SOURCE options
+  local o="$O/obj/$1.o" s="$2"; shift 2
+  clang++ -arch arm64 -O2 -g -std=c++20 $WARN -Wno-c99-designator -Wno-missing-designated-field-initializers $SAN -I"$T" -I"$G" -I"$K" -I"$MM/v3d" "$@" -c "$s" -o "$o"
+}
+P="$B/src/panfrost"
+LIBS=("$P"/genxml/libpan*.a $(find "$P" -name "*disasm*.a") "$P"/{lib/libpan-arch-v9.a,lib/libpan-format-v9.a,model/libpanfrost_model_lib.a,shared/libpanfrost_shared.a}
+  "$P"/compiler/libpanfrost_compiler.a "$P"/compiler/bifrost/libpanfrost_bifrost.a "$P"/compiler/midgard/libpanfrost_midgard.a
+  "$B"/src/compiler/nir/libnir.a "$B"/src/compiler/libcompiler.a "$B"/src/util/libmesa_util.a "$B"/src/util/blake3/libblake3.a "$B"/src/c11/impl/libmesa_util_c11.a)
+# names what makes the shaders: a cache on disk is only good for the same (mfv9_cache.c)
+COMPILER="$({ shasum "${LIBS[@]}" "$G"/*.[ch] "$ROOT"/malum-air2v3d/runtime/*.[ch]* "$ROOT"/malum-air2v3d/runtime/mfcs/* \
+  | cut -d' ' -f1; "${LLVM_CONFIG:-/opt/homebrew/opt/llvm/bin/llvm-config}" --version; } | shasum | cut -c1-32)"
+objects() { local f; for f; do echo "$O/obj/$f.o"; done; }
+link() { local out="$O/$1"; shift; clang++ -arch arm64 $SAN -o "$out" "$@" -lz -lexpat -Wl,-dead_strip; }
+
+BACKEND=(mfv9_cache mfv9_shader mfv9_compute mfv9_render mfv9_job mfv9_device mfv9_present air2mali v3d_device iokit mfws pan_blend offline)
+GPU=(nir_exec soft_gpu iokit_host g77_jm g77_service)
+backend() { # options
+  local f SAN="$SAN $* -DMFV9_COMPILER_ID='\"$COMPILER\"'"
+  for f in cache shader compute render job device present; do cc mfv9_$f "$G/mfv9_$f.c" $SAN $WARN; done
+  cc air2mali "$G/air2mali.c" $SAN $WARN -Wno-unused-function
+  # buffers and statistics are the V3D device's
+  cc v3d_device "$MM/v3d/mfv3d_device.c" $SAN -w -DMALUM_G77_METAL
+  cc iokit "$MM/v3d/mfv3d_iokit.c" $SAN -w -DMALUM_G77_METAL
+  cc offline "$MM/v3d/mfv3d_offline.c" $SAN -w
+  cc mfws "$MM/compositor/mfws.c" $SAN -w
+  cc pan_blend "$M/src/panfrost/lib/pan_blend.c" -w "$@"
+}
+simulator() {
+  cc nir_exec "$T/nir_exec.c" $SAN -Wall -Wno-gnu-variable-sized-type-not-at-end -O2
+  for f in "$T"/soft_gpu.cpp "$T"/iokit_host.cpp "$K"/g77_jm.cpp "$K"/g77_service.cpp; do cxx "$(basename "$f" .cpp)" "$f"; done
+}
+air() { # options: Metal functions from AIR, and the LLVM that reads them
+  LLVM_CONFIG="${LLVM_CONFIG:-/opt/homebrew/opt/llvm/bin/llvm-config}"
+  local a="$ROOT/malum-air2v3d/runtime" i; i="$("$LLVM_CONFIG" --includedir)"
+  for f in air2nir air_stitch air_reflect mfcs mfcs_zstd_stubs; do cc $f "$a/$f.c" -w -I"$i" -DMALUM_G77_METAL "$@"; done
+  clang++ -arch arm64 -std=c++17 -fno-rtti -fno-exceptions -DNDEBUG -O2 "$@" -I"$i" -c "$a/air2nir_passes.cpp" -o "$O/obj/air2nir_passes.o"
+  AIR_LIBS=("-L$("$LLVM_CONFIG" --libdir)" $("$LLVM_CONFIG" --link-static --libs core bitreader ipo instcombine scalaropts transformutils analysis target))
+}
+AIR=(air2nir air_stitch air_reflect mfcs mfcs_zstd_stubs air2nir_passes)
+[ $# -gt 0 ] || set -- desc cache health jm service compositor frame
+done_backend=
+for t; do
+  case $t in
+  desc) cc desc_test "$T/desc_test.c" -w; SAN= link desc $(objects desc_test) "${LIBS[@]}" ;;
+  plugin)
+    O="$O/plugin"; mkdir -p "$O/obj"
+    FLAGS=(-O2 -mcpu=cortex-a76 -mmacosx-version-min=15.0 -isysroot "$(xcrun --sdk macosx --show-sdk-path)" -DNDEBUG
+           "-DMALUM_GRAPHICS_DIAGNOSTICS=${MALUM_GRAPHICS_DIAGNOSTICS:-0}" -Wno-macro-redefined -fno-math-errno -fno-trapping-math -fno-common)
+    SAN= backend "${FLAGS[@]}"
+    air "${FLAGS[@]}"
+    rm -f "$O/libg77.a"; ar rcs "$O/libg77.a" $(objects "${BACKEND[@]}")
+    for f in "${LIBS[@]}"; do case "$f" in */genxml/*) ;; *) echo "$f" ;; esac; done > "$O/plugin.libs" ;; # not the job decoder
+  qemu)
+    SAN= cc nir_exec_fast "$T/nir_exec.c" -Wall -Wno-gnu-variable-sized-type-not-at-end -O3
+    SAN= cxx soft_gpu_fast "$T/soft_gpu.cpp" -O3; SAN= cxx qemu_gpu "$T/qemu_gpu.cpp"
+    SAN= link qemu_gpu $(objects nir_exec_fast soft_gpu_fast qemu_gpu) "${LIBS[@]}" ;;
+  cache)
+    cc mfv9_cache "$G/mfv9_cache.c" $SAN $WARN "-DMFV9_COMPILER_ID='\"$COMPILER\"'"; cc cache_test "$T/cache_test.c" $SAN $WARN
+    link cache $(objects mfv9_cache cache_test) "${LIBS[@]}" ;;
+  health) cc health_test "$T/health_test.c" $SAN $WARN; link health $(objects health_test) ;;
+  jm) cxx g77_jm "$K/g77_jm.cpp"; cxx jm_test "$T/jm_test.cpp"; link jm $(objects g77_jm jm_test) ;;
+  service)
+    simulator; cxx service_test "$T/service_test.cpp"
+    link service $(objects service_test "${GPU[@]}") "${LIBS[@]}" -framework IOKit -framework CoreFoundation ;;
+  compositor | frame)
+    [ -n "$done_backend" ] || { backend; simulator; }; done_backend=1
+    if [ $t = frame ]; then s="$T/frame.c"; else s="$ROOT/tests/graphics/test_mfws.c"; fi
+    cc "test_$t" "$s" $SAN -w -I"$ROOT/tests/graphics"
+    link $t $(objects "test_$t" "${BACKEND[@]}" "${GPU[@]}") "${LIBS[@]}" -framework IOKit -framework CoreFoundation ;;
+  kernels)
+    [ -n "$done_backend" ] || { backend; simulator; }; done_backend=1
+    air $SAN; cc test_mfcs "$ROOT/tests/graphics/test_mfcs.c" $SAN -w -I"$ROOT/tests/graphics"
+    link kernels $(objects test_mfcs "${BACKEND[@]}" "${GPU[@]}" "${AIR[@]}") "${LIBS[@]}" "${AIR_LIBS[@]}" -framework IOKit -framework CoreFoundation ;;
+  device)
+    ( SAN= ; backend; for f in frame compositor; do
+      if [ $f = frame ]; then s="$T/frame.c"; else s="$ROOT/tests/graphics/test_mfws.c"; fi
+      cc "test_$f" "$s" -w -I"$ROOT/tests/graphics"
+      link "device-$f" $(objects "test_$f" "${BACKEND[@]}") "${LIBS[@]}" -framework IOKit -framework CoreFoundation
+      codesign -f -s - "$O/device-$f"
+    done ); done_backend= ;;
+  *) echo "no test $t" >&2; exit 2 ;;
+  esac
+done

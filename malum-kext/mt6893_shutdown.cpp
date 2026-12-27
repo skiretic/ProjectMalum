@@ -9,6 +9,7 @@
 
 #include <stdint.h>
 
+#include "../malum-boot/mt6893/ramlog.h"
 #include "malum_platform.hpp"
 #include "mt6893_i2c.hpp"
 #include "mt6893_safety.hpp"
@@ -48,6 +49,10 @@ bool quiesce_bluetooth() noexcept;
 }
 #endif
 
+namespace malum::mt6893_gpu {
+bool quiesce(uint32_t wait_ms) noexcept;
+}
+
 namespace malum::mt6893_shutdown {
 namespace {
 
@@ -60,6 +65,15 @@ const char *g_why = nullptr;
 uint64_t g_deadline_us = 0u;
 uint64_t g_step_us = 0u; /* when the last step of stop_devices() began */
 bool g_asked = false, g_stopping = false, g_stopped = false;
+
+constexpr uint64_t kLogPhys = 0x2000E0000ULL; /* pack.py LOG_PA */
+constexpr uint64_t kLogMagic = 0x474F4C3339383654ULL;
+
+/* For whoever starts the next system (start/store.h): this one came to a good end. Memory survives a restart. */
+void mark_good_end() noexcept {
+    MmioRegion log;
+    if (log.map(kLogPhys, 0x1000u) && log.rd64(RL_MAGIC) == kLogMagic) log.wr64(RL_END, RL_END_GOOD);
+}
 
 /* The deadline passed while the orderly stop was in stop_devices(): let it go on for as long as it gets anywhere. The other
  * thread cuts the power itself when it is done. */
@@ -101,12 +115,15 @@ void stop_devices() noexcept {
         klog("[MT6893-STOP] Bluetooth's DMA DOES NOT STOP\n");
 #endif
     const bool usb = step([] { return mt6893_usb::quiesce(); });
+    const bool gpu = step([] { return mt6893_gpu::quiesce(500u); });
     if (!step([] { return mt6893_audio::quiesce(1000u); })) klog("[MT6893-STOP] AUDIO'S DMA DOES NOT STOP\n");
     const bool touch = step([] { return mt6893_touch::quiesce(200u); });
-    klog("[MT6893-STOP] microSD %s, UFS %s, USB %s, amplifiers %s, touchscreen %s, after %llu ms\n",
+    klog("[MT6893-STOP] microSD %s, UFS %s, USB %s, GPU %s, amplifiers %s, touchscreen %s, after %llu ms\n",
          card ? "idle" : "NOT IDLE", ufs ? "idle" : "NOT IDLE", usb ? "stopped" : "NOT STOPPED",
-         amplifiers ? "off" : "NOT CONFIRMED OFF", touch ? "stopped" : "NOT STOPPED",
-         (now_usec() - start) / 1000u);
+         gpu ? "stopped" : "NOT STOPPED", amplifiers ? "off" : "NOT CONFIRMED OFF",
+         touch ? "stopped" : "NOT STOPPED", (now_usec() - start) / 1000u);
+    /* Not after an emergency: a cable starts the device again, and macOS should not come back by itself then. */
+    if (card && ufs && !__atomic_load_n(&g_asked, __ATOMIC_ACQUIRE)) mark_good_end();
     kpi_IOSleep(kConsoleMs);
     __atomic_store_n(&g_stopped, true, __ATOMIC_RELEASE);
 }

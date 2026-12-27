@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-"""Print the table of mt6893_clock24.hpp for a dyld shared cache: the pages of the audio libraries that hold 24000000.0 or
-1 / 24000000.0. Look at what the libraries of a new macOS version do with these constants before using it."""
+"""Print the tables of mt6893_clock24.hpp for a dyld shared cache: the pages of the audio libraries that hold 24000000.0 or
+1 / 24000000.0, and the page of libswift_Concurrency that turns a sleep's deadline into ticks. Look at what the libraries of a new macOS version do with these constants before using it."""
 from __future__ import annotations
 
 import argparse
@@ -14,6 +14,9 @@ LIBRARIES = ("AVFAudio", "AudioDSPGraph", "AudioToolbox", "AudioToolboxCore", "C
              "VoiceProcessor", "caulk")
 FREQUENCY, RECIPROCAL = struct.pack("<d", 24e6), struct.pack("<d", 1 / 24e6)
 MASK = (1 << 64) - 1
+# x8 * 3 / 125 into x21, without the branch back that follows
+SLEEP = struct.pack("<9I", 0x8B080508, 0xD297CEE9, 0xF2A353E9, 0xF2DBA5E9, 0xF2E0C489, 0x9BC97D09, 0xCB090108, 0x8B480528,
+                    0xD346FD15)
 
 
 def page_hash(page: bytes) -> int:
@@ -68,10 +71,32 @@ def find(cache: Path) -> list[tuple[str, int, int, int, int]]:
     return table
 
 
+def find_sleep(cache: Path) -> tuple[int, int, int, int]:
+    """(file offset of the page, hash, offset in it of the branch to the calculation, of the calculation)"""
+    found = []
+    for path in sorted(cache.parent.glob(cache.name + ".[0-9]*")):
+        with path.open("rb") as f, mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ) as m:
+            at = m.find(SLEEP)
+            while at >= 0:
+                page = at & -PAGE
+                text = m[page:page + PAGE]
+                branches = [i for i, (word,) in enumerate(struct.iter_unpack("<I", text))  # b.cc to it
+                            if word == 0x54000003 | (at - page - 4 * i) // 4 << 5 and 4 * i < at - page]
+                if len(branches) == 1:
+                    found.append((page, page_hash(text), 4 * branches[0], at - page))
+                at = m.find(SLEEP, at + 4)
+    if len(found) != 1:
+        raise SystemExit(f"{len(found)} places that look like Swift's sleep")
+    return found[0]
+
+
 def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("cache", type=Path, help="dyld_shared_cache_arm64e, with its other files beside it")
-    for name, page, digest, frequency, reciprocal in sorted(find(ap.parse_args().cache)):
+    cache = ap.parse_args().cache
+    page, digest, branch, code = find_sleep(cache)
+    print(f"kSwiftSleep = {{0x{page:07X}u, 0x{digest:016X}ull, 0x{branch:04X}u, 0x{code:04X}u}}")
+    for name, page, digest, frequency, reciprocal in sorted(find(cache)):
         places = ", ".join("kNone" if x == NONE else f"0x{x:04X}u" for x in (frequency, reciprocal))
         print(f"    {{0x{page:07X}u, 0x{digest:016X}ull, {places}}}, /* {name} */")
 

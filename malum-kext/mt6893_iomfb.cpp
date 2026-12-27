@@ -96,6 +96,16 @@ bool open_surface(task_t task, uint32_t id, disp::Picture &p) noexcept {
     return true;
 }
 
+/* How the CPU sees the memory at `at` (MAIR_EL1's byte): 0xff is cached, 0x44 is not and reads cost a hundred times more. */
+uint32_t memory_attribute(const void *at) noexcept {
+    (void)*static_cast<const volatile uint8_t *>(at); /* the page is mapped at the first access only */
+    uint64_t par, daif;
+    __asm__ volatile("mrs %1, daif\n msr daifset, #0xf\n at s1e1r, %2\n isb\n mrs %0, par_el1\n msr daif, %1"
+                     : "=r"(par), "=&r"(daif)
+                     : "r"(at));
+    return par & 1u ? 0u : static_cast<uint32_t>(par >> 56);
+}
+
 bool whole_screen(disp::Rect r) noexcept {
     return !r.x && !r.y && r.width == static_cast<int32_t>(kWidth) && r.height == static_cast<int32_t>(kHeight);
 }
@@ -144,11 +154,11 @@ IOReturn submit(void *self, const void *record, uint32_t bytes) noexcept {
     const bool first = g_count.desktops++ < 4u, known = disp::can_show(p), placed = whole_screen(swap.desktop.destination);
     if ((!known || !placed || first) && g_count.refused++ < 16u)
         klog("[MT6893-DISP] swap %u: surface %u, %ux%u, format %#x, row %u, from %d,%d %dx%d to %d,%d %dx%d, "
-             "dirty %d: %d,%d %dx%d%s\n",
+             "dirty %d: %d,%d %dx%d, memory %#x%s\n",
              swap.id, swap.desktop.surface, p.image.width, p.image.height, p.format, p.image.pitch, p.source.x, p.source.y,
              p.source.width, p.source.height, swap.desktop.destination.x, swap.desktop.destination.y,
              swap.desktop.destination.width, swap.desktop.destination.height, swap.has_dirty, swap.dirty.x, swap.dirty.y,
-             swap.dirty.width, swap.dirty.height, known ? "" : ": REFUSED");
+             swap.dirty.width, swap.dirty.height, memory_attribute(p.image.pixels), known ? "" : ": REFUSED");
     if (!p.has_dirty) ++g_count.whole;
     const uint32_t id = swap.id;
     kpi_IOLockUnlock(c.lock);

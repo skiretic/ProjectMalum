@@ -173,11 +173,14 @@ struct Card {
     uint32_t refuse_wide = 0u; /* 1: with an error bit, 2: without an answer */
     uint32_t state = 0u, error = 0u, width = 1u, read_at = 0u, write_at = 0u, power_cycles = 0u;
     bool high_speed = false, ddr = false, at_1v8 = false;
+    uint32_t count = 0u; /* CMD23 */
+    bool counted = false;
     uint32_t switching = 0u; /* to 1.8 V: 1 = lines low, waits for the clock to stop; 2 = stopped */
     uint64_t stopped_us = 0u;
 } g_card;
 /* What the card and the board can do. */
 bool g_offers_1v8, g_offers_ddr, g_switch_fails, g_no_switch;
+bool g_slow = true;       /* malum_sd_ddr=0, but for the tests that ask for DDR50 */
 uint32_t g_silent_delays; /* here it is damaged, and no CRC error tells */
 uint32_t g_good_delays;   /* bit n: DDR50 data arrives intact at receive delay n */
 uint32_t g_ddr_bad_after; /* so many DDR50 transfers work, then none */
@@ -217,13 +220,14 @@ void ldo_apply(uint8_t r, uint8_t v) {
     }
 }
 
+bool g_cold_bus; /* never used by Linux: the timing is the first stage's */
 void i2c_start() {
     using namespace power;
     const uint64_t dma = kI2c5DmaPhys, i2c = kI2c5Phys;
     CHECK(mux_open(kMuxI2c) && g_i2c_input == selected(kMuxI2c));
     CHECK(!gated(kGateI2c5.status, kGateI2c5.bit) && !gated(kGateApDma.status, kGateApDma.bit));
-    CHECK(g_plain[i2c + 0x20u] == 0x1234u &&
-          g_plain[i2c + 0x2Cu] == 0x77u); /* Linux's timing survives resets */
+    CHECK(g_plain[i2c + 0x20u] == (g_cold_bus ? 0x1Bu : 0x1234u) &&
+          g_plain[i2c + 0x2Cu] == (g_cold_bus ? 0x23u : 0x77u)); /* the timing survives resets */
     CHECK(g_plain[dma + 0x08u] == 1u);
     CHECK(malum::mt6893_i2c::g_state.bus[1].taken == 1u); /* the USB port's driver uses the bus, too */
     ++g_i2c_transfers;
@@ -333,6 +337,10 @@ void execute(uint32_t raw) {
         g_data_block = (raw >> 16) & 0xFFFu;
     }
     g_card.error = 0u;
+    const uint32_t count = g_card.count; /* only for the very next command */
+    g_card.count = 0u;
+    if (count) CHECK(g_illegal_ok || (index == 25u && count == reg(kRegBlkNum)));
+    g_card.counted = count != 0u && index == 25u;
     switch (index) {
     case 0u: {
         g_card.state = 0u;
@@ -347,7 +355,7 @@ void execute(uint32_t raw) {
         return answer(status | 0x20u);
     case 41u:
         CHECK(app && type == 3u);
-        CHECK((arg & (1u << 24)) == 0u || g_boot_args.find("malum_sd_ddr=1") != std::string::npos);
+        CHECK((arg & (1u << 24)) == 0u || !g_slow || g_boot_args.find("malum_sd_ddr=1") != std::string::npos);
         g_resp[0] = 0x40FF8000u | (g_card.ready ? 0x80000000u : 0u);
         if (g_card.ready && g_offers_1v8) g_resp[0] |= arg & (1u << 24);
         g_card.ready = true; /* ready at the second question */
@@ -403,6 +411,11 @@ void execute(uint32_t raw) {
         return answer(status);
     }
     case 13u:
+        return answer(status);
+    case 23u:
+        if (g_card.state != 4u) return illegal();
+        CHECK(type == 1u && arg > 1u && arg <= 1024u);
+        g_card.count = arg;
         return answer(status);
     case 12u:
         CHECK(raw & (1u << 14));
@@ -503,7 +516,7 @@ void run_dma() {
         CHECK(at + bytes <= g_media.size());
         store(at, data, bytes);
         ++g_writes;
-        if (g_pending == 24u) start_program();
+        if (g_pending == 24u || g_card.counted) start_program();
     } else {
         std::memcpy(data, g_small, bytes);
     }
@@ -708,6 +721,18 @@ void malum::test_cache_clean(void *va, size_t len) noexcept {
     model::cache_clean(va, len);
 }
 
+/* The first stage's use of the driver (malum-boot/mt6893/start): with the bootloader's leftovers instead of Linux's. */
+#include "../malum-boot/mt6893/start/bare.h"
+#include "../malum-boot/mt6893/start/store.h"
+#define g_descriptors (*reinterpret_cast<msdc::DescriptorSet *>(&model::g_ram[0x8000]))
+namespace {
+uint64_t dma_address(const void *at) noexcept {
+    return model::kRam + static_cast<uint64_t>(static_cast<const uint8_t *>(at) - model::g_ram);
+}
+} // namespace
+static uint8_t *const g_bounce = &model::g_ram[0x10000];
+#include "../malum-boot/mt6893/start/card.inc"
+
 /* Kernel functions */
 extern "C" {
 const uint64_t kpi_vtable_IOBlockStorageDevice[1024] = {};
@@ -775,7 +800,7 @@ char *kpi_PE_boot_args() {
  * wanted, and the last of several wins. */
 int kpi_PE_parse_boot_argn(const char *name, void *out, int size) {
     int found = 0;
-    std::istringstream words(model::g_boot_args);
+    std::istringstream words((model::g_slow ? "malum_sd_ddr=0 " : "") + model::g_boot_args);
     for (std::string word; words >> word;) {
         const size_t equals = word.find('=');
         if (word.substr(0, equals) != name) continue;
@@ -1329,6 +1354,23 @@ void test_scratch_test() {
     CHECK(!msdc::register_service() && logged("no write test") && g_write_commands == 0u);
 }
 
+void test_write_speed() {
+    using namespace model;
+    reset();
+    share_card("MALUM-SCRATCH");
+    std::memset(&g_media[kFirst * 512u], 0xA5, 65536u); /* no disk in it, as on the real card */
+    g_boot_args += " malum_sd_write_speed=1";
+    const std::vector<uint8_t> before = g_media;
+    CHECK(!msdc::register_service() && !g_registered);
+    CHECK(logged("1024 blocks: ok") && logged("1024 blocks, not aligned: ok") &&
+          logged("1024 blocks, CMD23: ok") && !msdc::g_ctl.use_count);
+    CHECK(outside_unchanged(before) && !msdc::can_write());
+    reset();
+    share_card("macos"); /* never a real installation */
+    g_boot_args += " malum_sd_write_speed=1";
+    CHECK(!msdc::register_service() && logged("no speed test") && g_write_commands == 0u);
+}
+
 /* The window is wrong by one sector: the test must notice without writing anything out there. */
 void test_probes_do_not_write() {
     using namespace model;
@@ -1364,6 +1406,31 @@ IOReturn read_blocks(uint64_t block, uint64_t count) {
         std::memcmp(&model::g_media[24576u * 512u + block * 4096u], m.bytes.data(), m.bytes.size()) == 0;
     CHECK(r.status != kIOReturnSuccess || same);
     return r.status;
+}
+
+/* Writes with CMD23 instead of CMD12, with every kind of failure. */
+void test_counted_writes() {
+    using namespace model;
+    for (const uint32_t failing : {0u, 23u, 25u, 13u}) {
+        for (const Fault fault : {kNotReceived, kAnswerLost, kAnswerDamaged, kErrorBits}) {
+            reset();
+            share_card();
+            CHECK(msdc::register_service() && msdc::g_ctl.takes_count);
+            msdc::g_ctl.use_count = true;
+            g_illegal_ok = failing != 0u;
+            const std::vector<uint8_t> before = g_media;
+            uint32_t left = 1u, stops = 0u;
+            g_command_fault = [&](uint32_t index) {
+                stops += index == 12u;
+                return failing && index == failing && left && left-- ? fault : kNone;
+            };
+            CHECK(write_blocks(20u, 40u, 0x3Cu) == kIOReturnSuccess);
+            CHECK(outside_unchanged(before) && (failing || stops == 0u));
+            CHECK(write_blocks(90u, 1u, 0x3Du) == kIOReturnSuccess &&
+                  read_blocks(20u, 40u) == kIOReturnSuccess);
+            g_command_fault = nullptr;
+        }
+    }
 }
 
 void test_command_faults() {
@@ -1491,6 +1558,13 @@ void test_ddr50() {
         change();
         return msdc::register_service();
     };
+    g_slow = false; /* it is the default, and malum_sd_ddr=0 the way back */
+    reset();
+    CHECK(msdc::register_service() && logged("DDR50 at 1.8 V") && g_card.power_cycles == 1u);
+    reset();
+    g_boot_args = "malum_sd_ddr=0";
+    CHECK(msdc::register_service() && logged("High Speed, ") && !g_card.at_1v8 && g_card.power_cycles == 1u);
+    g_slow = true;
     CHECK(start() && g_card.ddr && g_card.at_1v8 && !g_card.high_speed && g_card.width == 4u);
     CHECK(logged("DDR50 at 1.8 V, 47999984 Hz") && logged("receive delay 10 of a window of 32"));
     CHECK(g_ldo[power::kLdo3Voltage] == power::kLdo3At1v8 && g_ldo[power::kLdo5Voltage] == 0x70u);
@@ -1795,7 +1869,64 @@ void test_quiesce() {
     }
 }
 
+/* As the bootloader leaves it: the bus was never used, its supplies are off, the card's PLL and clocks too. */
+void test_first_stage() {
+    const auto start = [] {
+        model::reset();
+        model::g_ram_used = 0x20000u; /* the bus's buffer comes after the first stage's own */
+        for (const uint32_t reg : {0x20u, 0x28u, 0x2Cu, 0x3Cu})
+            model::g_plain[power::kI2c5Phys + reg] = 0u;
+        model::g_cold_bus = true;
+    };
+    uint8_t *const big = &model::g_ram[0x40000];
+    start();
+    CHECK(card_start() == model::kCardBlocks && model::g_card.high_speed && model::g_card.width == 4u);
+    CHECK(card_read(nullptr, 7000u, 100u, big) == 0); /* straight into place */
+    CHECK(std::memcmp(big, &model::g_media[7000u * 512u], 100u * 512u) == 0 && big[100u * 512u] == 0u);
+    std::vector<uint8_t> odd(300u * 512u + 1u);
+    uint8_t *const to = odd.data() + ((reinterpret_cast<uintptr_t>(odd.data()) & 63u) == 0u ? 1 : 0);
+    CHECK(card_read(nullptr, 5u, 300u, to) == 0 &&
+          std::memcmp(to, &model::g_media[5u * 512u], 300u * 512u) == 0);
+    CHECK(card_read(nullptr, model::kCardBlocks - 1u, 2u, to) != 0 && card_read(nullptr, ~0ULL, 1u, to) != 0);
+    CHECK(model::g_write_commands == 0u);
+
+    /* Only the two places of the state, and only one block. */
+    const std::vector<uint8_t> before = model::g_media;
+    const std::vector<uint8_t> state(512u, 0xA5u);
+    CHECK(card_write_state(33u, 0u, state.data()) != 0 && card_write_state(8192u, 9u, state.data()) != 0);
+    CHECK(model::g_write_commands == 0u);
+    model::g_may_write = true;
+    model::g_may_first = model::g_may_last = 8192u + STORE_STATE_AT(1u);
+    CHECK(card_write_state(8192u, STORE_STATE_AT(1u), state.data()) == 0 && model::g_write_commands == 1u);
+    CHECK(!msdc::g_ctl.window.open && !msdc::transfer_blocks(8192u, 1u, true));
+    CHECK(std::memcmp(&model::g_media[model::g_may_first * 512u], state.data(), 512u) == 0);
+    std::memcpy(&model::g_media[model::g_may_first * 512u], &before[model::g_may_first * 512u], 512u);
+    CHECK(model::g_media == before);
+
+    /* A read that fails once is repeated by the driver, one that keeps failing is reported. */
+    model::g_fail_events = msdc::kIntDataCrc;
+    model::g_fail_data = 1u;
+    CHECK(card_read(nullptr, 64u, 8u, big) == 0 &&
+          std::memcmp(big, &model::g_media[64u * 512u], 8u * 512u) == 0);
+    model::g_fail_data = 1000u;
+    CHECK(card_read(nullptr, 64u, 8u, big) != 0);
+    model::g_fail_data = 0u;
+    card_stop();
+    CHECK((model::reg(msdc::kRegCfg) & msdc::kCfgClockOn) == 0u);
+
+    start();
+    model::g_card.present = false;
+    CHECK(card_start() == 0u);
+    card_stop();
+    start();
+    model::g_i2c_errors = 1000u;
+    CHECK(card_start() == 0u);
+    card_stop();
+    model::g_cold_bus = false;
+}
+
 int main() {
+    test_first_stage();
     test_quiesce();
     test_start_and_read();
     test_requests_are_checked();
@@ -1805,6 +1936,8 @@ int main() {
     test_write_errors();
     test_random_writes();
     test_scratch_test();
+    test_write_speed();
+    test_counted_writes();
     test_probes_do_not_write();
     test_command_faults();
     test_random_command_faults();

@@ -66,6 +66,20 @@ static int formats() {
         uint8_t out[kCalibrationMax];
         if (data.open(view(d))) (void)encode_calibration(out, data);
     }
+    /* The answer to the calibration. The second byte of its magic number, 137, has been taken for the status once. */
+    Buffer a{0xAA, 0x89, 0x67, 0x55, 1, 1, 20, 0, 1, 0, 16, 0, 0x81, 0, 0, 0, 0, 0, 0xD0, 0x8F, 4, 3, 2, 1, 40, 0, 0, 0};
+    Calibrated c{};
+    CHECK(decode_calibrated(view(a), c) && c.good() && c.address == 0x8FD00000 && c.bytes == 0x01020304 && c.temperature == 40);
+    for (const uint8_t status : {1, 2, 3, 137}) {
+        a[13] = status;
+        CHECK(decode_calibrated(view(a), c) && c.status == status && c.good() == (status == 2));
+    }
+    for (size_t n = 0; n < a.size(); ++n) CHECK(!decode_calibrated({a.data(), static_cast<uint32_t>(n)}, c));
+    for (const int at : {0, 1, 2, 3, 4, 8, 9, 10, 12}) { /* magic, count, tag, length, code */
+        Buffer b = a;
+        b[at] = static_cast<uint8_t>(at == 4 || at == 10 ? 0 : b[at] ^ 2);
+        CHECK(!decode_calibrated(view(b), c));
+    }
     Buffer v1 = patch();
     std::memset(&v1[24], 0xFF, 4);
     Bytes body;
@@ -159,6 +173,8 @@ static int failures() {
     FAILS(m.chip.answers = false, "patch refused");
     FAILS(m.chip.patch_status = 3, "patch refused");
     FAILS(m.chip.calibration_status = 1, "calibration");
+    FAILS(m.chip.calibration_status = 3, "calibration: status 3");
+    FAILS(m.chip.calibration_magic ^= 1, "answer of another form");
     FAILS(m.chip.firmware_status = 1, "firmware refused");
     FAILS(m.chip.firmware_starts = false, "firmware not ready");
     FAILS(m.chip.voltage_sticks = false, "keeps the voltage code");
@@ -251,6 +267,20 @@ static int cold_test() {
         CHECK(text.find("rail states: VCN13 0 VCN18 0 VCN33 0 0") != std::string::npos);
         CHECK(m.chip.starts == 3 && m.chip.data_parts == 3 * 12 && m.chip.channel_lists == 6 && m.chip.power_tables == 6);
         CHECK(text.find("PASSED, 3 of 3 cold starts") != std::string::npos);
+    }
+    for (const bool form : {false, true}) { /* the calibration is not good: the test listens all the same, and has failed */
+        Machine b;
+        const std::string &text = b.chip.text;
+        b.chip.on_air.push_back(model::Chip::air(6, 120, model::Chip::beacon({2, 3, 4, 5, 6, 7}, 6)));
+        if (form) b.chip.calibration_magic = 0;
+        else b.chip.calibration_status = 1;
+        auto test = std::make_unique<ColdTest<ColdChip>>(b.chip);
+        CHECK(!test->run(b.files, 2) && b.chip.starts == 1 && b.chip.all_off() && !b.chip.bad);
+        CHECK(text.find("NOT GOOD") != std::string::npos && text.find("Wi-Fi firmware runs after") != std::string::npos);
+        CHECK(text.find("1 beacons") != std::string::npos && text.find("FAILED, 0 of 2") != std::string::npos);
+        size_t copies = 0;
+        for (size_t at = 0; (at = text.find("answer +0: ", at)) != std::string::npos; ++at) ++copies;
+        CHECK(copies == 3);
     }
     Machine m; /* fails in the second round and stays off */
     const std::string &text = m.chip.text;

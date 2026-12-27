@@ -13,6 +13,7 @@ struct ColdChip : Chip {
     bool pmic = true, power_good = true, bus_opens = true, bus_closes = true, id_good = true, radio_good = true;
     bool idle_loop = true, window_works = true, firmware_starts = true;
     uint8_t patch_status = 0, calibration_status = 0, firmware_status = 0;
+    uint32_t calibration_magic = 0x556789AA;
     int stuck_semaphore = -1;
     unsigned fail_start = 0, fail_off = 0; /* the start that hangs; the one that cannot be switched off */
 
@@ -159,8 +160,11 @@ struct ColdChip : Chip {
         if (ready_at && now >= ready_at) ready_at = 0, regs[kWifiReady] = 3;
         if (calibrated_at && now >= calibrated_at) {
             calibrated_at = 0;
-            Buffer p{0x81, calibration_status, 0, 0};
-            for (int i = 0; i < 12; ++i) p.push_back(0);
+            Buffer p(28); /* the header and the record form of the command */
+            put32(p, 0, calibration_magic);
+            p[4] = 1, p[5] = 1, p[6] = 20, p[8] = 1, p[10] = 16;
+            p[12] = 0x81, p[13] = calibration_status;
+            put32(p, 16, 0x8FD00000), put32(p, 20, 0x1234), put32(p, 24, 40);
             events.push_back(loader_event(5, calibration_sequence, p));
         }
     }

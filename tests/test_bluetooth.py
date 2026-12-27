@@ -70,7 +70,7 @@ class TestBluetoothHost(unittest.TestCase):
             with self.subTest(name):
                 exe = self.dir / f"bt_port_{name}"
                 subprocess.run([cxx, "-std=c++20", "-Wall", "-Wextra", "-Werror", *flags, "-I", KEXT, "-I", self.dir,
-                                TESTS / "bt_port_driver.cpp", KEXT / "bt_sim_controller.cpp",
+                                TESTS / "bt_port_driver.cpp", KEXT / "bt_sim_controller.cpp", KEXT / "bt_sim_devices.cpp",
                                 KEXT / "wifi_native_wpa2.cpp", KEXT / "wifi_native_sae.cpp", "-o", exe], check=True)
                 subprocess.run([exe], check=True)
 

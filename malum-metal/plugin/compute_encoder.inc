@@ -91,6 +91,8 @@ static void rv_cs_tex_writeback(MalumV3DTexture *t) {
     memcpy(t->_contents, t->_csMirMap, t->_csMirLen);
 }
 
+static __thread int gRvAirFailed; /* the last dispatch from AIR on this thread */
+
 @implementation MalumV3DComputeCommandEncoder
 MALUM_COMMAND_ERRORS("compute command encoder")
 - (void)rvUnsupported:(const char *)m {
@@ -515,6 +517,7 @@ MALUM_COMMAND_ERRORS("compute command encoder")
         }
     }
 fail:
+    gRvAirFailed = 1;
     rv_mirror_free(&mir);
     free(b);
     mfcs_log_failure(emsg);
@@ -541,8 +544,13 @@ fail:
 - (void)dispatchThreadgroups:(MTLSize)grid threadsPerThreadgroup:(MTLSize)tg {
     if (!_cb || !_pso) return;
     if (_pso->_mfcs) {
-        [self rvDispatchAir:grid threadsPerThreadgroup:tg threads:NULL];
-        return;
+        gRvAirFailed = gIsWindowServer && rv_gpu_off();
+        if (!gRvAirFailed) [self rvDispatchAir:grid threadsPerThreadgroup:tg threads:NULL];
+#ifdef MALUM_G77_METAL
+        /* without the GPU the compositor's kernels run by name, as in the build that has none */
+        if (!gIsWindowServer || !gRvAirFailed)
+#endif
+            return;
     }
     for (int i = 0; i < 31; ++i)
         if (_boundBufs[i]) rv_buf_cpu(_boundBufs[i]);

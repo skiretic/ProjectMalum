@@ -76,7 +76,7 @@ static void rv_raster_tri(RvRaster *R, const RvVert *a, const RvVert *b, const R
                     break;
                 }
             } else {
-                float t = -Cc / Ac;
+                float t = rv_edge_x(p->x, p->y, q->x, q->y, yc);
                 if (Ac > 0.0f) {
                     if (t > xl) {
                         xl = t;

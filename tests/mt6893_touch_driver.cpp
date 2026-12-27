@@ -73,6 +73,7 @@ struct State {
     std::function<uint16_t(uint64_t)> keys = [](uint64_t) { return uint16_t{0xFFFF}; };
     std::vector<std::pair<uint64_t, Bytes>> reports;
     bool published = false;
+    uint8_t usage_page = 0u; /* of the device: 1 a mouse, 0x0D a digitizer */
 };
 State g;
 jmp_buf g_stop;
@@ -250,8 +251,9 @@ void volume_keys(uint8_t) noexcept {}
 } // namespace malum::mt6893_guide
 
 namespace malum::mt6893_hid {
-bool publish(Device &, IOService *) noexcept {
+bool publish(Device &d, IOService *) noexcept {
     model::g.published = true;
+    model::g.usage_page = d.descriptor[1];
     return true;
 }
 IOReturn deliver(const Device &d, const void *report) noexcept {
@@ -354,6 +356,13 @@ int main() {
     CHECK((first[1] | first[2] << 8) == 1000 * 32767 / 1333 &&
           (first[3] | first[4] << 8) == 375 * 32767 / 749);
 
+    CHECK(g.usage_page == 1u); /* a mouse: that works in macOS */
+    for (const int mode : {2, 3}) {
+        set_up();
+        g.args["malum_touch"] = mode;
+        CHECK(!touch(1000u) && g.published && g.usage_page == (mode == 3 ? 0x0Du : 1u));
+    }
+
     /* The chip's signal is noticed at once, without the slow look: a short pulse in the latch, or a level that stays. */
     set_up();
     g.signal_us = 1003000u;
@@ -379,7 +388,7 @@ int main() {
         set_up();
         g.fail_at_us = 1000000u, g.fail_count = errors;
         g.frame = [](uint64_t t) { return t >= 3000u && t < 3100u ? finger(5, 5) : kNobody; };
-        CHECK(!touch(4000u) && counts().bus_errors >= 3u && g.reports.size() == 3u);
+        CHECK(!touch(4000u) && counts().bus_errors >= 3u && g.reports.size() == 4u);
         CHECK(errors == 3u ? g.resets == 1u : g.resets >= 2u);
     }
     set_up();

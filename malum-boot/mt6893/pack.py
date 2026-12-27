@@ -46,6 +46,7 @@ SCREENS = ("off", "pattern", "console", "portrait")  # loader.c SCREEN_*
 FBS_PA, FBS_SIZE = 0x7E3B0000, 0xBD0000
 DISP_SIZE = 0x4000  # OVL0, OVL0_2L, one more, RDMA0
 QEMU_DISP_PA = 0x7EFC0000  # where the QEMU build keeps display registers: RAM behind the framebuffers
+QEMU_GPU_PA = 0x7EFC8000  # and where tests/g77/qemu_gpu.cpp answers for the GPU
 QEMU_WDT_PA = 0x2000FC000  # where the QEMU build writes instead of watchdog registers
 TESTS = {"none": 0, "hang": 1, "panic": 2, "panic-console": 3}  # ramlog.h RL_TEST_*
 MSI_TYPER = 0x80000000 | 1000 << 16 | 8  # malum-kext/mt6893_usb.cpp kMsiTyper
@@ -76,6 +77,8 @@ class Target:
     ufs: tuple[int, int, int] | None = None  # controller, size, interrupt
     pad: tuple[str, int, int] | None = None  # the gamepad: node, UART, its interrupt
     polled: tuple[tuple[str, int], ...] = ()  # touchscreen and volume keys: node, registers; no interrupt
+    # registers, size, interrupts (GPU, MMU, jobs), for --gpu; without interrupts: a simulated one
+    gpu: tuple[int, int, tuple[int, ...]] = (QEMU_GPU_PA, 0x1000, ())
     safety: bool = False  # the boot-arg malum_safety is given: watch temperature and battery, drive the fan
     pcie: tuple[int, int, int, int, int, int] | None = None  # ECAM, size, memory window, size, MSI frame, its first interrupt
 
@@ -90,7 +93,8 @@ TARGETS = {
                      msdc1=(0x11240000, 0x1000, 0x11E10000, 0x1000), connsys=True, xhci=0x11200000,
                      ufs=(0x11270000, 0x2300, 137),
                      pad=("mt6893-pad", 0x11003000, 32 + 110),
-                     display=(0x14000000, 32 + 255), polled=(("mt6893-touch", 0x11015000), ("mt6893-keys", 0x10010000))),
+                     display=(0x14000000, 32 + 255), polled=(("mt6893-touch", 0x11015000), ("mt6893-keys", 0x10010000)),
+                     gpu=(0x13000000, 0x4000, (32 + 362, 32 + 363, 32 + 364))),
     "qemu": Target(62_500_000, 0x08000000, (0x08000000, 0x10000, 0x080A0000, 0),
                    (f"-DWDT_PA={QEMU_WDT_PA:#x}UL",),
                    ('-DPSCI="hvc"', "-DMONITOR_MPIDR=1UL"), psci_smc=False, mpidr_shift=0),
@@ -155,7 +159,8 @@ def speaker_tuning(path: Path) -> bytes:
 
 
 def device_tree(raw: bytes, t: Target, cores: int, tc_size: int, rd_size: int, root_system: bool = False,
-                usb_frame_va: int | None = None, *, display: bool = False, radio_size: int = 0, tuning: bytes = b"") -> bytes:
+                usb_frame_va: int | None = None, *, display: bool = False, gpu: bool = False, radio_size: int = 0,
+                tuning: bytes = b"") -> bytes:
     dt = DeviceTree(raw)
     dt.resolve_placeholders()
     managed = MEM_SIZE - PANIC_SIZE
@@ -261,6 +266,18 @@ def device_tree(raw: bytes, t: Target, cores: int, tc_size: int, rd_size: int, r
         if interrupt is not None:
             dt.set(path, "interrupt-parent", dt.get(io + "/gic", "AAPL,phandle"))
             dt.set(path, "interrupts", struct.pack("<II", interrupt, 1))  # level, active high
+    if gpu:  # its presence lets malum-kext/mt6893_gpu.cpp do what the boot argument malum_gpu asks for
+        path, (regs, regs_size, interrupts) = io + "/mt6893-gpu", t.gpu
+        dt.nodes[path], dt.children[path] = {}, []
+        dt.children[io].append(path)
+        dt.set(path, "name", b"mt6893-gpu\0")
+        dt.set(path, "compatible", b"malum,mt6893-gpu\0")
+        if interrupts:
+            dt.set(path, "reg", struct.pack("<QQ", regs - t.io_base, regs_size))
+            dt.set(path, "interrupt-parent", dt.get(io + "/gic", "AAPL,phandle"))
+            dt.set(path, "interrupts", b"".join(struct.pack("<II", i, 1) for i in interrupts))  # level, active high
+        else:
+            dt.set(path, "malum-simulated", struct.pack("<Q", regs))
     if t.safety:  # turns on malum-kext/mt6893_safety.cpp. QEMU has none of its hardware: there the readings are made up
         path = io + ("/mt6893-safety" if t.msdc1 else "/mt6893-safety-sim")
         dt.nodes[path], dt.children[path] = {}, []
@@ -322,7 +339,8 @@ def boot_args(dt_size: int, top: int, extra: str) -> bytes:
     return bytes(ba)
 
 
-def build_loader(t: Target, image_size: int, trace: bool, connsys: bool = False, fan_max: int = 100) -> bytes:
+def build_loader(t: Target, image_size: int, trace: bool, connsys: bool = False, fan_max: int = 100,
+                 backlight: int | None = None, from_bootloader: bool = False) -> bytes:
     prefix = os.environ.get("CROSS_COMPILE", "aarch64-linux-gnu-")
     script = ("ENTRY(_start) SECTIONS { . = 0; .all : { *(.text.head) *(.text*) *(.rodata*) *(.data*) *(.got*) *(.bss*) } "
               ". = ALIGN(64); payload = .; /DISCARD/ : { *(.comment) *(.note*) *(.eh_frame*) } }")
@@ -332,7 +350,9 @@ def build_loader(t: Target, image_size: int, trace: bool, connsys: bool = False,
         subprocess.run([prefix + "gcc", "-Os", "-Wall", "-Wextra", "-Werror", "-ffreestanding", "-nostdlib", "-static",
                         "-fpie", "-mcpu=cortex-a55", "-mgeneral-regs-only", "-mstrict-align", "-fno-stack-protector",
                         "-fno-builtin", "-fno-tree-loop-distribute-patterns", "-ffixed-x18", *t.defines,
-                        *(["-DCONNSYS_STATE"] if connsys else []), f"-DFAN_MAX_DUTY={255 * fan_max // 100}u",
+                        *(["-DCONNSYS_STATE"] if connsys else []),
+                        *([f"-DBACKLIGHT={backlight}u"] if backlight is not None else []),
+                        *(["-DFROM_BOOTLOADER"] if from_bootloader else []), f"-DFAN_MAX_DUTY={255 * fan_max // 100}u",
                         *([*t.monitor, f"-DTRACE_PA={KC_PA + TRACE_VA - KC_VIRT:#x}UL", f"-DTRACE_SIZE={TRACE_SIZE:#x}UL"]
                           if trace else []),
                         f"-DLOG_PA={LOG_PA:#x}UL", f"-DLOG_SIZE={LOG_SIZE:#x}UL",
@@ -346,6 +366,28 @@ def build_loader(t: Target, image_size: int, trace: bool, connsys: bool = False,
         return blob + bytes(-len(blob) % 64)
 
 
+NIGHT_FAN_MAX = 40
+
+
+def safety_choice(choice: str | None, device: bool, fan_max: int | None, extra_args: str) -> tuple[str, int]:
+    """The boot arguments with the safety layer's, and the fan's limit. Without a choice every image of the device has the
+    protection, and QEMU, which has nothing to protect, does not. malum_safety= in --extra-args counts, too."""
+    if any(arg.startswith("malum_safety=") for arg in extra_args.split()):
+        if choice:
+            raise ValueError("give either --safety or malum_safety= in --extra-args")
+        return extra_args, fan_max or 100
+    choice = choice or ("on" if device else "none")
+    if choice == "none":
+        if fan_max or any(arg.startswith("malum_safety_") for arg in extra_args.split()):
+            raise ValueError("--fan-max and malum_safety_... do nothing without the safety layer (--safety)")
+        return extra_args, 100
+    if choice == "night":
+        if (fan_max or NIGHT_FAN_MAX) > NIGHT_FAN_MAX:
+            raise ValueError(f"--safety night takes a --fan-max of {NIGHT_FAN_MAX} at most")
+        fan_max = fan_max or NIGHT_FAN_MAX
+    return f"{extra_args} malum_safety={2 if choice == 'night' else 1}".strip(), fan_max or 100
+
+
 def safety_warning(cpus: int, run_limit: int, extra_args: str) -> str | None:
     """For an image of the device: a long or multi-core run heats it, and Linux has switched the fan off."""
     if any(arg in ("malum_safety=1", "malum_safety=2") for arg in extra_args.split()):
@@ -354,7 +396,7 @@ def safety_warning(cpus: int, run_limit: int, extra_args: str) -> str | None:
     if not why:
         return None
     return (f"[PACK] WARNING: NO PROTECTION with {' and '.join(why)}: nothing watches temperature and battery, and the fan stays "
-            "off. Add malum_safety=1 to --extra-args")
+            "off. Leave out --safety none (or malum_safety=0)")
 
 
 def check_ufs_build(kc: bytes) -> None:
@@ -388,6 +430,9 @@ def main() -> None:
     ap.add_argument("--ufs-running", action="store_true", help="qemu-ufs: the loader brings up the link, as Linux would")
     ap.add_argument("--pad-test", action="store_true",
                     help="QEMU: feed gamepad, touchscreen and volume keys through the PL011 (tests/mt6893_pad_feed.py)")
+    ap.add_argument("--timer-hz", type=int, metavar="HZ",
+                    help="QEMU: the timer that macOS is told. 13000000 together with -cpu cortex-a55,cntfrq=13000000 is the "
+                         "device's, and shows what assumes Apple's 24 MHz. It has to be what QEMU has (62500000)")
     ap.add_argument("--cores", type=int, choices=range(1, MAX_CORES + 1), metavar="N",
                     help="cores to describe: 8 on the device, all that exist in QEMU (-smp, default 2 there). "
                          "How many of them start is up to --cpus")
@@ -399,17 +444,33 @@ def main() -> None:
                          "Also macos.mhz= on the kexec command line")
     ap.add_argument("--connsys-state", action="store_true",
                     help="test images: print whether Linux left the Wi-Fi and Bluetooth subsystem powered (reads only)")
+    ap.add_argument("--gpu", type=int, choices=range(1, 8), metavar="STEP",
+                    help="bring the GPU up as far as this step, 1 (print its state) to 6 (page fault) or 7 (draw the desktop); "
+                         "malum-kext/mt6893_gpu.cpp")
     ap.add_argument("--radio-files", type=Path, metavar="DIR",
                     help="the device's own Wi-Fi and Bluetooth firmware and calibration files. The image then holds them: "
                          "do not pass it on")
-    ap.add_argument("--fan-max", type=int, choices=range(30, 101), default=100, metavar="PERCENT",
+    ap.add_argument("--safety", choices=("on", "night", "none"),
+                    help="on (default for the device): the fan follows the temperature, and heat or an empty battery switch the "
+                    "power off, so that somebody must press the button. night: for runs that nobody watches, the fan at "
+                    f"{NIGHT_FAN_MAX} %% at most, and it only reports what would switch off. none: no fan and no protection, for "
+                    "short runs on one core (default for QEMU)")
+    ap.add_argument("--fan-max", type=int, choices=range(30, 101), metavar="PERCENT",
                     help="short test images only: the fan never runs faster, not even when it is hot or a sensor fails")
     ap.add_argument("--speaker-tuning", type=Path, metavar="FILE",
                     help="private settings of the speaker amplifiers; without them malum_audio=1 does nothing")
+    ap.add_argument("--backlight", type=int, choices=range(256), metavar="LEVEL",
+                    help="0 to 255; default: as Linux or the bootloader left it")
+    ap.add_argument("--from-bootloader", action="store_true",
+                    help="for a start without Linux before it: take the display over as the bootloader leaves it")
     ap.add_argument("--extra-args", default="")
     ap.add_argument("--out", type=Path, required=True)
     a = ap.parse_args()
     t = TARGETS[a.target]
+    if a.timer_hz is not None:
+        if a.target == "mt6893" or not 1_000_000 <= a.timer_hz < 1_000_000_000:
+            ap.error("--timer-hz is for the QEMU targets, 1 MHz to 1 GHz")
+        t = replace(t, timer_hz=a.timer_hz)
     if a.ufs_running:
         if a.target != "qemu-ufs":
             ap.error("--ufs-running is for --target qemu-ufs")
@@ -418,10 +479,12 @@ def main() -> None:
         if t.pad:
             ap.error("--pad-test is for the QEMU targets")
         t = replace(t, pad=PAD_TEST, polled=POLLED_TEST)
+    try:
+        a.extra_args, a.fan_max = safety_choice(a.safety, bool(t.msdc1), a.fan_max, a.extra_args)
+    except ValueError as e:
+        ap.error(str(e))
     if any(arg.startswith("malum_safety=") for arg in a.extra_args.split()):  # the loader's part of it is the fan
         t = replace(t, safety=True, defines=t.defines + (("-DFAN",) if t.msdc1 else ()))
-    if not t.safety and (a.fan_max < 100 or "malum_safety_" in a.extra_args):
-        ap.error("--fan-max and malum_safety_... do nothing without malum_safety= in --extra-args")
     if a.speaker_tuning and not (t.msdc1 and t.safety):
         ap.error("--speaker-tuning is for the device, with malum_safety= in --extra-args")
     test, _, test_s = a.test.partition(":")
@@ -436,6 +499,8 @@ def main() -> None:
         ap.error(f"--cpus {a.cpus:x} names cores beyond the {cores} described" + (" (one with --trace)" if a.trace else ""))
     if a.connsys_state and not t.xhci:
         ap.error("--connsys-state reads registers that only the device has")
+    if (a.backlight is not None or a.from_bootloader) and not t.xhci:
+        ap.error("--backlight and --from-bootloader are for the device")
     limits = [int(v) for v in a.mhz.split(",")]
     if len(limits) > 3 or not all(0 <= v <= 2600 for v in limits):
         ap.error("--mhz takes up to three clocks of at most 2600 MHz")
@@ -458,13 +523,14 @@ def main() -> None:
     radio = radio_package(a.radio_files) if a.radio_files else b""
     dt = device_tree((DOWNLOADS / "DeviceTree.vma2macosap.bin").read_bytes(), t, cores, len(tc), len(rd), bool(a.root),
                      check_usb_frame(kc, int(json.loads(a.usb.read_text())["msi_frame_va"], 0)) if a.usb else None,
-                     display="malum_display=1" in a.extra_args.split(), radio_size=len(radio),
-                     tuning=speaker_tuning(a.speaker_tuning) if a.speaker_tuning else b"")
+                     display="malum_display=1" in a.extra_args.split(), gpu=bool(a.gpu),
+                     radio_size=len(radio), tuning=speaker_tuning(a.speaker_tuning) if a.speaker_tuning else b"")
     if len(dt) > BA_PA - DT_PA:
         raise SystemExit("the device tree does not fit its place")
     picture, top = place_picture(len(rd))
     # malum_pci: the kext's PCIe bridge for USB steps aside for the machine's own.
     ba = boot_args(len(dt), top, f"{'rd=md0 ' if rd else ''}{'malum_pci=1 ' if t.pcie else ''}"
+                   f"{f'malum_gpu={a.gpu} ' if a.gpu else ''}"
                    f"{f'malum_fan_max={a.fan_max} ' if a.fan_max < 100 else ''}{a.extra_args}")
     regs = [dt.index(struct.pack("<I", CORE_REG + i)) + DT_PA for i in range(cores)]
     cores_config = [cores, a.cpus, mhz, int(t.psci_smc), t.mpidr_shift, t.gic[2] if t.mpidr_shift else 0, t.clock_sram,
@@ -477,7 +543,7 @@ def main() -> None:
     for dest, data in parts:
         layout.append((at, dest, len(data)))
         at += (len(data) + 0xFFF) & ~0xFFF
-    loader = build_loader(t, at, a.trace, a.connsys_state, a.fan_max)
+    loader = build_loader(t, at, a.trace, a.connsys_state, a.fan_max, a.backlight, a.from_bootloader)
     table = struct.pack("<11Q", LOG_MAGIC, KC_PA + KERNEL_ENTRY - KC_VIRT, BA_PA, len(layout),
                         a.run_limit, TESTS[test], int(test_s or 0), int(time.time()),
                         SCREENS.index(a.screen), picture, VIRT_BASE + picture - PHYS_BASE)

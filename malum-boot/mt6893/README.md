@@ -21,6 +21,11 @@ at EL1, and flashes nothing.
 | `read_log.py` | Prints the RAM console after the watchdog has brought Linux back |
 | `thermal_handover.py` | Runs in Linux: prints the argument that passes the temperature sensors' calibration to macOS |
 | `fuses.h` | Part of `loader.c`: passes the chip's fuse values on when the first bootloader starts it without Linux |
+| `start/store.h`, `start/image_store.py` | The partition that holds kernel images and the choice what to start, and the tool that fills it |
+| `start/start.c` | `start_macos`: starts macOS from that partition out of Linux's early start-up, with kexec |
+| `start/stage1.c`, `stage1.S`, `bare.cpp`, `card.inc`, `pack_stage1.py` | The first stage: does the same without Linux, started by the bootloader. **Never run on the device** |
+| `start/read_note.py` | Prints in Linux what the first stage wrote down |
+| `start/record.inc` | Its `--record` build: writes down the registers that the bootloader leaves, then starts Linux |
 | `trace.S` | `--trace` build: early exceptions, panics and calls, copied out by a second core. Breaks user space |
 
 ## Status
@@ -101,6 +106,8 @@ picture of 1334x750 in RAM instead, and `screen.c` copies it: pixel (x, y) goes 
 bottom. `--screen pattern` leaves up a landscape test picture: an arrow that points up, red top left, green top right,
 blue bottom left, yellow bottom right. `--screen off` does not touch the display. QEMU has the same picture and panel in
 its memory.
+`--backlight LEVEL` (0 to 255) sets the brightness in the loader; without it, it stays as it was. `--from-bootloader` is for a
+start without Linux before it (not run yet).
 
 ## Starting from a disk
 
@@ -111,15 +118,51 @@ Give all trust caches of the OS image and the cryptexes at once, they are merged
 environment boots from such a disk in QEMU.
 
 ```bash
-python3 malum-boot/mt6893/pack.py --target qemu-disk --root system --kernel KC --trustcache OS.trustcache \
-  SYSTEMOS.trustcache APPOS.trustcache --out build/work/full-qemu.img
-qemu-system-aarch64 -nic none -M virt,gic-version=3,msi=gicv2m,highmem-ecam=off -cpu cortex-a55 -m 8G -display none \
+python3 malum-boot/mt6893/pack.py --target qemu-disk --timer-hz 13000000 --root system --kernel KC --trustcache OS.trustcache \
+  SYSTEMOS.trustcache APPOS.trustcache --extra-args malum_clock24=1 --out build/work/full-qemu.img
+qemu-system-aarch64 -nic none -M virt,gic-version=3,msi=gicv2m,highmem-ecam=off -cpu cortex-a55,cntfrq=13000000 -m 8G -display none \
   -kernel build/work/full-qemu.img -drive if=none,id=hd0,file=DISK,format=raw,snapshot=on \
   -device virtio-blk-pci,drive=hd0,disable-legacy=on,logical_block_size=4096,physical_block_size=4096
 ```
 
+`--timer-hz` and `cntfrq` give the guest the device's timer; both or neither. QEMU's own 62.5 MHz hides faults of the device, or makes
+others: parts of macOS assume Apple's 24 MHz, see `malum_clock24` in [malum-kext](../../malum-kext/README.md).
+
 This needs the kext (`build_mt6893_kext.py`, before `el1_only.py`): its NVRAM controller, in memory only, publishes the `IONVRAM`
 resource that Apple's services wait for.
+
+## Starting macOS from the card
+
+A partition of its own holds two kernel images from `pack.py`, each with its size, SHA-256 and loader arguments, and a
+small record of what to start. `image_store.py` writes the older image and its header last, so one good image is always left. The
+partition is found by its GPT number, never by its position or name.
+
+```bash
+python3 start/image_store.py format DISK --partition NUMBER
+python3 start/image_store.py put DISK macos-mt6893.img --name first --args "macos.cpus=f"
+python3 start/image_store.py next DISK macos        # once; "set DISK --standard macos" for good
+```
+
+Linux is the standard. For two seconds at the start, holding Vol-Down takes the other system. A start of macOS is counted before it
+happens. The kext marks a restart or power-off that it completed in the RAM console (`RL_END`). If the last start did not end like that,
+or two starts were counted without a good end, Linux starts. Linux also starts if the card, the table, the record or both images are
+damaged.
+
+There are two ways to use it:
+
+- `start_macos` runs in the RAM disk of the Linux that the bootloader starts. It checks the image, adds the time and the sensor
+  record of `thermal_handover.py`, and uses kexec. It refuses above 60 C. Nothing is flashed.
+- The first stage lies behind Linux in the same boot image, and Linux's first instruction leads to it. It reads the card with the
+  kext's own SD, I2C and power chip drivers, with the MMU off, and starts the loader or puts the instruction back and starts
+  Linux. An exception in it starts Linux too. If it hangs, the watchdog resets, and the next start is Linux.
+  `pack_stage1.py --boot-image` builds the boot image; it does not flash it.
+
+`start_macos` needs a Linux kernel with `CONFIG_KEXEC_FILE`.
+
+Tested in QEMU, with a small stand-in for macOS: both ways start it with the right arguments, and every failure above ends in Linux,
+except the watchdog's reset. The card was a disk image, or memory for the first stage. The first stage's card code runs only against
+the chip model of the kext's tests. Nothing of this has run on the device, and macOS after a start without Linux needs drivers
+for what Linux sets up now.
 
 ## Build
 
@@ -143,13 +186,22 @@ it can trust the temperature sensors, for which it needs a value from the chip's
 kexec -s -l macos-mt6893.img --command-line="macos.time=$(date +%s) $(python3 thermal_handover.py)" && systemctl kexec
 ```
 
-The safety layer and the fan are only in an image with `malum_safety=1` or `2` in `--extra-args`. `pack.py` warns if it is
-left out of a device image with several cores or a run limit over 300 s. A core mask given to kexec is not checked.
+Every image for the device has the safety layer, unless `pack.py` is told otherwise:
+
+| `--safety` | Boot argument | |
+|---|---|---|
+| `on` (default) | `malum_safety=1` | The fan follows the temperature. Heat, an empty battery or no temperature sensors switch the power **off**: only the power button brings the device back. |
+| `night` | `malum_safety=2` | For runs that nobody watches: the fan at 40 % at most (`--fan-max`), and what would switch off is only reported. Nothing protects the device but the run limit, so keep that short and the load low. |
+| `none` | none | No fan and no protection, for short runs on one core. |
+
+`malum_safety=` in `--extra-args` does the same by hand; `malum_safety=0` switches the watching off, with the fan at full speed. `pack.py`
+warns about a device image without protection that has several cores or a run limit over 300 s. A core mask given to kexec is not checked.
 
 The fan starts at 30 % if this record is whole, all of the chip is below 50 C and the board below 42 C, else at full speed.
-Without the record it stays there. `--fan-max 40 --extra-args malum_safety=2` makes a quiet image for a short test: nothing, not even heat or a failed
-sensor, makes the fan faster, so give it a short `--run-limit`. The value belongs to one device; do not publish it. What the kext does with it is in
-[malum-kext](../../malum-kext/README.md#mt6893). It worked in the one run on the device so far.
+Without the record it stays there. With `--safety night` nothing, not even heat or a failed
+sensor, makes the fan faster than its limit. The value belongs to one device; do not publish it. What the kext does with it is in
+[malum-kext](../../malum-kext/README.md#mt6893). Tried on the device: the readings, full speed without the record, and the
+power off by heat, by missing sensors, and with a hanging stop.
 
 For USB, build the kext first and give `pack.py` its `build/mt6893-kext/usb.json` with `--usb`: that adds the device tree
 nodes of the PCIe bridge through which Apple's driver finds the controller. Images without it leave USB alone.

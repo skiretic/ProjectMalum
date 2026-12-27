@@ -34,8 +34,10 @@ inline constexpr bool write_allowed(Bus bus, uint8_t address, const uint8_t *dat
     return false;
 }
 
-/* After a start without Linux: the timing of every bus here, 100 kHz, and the pins of I2C3. Before the first Session. The
- * first bootloader has set up the pins of the other two. */
+/* After a start without Linux: the clocks of a bus and its timing, at the speed that it has in Linux. Before the first
+ * Session. False if its clock does not run. */
+bool set_up_bus(Bus bus) noexcept;
+/* This for every bus here, and the pins of I2C3. The first bootloader has set up the pins of the other two. */
 void set_up_buses() noexcept;
 
 /* The amplifiers' settings are the vendor's data for these speakers, among them their limits of voltage and power. Another

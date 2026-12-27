@@ -448,6 +448,11 @@ bool quiesce(uint32_t) noexcept {
     return model::g_idle_storage;
 }
 } // namespace malum::mt6893_msdc
+namespace malum::mt6893_gpu {
+bool quiesce(uint32_t) noexcept {
+    return !model::g_reboot_hangs; // both answers are seen
+}
+} // namespace malum::mt6893_gpu
 namespace malum::mt6893_ufs {
 bool quiesce(uint32_t) noexcept {
     asked("ufs ");
@@ -588,6 +593,10 @@ static void healthy() {
     model::hand_over(40u, 47000, 42000);
     CHECK(!model::run(3600u));
     CHECK(model::duty() == 77u && model::g_halts == 0u && !safety::g.suspect && safety::g.fan_repairs == 0u);
+    const safety::Reading r = safety::last_reading();
+    CHECK(r.protects && !r.stopping && r.soc_ok && r.board_ok && r.exact && r.duty == 77u &&
+          r.now_ms - r.at_ms < 1100u);
+    CHECK(r.soc_mc > 44000 && r.soc_mc < 46000 && r.cpu_mc[7] > 44000 && r.cpu_mc[7] <= r.soc_mc);
     /* The watchdog may go on for a minute, not until the end of the run. */
     CHECK(model::log64(RL_LAST) > model::g_now_us + 55000000u &&
           model::log64(RL_LAST) < model::g_now_us + 61000000u);
@@ -656,6 +665,9 @@ static void without_linux() {
     CHECK(logged("fuse values from the bootloader: ok") &&
           logged("sensors set up: 7 of 7 controllers, 0 sensors") && logged("I2C3 set up for 100 kHz: ok") &&
           logged("second charger: off"));
+    CHECK(logged("I2C5 set up for 400 kHz: ok") && model::reg(0x11F00020u) == 0x1Bu &&
+          model::reg(0x11F00028u) == 0x1201u && model::reg(0x11F0002Cu) == 0x23u &&
+          model::reg(0x11F0003Cu) == 0x100Au && logged("I2C7 set up for 100 kHz: ok"));
     for (uint32_t i = 0u; i < 0x400u; i += 4u) /* taken */
         CHECK(model::reg(page + i) == 0u);
     CHECK(model::reg(model::kGpio + 0x440u) == 0x11000011u && model::reg(0x11EA0050u) == 1u &&
@@ -766,7 +778,9 @@ static void faults() {
             model::g_reboot_hangs = hangs;
             const uint64_t start = model::g_now_us;
             CHECK(model::run(c.within_s + (hangs ? 62u : 0u)));
-            CHECK(logged(c.log) && logged("microSD idle, UFS idle, USB stopped, amplifiers off"));
+            CHECK(logged(c.log) && logged("microSD idle, UFS idle, USB stopped"));
+            CHECK(logged(hangs ? "USB stopped, GPU NOT STOPPED, amplifiers off"
+                               : "USB stopped, GPU stopped, amplifiers off"));
             CHECK(model::g_stopping == "card ufs audio ");
             CHECK(model::duty() == 255u && model::g_halts == 1u && model::g_reboots == (hangs ? 0u : 1u));
             if (hangs) CHECK(logged("cutting the power") && model::g_now_us - start > 14000000u);
@@ -817,6 +831,24 @@ static void two_stops() {
     CHECK(wait_s(1u, 3u) == 4u && mt6893_shutdown::g_stopped);
     CHECK(wait_s(60u, 1u) == 8u && !mt6893_shutdown::g_stopped && logged("stopping the devices hangs"));
     CHECK(wait_s(4u, 100u) == 20u && !mt6893_shutdown::g_stopped);
+}
+
+/* Only an orderly end with idle storage says so in the log's page. */
+static void good_end() {
+    const auto marked = [](bool idle, bool emergency, uint64_t magic) {
+        model::reset();
+        model::set_log64(RL_MAGIC, magic);
+        model::set_log64(RL_END, 0u);
+        model::g_idle_storage = idle;
+        mt6893_shutdown::g_asked = emergency;
+        mt6893_shutdown::stop_devices();
+        return model::log64(RL_END);
+    };
+    constexpr uint64_t magic = 0x474F4C3339383654ULL;
+    CHECK(marked(true, false, magic) == RL_END_GOOD);
+    CHECK(marked(false, false, magic) == 0u);
+    CHECK(marked(true, true, magic) == 0u);
+    CHECK(marked(true, false, 0u) == 0u);
 }
 
 static void amplifiers() {
@@ -930,6 +962,7 @@ int main() {
     without_linux();
     faults();
     two_stops();
+    good_end();
     amplifiers();
     audio_lock();
     audio_driver();

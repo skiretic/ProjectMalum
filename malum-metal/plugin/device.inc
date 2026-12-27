@@ -204,6 +204,10 @@ static id rv_addon_desktop_device(mach_port_t port) {
 - (NSString *)vendorName { return [NSString stringWithUTF8String:"ARM"]; }
 - (NSString *)familyName { return [NSString stringWithUTF8String:"Mali-G610"]; }
 - (NSString *)productName { return [NSString stringWithUTF8String:"ARM Mali-G610 MP4 (RK3588 CSF)"]; }
+#elif defined(MALUM_G77_METAL)
+- (NSString *)vendorName { return [NSString stringWithUTF8String:"ARM"]; }
+- (NSString *)familyName { return [NSString stringWithUTF8String:"Mali-G77"]; }
+- (NSString *)productName { return [NSString stringWithUTF8String:"ARM Mali-G77 MC9"]; }
 #elif defined(MALUM_CPU_METAL)
 - (NSString *)vendorName { return [NSString stringWithUTF8String:"Project Malum"]; }
 - (NSString *)familyName { return [NSString stringWithUTF8String:"Software Metal"]; }
@@ -1323,7 +1327,7 @@ static id rv_new_air_render_pipeline(MalumV3DMTLDevice *dev, id desc, NSError **
 static id rv_new_air_compute_pipeline(MalumV3DMTLDevice *dev, id fn, id desc, NSError **err) {
     char msg[384];
     NSString *nm = [fn respondsToSelector:@selector(name)] ? [fn name] : nil;
-#ifdef MALUM_CPU_METAL
+#if defined(MALUM_CPU_METAL) && !defined(MALUM_G77_METAL)
     if (gDev.isWindowServer && nm) { /* run by name, or not at all: cpu_kernels.inc */
         MalumV3DComputePipelineState *byName = [[MalumV3DComputePipelineState alloc] init];
         byName->_device = dev;

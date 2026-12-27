@@ -117,6 +117,11 @@ static inline int malum_disjoint_jobs(const uint32_t *a, uint32_t na, const uint
     return 1;
 }
 
+// board_rev in MalumGpuInfo where there is no V3D (its fields are all zero). MALUM_BOARD_G77: a Mali-G77 behind these
+// requests, whose job chains take the place of the control lists; hub_ident0 is its ID, and hub_ident1 is
+// MALUM_G77_SIMULATED for the software GPU of tests/g77.
+enum { MALUM_BOARD_G77 = 0x9080, MALUM_G77_SIMULATED = 0x53494d };
+
 // GET_INFO returns 26 words followed by four 64-bit counters.
 typedef struct {
     uint32_t hub_ident0, hub_ident1, hub_ident2, hub_ident3;
