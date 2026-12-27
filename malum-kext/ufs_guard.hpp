@@ -6,7 +6,10 @@
  *
  * Data is written only by WRITE(10), only to one logical unit and only inside its write window. There is no other
  * command that changes stored data or settings: no format, unmap, write buffer or mode select, no RPMB or boot unit, no
- * descriptor or attribute writes, and of the flags only fDeviceInit during a cold start. */
+ * descriptor or attribute writes, and of the flags only fDeviceInit during a cold start.
+ *
+ * Without MALUM_UFS_WRITES, which is the default and the only build that malum-boot/mt6893/pack.py puts into a device
+ * image, even these two are gone, with the cache flush and the link startup: only_reads() lets nothing pass but reads. */
 
 #include <stddef.h>
 #include <stdint.h>
@@ -18,6 +21,12 @@ namespace malum::ufs {
 
 using mt6893_msdc::Guid;
 using mt6893_msdc::WriteWindow;
+
+#ifdef MALUM_UFS_WRITES
+inline constexpr bool kReadOnlyBuild = false;
+#else
+inline constexpr bool kReadOnlyBuild = true;
+#endif
 
 inline constexpr uint8_t kNoUnit = 0xFFu;
 inline constexpr uint8_t kMaxUnits = 8u; /* bit 7 selects well-known units: RPMB, boot, device, report LUNs */
@@ -42,6 +51,18 @@ inline constexpr bool zero(const uint8_t *p, uint32_t from, uint32_t to) noexcep
     return true;
 }
 
+/* Requests that leave the device as it is, whatever their other fields say. */
+inline constexpr bool only_reads(const TransferEntry &e, const Upiu &u) noexcept {
+    if ((e.word[0] >> 25 & 3u) == static_cast<uint32_t>(Direction::ToDevice)) return false;
+    const uint8_t *b = u.byte;
+    if (b[0] == kNopOut) return true;
+    if (b[0] ==
+        kQueryRequest) /* function: standard read; opcode: read a descriptor, an attribute or a flag */
+        return b[5] == 0x01u && (b[12] == 1u || b[12] == 3u || b[12] == 5u);
+    return b[0] == kCommand && (b[1] & kFlagWrite) == 0u &&
+           (b[16] == kTestUnitReady || b[16] == kInquiry || b[16] == kReadCapacity10 || b[16] == kRead10);
+}
+
 /* Null if the request may go out, or why not. `descriptor` is the address that belongs to this tag, `segments` and
  * `data_bytes` what the driver put into its segment table. */
 inline constexpr const char *refuse(const TransferEntry &e, const Upiu &u, uint32_t tag, uint64_t descriptor,
@@ -54,6 +75,7 @@ inline constexpr const char *refuse(const TransferEntry &e, const Upiu &u, uint3
                         : segments == 0u && data_bytes == 0u;
     };
     const uint8_t *b = u.byte;
+    if (kReadOnlyBuild && !only_reads(e, u)) return "NOT A READ, in a read-only build";
     if (b[3] != tag || tag >= kMaxSlots) return "wrong tag";
 
     if (b[0] == kNopOut) {
@@ -149,7 +171,8 @@ inline constexpr const char *refuse(const TaskEntry &t, const Policy &policy) no
 /* Link commands. None of them sets an attribute: the link stays as whoever started it left it, or in the slow mode that
  * a link startup gives. */
 inline constexpr bool uic_allowed(uint32_t command, bool cold_start) noexcept {
-    return command == kUicGet || command == kUicPeerGet || (command == kUicLinkStartup && cold_start);
+    return command == kUicGet || command == kUicPeerGet ||
+           (command == kUicLinkStartup && cold_start && !kReadOnlyBuild);
 }
 
 } // namespace malum::ufs

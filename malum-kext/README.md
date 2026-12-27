@@ -210,6 +210,9 @@ Give `pack.py` the `usb.json` from the build directory with `--usb`, or USB stay
 The UFS driver (`ufs_core.hpp`, `mt6893_ufs.cpp`) has only run in QEMU so far, never on the device. There the full macOS 27.3.1 starts from a
 UFS disk and writes to it. It is off unless `malum_ufs=1`. The internal storage also holds the machine's firmware, so:
 
+- `build_mt6893_kext.py` builds it read-only: `ufs_guard.hpp` then lets nothing pass but reads, and no boot-arg changes that. Only
+  `--ufs-writes`, for QEMU, builds a driver that can write or start a link, and `pack.py` refuses to put it into a device image.
+  The rest of this list describes that build.
 - Without another argument macOS sees the whole data unit, read-only. `malum_ufs_read` and `malum_ufs_write` show it only the disk nested
   in one partition, with the rules of the microSD driver above: same partition type, both GPTs valid and equal. No partition of
   a stock device has this type, so writing cannot be turned on by a boot-arg alone.

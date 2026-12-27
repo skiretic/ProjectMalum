@@ -295,6 +295,8 @@ def main() -> None:
         print(f"[PACK] {len(blobs)} trust caches and {len(a.extra_bins)} programs: {count:,} entries, {len(tc):,} bytes")
     else:
         tc = unwrap_trustcache(blobs[0])
+    if a.target == "mt6893" and b"[UFS] build with writes" in kc:
+        raise SystemExit("this kernel's UFS driver can write (build_mt6893_kext.py --ufs-writes): for QEMU only")
     rd = a.ramdisk.read_bytes() if a.ramdisk else b""
     if len(tc) > KC_PA - PHYS_BASE or KC_PA + parse_macho_vm_span(kc) > DT_PA:
         raise SystemExit("the trust cache or the kernelcache does not fit its place")

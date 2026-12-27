@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 /* The UFS controller core against ufs_model.hpp: start, takeover, transfers, faults, and the write protection. */
+#define MALUM_UFS_WRITES /* the build for QEMU; ufs_read_only_test.cpp is for the other */
 #include "ufs_model.hpp"
 
 #include "ufs_core.hpp"
@@ -326,13 +327,16 @@ static void command_list() {
     CHECK(!ok(command_upiu(1, 2, Direction::None, 0, 0x35), Direction::None, 0));
     CHECK(ok(read_write_upiu(1, 2, false, false, 5000, 1), Direction::ToHost, 1));
     p.unit = kNoUnit; /* nothing known yet */
-    for (uint32_t lun = 0; lun < 256; ++lun) { /* then units may be asked who they are, but no well-known one */
-        CHECK(ok(command_upiu(1, static_cast<uint8_t>(lun), Direction::None, 0, 0), Direction::None, 0) == (lun < 8));
+    for (uint32_t lun = 0; lun < 256;
+         ++lun) { /* then units may be asked who they are, but no well-known one */
+        CHECK(ok(command_upiu(1, static_cast<uint8_t>(lun), Direction::None, 0, 0), Direction::None, 0) ==
+              (lun < 8));
         CHECK(ok(inquiry_upiu(1, static_cast<uint8_t>(lun)), Direction::ToHost, 1) == (lun < 8));
     }
     Upiu nop{};
     nop.byte[3] = 1;
-    CHECK(refuse(transfer_entry(d, Direction::None, 1), nop, 1, d, 1, 4096, p) != nullptr); /* data without a use */
+    CHECK(refuse(transfer_entry(d, Direction::None, 1), nop, 1, d, 1, 4096, p) !=
+          nullptr); /* data without a use */
     CHECK(refuse(transfer_entry(d, Direction::None, 0), nop, 1, d, 0, 4096, p) != nullptr);
     CHECK(!ok(read_write_upiu(1, 2, false, false, 5000, 1), Direction::ToHost, 1));
     for (uint32_t c = 0; c < 256; ++c)

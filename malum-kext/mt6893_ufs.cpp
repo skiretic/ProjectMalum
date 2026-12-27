@@ -620,7 +620,10 @@ bool choose_disk(bool scratch) noexcept {
     }
     WriteWindow window;
     const char *why = "malum_ufs_read or malum_ufs_write is not one partition GUID";
-    if (arg != DiskArg::Invalid) why = read_window(wanted, window);
+    if (arg == DiskArg::Write && kReadOnlyBuild)
+        why = "this build is read only";
+    else if (arg != DiskArg::Invalid)
+        why = read_window(wanted, window);
     if (!why && arg == DiskArg::Write && !g.core.policy.unit_writable) why = "the unit is write protected";
     if (!why && !scratch)
         why = own_transfer(false, window.first, 2u) ? find_nested_disk(g.bounce_va[0], window, g.disk)
@@ -954,7 +957,9 @@ bool register_service() noexcept {
         klog("[UFS] out of memory\n");
         return false;
     }
-    g.core.host.restart = generic;
+    g.core.host.restart = generic && !kReadOnlyBuild; /* a cold start sets a flag */
+    klog(kReadOnlyBuild ? "[UFS] read-only build\n"
+                        : "[UFS] build with writes\n"); /* pack.py looks for the texts */
     if (!generic && !mt6893_ready()) return false;
     if (!start_unit()) return false;
     check_ranges();

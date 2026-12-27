@@ -1,7 +1,10 @@
 // SPDX-License-Identifier: MIT
 /* Host test of the macOS part of the UFS driver: the real mt6893_ufs.cpp with a stand-in for the kernel, on
  * ufs_model.hpp. Memory has two sides, as on the device: what the CPU sees through its cache, and what the controller
- * sees. One host thread plays the callers and the collector in turn. */
+ * sees. One host thread plays the callers and the collector in turn. With TEST_READ_ONLY it tests the build for the device. */
+#ifndef TEST_READ_ONLY
+#define MALUM_UFS_WRITES
+#endif
 #include <algorithm>
 #include <functional>
 #include <sstream>
@@ -532,7 +535,7 @@ bool shows(Rig &r, const IOMemoryDescriptor &m, uint64_t lba) {
     return true;
 }
 
-void what_macos_sees() {
+[[maybe_unused]] void what_macos_sees() {
     const auto check = [](const std::string &args, uint64_t blocks, bool writable,
                           const char *text = nullptr) {
         Rig r;
@@ -627,7 +630,7 @@ void device() {
 
 /* Buffers of every shape. While the device works, the CPU changes the bytes around each piece, which may lie in the same
  * cache lines, and lines are written back and dropped at random. */
-void buffers() {
+[[maybe_unused]] void buffers() {
     using P = std::vector<IOMemoryDescriptor::Piece>;
     std::vector<std::pair<P, bool>> shapes = {
         {{{kBuffers, 4096}}, false},
@@ -700,7 +703,7 @@ void buffers() {
 }
 
 /* Completions that start the next requests, with all slots taken: the collector must not wait for itself. */
-void chains() {
+[[maybe_unused]] void chains() {
     for (const char *irq : {"", " malum_ufs_irq=0"}) {
         Rig r;
         r.window();
@@ -758,7 +761,7 @@ void interrupts() {
     r.clean();
 }
 
-void write_test() {
+[[maybe_unused]] void write_test() {
     Rig r("MALUM-SCRATCH");
     r.window();
     CHECK(!r.start(kWrite + " malum_ufs_write_test=3") && logged("write test run 3 PASSED") &&
@@ -799,7 +802,7 @@ void checks() {
 }
 
 /* Random requests with faults, against a copy of what was written. */
-void random_io(uint64_t seed) {
+[[maybe_unused]] void random_io(uint64_t seed) {
     Rig r;
     r.window();
     CHECK(r.start(kWrite));
@@ -825,8 +828,43 @@ void random_io(uint64_t seed) {
 }
 } // namespace
 
+[[maybe_unused]] void read_only_build() {
+    for (const std::string &args : {kWrite, kWrite + " malum_ufs_write_test=3"}) {
+        Rig r("MALUM-SCRATCH");
+        CHECK(!r.start(args) && logged("this build is read only") && r.m.writes == 0 && r.m.flushes == 0);
+        r.clean();
+    }
+    for (const std::string &args : {std::string(), kRead}) {
+        Rig r;
+        CHECK(r.start(args) && logged("read-only build"));
+        const uint64_t offset = args.empty() ? 0 : kFirst;
+        IOMemoryDescriptor in{nullptr, {{kBuffers, 8192}}, kIODirectionIn},
+            out{nullptr, {{kBuffers, 8192}}, kIODirectionOut};
+        CHECK(whole(in, 100, 2) == 0 && shows(r, in, offset + 100));
+        CHECK(whole(out, 100, 2) == kIOReturnNotWritable && flush() == 0);
+        bool wp = false;
+        CHECK(call<IOReturn>(kpi::kSlotBlkReportWriteProtection, &wp) == 0 && wp);
+        /* The window opened by some mistake: the guard still sends nothing. */
+        drv::g.core.policy.window.first = 0;
+        drv::g.core.policy.window.last = 65535;
+        drv::g.core.policy.window.open = true;
+        CHECK(whole(out, 100, 2) == kIOReturnIOError && flush() == kIOReturnIOError);
+        CHECK(logged("NOT A READ") && r.m.writes == 0 && r.m.flushes == 0);
+        CHECK(whole(in, 100, 2) == 0 && shows(r, in, offset + 100));
+        r.clean();
+    }
+}
+
 int main() {
     g_md_vtable[kpi::kSlotMdGetPhysicalSegment] = reinterpret_cast<void *>(get_segment);
+#ifdef TEST_READ_ONLY
+    read_only_build();
+    device();
+    interrupts();
+    checks();
+    if (!g_failures) std::puts("mt6893_ufs_driver, read-only build: ok");
+    return g_failures != 0;
+#endif
     what_macos_sees();
     device();
     buffers();

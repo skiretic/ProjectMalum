@@ -114,7 +114,7 @@ CXXFLAGS = (
 )
 
 
-def build(out: Path, kc_ref: Path | None) -> tuple[bytes, bytes, bytes, dict[str, int]]:
+def build(out: Path, kc_ref: Path | None, defines: tuple[str, ...] = ()) -> tuple[bytes, bytes, bytes, dict[str, int]]:
     """Compile and link; without kc_ref against synthetic KPI addresses. Returns RO, RX, RW and the symbols."""
     here = Path(__file__).resolve().parent
     out.mkdir(parents=True, exist_ok=True)
@@ -123,7 +123,7 @@ def build(out: Path, kc_ref: Path | None) -> tuple[bytes, bytes, bytes, dict[str
     objs = []
     for name, opt in SOURCES:
         obj = out / f"{Path(name).stem}.o"
-        subprocess.run(["clang++", *CXXFLAGS, opt, f"-I{here}", f"-I{out}", "-c", str(here / name), "-o", str(obj)],
+        subprocess.run(["clang++", *CXXFLAGS, *defines, opt, f"-I{here}", f"-I{out}", "-c", str(here / name), "-o", str(obj)],
                        check=True)
         objs.append(str(obj))
     script = out / "mt6893_kext.ld"
@@ -221,6 +221,8 @@ def main(argv: list[str] | None = None) -> None:
     ap.add_argument("--build-dir", type=Path, default=Path("build/mt6893-kext"))
     ap.add_argument("--early-usb-hid", action="store_true",
                     help="USB keyboards and mice without user-space drivers, for the restore environment")
+    ap.add_argument("--ufs-writes", action="store_true",
+                    help="a UFS driver that can write, for QEMU only: without it the code to send a write is not there")
     ap.add_argument("--compile-only", action="store_true", help="do not touch a kernelcache")
     ap.add_argument("--synthetic-kpi", action="store_true", help="made-up KPI addresses, needs --compile-only")
     args = ap.parse_args(argv)
@@ -229,7 +231,8 @@ def main(argv: list[str] | None = None) -> None:
     if not args.compile_only and not (args.kc_in and args.kc_out):
         ap.error("--kc-in and --kc-out are needed without --compile-only")
 
-    ro, rx, rw, syms = build(args.build_dir, None if args.synthetic_kpi else args.kc_ref)
+    ro, rx, rw, syms = build(args.build_dir, None if args.synthetic_kpi else args.kc_ref,
+                             ("-DMALUM_UFS_WRITES",) if args.ufs_writes else ())
     check_instructions(rx)
     ro_span, rx_span, rw_span = (syms[f"_{n}_end"] - va for n, va in
                                  (("ro", KEXT_RO_VA), ("rx", KEXT_RX_VA), ("rw", RW_VA)))
