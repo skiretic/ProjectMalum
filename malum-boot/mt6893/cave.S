@@ -1,11 +1,13 @@
 /* EL1-only support code, linked into the add-on slot of the kernelcache by el1_only.py.
  * The vendor hypervisor keeps EL2, so nothing below the kernel can answer its HVC calls. */
 #include "ramlog.h"
+#include "ram.h"
 #define THREAD_PREEMPTION 416           /* the thread's count of disable_preemption, as in lck_ticket_lock */
 #define CORES_PA 0x2000fd000            /* cores.h */
     .text
     .global el1_hvc, gic_bpr0, gic_igrpen0, ramlog_init, ramlog_tr0, ramlog_td0, ramlog_rr0, ramlog_rd0, wdt_switch
     .global console_both, screen_test_text, message_unknown, message_name, message_crumb, core_entry
+    .global ram_holes, ram_steal_panic
 
 /* Answers one HVC. A per-site stub saved x30 at [sp]; [sp, #8] is free. Changes x0 only and keeps the
  * flags, as the EL2 stub does. */
@@ -306,7 +308,13 @@ wdt_switch:
 8:  .asciz  "deliberate panic (pack.py --test)"
 screen_test_text:
     .asciz  "deliberate panic in the console (pack.py --test)"
-    .balign 4
+ram_steal_panic:                        /* ram.c */
+    .asciz  "ram.c: the kernel's first allocations reach a hole in the memory"
+    .balign 8
+#define X(from, to) .quad from, to;
+ram_holes:
+    RAM_HOLES(X)
+    .quad   0, 0
 
 /* The kernel sends its console to the serial port or to the screen. In place of the branch from serial_putc_options to
  * its body: first there, then also to the screen, where the video console ignores it until it has one. */

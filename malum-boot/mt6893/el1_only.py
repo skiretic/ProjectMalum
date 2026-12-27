@@ -13,6 +13,7 @@ kernel itself:
   - Of the private interrupts only the timer's is enabled.
   - The console goes to the screen as well as to RAM, if boot_args describe a screen.
   - Where boot_args describe the landscape picture in RAM, screen.c copies it to the panel.
+  - The kernel's memory may have holes, where the firmware lives (ram.h, ram.c).
   - The thread switch restarts the hardware watchdog, until the run limit that loader.c set.
 """
 from __future__ import annotations
@@ -111,6 +112,19 @@ SCREEN_WORDS = (
     (0xFFFFFE000A0AFC40, 0xAA1603E0, 0x2A0003E8),  # mov x0, x22 -> mov w8, w0
     (0xFFFFFE000A0AFC44, 0xB94C6AA8, 0xAA1603E0),  # ldr w8, [x21, #bottom] -> mov x0, x22
 )
+# For ram.c, from arm_vm_init.c and vm_resident.c.
+RAM_SYMBOLS = {
+    "gVirtBase": 0xFFFFFE0007975B50, "gPhysBase": 0xFFFFFE0007979858, "vm_pages": 0xFFFFFE00078B0A30,
+    "vm_pages_first_pnum": 0xFFFFFE00078B0A24, "arm_vm_page_granular_prot": 0xFFFFFE000A0DA7D8,
+    "vm_page_release_startup": 0xFFFFFE000A078664,
+}
+RAM_CALLS = (  # site, what it calls now, what it calls then
+    (0xFFFFFE000A0DDA8C, "arm_vm_page_granular_prot", "ram_map"),  # arm_vm_physmap_slide
+    (0xFFFFFE000A07822C, "vm_page_release_startup", "ram_release"),  # pmap_startup, the first page
+    (0xFFFFFE000A0784B0, "vm_page_release_startup", "ram_release"),  # and all others
+)
+# _start: ldr x24, [x20, #24], the size of the memory in boot_args -> [x20, #BA_EARLY_MAP]
+EARLY_MAP_LOAD = (0xFFFFFE0009F0C094, 0xF9400E98, 0xF9400298 | 0xF00 // 8 << 10)
 # No data, no FP registers and nothing that needs relocation: only .text is taken.
 CFLAGS = ("-Os", "-Wall", "-Wextra", "-Werror", "-ffreestanding", "-fno-pic", "-mcpu=cortex-a55", "-mgeneral-regs-only",
           "-mstrict-align", "-ffixed-x18", "-fno-stack-protector", "-fno-builtin", "-fno-tree-loop-distribute-patterns",
@@ -134,9 +148,9 @@ def build_cave(symbols: dict[str, int] | None = None, wrap: bool = False) -> tup
                         f"-Wl,--defsym=vcputc_options={VCPUTC_VA:#x}", "-Wl,-e,el1_hvc",
                         f"-Wl,--defsym=proc_selfpid={PROC_SELFPID_VA:#x}",
                         f"-Wl,--defsym=proc_selfname={PROC_SELFNAME_VA:#x}",
-                        *[f"-Wl,--defsym={k}={v:#x}" for k, v in (SMP_SYMBOLS | SCREEN_SYMBOLS).items()],
+                        *[f"-Wl,--defsym={k}={v:#x}" for k, v in (SMP_SYMBOLS | SCREEN_SYMBOLS | RAM_SYMBOLS).items()],
                         f"-Wa,--defsym,TRACE_WRAP={int(wrap)}",
-                        *[str(HERE / name) for name in ("cave.S", "message.c", "secondary.c", "screen.c", "rotate.c")],
+                        *[str(HERE / name) for name in ("cave.S", "message.c", "secondary.c", "screen.c", "rotate.c", "ram.c")],
                         *([str(HERE / "trace.S")] if symbols else []),
                         *[f"-Wl,--defsym={k}={v:#x}" for k, v in (symbols or {}).items()], "-o", str(elf)], check=True)
         sections = subprocess.run([prefix + "readelf", "-SW", str(elf)], check=True, capture_output=True, text=True).stdout
@@ -243,6 +257,14 @@ def patch(kc: bytearray, trace: bool = False, trace_calls: Sequence[tuple[int, i
         if struct.unpack_from("<I", kc, off(va))[0] != expected:
             raise RuntimeError(f"unexpected instruction in the video console at {va:#x}")
         struct.pack_into("<I", kc, off(va), new)
+    for va, old, new in RAM_CALLS:
+        if struct.unpack_from("<I", kc, off(va))[0] != enc_bl(va, RAM_SYMBOLS[old]):
+            raise RuntimeError(f"unexpected instruction in the memory set-up at {va:#x}")
+        struct.pack_into("<I", kc, off(va), enc_bl(va, syms[new]))
+    va, expected, new = EARLY_MAP_LOAD
+    if struct.unpack_from("<I", kc, off(va))[0] != expected:
+        raise RuntimeError(f"unexpected instruction in the kernel's start at {va:#x}")
+    struct.pack_into("<I", kc, off(va), new)
     if trace:
         for va, _expected, stub, _back in TRACE_SITES:
             struct.pack_into("<I", kc, off(va), enc_b(va, syms[stub]))

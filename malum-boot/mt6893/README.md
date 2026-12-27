@@ -16,6 +16,7 @@ at EL1, and flashes nothing.
 | `rotate.c`, `rotate.h` | Copies rectangles of a landscape picture to the portrait panel. No state, usable anywhere |
 | `screen.c`, `screen.h` | Uses it for the kernel's console |
 | `cores.c`, `secondary.c`, `cores.h` | Several cores, and their clocks: the loader's part, the kernelcache's part, and the page of records that both write |
+| `ram.h`, `ram.c` | Which memory macOS gets: all but the firmware's, 7.73 GiB in twelve pieces; and the kernel's part in that |
 | `usb_halt.h` | Part of `loader.c`: stops the USB host controller that Linux leaves running |
 | `ramlog.h` | Layout of the RAM console page, with the watchdog's and the display's state |
 | `read_log.py` | Prints the RAM console after the watchdog has brought Linux back |
@@ -181,6 +182,9 @@ python3 malum-boot/mt6893/pack.py --kernel build/work/vma2_mt_el1.img --trustcac
 `RAMDISK` is the bare APFS volume, without the partition table that `extract_ipsw.py` adds. On the device, as root:
 `kexec -s -l macos-mt6893.img --command-line="macos.time=$(date +%s)" && systemctl kexec`. Without `macos.time`
 the clock starts at the time of the build. Then, once Linux is back, `python3 read_log.py`.
+
+macOS gets all memory that is not the firmware's. A RAM disk over 128 MB does not fit before the first hole: `pack.py` then takes the
+old layout, 2.9 GiB in one piece (`--ram small`). `malum_ram_test=1 malum_ram_only=1` tests the memory, shows the result and restarts.
 
 Linux's shutdown stops the fan and cuts its power. `loader.c` turns it on again, and the kext drives it if
 it can trust the temperature sensors, for which it needs a value from the chip's fuses that only Linux has:
