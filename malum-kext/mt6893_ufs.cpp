@@ -6,6 +6,7 @@
  *   - nothing given: the whole data unit, READ ONLY, for diagnosis;
  *   - malum_ufs_read=GUID: only the disk nested in that partition, READ ONLY;
  *   - malum_ufs_write=GUID: the same disk, writable. ufs_guard.hpp checks each request right before the doorbell;
+ *   - in the build for the device's userdata, that partition only, at its known place (ufs_userdata.hpp);
  *   - no disk at all if such an argument is given but anything about it or the unit's GPT is wrong.
  * The device has a write cache: a finished write is safe only after doSynchronizeCache(), as macOS expects.
  *
@@ -13,7 +14,7 @@
  * reads these ranges and prints their CRC-32. malum_ufs_bench=MIB measures reads. malum_ufs_write_test=N writes a pattern
  * into a partition named MALUM-SCRATCH and shows macOS no disk. malum_ufs_cold=1 lets the driver start the MT6893's link
  * itself (mt6893_ufs_power.hpp), when Linux left none and after a fatal error; malum_ufs_gear=N limits its gear, 0 is slow.
- * Not in the read-only build.
+ * Not in the read-only build. malum_ufs_log=1 prints every line again with a checksum (ufs_journal.hpp).
  *
  * g->lock guards the core and the requests' states. Callers submit and return; one thread, the collector, is woken by the
  * interrupt, takes what is finished and calls the completions without the lock. A completion may start the next request
@@ -30,6 +31,7 @@
 #include "mt6893_usb_proto.hpp"
 #include "request_memory.hpp"
 #include "storage_props.hpp"
+#include "ufs_journal.hpp"
 #include "ufs_window.hpp"
 #include "vma2_kpi.hpp"
 
@@ -550,7 +552,10 @@ void bench_reads(uint64_t total, uint32_t blocks, uint32_t depth) noexcept {
     while ((ok && sent < total) || open != 0u) {
         while (ok && sent < total && open < depth) {
             const int slot = g->core.acquire();
-            if (slot < 0) break;
+            if (slot < 0) {
+                ok = open != 0u; /* none to wait for: the driver has given up */
+                break;
+            }
             seed = seed * 6364136223846793005ULL + 1442695040888963407ULL;
             const uint64_t lba = blocks >= 32u ? sent : (seed >> 33) % (g->core.policy.blocks - blocks);
             const uint64_t bytes = static_cast<uint64_t>(blocks) * kBlockBytes;
@@ -590,9 +595,9 @@ void bench() noexcept {
     if (blocks > g->core.policy.blocks) return;
     platform::ScopedIoLock guard(g->lock);
     for (const uint32_t depth : kDepths)
-        bench_reads(blocks, kMaxBlocks, depth);
+        if (!g->core.dead) bench_reads(blocks, kMaxBlocks, depth);
     for (const uint32_t depth : kSmallDepths)
-        bench_reads(blocks / 64u, 1u, depth);
+        if (!g->core.dead) bench_reads(blocks / 64u, 1u, depth);
 }
 
 /* Null and the policy's window, or why the unit's GPT does not give one. */
@@ -622,11 +627,14 @@ bool choose_disk(bool scratch) noexcept {
     }
     WriteWindow window;
     const char *why = "malum_ufs_read or malum_ufs_write is not one partition GUID";
-    if (arg == DiskArg::Write && kReadOnlyBuild)
+    if (arg == DiskArg::Write && !kWriteBuild)
         why = "this build is read only";
     else if (arg != DiskArg::Invalid)
         why = read_window(wanted, window);
     if (!why && arg == DiskArg::Write && !g->core.policy.unit_writable) why = "the unit is write protected";
+    if (!why)
+        klog("[UFS] partition %u '%s', blocks %llu to %llu: %s\n", window.partition, window.name,
+             window.first, window.last, arg == DiskArg::Write ? "WRITABLE" : "read only");
     if (!why && !scratch)
         why = own_transfer(false, window.first, 2u) ? find_nested_disk(g->bounce_va[0], window, g->disk)
                                                     : "the partition cannot be read";
@@ -635,8 +643,6 @@ bool choose_disk(bool scratch) noexcept {
         return false;
     }
     if (arg == DiskArg::Write) g->core.policy.window = window;
-    klog("[UFS] partition %u '%s', blocks %llu to %llu: %s\n", window.partition, window.name, window.first,
-         window.last, arg == DiskArg::Write ? "WRITABLE" : "read only");
     if (!scratch) klog("[UFS] showing the disk in it: %llu blocks of 4096 bytes\n", g->disk.blocks);
     return true;
 }
@@ -688,11 +694,18 @@ uint32_t accepted_outside() noexcept {
     const struct {
         uint64_t lba;
         uint32_t blocks;
-    } outside[] = {{0u, 1u},           {1u, 1u},
-                   {2u, 4u},           {w.first - 1u, 1u},
-                   {w.first - 1u, 2u}, {w.first - 1u, 256u},
-                   {w.last, 2u},       {w.last - 63u, 128u},
-                   {w.last + 1u, 1u},  {p.blocks - 8u, 7u},
+    } outside[] = {{0u, 1u},
+                   {1u, 1u},
+                   {2u, 4u},
+                   {w.first - 1u, 1u},
+                   {w.first - 1u, 2u},
+                   {w.first - 1u, 256u},
+                   {w.last, 2u},
+                   {w.last - 63u, 128u},
+                   {w.last + 1u, 1u},
+                   {w.last + 1016u, 1u},
+                   {w.last + 1017u, 1u},
+                   {p.blocks - 8u, 7u},
                    {p.blocks - 1u, 1u}};
     uint32_t accepted = 0u;
     for (const auto &o : outside) {
@@ -708,7 +721,12 @@ uint32_t accepted_outside() noexcept {
 
 void write_test(uint32_t run) noexcept {
     const WriteWindow &w = g->core.policy.window;
-    if (!mt6893_msdc::is_scratch(w) || w.last - w.first < 8191u) {
+    if (kUserdataBuild) { /* over whatever is there, but not over a disk of macOS */
+        if (!w.open || !own_transfer(false, w.first, 2u) || may_hold_macos(g->bounce_va[0])) {
+            klog("[UFS] no write test: no window, or something of macOS is in it\n");
+            return;
+        }
+    } else if (!mt6893_msdc::is_scratch(w) || w.last - w.first < 8191u) {
         klog("[UFS] no write test: needs a write window of 32 MiB or more named %s\n",
              mt6893_msdc::kScratchName);
         return;
@@ -721,7 +739,7 @@ void write_test(uint32_t run) noexcept {
         return;
     }
     const uint32_t accepted = accepted_outside();
-    klog("[UFS] write test run %u: %u of 11 writes outside the window accepted\n", run, accepted);
+    klog("[UFS] write test run %u: %u of 13 writes outside the window accepted\n", run, accepted);
     bool ok = accepted == 0u;
     const uint64_t middle = w.first + (w.last - w.first) / 2u;
     const mt6893_msdc::Range ranges[] = {{w.first, 1u},        {w.first + 1u, 2u},    {w.first + 3u, 300u},
@@ -937,6 +955,7 @@ void leave() noexcept {
 
 bool register_service() noexcept {
     if (!boot_flag("malum_ufs", false)) return false;
+    ufs_journal::start();
     uint64_t phys = 0u, bytes = 0u;
     bool generic = false;
     if (!read_node(phys, bytes, generic)) {
@@ -958,12 +977,15 @@ bool register_service() noexcept {
     int gear = static_cast<int>(kMaxGear);
     if (kpi_PE_parse_boot_argn("malum_ufs_gear", &gear, sizeof(gear)) && (gear < 0 || gear > 4)) gear = 0;
     host.max_gear = static_cast<uint32_t>(gear);
-    klog(kReadOnlyBuild ? "[UFS] read-only build\n"
-                        : "[UFS] build with writes\n"); /* pack.py looks for the texts */
+    klog(kUserdataBuild    ? "[UFS] userdata build, writes only there\n"
+         : kWriteBuild     ? "[UFS] build with writes\n"
+         : kLinkStartBuild ? "[UFS] link-start build, no data writes\n"
+                           : "[UFS] read-only build\n"); /* pack.py looks for the texts */
     if (cold && !host.restart) klog("[UFS] this build does not start a link\n");
     if (!generic && !host.link_from_linux()) {
         if (!host.restart) return false;
         klog("[UFS] starting the link anew\n");
+        host.nap(50u); /* for the console, see show_state() */
         if (!host.power_on()) {
             klog("[UFS] no disk: the UFS host does not wake up\n");
             return false;

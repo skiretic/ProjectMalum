@@ -58,6 +58,47 @@ struct Run {
     }
 };
 
+/* With the clocks up: the whole fan although all is cool, ten looks a second, and down slowly afterwards. */
+static void clocks_up() {
+    Run r;
+    r.go(120.0);
+    CHECK(r.last.duty == kDutyQuiet && r.last.next_ms == 1000u);
+    const auto up = [](Sample &s, double) { s.clocks_up = true; };
+    CHECK(r.go(0.2, up) < 0.0 && r.last.duty == kDutyFull && r.last.next_ms == 100u && !r.last.fan_forced);
+    r.go(4.0);
+    CHECK(r.last.duty == kDutyFull && r.last.next_ms == 1000u);
+    r.go(60.0);
+    CHECK(r.last.duty == kDutyQuiet);
+    /* From 45 to 115 C in 1.4 s: the second reading over the limit stops it. */
+    const double at = r.go(5.0, [](Sample &s, double t) {
+        s.clocks_up = true;
+        s.soc_mc = 45000 + static_cast<int32_t>(t * 50000.0);
+    });
+    CHECK(at > 1.2 && at < 1.45);
+}
+
+/* When the power goes without an orderly stop. */
+static void cut() {
+    /* 112 C twice in a row, not once, not with a good reading in between; a missing one does not count as good. */
+    Run r;
+    CHECK(kCutMc > limits_from(500, 0).soc_off_mc);
+    r.go(60.0);
+    Sample s = healthy();
+    const auto step = [&](bool ok, int32_t mc) {
+        s.now_ms = r.now += 100u;
+        s.soc_ok = ok;
+        s.soc_mc = mc;
+        return r.policy.step(s);
+    };
+    CHECK(!step(true, 150000).cut && !step(true, 60000).cut && !step(true, 150000).cut);
+    CHECK(!step(false, 0).cut && !step(true, 60000).cut);
+    CHECK(!step(true, kCutMc - 1).cut);
+    Decision d = step(true, kCutMc - 1);
+    CHECK(d.stop == Stop::SocHot && !d.cut && d.next_ms == 100u);
+    CHECK(!step(true, kCutMc).cut && step(true, kCutMc).cut);
+    CHECK(step(true, 50000).cut); /* it stays decided */
+}
+
 static void conversions() {
     /* The same integer arithmetic as Linux's, worked out by hand. */
     CHECK(lvts_mc(16384u, 50u) == 25000);
@@ -554,6 +595,8 @@ static void load() {
 }
 
 int main() {
+    clocks_up();
+    cut();
     load();
     conversions();
     handover();

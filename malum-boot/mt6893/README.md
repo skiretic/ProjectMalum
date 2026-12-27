@@ -75,8 +75,11 @@ erratum 4193791): build with `el1_only.py --repeat-tlbi` before using cores 4 to
 A small processor (MCUPM) sets clocks and voltages. Linux gives it a table and then only writes a row number for each
 cluster; both stay over kexec. `pack.py --mhz A55[,A78[,PRIME]]`, or `macos.mhz=`, asks for the fastest row that is not above
 the given clock. No other clock or voltage is ever requested, and without the option nothing is written. The loader prints
-the firmware's state and the measured clock in any case. Nothing watches the temperature while macOS runs, and Linux
-turns its fan off at kexec unless the `shutdown` hook of the `pwm-fan` driver is removed too.
+the firmware's state and the measured clock in any case.
+
+Nothing slows the cores down on that way: keep it to about 1350 MHz. Eight busy cores at the top rows can heat the chip
+above 82 C in about a second. Faster clocks are for `malum_cpu=1` ([malum-kext](../../malum-kext/README.md)), which starts
+from these rows and falls back to them.
 
 `pack.py --connsys-state` is for test images: the loader prints five power and bus registers that show whether Linux left
 the Wi-Fi and Bluetooth subsystem running. It reads nothing inside that subsystem.
