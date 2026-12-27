@@ -52,6 +52,9 @@ class TestUfs(unittest.TestCase):
     def test_read_only_build(self) -> None:
         self.run_cpp("ufs_read_only_test.cpp")
 
+    def test_userdata_build(self) -> None:
+        self.run_cpp("ufs_userdata_test.cpp")
+
     def test_link_start_build(self) -> None:
         self.run_cpp("ufs_link_start_test.cpp")
 
@@ -59,7 +62,7 @@ class TestUfs(unittest.TestCase):
         with tempfile.TemporaryDirectory() as td:
             subprocess.run([sys.executable, str(KEXT / "gen_vma2_kpi.py"), "--out-dir", td, "--synthetic"], check=True)
             self.run_cpp("mt6893_ufs_driver.cpp", Path(td))
-            for build, mark in (("read_only", "TEST_READ_ONLY"), ("link_start", "TEST_LINK_START")):
+            for build, mark in (("read_only", "TEST_READ_ONLY"), ("link_start", "TEST_LINK_START"), ("userdata", "TEST_USERDATA")):
                 wrapper = KEXT.parent / "tests" / f"mt6893_ufs_driver_{build}.cpp"
                 self.assertIn(mark, wrapper.read_text())
                 self.run_cpp(wrapper.name, Path(td))
@@ -67,26 +70,28 @@ class TestUfs(unittest.TestCase):
     def test_which_build_goes_where(self) -> None:
         """Each build carries its own text and no other, and pack.py takes only the one that it was asked for."""
         marks = {"": b"[UFS] read-only build", "LINK_START": b"[UFS] link-start build, no data writes",
-                 "WRITES": b"[UFS] build with writes"}
+                 "USERDATA": b"[UFS] userdata build, writes only there", "WRITES": b"[UFS] build with writes"}
+        names = {"": "read-only", "LINK_START": "link-start", "USERDATA": "userdata"}
         for build, mark in marks.items():
             with tempfile.TemporaryDirectory() as td:
                 ro, rx = mt.build(Path(td), None, defines=(f"-DMALUM_UFS_{build}",) if build else ())[:2]
                 self.assertEqual([m in ro for m in marks.values()], [m == mark for m in marks.values()])
-                for link_start, wanted in ((False, ""), (True, "LINK_START")):
-                    if build == wanted:
-                        pack.check_ufs_build(ro, link_start)
+                for wanted in names.values():
+                    if names.get(build) == wanted:
+                        pack.check_ufs_build(ro, wanted)
                     else:
-                        self.assertRaises(SystemExit, pack.check_ufs_build, ro, link_start)
+                        self.assertRaises(SystemExit, pack.check_ufs_build, ro, wanted)
                 if build:  # the cold start calls the firmware
                     self.assertRaises(RuntimeError, mt.check_instructions, rx)
                     mt.check_instructions(rx, firmware_calls=True)
                 else:
                     mt.check_instructions(rx)
-        for texts in ((), ("", "LINK_START"), ("", "WRITES"), ("LINK_START", "WRITES"), marks):
-            for link_start in (False, True):
-                self.assertRaises(SystemExit, pack.check_ufs_build, b" ".join(marks[t] for t in texts), link_start)
-        self.assertNotEqual(subprocess.run(["clang++", "-std=c++20", "-fsyntax-only", "-DMALUM_UFS_WRITES", "-DMALUM_UFS_LINK_START",
-                                            "-x", "c++", str(KEXT / "ufs_guard.hpp")], capture_output=True).returncode, 0)
+        for texts in ((), ("", "LINK_START"), ("", "WRITES"), ("LINK_START", "USERDATA"), ("USERDATA", "WRITES"), marks):
+            for wanted in names.values():
+                self.assertRaises(SystemExit, pack.check_ufs_build, b" ".join(marks[t] for t in texts), wanted)
+        for two in (("WRITES", "LINK_START"), ("WRITES", "USERDATA"), ("LINK_START", "USERDATA")):
+            self.assertNotEqual(subprocess.run(["clang++", "-std=c++20", "-fsyntax-only", *(f"-DMALUM_UFS_{b}" for b in two),
+                                                "-x", "c++", str(KEXT / "ufs_guard.hpp")], capture_output=True).returncode, 0)
 
     def test_loader_stops_linux_requests(self) -> None:
         with tempfile.TemporaryDirectory() as td:

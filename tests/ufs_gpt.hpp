@@ -46,4 +46,21 @@ inline std::vector<Part> ufs_parts(const std::string &name = "macOS") {
             {kOuter, kMacId, 4096u, 36863u, name},
             {kBasic, "11111111-2222-3333-4444-555555555503", 36864u, 65000u, "userdata"}};
 }
+/* 60 partitions as on the device: the places of the last four are the real ones. */
+inline std::vector<Part> device_parts() {
+    std::vector<Part> v;
+    const auto id = [](uint32_t i) {
+        return "22222222-2222-3333-4444-5555555555" + std::string(1, static_cast<char>('0' + i / 10u)) +
+               std::string(1, static_cast<char>('0' + i % 10u));
+    };
+    v.push_back({kBasic, id(1u), 8u, 135u, "misc"});
+    for (uint32_t i = 2u; i <= 56u; ++i)
+        v.push_back({kBasic, i == 2u ? kDebianId : id(i), i == 2u ? 136u : (i - 1u) * 6144u,
+                     i == 56u ? 354303u : i * 6144u - 1u, "firmware" + std::to_string(i)});
+    v.push_back({kBasic, id(57u), 354304u, 1927167u, "super"});
+    v.push_back({kBasic, kMacId, 1927168u, 31231991u, "userdata"});
+    v.push_back({kBasic, id(59u), 31231992u, 31236087u, "mrdump"});
+    v.push_back({kBasic, id(60u), 31236088u, 31240183u, "flashinfo"});
+    return v;
+}
 } // namespace testgpt

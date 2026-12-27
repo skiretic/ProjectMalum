@@ -9,27 +9,34 @@
  * descriptor or attribute writes, and of the flags only fDeviceInit during a cold start. A cold start may also set
  * attributes of this end of the link, which is no storage (uic_allowed()).
  *
- * There are three builds, and only the first two may go to the device (malum-boot/mt6893/pack.py):
+ * There are four builds, and all but the last may go to the device (malum-boot/mt6893/pack.py):
  *   - the default: even these two are gone, with the cache flush and the link startup. only_reads() lets nothing pass but
  *     reads.
  *   - MALUM_UFS_LINK_START: the same, and a cold start with its link commands and fDeviceInit.
- *   - MALUM_UFS_WRITES: everything above, for QEMU. */
+ *   - MALUM_UFS_USERDATA: also writes, only to the fixed blocks of ufs_userdata.hpp, whatever the window says.
+ *   - MALUM_UFS_WRITES: writes to any window, for QEMU. */
 
 #include <stddef.h>
 #include <stdint.h>
 
 #include "mt6893_write_window.hpp"
 #include "ufs_proto.hpp"
+#include "ufs_userdata.hpp"
 
 namespace malum::ufs {
 
 using mt6893_msdc::Guid;
 using mt6893_msdc::WriteWindow;
 
-#if defined(MALUM_UFS_WRITES) && defined(MALUM_UFS_LINK_START)
+#if defined(MALUM_UFS_WRITES) + defined(MALUM_UFS_LINK_START) + defined(MALUM_UFS_USERDATA) > 1
 #error "one build either writes or is for the device"
 #endif
-#ifdef MALUM_UFS_WRITES
+#ifdef MALUM_UFS_USERDATA
+inline constexpr bool kUserdataBuild = true;
+#else
+inline constexpr bool kUserdataBuild = false;
+#endif
+#if defined(MALUM_UFS_WRITES) || defined(MALUM_UFS_USERDATA)
 inline constexpr bool kWriteBuild = true;
 #else
 inline constexpr bool kWriteBuild = false;
@@ -168,6 +175,8 @@ inline constexpr const char *refuse(const TransferEntry &e, const Upiu &u, uint3
             return "a transfer of a wrong size";
         if (lba >= policy.blocks || count > policy.blocks - lba) return "a transfer past the end";
         if (write && !policy.may_write(lba, count)) return "A WRITE OUTSIDE THE WINDOW";
+        if (write && kUserdataBuild && !userdata::may_write(b[2], policy.blocks, lba, count))
+            return "A WRITE OUTSIDE USERDATA";
         return nullptr;
     }
     default:

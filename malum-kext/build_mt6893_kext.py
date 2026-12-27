@@ -413,6 +413,8 @@ def main(argv: list[str] | None = None) -> None:
     ufs = ap.add_mutually_exclusive_group()
     ufs.add_argument("--ufs-link-start", action="store_true",
                      help="a UFS driver that can also reset the device and start its link, but still not write data")
+    ufs.add_argument("--ufs-userdata", action="store_true",
+                     help="a UFS driver that can write, but only to the userdata partition of the device (ufs_userdata.hpp)")
     ufs.add_argument("--ufs-writes", action="store_true",
                     help="a UFS driver that can write, for QEMU only: without it the code to send a write is not there")
     ap.add_argument("--compile-only", action="store_true", help="do not touch a kernelcache")
@@ -426,8 +428,9 @@ def main(argv: list[str] | None = None) -> None:
     parts = tuple(part for part in PARTS if getattr(args, part))
     ro, rx, rw, syms = build(args.build_dir, None if args.synthetic_kpi else args.kc_ref, parts=parts,
                              defines=("-DMALUM_UFS_WRITES",) if args.ufs_writes else
+                             ("-DMALUM_UFS_USERDATA",) if args.ufs_userdata else
                              ("-DMALUM_UFS_LINK_START",) if args.ufs_link_start else ())
-    check_instructions(rx, args.ufs_writes or args.ufs_link_start)
+    check_instructions(rx, args.ufs_writes or args.ufs_userdata or args.ufs_link_start)
     ro_span, rx_span, rw_span = (syms[f"_{n}_end"] - va for n, va in
                                  (("ro", KEXT_RO_VA), ("rx", KEXT_RX_VA), ("rw", RW_VA)))
     validate_region_sizes(len(ro), ro_span, len(rx), rx_span, rw_span, rw_max=RW_MAX)

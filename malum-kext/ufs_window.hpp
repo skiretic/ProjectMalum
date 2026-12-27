@@ -5,7 +5,10 @@
  *
  * The machine's own table is not quite what UEFI asks for: its first partition begins below the first usable block, and its
  * backup table does not lie right before the backup header. Both are accepted, as long as no partition touches a table.
- * Everything else has to be right: any doubt means no disk. */
+ * Everything else has to be right: any doubt means no disk.
+ *
+ * The partition has our own type, except in the build for the device's userdata (ufs_userdata.hpp): there the table must not
+ * change, so the partition keeps its type, and its number, name and place have to be the known ones instead. */
 
 #include "ufs_guard.hpp"
 
@@ -30,6 +33,15 @@ inline bool header_ok(const uint8_t *h, uint64_t self, uint64_t other) noexcept 
     return mt6893_msdc::crc32(0u, copy, size) == read<uint32_t>(h + 16) && read<uint64_t>(h + 24) == self &&
            read<uint64_t>(h + 32) == other && read<uint32_t>(h + 80) == mt6893_msdc::kGptEntries &&
            read<uint32_t>(h + 84) == mt6893_msdc::kGptEntryBytes;
+}
+
+/* A partition's name in the table, all of it. */
+inline bool name_is(const uint8_t *utf16, const char *name) noexcept {
+    for (uint32_t i = 0u; i < 36u; ++i) {
+        if (storage::gpt::read<uint16_t>(utf16 + i * 2u) != static_cast<uint8_t>(*name)) return false;
+        if (*name != '\0') ++name;
+    }
+    return *name == '\0';
 }
 
 /* `primary` holds the unit's first 6 blocks, `backup` its last 64. Opens the window and returns null, or says why not. */
@@ -63,7 +75,7 @@ inline const char *find_window(const uint8_t *primary, const uint8_t *backup, ui
         return "the two GPTs differ";
 
     const uint8_t *found = nullptr;
-    uint32_t number = 0u;
+    uint32_t number = 0u, used = 0u;
     for (uint32_t i = 0u; i < mt6893_msdc::kGptEntries; ++i) {
         const uint8_t *e = table + i * mt6893_msdc::kGptEntryBytes;
         if (bytes_zero(e, 16u)) {
@@ -71,6 +83,7 @@ inline const char *find_window(const uint8_t *primary, const uint8_t *backup, ui
             continue;
         }
         const uint64_t first = read<uint64_t>(e + 32), last = read<uint64_t>(e + 40);
+        ++used;
         if (bytes_zero(e + 16, 16u)) return "a partition has no GUID";
         if (first > last || first < kPrimaryBlocks || last > usable_last)
             return "a partition is out of range";
@@ -87,8 +100,18 @@ inline const char *find_window(const uint8_t *primary, const uint8_t *backup, ui
         }
     }
     if (!found) return "no partition has this GUID";
-    if (!bytes_equal(found, mt6893_msdc::kOuterType, 16u)) return "the partition is not of our own type";
-    const uint64_t first = read<uint64_t>(found + 32), last = read<uint64_t>(found + 40);
+    const uint64_t first = read<uint64_t>(found + 32), end_of_it = read<uint64_t>(found + 40);
+    uint64_t last = end_of_it;
+    if (kUserdataBuild) {
+        if (blocks != userdata::kUnitBlocks || used != userdata::kPartitions)
+            return "this is not the table that the build was made for";
+        if (number != userdata::kPartition || first != userdata::kFirst || end_of_it != userdata::kLast ||
+            !name_is(found + 56, userdata::kName))
+            return "the partition is not userdata, or lies elsewhere";
+        last = userdata::kWriteLast;
+    } else if (!bytes_equal(found, mt6893_msdc::kOuterType, 16u)) {
+        return "the partition is not of our own type";
+    }
     if (first < usable_first || first % kWindowAlign != 0u)
         return "the partition does not start on a 4 MiB boundary";
     for (uint32_t i = 0u; i < 36u; ++i) {

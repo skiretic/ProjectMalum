@@ -6,6 +6,7 @@
  *   - nothing given: the whole data unit, READ ONLY, for diagnosis;
  *   - malum_ufs_read=GUID: only the disk nested in that partition, READ ONLY;
  *   - malum_ufs_write=GUID: the same disk, writable. ufs_guard.hpp checks each request right before the doorbell;
+ *   - in the build for the device's userdata, that partition only, at its known place (ufs_userdata.hpp);
  *   - no disk at all if such an argument is given but anything about it or the unit's GPT is wrong.
  * The device has a write cache: a finished write is safe only after doSynchronizeCache(), as macOS expects.
  *
@@ -631,6 +632,9 @@ bool choose_disk(bool scratch) noexcept {
     else if (arg != DiskArg::Invalid)
         why = read_window(wanted, window);
     if (!why && arg == DiskArg::Write && !g->core.policy.unit_writable) why = "the unit is write protected";
+    if (!why)
+        klog("[UFS] partition %u '%s', blocks %llu to %llu: %s\n", window.partition, window.name,
+             window.first, window.last, arg == DiskArg::Write ? "WRITABLE" : "read only");
     if (!why && !scratch)
         why = own_transfer(false, window.first, 2u) ? find_nested_disk(g->bounce_va[0], window, g->disk)
                                                     : "the partition cannot be read";
@@ -639,8 +643,6 @@ bool choose_disk(bool scratch) noexcept {
         return false;
     }
     if (arg == DiskArg::Write) g->core.policy.window = window;
-    klog("[UFS] partition %u '%s', blocks %llu to %llu: %s\n", window.partition, window.name, window.first,
-         window.last, arg == DiskArg::Write ? "WRITABLE" : "read only");
     if (!scratch) klog("[UFS] showing the disk in it: %llu blocks of 4096 bytes\n", g->disk.blocks);
     return true;
 }
@@ -692,11 +694,18 @@ uint32_t accepted_outside() noexcept {
     const struct {
         uint64_t lba;
         uint32_t blocks;
-    } outside[] = {{0u, 1u},           {1u, 1u},
-                   {2u, 4u},           {w.first - 1u, 1u},
-                   {w.first - 1u, 2u}, {w.first - 1u, 256u},
-                   {w.last, 2u},       {w.last - 63u, 128u},
-                   {w.last + 1u, 1u},  {p.blocks - 8u, 7u},
+    } outside[] = {{0u, 1u},
+                   {1u, 1u},
+                   {2u, 4u},
+                   {w.first - 1u, 1u},
+                   {w.first - 1u, 2u},
+                   {w.first - 1u, 256u},
+                   {w.last, 2u},
+                   {w.last - 63u, 128u},
+                   {w.last + 1u, 1u},
+                   {w.last + 1016u, 1u},
+                   {w.last + 1017u, 1u},
+                   {p.blocks - 8u, 7u},
                    {p.blocks - 1u, 1u}};
     uint32_t accepted = 0u;
     for (const auto &o : outside) {
@@ -712,7 +721,13 @@ uint32_t accepted_outside() noexcept {
 
 void write_test(uint32_t run) noexcept {
     const WriteWindow &w = g->core.policy.window;
-    if (!mt6893_msdc::is_scratch(w) || w.last - w.first < 8191u) {
+    Disk disk;
+    if (kUserdataBuild) { /* over whatever is there, but not over a disk of macOS */
+        if (!w.open || !own_transfer(false, w.first, 2u) || !find_nested_disk(g->bounce_va[0], w, disk)) {
+            klog("[UFS] no write test: no window, or macOS's disk is in it\n");
+            return;
+        }
+    } else if (!mt6893_msdc::is_scratch(w) || w.last - w.first < 8191u) {
         klog("[UFS] no write test: needs a write window of 32 MiB or more named %s\n",
              mt6893_msdc::kScratchName);
         return;
@@ -725,7 +740,7 @@ void write_test(uint32_t run) noexcept {
         return;
     }
     const uint32_t accepted = accepted_outside();
-    klog("[UFS] write test run %u: %u of 11 writes outside the window accepted\n", run, accepted);
+    klog("[UFS] write test run %u: %u of 13 writes outside the window accepted\n", run, accepted);
     bool ok = accepted == 0u;
     const uint64_t middle = w.first + (w.last - w.first) / 2u;
     const mt6893_msdc::Range ranges[] = {{w.first, 1u},        {w.first + 1u, 2u},    {w.first + 3u, 300u},
@@ -963,7 +978,8 @@ bool register_service() noexcept {
     int gear = static_cast<int>(kMaxGear);
     if (kpi_PE_parse_boot_argn("malum_ufs_gear", &gear, sizeof(gear)) && (gear < 0 || gear > 4)) gear = 0;
     host.max_gear = static_cast<uint32_t>(gear);
-    klog(kWriteBuild       ? "[UFS] build with writes\n"
+    klog(kUserdataBuild    ? "[UFS] userdata build, writes only there\n"
+         : kWriteBuild     ? "[UFS] build with writes\n"
          : kLinkStartBuild ? "[UFS] link-start build, no data writes\n"
                            : "[UFS] read-only build\n"); /* pack.py looks for the texts */
     if (cold && !host.restart) klog("[UFS] this build does not start a link\n");
