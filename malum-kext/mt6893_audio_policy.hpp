@@ -23,44 +23,83 @@ inline constexpr uint32_t kSampleBits = 24u; /* at the top of a 32-bit word */
 inline constexpr uint32_t kSpeakerCap = 8000u;
 static_assert(kSpeakerCap <= 8000u, "a higher limit needs measurements on the speakers");
 
-inline constexpr uint32_t speaker_cap(uint32_t wanted, bool given) noexcept {
-    return given && wanted < kSpeakerCap ? wanted : kSpeakerCap;
+/* What an output may do. Volume 0 is silence; the others are the upper steps of calc::volume_gain(), 0.376 dB each. */
+struct Range {
+    uint32_t top;   /* of 65536, for every sample */
+    uint32_t steps; /* of the volume control */
+    uint32_t start;
+    uint32_t first; /* the most until something has been heard since the start of macOS */
+    int32_t max_db; /* 16.16, of `top` */
+    constexpr int32_t min_db() const noexcept {
+        return max_db - static_cast<int32_t>(static_cast<int64_t>(steps) * 24660375 / 1000);
+    }
+};
+/* 48 dB: the third below that could not be heard at this limit. */
+inline constexpr Range kSpeakers = {kSpeakerCap, 128u, 0u, kSpeakerCap, -1197198};
+/* Headphones, only while no amplifier can be switched on (jack::Mode::Headphones). The top is Linux's level after its start. A user wore
+ * them at 8000 ("not that loud at all"): macOS's slider gives that in its middle, and there it starts. A louder volume that macOS
+ * remembers is refused, see allowed(). */
+inline constexpr uint32_t kHeardLevel = 8000u;
+inline constexpr Range kHeadphones = {65536u, 160u, 111u, kHeardLevel, 0};
+
+inline constexpr uint32_t output_cap(const Range &r, uint32_t wanted, bool given) noexcept {
+    return given && wanted < r.top ? wanted : r.top;
 }
-
-/* The upper steps of calc::volume_gain(), 0.376 dB each; 0 is silence. 48 dB, since the lowest third of its 66 dB was below
- * anything that can be heard at this limit. */
-inline constexpr uint32_t kVolumeSteps = 128u, kStepsBelow = 176u - kVolumeSteps;
-inline constexpr uint32_t kStartVolume = 0u;
-/* A quarter of the limit, which was just heard on the handheld. */
-inline constexpr uint32_t kHeadphonesStart = 96u;
-/* In 16.16 dB: 20 log10(kSpeakerCap / 65536), and that minus the range of the volume control. */
-inline constexpr int32_t kMaxDb = -1197198;
-inline constexpr int32_t kMinDb = kMaxDb - 3156528;
-
 /* The only way to a gain (Q0.16). A volume outside the control's range is silence. */
-inline constexpr uint32_t speaker_gain(int64_t volume, bool muted, uint32_t cap) noexcept {
-    if (muted || volume <= 0 || volume > static_cast<int64_t>(kVolumeSteps)) return 0u;
-    const uint32_t limit = cap < kSpeakerCap ? cap : kSpeakerCap;
-    return static_cast<uint32_t>(
-        (static_cast<uint64_t>(calc::volume_gain(static_cast<uint32_t>(volume) + kStepsBelow)) * limit) >>
-        16);
+inline constexpr uint32_t output_gain(const Range &r, int64_t volume, bool muted, uint32_t cap) noexcept {
+    if (muted || volume <= 0 || volume > static_cast<int64_t>(r.steps)) return 0u;
+    const uint32_t limit = cap < r.top ? cap : r.top;
+    const uint32_t v = static_cast<uint32_t>(volume) + 176u - r.steps;
+    return static_cast<uint32_t>((static_cast<uint64_t>(calc::volume_gain(v)) * limit) >> 16);
 }
 
-/* A mix may exceed full scale and would then pass the gain too loud: the last word on every sample. */
-inline constexpr int32_t limit_sample(int32_t s, uint32_t cap) noexcept {
-    const uint32_t limit = cap < kSpeakerCap ? cap : kSpeakerCap;
-    const int32_t top = static_cast<int32_t>(limit << (kSampleBits - 1u - 16u));
+/* May the volume become `gain` now? macOS sets the volume that it remembers before anything plays; what was a normal position under
+ * another limit can be much too loud. So louder than r.first is only for somebody who has heard something since the start. */
+inline constexpr bool allowed(const Range &r, uint32_t gain, bool heard) noexcept {
+    return heard || gain <= r.first;
+}
+
+/* A mix may exceed full scale and would then pass the gain too loud: the last word on every sample. `limit`, of 65536, is the gain,
+ * so that a low volume stays low whatever a program sends. */
+inline constexpr int32_t limit_sample(int32_t s, uint32_t limit) noexcept {
+    constexpr int32_t kFull = (1 << (kSampleBits - 1u)) - 1;
+    const int32_t top = limit >= 65536u ? kFull : static_cast<int32_t>(limit << (kSampleBits - 1u - 16u));
     return s > top ? top : s < -top ? -top : s;
 }
 
 /* The gain moves at most by the whole range in 50 ms: where it is after `frames` more frames. */
 inline constexpr uint32_t kRampFrames = kRateHz / 20u;
 
-inline constexpr uint32_t next_gain(uint32_t from, uint32_t target, uint32_t frames) noexcept {
-    const uint64_t step = (static_cast<uint64_t>(frames) * kSpeakerCap + kRampFrames - 1u) / kRampFrames;
+inline constexpr uint32_t next_gain(uint32_t from, uint32_t target, uint32_t frames, uint32_t top) noexcept {
+    const uint64_t step = (static_cast<uint64_t>(frames) * top + kRampFrames - 1u) / kRampFrames;
     if (from < target) return target - from > step ? static_cast<uint32_t>(from + step) : target;
     return from - target > step ? static_cast<uint32_t>(from - step) : target;
 }
+
+/* The loudest gain whose samples can still be on their way: the ring holds 256 ms, and what is remembered here is between one and two
+ * times kKeepTicks old at most. The mixing thread calls raise(), the timer the rest. */
+class Loudest {
+  public:
+    static constexpr uint32_t kKeepTicks = 50u;
+    static_assert(kKeepTicks * kTickMs * kRateHz / 1000u > kRingFrames);
+    void raise(uint32_t gain) noexcept { /* before the samples are written */
+        uint32_t now = __atomic_load_n(&now_, __ATOMIC_RELAXED);
+        while (gain > now &&
+               !__atomic_compare_exchange_n(&now_, &now, gain, false, __ATOMIC_RELEASE, __ATOMIC_RELAXED)) {
+        }
+    }
+    uint32_t tick() noexcept {
+        if (++ticks_ >= kKeepTicks) {
+            ticks_ = 0u;
+            before_ = __atomic_exchange_n(&now_, 0u, __ATOMIC_ACQ_REL);
+        }
+        const uint32_t now = __atomic_load_n(&now_, __ATOMIC_ACQUIRE);
+        return now > before_ ? now : before_;
+    }
+
+  private:
+    uint32_t now_ = 0u, before_ = 0u, ticks_ = 0u;
+};
 
 /* Bits of the float in [-1, 1) that a signed 32-bit sample stands for; the kext has no floating point. */
 inline constexpr uint32_t float_bits(int32_t s) noexcept {

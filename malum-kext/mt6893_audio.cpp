@@ -22,6 +22,7 @@ namespace {
 
 inline constexpr uint32_t kDeviceBytes = 0xE0u, kEngineBytes = 0x118u, kStreamBytes = 0x150u; /* macOS 27 */
 inline constexpr IOReturn kNoResources = static_cast<IOReturn>(0xE00002BEu);
+constexpr IOReturn kNotPermitted = static_cast<IOReturn>(0xE00002E2u);
 inline constexpr uint32_t kUsageOutput = 0x6F757470u;      /* 'outp' */
 inline constexpr uint32_t kTransportBuiltIn = 0x626C746Eu; /* 'bltn' */
 inline constexpr IOOptionBits kPhysicallyContiguous = 0x10u;
@@ -83,6 +84,7 @@ struct engine {
     uint64_t rng = 0u;
     HighPass filter[2] = {};
     AverageLimit average{};
+    Loudest loudest{};
 
     uint32_t chip[3] =
         {}; /* the loudest at the front end's monitors since the last publish(): left, right, left after the gain */
@@ -110,11 +112,16 @@ struct engines {
 engines g_engines = {};
 void *g_device = nullptr;
 uint32_t g_cap = 0u;
-bool g_real = false; /* malum_audio=1 */
+bool g_headphones = false; /* and nothing else, malum_audio_jack=3 */
+bool g_real = false;       /* malum_audio=1 */
 constexpr uint32_t kRestMs = 5000u;
 constexpr uint32_t kFrameBytes = 8u; /* of the hardware: two channels, also for the one microphone */
 CustomMetaClass g_device_meta = {}, g_engine_meta = {};
 uint64_t *g_device_vtable = nullptr, *g_engine_vtable = nullptr;
+
+const Range &range() noexcept {
+    return g_headphones ? kHeadphones : kSpeakers;
+}
 
 engine *engine_for(const void *self) noexcept {
     for (engine &e : g_engines)
@@ -213,9 +220,10 @@ void keep_time_without(engine &e) noexcept {
     klog("[MT6893-AUDIO] %s: off until the next start\n", e.name);
 }
 
-/* What passes the chip, in 24 bits. More than the limit cannot come from this driver: then the sound ends. */
+/* What passes the chip, in 24 bits. More than the volume's gain cannot come from this driver: then the sound ends. */
 bool watch_chip(engine &e) noexcept {
     Reading r = {};
+    const uint32_t most = e.loudest.tick();
     if (!hw::monitors(r)) return true; /* the tick says why */
     const int32_t now[3] = {static_cast<int32_t>(r.left) >> 8, static_cast<int32_t>(r.right) >> 8,
                             static_cast<int32_t>(r.out << 4) >> 4};
@@ -223,8 +231,8 @@ bool watch_chip(engine &e) noexcept {
         const uint32_t size = static_cast<uint32_t>(now[i] < 0 ? -now[i] : now[i]);
         if (size > e.chip[i]) e.chip[i] = size;
     }
-    if (!louder_than(r, g_cap)) return true;
-    klog("[MT6893-AUDIO] louder than the limit: %x %x %x\n", r.left, r.right, r.out);
+    if (!louder_than(r, most)) return true;
+    klog("[MT6893-AUDIO] louder than %u: %x %x %x\n", most, r.left, r.right, r.out);
     hw::stop(stream_of(e));
     keep_time_without(e);
     return false;
@@ -400,11 +408,14 @@ IOReturn engine_clip(void *self, const void *mix, void *ring, uint32_t first, ui
     if (!valid(*e, mix, ring, first, frames, format, stream) || ring != e->ring) return kIOReturnBadArgument;
     const uint32_t volume = __atomic_load_n(&e->volume, __ATOMIC_ACQUIRE);
     const bool all =
-        g_real && hw::headphones(); /* they can play the low tones, too, and need no care for their heat */
+        g_headphones ||
+        (g_real && hw::headphones()); /* they can play the low tones, too, and need no care for their heat */
     const uint32_t factor = all ? AverageLimit::kFull : e->average.factor();
     const uint32_t wanted =
         volume & kMutedBit ? 0u : static_cast<uint32_t>(static_cast<uint64_t>(volume) * factor >> 16);
-    const uint32_t from = e->gain, to = next_gain(from, wanted, frames);
+    const uint32_t from = e->gain, to = next_gain(from, wanted, frames, range().top),
+                   most = from > to ? from : to;
+    e->loudest.raise(most);
     uint64_t squares = 0u;
     uint32_t peak = 0u;
     int32_t *out = e->ring + first * e->channels;
@@ -413,7 +424,7 @@ IOReturn engine_clip(void *self, const void *mix, void *ring, uint32_t first, ui
                             [&](uint32_t, const int32_t *in) noexcept {
                                 for (uint32_t c = 0u; c < e->channels; ++c) {
                                     const int32_t high = e->filter[c].step(in[c]);
-                                    const int32_t s = limit_sample(all ? in[c] : high, g_cap);
+                                    const int32_t s = limit_sample(all ? in[c] : high, most);
                                     squares += static_cast<uint64_t>(static_cast<int64_t>(s) * s);
                                     const uint32_t size = static_cast<uint32_t>(s < 0 ? -s : s);
                                     if (size > peak) peak = size;
@@ -421,7 +432,7 @@ IOReturn engine_clip(void *self, const void *mix, void *ring, uint32_t first, ui
                                 }
                             });
     if (g_real) cpu_cache_clean_inv(e->ring + first * e->channels, frames * kFrameBytes);
-    e->average.add(squares, frames * e->channels, frames, g_cap);
+    if (!g_headphones) e->average.add(squares, frames * e->channels, frames, g_cap);
     e->gain = to;
     count(*e, frames, peak);
     return kIOReturnSuccess;
@@ -470,9 +481,14 @@ IOReturn engine_format_extended(void *self, IOAudioStream *stream, const _IOAudi
 
 IOReturn volume_changed(OSObject *target, IOAudioControl *, int32_t, int32_t value) noexcept {
     engine *e = engine_for(target);
-    if (!e || value < 0 || value > static_cast<int32_t>(kVolumeSteps)) return kIOReturnBadArgument;
+    if (!e || value < 0 || value > static_cast<int32_t>(range().steps)) return kIOReturnBadArgument;
     const uint32_t muted = __atomic_load_n(&e->volume, __ATOMIC_RELAXED) & kMutedBit;
-    __atomic_store_n(&e->volume, speaker_gain(value, false, g_cap) | muted, __ATOMIC_RELEASE);
+    const uint32_t gain = output_gain(range(), value, false, g_cap);
+    if (!allowed(range(), gain, __atomic_load_n(&e->peak, __ATOMIC_RELAXED) != 0u)) {
+        klog("[MT6893-AUDIO] volume %d refused, nothing has been heard yet\n", value);
+        return kNotPermitted; /* the control keeps its value, and macOS shows that */
+    }
+    __atomic_store_n(&e->volume, gain | muted, __ATOMIC_RELEASE);
     publish(*e);
     return kIOReturnSuccess;
 }
@@ -550,11 +566,11 @@ bool engine_init_hardware(void *self, IOService *provider) noexcept {
 
     if (!e->input) {
         e->rng = calc::kDitherSeed;
-        const uint32_t begin = g_real && hw::headphones_only() ? kHeadphonesStart : kStartVolume;
-        e->volume = speaker_gain(begin, false, g_cap);
+        const Range &r = range();
+        e->volume = output_gain(r, r.start, false, g_cap);
         if (!add_control(*e,
-                         kpi_IOAudioLevelControl_createVolumeControl(static_cast<int32_t>(begin), 0,
-                                                                     kVolumeSteps, kMinDb, kMaxDb, 0u, "All",
+                         kpi_IOAudioLevelControl_createVolumeControl(static_cast<int32_t>(r.start), 0,
+                                                                     r.steps, r.min_db(), r.max_db, 0u, "All",
                                                                      0u, kUsageOutput),
                          volume_changed) ||
             !add_control(*e, kpi_IOAudioToggleControl_createMuteControl(false, 0u, "All", 1u, kUsageOutput),
@@ -706,11 +722,17 @@ bool register_service() noexcept {
     }
     /* Not in one expression: the value would be copied before it is read. */
     const bool lower = kpi_PE_parse_boot_argn("malum_audio_cap", &wanted, sizeof(wanted)) != 0;
-    g_cap = speaker_cap(wanted, lower);
+    if (g_real) {
+        g_headphones = hw::headphones_only();
+    } else {
+        uint32_t jack = 0u;
+        g_headphones = kpi_PE_parse_boot_argn("malum_audio_jack", &jack, sizeof(jack)) && jack == 3u;
+    }
+    g_cap = output_cap(range(), wanted, lower);
     uint32_t number = 0u;
     if (kpi_PE_parse_boot_argn("malum_audio_test", &number, sizeof(number)) && number != 0u)
-        return test::start(number, g_real, g_cap);
-    if (!g_engines.make(g_real && hw::headphones_only())) return false;
+        return test::start(number, g_real, output_cap(kSpeakers, g_cap, true));
+    if (!g_engines.make(g_headphones)) return false;
     IOService *resources = kpi_IOService_getResourceService();
     if (!resources || !make_classes()) {
         klog("[MT6893-AUDIO] IOAudioFamily does not fit\n");
@@ -735,7 +757,7 @@ bool register_service() noexcept {
     widen_rt_limits();
     kpi_IOService_registerService(service, 0u);
     klog("[MT6893-AUDIO] %s, output limit %u of 65536\n",
-         !g_real ? "simulated speakers and microphone"
+         !g_real ? g_headphones ? "simulated headphones and microphone" : "simulated speakers and microphone"
          : hw::headphones_only()
              ? hw::has_microphone() ? "headphones and microphone" : "headphones, no microphone"
          : hw::has_microphone() ? "speakers and microphone"
