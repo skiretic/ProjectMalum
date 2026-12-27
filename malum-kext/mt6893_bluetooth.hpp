@@ -82,6 +82,10 @@ template <class Bus> class Bluetooth {
         return power_.switch_off(kRadio) && ok;
     }
 
+    /* For the first tests on a device: what the firmware says while it starts is logged so often. The memory that keeps the
+     * log flips bits. */
+    void log_copies(unsigned n) noexcept { copies_ = n; }
+
     /* For the end of macOS, from any thread. */
     bool quiet() noexcept { return link_.quiet(); }
 
@@ -131,7 +135,25 @@ template <class Bus> class Bluetooth {
     }
 
     bool wait(uint32_t at, uint32_t mask, uint32_t value, unsigned tries, unsigned every_us) noexcept {
-        return poll(bus_, tries, every_us, [&] { return (bus_.rd(at) & mask) == value; });
+        uint32_t now = 0u;
+        if (poll(bus_, tries, every_us, [&] { return ((now = bus_.rd(at)) & mask) == value; })) return true;
+        MT6893_RADIO_LOG(bus_, "Bluetooth: %#x reads %#x, wanted %#x in %#x\n", at, now, value, mask);
+        return false;
+    }
+    /* No more than 16 bytes, and once this device's address has been sent only those up to the status: an answer may
+     * repeat it. The checksum is that of the bytes shown. */
+    void show(const char *what, Bytes p) noexcept {
+        uint8_t part[16] = {};
+        const uint32_t limit = !address_sent_                       ? 16u
+                               : p.count > 1u && p.data[1] == 0xE4u ? 8u
+                                                                    : 7u,
+                       n = p.count < limit ? p.count : limit;
+        mt6893_wifi::copy(part, p.data, n);
+        using mt6893_wifi::le32;
+        for (unsigned i = 0u; i < copies_; ++i)
+            MT6893_RADIO_LOG(bus_, "Bluetooth %s, %u bytes: %08x %08x %08x %08x, checksum of %u %#x\n", what,
+                             p.count, le32(part), le32(part + 4), le32(part + 8), le32(part + 12), n,
+                             mt6893_radio::crc32({part, n}));
     }
 
     /* Null, or the step that failed. */
@@ -165,10 +187,11 @@ template <class Bus> class Bluetooth {
             if (!wait(g.at, bit(g.closed), 0u, 100u, 500u)) return "Bluetooth bus";
         }
         bus_.us(400u);
-        if (!wait(0x18812000u, ~0u, 0x8A00u, 10u, 1000u) || bus_.rd(0x18812004u) != 0x8A00u ||
-            bus_.rd(0x18812008u) != 0u || bus_.rd(0x18812010u) != 0x20010000u)
-            return "Bluetooth id";
-        return nullptr;
+        const bool there = wait(0x18812000u, ~0u, 0x8A00u, 10u, 1000u);
+        const uint32_t id[3] = {bus_.rd(0x18812004u), bus_.rd(0x18812008u), bus_.rd(0x18812010u)};
+        if (there && id[0] == 0x8A00u && id[1] == 0u && id[2] == 0x20010000u) return nullptr;
+        MT6893_RADIO_LOG(bus_, "Bluetooth ids: %#x %#x %#x\n", id[0], id[1], id[2]);
+        return "Bluetooth id";
     }
 
     void processor_off() noexcept {
@@ -191,7 +214,7 @@ template <class Bus> class Bluetooth {
 
     const char *talk(const Files &files) noexcept {
         reader_.reset();
-        address_open_ = false;
+        address_open_ = address_sent_ = false;
         if (!link_.start()) return "serial link";
         /* The driver takes the firmware's place as the owner, and keeps it. */
         bool ours = false;
@@ -215,6 +238,7 @@ template <class Bus> class Bluetooth {
         /* This one may stay without an answer this early. */
         uint8_t address[10] = {1, 0x1A, 0xFC, 6};
         mt6893_wifi::copy(address + 4, files.address, 6u);
+        address_sent_ = true;
         if (!command(address, sizeof(address), 500u)) {
             address_open_ = true;
             MT6893_RADIO_LOG(bus_, "Bluetooth: no answer to the address\n");
@@ -234,9 +258,11 @@ template <class Bus> class Bluetooth {
         uint8_t *to;
         uint32_t space;
         int32_t count;
+        Bluetooth *owner;
     };
     static void on_answer(void *self, Bytes p) noexcept {
         auto &w = *static_cast<Wanted *>(self);
+        w.owner->show("says", p);
         if (p.data[0] != 4u || p.data[1] != w.event || w.count >= 0) return;
         const uint32_t n = p.count < w.space ? p.count : w.space;
         mt6893_wifi::copy(w.to, p.data, n);
@@ -245,7 +271,7 @@ template <class Bus> class Bluetooth {
     /* Only before and after the time in which macOS uses the link. Returns the length of the event, or -1. */
     int32_t ask(const uint8_t *packet, uint32_t bytes, uint8_t event, uint8_t *answer, uint32_t space,
                 uint32_t limit_ms) noexcept {
-        Wanted wanted{event, answer, space, -1};
+        Wanted wanted{event, answer, space, -1, this};
         if (!link_.send({packet, bytes})) return -1;
         const uint64_t start = bus_.now_us();
         while (wanted.count < 0 && bus_.now_us() - start < limit_ms * 1000ull) {
@@ -254,6 +280,7 @@ template <class Bus> class Bluetooth {
                 if (!link_.running()) return -1;
                 bus_.ms(1u);
             } else if (!reader_.feed({buffer_, n}, on_answer, &wanted)) {
+                show("sends no packet", {buffer_, n});
                 return -1;
             }
         }
@@ -266,7 +293,8 @@ template <class Bus> class Bluetooth {
     PacketReader reader_;
     Deliver deliver_ = nullptr;
     void *context_ = nullptr;
-    bool running_ = false, address_open_ = false;
+    bool running_ = false, address_open_ = false, address_sent_ = false;
+    unsigned copies_ = 1u;
     uint8_t buffer_[kReadBytes];
 };
 

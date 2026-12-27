@@ -69,6 +69,7 @@ struct Peer {
     uint16_t vht_receive, vht_send, vht_basic;
     uint8_t erp;
     Wmm wmm;
+    uint32_t offered[8]; /* a bit for the number of each element */
 };
 
 /* The width that the operation elements describe, if it is consistent; else what remains. */
@@ -126,6 +127,7 @@ inline void read_elements(ByteView all, Peer &p, uint8_t band) noexcept {
         if (e.count > all.count) break;
         const uint8_t *const v = e.bytes + 2;
         const uint32_t n = e.bytes[1];
+        p.offered[e.bytes[0] / 32u] |= 1u << e.bytes[0] % 32u;
         switch (e.bytes[0]) {
         case 1u:
         case 50u:
