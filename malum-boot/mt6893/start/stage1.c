@@ -248,7 +248,8 @@ void stage1_main(uint64_t base, uint64_t fdt) {
     wdt(0x04, (31 * 64) << 5 | 8); kick(); wdt(0x00, 0x22000035);
     clean(NOTE_PA, NOTE_SIZE);
     const int died = bits_set(REG64(NOTE_PA) ^ NOTE_MAGIC) <= 4 && bits_set(REG64(NOTE_PA + 8) ^ NOTE_RUNS) <= 4;
-    for (uint32_t i = 0; i < NOTE_SIZE; i += 8) REG64(NOTE_PA + i) = 0;
+    if (!died || REG64(NOTE_PA + 16) > NOTE_SIZE - NOTE_TEXT)   /* else go on behind the text of the start that hung */
+        for (uint32_t i = 0; i < NOTE_SIZE; i += 8) REG64(NOTE_PA + i) = 0;
     REG64(NOTE_PA) = NOTE_MAGIC;
     REG64(NOTE_PA + 8) = NOTE_RUNS;
     puts_("[stage1] at "); hex(base); puts_(" tree "); hex(fdt); puts_(" watchdog "); hex(wdt_mode); put(' '); hex(wdt_length); put('\n');
