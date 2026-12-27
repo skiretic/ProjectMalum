@@ -35,6 +35,8 @@
 #define RL_FULL_COPIES 0x130    /* number, time in all, longest time */
 #define RL_CELL_COPIES 0x148    /* the same for single characters */
 #define RL_SCROLLS 0x160        /* number, time in all, without the copy */
+#define RL_END 0x178        /* RL_END_GOOD once macOS has stopped its devices for an orderly restart or halt */
+#define RL_END_GOOD 0x444e454433393836ULL
 #define RL_TEXT 0x180
 #define RL_TAIL 0x4000
 #define RL_TEST_HANG 1

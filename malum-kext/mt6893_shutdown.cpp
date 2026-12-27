@@ -9,6 +9,7 @@
 
 #include <stdint.h>
 
+#include "../malum-boot/mt6893/ramlog.h"
 #include "malum_platform.hpp"
 #include "mt6893_i2c.hpp"
 #include "mt6893_safety.hpp"
@@ -59,6 +60,15 @@ uint64_t g_deadline_us = 0u;
 uint64_t g_step_us = 0u; /* when the last step of stop_devices() began */
 bool g_asked = false, g_stopping = false, g_stopped = false;
 
+constexpr uint64_t kLogPhys = 0x2000E0000ULL; /* pack.py LOG_PA */
+constexpr uint64_t kLogMagic = 0x474F4C3339383654ULL;
+
+/* For whoever starts the next system (start/store.h): this one came to a good end. Memory survives a restart. */
+void mark_good_end() noexcept {
+    MmioRegion log;
+    if (log.map(kLogPhys, 0x1000u) && log.rd64(RL_MAGIC) == kLogMagic) log.wr64(RL_END, RL_END_GOOD);
+}
+
 /* The deadline passed while the orderly stop was in stop_devices(): let it go on for as long as it gets anywhere. The other
  * thread cuts the power itself when it is done. */
 void wait_for_the_other() noexcept {
@@ -104,6 +114,8 @@ void stop_devices() noexcept {
          card ? "idle" : "NOT IDLE", ufs ? "idle" : "NOT IDLE", usb ? "stopped" : "NOT STOPPED",
          gpu ? "stopped" : "NOT STOPPED", amplifiers ? "off" : "NOT CONFIRMED OFF", touch ? "stopped" : "NOT STOPPED",
          (now_usec() - start) / 1000u);
+    /* Not after an emergency: a cable starts the device again, and macOS should not come back by itself then. */
+    if (card && ufs && !__atomic_load_n(&g_asked, __ATOMIC_ACQUIRE)) mark_good_end();
     kpi_IOSleep(kConsoleMs);
     __atomic_store_n(&g_stopped, true, __ATOMIC_RELEASE);
 }

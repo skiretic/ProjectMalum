@@ -220,13 +220,14 @@ void ldo_apply(uint8_t r, uint8_t v) {
     }
 }
 
+bool g_cold_bus; /* never used by Linux: the timing is the first stage's */
 void i2c_start() {
     using namespace power;
     const uint64_t dma = kI2c5DmaPhys, i2c = kI2c5Phys;
     CHECK(mux_open(kMuxI2c) && g_i2c_input == selected(kMuxI2c));
     CHECK(!gated(kGateI2c5.status, kGateI2c5.bit) && !gated(kGateApDma.status, kGateApDma.bit));
-    CHECK(g_plain[i2c + 0x20u] == 0x1234u &&
-          g_plain[i2c + 0x2Cu] == 0x77u); /* Linux's timing survives resets */
+    CHECK(g_plain[i2c + 0x20u] == (g_cold_bus ? 0x1Bu : 0x1234u) &&
+          g_plain[i2c + 0x2Cu] == (g_cold_bus ? 0x23u : 0x77u)); /* the timing survives resets */
     CHECK(g_plain[dma + 0x08u] == 1u);
     CHECK(malum::mt6893_i2c::g_state.bus[1].taken == 1u); /* the USB port's driver uses the bus, too */
     ++g_i2c_transfers;
@@ -719,6 +720,18 @@ bool outside_unchanged(const std::vector<uint8_t> &before) {
 void malum::test_cache_clean(void *va, size_t len) noexcept {
     model::cache_clean(va, len);
 }
+
+/* The first stage's use of the driver (malum-boot/mt6893/start): with the bootloader's leftovers instead of Linux's. */
+#include "../malum-boot/mt6893/start/bare.h"
+#include "../malum-boot/mt6893/start/store.h"
+#define g_descriptors (*reinterpret_cast<msdc::DescriptorSet *>(&model::g_ram[0x8000]))
+namespace {
+uint64_t dma_address(const void *at) noexcept {
+    return model::kRam + static_cast<uint64_t>(static_cast<const uint8_t *>(at) - model::g_ram);
+}
+} // namespace
+static uint8_t *const g_bounce = &model::g_ram[0x10000];
+#include "../malum-boot/mt6893/start/card.inc"
 
 /* Kernel functions */
 extern "C" {
@@ -1856,7 +1869,64 @@ void test_quiesce() {
     }
 }
 
+/* As the bootloader leaves it: the bus was never used, its supplies are off, the card's PLL and clocks too. */
+void test_first_stage() {
+    const auto start = [] {
+        model::reset();
+        model::g_ram_used = 0x20000u; /* the bus's buffer comes after the first stage's own */
+        for (const uint32_t reg : {0x20u, 0x28u, 0x2Cu, 0x3Cu})
+            model::g_plain[power::kI2c5Phys + reg] = 0u;
+        model::g_cold_bus = true;
+    };
+    uint8_t *const big = &model::g_ram[0x40000];
+    start();
+    CHECK(card_start() == model::kCardBlocks && model::g_card.high_speed && model::g_card.width == 4u);
+    CHECK(card_read(nullptr, 7000u, 100u, big) == 0); /* straight into place */
+    CHECK(std::memcmp(big, &model::g_media[7000u * 512u], 100u * 512u) == 0 && big[100u * 512u] == 0u);
+    std::vector<uint8_t> odd(300u * 512u + 1u);
+    uint8_t *const to = odd.data() + ((reinterpret_cast<uintptr_t>(odd.data()) & 63u) == 0u ? 1 : 0);
+    CHECK(card_read(nullptr, 5u, 300u, to) == 0 &&
+          std::memcmp(to, &model::g_media[5u * 512u], 300u * 512u) == 0);
+    CHECK(card_read(nullptr, model::kCardBlocks - 1u, 2u, to) != 0 && card_read(nullptr, ~0ULL, 1u, to) != 0);
+    CHECK(model::g_write_commands == 0u);
+
+    /* Only the two places of the state, and only one block. */
+    const std::vector<uint8_t> before = model::g_media;
+    const std::vector<uint8_t> state(512u, 0xA5u);
+    CHECK(card_write_state(33u, 0u, state.data()) != 0 && card_write_state(8192u, 9u, state.data()) != 0);
+    CHECK(model::g_write_commands == 0u);
+    model::g_may_write = true;
+    model::g_may_first = model::g_may_last = 8192u + STORE_STATE_AT(1u);
+    CHECK(card_write_state(8192u, STORE_STATE_AT(1u), state.data()) == 0 && model::g_write_commands == 1u);
+    CHECK(!msdc::g_ctl.window.open && !msdc::transfer_blocks(8192u, 1u, true));
+    CHECK(std::memcmp(&model::g_media[model::g_may_first * 512u], state.data(), 512u) == 0);
+    std::memcpy(&model::g_media[model::g_may_first * 512u], &before[model::g_may_first * 512u], 512u);
+    CHECK(model::g_media == before);
+
+    /* A read that fails once is repeated by the driver, one that keeps failing is reported. */
+    model::g_fail_events = msdc::kIntDataCrc;
+    model::g_fail_data = 1u;
+    CHECK(card_read(nullptr, 64u, 8u, big) == 0 &&
+          std::memcmp(big, &model::g_media[64u * 512u], 8u * 512u) == 0);
+    model::g_fail_data = 1000u;
+    CHECK(card_read(nullptr, 64u, 8u, big) != 0);
+    model::g_fail_data = 0u;
+    card_stop();
+    CHECK((model::reg(msdc::kRegCfg) & msdc::kCfgClockOn) == 0u);
+
+    start();
+    model::g_card.present = false;
+    CHECK(card_start() == 0u);
+    card_stop();
+    start();
+    model::g_i2c_errors = 1000u;
+    CHECK(card_start() == 0u);
+    card_stop();
+    model::g_cold_bus = false;
+}
+
 int main() {
+    test_first_stage();
     test_quiesce();
     test_start_and_read();
     test_requests_are_checked();

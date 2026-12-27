@@ -598,6 +598,9 @@ static void without_linux() {
     CHECK(!model::run(2u) && model::duty() == 255u);
     CHECK(logged("fuse values from the bootloader: ok") && logged("sensors set up: 7 of 7 controllers, 0 sensors") &&
           logged("I2C3 set up for 100 kHz: ok") && logged("second charger: off"));
+    CHECK(logged("I2C5 set up for 400 kHz: ok") && model::reg(0x11F00020u) == 0x1Bu &&
+          model::reg(0x11F00028u) == 0x1201u && model::reg(0x11F0002Cu) == 0x23u &&
+          model::reg(0x11F0003Cu) == 0x100Au && logged("I2C7 set up for 100 kHz: ok"));
     for (uint32_t i = 0u; i < 0x400u; i += 4u) /* taken */
         CHECK(model::reg(page + i) == 0u);
     CHECK(model::reg(model::kGpio + 0x440u) == 0x11000011u && model::reg(0x11EA0050u) == 1u &&
@@ -753,6 +756,24 @@ static void two_stops() {
     CHECK(wait_s(4u, 100u) == 20u && !mt6893_shutdown::g_stopped);
 }
 
+/* Only an orderly end with idle storage says so in the log's page. */
+static void good_end() {
+    const auto marked = [](bool idle, bool emergency, uint64_t magic) {
+        model::reset();
+        model::set_log64(RL_MAGIC, magic);
+        model::set_log64(RL_END, 0u);
+        model::g_idle_storage = idle;
+        mt6893_shutdown::g_asked = emergency;
+        mt6893_shutdown::stop_devices();
+        return model::log64(RL_END);
+    };
+    constexpr uint64_t magic = 0x474F4C3339383654ULL;
+    CHECK(marked(true, false, magic) == RL_END_GOOD);
+    CHECK(marked(false, false, magic) == 0u);
+    CHECK(marked(true, true, magic) == 0u);
+    CHECK(marked(true, false, 0u) == 0u);
+}
+
 static void amplifiers() {
     model::reset();
     model::g_stuck_amplifier = true;
@@ -856,6 +877,7 @@ int main() {
     without_linux();
     faults();
     two_stops();
+    good_end();
     amplifiers();
     arguments();
     gpu_supply();
