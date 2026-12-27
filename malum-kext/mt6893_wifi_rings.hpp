@@ -97,8 +97,8 @@ template <class Bus> class Rings {
         bus_.wr(kDma1 + kDmaInterruptEnable, interrupts ? kInterrupts1 : 0u);
         for (const uint32_t dma : kDmaEngines) {
             change(bus_, dma + kDmaControl, kTxOn | kRxOn, kTxOn | kRxOn);
-            bus_.log("DMA %u: control %#x with our rings\n", dma == kDma0 ? 0u : 1u,
-                     bus_.rd(dma + kDmaControl));
+            MT6893_RADIO_LOG(bus_, "DMA %u: control %#x with our rings\n", dma == kDma0 ? 0u : 1u,
+                             bus_.rd(dma + kDmaControl));
         }
         change(bus_, kRingsAlive, bit(1), bit(1));
         running_ = true;
@@ -196,7 +196,7 @@ template <class Bus> class Rings {
         if (idle)
             reset_indices();
         else
-            bus_.log("the DMA does not stop\n");
+            MT6893_RADIO_LOG(bus_, "the DMA does not stop\n");
         return idle;
     }
 

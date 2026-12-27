@@ -99,10 +99,7 @@ class KernelBus {
             __asm__ volatile("dc civac, %0" ::"r"(p) : "memory");
         platform::dsb_sy();
     }
-    template <class... A> void log(const char *format, A... a) noexcept {
-        klog("[MT6893-CONNSYS] ");
-        klog(format, a...);
-    }
+    template <class... A> void log(const char *format, A... a) noexcept { klog(format, a...); }
 
   private:
     volatile uint32_t *find(uint32_t at, uint32_t bytes) noexcept {

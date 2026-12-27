@@ -15,6 +15,9 @@
 
 #include "mt6893_connsys_regs.hpp"
 
+/* One call for each line: other threads print too. */
+#define MT6893_RADIO_LOG(bus, format, ...) (bus).log("[MT6893-CONNSYS] " format __VA_OPT__(, ) __VA_ARGS__)
+
 namespace malum::mt6893_connsys {
 
 struct BusState {
@@ -54,15 +57,16 @@ template <class Bus> class Subsystem {
     bool look() noexcept {
         const BusState s = read_bus_state(bus_);
         const bool on = s.on();
-        bus_.log("power %#x bus %#x %#x clock %#x rails %#x: %s\n", s.power, s.rx, s.tx, s.clock, s.rails,
-                 on ? "on" : "off or closed");
+        MT6893_RADIO_LOG(bus_, "power %#x bus %#x %#x clock %#x rails %#x: %s\n", s.power, s.rx, s.tx,
+                         s.clock, s.rails, on ? "on" : "off or closed");
         if (!on) return false;
         /* Reads only. The firmware may be asleep; these registers answer anyway. */
         const uint32_t ready = bus_.rd(kWifiReady), own = bus_.rd(kWifiOwn);
-        bus_.log("host csr: state %#x sleep %#x mcu %#x, Wi-Fi firmware %s (%#x), owner %s (%#x)\n",
-                 bus_.rd(kHostStatus), bus_.rd(kSleepStatus), bus_.rd(kMcuState),
-                 (ready & 3u) == 3u ? "runs" : "does not run", ready,
-                 (own & bit(2)) != 0u ? "firmware" : "driver", own);
+        MT6893_RADIO_LOG(bus_,
+                         "host csr: state %#x sleep %#x mcu %#x, Wi-Fi firmware %s (%#x), owner %s (%#x)\n",
+                         bus_.rd(kHostStatus), bus_.rd(kSleepStatus), bus_.rd(kMcuState),
+                         (ready & 3u) == 3u ? "runs" : "does not run", ready,
+                         (own & bit(2)) != 0u ? "firmware" : "driver", own);
         firmware_ready_ = ready != kDeadRead && (ready & 3u) == 3u;
         return true;
     }
@@ -73,7 +77,7 @@ template <class Bus> class Subsystem {
         const bool awake = poll(bus_, 10u, 1000u, [&] { return (bus_.rd(kSleepStatus) & bit(5)) == 0u; });
         const uint32_t id = awake ? bus_.rd(kInfraId) : 0u;
         if (id == kInfraIdValue) return true;
-        bus_.log("%s: id %#x\n", awake ? "unknown subsystem" : "does not wake up", id);
+        MT6893_RADIO_LOG(bus_, "%s: id %#x\n", awake ? "unknown subsystem" : "does not wake up", id);
         release_wake();
         return false;
     }
@@ -87,7 +91,7 @@ template <class Bus> class Subsystem {
                 return v != kDeadRead && (v & bit(2)) == 0u;
             }))
             return true;
-        bus_.log("the firmware does not give up the chip\n");
+        MT6893_RADIO_LOG(bus_, "the firmware does not give up the chip\n");
         return false;
     }
 
@@ -98,15 +102,15 @@ template <class Bus> class Subsystem {
             const uint32_t before = bus_.rd(dma + kDmaInterruptEnable);
             bus_.wr(dma + kDmaInterruptEnable, 0u);
             const uint32_t after = bus_.rd(dma + kDmaInterruptEnable);
-            bus_.log("DMA %u: interrupts %#x -> %#x\n", dma == kDma0 ? 0u : 1u, before, after);
+            MT6893_RADIO_LOG(bus_, "DMA %u: interrupts %#x -> %#x\n", dma == kDma0 ? 0u : 1u, before, after);
             if (after != 0u) bus_.wr(dma + kDmaInterruptClear, 0xFFFFFFFFu);
         }
         for (const uint32_t dma : kDmaEngines) {
             const uint32_t before = bus_.rd(dma + kDmaControl);
             change(bus_, dma + kDmaControl, kTxOn | kRxOn, 0u);
             const bool ok = wait_idle(dma);
-            bus_.log("DMA %u: control %#x -> %#x, %s\n", dma == kDma0 ? 0u : 1u, before,
-                     bus_.rd(dma + kDmaControl), ok ? "idle" : "STILL BUSY");
+            MT6893_RADIO_LOG(bus_, "DMA %u: control %#x -> %#x, %s\n", dma == kDma0 ? 0u : 1u, before,
+                             bus_.rd(dma + kDmaControl), ok ? "idle" : "STILL BUSY");
             idle = idle && ok;
         }
         return idle;

@@ -60,10 +60,10 @@ template <class Bus> class Takeover {
             chip_.release_wake();
             return false;
         }
-        bus_.log("the driver owns the chip\n");
+        MT6893_RADIO_LOG(bus_, "the driver owns the chip\n");
         bool ok = chip_.stop_dma();
         if (ok && depth >= Depth::Ask) ok = talk(depth);
-        bus_.log("end: %s\n", ok ? "PASSED" : "FAILED");
+        MT6893_RADIO_LOG(bus_, "end: %s\n", ok ? "PASSED" : "FAILED");
         return ok; /* still owned and awake: the firmware must not start anything again */
     }
 
@@ -72,7 +72,7 @@ template <class Bus> class Takeover {
   private:
     bool talk(Depth depth) noexcept {
         if (!chip_.firmware_ready()) {
-            bus_.log("no running firmware to talk to\n");
+            MT6893_RADIO_LOG(bus_, "no running firmware to talk to\n");
             return false;
         }
         if (!memory_works()) return false;
@@ -81,17 +81,18 @@ template <class Bus> class Takeover {
         bool ok = mcu_.rings().start(false) && ask_capability();
         if (ok && depth >= Depth::Scan) ok = scan();
         const ReceiveCounts &c = mcu_.counts();
-        bus_.log("received: %u events, %u frames, %u sent reports, %u other, %u bad, %u dropped%s\n",
-                 c.events, c.frames, c.sent, c.other, c.bad, mcu_.rings().rx_dropped(),
-                 heard_.assert_seen ? "; THE FIRMWARE REPORTED A CRASH" : "");
+        MT6893_RADIO_LOG(bus_,
+                         "received: %u events, %u frames, %u sent reports, %u other, %u bad, %u dropped%s\n",
+                         c.events, c.frames, c.sent, c.other, c.bad, mcu_.rings().rx_dropped(),
+                         heard_.assert_seen ? "; THE FIRMWARE REPORTED A CRASH" : "");
         const bool stopped = mcu_.rings().stop();
-        bus_.log("DMA with our rings: %s\n", stopped ? "stopped" : "STILL BUSY");
+        MT6893_RADIO_LOG(bus_, "DMA with our rings: %s\n", stopped ? "stopped" : "STILL BUSY");
         return ok && stopped && !heard_.assert_seen;
     }
 
     /* A write to protected memory may also reset the machine: the line before tells where it was. */
     bool memory_works() noexcept {
-        bus_.log("writing a word to %#x\n", kProbeWord);
+        MT6893_RADIO_LOG(bus_, "writing a word to %#x\n", kProbeWord);
         const uint32_t patterns[2] = {0x5AA5C33Cu, 0u};
         for (const uint32_t want : patterns) {
             uint32_t got = ~want;
@@ -99,11 +100,11 @@ template <class Bus> class Takeover {
             bus_.barrier();
             bus_.from_memory(&got, kProbeWord, 4u);
             if (got != want) {
-                bus_.log("DMA memory: wrote %#x, read %#x\n", want, got);
+                MT6893_RADIO_LOG(bus_, "DMA memory: wrote %#x, read %#x\n", want, got);
                 return false;
             }
         }
-        bus_.log("DMA memory can be written\n");
+        MT6893_RADIO_LOG(bus_, "DMA memory can be written\n");
         return true;
     }
 
@@ -113,19 +114,22 @@ template <class Bus> class Takeover {
             quiet = mcu_.service(32u) == 0u ? quiet + 1u : 0u;
             bus_.ms(1u);
         }
-        bus_.log("left over from Linux: %u events, %u frames\n", mcu_.counts().events, mcu_.counts().frames);
+        MT6893_RADIO_LOG(bus_, "left over from Linux: %u events, %u frames\n", mcu_.counts().events,
+                         mcu_.counts().frames);
         const int32_t bytes = mcu_.ask(Command::Capability, false, {nullptr, 0u}, EventId::Capability,
                                        answer_, sizeof(answer_));
         if (bytes < 0) return false;
         if (!decode_capability({answer_, static_cast<uint32_t>(bytes)}, able_)) {
-            bus_.log("capability: %d bytes that make no sense\n", bytes);
+            MT6893_RADIO_LOG(bus_, "capability: %d bytes that make no sense\n", bytes);
             return false;
         }
-        bus_.log("capability: chip %#x eco %u, radio %#x, firmware %#x build %#x, %u streams, width %u, "
-                 "11n %u 11ac %u 11ax %u, 5 GHz %u, %u table entries, address %s\n",
-                 able_.chip, able_.eco, able_.radio_chip, able_.firmware, able_.build, able_.streams,
-                 able_.width, able_.ht, able_.vht, able_.he, able_.band5, able_.table_entries,
-                 able_.has_address ? "present" : "missing");
+        MT6893_RADIO_LOG(
+            bus_,
+            "capability: chip %#x eco %u, radio %#x, firmware %#x build %#x, %u streams, width %u, "
+            "11n %u 11ac %u 11ax %u, 5 GHz %u, %u table entries, address %s\n",
+            able_.chip, able_.eco, able_.radio_chip, able_.firmware, able_.build, able_.streams, able_.width,
+            able_.ht, able_.vht, able_.he, able_.band5, able_.table_entries,
+            able_.has_address ? "present" : "missing");
         return able_.has_address;
     }
 
@@ -157,8 +161,9 @@ template <class Bus> class Takeover {
         }
         (void)set_active(false);
         bus_.ms(20u);
-        bus_.log("passive scan: %s after %u ms, %u beacons from %u access points\n", done ? "done" : "NO END",
-                 static_cast<unsigned>(took / 1000u), heard_.beacons, heard_.count);
+        MT6893_RADIO_LOG(bus_, "passive scan: %s after %u ms, %u beacons from %u access points\n",
+                         done ? "done" : "NO END", static_cast<unsigned>(took / 1000u), heard_.beacons,
+                         heard_.count);
         report_channels();
         return done && heard_.count != 0u;
     }
@@ -173,7 +178,9 @@ template <class Bus> class Takeover {
                 ++n;
                 if (network.dbm != 0 && network.dbm > best) best = network.dbm;
             }
-            if (n != 0u) bus_.log("channel %u: %u access points, best signal %d dBm\n", channel, n, best);
+            if (n != 0u)
+                MT6893_RADIO_LOG(bus_, "channel %u: %u access points, best signal %d dBm\n", channel, n,
+                                 best);
         }
     }
 

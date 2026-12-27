@@ -39,7 +39,7 @@ template <class Bus> class Mcu {
     int32_t ask(Command id, bool set, Bytes payload, EventId answer, uint8_t *to, uint32_t space) noexcept {
         uint8_t sequence = 0u;
         if (!send(id, set, payload, &sequence)) {
-            bus_.log("command %#x not sent\n", static_cast<unsigned>(id));
+            MT6893_RADIO_LOG(bus_, "command %#x not sent\n", static_cast<unsigned>(id));
             return -1;
         }
         wanted_ = {true, false, static_cast<uint8_t>(answer), sequence, to, space, 0u};
@@ -49,8 +49,8 @@ template <class Bus> class Mcu {
         wanted_.waiting = false;
         if (wanted_.got) return static_cast<int32_t>(wanted_.count);
         (void)rings_.reap(TxRing::Commands);
-        bus_.log("command %#x: no answer in %u ms; the chip %s it\n", static_cast<unsigned>(id), kAnswerMs,
-                 rings_.tx_pending(TxRing::Commands) == 0u ? "fetched" : "did not fetch");
+        MT6893_RADIO_LOG(bus_, "command %#x: no answer in %u ms; the chip %s it\n", static_cast<unsigned>(id),
+                         kAnswerMs, rings_.tx_pending(TxRing::Commands) == 0u ? "fetched" : "did not fetch");
         return -1;
     }
 
