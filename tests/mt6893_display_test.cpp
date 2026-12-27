@@ -359,6 +359,10 @@ void test_scanout() {
     (void)frame(false);
     CHECK(m.scan() == shown);
 
+    s.flip(kConsoleBuffer);
+    (void)frame(true);
+    CHECK(m.r[kOvl0_2l + ovl_address(0u)] == kBase + kConsoleAt && s.free_buffer() == 0);
+
     m.r[kRdma0 + kRdmaIntStatus] = kUnderflow;
     CHECK(!s.frame_ended() && s.underflows == 1u);
 }

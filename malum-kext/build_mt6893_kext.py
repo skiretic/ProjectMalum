@@ -51,6 +51,7 @@ SOURCES = (
     ("mt6893_usb.cpp", "-Oz"),
     ("mt6893_usb_dma.cpp", "-O2"),
     ("mt6893_display.cpp", "-O2"),
+    ("mt6893_display_check.cpp", "-Oz"),
     ("mt6893_iomfb.cpp", "-Oz"),
     ("mt6893_accel.cpp", "-Oz"),
     ("../malum-boot/mt6893/rotate.c", "-O2"),  # also in the kernel's text console

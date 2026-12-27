@@ -25,8 +25,9 @@ inline constexpr uint32_t kRefreshMilliHz = 60088u; /* 74.927 MHz / (901 x 1384)
 /* The bootloader's three framebuffers. macOS's text console is in the middle one and stays there. */
 inline constexpr uint32_t kBuffers = 2u;
 inline constexpr uint32_t kBufferStep = 0x3F0000u;
-inline constexpr uint32_t kBufferAt[kBuffers] = {0u, 2u * kBufferStep};
 inline constexpr uint32_t kConsoleAt = kBufferStep;
+inline constexpr uint32_t kBufferAt[kBuffers + 1u] = {0u, 2u * kBufferStep, kConsoleAt};
+inline constexpr int32_t kConsoleBuffer = kBuffers; /* flip() to it brings the text back */
 inline constexpr uint32_t kFrameBytes = kPanelPitch * kPanelHeight;
 /* Cursor pictures lie behind the pixels of each framebuffer. */
 inline constexpr uint32_t kCursorSide = 160u, kCursorPitch = kCursorSide * 4u, kCursorBanks = 3u;
@@ -244,7 +245,7 @@ template <typename Regs> struct Scanout {
         if (next >= 0) return -1;
         return front == 0 ? 1 : 0;
     }
-    void flip(int32_t buffer) noexcept { next = buffer; }
+    void flip(int32_t buffer) noexcept { next = buffer; } /* one that free_buffer() gave, or kConsoleBuffer */
 
     /* A bank that nothing reads. Of three, one is on screen and one may be waiting. */
     uint32_t free_bank() const noexcept {

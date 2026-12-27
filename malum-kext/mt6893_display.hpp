@@ -28,6 +28,7 @@ using ShownFn = void (*)(const Shown &);
 
 struct Statistics {
     uint64_t frames, flips, underflows, pictures, pixels_turned, cursor_moves, cursor_shapes, late_flips;
+    uint64_t same, compare_us, turn_us;
     bool interrupt;
 };
 
@@ -44,6 +45,10 @@ void hide_cursor(const Shown &swap) noexcept;
 void nothing_new(const Shown &swap) noexcept;
 void set_power(bool on) noexcept;
 Statistics statistics() noexcept;
+/* The text console again, until the next picture. */
+void show_console() noexcept;
+/* malum_display_test=SECONDS: mt6893_display_check.cpp */
+void start_check() noexcept;
 IOService *provider() noexcept;
 
 } // namespace malum::mt6893_display

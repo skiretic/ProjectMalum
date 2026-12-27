@@ -513,7 +513,14 @@ void set_power(bool on) noexcept {
 Statistics statistics() noexcept {
     Guard guard;
     return {g_scanout.frames, g_scanout.flips, g_scanout.underflows, g.pictures, g.pixels,
-            g.moves, g.shapes, g.late, g.interrupt};
+            g.moves, g.shapes, g.late, g.same, g.compare_us, g.turn_us, g.interrupt};
+}
+
+void show_console() noexcept {
+    if (!g.started) return;
+    Guard guard;
+    g_scanout.cursor_next.visible = false;
+    if (g_scanout.next < 0) g_scanout.flip(kConsoleBuffer);
 }
 
 } // namespace malum::mt6893_display
