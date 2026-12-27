@@ -5,6 +5,9 @@ audio libraries that hold the 24 MHz timer as numbers. Three forms, made by the 
   ticks * 125 / 3      mov wR, #125; mul and umulh with xR; mov w2, #3; mov x3, #0; bl __udivti3
   nanoseconds * 3/125  mov wR, #3; umulh x1 with xR; add x0, xN, xN, lsl #1; mov w2, #125; mov x3, #0; bl __udivti3
   24000000             mov wR, #0x3600; movk wR, #0x16e, lsl #16; add or umull with it
+  2400000              the same, 100 ms, only as "now + 100 ms"
+  1200, 1200000        50 us and 50 ms, the limits of a real-time thread's computing time: mov wR, #1200; cmp wN, #1200; csel;
+                       mov wR, #0x4f80; movk wR, #0x12, lsl #16
 
 It stops at a place that looks like one of the first two and is not understood, or whose constant is used otherwise first."""
 from __future__ import annotations
@@ -20,7 +23,9 @@ from find_clock_constants import PAGE, page_hash
 # AudioServerDriverTransports_IOA2 has the second form too, with the registers in another order. It is not covered.
 LIBRARIES = ("AVFAudio", "AudioDSPGraph", "AudioSession", "AudioSessionServer", "AudioToolbox", "AudioToolboxCore", "CoreAudio",
              "CoreMIDI", "PHASE")
-NUMERATOR, DENOMINATOR, HZ_LOW, HZ_HIGH, TRIPLE_X8, TRIPLE_X9 = range(6)  # code_change in mt6893_clock24.hpp
+# code_change in mt6893_clock24.hpp
+(NUMERATOR, DENOMINATOR, HZ_LOW, HZ_HIGH, TRIPLE_X8, TRIPLE_X9, LEAST_MOV, LEAST_CMP, MOST_LOW, MOST_HIGH, TENTH_LOW,
+ TENTH_HIGH) = range(12)
 MOVZ, X3_ZERO = 0x52800000, 0xD2800003
 CPU_ARM64, ARM64E = 0x0100000C, 2
 
@@ -95,6 +100,15 @@ def changes(text: array) -> dict[int, int]:
             use = first_use(text, i + 1, register)
             if use is not None and use & 0xFFE0FC00 in (0x8B000000, 0x9BA07C00):
                 found[i], found[i + 1] = HZ_LOW, HZ_HIGH
+        if text[i] == MOVZ | 0x9F00 << 5 | register and text[i + 1] == 0x72A00000 | 0x24 << 5 | register:
+            use = first_use(text, i + 1, register)
+            if use is not None and use & 0xFFE0FC00 == 0x8B000000:
+                found[i], found[i + 1] = TENTH_LOW, TENTH_HIGH
+        if (text[i] == MOVZ | 1200 << 5 | register and text[i + 1] & 0xFFFFFC1F == 0x7100001F | 1200 << 10
+                and i + 5 <= len(text) and text[i + 3] & ~31 == MOVZ | 0x4F80 << 5
+                and text[i + 4] == 0x72A00000 | 0x12 << 5 | text[i + 3] & 31):
+            found.update(zip(range(i, i + 5), (LEAST_MOV, LEAST_CMP, None, MOST_LOW, MOST_HIGH), strict=True))
+            del found[i + 2]
     return found
 
 

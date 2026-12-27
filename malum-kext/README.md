@@ -307,7 +307,7 @@ the kext replaces the doubles 24000000.0 and 1/24000000.0 in nine pages, in memo
 they are. A page is only touched if its place and its whole content are those of macOS 27.3.1 (26C91); `find_clock_constants.py` makes the table
 for another version. Tried in QEMU with the simulated device: at 13 MHz recordings of 2 seconds had 4 to 10 gaps without it, and 0 to 2 with it.
 The same option corrects the instructions in those libraries, in AudioSession and CoreMIDI, and in `audiomxd` and `systemsoundserverd`
-that have the ratio 125/3 or the number 24000000 as numbers: 113 places in 54 pages, listed in `mt6893_clock24_code.hpp`, which `find_clock_code.py`
+that have the ratio 125/3 or times in ticks (1 s, 100 ms, and 50 us and 50 ms as limits of real-time threads) as numbers: 119 places in 58 pages, listed in `mt6893_clock24_code.hpp`, which `find_clock_code.py`
 writes. Among them is where CoreAudio's thread waits for its next buffer. At 13 MHz such a time is 1.85 times too short in nanoseconds
 without it. Not covered: AudioServerDriverTransports_IOA2, the checks of Audio Units, MediaToolbox, haptics of game controllers and external display
 synchronisation. The kernel's limits for real-time threads are widened too, by the audio driver, because

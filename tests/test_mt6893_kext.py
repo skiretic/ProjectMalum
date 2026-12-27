@@ -102,6 +102,11 @@ class TestMt6893Kext(unittest.TestCase):
         found = code.changes(array("I", [nop] * 9 + to_ns + [nop] * 9 + to_ticks + [nop] * 9 + second))
         self.assertEqual(found, {9: code.NUMERATOR, 13: code.DENOMINATOR, 25: code.DENOMINATOR, 27: code.TRIPLE_X8,
                                  28: code.NUMERATOR, 40: code.HZ_LOW, 41: code.HZ_HIGH})
+        # mov w9, #1200; cmp w8, #1200; csel; mov w9, #1200000; and w24 = 2400000, a call, add x1, x0, x24
+        found = code.changes(array("I", [0x52809609, 0x7112C11F, 0x1A898108, 0x5289F009, 0x72A00249, nop, 0x5293E018, 0x72A00498,
+                                         call, 0x8B180001]))
+        self.assertEqual(found, {0: code.LEAST_MOV, 1: code.LEAST_CMP, 3: code.MOST_LOW, 4: code.MOST_HIGH,
+                                 6: code.TENTH_LOW, 7: code.TENTH_HIGH})
         # an argument of 3 for another function, and 24000000 as an argument
         self.assertEqual(code.changes(array("I", [nop] * 9 + [0x52800062, zero, call, 0x5286C004, 0x72A02DC4, call])), {})
         for broken in ([*to_ns[:1], 0x8B080000, *to_ns[1:]],  # add x0, x0, x8: the constant has another use

@@ -129,6 +129,13 @@ enum class code_change : uint8_t {
     hz_high,     /* movk wN, #0x16e, lsl #16 */
     triple_x8,   /* add x0, xN, xN, lsl #1: becomes mul x0, xN, x8, which has the denominator */
     triple_x9,   /* the same with x9 */
+    /* The least and the most computing time of a real-time thread, 50 us and 50 ms. */
+    least_mov,  /* mov wN, #1200 */
+    least_cmp,  /* cmp wN, #1200 */
+    most_low,   /* mov wN, #0x4f80 */
+    most_high,  /* movk wN, #0x12, lsl #16 */
+    tenth_low,  /* a tenth of a second: mov wN, #0x9f00 */
+    tenth_high, /* movk wN, #0x24, lsl #16 */
 };
 
 struct ratio {
@@ -160,6 +167,20 @@ inline constexpr uint32_t new_code(uint32_t old, code_change what, const ratio &
         return number(0x52800000u, kAppleHz & 0xFFFFu, r.hz & 0xFFFFu);
     case code_change::hz_high:
         return number(0x72A00000u, kAppleHz >> 16, r.hz >> 16);
+    case code_change::least_mov:
+        return number(0x52800000u, kAppleHz / 20000u, r.hz / 20000u);
+    case code_change::least_cmp: {
+        const uint32_t base = 0x7100001Fu | (old & 31u << 5), least = r.hz / 20000u;
+        return old == (base | kAppleHz / 20000u << 10) && least < 4096u ? base | least << 10 : 0u;
+    }
+    case code_change::most_low:
+        return number(0x52800000u, kAppleHz / 20u & 0xFFFFu, r.hz / 20u & 0xFFFFu);
+    case code_change::most_high:
+        return number(0x72A00000u, kAppleHz / 20u >> 16, r.hz / 20u >> 16);
+    case code_change::tenth_low:
+        return number(0x52800000u, kAppleHz / 10u & 0xFFFFu, r.hz / 10u & 0xFFFFu);
+    case code_change::tenth_high:
+        return number(0x72A00000u, kAppleHz / 10u >> 16, r.hz / 10u >> 16);
     case code_change::triple_x8:
     case code_change::triple_x9: {
         const uint32_t n = old >> 5 & 31u, factor = what == code_change::triple_x8 ? 8u : 9u;

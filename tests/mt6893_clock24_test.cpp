@@ -100,6 +100,15 @@ static void codes() {
             CHECK((low & 31) == reg && (high & 0xFFE0001F) == (0x72A00000 | reg));
             CHECK((movz_number(low) | (high >> 5 & 0xFFFF) << 16) == hz);
         }
+        const uint32_t cmp = new_code(0x7112C11F, code_change::least_cmp, r); /* cmp w8, #1200 */
+        CHECK((cmp & 0xFFC003FF) == 0x7100011F && (cmp >> 10 & 0xFFF) == hz / 20000);
+        CHECK(movz_number(new_code(0x52809609, code_change::least_mov, r)) == hz / 20000);
+        CHECK(movz_number(new_code(0x5289F009, code_change::most_low, r)) +
+                  ((new_code(0x72A00249, code_change::most_high, r) >> 5 & 0xFFFF) << 16) ==
+              hz / 20);
+        CHECK(movz_number(new_code(0x5293E018, code_change::tenth_low, r)) +
+                  ((new_code(0x72A00498, code_change::tenth_high, r) >> 5 & 0xFFFF) << 16) ==
+              hz / 10);
         CHECK(uint64_t{1000000000} * r.denominator == uint64_t{hz} * r.numerator);
     }
     const ratio r = ratio_of(13000000);
@@ -109,6 +118,9 @@ static void codes() {
           0x9B097D00); /* add x0, x8, x8, lsl #1; mul x0, x8, x9 */
     CHECK(!new_code(0x8B090500, code_change::triple_x9, r) &&
           !new_code(0x8B080501, code_change::triple_x9, r));
+    CHECK(!new_code(0x7112C51F, code_change::least_cmp, r) &&
+          !new_code(0x7112C11F, code_change::least_mov, r));
+    CHECK(!new_code(0x7112C11F, code_change::least_cmp, ratio_of(100000000))); /* 5000 does not fit */
     CHECK(!new_code(0x52800000 | 124 << 5, code_change::numerator, r));
     CHECK(!new_code(0xD2800000 | 3 << 5, code_change::denominator, r));
 
@@ -123,13 +135,23 @@ static void codes() {
     }
     CHECK(first == sizeof(kCodeWords) / sizeof(kCodeWords[0]));
     for (uint16_t entry : kCodeWords)
-        CHECK(entry >> 12 <= static_cast<int>(code_change::triple_x9));
+        CHECK(entry >> 12 <= static_cast<int>(code_change::tenth_high));
 
     /* the right instructions, but not Apple's page */
     const code_page &p = kCodePages[0];
     std::vector<uint64_t> words(kPageBytes / 8, 7);
-    const uint32_t apples[] = {0x52800008 | 125 << 5,   0x52800002 | 3 << 5, 0x52800008 | 0x3600 << 5,
-                               0x72A00008 | 0x16E << 5, 0x8B000400,          0x8B080500};
+    const uint32_t apples[] = {0x52800008 | 125 << 5,
+                               0x52800002 | 3 << 5,
+                               0x52800008 | 0x3600 << 5,
+                               0x72A00008 | 0x16E << 5,
+                               0x8B000400,
+                               0x8B080500,
+                               0x52809609,
+                               0x7112C11F,
+                               0x5289F009,
+                               0x72A00249,
+                               0x5293E018,
+                               0x72A00498};
     for (uint32_t i = 0; i < p.count; ++i)
         reinterpret_cast<uint32_t *>(words.data())[kCodeWords[p.first + i] & 0xFFF] =
             apples[kCodeWords[p.first + i] >> 12];
