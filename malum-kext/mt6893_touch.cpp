@@ -303,7 +303,8 @@ void run(uint32_t quarters, bool log) noexcept {
     constexpr uint32_t kMaxLines = 200u, kListMs = 10000u, kCountMs = 60000u;
     Finger finger(quarters);
     Touch touch = {};
-    TouchReport last = finger.release(); /* nothing is sent before the first touch: it would move a pointer */
+    TouchReport last =
+        finger.release(0u); /* nothing is sent before the first touch: it would move a pointer */
     uint32_t looked = 0u, heard = 0u, errors = 0u, restarts = 0u, lines = 0u, count_at = kCountMs;
     bool listed = !log;
     const uint64_t start = now_usec();
@@ -329,7 +330,7 @@ void run(uint32_t quarters, bool log) noexcept {
         /* The chip should tell when the finger leaves. If it does not, do not leave a button held. */
         const bool lost = errors >= kMaxErrors || (touch.down && now - heard >= kSilentMs);
         if (lost) touch.down = false;
-        const TouchReport report = lost ? finger.release() : finger.update(now, touch);
+        const TouchReport report = lost ? finger.release(now) : finger.update(now, touch);
         const IOReturn result = report == last ? kIOReturnSuccess : mt6893_hid::deliver(g_device, &report);
         if (mt6893_guide::enabled())
             mt6893_guide::touch_report(report.bits, report.x_low | report.x_high << 8,
@@ -339,6 +340,8 @@ void run(uint32_t quarters, bool log) noexcept {
         if (errors >= kMaxErrors) {
             errors = 0u;
             if (restarts++ >= kMaxRestarts || !start_chip()) {
+                last.bits = 0u;
+                (void)mt6893_hid::deliver(g_device, &last);
                 klog("[MT6893-TOUCH] given up after %u bus errors\n", g_counts.bus_errors);
                 return;
             }

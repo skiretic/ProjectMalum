@@ -107,6 +107,7 @@ static void add(Seen &s, const TouchReport &r) {
     s.seconds += (r.bits & ~before & kSecondary) != 0u;
     CHECK((r.bits & (kPressed | kSecondary)) != (kPressed | kSecondary));
     CHECK((r.bits & (kPressed | kSecondary)) == 0u || (r.bits & kInRange) != 0u);
+    CHECK((before & (kPressed | kSecondary)) == 0u || (r.bits & kInRange) != 0u); /* up first, then gone */
     if (s.reports.empty() || !(s.reports.back() == r)) s.reports.push_back(r);
 }
 static Seen play(const std::vector<Vector> &path, uint32_t start_ms = 1000u) {
@@ -132,7 +133,8 @@ static void test_gestures() {
         CHECK(s.presses == 1u && s.seconds == 0u);
         CHECK(s.reports[0] == touch_report(kInRange, {100, 200}, 1u)); /* the pointer is there first */
         CHECK(s.reports[1] == touch_report(kInRange | kPressed, {100, 200}, 1u));
-        CHECK(s.reports.size() == 3u);
+        CHECK(s.reports[2] == touch_report(kInRange, {100, 200}, 1u));
+        CHECK(s.reports.size() == 4u);
     }
     { /* a drag is pressed at its start and ends at its last place */
         std::vector<Vector> path;
@@ -141,7 +143,8 @@ static void test_gestures() {
         const Seen s = play(path);
         CHECK(s.presses == 1u && s.seconds == 0u);
         CHECK(s.reports[1] == touch_report(kInRange | kPressed, {100, 200}, 1u));
-        CHECK(s.reports[s.reports.size() - 2u] == touch_report(kInRange | kPressed, {100, 400}, 1u));
+        CHECK(s.reports[s.reports.size() - 3u] == touch_report(kInRange | kPressed, {100, 400}, 1u));
+        CHECK(s.reports[s.reports.size() - 2u] == touch_report(kInRange, {100, 400}, 1u));
     }
     { /* resting it is one secondary click, and moving on is no drag */
         std::vector<Vector> path(50, Vector{100, 200});
@@ -167,8 +170,12 @@ static void test_gestures() {
     { /* silence: up, without a click */
         Finger f(1u);
         (void)f.update(0u, {true, 1u, {100, 100}});
-        CHECK(f.release().bits == 0u && !f.busy());
+        CHECK(f.release(4u).bits == 0u && !f.busy());
         CHECK(f.update(8u, Touch{}).bits == 0u);
+        (void)f.update(16u, {true, 1u, {100, 100}});
+        CHECK(f.update(24u, {true, 1u, {200, 100}}).bits == (kInRange | kPressed));
+        CHECK(f.release(32u).bits == kInRange && f.update(40u, Touch{}).bits == kInRange);
+        CHECK(f.update(48u, Touch{}).bits == 0u && !f.busy());
     }
 }
 

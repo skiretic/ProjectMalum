@@ -379,7 +379,7 @@ int main() {
         set_up();
         g.fail_at_us = 1000000u, g.fail_count = errors;
         g.frame = [](uint64_t t) { return t >= 3000u && t < 3100u ? finger(5, 5) : kNobody; };
-        CHECK(!touch(4000u) && counts().bus_errors >= 3u && g.reports.size() == 3u);
+        CHECK(!touch(4000u) && counts().bus_errors >= 3u && g.reports.size() == 4u);
         CHECK(errors == 3u ? g.resets == 1u : g.resets >= 2u);
     }
     set_up();
