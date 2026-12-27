@@ -1,4 +1,5 @@
 #include "radio_journal.hpp"
+#include "ufs_journal.hpp"
 
 #include "vma2_kpi.hpp"
 
@@ -89,4 +90,5 @@ void start() noexcept {
 extern "C" void malum_darwin_iolog_tramp(const char *format, const uint64_t *arguments, size_t count) {
     malum_iolog_direct(format, arguments, count);
     malum::radio_journal::note(format, arguments, count);
+    malum::ufs_journal::note(format, arguments, count);
 }

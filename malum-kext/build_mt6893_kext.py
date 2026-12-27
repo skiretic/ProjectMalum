@@ -61,6 +61,7 @@ SOURCES = (
     ("mt6893_msdc.cpp", "-O2"),
     ("mt6893_clock24.cpp", "-Oz"),
     ("mt6893_ufs.cpp", "-O2"),
+    ("mt6893_ufs_journal.cpp", "-Oz"),
     ("mt6893_connsys.cpp", "-Oz"),
     ("mt6893_audio.cpp", "-Oz"),
     ("mt6893_usb.cpp", "-Oz"),

@@ -160,6 +160,7 @@ struct IOMemoryDescriptor {
 
 using namespace malum;
 namespace drv = malum::mt6893_ufs;
+void malum::ufs_journal::start() noexcept {} /* mt6893_ufs_journal.cpp */
 
 static uint64_t get_segment(IOMemoryDescriptor *md, uint64_t at, uint64_t *len, uint32_t) {
     for (auto &p : md->pieces) {
@@ -747,6 +748,9 @@ const std::vector<std::function<void(ufsmodel::Chip &)>> kNoLink = {
         ChipRig r;
         change(r.chip);
         CHECK(r.start(kCold) && r.m.starts == 1 && r.m.gear_changes == 1 && logged("gear 4/4, lanes 2/2"));
+        CHECK(logged("before the resets (enable, status): 0 0") &&
+              logged("after the resets (enable, status): 0 ") &&
+              logged("with the link (enable, status): 0x1 0x10f") && !logged("failed start"));
         CHECK(r.reads(77) && r.reads(65534) && r.m.attr[0xD0A6] == 0xD && r.m.attr[0xD0A1] == 0);
         r.clean();
         ChipRig q; /* not asked for */
@@ -799,7 +803,8 @@ const std::vector<std::function<void(ufsmodel::Chip &)>> kNoLink = {
         ChipRig r;
         r.chip.after_shutdown();
         (low ? r.chip.refuses_reset_low : r.chip.refuses_reset_high) = true;
-        CHECK(!r.start(kCold) && r.m.starts == 0 && r.m.commands == 0 && logged("firmware refused"));
+        CHECK(!r.start(kCold) && r.m.starts == 0 && r.m.commands == 0 && logged("firmware refused") &&
+              !logged("accepted the device's reset") && !logged("after the resets"));
         r.clean();
     }
     { /* the link needs a few tries */
@@ -813,7 +818,8 @@ const std::vector<std::function<void(ufsmodel::Chip &)>> kNoLink = {
         ChipRig r;
         r.chip.after_shutdown();
         r.m.no_link = true;
-        CHECK(!r.start(kCold) && logged("the link does not start") && r.m.starts == 4 && r.m.hce == 0);
+        CHECK(!r.start(kCold) && logged("the link does not start") && r.m.starts == 4 && r.m.hce == 0 &&
+              logged("after the failed start (enable, status): 0x1 "));
         r.clean();
     }
     {

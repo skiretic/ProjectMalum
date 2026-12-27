@@ -44,6 +44,7 @@ struct TestHost {
     uint32_t gear() { return 0; }
     template <class L> bool before_link(L &) { return true; }
     template <class L> void after_link(L &) {}
+    void show(const char *) {}
     void note(const char *t, uint64_t a, uint64_t b) {
         g_log += std::string(t) + " " + std::to_string(a) + " " + std::to_string(b) + "\n";
     }

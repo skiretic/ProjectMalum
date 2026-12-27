@@ -3,6 +3,7 @@
 macOS part against a model of the kernel."""
 from __future__ import annotations
 
+import random
 import subprocess
 import sys
 import tempfile
@@ -11,6 +12,9 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from test_mt6893_kext import KEXT, TestMt6893Kext, mt, pack  # noqa: E402
+
+sys.path.insert(0, str(KEXT.parent / "malum-boot" / "mt6893"))
+import ufs_lines  # noqa: E402
 
 
 class TestUfs(unittest.TestCase):
@@ -21,6 +25,29 @@ class TestUfs(unittest.TestCase):
 
     def test_window(self) -> None:
         self.run_cpp("ufs_window_test.cpp")
+
+    def test_lines_from_a_damaged_log(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            exe = Path(td) / "journal"
+            subprocess.run(["clang++", "-std=c++20", "-Wall", "-Wextra", "-Werror", f"-I{KEXT}", "-o", str(exe),
+                            str(KEXT.parent / "tests" / "ufs_journal_test.cpp")], check=True)
+            log = subprocess.run([str(exe)], check=True, capture_output=True).stdout
+        want = {0: "link: gear 1/1", 1: "  the clock: 0x3 0", 2: "", 3: "x" * 156}
+        self.assertEqual({n: v[0] for n, v in ufs_lines.lines(log).items()}, want)
+        first = log.splitlines()[0]
+        for i in range(len(first) * 8):  # any one bit, the mark's too
+            bad = bytearray(first)
+            bad[i // 8] ^= 1 << i % 8
+            if b"\n" in bad or b"\r" in bad or bad.splitlines() != [bad]:
+                continue
+            self.assertEqual({n: v[0] for n, v in ufs_lines.lines(bytes(bad)).items()}, {0: want[0]}, bad)
+        rng = random.Random(1)
+        for _ in range(300):  # more damage: no line, but never a wrong one
+            bad = bytearray(first)
+            for i in rng.sample(range(len(bad) * 8), rng.randint(2, 6)):
+                bad[i // 8] ^= 1 << i % 8
+            for n, v in ufs_lines.lines(bytes(bad)).items():
+                self.assertEqual((n, v[0]), (0, want[0]))
 
     def test_read_only_build(self) -> None:
         self.run_cpp("ufs_read_only_test.cpp")

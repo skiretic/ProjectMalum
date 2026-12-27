@@ -180,6 +180,7 @@ struct TestHost {
     uint32_t gear() { return 0; }
     template <class L> bool before_link(L &) { return true; }
     template <class L> void after_link(L &) {}
+    void show(const char *) {}
     void note(const char *, uint64_t, uint64_t) {}
 };
 

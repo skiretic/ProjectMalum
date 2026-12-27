@@ -13,7 +13,7 @@
  * reads these ranges and prints their CRC-32. malum_ufs_bench=MIB measures reads. malum_ufs_write_test=N writes a pattern
  * into a partition named MALUM-SCRATCH and shows macOS no disk. malum_ufs_cold=1 lets the driver start the MT6893's link
  * itself (mt6893_ufs_power.hpp), when Linux left none and after a fatal error; malum_ufs_gear=N limits its gear, 0 is slow.
- * Not in the read-only build.
+ * Not in the read-only build. malum_ufs_log=1 prints every line again with a checksum (ufs_journal.hpp).
  *
  * g->lock guards the core and the requests' states. Callers submit and return; one thread, the collector, is woken by the
  * interrupt, takes what is finished and calls the completions without the lock. A completion may start the next request
@@ -30,6 +30,7 @@
 #include "mt6893_usb_proto.hpp"
 #include "request_memory.hpp"
 #include "storage_props.hpp"
+#include "ufs_journal.hpp"
 #include "ufs_window.hpp"
 #include "vma2_kpi.hpp"
 
@@ -937,6 +938,7 @@ void leave() noexcept {
 
 bool register_service() noexcept {
     if (!boot_flag("malum_ufs", false)) return false;
+    ufs_journal::start();
     uint64_t phys = 0u, bytes = 0u;
     bool generic = false;
     if (!read_node(phys, bytes, generic)) {
@@ -965,6 +967,7 @@ bool register_service() noexcept {
     if (!generic && !host.link_from_linux()) {
         if (!host.restart) return false;
         klog("[UFS] starting the link anew\n");
+        host.nap(50u); /* for the console, see show_state() */
         if (!host.power_on()) {
             klog("[UFS] no disk: the UFS host does not wake up\n");
             return false;

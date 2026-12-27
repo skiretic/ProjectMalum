@@ -362,7 +362,7 @@ and after a fatal error or a lost link. It opens the clocks, wakes the M-PHY, re
 high-speed gear 4 with two lanes. If a gear does not work it tries again with half of it, down to the slow mode of the link's startup.
 Open requests are then sent again, but after four restarts the driver gives up: every restart resets the device. If the link fails twice at
 one gear, the next restart uses half of it. If written data had not been flushed, it is lost, and all later writes fail. **This has only run
-against a model in the host tests, never on the device.** The `--ufs-link-start` build still cannot write data, flush the cache or change a
+against a model in the host tests, never on the device.** What the registers hold before and after the resets, and with the link, is in the log. The `--ufs-link-start` build still cannot write data, flush the cache or change a
 setting: beyond reads its guard passes only the link commands and `fDeviceInit`, both only during a cold start. `pack.py` puts it into a
 device image only with its own `--ufs-link-start`.
 
@@ -420,5 +420,6 @@ nothing outside macOS's partition changed, `ufs_power_cut.py` makes from a log o
 | `malum_ufs_bench` | — | MiB to read from the start of the unit at several sizes and queue depths, to compare speeds. Writes nothing. |
 | `malum_ufs_cold` | `0` | `1` lets a `--ufs-link-start` or `--ufs-writes` build start the link itself. The read-only build says that it does not, and stays off. |
 | `malum_ufs_gear` | `4` | The highest gear for that, `0` stays in the slow mode. |
+| `malum_ufs_log` | `0` | `1`: each line of the UFS driver is printed again with a number and a CRC-32, at once and three times later. A reset turns over bits in the memory that holds the console; `malum-boot/mt6893/ufs_lines.py LOG` finds the good copies and says if one is missing. |
 | `malum_ufs_irq` | `1` | `0` polls. An interrupt that goes missing three times in a row has the same effect. |
 | `rd` | — | With `rd=md...` the card is registered only after the root is found, as is any card without an APFS partition. |

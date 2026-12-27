@@ -600,6 +600,7 @@ template <class Host> class Controller {
             const uint32_t gear = gear_;
             ok = cold_start_steps();
             if (!ok) host.note(why, host.rd(kRegHcs), gear);
+            host.show(ok ? "with the link (enable, status)" : "after the failed start (enable, status)");
         }
         policy.cold_start = false;
         if (!ok) (void)disable();

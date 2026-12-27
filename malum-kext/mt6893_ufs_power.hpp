@@ -95,6 +95,24 @@ template <class Io> bool start_ref_clock(Io &io) noexcept {
     return true;
 }
 
+/* What the registers around the link hold. The clocks have to run. */
+template <class Io> void show_state(Io &io, const char *when) noexcept {
+    const uint32_t enabled = io.rd(Block::Ufs, ufs::kRegHce);
+    io.note(when, enabled, io.rd(Block::Ufs, ufs::kRegHcs));
+    io.note("  clock, gates", io.rd(Block::Topckgen, kTopUfsMux), io.rd(Block::Infracfg, kInfraGates));
+    io.note("  interrupt status, vendor's control", io.rd(Block::Ufs, ufs::kRegIs),
+            io.rd(Block::Ufs, kRegControl));
+    uint32_t link = 0u;
+    if ((enabled & 1u) != 0u) {
+        io.wr(Block::Ufs, kRegDebugSelect, kDebugLink);
+        link = io.rd(Block::Ufs, kRegDebug);
+    }
+    io.note("  reference clock, link", io.rd(Block::Ufs, kRegRefClock), link);
+    io.note("  M-PHY PLL, clock recovery", io.rd(Block::Phy, 0x008Cu), io.rd(Block::Phy, 0xB044u));
+    io.note("  M-PHY squelch, receiver", io.rd(Block::Phy, 0xA0ACu), io.rd(Block::Phy, 0xA09Cu));
+    io.nap(50u); /* the console is written by another thread, and the next step may be the last */
+}
+
 /* From whatever Linux left to a host whose registers answer, with the controller off. */
 template <class Io> bool power_on(Io &io) noexcept {
     if (!start_clocks(io)) return false;
@@ -114,9 +132,11 @@ template <class Io> bool power_on(Io &io) noexcept {
 template <class Io> bool reset_all(Io &io) noexcept {
     const auto assert_reset = [&](const Reset &r) { io.wr(Block::Infracfg, r.assert_at, r.bit); };
     const auto release = [&](const Reset &r) { io.wr(Block::Infracfg, r.assert_at + 4u, r.bit); };
+    show_state(io, "before the resets (enable, status)");
     if (!firmware_call(io, kFwDeviceReset, 0u)) return false;
     io.pause(20u); /* it needs 1 us */
     if (!firmware_call(io, kFwDeviceReset, 1u)) return false;
+    io.note("the firmware accepted the device's reset (results)", 0u, 0u);
     io.nap(15u);
     assert_reset(kResetHci);
     assert_reset(kResetCrypto);
@@ -133,6 +153,7 @@ template <class Io> bool reset_all(Io &io) noexcept {
     io.wr(Block::Ufs, ufs::kRegAhit, 0u);
     /* Without it the host can hang while it is enabled. */
     io.wr(Block::Ufs, kRegControl, io.rd(Block::Ufs, kRegControl) | kControlEarlyClockGating);
+    show_state(io, "after the resets (enable, status)");
     return true;
 }
 
