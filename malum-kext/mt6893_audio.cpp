@@ -651,7 +651,9 @@ bool register_service() noexcept {
         if (!hw::open()) return false;
         g_real = true;
     }
-    g_cap = speaker_cap(wanted, kpi_PE_parse_boot_argn("malum_audio_cap", &wanted, sizeof(wanted)));
+    /* Not in one expression: the value would be copied before it is read. */
+    const bool lower = kpi_PE_parse_boot_argn("malum_audio_cap", &wanted, sizeof(wanted)) != 0;
+    g_cap = speaker_cap(wanted, lower);
     uint32_t number = 0u;
     if (kpi_PE_parse_boot_argn("malum_audio_test", &number, sizeof(number)) && number != 0u)
         return test::start(number, g_real, g_cap);

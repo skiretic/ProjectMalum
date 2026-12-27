@@ -65,7 +65,7 @@ struct Real : Common {
     bool tick(bool record) noexcept { return hw::tick(stream(record)); }
     void stop(bool record) noexcept { hw::stop(stream(record)); }
     void rest() noexcept { hw::rest(); }
-    void quiesce() noexcept { (void)hw::quiesce(1000u); }
+    bool quiesce() noexcept { return hw::quiesce(1000u); }
     bool position(bool record, uint32_t &frame) noexcept {
         uint32_t bytes = 0u;
         if (!hw::position(stream(record), bytes)) return false;
@@ -86,7 +86,7 @@ struct Simulated : Common {
     bool tick(bool) noexcept { return true; }
     void stop(bool) noexcept {}
     void rest() noexcept {}
-    void quiesce() noexcept {}
+    bool quiesce() noexcept { return true; }
     bool position(bool, uint32_t &frame) noexcept {
         frame = static_cast<uint32_t>((now_us() - begun) * 48u / 1000u % kRingFrames);
         return true;

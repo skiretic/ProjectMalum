@@ -4,7 +4,7 @@
  * listener knows.
  *
  * `Out` is the real driver, a simulation (mt6893_audio_test.cpp) or the model in the host tests:
- *   bool start(bool record);  bool tick(bool record);  void stop(bool record);  void rest();  void quiesce();
+ *   bool start(bool record);  bool tick(bool record);  void stop(bool record);  void rest();  bool quiesce();
  *   bool position(bool record, uint32_t &frame);
  *   int32_t *ring(bool record);  void wrote(uint32_t first, uint32_t count);  void will_read(uint32_t first, uint32_t count);
  *   jack::State plug();  uint64_t now_us();  void sleep_ms(uint32_t);
@@ -284,12 +284,13 @@ template <class Out> class Runner {
             }
             done = waits && s.want != jack::State::Unknown && right && now_ms - right_since >= kHoldMs;
             if (s.what == Do::Cut && now_ms >= 1000u) {
-                out_.quiesce();
-                out_.say("AUDIO TEST: cut while the tone plays\n");
+                const bool ended = out_.quiesce();
+                out_.say(ended ? "AUDIO TEST: cut while the tone plays\n"
+                               : "AUDIO TEST: THE STREAM WAS NOT CUT, somebody holds the driver\n");
                 playing_ = false;
                 dead_ = true;
                 out_.sleep_ms(4000u);
-                return true;
+                return ended;
             }
         }
         for (uint32_t end = now_ms + kDrainMs; level != 0u && now_ms < end;)

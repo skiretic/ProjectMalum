@@ -26,7 +26,7 @@ struct Model {
                                      std::vector<int32_t>(2u * kRingFrames)};
     uint64_t us = 1000000u, moved[2] = {};
     uint64_t read = 0u; /* frames since the start */
-    bool on[2] = {}, quiet = false, late = false, dead = false;
+    bool on[2] = {}, quiet = false, late = false, dead = false, held = false;
     bool obeys = true; /* the user */
     uint32_t show_ms = 400u, say_ms = 25u, starts = 0u, rests = 0u, sleeps = 0u;
     int fail_at = -1; /* step in which the stream dies */
@@ -79,9 +79,10 @@ struct Model {
         CHECK(!on[0] && !on[1]);
         ++rests;
     }
-    void quiesce() {
+    bool quiesce() {
         dead = true;
         on[0] = on[1] = false;
+        return !held;
     }
     bool position(bool record, uint32_t &frame) {
         frame = static_cast<uint32_t>(read % kRingFrames);
@@ -229,6 +230,10 @@ static void errors() {
         play(m, 4u);
         CHECK(m.logged("THE STREAM HAS FAILED") && m.number == step && m.rests == 1u);
     }
+    Model held; /* the stop does not get its turn */
+    held.held = true;
+    play(held, 4u);
+    CHECK(held.logged("NOT CUT") && held.logged("TONE STOPS THEN SILENCE: NOT OK"));
     Model slow; /* the thread is away for longer than it writes ahead: that is counted */
     slow.late = true;
     play(slow, 3u);
