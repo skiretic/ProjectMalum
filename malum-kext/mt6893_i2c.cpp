@@ -94,6 +94,7 @@ struct State {
     MmioRegion top, infra, gicd;
     struct Channel {
         uint32_t taken;
+        bool quiet; /* belongs to the session */
         MmioRegion regs, dma, wrap;
         platform::UncachedDmaRegion buffer;
     } bus[kBuses];
@@ -203,8 +204,9 @@ bool transfer(uint32_t bus, uint8_t address, uint32_t tx_len, uint32_t rx_len) n
         platform::dsb_sy();
         return true;
     }
-    klog("[MT6893-I2C] %s transfer to %#x failed: events %#x, DMA %#x\n", kInfo[bus].name, address, events,
-         dma.rd32(kDmaEnable));
+    if (!c.quiet)
+        klog("[MT6893-I2C] %s transfer to %#x failed: events %#x, DMA %#x\n", kInfo[bus].name, address,
+             events, dma.rd32(kDmaEnable));
     reset(c);
     return false;
 }
@@ -245,8 +247,9 @@ bool start(uint32_t bus) noexcept {
     const uint16_t high = runs ? c.regs.rd16(kI2cTiming) : 0u;
     const uint16_t low = runs ? c.regs.rd16(kI2cLowTiming) : 0u;
     if (high == 0u || low == 0u) {
-        klog("[MT6893-I2C] %s is not usable: timing %#x/%#x, gates %#x %#x\n", info.name, high, low,
-             g_state.infra.rd32(info.gate.status), g_state.infra.rd32(kGateApDma.status));
+        if (!c.quiet)
+            klog("[MT6893-I2C] %s is not usable: timing %#x/%#x, gates %#x %#x\n", info.name, high, low,
+                 g_state.infra.rd32(info.gate.status), g_state.infra.rd32(kGateApDma.status));
         return false;
     }
     reset(c);
@@ -255,8 +258,9 @@ bool start(uint32_t bus) noexcept {
 
 } // namespace
 
-Session::Session(Bus bus, uint32_t wait_ms) noexcept : bus_(static_cast<uint32_t>(bus)) {
+Session::Session(Bus bus, uint32_t wait_ms, bool quiet) noexcept : bus_(static_cast<uint32_t>(bus)) {
     held_ = take(g_state.bus[bus_].taken, wait_ms);
+    if (held_) g_state.bus[bus_].quiet = quiet;
     if (!held_) klog("[MT6893-I2C] %s stayed busy for %u ms\n", kInfo[bus_].name, wait_ms);
     ready_ = held_ && start(bus_);
 }

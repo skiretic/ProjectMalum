@@ -35,8 +35,9 @@ inline constexpr bool write_allowed(Bus bus, uint8_t address, const uint8_t *dat
 class Session {
   public:
     static constexpr uint32_t kForever = ~0u;
-    /* Waits at most `wait_ms` for the bus, then starts its clocks and resets its controller. */
-    explicit Session(Bus bus, uint32_t wait_ms = kForever) noexcept;
+    /* Waits at most `wait_ms` for the bus, then starts its clocks and resets its controller. `quiet`: failures are not
+     * logged, for a caller that polls and logs the first one itself. */
+    explicit Session(Bus bus, uint32_t wait_ms = kForever, bool quiet = false) noexcept;
     ~Session() noexcept;
     Session(const Session &) = delete;
     Session &operator=(const Session &) = delete;

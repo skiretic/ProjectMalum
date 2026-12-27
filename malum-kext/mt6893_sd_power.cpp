@@ -129,8 +129,8 @@ bool card_present() noexcept {
     return (g_gpio.rd32(pin_input_reg(kCardDetectPin)) & (1u << (kCardDetectPin % 32u))) == 0u;
 }
 
-bool read_port_power(PortPower &power) noexcept {
-    Session bus(Bus::I2c5);
+bool read_port_power(PortPower &power, bool quiet) noexcept {
+    Session bus(Bus::I2c5, Session::kForever, quiet);
     return bus.read(kChargerI2cAddress, kChargerControl1, &power.charger_control, 1u) &&
            bus.read(kChargerI2cAddress, kChargerStatus, &power.charger_status, 1u) &&
            bus.read(kPortI2cAddress, kPortPowerStatus, &power.status, 1u) &&

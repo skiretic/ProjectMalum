@@ -1,6 +1,7 @@
 /* Puts the macOS kernel, device tree, trust cache, boot_args and RAM disk where they belong and starts the kernel.
  * Runs from the kexec image, MMU and caches off. Its messages open the RAM console that the kernel continues. */
 #include <stdint.h>
+#include "loader.h"
 #include "ramlog.h"
 #include "../../malum-kext/mt6893_fan_regs.h"
 
@@ -10,6 +11,7 @@ struct table {
     uint64_t run_s, test, test_s;                   /* seconds from the loader's start; test: RL_TEST_* */
     uint64_t time;                                  /* Unix time of the build */
     uint64_t screen;                                /* SCREEN_* */
+    struct cores_config cores;
     struct part part[8];
 };
 extern const struct table payload __attribute__((visibility("hidden"))); /* appended by pack.py */
@@ -21,7 +23,7 @@ enum { SCREEN_OFF, SCREEN_PATTERN, SCREEN_CONSOLE };
 #define WDT_S 31u                                   /* the longest the watchdog can wait */
 #define LOG_MAGIC 0x474f4c3339383654ULL             /* "T6893LOG", little endian */
 
-static void clean_invalidate(uint64_t at, uint64_t size) {
+void clean_invalidate(uint64_t at, uint64_t size) {
     uint64_t ctr;
     __asm__ volatile("mrs %0, ctr_el0" : "=r"(ctr));
     const uint64_t line = 4ULL << ((ctr >> 16) & 15);
@@ -29,7 +31,7 @@ static void clean_invalidate(uint64_t at, uint64_t size) {
     __asm__ volatile("dsb sy");
 }
 
-static void put(char c) {
+void put(char c) {
     const uint64_t n = FIELD(RL_COUNT);
     if (n < FIELD(RL_SIZE)) {
         ((volatile char *)LOG_PA)[RL_TEXT + n] = c;
@@ -37,8 +39,8 @@ static void put(char c) {
     }
     __asm__ volatile("dsb sy");
 }
-static void puts_(const char *s) { while (*s) put(*s++); }
-static void hex(uint64_t v) {
+void puts_(const char *s) { while (*s) put(*s++); }
+void hex(uint64_t v) {
     puts_("0x");
     int shift = 60;
     while (shift && !(v >> shift)) shift -= 4;
@@ -47,7 +49,7 @@ static void hex(uint64_t v) {
 
 /* TOPRGU. For QEMU, WDT_PA is a page of RAM. */
 static void wdt(uint32_t reg, uint32_t v) { *(volatile uint32_t *)(WDT_PA + reg) = v; __asm__ volatile("dsb sy"); }
-static void __attribute__((noreturn)) stop(const char *why) {
+void stop(const char *why) {
     puts_("[loader] stopped: "); puts_(why); put('\n');
     wdt(0x00, 0x22000034); wdt(0x14, 0x1209);
     for (;;) __asm__ volatile("wfe");
@@ -80,6 +82,15 @@ static void quiet_gic(void) {
     __asm__ volatile("dsb sy");
     puts_(" ("); hex(pending); puts_(" of "); hex(enabled); puts_(")\n");
 }
+#endif
+
+#ifdef XHCI_PA
+static uint64_t ticks(void) {
+    uint64_t now;
+    __asm__ volatile("isb\n mrs %0, cntvct_el0" : "=r"(now));
+    return now;
+}
+#include "usb_halt.h"
 #endif
 
 #ifdef TRACE_PA
@@ -121,28 +132,21 @@ static void start_monitor(void) {
 }
 #endif
 
-/* What follows "KEY" in the kernel command line that kexec put in the device tree, or 0. Searches the bytes of the tree,
- * since nothing else in it looks like that. The tree ends with other data, so the caller stops at the first byte that
- * does not fit. */
-static const uint8_t *command_line(uint64_t fdt, const char *key) {
+/* What follows KEY in the kernel command line that kexec put in the device tree, or 0. Searches the bytes of the tree,
+ * since nothing else in it looks like that. */
+const uint8_t *command_line(uint64_t fdt, const char *key) {
+    uint32_t length = 0;
+    while (key[length]) ++length;
     const uint8_t *p = (const uint8_t *)fdt;
     if (!fdt || fdt & 7 || *(const uint32_t *)fdt != 0xedfe0dd0) return 0;
     const uint32_t size = __builtin_bswap32(((const uint32_t *)fdt)[1]);
     if (size > 0x200000 || size < 0x200) return 0;
-    for (const uint8_t *const end = p + size - 0x100; p < end; ++p) {
+    for (const uint8_t *const end = p + size - length - 1; p < end; ++p) {
         uint32_t n = 0;
-        while (key[n] && p[n] == key[n]) ++n;
-        if (!key[n]) return p + n;
+        while (n < length && p[n] == key[n]) ++n;
+        if (n == length) return p + n;
     }
     return 0;
-}
-
-/* The value of "macos.time=", or 0. */
-static uint64_t command_line_time(uint64_t fdt) {
-    const uint8_t *p = command_line(fdt, "macos.time=");
-    uint64_t v = 0;
-    for (; p && *p >= '0' && *p <= '9' && v < 1ULL << 32; ++p) v = v * 10 + (*p - '0');
-    return v;
 }
 
 static int hex_digit(uint8_t c) {
@@ -189,7 +193,9 @@ static void start_fan(void) {
 
 /* The page that stands in for a PL031: ApplePL031RTC reads the time from +0 when it starts. */
 static void set_clock(uint64_t fdt, uint64_t start, uint64_t freq) {
-    uint64_t now, time = command_line_time(fdt);
+    uint64_t now, time = 0;
+    const uint8_t *p = command_line(fdt, "macos.time=");
+    for (; p && *p >= '0' && *p <= '9' && time < 1ULL << 32; ++p) time = time * 10 + (*p - '0');
     puts_(time ? "[loader] time from the command line: " : "[loader] time of the build: ");
     if (!time) time = payload.time;
     __asm__ volatile("isb\n mrs %0, cntvct_el0" : "=r"(now));
@@ -284,6 +290,21 @@ static void set_up_screen(uint64_t freq) {
     __asm__ volatile("dsb sy");
 }
 
+#ifdef CONNSYS_STATE
+/* Is the Wi-Fi and Bluetooth subsystem still powered after kexec? Only looks, and never at the subsystem itself: an
+ * access to it hangs the bus when it is off. Each address is in the log before it is read, so a hang names it.
+ * SPM and infracfg_ao are always on. The last one, in infracfg, has no clock gate that Linux knows, and Linux's driver
+ * reads it while the subsystem is off; it has not been read after a kexec before. */
+static void show_connsys(void) {
+    static const uint64_t at[] = { 0x10001724, 0x10001228, 0x1000616c, 0x10006504, 0x1020e504 };
+    puts_("[loader] connsys power:");
+    for (uint32_t i = 0; i < sizeof at / sizeof *at; ++i) {
+        put(' '); hex(at[i]); put('='); hex(REG(at[i]));
+    }
+    puts_(" done\n");
+}
+#endif
+
 void loader_main(uint64_t base, uint64_t fdt) {
     /* Plain reset, restart without the power key: a hang comes back to Linux with its log. */
     wdt(0x04, (WDT_S * 64) << 5 | 8u); wdt(0x08, 0x1971); wdt(0x00, 0x22000035);
@@ -305,6 +326,9 @@ void loader_main(uint64_t base, uint64_t fdt) {
     start_fan();
 #endif
     if (payload.magic != LOG_MAGIC || payload.count > 8) stop("no payload table");
+#ifdef XHCI_PA
+    halt_usb(freq);
+#endif
     const uint64_t end = base + IMAGE_SIZE;
     for (uint64_t i = 0; i < payload.count; ++i) {
         const struct part *p = &payload.part[i];
@@ -334,6 +358,7 @@ void loader_main(uint64_t base, uint64_t fdt) {
 #ifdef GICD_PA
     quiet_gic();
 #endif
+    set_up_cores(fdt, &payload.cores, freq);
 #ifdef TRACE_PA
     start_monitor();
 #endif
@@ -349,6 +374,9 @@ void loader_main(uint64_t base, uint64_t fdt) {
         FIELD(RL_TEST_AT) = start + payload.test_s * freq;
         FIELD(RL_WDT_PA) = WDT_PA;
     }
+#ifdef CONNSYS_STATE
+    show_connsys();
+#endif
     puts_("[loader] run limit "); hex(payload.run_s); puts_(" s\n");
     puts_("[loader] kernel entry "); hex(payload.entry); puts_(" boot_args "); hex(payload.boot_args); put('\n');
     wdt(0x08, 0x1971);

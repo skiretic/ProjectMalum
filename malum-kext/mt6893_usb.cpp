@@ -62,7 +62,7 @@ constexpr uint32_t kMaxPortLines = 40u;
 constinit Bridge g_bridge;
 MmioRegion g_top, g_infra, g_ippc, g_phy, g_device, g_xhci, g_gicd;
 uint32_t g_op, g_runtime, g_kicks;
-bool g_polled, g_no_plan;
+bool g_polled, g_no_plan, g_show_keys;
 uint32_t g_hid_reads, g_hid_reports, g_hid_keys; /* keys: reports with a key held down */
 
 enum InitState : uint32_t { kIdle, kStarting, kReady, kFailed };
@@ -150,12 +150,20 @@ void print_state(uint32_t ms) noexcept {
  * with `summary` how many looks there were. */
 void print_power(uint32_t ms, bool summary) noexcept {
     static mt6893_sd::PortPower s_last;
-    static uint32_t s_looks, s_changes;
+    static uint32_t s_looks, s_changes, s_failures;
+    static bool s_failing;
     mt6893_sd::PortPower power = {};
-    if (!mt6893_sd::read_port_power(power)) {
-        klog("[MT6893-USB] t=%u ms: port power unknown\n", ms);
+    if (!mt6893_sd::read_port_power(power, s_failing)) {
+        ++s_failures;
+        if (!s_failing || summary)
+            klog("[MT6893-USB] t=%u ms: port power unknown, %u looks failed; silent until it works\n", ms,
+                 s_failures);
+        s_failing = true;
         return;
     }
+    if (s_failing)
+        klog("[MT6893-USB] t=%u ms: port power can be read again, %u looks failed\n", ms, s_failures);
+    s_failing = false;
     ++s_looks;
     const bool changed = s_looks == 1u || power.charger_control != s_last.charger_control ||
                          power.status != s_last.status || power.fault != s_last.fault ||
@@ -248,8 +256,7 @@ void watch(void *) {
     constexpr uint32_t kStateAt[] = {1000u, 10000u, 40000u};
     constexpr uint32_t kPowerEveryMs = 5000u;
     constexpr uint32_t kSummaryMs = 60000u;
-    uint32_t power_at = 0u, keys = 0u;
-    (void)kpi_PE_parse_boot_argn("malum_usb_keys", &keys, sizeof(keys));
+    uint32_t power_at = 0u;
     const uint32_t step = g_polled ? 1u : kWatchdogMs;
     uint32_t ms = 0u, next = 0u, lines = 0u, port = 0u;
     bool waited = false;
@@ -275,22 +282,22 @@ void watch(void *) {
             print_power(ms, ms != 0u && ms % kSummaryMs < step);
             power_at += kPowerEveryMs;
         }
-        if (keys != 0u) prompt_keys(ms);
+        if (g_show_keys) prompt_keys(ms);
         kpi_IOSleep(step);
         ms += step;
     }
 }
 
 bool bring_up() noexcept {
-    char mode[16] = {};
-    if (kpi_PE_parse_boot_argn("malum_usb", mode, sizeof(mode) - 1)) {
-        if (mode[0] == '0') {
-            klog("[MT6893-USB] off (malum_usb=0)\n");
-            return false;
-        }
-        g_polled = mode[0] == 'p';
-        g_no_plan = mode[0] == 'n';
+    const UsbMode mode = usb_mode(kpi_PE_parse_boot_argn);
+    if (mode == UsbMode::Off) {
+        klog("[MT6893-USB] off (malum_usb=0)\n");
+        return false;
     }
+    g_polled = mode == UsbMode::Polled;
+    g_no_plan = mode == UsbMode::NoPlan;
+    uint32_t keys = 0u;
+    g_show_keys = kpi_PE_parse_boot_argn("malum_usb_keys", &keys, sizeof(keys)) && keys == 1u;
     if (!map_all()) {
         klog("[MT6893-USB] could not map the registers\n");
         return false;
@@ -485,6 +492,7 @@ extern "C" MALUM_HOOK void malum_mt6893_usb_report(void *device, void *, uint32_
             data = (data << 8) | (i < bytes ? p[i] : 0u);
     }
     if (data != 0u) __atomic_fetch_add(&g_hid_keys, 1u, __ATOMIC_RELAXED);
+    if (!g_show_keys) return; /* what is typed may be a password */
     for (auto &last : s_last) {
         if (last.device && last.device != device) continue;
         if (last.device && last.data == data && last.status == status) return;
