@@ -27,6 +27,13 @@ class TestUfs(unittest.TestCase):
             subprocess.run([sys.executable, str(KEXT / "gen_vma2_kpi.py"), "--out-dir", td, "--synthetic"], check=True)
             self.run_cpp("mt6893_ufs_driver.cpp", Path(td))
 
+    def test_loader_stops_linux_requests(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            exe = Path(td) / "stop"
+            subprocess.run(["clang", "-std=c11", "-Wall", "-Wextra", "-Werror", "-fsanitize=address,undefined",
+                            str(Path(__file__).with_name("mt6893_ufs_stop_test.c")), "-o", str(exe)], check=True)
+            subprocess.run([str(exe)], check=True)
+
 
 del TestMt6893Kext  # imported for its helper only
 

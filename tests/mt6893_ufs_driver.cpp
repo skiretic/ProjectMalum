@@ -1,0 +1,841 @@
+// SPDX-License-Identifier: MIT
+/* Host test of the macOS part of the UFS driver: the real mt6893_ufs.cpp with a stand-in for the kernel, on
+ * ufs_model.hpp. Memory has two sides, as on the device: what the CPU sees through its cache, and what the controller
+ * sees. One host thread plays the callers and the collector in turn. */
+#include <algorithm>
+#include <functional>
+#include <sstream>
+
+#include "ufs_gpt.hpp"
+#include "ufs_model.hpp"
+#include "vma2_kpi.hpp"
+
+static int g_failures = 0;
+#define CHECK(c)                                                                                             \
+    do {                                                                                                     \
+        if (!(c)) {                                                                                          \
+            std::fprintf(stderr, "FAIL %s:%d: %s\n", __FILE__, __LINE__, #c);                                \
+            ++g_failures;                                                                                    \
+        }                                                                                                    \
+    } while (0)
+
+using ufsmodel::Fault;
+using ufsmodel::kBlock;
+
+namespace world {
+constexpr uint64_t kUfs = 0x10000000ULL;
+ufsmodel::Model *ufs;
+std::vector<uint8_t> cpu,
+    clean; /* the CPU's view, and what each line held when both sides were last the same */
+size_t used;
+uint32_t top_mux, infra_gates, ref_clock = 3, link = 2, other_writes;
+bool generic = true, node = true, irq_works = true, registered, locked;
+std::string args, log;
+int thread = 1; /* 1: a caller, 2: the collector */
+malum::IOInterruptHandlerFn handler;
+std::function<void()> collector_round;
+
+uint32_t read(uint64_t pa) {
+    if (pa == 0x100000D0ULL && !generic) return top_mux;
+    if (pa == 0x100010ACULL && !generic) return infra_gates;
+    if (pa >= 0x0C000000ULL && pa < 0x0C010000ULL && !generic) return 1; /* the interrupt's route */
+    const uint64_t base = generic ? kUfs : 0x11270000ULL;
+    CHECK(pa >= base && pa < base + 0x2300);
+    if (!generic && (top_mux >> 23 & 1u || infra_gates & 0x10002800u)) {
+        CHECK(!"a register behind a stopped clock: the bus would hang");
+        return 0;
+    }
+    if (pa - base == 0x144) return ref_clock;
+    if (pa - base == 0x22C8) return link << 28;
+    return ufs->rd(static_cast<uint32_t>(pa - base));
+}
+void write(uint64_t pa, uint32_t v) {
+    if (!generic && pa >= 0x0C000000ULL && pa < 0x0C010000ULL) return; /* the interrupt's route */
+    const uint64_t base = generic ? kUfs : 0x11270000ULL;
+    if (pa < base || pa >= base + 0x2300) {
+        CHECK(!"a write outside the UFS block");
+        return;
+    }
+    if (pa - base == 0x22C0) return;
+    if (pa - base > 0xA0) ++other_writes;
+    ufs->wr(static_cast<uint32_t>(pa - base), v);
+}
+void cache_clean(void *va, size_t len) {
+    const size_t start = static_cast<size_t>(static_cast<uint8_t *>(va) - cpu.data());
+    CHECK(start < cpu.size() && len <= cpu.size() - start);
+    for (size_t at = start & ~size_t{63}; at < start + len; at += 64) {
+        uint8_t *c = &cpu[at], *d = ufs->ram.get() + at;
+        if (std::memcmp(c, &clean[at], 64))
+            std::memcpy(d, c, 64);
+        else
+            std::memcpy(c, d, 64);
+        std::memcpy(&clean[at], c, 64);
+    }
+}
+/* The CPU may drop or write back any line at any time. */
+void evict(uint64_t seed) {
+    std::mt19937_64 rnd(seed);
+    for (size_t at = 0; at < used; at += 64)
+        if (rnd() % 4 == 0) cache_clean(&cpu[at], 64);
+}
+} // namespace world
+
+namespace malum {
+struct FakeMmio {
+    uint64_t base = 0u;
+    bool map(uint64_t pa, size_t) {
+        base = pa;
+        return true;
+    }
+    uint32_t rd32(uint32_t off) const { return world::read(base + off); }
+    void wr32(uint32_t off, uint32_t v) const { world::write(base + off, v); }
+};
+inline void test_cache_clean(void *va, size_t len) noexcept {
+    world::cache_clean(va, len);
+}
+inline uint32_t test_attribute(const void *) noexcept {
+    return 0u;
+}
+struct IOLock {
+    bool held;
+};
+struct IOSimpleLock {
+    int unused;
+};
+struct OSMetaClass {
+    uint8_t bytes[64];
+};
+struct IOMemoryDescriptor {
+    void *const *vtable;
+    struct Piece {
+        uint64_t pa, len;
+    };
+    std::vector<Piece> pieces;
+    IODirection direction;
+    bool has_segments = true;
+    uint64_t length() const {
+        uint64_t n = 0;
+        for (auto &p : pieces)
+            n += p.len;
+        return n;
+    }
+    uint8_t *byte(uint64_t at) const { /* the CPU's view */
+        for (auto &p : pieces) {
+            if (at < p.len) return &world::cpu[p.pa + at - world::ufs->ram_base];
+            at -= p.len;
+        }
+        std::abort();
+    }
+};
+} // namespace malum
+#define MmioRegion FakeMmio
+#define cpu_cache_clean_inv test_cache_clean
+#define memory_attribute test_attribute
+#define MALUM_HOST_TEST 0x84448004u
+#include "../malum-kext/mt6893_ufs.cpp"
+
+using namespace malum;
+namespace drv = malum::mt6893_ufs;
+
+static uint64_t get_segment(IOMemoryDescriptor *md, uint64_t at, uint64_t *len, uint32_t) {
+    for (auto &p : md->pieces) {
+        if (at < p.len) {
+            *len = p.len - at;
+            return p.pa + at;
+        }
+        at -= p.len;
+    }
+    *len = 0;
+    return 0;
+}
+static void *g_md_vtable[kpi::kSlotMdGetPhysicalSegment + 1];
+
+extern "C" {
+const uint64_t kpi_vtable_IOBlockStorageDevice[1024] = {};
+const uint64_t kpi_vtable_OSMetaClass[256] = {};
+const OSMetaClass kpi_gMetaClass_IOBlockStorageDevice = {};
+uint8_t g_something[64], g_node[64], g_regs[64], g_flag[64];
+static uint64_t g_reg_data[2];
+
+void malum_darwin_iolog_tramp(const char *fmt, const uint64_t *a, size_t n) {
+    uint64_t v[12] = {};
+    for (size_t i = 0; i < n && i < 12u; ++i)
+        v[i] = a[i];
+    char line[512];
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wformat-nonliteral"
+#pragma clang diagnostic ignored "-Wformat-security"
+    std::snprintf(line, sizeof(line), fmt, v[0], v[1], v[2], v[3], v[4], v[5], v[6], v[7], v[8], v[9], v[10],
+                  v[11]);
+#pragma clang diagnostic pop
+    world::log += line;
+    if (std::getenv("MT6893_TEST_LOG")) std::fputs(line, stdout);
+}
+void kpi_IODelay(unsigned us) {
+    world::ufs->now += us;
+}
+void kpi_IOSleep(unsigned ms) {
+    world::ufs->now += ms * 1000u;
+}
+void kpi_clock_get_uptime(uint64_t *t) {
+    *t = ++world::ufs->now;
+}
+void kpi_absolutetime_to_nanoseconds(uint64_t t, uint64_t *ns) {
+    *ns = t * 1000u;
+}
+void kpi_nanoseconds_to_absolutetime(uint64_t ns, uint64_t *t) {
+    *t = ns / 1000u;
+}
+void *kpi_IOMallocData(size_t n) {
+    return std::malloc(n);
+}
+void kpi_IOFreeData(void *p, size_t) {
+    std::free(p);
+}
+void kpi_bzero(void *p, size_t n) {
+    std::memset(p, 0, n);
+}
+void *kpi_memcpy(void *d, const void *s, size_t n) {
+    return std::memcpy(d, s, n);
+}
+IOLock *kpi_IOLockAlloc() {
+    return new IOLock{false};
+}
+void kpi_IOLockLock(IOLock *l) {
+    CHECK(!l->held);
+    l->held = true;
+}
+void kpi_IOLockUnlock(IOLock *l) {
+    CHECK(l->held);
+    l->held = false;
+}
+void kpi_IOLockWakeup(IOLock *, void *, bool) {}
+/* A caller sleeps: the collector gets the CPU. The collector itself must never end up here. */
+int kpi_IOLockSleep(IOLock *l, void *, uint32_t) {
+    if (world::thread == 2) {
+        std::fprintf(stderr, "FAIL: the collector sleeps for something that only it can do\n");
+        std::exit(1);
+    }
+    l->held = false;
+    world::thread = 2;
+    world::collector_round();
+    world::thread = 1;
+    l->held = true;
+    return 0;
+}
+IOSimpleLock *kpi_IOSimpleLockAlloc() {
+    return new IOSimpleLock{};
+}
+void kpi_IOSimpleLockLock(IOSimpleLock *) {}
+void kpi_IOSimpleLockUnlock(IOSimpleLock *) {}
+bool kpi_ml_set_interrupts_enabled(bool) {
+    return true;
+}
+static uint64_t g_wake_at;
+int kpi_assert_wait_deadline(void *, uint32_t, uint64_t deadline) {
+    g_wake_at = deadline;
+    return kThreadWaiting;
+}
+int kpi_thread_block(void (*)(void *, int)) {
+    while (world::ufs->now < g_wake_at) {
+        world::ufs->now += 20;
+        world::ufs->step();
+        if (world::handler && world::irq_works && world::ufs->irq()) {
+            world::handler(nullptr, nullptr, nullptr, 0);
+            CHECK(!world::ufs->irq()); /* a level interrupt that stays up would come again for ever */
+            break;
+        }
+    }
+    return 0;
+}
+int kpi_thread_wakeup_prim(void *, bool, int) {
+    return 0;
+}
+void *kpi_current_thread() {
+    return reinterpret_cast<void *>(static_cast<intptr_t>(world::thread));
+}
+void *kpi_IOCreateThread(IOThreadFunc, void *) {
+    drv::g.collector = reinterpret_cast<void *>(2);
+    drv::g.running = true;
+    return g_something;
+}
+IOReturn kpi_IOService_registerInterrupt(IOService *, int, OSObject *, IOInterruptHandlerFn h, void *) {
+    world::handler = h;
+    return 0;
+}
+IOReturn kpi_IOService_enableInterrupt(IOService *, int) {
+    return 0;
+}
+IOReturn kpi_IOService_disableInterrupt(IOService *, int) {
+    return 0;
+}
+IOReturn kpi_IOService_unregisterInterrupt(IOService *, int) {
+    return 0;
+}
+IORegistryEntry *kpi_IOBSDRegistryEntryForDeviceTree(const char *) {
+    return reinterpret_cast<IORegistryEntry *>(g_node);
+}
+char *kpi_PE_boot_args() {
+    return world::args.data();
+}
+int kpi_PE_parse_boot_argn(const char *name, void *out, int size) {
+    int found = 0;
+    std::istringstream words(world::args);
+    for (std::string word; words >> word;) {
+        const size_t equals = word.find('=');
+        if (word.substr(0, equals) != name) continue;
+        const std::string value = equals == std::string::npos ? "1" : word.substr(equals + 1u);
+        char *end = nullptr;
+        const int number = static_cast<int>(std::strtoll(value.c_str(), &end, 0));
+        if (!value.empty() && *end == '\0')
+            std::memcpy(out, &number, sizeof(number));
+        else
+            std::snprintf(static_cast<char *>(out), static_cast<size_t>(size), "%s", value.c_str());
+        found = 1;
+    }
+    return found;
+}
+uintptr_t kpi_ml_io_map(uint64_t pa, uint64_t n) {
+    return reinterpret_cast<uintptr_t>(world::ufs->at(pa, n));
+}
+uintptr_t kpi_ml_static_ptovirt(uint64_t pa) {
+    return reinterpret_cast<uintptr_t>(&world::cpu.at(pa - world::ufs->ram_base));
+}
+IOBufferMemoryDescriptor *kpi_IOBufferMemoryDescriptor_withOptions(IOOptionBits, size_t n, size_t align) {
+    world::used = (world::used + align - 1u) & ~(align - 1u);
+    if (world::used + n > world::cpu.size()) return nullptr;
+    auto *p = &world::cpu[world::used];
+    world::used += n;
+    return reinterpret_cast<IOBufferMemoryDescriptor *>(p);
+}
+void *kpi_IOBufferMemoryDescriptor_getBytesNoCopy(IOBufferMemoryDescriptor *b) {
+    return b;
+}
+IOReturn kpi_IOGeneralMemoryDescriptor_prepare(IOMemoryDescriptor *, IODirection) {
+    return 0;
+}
+IOReturn kpi_IOGeneralMemoryDescriptor_complete(IOMemoryDescriptor *, IODirection) {
+    return 0;
+}
+addr64_t kpi_IOGeneralMemoryDescriptor_getPhysicalSegment(IOMemoryDescriptor *m, IOByteCount, IOByteCount *n,
+                                                          IOOptionBits) {
+    const auto at = static_cast<uint64_t>(reinterpret_cast<uint8_t *>(m) - world::cpu.data());
+    *n = world::cpu.size() - at;
+    return world::ufs->ram_base + at;
+}
+const OSObject *kpi_OSMetaClassBase_metaCast(const OSObject *o, const char *name) {
+    const auto *p = reinterpret_cast<const uint8_t *>(o);
+    if (p == g_node || p == g_regs) return o;
+    return reinterpret_cast<const IOMemoryDescriptor *>(o)->has_segments && std::strstr(name, "General")
+               ? o
+               : nullptr;
+}
+OSObject *kpi_IORegistryEntry_copyProperty(const void *, const char *key) {
+    if (!std::strcmp(key, "malum-regs")) return reinterpret_cast<OSObject *>(g_regs);
+    return world::generic ? reinterpret_cast<OSObject *>(g_flag) : nullptr;
+}
+const void *kpi_OSData_getBytesNoCopy(const OSObject *) {
+    g_reg_data[0] = world::generic ? world::kUfs : 0x11270000ULL;
+    g_reg_data[1] = world::generic ? 0x1000u : 0x2300u;
+    return g_reg_data;
+}
+unsigned kpi_OSData_getLength(const OSObject *) {
+    return 16;
+}
+void kpi_OSObject_release(const OSObject *) {}
+const IORegistryPlane *kpi_IORegistryEntry_getPlane(const char *) {
+    return reinterpret_cast<const IORegistryPlane *>(g_something);
+}
+IORegistryEntry *kpi_IORegistryEntry_fromPath(const char *path, const IORegistryPlane *, char *, int *,
+                                              IORegistryEntry *) {
+    return world::node && !std::strcmp(path, "/arm-io/mt6893-ufs")
+               ? reinterpret_cast<IORegistryEntry *>(g_node)
+               : nullptr;
+}
+IODirection kpi_IOMemoryDescriptor_getDirection(const IOMemoryDescriptor *m) {
+    return m->direction;
+}
+IOByteCount kpi_IOMemoryDescriptor_getLength(const IOMemoryDescriptor *m) {
+    return m->length();
+}
+IOByteCount kpi_IOMemoryDescriptor_readBytes(IOMemoryDescriptor *m, IOByteCount at, void *out,
+                                             IOByteCount n) {
+    for (uint64_t i = 0; i < n; ++i)
+        static_cast<uint8_t *>(out)[i] = *m->byte(at + i);
+    return n;
+}
+IOByteCount kpi_IOMemoryDescriptor_writeBytes(IOMemoryDescriptor *m, IOByteCount at, const void *in,
+                                              IOByteCount n) {
+    for (uint64_t i = 0; i < n; ++i)
+        *m->byte(at + i) = static_cast<const uint8_t *>(in)[i];
+    return n;
+}
+void *kpi_OSMetaClass_preModLoad(const char *) {
+    return nullptr;
+}
+int kpi_OSMetaClass_postModLoad(void *) {
+    return 0;
+}
+void kpi_OSMetaClass_ctor(OSMetaClass *, const char *, const OSMetaClass *, unsigned) {}
+void kpi_OSMetaClass_instanceConstructed(const OSMetaClass *) {}
+void kpi_IOBlockStorageDevice_ctor(void *, const OSMetaClass *) {}
+bool kpi_IOBlockStorageDevice_init(void *, OSDictionary *) {
+    return true;
+}
+void kpi_IORegistryEntry_setName(void *, const char *, const IORegistryPlane *) {}
+bool kpi_IORegistryEntry_setPropStr(void *, const char *, const char *) {
+    return true;
+}
+bool kpi_IORegistryEntry_setPropU64(void *, const char *, uint64_t, unsigned) {
+    return true;
+}
+bool kpi_IORegistryEntry_setPropObj(void *, const char *, OSObject *) {
+    return true;
+}
+OSObject *kpi_OSDictionary_withCapacity(unsigned) {
+    return nullptr;
+}
+bool kpi_OSDictionary_setObject(OSObject *, const char *, const OSObject *) {
+    return true;
+}
+OSObject *kpi_OSString_withCString(const char *) {
+    return nullptr;
+}
+IOService *kpi_IOService_getResourceService() {
+    return reinterpret_cast<IOService *>(g_something);
+}
+bool kpi_IOService_attach(IOService *, IOService *) {
+    return true;
+}
+bool kpi_IOService_start(IOService *, IOService *) {
+    return true;
+}
+void kpi_IOService_registerService(IOService *, IOOptionBits) {
+    world::registered = true;
+}
+}
+
+namespace {
+constexpr uint64_t kFirst = 4096, kLast = 36863; /* ufs_gpt.hpp */
+const std::string kWrite = " malum_ufs_write=" + testgpt::kMacId,
+                  kRead = " malum_ufs_read=" + testgpt::kMacId;
+
+struct Rig {
+    ufsmodel::Model m;
+    explicit Rig(const std::string &name = "macOS") {
+        world::ufs = &m;
+        world::cpu.assign(ufsmodel::Model::kRamBytes, 0);
+        world::clean = world::cpu;
+        world::used = 0;
+        world::top_mux = world::infra_gates = world::other_writes = 0;
+        world::ref_clock = 3;
+        world::link = 2;
+        world::generic = world::node = world::irq_works = true;
+        world::registered = false;
+        world::handler = nullptr;
+        world::log.clear();
+        world::thread = 1;
+        world::collector_round = drv::collector_round;
+        drv::g = {};
+        drv::g_irq = {};
+        m.running();
+        m.lun[2].blocks = 65536;
+        m.dma = [this](uint64_t pa, void *p, uint32_t n,
+                       bool to_device) { /* the controller sees memory, not the cache */
+                                         uint8_t *d = m.ram.get() + (pa - m.ram_base);
+                                         to_device ? std::memcpy(p, d, n) : std::memcpy(d, p, n);
+        };
+        put(0, testgpt::make_unit(65536, testgpt::ufs_parts(name)));
+        const auto n = testgpt::nested(kLast - kFirst + 1);
+        for (int i : {0, 1})
+            m.lun[2].stable[kFirst + i].assign(n.begin() + i * 4096, n.begin() + (i + 1) * 4096);
+    }
+    void put(uint64_t, const testgpt::Unit &u) {
+        for (size_t i = 0; i < 6; ++i)
+            m.lun[2].stable[i].assign(&u.primary[i * 4096], &u.primary[i * 4096] + 4096);
+        for (size_t i = 0; i < 64; ++i)
+            m.lun[2].stable[65472 + i].assign(&u.backup[i * 4096], &u.backup[i * 4096] + 4096);
+    }
+    bool start(const std::string &args) {
+        world::args = "malum_ufs=1 -v" + args;
+        const bool ok = drv::register_service();
+        drv::root_device_resolved();
+        CHECK(ok == world::registered);
+        return ok;
+    }
+    void window() {
+        m.may_first = kFirst;
+        m.may_last = kLast;
+    }
+    void clean() {
+        CHECK(m.stray == 0);
+        if (m.bad) std::fprintf(stderr, "model: %s\n", m.complaint.c_str());
+        CHECK(m.bad == 0 && world::other_writes == 0);
+    }
+};
+bool logged(const char *text) {
+    return world::log.find(text) != std::string::npos;
+}
+
+struct Result {
+    int calls = 0;
+    IOReturn status = 0;
+    uint64_t bytes = 0u, when = 0u;
+    std::function<void()> next;
+};
+void completed(void *target, void *, IOReturn status, uint64_t bytes) {
+    auto *r = static_cast<Result *>(target);
+    ++r->calls;
+    r->status = status;
+    r->bytes = bytes;
+    r->when = world::ufs->now;
+    CHECK(!drv::g.lock->held && world::thread == 2);
+    if (r->next) r->next();
+}
+template <class R, class... A> R call(uint32_t slot, A... a) {
+    return reinterpret_cast<R (*)(void *, A...)>(drv::g_vptr[slot])(nullptr, a...);
+}
+IOReturn request(IOMemoryDescriptor &m, uint64_t block, uint64_t count, Result &result, bool fua = false) {
+    IOStorageCompletion completion{&result, completed, nullptr};
+    IOStorageAttributes attributes{fua ? 1u : 0u, 0u, {}};
+    m.vtable = g_md_vtable;
+    return call<IOReturn>(kpi::kSlotBlkDoAsyncReadWrite, &m, block, count, &attributes, &completion);
+}
+void pump(Result &r) {
+    world::thread = 2;
+    for (int i = 0; i < 100000 && !r.calls; ++i)
+        drv::collector_round();
+    world::thread = 1;
+}
+IOReturn whole(IOMemoryDescriptor &m, uint64_t block, uint64_t count, bool fua = false) {
+    Result r;
+    const IOReturn now = request(m, block, count, r, fua);
+    if (now != kIOReturnSuccess) {
+        CHECK(r.calls == 0);
+        return now;
+    }
+    pump(r);
+    CHECK(r.calls == 1 && (r.status || r.bytes == m.length()));
+    return r.status;
+}
+IOReturn flush() {
+    return call<IOReturn>(kpi::kSlotBlkDoSynchronizeCache);
+}
+
+constexpr uint64_t kBuffers = 0x1C0000000ULL + 0x800000;
+bool shows(Rig &r, const IOMemoryDescriptor &m, uint64_t lba) {
+    std::vector<uint8_t> want(kBlock);
+    for (uint64_t at = 0; at < m.length(); ++at) {
+        if (at % kBlock == 0) r.m.read_block(r.m.lun[2], lba + at / kBlock, want.data());
+        if (*m.byte(at) != want[at % kBlock]) return false;
+    }
+    return true;
+}
+
+void what_macos_sees() {
+    const auto check = [](const std::string &args, uint64_t blocks, bool writable,
+                          const char *text = nullptr) {
+        Rig r;
+        if (writable) r.window();
+        const bool ok = r.start(args);
+        CHECK(ok == (blocks != 0));
+        if (text) CHECK(logged(text));
+        if (ok) {
+            uint64_t last = 0, size = 0;
+            bool wp = false, cache = true;
+            CHECK(call<IOReturn>(kpi::kSlotBlkReportMaxValidBlock, &last) == 0 && last == blocks - 1);
+            CHECK(call<IOReturn>(kpi::kSlotBlkReportBlockSize, &size) == 0 && size == 4096);
+            CHECK(call<IOReturn>(kpi::kSlotBlkReportWriteProtection, &wp) == 0 && wp == !writable);
+            CHECK(call<IOReturn>(kpi::kSlotBlkGetWriteCacheState, &cache) == 0 && cache == writable);
+            IOMemoryDescriptor in{nullptr, {{kBuffers, 8192}}, kIODirectionIn},
+                out{nullptr, {{kBuffers, 8192}}, kIODirectionOut};
+            const uint64_t offset = blocks == 65536 ? 0 : kFirst;
+            CHECK(whole(in, 100, 2) == 0 && shows(r, in, offset + 100));
+            CHECK(whole(in, blocks - 1, 2) == kIOReturnBadArgument &&
+                  whole(in, 100, 1) == kIOReturnBadArgument);
+            CHECK(whole(out, 100, 2) == (writable ? kIOReturnSuccess : kIOReturnNotWritable));
+            const uint32_t flushes = r.m.flushes;
+            CHECK(flush() == 0 && r.m.flushes == flushes + (writable ? 1 : 0) &&
+                  (writable || r.m.writes == 0));
+            CHECK(call<IOReturn>(kpi::kSlotBlkDoFormatMedia, uint64_t{0}) == kIOReturnUnsupported);
+            CHECK(call<IOReturn>(kpi::kSlotBlkSetWriteCacheState, false) == kIOReturnUnsupported);
+        } else {
+            CHECK(r.m.writes == 0 && r.m.run == 0 && r.m.ie == 0);
+        }
+        r.clean();
+    };
+    check("", 65536, false);
+    check(" rd=md0", 65536, false, "not the startup disk");
+    check(kRead, 32768, false, "read only");
+    check(kWrite, 32768, true, "WRITABLE");
+    check(kWrite + kRead, 0, false, "not one partition GUID");
+    check(" malum_ufs_write", 0, false, "not one partition GUID");
+    check(" malum_ufs_write=" + testgpt::kDebianId, 0, false, "not of our own type");
+    check(" malum_ufs_write=0A1B2C3D-4E5F-6071-8293-A4B5C6D7E800", 0, false, "no partition has this GUID");
+    check(" malum_ufs_irq=0" + kWrite, 32768, true);
+    {
+        Rig r; /* without the boot-arg nothing is touched */
+        const uint64_t before = r.m.now;
+        world::args = "-v" + kWrite;
+        CHECK(!drv::register_service() && r.m.now == before);
+        world::node = false;
+        world::args = "malum_ufs=1";
+        CHECK(!drv::register_service() && r.m.commands == 0);
+    }
+    {
+        Rig r;
+        r.m.lun[2].protect = 1;
+        CHECK(!r.start(kWrite) && logged("write protected"));
+        r.clean();
+    }
+    {
+        Rig r;
+        r.m.lun[2].stable[kFirst + 1][0] ^= 1;
+        CHECK(!r.start(kWrite) && logged("no nested disk"));
+        r.clean();
+    }
+}
+
+/* The MT6893: what Linux left decides whether anything is touched. */
+void device() {
+    const auto check = [](auto change, const char *text) {
+        Rig r;
+        world::generic = false;
+        change();
+        CHECK(r.start("") == !text && r.m.starts == 0);
+        if (text) CHECK(logged(text) && r.m.commands == 0);
+        r.clean();
+    };
+    check([] {}, nullptr);
+    check([] { world::top_mux = 1u << 23; }, "the UFS clock is off");
+    for (uint32_t bit : {28u, 13u, 11u})
+        check([=] { world::infra_gates = 1u << bit; }, "a UFS clock gate is closed");
+    check([] { world::ufs->hce = 0; }, "Linux has shut it down");
+    check([] { world::ref_clock = 0; }, "reference clock is off");
+    check([] { world::link = 3; }, "hibernating");
+    check([] { world::link = 1; }, "not up");
+    { /* no reset there: a fatal error ends the disk, and requests come back with an error */
+        Rig r;
+        world::generic = false;
+        CHECK(r.start(""));
+        r.m.fault = [](const uint8_t *) { return Fault::Fatal; };
+        IOMemoryDescriptor in{nullptr, {{kBuffers, 4096}}, kIODirectionIn};
+        CHECK(whole(in, 5, 1) == kIOReturnIOError && r.m.hce == 0 && whole(in, 5, 1) == kIOReturnIOError);
+        CHECK(r.m.starts == 0);
+    }
+}
+
+/* Buffers of every shape. While the device works, the CPU changes the bytes around each piece, which may lie in the same
+ * cache lines, and lines are written back and dropped at random. */
+void buffers() {
+    using P = std::vector<IOMemoryDescriptor::Piece>;
+    std::vector<std::pair<P, bool>> shapes = {
+        {{{kBuffers, 4096}}, false},
+        {{{kBuffers, 0x40000 + 8192}}, false}, /* longer than one segment */
+        {{{kBuffers, 1024 * 1024}}, false},
+        {{{kBuffers + 64, 4096}}, false},
+        {{{kBuffers + 0x4000, 0x4000}, {kBuffers + 0x20000, 0x4000}}, false},
+        {{{kBuffers + 0x4000, 0x4000}, {kBuffers + 0x8000, 0x4000}}, false},
+        {{{kBuffers + 0x4000, 64}, {kBuffers + 0x20000, 4096 - 64}}, false},
+        {{{kBuffers + 8, 4096}}, true},
+        {{{kBuffers + 0x4000, 100}, {kBuffers + 0x20000, 4096 - 100}},
+         true}, /* ends in the middle of a line */
+        {{{kBuffers + 0x4000, 4096}, {kBuffers + 0x20020, 4096}}, true},
+        {{{kBuffers + 1, 1024 * 1024}}, true},
+        {{}, true}, /* 256 pieces of 4096: more than the segment table holds */
+    };
+    for (uint64_t i = 0; i < 256; ++i)
+        shapes.back().first.push_back({kBuffers + i * 8192, 4096});
+    for (auto &[pieces, bounced] : shapes)
+        for (bool segments : {true, false})
+            for (bool write : {true, false}) {
+                Rig r;
+                r.window();
+                CHECK(r.start(kWrite));
+                IOMemoryDescriptor md{nullptr, pieces, write ? kIODirectionOut : kIODirectionIn, segments};
+                const uint64_t blocks = md.length() / 4096;
+                std::mt19937_64 rnd(7);
+                std::vector<uint8_t> want(md.length());
+                for (uint64_t i = 0; i < md.length(); ++i) {
+                    *md.byte(i) = static_cast<uint8_t>(rnd());
+                    want[i] = *md.byte(i);
+                }
+                std::map<uint64_t, uint8_t> around;
+                const auto touch = [&] {
+                    for (auto &p : md.pieces)
+                        for (uint64_t n = 1; n <= 63; ++n)
+                            for (uint64_t pa : {p.pa - n, p.pa + p.len + n - 1}) {
+                                bool inside = false;
+                                for (auto &q : md.pieces)
+                                    inside = inside || (pa >= q.pa && pa < q.pa + q.len);
+                                if (!inside)
+                                    around[pa] = world::cpu[pa - r.m.ram_base] = static_cast<uint8_t>(rnd());
+                            }
+                };
+                touch();
+                Result result;
+                CHECK(request(md, 200, blocks, result) == 0);
+                touch();
+                if (md.pieces.size() < 5) world::evict(3);
+                pump(result);
+                CHECK(result.calls == 1 && result.status == 0 &&
+                      drv::g.bounced == (bounced || !segments ? 1u : 0u));
+                CHECK(shows(r, md, kFirst + 200));
+                if (write)
+                    for (uint64_t i = 0; i < want.size(); ++i)
+                        if (*md.byte(i) != want[i]) {
+                            CHECK(!"a write changed its buffer");
+                            break;
+                        }
+                bool intact = true;
+                for (auto &[pa, v] : around)
+                    intact = intact && world::cpu[pa - r.m.ram_base] == v;
+                CHECK(intact);
+                r.clean();
+            }
+    Rig r; /* memory that the device may not reach, and a request that is too large */
+    CHECK(r.start(""));
+    IOMemoryDescriptor large{nullptr, {{kBuffers, 1024 * 1024 + 4096}}, kIODirectionIn};
+    CHECK(whole(large, 0, 257) == kIOReturnBadArgument);
+}
+
+/* Completions that start the next requests, with all slots taken: the collector must not wait for itself. */
+void chains() {
+    for (const char *irq : {"", " malum_ufs_irq=0"}) {
+        Rig r;
+        r.window();
+        CHECK(r.start(kWrite + irq));
+        r.m.latency = 300;
+        int left = 600, finished = 0;
+        std::vector<std::unique_ptr<Result>> results;
+        std::vector<std::unique_ptr<IOMemoryDescriptor>> buffers;
+        std::function<void()> next = [&] {
+            for (int k = 0; k < 3 && left > 0; ++k) { /* more than one for each that ends */
+                --left;
+                const uint64_t n = static_cast<uint64_t>(left);
+                buffers.push_back(std::make_unique<IOMemoryDescriptor>(
+                    IOMemoryDescriptor{nullptr,
+                                       {{kBuffers + n * 8192 + (n % 37 ? 0 : 8), 4096}},
+                                       n % 2 ? kIODirectionIn : kIODirectionOut}));
+                results.push_back(std::make_unique<Result>());
+                results.back()->next = [&] {
+                    ++finished;
+                    next();
+                };
+                CHECK(request(*buffers.back(), 1000 + n * 2, 1, *results.back()) == 0);
+            }
+        };
+        next();
+        CHECK(flush() == 0);
+        world::thread = 2;
+        for (int i = 0; i < 100000 && finished < 600; ++i)
+            drv::collector_round();
+        CHECK(finished == 600);
+        CHECK(r.m.max_depth == 31);
+        for (size_t i = 0; i < results.size(); ++i)
+            CHECK(results[i]->calls == 1 && results[i]->status == 0);
+        world::thread = 1;
+        r.clean();
+    }
+}
+
+void interrupts() {
+    Rig r;
+    CHECK(r.start(""));
+    IOMemoryDescriptor in{nullptr, {{kBuffers, 4096}}, kIODirectionIn};
+    for (int i = 0; i < 20; ++i)
+        CHECK(whole(in, 7, 1) == 0);
+    CHECK(drv::g.interrupts && drv::g.missed == 0);
+    world::irq_works = false; /* it never comes again: poll, and lose nothing */
+    for (int i = 0; i < 20; ++i)
+        CHECK(whole(in, 7, 1) == 0);
+    CHECK(!drv::g.interrupts && logged("polling"));
+    const uint64_t before = r.m.now;
+    Result last;
+    CHECK(request(in, 7, 1, last) == 0);
+    pump(last);
+    CHECK(last.calls == 1 && last.when - before < 2000);
+    r.clean();
+}
+
+void write_test() {
+    Rig r("MALUM-SCRATCH");
+    r.window();
+    CHECK(!r.start(kWrite + " malum_ufs_write_test=3") && logged("write test run 3 PASSED") &&
+          logged("0 of 11 writes"));
+    CHECK(r.m.writes > 5 && r.m.flushes > 5 && r.m.run == 0);
+    r.clean();
+    const auto media = r.m.lun[2];
+    const auto again = [&](const std::string &args, const std::string &name, const char *text) {
+        Rig q(name);
+        if (name == "MALUM-SCRATCH") q.m.lun[2] = media;
+        CHECK(!q.start(args) && logged(text) && q.m.writes == 0);
+        q.clean();
+    };
+    again(kWrite + " malum_ufs_write_test=3", "MALUM-SCRATCH", "holds run 3 already");
+    again(kWrite + " malum_ufs_write_test=3", "macOS", "no write test");
+    again(kRead + " malum_ufs_write_test=3", "MALUM-SCRATCH", "no write test");
+    Rig q("MALUM-SCRATCH"); /* a device that says yes and stores something else */
+    q.window();
+    q.m.fault = [&](const uint8_t *u) {
+        if (u[0] == 1 && u[16] == 0x35) q.m.lun[2].cache.clear();
+        return Fault::None;
+    };
+    CHECK(!q.start(kWrite + " malum_ufs_write_test=4") && logged("DIFFERENT DATA") && logged("run 4 FAILED"));
+}
+
+void checks() {
+    Rig r;
+    CHECK(r.start(" malum_ufs_check=0:6,300:300,65535:1 malum_ufs_bench=16"));
+    std::vector<uint8_t> all(300 * 4096);
+    for (uint64_t i = 0; i < 300; ++i)
+        r.m.read_block(r.m.lun[2], 300 + i, &all[i * 4096]);
+    char want[64];
+    std::snprintf(want, sizeof(want), "check 300:300 read, CRC-32 %#010x",
+                  testgpt::crc(all.data(), all.size()));
+    CHECK(logged(want) && logged("check 65535:1 read") && logged("bench: 1024 KiB x 8: ok") &&
+          logged("4 KiB x 31: ok"));
+    r.clean();
+}
+
+/* Random requests with faults, against a copy of what was written. */
+void random_io(uint64_t seed) {
+    Rig r;
+    r.window();
+    CHECK(r.start(kWrite));
+    std::mt19937_64 rnd(seed);
+    r.m.fault = [&](const uint8_t *u) {
+        constexpr Fault all[] = {Fault::Drop, Fault::ControllerError, Fault::Busy, Fault::Attention,
+                                 Fault::WrongTag};
+        return u[0] == 1 && u[16] != 0 && rnd() % 40 == 0 ? all[rnd() % 5] : Fault::None;
+    };
+    for (int i = 0; i < 400; ++i) {
+        const uint64_t blocks = rnd() % 32 + 1, at = 10 + rnd() % 500;
+        const uint64_t pa = kBuffers + (rnd() % 64) * 4096 + (rnd() % 3 ? 0 : rnd() % 4096);
+        const bool write = rnd() % 2;
+        IOMemoryDescriptor md{nullptr, {{pa, blocks * 4096}}, write ? kIODirectionOut : kIODirectionIn};
+        if (write)
+            for (uint64_t k = 0; k < md.length(); k += 97)
+                *md.byte(k) = static_cast<uint8_t>(rnd());
+        CHECK(whole(md, at, blocks, rnd() % 4 == 0) == 0);
+        CHECK(shows(r, md, kFirst + at));
+        if (rnd() % 10 == 0) CHECK(flush() == 0 && r.m.lun[2].cache.empty());
+    }
+    r.clean();
+}
+} // namespace
+
+int main() {
+    g_md_vtable[kpi::kSlotMdGetPhysicalSegment] = reinterpret_cast<void *>(get_segment);
+    what_macos_sees();
+    device();
+    buffers();
+    chains();
+    interrupts();
+    write_test();
+    checks();
+    for (uint64_t seed = 1; seed <= 5; ++seed)
+        random_io(seed);
+    if (!g_failures) std::puts("mt6893_ufs_driver: ok");
+    return g_failures != 0;
+}

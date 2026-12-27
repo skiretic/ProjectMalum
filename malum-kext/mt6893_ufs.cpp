@@ -328,24 +328,27 @@ void collect_or_nap() noexcept {
     g.woken = g_irq.sleep(ticket, pending == 0u ? kIdleNapUs : g.interrupts ? kNapUs : kPollNapUs);
 }
 
+void collector_round() noexcept {
+    while (Note *note = g.first) {
+        g.first = note->next;
+        Note n = *note;
+        kpi_IOFreeData(note, sizeof(Note));
+        complete_storage(&n.completion, n.ok ? kIOReturnSuccess : kIOReturnIOError, n.ok ? n.bytes : 0u);
+    }
+    const uint64_t requests = g.reads + g.writes + g.flushes, now = now_usec();
+    if (requests != g.told && now - g.told_us > 30000000u) {
+        g.told = requests;
+        g.told_us = now;
+        print_counters("so far");
+    }
+    collect_or_nap();
+}
+
 void collector(void *) noexcept {
     g.collector = kpi_current_thread();
     g.running = true;
-    for (;;) {
-        while (Note *note = g.first) {
-            g.first = note->next;
-            Note n = *note;
-            kpi_IOFreeData(note, sizeof(Note));
-            complete_storage(&n.completion, n.ok ? kIOReturnSuccess : kIOReturnIOError, n.ok ? n.bytes : 0u);
-        }
-        const uint64_t requests = g.reads + g.writes + g.flushes, now = now_usec();
-        if (requests != g.told && now - g.told_us > 30000000u) {
-            g.told = requests;
-            g.told_us = now;
-            print_counters("so far");
-        }
-        collect_or_nap();
-    }
+    for (;;)
+        collector_round();
 }
 
 void handle_interrupt(OSObject *, void *, IOService *, int) noexcept {
@@ -672,8 +675,8 @@ bool test_range(uint64_t lba, uint64_t count, uint32_t run) noexcept {
     return !bad;
 }
 
-/* Writes around the window. They have to be stopped by the guard, so the check in front of it is left out: nothing is
- * tried unless the guard, asked first, refuses all of them. */
+/* How many writes around the window would be let through. refuse() is asked about all of them first, and nothing is tried
+ * if it accepts even one. Then they go the normal way, where submit() has to stop them before refuse() sees them. */
 uint32_t accepted_outside() noexcept {
     const Policy &p = g.core.policy;
     const WriteWindow &w = p.window;
@@ -808,7 +811,9 @@ bool publish_block_device() noexcept {
 
 bool allocate() noexcept {
     uint64_t ctr = 0u;
-#if defined(__aarch64__)
+#ifdef MALUM_HOST_TEST
+    ctr = MALUM_HOST_TEST;
+#else
     __asm__ volatile("mrs %0, ctr_el0" : "=r"(ctr));
 #endif
     const uint64_t granule = 4ULL << ((ctr >> 24) & 0xFu); /* the most that one write-back can touch */
@@ -900,7 +905,7 @@ bool start_unit() noexcept {
     g.collector = kpi_current_thread(); /* until the thread runs */
     platform::ScopedIoLock guard(g.lock);
     uint8_t inquiry[kInquiryBytes] = {};
-    if (!g.core.start() || !g.core.identify(inquiry, g.bounce[0].phys, g.bounce_va[0])) {
+    if (!g.core.start() || !g.core.identify(inquiry)) {
         klog("[UFS] no disk: %s\n", g.core.why);
         return false;
     }

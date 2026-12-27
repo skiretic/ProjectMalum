@@ -20,8 +20,9 @@ struct Memory {
     volatile uint8_t *va;
     uint64_t phys;
 };
-inline constexpr uint32_t kListBytes = 4096u; /* transfer list, then the task list in its second half */
-inline constexpr uint32_t kTaskListOffset = 2048u;
+inline constexpr uint32_t kListBytes =
+    4096u; /* transfer list, task list, data of this driver's own commands */
+inline constexpr uint32_t kTaskListOffset = 2048u, kScratchOffset = 3072u;
 
 inline void put_words(volatile uint8_t *to, const void *from, uint32_t bytes) noexcept {
     auto *t = reinterpret_cast<volatile uint32_t *>(to);
@@ -91,8 +92,9 @@ template <class Host> class Controller {
     }
 
     /* Find the one unit with the data: the largest that is not a boot unit. */
-    bool identify(uint8_t (&inquiry)[kInquiryBytes], uint64_t scratch,
-                  const volatile uint8_t *scratch_va) noexcept {
+    bool identify(uint8_t (&inquiry)[kInquiryBytes]) noexcept {
+        const uint64_t scratch = list_.phys + kScratchOffset; /* not cached, as the lists */
+        const volatile uint8_t *const scratch_va = list_.va + kScratchOffset;
         uint8_t found = kNoUnit;
         Unit best{};
         bool tie = false;

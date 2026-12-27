@@ -30,6 +30,7 @@ struct PortPower {
     bool sourcing() const noexcept { return (status & 0x10u) != 0u; }
 };
 /* May be called at any time from a thread, unlike the functions above. */
-bool read_port_power(PortPower &power) noexcept;
+/* `quiet` keeps a failure out of the log. */
+bool read_port_power(PortPower &power, bool quiet) noexcept;
 
 } // namespace malum::mt6893_sd
