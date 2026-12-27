@@ -67,6 +67,22 @@ void HostMemory::clean_invalidate(const Pages &p, u64 offset, u64 bytes) {
     }
 }
 
+void HostMemory::clean_here(const void *at, size_t bytes) {
+    for (auto &[pa, b] : blocks) {
+        if (at < b->cpu || at >= b->cpu + b->bytes) continue;
+        const u64 first = (const uint8_t *)at - b->cpu;
+        CHECK(first + bytes <= b->bytes);
+        cleaned_here += bytes;
+        for (u64 i = first & ~63ull; i < first + bytes; i += 64)
+            if (memcmp(b->cpu + i, b->shadow.data() + i, 64)) {
+                memcpy(b->ram.data() + i, b->cpu + i, 64);
+                memcpy(b->shadow.data() + i, b->cpu + i, 64);
+            }
+        return;
+    }
+    CHECK(!"memory that no buffer has");
+}
+
 // ---- the device ------------------------------------------------------------------------------------------
 Host::Host() {
     events.to = &service;
@@ -132,7 +148,9 @@ kern_return_t call(uint32_t method, const uint64_t *in, uint32_t nin, const void
         return kIOReturnSuccess;
     }
     case MALUM_RELEASE_BUFFER: return code(h.service.destroy((u32)in[0], Owner));
-    case MALUM_SYNC_BUFFER: return code(h.service.sync((u32)in[0], Owner, nin == 3 ? in[1] : 0, nin == 3 ? in[2] : 0));
+    case MALUM_SYNC_BUFFER:
+        if (nin == 4) return getenv("G77_OLD_KERNEL") ? kIOReturnBadArgument : kIOReturnNotFound;
+        return code(h.service.sync((u32)in[0], Owner, nin == 3 ? in[1] : 0, nin == 3 ? in[2] : 0));
     case MALUM_SUBMIT_CL2: {
         CHECK(isn == sizeof(MalumQueuedCl));
         const Result r = h.service.submit(*(const MalumQueuedCl *)is, Owner, number);
@@ -167,6 +185,7 @@ kern_return_t call(uint32_t method, const uint64_t *in, uint32_t nin, const void
 } // namespace
 
 extern "C" {
+void mf_iokit_clean_lines(const void *at, size_t bytes) { host().memory.clean_here(at, bytes); }
 kern_return_t IOConnectCallMethod(mach_port_t, uint32_t m, const uint64_t *in, uint32_t nin, const void *is, size_t isn, uint64_t *out,
                                   uint32_t *nout, void *os, size_t *osn) { return call(m, in, nin, is, isn, out, nout, os, osn); }
 kern_return_t IOConnectCallScalarMethod(mach_port_t, uint32_t m, const uint64_t *in, uint32_t nin, uint64_t *out, uint32_t *nout) {
@@ -195,6 +214,8 @@ kern_return_t IOObjectRelease(io_object_t) { return kIOReturnSuccess; }
 
 void host_report() {
     Host &h = host();
+    printf("caches: %llu MiB cleaned by the kernel, %llu MiB in the program, for %llu jobs\n", h.memory.synced_bytes >> 20, h.memory.cleaned_here >> 20,
+           h.service.status(0).completed);
     printf("software GPU: %llu threadgroups, %llu vertices, %llu triangles, %llu quads, %llu pixels written, tiles: %llu visited, %llu loaded, %llu stored; "
            "heap up to %llu KiB; %llu NIR instructions; %d complaints\n",
            h.soft.groups, h.soft.vertices, h.soft.primitives, h.soft.quads, h.soft.pixels, h.soft.tiles_visited, h.soft.tiles_loaded, h.soft.tiles_stored,

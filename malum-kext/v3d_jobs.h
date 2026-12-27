@@ -87,8 +87,12 @@ enum { MALUM_WAIT_RELEASE = 1 };
 // MALUM_JOB_MARKS_READS (render jobs): MALUM_JOB_READS is set in the handles of buffers the job cannot write. The CPU's
 // lines of those are still right after the job, so only the maintenance before it runs. Kernels that take a range in
 // MALUM_SYNC_BUFFER know the flag.
-enum { MALUM_JOB_BUFFERS = 64, MALUM_JOB_CACHE_SYNC = 1, MALUM_JOB_MARKS_READS = 2 };
+// MALUM_JOB_MARKS_CLEAN (render jobs): MALUM_JOB_CLEAN is set in the handles of buffers that need no maintenance at all:
+// the client has cleaned what it wrote, and nobody reads there what the job writes. Kernels that know the flag answer
+// kIOReturnNotFound to MALUM_SYNC_BUFFER with four inputs.
+enum { MALUM_JOB_BUFFERS = 64, MALUM_JOB_CACHE_SYNC = 1, MALUM_JOB_MARKS_READS = 2, MALUM_JOB_MARKS_CLEAN = 4 };
 #define MALUM_JOB_READS 0x80000000u
+#define MALUM_JOB_CLEAN 0x40000000u
 
 // MALUM_SYNC_BUFFER takes a handle, or a handle, a GPU address and a length: only the cache lines with those bytes.
 // A line at either end is cleaned as well as invalidated, so what else the CPU wrote in it is kept. Buffers of a heap

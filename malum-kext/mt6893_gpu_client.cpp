@@ -442,6 +442,7 @@ IOReturn client_method(void *self, uint32_t method, IOExternalMethodArguments *a
     }
     case MALUM_SYNC_BUFFER: {
         const bool range = count == 3u;
+        if (count == 4u) return kIOReturnNotFound; /* MALUM_JOB_MARKS_CLEAN is known here */
         if ((count != 1u && !range) || in[0] > UINT32_MAX || (range && !in[2])) return kIOReturnBadArgument;
         const Locked l;
         return code(g->service.sync(static_cast<u32>(in[0]), owner(self), range ? in[1] : 0u, range ? in[2] : 0u));

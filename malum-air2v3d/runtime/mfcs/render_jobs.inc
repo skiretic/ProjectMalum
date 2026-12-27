@@ -14,6 +14,7 @@ static void *rp_alloc(struct mfrp_pass *ps, uint32_t size, struct mf_bo **bo, ui
     *bo = ps->arena[ps->narena - 1];
     *off = ps->arena_used;
     ps->arena_used += size;
+    (*bo)->used = ps->arena_used;
     void *p = (uint8_t *)(*bo)->map + *off;
     memset(p, 0, size);
     return p;

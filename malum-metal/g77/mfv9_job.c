@@ -8,6 +8,7 @@
  *   rcl       tiler context, framebuffer, fragment job, the draw that loads tiles
  * Memory that is not drawn on is left alone: a tile is loaded and stored only if a primitive touches it. */
 #include "mfv9_private.h"
+#include "mfv3d_iokit.h"
 
 #include <math.h>
 #include <stdlib.h>
@@ -518,6 +519,7 @@ bool mf_job_append(struct mf_job *dst, const struct mf_job *src) {
     if (!src->draw_count) return true;
     struct mf_bo *fresh[MF_MAX_JOB_BOS];
     uint32_t nfresh = 0;
+    src->indirect_bo->used = offset(&src->indirect); /* the draws go on using it */
     for (uint32_t i = 0; i < src->bo_count; i++) {
         struct mf_bo *bo = src->bos[i];
         bool have = bo == src->bcl_bo || bo == src->rcl_bo || bo == src->tile_alloc;
@@ -757,16 +759,22 @@ bool mf_job_end(struct mf_job *job, struct mf_submit_cl *submit) {
     submit->qma = job->tile_alloc->offset;
     submit->qms = job->tile_alloc->size;
 
+    /* This memory belongs to the job alone. What the hardware writes in it (a job's status, the tiler's state) nobody reads. */
+    job->bcl_bo->used = draws * size;
+    job->indirect_bo->used = offset(&job->indirect);
+    job->rcl_bo->used = offset(&job->rcl);
+    const bool marks = job->dev->ops->submit_cl == mf_iokit_ops.submit_cl && mf_iokit_takes_clean(job->dev->backend);
     uint64_t synced = 0, skipped = 0;
     for (uint32_t i = 0; i < job->bo_count; i++) {
         const struct mf_bo *b = job->bos[i];
         const uint64_t bytes = b->size != ~0u ? b->size : 0;
         const bool mapped = b->map || b->client_mapped;
         submit->bo_handles[i] = b->handle;
+        if (b->used && b->map) submit->bo_filled[i] = b->map, submit->bo_used[i] = b->used;
         if (b->no_sync) {
             submit->bo_nosync_mask |= 1ull << i;
             if (mapped) skipped += bytes;
-            if (mapped && b->size >= 65536u && b->size != ~0u) submit->prefer_userspace_sync = true;
+            if (mapped && !marks && b->size >= 65536u && b->size != ~0u) submit->prefer_userspace_sync = true;
         } else if (mapped) {
             synced += bytes;
         }

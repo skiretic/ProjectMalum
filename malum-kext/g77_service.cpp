@@ -252,7 +252,7 @@ Result Service::begin(const u32 *handles, u32 count, u32 flags, u64 owner, Work 
         GpuLock l(platform_);
         if (gpu_.dead()) return Result::Offline;
     }
-    if (count > MALUM_JOB_BUFFERS || flags & ~(u32)(MALUM_JOB_CACHE_SYNC | MALUM_JOB_MARKS_READS))
+    if (count > MALUM_JOB_BUFFERS || flags & ~(u32)(MALUM_JOB_CACHE_SYNC | MALUM_JOB_MARKS_READS | MALUM_JOB_MARKS_CLEAN))
         return Result::BadArgument;
     if (submitted_ - completed_ >= Depth) return Result::Busy;
     Space *const s = space(owner, false);
@@ -261,9 +261,9 @@ Result Service::begin(const u32 *handles, u32 count, u32 flags, u64 owner, Work 
         if (s->failures >= OwnerFailures) return Result::Offline;
         if (s->jobs >= OwnerDepth || foreign_jobs_ >= Depth - DesktopDepth) return Result::Busy;
     }
-    const bool marks = flags & MALUM_JOB_MARKS_READS;
+    const u32 marked = marks(flags);
     for (u32 i = 0; i < count; i++)
-        if (!find(marks ? handles[i] & ~MALUM_JOB_READS : handles[i], owner)) return Result::NotFound;
+        if (!find(handles[i] & ~marked, owner)) return Result::NotFound;
     if (!enter(*s)) return Result::Busy;
     s->jobs++;
     s->used = submitted_ + 1;
@@ -277,12 +277,12 @@ Result Service::begin(const u32 *handles, u32 count, u32 flags, u64 owner, Work 
           .as = s->as,
           .status = Done,
           .sync = (flags & MALUM_JOB_CACHE_SYNC) != 0,
-          .marks_reads = marks};
+          .marks = marked};
     for (u32 i = 0; i < count; i++) {
         w->handles[i] = handles[i];
-        Buffer &b = buffers_[(marks ? handles[i] & ~MALUM_JOB_READS : handles[i]) - 1];
+        Buffer &b = buffers_[(handles[i] & ~marked) - 1];
         b.uses++;
-        if (w->sync && b.pages.cpu_mapped) platform_.clean_invalidate(b.pages, 0, b.pages.bytes);
+        if (w->sync && b.pages.cpu_mapped && !(handles[i] & marked & MALUM_JOB_CLEAN)) platform_.clean_invalidate(b.pages, 0, b.pages.bytes);
     }
     return Result::Ok;
 }
@@ -382,10 +382,10 @@ void Service::finish(Work &w) {
         desktop_failed_ += s.desktop;
     }
     for (u32 i = 0; i < w.count; i++) {
-        const u32 handle = w.marks_reads ? w.handles[i] & ~MALUM_JOB_READS : w.handles[i];
+        const u32 handle = w.handles[i] & ~w.marks;
         Buffer &b = buffers_[handle - 1];
         // The CPU may have read lines ahead while the GPU wrote: they go before anybody looks.
-        if (w.sync && b.pages.cpu_mapped && !(w.marks_reads && w.handles[i] & MALUM_JOB_READS))
+        if (w.sync && b.pages.cpu_mapped && !(w.handles[i] & w.marks))
             platform_.clean_invalidate(b.pages, 0, b.pages.bytes);
         if (!--b.uses && b.dying) remove(handle - 1);
     }

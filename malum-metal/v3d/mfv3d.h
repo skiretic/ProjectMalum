@@ -47,6 +47,9 @@ struct mf_bo {
     bool gpu_writes; /* wrapper of a queued compute job only: the job stores to it */
     /* compute binding only: the job uses no other bytes of the BO through it (GPU address; 0 bytes: unknown) */
     uint32_t touch_va, touch_bytes;
+    /* memory that only the CPU fills and only the GPU reads: the job reads nothing after these first bytes. Then they
+     * alone are cleaned, before the job, and nothing after it. 0: not known */
+    uint32_t used;
     char name[32];
     uint32_t surface_id; /* IOSurface aliases can have distinct GPU handles. */
     uint32_t alias;      /* the IOSurface behind it, in any process; 0: none */
@@ -74,6 +77,8 @@ struct mf_submit_cl {
     uint32_t bo_handle_count;
     uint64_t bo_nosync_mask;
     uint64_t bo_reads_mask;     /* the job cannot write these: no cache maintenance after it. 0: not known */
+    const void *bo_filled[MF_MAX_JOB_BOS]; /* mf_bo.used: that memory, NULL: not known */
+    uint32_t bo_used[MF_MAX_JOB_BOS];
     bool prefer_userspace_sync; /* v2: bypass K_V2_FLAG_CACHE_SYNC for large mapped no_sync BOs */
 };
 
