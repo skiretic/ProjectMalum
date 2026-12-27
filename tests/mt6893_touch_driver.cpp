@@ -63,6 +63,7 @@ struct State {
     bool present = true, info = false, in_reset = false, bad_code = false;
     uint64_t ready_us = 0u;
     uint16_t pointer = 0u;
+    Bytes more;          /* the frame's bytes behind the first seven */
     bool unread = false; /* a frame that was read must be acknowledged */
     uint32_t frames_read = 0u, acknowledged = 0u, resets = 0u, bus_fails = 0u;
     std::function<Bytes(uint64_t)> frame = [](uint64_t) { return Bytes{0, 0, 0, 0, 0, 0, 0xAB}; };
@@ -72,6 +73,7 @@ struct State {
     uint64_t done_us = 0u;
     std::function<uint16_t(uint64_t)> keys = [](uint64_t) { return uint16_t{0xFFFF}; };
     std::vector<std::pair<uint64_t, Bytes>> reports;
+    std::vector<std::pair<uint64_t, Bytes>> frames; /* of the trackpad */
     bool published = false;
     uint8_t usage_page = 0u; /* of the device: 1 a mouse, 0x0D a digitizer */
 };
@@ -116,8 +118,14 @@ void transfer() {
         if (g.pointer == 0xD000u) {
             CHECK(!g.info);
             out = g.frame(g.now_us / 1000u);
+            g.more = Bytes(out.begin() + 7, out.end());
+            out.resize(7u);
             g.unread = true;
             ++g.frames_read;
+        } else if (g.pointer == 0xD007u) {
+            CHECK(g.unread && !g.more.empty());
+            out = g.more;
+            out.resize(21u, 0u); /* what is behind a shorter frame */
         } else if (g.info && g.pointer == 0xD1FCu && !g.bad_code) {
             out = {0x11, 0x22, 0xCA, 0xCA};
         } else if (g.info && g.pointer == 0xD208u) {
@@ -236,6 +244,18 @@ Bytes finger(int panel_x, int y) {
             1,
             0xAB};
 }
+/* Several of them, each like the one of finger(). */
+Bytes fingers(std::vector<std::pair<int, int>> at) {
+    Bytes out;
+    for (size_t i = 0u; i < at.size(); ++i) {
+        Bytes one = finger(at[i].first, at[i].second);
+        one[0] = static_cast<uint8_t>((i + 1u) << 4 | 6u);
+        one[5] = static_cast<uint8_t>(at.size());
+        out.insert(out.end(), one.begin(), one.begin() + (i == 0u ? 7 : 5));
+    }
+    if (at.size() > 1u) out.push_back(0xAB);
+    return out;
+}
 const Bytes kNobody = {0, 0, 0, 0, 0, 0, 0xAB};
 
 } // namespace model
@@ -252,6 +272,11 @@ void volume_keys(uint8_t) noexcept {}
 
 namespace malum::mt6893_hid {
 bool publish(Device &d, IOService *) noexcept {
+    if (std::strcmp(d.transport, "FIFO") == 0) {
+        uint8_t size[32] = {};
+        CHECK(d.feature(0xD9u, size, sizeof(size)) == 17u && d.feature(0xD9u, size, 16u) == 0u);
+        return !model::g.args.count("no_trackpad");
+    }
     model::g.published = true;
     model::g.usage_page = d.descriptor[1];
     return true;
@@ -259,6 +284,12 @@ bool publish(Device &d, IOService *) noexcept {
 IOReturn deliver(const Device &d, const void *report) noexcept {
     const auto *bytes = static_cast<const uint8_t *>(report);
     model::g.reports.push_back({model::g.now_us / 1000u, Bytes(bytes, bytes + d.report_bytes)});
+    return kIOReturnSuccess;
+}
+IOReturn deliver(const Device &d, const void *report, uint32_t length) noexcept {
+    const auto *bytes = static_cast<const uint8_t *>(report);
+    CHECK(length <= d.report_bytes);
+    model::g.frames.push_back({model::g.now_us / 1000u, Bytes(bytes, bytes + length)});
     return kIOReturnSuccess;
 }
 IOReturn deliver_change(const Device &d, const void *report) noexcept {
@@ -361,6 +392,27 @@ int main() {
         set_up();
         g.args["malum_touch"] = mode;
         CHECK(!touch(1000u) && g.published && g.usage_page == (mode == 3 ? 0x0Du : 1u));
+    }
+
+    /* Two fingers: read whole, every frame acknowledged once, to the trackpad only; with malum_touch=2, or if macOS did not
+     * take the trackpad, the first one stays a mouse. */
+    for (const int mode : {1, 2, 0}) {
+        set_up();
+        if (mode == 2) g.args["malum_touch"] = 2;
+        if (mode == 0) g.args["no_trackpad"] = 1;
+        g.frame = [](uint64_t t) {
+            const int y = 300 + static_cast<int>(t) - 1000;
+            return t >= 1000u && t < 1500u
+                       ? fingers({{300, y}, {400, y + 200}, {500, y + 400}, {600, y}, {200, y}})
+                       : kNobody;
+        };
+        CHECK(!touch(2000u));
+        CHECK(g.frames_read >= g.acknowledged && counts().several > 40u && counts().bus_errors == 0u);
+        uint32_t with_button = 0u;
+        for (const auto &r : g.reports)
+            with_button += r.second[0] & 3u;
+        CHECK((with_button == 0u) == (mode == 1) && g.frames.empty() == (mode != 1));
+        if (mode == 1) CHECK(g.frames[0].second.size() == 49u && g.frames.back().second.size() == 4u);
     }
 
     /* The chip's signal is noticed at once, without the slow look: a short pulse in the latch, or a level that stays. */

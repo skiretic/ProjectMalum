@@ -215,14 +215,21 @@ portrait picture. `malum_pad=1` turns the driver on. `malum_pad_log=1` prints wh
 `malum_input_guide=2` does the same for the volume keys, the touchscreen and the pad's directions.
 The drivers that it tests must be turned on as well. To play them to macOS in QEMU, pack with `--target qemu --pad-test` and see `tests/mt6893_pad_feed.py`.
 
-The touchscreen, a Hynitron CST3xx on I2C0, is a pointer for one finger. It has not run on the device yet: tested against a model of the chip and its
-bus, and in QEMU with frames made for the test. A tap clicks,
+The touchscreen, a Hynitron CST3xx on I2C0, is a pointer for one finger and a trackpad for more. One finger works on the device; more
+than one is tested only against a model of the chip and its bus, and in QEMU with frames made for the test. A tap clicks,
 moving the finger drags, resting it for 0.6 s is a secondary click. The driver polls: it looks at the chip's signal every 8 ms
 and uses the bus only if there is one, while a finger is down, and ten times a second. It resets the chip and sends it nothing but
 the few commands of `write_allowed()` in `mt6893_touch_proto.hpp`. It relies on Linux for the chip's supply and the bus timing.
-`malum_touch=1` turns it on, as a mouse with absolute positions (`2` is the same). `3` makes it a digitizer, for experiments: in the desktop in
+
+Two to five fingers are a trackpad: a second HID device, to which macOS attaches its own driver for built-in trackpads. The driver
+sends it the fingers' places, 0.01 mm being the unit, and the window server makes scrolling with momentum, pinching, turning and swipes of
+them, as System Settings has them. The mouse and the trackpad are never used at once: when a second finger lands, the pointer goes between the
+fingers, no button is pressed, and one finger counts again only when all are up. Two fingers that are lifted within 0.25 s without
+having moved are a secondary click, sent by the mouse. Fingers that land during a drag change nothing (`mt6893_trackpad_proto.hpp`).
+
+`malum_touch=1` turns the touchscreen on, as a mouse with absolute positions and the trackpad; `2` is the mouse alone. `3` makes it a digitizer, for experiments: in the desktop in
 QEMU taps did not click then, and the pointer disappeared. `malum_rotate` is shared with the pad,
-`malum_touch_log=1` prints touches.
+`malum_touch_log=1` prints touches, and how many frames a second the chip sends for several fingers.
 
 The volume keys are a consumer control device, polled on the keypad block (`malum_buttons=1` turns them on, `malum_buttons_log=1` prints them). The power
 key is not read: it is behind the power chip.
@@ -417,7 +424,7 @@ table of the device's unit, and checks that nothing outside macOS's partition ch
 | `malum_display_own_view` | `0` | MT6893: `1` maps the pictures that the CPU has to turn cached although the GPU draws them, and drops their cache lines before reading. Only once the GPU turns none itself. Wrong if a CPU also writes into them. |
 | `malum_display_test` | `0` | MT6893: for so many seconds, show a picture, a moving box and a moving pointer without WindowServer, then print the cost and return to the text console. |
 | `malum_pad` | `0` | `1` turns on the built-in gamepad. |
-| `malum_touch` | `0` | `1` or `2` turns on the touchscreen, as a mouse with absolute positions; `3` as a digitizer, with which taps do not click yet. |
+| `malum_touch` | `0` | `1` turns on the touchscreen, as a mouse with absolute positions for one finger and a trackpad for more; `2` the mouse alone; `3` as a digitizer, with which taps do not click yet. |
 | `malum_gpu` | `0` | `1` prints the state of the Mali-G77's power and clocks, `2` to `6` bring it up step by step and test it (the steps are at the top of `mt6893_gpu.cpp`). `7` lets WindowServer draw with it, through `mt6893_gpu_client.cpp`; if a step fails, the CPU draws. Needs the device tree node of `pack.py --gpu`, which sets the argument too, and for `7` also `malum_display=1` and `MalumG77Metal.bundle` (`malum-metal/build_g77_metal.py`). Without `malum_display`, `7` is for root's test programs only (`malum-metal/g77/build.sh device`). |
 | `malum_gpu_failures` | `0` | With `malum_gpu=7`: after so many failed jobs the GPU stays off until the next start and the CPU draws. `0`: the plug-in alone decides, and tries the GPU again after a pause. |
 | `malum_buttons` | `0` | `1` turns on the volume keys. |

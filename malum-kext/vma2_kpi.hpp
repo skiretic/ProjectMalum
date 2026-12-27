@@ -478,6 +478,7 @@ uintptr_t kpi_IOMemoryMap_getVirtualAddress(malum::IOMemoryMap *self);
 malum::IOBufferMemoryDescriptor *kpi_IOBufferMemoryDescriptor_withOptions(malum::IOOptionBits options,
                                                                           size_t capacity, size_t alignment);
 void *kpi_IOBufferMemoryDescriptor_getBytesNoCopy(malum::IOBufferMemoryDescriptor *self);
+void kpi_IOBufferMemoryDescriptor_setLength(malum::IOBufferMemoryDescriptor *self, size_t length);
 malum::IODirection kpi_IOMemoryDescriptor_getDirection(const malum::IOMemoryDescriptor *self);
 malum::IOByteCount kpi_IOMemoryDescriptor_getLength(const malum::IOMemoryDescriptor *self);
 malum::IOByteCount kpi_IOMemoryDescriptor_readBytes(malum::IOMemoryDescriptor *self,

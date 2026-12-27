@@ -27,8 +27,8 @@ OSObject *hid_no_alloc(const OSMetaClass *) noexcept {
     return nullptr;
 }
 void hid_keep(void *) noexcept {}
-OSObject *hid_transport(const void *) noexcept {
-    return kpi_OSString_withCString("Built-In");
+OSObject *hid_transport(const void *self) noexcept {
+    return kpi_OSString_withCString(device_of(self).transport);
 }
 OSObject *hid_manufacturer(const void *) noexcept {
     return kpi_OSString_withCString("Project Malum");
@@ -65,6 +65,23 @@ IOReturn hid_descriptor(const void *self, IOMemoryDescriptor **out) noexcept {
     return kIOReturnSuccess;
 }
 
+/* `options` has the report's number in its low byte. The caller learns the length from the buffer. */
+IOReturn hid_get_report(void *self, IOMemoryDescriptor *report, uint32_t type, uint32_t options) noexcept {
+    constexpr uint32_t kFeature = 2u;
+    const Device &d = device_of(self);
+    if (!d.feature || type != kFeature) return kIOReturnUnsupported;
+    uint8_t bytes[32] = {};
+    const uint32_t length = d.feature(static_cast<uint8_t>(options), bytes, sizeof(bytes));
+    if (length == 0u) return kIOReturnUnsupported;
+    const OSObject *buffer = report ? kpi_OSMetaClassBase_metaCast(reinterpret_cast<const OSObject *>(report),
+                                                                   "IOBufferMemoryDescriptor")
+                                    : nullptr;
+    if (!buffer || kpi_IOMemoryDescriptor_getLength(report) < length) return kIOReturnBadArgument;
+    if (kpi_IOMemoryDescriptor_writeBytes(report, 0u, bytes, length) != length) return kIOReturnIOError;
+    kpi_IOBufferMemoryDescriptor_setLength(reinterpret_cast<IOBufferMemoryDescriptor *>(report), length);
+    return kIOReturnSuccess;
+}
+
 bool register_class() noexcept {
     if (kpi_OSMetaClass_getClassSize(&kpi_gMetaClass_IOHIDDevice) > kHidStateOffset) return false;
     void *module = kpi_OSMetaClass_preModLoad("com.apple.driver.FairPlayIOKit");
@@ -83,6 +100,7 @@ bool register_class() noexcept {
     set_vslot(vptr, kpi::kSlotHidNewPrimaryUsagePageNumber, hid_usage_page);
     set_vslot(vptr, kpi::kSlotHidNewPrimaryUsageNumber, hid_usage);
     set_vslot(vptr, kpi::kSlotHidNewReportDescriptor, hid_descriptor);
+    set_vslot(vptr, kpi::kSlotHidGetReport, hid_get_report);
     g_hid_vptr = vptr;
     return true;
 }
@@ -142,6 +160,13 @@ bool publish(Device &d, IOService *provider) noexcept {
 
 IOReturn deliver(const Device &d, const void *report) noexcept {
     mem_copy(d.report, report, d.report_bytes);
+    return kpi_IOHIDDevice_handleReport(d.object, reinterpret_cast<IOMemoryDescriptor *>(d.buffer), 0u, 0u);
+}
+
+IOReturn deliver(const Device &d, const void *report, uint32_t bytes) noexcept {
+    if (bytes > d.report_bytes) return kIOReturnBadArgument;
+    mem_copy(d.report, report, bytes);
+    kpi_IOBufferMemoryDescriptor_setLength(d.buffer, bytes);
     return kpi_IOHIDDevice_handleReport(d.object, reinterpret_cast<IOMemoryDescriptor *>(d.buffer), 0u, 0u);
 }
 

@@ -10,8 +10,8 @@ bool quiesce(uint32_t wait_ms) noexcept;
 /* QEMU, with pack.py --pad-test: what the gamepad's link carries for the other two, commands of its test only. */
 inline constexpr uint8_t kTestTouch = 0x10u, kTestKeys = 0x11u;
 void test_input(uint8_t command, const uint8_t *payload, uint32_t length) noexcept;
-/* The frame, or the key register, of the last such command; false if there was no new one. */
-bool take_test_touch(uint8_t (&frame)[7]) noexcept;
+/* The frame, or the key register, of the last such command. The frame's bytes; 0 if there was no new one. */
+uint32_t take_test_touch(uint8_t (&frame)[28]) noexcept;
 uint32_t test_keys() noexcept;
 
 } // namespace malum::mt6893_touch

@@ -52,10 +52,20 @@ class Pad:
 
     def touch(self, seconds: float, x: int | None = None, y: int = 0, finger: int = 1) -> None:
         """Frames as the touch chip sends them, for a finger at a pixel of the panel, or for none."""
-        raw = 749 - (x or 0)
-        data = bytes((finger << 4 | 6, raw >> 4, y >> 4, (raw & 15) << 4 | y & 15, 40, 1, 0xAB))
+        self.touches(seconds, [] if x is None else [(x, y)], finger)
+
+    def touches(self, seconds: float, places: list[tuple[int, int]], first: int = 1) -> None:
+        """The same for up to five fingers, numbered from `first` on."""
+        data = bytearray()
+        for i, (x, y) in enumerate(places):
+            raw = 749 - x
+            data += bytes(((first + i) << 4 | 6, raw >> 4, y >> 4, (raw & 15) << 4 | y & 15, 40))
+            if i == 0:
+                data += bytes((len(places), 0xAB))
+        if len(places) > 1:
+            data.append(0xAB)
         for _ in range(max(1, round(seconds / 0.016))):
-            self.send(0x10, data if x is not None else bytes((0, 0, 0, 0, 0, 0, 0xAB)))
+            self.send(0x10, bytes(data) or bytes((0, 0, 0, 0, 0, 0, 0xAB)))
             time.sleep(0.016)
 
     def volume(self, up: bool = False, down: bool = False) -> None:
