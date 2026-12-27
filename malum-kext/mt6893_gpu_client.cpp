@@ -734,7 +734,7 @@ bool can_turn() noexcept {
     return t.state == Turner::Fresh || t.state == Turner::Ready;
 }
 
-bool turn(const TurnRequest &r) noexcept {
+bool turn(const TurnRequest &r, uint64_t &handed_over) noexcept {
     if (!can_turn()) return false;
     Turner &t = g_turner;
     const Locked l;
@@ -765,6 +765,7 @@ bool turn(const TurnRequest &r) noexcept {
     }
     if (result != g77::Result::Ok) return false;
     g->wake.signal();
+    handed_over = now_usec();
     g77::Service::Status status{};
     if (wait(number, Turner::kPatienceUs, status) == kIOReturnSuccess) return true;
     /* Its memory may still be in use: never write into it again. */

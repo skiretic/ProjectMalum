@@ -32,7 +32,7 @@ using ShownFn = void (*)(const Shown &);
 struct Statistics {
     uint64_t frames, flips, underflows, pictures, pixels_turned, cursor_moves, cursor_shapes, late_flips;
     uint64_t same, compare_us, turn_us;
-    uint64_t by_gpu, gpu_us; /* turned by the GPU, and how long that took; the CPU does nothing meanwhile */
+    uint64_t by_gpu, hand_us, gpu_us; /* turned by the GPU; the CPU's work for that; how long it then slept until they were done */
     bool interrupt;
 };
 

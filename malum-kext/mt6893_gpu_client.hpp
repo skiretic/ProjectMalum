@@ -41,8 +41,9 @@ struct TurnRequest {
 };
 /* Is there a GPU to do it? Not before the accelerator runs, not after it was given up, not with malum_display_gpu=0. */
 bool can_turn() noexcept;
-/* One at a time, from a thread that may sleep. True: the whole panel buffer is in memory. False: nobody knows what is in it. */
-bool turn(const TurnRequest &request) noexcept;
+/* One at a time, from a thread that may sleep. True: the whole panel buffer is in memory. False: nobody knows what is in it.
+ * `handed_over`: when the CPU was done with it (now_usec()); after that it only waited. */
+bool turn(const TurnRequest &request, uint64_t &handed_over) noexcept;
 /* Now and then: gives surfaces back that were not shown for some seconds. */
 void turn_idle() noexcept;
 
