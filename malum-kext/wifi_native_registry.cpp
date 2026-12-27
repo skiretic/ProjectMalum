@@ -34,8 +34,23 @@ using GateAction = IOReturn (*)(OSObject *, void *, void *, void *, void *);
 
 // KPI symbols are declared in vma2_kpi.hpp.
 
+// wifi_abi.py has read these sizes out of the kernelcache.
+static_assert(sizeof(SkywalkRegistration) == kpi::kWifiRegistrationBytes);
+static_assert(kWclScanRequestBytes == kpi::kWifiScanRequestBytes);
+static_assert(kWclAssociateBytes == kpi::kWifiAssociateBytes);
+static_assert(kSupportedChannelBytes == kpi::kWifiSupportedChannelBytes);
+static_assert(kRssiBytes == kpi::kWifiRssiBytes && kCardCapabilityBytes == kpi::kWifiCapabilityBytes);
+static_assert(kCipherKeyBytes == kpi::kWifiCipherKeyBytes && kRateDataBytes == kpi::kWifiRateBytes);
+static_assert(kDriverAvailabilityBytes == kpi::kWifiDriverAvailableBytes);
+static_assert(kLinkQualityBytes == kpi::kWifiLinkQualityBytes);
+static_assert(kDeauthDisassocBytes == kpi::kWifiDeauthBytes && kAssocEventBytes == kpi::kWifiAssocBytes);
+static_assert(kSetSsidEventBytes == kpi::kWifiSetSsidBytes &&
+              kConnectCompleteBytes == kpi::kWifiConnectBytes);
+static_assert(kLinkStatusIndBytes == kpi::kWifiLinkStatusBytes &&
+              kpi::kWifiScanDoneBytes == sizeof(uint32_t));
+
 constexpr char kFamily[] = "com.apple.iokit.IO80211Family";
-constexpr unsigned kControllerSize = 0x128, kStationSize = 0x130;
+constexpr unsigned kControllerSize = kpi::kWifiControllerBytes, kStationSize = kpi::kWifiStationBytes;
 constexpr unsigned kInfrastructureRole = 1;
 constexpr uint32_t kWifiAutoMedia = 0x80;     // IFM_IEEE80211 | IFM_AUTO
 constexpr uint32_t kWifiInactiveMedia = 0x82; // IFM_IEEE80211 | IFM_NONE
@@ -151,24 +166,29 @@ template <typename Method> Method service_method(void *object, unsigned index) n
 
 IOReturn add_event_source(void *work_loop, void *source) noexcept {
     using AddFn = IOReturn (*)(void *, void *);
-    return (work_loop && source) ? service_method<AddFn>(work_loop, 44)(work_loop, source)
-                                 : kIOReturnBadArgument;
+    return (work_loop && source)
+               ? service_method<AddFn>(work_loop, kpi::kSlotWorkLoopAddSource)(work_loop, source)
+               : kIOReturnBadArgument;
 }
 
 void remove_event_source(void *work_loop, void *source) noexcept {
     using RemoveFn = IOReturn (*)(void *, void *);
-    if (work_loop && source) (void)service_method<RemoveFn>(work_loop, 45)(work_loop, source);
+    if (work_loop && source)
+        (void)service_method<RemoveFn>(work_loop, kpi::kSlotWorkLoopRemoveSource)(work_loop, source);
 }
 
 void set_queue_enabled(void *queue, bool enable) noexcept {
     using ToggleFn = void (*)(void *);
-    if (queue) service_method<ToggleFn>(queue, enable ? 46u : 47u)(queue);
+    if (queue)
+        service_method<ToggleFn>(queue,
+                                 enable ? kpi::kSlotEventSourceEnable : kpi::kSlotEventSourceDisable)(queue);
 }
 
 void set_link_layer_address(void *station_obj, const uint8_t mac[6]) noexcept {
     using SetLladdrFn = IOReturn (*)(void *, const uint8_t *);
     if (station_obj && mac && unicast_bssid(mac)) {
-        (void)service_method<SetLladdrFn>(station_obj, 346u)(station_obj, mac);
+        (void)service_method<SetLladdrFn>(station_obj, kpi::kSlotWifiStaSetLinkLayerAddress)(station_obj,
+                                                                                             mac);
     }
 }
 
@@ -182,7 +202,8 @@ void toggle_all_queues(bool enable) noexcept {
 
 IOReturn station_enable(void *self, unsigned flags) noexcept {
     using EnableFn = IOReturn (*)(void *, unsigned);
-    const auto rc = reinterpret_cast<EnableFn>(kpi_vtable_IO80211InfraProtocol[272])(self, flags);
+    const auto rc =
+        reinterpret_cast<EnableFn>(kpi_vtable_IO80211InfraProtocol[kpi::kSlotWifiStaEnable])(self, flags);
     if (rc == kIOReturnSuccess) {
         toggle_all_queues(true);
         if (registry.endpoint) {
@@ -202,17 +223,18 @@ IOReturn station_enable(void *self, unsigned flags) noexcept {
 IOReturn station_disable(void *self, unsigned flags) noexcept {
     using DisableFn = IOReturn (*)(void *, unsigned);
     toggle_all_queues(false);
-    return reinterpret_cast<DisableFn>(kpi_vtable_IO80211InfraProtocol[273])(self, flags);
+    return reinterpret_cast<DisableFn>(kpi_vtable_IO80211InfraProtocol[kpi::kSlotWifiStaDisable])(self,
+                                                                                                  flags);
 }
 
 bool start_capture_stream(void *stream, CCPipe *pipe) noexcept {
     using Start = bool (*)(void *, CCPipe *);
-    return stream && service_method<Start>(stream, 190)(stream, pipe);
+    return stream && service_method<Start>(stream, kpi::kSlotStart)(stream, pipe);
 }
 
 template <typename T, typename P> void stop_capture_service(T *object, P *provider, bool started) noexcept {
     using Stop = void (*)(T *, P *);
-    if (started) service_method<Stop>(object, 191)(object, provider);
+    if (started) service_method<Stop>(object, kpi::kSlotStop)(object, provider);
 }
 
 IOReturn controller_address(const void *, uint8_t *address) noexcept {
@@ -745,12 +767,12 @@ IOReturn read_station_rssi(void *, uint8_t *data) noexcept {
     set_vslot(controller_table, kpi::kSlotWifiCtlLogger, logger);
     set_vslot(controller_table, kpi::kSlotWifiCtlFaultReporter, fault_reporter);
 
-    for (unsigned slot = 483; slot < kpi::kVtableSlotsIO80211InfraProtocol; ++slot)
+    for (unsigned slot = kpi::kSlotWifiStaFirstRequest; slot < kpi::kVtableSlotsIO80211InfraProtocol; ++slot)
         set_vslot(station_table, slot, unsupported_request);
     set_vslot(station_table, kpi::kSlotWifiStaGetMeta, station_meta);
     set_vslot(station_table, kpi::kSlotWifiStaWorkLoop, work_queue);
-    set_vslot(station_table, 272u, station_enable);
-    set_vslot(station_table, 273u, station_disable);
+    set_vslot(station_table, kpi::kSlotWifiStaEnable, station_enable);
+    set_vslot(station_table, kpi::kSlotWifiStaDisable, station_disable);
     set_vslot(station_table, kpi::kSlotWifiStaProhibit, command_prohibited);
     set_vslot(station_table, kpi::kSlotWifiStaLogger, logger);
     set_vslot(station_table, kpi::kSlotWifiStaRxCompletion, rx_completion);
@@ -761,12 +783,12 @@ IOReturn read_station_rssi(void *, uint8_t *data) noexcept {
     set_vslot(station_table, kpi::kSlotWifiStaTxQueueCount, tx_queue_count);
     set_vslot(station_table, kpi::kSlotWifiStaSetMacAddress, station_set_mac_address);
     set_vslot(station_table, kpi::kSlotWifiStaChannel, station_channel);
-    set_vslot(station_table, 485u, station_get_powersave);
-    set_vslot(station_table, 486u, station_tx_power);
-    set_vslot(station_table, 491u, station_guard_interval);
-    set_vslot(station_table, 492u, station_mcs);
-    set_vslot(station_table, 495u, station_vht_mcs);
-    set_vslot(station_table, 523u, station_streams);
+    set_vslot(station_table, kpi::kSlotWifiStaGetPowersave, station_get_powersave);
+    set_vslot(station_table, kpi::kSlotWifiStaTxPower, station_tx_power);
+    set_vslot(station_table, kpi::kSlotWifiStaGuardInterval, station_guard_interval);
+    set_vslot(station_table, kpi::kSlotWifiStaMcs, station_mcs);
+    set_vslot(station_table, kpi::kSlotWifiStaVhtMcs, station_vht_mcs);
+    set_vslot(station_table, kpi::kSlotWifiStaStreams, station_streams);
     set_vslot(station_table, kpi::kSlotWifiStaRate, station_rate);
     set_vslot(station_table, kpi::kSlotWifiStaOpMode, station_op_mode);
     set_vslot(station_table, kpi::kSlotWifiStaRSSI, read_station_rssi);
@@ -774,10 +796,13 @@ IOReturn read_station_rssi(void *, uint8_t *data) noexcept {
     set_vslot(station_table, kpi::kSlotWifiStaHwAddr, station_hw_addr);
     set_vslot(station_table, kpi::kSlotWifiStaBssInfo, station_bss_info);
     set_vslot(station_table, kpi::kSlotWifiStaTrafficCounters, station_traffic_counters);
-    set_vslot(station_table, 544u, station_extended_bss_info);
+    set_vslot(station_table, kpi::kSlotWifiStaExtendedBssInfo, station_extended_bss_info);
     set_vslot(station_table, kpi::kSlotWifiStaSetKey, set_cipher_key);
-    constexpr unsigned kNoopSetSlots[]{564u, 574u, kpi::kSlotWifiStaBssBlacklist, 601u, 610u, 611u, 616u,
-                                       638u, 646u};
+    // Settings the radio has no use for.
+    constexpr unsigned kNoopSetSlots[]{
+        kpi::kSlotWifiStaSetPowersave, kpi::kSlotWifiStaOffloadArp,   kpi::kSlotWifiStaBssBlacklist,
+        kpi::kSlotWifiStaPmMode,       kpi::kSlotWifiStaRealTimeMode, kpi::kSlotWifiStaArpMode,
+        kpi::kSlotWifiStaQosParams,    kpi::kSlotWifiStaIpv4Params,   kpi::kSlotWifiStaFastLane};
     for (const unsigned slot : kNoopSetSlots)
         set_vslot(station_table, slot, noop_success);
     set_vslot(station_table, kpi::kSlotWifiStaLeaveNetwork, queue_leave_network);
