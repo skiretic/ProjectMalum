@@ -169,6 +169,14 @@ inline constexpr bool audio_write(uint16_t reg, uint16_t mask, uint16_t value) n
     }
 }
 
+/* The headphone buffer between -9 and -1 dB, which audio_write() forbids: only after allow_loud_headphones(). */
+inline constexpr bool loud_headphones_write(uint16_t reg, uint16_t mask, uint16_t value) noexcept {
+    const uint32_t left = value & 31u;
+    return reg == 0x260Cu && mask == 0x0F9Fu && left >= 9u && left < 18u && value == (left << 7 | left);
+}
+/* Until the next boot. False, and nothing changes, unless the speakers' amplifiers are locked off for as long. */
+bool allow_loud_headphones() noexcept;
+
 /* mt6893_audio_jack.hpp: exactly its sequences. */
 inline constexpr bool jack_write(uint16_t reg, uint16_t mask, uint16_t value) noexcept {
     const bool whole = mask == 0xFFFFu;

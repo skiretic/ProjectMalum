@@ -202,7 +202,7 @@ struct Model {
         ++ops;
         if (b == Block::Afe) {
             CHECK((r(Block::Spm, kDomainState1) & kDomainOn) != 0u && (reg == kAfeGates || afe_runs()));
-            CHECK(afe_write_allowed(reg, v));
+            CHECK(afe_write_allowed(reg, v) || (louder && afe_write_loud(reg, v)));
             if (reg == kAfeStreams && (v & ~r(b, reg) & kVul12On)) {
                 began_recording = now;
                 CHECK((r(b, kAfeGates) & kGateUplink) == 0u && r(b, kO21Sources) == 8u &&
@@ -240,8 +240,11 @@ struct Model {
     }
 
     bool pmic(uint16_t reg, uint16_t mask, uint16_t value) {
-        CHECK(mt6893_pmic::audio_write(reg, mask, value) != mt6893_pmic::jack_write(reg, mask, value) &&
-              mt6893_pmic::write_allowed(reg, mask, value));
+        if (louder && mt6893_pmic::loud_headphones_write(reg, mask, value))
+            CHECK(!mt6893_pmic::write_allowed(reg, mask, value) && !amplifier_on());
+        else
+            CHECK(mt6893_pmic::audio_write(reg, mask, value) != mt6893_pmic::jack_write(reg, mask, value) &&
+                  mt6893_pmic::write_allowed(reg, mask, value));
         if (strikes(Fault::Pmic, Fault::PmicForGood)) return false;
         if (reg == 0x2588 && fault == Fault::DeafCodec) return true;
         /* The amplifiers must not hear the codec go on or off: watch(). If they no longer answer, it is cut off from them
@@ -291,6 +294,8 @@ struct Model {
     const uint8_t *tuning() { return tuned ? settings.data() : nullptr; }
     uint32_t word_mode() { return kDl1WordTop; }
     jack::Mode jack_mode() { return mode; }
+    bool louder = false;
+    bool loud() { return louder; }
     std::function<bool()> ends = [] { return false; };
     bool ending() { return ends(); }
     void wait_us(uint32_t us) { now += us; }
@@ -525,9 +530,21 @@ static void limits() {
     for (uint32_t gain = 0; gain < 0x10000u; ++gain) {
         CHECK(afe_write_allowed(kGain, gain << 16) == (gain <= 8000u));
         CHECK(!afe_write_allowed(kGain, gain << 16 | 1u));
+        CHECK(afe_write_loud(kGain, gain << 16) == (gain <= 63311u) &&
+              !afe_write_loud(kGain, gain << 16 | 1u));
     }
+    CHECK(!afe_write_loud(kDownlink, kDownlinkValue & ~2u) && !afe_write_loud(0x260u, 0u));
     CHECK(!afe_write_allowed(kDownlink, kDownlinkValue & ~2u)); /* no gain stage */
-    for (const uint32_t reg : {0x1F0u, 0x190u, 0x194u})         /* tone generator, third DAC */
+    for (uint32_t value = 0; value < 0x10000u;
+         ++value) { /* both sides the same, -1 to -9 dB, and only that register */
+        const uint32_t left = value & 31u;
+        const auto v = static_cast<uint16_t>(value);
+        CHECK(mt6893_pmic::loud_headphones_write(kCodecGain, kCodecGainMask, v) ==
+              (left >= 9u && left < 18u && value == (left << 7 | left)));
+        CHECK(!mt6893_pmic::loud_headphones_write(kCodecCore, kCodecGainMask, v) &&
+              !mt6893_pmic::loud_headphones_write(kCodecGain, 0xFFFFu, v));
+    }
+    for (const uint32_t reg : {0x1F0u, 0x190u, 0x194u}) /* tone generator, third DAC */
         for (const uint32_t v : {0u, 1u, ~0u})
             CHECK(!afe_write_allowed(reg, v));
     /* The settings: exactly these pairs, for these two chips. */
@@ -700,9 +717,14 @@ static void plug_detection() {
             ++lines;
         CHECK(lines == 4u && m.ons == 0u); /* ff, 2001, 2003, and ff after the repair */
     }
-    { /* headphones only: no settings, no speakers, and sound only while something is plugged in */
+    for (
+        const bool louder :
+        {false,
+         true}) { /* headphones only: no settings, no speakers, and sound only while something is plugged in */
+        const uint32_t top = louder ? 63310u : kGainFieldMax, step = louder ? 9u : 18u;
         Model m;
         m.mode = jack::Mode::Headphones;
+        m.louder = louder;
         m.tuned = false;
         Player path(m);
         CHECK(path.open());
@@ -710,7 +732,8 @@ static void plug_detection() {
             CHECK(path.start(kRing, kRingBytes));
             CHECK(speaking(m, path, 200) == 0u && path.level() == 0u && path.plug() == jack::State::Empty);
             m.jack.plug(true);
-            CHECK(speaking(m, path, 100) == 0u && path.level() == kGainFieldMax);
+            CHECK(speaking(m, path, 100) == 0u && path.level() >= top);
+            CHECK(m.codec[kCodecGain] == both(step) && path.level() <= kGainFieldLoud);
             m.jack.plug(false);
             m.wait_us(200000u); /* the chip's own debounce */
             CHECK(path.tick() && path.level() == 0u && (m.r(Block::Afe, kGain) >> 16) == 0u);
@@ -721,12 +744,26 @@ static void plug_detection() {
             if (round == 0) m.jack.plug(false);
             m.wait_us(500000u);
             CHECK(path.start(kRing, kRingBytes));
-            CHECK(speaking(m, path, 100) == 0u && path.level() == (round == 0 ? 0u : kGainFieldMax));
+            CHECK(speaking(m, path, 100) == 0u && path.level() == (round == 0 ? 0u
+                                                                   : louder   ? kGainFieldLoud
+                                                                              : top));
             path.stop();
             m.jack.plug(false);
             m.wait_us(500000u);
         }
+        path.rest(); /* down from there, quietly */
         CHECK(m.ons == 0u && !path.failed());
+        codec_off(m);
+    }
+    for (const jack::Mode mode :
+         {jack::Mode::Follow, jack::Mode::Ignore, jack::Mode::Test}) { /* and never in a mode with speakers */
+        Model m;
+        m.mode = mode;
+        m.louder = true;
+        Player path(m);
+        CHECK(path.open() && path.start(kRing, kRingBytes));
+        (void)speaking(m, path, 200);
+        CHECK(path.level() <= kGainFieldMax && m.codec[kCodecGain] == both(kGainInUse));
     }
     { /* a bit that never rests does not fill the log, and the real changes are still in it */
         Model m;

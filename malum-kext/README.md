@@ -310,6 +310,8 @@ The amplifiers do not protect the speakers, and at this path's usual settings th
   loud. The chip's own peaks are compared with the gain 100 times a second, 5 % more ends the sound. Every start fades in over 50 ms. For the speakers nothing passes below 300 Hz, and a loud sound that lasts is turned down;
 - the front end's monitors, read 100 times a second: if they show more than the limit, the sound ends. `ioreg -r -c MalumMT6893AudioEngine` has their peaks since the last second
   (`MalumAudioChipLeft`, `Right`, `Out`; 8388608 would be full scale) and the plug (`MalumAudioPlug`: 1 plugged in);
+- (with `malum_audio_loud=1` the next two are stock Android's for a headset, 63311 and -1 dB, 27 dB more: only with `malum_audio_jack=3`, not in
+  a hands-on test, and after the amplifiers have been locked off until the next boot. The volume then has 66 dB, and starts as low as without it)
 - the front end's gain field, at most 8000 (`afe_write_allowed()`), and the headphone buffer, never above -10 dB (`audio_write()` in
   `mt6893_pmic.hpp`). They also hold when the CPU no longer runs;
 - the amplifiers' own settings. They are the vendor's data and not in this repository: `pack.py --speaker-tuning FILE` takes them from a private
@@ -454,6 +456,7 @@ table of the device's unit, and checks that nothing outside macOS's partition ch
 | `malum_audio_test` | `0` | `1` to `9`: the hands-on test instead of the audio device, with `malum_audio=1`, or `malum_audio_sim=1` to look at its text only. See below. |
 | `malum_audio_word` | `2` | How the front end reads the ring: `1` 24 bits at the top of a word, `2` 32 bits, as Linux does on the handheld, where that was heard. |
 | `malum_audio_sim` | `0` | `1`: the speakers and the microphone appear, simulated. |
+| `malum_audio_loud` | `0` | `1`: headphones as loud as in stock Android at its highest. Only with `malum_audio_jack=3`. |
 | `malum_audio_cap` | `8000`, with `malum_audio_jack=3` `65536` | A lower limit, out of 65536 of full scale. It cannot be raised. |
 | `malum_clock24` | `0` | `1`: Apple's audio libraries and Swift's sleep get the machine's timer frequency instead of 24 MHz. The device needs it. |
 | `malum_usb_keys` | `0` | `1` asks for key presses on the console 45 seconds after USB starts, for 70 seconds, and prints the first 80 changes of the input reports, so also what is typed. Without it they are only counted. |

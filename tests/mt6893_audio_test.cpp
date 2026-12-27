@@ -32,7 +32,7 @@ static float real(uint32_t u) {
 
 static void gains() {
     CHECK(output_gain(kSpeakers, kSpeakers.start, false, kSpeakerCap) == 0);
-    for (const Range &r : {kSpeakers, kHeadphones}) {
+    for (const Range &r : {kSpeakers, kHeadphones, kHeadphonesLoud}) {
         CHECK(output_gain(r, r.steps, false, r.top) == r.top);
         CHECK(std::abs(r.max_db / 65536.0 - 20 * std::log10(r.top / 65536.0)) < 1e-4);
         const double low = 20 * std::log10(output_gain(r, 1, false, r.top) / 65536.0);
@@ -61,6 +61,15 @@ static void gains() {
     CHECK(allowed(kHeadphones, start, false) && !allowed(kHeadphones, 65536, false) &&
           allowed(kHeadphones, 65536, true));
     CHECK(allowed(kSpeakers, kSpeakerCap, false));
+
+    /* As loud as in Android: the start and the most before anything is heard are, in front of the jack, what they are without it. */
+    const double more = 20 * std::log10(63311.0 / 8000.0) + 9.0;
+    const auto db = [](uint32_t g) { return 20 * std::log10(g / 65536.0); };
+    const uint32_t quiet = output_gain(kHeadphonesLoud, kHeadphonesLoud.start, false, 65536);
+    CHECK(std::abs(more - 26.97) < 0.01 && std::abs(db(quiet) + more - db(start)) < 0.4);
+    CHECK(quiet <= kHeadphonesLoud.first && db(kHeadphonesLoud.first) + more <= db(kHeardLevel) + 0.01);
+    CHECK(output_gain(kHeadphonesLoud, kHeadphonesLoud.start + 1, false, 65536) > kHeadphonesLoud.first);
+    CHECK(!allowed(kHeadphonesLoud, 65536, false) && allowed(kHeadphonesLoud, 65536, true));
 }
 
 static void ramp() {

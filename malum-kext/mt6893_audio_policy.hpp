@@ -42,6 +42,11 @@ inline constexpr Range kSpeakers = {kSpeakerCap, 128u, 0u, kSpeakerCap, -1197198
 inline constexpr uint32_t kHeardLevel = 8000u;
 inline constexpr Range kHeadphones = {65536u, 160u, 111u, kHeardLevel, 0};
 
+/* The same with malum_audio_loud=1: the gains behind the samples are then stock Android's for a headset, -0.3 dB and -1 dB, together 27 dB
+ * more than the -18.3 and -10 dB of kHeadphones. The top is Android's, 66 dB below it the lowest step. The start and what may come before
+ * anything has been heard are as loud as they are there; its top is at a third of macOS's slider. */
+inline constexpr Range kHeadphonesLoud = {65536u, 176u, 55u, 358u, 0};
+
 inline constexpr uint32_t output_cap(const Range &r, uint32_t wanted, bool given) noexcept {
     return given && wanted < r.top ? wanted : r.top;
 }

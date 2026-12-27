@@ -29,7 +29,8 @@ static void fresh_audio(const char *args, const std::string &property) {
     std::construct_at(&hw::g_capture, hw::g_kernel, hw::g_front);
     hw::g_kernel.jack = mt6893_audio::jack::Mode::Follow;
     hw::g_kernel.word = mt6893_audio::kDl1Word32;
-    hw::g_kernel.other_word = false;
+    hw::g_kernel.other_word = hw::g_kernel.louder = false;
+    mt6893_pmic::g_loud_headphones = false;
     model::g_jack = mt6893_audio::jack::SimChip();
     hw::g_taken = 0u;
     hw::g_open = hw::g_microphone = hw::g_ended = false;
@@ -139,6 +140,26 @@ static void audio_driver() {
         hw::stop(kOut);
         const uint8_t on[2] = {1u, mt6893_i2c::kAmplifierOn};
         CHECK(!mt6893_i2c::Session(mt6893_i2c::Bus::I2c7, 10u).write(0x58u, on, 2u) && off());
+    }
+    /* As loud as in Android: only with that argument, only for headphones, not in a hands-on test, and after that no speaker goes on. */
+    for (const char *args :
+         {"malum_audio_jack=3 malum_audio_loud=1", "malum_audio_loud=1",
+          "malum_audio_jack=2 malum_audio_loud=1", "malum_audio_jack=3 malum_audio_loud=1 malum_audio_test=9",
+          "malum_audio_jack=3"}) {
+        fresh(args);
+        const bool loud = args == std::string("malum_audio_jack=3 malum_audio_loud=1");
+        CHECK(hw::open() && hw::loud() == loud && mt6893_i2c::amplifiers_forbidden() == loud);
+        CHECK(mt6893_pmic::Session(10u).update(0x260Cu, 0x0F9Fu, 9u << 7 | 9u) == loud);
+        CHECK(!mt6893_pmic::Session(10u).update(0x260Cu, 0x0F9Fu, 8u << 7 | 8u));
+        model::g_jack.plug(true);
+        CHECK(hw::start(kOut, kPhys, kRing));
+        for (int i = 0; i < 100; ++i) {
+            kpi_IOSleep(10u);
+            CHECK(hw::tick(kOut));
+        }
+        CHECK(model::reg(model::kAfe + 0x10Cu) >> 16 == (loud ? 63311u : 8000u) && off());
+        malum_mt6893_halt_restart(7u); /* and a panic still ends it */
+        CHECK(model::reg(model::kAfe + 0x10Cu) == 0u);
     }
     /* The bus is held by somebody for good: no waiting for ever, no sound. */
     fresh();
