@@ -40,16 +40,18 @@ DOWNLOADS = Path(os.environ.get("MALUM_DOWNLOADS_DIR", "build/downloads/macos27-
 class Target:
     timer_hz: int
     io_base: int
-    gic: tuple[int, int, int, int]  # distributor, size, redistributors, size
+    # Distributor, size, redistributors, size: 0x20000 for each core that exists (QEMU: two). AppleARMGICv3 looks for its
+    # core in the whole window, and the ID register of an empty frame reads as 0, which is core 0, or aborts.
+    gic: tuple[int, int, int, int]
     defines: tuple[str, ...]
     monitor: tuple[str, ...]  # second core, for --trace
 
 
 TARGETS = {
-    "mt6893": Target(13_000_000, 0x0C000000, (0x0C000000, 0x40000, 0x0C040000, 0x200000),
+    "mt6893": Target(13_000_000, 0x0C000000, (0x0C000000, 0x40000, 0x0C040000, 0x100000),
                      ("-DWDT_PA=0x10007000UL", "-DGICD_PA=0x0C000000UL", "-DGICR_PA=0x0C040000UL"),
                      ('-DPSCI="smc"', "-DMONITOR_MPIDR=0x100UL")),
-    "qemu": Target(62_500_000, 0x08000000, (0x08000000, 0x10000, 0x080A0000, 0xF60000), (),
+    "qemu": Target(62_500_000, 0x08000000, (0x08000000, 0x10000, 0x080A0000, 0x40000), (),
                    ('-DPSCI="hvc"', "-DMONITOR_MPIDR=1UL")),
 }
 
