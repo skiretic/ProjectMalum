@@ -1,5 +1,5 @@
 // The software Mali-G77 as the GPU of a macOS that runs in QEMU: qemu_gpu RAM-FILE [SECONDS].
-// QEMU keeps the guest's memory in a file (-object memory-backend-file,share=on). The kext finds no registers there but
+// QEMU keeps the guest's memory in a file (-object memory-backend-file,share=on), or in shared memory: shm:/NAME. The kext finds no registers there but
 // a page (malum-boot/mt6893/pack.py QEMU_GPU_PA, malum-kext/mt6893_gpu.cpp GpuIo::ask) through which it asks for every
 // register access. This answers, walks the guest's own page tables, and runs the job chains that WindowServer made.
 // Prints the counters every SECONDS (10), and whatever the software GPU complains about. Ends with QEMU's file's owner:
@@ -71,7 +71,7 @@ struct Hardware : SoftGpu {
 } // namespace
 
 int main(int argc, char **argv) {
-    const int fd = argc > 1 ? open(argv[1], O_RDWR) : -1;
+    const int fd = argc < 2 ? -1 : strncmp(argv[1], "shm:", 4) ? open(argv[1], O_RDWR) : shm_open(argv[1] + 4, O_RDWR);
     struct stat st;
     if (fd < 0 || fstat(fd, &st) || st.st_size < (off_t)(Page - RamBase + 4096)) {
         fprintf(stderr, "qemu_gpu RAM-FILE [SECONDS]: %s\n", fd < 0 ? "no such file" : "the file is too small");
