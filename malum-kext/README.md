@@ -333,7 +333,7 @@ power code and work together in one kext (`--wifi --bluetooth`).
 (`wifi_sim_*`): open, WPA2, WPA3 and hidden networks, and some that fail on purpose. Their password is `malum-simulated`, and the host
 behind them, 10.77.0.1, answers ARP, ping and DHCP. `mt6893_wifi_mac.hpp` lists what the driver for the real radio has to do.
 
-The UFS driver (`ufs_core.hpp`, `mt6893_ufs.cpp`) has read the device's unit on the link that Linux left. Writes have only run in QEMU so far: there the
+The UFS driver (`ufs_core.hpp`, `mt6893_ufs.cpp`) has read the device's unit on the link that Linux left and on one it started itself, and passed one short write test (19 MiB) in `userdata`. macOS itself has only run from UFS in QEMU so far: there the
 full macOS 27.3.1 starts from a UFS disk and writes to it. It is off unless `malum_ufs=1`. The internal storage also holds the machine's firmware, so:
 
 - `build_mt6893_kext.py` builds it read-only: `ufs_guard.hpp` then lets nothing pass but reads, and no boot-arg changes that. Only
@@ -366,8 +366,8 @@ With `--ufs-link-start` (or `--ufs-userdata`, `--ufs-writes`) and `malum_ufs_col
 and after a fatal error or a lost link. It opens the clocks, wakes the M-PHY, resets device and host, starts the link and changes to
 high-speed gear 4 with two lanes. If a gear does not work it tries again with half of it, down to the slow mode of the link's startup.
 Open requests are then sent again, but after four restarts the driver gives up: every restart resets the device. If the link fails twice at
-one gear, the next restart uses half of it. If written data had not been flushed, it is lost, and all later writes fail. **This has only run
-against a model in the host tests, never on the device.** What the registers hold before and after the resets, and with the link, is in the log. The `--ufs-link-start` build still cannot write data, flush the cache or change a
+one gear, the next restart uses half of it. If written data had not been flushed, it is lost, and all later writes fail. The start has run on the
+device, in the slow mode and in gear 4 with two lanes, each time at the first attempt; the restarts after an error have only run against a model in the host tests. What the registers hold before and after the resets, and with the link, is in the log. The `--ufs-link-start` build still cannot write data, flush the cache or change a
 setting: beyond reads its guard passes only the link commands and `fDeviceInit`, both only during a cold start. `pack.py` puts it into a
 device image only with its own `--ufs-link-start`.
 
