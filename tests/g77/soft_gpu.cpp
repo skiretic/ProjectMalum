@@ -701,6 +701,9 @@ bool SoftGpu::shade(unsigned as, u64 job, unsigned type, u32 *status, u64 *bad) 
     } catch (const Fault &f) {
         *bad = f.va ? f.va : 1;
     }
+    if (*status != 1 || *bad)
+        printf("%s job %llx of address space %u: status %x, fault at %llx\n",
+               type == G77_JOB_FRAGMENT ? "fragment" : type == G77_JOB_COMPUTE ? "compute" : "vertex", job, as, *status, *bad);
     return true;
 }
 

@@ -32,6 +32,35 @@ static void rp_release_shadows_locked(struct mfrp_pass *ps) {
     ps->nshadow = ps->nshadow_copied = ps->old_shadows = 0;
 }
 
+/* A pass keeps the pipelines of its draws, whatever the application or the desktop does with theirs: a job names its
+ * buffers to the kernel only when it is submitted, and until then nothing else keeps the shaders. */
+static bool rp_pin(struct mfrp_pass *ps, struct mfrp_pipeline *p) {
+    for (uint32_t i = 0; i < ps->npins; i++)
+        if (ps->pins[i] == p) return true;
+    if (ps->npins == ps->cap_pins) {
+        const uint32_t cap = ps->cap_pins ? 2 * ps->cap_pins : 8;
+        struct mfrp_pipeline **pins = realloc(ps->pins, cap * sizeof(*pins));
+        if (!pins) return false;
+        ps->pins = pins, ps->cap_pins = cap;
+    }
+    pthread_mutex_lock(&p->lock);
+    p->refs++;
+    pthread_mutex_unlock(&p->lock);
+    ps->pins[ps->npins++] = p;
+    return true;
+}
+static void rp_unpin_locked(struct mfrp_pass *ps) { /* the pass is over, or was never submitted */
+    for (uint32_t i = 0; i < ps->npins; i++) {
+        struct mfrp_pipeline *p = ps->pins[i];
+        pthread_mutex_lock(&p->lock);
+        const bool last = --p->refs == 0;
+        pthread_mutex_unlock(&p->lock);
+        if (last) rp_free_pipeline(p);
+    }
+    free(ps->pins);
+    ps->pins = NULL, ps->npins = ps->cap_pins = 0;
+}
+
 static void rp_pass_free_locked(struct mfrp_pass *ps) {
     /* A pass that fails or is dropped after queueing a copy: the shadow goes
      * back to the pool, or is sampled by an unqueued compute job, only once
@@ -49,6 +78,7 @@ static void rp_pass_free_locked(struct mfrp_pass *ps) {
         n = c->next;
         free(c);
     }
+    rp_unpin_locked(ps);
     free(ps->counters);
     free(ps->counts);
     free(ps);

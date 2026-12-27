@@ -4,6 +4,7 @@
 
 #include "mfv3d_iokit.h"
 
+#include <pthread.h>
 #include <string.h>
 
 #include "compiler/glsl_types.h"
@@ -23,13 +24,20 @@ bool mfv9_grown(struct mf_device *dev, struct mf_bo **bo, uint32_t bytes, const 
     return true;
 }
 struct mf_bo *mfv9_stack(struct mf_device *dev, uint32_t bytes, uint32_t *storage) {
-    const uint32_t each = 1u << g77_log2(bytes < 16 ? 16 : bytes);
-    if (!mfv9_grown(dev, &dev->stack_bo, each * MFV9_CORE_THREADS * MFV9_CORES, "thread stacks", false)) return NULL;
-    g77_stack(storage, each, dev->stack_bo->offset);
-    return dev->stack_bo;
+    /* One for each size, kept until the end: draws that are not submitted yet have the address of theirs already. */
+    static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
+    const uint32_t each = 1u << g77_log2(bytes < 16 ? 16 : bytes), i = g77_log2(each) - 4;
+    if (i >= sizeof(dev->stacks) / sizeof(dev->stacks[0])) return NULL;
+    pthread_mutex_lock(&lock);
+    const bool ok = mfv9_grown(dev, &dev->stacks[i], each * MFV9_CORE_THREADS * MFV9_CORES, "thread stacks", false);
+    pthread_mutex_unlock(&lock);
+    if (!ok) return NULL;
+    g77_stack(storage, each, dev->stacks[i]->offset);
+    return dev->stacks[i];
 }
 void mf_device_finish(struct mf_device *dev) {
-    if (dev->stack_bo) mf_bo_destroy(dev, dev->stack_bo);
+    for (unsigned i = 0; i < sizeof(dev->stacks) / sizeof(dev->stacks[0]); i++)
+        if (dev->stacks[i]) mf_bo_destroy(dev, dev->stacks[i]);
     if (dev->csd_shared_bo) mf_bo_destroy(dev, dev->csd_shared_bo);
     if (dev->csd_unif_bo) mf_bo_destroy(dev, dev->csd_unif_bo);
     mf_shader_cache_free(dev);

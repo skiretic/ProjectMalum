@@ -146,7 +146,7 @@ struct mf_device {
     struct mf_shader_cache *shader_cache; /* compiled programs (mfv3d_shader.c) */
     struct mf_bo *csd_unif_bo;            /* reusable grow-only CSD uniform/state scratch BO */
     struct mf_bo *csd_shared_bo;          /* reusable grow-only CSD shared-memory scratch BO */
-    struct mf_bo *stack_bo;               /* Mali: memory of the threads that run out of registers */
+    struct mf_bo *stacks[9];              /* Mali: memory of the threads that run out of registers, 16 bytes to 4 KB for each */
 };
 
 bool mf_device_init(struct mf_device *dev, const struct mf_backend_ops *ops, void *backend);

@@ -26,6 +26,8 @@ struct mfrp_pass {
     struct mf_bo *arena[64]; /* upload BOs: parameter blocks, setBytes data */
     uint32_t narena, arena_used;
     struct rp_chunk *wraps; /* struct mf_bo wrappers of client BOs (the job points at them) */
+    struct mfrp_pipeline **pins; /* of its draws: their shaders stay until the pass is over (rp_pin) */
+    uint32_t npins, cap_pins;
     uint32_t width, height;
     bool has_depth, has_stencil;
     struct mf_bo *zero_bo; /* zeroed memory for declared-but-unbound buffers */

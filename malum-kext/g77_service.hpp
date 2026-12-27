@@ -70,7 +70,18 @@ class Service : public Events {
         u32 reason, status;
         u64 address;
         bool has_address;
+        // Whose job it was, and its buffer at the address or the last one before it, as its memory was when the job
+        // was taken back: 0 bytes: none.
+        u64 owner, near_va, near_bytes;
+        bool near_named; // by the job
+        // the address was in a buffer that went away: how many jobs had been submitted since. 0 bytes: it was not.
+        u64 gone_va, gone_bytes, gone_jobs;
     };
+    // The buffers of an owner that went away last, the newest first; false: no more.
+    struct Gone {
+        u64 owner, va, bytes, job; // job: submitted by then
+    };
+    bool gone(u64 owner, u32 n, Gone &out) const;
     bool failure(u64 number, Failure &out) const;
 
     // From a thread after an interrupt, and before status() is asked: hands the memory of ended jobs back to the
@@ -146,6 +157,7 @@ class Service : public Events {
         return (flags & MALUM_JOB_MARKS_READS ? MALUM_JOB_READS : 0) | (flags & MALUM_JOB_MARKS_CLEAN ? MALUM_JOB_CLEAN : 0);
     }
     Result begin(const u32 *handles, u32 count, u32 flags, u64 owner, Work *&w);
+    void explain(const Work &w); // why it failed, for the log
     void finish(Work &w);
 
     Gpu &gpu_;
@@ -166,6 +178,8 @@ class Service : public Events {
         bool seen;
     } faults_[Hardware] = {}; // from here on: under the spin lock, as is Work's left and status
     Failure failures_[8] = {};
+    Gone gone_[256] = {};
+    u32 gone_next_ = 0;
     u32 failure_next_ = 0;
 };
 } // namespace g77
