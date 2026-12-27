@@ -12,6 +12,7 @@
 #include "mt6893_display.hpp"
 #include "mt6893_gpu_client.hpp"
 #include "mt6893_hid.hpp"
+#include "mt6893_registry.hpp"
 #include "v3d_service_class.hpp"
 
 namespace malum::mt6893_iomfb {
@@ -620,6 +621,28 @@ bool register_classes() noexcept {
 
 } // namespace
 
+/* QEMU only, malum_display_race: 1 takes the display's node out of the registry for a second, as macOS may still have
+ * to connect it on the handheld; 2 does so without waiting for it below, which was the fault. */
+int race_test(IOService *node) noexcept {
+    int race = 0;
+    if (!kpi_PE_parse_boot_argn("malum_display_race", &race, sizeof(race)) || race <= 0) return 0;
+    OSObject *simulated = kpi_IORegistryEntry_copyProperty(node, "malum-simulated");
+    if (!simulated) return 0;
+    kpi_OSObject_release(simulated);
+    static IOService *s_node, *s_parent;
+    s_node = node;
+    s_parent = reinterpret_cast<IOService *>(kpi_IORegistryEntry_copyParentEntry(node, kpi_gIOServicePlane));
+    if (!s_parent) return 0;
+    kpi_IOService_detach(s_node, s_parent);
+    klog("[MT6893-DISP] race test %d: node taken out, connected %d\n", race, registry::connected(s_node));
+    kpi_IOCreateThread([](void *) {
+        kpi_IOSleep(1000u);
+        const bool back = kpi_IOService_attach(s_node, s_parent);
+        klog("[MT6893-DISP] race test: node put back %d, connected %d\n", back, registry::connected(s_node));
+    }, nullptr);
+    return race;
+}
+
 bool register_service() noexcept {
     static bool tried = false;
     if (tried) return false;
@@ -669,7 +692,8 @@ bool register_service() noexcept {
     publish_attributes(mfb);
     if (!publish_mode(mfb)) klog("[MT6893-DISP] IOAVFamily made no mode\n");
 
-    IOService *provider = disp::provider();
+    const bool no_wait = race_test(disp::provider()) == 2;
+    IOService *provider = no_wait ? disp::provider() : registry::provider_for(disp::provider(), "display");
     if (!kpi_IOService_attach(mfb, provider)) return false;
     if (!kpi_IOService_start(mfb, provider)) {
         kpi_IOService_detach(mfb, provider);
@@ -678,8 +702,10 @@ bool register_service() noexcept {
     const auto id = static_cast<uint32_t>(kpi_IORegistryEntry_getRegistryEntryID(mfb));
     g_display_id = id ? id : 1u;
     kpi_IORegistryEntry_setPropU64(mfb, "DisplayID", g_display_id, 32u);
+    const bool found = registry::connected(mfb);
     kpi_IOService_registerService(mfb, 0u);
-    klog("[MT6893-DISP] framebuffer service online, display %u\n", g_display_id);
+    if (found) klog("[MT6893-DISP] framebuffer service online, display %u\n", g_display_id);
+    else klog("[MT6893-DISP] THE FRAMEBUFFER SERVICE IS NOT IN THE REGISTRY: WindowServer will not find the display\n");
     disp::start_check();
     return true;
 }
