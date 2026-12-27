@@ -30,7 +30,9 @@ inline constexpr uint32_t speaker_cap(uint32_t wanted, bool given) noexcept {
 /* The upper steps of calc::volume_gain(), 0.376 dB each; 0 is silence. 48 dB, since the lowest third of its 66 dB was below
  * anything that can be heard at this limit. */
 inline constexpr uint32_t kVolumeSteps = 128u, kStepsBelow = 176u - kVolumeSteps;
-inline constexpr uint32_t kStartVolume = 0u, kHeadphonesStart = 64u;
+inline constexpr uint32_t kStartVolume = 0u;
+/* A quarter of the limit, which was just heard on the handheld. */
+inline constexpr uint32_t kHeadphonesStart = 96u;
 /* In 16.16 dB: 20 log10(kSpeakerCap / 65536), and that minus the range of the volume control. */
 inline constexpr int32_t kMaxDb = -1197198;
 inline constexpr int32_t kMinDb = kMaxDb - 3156528;

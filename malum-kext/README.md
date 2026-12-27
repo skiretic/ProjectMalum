@@ -304,7 +304,7 @@ audio front end, its digital gain, the MT6359's codec and headphone buffer (`mt6
 The amplifiers do not protect the speakers, and at this path's usual settings they rattle. So there are several limits, one behind the other:
 
 - samples: at most 8000 / 65536 of full scale (-18.3 dB), after the volume and also for a mix above full scale. The volume starts at 0
-  (with `malum_audio_jack=3` in the middle), every start fades in over 50 ms. For the speakers nothing passes below 300 Hz, and a loud sound that lasts is turned down;
+  (with `malum_audio_jack=3` at a quarter of the limit), every start fades in over 50 ms. For the speakers nothing passes below 300 Hz, and a loud sound that lasts is turned down;
 - the front end's monitors, read 100 times a second: if they show more than the limit, the sound ends. `ioreg -r -c MalumMT6893AudioEngine` has their peaks since the last second
   (`MalumAudioChipLeft`, `Right`, `Out`; 8388608 would be full scale) and the plug (`MalumAudioPlug`: 1 plugged in);
 - the front end's gain field, at most 8000 (`afe_write_allowed()`), and the headphone buffer, never above -10 dB (`audio_write()` in

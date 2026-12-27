@@ -34,6 +34,7 @@ static void gains() {
     CHECK(kStartVolume == 0 && speaker_gain(kStartVolume, false, kSpeakerCap) == 0);
     CHECK(speaker_gain(kVolumeSteps, false, kSpeakerCap) == kSpeakerCap);
     CHECK(std::abs(kMaxDb / 65536.0 - 20 * std::log10(kSpeakerCap / 65536.0)) < 1e-4);
+    CHECK(speaker_gain(kHeadphonesStart, false, kSpeakerCap) == kSpeakerCap / 4);
     uint32_t last = 0;
     for (int v = 1; v <= int(kVolumeSteps); ++v) {
         const uint32_t g = speaker_gain(v, false, kSpeakerCap);
