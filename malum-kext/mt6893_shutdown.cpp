@@ -60,6 +60,9 @@ const char *g_why = nullptr;
 uint64_t g_deadline_us = 0u;
 uint64_t g_step_us = 0u; /* when the last step of stop_devices() began */
 bool g_asked = false, g_stopping = false, g_stopped = false;
+bool g_cut = false; /* atomic */
+const char *g_cut_why = nullptr;
+constexpr uint32_t kLastWordsMs = 50u;
 
 constexpr uint64_t kLogPhys = 0x2000E0000ULL; /* pack.py LOG_PA */
 constexpr uint64_t kLogMagic = 0x474F4C3339383654ULL;
@@ -127,15 +130,30 @@ void orderly_thread(void *) {
     klog("[MT6893-STOP] the halt was refused (%d): cutting the power at the deadline\n", rc);
 }
 
+void last_words(void *) {
+    klog("[MT6893-STOP] CUTTING THE POWER NOW: %s\n", g_cut_why);
+}
+
 } // namespace
 
 void power_off(const char *why, uint32_t grace_ms, bool orderly) noexcept {
+    mt6893_safety::take_clocks_back();
     if (__atomic_exchange_n(&g_asked, true, __ATOMIC_ACQ_REL)) return;
     klog("[MT6893-STOP] POWER OFF: %s. %u s for an orderly stop\n", why, grace_ms / 1000u);
     g_why = why;
     __atomic_store_n(&g_deadline_us, now_usec() + grace_ms * 1000ULL, __ATOMIC_RELEASE);
     if (orderly && !kpi_IOCreateThread(orderly_thread, nullptr))
         klog("[MT6893-STOP] no thread for an orderly stop\n");
+}
+
+void cut_power(const char *why) noexcept {
+    mt6893_safety::take_clocks_back();
+    __atomic_store_n(&g_cut, true, __ATOMIC_RELEASE);
+    /* Another thread writes it: somebody may hold the console, and this must not wait for them. */
+    g_cut_why = why;
+    (void)kpi_IOCreateThread(last_words, nullptr);
+    kpi_IOSleep(kLastWordsMs);
+    kpi_halt_all_cpus(0);
 }
 
 void check_deadline() noexcept {
@@ -150,11 +168,13 @@ void check_deadline() noexcept {
 /* Called by the patched halt_all_cpus(reboot). */
 extern "C" void malum_halt_hook(uint32_t reboot) {
     using namespace malum;
+    mt6893_safety::take_clocks_back(); /* first, and also with interrupts off */
     uint64_t daif = 0u;
 #if defined(__aarch64__) && !defined(MALUM_HOST_TEST)
     __asm__ volatile("mrs %0, daif" : "=r"(daif));
 #endif
     if ((daif & 0x80u) != 0u) return; /* interrupts are off: not a thread that may wait */
+    if (__atomic_load_n(&mt6893_shutdown::g_cut, __ATOMIC_ACQUIRE)) return;
     klog("[MT6893-STOP] %s\n", reboot ? "restart" : "halt");
     mt6893_shutdown::stop_devices();
 }

@@ -131,6 +131,18 @@ class TestMt6893Kext(unittest.TestCase):
             with self.assertRaises(RuntimeError):
                 mt.hook_page_checks(wrong, function, hook)
 
+    def test_panic_is_found(self) -> None:
+        panic, trap = mt.VIRT_BASE + 0x100, mt.VIRT_BASE + 0x40
+        ref = bytearray(0x200)
+        struct.pack_into("<I", ref, 0x40, 0xD503237F)
+        struct.pack_into("<I", ref, 0x110, mt.enc_bl(panic + 0x10, trap))
+        self.assertEqual(mt.find_panic_trap(ref, panic), trap)
+        for at in (0x40, 0x110):  # no function there; no call
+            wrong = bytearray(ref)
+            wrong[at:at + 4] = bytes(4)
+            with self.assertRaises(RuntimeError):
+                mt.find_panic_trap(wrong, panic)
+
     def test_radio_against_model(self) -> None:
         self.run_cpp("mt6893_connsys_test.cpp")
         self.run_cpp("mt6893_radio_start_test.cpp")
@@ -228,6 +240,7 @@ class TestMt6893Kext(unittest.TestCase):
             self.run_cpp("mt6893_sd_driver.cpp", Path(td))
             self.run_cpp("mt6893_touch_driver.cpp", Path(td))
             self.run_cpp("mt6893_clock_identity_test.cpp", Path(td))
+            self.run_cpp("mt6893_clock_test.cpp", Path(td))
 
     def test_kext_builds_and_leaves_nothing_to_deploy(self) -> None:
         with tempfile.TemporaryDirectory() as td:

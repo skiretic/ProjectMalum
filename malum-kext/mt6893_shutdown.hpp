@@ -10,6 +10,9 @@ namespace malum::mt6893_shutdown {
  * it returns at once. `orderly` = false goes straight to the deadline, for tests. */
 void power_off(const char *why, uint32_t grace_ms, bool orderly = true) noexcept;
 
+/* At once, without stopping programs, file systems or devices: the chip would not survive the wait. */
+void cut_power(const char *why) noexcept;
+
 /* To be called about four times a second after power_off(). Does not return once the deadline has passed. */
 void check_deadline() noexcept;
 

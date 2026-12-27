@@ -55,6 +55,7 @@ SOURCES = (
     ("mt6893_i2c.cpp", "-Oz"),
     ("mt6893_pmic.cpp", "-Oz"),
     ("mt6893_safety.cpp", "-Oz"),
+    ("mt6893_clock.cpp", "-Oz"),
     ("mt6893_shutdown.cpp", "-Oz"),
     ("mt6893_load.cpp", "-O2"),
     ("mt6893_load_log.cpp", "-Oz"),
@@ -116,6 +117,8 @@ ENTRY = "malum_mt6893_before_find_bsd_root"
 MSI_FRAME = "malum_apple_usb_msi_frame"
 HALT_HOOK = "malum_halt_hook"
 VALIDATE, VALIDATE_HOOK, VALIDATE_CALLS = "kpi_cs_validate_hash", "malum_mt6893_cs_validate_hook", 5
+# panic_trap_to_debugger(): what panic() calls first, and all of its variants call. No other way leads there.
+PANIC, PANIC_HOOK, PANIC_CALLS = "kpi_panic_trap", "malum_mt6893_panic_hook", 4
 # Functions that XNU does not export: name, strings that only they use, first instructions, address with --synthetic-kpi.
 # reboot_kernel(howto, message) looks at RB_PANIC | RB_QUICK first. halt_all_cpus(reboot) is what hook_halt() changes.
 FOUND_BY_STRINGS = (
@@ -264,9 +267,11 @@ def build(out: Path, kc_ref: Path | None, *, parts: tuple[str, ...] = (),
         ref = kc_ref.read_bytes()
         unexported = find_unexported(ref) | find_rt_limits(ref)
         unexported["kpi_IOSurface_cache_mode_stored"] = find_cache_mode_store(ref, ref_symbols) + 4
+        unexported[PANIC] = find_panic_trap(ref, ref_symbols["_panic"])
     else:
         unexported = {f[0]: f[3] for f in FOUND_BY_STRINGS} | {n: 0xFFFFFE00071F3000 + 4 * i for i, n in enumerate(RT_LIMITS)}
         unexported["kpi_IOSurface_cache_mode_stored"] = 0xFFFFFE00071F4000
+        unexported[PANIC] = 0xFFFFFE00071F1100
     text += "".join(f"PROVIDE({name} = {va:#x});\n" for name, va in unexported.items())
     if "wifi" in parts or "sim_wifi" in parts:
         text += "".join(f"PROVIDE({name} = {ref_symbols[symbol] if kc_ref else 0xFFFFFE00071F2000 + 0x100 * i:#x});\n"
@@ -274,7 +279,7 @@ def build(out: Path, kc_ref: Path | None, *, parts: tuple[str, ...] = (),
     script.write_text(text.replace("ENTRY(malum_pi5_before_find_bsd_root)", f"ENTRY({ENTRY})"))
     elf = out / "mt6893_kext.elf"
     subprocess.run(["ld.lld", "-T", str(script), "--gc-sections", "-z", "max-page-size=16384", "-u", ENTRY, "-u", MSI_FRAME, "-u", HALT_HOOK,
-                    "-u", VALIDATE_HOOK, "-u", CACHE_MODE_HOOK, *(("-u", VMM_HOOK) if BT_PORT_PARTS & set(parts) else ()),
+                    "-u", VALIDATE_HOOK, "-u", CACHE_MODE_HOOK, "-u", PANIC_HOOK, *(("-u", VMM_HOOK) if BT_PORT_PARTS & set(parts) else ()),
                     *objs, "-o", str(elf)], check=True)
 
     def section(name: str) -> bytes:
@@ -362,17 +367,34 @@ def start_hid_early(kc: bytearray) -> int:
     return count
 
 
-def hook_page_checks(kc: bytearray, function: int, hook: int) -> None:
-    """Lead every call of the kernel's check of a signed page through mt6893_clock24.cpp."""
+def find_panic_trap(ref: bytes, panic: int) -> int:
+    """The first function that panic() calls."""
+    for va in range(panic, panic + 0x60, 4):
+        insn = struct.unpack_from("<I", ref, va - VIRT_BASE)[0]
+        if insn >> 26 == 0b100101:
+            target = va + (((insn & 0x3FFFFFF) ^ 0x2000000) - 0x2000000) * 4
+            if struct.unpack_from("<I", ref, target - VIRT_BASE)[0] == 0xD503237F:  # pacibsp
+                return target
+            break
+    raise RuntimeError("panic() does not start as expected")
+
+
+def hook_calls(kc: bytearray, function: int, hook: int, expected: int, what: str) -> None:
+    """Lead every call of a kernel function through one of ours."""
     calls = []
     for va in range(VIRT_BASE + TEXT_EXEC_OFF, VIRT_BASE + min(TEXT_EXEC_OFF + TEXT_EXEC_SIZE, len(kc)), 4):
         insn = struct.unpack_from("<I", kc, va - VIRT_BASE)[0]
         if insn >> 26 == 0b100101 and (function - va >> 2) & 0x3FFFFFF == insn & 0x3FFFFFF:
             calls.append(va)
-    if len(calls) != VALIDATE_CALLS:
-        raise RuntimeError(f"expected {VALIDATE_CALLS} calls of the page check, found {len(calls)}")
+    if len(calls) != expected:
+        raise RuntimeError(f"expected {expected} calls of {what}, found {len(calls)}")
     for va in calls:
         struct.pack_into("<I", kc, va - VIRT_BASE, enc_bl(va, hook))
+
+
+def hook_page_checks(kc: bytearray, function: int, hook: int) -> None:
+    """The kernel's check of a signed page goes through mt6893_clock24.cpp."""
+    hook_calls(kc, function, hook, VALIDATE_CALLS, "the page check")
 
 
 def patch_hook(kc: bytearray, entry_va: int) -> None:
@@ -437,6 +459,7 @@ def main(argv: list[str] | None = None) -> None:
     if "_IOFindBSDRoot" not in ref_symbols or enc_bl(HOOK_BL_VA, ref_symbols["_IOFindBSDRoot"]) != HOOK_EXPECTED_INSN:
         raise SystemExit(f"ERROR: {args.kc_ref} is not the kernel version that this script is for")
     hook_page_checks(kc, syms[VALIDATE], syms[VALIDATE_HOOK])  # before the kext, which calls the function too
+    hook_calls(kc, syms[PANIC], syms[PANIC_HOOK], PANIC_CALLS, "panic_trap_to_debugger")
     inject_kext_regions(kc, ro, rx, rw, rw_span, rw_va=RW_VA, rw_max=RW_MAX)
     ring = KEXT_RW_VA - VIRT_BASE
     kc[ring:ring + TRACE_RING_BYTES] = SHIM_POLICY.ljust(TRACE_RING_BYTES, b"\0")
