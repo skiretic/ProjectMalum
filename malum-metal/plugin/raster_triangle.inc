@@ -69,7 +69,9 @@ static void rv_raster_rows(RvRaster *R, const RvVert *a, const RvVert *b, const 
         plainHalf && whiteColor && R->hasT0 && (R->t0.pf == 80u || R->t0.pf == 81u || R->t0.pf == 115u) && !R->t0.alphaOnly &&
         !R->t0.alpha && !R->cprog[0] &&
         (R->fs == RV_FS_TEX ||
-         (R->fs == RV_FS_QC && R->qcOp == RV_OP_IMG && R->qcIn0 == RV_IN_SRC && R->texFn == RV_TF_NONE));
+         (R->fs == RV_FS_QC && R->qcOp == RV_OP_IMG && R->texFn == RV_TF_NONE &&
+          (R->qcIn0 == RV_IN_SRC || (R->qcIn0 == RV_IN_XRG && R->t0.pf != 115u))));
+    const uint32_t noAlpha = R->fs == RV_FS_QC && R->qcIn0 == RV_IN_XRG ? 0xff000000u : 0u;
     uint16_t halves[256];
     if (plainPicture && R->t0.pf != 115u) rv_half_table(halves);
 
@@ -295,7 +297,7 @@ static void rv_raster_rows(RvRaster *R, const RvVert *a, const RvVert *b, const 
                 if (bpp == 8u)
                     rv_span_half_to_half(to, from, n, R->blendOn);
                 else
-                    rv_span_bgra_to_half(to, from, n, R->blendOn, halves);
+                    rv_span_bgra_to_half(to, from, n, R->blendOn, noAlpha, halves);
                 continue;
             }
         }

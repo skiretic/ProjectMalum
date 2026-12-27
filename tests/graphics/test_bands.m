@@ -25,6 +25,23 @@ static float half_at(const uint8_t *p, int c) {
     return v;
 }
 
+/* Reading and writing a pixel of RGBA16Float: for every value the same as malum_read and malum_write. */
+static void conversions(void) {
+    for (unsigned h = 0; h < 65536; ++h) {
+        if ((h & 0x7fffu) > 0x7c00u && h >> 15) continue; /* a negative "not a number" */
+        const uint16_t v[4] = {(uint16_t)h, 0x3c00, (uint16_t)(h ^ 1), 0x3800};
+        if ((v[2] & 0x7fffu) > 0x7c00u && v[2] >> 15) continue;
+        assert(rv_half_read((const uint8_t *)v) == malum_read((const uint8_t *)v, 0, 115));
+    }
+    for (uint32_t c = 0; c < 256; ++c) {
+        const uint32_t colour = c | (255 - c) << 8 | (c ^ 0x55) << 16 | c << 24;
+        uint8_t a[8], b[8];
+        rv_half_write(a, colour);
+        malum_write(b, 0, 115, colour);
+        assert(!memcmp(a, b, 8));
+    }
+}
+
 /* The direct way into an RGBA16Float target gives what the general one gives, but for the rounding to 8 bits. */
 static void direct_spans(void) {
     static __fp16 picture[64 * 64 * 4];
@@ -39,7 +56,7 @@ static void direct_spans(void) {
     }
     int moved = 0;
     for (int n = 0; n < 600; ++n) {
-        const int wide = n & 1, over = n >> 1 & 1, solid = n % 5 == 4;
+        const int wide = n & 1, over = n >> 1 & 1, solid = n % 5 == 4, opaque = !wide && n % 11 == 3;
         for (int i = 0; i < 64 * 64 * 4; ++i) {
             const __fp16 v = i % 4 == 3 ? 1 : (rand() & 255) / 255.0f;
             memcpy(gBefore + 2 * i, &v, 2);
@@ -47,7 +64,8 @@ static void direct_spans(void) {
         memcpy(gA, gBefore, 64 * 64 * 8);
         RvRaster R = {.dst = gA, .dstPitch = 64 * 8, .dstLen = 64 * 64 * 8, .dstW = 64, .dstH = 64, .dstPf = 115, .clipX1 = 64,
                       .clipY1 = 64, .wmask = 15, .blendOn = over, .sRGB = 1, .dRGB = 5, .sA = 1, .dA = 5, .hasT0 = !solid};
-        R.fs = solid ? RV_FS_COLOR : n % 3 ? RV_FS_TEX : RV_FS_QC, R.qcOp = RV_OP_IMG, R.qcIn0 = RV_IN_SRC;
+        R.fs = solid ? RV_FS_COLOR : n % 3 ? RV_FS_TEX : RV_FS_QC, R.qcOp = RV_OP_IMG, R.qcIn0 = opaque ? RV_IN_XRG : RV_IN_SRC;
+        if (opaque && !solid) R.fs = RV_FS_QC;
         R.t0 = (RvTex){.base = wide ? (const uint8_t *)picture : (const uint8_t *)bytes, .pitch = wide ? 512 : 256,
                        .len = wide ? sizeof(picture) : sizeof(bytes), .w = 64, .h = 64, .pf = wide ? 115 : 80,
                        .normalized = n >> 2 & 1, .linear = n >> 3 & 1};
@@ -68,7 +86,7 @@ static void direct_spans(void) {
                 uint32_t want = malum_read(was, 0, 115);
                 if (x >= dx && x < dx + 40 && y >= dy && y < dy + 40) {
                     const float u = (x - dx + 3.5f + off) / unit, w = (y - dy + 5.5f) / unit;
-                    const uint32_t s = solid ? rv_color_bgra(0.25f, 0.25f, 0.25f, 0.5f) : rv_sample(&R.t0, u, w);
+                    const uint32_t s = solid ? rv_color_bgra(0.25f, 0.25f, 0.25f, 0.5f) : rv_sample(&R.t0, u, w) | (opaque ? 0xff000000u : 0);
                     want = rv_blend(&R, s, want);
                     moved += memcmp(got, was, 8) != 0;
                 }
@@ -83,6 +101,7 @@ static void direct_spans(void) {
 
 int main(void) {
     srand(1);
+    conversions();
     direct_spans();
     for (size_t i = 0; i < sizeof(gTex); ++i) gTex[i] = (uint8_t)rand();
     unsigned large = 0;

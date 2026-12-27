@@ -291,6 +291,7 @@ static inline uint32_t rv_texel(const RvTex *t, int x, int y) {
     if (off + (size_t)(x + 1) * bpp > t->len) return 0u;
     const uint8_t *row = t->base + off;
     if (t->pf == 80u || t->pf == 81u) return ((const uint32_t *)row)[x];
+    if (t->pf == 115u && !t->alpha) return rv_half_read(row + (size_t)x * 8u);
     const uint8_t *aRow = NULL;
     if (t->alpha) {
         size_t aoff = (size_t)y * t->alphaPitch;
@@ -695,6 +696,7 @@ static inline uint32_t rv_color_bgra(float r, float g, float b, float a) {
 
 static inline uint32_t rv_dst_read(const RvRaster *R, uint8_t *row, int x, int y) {
     if (R->dstPf == 80u || R->dstPf == 81u) return ((uint32_t *)row)[x];
+    if (R->dstPf == 115u && !R->dstAlpha) return rv_half_read(row + (size_t)x * 8u);
     const uint8_t *aRow = NULL;
     if (R->dstAlpha) {
         size_t aoff = (size_t)y * R->dstAlphaPitch;
@@ -706,6 +708,10 @@ static inline uint32_t rv_dst_read(const RvRaster *R, uint8_t *row, int x, int y
 static inline void rv_dst_write(const RvRaster *R, uint8_t *row, int x, int y, uint32_t c) {
     if (R->dstPf == 80u || R->dstPf == 81u) {
         ((uint32_t *)row)[x] = c;
+        return;
+    }
+    if (R->dstPf == 115u && !R->dstAlpha) {
+        rv_half_write(row + (size_t)x * 8u, c);
         return;
     }
     if (R->dstAlpha) {
