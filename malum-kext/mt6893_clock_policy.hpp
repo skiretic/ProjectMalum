@@ -24,7 +24,10 @@ inline constexpr int32_t kUpBelowMc = 70000, kDownMc = 80000, kStartRowsMc = 850
 inline constexpr int32_t kColdMc = 21000;
 inline constexpr uint32_t kUpEveryMs = 2000u, kOldMs = 300u;
 inline constexpr uint32_t kCalmMhz = 1400u; /* the start rows are at most this fast */
-inline constexpr int32_t kUpMv = 3750, kStartRowsMv = 3600, kMostMa = 3000;
+inline constexpr int32_t kUpMv = 3750, kStartRowsMv = 3600;
+/* Out of the battery. Careful guesses: nobody has measured the current at the top rows yet. */
+inline constexpr int32_t kDownMa = 3000, kStartRowsMa = 5000;
+inline constexpr uint32_t kCurrentEveryMs = 1000u; /* the battery is read about that often */
 
 /* What the clock firmware works with: MHz in the lower half of a word, the voltage in the upper one. */
 struct Table {
@@ -122,7 +125,7 @@ class Governor {
         if (r.soc_mc >= kStartRowsMc) return to_start(now, Why::Hot);
         if (r.min_mc <= kColdMc) return to_start(now, Why::Cold); /* also kNoReading */
         if (r.mv < kStartRowsMv) return to_start(now, Why::Battery);
-        if (r.ma < -kMostMa) return to_start(now, Why::Current);
+        if (r.ma < -kStartRowsMa) return to_start(now, Why::Current);
         if (r.soc_mc >= kDownMc) {
             for (uint32_t c = 0u; fresh && c < kClusters; ++c)
                 if (row_[c] < start_[c]) set(c, row_[c] + 1u, now);
@@ -130,6 +133,13 @@ class Governor {
         }
         for (uint32_t c = 0u; c < kClusters; ++c) /* back from the slowest rows */
             if (row_[c] > start_[c]) set(c, start_[c], now);
+        if (r.ma < -kDownMa) {
+            if (now - changed_ms_ < kCurrentEveryMs) return Why::Current;
+            for (uint32_t c = 0u; c < kClusters; ++c)
+                if (row_[c] < start_[c]) set(c, row_[c] + 1u, now);
+            waits_ms_ = now;
+            return Why::Current;
+        }
         if (allowed == 0u) return Why::NotAllowed;
         if (r.soc_mc >= kUpBelowMc || r.mv < kUpMv || !fresh || now - waits_ms_ < kUpEveryMs)
             return Why::Hold;

@@ -72,10 +72,11 @@ inline uint64_t vectors_sum(const uint64_t (&bits)[sizeof(Vectors) / 8u]) noexce
     return sum;
 }
 
-inline constexpr uint32_t kSecondsMax = 600u;
+inline constexpr uint32_t kSecondsMax = 900u;
 inline constexpr int32_t kChipStopMc = 95000;  /* well before the safety layer powers off, at 105 */
 inline constexpr int32_t kBoardStopMc = 60000; /* the same, 70 */
 inline constexpr uint32_t kOldMs = 3000u;
+inline constexpr int32_t kLeastMv = 3500; /* the safety layer powers off at 3450, by the average */
 inline constexpr int32_t kMostMa =
     3000; /* out of the battery; a careful guess until there are measurements */
 
@@ -88,7 +89,7 @@ inline constexpr const char *must_end(const mt6893_safety::Reading &r, uint32_t 
     if (!r.exact) return "the calibration is missing";
     if (r.soc_mc >= kChipStopMc) return "THE CHIP IS TOO WARM";
     if (r.board_mc >= kBoardStopMc) return "THE BOARD IS TOO WARM";
-    if (r.battery_ok && r.ma < -kMostMa) return "TOO MUCH CURRENT";
+    if (r.battery_ok && r.mv < kLeastMv) return "THE BATTERY IS TOO LOW";
     return nullptr;
 }
 

@@ -9,6 +9,7 @@
  *   1  the clusters one after the other: up to the top, 60 s there, back
  *   2  all clusters up, until something says "no further"
  *   3  all clusters up, for the whole time (also without a plan)
+ *   4  1, then 2, then 3 for 300 s: about eleven minutes, malum_load=720
  *
  * Every 5 s the log gets the temperatures, for another half minute after the end, and every 30 s how much each core has done
  * and its clock. The load needs malum_safety=1 with the whole fan, and ends by itself when must_end() says so, and when a
@@ -176,52 +177,64 @@ class Clocks {
     uint32_t khz_[8] = {}, wrong_ = 0u;
 };
 
-/* Which clusters may go up now. */
+/* Which clusters may go up now. Plan 4 is the plans 1 to 3, one after the other. */
 class Plan {
   public:
-    explicit Plan(uint32_t number) noexcept : number_(number) {}
+    explicit Plan(uint32_t number) noexcept : all_(number == 4u), part_(number == 4u ? 1u : number) {}
     /* False: the plan is done. */
     bool step(const mt6893_clock::State &s, uint32_t now) noexcept {
-        /* Known results first, and every core at its start row for a while. */
-        if (now < kKnownMs || __atomic_load_n(&g_known[0], __ATOMIC_ACQUIRE) == 0u) {
+        /* Known results first, and every core at its start row for a while; the same between two parts. */
+        if (now - rest_ < kRestMs || __atomic_load_n(&g_known[0], __ATOMIC_ACQUIRE) == 0u) {
             mt6893_clock::allow(0u);
             from_ = now;
             return true;
         }
-        if (number_ != 1u) {
-            mt6893_clock::allow(7u);
-            /* Warm, hot, or whatever else is not "up" or "hold". */
-            const bool stopped = s.why > static_cast<uint32_t>(mt6893_clock::Why::Hold) &&
-                                 s.why != static_cast<uint32_t>(mt6893_clock::Why::NotAllowed) &&
-                                 now - from_ > 3000u;
-            if (number_ == 2u && (stopped || (s.at_top && s.settled_ms >= kAtTopMs))) {
-                klog("[MT6893-LOAD] plan 2 ends at %u %u %u MHz: %s\n", s.mhz[0], s.mhz[1], s.mhz[2],
-                     stopped ? mt6893_clock::name(static_cast<mt6893_clock::Why>(s.why))
-                             : "the top for a minute");
-                return false;
-            }
-            return true;
-        }
-        if (cluster_ > 2u) return false;
+        const bool goes_on = part_ == 1u ? clusters(s, now) : part_ == 2u ? up(s, now) : hold(now);
+        if (goes_on) return true;
+        klog("[MT6893-LOAD] part %u is done\n", part_);
+        if (!all_ || part_ >= 3u) return false;
+        ++part_;
+        rest_ = now;
+        return true;
+    }
+
+  private:
+    bool clusters(const mt6893_clock::State &s, uint32_t now) noexcept {
         mt6893_clock::allow(1u << cluster_);
-        const bool there = s.at_top && now - from_ > 3000u;
-        if (there && !reached_) {
+        if (s.at_top && now - from_ > kSettledMs && !reached_) {
             reached_ = true;
             top_ = now;
             klog("[MT6893-LOAD] cluster %u is at the top, %u MHz\n", cluster_, s.mhz[cluster_]);
         }
-        const bool ended = reached_ ? now - top_ >= kAtTopMs : now - from_ >= kUpMs;
-        if (!ended) return true;
+        if (reached_ ? now - top_ < kAtTopMs : now - from_ < kUpMs) return true;
         klog("[MT6893-LOAD] cluster %u: %s\n", cluster_, reached_ ? "done" : "DID NOT REACH THE TOP");
         ++cluster_;
         reached_ = false;
         from_ = now;
         return cluster_ <= 2u;
     }
+    bool up(const mt6893_clock::State &s, uint32_t now) noexcept {
+        mt6893_clock::allow(7u);
+        /* Warm, hot, or whatever else is not "up" or "hold". */
+        const bool stopped = s.why > static_cast<uint32_t>(mt6893_clock::Why::Hold) &&
+                             s.why != static_cast<uint32_t>(mt6893_clock::Why::NotAllowed) &&
+                             now - from_ > kSettledMs;
+        if (!stopped && !(s.at_top && s.settled_ms >= kAtTopMs) && now - from_ < 2u * kUpMs) return true;
+        klog("[MT6893-LOAD] all cores went up to %u %u %u MHz: %s\n", s.mhz[0], s.mhz[1], s.mhz[2],
+             stopped    ? mt6893_clock::name(static_cast<mt6893_clock::Why>(s.why))
+             : s.at_top ? "the top"
+                        : "no higher in two minutes");
+        return false;
+    }
+    /* Plan 3 has no end of its own. */
+    bool hold(uint32_t now) noexcept {
+        mt6893_clock::allow(7u);
+        return !all_ || now - from_ < kLongMs;
+    }
 
-  private:
-    static constexpr uint32_t kKnownMs = 5000u;
-    uint32_t number_, cluster_ = 0u, from_ = 0u, top_ = 0u;
+    static constexpr uint32_t kRestMs = 5000u, kSettledMs = 3000u, kLongMs = 300000u;
+    bool all_;
+    uint32_t part_, cluster_ = 0u, rest_ = 0u, from_ = 0u, top_ = 0u;
     bool reached_ = false;
 };
 

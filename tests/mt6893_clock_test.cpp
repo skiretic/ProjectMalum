@@ -265,7 +265,22 @@ static void governor() {
     forbids(clk::Why::Cold, [](auto &x) { x.min_mc = clk::kColdMc; });
     forbids(clk::Why::Cold, [](auto &x) { x.min_mc = safety::kNoReading; });
     forbids(clk::Why::Battery, [](auto &x) { x.mv = clk::kStartRowsMv - 1; });
-    forbids(clk::Why::Current, [](auto &x) { x.ma = -clk::kMostMa - 1; });
+    forbids(clk::Why::Current, [](auto &x) { x.ma = -clk::kStartRowsMa - 1; });
+    /* A little too much current: one row a second, and up again only two seconds after it is over. */
+    r = cool();
+    r.fast = true;
+    r.now_ms = 1000u;
+    gov = {};
+    gov.begin(start, top, 0u);
+    for (int i = 0; i < 400; ++i)
+        step(100u);
+    r.ma = -clk::kDownMa - 1;
+    CHECK(step(100u) == clk::Why::Current && gov.row(0) == 1u && gov.row(1) == 1u && gov.row(2) == 1u);
+    CHECK(step(900u) == clk::Why::Current && gov.row(1) == 1u);
+    CHECK(step(100u) == clk::Why::Current && gov.row(1) == 2u);
+    r.ma = -clk::kDownMa;
+    CHECK(step(1900u) == clk::Why::Hold && gov.row(1) == 2u);
+    CHECK(step(100u) == clk::Why::Up && gov.row(1) == 1u);
     /* A weak battery only stops the way up. */
     r = cool();
     r.fast = true;
