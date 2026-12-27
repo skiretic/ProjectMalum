@@ -750,7 +750,8 @@ const std::vector<std::function<void(ufsmodel::Chip &)>> kNoLink = {
         CHECK(r.start(kCold) && r.m.starts == 1 && r.m.gear_changes == 1 && logged("gear 4/4, lanes 2/2"));
         CHECK(logged("before the resets (enable, status): 0 0") &&
               logged("after the resets (enable, status): 0 ") &&
-              logged("with the link (enable, status): 0x1 0x10f") && !logged("failed start"));
+              logged("with the link (enable, status): 0x1 0x10f") &&
+              logged("  reference clock, link: 0x3 0x20000001") && !logged("failed start"));
         CHECK(r.reads(77) && r.reads(65534) && r.m.attr[0xD0A6] == 0xD && r.m.attr[0xD0A1] == 0);
         r.clean();
         ChipRig q; /* not asked for */
