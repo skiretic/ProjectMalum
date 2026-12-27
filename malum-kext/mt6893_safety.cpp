@@ -51,8 +51,10 @@ struct State {
     bool real; /* false: QEMU, no hardware at all */
     MmioRegion top, infra, gpio, pwm, lvts_cpu, lvts_soc, auxadc, log;
     Handover linux_values;
-    Fuses fuses;  /* after a start without Linux, until the sensors are set up */
-    bool cold;    /* started without Linux: linux_values has only `golden`, and it is from the fuses */
+    Fuses fuses; /* after a start without Linux, until the sensors are set up */
+    /* The bootloader's fuse values are there, good or bad, and no record of Linux: nobody has set up the buses. */
+    bool no_linux;
+    bool cold;    /* and the values are good: linux_values has only `golden`, and it is from the fuses */
     bool suspect; /* the calibration gives values that cannot be */
     bool compared;
     uint32_t raw_sum, raw_same_since;
@@ -63,6 +65,10 @@ struct State {
     bool amplifiers_done;
     int32_t charger2; /* -1: no answer, -2: not asked yet */
     uint32_t charge_start, charge_now;
+    int32_t cpu_mc[kCpuSensors];
+    Reading last;
+    uint32_t reading; /* atomic: somebody uses `last` */
+    uint64_t start_us;
     bool charge_known;
 } g;
 
@@ -296,9 +302,13 @@ Sample measure(uint32_t now) noexcept {
         s.board_ok = read_board(s.board_mc);
         read_battery(s);
         compare_with_linux(mc, s);
+        for (uint32_t i = 0u; i < kCpuSensors; ++i)
+            g.cpu_mc[i] = mc[i];
         s.soc_exact = g.linux_values.golden != 0u && !g.suspect;
         s.second_charger_on = g.charger2 > 0;
     } else {
+        for (int32_t &t : g.cpu_mc)
+            t = kUnknownMc;
         s.soc_ok = s.soc_exact = s.board_ok = s.mv_ok = s.ma_ok = true;
         s.soc_mc = 45000;
         s.board_mc = 38000;
@@ -347,11 +357,32 @@ void print(const Sample &s, const Decision &d, uint32_t seconds) noexcept {
          s.mv_ok ? battery_percent(s.mv, s.ma) : 0u, gauge_uah(g.charge_start, g.charge_now));
 }
 
+/* The watching thread never waits for a reader: this sample is then not published, the next one is. */
+void publish(const Sample &s, const Decision &d) noexcept {
+    if (__atomic_exchange_n(&g.reading, 1u, __ATOMIC_ACQUIRE) != 0u) return;
+    Reading &r = g.last;
+    r.protects = g.mode == 1u && g.fan_max == kDutyFull;
+    r.stopping = d.stop != Stop::None;
+    r.soc_ok = s.soc_ok;
+    r.board_ok = s.board_ok;
+    r.exact = s.soc_exact;
+    r.soc_mc = s.soc_mc;
+    r.board_mc = s.board_mc;
+    r.mv = s.mv;
+    r.ma = s.ma;
+    for (uint32_t i = 0u; i < kCpuSensors; ++i)
+        r.cpu_mc[i] = g.cpu_mc[i];
+    r.duty = d.duty;
+    r.at_ms = s.now_ms;
+    __atomic_store_n(&g.reading, 0u, __ATOMIC_RELEASE);
+}
+
 void watch(void *) {
     Policy policy(limits_from(static_cast<int32_t>(argument("malum_safety_c", 0u)),
                               static_cast<int32_t>(argument("malum_safety_mv", 0u))),
                   g.fan_start);
     const uint64_t start = now_usec();
+    __atomic_store_n(&g.start_us, start, __ATOMIC_RELEASE);
     uint32_t log_at = 0u, bus_at = 0u, bus_every = kBusEveryMs;
     bool forced = false;
     Stop reported = Stop::None;
@@ -375,6 +406,7 @@ void watch(void *) {
         const Decision d = policy.step(s);
         (void)set_fan(d.duty);
         hold_watchdog(kHoldS);
+        publish(s, d);
         if (now >= log_at || d.fan_forced != forced || d.stop != reported) {
             print(s, d, now / 1000u);
             if (now >= log_at) log_at = now < 60000u ? now + 10000u : now + kLogEveryMs;
@@ -404,6 +436,7 @@ bool map_all() noexcept {
 void take_fuses(const MmioRegion &page) noexcept {
     uint8_t data[kFusesMaxBytes]; /* 1 KiB of the stack: the kext has little room for static data */
     if (page.rd64(kFusesAt) != kFusesMagic) return;
+    g.no_linux = g.linux_values.golden == 0u;
     const uint32_t size = page.rd32(kFusesAt + 8u), crc = page.rd32(kFusesAt + 12u);
     const uint32_t bytes = size < kFusesMaxBytes ? size : kFusesMaxBytes;
     mem_zero(data, sizeof(data));
@@ -415,8 +448,7 @@ void take_fuses(const MmioRegion &page) noexcept {
     }
     page.wr64(kFusesAt, 0u);
     page.wr64(kFusesAt + 8u, 0u);
-    const char *why =
-        g.linux_values.golden != 0u ? "Linux's record is there" : read_fuses(data, size, crc, g.fuses);
+    const char *why = !g.no_linux ? "Linux's record is there" : read_fuses(data, size, crc, g.fuses);
     for (uint8_t &b : data)
         *const_cast<volatile uint8_t *>(&b) = 0u;
     klog("[MT6893-SAFETY] fuse values from the bootloader: %s%s\n", why ? "not used, " : "ok",
@@ -471,6 +503,16 @@ void take_handover() noexcept {
 
 } // namespace
 
+Reading last_reading() noexcept {
+    while (__atomic_exchange_n(&g.reading, 1u, __ATOMIC_ACQUIRE) != 0u)
+        kpi_IOSleep(1u);
+    Reading r = g.last;
+    __atomic_store_n(&g.reading, 0u, __ATOMIC_RELEASE);
+    const uint64_t start = __atomic_load_n(&g.start_us, __ATOMIC_ACQUIRE);
+    r.now_ms = start == 0u ? 0u : static_cast<uint32_t>((now_usec() - start) / 1000u);
+    return r;
+}
+
 bool amplifiers_off(uint32_t wait_ms) noexcept {
     if (!g.real) return true;
     mt6893_i2c::Session bus(mt6893_i2c::Bus::I2c7, wait_ms);
@@ -514,10 +556,8 @@ void start() noexcept {
         klog("[MT6893-SAFETY] fan starts at %u/255: %s\n", duty < g.fan_max ? duty : g.fan_max,
              set_fan(duty) ? "ok" : "FAILED");
         g.fan_repairs = 0u;
-        if (g.cold) {
-            set_up_sensors();
-            mt6893_i2c::set_up_buses();
-        }
+        if (g.cold) set_up_sensors();
+        if (g.no_linux) mt6893_i2c::set_up_buses(); /* the amplifiers must go off whatever the sensors do */
         g.amplifiers_done = amplifiers_off(500u);
         klog("[MT6893-SAFETY] speaker amplifiers: %s\n", g.amplifiers_done ? "off" : "trying again later");
     }

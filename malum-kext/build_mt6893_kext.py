@@ -49,12 +49,14 @@ from inject_el1_shim import HALT_STRINGS, TEXT_EXEC_OFF, TEXT_EXEC_SIZE, find_fu
 SOURCES = (
     ("osmetaclass_lock.cpp", "-Oz"),
     ("mt6893_entry.cpp", "-Oz"),
+    ("radio_journal.cpp", "-Oz"),
     ("nvram_controller.cpp", "-Oz"),
     ("mt6893_nvram.cpp", "-Oz"),
     ("mt6893_i2c.cpp", "-Oz"),
     ("mt6893_pmic.cpp", "-Oz"),
     ("mt6893_safety.cpp", "-Oz"),
     ("mt6893_shutdown.cpp", "-Oz"),
+    ("mt6893_load.cpp", "-O2"),
     ("mt6893_sd_power.cpp", "-Oz"),
     ("mt6893_msdc.cpp", "-O2"),
     ("mt6893_clock24.cpp", "-Oz"),
@@ -96,7 +98,7 @@ SIM_WIFI_SYMBOLS = {
 }
 # --sim-bt: macOS's side of Bluetooth with a simulated controller. Its AES comes from the Wi-Fi sources.
 SIM_BT_SOURCES = tuple((f"{name}.cpp", "-Oz") for name in (
-    "bt_serial_port", "bt_hci_port", "bt_sim", "bt_sim_controller", "wifi_native_wpa2", "wifi_native_sae",
+    "bt_serial_port", "bt_hci_port", "bt_sim", "bt_sim_controller", "bt_sim_devices", "wifi_native_wpa2", "wifi_native_sae",
 ))
 # --bluetooth: the same port over the device's own radio (mt6893_bluetooth_radio.hpp, in mt6893_connsys.cpp).
 BT_SOURCES = (("bt_serial_port.cpp", "-Oz"), ("bt_hci_port.cpp", "-Oz"))

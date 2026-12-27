@@ -1,8 +1,8 @@
 /* MT6893 MSDC1 microSD driver and IOBlockStorageDevice service for macOS 27.3.1, written from register facts
  * (mt6893_msdc_proto.hpp).
  *
- * The card is power-cycled and initialised from scratch at 3.3 V. Then either 4-bit High Speed (up to 25 MB/s), or, with
- * malum_sd_ddr=1, 1.8 V signalling and DDR50 (up to 50 MB/s). DDR50 is used only after a sweep of the receive delay and
+ * The card is power-cycled and initialised from scratch at 3.3 V. Then 1.8 V signalling and DDR50 (up to 50 MB/s), or,
+ * with malum_sd_ddr=0, 4-bit High Speed (up to 25 MB/s). DDR50 is used only after a sweep of the receive delay and
  * after repeated reads that equal those at low speed. If anything about it fails, now or later, the card is power-cycled
  * and used in High Speed. No SDR50 and no SDR104. Transfers go through one 512 KiB bounce buffer with descriptor DMA and
  * are polled, asleep for most of the time; every wait has a deadline. MSDC1 is not cache-coherent and reaches 64 GiB,
@@ -91,6 +91,11 @@ struct Controller {
     bool after_cmd55;
     bool csd_v2;
     uint32_t refused_writes;
+    bool takes_count; /* the card knows CMD23 */
+    bool use_count;   /* announce the length of a write with CMD23 instead of ending it with CMD12 */
+    struct {
+        uint64_t data_us, stop_us, store_us;
+    } spent;         /* on writes, for the speed test */
     bool closing;    /* quiesce(): no new requests */
     uint32_t active; /* requests that are past the check of `closing` */
     bool publish_deferred;
@@ -382,14 +387,24 @@ bool settle_card() noexcept {
 bool transfer_once(uint32_t address, uint32_t blocks, bool write) noexcept {
     const bool multi = blocks > 1u;
     const uint8_t index = write ? (multi ? 25u : 24u) : (multi ? 18u : 17u);
+    const bool counted = write && multi && g_ctl.use_count;
+    uint32_t status = 0u;
+    if (counted && (!command(23u, blocks, RespType::R1, &status) || (status & kR1Errors) != 0u)) return false;
+    const uint64_t start = now_usec();
     if (!data_command(index, address, write, kBlockSize, blocks)) return false;
-    if (multi) {
-        uint32_t status = 0u;
+    const uint64_t sent = now_usec();
+    if (multi && !counted) {
         if (!command(12u, 0u, write ? RespType::R1b : RespType::R1, &status)) return false;
         /* Not for reads: a card may report the block after its last one, which it fetched in advance. */
         if (write && (status & kR1Errors) != 0u) return false;
     }
-    return !write || finish_write();
+    if (!write) return true;
+    const uint64_t stopped = now_usec();
+    const bool ok = finish_write();
+    g_ctl.spent.data_us += sent - start;
+    g_ctl.spent.stop_us += stopped - sent;
+    g_ctl.spent.store_us += now_usec() - stopped;
+    return ok;
 }
 
 /* Repeating a write of the same data to the same blocks is safe: the bounce buffer still holds it. */
@@ -568,6 +583,7 @@ bool speed_up(bool at_1v8) noexcept {
     if (command(55u, g_ctl.rca << 16, RespType::R1) && data_command(51u, 0u, false, 8u, 1u)) {
         spec = g_ctl.bounce_va[0] & 0xFu;
         wide = (g_ctl.bounce_va[1] & 0x04u) != 0u;
+        g_ctl.takes_count = (g_ctl.bounce_va[3] & 0x02u) != 0u;
     }
     wide = wide && use_four_lines();
     if (at_1v8) {
@@ -646,7 +662,7 @@ bool start_card() noexcept {
     if (!init_controller()) return false;
     const bool power = boot_flag("malum_sd_power", true);
     /* 1.8 V can only be left with a power cycle, so not without one */
-    if (power && boot_flag("malum_sd_ddr", false)) {
+    if (power && boot_flag("malum_sd_ddr", true)) {
         if (set_up_card(true, true)) return true;
         if (g_ctl.dma_stuck) return false;
         klog("[MT6893-SD] no DDR50, trying High Speed\n");
@@ -850,7 +866,7 @@ bool choose_disk() noexcept {
                   ? "malum_sd_write needs the power cycle that malum_sd_power=0 skips"
                   : read_window(wanted);
         g_ctl.window.open = g_ctl.window.open && arg == DiskArg::Write;
-        if (!why && test_run_argument(kpi_PE_boot_args()) != 0u)
+        if (!why && (test_run_argument(kpi_PE_boot_args()) != 0u || boot_flag("malum_sd_write_speed", false)))
             return true; /* a scratch partition holds no disk */
         if (!why)
             why = transfer_blocks(g_ctl.window.first, 2u * kNestedBlockSectors, false)
@@ -978,6 +994,58 @@ void write_test(uint32_t run) noexcept {
     for (uint32_t n = 0u; n < kTestRanges && ok; ++n)
         ok = test_range(test_range_at(w, n).lba, test_range_at(w, n).count, run);
     klog("[MT6893-SD] write test run %u %s\n", run, ok && finish_write() ? "PASSED" : "FAILED");
+}
+
+/* What limits writing: 32 MiB in each way, in pieces of different sizes, over the start of the scratch partition. */
+void write_speed_test() noexcept {
+    const WriteWindow &w = g_ctl.window;
+    constexpr uint32_t kTotal = 65536u;
+    const uint64_t first = (w.first + 8191u) / 8192u * 8192u;
+    if (!is_scratch(w) || !w.allows(first, kTotal + 8u)) {
+        klog("[MT6893-SD] no speed test: needs a write window of 36 MiB or more named %s\n", kScratchName);
+        return;
+    }
+    struct Way {
+        uint32_t blocks, shift;
+        bool counted;
+    };
+    constexpr Way ways[] = {{128u, 0u, false}, {512u, 0u, false}, {1024u, 0u, false}, {1024u, 4u, false},
+                            {128u, 0u, true},  {512u, 0u, true},  {1024u, 0u, true}};
+    platform::ScopedIoLock guard(g_ctl.lock);
+    uint32_t run = 900000000u;
+    for (const Way &way : ways) {
+        ++run;
+        if (way.counted && !g_ctl.takes_count) continue;
+        g_ctl.spent = {};
+        g_ctl.use_count = way.counted;
+        uint64_t us = 0u, longest = 0u;
+        const char *bad = nullptr;
+        for (uint32_t done = 0u; done < kTotal && !bad; done += way.blocks) {
+            fill_pattern(first + way.shift + done, way.blocks, run);
+            const uint64_t start = now_usec();
+            if (!transfer_blocks(first + way.shift + done, way.blocks, true)) bad = "the write failed";
+            const uint64_t took = now_usec() - start;
+            us += took;
+            if (took > longest) longest = took;
+        }
+        g_ctl.use_count = false;
+        const auto spent = g_ctl.spent;
+        for (uint32_t done = 0u; done < kTotal && !bad; done += way.blocks) {
+            mem_zero(g_ctl.bounce_va, static_cast<size_t>(way.blocks) * kBlockSize);
+            if (!transfer_blocks(first + way.shift + done, way.blocks, false))
+                bad = "the read failed";
+            else if (!has_pattern(first + way.shift + done, way.blocks, run))
+                bad = "DIFFERENT DATA";
+        }
+        const uint32_t pieces = kTotal / way.blocks;
+        klog(
+            "[MT6893-SD] write speed, %u blocks%s%s: %s, %llu KB/s, each: data %llu stop %llu store %llu us, "
+            "longest %llu\n",
+            way.blocks, way.counted ? ", CMD23" : "", way.shift ? ", not aligned" : "", bad ? bad : "ok",
+            us ? static_cast<uint64_t>(kTotal) * kBlockSize * 1000u / us : 0u, spent.data_us / pieces,
+            spent.stop_us / pieces, spent.store_us / pieces, longest);
+        if (bad) return;
+    }
 }
 
 /* Size of a disk by its BSD name, 0 if there is none. */
@@ -1153,6 +1221,11 @@ bool register_service() noexcept {
     if (!choose_disk()) return false;
     if (const uint32_t run = test_run_argument(kpi_PE_boot_args()); run != 0u) {
         write_test(run);
+        g_ctl.window = {};
+        return false;
+    }
+    if (boot_flag("malum_sd_write_speed", false)) {
+        write_speed_test();
         g_ctl.window = {};
         return false;
     }

@@ -6,6 +6,7 @@
 #include <functional>
 
 #include "mt6893_i2c.hpp"
+#include "mt6893_load.hpp"
 #include "mt6893_pmic.hpp"
 #include "mt6893_safety_policy.hpp"
 
@@ -408,7 +409,28 @@ static void permissions() {
               !pmic(0x1B48u, 0xFFu, static_cast<uint16_t>(value)));
 }
 
+/* malum_load: what ends it. */
+static void load() {
+    using malum::mt6893_load::must_end;
+    const Reading good = {true, false, true, true, true, 80000, 50000, 3900, -3000, {}, 255u, 10000u, 0u};
+    CHECK(must_end(good, 10900u) == nullptr && must_end(good, 13001u) != nullptr);
+    const auto ends = [&](const std::function<void(Reading &)> &change) {
+        Reading r = good;
+        change(r);
+        return must_end(r, 10000u) != nullptr;
+    };
+    CHECK(ends([](Reading &r) { r.protects = false; }) && ends([](Reading &r) { r.stopping = true; }));
+    CHECK(ends([](Reading &r) { r.soc_ok = false; }) && ends([](Reading &r) { r.board_ok = false; }));
+    CHECK(ends([](Reading &r) { r.exact = false; }) && ends([](Reading &r) { r.soc_mc = 95000; }));
+    CHECK(ends([](Reading &r) { r.board_mc = 60000; }) && !ends([](Reading &r) { r.soc_mc = 94999; }));
+    CHECK(must_end(Reading{}, 0u) != nullptr); /* before the first sample */
+    CHECK(malum::mt6893_load::kChipStopMc < Limits{}.soc_off_mc && malum::mt6893_load::kBoardStopMc < kBoardOffMc);
+    using malum::mt6893_load::core_of;
+    CHECK(core_of(0x81000700u) == 7u && core_of(0x80000003u) == 3u && core_of(0x81000000u) == 0u);
+}
+
 int main() {
+    load();
     conversions();
     handover();
     fan();
