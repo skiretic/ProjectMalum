@@ -54,6 +54,8 @@ struct FakeMmio {
 #include "../malum-kext/mt6893_safety.cpp"
 #include "../malum-kext/mt6893_shutdown.cpp"
 
+void malum::load_log::print_kept() noexcept {}
+
 using namespace malum;
 namespace safety = malum::mt6893_safety;
 
