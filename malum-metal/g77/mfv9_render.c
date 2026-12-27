@@ -1,6 +1,6 @@
 /* What general render passes need beside mfv9_job.c and mfv9_shader.c: pipelines from Metal's functions (mfcs/render_*.inc).
  *
- * Refused, so that the caller draws by other means: depth and stencil, multisampling, layers, points and lines, counters
+ * Refused, so that the caller draws by other means: multisampling, layers, points and lines, counters
  * of visible pixels, and what mf_pipeline_compile_fs_targets_cb() lists. */
 #include "mfv9_private.h"
 

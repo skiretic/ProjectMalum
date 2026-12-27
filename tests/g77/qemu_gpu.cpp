@@ -97,6 +97,7 @@ int main(int argc, char **argv) {
     char *ram = (char *)mmap(nullptr, st.st_size, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
     if (ram == MAP_FAILED) return perror("mmap"), 2;
     setvbuf(stdout, nullptr, _IOLBF, 0);
+    g77::go_on = true, g77::error_limit = 300;
     signal(SIGUSR1, [](int) { hang_next++; });
     signal(SIGUSR2, [](int) { fault_next++; });
     signal(SIGHUP, [](int) { hang_all = !hang_all; });

@@ -10,7 +10,9 @@
 #include <vector>
 
 extern int errors;
-#define CHECK(c, ...) do { if (!(c)) { errors++; printf("%s:%d: %s ", __FILE_NAME__, __LINE__, #c); printf("" __VA_ARGS__); puts(""); if (errors > 20) exit(1); } } while (0)
+inline int error_limit = 20;
+inline bool go_on = false; /* a macOS in QEMU: without its GPU everything would look like a hang */
+#define CHECK(c, ...) do { if (!(c)) { errors++; if (errors <= error_limit + 1) { printf("%s:%d: %s ", __FILE_NAME__, __LINE__, #c); printf("" __VA_ARGS__); puts(""); } if (errors > error_limit && !go_on) exit(1); } } while (0)
 
 namespace g77 {
 struct Memory : TableMemory {

@@ -1341,9 +1341,8 @@ static id rv_new_air_render_pipeline(MalumV3DMTLDevice *dev, id desc, NSError **
                  d.vs_name, d.fs_name, rt_over, (unsigned)MFRP_MAX_RTS);
 #ifdef MALUM_G77_METAL
     /* What mfv9_job.c cannot do yet is refused here, where the program can still take another way, and not by its draws. */
-    } else if (d.sample_count > 1 || d.depth_format || d.stencil_format) {
-        snprintf(msg, sizeof(msg), "render pipeline (%s, %s): not on the Mali yet: %s", d.vs_name, d.fs_name,
-                 d.sample_count > 1 ? "multisampling" : "depth and stencil");
+    } else if (d.sample_count > 1) {
+        snprintf(msg, sizeof(msg), "render pipeline (%s, %s): not on the Mali yet: multisampling", d.vs_name, d.fs_name);
 #endif
     } else if (!linked_ok) {
         snprintf(msg, sizeof(msg), "render pipeline (%s, %s): %s", d.vs_name, d.fs_name, why);

@@ -427,7 +427,12 @@ static void texture(struct run *r, nir_tex_instr *t, uint32_t mask) {
     if (th < 0 || at < 0 || t->sampler_dim != GLSL_SAMPLER_DIM_2D || t->is_array || t->is_shadow ||
         (t->op != nir_texop_tex && t->op != nir_texop_txl && t->op != nir_texop_txf && t->op != nir_texop_txb) ||
         (t->backend_flags & 0xe) /* arrays, offsets, comparisons */)
-        return fail(r, "unknown", "texture operation");
+    {
+        static char what[96];
+        snprintf(what, sizeof(what), "texture operation %d, dimension %d%s%s, flags %#x, sources %d %d", t->op, t->sampler_dim,
+                 t->is_array ? " array" : "", t->is_shadow ? " shadow" : "", t->backend_flags, th, at);
+        return fail(r, "unknown", what);
+    }
     float all[NX_LANES][2]; /* a quad's, for its derivatives */
     for (unsigned l = 0; l < NX_LANES; l++)
         for (unsigned c = 0; c < 2; c++) all[l][c] = f32(r, t->src[at].src, c, l);
