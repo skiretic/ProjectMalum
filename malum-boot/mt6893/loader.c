@@ -3,6 +3,8 @@
 #include <stdint.h>
 #include "loader.h"
 #include "ramlog.h"
+#include "rotate.h"
+#include "screen.h"
 
 struct part { uint64_t offset, dest, size; };       /* offset from _start */
 struct table {
@@ -10,13 +12,15 @@ struct table {
     uint64_t run_s, test, test_s;                   /* seconds from the loader's start; test: RL_TEST_* */
     uint64_t time;                                  /* Unix time of the build */
     uint64_t screen;                                /* SCREEN_* */
+    uint64_t picture, picture_va;                   /* room for the landscape picture, and where the kernel sees it */
     struct cores_config cores;
     struct part part[8];
 };
 extern const struct table payload __attribute__((visibility("hidden"))); /* appended by pack.py */
 extern void enter_kernel(uint64_t entry, uint64_t boot_args) __attribute__((noreturn));
 
-enum { SCREEN_OFF, SCREEN_PATTERN, SCREEN_CONSOLE };
+enum { SCREEN_OFF, SCREEN_PATTERN, SCREEN_CONSOLE, SCREEN_PORTRAIT };
+#define PICTURE_SIZE ((uint64_t)PICTURE_PITCH * PICTURE_HEIGHT)
 #define REG(at) (*(volatile uint32_t *)(at))
 #define FIELD(at) (*(volatile uint64_t *)(LOG_PA + (at)))
 #define WDT_S 31u                                   /* the longest the watchdog can wait */
@@ -139,13 +143,27 @@ const uint8_t *command_line(uint64_t fdt, const char *key) {
     const uint8_t *p = (const uint8_t *)fdt;
     if (!fdt || fdt & 7 || *(const uint32_t *)fdt != 0xedfe0dd0) return 0;
     const uint32_t size = __builtin_bswap32(((const uint32_t *)fdt)[1]);
-    if (size > 0x200000) return 0;
+    if (size > 0x200000 || size < 0x200) return 0;
     for (const uint8_t *const end = p + size - length - 1; p < end; ++p) {
         uint32_t n = 0;
         while (n < length && p[n] == key[n]) ++n;
         if (n == length) return p + n;
     }
     return 0;
+}
+
+#include "fan.h"
+
+/* "macos.thermal=" is a record from thermal_handover.py, in hexadecimal. The kext checks it (mt6893_safety_proto.hpp);
+ * here it only gets to where the kext looks, behind the clock page. After set_clock(), which clears that memory. */
+static void pass_thermal(uint64_t fdt) {
+    const uint64_t to = RTC_PA + 0x2000;
+    uint8_t record[0x70];
+    const uint64_t n = thermal_record(fdt, record);
+    for (uint64_t i = 0; i < n; ++i) *(volatile uint8_t *)(to + 16 + i) = record[i];
+    *(volatile uint64_t *)(to + 8) = n;
+    *(volatile uint64_t *)to = 0x444e483339383654ULL;   /* "T6893HND" */
+    puts_("[loader] thermal record: "); hex(n); puts_(" bytes\n");
 }
 
 /* The page that stands in for a PL031: ApplePL031RTC reads the time from +0 when it starts. */
@@ -200,14 +218,14 @@ static int take_over_display(uint64_t freq) {
     puts_(" con "); hex(REG(DISP_PA + 0x1030)); puts_(" size "); hex(size); puts_(" pitch "); hex(REG(DISP_PA + 0x1044));
     puts_(" address "); hex(REG(DISP_PA + 0x1f40)); puts_(" backlight "); hex(REG(PWM_PA)); put(' ');
     hex(REG(PWM_PA + 0x1c)); puts_(" frames in 100 ms "); hex(count_frames(freq)); put('\n');
-    if (!(REG(DISP_PA + 0x100c) & 1) || !(REG(DISP_PA + 0x102c) & 1) || size != (FB_HEIGHT << 16 | FB_WIDTH) ||
+    if (!(REG(DISP_PA + 0x100c) & 1) || !(REG(DISP_PA + 0x102c) & 1) || size != (PANEL_HEIGHT << 16 | PANEL_WIDTH) ||
         (REG(DISP_PA + 0x1030) & 0xf000) != 0x2000)
         return 0;
     puts_("[loader] display:");
     stop_gce();
     REG(DISP_PA + 0x002c) &= ~8u;                   /* no cursor */
-    REG(DISP_PA + 0x1044) = FB_PITCH;
-    REG(DISP_PA + 0x1f40) = FB_PA;
+    REG(DISP_PA + 0x1044) = PANEL_PITCH;
+    REG(DISP_PA + 0x1f40) = PANEL_PA;
     __asm__ volatile("dsb sy");
     const uint32_t frames = count_frames(freq);
     puts_(" now address "); hex(REG(DISP_PA + 0x1f40)); puts_(" frames in 100 ms "); hex(frames); put('\n');
@@ -215,14 +233,22 @@ static int take_over_display(uint64_t freq) {
 }
 #endif
 
-/* Eight colour bars in a white frame, with a white square in the corner of the first pixel. */
+/* A landscape picture that shows which way is up: white frame, an arrow pointing up, and a square in each corner: red
+ * top left, green top right, blue bottom left, yellow bottom right. */
 static void draw_pattern(void) {
-    static const uint32_t bars[8] = { 0xff0000, 0xff8000, 0xffff00, 0x00ff00, 0x00ffff, 0x0000ff, 0xff00ff, 0x404040 };
-    for (uint32_t y = 0; y < FB_HEIGHT; ++y) {
-        volatile uint32_t *const row = (volatile uint32_t *)(FB_PA + (uint64_t)y * FB_PITCH);
-        for (uint32_t x = 0; x < FB_WIDTH; ++x) {
-            const int edge = x < 8 || y < 8 || x >= FB_WIDTH - 8 || y >= FB_HEIGHT - 8 || (x < 100 && y < 100);
-            row[x] = 0xff000000 | (edge ? 0xffffff : bars[y * 8 / FB_HEIGHT]);
+    for (uint32_t y = 0; y < PICTURE_HEIGHT; ++y) {
+        volatile uint32_t *const row = (volatile uint32_t *)(payload.picture + (uint64_t)y * PICTURE_PITCH);
+        for (uint32_t x = 0; x < PICTURE_WIDTH; ++x) {
+            const uint32_t right = PICTURE_WIDTH - 1 - x, bottom = PICTURE_HEIGHT - 1 - y;
+            const uint32_t off_center = x < PICTURE_WIDTH / 2 ? PICTURE_WIDTH / 2 - x : x - PICTURE_WIDTH / 2;
+            uint32_t color = 0x202020;
+            if (x < 6 || y < 6 || right < 6 || bottom < 6) color = 0xffffff;
+            else if (x < 120 && y < 120) color = 0xff0000;
+            else if (right < 120 && y < 120) color = 0x00ff00;
+            else if (x < 120 && bottom < 120) color = 0x0000ff;
+            else if (right < 120 && bottom < 120) color = 0xffff00;
+            else if (y >= 150 && y < 350 ? off_center < y - 150 : y >= 350 && y < 600 && off_center < 60) color = 0xffffff;
+            row[x] = 0xff000000 | color;
         }
     }
     __asm__ volatile("dsb sy");
@@ -233,16 +259,33 @@ static void draw_pattern(void) {
  * stores, so a row must be a multiple of 16 bytes. */
 static void set_up_screen(uint64_t freq) {
     if (payload.screen == SCREEN_OFF) return;
-    clean_invalidate(FB_PA, FB_SIZE);
+    clean_invalidate(PANEL_PA, PANEL_SIZE);
+    clean_invalidate(payload.picture, PICTURE_SIZE);
     draw_pattern();
+    const struct rotation r = { (const void *)payload.picture, (void *)PANEL_PA, PICTURE_PITCH, PANEL_PITCH,
+                                PICTURE_WIDTH, PICTURE_HEIGHT };
+    uint64_t start, end;
+    __asm__ volatile("isb\n mrs %0, cntvct_el0" : "=r"(start));
+    rotate_rect(&r, 0, 0, PICTURE_WIDTH, PICTURE_HEIGHT);
+    __asm__ volatile("dsb sy\n isb\n mrs %0, cntvct_el0" : "=r"(end));
+    clean_invalidate(payload.picture, PICTURE_SIZE);
+    puts_("[loader] picture at "); hex(payload.picture); puts_(", copied to the panel in ");
+    hex((end - start) * 1000000 / freq); puts_(" us without caches\n");
 #ifdef DISP_PA
     if (!take_over_display(freq)) { puts_("[loader] no usable display\n"); return; }
     FIELD(RL_DISP_PA) = DISP_PA;
-#else
-    (void)freq;
 #endif
-    if (payload.screen != SCREEN_CONSOLE) return;
-    const uint64_t video[6] = { FB_PA, 0, FB_PITCH, FB_WIDTH, FB_HEIGHT, 32 };
+    if (payload.screen == SCREEN_PATTERN) return;
+    const int turned = payload.screen == SCREEN_CONSOLE;
+    if (turned) {
+        FIELD(RL_PANEL_PA) = PANEL_PA;
+        FIELD(RL_PICTURE_PA) = payload.picture;
+        FIELD(RL_PICTURE_VA) = payload.picture_va;
+    }
+    const uint64_t video[6] = {
+        turned ? payload.picture : PANEL_PA, 0, turned ? PICTURE_PITCH : PANEL_PITCH,
+        turned ? PICTURE_WIDTH : PANEL_WIDTH, turned ? PICTURE_HEIGHT : PANEL_HEIGHT, 32,
+    };
     for (uint32_t i = 0; i < 6; ++i) ((volatile uint64_t *)(payload.boot_args + 0x28))[i] = video[i];
     __asm__ volatile("dsb sy");
 }
@@ -279,6 +322,9 @@ void loader_main(uint64_t base, uint64_t fdt) {
     puts_("[loader] at "); hex(base); puts_(" fdt "); hex(fdt); puts_(" EL"); put((char)('0' + (el >> 2)));
     puts_(" MIDR "); hex(midr); puts_(" MPIDR "); hex(mpidr); puts_(" timer "); hex(freq); put('\n');
     if (el >> 2 != 1) stop("not at EL1");
+#ifdef FAN
+    start_fan(fdt);
+#endif
     if (payload.magic != LOG_MAGIC || payload.count > 8) stop("no payload table");
 #ifdef XHCI_PA
     halt_usb(freq);
@@ -288,6 +334,7 @@ void loader_main(uint64_t base, uint64_t fdt) {
         const struct part *p = &payload.part[i];
         if (p->dest < end && base < p->dest + p->size) stop("the image overlaps its destination");
     }
+    if (payload.picture < end && base < payload.picture + PICTURE_SIZE) stop("the image overlaps the picture");
     for (uint64_t i = 0; i < payload.count; ++i) {
         const struct part *p = &payload.part[i];
         const uint64_t *from = (const uint64_t *)(base + p->offset);
@@ -318,6 +365,7 @@ void loader_main(uint64_t base, uint64_t fdt) {
 #endif
     set_up_screen(freq);
     set_clock(fdt, start, freq);
+    pass_thermal(fdt);
     /* The kernel restarts the watchdog (cave.S) until the run would exceed its limit. */
     if (payload.run_s > WDT_S) {
         FIELD(RL_START) = start;

@@ -37,10 +37,11 @@ TRACE_VA = 0xFFFFFE000AD8E000  # el1_only.py TRACE_RING_VA
 RTC_PA, RTC_SIZE = 0x2000F8000, 0x4000
 # The middle one of the bootloader's three framebuffers. The device's Linux device tree reserves them, so neither Linux
 # nor macOS puts anything there. The bootloader clears it at a reset.
-FB_PA, FB_SIZE, FB_WIDTH, FB_HEIGHT, FB_PITCH = 0x7E7A0000, 0x3F0000, 750, 1334, 3008
-SCREENS = ("off", "pattern", "console")  # loader.c SCREEN_*
+PANEL_PA, PANEL_SIZE = 0x7E7A0000, 0x3F0000
+PICTURE_SIZE = 5376 * 750  # screen.h: the landscape picture that the kernel draws and screen.c copies to the panel
+SCREENS = ("off", "pattern", "console", "portrait")  # loader.c SCREEN_*
 QEMU_WDT_PA = 0x2000FC000  # where the QEMU build writes instead of watchdog registers
-TESTS = {"none": 0, "hang": 1, "panic": 2}  # ramlog.h RL_TEST_*
+TESTS = {"none": 0, "hang": 1, "panic": 2, "panic-console": 3}  # ramlog.h RL_TEST_*
 MSI_TYPER = 0x80000000 | 1000 << 16 | 8  # malum-kext/mt6893_usb.cpp kMsiTyper
 LOG_MAGIC = 0x474F4C3339383654
 CORES_PA = 0x2000FD000  # cores.h, 0x1a00 bytes
@@ -63,6 +64,9 @@ class Target:
     clock_sram: int = 0  # requests to the CPU clock firmware, cores.h
     msdc1: tuple[int, int, int, int] | None = None  # microSD: controller, size, top registers, size
     xhci: int | None = None  # the USB port's controller, for --usb
+    pad: tuple[str, int, int] | None = None  # the gamepad: node, UART, its interrupt
+    polled: tuple[tuple[str, int], ...] = ()  # touchscreen and volume keys: node, registers; no interrupt
+    safety: bool = False  # the boot-arg malum_safety is given: watch temperature and battery, drive the fan
     pcie: tuple[int, int, int, int, int, int] | None = None  # ECAM, size, memory window, size, MSI frame, its first interrupt
 
 
@@ -73,13 +77,17 @@ TARGETS = {
                       "-DXHCI_PA=0x11200000UL", "-DIPPC_PA=0x11203E00UL", "-DINFRA_PA=0x10001000UL",
                       "-DTOPCK_PA=0x10000000UL"),
                      ('-DPSCI="smc"', "-DMONITOR_MPIDR=0x100UL"), clock_sram=0x0011BC00,
-                     msdc1=(0x11240000, 0x1000, 0x11E10000, 0x1000), xhci=0x11200000),
+                     msdc1=(0x11240000, 0x1000, 0x11E10000, 0x1000), xhci=0x11200000,
+                     pad=("mt6893-pad", 0x11003000, 32 + 110),
+                     polled=(("mt6893-touch", 0x11015000), ("mt6893-keys", 0x10010000))),
     "qemu": Target(62_500_000, 0x08000000, (0x08000000, 0x10000, 0x080A0000, 0),
                    (f"-DWDT_PA={QEMU_WDT_PA:#x}UL",),
                    ('-DPSCI="hvc"', "-DMONITOR_MPIDR=1UL"), psci_smc=False, mpidr_shift=0),
 }
 # For a virtio-blk-pci disk: -M virt,gic-version=3,msi=gicv2m,highmem-ecam=off. The plain target keeps PCIe out, as on
 # the device.
+PAD_TEST = ("mt6893-pad-test", 0x09000000, 32 + 1)  # QEMU's PL011, for --pad-test; it also carries touches and volume keys
+POLLED_TEST = (("mt6893-touch-test", 0x09000000), ("mt6893-keys-test", 0x09000000))
 TARGETS["qemu-disk"] = replace(TARGETS["qemu"], pcie=(0x3F000000, 0x01000000, 0x10000000, 0x2EFF0000, 0x08020000, 80))
 
 
@@ -153,6 +161,23 @@ def device_tree(raw: bytes, t: Target, cores: int, tc_size: int, rd_size: int, r
         dt.set(path, "compatible", b"malum,mt6893-msdc\0")
         regs, regs_size, top, top_size = t.msdc1
         dt.set(path, "reg", struct.pack("<QQQQ", regs - t.io_base, regs_size, top - t.io_base, top_size))
+    # For malum-kext/mt6893_pad.cpp, mt6893_touch.cpp and mt6893_buttons.cpp, if their boot-args turn them on.
+    for name, regs, interrupt in ([t.pad] if t.pad else []) + [(*polled, None) for polled in t.polled]:
+        path = f"{io}/{name}"
+        dt.nodes[path], dt.children[path] = {}, []
+        dt.children[io].append(path)
+        dt.set(path, "name", name.encode() + b"\0")
+        dt.set(path, "compatible", f"malum,{name}".encode() + b"\0")
+        dt.set(path, "reg", struct.pack("<QQ", regs - t.io_base, 0x1000))
+        if interrupt is not None:
+            dt.set(path, "interrupt-parent", dt.get(io + "/gic", "AAPL,phandle"))
+            dt.set(path, "interrupts", struct.pack("<II", interrupt, 1))  # level, active high
+    if t.safety:  # turns on malum-kext/mt6893_safety.cpp. QEMU has none of its hardware: there the readings are made up
+        path = io + ("/mt6893-safety" if t.msdc1 else "/mt6893-safety-sim")
+        dt.nodes[path], dt.children[path] = {}, []
+        dt.children[io].append(path)
+        dt.set(path, "name", path.rsplit("/", 1)[1].encode() + b"\0")
+        dt.set(path, "compatible", b"malum,mt6893-safety\0")
     if t.xhci and usb_frame_va:
         # The bridge that malum-kext/mt6893_usb.cpp emulates: a page of the kext as configuration space and MSI frame,
         # and a window of one BAR (apple_usb_bridge.hpp) over the controller.
@@ -179,6 +204,16 @@ def device_tree(raw: bytes, t: Target, cores: int, tc_size: int, rd_size: int, r
     return dt.serialize()
 
 
+def place_picture(rd_size: int) -> tuple[int, int]:
+    """Where the picture goes, and the end of the memory that the kernel keeps out of its free pages. The picture is
+    inside it, after the RAM disk, so the kernel maps it, cacheable, and gives it to nobody."""
+    picture = (RD_PA + rd_size + 0x3FFF) & ~0x3FFF
+    top = (picture + PICTURE_SIZE + 0x3FFFFF) & ~0x3FFFFF
+    if top > PHYS_BASE + MEM_SIZE - PANIC_SIZE or picture < PANEL_PA + PANEL_SIZE and PANEL_PA < top:
+        raise SystemExit("no room for the RAM disk and the screen")
+    return picture, top
+
+
 def boot_args(dt_size: int, top: int, extra: str) -> bytes:
     ba = bytearray(0x1000)
     struct.pack_into("<HHIQQQQ", ba, 0, 2, 2, 0, VIRT_BASE, PHYS_BASE, MEM_SIZE - PANIC_SIZE, top)
@@ -191,7 +226,7 @@ def boot_args(dt_size: int, top: int, extra: str) -> bytes:
     return bytes(ba)
 
 
-def build_loader(t: Target, image_size: int, trace: bool, connsys: bool = False) -> bytes:
+def build_loader(t: Target, image_size: int, trace: bool, connsys: bool = False, fan_max: int = 100) -> bytes:
     prefix = os.environ.get("CROSS_COMPILE", "aarch64-linux-gnu-")
     script = ("ENTRY(_start) SECTIONS { . = 0; .all : { *(.text.head) *(.text*) *(.rodata*) *(.data*) *(.got*) *(.bss*) } "
               ". = ALIGN(64); payload = .; /DISCARD/ : { *(.comment) *(.note*) *(.eh_frame*) } }")
@@ -201,15 +236,14 @@ def build_loader(t: Target, image_size: int, trace: bool, connsys: bool = False)
         subprocess.run([prefix + "gcc", "-Os", "-Wall", "-Wextra", "-Werror", "-ffreestanding", "-nostdlib", "-static",
                         "-fpie", "-mcpu=cortex-a55", "-mgeneral-regs-only", "-mstrict-align", "-fno-stack-protector",
                         "-fno-builtin", "-fno-tree-loop-distribute-patterns", "-ffixed-x18", *t.defines,
-                        *(["-DCONNSYS_STATE"] if connsys else []),
+                        *(["-DCONNSYS_STATE"] if connsys else []), f"-DFAN_MAX_DUTY={255 * fan_max // 100}u",
                         *([*t.monitor, f"-DTRACE_PA={KC_PA + TRACE_VA - KC_VIRT:#x}UL", f"-DTRACE_SIZE={TRACE_SIZE:#x}UL"]
                           if trace else []),
                         f"-DLOG_PA={LOG_PA:#x}UL", f"-DLOG_SIZE={LOG_SIZE:#x}UL",
                         f"-DRTC_PA={RTC_PA:#x}UL", f"-DRTC_SIZE={RTC_SIZE:#x}UL", f"-DIMAGE_SIZE={image_size:#x}",
-                        f"-DFB_PA={FB_PA:#x}UL", f"-DFB_SIZE={FB_SIZE:#x}", f"-DFB_WIDTH={FB_WIDTH}",
-                        f"-DFB_HEIGHT={FB_HEIGHT}", f"-DFB_PITCH={FB_PITCH}",
-                        "-Wl,--build-id=none,-no-pie,--no-warn-rwx-segments", f"-Wl,-T,{lds}", str(HERE / "loader.S"), str(HERE / "loader.c"),
-                        str(HERE / "cores.c"),
+                        f"-DPANEL_PA={PANEL_PA:#x}UL",
+                        "-Wl,--build-id=none,-no-pie,--no-warn-rwx-segments", f"-Wl,-T,{lds}",
+                        *[str(HERE / name) for name in ("loader.S", "loader.c", "cores.c", "rotate.c")],
                         "-o", str(elf)], check=True)
         subprocess.run([prefix + "objcopy", "-O", "binary", str(elf), str(raw)], check=True)
         blob = raw.read_bytes()
@@ -228,12 +262,16 @@ def main() -> None:
     ap.add_argument("--trace", action="store_true", help="for an el1_only.py --trace kernel")
     ap.add_argument("--run-limit", type=int, default=300, metavar="SECONDS",
                     help="reset the device this long after the loader started, healthy or not (default 300, 31 or more)")
-    ap.add_argument("--test", default="none", metavar="hang:SECONDS|panic:SECONDS",
-                    help="break the kernel on purpose after this time, to test the watchdog")
+    ap.add_argument("--test", default="none", metavar="hang:SECONDS|panic:SECONDS|panic-console:SECONDS",
+                    help="break the kernel on purpose after this time, to test the watchdog, or the console after a panic "
+                    "that interrupts it")
     ap.add_argument("--screen", choices=SCREENS, default="console",
-                    help="what to show if Linux left its display running: a test pattern, or the console (default)")
+                    help="what to show if Linux left its display running: the console in landscape (default), the same in "
+                    "portrait, drawn straight to the panel, or a test pattern")
     ap.add_argument("--usb", type=Path, metavar="JSON",
                     help="usb.json of build_mt6893_kext.py: let macOS drive the USB port (not for QEMU)")
+    ap.add_argument("--pad-test", action="store_true",
+                    help="QEMU: feed gamepad, touchscreen and volume keys through the PL011 (tests/mt6893_pad_feed.py)")
     ap.add_argument("--cores", type=int, choices=range(1, MAX_CORES + 1), metavar="N",
                     help="cores to describe: 8 on the device, all that exist in QEMU (-smp, default 2 there). "
                          "How many of them start is up to --cpus")
@@ -245,13 +283,21 @@ def main() -> None:
                          "Also macos.mhz= on the kexec command line")
     ap.add_argument("--connsys-state", action="store_true",
                     help="test images: print whether Linux left the Wi-Fi and Bluetooth subsystem powered (reads only)")
+    ap.add_argument("--fan-max", type=int, choices=range(30, 101), default=100, metavar="PERCENT",
+                    help="short test images only: the fan never runs faster, not even when it is hot or a sensor fails")
     ap.add_argument("--extra-args", default="")
     ap.add_argument("--out", type=Path, required=True)
     a = ap.parse_args()
     t = TARGETS[a.target]
+    if a.pad_test:
+        if t.pad:
+            ap.error("--pad-test is for the QEMU targets")
+        t = replace(t, pad=PAD_TEST, polled=POLLED_TEST)
+    if any(arg.startswith("malum_safety=") for arg in a.extra_args.split()):  # the loader's part of it is the fan
+        t = replace(t, safety=True, defines=t.defines + (("-DFAN",) if t.msdc1 else ()))
     test, _, test_s = a.test.partition(":")
     if test not in TESTS or (test != "none") != test_s.isdigit():
-        ap.error("--test takes hang:SECONDS or panic:SECONDS")
+        ap.error("--test takes hang:SECONDS, panic:SECONDS or panic-console:SECONDS")
     if not 31 <= a.run_limit <= 86400:
         ap.error("--run-limit takes 31 to 86400 seconds")
     if bool(a.ramdisk) == bool(a.root):
@@ -278,9 +324,10 @@ def main() -> None:
                      check_usb_frame(kc, int(json.loads(a.usb.read_text())["msi_frame_va"], 0)) if a.usb else None)
     if len(dt) > BA_PA - DT_PA:
         raise SystemExit("the device tree does not fit its place")
-    top = ((RD_PA + len(rd)) + 0x3FFFFF) & ~0x3FFFFF
+    picture, top = place_picture(len(rd))
     # malum_pci: the kext's PCIe bridge for USB steps aside for the machine's own.
-    ba = boot_args(len(dt), top, f"{'rd=md0 ' if rd else ''}{'malum_pci=1 ' if t.pcie else ''}{a.extra_args}")
+    ba = boot_args(len(dt), top, f"{'rd=md0 ' if rd else ''}{'malum_pci=1 ' if t.pcie else ''}"
+                   f"{f'malum_fan_max={a.fan_max} ' if a.fan_max < 100 else ''}{a.extra_args}")
     regs = [dt.index(struct.pack("<I", CORE_REG + i)) + DT_PA for i in range(cores)]
     cores_config = [cores, a.cpus, mhz, int(t.psci_smc), t.mpidr_shift, t.gic[2] if t.mpidr_shift else 0, t.clock_sram,
                     BA_PA + ba.index(b" cpus=1 ") + 6, *regs, *[0] * (MAX_CORES - cores)]
@@ -291,10 +338,10 @@ def main() -> None:
     for dest, data in parts:
         layout.append((at, dest, len(data)))
         at += (len(data) + 0xFFF) & ~0xFFF
-    loader = build_loader(t, at, a.trace, a.connsys_state)
-    table = struct.pack("<9Q", LOG_MAGIC, KC_PA + KERNEL_ENTRY - KC_VIRT, BA_PA, len(layout),
+    loader = build_loader(t, at, a.trace, a.connsys_state, a.fan_max)
+    table = struct.pack("<11Q", LOG_MAGIC, KC_PA + KERNEL_ENTRY - KC_VIRT, BA_PA, len(layout),
                         a.run_limit, TESTS[test], int(test_s or 0), int(time.time()),
-                        SCREENS.index(a.screen))
+                        SCREENS.index(a.screen), picture, VIRT_BASE + picture - PHYS_BASE)
     table += struct.pack("<16Q", *cores_config)
     table += b"".join(struct.pack("<3Q", *p) for p in layout)
     if len(loader) + len(table) > head:
