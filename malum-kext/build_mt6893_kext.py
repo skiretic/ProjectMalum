@@ -94,7 +94,7 @@ SIM_WIFI_SYMBOLS = {
 }
 # --sim-bt: macOS's side of Bluetooth with a simulated controller. Its AES comes from the Wi-Fi sources.
 SIM_BT_SOURCES = tuple((f"{name}.cpp", "-Oz") for name in (
-    "bt_serial_port", "bt_hci_port", "bt_sim", "bt_sim_controller", "wifi_native_wpa2", "wifi_native_sae",
+    "bt_serial_port", "bt_hci_port", "bt_sim", "bt_sim_controller", "bt_sim_devices", "wifi_native_wpa2", "wifi_native_sae",
 ))
 # --bluetooth: the same port over the device's own radio (mt6893_bluetooth_radio.hpp, in mt6893_connsys.cpp).
 BT_SOURCES = (("bt_serial_port.cpp", "-Oz"), ("bt_hci_port.cpp", "-Oz"))
