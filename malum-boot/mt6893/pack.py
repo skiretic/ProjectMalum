@@ -37,11 +37,16 @@ TRACE_VA = 0xFFFFFE000AD8E000  # el1_only.py TRACE_RING_VA
 RTC_PA, RTC_SIZE = 0x2000F8000, 0x4000
 # The middle one of the bootloader's three framebuffers. The device's Linux device tree reserves them, so neither Linux
 # nor macOS puts anything there. The bootloader clears it at a reset.
-FB_PA, FB_SIZE, FB_WIDTH, FB_HEIGHT, FB_PITCH = 0x7E7A0000, 0x3F0000, 750, 1334, 3008
-SCREENS = ("off", "pattern", "console")  # loader.c SCREEN_*
+PANEL_PA, PANEL_SIZE = 0x7E7A0000, 0x3F0000
+PICTURE_SIZE = 5376 * 750  # screen.h: the landscape picture that the kernel draws and screen.c copies to the panel
+SCREENS = ("off", "pattern", "console", "portrait")  # loader.c SCREEN_*
 QEMU_WDT_PA = 0x2000FC000  # where the QEMU build writes instead of watchdog registers
-TESTS = {"none": 0, "hang": 1, "panic": 2}  # ramlog.h RL_TEST_*
+TESTS = {"none": 0, "hang": 1, "panic": 2, "panic-console": 3}  # ramlog.h RL_TEST_*
+MSI_TYPER = 0x80000000 | 1000 << 16 | 8  # malum-kext/mt6893_usb.cpp kMsiTyper
 LOG_MAGIC = 0x474F4C3339383654
+CORES_PA = 0x2000FD000  # cores.h, 0x1a00 bytes
+MAX_CORES = 8
+CORE_REG = 0xC04E0000  # marks the "reg" of a cpu node until its address is known
 DOWNLOADS = Path(os.environ.get("MALUM_DOWNLOADS_DIR", "build/downloads/macos27-27.3.1-26C91"))
 
 
@@ -49,31 +54,51 @@ DOWNLOADS = Path(os.environ.get("MALUM_DOWNLOADS_DIR", "build/downloads/macos27-
 class Target:
     timer_hz: int
     io_base: int
-    # Distributor, size, redistributors, size: 0x20000 for each core that exists (QEMU: two). AppleARMGICv3 looks for its
+    # Distributor, size, redistributors, size: 0x20000 for each core that exists (QEMU: device_tree() sets it). AppleARMGICv3 looks for its
     # core in the whole window, and the ID register of an empty frame reads as 0, which is core 0, or aborts.
     gic: tuple[int, int, int, int]
     defines: tuple[str, ...]
     monitor: tuple[str, ...]  # second core, for --trace
+    psci_smc: bool = True
+    mpidr_shift: int = 8  # core N is MPIDR N << this
+    clock_sram: int = 0  # requests to the CPU clock firmware, cores.h
     msdc1: tuple[int, int, int, int] | None = None  # microSD: controller, size, top registers, size
     xhci: int | None = None  # the USB port's controller, for --usb
+    pad: tuple[str, int, int] | None = None  # the gamepad: node, UART, its interrupt
+    polled: tuple[tuple[str, int], ...] = ()  # touchscreen and volume keys: node, registers; no interrupt
     pcie: tuple[int, int, int, int, int, int] | None = None  # ECAM, size, memory window, size, MSI frame, its first interrupt
 
 
 TARGETS = {
     "mt6893": Target(13_000_000, 0x0C000000, (0x0C000000, 0x40000, 0x0C040000, 0x100000),
                      ("-DWDT_PA=0x10007000UL", "-DGICD_PA=0x0C000000UL", "-DGICR_PA=0x0C040000UL",
-                      "-DDISP_PA=0x14000000UL", "-DGCE_PA=0x10228000UL", "-DPWM_PA=0x1100E000UL"),
-                     ('-DPSCI="smc"', "-DMONITOR_MPIDR=0x100UL"), (0x11240000, 0x1000, 0x11E10000, 0x1000), 0x11200000),
-    "qemu": Target(62_500_000, 0x08000000, (0x08000000, 0x10000, 0x080A0000, 0x40000),
+                      "-DDISP_PA=0x14000000UL", "-DGCE_PA=0x10228000UL", "-DPWM_PA=0x1100E000UL",
+                      "-DXHCI_PA=0x11200000UL", "-DIPPC_PA=0x11203E00UL", "-DINFRA_PA=0x10001000UL",
+                      "-DTOPCK_PA=0x10000000UL"),
+                     ('-DPSCI="smc"', "-DMONITOR_MPIDR=0x100UL"), clock_sram=0x0011BC00,
+                     msdc1=(0x11240000, 0x1000, 0x11E10000, 0x1000), xhci=0x11200000,
+                     pad=("mt6893-pad", 0x11003000, 32 + 110),
+                     polled=(("mt6893-touch", 0x11015000), ("mt6893-keys", 0x10010000))),
+    "qemu": Target(62_500_000, 0x08000000, (0x08000000, 0x10000, 0x080A0000, 0),
                    (f"-DWDT_PA={QEMU_WDT_PA:#x}UL",),
-                   ('-DPSCI="hvc"', "-DMONITOR_MPIDR=1UL")),
+                   ('-DPSCI="hvc"', "-DMONITOR_MPIDR=1UL"), psci_smc=False, mpidr_shift=0),
 }
 # For a virtio-blk-pci disk: -M virt,gic-version=3,msi=gicv2m,highmem-ecam=off. The plain target keeps PCIe out, as on
 # the device.
+PAD_TEST = ("mt6893-pad-test", 0x09000000, 32 + 1)  # QEMU's PL011, for --pad-test; it also carries touches and volume keys
+POLLED_TEST = (("mt6893-touch-test", 0x09000000), ("mt6893-keys-test", 0x09000000))
 TARGETS["qemu-disk"] = replace(TARGETS["qemu"], pcie=(0x3F000000, 0x01000000, 0x10000000, 0x2EFF0000, 0x08020000, 80))
 
 
-def device_tree(raw: bytes, t: Target, tc_size: int, rd_size: int, root_system: bool = False,
+def check_usb_frame(kc: bytes, va: int) -> int:
+    """The MSI page that --usb names must be in this kernelcache: usb.json may come from another build of the kext."""
+    at = va - KC_VIRT
+    if va % 0x1000 or not 0 <= at <= len(kc) - 0x1000 or kc[at:at + 0x1000] != struct.pack("<3I", 0, 0, MSI_TYPER).ljust(0x1000, b"\0"):
+        raise SystemExit(f"the kernelcache has no USB interrupt page at {va:#x}: --usb needs the usb.json of its own build")
+    return va
+
+
+def device_tree(raw: bytes, t: Target, cores: int, tc_size: int, rd_size: int, root_system: bool = False,
                 usb_frame_va: int | None = None) -> bytes:
     dt = DeviceTree(raw)
     dt.resolve_placeholders()
@@ -109,18 +134,21 @@ def device_tree(raw: bytes, t: Target, tc_size: int, rd_size: int, root_system: 
             dt.children[parent].remove(path)
             del dt.nodes[path]
 
-    for i in range(1, 32):  # one CPU until PSCI CPU_ON is handled at EL1
-        drop(f"/device-tree/cpus/cpu{i}")
-    cpu = "/device-tree/cpus/cpu0"
-    dt.set(cpu, "reg", struct.pack("<I", 0))
-    dt.set(cpu, "state", b"running\0")
-    for name in ("timebase-frequency", "clock-frequency", "fixed-frequency"):
-        dt.set(cpu, name, struct.pack("<Q", t.timer_hz))
+    for i in range(32):
+        cpu = f"/device-tree/cpus/cpu{i}"
+        if i >= cores:
+            drop(cpu)
+            continue
+        dt.set(cpu, "reg", struct.pack("<I", CORE_REG + i))  # cores.c fills in which core this is
+        dt.set(cpu, "state", b"waiting\0" if i else b"running\0")
+        for name in ("timebase-frequency", "clock-frequency", "fixed-frequency"):
+            dt.set(cpu, name, struct.pack("<Q", t.timer_hz))
     # One window over the peripherals and the log pages above DRAM.
     dt.set(io, "ranges", struct.pack("<QQQ", 0, t.io_base, RTC_PA + RTC_SIZE - t.io_base))
     dt.set(io + "/uart0", "reg", struct.pack("<QQ", LOG_PA - t.io_base, LOG_SIZE))
     dt.set(io + "/pl031-rtc", "reg", struct.pack("<QQ", RTC_PA - t.io_base, 0x1000))
     gicd, gicd_size, gicr, gicr_size = t.gic
+    gicr_size = gicr_size or cores * 0x20000
     dt.set(io + "/gic", "compatible", b"gic,vmapple1\0ARM,gicv3\0")
     dt.set(io + "/gic", "reg", struct.pack("<QQQQQQ", gicd - t.io_base, gicd_size, gicr - t.io_base, gicr_size,
                                            gicd - t.io_base, 0x1000))
@@ -132,6 +160,17 @@ def device_tree(raw: bytes, t: Target, tc_size: int, rd_size: int, root_system: 
         dt.set(path, "compatible", b"malum,mt6893-msdc\0")
         regs, regs_size, top, top_size = t.msdc1
         dt.set(path, "reg", struct.pack("<QQQQ", regs - t.io_base, regs_size, top - t.io_base, top_size))
+    # Their presence turns on malum-kext/mt6893_pad.cpp, mt6893_touch.cpp and mt6893_buttons.cpp.
+    for name, regs, interrupt in ([t.pad] if t.pad else []) + [(*polled, None) for polled in t.polled]:
+        path = f"{io}/{name}"
+        dt.nodes[path], dt.children[path] = {}, []
+        dt.children[io].append(path)
+        dt.set(path, "name", name.encode() + b"\0")
+        dt.set(path, "compatible", f"malum,{name}".encode() + b"\0")
+        dt.set(path, "reg", struct.pack("<QQ", regs - t.io_base, 0x1000))
+        if interrupt is not None:
+            dt.set(path, "interrupt-parent", dt.get(io + "/gic", "AAPL,phandle"))
+            dt.set(path, "interrupts", struct.pack("<II", interrupt, 1))  # level, active high
     if t.xhci and usb_frame_va:
         # The bridge that malum-kext/mt6893_usb.cpp emulates: a page of the kext as configuration space and MSI frame,
         # and a window of one BAR (apple_usb_bridge.hpp) over the controller.
@@ -158,11 +197,21 @@ def device_tree(raw: bytes, t: Target, tc_size: int, rd_size: int, root_system: 
     return dt.serialize()
 
 
+def place_picture(rd_size: int) -> tuple[int, int]:
+    """Where the picture goes, and the end of the memory that the kernel keeps out of its free pages. The picture is
+    inside it, after the RAM disk, so the kernel maps it, cacheable, and gives it to nobody."""
+    picture = (RD_PA + rd_size + 0x3FFF) & ~0x3FFF
+    top = (picture + PICTURE_SIZE + 0x3FFFFF) & ~0x3FFFFF
+    if top > PHYS_BASE + MEM_SIZE - PANIC_SIZE or picture < PANEL_PA + PANEL_SIZE and PANEL_PA < top:
+        raise SystemExit("no room for the RAM disk and the screen")
+    return picture, top
+
+
 def boot_args(dt_size: int, top: int, extra: str) -> bytes:
     ba = bytearray(0x1000)
     struct.pack_into("<HHIQQQQ", ba, 0, 2, 2, 0, VIRT_BASE, PHYS_BASE, MEM_SIZE - PANIC_SIZE, top)
     struct.pack_into("<QI", ba, 0x60, VIRT_BASE + DT_PA - PHYS_BASE, dt_size)
-    line = f"debug=0x14e serial=3 -v -noprogressonce keepsyms=1 -vm_compressor_wk_sw cpus=1 {extra}".strip().encode()
+    line = f"debug=0x14e serial=3 -v -noprogressonce keepsyms=1 -vm_compressor_wk_sw cpus=1 {extra}".encode()
     if len(line) > 1023:
         raise ValueError("boot-args too long")
     ba[0x6C:0x6C + len(line)] = line
@@ -170,7 +219,7 @@ def boot_args(dt_size: int, top: int, extra: str) -> bytes:
     return bytes(ba)
 
 
-def build_loader(t: Target, image_size: int, trace: bool) -> bytes:
+def build_loader(t: Target, image_size: int, trace: bool, connsys: bool = False) -> bytes:
     prefix = os.environ.get("CROSS_COMPILE", "aarch64-linux-gnu-")
     script = ("ENTRY(_start) SECTIONS { . = 0; .all : { *(.text.head) *(.text*) *(.rodata*) *(.data*) *(.got*) *(.bss*) } "
               ". = ALIGN(64); payload = .; /DISCARD/ : { *(.comment) *(.note*) *(.eh_frame*) } }")
@@ -180,13 +229,14 @@ def build_loader(t: Target, image_size: int, trace: bool) -> bytes:
         subprocess.run([prefix + "gcc", "-Os", "-Wall", "-Wextra", "-Werror", "-ffreestanding", "-nostdlib", "-static",
                         "-fpie", "-mcpu=cortex-a55", "-mgeneral-regs-only", "-mstrict-align", "-fno-stack-protector",
                         "-fno-builtin", "-fno-tree-loop-distribute-patterns", "-ffixed-x18", *t.defines,
+                        *(["-DCONNSYS_STATE"] if connsys else []),
                         *([*t.monitor, f"-DTRACE_PA={KC_PA + TRACE_VA - KC_VIRT:#x}UL", f"-DTRACE_SIZE={TRACE_SIZE:#x}UL"]
                           if trace else []),
                         f"-DLOG_PA={LOG_PA:#x}UL", f"-DLOG_SIZE={LOG_SIZE:#x}UL",
                         f"-DRTC_PA={RTC_PA:#x}UL", f"-DRTC_SIZE={RTC_SIZE:#x}UL", f"-DIMAGE_SIZE={image_size:#x}",
-                        f"-DFB_PA={FB_PA:#x}UL", f"-DFB_SIZE={FB_SIZE:#x}", f"-DFB_WIDTH={FB_WIDTH}",
-                        f"-DFB_HEIGHT={FB_HEIGHT}", f"-DFB_PITCH={FB_PITCH}",
-                        "-Wl,--build-id=none,-no-pie,--no-warn-rwx-segments", f"-Wl,-T,{lds}", str(HERE / "loader.S"), str(HERE / "loader.c"),
+                        f"-DPANEL_PA={PANEL_PA:#x}UL",
+                        "-Wl,--build-id=none,-no-pie,--no-warn-rwx-segments", f"-Wl,-T,{lds}",
+                        *[str(HERE / name) for name in ("loader.S", "loader.c", "cores.c", "rotate.c")],
                         "-o", str(elf)], check=True)
         subprocess.run([prefix + "objcopy", "-O", "binary", str(elf), str(raw)], check=True)
         blob = raw.read_bytes()
@@ -205,23 +255,51 @@ def main() -> None:
     ap.add_argument("--trace", action="store_true", help="for an el1_only.py --trace kernel")
     ap.add_argument("--run-limit", type=int, default=300, metavar="SECONDS",
                     help="reset the device this long after the loader started, healthy or not (default 300, 31 or more)")
-    ap.add_argument("--test", default="none", metavar="hang:SECONDS|panic:SECONDS",
-                    help="break the kernel on purpose after this time, to test the watchdog")
+    ap.add_argument("--test", default="none", metavar="hang:SECONDS|panic:SECONDS|panic-console:SECONDS",
+                    help="break the kernel on purpose after this time, to test the watchdog, or the console after a panic "
+                    "that interrupts it")
     ap.add_argument("--screen", choices=SCREENS, default="console",
-                    help="what to show if Linux left its display running: a test pattern, or the console (default)")
+                    help="what to show if Linux left its display running: the console in landscape (default), the same in "
+                    "portrait, drawn straight to the panel, or a test pattern")
     ap.add_argument("--usb", type=Path, metavar="JSON",
                     help="usb.json of build_mt6893_kext.py: let macOS drive the USB port (not for QEMU)")
+    ap.add_argument("--pad-test", action="store_true",
+                    help="QEMU: feed gamepad, touchscreen and volume keys through the PL011 (tests/mt6893_pad_feed.py)")
+    ap.add_argument("--cores", type=int, choices=range(1, MAX_CORES + 1), metavar="N",
+                    help="cores to describe: 8 on the device, all that exist in QEMU (-smp, default 2 there). "
+                         "How many of them start is up to --cpus")
+    ap.add_argument("--cpus", type=lambda v: int(v, 16), default=1, metavar="MASK",
+                    help="cores that macOS uses, hexadecimal: f is the four Cortex-A55. Linux can choose others with "
+                         "macos.cpus=MASK on the kexec command line")
+    ap.add_argument("--mhz", default="0", metavar="A55[,A78[,PRIME]]",
+                    help="highest clock per cluster, rounded down to one that Linux uses; 0 leaves it alone (default). "
+                         "Also macos.mhz= on the kexec command line")
+    ap.add_argument("--connsys-state", action="store_true",
+                    help="test images: print whether Linux left the Wi-Fi and Bluetooth subsystem powered (reads only)")
     ap.add_argument("--extra-args", default="")
     ap.add_argument("--out", type=Path, required=True)
     a = ap.parse_args()
     t = TARGETS[a.target]
+    if a.pad_test:
+        if t.pad:
+            ap.error("--pad-test is for the QEMU targets")
+        t = replace(t, pad=PAD_TEST, polled=POLLED_TEST)
     test, _, test_s = a.test.partition(":")
     if test not in TESTS or (test != "none") != test_s.isdigit():
-        ap.error("--test takes hang:SECONDS or panic:SECONDS")
+        ap.error("--test takes hang:SECONDS, panic:SECONDS or panic-console:SECONDS")
     if not 31 <= a.run_limit <= 86400:
         ap.error("--run-limit takes 31 to 86400 seconds")
     if bool(a.ramdisk) == bool(a.root):
         ap.error("give either --ramdisk or --root")
+    cores = 1 if a.trace else a.cores or (MAX_CORES if t.mpidr_shift else 2)  # trace.S has one writer
+    if a.cpus >> cores or not a.cpus:
+        ap.error(f"--cpus {a.cpus:x} names cores beyond the {cores} described" + (" (one with --trace)" if a.trace else ""))
+    if a.connsys_state and not t.xhci:
+        ap.error("--connsys-state reads registers that only the device has")
+    limits = [int(v) for v in a.mhz.split(",")]
+    if len(limits) > 3 or not all(0 <= v <= 2600 for v in limits):
+        ap.error("--mhz takes up to three clocks of at most 2600 MHz")
+    mhz = sum(v << i * 16 for i, v in enumerate(limits))
     kc, blobs = a.kernel.read_bytes(), [p.read_bytes() for p in a.trustcache]
     if len(blobs) > 1 or a.extra_bins:
         tc, count = merge_trustcaches(blobs, extra_bins=a.extra_bins)
@@ -231,13 +309,16 @@ def main() -> None:
     rd = a.ramdisk.read_bytes() if a.ramdisk else b""
     if len(tc) > KC_PA - PHYS_BASE or KC_PA + parse_macho_vm_span(kc) > DT_PA:
         raise SystemExit("the trust cache or the kernelcache does not fit its place")
-    dt = device_tree((DOWNLOADS / "DeviceTree.vma2macosap.bin").read_bytes(), t, len(tc), len(rd), bool(a.root),
-                     int(json.loads(a.usb.read_text())["msi_frame_va"], 0) if a.usb else None)
+    dt = device_tree((DOWNLOADS / "DeviceTree.vma2macosap.bin").read_bytes(), t, cores, len(tc), len(rd), bool(a.root),
+                     check_usb_frame(kc, int(json.loads(a.usb.read_text())["msi_frame_va"], 0)) if a.usb else None)
     if len(dt) > BA_PA - DT_PA:
         raise SystemExit("the device tree does not fit its place")
-    top = ((RD_PA + len(rd)) + 0x3FFFFF) & ~0x3FFFFF
+    picture, top = place_picture(len(rd))
     # malum_pci: the kext's PCIe bridge for USB steps aside for the machine's own.
     ba = boot_args(len(dt), top, f"{'rd=md0 ' if rd else ''}{'malum_pci=1 ' if t.pcie else ''}{a.extra_args}")
+    regs = [dt.index(struct.pack("<I", CORE_REG + i)) + DT_PA for i in range(cores)]
+    cores_config = [cores, a.cpus, mhz, int(t.psci_smc), t.mpidr_shift, t.gic[2] if t.mpidr_shift else 0, t.clock_sram,
+                    BA_PA + ba.index(b" cpus=1 ") + 6, *regs, *[0] * (MAX_CORES - cores)]
     kc += bytes(parse_macho_vm_span(kc) - len(kc))
     parts = [(PHYS_BASE, tc), (KC_PA, kc), (DT_PA, dt), (BA_PA, ba)] + ([(RD_PA, rd)] if rd else [])
     head = 0x8000
@@ -245,10 +326,11 @@ def main() -> None:
     for dest, data in parts:
         layout.append((at, dest, len(data)))
         at += (len(data) + 0xFFF) & ~0xFFF
-    loader = build_loader(t, at, a.trace)
-    table = struct.pack("<9Q", LOG_MAGIC, KC_PA + KERNEL_ENTRY - KC_VIRT, BA_PA, len(layout),
+    loader = build_loader(t, at, a.trace, a.connsys_state)
+    table = struct.pack("<11Q", LOG_MAGIC, KC_PA + KERNEL_ENTRY - KC_VIRT, BA_PA, len(layout),
                         a.run_limit, TESTS[test], int(test_s or 0), int(time.time()),
-                        SCREENS.index(a.screen))
+                        SCREENS.index(a.screen), picture, VIRT_BASE + picture - PHYS_BASE)
+    table += struct.pack("<16Q", *cores_config)
     table += b"".join(struct.pack("<3Q", *p) for p in layout)
     if len(loader) + len(table) > head:
         raise SystemExit("the loader is too large")

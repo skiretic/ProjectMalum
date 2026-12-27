@@ -1,11 +1,13 @@
 /* DMA of the MT6893's USB controller for Apple's USB stack. It addresses all of RAM one to one but does not snoop
  * the caches, which Apple's driver and this kernel's cache maintenance (a bare dsb) take for granted. As in
  * docs/APPLE-USB-STACK.md, "Cache coherency": the controller's own structures become uncached, and data buffers are
- * cleaned before and invalidated after each transfer. */
+ * cleaned before and invalidated after each transfer. Input buffers that share a cache line with something else are
+ * replaced for the transfer (mt6893_usb_bounce.hpp). */
 
 #include <stddef.h>
 #include <stdint.h>
 
+#include "mt6893_usb_bounce.hpp"
 #include "mt6893_usb_proto.hpp"
 #include "vma2_kpi.hpp"
 
@@ -20,6 +22,12 @@ malum::IOReturn kpi_IOSetProcessorCacheMode(malum::task_t task, uintptr_t addres
                                             uint32_t cache_mode);
 extern malum::task_t kpi_kernel_task;
 uintptr_t kpi_ml_static_ptovirt(uint64_t paddr);
+void kpi_IOBufferMemoryDescriptor_setLength(malum::IOBufferMemoryDescriptor *self, size_t length);
+/* The functions behind the hooks, entered after their first instruction. */
+malum::IOReturn malum_mt6893_dma_prepare(void *command, uint64_t offset, uint64_t length, bool flush,
+                                         bool synchronize);
+malum::IOReturn malum_mt6893_dma_synchronize(void *command, uint32_t options);
+malum::IOReturn malum_apple_usb_incoherent_io(void *md, uint32_t op, uint64_t offset, uint64_t length);
 }
 
 namespace malum::mt6893_usb {
@@ -27,7 +35,10 @@ namespace {
 
 constexpr uint32_t kIOWriteCombineCache = 4u;
 constexpr uint32_t kIOMemoryIncoherentIOFlush = 1u; /* the other operation is a store, before a transfer */
+constexpr uint32_t kIOMemoryIncoherentIOStore = 2u;
 constexpr uint32_t kIOMemoryMapperNone = 0x800u;
+
+using GetSegment = uint64_t (*)(void *, uint64_t, uint64_t *, uint32_t);
 
 void maintain(uintptr_t va, uint64_t len, bool invalidate) noexcept {
     uint64_t ctr = 0u;
@@ -68,6 +79,31 @@ bool make_uncached(void *md, size_t capacity) noexcept {
     return r == kIOReturnSuccess;
 }
 
+struct Kernel {
+    static uint32_t direction(void *md) noexcept {
+        return static_cast<uint32_t>(
+            kpi_IOMemoryDescriptor_getDirection(static_cast<IOMemoryDescriptor *>(md)));
+    }
+    static uint64_t walk(void *md, uint64_t offset, uint64_t &segment) noexcept {
+        void *const *vt = *static_cast<void *const *const *>(md);
+        return reinterpret_cast<GetSegment>(vt[kpi::kSlotMdGetPhysicalSegment])(md, offset, &segment,
+                                                                                kIOMemoryMapperNone);
+    }
+    static IOReturn prepare(void *command, uint64_t offset, uint64_t length, bool synchronize) noexcept {
+        return malum_mt6893_dma_prepare(command, offset, length, true, synchronize);
+    }
+    static void copy_out(void *command) noexcept { malum_mt6893_dma_synchronize(command, kDirectionOut); }
+    static void store(void *md, uint64_t length) noexcept {
+        malum_apple_usb_incoherent_io(md, kIOMemoryIncoherentIOStore, 0u, length);
+    }
+    static void unprotected(uint64_t offset, uint64_t length) noexcept {
+        static uint32_t s_seen;
+        if (__atomic_fetch_add(&s_seen, 1u, __ATOMIC_RELAXED) == 0u)
+            klog("[MT6893-USB] input of %llu bytes at offset %llu shares a cache line and is not protected\n",
+                 static_cast<unsigned long long>(length), static_cast<unsigned long long>(offset));
+    }
+};
+
 } // namespace
 } // namespace malum::mt6893_usb
 
@@ -104,7 +140,6 @@ extern "C" MALUM_HOOK void *malum_apple_usb_dma_buffer(void *task, uint32_t opti
 extern "C" MALUM_HOOK IOReturn malum_apple_usb_incoherent_io(void *md, uint32_t op, uint64_t offset,
                                                              uint64_t length) {
     using GetLength = uint64_t (*)(void *);
-    using GetSegment = uint64_t (*)(void *, uint64_t, uint64_t *, uint32_t);
     void *const *vt = *static_cast<void *const *const *>(md);
     const uint64_t total = reinterpret_cast<GetLength>(vt[kpi::kSlotMdGetLength])(md);
     const auto get_segment = reinterpret_cast<GetSegment>(vt[kpi::kSlotMdGetPhysicalSegment]);
@@ -120,6 +155,34 @@ extern "C" MALUM_HOOK IOReturn malum_apple_usb_incoherent_io(void *md, uint32_t 
         length -= segment;
     }
     return kIOReturnSuccess;
+}
+
+extern "C" MALUM_HOOK IOReturn malum_mt6893_usb_prepare(void *command, uint64_t offset, uint64_t length, bool,
+                                                        bool synchronize) {
+    Kernel kernel;
+    return prepare_command(kernel, command, offset, length, synchronize);
+}
+
+/* IODMACommand::synchronize(In) copies the data back: drop what the cache may have fetched meanwhile. */
+extern "C" MALUM_HOOK IOReturn malum_mt6893_usb_synchronize(void *command, uint32_t options) {
+    const DmaCommand c{command};
+    if ((options & 3u) == kDirectionIn && c.active() != 0u && c.copy())
+        malum_apple_usb_incoherent_io(c.copy(), kIOMemoryIncoherentIOFlush, 0u, c.prepared_length());
+    return malum_mt6893_dma_synchronize(command, options);
+}
+
+/* AppleUSBHostControllerDMACommand::createCopyBuffer: whole pages, so that no line is shared again. */
+extern "C" MALUM_HOOK void *malum_mt6893_usb_copy_buffer_hook(void *, uint32_t direction, uint64_t length) {
+    constexpr uint64_t mask = kHostPageSize - 1u;
+    if (length == 0u || length > SIZE_MAX - mask) return nullptr;
+    static uint32_t s_seen;
+    if (__atomic_fetch_add(&s_seen, 1u, __ATOMIC_RELAXED) == 0u)
+        klog("[MT6893-USB] first input through a copy buffer: %llu bytes\n",
+             static_cast<unsigned long long>(length));
+    IOBufferMemoryDescriptor *md =
+        kpi_IOBufferMemoryDescriptor_withOptions(direction, (length + mask) & ~mask, kHostPageSize);
+    if (md) kpi_IOBufferMemoryDescriptor_setLength(md, length);
+    return md;
 }
 
 /* USB commands are the ones with our segment function: mark them non-coherent and let them flush. */
@@ -142,10 +205,21 @@ __asm__(".pushsection .text.malum_hooks,\"ax\"\n"
         "  adrp x17, malum_apple_usb_output_host64\n"
         "  add  x17, x17, :lo12:malum_apple_usb_output_host64\n"
         "  cmp  x16, x17\n"
-        "  b.ne 1f\n"
-        "  mov  w3, #1\n"
-        "1:\n"
+        "  b.eq malum_mt6893_usb_prepare\n"
+        ".globl malum_mt6893_dma_prepare\n"
+        "malum_mt6893_dma_prepare:\n"
         "  b    kpi_IODMACommand_prepare + 4\n"
+        "\n"
+        ".globl malum_mt6893_usb_synchronize_hook\n"
+        "malum_mt6893_usb_synchronize_hook:\n"
+        "  ldr  x16, [x0, #80]\n"
+        "  adrp x17, malum_apple_usb_output_host64\n"
+        "  add  x17, x17, :lo12:malum_apple_usb_output_host64\n"
+        "  cmp  x16, x17\n"
+        "  b.eq malum_mt6893_usb_synchronize\n"
+        ".globl malum_mt6893_dma_synchronize\n"
+        "malum_mt6893_dma_synchronize:\n"
+        "  b    kpi_IODMACommand_synchronize + 4\n"
         "\n"
         ".globl malum_apple_usb_complete_hook\n"
         "malum_apple_usb_complete_hook:\n"

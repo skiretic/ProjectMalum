@@ -1,0 +1,19 @@
+#pragma once
+/* The touchscreen (mt6893_touch.cpp) and the volume keys (mt6893_buttons.cpp). */
+#include <stdint.h>
+
+namespace malum::mt6893_touch {
+
+void start() noexcept;
+/* QEMU, with pack.py --pad-test: what the gamepad's link carries for the other two, commands of its test only. */
+inline constexpr uint8_t kTestTouch = 0x10u, kTestKeys = 0x11u;
+void test_input(uint8_t command, const uint8_t *payload, uint32_t length) noexcept;
+/* The frame, or the key register, of the last such command; false if there was no new one. */
+bool take_test_touch(uint8_t (&frame)[7]) noexcept;
+uint32_t test_keys() noexcept;
+
+} // namespace malum::mt6893_touch
+
+namespace malum::mt6893_buttons {
+void start() noexcept;
+} // namespace malum::mt6893_buttons

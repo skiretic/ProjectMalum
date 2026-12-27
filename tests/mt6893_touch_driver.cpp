@@ -1,0 +1,430 @@
+/* Host test of the touchscreen and volume key drivers. The real mt6893_touch.cpp and mt6893_buttons.cpp run against a
+ * model of the clock gates, I2C0 with its DMA, the pins and the touch chip. The model is built from the same register
+ * facts as the drivers, so it checks their logic, order and error handling, not those facts. */
+#include <csetjmp>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <functional>
+#include <map>
+#include <string>
+#include <vector>
+
+#include "vma2_kpi.hpp"
+
+#define CHECK(cond)                                                                                          \
+    do {                                                                                                     \
+        if (!(cond)) {                                                                                       \
+            std::fprintf(stderr, "FAIL %s:%d: %s\n%s", __FILE__, __LINE__, #cond, model::g_log.c_str());     \
+            std::exit(1);                                                                                    \
+        }                                                                                                    \
+    } while (0)
+
+namespace model {
+std::string g_log;
+uint32_t read(uint64_t pa);
+void write(uint64_t pa, uint32_t value);
+} // namespace model
+
+namespace malum {
+struct FakeMmio {
+    uint64_t base = 0u;
+    bool map(uint64_t pa, size_t) {
+        base = pa;
+        return true;
+    }
+    bool valid() const { return base != 0u; }
+    uint32_t rd32(uint32_t off) const { return model::read(base + off); }
+    void wr32(uint32_t off, uint32_t v) const { model::write(base + off, v); }
+    uint16_t rd16(uint32_t off) const { return static_cast<uint16_t>(model::read(base + off)); }
+    void wr16(uint32_t off, uint16_t v) const { model::write(base + off, v); }
+};
+} // namespace malum
+#define MmioRegion FakeMmio
+#include "../malum-kext/mt6893_touch.cpp"
+
+#include "../malum-kext/mt6893_buttons.cpp"
+
+using namespace malum;
+using Bytes = std::vector<uint8_t>;
+
+namespace model {
+
+constexpr uint64_t kI2c = 0x11015000u, kDma = 0x11000080u, kInfra = 0x10001000u, kTop = 0x10000000u,
+                   kGpio = 0x10005000u, kEint = 0x1000B000u, kKeypad = 0x10010000u, kGic = 0x0C000000u,
+                   kRam = 0x1C0000000u;
+alignas(16384) uint8_t g_ram[16384];
+
+struct State {
+    std::map<uint64_t, uint32_t> regs;
+    uint64_t now_us = 0u, end_us = ~0ull;
+    std::map<std::string, int> args;
+    /* the chip */
+    bool present = true, info = false, in_reset = false, bad_code = false;
+    uint64_t ready_us = 0u;
+    uint16_t pointer = 0u;
+    bool unread = false; /* a frame that was read must be acknowledged */
+    uint32_t frames_read = 0u, acknowledged = 0u, resets = 0u, bus_fails = 0u;
+    std::function<Bytes(uint64_t)> frame = [](uint64_t) { return Bytes{0, 0, 0, 0, 0, 0, 0xAB}; };
+    uint64_t signal_us = ~0ull, fail_at_us = ~0ull;
+    uint32_t fail_count = 0u;
+    uint16_t events = 0u;
+    uint64_t done_us = 0u;
+    std::function<uint16_t(uint64_t)> keys = [](uint64_t) { return uint16_t{0xFFFF}; };
+    std::vector<std::pair<uint64_t, Bytes>> reports;
+    bool published = false;
+};
+State g;
+jmp_buf g_stop;
+bool g_running;
+
+uint32_t reg(uint64_t pa) {
+    return g.regs[pa];
+}
+bool runs() {
+    return (reg(kInfra + 0x90u) & 1u << 11) == 0u;
+}
+
+/* One transfer with a stop at its end. */
+void transfer() {
+    CHECK(reg(kI2c + 0x24u) == ((1u << 0) | (1u << 14)) && reg(kI2c + 0x18u) == 1u &&
+          reg(kI2c + 0x34u) == 3u);
+    CHECK(reg(kI2c + 0x20u) == 0x1234u &&
+          reg(kI2c + 0x2Cu) == 0x56u); /* Linux's timing, also after a reset */
+    CHECK(reg(kDma + 8u) == 1u);
+    const uint32_t slave = reg(kI2c + 4u), length = reg(kI2c + 0x14u);
+    const bool receive = (slave & 1u) != 0u;
+    CHECK(slave >> 1 == 0x1Au);
+    CHECK((reg(kDma + 0x18u) & 1u) == (receive ? 1u : 0u));
+    const uint64_t pa = static_cast<uint64_t>(reg(kDma + (receive ? 0x58u : 0x54u))) << 32 |
+                        reg(kDma + (receive ? 0x20u : 0x1Cu));
+    CHECK(reg(kDma + (receive ? 0x28u : 0x24u)) == length && length != 0u);
+    CHECK(pa >= kRam && pa + length <= kRam + sizeof(g_ram));
+    uint8_t *data = g_ram + (pa - kRam);
+    g.regs[kDma + 8u] = 0u;
+    g.done_us = g.now_us + 90u * (length + 1u);
+    g.events = 1u;
+    if (g.now_us >= g.fail_at_us) g.fail_at_us = ~0ull, g.bus_fails = g.fail_count;
+    if (g.bus_fails != 0u || !g.present || g.in_reset || g.now_us < g.ready_us) {
+        if (g.bus_fails != 0u) --g.bus_fails;
+        g.events = 1u << 1;
+        return;
+    }
+    if (receive) {
+        Bytes out(length, 0u);
+        if (g.pointer == 0xD000u) {
+            CHECK(!g.info);
+            out = g.frame(g.now_us / 1000u);
+            g.unread = true;
+            ++g.frames_read;
+        } else if (g.info && g.pointer == 0xD1FCu && !g.bad_code) {
+            out = {0x11, 0x22, 0xCA, 0xCA};
+        } else if (g.info && g.pointer == 0xD208u) {
+            out = {3, 0, 0, 1};
+        }
+        CHECK(out.size() == length);
+        std::memcpy(data, out.data(), length);
+        return;
+    }
+    CHECK(length >= 2u && data[0] >= 0xD0u); /* never the commands that overwrite the firmware */
+    g.pointer = static_cast<uint16_t>(data[0] << 8 | data[1]);
+    if (g.pointer == 0xD101u) g.info = true;
+    if (g.pointer == 0xD109u) g.info = false;
+    if (g.pointer == 0xD000u && length == 2u) CHECK(!g.unread);
+    if (length == 3u) {
+        CHECK(g.pointer == 0xD000u && data[2] == 0xABu && g.unread);
+        g.unread = false;
+        ++g.acknowledged;
+    }
+}
+
+uint32_t read(uint64_t pa) {
+    if (pa >= kI2c && pa < kI2c + 0x1000u) CHECK(runs()); /* reading a stopped block would hang the bus */
+    if (pa == kI2c + 0x0Cu) return g.now_us >= g.done_us ? g.events : 0u;
+    if (pa == kEint && g.now_us >= g.signal_us) g.signal_us = ~0ull, g.regs[kEint] |= 1u << 21;
+    if (pa == kKeypad + 4u) return g.keys(g.now_us / 1000u);
+    return reg(pa);
+}
+
+void write(uint64_t pa, uint32_t value) {
+    const auto change = [&](uint64_t target, bool set) {
+        g.regs[target] = set ? g.regs[target] | value : g.regs[target] & ~value;
+    };
+    if (pa >= kI2c && pa < kI2c + 0x1000u) {
+        CHECK(runs());
+        if (pa == kI2c + 0x0Cu) {
+            if (g.now_us >= g.done_us) g.events &= static_cast<uint16_t>(~value);
+            return;
+        }
+        g.regs[pa] = value;
+        if (pa == kI2c + 0x24u && value != 0u) transfer();
+        if (pa == kI2c + 0x50u && value != 0u)
+            g.regs[kI2c + 0x20u] = g.regs[kI2c + 0x2Cu] = 0u; /* loses the timing */
+        return;
+    }
+    if (pa >= kDma && pa < kDma + 0x80u) {
+        g.regs[pa] = value;
+        return;
+    }
+    if (pa == kInfra + 0x84u) return change(kInfra + 0x90u, false);
+    if (pa >= kInfra && pa < kInfra + 0x1000u) return;
+    if (pa >= kTop && pa < kTop + 0x1000u) return;
+    if (pa >= kGpio && pa < kGpio + 0x1000u) { /* only the chip's reset */
+        CHECK(value == 1u << 20);
+        if (pa == kGpio + 0x108u)
+            g.in_reset = true, g.info = g.unread = false;
+        else if (pa == kGpio + 0x104u)
+            g.in_reset = false, g.ready_us = g.now_us + 40000u, ++g.resets;
+        else
+            CHECK(pa == kGpio + 0x004u);
+        return;
+    }
+    if (pa >= kEint && pa < kEint + 0x1000u) { /* only this pin */
+        CHECK(value == 1u << 21);
+        if (pa == kEint + 0x040u)
+            change(kEint, false);
+        else
+            CHECK(pa == kEint + 0x1C0u || pa == kEint + 0x380u);
+        return;
+    }
+    if (pa >= kKeypad && pa < kKeypad + 0x1000u) {
+        g.regs[pa] = value;
+        return;
+    }
+    CHECK(pa == kGic + 0x180u + 4u * (144u / 32u) && value == 1u << (144u % 32u));
+}
+
+void set_up() {
+    g = State{};
+    g.args = {{"malum_touch", 1}, {"malum_buttons", 1}};
+    g_log.clear();
+    mt6893_touch::g_counts = {};
+    std::memset(g_ram, 0, sizeof(g_ram));
+    g.regs[kInfra + 0x90u] = 1u << 11; /* Linux stopped the clock */
+    g.regs[kI2c + 0x20u] = 0x1234u;
+    g.regs[kI2c + 0x2Cu] = 0x56u;
+    g.regs[kGpio + 0x490u] = 0x33110022u;
+    g.regs[kGpio + 0x100u] = 1u << 20;
+    g.regs[kGpio + 0x200u] = 1u << 21;
+    g.regs[kKeypad + 0x18u] = 0x400u;
+    g.regs[kKeypad + 0x24u] = 1u;
+}
+
+/* Runs a driver's thread until the time is over or it ends by itself; true: it ended. */
+bool run(void (*start)(), uint64_t ms) {
+    g.end_us = g.now_us + ms * 1000u;
+    g_running = true;
+    if (setjmp(g_stop) == 0) {
+        start();
+        g_running = false;
+        return true;
+    }
+    g_running = false;
+    return false;
+}
+
+/* A finger from one time to another, at a place of the panel. */
+Bytes finger(int panel_x, int y) {
+    const int x = 749 - panel_x;
+    return {0x16,
+            static_cast<uint8_t>(x >> 4),
+            static_cast<uint8_t>(y >> 4),
+            static_cast<uint8_t>((x & 15) << 4 | (y & 15)),
+            40,
+            1,
+            0xAB};
+}
+const Bytes kNobody = {0, 0, 0, 0, 0, 0, 0xAB};
+
+} // namespace model
+
+/* --- What the kernel gives ----------------------------------------------------------------------------------------- */
+
+namespace malum::mt6893_guide {
+bool enabled() noexcept {
+    return false;
+}
+void touch_report(uint8_t, int32_t, int32_t) noexcept {}
+void volume_keys(uint8_t) noexcept {}
+} // namespace malum::mt6893_guide
+
+namespace malum::mt6893_hid {
+bool publish(Device &, IOService *) noexcept {
+    model::g.published = true;
+    return true;
+}
+IOReturn deliver(const Device &d, const void *report) noexcept {
+    const auto *bytes = static_cast<const uint8_t *>(report);
+    model::g.reports.push_back({model::g.now_us / 1000u, Bytes(bytes, bytes + d.report_bytes)});
+    return kIOReturnSuccess;
+}
+IOReturn deliver_change(const Device &d, const void *report) noexcept {
+    const auto *bytes = static_cast<const uint8_t *>(report);
+    const Bytes now(bytes, bytes + d.report_bytes);
+    if (now == (model::g.reports.empty() ? Bytes(d.report_bytes, 0u) : model::g.reports.back().second))
+        return kIOReturnSuccess;
+    return deliver(d, report);
+}
+void print_event_drivers(const char *) noexcept {}
+IOService *find_node(const char *path) noexcept {
+    return std::strstr(path, "-test") ? nullptr : reinterpret_cast<IOService *>(1);
+}
+int number_arg(const char *name, int fallback) noexcept {
+    return model::g.args.count(name) ? model::g.args[name] : fallback;
+}
+uint32_t picture_quarters() noexcept {
+    return static_cast<uint32_t>(number_arg("malum_rotate", 0)) / 90u;
+}
+} // namespace malum::mt6893_hid
+
+extern "C" {
+void malum_darwin_iolog_tramp(const char *fmt, const uint64_t *, size_t) {
+    model::g_log += fmt;
+}
+void kpi_IODelay(unsigned us) {
+    model::g.now_us += us;
+}
+void kpi_IOSleep(unsigned ms) {
+    model::g.now_us += ms * 1000u;
+    if (model::g_running && model::g.now_us >= model::g.end_us) longjmp(model::g_stop, 1);
+}
+void kpi_clock_get_uptime(uint64_t *t) {
+    *t = model::g.now_us;
+}
+void kpi_absolutetime_to_nanoseconds(uint64_t t, uint64_t *ns) {
+    *ns = t * 1000u;
+}
+void *kpi_IOCreateThread(IOThreadFunc entry, void *arg) {
+    entry(arg);
+    return arg ? arg : &model::g;
+}
+uintptr_t kpi_ml_io_map(uint64_t pa, uint64_t) {
+    return reinterpret_cast<uintptr_t>(model::g_ram) + (pa - model::kRam);
+}
+IOBufferMemoryDescriptor *kpi_IOBufferMemoryDescriptor_withOptions(IOOptionBits, size_t, size_t) {
+    return reinterpret_cast<IOBufferMemoryDescriptor *>(model::g_ram);
+}
+void *kpi_IOBufferMemoryDescriptor_getBytesNoCopy(IOBufferMemoryDescriptor *) {
+    return model::g_ram;
+}
+IOReturn kpi_IOGeneralMemoryDescriptor_prepare(IOMemoryDescriptor *, IODirection) {
+    return kIOReturnSuccess;
+}
+IOReturn kpi_IOGeneralMemoryDescriptor_complete(IOMemoryDescriptor *, IODirection) {
+    return kIOReturnSuccess;
+}
+addr64_t kpi_IOGeneralMemoryDescriptor_getPhysicalSegment(IOMemoryDescriptor *, IOByteCount, IOByteCount *n,
+                                                          IOOptionBits) {
+    *n = sizeof(model::g_ram);
+    return model::kRam;
+}
+void kpi_OSObject_release(const OSObject *) {}
+}
+
+static mt6893_touch::Counts &counts() {
+    return mt6893_touch::g_counts;
+}
+static bool logged(const char *text) {
+    return model::g_log.find(text) != std::string::npos;
+}
+
+int main() {
+    using namespace model;
+    const auto touch = [](uint64_t ms) { return run(mt6893_touch::start, ms); };
+    const auto pressed = [](const Bytes &r) { return (r[0] & 1u) != 0u; };
+
+    /* A tap in the middle of the right half in landscape, then a drag, in a picture that is upright there. */
+    set_up();
+    g.frame = [](uint64_t t) {
+        if (t >= 1000u && t < 1100u) return finger(374, 1000);
+        if (t >= 2000u && t < 2500u) return finger(374, 200 + static_cast<int>(t - 2000u));
+        return kNobody;
+    };
+    CHECK(!touch(4000u));
+    CHECK(g.published && g.resets == 1u && logged("chip found") && !g.info);
+    CHECK(g.frames_read == g.acknowledged || g.frames_read == g.acknowledged + 1u);
+    CHECK(g.frames_read < 250u); /* the bus rests when nobody touches: 10 looks a second */
+    uint32_t presses = 0u;
+    for (size_t i = 1u; i < g.reports.size(); ++i)
+        presses += pressed(g.reports[i].second) && !pressed(g.reports[i - 1u].second);
+    CHECK(presses == 2u && g.reports.back().second[0] == 0u);
+    CHECK(g.reports[0].first >= 1000u && g.reports[0].first < 1130u);
+    const Bytes &first = g.reports[0].second;
+    CHECK((first[1] | first[2] << 8) == 1000 * 32767 / 1333 &&
+          (first[3] | first[4] << 8) == 375 * 32767 / 749);
+
+    /* The chip's signal is noticed at once, without the slow look: a short pulse in the latch, or a level that stays. */
+    set_up();
+    g.signal_us = 1003000u;
+    g.frame = [](uint64_t t) { return t >= 1003u && t < 1040u ? finger(1, 1) : kNobody; };
+    CHECK(!touch(1500u) && g.reports[0].first < 1025u && counts().signals == 1u && counts().slow_finds == 0u);
+    set_up();
+    g.regs[kGpio + 0x200u] = 0u;
+    g.frame = [](uint64_t t) { return t >= 1003u && t < 1040u ? finger(1, 1) : kNobody; };
+    CHECK(!touch(1500u) && g.reports[0].first < 1025u && counts().lows == 1u && counts().slow_finds == 0u);
+
+    /* The chip goes silent with a finger down in a drag: let go after a second. */
+    set_up();
+    g.frame = [](uint64_t t) {
+        if (t < 1000u) return kNobody;
+        return t < 1200u ? finger(300, static_cast<int>(t - 800u)) : Bytes{0, 0, 0, 0, 0, 0, 0};
+    };
+    CHECK(!touch(4000u));
+    CHECK(g.reports.back().second[0] == 0u && g.reports.back().first > 2100u &&
+          g.reports.back().first < 2300u);
+
+    /* A few bus errors do no harm; many in a row start the chip again, and it works on. */
+    for (const uint32_t errors : {3u, 12u}) {
+        set_up();
+        g.fail_at_us = 1000000u, g.fail_count = errors;
+        g.frame = [](uint64_t t) { return t >= 3000u && t < 3100u ? finger(5, 5) : kNobody; };
+        CHECK(!touch(4000u) && counts().bus_errors >= 3u && g.reports.size() == 3u);
+        CHECK(errors == 3u ? g.resets == 1u : g.resets >= 2u);
+    }
+    set_up();
+    g.bus_fails = 2u; /* the first attempt to start it fails, the second works */
+    CHECK(!touch(1000u) && g.resets == 2u && logged("chip found"));
+
+    /* No chip, a wrong chip, no timing from Linux, other pins, switched off: nothing is published. */
+    const std::function<void()> broken[] = {[] { g.present = false; },
+                                            [] { g.bad_code = true; },
+                                            [] { g.regs[kI2c + 0x20u] = 0u; },
+                                            [] { g.regs[kGpio + 0x490u] = 0u; },
+                                            [] { g.regs[kGpio + 0x320u] = 1u << 16; },
+                                            [] { g.args.erase("malum_touch"); }};
+    for (const auto &breaks : broken) {
+        set_up();
+        breaks();
+        CHECK(touch(5000u) && !g.published && g.reports.empty());
+        CHECK(logged("off"));
+    }
+    CHECK(g.regs[kInfra + 0x90u] == 1u << 11 && g.resets == 0u); /* off: not a register was written */
+
+    /* The chip disappears while it is in use: tried again a few times, then left alone, with the finger up. */
+    set_up();
+    g.frame = [](uint64_t t) {
+        if (t >= 1300u) g.present = false;
+        return t >= 1000u ? finger(300, static_cast<int>(t - 900u)) : kNobody;
+    };
+    CHECK(touch(60000u) && logged("given up") && g.resets == 4u && g.reports.back().second[0] == 0u);
+
+    /* Volume keys, with a glitch in between. */
+    const auto buttons = [](uint64_t ms) { return run(mt6893_buttons::start, ms); };
+    set_up();
+    g.keys = [](uint64_t t) {
+        return static_cast<uint16_t>(t >= 500u && t < 700u    ? 0xFFFEu
+                                     : t >= 900u && t < 1000u ? 0xFFFDu
+                                                              : 0xFFFFu);
+    };
+    CHECK(!buttons(2000u));
+    CHECK(g.reports.size() == 4u && g.reports[0].second == Bytes{1} && g.reports[1].second == Bytes{0});
+    CHECK(g.reports[2].second == Bytes{2} && g.reports[3].second == Bytes{0});
+    set_up();
+    g.regs[kKeypad + 0x24u] = g.regs[kKeypad + 0x18u] = 0u; /* Linux did not start it */
+    CHECK(!buttons(1000u) && reg(kKeypad + 0x24u) == 1u && reg(kKeypad + 0x18u) == 0x400u &&
+          g.reports.empty());
+    set_up();
+    g.args.erase("malum_buttons");
+    CHECK(buttons(1000u) && !g.published);
+    return 0;
+}

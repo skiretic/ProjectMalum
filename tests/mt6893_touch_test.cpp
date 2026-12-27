@@ -1,0 +1,230 @@
+/* Host unit test of the MT6893 handheld's touch frames, one-finger gestures, touch reports and volume keys. */
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <vector>
+
+#include "mt6893_touch_proto.hpp"
+
+using namespace malum::mt6893_touch;
+
+#define CHECK(cond)                                                                                          \
+    do {                                                                                                     \
+        if (!(cond)) {                                                                                       \
+            std::fprintf(stderr, "FAIL %s:%d: %s\n", __FILE__, __LINE__, #cond);                             \
+            std::exit(1);                                                                                    \
+        }                                                                                                    \
+    } while (0)
+
+using Frame = uint8_t[kFrameBytes];
+
+static void make(Frame &f, int panel_x, int y, int finger = 1, int state = 3, int fingers = 1) {
+    const int x = 749 - panel_x;
+    const Frame made = {static_cast<uint8_t>(finger << 4 | state << 1),
+                        static_cast<uint8_t>(x >> 4),
+                        static_cast<uint8_t>(y >> 4),
+                        static_cast<uint8_t>((x & 15) << 4 | (y & 15)),
+                        40u,
+                        static_cast<uint8_t>(fingers),
+                        0xABu};
+    std::memcpy(f, made, sizeof(f));
+}
+
+static void test_frames() {
+    Frame f;
+    Touch t = {};
+    for (const Vector v :
+         {Vector{0, 0}, Vector{749, 0}, Vector{0, 1333}, Vector{749, 1333}, Vector{734, 56}}) {
+        make(f, v.x, v.y);
+        CHECK(decode_frame(f, t) && t.down && t.finger == 1u && t.at.x == v.x && t.at.y == v.y);
+    }
+    make(f, 100, 200, 2, 0);
+    CHECK(decode_frame(f, t) && !t.down);
+    make(f, 100, 200, 1, 3, 0x80); /* the top bit is no finger */
+    CHECK(decode_frame(f, t) && !t.down);
+
+    const Touch before = t = {true, 3u, {5, 6}};
+    const auto refused = [&] {
+        return !decode_frame(f, t) && t.down == before.down && t.at.x == before.at.x &&
+               t.finger == before.finger;
+    };
+    make(f, 100, 200), f[6] = 0u;
+    CHECK(refused());
+    make(f, 100, 200), f[0] = 0xABu;
+    CHECK(refused());
+    make(f, 100, 200, 1, 3, 6);
+    CHECK(refused());
+    make(f, 100, 1334);
+    CHECK(refused());
+    make(f, -1, 200);
+    CHECK(refused());
+    std::memset(f, 0xFF, sizeof(f)), f[6] = 0xABu;
+    CHECK(refused());
+}
+
+static void test_commands() {
+    const uint8_t firmware[] = {0xA0u, 0x01u, 0xAAu}, longer[] = {0xD0u, 0x00u, 0xABu, 0x00u},
+                  other[] = {0xD1u, 0x02u};
+    CHECK(!write_allowed(firmware, 3u) && !write_allowed(firmware, 2u) && !write_allowed(longer, 4u));
+    CHECK(!write_allowed(other, 2u) && !write_allowed(kAcknowledge, 1u) && !write_allowed(kAcknowledge, 0u));
+    CHECK(write_allowed(kAcknowledge, 3u) && write_allowed(kFrameRegister, 2u) &&
+          write_allowed(kInfoStart, 2u));
+    CHECK(check_code_valid({0, 0, 0xCA, 0xCA}) && !check_code_valid({0xCA, 0xCA, 0, 0}));
+}
+
+static int x_of(const TouchReport &r) {
+    return r.x_low | r.x_high << 8;
+}
+static int y_of(const TouchReport &r) {
+    return r.y_low | r.y_high << 8;
+}
+
+static void test_places() {
+    /* What the user sees as the top left in landscape, and the panel's own corners when nobody turned the picture. */
+    const auto at = [](Vector panel, uint32_t q) { return touch_report(0u, panel, q); };
+    CHECK(x_of(at({749, 0}, 0u)) == 0 && y_of(at({749, 0}, 0u)) == 0);
+    CHECK(x_of(at({0, 1333}, 0u)) == kLogicalMax && y_of(at({0, 1333}, 0u)) == kLogicalMax);
+    CHECK(x_of(at({0, 0}, 1u)) == 0 && y_of(at({0, 0}, 1u)) == 0);
+    CHECK(x_of(at({749, 1333}, 1u)) == kLogicalMax && y_of(at({749, 1333}, 1u)) == kLogicalMax);
+    /* Every pixel in the range, and pixels next to each other tell apart. */
+    for (uint32_t q = 0u; q < 4u; ++q)
+        for (int y = 0; y < kPanelHeight; ++y) {
+            const TouchReport a = at({300, y}, q);
+            CHECK(x_of(a) <= kLogicalMax && y_of(a) <= kLogicalMax);
+            CHECK(y == 0 || !(a == at({300, y - 1}, q)));
+        }
+}
+
+/* The reports of a finger that moves along `path`, a place every 16 ms, and is then lifted for 0.2 s. */
+struct Seen {
+    std::vector<TouchReport> reports; /* only what changes */
+    uint32_t presses = 0u, releases = 0u, seconds = 0u;
+};
+static void add(Seen &s, const TouchReport &r) {
+    const uint8_t before = s.reports.empty() ? 0u : s.reports.back().bits;
+    s.presses += (r.bits & ~before & kPressed) != 0u;
+    s.releases += (~r.bits & before & kPressed) != 0u;
+    s.seconds += (r.bits & ~before & kSecondary) != 0u;
+    CHECK((r.bits & (kPressed | kSecondary)) != (kPressed | kSecondary));
+    CHECK((r.bits & (kPressed | kSecondary)) == 0u || (r.bits & kInRange) != 0u);
+    if (s.reports.empty() || !(s.reports.back() == r)) s.reports.push_back(r);
+}
+static Seen play(const std::vector<Vector> &path, uint32_t start_ms = 1000u) {
+    Finger f(1u);
+    Seen s;
+    uint32_t now = start_ms;
+    Touch t = {};
+    for (const Vector v : path) {
+        t = {true, 1u, v};
+        for (int i = 0; i < 2; ++i, now += 8u)
+            add(s, f.update(now, t));
+    }
+    t.down = false;
+    for (int i = 0; i < 25; ++i, now += 8u)
+        add(s, f.update(now, t));
+    CHECK(!f.busy() && s.presses == s.releases && s.reports.back().bits == 0u);
+    return s;
+}
+
+static void test_gestures() {
+    { /* a tap with a finger that is not quite still: one click, where it was put down */
+        const Seen s = play({{100, 200}, {103, 204}, {106, 205}});
+        CHECK(s.presses == 1u && s.seconds == 0u);
+        CHECK(s.reports[0] == touch_report(kInRange, {100, 200}, 1u)); /* the pointer is there first */
+        CHECK(s.reports[1] == touch_report(kInRange | kPressed, {100, 200}, 1u));
+        CHECK(s.reports.size() == 3u);
+    }
+    { /* a drag is pressed at its start and ends at its last place */
+        std::vector<Vector> path;
+        for (int i = 0; i <= 20; ++i)
+            path.push_back({100, 200 + 10 * i});
+        const Seen s = play(path);
+        CHECK(s.presses == 1u && s.seconds == 0u);
+        CHECK(s.reports[1] == touch_report(kInRange | kPressed, {100, 200}, 1u));
+        CHECK(s.reports[s.reports.size() - 2u] == touch_report(kInRange | kPressed, {100, 400}, 1u));
+    }
+    { /* resting it is one secondary click, and moving on is no drag */
+        std::vector<Vector> path(50, Vector{100, 200});
+        path.push_back({300, 600});
+        const Seen s = play(path);
+        CHECK(s.presses == 0u && s.seconds == 1u);
+    }
+    CHECK(play(std::vector<Vector>(36, Vector{100, 200})).presses == 1u); /* 0.58 s */
+    CHECK(play({{100, 200}}, 0xFFFFFFF0u).presses == 1u); /* the clock's end is within the tap */
+    { /* the next finger, without a lift between: the first one clicks, then the second */
+        Finger f(1u);
+        Seen s;
+        uint32_t now = 0u;
+        for (const Touch t : {Touch{true, 1u, {100, 100}}, Touch{true, 2u, {500, 900}}, Touch{}})
+            for (int i = 0; i < 20; ++i, now += 8u)
+                add(s, f.update(now, t));
+        CHECK(s.presses == 2u && s.releases == 2u);
+        bool jumped = false; /* a press never travels from one finger to the other */
+        for (size_t i = 1u; i < s.reports.size(); ++i)
+            jumped |= (s.reports[i].bits & s.reports[i - 1u].bits & kPressed) != 0u;
+        CHECK(!jumped);
+    }
+    { /* silence: up, without a click */
+        Finger f(1u);
+        (void)f.update(0u, {true, 1u, {100, 100}});
+        CHECK(f.release().bits == 0u && !f.busy());
+        CHECK(f.update(8u, Touch{}).bits == 0u);
+    }
+}
+
+static void test_volume() {
+    VolumeKeys v;
+    CHECK(v.update(0xFFFFu) == 0u && v.update(0xFFFEu) == 0u && v.update(0xFFFEu) == kVolumeUp);
+    CHECK(v.update(0xFFFDu) == kVolumeUp && v.update(0xFFFDu) == kVolumeDown);
+    CHECK(v.update(0xFFFCu) == kVolumeDown && v.update(0xFFFCu) == (kVolumeUp | kVolumeDown));
+    CHECK(v.update(0xFFFFu) != 0u && v.update(0xFFFFu) == 0u);
+    CHECK(v.update(0u) == 0u && v.update(0u) == 0u);                   /* not a keypad */
+    CHECK(v.update(0xFFFEu) == 0u && v.update(0xFFFFu) == 0u);         /* a glitch */
+    CHECK(v.update(0x1FFFEu) == 0u && v.update(0xFFFEu) == kVolumeUp); /* the upper half does not count */
+}
+
+/* Bits of a report that a descriptor describes, and balanced collections. */
+template <size_t N> static uint32_t report_bits(const uint8_t (&d)[N]) {
+    uint32_t size = 0u, count = 0u, bits = 0u;
+    int depth = 0;
+    for (size_t i = 0u; i < N;) {
+        const uint8_t item = d[i];
+        const uint32_t bytes = (item & 3u) == 3u ? 4u : item & 3u;
+        CHECK(i + bytes < N || bytes == 0u);
+        uint32_t value = 0u;
+        for (uint32_t b = 0u; b < bytes; ++b)
+            value |= static_cast<uint32_t>(d[i + 1u + b]) << (8u * b);
+        switch (item & 0xFCu) {
+        case 0x74u:
+            size = value;
+            break;
+        case 0x94u:
+            count = value;
+            break;
+        case 0x80u:
+            bits += size * count;
+            break;
+        case 0xA0u:
+            ++depth;
+            break;
+        case 0xC0u:
+            --depth;
+            break;
+        }
+        i += 1u + bytes;
+    }
+    CHECK(depth == 0);
+    return bits;
+}
+
+int main() {
+    test_frames();
+    test_commands();
+    test_places();
+    test_gestures();
+    test_volume();
+    CHECK(report_bits(kDigitizerDescriptor) == 8u * sizeof(TouchReport));
+    CHECK(report_bits(kTabletDescriptor) == 8u * sizeof(TouchReport));
+    CHECK(report_bits(kButtonsDescriptor) == 8u);
+    return 0;
+}
