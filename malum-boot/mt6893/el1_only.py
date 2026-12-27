@@ -5,7 +5,7 @@ usage: el1_only.py IN OUT   (IN: inject_el1_shim.py --mpidr-16bit output)
 
 On the MT6893 the vendor hypervisor holds EL2, so whatever malum_el2.c does by trapping has to be in the
 kernel itself:
-  - HVC calls branch to cave.S.
+  - HVC calls branch to cave.S. PSCI CPU_ON goes to the firmware from there (secondary.c).
   - Apple's implementation-defined registers read as 0 and ignore writes, as in the EL2 stub. Without
     HCR_EL2.TIDCP they are undefined at EL1, or belong to the Cortex core and could trap to EL3.
   - Interrupt group 0 is left alone where the firmware owns it (GICD_CTLR.DS = 0). Touching it hangs the core in EL3.
@@ -30,10 +30,19 @@ sys.path.insert(0, str(HERE.parents[1] / "malum-xlate"))
 from inject_el1_shim import CACHE_VA, PL011_BASE_VA, PL011_UART_HOOKS, SHIM_VA, branch_target, enc_b, enc_bl, off
 
 CAVE_VA, CAVE_MAX = 0xFFFFFE0008D9B000, 0x10000  # build_malum_kext.py's add-on slot, empty as built
+EXEC_TEXT = (0xFFFFFE0007FB4000, 0xFFFFFE000A8AC000)  # __TEXT_EXEC of all
 KERNEL_TEXT = (0xFFFFFE0009F00000, 0xFFFFFE000A8AC000)  # com.apple.kernel's part of __TEXT_EXEC
 HVC, SMC, NOP, MOV_X0_0 = 0xD4000002, 0xD4000003, 0xD503201F, 0xD2800000
 PACIBSP = 0xD503237F  # a hint: does nothing on these cores
 PROC_SELFPID_VA, PROC_SELFNAME_VA = 0xFFFFFE000A50F318, 0xFFFFFE000A50FD1C  # for message.c
+# For secondary.c: LowResetVectorBase, ResetHandlerData, const_boot_args, the boot page tables, cpu_ttep. The same as in
+# malum_el2.c's el2_flush_xnu_smp_handoff().
+SMP_SYMBOLS = {"low_reset_vector": 0xFFFFFE0009F08000, "reset_handler_data": 0xFFFFFE000789C000,
+               "kernel_boot_args": 0xFFFFFE00078B0C48, "kernel_boot_tables": 0xFFFFFE00078B0000,
+               "kernel_ttep": 0xFFFFFE000793C000}
+# The end of the data region that --trace uses for its ring: a counter for each core, 64 bytes apart, and one address.
+CORE_DATA_VA, CORE_DATA_SIZE = 0xFFFFFE000AD91E00, 0x200
+SMP_SYMBOLS |= {"core_switches": CORE_DATA_VA, "g_cores_va": CORE_DATA_VA + 0x1F8}
 ML_IO_MAP_VA, PANIC_VA = 0xFFFFFE000A0E6298, 0xFFFFFE000A87D194
 SWITCH_VA = 0xFFFFFE000A0EA784  # machine_switch_context
 # cons_ops[] at 0xfffffe00078b0400 has serial_putc_options, one branch to its body, and vcputc_options.
@@ -78,6 +87,8 @@ PPI_LOOP = ((0xFFFFFE0007FCA0E4, 0x52800214, 0x52800374),  # mov w20, #16 -> #27
 CFLAGS = ("-Os", "-Wall", "-Wextra", "-Werror", "-ffreestanding", "-fno-pic", "-mcpu=cortex-a55", "-mgeneral-regs-only",
           "-mstrict-align", "-ffixed-x18", "-fno-stack-protector", "-fno-builtin", "-fno-tree-loop-distribute-patterns",
           "-fno-asynchronous-unwind-tables", "-fno-jump-tables")
+TLBI_IS, TLBI_IS_MASK, DSB_ISH = 0xD5088300, 0xFFFFFF00, 0xD5033B9F  # TLBI <op>IS, Xt
+EXPECTED_TLBI = 21
 UART_NAMES = {"malum_dw8250_rd0": "ramlog_rd0", "malum_dw8250_rr0": "ramlog_rr0", "malum_dw8250_td0": "ramlog_td0",
               "malum_dw8250_tr0": "ramlog_tr0", "malum_dw8250_init": "ramlog_init"}
 
@@ -96,6 +107,7 @@ def build_cave(symbols: dict[str, int] | None = None, wrap: bool = False) -> tup
                         f"-Wl,--defsym=proc_selfpid={PROC_SELFPID_VA:#x}",
                         f"-Wl,--defsym=proc_selfname={PROC_SELFNAME_VA:#x}",
                         f"-Wa,--defsym,TRACE_WRAP={int(wrap)}", str(HERE / "cave.S"), str(HERE / "message.c"),
+                        str(HERE / "secondary.c"), *[f"-Wl,--defsym={k}={v:#x}" for k, v in SMP_SYMBOLS.items()],
                         *([str(HERE / "trace.S")] if symbols else []),
                         *[f"-Wl,--defsym={k}={v:#x}" for k, v in (symbols or {}).items()], "-o", str(elf)], check=True)
         sections = subprocess.run([prefix + "readelf", "-SW", str(elf)], check=True, capture_output=True, text=True).stdout
@@ -126,13 +138,15 @@ def trace_symbols(kc: bytearray) -> dict[str, int]:
 
 
 def patch(kc: bytearray, trace: bool = False, trace_calls: Sequence[tuple[int, int]] = (),
-          trace_last: bool = False, trace_entries: Sequence[int] = ()) -> dict[str, int]:
+          trace_last: bool = False, trace_entries: Sequence[int] = (), repeat_tlbi: bool = False) -> dict[str, int]:
     for va in (PROC_SELFPID_VA, PROC_SELFNAME_VA):
         if struct.unpack_from("<I", kc, off(va))[0] != PACIBSP:
             raise RuntimeError(f"unexpected instruction at {va:#x}")
     cave, syms = build_cave(trace_symbols(kc) if trace else None, trace_last or bool(trace_calls or trace_entries))
     if any(kc[off(CAVE_VA):off(CAVE_VA) + CAVE_MAX]) and kc[off(CAVE_VA):off(CAVE_VA) + 4] == cave[:4]:
         raise RuntimeError("this kernelcache already has the EL1-only patches")
+    if any(kc[off(CORE_DATA_VA):off(CORE_DATA_VA) + CORE_DATA_SIZE]):
+        raise RuntimeError(f"the data for the cores at {CORE_DATA_VA:#x} is in use")
     code, at = bytearray(cave), CAVE_VA + len(cave)
     counts = {"hvc": 0, "sysreg": 0}
     lo, hi = KERNEL_TEXT
@@ -209,6 +223,16 @@ def patch(kc: bytearray, trace: bool = False, trace_calls: Sequence[tuple[int, i
         code += struct.pack("<4I", 0xA9BF7BF0, enc_bl(at + 4, syms["trace_call"]), 0xA8C17BF0, enc_b(at + 12, va + 4))
         struct.pack_into("<I", kc, off(va), enc_b(va, at))
         at += 16
+    if repeat_tlbi:  # after everything else, over all executable code of the kernel and the kexts
+        lo, hi = EXEC_TEXT
+        words = struct.unpack_from(f"<{(hi - lo) // 4}I", kc, off(lo))
+        sites = [(lo + i * 4, w) for i, w in enumerate(words) if w & TLBI_IS_MASK == TLBI_IS]
+        if len(sites) != EXPECTED_TLBI:
+            raise RuntimeError(f"expected {EXPECTED_TLBI} broadcast TLBI, found {len(sites)}")
+        for va, insn in sites:
+            code += struct.pack("<4I", insn, DSB_ISH, insn, enc_b(at + 12, va + 4))
+            struct.pack_into("<I", kc, off(va), enc_b(va, at))
+            at += 16
     if len(code) > CAVE_MAX:
         raise RuntimeError(f"EL1-only code is {len(code):#x} bytes, max {CAVE_MAX:#x}")
     kc[off(CAVE_VA):off(CAVE_VA) + len(code)] = code
@@ -225,11 +249,13 @@ def main() -> None:
     ap.add_argument("--trace-entry", action="append", default=[], metavar="ADDRESS", type=lambda v: int(v, 16),
                     help="with --trace: record every entry to the function whose PACIBSP is here")
     ap.add_argument("--trace-last", action="store_true", help="with --trace: keep the last records, not the first")
+    ap.add_argument("--repeat-tlbi", action="store_true",
+                    help="for the Cortex-A78 cores: do every broadcast TLB invalidation twice (Arm erratum 4193791)")
     a = ap.parse_args()
     if (a.trace_calls or a.trace_entry or a.trace_last) and not a.trace:
         ap.error("--trace-calls, --trace-entry and --trace-last need --trace")
     kc = bytearray(a.kc_in.read_bytes())
-    counts = patch(kc, a.trace, a.trace_calls, a.trace_last, a.trace_entry)
+    counts = patch(kc, a.trace, a.trace_calls, a.trace_last, a.trace_entry, a.repeat_tlbi)
     a.kc_out.write_bytes(kc)
     print(f"[EL1-ONLY] {counts['hvc']} + {counts['shim hvc']} HVC and {counts['sysreg']} register sites -> {a.kc_out}")
 
