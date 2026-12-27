@@ -19,9 +19,9 @@ template <class Bus> class ColdTest {
         for (unsigned i = 1u; i <= rounds; ++i) {
             MT6893_RADIO_LOG(bus_, "cold start %u of %u\n", i, rounds);
             survey_.begin();
-            bool ok = start_.start(files, false) && survey_.ask_capability() && take_address(files) &&
-                      send_settings(bus_, mcu_, files.data, kWorld) && survey_.scan();
-            ok = survey_.report() && ok;
+            bool ok = start_.start(files, false, Calibration::Observed) && survey_.ask_capability() &&
+                      take_address(files) && send_settings(bus_, mcu_, files.data, kWorld) && survey_.scan();
+            ok = survey_.report() && ok && start_.calibrated();
             const bool off = start_.stop();
             const mt6893_connsys::BusState s = mt6893_connsys::read_bus_state(bus_);
             MT6893_RADIO_LOG(bus_, "off: power %#x bus %#x %#x clock %#x\n", s.power, s.rx, s.tx, s.clock);
