@@ -91,6 +91,7 @@ inline constexpr uint8_t kLdoEnable = 0x40u;
 inline constexpr uint8_t kLdoControlBits = 0x70u; /* enable and operating mode */
 inline constexpr uint8_t kLdoIsOn = 0x04u;
 inline constexpr uint8_t kLdo3At3v3 = 0xD0u;
+inline constexpr uint8_t kLdo3At1v8 = 0x40u; /* as Linux sets it */
 
 inline constexpr uint8_t crc8(const uint8_t *data, size_t len) noexcept {
     uint32_t crc = 0u;
