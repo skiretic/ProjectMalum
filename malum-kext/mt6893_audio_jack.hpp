@@ -158,7 +158,7 @@ template <class Hw> class Watch {
     }
     template <uint32_t n> bool all(const CodecWrite (&list)[n]) noexcept {
         for (const CodecWrite &w : list)
-            if (!put(w)) return false;
+            if (hw_.ending() || !put(w)) return false;
         return true;
     }
     bool acknowledge() noexcept {
@@ -179,6 +179,7 @@ template <class Hw> class Watch {
 
     /* The first try is the short one. */
     void repair() noexcept {
+        if (hw_.ending()) return;
         const bool whole = repairs_++ != 0u || !ready_;
         const bool good = (!whole || all(kOff)) && acknowledge() && (!whole || all(kSetUp));
         if (whole) ready_ = is_ready();
