@@ -199,6 +199,20 @@ const char *prepare() noexcept {
     uint32_t top[kClusters];
     for (uint32_t core = 0u; core < CORES_MAX; ++core)
         if ((cores >> core & 1u) != 0u) g.clusters |= 1u << core_cluster(core);
+    if (!g.simulated) {
+        /* Linux told the firmware that a cluster is off once its last core had stopped. The loader takes that back, but only
+         * for a cluster that it was given a clock for (pack.py --mhz); the first core's was never off. */
+        const uint32_t on = static_cast<uint32_t>(g.page.rd64(8u * CH_CLUSTERS)) |
+                            1u << core_cluster(static_cast<uint32_t>(g.page.rd64(8u * CH_BOOT)) & 7u);
+        const uint32_t left = g.clusters & ~on;
+        for (uint32_t c = 0u; c < kClusters; ++c)
+            if ((left >> c & 1u) != 0u && g.table.mhz(c, g.sram.rd32(CLOCK_NOW(c)) & kSlowest) > kCalmMhz)
+                return "a cluster runs fast and is not announced to the firmware: nobody could slow it down";
+        if (left != 0u)
+            klog("[MT6893-CPU] clusters %#x are not announced to the firmware: they stay as they are\n",
+                 left);
+        g.clusters &= on;
+    }
     for (uint32_t c = 0u; c < kClusters; ++c) {
         /* The loader waited for the firmware to answer; a cluster whose mark is still there never got one. */
         if (!g.simulated && (g.clusters >> c & 1u) != 0u && g.sram.rd32(CLOCK_POWER(c)) != 0u)

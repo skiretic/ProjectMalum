@@ -105,6 +105,7 @@ void reset(uint32_t mask = 0xFFu) {
     put64(CORES_PA + 8u * CH_MAGIC, CORES_MAGIC);
     put64(CORES_PA + 8u * CH_MASK, mask);
     put64(CORES_PA + 8u * CH_CSRAM_PA, kSram);
+    put64(CORES_PA + 8u * CH_CLUSTERS, mask > 0xFu ? 6u : 0u); /* started by a small core */
     for (uint32_t i = 0; i < 5; ++i)
         g_regs[kSram + clk::kGuardAt[i]] = clk::kGuard[i];
     const uint32_t start[3] = {6u, 10u, 11u};
@@ -320,6 +321,10 @@ static void tables() {
     refused([] { g_regs[kSram + CLOCK_TABLE(0u)] = 177u << 16 | 2000u; });               /* above 1.1 V */
     refused([] { g_regs[kSram + CLOCK_POWER(1u)] = CLOCK_ON; });
     refused([] { put64(CORES_PA, 0u); });
+    refused([] { /* fast, and out of reach */
+                 put64(CORES_PA + 8u * CH_CLUSTERS, 2u);
+                 g_regs[kSram + CLOCK_NOW(2u)] = 8u;
+    });
     refused([] { put64(CORES_PA + 8u * CH_CSRAM_PA, 0u); });
     /* Off without the argument. */
     reset();
@@ -352,6 +357,13 @@ static void driver() {
     clk::start();
     run_thread([&] { return g_now_us < 40000000u; });
     CHECK(are(4u, 10u, 11u));
+
+    /* Eight cores, but the loader was given no clocks: it has not told the firmware that the big ones run. */
+    reset();
+    put64(CORES_PA + 8u * CH_CLUSTERS, 0u);
+    clk::start();
+    run_thread([&] { return g_now_us < 40000000u; });
+    CHECK(are(0u, 10u, 11u) && g_log.find("not announced") != std::string::npos);
 
     /* Rows that Linux left are not kept if they are fast. */
     reset();
