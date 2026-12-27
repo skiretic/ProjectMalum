@@ -377,12 +377,19 @@ def safety_warning(cpus: int, run_limit: int, extra_args: str) -> str | None:
             "off. Leave out --safety none (or malum_safety=0)")
 
 
-def check_ufs_build(kc: bytes) -> None:
-    """The internal storage holds the firmware: only a kernel whose UFS driver is the read-only one may go to the device."""
-    if b"[UFS] build with writes" in kc:
+UFS_BUILDS = {"read-only": b"[UFS] read-only build", "link-start": b"[UFS] link-start build, no data writes",
+              "userdata": b"[UFS] userdata build, writes only there", "writes": b"[UFS] build with writes"}
+
+
+def check_ufs_build(kc: bytes, wanted: str = "read-only") -> None:
+    """The internal storage holds the firmware: what a kernel's UFS driver can do there has to be what was asked for, and one
+    that writes anywhere is for QEMU only."""
+    if UFS_BUILDS["writes"] in kc:
         raise SystemExit("this kernel's UFS driver can write (build_mt6893_kext.py --ufs-writes): for QEMU only")
-    if b"[UFS] read-only build" not in kc:
-        raise SystemExit("this kernel does not say that its UFS driver is the read-only one")
+    found = [name for name, text in UFS_BUILDS.items() if text in kc]
+    if found != [wanted]:
+        raise SystemExit(f"this kernel's UFS driver is the {' and '.join(found) or 'unknown'} build, not the {wanted} one "
+                         "(--ufs-link-start or --ufs-userdata, here and for build_mt6893_kext.py)")
 
 
 def main() -> None:
@@ -405,6 +412,11 @@ def main() -> None:
                     "portrait, drawn straight to the panel, or a test pattern")
     ap.add_argument("--usb", type=Path, metavar="JSON",
                     help="usb.json of build_mt6893_kext.py: let macOS drive the USB port (not for QEMU)")
+    ap.add_argument("--ufs-userdata", action="store_true",
+                    help="take a kernel of build_mt6893_kext.py --ufs-userdata, whose UFS driver can WRITE to the userdata "
+                    "partition. It does so only with malum_ufs_write=GUID in --extra-args")
+    ap.add_argument("--ufs-link-start", action="store_true",
+                    help="mt6893: the kernel's UFS driver may start the link, which needs malum_ufs_cold=1 as well")
     ap.add_argument("--ufs-running", action="store_true", help="qemu-ufs: the loader brings up the link, as Linux would")
     ap.add_argument("--pad-test", action="store_true",
                     help="QEMU: feed gamepad, touchscreen and volume keys through the PL011 (tests/mt6893_pad_feed.py)")
@@ -492,7 +504,7 @@ def main() -> None:
     else:
         tc = unwrap_trustcache(blobs[0])
     if a.target == "mt6893":
-        check_ufs_build(kc)
+        check_ufs_build(kc, "link-start" if a.ufs_link_start else "userdata" if a.ufs_userdata else "read-only")
     rd = a.ramdisk.read_bytes() if a.ramdisk else b""
     if len(tc) > KC_PA - PHYS_BASE or KC_PA + parse_macho_vm_span(kc) > DT_PA:
         raise SystemExit("the trust cache or the kernelcache does not fit its place")

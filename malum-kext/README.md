@@ -333,12 +333,17 @@ power code and work together in one kext (`--wifi --bluetooth`).
 (`wifi_sim_*`): open, WPA2, WPA3 and hidden networks, and some that fail on purpose. Their password is `malum-simulated`, and the host
 behind them, 10.77.0.1, answers ARP, ping and DHCP. `mt6893_wifi_mac.hpp` lists what the driver for the real radio has to do.
 
-The UFS driver (`ufs_core.hpp`, `mt6893_ufs.cpp`) has only run in QEMU so far, never on the device. There the full macOS 27.3.1 starts from a
-UFS disk and writes to it. It is off unless `malum_ufs=1`. The internal storage also holds the machine's firmware, so:
+The UFS driver (`ufs_core.hpp`, `mt6893_ufs.cpp`) has read the device's unit on the link that Linux left and on one it started itself, and passed one short write test (19 MiB) in `userdata`. macOS itself has only run from UFS in QEMU so far: there the
+full macOS 27.3.1 starts from a UFS disk and writes to it. It is off unless `malum_ufs=1`. The internal storage also holds the machine's firmware, so:
 
 - `build_mt6893_kext.py` builds it read-only: `ufs_guard.hpp` then lets nothing pass but reads, and no boot-arg changes that. Only
-  `--ufs-writes`, for QEMU, builds a driver that can write or start a link, and `pack.py` refuses to put it into a device image.
-  The rest of this list, and the cold start below, describe that build.
+  `--ufs-writes`, for QEMU, builds a driver that can write, and `pack.py` refuses to put it into a device image.
+  The rest of this list describes that build. A third one can start the link, but not write; see below.
+- `--ufs-userdata` builds the only driver that can write and may go to the device, and `pack.py` takes it only with its own
+  `--ufs-userdata`. It writes to one partition of one known unit, Android's `userdata`, whose place is fixed in `ufs_userdata.hpp`: the
+  partition keeps its type there, because the unit's table must not change. The numbers are checked twice, against the table when the
+  driver starts, and for each request before the doorbell. A unit with any other table gets no disk. The last blocks of the
+  partition, less than 4 MiB, stay unused. It writes nothing without `malum_ufs_write`, and that partition's old content is lost.
 - Without another argument macOS sees the whole data unit, read-only. `malum_ufs_read` and `malum_ufs_write` show it only the disk nested
   in one partition, with the rules of the microSD driver above: same partition type, both GPTs valid and equal. No partition of
   a stock device has this type, so writing cannot be turned on by a boot-arg alone.
@@ -357,17 +362,20 @@ module that calls `ufshcd_hold()` once, which ends clock gating, and removes the
 `ufs_device_wlun`. The loader then waits for Linux's last requests before it copies the kernel, and turns the controller off if one does
 not end. The read-only build cannot start the link, so a fatal error ends the disk: all requests fail from then on.
 
-With `--ufs-writes` and `malum_ufs_cold=1` the driver starts the MT6893's link itself (`mt6893_ufs_power.hpp`), when Linux left none
+With `--ufs-link-start` (or `--ufs-userdata`, `--ufs-writes`) and `malum_ufs_cold=1` the driver starts the MT6893's link itself (`mt6893_ufs_power.hpp`), when Linux left none
 and after a fatal error or a lost link. It opens the clocks, wakes the M-PHY, resets device and host, starts the link and changes to
 high-speed gear 4 with two lanes. If a gear does not work it tries again with half of it, down to the slow mode of the link's startup.
-Open requests are then sent again. If written data had not been flushed, it is lost, and all later writes fail. **This has only run
-against a model in the host tests, never on the device**, and `pack.py` refuses this build for a device image.
+Open requests are then sent again, but after four restarts the driver gives up: every restart resets the device. If the link fails twice at
+one gear, the next restart uses half of it. If written data had not been flushed, it is lost, and all later writes fail. The start has run on the
+device, in the slow mode and in gear 4 with two lanes, each time at the first attempt; the restarts after an error have only run against a model in the host tests. What the registers hold before and after the resets, and with the link, is in the log. The `--ufs-link-start` build still cannot write data, flush the cache or change a
+setting: beyond reads its guard passes only the link commands and `fDeviceInit`, both only during a cold start. `pack.py` puts it into a
+device image only with its own `--ufs-link-start`.
 
 At a halt or restart the driver takes no new requests, waits up to 4 seconds for the open ones, has the device store its write cache (only if
 macOS may write) and stops the lists.
 
-`pack.py --target qemu-ufs` is for QEMU's `-device ufs`. `malum-boot/mt6893/ufs_test_disk.py` makes a disk for it and checks that
-nothing outside macOS's partition changed, `ufs_power_cut.py` makes from a log of QEMU's writes the disk that a power cut would leave.
+`pack.py --target qemu-ufs` is for QEMU's `-device ufs`. `malum-boot/mt6893/ufs_test_disk.py` makes a disk for it, with `--userdata` one with the size and
+table of the device's unit, and checks that nothing outside macOS's partition changed, `ufs_power_cut.py` makes from a log of QEMU's writes the disk that a power cut would leave.
 
 | Boot-arg | Default | What it does |
 |---|---|---|
@@ -419,10 +427,11 @@ nothing outside macOS's partition changed, `ufs_power_cut.py` makes from a log o
 | `malum_ufs` | `0` | `1` turns the UFS driver on. |
 | `malum_ufs_write` | — | The unique GUID of a partition of the UFS unit: macOS sees only the disk nested in it, and may write it. |
 | `malum_ufs_read` | — | The same disk, read-only. |
-| `malum_ufs_write_test` | — | As `malum_sd_write_test`, for the UFS unit: **overwrites** parts of a partition named `MALUM-SCRATCH`. |
+| `malum_ufs_write_test` | — | As `malum_sd_write_test`, for the UFS unit: **overwrites** parts of a partition named `MALUM-SCRATCH`, or in the `--ufs-userdata` build of `userdata`, unless its start looks like a disk of macOS. |
 | `malum_ufs_check` | — | `LBA:COUNT,...` in blocks of 4096 bytes: reads these ranges at the start and prints their CRC-32 and the speed. |
 | `malum_ufs_bench` | — | MiB to read from the start of the unit at several sizes and queue depths, to compare speeds. Writes nothing. |
-| `malum_ufs_cold` | `0` | `1` lets a `--ufs-writes` build start the link itself. The read-only build says that it does not, and stays off. |
+| `malum_ufs_cold` | `0` | `1` lets any but the read-only build start the link itself. The read-only build says that it does not, and stays off. |
 | `malum_ufs_gear` | `4` | The highest gear for that, `0` stays in the slow mode. |
+| `malum_ufs_log` | `0` | `1`: each line of the UFS driver is printed again with a number and a CRC-32, at once and three times later. A reset turns over bits in the memory that holds the console; `malum-boot/mt6893/ufs_lines.py LOG` finds the good copies and says if one is missing. |
 | `malum_ufs_irq` | `1` | `0` polls. An interrupt that goes missing three times in a row has the same effect. |
 | `rd` | — | With `rd=md...` the card is registered only after the root is found, as is any card without an APFS partition. |

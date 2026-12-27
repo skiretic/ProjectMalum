@@ -4,9 +4,12 @@
  * and the resets of the device and the host. No kernel dependencies; tests/mt6893_ufs_driver.cpp runs it against a model.
  * It has never run on the device.
  *
- * What stays as it is: the source of the UFS clock (the boot loader chose it), the supplies (always on), and the
- * firmware's copy of the M-PHY's calibration. Linux had the firmware make this copy, and the PHY may be forced into its
- * sleep now, so another copy would keep that state.
+ * What stays as it is: the source of the UFS clock (the boot loader chose it), and the supplies (always on).
+ *
+ * The firmware of this machine knows only some of the operations that Linux asks for. The ones for the SRAM's supply and
+ * for saving and restoring the M-PHY's settings return -2 and do nothing, and Linux ignores that. They are still called,
+ * as Linux does, so "the firmware refused" is expected for 0x20 and 0x100. The PHY must work with what its reset and
+ * wake_phy() leave. A refused reset of the device is different: without it the start is not safe, and ends.
  *
  * Io: rd(block, offset), wr(block, offset, value), firmware(operation, a, b) (the call to TF-A, 0 is success), now_us(),
  * pause(us), nap(ms), note(text, a, b). */
@@ -38,9 +41,10 @@ inline constexpr uint64_t kFwDeviceReset = 0x02u, /* the level of the device's r
     kFwRefClock = 0x08u,                          /* on or off, 0 before and 1 after */
     kFwSram = 0x20u, kFwPhy = 0x100u, kFwPhyRestore = 1u;
 
-template <class Io> void firmware_call(Io &io, uint64_t operation, uint64_t a, uint64_t b = 0u) noexcept {
+template <class Io> bool firmware_call(Io &io, uint64_t operation, uint64_t a, uint64_t b = 0u) noexcept {
     const uint64_t result = io.firmware(operation, a, b);
     if (result != 0u) io.note("the firmware refused (operation, result)", operation, result);
+    return result == 0u;
 }
 
 template <class Io> bool start_clocks(Io &io) noexcept {
@@ -75,26 +79,44 @@ template <class Io> bool start_ref_clock(Io &io) noexcept {
         return (io.rd(Block::Ufs, kRegRefClock) & both) == both;
     };
     if (running()) return true;
-    firmware_call(io, kFwRefClock, 1u, 0u);
+    (void)firmware_call(io, kFwRefClock, 1u, 0u);
     io.wr(Block::Ufs, kRegRefClock, kRefClockWanted);
     const uint64_t start = io.now_us();
     while (!running()) {
         if (io.now_us() - start > 3000u) {
-            firmware_call(io, kFwRefClock, 0u, 1u);
+            (void)firmware_call(io, kFwRefClock, 0u, 1u);
             io.note("the reference clock does not start", io.rd(Block::Ufs, kRegRefClock), 0u);
             return false;
         }
         io.pause(10u);
     }
     io.pause(32u);
-    firmware_call(io, kFwRefClock, 1u, 1u);
+    (void)firmware_call(io, kFwRefClock, 1u, 1u);
     return true;
+}
+
+/* What the registers around the link hold. The clocks have to run. */
+template <class Io> void show_state(Io &io, const char *when) noexcept {
+    const uint32_t enabled = io.rd(Block::Ufs, ufs::kRegHce);
+    io.note(when, enabled, io.rd(Block::Ufs, ufs::kRegHcs));
+    io.note("  clock, gates", io.rd(Block::Topckgen, kTopUfsMux), io.rd(Block::Infracfg, kInfraGates));
+    io.note("  interrupt status, vendor's control", io.rd(Block::Ufs, ufs::kRegIs),
+            io.rd(Block::Ufs, kRegControl));
+    uint32_t link = 0u;
+    if ((enabled & 1u) != 0u) {
+        io.wr(Block::Ufs, kRegDebugSelect, kDebugLink);
+        link = io.rd(Block::Ufs, kRegDebug);
+    }
+    io.note("  reference clock, link", io.rd(Block::Ufs, kRegRefClock), link);
+    io.note("  M-PHY PLL, clock recovery", io.rd(Block::Phy, 0x008Cu), io.rd(Block::Phy, 0xB044u));
+    io.note("  M-PHY squelch, receiver", io.rd(Block::Phy, 0xA0ACu), io.rd(Block::Phy, 0xA09Cu));
+    io.nap(50u); /* the console is written by another thread, and the next step may be the last */
 }
 
 /* From whatever Linux left to a host whose registers answer, with the controller off. */
 template <class Io> bool power_on(Io &io) noexcept {
     if (!start_clocks(io)) return false;
-    firmware_call(io, kFwSram, 1u);
+    (void)firmware_call(io, kFwSram, 1u); /* -2 here */
     io.wr(Block::Ufs, ufs::kRegIe, 0u);
     io.wr(Block::Ufs, ufs::kRegHce, 0u);
     const uint64_t start = io.now_us();
@@ -110,9 +132,11 @@ template <class Io> bool power_on(Io &io) noexcept {
 template <class Io> bool reset_all(Io &io) noexcept {
     const auto assert_reset = [&](const Reset &r) { io.wr(Block::Infracfg, r.assert_at, r.bit); };
     const auto release = [&](const Reset &r) { io.wr(Block::Infracfg, r.assert_at + 4u, r.bit); };
-    firmware_call(io, kFwDeviceReset, 0u);
+    show_state(io, "before the resets (enable, status)");
+    if (!firmware_call(io, kFwDeviceReset, 0u)) return false;
     io.pause(20u); /* it needs 1 us */
-    firmware_call(io, kFwDeviceReset, 1u);
+    if (!firmware_call(io, kFwDeviceReset, 1u)) return false;
+    io.note("the firmware accepted the device's reset (results)", 0u, 0u);
     io.nap(15u);
     assert_reset(kResetHci);
     assert_reset(kResetCrypto);
@@ -123,12 +147,13 @@ template <class Io> bool reset_all(Io &io) noexcept {
     release(kResetCrypto);
     release(kResetHci);
     release(kResetPhy);
-    firmware_call(io, kFwPhy, kFwPhyRestore);
-    wake_phy(io); /* in case the copy was made while the PHY was forced to sleep */
+    (void)firmware_call(io, kFwPhy, kFwPhyRestore); /* -2 here */
+    wake_phy(io);                                   /* in case the reset leaves a signal forced */
     if (!start_ref_clock(io)) return false;
     io.wr(Block::Ufs, ufs::kRegAhit, 0u);
     /* Without it the host can hang while it is enabled. */
     io.wr(Block::Ufs, kRegControl, io.rd(Block::Ufs, kRegControl) | kControlEarlyClockGating);
+    show_state(io, "after the resets (enable, status)");
     return true;
 }
 

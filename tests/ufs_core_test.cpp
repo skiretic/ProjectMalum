@@ -44,6 +44,7 @@ struct TestHost {
     uint32_t gear() { return 0; }
     template <class L> bool before_link(L &) { return true; }
     template <class L> void after_link(L &) {}
+    void show(const char *) {}
     void note(const char *t, uint64_t a, uint64_t b) {
         g_log += std::string(t) + " " + std::to_string(a) + " " + std::to_string(b) + "\n";
     }
@@ -561,6 +562,7 @@ static void storm(uint64_t seed) {
     };
     for (int step = 0; step < 6000; ++step) {
         r.m.latency = static_cast<uint32_t>(rnd() % 200 + 1);
+        r.c.resets = 0; /* else it would give up after a few */
         const uint32_t at = static_cast<uint32_t>(rnd() % 1000), n = static_cast<uint32_t>(rnd() % 20 + 1);
         const uint32_t kind = static_cast<uint32_t>(rnd() % 20);
         if (kind == 0) {
