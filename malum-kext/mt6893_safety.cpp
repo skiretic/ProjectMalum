@@ -13,7 +13,8 @@
  * because it could charge beyond the battery's limit.
  *
  * Boot-args: malum_safety=0 leaves only the fan at full speed and the amplifiers off, malum_safety=2 never powers off.
- * malum_safety_c=95 and malum_safety_mv=3500 change the two limits. malum_safety_sim=N pretends a fault, 20 seconds
+ * malum_safety_c=95 and malum_safety_mv=3500 change the two limits, malum_safety_log=10 logs the
+ * temperatures every 10 seconds for the whole run. malum_safety_sim=N pretends a fault, 20 seconds
  * after the start: 1 a hot chip, 2 an empty battery, 3 no temperature sensors, 4 no battery voltage, 5 a hot chip and an
  * orderly stop that hangs, 6 the thread stops, 7 a chip that heats by 50 C a second while the clocks are up, 8 no more
  * readings of the chip, 9 a chip that heats as fast whatever is asked for, 10 one reading of 125 C every second, 11 like 9 up
@@ -81,7 +82,7 @@ struct State {
     bool amplifiers_done;
     int32_t charger2; /* -1: no answer, -2: not asked yet */
     uint32_t charge_start, charge_now;
-    int32_t cpu_mc[kCpuSensors];
+    int32_t cpu_mc[kCpuSensors], gpu_mc[2];
     Reading last;
     uint32_t reading; /* atomic: somebody uses `last` */
     uint64_t start_us;
@@ -328,9 +329,12 @@ Sample measure(uint32_t now, bool up, bool fast, bool slow) noexcept {
         compare_with_linux(mc, s);
         for (uint32_t i = 0u; i < kCpuSensors; ++i)
             g.cpu_mc[i] = mc[i];
+        g.gpu_mc[0] = mc[kGpuSensors];
+        g.gpu_mc[1] = mc[kGpuSensors + 1u];
         s.soc_exact = g.linux_values.golden != 0u && !g.suspect;
         s.second_charger_on = g.charger2 > 0;
     } else {
+        g.gpu_mc[0] = g.gpu_mc[1] = kUnknownMc;
         s.soc_ok = s.soc_exact = true;
         s.board_ok = s.mv_ok = s.ma_ok = slow;
         s.soc_mc = 45000;
@@ -396,11 +400,12 @@ void hold_watchdog(uint32_t seconds) noexcept {
 }
 
 void print(const Sample &s, const Decision &d, uint32_t seconds) noexcept {
-    klog("[MT6893-SAFETY] t=%u s: chip %s%d (sensors %#x), board %d, fan %u/255%s\n", seconds,
+    klog("[MT6893-SAFETY] t=%u s: chip %s%d (sensors %#x), GPU %d %d, board %d, fan %u/255%s\n", seconds,
          !s.soc_ok     ? "? "
          : s.soc_exact ? ""
                        : "at most ",
-         s.soc_ok ? s.soc_mc : 0, g.sensors_on, s.board_ok ? s.board_mc : -1,
+         s.soc_ok ? s.soc_mc : 0, g.sensors_on, g.gpu_mc[0] != kUnknownMc ? g.gpu_mc[0] : -1,
+         g.gpu_mc[1] != kUnknownMc ? g.gpu_mc[1] : -1, s.board_ok ? s.board_mc : -1,
          d.duty < g.fan_max ? d.duty : g.fan_max, d.fan_forced ? " (sensors)" : "");
     klog("[MT6893-SAFETY] t=%u s: battery %d mV, average %d, %s%d mA, about %u %%, %d uAh since the start\n",
          seconds, s.mv_ok ? s.mv : -1, d.average_mv, s.ma_ok ? "" : "? ", s.ma,
@@ -438,6 +443,8 @@ void watch(void *) {
                   g.fan_start);
     const uint64_t start = now_usec();
     __atomic_store_n(&g.start_us, start, __ATOMIC_RELEASE);
+    const uint32_t log_s = argument("malum_safety_log", 0u);
+    const uint32_t log_every = log_s == 0u || log_s > 60u ? kLogEveryMs : 1000u * log_s;
     uint32_t log_at = 0u, bus_at = 0u, bus_every = kBusEveryMs, slow_at = 0u;
     Sample known; /* with the last board and battery */
     bool forced = false, soon = false;
@@ -487,7 +494,7 @@ void watch(void *) {
         if (clocks && !clocks->check(now_usec())) clocks_up(false);
         if (now >= log_at || d.fan_forced != forced || d.stop != reported) {
             print(s, d, now / 1000u);
-            if (now >= log_at) log_at = now < 60000u ? now + 10000u : now + kLogEveryMs;
+            if (now >= log_at) log_at = now + (now < 60000u && log_every > 10000u ? 10000u : log_every);
         }
         forced = d.fan_forced;
         if (d.stop != Stop::None) {
