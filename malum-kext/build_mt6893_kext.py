@@ -182,6 +182,13 @@ HOOKED_BODIES = {
     "kpi_AppleVirtualPlatformPCIEInterruptResolver_resolve_body":
         "__ZN41AppleVirtualPlatformPCIEInterruptResolver19resolvePCIInterruptEP9IOServicejjPj",
 }
+# Where IOSurface::parse_properties stores the cache mode that a program asked for. mt6893_accel.cpp takes its place.
+PARSE_SURFACE = "__ZN9IOSurface16parse_propertiesEP12OSDictionary"
+CACHE_MODE_HOOK = "mt6893_iosurface_cache_mode"
+CACHE_MODE_STORE = (0x12180D08,  # and w8, w8, #0xf00
+                    0x7128011F,  # cmp w8, #0xa00
+                    0x1A9F3109,  # csel w9, w8, wzr, lo
+                    0xB9009E69)  # str w9, [x19, #156]
 TRACE_RING_BYTES = 0x4000  # el1_only.py TRACE_RING_VA = KEXT_RW_VA, pack.py TRACE_SIZE
 # malum_el1_shim.c TRAP_ABI_*, in the first words of the ring: magic, no census function, flags, no FlagM table. The flag
 # lets the shim rewrite libcorecrypto's pages like any others, instead of emulating their instructions every time. That
@@ -255,8 +262,10 @@ def build(out: Path, kc_ref: Path | None, *, parts: tuple[str, ...] = (),
     if kc_ref:
         ref = kc_ref.read_bytes()
         unexported = find_unexported(ref) | find_rt_limits(ref)
+        unexported["kpi_IOSurface_cache_mode_stored"] = find_cache_mode_store(ref, ref_symbols) + 4
     else:
         unexported = {f[0]: f[3] for f in FOUND_BY_STRINGS} | {n: 0xFFFFFE00071F3000 + 4 * i for i, n in enumerate(RT_LIMITS)}
+        unexported["kpi_IOSurface_cache_mode_stored"] = 0xFFFFFE00071F4000
     text += "".join(f"PROVIDE({name} = {va:#x});\n" for name, va in unexported.items())
     if "wifi" in parts or "sim_wifi" in parts:
         text += "".join(f"PROVIDE({name} = {ref_symbols[symbol] if kc_ref else 0xFFFFFE00071F2000 + 0x100 * i:#x});\n"
@@ -264,7 +273,8 @@ def build(out: Path, kc_ref: Path | None, *, parts: tuple[str, ...] = (),
     script.write_text(text.replace("ENTRY(malum_pi5_before_find_bsd_root)", f"ENTRY({ENTRY})"))
     elf = out / "mt6893_kext.elf"
     subprocess.run(["ld.lld", "-T", str(script), "--gc-sections", "-z", "max-page-size=16384", "-u", ENTRY, "-u", MSI_FRAME, "-u", HALT_HOOK,
-                    "-u", VALIDATE_HOOK, *(("-u", VMM_HOOK) if BT_PORT_PARTS & set(parts) else ()), *objs, "-o", str(elf)], check=True)
+                    "-u", VALIDATE_HOOK, "-u", CACHE_MODE_HOOK, *(("-u", VMM_HOOK) if BT_PORT_PARTS & set(parts) else ()),
+                    *objs, "-o", str(elf)], check=True)
 
     def section(name: str) -> bytes:
         raw = out / f"mt6893_kext{name}.bin"
@@ -315,6 +325,23 @@ def check_fields(ref: bytes, ref_symbols: dict[str, int], uses: tuple[tuple[str,
         end = starts[bisect.bisect_right(starts, at)]
         if struct.pack("<I", insn) not in [ref[i:i + 4] for i in range(at - VIRT_BASE, end - VIRT_BASE, 4)]:
             raise RuntimeError(f"{symbol} has no {what}")
+
+
+def find_cache_mode_store(ref: bytes, ref_symbols: dict[str, int]) -> int:
+    at = ref_symbols[PARSE_SURFACE] - VIRT_BASE
+    end = min(va for va in ref_symbols.values() if va - VIRT_BASE > at) - VIRT_BASE
+    pattern = struct.pack("<4I", *CACHE_MODE_STORE)
+    if ref.count(pattern, at, end) != 1:
+        raise RuntimeError(f"{PARSE_SURFACE} does not store the cache mode in the known way")
+    return ref.index(pattern, at, end) + 12 + VIRT_BASE
+
+
+def patch_cache_mode(kc: bytearray, ref: bytes, ref_symbols: dict[str, int], syms: dict[str, int]) -> int:
+    site = find_cache_mode_store(ref, ref_symbols)
+    if apple_usb_patches.u32(kc, site) != CACHE_MODE_STORE[-1]:
+        raise RuntimeError(f"unexpected instruction at {site:#x}")
+    struct.pack_into("<I", kc, site - VIRT_BASE, apple_usb_patches.enc_b(site, syms[CACHE_MODE_HOOK]))
+    return site
 
 
 def start_hid_early(kc: bytearray) -> int:
@@ -418,6 +445,7 @@ def main(argv: list[str] | None = None) -> None:
         raise RuntimeError(f"halt_all_cpus is not the shim's: {halt_va} instead of {syms['kpi_halt_all_cpus']:#x}")
     print(f"[MT6893-KEXT] halt and restart stop the devices first: {halt_va:#x}")
     print(f"[MT6893-KEXT] {patch_usb(kc, args.kc_ref.read_bytes(), ref_symbols, syms)} changes to Apple's USB stack")
+    print(f"[MT6893-KEXT] cache mode of IOSurfaces: {patch_cache_mode(kc, args.kc_ref.read_bytes(), ref_symbols, syms):#x}")
     if BT_PORT_PARTS & set(parts):
         print(f"[MT6893-KEXT] bluetoothd sees no virtual machine: {hook_vmm(kc, args.kc_ref.read_bytes(), ref_symbols, syms):#x}")
     if args.early_usb_hid:
