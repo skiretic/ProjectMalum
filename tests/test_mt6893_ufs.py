@@ -12,6 +12,8 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from test_mt6893_kext import KEXT, TestMt6893Kext, mt, pack  # noqa: E402
 
+OBJDUMP = "llvm-objdump"
+
 
 class TestUfs(unittest.TestCase):
     run_cpp = TestMt6893Kext.run_cpp
@@ -43,6 +45,11 @@ class TestUfs(unittest.TestCase):
                     self.assertRaises(SystemExit, pack.check_ufs_build, ro)
                 else:
                     pack.check_ufs_build(ro)
+                objects = list(Path(td).rglob("mt6893_ufs*.o"))
+                self.assertTrue(objects)
+                code = "".join(subprocess.run([OBJDUMP, "-d", str(o)], check=True, capture_output=True, text=True).stdout
+                               for o in objects)
+                self.assertEqual("smc\t#" in code, bool(options), "firmware calls only in the QEMU build")
         for kernel in (b"", b"".join(marks.values())):
             self.assertRaises(SystemExit, pack.check_ufs_build, kernel)
 

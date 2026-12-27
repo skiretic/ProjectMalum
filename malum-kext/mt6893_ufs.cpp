@@ -11,7 +11,9 @@
  *
  * Boot-args: malum_ufs=1 turns the driver on. malum_ufs_irq=0 polls. malum_ufs_check=LBA:COUNT,... (blocks of the unit)
  * reads these ranges and prints their CRC-32. malum_ufs_bench=MIB measures reads. malum_ufs_write_test=N writes a pattern
- * into a partition named MALUM-SCRATCH and shows macOS no disk.
+ * into a partition named MALUM-SCRATCH and shows macOS no disk. malum_ufs_cold=1 lets the driver start the MT6893's link
+ * itself (mt6893_ufs_power.hpp), when Linux left none and after a fatal error; malum_ufs_gear=N limits its gear, 0 is slow.
+ * Not in the read-only build.
  *
  * g.lock guards the core and the requests' states. Callers submit and return; one thread, the collector, is woken by the
  * interrupt, takes what is finished and calls the completions without the lock. A completion may start the next request
@@ -24,11 +26,10 @@
 #include "irq_kernel.hpp"
 #include "malum_platform.hpp"
 #include "mt6893_msdc_proto.hpp"
-#include "mt6893_ufs_host.hpp"
+#include "mt6893_ufs_kernel.hpp"
 #include "mt6893_usb_proto.hpp"
 #include "request_memory.hpp"
 #include "storage_props.hpp"
-#include "ufs_core.hpp"
 #include "ufs_window.hpp"
 #include "vma2_kpi.hpp"
 
@@ -48,24 +49,6 @@ constexpr uint32_t kBounces = 2u;
 constexpr uint32_t kMaxBlocks = kMaxRequestBytes / kBlockBytes;
 constexpr uint32_t kNapUs = 10000u, kPollNapUs = 100u, kIdleNapUs = 1000000u, kMaxMissed = 3u;
 constexpr uint32_t kStorageForceUnitAccess = 1u; /* kIOStorageOptionForceUnitAccess */
-
-struct KernelHost {
-    MmioRegion regs;
-    bool
-        restart; /* only a generic controller: the MT6893 would need its clocks, PHY and resets set up again */
-
-    uint32_t rd(uint32_t off) const noexcept { return regs.rd32(off); }
-    void wr(uint32_t off, uint32_t v) const noexcept { regs.wr32(off, v); }
-    uint64_t now_us() const noexcept { return now_usec(); }
-    void pause(uint32_t us) const noexcept { udelay(us); }
-    void nap(uint32_t ms) const noexcept { kpi_IOSleep(ms); }
-    void sync() const noexcept { platform::dsb_sy(); }
-    bool is_ram(uint64_t phys, uint64_t bytes) const noexcept { return mt6893_usb::dma_in_ram(phys, bytes); }
-    bool can_restart() const noexcept { return restart; }
-    void note(const char *text, uint64_t a, uint64_t b) const noexcept {
-        klog("[UFS] %s: %#llx %#llx\n", text, a, b);
-    }
-};
 
 struct Extent {
     uint64_t phys;
@@ -878,31 +861,6 @@ bool read_node(uint64_t &phys, uint64_t &bytes, bool &generic) noexcept {
     return ok;
 }
 
-/* Before the first access to the UFS block itself. */
-bool mt6893_ready() noexcept {
-    MmioRegion top, infra;
-    if (!top.map(kTopckgenPhys, 0x1000u) || !infra.map(kInfracfgPhys, 0x1000u)) return false;
-    const uint32_t mux = top.rd32(kTopUfsMux), gates = infra.rd32(kInfraGates);
-    klog("[UFS] from Linux: clock %#x, gates %#x\n", mux, gates);
-    if (const char *why = clocks_off(mux, gates)) {
-        klog("[UFS] off: %s. Linux has to keep the link up (malum-kext/README.md)\n", why);
-        return false;
-    }
-    const KernelHost &h = g.core.host;
-    h.wr(kRegDebugSelect, kDebugLink);
-    const uint32_t hce = h.rd(kRegHce), hcs = h.rd(kRegHcs), clock = h.rd(kRegRefClock),
-                   debug = h.rd(kRegDebug);
-    klog("[UFS] from Linux: enable %#x, status %#x, reference clock %#x, link %#x, doorbell %#x, "
-         "auto-hibernate %#x\n",
-         hce, hcs, clock, debug, h.rd(kRegTrlDoorbell), h.rd(kRegAhit));
-    if (const char *why = link_unusable(hce, hcs, clock, debug)) {
-        klog("[UFS] off: %s\n", why);
-        return false;
-    }
-    if (h.rd(kRegAhit) != 0u) h.wr(kRegAhit, 0u);
-    return true;
-}
-
 /* Vendor, product and revision without the blanks that fill them up. */
 void take_names(const uint8_t *inquiry) noexcept {
     const auto take = [&](char *out, uint32_t from, uint32_t len) {
@@ -972,10 +930,24 @@ bool register_service() noexcept {
         klog("[UFS] out of memory\n");
         return false;
     }
-    g.core.host.restart = generic && !kReadOnlyBuild; /* a cold start sets a flag */
+    KernelHost &host = g.core.host;
+    const bool cold = generic || boot_flag("malum_ufs_cold", false);
+    host.generic = generic;
+    host.restart = cold_start_allowed(cold);
+    int gear = static_cast<int>(kMaxGear);
+    if (kpi_PE_parse_boot_argn("malum_ufs_gear", &gear, sizeof(gear)) && (gear < 0 || gear > 4)) gear = 0;
+    host.max_gear = static_cast<uint32_t>(gear);
     klog(kReadOnlyBuild ? "[UFS] read-only build\n"
                         : "[UFS] build with writes\n"); /* pack.py looks for the texts */
-    if (!generic && !mt6893_ready()) return false;
+    if (cold && !host.restart) klog("[UFS] this build does not start a link\n");
+    if (!generic && !host.link_from_linux()) {
+        if (!host.restart) return false;
+        klog("[UFS] starting the link anew\n");
+        if (!host.power_on()) {
+            klog("[UFS] no disk: the UFS host does not wake up\n");
+            return false;
+        }
+    }
     if (!start_unit()) return false;
     check_ranges();
     bench();

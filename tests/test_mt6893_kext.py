@@ -91,6 +91,10 @@ class TestMt6893Kext(unittest.TestCase):
 
     def test_kext_code_is_checked(self) -> None:
         nop = struct.pack("<I", 0xD503201F)
+        mt.check_instructions(struct.pack("<I", 0xD4000003), firmware_calls=True)  # smc #0, no other call
+        for insn in (0xD4000002, 0xD4000023):
+            with self.assertRaises(RuntimeError):
+                mt.check_instructions(struct.pack("<I", insn), firmware_calls=True)
         mt.check_instructions(nop * 4 + struct.pack("<I", 0xD53BE040))  # mrs x0, cntvct_el0
         for insn in (0xD4000002, 0xD4000003, 0xD5381100 | 0xB000, 0xD518F000):  # hvc, smc, CRn 11, CRn 15
             with self.assertRaises(RuntimeError):

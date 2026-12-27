@@ -10,6 +10,7 @@
 #include <sstream>
 
 #include "ufs_gpt.hpp"
+#include "mt6893_ufs_chip.hpp"
 #include "ufs_model.hpp"
 #include "vma2_kpi.hpp"
 
@@ -28,6 +29,7 @@ using ufsmodel::kBlock;
 namespace world {
 constexpr uint64_t kUfs = 0x10000000ULL;
 ufsmodel::Model *ufs;
+ufsmodel::Chip *chip; /* everything around it; null: only what a takeover looks at */
 std::vector<uint8_t> cpu,
     clean; /* the CPU's view, and what each line held when both sides were last the same */
 size_t used;
@@ -40,6 +42,7 @@ malum::IOInterruptHandlerFn handler;
 std::function<void()> collector_round;
 
 uint32_t read(uint64_t pa) {
+    if (chip) return chip->read(pa);
     if (pa == 0x100000D0ULL && !generic) return top_mux;
     if (pa == 0x100010ACULL && !generic) return infra_gates;
     if (pa >= 0x0C000000ULL && pa < 0x0C010000ULL && !generic) return 1; /* the interrupt's route */
@@ -56,6 +59,7 @@ uint32_t read(uint64_t pa) {
 uint64_t evictions; /* not 0: before each register write some lines are written back */
 void evict(uint64_t seed, uint32_t one_in = 4);
 void write(uint64_t pa, uint32_t v) {
+    if (chip) return chip->write(pa, v);
     if (!generic && pa >= 0x0C000000ULL && pa < 0x0C010000ULL) return; /* the interrupt's route */
     const uint64_t base = generic ? kUfs : 0x11270000ULL;
     if (pa < base || pa >= base + 0x2300) {
@@ -100,6 +104,14 @@ struct FakeMmio {
 inline void test_cache_clean(void *va, size_t len) noexcept {
     world::cache_clean(va, len);
 }
+inline void test_delay(uint32_t us) noexcept {
+    world::ufs->now += us;
+}
+inline uint64_t test_firmware(uint64_t service, uint64_t op, uint64_t a, uint64_t b) noexcept {
+    if (world::chip) return world::chip->firmware(service, op, a, b);
+    CHECK(!"a firmware call");
+    return ~0ULL;
+}
 inline uint32_t test_attribute(const void *va) noexcept {
     const auto *p = static_cast<const uint8_t *>(va), *ram = world::ufs->ram.get();
     return p >= ram && p < ram + ufsmodel::Model::kRamBytes ? 0x44u : 0xFFu;
@@ -137,6 +149,7 @@ struct IOMemoryDescriptor {
 };
 } // namespace malum
 #define MmioRegion FakeMmio
+#define udelay test_delay
 #define cpu_cache_clean_inv test_cache_clean
 #define memory_attribute test_attribute
 #define MALUM_HOST_TEST 0x84448004u
@@ -438,6 +451,7 @@ struct Rig {
     ufsmodel::Model m;
     explicit Rig(const std::string &name = "macOS") {
         world::ufs = &m;
+        world::chip = nullptr;
         world::cpu.assign(ufsmodel::Model::kRamBytes, 0);
         world::clean = world::cpu;
         world::used = 0;
@@ -610,21 +624,6 @@ bool shows(Rig &r, const IOMemoryDescriptor &m, uint64_t lba) {
     }
 }
 
-/* Whatever the caches still hold of the lists' memory must not come back over them. */
-[[maybe_unused]] void old_lines() {
-    for (const bool combined : {true, false})
-        for (uint64_t seed = 1; seed <= 20; ++seed) {
-            Rig r;
-            world::combined = combined;
-            world::evictions = seed << 32;
-            CHECK(r.start("") && drv::g.lists.uncached_va != 0);
-            IOMemoryDescriptor in{nullptr, {{kBuffers, 8192}}, kIODirectionIn};
-            CHECK(whole(in, 77, 2) == 0 && shows(r, in, 77));
-            world::evictions = 0;
-            r.clean();
-        }
-}
-
 /* The MT6893: what Linux left decides whether anything is touched. */
 void device() {
     const auto check = [](auto change, const char *text) {
@@ -652,6 +651,231 @@ void device() {
         CHECK(whole(in, 5, 1) == kIOReturnIOError && r.m.hce == 0 && whole(in, 5, 1) == kIOReturnIOError);
         CHECK(r.m.starts == 0);
     }
+}
+
+/* The same with everything around the controller, and allowed to start the link. */
+struct ChipRig : Rig {
+    ufsmodel::Chip chip{m};
+    ChipRig() {
+        world::generic = false;
+        world::chip = &chip;
+    }
+    ~ChipRig() { world::chip = nullptr; }
+    bool reads(uint64_t block, uint64_t offset = 0) {
+        IOMemoryDescriptor in{nullptr, {{kBuffers, 8192}}, kIODirectionIn};
+        return whole(in, block, 2) == 0 && shows(*this, in, offset + block);
+    }
+};
+const std::string kCold = " malum_ufs_cold=1";
+
+/* Whatever the caches still hold of the lists' memory must not come back over them. */
+[[maybe_unused]] void old_lines() {
+    for (const bool combined : {true, false})
+        for (uint64_t seed = 1; seed <= 20; ++seed) {
+            Rig r;
+            world::combined = combined;
+            world::evictions = seed << 32;
+            CHECK(r.start("") && drv::g.lists.uncached_va != 0);
+            IOMemoryDescriptor in{nullptr, {{kBuffers, 8192}}, kIODirectionIn};
+            CHECK(whole(in, 77, 2) == 0 && shows(r, in, 77));
+            world::evictions = 0;
+            r.clean();
+        }
+}
+
+/* Every state that Linux may leave without a usable link. */
+const std::vector<std::function<void(ufsmodel::Chip &)>> kNoLink = {
+    [](auto &c) { c.after_shutdown(); }, [](auto &c) { c.mux |= 1u << 23; },
+    [](auto &c) { c.gates = 1u << 13; }, [](auto &c) { c.hibernating = true; },
+    [](auto &c) { c.ref = 0; },          [](auto &c) { c.m.hce = 0, c.m.link = false; },
+    [](auto &c) { c.m.link = false; },
+};
+
+[[maybe_unused]] void cold_start() {
+    for (const auto &change : kNoLink) {
+        ChipRig r;
+        change(r.chip);
+        CHECK(r.start(kCold) && r.m.starts == 1 && r.m.gear_changes == 1 && logged("gear 4/4, lanes 2/2"));
+        CHECK(r.reads(77) && r.reads(65534) && r.m.attr[0xD0A6] == 0xD && r.m.attr[0xD0A1] == 0);
+        r.clean();
+        ChipRig q; /* not asked for */
+        change(q.chip);
+        CHECK(!q.start("") && q.m.starts == 0 && q.chip.changes == 0);
+        q.clean();
+    }
+    { /* a link that can be used is kept */
+        ChipRig r;
+        CHECK(r.start(kCold) && r.m.starts == 0 && r.chip.changes == 0 && r.reads(5));
+        r.clean();
+    }
+    for (int gear = 0; gear <= 5; ++gear) {
+        ChipRig r;
+        r.chip.after_shutdown();
+        CHECK(r.start(kCold + " malum_ufs_gear=" + std::to_string(gear)) && r.reads(5));
+        const uint32_t want = gear == 5 ? 0 : static_cast<uint32_t>(gear);
+        CHECK(r.m.gear_changes == (want ? 1 : 0) && (!want || r.m.attr[0x1583] == want));
+        r.clean();
+    }
+    for (uint32_t good : {3u, 2u, 1u, 0u}) { /* the highest gear does not work */
+        ChipRig r;
+        r.chip.after_shutdown();
+        r.m.good_gear = good;
+        CHECK(r.start(kCold) && r.reads(5) && r.m.starts == (good >= 2 ? 2u : good ? 3u : 4u));
+        r.clean();
+    }
+    { /* an older UniPro version has no adapt */
+        ChipRig r;
+        r.chip.after_shutdown();
+        r.m.version = 4;
+        CHECK(r.start(kCold) && r.reads(5));
+        r.clean();
+    }
+    { /* a change of gear that is refused leaves a slow link, which still answers */
+        ChipRig r;
+        r.chip.after_shutdown();
+        r.m.agreed_gear = 2;
+        CHECK(r.start(kCold) && r.reads(5) && r.m.starts == 2 && r.m.attr[0x1583] == 2);
+        r.clean();
+    }
+    {
+        ChipRig r;
+        r.chip.after_shutdown();
+        r.chip.copy_asleep = r.chip.forgets_ref = true;
+        CHECK(r.start(kCold) && r.reads(5));
+        r.clean();
+    }
+    { /* the link needs a few tries */
+        ChipRig r;
+        r.chip.after_shutdown();
+        r.m.bad_links = 3;
+        CHECK(r.start(kCold) && r.m.starts == 4 && r.reads(5));
+        r.clean();
+    }
+    { /* or never comes up */
+        ChipRig r;
+        r.chip.after_shutdown();
+        r.m.no_link = true;
+        CHECK(!r.start(kCold) && logged("the link does not start") && r.m.starts == 4 && r.m.hce == 0);
+        r.clean();
+    }
+    {
+        ChipRig r;
+        r.chip.after_shutdown();
+        r.chip.no_ref = true;
+        CHECK(!r.start(kCold) && r.m.starts == 0 && r.chip.ref_off_calls == 1);
+        r.clean();
+    }
+    { /* the clock does not start: nothing behind it is touched */
+        ChipRig r;
+        r.chip.after_shutdown();
+        r.chip.gates_stuck = true;
+        CHECK(!r.start(kCold) && r.m.starts == 0 && r.chip.calls == 0);
+        r.clean();
+    }
+}
+
+/* The link is lost, or the controller stops, while requests are open. */
+[[maybe_unused]] void link_restart() {
+    for (const bool taken_over : {true, false})
+        for (const Fault f : {Fault::Fatal, Fault::LinkLost, Fault::PaInit}) {
+            ChipRig r;
+            if (!taken_over) r.chip.after_shutdown();
+            r.window();
+            CHECK(r.start(kWrite + kCold));
+            const uint32_t before = r.m.starts;
+            IOMemoryDescriptor out{nullptr, {{kBuffers + 0x10000, 8192}}, kIODirectionOut};
+            std::memset(out.byte(0), 0x5A, 8192);
+            CHECK(whole(out, 100, 2) == 0 && flush() == 0);
+            /* Five writes at once; the first one meets the fault, and none of the others is answered. All were flushed
+             * before, so nothing is lost, and the writes go on. */
+            bool once = true;
+            r.m.fault = [&](const uint8_t *u) {
+                if (u[0] != 1 || u[16] != 0x2A || r.m.starts != before) return Fault::None;
+                return std::exchange(once, false) ? f : Fault::Drop;
+            };
+            std::vector<IOMemoryDescriptor> d;
+            for (uint64_t i = 0; i < 5; ++i)
+                d.push_back({nullptr, {{kBuffers + 0x20000 + i * 8192, 8192}}, kIODirectionOut});
+            Result done[5];
+            for (uint64_t i = 0; i < 5; ++i) {
+                std::memset(d[i].byte(0), static_cast<int>(i + 1), 8192);
+                CHECK(request(d[i], 200 + 10 * i, 2, done[i]) == 0);
+            }
+            for (uint64_t i = 0; i < 5; ++i) {
+                pump(done[i]);
+                CHECK(done[i].calls == 1 && done[i].status == 0 && shows(r, d[i], kFirst + 200 + 10 * i));
+            }
+            CHECK(r.m.starts == before + 1 && drv::g.core.resets == 1 && !drv::g.core.writes_lost);
+            CHECK(logged("the link was started again") && r.m.attr[0x1583] == 4 && flush() == 0);
+            CHECK(r.reads(100, kFirst) && *out.byte(0) == 0x5A && r.reads(200, kFirst));
+            /* Now with a write that was not flushed: it is gone, and macOS must hear of it. Reads go on. */
+            CHECK(whole(out, 300, 2) == 0);
+            once = true;
+            r.m.fault = [&](const uint8_t *u) {
+                return u[0] == 1 && u[16] == 0x28 && std::exchange(once, false) ? f : Fault::None;
+            };
+            CHECK(r.reads(100, kFirst) && drv::g.core.resets == 2 && drv::g.core.writes_lost);
+            CHECK(flush() == kIOReturnIOError && whole(out, 300, 2) == kIOReturnIOError);
+            r.clean();
+        }
+    { /* it does not come back: requests end with an error, and the controller is off */
+        ChipRig r;
+        CHECK(r.start(kCold));
+        r.m.no_link = true;
+        r.m.fault = [](const uint8_t *u) { return u[16] == 0x28 ? Fault::LinkLost : Fault::None; };
+        IOMemoryDescriptor in{nullptr, {{kBuffers, 4096}}, kIODirectionIn};
+        CHECK(whole(in, 5, 1) == kIOReturnIOError && whole(in, 5, 1) == kIOReturnIOError);
+        CHECK(drv::g.core.dead && !drv::g.core.stuck && r.m.hce == 0);
+        r.clean();
+    }
+    { /* without the boot-arg the link that Linux left is the only one */
+        ChipRig r;
+        CHECK(r.start(""));
+        r.m.fault = [](const uint8_t *u) { return u[16] == 0x28 ? Fault::LinkLost : Fault::None; };
+        IOMemoryDescriptor in{nullptr, {{kBuffers, 4096}}, kIODirectionIn};
+        CHECK(whole(in, 5, 1) == kIOReturnIOError && r.m.starts == 0 && r.chip.changes == 0);
+        r.clean();
+    }
+    for (uint64_t seed = 1; seed <= 6; ++seed) { /* again and again, with random requests */
+        ChipRig r;
+        r.window();
+        CHECK(r.start(kWrite + kCold));
+        std::mt19937_64 rnd(seed);
+        r.m.fault = [&](const uint8_t *u) {
+            constexpr Fault all[] = {Fault::Fatal, Fault::LinkLost, Fault::PaInit, Fault::Drop, Fault::Busy};
+            return u[0] == 1 && u[16] != 0 && rnd() % 40 == 0 ? all[rnd() % 5] : Fault::None;
+        };
+        for (int i = 0; i < 300; ++i) {
+            const uint64_t blocks = rnd() % 32 + 1, at = 10 + rnd() % 500;
+            const bool write = rnd() % 2;
+            IOMemoryDescriptor md{
+                nullptr, {{kBuffers + 0x4000, blocks * 4096}}, write ? kIODirectionOut : kIODirectionIn};
+            if (write)
+                for (uint64_t k = 0; k < md.length(); k += 97)
+                    *md.byte(k) = static_cast<uint8_t>(rnd());
+            CHECK(whole(md, at, blocks, true) == 0 && shows(r, md, kFirst + at));
+        }
+        CHECK(drv::g.core.resets > 3 && !drv::g.core.writes_lost);
+        r.clean();
+    }
+}
+
+/* The build for the device does nothing of this, whatever the boot-args say. */
+[[maybe_unused]] void no_cold_start() {
+    for (const auto &change : kNoLink) {
+        ChipRig r;
+        change(r.chip);
+        CHECK(!r.start(kCold) && logged("does not start a link") && r.m.starts == 0 && r.chip.changes == 0);
+        r.clean();
+    }
+    ChipRig r;
+    CHECK(r.start(kCold) && r.reads(5));
+    drv::g.core.host.restart = true; /* by some mistake */
+    drv::g.core.policy.cold_start = true;
+    r.m.fault = [](const uint8_t *u) { return u[16] == 0x28 ? Fault::LinkLost : Fault::None; };
+    IOMemoryDescriptor in{nullptr, {{kBuffers, 4096}}, kIODirectionIn};
+    CHECK(whole(in, 5, 1) == kIOReturnIOError && r.m.starts == 0 && r.chip.changes == 0 && !r.m.init_flag);
+    r.clean();
 }
 
 /* Buffers of every shape. While the device works, the CPU changes the bytes around each piece, which may lie in the same
@@ -887,6 +1111,7 @@ int main() {
     read_only_build();
     device();
     old_lines();
+    no_cold_start();
     interrupts();
     checks();
     if (!g_failures) std::puts("mt6893_ufs_driver, read-only build: ok");
@@ -895,6 +1120,8 @@ int main() {
     what_macos_sees();
     device();
     old_lines();
+    cold_start();
+    link_restart();
     buffers();
     chains();
     interrupts();

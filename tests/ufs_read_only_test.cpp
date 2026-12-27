@@ -97,7 +97,9 @@ static void guard() {
     CHECK(
         refuse(transfer_entry(d, Direction::None, 0), query_upiu(1, Query::SetFlag, 1, 0), 1, d, 0, 0, open));
     for (uint32_t c = 0; c < 256; ++c)
-        CHECK(uic_allowed(c, true) == (c == 1 || c == 3));
+        for (uint32_t id = 0; id < 65536; ++id)
+            CHECK(uic_allowed(c, id << 16, id % 5, true) == (c == 1 || c == 3));
+    CHECK(!cold_start_allowed(true));
 }
 
 static ufsmodel::Model *g_model;
@@ -110,6 +112,10 @@ struct TestHost {
     void sync() {}
     bool is_ram(uint64_t, uint64_t) const { return true; }
     bool can_restart() { return true; } /* even then */
+    bool reset() { return true; }
+    uint32_t gear() { return 0; }
+    template <class L> bool before_link(L &) { return true; }
+    template <class L> void after_link(L &) {}
     void note(const char *, uint64_t, uint64_t) {}
 };
 
@@ -139,7 +145,7 @@ static void core() {
     CHECK(!c.submit_flush(c.acquire()) && m.flushes == 0);
     m.is |= 1u << 16; /* a fatal error: the link cannot be started again, and no flag is set on the way */
     (void)c.poll();
-    CHECK(c.dead && !m.init_flag && m.hce == 0);
+    CHECK(c.dead && !m.init_flag && m.hce == 0 && m.starts == 0);
     CHECK(m.writes == 0 && m.stray == 0 && m.bad == 0);
     for (const auto &l : m.lun)
         CHECK(l.cache.empty() && l.stable.empty());

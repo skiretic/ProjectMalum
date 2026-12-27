@@ -152,10 +152,12 @@ def build(out: Path, kc_ref: Path | None, defines: tuple[str, ...] = ()) -> tupl
     return ro, rx, rw, syms
 
 
-def check_instructions(rx: bytes) -> None:
-    """Fail on what the vendor hypervisor or the firmware would answer, and on registers that only Apple's CPUs have."""
+def check_instructions(rx: bytes, firmware_calls: bool = False) -> None:
+    """Fail on what the vendor hypervisor or the firmware would answer, and on registers that only Apple's CPUs have.
+    `firmware_calls`: SMC #0 is wanted, for the cold start of the UFS host (mt6893_ufs_power.hpp)."""
     for i, (insn,) in enumerate(struct.iter_unpack("<I", rx[:len(rx) & ~3])):
         call = insn & 0xFFE0001F in (0xD4000002, 0xD4000003)  # HVC, SMC
+        call = call and not (firmware_calls and insn == 0xD4000003)
         impl_defined = insn & 0xFFD00000 == 0xD5100000 and insn >> 12 & 15 in (11, 15)
         if call or impl_defined:
             raise RuntimeError(f"instruction {insn:#010x} at {KEXT_RX_VA + i * 4:#x} cannot run on the MT6893")
@@ -233,7 +235,7 @@ def main(argv: list[str] | None = None) -> None:
 
     ro, rx, rw, syms = build(args.build_dir, None if args.synthetic_kpi else args.kc_ref,
                              ("-DMALUM_UFS_WRITES",) if args.ufs_writes else ())
-    check_instructions(rx)
+    check_instructions(rx, args.ufs_writes)
     ro_span, rx_span, rw_span = (syms[f"_{n}_end"] - va for n, va in
                                  (("ro", KEXT_RO_VA), ("rx", KEXT_RX_VA), ("rw", RW_VA)))
     validate_region_sizes(len(ro), ro_span, len(rx), rx_span, rw_span, rw_max=RW_MAX)

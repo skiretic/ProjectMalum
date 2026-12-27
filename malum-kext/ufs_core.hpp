@@ -7,7 +7,10 @@
  * finished requests, sends others again and recovers from errors.
  *
  * Host: rd(offset), wr(offset, value), now_us(), pause(us), nap(ms), sync() (a full barrier for normal and device memory),
- * is_ram(address, bytes) (whether the device may read and write there), can_restart() (whether a cold start works on this machine) and note(text, a, b) (a line in the log).
+ * is_ram(address, bytes) (whether the device may read and write there), can_restart() (whether a cold start works on this machine) and note(text, a, b) (a line in the log). For a cold start:
+ * reset() (with the controller off: resets the device and gets the controller ready to be enabled), before_link(core) and
+ * after_link(core) (settings of this controller, with link_get() and link_set()), and gear() (the highest high-speed gear
+ * to use, 0 to stay in the slow mode that a link startup gives).
  *
  * The device has a volatile write cache. If it is reset while that may hold data which was reported as written, this data
  * may be gone, and nobody but this driver knows: then writes and flushes fail from there on (writes_lost). */
@@ -87,7 +90,7 @@ template <class Host> class Controller {
             if (stop_lists() && begin()) return true;
             host.note("the running link cannot be used", host.rd(kRegHcs), host.rd(kRegTrlDoorbell));
         }
-        if (!host.can_restart())
+        if (!cold_start_allowed(host.can_restart()))
             return disable() ? fail("no running link to take over") : fail("cannot stop it");
         return cold_start();
     }
@@ -115,12 +118,7 @@ template <class Host> class Controller {
         if (found == kNoUnit || tie) return fail("no unit is clearly the one with the data");
         if (best.block_shift != 12u || best.blocks < 64u || best.blocks > (1ULL << 32))
             return fail("the unit has an unsupported size");
-        Outcome o = Outcome::Busy;
-        for (uint32_t i = 0u; i < 100u && o != Outcome::Ok; ++i) {
-            if (i != 0u) host.nap(o == Outcome::Busy ? 10u : 1u);
-            o = run(command_upiu(own(), found, Direction::None, 0u, kTestUnitReady), Direction::None, 0u, 0u);
-        }
-        if (o != Outcome::Ok) return fail("the unit does not become ready");
+        if (!unit_ready(found)) return fail("the unit does not become ready");
         uint8_t capacity[kCapacityBytes];
         if (run(command_upiu(own(), found, Direction::ToHost, kCapacityBytes, kReadCapacity10),
                 Direction::ToHost, scratch, kCapacityBytes) != Outcome::Ok)
@@ -147,8 +145,12 @@ template <class Host> class Controller {
     /* An attribute of this end of the link, ~0 if it cannot be read. */
     uint32_t link_attribute(uint32_t id) noexcept {
         uint32_t value = 0u;
-        return uic(kUicGet, id << 16, &value) ? value : ~0u;
+        return uic(kUicGet, id << 16, 0u, &value) ? value : ~0u;
     }
+
+    /* Only for before_link() and after_link(). */
+    bool link_get(uint32_t id, uint32_t &value) noexcept { return uic(kUicGet, id << 16, 0u, &value); }
+    bool link_set(uint32_t id, uint32_t value) noexcept { return uic(kUicSet, id << 16, value, nullptr); }
 
     /* A slot for the caller, or -1. */
     int acquire() noexcept {
@@ -252,6 +254,7 @@ template <class Host> class Controller {
 
   private:
     Memory list_{}, descriptors_{};
+    uint32_t gear_ = ~0u; /* the highest to try in a cold start; lower after one that did not work */
     uint64_t written_ = 0u, flushed_ = 0u; /* writes completed, and those of them that a flush covered */
 
     uint32_t own() const noexcept { return slot_count; }
@@ -492,7 +495,15 @@ template <class Host> class Controller {
             else
                 again(s, 0u);
         }
-        if (host.can_restart() && cold_start()) return;
+        if (cold_start_allowed(host.can_restart())) {
+            /* The device reports its reset once, to the first command. Requests must not see it: it would look like a
+             * second one, after writes that came back since. */
+            if (cold_start() && (policy.unit == kNoUnit || unit_ready(policy.unit))) {
+                host.note("the link was started again, resets", resets, 0u);
+                return;
+            }
+            host.note(why, host.rd(kRegHcs), 0u);
+        }
         host.note("no more requests", resets, 0u);
         (void)disable();
         dead = true;
@@ -532,29 +543,58 @@ template <class Host> class Controller {
             return fail("the lists are not ready");
         host.wr(kRegTmlRun, 1u);
         host.wr(kRegTrlRun, 1u);
+        return answers() || fail("the device does not answer");
+    }
+
+    bool answers() noexcept {
         Upiu nop{};
         nop.byte[3] = static_cast<uint8_t>(own());
         for (uint32_t i = 0u; i < 10u; ++i)
             if (run(nop, Direction::None, 0u, 0u) == Outcome::Ok) return true;
-        return fail("the device does not answer");
+        return false;
     }
 
+    /* After a reset the first command gets a unit attention. */
+    bool unit_ready(uint8_t lun) noexcept {
+        Outcome o = Outcome::Busy;
+        for (uint32_t i = 0u; i < 100u && o != Outcome::Ok; ++i) {
+            if (i != 0u) host.nap(o == Outcome::Busy ? 10u : 1u);
+            o = run(command_upiu(own(), lun, Direction::None, 0u, kTestUnitReady), Direction::None, 0u, 0u);
+        }
+        return o == Outcome::Ok || fail("the unit does not become ready");
+    }
+
+    /* Everything from the device's reset on, several times if need be. */
     bool cold_start() noexcept {
-        if (!disable()) return fail("the controller cannot be stopped");
+        if (!cold_start_allowed(host.can_restart())) return fail("this build does not start a link");
+        if (gear_ > kMaxGear) gear_ = host.gear() < kMaxGear ? host.gear() : kMaxGear;
         policy.cold_start = true;
-        const bool ok = cold_start_steps();
+        bool ok = false;
+        for (uint32_t i = 0u; i < 4u && !ok; ++i) {
+            if (!disable()) {
+                (void)fail("the controller cannot be stopped");
+                break;
+            }
+            const uint32_t gear = gear_;
+            ok = cold_start_steps();
+            if (!ok) host.note(why, host.rd(kRegHcs), gear);
+        }
         policy.cold_start = false;
+        if (!ok) (void)disable();
         return ok;
     }
     bool cold_start_steps() noexcept {
+        if (!host.reset()) return fail("the controller's surroundings are not ready");
         host.wr(kRegHce, 1u);
+        host.nap(1u); /* until then the old value may still be there */
         if (!wait(100000u, [&] { return (host.rd(kRegHce) & 1u) != 0u; }))
             return fail("the controller does not start");
         host.wr(kRegAhit, 0u);
-        bool up = false;
-        for (uint32_t i = 0u; i < 4u && !up; ++i)
-            up = uic(kUicLinkStartup, 0u, nullptr) && (host.rd(kRegHcs) & kHcsDevicePresent) != 0u;
-        if (!up) return fail("the link does not start");
+        if (!host.before_link(*this)) return fail("the controller does not take the link's settings");
+        if (!uic(kUicLinkStartup, 0u, 0u, nullptr) || (host.rd(kRegHcs) & kHcsDevicePresent) == 0u)
+            return fail("the link does not start");
+        host.after_link(*this);
+        (void)host.rd(kRegUecPa); /* the startup itself counts as a line reset */
         host.wr(kRegIs, host.rd(kRegIs));
         if (!begin()) return false;
         if (run(query_upiu(own(), Query::SetFlag, kFlagDeviceInit, 0u), Direction::None, 0u, 0u) !=
@@ -568,16 +608,56 @@ template <class Host> class Controller {
             get_words(r, descriptor(own()) + kResponseOffset, sizeof(r));
             return r[23] == 0u;
         });
-        return started || fail("the device does not finish its start");
+        if (!started) return fail("the device does not finish its start");
+        if (gear_ == 0u || (change_gear() && answers())) return true;
+        gear_ /= 2u; /* the link's state is unknown now, so start again for the next lower one */
+        return fail("the link does not change its gear");
     }
 
-    bool uic(uint32_t command, uint32_t arg1, uint32_t *value) noexcept {
-        if (!uic_allowed(command, policy.cold_start)) return false;
+    /* From the slow mode after the link's startup to high speed. */
+    bool change_gear() noexcept {
+        uint32_t rx = 0u, tx = 0u, rx_lanes = 0u, tx_lanes = 0u, version = 0u;
+        if (!link_get(kPaMaxRxHsGear, rx) || !uic(kUicPeerGet, kPaMaxRxHsGear << 16, 0u, &tx) ||
+            !link_get(kPaConnectedRxLanes, rx_lanes) || !link_get(kPaConnectedTxLanes, tx_lanes))
+            return false;
+        host.note("highest gears (receive, send)", rx, tx);
+        host.note("  lanes", rx_lanes, tx_lanes);
+        if (rx > gear_) rx = gear_;
+        if (tx > gear_) tx = gear_;
+        /* The guard refuses a gear or a number of lanes that does not exist. */
+        const bool set = link_set(kPaRxGear, rx) && link_set(kPaActiveRxLanes, rx_lanes) &&
+                         link_set(kPaRxTermination, 1u) && link_set(kPaTxGear, tx) &&
+                         link_set(kPaActiveTxLanes, tx_lanes) && link_set(kPaTxTermination, 1u) &&
+                         link_set(kPaHsSeries, kSeriesB);
+        if (!set) return false;
+        /* Older controllers do not have it. */
+        const bool adapt = link_get(kPaLocalVersion, version) && (version & 0xFu) >= kVersion18 && tx >= 4u;
+        if (!link_set(kPaTxHsAdapt, adapt ? kAdaptInitial : kAdaptNone) && adapt) return false;
+        for (uint32_t i = 0u; i < 6u; ++i)
+            if (!link_set(kPaPowerModeData + i, kLinkTimeouts[i % 3u])) return false;
+        for (uint32_t i = 0u; i < 3u; ++i)
+            if (!link_set(kDmeLocalTimeouts + i, kLinkTimeouts[i])) return false;
+        host.wr(kRegIs, kIsPowerMode);
+        if (!link_set(kPaPowerMode, kFastMode)) return false;
+        if (!wait(500000u, [&] { return (host.rd(kRegIs) & kIsPowerMode) != 0u; })) return false;
+        host.wr(kRegIs, kIsPowerMode);
+        const uint32_t hcs = host.rd(kRegHcs);
+        host.note("gear change (gear, host status)", tx, hcs);
+        return (hcs & kHcsPowerMode) == kPowerModeOk;
+    }
+
+    /* The only place that writes the command register. */
+    bool uic(uint32_t command, uint32_t arg1, uint32_t arg3, uint32_t *value) noexcept {
+        if (!uic_allowed(command, arg1, arg3, policy.cold_start)) {
+            ++refused;
+            host.note("a link command that is not on the list", command, (uint64_t{arg1} << 32) | arg3);
+            return false;
+        }
         if (!wait(500000u, [&] { return (host.rd(kRegHcs) & kHcsUicReady) != 0u; })) return false;
         host.wr(kRegIs, kIsUicDone);
         host.wr(kRegUicArg1, arg1);
         host.wr(kRegUicArg2, 0u);
-        host.wr(kRegUicArg3, 0u);
+        host.wr(kRegUicArg3, arg3);
         host.wr(kRegUicCmd, command);
         if (!wait(500000u, [&] { return (host.rd(kRegIs) & kIsUicDone) != 0u; })) return false;
         host.wr(kRegIs, kIsUicDone);
@@ -593,7 +673,8 @@ template <class Host> class Controller {
         if (bytes != 0u && !add_segment(static_cast<int>(tag), data, bytes)) return Outcome::Failed;
         prepare(tag, u, dir);
         if (!ring(tag)) return Outcome::Failed;
-        if (!wait(1500000u, [&] { return (host.rd(kRegTrlDoorbell) & (1u << tag)) == 0u; })) {
+        const uint64_t limit = u.byte[0] == kNopOut ? 100000u : 1500000u;
+        if (!wait(limit, [&] { return (host.rd(kRegTrlDoorbell) & (1u << tag)) == 0u; })) {
             /* Once cleared, a late answer cannot be told from the next command's: they are all harmless to repeat. */
             host.wr(kRegTrlClear, ~(1u << tag));
             (void)wait(100000u, [&] { return (host.rd(kRegTrlDoorbell) & (1u << tag)) == 0u; });

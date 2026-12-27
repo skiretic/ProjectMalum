@@ -41,13 +41,26 @@ inline constexpr uint32_t kIeWanted = kIsTransferDone | kIsUicError | kIsUtpErro
 
 inline constexpr uint32_t kHcsDevicePresent = 1u << 0, kHcsTransferReady = 1u << 1, kHcsTaskReady = 1u << 2,
                           kHcsUicReady = 1u << 3;
+inline constexpr uint32_t kHcsPowerMode = 7u << 8, kPowerModeOk = 1u << 8; /* the last gear change */
 inline constexpr uint32_t kUecDlPaInit = 1u << 13; /* data link layer: PA_INIT_ERROR, needs a reset */
 
 /* UIC commands */
-inline constexpr uint32_t kUicGet = 0x01u, kUicPeerGet = 0x03u, kUicLinkStartup = 0x16u;
+inline constexpr uint32_t kUicGet = 0x01u, kUicSet = 0x02u, kUicPeerGet = 0x03u, kUicLinkStartup = 0x16u;
 /* The attributes that this driver reads: M-PHY adapter, link as it is now. */
 inline constexpr uint32_t kPaActiveTxLanes = 0x1560u, kPaTxGear = 0x1568u, kPaHsSeries = 0x156Au,
                           kPaPowerMode = 0x1571u, kPaActiveRxLanes = 0x1580u, kPaRxGear = 0x1583u;
+
+/* What a cold start sets as well. */
+inline constexpr uint32_t kPaLocalTxLcc = 0x155Eu, kPaConnectedTxLanes = 0x1561u, kPaTxTermination = 0x1569u,
+                          kPaConnectedRxLanes = 0x1581u, kPaRxTermination = 0x1584u, kPaMaxRxHsGear = 0x1587u,
+                          kPaLocalVersion = 0x15A9u, kPaPowerModeData = 0x15B0u, kPaTxHsAdapt = 0x15D4u,
+                          kDmeLocalTimeouts = 0xD041u;
+inline constexpr uint32_t kFastMode = 0x11u, kSeriesB = 2u, kAdaptInitial = 1u, kAdaptNone = 3u,
+                          kVersion18 = 5u, kMaxGear = 4u, kMaxLanes = 2u;
+/* MediaTek's, in the same numbering */
+inline constexpr uint32_t kMtkDebugClock = 0xD0A1u, kMtkSavePower = 0xD0A6u, kMtkPowerDown = 0xD0A8u;
+/* Data link timeouts for flow control, replay and acknowledgement: the standard's defaults, for each traffic class. */
+inline constexpr uint32_t kLinkTimeouts[3] = {8191u, 65535u, 32767u};
 
 /* Transfer request: one 32-byte entry in the list, pointing to a command descriptor of our own fixed layout. */
 struct TransferEntry {

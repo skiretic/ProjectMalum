@@ -44,7 +44,8 @@ struct Model {
     /* memory */
     uint64_t ram_base = 0x1C0000000ULL;
     static constexpr uint64_t kRamBytes = 16u << 20;
-    std::unique_ptr<uint8_t, void (*)(void *)> ram{static_cast<uint8_t *>(std::calloc(kRamBytes, 1)), std::free};
+    std::unique_ptr<uint8_t, void (*)(void *)> ram{static_cast<uint8_t *>(std::calloc(kRamBytes, 1)),
+                                                   std::free};
     uint8_t *at(uint64_t pa, uint64_t len) {
         if (pa < ram_base || pa - ram_base > kRamBytes || len > kRamBytes - (pa - ram_base)) {
             std::fprintf(stderr, "DMA outside RAM: %llx+%llx\n", (unsigned long long)pa,
@@ -81,6 +82,18 @@ struct Model {
     uint32_t init_polls = 3;
     uint64_t now = 1;
     uint32_t starts = 0, commands = 0, writes = 0, flushes = 0, aborts = 0, max_depth = 0, latency = 3;
+    /* The link's attributes, only for a controller of which the driver sets some (MediaTek's). */
+    bool lost = false, attributes = false,
+         deaf = false; /* deaf: the link runs at a gear that does not work */
+    std::map<uint32_t, uint32_t> attr;
+    uint32_t mode_status = 0, good_gear = 4, agreed_gear = 4, version = 5, bad_links = 0, gear_changes = 0;
+    void default_attributes() {
+        attr = {{0xD0A8, 1}, {0x155E, 1}, {0xD0A6, 0x40},    {0xD0A1, 0x20}, {0x1561, 2},
+                {0x1581, 2}, {0x1587, 4}, {0x15A9, version}, {0x1568, 1},    {0x1583, 1},
+                {0x1560, 1}, {0x1580, 1}, {0x156A, 1},       {0x1571, 0x55}};
+        mode_status = 0;
+        deaf = false;
+    }
     std::deque<std::pair<uint32_t, uint32_t>> queue; /* tag, steps until it is done */
 
     /* device */
@@ -129,7 +142,7 @@ struct Model {
         run = task_run = 1;
     }
 
-    uint32_t hcs() const { return (link ? 1u : 0u) | (hce ? 0xEu : 0u); }
+    uint32_t hcs() const { return (link ? 1u : 0u) | (hce ? 0xEu : 0u) | mode_status << 8; }
     bool irq() const { return (is & ie) != 0; }
 
     uint32_t rd(uint32_t off) {
@@ -222,6 +235,8 @@ struct Model {
             } else if (!hce) {
                 hce = 1;
                 ++starts;
+                default_attributes();
+                lost = false;
             }
             return;
         case 0x4C:
@@ -232,7 +247,7 @@ struct Model {
         case 0x54:
             return base(list, true);
         case 0x58:
-            if (!run || !link || !hce) complain("doorbell without a running list");
+            if (!run || !(link || lost) || !hce) complain("doorbell without a running list");
             if (doorbell & v) complain("doorbell of a busy slot");
             doorbell |= v;
             for (uint32_t t = 0; t < 32; ++t)
@@ -280,15 +295,42 @@ struct Model {
         is |= 1u << 10;
         uic2 = 0;
         if (cmd == 0x16) {
-            if (no_link)
+            const bool set =
+                !attributes || (attr[0xD0A8] == 0 && attr[0x155E] == 0 && !(attr[0xD0A6] & 0x40));
+            if (!set) complain("link startup before the attributes are set");
+            if (no_link || !set || (bad_links && bad_links--))
                 uic2 = 1;
             else
                 link = true;
         } else if (cmd == 0x01) {
-            uic3 = uic1 >> 16;
+            uic3 = attributes ? (attr.count(uic1 >> 16) ? attr[uic1 >> 16] : 0) : uic1 >> 16;
+        } else if (cmd == 0x03 && attributes && uic1 == 0x15870000u && link) {
+            uic3 = 4;
+        } else if (cmd == 0x02 && attributes && !(uic1 & 0xFFFFu)) {
+            attr[uic1 >> 16] = uic3;
+            if (uic1 >> 16 == 0x1571) change_mode();
         } else {
             complain("UIC command " + std::to_string(cmd));
         }
+    }
+
+    /* JESD220 and UniPro: gear, lanes, termination and series at both sides, then the mode. */
+    void change_mode() {
+        ++gear_changes;
+        const uint32_t gear = attr[0x1583];
+        bool ok = link && attr[0x1571] == 0x11 && gear >= 1 && gear <= 4 && attr[0x1568] == gear &&
+                  attr[0x1580] == 2 && attr[0x1560] == 2 && attr[0x1584] == 1 && attr[0x1569] == 1 &&
+                  attr[0x156A] == 2 && attr[0x15D4] == (gear == 4 && version >= 5 ? 1u : 3u);
+        const uint32_t timeouts[] = {8191, 65535, 32767};
+        for (uint32_t i = 0; i < 6; ++i)
+            ok = ok && attr[0x15B0 + i] == timeouts[i % 3];
+        for (uint32_t i = 0; i < 3; ++i)
+            ok = ok && attr[0xD041 + i] == timeouts[i];
+        if (!ok) complain("gear change with wrong settings");
+        const bool agreed = gear <= agreed_gear; /* else the other side refuses, and the link stays slow */
+        mode_status = ok && agreed ? 1 : 4;
+        deaf = agreed && gear > good_gear;
+        is |= 1u << 4;
     }
 
     void task() {
@@ -359,13 +401,14 @@ struct Model {
             done(0);
         };
         r[0] = u[0] | 0x20u;
-        if (f == Fault::Drop) return;
+        if (f == Fault::Drop || deaf) return;
         if (f == Fault::Fatal) {
             is |= 1u << 16;
             return;
         }
         if (f == Fault::LinkLost) {
             link = false;
+            lost = true; /* the driver may not know yet */
             is |= 1u << 7;
             return;
         }

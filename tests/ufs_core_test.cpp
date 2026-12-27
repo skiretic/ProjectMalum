@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: MIT
 /* The UFS controller core against ufs_model.hpp: start, takeover, transfers, faults, and the write protection. */
 #define MALUM_UFS_WRITES /* the build for QEMU; ufs_read_only_test.cpp is for the other */
+#include <algorithm>
+
 #include "ufs_model.hpp"
 
 #include "ufs_core.hpp"
@@ -38,6 +40,10 @@ struct TestHost {
                pa - g_model->ram_base <= ufsmodel::Model::kRamBytes - n;
     }
     bool can_restart() { return g_can_restart; }
+    bool reset() { return true; }
+    uint32_t gear() { return 0; }
+    template <class L> bool before_link(L &) { return true; }
+    template <class L> void after_link(L &) {}
     void note(const char *t, uint64_t a, uint64_t b) {
         g_log += std::string(t) + " " + std::to_string(a) + " " + std::to_string(b) + "\n";
     }
@@ -372,7 +378,24 @@ static void command_list() {
     CHECK(!ok(read_write_upiu(1, 2, false, false, 5000, 1), Direction::ToHost, 1));
     for (uint32_t c = 0; c < 256; ++c)
         for (bool cold : {false, true})
-            CHECK(uic_allowed(c, cold) == (c == 1 || c == 3 || (c == 0x16 && cold)));
+            CHECK(uic_allowed(c, 0, 0, cold) == (c == 1 || c == 3 || (c == 0x16 && cold)));
+    /* Attributes: only the local ones of a gear change and of MediaTek's start, only with sensible values. */
+    const std::map<uint32_t, std::vector<uint32_t>> settable = {
+        {0x155E, {0}},     {0xD0A8, {0}},     {0x1568, {1, 2, 3, 4}}, {0x1583, {1, 2, 3, 4}},
+        {0x1560, {1, 2}},  {0x1580, {1, 2}},  {0x1569, {1}},          {0x1584, {1}},
+        {0x156A, {2}},     {0x15D4, {1, 3}},  {0x1571, {0x11}},       {0x15B0, {8191}},
+        {0x15B1, {65535}}, {0x15B2, {32767}}, {0x15B3, {8191}},       {0x15B4, {65535}},
+        {0x15B5, {32767}}, {0xD041, {8191}},  {0xD042, {65535}},      {0xD043, {32767}}};
+    for (uint32_t id = 0; id < 65536; ++id)
+        for (uint32_t v : {0u, 1u, 2u, 3u, 4u, 5u, 0x11u, 0x55u, 8191u, 32767u, 65535u, ~0u}) {
+            const auto it = settable.find(id);
+            const bool may = id == 0xD0A1 || id == 0xD0A6 ||
+                             (it != settable.end() &&
+                              std::find(it->second.begin(), it->second.end(), v) != it->second.end());
+            CHECK(uic_allowed(2, id << 16, v, true) == may);
+            CHECK(!uic_allowed(2, id << 16, v, false) && !uic_allowed(2, id << 16 | 1, v, true) &&
+                  !uic_allowed(4, id << 16, v, true));
+        }
     p.unit = 2;
     for (uint32_t f = 0; f < 256; ++f)
         CHECK((refuse(task_entry(static_cast<Task>(f), 2, 3, 31), p) == nullptr) == (f == 1 || f == 0x80));

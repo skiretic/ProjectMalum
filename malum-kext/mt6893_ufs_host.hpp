@@ -2,9 +2,10 @@
 #pragma once
 /* The MT6893's UFS host: which parts must be on before its registers may be touched. Register facts only.
  *
- * This version continues on the link that Linux left (HS gear 4, 2 lanes) and changes no clock, reset, PHY or link
- * setting. Linux's normal kexec path does not leave one: it powers the device down, stops the controller and gates its
- * clocks, and an access would then hang the bus. So the clocks are looked at first, and nothing is touched if one is off. */
+ * The driver continues on the link that Linux left (HS gear 4, 2 lanes) if it can, and changes no clock, reset, PHY or link
+ * setting then. Linux's normal kexec path does not leave one: it powers the device down, stops the controller and gates
+ * its clocks, and an access would then hang the bus. So the clocks are looked at first, and nothing is touched if one is
+ * off. mt6893_ufs_power.hpp can start all of it anew, but only in a build and with a boot-arg that ask for it. */
 
 #include <stdint.h>
 

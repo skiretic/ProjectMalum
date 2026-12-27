@@ -6,7 +6,8 @@
  *
  * Data is written only by WRITE(10), only to one logical unit and only inside its write window. There is no other
  * command that changes stored data or settings: no format, unmap, write buffer or mode select, no RPMB or boot unit, no
- * descriptor or attribute writes, and of the flags only fDeviceInit during a cold start.
+ * descriptor or attribute writes, and of the flags only fDeviceInit during a cold start. A cold start may also set
+ * attributes of this end of the link, which is no storage (uic_allowed()).
  *
  * Without MALUM_UFS_WRITES, which is the default and the only build that malum-boot/mt6893/pack.py puts into a device
  * image, even these two are gone, with the cache flush and the link startup: only_reads() lets nothing pass but reads. */
@@ -176,11 +177,48 @@ inline constexpr const char *refuse(const TaskEntry &t, const Policy &policy) no
     return nullptr;
 }
 
-/* Link commands. None of them sets an attribute: the link stays as whoever started it left it, or in the slow mode that
- * a link startup gives. */
-inline constexpr bool uic_allowed(uint32_t command, bool cold_start) noexcept {
-    return command == kUicGet || command == kUicPeerGet ||
-           (command == kUicLinkStartup && cold_start && !kReadOnlyBuild);
+/* A cold start resets the device, starts the link and sets fDeviceInit. It is not for the read-only build. */
+inline constexpr bool cold_start_allowed(bool wanted) noexcept {
+    return wanted && !kReadOnlyBuild;
+}
+
+/* Link commands. Attributes are set only during a cold start, only at this end of the link, and only these: all are
+ * lost with the next controller reset. */
+inline constexpr bool uic_allowed(uint32_t command, uint32_t argument, uint32_t value,
+                                  bool cold_start) noexcept {
+    if (command == kUicGet || command == kUicPeerGet) return true;
+    if (!cold_start_allowed(cold_start)) return false;
+    if (command == kUicLinkStartup) return true;
+    if (command != kUicSet || (argument & 0xFFFFu) != 0u) return false;
+    const uint32_t id = argument >> 16;
+    switch (id) {
+    case kPaLocalTxLcc:
+    case kMtkPowerDown:
+        return value == 0u;
+    case kPaTxGear:
+    case kPaRxGear:
+        return value >= 1u && value <= kMaxGear;
+    case kPaActiveTxLanes:
+    case kPaActiveRxLanes:
+        return value >= 1u && value <= kMaxLanes;
+    case kPaTxTermination:
+    case kPaRxTermination:
+        return value == 1u;
+    case kPaHsSeries:
+        return value == kSeriesB;
+    case kPaTxHsAdapt:
+        return value == kAdaptInitial || value == kAdaptNone;
+    case kPaPowerMode:
+        return value == kFastMode;
+    case kMtkDebugClock:
+    case kMtkSavePower:
+        return true; /* clock gating inside the controller */
+    default:
+        if (id >= kPaPowerModeData && id < kPaPowerModeData + 6u)
+            return value == kLinkTimeouts[(id - kPaPowerModeData) % 3u];
+        return id >= kDmeLocalTimeouts && id < kDmeLocalTimeouts + 3u &&
+               value == kLinkTimeouts[id - kDmeLocalTimeouts];
+    }
 }
 
 } // namespace malum::ufs
