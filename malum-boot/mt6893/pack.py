@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Pack an EL1-only 26C91 kernel and its boot data into an arm64 Image that Linux starts with kexec.
 
-usage: pack.py --kernel KC --trustcache TC... [--ramdisk RD | --root system] [--target mt6893|qemu|qemu-disk] --out IMAGE
+usage: pack.py --kernel KC --trustcache TC... [--ramdisk RD | --root system] [--target mt6893|qemu|qemu-disk|qemu-ufs] --out IMAGE
 """
 from __future__ import annotations
 
@@ -56,14 +56,17 @@ class Target:
     monitor: tuple[str, ...]  # second core, for --trace
     msdc1: tuple[int, int, int, int] | None = None  # microSD: controller, size, top registers, size
     xhci: int | None = None  # the USB port's controller, for --usb
+    ufs: tuple[int, int, int] | None = None  # controller, size, interrupt
     pcie: tuple[int, int, int, int, int, int] | None = None  # ECAM, size, memory window, size, MSI frame, its first interrupt
 
 
 TARGETS = {
     "mt6893": Target(13_000_000, 0x0C000000, (0x0C000000, 0x40000, 0x0C040000, 0x100000),
                      ("-DWDT_PA=0x10007000UL", "-DGICD_PA=0x0C000000UL", "-DGICR_PA=0x0C040000UL",
-                      "-DDISP_PA=0x14000000UL", "-DGCE_PA=0x10228000UL", "-DPWM_PA=0x1100E000UL"),
-                     ('-DPSCI="smc"', "-DMONITOR_MPIDR=0x100UL"), (0x11240000, 0x1000, 0x11E10000, 0x1000), 0x11200000),
+                      "-DDISP_PA=0x14000000UL", "-DGCE_PA=0x10228000UL", "-DPWM_PA=0x1100E000UL",
+                      "-DUFS_PA=0x11270000UL", "-DTOPCK_PA=0x10000000UL", "-DINFRA_PA=0x10001000UL"),
+                     ('-DPSCI="smc"', "-DMONITOR_MPIDR=0x100UL"), (0x11240000, 0x1000, 0x11E10000, 0x1000), 0x11200000,
+                     (0x11270000, 0x2300, 137)),
     "qemu": Target(62_500_000, 0x08000000, (0x08000000, 0x10000, 0x080A0000, 0x40000),
                    (f"-DWDT_PA={QEMU_WDT_PA:#x}UL",),
                    ('-DPSCI="hvc"', "-DMONITOR_MPIDR=1UL")),
@@ -71,6 +74,10 @@ TARGETS = {
 # For a virtio-blk-pci disk: -M virt,gic-version=3,msi=gicv2m,highmem-ecam=off. The plain target keeps PCIe out, as on
 # the device.
 TARGETS["qemu-disk"] = replace(TARGETS["qemu"], pcie=(0x3F000000, 0x01000000, 0x10000000, 0x2EFF0000, 0x08020000, 80))
+# For -device ufs,addr=1: -M virt,gic-version=3,highmem-ecam=off. The loader gives the controller its address, and macOS
+# finds it as on the device, without PCIe.
+TARGETS["qemu-ufs"] = replace(TARGETS["qemu"], ufs=(0x10000000, 0x1000, 36), defines=(
+    *TARGETS["qemu"].defines, "-DUFS_PA=0x10000000UL", "-DUFS_PCI_CONFIG=0x3F008000UL"))
 
 
 def device_tree(raw: bytes, t: Target, tc_size: int, rd_size: int, root_system: bool = False,
@@ -132,6 +139,19 @@ def device_tree(raw: bytes, t: Target, tc_size: int, rd_size: int, root_system: 
         dt.set(path, "compatible", b"malum,mt6893-msdc\0")
         regs, regs_size, top, top_size = t.msdc1
         dt.set(path, "reg", struct.pack("<QQQQ", regs - t.io_base, regs_size, top - t.io_base, top_size))
+    if t.ufs:  # malum-kext/mt6893_ufs.cpp, which needs malum_ufs=1 as well
+        path = io + "/mt6893-ufs"
+        dt.nodes[path], dt.children[path] = {}, []
+        dt.children[io].append(path)
+        regs, regs_size, interrupt = t.ufs
+        dt.set(path, "name", b"mt6893-ufs\0")
+        dt.set(path, "compatible", b"malum,mt6893-ufs\0")
+        dt.set(path, "reg", struct.pack("<QQ", regs - t.io_base, regs_size))
+        dt.set(path, "malum-regs", struct.pack("<QQ", regs, regs_size))
+        dt.set(path, "interrupt-parent", dt.get(io + "/gic", "AAPL,phandle"))
+        dt.set(path, "interrupts", struct.pack("<II", interrupt, 1))
+        if any(d.startswith("-DUFS_PCI_CONFIG") for d in t.defines):
+            dt.set(path, "malum-generic", struct.pack("<I", 1))
     if t.xhci and usb_frame_va:
         # The bridge that malum-kext/mt6893_usb.cpp emulates: a page of the kext as configuration space and MSI frame,
         # and a window of one BAR (apple_usb_bridge.hpp) over the controller.
@@ -211,10 +231,15 @@ def main() -> None:
                     help="what to show if Linux left its display running: a test pattern, or the console (default)")
     ap.add_argument("--usb", type=Path, metavar="JSON",
                     help="usb.json of build_mt6893_kext.py: let macOS drive the USB port (not for QEMU)")
+    ap.add_argument("--ufs-running", action="store_true", help="qemu-ufs: the loader brings up the link, as Linux would")
     ap.add_argument("--extra-args", default="")
     ap.add_argument("--out", type=Path, required=True)
     a = ap.parse_args()
     t = TARGETS[a.target]
+    if a.ufs_running:
+        if a.target != "qemu-ufs":
+            ap.error("--ufs-running is for --target qemu-ufs")
+        t = replace(t, defines=(*t.defines, "-DUFS_RUNNING"))
     test, _, test_s = a.test.partition(":")
     if test not in TESTS or (test != "none") != test_s.isdigit():
         ap.error("--test takes hang:SECONDS or panic:SECONDS")

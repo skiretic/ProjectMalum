@@ -51,6 +51,10 @@ namespace malum::mt6893_msdc {
 bool register_service() noexcept;
 void root_device_resolved() noexcept;
 } // namespace malum::mt6893_msdc
+namespace malum::mt6893_ufs {
+bool register_service() noexcept;
+void root_device_resolved() noexcept;
+} // namespace malum::mt6893_ufs
 
 extern "C" int malum_mt6893_before_find_bsd_root(char *rootName, unsigned int rootNameSize, uint32_t *rootDev,
                                                  uint32_t *flags) {
@@ -60,8 +64,10 @@ extern "C" int malum_mt6893_before_find_bsd_root(char *rootName, unsigned int ro
         malum::klog("[MT6893-KEXT] online\n");
         (void)malum::nvram::register_controller();
         (void)malum::mt6893_msdc::register_service();
+        (void)malum::mt6893_ufs::register_service();
     }
     const int rc = kpi_IOFindBSDRoot(rootName, rootNameSize, rootDev, flags);
     malum::mt6893_msdc::root_device_resolved();
+    malum::mt6893_ufs::root_device_resolved();
     return rc;
 }

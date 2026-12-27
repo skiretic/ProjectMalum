@@ -81,6 +81,10 @@ static void quiet_gic(void) {
 }
 #endif
 
+#ifdef UFS_PA
+#include "ufs_stop.h"
+#endif
+
 #ifdef TRACE_PA
 /* Hidden, as payload is: a GOT entry would hold the address before relocation. */
 extern void monitor_entry(void) __attribute__((visibility("hidden")));
@@ -254,6 +258,12 @@ void loader_main(uint64_t base, uint64_t fdt) {
     puts_(" MIDR "); hex(midr); puts_(" MPIDR "); hex(mpidr); puts_(" timer "); hex(freq); put('\n');
     if (el >> 2 != 1) stop("not at EL1");
     if (payload.magic != LOG_MAGIC || payload.count > 8) stop("no payload table");
+#ifdef UFS_PCI_CONFIG
+    set_up_qemu_ufs(freq);
+#endif
+#ifdef UFS_PA
+    stop_ufs(freq);
+#endif
     const uint64_t end = base + IMAGE_SIZE;
     for (uint64_t i = 0; i < payload.count; ++i) {
         const struct part *p = &payload.part[i];

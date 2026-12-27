@@ -345,7 +345,7 @@ template <class Host> class Controller {
         get_words(r, descriptor(tag) + kResponseOffset, sizeof(r));
         const Outcome o =
             judge(e.word[2], r, expected, expected == kResponse ? unit_of(tag) : uint8_t{0}, tag);
-        if (o != Outcome::Ok && o != Outcome::Busy) {
+        if (o != Outcome::Ok && o != Outcome::Busy && expected == kResponse) {
             host.note("request (tag, controller status)", tag, e.word[2] & 0xFFu);
             host.note("  response, sense", get32(r + 4), (uint64_t{r[36]} << 16) | get16(r + 46));
         }

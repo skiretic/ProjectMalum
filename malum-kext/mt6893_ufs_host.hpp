@@ -33,7 +33,8 @@ inline constexpr const char *clocks_off(uint32_t top_mux, uint32_t infra_gates) 
 }
 
 /* Null if the link that Linux left can be used. */
-inline constexpr const char *link_unusable(uint32_t hce, uint32_t hcs, uint32_t ref_clock, uint32_t debug) noexcept {
+inline constexpr const char *link_unusable(uint32_t hce, uint32_t hcs, uint32_t ref_clock,
+                                           uint32_t debug) noexcept {
     if ((hce & 1u) == 0u) return "the controller is off: Linux has shut it down";
     if ((hcs & 1u) == 0u) return "no device on the link";
     if ((ref_clock & 3u) != 3u) return "the device's reference clock is off";
