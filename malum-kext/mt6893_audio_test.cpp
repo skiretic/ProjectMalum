@@ -1,4 +1,4 @@
-/* malum_audio_test=1 to 6: the hands-on audio test (mt6893_audio_steps.hpp) on the real hardware, or with malum_audio_sim=1
+/* malum_audio_test=1 to 8: the hands-on audio test (mt6893_audio_steps.hpp) on the real hardware, or with malum_audio_sim=1
  * on none, to look at its text and timing in QEMU. There is no audio device for CoreAudio then. At its end the machine
  * restarts. */
 
@@ -85,6 +85,7 @@ struct Real : Common {
         frame = bytes / kFrameBytes;
         return true;
     }
+    bool set_up_jack() noexcept { return hw::set_up_jack(); }
     jack::State plug() noexcept { return hw::plug(); }
 };
 
@@ -150,17 +151,13 @@ struct Simulated : Common {
         frame = static_cast<uint32_t>((now_us() - begun) * 48u / 1000u % kRingFrames);
         return true;
     }
+    bool set_up_jack() noexcept { return watch.set_up_again(); }
     jack::State plug() noexcept { return watch.state(); }
     void show(const char *big, const char *big2) noexcept {
         Common::show(big, big2);
-        const auto is = [big](const char *start) noexcept {
-            for (const char *at = big; *start != '\0'; ++at, ++start)
-                if (*at != *start) return false;
-            return true;
-        };
-        if (is("PLUG") || is("HEADPHONES") || is("LEAVE")) next = true;
-        if (is("PULL") || is("NOTHING")) next = false;
-        if (is("LEAVE")) chip.chip = jack::SimChip(true);
+        const jack::State wanted = asked_for(big, big2);
+        if (wanted != jack::State::Unknown) next = wanted == jack::State::Plugged;
+        if (g_test == 2u && next && begun == 0u) chip.chip = jack::SimChip(true); /* in from the start */
         asked = now_us();
     }
 };

@@ -336,8 +336,10 @@ Playing and recording share clocks, the converter and the codec's digital part (
 after the kernel, says in large letters what to do, logs `AUDIO TEST` lines with a verdict for each step, and restarts the machine at the end.
 `1`: silence for a minute, then plugging and unplugging five times. `2`: the same after a start with a plug in. `3`: tones for headphones, first not on the ears.
 `4`: tones for the speakers, plugging while they play, and the stop of a halt. `5`: the microphone. `6`: a tone for headphones during which the test hangs on purpose:
-a second thread must silence it after a second, as it would in 3 and 4. Use `malum_audio_jack=2` with 1 to 3 and 6, so that the speakers stay off
-whatever the detection says, and `malum_audio_cap=2000` with 3, 6 and the first run of 4. The tones are 480 Hz, at most `malum_audio_cap`, and pass the limits above.
+a second thread must silence it after a second, as it would in 3 and 4. `7` and `8` are for a device in the hand: `7` has the plugging (three rounds, and a new set-up of
+the detection with the plug in), the tones for headphones and the hang, `8` the speakers, quiet and then at the normal limit. They go on to the next part only if everything
+before was right and the user says "clean" with the plug. Use `malum_audio_jack=2` with 1 to 3, 6 and 7, so that the speakers stay off
+whatever the detection says, and `malum_audio_cap=2000` with 3, 6, 7 and the first run of 4. The tones are 480 Hz, at most `malum_audio_cap`, and pass the limits above.
 `mt6893_audio_steps.hpp` has the steps.
 
 **The timer.** CoreAudio, AudioToolbox and seven more of Apple's audio libraries are built for a 24 MHz timer, as in all of Apple's machines, and do not
@@ -414,7 +416,7 @@ nothing outside macOS's partition changed, `ufs_power_cut.py` makes from a log o
 | `malum_pci` | `0` | `1`: the PCIe bridge is the machine's own, not the one emulated for USB. `pack.py --target qemu-disk` sets it. |
 | `malum_audio` | `0` | `1`: the device's speakers, headphones and microphone, only with `pack.py --speaker-tuning` and `malum_safety=1`. Never tried on the device. |
 | `malum_audio_jack` | `1` | For tests of the plug detection. `2`: changes of its registers are logged with their time while something plays, and the speakers never go on. `0`: it is not used, and **the speakers play even with headphones plugged in**. |
-| `malum_audio_test` | `0` | `1` to `6`: the hands-on test instead of the audio device, with `malum_audio=1`, or `malum_audio_sim=1` to look at its text only. See below. |
+| `malum_audio_test` | `0` | `1` to `8`: the hands-on test instead of the audio device, with `malum_audio=1`, or `malum_audio_sim=1` to look at its text only. See below. |
 | `malum_audio_word` | `1` | How the front end reads the ring: `1` 24 bits at the top of a word, `2` 32 bits. Which one is right is not known yet. |
 | `malum_audio_sim` | `0` | `1`: the speakers and the microphone appear, simulated. |
 | `malum_audio_cap` | `8000` | A lower limit for the speakers, out of 65536 of full scale. It cannot be raised. |

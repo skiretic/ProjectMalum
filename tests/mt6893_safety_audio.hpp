@@ -147,7 +147,7 @@ static void audio_test() {
     const std::string property(reinterpret_cast<const char *>(settings), sizeof(settings));
     const uint32_t left = 7u << 16 | 0x58u << 8 | 1u, right = 7u << 16 | 0x5Au << 8 | 1u;
     constexpr const char *kJack = "malum_audio_jack=2";
-    constexpr const char *kArgs[test::kTests] = {kJack, kJack, kJack, "", "", kJack};
+    constexpr const char *kArgs[test::kTests] = {kJack, kJack, kJack, "", "", kJack, kJack, ""};
     using mt6893_audio::jack::SimChip;
     /* Every test, and those of the jack again on a chip that is easier to get going, and on one that never does. */
     for (uint32_t run = 0u; run < 3u * test::kTests; ++run) {
@@ -156,7 +156,9 @@ static void audio_test() {
                                             SimChip::Kind::Stuck};
         const SimChip::Kind kind = kKinds[run / test::kTests];
         const bool stuck = kind == SimChip::Kind::Stuck;
-        if (kind != SimChip::Kind::NeedsSetUp && number != 1u && number != 2u && number != 4u) continue;
+        if (kind != SimChip::Kind::NeedsSetUp && number != 1u && number != 2u && number != 4u && number < 7u)
+            continue;
+        const bool speakers = number == 4u || number == 8u, hangs = number == 6u || (number == 7u && !stuck);
         fresh_audio(kArgs[number - 1u], property);
         model::g_jack = SimChip(number == 2u, kind);
         CHECK(hw::open());
@@ -167,11 +169,13 @@ static void audio_test() {
             const bool on = model::g_chip[left] != 0u || model::g_chip[right] != 0u;
             const uint32_t gain = model::reg(model::kAfe + 0x10Cu) >> 16;
             const size_t at = model::g_log.rfind("AUDIO TEST step ");
-            const std::string now = at == std::string::npos ? "" : model::g_log.substr(at, 40u);
-            const auto says = [&](const char *what) { return now.find(what) != std::string::npos; };
-            if (says(": PLUG IN") || says(": HEADPHONES IN")) model::g_jack.plug(true);
-            if (says(": PULL OUT")) model::g_jack.plug(false);
-            CHECK(!on || (number == 4u && !model::g_jack.plugged()) || ++before < 5u);
+            const std::string now =
+                at == std::string::npos ? "" : model::g_log.substr(at, model::g_log.find('\n', at) - at);
+            const auto wanted = test::asked_for(now.c_str(), "");
+            if (wanted != mt6893_audio::jack::State::Unknown &&
+                wanted != mt6893_audio::jack::State(model::g_jack.plugged()))
+                model::g_jack.plug(wanted == mt6893_audio::jack::State::Plugged);
+            CHECK(!on || (speakers && !model::g_jack.plugged()) || ++before < 5u);
             if (!on) before = 0u;
             spoke += on;
             CHECK(gain <= 8000u && (!test::g_silenced || gain == 0u));
@@ -185,8 +189,9 @@ static void audio_test() {
         CHECK((model::g_log.find("is set up again") != std::string::npos) ==
               (stuck || (kind == SimChip::Kind::NeedsSetUp && number != 5u && number != 3u && number != 6u)));
         CHECK(!stuck || number != 1u || logged("7 of 12 steps ok"));
-        CHECK(test::g_silenced == (number == 6u) && hw::g_kernel.muted == (number == 6u));
-        CHECK((spoke != 0u) == (number == 4u) && model::g_chip[left] == 0u && model::g_chip[right] == 0u);
+        CHECK(test::g_silenced == hangs && hw::g_kernel.muted == hangs);
+        CHECK((model::g_log.find("AUDIO TEST: STOPPED") != std::string::npos) == (stuck && number >= 7u));
+        CHECK((spoke != 0u) == speakers && model::g_chip[left] == 0u && model::g_chip[right] == 0u);
         CHECK(model::reg(model::kAfe + 0x10Cu) == 0u && (model::g_pmic[0x2588u] & 0x4FFFu) == 0u);
     }
     g_tuning_property = nullptr;

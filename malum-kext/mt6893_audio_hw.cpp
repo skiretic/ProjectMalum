@@ -240,6 +240,11 @@ jack::State plug() noexcept {
     return g_path.plug();
 }
 
+bool set_up_jack() noexcept {
+    Turn turn;
+    return g_path.set_up_jack();
+}
+
 void rest() noexcept {
     Turn turn;
     g_path.rest();

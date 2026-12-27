@@ -149,6 +149,7 @@ template <class Hw> class Path {
     bool speaking() const noexcept { return speaking_; } /* the speakers' amplifiers are on */
     uint32_t level() const noexcept { return level_; }
     jack::State plug() const noexcept { return jack_.state(); } /* as last seen */
+    bool set_up_jack() noexcept { return running_ && jack_.set_up_again(); }
 
   private:
     bool set_codec_pins_off() noexcept {

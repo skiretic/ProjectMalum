@@ -90,6 +90,15 @@ template <class Hw> class Watch {
         return true;
     }
 
+    /* The same while it runs, for a test: with what the chip says right after it. */
+    bool set_up_again() noexcept {
+        if (hw_.jack_mode() != Mode::Test) return false;
+        const bool good = all(kOff) && set_up();
+        ready_ = is_ready();
+        (void)look();
+        return good && ready_;
+    }
+
     /* At each start of the stream. Anything but a clear and steady "empty" keeps the speakers off. */
     State begin() noexcept {
         lines_ = old_ = repairs_ = 0u;

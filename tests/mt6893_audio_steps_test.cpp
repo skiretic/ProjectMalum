@@ -5,6 +5,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <string>
+#include <tuple>
 #include <vector>
 
 #include "mt6893_audio_steps.hpp"
@@ -29,6 +30,7 @@ struct Model {
     uint64_t click = 0u; /* so many full-scale frames when the microphone goes on */
     bool on[2] = {}, quiet = false, late = false, dead = false, held = false;
     bool obeys = true; /* the user */
+    const char *refuses = "";
     uint32_t show_ms = 400u, say_ms = 25u, starts = 0u, rests = 0u, sleeps = 0u;
     int fail_at = -1; /* step in which the stream dies */
     jack::State now = kEmpty, next = kEmpty;
@@ -96,6 +98,12 @@ struct Model {
         frame = static_cast<uint32_t>(read % kRingFrames);
         return on[record];
     }
+    bool forgets = false;
+    bool set_up_jack() {
+        if (forgets) now = next = kEmpty;
+        pass(300000u);
+        return true;
+    }
     jack::State plug() {
         if (us - asked > 1500000u) now = next;
         return now;
@@ -123,8 +131,9 @@ struct Model {
             for (const char *c = text; *c; ++c)
                 CHECK(*c == ' ' || (*c >= 'A' && *c <= 'Z'));
         if (std::strcmp(big, "DONE") != 0) ++number;
-        if (obeys && (!std::strncmp(big, "PLUG", 4) || !std::strncmp(big, "HEADPHONES", 10))) next = kPlugged;
-        if (obeys && !std::strncmp(big, "PULL", 4)) next = kEmpty;
+        if (const jack::State wanted = asked_for(big, big2);
+            obeys && wanted != jack::State::Unknown && std::strcmp(big, refuses) != 0)
+            next = wanted;
         asked = us;
         pass(show_ms * 1000u);
     }
@@ -169,11 +178,11 @@ static Sound sound_of(const Model &m, int step) {
 }
 
 static void scripts() {
-    CHECK(kTests == 6u);
+    CHECK(kTests == 8u);
     for (const Script &s : kScripts) {
         CHECK(s.count <= 32u);
         for (uint32_t i = 0; i < s.count; ++i) {
-            CHECK(s.steps[i].level <= 4u && s.steps[i].seconds != 0u);
+            CHECK(s.steps[i].level <= 16u && s.steps[i].seconds != 0u);
             CHECK((s.steps[i].what != Do::Cut && s.steps[i].what != Do::Hang) || i + 1u == s.count);
         }
     }
@@ -189,7 +198,7 @@ static void scripts() {
 }
 
 static void every_sample(uint32_t cap) {
-    constexpr uint32_t kSounding[] = {3u, 4u};
+    constexpr uint32_t kSounding[] = {3u, 4u, 7u, 8u};
     for (const uint32_t test : kSounding) {
         Model m;
         play(m, test, cap);
@@ -198,7 +207,7 @@ static void every_sample(uint32_t cap) {
         for (uint32_t i = 0; i < s.count; ++i) {
             const Step &step = s.steps[i];
             const Sound heard = sound_of(m, static_cast<int>(i) + 1);
-            const int64_t top = (int64_t{cap} * step.level / 4) << 15;
+            const int64_t top = (int64_t{cap} * step.level / 16) << 15;
             if (step.level == 0u) {
                 CHECK(heard.frames == 0u);
                 continue;
@@ -209,11 +218,12 @@ static void every_sample(uint32_t cap) {
             CHECK((heard.left == 0) == ((step.side & kLeft) == 0) &&
                   (heard.right == 0) == ((step.side & kRight) == 0));
             /* No click: a step of the sine at most, or of the coarse one. */
-            CHECK(heard.jump <= (step.what == Do::Coarse ? 1 << 24 : top / 10));
+            if (step.what != Do::Hang) /* the guard cuts it off */
+                CHECK(heard.jump <= (step.what == Do::Coarse ? 1 << 24 : top / 10));
             if (step.what == Do::Play)
                 CHECK(heard.frames > step.seconds * 47000u && heard.frames < step.seconds * 48600u + 7200u);
         }
-        CHECK(m.dead);
+        CHECK(m.dead != (test == 7u) && m.muted == (test == 7u));
     }
 }
 
@@ -243,6 +253,36 @@ static void jack_steps() {
     on_speakers.obeys = false;
     play(on_speakers, 4u);
     CHECK(on_speakers.logged("the jack should be empty") && on_speakers.logged("not clear"));
+}
+
+/* The runs in one go stop where something was not right, and where nobody says that it was. */
+static void in_one_go() {
+    const auto steps = [](uint32_t test, const char *big) {
+        for (uint32_t i = 0;; ++i)
+            if (!std::strcmp(kScripts[test - 1u].steps[i].big, big)) return static_cast<int>(i) + 1;
+    };
+    for (const auto &[test, refuses, last] : {std::tuple{7u, "ALL CLEAN", 17},
+                                              {7u, "TAKE THEM OFF", 25},
+                                              {8u, "ALL CLEAN", 8},
+                                              {8u, "IF THEY WERE", 10}}) {
+        Model m;
+        m.refuses = refuses;
+        play(m, test, test == 8u ? 8000u : 2000u);
+        CHECK(steps(test, refuses) == last && m.number - 1 == last); /* and the word STOPPED */
+        CHECK(m.logged("AUDIO TEST: STOPPED") && !m.dead && !m.muted);
+        for (const Model::Heard &h : m.heard)
+            CHECK(test == 7u || std::abs(h.left) <= 2000 << 15);
+    }
+    Model blind; /* the detection does not see the plug go out */
+    blind.refuses = "PULL OUT";
+    play(blind, 7u);
+    CHECK(blind.logged("STOPPED, something before PLUG IN NOT ON EARS") && sound_of(blind, 9).frames == 0u);
+    for (const Model::Heard &h : blind.heard)
+        CHECK(h.left == 0 && h.right == 0);
+    Model reset; /* the detection says "empty" with the plug in after its set-up */
+    reset.forgets = true;
+    play(reset, 7u);
+    CHECK(reset.logged("step 7, LEAVE IT IN : NOT OK") && reset.logged("STOPPED"));
 }
 
 static void hang() {
@@ -302,6 +342,7 @@ int main() {
     jack_steps();
     errors();
     microphone();
+    in_one_go();
     hang();
     std::puts("mt6893 audio steps: ok");
 }

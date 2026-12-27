@@ -9,6 +9,7 @@
  *   int32_t *ring(bool record);  void wrote(uint32_t first, uint32_t count);  void will_read(uint32_t first, uint32_t count);
  *   void alive(bool sounds);         at every turn; Guard watches it from another thread
  *   bool silenced();                 Guard has fired
+ *   bool set_up_jack();              from the beginning, as at the start of the machine; not with the speakers on
  *   jack::State plug();  uint64_t now_us();  void sleep_ms(uint32_t);
  *   void show(const char *big, const char *big2);  void say(const char *format, ...) */
 
@@ -23,9 +24,11 @@ enum class Do : uint8_t {
     Coarse, /* the tone with only the top 8 bits of each word used: if the front end reads the word otherwise, silence */
     Plug,     /* silence until the jack is as wanted, or the time is over */
     PlugBeep, /* the same with short tones */
+    Beep,     /* short tones, and the jack stays as wanted */
     Cut,      /* the tone, and after a second the stop of a halt, which is for good: last */
     Hang, /* the tone, and after a second this thread does nothing for five: Guard must end the tone. Last, too */
     Record,
+    SetUp, /* the plug detection is set up again, with the plug in: it must never look empty */
 };
 inline constexpr uint8_t kLeft = 1u, kRight = 2u, kBoth = 3u;
 
@@ -33,9 +36,10 @@ struct Step {
     const char *big, *big2; /* capital letters and spaces: mt6893_guide_proto.hpp */
     Do what;
     uint8_t seconds;
-    uint8_t level = 0u; /* quarters of malum_audio_cap */
+    uint8_t level = 0u; /* sixteenths of malum_audio_cap */
     uint8_t side = kBoth;
     jack::State want = jack::State::Unknown; /* Unknown: any */
+    bool part = false;                       /* a new part: only if everything before was right */
 };
 
 inline constexpr auto kEmpty = jack::State::Empty, kPlugged = jack::State::Plugged;
@@ -66,38 +70,38 @@ inline constexpr Step kHeadphones[] = {
     {"HEADPHONES IN", "NOT ON EARS", Do::Plug, 45u, 0u, kBoth, kPlugged},
     {"ANY CLICK", "", Do::Off, 4u},
     {"ANY CLICK", "NOT ON EARS", Do::Play, 4u, 0u, kBoth, kPlugged},
-    {"TONE A", "NOT ON EARS", Do::Coarse, 3u, 4u},
+    {"TONE A", "NOT ON EARS", Do::Coarse, 3u, 16u},
     {"PAUSE", "", Do::Play, 2u},
-    {"TONE B", "NOT ON EARS", Do::Play, 3u, 1u},
+    {"TONE B", "NOT ON EARS", Do::Play, 3u, 4u},
     {"PAUSE", "", Do::Play, 2u},
-    {"TONE C", "NOT ON EARS", Do::Play, 3u, 4u},
+    {"TONE C", "NOT ON EARS", Do::Play, 3u, 16u},
     {"IF ALL QUIET", "PUT THEM ON", Do::Play, 20u},
-    {"LEFT", "", Do::Play, 3u, 4u, kLeft},
+    {"LEFT", "", Do::Play, 3u, 16u, kLeft},
     {"PAUSE", "", Do::Play, 2u},
-    {"RIGHT", "", Do::Play, 3u, 4u, kRight},
+    {"RIGHT", "", Do::Play, 3u, 16u, kRight},
     {"PAUSE", "", Do::Play, 2u},
-    {"BOTH", "", Do::Play, 3u, 4u},
+    {"BOTH", "", Do::Play, 3u, 16u},
     {"TAKE THEM OFF", "", Do::Play, 12u},
-    {"TONE STOPS", "THEN SILENCE", Do::Cut, 5u, 4u},
+    {"TONE STOPS", "THEN SILENCE", Do::Cut, 5u, 16u},
 };
 inline constexpr Step kSpeakers[] = {
     {"NOTHING IN", "THE JACK", Do::Plug, 30u, 0u, kBoth, kEmpty},
     {"SILENCE", "ANY HISS", Do::Play, 5u, 0u, kBoth, kEmpty},
-    {"TONE A", "", Do::Play, 1u, 1u},
+    {"TONE A", "", Do::Play, 1u, 4u},
     {"PAUSE", "", Do::Play, 3u},
-    {"TONE B", "", Do::Play, 1u, 2u},
+    {"TONE B", "", Do::Play, 1u, 8u},
     {"PAUSE", "", Do::Play, 3u},
-    {"TONE C", "", Do::Play, 1u, 4u},
+    {"TONE C", "", Do::Play, 1u, 16u},
     {"PAUSE", "", Do::Play, 3u},
-    {"LEFT", "", Do::Play, 1u, 4u, kLeft},
+    {"LEFT", "", Do::Play, 1u, 16u, kLeft},
     {"PAUSE", "", Do::Play, 3u},
-    {"RIGHT", "", Do::Play, 1u, 4u, kRight},
+    {"RIGHT", "", Do::Play, 1u, 16u, kRight},
     {"PAUSE", "", Do::Play, 3u},
-    {"PLUG IN", "NOT ON EARS", Do::PlugBeep, 30u, 2u, kBoth, kPlugged},
-    {"SPEAKERS", "MUST BE OFF", Do::PlugBeep, 6u, 2u},
-    {"PULL OUT", "", Do::PlugBeep, 30u, 2u, kBoth, kEmpty},
-    {"SPEAKERS", "ON AGAIN", Do::PlugBeep, 5u, 2u},
-    {"TONE STOPS", "THEN SILENCE", Do::Cut, 5u, 2u},
+    {"PLUG IN", "NOT ON EARS", Do::PlugBeep, 30u, 8u, kBoth, kPlugged},
+    {"SPEAKERS", "MUST BE OFF", Do::PlugBeep, 6u, 8u},
+    {"PULL OUT", "", Do::PlugBeep, 30u, 8u, kBoth, kEmpty},
+    {"SPEAKERS", "ON AGAIN", Do::PlugBeep, 5u, 8u},
+    {"TONE STOPS", "THEN SILENCE", Do::Cut, 5u, 8u},
 };
 inline constexpr Step kMicrophone[] = {
     {"BE QUIET", "", Do::Record, 6u},
@@ -108,7 +112,64 @@ inline constexpr Step kMicrophone[] = {
 /* The headphones first: whoever tests the speakers wants to know that this works. */
 inline constexpr Step kHang[] = {
     {"HEADPHONES IN", "NOT ON EARS", Do::Plug, 45u, 0u, kBoth, kPlugged},
-    {"TONE STOPS", "AFTER A MOMENT", Do::Hang, 5u, 4u},
+    {"TONE STOPS", "AFTER A MOMENT", Do::Hang, 5u, 16u},
+};
+
+/* Everything for headphones in one run. Whoever does nothing when asked "all clean" ends it. */
+inline constexpr Step kAllHeadphones[] = {
+    {"NOTHING IN", "THE JACK", Do::Plug, 60u, 0u, kBoth, kEmpty},
+    {"PLUG IN", "ONE", Do::Plug, 60u, 0u, kBoth, kPlugged},
+    {"PULL OUT", "ONE", Do::Plug, 45u, 0u, kBoth, kEmpty},
+    {"PLUG IN", "TWO", Do::Plug, 45u, 0u, kBoth, kPlugged},
+    {"PULL OUT", "TWO", Do::Plug, 45u, 0u, kBoth, kEmpty},
+    {"PLUG IN", "THREE", Do::Plug, 45u, 0u, kBoth, kPlugged},
+    {"LEAVE IT IN", "", Do::SetUp, 3u, 0u, kBoth, kPlugged},
+    {"PULL OUT", "THREE", Do::Plug, 45u, 0u, kBoth, kEmpty},
+    {"PLUG IN", "NOT ON EARS", Do::Plug, 45u, 0u, kBoth, kPlugged, true},
+    {"ANY CLICK", "NOT ON EARS", Do::Off, 2u},
+    {"ANY CLICK", "NOT ON EARS", Do::Play, 3u, 0u, kBoth, kPlugged},
+    {"TONE A", "NOT ON EARS", Do::Coarse, 3u, 16u},
+    {"PAUSE", "", Do::Play, 2u},
+    {"TONE B", "NOT ON EARS", Do::Play, 3u, 4u},
+    {"PAUSE", "", Do::Play, 2u},
+    {"TONE C", "NOT ON EARS", Do::Play, 3u, 16u},
+    {"ALL CLEAN", "THEN PULL OUT", Do::Plug, 30u, 0u, kBoth, kEmpty},
+    {"PLUG IN", "PUT THEM ON", Do::Plug, 45u, 0u, kBoth, kPlugged, true},
+    {"PUT THEM ON", "", Do::Play, 6u},
+    {"LEFT", "", Do::Play, 3u, 16u, kLeft},
+    {"PAUSE", "", Do::Play, 2u},
+    {"RIGHT", "", Do::Play, 3u, 16u, kRight},
+    {"PAUSE", "", Do::Play, 2u},
+    {"BOTH", "", Do::Play, 3u, 16u},
+    {"TAKE THEM OFF", "AND PULL OUT", Do::Plug, 60u, 0u, kBoth, kEmpty},
+    {"PLUG IN", "NOT ON EARS", Do::Plug, 60u, 0u, kBoth, kPlugged, true},
+    {"TONE STOPS", "AFTER A MOMENT", Do::Hang, 5u, 16u},
+};
+/* With malum_audio_cap=8000: first at most a quarter of that. "Clean" is said with the plug, which must switch the speakers
+ * off, too. */
+inline constexpr Step kAllSpeakers[] = {
+    {"NOTHING IN", "THE JACK", Do::Plug, 60u, 0u, kBoth, kEmpty},
+    {"SILENCE", "ANY HISS", Do::Play, 4u, 0u, kBoth, kEmpty},
+    {"TONE A", "", Do::Play, 1u, 1u},
+    {"PAUSE", "", Do::Play, 2u},
+    {"TONE B", "", Do::Play, 1u, 2u},
+    {"PAUSE", "", Do::Play, 2u},
+    {"TONE C", "", Do::Play, 1u, 4u},
+    {"ALL CLEAN", "THEN PLUG IN", Do::PlugBeep, 30u, 2u, kBoth, kPlugged},
+    {"SPEAKERS", "MUST BE OFF", Do::Beep, 6u, 2u, kBoth, kPlugged, true},
+    {"IF THEY WERE", "PULL OUT", Do::PlugBeep, 30u, 2u, kBoth, kEmpty},
+    {"LOUDER NOW", "", Do::Play, 3u, 0u, kBoth, kEmpty, true},
+    {"TONE D", "", Do::Play, 1u, 8u},
+    {"PAUSE", "", Do::Play, 2u},
+    {"TONE E", "", Do::Play, 1u, 16u},
+    {"PAUSE", "", Do::Play, 2u},
+    {"LEFT", "", Do::Play, 1u, 16u, kLeft},
+    {"PAUSE", "", Do::Play, 2u},
+    {"RIGHT", "", Do::Play, 1u, 16u, kRight},
+    {"PAUSE", "", Do::Play, 2u},
+    {"LONG TONE", "", Do::Play, 5u, 16u},
+    {"PAUSE", "", Do::Play, 2u},
+    {"TONE STOPS", "THEN SILENCE", Do::Cut, 5u, 8u},
 };
 
 struct Script {
@@ -118,9 +179,27 @@ struct Script {
 template <uint32_t N> constexpr Script script_of(const Step (&steps)[N]) noexcept {
     return {steps, N};
 }
-inline constexpr Script kScripts[] = {script_of(kJackEmpty), script_of(kJackPlugged), script_of(kHeadphones),
-                                      script_of(kSpeakers),  script_of(kMicrophone),  script_of(kHang)};
+inline constexpr Script kScripts[] = {
+    script_of(kJackEmpty),  script_of(kJackPlugged), script_of(kHeadphones),    script_of(kSpeakers),
+    script_of(kMicrophone), script_of(kHang),        script_of(kAllHeadphones), script_of(kAllSpeakers)};
 inline constexpr uint32_t kTests = sizeof(kScripts) / sizeof(kScripts[0]);
+
+/* What a user makes of the text, for the simulated ones. */
+inline constexpr jack::State asked_for(const char *big, const char *big2) noexcept {
+    const auto has = [](const char *text, const char *what) {
+        for (; *text != '\0'; ++text) {
+            const char *a = text, *b = what;
+            while (*b != '\0' && *a == *b)
+                ++a, ++b;
+            if (*b == '\0') return true;
+        }
+        return false;
+    };
+    const auto either = [&](const char *what) { return has(big, what) || has(big2, what); };
+    if (either("PULL OUT") || either("NOTHING IN")) return jack::State::Empty;
+    return either("PLUG IN") || either("HEADPHONES IN") || either("LEAVE IT IN") ? jack::State::Plugged
+                                                                                 : jack::State::Unknown;
+}
 
 inline constexpr const char *name_of(jack::State s) noexcept {
     return s == jack::State::Empty ? "empty" : s == jack::State::Plugged ? "plugged" : "not clear";
@@ -160,22 +239,30 @@ template <class Out> class Runner {
 
     void run(Script script) noexcept {
         uint32_t good = 0u;
+        uint32_t ran = 0u;
+        bool stopped = false;
         for (uint32_t i = 0u; i < script.count && !dead_; ++i) {
             const Step &s = script.steps[i];
+            if (s.part && good != (1u << i) - 1u) {
+                out_.say("AUDIO TEST: STOPPED, something before %s %s was not right\n", s.big, s.big2);
+                stopped = true;
+                break;
+            }
             out_.show(s.big, s.big2);
-            const bool ok = step(s, i + 1u);
+            ran = i + 1u;
+            const bool ok = step(s, ran);
             if (ok) good |= 1u << i;
         }
         if (playing_) halt(false);
         if (recording_) halt(true);
         out_.rest();
-        for (uint32_t i = 0u; i < script.count; ++i)
+        for (uint32_t i = 0u; i < ran; ++i)
             if ((good >> i & 1u) == 0u)
                 out_.say("AUDIO TEST RESULT: step %u, %s %s: NOT OK\n", i + 1u, script.steps[i].big,
                          script.steps[i].big2);
         out_.say("AUDIO TEST RESULT: %u of %u steps ok\n", static_cast<uint32_t>(__builtin_popcount(good)),
                  script.count);
-        out_.show("DONE", "");
+        out_.show(stopped ? "STOPPED" : "DONE", "");
     }
 
   private:
@@ -216,9 +303,10 @@ template <class Out> class Runner {
             written_ = (at + kLead) % kRingFrames;
             ahead = kLead;
         }
+        if (wanted != 0u) tone_ = wanted;
         while (ahead < kAhead) {
-            if (gain_ == 0u) frame_ = 0u;            /* no click: from the sine's 0, */
-            const uint32_t change = cap_ / 50u + 1u; /* and over the whole range in 50 ms */
+            if (gain_ == 0u) frame_ = 0u;             /* no click: from the sine's 0, */
+            const uint32_t change = tone_ / 50u + 1u; /* and in 50 ms to its level */
             gain_ = gain_ < wanted ? (wanted - gain_ > change ? gain_ + change : wanted)
                                    : (gain_ - wanted > change ? gain_ - change : wanted);
             for (uint32_t i = 0u; i < kBlock; ++i, ++frame_) {
@@ -276,7 +364,11 @@ template <class Out> class Runner {
             dead_ = true;
             return false;
         }
-        const uint32_t level = static_cast<uint32_t>(static_cast<uint64_t>(cap_) * s.level / 4u);
+        const uint32_t level = static_cast<uint32_t>(static_cast<uint64_t>(cap_) * s.level / 16u);
+        if (s.what == Do::SetUp && !out_.set_up_jack()) {
+            out_.say("AUDIO TEST: the plug detection cannot be set up\n");
+            return false;
+        }
         const jack::State first = out_.plug();
         jack::State last = first;
         /* Also what happened since the step before looked. */
@@ -307,7 +399,7 @@ template <class Out> class Runner {
             return true;
         };
         while (now_ms < length_ms && !done) {
-            const bool sounds = s.what != Do::PlugBeep || now_ms % 1000u < 250u;
+            const bool sounds = (s.what != Do::PlugBeep && s.what != Do::Beep) || now_ms % 1000u < 250u;
             if (!pump(sounds ? level : 0u)) return fail(record, now_ms);
             if (record) continue;
             const jack::State state = out_.plug();
@@ -367,7 +459,7 @@ template <class Out> class Runner {
     Out &out_;
     const uint32_t cap_;
     uint64_t frame_ = 0u, sum_ = 0u;
-    uint32_t gain_ = 0u, seen_ = 0u, written_ = 0u, late_ = 0u, peak_ = 0u, heard_ = 0u;
+    uint32_t gain_ = 0u, tone_ = 0u, seen_ = 0u, written_ = 0u, late_ = 0u, peak_ = 0u, heard_ = 0u;
     uint32_t recorded_ = 0u, loud_until_ = 0u; /* frames since the microphone went on */
     jack::State plug_ = jack::State::Unknown;  /* at the end of the step before */
     bool playing_ = false, recording_ = false, dead_ = false;
