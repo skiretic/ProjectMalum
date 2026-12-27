@@ -34,7 +34,7 @@ struct KernelHost {
         klog("[UFS] %s: %#llx %#llx\n", text, a, b);
     }
 
-#ifdef MALUM_UFS_WRITES
+#if defined(MALUM_UFS_WRITES) || defined(MALUM_UFS_LINK_START) || defined(MALUM_UFS_USERDATA)
     const MmioRegion &block(Block b) const noexcept {
         return b == Block::Topckgen ? top : b == Block::Infracfg ? infra : b == Block::Phy ? phy : regs;
     }
@@ -70,6 +70,9 @@ struct KernelHost {
     template <class Link> void after_link(Link &link) noexcept {
         if (!generic) mt6893_ufs::after_link(link);
     }
+    void show(const char *when) noexcept {
+        if (!generic) show_state(*this, when);
+    }
 #else
     /* No code that could change anything around the controller. ufs_guard.hpp refuses the cold start before these. */
     bool power_on() const noexcept { return false; }
@@ -77,6 +80,7 @@ struct KernelHost {
     uint32_t gear() const noexcept { return 0u; }
     template <class Link> bool before_link(Link &) const noexcept { return false; }
     template <class Link> void after_link(Link &) const noexcept {}
+    void show(const char *) const noexcept {}
 #endif
 
     /* Whether the link that Linux left can be used. Before the first access to the UFS block itself. */

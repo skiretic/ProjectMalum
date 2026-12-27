@@ -49,7 +49,7 @@ template <class Host> class Controller {
   public:
     static constexpr uint64_t kTransferTimeoutUs = 10000000u, kFlushTimeoutUs = 30000000u,
                               kBusyLimitUs = 10000000u;
-    static constexpr uint32_t kAttempts = 4u;
+    static constexpr uint32_t kAttempts = 4u, kMaxRestarts = 4u;
 
     enum class SlotState : uint8_t { Free, Owned, Waiting, Issued, Done };
     struct Slot {
@@ -261,7 +261,8 @@ template <class Host> class Controller {
 
   private:
     Memory list_{}, descriptors_{};
-    uint32_t gear_ = ~0u; /* the highest to try in a cold start; lower after one that did not work */
+    uint32_t gear_ = ~0u;        /* the highest to try in a cold start; lower after one that did not work */
+    uint32_t failed_gear_ = ~0u; /* the one in use at the last reset */
     uint64_t written_ = 0u, flushed_ = 0u; /* writes completed, and those of them that a flush covered */
 
     uint32_t own() const noexcept { return slot_count; }
@@ -484,7 +485,12 @@ template <class Host> class Controller {
         return wait(100000u, [&] { return (host.rd(kRegHce) & 1u) == 0u; });
     }
 
-    /* Reset the controller and send again what was with the device. */
+    void limit_gear() noexcept {
+        if (gear_ > kMaxGear) gear_ = host.gear() < kMaxGear ? host.gear() : kMaxGear;
+    }
+
+    /* Reset the controller and send again what was with the device. Every restart also resets the device, so a link that
+     * fails again and again is given up. If it fails twice at the same gear, the next restart uses half of it. */
     void recover() noexcept {
         ++resets;
         if (!disable()) {
@@ -502,7 +508,16 @@ template <class Host> class Controller {
             else
                 again(s, 0u);
         }
-        if (cold_start_allowed(host.can_restart())) {
+        if (resets > kMaxRestarts) {
+            host.note("the link failed too often, resets", resets, 0u);
+        } else if (cold_start_allowed(host.can_restart())) {
+            limit_gear();
+            if (gear_ == failed_gear_ && gear_ != 0u) {
+                gear_ /= 2u;
+                host.note("a lower gear, since the last one failed twice (old, new)", failed_gear_, gear_);
+            } else {
+                failed_gear_ = gear_;
+            }
             /* The device reports its reset once, to the first command. Requests must not see it: it would look like a
              * second one, after writes that came back since. */
             if (cold_start() && (policy.unit == kNoUnit || unit_ready(policy.unit))) {
@@ -574,7 +589,7 @@ template <class Host> class Controller {
     /* Everything from the device's reset on, several times if need be. */
     bool cold_start() noexcept {
         if (!cold_start_allowed(host.can_restart())) return fail("this build does not start a link");
-        if (gear_ > kMaxGear) gear_ = host.gear() < kMaxGear ? host.gear() : kMaxGear;
+        limit_gear();
         policy.cold_start = true;
         bool ok = false;
         for (uint32_t i = 0u; i < 4u && !ok; ++i) {
@@ -585,6 +600,7 @@ template <class Host> class Controller {
             const uint32_t gear = gear_;
             ok = cold_start_steps();
             if (!ok) host.note(why, host.rd(kRegHcs), gear);
+            host.show(ok ? "with the link (enable, status)" : "after the failed start (enable, status)");
         }
         policy.cold_start = false;
         if (!ok) (void)disable();

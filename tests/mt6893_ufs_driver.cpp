@@ -2,7 +2,11 @@
 /* Host test of the macOS part of the UFS driver: the real mt6893_ufs.cpp with a stand-in for the kernel, on
  * ufs_model.hpp. Memory has two sides, as on the device: what the CPU sees through its cache, and what the controller
  * sees. One host thread plays the callers and the collector in turn. With TEST_READ_ONLY it tests the build for the device. */
-#ifndef TEST_READ_ONLY
+#ifdef TEST_LINK_START
+#define MALUM_UFS_LINK_START
+#elif defined(TEST_USERDATA)
+#define MALUM_UFS_USERDATA
+#elif !defined(TEST_READ_ONLY)
 #define MALUM_UFS_WRITES
 #endif
 #include <algorithm>
@@ -158,6 +162,7 @@ struct IOMemoryDescriptor {
 
 using namespace malum;
 namespace drv = malum::mt6893_ufs;
+void malum::ufs_journal::start() noexcept {} /* mt6893_ufs_journal.cpp */
 
 static uint64_t get_segment(IOMemoryDescriptor *md, uint64_t at, uint64_t *len, uint32_t) {
     for (auto &p : md->pieces) {
@@ -449,12 +454,30 @@ void kpi_IOService_registerService(IOService *, IOOptionBits) {
 }
 
 namespace {
+#ifdef TEST_LINK_START
+constexpr bool kStarts = true;
+#else
+constexpr bool kStarts = false;
+#endif
 #ifdef TEST_READ_ONLY
 constexpr bool kReadOnly = true;
 #else
 constexpr bool kReadOnly = false;
 #endif
-constexpr uint64_t kFirst = 4096, kLast = 36863; /* ufs_gpt.hpp */
+#ifdef TEST_USERDATA /* ufs_gpt.hpp */
+constexpr uint64_t kUnit = 31240192, kFirst = 1927168, kLast = 31230975;
+std::vector<testgpt::Part> parts(const std::string &) {
+    return testgpt::device_parts();
+}
+constexpr const char *kOtherPartition = "not userdata";
+#else
+constexpr uint64_t kUnit = 65536, kFirst = 4096, kLast = 36863;
+std::vector<testgpt::Part> parts(const std::string &name) {
+    return testgpt::ufs_parts(name);
+}
+constexpr const char *kOtherPartition = "not of our own type";
+#endif
+constexpr uint64_t kDisk = kLast - kFirst + 1;
 const std::string kWrite = " malum_ufs_write=" + testgpt::kMacId,
                   kRead = " malum_ufs_read=" + testgpt::kMacId;
 
@@ -479,22 +502,23 @@ struct Rig {
         drv::g = nullptr;
         drv::g_irq = {};
         m.running();
-        m.lun[2].blocks = 65536;
+        m.lun[2].blocks = kUnit;
         m.dma = [this](uint64_t pa, void *p, uint32_t n,
                        bool to_device) { /* the controller sees memory, not the cache */
                                          uint8_t *d = m.ram.get() + (pa - m.ram_base);
                                          to_device ? std::memcpy(p, d, n) : std::memcpy(d, p, n);
         };
-        put(0, testgpt::make_unit(65536, testgpt::ufs_parts(name)));
-        const auto n = testgpt::nested(kLast - kFirst + 1);
+        put(0, testgpt::make_unit(kUnit, parts(name)));
+        const auto n = testgpt::nested(kDisk);
         for (int i : {0, 1})
-            m.lun[2].stable[kFirst + i].assign(n.begin() + i * 4096, n.begin() + (i + 1) * 4096);
+            if (name != "MALUM-SCRATCH" || kDisk == 32768) /* the device's has no name for it */
+                m.lun[2].stable[kFirst + i].assign(n.begin() + i * 4096, n.begin() + (i + 1) * 4096);
     }
     void put(uint64_t, const testgpt::Unit &u) {
         for (size_t i = 0; i < 6; ++i)
             m.lun[2].stable[i].assign(&u.primary[i * 4096], &u.primary[i * 4096] + 4096);
         for (size_t i = 0; i < 64; ++i)
-            m.lun[2].stable[65472 + i].assign(&u.backup[i * 4096], &u.backup[i * 4096] + 4096);
+            m.lun[2].stable[kUnit - 64 + i].assign(&u.backup[i * 4096], &u.backup[i * 4096] + 4096);
     }
     bool start(const std::string &args) {
         world::args = "malum_ufs=1 -v" + args;
@@ -513,7 +537,7 @@ struct Rig {
         CHECK(m.bad == 0 && world::other_writes == 0);
     }
 };
-bool logged(const char *text) {
+bool logged(const std::string &text) {
     return world::log.find(text) != std::string::npos;
 }
 
@@ -589,7 +613,7 @@ bool shows(Rig &r, const IOMemoryDescriptor &m, uint64_t lba) {
             CHECK(call<IOReturn>(kpi::kSlotBlkGetWriteCacheState, &cache) == 0 && cache == writable);
             IOMemoryDescriptor in{nullptr, {{kBuffers, 8192}}, kIODirectionIn},
                 out{nullptr, {{kBuffers, 8192}}, kIODirectionOut};
-            const uint64_t offset = blocks == 65536 ? 0 : kFirst;
+            const uint64_t offset = blocks == kUnit ? 0 : kFirst;
             CHECK(whole(in, 100, 2) == 0 && shows(r, in, offset + 100));
             CHECK(whole(in, blocks - 1, 2) == kIOReturnBadArgument &&
                   whole(in, 100, 1) == kIOReturnBadArgument);
@@ -604,15 +628,15 @@ bool shows(Rig &r, const IOMemoryDescriptor &m, uint64_t lba) {
         }
         r.clean();
     };
-    check("", 65536, false);
-    check(" rd=md0", 65536, false, "not the startup disk");
-    check(kRead, 32768, false, "read only");
-    check(kWrite, 32768, true, "WRITABLE");
+    check("", kUnit, false);
+    check(" rd=md0", kUnit, false, "not the startup disk");
+    check(kRead, kDisk, false, "read only");
+    check(kWrite, kDisk, true, "WRITABLE");
     check(kWrite + kRead, 0, false, "not one partition GUID");
     check(" malum_ufs_write", 0, false, "not one partition GUID");
-    check(" malum_ufs_write=" + testgpt::kDebianId, 0, false, "not of our own type");
+    check(" malum_ufs_write=" + testgpt::kDebianId, 0, false, kOtherPartition);
     check(" malum_ufs_write=0A1B2C3D-4E5F-6071-8293-A4B5C6D7E800", 0, false, "no partition has this GUID");
-    check(" malum_ufs_irq=0" + kWrite, 32768, true);
+    check(" malum_ufs_irq=0" + kWrite, kDisk, true);
     {
         Rig r; /* without the boot-arg nothing is touched */
         const uint64_t before = r.m.now;
@@ -740,6 +764,10 @@ const std::vector<std::function<void(ufsmodel::Chip &)>> kNoLink = {
         ChipRig r;
         change(r.chip);
         CHECK(r.start(kCold) && r.m.starts == 1 && r.m.gear_changes == 1 && logged("gear 4/4, lanes 2/2"));
+        CHECK(logged("before the resets (enable, status): 0 0") &&
+              logged("after the resets (enable, status): 0 ") &&
+              logged("with the link (enable, status): 0x1 0x10f") &&
+              logged("  reference clock, link: 0x3 0x20000001") && !logged("failed start"));
         CHECK(r.reads(77) && r.reads(65534) && r.m.attr[0xD0A6] == 0xD && r.m.attr[0xD0A1] == 0);
         r.clean();
         ChipRig q; /* not asked for */
@@ -784,8 +812,16 @@ const std::vector<std::function<void(ufsmodel::Chip &)>> kNoLink = {
     {
         ChipRig r;
         r.chip.after_shutdown();
-        r.chip.copy_asleep = r.chip.forgets_ref = true;
+        r.chip.forgets_ref = true;
         CHECK(r.start(kCold) && r.reads(5));
+        r.clean();
+    }
+    for (const bool low : {true, false}) { /* the firmware does not reset the device: no start */
+        ChipRig r;
+        r.chip.after_shutdown();
+        (low ? r.chip.refuses_reset_low : r.chip.refuses_reset_high) = true;
+        CHECK(!r.start(kCold) && r.m.starts == 0 && r.m.commands == 0 && logged("firmware refused") &&
+              !logged("accepted the device's reset") && !logged("after the resets"));
         r.clean();
     }
     { /* the link needs a few tries */
@@ -799,7 +835,8 @@ const std::vector<std::function<void(ufsmodel::Chip &)>> kNoLink = {
         ChipRig r;
         r.chip.after_shutdown();
         r.m.no_link = true;
-        CHECK(!r.start(kCold) && logged("the link does not start") && r.m.starts == 4 && r.m.hce == 0);
+        CHECK(!r.start(kCold) && logged("the link does not start") && r.m.starts == 4 && r.m.hce == 0 &&
+              logged("after the failed start (enable, status): 0x1 "));
         r.clean();
     }
     {
@@ -881,6 +918,7 @@ const std::vector<std::function<void(ufsmodel::Chip &)>> kNoLink = {
         r.clean();
     }
     for (uint64_t seed = 1; seed <= 6; ++seed) { /* again and again, with random requests */
+        uint32_t resets = 0;
         ChipRig r;
         r.window();
         CHECK(r.start(kWrite + kCold));
@@ -898,10 +936,88 @@ const std::vector<std::function<void(ufsmodel::Chip &)>> kNoLink = {
                 for (uint64_t k = 0; k < md.length(); k += 97)
                     *md.byte(k) = static_cast<uint8_t>(rnd());
             CHECK(whole(md, at, blocks, true) == 0 && shows(r, md, kFirst + at));
+            resets += std::exchange(drv::g->core.resets, 0); /* else it would give up after a few */
         }
-        CHECK(drv::g->core.resets > 3 && !drv::g->core.writes_lost);
+        CHECK(resets > 3 && !drv::g->core.writes_lost);
         r.clean();
     }
+}
+
+/* The link fails for good during the speed test, which must end. */
+[[maybe_unused]] void bench_ends() {
+    ChipRig r;
+    uint32_t reads = 0;
+    r.m.fault = [&](const uint8_t *u) {
+        return u[16] == 0x28 && ++reads > 20 ? Fault::LinkLost : Fault::None;
+    };
+    r.start(kCold + " malum_ufs_bench=16");
+    CHECK(reads > 20 && drv::g->core.dead && logged("bench: ") && logged("FAILED"));
+    r.clean();
+}
+
+/* A link that keeps failing: lower gears, then the end, so that the device is not reset for ever. */
+[[maybe_unused]] void gives_up() {
+    for (const int top : {4, 2, 0}) {
+        ChipRig r;
+        CHECK(r.start(kCold + " malum_ufs_gear=" + std::to_string(top)));
+        IOMemoryDescriptor in{nullptr, {{kBuffers, 4096}}, kIODirectionIn};
+        for (uint32_t n = 1; n <= 5; ++n) { /* each time one failure, and good reads between them */
+            bool once = true;
+            r.m.fault = [&](const uint8_t *u) {
+                return u[16] == 0x28 && std::exchange(once, false) ? Fault::LinkLost : Fault::None;
+            };
+            const bool ok = whole(in, 5, 1) == 0;
+            CHECK(ok == (n <= 4) && r.m.starts == std::min(n, 4u) && drv::g->core.dead == (n == 5));
+            if (!ok) break;
+            CHECK(r.reads(9));
+            const uint32_t gear = static_cast<uint32_t>(top) >> (n / 2);
+            CHECK(r.m.gear_changes == 0 || r.m.attr[0x1583] == (gear ? gear : 1));
+            CHECK((r.m.attr[0x1571] == 0x11) == (gear != 0));
+        }
+        CHECK(logged("failed too often") && r.m.hce == 0 && whole(in, 5, 1) == kIOReturnIOError);
+        CHECK(r.m.starts == 4);
+        r.clean();
+    }
+    ChipRig r; /* requests that fail every time: they end, and so does the link */
+    CHECK(r.start(kCold));
+    r.m.fault = [](const uint8_t *u) { return u[16] == 0x28 ? Fault::LinkLost : Fault::None; };
+    IOMemoryDescriptor in{nullptr, {{kBuffers, 4096}}, kIODirectionIn};
+    CHECK(whole(in, 5, 1) == kIOReturnIOError && r.m.starts <= 4);
+    CHECK(whole(in, 5, 1) == kIOReturnIOError && drv::g->core.dead && r.m.starts == 4);
+    r.clean();
+}
+
+/* What the link-start build has to do, with everything else open: reads go on, and nothing is ever written. */
+[[maybe_unused]] void link_restart_reads() {
+    uint32_t resets = 0;
+    for (uint64_t seed = 1; seed <= 12; ++seed) {
+        ChipRig r;
+        if (seed % 2) r.chip.after_shutdown();
+        CHECK(r.start((seed % 3 ? "" : kRead) + kCold));
+        const uint64_t offset = seed % 3 ? 0 : kFirst;
+        drv::g->core.policy.window.first = 0;
+        drv::g->core.policy.window.last = kUnit - 1;
+        drv::g->core.policy.window.open = true;
+        std::mt19937_64 rnd(seed);
+        r.m.fault = [&](const uint8_t *u) {
+            constexpr Fault all[] = {Fault::Fatal, Fault::LinkLost, Fault::PaInit, Fault::Drop, Fault::Busy};
+            return u[0] == 1 && u[16] != 0 && rnd() % 20 == 0 ? all[rnd() % 5] : Fault::None;
+        };
+        for (int i = 0; i < 200; ++i) {
+            const uint64_t blocks = rnd() % 32 + 1, at = rnd() % 30000;
+            const bool write = rnd() % 4 == 0;
+            IOMemoryDescriptor md{
+                nullptr, {{kBuffers + 0x4000, blocks * 4096}}, write ? kIODirectionOut : kIODirectionIn};
+            CHECK((whole(md, at, blocks, rnd() % 2) == 0) == !write);
+            if (!write) CHECK(shows(r, md, offset + at));
+            if (rnd() % 20 == 0) CHECK(flush() == kIOReturnIOError);
+            resets += std::exchange(drv::g->core.resets, 0); /* else it would give up after a few */
+        }
+        CHECK(!drv::g->core.policy.cold_start && !drv::g->core.dead);
+        CHECK(r.m.writes == 0 && r.m.flushes == 0 && r.m.lun[2].cache.empty());
+        r.clean();
+    }
+    CHECK(resets > 40);
 }
 
 /* The build for the device does nothing of this, whatever the boot-args say. */
@@ -1059,7 +1175,7 @@ void interrupts() {
     Rig r("MALUM-SCRATCH");
     r.window();
     CHECK(!r.start(kWrite + " malum_ufs_write_test=3") && logged("write test run 3 PASSED") &&
-          logged("0 of 11 writes"));
+          logged("0 of 13 writes"));
     CHECK(r.m.writes > 5 && r.m.flushes > 5 && r.m.run == 0);
     r.clean();
     const auto media = r.m.lun[2];
@@ -1072,6 +1188,23 @@ void interrupts() {
     again(kWrite + " malum_ufs_write_test=3", "MALUM-SCRATCH", "holds run 3 already");
     again(kWrite + " malum_ufs_write_test=3", "macOS", "no write test");
     again(kRead + " malum_ufs_write_test=3", "MALUM-SCRATCH", "no write test");
+#ifdef TEST_USERDATA /* over ROCKNIX, but not over anything of macOS, damaged or too large as well */
+    for (int kind = 0; kind < 6; ++kind) {
+        Rig q("MALUM-SCRATCH");
+        auto d = testgpt::nested(kind == 1 ? kDisk + 1016 : kDisk);
+        if (kind == 2) d[4096 + 20] ^= 1;
+        if (kind == 3) std::memcpy(&d[512], "EFI PART", 8), std::memset(&d[4096], 0, 4096);
+        if (kind >= 4) std::memset(d.data(), 0, d.size());
+        if (kind == 4) std::memcpy(&d[32], "NXSB", 4);
+        if (kind == 5) d[510] = 0x55u, d[511] = 0xAAu, q.window();
+        for (int i : {0, 1})
+            q.m.lun[2].stable[kFirst + i].assign(d.begin() + i * 4096, d.begin() + (i + 1) * 4096);
+        CHECK(!q.start(kWrite + " malum_ufs_write_test=3") &&
+              logged(kind == 5 ? "run 3 PASSED" : "something of macOS is in it") &&
+              (kind == 5) == (q.m.writes > 0));
+        q.clean();
+    }
+#endif
     Rig q("MALUM-SCRATCH"); /* a device that says yes and stores something else */
     q.window();
     q.m.fault = [&](const uint8_t *u) {
@@ -1083,15 +1216,33 @@ void interrupts() {
 
 void checks() {
     Rig r;
-    CHECK(r.start(" malum_ufs_check=0:6,300:300,65535:1 malum_ufs_bench=16"));
+    CHECK(r.start(" malum_ufs_check=0:6,300:300," + std::to_string(kUnit - 1) + ":1 malum_ufs_bench=16"));
     std::vector<uint8_t> all(300 * 4096);
     for (uint64_t i = 0; i < 300; ++i)
         r.m.read_block(r.m.lun[2], 300 + i, &all[i * 4096]);
     char want[64];
     std::snprintf(want, sizeof(want), "check 300:300 read, CRC-32 %#010x",
                   testgpt::crc(all.data(), all.size()));
-    CHECK(logged(want) && logged("check 65535:1 read") && logged("bench: 1024 KiB x 8: ok") &&
-          logged("4 KiB x 31: ok"));
+    CHECK(logged(want) && logged("check " + std::to_string(kUnit - 1) + ":1 read") &&
+          logged("bench: 1024 KiB x 8: ok") && logged("4 KiB x 31: ok"));
+    r.clean();
+}
+
+/* macOS writes the first and last block of its disk. With the driver's window opened by mistake, the fixed limits hold. */
+[[maybe_unused]] void last_blocks() {
+    Rig r;
+    r.window();
+    CHECK(r.start(kWrite) && logged("userdata build, writes only there"));
+    IOMemoryDescriptor out{nullptr, {{kBuffers, 4096}}, kIODirectionOut};
+    CHECK(whole(out, kDisk - 1, 1) == 0 && whole(out, 0, 1) == 0 && whole(out, kDisk, 1) != 0);
+    CHECK(flush() == 0 && r.m.writes == 2);
+    drv::g->core.policy.window.first = 0;
+    drv::g->core.policy.window.last = kUnit - 1;
+    drv::g->disk = {0, kUnit, true};
+    for (uint64_t lba : {uint64_t{0}, kFirst - 1, kLast + 1, kLast + 1016, kLast + 1017, kUnit - 1})
+        CHECK(whole(out, lba, 1) == kIOReturnIOError);
+    CHECK(logged("A WRITE OUTSIDE USERDATA") && r.m.writes == 2);
+    CHECK(whole(out, kFirst, 1) == 0 && whole(out, kLast, 1) == 0 && r.m.writes == 4);
     r.clean();
 }
 
@@ -1107,7 +1258,8 @@ void checks() {
         return u[0] == 1 && u[16] != 0 && rnd() % 40 == 0 ? all[rnd() % 5] : Fault::None;
     };
     for (int i = 0; i < 400; ++i) {
-        const uint64_t blocks = rnd() % 32 + 1, at = 10 + rnd() % 500;
+        const uint64_t blocks = rnd() % 32 + 1,
+                       at = rnd() % 4 ? 10 + rnd() % 500 : kDisk - blocks - rnd() % 60;
         const uint64_t pa = kBuffers + (rnd() % 64) * 4096 + (rnd() % 3 ? 0 : rnd() % 4096);
         const bool write = rnd() % 2;
         IOMemoryDescriptor md{nullptr, {{pa, blocks * 4096}}, write ? kIODirectionOut : kIODirectionIn};
@@ -1130,7 +1282,7 @@ void checks() {
     }
     for (const std::string &args : {std::string(), kRead}) {
         Rig r;
-        CHECK(r.start(args) && logged("read-only build"));
+        CHECK(r.start(args) && logged(kStarts ? "link-start build, no data writes" : "read-only build"));
         const uint64_t offset = args.empty() ? 0 : kFirst;
         IOMemoryDescriptor in{nullptr, {{kBuffers, 8192}}, kIODirectionIn},
             out{nullptr, {{kBuffers, 8192}}, kIODirectionOut};
@@ -1140,7 +1292,7 @@ void checks() {
         CHECK(call<IOReturn>(kpi::kSlotBlkReportWriteProtection, &wp) == 0 && wp);
         /* The window opened by some mistake: the guard still sends nothing. */
         drv::g->core.policy.window.first = 0;
-        drv::g->core.policy.window.last = 65535;
+        drv::g->core.policy.window.last = kUnit - 1;
         drv::g->core.policy.window.open = true;
         CHECK(whole(out, 100, 2) == kIOReturnIOError && flush() == kIOReturnIOError);
         CHECK(logged("NOT A READ") && r.m.writes == 0 && r.m.flushes == 0);
@@ -1156,10 +1308,17 @@ int main() {
     device();
     old_lines();
     quiesce();
+#ifdef TEST_LINK_START
+    cold_start();
+    gives_up();
+    bench_ends();
+    link_restart_reads();
+#else
     no_cold_start();
+#endif
     interrupts();
     checks();
-    if (!g_failures) std::puts("mt6893_ufs_driver, read-only build: ok");
+    if (!g_failures) std::printf("mt6893_ufs_driver, %s build: ok\n", kStarts ? "link-start" : "read-only");
     return g_failures != 0;
 #endif
     what_macos_sees();
@@ -1167,6 +1326,8 @@ int main() {
     old_lines();
     quiesce();
     cold_start();
+    gives_up();
+    bench_ends();
     link_restart();
     buffers();
     chains();
@@ -1175,6 +1336,9 @@ int main() {
     checks();
     for (uint64_t seed = 1; seed <= 5; ++seed)
         random_io(seed);
+#ifdef TEST_USERDATA
+    last_blocks();
+#endif
     if (!g_failures) std::puts("mt6893_ufs_driver: ok");
     return g_failures != 0;
 }

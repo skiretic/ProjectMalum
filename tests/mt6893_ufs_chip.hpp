@@ -12,8 +12,8 @@ struct Chip {
     Model &m;
     uint32_t mux = 0x04050607u, gates = 0u, ref = 3u, control = 0x80u, in_reset = 0u;
     uint32_t phy_8c = 0u, phy_9c = 0u, phy_ac = 0u, phy_44 = 0u;
-    bool sram = true, pin = true, restored = true, hibernating = false;
-    bool copy_asleep = false; /* the firmware's copy of the M-PHY was made while it slept */
+    bool pin = true, hibernating = false;
+    bool refuses_reset_low = false, refuses_reset_high = false;
     bool forgets_ref = false; /* the reset also stops the reference clock */
     uint32_t were_reset = 0u;
     bool gates_stuck = false, no_ref = false;
@@ -39,7 +39,7 @@ struct Chip {
         m.lose_cache();
         ref = 0;
         control = 0;
-        pin = sram = false;
+        pin = false;
         mux |= 1u << 23;
         gates = 1u << 28 | 1u << 13 | 1u << 11 | 1u << 3;
         phy_8c = 1u << 8 | 1u << 9 | 1u << 10;
@@ -52,7 +52,7 @@ struct Chip {
                !(phy_9c & 1u << 18);
     }
     bool ufs_answers(const char *what) {
-        const bool ok = !(mux >> 23 & 1u) && !(gates & (1u << 28 | 1u << 11)) && sram && !in_reset;
+        const bool ok = !(mux >> 23 & 1u) && !(gates & (1u << 28 | 1u << 11)) && !in_reset;
         if (!ok) m.complain(std::string("the bus would hang: ") + what);
         return ok;
     }
@@ -113,7 +113,6 @@ struct Chip {
                 in_reset |= 1u << i;
                 were_reset |= 1u << i;
                 reset_since = m.now;
-                restored = false;
                 return;
             }
             if (m.now - reset_since < 100) m.complain("the reset is too short");
@@ -123,7 +122,7 @@ struct Chip {
                 host_was_reset = were_reset == 0xFu;
                 were_reset = 0u;
                 if (forgets_ref) ref = 0u;
-                phy_8c = 1u << 10; /* the reset forgets the settings; the firmware restores them */
+                phy_8c = 1u << 10; /* the reset forgets the settings, and nobody restores them */
             }
             return;
         }
@@ -157,17 +156,22 @@ struct Chip {
             ++changes;
             if (!device_was_reset || !pin || m.now - pin_since < 10000) m.complain("device not reset");
             if (!host_was_reset) m.complain("host not reset");
-            if (!restored || !phy_awake()) m.complain("M-PHY not ready");
+            if (!phy_awake()) m.complain("M-PHY not ready");
             if (ref != 3u || !(control & 0x80u)) m.complain("no reference clock or no early gating");
             device_was_reset = host_was_reset = hibernating = false;
         }
         m.wr(off, v);
     }
 
+    static constexpr uint64_t kRefused = ~1ULL; /* -2 */
     uint64_t firmware(uint64_t service, uint64_t op, uint64_t a, uint64_t b) {
         ++changes;
         ++calls;
         if (service != 0xC2000276ULL) m.complain("firmware service");
+        /* As this machine's firmware: it does not know the SRAM and M-PHY operations. */
+        if ((op == 0x20 && a == 1 && b == 0) || (op == 0x100 && a == 1 && b == 0)) return kRefused;
+        if (op == 0x02 && b == 0 && (a == 0 ? refuses_reset_low : a == 1 && refuses_reset_high))
+            return kRefused;
         if (op == 0x02 && a <= 1 && b == 0) {
             if (a == 0) {
                 if (m.hce) m.complain("device reset under a running controller");
@@ -181,12 +185,6 @@ struct Chip {
             pin = a != 0;
         } else if (op == 0x08 && a <= 1 && b <= 1) {
             if (a == 0) ++ref_off_calls;
-        } else if (op == 0x20 && a == 1) {
-            sram = true;
-        } else if (op == 0x100 && a == 1) {
-            if (in_reset) m.complain("M-PHY restored in reset");
-            restored = true;
-            phy_8c = copy_asleep ? 1u << 8 | 1u << 9 | 1u << 10 : 1u << 11;
         } else {
             m.complain("firmware call");
         }
