@@ -3,12 +3,15 @@
 #include "ramlog.h"
     .text
     .global el1_hvc, gic_bpr0, gic_igrpen0, ramlog_init, ramlog_tr0, ramlog_td0, ramlog_rr0, ramlog_rd0, wdt_switch
-    .global console_both
+    .global console_both, message_unknown, message_name, message_crumb
 
 /* Answers one HVC. A per-site stub saved x30 at [sp]; [sp, #8] is free. Changes x0 only and keeps the
  * flags, as the EL2 stub does. */
 el1_hvc:
     str     x1, [sp, #8]
+    mov     w1, #0x7777                 /* a message of the EL1 shim */
+    eor     w1, w1, w0, lsr #16
+    cbz     w1, 5f
     mov     w1, #0xc100                 /* Apple CPU service calls: success. The kernel spins otherwise */
     eor     w1, w1, w0, lsr #16
     cbz     w1, 1f
@@ -28,6 +31,41 @@ el1_hvc:
 3:  smc     #0
 4:  ldr     x1, [sp, #8]
     ret
+5:  ldr     x1, [sp, #8]
+    stp     x29, x30, [sp, #-176]!
+    mov     x29, sp
+    stp     x1, x2, [sp, #16]
+    stp     x3, x4, [sp, #32]
+    stp     x5, x6, [sp, #48]
+    stp     x7, x8, [sp, #64]
+    stp     x9, x10, [sp, #80]
+    stp     x11, x12, [sp, #96]
+    stp     x13, x14, [sp, #112]
+    stp     x15, x16, [sp, #128]
+    mrs     x4, nzcv
+    stp     x17, x4, [sp, #144]
+    and     w0, w0, #0xffff
+    bl      shim_message
+    ldp     x17, x4, [sp, #144]
+    msr     nzcv, x4
+    ldp     x15, x16, [sp, #128]
+    ldp     x13, x14, [sp, #112]
+    ldp     x11, x12, [sp, #96]
+    ldp     x9, x10, [sp, #80]
+    ldp     x7, x8, [sp, #64]
+    ldp     x5, x6, [sp, #48]
+    ldp     x3, x4, [sp, #32]
+    ldp     x1, x2, [sp, #16]
+    ldp     x29, x30, [sp], #176
+    mov     x0, #-1
+    ret
+message_unknown:
+    .asciz  "[EL1-SHIM] unknown instruction, pc, pa: "
+message_name:
+    .asciz  " in "
+message_crumb:
+    .asciz  "[EL1-SHIM] "
+    .balign 4
 
 /* ICC_BPR0_EL1 = 0 and ICC_IGRPEN0_EL1 = x8, unless the distributor has two security states (GICD_CTLR.DS = 0).
  * Interrupt group 0 is then the firmware's: with SCR_EL3.FIQ set the access traps to EL3 and never returns.

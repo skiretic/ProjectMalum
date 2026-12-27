@@ -15,7 +15,7 @@ else:
         raw = memory[:]
 TEXT, TAIL = 0x100, 0x4000  # ramlog.h
 magic, count, size, beats, _, wdt, _, last, kicks, start, test, test_at, alive, hz, disp, _, checks, frames, \
-    frame_at, scanout, kicked = struct.unpack_from("<21Q", raw)
+    frame_at, scanout, kicked, unknown, rewritten, crumbs = struct.unpack_from("<24Q", raw)
 if (magic ^ LOG_MAGIC).bit_count() > 4:
     sys.exit(f"no log here (first word {magic:#x})")
 print(f"--- {count} bytes, room for {size}, monitor beats {beats}", file=sys.stderr)
@@ -33,6 +33,10 @@ if start and hz:
               f"on screen {scanout:#x}")
     if test:
         print(f"--- test {test} at {(test_at - start) / hz:.1f} s" + (f", hang seen until {(alive - start) / hz:.1f} s" if alive else ""))
+
+print(f"--- EL1 shim: {rewritten} code pages rewritten, {unknown} unknown instructions, {crumbs} other messages")
+if unknown:
+    print("--- unknown:", *(f"{insn:#010x}" for insn in struct.unpack_from("<16I", raw, 0xC0) if insn))
 
 EXCEPTION = ("esr", "elr", "far", "sp", "lr", "spsr")
 KINDS = {  # trace.S and loader.c: name, fields

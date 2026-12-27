@@ -21,6 +21,11 @@
 #define RL_FRAME_AT 0x90    /* the last such time */
 #define RL_SCANOUT 0x98     /* the address on screen */
 #define RL_KICKED 0xa0      /* the last watchdog restart */
+#define RL_UNKNOWN 0xa8     /* instructions that the EL1 shim did not know (message.c) */
+#define RL_REWRITTEN 0xb0   /* code pages that it rewrote */
+#define RL_CRUMBS 0xb8      /* its other messages */
+#define RL_SEEN 0xc0        /* the first RL_SEEN_WORDS different unknown instructions, 32 bits each */
+#define RL_SEEN_WORDS 16
 #define RL_TEXT 0x100
 #define RL_TAIL 0x4000
 #define RL_TEST_HANG 1
