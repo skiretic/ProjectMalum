@@ -7,6 +7,7 @@
 #include "mt6893_msdc_proto.hpp"
 #include "mt6893_sd_power_proto.hpp"
 #include "mt6893_usb_proto.hpp"
+#include "mt6893_write_window.hpp"
 
 #define CHECK(cond)                                                                                          \
     do {                                                                                                     \
@@ -82,38 +83,6 @@ static int test_descriptors() {
     CHECK(!build_descriptors(set, 0x1C0004000ULL, 0x1C0010020ULL, 512u));
     CHECK(!build_descriptors(set, 0x1C0004000ULL, 0xFFFFFFE00ULL, 512u + 64u)); /* runs past 64 GiB */
     CHECK(!build_descriptors(set, 0x1000000000ULL, 0x1C0010000ULL, 512u));
-    return 0;
-}
-
-static int test_write_boot_arg() {
-    using malum::mt6893_msdc::write_requested;
-    for (const char *yes : {"malum_sd_write=1", "-v malum_sd_write=1 debug=0x14e", "\tmalum_sd_write=1 ",
-                            "malum_sd_write2=0 malum_sd_write=1", "malum_sd=1 malum_sd_write=1"})
-        CHECK(write_requested(yes));
-    for (const char *no : {"",
-                           " ",
-                           "malum_sd_write",
-                           "malum_sd_write=",
-                           "malum_sd_write=0",
-                           "malum_sd_write=no",
-                           "malum_sd_write=off",
-                           "malum_sd_write=yes",
-                           "malum_sd_write=10",
-                           "malum_sd_write=1k",
-                           "malum_sd_write=01",
-                           "malum_sd_write=0x1",
-                           "malum_sd_write=2",
-                           "malum_sd_write=-1",
-                           "malum_sd_write =1",
-                           "-malum_sd_write=1",
-                           "xmalum_sd_write=1",
-                           "malum_sd_writ=1",
-                           "malum_sd_write2=1",
-                           "malum_sd_write=1 malum_sd_write=0",
-                           "malum_sd_write=0 malum_sd_write=1",
-                           "malum_sd_write=1 malum_sd_write"})
-        CHECK(!write_requested(no));
-    CHECK(!write_requested(nullptr));
     return 0;
 }
 
@@ -194,8 +163,8 @@ static int test_usb_plan() {
 }
 
 int main() {
-    if (test_commands() || test_clock() || test_descriptors() || test_write_boot_arg() || test_checks() ||
-        test_supplies_and_pins() || test_usb_roles() || test_usb_plan())
+    if (test_commands() || test_clock() || test_descriptors() || test_checks() || test_supplies_and_pins() ||
+        test_usb_roles() || test_usb_plan())
         return 1;
     std::puts("mt6893 encodings: ok");
     return 0;

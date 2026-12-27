@@ -81,6 +81,9 @@ inline constexpr uint32_t kFifoClear = 1u << 31;
 
 /* SDC_CFG */
 inline constexpr uint32_t kSdcInsertWakeup = 1u << 1;
+/* How long the card may stay busy after a written block, in units of 2^20 card clocks */
+inline constexpr uint32_t kSdcWriteTimeoutShift = 2u;
+inline constexpr uint32_t kSdcWriteTimeoutMask = 0x1FFFu << kSdcWriteTimeoutShift;
 inline constexpr uint32_t kSdcWidthMask = 3u << 16;
 inline constexpr uint32_t kSdcWidth4 = 1u << 16;
 inline constexpr uint32_t kSdcSdio = 1u << 19;
@@ -216,30 +219,6 @@ inline bool build_descriptors(DescriptorSet &set, uint64_t set_pa, uint64_t data
     return true;
 }
 
-/* True only for one literal "malum_sd_write=1". PE_parse_boot_argn cannot tell: it returns 1 for a bare name, and
- * the characters of "no" as a number. `args` is the PE_boot_args string. */
-inline constexpr bool write_requested(const char *args) noexcept {
-    constexpr char want[] = "malum_sd_write=1";
-    constexpr uint32_t name_len = sizeof(want) - 3u, want_len = sizeof(want) - 1u;
-    bool requested = false;
-    while (args && *args) {
-        if (*args == ' ' || *args == '\t') {
-            ++args;
-            continue;
-        }
-        uint32_t len = 0u, same = 0u;
-        while (args[len] && args[len] != ' ' && args[len] != '\t') {
-            if (same == len && len < want_len && args[len] == want[len]) ++same;
-            ++len;
-        }
-        const bool named = same >= name_len && (len == name_len || args[name_len] == '=');
-        if (named && (requested || same != want_len || len != want_len)) return false;
-        requested = requested || named;
-        args += len;
-    }
-    return requested;
-}
-
 /* The value of malum_sd_check, "LBA:COUNT,LBA:COUNT,...", in decimal, or null. */
 inline constexpr const char *check_list(const char *args) noexcept {
     constexpr char name[] = "malum_sd_check=";
@@ -272,25 +251,13 @@ inline constexpr bool next_check(const char *&list, uint64_t card_blocks, uint64
     return count != 0u && lba < card_blocks && count <= card_blocks - lba;
 }
 
-/* CRC-32 as zlib and Python's zlib.crc32 compute it. Start with 0. */
-inline uint32_t crc32(uint32_t crc, const uint8_t *data, size_t len) noexcept {
-    uint32_t table[256];
-    for (uint32_t i = 0u; i < 256u; ++i) {
-        uint32_t v = i;
-        for (uint32_t bit = 0u; bit < 8u; ++bit)
-            v = (v >> 1) ^ ((v & 1u) ? 0xEDB88320u : 0u);
-        table[i] = v;
-    }
-    crc = ~crc;
-    for (size_t i = 0u; i < len; ++i)
-        crc = (crc >> 8) ^ table[(crc ^ data[i]) & 0xFFu];
-    return ~crc;
-}
-
 /* SD card status (R1) */
 inline constexpr uint32_t kR1Errors = 0xFDF90000u; /* every error bit except CARD_IS_LOCKED (25) */
 inline constexpr uint32_t kR1Ready = 1u << 8;
 inline constexpr uint32_t kR1StateTran = 4u;
+inline constexpr uint32_t kR1StateData = 5u;    /* sending, until CMD12 */
+inline constexpr uint32_t kR1StateReceive = 6u; /* waiting for blocks, until CMD12 */
+inline constexpr uint32_t kR1StateProgram = 7u; /* storing them */
 inline constexpr uint32_t r1_state(uint32_t status) noexcept {
     return (status >> 9) & 0xFu;
 }

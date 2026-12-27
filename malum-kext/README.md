@@ -175,6 +175,16 @@ touches no register. The kext leaves the first 16 KiB of its RW region to the ri
 The microSD driver works on the device, read-only: 4-bit High Speed at 45.5 MHz, about 16 MB/s. Checksums of ranges from the
 first to the last block match Linux's, and macOS finds the card's partitions. Writes have not been tried on the device.
 
+macOS shares the card with Linux. It gets one partition of the card, of type `E6A24632-D35E-4B1C-AB80-D920F695FDF8`, which holds a complete
+disk of its own: a GPT and APFS containers, in 4096-byte blocks. The driver shows macOS this nested disk and nothing else, so whatever
+macOS does to "its" disk, partition table included, stays inside the partition. Every write command is checked against the partition
+once more on the controller's registers. macOS gets no disk, and the log says why, unless both GPTs of the card are valid and agree,
+the partition has this type, starts on a 4 MiB boundary, and the nested disk fits into it.
+A write completes only after the card has stored it, and is tried three times. If it still fails, this one request returns an I/O
+error and later writes go on. Writes end for good, until the next start, only when the card does not come back to its ready
+state or the DMA cannot be stopped. `malum_sd_write` together with `malum_sd_power=0` is refused.
+A reset can therefore only lose or tear requests that had not completed.
+
 An orderly Linux shutdown, which kexec runs, switches off the card's supplies and stops its clocks. The driver
 disables the I2C5 interrupt in the GIC and sets up the MSDC1, I2C5 and AP DMA clock gates, the MSDC1 clock source (MAINPLL / 12), the MT6360's LDO3 (3.3 V) and
 LDO5 (on/off only), every MSDC1 register it depends on, and the card itself. It relies on Linux for MAINPLL, the I2C5 clock source
@@ -199,7 +209,9 @@ Give `pack.py` the `usb.json` from the build directory with `--usb`, or USB stay
 | `malum_usb` | on | `0` leaves the USB controller alone. `poll` raises its interrupt from a thread, `noplan` leaves out the schedule of interrupt endpoints, both for tests. |
 | `malum_usb_keys` | `0` | `1` asks for key presses on the console 45 seconds after USB starts, for 70 seconds. The first 80 changes of the input reports are always printed. |
 | `malum_sd` | `1` | `0` leaves the microSD slot alone. |
-| `malum_sd_write` | off | Exactly `malum_sd_write=1`, given once, makes every block of the card writable, including any Linux installation on it. All other forms (`=yes`, no value, given twice) keep it read-only. |
+| `malum_sd_write` | — | The unique GUID of the outer partition (`lsblk -o NAME,PARTUUID`): macOS sees only the disk nested in it, and may write it. |
+| `malum_sd_read` | — | The same disk, read-only. Without either argument macOS sees the whole card, read-only. |
+| `malum_sd_write_test` | — | A run number, `1` to `999999999`: **overwrites** parts of that partition with a pattern that contains the number, and reads them back. Only if its GPT name is `MALUM-SCRATCH`, and only with a number that is not on the card yet. |
 | `malum_sd_power` | `1` | `0` skips the power cycle of the card and all I2C traffic to the MT6360. The card must then be powered already. |
 | `malum_sd_check` | — | `LBA:COUNT,...` in decimal blocks: reads these ranges at the start and prints their CRC-32 (as Python's `zlib.crc32`) and the speed, then the disks found on the card. |
 | `rd` | — | With `rd=md...` the card is registered only after the root is found, as is any card without an APFS partition. |

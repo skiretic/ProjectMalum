@@ -42,6 +42,9 @@ class TestMt6893Kext(unittest.TestCase):
     def test_encodings(self) -> None:
         self.run_cpp("mt6893_proto_test.cpp")
 
+    def test_write_window(self) -> None:
+        self.run_cpp("mt6893_write_window_test.cpp")
+
     def test_driver_against_model(self) -> None:
         with tempfile.TemporaryDirectory() as td:
             subprocess.run([sys.executable, str(KEXT / "gen_vma2_kpi.py"), "--out-dir", td, "--synthetic"], check=True)
