@@ -9,7 +9,12 @@ namespace malum::mt6893_safety {
  * device tree node that malum-boot/mt6893/pack.py adds. */
 void start() noexcept;
 
-/* Switch both speaker amplifiers off and read back that they are. True also where there are none (QEMU). */
-bool amplifiers_off(uint32_t wait_ms) noexcept;
+/* Switch both speaker amplifiers off and read back that they are. True also where there are none (QEMU).
+ * `for_good`: nothing can switch them on again before the next boot, even if they do not answer now. */
+bool amplifiers_off(uint32_t wait_ms, bool for_good) noexcept;
+
+/* The last amplifiers_off() has read both back as off, so nobody will switch them off again without being asked. Before that
+ * they must not be switched on: the watching thread keeps trying. Never true without the safety layer. */
+bool amplifiers_confirmed() noexcept;
 
 } // namespace malum::mt6893_safety

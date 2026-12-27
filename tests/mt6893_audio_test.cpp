@@ -1,4 +1,5 @@
 /* Host tests of the MT6893 audio driver's calculations. */
+#include <algorithm>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
@@ -125,7 +126,103 @@ static void rt() {
     CHECK(apple.least == 1200 && apple.most == 1200000);
 }
 
+/* Positions in steps of 128 frames, a tick every 10 ms at an uneven time, and a crystal that is 80 ppm off. */
+static void loop_clock() {
+    LoopClock clock;
+    const double loop = 12288 / 48000.0 * 1e9 * 1.00008;
+    clock.begin(1000000000u);
+    uint64_t last = 1000000000u;
+    uint32_t seed = 1;
+    double worst = 0;
+    for (int n = 1; n < 2000; ++n) {
+        seed = seed * 1664525u + 1013904223u;
+        const double true_time = 1e9 + n * loop;
+        const uint64_t at =
+            clock.next(static_cast<uint64_t>(true_time + seed % 2666666u)); /* up to 128 frames late */
+        CHECK(at > last);
+        last = at;
+        if (n > 300) worst = std::max(worst, std::abs(static_cast<double>(at) - true_time - 1333333));
+    }
+    CHECK(worst < 1300000);                                    /* 1.3 ms: a quarter of what was put in */
+    CHECK(clock.next(last + 900000000u) == last + 900000000u); /* lost and found */
+    CHECK(clock.next(5u) > last);                              /* never back */
+}
+
+/* The hardware never meets the same sound twice as long as the driver runs, also when nobody writes any more. */
+static void played_once() {
+    std::vector<uint32_t> ring(kRingFrames, 0); /* 0: silence, else a number that is written once */
+    uint32_t cleared = 0, at = 0, written = 0, number = 0, last = 0;
+    const auto clear = [&](uint32_t first, uint32_t count) {
+        CHECK(first + count <= kRingFrames && count != 0u);
+        std::fill_n(ring.begin() + first, count, 0u);
+    };
+    for (int tick = 0; tick < 600; ++tick) {
+        const uint32_t ahead = (at + 480u + kOffsetFrames + 4096u) % kRingFrames;
+        for (; tick < 500 && written != ahead; written = (written + 1u) % kRingFrames)
+            ring[written] = ++number;
+        for (uint32_t i = 0; i < 480u; ++i) {
+            const uint32_t heard = ring[(at + i) % kRingFrames];
+            CHECK(heard == 0u ? tick > 500 : heard == last + 1u); /* all of it, in order, never again */
+            if (heard != 0u) last = heard;
+        }
+        at = (at + 480u) % kRingFrames;
+        cleared = clear_played(cleared, at, clear);
+        CHECK(cleared == at);
+    }
+    CHECK(last == number && std::count(ring.begin(), ring.end(), 0u) == kRingFrames);
+    CHECK(clear_played(cleared, at, clear) == at && clear_played(5u, kRingFrames, clear) == 5u);
+}
+
+static double through(double hz, double size, double constant = 0) {
+    HighPass f;
+    double top = 0;
+    for (int i = 0; i < 96000; ++i) {
+        const int32_t y =
+            f.step(static_cast<int32_t>(std::lround(constant + size * std::sin(2 * M_PI * hz * i / 48000))));
+        if (i > 48000) top = std::max(top, std::abs(static_cast<double>(y)));
+    }
+    return top / size;
+}
+static void high_pass() {
+    CHECK(std::abs(through(300, 1e6) - std::sqrt(0.5)) < 0.002);
+    CHECK(through(30, 1e6) < 0.0102 && through(3000, 1e6) > 0.98 &&
+          through(3000, 1e6) < 1.001);      /* 16 samples a period miss the peak */
+    CHECK(through(1000, 1000, 1e6) < 1.01); /* the constant is gone */
+    CHECK(through(1000, 8388607) < 1.01);
+    HighPass f;
+    int32_t y = 1;
+    for (int i = 0; i < 48000; ++i)
+        y = f.step(-8388608);
+    CHECK(y == 0);
+    for (int i = 0; i < 200000; ++i) /* the worst case for the numbers inside */
+        CHECK(std::abs(f.step((i / 7) % 2 ? 8388607 : -8388608)) < 4 * 8388608);
+}
+
+static void average_limit() {
+    AverageLimit a;
+    const uint64_t top = 8000u << 7;
+    const auto seconds = [&](double s, uint64_t square) {
+        for (int i = 0; i < s * 48000 / 512; ++i)
+            a.add(square * 1024u, 1024u, 512u, kSpeakerCap);
+    };
+    seconds(20, top * top / 17); /* just below: untouched */
+    CHECK(a.factor() == AverageLimit::kFull);
+    seconds(3, top * top); /* a square wave at the limit */
+    CHECK(a.factor() < AverageLimit::kFull * 6 / 10);
+    seconds(20, top * top);
+    CHECK(a.factor() < AverageLimit::kFull / 50);
+    seconds(60, 0);
+    CHECK(a.factor() == AverageLimit::kFull);
+    a.add(~0ull, 0u, 0u, kSpeakerCap);
+    a.add(top * top * 8192u, 8192u, ~0u, ~0u);
+    CHECK(a.factor() <= AverageLimit::kFull);
+}
+
 int main() {
+    loop_clock();
+    played_once();
+    high_pass();
+    average_limit();
     rt();
     gains();
     ramp();

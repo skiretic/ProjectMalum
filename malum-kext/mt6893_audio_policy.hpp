@@ -85,6 +85,105 @@ inline constexpr uint32_t frame_in_loop(uint64_t frames, uint64_t loops) noexcep
     return frames / kRingFrames == loops ? static_cast<uint32_t>(frames % kRingFrames) : kRingFrames - 1u;
 }
 
+/* The time at which the stream passed the start of its ring, from positions that are read every tick. A position moves in
+ * the steps of the DMA's bursts, so each measurement is off by up to one of them; CoreAudio would hear that as a wavering
+ * clock. This takes an eighth of each deviation, and follows the crystal's real rate slowly. Times in nanoseconds. */
+class LoopClock {
+  public:
+    void begin(uint64_t start) noexcept {
+        at_ = start;
+        period_ = kNominal;
+    }
+    uint64_t next(uint64_t measured) noexcept {
+        const uint64_t expected = at_ + period_;
+        const int64_t off = static_cast<int64_t>(measured - expected);
+        if (off > kLost || off < -kLost) { /* not a burst: the tick was away, or the stream was */
+            at_ = measured > at_ ? measured : at_ + 1u;
+            period_ = kNominal;
+            return at_;
+        }
+        const int64_t rate = static_cast<int64_t>(period_) + off / 64;
+        const int64_t most = static_cast<int64_t>(kNominal / 1000u); /* no crystal is further off */
+        const int64_t low = static_cast<int64_t>(kNominal) - most,
+                      high = static_cast<int64_t>(kNominal) + most;
+        period_ = static_cast<uint64_t>(rate < low ? low : rate > high ? high : rate);
+        at_ = expected + static_cast<uint64_t>(off / 8);
+        return at_;
+    }
+
+  private:
+    static constexpr uint64_t kNominal = kRingFrames * 1000000000ull / kRateHz;
+    static constexpr int64_t kLost = 3000000;
+    uint64_t at_ = 0u, period_ = kNominal;
+};
+
+/* The part of the ring that has been played since `from`, to be silenced, so that sound is only ever ahead of the
+ * hardware: if programs stop writing, it plays what there is and then silence. If this driver stops, too, what was still
+ * ahead repeats, about 100 ms in every round of the ring; for a panic there is hw::mute(). `at` is where the hardware
+ * reads now; it has fetched a little more than that, never less. In frames; calls clear(first, count) up to twice. */
+template <class Clear> inline uint32_t clear_played(uint32_t from, uint32_t at, Clear clear) noexcept {
+    if (from >= kRingFrames || at >= kRingFrames) return from;
+    if (at < from) {
+        clear(from, kRingFrames - from);
+        from = 0u;
+    }
+    if (at > from) clear(from, at - from);
+    return at;
+}
+
+/* The speakers cannot play what is below 300 Hz, they only move and get warm from it. Butterworth, 2nd order, with 8
+ * more bits than a sample; it takes away a constant voltage, too. */
+class HighPass {
+  public:
+    int32_t step(int32_t x) noexcept {
+        const int64_t in = static_cast<int64_t>(x) * 256;
+        const int64_t sum = kB * (in - 2 * x1_ + x2_) + kA1 * y1_ - kA2 * y2_ + rest_;
+        const int64_t y = sum >> kBits;
+        rest_ = sum - (y << kBits); /* without it, quiet low tones would end in a small constant */
+        x2_ = x1_;
+        x1_ = in;
+        y2_ = y1_;
+        y1_ = y;
+        return static_cast<int32_t>((y + 128) >> 8);
+    }
+    void reset() noexcept { *this = {}; }
+
+  private:
+    /* 300 Hz at 48 kHz, times 2^28 */
+    static constexpr uint32_t kBits = 28u;
+    static constexpr int64_t kB = 261084055, kA1 = 521966747, kA2 = 253934019;
+    int64_t x1_ = 0, x2_ = 0, y1_ = 0, y2_ = 0, rest_ = 0;
+};
+
+/* Peaks are limited sample by sample, heat is not a matter of peaks: when the mean square over about a second is more than
+ * a sixteenth of the square of the peak limit (-12 dB), the volume goes down by 3 dB a second, and comes back slowly. The
+ * figure is a careful guess: nothing says what these speakers stand. */
+class AverageLimit {
+  public:
+    static constexpr uint32_t kFull = 65536u;
+    uint32_t factor() const noexcept { return factor_; }
+    void reset() noexcept { *this = {}; }
+    /* `sum`: squares of `count` samples of 24 bits after the volume, all channels; `frames`: how long that is. */
+    void add(uint64_t sum, uint32_t count, uint32_t frames, uint32_t cap) noexcept {
+        if (count == 0u || frames == 0u) return;
+        if (frames > kRateHz / 4u) frames = kRateHz / 4u;
+        const int64_t now = static_cast<int64_t>(sum / count), was = static_cast<int64_t>(mean_);
+        mean_ = static_cast<uint64_t>(was + (now - was) / static_cast<int64_t>(kRateHz) * frames);
+        const uint64_t top = static_cast<uint64_t>(cap < kSpeakerCap ? cap : kSpeakerCap)
+                             << (kSampleBits - 17u);
+        if (mean_ > top * top / 16u) {
+            factor_ -= static_cast<uint32_t>(static_cast<uint64_t>(factor_) * 3u * frames / (10u * kRateHz));
+        } else {
+            const uint32_t more = factor_ + factor_ / 8u * frames / kRateHz + 1u;
+            factor_ = more < kFull ? more : kFull;
+        }
+    }
+
+  private:
+    uint64_t mean_ = 0u;
+    uint32_t factor_ = kFull;
+};
+
 /* The microphone of the simulation: a 480 Hz sine at -20 dBFS. Its period of 100 frames does not divide the ring, so
  * old samples that are read again show as a jump. */
 inline constexpr uint32_t kTonePeriod = 100u;

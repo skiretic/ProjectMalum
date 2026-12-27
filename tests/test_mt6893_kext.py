@@ -60,6 +60,23 @@ class TestMt6893Kext(unittest.TestCase):
     def test_usb_input_next_to_other_data(self) -> None:
         self.run_cpp("mt6893_usb_bounce_test.cpp")
 
+    def test_audio_limits(self) -> None:
+        self.run_cpp("mt6893_audio_test.cpp")
+
+    def test_audio_path_against_model(self) -> None:
+        self.run_cpp("mt6893_audio_path_test.cpp")
+
+    def test_speaker_tuning_is_the_known_one(self) -> None:
+        """With MALUM_SPEAKER_TUNING=FILE also that the private file still is."""
+        with tempfile.TemporaryDirectory() as td:
+            path = Path(td) / "tuning"
+            for data in (b"", bytes(66), bytes(65), bytes(range(66))):
+                path.write_bytes(data)
+                with self.assertRaises(SystemExit):
+                    pack.speaker_tuning(path)
+        if private := os.environ.get("MALUM_SPEAKER_TUNING"):
+            self.assertEqual(pack.speaker_tuning(Path(private)), Path(private).read_bytes())
+
     def test_clock_constants(self) -> None:
         """With MALUM_DYLD_CACHE=.../dyld_shared_cache_arm64e also against Apple's own pages."""
         cache = os.environ.get("MALUM_DYLD_CACHE")
@@ -134,9 +151,6 @@ class TestMt6893Kext(unittest.TestCase):
         with tempfile.TemporaryDirectory() as td, self.assertRaises(SystemExit):
             pack.radio_package(Path(td))
 
-    def test_audio_limits(self) -> None:
-        self.run_cpp("mt6893_audio_test.cpp")
-
     def test_field_offsets_are_checked(self) -> None:
         nop, use = 0xD503201F, 0xF9403815
         ref = bytes(16) + struct.pack("<4I", nop, use, nop, use + 1)
@@ -158,6 +172,20 @@ class TestMt6893Kext(unittest.TestCase):
         for bad in (bytes(64), ref + good, bytes(0x2000) + swapped):
             with self.assertRaises(RuntimeError):
                 mt.find_rt_limits(bad)
+
+    def test_halt_restart_is_found(self) -> None:
+        def ref(words: int, first: int = 0x52800001, target: int = mt.PACIBSP) -> bytes:
+            kc = bytearray(0x400)
+            struct.pack_into("<2I", kc, 0x200, first, 0x14000000 | words & 0x3FFFFFF)
+            struct.pack_into("<I", kc, 0x204 + 4 * words, target)
+            return bytes(kc)
+
+        symbols = {"_PEHaltRestart": mt.VIRT_BASE + 0x200}
+        self.assertEqual(mt.find_halt_restart(ref(-0x20), symbols), mt.VIRT_BASE + 0x184)
+        self.assertEqual(mt.find_halt_restart(ref(0x20), symbols), mt.VIRT_BASE + 0x284)
+        for bad in (ref(-0x20, first=0xD503237F), ref(-0x20, target=0xD503201F)):
+            with self.assertRaises(RuntimeError):
+                mt.find_halt_restart(bad, symbols)
 
     def test_usb_json_must_fit_the_kernel(self) -> None:
         source = (KEXT / "mt6893_usb.cpp").read_text()

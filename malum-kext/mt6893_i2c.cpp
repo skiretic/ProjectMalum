@@ -100,6 +100,10 @@ struct State {
     } bus[kBuses];
     uint32_t mapping;
 } g_state;
+uint8_t g_tuning[kTuningBytes];
+bool g_tuned, g_forbidden; /* atomic */
+uint64_t g_loaded[2]; /* which pairs each amplifier has taken since its last "off", under the bus's lock */
+constexpr uint64_t kAllLoaded = (1ull << (kTuningPairs - 2u)) - 1u;
 
 bool take(uint32_t &flag, uint32_t wait_ms) noexcept {
     for (uint32_t waited = 0u; __atomic_exchange_n(&flag, 1u, __ATOMIC_ACQUIRE) != 0u; ++waited) {
@@ -258,6 +262,29 @@ bool start(uint32_t bus) noexcept {
 
 } // namespace
 
+bool set_amplifier_tuning(const uint8_t *pairs, uint32_t bytes) noexcept {
+    if (__atomic_load_n(&g_tuned, __ATOMIC_ACQUIRE)) return false; /* once */
+    if (!pairs || bytes != kTuningBytes || tuning_hash(pairs) != kTuningHash) return false;
+    mem_copy(g_tuning, pairs, kTuningBytes);
+    __atomic_store_n(&g_tuned, true, __ATOMIC_RELEASE);
+    return true;
+}
+
+void forbid_amplifiers() noexcept {
+    __atomic_store_n(&g_forbidden, true, __ATOMIC_SEQ_CST);
+}
+bool amplifiers_forbidden() noexcept {
+    return __atomic_load_n(&g_forbidden, __ATOMIC_SEQ_CST);
+}
+
+/* After a write to an amplifier that arrived. */
+void Session::note_amplifier(uint8_t address, const uint8_t *data) noexcept {
+    uint64_t &loaded = g_loaded[address == kAmplifiers[0] ? 0u : 1u];
+    if (data[0] == kAmplifierControl && data[1] == 0u) loaded = 0u;
+    for (uint32_t i = 0u; i < kTuningPairs - 2u; ++i)
+        if (g_tuning[2u * i] == data[0] && g_tuning[2u * i + 1u] == data[1]) loaded |= 1ull << i;
+}
+
 Session::Session(Bus bus, uint32_t wait_ms, bool quiet) noexcept : bus_(static_cast<uint32_t>(bus)) {
     held_ = take(g_state.bus[bus_].taken, wait_ms);
     if (held_) g_state.bus[bus_].quiet = quiet;
@@ -271,15 +298,29 @@ Session::~Session() noexcept {
 
 bool Session::write(uint8_t address, const uint8_t *data, uint32_t length) noexcept {
     if (!ready_ || length == 0u || length > kMaxBytes) return false;
-    if (!write_allowed(static_cast<Bus>(bus_), address, data, length)) {
+    const Bus bus = static_cast<Bus>(bus_);
+    const uint8_t *tuning = __atomic_load_n(&g_tuned, __ATOMIC_ACQUIRE) ? g_tuning : nullptr;
+    if (!write_allowed(bus, address, data, length) && bus == Bus::I2c7 && amplifiers_forbidden()) {
+        klog("[MT6893-I2C] the amplifiers stay off until the next boot\n");
+        return false;
+    }
+    if (!write_allowed(bus, address, data, length) &&
+        !(bus == Bus::I2c7 && amplifier_write(tuning, address, data, length))) {
         klog("[MT6893-I2C] BUG: write of register %#x to %#x on %s not sent\n", data[0], address,
              kInfo[bus_].name);
+        return false;
+    }
+    if (bus == Bus::I2c7 && data[0] == kAmplifierControl && data[1] != 0u &&
+        g_loaded[address == kAmplifiers[0] ? 0u : 1u] != kAllLoaded) {
+        klog("[MT6893-I2C] BUG: amplifier %#x is to go on without its settings\n", address);
         return false;
     }
     volatile uint8_t *buffer = g_state.bus[bus_].buffer.as<volatile uint8_t>();
     for (uint32_t i = 0u; i < length; ++i)
         buffer[i] = data[i];
-    return transfer(bus_, address, length, 0u);
+    if (!transfer(bus_, address, length, 0u)) return false;
+    if (bus == Bus::I2c7) note_amplifier(address, data);
+    return true;
 }
 
 bool Session::read(uint8_t address, uint8_t reg, uint8_t *data, uint32_t length) noexcept {

@@ -58,9 +58,90 @@ inline constexpr bool radio_write(uint16_t reg, uint16_t mask, uint16_t value) n
     }
 }
 
+/* mt6893_audio_codec.hpp: the playback half of the audio codec. A field that has only one safe value takes only that. */
+inline constexpr bool audio_write(uint16_t reg, uint16_t mask, uint16_t value) noexcept {
+    const bool whole = mask == 0xFFFFu;
+    const auto within = [mask](uint16_t bits) { return (mask & ~bits) == 0; };
+    switch (reg) {
+    case 0x0032u: /* the pins to the application processor: Schmitt inputs, 4 mA */
+        return mask == 0x3FF0u && value == 0x3FF0u;
+    case 0x003Cu:
+    case 0x003Eu:
+        return whole && value == 0x8888u;
+    case 0x0040u:
+        return mask == 0x00FFu && value == 0x0088u;
+    case 0x0088u: /* data pins as inputs */
+        return mask == 0x0E00u && value == 0u;
+    case 0x00DAu: /* pin functions: set, clear, set, clear */
+        return whole && value == 0x0249u;
+    case 0x00DCu:
+        return whole && (value == 0x0FFEu || value == 0x0FF8u);
+    case 0x00E0u:
+        return whole && value == 0x0001u;
+    case 0x00E2u:
+        return whole && value == 0x0006u;
+    case 0x07A8u: /* crystal clock for audio. The other bits are other chips' clocks. */
+        return mask == 0x2000u;
+    case 0x1C9Au: /* VAUD18: on, never off */
+        return mask == 1u && value == 1u;
+    case 0x230Cu: /* clock gates of the codec */
+        return within(0x0066u);
+    case 0x2388u: /* digital part, downlink filter */
+    case 0x238Au:
+        return mask == 1u;
+    case 0x2394u: /* no test tone */
+        return mask == 3u && value == 0u;
+    case 0x2396u: /* power of the digital part */
+        return within(0x00C5u);
+    case 0x239Au: /* scrambler */
+        return whole && (value == 0xCBA0u || value == 0xCBA1u);
+    case 0x239Eu: /* modulator */
+        return mask == 2u || (mask == 0xFFFDu && (value == 0u || value == 1u || value == 4u || value == 9u));
+    case 0x24DEu: /* charge pump */
+        return whole && (value == 0xC800u || value == 0xC801u);
+    case 0x2536u:
+        return mask == 1u || (mask == 2u && value == 0u);
+    case 0x2588u: /* headphone buffer: core, DACs, inputs */
+        return (whole && (value == 0x3000u || value == 0x30C0u || value == 0x30F0u || value == 0x30FFu ||
+                          value == 0x32FFu || value == 0x3AFFu)) ||
+               (mask == 0x3000u && value == 0x3000u) || (mask == 0x0F00u && value == 0u);
+    case 0x258Au: /* its output stages */
+        return whole &&
+               ((value & 0x88FFu) == 0x00FFu || value == 0u || value == 0x000Cu || value == 0x003Cu ||
+                value == 0x00FCu || value == 0x77CFu || value == 0x77C3u || value == 0x7703u);
+    case 0x258Cu: /* pull-down, reference */
+        return mask == 0x7000u || mask == 0x0100u || (whole && value == 0xF133u);
+    case 0x2590u:
+        return whole && value == 0u;
+    case 0x259Au: /* common mode */
+        return whole && ((value & 0x0FFFu) == 0x0200u || value == 0x0C00u || value == 0x0E00u ||
+                         value == 0x0E01u || value == 0x0C01u || value == 0x0201u);
+    case 0x259Cu:
+        return whole && (value == 0u || value == 0x0087u);
+    case 0x259Eu:
+        return mask == 0x0380u && value == 0x0080u;
+    case 0x25A0u:
+        return (mask == 0x00C3u && value == 0u) || mask == 0x0100u;
+    case 0x25A2u:
+        return within(0x0011u);
+    case 0x25A4u: /* the codec's own regulators */
+        return within(0x0015u);
+    case 0x2608u:
+        return whole && value == 0u;
+    case 0x260Cu: { /* gain of the headphone buffer, which also feeds the speaker amplifiers. It counts backwards: 0 is
+                     * +8 dB, 18 is -10 dB, 30 is -22 dB, 31 is off. Louder than 18 is forbidden. */
+        const uint32_t left = value & 31u;
+        return (whole || mask == 0x0F9Fu) && left >= 18u && value == (left << 7 | left);
+    }
+    default:
+        return false;
+    }
+}
+
 inline constexpr bool write_allowed(uint16_t reg, uint16_t mask, uint16_t value) noexcept {
     return mask != 0u && (value & ~mask) == 0u &&
-           (safety_write(reg, mask, value) || gpu_write(reg, mask, value) || radio_write(reg, mask, value));
+           (safety_write(reg, mask, value) || gpu_write(reg, mask, value) || radio_write(reg, mask, value) ||
+            audio_write(reg, mask, value));
 }
 
 class Session {

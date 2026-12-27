@@ -4,6 +4,9 @@
 #include <cstdlib>
 #include <cstring>
 #include <functional>
+#include <map>
+#include <set>
+#include <vector>
 
 #include "mt6893_i2c.hpp"
 #include "mt6893_pmic.hpp"
@@ -359,7 +362,7 @@ static void permissions() {
         uint32_t reg, mask, value;
         bool any_value;
     };
-    static constexpr Entry kEntries[] = {
+    std::vector<Entry> entries = {
         {0x0D0Au, 0x0001u, 0u, true},       {0x0D0Au, 0x0008u, 0u, true},
         {0x0D0Au, 0x0009u, 0u, true},                                           /* gauge */
         {0x1108u, 0x0001u, 0u, true},                                           /* converter */
@@ -373,16 +376,57 @@ static void permissions() {
         {0x1BF2u, 0xFFFFu, 0x0060u, false}, {0x1F98u, 0x0F00u, 0x0D00u, false},
         {0x1C08u, 0x0002u, 0u, false},      {0x1C10u, 0xFFFFu, 0x0040u, false},
         {0x1C12u, 0xFFFFu, 0x0040u, false}, {0x1C18u, 0xFFFFu, 0x0040u, false},
-        {0x1F9Cu, 0x0F00u, 0x0D00u, false}};
-    const auto expected = [](uint32_t reg, uint32_t mask, uint32_t value) {
-        for (const Entry &e : kEntries)
-            if (e.reg == reg && e.mask == mask && (e.any_value ? (value & ~mask) == 0u : value == e.value))
-                return true;
+        {0x1F9Cu, 0x0F00u, 0x0D00u, false}, {0x0032u, 0x3FF0u, 0x3FF0u, false},
+        {0x003Cu, 0xFFFFu, 0x8888u, false}, /* audio codec */
+        {0x003Eu, 0xFFFFu, 0x8888u, false}, {0x0040u, 0x00FFu, 0x0088u, false},
+        {0x0088u, 0x0E00u, 0u, false},      {0x00DAu, 0xFFFFu, 0x0249u, false},
+        {0x00DCu, 0xFFFFu, 0x0FFEu, false}, {0x00DCu, 0xFFFFu, 0x0FF8u, false},
+        {0x00E0u, 0xFFFFu, 0x0001u, false}, {0x00E2u, 0xFFFFu, 0x0006u, false},
+        {0x07A8u, 0x2000u, 0u, true},       {0x1C9Au, 0x0001u, 0x0001u, false},
+        {0x2388u, 0x0001u, 0u, true},       {0x238Au, 0x0001u, 0u, true},
+        {0x2394u, 0x0003u, 0u, false},      {0x239Au, 0xFFFFu, 0xCBA0u, false},
+        {0x239Au, 0xFFFFu, 0xCBA1u, false}, {0x239Eu, 0x0002u, 0u, true},
+        {0x24DEu, 0xFFFFu, 0xC800u, false}, {0x24DEu, 0xFFFFu, 0xC801u, false},
+        {0x2536u, 0x0001u, 0u, true},       {0x2536u, 0x0002u, 0u, false},
+        {0x2588u, 0x3000u, 0x3000u, false}, {0x2588u, 0x0F00u, 0u, false},
+        {0x258Cu, 0x7000u, 0u, true},       {0x258Cu, 0x0100u, 0u, true},
+        {0x258Cu, 0xFFFFu, 0xF133u, false}, {0x2590u, 0xFFFFu, 0u, false},
+        {0x259Cu, 0xFFFFu, 0u, false},      {0x259Cu, 0xFFFFu, 0x0087u, false},
+        {0x259Eu, 0x0380u, 0x0080u, false}, {0x25A0u, 0x00C3u, 0u, false},
+        {0x25A0u, 0x0100u, 0u, true},       {0x2608u, 0xFFFFu, 0u, false}};
+    const auto values = [&](uint32_t reg, uint32_t mask, std::initializer_list<uint32_t> list) {
+        for (const uint32_t value : list)
+            entries.push_back({reg, mask, value, false});
+    };
+    values(0x239Eu, 0xFFFDu, {0u, 1u, 4u, 9u});
+    values(0x2588u, 0xFFFFu, {0x3000u, 0x30C0u, 0x30F0u, 0x30FFu, 0x32FFu, 0x3AFFu});
+    values(0x258Au, 0xFFFFu, {0u, 0x0Cu, 0x3Cu, 0xFCu, 0x77CFu, 0x77C3u, 0x7703u});
+    values(0x259Au, 0xFFFFu, {0x0C00u, 0x0E00u, 0x0E01u, 0x0C01u, 0x0201u});
+    for (uint32_t n = 0u; n < 16u; ++n)
+        values(0x259Au, 0xFFFFu, {0x0200u + n * 0x1000u});
+    for (uint32_t n = 0u; n < 64u; ++n)
+        values(0x258Au, 0xFFFFu, {0x00FFu + n / 8u * 0x1000u + n % 8u * 0x0100u});
+    for (uint32_t index = 18u; index < 32u; ++index) /* 0 would be the loudest */
+        for (const uint32_t mask : {0x0F9Fu, 0xFFFFu})
+            values(0x260Cu, mask, {index * 129u});
+    const std::pair<uint32_t, uint32_t> any_bits[] = {
+        {0x230Cu, 0x66u}, {0x2396u, 0xC5u}, {0x25A2u, 0x11u}, {0x25A4u, 0x15u}};
+    for (const auto &[reg, bits] : any_bits)
+        for (uint32_t mask = 1u; mask < 0x100u; ++mask)
+            if ((mask & ~bits) == 0u) entries.push_back({reg, mask, 0u, true});
+    std::map<uint32_t, std::vector<Entry>> listed;
+    for (const Entry &e : entries)
+        listed[e.reg].push_back(e);
+    const auto expected = [&](uint32_t reg, uint32_t mask, uint32_t value) {
+        const auto at = listed.find(reg);
+        if (at == listed.end()) return false;
+        for (const Entry &e : at->second)
+            if (e.mask == mask && (e.any_value ? (value & ~mask) == 0u : value == e.value)) return true;
         return false;
     };
-    static constexpr uint16_t kValues[] = {0u,     1u,     2u,     3u,     8u,     9u,
-                                           0x28u,  0x35u,  0x40u,  0x60u,  0xF0u,  0x400u,
-                                           0x500u, 0xD00u, 0xF00u, 0xF0Fu, 0xFFFFu};
+    static constexpr uint16_t kValues[] = {0u,      1u,    2u,     3u,     8u,     9u,      0x28u,   0x35u,
+                                           0x40u,   0x60u, 0xF0u,  0x400u, 0x500u, 0xD00u,  0xF00u,  0xF0Fu,
+                                           0xFFFFu, 0x88u, 0x100u, 0x249u, 0x912u, 0x2000u, 0x3AFFu, 0x8888u};
     /* Every register and mask of one bit or of all bits; then every mask, and every value, of the listed registers. */
     uint32_t wrong = 0u;
     const auto check = [&](uint32_t reg, uint32_t mask, uint32_t value) {
@@ -395,12 +439,17 @@ static void permissions() {
                 check(reg, 1u << bit, value);
             check(reg, 0xFFFFu, value);
         }
-    for (const Entry &e : kEntries)
+    for (const auto &[reg, list] : listed) {
+        std::set<uint32_t> masks;
+        for (const Entry &e : list)
+            masks.insert(e.mask);
         for (uint32_t x = 0u; x < 0x10000u; ++x) {
             for (const uint16_t value : kValues)
-                check(e.reg, x, value); /* also the set and clear registers with a part of the mask */
-            check(e.reg, e.mask, x);
+                check(reg, x, value); /* also the set and clear registers with a part of the mask */
+            for (const uint32_t mask : masks)
+                check(reg, mask, x);
         }
+    }
     CHECK(wrong == 0u);
     CHECK(!pmic(0x0D0Au, 0u, 0u) && !pmic(0x0D0Au, 0xFFFFu, 0u) && !pmic(0x0D0Au, 1u, 8u));
     for (uint32_t value = 0u; value < 0x10000u; ++value) /* the GPU's memories: one voltage */

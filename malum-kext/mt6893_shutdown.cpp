@@ -22,6 +22,12 @@ int kpi_reboot_kernel(int howto, const char *message);
 void kpi_halt_all_cpus(int reboot);
 }
 
+namespace malum::mt6893_audio {
+bool quiesce(uint32_t wait_ms) noexcept;
+namespace hw {
+void mute() noexcept;
+}
+} // namespace malum::mt6893_audio
 namespace malum::mt6893_msdc {
 bool quiesce(uint32_t wait_ms) noexcept;
 }
@@ -75,14 +81,16 @@ template <class Stop> bool step(Stop stop) noexcept {
     return stop();
 }
 
-/* Storage first: it holds what cannot be had again. Each step has a time limit, so that a stuck device delays the end but
- * does not prevent it. The display only reads memory and may go on. */
+/* The amplifiers first: a sound that repeats must not go on for as long as the storage takes, and they are quick. Then the
+ * storage, which holds what cannot be had again. Each step has a time limit, so that a stuck device delays the end but does
+ * not prevent it. The display only reads memory and may go on. */
 void stop_devices() noexcept {
     if (__atomic_exchange_n(&g_stopping, true, __ATOMIC_ACQ_REL)) {
         wait_for_the_other();
         return;
     }
     const uint64_t start = now_usec();
+    const bool amplifiers = step([] { return mt6893_safety::amplifiers_off(200u, true); });
     const bool card = step([] { return mt6893_msdc::quiesce(4000u); });
     const bool ufs = step([] { return mt6893_ufs::quiesce(4000u); });
 #ifdef MALUM_WIFI
@@ -93,7 +101,7 @@ void stop_devices() noexcept {
         klog("[MT6893-STOP] Bluetooth's DMA DOES NOT STOP\n");
 #endif
     const bool usb = step([] { return mt6893_usb::quiesce(); });
-    const bool amplifiers = step([] { return mt6893_safety::amplifiers_off(200u); });
+    if (!step([] { return mt6893_audio::quiesce(1000u); })) klog("[MT6893-STOP] AUDIO'S DMA DOES NOT STOP\n");
     const bool touch = step([] { return mt6893_touch::quiesce(200u); });
     klog("[MT6893-STOP] microSD %s, UFS %s, USB %s, amplifiers %s, touchscreen %s, after %llu ms\n",
          card ? "idle" : "NOT IDLE", ufs ? "idle" : "NOT IDLE", usb ? "stopped" : "NOT STOPPED",
@@ -117,6 +125,8 @@ void power_off(const char *why, uint32_t grace_ms, bool orderly) noexcept {
     __atomic_store_n(&g_deadline_us, now_usec() + grace_ms * 1000ULL, __ATOMIC_RELEASE);
     if (orderly && !kpi_IOCreateThread(orderly_thread, nullptr))
         klog("[MT6893-STOP] no thread for an orderly stop\n");
+    /* An orderly stop can take a minute until it reaches the devices. */
+    if (!mt6893_safety::amplifiers_off(200u, true)) klog("[MT6893-STOP] AMPLIFIERS NOT CONFIRMED OFF\n");
 }
 
 void check_deadline() noexcept {
@@ -139,3 +149,27 @@ extern "C" void malum_halt_hook(uint32_t reboot) {
     klog("[MT6893-STOP] %s\n", reboot ? "restart" : "halt");
     mt6893_shutdown::stop_devices();
 }
+
+/* Called at the start of XNU's PEHaltRestartInternal(type), which every panic reaches with interrupts off and the other
+ * cores stopped, first with "panic begins", and every halt and restart. No locks here, no console, no waiting: one register
+ * write. stop_devices() cannot run in a panic, and until the watchdog resets, a playing ring would repeat. */
+extern "C" __attribute__((used)) void malum_mt6893_halt_restart(uint32_t type) {
+    constexpr uint32_t kPagingOff = 6u; /* the one type after which the machine goes on */
+    if (type != kPagingOff) malum::mt6893_audio::hw::mute();
+}
+
+#if defined(__aarch64__) && !defined(MALUM_HOST_TEST)
+__asm__(".pushsection .text.malum_hooks,\"ax\"\n"
+        ".p2align 2\n"
+        ".globl malum_mt6893_halt_restart_hook\n"
+        "malum_mt6893_halt_restart_hook:\n"
+        "  stp  x29, x30, [sp, #-32]!\n"
+        "  mov  x29, sp\n"
+        "  stp  x0, x1, [sp, #16]\n"
+        "  bl   malum_mt6893_halt_restart\n"
+        "  ldp  x0, x1, [sp, #16]\n"
+        "  ldp  x29, x30, [sp], #32\n"
+        "  pacibsp\n" /* the instruction that the branch to here has replaced */
+        "  b    kpi_PEHaltRestartInternal + 4\n"
+        ".popsection\n");
+#endif

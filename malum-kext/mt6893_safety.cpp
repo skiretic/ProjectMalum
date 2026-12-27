@@ -331,6 +331,10 @@ void print(const Sample &s, const Decision &d, uint32_t seconds) noexcept {
          s.mv_ok ? battery_percent(s.mv, s.ma) : 0u, gauge_uah(g.charge_start, g.charge_now));
 }
 
+void set_confirmed(bool off) noexcept {
+    __atomic_store_n(&g.amplifiers_done, off, __ATOMIC_RELEASE);
+}
+
 void watch(void *) {
     Policy policy(limits_from(static_cast<int32_t>(argument("malum_safety_c", 0u)),
                               static_cast<int32_t>(argument("malum_safety_mv", 0u))),
@@ -347,7 +351,7 @@ void watch(void *) {
         }
         if (g.real && now >= bus_at) {
             check_second_charger();
-            if (!g.amplifiers_done) g.amplifiers_done = amplifiers_off(500u);
+            if (!amplifiers_confirmed()) set_confirmed(amplifiers_off(500u, false));
             /* A chip that does not answer is asked less and less often: each time fills the console. */
             const bool all_well = g.amplifiers_done && g.charger2 >= 0;
             bus_every = all_well                         ? kBusEveryMs
@@ -407,7 +411,12 @@ void take_handover() noexcept {
 
 } // namespace
 
-bool amplifiers_off(uint32_t wait_ms) noexcept {
+bool amplifiers_confirmed() noexcept {
+    return g.real && __atomic_load_n(&g.amplifiers_done, __ATOMIC_ACQUIRE);
+}
+
+bool amplifiers_off(uint32_t wait_ms, bool for_good) noexcept {
+    if (for_good) mt6893_i2c::forbid_amplifiers(); /* first: the bus may be busy for longer than wait_ms */
     if (!g.real) return true;
     mt6893_i2c::Session bus(mt6893_i2c::Bus::I2c7, wait_ms);
     bool all = bus.ready();
@@ -424,6 +433,7 @@ bool amplifiers_off(uint32_t wait_ms) noexcept {
         if (!ok) klog("[MT6893-SAFETY] AMPLIFIER %#x NOT CONFIRMED OFF (%#x)\n", address, after);
         all = all && ok;
     }
+    if (!all) set_confirmed(false); /* the watching thread tries again */
     return all;
 }
 
@@ -450,7 +460,7 @@ void start() noexcept {
         klog("[MT6893-SAFETY] fan starts at %u/255: %s\n", duty < g.fan_max ? duty : g.fan_max,
              set_fan(duty) ? "ok" : "FAILED");
         g.fan_repairs = 0u;
-        g.amplifiers_done = amplifiers_off(500u);
+        set_confirmed(amplifiers_off(500u, false));
         klog("[MT6893-SAFETY] speaker amplifiers: %s\n", g.amplifiers_done ? "off" : "trying again later");
     }
     if (g.mode == 0u) {

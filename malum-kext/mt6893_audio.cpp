@@ -1,13 +1,15 @@
 /* Audio of the MT6893 (Retroid Pocket 4 Pro) for CoreAudio: an IOAudioDevice with two engines, the speakers and the
  * microphone. They are separate so that playing music does not switch the microphone on.
  *
- * The hardware is not driven yet. With the boot argument malum_audio_sim=1 the device appears on a simulation: the
- * position comes from the system clock, output ends in memory and the microphone hears a sine. Without it nothing here
- * runs. The IOAudioFamily part follows hdmi_audio_engine.cpp. */
+ * With the boot argument malum_audio=1 the speakers are the device's own (mt6893_audio_hw.hpp); the microphone's hardware
+ * is not driven yet. With malum_audio_sim=1 both are a simulation: the position comes from the system clock, output ends
+ * in memory and the microphone hears a sine. Without either nothing here runs. The IOAudioFamily part follows
+ * hdmi_audio_engine.cpp. */
 
 #include <stddef.h>
 #include <stdint.h>
 
+#include "mt6893_audio_hw.hpp"
 #include "mt6893_audio_policy.hpp"
 #include "vma2_kpi.hpp"
 
@@ -21,6 +23,7 @@ inline constexpr uint32_t kDeviceBytes = 0xE0u, kEngineBytes = 0x118u, kStreamBy
 inline constexpr IOReturn kNoResources = static_cast<IOReturn>(0xE00002BEu);
 inline constexpr uint32_t kUsageOutput = 0x6F757470u;      /* 'outp' */
 inline constexpr uint32_t kTransportBuiltIn = 0x626C746Eu; /* 'bltn' */
+inline constexpr IOOptionBits kPhysicallyContiguous = 0x10u;
 inline constexpr uint32_t kMutedBit = 1u << 31;
 
 /* As IOAudioTypes.h has them; the KPI header only declares the names. */
@@ -65,10 +68,21 @@ struct engine {
     uint64_t last_stamp = 0u;
     uint64_t simulated = 0u; /* atomic, input: frames the simulation has written */
 
+    /* Output on the real hardware. Without it, or after it has failed, the simulation keeps the time. */
+    bool real = false; /* atomic: the hardware plays this ring */
+    uint64_t phys = 0u;
+    uint32_t cleared = 0u; /* the ring is silent up to here */
+    uint32_t seen = 0u;    /* atomic: position at the last tick */
+    uint32_t idle_ms = 0u; /* since the last stop */
+    uint32_t failures = 0u;
+    LoopClock clock{};
+
     /* Output. The volume word is written on the work loop and read by the thread that mixes. */
     uint32_t volume = 0u; /* atomic: the wanted gain, and kMutedBit */
     uint32_t gain = 0u;   /* where the ramp is */
     uint64_t rng = 0u;
+    HighPass filter[2] = {};
+    AverageLimit average{};
 
     uint32_t starts = 0u, calls = 0u, peak = 0u, bad = 0u;
     uint64_t frames = 0u;
@@ -80,6 +94,8 @@ engine g_engines[2] = {
 };
 void *g_device = nullptr;
 uint32_t g_cap = 0u;
+bool g_real = false; /* malum_audio=1: the speakers of the device, and no microphone yet */
+constexpr uint32_t kRestMs = 5000u, kFrameBytes = 8u;
 CustomMetaClass g_device_meta = {}, g_engine_meta = {};
 uint64_t *g_device_vtable = nullptr, *g_engine_vtable = nullptr;
 
@@ -132,12 +148,64 @@ void publish(const engine &e) noexcept {
     put("MalumAudioCalls", __atomic_load_n(&e.calls, __ATOMIC_RELAXED));
     put("MalumAudioFrames", __atomic_load_n(&e.frames, __ATOMIC_RELAXED));
     put("MalumAudioPeak", __atomic_load_n(&e.peak, __ATOMIC_RELAXED));
+    put("MalumAudioReal", __atomic_load_n(&e.real, __ATOMIC_RELAXED));
+    put("MalumAudioFailures", e.failures);
     put("MalumAudioBadCalls", __atomic_load_n(&e.bad, __ATOMIC_RELAXED));
     if (!e.input) put("MalumAudioVolumeWord", __atomic_load_n(&e.volume, __ATOMIC_RELAXED));
 }
 
+/* The real speakers. */
+
+void silence(engine &e, uint32_t first, uint32_t count) noexcept {
+    int32_t *at = e.ring + first * e.channels;
+    mem_zero(at, count * e.channels * sizeof(int32_t));
+    if (g_real) cpu_cache_clean_inv(at, count * e.channels * sizeof(int32_t));
+}
+
+uint64_t nanoseconds(uint64_t ticks) noexcept {
+    uint64_t ns = 0u;
+    kpi_absolutetime_to_nanoseconds(ticks, &ns);
+    return ns;
+}
+
+/* The hardware is off; go on by the clock, so that programs do not hang. Position 0 of the loop to come is now. */
+void keep_time_without(engine &e) noexcept {
+    ++e.failures;
+    uint64_t ticks = 0u;
+    kpi_nanoseconds_to_absolutetime(calc::frames_to_nanoseconds(e.loops * kRingFrames + e.seen, kRateHz),
+                                    &ticks);
+    const uint64_t now = kpi_mach_absolute_time();
+    e.begun = now > ticks ? now - ticks : 0u;
+    __atomic_store_n(&e.real, false, __ATOMIC_RELEASE);
+    klog("[MT6893-AUDIO] the speakers are off until the next start\n");
+}
+
+void tick_real(engine &e) noexcept {
+    uint32_t bytes = 0u;
+    const uint64_t now = kpi_mach_absolute_time();
+    const bool known = hw::position(bytes);
+    if (known) {
+        const uint32_t at = bytes / kFrameBytes, before = e.seen;
+        e.cleared = clear_played(e.cleared, at,
+                                 [&e](uint32_t first, uint32_t count) noexcept { silence(e, first, count); });
+        if (at < before) {
+            uint64_t stamp = 0u;
+            const uint64_t ns = e.clock.next(nanoseconds(now) - calc::frames_to_nanoseconds(at, kRateHz));
+            kpi_nanoseconds_to_absolutetime(ns, &stamp);
+            stamp = calc::clamp_wrap_timestamp(e.last_stamp, now, stamp);
+            e.last_stamp = stamp;
+            kpi_IOAudioEngine_takeTimeStamp(e.object, true, &stamp);
+            __atomic_store_n(&e.loops, e.loops + 1u, __ATOMIC_RELEASE);
+        }
+        __atomic_store_n(&e.seen, at, __ATOMIC_RELEASE);
+        if (at < before && e.loops % 4u == 0u) publish(e);
+    }
+    if (!hw::tick()) keep_time_without(e);
+}
+
 /* Report the loops that have ended since the last tick. */
 void tick(engine &e) noexcept {
+    if (e.real) return tick_real(e);
     const uint64_t now = kpi_mach_absolute_time(), frames = frames_since_start(e, now);
     if (e.input) simulate_input(e, frames);
     while (e.loops < frames / kRingFrames) {
@@ -152,7 +220,11 @@ void tick(engine &e) noexcept {
 
 void timer_fired(OSObject *owner, IOTimerEventSource *timer) noexcept {
     engine *e = engine_for(owner);
-    if (!e || !__atomic_load_n(&e->active, __ATOMIC_ACQUIRE)) return;
+    if (!e) return;
+    if (!__atomic_load_n(&e->active, __ATOMIC_ACQUIRE)) { /* only ever fires then to power the codec down */
+        if (g_real) hw::rest();
+        return;
+    }
     tick(*e);
     (void)kpi_IOTimerEventSource_setTimeoutMS(timer, kTickMs);
 }
@@ -187,11 +259,29 @@ IOReturn engine_start(void *self) noexcept {
     if (e->active) return kIOReturnBusy;
     if (const IOReturn rc = need_timer(*e); rc != kIOReturnSuccess) return rc;
     mem_zero(e->ring, kRingFrames * e->channels * sizeof(int32_t));
+    if (g_real) silence(*e, 0u, kRingFrames);
     e->gain = 0u; /* every start fades in */
+    for (HighPass &f : e->filter)
+        f.reset();
+    e->average.reset();
+    e->cleared = e->seen = 0u;
+    if (g_real && !e->input) {
+        kpi_IOTimerEventSource_cancelTimeout(e->timer);
+        const bool plays = hw::start(e->phys, kRingFrames * kFrameBytes);
+        if (!plays) ++e->failures;
+        __atomic_store_n(&e->real, plays, __ATOMIC_RELEASE);
+    }
     e->simulated = 0u;
     __atomic_store_n(&e->loops, 0u, __ATOMIC_RELEASE);
     if (e->input) simulate_input(*e, 0u);
     e->begun = e->last_stamp = kpi_mach_absolute_time();
+    if (uint32_t bytes = 0u; e->real && hw::position(bytes)) { /* it has been running for some milliseconds */
+        uint64_t ticks = 0u;
+        kpi_nanoseconds_to_absolutetime(calc::frames_to_nanoseconds(bytes / kFrameBytes, kRateHz), &ticks);
+        e->begun = e->last_stamp = e->begun - ticks;
+        e->cleared = e->seen = bytes / kFrameBytes;
+        e->clock.begin(nanoseconds(e->begun));
+    }
     uint64_t stamp = e->begun;
     kpi_IOAudioEngine_takeTimeStamp(self, false, &stamp);
     ++e->starts;
@@ -207,6 +297,11 @@ IOReturn engine_stop(void *self) noexcept {
     if (!e) return kIOReturnError;
     __atomic_store_n(&e->active, false, __ATOMIC_RELEASE);
     if (e->timer) kpi_IOTimerEventSource_cancelTimeout(e->timer);
+    if (g_real && !e->input) {
+        __atomic_store_n(&e->real, false, __ATOMIC_RELEASE);
+        hw::stop();
+        if (e->timer) (void)kpi_IOTimerEventSource_setTimeoutMS(e->timer, kRestMs);
+    }
     publish(*e);
     return kIOReturnSuccess;
 }
@@ -214,6 +309,13 @@ IOReturn engine_stop(void *self) noexcept {
 uint32_t engine_current_frame(void *self) noexcept {
     const engine *e = engine_for(self);
     if (!e || !__atomic_load_n(&e->active, __ATOMIC_ACQUIRE)) return 0u;
+    if (__atomic_load_n(&e->real, __ATOMIC_ACQUIRE)) {
+        const uint32_t seen = __atomic_load_n(&e->seen, __ATOMIC_ACQUIRE);
+        uint32_t bytes = 0u;
+        if (!hw::position(bytes)) return seen;
+        const uint32_t at = bytes / kFrameBytes;
+        return at < seen ? kRingFrames - 1u : at; /* the tick has not reported the wrap yet */
+    }
     const uint64_t loops = __atomic_load_n(&e->loops, __ATOMIC_ACQUIRE);
     return frame_in_loop(frames_since_start(*e, kpi_mach_absolute_time()), loops);
 }
@@ -245,19 +347,26 @@ IOReturn engine_clip(void *self, const void *mix, void *ring, uint32_t first, ui
     if (!e || e->input) return kIOReturnError;
     if (!valid(*e, mix, ring, first, frames, format, stream) || ring != e->ring) return kIOReturnBadArgument;
     const uint32_t volume = __atomic_load_n(&e->volume, __ATOMIC_ACQUIRE);
-    const uint32_t from = e->gain, to = next_gain(from, volume & kMutedBit ? 0u : volume, frames);
+    const uint32_t wanted =
+        volume & kMutedBit ? 0u
+                           : static_cast<uint32_t>(static_cast<uint64_t>(volume) * e->average.factor() >> 16);
+    const uint32_t from = e->gain, to = next_gain(from, wanted, frames);
+    uint64_t squares = 0u;
     uint32_t peak = 0u;
     int32_t *out = e->ring + first * e->channels;
     (void)calc::convert_mix(static_cast<const calc::mix_word *>(mix) + first * e->channels, frames,
                             e->channels, kSampleBits, from, to, frames, e->rng,
                             [&](uint32_t, const int32_t *in) noexcept {
                                 for (uint32_t c = 0u; c < e->channels; ++c) {
-                                    const int32_t s = limit_sample(in[c], g_cap);
+                                    const int32_t s = limit_sample(e->filter[c].step(in[c]), g_cap);
+                                    squares += static_cast<uint64_t>(static_cast<int64_t>(s) * s);
                                     const uint32_t size = static_cast<uint32_t>(s < 0 ? -s : s);
                                     if (size > peak) peak = size;
                                     *out++ = s * (1 << (32u - kSampleBits));
                                 }
                             });
+    if (g_real) cpu_cache_clean_inv(e->ring + first * e->channels, frames * kFrameBytes);
+    e->average.add(squares, frames * e->channels, frames, g_cap);
     e->gain = to;
     count(*e, frames, peak);
     return kIOReturnSuccess;
@@ -326,6 +435,19 @@ bool add_control(engine &e, IOAudioControl *control,
     return rc == kIOReturnSuccess;
 }
 
+/* The DMA reads the ring at one physical address. It stays wired until engine_free(). */
+bool physical_ring(engine &e, uint32_t bytes) noexcept {
+    auto *memory = reinterpret_cast<IOMemoryDescriptor *>(e.ring_memory);
+    if (kpi_IOGeneralMemoryDescriptor_prepare(memory, kIODirectionInOut) != kIOReturnSuccess) return false;
+    uint64_t length = 0u;
+    e.phys = kpi_IOGeneralMemoryDescriptor_getPhysicalSegment(memory, 0u, &length, 0u);
+    if (e.phys != 0u && length >= bytes) return true;
+    klog("[MT6893-AUDIO] the ring is in pieces\n");
+    kpi_IOGeneralMemoryDescriptor_complete(memory, kIODirectionInOut);
+    e.phys = 0u;
+    return false;
+}
+
 bool engine_init_hardware(void *self, IOService *provider) noexcept {
     engine *e = engine_for(self);
     if (!e || !kpi_IOAudioEngine_initHardware(self, provider)) return false;
@@ -337,11 +459,13 @@ bool engine_init_hardware(void *self, IOService *provider) noexcept {
     kpi_IOAudioEngine_setSampleOffset(self, kOffsetFrames);
 
     const uint32_t bytes = kRingFrames * e->channels * static_cast<uint32_t>(sizeof(int32_t));
-    e->ring_memory = kpi_IOBufferMemoryDescriptor_withOptions(kIODirectionInOut, bytes, 0x4000u);
+    e->ring_memory = kpi_IOBufferMemoryDescriptor_withOptions(
+        kIODirectionInOut | (g_real ? kPhysicallyContiguous : 0u), bytes, 0x4000u);
     if (!e->ring_memory) return false;
     e->ring = static_cast<int32_t *>(kpi_IOBufferMemoryDescriptor_getBytesNoCopy(e->ring_memory));
     if (!e->ring) return false;
     mem_zero(e->ring, bytes);
+    if (g_real && !physical_ring(*e, bytes)) return false;
 
     e->stream = kpi_IOAudioStream_alloc(&kpi_gMetaClass_IOAudioStream);
     if (!e->stream || !kpi_IOAudioStream_initWithAudioEngine(e->stream, static_cast<IOAudioEngine *>(self),
@@ -380,6 +504,14 @@ void engine_free(void *self) noexcept {
     if (e) drop_timer(*e);
     kpi_IOAudioEngine_free(self); /* releases the stream, which refers to the ring */
     if (!e) return;
+    if (g_real && !e->input) { /* no DMA from memory that is about to go */
+        hw::stop();
+        hw::rest();
+    }
+    if (e->phys != 0u)
+        kpi_IOGeneralMemoryDescriptor_complete(reinterpret_cast<IOMemoryDescriptor *>(e->ring_memory),
+                                               kIODirectionInOut);
+    e->phys = 0u;
     if (e->ring_memory) kpi_OSObject_release(object(e->ring_memory));
     e->ring_memory = nullptr;
     e->ring = nullptr;
@@ -415,6 +547,7 @@ bool device_init_hardware(void *self, IOService *provider) noexcept {
     kpi_IOAudioDevice_setDeviceModelName(self, "MT6893");
     kpi_IOAudioDevice_setDeviceTransportType(self, kTransportBuiltIn);
     for (engine &e : g_engines) {
+        if (g_real && e.input) continue;
         e.object = construct(kEngineBytes, kpi_IOAudioEngine_ctor, g_engine_meta, g_engine_vtable);
         if (!e.object) return false;
         /* init first: activating an engine without its registry table panics */
@@ -492,9 +625,14 @@ void widen_rt_limits() noexcept {
 } // namespace
 
 bool register_service() noexcept {
-    uint32_t simulate = 0u, wanted = 0u;
-    if (!kpi_PE_parse_boot_argn("malum_audio_sim", &simulate, sizeof(simulate)) || simulate != 1u)
-        return false;
+    uint32_t simulate = 0u, real = 0u, wanted = 0u;
+    if (!kpi_PE_parse_boot_argn("malum_audio_sim", &simulate, sizeof(simulate))) simulate = 0u;
+    if (!kpi_PE_parse_boot_argn("malum_audio", &real, sizeof(real))) real = 0u;
+    if (real != 1u && simulate != 1u) return false;
+    if (real == 1u) {
+        if (!hw::open()) return false;
+        g_real = true;
+    }
     g_cap = speaker_cap(wanted, kpi_PE_parse_boot_argn("malum_audio_cap", &wanted, sizeof(wanted)));
     IOService *resources = kpi_IOService_getResourceService();
     if (!resources || !make_classes()) {
@@ -519,8 +657,13 @@ bool register_service() noexcept {
     }
     widen_rt_limits();
     kpi_IOService_registerService(service, 0u);
-    klog("[MT6893-AUDIO] simulated speakers and microphone, output limit %u of 65536\n", g_cap);
+    klog("[MT6893-AUDIO] %s, output limit %u of 65536\n",
+         g_real ? "the speakers" : "simulated speakers and microphone", g_cap);
     return true;
+}
+
+bool quiesce(uint32_t wait_ms) noexcept {
+    return hw::quiesce(wait_ms);
 }
 
 } // namespace malum::mt6893_audio

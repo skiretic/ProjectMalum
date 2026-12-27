@@ -8,6 +8,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import re
 import struct
 import subprocess
 import sys
@@ -139,8 +140,22 @@ def radio_package(directory: Path) -> bytes:
     return struct.pack("<8s2I", b"MRADIO01", len(found), total) + table + body
 
 
+def speaker_tuning(path: Path) -> bytes:
+    """The vendor's settings of the speaker amplifiers, register and value for each write. Another set may destroy the
+    speakers, so only the known one passes, here and in malum-kext/mt6893_i2c.cpp."""
+    data = path.read_bytes()
+    header = (Path(__file__).resolve().parents[2] / "malum-kext" / "mt6893_i2c.hpp").read_text()
+    known = re.search(r"kTuningHash = 0x([0-9A-Fa-f]{16})ull;", header)
+    digest = 0xCBF29CE484222325
+    for byte in data:
+        digest = (digest ^ byte) * 0x100000001B3 & (1 << 64) - 1
+    if not known or len(data) != 66 or digest != int(known[1], 16):
+        raise SystemExit(f"{path} is not the known set of speaker settings")
+    return data
+
+
 def device_tree(raw: bytes, t: Target, cores: int, tc_size: int, rd_size: int, root_system: bool = False,
-                usb_frame_va: int | None = None, *, display: bool = False, radio_size: int = 0) -> bytes:
+                usb_frame_va: int | None = None, *, display: bool = False, radio_size: int = 0, tuning: bytes = b"") -> bytes:
     dt = DeviceTree(raw)
     dt.resolve_placeholders()
     managed = MEM_SIZE - PANIC_SIZE
@@ -252,6 +267,13 @@ def device_tree(raw: bytes, t: Target, cores: int, tc_size: int, rd_size: int, r
         dt.children[io].append(path)
         dt.set(path, "name", path.rsplit("/", 1)[1].encode() + b"\0")
         dt.set(path, "compatible", b"malum,mt6893-safety\0")
+    if tuning:  # for malum-kext/mt6893_audio_hw.cpp, if malum_audio=1 turns it on
+        path = f"{io}/mt6893-audio"
+        dt.nodes[path], dt.children[path] = {}, []
+        dt.children[io].append(path)
+        dt.set(path, "name", b"mt6893-audio\0")
+        dt.set(path, "compatible", b"malum,mt6893-audio\0")
+        dt.set(path, "speaker-tuning", tuning)
     if t.xhci and usb_frame_va:
         # The bridge that malum-kext/mt6893_usb.cpp emulates: a page of the kext as configuration space and MSI frame,
         # and a window of one BAR (apple_usb_bridge.hpp) over the controller.
@@ -382,6 +404,8 @@ def main() -> None:
                          "do not pass it on")
     ap.add_argument("--fan-max", type=int, choices=range(30, 101), default=100, metavar="PERCENT",
                     help="short test images only: the fan never runs faster, not even when it is hot or a sensor fails")
+    ap.add_argument("--speaker-tuning", type=Path, metavar="FILE",
+                    help="private settings of the speaker amplifiers; without them malum_audio=1 does nothing")
     ap.add_argument("--extra-args", default="")
     ap.add_argument("--out", type=Path, required=True)
     a = ap.parse_args()
@@ -398,6 +422,8 @@ def main() -> None:
         t = replace(t, safety=True, defines=t.defines + (("-DFAN",) if t.msdc1 else ()))
     if not t.safety and (a.fan_max < 100 or "malum_safety_" in a.extra_args):
         ap.error("--fan-max and malum_safety_... do nothing without malum_safety= in --extra-args")
+    if a.speaker_tuning and not (t.msdc1 and t.safety):
+        ap.error("--speaker-tuning is for the device, with malum_safety= in --extra-args")
     test, _, test_s = a.test.partition(":")
     if test not in TESTS or (test != "none") != test_s.isdigit():
         ap.error("--test takes hang:SECONDS, panic:SECONDS or panic-console:SECONDS")
@@ -432,7 +458,8 @@ def main() -> None:
     radio = radio_package(a.radio_files) if a.radio_files else b""
     dt = device_tree((DOWNLOADS / "DeviceTree.vma2macosap.bin").read_bytes(), t, cores, len(tc), len(rd), bool(a.root),
                      check_usb_frame(kc, int(json.loads(a.usb.read_text())["msi_frame_va"], 0)) if a.usb else None,
-                     display="malum_display=1" in a.extra_args.split(), radio_size=len(radio))
+                     display="malum_display=1" in a.extra_args.split(), radio_size=len(radio),
+                     tuning=speaker_tuning(a.speaker_tuning) if a.speaker_tuning else b"")
     if len(dt) > BA_PA - DT_PA:
         raise SystemExit("the device tree does not fit its place")
     picture, top = place_picture(len(rd))
