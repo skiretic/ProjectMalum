@@ -68,6 +68,7 @@ inline bool choose_address(const mt6893_radio::DeviceData &data, const Capabilit
     return true;
 }
 
+inline constexpr uint32_t kCalibrationMagic = 0x556789AAu;
 inline constexpr uint32_t kCalibrationMax = 8u + 4u * 4u + 4u + 512u + 104u + 40u;
 /* The one command of the radio's calibration. Returns its length, 0 if the data does not fit. */
 inline uint32_t encode_calibration(uint8_t (&out)[kCalibrationMax],
@@ -90,12 +91,29 @@ inline uint32_t encode_calibration(uint8_t (&out)[kCalibrationMax],
     copy(body + front.count, six.data, six.count);
     record(2u, 104u); /* no description of the front end module: Linux has none for this device either */
     record(3u, 40u);
-    put32(out, 0x556789AAu);
+    put32(out, kCalibrationMagic);
     out[4] = 4u;
     out[5] = 1u;
     put16(out + 6, at - 8u);
     return at;
 }
+
+/* The answer has the header and the record form of the command. */
+struct Calibrated {
+    uint8_t status; /* 0 good, 1 failed, 2 calibrated again, 3 front end */
+    uint32_t address, bytes, temperature;
+    bool good() const noexcept { return status == 0u || status == 2u; }
+};
+inline bool decode_calibrated(Bytes in, Calibrated &out) noexcept {
+    if (in.count < 28u || le32(in.data) != kCalibrationMagic || in.data[4] == 0u) return false;
+    if (le16(in.data + 8) != 1u || le16(in.data + 10) < 16u || in.data[12] != 0x81u) return false;
+    out = {in.data[13], le32(in.data + 16), le32(in.data + 20), le32(in.data + 24)};
+    return true;
+}
+
+/* What a failed calibration means: the driver stops, because it would send with an unknown front end. A test that only
+ * listens goes on, as Linux does, to learn more from one run. */
+enum class Calibration : uint8_t { Required, Observed };
 
 template <class Bus> class WifiStart {
   public:
@@ -103,12 +121,17 @@ template <class Bus> class WifiStart {
     WifiStart(Bus &bus, Power &power, Mcu<Bus> &mcu) noexcept : bus_(bus), power_(power), mcu_(mcu) {}
 
     bool running() const noexcept { return running_; }
+    /* The last start had a good calibration. */
+    bool calibrated() const noexcept { return calibrated_; }
     /* The DMA engines may run, also in the middle of start(). */
     bool uses_dma() const noexcept { return __atomic_load_n(&owned_, __ATOMIC_ACQUIRE); }
 
     /* Power, firmware, rings. On failure Wi-Fi is off again. */
-    bool start(const WifiFiles &files, bool interrupts) noexcept {
+    bool start(const WifiFiles &files, bool interrupts,
+               Calibration calibration = Calibration::Required) noexcept {
         if (running_) return true;
+        calibration_ = calibration;
+        calibrated_ = false;
         const uint64_t start = bus_.now_us();
         if (!power_.switch_on(Radio::Wifi)) return false;
         const char *const failed = bring_up(files, interrupts);
@@ -262,23 +285,49 @@ template <class Bus> class WifiStart {
     }
 
     bool calibrate(const mt6893_radio::DeviceData &data) noexcept {
-        uint8_t command[kCalibrationMax], answer[64];
+        uint8_t command[kCalibrationMax], answer[128];
         const uint32_t bytes = encode_calibration(command, data);
         if (bytes == 0u) return false;
         const uint64_t start = bus_.now_us();
         const int32_t n = mcu_.ask_loader(LoaderCommand::Calibrate, {command, bytes}, LoaderEvent::Calibrated,
                                           answer, sizeof(answer), 5000u);
-        if (n < 16) return false;
-        MT6893_RADIO_LOG(bus_, "calibration: status %u after %u ms\n", answer[1],
-                         static_cast<unsigned>((bus_.now_us() - start) / 1000u));
-        return answer[1] == 0u || answer[1] == 2u;
+        if (n < 0) return false;
+        const auto ms = static_cast<unsigned>((bus_.now_us() - start) / 1000u);
+        const Bytes in{answer, static_cast<uint32_t>(n)};
+        const bool observed = calibration_ == Calibration::Observed;
+        /* The memory that keeps the log flips bits: three copies and a checksum. */
+        for (unsigned i = 0u; i < (observed ? 3u : 1u); ++i)
+            log_answer(in);
+        Calibrated c{};
+        if (!decode_calibrated(in, c)) {
+            MT6893_RADIO_LOG(bus_, "calibration: an answer of another form after %u ms\n", ms);
+        } else {
+            calibrated_ = c.good();
+            MT6893_RADIO_LOG(bus_, "calibration: status %u after %u ms, result %#x + %#x, temperature %u\n",
+                             c.status, ms, c.address, c.bytes, c.temperature);
+        }
+        if (!calibrated_ && observed)
+            MT6893_RADIO_LOG(bus_, "calibration NOT GOOD: going on, only to listen\n");
+        return calibrated_ || observed;
+    }
+    /* Little-endian words, for comparing them with the specification. Nothing private is in it. */
+    void log_answer(Bytes in) noexcept {
+        MT6893_RADIO_LOG(bus_, "calibration answer: %u bytes, checksum %#x\n", in.count,
+                         mt6893_radio::crc32(in));
+        for (uint32_t at = 0u; at < in.count; at += 16u) {
+            uint8_t part[16] = {};
+            copy(part, in.data + at, in.count - at < 16u ? in.count - at : 16u);
+            MT6893_RADIO_LOG(bus_, "calibration answer +%u: %08x %08x %08x %08x\n", at, le32(part),
+                             le32(part + 4), le32(part + 8), le32(part + 12));
+        }
     }
 
     static constexpr uint32_t kGates[2] = {0x18001620u, 0x18001624u};
     Bus &bus_;
     Power &power_;
     Mcu<Bus> &mcu_;
-    bool running_ = false, owned_ = false;
+    bool running_ = false, owned_ = false, calibrated_ = false;
+    Calibration calibration_ = Calibration::Required;
 };
 
 } // namespace malum::mt6893_wifi
