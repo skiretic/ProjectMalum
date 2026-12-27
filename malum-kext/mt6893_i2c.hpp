@@ -23,9 +23,10 @@ inline constexpr uint8_t kSecondCharger = 0x1Au;         /* I2C3: SGM41513 */
 
 /* A bare write, `data` starting with the register number. */
 inline constexpr bool write_allowed(Bus bus, uint8_t address, const uint8_t *data, uint32_t length) noexcept {
-    if (bus == Bus::I2c5) /* LDO3 control and voltage, LDO5 control: value, checksum, dummy */
+    if (bus == Bus::I2c5) /* LDO3 and LDO5 control, LDO3 at 3.3 or 1.8 V: value, checksum, dummy */
         return address == kCardSupplies && length == 4u &&
-               (data[0] == 0x05u || data[0] == 0x09u || data[0] == 0x0Bu);
+               (data[0] == 0x05u || data[0] == 0x0Bu ||
+                (data[0] == 0x09u && (data[1] == 0xD0u || data[1] == 0x40u)));
     if (bus == Bus::I2c7) /* nothing but off, until there is an audio driver with its limits */
         return (address == kAmplifiers[0] || address == kAmplifiers[1]) && length == 2u &&
                data[0] == kAmplifierControl && data[1] == 0u;
