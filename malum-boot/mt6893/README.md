@@ -59,7 +59,8 @@ the one that Linux used last, core 0. `pack.py --cpus MASK` names the cores to u
 The kernel starts a core with PSCI CPU_ON. `secondary.c` cleans what the new core reads with its caches off, checks the
 core against the mask and calls the firmware with SMC. The core first runs our own code: it notes its ID registers and
 how the firmware left it, turns off the private interrupts that Linux had enabled, measures its clock and goes on to
-the kernel's entry. `read_log.py` prints the record of each core, how far it got and how many threads it has switched.
+the kernel's entry. A core whose CNTPCT - CNTVCT is not the first core's is stopped there: the kernel compares times of
+different cores. `read_log.py` prints the record of each core, how far it got and how many threads it has switched.
 
 The kernel has one scheduler for all cores and does not know that they differ: `cluster-type` in the device tree is
 left out, and a thread can land on a slow or a fast core. The A78 needs broadcast TLB invalidations done twice (Arm
@@ -139,8 +140,11 @@ it can trust the temperature sensors, for which it needs a value from the chip's
 kexec -s -l macos-mt6893.img --command-line="macos.time=$(date +%s) $(python3 thermal_handover.py)" && systemctl kexec
 ```
 
+The safety layer and the fan are only in an image with `malum_safety=1` or `2` in `--extra-args`. `pack.py` warns if it is
+left out of a device image with several cores or a run limit over 300 s. A core mask given to kexec is not checked.
+
 The fan starts at 30 % if this record is whole, all of the chip is below 50 C and the board below 42 C, else at full speed.
-Without the record it stays there. `--fan-max 40` makes a quiet image for a short test: nothing, not even heat or a failed
+Without the record it stays there. `--fan-max 40 --extra-args malum_safety=2` makes a quiet image for a short test: nothing, not even heat or a failed
 sensor, makes the fan faster, so give it a short `--run-limit`. The value belongs to one device; do not publish it. What the kext does with it is in
 [malum-kext](../../malum-kext/README.md#mt6893). Not run on the device yet.
 
