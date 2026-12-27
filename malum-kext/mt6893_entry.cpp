@@ -66,6 +66,9 @@ bool register_service() noexcept;
 namespace malum::mt6893_accel {
 bool register_service() noexcept;
 }
+namespace malum::mt6893_clock_identity {
+void start() noexcept;
+} // namespace malum::mt6893_clock_identity
 namespace malum::mt6893_connsys {
 void start() noexcept;
 } // namespace malum::mt6893_connsys
@@ -83,7 +86,10 @@ extern "C" int malum_mt6893_before_find_bsd_root(char *rootName, unsigned int ro
         malum::mt6893_safety::start();
         (void)malum::nvram::register_controller();
         (void)malum::mt6893_msdc::register_service();
-        if (malum::mt6893_iomfb::register_service()) (void)malum::mt6893_accel::register_service();
+        if (malum::mt6893_iomfb::register_service()) {
+            (void)malum::mt6893_accel::register_service();
+            malum::mt6893_clock_identity::start(); /* WindowServer waits for it */
+        }
         (void)malum::mt6893_ufs::register_service();
         malum::mt6893_connsys::start();
         malum::mt6893_pad::start();
