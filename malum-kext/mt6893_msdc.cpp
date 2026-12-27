@@ -8,6 +8,9 @@
  * READ ONLY unless the boot-args hold exactly malum_sd_write=1: the card may hold another system.
  * Boot-args: malum_sd=0 leaves the slot alone, malum_sd_power=0 skips the card power cycle.
  *
+ * malum_sd_check=LBA:COUNT,... reads these ranges at the start, prints their CRC-32 and the speed, and prints the
+ * disks that macOS finds on the card. It is for a comparison with another system and writes nothing.
+ *
  * All controller state belongs to g_ctl.lock. Nothing here runs in interrupt context.
  */
 
@@ -528,6 +531,66 @@ IOReturn blk_doAsyncReadWrite(void *, IOMemoryDescriptor *buffer, uint64_t block
     return kIOReturnSuccess;
 }
 
+void check_ranges() noexcept {
+    const char *list = check_list(kpi_PE_boot_args());
+    uint64_t lba = 0u, count = 0u;
+    while (next_check(list, g_ctl.block_count, lba, count)) {
+        platform::ScopedIoLock guard(g_ctl.lock);
+        uint64_t us = 0u, done = 0u;
+        uint32_t crc = 0u;
+        while (done < count) {
+            const uint64_t left = count - done;
+            const uint32_t blocks = left < kMaxChunkBlocks ? static_cast<uint32_t>(left) : kMaxChunkBlocks;
+            const uint64_t start = now_usec();
+            if (!transfer_blocks(lba + done, blocks, false)) break;
+            us += now_usec() - start;
+            crc = crc32(crc, g_ctl.bounce_va, static_cast<size_t>(blocks) * kBlockSize);
+            done += blocks;
+        }
+        klog("[MT6893-SD] check %llu:%llu %s, CRC-32 %#010x, %llu us, %llu KB/s\n", lba, count,
+             done == count ? "read" : "FAILED", crc, us, us ? done * kBlockSize * 1000u / us : 0u);
+    }
+}
+
+/* Size of a disk by its BSD name, 0 if there is none. */
+uint64_t media_bytes(const char *name) noexcept {
+    OSDictionary *matching = kpi_IOBSDNameMatching(name, nullptr);
+    if (!matching) return 0u;
+    uint64_t bytes = 0u;
+    if (void *iterator = kpi_IOService_getMatchingServices(matching)) {
+        auto *object = static_cast<OSObject *>(iterator);
+        if (const OSObject *found = kpi_OSMetaClassBase_metaCast(object, "OSCollectionIterator")) {
+            if (OSObject *media = kpi_OSCollectionIterator_getNextObject(const_cast<OSObject *>(found))) {
+                if (OSObject *size = kpi_IORegistryEntry_copyProperty(media, "Size")) {
+                    if (const OSObject *number = kpi_OSMetaClassBase_metaCast(size, "OSNumber"))
+                        bytes = kpi_OSNumber_unsigned64BitValue(number);
+                    kpi_OSObject_release(size);
+                }
+            }
+        }
+        kpi_OSObject_release(object);
+    }
+    kpi_OSObject_release(reinterpret_cast<const OSObject *>(matching));
+    return bytes;
+}
+
+/* The disks appear a moment after the registration, from another thread. */
+void print_disks() noexcept {
+    if (!check_list(kpi_PE_boot_args())) return;
+    kpi_IOSleep(1000u);
+    char name[] = "disk0s0";
+    for (char unit = '0'; unit <= '3'; ++unit) {
+        name[4] = unit;
+        name[5] = '\0';
+        if (const uint64_t bytes = media_bytes(name)) klog("[MT6893-SD] %s: %llu bytes\n", name, bytes);
+        name[5] = 's';
+        for (char slice = '1'; slice <= '4'; ++slice) {
+            name[6] = slice;
+            if (const uint64_t bytes = media_bytes(name)) klog("[MT6893-SD] %s: %llu bytes\n", name, bytes);
+        }
+    }
+}
+
 bool ensure_meta() noexcept {
     if (g_vptr) return true;
     void *mod = kpi_OSMetaClass_preModLoad("com.apple.driver.FairPlayIOKit");
@@ -656,6 +719,7 @@ bool register_service() noexcept {
         platform::ScopedIoLock guard(g_ctl.lock);
         if (!start_card()) return false;
     }
+    check_ranges();
     return publish_block_device();
 }
 
@@ -663,6 +727,7 @@ void root_device_resolved() noexcept {
     if (!g_ctl.publish_deferred) return;
     g_ctl.publish_deferred = false;
     kpi_IOService_registerService(g_ctl.svc, 0u);
+    print_disks();
 }
 
 } // namespace malum::mt6893_msdc

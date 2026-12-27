@@ -240,6 +240,53 @@ inline constexpr bool write_requested(const char *args) noexcept {
     return requested;
 }
 
+/* The value of malum_sd_check, "LBA:COUNT,LBA:COUNT,...", in decimal, or null. */
+inline constexpr const char *check_list(const char *args) noexcept {
+    constexpr char name[] = "malum_sd_check=";
+    while (args && *args) {
+        if (*args == ' ' || *args == '\t') {
+            ++args;
+            continue;
+        }
+        uint32_t i = 0u;
+        while (name[i] && args[i] == name[i])
+            ++i;
+        if (!name[i]) return args + i;
+        while (*args && *args != ' ' && *args != '\t')
+            ++args;
+    }
+    return nullptr;
+}
+
+/* Take the next range off the list. False at its end or at anything that is not a range on the card. */
+inline constexpr bool next_check(const char *&list, uint64_t card_blocks, uint64_t &lba,
+                                 uint64_t &count) noexcept {
+    uint64_t *const out[2] = {&lba, &count};
+    for (uint32_t i = 0u; i < 2u; ++i) {
+        uint32_t digits = 0u;
+        for (*out[i] = 0u; list && *list >= '0' && *list <= '9' && digits < 12u; ++list, ++digits)
+            *out[i] = *out[i] * 10u + static_cast<uint64_t>(*list - '0');
+        if (digits == 0u || (i == 0u && *list != ':')) return false;
+        if (i == 0u || *list == ',') ++list;
+    }
+    return count != 0u && lba < card_blocks && count <= card_blocks - lba;
+}
+
+/* CRC-32 as zlib and Python's zlib.crc32 compute it. Start with 0. */
+inline uint32_t crc32(uint32_t crc, const uint8_t *data, size_t len) noexcept {
+    uint32_t table[256];
+    for (uint32_t i = 0u; i < 256u; ++i) {
+        uint32_t v = i;
+        for (uint32_t bit = 0u; bit < 8u; ++bit)
+            v = (v >> 1) ^ ((v & 1u) ? 0xEDB88320u : 0u);
+        table[i] = v;
+    }
+    crc = ~crc;
+    for (size_t i = 0u; i < len; ++i)
+        crc = (crc >> 8) ^ table[(crc ^ data[i]) & 0xFFu];
+    return ~crc;
+}
+
 /* SD card status (R1) */
 inline constexpr uint32_t kR1Errors = 0xFDF90000u; /* every error bit except CARD_IS_LOCKED (25) */
 inline constexpr uint32_t kR1Ready = 1u << 8;

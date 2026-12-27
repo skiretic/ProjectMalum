@@ -116,6 +116,26 @@ static int test_write_boot_arg() {
     return 0;
 }
 
+static int test_checks() {
+    using namespace malum::mt6893_msdc;
+    const uint8_t digits[] = {'1', '2', '3', '4', '5', '6', '7', '8', '9'};
+    CHECK(crc32(0u, digits, 9u) == 0xCBF43926u); /* the published check value */
+    CHECK(crc32(crc32(0u, digits, 4u), digits + 4, 5u) == 0xCBF43926u);
+    CHECK(!check_list("-v xmalum_sd_check=0:1 malum_sd_check2=0:1") && !check_list(nullptr));
+    const char *list = check_list("-v malum_sd_check=0:34,990:10,991:10,0:1 rd=md0");
+    uint64_t lba = 0u, count = 0u;
+    CHECK(next_check(list, 1000u, lba, count) && lba == 0u && count == 34u);
+    CHECK(next_check(list, 1000u, lba, count) && lba == 990u && count == 10u);
+    CHECK(!next_check(list, 1000u, lba, count)); /* past the end of the card */
+    for (const char *bad : {"", "5", "5:", ":5", "5:0", "1000:1", "x", " 0:1", "9999999999999:1"}) {
+        list = bad;
+        CHECK(!next_check(list, 1000u, lba, count));
+    }
+    list = "0:1 5:1";
+    CHECK(next_check(list, 1000u, lba, count) && !next_check(list, 1000u, lba, count));
+    return 0;
+}
+
 static int test_supplies_and_pins() {
     using namespace malum::mt6893_sd;
     const uint8_t digits[] = {'1', '2', '3', '4', '5', '6', '7', '8', '9'};
@@ -138,7 +158,7 @@ static int test_supplies_and_pins() {
 }
 
 int main() {
-    if (test_commands() || test_clock() || test_descriptors() || test_write_boot_arg() ||
+    if (test_commands() || test_clock() || test_descriptors() || test_write_boot_arg() || test_checks() ||
         test_supplies_and_pins())
         return 1;
     std::puts("mt6893 encodings: ok");

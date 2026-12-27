@@ -68,6 +68,7 @@ alignas(16384) uint8_t g_ram[kRamBytes];
 size_t g_ram_used;
 uint64_t g_now_us;
 std::string g_boot_args;
+std::string g_media_name;
 bool g_has_node;
 int g_node_refs;
 std::string g_log;
@@ -549,6 +550,27 @@ addr64_t kpi_IOGeneralMemoryDescriptor_getPhysicalSegment(IOMemoryDescriptor *m,
     *n = model::kRamBytes;
     return model::kRam + static_cast<uint64_t>(reinterpret_cast<uint8_t *>(m) - model::g_ram);
 }
+OSDictionary *kpi_IOBSDNameMatching(const char *name, OSDictionary *) {
+    CHECK(model::g_registered);
+    model::g_media_name = name;
+    return reinterpret_cast<OSDictionary *>(g_resources);
+}
+void *kpi_IOService_getMatchingServices(OSDictionary *) {
+    return g_resources;
+}
+const OSObject *kpi_OSMetaClassBase_metaCast(const OSObject *o, const char *) {
+    return o;
+}
+OSObject *kpi_OSCollectionIterator_getNextObject(void *) {
+    const bool there = model::g_media_name == "disk0" || model::g_media_name == "disk0s1";
+    return there ? reinterpret_cast<OSObject *>(g_resources) : nullptr;
+}
+OSObject *kpi_IORegistryEntry_copyProperty(const void *, const char *) {
+    return reinterpret_cast<OSObject *>(g_resources);
+}
+uint64_t kpi_OSNumber_unsigned64BitValue(const OSObject *) {
+    return 4194304u;
+}
 void kpi_OSObject_release(const OSObject *o) {
     if (reinterpret_cast<const uint8_t *>(o) == g_node) --model::g_node_refs;
 }
@@ -732,6 +754,22 @@ void test_card_that_refuses_four_lines() {
     }
 }
 
+void test_check() {
+    model::reset();
+    model::g_boot_args = "rd=md0 malum_sd_check=0:300,8191:1,8191:2";
+    CHECK(msdc::register_service());
+    char want[80];
+    std::snprintf(want, sizeof(want), "check 0:300 read, CRC-32 %#010x,",
+                  msdc::crc32(0u, model::g_media.data(), 300u * 512u));
+    CHECK(logged(want));
+    std::snprintf(want, sizeof(want), "check 8191:1 read, CRC-32 %#010x,",
+                  msdc::crc32(0u, &model::g_media[8191u * 512u], 512u));
+    CHECK(logged(want) && !logged("check 8191:2"));
+    msdc::root_device_resolved();
+    CHECK(logged("disk0: 4194304 bytes") && logged("disk0s1: ") && !logged("disk0s2: "));
+    CHECK(model::g_writes == 0u);
+}
+
 void test_transfer_errors() {
     model::reset();
     CHECK(msdc::register_service());
@@ -836,6 +874,7 @@ int main() {
     test_writes_need_the_boot_arg();
     test_other_values_keep_the_card_read_only();
     test_card_that_refuses_four_lines();
+    test_check();
     test_transfer_errors();
     test_stuck_dma_ends_all_transfers();
     test_start_failures();

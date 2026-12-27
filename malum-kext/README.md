@@ -182,4 +182,5 @@ and bus timing, the function, pulls and drive strength of GPIO51 to 56 and the I
 | `malum_sd` | `1` | `0` leaves the microSD slot alone. |
 | `malum_sd_write` | off | Exactly `malum_sd_write=1`, given once, makes every block of the card writable, including any Linux installation on it. All other forms (`=yes`, no value, given twice) keep it read-only. |
 | `malum_sd_power` | `1` | `0` skips the power cycle of the card and all I2C traffic to the MT6360. The card must then be powered already. |
+| `malum_sd_check` | — | `LBA:COUNT,...` in decimal blocks: reads these ranges at the start and prints their CRC-32 (as Python's `zlib.crc32`) and the speed, then the disks found on the card. |
 | `rd` | — | With `rd=md...` the card is registered only after the root is found, as is any card without an APFS partition. |
