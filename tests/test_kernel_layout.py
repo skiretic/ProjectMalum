@@ -46,6 +46,7 @@ class TestKernelLayout(unittest.TestCase):
         self.assertEqual((layout["kSizeIOMobileFramebufferLegacy"], layout["kMfbWidthOffset"], layout["kMfbHeightOffset"]),
                          (0x23A0, 0x21B0, 0x21B4))
         self.assertEqual((layout["kSwapRecordBytes"], layout["kSwapSurfaces"]), (0x830, 0xDC))
+        self.assertEqual((layout["kSwapHasBrightness"], layout["kSwapBrightness"]), (0x3B4, 0x3BE))
 
     def test_unknown_record(self) -> None:
         with self.assertRaisesRegex(RuntimeError, "0x840 bytes, which nobody has looked at"):

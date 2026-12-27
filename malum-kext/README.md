@@ -224,11 +224,13 @@ the few commands of `write_allowed()` in `mt6893_touch_proto.hpp`. It relies on 
 QEMU taps did not click then, and the pointer disappeared. `malum_rotate` is shared with the pad,
 `malum_touch_log=1` prints touches.
 
-macOS takes the panel for an external display that sets its own brightness, as Apple's displays do: `mt6893_backlight.cpp` is the
-HID device for it (usage 0x82/0x10, hundredths of a nit) and drives the display PWM on GPIO40. That gives the slider in System
-Settings and Control Center and the brightness keys of keyboards; macOS keeps the level over a restart. The panel was never
-measured: the scale is chosen so that macOS's first 150 nits are level 60 of 255, which the loader leaves. While the display
-sleeps, and only then, the backlight is off.
+`mt6893_backlight.cpp` drives the display PWM on GPIO40. This macOS is the one for virtual machines, and for their displays it has a
+brightness control that needs no device: a service named `AppleParavirtDisplay` with a table of the lowest and highest level, and
+then every picture for WindowServer's framebuffer (`mt6893_iomfb.cpp`) says how bright it is to be, in nits. That gives the slider in
+System Settings and Control Center and the brightness keys of keyboards; macOS keeps the level over a restart. In a virtual machine
+macOS would leave all of that to the host, so `mt6893_vmm.cpp` tells `corebrightnessd`, and only it, that this is none. The panel
+was never measured: the scale is chosen so that macOS's first 150 nits are level 60 of 255, which the loader leaves. While the
+display sleeps, and only then, the backlight is off.
 
 The volume keys are a consumer control device, polled on the keypad block (`malum_buttons=1` turns them on, `malum_buttons_log=1` prints them). The power
 key is not read: it is behind the power chip.

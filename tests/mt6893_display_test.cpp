@@ -147,7 +147,7 @@ void test_damage() {
 }
 
 void test_swap_record() {
-    const SwapLayout at{0x830u, 0xD8u, 0xDCu, 0xECu, 0x14Cu, 0x18Cu, 0x190u, 0x2D8u, 0x32Cu}; // 26C91
+    const SwapLayout at{0x830u, 0xD8u, 0xDCu, 0xECu, 0x14Cu, 0x18Cu, 0x190u, 0x2D8u, 0x32Cu, 0x3B4u, 0x3BEu}; // 26C91
     uint32_t w[0x830 / 4]{};
     w[0] = 5u, w[1] = 1u;
     w[0xD8 / 4] = 77u;
@@ -162,6 +162,11 @@ void test_swap_record() {
     CHECK(s.id == 77u && s.requested == 0x100000005u && s.desktop.changed && s.desktop.surface == 0u);
     CHECK(s.cursor.changed && s.cursor.surface == 12u && s.cursor.source.x == 20 && s.cursor.destination.height == 33);
     CHECK(s.has_dirty && s.dirty.width == 42 && !s.other_layers);
+    const uint64_t nits = 0x4062C00000000000u; // 150, where IOMobileFramebufferSwapSetBrightness puts it
+    std::memcpy(reinterpret_cast<uint8_t *>(w) + 0x3BE, &nits, sizeof(nits));
+    CHECK(Swap::read(w, sizeof(w), at, s) && s.brightness == 0u);
+    reinterpret_cast<uint8_t *>(w)[0x3B4] = 1u;
+    CHECK(Swap::read(w, sizeof(w), at, s) && s.brightness == nits);
     CHECK(!Swap::read(w, 0x6E0u, at, s) && !Swap::read(nullptr, 0x830u, at, s));
 }
 

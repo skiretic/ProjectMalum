@@ -2,9 +2,10 @@
 /* The Retroid Pocket 4 Pro's backlight: the MT6893's display PWM on GPIO40, and the brightness that macOS sees of it.
  * Without the kernel, for tests/mt6893_backlight_test.cpp.
  *
- * macOS takes the panel for an external display that sets its brightness through a HID device, as Apple's own displays
- * do: usage page 0x80 (monitor), a feature of usage 0x82/0x10 (brightness) in hundredths of nits. BrightnessControl
- * finds the display that belongs to it by the container ID that both have. */
+ * This macOS is the one for virtual machines. For their displays it has a brightness control without a device behind it:
+ * what the user sets comes with every picture (IOMobileFramebufferSwapSetBrightness), in nits, as a double. The control
+ * is a service named "AppleParavirtDisplay" with a table of what the display can do, its numbers as the bits of floats.
+ * BrightnessControl.framework finds the display that belongs to it by the container ID that both have. */
 
 #include <stddef.h>
 #include <stdint.h>
@@ -40,25 +41,30 @@ inline constexpr uint32_t centinits_of(uint32_t duty) noexcept {
     return duty >= kFullDuty ? kMaxCentinits : (duty * kMaxCentinits + kFullDuty / 2u) / kFullDuty;
 }
 
-inline constexpr uint32_t kReportBytes = 2u;
-inline constexpr uint8_t kDescriptor[] = {
-    0x05, 0x80, 0x09, 0x01, 0xA1, 0x01,       /* Monitor, Monitor Control, application */
-    0x05, 0x82, 0x09, 0x10,                   /*   VESA Virtual Controls, Brightness */
-    0x17, 0x00, 0x00, 0x00, 0x00,             /*   logical minimum, filled in */
-    0x27, 0x9C, 0xF9, 0x00, 0x00,             /*   logical maximum 63900 */
-    0x37, 0x00, 0x00, 0x00, 0x00,             /*   physical minimum, filled in */
-    0x47, 0x9C, 0xF9, 0x00, 0x00,             /*   physical maximum */
-    0x67, 0xE1, 0x00, 0x00, 0x01, 0x55, 0x0E, /*   candela, times 10^-2 */
-    0x75, 0x10, 0x95, 0x01, 0xB1, 0x02,       /*   16 bits, a feature */
-    0xC0,
-};
-inline constexpr uint32_t kLogicalMinimumAt = 11u, kPhysicalMinimumAt = 21u;
+/* The kernel's code has no floating point, so these two work on the bits. */
 
-inline void write_descriptor(uint8_t (&out)[sizeof(kDescriptor)], uint32_t floor_centinits) noexcept {
-    for (uint32_t i = 0u; i < sizeof(kDescriptor); ++i)
-        out[i] = kDescriptor[i];
-    for (uint32_t i = 0u; i < 4u; ++i)
-        out[kLogicalMinimumAt + i] = out[kPhysicalMinimumAt + i] = static_cast<uint8_t>(floor_centinits >> 8u * i);
+/* In a virtual machine WindowServer begins with exactly this at the start and whenever the display wakes, until
+ * corebrightnessd tells it the user's level. Followed, it would be a flash or a dark moment. */
+inline constexpr uint64_t kPlaceholder = 0x4059000000000000ULL; /* 100.0 */
+
+/* Nits as a double, rounded down to hundredths. 0 for what is no order: the placeholder,
+ * nothing above 0, or no number. */
+inline constexpr uint32_t centinits_of_double(uint64_t bits) noexcept {
+    const uint32_t exponent = static_cast<uint32_t>(bits >> 52u); /* with the sign */
+    if (bits == kPlaceholder || exponent < 1023u - 10u || exponent >= 0x7FFu) return 0u;
+    if (exponent > 1023u + 15u) return kMaxCentinits;
+    const uint64_t mantissa = (bits & ((1ULL << 52u) - 1u)) | 1ULL << 52u;
+    const uint64_t centinits = (mantissa >> 10u) * 100u >> (1023u + 42u - exponent);
+    return centinits > kMaxCentinits ? kMaxCentinits : static_cast<uint32_t>(centinits);
+}
+
+inline constexpr uint32_t float_of_centinits(uint32_t centinits) noexcept {
+    if (centinits == 0u) return 0u;
+    uint32_t exponent = 127u + 40u;
+    uint64_t mantissa = (static_cast<uint64_t>(centinits) << 40u) / 100u;
+    for (; mantissa >= 1ULL << 24u; ++exponent)
+        mantissa >>= 1u;
+    return (exponent - 57u) << 23u | static_cast<uint32_t>(mantissa & 0x7FFFFFu);
 }
 
 /* `Registers` has rd32(offset) and wr32(offset, value). One caller at a time. */
@@ -78,20 +84,20 @@ template <class Registers> class Backlight {
         return true;
     }
 
-    /* What macOS reads: never outside of what the descriptor says, or macOS does not believe it. */
     uint32_t centinits() const noexcept { return value_; }
     uint32_t floor_centinits() const noexcept { return floor_; }
     uint32_t duty() const noexcept { return lit_; }
     uint32_t wanted() const noexcept { return wanted_; }
     bool is_on() const noexcept { return on_; }
 
-    /* macOS first writes back what it has read. That leaves the loader's level as it is, even one below the floor. */
-    void set(uint32_t centinits) noexcept {
+    /* The same level again changes nothing: it comes with every picture. */
+    bool set(uint32_t centinits) noexcept {
         centinits = clamp(centinits);
-        if (centinits == value_) return;
+        if (centinits == value_) return false;
         value_ = centinits;
         wanted_ = duty_of(centinits);
         if (on_) light(wanted_);
+        return true;
     }
 
     void power(bool on) noexcept {

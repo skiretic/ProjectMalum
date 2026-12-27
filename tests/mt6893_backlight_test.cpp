@@ -1,6 +1,9 @@
-/* Host unit test of the MT6893 handheld's backlight: levels, the HID descriptor, and which registers are written when. */
+/* Host unit test of the MT6893 handheld's backlight: levels, numbers, and which registers are written when. */
+#include <bit>
+#include <cmath>
 #include <cstdio>
 #include <cstdlib>
+#include <limits>
 #include <map>
 #include <utility>
 #include <vector>
@@ -64,7 +67,7 @@ static void test_start_changes_nothing() {
     h.light.set(15000u); /* another value, the same light */
     CHECK(h.take().empty() && h.light.centinits() == 15000u);
 
-    Hardware dim(8u); /* below the floor: macOS reads the floor, and its first write is no order */
+    Hardware dim(8u); /* below the floor: the floor again is no order */
     CHECK(dim.start() && dim.light.centinits() == dim.light.floor_centinits());
     dim.light.set(dim.light.centinits());
     CHECK(dim.take().empty() && dim.light.duty() == 8u);
@@ -122,31 +125,26 @@ static void test_left_dark() {
     CHECK(h.take() == lit);
 }
 
-static void test_descriptor() {
-    uint8_t d[sizeof(kDescriptor)];
-    write_descriptor(d, 1999u);
-    int32_t minimum[2] = {}, maximum[2] = {}, size = 0, count = 0;
-    bool feature = false;
-    for (size_t i = 0u; i < sizeof(d);) {
-        const uint8_t item = d[i++], bytes = (item & 3u) == 3u ? 4u : item & 3u;
-        uint32_t value = 0u;
-        CHECK(i + bytes <= sizeof(d));
-        for (uint32_t b = 0u; b < bytes; ++b)
-            value |= static_cast<uint32_t>(d[i++]) << 8u * b;
-        switch (item & 0xFCu) {
-        case 0x14: minimum[0] = static_cast<int32_t>(value); break;
-        case 0x24: maximum[0] = static_cast<int32_t>(value); break;
-        case 0x34: minimum[1] = static_cast<int32_t>(value); break;
-        case 0x44: maximum[1] = static_cast<int32_t>(value); break;
-        case 0x54: CHECK(value == 0x0Eu); break; /* hundredths */
-        case 0x74: size = static_cast<int32_t>(value); break;
-        case 0x94: count = static_cast<int32_t>(value); break;
-        case 0xB0: feature = true; break;
-        }
+static uint64_t bits(double value) { return std::bit_cast<uint64_t>(value); }
+
+static void test_numbers() {
+    CHECK(centinits_of_double(bits(150.0)) == 15000u && centinits_of_double(bits(639.0)) == kMaxCentinits);
+    CHECK(centinits_of_double(bits(static_cast<double>(19.99f))) == 1998u); /* the float is a little less */
+    CHECK(centinits_of_double(bits(1.0)) == 100u && centinits_of_double(bits(0.5)) == 50u);
+    CHECK(centinits_of_double(bits(std::nextafter(100.0, 101.0))) == 10000u);
+    for (const double none : {100.0, 0.0, -0.0, -1.0, -150.0, 1e-300, std::numeric_limits<double>::infinity(),
+                              std::numeric_limits<double>::quiet_NaN()})
+        CHECK(centinits_of_double(bits(none)) == 0u);
+    for (const double much : {700.0, 65535.0, 65536.0, 1e300})
+        CHECK(centinits_of_double(bits(much)) == kMaxCentinits);
+    for (uint32_t c = 1u; c <= kMaxCentinits; ++c) {
+        const double nits = c / 100.0;
+        const uint32_t back = centinits_of_double(bits(nits));
+        CHECK(back == c || back + 1u == c || (c == 10000u && back == 0u));
+        const float f = std::bit_cast<float>(float_of_centinits(c));
+        CHECK(f <= nits && f > nits * (1.0 - 1e-6));
     }
-    CHECK(feature && size * count == static_cast<int32_t>(kReportBytes * 8u));
-    for (int i = 0; i < 2; ++i)
-        CHECK(minimum[i] == 1999 && maximum[i] == static_cast<int32_t>(kMaxCentinits));
+    CHECK(float_of_centinits(0u) == 0u && std::bit_cast<float>(float_of_centinits(100u)) == 1.0f);
 }
 
 int main() {
@@ -155,7 +153,7 @@ int main() {
     test_set();
     test_sleep();
     test_left_dark();
-    test_descriptor();
+    test_numbers();
     std::puts("mt6893_backlight_test: PASS");
     return 0;
 }

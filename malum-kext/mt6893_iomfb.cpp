@@ -34,7 +34,8 @@ constexpr char kClientName[] = "IOMobileFramebufferMt6893UserClient";
 constexpr char kName[] = "MalumMt6893Framebuffer"; /* malum-metal/plugin/surfaces.inc looks for it */
 constexpr disp::SwapLayout kSwapLayout{kpi::kSwapRecordBytes, kpi::kSwapId,       kpi::kSwapSurfaces,
                                        kpi::kSwapSources,     kpi::kSwapDestinations, kpi::kSwapUpdates,
-                                       kpi::kSwapDisabled,    kpi::kSwapDirty,    kpi::kSwapDirtyValid};
+                                       kpi::kSwapDisabled,    kpi::kSwapDirty,    kpi::kSwapDirtyValid,
+                                       kpi::kSwapHasBrightness, kpi::kSwapBrightness};
 
 struct Client {
     task_t task;
@@ -157,6 +158,7 @@ IOReturn submit(void *self, const void *record, uint32_t bytes) noexcept {
     disp::Swap swap;
     if (!disp::Swap::read(record, bytes, kSwapLayout, swap)) return kIOReturnBadArgument;
     if (!c.swaps.claim(swap.id)) return kIOReturnNotReady;
+    mt6893_backlight::set(swap.brightness);
     const disp::Shown told{swap.id, swap.requested, 0u, self};
     bool will_tell = false;
 
@@ -387,7 +389,7 @@ IOReturn call(void *self, uint32_t method, const Arguments &x) noexcept {
         [[fallthrough]];
     case 91u: /* swap_get_current */
         return x.out(c.swaps.accepted);
-    case 67u: /* splc_get_brightness: full. macOS sets the backlight through a HID device (mt6893_backlight.cpp) */
+    case 67u: /* splc_get_brightness: full. The backlight's level comes with the swaps */
         return x.out(0x10000u);
     case 72u: { /* set_notify(callback, context, type, tags) */
         if (!x.in(3u)) return kIOReturnBadArgument;

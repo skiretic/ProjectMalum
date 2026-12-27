@@ -11,6 +11,7 @@
 #include "malum_platform.hpp"
 #include "mt6893_backlight_proto.hpp"
 #include "mt6893_hid.hpp"
+#include "mt6893_registry.hpp"
 #include "mt6893_sd_power_proto.hpp"
 #include "mt6893_touch.hpp"
 
@@ -25,8 +26,6 @@ struct State {
     IOLock *lock;
     IOService *provider;
     Backlight<MmioRegion> light;
-    mt6893_hid::Device device;
-    uint8_t descriptor[sizeof(kDescriptor)];
     bool simulated, log;
 };
 State *g;
@@ -41,20 +40,6 @@ void print(const char *why) noexcept {
          g->light.centinits() / 100u, g->light.centinits() % 100u, g->light.duty(), g->pwm.rd32(kPwmEnable),
          g->pwm.rd32(kPwmDuty), g->gpio.rd32(kPinMode) >> kPinModeShift & 0xFu);
 }
-
-void read_feature(uint8_t *report) noexcept {
-    Guard guard;
-    report[0] = static_cast<uint8_t>(g->light.centinits());
-    report[1] = static_cast<uint8_t>(g->light.centinits() >> 8u);
-}
-
-void write_feature(const uint8_t *report) noexcept {
-    Guard guard;
-    g->light.set(static_cast<uint32_t>(report[0]) | static_cast<uint32_t>(report[1]) << 8u);
-    if (g->log) print("macOS sets");
-}
-
-constexpr mt6893_hid::Feature kFeature = {read_feature, write_feature, kContainer};
 
 /* QEMU has no such registers: memory that starts as the loader leaves them. */
 bool simulate() noexcept {
@@ -87,10 +72,11 @@ constexpr uint8_t kTestKeys[] = {
     0x09, 0x6F, 0x09, 0x70, 0x15, 0x00, 0x25, 0x01, /*   brightness up, down */
     0x75, 0x01, 0x95, 0x02, 0x81, 0x02, 0x95, 0x06, 0x81, 0x03, 0xC0,
 };
-void play_test_keys() noexcept {
+void play_test_keys(void *) noexcept {
     auto *keys = static_cast<mt6893_hid::Device *>(kpi_IOMallocData(sizeof(mt6893_hid::Device)));
     if (!keys) return;
     *keys = mt6893_hid::device("Test Brightness Keys", kTestKeys, 1u, 0x0Cu, 0x01u);
+    keys->transport = "USB"; /* a built-in keyboard's keys are only for a built-in display */
     if (!mt6893_hid::publish(*keys, g->provider)) return;
     for (;;) {
         kpi_IOSleep(20u);
@@ -99,13 +85,29 @@ void play_test_keys() noexcept {
     }
 }
 
-void thread(void *) noexcept {
-    if (!mt6893_hid::publish(g->device, g->provider)) {
-        klog("[MT6893-LIGHT] could not publish the HID device\n");
-        return;
+/* The control that BrightnessControl.framework looks for: the device tree's node, under that name. */
+bool publish() noexcept {
+    IOService *service = registry::provider_for(g->provider, "backlight");
+    OSObject *table = kpi_OSDictionary_withCapacity(4u);
+    if (!service || !table) return false;
+    const struct {
+        const char *key;
+        uint32_t value;
+    } entries[] = {{"MinNits", float_of_centinits(g->light.floor_centinits())},
+                   {"MaxNits", float_of_centinits(kMaxCentinits)},
+                   {"EDRPotentialHeadroom", float_of_centinits(100u)}, /* without it macOS multiplies every level by 0 */
+                   {"EDRReferenceHeadroom", float_of_centinits(100u)}};
+    for (const auto &e : entries) {
+        OSObject *number = kpi_OSNumber_withNumber(e.value, 32u);
+        if (!number || !kpi_OSDictionary_setObject(table, e.key, number)) return false;
+        kpi_OSObject_release(number);
     }
-    klog("[MT6893-LIGHT] brightness control published\n");
-    if (g->simulated) play_test_keys();
+    kpi_IORegistryEntry_setPropObj(service, "ParavirtBrightnessCaps", table);
+    kpi_OSObject_release(table);
+    kpi_IORegistryEntry_setPropStr(service, "DisplayContainerID", kContainer);
+    kpi_IORegistryEntry_setName(service, "AppleParavirtDisplay", nullptr);
+    kpi_IOService_registerService(service, 0u);
+    return true;
 }
 
 } // namespace
@@ -135,12 +137,18 @@ void start() noexcept {
         return;
     }
     print("from the loader");
-    write_descriptor(g->descriptor, g->light.floor_centinits());
-    g->device = mt6893_hid::device("Retroid Pocket Backlight", g->descriptor, kReportBytes, 0x80u, 0x01u, &kFeature);
-    if (!kpi_IOCreateThread(thread, nullptr)) klog("[MT6893-LIGHT] no thread\n");
+    klog(publish() ? "[MT6893-LIGHT] brightness control published\n" : "[MT6893-LIGHT] NO BRIGHTNESS CONTROL\n");
+    if (g->simulated) (void)kpi_IOCreateThread(play_test_keys, nullptr);
 }
 
 bool running() noexcept { return g != nullptr; }
+
+void set(uint64_t nits) noexcept {
+    const uint32_t centinits = centinits_of_double(nits);
+    if (!g || centinits == 0u) return;
+    Guard guard;
+    if (g->light.set(centinits) && g->log) print("macOS sets");
+}
 
 void set_power(bool on) noexcept {
     if (!g) return;

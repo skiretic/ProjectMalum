@@ -27,8 +27,9 @@ OSObject *hid_no_alloc(const OSMetaClass *) noexcept {
     return nullptr;
 }
 void hid_keep(void *) noexcept {}
-OSObject *hid_transport(const void *) noexcept {
-    return kpi_OSString_withCString("Built-In");
+OSObject *hid_transport(const void *self) noexcept {
+    const char *transport = device_of(self).transport;
+    return kpi_OSString_withCString(transport ? transport : "Built-In");
 }
 OSObject *hid_manufacturer(const void *) noexcept {
     return kpi_OSString_withCString("Project Malum");
@@ -65,29 +66,6 @@ IOReturn hid_descriptor(const void *self, IOMemoryDescriptor **out) noexcept {
     return kIOReturnSuccess;
 }
 
-constexpr uint32_t kFeatureReport = 2u, kLongestFeature = 8u;
-
-IOReturn hid_get_report(void *self, IOMemoryDescriptor *report, uint32_t type, uint32_t) noexcept {
-    const Device &d = device_of(self);
-    uint8_t bytes[kLongestFeature] = {};
-    if (!d.feature || type != kFeatureReport) return kIOReturnUnsupported;
-    if (!report || d.report_bytes > sizeof(bytes)) return kIOReturnBadArgument;
-    d.feature->read(bytes);
-    return kpi_IOMemoryDescriptor_writeBytes(report, 0u, bytes, d.report_bytes) == d.report_bytes ? kIOReturnSuccess
-                                                                                                  : kIOReturnBadArgument;
-}
-
-IOReturn hid_set_report(void *self, IOMemoryDescriptor *report, uint32_t type, uint32_t) noexcept {
-    const Device &d = device_of(self);
-    uint8_t bytes[kLongestFeature] = {};
-    if (!d.feature || type != kFeatureReport) return kIOReturnUnsupported;
-    if (!report || d.report_bytes > sizeof(bytes) ||
-        kpi_IOMemoryDescriptor_readBytes(report, 0u, bytes, d.report_bytes) != d.report_bytes)
-        return kIOReturnBadArgument;
-    d.feature->write(bytes);
-    return kIOReturnSuccess;
-}
-
 bool register_class() noexcept {
     if (kpi_OSMetaClass_getClassSize(&kpi_gMetaClass_IOHIDDevice) > kHidStateOffset) return false;
     void *module = kpi_OSMetaClass_preModLoad("com.apple.driver.FairPlayIOKit");
@@ -106,8 +84,6 @@ bool register_class() noexcept {
     set_vslot(vptr, kpi::kSlotHidNewPrimaryUsagePageNumber, hid_usage_page);
     set_vslot(vptr, kpi::kSlotHidNewPrimaryUsageNumber, hid_usage);
     set_vslot(vptr, kpi::kSlotHidNewReportDescriptor, hid_descriptor);
-    set_vslot(vptr, kpi::kSlotHidGetReport, hid_get_report);
-    set_vslot(vptr, kpi::kSlotHidSetReport, hid_set_report);
     g_hid_vptr = vptr;
     return true;
 }
@@ -154,7 +130,6 @@ bool publish(Device &d, IOService *provider) noexcept {
     kpi_IORegistryEntry_setName(service, kHidClass, nullptr);
     kpi_IORegistryEntry_setPropStr(service, "IOClass", kHidClass);
     kpi_IORegistryEntry_setPropStr(service, "HIDDefaultBehavior", ""); /* events go to the window server */
-    if (d.feature) kpi_IORegistryEntry_setPropStr(service, "kUSBContainerID", d.feature->container);
     provider = registry::provider_for(provider, "input device");
     if (!provider || !kpi_IOService_attach(service, provider)) return false;
     if (!kpi_IOHIDDevice_start(object, provider)) {

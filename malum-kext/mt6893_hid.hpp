@@ -8,13 +8,6 @@
 
 namespace malum::mt6893_hid {
 
-/* For a device with one feature report, without an ID, that the system reads and writes. */
-struct Feature {
-    void (*read)(uint8_t *report);
-    void (*write)(const uint8_t *report);
-    const char *container; /* the container ID of the display that it belongs to */
-};
-
 struct Device {
     const char *name;
     const uint8_t *descriptor;
@@ -22,12 +15,12 @@ struct Device {
     void *object;
     IOBufferMemoryDescriptor *buffer;
     uint8_t *report; /* the last one */
-    const Feature *feature;
+    const char *transport; /* null: built in */
 };
 template <uint32_t N>
 constexpr Device device(const char *name, const uint8_t (&descriptor)[N], uint32_t report_bytes,
-                        uint32_t usage_page, uint32_t usage, const Feature *feature = nullptr) noexcept {
-    return {name, descriptor, N, report_bytes, usage_page, usage, nullptr, nullptr, nullptr, feature};
+                        uint32_t usage_page, uint32_t usage) noexcept {
+    return {name, descriptor, N, report_bytes, usage_page, usage, nullptr, nullptr, nullptr, nullptr};
 }
 
 /* From a thread, not an interrupt. A device lives as long as the system, with `d`: nothing takes the controls away. */
