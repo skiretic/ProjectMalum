@@ -141,7 +141,7 @@ void test_stats() {
 void test_settled() {
     uint8_t out[kSettledBytes];
     const auto settled = [&](Bytes e) { return settle_refusal(e.data(), static_cast<uint32_t>(e.size()), out); };
-    for (const uint8_t low : {0x5b, 0x2c}) { // As the device sent them, and in the other form.
+    for (const uint8_t low : {0x5b, 0x2c, 0x3c}) { // As the device sent them, and in the other form.
         CHECK(settled({4, 0x0f, 4, 1, 5, low, 0x0c}) && !std::memcmp(out, Bytes({4, 0x0e, 4, 5, low, 0x0c, 0}).data(), 7));
         CHECK(settled({4, 0x0e, 4, 3, low, 0x0c, 1}) && !std::memcmp(out, Bytes({4, 0x0e, 4, 3, low, 0x0c, 0}).data(), 7));
     }
@@ -152,6 +152,18 @@ void test_settled() {
     CHECK(host.start());
     const auto refusal = host.ask(0x0c5b, {0});
     CHECK(refusal.size() == 1 && settled(refusal[0]));
+    // Read Local Supported Commands: three more, and nothing else is changed.
+    const auto answer = host.ask(0x1002);
+    uint8_t list[kCommandListBytes];
+    CHECK(answer.size() == 1 && answer[0].size() == kCommandListBytes);
+    CHECK(name_settings(answer[0].data(), kCommandListBytes, list));
+    Bytes wanted = answer[0];
+    CHECK(!(wanted[7 + 10] & 2) && !(wanted[7 + 11] & 0x40) && !(wanted[7 + 18] & 8));
+    wanted[7 + 10] |= 2, wanted[7 + 11] |= 0x40, wanted[7 + 18] |= 8;
+    CHECK(!std::memcmp(list, wanted.data(), kCommandListBytes));
+    Bytes failed = answer[0];
+    failed[6] = 1;
+    CHECK(!name_settings(failed.data(), kCommandListBytes, list) && !name_settings(answer[0].data(), 70, list));
 }
 
 void test_commands() {

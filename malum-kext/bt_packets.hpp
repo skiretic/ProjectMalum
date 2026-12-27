@@ -64,10 +64,26 @@ inline uint32_t vendor_answer(const uint8_t *command, uint8_t (&out)[kVendorAnsw
     return 13u;
 }
 
-/* macOS gives up on a controller that refuses any of the settings it writes at the start, also two that a controller may
- * leave out: 0x0C2C, what to do in hold mode, which newer versions of the specification no longer have, and 0x0C5B, whether
- * damaged voice packets are marked. The MT6635 knows neither. If `event` is such a refusal, `out` gets the answer that lets
- * macOS go on. Nothing but voice loses by it. */
+/* bluetoothd gives up ("HCI initialization failed") if one of the settings it writes at the start is not possible, and it
+ * looks each one up in the controller's list of commands first: what is missing there it does not even send. Three of them a
+ * controller may leave out, and the MT6635 does: 0x0C2C, what to do in hold mode, and 0x0C3C, a period of page scans,
+ * which newer versions of the specification no longer have, and 0x0C5B, whether damaged voice packets are marked. So
+ * the list that macOS gets names them (Vol 4 Part E 6.27), and a refusal is answered here. Only voice loses by it. */
+inline constexpr uint32_t kCommandListBytes = 71u; /* the whole event */
+inline bool name_settings(const uint8_t *event, uint32_t bytes, uint8_t (&out)[kCommandListBytes]) noexcept {
+    if (bytes != kCommandListBytes || event[0] != 4u || event[1] != 0x0eu || event[2] != 68u || event[4] != 0x02u ||
+        event[5] != 0x10u || event[6] != 0u)
+        return false;
+    for (uint32_t i = 0u; i < bytes; ++i)
+        out[i] = event[i];
+    uint8_t *const list = out + 7;
+    list[10] |= 1u << 1;
+    list[11] |= 1u << 6;
+    list[18] |= 1u << 3;
+    return true;
+}
+
+/* If `event` refuses one of them as unknown, `out` gets the answer that lets macOS go on. */
 inline constexpr uint32_t kSettledBytes = 7u;
 inline bool settle_refusal(const uint8_t *event, uint32_t bytes, uint8_t (&out)[kSettledBytes]) noexcept {
     constexpr uint8_t kUnknown = 1u;
@@ -76,7 +92,7 @@ inline bool settle_refusal(const uint8_t *event, uint32_t bytes, uint8_t (&out)[
     const bool complete = event[1] == 0x0eu && event[2] == 4u && event[6] == kUnknown;
     if (!status && !complete) return false;
     const uint8_t *const opcode = event + (status ? 5 : 4);
-    if (opcode[1] != 0x0cu || (opcode[0] != 0x2cu && opcode[0] != 0x5bu)) return false;
+    if (opcode[1] != 0x0cu || (opcode[0] != 0x2cu && opcode[0] != 0x3cu && opcode[0] != 0x5bu)) return false;
     out[0] = 4u;
     out[1] = 0x0eu;
     out[2] = 4u;

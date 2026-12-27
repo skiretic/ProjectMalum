@@ -330,8 +330,8 @@ image needs `--radio-files`. `mt6893_bluetooth.hpp` starts the firmware, `mt6893
 power code and work together in one kext (`--wifi --bluetooth`). Wi-Fi starts first,
 so that a Bluetooth that fails finds it running and leaves it alone; one that dies three times in a row is given up until the next start. macOS encodes the sound
 for a speaker itself: every vendor command, and so every offload, is answered with "unknown command". Twice a minute while data flows the log
-has a `[MALUM-BT] data` line: buffers of the chip in use, the longest wait for it and the longest gap in what macOS sent. No address, no name. The chip refuses two settings
-that macOS writes at the start and insists on (0x0C2C, 0x0C5B); `settle_refusal()` in `bt_packets.hpp` answers for it.
+has a `[MALUM-BT] data` line: buffers of the chip in use, the longest wait for it and the longest gap in what macOS sent. No address, no name. The chip's list of commands
+lacks three settings that macOS insists on at the start (0x0C2C, 0x0C3C, 0x0C5B): `name_settings()` in `bt_packets.hpp` adds them, `settle_refusal()` answers for them.
 
 `--sim-wifi` builds macOS's side of the Pi 5's driver into the kext, with a radio that is made up
 (`wifi_sim_*`): open, WPA2, WPA3 and hidden networks, and some that fail on purpose. Their password is `malum-simulated`, and the host
