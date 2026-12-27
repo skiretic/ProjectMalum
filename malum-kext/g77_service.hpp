@@ -153,7 +153,7 @@ class Service : public Events {
     Tables tables_{platform_};
     Space spaces_[Spaces] = {};
     Space *in_[Hardware] = {}; // by hardware address space
-    u64 desktops_[4] = {};
+    u64 desktops_[8] = {}; // WindowServer opens several, the display driver has one
     u32 live_spaces_ = 0, moves_ = 0, foreign_buffers_ = 0, foreign_jobs_ = 0; // foreign: not the desktop's
     Buffer buffers_[Buffers] = {};
     u16 order_[Buffers] = {}; // live buffers by space, then by address
