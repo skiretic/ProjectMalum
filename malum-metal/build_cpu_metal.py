@@ -2,8 +2,8 @@
 """Build MalumCpuMetal.bundle: the Metal plug-in with every GPU path off, for machines whose GPU has no driver yet.
 
 WindowServer needs a Metal device. This one draws the desktop with the plug-in's own CPU code, which is also the
-reference for the GPU back ends, and leaves showing it to the display driver's SwapSubmit. Applications get no render or
-compute pipelines. Used by the MT6893 port (malum-kext/mt6893_accel.cpp). Same inputs as build_malum_metal.py.
+reference for the GPU back ends, and leaves showing it to the display driver's SwapSubmit. Applications get no Metal
+device. Used by the MT6893 port (malum-kext/mt6893_accel.cpp). Same inputs as build_malum_metal.py.
 """
 import build_malum_metal as base
 

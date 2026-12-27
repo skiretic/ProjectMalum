@@ -105,6 +105,11 @@ static id rv_addon_desktop_device(mach_port_t port) {
     } else {
         /* Apps can opt out with MALUM_NO_METAL_APP.
          * Do NOT call [self release] before [super init], as -[_MTLDevice dealloc] calls dispatch_release() on NULL ivars. */
+#ifdef MALUM_CPU_METAL
+        /* Without a device, macOS draws with Core Graphics and CoreImage on the CPU. With one that has no pipelines,
+         * MetalPerformanceShaders aborts the process: iconservicesagent did, and every app had a blank icon. */
+        return nil;
+#endif
         if (getenv("MALUM_NO_METAL_APP")) return nil;
     }
 #if defined(MALUM_CPU_METAL) || defined(MALUM_RK3588_MALI_METAL)
