@@ -405,6 +405,7 @@ void publish(const Sample &s, const Decision &d, bool fan_ok) noexcept {
     r.board_mc = s.board_mc;
     r.mv = s.mv;
     r.ma = s.ma;
+    r.battery_ok = s.mv_ok && s.ma_ok;
     r.min_mc = g.cpu_mc[0];
     for (uint32_t i = 0u; i < kCpuSensors; ++i) {
         r.cpu_mc[i] = g.cpu_mc[i];

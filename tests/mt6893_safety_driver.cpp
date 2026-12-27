@@ -773,12 +773,14 @@ static void clocks() {
     CHECK(model::g_pmic_writes - writes <= 24u * 8u); /* the battery once a second */
     CHECK(oldest > 90u && oldest < 150u);
     safety::Reading r = safety::last_reading();
-    CHECK(r.protects && r.soc_ok && r.board_ok && r.exact && r.mv > 3800 && r.ma < 0 && r.board_mc > 38000);
+    CHECK(r.protects && r.soc_ok && r.board_ok && r.battery_ok && r.exact && r.mv > 3800 && r.ma < 0 &&
+          r.board_mc > 38000);
     CHECK(r.min_mc > 44000 && r.min_mc <= r.soc_mc);
     /* Somebody else holds the power chip: the readings do not get old. */
     oldest = 0u;
     mt6893_pmic::g_taken = 1u;
-    CHECK(!model::run(20u) && oldest < 300u && safety::last_reading().soc_ok);
+    CHECK(!model::run(20u) && oldest < 300u && safety::last_reading().soc_ok &&
+          !safety::last_reading().battery_ok);
     mt6893_pmic::g_taken = 0u;
     /* Sensors that always say the same are not believed for long. */
     begin();
