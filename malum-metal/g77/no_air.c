@@ -12,8 +12,8 @@ void mfcs_clean(uint32_t conn, uint32_t handle, uint32_t va, uint32_t bytes, int
 void mfcs_set_cleaning(int ranges, int reads) {
     mf_iokit_set_cleaning(ranges, reads);
 }
-void mfcs_perf_take(struct mfcs_perf_frame *out) {
-    memset(out, 0, sizeof(*out));
+void mfcs_perf_take(struct mfcs_perf_frame *out) { /* NULL: the frame is over, nobody wants the numbers */
+    if (out) memset(out, 0, sizeof(*out));
 }
 void mfrp_merge_stats(struct mfrp_merge_stats *out) {
     memset(out, 0, sizeof(*out));
