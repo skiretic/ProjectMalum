@@ -870,7 +870,7 @@ bool mf_job_end(struct mf_job *job, struct mf_submit_cl *submit) {
         .sample_table = samples,
         .tiler = tiler,
         .pre_frame_dcds = dcds,
-        .preload = loaded && dcds,
+        .preload = !dcds || !loaded ? 0 : all_tiles ? 2 : 1,
         .preload_depth = !dcds || !(load_z || load_s) ? 0 : all_tiles ? 2 : 1,
         .depth = job->has_zs ? &zs : NULL,
         .targets = t,

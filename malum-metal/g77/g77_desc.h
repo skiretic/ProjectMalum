@@ -167,8 +167,8 @@ struct g77_framebuffer {
     g77_u64 sample_table;    /* g77_sample_table() */
     g77_u64 tiler;           /* 0: nothing was binned */
     g77_u64 pre_frame_dcds;  /* 3 draws, 0: none. The first loads the old contents. */
-    int preload;
-    int preload_depth; /* the second draw loads depth and stencil. 1: where primitives touch the tile, 2: in every tile */
+    int preload;       /* the first draw loads the colours, and */
+    int preload_depth; /* the second depth and stencil. 1: where primitives touch the tile, 2: in every tile */
     const struct g77_depth_target *depth; /* or NULL */
     const struct g77_target *targets; /* 1..8 */
     unsigned target_count;
@@ -187,7 +187,7 @@ static inline g77_u32 g77_framebuffer(g77_u32 *w, const struct g77_framebuffer *
     while (tile & (tile - 1))
         tile &= tile - 1;
     if (tile > 256) tile = 256;
-    g77_bits(w, 0, 0, 3, f->preload ? 2 : 0); /* where primitives or damage touch the tile */
+    g77_bits(w, 0, 0, 3, f->preload ? 3 - f->preload : 0);
     g77_bits(w, 0, 3, 3, f->preload_depth ? 3 - f->preload_depth : 0);
     g77_addr(w, 4, f->sample_table);
     g77_addr(w, 6, f->pre_frame_dcds);

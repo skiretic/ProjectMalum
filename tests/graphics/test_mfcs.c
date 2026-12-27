@@ -5193,7 +5193,7 @@ static void
 test_depth_random(const char *dir)
 {
    char path[1200], err[512] = "";
-   struct mfrp_pipeline *rp[3];
+   struct mfrp_pipeline *rp[3], *masks[3]; /* the same without a fragment function, for stencil masks */
    size_t vn = 0, fn = 0;
    snprintf(path, sizeof(path), "%s/dep/dep_vs.bc", dir);
    void *vs = read_file(path, &vn);
@@ -5208,6 +5208,10 @@ test_depth_random(const char *dir)
       rp[k] = mfrp_pipeline_create(&d, err, sizeof(err));
       CHECK(rp[k], "random depth: %s", err);
       if (!rp[k]) return;
+      d.fs_bitcode = NULL, d.fs_size = 0, d.fs_name = NULL;
+      masks[k] = mfrp_pipeline_create(&d, err, sizeof(err));
+      CHECK(masks[k], "random depth without a fragment function: %s", err);
+      if (!masks[k]) return;
    }
    enum { W = 64, H = 16 };
    const uint32_t cp = W * 4, zp = mfrp_zs_pitch(W, H) / 2, sp = mfrp_s8_pitch(W, H), quads = 24;
@@ -5255,7 +5259,8 @@ test_depth_random(const char *dir)
                memcpy(v[at * 6 + i].p, (float[]){ P[j][0], P[j][1], z, 1 }, 16);
                memcpy(v[at * 6 + i].c, (float[]){ col, 0, 0, 1 }, 16);
             }
-            struct mfrp_draw_state st = { .pipeline = rp[k], .depth_compare = z_on ? R(8) : 7, .depth_write = z_on && R(2) };
+            const bool mask = !R(3);
+            struct mfrp_draw_state st = { .pipeline = mask ? masks[k] : rp[k], .depth_compare = z_on ? R(8) : 7, .depth_write = z_on && R(2) };
             st.vs.buffers[0] = (struct mfcs_buffer){ .handle = vb->handle, .va = vb->offset, .size = 65536 };
             st.viewport[2] = W; st.viewport[3] = H; st.viewport[5] = 1.0;
             st.stencil_enabled = s_on && R(4);
@@ -5282,7 +5287,7 @@ test_depth_random(const char *dir)
                }
                if (!so || !zo) continue;
                if (st.depth_write) m.z[i] = z;
-               m.c[i] = (1 + at) * 10;
+               if (!mask) m.c[i] = (1 + at) * 10;
             }
          }
          if (!good) mfrp_pass_abort(ps);
@@ -5310,7 +5315,7 @@ test_depth_random(const char *dir)
 #undef R
    printf("  random depth and stencil: %u passes, %u draws, cut %u times%s\n", passes, draws, cuts, wrong ? ", WRONG" : "");
    if (!wrong) g_pass++;
-   for (int k = 0; k < 3; k++) mfrp_pipeline_destroy(rp[k]);
+   for (int k = 0; k < 3; k++) mfrp_pipeline_destroy(rp[k]), mfrp_pipeline_destroy(masks[k]);
    free(vs), free(fs);
 }
 
