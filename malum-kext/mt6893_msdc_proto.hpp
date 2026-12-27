@@ -17,7 +17,7 @@ inline constexpr uint64_t kMsdcPhys = 0x11240000ULL;
 inline constexpr uint64_t kMsdcTopPhys = 0x11E10000ULL;
 inline constexpr size_t kMsdcSize = 0x1000u;
 inline constexpr uint32_t kBlockSize = 512u;
-inline constexpr uint32_t kMaxChunkBlocks = 128u; /* 64 KiB: one buffer descriptor */
+inline constexpr uint32_t kMaxChunkBlocks = 1024u; /* 512 KiB: one buffer descriptor */
 
 /* Register offsets */
 inline constexpr uint32_t kRegCfg = 0x000u;
@@ -55,6 +55,7 @@ inline constexpr uint32_t kCfgClockStable = 1u << 7;
 inline constexpr uint32_t kCfgDivShift = 8u;
 inline constexpr uint32_t kCfgDivMax = 0xFFFu;
 inline constexpr uint32_t kCfgModeMask = 3u << 20; /* 0 = SDR with divider */
+inline constexpr uint32_t kCfgModeDdr = 2u << 20;  /* with divider 0: source / 4, data on both edges */
 inline constexpr uint32_t kCfgHs400 = 1u << 22;
 
 /* MSDC_PS */
@@ -110,8 +111,43 @@ inline constexpr uint32_t kEmmc50AxiLenMask = 0xFu << 24;
 inline constexpr uint32_t kTopRxEnhance = 1u << 15;
 inline constexpr uint32_t kTopDataDelaySel = 1u << 13;
 inline constexpr uint32_t kTopCmdDelaySel = 1u << 11;
+/* Receive delay of the data and of the command line, 0 to 31, both the same */
+inline constexpr uint32_t kDelaySteps = 32u;
+inline constexpr uint32_t top_control(uint32_t delay) noexcept {
+    return kTopRxEnhance | kTopDataDelaySel | ((delay & 31u) << 7);
+}
+inline constexpr uint32_t top_cmd(uint32_t delay) noexcept {
+    return kTopCmdDelaySel | ((delay & 31u) << 5);
+}
 
-/* PATCH_BIT0: odd byte counts, no command write monitor, done after the descriptor update, clock delay of one
+/* Bit n of `good` says that reads work at delay n. The first third of a window that starts at 0, as its real start lies
+ * before that; else its middle. False if the largest window has fewer than kDelayWindow steps. */
+inline constexpr uint32_t kDelayWindow = 8u;
+inline constexpr bool choose_delay(uint32_t good, uint32_t &delay, uint32_t &steps) noexcept {
+    steps = 0u;
+    uint32_t start = 0u;
+    for (uint32_t at = 0u; at < kDelaySteps; ++at) {
+        uint32_t len = 0u;
+        while (at + len < kDelaySteps && ((good >> (at + len)) & 1u) != 0u)
+            ++len;
+        if (len > steps) {
+            steps = len;
+            start = at;
+        }
+        at += len;
+    }
+    delay = start == 0u ? steps / 3u : start + steps / 2u;
+    return steps >= kDelayWindow;
+}
+
+/* How long the data of a transfer takes on the bus */
+inline constexpr uint32_t bus_us(uint32_t bytes, uint32_t clock_hz, uint32_t lines, bool ddr) noexcept {
+    const uint64_t bits_per_second = static_cast<uint64_t>(clock_hz) * lines * (ddr ? 2u : 1u);
+    return bits_per_second ? static_cast<uint32_t>(bytes * 8000000ULL / bits_per_second) : 0u;
+}
+
+/* The registers below are what Linux uses for High Speed and for DDR50 alike.
+ * PATCH_BIT0: odd byte counts, no command write monitor, done after the descriptor update, clock delay of one
  * stage, longest busy detection delay, CRC phase timeout on writes. */
 inline constexpr uint32_t kPatch0 = (1u << 1) | (1u << 2) | (1u << 6) | (1u << 10) | (15u << 18) | (1u << 30);
 
@@ -131,8 +167,9 @@ inline constexpr uint32_t patch2(uint32_t current) noexcept {
 enum class RespType : uint8_t { None = 0u, R1 = 1u, R2 = 2u, R3 = 3u, R1b = 7u }; /* R6 and R7 are R1 */
 
 inline constexpr uint32_t encode_cmd(uint8_t index, RespType resp) noexcept {
-    const uint32_t stop = (index == 12u) ? 1u << 14 : 0u;
-    return (index & 0x3Fu) | (static_cast<uint32_t>(resp) << 7) | stop;
+    /* stop, or voltage switch */
+    const uint32_t special = index == 12u ? 1u << 14 : index == 11u ? 1u << 30 : 0u;
+    return (index & 0x3Fu) | (static_cast<uint32_t>(resp) << 7) | special;
 }
 
 /* 0 for a shape the controller cannot do: no data, or a block of more than 12 bits. */

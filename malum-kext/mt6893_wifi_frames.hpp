@@ -211,6 +211,11 @@ struct Capability {
     unsigned elements;
 };
 
+inline bool station_address(const uint8_t *p) noexcept {
+    const uint8_t zero[6] = {};
+    return (p[0] & 1u) == 0u && !same(p, zero, 6u);
+}
+
 inline bool decode_capability(Bytes in, Capability &out) noexcept {
     out = {};
     if (in.count < 4u) return false;
@@ -230,8 +235,7 @@ inline bool decode_capability(Bytes in, Capability &out) noexcept {
             out.build = static_cast<uint16_t>(le16(p + 2));
         } else if (tag == 7u && bytes >= 6u) {
             copy(out.address, p, 6u);
-            const uint8_t zero[6] = {};
-            out.has_address = (p[0] & 1u) == 0u && !same(p, zero, 6u);
+            out.has_address = station_address(p);
         } else if (tag == 8u && bytes >= 12u) {
             out.has_radio = true;
             out.ht = p[0] != 0u;
@@ -276,6 +280,9 @@ struct ScanRequest {
 };
 inline constexpr uint32_t kScanRequestBytes = 1188u;
 inline constexpr unsigned kScanChannelsMax = 64u;
+/* For listening. Access points send a beacon every 102 ms as a rule, and the firmware's own time, about 66 ms seen on the
+ * device, misses a third of them. */
+inline constexpr uint16_t kListenMs = 120u;
 
 inline bool encode_scan(uint8_t (&out)[kScanRequestBytes], const ScanRequest &scan) noexcept {
     constexpr uint32_t kNames = 8u, kNameBytes = 36u, kTimes = 152u, kChannels = 160u, kElements = 224u;

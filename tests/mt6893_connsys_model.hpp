@@ -10,6 +10,7 @@
 #include <vector>
 
 #include "mt6893_connsys_regs.hpp"
+#include "mt6893_wifi_frames.hpp"
 
 namespace model {
 using namespace malum::mt6893_connsys;
@@ -29,6 +30,7 @@ struct Chip {
     std::deque<Buffer> left_over;          /* events that Linux has not fetched */
     std::vector<Buffer> on_air;            /* frames that a scan finds */
     Buffer capability;
+    uint8_t station[6] = {}; /* the last address that we gave ourselves */
     /* What a test may look at. */
     unsigned bad = 0, dropped = 0, data_parts = 0;
     unsigned channel_lists = 0, power_tables = 0;
@@ -310,21 +312,29 @@ struct Chip {
         for (uint8_t v : Buffer{0, 4, 'S', 'E', 'C', 'R', 3, 1, channel}) b.push_back(v);
         return b;
     }
-    static Buffer default_capability() {
+    /* As seen on the device: no chip, firmware or address. */
+    static Buffer default_capability(bool with_address = false) {
         Buffer b(4);
-        b[0] = 5;
+        b[0] = with_address ? 7 : 4;
         const auto add = [&](uint32_t tag, const Buffer &v) {
             put32(b, b.size(), tag);
             put32(b, b.size(), static_cast<uint32_t>(v.size()));
             b.insert(b.end(), v.begin(), v.end());
         };
-        add(5, {0x93, 0x68, 1, 0, 0, 0, 0, 0});
-        add(6, {1, 2, 3, 4, 'a', 'b', 'c', 'd'});
+        if (with_address) {
+            add(5, {0x93, 0x68, 1, 0, 0, 0, 0, 0});
+            add(6, {1, 2, 3, 4, 'a', 'b', 'c', 'd'});
+        }
         add(0x99, {1, 2, 3, 4});
-        add(7, {0x02, 0xAA, 0xBB, 0xCC, 0xDD, 0xEE, 0, 0});
+        if (with_address) add(7, {0x02, 0xAA, 0xBB, 0xCC, 0xDD, 0xEE, 0, 0});
+        add(9, {0, 0, 32, 0});
+        add(20, {0x35, 0x66, 0, 0});
         add(8, {1, 1, 1, 3, 2, 1, 1, 1, 1, 1, 0xF, 1});
         return b;
     }
+
+    /* Both times that the request has: longer than from one beacon to the next. */
+    static bool listens_long(const uint8_t *p) { return p[154] + p[155] * 256 > 103 && p[828] + p[829] * 256 > 103; }
 
     virtual ~Chip() = default;
     virtual void command(const Buffer &c) {
@@ -344,10 +354,13 @@ struct Chip {
             break;
         case 0x11:
             if (n != 12 || p[0] || p[1] > 1) wrong("bad BSS command", 0x11);
+            if (!malum::mt6893_wifi::station_address(p + 4)) wrong("no station address", 0x11);
+            std::memcpy(station, p + 4, 6);
             active = p[1] != 0;
             break;
         case 0x03: {
             if (n != 1188 || p[2] != 0 || p[3] != 0 || p[4] || p[5] || p[158] != 4 || !active) wrong("not a passive scan", 3);
+            if (!listens_long(p)) wrong("listens too short", 3);
             scan_sequence = p[0];
             scanning = true;
             scan_ends = now + 4000000;

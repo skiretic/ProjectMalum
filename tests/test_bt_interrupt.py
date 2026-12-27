@@ -23,7 +23,7 @@ class TestBtInterrupt(unittest.TestCase):
         if not cxx:
             raise unittest.SkipTest("no host C++ compiler")
         kpi = (KEXT / "vma2_kpi.hpp").read_text()
-        bluetooth = (KEXT / "bluetooth_cyw43455.cpp").read_text()
+        bluetooth = (KEXT / "bt_serial_port.cpp").read_text()
         self.assertIsNone(re.search(r"kThreadInterrupted\s*=[^=]", bluetooth), "use the one in vma2_kpi.hpp")
         with tempfile.TemporaryDirectory() as tmp:
             (Path(tmp) / "bt_interrupt.inc").write_text(

@@ -36,6 +36,11 @@ namespace malum::mt6893_wifi {
 bool quiesce_wifi() noexcept;
 }
 #endif
+#ifdef MALUM_BLUETOOTH
+namespace malum::mt6893_connsys {
+bool quiesce_bluetooth() noexcept;
+}
+#endif
 
 namespace malum::mt6893_gpu {
 bool quiesce(uint32_t wait_ms) noexcept;
@@ -86,6 +91,10 @@ void stop_devices() noexcept {
     const bool ufs = step([] { return mt6893_ufs::quiesce(4000u); });
 #ifdef MALUM_WIFI
     if (!step([] { return mt6893_wifi::quiesce_wifi(); })) klog("[MT6893-STOP] Wi-Fi's DMA DOES NOT STOP\n");
+#endif
+#ifdef MALUM_BLUETOOTH
+    if (!step([] { return mt6893_connsys::quiesce_bluetooth(); }))
+        klog("[MT6893-STOP] Bluetooth's DMA DOES NOT STOP\n");
 #endif
     const bool usb = step([] { return mt6893_usb::quiesce(); });
     const bool gpu = step([] { return mt6893_gpu::quiesce(500u); });

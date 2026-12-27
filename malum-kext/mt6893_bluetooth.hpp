@@ -82,16 +82,20 @@ template <class Bus> class Bluetooth {
         return power_.switch_off(kRadio) && ok;
     }
 
-    /* For the end of macOS: no more writes to memory. */
-    bool quiesce() noexcept { return link_.stop(); }
+    /* For the end of macOS, from any thread. */
+    bool quiet() noexcept { return link_.quiet(); }
 
     /* A whole packet with its type in front. False: no room now, or not running. */
     bool send(Bytes packet) noexcept { return running_ && link_.send(packet); }
 
+    /* The most that one service() hands on: what it reads, and the packet that had begun before. */
+    static constexpr uint32_t kReads = 5u, kReadBytes = 512u,
+                              kServiceBytes = kReads * kReadBytes + PacketReader::kMax;
+
     /* False: it has to be started again. */
     bool service() noexcept {
         if (!running_) return false;
-        for (unsigned i = 0u; i < 16u; ++i) {
+        for (unsigned i = 0u; i < kReads; ++i) {
             const uint32_t n = link_.receive(buffer_, sizeof(buffer_));
             if (n == 0u) return link_.running();
             if (!reader_.feed({buffer_, n}, on_packet, this)) {
@@ -263,7 +267,7 @@ template <class Bus> class Bluetooth {
     Deliver deliver_ = nullptr;
     void *context_ = nullptr;
     bool running_ = false, address_open_ = false;
-    uint8_t buffer_[512];
+    uint8_t buffer_[kReadBytes];
 };
 
 } // namespace malum::mt6893_bluetooth
