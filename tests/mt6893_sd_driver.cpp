@@ -6,6 +6,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <map>
+#include <sstream>
 #include <string>
 #include <vector>
 
@@ -66,7 +67,7 @@ constexpr size_t kRamBytes = 0x40000u;
 alignas(16384) uint8_t g_ram[kRamBytes];
 size_t g_ram_used;
 uint64_t g_now_us;
-std::map<std::string, std::string> g_boot_args;
+std::string g_boot_args;
 std::string g_log;
 bool g_registered, g_lock_held;
 
@@ -84,6 +85,24 @@ bool gated(uint32_t status, uint32_t bit) {
     return (g_plain[power::kInfraAoPhys + status] & bit) != 0u;
 }
 
+/* A multiplexer takes the selected input over only on an update strobe, and only while its gate is open. */
+uint32_t g_msdc_input, g_i2c_input;
+uint32_t selected(const power::Mux &m) {
+    return (g_plain[power::kTopckgenPhys + m.value] >> m.shift) & m.mask;
+}
+bool mux_open(const power::Mux &m) {
+    return (g_plain[power::kTopckgenPhys + m.value] & m.gate) == 0u;
+}
+bool card_source_runs() { /* MAINPLL / 12; Linux's MSDCPLL is off */
+    return !gated(0x94u, 1u << 16) && mux_open(power::kMuxMsdc1) && g_msdc_input == power::kMsdc1FromMainPll;
+}
+
+/* GIC: Linux leaves the I2C5 interrupt enabled, and a disable takes a while to have effect. */
+constexpr uint64_t kGicDisable = power::kGicdPhys + 0x190u;
+constexpr uint32_t kGicI2c5 = 1u << 21;
+uint32_t g_gic_busy;
+bool g_gic_stuck;
+
 /* MT6360 supplies */
 uint8_t g_ldo[64];
 uint32_t g_i2c_errors, g_bad_crc_replies, g_i2c_transfers;
@@ -93,6 +112,7 @@ constexpr uint32_t kCardBlocks = 8192u; /* 4 MiB: CSD 2.0 C_SIZE = 7 */
 std::vector<uint8_t> g_media;
 struct Card {
     bool present = true, app = false, selected = false, ready = false;
+    uint32_t refuse_wide = 0u; /* 1: with an error bit, 2: without an answer */
     uint32_t state = 0u, error = 0u, width = 1u, read_at = 0u, write_at = 0u, power_cycles = 0u;
     bool high_speed = false;
 } g_card;
@@ -119,8 +139,9 @@ void ldo_apply(uint8_t r, uint8_t v) {
             CHECK((reg(msdc::kRegCfg) & msdc::kCfgClockOn) == 0u); /* no clock into an unpowered card */
         }
         if (!before && card_powered()) {
-            const uint32_t cycles = g_card.power_cycles;
+            const uint32_t cycles = g_card.power_cycles, refuse_wide = g_card.refuse_wide;
             g_card = {};
+            g_card.refuse_wide = refuse_wide;
             g_card.power_cycles = cycles + 1u;
         }
     }
@@ -129,6 +150,7 @@ void ldo_apply(uint8_t r, uint8_t v) {
 void i2c_start() {
     using namespace power;
     const uint64_t dma = kI2c5DmaPhys, i2c = kI2c5Phys;
+    CHECK(mux_open(kMuxI2c) && g_i2c_input == selected(kMuxI2c));
     CHECK(!gated(kGateI2c5.status, kGateI2c5.bit) && !gated(kGateApDma.status, kGateApDma.bit));
     CHECK(g_plain[i2c + 0x20u] == 0x1234u &&
           g_plain[i2c + 0x2Cu] == 0x77u); /* Linux's timing survives resets */
@@ -177,7 +199,7 @@ void answer(uint32_t r1) {
 void send_command(uint32_t raw) {
     using namespace msdc;
     const uint32_t index = raw & 63u, type = (raw >> 7) & 7u, arg = reg(kRegSdcArg);
-    CHECK(reg(kRegCfg) & kCfgClockOn);
+    CHECK((reg(kRegCfg) & kCfgClockOn) && card_source_runs());
     CHECK((reg(kRegSdcSts) & kStsCmdBusy) == 0u);
     const bool app = g_card.app;
     g_card.app = false;
@@ -231,7 +253,10 @@ void send_command(uint32_t raw) {
         return answer(status);
     case 6u:
         if (app) {
-            g_card.width = 4u;
+            if (arg == 2u && g_card.refuse_wide == 2u) return raise(kIntCmdTimeout);
+            if (arg == 2u && g_card.refuse_wide == 1u) return answer(status | (1u << 22));
+            CHECK(arg == 0u || arg == 2u);
+            g_card.width = arg == 2u ? 4u : 1u;
         } else {
             std::memset(g_small, 0, sizeof(g_small));
             g_small[16] = 1u;
@@ -325,12 +350,13 @@ uint32_t read(uint64_t pa) {
     using namespace msdc;
     if (!is_msdc(pa)) {
         if (pa == power::kGpioPhys + 0x200u) return g_card.present ? 0u : 1u << 23;
+        if (pa == power::kGicdPhys && g_gic_busy) return --g_gic_busy, 1u << 31;
         return g_plain[pa];
     }
     CHECK(!gated(0x94u, 1u << 4)); /* reading a stopped block would hang the bus */
     const uint32_t off = static_cast<uint32_t>(pa - kMsdcPhys);
     if (off == kRegPs) return kPsDat0;
-    if (off == kRegCfg) return reg(off) | (gated(0x94u, 1u << 16) ? 0u : kCfgClockStable);
+    if (off == kRegCfg) return reg(off) | (card_source_runs() ? kCfgClockStable : 0u);
     if (off >= kRegResp0 && off < kRegResp0 + 16u) return g_resp[(off - kRegResp0) / 4u];
     return reg(off);
 }
@@ -367,6 +393,17 @@ void write(uint64_t pa, uint32_t v) {
         if (pa == kTopckgenPhys + m.set) g_plain[kTopckgenPhys + m.value] |= v;
         if (pa == kTopckgenPhys + m.clear) g_plain[kTopckgenPhys + m.value] &= ~v;
     }
+    if (pa == kTopckgenPhys + kMuxMsdc1.update && (v & kMuxMsdc1.update_bit) && mux_open(kMuxMsdc1))
+        g_msdc_input = selected(kMuxMsdc1);
+    if (pa == kTopckgenPhys + kMuxI2c.update && (v & kMuxI2c.update_bit) && mux_open(kMuxI2c))
+        g_i2c_input = selected(kMuxI2c);
+    if (pa == kGicDisable) {
+        if (!g_gic_stuck) g_plain[pa] &= ~v;
+        g_gic_busy = 3u;
+        return;
+    }
+    if (pa == kI2c5Phys + 0x08u && v != 0u) /* or the first event would interrupt for ever */
+        CHECK((g_plain[kGicDisable] & kGicI2c5) == 0u && g_gic_busy == 0u);
     if (pa == kI2c5Phys + 0x0Cu) {
         g_plain[pa] &= ~v;
         return;
@@ -381,7 +418,12 @@ void reset() {
     g_plain.clear();
     g_plain[kInfraAoPhys + 0x94u] = g_plain[kInfraAoPhys + 0xD8u] = g_plain[kInfraAoPhys + 0xACu] = ~0u;
     g_plain[kTopckgenPhys + 0x80u] = (4u << 16) | (1u << 23);
-    g_plain[kTopckgenPhys + 0xB0u] = 1u << 15;
+    g_plain[kTopckgenPhys + 0xB0u] = (1u << 15) | (1u << 8); /* selected while closed: not in use yet */
+    g_msdc_input = 4u;
+    g_i2c_input = 0u;
+    g_plain[kGicDisable] = kGicI2c5 | 1u;
+    g_gic_busy = 0u;
+    g_gic_stuck = false;
     g_plain[kApmixedPhys + 0x340u] = 1u;
     g_plain[kApmixedPhys + 0x344u] = 84u << 14; /* 26 MHz x 84 = 2184 MHz */
     g_plain[kGpioPhys + 0x360u] = 0x11111000u;
@@ -404,7 +446,8 @@ void reset() {
     for (size_t i = 0; i < g_media.size(); ++i)
         g_media[i] = static_cast<uint8_t>((i * 31u) ^ (i >> 9));
     msdc::g_ctl = {};
-    power::g_top = power::g_infra = power::g_gpio = power::g_apmixed = power::g_i2c = power::g_i2c_dma = {};
+    power::g_top = power::g_infra = power::g_gpio = power::g_apmixed = power::g_gicd = power::g_i2c =
+        power::g_i2c_dma = {};
     power::g_i2c_buffer = {};
 }
 } // namespace model
@@ -455,16 +498,26 @@ void kpi_IOLockLock(IOLock *l) {
 void kpi_IOLockUnlock(IOLock *l) {
     l->held = false;
 }
+char *kpi_PE_boot_args() {
+    return model::g_boot_args.data();
+}
+/* As XNU does it: a bare name is the number 1, and a value that is not a number is copied as text, whatever the
+ * caller wanted. */
 int kpi_PE_parse_boot_argn(const char *name, void *out, int size) {
-    const auto it = model::g_boot_args.find(name);
-    if (it == model::g_boot_args.end()) return 0;
-    if (size == 4) {
-        const int value = std::atoi(it->second.c_str());
-        std::memcpy(out, &value, 4u);
-    } else {
-        std::snprintf(static_cast<char *>(out), static_cast<size_t>(size), "%s", it->second.c_str());
+    std::istringstream words(model::g_boot_args);
+    for (std::string word; words >> word;) {
+        const size_t equals = word.find('=');
+        if (word.substr(0, equals) != name) continue;
+        const std::string value = equals == std::string::npos ? "1" : word.substr(equals + 1u);
+        char *end = nullptr;
+        const int number = static_cast<int>(std::strtoll(value.c_str(), &end, 0));
+        if (!value.empty() && *end == '\0')
+            std::memcpy(out, &number, sizeof(number));
+        else
+            std::snprintf(static_cast<char *>(out), static_cast<size_t>(size), "%s", value.c_str());
+        return 1;
     }
-    return 1;
+    return 0;
 }
 uintptr_t kpi_ml_io_map(uint64_t pa, uint64_t n) {
     return reinterpret_cast<uintptr_t>(model::ram(pa, n));
@@ -583,6 +636,8 @@ void test_start_and_read() {
     CHECK(msdc::register_service());
     CHECK(model::g_card.power_cycles == 1u && model::g_ldo[power::kLdo3Voltage] == power::kLdo3At3v3);
     CHECK(model::g_ldo[power::kLdo5Voltage] == 0x70u); /* the card supply's voltage is not touched */
+    CHECK(model::g_msdc_input == power::kMsdc1FromMainPll);
+    CHECK(model::g_plain[model::kGicDisable] == 1u); /* only the I2C5 interrupt was turned off */
     CHECK(model::g_card.high_speed && model::g_card.width == 4u);
     CHECK(msdc::g_ctl.block_count == model::kCardBlocks && msdc::g_ctl.card_clock_hz == 45500000u);
     CHECK(logged("SanDisk") && logged("read only"));
@@ -621,7 +676,7 @@ void test_requests_are_checked() {
 
 void test_writes_need_the_boot_arg() {
     model::reset();
-    model::g_boot_args["malum_sd_write"] = "1";
+    model::g_boot_args = "-v malum_sd_write=1";
     CHECK(msdc::register_service());
     CHECK(logged("WRITABLE"));
     IOMemoryDescriptor m{std::vector<uint8_t>(200u * 512u, 0xA5u), kIODirectionOut};
@@ -632,6 +687,30 @@ void test_writes_need_the_boot_arg() {
     CHECK(std::memcmp(model::g_media.data(), before.data(), 1000u * 512u) == 0);
     CHECK(std::memcmp(&model::g_media[1200u * 512u], &before[1200u * 512u], before.size() - 1200u * 512u) ==
           0);
+}
+
+void test_other_values_keep_the_card_read_only() {
+    for (const char *args : {"malum_sd_write=no", "malum_sd_write=off", "malum_sd_write=0", "malum_sd_write",
+                             "malum_sd_write=2", "malum_sd_write=1 malum_sd_write=0"}) {
+        model::reset();
+        model::g_boot_args = args;
+        CHECK(msdc::register_service() && logged("read only"));
+        IOMemoryDescriptor m{std::vector<uint8_t>(512u, 0xA5u), kIODirectionOut};
+        Result r;
+        CHECK(request(m, 1000u, 1u, r) == kIOReturnLockedWrite && model::g_writes == 0u);
+    }
+}
+
+void test_card_that_refuses_four_lines() {
+    for (const uint32_t how : {1u, 2u}) {
+        model::reset();
+        model::g_card.refuse_wide = how;
+        CHECK(msdc::register_service() && model::g_card.width == 1u && logged(", 1 bit,"));
+        IOMemoryDescriptor m{std::vector<uint8_t>(8u * 512u), kIODirectionIn};
+        Result r;
+        CHECK(request(m, 40u, 8u, r) == kIOReturnSuccess && r.status == kIOReturnSuccess);
+        CHECK(std::memcmp(m.bytes.data(), &model::g_media[40u * 512u], m.bytes.size()) == 0);
+    }
 }
 
 void test_transfer_errors() {
@@ -684,7 +763,7 @@ void test_start_failures() {
         CHECK(!model::g_registered && model::g_writes == 0u);
     };
     model::reset();
-    model::g_boot_args["malum_sd"] = "0";
+    model::g_boot_args = "malum_sd=0";
     const uint32_t transfers = model::g_i2c_transfers;
     fails_with("off");
     CHECK(model::g_i2c_transfers == transfers);
@@ -701,13 +780,16 @@ void test_start_failures() {
     model::g_plain[power::kI2c5Phys + 0x20u] = 0u;
     fails_with("I2C5 is not usable");
     model::reset();
+    model::g_gic_stuck = true;
+    fails_with("STILL ON");
+    model::reset();
     model::g_i2c_errors = 1000u;
     fails_with("cannot reach the card supplies");
     model::reset();
     model::g_bad_crc_replies = 1000u;
     fails_with("cannot reach the card supplies");
     model::reset();
-    model::g_boot_args["malum_sd_power"] = "0"; /* supplies stay off, as Linux left them */
+    model::g_boot_args = "malum_sd_power=0"; /* supplies stay off, as Linux left them */
     fails_with("no answer from an SD card");
     model::reset();
     model::g_fail_data = 1000u;
@@ -719,7 +801,7 @@ void test_recoverable_start() {
     model::reset();
     model::g_i2c_errors = 1u;
     model::g_bad_crc_replies = 1u;
-    model::g_boot_args["rd"] = "md0";
+    model::g_boot_args = "rd=md0";
     CHECK(msdc::register_service());
 }
 } // namespace
@@ -728,6 +810,8 @@ int main() {
     test_start_and_read();
     test_requests_are_checked();
     test_writes_need_the_boot_arg();
+    test_other_values_keep_the_card_read_only();
+    test_card_that_refuses_four_lines();
     test_transfer_errors();
     test_stuck_dma_ends_all_transfers();
     test_start_failures();

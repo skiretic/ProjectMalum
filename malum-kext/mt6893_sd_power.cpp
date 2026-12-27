@@ -2,7 +2,8 @@
  *
  * Linux's orderly shutdown (which kexec runs) deselects the card, switches off both of its supplies (MT6360 LDO5
  * and LDO3, on I2C5) and stops the MSDC1 clocks, so none of them can be taken over as they were.
- * Set up here: the MSDC1, I2C5 and AP DMA clock gates, the MSDC1 clock source, LDO3 and LDO5.
+ * Set up here: the MSDC1, I2C5 and AP DMA clock gates, the MSDC1 clock source, LDO3 and LDO5. The I2C5 interrupt
+ * is turned off in the GIC.
  * Relied on from Linux: MAINPLL running, the I2C5 clock source and bus timing, the function, pull and drive
  * strength of the I2C5 and MSDC1 pins, and LDO5's voltage setting. What can be checked is checked and logged.
  */
@@ -66,7 +67,7 @@ constexpr uint32_t kSupplyOffMs = 100u; /* the card must fall below 0.5 V to res
 constexpr uint32_t kSupplyOnMs = 20u;
 constexpr size_t kRxOffset = 64u; /* its own cache line */
 
-MmioRegion g_top, g_infra, g_gpio, g_apmixed, g_i2c, g_i2c_dma;
+MmioRegion g_top, g_infra, g_gpio, g_apmixed, g_gicd, g_i2c, g_i2c_dma;
 platform::UncachedDmaRegion g_i2c_buffer;
 
 void run_gate(const Gate &gate) noexcept {
@@ -80,7 +81,29 @@ bool gate_running(const Gate &gate) noexcept {
 void select_mux(const Mux &mux, uint32_t input) noexcept {
     g_top.wr32(mux.clear, mux.mask << mux.shift);
     g_top.wr32(mux.set, (input & mux.mask) << mux.shift);
+}
+
+/* The strobe must follow the gate, or an input selected while it was closed is not used. */
+void open_mux(const Mux &mux) noexcept {
+    g_top.wr32(mux.clear, mux.gate);
     g_top.wr32(mux.update, mux.update_bit);
+}
+
+/* Transfers unmask the controller's interrupt to poll its events, and nobody handles it. Linux does not disable
+ * its interrupts for a normal kexec and AppleARMGICv3 does not clear what it finds enabled, so do it here. */
+bool disable_i2c_interrupt() noexcept {
+    const uint32_t reg = gicd_disable_reg(kI2c5Interrupt), bit = gicd_bit(kI2c5Interrupt);
+    if (!g_gicd.valid() && !g_gicd.map(kGicdPhys, kBlockBytes)) return false;
+    const bool was_on = (g_gicd.rd32(reg) & bit) != 0u;
+    g_gicd.wr32(reg, bit);
+    platform::dsb_sy();
+    const bool settled = platform::wait_us_until(
+        1000u, 1u, [] { return (g_gicd.rd32(kGicdControl) & kGicdWritePending) == 0u; });
+    const bool off = settled && (g_gicd.rd32(reg) & bit) == 0u;
+    if (was_on || !off)
+        klog("[MT6893-SD] the I2C5 interrupt was %s, now %s\n", was_on ? "on" : "off",
+             off ? "off" : "STILL ON");
+    return off;
 }
 
 void i2c_reset() noexcept {
@@ -119,7 +142,7 @@ bool i2c_transfer(uint8_t address, uint32_t tx_len, uint32_t rx_len) noexcept {
     g_i2c.wr16(kI2cSlave, static_cast<uint16_t>(address << 1));
     g_i2c.wr16(kI2cIntStatus, kI2cAllEvents);
     g_i2c.wr16(kI2cFifoClear, 1u);
-    g_i2c.wr16(kI2cIntMask, kI2cAllEvents); /* polled: the GIC does not have this interrupt enabled */
+    g_i2c.wr16(kI2cIntMask, kI2cAllEvents); /* polled: start_i2c() has disabled it in the GIC */
     g_i2c.wr16(kI2cLength, static_cast<uint16_t>(tx_len));
     if (read) g_i2c.wr16(kI2cReadLength, static_cast<uint16_t>(rx_len));
     g_i2c.wr16(kI2cCount, read ? 2u : 1u);
@@ -196,7 +219,8 @@ bool start_i2c() noexcept {
     if (!g_i2c_dma.valid() && !g_i2c_dma.map(kI2c5DmaPhys, kI2cDmaBytes)) return false;
     if (!g_i2c_buffer.valid() && !g_i2c_buffer.alloc(kHostPageSize, kHostPageSize)) return false;
     if (g_i2c_buffer.phys + g_i2c_buffer.size_bytes > (1ULL << 36)) return false;
-    g_top.wr32(kMuxI2c.clear, kMuxI2c.gate);
+    if (!disable_i2c_interrupt()) return false;
+    open_mux(kMuxI2c);
     run_gate(kGateApDmaBus);
     run_gate(kGateApDma);
     run_gate(kGateI2c5);
@@ -233,7 +257,7 @@ uint32_t start_clocks() noexcept {
     }
     gate_source(false);
     select_mux(kMuxMsdc1, kMsdc1FromMainPll);
-    g_top.wr32(kMuxMsdc1.clear, kMuxMsdc1.gate);
+    open_mux(kMuxMsdc1);
     udelay(10u);
     run_gate(kGateMsdc1Bus);
     gate_source(true);

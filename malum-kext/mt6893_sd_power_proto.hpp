@@ -29,7 +29,8 @@ inline constexpr Gate kGateApDmaBus = {0x88u, 0x8Cu, 0x94u, 1u << 18};
 inline constexpr Gate kGateApDma = {0xD0u, 0xD4u, 0xD8u, 1u << 31};
 inline constexpr Gate kGateI2c5 = {0xA4u, 0xA8u, 0xACu, 1u << 18};
 
-/* topckgen multiplexers: set/clear registers, then an update strobe. The gate bit stops the clock when set. */
+/* topckgen multiplexers: set/clear registers, then an update strobe. The gate bit stops the clock when set.
+ * A strobe has no effect while the gate is closed, so a new input needs one after the gate has opened. */
 struct Mux {
     uint32_t value, set, clear, shift, mask, gate, update, update_bit;
 };
@@ -50,6 +51,18 @@ inline constexpr uint32_t kSourceMaxHz = 200000000u;
 /* CON1: bits 21:0 = multiplier with 14 fraction bits, bits 26:24 = output divider as a power of two. */
 inline constexpr uint64_t pll_hz(uint32_t con1) noexcept {
     return ((static_cast<uint64_t>(kCrystalHz) * (con1 & 0x3FFFFFu)) >> 14) >> ((con1 >> 24) & 7u);
+}
+
+/* GICv3 distributor. I2C5 is SPI 117. */
+inline constexpr uint64_t kGicdPhys = 0x0C000000ULL;
+inline constexpr uint32_t kGicdControl = 0x000u;
+inline constexpr uint32_t kGicdWritePending = 1u << 31;
+inline constexpr uint32_t kI2c5Interrupt = 32u + 117u;
+inline constexpr uint32_t gicd_disable_reg(uint32_t interrupt) noexcept {
+    return 0x180u + (interrupt / 32u) * 4u; /* reads 1 while enabled; writing 1 disables */
+}
+inline constexpr uint32_t gicd_bit(uint32_t interrupt) noexcept {
+    return 1u << (interrupt % 32u);
 }
 
 /* GPIO51 clock, GPIO52 command, GPIO53..56 data: function 1. Card detect is GPIO23, low with a card in. */
@@ -73,7 +86,7 @@ inline constexpr uint8_t kLdoI2cAddress = 0x64u;
 inline constexpr uint8_t kLdo3Control = 0x05u; /* card I/O supply */
 inline constexpr uint8_t kLdo3Voltage = 0x09u;
 inline constexpr uint8_t kLdo5Control = 0x0Bu; /* card supply */
-inline constexpr uint8_t kLdo5Voltage = 0x0Fu;
+inline constexpr uint8_t kLdo5Voltage = 0x0Fu; /* 7 bits, and every code is within a card's 2.7 to 3.6 V */
 inline constexpr uint8_t kLdoEnable = 0x40u;
 inline constexpr uint8_t kLdoControlBits = 0x70u; /* enable and operating mode */
 inline constexpr uint8_t kLdoIsOn = 0x04u;

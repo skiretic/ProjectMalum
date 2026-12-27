@@ -216,6 +216,30 @@ inline bool build_descriptors(DescriptorSet &set, uint64_t set_pa, uint64_t data
     return true;
 }
 
+/* True only for one literal "malum_sd_write=1". PE_parse_boot_argn cannot tell: it returns 1 for a bare name, and
+ * the characters of "no" as a number. `args` is the PE_boot_args string. */
+inline constexpr bool write_requested(const char *args) noexcept {
+    constexpr char want[] = "malum_sd_write=1";
+    constexpr uint32_t name_len = sizeof(want) - 3u, want_len = sizeof(want) - 1u;
+    bool requested = false;
+    while (args && *args) {
+        if (*args == ' ' || *args == '\t') {
+            ++args;
+            continue;
+        }
+        uint32_t len = 0u, same = 0u;
+        while (args[len] && args[len] != ' ' && args[len] != '\t') {
+            if (same == len && len < want_len && args[len] == want[len]) ++same;
+            ++len;
+        }
+        const bool named = same >= name_len && (len == name_len || args[name_len] == '=');
+        if (named && (requested || same != want_len || len != want_len)) return false;
+        requested = requested || named;
+        args += len;
+    }
+    return requested;
+}
+
 /* SD card status (R1) */
 inline constexpr uint32_t kR1Errors = 0xFDF90000u; /* every error bit except CARD_IS_LOCKED (25) */
 inline constexpr uint32_t kR1Ready = 1u << 8;

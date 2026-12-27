@@ -5,7 +5,7 @@
  * so no tuning and no voltage switch. Transfers go through one 64 KiB bounce buffer with descriptor DMA and are
  * polled; every wait has a deadline. MSDC1 is not cache-coherent and reaches 64 GiB, which covers all RAM here.
  *
- * READ ONLY unless the boot-arg malum_sd_write=1 is given: the card may hold another system.
+ * READ ONLY unless the boot-args hold exactly malum_sd_write=1: the card may hold another system.
  * Boot-args: malum_sd=0 leaves the slot alone, malum_sd_power=0 skips the card power cycle.
  *
  * All controller state belongs to g_ctl.lock. Nothing here runs in interrupt context.
@@ -355,6 +355,19 @@ bool identify_card() noexcept {
            (g_ctl.block_addressed || command(16u, kBlockSize, RespType::R1));
 }
 
+/* A card that refuses, or whose answer got lost, is told to use one line, which the controller then keeps. */
+bool use_four_lines() noexcept {
+    uint32_t status = 0u;
+    if (app_command(6u, 2u, RespType::R1, &status) && (status & kR1Errors) == 0u) {
+        g_ctl.regs.wr32(kRegSdcCfg, (g_ctl.regs.rd32(kRegSdcCfg) & ~kSdcWidthMask) | kSdcWidth4);
+        return true;
+    }
+    klog("[MT6893-SD] the card refused 4 data lines (events %#x status %#x), using 1\n", g_ctl.last_events,
+         status);
+    (void)app_command(6u, 0u, RespType::R1);
+    return false;
+}
+
 /* 4 data lines and High Speed, each only if the card has it. */
 bool speed_up() noexcept {
     if (!set_card_clock(kDefaultSpeedHz)) return false;
@@ -364,10 +377,7 @@ bool speed_up() noexcept {
         spec = g_ctl.bounce_va[0] & 0xFu;
         wide = (g_ctl.bounce_va[1] & 0x04u) != 0u;
     }
-    if (wide) {
-        if (!app_command(6u, 2u, RespType::R1)) return false;
-        g_ctl.regs.wr32(kRegSdcCfg, (g_ctl.regs.rd32(kRegSdcCfg) & ~kSdcWidthMask) | kSdcWidth4);
-    }
+    wide = wide && use_four_lines();
     /* CMD6 came with SD 1.10 (spec 1): set function 1 of group 1, leave the others */
     if (spec >= 1u && data_command(6u, 0x80FFFFF1u, false, 64u, 1u))
         high_speed = (g_ctl.bounce_va[16] & 0xFu) == 1u;
@@ -617,7 +627,7 @@ bool register_service() noexcept {
         klog("[MT6893-SD] off (malum_sd=0)\n");
         return false;
     }
-    g_ctl.writable = boot_flag("malum_sd_write", false);
+    g_ctl.writable = write_requested(kpi_PE_boot_args());
     if (!allocate()) {
         klog("[MT6893-SD] out of memory\n");
         return false;

@@ -2,6 +2,7 @@
  * helpers. The expected numbers are worked out by hand from the register layout, not taken from the code. */
 #include <cstdio>
 #include <cstring>
+#include <initializer_list>
 
 #include "mt6893_msdc_proto.hpp"
 #include "mt6893_sd_power_proto.hpp"
@@ -83,6 +84,38 @@ static int test_descriptors() {
     return 0;
 }
 
+static int test_write_boot_arg() {
+    using malum::mt6893_msdc::write_requested;
+    for (const char *yes : {"malum_sd_write=1", "-v malum_sd_write=1 debug=0x14e", "\tmalum_sd_write=1 ",
+                            "malum_sd_write2=0 malum_sd_write=1", "malum_sd=1 malum_sd_write=1"})
+        CHECK(write_requested(yes));
+    for (const char *no : {"",
+                           " ",
+                           "malum_sd_write",
+                           "malum_sd_write=",
+                           "malum_sd_write=0",
+                           "malum_sd_write=no",
+                           "malum_sd_write=off",
+                           "malum_sd_write=yes",
+                           "malum_sd_write=10",
+                           "malum_sd_write=1k",
+                           "malum_sd_write=01",
+                           "malum_sd_write=0x1",
+                           "malum_sd_write=2",
+                           "malum_sd_write=-1",
+                           "malum_sd_write =1",
+                           "-malum_sd_write=1",
+                           "xmalum_sd_write=1",
+                           "malum_sd_writ=1",
+                           "malum_sd_write2=1",
+                           "malum_sd_write=1 malum_sd_write=0",
+                           "malum_sd_write=0 malum_sd_write=1",
+                           "malum_sd_write=1 malum_sd_write"})
+        CHECK(!write_requested(no));
+    CHECK(!write_requested(nullptr));
+    return 0;
+}
+
 static int test_supplies_and_pins() {
     using namespace malum::mt6893_sd;
     const uint8_t digits[] = {'1', '2', '3', '4', '5', '6', '7', '8', '9'};
@@ -98,13 +131,16 @@ static int test_supplies_and_pins() {
     reply[0] ^= 1u;
     CHECK(!ldo_read_valid(kLdo5Control, reply));
 
+    CHECK(gicd_disable_reg(kI2c5Interrupt) == 0x190u && gicd_bit(kI2c5Interrupt) == 0x00200000u);
     CHECK(pin_mode_reg(51u) == 0x360u && pin_mode_reg(56u) == 0x370u && pin_input_reg(23u) == 0x200u);
     CHECK(pin_mode(0x00005000u, 51u) == 5u && pin_mode(0x7u, 56u) == 7u);
     return 0;
 }
 
 int main() {
-    if (test_commands() || test_clock() || test_descriptors() || test_supplies_and_pins()) return 1;
+    if (test_commands() || test_clock() || test_descriptors() || test_write_boot_arg() ||
+        test_supplies_and_pins())
+        return 1;
     std::puts("mt6893 encodings: ok");
     return 0;
 }

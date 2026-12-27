@@ -172,13 +172,13 @@ python3 -m unittest tests.test_mt6893_kext   # encodings, and the driver against
 `el1_only.py --trace` keeps its trace ring at the start of the kext's RW region, so it cannot be combined with this kext.
 
 An orderly Linux shutdown, which kexec runs, switches off the card's supplies and stops its clocks. The driver
-sets up the MSDC1, I2C5 and AP DMA clock gates, the MSDC1 clock source (MAINPLL / 12), the MT6360's LDO3 (3.3 V) and
+disables the I2C5 interrupt in the GIC and sets up the MSDC1, I2C5 and AP DMA clock gates, the MSDC1 clock source (MAINPLL / 12), the MT6360's LDO3 (3.3 V) and
 LDO5 (on/off only), every MSDC1 register it depends on, and the card itself. It relies on Linux for MAINPLL, the I2C5 clock source
 and bus timing, the function, pulls and drive strength of GPIO51 to 56 and the I2C5 pins, and LDO5's voltage.
 
 | Boot-arg | Default | What it does |
 |---|---|---|
 | `malum_sd` | `1` | `0` leaves the microSD slot alone. |
-| `malum_sd_write` | `0` | `1` allows writes. The card may hold the Linux system that starts macOS. |
+| `malum_sd_write` | off | Exactly `malum_sd_write=1`, given once, makes every block of the card writable, including any Linux installation on it. All other forms (`=yes`, no value, given twice) keep it read-only. |
 | `malum_sd_power` | `1` | `0` skips the power cycle of the card and all I2C traffic to the MT6360. The card must then be powered already. |
 | `rd` | — | With `rd=md...` the card is registered only after the root is found, as is any card without an APFS partition. |
