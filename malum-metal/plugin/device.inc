@@ -391,6 +391,9 @@ static BOOL rv_g77_serves(const char *program, mach_port_t port) {
      * here and ends the command buffer with an error: more than four colour attachments.
      * Everybody else, CoreGraphics and QuartzCore in the same process included, keeps
      * the answer of this device. "webglfam" in malum_off: no WebGL, as before. */
+#ifdef MALUM_G77_METAL
+    return NO; /* WebGL needs depth, stencil and 4x targets: mfv9_job.c has none of them yet */
+#endif
     if (family == 2002 && rv_caller_is_webgl(__builtin_return_address(0)) && !rv_off("webglfam")) {
         static int sLogged = 0;
         if (!__atomic_exchange_n(&sLogged, 1, __ATOMIC_RELAXED))
@@ -408,7 +411,11 @@ static BOOL rv_g77_serves(const char *program, mach_port_t port) {
 /* V3D's tile buffer holds 1 or 4 samples per pixel (TILE_RENDERING_MODE_CFG multisample_mode_4x);
  * 4x textures, render passes, resolves, sample masks, per-sample shading and texture2d_ms reads */
 - (BOOL)supportsTextureSampleCount:(NSUInteger)count {
+#ifdef MALUM_G77_METAL
+    return count == 1; /* mfv9_job.c has no multisampled targets yet */
+#else
     return count == 1 || count == 4;
+#endif
 }
 /* The encoder and pipeline accept one view. V3D has no multiview support. */
 - (BOOL)supportsVertexAmplificationCount:(NSUInteger)count {
@@ -598,6 +605,10 @@ static const char *rv_tex_desc_refusal(id desc, BOOL iosurface, char *buf, size_
                  "texture type %lu, sample count %lu: WindowServer's compositor renders single-sampled (4x "
                  "render passes are the application encoder's)",
                  (unsigned long)tt, (unsigned long)sc);
+#ifdef MALUM_G77_METAL
+    else if (tt == 4u)
+        snprintf(buf, n, "a multisampled texture: not on the Mali yet");
+#endif
     else if (tt == 4u && sc != 4u)
         snprintf(
             buf, n,
@@ -1327,6 +1338,12 @@ static id rv_new_air_render_pipeline(MalumV3DMTLDevice *dev, id desc, NSError **
                  "render pipeline (%s, %s): colour attachment %u: V3D render pipelines have %u "
                  "(maxColorAttachments)",
                  d.vs_name, d.fs_name, rt_over, (unsigned)MFRP_MAX_RTS);
+#ifdef MALUM_G77_METAL
+    /* What mfv9_job.c cannot do yet is refused here, where the program can still take another way, and not by its draws. */
+    } else if (d.sample_count > 1 || d.depth_format || d.stencil_format) {
+        snprintf(msg, sizeof(msg), "render pipeline (%s, %s): not on the Mali yet: %s", d.vs_name, d.fs_name,
+                 d.sample_count > 1 ? "multisampling" : "depth and stencil");
+#endif
     } else if (!linked_ok) {
         snprintf(msg, sizeof(msg), "render pipeline (%s, %s): %s", d.vs_name, d.fs_name, why);
     } else if (!mfrp_backend_available(gDev.conn)) {
