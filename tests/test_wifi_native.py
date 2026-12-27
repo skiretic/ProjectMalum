@@ -130,6 +130,7 @@ class TestWifiNative(unittest.TestCase):
                     str(KEXT / "wifi_native_sae.cpp"),
                     str(KEXT / "wifi_native_sae_join.cpp"),
                     str(KEXT / "cyw43455_link.cpp"),
+                    str(KEXT / "wifi_radio_join.cpp"),
                     str(KEXT / "wifi_native_join_worker.cpp"),
                     str(KEXT / "wifi_native_wcl_join.cpp"),
                     str(KEXT / "wifi_native_wcl_scan.cpp"),
@@ -192,7 +193,7 @@ class TestWifiNative(unittest.TestCase):
             flags += ["--target=aarch64-none-elf", "-nostdinc++", "-mgeneral-regs-only"]
         snippet = (
             '#include "wifi_boot_firmware.hpp"\n'
-            '#include "wifi_io80211_26b131.hpp"\n'
+            '#include "wifi_io80211_26c91.hpp"\n'
             '#include "wifi_native_channels.hpp"\n'
             '#include "wifi_native_wpa2.hpp"\n'
             "uint32_t probe(const uint8_t *d, size_t n) {\n"

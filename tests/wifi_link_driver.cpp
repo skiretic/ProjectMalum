@@ -1,6 +1,6 @@
 /* Runs the real cyw43455_link.cpp against a small simulated firmware: scans, joins, queries and sending. */
 #include "cyw43455_link.hpp"
-#include "wifi_io80211_26b131.hpp"
+#include "wifi_io80211_26c91.hpp"
 #include "wifi_native_sae_join.hpp"
 #include "wifi_native_wcl_join.hpp"
 #include "wifi_native_wpa2.hpp"
@@ -414,7 +414,7 @@ void test_joins(ControlLink &radio) {
 void connect_open(ControlLink &radio) {
     StationBss bss{};
     constexpr uint8_t ssid[]{'P', 'i', '5'};
-    CHECK(radio.join_native({ssid, 3}, {}, kAnyBssid, bss, false, true, nullptr, 0, false));
+    CHECK(join_network(radio, {ssid, 3}, {}, true, false, {}, {}, bss));
     chip.event(kSetSsidEvent, kEventSuccess, {}, 0);
     CHECK(radio.service() && radio.station() == ControlLink::Station::Connected);
 }
@@ -422,7 +422,7 @@ void connect_open(ControlLink &radio) {
 void test_scan_keeps_sending(ControlLink &radio, LinkCounters &counters) {
     Traffic state{&radio};
     radio.set_during_scan(traffic, &state);
-    ControlLink::ScanCompletion done{};
+    ScanCompletion done{};
     unsigned reports = 0;
     const auto report = [](void *context, const ScanBss &) { ++*static_cast<unsigned *>(context); };
     CHECK(radio.scan(nullptr, report, &reports, &done, nullptr) && done.received && !done.firmware_status);
@@ -675,7 +675,7 @@ SaeJoin::Result wpa3_join(ControlLink &radio, SaeJoin &sae, const char *password
     chip.verdict.clear();
     StationBss bss{};
     sae.reset();
-    CHECK(radio.join_native({kSsid, 3}, {}, kAnyBssid, bss, true, false, text(password).bytes, 9, false));
+    CHECK(join_network(radio, {kSsid, 3}, {}, false, true, {text(password).bytes, 9, false}, {}, bss));
     CHECK(radio.sae() && chip.values["auth"] == 3 && chip.values["mfp"] == 2 &&
           chip.values["wpa_auth"] == 0x40000);
     CHECK(sae.arm(text(password), {kSsid, 3}, kOwn, clock_ns / 1000));
@@ -755,18 +755,18 @@ void test_wpa3(ControlLink &radio, SaeJoin &sae) {
 void test_wpa2_key(ControlLink &radio) {
     StationBss bss{};
     chip.joins = 0;
-    CHECK(!radio.join_native({kSsid, 3}, {}, kAnyBssid, bss, false, false, kPmk, 32, true));
-    CHECK(!radio.join_native({kSsid, 3}, {}, kAnyBssid, bss, false, false, kPmk, 9, false));
+    CHECK(!join_network(radio, {kSsid, 3}, {}, false, false, {kPmk, 32, true}, {}, bss));
+    CHECK(!join_network(radio, {kSsid, 3}, {}, false, false, {kPmk, 9, false}, {}, bss));
     CHECK(!chip.joins && radio.station() == ControlLink::Station::Idle);
-    CHECK(radio.join_native({kSsid, 3}, {}, kAnyBssid, bss, false, false, kPmk, 32, false));
-    CHECK(chip.joins == 1 && radio.fw_supplicant() && radio.disconnect());
+    CHECK(join_network(radio, {kSsid, 3}, {}, false, false, {kPmk, 32, false}, {}, bss));
+    CHECK(chip.joins == 1 && radio.own_handshake() && radio.disconnect());
 }
 
 // After a roam everything macOS can ask about describes the new access point.
 unsigned roams = 0;
 void test_roam(ControlLink &radio) {
     StationBss bss{};
-    CHECK(radio.join_native({kSsid, 3}, {}, kAnyBssid, bss, false, false, kPmk, 32, false));
+    CHECK(join_network(radio, {kSsid, 3}, {}, false, false, {kPmk, 32, false}, {}, bss));
     chip.event(kSetSsidEvent, kEventSuccess, {}, 0);
     CHECK(radio.service());
     CHECK(radio.set_ccmp_key(true, 0, kPmk, nullptr) && radio.set_ccmp_key(false, 1, kPmk, nullptr) &&
@@ -800,7 +800,7 @@ void test_roam(ControlLink &radio) {
 // installed again.
 void test_key_order(ControlLink &radio) {
     StationBss bss{};
-    CHECK(radio.join_native({kSsid, 3}, {}, kAnyBssid, bss, false, false, kPmk, 32, false));
+    CHECK(join_network(radio, {kSsid, 3}, {}, false, false, {kPmk, 32, false}, {}, bss));
     chip.event(kSetSsidEvent, kEventSuccess, {}, 0);
     CHECK(radio.service() && radio.station() == ControlLink::Station::Associated);
 
@@ -900,7 +900,7 @@ int main() {
     radio.set_diagnostics(0);
     radio.set_fast(kFastDefault);
     CHECK(radio.prepare_station([](void *, ByteView) {},
-                                [](void *context, unsigned what, ByteView frame) {
+                                [](void *context, RadioLink::Authentication what, ByteView frame) {
                                     static_cast<SaeJoin *>(context)->event(what, frame);
                                 },
                                 [](void *) { ++roams; }, &sae));

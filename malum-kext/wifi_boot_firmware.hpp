@@ -2,6 +2,7 @@
 /* Ported from Pectin (github.com/Cosmo/pectin, 60541f9) by Cosmo; used with permission. */
 
 #include "radio_boot_data.hpp"
+#include "wifi_80211.hpp"
 
 namespace malum::wifi_native {
 
@@ -10,7 +11,6 @@ inline constexpr uint32_t kFirmwareCapacity = boot::kBluetoothHcdPa - boot::kRad
 inline constexpr size_t kFirmwareDescriptorSize = 32;
 
 using boot::firmware_crc32;
-using boot::load_le32;
 
 struct FirmwareDescriptor {
     uint32_t bytes;

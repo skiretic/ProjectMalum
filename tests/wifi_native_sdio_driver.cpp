@@ -2,11 +2,12 @@
 #include "cyw43455_backplane.hpp"
 #include "cyw43455_control.hpp"
 #include "cyw43455_nvram.hpp"
+#include "cyw43455_reports.hpp"
 #include "cyw43455_scan.hpp"
 #include "cyw43455_station.hpp"
 #include "wifi_sdio_protocol.hpp"
 #include "wifi_boot_firmware.hpp"
-#include "wifi_io80211_26b131.hpp"
+#include "wifi_io80211_26c91.hpp"
 #include "wifi_native_wpa2.hpp"
 
 #include <array>
@@ -443,7 +444,7 @@ void bluetooth_handoff() {
             std::array<uint8_t, 12> copy{};
             copy_bytes([&](uint32_t off) {
                 CHECK(!(off & 3u) && off < original.size());
-                return load_le32(original.data() + off);
+                return malum::wifi_native::load_le32(original.data() + off);
             }, offset, copy.data(), size);
             CHECK(std::memcmp(copy.data(), original.data() + offset, size) == 0);
         }

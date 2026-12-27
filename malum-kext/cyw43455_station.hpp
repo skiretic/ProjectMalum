@@ -5,9 +5,7 @@
 
 namespace malum::wifi_native {
 
-inline constexpr unsigned kStationFrameMax = 1514;
 inline constexpr unsigned kStationFrameHead = kSdpcmHeader + 4;
-inline constexpr unsigned kRsnIeMax = 257, kRsnxeMax = 17;
 inline constexpr uint32_t kSetSsidEvent = 0;
 inline constexpr uint32_t kAuthEvent = 3;
 inline constexpr uint32_t kDeauthEvent = 5;
@@ -21,29 +19,6 @@ inline constexpr uint32_t kSupKeyedStatus = 6;
 inline constexpr uint32_t kExtAuthRequest = 187;
 inline constexpr uint32_t kExtAuthFrame = 188;
 inline constexpr uint32_t kExtAuthTxStatus = 189;
-inline constexpr unsigned kSaeFrameMax = 512;
-
-inline void erase_secret(void *bytes, size_t count) noexcept {
-    auto *p = static_cast<volatile uint8_t *>(bytes);
-    while (count--)
-        *p++ = 0;
-}
-
-constexpr bool same_bytes(const uint8_t *a, const uint8_t *b, size_t count) noexcept {
-    for (size_t i = 0; i < count; ++i)
-        if (a[i] != b[i]) return false;
-    return true;
-}
-
-inline constexpr uint8_t kAnyBssid[6]{};
-
-constexpr bool unicast_bssid(const uint8_t *bssid) noexcept {
-    return !(bssid[0] & 1) && !same_bytes(bssid, kAnyBssid, 6);
-}
-
-constexpr bool matches_bssid(const uint8_t *wanted, const uint8_t *reported) noexcept {
-    return unicast_bssid(reported) && (same_bytes(wanted, kAnyBssid, 6) || same_bytes(wanted, reported, 6));
-}
 
 constexpr uint8_t kExtendedEventBytes = (197 + 7) / 8;
 
@@ -61,11 +36,6 @@ constexpr void pack_sae_events(uint8_t (&request)[4 + kExtendedEventBytes],
         request[4 + event / 8] |= 1u << (event % 8);
 }
 
-// The last two bytes, for logs: enough to tell access points apart, too little to locate one.
-constexpr unsigned mac_tag(const uint8_t *mac) noexcept {
-    return (static_cast<unsigned>(mac[4]) << 8) | mac[5];
-}
-
 enum class SaeRequest : unsigned { Invalid, Start, Abort };
 
 constexpr SaeRequest parse_sae_request(ByteView payload, ByteView ssid, const uint8_t *bssid) noexcept {
@@ -76,22 +46,6 @@ constexpr SaeRequest parse_sae_request(ByteView payload, ByteView ssid, const ui
     // The CYW external-auth event itself requests START. Retain the defined ABORT flag.
     if (flags == 2) return SaeRequest::Abort;
     return flags <= 1 ? SaeRequest::Start : SaeRequest::Invalid;
-}
-
-constexpr bool eapol_frame(ByteView frame) noexcept {
-    return frame.count >= 18 && net_u16(frame.bytes + 12) == 0x888e &&
-           net_u16(frame.bytes + 16) <= frame.count - 18;
-}
-
-constexpr ByteView find_ie(ByteView ies, uint8_t id) noexcept {
-    while (ies.count >= 2) {
-        const unsigned length = 2u + ies.bytes[1];
-        if (length > ies.count) break;
-        if (ies.bytes[0] == id) return {ies.bytes, length};
-        ies.bytes += length;
-        ies.count -= length;
-    }
-    return {};
 }
 
 constexpr bool dhcp_frame(ByteView frame) noexcept {
@@ -106,83 +60,11 @@ constexpr bool dhcp_frame(ByteView frame) noexcept {
     return (source == 67 && dest == 68) || (source == 68 && dest == 67);
 }
 
-struct StationBss {
-    uint8_t bssid[6]{};
-    uint16_t chanspec = 0;
-    int16_t rssi = -128;
-    uint16_t rsn_bytes = 0;
-    uint8_t channel = 0;
-    bool sae_h2e = false;
-    uint8_t rsnxe_bytes = 0;
-    uint8_t rsnxe[kRsnxeMax];
-    uint8_t rsn[kRsnIeMax]{};
-};
-
-constexpr bool rsn_suite(const uint8_t *p, uint8_t suite) noexcept {
-    return p[0] == 0 && p[1] == 0x0f && p[2] == 0xac && p[3] == suite;
-}
-
-constexpr bool rsn_contains(ByteView &suites, uint8_t suite) noexcept {
-    if (suites.count < 2) return false;
-    const unsigned count = load_le16(suites.bytes);
-    if (!count || count > (suites.count - 2) / 4) return false;
-    bool found = false;
-    for (unsigned i = 0; i < count; ++i)
-        found |= rsn_suite(suites.bytes + 2 + i * 4, suite);
-    suites.bytes += 2 + count * 4;
-    suites.count -= 2 + count * 4;
-    return found;
-}
-
-constexpr bool rsn_personal(ByteView element, bool sae) noexcept {
-    if (element.count < 20 || element.bytes[0] != 48 || element.bytes[1] + 2u != element.count ||
-        load_le16(element.bytes + 2) != 1 || !rsn_suite(element.bytes + 4, 4))
-        return false;
-    ByteView suites{element.bytes + 8, element.count - 8};
-    if (!rsn_contains(suites, 4) || !rsn_contains(suites, sae ? 8 : 2)) return false;
-    if (!suites.count) return !sae;
-    if (suites.count < 2) return false;
-    const auto flags = load_le16(suites.bytes);
-    if (!sae) return !(flags & (1u << 6));
-    if (!(flags & (1u << 7))) return false; // WPA3 requires protected management frames.
-    if (suites.count == 2) return true;     // Default group management cipher is BIP-CMAC-128.
-    if (suites.count < 4) return false;
-    const unsigned pmkids = load_le16(suites.bytes + 2);
-    if (pmkids > (suites.count - 4) / 16) return false;
-    const unsigned remaining = static_cast<unsigned>(suites.count - 4 - pmkids * 16);
-    return remaining == 0 || (remaining == 4 && rsn_suite(suites.bytes + 4 + pmkids * 16, 6));
-}
-
-constexpr bool matches_personal_network(const ScanBss &bss, ByteView ssid, const uint8_t *peer) noexcept {
-    return bss.chanspec && bss.ssid.count == ssid.count &&
-           same_bytes(bss.ssid.bytes, ssid.bytes, ssid.count) && matches_bssid(peer, bss.bssid);
-}
-
 constexpr bool validate_wpa2_roam(const ScanBss &bss, ByteView ssid, const uint8_t *indicated_peer,
                                   const uint8_t *firmware_peer) noexcept {
     return unicast_bssid(indicated_peer) && same_bytes(indicated_peer, firmware_peer, 6) &&
            matches_personal_network(bss, ssid, indicated_peer) &&
            rsn_personal(find_ie(bss.information_elements, 48), false);
-}
-
-constexpr uint16_t station_join_chanspec(const StationBss &bss) noexcept {
-    constexpr uint16_t band_mask = 0xc000, width_mask = 0x3800, width20 = 0x1000;
-    if ((bss.chanspec & width_mask) == width20) return bss.chanspec;
-    unsigned primary = bss.channel;
-    if (!primary) {
-        const unsigned center = bss.chanspec & 0xffu;
-        const unsigned width = (bss.chanspec >> 11) & 7u;
-        const unsigned sideband = (bss.chanspec >> 8) & 7u;
-        if (width >= 2 && width <= 5) {
-            const unsigned sub = 1u << (width - 2);
-            if (sideband < sub) {
-                const int ch = static_cast<int>(center + 4u * sideband) - static_cast<int>(2u * (sub - 1u));
-                if (ch > 0 && ch <= 196) primary = static_cast<unsigned>(ch);
-            }
-        }
-    }
-    if (!primary) return 0;
-    return static_cast<uint16_t>((bss.chanspec & band_mask) | width20 | primary);
 }
 
 constexpr void pack_station_join(uint8_t (&join)[70], ByteView ssid, const StationBss &bss) noexcept {

@@ -3,7 +3,7 @@
 
 #include "vma2_kpi_slots.hpp"
 #include "wifi_native_skywalk.hpp"
-#include "wifi_io80211_26b131.hpp"
+#include "wifi_io80211_26c91.hpp"
 
 struct IOSkywalkTxSubmissionQueue;
 
@@ -35,8 +35,6 @@ using GateAction = IOReturn (*)(OSObject *, void *, void *, void *, void *);
 // KPI symbols are declared in vma2_kpi.hpp.
 
 constexpr char kFamily[] = "com.apple.iokit.IO80211Family";
-constexpr char kControllerClass[] = "MalumCYW43455Controller";
-constexpr char kInterfaceClass[] = "MalumCYW43455Infrastructure";
 constexpr unsigned kControllerSize = 0x128, kStationSize = 0x130;
 constexpr unsigned kInfrastructureRole = 1;
 constexpr uint32_t kWifiAutoMedia = 0x80;     // IFM_IEEE80211 | IFM_AUTO
@@ -111,7 +109,7 @@ IOReturn unsupported_card_command(void *, void *, unsigned long, void *, bool) n
 }
 // Call with the lock held after queueing a request, so it is not left until the next poll.
 void wake_worker(StationEndpoint &station) noexcept {
-    if (station.dat1) station.dat1->kick();
+    station.device->wake();
 }
 ::IOSkywalkPacketBufferPool *packet_pool(const void *) noexcept {
     return registry.endpoint->pool;
@@ -223,21 +221,24 @@ IOReturn controller_address(const void *, uint8_t *address) noexcept {
     return kIOReturnSuccess;
 }
 
+void write_version(uint8_t *version, const char *text) noexcept {
+    unsigned bytes = 0;
+    while (text[bytes])
+        ++bytes;
+    store_le32(version, 1);
+    store_le16(version + 4, static_cast<uint16_t>(bytes));
+    mem_copy(version + 6, text, bytes + 1);
+}
+
 IOReturn driver_version(void *, void *, uint8_t *version) noexcept {
     if (!version) return kIOReturnBadArgument;
-    constexpr char identifier[] = "Broadcom CYW43455 SDIO";
-    store_le32(version, 1);
-    store_le16(version + 4, sizeof(identifier) - 1);
-    mem_copy(version + 6, identifier, sizeof(identifier));
+    write_version(version, registry.endpoint->identity->driver_version);
     return kIOReturnSuccess;
 }
 
 IOReturn hardware_version(void *, void *, uint8_t *version) noexcept {
     if (!version) return kIOReturnBadArgument;
-    constexpr char identifier[] = "Broadcom CYW43455 rev 6";
-    store_le32(version, 1);
-    store_le16(version + 4, sizeof(identifier) - 1);
-    mem_copy(version + 6, identifier, sizeof(identifier));
+    write_version(version, registry.endpoint->identity->hardware_version);
     return kIOReturnSuccess;
 }
 
@@ -466,10 +467,10 @@ IOReturn station_tx_power(void *, uint8_t *data) noexcept {
 bool current_rate(RateDetails &rate) noexcept {
     auto &station = *registry.endpoint;
     kpi_IOLockLock(station.lock);
-    const bool active = station.connected;
-    const uint32_t word = station.rate_word;
+    const bool known = station.connected && station.rate_known;
+    if (known) rate = station.rate;
     kpi_IOLockUnlock(station.lock);
-    return active && decode_rate_word(word, rate);
+    return known;
 }
 
 IOReturn station_mcs(void *, uint8_t *data) noexcept {
@@ -719,10 +720,11 @@ IOReturn read_station_rssi(void *, uint8_t *data) noexcept {
 
     void *module = kpi_OSMetaClass_preModLoad(kFamily);
     if (!module) return false;
-    const bool registered = registry.controller_meta.init(kControllerClass, &kpi_gMetaClass_IO80211Controller,
-                                                          kControllerSize, no_factory) &&
-                            registry.station_meta.init(kInterfaceClass, &kpi_gMetaClass_IO80211InfraProtocol,
-                                                       kStationSize, no_factory);
+    const bool registered =
+        registry.controller_meta.init(registry.endpoint->identity->controller_class,
+                                      &kpi_gMetaClass_IO80211Controller, kControllerSize, no_factory) &&
+        registry.station_meta.init(registry.endpoint->identity->interface_class,
+                                   &kpi_gMetaClass_IO80211InfraProtocol, kStationSize, no_factory);
     if (kpi_OSMetaClass_postModLoad(module) || !registered) return false;
 
     set_vslot(controller_table, kpi::kSlotWifiCtlGetMeta, controller_meta);
@@ -810,7 +812,8 @@ IOReturn read_station_rssi(void *, uint8_t *data) noexcept {
     store_le32(stream.bytes + 0x08, UINT32_MAX);
     store_le32(stream.bytes + 0x0c, UINT32_MAX);
     store_le16(stream.bytes + 0x150, 150);
-    registry.log_pipe = kpi_CCPipe_withOwnerNameCapacity(registry.controller, "CYW43455", kFamily, &pipe);
+    registry.log_pipe = kpi_CCPipe_withOwnerNameCapacity(registry.controller,
+                                                         registry.endpoint->identity->name, kFamily, &pipe);
     if (!registry.log_pipe) return false;
     registry.log_started = kpi_CCLogPipe_start(registry.log_pipe, registry.controller);
     if (!registry.log_started) return false;
@@ -819,8 +822,8 @@ IOReturn read_station_rssi(void *, uint8_t *data) noexcept {
     if (!registry.logger_started) return false;
     store_le32(pipe.bytes, 1); // CCPipe::withOwnerNameCapacity selects CCDataPipe.
     store_le32(stream.bytes, 1);
-    registry.fault_pipe =
-        kpi_CCPipe_withOwnerNameCapacity(registry.controller, "CYW43455Faults", kFamily, &pipe);
+    registry.fault_pipe = kpi_CCPipe_withOwnerNameCapacity(
+        registry.controller, registry.endpoint->identity->faults, kFamily, &pipe);
     if (!registry.fault_pipe) return false;
     registry.data_started = kpi_CCDataPipe_start(registry.fault_pipe, registry.controller);
     if (!registry.data_started) return false;
@@ -857,7 +860,7 @@ IOReturn publish_availability_gated(OSObject *, void *argument, void *, void *, 
     const uint32_t packets = station.large_pool ? 2048 : 512;
     const PoolOptions options{packets, packets, 2048, 1, 16384, 0, nullptr};
     station.pool = reinterpret_cast<::IOSkywalkPacketBufferPool *>(
-        kpi_IOSkywalkPacketBufferPool_withName("CYW43455", owner, 1, &options));
+        kpi_IOSkywalkPacketBufferPool_withName(station.identity->name, owner, 1, &options));
     klog("[MALUM-WIFI-NATIVE] native Skywalk packet pool created=%u\n", station.pool != nullptr);
     if (!station.pool) return false;
     station.rx = reinterpret_cast<::IOSkywalkRxCompletionQueue *>(kpi_IOSkywalkRxCompletionQueue_withPool(
