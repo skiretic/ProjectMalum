@@ -41,6 +41,7 @@ FB_PA, FB_SIZE, FB_WIDTH, FB_HEIGHT, FB_PITCH = 0x7E7A0000, 0x3F0000, 750, 1334,
 SCREENS = ("off", "pattern", "console")  # loader.c SCREEN_*
 QEMU_WDT_PA = 0x2000FC000  # where the QEMU build writes instead of watchdog registers
 TESTS = {"none": 0, "hang": 1, "panic": 2}  # ramlog.h RL_TEST_*
+MSI_TYPER = 0x80000000 | 1000 << 16 | 8  # malum-kext/mt6893_usb.cpp kMsiTyper
 LOG_MAGIC = 0x474F4C3339383654
 CORES_PA = 0x2000FD000  # cores.h, 0x1a00 bytes
 MAX_CORES = 8
@@ -68,7 +69,9 @@ class Target:
 TARGETS = {
     "mt6893": Target(13_000_000, 0x0C000000, (0x0C000000, 0x40000, 0x0C040000, 0x100000),
                      ("-DWDT_PA=0x10007000UL", "-DGICD_PA=0x0C000000UL", "-DGICR_PA=0x0C040000UL",
-                      "-DDISP_PA=0x14000000UL", "-DGCE_PA=0x10228000UL", "-DPWM_PA=0x1100E000UL"),
+                      "-DDISP_PA=0x14000000UL", "-DGCE_PA=0x10228000UL", "-DPWM_PA=0x1100E000UL",
+                      "-DXHCI_PA=0x11200000UL", "-DIPPC_PA=0x11203E00UL", "-DINFRA_PA=0x10001000UL",
+                      "-DTOPCK_PA=0x10000000UL"),
                      ('-DPSCI="smc"', "-DMONITOR_MPIDR=0x100UL"), clock_sram=0x0011BC00,
                      msdc1=(0x11240000, 0x1000, 0x11E10000, 0x1000), xhci=0x11200000),
     "qemu": Target(62_500_000, 0x08000000, (0x08000000, 0x10000, 0x080A0000, 0),
@@ -78,6 +81,14 @@ TARGETS = {
 # For a virtio-blk-pci disk: -M virt,gic-version=3,msi=gicv2m,highmem-ecam=off. The plain target keeps PCIe out, as on
 # the device.
 TARGETS["qemu-disk"] = replace(TARGETS["qemu"], pcie=(0x3F000000, 0x01000000, 0x10000000, 0x2EFF0000, 0x08020000, 80))
+
+
+def check_usb_frame(kc: bytes, va: int) -> int:
+    """The MSI page that --usb names must be in this kernelcache: usb.json may come from another build of the kext."""
+    at = va - KC_VIRT
+    if va % 0x1000 or not 0 <= at <= len(kc) - 0x1000 or kc[at:at + 0x1000] != struct.pack("<3I", 0, 0, MSI_TYPER).ljust(0x1000, b"\0"):
+        raise SystemExit(f"the kernelcache has no USB interrupt page at {va:#x}: --usb needs the usb.json of its own build")
+    return va
 
 
 def device_tree(raw: bytes, t: Target, cores: int, tc_size: int, rd_size: int, root_system: bool = False,
@@ -259,7 +270,7 @@ def main() -> None:
     if len(tc) > KC_PA - PHYS_BASE or KC_PA + parse_macho_vm_span(kc) > DT_PA:
         raise SystemExit("the trust cache or the kernelcache does not fit its place")
     dt = device_tree((DOWNLOADS / "DeviceTree.vma2macosap.bin").read_bytes(), t, cores, len(tc), len(rd), bool(a.root),
-                     int(json.loads(a.usb.read_text())["msi_frame_va"], 0) if a.usb else None)
+                     check_usb_frame(kc, int(json.loads(a.usb.read_text())["msi_frame_va"], 0)) if a.usb else None)
     if len(dt) > BA_PA - DT_PA:
         raise SystemExit("the device tree does not fit its place")
     top = ((RD_PA + len(rd)) + 0x3FFFFF) & ~0x3FFFFF

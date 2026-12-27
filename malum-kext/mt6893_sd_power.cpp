@@ -78,6 +78,7 @@ struct BusOwner {
 };
 
 MmioRegion g_top, g_infra, g_gpio, g_apmixed, g_gicd, g_i2c, g_i2c_dma;
+bool g_quiet; /* under BusOwner */
 platform::UncachedDmaRegion g_i2c_buffer;
 
 void run_gate(const Gate &gate) noexcept {
@@ -184,8 +185,9 @@ bool i2c_transfer(uint8_t address, uint32_t tx_len, uint32_t rx_len) noexcept {
         (void)platform::wait_us_until(1000u, 1u, [] { return (g_i2c_dma.rd32(kDmaEnable) & 1u) == 0u; });
         return true;
     }
-    klog("[MT6893-SD] I2C5 transfer to %#x failed: events %#x, DMA %#x\n", address, events,
-         g_i2c_dma.rd32(kDmaEnable));
+    if (!g_quiet)
+        klog("[MT6893-SD] I2C5 transfer to %#x failed: events %#x, DMA %#x\n", address, events,
+             g_i2c_dma.rd32(kDmaEnable));
     i2c_reset();
     return false;
 }
@@ -250,8 +252,9 @@ bool start_i2c() noexcept {
     const uint16_t high = g_i2c.rd16(kI2cTiming);
     const uint16_t low = g_i2c.rd16(kI2cLowTiming);
     if (!gate_running(kGateI2c5) || !gate_running(kGateApDma) || high == 0u || low == 0u) {
-        klog("[MT6893-SD] I2C5 is not usable: timing %#x/%#x, gates %#x %#x\n", high, low,
-             g_infra.rd32(kGateI2c5.status), g_infra.rd32(kGateApDma.status));
+        if (!g_quiet)
+            klog("[MT6893-SD] I2C5 is not usable: timing %#x/%#x, gates %#x %#x\n", high, low,
+                 g_infra.rd32(kGateI2c5.status), g_infra.rd32(kGateApDma.status));
         return false;
     }
     i2c_reset();
@@ -312,12 +315,16 @@ bool card_present() noexcept {
     return (g_gpio.rd32(pin_input_reg(kCardDetectPin)) & (1u << (kCardDetectPin % 32u))) == 0u;
 }
 
-bool read_port_power(PortPower &power) noexcept {
+bool read_port_power(PortPower &power, bool quiet) noexcept {
     const BusOwner owner;
-    return start_i2c() && read_register(kChargerI2cAddress, kChargerControl1, power.charger_control) &&
-           read_register(kChargerI2cAddress, kChargerStatus, power.charger_status) &&
-           read_register(kPortI2cAddress, kPortPowerStatus, power.status) &&
-           read_register(kPortI2cAddress, kPortFaultStatus, power.fault);
+    g_quiet = quiet;
+    const bool ok = start_i2c() &&
+                    read_register(kChargerI2cAddress, kChargerControl1, power.charger_control) &&
+                    read_register(kChargerI2cAddress, kChargerStatus, power.charger_status) &&
+                    read_register(kPortI2cAddress, kPortPowerStatus, power.status) &&
+                    read_register(kPortI2cAddress, kPortFaultStatus, power.fault);
+    g_quiet = false;
+    return ok;
 }
 
 bool power_cycle_card() noexcept {

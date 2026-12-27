@@ -14,6 +14,7 @@ at EL1, and flashes nothing.
 | `loader.S`, `loader.c`, `pack.py` | arm64 Image for kexec: puts the kernel and its boot data in place and starts it |
 | `message.c` | Prints the EL1 shim's messages to the RAM console: instructions it does not know, with program, pc and page |
 | `cores.c`, `secondary.c`, `cores.h` | Several cores, and their clocks: the loader's part, the kernelcache's part, and the page of records that both write |
+| `usb_halt.h` | Part of `loader.c`: stops the USB host controller that Linux leaves running |
 | `ramlog.h` | Layout of the RAM console page, with the watchdog's and the display's state |
 | `read_log.py` | Prints the RAM console after the watchdog has brought Linux back |
 | `trace.S` | `--trace` build: early exceptions, panics and calls, copied out by a second core. Breaks user space |
@@ -39,6 +40,8 @@ What the device needs and QEMU's machine, without EL3 and started cleanly, does 
 - Interrupt group 0 belongs to the firmware (GICD_CTLR.DS = 0). An access to ICC_BPR0_EL1 from EL1 never returns.
   `el1_only.py` skips the kernel's four group 0 writes in that case.
 - Interrupts that Linux left enabled stay enabled over kexec. `loader.c` turns them all off.
+- Linux leaves its USB host controller running over kexec, and it goes on writing into memory. `loader.c` halts it before it
+  copies the kernel, also when macOS does not use USB.
 - AppleVirtualPlatform reads registers at fixed physical addresses. They are reported absent.
 - The device tree may only describe the redistributors that exist, 8 of them.
 - Some private interrupts are always asserted. Only the timer's is enabled.

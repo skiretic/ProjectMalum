@@ -138,6 +138,22 @@ inline constexpr bool plan_periodic(const uint32_t *slot, const uint32_t *endpoi
     return true;
 }
 
+/* malum_usb=. `parse` is PE_parse_boot_argn, which stores a number as a binary integer, not as text. */
+enum class UsbMode : uint8_t { On, Off, Polled, NoPlan };
+template <class Parse> UsbMode usb_mode(Parse &&parse) noexcept {
+    uint32_t number = ~0u; /* text that is empty or short changes only some of its bytes */
+    if (parse("malum_usb", &number, static_cast<int>(sizeof(number))) && number == 0u) return UsbMode::Off;
+    char text[16] = {};
+    if (!parse("malum_usb", text, static_cast<int>(sizeof(text) - 1u))) return UsbMode::On;
+    const auto is = [&](const char *word) {
+        uint32_t i = 0u;
+        while (word[i] != 0 && text[i] == word[i])
+            ++i;
+        return word[i] == 0 && text[i] == 0;
+    };
+    return is("poll") ? UsbMode::Polled : is("noplan") ? UsbMode::NoPlan : UsbMode::On;
+}
+
 /* The RAM that pack.py gives macOS lies in here. */
 inline constexpr uint64_t kDmaRamStart = 0x140000000ULL;
 inline constexpr uint64_t kDmaRamEnd = 0x200000000ULL;
