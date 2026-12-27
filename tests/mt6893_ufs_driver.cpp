@@ -1188,6 +1188,23 @@ void interrupts() {
     again(kWrite + " malum_ufs_write_test=3", "MALUM-SCRATCH", "holds run 3 already");
     again(kWrite + " malum_ufs_write_test=3", "macOS", "no write test");
     again(kRead + " malum_ufs_write_test=3", "MALUM-SCRATCH", "no write test");
+#ifdef TEST_USERDATA /* over ROCKNIX, but not over anything of macOS, damaged or too large as well */
+    for (int kind = 0; kind < 6; ++kind) {
+        Rig q("MALUM-SCRATCH");
+        auto d = testgpt::nested(kind == 1 ? kDisk + 1016 : kDisk);
+        if (kind == 2) d[4096 + 20] ^= 1;
+        if (kind == 3) std::memcpy(&d[512], "EFI PART", 8), std::memset(&d[4096], 0, 4096);
+        if (kind >= 4) std::memset(d.data(), 0, d.size());
+        if (kind == 4) std::memcpy(&d[32], "NXSB", 4);
+        if (kind == 5) d[510] = 0x55u, d[511] = 0xAAu, q.window();
+        for (int i : {0, 1})
+            q.m.lun[2].stable[kFirst + i].assign(d.begin() + i * 4096, d.begin() + (i + 1) * 4096);
+        CHECK(!q.start(kWrite + " malum_ufs_write_test=3") &&
+              logged(kind == 5 ? "run 3 PASSED" : "something of macOS is in it") &&
+              (kind == 5) == (q.m.writes > 0));
+        q.clean();
+    }
+#endif
     Rig q("MALUM-SCRATCH"); /* a device that says yes and stores something else */
     q.window();
     q.m.fault = [&](const uint8_t *u) {

@@ -157,4 +157,12 @@ inline const char *find_nested_disk(const uint8_t *start, const WriteWindow &out
     return nullptr;
 }
 
+/* Any sign of a disk or container of macOS in the first 2 blocks of a partition, valid or not. */
+inline bool may_hold_macos(const uint8_t *start) noexcept {
+    using storage::gpt::read;
+    return read<uint64_t>(start + 512) == 0x5452415020494645ULL ||
+           read<uint64_t>(start + kBlockBytes) == 0x5452415020494645ULL ||
+           read<uint32_t>(start + 32) == 0x4253584Eu; /* "NXSB" */
+}
+
 } // namespace malum::ufs

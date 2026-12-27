@@ -721,10 +721,9 @@ uint32_t accepted_outside() noexcept {
 
 void write_test(uint32_t run) noexcept {
     const WriteWindow &w = g->core.policy.window;
-    Disk disk;
     if (kUserdataBuild) { /* over whatever is there, but not over a disk of macOS */
-        if (!w.open || !own_transfer(false, w.first, 2u) || !find_nested_disk(g->bounce_va[0], w, disk)) {
-            klog("[UFS] no write test: no window, or macOS's disk is in it\n");
+        if (!w.open || !own_transfer(false, w.first, 2u) || may_hold_macos(g->bounce_va[0])) {
+            klog("[UFS] no write test: no window, or something of macOS is in it\n");
             return;
         }
     } else if (!mt6893_msdc::is_scratch(w) || w.last - w.first < 8191u) {

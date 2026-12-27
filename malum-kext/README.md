@@ -420,7 +420,7 @@ table of the device's unit, and checks that nothing outside macOS's partition ch
 | `malum_ufs` | `0` | `1` turns the UFS driver on. |
 | `malum_ufs_write` | — | The unique GUID of a partition of the UFS unit: macOS sees only the disk nested in it, and may write it. |
 | `malum_ufs_read` | — | The same disk, read-only. |
-| `malum_ufs_write_test` | — | As `malum_sd_write_test`, for the UFS unit: **overwrites** parts of a partition named `MALUM-SCRATCH`, or in the `--ufs-userdata` build of `userdata`, unless macOS's disk is in it. |
+| `malum_ufs_write_test` | — | As `malum_sd_write_test`, for the UFS unit: **overwrites** parts of a partition named `MALUM-SCRATCH`, or in the `--ufs-userdata` build of `userdata`, unless its start looks like a disk of macOS. |
 | `malum_ufs_check` | — | `LBA:COUNT,...` in blocks of 4096 bytes: reads these ranges at the start and prints their CRC-32 and the speed. |
 | `malum_ufs_bench` | — | MiB to read from the start of the unit at several sizes and queue depths, to compare speeds. Writes nothing. |
 | `malum_ufs_cold` | `0` | `1` lets any but the read-only build start the link itself. The read-only build says that it does not, and stays off. |
