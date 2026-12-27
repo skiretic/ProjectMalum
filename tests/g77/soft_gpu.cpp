@@ -145,7 +145,9 @@ struct Stage {
             *bytes = d[1];
             return true;
         };
+        fill_texture(e);
     }
+    void fill_texture(nx_env &e);
 };
 
 // A pixel or an attribute in memory; 'type' is the hardware's number
@@ -401,79 +403,89 @@ struct FragmentStage : Stage {
             }
             return true;
         };
-        e.texture = [](void *c, unsigned lane, uint32_t texture, uint32_t sampler, bool fetch, bool computed, float lod, const float *uv, const int32_t *xy, uint32_t out[4]) {
-            FragmentStage &s = *(FragmentStage *)c;
-            u32 t[8], pl[8], sm[8];
-            if (!s.descriptor(texture, t, 32) || bits(t, 0, 0, 4) != 2 || bits(t, 0, 4, 3) != 2) return false;
-            s.g.get(addr(t, 4), pl, 32);
-            if (bits(pl, 0, 0, 4) != 10 || bits(pl, 0, 8, 4) != 2) return false;
-            const u32 format = bits(t, 0, 10, 22), W = bits(t, 1, 0, 16) + 1, H = bits(t, 1, 16, 16) + 1, order = format & 0xfff;
-            const Format type(format >> 12 & 255);
-            const bool srgb = format >> 20 & 1;
-            const u64 base = addr(pl, 2);
-            const u32 bytes = type.bytes();
-            if (!bytes || (bytes & (bytes - 1)) || (order != 0 && order != 4 && order != 16 && order != 20 && order != 240)) return false;
-            CHECK(1u << bits(pl, 0, 24, 8) == bytes && !(base & 63) && !(pl[4] & 63), "plane of %u-byte pixels", bytes);
-            const bool integer = type.integer();
-            u32 edge[4] = {0, 0, 0, 0};
-            const auto texel = [&](int x, int y, u32 *w) {
-                if (x < 0 || y < 0 || x >= (int)W || y >= (int)H) { memcpy(w, edge, 16); return; }
-                uint8_t b[16];
-                s.g.get(base + (u64)y * pl[4] + (u64)x * bytes, b, bytes);
-                type.read(b, w);
-                if (order & 4) std::swap(w[0], w[2]);
-                if (srgb) for (int i = 0; i < 3; i++) w[i] = as_u32(to_linear(as_float(w[i])));
-            };
-            u32 w[4];
-            if (fetch) {
-                texel(xy[0], xy[1], w);
-            } else {
-                if (!s.descriptor(sampler, sm, 32) || bits(sm, 0, 0, 4) != 1) return false;
-                memcpy(edge, sm + 4, 16);
-                float u = uv[0], v = uv[1];
-                if (bits(sm, 0, 25, 1)) u *= W, v *= H;
-                const auto wrap = [](int i, u32 mode, int n) {
-                    switch (mode) {
-                    case G77_WRAP_REPEAT: return ((i % n) + n) % n;
-                    case G77_WRAP_MIRROR: i = ((i % (2 * n)) + 2 * n) % (2 * n); return i < n ? i : 2 * n - 1 - i;
-                    case G77_WRAP_MIRROR_ONCE: return std::clamp(i < 0 ? -1 - i : i, 0, n - 1);
-                    case G77_WRAP_BORDER: return std::clamp(i, -1, n);
-                    default: return std::clamp(i, 0, n - 1);
-                    }
-                };
-                const u32 mu = bits(sm, 0, 16, 4), mv = bits(sm, 0, 12, 4);
-                if (computed) { // from the quad's coordinates
-                    const float *q = uv - 2 * lane;
-                    const float ax = (q[2] - q[0]) * W, ay = (q[3] - q[1]) * H, bx = (q[4] - q[0]) * W, by = (q[5] - q[1]) * H;
-                    lod += 0.5f * std::log2(std::max(ax * ax + ay * ay, bx * bx + by * by));
-                }
-                const bool nearest = bits(sm, 0, lod > 0 ? 27 : 28, 1);
-                if (!std::isfinite(u) || !std::isfinite(v)) u = v = 0;
-                u = std::clamp(u, -1e8f, 1e8f), v = std::clamp(v, -1e8f, 1e8f);
-                if (nearest) {
-                    texel(wrap((int)std::floor(u), mu, W), wrap((int)std::floor(v), mv, H), w);
-                } else {
-                    if (integer) return false;
-                    u -= 0.5f, v -= 0.5f;
-                    const int x0 = (int)std::floor(u), y0 = (int)std::floor(v);
-                    const float fx = std::floor((u - x0) * 256) / 256, fy = std::floor((v - y0) * 256) / 256;
-                    float f[4] = {};
-                    for (int k = 0; k < 4; k++) {
-                        texel(wrap(x0 + (k & 1), mu, W), wrap(y0 + (k >> 1), mv, H), w);
-                        const float m = (k & 1 ? fx : 1 - fx) * (k >> 1 ? fy : 1 - fy);
-                        if (m) for (int i = 0; i < 4; i++) f[i] += m * as_float(w[i]);
-                    }
-                    memcpy(w, f, 16);
-                }
-            }
-            for (int i = 0; i < 4; i++) {
-                const u32 c = bits(t, 2, 3 * i, 3);
-                out[i] = c < 4 ? w[c] : c == 4 ? 0 : integer ? 1 : as_u32(1.0f);
-            }
-            return true;
-        };
     }
 };
+
+// Textures, for every kind of shader. The simulated ones have one level.
+inline void Stage::fill_texture(nx_env &e) {
+    e.texture_size = [](void *c, uint32_t texture, uint32_t size[2]) {
+        u32 t[8];
+        if (!((Stage *)c)->descriptor(texture, t, 32) || bits(t, 0, 0, 4) != 2 || bits(t, 0, 4, 3) != 2) return false;
+        size[0] = bits(t, 1, 0, 16) + 1, size[1] = bits(t, 1, 16, 16) + 1;
+        return true;
+    };
+    e.texture = [](void *c, unsigned lane, uint32_t texture, uint32_t sampler, bool fetch, bool computed, float lod, const float *uv, const int32_t *xy, uint32_t out[4]) {
+        Stage &s = *(Stage *)c;
+        u32 t[8], pl[8], sm[8];
+        if (!s.descriptor(texture, t, 32) || bits(t, 0, 0, 4) != 2 || bits(t, 0, 4, 3) != 2) return false;
+        s.g.get(addr(t, 4), pl, 32);
+        if (bits(pl, 0, 0, 4) != 10 || bits(pl, 0, 8, 4) != 2) return false;
+        const u32 format = bits(t, 0, 10, 22), W = bits(t, 1, 0, 16) + 1, H = bits(t, 1, 16, 16) + 1, order = format & 0xfff;
+        const Format type(format >> 12 & 255);
+        const bool srgb = format >> 20 & 1;
+        const u64 base = addr(pl, 2);
+        const u32 bytes = type.bytes();
+        if (!bytes || (bytes & (bytes - 1)) || (order != 0 && order != 4 && order != 16 && order != 20 && order != 240)) return false;
+        CHECK(1u << bits(pl, 0, 24, 8) == bytes && !(base & 63) && !(pl[4] & 63), "plane of %u-byte pixels", bytes);
+        const bool integer = type.integer();
+        u32 edge[4] = {0, 0, 0, 0};
+        const auto texel = [&](int x, int y, u32 *w) {
+            if (x < 0 || y < 0 || x >= (int)W || y >= (int)H) { memcpy(w, edge, 16); return; }
+            uint8_t b[16];
+            s.g.get(base + (u64)y * pl[4] + (u64)x * bytes, b, bytes);
+            type.read(b, w);
+            if (order & 4) std::swap(w[0], w[2]);
+            if (srgb) for (int i = 0; i < 3; i++) w[i] = as_u32(to_linear(as_float(w[i])));
+        };
+        u32 w[4];
+        if (fetch) {
+            texel(xy[0], xy[1], w);
+        } else {
+            if (!s.descriptor(sampler, sm, 32) || bits(sm, 0, 0, 4) != 1) return false;
+            memcpy(edge, sm + 4, 16);
+            float u = uv[0], v = uv[1];
+            if (bits(sm, 0, 25, 1)) u *= W, v *= H;
+            const auto wrap = [](int i, u32 mode, int n) {
+                switch (mode) {
+                case G77_WRAP_REPEAT: return ((i % n) + n) % n;
+                case G77_WRAP_MIRROR: i = ((i % (2 * n)) + 2 * n) % (2 * n); return i < n ? i : 2 * n - 1 - i;
+                case G77_WRAP_MIRROR_ONCE: return std::clamp(i < 0 ? -1 - i : i, 0, n - 1);
+                case G77_WRAP_BORDER: return std::clamp(i, -1, n);
+                default: return std::clamp(i, 0, n - 1);
+                }
+            };
+            const u32 mu = bits(sm, 0, 16, 4), mv = bits(sm, 0, 12, 4);
+            if (computed) { // from the quad's coordinates
+                const float *q = uv - 2 * lane;
+                const float ax = (q[2] - q[0]) * W, ay = (q[3] - q[1]) * H, bx = (q[4] - q[0]) * W, by = (q[5] - q[1]) * H;
+                lod += 0.5f * std::log2(std::max(ax * ax + ay * ay, bx * bx + by * by));
+            }
+            const bool nearest = bits(sm, 0, lod > 0 ? 27 : 28, 1);
+            if (!std::isfinite(u) || !std::isfinite(v)) u = v = 0;
+            u = std::clamp(u, -1e8f, 1e8f), v = std::clamp(v, -1e8f, 1e8f);
+            if (nearest) {
+                texel(wrap((int)std::floor(u), mu, W), wrap((int)std::floor(v), mv, H), w);
+            } else {
+                if (integer) return false;
+                u -= 0.5f, v -= 0.5f;
+                const int x0 = (int)std::floor(u), y0 = (int)std::floor(v);
+                const float fx = std::floor((u - x0) * 256) / 256, fy = std::floor((v - y0) * 256) / 256;
+                float f[4] = {};
+                for (int k = 0; k < 4; k++) {
+                    texel(wrap(x0 + (k & 1), mu, W), wrap(y0 + (k >> 1), mv, H), w);
+                    const float m = (k & 1 ? fx : 1 - fx) * (k >> 1 ? fy : 1 - fy);
+                    if (m) for (int i = 0; i < 4; i++) f[i] += m * as_float(w[i]);
+                }
+                memcpy(w, f, 16);
+            }
+        }
+        for (int i = 0; i < 4; i++) {
+            const u32 c = bits(t, 2, 3 * i, 3);
+            out[i] = c < 4 ? w[c] : c == 4 ? 0 : integer ? 1 : as_u32(1.0f);
+        }
+        return true;
+    };
+}
 
 // Quads of a workgroup with barriers take turns on one thread, each with a stack of its own.
 extern "C" void g77_switch(void **save, void *to);

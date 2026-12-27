@@ -425,7 +425,8 @@ static void texture(struct run *r, nir_tex_instr *t, uint32_t mask) {
     int at = nir_tex_instr_src_index(t, nir_tex_src_backend1);
     if (at < 0) at = nir_tex_instr_src_index(t, nir_tex_src_coord);
     if (th < 0 || at < 0 || t->sampler_dim != GLSL_SAMPLER_DIM_2D || t->is_array || t->is_shadow ||
-        (t->op != nir_texop_tex && t->op != nir_texop_txl && t->op != nir_texop_txf && t->op != nir_texop_txb) ||
+        (t->op != nir_texop_tex && t->op != nir_texop_txl && t->op != nir_texop_txf && t->op != nir_texop_txb &&
+         t->op != nir_texop_txd && t->op != nir_texop_gradient_pan) ||
         (t->backend_flags & 0xe) /* arrays, offsets, comparisons */)
     {
         static char what[96];
@@ -441,10 +442,27 @@ static void texture(struct run *r, nir_tex_instr *t, uint32_t mask) {
         const int32_t xy[2] = {(int32_t)u32(r, t->src[at].src, 0, l), (int32_t)u32(r, t->src[at].src, 1, l)};
         uint32_t w[4], h = u32(r, t->src[th].src, 0, l), sampler = u32(r, t->src[th].src, 1, l);
         if (!wide) sampler = (h >> 11 & 31) << 24 | (h & 1023), h = h >> 27 << 24 | (h >> 16 & 1023);
+        if (t->op == nir_texop_gradient_pan) { /* a level in 1/256 from du/dx, du/dy, dv/dx, dv/dy, for txd; or from the quad */
+            uint32_t size[2], g[4] = {0, 0, 0, 0};
+            if (!r->e->texture_size(r->e->ctx, h, size)) return fail(r, "fault,", "texture");
+            float d[4];
+            if (t->backend_flags & 1 << 7) for (unsigned c = 0; c < 4; c++) d[c] = f32(r, t->src[at].src, c, l);
+            else {
+                const float (*q)[2] = (const float (*)[2])all + (l & ~3u);
+                for (unsigned c = 0; c < 2; c++) d[2 * c] = q[1][c] - q[0][c], d[2 * c + 1] = q[2][c] - q[0][c];
+            }
+            for (unsigned c = 0; c < 4; c++) d[c] *= (float)size[c / 2];
+            const float x = d[0] * d[0] + d[2] * d[2], y = d[1] * d[1] + d[3] * d[3];
+            const float level = 0.5f * log2f(x > y ? x : y) * 256;
+            g[0] = (uint16_t)(int16_t)(level > 32767 ? 32767 : level > -32768 ? level : -32768);
+            put(r, &t->def, l, g);
+            continue;
+        }
+        const unsigned lod_mode = t->backend_flags >> 4 & 7; /* BI_VA_LOD_MODE_* */
         /* behind the coordinates: the level or what is added to it, in 1/256 */
-        const float lod = (t->op == nir_texop_txb || t->op == nir_texop_txl) && nir_src_num_components(t->src[at].src) > 2
+        const float lod = (t->op == nir_texop_txb || t->op == nir_texop_txl || t->op == nir_texop_txd) && nir_src_num_components(t->src[at].src) > 2
                               ? (int16_t)u32(r, t->src[at].src, 2, l) / 256.0f : 0;
-        if (!r->e->texture(r->e->ctx, l & 3, h, sampler, t->op == nir_texop_txf, t->op != nir_texop_txl, lod, uv, xy, w))
+        if (!r->e->texture(r->e->ctx, l & 3, h, sampler, t->op == nir_texop_txf, lod_mode == 1 || lod_mode == 3, lod, uv, xy, w))
             return fail(r, "fault,", "texture");
         put(r, &t->def, l, w);
     }

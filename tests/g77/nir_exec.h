@@ -36,6 +36,7 @@ struct nx_env {
     bool (*texture)(void *ctx, unsigned lane, uint32_t texture, uint32_t sampler, bool fetch, bool computed, float lod, const float *uv,
                     const int32_t *xy,
                     uint32_t out[4]);
+    bool (*texture_size)(void *ctx, uint32_t texture, uint32_t size[2]);
     bool (*tile_load)(void *ctx, unsigned lane, uint32_t target, uint32_t conversion, bool integer, uint32_t out[4]);
     /* the late depth and stencil test: what is left of the coverage. NULL: passes */
     bool (*atest)(void *ctx, unsigned lane);
