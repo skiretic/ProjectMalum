@@ -234,7 +234,8 @@ macOS sees one landscape mode, 1334x750 at 60 Hz. Linux has set up panel, clocks
 | File | Contents |
 |---|---|
 | `mt6893_display_proto.hpp` | Geometry, damage, swap record, page flips and pointer layer. No kernel calls: `tests/mt6893_display_test.cpp` runs it against a register model. |
-| `mt6893_display.cpp` | Keeps the last picture, turns what differs into the hidden one of two panel buffers and flips after RDMA0's frame-end interrupt. The pointer is a layer of its own, so moving it draws nothing. |
+| `mt6893_display.cpp` | Has the Mali turn each picture into the hidden one of two panel buffers and flips after RDMA0's frame-end interrupt. Without a GPU it compares with the last picture and turns what differs itself. The pointer is a layer of its own, so moving it draws nothing. |
+| `mt6893_turn.hpp`, `mt6893_turn_shader.h` | The Mali's job for that: a compute shader of a few dozen instructions, sent by `turn()` in `mt6893_gpu_client.cpp`. `tests/g77/turn_shader.c` makes the machine code, `malum-metal/g77/build.sh turn` compares it with its source and runs the job on the software GPU. |
 | `mt6893_iomfb.cpp` | The IOMobileFramebuffer service and its user client. Apple's class sizes and field places come from the kernel at build time (`kernel_layout.py`). |
 | `mt6893_accel.cpp` | The accelerator service that makes WindowServer load `MalumCpuMetal.bundle` (`malum-metal/build_cpu_metal.py`), which draws on the CPU. |
 | `mt6893_clock_identity.cpp` | Without an Ethernet interface macOS has no clock identity, and WindowServer waits for one at its start. 15 seconds after the kext has started, this makes one up if there is still none. |
@@ -410,7 +411,8 @@ table of the device's unit, and checks that nothing outside macOS's partition ch
 | `malum_cached_pictures` | `1` | MT6893: `0` leaves WindowServer's pictures in write-combined memory while the CPU draws, to compare the cost. |
 | `malum_display_drag` | `0` | MT6893: so many seconds after the start, drag a selection on the desktop for 20 s with a mouse of its own, three times, and print the cost. For tests only. |
 | `malum_display_drag_x`, `malum_display_drag_y` | in the desktop's free area | MT6893: where that drag presses the button, in points; a window's title bar moves the window. For tests only. |
-| `malum_display_own_view` | `0` | MT6893: `1` maps the pictures cached although the GPU draws them, and drops their cache lines before reading. Not tried on the device yet; wrong if a CPU also writes into them. |
+| `malum_display_gpu` | `1` | MT6893: the Mali turns WindowServer's pictures onto the panel, with `malum_gpu=7`. `0`: the CPU does it. |
+| `malum_display_own_view` | `0` | MT6893: `1` maps the pictures that the CPU has to turn cached although the GPU draws them, and drops their cache lines before reading. Only once the GPU turns none itself. Wrong if a CPU also writes into them. |
 | `malum_display_test` | `0` | MT6893: for so many seconds, show a picture, a moving box and a moving pointer without WindowServer, then print the cost and return to the text console. |
 | `malum_pad` | `0` | `1` turns on the built-in gamepad. |
 | `malum_touch` | `0` | `1` or `2` turns on the touchscreen, as a mouse with absolute positions; `3` as a digitizer, with which taps do not click yet. |

@@ -10,6 +10,7 @@
 #include "display_modes.hpp"
 #include "display_swap.hpp"
 #include "mt6893_display.hpp"
+#include "mt6893_gpu_client.hpp"
 #include "mt6893_hid.hpp"
 #include "v3d_service_class.hpp"
 
@@ -100,26 +101,36 @@ IOMemoryMap *own_view(IOMemoryDescriptor *memory) noexcept {
     return own;
 }
 
-/* The surface mapped and in use, until p.release(). False: nothing is held. */
+bool map_with(disp::Picture &p, bool ours) noexcept {
+    IOMemoryDescriptor *memory = kpi_IOSurface_getMemoryDescriptor(static_cast<IOSurface *>(p.surface));
+    IOMemoryMap *mapping = memory && ours ? own_view(memory) : nullptr;
+    p.own_view = mapping != nullptr;
+    if (!mapping && memory) mapping = kpi_IOMemoryDescriptor_map(memory, 0u);
+    p.mapping = mapping;
+    p.map = nullptr;
+    if (!mapping) return false;
+    p.image.pixels = reinterpret_cast<const uint8_t *>(kpi_IOMemoryMap_getVirtualAddress(mapping));
+    return p.image.pixels && !(reinterpret_cast<uintptr_t>(p.image.pixels) % 8u);
+}
+/* For the pictures that the CPU has to turn. While the GPU does the others, nothing may make them cached: see own_view(). */
+bool map_desktop(disp::Picture &p) noexcept { return map_with(p, !mt6893_gpu::can_turn()); }
+
+/* The surface in use, until p.release(), and mapped unless it is a desktop. False: nothing is held. */
 bool open_surface(task_t task, uint32_t id, disp::Picture &p, bool desktop = false) noexcept {
     IOSurfaceRoot *root = surface_root();
     IOSurface *surface = root ? kpi_IOSurfaceRoot_lookupSurface(root, id, task) : nullptr;
     if (!surface) return false;
     kpi_IOSurface_increment_use_count(surface);
     IOMemoryDescriptor *memory = kpi_IOSurface_getMemoryDescriptor(surface);
-    IOMemoryMap *mapping = memory && desktop ? own_view(memory) : nullptr;
-    p.own_view = mapping != nullptr;
-    if (!mapping && memory) mapping = kpi_IOMemoryDescriptor_map(memory, 0u);
     p.release = release_surface;
     p.surface = surface;
-    p.mapping = mapping;
-    if (!mapping) {
-        release_surface(surface, nullptr);
+    if (!memory || (!desktop && !map_with(p, false))) {
+        release_surface(surface, p.mapping);
         return false;
     }
-    p.image = {reinterpret_cast<const uint8_t *>(kpi_IOMemoryMap_getVirtualAddress(mapping)),
-               kpi_IOSurface_getWidth(surface), kpi_IOSurface_getHeight(surface), kpi_IOSurface_getBytesPerRow(surface),
-               kpi_IOMemoryDescriptor_getLength(memory)};
+    if (desktop) p.map = map_desktop;
+    p.image = {p.image.pixels, kpi_IOSurface_getWidth(surface), kpi_IOSurface_getHeight(surface),
+               kpi_IOSurface_getBytesPerRow(surface), kpi_IOMemoryDescriptor_getLength(memory)};
     p.format = kpi_IOSurface_getPixelFormat(surface);
     return true;
 }
@@ -182,11 +193,11 @@ IOReturn submit(void *self, const void *record, uint32_t bytes) noexcept {
     const bool first = g_count.desktops++ < 4u, known = disp::can_show(p), placed = whole_screen(swap.desktop.destination);
     if ((!known || !placed || first) && g_count.refused++ < 16u)
         klog("[MT6893-DISP] swap %u: surface %u, %ux%u, format %#x, row %u, from %d,%d %dx%d to %d,%d %dx%d, "
-             "dirty %d: %d,%d %dx%d, memory %#x%s\n",
+             "dirty %d: %d,%d %dx%d%s\n",
              swap.id, swap.desktop.surface, p.image.width, p.image.height, p.format, p.image.pitch, p.source.x, p.source.y,
              p.source.width, p.source.height, swap.desktop.destination.x, swap.desktop.destination.y,
              swap.desktop.destination.width, swap.desktop.destination.height, swap.has_dirty, swap.dirty.x, swap.dirty.y,
-             swap.dirty.width, swap.dirty.height, memory_attribute(p.image.pixels), known ? "" : ": REFUSED");
+             swap.dirty.width, swap.dirty.height, known ? "" : ": REFUSED");
     if (!p.has_dirty) ++g_count.whole;
     const uint32_t id = swap.id;
     kpi_IOLockUnlock(c.lock);

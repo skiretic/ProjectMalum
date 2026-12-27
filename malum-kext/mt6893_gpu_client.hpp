@@ -2,6 +2,7 @@
 /* The accelerator that WindowServer draws through once the Mali-G77 runs: mt6893_gpu_client.cpp. */
 #include "g77_jm.hpp"
 #include "irq_kernel.hpp"
+#include "vma2_kpi.hpp"
 
 namespace malum::mt6893_gpu {
 
@@ -27,5 +28,23 @@ void report_load(uint64_t us, uint64_t pictures) noexcept;
 uint32_t clock_khz() noexcept;
 /* For the halt: takes no more jobs, and waits for those it has. False: some are still running. */
 bool drain_accelerator(uint32_t wait_ms) noexcept;
+
+/* The display driver's one job: a landscape picture, turned onto the upright panel (mt6893_turn.hpp). */
+struct TurnRequest {
+    IOSurface *surface; /* the picture; what the GPU drew of it before is waited for by the GPU itself */
+    uint64_t offset;    /* of the first pixel */
+    uint32_t pitch;
+    bool half;           /* RGBA half floats, else B, G, R, A bytes */
+    uint64_t panel, panel_bytes; /* physical memory that holds all panel buffers */
+    uint64_t panel_offset;       /* of the one to draw */
+    uint32_t panel_pitch;
+};
+/* Is there a GPU to do it? Not before the accelerator runs, not after it was given up, not with malum_display_gpu=0. */
+bool can_turn() noexcept;
+/* One at a time, from a thread that may sleep. True: the whole panel buffer is in memory. False: nobody knows what is in it.
+ * `handed_over`: when the CPU was done with it (now_usec()); after that it only waited. */
+bool turn(const TurnRequest &request, uint64_t &handed_over) noexcept;
+/* Now and then: gives surfaces back that were not shown for some seconds. */
+void turn_idle() noexcept;
 
 } // namespace malum::mt6893_gpu
