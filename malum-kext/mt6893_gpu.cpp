@@ -339,7 +339,10 @@ bool g_display = false;
 
 bool publish() noexcept {
     (void)g->env.locked([] { return g->gpu.unbind(0); });
-    return start_accelerator({&g->gpu, &g->env.kernel, g->env.interrupts, g->io.simulated, !g_display, poll_gpu},
+    uint32_t failures = 0;
+    if (!kpi_PE_parse_boot_argn("malum_gpu_failures", &failures, sizeof(failures))) failures = 0;
+    return start_accelerator({&g->gpu, &g->env.kernel, g->env.interrupts, g->io.simulated, g_display ? failures : 1u, !g_display,
+                              poll_gpu},
                              g->events.to);
 }
 

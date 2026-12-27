@@ -264,7 +264,10 @@ void Service::collect() {
 }
 void Service::finish(Work &w) {
     completed_++;
-    if (w.status != Done) failed_last_ = w.number;
+    if (w.status != Done) {
+        failed_last_ = w.number;
+        failed_++;
+    }
     for (u32 i = 0; i < w.count; i++) {
         const u32 handle = w.marks_reads ? w.handles[i] & ~MALUM_JOB_READS : w.handles[i];
         Buffer &b = buffers_[handle - 1];

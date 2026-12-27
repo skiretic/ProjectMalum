@@ -130,7 +130,7 @@ struct Accelerator {
     IOSurfaceRoot *surfaces = nullptr;
     u64 failure_told = 0;
     u32 resets_told = 0;
-    bool stopping = false;
+    bool stopping = false, given_up = false;
 
     explicit Accelerator(const ClientHardware &h) : hardware(h), service(*h.gpu, memory) {
         memory.spin = h.lock;
@@ -157,12 +157,10 @@ void worker(void *) noexcept {
             const u32 resets = g->hardware.gpu->resets();
             const bool stuck = g->hardware.gpu->stuck();
             g->memory.unlock_gpu();
-            bool trouble = false;
             if (resets != g->resets_told) {
                 klog("[MT6893-GPU] reset %u because of a hang%s\n", resets,
                      stuck ? ": the GPU did NOT react. Its memory is kept" : "");
                 g->resets_told = resets;
-                trouble = true;
             }
             if (g->service.work_to_collect()) {
                 g->service.collect();
@@ -175,15 +173,18 @@ void worker(void *) noexcept {
                 klog("[MT6893-GPU] job %llu FAILED: %s, status %#x, address %#llx\n", f.number,
                      malum_fail_name(f.reason), f.status, f.has_address ? f.address : 0u);
                 g->failure_told = last;
-                trouble = true;
             }
-            /* None of the test programs hangs the GPU or lets a job fail on purpose: nothing runs after the first one. */
-            if (trouble && g->hardware.tests_only && !g->stopping) {
-                g->stopping = true;
+            /* Test programs never hang the GPU or let a job fail on purpose: nothing runs after the first one. A display
+             * that has seen too many goes on with the CPU: the plug-in is told Offline from now on. */
+            const bool enough = (g->hardware.failures && g->service.failed() >= g->hardware.failures) ||
+                                (g->hardware.tests_only && resets);
+            if ((enough || stuck) && !g->given_up) {
+                g->given_up = true;
                 g->memory.lock_gpu();
                 const bool quiet = g->hardware.gpu->halt();
                 g->memory.unlock_gpu();
-                klog("[MT6893-GPU] tests STOPPED, the GPU is %s\n", quiet ? "reset and off" : "STILL RUNNING");
+                klog("[MT6893-GPU] %s, the GPU is %s\n", g->hardware.tests_only ? "tests STOPPED" : "GIVEN UP, the CPU draws",
+                     quiet ? "reset and off" : "STILL RUNNING");
                 g->service.collect();
                 kpi_IOLockWakeup(g->lock, g, false);
             }

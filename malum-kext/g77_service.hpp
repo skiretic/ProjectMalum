@@ -70,6 +70,7 @@ class Service : public Events {
     void collect();
     bool work_to_collect() const;
     bool busy() const { return completed_ < submitted_; }
+    u64 failed() const { return failed_; } // jobs since the start
 
     // Events, from Gpu's calls, so under the spin lock and also in the interrupt: they only take notes
     void job_finished(Slot slot, u32 number, void *cookie, u32 status) override;
@@ -111,7 +112,7 @@ class Service : public Events {
     u32 live_ = 0, lost_ = 0;
     Work work_[Depth] = {}; // work number n is in entry n % Depth
     u32 last_[Slots] = {}; // what submit() of the GPU returned: the slots do not wait for one another by themselves
-    u64 submitted_ = 0, completed_ = 0, failed_last_ = 0;
+    u64 submitted_ = 0, completed_ = 0, failed_last_ = 0, failed_ = 0;
     u64 fault_address_ = 0; // from here on: under the spin lock, as is Work's left and status
     bool fault_seen_ = false;
     Failure failures_[8] = {};
