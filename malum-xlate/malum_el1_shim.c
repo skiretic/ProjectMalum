@@ -486,6 +486,13 @@ static int shim_translate(arm_saved_state64_t *ss, uint64_t pc, struct shim_note
         return SHIM_HANDLED;
     }
 
+    /* MSR SSBS, #imm on a core without FEAT_SSBS. The Cortex-A76 has it and never traps here, so this is not a Tier 1
+     * rewrite. Speculative store bypass then stays as the firmware set it. */
+    if ((w & 0xfffffeffu) == 0xd503403fu) {
+        ss->pc = pc + 4ULL;
+        return SHIM_HANDLED;
+    }
+
     /* 3. FEAT_SHA3 and FEAT_SHA512 on the saved NEON context (el0_translate.h). SHA-512 goes on up to the end
      *    of the 4 KiB that kva is known to map. */
     if ((w & 0xff000000u) == 0xce000000u) {
