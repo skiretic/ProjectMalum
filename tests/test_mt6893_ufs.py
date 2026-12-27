@@ -39,7 +39,7 @@ class TestUfs(unittest.TestCase):
         marks = {(): b"[UFS] read-only build", ("--ufs-writes",): b"[UFS] build with writes"}
         for options, mark in marks.items():
             with tempfile.TemporaryDirectory() as td:
-                ro = mt.build(Path(td), None, ("-DMALUM_UFS_WRITES",) if options else ())[0]
+                ro = mt.build(Path(td), None, defines=("-DMALUM_UFS_WRITES",) if options else ())[0]
                 self.assertEqual([m in ro for m in marks.values()], [m == mark for m in marks.values()])
                 if options:
                     self.assertRaises(SystemExit, pack.check_ufs_build, ro)

@@ -163,7 +163,7 @@ def find_unexported(ref: bytes) -> dict[str, int]:
     return found
 
 
-def build(out: Path, kc_ref: Path | None, sim_wifi: bool = False,
+def build(out: Path, kc_ref: Path | None, *, sim_wifi: bool = False,
           defines: tuple[str, ...] = ()) -> tuple[bytes, bytes, bytes, dict[str, int]]:
     """Compile and link; without kc_ref against synthetic KPI addresses. Returns RO, RX, RW and the symbols."""
     here = Path(__file__).resolve().parent
@@ -292,8 +292,8 @@ def main(argv: list[str] | None = None) -> None:
     if not args.compile_only and not (args.kc_in and args.kc_out):
         ap.error("--kc-in and --kc-out are needed without --compile-only")
 
-    ro, rx, rw, syms = build(args.build_dir, None if args.synthetic_kpi else args.kc_ref, args.sim_wifi,
-                             ("-DMALUM_UFS_WRITES",) if args.ufs_writes else ())
+    ro, rx, rw, syms = build(args.build_dir, None if args.synthetic_kpi else args.kc_ref, sim_wifi=args.sim_wifi,
+                             defines=("-DMALUM_UFS_WRITES",) if args.ufs_writes else ())
     check_instructions(rx, args.ufs_writes)
     ro_span, rx_span, rw_span = (syms[f"_{n}_end"] - va for n, va in
                                  (("ro", KEXT_RO_VA), ("rx", KEXT_RX_VA), ("rw", RW_VA)))
