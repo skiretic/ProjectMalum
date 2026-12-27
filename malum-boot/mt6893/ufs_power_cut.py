@@ -46,7 +46,8 @@ def entries(log: Path) -> list[tuple[int, int, int, int]]:
 def cut(a: argparse.Namespace) -> None:
     log, rnd = entries(a.log), random.Random(a.seed)
     at = a.at if a.at is not None else rnd.randrange(1, len(log))
-    last = max((i for i in range(at) if log[i][0] & FLUSH), default=-1)
+    flushes = [-1, *(i for i in range(at) if log[i][0] & FLUSH)]
+    last = flushes[max(-1 - a.ignore_flushes, -len(flushes))]
     a.out.unlink(missing_ok=True)
     subprocess.run(["cp", "-c", str(a.base), str(a.out)], check=True)
     kept = lost = 0
@@ -83,6 +84,8 @@ def main() -> None:
         p.add_argument(name, type=Path)
     p.add_argument("--seed", type=int, required=True)
     p.add_argument("--at", type=int)
+    p.add_argument("--ignore-flushes", type=int, default=0, metavar="N",
+                   help="a device that did not do the last N flushes: the check that follows has to notice")
     a = ap.parse_args()
     a.run(a)
 
