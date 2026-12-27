@@ -83,6 +83,9 @@ class TestWifiNative(unittest.TestCase):
     _skywalk_exe: Path
     _sdio_exe: Path
     _link_exe: Path
+    _sim_exe: Path
+    _sim_checked_exe: Path
+    _mt6893_exe: Path
 
     @classmethod
     def setUpClass(cls) -> None:
@@ -130,12 +133,23 @@ class TestWifiNative(unittest.TestCase):
                     str(KEXT / "wifi_native_sae.cpp"),
                     str(KEXT / "wifi_native_sae_join.cpp"),
                     str(KEXT / "cyw43455_link.cpp"),
+                    str(KEXT / "wifi_radio_join.cpp"),
                     str(KEXT / "wifi_native_join_worker.cpp"),
                     str(KEXT / "wifi_native_wcl_join.cpp"),
                     str(KEXT / "wifi_native_wcl_scan.cpp"),
                 ],
             ),
         ]
+        simulation = [
+            str(TESTS / "wifi_sim_driver.cpp"),
+            *(str(KEXT / f"wifi_{name}.cpp") for name in (
+                "sim_ap", "sim_host", "sim_radio", "radio_join", "native_sae", "native_sae_join", "native_wpa2")),
+        ]
+        builds.append(("sim", simulation))
+        builds.append(("sim_checked", ["-g", "-fsanitize=address,undefined", "-fno-sanitize-recover=all", *simulation]))
+        # The MT6893's driver between the same code above it and a model of the chip below it.
+        builds.append(("mt6893", ["-g", "-fsanitize=address,undefined", "-fno-sanitize-recover=all",
+                                  str(TESTS / "mt6893_wifi_link_test.cpp"), *simulation[1:]]))
         for name, srcs in builds:
             exe = out / name
             proc = subprocess.run([*base, *srcs, "-o", str(exe)], capture_output=True, text=True, check=False)
@@ -157,6 +171,13 @@ class TestWifiNative(unittest.TestCase):
         proc = subprocess.run([str(self._link_exe)], capture_output=True, text=True, check=False)
         self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
         self.assertIn("PASS:", proc.stdout)
+
+    def test_simulated_radio(self) -> None:
+        for exe in (self._sim_exe, self._sim_checked_exe, self._mt6893_exe):
+            with self.subTest(exe.name):
+                proc = subprocess.run([str(exe)], capture_output=True, text=True, check=False)
+                self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+                self.assertIn("PASS:", proc.stdout)
 
     def test_skywalk_rx_tx_packets(self) -> None:
         proc = subprocess.run([str(self._skywalk_exe)], capture_output=True, text=True, check=False)
@@ -192,7 +213,7 @@ class TestWifiNative(unittest.TestCase):
             flags += ["--target=aarch64-none-elf", "-nostdinc++", "-mgeneral-regs-only"]
         snippet = (
             '#include "wifi_boot_firmware.hpp"\n'
-            '#include "wifi_io80211_26b131.hpp"\n'
+            '#include "wifi_io80211_26c91.hpp"\n'
             '#include "wifi_native_channels.hpp"\n'
             '#include "wifi_native_wpa2.hpp"\n'
             "uint32_t probe(const uint8_t *d, size_t n) {\n"

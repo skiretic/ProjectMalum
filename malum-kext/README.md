@@ -31,9 +31,10 @@ IOKit drivers for the Pi 5's BCM2712 and RP1 hardware. We build them as freestan
 | `pwrbtn_bcm2712.cpp/.hpp` | Power button, `MalumPi5PowerButton`. It's an `IOHIDEventService` built like the stock `AppleVirtualPlatformButtons` (from Pectin). An `IOTimerEventSource` on its own work loop samples the on-board/J2 button (gio bank 0 pin 20, active-low), debounces it (50 ms) and sends one Consumer/Power (`0x0C/0x30`) key event per edge, so loginwindow applies the Mac power-button policy. A button held at boot is never reported. Boot args: `pi5_pwrbtn=0/1/2` (off/on/observe), `pi5_pwrbtn_debounce_ms`, `pi5_pwrbtn_poll_ms`. The PMIC's long-press hard power-off doesn't use this pin. |
 | `shutdown_pi5.cpp/.hpp`, `quiesce_policy.hpp` | Shutdown quiesce. `build_malum_kext.py` makes the shim's `halt_all_cpus()` call it, after the filesystems are unmounted and while the drivers are still alive. Before PSCI powers off or resets, it stops RP1 Ethernet DMA (GEM THALT, then TX and RX off), halts both RP1 xHCIs and sends the NVMe a normal shutdown (CC.SHN). Off with `malum_quiesce=0`. |
 | `wifi_native.cpp/.hpp`, `wifi_native_*`, `wifi_sdio_*`, `cyw43455_*` | The macOS Wi-Fi menu, the default. A dead SDIO link or halted firmware restarts the chip up to three times in a row (`radio_policy.hpp`). Its own BCM2712 SDIO2 + DAT1 IRQ (`GIC SPI 274`), CYW43455 FullMAC firmware/CLM/NVRAM handed over in `/chosen/pi5-wifi-firmware`, `IO80211Controller`/`IO80211InfraProtocol`/`IOSkywalk` + WCL scan and join, and an in-driver IEEE 802.11i WPA2-PSK supplicant for the 4-way and group handshakes. The firmware stays out of the repo. |
+| `wifi_radio.hpp`, `wifi_radio_join.cpp`, `wifi_80211.hpp`, `wifi_abi.py` | The line between macOS's side of Wi-Fi (`wifi_native_*`) and a chip: `RadioDevice` and `RadioLink`. `cyw43455_radio.cpp` is the Pi 5's, `wifi_sim_*` a simulated one for tests. `wifi_abi.py` compares the parts of Apple's Wi-Fi code that the driver relies on with the examined ones and stops the build when the kernelcache differs. |
 | `apple_usb.cpp/.hpp`, `apple_usb_bridge.hpp`, `xhci_handoff.hpp`, `apple_usb_patches.py`, `apple_usb_dt.py` | Apple's USB stack, experimental (`--apple-usb`). Hands both RP1 xHCIs to Apple's `AppleUSBXHCIPCI` through the `vma2` virtual PCIe bridge: emulated config space, an INTx resolver, RP1 MSI-X edge interrupts (or a polled GIC pend), DWC3 host setup with a bounded handoff, RC_BAR4 DMA addressing, write-combined rings and non-coherent `IODMACommand` for data. A controller that doesn't come back from reset, lacks AC64 or has an out-of-range runtime block stays offline and its `AppleUSBXHCIPCI::start` returns false. The MSI-X interrupts and the handoff come from Pectin PR #19 (Cosmo). On hardware, full-speed HID works on the polled path so far. Details in [`docs/APPLE-USB-STACK.md`](../docs/APPLE-USB-STACK.md). |
 | `rp1_msi.cpp/.hpp`, `rp1_interrupts.hpp` | RP1 MSI-X to MIP0 router, shared by the 40-pin header and the Apple USB path: message window (RC_BAR7), MSI-X table, APBS trigger mode, MIP0 masks and the EL2 SPI relay, plus firmware-FDT checks for the MIP0 wiring and the two RP1 USB hosts. From Pectin PR #19 (Cosmo). |
-| `mt6893_entry.cpp`, `mt6893_nvram.cpp`, `mt6893_msdc.cpp`, `mt6893_msdc_proto.hpp`, `mt6893_write_window.hpp`, `mt6893_sd_power.cpp/.hpp`, `mt6893_sd_power_proto.hpp`, `mt6893_usb.cpp`, `mt6893_usb_dma.cpp`, `mt6893_usb_bounce.hpp`, `mt6893_usb_proto.hpp`, `mt6893_hid.cpp/.hpp`, `mt6893_pad.cpp`, `mt6893_pad_proto.hpp`, `mt6893_touch.cpp/.hpp`, `mt6893_touch_proto.hpp`, `mt6893_buttons.cpp`, `mt6893_orientation.hpp`, `mt6893_guide.cpp/.hpp`, `mt6893_guide_proto.hpp`, `build_mt6893_kext.py` | MediaTek MT6893 (Retroid Pocket 4 Pro), separate kext. microSD on MSDC1 as an `IOBlockStorageDevice`, read-only by default: 3.3 V High Speed, polled 36-bit descriptor DMA. The USB 2.0 port through Apple's own xHCI driver. The built-in gamepad as a mouse and a keyboard, the touchscreen, the volume keys. See [MT6893](#mt6893). |
+| `mt6893_entry.cpp`, `mt6893_nvram.cpp`, `mt6893_msdc.cpp`, `mt6893_msdc_proto.hpp`, `mt6893_write_window.hpp`, `mt6893_sd_power.cpp/.hpp`, `mt6893_sd_power_proto.hpp`, `mt6893_usb.cpp`, `mt6893_usb_dma.cpp`, `mt6893_ufs.cpp`, `mt6893_ufs_host.hpp`, `mt6893_ufs_kernel.hpp`, `mt6893_ufs_power.hpp`, `ufs_*.hpp`, `mt6893_usb_bounce.hpp`, `mt6893_usb_proto.hpp`, `mt6893_hid.cpp/.hpp`, `mt6893_pad.cpp`, `mt6893_pad_proto.hpp`, `mt6893_touch.cpp/.hpp`, `mt6893_touch_proto.hpp`, `mt6893_buttons.cpp`, `mt6893_orientation.hpp`, `mt6893_guide.cpp/.hpp`, `mt6893_guide_proto.hpp`, `build_mt6893_kext.py` | MediaTek MT6893 (Retroid Pocket 4 Pro), separate kext. microSD on MSDC1 as an `IOBlockStorageDevice`, read-only by default: 3.3 V High Speed, polled 36-bit descriptor DMA. The USB 2.0 port through Apple's own xHCI driver. The built-in gamepad as a mouse and a keyboard, the touchscreen, the volume keys. See [MT6893](#mt6893). |
 | `gen_vma2_kpi.py` / `vma2_kpi.hpp` | KPI linker generator. Pulls 391 XNU KPIs and 196 IOKit vtable slot offsets (AppleSMC, IOHIDEventService, IOUserClient, IOReporter, IORS232SerialStreamSync, IOAudioFamily and IO80211/IOSkywalk among them) straight out of your `vma2` kernelcache. |
 | `build_malum_kext.py` | Builds and injects the kext. Compiles with per-file `-O2`/`-Os`/`-Oz` + `-fno-unroll-loops`, links with `ld.lld` into FairPlayIOKit's RO (`256 KiB @ 0xfffffe0008d2c000`), RX2 (`188 KiB @ 0xfffffe0008d6c000`, Wi-Fi and Bluetooth code), add-on slot (`64 KiB @ 0xfffffe0008d9b000`, empty, `addon_slot.h`), RX (`444 KiB @ 0xfffffe0008db4000`) and RW (`24 KiB @ 0xfffffe000ad8e000`) regions and into the padding at the end of `__DATA` (RW2, `15 KiB @ 0xfffffe000ae20340`, zero-initialised data of the files in `FAR_BSS_SOURCES`), checks each region's bounds and that no other kext owns it and patches the `bsd_init` entry hook. Takes `--brk-test-ro`. |
 
@@ -166,14 +167,15 @@ macOS starts from a running Linux with kexec. Build on the output of `inject_el1
 ```sh
 python3 malum-kext/build_mt6893_kext.py --kc-ref build/work/vma2_arm64.img \
     --kc-in build/work/vma2_mt.img --kc-out build/work/vma2_mt_kext.img
-python3 -m unittest tests.test_mt6893_kext tests.test_mt6893_safety   # encodings, and the drivers against models
+python3 -m unittest tests.test_mt6893_kext tests.test_mt6893_safety tests.test_mt6893_ufs   # encodings, and the drivers against models
 ```
 
 `pack.py` adds the device tree node `/arm-io/mt6893-msdc1` for the handheld only. Without it, as in QEMU, the driver stays off and
 touches no register. The kext leaves the first 16 KiB of its RW region to the ring of `el1_only.py --trace`.
 
-The microSD driver works on the device, read-only: 4-bit High Speed at 45.5 MHz, about 16 MB/s. Checksums of ranges from the
-first to the last block match Linux's, and macOS finds the card's partitions. Writes have not been tried on the device.
+The microSD driver works on the device: 4-bit High Speed at 45.5 MHz (now 48), about 16 MB/s for reads and 11 MB/s for writes. Checksums of
+ranges from the first to the last block match Linux's, and macOS finds the card's partitions. The write test has passed twice, and Linux
+found nothing changed outside its window in the parts of the card that were compared. The nested disk has not been used on the device yet.
 
 macOS shares the card with Linux. It gets one partition of the card, of type `E6A24632-D35E-4B1C-AB80-D920F695FDF8`, which holds a complete
 disk of its own: a GPT and APFS containers, in 4096-byte blocks. The driver shows macOS this nested disk and nothing else, so whatever
@@ -186,8 +188,8 @@ state or the DMA cannot be stopped. `malum_sd_write` together with `malum_sd_pow
 A reset can therefore only lose or tear requests that had not completed.
 
 An orderly Linux shutdown, which kexec runs, switches off the card's supplies and stops its clocks. The driver
-disables the I2C5 interrupt in the GIC (`mt6893_i2c.cpp`) and sets up the MSDC1, I2C5 and AP DMA clock gates, the MSDC1 clock source (MAINPLL / 12), the MT6360's LDO3 (3.3 V) and
-LDO5 (on/off only), every MSDC1 register it depends on, and the card itself. It relies on Linux for MAINPLL, the I2C5 clock source
+disables the I2C5 interrupt in the GIC (`mt6893_i2c.cpp`) and sets up the MSDC1, I2C5 and AP DMA clock gates, the MSDC1 clock source (MSDCPLL / 2, as in Linux; the PLL is started if Linux has stopped it), the MT6360's LDO3 (3.3 V) and
+LDO5 (on/off only), every MSDC1 register it depends on, and the card itself. It relies on Linux for MAINPLL, MSDCPLL's multiplier, the I2C5 clock source
 and bus timing, the function, pulls and drive strength of GPIO51 to 56 and the I2C5 pins, and LDO5's voltage.
 
 ### Gamepad, touchscreen and volume keys
@@ -238,7 +240,8 @@ goes to the other buffer and cannot be seen; the RAM log still has it. In QEMU t
 
 ## Fan, temperature, battery and power off
 
-Host tests and QEMU only so far, not run on the device. `mt6893_safety.cpp` starts before everything else and
+Seen on the device, in one run: all sensors, the battery's readings, the fan's quiet start and the amplifiers switched off.
+Host tests and QEMU only: every stop, the power off itself and the fan at higher speeds. `mt6893_safety.cpp` starts before everything else and
 watches once a second, four times a second when it is hot. `mt6893_safety_policy.hpp` has the rules, without hardware:
 
 | What happens | What it does |
@@ -281,8 +284,56 @@ the hub has its own supply.
 
 Give `pack.py` the `usb.json` from the build directory with `--usb`, or USB stays off.
 
+The Wi-Fi driver has not run on the device yet, only against a model of the chip on the host. `--wifi` builds it into the kext and `malum_wifi=1` turns
+it on; the image needs `--radio-files`. It starts the radio from nothing, then scans and joins open, WPA2 and WPA3 networks with
+802.11n and ac, up to 80 MHz and two streams. Not there: 802.11ax, 160 MHz, LDPC, power saving, roaming, noise level, interrupts (it polls). Bluetooth has its start and its serial link (`mt6893_bluetooth.hpp`), but no connection to macOS's Bluetooth yet. Transmit
+power is limited to 16 dBm or less (`mt6893_wifi_country.hpp`).
+
+`--sim-wifi` builds macOS's side of the Pi 5's driver into the kext, with a radio that is made up
+(`wifi_sim_*`): open, WPA2, WPA3 and hidden networks, and some that fail on purpose. Their password is `malum-simulated`, and the host
+behind them, 10.77.0.1, answers ARP, ping and DHCP. `mt6893_wifi_mac.hpp` lists what the driver for the real radio has to do.
+
+The UFS driver (`ufs_core.hpp`, `mt6893_ufs.cpp`) has only run in QEMU so far, never on the device. There the full macOS 27.3.1 starts from a
+UFS disk and writes to it. It is off unless `malum_ufs=1`. The internal storage also holds the machine's firmware, so:
+
+- `build_mt6893_kext.py` builds it read-only: `ufs_guard.hpp` then lets nothing pass but reads, and no boot-arg changes that. Only
+  `--ufs-writes`, for QEMU, builds a driver that can write or start a link, and `pack.py` refuses to put it into a device image.
+  The rest of this list, and the cold start below, describe that build.
+- Without another argument macOS sees the whole data unit, read-only. `malum_ufs_read` and `malum_ufs_write` show it only the disk nested
+  in one partition, with the rules of the microSD driver above: same partition type, both GPTs valid and equal. No partition of
+  a stock device has this type, so writing cannot be turned on by a boot-arg alone.
+- `ufs_guard.hpp` is a list of what may be sent. It checks each request as it lies in memory for the controller, in the one
+  function that rings the doorbell. The only command that stores data is WRITE(10), to the one data unit and inside the
+  partition. Everything that is not on the list is refused: unmap, format, write buffer, mode select, descriptor and attribute writes, RPMB, boot
+  units, and every flag but fDeviceInit during a cold start.
+- The device has a write cache. If it, or the controller, is reset while written data has not been flushed, all later writes and
+  flushes fail, so that macOS cannot go on as if the data were safe.
+- The controller does not see the CPU's caches. Its lists are uncached. It reads and writes the caller's buffer directly if that consists
+  of whole cache lines, else a bounce buffer.
+
+On the device the driver continues on the link that Linux left (gear, lanes, clocks, PHY). A normal kexec does not leave one: Linux
+powers the device down and stops the clocks, the driver sees that and stays off. Linux has to be told to keep it, with a small
+module that calls `ufshcd_hold()` once, which ends clock gating, and removes the `shutdown` hook of the SCSI driver
+`ufs_device_wlun`. The loader then waits for Linux's last requests before it copies the kernel, and turns the controller off if one does
+not end. The read-only build cannot start the link, so a fatal error ends the disk: all requests fail from then on.
+
+With `--ufs-writes` and `malum_ufs_cold=1` the driver starts the MT6893's link itself (`mt6893_ufs_power.hpp`), when Linux left none
+and after a fatal error or a lost link. It opens the clocks, wakes the M-PHY, resets device and host, starts the link and changes to
+high-speed gear 4 with two lanes. If a gear does not work it tries again with half of it, down to the slow mode of the link's startup.
+Open requests are then sent again. If written data had not been flushed, it is lost, and all later writes fail. **This has only run
+against a model in the host tests, never on the device**, and `pack.py` refuses this build for a device image.
+
+At a halt or restart the driver takes no new requests, waits up to 4 seconds for the open ones, has the device store its write cache (only if
+macOS may write) and stops the lists.
+
+`pack.py --target qemu-ufs` is for QEMU's `-device ufs`. `malum-boot/mt6893/ufs_test_disk.py` makes a disk for it and checks that
+nothing outside macOS's partition changed, `ufs_power_cut.py` makes from a log of QEMU's writes the disk that a power cut would leave.
+
 | Boot-arg | Default | What it does |
 |---|---|---|
+| `malum_connsys` | off | Test of the radio subsystem as Linux leaves it over kexec. `1` reads its state, `2` also stops its DMA, `3` also asks the running Wi-Fi firmware what it can do, `4` also listens for networks. It never sends on the air. `5` switches it off and starts it from nothing, `malum_connsys_rounds` times (default 1), and listens. `6` does the same with Bluetooth and asks for its version; it sends nothing on the air. `5` and `6` need an image with `pack.py --radio-files DIR`: the device's own firmware and calibration data, which are not in this repository. |
+| `malum_connsys_rounds` | `1` | How often `malum_connsys=5` and `6` start the radio from nothing. |
+| `malum_wifi` | off | `1`: macOS's Wi-Fi interface with the device's radio. Not together with `malum_connsys`. |
 | `malum_safety` | — | Only with this argument in `pack.py --extra-args` is the safety layer in the image, also the loader's part of it, the fan. `1`: on. `0`: no watching, the fan stays at full speed, the amplifiers are still switched off. `2`: watch and control the fan, but only report what would switch the power off. |
 | `malum_fan_max` | `100` | Percent, 30 or more: the fan never runs faster, **not even when it is hot or a sensor fails**. For short tests; `pack.py --fan-max` sets it for the loader too. |
 | `malum_safety_c`, `malum_safety_mv` | `105`, `3450` | The chip's limit in C (70 to 110) and the battery's in mV (3350 to 3800). |
@@ -290,6 +341,7 @@ Give `pack.py` the `usb.json` from the build directory with `--usb`, or USB stay
 | `malum_usb` | on | `0` leaves the USB controller alone. `poll` raises its interrupt from a thread, `noplan` leaves out the schedule of interrupt endpoints, both for tests. |
 | `malum_pci` | `0` | `1`: the PCIe bridge is the machine's own, not the one emulated for USB. `pack.py --target qemu-disk` sets it. |
 | `malum_usb_keys` | `0` | `1` asks for key presses on the console 45 seconds after USB starts, for 70 seconds, and prints the first 80 changes of the input reports, so also what is typed. Without it they are only counted. |
+| `malum_wifi_sim` | `0` | Only in a kext built with `--sim-wifi`. `1` adds a Wi-Fi interface with a simulated radio, `2` also runs a test client that scans, joins and pings. |
 | `malum_sd` | `1` | `0` leaves the microSD slot alone. |
 | `malum_display` | `0` | MT6893: only `1` in `pack.py --extra-args` puts the display into the image: a 1334x750 framebuffer service and an accelerator for WindowServer, which needs `MalumCpuMetal.bundle`. |
 | `malum_display_stats` | `0` | MT6893: every so many seconds, print how many pictures and pixels were shown and what they cost. |
@@ -305,4 +357,13 @@ Give `pack.py` the `usb.json` from the build directory with `--usb`, or USB stay
 | `malum_sd_write_test` | — | A run number, `1` to `999999999`: **overwrites** parts of that partition with a pattern that contains the number, and reads them back. Only if its GPT name is `MALUM-SCRATCH`, and only with a number that is not on the card yet. |
 | `malum_sd_power` | `1` | `0` skips the power cycle of the card and all I2C traffic to the MT6360. The card must then be powered already. |
 | `malum_sd_check` | — | `LBA:COUNT,...` in decimal blocks: reads these ranges at the start and prints their CRC-32 (as Python's `zlib.crc32`) and the speed, then the disks found on the card. |
+| `malum_ufs` | `0` | `1` turns the UFS driver on. |
+| `malum_ufs_write` | — | The unique GUID of a partition of the UFS unit: macOS sees only the disk nested in it, and may write it. |
+| `malum_ufs_read` | — | The same disk, read-only. |
+| `malum_ufs_write_test` | — | As `malum_sd_write_test`, for the UFS unit: **overwrites** parts of a partition named `MALUM-SCRATCH`. |
+| `malum_ufs_check` | — | `LBA:COUNT,...` in blocks of 4096 bytes: reads these ranges at the start and prints their CRC-32 and the speed. |
+| `malum_ufs_bench` | — | MiB to read from the start of the unit at several sizes and queue depths, to compare speeds. Writes nothing. |
+| `malum_ufs_cold` | `0` | `1` lets a `--ufs-writes` build start the link itself. The read-only build says that it does not, and stays off. |
+| `malum_ufs_gear` | `4` | The highest gear for that, `0` stays in the slow mode. |
+| `malum_ufs_irq` | `1` | `0` polls. An interrupt that goes missing three times in a row has the same effect. |
 | `rd` | — | With `rd=md...` the card is registered only after the root is found, as is any card without an APFS partition. |

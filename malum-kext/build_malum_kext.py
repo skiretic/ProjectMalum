@@ -103,6 +103,8 @@ SOURCES = [
     "wifi_sdio_dat1.cpp",
     "cyw43455_firmware.cpp",
     "cyw43455_link.cpp",
+    "cyw43455_radio.cpp",
+    "wifi_radio_join.cpp",
     "wifi_native_wcl_scan.cpp",
     "wifi_native_scan_worker.cpp",
     "wifi_native_scan_events.cpp",
@@ -172,6 +174,8 @@ COMPACT_OPT_SOURCES: frozenset[str] = frozenset({
     "wifi_sdio_dat1.cpp",
     "cyw43455_firmware.cpp",
     "cyw43455_link.cpp",
+    "cyw43455_radio.cpp",
+    "wifi_radio_join.cpp",
     "wifi_native_wcl_scan.cpp",
     "wifi_native_scan_worker.cpp",
     "wifi_native_scan_events.cpp",
@@ -215,6 +219,8 @@ FAR_TEXT_SOURCES: tuple[str, ...] = (
     "wifi_sdio_dat1.cpp",
     "cyw43455_firmware.cpp",
     "cyw43455_link.cpp",
+    "cyw43455_radio.cpp",
+    "wifi_radio_join.cpp",
     "wifi_native_wcl_scan.cpp",
     "wifi_native_scan_worker.cpp",
     "wifi_native_scan_events.cpp",
@@ -229,11 +235,10 @@ FAR_TEXT_SOURCES: tuple[str, ...] = (
     "wifi_native.cpp",
 )
 
-# Zero-initialised data linked into RW2 instead of RW: the three largest users. Initialised data stays in RW.
+# Zero-initialised data linked into RW2 instead of RW: the two largest users. Initialised data stays in RW.
 FAR_BSS_SOURCES: tuple[str, ...] = (
     "display_bcm2712.cpp",
     "sdhci_bcm2712.cpp",
-    "v3d71_hw.cpp",
 )
 
 # name, address, size, kernelcache segment it must lie in, kext whose dead body it may cover (None: unowned)
@@ -408,14 +413,15 @@ def generate_linker_script(
     ro_va: int = KEXT_RO_VA,
     rx_va: int = KEXT_RX_VA,
     rw_va: int = KEXT_RW_VA,
+    far_sources: tuple[str, ...] = FAR_TEXT_SOURCES,
 ) -> str:
     """Generate the ld.lld linker script placing .rodata in RO (or in RX for --brk-test-ro)."""
-    far_text = " ".join(f"*/{Path(s).stem}.o" for s in FAR_TEXT_SOURCES)
+    far_text = " ".join(f"*/{Path(s).stem}.o" for s in far_sources) or "*/none.o"
     far_bss = " ".join(f"*/{Path(s).stem}.o" for s in FAR_BSS_SOURCES)
     rx2 = f"""
   . = {KEXT_RX2_VA:#x};
   .text_far : ALIGN(16) {{
-{chr(10).join(f"    */{Path(s).stem}.o(.text*)" for s in FAR_TEXT_SOURCES)}
+{chr(10).join(f"    */{Path(s).stem}.o(.text*)" for s in far_sources)}
   }}
   _rx2_end = .;
   ASSERT(_rx2_end <= malum_addon_slot, "RX2 runs into the add-on slot")

@@ -1,7 +1,7 @@
 #pragma once
 /* Packets from macOS waiting for the radio, and the priority they are sent with. */
 
-#include "cyw43455_scan.hpp"
+#include "wifi_80211.hpp"
 
 namespace malum::wifi_native {
 

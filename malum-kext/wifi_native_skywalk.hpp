@@ -1,16 +1,12 @@
 #pragma once
 /* Ported from Pectin (github.com/Cosmo/pectin, 60541f9) by Cosmo; used with permission. */
 
-#include "cyw43455_scan.hpp"
+#include "wifi_radio.hpp"
 
 struct IOSkywalkPacket;
 struct IOSkywalkPacketBufferPool;
 struct IOSkywalkRxCompletionQueue;
 struct IOSkywalkTxCompletionQueue;
-
-namespace malum::wifi_native {
-class ControlLink;
-}
 
 namespace malum::wifi_native::native {
 
@@ -29,7 +25,7 @@ bool deliver_skywalk_packets(::IOSkywalkPacketBufferPool &pool, ::IOSkywalkRxCom
 // it pending and leaves the queue untouched. Sent and Dropped both complete it.
 PacketTransmission transmit_skywalk_packet(::IOSkywalkTxCompletionQueue &queue, ::IOSkywalkPacket &packet,
                                            SendFrame send, void *context) noexcept;
-PacketTransmission transmit_skywalk_packet(ControlLink &radio, ::IOSkywalkTxCompletionQueue &queue,
+PacketTransmission transmit_skywalk_packet(RadioLink &radio, ::IOSkywalkTxCompletionQueue &queue,
                                            ::IOSkywalkPacket &packet) noexcept;
 
 } // namespace malum::wifi_native::native

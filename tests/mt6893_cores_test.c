@@ -37,7 +37,10 @@ int main(void) {
     sram[CLOCK_WANTED(0) / 4] = 15;
     sram[CLOCK_KHZ(0) / 4] = 1700000;
     CHECK(clock_state(at, 0) == (1700000ULL << 32 | 1u << 16 | 3u << 8 | 15u));
-    CHECK((clock_state(at, 1) >> 16 & 3) == 0 && (clock_state(at, 2) >> 16 & 3) == 2);
+    sram[CLOCK_POWER(2) / 4] = 0; /* the firmware has acted on the last message */
+    CHECK((clock_state(at, 1) >> 16 & 3) == POWER_OFF_ASKED && (clock_state(at, 2) >> 16 & 3) == POWER_SETTLED);
+    sram[CLOCK_POWER(2) / 4] = 1;
+    CHECK((clock_state(at, 2) >> 16 & 3) == POWER_ODD);
 
     sram[CLOCK_WANTED(0) / 4] = 16; /* not a row */
     CHECK(!clock_usable(at, 0) && clock_usable(at, 1));
@@ -54,8 +57,11 @@ int main(void) {
     CHECK(!clock_usable(at, 0));
 
     for (uint32_t core = 0; core < CORES_MAX; ++core) CHECK(core_cluster(core) == (core < 4 ? 0u : core < 7 ? 1u : 2u));
+    CHECK(CORES_PA + (CH_CLUSTERS + 1) * 8 <= (uint64_t)CORE_RECORD(CORES_PA, 0));
     CHECK((uint64_t)CORE_RECORD(CORES_PA, CORES_MAX) <= CORE_STACK_TOP(CORES_PA, 0) - 0x200);
-    CHECK(CORE_STACK_TOP(CORES_PA, CORES_MAX - 1) <= 0x200100000ULL && CR_SWITCHES * 8 < 0x100);
+    CHECK(CORE_STACK_TOP(CORES_PA, CORES_MAX - 1) <= 0x200100000ULL && CR_OFFSET * 8 < 0x100);
+    CHECK(same_time(0, 13, 13000000) && same_time(13, 0, 13000000) && !same_time(0, 14, 13000000));
+    CHECK(same_time(-5, 5, 13000000) && !same_time(INT64_MIN, 0, 13000000) && !same_time(INT64_MAX, -1, 13000000));
     puts("mt6893 cores: ok");
     return 0;
 }

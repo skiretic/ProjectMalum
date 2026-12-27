@@ -21,7 +21,9 @@ static void show_clocks(uint64_t sram, uint32_t clusters) {
         puts_(clock_usable(sram, c) ? ": row " : ": NOT USABLE, row "); hex(s >> 8 & 0xff);
         puts_(" wanted "); hex(s & 0xff); puts_(" kHz "); hex(s >> 32);
         puts_(" table "); hex(clock_read(sram, CLOCK_TABLE(c) + (s & 15) * 4));
-        puts_((s >> 16 & 3) == 1 ? " on\n" : (s >> 16 & 3) ? " UNKNOWN STATE\n" : " off\n");
+        const uint32_t power = s >> 16 & 3;
+        puts_(power == POWER_SETTLED ? " settled\n" : power == POWER_ON_ASKED ? " on asked\n" :
+              power == POWER_OFF_ASKED ? " off asked\n" : " UNKNOWN STATE\n");
     }
 }
 
@@ -66,6 +68,9 @@ void set_up_cores(uint64_t fdt, const struct cores_config *c, uint64_t freq) {
     head[CH_BOOT] = boot;
     volatile uint64_t *const r = CORE_RECORD(CORES_PA, boot);
     describe_core(r);
+    r[CR_OFFSET] = COUNTERS_UNREAD;
+    r[CR_OFFSET] = (uint64_t)counter_offset();
+    puts_("[loader] CNTPCT - CNTVCT: "); hex(r[CR_OFFSET]); puts_(" ticks\n");
     r[CR_KHZ] = measure_khz(freq);
     puts_("[loader] this core runs at "); hex(r[CR_KHZ]); puts_(" kHz\n");
     if (c->sram) {
@@ -73,7 +78,7 @@ void set_up_cores(uint64_t fdt, const struct cores_config *c, uint64_t freq) {
         const uint32_t cluster = core_cluster(boot);
         const uint64_t limit = mhz >> cluster * 16 & 0xffff;
         const uint32_t row = limit && clock_usable(c->sram, cluster) ? clock_row(c->sram, cluster, limit) : CLOCK_KEEP;
-        if (row != CLOCK_KEEP && clock_read(c->sram, CLOCK_POWER(cluster)) == CLOCK_ON) {
+        if (row != CLOCK_KEEP && (clock_state(c->sram, cluster) >> 16 & 3) == POWER_SETTLED) {
             clock_write(c->sram, CLOCK_WANTED(cluster), row);
             for (const uint64_t from = ticks(); ticks() - from < freq / 10;)
                 if (clock_read(c->sram, CLOCK_NOW(cluster)) == row) break;

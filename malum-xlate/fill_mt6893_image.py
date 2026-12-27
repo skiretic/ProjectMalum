@@ -15,6 +15,7 @@ import os
 import plistlib
 import re
 import shutil
+import signal
 import subprocess
 import sys
 import time
@@ -25,6 +26,7 @@ import build_nvme_image as nvme  # noqa: E402
 
 VOLUMES = ("system", "data", "preboot", "systemos", "appos")
 WRITABLE = ("system", "data", "preboot")
+STOP_SIGNALS = (signal.SIGINT, signal.SIGTERM, signal.SIGHUP)
 REPORT = "local.malum.report"
 # To the console, which the RAM log keeps: proof that launchd runs our job, then a sign of life and what is slow.
 REPORT_SCRIPT = """exec >/dev/console 2>&1
@@ -75,6 +77,27 @@ def unmount(at: Path) -> bool:
             return True
         time.sleep(2)
     return False
+
+
+def stop_once(number: int, _frame: object) -> None:
+    """Ctrl-C, kill or a closed window: end the writing part, unmount, and let nothing interrupt that."""
+    for n in STOP_SIGNALS:
+        signal.signal(n, signal.SIG_IGN)
+    sys.exit(128 + number)
+
+
+def run_group(cmd: list[str]) -> int:
+    """Run a command in a process group of its own, and end the whole group (ditto too) if this script is stopped."""
+    child = subprocess.Popen(cmd, start_new_session=True)
+    try:
+        return child.wait()
+    except BaseException:
+        try:
+            os.killpg(child.pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+        child.wait()
+        raise
 
 
 def copy(src: Path, dst: Path, rehearse: bool) -> None:
@@ -162,25 +185,31 @@ def main() -> None:
 
     if '"' in str(mounts):
         sys.exit("the mount directory's name must not contain a quote")
-    given = {}
+    given, images = {}, {}
     for name in VOLUMES:
-        given[name], _, image = (getattr(args, name) or "").partition("=")
-        require_from_image(given[name], image)
+        given[name], _, images[name] = (getattr(args, name) or "").partition("=")
+        require_from_image(given[name], images[name])
+        if os.path.ismount(at[name]):
+            sys.exit(f"{at[name]} is in use: something is mounted there")
     profile = f'(version 1)(allow default)(deny file-write*)(allow file-write* (subpath "{mounts}")(literal "/dev/null"))'
-    mounted = []
+    mounted: list[str] = []
+    for number in STOP_SIGNALS:
+        signal.signal(number, stop_once)
     try:
         for name in VOLUMES:
             at[name].mkdir(exist_ok=True)
             mounted.append(name)
             mount(given[name], at[name], name in WRITABLE, args.rehearse)
-        done = subprocess.run(["/usr/bin/sandbox-exec", "-p", profile, sys.executable, "-I", "-B", __file__, "--inside",
-                               "--mount-dir", str(mounts), *(["--rehearse"] if args.rehearse else [])], check=False)
+        for name in VOLUMES:  # again: a number could have passed to another disk between the first check and the mount
+            require_from_image(given[name], images[name])
+        code = run_group(["/usr/bin/sandbox-exec", "-p", profile, sys.executable, "-I", "-B", __file__, "--inside",
+                          "--mount-dir", str(mounts), *(["--rehearse"] if args.rehearse else [])])
     finally:
         os.sync()
         busy = [str(at[name]) for name in reversed(mounted) if not unmount(at[name])]
         if busy:
             print("STILL MOUNTED:", *busy, file=sys.stderr, flush=True)
-    if done.returncode:
+    if code:
         sys.exit("NOT filled. Start again with build_mt6893_image.py create")
     if busy:
         sys.exit("filled, but unmount the volumes named above before the next step")

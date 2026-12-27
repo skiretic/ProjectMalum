@@ -54,17 +54,23 @@ HIDDEN int64_t core_on(uint64_t mpidr, uint64_t entry) {
     return answer;
 }
 
-/* The clock firmware counts a cluster as off once Linux has stopped its last core, and Linux announces it again only
- * when a core of it runs. The same order here. Then ask for the row that is not above CH_MHZ. */
-static void start_clock(uint64_t sram, uint32_t cluster, uint64_t mhz) {
+/* Linux tells the clock firmware that a cluster is off once its last core has stopped, and that it is on when the first one
+ * runs again. The same here, in the same order: announce the cluster once, then ask for the row that is not above CH_MHZ. */
+static void start_clock(volatile uint64_t *head, uint32_t cluster, uint64_t mhz) {
+    const uint64_t sram = head[CH_CSRAM_PA];
     if (!mhz || !clock_usable(sram, cluster)) return;
     const uint32_t row = clock_row(sram, cluster, mhz);
     if (row == CLOCK_KEEP) return;
-    clock_write(sram, CLOCK_WANTED(cluster), row);
-    if (clock_read(sram, CLOCK_POWER(cluster)) != CLOCK_ON) clock_write(sram, CLOCK_POWER(cluster), CLOCK_ON);
     uint64_t freq;
     __asm__ volatile("mrs %0, cntfrq_el0" : "=r"(freq));
-    for (const uint64_t from = ticks(); ticks() - from < freq / 20;)   /* 50 ms */
+    if (!(head[CH_CLUSTERS] >> cluster & 1)) {
+        head[CH_CLUSTERS] |= 1UL << cluster;
+        clock_write(sram, CLOCK_POWER(cluster), CLOCK_ON);
+        for (const uint64_t from = ticks(); ticks() - from < freq / 50;)    /* 20 ms */
+            if (!clock_read(sram, CLOCK_POWER(cluster))) break;
+    }
+    clock_write(sram, CLOCK_WANTED(cluster), row);
+    for (const uint64_t from = ticks(); ticks() - from < freq / 20;)        /* 50 ms */
         if (clock_read(sram, CLOCK_NOW(cluster)) == row) break;
 }
 
@@ -75,6 +81,13 @@ HIDDEN void core_main(uint32_t core, uint64_t sctlr) {
     r[CR_STAGE] = CORE_ARRIVED;
     describe_core(r);
     r[CR_SCTLR] = sctlr;
+    r[CR_OFFSET] = COUNTERS_UNREAD;
+    __asm__ volatile("dsb sy");
+    r[CR_OFFSET] = (uint64_t)counter_offset();
+    if (!same_time((int64_t)r[CR_OFFSET], (int64_t)CORE_RECORD(CORES_PA, head[CH_BOOT])[CR_OFFSET], r[CR_FREQ])) {
+        r[CR_STAGE] = CORE_REFUSED;                     /* the kernel panics after a second: this core did not come */
+        for (;;) __asm__ volatile("dsb sy\n wfi");
+    }
     if (head[CH_GICR_PA]) {                             /* Linux's private interrupts: off, and forgotten */
         volatile uint32_t *const sgi = (volatile uint32_t *)(head[CH_GICR_PA] + core * 0x20000UL + 0x10000UL);
         r[CR_GIC] = (uint64_t)sgi[0x100 / 4] << 32 | sgi[0x200 / 4];
@@ -89,7 +102,7 @@ HIDDEN void core_main(uint32_t core, uint64_t sctlr) {
     r[CR_STAGE] = CORE_MEASURED;
     if (head[CH_CSRAM_PA]) {
         const uint32_t cluster = core_cluster(core);
-        if (cluster) start_clock(head[CH_CSRAM_PA], cluster, head[CH_MHZ] >> cluster * 16 & 0xffff);
+        if (cluster) start_clock(head, cluster, head[CH_MHZ] >> cluster * 16 & 0xffff);
         r[CR_CLOCK] = clock_state(head[CH_CSRAM_PA], cluster);
     }
     r[CR_STAGE] = CORE_CLOCKED;

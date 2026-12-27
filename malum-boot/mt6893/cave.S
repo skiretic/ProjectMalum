@@ -26,7 +26,7 @@ el1_hvc:
     movz    w1, #0xc400, lsl #16
     movk    w1, #3
     eor     w1, w1, w0
-    cbz     w1, 6f                      /* CPU_ON: secondary.c */
+    cbz     w1, hvc_core_on             /* secondary.c */
     mov     x0, #-1                     /* not supported */
     b       4f
 1:  mov     x0, #0
@@ -34,7 +34,13 @@ el1_hvc:
 2:  mov     w0, #1
     movk    w0, #1, lsl #16
     b       4f
-3:  smc     #0
+3:  mrs     x1, id_aa64pfr0_el1         /* no EL3: QEMU, which answers PSCI by HVC */
+    ubfx    x1, x1, #12, #4
+    cbz     x1, hvc_firmware
+    smc     #0
+    b       4f
+hvc_firmware:
+    hvc     #0
 4:  ldr     x1, [sp, #8]
     ret
     .macro  call_c routine, arg0        /* with the caller's x1 to x17 and flags kept, and its x1 to x3 as arguments */
@@ -68,7 +74,8 @@ el1_hvc:
 5:  call_c  shim_message, "and w0, w0, #0xffff"
     mov     x0, #-1
     ret
-6:  call_c  core_on, "ldp x0, x1, [sp, #16]"        /* target, entry */
+hvc_core_on:
+    call_c  core_on, "ldp x0, x1, [sp, #16]"        /* target, entry */
     ret
 
 /* A new core, from the firmware: EL1, MMU and caches off, at the physical address. */

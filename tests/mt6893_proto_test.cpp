@@ -53,6 +53,8 @@ static int test_clock() {
     /* Linux's DDR50 setting (mode 2, divider 0) and the HS400 bit go, the other bits stay. */
     CHECK(cfg_with_div(0x00600093u, 114u) == 0x00007293u);
     CHECK(malum::mt6893_sd::pll_hz(84u << 14) == 2184000000ULL);
+    CHECK(malum::mt6893_sd::pll_hz((2u << 24) | 0xEC4ECu) == 383999877ULL ||
+          malum::mt6893_sd::pll_hz((2u << 24) | 0xEC4ECu) == 383999878ULL);
     CHECK(malum::mt6893_sd::pll_hz((84u << 14) | (1u << 24) | (1u << 31)) == 1092000000ULL);
     return 0;
 }
