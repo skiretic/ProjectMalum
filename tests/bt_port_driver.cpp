@@ -7,6 +7,7 @@
 #include <string>
 #include <vector>
 
+#include "bt_link_stats.hpp"
 #include "bt_packets.hpp"
 #include "bt_sim_controller.hpp"
 
@@ -101,6 +102,70 @@ void test_vendor() {
     CHECK(vendor_answer(other, out) == sizeof(unknown) && !std::memcmp(out, unknown, sizeof(unknown)));
 }
 
+void test_stats() {
+    LinkStats s{};
+    const auto got = [&](Bytes p, uint64_t now) { s.got(p.data(), static_cast<uint32_t>(p.size()), now); };
+    got({4, 0x0e, 11, 1, 5, 0x10, 0, 0xfd, 3, 64, 8, 0, 8, 0}, 1);
+    CHECK(s.buffers == 8 && s.buffer_bytes == 1021);
+    got({4, 3, 11, 0, 0x32, 0, 1, 2, 3, 4, 5, 6, 1, 0}, 1);
+    got({4, 3, 11, 4, 0x32, 0, 1, 2, 3, 4, 5, 6, 1, 0}, 1); // Failed: no link.
+    got({4, 3, 11, 0, 0x33, 0, 1, 2, 3, 4, 5, 6, 0, 0}, 1); // Voice: another kind of link.
+    CHECK(s.links == 1);
+    const Bytes data{2, 0x32, 0x20, 1, 2};
+    for (uint64_t t : {1000u, 11000u, 41000u})
+        s.sent(data.data(), t);
+    CHECK(s.sent_packets == 3 && s.sent_bytes == 3 * 513 && s.in_flight == 3 && s.longest_gap == 30000);
+    got({4, 0x13, 5, 1, 0x32, 0, 2, 0}, 51000);
+    CHECK(s.in_flight == 1 && s.taken_packets == 2 && s.longest_wait == 50000 && s.most_in_flight == 3);
+    got({4, 0x13, 5, 1, 0x32, 0, 9, 0}, 52000); // More than there were.
+    CHECK(s.in_flight == 0 && s.longest_wait == 50000);
+    got({4, 0x13, 5, 200, 0x32, 0, 1, 0}, 52000); // Lies about its length.
+    got({4, 0x13, 0}, 52000);
+    s.sent(data.data(), 5000000); // After a pause, which is no gap.
+    CHECK(s.longest_gap == 30000 && s.in_flight == 1);
+    got({4, 5, 4, 0, 0x32, 0, 8}, 5000001);
+    CHECK(s.links == 0 && s.ended == 1 && s.last_reason == 8 && s.in_flight == 0);
+    s.reported();
+    CHECK(!s.longest_wait && !s.longest_gap && s.sent_packets == 4);
+
+    RestartLimit limit{};
+    limit.up(0);
+    CHECK(limit.again(1000) && limit.again(2000) && limit.again(3000) && !limit.again(4000));
+    limit = {};
+    for (uint64_t t = 0; t < 10; ++t) { // One that works for a while in between may die often.
+        limit.up(t * 100000000);
+        CHECK(limit.again(t * 100000000 + 60000000));
+    }
+}
+
+void test_settled() {
+    uint8_t out[kSettledBytes];
+    const auto settled = [&](Bytes e) { return settle_refusal(e.data(), static_cast<uint32_t>(e.size()), out); };
+    for (const uint8_t low : {0x5b, 0x2c, 0x3c}) { // As the device sent them, and in the other form.
+        CHECK(settled({4, 0x0f, 4, 1, 5, low, 0x0c}) && !std::memcmp(out, Bytes({4, 0x0e, 4, 5, low, 0x0c, 0}).data(), 7));
+        CHECK(settled({4, 0x0e, 4, 3, low, 0x0c, 1}) && !std::memcmp(out, Bytes({4, 0x0e, 4, 3, low, 0x0c, 0}).data(), 7));
+    }
+    CHECK(!settled({4, 0x0f, 4, 1, 1, 0x56, 0x0c}) && !settled({4, 0x0f, 4, 0x0c, 1, 0x5b, 0x0c}));
+    CHECK(!settled({4, 0x0e, 4, 1, 0x5b, 0x0c, 0}) && !settled({4, 0x0f, 4, 1, 1, 0x5b, 0x04}) && !settled({4, 0x0f, 0}));
+    CHECK(!settled({2, 0x0f, 4, 1, 1, 0x5b, 0x0c}));
+    Host host;
+    CHECK(host.start());
+    const auto refusal = host.ask(0x0c5b, {0});
+    CHECK(refusal.size() == 1 && settled(refusal[0]));
+    // Read Local Supported Commands: three more, and nothing else is changed.
+    const auto answer = host.ask(0x1002);
+    uint8_t list[kCommandListBytes];
+    CHECK(answer.size() == 1 && answer[0].size() == kCommandListBytes);
+    CHECK(name_settings(answer[0].data(), kCommandListBytes, list));
+    Bytes wanted = answer[0];
+    CHECK(!(wanted[7 + 10] & 2) && !(wanted[7 + 11] & 0x40) && !(wanted[7 + 18] & 8));
+    wanted[7 + 10] |= 2, wanted[7 + 11] |= 0x40, wanted[7 + 18] |= 8;
+    CHECK(!std::memcmp(list, wanted.data(), kCommandListBytes));
+    Bytes failed = answer[0];
+    failed[6] = 1;
+    CHECK(!name_settings(failed.data(), kCommandListBytes, list) && !name_settings(answer[0].data(), 70, list));
+}
+
 void test_commands() {
     Host host;
     const uint8_t reset[]{1, 3, 0x0c, 0};
@@ -111,6 +176,11 @@ void test_commands() {
     CHECK(host.values(0x1009) == Bytes(sim::kOwnAddress, sim::kOwnAddress + 6));
     CHECK(host.values(0x1005) == Bytes({0xfd, 3, 64, 8, 0, 8, 0}) &&
           host.values(0x2002) == Bytes({251, 0, 8}));
+    Host newer({0, false, false, nullptr, true});
+    CHECK(newer.start() && newer.values(0x2003) == Bytes({0xfd, 0x7d, 1, 0xfc, 0, 0, 0, 0}));
+    CHECK(newer.values(0x2060) == Bytes({251, 0, 8, 0, 0, 0}) && newer.values(0x203a) == Bytes({251, 0}));
+    CHECK(newer.ask(0x2042, {0, 0, 0, 0, 0, 0})[0][6] == 0 && host.ask(0x2060)[0][6] == 1);
+    CHECK(host.start());
     Bytes name(248);
     std::memcpy(name.data(), "malum", 5);
     CHECK(host.values(0x0c13, name).empty() && host.values(0x0c14) == name);
@@ -579,15 +649,15 @@ void test_wrong_pairing_and_bad_data() {
 }
 
 void test_faults() {
-    Host dies({3000000, false, false, nullptr});
+    Host dies({3000000, false, false, nullptr, false});
     CHECK(dies.start() && dies.pass(1000000) && !dies.pass(3000000));
     const uint8_t reset[]{1, 3, 0x0c, 0};
     CHECK(!dies.radio.send(reset, 4) && !dies.radio.service());
     dies.radio.stop();
     CHECK(dies.start() && dies.values(0x0c03).empty() && dies.pass(9000000) && dies.radio.starts() == 2);
-    Host never({0, true, false, nullptr});
+    Host never({0, true, false, nullptr, false});
     CHECK(!never.start());
-    Host stays({3000000, false, true, nullptr});
+    Host stays({3000000, false, true, nullptr, false});
     CHECK(stays.start() && !stays.pass(4000000));
     stays.radio.stop();
     CHECK(!stays.start());
@@ -607,6 +677,8 @@ void test_faults() {
 int main() {
     test_packets();
     test_vendor();
+    test_stats();
+    test_settled();
     test_commands();
     test_inquiry();
     test_low_energy();

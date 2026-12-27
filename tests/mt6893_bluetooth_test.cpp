@@ -393,6 +393,8 @@ struct SharedPower {
     Power<BtChip> &power() { return m.power; }
     void lock() { if (held++) m.chip.wrong("lock taken twice", 0); }
     void unlock() { --held; }
+    int turns = 0;
+    void wait_for_turn() { if (held) m.chip.wrong("waits with the lock", 0); ++turns; }
     bool prepare() { return held == 1 && (clean = clean || switch_off_linux(m.chip, m.power)); }
 };
 static int device() {
@@ -410,6 +412,7 @@ static int device() {
         radio.stop();
         CHECK(m.chip.all_off() && !radio.service() && !radio.send(ask.data(), 4));
     }
+    CHECK(shared.turns == 3);
     /* One look does not hand on more than the port has room for. */
     CHECK(radio.start(events));
     for (int i = 0; i < 40; ++i) m.chip.say([] { Buffer b(1029, 7); b[0] = 2, b[3] = 0, b[4] = 4; return b; }());
@@ -421,6 +424,13 @@ static int device() {
         for (const Buffer &b : m.got) bytes += b.size();
         most = std::max(most, bytes), packets += m.got.size();
     }
+    /* The firmware's own messages stay here, and what looks a little like them does not. */
+    m.got.clear();
+    for (const Buffer &b : {Buffer{4, 0xE4, 1, 0}, Buffer{4, 0xFF, 2, 1, 2}, Buffer{2, 0xFF, 5, 1, 0, 9}, Buffer{2, 0xFE, 5, 1, 0, 9}, Buffer{2, 0x6F, 0xFC, 1, 0, 9},
+                            Buffer{2, 0xFF, 0x25, 1, 0, 9}, Buffer{4, 0x0F, 4, 0, 1, 5, 4}})
+        m.chip.say([&] { return b; }());
+    for (int i = 0; i < 20; ++i) CHECK(radio.service());
+    CHECK(m.got.size() == 2 && m.got[0][2] == 0x25 && m.got[1][1] == 0x0F);
     CHECK(packets == 40 && most > 2000 && most <= malum::bt::kMaxServiceBytes);
     /* The end: the DMA stops, the clock that the worker may be using goes on, and nothing starts again. */
     CHECK(radio.quiesce() && !(m.chip.regs[kReceiveDma + 8] & 1) && !(m.chip.regs[kSendDma + 8] & 1) && m.chip.link_clocked());

@@ -1,5 +1,7 @@
 #include "bt_hci_port.hpp"
 
+#include "bt_hci.hpp"
+#include "bt_link_stats.hpp"
 #include "bt_packets.hpp"
 #include "bt_serial_port.hpp"
 #include "malum_platform.hpp"
@@ -10,6 +12,7 @@ namespace malum::bt {
 namespace {
 
 constexpr uint32_t kSeen = 48u;
+constexpr uint64_t kReportUs = 30000000u;
 
 struct HciPort : SerialPort {
     HciRadio *radio;
@@ -32,6 +35,11 @@ struct HciPort : SerialPort {
     uint64_t packets_in, packets_out;
     uint16_t seen[kSeen]; // Vendor commands answered here, each logged once.
     uint32_t seen_count;
+    LinkStats stats;
+    LinkJournal journal;
+    RestartLimit limit;
+    uint32_t refused_said;
+    uint64_t reported_us, reported_packets, last_pass_us, longest_pass_us;
 };
 
 void wake(HciPort *s) noexcept {
@@ -74,6 +82,11 @@ void on_packet(void *context, const uint8_t *packet, uint32_t bytes) noexcept {
         return;
     }
     ++s->packets_in;
+    s->stats.got(packet, bytes, now_usec());
+    s->journal.note(packet, bytes);
+    uint8_t settled[kSettledBytes], list[kCommandListBytes];
+    if (settle_refusal(packet, bytes, settled)) packet = settled; // The log names the refusal once.
+    if (name_settings(packet, bytes, list)) packet = list;
     kpi_IOLockLock(s->lock);
     if (!give(s, packet, bytes)) ++s->dropped;
     kpi_IOLockUnlock(s->lock);
@@ -82,7 +95,10 @@ void on_packet(void *context, const uint8_t *packet, uint32_t bytes) noexcept {
 bool start_radio(HciPort *s) noexcept {
     const RadioEvents events{s, on_packet, [](void *context) { wake(static_cast<HciPort *>(context)); }};
     for (unsigned attempt = 1; attempt <= 2; ++attempt) {
-        if (s->radio->start(events)) return s->running = true;
+        if (s->radio->start(events)) {
+            s->limit.up(now_usec());
+            return s->running = true;
+        }
         klog("[MALUM-BT] the controller does not start (attempt %u of 2)\n", attempt);
     }
     return s->running = false;
@@ -107,6 +123,10 @@ bool restart_radio(HciPort *s) noexcept {
     ++s->restarts;
     s->radio->stop();
     s->running = false;
+    if (!s->limit.again(now_usec())) {
+        klog("[MALUM-BT] the controller died %u times in a row\n", s->limit.in_a_row);
+        return false;
+    }
     return start_radio(s);
 }
 
@@ -175,12 +195,38 @@ bool send_packets(HciPort *s) noexcept {
             note_vendor(s, s->held);
         } else {
             if (!s->radio->send(s->held, s->held_bytes)) break;
+            s->stats.sent(s->held, now_usec());
             s->held_bytes = 0;
             ++s->packets_out;
         }
         moved = true;
     }
     return moved;
+}
+
+/* Twice a minute while there is data, for whoever looks for the reason of a drop-out: `most` near `buffers` with a long
+ * wait is the chip or the air, a long gap with free buffers is macOS, a long pass is this thread that did not run. */
+void report(HciPort *s, uint64_t now) noexcept {
+    for (; s->refused_said < s->journal.used; ++s->refused_said) {
+        const auto &r = s->journal.refused[s->refused_said];
+        if (r.opcode < 0xfc00u)
+            klog("[MALUM-BT] the controller refused command %04x, status %#x\n", r.opcode, r.status);
+    }
+    if (now - s->reported_us < kReportUs) return;
+    LinkStats &t = s->stats;
+    const uint64_t packets = t.sent_packets + t.got_packets + t.ended;
+    if (packets != s->reported_packets) {
+        klog("[MALUM-BT] data out %llu packets, %llu bytes, taken %llu; in %llu, %llu bytes; buffers %u of %u bytes, most "
+             "used %u; longest ms: wait %u, gap %u, pass %u; links %u, ended %u (last reason %#x); %u lost, %u restarts\n",
+             t.sent_packets, t.sent_bytes, t.taken_packets, t.got_packets, t.got_bytes, t.buffers, t.buffer_bytes,
+             t.most_in_flight, static_cast<uint32_t>(t.longest_wait / 1000u),
+             static_cast<uint32_t>(t.longest_gap / 1000u), static_cast<uint32_t>(s->longest_pass_us / 1000u), t.links,
+             t.ended, t.last_reason, s->dropped, s->restarts);
+    }
+    s->reported_packets = packets;
+    s->reported_us = now;
+    s->longest_pass_us = 0;
+    t.reported();
 }
 
 // The controller is off for good. An open that fails again and again is no way out: bluetoothd would try several times
@@ -234,6 +280,11 @@ void worker(void *arg) {
             wait(s, 1000000u);
             continue;
         }
+        const uint64_t pass = now_usec();
+        if (pass - last_traffic < 100000u && pass - s->last_pass_us > s->longest_pass_us)
+            s->longest_pass_us = pass - s->last_pass_us;
+        s->last_pass_us = pass;
+        report(s, pass);
         const uint64_t before = s->packets_in;
         bool moved = send_packets(s);
         if (room && !s->radio->service()) {

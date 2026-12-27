@@ -23,6 +23,7 @@ struct Faults {
     bool never_starts;
     bool stays_dead;       // After dies_after_us.
     void (*start_delay)(); // Or null.
+    bool newer; // The version and Low Energy features of the MT6635: macOS then starts with newer commands.
 };
 
 class Controller final : public HciRadio {

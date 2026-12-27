@@ -12,5 +12,7 @@ bool register_wifi(mt6893_connsys::KernelBus &bus, mt6893_connsys::Power<mt6893_
 
 /* The end of macOS: the radio's DMA stops. False if it does not. */
 bool quiesce_wifi() noexcept;
+/* The first start is over, well or not. */
+bool wifi_tried() noexcept;
 
 } // namespace malum::mt6893_wifi
