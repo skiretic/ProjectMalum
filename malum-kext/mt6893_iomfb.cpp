@@ -25,7 +25,8 @@ using disp::kWidth;
 constexpr uint32_t kClientState = (kpi::kSizeIOUserClient + 15u) & ~15u; /* ours, behind Apple's object */
 constexpr uint32_t kGammaBytes = 0xC0Cu;
 constexpr uint32_t kPointsPerInch = 100u; /* see publish_attributes() */
-constexpr char kClientName[] = "MalumMt6893FramebufferUserClient";
+/* WindowServer's sandbox lets it open clients whose class starts with this. */
+constexpr char kClientName[] = "IOMobileFramebufferMt6893UserClient";
 constexpr char kName[] = "MalumMt6893Framebuffer"; /* malum-metal/plugin/surfaces.inc looks for it */
 constexpr disp::SwapLayout kSwapLayout{kpi::kSwapRecordBytes, kpi::kSwapId,       kpi::kSwapSurfaces,
                                        kpi::kSwapSources,     kpi::kSwapDestinations, kpi::kSwapUpdates,

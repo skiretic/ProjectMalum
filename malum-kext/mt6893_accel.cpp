@@ -13,6 +13,7 @@ namespace {
 constexpr uint32_t kNodeBytes = kpi::kSizeIOService, kClientBytes = kpi::kSizeIOUserClient;
 constexpr uint32_t kServiceBytes = kpi::kSizeIOGPU > kpi::kSizeIOAccelerator ? kpi::kSizeIOGPU : kpi::kSizeIOAccelerator;
 constexpr char kPlugin[] = "MalumCpuMetal";
+constexpr char kClientName[] = "IOAccelMt6893UserClient"; /* sandboxes allow clients by the prefix IOAccel */
 
 v3d_svc::ServiceClass<kNodeBytes> g_node{};
 v3d_svc::ServiceClass<kServiceBytes> g_service{};
@@ -93,7 +94,7 @@ IOService *publish() noexcept {
     void *module = kpi_OSMetaClass_preModLoad("com.apple.driver.FairPlayIOKit");
     const bool ok =
         g_node.type.init("MalumMt6893SGXNode", &kpi_gMetaClass_IOService, kNodeBytes, no_alloc) &&
-        g_clients.type.init("MalumMt6893AcceleratorClient", &kpi_gMetaClass_IOUserClient, kClientBytes, no_alloc) &&
+        g_clients.type.init(kClientName, &kpi_gMetaClass_IOUserClient, kClientBytes, no_alloc) &&
         g_service.type.init("MalumMt6893Accelerator", &kpi_gMetaClass_IOGPU, kServiceBytes, no_alloc);
     if (module) kpi_OSMetaClass_postModLoad(module);
     if (!ok || !g_node.prepare(kpi_vtable_IOService, kpi::kVtableSlotsIOService, [](uint64_t *v) {
@@ -129,7 +130,7 @@ IOService *publish() noexcept {
         const char *key, *value;
     } texts[] = {{"IOClass", "MalumMt6893Accelerator"},
                  {"IOMatchCategory", "IOAccelerator"},
-                 {"IOUserClientClass", "MalumMt6893AcceleratorClient"},
+                 {"IOUserClientClass", kClientName},
                  {"MetalPluginName", kPlugin},
                  {"MetalPluginClassName", "MalumV3DMTLDevice"},
                  {"model", "Software Metal (CPU)"}};
