@@ -644,6 +644,7 @@ static void without_linux() {
         model::reset_cold();
         model::hand_over_fuses(40u, damage);
         CHECK(!model::run(60u) && model::duty() == 255u && logged(why) && !safety::g.cold);
+        CHECK(safety::g.amplifiers_done && logged("second charger: off")); /* their buses work all the same */
     }
     model::reset_cold();
     model::hand_over_fuses(40u);
@@ -662,6 +663,7 @@ static void without_linux() {
     model::hand_over_fuses(50u);
     model::hand_over(40u, 47000, 42000);
     CHECK(!model::run(120u) && model::duty() == 77u && logged("Linux's record is there") && model::reg(page + 16u) == 0u);
+    CHECK(!logged("I2C3 set up")); /* the buses, too */
 }
 
 static void faults() {
