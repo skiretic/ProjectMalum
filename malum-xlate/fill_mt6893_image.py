@@ -17,6 +17,7 @@ import re
 import shutil
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -65,6 +66,15 @@ def mount(device: str, at: Path, writable: bool, rehearse: bool) -> None:
     print(line, flush=True)
     if writable == ("read-only" in line) or rehearse != ("noowners" in line):
         sys.exit(f"{device} is not mounted as asked")
+
+
+def unmount(at: Path) -> bool:
+    """Right after the writes a volume can be busy for some seconds, so try for a minute."""
+    for _ in range(30):
+        if not os.path.ismount(at) or subprocess.run(["/sbin/umount", str(at)], check=False).returncode == 0:
+            return True
+        time.sleep(2)
+    return False
 
 
 def copy(src: Path, dst: Path, rehearse: bool) -> None:
@@ -167,11 +177,13 @@ def main() -> None:
                                "--mount-dir", str(mounts), *(["--rehearse"] if args.rehearse else [])], check=False)
     finally:
         os.sync()
-        for name in reversed(mounted):
-            if os.path.ismount(at[name]):
-                subprocess.run(["/sbin/umount", str(at[name])], check=True)
+        busy = [str(at[name]) for name in reversed(mounted) if not unmount(at[name])]
+        if busy:
+            print("STILL MOUNTED:", *busy, file=sys.stderr, flush=True)
     if done.returncode:
         sys.exit("NOT filled. Start again with build_mt6893_image.py create")
+    if busy:
+        sys.exit("filled, but unmount the volumes named above before the next step")
     print("filled. Next: build_mt6893_image.py detach, then check")
 
 

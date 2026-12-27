@@ -102,6 +102,14 @@ class TestDevices(unittest.TestCase):
                     with self.assertRaises(SystemExit):
                         fill.require_from_image("/dev/disk9s1", path)
 
+    def test_unmount_retries_and_gives_up(self) -> None:
+        busy, done = mock.Mock(returncode=1), mock.Mock(returncode=0)
+        for answers, good in (([busy, busy, done], True), ([busy] * 30, False)):
+            with mock.patch.object(fill.os.path, "ismount", return_value=True), mock.patch.object(fill.time, "sleep"), \
+                    mock.patch.object(fill.subprocess, "run", side_effect=answers) as run:
+                self.assertEqual(fill.unmount(Path("/x")), good)
+                self.assertEqual(run.call_count, len(answers))
+
     def test_fill_does_nothing_outside_the_sandbox(self) -> None:
         with tempfile.TemporaryDirectory() as td:
             r = subprocess.run([sys.executable, str(ROOT / "malum-xlate/fill_mt6893_image.py"), "--inside", "--rehearse",
