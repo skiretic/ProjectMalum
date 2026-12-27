@@ -17,16 +17,25 @@ struct Input {
     uint32_t held;     /* all buttons that are down now */
     int32_t x, y;      /* pointer: right and down are positive */
     int32_t up, right; /* scrolling */
+    uint32_t volume_presses;
+    uint8_t volume; /* the last one's bit in the buttons' report */
+    uint32_t
+        lifts; /* times the finger let go of the primary button; where it was pressed and where it let go */
+    int32_t from_x, from_y, to_x, to_y; /* 0 to kFull */
+    uint32_t seconds;                   /* secondary clicks */
+    bool operator==(const Input &) const = default;
 };
 
-enum class Kind : uint8_t { HandsOff, Any, Letter, Button, Arrow, Pointer, Scroll };
+enum class Kind : uint8_t { HandsOff, Any, Letter, Button, Arrow, Pointer, Scroll, Volume, Tap, Hold, Drag };
 struct Step {
     const char *label; /* A to Z and spaces */
     Kind kind;
-    uint8_t want; /* letter, button bit, HID usage, or a Way */
+    uint8_t want; /* letter, button bit, HID usage, Way, or Place */
 };
 /* In the same order as kArrows. */
 enum Way : uint8_t { kUp, kRight, kDown, kLeft, kNoWay };
+enum Place : uint8_t { kTopLeft, kTopRight, kLowLeft, kLowRight, kMiddle, kElsewhere };
+inline constexpr int32_t kFull = 32767;
 inline constexpr uint8_t kArrows[4] = {0x52u, 0x4Fu, 0x51u, 0x50u};
 
 inline constexpr uint32_t limit_ms(Kind kind) noexcept {
@@ -51,8 +60,28 @@ inline constexpr Step kSteps[] = {
     {"R STICK UP", Kind::Scroll, kUp},      {"R STICK DOWN", Kind::Scroll, kDown},
     {"R STICK LEFT", Kind::Scroll, kLeft},  {"R STICK RIGHT", Kind::Scroll, kRight},
 };
-inline constexpr uint32_t kStepCount = sizeof(kSteps) / sizeof(kSteps[0]);
-static_assert(kStepCount <= 32u);
+/* malum_input_guide=2 */
+inline constexpr Step kTouchSteps[] = {
+    {"HANDS OFF", Kind::HandsOff, 0u},       {"VOLUME UP", Kind::Volume, 1u},
+    {"VOLUME DOWN", Kind::Volume, 2u},       {"TOUCH MIDDLE", Kind::Tap, kMiddle},
+    {"TOUCH TOP LEFT", Kind::Tap, kTopLeft}, {"TOUCH TOP RIGHT", Kind::Tap, kTopRight},
+    {"TOUCH LOW LEFT", Kind::Tap, kLowLeft}, {"TOUCH LOW RIGHT", Kind::Tap, kLowRight},
+    {"HOLD MIDDLE", Kind::Hold, 0u},         {"DRAG UP", Kind::Drag, kUp},
+    {"DRAG DOWN", Kind::Drag, kDown},        {"DRAG LEFT", Kind::Drag, kLeft},
+    {"DRAG RIGHT", Kind::Drag, kRight},
+};
+template <uint32_t N> constexpr uint32_t count_of(const Step (&)[N]) noexcept {
+    static_assert(N <= 32u);
+    return N;
+}
+
+inline constexpr Place place_of(int32_t x, int32_t y) noexcept {
+    constexpr int32_t kNear = kFull * 3 / 10; /* from the edge */
+    const bool left = x <= kNear, right = x >= kFull - kNear, top = y <= kNear, low = y >= kFull - kNear;
+    if (top && (left || right)) return left ? kTopLeft : kTopRight;
+    if (low && (left || right)) return left ? kLowLeft : kLowRight;
+    return left || right || top || low ? kElsewhere : kMiddle;
+}
 
 /* Far enough, and clearly in one direction. */
 inline constexpr Way way(int32_t right, int32_t down, int32_t enough) noexcept {
@@ -69,11 +98,14 @@ class Guide {
     static constexpr uint32_t kQuietMs = 300u, kLongestQuietMs = 3000u;
     static constexpr uint32_t kMaxTold = 2u; /* a stick that is played with would fill the console */
 
+    template <uint32_t N>
+    explicit constexpr Guide(const Step (&steps)[N]) noexcept : steps_(steps), count_(count_of(steps)) {}
+
     /* Call every few hundredths of a second. After Show, step() is what to ask for; after Ok, Wrong and Missed, what
      * was asked for. */
     Event tick(uint32_t now_ms, const Input &in) noexcept {
-        if (index_ >= kStepCount) return Event::None;
-        const bool moved = changed(in, last_) || in.held != 0u;
+        if (index_ >= count_) return Event::None;
+        const bool moved = in != last_ || in.held != 0u;
         if (moved || !started_) quiet_since_ = now_ms;
         if (!started_) since_ = now_ms;
         started_ = true;
@@ -110,27 +142,25 @@ class Guide {
         return finish(Event::Missed, now_ms);
     }
 
-    const Step &step() const noexcept { return kSteps[shown_]; }
-    bool finished() const noexcept { return index_ >= kStepCount; }
+    const Step &step() const noexcept { return steps_[shown_]; }
+    bool finished() const noexcept { return index_ >= count_; }
     uint32_t passed() const noexcept { return passed_; }
     uint32_t wrong() const noexcept { return wrong_; } /* something else came first */
 
   private:
     enum class Verdict : uint8_t { Nothing, Right, Wrong };
 
-    static bool changed(const Input &a, const Input &b) noexcept {
-        return a.keys != b.keys || a.presses != b.presses || a.x != b.x || a.y != b.y || a.up != b.up ||
-               a.right != b.right;
-    }
-
     Verdict judge(const Step &s, const Input &in) const noexcept {
         const bool key = in.keys != base_.keys, press = in.presses != base_.presses;
         const Way pointer = way(in.x - base_.x, in.y - base_.y, 100);
         const Way scroll = way(in.right - base_.right, base_.up - in.up, 4);
+        const bool volume = in.volume_presses != base_.volume_presses, lift = in.lifts != base_.lifts;
+        const bool second = in.seconds != base_.seconds;
+        const Way drag = way(in.to_x - in.from_x, in.to_y - in.from_y, kFull / 5);
         bool right = false;
         switch (s.kind) {
         case Kind::HandsOff:
-            return changed(in, base_) ? Verdict::Wrong : Verdict::Nothing;
+            return in != base_ ? Verdict::Wrong : Verdict::Nothing;
         case Kind::Any:
             return key || press ? Verdict::Right : Verdict::Nothing;
         case Kind::Letter:
@@ -148,9 +178,22 @@ class Guide {
         case Kind::Scroll:
             right = scroll == s.want;
             break;
+        case Kind::Volume:
+            right = volume && in.volume == s.want;
+            break;
+        case Kind::Tap:
+            right = lift && drag == kNoWay && place_of(in.from_x, in.from_y) == s.want;
+            break;
+        case Kind::Hold:
+            right = second;
+            break;
+        case Kind::Drag:
+            right = lift && drag == s.want;
+            break;
         }
         if (right) return Verdict::Right;
-        return key || press || pointer != kNoWay || scroll != kNoWay ? Verdict::Wrong : Verdict::Nothing;
+        const bool any = key || press || pointer != kNoWay || scroll != kNoWay || volume || lift || second;
+        return any ? Verdict::Wrong : Verdict::Nothing;
     }
 
     Event finish(Event e, uint32_t now_ms) noexcept {
@@ -161,6 +204,8 @@ class Guide {
         return e;
     }
 
+    const Step *steps_;
+    uint32_t count_;
     Input base_ = {}, last_ = {};
     uint32_t index_ = 0u, shown_ = 0u, since_ = 0u, quiet_since_ = 0u, passed_ = 0u, wrong_ = 0u, told_ = 0u;
     bool started_ = false, asking_ = false;

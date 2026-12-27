@@ -64,6 +64,7 @@ class Target:
     msdc1: tuple[int, int, int, int] | None = None  # microSD: controller, size, top registers, size
     xhci: int | None = None  # the USB port's controller, for --usb
     pad: tuple[str, int, int] | None = None  # the gamepad: node, UART, its interrupt
+    polled: tuple[tuple[str, int], ...] = ()  # touchscreen and volume keys: node, registers; no interrupt
     pcie: tuple[int, int, int, int, int, int] | None = None  # ECAM, size, memory window, size, MSI frame, its first interrupt
 
 
@@ -75,14 +76,16 @@ TARGETS = {
                       "-DTOPCK_PA=0x10000000UL"),
                      ('-DPSCI="smc"', "-DMONITOR_MPIDR=0x100UL"), clock_sram=0x0011BC00,
                      msdc1=(0x11240000, 0x1000, 0x11E10000, 0x1000), xhci=0x11200000,
-                     pad=("mt6893-pad", 0x11003000, 32 + 110)),
+                     pad=("mt6893-pad", 0x11003000, 32 + 110),
+                     polled=(("mt6893-touch", 0x11015000), ("mt6893-keys", 0x10010000))),
     "qemu": Target(62_500_000, 0x08000000, (0x08000000, 0x10000, 0x080A0000, 0),
                    (f"-DWDT_PA={QEMU_WDT_PA:#x}UL",),
                    ('-DPSCI="hvc"', "-DMONITOR_MPIDR=1UL"), psci_smc=False, mpidr_shift=0),
 }
 # For a virtio-blk-pci disk: -M virt,gic-version=3,msi=gicv2m,highmem-ecam=off. The plain target keeps PCIe out, as on
 # the device.
-PAD_TEST = ("mt6893-pad-test", 0x09000000, 32 + 1)  # QEMU's PL011, for --pad-test
+PAD_TEST = ("mt6893-pad-test", 0x09000000, 32 + 1)  # QEMU's PL011, for --pad-test; it also carries touches and volume keys
+POLLED_TEST = (("mt6893-touch-test", 0x09000000), ("mt6893-keys-test", 0x09000000))
 TARGETS["qemu-disk"] = replace(TARGETS["qemu"], pcie=(0x3F000000, 0x01000000, 0x10000000, 0x2EFF0000, 0x08020000, 80))
 
 
@@ -156,16 +159,17 @@ def device_tree(raw: bytes, t: Target, cores: int, tc_size: int, rd_size: int, r
         dt.set(path, "compatible", b"malum,mt6893-msdc\0")
         regs, regs_size, top, top_size = t.msdc1
         dt.set(path, "reg", struct.pack("<QQQQ", regs - t.io_base, regs_size, top - t.io_base, top_size))
-    if t.pad:  # its presence turns on malum-kext/mt6893_pad.cpp
-        name, uart, interrupt = t.pad
+    # Their presence turns on malum-kext/mt6893_pad.cpp, mt6893_touch.cpp and mt6893_buttons.cpp.
+    for name, regs, interrupt in ([t.pad] if t.pad else []) + [(*polled, None) for polled in t.polled]:
         path = f"{io}/{name}"
         dt.nodes[path], dt.children[path] = {}, []
         dt.children[io].append(path)
         dt.set(path, "name", name.encode() + b"\0")
         dt.set(path, "compatible", f"malum,{name}".encode() + b"\0")
-        dt.set(path, "reg", struct.pack("<QQ", uart - t.io_base, 0x1000))
-        dt.set(path, "interrupt-parent", dt.get(io + "/gic", "AAPL,phandle"))
-        dt.set(path, "interrupts", struct.pack("<II", interrupt, 1))  # level, active high
+        dt.set(path, "reg", struct.pack("<QQ", regs - t.io_base, 0x1000))
+        if interrupt is not None:
+            dt.set(path, "interrupt-parent", dt.get(io + "/gic", "AAPL,phandle"))
+            dt.set(path, "interrupts", struct.pack("<II", interrupt, 1))  # level, active high
     if t.xhci and usb_frame_va:
         # The bridge that malum-kext/mt6893_usb.cpp emulates: a page of the kext as configuration space and MSI frame,
         # and a window of one BAR (apple_usb_bridge.hpp) over the controller.
@@ -247,7 +251,7 @@ def main() -> None:
     ap.add_argument("--usb", type=Path, metavar="JSON",
                     help="usb.json of build_mt6893_kext.py: let macOS drive the USB port (not for QEMU)")
     ap.add_argument("--pad-test", action="store_true",
-                    help="QEMU: let the gamepad driver listen to the PL011 (tests/mt6893_pad_feed.py)")
+                    help="QEMU: feed gamepad, touchscreen and volume keys through the PL011 (tests/mt6893_pad_feed.py)")
     ap.add_argument("--cores", type=int, choices=range(1, MAX_CORES + 1), metavar="N",
                     help="cores to describe: 8 on the device, all that exist in QEMU (-smp, default 2 there). "
                          "How many of them start is up to --cpus")
@@ -264,7 +268,7 @@ def main() -> None:
     if a.pad_test:
         if t.pad:
             ap.error("--pad-test is for the QEMU targets")
-        t = replace(t, pad=PAD_TEST)
+        t = replace(t, pad=PAD_TEST, polled=POLLED_TEST)
     test, _, test_s = a.test.partition(":")
     if test not in TESTS or (test != "none") != test_s.isdigit():
         ap.error("--test takes hang:SECONDS or panic:SECONDS")

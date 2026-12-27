@@ -21,7 +21,9 @@
 
 #include "irq_kernel.hpp"
 #include "mt6893_guide.hpp"
+#include "mt6893_hid.hpp"
 #include "mt6893_pad_proto.hpp"
+#include "mt6893_touch.hpp"
 #include "mt6893_usb_proto.hpp"
 #include "vma2_kpi.hpp"
 
@@ -286,163 +288,12 @@ void stop_interrupts(const char *why) noexcept {
 
 /* --- HID devices ------------------------------------------------------------------------------------------------- */
 
-constexpr uint32_t kHidInstanceBytes = 0x400u, kHidStateOffset = 0x380u; /* behind IOHIDDevice's own fields */
-constexpr const char *kHidClass = "MalumMt6893PadHID";
-constexpr uint32_t kVendor = 0x2022u, kProduct = 0x3001u; /* what the vendor's system reports for this pad */
-
-struct HidDevice {
-    const char *name;
-    const uint8_t *descriptor;
-    uint32_t descriptor_bytes, report_bytes, usage;
-    void *object;
-    IOBufferMemoryDescriptor *buffer;
-    uint8_t *report;
-};
-
-HidDevice g_mouse = {"Retroid Pocket Gamepad Pointer",
-                     kMouseDescriptor,
-                     sizeof(kMouseDescriptor),
-                     sizeof(MouseReport),
-                     0x02u,
-                     nullptr,
-                     nullptr,
-                     nullptr};
-HidDevice g_keyboard = {"Retroid Pocket Gamepad Keys",
-                        kKeyboardDescriptor,
-                        sizeof(kKeyboardDescriptor),
-                        sizeof(KeyboardReport),
-                        0x06u,
-                        nullptr,
-                        nullptr,
-                        nullptr};
-CustomMetaClass g_hid_meta;
-uint64_t *g_hid_vptr;
-
-const HidDevice &device_of(const void *self) noexcept {
-    return **reinterpret_cast<HidDevice *const *>(static_cast<const uint8_t *>(self) + kHidStateOffset);
-}
-
-const OSMetaClass *hid_meta_class(const void *) noexcept {
-    return g_hid_meta.as_meta();
-}
-OSObject *hid_no_alloc(const OSMetaClass *) noexcept {
-    return nullptr;
-}
-void hid_keep(void *) noexcept {}
-OSObject *hid_transport(const void *) noexcept {
-    return kpi_OSString_withCString("Built-In");
-}
-OSObject *hid_manufacturer(const void *) noexcept {
-    return kpi_OSString_withCString("Project Malum");
-}
-OSObject *hid_product(const void *self) noexcept {
-    return kpi_OSString_withCString(device_of(self).name);
-}
-OSObject *hid_vendor_id(const void *) noexcept {
-    return kpi_OSNumber_withNumber(kVendor, 32u);
-}
-OSObject *hid_product_id(const void *) noexcept {
-    return kpi_OSNumber_withNumber(kProduct, 32u);
-}
-OSObject *hid_usage_page(const void *) noexcept {
-    return kpi_OSNumber_withNumber(0x01u, 32u);
-}
-OSObject *hid_usage(const void *self) noexcept {
-    return kpi_OSNumber_withNumber(device_of(self).usage, 32u);
-}
-
-IOReturn hid_descriptor(const void *self, IOMemoryDescriptor **out) noexcept {
-    const HidDevice &d = device_of(self);
-    if (!out) return kIOReturnBadArgument;
-    IOBufferMemoryDescriptor *buffer =
-        kpi_IOBufferMemoryDescriptor_withOptions(kIODirectionInOut, d.descriptor_bytes, 1u);
-    if (!buffer) return kIOReturnNoMemory;
-    void *bytes = kpi_IOBufferMemoryDescriptor_getBytesNoCopy(buffer);
-    if (!bytes) {
-        kpi_OSObject_release(reinterpret_cast<const OSObject *>(buffer));
-        return kIOReturnNoMemory;
-    }
-    mem_copy(bytes, d.descriptor, d.descriptor_bytes);
-    *out = reinterpret_cast<IOMemoryDescriptor *>(buffer);
-    return kIOReturnSuccess;
-}
-
-bool register_class() noexcept {
-    if (kpi_OSMetaClass_getClassSize(&kpi_gMetaClass_IOHIDDevice) > kHidStateOffset) return false;
-    void *module = kpi_OSMetaClass_preModLoad("com.apple.driver.FairPlayIOKit");
-    const bool ok = g_hid_meta.init(kHidClass, &kpi_gMetaClass_IOHIDDevice, kHidInstanceBytes, hid_no_alloc);
-    if (module) kpi_OSMetaClass_postModLoad(module);
-    uint64_t *vptr = ok ? clone_vtable(kpi_vtable_IOHIDDevice, kpi::kVtableSlotsIOHIDDevice) : nullptr;
-    if (!vptr) return false;
-    set_vslot(vptr, kpi::kSlotDtorD1, hid_keep);
-    set_vslot(vptr, kpi::kSlotDtorD0, hid_keep);
-    set_vslot(vptr, kpi::kSlotGetMetaClass, hid_meta_class);
-    set_vslot(vptr, kpi::kSlotHidNewTransportString, hid_transport);
-    set_vslot(vptr, kpi::kSlotHidNewManufacturerString, hid_manufacturer);
-    set_vslot(vptr, kpi::kSlotHidNewProductString, hid_product);
-    set_vslot(vptr, kpi::kSlotHidNewVendorIDNumber, hid_vendor_id);
-    set_vslot(vptr, kpi::kSlotHidNewProductIDNumber, hid_product_id);
-    set_vslot(vptr, kpi::kSlotHidNewPrimaryUsagePageNumber, hid_usage_page);
-    set_vslot(vptr, kpi::kSlotHidNewPrimaryUsageNumber, hid_usage);
-    set_vslot(vptr, kpi::kSlotHidNewReportDescriptor, hid_descriptor);
-    g_hid_vptr = vptr;
-    return true;
-}
-
-/* The devices live as long as the system: nothing takes the pad away. */
-bool publish(HidDevice &d, IOService *provider) noexcept {
-    d.buffer = kpi_IOBufferMemoryDescriptor_withOptions(kIODirectionInOut, d.report_bytes, 1u);
-    d.report =
-        d.buffer ? static_cast<uint8_t *>(kpi_IOBufferMemoryDescriptor_getBytesNoCopy(d.buffer)) : nullptr;
-    void *object = d.report ? kpi_IOMallocData(kHidInstanceBytes) : nullptr;
-    if (!object) return false;
-    mem_zero(d.report, d.report_bytes);
-    mem_zero(object, kHidInstanceBytes);
-    *reinterpret_cast<HidDevice **>(static_cast<uint8_t *>(object) + kHidStateOffset) = &d;
-    kpi_IOHIDDevice_ctor(object, g_hid_meta.as_meta());
-    install_vptr(object, g_hid_vptr);
-    kpi_OSMetaClass_instanceConstructed(g_hid_meta.as_meta());
-    if (!kpi_IOHIDDevice_init(object, nullptr)) return false;
-    auto *service = static_cast<IOService *>(object);
-    kpi_IORegistryEntry_setName(service, kHidClass, nullptr);
-    kpi_IORegistryEntry_setPropStr(service, "IOClass", kHidClass);
-    kpi_IORegistryEntry_setPropStr(service, "HIDDefaultBehavior", ""); /* events go to the window server */
-    if (!kpi_IOService_attach(service, provider)) return false;
-    if (!kpi_IOHIDDevice_start(object, provider)) {
-        kpi_IOService_detach(service, provider);
-        return false;
-    }
-    kpi_IOService_registerService(service, 0u);
-    d.object = object;
-    return true;
-}
-
-IOReturn deliver(const HidDevice &d, const void *report) noexcept {
-    mem_copy(d.report, report, d.report_bytes);
-    return kpi_IOHIDDevice_handleReport(d.object, reinterpret_cast<IOMemoryDescriptor *>(d.buffer), 0u, 0u);
-}
+mt6893_hid::Device g_mouse =
+    mt6893_hid::device("Retroid Pocket Gamepad Pointer", kMouseDescriptor, sizeof(MouseReport), 0x01u, 0x02u);
+mt6893_hid::Device g_keyboard = mt6893_hid::device("Retroid Pocket Gamepad Keys", kKeyboardDescriptor,
+                                                   sizeof(KeyboardReport), 0x01u, 0x06u);
 
 /* --- The thread -------------------------------------------------------------------------------------------------- */
-
-/* The event drivers that Apple's HID family has put on the two devices: without one, reports go nowhere. */
-void print_event_drivers() noexcept {
-    OSDictionary *matching = kpi_IOService_serviceMatching("IOHIDEventService", nullptr);
-    if (!matching) return;
-    if (void *iterator = kpi_IOService_getMatchingServices(matching)) {
-        auto *object = static_cast<OSObject *>(iterator);
-        if (const OSObject *it = kpi_OSMetaClassBase_metaCast(object, "OSCollectionIterator")) {
-            while (OSObject *entry = kpi_OSCollectionIterator_getNextObject(const_cast<OSObject *>(it))) {
-                OSObject *product = kpi_IORegistryEntry_copyProperty(entry, "Product");
-                if (!product) continue;
-                if (const OSObject *text = kpi_OSMetaClassBase_metaCast(product, "OSString"))
-                    klog("[MT6893-PAD] TEST: event driver for \"%s\"\n", kpi_OSString_getCStringNoCopy(text));
-                kpi_OSObject_release(product);
-            }
-        }
-        kpi_OSObject_release(object);
-    }
-    kpi_OSObject_release(reinterpret_cast<const OSObject *>(matching));
-}
 
 /* malum_pad_log=1: what is pressed and what macOS gets, and every 10 s what has not been tried yet. */
 class TestLog {
@@ -485,7 +336,7 @@ class TestLog {
         if (now - asked_at_ < 10000000u) return;
         if (asked_at_ != 0u && !listed_) {
             listed_ = true;
-            print_event_drivers();
+            mt6893_hid::print_event_drivers("MT6893-PAD");
         }
         asked_at_ = now;
         uint32_t left = 0u;
@@ -512,24 +363,15 @@ constinit Mapper g_mapper;
 constinit TestLog g_test;
 uint32_t g_reports, g_refused, g_line_errors;
 
-bool same(const void *a, const void *b, size_t bytes) noexcept {
-    const auto *x = static_cast<const uint8_t *>(a), *y = static_cast<const uint8_t *>(b);
-    for (size_t i = 0u; i < bytes; ++i)
-        if (x[i] != y[i]) return false;
-    return true;
-}
-
 /* Sends what macOS does not know yet. A movement is news every time. */
 void deliver_changes() noexcept {
     const MouseReport &m = g_mapper.mouse();
     const KeyboardReport &k = g_mapper.keyboard();
     IOReturn result = kIOReturnSuccess;
     if (m.x != 0 || m.y != 0 || m.wheel != 0 || m.pan != 0 || m.buttons != g_mouse.report[0])
-        result = deliver(g_mouse, &m);
-    if (!same(g_keyboard.report, &k, sizeof(k))) {
-        const IOReturn keys = deliver(g_keyboard, &k);
-        if (result == kIOReturnSuccess) result = keys;
-    }
+        result = mt6893_hid::deliver(g_mouse, &m);
+    const IOReturn keys = mt6893_hid::deliver_change(g_keyboard, &k);
+    if (result == kIOReturnSuccess) result = keys;
     g_test.update(g_mapper, result);
     if (mt6893_guide::enabled()) {
         static uint32_t s_held;
@@ -555,6 +397,13 @@ void set_up_pad(uint64_t now) noexcept {
     command(kScreenOn, sizeof(kScreenOn));
 }
 
+struct Node {
+    const char *path;
+    bool test;
+};
+constexpr Node kNodes[] = {{"/arm-io/mt6893-pad", false}, {"/arm-io/mt6893-pad-test", true}};
+const Node *g_node;
+
 /* True for an input report. */
 bool handle(const Frame &frame, uint64_t now) noexcept {
     static uint64_t s_last;
@@ -564,6 +413,7 @@ bool handle(const Frame &frame, uint64_t now) noexcept {
         if (frame.payload[0] == kScreenQuestion) command(kScreenOn, sizeof(kScreenOn));
         return false;
     }
+    if (g_node->test) mt6893_touch::test_input(frame.command, frame.payload, frame.length);
     if (frame.command != kCommandInput) return false;
     Report report = {};
     if (!decode_report(frame, report)) {
@@ -645,37 +495,15 @@ void print_counts(uint32_t seconds) noexcept {
     }
 }
 
-struct Node {
-    const char *path;
-    bool test;
-};
-constexpr Node kNodes[] = {{"/arm-io/mt6893-pad", false}, {"/arm-io/mt6893-pad-test", true}};
-const Node *g_node;
 IOService *g_provider; /* the device tree node */
 
-IOService *find(const char *path) noexcept {
-    IORegistryEntry *entry = kpi_IOBSDRegistryEntryForDeviceTree(path);
-    if (!entry) return nullptr;
-    const OSObject *service =
-        kpi_OSMetaClassBase_metaCast(reinterpret_cast<const OSObject *>(entry), "IOService");
-    if (!service) kpi_OSObject_release(reinterpret_cast<const OSObject *>(entry));
-    return reinterpret_cast<IOService *>(const_cast<OSObject *>(service));
-}
-
-int number_arg(const char *name, int fallback) noexcept {
-    int value = 0; /* not text: the kernel stores "=0" as the number 0 */
-    return kpi_PE_parse_boot_argn(name, &value, sizeof(value)) != 0 ? value : fallback;
-}
-
 void thread(void *) noexcept {
-    uint32_t quarters = 0u;
-    if (!quarter_turns(number_arg("malum_rotate", 0), quarters))
-        klog("[MT6893-PAD] malum_rotate takes 0, 90, 180 or 270: using 0\n");
+    const uint32_t quarters = mt6893_hid::picture_quarters();
     g_mapper = Mapper(quarters);
-    g_test.on = number_arg("malum_pad_log", 0) != 0 && !mt6893_guide::enabled();
+    g_test.on = mt6893_hid::number_arg("malum_pad_log", 0) != 0 && !mt6893_guide::enabled();
     if (g_node->test == false) klog("[MT6893-PAD] switching on the UART\n"); /* the last line if that hangs */
     if (!g_port.open(g_node->test)) return;
-    if (!register_class() || !publish(g_mouse, g_provider) || !publish(g_keyboard, g_provider)) {
+    if (!mt6893_hid::publish(g_mouse, g_provider) || !mt6893_hid::publish(g_keyboard, g_provider)) {
         klog("[MT6893-PAD] could not publish the HID devices\n");
         return;
     }
@@ -688,10 +516,10 @@ void thread(void *) noexcept {
 
 void start() noexcept {
     for (const Node &node : kNodes) {
-        g_provider = find(node.path);
+        g_provider = mt6893_hid::find_node(node.path);
         if (!g_provider) continue;
         g_node = &node;
-        if (number_arg("malum_pad", 1) == 0) {
+        if (mt6893_hid::number_arg("malum_pad", 1) == 0) {
             klog("[MT6893-PAD] off (malum_pad=0)\n");
             return;
         }

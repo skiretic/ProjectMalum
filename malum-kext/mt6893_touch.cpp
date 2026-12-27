@@ -1,0 +1,420 @@
+/* The Retroid Pocket 4 Pro's touchscreen as a one-finger HID digitizer for macOS (mt6893_touch_proto.hpp).
+ *
+ * A thread looks every 8 ms, without bus traffic, whether the chip has signalled a frame, and reads one over I2C0 then,
+ * while a finger is down, and ten times a second in any case. No interrupt: the chip's line ends at the pin interrupt
+ * block, which several drivers will want and which has no driver yet.
+ *
+ * Set up here: the clock gates, the interrupt type of the chip's pin, a reset of the chip. Relied on from Linux: the
+ * chip's supply (a regulator behind I2C5, always on there), the I2C clock source and bus timing (100 kHz), the function
+ * and strength of the bus's pins. Only the bytes of write_allowed() are ever sent to the chip.
+ *
+ * Boot-args: malum_touch=0 leaves it alone, malum_touch=2 reports a mouse with absolute positions instead of a
+ * digitizer, malum_rotate as for the gamepad, malum_touch_log=1 prints touches, for tests: without it none is ever
+ * logged.
+ *
+ * I2C register facts from Linux: i2c-mt65xx.c (MT8192 layout), mtk-eint.c, clk-mt6893-infra_ao.c, the device tree. */
+
+#include "mt6893_touch.hpp"
+
+#include "malum_platform.hpp"
+#include "mt6893_guide.hpp"
+#include "mt6893_hid.hpp"
+#include "mt6893_sd_power_proto.hpp"
+#include "mt6893_touch_proto.hpp"
+
+namespace malum::mt6893_touch {
+namespace {
+
+using mt6893_sd::Gate;
+
+/* --- I2C0 --------------------------------------------------------------------------------------------------------- */
+
+constexpr uint64_t kI2cPhys = 0x11015000ULL, kDmaPhys = 0x11000080ULL;
+constexpr uint32_t kI2cInterrupt = 32u + 112u;
+constexpr Gate kGateI2c0 = {0x80u, 0x84u, 0x90u, 1u << 11};
+constexpr uint32_t kBusPins = 0x490u, kBusPinsMask = 0xFFu << 16,
+                   kBusPinsMode = 0x11u << 16; /* GPIO204, 205 */
+
+/* Controller, 16-bit registers */
+constexpr uint32_t kSlave = 0x04u, kIntMask = 0x08u, kIntStatus = 0x0Cu, kControl = 0x10u, kLength = 0x14u,
+                   kCount = 0x18u, kDelay = 0x1Cu, kTiming = 0x20u, kStart = 0x24u, kLowTiming = 0x2Cu,
+                   kIoConfig = 0x34u, kFifoClear = 0x38u, kDivider = 0x48u, kReset = 0x50u;
+constexpr uint32_t kTimingRegs[] = {kTiming, 0x28u,    kLowTiming, 0x30u,
+                                    0x3Cu,   kDivider, 0x90u}; /* Linux's, kept */
+constexpr uint16_t kDone = 1u << 0, kErrors = (1u << 1) | (1u << 2) | (1u << 3);
+constexpr uint16_t kAllEvents = kDone | kErrors | (1u << 4);
+/* DMA on, clock stretching, stop on a missing ACK, DMA acknowledge, asynchronous DMA */
+constexpr uint16_t kControlBase = (1u << 2) | (1u << 3) | (1u << 5) | (1u << 8) | (1u << 9);
+constexpr uint16_t kStartOne = (1u << 0) | (1u << 14);
+/* Its DMA channel, 32-bit registers */
+constexpr uint32_t kDmaIntFlag = 0x00u, kDmaEnable = 0x08u, kDmaReset = 0x0Cu, kDmaControl = 0x18u,
+                   kDmaTxAddress = 0x1Cu, kDmaRxAddress = 0x20u, kDmaTxLength = 0x24u, kDmaRxLength = 0x28u,
+                   kDmaTxHigh = 0x54u, kDmaRxHigh = 0x58u;
+constexpr uint32_t kDmaAsyncSkip = 0x14u, kDmaReceive = 1u;
+constexpr uint32_t kTransferTimeoutUs = 20000u;
+constexpr uint32_t kReceiveOffset = 64u; /* its own cache line */
+
+class Bus {
+  public:
+    bool open() noexcept {
+        MmioRegion top, gicd, gpio;
+        if (!top.map(mt6893_sd::kTopckgenPhys, mt6893_sd::kBlockBytes) ||
+            !infra_.map(mt6893_sd::kInfraAoPhys, mt6893_sd::kBlockBytes) ||
+            !gpio.map(mt6893_sd::kGpioPhys, mt6893_sd::kBlockBytes) ||
+            !gicd.map(mt6893_sd::kGicdPhys, mt6893_sd::kBlockBytes) ||
+            !i2c_.map(kI2cPhys, mt6893_sd::kBlockBytes) || !dma_.map(kDmaPhys, mt6893_sd::kI2cDmaBytes) ||
+            !buffer_.alloc(kHostPageSize, kHostPageSize) ||
+            buffer_.phys + buffer_.size_bytes > (1ULL << 36)) {
+            klog("[MT6893-TOUCH] could not map the registers\n");
+            return false;
+        }
+        const uint32_t pins = gpio.rd32(kBusPins);
+        if ((pins & kBusPinsMask) != kBusPinsMode) {
+            klog("[MT6893-TOUCH] the bus's pins have another function: %#x\n", pins);
+            return false;
+        }
+        /* The events are polled, but the controller also raises its interrupt, which nobody handles. */
+        gicd.wr32(mt6893_sd::gicd_disable_reg(kI2cInterrupt), mt6893_sd::gicd_bit(kI2cInterrupt));
+        /* The other I2C buses share this multiplexer and the DMA's gates: opening them again changes nothing. */
+        top.wr32(mt6893_sd::kMuxI2c.clear, mt6893_sd::kMuxI2c.gate);
+        top.wr32(mt6893_sd::kMuxI2c.update, mt6893_sd::kMuxI2c.update_bit);
+        const Gate gates[] = {mt6893_sd::kGateApDmaBus, mt6893_sd::kGateApDma, kGateI2c0};
+        for (const Gate &gate : gates)
+            infra_.wr32(gate.run, gate.bit);
+        udelay(10u);
+        for (const Gate &gate : gates)
+            if ((infra_.rd32(gate.status) & gate.bit) != 0u) {
+                klog("[MT6893-TOUCH] a clock does not start: %#x\n", infra_.rd32(gate.status));
+                return false;
+            }
+        const uint16_t high = i2c_.rd16(kTiming), low = i2c_.rd16(kLowTiming);
+        klog("[MT6893-TOUCH] from Linux: bus timing %#x %#x, divider %#x\n", high, low, i2c_.rd16(kDivider));
+        if (high == 0u || low == 0u) return false; /* never set up */
+        reset();
+        return true;
+    }
+
+    bool write(const uint8_t *data, uint32_t length) noexcept {
+        if (!write_allowed(data, length)) {
+            klog("[MT6893-TOUCH] BUG: a command that is not allowed was not sent\n");
+            return false;
+        }
+        volatile uint8_t *buffer = buffer_.as<volatile uint8_t>();
+        for (uint32_t i = 0u; i < length; ++i)
+            buffer[i] = data[i];
+        return transfer(false, length);
+    }
+
+    /* The chip does not take a read behind a repeated start. */
+    template <uint32_t N> bool read(const uint8_t (&reg)[2], uint8_t (&out)[N]) noexcept {
+        static_assert(N <= 32u);
+        if (!write(reg, 2u) || !transfer(true, N)) return false;
+        const volatile uint8_t *buffer = buffer_.as<const volatile uint8_t>() + kReceiveOffset;
+        for (uint32_t i = 0u; i < N; ++i)
+            out[i] = buffer[i];
+        return true;
+    }
+    uint32_t last_events() const noexcept { return events_; }
+
+  private:
+    void reset() noexcept {
+        uint16_t timing[sizeof(kTimingRegs) / sizeof(kTimingRegs[0])];
+        uint32_t n = 0u;
+        for (const uint32_t reg : kTimingRegs)
+            timing[n++] = i2c_.rd16(reg);
+        i2c_.wr16(kStart, 0u);
+        i2c_.wr16(kIntStatus, i2c_.rd16(kIntStatus));
+        dma_.wr32(kDmaReset, 1u); /* warm */
+        udelay(10u);
+        dma_.wr32(kDmaReset, 0u);
+        udelay(10u);
+        dma_.wr32(kDmaReset, 6u); /* hard + handshake, with the controller's own */
+        i2c_.wr16(kReset, 0x21u);
+        udelay(10u);
+        dma_.wr32(kDmaReset, 0u);
+        i2c_.wr16(kReset, 0u);
+        n = 0u;
+        for (const uint32_t reg : kTimingRegs)
+            i2c_.wr16(reg, timing[n++]);
+        i2c_.wr16(kIoConfig, 3u); /* open drain */
+        i2c_.wr16(kControl, kControlBase);
+        i2c_.wr16(kDelay, 2u);
+    }
+
+    bool transfer(bool receive, uint32_t length) noexcept {
+        const uint64_t pa = buffer_.phys + (receive ? kReceiveOffset : 0u);
+        i2c_.wr16(kControl, kControlBase);
+        i2c_.wr16(kSlave, static_cast<uint16_t>(kChipAddress << 1 | (receive ? 1u : 0u)));
+        i2c_.wr16(kIntStatus, kAllEvents);
+        i2c_.wr16(kFifoClear, 1u);
+        i2c_.wr16(kIntMask, kAllEvents);
+        i2c_.wr16(kLength, static_cast<uint16_t>(length));
+        i2c_.wr16(kCount, 1u);
+        dma_.wr32(kDmaIntFlag, 0u);
+        dma_.wr32(kDmaControl, kDmaAsyncSkip | (receive ? kDmaReceive : 0u));
+        dma_.wr32(receive ? kDmaRxHigh : kDmaTxHigh, static_cast<uint32_t>(pa >> 32));
+        dma_.wr32(receive ? kDmaRxAddress : kDmaTxAddress, static_cast<uint32_t>(pa));
+        dma_.wr32(receive ? kDmaRxLength : kDmaTxLength, length);
+        platform::dsb_sy();
+        dma_.wr32(kDmaEnable, 1u);
+        i2c_.wr16(kStart, kStartOne);
+
+        /* A byte takes 90 us: give the core away. */
+        const uint64_t start = now_usec();
+        uint16_t events = 0u;
+        for (;;) {
+            events = i2c_.rd16(kIntStatus);
+            if ((events & (kDone | kErrors)) != 0u || now_usec() - start >= kTransferTimeoutUs) break;
+            kpi_IOSleep(1u);
+        }
+        i2c_.wr16(kIntMask, 0u);
+        i2c_.wr16(kIntStatus, events);
+        events_ = events;
+        if ((events & kErrors) != 0u || (events & kDone) == 0u) {
+            reset();
+            return false;
+        }
+        const bool stored =
+            platform::wait_us_until(1000u, 1u, [this] { return (dma_.rd32(kDmaEnable) & 1u) == 0u; });
+        platform::dsb_sy();
+        return stored || !receive;
+    }
+
+    MmioRegion infra_, i2c_, dma_;
+    platform::UncachedDmaRegion buffer_;
+    uint32_t events_ = 0u;
+};
+
+/* --- The chip's reset and signal pins ------------------------------------------------------------------------------ */
+
+constexpr uint32_t kPinOutput = 0x000u, kPinHigh = 0x100u, kPinLevel = 0x200u, kPinSet = 4u, kPinClear = 8u;
+constexpr uint32_t kResetBit = 1u << 20, kSignalBit = 1u << 21;
+constexpr uint32_t kPinModes = 0x320u, kPinModesMask = 0xFFu << 16; /* GPIO20 and 21: 0 = plain pins */
+/* The pin interrupt block, one bit a pin; only GPIO21's is written. */
+constexpr uint64_t kEintPhys = 0x1000B000ULL;
+constexpr uint32_t kEintStatus = 0x000u, kEintAcknowledge = 0x040u, kEintEdge = 0x1C0u, kEintFalling = 0x380u;
+
+class Pins {
+  public:
+    bool open() noexcept {
+        if (!gpio_.map(mt6893_sd::kGpioPhys, mt6893_sd::kBlockBytes) ||
+            !eint_.map(kEintPhys, mt6893_sd::kBlockBytes))
+            return false;
+        const uint32_t modes = gpio_.rd32(kPinModes);
+        klog("[MT6893-TOUCH] from Linux: reset %s, signal %s, pin modes %#x\n",
+             (gpio_.rd32(kPinHigh) & kResetBit) != 0u ? "released" : "HELD",
+             (gpio_.rd32(kPinLevel) & kSignalBit) != 0u ? "high" : "low", modes);
+        if ((modes & kPinModesMask) != 0u) return false;
+        eint_.wr32(kEintEdge, kSignalBit);
+        eint_.wr32(kEintFalling, kSignalBit);
+        eint_.wr32(kEintAcknowledge, kSignalBit);
+        return true;
+    }
+    void reset_chip() const noexcept {
+        gpio_.wr32(kPinHigh + kPinClear, kResetBit);
+        gpio_.wr32(kPinOutput + kPinSet, kResetBit);
+        kpi_IOSleep(20u);
+        gpio_.wr32(kPinHigh + kPinSet, kResetBit);
+        kpi_IOSleep(60u);
+    }
+    bool low() const noexcept { return (gpio_.rd32(kPinLevel) & kSignalBit) == 0u; }
+    /* The line has fallen since the last call. */
+    bool fallen() const noexcept {
+        if ((eint_.rd32(kEintStatus) & kSignalBit) == 0u) return false;
+        eint_.wr32(kEintAcknowledge, kSignalBit);
+        return true;
+    }
+
+  private:
+    MmioRegion gpio_, eint_;
+};
+
+/* --- The thread ---------------------------------------------------------------------------------------------------- */
+
+Bus g_bus;
+Pins g_pins;
+bool g_test_source;
+IOService *g_provider;
+mt6893_hid::Device g_device;
+
+/* Reset, then what the vendor's driver does: enter the information mode, check the code, leave it. */
+bool start_chip() noexcept {
+    constexpr uint32_t kAttempts = 3u;
+    for (uint32_t attempt = 0u; attempt < kAttempts; ++attempt) {
+        g_pins.reset_chip();
+        uint8_t code[4] = {}, version[4] = {};
+        bool ok = g_bus.write(kInfoStart, sizeof(kInfoStart));
+        kpi_IOSleep(10u);
+        ok = ok && g_bus.read(kCheckRegister, code) && check_code_valid(code) &&
+             g_bus.read(kVersionRegister, version);
+        const uint32_t events = g_bus.last_events();
+        const bool left = g_bus.write(kInfoEnd, sizeof(kInfoEnd));
+        kpi_IOSleep(5u);
+        if (ok && left) {
+            klog("[MT6893-TOUCH] chip found, firmware %02x%02x%02x%02x\n", version[3], version[2], version[1],
+                 version[0]);
+            return true;
+        }
+        klog("[MT6893-TOUCH] no answer from the chip: events %#x, code %02x%02x%02x%02x\n", events, code[0],
+             code[1], code[2], code[3]);
+    }
+    return false;
+}
+
+struct Counts {
+    uint32_t signals, lows, slow_finds; /* what made a new touch known */
+    uint32_t frames, invalid, bus_errors;
+};
+Counts g_counts;
+
+enum class Look : uint8_t { Nothing, Frame, Error };
+
+Look read_touch(Touch &touch) noexcept {
+    uint8_t frame[kFrameBytes] = {};
+    if (g_test_source) {
+        if (!take_test_touch(frame)) return Look::Nothing;
+    } else {
+        if (!g_bus.read(kFrameRegister, frame)) return Look::Error;
+        /* Invalid ones too, as the vendor's driver does. */
+        if (!g_bus.write(kAcknowledge, sizeof(kAcknowledge))) return Look::Error;
+    }
+    return decode_frame(frame, touch) ? Look::Frame : Look::Nothing;
+}
+
+void log_report(const TouchReport &r, const Touch &touch, IOReturn result) noexcept {
+    klog("[MT6893-TOUCH] TEST: %s%s%s at %u, %u of 32767; panel %u, %u%s\n",
+         (r.bits & kInRange) != 0u ? "finger" : "nothing", (r.bits & kPressed) != 0u ? " PRESSED" : "",
+         (r.bits & kSecondary) != 0u ? " SECONDARY" : "", r.x_low | r.x_high << 8, r.y_low | r.y_high << 8,
+         touch.at.x, touch.at.y, result == kIOReturnSuccess ? "" : ", NOT TAKEN");
+}
+
+void print_counts(uint32_t seconds) noexcept {
+    klog("[MT6893-TOUCH] after %u s: %u frames; touches noticed by signal %u, level %u, slow look %u; %u "
+         "empty "
+         "looks, %u bus errors\n",
+         seconds, g_counts.frames, g_counts.signals, g_counts.lows, g_counts.slow_finds, g_counts.invalid,
+         g_counts.bus_errors);
+}
+
+void run(uint32_t quarters, bool log) noexcept {
+    constexpr uint32_t kStepMs = 8u, kSlowLookMs = 100u, kSilentMs = 1000u, kMaxErrors = 10u,
+                       kMaxRestarts = 5u;
+    constexpr uint32_t kMaxLines = 200u, kListMs = 10000u, kCountMs = 60000u;
+    Finger finger(quarters);
+    Touch touch = {};
+    TouchReport last = {};
+    uint32_t looked = 0u, heard = 0u, errors = 0u, restarts = 0u, lines = 0u, count_at = kCountMs;
+    bool listed = !log;
+    const uint64_t start = now_usec();
+    for (;;) {
+        kpi_IOSleep(kStepMs);
+        const uint32_t now = static_cast<uint32_t>((now_usec() - start) / 1000u);
+        const bool fallen = !g_test_source && g_pins.fallen(), low = !g_test_source && g_pins.low();
+        if (fallen || low || touch.down || g_test_source || now - looked >= kSlowLookMs) {
+            looked = now;
+            const bool was_down = touch.down;
+            const Look look = read_touch(touch);
+            errors = look == Look::Error ? errors + 1u : 0u;
+            g_counts.bus_errors += look == Look::Error;
+            g_counts.invalid += look == Look::Nothing;
+            if (look == Look::Frame) {
+                heard = now;
+                ++g_counts.frames;
+                if (!was_down && touch.down)
+                    ++(fallen ? g_counts.signals : low ? g_counts.lows : g_counts.slow_finds);
+            }
+        }
+        /* The chip should tell when the finger leaves. If it does not, do not leave a button held. */
+        const bool lost = errors >= kMaxErrors || (touch.down && now - heard >= kSilentMs);
+        if (lost) touch.down = false;
+        const TouchReport report = lost ? finger.release() : finger.update(now, touch);
+        const IOReturn result = mt6893_hid::deliver_change(g_device, &report);
+        if (mt6893_guide::enabled())
+            mt6893_guide::touch_report(report.bits, report.x_low | report.x_high << 8,
+                                       report.y_low | report.y_high << 8);
+        if (log && report.bits != last.bits && lines++ < kMaxLines) log_report(report, touch, result);
+        last = report;
+        if (errors >= kMaxErrors) {
+            errors = 0u;
+            if (restarts++ >= kMaxRestarts || !start_chip()) {
+                klog("[MT6893-TOUCH] given up after %u bus errors\n", g_counts.bus_errors);
+                return;
+            }
+        }
+        if (!listed && now >= kListMs) {
+            listed = true;
+            mt6893_hid::print_event_drivers("MT6893-TOUCH");
+        }
+        if (now >= count_at) {
+            print_counts(now / 1000u);
+            count_at = log || mt6893_guide::enabled() ? count_at + kCountMs : ~0u;
+        }
+    }
+}
+
+void thread(void *) noexcept {
+    const uint32_t quarters = mt6893_hid::picture_quarters();
+    const bool tablet = mt6893_hid::number_arg("malum_touch", 1) == 2;
+    if (!g_test_source) {
+        klog("[MT6893-TOUCH] switching on I2C0\n"); /* the last line if that hangs */
+        if (!g_pins.open() || !g_bus.open() || !start_chip()) {
+            klog("[MT6893-TOUCH] off: the chip cannot be used\n");
+            return;
+        }
+    }
+    constexpr const char *kName = "Retroid Pocket Touchscreen";
+    g_device = tablet ? mt6893_hid::device(kName, kTabletDescriptor, sizeof(TouchReport), 0x01u, 0x02u)
+                      : mt6893_hid::device(kName, kDigitizerDescriptor, sizeof(TouchReport), 0x0Du, 0x04u);
+    if (!mt6893_hid::publish(g_device, g_provider)) {
+        klog("[MT6893-TOUCH] could not publish the HID device\n");
+        return;
+    }
+    klog("[MT6893-TOUCH] published as a %s, picture turned by %u degrees\n", tablet ? "tablet" : "digitizer",
+         quarters * 90u);
+    run(quarters, mt6893_hid::number_arg("malum_touch_log", 0) != 0);
+}
+
+/* The last frame of a test, in one word so that a reader never sees half of one. */
+uint64_t g_test_frame;
+uint32_t g_test_keys = 0xFFFFu;
+
+} // namespace
+
+void test_input(uint8_t command, const uint8_t *payload, uint32_t length) noexcept {
+    if (command == kTestTouch && length == kFrameBytes) {
+        uint64_t frame = 1ULL << 56;
+        for (uint32_t i = 0u; i < kFrameBytes; ++i)
+            frame |= static_cast<uint64_t>(payload[i]) << (8u * i);
+        __atomic_store_n(&g_test_frame, frame, __ATOMIC_RELEASE);
+    }
+    if (command == kTestKeys && length == 2u)
+        __atomic_store_n(&g_test_keys, static_cast<uint32_t>(payload[0] | payload[1] << 8), __ATOMIC_RELEASE);
+}
+
+bool take_test_touch(uint8_t (&out)[7]) noexcept {
+    const uint64_t frame = __atomic_exchange_n(&g_test_frame, 0u, __ATOMIC_ACQ_REL);
+    for (uint32_t i = 0u; i < kFrameBytes; ++i)
+        out[i] = static_cast<uint8_t>(frame >> (8u * i));
+    return frame != 0u;
+}
+
+uint32_t test_keys() noexcept {
+    return __atomic_load_n(&g_test_keys, __ATOMIC_ACQUIRE);
+}
+
+void start() noexcept {
+    g_provider = mt6893_hid::find_node("/arm-io/mt6893-touch");
+    if (!g_provider) {
+        g_provider = mt6893_hid::find_node("/arm-io/mt6893-touch-test");
+        g_test_source = g_provider != nullptr;
+    }
+    if (!g_provider) {
+        klog("[MT6893-TOUCH] off: not in the device tree\n");
+    } else if (mt6893_hid::number_arg("malum_touch", 1) == 0) {
+        klog("[MT6893-TOUCH] off (malum_touch=0)\n");
+    } else if (!kpi_IOCreateThread(thread, nullptr)) {
+        klog("[MT6893-TOUCH] no thread\n");
+    }
+}
+
+} // namespace malum::mt6893_touch

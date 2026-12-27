@@ -1,11 +1,13 @@
 #!/usr/bin/env python3
 """Play the Retroid Pocket 4 Pro's gamepad to macOS in QEMU: not a unit test.
 
-usage: mt6893_pad_feed.py SOCKET, for an image of pack.py --target qemu --pad-test --extra-args malum_pad_log=1 and
+usage: mt6893_pad_feed.py SOCKET [touch], for an image of pack.py --target qemu --pad-test --extra-args malum_pad_log=1 (or
+"malum_touch_log=1 malum_buttons_log=1") and
 qemu-system-aarch64 ... -serial unix:SOCKET,server,nowait
 
 Says "ready" until macOS sends the set-up command, then uses every control once, with bytes lost on the way, and goes
-silent with a button held down. The console must show each step's line, and nothing else.
+silent with a button held down. The console must show each step's line, and nothing else. With
+"touch", plays the touchscreen and the volume keys instead, over the same link.
 """
 from __future__ import annotations
 
@@ -47,6 +49,18 @@ class Pad:
             self.send(2, payload, lose if i % 5 == 2 else None)
             time.sleep(0.008)
 
+    def touch(self, seconds: float, x: int | None = None, y: int = 0, finger: int = 1) -> None:
+        """Frames as the touch chip sends them, for a finger at a pixel of the panel, or for none."""
+        raw = 749 - (x or 0)
+        data = bytes((finger << 4 | 6, raw >> 4, y >> 4, (raw & 15) << 4 | y & 15, 40, 1, 0xAB))
+        for _ in range(max(1, round(seconds / 0.016))):
+            self.send(0x10, data if x is not None else bytes((0, 0, 0, 0, 0, 0, 0xAB)))
+            time.sleep(0.016)
+
+    def volume(self, up: bool = False, down: bool = False) -> None:
+        self.send(0x11, struct.pack("<H", 0xFFFF & ~(up | down << 1)))
+        time.sleep(0.3)
+
     def wait_for_set_up(self) -> None:
         self.link.settimeout(0.1)
         while SET_UP not in self.received:
@@ -57,6 +71,30 @@ class Pad:
                 pass
 
 
+def play_touch(pad: Pad) -> None:
+    for name, x, y in (("top left", 700, 50), ("top right", 700, 1280), ("low left", 50, 50), ("low right", 50, 1280),
+                       ("middle", 375, 667)):
+        print(f"tap, {name} in landscape", flush=True)
+        pad.touch(0.1, x, y)
+        pad.touch(0.5)
+    print("hold still", flush=True)
+    pad.touch(1.0, 375, 667)
+    pad.touch(0.5)
+    print("drag right in landscape", flush=True)
+    for step in range(30):
+        pad.touch(0.016, 375, 400 + 15 * step)
+    pad.touch(0.5)
+    print("a finger that is never lifted", flush=True)
+    pad.touch(0.2, 200, 300)
+    pad.touch(0.016, 260, 300)
+    time.sleep(1.5)
+    pad.touch(0.1)
+    for name in ("up", "down"):
+        print(f"volume {name}", flush=True)
+        pad.volume(**{name: True})
+        pad.volume()
+
+
 def main() -> None:
     with socket.socket(socket.AF_UNIX) as link:
         link.connect(sys.argv[1])
@@ -64,6 +102,10 @@ def main() -> None:
         pad.wait_for_set_up()
         print("macOS sent the set-up command:", pad.received[:19].hex(" "), flush=True)
         pad.report(1)
+        if sys.argv[2:] == ["touch"]:
+            play_touch(pad)
+            print("done", flush=True)
+            return
         steps = [(name, {"buttons": (name,)}) for name in BUTTONS]
         steps += [("L2", {"l2": 538}), ("R2", {"r2": 376})]
         steps += [(f"{stick} stick {way}", {axis: value}) for stick, x, y in (("left", "lx", "ly"), ("right", "rx", "ry"))

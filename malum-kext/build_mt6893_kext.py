@@ -50,7 +50,10 @@ SOURCES = (
     ("mt6893_msdc.cpp", "-O2"),
     ("mt6893_usb.cpp", "-Oz"),
     ("mt6893_usb_dma.cpp", "-O2"),
+    ("mt6893_hid.cpp", "-Oz"),
     ("mt6893_pad.cpp", "-Oz"),
+    ("mt6893_touch.cpp", "-Oz"),
+    ("mt6893_buttons.cpp", "-Oz"),
     ("mt6893_guide.cpp", "-Oz"),
 )
 ENTRY = "malum_mt6893_before_find_bsd_root"
