@@ -791,8 +791,15 @@ const std::vector<std::function<void(ufsmodel::Chip &)>> kNoLink = {
     {
         ChipRig r;
         r.chip.after_shutdown();
-        r.chip.copy_asleep = r.chip.forgets_ref = true;
+        r.chip.forgets_ref = true;
         CHECK(r.start(kCold) && r.reads(5));
+        r.clean();
+    }
+    for (const bool low : {true, false}) { /* the firmware does not reset the device: no start */
+        ChipRig r;
+        r.chip.after_shutdown();
+        (low ? r.chip.refuses_reset_low : r.chip.refuses_reset_high) = true;
+        CHECK(!r.start(kCold) && r.m.starts == 0 && r.m.commands == 0 && logged("firmware refused"));
         r.clean();
     }
     { /* the link needs a few tries */
@@ -888,6 +895,7 @@ const std::vector<std::function<void(ufsmodel::Chip &)>> kNoLink = {
         r.clean();
     }
     for (uint64_t seed = 1; seed <= 6; ++seed) { /* again and again, with random requests */
+        uint32_t resets = 0;
         ChipRig r;
         r.window();
         CHECK(r.start(kWrite + kCold));
@@ -905,10 +913,43 @@ const std::vector<std::function<void(ufsmodel::Chip &)>> kNoLink = {
                 for (uint64_t k = 0; k < md.length(); k += 97)
                     *md.byte(k) = static_cast<uint8_t>(rnd());
             CHECK(whole(md, at, blocks, true) == 0 && shows(r, md, kFirst + at));
+            resets += std::exchange(drv::g->core.resets, 0); /* else it would give up after a few */
         }
-        CHECK(drv::g->core.resets > 3 && !drv::g->core.writes_lost);
+        CHECK(resets > 3 && !drv::g->core.writes_lost);
         r.clean();
     }
+}
+
+/* A link that keeps failing: lower gears, then the end, so that the device is not reset for ever. */
+[[maybe_unused]] void gives_up() {
+    for (const int top : {4, 2, 0}) {
+        ChipRig r;
+        CHECK(r.start(kCold + " malum_ufs_gear=" + std::to_string(top)));
+        IOMemoryDescriptor in{nullptr, {{kBuffers, 4096}}, kIODirectionIn};
+        for (uint32_t n = 1; n <= 5; ++n) { /* each time one failure, and good reads between them */
+            bool once = true;
+            r.m.fault = [&](const uint8_t *u) {
+                return u[16] == 0x28 && std::exchange(once, false) ? Fault::LinkLost : Fault::None;
+            };
+            const bool ok = whole(in, 5, 1) == 0;
+            CHECK(ok == (n <= 4) && r.m.starts == std::min(n, 4u) && drv::g->core.dead == (n == 5));
+            if (!ok) break;
+            CHECK(r.reads(9));
+            const uint32_t gear = static_cast<uint32_t>(top) >> (n / 2);
+            CHECK(r.m.gear_changes == 0 || r.m.attr[0x1583] == (gear ? gear : 1));
+            CHECK((r.m.attr[0x1571] == 0x11) == (gear != 0));
+        }
+        CHECK(logged("failed too often") && r.m.hce == 0 && whole(in, 5, 1) == kIOReturnIOError);
+        CHECK(r.m.starts == 4);
+        r.clean();
+    }
+    ChipRig r; /* requests that fail every time: they end, and so does the link */
+    CHECK(r.start(kCold));
+    r.m.fault = [](const uint8_t *u) { return u[16] == 0x28 ? Fault::LinkLost : Fault::None; };
+    IOMemoryDescriptor in{nullptr, {{kBuffers, 4096}}, kIODirectionIn};
+    CHECK(whole(in, 5, 1) == kIOReturnIOError && r.m.starts <= 4);
+    CHECK(whole(in, 5, 1) == kIOReturnIOError && drv::g->core.dead && r.m.starts == 4);
+    r.clean();
 }
 
 /* What the link-start build has to do, with everything else open: reads go on, and nothing is ever written. */
@@ -935,9 +976,9 @@ const std::vector<std::function<void(ufsmodel::Chip &)>> kNoLink = {
             CHECK((whole(md, at, blocks, rnd() % 2) == 0) == !write);
             if (!write) CHECK(shows(r, md, offset + at));
             if (rnd() % 20 == 0) CHECK(flush() == kIOReturnIOError);
+            resets += std::exchange(drv::g->core.resets, 0); /* else it would give up after a few */
         }
-        resets += drv::g->core.resets;
-        CHECK(r.m.starts >= drv::g->core.resets && !drv::g->core.policy.cold_start);
+        CHECK(!drv::g->core.policy.cold_start && !drv::g->core.dead);
         CHECK(r.m.writes == 0 && r.m.flushes == 0 && r.m.lun[2].cache.empty());
         r.clean();
     }
@@ -1198,6 +1239,7 @@ int main() {
     quiesce();
 #ifdef TEST_LINK_START
     cold_start();
+    gives_up();
     link_restart_reads();
 #else
     no_cold_start();
@@ -1212,6 +1254,7 @@ int main() {
     old_lines();
     quiesce();
     cold_start();
+    gives_up();
     link_restart();
     buffers();
     chains();

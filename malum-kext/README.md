@@ -293,7 +293,8 @@ not end. The read-only build cannot start the link, so a fatal error ends the di
 With `--ufs-link-start` (or `--ufs-writes`) and `malum_ufs_cold=1` the driver starts the MT6893's link itself (`mt6893_ufs_power.hpp`), when Linux left none
 and after a fatal error or a lost link. It opens the clocks, wakes the M-PHY, resets device and host, starts the link and changes to
 high-speed gear 4 with two lanes. If a gear does not work it tries again with half of it, down to the slow mode of the link's startup.
-Open requests are then sent again. If written data had not been flushed, it is lost, and all later writes fail. **This has only run
+Open requests are then sent again, but after four restarts the driver gives up: every restart resets the device. If the link fails twice at
+one gear, the next restart uses half of it. If written data had not been flushed, it is lost, and all later writes fail. **This has only run
 against a model in the host tests, never on the device.** The `--ufs-link-start` build still cannot write data, flush the cache or change a
 setting: beyond reads its guard passes only the link commands and `fDeviceInit`, both only during a cold start. `pack.py` puts it into a
 device image only with its own `--ufs-link-start`.

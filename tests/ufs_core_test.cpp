@@ -561,6 +561,7 @@ static void storm(uint64_t seed) {
     };
     for (int step = 0; step < 6000; ++step) {
         r.m.latency = static_cast<uint32_t>(rnd() % 200 + 1);
+        r.c.resets = 0; /* else it would give up after a few */
         const uint32_t at = static_cast<uint32_t>(rnd() % 1000), n = static_cast<uint32_t>(rnd() % 20 + 1);
         const uint32_t kind = static_cast<uint32_t>(rnd() % 20);
         if (kind == 0) {
