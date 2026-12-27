@@ -979,6 +979,15 @@ class MmioRegion {
 #endif
     }
 
+    /* One access of 64 bits, for memory that is shared with other code. Few devices take these. */
+    uint64_t rd64(uint32_t off) const noexcept {
+        return __atomic_load_n(reinterpret_cast<const volatile uint64_t *>(base_ + off), __ATOMIC_ACQUIRE);
+    }
+
+    void wr64(uint32_t off, uint64_t val) const noexcept {
+        __atomic_store_n(reinterpret_cast<volatile uint64_t *>(base_ + off), val, __ATOMIC_RELEASE);
+    }
+
   private:
     volatile uint8_t *base_ = nullptr;
     size_t size_ = 0;

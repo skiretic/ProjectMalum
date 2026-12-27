@@ -72,6 +72,7 @@ class Target:
     pad: tuple[str, int, int] | None = None  # the gamepad: node, UART, its interrupt
     polled: tuple[tuple[str, int], ...] = ()  # touchscreen and volume keys: node, registers; no interrupt
     gpu: tuple[int, int, tuple[int, ...]] | None = None  # registers, size, interrupts (GPU, MMU, jobs), for --gpu
+    safety: bool = False  # the boot-arg malum_safety is given: watch temperature and battery, drive the fan
     pcie: tuple[int, int, int, int, int, int] | None = None  # ECAM, size, memory window, size, MSI frame, its first interrupt
 
 
@@ -180,7 +181,7 @@ def device_tree(raw: bytes, t: Target, cores: int, tc_size: int, rd_size: int, r
         else:
             dt.set(path, "interrupt-parent", dt.get(io + "/gic", "AAPL,phandle"))
             dt.set(path, "interrupts", struct.pack("<II", interrupt, 1))  # level, active high
-    # Their presence turns on malum-kext/mt6893_pad.cpp, mt6893_touch.cpp and mt6893_buttons.cpp.
+    # For malum-kext/mt6893_pad.cpp, mt6893_touch.cpp and mt6893_buttons.cpp, if their boot-args turn them on.
     for name, regs, interrupt in ([t.pad] if t.pad else []) + [(*polled, None) for polled in t.polled]:
         path = f"{io}/{name}"
         dt.nodes[path], dt.children[path] = {}, []
@@ -200,6 +201,12 @@ def device_tree(raw: bytes, t: Target, cores: int, tc_size: int, rd_size: int, r
         dt.set(path, "reg", struct.pack("<QQ", regs - t.io_base, regs_size))
         dt.set(path, "interrupt-parent", dt.get(io + "/gic", "AAPL,phandle"))
         dt.set(path, "interrupts", b"".join(struct.pack("<II", i, 1) for i in interrupts))  # level, active high
+    if t.safety:  # turns on malum-kext/mt6893_safety.cpp. QEMU has none of its hardware: there the readings are made up
+        path = io + ("/mt6893-safety" if t.msdc1 else "/mt6893-safety-sim")
+        dt.nodes[path], dt.children[path] = {}, []
+        dt.children[io].append(path)
+        dt.set(path, "name", path.rsplit("/", 1)[1].encode() + b"\0")
+        dt.set(path, "compatible", b"malum,mt6893-safety\0")
     if t.xhci and usb_frame_va:
         # The bridge that malum-kext/mt6893_usb.cpp emulates: a page of the kext as configuration space and MSI frame,
         # and a window of one BAR (apple_usb_bridge.hpp) over the controller.
@@ -248,7 +255,7 @@ def boot_args(dt_size: int, top: int, extra: str) -> bytes:
     return bytes(ba)
 
 
-def build_loader(t: Target, image_size: int, trace: bool, connsys: bool = False) -> bytes:
+def build_loader(t: Target, image_size: int, trace: bool, connsys: bool = False, fan_max: int = 100) -> bytes:
     prefix = os.environ.get("CROSS_COMPILE", "aarch64-linux-gnu-")
     script = ("ENTRY(_start) SECTIONS { . = 0; .all : { *(.text.head) *(.text*) *(.rodata*) *(.data*) *(.got*) *(.bss*) } "
               ". = ALIGN(64); payload = .; /DISCARD/ : { *(.comment) *(.note*) *(.eh_frame*) } }")
@@ -258,7 +265,7 @@ def build_loader(t: Target, image_size: int, trace: bool, connsys: bool = False)
         subprocess.run([prefix + "gcc", "-Os", "-Wall", "-Wextra", "-Werror", "-ffreestanding", "-nostdlib", "-static",
                         "-fpie", "-mcpu=cortex-a55", "-mgeneral-regs-only", "-mstrict-align", "-fno-stack-protector",
                         "-fno-builtin", "-fno-tree-loop-distribute-patterns", "-ffixed-x18", *t.defines,
-                        *(["-DCONNSYS_STATE"] if connsys else []),
+                        *(["-DCONNSYS_STATE"] if connsys else []), f"-DFAN_MAX_DUTY={255 * fan_max // 100}u",
                         *([*t.monitor, f"-DTRACE_PA={KC_PA + TRACE_VA - KC_VIRT:#x}UL", f"-DTRACE_SIZE={TRACE_SIZE:#x}UL"]
                           if trace else []),
                         f"-DLOG_PA={LOG_PA:#x}UL", f"-DLOG_SIZE={LOG_SIZE:#x}UL",
@@ -309,6 +316,8 @@ def main() -> None:
     ap.add_argument("--gpu", type=int, choices=range(1, 7), metavar="STEP",
                     help="test images: bring the GPU up as far as this step, 1 (print its state) to 6 (page fault); "
                          "malum-kext/mt6893_gpu.cpp")
+    ap.add_argument("--fan-max", type=int, choices=range(30, 101), default=100, metavar="PERCENT",
+                    help="short test images only: the fan never runs faster, not even when it is hot or a sensor fails")
     ap.add_argument("--extra-args", default="")
     ap.add_argument("--out", type=Path, required=True)
     a = ap.parse_args()
@@ -317,6 +326,8 @@ def main() -> None:
         if t.pad:
             ap.error("--pad-test is for the QEMU targets")
         t = replace(t, pad=PAD_TEST, polled=POLLED_TEST)
+    if any(arg.startswith("malum_safety=") for arg in a.extra_args.split()):  # the loader's part of it is the fan
+        t = replace(t, safety=True, defines=t.defines + (("-DFAN",) if t.msdc1 else ()))
     test, _, test_s = a.test.partition(":")
     if test not in TESTS or (test != "none") != test_s.isdigit():
         ap.error("--test takes hang:SECONDS, panic:SECONDS or panic-console:SECONDS")
@@ -350,7 +361,8 @@ def main() -> None:
     picture, top = place_picture(len(rd))
     # malum_pci: the kext's PCIe bridge for USB steps aside for the machine's own.
     ba = boot_args(len(dt), top, f"{'rd=md0 ' if rd else ''}{'malum_pci=1 ' if t.pcie else ''}"
-                   f"{f'malum_gpu={a.gpu} ' if a.gpu else ''}{a.extra_args}")
+                   f"{f'malum_gpu={a.gpu} ' if a.gpu else ''}"
+                   f"{f'malum_fan_max={a.fan_max} ' if a.fan_max < 100 else ''}{a.extra_args}")
     regs = [dt.index(struct.pack("<I", CORE_REG + i)) + DT_PA for i in range(cores)]
     cores_config = [cores, a.cpus, mhz, int(t.psci_smc), t.mpidr_shift, t.gic[2] if t.mpidr_shift else 0, t.clock_sram,
                     BA_PA + ba.index(b" cpus=1 ") + 6, *regs, *[0] * (MAX_CORES - cores)]
@@ -361,7 +373,7 @@ def main() -> None:
     for dest, data in parts:
         layout.append((at, dest, len(data)))
         at += (len(data) + 0xFFF) & ~0xFFF
-    loader = build_loader(t, at, a.trace, a.connsys_state)
+    loader = build_loader(t, at, a.trace, a.connsys_state, a.fan_max)
     table = struct.pack("<11Q", LOG_MAGIC, KC_PA + KERNEL_ENTRY - KC_VIRT, BA_PA, len(layout),
                         a.run_limit, TESTS[test], int(test_s or 0), int(time.time()),
                         SCREENS.index(a.screen), picture, VIRT_BASE + picture - PHYS_BASE)
