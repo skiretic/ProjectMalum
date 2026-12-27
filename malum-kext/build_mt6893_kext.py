@@ -49,6 +49,7 @@ from inject_el1_shim import HALT_STRINGS, find_function_by_strings  # noqa: E402
 SOURCES = (
     ("osmetaclass_lock.cpp", "-Oz"),
     ("mt6893_entry.cpp", "-Oz"),
+    ("radio_journal.cpp", "-Oz"),
     ("nvram_controller.cpp", "-Oz"),
     ("mt6893_nvram.cpp", "-Oz"),
     ("mt6893_i2c.cpp", "-Oz"),

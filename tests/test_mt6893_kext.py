@@ -122,6 +122,10 @@ class TestMt6893Kext(unittest.TestCase):
                             "-o", str(exe)], check=True)
             subprocess.run([str(exe)], check=True)
 
+    def test_radio_journal(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            self.run_cpp("radio_journal_test.cpp", Path(td))
+
     def test_driver_against_model(self) -> None:
         with tempfile.TemporaryDirectory() as td:
             subprocess.run([sys.executable, str(KEXT / "gen_vma2_kpi.py"), "--out-dir", td, "--synthetic"], check=True)
