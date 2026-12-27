@@ -13,7 +13,10 @@
  *
  * malum_usb=0 leaves the controller alone, malum_usb=poll raises its interrupt from a thread, malum_usb=noplan
  * leaves the endpoints without a plan, to see what that does. malum_usb_keys=1 asks for key presses on the console
- * and shows the input reports. */
+ * and shows the input reports.
+ *
+ * pack.py sets malum_pci=1 for a machine with a PCIe host of its own, QEMU's with a disk: the hooks then leave the
+ * bridge to Apple's code. */
 
 #include <stddef.h>
 #include <stdint.h>
@@ -29,6 +32,15 @@ extern "C" {
 malum::IOReturn kpi_AppleVirtualPlatformPCIEInterruptResolver_setDeviceInterrupts(void *resolver, void *nub,
                                                                                   uint32_t *vectors,
                                                                                   uint32_t count);
+/* Apple's functions behind their first instruction, which is now the branch to the hook. */
+uint32_t kpi_AppleVirtualPlatformPCIE_configRead32_body(void *, uint32_t space, uint32_t offset);
+uint32_t kpi_AppleVirtualPlatformPCIE_configRead16_body(void *, uint32_t space, uint32_t offset);
+uint32_t kpi_AppleVirtualPlatformPCIE_configRead8_body(void *, uint32_t space, uint32_t offset);
+void kpi_AppleVirtualPlatformPCIE_configWrite32_body(void *, uint32_t space, uint32_t offset, uint32_t v);
+void kpi_AppleVirtualPlatformPCIE_configWrite16_body(void *, uint32_t space, uint32_t offset, uint32_t v);
+void kpi_AppleVirtualPlatformPCIE_configWrite8_body(void *, uint32_t space, uint32_t offset, uint32_t v);
+malum::IOReturn kpi_AppleVirtualPlatformPCIEInterruptResolver_resolve_body(void *, void *nub, uint32_t device,
+                                                                           uint32_t pin, uint32_t *irq);
 }
 
 namespace malum::mt6893_usb {
@@ -309,6 +321,18 @@ bool bring_up() noexcept {
     return true;
 }
 
+/* Asked on every access, from the first one, long before the kext's entry point runs. */
+bool real_pci() noexcept {
+    static uint32_t s_mode; /* 0: not read yet, 1: emulated, 2: real */
+    uint32_t mode = __atomic_load_n(&s_mode, __ATOMIC_RELAXED);
+    if (mode == 0u) {
+        uint32_t value = 0u;
+        mode = kpi_PE_parse_boot_argn("malum_pci", &value, sizeof(value)) && value == 1u ? 2u : 1u;
+        __atomic_store_n(&s_mode, mode, __ATOMIC_RELAXED);
+    }
+    return mode == 2u;
+}
+
 /* The bridge has two functions; this machine has one controller. */
 bool present(uint32_t space) noexcept {
     return Bridge::decode(space, 0u).dev == 0u;
@@ -334,27 +358,38 @@ using namespace malum::mt6893_usb;
 extern "C" __attribute__((section(".rodata.malum_msi_frame"), aligned(4096), used))
 const uint32_t malum_apple_usb_msi_frame[1024] = {0u, 0u, kMsiTyper};
 
-extern "C" MALUM_HOOK uint32_t malum_apple_usb_cfg_read32(void *, uint32_t space, uint32_t offset) {
+extern "C" MALUM_HOOK uint32_t malum_apple_usb_cfg_read32(void *self, uint32_t space, uint32_t offset) {
+    if (real_pci()) return kpi_AppleVirtualPlatformPCIE_configRead32_body(self, space, offset);
     return config_read(space, offset, 4u);
 }
-extern "C" MALUM_HOOK uint32_t malum_apple_usb_cfg_read16(void *, uint32_t space, uint32_t offset) {
+extern "C" MALUM_HOOK uint32_t malum_apple_usb_cfg_read16(void *self, uint32_t space, uint32_t offset) {
+    if (real_pci()) return kpi_AppleVirtualPlatformPCIE_configRead16_body(self, space, offset);
     return config_read(space, offset, 2u);
 }
-extern "C" MALUM_HOOK uint32_t malum_apple_usb_cfg_read8(void *, uint32_t space, uint32_t offset) {
+extern "C" MALUM_HOOK uint32_t malum_apple_usb_cfg_read8(void *self, uint32_t space, uint32_t offset) {
+    if (real_pci()) return kpi_AppleVirtualPlatformPCIE_configRead8_body(self, space, offset);
     return config_read(space, offset, 1u);
 }
-extern "C" MALUM_HOOK void malum_apple_usb_cfg_write32(void *, uint32_t space, uint32_t offset, uint32_t v) {
+extern "C" MALUM_HOOK void malum_apple_usb_cfg_write32(void *self, uint32_t space, uint32_t offset,
+                                                       uint32_t v) {
+    if (real_pci()) return kpi_AppleVirtualPlatformPCIE_configWrite32_body(self, space, offset, v);
     config_write(space, offset, 4u, v);
 }
-extern "C" MALUM_HOOK void malum_apple_usb_cfg_write16(void *, uint32_t space, uint32_t offset, uint32_t v) {
+extern "C" MALUM_HOOK void malum_apple_usb_cfg_write16(void *self, uint32_t space, uint32_t offset,
+                                                       uint32_t v) {
+    if (real_pci()) return kpi_AppleVirtualPlatformPCIE_configWrite16_body(self, space, offset, v);
     config_write(space, offset, 2u, v);
 }
-extern "C" MALUM_HOOK void malum_apple_usb_cfg_write8(void *, uint32_t space, uint32_t offset, uint32_t v) {
+extern "C" MALUM_HOOK void malum_apple_usb_cfg_write8(void *self, uint32_t space, uint32_t offset,
+                                                      uint32_t v) {
+    if (real_pci()) return kpi_AppleVirtualPlatformPCIE_configWrite8_body(self, space, offset, v);
     config_write(space, offset, 1u, v);
 }
 
-extern "C" MALUM_HOOK IOReturn malum_apple_usb_resolve_irq(void *, void *, uint32_t device, uint32_t pin,
-                                                           uint32_t *irq) {
+extern "C" MALUM_HOOK IOReturn malum_apple_usb_resolve_irq(void *self, void *nub, uint32_t device,
+                                                           uint32_t pin, uint32_t *irq) {
+    if (real_pci())
+        return kpi_AppleVirtualPlatformPCIEInterruptResolver_resolve_body(self, nub, device, pin, irq);
     if (!irq) return kIOReturnBadArgument;
     if (pin != 0u || g_bridge.controller(device) != 0) return kIOReturnUnsupported;
     *irq = kXhciInterrupt;

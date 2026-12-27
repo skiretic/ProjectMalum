@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Pack an EL1-only 26C91 kernel and its boot data into an arm64 Image that Linux starts with kexec.
 
-usage: pack.py --kernel KC --trustcache TC [--ramdisk RD] [--target mt6893|qemu] --out IMAGE
+usage: pack.py --kernel KC --trustcache TC... [--ramdisk RD | --root system] [--target mt6893|qemu|qemu-disk] --out IMAGE
 """
 from __future__ import annotations
 
@@ -13,14 +13,15 @@ import subprocess
 import sys
 import tempfile
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parents[1] / "malum-xlate"))
 from appledt import DeviceTree
-from malum_pack_rk3588 import parse_macho_vm_span, unwrap_trustcache
+from malum_pack_rk3588 import ROOT_MATCH_SYSTEM, parse_macho_vm_span, unwrap_trustcache
 from nvram import NVRAMBootSpec, empty_bank
+from trustcache_merge import merge_trustcaches
 
 VIRT_BASE, KC_VIRT = 0xFFFFFE0006F04000, 0xFFFFFE0007004000
 KERNEL_ENTRY = 0xFFFFFE0009F08480
@@ -54,7 +55,8 @@ class Target:
     defines: tuple[str, ...]
     monitor: tuple[str, ...]  # second core, for --trace
     msdc1: tuple[int, int, int, int] | None = None  # microSD: controller, size, top registers, size
-    xhci: int | None = None
+    xhci: int | None = None  # the USB port's controller, for --usb
+    pcie: tuple[int, int, int, int, int, int] | None = None  # ECAM, size, memory window, size, MSI frame, its first interrupt
 
 
 TARGETS = {
@@ -66,9 +68,13 @@ TARGETS = {
                    (f"-DWDT_PA={QEMU_WDT_PA:#x}UL",),
                    ('-DPSCI="hvc"', "-DMONITOR_MPIDR=1UL")),
 }
+# For a virtio-blk-pci disk: -M virt,gic-version=3,msi=gicv2m,highmem-ecam=off. The plain target keeps PCIe out, as on
+# the device.
+TARGETS["qemu-disk"] = replace(TARGETS["qemu"], pcie=(0x3F000000, 0x01000000, 0x10000000, 0x2EFF0000, 0x08020000, 80))
 
 
-def device_tree(raw: bytes, t: Target, tc_size: int, rd_size: int, usb_frame_va: int | None = None) -> bytes:
+def device_tree(raw: bytes, t: Target, tc_size: int, rd_size: int, root_system: bool = False,
+                usb_frame_va: int | None = None) -> bytes:
     dt = DeviceTree(raw)
     dt.resolve_placeholders()
     managed = MEM_SIZE - PANIC_SIZE
@@ -83,8 +89,9 @@ def device_tree(raw: bytes, t: Target, tc_size: int, rd_size: int, usb_frame_va:
     for name in ("has-xart", "force-sep-nonce"):
         dt.nodes.get("/device-tree/defaults", {}).pop(name, None)
     dt.nodes.get("/device-tree/filesystems-props", {}).pop("isc_size", None)
-    dt.put(chosen, "nvram-proxy-data",
-           empty_bank(NVRAMBootSpec(format="chrp-v2", bank_size=0x4000, bank_count=1, common_end=0x2000)))
+    bank = empty_bank(NVRAMBootSpec(format="chrp-v2", bank_size=0x4000, bank_count=1, common_end=0x2000))
+    dt.put(chosen, "nvram-proxy-data", bank)
+    dt.put(chosen, "malum-nvram-bank", bank)  # the kernel removes the other one; malum-kext/nvram_controller.cpp uses this
     for name, value in (("nvram-bank-size", 0x4000), ("nvram-bank-count", 1), ("nvram-current-bank", 0),
                         ("nvram-total-size", 0x4000), ("embedded-panic-log-size", PANIC_SIZE)):
         dt.put(chosen, name, struct.pack("<I", value))
@@ -93,6 +100,8 @@ def device_tree(raw: bytes, t: Target, tc_size: int, rd_size: int, usb_frame_va:
     dt.put(chosen + "/memory-map", "TrustCache", struct.pack("<QQ", PHYS_BASE, tc_size))
     if rd_size:
         dt.put(chosen + "/memory-map", "RAMDisk", struct.pack("<QQ", RD_PA, rd_size))
+    if root_system:  # the volume with the System role: the numbers of the disk's two containers vary
+        dt.put(chosen, "root-matching", ROOT_MATCH_SYSTEM)
 
     def drop(path: str) -> None:
         parent = path.rsplit("/", 1)[0]
@@ -131,6 +140,14 @@ def device_tree(raw: bytes, t: Target, tc_size: int, rd_size: int, usb_frame_va:
         dt.set(io + "/pcie", "ranges", struct.pack("<IQQQ", 0x02000000, 0x40000000, t.xhci - t.io_base, 0x100000))
         dt.set(io + "/pcie", "msi-frame-index", struct.pack("<I", 2))
         dt.set(io + "/gic", "reg", struct.pack("<QQQQ", gicd - t.io_base, gicd_size, gicr - t.io_base, gicr_size) + frame)
+    elif t.pcie:
+        ecam, ecam_size, window, window_size, frame, first_irq = t.pcie
+        dt.set(io + "/pcie", "reg", struct.pack("<QQ", ecam - t.io_base, ecam_size))
+        dt.set(io + "/pcie", "ranges", struct.pack("<IQQQ", 0x02000000, window, window - t.io_base, window_size))
+        dt.set(io + "/pcie", "bus-range", struct.pack("<II", 0, 0))
+        dt.set(io + "/pcie", "interrupt-base", struct.pack("<I", first_irq))
+        dt.set(io + "/gic", "reg", struct.pack("<QQQQQQ", gicd - t.io_base, gicd_size, gicr - t.io_base, gicr_size,
+                                               frame - t.io_base, 0x1000))  # msi-frame-index 2
     else:
         drop(io + "/pcie")
     for name in ("aes", "avp-ctrr", "avp-rtc", "avp-sealed-registers", "gfx", "pl061-buttons", "pvpanic",
@@ -179,8 +196,11 @@ def build_loader(t: Target, image_size: int, trace: bool) -> bytes:
 def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--kernel", type=Path, required=True)
-    ap.add_argument("--trustcache", type=Path, required=True)
+    ap.add_argument("--trustcache", type=Path, required=True, nargs="+",
+                    help="more than one, or --extra-bins, are merged: the kernel ignores all but the first two modules")
+    ap.add_argument("--extra-bins", type=Path, nargs="+", default=[], metavar="MACHO", help="programs of ours to trust")
     ap.add_argument("--ramdisk", type=Path, help="raw APFS image, used as rd=md0")
+    ap.add_argument("--root", choices=("system",), help="start from the disk's volume with the System role")
     ap.add_argument("--target", choices=TARGETS, default="mt6893")
     ap.add_argument("--trace", action="store_true", help="for an el1_only.py --trace kernel")
     ap.add_argument("--run-limit", type=int, default=300, metavar="SECONDS",
@@ -200,16 +220,24 @@ def main() -> None:
         ap.error("--test takes hang:SECONDS or panic:SECONDS")
     if not 31 <= a.run_limit <= 86400:
         ap.error("--run-limit takes 31 to 86400 seconds")
-    kc, tc = a.kernel.read_bytes(), unwrap_trustcache(a.trustcache.read_bytes())
+    if bool(a.ramdisk) == bool(a.root):
+        ap.error("give either --ramdisk or --root")
+    kc, blobs = a.kernel.read_bytes(), [p.read_bytes() for p in a.trustcache]
+    if len(blobs) > 1 or a.extra_bins:
+        tc, count = merge_trustcaches(blobs, extra_bins=a.extra_bins)
+        print(f"[PACK] {len(blobs)} trust caches and {len(a.extra_bins)} programs: {count:,} entries, {len(tc):,} bytes")
+    else:
+        tc = unwrap_trustcache(blobs[0])
     rd = a.ramdisk.read_bytes() if a.ramdisk else b""
     if len(tc) > KC_PA - PHYS_BASE or KC_PA + parse_macho_vm_span(kc) > DT_PA:
         raise SystemExit("the trust cache or the kernelcache does not fit its place")
-    dt = device_tree((DOWNLOADS / "DeviceTree.vma2macosap.bin").read_bytes(), t, len(tc), len(rd),
+    dt = device_tree((DOWNLOADS / "DeviceTree.vma2macosap.bin").read_bytes(), t, len(tc), len(rd), bool(a.root),
                      int(json.loads(a.usb.read_text())["msi_frame_va"], 0) if a.usb else None)
     if len(dt) > BA_PA - DT_PA:
         raise SystemExit("the device tree does not fit its place")
     top = ((RD_PA + len(rd)) + 0x3FFFFF) & ~0x3FFFFF
-    ba = boot_args(len(dt), top, f"{'rd=md0 ' if rd else ''}{a.extra_args}")
+    # malum_pci: the kext's PCIe bridge for USB steps aside for the machine's own.
+    ba = boot_args(len(dt), top, f"{'rd=md0 ' if rd else ''}{'malum_pci=1 ' if t.pcie else ''}{a.extra_args}")
     kc += bytes(parse_macho_vm_span(kc) - len(kc))
     parts = [(PHYS_BASE, tc), (KC_PA, kc), (DT_PA, dt), (BA_PA, ba)] + ([(RD_PA, rd)] if rd else [])
     head = 0x8000

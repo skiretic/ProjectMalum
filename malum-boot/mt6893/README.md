@@ -12,6 +12,7 @@ at EL1, and flashes nothing.
 | `el1_probe.S`, `read_probe.py` | First test: records what EL1 may do, then resets |
 | `el1_only.py`, `cave.S` | Replaces the kernel's HVC calls and Apple register accesses, and sends its console to RAM and the screen |
 | `loader.S`, `loader.c`, `pack.py` | arm64 Image for kexec: puts the kernel and its boot data in place and starts it |
+| `message.c` | Prints the EL1 shim's messages to the RAM console: instructions it does not know, with program, pc and page |
 | `ramlog.h` | Layout of the RAM console page, with the watchdog's and the display's state |
 | `read_log.py` | Prints the RAM console after the watchdog has brought Linux back |
 | `trace.S` | `--trace` build: early exceptions, panics and calls, copied out by a second core. Breaks user space |
@@ -49,6 +50,25 @@ portrait, with the A, B, X and Y buttons at the bottom. If the display is off, t
 
 `pack.py --screen pattern` leaves the colour bars up, `--screen off` does not touch the display. In QEMU the text goes to
 the same address, 0x7e7a0000, 3008 bytes per row, BGRA.
+
+## Starting from a disk
+
+`malum-xlate/build_mt6893_image.py` and `fill_mt6893_image.py` build the disk of a full macOS 27.3.1 on a Mac: 48 GiB with
+4096-byte blocks, first the iSC container, then the main one. The disk is meant to lie inside one partition of the
+card (malum-kext/README.md). `pack.py --root system` starts from its volume with the System role, whatever number it gets.
+Give all trust caches of the OS image and the cryptexes at once, they are merged. Not run with the full system yet; the restore
+environment boots from such a disk in QEMU.
+
+```bash
+python3 malum-boot/mt6893/pack.py --target qemu-disk --root system --kernel KC --trustcache OS.trustcache \
+  SYSTEMOS.trustcache APPOS.trustcache --out build/work/full-qemu.img
+qemu-system-aarch64 -M virt,gic-version=3,msi=gicv2m,highmem-ecam=off -cpu cortex-a55 -m 8G -display none \
+  -kernel build/work/full-qemu.img -drive if=none,id=hd0,file=DISK,format=raw,snapshot=on \
+  -device virtio-blk-pci,drive=hd0,disable-legacy=on,logical_block_size=4096,physical_block_size=4096
+```
+
+This needs the kext (`build_mt6893_kext.py`, before `el1_only.py`): its NVRAM controller, in memory only, publishes the `IONVRAM`
+resource that Apple's services wait for.
 
 ## Build
 

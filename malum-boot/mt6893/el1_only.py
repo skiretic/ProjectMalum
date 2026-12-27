@@ -33,6 +33,7 @@ CAVE_VA, CAVE_MAX = 0xFFFFFE0008D9B000, 0x10000  # build_malum_kext.py's add-on 
 KERNEL_TEXT = (0xFFFFFE0009F00000, 0xFFFFFE000A8AC000)  # com.apple.kernel's part of __TEXT_EXEC
 HVC, SMC, NOP, MOV_X0_0 = 0xD4000002, 0xD4000003, 0xD503201F, 0xD2800000
 PACIBSP = 0xD503237F  # a hint: does nothing on these cores
+PROC_SELFPID_VA, PROC_SELFNAME_VA = 0xFFFFFE000A50F318, 0xFFFFFE000A50FD1C  # for message.c
 ML_IO_MAP_VA, PANIC_VA = 0xFFFFFE000A0E6298, 0xFFFFFE000A87D194
 SWITCH_VA = 0xFFFFFE000A0EA784  # machine_switch_context
 # cons_ops[] at 0xfffffe00078b0400 has serial_putc_options, one branch to its body, and vcputc_options.
@@ -73,6 +74,10 @@ RET = 0xD65F03C0
 # MT6893 and have no driver, so they would interrupt forever. Only the virtual timer, 27, is used.
 PPI_LOOP = ((0xFFFFFE0007FCA0E4, 0x52800214, 0x52800374),  # mov w20, #16 -> #27
             (0xFFFFFE0007FCA114, 0x7100829F, 0x7100729F))  # cmp w20, #32 -> #28
+# No data, no FP registers and nothing that needs relocation: only .text is taken.
+CFLAGS = ("-Os", "-Wall", "-Wextra", "-Werror", "-ffreestanding", "-fno-pic", "-mcpu=cortex-a55", "-mgeneral-regs-only",
+          "-mstrict-align", "-ffixed-x18", "-fno-stack-protector", "-fno-builtin", "-fno-tree-loop-distribute-patterns",
+          "-fno-asynchronous-unwind-tables", "-fno-jump-tables")
 UART_NAMES = {"malum_dw8250_rd0": "ramlog_rd0", "malum_dw8250_rr0": "ramlog_rr0", "malum_dw8250_td0": "ramlog_td0",
               "malum_dw8250_tr0": "ramlog_tr0", "malum_dw8250_init": "ramlog_init"}
 
@@ -82,15 +87,20 @@ def build_cave(symbols: dict[str, int] | None = None, wrap: bool = False) -> tup
     prefix = os.environ.get("CROSS_COMPILE", "aarch64-linux-gnu-")
     with tempfile.TemporaryDirectory() as td:
         elf, raw = Path(td) / "cave.elf", Path(td) / "cave.bin"
-        subprocess.run([prefix + "gcc", "-nostdlib", "-static", "-Wl,--build-id=none", f"-Wl,-Ttext={CAVE_VA:#x}",
+        subprocess.run([prefix + "gcc", *CFLAGS, "-nostdlib", "-static", "-Wl,--build-id=none", f"-Wl,-Ttext={CAVE_VA:#x}",
                         f"-Wl,--defsym=g_pl011_base={PL011_BASE_VA:#x}",
                         f"-Wl,--defsym=g_gicd_va={GICD_VA_PTR:#x}", f"-Wl,--defsym=ml_io_map={ML_IO_MAP_VA:#x}",
                         f"-Wl,--defsym=panic={PANIC_VA:#x}", f"-Wl,--defsym=wdt_switch_back={SWITCH_VA + 4:#x}",
                         f"-Wl,--defsym=serial_putc_body={SERIAL_PUTC_BODY_VA:#x}",
                         f"-Wl,--defsym=vcputc_options={VCPUTC_VA:#x}", "-Wl,-e,el1_hvc",
-                        f"-Wa,--defsym,TRACE_WRAP={int(wrap)}", str(HERE / "cave.S"),
+                        f"-Wl,--defsym=proc_selfpid={PROC_SELFPID_VA:#x}",
+                        f"-Wl,--defsym=proc_selfname={PROC_SELFNAME_VA:#x}",
+                        f"-Wa,--defsym,TRACE_WRAP={int(wrap)}", str(HERE / "cave.S"), str(HERE / "message.c"),
                         *([str(HERE / "trace.S")] if symbols else []),
                         *[f"-Wl,--defsym={k}={v:#x}" for k, v in (symbols or {}).items()], "-o", str(elf)], check=True)
+        sections = subprocess.run([prefix + "readelf", "-SW", str(elf)], check=True, capture_output=True, text=True).stdout
+        if any(f" {name}" in sections for name in (".rodata", ".data", ".bss", ".got")):
+            raise RuntimeError("the EL1-only code has data outside .text")
         subprocess.run([prefix + "objcopy", "-O", "binary", "-j", ".text", str(elf), str(raw)], check=True)
         out = subprocess.run([prefix + "nm", str(elf)], check=True, capture_output=True, text=True).stdout
         return raw.read_bytes(), {p[2]: int(p[0], 16) for p in map(str.split, out.splitlines()) if len(p) == 3}
@@ -117,6 +127,9 @@ def trace_symbols(kc: bytearray) -> dict[str, int]:
 
 def patch(kc: bytearray, trace: bool = False, trace_calls: Sequence[tuple[int, int]] = (),
           trace_last: bool = False, trace_entries: Sequence[int] = ()) -> dict[str, int]:
+    for va in (PROC_SELFPID_VA, PROC_SELFNAME_VA):
+        if struct.unpack_from("<I", kc, off(va))[0] != PACIBSP:
+            raise RuntimeError(f"unexpected instruction at {va:#x}")
     cave, syms = build_cave(trace_symbols(kc) if trace else None, trace_last or bool(trace_calls or trace_entries))
     if any(kc[off(CAVE_VA):off(CAVE_VA) + CAVE_MAX]) and kc[off(CAVE_VA):off(CAVE_VA) + 4] == cave[:4]:
         raise RuntimeError("this kernelcache already has the EL1-only patches")

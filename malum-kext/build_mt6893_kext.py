@@ -43,6 +43,8 @@ from build_rk3588_kext import apply_single_interrupter_patches
 SOURCES = (
     ("osmetaclass_lock.cpp", "-Oz"),
     ("mt6893_entry.cpp", "-Oz"),
+    ("nvram_controller.cpp", "-Oz"),
+    ("mt6893_nvram.cpp", "-Oz"),
     ("mt6893_sd_power.cpp", "-Oz"),
     ("mt6893_msdc.cpp", "-O2"),
     ("mt6893_usb.cpp", "-Oz"),
@@ -62,7 +64,20 @@ WATCH_HOOKS = (
     ("kpi_IOUSBHostHIDDevice_readInterruptPipeAsyncGated",
      "__ZN18IOUSBHostHIDDevice27readInterruptPipeAsyncGatedEv", "malum_mt6893_usb_read_hook", 0xFFFFFE00071F0700),
 )
+# Apple's functions that apple_usb_patches.py replaces and that a machine with PCIe of its own still needs.
+PCI = "__ZN24AppleVirtualPlatformPCIE"
+HOOKED_BODIES = {
+    **{f"kpi_AppleVirtualPlatformPCIE_config{op}{bits}_body": f"{PCI}{len(f'config{op}{bits}')}config{op}{bits}E17IOPCIAddressSpace{args}"
+       for op, bits, args in (("Read", 32, "h"), ("Read", 16, "h"), ("Read", 8, "h"),
+                              ("Write", 32, "hj"), ("Write", 16, "ht"), ("Write", 8, "hh"))},
+    "kpi_AppleVirtualPlatformPCIEInterruptResolver_resolve_body":
+        "__ZN41AppleVirtualPlatformPCIEInterruptResolver19resolvePCIInterruptEP9IOServicejjPj",
+}
 TRACE_RING_BYTES = 0x4000  # el1_only.py TRACE_RING_VA = KEXT_RW_VA, pack.py TRACE_SIZE
+# malum_el1_shim.c TRAP_ABI_*, in the first words of the ring: magic, no census function, flags, no FlagM table. The flag
+# lets the shim rewrite libcorecrypto's pages like any others, instead of emulating their instructions every time. That
+# breaks the self-test in cc_fips_test, which build_mt6893_image.py replaces.
+SHIM_POLICY = struct.pack("<4Q", 0x32534E4350415254, 0, 1, 0)
 RW_VA, RW_MAX = KEXT_RW_VA + TRACE_RING_BYTES, KEXT_RW_MAX - TRACE_RING_BYTES
 # Cortex-A55 and Cortex-A78: code for the A55 runs on both.
 CXXFLAGS = (
@@ -91,6 +106,8 @@ def build(out: Path, kc_ref: Path | None) -> tuple[bytes, bytes, bytes, dict[str
     ref_symbols = gen_vma2_kpi.load_symbols(kc_ref)[0] if kc_ref else {}
     text += "".join(f"PROVIDE({name} = {ref_symbols[symbol] if kc_ref else synthetic:#x});\n"
                     for name, symbol, _, synthetic in WATCH_HOOKS)
+    text += "".join(f"PROVIDE({name} = {ref_symbols[symbol] + 4 if kc_ref else 0xFFFFFE00071F0800 + 0x100 * i:#x});\n"
+                    for i, (name, symbol) in enumerate(HOOKED_BODIES.items()))
     script.write_text(text.replace("ENTRY(malum_pi5_before_find_bsd_root)", f"ENTRY({ENTRY})"))
     elf = out / "mt6893_kext.elf"
     subprocess.run(["ld.lld", "-T", str(script), "--gc-sections", "-z", "max-page-size=16384", "-u", ENTRY, "-u", MSI_FRAME, *objs, "-o", str(elf)], check=True)
@@ -190,9 +207,8 @@ def main(argv: list[str] | None = None) -> None:
     if "_IOFindBSDRoot" not in ref_symbols or enc_bl(HOOK_BL_VA, ref_symbols["_IOFindBSDRoot"]) != HOOK_EXPECTED_INSN:
         raise SystemExit(f"ERROR: {args.kc_ref} is not the kernel version that this script is for")
     inject_kext_regions(kc, ro, rx, rw, rw_span, rw_va=RW_VA, rw_max=RW_MAX)
-    # Also where malum_el1_shim.c looks for TRAP_ABI_MAGIC. Zeros: no trap census, no policy flags.
     ring = KEXT_RW_VA - VIRT_BASE
-    kc[ring:ring + TRACE_RING_BYTES] = bytes(TRACE_RING_BYTES)
+    kc[ring:ring + TRACE_RING_BYTES] = SHIM_POLICY.ljust(TRACE_RING_BYTES, b"\0")
     patch_hook(kc, syms[ENTRY])
     print(f"[MT6893-KEXT] {patch_usb(kc, args.kc_ref.read_bytes(), ref_symbols, syms)} changes to Apple's USB stack")
     if args.early_usb_hid:
