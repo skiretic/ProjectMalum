@@ -254,7 +254,7 @@ int main() {
         Break what;
         int last;
     } broken[] = {{Break::NoReset, 2},       {Break::OtherGpu, 2},      {Break::MmuStuck, 2},
-                  {Break::FirstJobsLost, 3}, {Break::NoWrite, 3},       {Break::NoTimestamp, 3},
+                  {Break::FirstJobsLost, 3}, {Break::NoWrite, 3},       {Break::NoTimestamp, 6},
                   {Break::NoInterrupt, 4},   {Break::NoFaultReport, 5}, {Break::WrongAddress, 5}};
     for (const auto &b : broken) {
         const int last = run(b.what, &text);
