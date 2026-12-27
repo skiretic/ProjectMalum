@@ -22,6 +22,12 @@ inline void *operator new(size_t, void *memory) noexcept {
     return memory;
 }
 
+#ifdef MALUM_BLUETOOTH
+namespace malum::mt6893_audio {
+void widen_rt_limits() noexcept;
+}
+#endif
+
 namespace malum::mt6893_connsys {
 namespace {
 
@@ -118,11 +124,21 @@ class Shared {
         if (!clean_) clean_ = switch_off_linux(g_bus, power_);
         return clean_;
     }
+    /* Wi-Fi first: then a Bluetooth that does not start finds it running and leaves it alone. */
+    void wait_for_wifi(bool wanted) noexcept { wifi_ = wanted; }
+    void no_wifi() noexcept { __atomic_store_n(&wifi_, false, __ATOMIC_RELEASE); }
+    void wait_for_turn() noexcept {
+#ifdef MALUM_WIFI
+        for (unsigned i = 0u; i < 300u && __atomic_load_n(&wifi_, __ATOMIC_ACQUIRE) && !mt6893_wifi::wifi_tried(); ++i)
+            kpi_IOSleep(100u);
+        no_wifi();
+#endif
+    }
 
   private:
     IOLock *const lock_;
     Power<KernelBus> power_;
-    bool clean_ = false;
+    bool clean_ = false, wifi_ = false;
 };
 Shared *g_shared;
 #endif
@@ -132,8 +148,10 @@ void wifi_thread(void *) noexcept {
     g_shared->lock();
     const bool ready = g_shared->prepare();
     g_shared->unlock();
-    if (!ready || !mt6893_wifi::register_wifi(g_bus, g_shared->power(), g_shared->mutex(), g_files.wifi))
+    if (!ready || !mt6893_wifi::register_wifi(g_bus, g_shared->power(), g_shared->mutex(), g_files.wifi)) {
         klog("[MT6893-CONNSYS] no Wi-Fi\n");
+        g_shared->no_wifi();
+    }
     kpi_IOExitThread();
 }
 #endif
@@ -143,6 +161,7 @@ bt::HciRadio *g_bluetooth; /* stays for good */
 
 /* Its worker thread starts the radio and then shows the port. */
 void register_bluetooth() noexcept {
+    mt6893_audio::widen_rt_limits(); /* CoreAudio encodes for a Bluetooth speaker in such a thread */
     auto *const radio =
         make<mt6893_bluetooth::HciDevice<KernelBus, Shared>>(g_bus, *g_shared, g_files.bluetooth);
     if (!radio || !bt::register_hci_port(*radio, "MalumMT6893BluetoothUART")) {
@@ -209,7 +228,11 @@ void start() noexcept {
             return;
         }
 #ifdef MALUM_WIFI
-        if (want.wifi && !kpi_IOCreateThread(wifi_thread, nullptr)) klog("[MT6893-CONNSYS] no thread\n");
+        g_shared->wait_for_wifi(want.wifi);
+        if (want.wifi && !kpi_IOCreateThread(wifi_thread, nullptr)) {
+            klog("[MT6893-CONNSYS] no thread\n");
+            g_shared->no_wifi();
+        }
 #endif
 #ifdef MALUM_BLUETOOTH
         if (want.bluetooth) register_bluetooth();

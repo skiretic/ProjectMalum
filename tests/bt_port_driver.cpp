@@ -7,6 +7,7 @@
 #include <string>
 #include <vector>
 
+#include "bt_link_stats.hpp"
 #include "bt_packets.hpp"
 #include "bt_sim_controller.hpp"
 
@@ -99,6 +100,42 @@ void test_vendor() {
           !std::memcmp(out, chip_answer, sizeof(chip_answer)));
     const uint8_t unknown[]{4, 0x0e, 4, 1, 0x4e, 0xfd, 1};
     CHECK(vendor_answer(other, out) == sizeof(unknown) && !std::memcmp(out, unknown, sizeof(unknown)));
+}
+
+void test_stats() {
+    LinkStats s{};
+    const auto got = [&](Bytes p, uint64_t now) { s.got(p.data(), static_cast<uint32_t>(p.size()), now); };
+    got({4, 0x0e, 11, 1, 5, 0x10, 0, 0xfd, 3, 64, 8, 0, 8, 0}, 1);
+    CHECK(s.buffers == 8 && s.buffer_bytes == 1021);
+    got({4, 3, 11, 0, 0x32, 0, 1, 2, 3, 4, 5, 6, 1, 0}, 1);
+    got({4, 3, 11, 4, 0x32, 0, 1, 2, 3, 4, 5, 6, 1, 0}, 1); // Failed: no link.
+    got({4, 3, 11, 0, 0x33, 0, 1, 2, 3, 4, 5, 6, 0, 0}, 1); // Voice: another kind of link.
+    CHECK(s.links == 1);
+    const Bytes data{2, 0x32, 0x20, 1, 2};
+    for (uint64_t t : {1000u, 11000u, 41000u})
+        s.sent(data.data(), t);
+    CHECK(s.sent_packets == 3 && s.sent_bytes == 3 * 513 && s.in_flight == 3 && s.longest_gap == 30000);
+    got({4, 0x13, 5, 1, 0x32, 0, 2, 0}, 51000);
+    CHECK(s.in_flight == 1 && s.taken_packets == 2 && s.longest_wait == 50000 && s.most_in_flight == 3);
+    got({4, 0x13, 5, 1, 0x32, 0, 9, 0}, 52000); // More than there were.
+    CHECK(s.in_flight == 0 && s.longest_wait == 50000);
+    got({4, 0x13, 5, 200, 0x32, 0, 1, 0}, 52000); // Lies about its length.
+    got({4, 0x13, 0}, 52000);
+    s.sent(data.data(), 5000000); // After a pause, which is no gap.
+    CHECK(s.longest_gap == 30000 && s.in_flight == 1);
+    got({4, 5, 4, 0, 0x32, 0, 8}, 5000001);
+    CHECK(s.links == 0 && s.ended == 1 && s.last_reason == 8 && s.in_flight == 0);
+    s.reported();
+    CHECK(!s.longest_wait && !s.longest_gap && s.sent_packets == 4);
+
+    RestartLimit limit{};
+    limit.up(0);
+    CHECK(limit.again(1000) && limit.again(2000) && limit.again(3000) && !limit.again(4000));
+    limit = {};
+    for (uint64_t t = 0; t < 10; ++t) { // One that works for a while in between may die often.
+        limit.up(t * 100000000);
+        CHECK(limit.again(t * 100000000 + 60000000));
+    }
 }
 
 void test_commands() {
@@ -607,6 +644,7 @@ void test_faults() {
 int main() {
     test_packets();
     test_vendor();
+    test_stats();
     test_commands();
     test_inquiry();
     test_low_energy();

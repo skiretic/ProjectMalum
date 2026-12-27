@@ -4,7 +4,8 @@
  * Shared is what Wi-Fi uses too:
  *   Power<Bus> &power();     only between lock() and unlock()
  *   bool prepare();          with the lock: what Linux left is switched off, once. False: the chip must not be used
- *   void lock(), unlock(); */
+ *   void lock(), unlock();
+ *   void wait_for_turn();    without the lock: Wi-Fi has been started, or has failed, or takes too long */
 
 #include "bt_radio.hpp"
 #include "mt6893_bluetooth.hpp"
@@ -18,6 +19,7 @@ template <class Bus, class Shared> class HciDevice final : public bt::HciRadio {
 
     bool start(const bt::RadioEvents &events) noexcept override {
         events_ = events;
+        shared_.wait_for_turn();
         shared_.lock();
         __atomic_store_n(&starting_, true, __ATOMIC_SEQ_CST);
         const bool ok = !__atomic_load_n(&ending_, __ATOMIC_SEQ_CST) && shared_.prepare() &&

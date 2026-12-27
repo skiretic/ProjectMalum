@@ -123,12 +123,26 @@ template <class Bus> class Bluetooth {
     static constexpr Gate kGates[4] = {
         {0x18001610u, 4u, 7u}, {0x18001610u, 0u, 3u}, {0x18001614u, 4u, 7u}, {0x18001614u, 0u, 3u}};
 
+    /* Its log and its memory dump come as data for links that do not exist, and its answers as events that macOS would
+     * take for another maker's (P: btmtk.c). */
+    static bool firmware_talk(Bytes p) noexcept {
+        const uint32_t link = mt6893_wifi::le16(p.data + 1);
+        if (p.data[0] == 2u) return link == 0x05FFu || link == 0x05FEu || link == 0xFC6Fu;
+        return p.data[0] == 4u && (p.data[1] == 0xE4u || p.data[1] == 0xFFu);
+    }
+
     static void on_packet(void *self, Bytes p) noexcept {
         auto &b = *static_cast<Bluetooth *>(self);
         /* The answer to our own address command may come this late. macOS did not ask for it. */
         if (b.address_open_ && p.count >= 7u && p.data[0] == 4u && p.data[1] == 0x0Eu && p.data[4] == 0x1Au &&
             p.data[5] == 0xFCu) {
             b.address_open_ = false;
+            return;
+        }
+        if (firmware_talk(p)) {
+            if (b.talk_++ == 0u)
+                MT6893_RADIO_LOG(b.bus_, "Bluetooth: the firmware's own messages are kept from macOS, first %02x%02x%02x\n",
+                                 p.data[0], p.data[1], p.data[2]);
             return;
         }
         b.deliver_(b.context_, p);
@@ -295,6 +309,7 @@ template <class Bus> class Bluetooth {
     void *context_ = nullptr;
     bool running_ = false, address_open_ = false, address_sent_ = false;
     unsigned copies_ = 1u;
+    uint32_t talk_ = 0u;
     uint8_t buffer_[kReadBytes];
 };
 

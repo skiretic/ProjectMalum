@@ -479,6 +479,8 @@ bool make_classes() noexcept {
     return true;
 }
 
+} // namespace
+
 void widen_rt_limits() noexcept {
     const rt_limits now = {__atomic_load_n(&kpi_min_rt_quantum, __ATOMIC_RELAXED),
                            __atomic_load_n(&kpi_max_rt_quantum, __ATOMIC_RELAXED)};
@@ -488,8 +490,6 @@ void widen_rt_limits() noexcept {
     klog("[MT6893-AUDIO] real-time threads: %u to %u ticks, were %u to %u\n", then.least, then.most,
          now.least, now.most);
 }
-
-} // namespace
 
 bool register_service() noexcept {
     uint32_t simulate = 0u, wanted = 0u;

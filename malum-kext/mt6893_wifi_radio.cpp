@@ -21,6 +21,8 @@ using mt6893_connsys::KernelBus;
 constexpr RadioIdentity kIdentity{"MalumMT6893WiFiController", "MalumMT6893WiFiInterface", "MT6893WiFi",
                                   "MT6893WiFiFaults",          "Malum MT6893 driver",      "MT6635"};
 
+bool g_tried = false;
+
 class Radio final : public RadioDevice {
   public:
     Radio(KernelBus &bus, mt6893_connsys::Power<KernelBus> &power, IOLock *power_lock, IOLock *rest_lock,
@@ -34,6 +36,7 @@ class Radio final : public RadioDevice {
         kpi_IOLockLock(power_lock_);
         const bool ok = device_.start(files_, events, address);
         kpi_IOLockUnlock(power_lock_);
+        __atomic_store_n(&g_tried, true, __ATOMIC_RELEASE);
         klog("[MT6893-WIFI] radio %s\n", ok ? "started" : "NOT started");
         return ok;
     }
@@ -99,6 +102,10 @@ bool register_wifi(KernelBus &bus, mt6893_connsys::Power<KernelBus> &power, IOLo
 bool quiesce_wifi() noexcept {
     Radio *const radio = __atomic_load_n(&g_radio, __ATOMIC_ACQUIRE);
     return !radio || radio->quiesce();
+}
+
+bool wifi_tried() noexcept {
+    return __atomic_load_n(&g_tried, __ATOMIC_ACQUIRE);
 }
 
 } // namespace malum::mt6893_wifi

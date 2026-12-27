@@ -28,7 +28,7 @@ IOKit drivers for the Pi 5's BCM2712 and RP1 hardware. We build them as freestan
 | `header_rp1.cpp/.hpp`, `rp1_bus.cpp/.hpp`, `serial_pl011.cpp`, `RP1IO.h` | 40-pin header (GPIO, I²C1, SPI0, UART0..4), opt-in with `malum_header=1`. GPIO bank 0 with BCM2712 MIP0 MSI-X edge interrupts, a DesignWare I²C1 polling master, a DW APB SSI SPI0 master, PL011 UART0..4 as `IORS232SerialStreamSync` (`/dev/cu.rp1-uart*`), a root-only `MalumRP1IOClient` user client (`RP1IO.h` + `malum-kext/tools/malum-header-io.c`), and target discovery from the firmware FDT. |
 | `radio_policy.hpp`, `radio_pins.cpp/.hpp` | Which Wi-Fi and Bluetooth path a boot takes, the Wi-Fi restart budget, and the lock for the GPIO and pin registers that Wi-Fi, Bluetooth and the power button share. |
 | `bt_serial_port.cpp/.hpp`, `serial_stream.hpp` | macOS's side of Bluetooth: an `IORS232SerialStreamSync` named `BLTH` (`/dev/cu.BLTH`), the answers for `BlueTool`, and `kern.hv_vmm_present=0` for `bluetoothd` only. A chip driver plugs in below it with a `SerialBackend`. |
-| `bt_radio.hpp`, `bt_hci_port.cpp/.hpp`, `bt_packets.hpp` | The line between that port and a chip driver that carries whole HCI packets (`HciRadio`). Vendor commands of macOS are answered here: they mean a Broadcom chip. |
+| `bt_radio.hpp`, `bt_hci_port.cpp/.hpp`, `bt_packets.hpp`, `bt_link_stats.hpp` | The line between that port and a chip driver that carries whole HCI packets (`HciRadio`). Vendor commands of macOS are answered here: they mean a Broadcom chip. |
 | `bt_sim_controller.cpp/.hpp`, `bt_sim.cpp/.hpp` | A simulated controller behind `HciRadio` (`--sim-bt`), which hears one classic keyboard and one Low Energy sensor. |
 | `bluetooth_cyw43455.cpp/.hpp`, `bt_h4.hpp`, `bt_uart.hpp`, `bt_hci.hpp`, `bt_address.hpp`, `radio_boot_data.hpp` | CYW43455 Bluetooth, on unless `malum_bt=0`. BCM2712 C0/D0 pinctrl, `BT_ON` (GPIO 29) power sequencing, 16550A `uarta` at 3 Mbps, the external `BCM4345C0.hcd` downloaded from boot RAM (`malum_pack.py --bt-hcd`), `IORS232SerialStreamSync` (`BLTH` → `/dev/cu.BLTH`) with a `BlueTool` probe shim, plus a per-process `kern.hv_vmm_present=0` override for `bluetoothd`. |
 | `pwrbtn_bcm2712.cpp/.hpp` | Power button, `MalumPi5PowerButton`. It's an `IOHIDEventService` built like the stock `AppleVirtualPlatformButtons` (from Pectin). An `IOTimerEventSource` on its own work loop samples the on-board/J2 button (gio bank 0 pin 20, active-low), debounces it (50 ms) and sends one Consumer/Power (`0x0C/0x30`) key event per edge, so loginwindow applies the Mac power-button policy. A button held at boot is never reported. Boot args: `pi5_pwrbtn=0/1/2` (off/on/observe), `pi5_pwrbtn_debounce_ms`, `pi5_pwrbtn_poll_ms`. The PMIC's long-press hard power-off doesn't use this pin. |
@@ -320,14 +320,17 @@ real frequency.
 
 Give `pack.py` the `usb.json` from the build directory with `--usb`, or USB stays off.
 
-The Wi-Fi driver has not run on the device yet, only against a model of the chip on the host. `--wifi` builds it into the kext and `malum_wifi=1` turns
+The Wi-Fi driver runs on the device, at 2.4 and 5 GHz. `--wifi` builds it into the kext and `malum_wifi=1` turns
 it on; the image needs `--radio-files`. It starts the radio from nothing, then scans and joins open, WPA2 and WPA3 networks with
 802.11n and ac, up to 80 MHz and two streams. Not there: 802.11ax, 160 MHz, LDPC, power saving, roaming, noise level, interrupts (it polls). Transmit
 power is limited to 16 dBm or less (`mt6893_wifi_country.hpp`).
 
-The Bluetooth driver has not run on the device either. `--bluetooth` builds it and the port `/dev/cu.BLTH` into the kext, `malum_bluetooth=1` turns it on, and the
+The Bluetooth driver has started the firmware on the device, but not yet under macOS. `--bluetooth` builds it and the port `/dev/cu.BLTH` into the kext, `malum_bluetooth=1` turns it on, and the
 image needs `--radio-files`. `mt6893_bluetooth.hpp` starts the firmware, `mt6893_btif.hpp` is the serial link to it, polled; Wi-Fi and Bluetooth share the
-power code and work together in one kext (`--wifi --bluetooth`).
+power code and work together in one kext (`--wifi --bluetooth`). Wi-Fi starts first,
+so that a Bluetooth that fails finds it running and leaves it alone; one that dies three times in a row is given up until the next start. macOS encodes the sound
+for a speaker itself: every vendor command, and so every offload, is answered with "unknown command". Twice a minute while data flows the log
+has a `[MALUM-BT] data` line: buffers of the chip in use, the longest wait for it and the longest gap in what macOS sent. No address, no name.
 
 `--sim-wifi` builds macOS's side of the Pi 5's driver into the kext, with a radio that is made up
 (`wifi_sim_*`): open, WPA2, WPA3 and hidden networks, and some that fail on purpose. Their password is `malum-simulated`, and the host
