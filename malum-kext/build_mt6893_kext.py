@@ -55,6 +55,7 @@ SOURCES = (
     ("mt6893_pmic.cpp", "-Oz"),
     ("mt6893_safety.cpp", "-Oz"),
     ("mt6893_shutdown.cpp", "-Oz"),
+    ("mt6893_load.cpp", "-O2"),
     ("mt6893_sd_power.cpp", "-Oz"),
     ("mt6893_msdc.cpp", "-O2"),
     ("mt6893_ufs.cpp", "-O2"),
