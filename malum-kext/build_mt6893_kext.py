@@ -69,6 +69,8 @@ SOURCES = (
     ("mt6893_ufs_journal.cpp", "-Oz"),
     ("mt6893_connsys.cpp", "-Oz"),
     ("mt6893_audio.cpp", "-Oz"),
+    ("mt6893_audio_hw.cpp", "-Oz"),
+    ("mt6893_audio_test.cpp", "-Oz"),
     ("mt6893_usb.cpp", "-Oz"),
     ("mt6893_usb_dma.cpp", "-O2"),
     ("mt6893_display.cpp", "-O2"),
@@ -120,6 +122,7 @@ VMM_HOOK = "malum_hv_vmm_present_hook"
 ENTRY = "malum_mt6893_before_find_bsd_root"
 MSI_FRAME = "malum_apple_usb_msi_frame"
 HALT_HOOK = "malum_halt_hook"
+HALT_RESTART, HALT_RESTART_HOOK, PACIBSP = "kpi_PEHaltRestartInternal", "malum_mt6893_halt_restart_hook", 0xD503237F
 VALIDATE, VALIDATE_HOOK, VALIDATE_CALLS = "kpi_cs_validate_hash", "malum_mt6893_cs_validate_hook", 5
 # panic_trap_to_debugger(): what panic() calls first, and all of its variants call. No other way leads there.
 PANIC, PANIC_HOOK, PANIC_CALLS = "kpi_panic_trap", "malum_mt6893_panic_hook", 4
@@ -251,6 +254,19 @@ def find_rt_limits(ref: bytes) -> dict[str, int]:
     return found
 
 
+def find_halt_restart(ref: bytes, symbols: dict[str, int]) -> int:
+    """PEHaltRestartInternal(type, details): PEHaltRestart(type) is nothing but a jump to it."""
+    va = symbols["_PEHaltRestart"]
+    mov, jump = struct.unpack_from("<2I", ref, va - VIRT_BASE)
+    if mov != 0x52800001 or jump >> 26 != 0b000101:  # mov w1, #0; b
+        raise RuntimeError("PEHaltRestart is not the known one")
+    words = jump & 0x3FFFFFF
+    target = va + 4 + 4 * (words - (words >> 25 << 26))
+    if struct.unpack_from("<I", ref, target - VIRT_BASE)[0] != PACIBSP:
+        raise RuntimeError(f"unexpected instruction at PEHaltRestartInternal ({target:#x})")
+    return target
+
+
 def build(out: Path, kc_ref: Path | None, *, parts: tuple[str, ...] = (),
           defines: tuple[str, ...] = ()) -> tuple[bytes, bytes, bytes, dict[str, int]]:
     """Compile and link; without kc_ref against synthetic KPI addresses. Returns RO, RX, RW and the symbols."""
@@ -276,12 +292,13 @@ def build(out: Path, kc_ref: Path | None, *, parts: tuple[str, ...] = (),
                     for i, (name, symbol) in enumerate(HOOKED_BODIES.items()))
     if kc_ref:
         ref = kc_ref.read_bytes()
-        unexported = find_unexported(ref) | find_rt_limits(ref)
+        unexported = find_unexported(ref) | find_rt_limits(ref) | {HALT_RESTART: find_halt_restart(ref, ref_symbols)}
         unexported["kpi_IOSurface_cache_mode_stored"] = find_cache_mode_store(ref, ref_symbols) + 4
         unexported[PANIC] = find_panic_trap(ref, ref_symbols["_panic"])
     else:
         unexported = {f[0]: f[3] for f in FOUND_BY_STRINGS} | {n: 0xFFFFFE00071F3000 + 4 * i for i, n in enumerate(RT_LIMITS)}
         unexported["kpi_IOSurface_cache_mode_stored"] = 0xFFFFFE00071F4000
+        unexported[HALT_RESTART] = 0xFFFFFE00071F3F00
         unexported[PANIC] = 0xFFFFFE00071F1100
     text += "".join(f"PROVIDE({name} = {va:#x});\n" for name, va in unexported.items())
     if "wifi" in parts or "sim_wifi" in parts:
@@ -289,8 +306,9 @@ def build(out: Path, kc_ref: Path | None, *, parts: tuple[str, ...] = (),
                         for i, (name, symbol) in enumerate(SIM_WIFI_SYMBOLS.items()))
     script.write_text(text.replace("ENTRY(malum_pi5_before_find_bsd_root)", f"ENTRY({ENTRY})"))
     elf = out / "mt6893_kext.elf"
-    subprocess.run(["ld.lld", "-T", str(script), "--gc-sections", "-z", "max-page-size=16384", "-u", ENTRY, "-u", MSI_FRAME, "-u", HALT_HOOK,
-                    "-u", VALIDATE_HOOK, "-u", CACHE_MODE_HOOK, "-u", PANIC_HOOK, *(("-u", VMM_HOOK) if BT_PORT_PARTS & set(parts) else ()),
+    roots = (ENTRY, MSI_FRAME, HALT_HOOK, VALIDATE_HOOK, HALT_RESTART_HOOK, CACHE_MODE_HOOK, PANIC_HOOK,
+             *((VMM_HOOK,) if BT_PORT_PARTS & set(parts) else ()))
+    subprocess.run(["ld.lld", "-T", str(script), "--gc-sections", "-z", "max-page-size=16384", *[f"--undefined={root}" for root in roots],
                     *objs, "-o", str(elf)], check=True)
 
     def section(name: str) -> bytes:
@@ -483,6 +501,8 @@ def main(argv: list[str] | None = None) -> None:
     ring = KEXT_RW_VA - VIRT_BASE
     kc[ring:ring + TRACE_RING_BYTES] = SHIM_POLICY.ljust(TRACE_RING_BYTES, b"\0")
     patch_hook(kc, syms[ENTRY])
+    struct.pack_into("<I", kc, syms[HALT_RESTART] - VIRT_BASE,
+                     apple_usb_patches.enc_b(syms[HALT_RESTART], syms[HALT_RESTART_HOOK]))
     halt_va = hook_halt(kc, syms[HALT_HOOK])
     if halt_va != syms["kpi_halt_all_cpus"]:
         raise RuntimeError(f"halt_all_cpus is not the shim's: {halt_va} instead of {syms['kpi_halt_all_cpus']:#x}")

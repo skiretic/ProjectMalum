@@ -6,7 +6,8 @@
  * is not interrupted. Sessions of different buses do not wait for each other. A thread must not open a second session
  * of a bus that it holds.
  *
- * What may be written is a list, write_allowed(). It has no charger register in it. */
+ * What may be written is a list, write_allowed(). It has no charger register in it. The speaker amplifiers have a second
+ * list, amplifier_write(), for the audio driver, and a lock: after forbid_amplifiers() they can only be switched off. */
 
 #include <stddef.h>
 #include <stdint.h>
@@ -27,7 +28,7 @@ inline constexpr bool write_allowed(Bus bus, uint8_t address, const uint8_t *dat
         return address == kCardSupplies && length == 4u &&
                (data[0] == 0x05u || data[0] == 0x0Bu ||
                 (data[0] == 0x09u && (data[1] == 0xD0u || data[1] == 0x40u)));
-    if (bus == Bus::I2c7) /* nothing but off, until there is an audio driver with its limits */
+    if (bus == Bus::I2c7) /* off, always. amplifier_write() has the rest. */
         return (address == kAmplifiers[0] || address == kAmplifiers[1]) && length == 2u &&
                data[0] == kAmplifierControl && data[1] == 0u;
     return false;
@@ -38,6 +39,43 @@ inline constexpr bool write_allowed(Bus bus, uint8_t address, const uint8_t *dat
 bool set_up_bus(Bus bus) noexcept;
 /* This for every bus here, and the pins of I2C3. The first bootloader has set up the pins of the other two. */
 void set_up_buses() noexcept;
+
+/* The amplifiers' settings are the vendor's data for these speakers, among them their limits of voltage and power. Another
+ * value may destroy the speakers, and nothing in the chip's names says which direction is the safe one. So the values are
+ * not in this repository: they come from a private file of the owner's device, as register and value in the order in which
+ * they are written, and only the one known file counts. The last two pairs are "on" and its end. */
+inline constexpr uint32_t kTuningPairs = 33u, kTuningBytes = 2u * kTuningPairs;
+inline constexpr uint8_t kAmplifierOn = 0x07u;
+#ifdef MALUM_HOST_TEST
+inline uint64_t kTuningHash = 0u; /* of the made-up settings of a test */
+#else
+inline constexpr uint64_t kTuningHash = 0x72A9112CB4FC2E0Aull;
+#endif
+
+inline constexpr uint64_t tuning_hash(const uint8_t *pairs) noexcept { /* FNV-1a */
+    uint64_t h = 0xCBF29CE484222325ull;
+    for (uint32_t i = 0u; i < kTuningBytes; ++i)
+        h = (h ^ pairs[i]) * 0x100000001B3ull;
+    return h;
+}
+
+/* A write for the audio driver: a pair of the known settings, "on" among them. Session::write() lets "on" pass only when
+ * all the others have been written to that amplifier since it was last switched off. */
+inline constexpr bool amplifier_write(const uint8_t *tuning, uint8_t address, const uint8_t *data,
+                                      uint32_t length) noexcept {
+    if (!tuning || length != 2u || (address != kAmplifiers[0] && address != kAmplifiers[1])) return false;
+    for (uint32_t i = 0u; i < kTuningPairs; ++i)
+        if (tuning[2u * i] == data[0] && tuning[2u * i + 1u] == data[1]) return true;
+    return false;
+}
+
+/* False: not the known settings, and amplifier_write() keeps refusing everything. `pairs` is copied. */
+bool set_amplifier_tuning(const uint8_t *pairs, uint32_t bytes) noexcept;
+
+/* From now on until the next boot I2C7 takes nothing but "off". Does not wait for the bus: a session that holds it is
+ * refused its next write. */
+void forbid_amplifiers() noexcept;
+bool amplifiers_forbidden() noexcept;
 
 class Session {
   public:
@@ -55,6 +93,7 @@ class Session {
     bool read(uint8_t address, uint8_t reg, uint8_t *data, uint32_t length) noexcept;
 
   private:
+    static void note_amplifier(uint8_t address, const uint8_t *data) noexcept;
     uint32_t bus_;
     bool held_ = false, ready_ = false;
 };

@@ -8,6 +8,7 @@
 #include <cstring>
 #include <functional>
 #include <map>
+#include <memory>
 #include <sstream>
 #include <string>
 
@@ -54,6 +55,8 @@ struct FakeMmio {
 #include "../malum-kext/mt6893_safety.cpp"
 #include "../malum-kext/mt6893_shutdown.cpp"
 
+#include "../malum-kext/mt6893_audio_hw.cpp"
+#include "../malum-kext/mt6893_audio_test.cpp"
 void malum::load_log::print_kept() noexcept {}
 
 using namespace malum;
@@ -61,11 +64,13 @@ namespace safety = malum::mt6893_safety;
 
 namespace model {
 constexpr uint64_t kInfra = 0x10001000u, kGpio = 0x10005000u, kPwm = 0x11006000u, kWrap = 0x10026000u;
+constexpr uint64_t kAfe = 0x11210000u;
 constexpr uint64_t kRam = 0x1C0000000ULL;
-alignas(16384) uint8_t g_ram[0x10000];
+alignas(16384) uint8_t g_ram[0x40000];
 size_t g_ram_used;
 std::map<uint64_t, uint32_t> g_regs;
 std::map<uint32_t, uint16_t> g_pmic;
+mt6893_audio::jack::SimChip g_jack;
 std::map<uint32_t, uint8_t> g_chip; /* bus << 16 | address << 8 | register */
 uint64_t g_now_us, g_end_us;
 std::string g_log, g_args, g_node;
@@ -79,6 +84,8 @@ uint32_t g_golden; /* what the sensors were calibrated with */
 bool g_lvts_dead, g_lvts_frozen, g_adc_dead, g_pmic_dead, g_no_ack, g_stuck_amplifier;
 uint32_t g_noise, g_pmic_writes, g_wait_value, g_i2c_writes;
 uint32_t g_halts, g_reboots;
+bool g_audio;           /* a test switches the amplifiers on */
+std::string g_stopping; /* which devices stop_devices() has asked, in order */
 bool g_reboot_hangs, g_idle_storage;
 std::jmp_buf g_out;
 void (*g_thread)(void *);
@@ -86,8 +93,8 @@ void (*g_thread)(void *);
 /* A start without Linux: controllers that nobody has set up, and what is behind their command register. */
 bool g_cold;
 struct Lvts {
-    bool dead;       /* does not answer at all */
-    uint32_t count;  /* of its oscillator, 0: a broken one */
+    bool dead;      /* does not answer at all */
+    uint32_t count; /* of its oscillator, 0: a broken one */
     uint32_t connect;
     std::map<uint32_t, uint32_t> analog;
 };
@@ -107,7 +114,8 @@ uint32_t clock_of(uint32_t controller) {
 int32_t controller(uint64_t pa, uint32_t &first) {
     first = 0u;
     for (uint32_t i = 0u; i < safety::kControllers; first += safety::kLvts[i++].sensors) {
-        const uint64_t base = (safety::kLvts[i].cpu ? safety::kLvtsCpuPhys : safety::kLvtsSocPhys) + safety::kLvts[i].offset;
+        const uint64_t base =
+            (safety::kLvts[i].cpu ? safety::kLvtsCpuPhys : safety::kLvtsSocPhys) + safety::kLvts[i].offset;
         if (pa >= base && pa < base + 0x100u) return static_cast<int32_t>(i);
     }
     return -1;
@@ -126,9 +134,12 @@ void lvts_write(uint64_t pa, uint32_t v) {
     CHECK((v & 1u << 24) && !(reg(base) & 15u)); /* never while it measures */
     if (l.dead) return;
     reg(pa) = v & ~(1u << 24);
-    if (v == 0x8103FFFFu) l.connect = 1u;
-    else if (v == 0x8502FC55u && l.connect == 1u) reg(base + 0x4Cu) = 0x81u + static_cast<uint32_t>(number);
-    else if (v == 0x81020000u) reg(base + 0xB0u) = l.analog[3u] == 2u ? l.count | 1u << 28 : 0u;
+    if (v == 0x8103FFFFu)
+        l.connect = 1u;
+    else if (v == 0x8502FC55u && l.connect == 1u)
+        reg(base + 0x4Cu) = 0x81u + static_cast<uint32_t>(number);
+    else if (v == 0x81020000u)
+        reg(base + 0xB0u) = l.analog[3u] == 2u ? l.count | 1u << 28 : 0u;
     else {
         CHECK((v & 0xFFFF0000u) == 0x81030000u && (reg(base + 0x4Cu) & 0x80u));
         l.analog[v >> 8 & 0xFFu] = v & 0xFFu;
@@ -156,13 +167,22 @@ void i2c_start(uint32_t bus, uint64_t i2c, uint64_t dma) {
     }
     if (reg(i2c + 0x10u) & 0x10u) {
         CHECK(tx_len == 1u && reg(dma + 0x28u) == 1u);
-        g_ram[reg(dma + 0x20u) - static_cast<uint32_t>(kRam)] = g_chip[key];
+        g_ram[reg(dma + 0x20u) - static_cast<uint32_t>(kRam)] = g_audio && tx[0] == 0u ? 0x76u : g_chip[key];
     } else {
         ++g_i2c_writes;
-        CHECK(bus == 7u && tx_len == 2u && tx[0] == 1u && tx[1] == 0u);
+        CHECK(bus == 7u && tx_len == 2u && ((tx[0] == 1u && tx[1] == 0u) || g_audio));
         if (!(g_stuck_amplifier && address == 0x5Au)) g_chip[key] = tx[1];
     }
     reg(i2c + 0x0Cu) |= 1u;
+}
+
+/* What DL1 reads from the ring now, with the word setting that Linux uses; with the other, nothing. */
+int32_t playing(uint32_t side) {
+    const uint64_t at = uint64_t{reg(kAfe + 0x50u)} << 32 | read(kAfe + 0x5Cu);
+    int32_t word = 0;
+    if ((reg(kAfe + 0x4Cu) & 0x13u) == 2u && at >= kRam && at + 8u <= kRam + sizeof(g_ram))
+        std::memcpy(&word, g_ram + (at - kRam) + 4u * side, sizeof(word));
+    return word;
 }
 
 uint32_t read(uint64_t pa) {
@@ -186,9 +206,11 @@ uint32_t read(uint64_t pa) {
             if (!(reg(at) >> i & 1u) || !(reg(at) & 1u << 9) || l.dead) return 0u;
             CHECK(reg(at + 0x40u) == 0x13121110u && reg(at + 0x48u) == 0x300u && reg(at + 0x38u) == 0x492u &&
                   reg(at + 4u) == 0x10000Cu && reg(at + 8u) == 0x10001u && reg(at + 0x0Cu) == 0u);
-            CHECK(l.analog[0x0Du] == 0x10u && l.analog[6u] == 0xB8u && l.analog[8u] == 0xF1u && l.analog[7u] == 0xA6u);
+            CHECK(l.analog[0x0Du] == 0x10u && l.analog[6u] == 0xB8u && l.analog[8u] == 0xF1u &&
+                  l.analog[7u] == 0xA6u);
             const bool other = static_cast<int32_t>(first + i) == g_cool_sensor;
-            return static_cast<uint32_t>(raw * reg(at + 0x54u + 4u * i) / right * (other ? 110 : 100) / 100 + g_noise % 3u) |
+            return static_cast<uint32_t>(raw * reg(at + 0x54u + 4u * i) / right * (other ? 110 : 100) / 100 +
+                                         g_noise % 3u) |
                    1u << 16;
         }
         return static_cast<uint32_t>(raw + g_noise % 3u) | 1u << 16;
@@ -198,6 +220,24 @@ uint32_t read(uint64_t pa) {
         const bool asked = (reg(safety::kAuxadcPhys + 4u) & 1u) != 0u;
         return asked && !g_adc_dead ? static_cast<uint32_t>(g_board_raw) | 1u << 12 : 0u;
     }
+    if (pa == kAfe + 0x384u) { /* where VUL12 writes */
+        const bool runs = (reg(kAfe + 0x10u) & 0x80000001u) == 0x80000001u && (reg(kAfe) & 0x01000004u) == 0u;
+        const uint32_t start = reg(kAfe + 0x37Cu), size = reg(kAfe + 0x38Cu) + 1u - start;
+        return runs ? start + static_cast<uint32_t>(g_now_us * 48u / 125u / 64u * 64u % size) : 0u;
+    }
+    if (pa == 0x10000330u) { /* the link's phases */
+        const uint32_t phase = g_pmic[0x23E4u] & 0x7Fu;
+        return (reg(0x1000032Cu) & 1u) != 0u ? 0x30000033u + (phase >= 2u ? 0x11u : 0u) : 0u;
+    }
+    if (pa == kAfe + 0x5Cu) { /* where DL1 reads */
+        const uint32_t start = reg(kAfe + 0x54u), size = reg(kAfe + 0x64u) + 1u - start;
+        const bool runs = (reg(kAfe + 0x10u) & 0x11u) == 0x11u && (reg(kAfe) & 0x06000004u) == 0u;
+        return runs ? start + static_cast<uint32_t>(g_now_us * 48u / 1000u * 8u % size) : 0u;
+    }
+    if (pa == kAfe + 0xBC8u) return static_cast<uint32_t>(playing(0u));
+    if (pa == kAfe + 0xBC4u) return static_cast<uint32_t>(playing(1u));
+    if (pa == kAfe + 0xC64u)
+        return static_cast<uint32_t>(int64_t{playing(0u)} * (reg(kAfe + 0x10Cu) >> 16) >> 24) & 0xFFFFFFFu;
     if (pa == kWrap + 0xCA8u) return 1u << 15 | (g_pmic_dead ? 2u : g_wait_value) << 1;
     return reg(pa);
 }
@@ -207,18 +247,24 @@ void pmic_command(uint32_t command) {
     if (command & (1u << 29)) {
         ++g_pmic_writes;
         const auto v = static_cast<uint16_t>(reg(kWrap + 0xC84u));
-        CHECK((r == 0x0D0Au && ((v ^ g_pmic[r]) & ~0x0009u) == 0u) || (r == 0x1108u && v <= 1u) ||
-              (r == 0x1B48u && v == ((g_pmic[r] & ~0x7Fu) | 0x28u)) || (r == 0x1F08u && v == (g_pmic[r] | 1u)) ||
-              (r == 0x1BEAu && v == 0x60u) || (r == 0x1F98u && v == ((g_pmic[r] & ~0x0F00u) | 0x0D00u)));
+        CHECK((g_audio && r != 0x0D0Au && r != 0x1108u) ||
+              (r == 0x0D0Au && ((v ^ g_pmic[r]) & ~0x0009u) == 0u) || (r == 0x1108u && v <= 1u) ||
+              (r == 0x1B48u && v == ((g_pmic[r] & ~0x7Fu) | 0x28u)) ||
+              (r == 0x1F08u && v == (g_pmic[r] | 1u)) || (r == 0x1BEAu && v == 0x60u) ||
+              (r == 0x1F98u && v == ((g_pmic[r] & ~0x0F00u) | 0x0D00u)));
         g_pmic[r] = v;
         if (r == 0x0D0Au) g_pmic[r] = static_cast<uint16_t>((v & 0x7FFFu) | ((v & 1u) << 15));
         if (r == 0x1108u && v == 1u)
             g_pmic[0x1088u] = static_cast<uint16_t>(0x8000u | (g_mv * 32768 / 6300 + 1));
         if (r == 0x1108u && v == 0u) g_pmic[0x1088u] = 0u;
+        if (r == 0x1C9Au) g_pmic[0x1C9Eu] = v;
+        g_jack.written(static_cast<uint16_t>(r), v);
         return;
     }
     g_pmic[0x0D8Au] = static_cast<uint16_t>(g_current);
-    reg(kWrap + 0xC94u) = g_pmic[r];
+    if (r == 0x23C6u)
+        g_pmic[r] = static_cast<uint16_t>((playing(0u) >> 19 & 0xFF) | (playing(1u) >> 19 & 0xFF) << 8);
+    reg(kWrap + 0xC94u) = g_jack.read(static_cast<uint16_t>(r), g_pmic[r]);
     g_wait_value = 6u;
 }
 
@@ -228,7 +274,7 @@ void write(uint64_t pa, uint32_t v) {
         (pa >= safety::kLvtsSocPhys && pa < safety::kLvtsSocPhys + 0x1000u))
         return lvts_write(pa, v); /* after Linux they are only ever read */
     const std::pair<uint32_t, uint32_t> gates[] = {
-        {0x84u, 0x90u}, {0x8Cu, 0x94u}, {0xC4u, 0xC8u}, {0xD4u, 0xD8u}};
+        {0x84u, 0x90u}, {0x8Cu, 0x94u}, {0xA8u, 0xACu}, {0xC4u, 0xC8u}, {0xD4u, 0xD8u}};
     for (const auto &[run, status] : gates)
         if (pa == kInfra + run) reg(kInfra + status) &= ~v;
     if (pa == 0x11CB2E04u) reg(0x11CB2E00u) &= ~v;
@@ -339,8 +385,10 @@ void reset(const std::string &args = "") {
     g_peak = 0u;
     g_lvts_dead = g_lvts_frozen = g_adc_dead = g_pmic_dead = g_no_ack = g_stuck_amplifier = false;
     g_noise = g_pmic_writes = g_wait_value = g_i2c_writes = g_halts = g_reboots = 0u;
-    g_reboot_hangs = false;
+    g_reboot_hangs = g_audio = false;
     g_idle_storage = true;
+    g_stopping.clear();
+    mt6893_i2c::g_forbidden = mt6893_i2c::g_tuned = false;
     g_every = g_nap = nullptr;
     g_thread = nullptr;
     g_node = "/arm-io/mt6893-safety";
@@ -365,7 +413,8 @@ void reset_cold(const std::string &args = "") {
     g_cold = true;
     reg(kInfra + 0x90u) |= 1u << 10;
     for (uint32_t i = 0u; i < safety::kControllers; ++i) {
-        const uint64_t base = (safety::kLvts[i].cpu ? safety::kLvtsCpuPhys : safety::kLvtsSocPhys) + safety::kLvts[i].offset;
+        const uint64_t base =
+            (safety::kLvts[i].cpu ? safety::kLvtsCpuPhys : safety::kLvtsSocPhys) + safety::kLvts[i].offset;
         for (uint32_t off = 0u; off < 0x100u; off += 4u)
             reg(base + off) = 0u;
         g_lvts[base] = {false, clock_of(i), 0u, {}};
@@ -393,8 +442,26 @@ bool logged(const char *text) {
 }
 } // namespace model
 
+const std::string *g_tuning_property; /* speaker-tuning of the device tree */
+
+/* The amplifiers are off before anything else is waited for. */
+static void asked(const char *device) {
+    if (model::g_stopping.empty() && safety::g.real && !model::g_no_ack && !model::g_stuck_amplifier)
+        CHECK(mt6893_i2c::amplifiers_forbidden() && model::g_chip[7u << 16 | 0x58u << 8 | 1u] == 0u &&
+              model::g_chip[7u << 16 | 0x5Au << 8 | 1u] == 0u);
+    model::g_stopping += device;
+}
+
+namespace malum::mt6893_audio {
+bool quiesce(uint32_t wait_ms) noexcept {
+    CHECK(wait_ms < 8000u);
+    asked("audio ");
+    return hw::quiesce(wait_ms);
+}
+} // namespace malum::mt6893_audio
 namespace malum::mt6893_msdc {
 bool quiesce(uint32_t) noexcept {
+    asked("card ");
     return model::g_idle_storage;
 }
 } // namespace malum::mt6893_msdc
@@ -405,6 +472,7 @@ bool quiesce(uint32_t) noexcept {
 } // namespace malum::mt6893_gpu
 namespace malum::mt6893_ufs {
 bool quiesce(uint32_t) noexcept {
+    asked("ufs ");
     return model::g_idle_storage;
 }
 } // namespace malum::mt6893_ufs
@@ -511,7 +579,18 @@ const IORegistryPlane *kpi_IORegistryEntry_getPlane(const char *) {
 }
 IORegistryEntry *kpi_IORegistryEntry_fromPath(const char *path, const IORegistryPlane *, char *, int *,
                                               IORegistryEntry *) {
-    return model::g_node == path ? reinterpret_cast<IORegistryEntry *>(model::g_ram) : nullptr;
+    const bool audio = g_tuning_property && std::string(path) == "/arm-io/mt6893-audio";
+    return audio || model::g_node == path ? reinterpret_cast<IORegistryEntry *>(model::g_ram) : nullptr;
+}
+OSObject *kpi_IORegistryEntry_copyProperty(const void *, const char *name) {
+    CHECK(std::string(name) == "speaker-tuning");
+    return reinterpret_cast<OSObject *>(const_cast<std::string *>(g_tuning_property));
+}
+unsigned int kpi_OSData_getLength(const OSObject *) {
+    return static_cast<unsigned int>(g_tuning_property->size());
+}
+const void *kpi_OSData_getBytesNoCopy(const OSObject *) {
+    return g_tuning_property->data();
 }
 }
 
@@ -533,7 +612,8 @@ static void healthy() {
     CHECK(!model::run(3600u));
     CHECK(model::duty() == 77u && model::g_halts == 0u && !safety::g.suspect && safety::g.fan_repairs == 0u);
     const safety::Reading r = safety::last_reading();
-    CHECK(r.protects && !r.stopping && r.soc_ok && r.board_ok && r.exact && r.duty == 77u && r.now_ms - r.at_ms < 1100u);
+    CHECK(r.protects && !r.stopping && r.soc_ok && r.board_ok && r.exact && r.duty == 77u &&
+          r.now_ms - r.at_ms < 1100u);
     CHECK(r.soc_mc > 44000 && r.soc_mc < 46000 && r.cpu_mc[7] > 44000 && r.cpu_mc[7] <= r.soc_mc);
     /* The watchdog may go on for a minute, not until the end of the run. */
     CHECK(model::log64(RL_LAST) > model::g_now_us + 55000000u &&
@@ -600,8 +680,9 @@ static void without_linux() {
     model::reset_cold();
     model::hand_over_fuses(40u);
     CHECK(!model::run(2u) && model::duty() == 255u);
-    CHECK(logged("fuse values from the bootloader: ok") && logged("sensors set up: 7 of 7 controllers, 0 sensors") &&
-          logged("I2C3 set up for 100 kHz: ok") && logged("second charger: off"));
+    CHECK(logged("fuse values from the bootloader: ok") &&
+          logged("sensors set up: 7 of 7 controllers, 0 sensors") && logged("I2C3 set up for 100 kHz: ok") &&
+          logged("second charger: off"));
     CHECK(logged("I2C5 set up for 400 kHz: ok") && model::reg(0x11F00020u) == 0x1Bu &&
           model::reg(0x11F00028u) == 0x1201u && model::reg(0x11F0002Cu) == 0x23u &&
           model::reg(0x11F0003Cu) == 0x100Au && logged("I2C7 set up for 100 kHz: ok"));
@@ -609,7 +690,8 @@ static void without_linux() {
         CHECK(model::reg(page + i) == 0u);
     CHECK(model::reg(model::kGpio + 0x440u) == 0x11000011u && model::reg(0x11EA0050u) == 1u &&
           model::reg(0x11EA0070u) == 0x01800000u && model::reg(0x11EA0020u) == 0x3Fu);
-    CHECK(!model::run(120u) && model::duty() == 77u && !safety::g.suspect && safety::g.sensors_on == 0x1FFFFu);
+    CHECK(!model::run(120u) && model::duty() == 77u && !safety::g.suspect &&
+          safety::g.sensors_on == 0x1FFFFu);
     CHECK(model::reg(safety::kLvtsCpuPhys + 0x54u) == model::clock_of(0u) * model::gain(0u) >> 14);
     /* The limit is where it should be. */
     model::g_soc_mc = 104000;
@@ -677,7 +759,8 @@ static void without_linux() {
     model::reset();
     model::hand_over_fuses(50u);
     model::hand_over(40u, 47000, 42000);
-    CHECK(!model::run(120u) && model::duty() == 77u && logged("Linux's record is there") && model::reg(page + 16u) == 0u);
+    CHECK(!model::run(120u) && model::duty() == 77u && logged("Linux's record is there") &&
+          model::reg(page + 16u) == 0u);
     CHECK(!logged("I2C3 set up")); /* the buses, too */
 }
 
@@ -714,7 +797,9 @@ static void faults() {
             const uint64_t start = model::g_now_us;
             CHECK(model::run(c.within_s + (hangs ? 62u : 0u)));
             CHECK(logged(c.log) && logged("microSD idle, UFS idle, USB stopped"));
-            CHECK(logged(hangs ? "USB stopped, GPU NOT STOPPED, amplifiers off" : "USB stopped, GPU stopped, amplifiers off"));
+            CHECK(logged(hangs ? "USB stopped, GPU NOT STOPPED, amplifiers off"
+                               : "USB stopped, GPU stopped, amplifiers off"));
+            CHECK(model::g_stopping == "card ufs audio ");
             CHECK(model::duty() == 255u && model::g_halts == 1u && model::g_reboots == (hangs ? 0u : 1u));
             if (hangs) CHECK(logged("cutting the power") && model::g_now_us - start > 14000000u);
         }
@@ -975,20 +1060,24 @@ static void log_lines() {
 }
 
 static void two_stops() {
-    const auto wait_s = [](uint32_t step_s, uint32_t steps) { /* steps of so long, then done; no more steps: hangs */
-        model::reset();
-        const uint64_t start = model::g_now_us;
-        mt6893_shutdown::g_stopping = true;
-        mt6893_shutdown::g_step_us = start - 3000000u; /* the first one has been running for a while */
-        model::g_nap = [=] {
-            const uint64_t n = (model::g_now_us - start) / 1000000u / step_s;
-            if (n > steps) mt6893_shutdown::g_stopped = true;
-            else if (n != 0u && model::g_now_us - start < (n * step_s + 1u) * 1000000u)
-                mt6893_shutdown::g_step_us = start + n * step_s * 1000000u;
+    const auto wait_s =
+        [](uint32_t step_s,
+           uint32_t steps) { /* steps of so long, then done; no more steps: hangs */
+                             model::reset();
+                             const uint64_t start = model::g_now_us;
+                             mt6893_shutdown::g_stopping = true;
+                             mt6893_shutdown::g_step_us =
+                                 start - 3000000u; /* the first one has been running for a while */
+                             model::g_nap = [=] {
+                                 const uint64_t n = (model::g_now_us - start) / 1000000u / step_s;
+                                 if (n > steps)
+                                     mt6893_shutdown::g_stopped = true;
+                                 else if (n != 0u && model::g_now_us - start < (n * step_s + 1u) * 1000000u)
+                                     mt6893_shutdown::g_step_us = start + n * step_s * 1000000u;
+                             };
+                             mt6893_shutdown::stop_devices();
+                             return static_cast<uint32_t>((model::g_now_us - start) / 1000000u);
         };
-        mt6893_shutdown::stop_devices();
-        return static_cast<uint32_t>((model::g_now_us - start) / 1000000u);
-    };
     CHECK(wait_s(4u, 2u) == 12u && mt6893_shutdown::g_stopped); /* longer than any single step may take */
     CHECK(wait_s(1u, 3u) == 4u && mt6893_shutdown::g_stopped);
     CHECK(wait_s(60u, 1u) == 8u && !mt6893_shutdown::g_stopped && logged("stopping the devices hangs"));
@@ -1034,6 +1123,11 @@ static void amplifiers() {
     CHECK(!model::run(30u) && logged("I2C7 stayed busy"));
 }
 
+namespace malum::mt6893_guide {
+void banner(const char *) noexcept {}
+} // namespace malum::mt6893_guide
+#include "mt6893_safety_audio.hpp"
+
 static void arguments() {
     model::reset("malum_safety=0");
     CHECK(!model::run(10u) && model::g_thread == nullptr && model::duty() == 255u);
@@ -1064,7 +1158,8 @@ static void arguments() {
     model::reset();
     model::g_regs.clear();
     g_node = "";
-    CHECK(!model::run(10u) && model::g_regs.empty() && model::g_log.empty() && safety::amplifiers_off(1u));
+    CHECK(!model::run(10u) && model::g_regs.empty() && model::g_log.empty() &&
+          safety::amplifiers_off(1u, false));
     /* The run limit still counts, and a run without watchdog restarts gets none. */
     model::reset();
     model::set_log64(RL_LAST, model::g_now_us + 10000000u);
@@ -1103,9 +1198,11 @@ void radio_supplies() {
     model::g_pmic[0x1F98u] = 0x0F05u;
     const uint32_t before = model::g_pmic_writes;
     malum::mt6893_pmic::Session pmic;
-    CHECK(!pmic.update(0x1BEAu, 0x60u, 0x60u) && !pmic.update(0x1BECu, 0x00FFu, 0x60u) && !pmic.update(0x18B4u, 0x7Fu, 0x35u));
+    CHECK(!pmic.update(0x1BEAu, 0x60u, 0x60u) && !pmic.update(0x1BECu, 0x00FFu, 0x60u) &&
+          !pmic.update(0x18B4u, 0x7Fu, 0x35u));
     CHECK(!pmic.update_from(0x0D05u, 0x1F98u, 0x0F00u, 0x0D00u) && model::g_pmic_writes == before);
-    CHECK(pmic.update(0x1BEAu, 0xFFFFu, 0x60u) && model::g_pmic[0x1BEAu] == 0x60u); /* the word that was sent */
+    CHECK(pmic.update(0x1BEAu, 0xFFFFu, 0x60u) &&
+          model::g_pmic[0x1BEAu] == 0x60u); /* the word that was sent */
     CHECK(pmic.update_from(0x0F05u, 0x1F98u, 0x0F00u, 0x0D00u) && model::g_pmic[0x1F98u] == 0x0D05u);
 }
 
@@ -1121,6 +1218,9 @@ int main() {
     two_stops();
     good_end();
     amplifiers();
+    audio_lock();
+    audio_driver();
+    audio_test();
     arguments();
     gpu_supply();
     radio_supplies();

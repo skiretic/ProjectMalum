@@ -12,6 +12,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from array import array
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -19,6 +20,7 @@ KEXT = ROOT / "malum-kext"
 sys.path[:0] = [str(KEXT), str(ROOT / "malum-boot" / "mt6893")]
 
 import build_mt6893_kext as mt  # noqa: E402
+import find_clock_code as code  # noqa: E402
 import find_clock_constants as clock  # noqa: E402
 import pack  # noqa: E402
 
@@ -60,8 +62,29 @@ class TestMt6893Kext(unittest.TestCase):
     def test_usb_input_next_to_other_data(self) -> None:
         self.run_cpp("mt6893_usb_bounce_test.cpp")
 
+    def test_audio_limits(self) -> None:
+        self.run_cpp("mt6893_audio_test.cpp")
+
+    def test_audio_path_against_model(self) -> None:
+        self.run_cpp("mt6893_audio_path_test.cpp")
+
+    def test_audio_steps(self) -> None:
+        self.run_cpp("mt6893_audio_steps_test.cpp")
+
+    def test_speaker_tuning_is_the_known_one(self) -> None:
+        """With MALUM_SPEAKER_TUNING=FILE also that the private file still is."""
+        with tempfile.TemporaryDirectory() as td:
+            path = Path(td) / "tuning"
+            for data in (b"", bytes(66), bytes(65), bytes(range(66))):
+                path.write_bytes(data)
+                with self.assertRaises(SystemExit):
+                    pack.speaker_tuning(path)
+        if private := os.environ.get("MALUM_SPEAKER_TUNING"):
+            self.assertEqual(pack.speaker_tuning(Path(private)), Path(private).read_bytes())
+
     def test_clock_constants(self) -> None:
-        """With MALUM_DYLD_CACHE=.../dyld_shared_cache_arm64e also against Apple's own pages."""
+        """With MALUM_DYLD_CACHE=.../dyld_shared_cache_arm64e also against Apple's own pages, and with
+        MALUM_AUDIO_PROGRAMS=audiomxd:systemsoundserverd against those of the two programs."""
         cache = os.environ.get("MALUM_DYLD_CACHE")
         with tempfile.TemporaryDirectory() as td:
             args = []
@@ -74,7 +97,43 @@ class TestMt6893Kext(unittest.TestCase):
                         out.write_bytes(data[page:page + clock.PAGE])
                         args += [hex(page), str(out)]
             self.assertEqual(len(args), 2 * len(clock.LIBRARIES) + 2 if cache else 0)
+            code_pages = code.find_cache(Path(cache)) if cache else []
+            programs = [Path(p) for p in os.environ.get("MALUM_AUDIO_PROGRAMS", "").split(":") if p]
+            files = [p for p in Path(cache).parent.glob("*.[0-9]*")] + programs if cache else []
+            code_pages += [entry for p in programs for entry in code.find_program(p)]
+            data = {p: p.read_bytes() for p in files}
+            for i, (_, page, digest, _) in enumerate(code_pages):
+                text = next(d for d in (b[page:page + clock.PAGE] for b in data.values())
+                            if len(d) == clock.PAGE and clock.page_hash(d) == digest)
+                out = Path(td) / f"code{i}"
+                out.write_bytes(text)
+                args += [hex(page), str(out)]
+            if cache and programs:
+                self.assertEqual((KEXT / "mt6893_clock24_code.hpp").read_text().split(),  # clang-format moves the line breaks
+                                 code.header(sorted(code_pages), "macOS 27.3.1 (26C91)").split())
             self.run_cpp("mt6893_clock24_test.cpp", args=tuple(args))
+
+    def test_clock_code_is_found(self) -> None:
+        call, zero = 0x94000000, 0xD2800003
+        nop = 0xD503201F
+        to_ns = [0x52800FA8, 0x9B087C09, 0x9BC87C01, 0xAA0903E0, 0x52800062, zero, call]  # mov w8, #125; mul x9, x0, x8 ...
+        to_ticks = [0x52800068, 0x9BC87C01, 0x8B000400, 0x52800FA2, zero, call]
+        second = [0x5286C008, 0x72A02DC8, 0x8B080008]  # w8 = 24000000; add x8, x0, x8
+        found = code.changes(array("I", [nop] * 9 + to_ns + [nop] * 9 + to_ticks + [nop] * 9 + second))
+        self.assertEqual(found, {9: code.NUMERATOR, 13: code.DENOMINATOR, 25: code.DENOMINATOR, 27: code.TRIPLE_X8,
+                                 28: code.NUMERATOR, 40: code.HZ_LOW, 41: code.HZ_HIGH})
+        # mov w9, #1200; cmp w8, #1200; csel; mov w9, #1200000; and w24 = 2400000, a call, add x1, x0, x24
+        found = code.changes(array("I", [0x52809609, 0x7112C11F, 0x1A898108, 0x5289F009, 0x72A00249, nop, 0x5293E018, 0x72A00498,
+                                         call, 0x8B180001]))
+        self.assertEqual(found, {0: code.LEAST_MOV, 1: code.LEAST_CMP, 3: code.MOST_LOW, 4: code.MOST_HIGH,
+                                 6: code.TENTH_LOW, 7: code.TENTH_HIGH})
+        # an argument of 3 for another function, and 24000000 as an argument
+        self.assertEqual(code.changes(array("I", [nop] * 9 + [0x52800062, zero, call, 0x5286C004, 0x72A02DC4, call])), {})
+        for broken in ([*to_ns[:1], 0x8B080000, *to_ns[1:]],  # add x0, x0, x8: the constant has another use
+                       [*to_ns[:1], nop, *to_ns[2:]],  # no low half
+                       [*to_ticks[:2], nop, *to_ticks[3:]]):
+            with self.assertRaises(SystemExit):
+                code.changes(array("I", [nop] * 9 + broken))
 
     def test_clock_constants_are_found(self) -> None:
         with tempfile.TemporaryDirectory() as td:
@@ -160,9 +219,6 @@ class TestMt6893Kext(unittest.TestCase):
         with tempfile.TemporaryDirectory() as td, self.assertRaises(SystemExit):
             pack.radio_package(Path(td))
 
-    def test_audio_limits(self) -> None:
-        self.run_cpp("mt6893_audio_test.cpp")
-
     def test_field_offsets_are_checked(self) -> None:
         nop, use = 0xD503201F, 0xF9403815
         ref = bytes(16) + struct.pack("<4I", nop, use, nop, use + 1)
@@ -199,6 +255,20 @@ class TestMt6893Kext(unittest.TestCase):
         for bad in (bytes(64), ref + good, bytes(0x2000) + swapped):
             with self.assertRaises(RuntimeError):
                 mt.find_rt_limits(bad)
+
+    def test_halt_restart_is_found(self) -> None:
+        def ref(words: int, first: int = 0x52800001, target: int = mt.PACIBSP) -> bytes:
+            kc = bytearray(0x400)
+            struct.pack_into("<2I", kc, 0x200, first, 0x14000000 | words & 0x3FFFFFF)
+            struct.pack_into("<I", kc, 0x204 + 4 * words, target)
+            return bytes(kc)
+
+        symbols = {"_PEHaltRestart": mt.VIRT_BASE + 0x200}
+        self.assertEqual(mt.find_halt_restart(ref(-0x20), symbols), mt.VIRT_BASE + 0x184)
+        self.assertEqual(mt.find_halt_restart(ref(0x20), symbols), mt.VIRT_BASE + 0x284)
+        for bad in (ref(-0x20, first=0xD503237F), ref(-0x20, target=0xD503201F)):
+            with self.assertRaises(RuntimeError):
+                mt.find_halt_restart(bad, symbols)
 
     def test_usb_json_must_fit_the_kernel(self) -> None:
         source = (KEXT / "mt6893_usb.cpp").read_text()

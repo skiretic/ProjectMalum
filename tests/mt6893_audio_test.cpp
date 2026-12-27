@@ -1,4 +1,5 @@
 /* Host tests of the MT6893 audio driver's calculations. */
+#include <algorithm>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
@@ -30,54 +31,84 @@ static float real(uint32_t u) {
 }
 
 static void gains() {
-    CHECK(kStartVolume == 0 && speaker_gain(kStartVolume, false, kSpeakerCap) == 0);
-    CHECK(speaker_gain(kVolumeSteps, false, kSpeakerCap) == kSpeakerCap);
-    CHECK(std::abs(kMaxDb / 65536.0 - 20 * std::log10(kSpeakerCap / 65536.0)) < 1e-4);
-    uint32_t last = 0;
-    for (int v = 1; v <= int(kVolumeSteps); ++v) {
-        const uint32_t g = speaker_gain(v, false, kSpeakerCap);
-        CHECK(g >= last && g <= kSpeakerCap);
-        last = g;
-        CHECK(speaker_gain(v, true, kSpeakerCap) == 0);
-        CHECK(speaker_gain(v, false, 0) == 0);
-        CHECK(speaker_gain(v, false, 100) <= 100);
-        CHECK(speaker_gain(v, false, 0xFFFFFFFFu) == g); /* no cap above the constant */
+    CHECK(output_gain(kSpeakers, kSpeakers.start, false, kSpeakerCap) == 0);
+    for (const Range &r : {kSpeakers, kHeadphones}) {
+        CHECK(output_gain(r, r.steps, false, r.top) == r.top);
+        CHECK(std::abs(r.max_db / 65536.0 - 20 * std::log10(r.top / 65536.0)) < 1e-4);
+        const double low = 20 * std::log10(output_gain(r, 1, false, r.top) / 65536.0);
+        CHECK(std::abs(r.min_db() / 65536.0 - low) < 0.6);
+        uint32_t last = 0;
+        for (int v = 1; v <= int(r.steps); ++v) {
+            const uint32_t g = output_gain(r, v, false, r.top);
+            CHECK(g >= last && g <= r.top);
+            last = g;
+            CHECK(output_gain(r, v, true, r.top) == 0);
+            CHECK(output_gain(r, v, false, 0) == 0);
+            CHECK(output_gain(r, v, false, 100) <= 100);
+            CHECK(output_gain(r, v, false, 0xFFFFFFFFu) == g); /* no cap above the constant */
+        }
+        for (int64_t v : {int64_t(-1), int64_t(r.steps) + 1, INT64_MIN, INT64_MAX, int64_t(1) << 32 | 5})
+            CHECK(output_gain(r, v, false, r.top) == 0);
+        CHECK(output_cap(r, 0, false) == r.top && output_cap(r, 0, true) == 0);
+        CHECK(output_cap(r, 500, true) == 500 && output_cap(r, 0xFFFFFFFFu, true) == r.top);
     }
-    for (int64_t v : {int64_t(-1), int64_t(kVolumeSteps) + 1, INT64_MIN, INT64_MAX, int64_t(1) << 32 | 5})
-        CHECK(speaker_gain(v, false, kSpeakerCap) == 0);
+    CHECK(kSpeakers.top == 8000 && output_cap(kSpeakers, 65535, true) == 8000);
 
-    CHECK(speaker_cap(0, false) == kSpeakerCap && speaker_cap(0, true) == 0);
-    CHECK(speaker_cap(500, true) == 500 && speaker_cap(65535, true) == kSpeakerCap);
+    /* Headphones start just below the level that was worn, and an old position at the top is not taken over. */
+    const uint32_t start = output_gain(kHeadphones, kHeadphones.start, false, 65536);
+    CHECK(start > 7500 && start <= kHeardLevel &&
+          output_gain(kHeadphones, kHeadphones.start + 1, false, 65536) > kHeardLevel);
+    CHECK(allowed(kHeadphones, start, false) && !allowed(kHeadphones, 65536, false) &&
+          allowed(kHeadphones, 65536, true));
+    CHECK(allowed(kSpeakers, kSpeakerCap, false));
 }
 
 static void ramp() {
-    uint32_t g = 0, frames = 0;
-    for (; g != kSpeakerCap; frames += 128) {
-        const uint32_t n = next_gain(g, kSpeakerCap, 128);
-        CHECK(n > g && n <= kSpeakerCap);
-        g = n;
+    for (uint32_t top : {kSpeakerCap, 65536u}) {
+        uint32_t g = 0, frames = 0;
+        for (; g != top; frames += 128) {
+            const uint32_t n = next_gain(g, top, 128, top);
+            CHECK(n > g && n <= top);
+            g = n;
+        }
+        CHECK(frames >= kRampFrames - 128 && frames <= kRampFrames + 128);
+        while (g != 0) {
+            const uint32_t n = next_gain(g, 0, 512, top);
+            CHECK(n < g);
+            g = n;
+        }
     }
-    CHECK(frames >= kRampFrames - 128 && frames <= kRampFrames + 128);
-    while (g != 0) {
-        const uint32_t n = next_gain(g, 0, 512);
-        CHECK(n < g);
-        g = n;
+    CHECK(next_gain(5, 5, 0, kSpeakerCap) == 5 && next_gain(0, 100, 0, kSpeakerCap) == 0);
+
+    /* What was written with a gain is allowed for as long as it can be in the ring, and not much longer. */
+    for (uint32_t phase = 0; phase < Loudest::kKeepTicks; ++phase) {
+        Loudest l;
+        for (uint32_t i = 0; i < phase; ++i)
+            CHECK(l.tick() == 0);
+        l.raise(65536);
+        l.raise(100);
+        for (uint32_t i = 0; i * kTickMs * kRateHz / 1000 <= kRingFrames; ++i)
+            CHECK(l.tick() == 65536);
+        for (uint32_t i = 0; i < 2 * Loudest::kKeepTicks; ++i) {
+            l.raise(100);
+            (void)l.tick();
+        }
+        CHECK(l.tick() == 100);
     }
-    CHECK(next_gain(5, 5, 0) == 5 && next_gain(0, 100, 0) == 0);
 }
 
 /* The whole output path: nothing a program can send gets past the limit. */
 static void output() {
     const float loud[] = {1.0f,   -1.0f,    0.5f,      31.0f, -31.0f, 1e30f,
                           -1e30f, INFINITY, -INFINITY, NAN,   1e-30f, 0.0f};
-    for (uint32_t cap : {kSpeakerCap, 1000u, 0u}) {
-        const int32_t top = int32_t(cap * 128);
+    for (uint32_t cap : {65536u, 7843u, kSpeakerCap, 1000u, 0u}) {
+        const int32_t top = std::min(int32_t(cap * 128), 0x7FFFFF);
         std::vector<calc::mix_word> mix;
         for (float f : loud)
             mix.push_back(bits(f));
         uint64_t rng = calc::kDitherSeed;
         std::vector<int32_t> out;
-        const uint32_t g = speaker_gain(kVolumeSteps, false, cap);
+        const uint32_t g = output_gain(kHeadphones, kHeadphones.steps, false, cap);
         calc::convert_mix(mix.data(), uint32_t(mix.size() / 2), 2, kSampleBits, g, g, 0, rng,
                           [&](uint32_t, const int32_t *s) {
                               for (int c = 0; c < 2; ++c)
@@ -90,7 +121,7 @@ static void output() {
         CHECK(std::abs(out[2] - top / 2) <= 1);
         CHECK(out[9] == 0 && out[11] == 0);
     }
-    CHECK(limit_sample(INT32_MIN, 0xFFFFFFFFu) == -int32_t(kSpeakerCap * 128));
+    CHECK(limit_sample(INT32_MIN, 0xFFFFFFFFu) == -0x7FFFFF && limit_sample(INT32_MAX, 65536) == 0x7FFFFF);
 }
 
 static void input() {
@@ -125,7 +156,114 @@ static void rt() {
     CHECK(apple.least == 1200 && apple.most == 1200000);
 }
 
+/* Positions in steps of 128 frames, a tick every 10 ms at an uneven time, and a crystal that is 80 ppm off. */
+static void loop_clock() {
+    LoopClock clock;
+    const double loop = 12288 / 48000.0 * 1e9 * 1.00008;
+    clock.begin(1000000000u);
+    uint64_t last = 1000000000u;
+    uint32_t seed = 1;
+    double worst = 0;
+    for (int n = 1; n < 2000; ++n) {
+        seed = seed * 1664525u + 1013904223u;
+        const double true_time = 1e9 + n * loop;
+        const uint64_t at =
+            clock.next(static_cast<uint64_t>(true_time + seed % 2666666u)); /* up to 128 frames late */
+        CHECK(at > last);
+        last = at;
+        if (n > 300) worst = std::max(worst, std::abs(static_cast<double>(at) - true_time - 1333333));
+    }
+    CHECK(worst < 1300000);                                    /* 1.3 ms: a quarter of what was put in */
+    CHECK(clock.next(last + 900000000u) == last + 900000000u); /* lost and found */
+    CHECK(clock.next(5u) > last);                              /* never back */
+}
+
+/* The hardware never meets the same sound twice as long as the driver runs, also when nobody writes any more. */
+static void played_once() {
+    std::vector<uint32_t> ring(kRingFrames, 0); /* 0: silence, else a number that is written once */
+    uint32_t cleared = 0, at = 0, written = 0, number = 0, last = 0;
+    const auto clear = [&](uint32_t first, uint32_t count) {
+        CHECK(first + count <= kRingFrames && count != 0u);
+        std::fill_n(ring.begin() + first, count, 0u);
+    };
+    for (int tick = 0; tick < 600; ++tick) {
+        const uint32_t ahead = (at + 480u + kOffsetFrames + 4096u) % kRingFrames;
+        for (; tick < 500 && written != ahead; written = (written + 1u) % kRingFrames)
+            ring[written] = ++number;
+        for (uint32_t i = 0; i < 480u; ++i) {
+            const uint32_t heard = ring[(at + i) % kRingFrames];
+            CHECK(heard == 0u ? tick > 500 : heard == last + 1u); /* all of it, in order, never again */
+            if (heard != 0u) last = heard;
+        }
+        at = (at + 480u) % kRingFrames;
+        cleared = clear_played(cleared, at, clear);
+        CHECK(cleared == at);
+    }
+    CHECK(last == number && std::count(ring.begin(), ring.end(), 0u) == kRingFrames);
+    CHECK(clear_played(cleared, at, clear) == at && clear_played(5u, kRingFrames, clear) == 5u);
+}
+
+static double through(double hz, double size, double constant = 0) {
+    HighPass f;
+    double top = 0;
+    for (int i = 0; i < 96000; ++i) {
+        const int32_t y =
+            f.step(static_cast<int32_t>(std::lround(constant + size * std::sin(2 * M_PI * hz * i / 48000))));
+        if (i > 48000) top = std::max(top, std::abs(static_cast<double>(y)));
+    }
+    return top / size;
+}
+/* 12 dB more, and never past full scale. */
+static void microphone_level() {
+    for (int64_t s = INT32_MIN; s <= INT32_MAX; s += 65521) {
+        const int64_t wanted = std::clamp<int64_t>(s * 4, -int64_t(INT32_MAX), INT32_MAX);
+        CHECK(std::abs(louder(static_cast<int32_t>(s)) - wanted) <= 3);
+    }
+    CHECK(louder(0) == 0 && louder(INT32_MIN) == -INT32_MAX && louder(INT32_MAX) == INT32_MAX);
+    CHECK(louder(-256) == -1024 && louder(256) == 1024);
+}
+
+static void high_pass() {
+    CHECK(std::abs(through(300, 1e6) - std::sqrt(0.5)) < 0.002);
+    CHECK(through(30, 1e6) < 0.0102 && through(3000, 1e6) > 0.98 &&
+          through(3000, 1e6) < 1.001);      /* 16 samples a period miss the peak */
+    CHECK(through(1000, 1000, 1e6) < 1.01); /* the constant is gone */
+    CHECK(through(1000, 8388607) < 1.01);
+    HighPass f;
+    int32_t y = 1;
+    for (int i = 0; i < 48000; ++i)
+        y = f.step(-8388608);
+    CHECK(y == 0);
+    for (int i = 0; i < 200000; ++i) /* the worst case for the numbers inside */
+        CHECK(std::abs(f.step((i / 7) % 2 ? 8388607 : -8388608)) < 4 * 8388608);
+}
+
+static void average_limit() {
+    AverageLimit a;
+    const uint64_t top = 8000u << 7;
+    const auto seconds = [&](double s, uint64_t square) {
+        for (int i = 0; i < s * 48000 / 512; ++i)
+            a.add(square * 1024u, 1024u, 512u, kSpeakerCap);
+    };
+    seconds(20, top * top / 17); /* just below: untouched */
+    CHECK(a.factor() == AverageLimit::kFull);
+    seconds(3, top * top); /* a square wave at the limit */
+    CHECK(a.factor() < AverageLimit::kFull * 6 / 10);
+    seconds(20, top * top);
+    CHECK(a.factor() < AverageLimit::kFull / 50);
+    seconds(60, 0);
+    CHECK(a.factor() == AverageLimit::kFull);
+    a.add(~0ull, 0u, 0u, kSpeakerCap);
+    a.add(top * top * 8192u, 8192u, ~0u, ~0u);
+    CHECK(a.factor() <= AverageLimit::kFull);
+}
+
 int main() {
+    loop_clock();
+    played_once();
+    high_pass();
+    microphone_level();
+    average_limit();
     rt();
     gains();
     ramp();

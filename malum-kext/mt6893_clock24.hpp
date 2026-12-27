@@ -3,11 +3,14 @@
  * the doubles 24000000.0 and 1 / 24000000.0 and never ask how fast the timer is. mt6893_clock24.cpp gives those
  * constants the machine's own frequency when their pages are read. Swift's Task.sleep and Clock.sleep have the same
  * number in their code: they turn a deadline into ticks as nanoseconds * 3 / 125. With a slower timer each such sleep ends far
- * too late, with a faster one at once. This part has nothing of the kernel in it:
+ * too late, with a faster one at once. The audio code has the ratio in its instructions as well, among others where
+ * CoreAudio's thread waits for its next buffer: mt6893_clock24_code.hpp lists them. This part has nothing of the kernel in it:
  * tests/mt6893_clock24_test.cpp runs it. */
 
 #include <stddef.h>
 #include <stdint.h>
+
+#include "mt6893_clock24_code.hpp"
 
 namespace malum::mt6893_clock24 {
 
@@ -64,8 +67,9 @@ inline constexpr void sleep_sum(uint32_t (&out)[kSumWords], uint32_t hz) noexcep
     for (uint32_t i = 0u; i < 4u; ++i) /* movz, movk x9, #part, lsl #16 * i */
         out[i] = (i == 0u ? 0xD2800009u : 0xF2800009u) | i << 21 |
                  static_cast<uint32_t>(factor >> (16u * i) & 0xFFFFu) << 5;
-    out[4] = 0x9BC97D15u;                                      /* umulh x21, x8, x9 */
-    for (uint32_t i = 5u; i < kSumWords; ++i) out[i] = 0xD503201Fu; /* nop */
+    out[4] = 0x9BC97D15u; /* umulh x21, x8, x9 */
+    for (uint32_t i = 5u; i < kSumWords; ++i)
+        out[i] = 0xD503201Fu; /* nop */
 }
 
 inline constexpr uint64_t page_hash(const uint64_t *words) noexcept {
@@ -117,6 +121,101 @@ inline constexpr const page *find(uint64_t file_offset) noexcept {
     return nullptr;
 }
 
+/* What an entry of kCodeWords is. Nanoseconds = ticks * 125 / 3 at 24 MHz, ticks * numerator / denominator here. */
+enum class code_change : uint8_t {
+    numerator,   /* mov wN, #125 */
+    denominator, /* mov wN, #3 */
+    hz_low,      /* mov wN, #0x3600 */
+    hz_high,     /* movk wN, #0x16e, lsl #16 */
+    triple_x8,   /* add x0, xN, xN, lsl #1: becomes mul x0, xN, x8, which has the denominator */
+    triple_x9,   /* the same with x9 */
+    /* The least and the most computing time of a real-time thread, 50 us and 50 ms. */
+    least_mov,  /* mov wN, #1200 */
+    least_cmp,  /* cmp wN, #1200 */
+    most_low,   /* mov wN, #0x4f80 */
+    most_high,  /* movk wN, #0x12, lsl #16 */
+    tenth_low,  /* a tenth of a second: mov wN, #0x9f00 */
+    tenth_high, /* movk wN, #0x24, lsl #16 */
+};
+
+struct ratio {
+    uint32_t hz, numerator, denominator;
+};
+
+inline constexpr ratio ratio_of(uint32_t hz) noexcept {
+    uint32_t a = 1000000000u, b = hz;
+    while (b != 0u) {
+        const uint32_t rest = a % b;
+        a = b;
+        b = rest;
+    }
+    return {hz, 1000000000u / a, hz / a};
+}
+
+/* The instruction for this machine's timer, 0 if `old` is not what Apple's page has there. */
+inline constexpr uint32_t new_code(uint32_t old, code_change what, const ratio &r) noexcept {
+    const auto number = [&](uint32_t instruction, uint32_t apples, uint32_t ours) -> uint32_t {
+        const uint32_t base = instruction | (old & 31u);
+        return old == (base | apples << 5) ? base | ours << 5 : 0u;
+    };
+    switch (what) {
+    case code_change::numerator:
+        return number(0x52800000u, 125u, r.numerator);
+    case code_change::denominator:
+        return number(0x52800000u, 3u, r.denominator);
+    case code_change::hz_low:
+        return number(0x52800000u, kAppleHz & 0xFFFFu, r.hz & 0xFFFFu);
+    case code_change::hz_high:
+        return number(0x72A00000u, kAppleHz >> 16, r.hz >> 16);
+    case code_change::least_mov:
+        return number(0x52800000u, kAppleHz / 20000u, r.hz / 20000u);
+    case code_change::least_cmp: {
+        const uint32_t base = 0x7100001Fu | (old & 31u << 5), least = r.hz / 20000u;
+        return old == (base | kAppleHz / 20000u << 10) && least < 4096u ? base | least << 10 : 0u;
+    }
+    case code_change::most_low:
+        return number(0x52800000u, kAppleHz / 20u & 0xFFFFu, r.hz / 20u & 0xFFFFu);
+    case code_change::most_high:
+        return number(0x72A00000u, kAppleHz / 20u >> 16, r.hz / 20u >> 16);
+    case code_change::tenth_low:
+        return number(0x52800000u, kAppleHz / 10u & 0xFFFFu, r.hz / 10u & 0xFFFFu);
+    case code_change::tenth_high:
+        return number(0x72A00000u, kAppleHz / 10u >> 16, r.hz / 10u >> 16);
+    case code_change::triple_x8:
+    case code_change::triple_x9: {
+        const uint32_t n = old >> 5 & 31u, factor = what == code_change::triple_x8 ? 8u : 9u;
+        return old == (0x8B000400u | n << 16 | n << 5) ? 0x9B007C00u | factor << 16 | n << 5 : 0u;
+    }
+    }
+    return 0u;
+}
+
+/* Two files can have a page of the table at the same offset, so every entry for it gets its turn. */
+template <class Writable>
+inline result correct_code(uint64_t *words, uint64_t file_offset, uint32_t hz, Writable writable) noexcept {
+    const ratio r = ratio_of(hz);
+    if (r.numerator > 0xFFFFu || r.denominator > 0xFFFFu)
+        return result::other; /* does not fit into the instructions */
+    auto *code = reinterpret_cast<uint32_t *>(words);
+    result found = result::other;
+    for (const code_page &p : kCodePages) {
+        if (p.file_offset != file_offset) continue;
+        found = result::foreign;
+        const auto replacement = [&](uint32_t i) {
+            const uint16_t entry = kCodeWords[p.first + i];
+            return new_code(code[entry & 0xFFFu], static_cast<code_change>(entry >> 12), r);
+        };
+        bool same = true;
+        for (uint32_t i = 0u; same && i < p.count; ++i)
+            same = replacement(i) != 0u;
+        if (!same || page_hash(words) != p.hash || !writable(words)) continue;
+        for (uint32_t i = 0u; i < p.count; ++i)
+            code[kCodeWords[p.first + i] & 0xFFFu] = replacement(i);
+        return result::changed_code;
+    }
+    return found;
+}
+
 /* `words` is the page at file_offset, as it was read. Several files of the cache have a page there; the hash says if it is
  * the right one. `writable(words)` is asked before the first store. */
 template <class Writable>
@@ -124,15 +223,18 @@ inline result correct(uint64_t *words, uint64_t file_offset, uint32_t hz, Writab
     const page *p = find(file_offset);
     if (hz < 2u || hz == kAppleHz) return result::other;
     if (file_offset == kSwiftSleep.file_offset) {
-        if (hz >= 1000000000u || page_hash(words) != kSwiftSleep.hash || !writable(words)) return result::foreign;
+        if (hz >= 1000000000u || page_hash(words) != kSwiftSleep.hash || !writable(words))
+            return result::foreign;
         auto *code = reinterpret_cast<uint32_t *>(words);
         uint32_t sum[kSumWords] = {};
         sleep_sum(sum, hz);
-        for (uint32_t i = 0u; i < kSumWords; ++i) code[kSwiftSleep.sum / 4u + i] = sum[i];
-        code[kSwiftSleep.branch / 4u] = 0x14000000u | (kSwiftSleep.sum - kSwiftSleep.branch) / 4u; /* b, always */
+        for (uint32_t i = 0u; i < kSumWords; ++i)
+            code[kSwiftSleep.sum / 4u + i] = sum[i];
+        code[kSwiftSleep.branch / 4u] =
+            0x14000000u | (kSwiftSleep.sum - kSwiftSleep.branch) / 4u; /* b, always */
         return result::changed_code;
     }
-    if (!p) return result::other;
+    if (!p) return correct_code(words, file_offset, hz, writable);
     if (p->frequency != kNone && words[p->frequency / 8u] != frequency_bits(kAppleHz)) return result::foreign;
     if (p->reciprocal != kNone && words[p->reciprocal / 8u] != reciprocal_bits(kAppleHz))
         return result::foreign;

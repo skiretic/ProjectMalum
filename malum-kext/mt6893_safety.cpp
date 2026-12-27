@@ -412,6 +412,10 @@ void print(const Sample &s, const Decision &d, uint32_t seconds) noexcept {
          s.mv_ok ? battery_percent(s.mv, s.ma) : 0u, gauge_uah(g.charge_start, g.charge_now));
 }
 
+void set_confirmed(bool off) noexcept {
+    __atomic_store_n(&g.amplifiers_done, off, __ATOMIC_RELEASE);
+}
+
 /* The watching thread never waits for a reader: this sample is then not published, the next one is. */
 void publish(const Sample &s, const Decision &d, bool fan_ok) noexcept {
     if (__atomic_exchange_n(&g.reading, 1u, __ATOMIC_ACQUIRE) != 0u) return;
@@ -463,7 +467,7 @@ void watch(void *) {
         if (g.real && now >= bus_at && !(fast && slow)) {
             const uint32_t wait_ms = fast ? kFastMs : 500u;
             check_second_charger(wait_ms);
-            if (!g.amplifiers_done) g.amplifiers_done = amplifiers_off(wait_ms);
+            if (!amplifiers_confirmed()) set_confirmed(amplifiers_off(wait_ms, false));
             /* A chip that does not answer is asked less and less often: each time fills the console. */
             const bool all_well = g.amplifiers_done && g.charger2 >= 0;
             bus_every = all_well                         ? kBusEveryMs
@@ -588,6 +592,10 @@ void take_handover() noexcept {
 
 } // namespace
 
+bool amplifiers_confirmed() noexcept {
+    return g.real && __atomic_load_n(&g.amplifiers_done, __ATOMIC_ACQUIRE);
+}
+
 Reading last_reading() noexcept {
     while (__atomic_exchange_n(&g.reading, 1u, __ATOMIC_ACQUIRE) != 0u)
         kpi_IOSleep(1u);
@@ -609,7 +617,8 @@ void take_clocks_back() noexcept {
         clocks->to_start_rows();
 }
 
-bool amplifiers_off(uint32_t wait_ms) noexcept {
+bool amplifiers_off(uint32_t wait_ms, bool for_good) noexcept {
+    if (for_good) mt6893_i2c::forbid_amplifiers(); /* first: the bus may be busy for longer than wait_ms */
     if (!g.real) return true;
     mt6893_i2c::Session bus(mt6893_i2c::Bus::I2c7, wait_ms);
     bool all = bus.ready();
@@ -626,6 +635,7 @@ bool amplifiers_off(uint32_t wait_ms) noexcept {
         if (!ok) klog("[MT6893-SAFETY] AMPLIFIER %#x NOT CONFIRMED OFF (%#x)\n", address, after);
         all = all && ok;
     }
+    if (!all) set_confirmed(false); /* the watching thread tries again */
     return all;
 }
 
@@ -654,7 +664,7 @@ void start() noexcept {
         g.fan_repairs = 0u;
         if (g.cold) set_up_sensors();
         if (g.no_linux) mt6893_i2c::set_up_buses(); /* the amplifiers must go off whatever the sensors do */
-        g.amplifiers_done = amplifiers_off(500u);
+        set_confirmed(amplifiers_off(500u, false));
         klog("[MT6893-SAFETY] speaker amplifiers: %s\n", g.amplifiers_done ? "off" : "trying again later");
     }
     if (g.mode == 0u) {

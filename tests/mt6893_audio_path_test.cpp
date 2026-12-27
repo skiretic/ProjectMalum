@@ -1,0 +1,1137 @@
+/* Host test of playback and recording on the MT6893: mt6893_audio_path.hpp and mt6893_audio_capture.hpp against a model of the AFE, its clocks and pins, the codec in
+ * the power chip and the two speaker amplifiers. The model is built from the same register facts as the driver, so it
+ * checks order, limits and error handling, not those facts. After every single access it looks for what must never be. */
+#include <algorithm>
+#include <array>
+#include <cstdio>
+#include <cstdlib>
+#include <map>
+#include <functional>
+#include <string>
+#include <vector>
+
+#define MALUM_HOST_TEST 1
+#include "mt6893_audio_capture.hpp"
+#include "mt6893_audio_jack_sim.hpp"
+#include "mt6893_audio_path.hpp"
+#include "mt6893_pmic.hpp"
+
+using namespace malum;
+using namespace malum::mt6893_audio;
+
+#define CHECK(x)                                                                                             \
+    do {                                                                                                     \
+        if (!(x)) {                                                                                          \
+            std::printf("%s:%d: %s\n", __FILE__, __LINE__, #x);                                              \
+            std::exit(1);                                                                                    \
+        }                                                                                                    \
+    } while (0)
+
+constexpr uint64_t kRing = 0x1A3450000ull;
+constexpr uint32_t kRingBytes = 12288u * 8u;
+
+/* Made-up settings, with some registers in them twice. */
+static std::vector<uint8_t> made_up() {
+    std::vector<uint8_t> t;
+    for (uint32_t i = 0; i + 2u < mt6893_i2c::kTuningPairs; ++i) {
+        const auto reg = static_cast<uint8_t>(i < 12u ? 2u + i % 9u : 0x60u + i);
+        t.push_back(reg);
+        t.push_back(static_cast<uint8_t>(0x80u + t.size()));
+    }
+    for (uint8_t b : {mt6893_i2c::kAmplifierControl, mt6893_i2c::kAmplifierOn, uint8_t{0xE1}, uint8_t{0x5A}})
+        t.push_back(b);
+    return t;
+}
+
+using mt6893_audio::jack::SimChip;
+enum class Fault { None, Pmic, Bus, PmicForGood, BusForGood, Standstill, Forbidden, StuckGain, DeafCodec };
+
+struct Model {
+    std::map<uint32_t, uint32_t> regs[kBlocks];
+    std::map<uint16_t, uint16_t> codec;
+    struct Chip {
+        std::map<uint8_t, uint8_t> regs;
+        size_t loaded = 0; /* pairs of the settings, in order, since the last "off" */
+        bool held = false;
+    } chips[2];
+    std::vector<uint8_t> settings = made_up();
+    uint64_t now = 0, began = 0, began_recording = 0;
+    uint32_t ops = 0, fault_at = ~0u, ons = 0, loudest = 0;
+    Fault fault = Fault::None;
+    bool confirmed = true, tuned = true, forbidden = false;
+    jack::Mode mode = jack::Mode::Follow;
+    jack::SimChip jack{};
+    uint32_t seen_refused = 0,
+             seen_unsure = 0; /* so many of the next "seen": not written, or written but not confirmed */
+    int jack_reads = -1;      /* not what the chip says */
+    std::vector<uint16_t> jack_answers;        /* before that one */
+    uint32_t jack_writes = 0, jack_lost = ~0u; /* one write that does not arrive, and nobody says so */
+    uint32_t edge[2] = {2, 1}, cycles[2] = {3, 3}, silent_lanes = 0; /* the link: where its counts change */
+    bool recording = false; /* set by a test: from now on nothing may disturb it */
+    std::string log;
+
+    Model() {
+        r(Block::Infra, 0x94) = r(Block::Infra, 0xAC) = ~0u;
+        r(Block::Topckgen, 0x80) = 0x83000000u;
+        r(Block::Topckgen, 0x90) = 0x00000081u;
+        r(Block::Spm, kDomainState1) = r(Block::Spm, kDomainState2) = kDomainOn;
+        r(Block::Afe, kAfeGates) = kGateAfe | kGateDownlink | kGateUplink;
+        r(Block::Afe, kAfeStreams) = kAfeOn | kDl1On | kVul12On; /* what Linux leaves, too */
+        r(Block::Topckgen, kPhaseMeter) = 0x5A5A0000u;
+        r(Block::Afe, kGain) = 0xF74F0000u; /* what Linux leaves */
+        r(Block::Gpio, 0x4A0) = 0x22345678u;
+        r(Block::Pads, kPadDown) = 0xFFFFu;
+        codec[0x2588] = 0x3AFF;
+        codec[0x07A8] = 0xD7FF;
+        codec[0x2396] = codec[0x230C] = 0x00FF;
+        codec[0x2508] = 0x5443;
+        codec[0x2526] = 0x0021;
+        codec[0x238E] = 1;
+        codec[0x268A] = 0x1403; /* a plug was in */
+        codec[0x252C] = 0x1800;
+        codec[0x2528] = 0x0070;
+        for (Chip &c : chips)
+            c.regs[0] = kAmplifierId;
+    }
+    uint32_t &r(Block b, uint32_t reg) { return regs[static_cast<uint32_t>(b)][reg]; }
+
+    /* The fault strikes at one operation, or from it on. */
+    bool strikes(Fault once, Fault for_good) {
+        ++ops;
+        return (fault == once && ops == fault_at) || (fault == for_good && ops >= fault_at);
+    }
+
+    bool afe_runs() { return (r(Block::Afe, kAfeGates) & kGateAfe) == 0u; }
+    bool amplifier_on() const {
+        for (const Chip &c : chips)
+            if (auto at = c.regs.find(1); at != c.regs.end() && at->second != 0u) return true;
+        return false;
+    }
+
+    bool bus_dead() const { return fault == Fault::BusForGood && ops >= fault_at; }
+
+    /* The way to the speakers, from the clocks on. Recording may start and stop beside it, but not touch it. */
+    void playing_intact() {
+        for (const CodecWrite &w : kCodecRunning)
+            CHECK((codec[w.reg] & w.mask) == w.value);
+        CHECK((codec[0x2396] & 0xC5u) == 0u && (codec[0x230C] & 0x66u) == 0u && codec[0x2536] == 1u);
+        CHECK((codec[0x25A2] & 0x11u) == 1u && (codec[0x07A8] & 0x2000u) != 0u);
+        CHECK((r(Block::Afe, kAfeStreams) & (kAfeOn | kDl1On)) == (kAfeOn | kDl1On));
+        CHECK((r(Block::Afe, kAfeGates) & (kGateAfe | kGateDownlink)) == 0u && r(Block::Afe, kAdda) == 1u);
+        CHECK((r(Block::Gpio, 0x4A0) >> 24) == 0x11u && (r(Block::Gpio, 0x4B0) & 0xFFu) == 0x11u);
+        CHECK((r(Block::Topckgen, 0x80) & 0x83000000u) == 0u);
+    }
+    void recording_intact() {
+        for (const CodecWrite &w : codec::kUplinkRunning)
+            CHECK((codec[w.reg] & w.mask) == w.value);
+        CHECK((codec[0x230C] & 6u) == 0u && codec[0x2536] == 1u && (codec[0x25A2] & 0x10u) == 0u);
+        CHECK((codec[0x07A8] & 0x2000u) != 0u && (codec[0x23E4] & kLoop) == 0u);
+        CHECK((r(Block::Afe, kAfeStreams) & (kAfeOn | kVul12On)) == (kAfeOn | kVul12On));
+        CHECK((r(Block::Afe, kAfeGates) & (kGateAfe | kGateUplink)) == 0u && r(Block::Afe, kAdda) == 1u);
+        CHECK(r(Block::Afe, kUplink) == (kUplinkValue | 1u) && r(Block::Afe, kReceiver) == kReceiverOn);
+        CHECK((r(Block::Gpio, 0x4A0) >> 24) == 0x11u && (r(Block::Gpio, 0x4B0) & 0xFF00u) == 0x1100u);
+        CHECK((r(Block::Topckgen, 0x80) & 0x83000000u) == 0u);
+    }
+
+    /* What must hold at every moment after open(). */
+    void watch() {
+        if (amplifier_on() && !bus_dead()) playing_intact();
+        if (recording) recording_intact();
+        const uint32_t field = r(Block::Afe, kGain) >> 16;
+        if (amplifier_on()) {
+            CHECK(field <= kGainFieldMax);
+            const uint32_t left = codec[kCodecGain] & 31u, right = codec[kCodecGain] >> 7 & 31u;
+            CHECK(left >= kGainInUse && right >= kGainInUse);
+            loudest = field > loudest ? field : loudest;
+        }
+        CHECK((codec[0x07A8] | 0x2000u) == 0xF7FFu); /* the crystal's other users */
+        CHECK((r(Block::Topckgen, kPhaseMeter) >> 16) == 0x5A5Au);
+    }
+
+    static constexpr uint16_t kLoop = codec::kLinkLoop;
+
+    uint32_t recorded() {
+        const uint32_t start = r(Block::Afe, kVul12Start), size = r(Block::Afe, kVul12End) + 1u - start;
+        if ((r(Block::Afe, kAfeStreams) & kVul12On) == 0u || now < began_recording + 700u) return 0u;
+        return start +
+               static_cast<uint32_t>((now - began_recording - 700u) * 48u * 8u / 1000u / 64u * 64u % size);
+    }
+
+    /* The meter of the link's phases, while the test pattern really arrives. */
+    uint32_t phase_counts() {
+        if ((r(Block::Topckgen, kPhaseMeter) & 0xFFFFu) != (kPhaseMeterSetup | kPhaseMeterRun)) return 0u;
+        CHECK((codec[0x23E4] & kLoop) == kLoop && (codec[0x23E8] & 0xFF00u) == 0x3900u);
+        CHECK(r(Block::Afe, kReceiver) == kReceiverOn && r(Block::Gpio, 0x4B0) % 0x10000u == 0x1111u);
+        CHECK((codec[0x230C] & 0x66u) == 0u && (codec[0x07A8] & 0x2000u) != 0u);
+        uint32_t out = 0u;
+        for (uint32_t lane = 0; lane < 2; ++lane) {
+            const uint32_t phase = codec[0x23E4] >> (8 * lane) & 0x7Fu;
+            if (silent_lanes >> lane & 1u) continue;
+            out |= 1u << (28 + lane) | (cycles[lane] + (phase >= edge[lane])) << (4 * lane);
+        }
+        return out;
+    }
+
+    uint32_t position() {
+        const uint32_t start = r(Block::Afe, kDl1Start), size = r(Block::Afe, kDl1End) + 1u - start;
+        if ((r(Block::Afe, kAfeStreams) & (kAfeOn | kDl1On)) != (kAfeOn | kDl1On) || now < began + 700u)
+            return 0u;
+        const uint64_t bytes = (now - began - 700u) * 48u * 8u / 1000u;
+        return start + static_cast<uint32_t>(bytes / 64u * 64u % size);
+    }
+
+    uint32_t read(Block b, uint32_t reg) {
+        if (b == Block::Afe) {
+            CHECK((r(Block::Spm, kDomainState1) & kDomainOn) != 0u);
+            CHECK(reg == kAfeGates || afe_runs());
+            if (reg == kDl1Position) {
+                if (fault == Fault::Standstill && now >= fault_at) return r(b, kDl1Start) + 128u;
+                return position();
+            }
+            if (reg == kGain && fault == Fault::StuckGain && now >= fault_at) return 0xF74F0000u;
+            if (reg == kVul12Position) {
+                if (fault == Fault::Standstill && now >= fault_at) return r(b, kVul12Start) + 128u;
+                return recorded();
+            }
+            if (reg == kAfeState) return r(b, kAfeStreams) & 1u;
+        }
+        if (b == Block::Topckgen && reg == kPhaseCounts) return phase_counts();
+        return r(b, reg);
+    }
+    void write(Block b, uint32_t reg, uint32_t v) {
+        ++ops;
+        if (b == Block::Afe) {
+            CHECK((r(Block::Spm, kDomainState1) & kDomainOn) != 0u && (reg == kAfeGates || afe_runs()));
+            CHECK(afe_write_allowed(reg, v));
+            if (reg == kAfeStreams && (v & ~r(b, reg) & kVul12On)) {
+                began_recording = now;
+                CHECK((r(b, kAfeGates) & kGateUplink) == 0u && r(b, kO21Sources) == 8u &&
+                      r(b, kO22Sources) == 8u);
+            }
+            if (reg == kAfeStreams && (v & ~r(b, reg) & kDl1On)) {
+                began = now;
+                CHECK((r(b, kAfeGates) & kGateDownlink) == 0u && (r(b, kGain) == 0u));
+            }
+        }
+        if (b == Block::Infra) {
+            CHECK((reg == 0x8C && v == 1u << 25) || (reg == 0xA8 && v == 1u << 4));
+            r(b, reg == 0x8C ? 0x94 : 0xAC) &= ~v;
+        } else if (b == Block::Topckgen) {
+            if (reg == 0x88 || reg == 0x98)
+                r(b, reg - 8) &= ~v;
+            else if (reg == 0x84)
+                r(b, 0x80) |= v;
+            else if (reg == kPhaseMeter)
+                r(b, reg) = v;
+            else
+                CHECK(reg == 8 && (v == 1 || v == 2));
+        } else if (b == Block::Gpio) {
+            CHECK(reg % 16 == kPinSet || reg % 16 == kPinClear);
+            if (reg % 16 == kPinSet)
+                r(b, reg - kPinSet) |= v;
+            else
+                r(b, reg - kPinClear) &= ~v;
+            CHECK((r(b, 0x4A0) & 0x00FFFFFFu) == 0x00345678u); /* other pins */
+        } else {
+            CHECK(b != Block::Spm);
+            r(b, reg) = v;
+        }
+        watch();
+    }
+
+    bool pmic(uint16_t reg, uint16_t mask, uint16_t value) {
+        CHECK(mt6893_pmic::audio_write(reg, mask, value) != mt6893_pmic::jack_write(reg, mask, value) &&
+              mt6893_pmic::write_allowed(reg, mask, value));
+        if (strikes(Fault::Pmic, Fault::PmicForGood)) return false;
+        if (reg == 0x2588 && fault == Fault::DeafCodec) return true;
+        /* The amplifiers must not hear the codec go on or off: watch(). If they no longer answer, it is cut off from them
+         * first. */
+        if (amplifier_on() && bus_dead())
+            CHECK((reg == kCodecCore && mask == 0x0F00u && value == 0u) ||
+                  (codec[kCodecCore] & 0x0F00u) == 0u);
+        if (mt6893_pmic::jack_write(reg, mask, value)) {
+            CHECK(mode != jack::Mode::Ignore);
+            if (jack_writes++ == jack_lost) return true;
+        }
+        const bool seen = reg == 0x26AC && value == 0x0500;
+        if (seen && seen_refused != 0u) return --seen_refused, false;
+        codec[reg] = static_cast<uint16_t>((codec[reg] & ~mask) | value);
+        jack.written(reg, codec[reg]);
+        if (reg == 0x1C9A) codec[0x1C9E] = value;
+        watch();
+        if (seen && seen_unsure != 0u) return --seen_unsure, false;
+        return true;
+    }
+    bool pmic_read(uint16_t reg, uint16_t &value) {
+        if (strikes(Fault::Pmic, Fault::PmicForGood)) return false;
+        value = jack.read(reg, codec[reg]);
+        if (reg == mt6893_audio::jack::kStateRegister) {
+            CHECK(mode != jack::Mode::Ignore);
+            if (jack_reads >= 0) value = static_cast<uint16_t>(jack_reads);
+            if (!jack_answers.empty()) {
+                value = jack_answers.front();
+                jack_answers.erase(jack_answers.begin());
+            }
+        }
+        return true;
+    }
+
+    bool amplifiers_ready() { return confirmed; }
+    bool amplifiers_off() {
+        bool good = true;
+        for (Chip &c : chips) {
+            CHECK(!c.held);
+            if (fault == Fault::BusForGood && ops >= fault_at)
+                good = false;
+            else
+                c.regs[1] = 0, c.loaded = 0;
+        }
+        return good;
+    }
+    const uint8_t *tuning() { return tuned ? settings.data() : nullptr; }
+    uint32_t word_mode() { return kDl1WordTop; }
+    jack::Mode jack_mode() { return mode; }
+    std::function<bool()> ends = [] { return false; };
+    bool ending() { return ends(); }
+    void wait_us(uint32_t us) { now += us; }
+    void say(const char *what) { log += std::string(what) + "\n"; }
+    void say(const char *what, uint32_t reg, uint32_t value) {
+        char line[160];
+        std::snprintf(line, sizeof(line), "%s: %#x %#x\n", what, reg, value);
+        log += line;
+    }
+    void say_jack(uint16_t state, uint16_t, uint16_t, uint16_t, uint16_t, uint32_t) {
+        say("the jack", 0x26BC, state);
+    }
+    bool logged(const char *what) const { return log.find(what) != std::string::npos; }
+
+    class Amplifier {
+      public:
+        Amplifier(Model &m, uint8_t address) : m_(m), c_(m.chips[address == 0x5A]) {
+            CHECK(!m.chips[0].held && !m.chips[1].held); /* one bus */
+            c_.held = true;
+        }
+        ~Amplifier() { c_.held = false; }
+        bool read(uint8_t reg, uint8_t &value) {
+            if (failed()) return false;
+            value = c_.regs[reg];
+            return true;
+        }
+        bool write(uint8_t reg, uint8_t value) {
+            const uint8_t data[2] = {reg, value};
+            const uint8_t *t = m_.settings.data();
+            CHECK((reg == 1 && value == 0) || mt6893_i2c::amplifier_write(t, 0x58, data, 2));
+            if (failed() ||
+                (m_.fault == Fault::Forbidden && m_.ops >= m_.fault_at && !(reg == 1 && value == 0)))
+                return false;
+            if (reg == 1 && value == 0)
+                c_.loaded = 0;
+            else {
+                CHECK(t[2 * c_.loaded] == reg && t[2 * c_.loaded + 1] == value); /* in order, none left out */
+                ++c_.loaded;
+            }
+            if (reg == 1 && value != 0) go_on();
+            c_.regs[reg] = value;
+            m_.watch();
+            return true;
+        }
+
+      private:
+        bool failed() { return m_.strikes(Fault::Bus, Fault::BusForGood); }
+        void go_on() {
+            ++m_.ons;
+            CHECK(c_.loaded == mt6893_i2c::kTuningPairs - 1u);
+            CHECK(m_.position() != 0u && m_.r(Block::Afe, kGain) == 0u);
+            CHECK(m_.r(Block::Afe, kDownlink) == (kDownlinkValue | 1u) && m_.r(Block::Afe, kAdda) == 1u);
+            CHECK(m_.r(Block::Afe, kO3Sources) == 0x20u && m_.r(Block::Afe, kO4Sources) == 0x40u);
+            CHECK((m_.r(Block::Gpio, 0x4A0) >> 24) == 0x11u && (m_.r(Block::Gpio, 0x4B0) & 0xFFu) == 0x11u);
+            for (const CodecWrite &w : kCodecRunning)
+                CHECK((m_.codec[w.reg] & w.mask) == w.value);
+            CHECK((m_.codec[0x258C] & 0x7000u) == 0u && (m_.codec[0x2396] & 0xC5u) == 0u &&
+                  (m_.codec[0x230C] & 0x66u) == 0u);
+        }
+        Model &m_;
+        Chip &c_;
+    };
+};
+
+struct Player : Front<Model>, Path<Model> {
+    explicit Player(Model &m) : Front<Model>(m), Path<Model>(m, static_cast<Front<Model> &>(*this)) {}
+    using Path<Model>::rest;
+    Front<Model> &front() { return *this; }
+};
+
+static void silent(Model &m) {
+    if (!(m.fault == Fault::BusForGood && m.ops >= m.fault_at)) CHECK(!m.amplifier_on());
+    CHECK((m.r(Block::Afe, kGain) >> 16) == 0u && (m.r(Block::Afe, kAfeStreams) & ~kAfeOn) == 0u);
+}
+static void asleep(Model &m) {
+    silent(m);
+    CHECK((m.r(Block::Afe, kAfeGates) & (kGateAfe | kGateDownlink)) == (kGateAfe | kGateDownlink));
+    CHECK((m.r(Block::Topckgen, 0x80) & 1u << 31) != 0u && (m.r(Block::Gpio, 0x4B0) & 0xFFFFu) == 0u);
+    CHECK((m.r(Block::Gpio, 0x4A0) >> 24) == 0x11u || (m.r(Block::Gpio, 0x4A0) >> 24) == 0x22u);
+}
+static void codec_off(Model &m) {
+    CHECK(m.codec[0x2588] == 0x3000u && m.codec[0x258A] == 0u && m.codec[kCodecGain] == 0x0F9Fu);
+    CHECK((m.codec[0x07A8] & 0x2000u) == 0u && (m.codec[0x25A4] & 0x15u) == 0u &&
+          (m.codec[0x230C] & 0x66u) == 0x66u);
+    CHECK((m.codec[0x2396] & 0xC5u) == 0xC5u && (m.codec[0x258C] & 0x7000u) == 0u &&
+          m.codec[0x24DE] == 0xC800u);
+}
+
+static void plays() {
+    Model m;
+    Player path(m);
+    CHECK(!path.start(kRing, kRingBytes)); /* not opened */
+    CHECK(path.open());
+    asleep(m);
+    codec_off(m);
+    for (int round = 0; round < 3; ++round) {
+        const uint64_t before = m.now;
+        CHECK(path.start(kRing, kRingBytes) && path.running() && m.amplifier_on());
+        CHECK(!path.start(kRing, kRingBytes));                    /* once */
+        CHECK(m.now - before < (round == 1 ? 320000u : 360000u)); /* the codec was still on */
+        CHECK(m.ons == 2u * static_cast<uint32_t>(round + 1));
+        uint32_t level = 0u, at = 0u, last = 0u;
+        for (int i = 0; i < 100; ++i) {
+            m.wait_us(10000u);
+            CHECK(path.tick() && path.level() >= level && path.level() - level <= kGainFieldMax / kRampSteps);
+            CHECK(path.position(at) && at != last && at < kRingBytes);
+            level = path.level();
+            last = at;
+        }
+        CHECK(level == kGainFieldMax && m.loudest == kGainFieldMax);
+        path.stop();
+        silent(m);
+        CHECK(path.codec_on() && !path.running());
+        path.stop(); /* twice does no harm */
+        if (round == 0) continue;
+        path.rest();
+        asleep(m);
+        codec_off(m);
+        path.rest();
+    }
+    CHECK(!path.failed() && m.log.empty());
+}
+
+static void refuses() {
+    for (const auto &[ring, bytes] : {std::pair{kRing + 8u, kRingBytes},
+                                      {kRing, 0u},
+                                      {kRing, 24u},
+                                      {1ull << 34, kRingBytes},
+                                      {0xFFFFF000ull, kRingBytes}}) {
+        Model m;
+        Player path(m);
+        CHECK(path.open() && !path.start(ring, bytes) && path.failed());
+        asleep(m);
+    }
+    { /* the safety layer has not switched the amplifiers off */
+        Model m;
+        m.confirmed = false;
+        Player path(m);
+        CHECK(!path.open() && !path.start(kRing, kRingBytes) && m.ops == 0u);
+    }
+    { /* no settings */
+        Model m;
+        m.tuned = false;
+        Player path(m);
+        CHECK(path.open() && !path.start(kRing, kRingBytes) && m.ons == 0u);
+        asleep(m);
+    }
+    { /* the domain is off: not one access to the AFE, which the model would refuse */
+        Model m;
+        m.r(Block::Spm, kDomainState1) = 0u;
+        Player path(m);
+        CHECK(!path.open() && !path.start(kRing, kRingBytes));
+    }
+    { /* another chip, or none, on the bus */
+        Model m;
+        m.chips[1].regs[0] = 0x75u;
+        Player path(m);
+        CHECK(path.open() && !path.start(kRing, kRingBytes) && m.ons == 0u);
+        asleep(m);
+    }
+}
+
+/* One operation fails, or all from one on: at every place in the whole life of the driver. */
+static void faults() {
+    uint32_t total = 0;
+    for (const Fault fault :
+         {Fault::None, Fault::Pmic, Fault::Bus, Fault::PmicForGood, Fault::BusForGood, Fault::Forbidden}) {
+        uint32_t stopped = 0;
+        for (uint32_t at = 1;; ++at) {
+            Model m;
+            m.fault = fault;
+            m.fault_at = at;
+            Player path(m);
+            const bool opened = path.open();
+            const bool started = opened && path.start(kRing, kRingBytes);
+            if (!started) {
+                ++stopped;
+                if (opened) asleep(m);
+                silent(m);
+                CHECK(!path.running() && !m.log.empty());
+                if (opened && (fault == Fault::Pmic || fault == Fault::Bus)) { /* it was one hiccup */
+                    CHECK(path.start(kRing, kRingBytes));
+                    path.quick_stop();
+                    silent(m);
+                }
+            } else {
+                for (int i = 0; i < 10; ++i) {
+                    m.wait_us(10000u);
+                    CHECK(path.tick());
+                }
+                path.stop();
+                silent(m);
+                path.rest();
+                asleep(m);
+            }
+            total = m.ops;
+            if (fault == Fault::None || at > total) break;
+        }
+        CHECK(fault == Fault::None ? stopped == 0u : stopped > 30u);
+    }
+}
+
+static void while_playing() {
+    const Fault kinds[] = {Fault::Standstill, Fault::StuckGain};
+    for (const Fault fault : kinds)
+        for (uint32_t after = 0; after < 100000u; after += 7000u) {
+            Model m;
+            Player path(m);
+            CHECK(path.open() && path.start(kRing, kRingBytes));
+            m.fault = fault;
+            m.fault_at = static_cast<uint32_t>(m.now) + after;
+            int ticks = 0;
+            while (path.tick()) {
+                m.wait_us(10000u);
+                CHECK(++ticks < 20);
+            }
+            CHECK(path.failed() && !path.running());
+            asleep(m);
+            CHECK(!path.tick());
+            m.fault = Fault::None;
+            CHECK(path.start(kRing, kRingBytes) && !path.failed());
+        }
+    Model m; /* writes to the codec's core vanish */
+    Player path(m);
+    CHECK(path.open());
+    m.fault = Fault::DeafCodec;
+    CHECK(!path.start(kRing, kRingBytes) && m.ons == 0u);
+    asleep(m);
+}
+
+static void limits() {
+    for (uint32_t gain = 0; gain < 0x10000u; ++gain) {
+        CHECK(afe_write_allowed(kGain, gain << 16) == (gain <= 8000u));
+        CHECK(!afe_write_allowed(kGain, gain << 16 | 1u));
+    }
+    CHECK(!afe_write_allowed(kDownlink, kDownlinkValue & ~2u)); /* no gain stage */
+    for (const uint32_t reg : {0x1F0u, 0x190u, 0x194u})         /* tone generator, third DAC */
+        for (const uint32_t v : {0u, 1u, ~0u})
+            CHECK(!afe_write_allowed(reg, v));
+    /* The settings: exactly these pairs, for these two chips. */
+    const std::vector<uint8_t> t = made_up();
+    uint32_t allowed = 0;
+    for (uint32_t address = 0; address < 128; ++address)
+        for (uint32_t v = 0; v < 0x10000u; ++v) {
+            const uint8_t data[2] = {static_cast<uint8_t>(v >> 8), static_cast<uint8_t>(v)};
+            CHECK(!mt6893_i2c::amplifier_write(nullptr, static_cast<uint8_t>(address), data, 2));
+            CHECK(!mt6893_i2c::amplifier_write(t.data(), static_cast<uint8_t>(address), data, 1));
+            allowed += mt6893_i2c::amplifier_write(t.data(), static_cast<uint8_t>(address), data, 2);
+        }
+    CHECK(allowed == 2u * mt6893_i2c::kTuningPairs);
+}
+
+/* Runs `ticks` ticks of 10 ms and counts those that end with the speakers on. */
+static uint32_t speaking(Model &m, Player &path, uint32_t ticks) {
+    uint32_t on = 0;
+    for (uint32_t i = 0; i < ticks; ++i) {
+        m.wait_us(10000u);
+        CHECK(path.tick() && path.speaking() == m.amplifier_on());
+        uint32_t amplifiers = 1u;
+        CHECK(path.amplifiers(amplifiers) && amplifiers == (path.speaking() ? 0x0707u : 0u));
+        on += m.amplifier_on();
+    }
+    return on;
+}
+
+static void headphones() {
+    { /* there from the start, taken out, put in again */
+        Model m;
+        m.jack = SimChip(true);
+        Player path(m);
+        CHECK(path.open() && path.start(kRing, kRingBytes) && !path.speaking());
+        CHECK(speaking(m, path, 200) == 0u && path.level() == kGainFieldMax && m.ons == 0u);
+        m.jack.plug(false);
+        CHECK(speaking(m, path, kEmptyTicks + 4u) == 0u); /* it may be a bad contact */
+        CHECK(speaking(m, path, 90) > 30u && path.level() == kGainFieldMax && m.ons == 2u);
+        m.jack.plug(true);
+        m.wait_us(10000u);
+        CHECK(path.tick() && !m.amplifier_on() &&
+              path.level() == 0u); /* at once, then the sound comes back */
+        CHECK(speaking(m, path, 5) == 0u && path.level() == kGainFieldMax);
+        for (int i = 0; i < 20; ++i) { /* a contact that comes and goes */
+            m.jack.plug(false);
+            CHECK(speaking(m, path, kEmptyTicks - 2u) == 0u);
+            m.jack.plug(true);
+            CHECK(speaking(m, path, 1) == 0u);
+        }
+        path.stop();
+        path.rest();
+        asleep(m);
+        codec_off(m);
+    }
+    for (const uint16_t unclear : {uint16_t{0x0040}, uint16_t{0x0080}, uint16_t{0xFFFF}}) {
+        Model m;
+        Player path(m);
+        CHECK(path.open() && path.start(kRing, kRingBytes) && speaking(m, path, 10) == 10u);
+        m.jack_reads = unclear;
+        CHECK(speaking(m, path, 200) == 0u);
+        CHECK(m.logged("the jack is not clear") && !m.logged("headphones:"));
+    }
+    { /* the power chip does not answer any more */
+        Model m;
+        Player path(m);
+        CHECK(path.open() && path.start(kRing, kRingBytes) && speaking(m, path, 10) == 10u);
+        m.fault = Fault::PmicForGood;
+        m.fault_at = m.ops;
+        CHECK(speaking(m, path, 200) == 0u);
+    }
+    { /* the amplifiers do not go off when they should */
+        Model m;
+        Player path(m);
+        CHECK(path.open() && path.start(kRing, kRingBytes) && speaking(m, path, 10) == 10u);
+        m.fault = Fault::BusForGood;
+        m.fault_at = m.ops;
+        m.jack.plug(true);
+        CHECK(!path.tick() && path.failed() && (m.codec[kCodecCore] & 0x0F00u) == 0u);
+        silent(m);
+    }
+    { /* or do not go on again */
+        Model m;
+        m.jack = SimChip(true);
+        Player path(m);
+        CHECK(path.open() && path.start(kRing, kRingBytes));
+        m.fault = Fault::Forbidden;
+        m.fault_at = m.ops;
+        m.jack.plug(false);
+        uint32_t ticks = 0;
+        for (; path.tick(); ++ticks)
+            m.wait_us(10000u);
+        CHECK(ticks < 100u && path.failed() && m.ons == 0u);
+        asleep(m);
+    }
+    { /* the boot argument that ignores the jack */
+        Model m;
+        m.jack = SimChip(true);
+        m.mode = jack::Mode::Ignore;
+        Player path(m);
+        CHECK(path.open() && path.start(kRing, kRingBytes) && speaking(m, path, 100) == 100u);
+    }
+}
+
+static void plug_detection() {
+    constexpr uint16_t kPlugged = 0x2001u, kEmpty = 0x20FFu;
+    /* A start looks five times: one other answer among them, and the speakers wait. */
+    for (uint32_t at = 0; at < 6; ++at)
+        for (const uint16_t other : {kPlugged, uint16_t{0x0040}, uint16_t{0xFFFF}}) {
+            Model m;
+            Player path(m);
+            CHECK(path.open());
+            m.jack_answers.assign(at, kEmpty);
+            m.jack_answers.push_back(other);
+            CHECK(path.start(kRing, kRingBytes) && path.speaking() == (at == 5u));
+            CHECK(m.logged("headphones: the speakers stay off") == (at < 5u && other == kPlugged));
+            CHECK(m.logged("the jack is not clear: the speakers stay off") == (at < 5u && other != kPlugged));
+        }
+    /* A write of the set-up is lost. What is read back is right, or the speakers stay off. */
+    uint32_t noticed = 0;
+    constexpr uint32_t kWrites = sizeof(jack::kSetUp) / sizeof(jack::kSetUp[0]);
+    /* A start before the speakers has one of its own, after one write to switch it off and three to acknowledge. */
+    constexpr uint32_t kStart = 4u + kWrites;
+    for (uint32_t lost = 0; lost < kWrites; ++lost) {
+        Model m;
+        std::vector<std::pair<uint16_t, uint16_t>> fresh;
+        for (const uint16_t reg : {0x268A, 0x268C, 0x2528, 0x2532, 0x252C, 0x26AC})
+            fresh.emplace_back(reg, m.codec[reg]);
+        m.jack_lost = kStart + lost;
+        Player path(m);
+        CHECK(path.open() && m.jack_writes == kWrites);
+        for (const auto &[reg, value] : fresh) /* as before the first one */
+            m.codec[reg] = value;
+        CHECK(path.start(kRing, kRingBytes) && m.jack_writes == kWrites + kStart);
+        bool right = true;
+        for (const auto &[reg, mask, value] : {std::array<uint16_t, 3>{0x268A, 0x1443, 0x0040},
+                                               {0x268C, 0xFFFF, 0x0067},
+                                               {0x2528, 0x3074, 0x3004},
+                                               {0x2532, 0x0103, 0x0103},
+                                               {0x252C, 0x188F, 0x008F},
+                                               {0x26AC, 0x7500, 0x1000}})
+            right = right && (m.codec[reg] & mask) == value;
+        CHECK(path.speaking() == right && m.logged("the plug detection is not as written") == !right);
+        speaking(m, path, 100);
+        CHECK(speaking(m, path, 100) == 100u && m.logged("set up again") == !right); /* it repairs that */
+        noticed += !right;
+        CHECK(path.level() == kGainFieldMax); /* headphones would play */
+    }
+    CHECK(noticed == 13u);
+    { /* what is lost later is set right by the next start, before the speakers go on */
+        Model m;
+        Player path(m);
+        CHECK(path.open() && path.start(kRing, kRingBytes) && path.speaking());
+        path.stop();
+        m.codec[0x268C] = 0u;
+        CHECK(path.start(kRing, kRingBytes) && path.speaking() && m.codec[0x268C] == 0x0067u);
+    }
+    { /* a test of the detection: every change is logged once, and the speakers never go on */
+        Model m;
+        m.mode = jack::Mode::Test;
+        Player path(m);
+        CHECK(path.open());
+        for (int round = 0; round < 2; ++round) {
+            CHECK(path.start(kRing, kRingBytes) && speaking(m, path, 200) == 0u);
+            m.jack.plug(round == 0);
+            CHECK(speaking(m, path, 200) == 0u && path.level() == kGainFieldMax);
+            path.stop();
+        }
+        uint32_t lines = 0;
+        for (size_t at = 0; (at = m.log.find("the jack: 0x26bc", at)) != std::string::npos; ++at)
+            ++lines;
+        CHECK(lines == 4u && m.ons == 0u); /* ff, 2001, 2003, and ff after the repair */
+    }
+    { /* headphones only: no settings, no speakers, and sound only while something is plugged in */
+        Model m;
+        m.mode = jack::Mode::Headphones;
+        m.tuned = false;
+        Player path(m);
+        CHECK(path.open());
+        for (int round = 0; round < 3; ++round) {
+            CHECK(path.start(kRing, kRingBytes));
+            CHECK(speaking(m, path, 200) == 0u && path.level() == 0u && path.plug() == jack::State::Empty);
+            m.jack.plug(true);
+            CHECK(speaking(m, path, 100) == 0u && path.level() == kGainFieldMax);
+            m.jack.plug(false);
+            m.wait_us(200000u); /* the chip's own debounce */
+            CHECK(path.tick() && path.level() == 0u && (m.r(Block::Afe, kGain) >> 16) == 0u);
+            CHECK(speaking(m, path, 200) == 0u && path.level() == 0u);
+            path.stop();
+            m.jack.plug(true); /* and out, while nothing plays: seen by the next start */
+            m.wait_us(500000u);
+            if (round == 0) m.jack.plug(false);
+            m.wait_us(500000u);
+            CHECK(path.start(kRing, kRingBytes));
+            CHECK(speaking(m, path, 100) == 0u && path.level() == (round == 0 ? 0u : kGainFieldMax));
+            path.stop();
+            m.jack.plug(false);
+            m.wait_us(500000u);
+        }
+        CHECK(m.ons == 0u && !path.failed());
+    }
+    { /* a bit that never rests does not fill the log, and the real changes are still in it */
+        Model m;
+        m.mode = jack::Mode::Test;
+        Player path(m);
+        CHECK(path.open());
+        for (int round = 0; round < 2; ++round) {
+            m.log.clear();
+            CHECK(path.start(kRing, kRingBytes));
+            for (int i = 0; i < 1000; ++i) {
+                m.jack_reads = (i < 500 ? 0xFF : 1) | (i % 2) << 9;
+                CHECK(speaking(m, path, 1) == 0u);
+            }
+            const auto lines = std::count(m.log.begin(), m.log.end(), '\n');
+            CHECK(lines > 100 && lines < 106 && m.logged("only changes of the answer"));
+            CHECK(m.log.rfind("the jack: 0x26bc") > m.log.find("only changes of the answer"));
+            path.stop();
+        }
+    }
+    { /* a supply that Linux has left on is told, not changed */
+        Model m;
+        m.codec[0x2528] = 0x0071;
+        Player path(m);
+        CHECK(path.open() && m.logged("supply on: 0x2528 0x3005") && m.codec[0x2528] == 0x3005u);
+    }
+    { /* a bad contact: a few changes, then the speakers stay off until the next start */
+        Model m;
+        Player path(m);
+        CHECK(path.open() && path.start(kRing, kRingBytes) && m.ons == 2u);
+        for (int i = 0; i < 40; ++i) {
+            m.jack.plug(true);
+            speaking(m, path, 1);
+            m.jack.plug(false);
+            speaking(m, path, kEmptyTicks + 80u);
+        }
+        CHECK(m.ons == 14u && !path.speaking() && m.logged("comes and goes"));
+        CHECK(speaking(m, path, 10000) == 0u && path.level() == kGainFieldMax);
+        path.stop();
+        CHECK(path.start(kRing, kRingBytes) && path.speaking());
+        /* Somebody who plugs and unplugs now and then never gets there. */
+        for (int i = 0; i < 40; ++i) {
+            m.jack.plug(true);
+            CHECK(speaking(m, path, 700) == 0u);
+            m.jack.plug(false);
+            CHECK(speaking(m, path, 700) > 600u);
+        }
+    }
+}
+
+/* The detection keeps its first answer, as on the handheld, until it is acknowledged or set up again. */
+static void old_answers() {
+    CHECK(jack::state_of(0x00FF) == jack::State::Empty && jack::state_of(0x2001) == jack::State::Plugged);
+    CHECK(jack::state_of(0x2009) == jack::State::Plugged && jack::state_of(0x2003) == jack::State::Unknown);
+    CHECK(jack::is_old(0x2003) && jack::is_old(0x20FD) && !jack::is_old(0x00FF) && !jack::is_old(0x2001) &&
+          !jack::is_old(0xFFFF));
+    for (uint32_t value = 0; value < 0x10000u; ++value) { /* both answers say so, or it is not empty */
+        const auto v = static_cast<uint16_t>(value);
+        CHECK((jack::state_of(v) == jack::State::Empty) == ((v & 0xFFu) == 0xFFu && v != 0xFFFFu));
+        CHECK(!jack::is_old(v) || jack::state_of(v) == jack::State::Unknown);
+    }
+    for (const auto kind : {SimChip::Kind::AcknowledgeIsEnough, SimChip::Kind::NeedsSetUp,
+                            SimChip::Kind::Stuck, SimChip::Kind::AsSeen, SimChip::Kind::Blind}) {
+        const bool stuck = kind == SimChip::Kind::Stuck || kind == SimChip::Kind::Blind;
+        Model m;
+        m.jack = SimChip(false, kind);
+        Player path(m);
+        CHECK(path.open() && path.start(kRing, kRingBytes) && speaking(m, path, 10) == 10u);
+        for (int round = 0; round < 5; ++round) {
+            m.jack.plug(true);
+            CHECK(speaking(m, path, 300) == 0u && path.level() == kGainFieldMax);
+            m.jack.plug(false);
+            const uint32_t on = speaking(m, path, 1000);
+            CHECK(stuck ? on == 0u : on > 850u);
+            CHECK(path.level() == kGainFieldMax); /* the stream goes on */
+        }
+        CHECK(m.logged("is stuck") == stuck && m.logged("set up again"));
+        const uint32_t writes = m.jack_writes;
+        CHECK((speaking(m, path, 3000) == 0u) == stuck &&
+              m.jack_writes == writes); /* it leaves the chip alone */
+        path.stop();
+        path.rest();
+        codec_off(m);
+    }
+    { /* The log of 2026-12-27: the first plug is acknowledged while the detection runs, and the second is not seen. The
+       * waiting change tells it while something plays, and the next start sees the plug. */
+        Model m;
+        Player path(m);
+        const auto acknowledge = [&] {
+            m.jack.plug(true);
+            m.jack.plug(false);
+            m.jack.written(0x26AC, 0x1500u);
+            m.jack.written(0x26AC, 0x1000u);
+            m.jack.plug(true);
+            CHECK(m.jack.read(0x26BC, 0) == 0x20FFu && m.jack.read(0x26AC, 0x1000) == 0x1004u);
+        };
+        CHECK(path.open() && path.start(kRing, kRingBytes) && path.speaking());
+        acknowledge();
+        CHECK(path.tick() && !m.amplifier_on() && speaking(m, path, 1000) == 0u);
+        CHECK(path.plug() == jack::State::Plugged);
+        path.stop();
+        m.jack = SimChip();
+        acknowledge();
+        const uint32_t ons = m.ons;
+        CHECK(path.start(kRing, kRingBytes) && m.logged("headphones: the speakers stay off"));
+        CHECK(speaking(m, path, 1000) == 0u && m.ons == ons);
+    }
+    { /* pulled out while nothing plays: the next start does not keep the old answer */
+        Model m;
+        Player path(m);
+        CHECK(path.open());
+        m.jack.plug(true);
+        m.jack.plug(false);
+        CHECK(path.start(kRing, kRingBytes) && path.speaking() && speaking(m, path, 200) == 200u);
+    }
+    /* The machine stops before or in the middle of a repair, which ends at its next look: nothing half acknowledged. */
+    uint32_t cut_short = 0u;
+    for (uint32_t after = 0u; after < 60u; ++after) {
+        Model m;
+        m.jack = SimChip(false, SimChip::Kind::Stuck);
+        Player path(m);
+        CHECK(path.open() && path.start(kRing, kRingBytes) && speaking(m, path, 100) > 50u);
+        m.jack.plug(true);
+        m.jack.plug(false);
+        uint32_t asked = 0u, writes = 0u;
+        m.ends = [&] {
+            if (asked++ == after) writes = m.jack_writes;
+            return asked > after;
+        };
+        CHECK(speaking(m, path, 300) == 0u);
+        if (asked <= after) continue;
+        cut_short += writes != 0u;
+        CHECK(m.jack_writes == writes && (m.codec[0x26AC] & 0x0500u) == 0u);
+    }
+    CHECK(cut_short > 10u);
+    /* The power chip fails at any point of a repair: the speakers stay off or come later, and the headphones play. */
+    for (uint32_t at = 0; at < 200; ++at) {
+        Model m;
+        m.jack = SimChip(true);
+        Player path(m);
+        CHECK(path.open() && path.start(kRing, kRingBytes));
+        speaking(m, path, 10);
+        m.jack.plug(false);
+        m.fault = at % 2 ? Fault::PmicForGood : Fault::Pmic;
+        m.fault_at = m.ops + at / 2;
+        for (uint32_t i = 0; i < 300 && path.tick(); ++i) {
+            m.wait_us(10000u);
+            CHECK(path.speaking() == m.amplifier_on());
+        }
+        CHECK(!m.amplifier_on() || m.fault == Fault::Pmic || m.ops < m.fault_at);
+    }
+    /* A register has changed by itself, and any one write of the repair is lost, or refused once: no speakers until all is
+     * as it should be. */
+    const auto as_set_up = [](Model &m) {
+        for (const CodecWrite &w : jack::kReady)
+            if ((m.codec[w.reg] & w.mask) != w.value) return false;
+        return true;
+    };
+    for (const uint16_t changed : {0x268C, 0x2528, 0x2532, 0x252C})
+        for (uint32_t which = 0; which < 45u; ++which)
+            for (const bool refused : {false, true}) {
+                Model m;
+                Player path(m);
+                CHECK(path.open() && path.start(kRing, kRingBytes));
+                m.jack.plug(true);
+                speaking(m, path, 10);
+                m.codec[changed] = 0x1800u;
+                m.jack.plug(false);
+                if (refused)
+                    m.fault = Fault::Pmic, m.fault_at = m.ops + 8u * which;
+                else
+                    m.jack_lost = m.jack_writes + which;
+                for (uint32_t i = 0; i < 600 && path.tick(); ++i) {
+                    CHECK(!m.amplifier_on() || as_set_up(m));
+                    m.wait_us(10000u);
+                }
+                /* A refused access may also hit the look at the codec before the amplifiers go on. */
+                CHECK(m.amplifier_on() != path.failed() && (refused || !path.failed()));
+                CHECK((m.codec[0x26AC] & 0x0500u) == 0u);
+            }
+    { /* the chip's own bits in that register change between reading and writing: once is no matter */
+        Model m;
+        m.jack = SimChip(false, SimChip::Kind::AcknowledgeIsEnough);
+        Player path(m);
+        CHECK(path.open() && path.start(kRing, kRingBytes));
+        m.jack.plug(true);
+        speaking(m, path, 10);
+        m.jack.plug(false);
+        m.seen_refused = 1u;
+        speaking(m, path, 10);
+        CHECK(m.logged("set up again") && !m.logged("does not answer"));
+        /* An acknowledgement is ended even if its beginning was not confirmed. */
+        m.jack.plug(true);
+        speaking(m, path, 200);
+        m.jack.plug(false);
+        m.seen_unsure = 2u;
+        speaking(m, path, 10);
+        CHECK(m.logged("does not answer") && m.seen_unsure == 0u && (m.codec[0x26AC] & 0x0500u) == 0u);
+    }
+    /* Any plugging and unplugging, also in the middle of a repair: never the speakers with a plug in. */
+    uint32_t random = 1u, spoke = 0u;
+    const auto next = [&](uint32_t below) {
+        return (random = random * 1664525u + 1013904223u) / 65536u % below;
+    };
+    for (int run = 0; run < 60; ++run) {
+        Model m;
+        m.jack = SimChip(false, static_cast<SimChip::Kind>(run % SimChip::kKinds));
+        Player path(m);
+        CHECK(path.open() && path.start(kRing, kRingBytes));
+        for (int i = 0; i < 40; ++i) {
+            m.jack.plug(!m.jack.plugged());
+            for (uint32_t ticks = next(next(3u) ? 12u : 400u); ticks-- > 0u;) {
+                CHECK(path.tick());
+                CHECK(!m.amplifier_on() || !m.jack.plugged());
+                spoke += m.amplifier_on();
+                m.wait_us(10000u);
+            }
+        }
+    }
+    CHECK(spoke > 1000u);
+}
+
+static void microphone_off(Model &m) {
+    CHECK((m.codec[0x2508] & 0x1007u) == 0u && m.codec[0x2526] == 0u && (m.codec[0x238E] & 1u) == 0u);
+    CHECK((m.r(Block::Afe, kAfeStreams) & kVul12On) == 0u && (m.r(Block::Gpio, 0x4B0) & 0xFF00u) == 0u);
+    CHECK((m.r(Block::Afe, kAfeGates) & kGateUplink) != 0u);
+}
+
+static void records() {
+    Model m;
+    Player path(m);
+    Capture<Model> mic(m, path.front());
+    CHECK(!mic.start(kRing, kRingBytes) && path.open() && mic.open());
+    CHECK(mic.link().measured && mic.link().phase[0] == 1u && mic.link().phase[1] == 0u &&
+          mic.link().count[0] == 3u && mic.link().delay() == 0u);
+    asleep(m);
+    codec_off(m);
+    microphone_off(m);
+    for (int round = 0; round < 3; ++round) {
+        const uint64_t before = m.now;
+        CHECK(mic.start(kRing, kRingBytes) && !mic.start(kRing, kRingBytes) && m.now - before < 10000u);
+        CHECK(m.codec[0x23E4] == 1u && (m.r(Block::Afe, kLink) & kLinkCalibrated) != 0u);
+        m.recording = true;
+        uint32_t at = 0, last = 0;
+        for (int i = 0; i < 100; ++i) {
+            m.wait_us(10000u);
+            CHECK(mic.tick() && mic.position(at) && at != last && at < kRingBytes);
+            last = at;
+        }
+        m.recording = false;
+        mic.stop();
+        mic.stop();
+        asleep(m);
+        codec_off(m);
+        microphone_off(m);
+        CHECK(!mic.position(at));
+    }
+    CHECK(!mic.failed() && m.log.empty() && m.ons == 0u);
+}
+
+/* The lanes' phases, as they were measured on several boots, and as they never should be. */
+static void link() {
+    for (uint32_t a = 1; a < kPhases + 2u; ++a)
+        for (uint32_t b : {1u, 2u, 20u, 42u, 43u})
+            for (uint32_t ahead = 0; ahead < 3; ++ahead) {
+                Model m;
+                m.edge[0] = a;
+                m.edge[1] = b;
+                m.cycles[ahead % 2] += ahead;
+                Player path(m);
+                Capture<Model> mic(m, path.front());
+                CHECK(path.open() && mic.open());
+                const Link &l = mic.link();
+                CHECK(l.measured == (a < kPhases && b < kPhases));
+                if (l.measured) CHECK(l.phase[0] == a - 1u && l.phase[1] == b - 1u);
+                if (l.measured)
+                    CHECK(l.delay() == (ahead == 0u ? 0u : ahead == 1u ? 1u << 12 | 1u << 8 : 2u << 12));
+                if (!l.measured) CHECK(l.phases() == 0u && !m.log.empty());
+                CHECK(mic.start(kRing, kRingBytes)); /* it may still do without */
+                CHECK(((m.r(Block::Afe, kLink) & kLinkCalibrated) != 0u) == l.measured);
+                mic.stop();
+            }
+    Model m;
+    m.silent_lanes = 2u;
+    Player path(m);
+    Capture<Model> mic(m, path.front());
+    CHECK(path.open() && mic.open() && !mic.link().measured);
+    asleep(m);
+}
+
+/* Both directions at once, starting and stopping in every order. The model watches that neither disturbs the other. */
+static void together() {
+    for (uint32_t order = 0; order < 256; ++order) {
+        Model m;
+        Player path(m);
+        Capture<Model> mic(m, path.front());
+        CHECK(path.open() && mic.open());
+        for (uint32_t step = 0; step < 8; ++step) {
+            if (order >> step & 1u) {
+                if (mic.running()) {
+                    m.recording = false;
+                    mic.stop();
+                    microphone_off(m);
+                } else {
+                    CHECK(mic.start(kRing + 0x100000u, kRingBytes));
+                    m.recording = true;
+                }
+            } else if (path.running()) {
+                path.stop();
+            } else if (step % 3u == 2u && path.codec_on()) {
+                path.rest();
+            } else {
+                CHECK(path.start(kRing, kRingBytes));
+            }
+            for (int i = 0; i < 8; ++i) {
+                m.wait_us(10000u);
+                CHECK((!path.running() || path.tick()) && (!mic.running() || mic.tick()));
+            }
+        }
+        m.recording = false;
+        if (order % 2u) mic.stop();
+        path.stop();
+        path.rest();
+        mic.stop();
+        asleep(m);
+        codec_off(m);
+        microphone_off(m);
+        CHECK(m.log.empty());
+    }
+}
+
+/* The microphone fails at every place, alone and while the speakers play, and they go on. */
+static void microphone_faults() {
+    for (const bool playing : {false, true}) {
+        uint32_t stopped = 0;
+        for (uint32_t at = 1;; ++at) {
+            Model m;
+            Player path(m);
+            Capture<Model> mic(m, path.front());
+            CHECK(path.open());
+            if (!playing) { /* also while it is measured */
+                m.fault = Fault::Pmic;
+                m.fault_at = m.ops + at;
+            }
+            if (!mic.open()) {
+                asleep(m);
+                CHECK(!mic.start(kRing, kRingBytes));
+                continue;
+            }
+            if (playing) {
+                CHECK(path.start(kRing, kRingBytes));
+                m.fault = Fault::Pmic;
+                m.fault_at = m.ops + at;
+            }
+            const bool started = mic.start(kRing + 0x100000u, kRingBytes);
+            if (!started) {
+                ++stopped;
+                CHECK(mic.failed() && !mic.running());
+            }
+            mic.stop();
+            m.fault = Fault::None;
+            if (playing) CHECK(speaking(m, path, 80) >= 20u);
+            CHECK(mic.start(kRing + 0x100000u, kRingBytes)); /* it was one hiccup */
+            mic.stop();
+            microphone_off(m);
+            path.stop();
+            path.rest();
+            asleep(m);
+            if (started && at > 500u) break;
+        }
+        CHECK(stopped > 40u);
+    }
+    for (const uint32_t after : {0u, 3000u, 50000u}) {
+        Model m;
+        Player path(m);
+        Capture<Model> mic(m, path.front());
+        CHECK(path.open() && mic.open() && mic.start(kRing, kRingBytes));
+        m.fault = Fault::Standstill;
+        m.fault_at = static_cast<uint32_t>(m.now) + after;
+        int ticks = 0;
+        for (; mic.tick(); ++ticks)
+            m.wait_us(10000u);
+        CHECK(ticks < 12 && mic.failed());
+        asleep(m);
+        microphone_off(m);
+    }
+    Model m; /* a halt */
+    Player path(m);
+    Capture<Model> mic(m, path.front());
+    CHECK(path.open() && mic.open() && mic.start(kRing, kRingBytes));
+    mic.quick_stop();
+    CHECK(!mic.running() && (m.r(Block::Afe, kAfeStreams) & kVul12On) == 0u);
+}
+
+int main() {
+    limits();
+    plays();
+    refuses();
+    faults();
+    while_playing();
+    headphones();
+    plug_detection();
+    old_answers();
+    records();
+    link();
+    together();
+    microphone_faults();
+    std::puts("mt6893 audio path: ok");
+}
