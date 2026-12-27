@@ -5,6 +5,7 @@
 #include <stdint.h>
 
 #include "mt6893_audio_jack.hpp"
+#include "mt6893_audio_proof.hpp"
 
 namespace malum::mt6893_audio::hw {
 
@@ -27,6 +28,12 @@ bool headphones() noexcept;
 jack::State plug() noexcept;
 /* For a test, instead of tick() while nothing plays. */
 bool look_at_jack() noexcept;
+/* For a test, while the speakers' stream runs. */
+bool reading(Reading &r) noexcept;
+bool monitors(Reading &r) noexcept;
+bool snapshot(Snapshot &s) noexcept;
+/* For a test, before start(): the other of the two word settings. */
+void other_word(bool other) noexcept;
 /* For a test of the detection: sets it up from the beginning, about 300 ms. */
 bool set_up_jack() noexcept;
 /* Where tick() notes what the jack does, or null. For the thread that calls tick(), which owns them. */

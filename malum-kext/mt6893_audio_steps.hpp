@@ -11,11 +11,17 @@
  *   bool silenced();                 Guard has fired
  *   bool set_up_jack();              from the beginning, as at the start of the machine; not with the speakers on
  *   bool look();                     instead of tick() while nothing plays: only the jack
+ *   bool reading(Reading &);         what passes the chip now
+ *   bool monitors(Reading &);        the same, but only the front end's part of it, which is quick
+ *   bool snapshot(Snapshot &);       the registers, while it runs
+ *   void other_word(bool);           from the next start(): the word setting that is not in use, or the usual one again
  *   jack::State plug();  uint64_t now_us();  void sleep_ms(uint32_t);
  *   void show(const char *big, const char *big2);  void say(const char *format, ...) */
 
+#include "mt6893_audio_afe.hpp"
 #include "mt6893_audio_jack.hpp"
 #include "mt6893_audio_policy.hpp"
+#include "mt6893_audio_proof.hpp"
 
 namespace malum::mt6893_audio::test {
 
@@ -26,7 +32,10 @@ enum class Do : uint8_t {
     Plug,     /* silence until the jack is as wanted, or the time is over */
     PlugBeep, /* the same with short tones */
     Beep,     /* short tones, and the jack stays as wanted */
-    Cut,      /* the tone, and after a second the stop of a halt, which is for good: last */
+    Louder, /* silence, and the text that it gets louder. Who pulls out only now has heard the Rise before. This and Rise are left out once something was heard */
+    Rise, /* long tones with soft starts, until the listener pulls out: heard. What follows is as loud as that */
+    Measure, /* the tone with the other word setting, only to log what the chip makes of it: last, with nothing plugged in */
+    Cut,     /* the tone, and after a second the stop of a halt, which is for good: last */
     Hang, /* the tone, and after a second this thread does nothing for so long: Guard must end the tone. Then only Look */
     Look, /* without a stream: until the jack is as wanted. Help from set_up_jack() comes late, and counts as a failure */
     Record,
@@ -174,6 +183,29 @@ inline constexpr Step kAllSpeakers[] = {
     {"TONE STOPS", "THEN SILENCE", Do::Cut, 5u, 8u},
 };
 
+/* Is anything heard at all? The listener answers with the plug, first near the ear and never louder on it than was needed there.
+ * With malum_audio_cap=8000: from the level that nobody heard on the handheld to four times that. */
+inline constexpr Step kHearing[] = {
+    {"PLUG IN", "NOT ON EARS", Do::Plug, 60u, 0u, kBoth, kPlugged},
+    {"ANY CLICK", "NOT ON EARS", Do::Play, 4u, 0u, kBoth, kPlugged, true},
+    {"FIRST TONE", "NOT ON EARS", Do::Play, 4u, 4u, kBoth, kPlugged, true},
+    {"HOLD THEM", "NEAR THE EAR", Do::Play, 6u, 0u, kBoth, kPlugged, true},
+    {"IF YOU HEAR IT", "PULL OUT", Do::Rise, 20u, 4u, kBoth, kEmpty, true},
+    {"LOUDER NOW", "", Do::Louder, 4u, 0u, kBoth, kEmpty, true},
+    {"IF YOU HEAR IT", "PULL OUT", Do::Rise, 20u, 8u, kBoth, kEmpty, true},
+    {"LOUDER NOW", "", Do::Louder, 4u, 0u, kBoth, kEmpty, true},
+    {"IF YOU HEAR IT", "PULL OUT", Do::Rise, 20u, 16u, kBoth, kEmpty, true},
+    {"PLUG IN", "THEN PUT ON", Do::Plug, 45u, 0u, kBoth, kPlugged, true},
+    {"PUT THEM ON", "", Do::Play, 6u, 0u, kBoth, kPlugged, true},
+    {"LEFT", "", Do::Play, 5u, 16u, kLeft, jack::State::Unknown, true},
+    {"PAUSE", "", Do::Play, 2u},
+    {"RIGHT", "", Do::Play, 5u, 16u, kRight, jack::State::Unknown, true},
+    {"PAUSE", "", Do::Play, 2u},
+    {"BOTH", "", Do::Play, 5u, 16u, kBoth, jack::State::Unknown, true},
+    {"HEARD ALL", "THEN PULL OUT", Do::Plug, 30u, 0u, kBoth, kEmpty},
+    {"MEASURING", "LEAVE IT OUT", Do::Measure, 3u, 4u, kBoth, kEmpty, true},
+};
+
 struct Script {
     const Step *steps;
     uint32_t count;
@@ -182,8 +214,9 @@ template <uint32_t N> constexpr Script script_of(const Step (&steps)[N]) noexcep
     return {steps, N};
 }
 inline constexpr Script kScripts[] = {
-    script_of(kJackEmpty),  script_of(kJackPlugged), script_of(kHeadphones),    script_of(kSpeakers),
-    script_of(kMicrophone), script_of(kHang),        script_of(kAllHeadphones), script_of(kAllSpeakers)};
+    script_of(kJackEmpty),     script_of(kJackPlugged), script_of(kHeadphones),
+    script_of(kSpeakers),      script_of(kMicrophone),  script_of(kHang),
+    script_of(kAllHeadphones), script_of(kAllSpeakers), script_of(kHearing)};
 inline constexpr uint32_t kTests = sizeof(kScripts) / sizeof(kScripts[0]);
 
 /* What a user makes of the text, for the simulated ones. */
@@ -259,6 +292,9 @@ template <class Out> class Runner {
         if (playing_) halt(false);
         if (recording_) halt(true);
         out_.rest();
+        if (compared_) shot_.tell(out_);
+        for (uint32_t i = 0u; i < kept_; ++i)
+            tones_[i].proof.sum_up(out_, tones_[i].step, tones_[i].level, tones_[i].missing);
         for (uint32_t i = 0u; i < ran; ++i)
             if ((good >> i & 1u) == 0u)
                 out_.say("AUDIO TEST RESULT: step %u, %s %s: NOT OK\n", i + 1u, script.steps[i].big,
@@ -290,7 +326,7 @@ template <class Out> class Runner {
         recorded_ = loud_until_ = 0u;
         on = out_.start(record);
         if (!on) out_.say("AUDIO TEST: the stream does not start\n");
-        return on;
+        return on && (record || silent());
     }
     void halt(bool record) noexcept {
         (record ? recording_ : playing_) = false;
@@ -310,8 +346,8 @@ template <class Out> class Runner {
         }
         if (wanted != 0u) tone_ = wanted;
         while (ahead < kAhead) {
-            if (gain_ == 0u) frame_ = 0u;             /* no click: from the sine's 0, */
-            const uint32_t change = tone_ / 50u + 1u; /* and in 50 ms to its level */
+            if (gain_ == 0u) frame_ = 0u;                  /* no click: from the sine's 0, */
+            const uint32_t change = tone_ / ramp_ms_ + 1u; /* and slowly to its level */
             gain_ = gain_ < wanted ? (wanted - gain_ > change ? gain_ + change : wanted)
                                    : (gain_ - wanted > change ? gain_ - change : wanted);
             for (uint32_t i = 0u; i < kBlock; ++i, ++frame_) {
@@ -347,7 +383,36 @@ template <class Out> class Runner {
         }
     }
 
+    /* The ring is silent, and the gain still 0 until the first tick: whatever else the front end reads, from a wrong address or in
+     * a wrong format, shows now, before anybody can hear it. Once round the ring and a little more. */
+    bool silent() noexcept {
+        const uint64_t end = out_.now_us() + kRingFrames * 1000000ull / kRateHz + 50000u;
+        uint32_t looks = 0u;
+        while (out_.now_us() < end) {
+            Reading r = {};
+            if (!out_.monitors(r) || louder_than(r, 0u)) return loud(r, 0u, 0u);
+            ++looks;
+            out_.sleep_ms(1u);
+        }
+        out_.say("AUDIO TEST: the ring is silent before the gain goes up, seen %u times\n", looks);
+        return true;
+    }
+    /* Not what this has written: the end of the run. */
+    bool loud(const Reading &r, uint32_t level, uint32_t after_ms) noexcept {
+        const bool ended = out_.quiesce();
+        out_.alive(false);
+        playing_ = false;
+        dead_ = true;
+        out_.say("AUDIO TEST PROOF: LOUDER THAN IT SHOULD BE after %u ms, at %u of 65536: %s\n", after_ms,
+                 level, ended ? "ended" : "NOT ENDED, somebody holds the driver");
+        out_.say("AUDIO TEST PROOF: bc8=%x bc4=%x c64=%x, gain %u\n", r.left, r.right, r.out, r.gain);
+        return false;
+    }
+    void keep(const Proof &proof, uint32_t step, uint32_t level, const char *missing) noexcept {
+        if (kept_ < sizeof(tones_) / sizeof(tones_[0])) tones_[kept_++] = {proof, step, level, missing};
+    }
     bool fail(bool record, uint32_t after_ms) noexcept {
+        if (dead_) return false; /* loud() has done it */
         out_.say("AUDIO TEST: THE STREAM HAS FAILED after %u ms\n", after_ms);
         halt(record);
         dead_ = true;
@@ -365,12 +430,27 @@ template <class Out> class Runner {
             return true;
         }
         if (s.what == Do::Look) return look(s, start, length_ms);
-        const bool record = s.what == Do::Record, waits = s.what == Do::Plug || s.what == Do::PlugBeep;
+        if ((s.what == Do::Rise || s.what == Do::Louder) && heard_at_ != 0u) {
+            out_.say("AUDIO TEST: left out\n");
+            return true;
+        }
+        if (s.what == Do::Measure) {
+            if (playing_) halt(false);
+            out_.other_word(true);
+        }
+        const bool asks = s.what == Do::Rise || s.what == Do::Louder, record = s.what == Do::Record,
+                   waits = asks || s.what == Do::Plug || s.what == Do::PlugBeep;
         if (!begin(record)) {
             dead_ = true;
             return false;
         }
-        const uint32_t level = static_cast<uint32_t>(static_cast<uint64_t>(cap_) * s.level / 16u);
+        const uint32_t most = heard_at_ != 0u && s.what != Do::Measure ? heard_at_ : cap_;
+        const uint32_t level = static_cast<uint32_t>(static_cast<uint64_t>(most) * s.level / 16u);
+        if (s.what == Do::Rise) asked_ = level;
+        Proof proof;
+        ramp_ms_ = s.what == Do::Rise || heard_at_ != 0u ? 300u : 50u;
+        /* The beeps are too short for it, and every script with them has tones, too. */
+        const bool proves = level != 0u && s.what != Do::PlugBeep && s.what != Do::Beep;
         if (s.what == Do::SetUp && !out_.set_up_jack()) {
             out_.say("AUDIO TEST: the plug detection cannot be set up\n");
             return false;
@@ -381,6 +461,7 @@ template <class Out> class Runner {
         uint32_t changes = number != 1u && first != plug_, right_since = 0u, now_ms = 0u;
         uint64_t frames = 0u;
         bool right = false, done = false;
+        uint32_t sounding_ms = 0u, heard_now = 0u;
         uint32_t help_at = s.what == Do::Plug && s.want == kPlugged ? kHelpMs : ~0u;
         late_ = peak_ = heard_ = 0u;
         sum_ = 0u;
@@ -396,6 +477,11 @@ template <class Out> class Runner {
             now_ms = static_cast<uint32_t>((out_.now_us() - start) / 1000u);
             const bool away = now_ms - before_ms >= kAheadMs; /* the position may have gone round */
             uint32_t at = 0u;
+            if (!record) { /* before the tick, which raises the gain */
+                Reading r = {};
+                if (!out_.monitors(r)) return false;
+                if (louder_than(r, level)) return loud(r, level, now_ms);
+            }
             if (!out_.position(record, at) || !out_.tick(record)) return false;
             frames += (at + kRingFrames - seen_) % kRingFrames;
             if (record)
@@ -406,14 +492,24 @@ template <class Out> class Runner {
             return true;
         };
         while (now_ms < length_ms && !done) {
-            const bool sounds = (s.what != Do::PlugBeep && s.what != Do::Beep) || now_ms % 1000u < 250u;
+            bool sounds = (s.what != Do::PlugBeep && s.what != Do::Beep) || now_ms % 1000u < 250u;
+            if (s.what == Do::Rise) sounds = now_ms % 2000u < 1400u && last == kPlugged;
+            if (s.what == Do::Measure) sounds = last == kEmpty;
             if (!pump(sounds ? level : 0u)) return fail(record, now_ms);
             if (record) continue;
+            /* The ring is written ahead, so what passes now is what was written kAheadMs ago. */
+            sounding_ms = sounds ? sounding_ms + kTickMs : 0u;
+            if (Reading r = {}; proves && sounding_ms > kAheadMs + ramp_ms_ + 100u) {
+                if (!out_.reading(r)) return fail(record, now_ms);
+                proof.add(r, level);
+                if (!compared_ && s.what != Do::Measure) compared_ = out_.snapshot(shot_);
+            }
             const jack::State state = out_.plug();
             if (state != last) {
                 ++changes;
                 out_.say("AUDIO TEST: the jack is %s after %u ms\n", name_of(state), now_ms);
             }
+            if (asks && last == kPlugged && state != kPlugged) heard_now = asked_;
             last = plug_ = state;
             if (state == kEmpty && now_ms >= help_at) { /* the ring holds only silence in such a step */
                 const bool set_up = out_.set_up_jack();
@@ -453,13 +549,36 @@ template <class Out> class Runner {
                 return silenced;
             }
         }
-        for (uint32_t end = now_ms + kDrainMs; level != 0u && now_ms < end;)
+        for (uint32_t end = now_ms + kDrainMs + ramp_ms_; level != 0u && now_ms < end;)
             if (!pump(0u)) return fail(record, now_ms);
         out_.alive(false);
         const uint32_t ran_ms = static_cast<uint32_t>((out_.now_us() - running) / 1000u);
         out_.say("AUDIO TEST: %u frames in %u ms, late %u times; the jack: %s, %u changes\n",
                  static_cast<uint32_t>(frames), ran_ms, late_, name_of(last), changes);
-        if (record || s.want == jack::State::Unknown) return late_ == 0u;
+        const char *const missing =
+            !proves ? nullptr : proof.missing((s.side & kLeft) != 0u, (s.side & kRight) != 0u, kGainFieldMax);
+        if (proves) {
+            proof.tell(out_);
+            keep(proof, number, level, missing);
+        }
+        if (s.what == Do::Measure) {
+            halt(false);
+            out_.other_word(false);
+            out_.say("AUDIO TEST: that was the other word setting: %s\n",
+                     missing == nullptr ? "as it should be" : missing);
+            return true;
+        }
+        if (missing != nullptr) out_.say("AUDIO TEST PROOF: NO SOUND, %s\n", missing);
+        if (record || s.want == jack::State::Unknown) return late_ == 0u && missing == nullptr;
+        if (asks) {
+            if (!right || heard_now == 0u) {
+                out_.say("AUDIO TEST: NOTHING HEARD at %u of 65536\n", asked_);
+                return level < cap_ && first == kPlugged && last == kPlugged && late_ == 0u &&
+                       missing == nullptr;
+            }
+            heard_at_ = heard_now;
+            out_.say("AUDIO TEST: HEARD at %u of 65536\n", heard_now);
+        }
         if (!right) {
             out_.say("AUDIO TEST: MISSED, the jack should be %s\n", name_of(s.want));
             return false;
@@ -468,7 +587,7 @@ template <class Out> class Runner {
             out_.say("AUDIO TEST: NO CHANGE SEEN, the jack was %s before\n", name_of(s.want));
             return false;
         }
-        return late_ == 0u && (waits || (changes == 0u && first == s.want));
+        return late_ == 0u && missing == nullptr && (waits || (changes == 0u && first == s.want));
     }
 
     /* No sound, and none can come any more. */
@@ -507,6 +626,16 @@ template <class Out> class Runner {
     const uint32_t cap_;
     uint64_t frame_ = 0u, sum_ = 0u;
     uint32_t gain_ = 0u, tone_ = 0u, seen_ = 0u, written_ = 0u, late_ = 0u, peak_ = 0u, heard_ = 0u;
+    Snapshot shot_ = {};
+    struct {
+        Proof proof;
+        uint32_t step, level;
+        const char *missing;
+    } tones_[10] = {};
+    uint32_t kept_ = 0u;
+    uint32_t ramp_ms_ = 50u, asked_ = 0u;
+    bool compared_ = false;
+    uint32_t heard_at_ = 0u;                   /* Do::Rise */
     uint32_t recorded_ = 0u, loud_until_ = 0u; /* frames since the microphone went on */
     jack::State plug_ = jack::State::Unknown;  /* at the end of the step before */
     bool playing_ = false, recording_ = false, dead_ = false,

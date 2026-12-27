@@ -1,10 +1,11 @@
-/* malum_audio_test=1 to 8: the hands-on audio test (mt6893_audio_steps.hpp) on the real hardware, or with malum_audio_sim=1
+/* malum_audio_test=1 to 9: the hands-on audio test (mt6893_audio_steps.hpp) on the real hardware, or with malum_audio_sim=1
  * on none, to look at its text and timing in QEMU. There is no audio device for CoreAudio then. At its end the machine
  * restarts. */
 
 #include <stdint.h>
 
 #include "malum_platform.hpp"
+#include "mt6893_audio_afe.hpp"
 #include "mt6893_audio_hw.hpp"
 #include "mt6893_audio_jack_sim.hpp"
 #include "mt6893_audio_steps.hpp"
@@ -89,6 +90,10 @@ struct Real : Common {
     }
     bool set_up_jack() noexcept { return hw::set_up_jack(); }
     bool look() noexcept { return hw::look_at_jack(); }
+    bool reading(Reading &r) noexcept { return hw::reading(r); }
+    bool monitors(Reading &r) noexcept { return hw::monitors(r); }
+    bool snapshot(Snapshot &s) noexcept { return hw::snapshot(s); }
+    void other_word(bool other) noexcept { hw::other_word(other); }
     jack::State plug() noexcept { return hw::plug(); }
 };
 
@@ -161,6 +166,28 @@ struct Simulated : Common {
     }
     bool set_up_jack() noexcept { return watch.set_up_again(); }
     bool look() noexcept { return tick(false); }
+    void other_word(bool) noexcept {}
+    bool monitors(Reading &r) noexcept { return reading(r); }
+    bool snapshot(Snapshot &s) noexcept {
+        s = {};
+        return true;
+    }
+    /* What the ring holds at the position; nothing of the real chip. */
+    bool reading(Reading &r) noexcept {
+        uint32_t at = 0u;
+        (void)position(false, at);
+        const uint32_t left = static_cast<uint32_t>(ring(false)[2u * at]),
+                       right = static_cast<uint32_t>(ring(false)[2u * at + 1u]);
+        r = {left,
+             right,
+             static_cast<uint32_t>(static_cast<int64_t>(static_cast<int32_t>(left)) * kGainFieldMax >> 24),
+             kGainFieldMax,
+             static_cast<uint16_t>((left >> 19 & 0xFFu) | (right >> 19 & 0xFFu) << 8),
+             0u,
+             0u,
+             true};
+        return true;
+    }
     jack::State plug() noexcept { return watch.state(); }
     void show(const char *big, const char *big2) noexcept {
         Common::show(big, big2);

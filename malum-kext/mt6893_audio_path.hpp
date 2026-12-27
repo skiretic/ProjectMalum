@@ -25,6 +25,7 @@
 
 #include "mt6893_audio_front.hpp"
 #include "mt6893_audio_jack.hpp"
+#include "mt6893_audio_proof.hpp"
 #include "mt6893_i2c.hpp"
 
 namespace malum::mt6893_audio {
@@ -156,6 +157,45 @@ template <class Hw> class Path {
         if (opened_ && !running_) (void)jack_.follow();
     }
 
+    /* For a test, while it runs: every register of the path, each read alone. */
+    bool snapshot(Snapshot &s) noexcept {
+        if (!running_) return false;
+        bool good = true;
+        for (uint32_t i = 0u; i < many(kLinuxCodec); ++i)
+            good = hw_.pmic_read(static_cast<uint16_t>(kLinuxCodec[i].reg), s.codec[i]) && good;
+        for (uint32_t i = 0u; i < many(kCodecPins); ++i)
+            good = hw_.pmic_read(kCodecPins[i], s.pins[i]) && good;
+        for (uint32_t i = 0u; i < many(kLinuxFront); ++i)
+            s.front[i] = front_.read(kLinuxFront[i].reg);
+        for (uint32_t i = 0u; i < many(kWhere); ++i)
+            s.where[i] = front_.read(kWhere[i]);
+        return good;
+    }
+    /* For a test, while it runs: only what the front end has. */
+    bool monitors(Reading &r) noexcept {
+        if (!running_) return false;
+        r = {};
+        r.left = front_.read(kMonitorLeft);
+        r.right = front_.read(kMonitorRight);
+        r.out = front_.read(kMonitorOut);
+        r.gain = front_.read(kGain) >> 16;
+        return true;
+    }
+    /* For a test, while it runs: what passes. False: it does not run, or the codec does not answer. */
+    bool reading(Reading &r) noexcept {
+        if (!running_) return false;
+        r = {front_.read(kMonitorLeft),
+             front_.read(kMonitorRight),
+             front_.read(kMonitorOut),
+             front_.read(kGain) >> 16,
+             0u,
+             0u,
+             0u,
+             codec_checked()};
+        return hw_.pmic_read(kCodecData, r.data) && hw_.pmic_read(kCodecFifo, r.fifo) &&
+               hw_.pmic_read(kCodecLink, r.link);
+    }
+
   private:
     bool set_codec_pins_off() noexcept {
         auto p = front_.put();
@@ -269,13 +309,17 @@ template <class Hw> class Path {
     }
 
     /* Everything in front of the amplifiers is what it should be. */
-    bool checked() noexcept {
+    bool codec_checked() noexcept {
         for (const CodecWrite &w : kCodecRunning) {
             uint16_t now = 0u;
-            if (!hw_.pmic_read(w.reg, now) || (now & w.mask) != w.value) {
-                hw_.say("the codec is not as written");
-                return false;
-            }
+            if (!hw_.pmic_read(w.reg, now) || (now & w.mask) != w.value) return false;
+        }
+        return true;
+    }
+    bool checked() noexcept {
+        if (!codec_checked()) {
+            hw_.say("the codec is not as written");
+            return false;
         }
         if (front_.read(kGain) != 0u || front_.read(kDownlink) != (kDownlinkValue | 1u)) {
             hw_.say("the AFE is not as written");
