@@ -42,7 +42,10 @@ constexpr bool write_card_capabilities(uint8_t *destination, size_t capacity, bo
     destination[9] = 0x40u;
     destination[12] = 0x01u;
     destination[13] = 0x02u;
-    if (wpa3) { // As getCARD_CAPABILITIES does for the features "WPA3 SAE" and "Sae H2E".
+    if (wpa3) {
+        // As getCARD_CAPABILITIES does for the features "mfp", "WPA3 SAE" and "Sae H2E". Without the first one,
+        // protected management frames, Apple80211Associate2() refuses a WPA3 network before it asks the driver.
+        destination[10] |= 0x10u;
         destination[13] |= 0x08u;
         destination[16] |= 0x08u;
     }
