@@ -298,10 +298,12 @@ struct History {
     }
 };
 
-inline constexpr char kLegend[] =
-    "end s/length s: % of a core, small big prime, k kernel (busiest thread), w WindowServer, busiest other; MHz the same and "
-    "GPU; pictures; GPU busy, jobs, failed; storage read and written: number*ms each, longest; MB/s paged in, compressed; free "
-    "MB; draws GPU/CPU/not drawn, declined pipelines";
+/* A line of the console has room for 256 characters. */
+inline constexpr char kLegend[2][200] = {
+    "end/length in s: % of a core for small, big, prime; k kernel (its busiest thread) w WindowServer, busiest other; MHz of "
+    "small, big, prime, GPU; chip; pictures, GPU busy, jobs, failed;",
+    "storage: r reads*ms each, w writes*ms each, longest ms; MB/s paged in, compressed, MB free; draws by GPU/by CPU/not "
+    "drawn, declined pipelines"};
 
 inline void write(const Brief &b, Text &t) noexcept {
     const uint64_t ms = b.ms == 0u ? 1u : b.ms;

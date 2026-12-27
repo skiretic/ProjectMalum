@@ -323,7 +323,8 @@ void count_draws(const uint64_t (&draws)[kDraws]) noexcept {
  * being changed at this moment may come out wrong; the numbers are plain, so nothing worse happens. */
 void print_kept() noexcept {
     const State *s = __atomic_load_n(&g_state, __ATOMIC_ACQUIRE);
-    if (s) klog("[H] %s\n", kLegend);
+    for (uint32_t i = 0u; s && i < 2u; ++i)
+        klog("[H] %s\n", kLegend[i]);
     for (uint32_t i = 0u; s && i < s->history.used && i < kHistory; ++i) {
         Text line;
         write(s->history.lines[i], line);
