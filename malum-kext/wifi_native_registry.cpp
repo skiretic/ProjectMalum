@@ -68,6 +68,7 @@ struct Registry {
     CustomMetaClass controller_meta, station_meta;
     IOService *controller, *station, *provider;
     StationEndpoint *endpoint;
+    StationEndpoint *published; // Set last, for other threads.
     IOWorkLoop *base_loop;
     void *wifi_queue;
     IO80211CommandGate *station_gate;
@@ -1067,6 +1068,12 @@ IOReturn stop_station_gated(OSObject *, void *, void *, void *, void *) noexcept
 
 } // namespace
 
+bool station_target(WclKernelTarget &target) noexcept {
+    auto *station = __atomic_load_n(&registry.published, __ATOMIC_ACQUIRE);
+    if (station) target = station->wcl;
+    return station != nullptr;
+}
+
 bool publish_mac80211_availability(bool available) noexcept {
     const auto result = kpi_IO80211CommandGate_runAction(registry.station_gate, publish_availability_gated,
                                                          &available, nullptr, nullptr, nullptr);
@@ -1102,7 +1109,10 @@ void publish_link_counters(const LinkCounters &counters, uint32_t in_use) noexce
 
 bool start_mac80211_service(StationEndpoint &station) noexcept {
     registry.endpoint = &station;
-    if (start(station)) return true;
+    if (start(station)) {
+        __atomic_store_n(&registry.published, &station, __ATOMIC_RELEASE);
+        return true;
+    }
     rollback();
     klog("[MALUM-WIFI-NATIVE] native IOKit startup failed before publication\n");
     return false;

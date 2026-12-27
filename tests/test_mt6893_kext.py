@@ -46,6 +46,15 @@ class TestMt6893Kext(unittest.TestCase):
     def test_write_window(self) -> None:
         self.run_cpp("mt6893_write_window_test.cpp")
 
+    def test_pad(self) -> None:
+        self.run_cpp("mt6893_pad_test.cpp")
+
+    def test_guide(self) -> None:
+        self.run_cpp("mt6893_guide_test.cpp")
+
+    def test_touch(self) -> None:
+        self.run_cpp("mt6893_touch_test.cpp")
+
     def test_usb_input_next_to_other_data(self) -> None:
         self.run_cpp("mt6893_usb_bounce_test.cpp")
 
@@ -98,11 +107,13 @@ class TestMt6893Kext(unittest.TestCase):
         with tempfile.TemporaryDirectory() as td:
             subprocess.run([sys.executable, str(KEXT / "gen_vma2_kpi.py"), "--out-dir", td, "--synthetic"], check=True)
             self.run_cpp("mt6893_sd_driver.cpp", Path(td))
+            self.run_cpp("mt6893_touch_driver.cpp", Path(td))
 
     def test_kext_builds_and_leaves_nothing_to_deploy(self) -> None:
         with tempfile.TemporaryDirectory() as td:
-            mt.main(["--compile-only", "--synthetic-kpi", "--build-dir", td])
-            self.assertEqual([p.name for p in Path(td).iterdir() if p.suffix in (".elf", ".bin")], [])
+            for option in ([], ["--sim-wifi"]):
+                mt.main(["--compile-only", "--synthetic-kpi", "--build-dir", td, *option])
+                self.assertEqual([p.name for p in Path(td).iterdir() if p.suffix in (".elf", ".bin")], [])
 
     def test_kext_code_is_checked(self) -> None:
         nop = struct.pack("<I", 0xD503201F)

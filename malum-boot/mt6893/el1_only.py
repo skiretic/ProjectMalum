@@ -12,6 +12,7 @@ kernel itself:
   - Virtualization's registers at fixed physical addresses are reported absent.
   - Of the private interrupts only the timer's is enabled.
   - The console goes to the screen as well as to RAM, if boot_args describe a screen.
+  - Where boot_args describe the landscape picture in RAM, screen.c copies it to the panel.
   - The thread switch restarts the hardware watchdog, until the run limit that loader.c set.
 """
 from __future__ import annotations
@@ -83,6 +84,33 @@ RET = 0xD65F03C0
 # MT6893 and have no driver, so they would interrupt forever. Only the virtual timer, 27, is used.
 PPI_LOOP = ((0xFFFFFE0007FCA0E4, 0x52800214, 0x52800374),  # mov w20, #16 -> #27
             (0xFFFFFE0007FCA114, 0x7100829F, 0x7100729F))  # cmp w20, #32 -> #28
+# For screen.c, from video_console.c, debug.c and io_map.c as compiled into this kernel. The two calls of gc_scroll_up are
+# in gc_putc_normal: line feed and line wrap. Both then read the bottom of the scroll region again, for the new row;
+# they take screen_scroll's result instead.
+SCREEN_SYMBOLS = {
+    "gc_x": 0xFFFFFE000ACC9978, "gc_y": 0xFFFFFE000ACC997C, "gc_enabled": 0xFFFFFE000ACC9964,
+    "gc_escape": 0xFFFFFE000AC4D428, "gc_columns": 0xFFFFFE000ACC9C38, "gc_rows": 0xFFFFFE000ACC9C3C,
+    "gc_attributes": 0xFFFFFE000ACC9C40, "gc_characters": 0xFFFFFE000ACC9C48, "gc_colors": 0xFFFFFE000ACC9C50,
+    "gc_color": 0xFFFFFE000ACC9C58, "vc_background": 0xFFFFFE000ACCA000,
+    "panics": 0xFFFFFE000ACA21B0, "debugger_entries": 0xFFFFFE000AC946B8,
+    "lck_ticket_lock": 0xFFFFFE0009F7F03C, "lck_ticket_unlock": 0xFFFFFE0009F7F520,
+    "kernel_memmove": 0xFFFFFE000A899AF0, "gc_scroll_up": 0xFFFFFE000A0AFF20, "io_map": 0xFFFFFE000A0DE024,
+    "debugger_cpu": 0xFFFFFE000ABDC0D8,
+}
+SCREEN_CALLS = (  # site, link, what it calls now, what it calls then
+    (0xFFFFFE000A0ADADC, True, "lck_ticket_lock", "screen_lock"),  # vcputc_options
+    (0xFFFFFE000A0AE14C, False, "lck_ticket_unlock", "screen_unlock"),
+    (0xFFFFFE000A0AFB04, True, "gc_scroll_up", "screen_scroll"),  # line feed
+    (0xFFFFFE000A0AFC3C, True, "gc_scroll_up", "screen_scroll"),  # line wrap
+    (0xFFFFFE000A0B3650, True, "io_map", "screen_map"),  # initialize_screen
+)
+# The end of gc_enable: str w8, [x9, #gc_enabled], where x30 and the registers that a call may change are free.
+GC_ENABLED_STORE = (0xFFFFFE000A0B4778, 0xB9096528)
+SCREEN_WORDS = (
+    (0xFFFFFE000A0AFB08, 0xB94C6A88, 0x2A0003E8),  # ldr w8, [x20, #bottom] -> mov w8, w0
+    (0xFFFFFE000A0AFC40, 0xAA1603E0, 0x2A0003E8),  # mov x0, x22 -> mov w8, w0
+    (0xFFFFFE000A0AFC44, 0xB94C6AA8, 0xAA1603E0),  # ldr w8, [x21, #bottom] -> mov x0, x22
+)
 # No data, no FP registers and nothing that needs relocation: only .text is taken.
 CFLAGS = ("-Os", "-Wall", "-Wextra", "-Werror", "-ffreestanding", "-fno-pic", "-mcpu=cortex-a55", "-mgeneral-regs-only",
           "-mstrict-align", "-ffixed-x18", "-fno-stack-protector", "-fno-builtin", "-fno-tree-loop-distribute-patterns",
@@ -106,8 +134,9 @@ def build_cave(symbols: dict[str, int] | None = None, wrap: bool = False) -> tup
                         f"-Wl,--defsym=vcputc_options={VCPUTC_VA:#x}", "-Wl,-e,el1_hvc",
                         f"-Wl,--defsym=proc_selfpid={PROC_SELFPID_VA:#x}",
                         f"-Wl,--defsym=proc_selfname={PROC_SELFNAME_VA:#x}",
-                        f"-Wa,--defsym,TRACE_WRAP={int(wrap)}", str(HERE / "cave.S"), str(HERE / "message.c"),
-                        str(HERE / "secondary.c"), *[f"-Wl,--defsym={k}={v:#x}" for k, v in SMP_SYMBOLS.items()],
+                        *[f"-Wl,--defsym={k}={v:#x}" for k, v in (SMP_SYMBOLS | SCREEN_SYMBOLS).items()],
+                        f"-Wa,--defsym,TRACE_WRAP={int(wrap)}",
+                        *[str(HERE / name) for name in ("cave.S", "message.c", "secondary.c", "screen.c", "rotate.c")],
                         *([str(HERE / "trace.S")] if symbols else []),
                         *[f"-Wl,--defsym={k}={v:#x}" for k, v in (symbols or {}).items()], "-o", str(elf)], check=True)
         sections = subprocess.run([prefix + "readelf", "-SW", str(elf)], check=True, capture_output=True, text=True).stdout
@@ -205,6 +234,15 @@ def patch(kc: bytearray, trace: bool = False, trace_calls: Sequence[tuple[int, i
             or struct.unpack_from("<I", kc, off(VCPUTC_VA))[0] != PACIBSP):
         raise RuntimeError("unexpected instructions in the console's output functions")
     struct.pack_into("<I", kc, off(SERIAL_PUTC_VA), enc_b(SERIAL_PUTC_VA, syms["console_both"]))
+    for va, link, old, new in SCREEN_CALLS:
+        encode = enc_bl if link else enc_b
+        if struct.unpack_from("<I", kc, off(va))[0] != encode(va, SCREEN_SYMBOLS[old]):
+            raise RuntimeError(f"unexpected instruction in the video console at {va:#x}")
+        struct.pack_into("<I", kc, off(va), encode(va, syms[new]))
+    for va, expected, new in (*SCREEN_WORDS, (*GC_ENABLED_STORE, enc_bl(GC_ENABLED_STORE[0], syms["screen_enable"]))):
+        if struct.unpack_from("<I", kc, off(va))[0] != expected:
+            raise RuntimeError(f"unexpected instruction in the video console at {va:#x}")
+        struct.pack_into("<I", kc, off(va), new)
     if trace:
         for va, _expected, stub, _back in TRACE_SITES:
             struct.pack_into("<I", kc, off(va), enc_b(va, syms[stub]))

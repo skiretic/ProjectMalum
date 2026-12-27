@@ -26,7 +26,17 @@
 #define RL_CRUMBS 0xb8      /* its other messages */
 #define RL_SEEN 0xc0        /* the first RL_SEEN_WORDS different unknown instructions, 32 bits each */
 #define RL_SEEN_WORDS 16
-#define RL_TEXT 0x100
+#define RL_PANEL_PA 0x100   /* the panel's buffer if a landscape picture is copied to it (screen.c), else 0 */
+#define RL_PANEL_VA 0x108   /* once the kernel has mapped it */
+#define RL_PICTURE_PA 0x110
+#define RL_PICTURE_VA 0x118
+#define RL_COPY_ALL 0x120   /* the next character copies the whole picture */
+#define RL_CURSOR 0x128     /* before a character: column, row << 16, inside an escape sequence << 32 */
+#define RL_FULL_COPIES 0x130    /* number, time in all, longest time */
+#define RL_CELL_COPIES 0x148    /* the same for single characters */
+#define RL_SCROLLS 0x160        /* number, time in all, without the copy */
+#define RL_TEXT 0x180
 #define RL_TAIL 0x4000
 #define RL_TEST_HANG 1
 #define RL_TEST_PANIC 2
+#define RL_TEST_PANIC_CONSOLE 3     /* with the video console's lock held */

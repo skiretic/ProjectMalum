@@ -31,9 +31,10 @@ IOKit drivers for the Pi 5's BCM2712 and RP1 hardware. We build them as freestan
 | `pwrbtn_bcm2712.cpp/.hpp` | Power button, `MalumPi5PowerButton`. It's an `IOHIDEventService` built like the stock `AppleVirtualPlatformButtons` (from Pectin). An `IOTimerEventSource` on its own work loop samples the on-board/J2 button (gio bank 0 pin 20, active-low), debounces it (50 ms) and sends one Consumer/Power (`0x0C/0x30`) key event per edge, so loginwindow applies the Mac power-button policy. A button held at boot is never reported. Boot args: `pi5_pwrbtn=0/1/2` (off/on/observe), `pi5_pwrbtn_debounce_ms`, `pi5_pwrbtn_poll_ms`. The PMIC's long-press hard power-off doesn't use this pin. |
 | `shutdown_pi5.cpp/.hpp`, `quiesce_policy.hpp` | Shutdown quiesce. `build_malum_kext.py` makes the shim's `halt_all_cpus()` call it, after the filesystems are unmounted and while the drivers are still alive. Before PSCI powers off or resets, it stops RP1 Ethernet DMA (GEM THALT, then TX and RX off), halts both RP1 xHCIs and sends the NVMe a normal shutdown (CC.SHN). Off with `malum_quiesce=0`. |
 | `wifi_native.cpp/.hpp`, `wifi_native_*`, `wifi_sdio_*`, `cyw43455_*` | The macOS Wi-Fi menu, the default. A dead SDIO link or halted firmware restarts the chip up to three times in a row (`radio_policy.hpp`). Its own BCM2712 SDIO2 + DAT1 IRQ (`GIC SPI 274`), CYW43455 FullMAC firmware/CLM/NVRAM handed over in `/chosen/pi5-wifi-firmware`, `IO80211Controller`/`IO80211InfraProtocol`/`IOSkywalk` + WCL scan and join, and an in-driver IEEE 802.11i WPA2-PSK supplicant for the 4-way and group handshakes. The firmware stays out of the repo. |
+| `wifi_radio.hpp`, `wifi_radio_join.cpp`, `wifi_80211.hpp`, `wifi_abi.py` | The line between macOS's side of Wi-Fi (`wifi_native_*`) and a chip: `RadioDevice` and `RadioLink`. `cyw43455_radio.cpp` is the Pi 5's, `wifi_sim_*` a simulated one for tests. `wifi_abi.py` compares the parts of Apple's Wi-Fi code that the driver relies on with the examined ones and stops the build when the kernelcache differs. |
 | `apple_usb.cpp/.hpp`, `apple_usb_bridge.hpp`, `xhci_handoff.hpp`, `apple_usb_patches.py`, `apple_usb_dt.py` | Apple's USB stack, experimental (`--apple-usb`). Hands both RP1 xHCIs to Apple's `AppleUSBXHCIPCI` through the `vma2` virtual PCIe bridge: emulated config space, an INTx resolver, RP1 MSI-X edge interrupts (or a polled GIC pend), DWC3 host setup with a bounded handoff, RC_BAR4 DMA addressing, write-combined rings and non-coherent `IODMACommand` for data. A controller that doesn't come back from reset, lacks AC64 or has an out-of-range runtime block stays offline and its `AppleUSBXHCIPCI::start` returns false. The MSI-X interrupts and the handoff come from Pectin PR #19 (Cosmo). On hardware, full-speed HID works on the polled path so far. Details in [`docs/APPLE-USB-STACK.md`](../docs/APPLE-USB-STACK.md). |
 | `rp1_msi.cpp/.hpp`, `rp1_interrupts.hpp` | RP1 MSI-X to MIP0 router, shared by the 40-pin header and the Apple USB path: message window (RC_BAR7), MSI-X table, APBS trigger mode, MIP0 masks and the EL2 SPI relay, plus firmware-FDT checks for the MIP0 wiring and the two RP1 USB hosts. From Pectin PR #19 (Cosmo). |
-| `mt6893_entry.cpp`, `mt6893_nvram.cpp`, `mt6893_msdc.cpp`, `mt6893_msdc_proto.hpp`, `mt6893_write_window.hpp`, `mt6893_sd_power.cpp/.hpp`, `mt6893_sd_power_proto.hpp`, `mt6893_usb.cpp`, `mt6893_usb_dma.cpp`, `mt6893_usb_bounce.hpp`, `mt6893_usb_proto.hpp`, `build_mt6893_kext.py` | MediaTek MT6893 (Retroid Pocket 4 Pro), separate kext. microSD on MSDC1 as an `IOBlockStorageDevice`, read-only by default: 3.3 V High Speed, polled 36-bit descriptor DMA. The USB 2.0 port through Apple's own xHCI driver. See [MT6893](#mt6893). |
+| `mt6893_entry.cpp`, `mt6893_nvram.cpp`, `mt6893_msdc.cpp`, `mt6893_msdc_proto.hpp`, `mt6893_write_window.hpp`, `mt6893_sd_power.cpp/.hpp`, `mt6893_sd_power_proto.hpp`, `mt6893_usb.cpp`, `mt6893_usb_dma.cpp`, `mt6893_usb_bounce.hpp`, `mt6893_usb_proto.hpp`, `mt6893_hid.cpp/.hpp`, `mt6893_pad.cpp`, `mt6893_pad_proto.hpp`, `mt6893_touch.cpp/.hpp`, `mt6893_touch_proto.hpp`, `mt6893_buttons.cpp`, `mt6893_orientation.hpp`, `mt6893_guide.cpp/.hpp`, `mt6893_guide_proto.hpp`, `build_mt6893_kext.py` | MediaTek MT6893 (Retroid Pocket 4 Pro), separate kext. microSD on MSDC1 as an `IOBlockStorageDevice`, read-only by default: 3.3 V High Speed, polled 36-bit descriptor DMA. The USB 2.0 port through Apple's own xHCI driver. The built-in gamepad as a mouse and a keyboard, the touchscreen, the volume keys. See [MT6893](#mt6893). |
 | `gen_vma2_kpi.py` / `vma2_kpi.hpp` | KPI linker generator. Pulls 391 XNU KPIs and 196 IOKit vtable slot offsets (AppleSMC, IOHIDEventService, IOUserClient, IOReporter, IORS232SerialStreamSync, IOAudioFamily and IO80211/IOSkywalk among them) straight out of your `vma2` kernelcache. |
 | `build_malum_kext.py` | Builds and injects the kext. Compiles with per-file `-O2`/`-Os`/`-Oz` + `-fno-unroll-loops`, links with `ld.lld` into FairPlayIOKit's RO (`256 KiB @ 0xfffffe0008d2c000`), RX2 (`188 KiB @ 0xfffffe0008d6c000`, Wi-Fi and Bluetooth code), add-on slot (`64 KiB @ 0xfffffe0008d9b000`, empty, `addon_slot.h`), RX (`444 KiB @ 0xfffffe0008db4000`) and RW (`24 KiB @ 0xfffffe000ad8e000`) regions and into the padding at the end of `__DATA` (RW2, `15 KiB @ 0xfffffe000ae20340`, zero-initialised data of the files in `FAR_BSS_SOURCES`), checks each region's bounds and that no other kext owns it and patches the `bsd_init` entry hook. Takes `--brk-test-ro`. |
 
@@ -217,6 +218,35 @@ There is no sensor in the battery. No charger register is written: Linux's setti
 everything that may be written over I2C and to the power chip, and are the only way to these buses: open a `Session`, which holds
 the bus until it ends. The speaker amplifiers are switched off at the start and read back.
 
+The built-in gamepad is a mouse and a keyboard. On the device all buttons, the D-pad and both sticks arrive, 125 reports a
+second and none damaged. Nothing has used them in the desktop yet. `pack.py` adds the node `/arm-io/mt6893-pad` for the handheld.
+
+| Control | macOS |
+|---|---|
+| Left stick, right stick | Pointer, scrolling |
+| R1 or R2, L1 or L2 | Left click, right click |
+| D-pad | Arrow keys |
+| A, B, X, Y | Return, Escape, Space, Tab |
+| Select, Start (held) | Shift, Command |
+
+The table is `kControls` in `mt6893_pad_proto.hpp`. Directions are right for the device in landscape, A/B/X/Y on the right, if the
+picture is upright that way, whether a display driver or macOS turned it. `malum_rotate=90` is for the panel's own
+portrait picture. `malum_pad=1` turns the driver on. `malum_pad_log=1` prints what is pressed, for tests; otherwise no input is logged.
+`malum_input_guide=1` leads through a test of a USB keyboard and the pad in large letters on the panel, and logs the result;
+`malum_input_guide=2` does the same for the volume keys, the touchscreen and the pad's directions.
+The drivers that it tests must be turned on as well. To play them to macOS in QEMU, pack with `--target qemu --pad-test` and see `tests/mt6893_pad_feed.py`.
+
+The touchscreen, a Hynitron CST3xx on I2C0, is a digitizer for one finger. It has not run on the device yet: tested against a model of the chip and its
+bus, and in QEMU with frames made for the test. A tap clicks,
+moving the finger drags, resting it for 0.6 s is a secondary click. The driver polls: it looks at the chip's signal every 8 ms
+and uses the bus only if there is one, while a finger is down, and ten times a second. It resets the chip and sends it nothing but
+the few commands of `write_allowed()` in `mt6893_touch_proto.hpp`. It relies on Linux for the chip's supply and the bus timing.
+`malum_touch=1` turns it on, `malum_touch=2` too, but as a mouse with absolute positions, `malum_rotate` is shared with the pad,
+`malum_touch_log=1` prints touches.
+
+The volume keys are a consumer control device, polled on the keypad block (`malum_buttons=1` turns them on, `malum_buttons_log=1` prints them). The power
+key is not read: it is behind the power chip.
+
 ### USB
 
 The USB-C port works as a USB 2.0 host with Apple's `AppleUSBXHCIPCI`, which finds the controller behind an emulated PCIe
@@ -235,6 +265,10 @@ the hub has its own supply.
 
 Give `pack.py` the `usb.json` from the build directory with `--usb`, or USB stays off.
 
+There is no Wi-Fi driver yet. `--sim-wifi` builds macOS's side of the Pi 5's driver into the kext, with a radio that is made up
+(`wifi_sim_*`): open, WPA2, WPA3 and hidden networks, and some that fail on purpose. Their password is `malum-simulated`, and the host
+behind them, 10.77.0.1, answers ARP, ping and DHCP. `mt6893_wifi_mac.hpp` lists what a driver for the real radio has to do.
+
 | Boot-arg | Default | What it does |
 |---|---|---|
 | `malum_connsys` | off | Test of the radio subsystem as Linux leaves it over kexec. `1` reads its state, `2` also stops its DMA, `3` also asks the running Wi-Fi firmware what it can do, `4` also listens for networks. It never sends on the air. `5` switches it off and starts it from nothing, `malum_connsys_rounds` times (default 1), and listens. It needs an image with `pack.py --radio-files DIR`: the device's own firmware and calibration data, which are not in this repository. |
@@ -244,6 +278,7 @@ Give `pack.py` the `usb.json` from the build directory with `--usb`, or USB stay
 | `malum_usb` | on | `0` leaves the USB controller alone. `poll` raises its interrupt from a thread, `noplan` leaves out the schedule of interrupt endpoints, both for tests. |
 | `malum_pci` | `0` | `1`: the PCIe bridge is the machine's own, not the one emulated for USB. `pack.py --target qemu-disk` sets it. |
 | `malum_usb_keys` | `0` | `1` asks for key presses on the console 45 seconds after USB starts, for 70 seconds, and prints the first 80 changes of the input reports, so also what is typed. Without it they are only counted. |
+| `malum_wifi_sim` | `0` | Only in a kext built with `--sim-wifi`. `1` adds a Wi-Fi interface with a simulated radio, `2` also runs a test client that scans, joins and pings. |
 | `malum_sd` | `1` | `0` leaves the microSD slot alone. |
 | `malum_sd_write` | — | The unique GUID of the outer partition (`lsblk -o NAME,PARTUUID`): macOS sees only the disk nested in it, and may write it. |
 | `malum_sd_read` | — | The same disk, read-only. Without either argument macOS sees the whole card, read-only. |

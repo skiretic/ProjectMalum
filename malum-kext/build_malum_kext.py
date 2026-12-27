@@ -413,14 +413,15 @@ def generate_linker_script(
     ro_va: int = KEXT_RO_VA,
     rx_va: int = KEXT_RX_VA,
     rw_va: int = KEXT_RW_VA,
+    far_sources: tuple[str, ...] = FAR_TEXT_SOURCES,
 ) -> str:
     """Generate the ld.lld linker script placing .rodata in RO (or in RX for --brk-test-ro)."""
-    far_text = " ".join(f"*/{Path(s).stem}.o" for s in FAR_TEXT_SOURCES)
+    far_text = " ".join(f"*/{Path(s).stem}.o" for s in far_sources) or "*/none.o"
     far_bss = " ".join(f"*/{Path(s).stem}.o" for s in FAR_BSS_SOURCES)
     rx2 = f"""
   . = {KEXT_RX2_VA:#x};
   .text_far : ALIGN(16) {{
-{chr(10).join(f"    */{Path(s).stem}.o(.text*)" for s in FAR_TEXT_SOURCES)}
+{chr(10).join(f"    */{Path(s).stem}.o(.text*)" for s in far_sources)}
   }}
   _rx2_end = .;
   ASSERT(_rx2_end <= malum_addon_slot, "RX2 runs into the add-on slot")

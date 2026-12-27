@@ -4,8 +4,11 @@
 #include <stdint.h>
 
 #include "mt6893_safety.hpp"
+#include "mt6893_guide.hpp"
+#include "mt6893_touch.hpp"
 #include "nvram_controller.hpp"
 #include "vma2_kpi.hpp"
+#include "wifi_sim.hpp"
 
 /* The compiler calls these for structure copies and clears. */
 extern "C" void *memcpy(void *dst, const void *src, size_t n) {
@@ -57,6 +60,10 @@ namespace malum::mt6893_connsys {
 void start() noexcept;
 } // namespace malum::mt6893_connsys
 
+namespace malum::mt6893_pad {
+void start() noexcept;
+} // namespace malum::mt6893_pad
+
 extern "C" int malum_mt6893_before_find_bsd_root(char *rootName, unsigned int rootNameSize, uint32_t *rootDev,
                                                  uint32_t *flags) {
     static bool s_started = false;
@@ -67,6 +74,13 @@ extern "C" int malum_mt6893_before_find_bsd_root(char *rootName, unsigned int ro
         (void)malum::nvram::register_controller();
         (void)malum::mt6893_msdc::register_service();
         malum::mt6893_connsys::start();
+        malum::mt6893_pad::start();
+        malum::mt6893_touch::start();
+        malum::mt6893_buttons::start();
+        malum::mt6893_guide::start();
+#ifdef MALUM_WIFI_SIM
+        malum::wifi_native::sim::register_simulated_wifi();
+#endif
     }
     const int rc = kpi_IOFindBSDRoot(rootName, rootNameSize, rootDev, flags);
     malum::mt6893_msdc::root_device_resolved();

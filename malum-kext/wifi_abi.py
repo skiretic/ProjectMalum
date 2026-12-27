@@ -92,6 +92,7 @@ REQUEST_SIZES = (  # constant, function that handles the structure and holds its
 )
 
 # Functions whose structures we fill in or read, and IO80211Controller's life cycle, as examined in 26C91.
+# The last seven are for wifi_sim_client.cpp.
 AUDITED: dict[str, str] = {
     "__ZN16AppleBCMWLANCore10getCHANNELEP23apple80211_channel_data": "228dc16631fc2bed",
     "__ZN16AppleBCMWLANCore12getPOWERSAVEEP25apple80211_powersave_data": "f09f07ba065132d6",
@@ -158,6 +159,13 @@ AUDITED: dict[str, str] = {
     "__ZN17IO80211Controller15attachInterfaceEP8OSObjectP9IOService": "b2bddb61bb981bdb",
     "__ZN21IO80211InfraInterface4initEv": "7e6326d90c48908c",
     "__ZN21IO80211InfraInterface5startEP9IOService": "045884176c6de466",
+    "__ZN14WCLJoinRequest43checkValidationForApple80211AssociationDataEP21apple80211_assoc_data": "8a89a094714b13f2",
+    "__ZN14WCLJoinRequest31checkValidationForApple80211KeyEP14apple80211_key": "0caa511c09a4d6bd",
+    "__ZN14WCLJoinManager17handleJoinRequestEPv": "3f115c8bb594bbff",
+    "__ZN20IO80211ScanSanitizer16validateScanDataEP20apple80211_scan_data": "cdd744393e9583f7",
+    "__ZNK16IO80211BSSBeacon12toScanResultER22apple80211_scan_result": "5f81ecb289b09108",
+    "__Z23apple80211RouteExternalP23IO80211SkywalkInterfaceP20IO80211APIUserClientmP13apple80211reqbb": "280aab6d3b2fbb47",
+    "__ZN14IONetworkStack28registerAllNetworkInterfacesEv": "8594b5b878297414",
 }
 
 

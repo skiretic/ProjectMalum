@@ -1,5 +1,5 @@
-/* The simulated radio with the driver's own join, handshake and key code on top, against a clock that only moves when
- * somebody sleeps. */
+/* The simulated radio with the driver's own join, handshake and key code on top, against a clock that moves with every
+ * look at it and with every sleep. */
 #include "vma2_kpi.hpp"
 #include "wifi_native_sae_join.hpp"
 #include "mt6893_wifi_mac.hpp"
@@ -399,7 +399,7 @@ void malum_darwin_iolog_tramp(const char *format, const uint64_t *args, size_t c
     if (std::getenv("VERBOSE")) std::printf(format, a[0], a[1], a[2], a[3], a[4], a[5]);
 }
 void kpi_IOSleep(uint32_t ms) { clock_ns += ms * 1000000ull; }
-void kpi_clock_get_uptime(uint64_t *time) { *time = clock_ns; }
+void kpi_clock_get_uptime(uint64_t *time) { *time = clock_ns += 1000; }
 void kpi_absolutetime_to_nanoseconds(uint64_t time, uint64_t *ns) { *ns = time; }
 void *kpi_IOMallocData(size_t bytes) { return std::malloc(bytes); }
 void kpi_IOFreeData(void *memory, size_t) { std::free(memory); }

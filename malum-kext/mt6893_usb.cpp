@@ -23,6 +23,7 @@
 
 #include "apple_usb_bridge.hpp"
 #include "malum_platform.hpp"
+#include "mt6893_guide.hpp"
 #include "mt6893_sd_power.hpp"
 #include "mt6893_usb_proto.hpp"
 #include "vma2_kpi.hpp"
@@ -282,7 +283,7 @@ void watch(void *) {
             print_power(ms, ms != 0u && ms % kSummaryMs < step);
             power_at += kPowerEveryMs;
         }
-        if (g_show_keys) prompt_keys(ms);
+        if (g_show_keys && !mt6893_guide::enabled()) prompt_keys(ms);
         kpi_IOSleep(step);
         ms += step;
     }
@@ -498,6 +499,10 @@ extern "C" MALUM_HOOK void malum_mt6893_usb_report(void *device, void *, uint32_
         if (last.device && last.data == data && last.status == status) return;
         last = {device, data, status};
         break;
+    }
+    if (mt6893_guide::enabled() && status == 0u && (data & 0x0000FFFFFFFFFFFFULL) != 0u) {
+        const uint32_t key = static_cast<uint32_t>(data >> 40) & 0xFFu;
+        mt6893_guide::keyboard_key(key >= kUsageA && key <= kUsageZ ? static_cast<char>('A' + key - kUsageA) : '\0');
     }
     const uint32_t line = __atomic_add_fetch(&s_lines, 1u, __ATOMIC_RELAXED);
     if (line == kMaxLines + 1u) klog("######## more key changes are counted, not shown\n");
