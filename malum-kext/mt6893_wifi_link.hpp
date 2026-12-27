@@ -155,6 +155,11 @@ template <class Bus> class Link final : public wifi_native::RadioLink {
     using Step = JoinStep;
     static constexpr unsigned kPairwise = 6u, kKeys = 7u, kKnown = 64u, kEarly = 4u;
     static constexpr uint32_t kGrantMs = 10000u;
+    /* An access point is gone after kBeaconLossMs of silence and then so many questions, one a second, that it neither
+     * answered nor acknowledged. While linked the firmware keeps its beacons, and maybe its answers, to itself: on the
+     * device a quiet link looked dead after 4 s. */
+    static constexpr unsigned kQuestions = 7u;
+    static constexpr uint64_t kQuestionUs = 1000000u;
     static constexpr uint64_t kScanUs = 12000000u, kCommandUs = 2000000u, kPollUs = 1000000u;
     static constexpr uint8_t kRsnxe[3] = {244u, 1u, 0x20u}; /* SAE hash-to-element */
     static constexpr uint8_t kAll[6] = {255u, 255u, 255u, 255u, 255u, 255u};
@@ -244,6 +249,9 @@ template <class Bus> class Link final : public wifi_native::RadioLink {
             uint8_t payload[kConnectedBytes];
             encode_connected(payload, peer_, association_);
             said_connected_ = tell(Command::Connected, payload);
+            if (said_connected_)
+                journal_.line("[MT6893-CONNSYS] join: the firmware watches the beacons, every %u, DTIM %u\n",
+                              static_cast<unsigned>(peer_.interval), static_cast<unsigned>(peer_.dtim));
         }
         if (now - polled_us_ >= kPollUs) {
             polled_us_ = now;
@@ -258,8 +266,8 @@ template <class Bus> class Link final : public wifi_native::RadioLink {
             probes_ = 0u;
             return;
         }
-        if (probes_ != 0u && now - probed_us_ < kFrameAnswerMs * 1000u) return;
-        if (probes_ >= kFrameTries) return fail(1u, false, "no beacons and no answer");
+        if (probes_ != 0u && now - probed_us_ < kQuestionUs) return;
+        if (probes_ >= kQuestions) return fail(1u, false, "no sign of the access point");
         ++probes_;
         probed_us_ = now;
         uint8_t body[2u + 32u + 2u + 8u];
@@ -361,6 +369,10 @@ template <class Bus> class Link final : public wifi_native::RadioLink {
         }
         association_ = static_cast<uint16_t>(le16(body.data + 4) & 0x3FFFu);
         const Channel channel = peer_.channel;
+        log_offer("beacon", peer_);
+        Peer answer{};
+        read_elements(elements, answer, channel.band);
+        log_offer("answer", answer);
         read_elements(elements, peer_, channel.band);
         peer_.channel = channel; /* the beacon is the authority on that */
         common_ = common(peer_, how_ == Protection::Open || rsn_bytes_ != 0u);
@@ -371,6 +383,15 @@ template <class Bus> class Link final : public wifi_native::RadioLink {
             !tell(Command::Wmm, wmm))
             return fail(1u, false, "no room for commands");
         enter(Step::Station, now);
+    }
+
+    /* Which elements it sent, 0 to 255 in 32-bit words, not what is in them. 45 is 802.11n, 191 is ac. */
+    void log_offer(const char *where, const Peer &p) noexcept {
+        journal_.line("[MT6893-CONNSYS] join: its %s: elements %08x %08x %08x %08x %08x %08x %08x %08x, WMM "
+                      "%u, 11n %u, "
+                      "11ac %u\n",
+                      where, p.offered[0], p.offered[1], p.offered[2], p.offered[3], p.offered[4],
+                      p.offered[5], p.offered[6], p.offered[7], p.wmm.present, p.ht, p.vht);
     }
 
     void station_ready(uint64_t now) noexcept {
@@ -484,6 +505,8 @@ template <class Bus> class Link final : public wifi_native::RadioLink {
         }
         case EventId::SendDone:
             journal_.reported(p);
+            /* All that we ask a report for goes to the access point. */
+            if (linked() && acknowledged(p)) heard_us_ = bus_.now_us();
             break;
         case EventId::StationReady:
             if (step_ == Step::Station && p.count >= 6u && same(p.data, peer_.bssid, 6u))
@@ -492,6 +515,9 @@ template <class Bus> class Link final : public wifi_native::RadioLink {
         case EventId::BeaconLost:
             /* Not believed if something was heard a moment ago, unless hardly anything arrives any more. */
             if (!linked() || p.count < 2u || p.data[0] != 0u) break;
+            journal_.line(
+                "[MT6893-CONNSYS] join: the firmware misses beacons, reason %u, last sign %u ms ago\n",
+                static_cast<unsigned>(p.data[1]), static_cast<unsigned>((bus_.now_us() - heard_us_) / 1000u));
             if (p.data[1] == 14u) return fail(1u, false, "too many errors");
             if (const uint64_t now = bus_.now_us(); now - heard_us_ >= 2000000u && probes_ == 0u)
                 heard_us_ = now - kBeaconLossMs * 1000u; /* ask it */
@@ -626,7 +652,8 @@ template <class Bus> class Link final : public wifi_native::RadioLink {
         heard_us_ = bus_.now_us();
         may_send_ = true;
         if (p.dtim != 0u) peer_.dtim = p.dtim;
-        if (!linked()) return;
+        /* A scan lets all beacons through. That says nothing about the time after it. */
+        if (!linked() || scanning_) return;
         ++beacons_;
         ++totals_.beacons;
         if (p.dbm != 0) dbm_ = p.dbm;

@@ -34,7 +34,7 @@ using sim::Trait;
 struct AirChip : model::ColdChip {
     std::function<void()> while_loading;
     /* What a test may set. */
-    bool ethernet = false, shuffle = false, come_back = false, refuses_channel = false, never_ready = false, no_beacons = false;
+    bool ethernet = false, shuffle = false, come_back = false, refuses_channel = false, never_ready = false, no_beacons = false, mute = false;
     /* What a test may look at. */
     sim::AccessPoint ap;
     const Network *net = nullptr;
@@ -131,8 +131,9 @@ struct AirChip : model::ColdChip {
     void report_sent(uint8_t report) {
         if (!reports) return;
         Buffer e(92);
-        e[0] = report, e[1] = send_status, e[4] = 5, e[5] = 1, e[8] = 3;
-        model::put32(e, 28, send_status ? 1u << 16 : 0);
+        const uint8_t status = net && in_range(*net) ? send_status : 3;
+        e[0] = report, e[1] = status, e[4] = 5, e[5] = 1, e[8] = 3;
+        model::put32(e, 28, status ? 1u << 16 : 0);
         events.push_back(event(0x0F, 0, e));
     }
 
@@ -173,7 +174,7 @@ struct AirChip : model::ColdChip {
         }
         const unsigned late = chip.shuffle && chip.connected && !group ? static_cast<unsigned>(chip.random() % 6) : 0;
         chip.after(ms + late, [=, &chip]() mutable {
-            if (!chip.net || !chip.in_range(*chip.net)) return;
+            if (!chip.net || !chip.in_range(*chip.net) || chip.mute) return;
             const Network &n = *chip.net;
             if (kind == FrameKind::Authentication) return chip.hear(n, chip.management(0xB0, n.bssid, body));
             if (kind == FrameKind::Deauthentication)
@@ -398,7 +399,7 @@ struct AirChip : model::ColdChip {
         case 0xC0: ++deauthenticated; return ap.end();
         case 0x40:
             ++probes;
-            if (!silent) hear(*net, management(0x50, net->bssid, beacon_body(*net, true, true)));
+            if (!silent && !mute) hear(*net, management(0x50, net->bssid, beacon_body(*net, true, true)));
             return;
         case 0xD0:
             if (!(mw::le32(&c[12]) & 2) || !(f[1] & 0x40) || body[0] != 8 || body[1] != 1) wrong("action frame", body[0]);
@@ -546,7 +547,8 @@ void link_log(Station &s, AirChip &chip) {
         }
     };
     joined("Malum Open", {"granted", "authentication given", "authentication: send status 0, 1 tries", "authentication answer, method 0, step 2, status 0",
-                          "association request given", "association answer, status 0", "associated with", "first data frame given"});
+                          "association request given", "association answer, status 0", "its beacon: elements 0000002b 20002000 ", "WMM 1, 11n 1, 11ac 0", "its answer: elements ", "associated with", "first data frame given"});
+    CHECK(has("the firmware watches the beacons, every 100, DTIM 2"));
     CHECK(!has("handshake") && !has("no report"));
     joined("Malum WPA2", {"authentication answer", "association answer, status 0", "handshake frame received", "handshake frame out", "handshake frame: send status 0",
                           "handshake frame received", "pairwise key 0", "group key", "data may flow"});
@@ -617,6 +619,24 @@ void link_personal(Station &s, AirChip &chip, const char *name) {
     chip.shuffle = false;
 }
 
+void acknowledgements() {
+    Buffer e(92);
+    const auto ok = [&] { return mw::acknowledged({e.data(), static_cast<uint32_t>(e.size())}); };
+    CHECK(!ok()); /* not one of ours */
+    e[0] = 9;
+    CHECK(ok());
+    e[8] = 2, model::put32(e, 28, 0x9C004000); /* seen on the device */
+    CHECK(ok());
+    for (const unsigned bit : {16u, 17u, 18u}) {
+        model::put32(e, 28, 1u << bit);
+        CHECK(!ok());
+    }
+    model::put32(e, 28, 0), e[1] = 3;
+    CHECK(!ok());
+    e[1] = 0, e.resize(8);
+    CHECK(!ok());
+}
+
 void link_failures(Station &s, AirRadio &radio) {
     AirChip &chip = *radio.chip;
     CHECK(!s.join("Malum Nowhere", nullptr));
@@ -648,7 +668,7 @@ void link_failures(Station &s, AirRadio &radio) {
     s.settle(State::Connected, 5);
     s.exchange();
     const double gone = s.settle(State::Failed, 20);
-    CHECK(gone > 9 && gone < 13);
+    CHECK(gone > 16 && gone < 20); /* it leaves after 8 s */
     CHECK(!s.join("Malum Vanishing", sim::kPassword));
     s.run(15);
     CHECK(s.join("Malum Vanishing", sim::kPassword));
@@ -662,6 +682,36 @@ void link_failures(Station &s, AirRadio &radio) {
     s.run(20);
     FirmwareTotals totals{};
     CHECK(s.radio.station() == State::Connected && chip.probes > probes + 3 && !s.radio.read_totals(totals));
+    /* Nor any answer, and nobody sends anything: the acknowledgements say that the access point is there. */
+    chip.mute = true;
+    s.run(300);
+    CHECK(s.radio.station() == State::Connected);
+    chip.mute = false;
+    s.exchange();
+    /* A scan hears beacons again. They must not pass for the usual ones: macOS would count from them. */
+    for (int i = 0; i < 6; ++i) {
+        Found found;
+        ScanCompletion done{};
+        const Network &n = *chip.net;
+        for (unsigned k = 0; k < 5; ++k)
+            chip.after(20 + k * 3, [&] { chip.hear(n, chip.management(0x80, n.bssid, chip.beacon_body(n, true, false), model::kAll)); });
+        CHECK(s.radio.scan(Found::add, &found, &done, nullptr) && !found.names.empty());
+        s.run(0.5);
+        CHECK(!s.radio.read_totals(totals));
+    }
+    chip.mute = true;
+    s.run(4);
+    /* Neither acknowledgements nor answers: gone, but not after one bad moment. */
+    chip.send_status = 3;
+    s.run(8);
+    CHECK(s.radio.station() == State::Connected);
+    chip.send_status = 0;
+    s.run(5);
+    CHECK(s.radio.station() == State::Connected);
+    chip.reports = false; /* nothing is known about any frame */
+    const double silent = s.settle(State::Failed, 20);
+    CHECK(silent > 7 && silent < 12 && s.radio.last_disconnect_reason() == 1);
+    chip.reports = true, chip.mute = false;
     chip.no_beacons = false;
 
     CHECK(s.join("Malum Breaking", nullptr));
@@ -772,6 +822,7 @@ int main() {
     shown = &chip;
     std::signal(SIGABRT, [](int) { std::fprintf(stderr, "%s", chip_tail().c_str()); });
     Station s(*radio);
+    acknowledgements();
     link_scan(s, chip);
     link_open(s, chip);
     link_log(s, chip);
