@@ -60,7 +60,11 @@ static bool iokit_probe(struct mf_iokit *k, FILE *log) {
         return false;
     }
     k->queued_compute = true;
+#ifdef MALUM_G77_METAL
+    k->wait_timeout_us = 10000000; /* the kernel ends a job that hangs after 2.25 s; there may be others before it */
+#else
     k->wait_timeout_us = 2000000;
+#endif
     return true;
 }
 
