@@ -403,7 +403,12 @@ struct AirChip : model::ColdChip {
 class AirRadio final : public RadioDevice {
   public:
     std::unique_ptr<AirChip> chip = std::make_unique<AirChip>();
-    Buffer package_ = model::good_package();
+    Buffer package_ = [] { /* the address is the one in the device's data */
+        auto files = model::good_files();
+        for (auto &[kind, bytes] : files)
+            if (kind == malum::mt6893_radio::File::WifiData) std::copy_n(sim::kOwnAddress, 6, &bytes[4]);
+        return model::package(files);
+    }();
     malum::mt6893_radio::Package files_;
     mw::WifiFiles wifi_;
     malum::mt6893_connsys::Power<AirChip> power_{*chip};
@@ -415,9 +420,6 @@ class AirRadio final : public RadioDevice {
         chip->expected.assign(wifi_.main.regions, wifi_.main.regions + wifi_.main.count);
         chip->roms = {wifi_.mcu_rom, wifi_.rom};
         chip->capability = model::Chip::default_capability();
-        const uint8_t made_up[2] = {0x02, 0xAA};
-        const auto at = std::search(chip->capability.begin(), chip->capability.end(), made_up, made_up + 2);
-        std::copy_n(sim::kOwnAddress, 6, at);
         chip->left_by_linux();
         CHECK(malum::mt6893_connsys::switch_off_linux(*chip, power_) && chip->all_off());
     }

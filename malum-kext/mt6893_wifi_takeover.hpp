@@ -75,8 +75,11 @@ template <class Bus> class Survey {
             able_.chip, able_.eco, able_.radio_chip, able_.firmware, able_.build, able_.streams, able_.width,
             able_.ht, able_.vht, able_.he, able_.band5, able_.table_entries,
             able_.has_address ? "present" : "missing");
-        return able_.has_address;
+        if (able_.has_address) copy(address_, able_.address, 6u);
+        return able_.has_radio;
     }
+    /* Before scan(), if one is known that is better than the firmware's. */
+    void use_address(const uint8_t (&address)[6]) noexcept { copy(address_, address, 6u); }
 
     bool scan() noexcept {
         heard_.scan_sequence = 0x5Au; /* not one that Linux has just used */
@@ -120,7 +123,7 @@ template <class Bus> class Survey {
   private:
     bool set_active(bool active) noexcept {
         uint8_t payload[kBssActiveBytes];
-        encode_bss_active(payload, active, able_.address, kBroadcastEntry);
+        encode_bss_active(payload, active, address_, kBroadcastEntry);
         return mcu_.send(Command::BssActive, true, {payload, sizeof(payload)});
     }
 
@@ -156,6 +159,8 @@ template <class Bus> class Survey {
     Bus &bus_;
     Mcu<Bus> &mcu_;
     Capability able_{};
+    /* Made up, for the test without the device's files: it only listens, so nobody ever sees it. */
+    uint8_t address_[6] = {0x02u, 0u, 0u, 0u, 0u, 1u};
     Heard heard_{};
     uint8_t request_[kScanRequestBytes];
     uint8_t answer_[1024];

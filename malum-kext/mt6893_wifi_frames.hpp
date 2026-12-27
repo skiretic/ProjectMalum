@@ -211,6 +211,11 @@ struct Capability {
     unsigned elements;
 };
 
+inline bool station_address(const uint8_t *p) noexcept {
+    const uint8_t zero[6] = {};
+    return (p[0] & 1u) == 0u && !same(p, zero, 6u);
+}
+
 inline bool decode_capability(Bytes in, Capability &out) noexcept {
     out = {};
     if (in.count < 4u) return false;
@@ -230,8 +235,7 @@ inline bool decode_capability(Bytes in, Capability &out) noexcept {
             out.build = static_cast<uint16_t>(le16(p + 2));
         } else if (tag == 7u && bytes >= 6u) {
             copy(out.address, p, 6u);
-            const uint8_t zero[6] = {};
-            out.has_address = (p[0] & 1u) == 0u && !same(p, zero, 6u);
+            out.has_address = station_address(p);
         } else if (tag == 8u && bytes >= 12u) {
             out.has_radio = true;
             out.ht = p[0] != 0u;
