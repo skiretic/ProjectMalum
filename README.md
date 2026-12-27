@@ -19,15 +19,15 @@ State of 27 December 2026. Some of this is still in test and not pushed yet.
 | Screen, touch, buttons, stick | ✅ Landscape |
 | Storage | ✅ Internal storage (UFS) and microSD |
 | Wi-Fi | ✅ 2.4 and 5 GHz |
-| USB | ✅ Hub and keyboard |
+| USB | ✅ Hub, keyboard and mouse |
 | Fan and overheating protection | ✅ |
-| Microphone | 🟡 Records in our tests, not in macOS apps yet |
-| Headphones | 🟡 First test tone heard, no sound in the desktop yet |
+| Microphone | ✅ |
+| Headphones | ✅ Sound in macOS with the volume slider, still capped at a low level |
 | Bluetooth | 🟡 The chip starts, not switched on in macOS yet |
 | Speakers | ❌ Not yet |
 | Starting without Debian | ❌ Not yet |
 
-**Next:** a faster desktop, the GPU for every app, then sound and Bluetooth.
+**Next:** a faster desktop, the GPU for every app, then the speakers and Bluetooth.
 
 ## Follow along
 
