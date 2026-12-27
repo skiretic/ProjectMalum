@@ -15,6 +15,7 @@ ROOT = Path(__file__).resolve().parent.parent
 KEXT, BOOT = ROOT / "malum-kext", ROOT / "malum-boot" / "mt6893"
 sys.path[:0] = [str(BOOT), str(KEXT), str(ROOT / "tests")]
 
+import pack  # noqa: E402
 import thermal_handover as handover  # noqa: E402
 import test_mt6893_kext as kext  # noqa: E402
 
@@ -70,6 +71,17 @@ class TestSafety(unittest.TestCase):
                 for record, duty in [(r, 77) for r in (good, no_camera)] + [(r, limit) for r in warm + lost + damaged]:
                     subprocess.run([str(exe), f"x=1 macos.thermal={record} y", str(duty)], check=True)
                 subprocess.run([str(exe), "macos.time=5", str(limit)], check=True)
+
+
+class TestImageWithoutProtection(unittest.TestCase):
+    def test_warning(self) -> None:
+        self.assertIsNone(pack.safety_warning(1, 300, ""))
+        self.assertIsNone(pack.safety_warning(0xFF, 86400, "debug=1 malum_safety=1"))
+        self.assertIsNone(pack.safety_warning(0xF, 300, "malum_safety=2"))
+        self.assertIn("4 cores:", pack.safety_warning(0xF, 300, ""))
+        self.assertIn("301 s:", pack.safety_warning(1, 301, ""))
+        self.assertIn("2 cores and a run limit of 900 s", pack.safety_warning(0x90, 900, "malum_safety=0"))
+        self.assertIsNotNone(pack.safety_warning(3, 60, "malum_safety_c=95"))
 
 
 class TestHandover(unittest.TestCase):

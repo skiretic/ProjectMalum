@@ -24,9 +24,11 @@ enum {
     CR_ID,                          /* MIDR, MPIDR, REVIDR, CTR, CLIDR, PFR0, PFR1, ISAR0, ISAR1, MMFR0, MMFR1, MMFR2 */
     CR_ID_COUNT = 12,
     CR_CLOCK = CR_ID + CR_ID_COUNT, /* what the clock firmware says: see clock_state() */
-    CR_SWITCHES                     /* thread switches so far, updated once a second by cave.S */
+    CR_SWITCHES,                    /* thread switches so far, updated once a second by cave.S */
+    CR_OFFSET                       /* counter_offset(), COUNTERS_UNREAD while it is being read */
 };
-enum { CORE_ARRIVED = 1, CORE_MEASURED, CORE_CLOCKED, CORE_LEFT };
+enum { CORE_ARRIVED = 1, CORE_MEASURED, CORE_CLOCKED, CORE_LEFT, CORE_REFUSED };
+#define COUNTERS_UNREAD (1UL << 63)
 
 /* The clock firmware (MCUPM) reads its requests from this SRAM. Linux has started it, with the table of clocks and
  * voltages that it uses itself. Here a request only ever names a row of that table, so no other voltage can result.
@@ -52,6 +54,25 @@ static inline uint64_t ticks(void) {
     uint64_t t;
     __asm__ volatile("isb\n mrs %0, cntvct_el0" : "=r"(t));
     return t;
+}
+
+/* CNTPCT - CNTVCT: what the hypervisor subtracts, CNTVOFF_EL2. The kernel compares CNTVCT values of different cores, so it
+ * has to be the same on all of them. The reads are not simultaneous and CNTPCT comes second: the smallest difference is
+ * the closest. */
+static inline int64_t counter_offset(void) {
+    int64_t least = INT64_MAX;
+    for (uint32_t i = 0; i < 64; ++i) {
+        uint64_t virt, phys;
+        __asm__ volatile("isb\n mrs %0, cntvct_el0\n isb\n mrs %1, cntpct_el0" : "=r"(virt), "=r"(phys));
+        if ((int64_t)(phys - virt) < least) least = (int64_t)(phys - virt);
+    }
+    return least;
+}
+
+/* Up to a microsecond is the reading's own. */
+static inline int same_time(int64_t a, int64_t b, uint64_t freq) {
+    const uint64_t apart = a > b ? (uint64_t)a - (uint64_t)b : (uint64_t)b - (uint64_t)a;
+    return apart <= freq / 1000000;
 }
 
 /* Wanted row, current row, power mark (1 on, 0 off, 2 anything else) and kHz, as the firmware reports them. */
