@@ -16,6 +16,7 @@ struct Picture {
     Rect dirty{}; /* what changed since the last picture; counts only without scaling */
     void (*release)(void *surface, void *mapping) = nullptr;
     void *surface = nullptr, *mapping = nullptr;
+    bool own_view = false; /* cached, while others write the memory past the cache: drop its lines before reading */
 };
 
 /* A swap that is on the glass since `time` (absolute time). Called on the driver's thread. */
