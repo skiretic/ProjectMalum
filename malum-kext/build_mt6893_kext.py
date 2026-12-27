@@ -71,6 +71,8 @@ WIFI_SOURCES = tuple((f"wifi_{name}.cpp", "-Oz") for name in (
     "native_wcl_join", "native_join_worker", "native_skywalk", "native_skywalk_radio", "native_wpa2", "native_sae",
     "native_sae_join", "native_registry", "native_boot",
 ))
+# --wifi: the same with the device's own radio.
+OWN_WIFI_SOURCES = (("mt6893_wifi_radio.cpp", "-O2"),)
 SIM_WIFI_SOURCES = tuple((f"wifi_{name}.cpp", "-Oz") for name in ("sim", "sim_ap", "sim_host", "sim_radio", "sim_client"))
 SIM_WIFI_SYMBOLS = {
     "kpi_apple80211RouteExternal":
@@ -156,15 +158,17 @@ def find_unexported(ref: bytes) -> dict[str, int]:
     return found
 
 
-def build(out: Path, kc_ref: Path | None, sim_wifi: bool = False) -> tuple[bytes, bytes, bytes, dict[str, int]]:
+def build(out: Path, kc_ref: Path | None, sim_wifi: bool = False, wifi: bool = False) -> tuple[bytes, bytes, bytes, dict[str, int]]:
     """Compile and link; without kc_ref against synthetic KPI addresses. Returns RO, RX, RW and the symbols."""
     here = Path(__file__).resolve().parent
     out.mkdir(parents=True, exist_ok=True)
     kpi = ["--kc", str(kc_ref)] if kc_ref else ["--synthetic"]
     subprocess.run([sys.executable, str(here / "gen_vma2_kpi.py"), "--out-dir", str(out), *kpi], check=True)
     objs = []
-    flags = (*CXXFLAGS, "-DMALUM_WIFI_SIM") if sim_wifi else CXXFLAGS
-    for name, opt in SOURCES + (WIFI_SOURCES + SIM_WIFI_SOURCES if sim_wifi else ()):
+    flags = (*CXXFLAGS, *(["-DMALUM_WIFI_SIM"] if sim_wifi else []), *(["-DMALUM_WIFI"] if wifi else []))
+    sources = SOURCES + (WIFI_SOURCES if sim_wifi or wifi else ()) + (SIM_WIFI_SOURCES if sim_wifi else ()) + (
+        OWN_WIFI_SOURCES if wifi else ())
+    for name, opt in sources:
         obj = out / f"{Path(name).stem}.o"
         subprocess.run(["clang++", *flags, opt, f"-I{here}", f"-I{out}", "-c", str(here / name), "-o", str(obj)],
                        check=True)
@@ -178,7 +182,7 @@ def build(out: Path, kc_ref: Path | None, sim_wifi: bool = False) -> tuple[bytes
                     for i, (name, symbol) in enumerate(HOOKED_BODIES.items()))
     unexported = find_unexported(kc_ref.read_bytes()) if kc_ref else {f[0]: f[3] for f in FOUND_BY_STRINGS}
     text += "".join(f"PROVIDE({name} = {va:#x});\n" for name, va in unexported.items())
-    if sim_wifi:
+    if sim_wifi or wifi:
         text += "".join(f"PROVIDE({name} = {ref_symbols[symbol] if kc_ref else 0xFFFFFE00071F1000 + 0x100 * i:#x});\n"
                         for i, (name, symbol) in enumerate(SIM_WIFI_SYMBOLS.items()))
     script.write_text(text.replace("ENTRY(malum_pi5_before_find_bsd_root)", f"ENTRY({ENTRY})"))
@@ -269,6 +273,7 @@ def main(argv: list[str] | None = None) -> None:
     ap.add_argument("--build-dir", type=Path, default=Path("build/mt6893-kext"))
     ap.add_argument("--early-usb-hid", action="store_true",
                     help="USB keyboards and mice without user-space drivers, for the restore environment")
+    ap.add_argument("--wifi", action="store_true", help="macOS's Wi-Fi with the device's own radio, for malum_wifi=1")
     ap.add_argument("--sim-wifi", action="store_true",
                     help="add a Wi-Fi interface with a simulated radio, off without the boot argument malum_wifi_sim")
     ap.add_argument("--compile-only", action="store_true", help="do not touch a kernelcache")
@@ -279,7 +284,7 @@ def main(argv: list[str] | None = None) -> None:
     if not args.compile_only and not (args.kc_in and args.kc_out):
         ap.error("--kc-in and --kc-out are needed without --compile-only")
 
-    ro, rx, rw, syms = build(args.build_dir, None if args.synthetic_kpi else args.kc_ref, args.sim_wifi)
+    ro, rx, rw, syms = build(args.build_dir, None if args.synthetic_kpi else args.kc_ref, args.sim_wifi, args.wifi)
     check_instructions(rx)
     ro_span, rx_span, rw_span = (syms[f"_{n}_end"] - va for n, va in
                                  (("ro", KEXT_RO_VA), ("rx", KEXT_RX_VA), ("rw", RW_VA)))

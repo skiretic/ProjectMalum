@@ -202,9 +202,10 @@ so anyone who shares one must follow those terms.
 The MT6893's Wi-Fi driver is our own code. Structure layouts, command numbers, ring numbers and the order of the DMA start
 come from two MediaTek sources, whose notices ship with this repository:
 
-- Linux's `drivers/net/wireless/mediatek/mt76` (`mt76_connac_mcu.{c,h}`, `mt76_connac2_mac.h`), copyright MediaTek Inc.,
+- Linux's `drivers/net/wireless/mediatek/mt76` (`mt76_connac_mcu.{c,h}`, `mt76_connac2_mac.h`, `mt7921/mac.c`), copyright MediaTek Inc.,
   [BSD-3-Clause-Clear](licenses/mediatek-bsd-clear.txt).
-- MediaTek's gen4m driver (`soc3_0.c`, `hal_pdma.c`, `hif_pdma.h`, `nic_cmd_event.h`, `nic_rxd_v2.c`, `scan_fsm.c`),
+- MediaTek's gen4m driver (`soc3_0.c`, `hal_pdma.c`, `hif_pdma.h`, `nic_cmd_event.h`, `nic_rxd_v2.c`, `scan_fsm.c`,
+  `nic_txd_v2.c`, `nic_rx.h`, `rlm_domain.c`, `wlan_lib.c`, `wlan_oid.c`, `privacy.c`),
   copyright MediaTek Inc., dual licensed; used here under its [BSD licence](licenses/mediatek-bsd.txt).
 
 No firmware is included. The driver reads the files that the owner of a device supplies.

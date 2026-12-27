@@ -85,6 +85,7 @@ class TestWifiNative(unittest.TestCase):
     _link_exe: Path
     _sim_exe: Path
     _sim_checked_exe: Path
+    _mt6893_exe: Path
 
     @classmethod
     def setUpClass(cls) -> None:
@@ -146,6 +147,9 @@ class TestWifiNative(unittest.TestCase):
         ]
         builds.append(("sim", simulation))
         builds.append(("sim_checked", ["-g", "-fsanitize=address,undefined", "-fno-sanitize-recover=all", *simulation]))
+        # The MT6893's driver between the same code above it and a model of the chip below it.
+        builds.append(("mt6893", ["-g", "-fsanitize=address,undefined", "-fno-sanitize-recover=all",
+                                  str(TESTS / "mt6893_wifi_link_test.cpp"), *simulation[1:]]))
         for name, srcs in builds:
             exe = out / name
             proc = subprocess.run([*base, *srcs, "-o", str(exe)], capture_output=True, text=True, check=False)
@@ -169,7 +173,7 @@ class TestWifiNative(unittest.TestCase):
         self.assertIn("PASS:", proc.stdout)
 
     def test_simulated_radio(self) -> None:
-        for exe in (self._sim_exe, self._sim_checked_exe):
+        for exe in (self._sim_exe, self._sim_checked_exe, self._mt6893_exe):
             with self.subTest(exe.name):
                 proc = subprocess.run([str(exe)], capture_output=True, text=True, check=False)
                 self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)

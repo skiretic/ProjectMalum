@@ -665,4 +665,24 @@ template <class Bus> class Awake {
     bool ok_;
 };
 
+inline constexpr uint32_t kOffMs = 50u; /* between off and on; Linux leaves about 20 */
+
+/* The way from what Linux left running to no power at all. Its DMA must be quiet first: a transfer that is cut in the
+ * middle can block the bus. False: something stays on, and the subsystem must not be used. */
+template <class Bus> bool switch_off_linux(Bus &bus, Power<Bus> &power) noexcept {
+    Subsystem<Bus> chip(bus);
+    if (chip.look() && chip.firmware_ready()) {
+        if (!chip.wake() || !chip.own()) {
+            MT6893_RADIO_LOG(bus, "no answer: switching it off as it is\n");
+        } else if (!chip.stop_dma()) {
+            MT6893_RADIO_LOG(bus, "the DMA does not stop. Subsystem and rails stay on, as Linux left them\n");
+            return false;
+        }
+    }
+    MT6893_RADIO_LOG(bus, "switching off what Linux left\n");
+    if (!power.force_off()) return false;
+    bus.ms(kOffMs);
+    return true;
+}
+
 } // namespace malum::mt6893_connsys

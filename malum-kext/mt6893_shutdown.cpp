@@ -27,6 +27,11 @@ bool quiesce(uint32_t wait_ms) noexcept;
 namespace malum::mt6893_usb {
 bool quiesce() noexcept;
 }
+#ifdef MALUM_WIFI
+namespace malum::mt6893_wifi {
+bool quiesce_wifi() noexcept;
+}
+#endif
 
 namespace malum::mt6893_shutdown {
 namespace {
@@ -48,6 +53,9 @@ void stop_devices() noexcept {
         return;
     }
     const uint64_t start = now_usec();
+#ifdef MALUM_WIFI
+    if (!mt6893_wifi::quiesce_wifi()) klog("[MT6893-STOP] Wi-Fi's DMA DOES NOT STOP\n");
+#endif
     const bool card = mt6893_msdc::quiesce(4000u);
     const bool usb = mt6893_usb::quiesce();
     const bool amplifiers = mt6893_safety::amplifiers_off(200u);

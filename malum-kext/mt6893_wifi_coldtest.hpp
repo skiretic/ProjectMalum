@@ -14,10 +14,7 @@ template <class Bus> class ColdTest {
         : bus_(bus), power_(bus), mcu_(bus), start_(bus, power_, mcu_), survey_(bus, mcu_) {}
 
     bool run(const WifiFiles &files, unsigned rounds) noexcept {
-        if (!silence()) return false;
-        MT6893_RADIO_LOG(bus_, "switching off what Linux left\n");
-        if (!power_.force_off()) return ended(0u, rounds);
-        bus_.ms(kRestMs);
+        if (!mt6893_connsys::switch_off_linux(bus_, power_)) return ended(0u, rounds);
         unsigned good = 0u;
         for (unsigned i = 1u; i <= rounds; ++i) {
             MT6893_RADIO_LOG(bus_, "cold start %u of %u\n", i, rounds);
@@ -37,27 +34,12 @@ template <class Bus> class ColdTest {
     }
 
   private:
-    static constexpr uint32_t kRestMs = 50u; /* between off and on; Linux leaves about 20 */
+    static constexpr uint32_t kRestMs = mt6893_connsys::kOffMs;
 
     bool ended(unsigned good, unsigned rounds) noexcept {
         MT6893_RADIO_LOG(bus_, "end: %s, %u of %u cold starts\n", good == rounds ? "PASSED" : "FAILED", good,
                          rounds);
         return good == rounds;
-    }
-
-    /* Linux's DMA must be quiet before its power goes: a transfer cut in the middle can block the bus. */
-    bool silence() noexcept {
-        mt6893_connsys::Subsystem<Bus> chip(bus_);
-        if (!chip.look()) return true;
-        if (!chip.firmware_ready()) return true;
-        if (!chip.wake() || !chip.own()) {
-            MT6893_RADIO_LOG(bus_, "no answer: switching it off as it is\n");
-            return true;
-        }
-        if (chip.stop_dma()) return true;
-        MT6893_RADIO_LOG(
-            bus_, "end: FAILED, the DMA does not stop. Subsystem and rails stay on, as Linux left them\n");
-        return false;
     }
 
     Bus &bus_;

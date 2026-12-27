@@ -3,11 +3,15 @@
  * Boot argument malum_connsys: absent or 0 leaves the subsystem alone, 1 reads its state, 2 also takes it from the
  * firmware and stops its DMA, 3 also asks the running firmware what it can do, 4 also listens for networks. 5 is another
  * test: it switches the subsystem off and starts it from nothing, malum_connsys_rounds times (default 1), for which the
- * image needs pack.py --radio-files. Needs the device tree node of malum-boot/mt6893/pack.py. A test runs once, in a
+ * image needs pack.py --radio-files. malum_wifi=1 is no test but macOS's Wi-Fi interface; it needs the files too, and a
+ * kext built with --wifi. Needs the device tree node of malum-boot/mt6893/pack.py. A test runs once, in a
  * thread of its own, so a slow chip does not hold up the start. */
 
 #include "mt6893_connsys_kernel.hpp"
 #include "mt6893_wifi_coldtest.hpp"
+#ifdef MALUM_WIFI
+#include "mt6893_wifi_radio.hpp"
+#endif
 
 inline void *operator new(size_t, void *memory) noexcept {
     return memory;
@@ -87,11 +91,34 @@ void test_thread(void *argument) noexcept {
     kpi_IOExitThread();
 }
 
+#ifdef MALUM_WIFI
+void wifi_thread(void *) noexcept {
+    static Power<KernelBus> power(g_bus); /* for both radios, under this lock */
+    IOLock *const lock = kpi_IOLockAlloc();
+    if (!lock || !switch_off_linux(g_bus, power) ||
+        !mt6893_wifi::register_wifi(g_bus, power, lock, g_files.wifi))
+        klog("[MT6893-CONNSYS] no Wi-Fi\n");
+    kpi_IOExitThread();
+}
+#endif
+
+/* 0 if there is nothing to do. */
+uint32_t wanted(bool &wifi) noexcept {
+    uint32_t depth = 0u, on = 0u;
+    (void)kpi_PE_parse_boot_argn("malum_connsys", &depth, sizeof(depth));
+#ifdef MALUM_WIFI
+    (void)kpi_PE_parse_boot_argn("malum_wifi", &on, sizeof(on));
+#endif
+    wifi = on == 1u && depth == 0u; /* a test has the chip for itself */
+    return wifi ? static_cast<uint32_t>(Depth::ColdStart) : depth;
+}
+
 } // namespace
 
 void start() noexcept {
-    uint32_t depth = 0u;
-    if (!kpi_PE_parse_boot_argn("malum_connsys", &depth, sizeof(depth)) || depth == 0u) return;
+    bool wifi = false;
+    const uint32_t depth = wanted(wifi);
+    if (depth == 0u) return;
     IORegistryEntry *const node = find_node();
     if (!node) {
         klog("[MT6893-CONNSYS] off: no " MT6893_CONNSYS_NODE " in the device tree\n");
@@ -112,6 +139,12 @@ void start() noexcept {
         klog("[MT6893-CONNSYS] could not map the registers\n");
         return;
     }
+#ifdef MALUM_WIFI
+    if (wifi) {
+        if (!kpi_IOCreateThread(wifi_thread, nullptr)) klog("[MT6893-CONNSYS] no thread\n");
+        return;
+    }
+#endif
     klog("[MT6893-CONNSYS] test %u\n", depth);
     if (!kpi_IOCreateThread(test_thread, reinterpret_cast<void *>(static_cast<uintptr_t>(depth))))
         klog("[MT6893-CONNSYS] no thread\n");
