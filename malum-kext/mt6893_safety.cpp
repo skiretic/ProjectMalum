@@ -1,6 +1,6 @@
 /* Fan, temperatures and battery of the Retroid Pocket 4 Pro. The decisions are in mt6893_safety_policy.hpp.
  *
- * Linux's shutdown, which kexec runs, stops the fan and cuts its power. loader.c turns it on again at full speed, and
+ * Linux's shutdown, which kexec runs, stops the fan and cuts its power. loader.c turns it on again (mt6893_fan_start.h), and
  * the thread here lowers it once it trusts the sensors. The chip's sensors go on measuring as Linux set them up; the one
  * calibration value that is not in their registers comes from Linux (thermal_handover.py). Without it, or if it does not
  * fit, the readings are taken as hot as they can be and the fan stays at full speed.
@@ -21,7 +21,7 @@
 
 #include "../malum-boot/mt6893/ramlog.h"
 #include "malum_platform.hpp"
-#include "mt6893_fan_regs.h"
+#include "mt6893_fan_start.h"
 #include "mt6893_i2c.hpp"
 #include "mt6893_pmic.hpp"
 #include "mt6893_safety.hpp"
@@ -54,7 +54,7 @@ struct State {
     uint32_t sensors_on; /* bit per sensor, for the log */
     uint64_t run_end;    /* RL_LAST as loader.c set it, 0: the watchdog is not restarted */
     uint32_t mode, sim;
-    uint32_t fan_repairs;
+    uint32_t fan_repairs, fan_start, fan_max;
     bool amplifiers_done;
     int32_t charger2; /* -1: no answer, -2: not asked yet */
     uint32_t charge_start, charge_now;
@@ -103,23 +103,26 @@ bool fan_is(uint32_t ticks) noexcept {
            g.pwm.rd32(FAN_PWM_PERIOD) == FAN_PERIOD_TICKS - 1u && g.pwm.rd32(FAN_PWM_DUTY) == ticks;
 }
 
-void set_up_fan() noexcept {
+/* The PWM runs before the fan has power, so that the fan never sees another speed. */
+void set_up_fan(uint32_t ticks) noexcept {
     g.top.wr32(FAN_MUX_CLEAR, FAN_MUX_BITS);
     g.top.wr32(FAN_MUX_UPDATE, FAN_MUX_UPDATE_BIT);
     g.infra.wr32(FAN_GATE_RUN, FAN_GATE_BITS);
     udelay(10u);
-    g.gpio.wr32(FAN_POWER_OUT, g.gpio.rd32(FAN_POWER_OUT) | FAN_POWER_BIT);
-    g.gpio.wr32(FAN_POWER_DIR, g.gpio.rd32(FAN_POWER_DIR) | FAN_POWER_BIT);
-    g.gpio.wr32(FAN_POWER_MODE, g.gpio.rd32(FAN_POWER_MODE) & ~FAN_POWER_MODE_MASK);
-    g.gpio.wr32(FAN_PIN_MODE, (g.gpio.rd32(FAN_PIN_MODE) & ~FAN_PIN_MODE_MASK) | FAN_PIN_MODE_PWM);
-    g.pwm.wr32(FAN_PWM_ENABLE, g.pwm.rd32(FAN_PWM_ENABLE) | FAN_PWM_CHANNEL);
     g.pwm.wr32(FAN_PWM_CRYSTAL, 0u);
     g.pwm.wr32(FAN_PWM_CONTROL, FAN_PWM_CONTROL_VALUE);
     g.pwm.wr32(FAN_PWM_PERIOD, FAN_PERIOD_TICKS - 1u);
+    g.pwm.wr32(FAN_PWM_DUTY, ticks);
+    g.pwm.wr32(FAN_PWM_ENABLE, g.pwm.rd32(FAN_PWM_ENABLE) | FAN_PWM_CHANNEL);
+    g.gpio.wr32(FAN_PIN_MODE, (g.gpio.rd32(FAN_PIN_MODE) & ~FAN_PIN_MODE_MASK) | FAN_PIN_MODE_PWM);
+    g.gpio.wr32(FAN_POWER_OUT, g.gpio.rd32(FAN_POWER_OUT) | FAN_POWER_BIT);
+    g.gpio.wr32(FAN_POWER_DIR, g.gpio.rd32(FAN_POWER_DIR) | FAN_POWER_BIT);
+    g.gpio.wr32(FAN_POWER_MODE, g.gpio.rd32(FAN_POWER_MODE) & ~FAN_POWER_MODE_MASK);
 }
 
 bool set_fan(uint32_t duty) noexcept {
     if (!g.real) return true;
+    if (duty > g.fan_max) duty = g.fan_max;
     const uint32_t ticks = FAN_PERIOD_TICKS * duty / FAN_FULL - 1u;
     /* Reads of the block with its clock stopped could hang: fan_is() looks at the clock first. */
     if (fan_is(ticks)) return true;
@@ -127,8 +130,7 @@ bool set_fan(uint32_t duty) noexcept {
         g.pwm.wr32(FAN_PWM_DUTY, ticks);
         if (fan_is(ticks)) return true;
     }
-    set_up_fan();
-    g.pwm.wr32(FAN_PWM_DUTY, ticks);
+    set_up_fan(ticks);
     const bool ok = fan_is(ticks);
     if (++g.fan_repairs <= 10u)
         klog("[MT6893-SAFETY] fan set up again: %s\n", ok ? "ok" : "ITS REGISTERS DO NOT KEEP THE VALUES");
@@ -322,8 +324,8 @@ void print(const Sample &s, const Decision &d, uint32_t seconds) noexcept {
          !s.soc_ok     ? "? "
          : s.soc_exact ? ""
                        : "at most ",
-         s.soc_ok ? s.soc_mc : 0, g.sensors_on, s.board_ok ? s.board_mc : -1, d.duty,
-         d.fan_forced ? " (sensors)" : "");
+         s.soc_ok ? s.soc_mc : 0, g.sensors_on, s.board_ok ? s.board_mc : -1,
+         d.duty < g.fan_max ? d.duty : g.fan_max, d.fan_forced ? " (sensors)" : "");
     klog("[MT6893-SAFETY] t=%u s: battery %d mV, average %d, %s%d mA, about %u %%, %d uAh since the start\n",
          seconds, s.mv_ok ? s.mv : -1, d.average_mv, s.ma_ok ? "" : "? ", s.ma,
          s.mv_ok ? battery_percent(s.mv, s.ma) : 0u, gauge_uah(g.charge_start, g.charge_now));
@@ -331,7 +333,8 @@ void print(const Sample &s, const Decision &d, uint32_t seconds) noexcept {
 
 void watch(void *) {
     Policy policy(limits_from(static_cast<int32_t>(argument("malum_safety_c", 0u)),
-                              static_cast<int32_t>(argument("malum_safety_mv", 0u))));
+                              static_cast<int32_t>(argument("malum_safety_mv", 0u))),
+                  g.fan_start);
     const uint64_t start = now_usec();
     uint32_t log_at = 0u, bus_at = 0u, bus_every = kBusEveryMs;
     bool forced = false;
@@ -397,6 +400,7 @@ void take_handover() noexcept {
         page.wr64(0u, 0u);
     }
     const char *why = read_handover(record, size, g.linux_values);
+    g.fan_start = fan_start_duty(record, size);
     klog("[MT6893-SAFETY] calibration from Linux: %s%s\n", why ? "none, " : "ok", why ? why : "");
     if (why) klog("[MT6893-SAFETY] the chip is taken as hot as it can be, and the fan stays at full speed\n");
 }
@@ -429,12 +433,22 @@ void start() noexcept {
     g.mode = argument("malum_safety", 1u);
     g.sim = argument("malum_safety_sim", kSimNone);
     g.charger2 = -2;
+    g.fan_start = g.fan_max = kDutyFull;
+    const uint32_t percent = argument("malum_fan_max", 100u);
+    if (percent < 100u) {
+        g.fan_max = kDutyFull * (percent < 30u ? 30u : percent) / 100u;
+        klog("[MT6893-SAFETY] TEST ONLY: the fan never runs faster than %u/255, whatever happens\n",
+             g.fan_max);
+    }
+    take_handover();
     if (g.real) {
         if (!map_all()) {
             klog("[MT6893-SAFETY] could not map the registers: NO PROTECTION, the fan stays as it is\n");
             return;
         }
-        klog("[MT6893-SAFETY] fan at full speed: %s\n", set_fan(kDutyFull) ? "ok" : "FAILED");
+        const uint32_t duty = g.mode != 0u ? g.fan_start : kDutyFull;
+        klog("[MT6893-SAFETY] fan starts at %u/255: %s\n", duty < g.fan_max ? duty : g.fan_max,
+             set_fan(duty) ? "ok" : "FAILED");
         g.fan_repairs = 0u;
         g.amplifiers_done = amplifiers_off(500u);
         klog("[MT6893-SAFETY] speaker amplifiers: %s\n", g.amplifiers_done ? "off" : "trying again later");
@@ -443,7 +457,6 @@ void start() noexcept {
         klog("[MT6893-SAFETY] off (malum_safety=0): NO PROTECTION, the fan stays at full speed\n");
         return;
     }
-    take_handover();
     if (g.log.map(kLogPhys, kBlock) && g.log.rd64(RL_WDT_PA) != 0u) g.run_end = g.log.rd64(RL_LAST);
     hold_watchdog(2u * kHoldS);
     klog("[MT6893-SAFETY] watching%s%s\n", g.mode == 2u ? ", never powering off" : "",

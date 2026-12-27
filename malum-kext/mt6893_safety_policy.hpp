@@ -4,6 +4,7 @@
  *
  * The rule behind all of it: a sensor that does not answer, or whose calibration is in doubt, counts as hot. */
 
+#include "mt6893_fan_start.h"
 #include "mt6893_safety_proto.hpp"
 
 namespace malum::mt6893_safety {
@@ -88,8 +89,8 @@ inline constexpr uint32_t kBatterySamples = 10u;
 inline constexpr uint32_t kBatteryEveryMs = 900u;
 
 /* Fan duty, 0 to 255. The board's curve is the one that the owner's Linux uses for long work. */
-inline constexpr uint32_t kDutyFull = 255u;
-inline constexpr uint32_t kDutyQuiet = 77u; /* 30 % */
+inline constexpr uint32_t kDutyFull = FAN_FULL;
+inline constexpr uint32_t kDutyQuiet = FAN_QUIET;
 inline constexpr uint32_t kDutyDownStep = 25u;
 inline constexpr uint32_t kDutyDownMs = 5000u;
 inline constexpr uint32_t ramp(int32_t mc, int32_t quiet_mc, int32_t full_mc) noexcept {
@@ -141,10 +142,13 @@ class Watched {
             if (good_ < kSensorBackSamples) ++good_;
         } else if (silent_ms(now) >= kSensorLostMs) {
             good_ = 0u;
+            unbroken_ = false;
         }
     }
     /* Worth believing: some good readings in a row, and none missing for longer than a moment. */
     bool trusted() const noexcept { return good_ >= kSensorBackSamples; }
+    /* For the first readings: good so far, but not many yet. */
+    bool good_so_far() const noexcept { return unbroken_ && good_ != 0u; }
     bool lost(uint32_t now) const noexcept { return silent_ms(now) >= kSensorLostMs; }
     uint32_t silent_ms(uint32_t now) const noexcept { return now - seen_ms_; }
     int32_t value() const noexcept { return value_; }
@@ -152,12 +156,15 @@ class Watched {
   private:
     int32_t value_ = kUnknownMc;
     uint32_t seen_ms_ = 0u, good_ = 0u;
-    bool started_ = false;
+    bool started_ = false, unbroken_ = true;
 };
 
 class Policy {
   public:
-    explicit Policy(const Limits &limits = {}) noexcept : limits_(limits) {}
+    /* `duty`: what the fan starts with, fan_start_duty(). If less than full, Linux's readings vouch for the first ones here:
+     * the fan does not wait at full speed until there are kSensorBackSamples of them. */
+    explicit Policy(const Limits &limits = {}, uint32_t duty = kDutyFull) noexcept
+        : limits_(limits), vouched_(duty < kDutyFull), duty_(duty) {}
 
     Decision step(const Sample &s) noexcept {
         Decision d;
@@ -227,7 +234,7 @@ class Policy {
     /* Up at once, down slowly. */
     void set_fan(const Sample &s, Decision &d) noexcept {
         if (s.soc_ok) exact_ = s.soc_exact;
-        d.fan_forced = !soc_.trusted() || !board_.trusted() || !exact_;
+        d.fan_forced = !trusted(soc_) || !trusted(board_) || !exact_;
         uint32_t want = kDutyFull;
         if (!d.fan_forced && stop_ == Stop::None) {
             const uint32_t soc = soc_duty(soc_.value()), board = board_duty(board_.value());
@@ -243,14 +250,17 @@ class Policy {
         d.duty = duty_;
     }
 
+    bool trusted(const Watched &w) const noexcept { return w.trusted() || (vouched_ && w.good_so_far()); }
+
     Limits limits_;
+    bool vouched_;
     Watched soc_, board_;
     Stop stop_ = Stop::None;
     uint32_t hot_ = 0u, board_hot_ = 0u, flat_ = 0u;
     int32_t mv_[kBatterySamples] = {}, ma_[kBatterySamples] = {};
     uint32_t filled_ = 0u, next_ = 0u, battery_seen_ms_ = 0u;
     bool battery_started_ = false, exact_ = false;
-    uint32_t duty_ = kDutyFull, duty_ms_ = 0u;
+    uint32_t duty_, duty_ms_ = 0u;
 };
 
 } // namespace malum::mt6893_safety
