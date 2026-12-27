@@ -1,0 +1,306 @@
+#pragma once
+/* How much the Retroid Pocket 4 Pro may take from its USB-C port: decisions only, no hardware, so that
+ * tests/mt6893_charge_test.cpp can check them on a Mac.
+ *
+ * The MT6360 limits the input. The bootloader leaves it at 500 mA, less than macOS needs under load, and the battery drains
+ * with a supply plugged in. Up to 2.5 A are allowed here, if the source offers them; that is what the owner's Linux uses. The
+ * battery's side stays within 1.5 A and 4.35 V, and the second charger stays off.
+ *
+ * What a source offers is the resistor on its CC pin, but only as long as there is no USB Power Delivery contract: then that
+ * resistor only says who may talk. macOS does not speak Power Delivery and cannot know the contract. So the limit that Linux
+ * found under its contract is the most until the supply has been away once. */
+
+#include <stdint.h>
+
+#include "mt6893_safety_proto.hpp" /* the battery's curve */
+
+namespace malum::mt6893_charge {
+
+/* MT6360, charger part, bytes without a checksum */
+inline constexpr uint8_t kCharger = 0x34u;
+inline constexpr uint8_t kBoostReg = 0x11u; /* bit 0: 5 V out of the port */
+inline constexpr uint8_t kSelectReg =
+    0x12u; /* bits 3:2 = 2: the input limit is kInputReg's; bit 0: charging on */
+inline constexpr uint8_t kInputReg = 0x13u;   /* bits 7:2: 100 mA + 50 mA each; bit 0: a pin limits it, too */
+inline constexpr uint8_t kVoltageReg = 0x14u; /* bits 7:1: 3.9 V + 10 mV each */
+inline constexpr uint8_t kFloorReg =
+    0x16u; /* bits 7:1: 3.9 V + 100 mV each. The input never pulls the supply below */
+inline constexpr uint8_t kCurrentReg = 0x17u;     /* bits 7:2: 100 mA + 100 mA each */
+inline constexpr uint8_t kWatchdogReg = 0x1Du;    /* bit 7: the chip forgets its settings if nobody writes */
+inline constexpr uint8_t kChargeStateReg = 0x4Au; /* bits 7:6 */
+inline constexpr uint8_t kEventsReg =
+    0xE0u; /* bit 7: supply good, bit 6: at the floor, bit 4: the chip itself is hot */
+/* and its USB-C port controller, standard registers */
+inline constexpr uint8_t kPort = 0x4Eu;
+inline constexpr uint8_t kPinsReg = 0x1Du;    /* bit 4: we are the sink; two bits for each CC pin */
+inline constexpr uint8_t kPowerReg = 0x1Eu;   /* bit 0 sinking, 2 supply there, 4 sourcing */
+inline constexpr uint8_t kListensReg = 0x2Fu; /* bit 0: answers Power Delivery messages */
+
+inline constexpr int32_t input_ma(uint8_t reg) noexcept {
+    return 100 + 50 * (reg >> 2);
+}
+inline constexpr int32_t current_ma(uint8_t reg) noexcept {
+    return 100 + 100 * (reg >> 2);
+}
+inline constexpr int32_t voltage_mv(uint8_t reg) noexcept {
+    return 3900 + 10 * (reg >> 1);
+}
+inline constexpr int32_t floor_mv(uint8_t reg) noexcept {
+    return 3900 + 100 * (reg >> 1);
+}
+
+inline constexpr int32_t kLeastMa = 500; /* what every supply has to give; the bootloader's value */
+inline constexpr int32_t kMostInputMa =
+    2500; /* Linux's: with more the cable's voltage sags and nothing is gained */
+inline constexpr int32_t kMostCurrentMa = 1500; /* Linux's and Android's */
+inline constexpr int32_t kMostVoltageMv = 4350;
+
+inline constexpr uint8_t with_input(uint8_t reg, int32_t ma) noexcept {
+    return static_cast<uint8_t>(((ma - 100) / 50) << 2 | (reg & 3));
+}
+inline constexpr uint8_t with_current(uint8_t reg, int32_t ma) noexcept {
+    return static_cast<uint8_t>(((ma - 100) / 100) << 2 | (reg & 3));
+}
+/* For the owner of the bus: nothing else in the charger is ever written, whoever asks. */
+inline constexpr bool write_allowed(uint8_t reg, uint8_t value) noexcept {
+    if (reg == kInputReg)
+        return input_ma(value) >= kLeastMa && input_ma(value) <= kMostInputMa && (value & 1u) == 0u;
+    if (reg == kCurrentReg) return current_ma(value) >= kLeastMa && current_ma(value) <= kMostCurrentMa;
+    return false;
+}
+
+inline constexpr uint32_t kStepMs = 2000u; /* one step up, then look at the supply */
+inline constexpr int32_t kStepMa = 250;
+inline constexpr uint32_t kSteadyMs = 10000u; /* a new supply: after its own resets for an unanswered offer */
+inline constexpr uint32_t kSagLooks = 3u;     /* one after the other */
+inline constexpr uint32_t kTryAgainMs = 60000u;
+inline constexpr uint32_t kBlindMs = 5000u;
+/* The battery has no sensor. The board was at 52 C at most in Linux, with 2.5 A and every core busy. */
+inline constexpr int32_t kBoardHotMc = 57000, kBoardCoolMc = 50000, kChipHotMc = 95000, kChipCoolMc = 85000;
+inline constexpr int32_t kBoardWarmMc = 45000, kBoardMildMc = 42000; /* only for the battery's current */
+
+struct Look {
+    uint32_t now_ms = 0u;
+    bool ok = false; /* everything below was read just now */
+    uint8_t boost = 0u, select = 0u, input = 0u, voltage = 0u, floor = 0u, current = 0u, watchdog = 0u,
+            events = 0u;
+    uint8_t pins = 0u, power = 0u, listens = 0u;
+    bool heat_ok = false; /* board and chip temperature are known, and fresh */
+    int32_t board_mc = 0, chip_mc = 0;
+};
+
+enum class Why : uint32_t { Up, Hold, Top, Sags, Hot, New, NoOffer, NoSupply, WeSupply, Blind, NotOurs };
+inline constexpr const char *name(Why why) noexcept {
+    switch (why) {
+    case Why::Up:
+        return "going up";
+    case Why::Hold:
+        return "waiting";
+    case Why::Top:
+        return "all that is offered";
+    case Why::Sags:
+        return "the supply's voltage sags";
+    case Why::Hot:
+        return "too hot";
+    case Why::New:
+        return "a new supply";
+    case Why::NoOffer:
+        return "the supply offers no more";
+    case Why::NoSupply:
+        return "no supply";
+    case Why::WeSupply:
+        return "the port gives power, nothing is changed";
+    case Why::Blind:
+        return "a reading is missing";
+    case Why::NotOurs:
+        return "settings that this driver does not know, nothing is changed";
+    }
+    return "?";
+}
+
+/* By the resistor, in mA. 0: none, or not one that a source has. */
+inline constexpr int32_t offered_ma(uint8_t pins) noexcept {
+    if ((pins & 1u << 4) == 0u) return 0;
+    const uint32_t one = pins & 3u, two = pins >> 2 & 3u;
+    if ((one != 0u) == (two != 0u)) return 0;
+    return one + two == 1u ? kLeastMa : one + two == 2u ? 1500 : 3000;
+}
+
+struct Decision {
+    Why why = Why::Hold;
+    /* What the registers should have. 0: leave them alone. */
+    int32_t input_ma = 0, current_ma = 0;
+};
+
+class Policy {
+  public:
+    /* `charge_more`: also the battery's current, up to kMostCurrentMa. Otherwise it is only ever lowered. */
+    explicit Policy(bool charge_more = false) noexcept : charge_more_(charge_more) {}
+
+    Decision step(const Look &l) noexcept {
+        if (!l.ok) {
+            /* Whether a write gets through is another question; the last good look decides if one is due. */
+            if (!started_ || l.now_ms - seen_ms_ < kBlindMs || !ours_) return {Why::Blind, 0, 0};
+            restart(l.now_ms);
+            return {Why::Blind, kLeastMa, kLeastMa};
+        }
+        seen_ms_ = l.now_ms;
+        const bool supply = (l.power & 1u << 2) != 0u && (l.events & 1u << 7) != 0u;
+        const bool first = !known_;
+        started_ = true;
+        ours_ = false;
+        if ((l.boost & 1u) != 0u || (l.power & 1u << 4) != 0u) {
+            restart(l.now_ms);
+            known_ = true;
+            contract_ = false;
+            found_ma_ = 0;
+            return {Why::WeSupply, 0, 0};
+        }
+        /* The floor also tells a 9 V contract. */
+        if ((l.select >> 2 & 3u) != 2u || (l.input & 1u) != 0u || (l.watchdog & 1u << 7) != 0u ||
+            voltage_mv(l.voltage) > kMostVoltageMv || floor_mv(l.floor) < 4400 || floor_mv(l.floor) > 4600 ||
+            input_ma(l.input) > 3000)
+            return {Why::NotOurs, 0, 0};
+        ours_ = true;
+        const int32_t now_input = input_ma(l.input), now_current = current_ma(l.current);
+        if (first) {
+            known_ = true;
+            heat_ms_ = l.now_ms;
+            /* Who listens may have a contract, and only its limit is known. */
+            contract_ = supply && (l.listens & 1u) != 0u;
+            found_ma_ = supply ? at_most(now_input, kMostInputMa) : 0;
+            found_current_ma_ = at_most(now_current, kMostCurrentMa);
+            asked_ = at_most(now_input, kMostInputMa);
+            since_ms_ = l.now_ms;
+        }
+        if (!supply || (l.power & 1u) == 0u) {
+            restart(l.now_ms);
+            contract_ = false;
+            found_ma_ = 0;
+            return {Why::NoSupply, kLeastMa, kLeastMa};
+        }
+        const int32_t offer = offered_ma(l.pins);
+        if (!contract_ && offer != offer_) {
+            offer_ = offer;
+            if (!first) { /* it may say less than before */
+                since_ms_ = l.now_ms;
+                found_ma_ = 0;
+                if (asked_ > offer) asked_ = least(offer);
+            }
+        }
+        const int32_t top =
+            at_most(contract_ ? found_ma_ : least(offer > found_ma_ ? offer : found_ma_), kMostInputMa);
+        if (asked_ > top) asked_ = least(top);
+
+        if (l.heat_ok) heat_ms_ = l.now_ms;
+        if (l.now_ms - heat_ms_ >= kBlindMs || (l.events & 1u << 4) != 0u ||
+            (l.heat_ok && (l.board_mc >= kBoardHotMc || l.chip_mc >= kChipHotMc)))
+            hot_ = true;
+        else if (l.heat_ok && l.board_mc < kBoardCoolMc && l.chip_mc < kChipCoolMc)
+            hot_ = false;
+        if (hot_) {
+            asked_ = kLeastMa;
+            moved_ms_ = l.now_ms;
+            return {l.heat_ok ? Why::Hot : Why::Blind, asked_, kLeastMa};
+        }
+        if (!l.heat_ok) return {Why::Blind, 0, 0}; /* for a moment: everything stays as it is */
+        /* The chip holds the supply at the floor by itself. This only leaves a supply that cannot give so much in peace. */
+        sags_ = (l.events & 1u << 6) != 0u ? sags_ + 1u : 0u;
+        if (sags_ >= kSagLooks) {
+            sags_ = 0u;
+            asked_ = least(asked_ - kStepMa);
+            sagged_ms_ = moved_ms_ = l.now_ms;
+            sagged_ = true;
+        }
+        if (sagged_ && l.now_ms - sagged_ms_ >= kTryAgainMs) sagged_ = false;
+        Decision d;
+        d.why = sagged_ ? Why::Sags : asked_ < top ? Why::Hold : top > kLeastMa ? Why::Top : Why::NoOffer;
+        if (l.now_ms - since_ms_ < kSteadyMs && !first_supply_)
+            d.why = Why::New;
+        else if (!sagged_ && sags_ == 0u && asked_ < top && l.now_ms - moved_ms_ >= kStepMs) {
+            asked_ = at_most(asked_ + kStepMa, top);
+            moved_ms_ = l.now_ms;
+            d.why = Why::Up;
+        }
+        d.input_ma = asked_;
+        d.current_ma = battery(l, now_current);
+        return d;
+    }
+
+  private:
+    static constexpr int32_t at_most(int32_t a, int32_t b) noexcept { return a < b ? a : b; }
+    static constexpr int32_t least(int32_t ma) noexcept { return ma < kLeastMa ? kLeastMa : ma; }
+    void restart(uint32_t now) noexcept {
+        asked_ = kLeastMa;
+        since_ms_ = moved_ms_ = now;
+        sags_ = 0u;
+        sagged_ = first_supply_ = false;
+        offer_ = 0;
+    }
+    /* More for the battery only while the input can carry it, and not into a warm one. */
+    int32_t battery(const Look &l, int32_t now) noexcept {
+        if (l.board_mc >= kBoardWarmMc)
+            warm_ = true;
+        else if (l.board_mc < kBoardMildMc)
+            warm_ = false;
+        const int32_t most = charge_more_ ? kMostCurrentMa : found_current_ma_;
+        if (warm_) return kLeastMa;
+        if (charge_more_ && now < most && asked_ < kMostCurrentMa) return least(at_most(now, most));
+        return least(most);
+    }
+
+    bool charge_more_;
+    bool started_ = false, known_ = false, ours_ = false, contract_ = false, hot_ = false, warm_ = false,
+         sagged_ = false;
+    bool first_supply_ = true; /* there since before the start: nothing to wait for */
+    uint32_t seen_ms_ = 0u, heat_ms_ = 0u, since_ms_ = 0u, moved_ms_ = 0u, sagged_ms_ = 0u, sags_ = 0u;
+    int32_t found_ma_ = 0, found_current_ma_ = kLeastMa, asked_ = kLeastMa, offer_ = 0;
+};
+
+/* The battery's level: from its voltage at the start, then by counting what goes in and out. */
+class Gauge {
+  public:
+    static constexpr int32_t kFullUah = 5000000, kStartReadings = 5;
+    bool known() const noexcept { return readings_ >= kStartReadings; }
+    uint32_t percent() const noexcept { return shown_; }
+    /* `uah`: the power chip's counter since the start, positive for in. */
+    uint32_t step(uint32_t now_ms, int32_t mv, int32_t ma, int32_t uah, bool supply, bool full) noexcept {
+        const auto guess = static_cast<int32_t>(mt6893_safety::battery_percent(mv, ma));
+        if (!known()) {
+            sum_ += guess;
+            level_uah_ = static_cast<int64_t>(sum_ / ++readings_) * (kFullUah / 100);
+            uah_ = uah;
+            shown_ = static_cast<uint32_t>(sum_ / readings_);
+            return shown_;
+        }
+        level_uah_ += uah - uah_;
+        uah_ = uah;
+        if (full) level_uah_ = kFullUah;
+        /* Nearly empty by its voltage: believe that. */
+        if (!supply && guess < 5 && level_uah_ > (guess + 5) * (kFullUah / 100))
+            level_uah_ -= kFullUah / 10000;
+        level_uah_ = level_uah_ < 0 ? 0 : level_uah_ > kFullUah ? kFullUah : level_uah_;
+        auto level = static_cast<uint32_t>(level_uah_ / (kFullUah / 100));
+        if (level > 99u && supply && !full) level = 99u;
+        /* One percent at a time. */
+        if (level != shown_ && now_ms - shown_ms_ >= 5000u) {
+            shown_ = level > shown_ ? shown_ + 1u : shown_ - 1u;
+            shown_ms_ = now_ms;
+        }
+        return shown_;
+    }
+    /* Until empty or full. -1: not known, or not worth saying. */
+    static constexpr int32_t minutes(uint32_t percent, int32_t ma) noexcept {
+        if (ma > -50 && ma < 50) return -1;
+        const auto left = static_cast<int32_t>(ma < 0 ? percent : 100u - percent) * (kFullUah / 100000);
+        const int32_t minutes = left * 60 / (ma < 0 ? -ma : ma);
+        return minutes > 5999 ? -1 : minutes;
+    }
+
+  private:
+    int32_t sum_ = 0, readings_ = 0, uah_ = 0;
+    int64_t level_uah_ = 0;
+    uint32_t shown_ = 0u, shown_ms_ = 0u;
+};
+
+} // namespace malum::mt6893_charge

@@ -274,7 +274,12 @@ compares each with the board's sensor. The fan starts at full speed and slows do
 values are missing or damaged, it stays at full speed and only the board's sensor watches. The I2C buses get their timing from
 `set_up_buses()`. None of this has run on the device yet, only against a model.
 
-There is no sensor in the battery. No charger register is written: Linux's settings stay. `mt6893_i2c.hpp` and `mt6893_pmic.hpp` list
+There is no sensor in the battery. How much the main charger takes from the USB-C port stays as Linux or the bootloader left it
+(2.5 A or 0.5 A), unless `malum_charge=2` or `3` lets `mt6893_charge.cpp` raise it to what the supply offers, 2.5 A at most. It goes
+back to 0.5 A when the supply goes, when the board or the chip is hot, when readings are missing, and before every stop; a step down
+when the supply's voltage sags. While the port gives power nothing is written, and the charge voltage, the 5 V converter and the
+second charger never are. macOS does not speak USB Power Delivery: after a start from Linux the limit that it found is the most,
+until the supply has been unplugged once. **Only run against a model so far.** `mt6893_i2c.hpp` and `mt6893_pmic.hpp` list
 everything that may be written over I2C and to the power chip, and are the only way to these buses: open a `Session`, which holds
 the bus until it ends. The speaker amplifiers are switched off at the start and read back.
 
@@ -390,6 +395,7 @@ table of the device's unit, and checks that nothing outside macOS's partition ch
 | `malum_safety` | `1` | `pack.py` puts it into every image for the device, and with it the safety layer and the loader's part of it, the fan: `--safety on` (default), `night` or `none`. `1`: on. `0`: no watching, the fan stays at full speed, the amplifiers are still switched off. `2`: watch and control the fan, but only report what would switch the power off. |
 | `malum_fan_max` | `100` | Percent, 30 or more: the fan never runs faster, **not even when it is hot or a sensor fails**. For short tests; `pack.py --fan-max` sets it for the loader too. |
 | `malum_cpu` | `0` | `1` lets the cores' clocks go up, `mt6893_clock.cpp`. Every 2 s one row of the table that Linux gave the clock firmware, below 70 C. From 80 C one row down with every reading (100 ms), from 85 C the rows that the loader asked for, from 90 C the slowest ones. Above 3 A one row down a second. Also back to the loader's rows at 21 C, below 3.60 V, above 5 A, without a fresh reading, before a power off and in a panic. The fan runs at full speed meanwhile. Needs `malum_safety=1` with the whole fan. `2` pretends, for QEMU. **Not tried on the device.** |
+| `malum_charge` | `0` | MT6893: `1` reads the charger once a second, logs changes, and publishes a battery for macOS. `2` also lets the input limit follow the supply. `3` also lets the battery take up to 1.5 A, while the board is below 45 C. `malum_charge_sim`, for QEMU: `1` a good supply, `2` a weak one, `3` one that comes and goes. |
 | `malum_cpu_mhz` | `2600` | The fastest clock for any cluster. The A55 end at 2000. |
 | `malum_load` | `0` | Test only: keeps every core busy with integers and vectors for so many seconds, 900 at most, 20 s after the start, and logs temperatures, fan and measured clocks every 5 s. Needs `malum_safety=1` with the whole fan, and ends by itself at 95 C, below 3.50 V, at a wrong result or a wrong clock. `malum_load_threads`: `8`. `malum_load_plan` with `malum_cpu`: `1` one cluster after the other at its top for 60 s, `2` up until something says no further, `3` up for the whole time, `4` all three in one run of about eleven minutes. |
 | `malum_safety_c`, `malum_safety_mv` | `105`, `3450` | The chip's limit in C (70 to 110) and the battery's in mV (3350 to 3800). At 112 C the power is cut at once, without an orderly stop: two readings in a row, 100 ms apart. Also if the chip was over its limit, or its cores cannot be slowed down, and there has been no reading for a second. |

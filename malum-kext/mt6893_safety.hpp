@@ -24,6 +24,7 @@ struct Reading {
     bool fast = false;      /* read with the clocks up: every 100 ms, and the fan is at full speed */
     int32_t min_mc = kNoReading; /* the coolest of cpu_mc, if all are there */
     bool battery_ok = false;     /* mv and ma are both known; otherwise either may be 0 */
+    int32_t charge_uah = 0;      /* into the battery since the start, negative: out of it */
 };
 Reading last_reading() noexcept;
 
