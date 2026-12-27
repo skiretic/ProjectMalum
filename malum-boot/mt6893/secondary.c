@@ -75,6 +75,13 @@ HIDDEN void core_main(uint32_t core, uint64_t sctlr) {
     r[CR_STAGE] = CORE_ARRIVED;
     describe_core(r);
     r[CR_SCTLR] = sctlr;
+    r[CR_OFFSET] = COUNTERS_UNREAD;
+    __asm__ volatile("dsb sy");
+    r[CR_OFFSET] = (uint64_t)counter_offset();
+    if (!same_time((int64_t)r[CR_OFFSET], (int64_t)CORE_RECORD(CORES_PA, head[CH_BOOT])[CR_OFFSET], r[CR_FREQ])) {
+        r[CR_STAGE] = CORE_REFUSED;                     /* the kernel panics after a second: this core did not come */
+        for (;;) __asm__ volatile("dsb sy\n wfi");
+    }
     if (head[CH_GICR_PA]) {                             /* Linux's private interrupts: off, and forgotten */
         volatile uint32_t *const sgi = (volatile uint32_t *)(head[CH_GICR_PA] + core * 0x20000UL + 0x10000UL);
         r[CR_GIC] = (uint64_t)sgi[0x100 / 4] << 32 | sgi[0x200 / 4];

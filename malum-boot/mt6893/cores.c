@@ -66,6 +66,9 @@ void set_up_cores(uint64_t fdt, const struct cores_config *c, uint64_t freq) {
     head[CH_BOOT] = boot;
     volatile uint64_t *const r = CORE_RECORD(CORES_PA, boot);
     describe_core(r);
+    r[CR_OFFSET] = COUNTERS_UNREAD;
+    r[CR_OFFSET] = (uint64_t)counter_offset();
+    puts_("[loader] CNTPCT - CNTVCT: "); hex(r[CR_OFFSET]); puts_(" ticks\n");
     r[CR_KHZ] = measure_khz(freq);
     puts_("[loader] this core runs at "); hex(r[CR_KHZ]); puts_(" kHz\n");
     if (c->sram) {
