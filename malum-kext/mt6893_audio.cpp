@@ -90,10 +90,24 @@ struct engine {
     uint64_t frames = 0u;
 };
 
-engine g_engines[2] = {
-    {.name = "Speakers", .channels = 2u, .terminal = 0x0301u, .input = false},
-    {.name = "Microphone", .channels = 1u, .terminal = 0x0201u, .input = true},
+/* On the heap, for the kext's static data has little room. Never given back. */
+struct engines {
+    engine *first = nullptr;
+    engine *begin() const noexcept { return first; }
+    engine *end() const noexcept { return first ? first + 2 : nullptr; }
+    bool make(bool headphones) noexcept {
+        auto *made = static_cast<engine *>(kpi_IOMallocData(2u * sizeof(engine)));
+        if (!made) return false;
+        made[0] = {.name = headphones ? "Headphones" : "Speakers",
+                   .channels = 2u,
+                   .terminal = headphones ? 0x0302u : 0x0301u,
+                   .input = false};
+        made[1] = {.name = "Microphone", .channels = 1u, .terminal = 0x0201u, .input = true};
+        first = made;
+        return true;
+    }
 };
+engines g_engines = {};
 void *g_device = nullptr;
 uint32_t g_cap = 0u;
 bool g_real = false; /* malum_audio=1 */
@@ -696,10 +710,7 @@ bool register_service() noexcept {
     uint32_t number = 0u;
     if (kpi_PE_parse_boot_argn("malum_audio_test", &number, sizeof(number)) && number != 0u)
         return test::start(number, g_real, g_cap);
-    if (g_real && hw::headphones_only()) {
-        g_engines[0].name = "Headphones";
-        g_engines[0].terminal = 0x0302u;
-    }
+    if (!g_engines.make(g_real && hw::headphones_only())) return false;
     IOService *resources = kpi_IOService_getResourceService();
     if (!resources || !make_classes()) {
         klog("[MT6893-AUDIO] IOAudioFamily does not fit\n");
