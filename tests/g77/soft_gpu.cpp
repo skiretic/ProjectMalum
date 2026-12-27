@@ -897,7 +897,7 @@ void SoftGpu::fragment_job(u64 job, u32 *status) {
         todo = lists[list];
         lists.erase(list);
     } else {
-        CHECK(!(f[0] & 7) && (f[0] >> 3 & 7) < 2, "tiles are loaded for primitives, and there are none");
+        CHECK((f[0] & 7) < 2 && (f[0] >> 3 & 7) < 2, "tiles are loaded for primitives, and there are none");
     }
 
     strips(ty0, ty1, status, [&](u32 ty0, u32 ty1, u32 *status) {
@@ -911,7 +911,7 @@ void SoftGpu::fragment_job(u64 job, u32 *status) {
     FragmentStage load(*this);
     nx_env load_env = {};
     const unsigned pre = f[0] & 7;
-    CHECK(pre == 0 || pre == 2);
+    CHECK(pre <= 2);
     if (pre) {
         u32 d[32];
         CHECK(addr(f, 6) % 128 == 0);
@@ -1037,10 +1037,10 @@ void SoftGpu::fragment_job(u64 job, u32 *status) {
                 }
         }
     }
-    if (pre_depth == 1)
+    if (pre == 1 || pre_depth == 1) // in every tile. The hardware may count those as drawn on and store them: so does this
         for (u32 ty = ty0; ty <= ty1; ty++)
             for (u32 tx = tx0; tx <= tx1; tx++)
-                if (!touched[ty * tw + tx]) load_tile(tx, ty, false, true);
+                if (!touched[ty * tw + tx]) load_tile(tx, ty, pre == 1, pre_depth == 1), touched[ty * tw + tx] = 1;
     });
     if (*status != 1) return;
 
