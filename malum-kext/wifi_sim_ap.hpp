@@ -62,8 +62,6 @@ unsigned beacon_elements(const Network &network, bool show_name, uint8_t *out) n
 ByteView rsn_element(Security security) noexcept;
 ByteView rsnx_element(Security security) noexcept;
 ByteView text(const char *string) noexcept;
-// The WPA2 key of a passphrase (PBKDF2, 4096 rounds).
-void passphrase_key(ByteView password, ByteView ssid, uint8_t out[32]) noexcept;
 // RFC 3394. `out` gets bytes + 8.
 void aes_key_wrap(const uint8_t kek[16], const uint8_t *plain, size_t bytes, uint8_t *out) noexcept;
 

@@ -538,6 +538,28 @@ void service_join(NativeStation &station, RadioLink::Station &prev_state) noexce
     kpi_IOLockUnlock(endpoint.lock);
     if (!pending) return;
 
+    // macOS 27.3.1 hands over the password of a WPA2 network as it does for WPA3, and leaves the key to us.
+    WclJoinRequest wanted{};
+    if (pmk_len && (pmk_pass || sae_password) &&
+        read_wcl_join_request({request, sizeof(request)}, wanted) == JoinRequestResult::Valid &&
+        wanted.authentication == PersonalAuthentication::Wpa2Psk) {
+        uint8_t key[32];
+        if (wpa2_key({pmk, pmk_len}, wanted.ssid, key)) {
+            mem_copy(pmk, key, sizeof(key));
+            pmk_len = sizeof(key);
+            pmk_pass = sae_password = false;
+            kpi_IOLockLock(endpoint.lock);
+            if (!endpoint.join_pending) { // For roaming.
+                erase_secret(endpoint.cached_pmk, sizeof(endpoint.cached_pmk));
+                mem_copy(endpoint.cached_pmk, key, sizeof(key));
+                endpoint.cached_pmk_len = sizeof(key);
+                endpoint.cached_pmk_passphrase = endpoint.cached_sae_password = false;
+            }
+            kpi_IOLockUnlock(endpoint.lock);
+        }
+        erase_secret(key, sizeof(key));
+    }
+
     station.roam_pending = false;
     forget_handshake(station);
     if (was_up) {
