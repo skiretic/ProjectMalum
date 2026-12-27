@@ -18,6 +18,7 @@
  *   class Hw::Amplifier(Hw &, address): bool read(reg, uint8_t &), write(reg, value); holds the bus while it lives
  *   uint32_t word_mode();            kDl1WordTop or kDl1Word32
  *   jack::Mode jack_mode();
+ *   bool ending();                   the machine stops and waits for this
  *   void say(const char *, uint32_t reg, uint32_t value);
  *   void say_jack(...);              mt6893_audio_jack.hpp
  *   void wait_us(uint32_t);  void say(const char *) */

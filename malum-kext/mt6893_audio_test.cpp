@@ -118,6 +118,7 @@ struct SimulatedJack {
         return at != nullptr;
     }
     jack::Mode jack_mode() noexcept { return jack::Mode::Test; }
+    bool ending() noexcept { return false; }
     void wait_us(uint32_t us) noexcept { kpi_IOSleep((us + 999u) / 1000u); }
     void say(const char *what) noexcept { klog("AUDIO TEST: %s\n", what); }
     void say(const char *what, uint32_t reg, uint32_t value) noexcept {

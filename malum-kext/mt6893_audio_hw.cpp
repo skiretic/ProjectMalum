@@ -58,6 +58,7 @@ struct Kernel {
     const uint8_t *tuning() noexcept { return have_tuning ? settings : nullptr; }
     uint32_t word_mode() noexcept { return word; }
     jack::Mode jack_mode() noexcept { return jack; }
+    bool ending() const noexcept;
     void wait_us(uint32_t us) noexcept {
         if (us >= 500u)
             kpi_IOSleep((us + 999u) / 1000u);
@@ -93,6 +94,9 @@ constinit Capture<Kernel> g_capture(g_kernel, g_front);
 uint32_t g_taken = 0u;
 bool g_open = false, g_microphone = false,
      g_ended = false; /* the last atomic: no start after the halt has begun */
+bool Kernel::ending() const noexcept {
+    return __atomic_load_n(&g_ended, __ATOMIC_ACQUIRE);
+}
 struct Ring {
     uint64_t phys = 0u; /* atomic, 0: not running */
     uint32_t bytes = 0u;

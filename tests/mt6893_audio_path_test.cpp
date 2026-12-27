@@ -6,6 +6,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <map>
+#include <functional>
 #include <string>
 #include <vector>
 
@@ -290,6 +291,8 @@ struct Model {
     const uint8_t *tuning() { return tuned ? settings.data() : nullptr; }
     uint32_t word_mode() { return kDl1WordTop; }
     jack::Mode jack_mode() { return mode; }
+    std::function<bool()> ends = [] { return false; };
+    bool ending() { return ends(); }
     void wait_us(uint32_t us) { now += us; }
     void say(const char *what) { log += std::string(what) + "\n"; }
     void say(const char *what, uint32_t reg, uint32_t value) {
@@ -780,6 +783,26 @@ static void old_answers() {
         m.jack.plug(false);
         CHECK(path.start(kRing, kRingBytes) && !path.speaking() && speaking(m, path, 200) > 100u);
     }
+    /* The machine stops before or in the middle of a repair, which ends at its next look: nothing half acknowledged. */
+    uint32_t cut_short = 0u;
+    for (uint32_t after = 0u; after < 60u; ++after) {
+        Model m;
+        m.jack = SimChip(false, SimChip::Kind::Stuck);
+        Player path(m);
+        CHECK(path.open() && path.start(kRing, kRingBytes) && speaking(m, path, 100) > 50u);
+        m.jack.plug(true);
+        m.jack.plug(false);
+        uint32_t asked = 0u, writes = 0u;
+        m.ends = [&] {
+            if (asked++ == after) writes = m.jack_writes;
+            return asked > after;
+        };
+        CHECK(speaking(m, path, 300) == 0u);
+        if (asked <= after) continue;
+        cut_short += writes != 0u;
+        CHECK(m.jack_writes == writes && (m.codec[0x26AC] & 0x0500u) == 0u);
+    }
+    CHECK(cut_short > 10u);
     /* The power chip fails at any point of a repair: the speakers stay off or come later, and the headphones play. */
     for (uint32_t at = 0; at < 200; ++at) {
         Model m;
