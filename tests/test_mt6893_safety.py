@@ -187,7 +187,8 @@ class TestSharedNumbers(unittest.TestCase):
 
     def test_addresses(self) -> None:
         pack, proto, safety = BOOT / "pack.py", KEXT / "mt6893_safety_proto.hpp", KEXT / "mt6893_safety.cpp"
-        rtc = self.number(pack, r"RTC_PA, RTC_SIZE = (\w+)")
+        self.assertIn('RTC_PA, RTC_SIZE = RAM["RAM_LOW"], 0x4000', pack.read_text())
+        rtc = self.number(BOOT / "ram.h", r"#define RAM_LOW (0x[0-9a-f]+)")
         offset = self.number(BOOT / "loader.c", r"RTC_PA \+ (0x\w+);")
         self.assertEqual(rtc + offset, self.number(proto, r"kHandoverPhys = (\w+);"))
         self.assertEqual(self.number(pack, r"LOG_PA, LOG_SIZE = (\w+)"), self.number(safety, r"kLogPhys = (\w+);"))

@@ -13,6 +13,7 @@ kernel itself:
   - Of the private interrupts only the timer's is enabled.
   - The console goes to the screen as well as to RAM, if boot_args describe a screen.
   - Where boot_args describe the landscape picture in RAM, screen.c copies it to the panel.
+  - The kernel's memory may have holes, where the firmware lives (ram.h, ram.c).
   - The thread switch restarts the hardware watchdog, until the run limit that loader.c set.
 """
 from __future__ import annotations
@@ -28,7 +29,7 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parents[1] / "malum-xlate"))
-from inject_el1_shim import CACHE_VA, PL011_BASE_VA, PL011_UART_HOOKS, SHIM_VA, branch_target, enc_b, enc_bl, off
+from inject_el1_shim import CACHE_SLOT, CACHE_VA, PL011_BASE_VA, PL011_UART_HOOKS, SHIM_VA, branch_target, enc_b, enc_bl, off
 
 CAVE_VA, CAVE_MAX = 0xFFFFFE0008D9B000, 0x10000  # build_malum_kext.py's add-on slot, empty as built
 EXEC_TEXT = (0xFFFFFE0007FB4000, 0xFFFFFE000A8AC000)  # __TEXT_EXEC of all
@@ -111,6 +112,23 @@ SCREEN_WORDS = (
     (0xFFFFFE000A0AFC40, 0xAA1603E0, 0x2A0003E8),  # mov x0, x22 -> mov w8, w0
     (0xFFFFFE000A0AFC44, 0xB94C6AA8, 0xAA1603E0),  # ldr w8, [x21, #bottom] -> mov x0, x22
 )
+# For ram.c, from arm_vm_init.c and vm_resident.c.
+RAM_SYMBOLS = {
+    "gVirtBase": 0xFFFFFE0007975B50, "gPhysBase": 0xFFFFFE0007979858, "vm_pages": 0xFFFFFE00078B0A30,
+    "vm_pages_first_pnum": 0xFFFFFE00078B0A24, "arm_vm_page_granular_prot": 0xFFFFFE000A0DA7D8,
+    "vm_page_release_startup": 0xFFFFFE000A078664, "vm_first_phys": 0xFFFFFE000793C150, "pp_attr_table": 0xFFFFFE00078B09F8,
+}
+RAM_CALLS = (  # site, what it calls now, what it calls then
+    (0xFFFFFE000A0DDA8C, "arm_vm_page_granular_prot", "ram_map"),  # arm_vm_physmap_slide
+    (0xFFFFFE000A07822C, "vm_page_release_startup", "ram_release"),  # pmap_startup, the first page
+    (0xFFFFFE000A0784B0, "vm_page_release_startup", "ram_release"),  # and all others
+)
+# a76_cache.S begins its cleaning by physical address with cbz x14, its only one. ram_clean goes before it.
+CBZ_X14, CBZ_X14_MASK = 0xB400000E, 0xFF00001F
+# --strict: DC CVAC, CVAU, CIVAC of [x0] -> ldr xzr, [x0]
+CLEANS, LOAD_XZR = (0xD50B7A20, 0xD50B7B20, 0xD50B7E20), 0xF940001F
+# _start: ldr x24, [x20, #24], the size of the memory in boot_args -> [x20, #BA_EARLY_MAP]
+EARLY_MAP_LOAD = (0xFFFFFE0009F0C094, 0xF9400E98, 0xF9400298 | 0xF00 // 8 << 10)
 # No data, no FP registers and nothing that needs relocation: only .text is taken.
 CFLAGS = ("-Os", "-Wall", "-Wextra", "-Werror", "-ffreestanding", "-fno-pic", "-mcpu=cortex-a55", "-mgeneral-regs-only",
           "-mstrict-align", "-ffixed-x18", "-fno-stack-protector", "-fno-builtin", "-fno-tree-loop-distribute-patterns",
@@ -121,7 +139,7 @@ UART_NAMES = {"malum_dw8250_rd0": "ramlog_rd0", "malum_dw8250_rr0": "ramlog_rr0"
               "malum_dw8250_tr0": "ramlog_tr0", "malum_dw8250_init": "ramlog_init"}
 
 
-def build_cave(symbols: dict[str, int] | None = None, wrap: bool = False) -> tuple[bytes, dict[str, int]]:
+def build_cave(clean_rest: int = CACHE_VA, symbols: dict[str, int] | None = None, wrap: bool = False) -> tuple[bytes, dict[str, int]]:
     """Link cave.S, and trace.S when the symbols it branches back to are given."""
     prefix = os.environ.get("CROSS_COMPILE", "aarch64-linux-gnu-")
     with tempfile.TemporaryDirectory() as td:
@@ -134,9 +152,10 @@ def build_cave(symbols: dict[str, int] | None = None, wrap: bool = False) -> tup
                         f"-Wl,--defsym=vcputc_options={VCPUTC_VA:#x}", "-Wl,-e,el1_hvc",
                         f"-Wl,--defsym=proc_selfpid={PROC_SELFPID_VA:#x}",
                         f"-Wl,--defsym=proc_selfname={PROC_SELFNAME_VA:#x}",
-                        *[f"-Wl,--defsym={k}={v:#x}" for k, v in (SMP_SYMBOLS | SCREEN_SYMBOLS).items()],
+                        *[f"-Wl,--defsym={k}={v:#x}" for k, v in (SMP_SYMBOLS | SCREEN_SYMBOLS | RAM_SYMBOLS
+                                                                 | {"a76_clean_rest": clean_rest}).items()],
                         f"-Wa,--defsym,TRACE_WRAP={int(wrap)}",
-                        *[str(HERE / name) for name in ("cave.S", "message.c", "secondary.c", "screen.c", "rotate.c")],
+                        *[str(HERE / name) for name in ("cave.S", "message.c", "secondary.c", "screen.c", "rotate.c", "ram.c")],
                         *([str(HERE / "trace.S")] if symbols else []),
                         *[f"-Wl,--defsym={k}={v:#x}" for k, v in (symbols or {}).items()], "-o", str(elf)], check=True)
         sections = subprocess.run([prefix + "readelf", "-SW", str(elf)], check=True, capture_output=True, text=True).stdout
@@ -167,11 +186,16 @@ def trace_symbols(kc: bytearray) -> dict[str, int]:
 
 
 def patch(kc: bytearray, trace: bool = False, trace_calls: Sequence[tuple[int, int]] = (),
-          trace_last: bool = False, trace_entries: Sequence[int] = (), repeat_tlbi: bool = False) -> dict[str, int]:
+          trace_last: bool = False, trace_entries: Sequence[int] = (), repeat_tlbi: bool = False,
+          strict: bool = False) -> dict[str, int]:
     for va in (PROC_SELFPID_VA, PROC_SELFNAME_VA):
         if struct.unpack_from("<I", kc, off(va))[0] != PACIBSP:
             raise RuntimeError(f"unexpected instruction at {va:#x}")
-    cave, syms = build_cave(trace_symbols(kc) if trace else None, trace_last or bool(trace_calls or trace_entries))
+    slot = struct.unpack_from(f"<{CACHE_SLOT // 4}I", kc, off(CACHE_VA))
+    cleaning = [CACHE_VA + i * 4 for i, w in enumerate(slot) if w & CBZ_X14_MASK == CBZ_X14]
+    if len(cleaning) != 1:
+        raise RuntimeError("a76_cache.S is not the one that ram_clean expects")
+    cave, syms = build_cave(cleaning[0] + 4, trace_symbols(kc) if trace else None, trace_last or bool(trace_calls or trace_entries))
     if any(kc[off(CAVE_VA):off(CAVE_VA) + CAVE_MAX]) and kc[off(CAVE_VA):off(CAVE_VA) + 4] == cave[:4]:
         raise RuntimeError("this kernelcache already has the EL1-only patches")
     if any(kc[off(CORE_DATA_VA):off(CORE_DATA_VA) + CORE_DATA_SIZE]):
@@ -243,6 +267,15 @@ def patch(kc: bytearray, trace: bool = False, trace_calls: Sequence[tuple[int, i
         if struct.unpack_from("<I", kc, off(va))[0] != expected:
             raise RuntimeError(f"unexpected instruction in the video console at {va:#x}")
         struct.pack_into("<I", kc, off(va), new)
+    for va, old, new in RAM_CALLS:
+        if struct.unpack_from("<I", kc, off(va))[0] != enc_bl(va, RAM_SYMBOLS[old]):
+            raise RuntimeError(f"unexpected instruction in the memory set-up at {va:#x}")
+        struct.pack_into("<I", kc, off(va), enc_bl(va, syms[new]))
+    struct.pack_into("<I", kc, off(cleaning[0]), enc_b(cleaning[0], syms["ram_clean"]))
+    va, expected, new = EARLY_MAP_LOAD
+    if struct.unpack_from("<I", kc, off(va))[0] != expected:
+        raise RuntimeError(f"unexpected instruction in the kernel's start at {va:#x}")
+    struct.pack_into("<I", kc, off(va), new)
     if trace:
         for va, _expected, stub, _back in TRACE_SITES:
             struct.pack_into("<I", kc, off(va), enc_b(va, syms[stub]))
@@ -274,6 +307,12 @@ def patch(kc: bytearray, trace: bool = False, trace_calls: Sequence[tuple[int, i
     if len(code) > CAVE_MAX:
         raise RuntimeError(f"EL1-only code is {len(code):#x} bytes, max {CAVE_MAX:#x}")
     kc[off(CAVE_VA):off(CAVE_VA) + len(code)] = code
+    if strict:
+        words = struct.unpack_from(f"<{len(kc) // 4}I", kc, 0)
+        sites = [(i * 4, w & 31) for i, w in enumerate(words) if w & ~31 in CLEANS]
+        for at, register in sites:
+            struct.pack_into("<I", kc, at, LOAD_XZR | register << 5)
+        counts["strict"] = len(sites)
     return counts
 
 
@@ -289,11 +328,13 @@ def main() -> None:
     ap.add_argument("--trace-last", action="store_true", help="with --trace: keep the last records, not the first")
     ap.add_argument("--repeat-tlbi", action="store_true",
                     help="for the Cortex-A78 cores: do every broadcast TLB invalidation twice (Arm erratum 4193791)")
+    ap.add_argument("--strict", action="store_true",
+                    help="for QEMU only, whose cache maintenance never faults: load from each address instead of cleaning it")
     a = ap.parse_args()
     if (a.trace_calls or a.trace_entry or a.trace_last) and not a.trace:
         ap.error("--trace-calls, --trace-entry and --trace-last need --trace")
     kc = bytearray(a.kc_in.read_bytes())
-    counts = patch(kc, a.trace, a.trace_calls, a.trace_last, a.trace_entry, a.repeat_tlbi)
+    counts = patch(kc, a.trace, a.trace_calls, a.trace_last, a.trace_entry, a.repeat_tlbi, a.strict)
     a.kc_out.write_bytes(kc)
     print(f"[EL1-ONLY] {counts['hvc']} + {counts['shim hvc']} HVC and {counts['sysreg']} register sites -> {a.kc_out}")
 

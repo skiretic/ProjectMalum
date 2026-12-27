@@ -45,7 +45,11 @@ class TestPlace(unittest.TestCase):
         self.assertGreaterEqual(c["PICTURE_PITCH"], c["PICTURE_WIDTH"] * 4)
         self.assertEqual((c["PANEL_PITCH"] % 16, c["PICTURE_PITCH"] % 16), (0, 0))  # XNU's and rotate.c's stores
 
+    def tearDown(self) -> None:
+        pack.use_layout("all")
+
     def test_apart_from_everything_else(self) -> None:
+        pack.use_layout("small")  # the one for a large RAM disk
         for rd_size in (0, 1, 0x4000, 0x16E00000, 0x16E00000 - 1, 0x16E00000 - pack.PICTURE_SIZE):
             picture, top = pack.place_picture(rd_size)
             self.assertEqual((picture % 0x4000, top % 0x400000), (0, 0))
