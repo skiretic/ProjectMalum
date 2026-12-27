@@ -445,6 +445,9 @@ void kpi_bzero(void *dst, size_t len);
 malum::IOSurface *kpi_IOSurfaceRoot_lookupSurface(malum::IOSurfaceRoot *root, uint32_t surfaceID,
                                                   malum::task_t task);
 malum::IOMemoryDescriptor *kpi_IOSurface_getMemoryDescriptor(const malum::IOSurface *surf);
+/* IOSurfaceIsInUse() is true in every process while the count is not 0. */
+void kpi_IOSurface_increment_use_count(malum::IOSurface *surf);
+void kpi_IOSurface_decrement_use_count(malum::IOSurface *surf);
 uint32_t kpi_IOSurface_getWidth(const malum::IOSurface *surf);
 uint32_t kpi_IOSurface_getHeight(const malum::IOSurface *surf);
 uint32_t kpi_IOSurface_getBytesPerRow(const malum::IOSurface *surf);

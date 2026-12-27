@@ -68,12 +68,18 @@ bool Session::read(uint16_t reg, uint16_t &value) noexcept {
 }
 
 bool Session::update(uint16_t reg, uint16_t mask, uint16_t value) noexcept {
-    if (!write_allowed(reg, mask)) {
-        klog("[MT6893-PMIC] BUG: write to %#x, bits %#x, not sent\n", reg, mask);
+    return change(nullptr, reg, mask, value);
+}
+bool Session::update_from(uint16_t expected, uint16_t reg, uint16_t mask, uint16_t value) noexcept {
+    return change(&expected, reg, mask, value);
+}
+bool Session::change(const uint16_t *expected, uint16_t reg, uint16_t mask, uint16_t value) noexcept {
+    if (!write_allowed(reg, mask, value)) {
+        klog("[MT6893-PMIC] BUG: write to %#x, bits %#x = %#x, not sent\n", reg, mask, value);
         return false;
     }
     uint16_t now = 0u;
-    if (!read(reg, now) || !wait_idle()) return false;
+    if (!read(reg, now) || (expected && now != *expected) || !wait_idle()) return false;
     g_wrap.wr32(kWriteData, (now & ~static_cast<uint32_t>(mask)) | (value & mask));
     g_wrap.wr32(kCommand, kWriteCommand | reg);
     return wait_idle();

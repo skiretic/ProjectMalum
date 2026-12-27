@@ -68,6 +68,7 @@ std::map<uint32_t, uint8_t> g_chip; /* bus << 16 | address << 8 | register */
 uint64_t g_now_us, g_end_us;
 std::string g_log, g_args, g_node;
 std::function<void()> g_every; /* before each look */
+std::function<void()> g_nap;   /* while one thread waits for the other in stop_devices() */
 int32_t g_soc_mc, g_board_raw, g_mv;
 int16_t g_current;
 uint32_t g_peak; /* fastest that the fan ran */
@@ -139,7 +140,9 @@ void pmic_command(uint32_t command) {
     if (command & (1u << 29)) {
         ++g_pmic_writes;
         const auto v = static_cast<uint16_t>(reg(kWrap + 0xC84u));
-        CHECK((r == 0x0D0Au && ((v ^ g_pmic[r]) & ~0x0009u) == 0u) || (r == 0x1108u && v <= 1u));
+        CHECK((r == 0x0D0Au && ((v ^ g_pmic[r]) & ~0x0009u) == 0u) || (r == 0x1108u && v <= 1u) ||
+              (r == 0x1B48u && v == ((g_pmic[r] & ~0x7Fu) | 0x28u)) || (r == 0x1F08u && v == (g_pmic[r] | 1u)) ||
+              (r == 0x1BEAu && v == 0x60u) || (r == 0x1F98u && v == ((g_pmic[r] & ~0x0F00u) | 0x0D00u)));
         g_pmic[r] = v;
         if (r == 0x0D0Au) g_pmic[r] = static_cast<uint16_t>((v & 0x7FFFu) | ((v & 1u) << 15));
         if (r == 0x1108u && v == 1u)
@@ -249,7 +252,7 @@ void reset(const std::string &args = "") {
     g_noise = g_pmic_writes = g_wait_value = g_i2c_writes = g_halts = g_reboots = 0u;
     g_reboot_hangs = false;
     g_idle_storage = true;
-    g_every = nullptr;
+    g_every = g_nap = nullptr;
     g_thread = nullptr;
     g_node = "/arm-io/mt6893-safety";
     g_args = args;
@@ -260,6 +263,7 @@ void reset(const std::string &args = "") {
     mt6893_pmic::g_taken = 0u;
     mt6893_shutdown::g_deadline_us = 0u;
     mt6893_shutdown::g_asked = mt6893_shutdown::g_stopping = mt6893_shutdown::g_stopped = false;
+    mt6893_shutdown::g_step_us = 0u;
 }
 
 /* Start the driver and let its thread run for so long. True: it ended by cutting the power. */
@@ -283,6 +287,11 @@ bool quiesce(uint32_t) noexcept {
     return model::g_idle_storage;
 }
 } // namespace malum::mt6893_msdc
+namespace malum::mt6893_ufs {
+bool quiesce(uint32_t) noexcept {
+    return model::g_idle_storage;
+}
+} // namespace malum::mt6893_ufs
 namespace malum::mt6893_usb {
 bool quiesce() noexcept {
     return true;
@@ -313,6 +322,7 @@ void kpi_IODelay(unsigned us) {
 }
 void kpi_IOSleep(unsigned ms) {
     model::g_now_us += ms * 1000u;
+    if (ms == 10u && model::g_nap) model::g_nap();
     if (ms != 250u && ms != 1000u) return;
     if (model::g_every) model::g_every();
     if (model::g_now_us >= model::g_end_us) std::longjmp(model::g_out, 1);
@@ -497,7 +507,7 @@ static void faults() {
             model::g_reboot_hangs = hangs;
             const uint64_t start = model::g_now_us;
             CHECK(model::run(c.within_s + (hangs ? 62u : 0u)));
-            CHECK(logged(c.log) && logged("microSD idle, USB stopped, amplifiers off"));
+            CHECK(logged(c.log) && logged("microSD idle, UFS idle, USB stopped, amplifiers off"));
             CHECK(model::duty() == 255u && model::g_halts == 1u && model::g_reboots == (hangs ? 0u : 1u));
             if (hangs) CHECK(logged("cutting the power") && model::g_now_us - start > 14000000u);
         }
@@ -520,7 +530,29 @@ static void faults() {
     model::reset();
     model::g_idle_storage = false;
     model::g_mv = 3200;
-    CHECK(model::run(20u) && logged("microSD NOT IDLE"));
+    CHECK(model::run(20u) && logged("microSD NOT IDLE, UFS NOT IDLE"));
+}
+
+/* The deadline passes while the orderly stop is still stopping the devices. */
+static void two_stops() {
+    const auto wait_s = [](uint32_t step_s, uint32_t steps) { /* steps of so long, then done; no more steps: hangs */
+        model::reset();
+        const uint64_t start = model::g_now_us;
+        mt6893_shutdown::g_stopping = true;
+        mt6893_shutdown::g_step_us = start - 3000000u; /* the first one has been running for a while */
+        model::g_nap = [=] {
+            const uint64_t n = (model::g_now_us - start) / 1000000u / step_s;
+            if (n > steps) mt6893_shutdown::g_stopped = true;
+            else if (n != 0u && model::g_now_us - start < (n * step_s + 1u) * 1000000u)
+                mt6893_shutdown::g_step_us = start + n * step_s * 1000000u;
+        };
+        mt6893_shutdown::stop_devices();
+        return static_cast<uint32_t>((model::g_now_us - start) / 1000000u);
+    };
+    CHECK(wait_s(4u, 2u) == 12u && mt6893_shutdown::g_stopped); /* longer than any single step may take */
+    CHECK(wait_s(1u, 3u) == 4u && mt6893_shutdown::g_stopped);
+    CHECK(wait_s(60u, 1u) == 8u && !mt6893_shutdown::g_stopped && logged("stopping the devices hangs"));
+    CHECK(wait_s(4u, 100u) == 20u && !mt6893_shutdown::g_stopped);
 }
 
 static void amplifiers() {
@@ -588,13 +620,47 @@ static void arguments() {
     CHECK(model::log64(RL_LAST) == 0u);
 }
 
+/* The supply of the GPU's memories (mt6893_gpu_power.hpp): only on top of the value that the driver checked. */
+void gpu_supply() {
+    model::reset();
+    model::g_pmic[0x1B48u] = 0x0A18u;
+    model::g_pmic[0x1F08u] = 0x0A00u;
+    const uint32_t before = model::g_pmic_writes;
+    {
+        malum::mt6893_pmic::Session pmic;
+        CHECK(!pmic.update_from(0x0A28u, 0x1B48u, 0x7Fu, 0x28u)); /* reads as something else */
+        CHECK(!pmic.update_from(0x0A18u, 0x1B48u, 0x7Fu, 0x30u) && !pmic.update(0x1B48u, 0x7Fu, 0u));
+        CHECK(!pmic.update_from(0x0A00u, 0x1F08u, 1u, 0u) && !pmic.update_from(0x0A00u, 0x1F08u, 3u, 1u));
+        CHECK(model::g_pmic_writes == before);
+        CHECK(malum::mt6893_pmic::Session(3u).ready() == false); /* one at a time */
+        CHECK(pmic.update_from(0x0A18u, 0x1B48u, 0x7Fu, 0x28u) && pmic.update_from(0x0A00u, 0x1F08u, 1u, 1u));
+    }
+    CHECK(model::g_pmic[0x1B48u] == 0x0A28u && model::g_pmic[0x1F08u] == 0x0A01u);
+}
+
+/* The radios' supplies (mt6893_connsys_power.hpp): whole words only to the registers that set and clear bits. */
+void radio_supplies() {
+    model::reset();
+    model::g_pmic[0x1BEAu] = 0x8000u;
+    model::g_pmic[0x1F98u] = 0x0F05u;
+    const uint32_t before = model::g_pmic_writes;
+    malum::mt6893_pmic::Session pmic;
+    CHECK(!pmic.update(0x1BEAu, 0x60u, 0x60u) && !pmic.update(0x1BECu, 0x00FFu, 0x60u) && !pmic.update(0x18B4u, 0x7Fu, 0x35u));
+    CHECK(!pmic.update_from(0x0D05u, 0x1F98u, 0x0F00u, 0x0D00u) && model::g_pmic_writes == before);
+    CHECK(pmic.update(0x1BEAu, 0xFFFFu, 0x60u) && model::g_pmic[0x1BEAu] == 0x60u); /* the word that was sent */
+    CHECK(pmic.update_from(0x0F05u, 0x1F98u, 0x0F00u, 0x0D00u) && model::g_pmic[0x1F98u] == 0x0D05u);
+}
+
 int main() {
     healthy();
     quiet_start();
     calibration();
     faults();
+    two_stops();
     amplifiers();
     arguments();
+    gpu_supply();
+    radio_supplies();
     if (g_failures == 0) std::puts("mt6893 safety driver: ok");
     return g_failures != 0;
 }

@@ -51,7 +51,8 @@ if unknown:
 if len(raw) >= CORES_AT + CORES_SIZE and (struct.unpack_from("<Q", raw, CORES_AT)[0] ^ CORES_MAGIC).bit_count() <= 4:
     _, _, _, shift, mask, _, mhz, boot = struct.unpack_from("<8Q", raw, CORES_AT)
     print(f"--- cores: mask {mask:#x}, started by core {boot}, MHz limits {mhz & 0xFFFF},{mhz >> 16 & 0xFFFF},{mhz >> 32 & 0xFFFF}")
-    stages = ("never arrived", "arrived", "interrupts cleared", "clock looked at", "went on to the kernel")
+    stages = ("never arrived", "arrived", "interrupts cleared", "clock looked at", "went on to the kernel",
+              "REFUSED: its counter differs from the first core's")
     names = "midr mpidr revidr ctr clidr pfr0 pfr1 isar0 isar1 mmfr0 mmfr1 mmfr2".split()
     ids = {}
     for core in range(8):
@@ -71,8 +72,9 @@ if len(raw) >= CORES_AT + CORES_SIZE and (struct.unpack_from("<Q", raw, CORES_AT
         print(f"--- core {core}: {note}; EL{el}, {khz / 1000:.0f} MHz measured, timer {freq} Hz")
         if state := r[23]:
             print(f"---   clock firmware: row {state >> 8 & 0xFF}, wanted {state & 0xFF}, "
-                  f"cluster {('off', 'on', 'in an unknown state', '?')[state >> 16 & 3]}, {state >> 32} kHz")
-        print(f"---   {r[24]} thread switches")
+                  f"cluster {('off asked', 'on asked', 'mark unknown', 'settled')[state >> 16 & 3]}, {state >> 32} kHz")
+        offset = r[25] - (1 << 64) if r[25] >> 63 else r[25]
+        print(f"---   {r[24]} thread switches, CNTPCT - CNTVCT " + ("NOT READ" if r[25] == 1 << 63 else f"{offset} ticks"))
         if any(r[11:23]):
             ids[core] = dict(zip(names, r[11:23]))
     for name in names:

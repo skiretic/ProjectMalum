@@ -1,0 +1,149 @@
+// SPDX-License-Identifier: MIT
+#pragma once
+/* Cold start of the MT6893's UFS host: everything around the standard controller. Clocks, the M-PHY, the reference clock,
+ * and the resets of the device and the host. No kernel dependencies; tests/mt6893_ufs_driver.cpp runs it against a model.
+ * It has never run on the device.
+ *
+ * What stays as it is: the source of the UFS clock (the boot loader chose it), the supplies (always on), and the
+ * firmware's copy of the M-PHY's calibration. Linux had the firmware make this copy, and the PHY may be forced into its
+ * sleep now, so another copy would keep that state.
+ *
+ * Io: rd(block, offset), wr(block, offset, value), firmware(operation, a, b) (the call to TF-A, 0 is success), now_us(),
+ * pause(us), nap(ms), note(text, a, b). */
+
+#include "mt6893_ufs_host.hpp"
+#include "ufs_proto.hpp"
+
+namespace malum::mt6893_ufs {
+
+enum class Block : uint8_t { Ufs, Topckgen, Infracfg, Phy };
+
+inline constexpr uint64_t kPhyPhys = 0x11FA0000ULL;
+inline constexpr uint32_t kPhyBytes = 0xC000u;
+
+/* Writing a bit to one of these sets or clears it, so other drivers' bits are safe. */
+inline constexpr uint32_t kTopUfsMuxClear = 0xD8u, kInfraGatesClear = 0xA8u;
+struct Reset {
+    uint32_t assert_at, bit; /* released by the same bit, 4 bytes on */
+};
+inline constexpr Reset kResetHci = {0x130u, 1u << 15}, kResetUnipro = {0x140u, 1u << 7},
+                       kResetPhy = {0x140u, 1u << 9}, kResetCrypto = {0x150u, 1u << 21};
+
+inline constexpr uint32_t kRegControl = 0x140u, kControlEarlyClockGating = 1u << 7;
+inline constexpr uint32_t kRefClockWanted = 1u, kRefClockRunning = 2u;
+
+/* TF-A's SiP service for UFS */
+inline constexpr uint64_t kFirmwareUfs = 0xC2000276ULL;
+inline constexpr uint64_t kFwDeviceReset = 0x02u, /* the level of the device's reset pin, active low */
+    kFwRefClock = 0x08u,                          /* on or off, 0 before and 1 after */
+    kFwSram = 0x20u, kFwPhy = 0x100u, kFwPhyRestore = 1u;
+
+template <class Io> void firmware_call(Io &io, uint64_t operation, uint64_t a, uint64_t b = 0u) noexcept {
+    const uint64_t result = io.firmware(operation, a, b);
+    if (result != 0u) io.note("the firmware refused (operation, result)", operation, result);
+}
+
+template <class Io> bool start_clocks(Io &io) noexcept {
+    constexpr uint32_t gates = kInfraUfs | kInfraUnipro | kInfraMphy;
+    const uint32_t mux = io.rd(Block::Topckgen, kTopUfsMux), closed = io.rd(Block::Infracfg, kInfraGates);
+    if ((mux & kTopUfsGate) != 0u) io.wr(Block::Topckgen, kTopUfsMuxClear, kTopUfsGate);
+    if ((closed & gates) != 0u) io.wr(Block::Infracfg, kInfraGatesClear, closed & gates);
+    io.pause(10u);
+    return !clocks_off(io.rd(Block::Topckgen, kTopUfsMux), io.rd(Block::Infracfg, kInfraGates));
+}
+
+/* A block whose signals software can force. Back to the hardware's control: first the value that it will have, then the
+ * end of the force. In this order, since the supplies come before the isolation ends. */
+template <class Io> void wake_phy(Io &io) noexcept {
+    const auto release = [&](uint32_t at, uint32_t value, bool on, uint32_t force) {
+        const uint32_t v = io.rd(Block::Phy, at);
+        io.wr(Block::Phy, at, on ? v | value : v & ~value);
+        io.wr(Block::Phy, at, io.rd(Block::Phy, at) & ~force);
+    };
+    release(0x008Cu, 1u << 11, true, 1u << 10);  /* PLL power */
+    release(0x008Cu, 1u << 9, false, 1u << 8);   /* PLL isolation */
+    release(0xB044u, 1u << 18, true, 1u << 17);  /* clock recovery power */
+    release(0xB044u, 1u << 20, false, 1u << 19); /* and isolation */
+    release(0xA0ACu, 1u << 1, true, 1u << 0);    /* squelch detector */
+    io.pause(1u);
+    release(0xA09Cu, 0u, true, 1u << 18); /* the receiver's lines no longer floating */
+}
+
+template <class Io> bool start_ref_clock(Io &io) noexcept {
+    const auto running = [&] {
+        constexpr uint32_t both = kRefClockWanted | kRefClockRunning;
+        return (io.rd(Block::Ufs, kRegRefClock) & both) == both;
+    };
+    if (running()) return true;
+    firmware_call(io, kFwRefClock, 1u, 0u);
+    io.wr(Block::Ufs, kRegRefClock, kRefClockWanted);
+    const uint64_t start = io.now_us();
+    while (!running()) {
+        if (io.now_us() - start > 3000u) {
+            firmware_call(io, kFwRefClock, 0u, 1u);
+            io.note("the reference clock does not start", io.rd(Block::Ufs, kRegRefClock), 0u);
+            return false;
+        }
+        io.pause(10u);
+    }
+    io.pause(32u);
+    firmware_call(io, kFwRefClock, 1u, 1u);
+    return true;
+}
+
+/* From whatever Linux left to a host whose registers answer, with the controller off. */
+template <class Io> bool power_on(Io &io) noexcept {
+    if (!start_clocks(io)) return false;
+    firmware_call(io, kFwSram, 1u);
+    io.wr(Block::Ufs, ufs::kRegIe, 0u);
+    io.wr(Block::Ufs, ufs::kRegHce, 0u);
+    const uint64_t start = io.now_us();
+    while ((io.rd(Block::Ufs, ufs::kRegHce) & 1u) != 0u) {
+        if (io.now_us() - start > 100000u) return false;
+        io.pause(10u);
+    }
+    wake_phy(io);
+    return start_ref_clock(io);
+}
+
+/* The controller is off. Resets the device, which loses its write cache, and the host. */
+template <class Io> bool reset_all(Io &io) noexcept {
+    const auto assert_reset = [&](const Reset &r) { io.wr(Block::Infracfg, r.assert_at, r.bit); };
+    const auto release = [&](const Reset &r) { io.wr(Block::Infracfg, r.assert_at + 4u, r.bit); };
+    firmware_call(io, kFwDeviceReset, 0u);
+    io.pause(20u); /* it needs 1 us */
+    firmware_call(io, kFwDeviceReset, 1u);
+    io.nap(15u);
+    assert_reset(kResetHci);
+    assert_reset(kResetCrypto);
+    assert_reset(kResetUnipro);
+    assert_reset(kResetPhy);
+    io.pause(100u);
+    release(kResetUnipro);
+    release(kResetCrypto);
+    release(kResetHci);
+    release(kResetPhy);
+    firmware_call(io, kFwPhy, kFwPhyRestore);
+    wake_phy(io); /* in case the copy was made while the PHY was forced to sleep */
+    if (!start_ref_clock(io)) return false;
+    io.wr(Block::Ufs, ufs::kRegAhit, 0u);
+    /* Without it the host can hang while it is enabled. */
+    io.wr(Block::Ufs, kRegControl, io.rd(Block::Ufs, kRegControl) | kControlEarlyClockGating);
+    return true;
+}
+
+template <class Link> bool before_link(Link &link) noexcept {
+    uint32_t v = 0u;
+    return link.link_set(ufs::kMtkPowerDown, 0u) && link.link_set(ufs::kPaLocalTxLcc, 0u) &&
+           link.link_get(ufs::kMtkSavePower, v) &&
+           link.link_set(ufs::kMtkSavePower, v & ~(1u << 6)); /* no deep stall */
+}
+
+/* Clock gating inside the controller. The link also works without. */
+template <class Link> void after_link(Link &link) noexcept {
+    uint32_t v = 0u;
+    if (link.link_get(ufs::kMtkSavePower, v)) (void)link.link_set(ufs::kMtkSavePower, v | 0xDu);
+    if (link.link_get(ufs::kMtkDebugClock, v)) (void)link.link_set(ufs::kMtkDebugClock, v & ~(1u << 5));
+}
+
+} // namespace malum::mt6893_ufs

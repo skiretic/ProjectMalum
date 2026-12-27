@@ -25,7 +25,7 @@ MODES = {"debug": ["-O0", "-g", "-fsanitize=address,undefined", "-fno-sanitize-r
 
 
 class TestMt6893Kext(unittest.TestCase):
-    def run_cpp(self, name: str, *include: Path) -> None:
+    def run_cpp(self, name: str, *include: Path, args: tuple[str, ...] = ()) -> None:
         with tempfile.TemporaryDirectory() as td:
             root = ROOT
             if platform.machine() not in ("arm64", "aarch64"):  # malum_platform.hpp holds bare Arm barriers
@@ -38,7 +38,7 @@ class TestMt6893Kext(unittest.TestCase):
                 exe = Path(td) / mode
                 subprocess.run(["clang++", "-std=c++20", "-Wall", "-Wextra", "-Werror", *flags, f"-I{root / 'malum-kext'}",
                                 *[f"-I{i}" for i in include], str(root / "tests" / name), "-o", str(exe)], check=True)
-                subprocess.run([str(exe)], check=True)
+                subprocess.run([str(exe), *args], check=True)
 
     def test_encodings(self) -> None:
         self.run_cpp("mt6893_proto_test.cpp")
@@ -58,6 +58,26 @@ class TestMt6893Kext(unittest.TestCase):
     def test_usb_input_next_to_other_data(self) -> None:
         self.run_cpp("mt6893_usb_bounce_test.cpp")
 
+    def test_radio_against_model(self) -> None:
+        self.run_cpp("mt6893_connsys_test.cpp")
+        self.run_cpp("mt6893_radio_start_test.cpp")
+        self.run_cpp("mt6893_wifi_data_test.cpp")
+        self.run_cpp("mt6893_bluetooth_test.cpp")
+
+    def test_radio_files_reach_the_driver(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            for kind, name in enumerate(pack.RADIO_FILES, 1):
+                if name != "WIFI":
+                    (Path(td) / name).write_bytes(bytes([kind]) * kind * 5)
+            package = Path(td) / "package"
+            package.write_bytes(pack.radio_package(Path(td)))
+            self.run_cpp("mt6893_radio_start_test.cpp", args=("--package", str(package)))
+        with tempfile.TemporaryDirectory() as td, self.assertRaises(SystemExit):
+            pack.radio_package(Path(td))
+
+    def test_audio_limits(self) -> None:
+        self.run_cpp("mt6893_audio_test.cpp")
+
     def test_field_offsets_are_checked(self) -> None:
         nop, use = 0xD503201F, 0xF9403815
         ref = bytes(16) + struct.pack("<4I", nop, use, nop, use + 1)
@@ -65,6 +85,20 @@ class TestMt6893Kext(unittest.TestCase):
         mt.check_fields(ref, symbols, (("_f", use, "field"),))
         with self.assertRaisesRegex(RuntimeError, "_g has no field"):  # only the function before uses it
             mt.check_fields(ref, symbols, (("_g", use, "field"),))
+
+    def test_real_time_limits_are_found(self) -> None:
+        def load(reg: int, pages: int, offset: int) -> tuple[int, int]:
+            return (0x90000000 | (pages & 3) << 29 | (pages >> 2 & 0x7FFFF) << 5 | reg,
+                    0xB9400000 | offset >> 2 << 10 | reg << 5 | reg)
+
+        good = struct.pack("<4I", *load(10, 3, 0xB70), *load(11, -1, 0xB74)) + mt.RT_CHECK
+        ref = bytes(0x2000) + good
+        self.assertEqual(mt.find_rt_limits(ref), {"kpi_max_rt_quantum": mt.VIRT_BASE + 0x5B70,
+                                                  "kpi_min_rt_quantum": mt.VIRT_BASE + 0x1B74})
+        swapped = struct.pack("<4I", *load(11, 3, 0xB70), *load(10, -1, 0xB74)) + mt.RT_CHECK
+        for bad in (bytes(64), ref + good, bytes(0x2000) + swapped):
+            with self.assertRaises(RuntimeError):
+                mt.find_rt_limits(bad)
 
     def test_usb_json_must_fit_the_kernel(self) -> None:
         source = (KEXT / "mt6893_usb.cpp").read_text()
@@ -93,14 +127,20 @@ class TestMt6893Kext(unittest.TestCase):
             subprocess.run([sys.executable, str(KEXT / "gen_vma2_kpi.py"), "--out-dir", td, "--synthetic"], check=True)
             self.run_cpp("mt6893_sd_driver.cpp", Path(td))
             self.run_cpp("mt6893_touch_driver.cpp", Path(td))
+            self.run_cpp("mt6893_clock_identity_test.cpp", Path(td))
 
     def test_kext_builds_and_leaves_nothing_to_deploy(self) -> None:
         with tempfile.TemporaryDirectory() as td:
-            mt.main(["--compile-only", "--synthetic-kpi", "--build-dir", td])
-            self.assertEqual([p.name for p in Path(td).iterdir() if p.suffix in (".elf", ".bin")], [])
+            for option in ([], ["--sim-wifi"], ["--sim-bt"], ["--sim-wifi", "--sim-bt"], ["--wifi"], ["--wifi", "--bluetooth"]):
+                mt.main(["--compile-only", "--synthetic-kpi", "--build-dir", td, *option])
+                self.assertEqual([p.name for p in Path(td).iterdir() if p.suffix in (".elf", ".bin")], [])
 
     def test_kext_code_is_checked(self) -> None:
         nop = struct.pack("<I", 0xD503201F)
+        mt.check_instructions(struct.pack("<I", 0xD4000003), firmware_calls=True)  # smc #0, no other call
+        for insn in (0xD4000002, 0xD4000023):
+            with self.assertRaises(RuntimeError):
+                mt.check_instructions(struct.pack("<I", insn), firmware_calls=True)
         mt.check_instructions(nop * 4 + struct.pack("<I", 0xD53BE040))  # mrs x0, cntvct_el0
         for insn in (0xD4000002, 0xD4000003, 0xD5381100 | 0xB000, 0xD518F000):  # hvc, smc, CRn 11, CRn 15
             with self.assertRaises(RuntimeError):

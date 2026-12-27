@@ -204,6 +204,7 @@ class TestKextLayout(unittest.TestCase):
             "fan_pi5.cpp",
             "sysinfo_pi5.cpp",
             "bluetooth_cyw43455.cpp",
+            "bt_serial_port.cpp",
             "hdmi_audio_hw.cpp",
             "hdmi_audio_engine.cpp",
             "header_rp1.cpp",

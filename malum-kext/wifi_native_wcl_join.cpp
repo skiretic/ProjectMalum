@@ -1,6 +1,5 @@
 /* Ported from Pectin (github.com/Cosmo/pectin, 60541f9) by Cosmo; used with permission. */
 #include "wifi_native_wcl_join.hpp"
-#include "cyw43455_station.hpp"
 #include "wifi_native_wcl_scan.hpp"
 
 namespace malum::wifi_native::native {

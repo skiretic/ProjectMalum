@@ -34,6 +34,7 @@ from build_malum_kext import (
     KEXT_RX_VA,
     VIRT_BASE,
     check_kernelcache_room,
+    enc_b,
     enc_bl,
     generate_linker_script,
     hook_halt,
@@ -56,14 +57,53 @@ SOURCES = (
     ("mt6893_shutdown.cpp", "-Oz"),
     ("mt6893_sd_power.cpp", "-Oz"),
     ("mt6893_msdc.cpp", "-O2"),
+    ("mt6893_ufs.cpp", "-O2"),
+    ("mt6893_connsys.cpp", "-Oz"),
+    ("mt6893_audio.cpp", "-Oz"),
     ("mt6893_usb.cpp", "-Oz"),
     ("mt6893_usb_dma.cpp", "-O2"),
+    ("mt6893_display.cpp", "-O2"),
+    ("mt6893_display_check.cpp", "-Oz"),
+    ("mt6893_iomfb.cpp", "-Oz"),
+    ("mt6893_accel.cpp", "-Oz"),
+    ("mt6893_clock_identity.cpp", "-Oz"),
+    ("../malum-boot/mt6893/rotate.c", "-O2"),  # also in the kernel's text console
     ("mt6893_hid.cpp", "-Oz"),
     ("mt6893_pad.cpp", "-Oz"),
     ("mt6893_touch.cpp", "-Oz"),
     ("mt6893_buttons.cpp", "-Oz"),
     ("mt6893_guide.cpp", "-Oz"),
 )
+# --sim-wifi: macOS's side of Wi-Fi with a simulated radio.
+WIFI_SOURCES = tuple((f"wifi_{name}.cpp", "-Oz") for name in (
+    "radio_join", "native_wcl_scan", "native_scan_worker", "native_scan_events", "native_wcl_kernel",
+    "native_wcl_join", "native_join_worker", "native_skywalk", "native_skywalk_radio", "native_wpa2", "native_sae",
+    "native_sae_join", "native_registry", "native_boot",
+))
+# --wifi: the same with the device's own radio.
+OWN_WIFI_SOURCES = (("mt6893_wifi_radio.cpp", "-O2"),)
+SIM_WIFI_SOURCES = tuple((f"wifi_{name}.cpp", "-Oz") for name in ("sim", "sim_ap", "sim_host", "sim_radio", "sim_client"))
+SIM_WIFI_SYMBOLS = {
+    "kpi_apple80211RouteExternal":
+        "__Z23apple80211RouteExternalP23IO80211SkywalkInterfaceP20IO80211APIUserClientmP13apple80211reqbb",
+    "kpi_IONetworkStack_registerAllNetworkInterfaces": "__ZN14IONetworkStack28registerAllNetworkInterfacesEv",
+    **{f"kpi_sock_{name}": f"_sock_{name}" for name in ("socket", "ioctl", "connect", "send", "receive", "close")},
+}
+# --sim-bt: macOS's side of Bluetooth with a simulated controller. Its AES comes from the Wi-Fi sources.
+SIM_BT_SOURCES = tuple((f"{name}.cpp", "-Oz") for name in (
+    "bt_serial_port", "bt_hci_port", "bt_sim", "bt_sim_controller", "wifi_native_wpa2", "wifi_native_sae",
+))
+# --bluetooth: the same port over the device's own radio (mt6893_bluetooth_radio.hpp, in mt6893_connsys.cpp).
+BT_SOURCES = (("bt_serial_port.cpp", "-Oz"), ("bt_hci_port.cpp", "-Oz"))
+# Options that add something: name -> define, sources
+PARTS = {
+    "wifi": ("-DMALUM_WIFI", WIFI_SOURCES + OWN_WIFI_SOURCES),
+    "sim_wifi": ("-DMALUM_WIFI_SIM", WIFI_SOURCES + SIM_WIFI_SOURCES),
+    "bluetooth": ("-DMALUM_BLUETOOTH", BT_SOURCES),
+    "sim_bt": ("-DMALUM_BT_SIM", SIM_BT_SOURCES),
+}
+BT_PORT_PARTS = {"bluetooth", "sim_bt"}
+VMM_HOOK = "malum_hv_vmm_present_hook"
 ENTRY = "malum_mt6893_before_find_bsd_root"
 MSI_FRAME = "malum_apple_usb_msi_frame"
 HALT_HOOK = "malum_halt_hook"
@@ -91,7 +131,13 @@ WATCH_HOOKS = (
      0xFFFFFE00071F0900),
 )
 # Called, not hooked.
-EXTRA_KPI = (("kpi_IOBufferMemoryDescriptor_setLength", "__ZN24IOBufferMemoryDescriptor9setLengthEm", 0xFFFFFE00071F0A00),)
+CLOCK_MANAGER = "__ZN22IOTimeSyncClockManager"
+EXTRA_KPI = (
+    ("kpi_IOBufferMemoryDescriptor_setLength", "__ZN24IOBufferMemoryDescriptor9setLengthEm", 0xFFFFFE00071F0A00),
+    ("kpi_IOTimeSyncClockManager_sharedClockManager", CLOCK_MANAGER + "18sharedClockManagerEv", 0xFFFFFE00071F0B00),
+    ("kpi_IOTimeSyncClockManager_updateTranslationService", CLOCK_MANAGER + "24updateTranslationServiceEv",
+     0xFFFFFE00071F0C00),
+)
 # (function, instruction that must be in it, what it shows). The kext reads and writes private fields of Apple's
 # classes at fixed offsets.
 FIELD_USES = (
@@ -107,6 +153,15 @@ FIELD_USES = (
     ("__ZN18IOUSBHostHIDDevice27readInterruptPipeAsyncGatedEv", 0xF9407C08, "ldr x8, [x0, #248]: the interrupt pipe"),
     ("__ZN18IOUSBHostHIDDevice27readInterruptPipeAsyncGatedEv", 0xF9408668, "ldr x8, [x19, #264]: the input buffer"),
     ("__ZN18IOUSBHostHIDDevice21interruptReadCompleteEPvij", 0xF9408660, "ldr x0, [x19, #264]: the input buffer"),
+    # mt6893_clock_identity.cpp
+    (CLOCK_MANAGER + "23findTimeSyncTimeClockIDEv", 0xF9005268, "str x8, [x19, #160]: the clock's identity"),
+    (CLOCK_MANAGER + "23findTimeSyncTimeClockIDEv", 0xB940AA62, "ldr w2, [x19, #168]: the audio clock domain"),
+    (CLOCK_MANAGER + "23findTimeSyncTimeClockIDEv", 0xB2480108, "orr x8, x8, #0x100000000000000: base of dynamic ones"),
+    (CLOCK_MANAGER + "23findTimeSyncTimeClockIDEv", 0xF9005A68, "str x8, [x19, #176]: the same"),
+    (CLOCK_MANAGER + "23findTimeSyncTimeClockIDEv", 0x7901727F, "strh wzr, [x19, #184]: the next dynamic one"),
+    (CLOCK_MANAGER + "23findTimeSyncTimeClockIDEv", 0x3902EE68, "strb w8, [x19, #187]: there is an identity"),
+    (CLOCK_MANAGER + "24updateTranslationServiceEv", 0xF9407C00, "ldr x0, [x0, #248]: the lock"),
+    (CLOCK_MANAGER + "5startEP9IOService", 0xF940A268, "ldr x8, [x19, #320]: the translation service"),
 )
 # Apple's functions that apple_usb_patches.py replaces and that a machine with PCIe of its own still needs.
 PCI = "__ZN24AppleVirtualPlatformPCIE"
@@ -131,6 +186,8 @@ CXXFLAGS = (
     "-fno-stack-protector", "-fno-threadsafe-statics", "-fno-use-cxa-atexit", "-fno-builtin", "-Wall", "-Wextra",
     "-Werror",
 )
+CFLAGS = ("-std=c11", *(f for f in CXXFLAGS if f not in ("-std=c++20", "-nostdinc++", "-fno-rtti",
+                                                         "-fno-threadsafe-statics", "-fno-use-cxa-atexit")))
 
 
 def find_unexported(ref: bytes) -> dict[str, int]:
@@ -142,30 +199,62 @@ def find_unexported(ref: bytes) -> dict[str, int]:
     return found
 
 
-def build(out: Path, kc_ref: Path | None) -> tuple[bytes, bytes, bytes, dict[str, int]]:
+# thread_policy_set() checks a real-time thread's request, and nothing exports the limits: ldr w10 (max) and ldr w11 (min),
+# each after its adrp, cmp w9, w8 (constraint, computation), ccmp w8, w10, ccmp w8, w11, b.lo to the error.
+RT_LIMITS = ("kpi_max_rt_quantum", "kpi_min_rt_quantum")
+RT_CHECK = struct.pack("<3I", 0x6B08013F, 0x7A4A2102, 0x7A4B9100)
+
+
+def find_rt_limits(ref: bytes) -> dict[str, int]:
+    at = ref.find(RT_CHECK)
+    if at < 16 or ref.find(RT_CHECK, at + 4) >= 0:
+        raise RuntimeError("the kernel's check of real-time threads is not the known one")
+    found = {}
+    for name, off, reg in zip(RT_LIMITS, (at - 16, at - 8), (10, 11)):
+        adrp, ldr = struct.unpack_from("<2I", ref, off)
+        if adrp & 0x9F00001F != 0x90000000 | reg or ldr & 0xFFC003FF != 0xB9400000 | reg << 5 | reg:
+            raise RuntimeError(f"unexpected load of {name}")
+        pages = (adrp >> 5 & 0x7FFFF) << 2 | adrp >> 29 & 3
+        pages -= (pages & 1 << 20) << 1
+        found[name] = (VIRT_BASE + off & ~0xFFF) + (pages << 12) + ((ldr >> 10 & 0xFFF) << 2)
+    return found
+
+
+def build(out: Path, kc_ref: Path | None, *, parts: tuple[str, ...] = (),
+          defines: tuple[str, ...] = ()) -> tuple[bytes, bytes, bytes, dict[str, int]]:
     """Compile and link; without kc_ref against synthetic KPI addresses. Returns RO, RX, RW and the symbols."""
     here = Path(__file__).resolve().parent
     out.mkdir(parents=True, exist_ok=True)
     kpi = ["--kc", str(kc_ref)] if kc_ref else ["--synthetic"]
     subprocess.run([sys.executable, str(here / "gen_vma2_kpi.py"), "--out-dir", str(out), *kpi], check=True)
     objs = []
-    for name, opt in SOURCES:
+    flags = (*CXXFLAGS, *(PARTS[part][0] for part in parts))
+    for name, opt in dict.fromkeys(SOURCES + tuple(source for part in parts for source in PARTS[part][1])):
         obj = out / f"{Path(name).stem}.o"
-        subprocess.run(["clang++", *CXXFLAGS, opt, f"-I{here}", f"-I{out}", "-c", str(here / name), "-o", str(obj)],
+        base = (*flags, *defines) if name.endswith(".cpp") else CFLAGS
+        subprocess.run(["clang", *base, opt, f"-I{here}", f"-I{out}", "-c", str(here / name), "-o", str(obj)],
                        check=True)
         objs.append(str(obj))
     script = out / "mt6893_kext.ld"
-    text = generate_linker_script(out / "vma2_kpi_addrs.ld", rw_va=RW_VA)
+    text = generate_linker_script(out / "vma2_kpi_addrs.ld", rw_va=RW_VA, far_sources=())
     ref_symbols = gen_vma2_kpi.load_symbols(kc_ref)[0] if kc_ref else {}
     text += "".join(f"PROVIDE({name} = {ref_symbols[symbol] if kc_ref else synthetic:#x});\n"
                     for name, symbol, synthetic in [(n, s, a) for n, s, _, a in WATCH_HOOKS] + [*EXTRA_KPI])
     text += "".join(f"PROVIDE({name} = {ref_symbols[symbol] + 4 if kc_ref else 0xFFFFFE00071F1000 + 0x100 * i:#x});\n"
                     for i, (name, symbol) in enumerate(HOOKED_BODIES.items()))
-    unexported = find_unexported(kc_ref.read_bytes()) if kc_ref else {f[0]: f[3] for f in FOUND_BY_STRINGS}
+    if kc_ref:
+        ref = kc_ref.read_bytes()
+        unexported = find_unexported(ref) | find_rt_limits(ref)
+    else:
+        unexported = {f[0]: f[3] for f in FOUND_BY_STRINGS} | {n: 0xFFFFFE00071F3000 + 4 * i for i, n in enumerate(RT_LIMITS)}
     text += "".join(f"PROVIDE({name} = {va:#x});\n" for name, va in unexported.items())
+    if "wifi" in parts or "sim_wifi" in parts:
+        text += "".join(f"PROVIDE({name} = {ref_symbols[symbol] if kc_ref else 0xFFFFFE00071F2000 + 0x100 * i:#x});\n"
+                        for i, (name, symbol) in enumerate(SIM_WIFI_SYMBOLS.items()))
     script.write_text(text.replace("ENTRY(malum_pi5_before_find_bsd_root)", f"ENTRY({ENTRY})"))
     elf = out / "mt6893_kext.elf"
-    subprocess.run(["ld.lld", "-T", str(script), "--gc-sections", "-z", "max-page-size=16384", "-u", ENTRY, "-u", MSI_FRAME, "-u", HALT_HOOK, *objs, "-o", str(elf)], check=True)
+    subprocess.run(["ld.lld", "-T", str(script), "--gc-sections", "-z", "max-page-size=16384", "-u", ENTRY, "-u", MSI_FRAME, "-u", HALT_HOOK,
+                    *(("-u", VMM_HOOK) if BT_PORT_PARTS & set(parts) else ()), *objs, "-o", str(elf)], check=True)
 
     def section(name: str) -> bytes:
         raw = out / f"mt6893_kext{name}.bin"
@@ -182,10 +271,12 @@ def build(out: Path, kc_ref: Path | None) -> tuple[bytes, bytes, bytes, dict[str
     return ro, rx, rw, syms
 
 
-def check_instructions(rx: bytes) -> None:
-    """Fail on what the vendor hypervisor or the firmware would answer, and on registers that only Apple's CPUs have."""
+def check_instructions(rx: bytes, firmware_calls: bool = False) -> None:
+    """Fail on what the vendor hypervisor or the firmware would answer, and on registers that only Apple's CPUs have.
+    `firmware_calls`: SMC #0 is wanted, for the cold start of the UFS host (mt6893_ufs_power.hpp)."""
     for i, (insn,) in enumerate(struct.iter_unpack("<I", rx[:len(rx) & ~3])):
         call = insn & 0xFFE0001F in (0xD4000002, 0xD4000003)  # HVC, SMC
+        call = call and not (firmware_calls and insn == 0xD4000003)
         impl_defined = insn & 0xFFD00000 == 0xD5100000 and insn >> 12 & 15 in (11, 15)
         if call or impl_defined:
             raise RuntimeError(f"instruction {insn:#010x} at {KEXT_RX_VA + i * 4:#x} cannot run on the MT6893")
@@ -201,7 +292,7 @@ def patch_usb(kc: bytearray, ref: bytes, ref_symbols: dict[str, int], syms: dict
         site = ref_symbols[symbol]
         if apple_usb_patches.u32(kc, site) not in (apple_usb_patches.BTI_C, apple_usb_patches.PACIBSP):
             raise RuntimeError(f"unexpected instruction at {symbol} ({site:#x})")
-        struct.pack_into("<I", kc, site - VIRT_BASE, apple_usb_patches.enc_b(site, syms[hook]))
+        struct.pack_into("<I", kc, site - VIRT_BASE, enc_b(site, syms[hook]))
     return len(log) + len(apply_single_interrupter_patches(kc, ref_symbols)) + len(WATCH_HOOKS)
 
 
@@ -242,6 +333,16 @@ def patch_hook(kc: bytearray, entry_va: int) -> None:
     struct.pack_into("<I", kc, offset, enc_bl(HOOK_BL_VA, entry_va))
 
 
+def hook_vmm(kc: bytearray, ref: bytes, ref_symbols: dict[str, int], syms: dict[str, int]) -> int:
+    """The kernel's handler for kern.hv_vmm_present continues in ours, which answers 0 to bluetoothd if there is a
+    controller, and to all others what the original does."""
+    at = gen_vma2_kpi.find_sysctl_hv_vmm_present(ref, ref_symbols)
+    if struct.unpack_from("<I", kc, at - VIRT_BASE)[0] not in (0xD503237F, 0xD503245F):
+        raise RuntimeError(f"unexpected instruction at sysctl_hv_vmm_present {at:#x}")
+    struct.pack_into("<I", kc, at - VIRT_BASE, enc_b(at, syms[VMM_HOOK]))
+    return at
+
+
 def main(argv: list[str] | None = None) -> None:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--kc-ref", type=Path, default=Path("build/work/vma2_arm64.img"),
@@ -251,6 +352,15 @@ def main(argv: list[str] | None = None) -> None:
     ap.add_argument("--build-dir", type=Path, default=Path("build/mt6893-kext"))
     ap.add_argument("--early-usb-hid", action="store_true",
                     help="USB keyboards and mice without user-space drivers, for the restore environment")
+    ap.add_argument("--wifi", action="store_true", help="macOS's Wi-Fi with the device's own radio, for malum_wifi=1")
+    ap.add_argument("--sim-wifi", action="store_true",
+                    help="add a Wi-Fi interface with a simulated radio, off without the boot argument malum_wifi_sim")
+    ap.add_argument("--bluetooth", action="store_true",
+                    help="macOS's Bluetooth with the device's own radio, for malum_bluetooth=1")
+    ap.add_argument("--sim-bt", action="store_true",
+                    help="add Bluetooth with a simulated controller, off without the boot argument malum_bt_sim")
+    ap.add_argument("--ufs-writes", action="store_true",
+                    help="a UFS driver that can write, for QEMU only: without it the code to send a write is not there")
     ap.add_argument("--compile-only", action="store_true", help="do not touch a kernelcache")
     ap.add_argument("--synthetic-kpi", action="store_true", help="made-up KPI addresses, needs --compile-only")
     args = ap.parse_args(argv)
@@ -259,8 +369,10 @@ def main(argv: list[str] | None = None) -> None:
     if not args.compile_only and not (args.kc_in and args.kc_out):
         ap.error("--kc-in and --kc-out are needed without --compile-only")
 
-    ro, rx, rw, syms = build(args.build_dir, None if args.synthetic_kpi else args.kc_ref)
-    check_instructions(rx)
+    parts = tuple(part for part in PARTS if getattr(args, part))
+    ro, rx, rw, syms = build(args.build_dir, None if args.synthetic_kpi else args.kc_ref, parts=parts,
+                             defines=("-DMALUM_UFS_WRITES",) if args.ufs_writes else ())
+    check_instructions(rx, args.ufs_writes)
     ro_span, rx_span, rw_span = (syms[f"_{n}_end"] - va for n, va in
                                  (("ro", KEXT_RO_VA), ("rx", KEXT_RX_VA), ("rw", RW_VA)))
     validate_region_sizes(len(ro), ro_span, len(rx), rx_span, rw_span, rw_max=RW_MAX)
@@ -282,6 +394,8 @@ def main(argv: list[str] | None = None) -> None:
         raise RuntimeError(f"halt_all_cpus is not the shim's: {halt_va} instead of {syms['kpi_halt_all_cpus']:#x}")
     print(f"[MT6893-KEXT] halt and restart stop the devices first: {halt_va:#x}")
     print(f"[MT6893-KEXT] {patch_usb(kc, args.kc_ref.read_bytes(), ref_symbols, syms)} changes to Apple's USB stack")
+    if BT_PORT_PARTS & set(parts):
+        print(f"[MT6893-KEXT] bluetoothd sees no virtual machine: {hook_vmm(kc, args.kc_ref.read_bytes(), ref_symbols, syms):#x}")
     if args.early_usb_hid:
         print(f"[MT6893-KEXT] {start_hid_early(kc)} HID personalities no longer deferred")
     (args.build_dir / "usb.json").write_text(json.dumps({"msi_frame_va": hex(syms[MSI_FRAME])}) + "\n")

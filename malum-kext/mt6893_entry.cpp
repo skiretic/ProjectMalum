@@ -3,11 +3,13 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#include "bt_sim.hpp"
 #include "mt6893_guide.hpp"
 #include "mt6893_safety.hpp"
 #include "mt6893_touch.hpp"
 #include "nvram_controller.hpp"
 #include "vma2_kpi.hpp"
+#include "wifi_sim.hpp"
 
 /* The compiler calls these for structure copies and clears. */
 extern "C" void *memcpy(void *dst, const void *src, size_t n) {
@@ -54,6 +56,27 @@ namespace malum::mt6893_msdc {
 bool register_service() noexcept;
 void root_device_resolved() noexcept;
 } // namespace malum::mt6893_msdc
+namespace malum::mt6893_ufs {
+bool register_service() noexcept;
+void root_device_resolved() noexcept;
+} // namespace malum::mt6893_ufs
+
+namespace malum::mt6893_iomfb {
+bool register_service() noexcept;
+}
+namespace malum::mt6893_accel {
+bool register_service() noexcept;
+}
+namespace malum::mt6893_clock_identity {
+void start() noexcept;
+} // namespace malum::mt6893_clock_identity
+namespace malum::mt6893_connsys {
+void start() noexcept;
+} // namespace malum::mt6893_connsys
+
+namespace malum::mt6893_audio {
+bool register_service() noexcept;
+} // namespace malum::mt6893_audio
 
 namespace malum::mt6893_pad {
 void start() noexcept;
@@ -68,12 +91,26 @@ extern "C" int malum_mt6893_before_find_bsd_root(char *rootName, unsigned int ro
         malum::mt6893_safety::start();
         (void)malum::nvram::register_controller();
         (void)malum::mt6893_msdc::register_service();
+        if (malum::mt6893_iomfb::register_service()) {
+            (void)malum::mt6893_accel::register_service();
+            malum::mt6893_clock_identity::start(); /* WindowServer waits for it */
+        }
+        (void)malum::mt6893_ufs::register_service();
+        malum::mt6893_connsys::start();
+        (void)malum::mt6893_audio::register_service();
         malum::mt6893_pad::start();
         malum::mt6893_touch::start();
         malum::mt6893_buttons::start();
         malum::mt6893_guide::start();
+#ifdef MALUM_WIFI_SIM
+        malum::wifi_native::sim::register_simulated_wifi();
+#endif
+#ifdef MALUM_BT_SIM
+        malum::bt::sim::register_simulated_bluetooth();
+#endif
     }
     const int rc = kpi_IOFindBSDRoot(rootName, rootNameSize, rootDev, flags);
     malum::mt6893_msdc::root_device_resolved();
+    malum::mt6893_ufs::root_device_resolved();
     return rc;
 }

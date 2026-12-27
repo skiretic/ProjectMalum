@@ -1,27 +1,13 @@
 #pragma once
 // What macOS is told about the link while it is up.
-#include "cyw43455_scan.hpp"
+#include "wifi_80211.hpp"
 
 namespace malum::wifi_native {
 
-// Running totals kept by the firmware. They wrap at 32 bits.
+// Running totals kept by the radio. They wrap at 32 bits.
 struct FirmwareTotals {
     uint32_t tx, tx_fail, tx_retry, beacons;
 };
-
-inline constexpr uint32_t kFirmwareCounterBytes = 1300;
-
-// The flat "counters" block: version, length, then one 32-bit total after another. Versions from 30 on
-// use a list of tagged blocks instead and are not read here.
-constexpr bool parse_firmware_counters(ByteView data, FirmwareTotals &totals) noexcept {
-    constexpr uint32_t tx = 4, tx_retry = 12, beacons = 344, tx_fail = 432, needed = 436;
-    if (data.count < needed) return false;
-    const unsigned version = load_le16(data.bytes), length = load_le16(data.bytes + 2);
-    if (!version || version >= 30 || length < needed) return false;
-    totals = {load_le32(data.bytes + tx), load_le32(data.bytes + tx_fail), load_le32(data.bytes + tx_retry),
-              load_le32(data.bytes + beacons)};
-    return true;
-}
 
 constexpr FirmwareTotals since(const FirmwareTotals &now, const FirmwareTotals &before) noexcept {
     return {now.tx - before.tx, now.tx_fail - before.tx_fail, now.tx_retry - before.tx_retry,

@@ -193,9 +193,8 @@ bool ControlLink::exchange(uint32_t command, bool set, const char *name, uint8_t
             if (!set && selector.count)
                 mem_copy(frame + payload_offset + name_bytes, selector.bytes, selector.count);
             const bool written = bus_.fifo(Direction::Write, frame, padded);
-            if (command == 268u ||
-                (name_bytes == 9 && same_bytes(reinterpret_cast<const uint8_t *>(name),
-                                               reinterpret_cast<const uint8_t *>("wsec_key"), 9)))
+            if (name_bytes == 9 && same_bytes(reinterpret_cast<const uint8_t *>(name),
+                                              reinterpret_cast<const uint8_t *>("wsec_key"), 9))
                 erase_secret(frame, padded);
             if (!written) return false;
             ++sequence_;
@@ -265,7 +264,7 @@ void ControlLink::receive_event(ByteView body) noexcept {
 }
 
 bool ControlLink::scan(sdio::Dat1Interrupt *dat1, ScanReport report, void *context,
-                       ScanCompletion *completion, const EscanTarget *target) noexcept {
+                       ScanCompletion *completion, const ScanTarget *target) noexcept {
     constexpr uint32_t up = 2, unsupported = static_cast<uint32_t>(-23);
     uint8_t value[4]{};
     uint8_t events[16]{}; // Legacy event_msgs supports ESCAN_RESULT (69).
@@ -288,7 +287,7 @@ bool ControlLink::scan(sdio::Dat1Interrupt *dat1, ScanReport report, void *conte
     scan_reports_ = scan_invalid_ = 0;
     ++scan_id_;
     uint8_t request[kEscanTargetedBytes];
-    const EscanTarget passive{};
+    const ScanTarget passive{};
     const unsigned bytes = targeted_escan(request, version2, scan_id_, target ? *target : passive);
     if (!bytes) return false;
     struct ScanScope {
@@ -306,7 +305,6 @@ bool ControlLink::scan(sdio::Dat1Interrupt *dat1, ScanReport report, void *conte
     klog("[MALUM-WIFI-NATIVE] %s escan started (ABI=%u token=%04x)\n",
          target && target->active ? "active" : "passive", version2 ? 2 : 1, scan_id_);
     ++counters_->scans;
-    scan_stopped_ = false;
     // A passive visit to 36 channels takes 4 s, and up to 6 s while connected, when it returns to the home
     // channel in between.
     const uint64_t timeout_us = during_scan_ ? 10000000 : 6000000;
@@ -318,10 +316,9 @@ bool ControlLink::scan(sdio::Dat1Interrupt *dat1, ScanReport report, void *conte
         if (during_scan_) {
             if (!service()) return false;
             if (scan_pending_ && !during_scan_(during_scan_context_)) {
-                scan_stopped_ = true;
                 ++counters_->scans_stopped;
                 stop_scan(version2);
-                if (completion) *completion = {true, kEventAborted};
+                if (completion) *completion = {true, kEventAborted, true};
                 return false;
             }
             continue;
@@ -349,7 +346,7 @@ bool ControlLink::scan(sdio::Dat1Interrupt *dat1, ScanReport report, void *conte
     }
     const uint64_t took_ms = (probe_usec() - start) / 1000;
     if (took_ms > counters_->longest_scan_ms) counters_->longest_scan_ms = took_ms;
-    if (completion) *completion = {true, scan_status_};
+    if (completion) *completion = {true, scan_status_, false};
     klog("[MALUM-WIFI-NATIVE] %s escan complete (status=%u reports=%u invalid=%u strongest_dbm=%d "
          "chanspec=%04x)\n",
          target && target->active ? "active" : "passive", scan_status_, scan_reports_, scan_invalid_,
@@ -360,68 +357,6 @@ bool ControlLink::scan(sdio::Dat1Interrupt *dat1, ScanReport report, void *conte
     }
     return scan_status_ == kEventSuccess && !scan_invalid_;
 }
-
-} // namespace malum::wifi_native
-
-namespace malum::wifi_native {
-namespace {
-struct PersonalScan {
-    ByteView ssid;
-    const uint8_t *bssid;
-    StationBss &selected;
-    bool sae;
-    bool open;
-    ControlLink::CandidateRank rank;
-    void *rank_context;
-    ControlLink::ScanReport on_selected = nullptr;
-    void *selected_context = nullptr;
-    uint32_t selected_rank = UINT32_MAX;
-    bool found = false;
-};
-
-void copy_personal_bss(const ScanBss &bss, ByteView rsn, StationBss &selected) noexcept {
-    mem_copy(selected.bssid, bss.bssid, 6);
-    selected.chanspec = bss.chanspec;
-    selected.rssi = bss.rssi;
-    uint8_t ch = bss.control_channel;
-    if (!ch) {
-        const unsigned center = bss.chanspec & 0xffu;
-        const unsigned width = (bss.chanspec >> 11) & 7u;
-        const unsigned sideband = (bss.chanspec >> 8) & 7u;
-        if (width >= 2 && width <= 5) {
-            const unsigned sub = 1u << (width - 2);
-            if (sideband < sub) {
-                const int p = static_cast<int>(center + 4u * sideband) - static_cast<int>(2u * (sub - 1u));
-                if (p > 0 && p <= 196) ch = static_cast<uint8_t>(p);
-            }
-        }
-    }
-    selected.channel = ch;
-    const auto rsnxe = find_ie(bss.information_elements, 244);
-    selected.rsnxe_bytes = rsnxe.count <= kRsnxeMax ? static_cast<uint8_t>(rsnxe.count) : 0;
-    if (selected.rsnxe_bytes) mem_copy(selected.rsnxe, rsnxe.bytes, rsnxe.count);
-    selected.sae_h2e = rsnxe.count >= 3 && (rsnxe.bytes[2] & (1u << 5));
-    selected.rsn_bytes = static_cast<uint16_t>(rsn.count);
-    if (rsn.count) mem_copy(selected.rsn, rsn.bytes, rsn.count);
-}
-
-void select_personal_bss(void *context, const ScanBss &bss) noexcept {
-    auto &selection = *static_cast<PersonalScan *>(context);
-    auto &selected = selection.selected;
-    if (!matches_personal_network(bss, selection.ssid, selection.bssid)) return;
-    const uint32_t rank = selection.rank ? selection.rank(selection.rank_context, bss) : 0;
-    if (rank == UINT32_MAX ||
-        (selection.found &&
-         (rank > selection.selected_rank || (rank == selection.selected_rank && bss.rssi <= selected.rssi))))
-        return;
-    const auto rsn = find_ie(bss.information_elements, 48);
-    if (!selection.open && !rsn_personal(rsn, selection.sae)) return;
-    copy_personal_bss(bss, selection.open ? ByteView{} : rsn, selected);
-    if (selection.on_selected) selection.on_selected(selection.selected_context, bss);
-    selection.selected_rank = rank;
-    selection.found = true;
-}
-} // namespace
 
 bool ControlLink::station_iovar(const char *name, uint32_t value) noexcept {
     uint8_t payload[4];
@@ -442,6 +377,37 @@ bool ControlLink::read_channel_info(uint16_t chanspec, uint32_t &info) noexcept 
         return false;
     info = load_le32(value);
     return true;
+}
+
+[[gnu::cold, clang::minsize]] void
+ControlLink::read_channels(native::FirmwareScanChannels &channels) noexcept {
+    uint8_t country[12];
+    if (iovar(kGetIovar, "country", country, sizeof(country)))
+        (void)read_firmware_country({country, sizeof(country)}, channels.country);
+
+    uint8_t data[1536]; // BRCMF_DCMD_MEDLEN for firmware chanspec lists.
+    if (!parse_firmware_scan_channels(read_chanspecs(data, sizeof(data)), channels)) {
+        klog("[MALUM-WIFI-NATIVE] native firmware channel list unavailable\n");
+        return;
+    }
+    unsigned kept = 0, active = 0, dfs = 0;
+    for (unsigned index = 0; index < channels.count; ++index) {
+        auto channel = channels.entries[index];
+        uint32_t info = 0;
+        if (!read_channel_info(channel.chanspec, info)) {
+            klog("[MALUM-WIFI-NATIVE] native per_chan_info failed chanspec=%04x\n", channel.chanspec);
+            channels.count = 0;
+            return;
+        }
+        channel.flags = firmware_scan_flags(channel.flags, info);
+        if (!channel.flags) continue;
+        channels.entries[kept++] = channel;
+        active += (channel.flags & kChannelActive) != 0;
+        dfs += (channel.flags & kChannelDfs) != 0;
+    }
+    channels.count = kept;
+    klog("[MALUM-WIFI-NATIVE] native firmware channels count=%u active=%u dfs=%u country=%s\n", kept, active,
+         dfs, channels.country);
 }
 
 // Receive window and power save. Both values are read back into the log, along with the Bluetooth coexistence
@@ -566,124 +532,52 @@ bool ControlLink::set_cur_etheraddr(const uint8_t mac[6]) noexcept {
     return ok;
 }
 
-bool ControlLink::set_pmk(const uint8_t *pmk, unsigned len, bool passphrase) noexcept {
-    constexpr uint32_t kWlcSetWsecPmk = 268;
-    constexpr unsigned kMaxPmkBytes = 64;
-    if (!pmk || !len || len > kMaxPmkBytes) return false;
-    uint8_t payload[4 + kMaxPmkBytes]{};
-    store_le16(payload + 0, static_cast<uint16_t>(len));
-    store_le16(payload + 2, passphrase ? 1u : 0u);
-    mem_copy(payload + 4, pmk, len);
-    const bool ok = exchange(kWlcSetWsecPmk, true, nullptr, payload, sizeof(payload), false);
-    erase_secret(payload, sizeof(payload));
-    klog("[MALUM-WIFI-NATIVE] WLC_SET_WSEC_PMK len=%u pass=%u ok=%u\n", len, passphrase, ok);
-    return ok;
-}
-
-bool ControlLink::join_personal(ByteView ssid, ByteView rsn, const uint8_t *wanted_bssid, StationBss &bss,
-                                bool sae, CandidateRank rank, void *rank_context) noexcept {
-    return join_native(ssid, rsn, wanted_bssid, bss, sae, false, nullptr, 0, false, rank, rank_context);
-}
-
-bool ControlLink::join_native(ByteView ssid, ByteView rsn, const uint8_t *wanted_bssid, StationBss &bss,
-                              bool sae, bool open, const uint8_t *pmk, unsigned pmk_len, bool pmk_passphrase,
-                              CandidateRank rank, void *rank_context, ScanReport on_selected,
-                              void *selected_context, const JoinScan *scans, unsigned scan_count) noexcept {
-    last_join_fail_step_ = 0;
-    if (!ssid.count || ssid.count > 32 || !ssid.bytes) {
-        last_join_fail_step_ = 1;
-        return false;
-    }
-    constexpr uint8_t kDefaultWpa2Rsn[]{48,   20,   1, 0, 0x00, 0x0f, 0xac, 4,    1, 0, 0x00,
-                                        0x0f, 0xac, 4, 1, 0,    0x00, 0x0f, 0xac, 2, 0, 0};
-    // The same with SAE, and with management frame protection required.
-    constexpr uint8_t kDefaultWpa3Rsn[]{48,   20,   1, 0, 0x00, 0x0f, 0xac, 4,    1, 0,    0x00,
-                                        0x0f, 0xac, 4, 1, 0,    0x00, 0x0f, 0xac, 8, 0xc0, 0};
-    if (!open && !rsn.count) rsn = {sae ? kDefaultWpa3Rsn : kDefaultWpa2Rsn, sizeof(kDefaultWpa2Rsn)};
-    if (!open && (!rsn_personal(rsn, sae) || rsn.count > kRsnIeMax)) {
-        last_join_fail_step_ = 2;
-        return false;
-    }
-    if (station_ != Station::Idle) (void)disconnect();
-    sae_ = !open && sae;
-    open_ = open;
-    if (!open && !sae && pmk && pmk_len && (pmk_passphrase || pmk_len != 32)) {
-        last_join_fail_step_ = 10;
-        klog("[MALUM-WIFI-NATIVE] WPA2 join without a usable key (len=%u pass=%u)\n", pmk_len,
-             pmk_passphrase);
-        return false;
-    }
-    fw_supplicant_ = !open && pmk && pmk_len > 0;
+bool ControlLink::join(const JoinParameters &network) noexcept {
+    const auto &bss = network.bss;
+    const auto rsn = network.rsn;
+    if (network.ssid.count > sizeof(station_ssid_) || (!network.open && rsn.count > kRsnIeMax)) return false;
+    sae_ = network.sae;
+    open_ = network.open;
+    own_handshake_ = network.own_handshake;
+    rate_word_refused_ = false;
     sae_started_ = false;
     sae_event_logs_ = 0;
     last_disconnect_reason_ = 0;
     last_disconnect_deauth_ = true;
-    PersonalScan scan{ssid,        wanted_bssid,    bss, sae_, open_, rank, rank_context,
-                      on_selected, selected_context};
-    constexpr JoinScan everywhere{nullptr, 0, false};
-    if (!scans || !scan_count) {
-        scans = &everywhere;
-        scan_count = 1;
-    }
-    // A step that fails is not the end: the network may still be found by the next one.
-    scan_stopped_ = false;
-    for (unsigned step = 0; step < scan_count && !scan.found && !scan_stopped_; ++step) {
-        const EscanTarget target{scans[step].active, scans[step].channels, scans[step].count, &ssid,
-                                 scans[step].active ? 1u : 0u};
-        (void)this->scan(nullptr, select_personal_bss, &scan, nullptr, &target);
-    }
-    if (scan_stopped_ || !scan.found || !station_join_chanspec(bss)) {
-        last_join_fail_step_ = scan.found ? 4 : 3;
-        klog("[MALUM-WIFI-NATIVE] no matching BSS for %s (requested=%04x)\n",
-             open_ ? "Open" : (sae_ ? "WPA3-SAE" : "WPA2-PSK"), mac_tag(wanted_bssid));
-        return false;
-    }
-    if (sae_ && (!bss.channel || !enable_sae_events())) {
-        last_join_fail_step_ = 9;
-        return false;
-    }
+    if (sae_ && !enable_sae_events()) return false;
     // Note: Raspberry Pi CYW43455 firmware 7.45.265 does not include the in-firmware supplicant
     // ("sup_wpa" / "wsec_pmk" are absent). Keep EAPOL on host so Wpa2Supplicant runs M1-M4 & G1-G2.
     assoc_rsn_len_ = 0;
     if (open_) {
         if (!station_iovar("auth", 0) || !station_iovar("wsec", 0) || !station_iovar("mfp", 0) ||
-            !station_iovar("wpa_auth", 0)) {
-            last_join_fail_step_ = 5;
+            !station_iovar("wpa_auth", 0))
             return false;
-        }
     } else {
         uint8_t association_ie[kRsnIeMax];
         mem_copy(association_ie, rsn.bytes, rsn.count);
         mem_copy(assoc_rsn_, rsn.bytes, rsn.count);
         assoc_rsn_len_ = rsn.count;
-        if (!iovar(kSetIovar, "wpaie", association_ie, static_cast<uint32_t>(rsn.count))) {
-            last_join_fail_step_ = 6;
+        if (!iovar(kSetIovar, "wpaie", association_ie, static_cast<uint32_t>(rsn.count)) ||
+            !station_iovar("auth", sae_ ? 3 : 0) || !station_iovar("wsec", 4) ||
+            !station_iovar("mfp", sae_ ? 2 : 0) || !station_iovar("wpa_auth", sae_ ? 0x40000 : 0x80))
             return false;
-        }
-        if (!station_iovar("auth", sae_ ? 3 : 0) || !station_iovar("wsec", 4) ||
-            !station_iovar("mfp", sae_ ? 2 : 0) || !station_iovar("wpa_auth", sae_ ? 0x40000 : 0x80)) {
-            last_join_fail_step_ = 7;
-            return false;
-        }
     }
     if (sae_) log_sae_configuration();
-    pack_station_join(join_request_, ssid, bss);
+    pack_station_join(join_request_, network.ssid, bss);
     join_tries_ = 0;
     join_began_us_ = probe_usec();
-    station_ssid_bytes_ = static_cast<unsigned>(ssid.count);
-    mem_copy(station_ssid_, ssid.bytes, ssid.count);
+    station_ssid_bytes_ = static_cast<unsigned>(network.ssid.count);
+    mem_copy(station_ssid_, network.ssid.bytes, network.ssid.count);
     mem_copy(bssid_, bss.bssid, sizeof(bssid_));
     ++association_generation_;
     station_ = Station::Joining;
     if (send_join()) {
-        last_join_fail_step_ = 0;
         klog("[MALUM-WIFI-NATIVE] %s association submitted (bssid=%04x channel=%u scan_chanspec=%04x "
              "join_chanspec=%04x rssi=%d fw_sup=%u)\n",
              open_ ? "Open" : (sae_ ? "WPA3" : "WPA2"), mac_tag(bss.bssid), bss.channel, bss.chanspec,
-             station_join_chanspec(bss), bss.rssi, fw_supplicant_);
+             station_join_chanspec(bss), bss.rssi, own_handshake_);
         return true;
     }
-    last_join_fail_step_ = 8;
     station_ = Station::Failed;
     return false;
 }
@@ -796,6 +690,13 @@ bool ControlLink::read_rate_word(uint32_t &word) noexcept {
     return true;
 }
 
+bool ControlLink::read_rate_details(RateDetails &rate) noexcept {
+    uint32_t word = 0;
+    if (station_ != Station::Connected || rate_word_refused_) return false;
+    rate_word_refused_ = !read_rate_word(word);
+    return !rate_word_refused_ && decode_rate_word(word, rate);
+}
+
 bool ControlLink::read_tx_power(uint8_t &quarter_dbm) noexcept {
     uint8_t raw[4]{};
     if (!iovar(kGetIovar, "qtxpower", raw, sizeof(raw))) return false;
@@ -844,14 +745,6 @@ bool ControlLink::set_radio_power(bool on) noexcept {
     return rf_ok || mpc_ok;
 }
 
-void ControlLink::log_current_peer() noexcept {
-    uint8_t current[6]{}, roam[4]{};
-    const bool read = read_bssid(current);
-    const bool read_roam = iovar(kGetIovar, "roam_off", roam, sizeof(roam));
-    klog("[MALUM-WIFI-NATIVE] firmware peer current=%04x valid=%u expected=%04x roam_off=%d\n",
-         mac_tag(current), read, mac_tag(bssid_), read_roam ? static_cast<int>(load_le32(roam)) : -1);
-}
-
 bool ControlLink::read_bssid(uint8_t *current) noexcept {
     constexpr uint32_t get_bssid = 23; // WLC_GET_BSSID
     return exchange(get_bssid, false, nullptr, current, 6, false) && unicast_bssid(current);
@@ -889,7 +782,7 @@ bool ControlLink::confirm_wpa2_roam(StationBss &bss, uint8_t *request_rsn, unsig
         klog("[MALUM-WIFI-NATIVE] WPA2 roam security handoff failed (request_rsn=%u)\n", request_bytes);
         return false;
     }
-    copy_personal_bss(current, find_ie(current.information_elements, 48), bss);
+    copy_bss(current, find_ie(current.information_elements, 48), bss);
     if (on_selected) on_selected(selected_context, current);
     mem_copy(bssid_, peer, sizeof(bssid_));
     station_ = Station::Associated;
@@ -972,7 +865,8 @@ void ControlLink::station_event(const FirmwareEvent &event) noexcept {
                 parse_sae_request(event.payload, {station_ssid_, station_ssid_bytes_}, bssid_);
             if (request != SaeRequest::Invalid) {
                 sae_started_ = request == SaeRequest::Start;
-                external_auth_(input_context_, sae_started_ ? 1u : 3u, {});
+                external_auth_(input_context_, sae_started_ ? Authentication::Begin : Authentication::Stop,
+                               {});
                 klog("[MALUM-WIFI-NATIVE] SAE external auth (flags=%u)\n", load_le16(event.payload.bytes));
             } else {
                 klog("[MALUM-WIFI-NATIVE] SAE external auth payload rejected (bytes=%zu)\n",
@@ -980,7 +874,7 @@ void ControlLink::station_event(const FirmwareEvent &event) noexcept {
             }
         } else if (event.type == kExtAuthFrame && sae_started_ && same_bytes(bssid_, event.peer, 6)) {
             const auto frame = sae_event_body(event.payload);
-            if (frame.count) external_auth_(input_context_, 2, frame);
+            if (frame.count) external_auth_(input_context_, Authentication::Frame, frame);
         } else if (event.type == kExtAuthTxStatus && event.payload.count >= 4 &&
                    load_le32(event.payload.bytes) == mgmt_id_) {
             klog("[MALUM-WIFI-NATIVE] SAE TX completion (status=%u)\n", event.status);
@@ -988,8 +882,8 @@ void ControlLink::station_event(const FirmwareEvent &event) noexcept {
     }
     if (event.type == kPskSupEvent) {
         klog("[MALUM-WIFI-NATIVE] firmware PSK_SUP status=%u reason=%u peer=%04x fw_sup=%u\n", event.status,
-             event.reason, mac_tag(event.peer), fw_supplicant_);
-        if (fw_supplicant_ && !sae_) {
+             event.reason, mac_tag(event.peer), own_handshake_);
+        if (own_handshake_ && !sae_) {
             if (event.status == kSupKeyedStatus &&
                 (station_ == Station::Associated || station_ == Station::Joining ||
                  station_ == Station::Connected)) {

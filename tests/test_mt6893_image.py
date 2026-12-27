@@ -102,6 +102,27 @@ class TestDevices(unittest.TestCase):
                     with self.assertRaises(SystemExit):
                         fill.require_from_image("/dev/disk9s1", path)
 
+    def test_a_stop_ends_the_group_and_is_not_repeated(self) -> None:
+        """The writing part has a child of its own, as ditto is. Neither may live on, or the volumes stay busy."""
+        script = f"""
+import os, signal, sys, threading
+sys.path.insert(0, {str(ROOT / "malum-xlate")!r})
+import fill_mt6893_image as fill
+for n in fill.STOP_SIGNALS:
+    signal.signal(n, fill.stop_once)
+threading.Timer(1, os.kill, (os.getpid(), signal.SIGHUP)).start()
+try:
+    fill.run_group(["/bin/sh", "-c", "sleep 60 & echo $!; wait"])
+finally:
+    os.kill(os.getpid(), signal.SIGTERM)  # ignored by now
+    print("cleaned", flush=True)
+"""
+        r = subprocess.run([sys.executable, "-c", script], capture_output=True, text=True, timeout=20, check=False)
+        pid, cleaned = r.stdout.split()
+        self.assertEqual((cleaned, r.returncode), ("cleaned", 129))
+        state = subprocess.run(["ps", "-o", "stat=", "-p", pid], capture_output=True, text=True, check=False).stdout
+        self.assertIn(state.strip()[:1], ("", "Z"))
+
     def test_unmount_retries_and_gives_up(self) -> None:
         busy, done = mock.Mock(returncode=1), mock.Mock(returncode=0)
         for answers, good in (([busy, busy, done], True), ([busy] * 30, False)):

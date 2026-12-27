@@ -14,6 +14,7 @@ static_assert(!in_bank(0, 0, 0x4000) && !in_bank(0x4000, 1, 0x4000) && !in_bank(
 
 constexpr char kName[] = "MalumNVRAM";
 constexpr uint32_t kObjectBytes = 512u;
+static_assert(kObjectBytes >= kpi::kSizeIONVRAMController);
 constexpr uint32_t kFinishMs = 3000u; /* a save takes a few ms */
 
 struct Controller {

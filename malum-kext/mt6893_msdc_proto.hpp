@@ -257,8 +257,7 @@ inline bool build_descriptors(DescriptorSet &set, uint64_t set_pa, uint64_t data
 }
 
 /* The value of malum_sd_check, "LBA:COUNT,LBA:COUNT,...", in decimal, or null. */
-inline constexpr const char *check_list(const char *args) noexcept {
-    constexpr char name[] = "malum_sd_check=";
+inline constexpr const char *check_list(const char *args, const char *name = "malum_sd_check=") noexcept {
     while (args && *args) {
         if (*args == ' ' || *args == '\t') {
             ++args;

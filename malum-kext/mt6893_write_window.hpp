@@ -65,8 +65,17 @@ inline constexpr uint8_t kOuterType[16] = {0x32, 0x46, 0xA2, 0xE6, 0x5E, 0xD3, 0
 
 enum class DiskArg : uint8_t { None, Invalid, Read, Write };
 
+inline constexpr uint32_t text_length(const char *text) noexcept {
+    uint32_t n = 0u;
+    while (text[n])
+        ++n;
+    return n;
+}
+
 /* malum_sd_read=GUID or malum_sd_write=GUID, once. Any other form of these arguments, or a second one, is Invalid. */
-inline constexpr DiskArg disk_argument(const char *args, Guid &out) noexcept {
+inline constexpr DiskArg disk_argument(const char *args, Guid &out, const char *write_name = "malum_sd_write",
+                                       const char *read_name = "malum_sd_read") noexcept {
+    const uint32_t write_len = text_length(write_name), read_len = text_length(read_name);
     DiskArg result = DiskArg::None;
     while (args && *args) {
         if (*args == ' ' || *args == '\t') {
@@ -81,12 +90,13 @@ inline constexpr DiskArg disk_argument(const char *args, Guid &out) noexcept {
                 if (i >= len || args[i] != name[i]) return false;
             return len == name_len || args[name_len] == '=';
         };
-        const uint32_t name_len = is("malum_sd_write", 14u) ? 14u : is("malum_sd_read", 13u) ? 13u : 0u;
+        const bool write = is(write_name, write_len);
+        const uint32_t name_len = write ? write_len : is(read_name, read_len) ? read_len : 0u;
         if (name_len != 0u) {
             if (result != DiskArg::None || len == name_len ||
                 !parse_guid(args + name_len + 1u, len - name_len - 1u, out))
                 return DiskArg::Invalid;
-            result = name_len == 14u ? DiskArg::Write : DiskArg::Read;
+            result = write ? DiskArg::Write : DiskArg::Read;
         }
         args += len;
     }
@@ -318,9 +328,9 @@ inline constexpr bool command_allowed(uint32_t raw, uint32_t arg, uint32_t block
 }
 
 /* malum_sd_write_test=N, once, N from 1 to 999999999. Anything else is 0: no test. */
-inline constexpr uint32_t test_run_argument(const char *args) noexcept {
-    constexpr char name[] = "malum_sd_write_test";
-    constexpr uint32_t name_len = sizeof(name) - 1u;
+inline constexpr uint32_t test_run_argument(const char *args,
+                                            const char *name = "malum_sd_write_test") noexcept {
+    const uint32_t name_len = text_length(name);
     uint32_t run = 0u;
     bool seen = false;
     while (args && *args) {
