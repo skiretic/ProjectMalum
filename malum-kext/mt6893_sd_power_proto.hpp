@@ -1,0 +1,108 @@
+#pragma once
+/* Pure, host-testable MT6893 clock, pin and card power helpers for the microSD slot (mt6893_sd_power.cpp).
+ *
+ * Hardware facts read from Linux: clk-mt6893-{infra_ao,topckgen,apmixedsys}.c, pinctrl-mt6893.c,
+ * i2c-mt65xx.c (MT8192 register layout), mt6360-core.c, mt6360-regulator.c and the MT6893 device tree.
+ */
+
+#include <stddef.h>
+#include <stdint.h>
+
+namespace malum::mt6893_sd {
+
+inline constexpr uint64_t kTopckgenPhys = 0x10000000ULL;
+inline constexpr uint64_t kInfraAoPhys = 0x10001000ULL;
+inline constexpr uint64_t kGpioPhys = 0x10005000ULL;
+inline constexpr uint64_t kApmixedPhys = 0x1000C000ULL;
+inline constexpr uint64_t kI2c5DmaPhys = 0x11000500ULL;
+inline constexpr uint64_t kI2c5Phys = 0x11F00000ULL;
+inline constexpr size_t kBlockBytes = 0x1000u;
+inline constexpr size_t kI2cDmaBytes = 0x80u;
+
+/* infracfg_ao clock gates: a 1 in the status register means stopped. */
+struct Gate {
+    uint32_t stop, run, status, bit;
+};
+inline constexpr Gate kGateMsdc1Bus = {0x88u, 0x8Cu, 0x94u, 1u << 4};
+inline constexpr Gate kGateMsdc1Source = {0x88u, 0x8Cu, 0x94u, 1u << 16};
+inline constexpr Gate kGateApDmaBus = {0x88u, 0x8Cu, 0x94u, 1u << 18};
+inline constexpr Gate kGateApDma = {0xD0u, 0xD4u, 0xD8u, 1u << 31};
+inline constexpr Gate kGateI2c5 = {0xA4u, 0xA8u, 0xACu, 1u << 18};
+
+/* topckgen multiplexers: set/clear registers, then an update strobe. The gate bit stops the clock when set. */
+struct Mux {
+    uint32_t value, set, clear, shift, mask, gate, update, update_bit;
+};
+inline constexpr Mux kMuxMsdc1 = {0x080u, 0x084u, 0x088u, 16u, 7u, 1u << 23, 0x004u, 1u << 30};
+inline constexpr Mux kMuxI2c = {0x0B0u, 0x0B4u, 0x0B8u, 8u, 3u, 1u << 15, 0x008u, 1u << 10};
+
+/* msdc30_1_sel input 2 is MAINPLL / 6 / 2, 182 MHz. Linux uses input 4, MSDCPLL / 2, but switches that PLL off
+ * with its last user; MAINPLL feeds the buses and always runs. */
+inline constexpr uint32_t kMsdc1FromMainPll = 2u;
+inline constexpr uint32_t kMainPllToMsdc1 = 12u;
+inline constexpr uint32_t kMainPllCon0 = 0x340u;
+inline constexpr uint32_t kMainPllCon1 = 0x344u;
+inline constexpr uint32_t kPllEnable = 1u << 0;
+inline constexpr uint32_t kCrystalHz = 26000000u;
+inline constexpr uint32_t kSourceMinHz = 100000000u;
+inline constexpr uint32_t kSourceMaxHz = 200000000u;
+
+/* CON1: bits 21:0 = multiplier with 14 fraction bits, bits 26:24 = output divider as a power of two. */
+inline constexpr uint64_t pll_hz(uint32_t con1) noexcept {
+    return ((static_cast<uint64_t>(kCrystalHz) * (con1 & 0x3FFFFFu)) >> 14) >> ((con1 >> 24) & 7u);
+}
+
+/* GPIO51 clock, GPIO52 command, GPIO53..56 data: function 1. Card detect is GPIO23, low with a card in. */
+inline constexpr uint32_t kFirstSdPin = 51u;
+inline constexpr uint32_t kLastSdPin = 56u;
+inline constexpr uint32_t kSdPinFunction = 1u;
+inline constexpr uint32_t kCardDetectPin = 23u;
+inline constexpr uint32_t pin_mode_reg(uint32_t pin) noexcept {
+    return 0x300u + (pin / 8u) * 0x10u;
+}
+inline constexpr uint32_t pin_mode(uint32_t reg, uint32_t pin) noexcept {
+    return (reg >> ((pin % 8u) * 4u)) & 0xFu;
+}
+inline constexpr uint32_t pin_input_reg(uint32_t pin) noexcept {
+    return 0x200u + (pin / 32u) * 0x10u;
+}
+
+/* MT6360 LDO block: its own I2C address, 6-bit registers, CRC-8 (polynomial 7) over the 8-bit address, the
+ * register and the data. A one-byte write is register, data, CRC, dummy; a read returns data, CRC. */
+inline constexpr uint8_t kLdoI2cAddress = 0x64u;
+inline constexpr uint8_t kLdo3Control = 0x05u; /* card I/O supply */
+inline constexpr uint8_t kLdo3Voltage = 0x09u;
+inline constexpr uint8_t kLdo5Control = 0x0Bu; /* card supply */
+inline constexpr uint8_t kLdo5Voltage = 0x0Fu;
+inline constexpr uint8_t kLdoEnable = 0x40u;
+inline constexpr uint8_t kLdoControlBits = 0x70u; /* enable and operating mode */
+inline constexpr uint8_t kLdoIsOn = 0x04u;
+inline constexpr uint8_t kLdo3At3v3 = 0xD0u;
+
+inline constexpr uint8_t crc8(const uint8_t *data, size_t len) noexcept {
+    uint32_t crc = 0u;
+    for (size_t i = 0u; i < len; ++i) {
+        crc ^= data[i];
+        for (uint32_t bit = 0u; bit < 8u; ++bit)
+            crc = ((crc << 1) ^ ((crc & 0x80u) ? 7u : 0u)) & 0xFFu;
+    }
+    return static_cast<uint8_t>(crc);
+}
+
+inline constexpr size_t kLdoWriteBytes = 4u;
+inline constexpr size_t kLdoReadBytes = 2u;
+
+inline constexpr void ldo_write_frame(uint8_t reg, uint8_t value, uint8_t out[kLdoWriteBytes]) noexcept {
+    const uint8_t covered[3] = {kLdoI2cAddress << 1, static_cast<uint8_t>(reg & 0x3Fu), value};
+    out[0] = covered[1];
+    out[1] = value;
+    out[2] = crc8(covered, sizeof(covered));
+    out[3] = 0u;
+}
+
+inline constexpr bool ldo_read_valid(uint8_t reg, const uint8_t reply[kLdoReadBytes]) noexcept {
+    const uint8_t covered[3] = {(kLdoI2cAddress << 1) | 1u, static_cast<uint8_t>(reg & 0x3Fu), reply[0]};
+    return crc8(covered, sizeof(covered)) == reply[1];
+}
+
+} // namespace malum::mt6893_sd

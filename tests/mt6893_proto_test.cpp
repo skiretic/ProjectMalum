@@ -1,0 +1,110 @@
+/* Host unit test of the MT6893 microSD encodings: command words, clock divider, DMA descriptors, clock and supply
+ * helpers. The expected numbers are worked out by hand from the register layout, not taken from the code. */
+#include <cstdio>
+#include <cstring>
+
+#include "mt6893_msdc_proto.hpp"
+#include "mt6893_sd_power_proto.hpp"
+
+#define CHECK(cond)                                                                                          \
+    do {                                                                                                     \
+        if (!(cond)) {                                                                                       \
+            std::fprintf(stderr, "FAIL %s:%d: %s\n", __FILE__, __LINE__, #cond);                             \
+            return 1;                                                                                        \
+        }                                                                                                    \
+    } while (0)
+
+static int test_commands() {
+    using namespace malum::mt6893_msdc;
+    CHECK(encode_cmd(0u, RespType::None) == 0u);
+    CHECK(encode_cmd(8u, RespType::R1) == 0x88u);
+    CHECK(encode_cmd(2u, RespType::R2) == 0x102u);
+    CHECK(encode_cmd(41u, RespType::R3) == 0x1A9u);
+    CHECK(encode_cmd(7u, RespType::R1b) == 0x387u);
+    CHECK(encode_cmd(12u, RespType::R1b) == 0x438Cu); /* bit 14: stop command */
+    CHECK(encode_data_cmd(17u, false, 512u, 1u) == 0x02000891u);
+    CHECK(encode_data_cmd(18u, false, 512u, 128u) == 0x02001092u);
+    CHECK(encode_data_cmd(24u, true, 512u, 1u) == 0x02002898u);
+    CHECK(encode_data_cmd(25u, true, 512u, 2u) == 0x02003099u);
+    CHECK(encode_data_cmd(51u, false, 8u, 1u) == 0x000808B3u);
+    CHECK(encode_data_cmd(17u, false, 0u, 1u) == 0u);
+    CHECK(encode_data_cmd(17u, false, 4096u, 1u) == 0u); /* 12-bit field */
+    CHECK(encode_data_cmd(17u, false, 512u, 0u) == 0u);
+    CHECK(kPatch0 == 0x403C0446u);
+    CHECK(patch1(true) == 0xFFFF4309u && patch1(false) == 0xFFFE4309u);
+    CHECK(patch2(0x00008000u) == 0x1000000Eu && patch2(0x20000000u) == 0x3000000Eu);
+    CHECK(!r1_write_finished(0x700u + 0x600u) && r1_write_finished(0x900u) && !r1_write_finished(0x800u));
+    return 0;
+}
+
+static int test_clock() {
+    using namespace malum::mt6893_msdc;
+    CHECK(clock_div(182000000u, 400000u) == 114u && card_hz(182000000u, 114u) == 399122u);
+    CHECK(clock_div(182000000u, 50000000u) == 1u && card_hz(182000000u, 1u) == 45500000u);
+    CHECK(clock_div(200000000u, 50000000u) == 1u && clock_div(200000001u, 50000000u) == 2u);
+    CHECK(clock_div(182000000u, 1u) == kCfgDivMax && clock_div(0u, 400000u) == kCfgDivMax);
+    for (uint32_t hz = 100000u; hz < 60000000u; hz += 99991u)
+        CHECK(card_hz(182000000u, clock_div(182000000u, hz)) <= hz);
+    /* Linux's DDR50 setting (mode 2, divider 0) and the HS400 bit go, the other bits stay. */
+    CHECK(cfg_with_div(0x00600093u, 114u) == 0x00007293u);
+    CHECK(malum::mt6893_sd::pll_hz(84u << 14) == 2184000000ULL);
+    CHECK(malum::mt6893_sd::pll_hz((84u << 14) | (1u << 24) | (1u << 31)) == 1092000000ULL);
+    return 0;
+}
+
+static uint32_t sum16(const void *p) {
+    uint8_t bytes[16];
+    std::memcpy(bytes, p, sizeof(bytes));
+    uint32_t sum = 0u;
+    for (const uint8_t b : bytes)
+        sum += b;
+    return sum & 0xFFu;
+}
+
+static int test_descriptors() {
+    using namespace malum::mt6893_msdc;
+    DescriptorSet set;
+    std::memset(&set, 0xAA, sizeof(set));
+    /* Descriptors above 4 GiB, data above 8 GiB: the high address bits go into the info words. */
+    CHECK(build_descriptors(set, 0x1C0004000ULL, 0x2F0010000ULL, 65536u));
+    CHECK((set.first.info & 0xFFFF00FFu) == 0x11000003u);
+    CHECK(set.first.next == 0xC0004040u && set.first.ptr == 0xC0004080u && set.first.length == 0u);
+    CHECK((set.buffer.info & 0xFFFF00FFu) == 0x20000001u);
+    CHECK(set.buffer.next == 0u && set.buffer.ptr == 0xF0010000u && set.buffer.length == 0x10000u);
+    CHECK(sum16(&set.first) == 0xFFu && sum16(&set.buffer) == 0xFFu);
+    CHECK(set.end.info == 0u && set.end.next == 0u && set.end.ptr == 0u);
+
+    CHECK(!build_descriptors(set, 0x1C0004000ULL, 0x1C0010000ULL, 0u));
+    CHECK(!build_descriptors(set, 0x1C0004000ULL, 0x1C0010000ULL, 65537u));
+    CHECK(!build_descriptors(set, 0x1C0004004ULL, 0x1C0010000ULL, 512u));
+    CHECK(!build_descriptors(set, 0x1C0004000ULL, 0x1C0010020ULL, 512u));
+    CHECK(!build_descriptors(set, 0x1C0004000ULL, 0xFFFFFFE00ULL, 512u + 64u)); /* runs past 64 GiB */
+    CHECK(!build_descriptors(set, 0x1000000000ULL, 0x1C0010000ULL, 512u));
+    return 0;
+}
+
+static int test_supplies_and_pins() {
+    using namespace malum::mt6893_sd;
+    const uint8_t digits[] = {'1', '2', '3', '4', '5', '6', '7', '8', '9'};
+    CHECK(crc8(digits, sizeof(digits)) == 0xF4u); /* the published check value of CRC-8, polynomial 7 */
+    uint8_t frame[kLdoWriteBytes];
+    ldo_write_frame(kLdo3Voltage, kLdo3At3v3, frame);
+    const uint8_t covered[] = {0xC8u, 0x09u, 0xD0u};
+    CHECK(frame[0] == 0x09u && frame[1] == 0xD0u && frame[2] == crc8(covered, 3u) && frame[3] == 0u);
+    const uint8_t reply_covered[] = {0xC9u, 0x0Bu, 0x44u};
+    uint8_t reply[kLdoReadBytes] = {0x44u, crc8(reply_covered, 3u)};
+    CHECK(ldo_read_valid(kLdo5Control, reply));
+    CHECK(!ldo_read_valid(kLdo3Control, reply)); /* the CRC covers the register number */
+    reply[0] ^= 1u;
+    CHECK(!ldo_read_valid(kLdo5Control, reply));
+
+    CHECK(pin_mode_reg(51u) == 0x360u && pin_mode_reg(56u) == 0x370u && pin_input_reg(23u) == 0x200u);
+    CHECK(pin_mode(0x00005000u, 51u) == 5u && pin_mode(0x7u, 56u) == 7u);
+    return 0;
+}
+
+int main() {
+    if (test_commands() || test_clock() || test_descriptors() || test_supplies_and_pins()) return 1;
+    std::puts("mt6893 encodings: ok");
+    return 0;
+}
