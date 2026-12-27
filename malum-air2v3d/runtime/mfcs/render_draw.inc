@@ -250,6 +250,7 @@ static void rp_sampler_state(struct mf_texture_binding *tb, const struct sampler
                                     RP_WRAP_MIRROR, RP_WRAP_BORDER,      RP_WRAP_BORDER};
     static const uint8_t border[3] = {RP_BORDER_0000, RP_BORDER_0001, RP_BORDER_1111};
     tb->sampler_explicit = true;
+    tb->texels = k && k->used && !k->normalized;
     tb->min_linear = k ? k->min_linear : 0;
     tb->mag_linear = k ? k->mag_linear : 0;
     tb->wrap_s = k && k->addr_s < 6 ? wrap[k->addr_s] : RP_WRAP_CLAMP;

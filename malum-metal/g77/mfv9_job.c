@@ -311,7 +311,7 @@ static void texture(struct mf_job *job, const struct mf_texture_binding *b, uint
         static const uint8_t wrap[] = {G77_WRAP_REPEAT, G77_WRAP_CLAMP, G77_WRAP_MIRROR, G77_WRAP_BORDER,
                                        G77_WRAP_MIRROR_ONCE};
         g77_sampler_state(sm, wrap[b->wrap_s < 5 ? b->wrap_s : 1], wrap[b->wrap_t < 5 ? b->wrap_t : 1], b->min_linear,
-                          b->mag_linear, b->border == 2, b->border >= 1);
+                          b->mag_linear, b->border == 2, b->border >= 1, !b->texels);
     }
     mf_job_add_bo(job, x->bo);
 }

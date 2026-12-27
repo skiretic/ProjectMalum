@@ -96,10 +96,10 @@ static void fields(void) {
     { NEW(a, 8); pan_cast_and_pack(ref, ATTRIBUTE, c) { c.attribute_type = MALI_ATTRIBUTE_TYPE_1D; c.format = MALI_RGBA32F << 12;
         c.frequency = MALI_ATTRIBUTE_FREQUENCY_INSTANCE; c.offset = 16; c.buffer_index = 6; c.stride = 48; }
       g77_attribute(a, 191 << 12, 16, 48, 0, 6); g77_attribute_per_instance(a); same("attribute per instance", a, ref, 32); }
-    for (int l = 0; l < 4; l++) { NEW(s, 8); pan_cast_and_pack(ref, SAMPLER, c) { c.minify_nearest = l & 1; c.magnify_nearest = l >> 1;
+    for (int l = 0; l < 4; l++) for (int n = 0; n < 2; n++) { NEW(s, 8); pan_cast_and_pack(ref, SAMPLER, c) { c.minify_nearest = l & 1; c.magnify_nearest = l >> 1; c.normalized_coordinates = n;
         c.wrap_mode_s = l & 1 ? MALI_WRAP_MODE_REPEAT : MALI_WRAP_MODE_CLAMP_TO_BORDER; c.wrap_mode_t = l & 2 ? MALI_WRAP_MODE_MIRRORED_REPEAT : MALI_WRAP_MODE_MIRRORED_CLAMP_TO_EDGE;
         const float white = l == 2, one = 1; memcpy(&c.border_color_r, &white, 4); memcpy(&c.border_color_g, &white, 4); memcpy(&c.border_color_b, &white, 4); if (l) memcpy(&c.border_color_a, &one, 4); }
-      g77_sampler_state(s, l & 1 ? G77_WRAP_REPEAT : G77_WRAP_BORDER, l & 2 ? G77_WRAP_MIRROR : G77_WRAP_MIRROR_ONCE, !(l & 1), !(l >> 1), l == 2, l > 0); same("sampler state", s, ref, 32); }
+      g77_sampler_state(s, l & 1 ? G77_WRAP_REPEAT : G77_WRAP_BORDER, l & 2 ? G77_WRAP_MIRROR : G77_WRAP_MIRROR_ONCE, !(l & 1), !(l >> 1), l == 2, l > 0, n); same("sampler state", s, ref, 32); }
     { NEW(t, 8); pan_cast_and_pack(ref, TEXTURE, c) { c.dimension = MALI_TEXTURE_DIMENSION_2D; c.format = MALI_RGB_COMPONENT_ORDER_BGRA | MALI_RGBA8_UNORM << 12;
         c.width = 512; c.height = 256; c.swizzle = G77_SWIZZLE_RGBA; c.surfaces = 0x42000020; }
       g77_texture_2d(t, 512, 256, G77_FORMAT_BGRA8, 0x42000020); same("texture", t, ref, 32); }

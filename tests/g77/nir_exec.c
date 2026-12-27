@@ -424,7 +424,7 @@ static void texture(struct run *r, nir_tex_instr *t, uint32_t mask) {
     const bool wide = t->backend_flags & 1; /* two full handles; otherwise both in one word */
     int at = nir_tex_instr_src_index(t, nir_tex_src_backend1);
     if (at < 0) at = nir_tex_instr_src_index(t, nir_tex_src_coord);
-    if (th < 0 || at < 0 || t->sampler_dim != GLSL_SAMPLER_DIM_2D || t->is_array || t->is_shadow ||
+    if (th < 0 || at < 0 || (t->sampler_dim != GLSL_SAMPLER_DIM_2D && t->sampler_dim != GLSL_SAMPLER_DIM_RECT) || t->is_array || t->is_shadow ||
         (t->op != nir_texop_tex && t->op != nir_texop_txl && t->op != nir_texop_txf && t->op != nir_texop_txb &&
          t->op != nir_texop_txd && t->op != nir_texop_gradient_pan) ||
         (t->backend_flags & 0xe) /* arrays, offsets, comparisons */)

@@ -457,7 +457,8 @@ inline void Stage::fill_texture(nx_env &e) {
             const u32 mu = bits(sm, 0, 16, 4), mv = bits(sm, 0, 12, 4);
             if (computed) { // from the quad's coordinates
                 const float *q = uv - 2 * lane;
-                const float ax = (q[2] - q[0]) * W, ay = (q[3] - q[1]) * H, bx = (q[4] - q[0]) * W, by = (q[5] - q[1]) * H;
+                const float tw = bits(sm, 0, 25, 1) ? W : 1, th = bits(sm, 0, 25, 1) ? H : 1;
+                const float ax = (q[2] - q[0]) * tw, ay = (q[3] - q[1]) * th, bx = (q[4] - q[0]) * tw, by = (q[5] - q[1]) * th;
                 lod += 0.5f * std::log2(std::max(ax * ax + ay * ay, bx * bx + by * by));
             }
             const bool nearest = bits(sm, 0, lod > 0 ? 27 : 28, 1);

@@ -705,6 +705,7 @@ struct mf_texture_binding {
     bool clamp_to_edge;
     /* explicit sampler state (application samplers) instead of the two flags */
     bool sampler_explicit;
+    bool texels; /* with sampler_explicit: coordinates in texels, not 0..1. On V3D the shader says so */
     uint8_t min_linear, mag_linear;
     uint8_t wrap_s, wrap_t; /* V3D_WRAP_MODE_* */
     uint8_t border;         /* V3D_BORDER_COLOR_* */

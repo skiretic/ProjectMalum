@@ -379,10 +379,10 @@ static inline void g77_sampler(g77_u32 *w, unsigned wrap, int linear, int normal
     g77_bits(w, 0, 27, 2, linear ? 0 : 3);
 }
 
-/* coordinates 0..1. border: white or black, opaque or transparent */
+/* normalized: coordinates 0..1, otherwise texels. border: white or black, opaque or transparent */
 static inline void g77_sampler_state(g77_u32 *w, unsigned wrap_s, unsigned wrap_t, int min_linear, int mag_linear,
-                                     int white, int opaque) {
-    g77_sampler(w, wrap_s, 1, 1);
+                                     int white, int opaque, int normalized) {
+    g77_sampler(w, wrap_s, 1, normalized);
     g77_bits(w, 0, 12, 4, 0);
     w[0] = (w[0] & ~(0xfffu << 8)) | G77_WRAP_CLAMP << 8 | wrap_t << 12 | wrap_s << 16;
     g77_bits(w, 0, 27, 1, !min_linear);
