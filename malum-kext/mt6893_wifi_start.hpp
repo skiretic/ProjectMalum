@@ -93,6 +93,8 @@ template <class Bus> class WifiStart {
     WifiStart(Bus &bus, Power &power, Mcu<Bus> &mcu) noexcept : bus_(bus), power_(power), mcu_(mcu) {}
 
     bool running() const noexcept { return running_; }
+    /* The DMA engines may run, also in the middle of start(). */
+    bool uses_dma() const noexcept { return __atomic_load_n(&owned_, __ATOMIC_ACQUIRE); }
 
     /* Power, firmware, rings. On failure Wi-Fi is off again. */
     bool start(const WifiFiles &files, bool interrupts) noexcept {
@@ -117,7 +119,7 @@ template <class Bus> class WifiStart {
         running_ = false;
         if (!power_.has(Radio::Wifi)) return true;
         if (owned_) (void)mcu_.rings().stop();
-        owned_ = false;
+        __atomic_store_n(&owned_, false, __ATOMIC_RELEASE);
         processor_off();
         return power_.switch_off(Radio::Wifi);
     }
@@ -138,7 +140,7 @@ template <class Bus> class WifiStart {
         if (const char *const failed = processor_on(files)) return failed;
         Subsystem<Bus> chip(bus_);
         if (!chip.own()) return "ownership";
-        owned_ = true;
+        __atomic_store_n(&owned_, true, __ATOMIC_RELEASE);
         if ((bus_.rd(kWifiReady) & 3u) == 3u) return "a firmware runs already";
         set_scheduler(bus_);
         if (!mcu_.rings().start(interrupts)) return "rings";

@@ -1,5 +1,7 @@
 /* The MT6893's connection code between the driver's own join and handshake code above it and, below it, a model of the
  * chip, its firmware and the air, with the simulated access points of wifi_sim_ap.cpp at the other end. */
+#include <functional>
+
 #include "mt6893_air.hpp"
 #include "mt6893_radio_files_model.hpp"
 #include "mt6893_wifi_station_device.hpp"
@@ -30,6 +32,7 @@ using sim::Trait;
 
 /* The firmware and what surrounds it. */
 struct AirChip : model::ColdChip {
+    std::function<void()> while_loading;
     /* What a test may set. */
     bool ethernet = false, shuffle = false, come_back = false, refuses_channel = false, never_ready = false, no_beacons = false;
     /* What a test may look at. */
@@ -206,7 +209,10 @@ struct AirChip : model::ColdChip {
     }
 
     void command(const Buffer &c) override {
-        if (regs[malum::mt6893_connsys::kWifiReady] != 3) return ColdChip::command(c); /* the loader */
+        if (regs[malum::mt6893_connsys::kWifiReady] != 3) { /* the loader */
+            if (while_loading) while_loading();
+            return ColdChip::command(c);
+        }
         if ((mw::le32(&c[4]) >> 16 & 3) == 2) return management_sent(c);
         const uint8_t *p = c.data() + 64;
         const size_t n = c.size() - 64;
@@ -709,6 +715,15 @@ int main() {
     link_storm(s, chip);
     CHECK(radio->device_->quiesce() && !(chip.regs[malum::mt6893_connsys::kDma0 + malum::mt6893_connsys::kDmaControl] & 0xF));
     s.device.stop();
-    CHECK(radio->device_->quiesce() && s.start() && !chip.bad); /* and once more after the end */
+    CHECK(radio->device_->quiesce() && !s.start() && chip.all_off()); /* no start after the end */
+    AirRadio other; /* the end in the middle of a start: no claim that all is quiet */
+    unsigned asked = 0;
+    other.chip->while_loading = [&] {
+        if (asked++ == 0) CHECK(!other.device_->quiesce());
+    };
+    uint8_t address[6];
+    (void)other.start({}, address);
+    CHECK(asked > 0 && !other.start({}, address));
+    other.stop();
     std::printf("PASS: connections, %.0f simulated seconds\n", static_cast<double>(clock_ns) / kSecond);
 }

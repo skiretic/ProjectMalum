@@ -21,10 +21,14 @@ template <class Bus> class StationDevice {
                uint8_t (&address)[6]) noexcept {
         stop();
         mcu_.listen({});
-        if (!start_.start(files, false)) return false;
-        if (settle(files, events, address)) return true;
-        stop();
-        return false;
+        __atomic_store_n(&starting_, true, __ATOMIC_SEQ_CST);
+        bool ok = !__atomic_load_n(&ending_, __ATOMIC_SEQ_CST) && start_.start(files, false);
+        if (ok && !settle(files, events, address)) {
+            stop();
+            ok = false;
+        }
+        __atomic_store_n(&starting_, false, __ATOMIC_SEQ_CST);
+        return ok;
     }
 
     /* False: some of it stays on. */
@@ -33,9 +37,12 @@ template <class Bus> class StationDevice {
         return start_.stop();
     }
 
-    /* For the end of macOS: nothing may write to memory by itself any more. No lock, no wait for other threads. */
+    /* For the end of macOS: nothing may write to memory by itself any more. No lock, no wait for other threads.
+     * There is no start afterwards. One that is under way may switch the DMA on again: then the answer is false. */
     bool quiesce() noexcept {
-        if (!start_.running()) return true;
+        __atomic_store_n(&ending_, true, __ATOMIC_SEQ_CST);
+        const bool starting = __atomic_load_n(&starting_, __ATOMIC_SEQ_CST);
+        if (!start_.uses_dma()) return !starting;
         if (!mt6893_connsys::read_bus_state(bus_).on()) return false;
         bool idle = true;
         for (const uint32_t dma : mt6893_connsys::kDmaEngines)
@@ -43,7 +50,7 @@ template <class Bus> class StationDevice {
                    0u);
         for (const uint32_t dma : mt6893_connsys::kDmaEngines)
             idle = mt6893_connsys::Subsystem<Bus>(bus_).wait_idle(dma) && idle;
-        return idle;
+        return idle && !starting;
     }
 
   private:
@@ -68,6 +75,7 @@ template <class Bus> class StationDevice {
     Mcu<Bus> mcu_;
     WifiStart<Bus> start_;
     Link<Bus> link_;
+    bool starting_ = false, ending_ = false;
 };
 
 } // namespace malum::mt6893_wifi
