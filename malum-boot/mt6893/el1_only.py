@@ -10,6 +10,7 @@ kernel itself:
     HCR_EL2.TIDCP they are undefined at EL1, or belong to the Cortex core and could trap to EL3.
   - Interrupt group 0 is left alone where the firmware owns it (GICD_CTLR.DS = 0). Touching it hangs the core in EL3.
   - Virtualization's registers at fixed physical addresses are reported absent.
+  - Of the private interrupts only the timer's is enabled.
 """
 from __future__ import annotations
 
@@ -60,6 +61,10 @@ TRACE_SITES = (
 # physical addresses 0x4ffff8 and 0x4006cc. Both return 0 when there are none, and their callers expect that.
 VZ_REGISTER_READERS = (0xFFFFFE0008AD5E5C, 0xFFFFFE0008AD600C)
 RET = 0xD65F03C0
+# AppleARMGICv3::initBankedInterface enables the private interrupts 16 to 31. Some of them are always asserted on the
+# MT6893 and have no driver, so they would interrupt forever. Only the virtual timer, 27, is used.
+PPI_LOOP = ((0xFFFFFE0007FCA0E4, 0x52800214, 0x52800374),  # mov w20, #16 -> #27
+            (0xFFFFFE0007FCA114, 0x7100829F, 0x7100729F))  # cmp w20, #32 -> #28
 UART_NAMES = {"malum_dw8250_rd0": "ramlog_rd0", "malum_dw8250_rr0": "ramlog_rr0", "malum_dw8250_td0": "ramlog_td0",
               "malum_dw8250_tr0": "ramlog_tr0", "malum_dw8250_init": "ramlog_init"}
 
@@ -146,6 +151,10 @@ def patch(kc: bytearray, trace: bool = False, trace_calls: Sequence[tuple[int, i
         if struct.unpack_from("<I", kc, off(va))[0] != PACIBSP:
             raise RuntimeError(f"unexpected instruction at {va:#x}")
         struct.pack_into("<2I", kc, off(va), MOV_X0_0, RET)
+    for va, expected, new in PPI_LOOP:
+        if struct.unpack_from("<I", kc, off(va))[0] != expected:
+            raise RuntimeError(f"unexpected instruction at {va:#x}")
+        struct.pack_into("<I", kc, off(va), new)
     for va, words, name in PL011_UART_HOOKS:
         if struct.unpack_from(f"<{len(words)}I", kc, off(va)) != words:
             raise RuntimeError(f"unexpected serial code at {va:#x}: inject with --uart pl011")
