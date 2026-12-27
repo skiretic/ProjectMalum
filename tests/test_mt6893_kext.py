@@ -87,6 +87,11 @@ class TestMt6893Kext(unittest.TestCase):
                             f"-I{ROOT / 'malum-boot' / 'mt6893'}", str(ROOT / "tests" / "mt6893_loader_test.c"),
                             "-o", str(exe)], check=True)
             subprocess.run([str(exe)], check=True)
+    def test_gpu_power(self) -> None:
+        self.run_cpp("mt6893_gpu_power_test.cpp")
+
+    def test_gpu_checks_against_model(self) -> None:
+        self.run_cpp("mt6893_gpu_checks_test.cpp")
 
     def test_driver_against_model(self) -> None:
         with tempfile.TemporaryDirectory() as td:
