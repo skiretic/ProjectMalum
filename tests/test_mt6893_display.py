@@ -27,6 +27,14 @@ class TestDisplay(unittest.TestCase):
     def test_sanitizers(self) -> None:
         self.run_with("-O1", "-g", "-fsanitize=address,undefined", "-fno-sanitize-recover=all")
 
+    def test_loader_takes_the_display_over(self) -> None:
+        for started_by in ((), ("-DFROM_BOOTLOADER",)):
+            with tempfile.TemporaryDirectory() as td:
+                exe = Path(td) / "takeover"
+                subprocess.run(["clang", "-std=c11", "-Wall", "-Wextra", "-Werror", "-fsanitize=address,undefined", *started_by,
+                                str(ROOT / "tests/mt6893_display_takeover_test.c"), "-o", str(exe)], check=True)
+                subprocess.run([str(exe)], check=True)
+
 
 if __name__ == "__main__":
     unittest.main()
