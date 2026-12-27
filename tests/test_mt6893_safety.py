@@ -120,6 +120,20 @@ class TestSafety(unittest.TestCase):
 
 class TestImageWithoutProtection(unittest.TestCase):
     def test_warning(self) -> None:
+        choice = pack.safety_choice
+        self.assertEqual(choice(None, True, None, "debug=1"), ("debug=1 malum_safety=1", 100))  # the device
+        self.assertEqual(choice(None, True, None, "malum_safety_sim=1"), ("malum_safety_sim=1 malum_safety=1", 100))
+        self.assertEqual(choice(None, False, None, "debug=1"), ("debug=1", 100))  # QEMU
+        self.assertEqual(choice("on", False, 60, ""), ("malum_safety=1", 60))
+        self.assertEqual(choice("night", True, None, ""), ("malum_safety=2", 40))
+        self.assertEqual(choice("night", True, 30, ""), ("malum_safety=2", 30))
+        self.assertEqual(choice("none", True, None, "debug=1"), ("debug=1", 100))
+        for value in "012":
+            self.assertEqual(choice(None, True, None, f"malum_safety={value}"), (f"malum_safety={value}", 100))
+        for wrong in (("night", True, 41, ""), ("none", True, 40, ""), (None, False, 40, ""), ("none", True, None, "malum_safety_c=90"),
+                      ("on", True, None, "malum_safety=2")):
+            with self.assertRaises(ValueError):
+                choice(*wrong)
         self.assertIsNone(pack.safety_warning(1, 300, ""))
         self.assertIsNone(pack.safety_warning(0xFF, 86400, "debug=1 malum_safety=1"))
         self.assertIsNone(pack.safety_warning(0xF, 300, "malum_safety=2"))
