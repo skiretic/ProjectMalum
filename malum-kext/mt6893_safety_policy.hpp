@@ -74,6 +74,8 @@ inline constexpr Limits limits_from(int32_t soc_c, int32_t low_mv) noexcept { /*
 }
 
 inline constexpr int32_t kSocFastMc = 90000;      /* look more often from here on */
+/* While the clocks are up: eight busy cores pass 82 C within a second. */
+inline constexpr uint32_t kFastMs = 100u;
 inline constexpr int32_t kSocLostHotMc = 95000;   /* Linux's "hot" */
 inline constexpr int32_t kBoardOffMc = 70000;     /* 52 C is the most it had in Linux under full load */
 inline constexpr int32_t kBoardOnlyOffMc = 60000; /* without the chip's own sensors */
@@ -118,6 +120,7 @@ struct Sample {
     bool ma_ok = false;
     int32_t ma = 0; /* positive: charging */
     bool second_charger_on = false;
+    bool clocks_up = false; /* the whole fan before it gets warm: later it cannot keep up */
 };
 
 struct Decision {
@@ -177,7 +180,7 @@ class Policy {
         set_fan(s, d);
         const bool hurry =
             stop_ != Stop::None || hot_ != 0u || (soc_.value() != kUnknownMc && soc_.value() >= kSocFastMc);
-        d.next_ms = hurry ? 250u : 1000u;
+        d.next_ms = s.clocks_up ? kFastMs : hurry ? 250u : 1000u;
         return d;
     }
 
@@ -236,7 +239,7 @@ class Policy {
         if (s.soc_ok) exact_ = s.soc_exact;
         d.fan_forced = !trusted(soc_) || !trusted(board_) || !exact_;
         uint32_t want = kDutyFull;
-        if (!d.fan_forced && stop_ == Stop::None) {
+        if (!d.fan_forced && !s.clocks_up && stop_ == Stop::None) {
             const uint32_t soc = soc_duty(soc_.value()), board = board_duty(board_.value());
             want = soc > board ? soc : board;
         }

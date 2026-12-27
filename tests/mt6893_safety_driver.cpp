@@ -436,7 +436,7 @@ void kpi_IODelay(unsigned us) {
 void kpi_IOSleep(unsigned ms) {
     model::g_now_us += ms * 1000u;
     if (ms == 10u && model::g_nap) model::g_nap();
-    if (ms != 250u && ms != 1000u) return;
+    if (ms != 100u && ms != 250u && ms != 1000u) return;
     if (model::g_every) model::g_every();
     if (model::g_now_us >= model::g_end_us) std::longjmp(model::g_out, 1);
 }
@@ -737,6 +737,113 @@ static void faults() {
 }
 
 /* The deadline passes while the orderly stop is still stopping the devices. */
+/* A driver that has raised the clocks. */
+static uint32_t g_taken_back, g_checks;
+static bool g_clocks_good;
+static constexpr safety::ClockDriver kClocks = {[](uint64_t) noexcept {
+                                                    ++g_checks;
+                                                    return g_clocks_good;
+                                                },
+                                                []() noexcept {
+                                                    CHECK(model::g_halts == 0u);
+                                                    ++g_taken_back;
+                                                }};
+static void clocks() {
+    const auto begin = [](const char *args = "") {
+        model::reset(args);
+        model::hand_over(40u, 47000, 41000);
+        g_taken_back = g_checks = 0u;
+        g_clocks_good = true;
+        safety::set_clock_driver(&kClocks);
+        CHECK(!model::run(15u) && model::duty() == 77u && !safety::last_reading().fast && g_taken_back == 0u);
+    };
+    uint32_t oldest = 0u;
+    const auto watch_age = [&oldest] {
+        const safety::Reading r = safety::last_reading();
+        if (r.fast && r.now_ms - r.at_ms > oldest) oldest = r.now_ms - r.at_ms;
+    };
+    begin();
+    safety::clocks_up(true);
+    CHECK(!model::run(1u) && safety::last_reading().fast && safety::last_reading().duty == 255u &&
+          model::duty() == 255u);
+    model::g_every = watch_age;
+    const uint32_t checks = g_checks, writes = model::g_pmic_writes;
+    CHECK(!model::run(20u));
+    CHECK(g_checks - checks > 170u && g_checks - checks < 205u);
+    CHECK(model::g_pmic_writes - writes <= 24u * 8u); /* the battery once a second */
+    CHECK(oldest > 90u && oldest < 150u);
+    safety::Reading r = safety::last_reading();
+    CHECK(r.protects && r.soc_ok && r.board_ok && r.exact && r.mv > 3800 && r.ma < 0 && r.board_mc > 38000);
+    CHECK(r.min_mc > 44000 && r.min_mc <= r.soc_mc);
+    /* Somebody else holds the power chip: the readings do not get old. */
+    oldest = 0u;
+    mt6893_pmic::g_taken = 1u;
+    CHECK(!model::run(20u) && oldest < 300u && safety::last_reading().soc_ok);
+    mt6893_pmic::g_taken = 0u;
+    /* Sensors that always say the same are not believed for long. */
+    begin();
+    safety::clocks_up(true);
+    static uint64_t from, lost;
+    from = lost = 0u;
+    model::g_every = [] {
+        if (from == 0u) from = model::g_now_us + 3000000u;
+        if (model::g_now_us < from) return;
+        model::g_lvts_frozen = true;
+        if (lost == 0u && !safety::last_reading().soc_ok) lost = model::g_now_us - from;
+    };
+    CHECK(!model::run(10u) && lost > 1500000u && lost < 2500000u);
+    model::g_lvts_frozen = false;
+    model::g_every = nullptr;
+    /* The driver takes the clocks back: slow again, and the fan comes down slowly. */
+    CHECK(!model::run(5u) && safety::last_reading().fast);
+    g_clocks_good = false;
+    CHECK(!model::run(3u) && !safety::last_reading().fast && model::duty() > 200u);
+    CHECK(!model::run(60u) && model::duty() == 77u && g_taken_back == 0u);
+
+    /* The limit: off within half a second, and the clocks are down before the stop begins. */
+    begin();
+    safety::clocks_up(true);
+    CHECK(!model::run(2u));
+    model::g_soc_mc = 106000;
+    const uint64_t hot = model::g_now_us;
+    CHECK(model::run(5u) && logged("the chip is too hot") && model::g_now_us - hot < 1200000u &&
+          g_taken_back >= 2u);
+    /* The board and the battery count each reading once. */
+    begin();
+    safety::clocks_up(true);
+    CHECK(!model::run(2u));
+    model::g_board_raw = 540;
+    CHECK(!model::run(1u) && model::run(4u) && logged("the board is too hot"));
+    begin();
+    safety::clocks_up(true);
+    model::g_mv = 3400;
+    CHECK(!model::run(4u) && model::run(12u) && logged("the battery is low"));
+    /* Somebody cuts the fan's power again and again: it is repaired each time. */
+    begin();
+    safety::clocks_up(true);
+    model::g_every = [] { model::reg(model::kGpio + 0x100u) &= ~(1u << 18); };
+    model::run(2u);
+    CHECK(safety::last_reading().fast);
+
+    /* The simulated chips, 20 s after the start. */
+    begin("malum_safety_sim=7");
+    static int32_t top, end;
+    top = end = 0;
+    from = model::g_now_us;
+    model::g_every = [] {
+        const uint64_t t = (model::g_now_us - from) / 1000u;
+        safety::clocks_up(t > 25000u && t < 28000u);
+        const int32_t mc = safety::last_reading().soc_mc;
+        if (t < 25000u) CHECK(mc < 45500);
+        top = mc > top ? mc : top;
+        end = mc;
+    };
+    CHECK(!model::run(40u) && top == 100000 && end == 45000 && model::g_halts == 0u);
+    begin("malum_safety_sim=8");
+    CHECK(!model::run(19u) && safety::last_reading().soc_ok);
+    CHECK(!model::run(23u) && !safety::last_reading().soc_ok);
+}
+
 static void two_stops() {
     const auto wait_s = [](uint32_t step_s, uint32_t steps) { /* steps of so long, then done; no more steps: hangs */
         model::reset();
@@ -878,6 +985,7 @@ int main() {
     calibration();
     without_linux();
     faults();
+    clocks();
     two_stops();
     good_end();
     amplifiers();

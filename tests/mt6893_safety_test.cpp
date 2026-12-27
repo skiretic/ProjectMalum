@@ -54,6 +54,25 @@ struct Run {
     }
 };
 
+/* With the clocks up: the whole fan although all is cool, ten looks a second, and down slowly afterwards. */
+static void clocks_up() {
+    Run r;
+    r.go(120.0);
+    CHECK(r.last.duty == kDutyQuiet && r.last.next_ms == 1000u);
+    const auto up = [](Sample &s, double) { s.clocks_up = true; };
+    CHECK(r.go(0.2, up) < 0.0 && r.last.duty == kDutyFull && r.last.next_ms == 100u && !r.last.fan_forced);
+    r.go(4.0);
+    CHECK(r.last.duty == kDutyFull && r.last.next_ms == 1000u);
+    r.go(60.0);
+    CHECK(r.last.duty == kDutyQuiet);
+    /* From 45 to 115 C in 1.4 s: the second reading over the limit stops it. */
+    const double at = r.go(5.0, [](Sample &s, double t) {
+        s.clocks_up = true;
+        s.soc_mc = 45000 + static_cast<int32_t>(t * 50000.0);
+    });
+    CHECK(at > 1.2 && at < 1.45);
+}
+
 static void conversions() {
     /* The same integer arithmetic as Linux's, worked out by hand. */
     CHECK(lvts_mc(16384u, 50u) == 25000);
@@ -430,6 +449,7 @@ static void load() {
 }
 
 int main() {
+    clocks_up();
     load();
     conversions();
     handover();

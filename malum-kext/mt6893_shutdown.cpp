@@ -128,6 +128,7 @@ void orderly_thread(void *) {
 } // namespace
 
 void power_off(const char *why, uint32_t grace_ms, bool orderly) noexcept {
+    mt6893_safety::take_clocks_back();
     if (__atomic_exchange_n(&g_asked, true, __ATOMIC_ACQ_REL)) return;
     klog("[MT6893-STOP] POWER OFF: %s. %u s for an orderly stop\n", why, grace_ms / 1000u);
     g_why = why;
@@ -148,6 +149,7 @@ void check_deadline() noexcept {
 /* Called by the patched halt_all_cpus(reboot). */
 extern "C" void malum_halt_hook(uint32_t reboot) {
     using namespace malum;
+    mt6893_safety::take_clocks_back(); /* first, and also with interrupts off */
     uint64_t daif = 0u;
 #if defined(__aarch64__) && !defined(MALUM_HOST_TEST)
     __asm__ volatile("mrs %0, daif" : "=r"(daif));
