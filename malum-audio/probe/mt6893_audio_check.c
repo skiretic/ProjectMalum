@@ -3,7 +3,8 @@
  *
  *   mt6893-audio-check list     every audio device with its streams, volume and the defaults
  *   mt6893-audio-check record [frames]   2 s from the microphone must be the 480 Hz sine of mt6893_audio_policy.hpp
- *   mt6893-audio-check play [frames]     2 s at full volume, up to four times full scale, must stay under the driver's limit
+ *   mt6893-audio-check play [frames [volume 0..1]]     2 s of up to four times full scale must stay at the volume's gain. The driver keeps
+ *                                        its highest peak: lower volumes first
  *
  * frames: the size of CoreAudio's buffer.
  * Exit status: 0 good, 1 failed, 2 bad usage. "play" is loud on anything but the simulation, so it refuses to run
@@ -20,7 +21,7 @@
 #include <unistd.h>
 
 enum { kRate = 48000, kSeconds = 2, kFrames = kRate * kSeconds };
-static const double kLimit = 8000.0 / 65536.0; /* kSpeakerCap */
+static Float32 g_volume = 1;
 
 static float g_heard[kFrames];
 static UInt32 g_filled, g_calls;
@@ -202,31 +203,36 @@ static int loud(void) {
     size_t size = sizeof args;
     if (sysctlbyname("kern.bootargs", args, &size, NULL, 0) != 0 || !strstr(args, "malum_audio_sim=1"))
         return puts("play: not the simulation"), 1;
-    const AudioObjectID d = devices("Speakers");
-    if (!d) return puts("no speakers"), 1;
+    const char *name = "Headphones";
+    AudioObjectID d = devices(name);
+    if (!d) d = devices(name = "Speakers");
+    if (!d) return puts("no output"), 1;
     AudioObjectPropertyAddress v = at(kAudioDevicePropertyVolumeScalar, kAudioObjectPropertyScopeOutput);
-    Float32 before = -1, full = 1, now = -1;
+    Float32 before = -1, now = -1;
     get(d, v.mSelector, v.mScope, &before, sizeof before);
-    const OSStatus rc = AudioObjectSetPropertyData(d, &v, 0, NULL, sizeof full, &full);
+    const OSStatus rc = AudioObjectSetPropertyData(d, &v, 0, NULL, sizeof g_volume, &g_volume);
     get(d, v.mSelector, v.mScope, &now, sizeof now);
+    const long long word = counter(name, "MalumAudioVolumeWord"), top = word < 65536 ? word * 128 : 8388607;
     const bool ran = run(d, play, kSeconds);
     AudioObjectSetPropertyData(d, &v, 0, NULL, sizeof before, &before);
-    const long long peak = counter("Speakers", "MalumAudioPeak"), top = (long long)(kLimit * 8388608.0);
-    const bool good = ran && rc == noErr && peak == top && counter("Speakers", "MalumAudioBadCalls") == 0;
-    printf("play: volume %.3f -> %.3f, peak %lld of 8388608 (limit %lld), calls %lld frames %lld loops %lld "
-           "bad %lld: %s\n",
-           (double)before, (double)now, peak, top, counter("Speakers", "MalumAudioCalls"),
-           counter("Speakers", "MalumAudioFrames"), counter("Speakers", "MalumAudioLoops"),
-           counter("Speakers", "MalumAudioBadCalls"), good ? "OK" : "FAILED");
+    const long long peak = counter(name, "MalumAudioPeak");
+    const bool good = ran && rc == noErr && peak == top && counter(name, "MalumAudioBadCalls") == 0;
+    printf(
+        "play: %s, volume %.3f -> %.3f, peak %lld of 8388608 (limit %lld), calls %lld frames %lld loops %lld "
+        "bad %lld: %s\n",
+        name, (double)before, (double)now, peak, top, counter(name, "MalumAudioCalls"),
+        counter(name, "MalumAudioFrames"), counter(name, "MalumAudioLoops"),
+        counter(name, "MalumAudioBadCalls"), good ? "OK" : "FAILED");
     return good ? 0 : 1;
 }
 
 int main(int argc, char **argv) {
-    const char *what = argc == 2 || argc == 3 ? argv[1] : "";
-    if (argc == 3) g_buffer = (UInt32)strtoul(argv[2], NULL, 10);
+    const char *what = argc >= 2 && argc <= 4 ? argv[1] : "";
+    if (argc >= 3) g_buffer = (UInt32)strtoul(argv[2], NULL, 10);
+    if (argc == 4) g_volume = strtof(argv[3], NULL);
     if (strcmp(what, "list") == 0) return devices(NULL), 0;
     if (strcmp(what, "record") == 0) return record();
     if (strcmp(what, "play") == 0) return loud();
-    fputs("usage: mt6893-audio-check list|record [frames]|play [frames]\n", stderr);
+    fputs("usage: mt6893-audio-check list|record [frames]|play [frames [volume]]\n", stderr);
     return 2;
 }
