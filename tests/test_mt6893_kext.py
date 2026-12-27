@@ -270,6 +270,13 @@ class TestMt6893Kext(unittest.TestCase):
         self.assertLessEqual(mt.KEXT_RO_VA, slot)
         self.assertLessEqual(slot + slot_size, mt.KEXT_RX_VA)
 
+    def test_second_data_region(self) -> None:
+        """What has to work while the machine stops keeps its data beside the kext's initialised data; every name is a source."""
+        sources = {name for name, _ in mt.SOURCES} | {name for part in mt.PARTS.values() for name, _ in part[1]}
+        self.assertLessEqual(set(mt.FAR_BSS_SOURCES), sources)
+        self.assertFalse(set(mt.FAR_BSS_SOURCES) & {"mt6893_safety.cpp", "mt6893_clock.cpp", "mt6893_shutdown.cpp", "mt6893_ufs.cpp",
+                                                    "mt6893_msdc.cpp", "mt6893_i2c.cpp", "mt6893_pmic.cpp"})
+
     def test_usb_hid_drivers_do_not_wait(self) -> None:
         def personality(cls: str) -> bytes:
             return f"<dict><key>IOClass</key> <string>{cls}</string><key>IOMatchDefer</key><true/></dict>".encode()

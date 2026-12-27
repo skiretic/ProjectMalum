@@ -28,6 +28,8 @@ from build_malum_kext import (
     HOOK_BL_VA,
     HOOK_EXPECTED_INSN,
     KEXT_RO_VA,
+    KEXT_RW2_MAX,
+    KEXT_RW2_VA,
     KEXT_RW_MAX,
     KEXT_RW_VA,
     KEXT_RX_MAX,
@@ -201,6 +203,12 @@ TRACE_RING_BYTES = 0x4000  # el1_only.py TRACE_RING_VA = KEXT_RW_VA, pack.py TRA
 # breaks the self-test in cc_fips_test, which build_mt6893_image.py replaces.
 SHIM_POLICY = struct.pack("<4Q", 0x32534E4350415254, 0, 1, 0)
 RW_VA, RW_MAX = KEXT_RW_VA + TRACE_RING_BYTES, KEXT_RW_MAX - TRACE_RING_BYTES
+# Zero-initialised data in RW2, the rest of the kernel's last data page (build_malum_kext.py), because RW is nearly full.
+# What the safety layer, the clocks, a shutdown and the storage need stays in RW.
+FAR_BSS_SOURCES = (
+    "mt6893_display.cpp", "mt6893_iomfb.cpp", "mt6893_gpu_client.cpp", "mt6893_accel.cpp", "mt6893_connsys.cpp",
+    "wifi_native_registry.cpp", "mt6893_pad.cpp", "mt6893_touch.cpp", "mt6893_hid.cpp", "mt6893_audio.cpp",
+)
 # Cortex-A55 and Cortex-A78: code for the A55 runs on both.
 CXXFLAGS = (
     "--target=aarch64-none-elf", "-mcpu=cortex-a55", "-std=c++20", "-ffreestanding", "-nostdinc++", "-nostdlib",
@@ -259,7 +267,8 @@ def build(out: Path, kc_ref: Path | None, *, parts: tuple[str, ...] = (),
                        check=True)
         objs.append(str(obj))
     script = out / "mt6893_kext.ld"
-    text = generate_linker_script(out / "vma2_kpi_addrs.ld", rw_va=RW_VA, far_sources=())
+    text = generate_linker_script(out / "vma2_kpi_addrs.ld", rw_va=RW_VA, far_sources=(),
+                                  far_bss_sources=FAR_BSS_SOURCES)
     ref_symbols = gen_vma2_kpi.load_symbols(kc_ref)[0] if kc_ref else {}
     text += "".join(f"PROVIDE({name} = {ref_symbols[symbol] if kc_ref else synthetic:#x});\n"
                     for name, symbol, synthetic in [(n, s, a) for n, s, _, a in WATCH_HOOKS] + [*EXTRA_KPI])
@@ -457,8 +466,9 @@ def main(argv: list[str] | None = None) -> None:
     check_instructions(rx, args.ufs_writes or args.ufs_userdata or args.ufs_link_start)
     ro_span, rx_span, rw_span = (syms[f"_{n}_end"] - va for n, va in
                                  (("ro", KEXT_RO_VA), ("rx", KEXT_RX_VA), ("rw", RW_VA)))
-    validate_region_sizes(len(ro), ro_span, len(rx), rx_span, rw_span, rw_max=RW_MAX)
-    print(f"[MT6893-KEXT] RX {rx_span}, RO {ro_span}, RW {rw_span} bytes, entry {syms[ENTRY]:#x}")
+    rw2_span = syms["_rw2_end"] - KEXT_RW2_VA
+    validate_region_sizes(len(ro), ro_span, len(rx), rx_span, rw_span, rw_max=RW_MAX, rw2_span=rw2_span)
+    print(f"[MT6893-KEXT] RX {rx_span}, RO {ro_span}, RW {rw_span} of {RW_MAX}, RW2 {rw2_span} of {KEXT_RW2_MAX} bytes, entry {syms[ENTRY]:#x}")
     if args.compile_only:
         return
 
@@ -469,7 +479,7 @@ def main(argv: list[str] | None = None) -> None:
         raise SystemExit(f"ERROR: {args.kc_ref} is not the kernel version that this script is for")
     hook_page_checks(kc, syms[VALIDATE], syms[VALIDATE_HOOK])  # before the kext, which calls the function too
     hook_calls(kc, syms[PANIC], syms[PANIC_HOOK], PANIC_CALLS, "panic_trap_to_debugger")
-    inject_kext_regions(kc, ro, rx, rw, rw_span, rw_va=RW_VA, rw_max=RW_MAX)
+    inject_kext_regions(kc, ro, rx, rw, rw_span, rw_va=RW_VA, rw_max=RW_MAX, rw2_span=rw2_span)
     ring = KEXT_RW_VA - VIRT_BASE
     kc[ring:ring + TRACE_RING_BYTES] = SHIM_POLICY.ljust(TRACE_RING_BYTES, b"\0")
     patch_hook(kc, syms[ENTRY])

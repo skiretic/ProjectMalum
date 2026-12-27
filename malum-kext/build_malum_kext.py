@@ -417,10 +417,11 @@ def generate_linker_script(
     rx_va: int = KEXT_RX_VA,
     rw_va: int = KEXT_RW_VA,
     far_sources: tuple[str, ...] = FAR_TEXT_SOURCES,
+    far_bss_sources: tuple[str, ...] = FAR_BSS_SOURCES,
 ) -> str:
     """Generate the ld.lld linker script placing .rodata in RO (or in RX for --brk-test-ro)."""
     far_text = " ".join(f"*/{Path(s).stem}.o" for s in far_sources) or "*/none.o"
-    far_bss = " ".join(f"*/{Path(s).stem}.o" for s in FAR_BSS_SOURCES)
+    far_bss = " ".join(f"*/{Path(s).stem}.o" for s in far_bss_sources)
     rx2 = f"""
   . = {KEXT_RX2_VA:#x};
   .text_far : ALIGN(16) {{
@@ -432,7 +433,7 @@ def generate_linker_script(
     rw2 = f"""
   . = {KEXT_RW2_VA:#x};
   .bss_far (NOLOAD) : ALIGN(64) {{
-{chr(10).join(f"    */{Path(s).stem}.o(.bss*)" for s in FAR_BSS_SOURCES)}
+{chr(10).join(f"    */{Path(s).stem}.o(.bss*)" for s in far_bss_sources)}
   }}
   _rw2_end = .;
 """
