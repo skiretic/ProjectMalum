@@ -378,6 +378,7 @@ nothing outside macOS's partition changed, `ufs_power_cut.py` makes from a log o
 | `malum_fan_max` | `100` | Percent, 30 or more: the fan never runs faster, **not even when it is hot or a sensor fails**. For short tests; `pack.py --fan-max` sets it for the loader too. |
 | `malum_load` | `0` | Test only: keeps every core busy for so many seconds, 600 at most, 20 s after the start, and logs temperatures and fan every 5 s. Needs `malum_safety=1` with the whole fan, and ends by itself at 95 C. `malum_load_threads`: `8`. |
 | `malum_safety_c`, `malum_safety_mv` | `105`, `3450` | The chip's limit in C (70 to 110) and the battery's in mV (3350 to 3800). |
+| `malum_safety_log` | `60` | Seconds between two log lines with temperatures, fan and battery. In the first minute 10 at most. |
 | `malum_safety_sim` | `0` | Pretends a fault 20 s after the start, for tests: `1` hot chip, `2` empty battery, `3` no temperature sensors, `4` no battery voltage, `5` hot chip and an orderly stop that hangs, `6` the thread stops. **The power off is real.** |
 | `malum_usb` | on | `0` leaves the USB controller alone. `poll` raises its interrupt from a thread, `noplan` leaves out the schedule of interrupt endpoints, both for tests. |
 | `malum_pci` | `0` | `1`: the PCIe bridge is the machine's own, not the one emulated for USB. `pack.py --target qemu-disk` sets it. |

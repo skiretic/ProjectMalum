@@ -418,14 +418,15 @@ bool quiesce(uint32_t) noexcept {
 
 extern "C" {
 void malum_darwin_iolog_tramp(const char *fmt, const uint64_t *a, size_t n) {
-    uint64_t v[8] = {};
-    for (size_t i = 0; i < n && i < 8u; ++i)
+    uint64_t v[12] = {};
+    for (size_t i = 0; i < n && i < 12u; ++i)
         v[i] = a[i];
     char line[512];
 #pragma clang diagnostic push
 #pragma clang diagnostic ignored "-Wformat-nonliteral"
 #pragma clang diagnostic ignored "-Wformat-security"
-    std::snprintf(line, sizeof(line), fmt, v[0], v[1], v[2], v[3], v[4], v[5], v[6], v[7]);
+    std::snprintf(line, sizeof(line), fmt, v[0], v[1], v[2], v[3], v[4], v[5], v[6], v[7], v[8], v[9], v[10],
+                  v[11]);
 #pragma clang diagnostic pop
     model::g_log += line;
     if (std::getenv("MT6893_TEST_LOG")) std::fputs(line, stdout);
@@ -737,6 +738,27 @@ static void faults() {
 }
 
 /* The deadline passes while the orderly stop is still stopping the devices. */
+/* A line with the temperatures every 10 s for a test, and with the GPU's, also when only those sensors are lost. */
+static void log_lines() {
+    const auto count = [] {
+        uint32_t n = 0u;
+        for (size_t at = 0; (at = model::g_log.find(" s: chip ", at)) != std::string::npos; ++at)
+            ++n;
+        return n;
+    };
+    for (const bool often : {false, true}) {
+        model::reset(often ? "malum_safety_log=10" : "");
+        model::hand_over(40u, 47000, 41000);
+        CHECK(!model::run(300u));
+        CHECK(often ? count() >= 28u && count() <= 33u : count() >= 9u && count() <= 14u);
+        CHECK(logged("(sensors 0x1ffff), GPU 4"));
+    }
+    model::reset();
+    model::hand_over(40u, 47000, 41000);
+    model::reg(safety::kLvtsSocPhys + 0x100u) = 0u;
+    CHECK(!model::run(5u) && logged("(sensors 0x1f3ff), GPU -1 -1,"));
+}
+
 static void two_stops() {
     const auto wait_s = [](uint32_t step_s, uint32_t steps) { /* steps of so long, then done; no more steps: hangs */
         model::reset();
@@ -878,6 +900,7 @@ int main() {
     calibration();
     without_linux();
     faults();
+    log_lines();
     two_stops();
     good_end();
     amplifiers();

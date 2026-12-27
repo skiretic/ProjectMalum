@@ -36,6 +36,7 @@ inline constexpr LvtsController kLvts[] = {
     {false, 0x300u, 3u}, /* modem */
 };
 inline constexpr uint32_t kSensors = 17u;
+inline constexpr uint32_t kGpuSensors = 10u; /* and the next */
 inline constexpr uint32_t kCpuSensors = 8u; /* the first ones; all of them have to work */
 
 /* The one calibration value that is not in the controllers' registers: the temperature at which the chip was measured in
