@@ -42,6 +42,17 @@ class TestMt6893Kext(unittest.TestCase):
     def test_encodings(self) -> None:
         self.run_cpp("mt6893_proto_test.cpp")
 
+    def test_usb_input_next_to_other_data(self) -> None:
+        self.run_cpp("mt6893_usb_bounce_test.cpp")
+
+    def test_field_offsets_are_checked(self) -> None:
+        nop, use = 0xD503201F, 0xF9403815
+        ref = bytes(16) + struct.pack("<4I", nop, use, nop, use + 1)
+        symbols = {"_f": mt.VIRT_BASE + 16, "_g": mt.VIRT_BASE + 24, "_end": mt.VIRT_BASE + 32}
+        mt.check_fields(ref, symbols, (("_f", use, "field"),))
+        with self.assertRaisesRegex(RuntimeError, "_g has no field"):  # only the function before uses it
+            mt.check_fields(ref, symbols, (("_g", use, "field"),))
+
     def test_loader_halts_usb(self) -> None:
         with tempfile.TemporaryDirectory() as td:
             exe = Path(td) / "loader"
