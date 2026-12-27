@@ -215,7 +215,34 @@ static void simple() {
         // before a flush: no translation may survive it, so it resets
         r->g.mmu_busy = true;
         const u64 start = r->g.us;
-        CHECK(r->gpu.flush(0, Rig::VA + 0x90000, 4096) && r->gpu.resets() == before + 2 && r->g.us - start < 10000);
+        CHECK(r->gpu.flush(0, Rig::VA + 0x90000, 4096) && r->gpu.resets() == before + 2 && r->g.us - start < 30000);
+    }
+    {   // a job faults while a flush waits for the MMU: it is stopped and reported, and no reset is needed, unless it ignores that
+        r->g.lock_waits = true;
+        for (unsigned ignored : {0u, 1u}) {
+            const size_t n = r->log.jobs.size(), faults = r->log.faults.size();
+            const u32 before = r->gpu.resets(), waiting = r->g.resets_while_waiting;
+            r->g.stops_ignored = ignored;
+            r->gpu.submit(Vertex, {.chain = r->job(0, 12, G77_JOB_WRITE_VALUE, 1, 0xdead0000)});
+            r->gpu.submit(Vertex, {.chain = r->job(0, 13, G77_JOB_WRITE_VALUE, 0x7a + ignored, Rig::VA + out + 16)});
+            while (!r->g.mmu_raw) r->g.step(1);
+            CHECK(r->gpu.flush(0, Rig::VA + 0x90000, 4096) && r->gpu.resets() == before + ignored);
+            CHECK(r->log.faults.size() == faults + 1 && r->log.faults.back().second == 0xdead0000);
+            CHECK(r->g.resets_while_waiting - waiting == ignored); // only after the stop had its time
+            r->run();
+            CHECK(r->log.jobs.size() == n + 2 && r->log.jobs[n].status == Terminated && r->log.jobs[n + 1].status == Done);
+            CHECK(r->result(0, out + 16) == 0x7a + ignored);
+        }
+        r->g.lock_waits = false;
+    }
+    {   // halt() ends all jobs, and start() stays without effect
+        const size_t n = r->log.jobs.size();
+        for (int i = 0; i < 5; i++) r->gpu.submit(Vertex, {.chain = r->job(0, 10, 126, 0, 0)});
+        r->g.step(1), r->g.step(1);
+        CHECK(r->gpu.halt() && !r->gpu.stuck() && r->log.jobs.size() == n + 5 && !r->gpu.queued(Vertex));
+        CHECK(r->gpu.start() == Gpu::Error::Halted && r->gpu.dead() && r->gpu.halt() && r->gpu.flush(0, Rig::VA, 4096));
+        r->gpu.allow_start();
+        CHECK(r->gpu.start() == Gpu::Error::None);
     }
     {   // an interrupt that cannot be cleared does not keep the handler
         r->g.raw_stuck = 1;
@@ -234,6 +261,7 @@ static void simple() {
     r->g.reset_fails = true;
     for (u64 t = 0; t < 2000000; t += 100000) r->gpu.watch(t + 9000000000ull, 500000);
     CHECK(r->gpu.dead() && !r->gpu.queued(Vertex) && !r->gpu.submit(Vertex, {.chain = 1}));
+    CHECK(r->gpu.stuck() && !r->gpu.halt() && !r->gpu.flush(0, Rig::VA, 4096));
 }
 
 // Any order of submits, GPU progress, late interrupts, faults and hangs.

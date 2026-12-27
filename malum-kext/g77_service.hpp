@@ -38,12 +38,14 @@ class Service : public Events {
     void stop();
 
     Result create(u64 bytes, u64 owner, u32 &handle, u32 &va);
-    Result adopt(const Pages &pages, u64 owner, u32 &handle, u32 &va); // memory of somebody else (a surface)
+    // Memory of somebody else (a surface). Offline: the GPU may still reach it, so it must never be given back.
+    Result adopt(const Pages &pages, u64 owner, u32 &handle, u32 &va);
     Result destroy(u32 handle, u64 owner);
     void owner_gone(u64 owner);
     Result sync(u32 handle, u64 owner, u64 va, u64 bytes); // bytes 0: all of it
     Pages *pages(u32 handle, u64 owner);                   // to map it
     u32 buffers() const { return live_; }
+    u32 lost() const { return lost_; } // buffers whose memory is kept for good, because the GPU did not reset
 
     Result submit(const MalumQueuedCl &job, u64 owner, u64 &number);
     Result submit(const MalumQueuedCsd &job, u64 owner,
@@ -79,13 +81,13 @@ class Service : public Events {
         ~GpuLock() { p.unlock_gpu(); }
         GpuLock(const GpuLock &) = delete;
     };
-    void flush(u64 va, u64 bytes);
+    bool flush(u64 va, u64 bytes, bool new_only = false); // false: the GPU may still reach the memory
     struct Buffer {
         Pages pages;
         u64 owner;
         u32 va;
         u32 uses;
-        bool live, dying, adopted;
+        bool live, dying, adopted, mapped;
     };
     struct Work {
         u64 number;
@@ -105,7 +107,7 @@ class Service : public Events {
     PageTable table_;
     Buffer buffers_[Buffers] = {};
     u16 order_[Buffers] = {}; // live buffers by address
-    u32 live_ = 0;
+    u32 live_ = 0, lost_ = 0;
     Work work_[Depth] = {}; // work number n is in entry n % Depth
     u32 last_[Slots] = {}; // what submit() of the GPU returned: the slots do not wait for one another by themselves
     u64 submitted_ = 0, completed_ = 0, failed_last_ = 0;

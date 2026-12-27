@@ -170,6 +170,14 @@ struct Device {
     uint32_t counts[kInterrupts] = {}, idle[kInterrupts] = {};
 };
 Device *g;
+bool g_halting = false;
+
+/* quiesce() sets the flag and then looks for the lock, this the other way round: one of the two sees the other. */
+bool ready() noexcept {
+    if (!g->env.init()) return false;
+    __atomic_thread_fence(__ATOMIC_SEQ_CST);
+    return !__atomic_load_n(&g_halting, __ATOMIC_SEQ_CST);
+}
 
 void poll_gpu() noexcept {
     if (g->io.read(kStatus[1])) g->gpu.mmu_interrupt();
@@ -262,15 +270,15 @@ void print(const char *when, const State &s) noexcept {
 /* The number of the last step that passed. */
 uint32_t run(uint32_t last) noexcept {
     if (g->io.simulated) {
-        if (!g->env.init()) return 0;
+        if (!ready()) return 0;
         const uint32_t id = g->io.read(0);
         g->env.log("simulated GPU, ID %#x\n", id);
         const bool good = id >> 16 == 0x9080 && g->checks.reset() && g->checks.jobs(16) && g->checks.fault() &&
                           g->checks.jobs(16) && g->checks.reset() && g->checks.jobs(2);
         return good ? 6 : 0;
     }
-    if (!g->soc.map() || !g->io.region.map(kGpuPhys, kGpuBytes) || !g->env.init()) {
-        g->env.log("no memory\n");
+    if (!g->soc.map() || !g->io.region.map(kGpuPhys, kGpuBytes) || !ready()) {
+        g->env.log("no memory, or macOS is stopping\n");
         return 0;
     }
     Power<SocBus> power(g->soc);
@@ -387,6 +395,8 @@ bool start(bool display) noexcept {
 
 /* For the halt: the GPU writes to memory by itself. */
 bool quiesce(uint32_t wait_ms) noexcept {
+    __atomic_store_n(&g_halting, true, __ATOMIC_SEQ_CST);
+    __atomic_thread_fence(__ATOMIC_SEQ_CST);
     if (!__atomic_load_n(&g, __ATOMIC_ACQUIRE) || !g->env.kernel.simple) return true;
     (void)drain_accelerator(wait_ms);
     return g->env.locked([] { return g->gpu.halt(); });

@@ -80,21 +80,25 @@ struct Info {
 class Gpu {
   public:
     static constexpr unsigned Queue = 64;
-    enum class Error { None, WrongGpu, Reset, L2, Shader, Tiler, Mmu };
+    enum class Error { None, WrongGpu, Reset, L2, Shader, Tiler, Mmu, Halted };
 
     constexpr Gpu(Io &io, Events &events) : io_(io), events_(events) {}
 
     // Power, clock and MFG islands are up. Leaves the interrupts on.
     Error start();
     void stop(); // cores off; L2 stays on (erratum GPU2017-1336)
-    bool halt(); // whatever runs: ends every access to memory with a reset. Nothing starts afterwards
+    // Whatever runs: ends every access to memory with a reset, and every job. Nothing starts afterwards, not even by
+    // start(). False: no reset came, so the GPU may still write.
+    bool halt();
+    void allow_start() { halted_ = false; } // after halt(), for tests
     const Info &info() const { return info_; }
 
     bool bind(unsigned as, const PageTable &table);
     bool unbind(unsigned as);
-    // After unmap() or a change of a mapping. An MMU that does not answer is reset with the rest of the GPU: when this
-    // returns, no old translation is left. False: the GPU is dead.
-    bool flush(unsigned as, u64 va, u64 size);
+    // After any change of a mapping; new_only: nothing was mapped there before. If the MMU does not answer, the jobs of the
+    // address space are stopped, and then the GPU is reset. True: no old translation is left, and no access that used one.
+    // False: the GPU did not reset (stuck()), and whatever it could reach must never be used for anything else.
+    bool flush(unsigned as, u64 va, u64 size, bool new_only = false);
 
     u32 latest_flush_id() { return io_.read(0x38); }
     u32 submit(Slot slot, const Job &job); // the job's number, 0 = queue full
@@ -106,6 +110,7 @@ class Gpu {
     // Once in a while with a clock: ends jobs that run longer than limit, resets a GPU that does not react.
     void watch(u64 now_us, u64 limit_us);
     bool dead() const { return dead_; }
+    bool stuck() const { return stuck_; }
     u32 resets() const { return resets_; }
 
   private:
@@ -127,6 +132,10 @@ class Gpu {
     bool command(unsigned as, u32 op);
     void allow_faults(unsigned as);
     void walk_again(unsigned as);
+    void report(unsigned as);
+    void stop_jobs(unsigned as);
+    bool reset();
+    void end_all();
     void fill();
     void finish(Slot slot, u32 status);
     Error reset_and_power();
@@ -144,5 +153,7 @@ class Gpu {
     u32 maybe_old_ = 0;       // bit n: a job of address space n faulted and has ended; one more report may be on its way
     bool hung_ = false;       // the MMU does not take commands: watch() resets
     bool dead_ = true;
+    bool stuck_ = false;  // a reset did not come: what ran may still run
+    bool halted_ = false; // for good
 };
 } // namespace g77

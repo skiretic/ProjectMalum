@@ -128,6 +128,7 @@ struct Accelerator {
     IOLock *lock = nullptr;
     IOSurfaceRoot *surfaces = nullptr;
     u64 failure_told = 0;
+    u32 resets_told = 0;
     bool stopping = false;
 
     explicit Accelerator(const ClientHardware &h) : hardware(h), service(*h.gpu, memory) {
@@ -152,7 +153,16 @@ void worker(void *) noexcept {
             g->memory.lock_gpu();
             if (!g->hardware.interrupts) g->hardware.poll();
             g->hardware.gpu->watch(now_usec(), g->hardware.simulated ? kJobLimitUs * kSimulatedSlower : kJobLimitUs);
+            const u32 resets = g->hardware.gpu->resets();
+            const bool stuck = g->hardware.gpu->stuck();
             g->memory.unlock_gpu();
+            bool trouble = false;
+            if (resets != g->resets_told) {
+                klog("[MT6893-GPU] reset %u because of a hang%s\n", resets,
+                     stuck ? ": the GPU did NOT react. Its memory is kept" : "");
+                g->resets_told = resets;
+                trouble = true;
+            }
             if (g->service.work_to_collect()) {
                 g->service.collect();
                 kpi_IOLockWakeup(g->lock, g, false);
@@ -164,6 +174,17 @@ void worker(void *) noexcept {
                 klog("[MT6893-GPU] job %llu FAILED: %s, status %#x, address %#llx\n", f.number,
                      malum_fail_name(f.reason), f.status, f.has_address ? f.address : 0u);
                 g->failure_told = last;
+                trouble = true;
+            }
+            /* None of the test programs hangs the GPU or lets a job fail on purpose: nothing runs after the first one. */
+            if (trouble && g->hardware.tests_only && !g->stopping) {
+                g->stopping = true;
+                g->memory.lock_gpu();
+                const bool quiet = g->hardware.gpu->halt();
+                g->memory.unlock_gpu();
+                klog("[MT6893-GPU] tests STOPPED, the GPU is %s\n", quiet ? "reset and off" : "STILL RUNNING");
+                g->service.collect();
+                kpi_IOLockWakeup(g->lock, g, false);
             }
         }
         if (busy && !g->hardware.interrupts)
@@ -281,7 +302,7 @@ IOReturn import_surface(void *self, uint32_t id, u32 &handle, u32 &va, u64 &byte
     const g77::Pages pages{block, bytes, true};
     g77::Result r = g77::Result::NoMemory;
     if (block->at) r = g->service.adopt(pages, owner(self), handle, va);
-    if (r != g77::Result::Ok) g->memory.release(pages);
+    if (r != g77::Result::Ok && r != g77::Result::Offline) g->memory.release(pages);
     return code(r);
 }
 

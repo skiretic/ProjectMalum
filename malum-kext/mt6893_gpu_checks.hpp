@@ -37,7 +37,7 @@ template <class Env> class Checks final : public g77::Events {
                  i.mmu_features, i.as_present, i.js_present, i.l2, i.shader, i.tiler);
         if (e != g77::Gpu::Error::None) {
             constexpr const char *kNames[] = {"none",      "another GPU", "no reset", "L2 off",
-                                              "cores off", "tiler off",   "MMU"};
+                                              "cores off", "tiler off",   "MMU",      "halted"};
             env_.log("reset FAILED: %s\n", kNames[static_cast<unsigned>(e)]);
             return false;
         }

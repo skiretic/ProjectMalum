@@ -22,11 +22,11 @@ void Service::stop() {
     }
     for (u32 i = 0; i < Buffers; i++)
         if (buffers_[i].live) remove(i);
-    table_.destroy();
+    if (!gpu_.stuck()) table_.destroy();
 }
-void Service::flush(u64 va, u64 bytes) {
+bool Service::flush(u64 va, u64 bytes, bool new_only) {
     GpuLock l(platform_);
-    gpu_.flush(0, va, bytes);
+    return gpu_.flush(0, va, bytes, new_only);
 }
 
 // ---- buffers -------------------------------------------------------------------------------------------
@@ -62,19 +62,32 @@ Result Service::insert(const Pages &pages, u64 owner, bool adopted, u32 &handle,
         index++;
     va = index < Buffers ? place(pages.bytes) : 0;
     if (!va) return Result::NoMemory;
-    for (u64 done = 0; done < pages.bytes;) {
+    bool stuck;
+    {
+        GpuLock l(platform_);
+        stuck = gpu_.stuck();
+    }
+    // A GPU that did not reset gets nothing more to reach. The CPU can use the buffer all the same.
+    for (u64 done = 0; done < pages.bytes && !stuck;) {
         u64 run = 0;
         const u64 pa = platform_.segment(pages, done, &run);
         if (run > pages.bytes - done) run = pages.bytes - done;
         // Everything may hold shader code: the request to create a buffer does not say what it is for.
         if (!pa || !run || !table_.map(va + done, pa, run, MapWrite | MapExecute)) {
             table_.unmap(va, done);
-            flush(va, pages.bytes);
-            return Result::NoMemory;
+            if (flush(va, pages.bytes)) return Result::NoMemory;
+            lost_++;
+            return Result::Offline;
         }
         done += run;
     }
-    buffers_[index] = {pages, owner, va, 0, true, false, adopted};
+    // The GPU may hold the empty entries that were there before.
+    if (!stuck && !flush(va, pages.bytes, true)) {
+        table_.unmap(va, pages.bytes);
+        lost_++;
+        return Result::Offline;
+    }
+    buffers_[index] = {pages, owner, va, 0, true, false, adopted, !stuck};
     u32 at = live_++;
     for (; at && buffers_[order_[at - 1]].va > va; at--)
         order_[at] = order_[at - 1];
@@ -87,7 +100,7 @@ Result Service::create(u64 bytes, u64 owner, u32 &handle, u32 &va) {
     Pages p;
     if (!platform_.allocate((bytes + PageSize - 1) & ~(u64)(PageSize - 1), p)) return Result::NoMemory;
     const Result r = insert(p, owner, false, handle, va);
-    if (r != Result::Ok) platform_.release(p);
+    if (r != Result::Ok && r != Result::Offline) platform_.release(p);
     return r;
 }
 Result Service::adopt(const Pages &pages, u64 owner, u32 &handle, u32 &va) {
@@ -96,9 +109,10 @@ Result Service::adopt(const Pages &pages, u64 owner, u32 &handle, u32 &va) {
 }
 void Service::remove(u32 index) {
     Buffer &b = buffers_[index];
-    table_.unmap(b.va, b.pages.bytes);
-    flush(b.va, b.pages.bytes); // before the pages belong to somebody else
-    platform_.release(b.pages);
+    if (b.mapped) table_.unmap(b.va, b.pages.bytes);
+    // before the pages belong to somebody else
+    if (!b.mapped || flush(b.va, b.pages.bytes)) platform_.release(b.pages);
+    else lost_++;
     u32 at = 0;
     while (at < live_ && order_[at] != index)
         at++;

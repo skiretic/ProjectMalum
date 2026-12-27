@@ -100,10 +100,48 @@ void dies_in_submit() {
         CHECK(h.service.submit(render(j, true), Mine, number) == Result::Offline);
         CHECK(h.service.destroy(j.handle, Mine) == Result::Ok);
         h.memory.lock_gpu();
+        CHECK(h.gpu.start() == Gpu::Error::Halted);
+        h.gpu.allow_start();
         CHECK(h.gpu.start() == Gpu::Error::None);
         h.memory.unlock_gpu();
     }
     released_under_a_job(); // and it works again
+}
+
+// It hangs and does not reset. What it can reach is never given back; what is made afterwards it cannot reach.
+void never_resets() {
+    const u64 bytes = h.memory.live_bytes;
+    const Job j = null_jobs(2);
+    Pages *p = h.service.pages(j.handle, Mine);
+    u32 *at = (u32 *)((HostMemory::Block *)p->object)->cpu;
+    memset(at, 0, 32);
+    g77_job_header(at, 126, 1, 0, 0, 0, 0);
+    CHECK(h.service.sync(j.handle, Mine, 0, 0) == Result::Ok);
+    u64 number = 0;
+    CHECK(h.service.submit(render(j, true), Mine, number) == Result::Ok);
+    h.progress(true);
+    CHECK(h.service.destroy(j.handle, Mine) == Result::Ok && !h.service.status(number).done);
+    h.soft.reset_fails = true;
+    for (u64 t = 1; t < 5; t++) {
+        h.memory.lock_gpu();
+        h.gpu.watch(t * 1000000, 500000);
+        h.memory.unlock_gpu();
+    }
+    h.service.collect();
+    CHECK(h.soft.s[Vertex].active && h.gpu.stuck() && h.service.status(number).failed);
+    CHECK(h.service.lost() == 1 && h.service.buffers() == 0 && h.memory.live_bytes == bytes + 16384);
+    const Job k = null_jobs(2);
+    // an old translation may be left; it leads to the memory that is kept
+    const auto &ram = ((HostMemory::Block *)h.service.pages(k.handle, Mine)->object)->ram;
+    const auto reach = [&] {
+        const uint8_t *to = (uint8_t *)h.soft.translate(0, k.va, false);
+        return to && to >= ram.data() && to < ram.data() + ram.size();
+    };
+    CHECK(!reach());
+    h.soft.tlb.clear();
+    CHECK(!reach());
+    CHECK(h.service.submit(render(k, true), Mine, number) == Result::Offline && h.service.destroy(k.handle, Mine) == Result::Ok);
+    CHECK(h.service.lost() == 1 && h.memory.live_bytes == bytes + 16384);
 }
 } // namespace
 
@@ -113,6 +151,7 @@ int main() {
     full_queue();
     dies_in_submit();
     CHECK(h.service.buffers() == 0 && h.memory.live_bytes == 0, "%u buffers, %llu bytes left", h.service.buffers(), h.memory.live_bytes);
+    never_resets();
     puts(errors ? "service: FAILED" : "service: as expected");
     return errors != 0;
 }
