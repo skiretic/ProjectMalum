@@ -1,0 +1,215 @@
+/* The audio driver and the amplifiers' lock against the model of mt6893_safety_driver.cpp, which includes this. */
+#pragma once
+
+/* Made-up settings of the amplifiers, which count as the known ones from then on. */
+static void make_up(uint8_t (&settings)[mt6893_i2c::kTuningBytes]) {
+    for (uint32_t i = 0u; i < sizeof(settings); ++i)
+        settings[i] = static_cast<uint8_t>(i % 2u == 0u ? 0x60u + i / 4u : i);
+    settings[mt6893_i2c::kTuningBytes - 4u] = 1u;
+    settings[mt6893_i2c::kTuningBytes - 3u] = mt6893_i2c::kAmplifierOn;
+    mt6893_i2c::kTuningHash = mt6893_i2c::tuning_hash(settings);
+}
+
+/* mt6893_audio_hw.cpp on the real drivers of both buses. mt6893_audio_path_test.cpp has the rest. */
+static void audio_driver() {
+    namespace hw = mt6893_audio::hw;
+    uint8_t settings[mt6893_i2c::kTuningBytes];
+    make_up(settings);
+    const std::string property(reinterpret_cast<const char *>(settings), sizeof(settings));
+    const uint32_t left = 7u << 16 | 0x58u << 8 | 1u, right = 7u << 16 | 0x5Au << 8 | 1u;
+    const auto fresh = [&](const char *args = "") {
+        model::reset(args);
+        model::g_audio = true;
+        model::reg(0x10006000u + 0x16Cu) = model::reg(0x10006000u + 0x170u) = 1u << 21;
+        hw::g_kernel.have_tuning = hw::g_kernel.muted = false;
+        hw::g_kernel.word = mt6893_audio::kDl1WordTop;
+        std::construct_at(&hw::g_front, hw::g_kernel);
+        std::construct_at(&hw::g_path, hw::g_kernel, hw::g_front);
+        std::construct_at(&hw::g_capture, hw::g_kernel, hw::g_front);
+        hw::g_kernel.jack = mt6893_audio::jack::Mode::Follow;
+        model::g_pmic[0x26BCu] = 0x00C0u; /* the jack is empty */
+        hw::g_taken = 0u;
+        hw::g_open = hw::g_microphone = hw::g_ended = false;
+        hw::g_rings[0] = hw::g_rings[1] = {};
+        g_tuning_property = &property;
+        CHECK(!model::run(1u));
+    };
+    const auto off = [&] { return model::g_chip[left] == 0u && model::g_chip[right] == 0u; };
+    constexpr uint32_t kRing = 98304u;
+    constexpr uint64_t kPhys = 0x150000000ull, kPhysIn = 0x150100000ull;
+    constexpr auto kOut = hw::Stream::Speakers, kIn = hw::Stream::Microphone;
+    uint32_t at = 0u;
+
+    fresh();
+    model::g_pmic[0x2588u] = 0x3AFFu;
+    CHECK(hw::open() && !hw::position(kOut, at) && off());
+    CHECK(logged("found: 2588=3aff 260c=0 ") && logged("26bc=c0") &&
+          logged("found: domain 200000 200000 0,"));
+    CHECK(hw::start(kOut, kPhys, kRing) && hw::position(kOut, at) && at < kRing);
+    CHECK(model::g_chip[left] == 7u && model::g_chip[right] == 7u);
+    for (int i = 0; i < 20; ++i) {
+        kpi_IOSleep(10u);
+        CHECK(hw::tick(kOut));
+    }
+    CHECK(model::reg(model::kAfe + 0x10Cu) == 8000u << 16 && (model::g_pmic[0x260Cu] & 31u) == 18u);
+    hw::stop(kOut);
+    CHECK(off() && !hw::position(kOut, at) && model::reg(model::kAfe + 0x10Cu) == 0u);
+    hw::rest();
+    CHECK(model::g_pmic[0x2588u] == 0x3000u);
+    /* The microphone, alone and beside the speakers. */
+    CHECK(hw::has_microphone() && logged("phases 1 and 1, counts 3 and 3"));
+    CHECK(hw::start(kIn, kPhysIn, kRing) && hw::position(kIn, at) && !hw::position(kOut, at) && off());
+    CHECK((model::g_pmic[0x2508u] & 0x77C7u) == 0x5443u);
+    CHECK(hw::start(kOut, kPhys, kRing) && hw::position(kOut, at) && !off());
+    for (int i = 0; i < 10; ++i) {
+        kpi_IOSleep(10u);
+        CHECK(hw::tick(kOut) && hw::tick(kIn));
+    }
+    hw::stop(kIn);
+    CHECK(!hw::position(kIn, at) && (model::g_pmic[0x2508u] & 0x1007u) == 0u && model::g_pmic[0x2526u] == 0u);
+    kpi_IOSleep(10u);
+    CHECK(hw::tick(kOut) && !hw::headphones() && !off());
+    /* Headphones: the speakers are off with the next tick. */
+    model::g_pmic[0x26BCu] = 0u;
+    kpi_IOSleep(10u);
+    CHECK(hw::tick(kOut) && hw::headphones() && off() && logged("headphones: the speakers are off"));
+    hw::stop(kOut);
+    CHECK(!logged("the jack: register"));
+    fresh(
+        "malum_audio_jack=2"); /* a test of the detection: the amplifiers stay off with an empty jack, too */
+    CHECK(hw::open() && hw::start(kOut, kPhys, kRing) && off() &&
+          logged("the jack: register 0x26bc reads 0xc0"));
+    for (int i = 0; i < 100; ++i) {
+        kpi_IOSleep(10u);
+        CHECK(hw::tick(kOut) && off());
+    }
+    hw::stop(kOut);
+    fresh();
+    CHECK(hw::open());
+    /* A halt while it plays and records: off for good, and no DMA. */
+    model::g_pmic[0x26BCu] = 0x00C0u;
+    CHECK(hw::start(kOut, kPhys, kRing) && hw::start(kIn, kPhysIn, kRing) && !off());
+    mt6893_shutdown::stop_devices();
+    CHECK(off() && !hw::position(kOut, at) && !hw::position(kIn, at) &&
+          (model::reg(model::kAfe + 0x10u) & 0x80000010u) == 0u);
+    CHECK(!hw::start(kOut, kPhys, kRing) && !hw::start(kIn, kPhysIn, kRing) && off());
+    /* A panic: no thread runs any more, only this. Also in the middle of a tick on another core. */
+    fresh();
+    malum_mt6893_halt_restart(7u);
+    CHECK(model::reg(model::kAfe + 0x10Cu) == 0u && hw::g_kernel.muted);
+    fresh();
+    CHECK(hw::open() && hw::start(kOut, kPhys, kRing) && hw::tick(kOut) && hw::tick(kOut));
+    malum_mt6893_halt_restart(6u);
+    CHECK(model::reg(model::kAfe + 0x10Cu) != 0u);
+    malum_mt6893_halt_restart(7u);
+    CHECK(model::reg(model::kAfe + 0x10Cu) == 0u);
+    CHECK(!hw::tick(kOut) && model::reg(model::kAfe + 0x10Cu) == 0u && off());
+    CHECK(!hw::start(kOut, kPhys, kRing) || (hw::tick(kOut), model::reg(model::kAfe + 0x10Cu) == 0u));
+    /* An emergency, long before the halt: the next start fails. */
+    fresh("malum_audio_word=2");
+    CHECK(hw::open() && hw::start(kOut, kPhys, kRing) && (model::reg(model::kAfe + 0x4Cu) & 0x13u) == 2u);
+    CHECK(safety::amplifiers_off(200u, true) && off());
+    hw::stop(kOut);
+    CHECK(!hw::start(kOut, kPhys, kRing) && off() && logged("an amplifier did not take its settings"));
+    /* The bus is held by somebody for good: no waiting for ever, no sound. */
+    fresh();
+    CHECK(hw::open());
+    mt6893_i2c::g_state.bus[2].taken = 1u;
+    CHECK(!hw::start(kOut, kPhys, kRing) && off());
+    /* The driver hangs in the middle: a halt does not. */
+    fresh();
+    CHECK(hw::open());
+    hw::g_taken = 1u;
+    const uint64_t start = model::g_now_us;
+    CHECK(!hw::quiesce(1000u) && model::g_now_us - start < 1100000u);
+    /* Other settings, none, another machine, no safety layer. */
+    const std::string wrong(sizeof(settings), '\1'), little = "\1\7";
+    for (const std::string *given : {&wrong, &little, static_cast<const std::string *>(nullptr)}) {
+        fresh();
+        g_tuning_property = given;
+        CHECK(!hw::open() && !hw::start(kOut, kPhys, kRing) && off() && model::reg(model::kAfe) == 0u);
+    }
+    fresh();
+    safety::g = {};
+    CHECK(!hw::open() && logged("malum_safety= is needed") && model::reg(model::kAfe) == 0u);
+    g_tuning_property = nullptr;
+    mt6893_i2c::kTuningHash = 0u;
+}
+
+/* Audio switches them on, and the safety layer has the last word. */
+static void audio_lock() {
+    uint8_t settings[mt6893_i2c::kTuningBytes];
+    make_up(settings);
+    const uint8_t on[2] = {1u, mt6893_i2c::kAmplifierOn}, off[2] = {1u, 0u},
+                  setting[2] = {settings[0], settings[1]};
+    const uint32_t left = 7u << 16 | 0x58u << 8 | 1u, right = 7u << 16 | 0x5Au << 8 | 1u;
+    const auto write = [](const uint8_t *data) {
+        mt6893_i2c::Session bus(mt6893_i2c::Bus::I2c7, 10u);
+        return bus.write(0x58u, data, 2u);
+    };
+    const auto load = [&] {
+        bool good = true;
+        for (uint32_t i = 0u; i + 2u < mt6893_i2c::kTuningPairs; ++i)
+            good = write(settings + 2u * i) && good;
+        return good;
+    };
+    const auto ready = [&] {
+        model::reset();
+        model::g_audio = true;
+        CHECK(!safety::amplifiers_confirmed());
+        CHECK(!model::run(1u) && safety::amplifiers_confirmed() && !mt6893_i2c::amplifiers_forbidden());
+        CHECK(!write(on) && !write(setting)); /* no settings yet */
+        CHECK(!mt6893_i2c::set_amplifier_tuning(settings, sizeof(settings) - 2u));
+        settings[7] ^= 1u;
+        CHECK(!mt6893_i2c::set_amplifier_tuning(settings, sizeof(settings)));
+        settings[7] ^= 1u;
+        CHECK(mt6893_i2c::set_amplifier_tuning(settings, sizeof(settings)));
+        CHECK(!mt6893_i2c::set_amplifier_tuning(settings, sizeof(settings))); /* once */
+        CHECK(write(setting) && !write(on));                                  /* not with a part of them */
+        CHECK(load() && write(on) && model::g_chip[left] == mt6893_i2c::kAmplifierOn);
+    };
+    const auto locked = [&] {
+        CHECK(mt6893_i2c::amplifiers_forbidden() && !write(on) && !write(setting) && write(off));
+        CHECK(logged("stay off until the next boot") && model::g_chip[left] == 0u);
+    };
+    ready(); /* the watching thread leaves them alone */
+    CHECK(!model::run(600u) && model::g_chip[left] == mt6893_i2c::kAmplifierOn);
+    /* An error of the audio driver: off, and allowed again. */
+    CHECK(safety::amplifiers_off(200u, false) && model::g_chip[left] == 0u);
+    CHECK(safety::amplifiers_confirmed() && !write(on) && load() &&
+          write(on)); /* the settings went with it */
+    /* It does not go off: nobody may switch it on, and the watching thread tries until it does. */
+    model::g_no_ack = true;
+    CHECK(!safety::amplifiers_off(200u, false) && !safety::amplifiers_confirmed());
+    model::g_no_ack = false;
+    CHECK(model::g_chip[left] == mt6893_i2c::kAmplifierOn && !model::run(60u));
+    CHECK(model::g_chip[left] == 0u && safety::amplifiers_confirmed());
+    CHECK(safety::amplifiers_off(200u, true));
+    locked();
+    /* The lock counts even if the bus is held just then. */
+    ready();
+    {
+        mt6893_i2c::Session bus(mt6893_i2c::Bus::I2c7, 10u);
+        CHECK(!safety::amplifiers_off(5u, true) && !bus.write(0x5Au, on, 2u) && bus.write(0x5Au, off, 2u));
+    }
+    locked();
+    /* An emergency: at once, not when the orderly stop gets there. */
+    ready();
+    model::g_reboot_hangs = true;
+    mt6893_shutdown::power_off("test", 60000u, true);
+    CHECK(model::g_chip[left] == 0u && model::g_chip[right] == 0u && model::g_halts == 0u);
+    locked();
+    /* A normal halt. */
+    ready();
+    mt6893_shutdown::stop_devices();
+    locked();
+    /* malum_safety=2 only says what it would do. */
+    model::reset("malum_safety=2");
+    model::g_soc_mc = 120000;
+    CHECK(!model::run(100u) && !mt6893_i2c::amplifiers_forbidden());
+    /* Without the safety layer nothing is ever confirmed. */
+    model::reset();
+    g_node = "";
+    CHECK(!model::run(10u) && safety::amplifiers_off(1u, false) && !safety::amplifiers_confirmed());
+    mt6893_i2c::kTuningHash = 0u;
+}

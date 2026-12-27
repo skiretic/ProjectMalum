@@ -34,6 +34,10 @@ inline constexpr bool write_allowed(Bus bus, uint8_t address, const uint8_t *dat
     return false;
 }
 
+/* After a start without Linux: the timing of every bus here, 100 kHz, and the pins of I2C3. Before the first Session. The
+ * first bootloader has set up the pins of the other two. */
+void set_up_buses() noexcept;
+
 /* The amplifiers' settings are the vendor's data for these speakers, among them their limits of voltage and power. Another
  * value may destroy the speakers, and nothing in the chip's names says which direction is the safe one. So the values are
  * not in this repository: they come from a private file of the owner's device, as register and value in the order in which
