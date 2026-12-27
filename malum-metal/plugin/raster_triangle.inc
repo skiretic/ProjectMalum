@@ -1,7 +1,7 @@
 /* CPU rasteriser: one triangle.
  * Part of MalumV3DMetal.m, which is compiled as a whole. */
-/* Rasterise one triangle (window coordinates) into R->dst. */
-static void rv_raster_tri(RvRaster *R, const RvVert *a, const RvVert *b, const RvVert *c) {
+/* Rasterise the rows [fromRow, toRow) of one triangle (window coordinates) into R->dst. Rows do not depend on each other. */
+static void rv_raster_rows(RvRaster *R, const RvVert *a, const RvVert *b, const RvVert *c, int fromRow, int toRow) {
     float area = (b->x - a->x) * (c->y - a->y) - (c->x - a->x) * (b->y - a->y);
     if (!(area > 1e-6f || area < -1e-6f) || !rv_isfinite(area)) return;
     if (area < 0.0f) {
@@ -48,6 +48,8 @@ static void rv_raster_tri(RvRaster *R, const RvVert *a, const RvVert *b, const R
     int y0 = (int)rv_ceilf(minY - 0.5f), y1 = (int)rv_floorf(maxY - 0.5f);
     if (y0 < R->clipY0) y0 = R->clipY0;
     if (y1 > R->clipY1 - 1) y1 = R->clipY1 - 1;
+    if (y0 < fromRow) y0 = fromRow;
+    if (y1 > toRow - 1) y1 = toRow - 1;
     if (y0 > y1) return;
 
     const RvVert *V[3] = {a, b, c};
@@ -59,6 +61,17 @@ static void rv_raster_tri(RvRaster *R, const RvVert *a, const RvVert *b, const R
         float shear = R->t0.normalized ? dv0x * (float)R->t0.h : dv0x;
         if (stepX > 0.999f && stepX < 1.001f && shear > -0.001f && shear < 0.001f) t0Fast = 1;
     }
+
+    /* Nothing but the picture or the colour itself, and at most "over" as blending, into an RGBA16Float target. */
+    const int plainHalf = R->dstPf == 115u && R->wmask == 15u && !R->plusD && !R->needDst && !R->blendFn && !R->dstAlpha &&
+                          constColor && (!R->blendOn || rv_source_over(R));
+    const int plainPicture =
+        plainHalf && whiteColor && R->hasT0 && (R->t0.pf == 80u || R->t0.pf == 81u || R->t0.pf == 115u) && !R->t0.alphaOnly &&
+        !R->t0.alpha && !R->cprog[0] &&
+        (R->fs == RV_FS_TEX ||
+         (R->fs == RV_FS_QC && R->qcOp == RV_OP_IMG && R->qcIn0 == RV_IN_SRC && R->texFn == RV_TF_NONE));
+    uint16_t halves[256];
+    if (plainPicture && R->t0.pf != 115u) rv_half_table(halves);
 
     for (int py = y0; py <= y1; ++py) {
         float yc = (float)py + 0.5f;
@@ -258,6 +271,34 @@ static void rv_raster_tri(RvRaster *R, const RvVert *a, const RvVert *b, const R
             continue;
         }
 
+        if (plainHalf && R->fs == RV_FS_COLOR) {
+            uint8_t *d = row + (size_t)px0 * 8u;
+            const rv_half4 colour = {(__fp16)rv_satf(a->r), (__fp16)rv_satf(a->g), (__fp16)rv_satf(a->b), (__fp16)rv_satf(a->a)};
+            if (R->blendOn && colour.w < 1)
+                rv_span_solid_over_half(d, colour, n);
+            else
+                for (int i = 0; i < n; ++i) memcpy(d + (size_t)i * 8u, &colour, 8);
+            continue;
+        }
+        if (plainPicture) {
+            /* one texel per pixel, from the first to the last one of this row? */
+            const float w = R->t0.normalized ? (float)R->t0.w : 1.0f, h = R->t0.normalized ? (float)R->t0.h : 1.0f;
+            const float s = u0 * w, t = v0 * h, s1 = s + du0x * w * (float)(n - 1), t1 = t + dv0x * h * (float)(n - 1);
+            const float sf = rv_floorf(s), tf = rv_floorf(t), at = R->t0.linear ? 0.02f : 0.49f;
+            const size_t bpp = R->t0.pf == 115u ? 8u : 4u;
+            if (__builtin_fabsf(s - sf - 0.5f) < at && __builtin_fabsf(t - tf - 0.5f) < at &&
+                __builtin_fabsf(s1 - (sf + (float)n - 0.5f)) < at && __builtin_fabsf(t1 - t) < 0.02f && sf >= 0.0f &&
+                tf >= 0.0f && sf + (float)n <= (float)R->t0.w && tf < (float)R->t0.h &&
+                (size_t)tf * R->t0.pitch + ((size_t)sf + (size_t)n) * bpp <= R->t0.len) {
+                const uint8_t *from = R->t0.base + (size_t)tf * R->t0.pitch + (size_t)sf * bpp;
+                uint8_t *to = row + (size_t)px0 * 8u;
+                if (bpp == 8u)
+                    rv_span_half_to_half(to, from, n, R->blendOn);
+                else
+                    rv_span_bgra_to_half(to, from, n, R->blendOn, halves);
+                continue;
+            }
+        }
         if (R->fs == RV_FS_COLOR && constColor && fastBgra) {
             uint32_t *d = (uint32_t *)row + px0;
             if (!R->blendOn || (solid >> 24) == 255u) {
@@ -568,4 +609,52 @@ static void rv_raster_tri(RvRaster *R, const RvVert *a, const RvVert *b, const R
             }
         }
     }
+}
+
+/* A large triangle is drawn by all cores, in bands of rows: on the MT6893 one A55 took 140 ms for a picture. */
+enum { RV_BAND_ROWS = 16, RV_BANDS_FROM_PIXELS = 8192 };
+#ifndef __DISPATCH_QUEUE__ /* a test has the SDK's */
+extern void dispatch_apply_f(size_t n, void *queue, void *context, void (*work)(void *, size_t));
+#endif
+
+struct rv_bands {
+    const RvRaster *R;
+    const RvVert *a, *b, *c;
+    int row;
+    uint64_t pixels;
+};
+
+static void rv_raster_band(void *context, size_t i) {
+    struct rv_bands *s = (struct rv_bands *)context;
+    RvRaster R = *s->R; /* only `pixels` changes while it draws */
+    R.pixels = 0;
+    const int row = s->row + (int)i * RV_BAND_ROWS;
+    rv_raster_rows(&R, s->a, s->b, s->c, row, row + RV_BAND_ROWS);
+    __atomic_fetch_add(&s->pixels, R.pixels, __ATOMIC_RELAXED);
+}
+
+/* A picture that is drawn into while it is read: the order of the rows then matters. */
+static int rv_reads_target(const RvRaster *R, const RvTex *t, int has) {
+    return has && t->base < R->dst + R->dstLen && R->dst < t->base + t->len;
+}
+
+static float rv_clampf(float v, int low, int high) {
+    return v > (float)low ? (v < (float)high ? v : (float)high) : (float)low; /* not a number: low */
+}
+
+static void rv_raster_tri(RvRaster *R, const RvVert *a, const RvVert *b, const RvVert *c) {
+    const float ax = rv_clampf(a->x, R->clipX0, R->clipX1), ay = rv_clampf(a->y, R->clipY0, R->clipY1);
+    const float bx = rv_clampf(b->x, R->clipX0, R->clipX1), by = rv_clampf(b->y, R->clipY0, R->clipY1);
+    const float cx = rv_clampf(c->x, R->clipX0, R->clipX1), cy = rv_clampf(c->y, R->clipY0, R->clipY1);
+    const float x0 = __builtin_fminf(ax, __builtin_fminf(bx, cx)), x1 = __builtin_fmaxf(ax, __builtin_fmaxf(bx, cx));
+    const float y0 = __builtin_fminf(ay, __builtin_fminf(by, cy)), y1 = __builtin_fmaxf(ay, __builtin_fmaxf(by, cy));
+    const int first = (int)rv_floorf(y0), rows = (int)rv_ceilf(y1) + 1 - first;
+    if ((x1 - x0) * (y1 - y0) < 2.0f * RV_BANDS_FROM_PIXELS || rows < 2 * RV_BAND_ROWS ||
+        rv_reads_target(R, &R->t0, R->hasT0) || rv_reads_target(R, &R->t1, R->hasT1)) {
+        rv_raster_rows(R, a, b, c, R->clipY0, R->clipY1);
+        return;
+    }
+    struct rv_bands s = {R, a, b, c, first, 0};
+    dispatch_apply_f((size_t)((rows + RV_BAND_ROWS - 1) / RV_BAND_ROWS), NULL, &s, rv_raster_band);
+    R->pixels += s.pixels;
 }

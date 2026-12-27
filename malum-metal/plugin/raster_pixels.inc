@@ -79,6 +79,7 @@ enum {
 #include "image_inputs.h"
 #include "supercircle.h"
 #include "triangle_edge.h"
+#include "half_span.h"
 /* QuartzCore blur/downsample fragment shaders (DownsampleBlurUniforms {float2 off[8]; half4 w[2]} /
  * NarrowBlurUniforms {float2 off[8]; half4 w[2]; half divide_alpha}), tap layouts read from their AIR:
  *   DS4    sum_k w[k] S(uv + off[k]), k < 4

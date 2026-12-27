@@ -1,0 +1,131 @@
+/* SPDX-License-Identifier: MIT */
+/* test_bands.m - a triangle drawn in bands by all cores is the same, byte for byte, as one drawn row by row; and the direct
+ * way into an RGBA16Float target gives the same as the general one. */
+#import <Foundation/Foundation.h>
+#include <assert.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include "pixels.h"
+#include "vblur_window.h"
+#include "plugin/raster_pixels.inc"
+#include "plugin/raster_effects.inc"
+#include "plugin/raster_triangle.inc"
+
+enum { kW = 640, kH = 400, kTex = 256 };
+static uint8_t gA[kW * kH * 8], gB[kW * kH * 8], gBefore[kW * kH * 8], gTex[kTex * kTex * 4];
+
+static float at(int span) {
+    return (float)(rand() % (span * 16)) / 8.0f - (float)span / 2.0f; /* also outside the picture */
+}
+
+static float half_at(const uint8_t *p, int c) {
+    __fp16 v;
+    memcpy(&v, p + 2 * c, 2);
+    return v;
+}
+
+/* The direct way into an RGBA16Float target gives what the general one gives, but for the rounding to 8 bits. */
+static void direct_spans(void) {
+    static __fp16 picture[64 * 64 * 4];
+    static uint32_t bytes[64 * 64];
+    for (int i = 0; i < 64 * 64; ++i) {
+        const int kind = rand() % 4, alpha = kind == 0 ? 0 : kind == 1 ? 255 : rand() & 255;
+        uint32_t c = (uint32_t)alpha << 24;
+        for (int k = 0; k < 3; ++k) c |= (uint32_t)(rand() % (alpha + 1)) << 8 * k;
+        bytes[i] = c;
+        picture[4 * i] = (c >> 16 & 255) / 255.0f, picture[4 * i + 1] = (c >> 8 & 255) / 255.0f;
+        picture[4 * i + 2] = (c & 255) / 255.0f, picture[4 * i + 3] = (c >> 24) / 255.0f;
+    }
+    int moved = 0;
+    for (int n = 0; n < 600; ++n) {
+        const int wide = n & 1, over = n >> 1 & 1, solid = n % 5 == 4;
+        for (int i = 0; i < 64 * 64 * 4; ++i) {
+            const __fp16 v = i % 4 == 3 ? 1 : (rand() & 255) / 255.0f;
+            memcpy(gBefore + 2 * i, &v, 2);
+        }
+        memcpy(gA, gBefore, 64 * 64 * 8);
+        RvRaster R = {.dst = gA, .dstPitch = 64 * 8, .dstLen = 64 * 64 * 8, .dstW = 64, .dstH = 64, .dstPf = 115, .clipX1 = 64,
+                      .clipY1 = 64, .wmask = 15, .blendOn = over, .sRGB = 1, .dRGB = 5, .sA = 1, .dA = 5, .hasT0 = !solid};
+        R.fs = solid ? RV_FS_COLOR : n % 3 ? RV_FS_TEX : RV_FS_QC, R.qcOp = RV_OP_IMG, R.qcIn0 = RV_IN_SRC;
+        R.t0 = (RvTex){.base = wide ? (const uint8_t *)picture : (const uint8_t *)bytes, .pitch = wide ? 512 : 256,
+                       .len = wide ? sizeof(picture) : sizeof(bytes), .w = 64, .h = 64, .pf = wide ? 115 : 80,
+                       .normalized = n >> 2 & 1, .linear = n >> 3 & 1};
+        /* now and then half a texel off: then it must be filtered, not copied */
+        const int dx = rand() % 20, dy = rand() % 20;
+        const float off = n % 7 == 6 ? 0.5f : 0, unit = R.t0.normalized ? 64.0f : 1.0f, colour = solid ? 0.25f : 1.0f;
+        RvVert v[4];
+        for (int k = 0; k < 4; ++k) {
+            const float x = k & 1 ? 40 : 0, y = k & 2 ? 40 : 0;
+            v[k] = (RvVert){x + dx, y + dy, (x + 3 + off) / unit, (y + 5) / unit, 0, 0, colour, colour, colour, solid ? 0.5f : 1};
+        }
+        rv_raster_tri(&R, &v[0], &v[1], &v[2]);
+        rv_raster_tri(&R, &v[2], &v[1], &v[3]);
+        assert(R.pixels == 1600);
+        for (int y = 0; y < 64; ++y)
+            for (int x = 0; x < 64; ++x) {
+                const uint8_t *got = gA + (y * 64 + x) * 8, *was = gBefore + (y * 64 + x) * 8;
+                uint32_t want = malum_read(was, 0, 115);
+                if (x >= dx && x < dx + 40 && y >= dy && y < dy + 40) {
+                    const float u = (x - dx + 3.5f + off) / unit, w = (y - dy + 5.5f) / unit;
+                    const uint32_t s = solid ? rv_color_bgra(0.25f, 0.25f, 0.25f, 0.5f) : rv_sample(&R.t0, u, w);
+                    want = rv_blend(&R, s, want);
+                    moved += memcmp(got, was, 8) != 0;
+                }
+                for (int c = 0; c < 4; ++c) {
+                    const float w = (want >> (c == 3 ? 24 : 16 - 8 * c) & 255) / 255.0f, d = half_at(got, c) - w;
+                    assert(d < 2.1f / 255 && d > -2.1f / 255);
+                }
+            }
+    }
+    assert(moved > 100000);
+}
+
+int main(void) {
+    srand(1);
+    direct_spans();
+    for (size_t i = 0; i < sizeof(gTex); ++i) gTex[i] = (uint8_t)rand();
+    unsigned large = 0;
+    for (int n = 0; n < 400; ++n) {
+        const int half = n & 1, bytes = half ? 8 : 4;
+        for (int i = 0; i < kW * kH; ++i) {
+            if (half) {
+                const __fp16 p[4] = {(rand() & 255) / 255.0f, (rand() & 255) / 255.0f, (rand() & 255) / 255.0f, 1};
+                memcpy(gBefore + i * 8, p, 8);
+            } else {
+                const uint32_t p = (uint32_t)rand() | 0xff000000u;
+                memcpy(gBefore + i * 4, &p, 4);
+            }
+        }
+        RvRaster R;
+        memset(&R, 0, sizeof(R));
+        R.dstPitch = (size_t)(kW * bytes), R.dstLen = (size_t)(kW * kH * bytes), R.dstW = kW, R.dstH = kH;
+        R.dstPf = half ? 115 : 80;
+        R.clipX0 = rand() % 100, R.clipY0 = rand() % 100, R.clipX1 = kW - rand() % 100, R.clipY1 = kH - rand() % 100;
+        R.fs = n % 3 ? RV_FS_TEX : RV_FS_COLOR, R.wmask = 15;
+        R.blendOn = (n >> 2) & 1, R.sRGB = 1, R.dRGB = 5, R.sA = 1, R.dA = 5; /* over */
+        R.hasT0 = 1;
+        R.t0 = (RvTex){.base = gTex, .pitch = kTex * 4, .len = sizeof(gTex), .w = kTex, .h = kTex, .pf = 80, .normalized = 1,
+                       .linear = (n >> 3) & 1};
+        RvVert v[3];
+        for (int k = 0; k < 3; ++k)
+            v[k] = (RvVert){at(kW), at(kH), (rand() & 255) / 255.0f, (rand() & 255) / 255.0f, 0, 0,
+                            0.5f, 0.5f, 0.5f, 0.5f + (n & 16 ? 0.0f : 0.1f * k)};
+        memcpy(gA, gBefore, sizeof(gA));
+        memcpy(gB, gBefore, sizeof(gB));
+        RvRaster one = R, all = R;
+        one.dst = gA, all.dst = gB;
+        rv_raster_rows(&one, &v[0], &v[1], &v[2], one.clipY0, one.clipY1);
+        rv_raster_tri(&all, &v[0], &v[1], &v[2]);
+        assert(one.pixels == all.pixels);
+        assert(!memcmp(gA, gB, sizeof(gA)));
+        large += all.pixels > 20000;
+    }
+    assert(large > 50); /* enough of them were drawn in bands */
+    /* a picture that is read while it is drawn stays with one core */
+    RvRaster R = {.dst = gA, .dstLen = sizeof(gA)};
+    const RvTex inside = {.base = gA + 100, .len = 50}, outside = {.base = gB, .len = sizeof(gB)};
+    assert(rv_reads_target(&R, &inside, 1) && !rv_reads_target(&R, &inside, 0) && !rv_reads_target(&R, &outside, 1));
+    puts("PASS triangles in bands and direct spans");
+    return 0;
+}
