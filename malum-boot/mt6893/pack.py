@@ -56,6 +56,7 @@ class Target:
     monitor: tuple[str, ...]  # second core, for --trace
     msdc1: tuple[int, int, int, int] | None = None  # microSD: controller, size, top registers, size
     xhci: int | None = None  # the USB port's controller, for --usb
+    pad: tuple[str, int, int] | None = None  # the gamepad: node, UART, its interrupt
     pcie: tuple[int, int, int, int, int, int] | None = None  # ECAM, size, memory window, size, MSI frame, its first interrupt
 
 
@@ -63,13 +64,15 @@ TARGETS = {
     "mt6893": Target(13_000_000, 0x0C000000, (0x0C000000, 0x40000, 0x0C040000, 0x100000),
                      ("-DWDT_PA=0x10007000UL", "-DGICD_PA=0x0C000000UL", "-DGICR_PA=0x0C040000UL",
                       "-DDISP_PA=0x14000000UL", "-DGCE_PA=0x10228000UL", "-DPWM_PA=0x1100E000UL"),
-                     ('-DPSCI="smc"', "-DMONITOR_MPIDR=0x100UL"), (0x11240000, 0x1000, 0x11E10000, 0x1000), 0x11200000),
+                     ('-DPSCI="smc"', "-DMONITOR_MPIDR=0x100UL"), (0x11240000, 0x1000, 0x11E10000, 0x1000), 0x11200000,
+                     ("mt6893-pad", 0x11003000, 32 + 110)),
     "qemu": Target(62_500_000, 0x08000000, (0x08000000, 0x10000, 0x080A0000, 0x40000),
                    (f"-DWDT_PA={QEMU_WDT_PA:#x}UL",),
                    ('-DPSCI="hvc"', "-DMONITOR_MPIDR=1UL")),
 }
 # For a virtio-blk-pci disk: -M virt,gic-version=3,msi=gicv2m,highmem-ecam=off. The plain target keeps PCIe out, as on
 # the device.
+PAD_TEST = ("mt6893-pad-test", 0x09000000, 32 + 1)  # QEMU's PL011, for --pad-test
 TARGETS["qemu-disk"] = replace(TARGETS["qemu"], pcie=(0x3F000000, 0x01000000, 0x10000000, 0x2EFF0000, 0x08020000, 80))
 
 
@@ -132,6 +135,16 @@ def device_tree(raw: bytes, t: Target, tc_size: int, rd_size: int, root_system: 
         dt.set(path, "compatible", b"malum,mt6893-msdc\0")
         regs, regs_size, top, top_size = t.msdc1
         dt.set(path, "reg", struct.pack("<QQQQ", regs - t.io_base, regs_size, top - t.io_base, top_size))
+    if t.pad:  # its presence turns on malum-kext/mt6893_pad.cpp
+        name, uart, interrupt = t.pad
+        path = f"{io}/{name}"
+        dt.nodes[path], dt.children[path] = {}, []
+        dt.children[io].append(path)
+        dt.set(path, "name", name.encode() + b"\0")
+        dt.set(path, "compatible", f"malum,{name}".encode() + b"\0")
+        dt.set(path, "reg", struct.pack("<QQ", uart - t.io_base, 0x1000))
+        dt.set(path, "interrupt-parent", dt.get(io + "/gic", "AAPL,phandle"))
+        dt.set(path, "interrupts", struct.pack("<II", interrupt, 1))  # level, active high
     if t.xhci and usb_frame_va:
         # The bridge that malum-kext/mt6893_usb.cpp emulates: a page of the kext as configuration space and MSI frame,
         # and a window of one BAR (apple_usb_bridge.hpp) over the controller.
@@ -211,10 +224,16 @@ def main() -> None:
                     help="what to show if Linux left its display running: a test pattern, or the console (default)")
     ap.add_argument("--usb", type=Path, metavar="JSON",
                     help="usb.json of build_mt6893_kext.py: let macOS drive the USB port (not for QEMU)")
+    ap.add_argument("--pad-test", action="store_true",
+                    help="QEMU: let the gamepad driver listen to the PL011 (tests/mt6893_pad_feed.py)")
     ap.add_argument("--extra-args", default="")
     ap.add_argument("--out", type=Path, required=True)
     a = ap.parse_args()
     t = TARGETS[a.target]
+    if a.pad_test:
+        if t.pad:
+            ap.error("--pad-test is for the QEMU targets")
+        t = replace(t, pad=PAD_TEST)
     test, _, test_s = a.test.partition(":")
     if test not in TESTS or (test != "none") != test_s.isdigit():
         ap.error("--test takes hang:SECONDS or panic:SECONDS")
