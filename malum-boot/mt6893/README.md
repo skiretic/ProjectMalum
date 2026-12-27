@@ -77,10 +77,12 @@ the Wi-Fi and Bluetooth subsystem running. It reads nothing inside that subsyste
 
 ## Screen
 
-There is no display driver. Linux's display has to be left running: its driver must not shut the pipeline down at kexec,
+Nothing here sets up a display. Linux's has to be left running: its driver must not shut the pipeline down at kexec,
 so remove the `shutdown` hook of the `mediatek-drm` and `pwm-backlight` platform drivers first, with a small module.
 `loader.c` then checks for the one 750x1334 plane that Linux shows, stops the command engine, points the plane at the
 bootloader's second framebuffer, 0x7e7a0000, 3008 bytes per row, BGRA. If the display is off, the console is in RAM only.
+`malum_display=1` in `--extra-args` adds the display driver for WindowServer (`malum-kext/README.md`, MT6893 display). It uses the
+bootloader's other two framebuffers.
 
 The panel is 750x1334 and mounted turned. XNU's text painter ignores the rotation it is given, so boot_args describe a
 picture of 1334x750 in RAM instead, and `screen.c` copies it: pixel (x, y) goes to pixel (749 - y, x) of the panel.
@@ -110,7 +112,7 @@ environment boots from such a disk in QEMU.
 ```bash
 python3 malum-boot/mt6893/pack.py --target qemu-disk --root system --kernel KC --trustcache OS.trustcache \
   SYSTEMOS.trustcache APPOS.trustcache --out build/work/full-qemu.img
-qemu-system-aarch64 -M virt,gic-version=3,msi=gicv2m,highmem-ecam=off -cpu cortex-a55 -m 8G -display none \
+qemu-system-aarch64 -nic none -M virt,gic-version=3,msi=gicv2m,highmem-ecam=off -cpu cortex-a55 -m 8G -display none \
   -kernel build/work/full-qemu.img -drive if=none,id=hd0,file=DISK,format=raw,snapshot=on \
   -device virtio-blk-pci,drive=hd0,disable-legacy=on,logical_block_size=4096,physical_block_size=4096
 ```
@@ -146,7 +148,7 @@ left out of a device image with several cores or a run limit over 300 s. A core 
 The fan starts at 30 % if this record is whole, all of the chip is below 50 C and the board below 42 C, else at full speed.
 Without the record it stays there. `--fan-max 40 --extra-args malum_safety=2` makes a quiet image for a short test: nothing, not even heat or a failed
 sensor, makes the fan faster, so give it a short `--run-limit`. The value belongs to one device; do not publish it. What the kext does with it is in
-[malum-kext](../../malum-kext/README.md#mt6893). Not run on the device yet.
+[malum-kext](../../malum-kext/README.md#mt6893). It worked in the one run on the device so far.
 
 For USB, build the kext first and give `pack.py` its `build/mt6893-kext/usb.json` with `--usb`: that adds the device tree
 nodes of the PCIe bridge through which Apple's driver finds the controller. Images without it leave USB alone.

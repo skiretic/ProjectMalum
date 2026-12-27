@@ -10,7 +10,8 @@
 #define CORES_PA 0x2000fd000UL      /* pack.py keeps it free */
 #define CORES_MAX 8u
 #define CORES_MAGIC 0x5345524f43383654ULL           /* "T68CORES", little endian */
-enum { CH_MAGIC, CH_SMC, CH_GICR_PA, CH_SHIFT, CH_MASK, CH_CSRAM_PA, CH_MHZ, CH_BOOT, CH_ENTRY };   /* the page's first words */
+enum { CH_MAGIC, CH_SMC, CH_GICR_PA, CH_SHIFT, CH_MASK, CH_CSRAM_PA, CH_MHZ, CH_BOOT, CH_ENTRY,
+       CH_CLUSTERS };   /* bit: this cluster has been announced */   /* the page's first words */
 #define CORE_RECORD(base, core) ((volatile uint64_t *)((base) + 0x100UL + (core) * 0x100UL))
 #define CORE_STACK_TOP(base, core) ((base) + 0xa00UL + ((core) + 1) * 0x200UL)
 enum {
@@ -39,8 +40,9 @@ enum { CORE_ARRIVED = 1, CORE_MEASURED, CORE_CLOCKED, CORE_LEFT, CORE_REFUSED };
 #define CLOCK_WANTED(cluster) (0x37cu + (cluster) * 4u)
 #define CLOCK_KHZ(cluster) (0x11e0u + (cluster) * 4u)
 #define CLOCK_POWER(cluster) (0x1224u + (cluster) * 4u)
-#define CLOCK_ON 0x43434f4eu
+#define CLOCK_ON 0x43434f4eu        /* a message: the firmware clears it within milliseconds, when it has acted on it */
 #define CLOCK_OFF 0x43434f46u
+enum { POWER_OFF_ASKED, POWER_ON_ASKED, POWER_ODD, POWER_SETTLED };
 #define CLOCK_KEEP 0xffu
 #define MAX_VOLT_STEPS 176u         /* 1.1 V. Linux's highest is 1.05 V, and at most 8 steps more below 18 C */
 
@@ -75,10 +77,10 @@ static inline int same_time(int64_t a, int64_t b, uint64_t freq) {
     return apart <= freq / 1000000;
 }
 
-/* Wanted row, current row, power mark (1 on, 0 off, 2 anything else) and kHz, as the firmware reports them. */
+/* Wanted row, current row, power mark (POWER_*) and kHz, as the firmware reports them. */
 static inline uint64_t clock_state(uint64_t sram, uint32_t cluster) {
     const uint32_t power = clock_read(sram, CLOCK_POWER(cluster));
-    return (uint64_t)clock_read(sram, CLOCK_KHZ(cluster)) << 32 | (power == CLOCK_ON ? 1u : power == CLOCK_OFF ? 0 : 2u) << 16 |
+    return (uint64_t)clock_read(sram, CLOCK_KHZ(cluster)) << 32 | (uint64_t)(power == CLOCK_ON ? POWER_ON_ASKED : power == CLOCK_OFF ? POWER_OFF_ASKED : power ? POWER_ODD : POWER_SETTLED) << 16 |
            (clock_read(sram, CLOCK_NOW(cluster)) & 0xff) << 8 | (clock_read(sram, CLOCK_WANTED(cluster)) & 0xff);
 }
 

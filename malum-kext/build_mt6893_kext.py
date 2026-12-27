@@ -57,9 +57,15 @@ SOURCES = (
     ("mt6893_shutdown.cpp", "-Oz"),
     ("mt6893_sd_power.cpp", "-Oz"),
     ("mt6893_msdc.cpp", "-O2"),
+    ("mt6893_ufs.cpp", "-O2"),
     ("mt6893_connsys.cpp", "-Oz"),
     ("mt6893_usb.cpp", "-Oz"),
     ("mt6893_usb_dma.cpp", "-O2"),
+    ("mt6893_display.cpp", "-O2"),
+    ("mt6893_display_check.cpp", "-Oz"),
+    ("mt6893_iomfb.cpp", "-Oz"),
+    ("mt6893_accel.cpp", "-Oz"),
+    ("../malum-boot/mt6893/rotate.c", "-O2"),  # also in the kernel's text console
     ("mt6893_hid.cpp", "-Oz"),
     ("mt6893_pad.cpp", "-Oz"),
     ("mt6893_touch.cpp", "-Oz"),
@@ -163,6 +169,8 @@ CXXFLAGS = (
     "-fno-stack-protector", "-fno-threadsafe-statics", "-fno-use-cxa-atexit", "-fno-builtin", "-Wall", "-Wextra",
     "-Werror",
 )
+CFLAGS = ("-std=c11", *(f for f in CXXFLAGS if f not in ("-std=c++20", "-nostdinc++", "-fno-rtti",
+                                                         "-fno-threadsafe-statics", "-fno-use-cxa-atexit")))
 
 
 def find_unexported(ref: bytes) -> dict[str, int]:
@@ -174,7 +182,8 @@ def find_unexported(ref: bytes) -> dict[str, int]:
     return found
 
 
-def build(out: Path, kc_ref: Path | None, parts: tuple[str, ...] = ()) -> tuple[bytes, bytes, bytes, dict[str, int]]:
+def build(out: Path, kc_ref: Path | None, *, parts: tuple[str, ...] = (),
+          defines: tuple[str, ...] = ()) -> tuple[bytes, bytes, bytes, dict[str, int]]:
     """Compile and link; without kc_ref against synthetic KPI addresses. Returns RO, RX, RW and the symbols."""
     here = Path(__file__).resolve().parent
     out.mkdir(parents=True, exist_ok=True)
@@ -184,7 +193,8 @@ def build(out: Path, kc_ref: Path | None, parts: tuple[str, ...] = ()) -> tuple[
     flags = (*CXXFLAGS, *(PARTS[part][0] for part in parts))
     for name, opt in dict.fromkeys(SOURCES + tuple(source for part in parts for source in PARTS[part][1])):
         obj = out / f"{Path(name).stem}.o"
-        subprocess.run(["clang++", *flags, opt, f"-I{here}", f"-I{out}", "-c", str(here / name), "-o", str(obj)],
+        base = (*flags, *defines) if name.endswith(".cpp") else CFLAGS
+        subprocess.run(["clang", *base, opt, f"-I{here}", f"-I{out}", "-c", str(here / name), "-o", str(obj)],
                        check=True)
         objs.append(str(obj))
     script = out / "mt6893_kext.ld"
@@ -219,10 +229,12 @@ def build(out: Path, kc_ref: Path | None, parts: tuple[str, ...] = ()) -> tuple[
     return ro, rx, rw, syms
 
 
-def check_instructions(rx: bytes) -> None:
-    """Fail on what the vendor hypervisor or the firmware would answer, and on registers that only Apple's CPUs have."""
+def check_instructions(rx: bytes, firmware_calls: bool = False) -> None:
+    """Fail on what the vendor hypervisor or the firmware would answer, and on registers that only Apple's CPUs have.
+    `firmware_calls`: SMC #0 is wanted, for the cold start of the UFS host (mt6893_ufs_power.hpp)."""
     for i, (insn,) in enumerate(struct.iter_unpack("<I", rx[:len(rx) & ~3])):
         call = insn & 0xFFE0001F in (0xD4000002, 0xD4000003)  # HVC, SMC
+        call = call and not (firmware_calls and insn == 0xD4000003)
         impl_defined = insn & 0xFFD00000 == 0xD5100000 and insn >> 12 & 15 in (11, 15)
         if call or impl_defined:
             raise RuntimeError(f"instruction {insn:#010x} at {KEXT_RX_VA + i * 4:#x} cannot run on the MT6893")
@@ -305,6 +317,8 @@ def main(argv: list[str] | None = None) -> None:
                     help="macOS's Bluetooth with the device's own radio, for malum_bluetooth=1")
     ap.add_argument("--sim-bt", action="store_true",
                     help="add Bluetooth with a simulated controller, off without the boot argument malum_bt_sim")
+    ap.add_argument("--ufs-writes", action="store_true",
+                    help="a UFS driver that can write, for QEMU only: without it the code to send a write is not there")
     ap.add_argument("--compile-only", action="store_true", help="do not touch a kernelcache")
     ap.add_argument("--synthetic-kpi", action="store_true", help="made-up KPI addresses, needs --compile-only")
     args = ap.parse_args(argv)
@@ -314,8 +328,9 @@ def main(argv: list[str] | None = None) -> None:
         ap.error("--kc-in and --kc-out are needed without --compile-only")
 
     parts = tuple(part for part in PARTS if getattr(args, part))
-    ro, rx, rw, syms = build(args.build_dir, None if args.synthetic_kpi else args.kc_ref, parts)
-    check_instructions(rx)
+    ro, rx, rw, syms = build(args.build_dir, None if args.synthetic_kpi else args.kc_ref, parts=parts,
+                             defines=("-DMALUM_UFS_WRITES",) if args.ufs_writes else ())
+    check_instructions(rx, args.ufs_writes)
     ro_span, rx_span, rw_span = (syms[f"_{n}_end"] - va for n, va in
                                  (("ro", KEXT_RO_VA), ("rx", KEXT_RX_VA), ("rw", RW_VA)))
     validate_region_sizes(len(ro), ro_span, len(rx), rx_span, rw_span, rw_max=RW_MAX)

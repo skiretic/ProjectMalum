@@ -4,7 +4,8 @@ vtable slot indices directly from vma2_arm64.img (zero hardcoded magic offsets).
 
 Outputs:
   - <out_dir>/vma2_kpi_addrs.ld   : Linker PROVIDE() bindings for all kernel KPIs
-  - <out_dir>/vma2_kpi_slots.hpp  : Verified vtable slot indices & sizes
+  - <out_dir>/vma2_kpi_slots.hpp  : Verified vtable slot indices & sizes, and Apple's class layouts
+    (kernel_layout.py)
 """
 
 from __future__ import annotations
@@ -16,6 +17,7 @@ import subprocess
 import sys
 from pathlib import Path
 
+import kernel_layout
 import wifi_abi
 
 VIRT_BASE = 0xfffffe0007004000
@@ -163,6 +165,8 @@ REQUIRED_KPIS: list[tuple[str, str]] = [
     # IOSurface
     ("kpi_IOSurfaceRoot_lookupSurface", "__ZN13IOSurfaceRoot13lookupSurfaceEjP4task"),
     ("kpi_IOSurface_getMemoryDescriptor", "__ZNK9IOSurface19getMemoryDescriptorEv"),
+    ("kpi_IOSurface_increment_use_count", "__ZN9IOSurface19increment_use_countEv"),
+    ("kpi_IOSurface_decrement_use_count", "__ZN9IOSurface19decrement_use_countEv"),
     ("kpi_IOSurface_getWidth", "__ZNK9IOSurface8getWidthEv"),
     ("kpi_IOSurface_getHeight", "__ZNK9IOSurface9getHeightEv"),
     ("kpi_IOSurface_getBytesPerRow", "__ZNK9IOSurface14getBytesPerRowEv"),
@@ -1025,6 +1029,7 @@ def main() -> None:
             "namespace malum::kpi {",
             "inline constexpr bool kMalumSyntheticKpiBuild = true;",
         ]
+        synth_slots += kernel_layout.SYNTHETIC.items()
         for name, val in synth_slots:
             hpp_lines.append(f"inline constexpr uint32_t {name} = {val}u;")
         hpp_lines.append("}  // namespace malum::kpi")
@@ -1373,6 +1378,7 @@ def main() -> None:
     pointer_format = chained_pointer_format(raw)
     slot_constants += wifi_abi.check(raw, syms, wifi_vtable, lambda v: decode_chained_ptr(v, pointer_format),
                                      dict(slot_constants))
+    slot_constants += kernel_layout.kernel_layout(raw, syms, VIRT_BASE).items()
 
     hpp_lines = [
         "#pragma once",

@@ -25,6 +25,9 @@ void kpi_halt_all_cpus(int reboot);
 namespace malum::mt6893_msdc {
 bool quiesce(uint32_t wait_ms) noexcept;
 }
+namespace malum::mt6893_ufs {
+bool quiesce(uint32_t wait_ms) noexcept;
+}
 namespace malum::mt6893_usb {
 bool quiesce() noexcept;
 }
@@ -43,34 +46,57 @@ namespace malum::mt6893_shutdown {
 namespace {
 
 constexpr uint32_t kConsoleMs = 500u; /* another thread writes out the console, and it is behind by now */
+constexpr uint32_t kStepMs = 8000u;   /* no step below takes this long, whatever hangs */
+constexpr uint32_t kStepsMs = 20000u; /* nor all of them together */
 constexpr int kRebootHalt = 0x08;     /* RB_HALT */
 
 const char *g_why = nullptr;
 uint64_t g_deadline_us = 0u;
+uint64_t g_step_us = 0u; /* when the last step of stop_devices() began */
 bool g_asked = false, g_stopping = false, g_stopped = false;
+
+/* The deadline passed while the orderly stop was in stop_devices(): let it go on for as long as it gets anywhere. The other
+ * thread cuts the power itself when it is done. */
+void wait_for_the_other() noexcept {
+    const uint64_t start = now_usec();
+    while (!__atomic_load_n(&g_stopped, __ATOMIC_ACQUIRE)) {
+        const uint64_t step = __atomic_load_n(&g_step_us, __ATOMIC_ACQUIRE), now = now_usec();
+        if (now - (step > start ? step : start) >= kStepMs * 1000ULL || now - start >= kStepsMs * 1000ULL) {
+            klog("[MT6893-STOP] stopping the devices hangs\n");
+            return;
+        }
+        kpi_IOSleep(10u);
+    }
+}
+
+/* Every step ends within a time limit of its own, well below kStepMs. */
+template <class Stop> bool step(Stop stop) noexcept {
+    __atomic_store_n(&g_step_us, now_usec(), __ATOMIC_RELEASE);
+    return stop();
+}
 
 /* Storage first: it holds what cannot be had again. Each step has a time limit, so that a stuck device delays the end but
  * does not prevent it. The display only reads memory and may go on. */
 void stop_devices() noexcept {
     if (__atomic_exchange_n(&g_stopping, true, __ATOMIC_ACQ_REL)) {
-        /* The deadline passed while the orderly stop was in here. */
-        (void)platform::wait_us_until(6000000u, 1000u,
-                                      [] { return __atomic_load_n(&g_stopped, __ATOMIC_ACQUIRE); });
+        wait_for_the_other();
         return;
     }
     const uint64_t start = now_usec();
-    const bool card = mt6893_msdc::quiesce(4000u);
+    const bool card = step([] { return mt6893_msdc::quiesce(4000u); });
+    const bool ufs = step([] { return mt6893_ufs::quiesce(4000u); });
 #ifdef MALUM_WIFI
-    if (!mt6893_wifi::quiesce_wifi()) klog("[MT6893-STOP] Wi-Fi's DMA DOES NOT STOP\n");
+    if (!step([] { return mt6893_wifi::quiesce_wifi(); })) klog("[MT6893-STOP] Wi-Fi's DMA DOES NOT STOP\n");
 #endif
 #ifdef MALUM_BLUETOOTH
-    if (!mt6893_connsys::quiesce_bluetooth()) klog("[MT6893-STOP] Bluetooth's DMA DOES NOT STOP\n");
+    if (!step([] { return mt6893_connsys::quiesce_bluetooth(); }))
+        klog("[MT6893-STOP] Bluetooth's DMA DOES NOT STOP\n");
 #endif
-    const bool usb = mt6893_usb::quiesce();
-    const bool amplifiers = mt6893_safety::amplifiers_off(200u);
-    const bool touch = mt6893_touch::quiesce(200u);
-    klog("[MT6893-STOP] microSD %s, USB %s, amplifiers %s, touchscreen %s, after %llu ms\n",
-         card ? "idle" : "NOT IDLE", usb ? "stopped" : "NOT STOPPED",
+    const bool usb = step([] { return mt6893_usb::quiesce(); });
+    const bool amplifiers = step([] { return mt6893_safety::amplifiers_off(200u); });
+    const bool touch = step([] { return mt6893_touch::quiesce(200u); });
+    klog("[MT6893-STOP] microSD %s, UFS %s, USB %s, amplifiers %s, touchscreen %s, after %llu ms\n",
+         card ? "idle" : "NOT IDLE", ufs ? "idle" : "NOT IDLE", usb ? "stopped" : "NOT STOPPED",
          amplifiers ? "off" : "NOT CONFIRMED OFF", touch ? "stopped" : "NOT STOPPED",
          (now_usec() - start) / 1000u);
     kpi_IOSleep(kConsoleMs);

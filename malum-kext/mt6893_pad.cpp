@@ -219,7 +219,7 @@ DeviceInterrupt g_wake;
 IOService *g_nub;
 bool
     g_interrupts; /* the handler owns the receiver; cleared by the thread, or by the handler if the line is stuck */
-uint16_t g_ring[kRingEntries];
+uint16_t *g_ring; /* kRingEntries, on the heap: the kext has room for 8 KiB of static data in all */
 uint32_t g_written, g_taken; /* only the handler writes the first, only the thread the second */
 uint32_t g_interrupt_count, g_ring_overflows;
 
@@ -501,6 +501,11 @@ void thread(void *) noexcept {
     const uint32_t quarters = mt6893_hid::picture_quarters();
     g_mapper = Mapper(quarters);
     g_test.on = mt6893_hid::number_arg("malum_pad_log", 0) != 0 && !mt6893_guide::enabled();
+    g_ring = static_cast<uint16_t *>(kpi_IOMallocData(kRingEntries * sizeof(*g_ring)));
+    if (!g_ring) {
+        klog("[MT6893-PAD] off: no memory\n");
+        return;
+    }
     if (g_node->test == false) klog("[MT6893-PAD] switching on the UART\n"); /* the last line if that hangs */
     if (!g_port.open(g_node->test)) return;
     if (!mt6893_hid::publish(g_mouse, g_provider) || !mt6893_hid::publish(g_keyboard, g_provider)) {

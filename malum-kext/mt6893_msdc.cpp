@@ -44,6 +44,7 @@ using rk3588_dwmmc::dwmmc_r2_to_sdhci;
 
 constexpr const char *kClassName = "MalumMt6893MSDC";
 constexpr uint32_t kInstanceSize = 0x200u;
+static_assert(kInstanceSize >= kpi::kSizeIOBlockStorageDevice);
 constexpr size_t kBounceBytes = static_cast<size_t>(kMaxChunkBlocks) * kBlockSize;
 constexpr uint32_t kIdentifyHz = 400000u;
 constexpr uint32_t kDefaultSpeedHz = 25000000u;
@@ -54,8 +55,8 @@ constexpr uint32_t kCommandTimeoutUs = 200000u;
 constexpr uint32_t kBusyTimeoutUs = 3000000u; /* SD allows 500 ms after a write; some cards take longer */
 constexpr uint32_t kReadTimeoutUs = 2000000u;
 constexpr uint32_t kWriteTimeoutUs = 5000000u; /* more than the controller's own */
-constexpr uint32_t kWriteTimeoutUnits = 130u;  /* the controller's own for one block: 3 s at 45.5 MHz */
-constexpr uint32_t kDataTimeoutUnits = 40u;    /* the controller's own timeout: 0.9 s at 45.5 MHz */
+constexpr uint32_t kWriteTimeoutUnits = 130u;  /* the controller's own for one block: 2.8 s at 48 MHz */
+constexpr uint32_t kDataTimeoutUnits = 40u;    /* the controller's own timeout: 0.9 s at 48 MHz */
 constexpr uint32_t kTransferAttempts = 3u;
 
 struct Controller {
@@ -180,6 +181,7 @@ bool init_controller() noexcept {
     r.wr32(kRegCfg, (r.rd32(kRegCfg) | kCfgSdMode) & ~(kCfgPio | kCfgClockOn));
     if (!reset_controller()) {
         klog("[MT6893-SD] controller reset timed out (cfg %#x)\n", r.rd32(kRegCfg));
+        mt6893_sd::log_clocks("now");
         return false;
     }
     clear_bits(kRegPs, kPsCardDetectEn);

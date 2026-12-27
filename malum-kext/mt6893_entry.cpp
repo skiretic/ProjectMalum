@@ -56,7 +56,17 @@ namespace malum::mt6893_msdc {
 bool register_service() noexcept;
 void root_device_resolved() noexcept;
 } // namespace malum::mt6893_msdc
+namespace malum::mt6893_ufs {
+bool register_service() noexcept;
+void root_device_resolved() noexcept;
+} // namespace malum::mt6893_ufs
 
+namespace malum::mt6893_iomfb {
+bool register_service() noexcept;
+}
+namespace malum::mt6893_accel {
+bool register_service() noexcept;
+}
 namespace malum::mt6893_connsys {
 void start() noexcept;
 } // namespace malum::mt6893_connsys
@@ -74,6 +84,8 @@ extern "C" int malum_mt6893_before_find_bsd_root(char *rootName, unsigned int ro
         malum::mt6893_safety::start();
         (void)malum::nvram::register_controller();
         (void)malum::mt6893_msdc::register_service();
+        if (malum::mt6893_iomfb::register_service()) (void)malum::mt6893_accel::register_service();
+        (void)malum::mt6893_ufs::register_service();
         malum::mt6893_connsys::start();
         malum::mt6893_pad::start();
         malum::mt6893_touch::start();
@@ -88,5 +100,6 @@ extern "C" int malum_mt6893_before_find_bsd_root(char *rootName, unsigned int ro
     }
     const int rc = kpi_IOFindBSDRoot(rootName, rootNameSize, rootDev, flags);
     malum::mt6893_msdc::root_device_resolved();
+    malum::mt6893_ufs::root_device_resolved();
     return rc;
 }
