@@ -348,7 +348,8 @@ static void permissions() {
                               value == 0u);
                     }
                     if (write_allowed(bus, static_cast<uint8_t>(address), data, 4u)) /* the card's supplies */
-                        CHECK(bus == Bus::I2c5 && address == 0x64u && (reg == 5u || reg == 9u || reg == 11u));
+                        CHECK(bus == Bus::I2c5 && address == 0x64u &&
+                              (reg == 5u || reg == 11u || (reg == 9u && (value == 0xD0u || value == 0x40u))));
                 }
     CHECK(allowed == 2u);
 

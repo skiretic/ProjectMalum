@@ -3,8 +3,8 @@
  * Boot argument malum_connsys: absent or 0 leaves the subsystem alone, 1 reads its state, 2 also takes it from the
  * firmware and stops its DMA, 3 also asks the running firmware what it can do, 4 also listens for networks. 5 is another
  * test: it switches the subsystem off and starts it from nothing, malum_connsys_rounds times (default 1). 6 does the same
- * with Bluetooth. Both need pack.py --radio-files. malum_wifi=1 is no test but macOS's Wi-Fi interface; it needs the files
- * too, and a kext built with --wifi. Needs the device tree node of malum-boot/mt6893/pack.py. A test runs once, in a
+ * with Bluetooth. Both need pack.py --radio-files. malum_wifi=1 and malum_bluetooth=1 are no tests but macOS's Wi-Fi
+ * interface and Bluetooth port; they need the files too, and a kext built with --wifi or --bluetooth. Needs the device tree node of malum-boot/mt6893/pack.py. A test runs once, in a
  * thread of its own, so a slow chip does not hold up the start. */
 
 #include "mt6893_connsys_kernel.hpp"
@@ -12,6 +12,10 @@
 #include "mt6893_wifi_coldtest.hpp"
 #ifdef MALUM_WIFI
 #include "mt6893_wifi_radio.hpp"
+#endif
+#ifdef MALUM_BLUETOOTH
+#include "bt_hci_port.hpp"
+#include "mt6893_bluetooth_radio.hpp"
 #endif
 
 inline void *operator new(size_t, void *memory) noexcept {
@@ -101,34 +105,79 @@ void test_thread(void *argument) noexcept {
     kpi_IOExitThread();
 }
 
+#if defined(MALUM_WIFI) || defined(MALUM_BLUETOOTH)
+/* What both radios need. The first one that starts switches off what Linux left. */
+class Shared {
+  public:
+    explicit Shared(IOLock *lock) noexcept : lock_(lock), power_(g_bus) {}
+    IOLock *mutex() noexcept { return lock_; }
+    void lock() noexcept { kpi_IOLockLock(lock_); }
+    void unlock() noexcept { kpi_IOLockUnlock(lock_); }
+    Power<KernelBus> &power() noexcept { return power_; }
+    bool prepare() noexcept {
+        if (!clean_) clean_ = switch_off_linux(g_bus, power_);
+        return clean_;
+    }
+
+  private:
+    IOLock *const lock_;
+    Power<KernelBus> power_;
+    bool clean_ = false;
+};
+Shared *g_shared;
+#endif
+
 #ifdef MALUM_WIFI
 void wifi_thread(void *) noexcept {
-    static Power<KernelBus> power(g_bus); /* for both radios, under this lock */
-    IOLock *const lock = kpi_IOLockAlloc();
-    if (!lock || !switch_off_linux(g_bus, power) ||
-        !mt6893_wifi::register_wifi(g_bus, power, lock, g_files.wifi))
+    g_shared->lock();
+    const bool ready = g_shared->prepare();
+    g_shared->unlock();
+    if (!ready || !mt6893_wifi::register_wifi(g_bus, g_shared->power(), g_shared->mutex(), g_files.wifi))
         klog("[MT6893-CONNSYS] no Wi-Fi\n");
     kpi_IOExitThread();
 }
 #endif
 
-/* 0 if there is nothing to do. */
-uint32_t wanted(bool &wifi) noexcept {
-    uint32_t depth = 0u, on = 0u;
-    (void)kpi_PE_parse_boot_argn("malum_connsys", &depth, sizeof(depth));
-#ifdef MALUM_WIFI
-    (void)kpi_PE_parse_boot_argn("malum_wifi", &on, sizeof(on));
+#ifdef MALUM_BLUETOOTH
+bt::HciRadio *g_bluetooth; /* stays for good */
+
+/* Its worker thread starts the radio and then shows the port. */
+void register_bluetooth() noexcept {
+    auto *const radio =
+        make<mt6893_bluetooth::HciDevice<KernelBus, Shared>>(g_bus, *g_shared, g_files.bluetooth);
+    if (!radio || !bt::register_hci_port(*radio, "MalumMT6893BluetoothUART")) {
+        klog("[MT6893-CONNSYS] no Bluetooth\n");
+        return;
+    }
+    __atomic_store_n(&g_bluetooth, radio, __ATOMIC_RELEASE);
+}
 #endif
-    wifi = on == 1u && depth == 0u; /* a test has the chip for itself */
-    return wifi ? static_cast<uint32_t>(Depth::ColdStart) : depth;
+
+struct Wanted {
+    uint32_t test;
+    bool wifi, bluetooth;
+};
+/* A test has the chip for itself. */
+Wanted wanted() noexcept {
+    Wanted w{};
+    if (kpi_PE_parse_boot_argn("malum_connsys", &w.test, sizeof(w.test)) && w.test != 0u) return w;
+    w.test = 0u;
+    [[maybe_unused]] uint32_t on = 0u;
+#ifdef MALUM_WIFI
+    w.wifi = kpi_PE_parse_boot_argn("malum_wifi", &on, sizeof(on)) && on == 1u;
+#endif
+#ifdef MALUM_BLUETOOTH
+    w.bluetooth = kpi_PE_parse_boot_argn("malum_bluetooth", &on, sizeof(on)) && on == 1u;
+#endif
+    return w;
 }
 
 } // namespace
 
 void start() noexcept {
-    bool wifi = false;
-    const uint32_t depth = wanted(wifi);
-    if (depth == 0u) return;
+    const Wanted want = wanted();
+    const uint32_t depth = want.test;
+    if (depth == 0u && !want.wifi && !want.bluetooth) return;
     IORegistryEntry *const node = find_node();
     if (!node) {
         klog("[MT6893-CONNSYS] off: no " MT6893_CONNSYS_NODE " in the device tree\n");
@@ -141,8 +190,9 @@ void start() noexcept {
         klog("[MT6893-CONNSYS] off: malum_connsys=%u is not known\n", depth);
         return;
     }
-    if ((depth == static_cast<uint32_t>(Depth::ColdStart) && !g_files.wifi_good) ||
-        (depth == static_cast<uint32_t>(Depth::Bluetooth) && !g_files.bluetooth_good)) {
+    const bool wifi = want.wifi || depth == static_cast<uint32_t>(Depth::ColdStart);
+    const bool bluetooth = want.bluetooth || depth == static_cast<uint32_t>(Depth::Bluetooth);
+    if ((wifi && !g_files.wifi_good) || (bluetooth && !g_files.bluetooth_good)) {
         klog("[MT6893-CONNSYS] off: a cold start needs the radio files\n");
         return;
     }
@@ -150,9 +200,20 @@ void start() noexcept {
         klog("[MT6893-CONNSYS] could not map the registers\n");
         return;
     }
+#if defined(MALUM_WIFI) || defined(MALUM_BLUETOOTH)
+    if (depth == 0u) {
+        IOLock *const lock = kpi_IOLockAlloc();
+        g_shared = lock ? make<Shared>(lock) : nullptr;
+        if (!g_shared) {
+            klog("[MT6893-CONNSYS] out of memory\n");
+            return;
+        }
 #ifdef MALUM_WIFI
-    if (wifi) {
-        if (!kpi_IOCreateThread(wifi_thread, nullptr)) klog("[MT6893-CONNSYS] no thread\n");
+        if (want.wifi && !kpi_IOCreateThread(wifi_thread, nullptr)) klog("[MT6893-CONNSYS] no thread\n");
+#endif
+#ifdef MALUM_BLUETOOTH
+        if (want.bluetooth) register_bluetooth();
+#endif
         return;
     }
 #endif
@@ -160,5 +221,12 @@ void start() noexcept {
     if (!kpi_IOCreateThread(test_thread, reinterpret_cast<void *>(static_cast<uintptr_t>(depth))))
         klog("[MT6893-CONNSYS] no thread\n");
 }
+
+#ifdef MALUM_BLUETOOTH
+bool quiesce_bluetooth() noexcept {
+    bt::HciRadio *const radio = __atomic_load_n(&g_bluetooth, __ATOMIC_ACQUIRE);
+    return !radio || radio->quiesce();
+}
+#endif
 
 } // namespace malum::mt6893_connsys

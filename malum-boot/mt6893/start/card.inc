@@ -3,6 +3,8 @@
  * dma_address(), the address that the controller sees. */
 
 namespace {
+constexpr uint32_t kSmallBlocks = 128u; /* what fits into g_bounce */
+
 void use_buffer(uint8_t *at) noexcept {
     mt6893_msdc::g_ctl.bounce_va = at;
     mt6893_msdc::g_ctl.bounce.phys = dma_address(at);
@@ -45,7 +47,7 @@ extern "C" int card_read(void *, uint64_t sector, uint32_t count, void *to) {
     const bool direct = (reinterpret_cast<uintptr_t>(out) & 63u) == 0u;
     bool ok = true;
     while (ok && count != 0u) {
-        const uint32_t n = count < kMaxChunkBlocks ? count : kMaxChunkBlocks;
+        const uint32_t most = direct ? kMaxChunkBlocks : kSmallBlocks, n = count < most ? count : most;
         if (direct) use_buffer(out);
         ok = transfer_blocks(sector, n, false);
         for (uint32_t i = 0u; ok && !direct && i < n * kBlockSize; ++i)

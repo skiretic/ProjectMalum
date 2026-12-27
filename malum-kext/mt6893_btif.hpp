@@ -75,6 +75,15 @@ template <class Bus> class SerialLink {
         return true;
     }
 
+    /* From any thread: no more writes to memory. The link's clock goes on, since its own thread may be in the middle of an
+     * access. */
+    bool quiet() noexcept {
+        if (!clocked_) return true;
+        running_ = false;
+        const bool a = halt(kSendDma);
+        return halt(kReceiveDma) && a;
+    }
+
     uint32_t room() noexcept {
         if (!running_) return 0u;
         const uint32_t used = distance(bus_.rd(kSendDma + 0x30u) & 0x1FFFFu, written_);

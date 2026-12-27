@@ -20,6 +20,10 @@ bool card_present() noexcept;
 /* Switch both card supplies off and on again, with 3.3 V signalling. Leaves the card in its power-on state. */
 bool power_cycle_card() noexcept;
 
+/* The middle of the switch to 1.8 V signalling: the card has agreed (CMD11), and its clock is off. Only
+ * power_cycle_card() goes back to 3.3 V. */
+bool signal_1v8() noexcept;
+
 /* State of the USB port's supplies in the same chip, for the log. Reads only. */
 struct PortPower {
     uint8_t charger_control; /* bit 0: the boost converter drives 5 V out of the port */

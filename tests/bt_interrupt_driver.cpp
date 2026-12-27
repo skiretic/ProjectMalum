@@ -17,16 +17,17 @@ struct IOLock {
 } g_lock;
 int g_held, g_sleeps, g_wait_result;
 
-struct BtUartService {
+struct SerialPort;
+struct SerialBackend {
+    void (*read)(SerialPort &);
+};
+constexpr SerialBackend kBackend{[](SerialPort &) {}};
+struct SerialPort {
+    const SerialBackend *backend = &kBackend;
     IOLock *lock = &g_lock;
     bool acquired = true, active = true;
     uint32_t rx_count = 0u, rx_head = 0u, rx_chan = 0u, port_state = 0u;
     uint8_t rx_buf[kRxRingSize] = {};
-    struct Port {
-        struct {
-            uint32_t count() const { return 0u; }
-        } rx;
-    } p, *port = &p;
 } g_port;
 
 void kpi_IOLockLock(IOLock *) {
@@ -39,7 +40,6 @@ int kpi_IOLockSleep(IOLock *, void *, uint32_t) {
     if (++g_sleeps == 3) g_port.active = false; /* end the test if the driver goes on waiting */
     return g_wait_result;
 }
-void wake_worker(BtUartService *) {}
 
 #include "bt_interrupt.inc"
 

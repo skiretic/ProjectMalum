@@ -52,6 +52,25 @@ static int test_clock() {
         CHECK(card_hz(182000000u, clock_div(182000000u, hz)) <= hz);
     /* Linux's DDR50 setting (mode 2, divider 0) and the HS400 bit go, the other bits stay. */
     CHECK(cfg_with_div(0x00600093u, 114u) == 0x00007293u);
+    CHECK((cfg_with_div(0x00007293u, 0u) | kCfgModeDdr) == 0x00200093u); /* DDR at source / 4 */
+    CHECK(top_control(0u) == 0xA000u && top_control(21u) == 0xAA80u && top_cmd(21u) == 0xAA0u);
+    CHECK(bus_us(65536u, 45500000u, 4u, false) == 2880u && bus_us(65536u, 45500000u, 4u, true) == 1440u);
+    CHECK(bus_us(512u, 0u, 4u, true) == 0u);
+    struct Window {
+        uint32_t good, delay, steps;
+        bool ok;
+    };
+    for (const Window &w : {Window{~0u, 10u, 32u, true},
+                            {0u, 0u, 0u, false},
+                            {0xFFu, 2u, 8u, true},
+                            {0x7Fu, 2u, 7u, false},
+                            {0xFF000000u, 28u, 8u, true},
+                            {0x00FF0FFFu, 4u, 12u, true},
+                            {0x3FFF000Fu, 23u, 14u, true},
+                            {0x55555555u, 0u, 1u, false}}) {
+        uint32_t delay = 99u, steps = 99u;
+        CHECK(choose_delay(w.good, delay, steps) == w.ok && delay == w.delay && steps == w.steps);
+    }
     CHECK(malum::mt6893_sd::pll_hz(84u << 14) == 2184000000ULL);
     CHECK(malum::mt6893_sd::pll_hz((2u << 24) | 0xEC4ECu) == 383999877ULL ||
           malum::mt6893_sd::pll_hz((2u << 24) | 0xEC4ECu) == 383999878ULL);
@@ -82,7 +101,7 @@ static int test_descriptors() {
     CHECK(set.end.info == 0u && set.end.next == 0u && set.end.ptr == 0u);
 
     CHECK(!build_descriptors(set, 0x1C0004000ULL, 0x1C0010000ULL, 0u));
-    CHECK(!build_descriptors(set, 0x1C0004000ULL, 0x1C0010000ULL, 65537u));
+    CHECK(!build_descriptors(set, 0x1C0004000ULL, 0x1C0010000ULL, kMaxChunkBlocks * kBlockSize + 1u));
     CHECK(!build_descriptors(set, 0x1C0004004ULL, 0x1C0010000ULL, 512u));
     CHECK(!build_descriptors(set, 0x1C0004000ULL, 0x1C0010020ULL, 512u));
     CHECK(!build_descriptors(set, 0x1C0004000ULL, 0xFFFFFFE00ULL, 512u + 64u)); /* runs past 64 GiB */

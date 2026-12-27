@@ -20,6 +20,11 @@ using namespace model;
     } while (0)
 
 static const std::string text;
+#define CHECK2(m, cond)                                                                                      \
+    do {                                                                                                     \
+        const std::string &text = (m).chip.text;                                                             \
+        CHECK(cond);                                                                                         \
+    } while (0)
 
 
 static int formats() {
@@ -211,6 +216,29 @@ static int failures() {
     return 0;
 }
 
+/* Which address the station gets: the device's data first, then the firmware's, and none is an error. */
+static int address() {
+    const uint8_t file[6] = {2, 0x11, 0x22, 0x33, 0x44, 0x55}, firmware[6] = {0x02, 0xAA, 0xBB, 0xCC, 0xDD, 0xEE};
+    for (const uint8_t first : {uint8_t{2}, uint8_t{0}, uint8_t{3}}) /* good, none, not a station's */
+        for (const bool told : {false, true}) {
+            Machine m;
+            Buffer data = model::device_data();
+            if (first == 2) data[4] = 2;
+            else std::memset(&data[4], first, 6);
+            CHECK2(m, m.files.data.open(view(data)));
+            m.chip.capability = model::Chip::default_capability(told);
+            m.chip.on_air.push_back(model::Chip::air(6, 120, model::Chip::beacon({2, 3, 4, 5, 6, 7}, 6)));
+            auto test = std::make_unique<ColdTest<ColdChip>>(m.chip);
+            m.chip.left_by_linux();
+            const bool ok = test->run(m.files, 1);
+            CHECK2(m, ok == (first == 2 || told) && m.chip.all_off() && !m.chip.bad);
+            if (ok) CHECK2(m, !std::memcmp(m.chip.station, first == 2 ? file : firmware, 6));
+            else CHECK2(m, m.chip.text.find("station address: NONE") != std::string::npos);
+            CHECK2(m, m.chip.text.find("AA:BB") == std::string::npos);
+        }
+    return 0;
+}
+
 static int cold_test() {
     for (const bool linux : {false, true}) {
         Machine m;
@@ -309,5 +337,5 @@ static int packed(const std::string &path) {
 
 int main(int argc, char **argv) {
     if (argc == 3) return packed(argv[2]);
-    return formats() || starts() || failures() || cold_test() || countries() || (argc > 1 && real_files(argv[1]));
+    return formats() || starts() || failures() || address() || cold_test() || countries() || (argc > 1 && real_files(argv[1]));
 }

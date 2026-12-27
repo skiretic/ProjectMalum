@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 /* Host test: who owns the Bluetooth serial port when it is closed while an open still prepares the controller.
- * It compiles the driver's own acquire and release functions (cut out of bluetooth_cyw43455.cpp by
+ * It compiles the driver's own acquire and release functions (cut out of bt_serial_port.cpp by
  * test_bluetooth.py). Preparing takes the lock away for a while, so the test acts from there. */
 
 #include <cstddef>
@@ -56,32 +56,29 @@ bool str_eq(const char *a, const char *b) {
 }
 template <typename... A> void klog(const char *, A...) {}
 
-struct BtUartService {
+struct SerialPort;
+struct SerialBackend {
+    void (*opening)(SerialPort &);
+    bool (*prepare)(SerialPort &);
+    void (*closing)(SerialPort &);
+    void (*wake)(SerialPort &);
+};
+struct SerialPort {
     IOLock *lock;
+    const SerialBackend *backend;
     bool acquired, active, preparing, is_bluetool, resync;
     uint32_t acquire_chan, state_chan, rx_chan, tx_chan, port_state, bt_cmd_len, tx_count;
     uint64_t total_tx_bytes, total_rx_bytes;
-    void *irq_nub;
-    struct {
-    } receiver, sent;
-    struct {
-        void open() {}
-    } sco;
 };
-void clear_rings_locked(BtUartService *) {}
-void stop_uart_locked(BtUartService *, bool) {}
-void wake_worker(BtUartService *) {}
-bool relay_uart_interrupt(bool) {
-    return true;
-}
+void clear_rings_locked(SerialPort *) {}
 
 int g_preparing, g_most_preparing;
 bool g_close_during, g_answers;
-bool resync_chip(BtUartService *s);
-
 #include "bluetooth_port.inc"
 
-bool resync_chip(BtUartService *s) {
+bool prepare(SerialPort &port) {
+    auto *s = &port;
+    CHECK(!s->lock->held);
     if (++g_preparing > g_most_preparing) g_most_preparing = g_preparing;
     if (g_close_during) {
         g_close_during = false;
@@ -93,10 +90,17 @@ bool resync_chip(BtUartService *s) {
     return g_answers;
 }
 
+/* The rest is called with the lock held. */
+void locked(SerialPort &port) {
+    CHECK(port.lock->held);
+}
+constexpr SerialBackend kBackend{locked, prepare, locked, locked};
+
 void closed_while_opening(bool answers) {
     IOLock lock{};
-    BtUartService s{};
+    SerialPort s{};
     s.lock = &lock;
+    s.backend = &kBackend;
     s.resync = true;
     g_answers = answers;
     g_close_during = true;

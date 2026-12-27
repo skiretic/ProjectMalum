@@ -24,7 +24,7 @@ struct Allocation {
     size_t bytes;
 } g_allocations[4];
 uint32_t g_allocated;
-alignas(64) uint8_t g_bounce[mt6893_msdc::kBounceBytes];
+alignas(64) uint8_t g_bounce[0x10000]; /* small reads only: card.inc */
 alignas(64) mt6893_msdc::DescriptorSet g_descriptors;
 
 void number(uint64_t v, uint32_t base, bool prefix) {
@@ -104,6 +104,17 @@ void kpi_clock_get_uptime(uint64_t *t) {
 void kpi_absolutetime_to_nanoseconds(uint64_t t, uint64_t *ns) {
     *ns = t * 1000u;
 }
+void kpi_nanoseconds_to_absolutetime(uint64_t ns, uint64_t *t) {
+    *t = ns / 1000u;
+}
+int kpi_assert_wait_deadline(void *, uint32_t, uint64_t deadline) {
+    while (now_us() < deadline) {
+    }
+    return 0; /* awake again: nobody has to block */
+}
+int kpi_thread_block(void (*)(void *, int)) {
+    return 0;
+}
 uintptr_t kpi_ml_io_map(uint64_t pa, uint64_t) {
     return static_cast<uintptr_t>(pa);
 }
@@ -148,6 +159,7 @@ uint64_t dma_address(const void *at) noexcept {
 } // namespace
 
 #include "card.inc"
+static_assert(sizeof(g_bounce) == kSmallBlocks * mt6893_msdc::kBlockSize);
 
 /* The keypad's bit 1, 0 while the key is down. The bootloader leaves the block scanning. */
 extern "C" int vol_down(void) {
