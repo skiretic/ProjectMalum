@@ -138,12 +138,20 @@ void print_state(uint32_t ms) noexcept {
  * with `summary` how many looks there were. */
 void print_power(uint32_t ms, bool summary) noexcept {
     static mt6893_sd::PortPower s_last;
-    static uint32_t s_looks, s_changes;
+    static uint32_t s_looks, s_changes, s_failures;
+    static bool s_failing;
     mt6893_sd::PortPower power = {};
-    if (!mt6893_sd::read_port_power(power)) {
-        klog("[MT6893-USB] t=%u ms: port power unknown\n", ms);
+    if (!mt6893_sd::read_port_power(power, s_failing)) {
+        ++s_failures;
+        if (!s_failing || summary)
+            klog("[MT6893-USB] t=%u ms: port power unknown, %u looks failed; silent until it works\n", ms,
+                 s_failures);
+        s_failing = true;
         return;
     }
+    if (s_failing)
+        klog("[MT6893-USB] t=%u ms: port power can be read again, %u looks failed\n", ms, s_failures);
+    s_failing = false;
     ++s_looks;
     const bool changed = s_looks == 1u || power.charger_control != s_last.charger_control ||
                          power.status != s_last.status || power.fault != s_last.fault ||

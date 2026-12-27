@@ -15,9 +15,10 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 KEXT = ROOT / "malum-kext"
-sys.path.insert(0, str(KEXT))
+sys.path[:0] = [str(KEXT), str(ROOT / "malum-boot" / "mt6893")]
 
 import build_mt6893_kext as mt  # noqa: E402
+import pack  # noqa: E402
 
 MODES = {"debug": ["-O0", "-g", "-fsanitize=address,undefined", "-fno-sanitize-recover=all"],
          "release": ["-O2", "-DNDEBUG"]}
@@ -52,6 +53,20 @@ class TestMt6893Kext(unittest.TestCase):
         mt.check_fields(ref, symbols, (("_f", use, "field"),))
         with self.assertRaisesRegex(RuntimeError, "_g has no field"):  # only the function before uses it
             mt.check_fields(ref, symbols, (("_g", use, "field"),))
+
+    def test_usb_json_must_fit_the_kernel(self) -> None:
+        source = (KEXT / "mt6893_usb.cpp").read_text()
+        self.assertIn("kMsiTyper = 0x80000000u | (1000u << 16) | 8u;", source)
+        self.assertEqual(pack.MSI_TYPER, 0x80000000 | (1000 << 16) | 8)
+        kc = bytearray(0x4000)
+        struct.pack_into("<I", kc, 0x2008, pack.MSI_TYPER)
+        self.assertEqual(pack.check_usb_frame(kc, pack.KC_VIRT + 0x2000), pack.KC_VIRT + 0x2000)
+        for va in (0x1000, 0x3000, 0x2004, 0x4000, -0x1000):  # another page, unaligned, outside
+            with self.assertRaises(SystemExit):
+                pack.check_usb_frame(kc, pack.KC_VIRT + va)
+        kc[0x2F00] = 1  # the page holds something else too
+        with self.assertRaises(SystemExit):
+            pack.check_usb_frame(kc, pack.KC_VIRT + 0x2000)
 
     def test_loader_halts_usb(self) -> None:
         with tempfile.TemporaryDirectory() as td:

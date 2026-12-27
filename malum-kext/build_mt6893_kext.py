@@ -82,6 +82,9 @@ FIELD_USES = (
     ("__ZN12IODMACommand7prepareEyybb", 0x3941D6A9, "ldrb w9, [x21, #117]: fCheckAddressing"),
     ("__ZN12IODMACommand7prepareEyybb", 0xF9405AA0, "ldr x0, [x21, #176]: fCopyMD"),
     ("__ZN12IODMACommand11synchronizeEj", 0x3901F695, "strb w21, [x20, #125]: fForceDoubleBuffer"),
+    ("__ZN18IOUSBHostHIDDevice27readInterruptPipeAsyncGatedEv", 0xF9407C08, "ldr x8, [x0, #248]: the interrupt pipe"),
+    ("__ZN18IOUSBHostHIDDevice27readInterruptPipeAsyncGatedEv", 0xF9408668, "ldr x8, [x19, #264]: the input buffer"),
+    ("__ZN18IOUSBHostHIDDevice21interruptReadCompleteEPvij", 0xF9408660, "ldr x0, [x19, #264]: the input buffer"),
 )
 TRACE_RING_BYTES = 0x4000  # el1_only.py TRACE_RING_VA = KEXT_RW_VA, pack.py TRACE_SIZE
 RW_VA, RW_MAX = KEXT_RW_VA + TRACE_RING_BYTES, KEXT_RW_MAX - TRACE_RING_BYTES

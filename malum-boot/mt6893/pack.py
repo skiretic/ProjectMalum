@@ -40,6 +40,7 @@ FB_PA, FB_SIZE, FB_WIDTH, FB_HEIGHT, FB_PITCH = 0x7E7A0000, 0x3F0000, 750, 1334,
 SCREENS = ("off", "pattern", "console")  # loader.c SCREEN_*
 QEMU_WDT_PA = 0x2000FC000  # where the QEMU build writes instead of watchdog registers
 TESTS = {"none": 0, "hang": 1, "panic": 2}  # ramlog.h RL_TEST_*
+MSI_TYPER = 0x80000000 | 1000 << 16 | 8  # malum-kext/mt6893_usb.cpp kMsiTyper
 LOG_MAGIC = 0x474F4C3339383654
 DOWNLOADS = Path(os.environ.get("MALUM_DOWNLOADS_DIR", "build/downloads/macos27-27.3.1-26C91"))
 
@@ -68,6 +69,14 @@ TARGETS = {
                    (f"-DWDT_PA={QEMU_WDT_PA:#x}UL",),
                    ('-DPSCI="hvc"', "-DMONITOR_MPIDR=1UL")),
 }
+
+
+def check_usb_frame(kc: bytes, va: int) -> int:
+    """The MSI page that --usb names must be in this kernelcache: usb.json may come from another build of the kext."""
+    at = va - KC_VIRT
+    if va % 0x1000 or not 0 <= at <= len(kc) - 0x1000 or kc[at:at + 0x1000] != struct.pack("<3I", 0, 0, MSI_TYPER).ljust(0x1000, b"\0"):
+        raise SystemExit(f"the kernelcache has no USB interrupt page at {va:#x}: --usb needs the usb.json of its own build")
+    return va
 
 
 def device_tree(raw: bytes, t: Target, tc_size: int, rd_size: int, usb_frame_va: int | None = None) -> bytes:
@@ -207,7 +216,7 @@ def main() -> None:
     if len(tc) > KC_PA - PHYS_BASE or KC_PA + parse_macho_vm_span(kc) > DT_PA:
         raise SystemExit("the trust cache or the kernelcache does not fit its place")
     dt = device_tree((DOWNLOADS / "DeviceTree.vma2macosap.bin").read_bytes(), t, len(tc), len(rd),
-                     int(json.loads(a.usb.read_text())["msi_frame_va"], 0) if a.usb else None)
+                     check_usb_frame(kc, int(json.loads(a.usb.read_text())["msi_frame_va"], 0)) if a.usb else None)
     if len(dt) > BA_PA - DT_PA:
         raise SystemExit("the device tree does not fit its place")
     top = ((RD_PA + len(rd)) + 0x3FFFFF) & ~0x3FFFFF
