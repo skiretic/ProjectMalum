@@ -9,6 +9,7 @@
 #include "display_hotplug.hpp"
 #include "display_modes.hpp"
 #include "display_swap.hpp"
+#include "mt6893_backlight.hpp"
 #include "mt6893_display.hpp"
 #include "mt6893_gpu_client.hpp"
 #include "mt6893_hid.hpp"
@@ -33,7 +34,8 @@ constexpr char kClientName[] = "IOMobileFramebufferMt6893UserClient";
 constexpr char kName[] = "MalumMt6893Framebuffer"; /* malum-metal/plugin/surfaces.inc looks for it */
 constexpr disp::SwapLayout kSwapLayout{kpi::kSwapRecordBytes, kpi::kSwapId,       kpi::kSwapSurfaces,
                                        kpi::kSwapSources,     kpi::kSwapDestinations, kpi::kSwapUpdates,
-                                       kpi::kSwapDisabled,    kpi::kSwapDirty,    kpi::kSwapDirtyValid};
+                                       kpi::kSwapDisabled,    kpi::kSwapDirty,    kpi::kSwapDirtyValid,
+                                       kpi::kSwapHasBrightness, kpi::kSwapBrightness};
 
 struct Client {
     task_t task;
@@ -156,6 +158,7 @@ IOReturn submit(void *self, const void *record, uint32_t bytes) noexcept {
     disp::Swap swap;
     if (!disp::Swap::read(record, bytes, kSwapLayout, swap)) return kIOReturnBadArgument;
     if (!c.swaps.claim(swap.id)) return kIOReturnNotReady;
+    mt6893_backlight::set(swap.brightness);
     const disp::Shown told{swap.id, swap.requested, 0u, self};
     bool will_tell = false;
 
@@ -337,6 +340,7 @@ IOReturn call(void *self, uint32_t method, const Arguments &x) noexcept {
     case 12u: /* request_power_change */
         if (!x.in(1u)) return kIOReturnBadArgument;
         disp::set_power(x.scalar(0u) != 0u);
+        mt6893_backlight::set_power(x.scalar(0u) != 0u);
         return kIOReturnSuccess;
     case 17u: /* set_gamma_table: kept, not applied */
         if (!x.a->structureInput || x.a->structureInputSize != kGammaBytes) return kIOReturnBadArgument;
@@ -385,7 +389,7 @@ IOReturn call(void *self, uint32_t method, const Arguments &x) noexcept {
         [[fallthrough]];
     case 91u: /* swap_get_current */
         return x.out(c.swaps.accepted);
-    case 67u: /* splc_get_brightness: full, the backlight is not driven from here */
+    case 67u: /* splc_get_brightness: full. The backlight's level comes with the swaps */
         return x.out(0x10000u);
     case 72u: { /* set_notify(callback, context, type, tags) */
         if (!x.in(3u)) return kIOReturnBadArgument;
@@ -661,13 +665,12 @@ bool register_service() noexcept {
 
     IOService *mfb = g_framebuffer.create(kpi_IOMobileFramebufferLegacy_ctor);
     if (!mfb || !kpi_IOService_init(mfb, nullptr)) return false;
-    static constexpr char kUuid[] = "4D4C4D00-6893-4B35-4244-4953504C4159";
     kpi_IORegistryEntry_setName(mfb, kName, nullptr);
     kpi_IORegistryEntry_setPropStr(mfb, "IOName", "display0");
     kpi_IORegistryEntry_setPropStr(mfb, "IOClass", kName);
     kpi_IORegistryEntry_setPropStr(mfb, "IOUserClientClass", kClientName);
-    kpi_IORegistryEntry_setPropStr(mfb, "IOMFBUUID", kUuid);
-    kpi_IORegistryEntry_setPropStr(mfb, "DisplayContainerID", kUuid);
+    kpi_IORegistryEntry_setPropStr(mfb, "IOMFBUUID", mt6893_backlight::kContainer);
+    kpi_IORegistryEntry_setPropStr(mfb, "DisplayContainerID", mt6893_backlight::kContainer);
     kpi_IORegistryEntry_setPropBool(mfb, "external", true);
     kpi_IORegistryEntry_setPropBool(mfb, "dfr", false);
     kpi_IORegistryEntry_setPropBool(mfb, "AppleTV", false);

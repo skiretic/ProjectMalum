@@ -27,8 +27,9 @@ OSObject *hid_no_alloc(const OSMetaClass *) noexcept {
     return nullptr;
 }
 void hid_keep(void *) noexcept {}
-OSObject *hid_transport(const void *) noexcept {
-    return kpi_OSString_withCString("Built-In");
+OSObject *hid_transport(const void *self) noexcept {
+    const char *transport = device_of(self).transport;
+    return kpi_OSString_withCString(transport ? transport : "Built-In");
 }
 OSObject *hid_manufacturer(const void *) noexcept {
     return kpi_OSString_withCString("Project Malum");

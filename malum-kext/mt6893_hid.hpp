@@ -15,11 +15,12 @@ struct Device {
     void *object;
     IOBufferMemoryDescriptor *buffer;
     uint8_t *report; /* the last one */
+    const char *transport; /* null: built in */
 };
 template <uint32_t N>
 constexpr Device device(const char *name, const uint8_t (&descriptor)[N], uint32_t report_bytes,
                         uint32_t usage_page, uint32_t usage) noexcept {
-    return {name, descriptor, N, report_bytes, usage_page, usage, nullptr, nullptr, nullptr};
+    return {name, descriptor, N, report_bytes, usage_page, usage, nullptr, nullptr, nullptr, nullptr};
 }
 
 /* From a thread, not an interrupt. A device lives as long as the system, with `d`: nothing takes the controls away. */
