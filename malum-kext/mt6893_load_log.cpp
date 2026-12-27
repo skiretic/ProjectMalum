@@ -1,0 +1,166 @@
+/* What the cores were busy with: see mt6893_load_log.hpp.
+ *
+ * Every 17 to 23 ms a thread interrupts each other core for a moment. The core notes process and thread that it was running. Its
+ * own core is left out in that round: it would only find itself. The kernel waits for a core that still owes an answer, and panics
+ * in the end: so only a running core is asked, and not again before it has answered. */
+
+#include "mt6893_load_log.hpp"
+
+#include "malum_platform.hpp"
+#include "mt6893_safety.hpp"
+#include "vma2_kpi.hpp"
+
+namespace malum::load_log {
+namespace {
+
+constexpr uint32_t kRoom = 256u; /* processes, or threads of one */
+constexpr uint32_t kSecondsMin = 5u, kRepeatEvery = 2u, kSettleMs = 20u;
+constexpr int kCpuBasic = 1,
+              kCpuLoad = 2; /* PROCESSOR_BASIC_INFO; PROCESSOR_CPU_LOAD_INFO: user, system, idle, nice */
+
+struct State {
+    Core cores[2][kCores]; /* one is being filled, the other one read */
+    Share processes[kRoom], threads[kRoom];
+    uint32_t busy[kCores], idle[kCores];
+    char kept[kKept][kLineBytes];
+    uint32_t lines;        /* atomic: ever written */
+    uint32_t filling;      /* atomic */
+    uint32_t owes[kCores]; /* atomic: asked, and no answer yet */
+    uint32_t period, count;
+};
+State *g_state = nullptr;
+
+/* On the asked core, in its interrupt. */
+void answer(void *arg) {
+    auto *s = static_cast<State *>(arg);
+    const int cpu = kpi_cpu_number();
+    if (cpu < 0 || static_cast<uint32_t>(cpu) >= s->count) return;
+    const uint32_t side = __atomic_load_n(&s->filling, __ATOMIC_ACQUIRE);
+    s->cores[side][cpu].add(kpi_proc_pid(kpi_current_proc()), kpi_thread_tid(kpi_current_thread()));
+    __atomic_store_n(&s->owes[cpu], 0u, __ATOMIC_RELEASE);
+}
+
+bool runs(uint32_t core) noexcept {
+    int basic[5] = {}; /* type, subtype, running, number, first */
+    uint32_t count = 5u;
+    void *host = nullptr;
+    void *cpu = kpi_cpu_to_processor(static_cast<int>(core));
+    return cpu && kpi_processor_info(cpu, kCpuBasic, &host, basic, &count) == 0 && basic[2] != 0;
+}
+
+void ask(State &s, uint32_t core) noexcept {
+    if (__atomic_load_n(&s.owes[core], __ATOMIC_ACQUIRE) != 0u || !runs(core)) return;
+    __atomic_store_n(&s.owes[core], 1u, __ATOMIC_RELEASE);
+    if (kpi_cpu_xcall(static_cast<int>(core), answer, &s) != 0)
+        __atomic_store_n(&s.owes[core], 0u, __ATOMIC_RELEASE);
+}
+
+void read_ticks(State &s, Report &r) noexcept {
+    for (uint32_t i = 0u; i < s.count; ++i) {
+        int ticks[4] = {};
+        uint32_t count = 4u;
+        void *host = nullptr;
+        void *cpu = kpi_cpu_to_processor(static_cast<int>(i));
+        if (!cpu || kpi_processor_info(cpu, kCpuLoad, &host, ticks, &count) != 0) continue;
+        const uint32_t busy = static_cast<uint32_t>(ticks[0]) + static_cast<uint32_t>(ticks[1]);
+        const auto idle = static_cast<uint32_t>(ticks[2]);
+        r.busy[i] = busy_tenths(busy - s.busy[i], idle - s.idle[i]);
+        s.busy[i] = busy;
+        s.idle[i] = idle;
+    }
+}
+
+bool is_window_server(const char *name) noexcept {
+    constexpr char kName[] = "WindowServer";
+    for (uint32_t i = 0u; i < sizeof(kName); ++i)
+        if (name[i] != kName[i]) return false;
+    return true;
+}
+
+void report(State &s, const Core *cores) noexcept {
+    Report r = {};
+    r.seconds = static_cast<uint32_t>(now_usec() / 1000000u);
+    r.cores = s.count;
+    read_ticks(s, r);
+    const uint32_t n = add_up(cores, s.count, s.processes, kRoom);
+    uint32_t all = 0u, programs = 0u;
+    for (uint32_t i = 0u; i < s.count; ++i)
+        all += r.busy[i];
+    for (uint32_t i = 0u; i < n; ++i) {
+        const Share &p = s.processes[i];
+        programs += p.tenths;
+        char name[20] = {};
+        const int pid = static_cast<int>(p.key);
+        if (r.tops < kTop || r.window_server == 0u) kpi_proc_name(pid, name, sizeof(name) - 1);
+        if (r.tops < kTop && p.tenths != 0u) {
+            auto &top = r.top[r.tops++];
+            mem_copy(top.name, name[0] ? name : "(ended)", name[0] ? sizeof(name) : sizeof("(ended)"));
+            top.tenths = p.tenths;
+        }
+        if (r.window_server == 0u && is_window_server(name)) {
+            r.window_server = p.tenths;
+            const uint32_t threads = add_up(cores, s.count, s.threads, kRoom, pid);
+            if (threads != 0u) r.busiest_thread = s.threads[0].tenths;
+            while (r.busy_threads < threads && s.threads[r.busy_threads].tenths >= 100u)
+                ++r.busy_threads;
+        }
+    }
+    r.kernel = all > programs ? all - programs : 0u;
+    const auto heat = mt6893_safety::last_reading();
+    if (heat.soc_ok) {
+        r.chip_mc = heat.soc_mc;
+        r.fan = heat.duty;
+    }
+    Text line;
+    write(r, line);
+    klog("[MALUM-LOAD] %s\n", line.get());
+    const uint32_t at = __atomic_load_n(&s.lines, __ATOMIC_RELAXED);
+    mem_copy(s.kept[at % kKept], line.get(), kLineBytes);
+    __atomic_store_n(&s.lines, at + 1u, __ATOMIC_RELEASE);
+}
+
+void observe(void *arg) {
+    auto &s = *static_cast<State *>(arg);
+    Report ignored = {};
+    read_ticks(s, ignored);
+    for (uint32_t reports = 1u;; ++reports) {
+        const uint64_t end = now_usec() + s.period * 1000000ull;
+        for (uint32_t round = 0u; now_usec() < end; ++round) {
+            const int self = kpi_cpu_number(); /* a move to another core right now costs one answer */
+            for (uint32_t i = 0u; i < s.count; ++i)
+                if (static_cast<int>(i) != self) ask(s, i);
+            kpi_IOSleep(17u + round * 5u % 7u); /* not in step with anything else */
+        }
+        const uint32_t side = s.filling;
+        mem_zero(s.cores[side ^ 1u], sizeof(s.cores[0]));
+        __atomic_store_n(&s.filling, side ^ 1u, __ATOMIC_RELEASE);
+        kpi_IOSleep(kSettleMs); /* the last answers of the old side */
+        report(s, s.cores[side]);
+        if (reports % kRepeatEvery == 0u) print_kept();
+    }
+}
+
+} // namespace
+
+/* The device keeps the last 16 KiB of the console: with this, the last minutes are among them. */
+void print_kept() noexcept {
+    const State *s = __atomic_load_n(&g_state, __ATOMIC_ACQUIRE);
+    const uint32_t lines = s ? __atomic_load_n(&s->lines, __ATOMIC_ACQUIRE) : 0u;
+    for (uint32_t i = lines > kKept ? lines - kKept : 0u; i < lines; ++i)
+        klog("[L] %s\n", s->kept[i % kKept]);
+}
+
+void start() noexcept {
+    int seconds = 0; /* a number is stored as 32 bits, whatever the buffer */
+    if (!kpi_PE_parse_boot_argn("malum_load_log", &seconds, sizeof(seconds)) || seconds <= 0) return;
+    auto *s = static_cast<State *>(kpi_IOMallocData(sizeof(State)));
+    if (!s) return;
+    mem_zero(s, sizeof(*s));
+    s->period = static_cast<uint32_t>(seconds) < kSecondsMin ? kSecondsMin : static_cast<uint32_t>(seconds);
+    const int count = kpi_ml_get_cpu_count();
+    s->count = count < 1 ? 1u : count > static_cast<int>(kCores) ? kCores : static_cast<uint32_t>(count);
+    __atomic_store_n(&g_state, s, __ATOMIC_RELEASE);
+    if (!kpi_IOCreateThread(observe, s)) klog("[MALUM-LOAD] no thread\n");
+}
+
+} // namespace malum::load_log

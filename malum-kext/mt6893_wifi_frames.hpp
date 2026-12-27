@@ -329,6 +329,13 @@ struct Beacon {
     int8_t dbm;
     Bytes body; /* from the time stamp on */
 };
+/* The report on a sent frame, "send done". Its acknowledgement comes from the receiver's hardware, however busy it is. */
+inline bool acknowledged(Bytes p) noexcept {
+    if (p.count < 9u || p.data[0] == 0u || p.data[1] != 0u) return false;
+    const bool hardware = (p.data[8] & 2u) != 0u && p.count >= 32u;
+    return !hardware || (le32(p.data + 28) & 7u << 16) == 0u;
+}
+
 inline bool decode_beacon(const Frame &frame, Beacon &out) noexcept {
     constexpr uint32_t kHeader = 24u, kFixed = 12u;
     const uint8_t *p = frame.data.data;

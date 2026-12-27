@@ -7,6 +7,7 @@
 #include "mt6893_clock.hpp"
 #include "mt6893_guide.hpp"
 #include "mt6893_load.hpp"
+#include "mt6893_load_log.hpp"
 #include "mt6893_safety.hpp"
 #include "mt6893_touch.hpp"
 #include "nvram_controller.hpp"
@@ -143,6 +144,7 @@ extern "C" int malum_mt6893_before_find_bsd_root(char *rootName, unsigned int ro
         malum::mt6893_guide::start();
         malum::mt6893_clock::start();
         malum::mt6893_load::start();
+        malum::load_log::start();
 #ifdef MALUM_WIFI_SIM
         malum::wifi_native::sim::register_simulated_wifi();
 #endif

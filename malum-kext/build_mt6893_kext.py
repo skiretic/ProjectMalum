@@ -58,6 +58,7 @@ SOURCES = (
     ("mt6893_clock.cpp", "-Oz"),
     ("mt6893_shutdown.cpp", "-Oz"),
     ("mt6893_load.cpp", "-O2"),
+    ("mt6893_load_log.cpp", "-Oz"),
     ("mt6893_sd_power.cpp", "-Oz"),
     ("mt6893_msdc.cpp", "-O2"),
     ("mt6893_clock24.cpp", "-Oz"),
