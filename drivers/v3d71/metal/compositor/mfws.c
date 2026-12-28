@@ -34,7 +34,9 @@
 #define CENSUS_KINDS 12
 #define MAX_FOLD_USES 128
 /* submission slots for uAPI v2 cross-encoder async pipelining: the jobs of a frame, about ten on the desktop.
- * "deepqueue" in malum_off: 4 of them, so a frame waits for its own first jobs */
+ * On the G77 only 4 are used, so a frame waits for its own first jobs: with 12, about one picture in 50 on the MT6893 lacked parts of the
+ * Dock (8 of 400 screenshots, none of 400 with 4). This hides the fault, the cause is not known. "deepring" in malum_on (diagnostic
+ * builds): 12 there, too. "deepqueue" in malum_off: 4 everywhere. */
 #define NSUB 12
 #define NSUB_SHALLOW 4
 #define MAX_UPLOAD_LG 4 /* slots with a large upload buffer; the next one takes over the oldest */
@@ -2875,7 +2877,14 @@ static void remember_large(const struct mfws_surface *dst) {
     g_large[next++ % (sizeof(g_large) / sizeof(g_large[0]))] = *dst;
 }
 
+#ifdef MALUM_G77_METAL
+static bool g_deep_ring;
+#else
+static bool g_deep_ring = true;
+#endif
+void mfws_set_deep_ring(int on) { __atomic_store_n(&g_deep_ring, on != 0, __ATOMIC_RELAXED); }
 static int ring_size(void) {
+    if (!__atomic_load_n(&g_deep_ring, __ATOMIC_RELAXED)) return NSUB_SHALLOW;
     return mfws_off("deepqueue") ? NSUB_SHALLOW : NSUB;
 }
 
