@@ -1,4 +1,5 @@
-/* The Retroid Pocket 4 Pro's touchscreen as a one-finger HID pointer for macOS (mt6893_touch_proto.hpp).
+/* The Retroid Pocket 4 Pro's touchscreen for macOS: a HID pointer for one finger (mt6893_touch_proto.hpp), a trackpad for
+ * more (mt6893_trackpad_proto.hpp).
  *
  * A thread looks every 8 ms, without bus traffic, whether the chip has signalled a frame, and reads one over I2C0 then,
  * while a finger is down, and ten times a second in any case. No interrupt: the chip's line ends at the pin interrupt
@@ -8,7 +9,8 @@
  * chip's supply (a regulator behind I2C5, always on there), the I2C clock source and bus timing (100 kHz), the function
  * and strength of the bus's pins. Only the bytes of write_allowed() are ever sent to the chip.
  *
- * Boot-args: malum_touch=1 turns it on, as a mouse with absolute positions (2 is the same). malum_touch=3 reports a digitizer
+ * Boot-args: malum_touch=1 turns it on, as a mouse with absolute positions and a trackpad for two and more fingers; 2 is
+ * the mouse alone. malum_touch=3 reports a digitizer
  * instead: taps do not click in macOS's desktop then, and the pointer disappears. malum_rotate as for the gamepad, malum_touch_log=1 prints touches, for tests: without it none is ever
  * logged.
  *
@@ -21,6 +23,7 @@
 #include "mt6893_hid.hpp"
 #include "mt6893_sd_power_proto.hpp"
 #include "mt6893_touch_proto.hpp"
+#include "mt6893_trackpad_proto.hpp"
 
 namespace malum::mt6893_touch {
 namespace {
@@ -235,7 +238,7 @@ Bus g_bus;
 Pins g_pins;
 bool g_test_source;
 IOService *g_provider;
-mt6893_hid::Device g_device;
+mt6893_hid::Device g_device, g_trackpad;
 bool g_running, g_stop; /* atomic */
 
 /* Reset, then what the vendor's driver does: enter the information mode, check the code, leave it. */
@@ -265,21 +268,33 @@ bool start_chip() noexcept {
 struct Counts {
     uint32_t signals, lows, slow_finds; /* what made a new touch known */
     uint32_t frames, invalid, bus_errors;
+    uint32_t several, not_taken; /* frames with two and more fingers; trackpad frames that macOS refused */
 };
 Counts g_counts;
 
 enum class Look : uint8_t { Nothing, Frame, Error };
 
-Look read_touch(Touch &touch) noexcept {
-    uint8_t frame[kFrameBytes] = {};
+/* One finger is in the first seven bytes. The rest is read only if there are more, as the vendor's driver does. */
+Look read_touch(Touches &touches) noexcept {
+    uint8_t frame[kLongFrameBytes] = {};
+    uint32_t bytes = 0u;
     if (g_test_source) {
-        if (!take_test_touch(frame)) return Look::Nothing;
+        bytes = take_test_touch(frame);
+        if (bytes == 0u) return Look::Nothing;
     } else {
-        if (!g_bus.read(kFrameRegister, frame)) return Look::Error;
+        uint8_t head[kFrameBytes] = {}, more[kLongFrameBytes - kFrameBytes] = {};
+        if (!g_bus.read(kFrameRegister, head)) return Look::Error;
+        bytes = kFrameBytes;
+        if (head[6] == 0xABu && frame_bytes(head) > kFrameBytes) {
+            if (!g_bus.read(kMoreFingers, more)) return Look::Error;
+            bytes = kLongFrameBytes;
+        }
+        mem_copy(frame, head, sizeof(head));
+        mem_copy(frame + sizeof(head), more, sizeof(more));
         /* Invalid ones too, as the vendor's driver does. */
         if (!g_bus.write(kAcknowledge, sizeof(kAcknowledge))) return Look::Error;
     }
-    return decode_frame(frame, touch) ? Look::Frame : Look::Nothing;
+    return decode_frame(frame, bytes, touches) ? Look::Frame : Look::Nothing;
 }
 
 void log_report(const TouchReport &r, const Touch &touch, IOReturn result) noexcept {
@@ -290,52 +305,123 @@ void log_report(const TouchReport &r, const Touch &touch, IOReturn result) noexc
 }
 
 void print_counts(uint32_t seconds) noexcept {
-    klog("[MT6893-TOUCH] after %u s: %u frames; touches noticed by signal %u, level %u, slow look %u; %u "
+    klog("[MT6893-TOUCH] after %u s: %u frames, %u with several fingers; touches noticed by signal %u, level "
+         "%u, slow look %u; %u "
          "empty "
-         "looks, %u bus errors\n",
-         seconds, g_counts.frames, g_counts.signals, g_counts.lows, g_counts.slow_finds, g_counts.invalid,
-         g_counts.bus_errors);
+         "looks, %u bus errors, %u trackpad frames refused\n",
+         seconds, g_counts.frames, g_counts.several, g_counts.signals, g_counts.lows, g_counts.slow_finds,
+         g_counts.invalid, g_counts.bus_errors, g_counts.not_taken);
 }
 
-void run(uint32_t quarters, bool log) noexcept {
+/* A test of the panel: how many fingers, and how many frames a second. */
+class Rate {
+  public:
+    void add(uint32_t now, uint32_t fingers) noexcept {
+        if (fingers != fingers_ || now - start_ >= 1000u) {
+            if (fingers_ >= 2u && now - start_ >= 100u)
+                klog("[MT6893-TOUCH] TEST: %u fingers, %u frames in %u ms\n", fingers_, frames_,
+                     now - start_);
+            start_ = now;
+            frames_ = 0u;
+            fingers_ = fingers;
+        }
+        ++frames_;
+    }
+
+  private:
+    uint32_t start_ = 0u, frames_ = 0u, fingers_ = 0u;
+};
+
+/* One line a gesture: what the trackpad sent. The way of the first two fingers is in pixels of the panel. */
+class Sent {
+  public:
+    /* True when it printed a line. */
+    bool add(uint32_t now, const TrackpadFrame &frame, const Touches &touches, bool taken,
+             bool print) noexcept {
+        const uint32_t fingers = (frame.bytes - kFrameHead) / kFingerBytes;
+        if (frames_ == 0u) start_ = now;
+        ++frames_;
+        refused_ += !taken;
+        if (fingers > most_) most_ = fingers;
+        if (touches.count >= 2u) {
+            for (uint32_t i = 0u; i < 2u; ++i) {
+                to_[2u * i] = static_cast<int32_t>(touches.finger[i].at.x);
+                to_[2u * i + 1u] = static_cast<int32_t>(touches.finger[i].at.y);
+            }
+            if (!placed_) mem_copy(from_, to_, sizeof(to_));
+            placed_ = true;
+        }
+        if (fingers != 0u) return false;
+        if (print)
+            klog("[MT6893-TOUCH] TEST: trackpad sent %u frames in %u ms, up to %u fingers, moved %d, %d and "
+                 "%d, "
+                 "%d; %u refused\n",
+                 frames_, now - start_, most_, to_[0] - from_[0], to_[1] - from_[1], to_[2] - from_[2],
+                 to_[3] - from_[3], refused_);
+        *this = Sent();
+        return print;
+    }
+
+  private:
+    uint32_t start_ = 0u, frames_ = 0u, most_ = 0u, refused_ = 0u;
+    int32_t from_[4] = {}, to_[4] = {};
+    bool placed_ = false;
+};
+
+void run(uint32_t quarters, bool trackpad, bool log) noexcept {
     constexpr uint32_t kStepMs = 8u, kSlowLookMs = 100u, kSilentMs = 1000u, kMaxErrors = 10u,
                        kMaxRestarts = 5u;
     constexpr uint32_t kMaxLines = 200u, kListMs = 10000u, kCountMs = 60000u;
-    Finger finger(quarters);
-    Touch touch = {};
-    TouchReport last =
-        finger.release(0u); /* nothing is sent before the first touch: it would move a pointer */
+    Hand hand(quarters, trackpad);
+    Touches touches = {};
+    Rate rate;
+    Sent sent;
+    TouchReport last = hand.release(0u); /* nothing is sent before the first touch: it would move a pointer */
     uint32_t looked = 0u, heard = 0u, errors = 0u, restarts = 0u, lines = 0u, count_at = kCountMs;
     bool listed = !log;
     const uint64_t start = now_usec();
+    uint64_t began = start;
     for (;;) {
-        kpi_IOSleep(kStepMs);
+        /* The bus takes up to 5 ms for five fingers: that is part of the step. */
+        const uint64_t busy_ms = (now_usec() - began) / 1000u;
+        kpi_IOSleep(busy_ms + 2u >= kStepMs ? 2u : kStepMs - static_cast<uint32_t>(busy_ms));
         if (__atomic_load_n(&g_stop, __ATOMIC_ACQUIRE)) return;
+        began = now_usec();
         const uint32_t now = static_cast<uint32_t>((now_usec() - start) / 1000u);
         const bool fallen = !g_test_source && g_pins.fallen(), low = !g_test_source && g_pins.low();
-        if (fallen || low || touch.down || g_test_source || now - looked >= kSlowLookMs) {
+        bool fresh = false;
+        if (fallen || low || touches.count != 0u || g_test_source || now - looked >= kSlowLookMs) {
             looked = now;
-            const bool was_down = touch.down;
-            const Look look = read_touch(touch);
+            const bool was_down = touches.count != 0u;
+            const Look look = read_touch(touches);
+            fresh = look == Look::Frame;
             errors = look == Look::Error ? errors + 1u : 0u;
             g_counts.bus_errors += look == Look::Error;
             g_counts.invalid += look == Look::Nothing;
             if (look == Look::Frame) {
                 heard = now;
                 ++g_counts.frames;
-                if (!was_down && touch.down)
+                g_counts.several += touches.count >= 2u;
+                if (log && lines < kMaxLines) rate.add(now, touches.count);
+                if (!was_down && touches.count != 0u)
                     ++(fallen ? g_counts.signals : low ? g_counts.lows : g_counts.slow_finds);
             }
         }
         /* The chip should tell when the finger leaves. If it does not, do not leave a button held. */
-        const bool lost = errors >= kMaxErrors || (touch.down && now - heard >= kSilentMs);
-        if (lost) touch.down = false;
-        const TouchReport report = lost ? finger.release(now) : finger.update(now, touch);
+        const bool lost = errors >= kMaxErrors || (touches.count != 0u && now - heard >= kSilentMs);
+        const Touch first = touches.first();
+        if (lost) touches = {};
+        const TouchReport report = lost ? hand.release(now) : hand.update(now, touches, fresh);
         const IOReturn result = report == last ? kIOReturnSuccess : mt6893_hid::deliver(g_device, &report);
         if (mt6893_guide::enabled())
             mt6893_guide::touch_report(report.bits, report.x_low | report.x_high << 8,
                                        report.y_low | report.y_high << 8);
-        if (log && report.bits != last.bits && lines++ < kMaxLines) log_report(report, touch, result);
+        if (log && report.bits != last.bits && lines++ < kMaxLines) log_report(report, first, result);
+        if (const TrackpadFrame &frame = hand.frame(); frame.bytes != 0u) {
+            const bool taken = mt6893_hid::deliver(g_trackpad, frame.data, frame.bytes) == kIOReturnSuccess;
+            g_counts.not_taken += !taken;
+            lines += sent.add(now, frame, touches, taken, log && lines < kMaxLines);
+        }
         last = report;
         if (errors >= kMaxErrors) {
             errors = 0u;
@@ -357,9 +443,28 @@ void run(uint32_t quarters, bool log) noexcept {
     }
 }
 
+uint32_t trackpad_property(uint8_t number, uint8_t *out, uint32_t room) noexcept {
+    uint8_t bytes[kPropertyBytes] = {};
+    const uint32_t length = property(number, mt6893_hid::picture_quarters(), bytes);
+    if (length > room) return 0u;
+    mem_copy(out, bytes, length);
+    return length;
+}
+
+/* macOS's driver for built-in trackpads takes a mouse with this transport, and starts it without a command. */
+bool publish_trackpad() noexcept {
+    g_trackpad =
+        mt6893_hid::device("Retroid Pocket Trackpad", kTrackpadDescriptor, kTrackpadFrameBytes, 0x01u, 0x02u);
+    g_trackpad.transport = "FIFO";
+    g_trackpad.feature = trackpad_property;
+    g_trackpad.location = 1u; /* becomes the trackpad's number, and macOS leaves number 0 out of its list */
+    return mt6893_hid::publish(g_trackpad, g_provider);
+}
+
 void drive() noexcept {
     const uint32_t quarters = mt6893_hid::picture_quarters();
-    const bool tablet = mt6893_hid::number_arg("malum_touch", 0) != 3;
+    const int mode = mt6893_hid::number_arg("malum_touch", 0);
+    const bool tablet = mode != 3;
     if (!g_test_source) {
         klog("[MT6893-TOUCH] switching on I2C0\n"); /* the last line if that hangs */
         if (!g_pins.open() || !g_bus.open() || !start_chip()) {
@@ -376,7 +481,11 @@ void drive() noexcept {
     }
     klog("[MT6893-TOUCH] published as a %s, picture turned by %u degrees\n", tablet ? "tablet" : "digitizer",
          quarters * 90u);
-    run(quarters, mt6893_hid::number_arg("malum_touch_log", 0) != 0);
+    const bool trackpad = mode == 1 && publish_trackpad();
+    if (mode == 1)
+        klog("[MT6893-TOUCH] %s\n", trackpad ? "with a trackpad for two and more fingers"
+                                             : "no trackpad for two and more fingers: could not publish it");
+    run(quarters, trackpad, mt6893_hid::number_arg("malum_touch_log", 0) != 0);
 }
 
 void thread(void *) noexcept {
@@ -384,28 +493,30 @@ void thread(void *) noexcept {
     __atomic_store_n(&g_running, false, __ATOMIC_RELEASE);
 }
 
-/* The last frame of a test, in one word so that a reader never sees half of one. */
-uint64_t g_test_frame;
+/* The last frame of a test. Its length goes in last and comes out first; a frame that comes while the last one is read is
+ * lost. */
+uint8_t g_test_frame[kLongFrameBytes];
+uint32_t g_test_bytes; /* atomic */
 uint32_t g_test_keys = 0xFFFFu;
 
 } // namespace
 
 void test_input(uint8_t command, const uint8_t *payload, uint32_t length) noexcept {
-    if (command == kTestTouch && length == kFrameBytes) {
-        uint64_t frame = 1ULL << 56;
-        for (uint32_t i = 0u; i < kFrameBytes; ++i)
-            frame |= static_cast<uint64_t>(payload[i]) << (8u * i);
-        __atomic_store_n(&g_test_frame, frame, __ATOMIC_RELEASE);
+    if (command == kTestTouch && length >= kFrameBytes && length <= kLongFrameBytes &&
+        __atomic_load_n(&g_test_bytes, __ATOMIC_ACQUIRE) == 0u) {
+        mem_copy(g_test_frame, payload, length);
+        __atomic_store_n(&g_test_bytes, length, __ATOMIC_RELEASE);
     }
     if (command == kTestKeys && length == 2u)
         __atomic_store_n(&g_test_keys, static_cast<uint32_t>(payload[0] | payload[1] << 8), __ATOMIC_RELEASE);
 }
 
-bool take_test_touch(uint8_t (&out)[7]) noexcept {
-    const uint64_t frame = __atomic_exchange_n(&g_test_frame, 0u, __ATOMIC_ACQ_REL);
-    for (uint32_t i = 0u; i < kFrameBytes; ++i)
-        out[i] = static_cast<uint8_t>(frame >> (8u * i));
-    return frame != 0u;
+uint32_t take_test_touch(uint8_t (&out)[kLongFrameBytes]) noexcept {
+    const uint32_t bytes = __atomic_load_n(&g_test_bytes, __ATOMIC_ACQUIRE);
+    if (bytes == 0u) return 0u;
+    mem_copy(out, g_test_frame, sizeof(out));
+    __atomic_store_n(&g_test_bytes, 0u, __ATOMIC_RELEASE);
+    return bytes;
 }
 
 uint32_t test_keys() noexcept {

@@ -6,6 +6,7 @@
  * first. It wants the register number and the data of a read in two transfers, each with a stop. A frame at D000 is
  * valid if byte 6 is AB, and must be acknowledged with D0 00 AB:
  *   byte 0: finger number (7:4), state (3:1, 3 = down); 1 and 3: x; 2 and 3: y; 4: pressure; 5: fingers
+ * With more fingers, up to five, each has five more bytes like the first five, and AB comes once more behind the last.
  * X counts against the panel's. */
 
 #include <stddef.h>
@@ -20,8 +21,10 @@ using namespace mt6893_orientation;
 inline constexpr uint8_t kChipAddress = 0x1Au;
 inline constexpr uint8_t kInfoStart[] = {0xD1u, 0x01u}, kInfoEnd[] = {0xD1u, 0x09u};
 inline constexpr uint8_t kCheckRegister[] = {0xD1u, 0xFCu}, kVersionRegister[] = {0xD2u, 0x08u};
-inline constexpr uint8_t kFrameRegister[] = {0xD0u, 0x00u}, kAcknowledge[] = {0xD0u, 0x00u, 0xABu};
-inline constexpr uint32_t kFrameBytes = 7u;
+inline constexpr uint8_t kFrameRegister[] = {0xD0u, 0x00u}, kMoreFingers[] = {0xD0u, 0x07u},
+                         kAcknowledge[] = {0xD0u, 0x00u, 0xABu};
+inline constexpr uint32_t kFrameBytes = 7u, kMaxFingers = 5u,
+                          kLongFrameBytes = kFrameBytes + 5u * (kMaxFingers - 1u) + 1u;
 
 /* All that is ever sent to the chip. Its firmware can be overwritten over the same wires, with commands from A0 on. */
 inline constexpr bool write_allowed(const uint8_t *data, uint32_t length) noexcept {
@@ -32,7 +35,7 @@ inline constexpr bool write_allowed(const uint8_t *data, uint32_t length) noexce
         return true;
     };
     return is(kInfoStart, 2u) || is(kInfoEnd, 2u) || is(kCheckRegister, 2u) || is(kVersionRegister, 2u) ||
-           is(kFrameRegister, 2u) || is(kAcknowledge, 3u);
+           is(kFrameRegister, 2u) || is(kMoreFingers, 2u) || is(kAcknowledge, 3u);
 }
 inline constexpr bool check_code_valid(const uint8_t (&reply)[4]) noexcept {
     return reply[2] == 0xCAu && reply[3] == 0xCAu;
@@ -44,20 +47,51 @@ struct Touch {
     Vector at; /* the panel's pixels */
 };
 
-/* The first finger of a frame. False: nothing new, or not a frame. */
-inline constexpr bool decode_frame(const uint8_t (&f)[kFrameBytes], Touch &out) noexcept {
-    constexpr uint32_t kFingers = 5u, kDown = 3u;
-    if (f[6] != 0xABu || f[0] == 0xABu) return false;
-    const uint32_t fingers = f[5] & 0x7Fu;
-    if (fingers > kFingers) return false;
-    if (fingers == 0u) {
-        out = {false, 0u, {0, 0}};
-        return true;
+/* The fingers that are down, in the chip's order. */
+struct Touches {
+    uint32_t count;
+    Touch finger[kMaxFingers];
+
+    constexpr const Touch *find(uint8_t number) const noexcept {
+        for (uint32_t i = 0u; i < count; ++i)
+            if (finger[i].finger == number) return &finger[i];
+        return nullptr;
     }
-    const int32_t x = f[1] << 4 | f[3] >> 4, y = f[2] << 4 | (f[3] & 0xF);
-    if (x >= kPanelWidth || y >= kPanelHeight) return false;
-    out = {(f[0] >> 1 & 7u) == kDown, static_cast<uint8_t>(f[0] >> 4), {kPanelWidth - 1 - x, y}};
+    constexpr Touch of(uint8_t number) const noexcept {
+        const Touch *t = find(number);
+        return t ? *t : Touch{};
+    }
+    constexpr Touch first() const noexcept { return count != 0u ? finger[0] : Touch{}; }
+};
+
+/* The bytes that a frame has, from its first seven. */
+inline constexpr uint32_t frame_bytes(const uint8_t *f) noexcept {
+    const uint32_t fingers = f[5] & 0x7Fu;
+    return fingers <= 1u || fingers > kMaxFingers ? kFrameBytes : 5u * fingers + 3u;
+}
+
+/* False: nothing new, or not a whole frame. */
+inline constexpr bool decode_frame(const uint8_t *f, uint32_t bytes, Touches &out) noexcept {
+    constexpr uint32_t kDown = 3u;
+    if (bytes < kFrameBytes || f[6] != 0xABu || f[0] == 0xABu) return false;
+    const uint32_t fingers = f[5] & 0x7Fu, length = frame_bytes(f);
+    if (fingers > kMaxFingers || bytes < length || f[length - 1u] != 0xABu) return false;
+    Touches now = {};
+    for (uint32_t i = 0u; i < fingers; ++i) {
+        const uint8_t *p = i == 0u ? f : f + 5u * i + 2u;
+        const int32_t x = p[1] << 4 | p[3] >> 4, y = p[2] << 4 | (p[3] & 0xF);
+        if (x >= kPanelWidth || y >= kPanelHeight) return false;
+        const uint8_t number = p[0] >> 4;
+        if ((p[0] >> 1 & 7u) == kDown && !now.find(number))
+            now.finger[now.count++] = {true, number, {kPanelWidth - 1 - x, y}};
+    }
+    out = now;
     return true;
+}
+
+inline constexpr bool far(Vector a, Vector b, int32_t pixels) noexcept {
+    const int32_t dx = a.x - b.x, dy = a.y - b.y;
+    return dx * dx + dy * dy > pixels * pixels;
 }
 
 /* --- HID --------------------------------------------------------------------------------------------------------- */
@@ -104,31 +138,35 @@ inline constexpr uint8_t kTabletDescriptor[] = {
 /* One finger as a pointer with two buttons. Putting it down only moves the pointer: a tap clicks when it ends, a
  * movement presses at the place where it started and drags, resting the finger is a secondary click. A button goes up while
  * the finger is still in range, and only then does the finger leave: with both in one report, macOS kept the button of the
- * digitizer pressed. */
+ * digitizer pressed. With `patient`, a movement presses no sooner than kLandMs after the finger landed, because a second
+ * finger may be about to land; nothing of the movement is lost. */
 class Finger {
   public:
-    static constexpr uint32_t kHoldMs = 600u, kClickMs = 30u, kLiftMs = 16u;
+    static constexpr uint32_t kHoldMs = 600u, kClickMs = 30u, kLiftMs = 16u, kLandMs = 60u;
     static constexpr int32_t kStill = 14; /* pixels, about 1 mm */
 
-    explicit constexpr Finger(uint32_t quarters = 0u) noexcept : quarters_(quarters) {}
+    explicit constexpr Finger(uint32_t quarters = 0u, bool patient = false) noexcept
+        : quarters_(quarters), patient_(patient) {}
 
     /* Call with every frame, and at least every few hundredths of a second in between. `touch` is the last one. */
     TouchReport update(uint32_t now_ms, const Touch &touch) noexcept {
         const bool other = touch.down && state_ != State::Up && touch.finger != finger_;
+        if (touch.down && !other) last_ = touch.at;
         switch (state_) {
         case State::Up:
             if (!touch.down) break;
-            start_ = at_ = touch.at;
+            start_ = at_ = last_ = touch.at;
             finger_ = touch.finger;
             since_ = now_ms;
             state_ = State::Waiting;
             break;
         case State::Waiting:
-            if (!touch.down || other) {
+            if ((!touch.down || other) && !far(last_, start_, kStill)) {
                 since_ = now_ms;
                 at_ = start_;
                 state_ = State::Clicking;
-            } else if (moved(touch.at)) {
+            } else if (!touch.down || other ||
+                       (far(last_, start_, kStill) && (!patient_ || now_ms - since_ >= kLandMs))) {
                 state_ = State::Pressing; /* pressed at the start first, then it follows */
             } else if (now_ms - since_ >= kHoldMs) {
                 state_ = State::Secondary;
@@ -137,11 +175,11 @@ class Finger {
         case State::Pressing:
         case State::Dragging:
         case State::Secondary:
-            if (!touch.down || other) {
+            if ((!touch.down || other) && state_ != State::Pressing) {
                 lift(now_ms);
             } else if (state_ != State::Secondary) {
                 state_ = State::Dragging;
-                at_ = touch.at;
+                at_ = last_; /* also the end of a movement that was over at once */
             }
             break;
         case State::Clicking:
@@ -163,6 +201,11 @@ class Finger {
         return report();
     }
     bool busy() const noexcept { return state_ != State::Up; }
+    /* Nothing has been pressed that another finger could spoil. */
+    bool may_yield() const noexcept { return state_ == State::Up || state_ == State::Waiting; }
+    uint8_t number() const noexcept { return finger_; }
+    /* While it is up: where the pointer is, because someone else has moved it. */
+    void put(Vector at) noexcept { at_ = at; }
 
   private:
     enum class State : uint8_t { Up, Waiting, Pressing, Dragging, Secondary, Clicking, Lifting };
@@ -170,10 +213,6 @@ class Finger {
     void lift(uint32_t now_ms) noexcept {
         since_ = now_ms;
         state_ = State::Lifting;
-    }
-    bool moved(Vector to) const noexcept {
-        const int32_t dx = to.x - start_.x, dy = to.y - start_.y;
-        return dx * dx + dy * dy > kStill * kStill;
     }
     TouchReport report() const noexcept {
         uint8_t bits = state_ == State::Up ? 0u : kInRange;
@@ -184,7 +223,8 @@ class Finger {
     }
 
     uint32_t quarters_, since_ = 0u;
-    Vector start_ = {}, at_ = {};
+    bool patient_;
+    Vector start_ = {}, at_ = {}, last_ = {};
     uint8_t finger_ = 0u;
     State state_ = State::Up;
 };

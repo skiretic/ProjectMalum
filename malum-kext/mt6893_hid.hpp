@@ -15,16 +15,23 @@ struct Device {
     void *object;
     IOBufferMemoryDescriptor *buffer;
     uint8_t *report; /* the last one */
+    const char *transport;
+    /* A feature report into `out`, its number in front; the number of bytes, 0 if there is none. Null: has none at all. */
+    uint32_t (*feature)(uint8_t number, uint8_t *out, uint32_t room) noexcept;
+    uint32_t location; /* 0: none */
 };
 template <uint32_t N>
 constexpr Device device(const char *name, const uint8_t (&descriptor)[N], uint32_t report_bytes,
                         uint32_t usage_page, uint32_t usage) noexcept {
-    return {name, descriptor, N, report_bytes, usage_page, usage, nullptr, nullptr, nullptr};
+    return {name,    descriptor, N,       report_bytes, usage_page, usage,
+            nullptr, nullptr,    nullptr, "Built-In",   nullptr,    0u};
 }
 
 /* From a thread, not an interrupt. A device lives as long as the system, with `d`: nothing takes the controls away. */
 bool publish(Device &d, IOService *provider) noexcept;
 IOReturn deliver(const Device &d, const void *report) noexcept;
+/* A report that is shorter than the longest one. */
+IOReturn deliver(const Device &d, const void *report, uint32_t bytes) noexcept;
 /* Only if it differs from the last one. */
 IOReturn deliver_change(const Device &d, const void *report) noexcept;
 
