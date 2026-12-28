@@ -20,7 +20,9 @@ enum {
     INDIRECT_BYTES = 512 * 1024,
     RCL_BYTES = 8 * 1024,
     HEAP_BYTES = 2 * 1024 * 1024, /* tile lists, positions and varyings; half of it is counted on */
-    HEAP_MOST = 64 * 1024 * 1024, /* for a job with large draws */
+    HEAP_MOST = 128 * 1024 * 1024, /* for a job with a large draw */
+    HEAP_SHARED = 16 * 1024 * 1024, /* so much of it is for several draws. The next one goes to another job: heaps stay
+                                     * with the pool, which has one for every job in flight */
 };
 
 /* ---- memory --------------------------------------------------------------------------------------- */
@@ -192,6 +194,14 @@ void mf_job_destroy(struct mf_job *job) {
     job->bcl_bo = job->rcl_bo = job->indirect_bo = job->tile_alloc = NULL;
 }
 
+static uint64_t heap_of(const struct mf_draw *d) {
+    /* what the hardware keeps of the vertices, and 16 bytes a primitive for the tile lists */
+    return (uint64_t)d->vertex_count * (d->instance_count ? d->instance_count : 1) *
+           (mfv9_program(&d->pipeline->vs)->varying_bytes + 32);
+}
+bool mfv9_heap_full(const struct mf_job *job, const struct mf_draw *d) {
+    return job->draw_count && job->heap_used + heap_of(d) > HEAP_SHARED;
+}
 bool mf_job_has_room(const struct mf_job *job, uint32_t bcl_bytes, uint32_t indirect_bytes) {
     return !job->failed && (!job->draw_count || job->heap_used < job->tile_alloc->size / 2) &&
            offset(&job->bcl) + bcl_bytes < job->bcl.size &&
@@ -481,8 +491,7 @@ bool mf_job_draw(struct mf_job *job, const struct mf_draw *d) {
         if (d->sc_y1 < y1) y1 = d->sc_y1;
     }
     const uint32_t instances = d->instance_count ? d->instance_count : 1;
-    /* what the hardware keeps of the vertices, and 16 bytes a primitive for the tile lists */
-    const uint64_t heap = (uint64_t)d->vertex_count * instances * (mfv9_program(&p->vs)->varying_bytes + 32);
+    const uint64_t heap = heap_of(d);
     if (job->heap_used + heap > job->tile_alloc->size / 2 && !more_heap(job, job->heap_used + heap))
         REFUSE("%u vertices, %u instances, %llu bytes of tile lists", d->vertex_count, instances, (unsigned long long)heap);
     job->draw_count++;

@@ -55,6 +55,7 @@ struct mfv9_format mfv9_format(enum mf_format f);
 uint32_t mfv9_attribute_format(uint8_t type, unsigned components);
 uint32_t mfv9_float_format(unsigned components); /* of a vertex attribute */
 
+bool mfv9_heap_full(const struct mf_job *job, const struct mf_draw *d); /* the draw belongs into another job */
 /* up to MF_MAX_RTS targets */
 static inline uint32_t mfv9_targets(const struct mf_job *job) {
     return job->general ? job->nrt : job->has_color1 ? 2 : 1;
