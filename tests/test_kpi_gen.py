@@ -173,10 +173,11 @@ class TestGenVma2Kpi(unittest.TestCase):
                 check=False,
             )
             self.assertEqual(proc.returncode, 0, proc.stderr)
-            disasm = subprocess.check_output(
-                [objdump, "-d", str(build_dir / "pi5_kext_SYNTHETIC_DO_NOT_DEPLOY.elf")],
-                text=True,
-            )
+            # The objects: the project's own linker leaves no ELF behind.
+            objs = sorted(build_dir.glob("*.o"))
+            self.assertTrue(objs)
+            disasm = subprocess.check_output([objdump, "-d", *map(str, objs)], text=True)
+            self.assertGreater(disasm.count("\tret"), len(objs), "no code was disassembled")
             x18_hits = [ln for ln in disasm.splitlines() if re.search(r"\b[xw]18\b", ln)]
             self.assertEqual(x18_hits, [], f"unexpected x18/w18 instructions: {x18_hits[:5]}")
 
