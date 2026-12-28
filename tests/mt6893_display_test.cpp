@@ -244,6 +244,36 @@ void test_last_picture(bool half) {
     }
 }
 
+void test_gaps() {
+    Model m;
+    Scanout<Model> s;
+    s.hw = &m;
+    s.base = kBase;
+    const auto frame = [&] {
+        m.r[kRdma0 + kRdmaIntStatus] |= kFrameEnd;
+        CHECK(s.frame_ended());
+        (void)s.commit();
+    };
+    const auto shown_after = [&](unsigned refreshes) {
+        for (unsigned i = 1u; i < refreshes; ++i)
+            frame();
+        s.flip(s.free_buffer());
+        frame();
+    };
+    const auto are = [&](uint64_t a, uint64_t b, uint64_t c, uint64_t d) {
+        return s.gaps[0] == a && s.gaps[1] == b && s.gaps[2] == c && s.gaps[3] == d;
+    };
+    shown_after(3u);
+    CHECK(are(0u, 0u, 0u, 0u)); // nothing before the first one
+    for (const unsigned n : {1u, 2u, 2u, 3u, 4u, 5u, 1000u, 1u})
+        shown_after(n);
+    CHECK(are(2u, 2u, 1u, 3u));
+    s.flip(s.free_buffer());
+    CHECK(s.commit() && are(2u, 2u, 1u, 3u)); // no frame has ended since: no measure
+    shown_after(2u);
+    CHECK(are(2u, 3u, 1u, 3u) && s.flips == 11u);
+}
+
 void test_scanout() {
     Model m;
     Scanout<Model> s;
@@ -382,6 +412,7 @@ int main() {
     test_half_table();
     test_last_picture(false);
     test_last_picture(true);
+    test_gaps();
     test_scanout();
     std::puts("mt6893 display: PASS");
 }

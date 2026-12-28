@@ -219,6 +219,8 @@ struct Cursor {
     }
 };
 
+inline constexpr uint32_t kGaps = 4u;
+
 /* Not locked: the caller holds one lock, which the interrupt handler takes too. */
 template <typename Regs> struct Scanout {
     const Regs *hw = nullptr;
@@ -227,6 +229,8 @@ template <typename Regs> struct Scanout {
     Cursor cursor_now, cursor_next;
     bool on = true, on_next = true;
     uint64_t frames = 0u, flips = 0u, underflows = 0u;
+    uint64_t flipped_at = 0u; /* 'frames' at the last flip */
+    uint64_t gaps[kGaps]{};   /* flips 1, 2, 3 and at least 4 refreshes after the one before */
 
     /* Is the display running the way this driver knows? */
     bool usable() const noexcept {
@@ -288,6 +292,10 @@ template <typename Regs> struct Scanout {
             hw->wr32(kOvl0_2l + ovl_address(kDesktopLayer), buffer_address(static_cast<uint32_t>(next)));
             front = next;
             next = -1;
+            /* The first one has none before it. 0: written without the end of a frame (a lost interrupt), no measure. */
+            const uint64_t gap = frames - flipped_at;
+            if (flips && gap) ++gaps[(gap < kGaps ? gap : kGaps) - 1u];
+            flipped_at = frames;
             ++flips;
         }
         if (switched) {

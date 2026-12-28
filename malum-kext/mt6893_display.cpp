@@ -231,6 +231,7 @@ void tell_shown() noexcept {
 /* What the last seconds cost. A still screen should print zeros. */
 void report_load() noexcept {
     static uint64_t at, pictures, whole, pixels, moves, shapes, same, compare_us, turn_us, by_gpu, hand_us, gpu_us;
+    static uint64_t frames, gaps[kGaps];
     const uint64_t now = now_usec();
     if (!g.report_s || now - at < g.report_s * 1000000ull) return;
     klog("[MT6893-DISP] %llu s: %llu pictures (%llu without a dirty rectangle, %llu with nothing new) compared in %llu "
@@ -238,6 +239,19 @@ void report_load() noexcept {
          (now - at) / 1000000u, g.pictures - pictures, g.whole - whole, g.same - same, g.compare_us - compare_us,
          (g.pixels - pixels) / 1000u, g.turn_us - turn_us, g.by_gpu - by_gpu, g.hand_us - hand_us, g.gpu_us - gpu_us,
          g.moves - moves, g.shapes - shapes, g.late);
+    uint64_t refreshes, gap[kGaps];
+    {
+        Guard guard;
+        refreshes = g_scanout.frames - frames;
+        frames = g_scanout.frames;
+        for (uint32_t i = 0u; i < kGaps; ++i) {
+            gap[i] = g_scanout.gaps[i] - gaps[i];
+            gaps[i] = g_scanout.gaps[i];
+        }
+    }
+    klog("[MT6893-DISP] %llu refreshes; pictures shown 1 refresh after the one before: %llu, 2: %llu, 3: %llu, 4 or more: "
+         "%llu\n",
+         refreshes, gap[0], gap[1], gap[2], gap[3]);
     load_log::Text t;
     const auto add = [&t](const char *what, uint64_t value) {
         t.word(what);
@@ -251,6 +265,10 @@ void report_load() noexcept {
     add("; by GPU ", g.by_gpu - by_gpu);
     add(", us of CPU ", g.hand_us - hand_us);
     add(", ms asleep ", (g.gpu_us - gpu_us) / 1000u);
+    add("; refreshes ", refreshes);
+    add(", gaps ", gap[0]);
+    for (uint32_t i = 1u; i < kGaps; ++i)
+        add("/", gap[i]);
     load_log::keep(t.get());
     load_log::count_picture(g.pictures - pictures);
     mt6893_gpu::report_load(now - at, g.pictures - pictures);
