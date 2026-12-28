@@ -83,7 +83,10 @@ bool set_amplifier_tuning(const uint8_t *pairs, uint32_t bytes) noexcept;
 /* From now on until the next boot I2C7 takes nothing but "off". Does not wait for the bus: a session that holds it is
  * refused its next write. */
 void forbid_amplifiers() noexcept;
-bool amplifiers_forbidden() noexcept;
+/* The same until it is taken back, while headphones play with a gain that is too loud for the speakers. Only
+ * mt6893_pmic::loud_headphones() takes it back. */
+void hold_amplifiers(bool held) noexcept;
+bool amplifiers_forbidden() noexcept; /* either of the two */
 
 class Session {
   public:

@@ -68,10 +68,18 @@ inline constexpr uint32_t kAfeState = 0x2ECu, kIrqEnable = 0x3A0u, kIrqClear = 0
 /* The hard limit of the sound, behind all software: it also holds for a buffer that repeats. The field's usual value is
  * 0xF74F, which the speakers do not stand for long. */
 inline constexpr uint32_t kGainFieldMax = 8000u;
-/* -0.3 dB, stock Android's. Only for headphones, while no amplifier can go on: mt6893_audio_path.hpp, loud(). */
+/* -0.3 dB, stock Android's. Only for headphones, while no amplifier can go on: mt6893_audio_path.hpp, top(). */
 inline constexpr uint32_t kGainFieldLoud = 63311u;
 inline constexpr bool afe_write_loud(uint32_t reg, uint32_t value) noexcept {
     return reg == kGain && (value & 0xFFFFu) == 0u && (value >> 16) <= kGainFieldLoud;
+}
+
+/* The speakers in macOS, with full-scale samples and the headphone buffer at -10 dB: -10.3 dB at the amplifiers' input, the loudest they get.
+ * On this handheld -16 dB was "not very loud" (12-27), -3.3 dB is what its owner has used in Linux for hours, and at +3.7 dB,
+ * Android's, they rattle. The next step would be -3.3 dB, the buffer at -3 dB; AverageLimit then needs another look, too. */
+inline constexpr uint32_t kGainFieldSpeakers = 63311u;
+inline constexpr bool afe_write_speakers(uint32_t reg, uint32_t value) noexcept {
+    return reg == kGain && (value & 0xFFFFu) == 0u && (value >> 16) <= kGainFieldSpeakers;
 }
 
 /* Only for the hands-on test of the speakers: how far the field may go in each of its parts. With full-scale samples and the headphone

@@ -104,7 +104,7 @@ struct State {
     uint32_t mapping;
 } g_state;
 uint8_t g_tuning[kTuningBytes];
-bool g_tuned, g_forbidden; /* atomic */
+bool g_tuned, g_forbidden, g_held; /* atomic */
 uint64_t g_loaded[2]; /* which pairs each amplifier has taken since its last "off", under the bus's lock */
 constexpr uint64_t kAllLoaded = (1ull << (kTuningPairs - 2u)) - 1u;
 
@@ -329,8 +329,11 @@ bool set_amplifier_tuning(const uint8_t *pairs, uint32_t bytes) noexcept {
 void forbid_amplifiers() noexcept {
     __atomic_store_n(&g_forbidden, true, __ATOMIC_SEQ_CST);
 }
+void hold_amplifiers(bool held) noexcept {
+    __atomic_store_n(&g_held, held, __ATOMIC_SEQ_CST);
+}
 bool amplifiers_forbidden() noexcept {
-    return __atomic_load_n(&g_forbidden, __ATOMIC_SEQ_CST);
+    return __atomic_load_n(&g_forbidden, __ATOMIC_SEQ_CST) || __atomic_load_n(&g_held, __ATOMIC_SEQ_CST);
 }
 
 /* After a write to an amplifier that arrived. */
@@ -357,7 +360,7 @@ bool Session::write(uint8_t address, const uint8_t *data, uint32_t length) noexc
     const Bus bus = static_cast<Bus>(bus_);
     const uint8_t *tuning = __atomic_load_n(&g_tuned, __ATOMIC_ACQUIRE) ? g_tuning : nullptr;
     if (!write_allowed(bus, address, data, length) && bus == Bus::I2c7 && amplifiers_forbidden()) {
-        klog("[MT6893-I2C] the amplifiers stay off until the next boot\n");
+        klog("[MT6893-I2C] the amplifiers are locked off\n");
         return false;
     }
     if (!write_allowed(bus, address, data, length) &&

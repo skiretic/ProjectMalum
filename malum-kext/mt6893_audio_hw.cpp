@@ -35,7 +35,7 @@ struct Kernel {
     uint32_t read(Block block, uint32_t reg) noexcept { return regs[static_cast<uint32_t>(block)].rd32(reg); }
     void write(Block block, uint32_t reg, uint32_t value) noexcept {
         if (block == Block::Afe && !afe_write_allowed(reg, value) &&
-            !(louder && afe_write_loud(reg, value)) &&
+            !(louder && afe_write_loud(reg, value)) && !(at_desktop && afe_write_speakers(reg, value)) &&
             !(speaker_test && afe_write_test(reg, value, field_wall))) {
             klog("[MT6893-AUDIO] BUG: %#x to AFE register %#x, not written\n", value, reg);
             return;
@@ -61,6 +61,11 @@ struct Kernel {
     uint32_t word_mode() noexcept { return other_word ? word ^ (kDl1WordTop ^ kDl1Word32) : word; }
     jack::Mode jack_mode() noexcept { return jack; }
     bool loud() noexcept { return louder; }
+    bool desktop() noexcept { return at_desktop; }
+    bool loud_plug(bool on) noexcept {
+        return mt6893_pmic::loud_headphones(on) &&
+               (!on || amplifiers_off()); /* the lock lets "off" through */
+    }
     uint32_t wall() noexcept { return field_wall; }
     bool ending() const noexcept;
     void wait_us(uint32_t us) noexcept {
@@ -88,7 +93,7 @@ struct Kernel {
     bool have_tuning = false;
     bool muted = false; /* atomic, for good */
     uint32_t word = kDl1Word32;
-    bool other_word = false, louder = false, speaker_test = false;
+    bool other_word = false, louder = false, speaker_test = false, at_desktop = false;
     uint32_t field_wall = kGainFieldMax;
     jack::Mode jack = jack::Mode::Follow;
 };
@@ -194,6 +199,9 @@ bool open() noexcept {
     if (!kpi_PE_parse_boot_argn("malum_audio_loud", &loud, sizeof(loud))) loud = 0u;
     if (!kpi_PE_parse_boot_argn("malum_audio_test", &test, sizeof(test))) test = 0u;
     g_kernel.speaker_test = test == 8u && g_kernel.jack == jack::Mode::Follow;
+    g_kernel.at_desktop = test == 0u && g_kernel.jack == jack::Mode::Follow;
+    if (loud == 1u && g_kernel.at_desktop)
+        g_kernel.louder = true; /* only while a plug is in: Path::plug_gain() */
     if (loud == 1u && test == 0u &&
         headphones_only()) { /* the lock first: from here on nothing can switch a speaker on */
         mt6893_i2c::forbid_amplifiers();

@@ -176,6 +176,9 @@ inline constexpr bool loud_headphones_write(uint16_t reg, uint16_t mask, uint16_
 }
 /* Until the next boot. False, and nothing changes, unless the speakers' amplifiers are locked off for as long. */
 bool allow_loud_headphones() noexcept;
+/* The same for as long as headphones play, for a driver that also has the speakers. True: locks the amplifiers; they must be read back as
+ * off before the gain goes up. False: gives them free again, but only if the buffer reads -10 dB or less; otherwise they stay locked. */
+bool loud_headphones(bool on) noexcept;
 
 /* mt6893_audio_jack.hpp: exactly its sequences. */
 inline constexpr bool jack_write(uint16_t reg, uint16_t mask, uint16_t value) noexcept {

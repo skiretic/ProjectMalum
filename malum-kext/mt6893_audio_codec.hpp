@@ -15,7 +15,7 @@ inline constexpr uint16_t kCodecGainMask = 0x0F9Fu; /* 31: off */
 inline constexpr uint16_t kCodecSupplyState = 0x1C9Eu;
 inline constexpr uint32_t kGainOff = 31u, kGainQuiet = 30u, kGainInUse = 18u;
 inline constexpr uint32_t kGainLoud =
-    9u; /* -1 dB, stock Android's for a headset. Never with the amplifiers. */
+    9u; /* -1 dB, stock Android's for a headset. Never while an amplifier can go on. */
 
 inline constexpr uint16_t both(uint32_t index) noexcept {
     return static_cast<uint16_t>(index << 7 | index);
@@ -174,6 +174,15 @@ template <class Put> inline bool up(Put &&put, uint32_t step = kGainInUse) noexc
     for (uint32_t i = kGainQuiet - 1u; i >= step; --i)
         if (!put(kCodecGain, kCodecGainMask, both(i), 600u)) return false;
     return all(put, kConnect) && pull(put, false);
+}
+
+/* The buffer to another gain, both sides, a dB at a time. */
+template <class Put> inline bool go_to(Put &&put, uint32_t from, uint32_t to) noexcept {
+    while (from != to) {
+        from = from < to ? from + 1u : from - 1u;
+        if (!put(kCodecGain, kCodecGainMask, both(from), 600u)) return false;
+    }
+    return true;
 }
 
 /* Quietly, from kCodecRunning. */

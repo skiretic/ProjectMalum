@@ -29,7 +29,9 @@ static void fresh_audio(const char *args, const std::string &property) {
     std::construct_at(&hw::g_capture, hw::g_kernel, hw::g_front);
     hw::g_kernel.jack = mt6893_audio::jack::Mode::Follow;
     hw::g_kernel.word = mt6893_audio::kDl1Word32;
-    hw::g_kernel.other_word = hw::g_kernel.louder = hw::g_kernel.speaker_test = false;
+    hw::g_kernel.other_word = hw::g_kernel.louder = hw::g_kernel.speaker_test = hw::g_kernel.at_desktop =
+        false;
+    mt6893_i2c::g_held = false;
     hw::g_kernel.field_wall = mt6893_audio::kGainFieldMax;
     mt6893_pmic::g_loud_headphones = false;
     model::g_jack = mt6893_audio::jack::SimChip();
@@ -65,7 +67,7 @@ static void audio_driver() {
         kpi_IOSleep(10u);
         CHECK(hw::tick(kOut));
     }
-    CHECK(model::reg(model::kAfe + 0x10Cu) == 8000u << 16 && (model::g_pmic[0x260Cu] & 31u) == 18u);
+    CHECK(model::reg(model::kAfe + 0x10Cu) == 63311u << 16 && (model::g_pmic[0x260Cu] & 31u) == 18u);
     hw::stop(kOut);
     CHECK(off() && !hw::position(kOut, at) && model::reg(model::kAfe + 0x10Cu) == 0u);
     hw::rest();
@@ -148,8 +150,10 @@ static void audio_driver() {
           "malum_audio_jack=2 malum_audio_loud=1", "malum_audio_jack=3 malum_audio_loud=1 malum_audio_test=9",
           "malum_audio_jack=3"}) {
         fresh(args);
-        const bool loud = args == std::string("malum_audio_jack=3 malum_audio_loud=1");
-        CHECK(hw::open() && hw::loud() == loud && mt6893_i2c::amplifiers_forbidden() == loud);
+        const bool loud = args == std::string("malum_audio_jack=3 malum_audio_loud=1"),
+                   both = args ==
+                          std::string("malum_audio_loud=1"); /* with speakers: only while the plug is in */
+        CHECK(hw::open() && hw::loud() == (loud || both) && mt6893_i2c::amplifiers_forbidden() == loud);
         CHECK(mt6893_pmic::Session(10u).update(0x260Cu, 0x0F9Fu, 9u << 7 | 9u) == loud);
         CHECK(!mt6893_pmic::Session(10u).update(0x260Cu, 0x0F9Fu, 8u << 7 | 8u));
         model::g_jack.plug(true);
@@ -158,14 +162,14 @@ static void audio_driver() {
             kpi_IOSleep(10u);
             CHECK(hw::tick(kOut));
         }
-        CHECK(model::reg(model::kAfe + 0x10Cu) >> 16 == (loud ? 63311u : 8000u) && off());
+        CHECK(model::reg(model::kAfe + 0x10Cu) >> 16 == (loud || both ? 63311u : 8000u) && off());
+        CHECK(model::g_pmic[0x260Cu] == (loud || both ? 9u << 7 | 9u : 18u << 7 | 18u));
         malum_mt6893_halt_restart(7u); /* and a panic still ends it */
         CHECK(model::reg(model::kAfe + 0x10Cu) == 0u);
     }
     /* The speakers' own limits hold whatever that argument says: also in their first test, and while they really play. */
-    for (const char *args :
-         {"malum_audio_jack=1 malum_audio_loud=1 malum_audio_test=8 malum_audio_cap=8000",
-          "malum_audio_jack=1 malum_audio_test=8 malum_audio_cap=8000", "malum_audio_loud=1"}) {
+    for (const char *args : {"malum_audio_jack=1 malum_audio_loud=1 malum_audio_test=8 malum_audio_cap=8000",
+                             "malum_audio_jack=1 malum_audio_test=8 malum_audio_cap=8000"}) {
         fresh(args);
         CHECK(hw::open() && !hw::loud() && hw::start(kOut, kPhys, kRing));
         CHECK(model::g_chip[left] == 7u && model::g_chip[right] == 7u);
@@ -183,6 +187,54 @@ static void audio_driver() {
             CHECK(hw::tick(kOut));
         }
         CHECK(off());
+    }
+    /* macOS with speakers and headphones: the level at the headphone buffer's output, from the registers and full-scale samples. While the
+     * headphones have theirs, no amplifier can go on, whoever tries. */
+    for (const bool loud : {false, true}) {
+        fresh(loud ? "malum_audio_loud=1" : "");
+        const auto level = [] {
+            const uint32_t field = model::reg(model::kAfe + 0x10Cu) >> 16;
+            return field == 0u ? -999.0
+                               : 20.0 * std::log10(field / 65536.0) + 8.0 - (model::g_pmic[0x260Cu] & 31u);
+        };
+        const uint8_t none[2] = {1u, mt6893_i2c::kAmplifierOn};
+        const auto play = [&](bool plugged, int ticks) {
+            double most = -999.0;
+            for (int i = 0; i < ticks; ++i) {
+                kpi_IOSleep(10u);
+                CHECK(hw::tick(kOut));
+                if (!off()) CHECK(level() < -10.2 && !mt6893_i2c::amplifiers_forbidden());
+                most = std::max(most, level());
+                if (plugged)
+                    CHECK(off() && !mt6893_i2c::Session(mt6893_i2c::Bus::I2c7, 10u).write(0x58u, none, 2u));
+            }
+            return most;
+        };
+        CHECK(hw::open());
+        for (int round = 0; round < 3; ++round) {
+            model::g_jack.plug(false);
+            kpi_IOSleep(500u);
+            CHECK(hw::start(kOut, kPhys, kRing) && !hw::headphones());
+            CHECK(std::abs(play(false, 100) + 10.3) < 0.05 && !off());
+            model::g_jack.plug(true);
+            CHECK(std::abs(play(true, 100) - (loud ? -1.3 : -28.3)) < 0.05 && hw::headphones());
+            CHECK(mt6893_i2c::amplifiers_forbidden() == loud);
+            model::g_jack.plug(false);
+            CHECK(std::abs(play(false, 200) - (loud ? -1.3 : -10.3)) <
+                  0.05); /* first still the headphones' */
+            CHECK(!off() && !hw::headphones() && std::abs(level() + 10.3) < 0.05);
+            CHECK(!mt6893_i2c::amplifiers_forbidden() && model::g_pmic[0x260Cu] == (18u << 7 | 18u));
+            CHECK(!mt6893_pmic::Session(10u).update(0x260Cu, 0x0F9Fu, 9u << 7 | 9u));
+            model::g_jack.plug(true);
+            (void)play(true, 100);
+            hw::stop(kOut);
+            if (round == 1) hw::rest();
+        }
+        /* A halt with headphones in: locked for good, whatever is given free afterwards. */
+        mt6893_shutdown::stop_devices();
+        CHECK(off() && mt6893_i2c::amplifiers_forbidden());
+        (void)mt6893_pmic::loud_headphones(false);
+        CHECK(mt6893_i2c::amplifiers_forbidden());
     }
     /* The bus is held by somebody for good: no waiting for ever, no sound. */
     fresh();
@@ -219,7 +271,8 @@ static void audio_test() {
     const uint32_t left = 7u << 16 | 0x58u << 8 | 1u, right = 7u << 16 | 0x5Au << 8 | 1u;
     constexpr const char *kJack = "malum_audio_jack=2";
     constexpr const char *kArgs[test::kTests] = {
-        kJack, kJack, kJack, "", "", kJack, kJack, "malum_audio_test=8", kJack};
+        kJack, kJack, kJack, "malum_audio_test=4", "malum_audio_test=5", kJack, kJack, "malum_audio_test=8",
+        kJack};
     using mt6893_audio::jack::SimChip;
     /* Every test, and those of the jack again on other chips. */
     for (uint32_t run = 0u; run < SimChip::kKinds * test::kTests; ++run) {
@@ -357,7 +410,7 @@ static void audio_lock() {
     };
     const auto locked = [&] {
         CHECK(mt6893_i2c::amplifiers_forbidden() && !write(on) && !write(setting) && write(off));
-        CHECK(logged("stay off until the next boot") && model::g_chip[left] == 0u);
+        CHECK(logged("the amplifiers are locked off") && model::g_chip[left] == 0u);
     };
     ready(); /* the watching thread leaves them alone */
     CHECK(!model::run(600u) && model::g_chip[left] == mt6893_i2c::kAmplifierOn);
