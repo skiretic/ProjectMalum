@@ -257,27 +257,49 @@ class Policy {
     int32_t found_ma_ = 0, found_current_ma_ = kLeastMa, asked_ = kLeastMa, offer_ = 0;
 };
 
-/* The battery's level: from its voltage at the start, then by counting what goes in and out. */
+/* The battery's level: from its voltage at the start, then by counting what goes in and out. macOS may shut down for a low
+ * battery, so nothing gets here by a bad reading: without a good one the last values stay, and a low level needs the
+ * voltage and the count to agree. The real protection is mt6893_safety.cpp's, by the voltage. */
 class Gauge {
   public:
     static constexpr int32_t kFullUah = 5000000, kStartReadings = 5;
+    static constexpr int32_t kLow = 10, kNotLow = 20; /* percent */
+    static constexpr bool plausible(int32_t mv, int32_t ma) noexcept {
+        return mv >= 3000 && mv <= 4500 && ma >= -6000 && ma <= 6000;
+    }
     bool known() const noexcept { return readings_ >= kStartReadings; }
     uint32_t percent() const noexcept { return shown_; }
+    /* The last good reading. */
+    int32_t mv() const noexcept { return mv_; }
+    int32_t ma() const noexcept { return ma_; }
     /* `uah`: the power chip's counter since the start, positive for in. */
     uint32_t step(uint32_t now_ms, int32_t mv, int32_t ma, int32_t uah, bool supply, bool full) noexcept {
+        if (!plausible(mv, ma)) return shown_;
         const auto guess = static_cast<int32_t>(mt6893_safety::battery_percent(mv, ma));
+        mv_ = mv;
+        ma_ = ma;
         if (!known()) {
-            sum_ += guess;
-            level_uah_ = static_cast<int64_t>(sum_ / ++readings_) * (kFullUah / 100);
+            /* The one in the middle, sorted while they come. */
+            int32_t at = readings_++;
+            for (; at > 0 && first_[at - 1] > guess; --at)
+                first_[at] = first_[at - 1];
+            first_[at] = guess;
+            shown_ = static_cast<uint32_t>(first_[readings_ / 2]);
+            level_uah_ = static_cast<int64_t>(shown_) * (kFullUah / 100);
             uah_ = uah;
-            shown_ = static_cast<uint32_t>(sum_ / readings_);
+            counted_ms_ = now_ms;
             return shown_;
         }
-        level_uah_ += uah - uah_;
+        /* 8 A, and the counter's own steps: more did not flow. */
+        const int64_t moved = static_cast<int64_t>(uah) - uah_,
+                      most = static_cast<int64_t>(now_ms - counted_ms_) * 20 / 9 + 5000;
+        if (moved >= -most && moved <= most) level_uah_ += moved;
         uah_ = uah;
+        counted_ms_ = now_ms;
         if (full) level_uah_ = kFullUah;
-        /* Nearly empty by its voltage: believe that, a fifth of a percent with every second. */
+        /* Nearly empty by its voltage: believe that, a fifth of a percent with every second. The other way round, too. */
         if (ma < 0 && guess < 5 && level_uah_ > (guess + 1) * (kFullUah / 100)) level_uah_ -= kFullUah / 500;
+        if (guess >= kNotLow && level_uah_ < kLow * (kFullUah / 100)) level_uah_ = kLow * (kFullUah / 100);
         level_uah_ = level_uah_ < 0 ? 0 : level_uah_ > kFullUah ? kFullUah : level_uah_;
         auto level = static_cast<uint32_t>(level_uah_ / (kFullUah / 100));
         if (level > 99u && supply && !full) level = 99u;
@@ -297,9 +319,9 @@ class Gauge {
     }
 
   private:
-    int32_t sum_ = 0, readings_ = 0, uah_ = 0;
+    int32_t first_[kStartReadings] = {}, readings_ = 0, uah_ = 0, mv_ = 0, ma_ = 0;
     int64_t level_uah_ = 0;
-    uint32_t shown_ = 0u, shown_ms_ = 0u;
+    uint32_t shown_ = 0u, shown_ms_ = 0u, counted_ms_ = 0u;
 };
 
 } // namespace malum::mt6893_charge

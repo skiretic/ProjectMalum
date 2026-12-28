@@ -177,17 +177,16 @@ void publish_battery() noexcept {
     }
     g.battery = battery;
 }
-void tell_macos(const mt6893_safety::Reading &r, uint32_t percent, bool supply, bool full,
-                bool first) noexcept {
+void tell_macos(const Gauge &gauge, bool supply, bool full, bool first) noexcept {
     IOService *const b = g.battery;
     if (!b) return;
     kpi_IOPMPowerSource_setExternalConnected(b, supply);
     kpi_IOPMPowerSource_setExternalChargeCapable(b, supply);
-    kpi_IOPMPowerSource_setIsCharging(b, supply && !full && r.ma > 0);
-    kpi_IOPMPowerSource_setCurrentCapacity(b, percent);
-    kpi_IOPMPowerSource_setVoltage(b, static_cast<uint32_t>(r.mv));
-    kpi_IOPMPowerSource_setAmperage(b, r.ma);
-    kpi_IOPMPowerSource_setTimeRemaining(b, Gauge::minutes(percent, r.ma));
+    kpi_IOPMPowerSource_setIsCharging(b, supply && !full && gauge.ma() > 0);
+    kpi_IOPMPowerSource_setCurrentCapacity(b, gauge.percent());
+    kpi_IOPMPowerSource_setVoltage(b, static_cast<uint32_t>(gauge.mv()));
+    kpi_IOPMPowerSource_setAmperage(b, gauge.ma());
+    kpi_IOPMPowerSource_setTimeRemaining(b, Gauge::minutes(gauge.percent(), gauge.ma()));
     if (first) kpi_IOService_registerService(b, 0u);
     kpi_IOPMPowerSource_updateStatus(b);
 }
@@ -248,7 +247,7 @@ void run(void *) noexcept {
             printed_ma = d.input_ma;
         }
         if (g.battery && gauge.known() && l.ok && (now >= battery_at || supply != supply_told)) {
-            tell_macos(r, percent, supply, full, !told);
+            tell_macos(gauge, supply, full, !told);
             told = true;
             supply_told = supply;
             battery_at = now + kBatteryEveryMs;
