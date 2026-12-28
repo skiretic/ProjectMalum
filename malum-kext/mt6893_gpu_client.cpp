@@ -143,6 +143,11 @@ struct Accelerator {
         bool vertex, fragment;
     } load{}; /* under the GPU's lock */
     u64 jobs_told = 0, failed_told = 0;
+    struct {
+        u64 owner;
+        char name[20];
+    } names[32] = {}; /* of the last clients. Here, as the kext has little room for static data */
+    uint32_t name_next = 0;
 
     explicit Accelerator(const ClientHardware &h) : hardware(h), service(*h.gpu, memory) {
         memory.spin = h.lock;
@@ -156,15 +161,10 @@ struct Locked {
     Locked(const Locked &) = delete;
 };
 
-/* The names of the last clients, for the log. Under the lock. */
-struct {
-    u64 owner;
-    char name[20];
-} g_names[32];
-uint32_t g_name_next;
+/* Whose client it is, for the log. Under the lock. */
 const char *name_of(u64 owner) noexcept {
     for (uint32_t i = 1; i <= 32; i++) /* the newest first: an address can come again */
-        if (const auto &n = g_names[(g_name_next - i) % 32]; n.owner == owner && owner) return n.name;
+        if (const auto &n = g->names[(g->name_next - i) % 32]; n.owner == owner && owner) return n.name;
     return "?";
 }
 
@@ -525,7 +525,7 @@ IOReturn new_client5(void *self, task_t task, void *security, uint32_t type, OSD
         client(made) = {task, who != Who::Nobody};
         if (who != Who::Nobody) {
             const Locked l;
-            auto &n = g_names[g_name_next++ % 32];
+            auto &n = g->names[g->name_next++ % 32];
             n = {.owner = owner(made), .name = {}};
             kpi_proc_selfname(n.name, sizeof(n.name));
             if (who == Who::WindowServer) g->service.desktop(owner(made));
