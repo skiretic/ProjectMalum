@@ -151,6 +151,7 @@ static void key_of(struct mfv9_cache_key *k, nir_shader *s, const struct pan_var
     const uint32_t options[] = {s->info.stage, o->push_buffers, o->raw_targets, o->preload, b.out_of_memory};
     blob_finish(&b);
     mfv9_cache_key_add(k, options, sizeof(options));
+    if (o->samples4) mfv9_cache_key_add(k, "samples 4", 9); /* the others keep the key they had */
     if (varyings && s->info.stage != MESA_SHADER_VERTEX) mfv9_cache_key_add(k, varyings, sizeof(*varyings));
     const nir_lower_blend_options *blend = o->blend;
     for (int i = 0; blend && i < 8; i++) { /* the fields: what is between them may be anything */
@@ -193,8 +194,8 @@ static void keep(struct mf_device *dev, const struct mfv9_cache_key *k, const st
 }
 
 /* consumes 's' */
-static bool build(struct mf_device *dev, nir_shader *s, struct pan_varying_layout *varyings,
-                  const struct a2m_options *options, struct mf_shader *out, FILE *log) {
+static bool build_for(struct mf_device *dev, nir_shader *s, struct pan_varying_layout *varyings,
+                      const struct a2m_options *options, bool points, struct mf_shader *out, FILE *log) {
     struct mfv9_program *g = calloc(1, sizeof(*g));
     if (!g) {
         ralloc_free(s);
@@ -210,6 +211,10 @@ static bool build(struct mf_device *dev, nir_shader *s, struct pan_varying_layou
     }
     const uint64_t t0 = mf_perf_now_ns();
     struct mfv9_cache_key key;
+    /* nir_builder marks every shader as Mesa's own; for those Mesa leaves out the second copy without the point size.
+     * Before the key: the mark is part of it. */
+    if (s->info.stage == MESA_SHADER_VERTEX && nir_find_variable_with_location(s, nir_var_shader_out, VARYING_SLOT_PSIZ))
+        s->info.internal = false;
     key_of(&key, s, varyings, options);
     const bool cached = restore(dev, &key, &g->p, varyings, &final);
     if (cached)
@@ -234,7 +239,8 @@ static bool build(struct mf_device *dev, nir_shader *s, struct pan_varying_layou
                            : g->p.stage == MESA_SHADER_COMPUTE ? G77_STAGE_COMPUTE
                                                                : G77_STAGE_VERTEX;
     uint32_t *d = (uint32_t *)((uint8_t *)bo->map + descriptors);
-    g77_program(d, &(struct g77_program){.binary = bo->offset + g->p.triangles_offset,
+    g->points = points && g->p.triangles_offset; /* the code is there twice; the first writes a size */
+    g77_program(d, &(struct g77_program){.binary = bo->offset + (g->points ? 0 : g->p.triangles_offset),
                                          .stage = stage,
                                          .registers = g->p.work_regs,
                                          .preload = (uint32_t)(g->p.preload >> 48),
@@ -260,6 +266,11 @@ fail:
     a2m_program_finish(&g->p);
     free(g);
     return false;
+}
+
+static bool build(struct mf_device *dev, nir_shader *s, struct pan_varying_layout *varyings,
+                  const struct a2m_options *options, struct mf_shader *out, FILE *log) {
+    return build_for(dev, s, varyings, options, false, out, log);
 }
 
 void mf_shader_destroy(struct mf_device *dev, struct mf_shader *sh) {
@@ -294,9 +305,9 @@ static uint32_t raw_targets(const enum mf_format *f, uint32_t n) {
 
 /* consumes 'fs'; 'l' too, if it succeeds */
 static bool build_fragment(struct mf_device *dev, nir_shader *fs, struct pan_varying_layout *l,
-                           const enum mf_format *formats, uint32_t nrt, struct mf_shader *out, FILE *log) {
+                           const enum mf_format *formats, uint32_t nrt, bool samples4, struct mf_shader *out, FILE *log) {
     nir_shader *source = nir_shader_clone(NULL, fs);
-    const struct a2m_options o = {.push_buffers = push_buffers(fs), .raw_targets = raw_targets(formats, nrt)};
+    const struct a2m_options o = {.push_buffers = push_buffers(fs), .raw_targets = raw_targets(formats, nrt), .samples4 = samples4};
     if (!build(dev, fs, l, &o, out, log)) {
         ralloc_free(source);
         return false;
@@ -305,6 +316,7 @@ static bool build_fragment(struct mf_device *dev, nir_shader *fs, struct pan_var
     g->source = source;
     g->varyings = l;
     g->targets = nrt;
+    g->samples4 = samples4;
     memcpy(g->formats, formats, nrt * sizeof(formats[0]));
     return true;
 }
@@ -324,7 +336,7 @@ static bool compile(struct mf_device *dev, nir_shader *vs, nir_shader *fs, uint3
     if (!build(dev, v, l, &(struct a2m_options){.push_buffers = push_buffers(v)}, &out->vs, log)) goto fail;
     nir_shader *f = fs;
     fs = NULL;
-    if (!build_fragment(dev, f, l, formats, nrt, &out->fs, log)) goto fail;
+    if (!build_fragment(dev, f, l, formats, nrt, false, &out->fs, log)) goto fail;
     return true;
 fail:
     ralloc_free(vs);
@@ -383,13 +395,11 @@ bool mf_pipeline_compile_fs_targets_cb(struct mf_device *dev, nir_shader *fs, ui
                                        void *cb_ctx, struct mf_render_pipeline *out, FILE *log) {
     (void)dev, (void)tex_32bit_mask, (void)inputs_cb, (void)cb_ctx;
     memset(out, 0, sizeof(*out));
-    const char *no = !nrt || nrt > MF_MAX_RTS ? "number of targets"
+    const char *no = nrt > MF_MAX_RTS ? "number of targets"
                      : num_vattrs > 16        ? "vertex attributes"
                      : !ms                    ? NULL
-                     : ms->msaa               ? "multisampling"
-                     : ms->points             ? "points"
                      : ms->clip_distances     ? "clip distances"
-                     : ms->alpha_to_one || ms->alpha_to_coverage ? "alpha to coverage or one"
+                     : ms->alpha_to_one                          ? "alpha to one"
                      : ms->soft_blend                            ? "blending of 32-bit floats"
                                                                  : NULL;
     for (uint32_t i = 0; i < nrt && !no; i++) {
@@ -412,6 +422,9 @@ bool mf_pipeline_compile_fs_targets_cb(struct mf_device *dev, nir_shader *fs, ui
     memcpy(out->vattr_components, components, num_vattrs);
     g->source = fs;
     g->targets = nrt;
+    g->points = ms && ms->points;
+    g->samples4 = ms && ms->msaa;
+    g->alpha_to_coverage = ms && ms->msaa && ms->alpha_to_coverage;
     memcpy(g->formats, formats, nrt * sizeof(formats[0]));
     out->fs.prog_data = (void *)g;
     return true;
@@ -425,10 +438,11 @@ bool mf_pipeline_compile_vs_with_cs(struct mf_device *dev, nir_shader *vs, struc
     waiting->source = NULL;
     out->fs.prog_data = NULL;
     struct pan_varying_layout *l = calloc(1, sizeof(*l));
-    bool ok = l && build(dev, vs, l, &(struct a2m_options){0}, &out->vs, log);
+    bool ok = l && build_for(dev, vs, l, &(struct a2m_options){0}, waiting->points, &out->vs, log);
     if (!l) ralloc_free(vs);
-    if (ok) ok = build_fragment(dev, fs, l, waiting->formats, waiting->targets, &out->fs, log);
+    if (ok) ok = build_fragment(dev, fs, l, waiting->formats, waiting->targets, waiting->samples4, &out->fs, log);
     else ralloc_free(fs);
+    if (ok) mfv9_program(&out->fs)->alpha_to_coverage = waiting->alpha_to_coverage;
     if (!ok) {
         mf_pipeline_destroy(dev, out);
         free(l);
@@ -450,33 +464,41 @@ bool mf_compute_compile(struct mf_device *dev, nir_shader *s, uint32_t tex_32bit
 
 /* ---- loading a tile ------------------------------------------------------------------------------- */
 static pthread_mutex_t g_lock = PTHREAD_MUTEX_INITIALIZER;
-static struct mf_shader g_preload[MF_MAX_RTS][1 << MF_MAX_RTS]; /* one device per process, as in the compositor */
+static struct mf_shader g_preload[2][MF_MAX_RTS][1 << MF_MAX_RTS]; /* with 4 samples: the second; one device per process, as in the compositor */
 
-const struct mf_shader *mfv9_preload_shader(struct mf_device *dev, uint32_t targets, uint32_t raw) {
+/* what texture i holds for this pixel; with 4 samples, for this sample */
+static nir_tex_instr *old_pixel(nir_builder *b, uint32_t i, bool integer, bool samples4) {
+    nir_def *at = nir_u2u32(b, nir_load_pixel_coord(b));
+    if (samples4) at = nir_vec3(b, nir_channel(b, at, 0), nir_channel(b, at, 1), nir_load_sample_id(b));
+    nir_tex_instr *t = nir_tex_instr_create(b->shader, 2);
+    t->op = nir_texop_txf;
+    t->sampler_dim = GLSL_SAMPLER_DIM_2D;
+    t->is_array = samples4;
+    t->dest_type = integer ? nir_type_uint32 : nir_type_float32;
+    t->texture_index = i;
+    t->coord_components = at->num_components;
+    t->src[0] = nir_tex_src_for_ssa(nir_tex_src_coord, at);
+    t->src[1] = nir_tex_src_for_ssa(nir_tex_src_lod, nir_imm_int(b, 0));
+    nir_def_init(&t->instr, &t->def, 4, 32);
+    nir_builder_instr_insert(b, &t->instr);
+    return t;
+}
+
+const struct mf_shader *mfv9_preload_shader(struct mf_device *dev, uint32_t targets, uint32_t raw, bool samples4) {
     if (targets < 1 || targets > MF_MAX_RTS) return NULL;
     pthread_mutex_lock(&g_lock);
-    struct mf_shader *sh = &g_preload[targets - 1][raw & ((1u << MF_MAX_RTS) - 1)];
+    struct mf_shader *sh = &g_preload[samples4][targets - 1][raw & ((1u << MF_MAX_RTS) - 1)];
     if (!sh->bo) {
         nir_builder b = nir_builder_init_simple_shader(MESA_SHADER_FRAGMENT, mf_nir_options(dev), "preload");
-        nir_def *at = nir_u2u32(&b, nir_load_pixel_coord(&b));
         for (uint32_t i = 0; i < targets; i++) {
             const bool integer = raw >> i & 1;
-            nir_tex_instr *t = nir_tex_instr_create(b.shader, 2);
-            t->op = nir_texop_txf;
-            t->sampler_dim = GLSL_SAMPLER_DIM_2D;
-            t->dest_type = integer ? nir_type_uint32 : nir_type_float32;
-            t->texture_index = i;
-            t->coord_components = 2;
-            t->src[0] = nir_tex_src_for_ssa(nir_tex_src_coord, at);
-            t->src[1] = nir_tex_src_for_ssa(nir_tex_src_lod, nir_imm_int(&b, 0));
-            nir_def_init(&t->instr, &t->def, 4, 32);
-            nir_builder_instr_insert(&b, &t->instr);
+            nir_tex_instr *t = old_pixel(&b, i, integer, samples4);
             nir_variable *o = nir_variable_create(b.shader, nir_var_shader_out,
                                                   integer ? glsl_uint_type() : glsl_vec4_type(), "o");
             o->data.location = FRAG_RESULT_DATA0 + i;
             nir_store_var(&b, o, integer ? nir_channel(&b, &t->def, 0) : &t->def, integer ? 1 : 0xf);
         }
-        if (!build(dev, b.shader, NULL, &(struct a2m_options){.preload = true, .raw_targets = raw}, sh,
+        if (!build(dev, b.shader, NULL, &(struct a2m_options){.preload = true, .raw_targets = raw, .samples4 = samples4}, sh,
                    stderr))
             sh = NULL;
     }
@@ -554,7 +576,7 @@ const struct mf_shader *mfv9_blend_variant(struct mf_device *dev, const struct m
         struct mfv9_variant *v = calloc(1, sizeof(*v));
         nir_shader *s = nir_shader_clone(NULL, g->source);
         const struct a2m_options a = {
-            .push_buffers = push_buffers(s), .raw_targets = raw_targets(g->formats, g->targets), .blend = &o};
+            .push_buffers = push_buffers(s), .raw_targets = raw_targets(g->formats, g->targets), .samples4 = g->samples4, .blend = &o};
         if (v && build(dev, s, g->varyings, &a, &v->sh, stderr)) {
             v->key[target] = key;
             v->next = g->variants;
@@ -568,32 +590,22 @@ const struct mf_shader *mfv9_blend_variant(struct mf_device *dev, const struct m
     return found;
 }
 /* texture 0 holds depth, texture 1 stencil */
-const struct mf_shader *mfv9_preload_depth_shader(struct mf_device *dev, bool depth, bool stencil) {
-    static struct mf_shader shaders[4];
+const struct mf_shader *mfv9_preload_depth_shader(struct mf_device *dev, bool depth, bool stencil, bool samples4) {
+    static struct mf_shader shaders[8];
     if (!depth && !stencil) return NULL;
     pthread_mutex_lock(&g_lock);
-    struct mf_shader *sh = &shaders[depth | stencil << 1];
+    struct mf_shader *sh = &shaders[depth | stencil << 1 | samples4 << 2];
     if (!sh->bo) {
         nir_builder b = nir_builder_init_simple_shader(MESA_SHADER_FRAGMENT, mf_nir_options(dev), "preload depth");
-        nir_def *at = nir_u2u32(&b, nir_load_pixel_coord(&b));
         for (uint32_t i = 0; i < 2; i++) {
             if (!(i ? stencil : depth)) continue;
-            nir_tex_instr *t = nir_tex_instr_create(b.shader, 2);
-            t->op = nir_texop_txf;
-            t->sampler_dim = GLSL_SAMPLER_DIM_2D;
-            t->dest_type = nir_type_uint32;
-            t->texture_index = i;
-            t->coord_components = 2;
-            t->src[0] = nir_tex_src_for_ssa(nir_tex_src_coord, at);
-            t->src[1] = nir_tex_src_for_ssa(nir_tex_src_lod, nir_imm_int(&b, 0));
-            nir_def_init(&t->instr, &t->def, 4, 32);
-            nir_builder_instr_insert(&b, &t->instr);
+            nir_tex_instr *t = old_pixel(&b, i, true, samples4);
             nir_variable *o = nir_variable_create(b.shader, nir_var_shader_out, i ? glsl_int_type() : glsl_float_type(),
                                                   i ? "stencil" : "depth");
             o->data.location = i ? FRAG_RESULT_STENCIL : FRAG_RESULT_DEPTH;
             nir_store_var(&b, o, nir_channel(&b, &t->def, 0), 1); /* the bits, for depth too */
         }
-        if (!build(dev, b.shader, NULL, &(struct a2m_options){.preload = true}, sh, stderr)) sh = NULL;
+        if (!build(dev, b.shader, NULL, &(struct a2m_options){.preload = true, .samples4 = samples4}, sh, stderr)) sh = NULL;
     }
     pthread_mutex_unlock(&g_lock);
     return sh && sh->bo ? sh : NULL;

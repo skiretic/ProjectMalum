@@ -20,6 +20,9 @@ struct nx_env {
     uint32_t packet[NX_LANES]; /* where a vertex goes */
     uint32_t pixel_x[NX_LANES], pixel_y[NX_LANES];
     bool front;
+    uint32_t sample;           /* the shader runs for this one */
+    uint32_t cover[NX_LANES];  /* samples that the primitive covers, and that passed what came before */
+    uint32_t raster[NX_LANES]; /* samples that it covers */
     /* kernels */
     uint32_t local[NX_LANES][3], global[NX_LANES][3], group[3], subgroup[NX_LANES];
     uint32_t shared_bytes;
@@ -31,19 +34,21 @@ struct nx_env {
     bool (*buffer)(void *ctx, uint32_t handle, uint64_t *va, uint64_t *bytes); /* resource table look-up */
     bool (*attribute)(void *ctx, uint32_t handle, uint32_t vertex, uint32_t instance, uint32_t out[4]);
     bool (*vertex_out)(void *ctx, bool varying, uint32_t vertex, uint32_t offset, const void *from, uint32_t bytes);
-    bool (*varying)(void *ctx, uint32_t offset, unsigned lane, uint32_t components, bool flat, void *out);
-    void (*special)(void *ctx, unsigned lane, bool w, float *out); /* depth or 1/w */
+    bool (*varying)(void *ctx, uint32_t offset, unsigned lane, uint32_t components, bool flat, unsigned place, uint32_t where, void *out); /* place: PAN_SAMPLE_LOC_* */
+    void (*special)(void *ctx, unsigned lane, bool w, unsigned place, uint32_t where, float *out); /* depth or 1/w */
+    void (*point)(void *ctx, unsigned lane, float out[2]); /* where in a point, 0 to 1 */
+    void (*point_size)(void *ctx, uint32_t vertex, uint16_t half);
     bool (*texture)(void *ctx, unsigned lane, uint32_t texture, uint32_t sampler, bool fetch, bool computed, float lod, const float *uv,
-                    const int32_t *xy,
+                    const int32_t *xy, uint32_t layer,
                     uint32_t out[4]);
     bool (*texture_size)(void *ctx, uint32_t texture, uint32_t size[2]);
-    bool (*tile_load)(void *ctx, unsigned lane, uint32_t target, uint32_t conversion, bool integer, uint32_t out[4]);
+    bool (*tile_load)(void *ctx, unsigned lane, uint32_t target, uint32_t sample, uint32_t conversion, bool integer, uint32_t out[4]);
     /* the late depth and stencil test: what is left of the coverage. NULL: passes */
-    bool (*atest)(void *ctx, unsigned lane);
+    uint32_t (*atest)(void *ctx, unsigned lane, uint32_t cover, float alpha);
     /* depth and stencil from the shader, NULL: not; after atest, which then tests nothing. What is left again. */
-    bool (*emit)(void *ctx, unsigned lane, const float *depth, const uint32_t *stencil);
+    uint32_t (*emit)(void *ctx, unsigned lane, uint32_t cover, const float *depth, const uint32_t *stencil);
     uint64_t (*blend_descriptor)(void *ctx, uint32_t target);
-    bool (*blend)(void *ctx, unsigned lane, uint32_t target, uint64_t descriptor, bool integer, const uint32_t color[4]);
+    bool (*blend)(void *ctx, unsigned lane, uint32_t target, uint64_t descriptor, uint32_t cover, bool integer, const uint32_t color[4]);
     char *error; /* 256 bytes */
 };
 struct nx_program;

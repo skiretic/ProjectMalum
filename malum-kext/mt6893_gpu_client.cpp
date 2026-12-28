@@ -148,6 +148,13 @@ struct Accelerator {
         char name[20];
     } names[32] = {}; /* of the last clients. Here, as the kext has little room for static data */
     uint32_t name_next = 0;
+    /* The last failed jobs. Each report repeats them: only the end of the console outlives a restart. */
+    struct Failed {
+        g77::Service::Failure what;
+        char name[20];
+        u32 seconds;
+    } failures[3] = {};
+    uint32_t failure_count = 0;
 
     explicit Accelerator(const ClientHardware &h) : hardware(h), service(*h.gpu, memory) {
         memory.spin = h.lock;
@@ -203,6 +210,14 @@ void worker(void *) noexcept {
                 g77::Service::Gone old;
                 for (u32 n = 0; n < 12u && !f.gone_bytes && g->service.gone(f.owner, n, old); ++n)
                     klog("[MT6893-GPU] job %llu: went away: %#llx, %llu bytes, after job %llu\n", f.number, old.va, old.bytes, old.job);
+                auto &kept = g->failures[g->failure_count++ % 3u];
+                kept.what = f;
+                kept.seconds = static_cast<u32>(now_usec() / 1000000u);
+                const char *name = name_of(f.owner);
+                for (uint32_t i = 0; i < sizeof(kept.name); i++) {
+                    kept.name[i] = i + 1u < sizeof(kept.name) ? *name : '\0';
+                    if (*name) name++;
+                }
                 g->failure_told = last;
             }
             /* Test programs never hang the GPU or let a job fail on purpose: nothing runs after the first one. A display
@@ -661,6 +676,33 @@ void report_load(uint64_t us, uint64_t pictures) noexcept {
     add(", longest ", load.longest_us);
     klog("[MT6893-GPU] %s\n", t.get());
     load_log::keep(t.get());
+    for (uint32_t i = g->failure_count > 3u ? g->failure_count - 3u : 0u; i < g->failure_count; i++) {
+        const auto &f = g->failures[i % 3u];
+        load_log::Text line;
+        const auto put = [&line](const char *what, u64 value, bool hex) {
+            line.word(what);
+            if (!hex) return line.number(value);
+            char digits[17] = {}; /* a 64-bit number, without zeros in front */
+            u32 n = 1;
+            while (n < 16u && value >> (4u * n)) n++;
+            for (u32 k = 0; k < n; k++) digits[k] = "0123456789abcdef"[value >> (4u * (n - 1u - k)) & 15u];
+            line.word(digits);
+        };
+        put("job ", f.what.number, false);
+        put(" FAILED at ", f.seconds, false);
+        line.word(" s: ");
+        line.word(malum_fail_name(f.what.reason));
+        put(", status 0x", f.what.status, true);
+        put(", address 0x", f.what.has_address ? f.what.address : 0u, true);
+        line.word(", of ");
+        line.word(f.name);
+        put("; buffer before it 0x", f.what.near_va, true);
+        put(", bytes ", f.what.near_bytes, false);
+        if (f.what.near_named) line.word(", of this job");
+        put("; gone 0x", f.what.gone_va, true);
+        put(", jobs before ", f.what.gone_jobs, false);
+        load_log::keep(line.get());
+    }
     const u64 failed = g->service.failed();
     load_log::count_gpu(load.any_us, jobs, failed - g->failed_told);
     g->failed_told = failed;

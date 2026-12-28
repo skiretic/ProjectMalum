@@ -2999,7 +2999,7 @@ test_msaa(const char *dir)
       struct mfrp_pipeline *rp = mfrp_pipeline_create(&d, err, sizeof(err));
       CHECK(rp, "%s: %s", cn, err);
       /* the 4x texture: rows of 2W pixels, 2H of them; the resolve texture W x H */
-      const uint32_t mpitch = (2 * w * bpp + 63u) & ~63u, rpitch = (w * bpp + 63u) & ~63u;
+      const uint32_t mpitch = (2 * w * bpp + 127u) & ~127u, rpitch = (w * bpp + 63u) & ~63u;
       struct mf_bo *msb = mf_bo_create(&g_tdev, mpitch * 2 * h, "ms_tex");
       struct mf_bo *rsb = mf_bo_create(&g_tdev, rpitch * h, "ms_res");
       struct mf_bo *vb = mf_bo_create(&g_tdev, (uint32_t)((vl + 255) & ~(size_t)255), "ms_vtx");

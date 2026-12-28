@@ -447,10 +447,10 @@ static enum mf_format rp_zs_format(uint32_t depth_fmt, uint32_t stencil_fmt) {
 #ifdef MALUM_G77_METAL
 /* Stencil is stored in rows here; with depth, depth is in the first half of the image. */
 uint32_t mfrp_zs_pitch(uint32_t width, uint32_t height) {
-    return width && height ? 2 * ((width * 4 + 63) & ~63u) : 0;
+    return width && height ? 2 * ((width * 4 + 127) & ~127u) : 0;
 }
 uint32_t mfrp_s8_pitch(uint32_t width, uint32_t height) {
-    return width && height ? (width + 63) & ~63u : 0;
+    return width && height ? (width + 127) & ~127u : 0;
 }
 void mfrp_s8_move(void *image, uint32_t width, uint32_t height, uint32_t x, uint32_t y, uint32_t w,
                   uint32_t h, void *rows, uint32_t pitch, int load) {
@@ -567,6 +567,9 @@ static bool rp_zs_attachment(struct mfrp_pass *ps, const struct mfrp_attachment 
                             MF_FORMAT_S8);
     else
         mf_surface_init_raster(&t->surf, bo, a->offset, a->width, a->height, pitch, MF_FORMAT_D32F);
+#ifdef MALUM_G77_METAL /* the samples are pictures of their own (mfv9_job.c) */
+    if (stencil) t->surf.width /= f, t->surf.height /= f;
+#endif
     t->load = a->load == 1;
     t->store = a->store != 0;
     t->layer_stride = a->layer_stride;
@@ -1026,6 +1029,9 @@ static int rp_split(struct mfrp_pass *ps, enum mf_rp_end reason, char *err, size
                 }
                 t->layer_stride = ps->layers > 1 ? size : 0;
                 mf_surface_init_uif(&t->surf, ps->zs_scratch[i], 0, f * ps->width, f * ps->height, fmt);
+#ifdef MALUM_G77_METAL
+                t->surf.width /= f, t->surf.height /= f;
+#endif
             }
             intermediate[i] = *t;
             intermediate[i].store = true;

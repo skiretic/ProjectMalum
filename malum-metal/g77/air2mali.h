@@ -45,6 +45,7 @@ enum a2m_late { /* why a fragment shader's depth and stencil test must wait for 
     A2M_WRITES_DEPTH = 1,
     A2M_WRITES_STENCIL = 2,
     A2M_WRITES_MEMORY = 4,
+    A2M_PER_SAMPLE = 8, /* no reason to wait: it runs once for each sample */
 };
 
 struct a2m_program {
@@ -79,6 +80,7 @@ bool a2m_compile(struct nir_shader *nir, struct pan_varying_layout *varyings, ui
 struct a2m_options {
     uint32_t push_buffers;
     uint32_t raw_targets; /* mask: framebuffer fetch reads these as integers */
+    bool samples4;        /* for passes with 4 samples per pixel */
     bool preload;         /* runs before a tile's primitives: no ATEST */
     const void *blend;    /* nir_lower_blend_options: blending the hardware lacks, in the shader */
     /* called with the shader the code generator gets, for the software GPU of the tests */

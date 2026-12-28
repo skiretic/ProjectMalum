@@ -9,6 +9,7 @@
  * - the simulated CoreAnimation's shader libraries are iOS Simulator metallibs, which Metal's
  *   loader refuses on this device unless their header is retagged (metallib_retag.h). */
 #include "metallib_retag.h"
+#include "gpu_programs.h"
 static BOOL rv_is_sim_metal_host(void) {
     static int sIs = -1;
     int is = __atomic_load_n(&sIs, __ATOMIC_RELAXED);
@@ -23,13 +24,18 @@ static BOOL rv_claims_apple_families(void) {
     return rv_is_sim_metal_host();
 }
 /* The code calling -supportsFamily: is WebKit's WebGL: the check in WebCore whether WebGL can run at all, or
- * ANGLE, which runs it. 'ra' is the method's return address (both call it, neither jumps to it). */
+ * ANGLE, which runs it; or a browser that draws all of its pages through its own copy of ANGLE or Dawn. 'ra' is the method's return address (both call it, neither jumps to it). */
 static BOOL rv_caller_is_webgl(const void *ra) {
     MalumDlInfo di;
     if (!ra || !dladdr(ra, &di) || !di.dli_fname) return NO;
     const char *name = strrchr(di.dli_fname, '/');
     name = name ? name + 1 : di.dli_fname;
-    return strcmp(name, "WebCore") == 0 || strcmp(name, "libANGLE-shared.dylib") == 0;
+    static const char *const kNames[] = {"WebCore", "libANGLE-shared.dylib", "libGLESv2.dylib" /* Firefox, and others */,
+                                         "Google Chrome Framework", "Chromium Framework", "Microsoft Edge Framework",
+                                         "Brave Browser Framework", "Electron Framework"};
+    for (unsigned i = 0; i < sizeof(kNames) / sizeof(kNames[0]); i++)
+        if (strcmp(name, kNames[i]) == 0) return YES;
+    return NO;
 }
 static void rv_sim_host_note(void) {
     static int sLogged = 0;
@@ -69,17 +75,27 @@ static id rv_addon_desktop_device(mach_port_t port) {
 }
 
 #ifdef MALUM_G77_METAL
-/* Which applications get a device: those named here, if the kext lets them in (malum_gpu_apps=1). Without one, macOS
- * draws with Core Graphics and CoreImage. A device that cannot do anything is worse than none: MetalPerformanceShaders
- * aborts the process (iconservicesagent did with the CPU plug-in's device). So the first buffer is tried here. The kext
- * stops letting a program in that starts again and again. */
+/* Which applications get a device: every one that gpu-programs.txt does not send to the CPU (gpu_programs.h), if the
+ * kext lets it in (malum_gpu_apps=1: three programs, 2: all). Without one, macOS draws with Core Graphics and CoreImage.
+ * A device that cannot do anything is worse than none: MetalPerformanceShaders aborts the process (iconservicesagent did
+ * with the CPU plug-in's device). So the first buffer is tried here. */
+static int rv_program_rule(const char *program) {
+    char text[8192];
+    const int fd = open(MALUM_GPU_PROGRAMS, 0 /* O_RDONLY */);
+    if (fd < 0) return -1;
+    size_t n = 0;
+    for (long k; n < sizeof(text) - 1 && (k = read(fd, text + n, sizeof(text) - 1 - n)) > 0;) n += (size_t)k;
+    close(fd);
+    text[n] = 0;
+    return malum_program_rule(text, program);
+}
 static BOOL rv_g77_serves(const char *program, mach_port_t port) {
-    static const char *const kPrograms[] = {"Activity Monitor", "System Settings", "iconservicesagent"};
-    BOOL named = getenv("MALUM_G77_APP") != NULL;
-    for (size_t i = 0; program && i < sizeof(kPrograms) / sizeof(kPrograms[0]); ++i)
-        named = named || !strcmp(program, kPrograms[i]);
+    if (!getenv("MALUM_G77_APP") && program && !rv_program_rule(program)) {
+        malum_public_log("gpu-programs.txt: this application draws with the CPU");
+        return NO;
+    }
     mach_port_t conn = 0;
-    if (!named || IOServiceOpen(port, mach_task_self(), 0, &conn) != KERN_SUCCESS) return NO;
+    if (IOServiceOpen(port, mach_task_self(), 0, &conn) != KERN_SUCCESS) return NO;
     uint64_t buffer[3] = {0, 0, 0};
     const BOOL works = rv_create_bo(conn, 4096, buffer);
     if (works)
@@ -427,13 +443,11 @@ static void rv_fill_limits(id device) {
      * here and ends the command buffer with an error: more than four colour attachments.
      * Everybody else, CoreGraphics and QuartzCore in the same process included, keeps
      * the answer of this device. "webglfam" in malum_off: no WebGL, as before. */
-#ifdef MALUM_G77_METAL
-    return NO; /* WebGL needs depth, stencil and 4x targets: mfv9_job.c has none of them yet */
-#endif
-    if (family == 2002 && rv_caller_is_webgl(__builtin_return_address(0)) && !rv_off("webglfam")) {
+    /* ANGLE wants Mac1 besides Mac2 for OpenGL ES 3. */
+    if ((family == 2001 || family == 2002) && rv_caller_is_webgl(__builtin_return_address(0)) && !rv_off("webglfam")) {
         static int sLogged = 0;
         if (!__atomic_exchange_n(&sLogged, 1, __ATOMIC_RELAXED))
-            malum_public_log("V3D: Mac2 reported to WebKit's WebGL");
+            malum_public_log("V3D: Mac2 reported to the browser's OpenGL ES");
         return YES;
     }
     return NO;
@@ -447,11 +461,7 @@ static void rv_fill_limits(id device) {
 /* V3D's tile buffer holds 1 or 4 samples per pixel (TILE_RENDERING_MODE_CFG multisample_mode_4x);
  * 4x textures, render passes, resolves, sample masks, per-sample shading and texture2d_ms reads */
 - (BOOL)supportsTextureSampleCount:(NSUInteger)count {
-#ifdef MALUM_G77_METAL
-    return count == 1; /* mfv9_job.c has no multisampled targets yet */
-#else
     return count == 1 || count == 4;
-#endif
 }
 /* The encoder and pipeline accept one view. V3D has no multiview support. */
 - (BOOL)supportsVertexAmplificationCount:(NSUInteger)count {
@@ -641,10 +651,6 @@ static const char *rv_tex_desc_refusal(id desc, BOOL iosurface, char *buf, size_
                  "texture type %lu, sample count %lu: WindowServer's compositor renders single-sampled (4x "
                  "render passes are the application encoder's)",
                  (unsigned long)tt, (unsigned long)sc);
-#ifdef MALUM_G77_METAL
-    else if (tt == 4u)
-        snprintf(buf, n, "a multisampled texture: not on the Mali yet");
-#endif
     else if (tt == 4u && sc != 4u)
         snprintf(
             buf, n,
@@ -763,7 +769,7 @@ static BOOL rv_tex_desc_ok(id desc, BOOL iosurface, const char *what) {
     /* Depth32Float_Stencil8 and Stencil8 hold UIF S8 (mfrp_zs_pitch, mfrp_s8_pitch) */
     NSUInteger pitch = pf == 260   ? mfrp_zs_pitch(w * msf, h * msf)
                        : pf == 253 ? mfrp_s8_pitch(w * msf, h * msf)
-                                   : ((msf * malum_blocks(w, side) * bpp) + 63) & ~63UL;
+                                   : ((msf * malum_blocks(w, side) * bpp) + 64 * msf - 1) & ~(64 * msf - 1);
     NSUInteger bytes = pitch * malum_blocks(h, side) * msf;
     MALUM_TRACE("newTex %lux%lu pf=%lu bpp=%lu", (unsigned long)w, (unsigned long)h, (unsigned long)pf,
                 (unsigned long)bpp);
@@ -1376,8 +1382,8 @@ static id rv_new_air_render_pipeline(MalumV3DMTLDevice *dev, id desc, NSError **
                  d.vs_name, d.fs_name, rt_over, (unsigned)MFRP_MAX_RTS);
 #ifdef MALUM_G77_METAL
     /* What mfv9_job.c cannot do yet is refused here, where the program can still take another way, and not by its draws. */
-    } else if (d.sample_count > 1) {
-        snprintf(msg, sizeof(msg), "render pipeline (%s, %s): not on the Mali yet: multisampling", d.vs_name, d.fs_name);
+    } else if (d.alpha_to_one) {
+        snprintf(msg, sizeof(msg), "render pipeline (%s, %s): not on the Mali yet: alpha to one", d.vs_name, d.fs_name);
 #endif
     } else if (!linked_ok) {
         snprintf(msg, sizeof(msg), "render pipeline (%s, %s): %s", d.vs_name, d.fs_name, why);

@@ -76,11 +76,12 @@ void mf_surface_init_raster(struct mf_surface *s, struct mf_bo *bo, uint32_t off
  * makes the compositor keep to them. */
 uint32_t mf_surface_uif_size_fmt(uint32_t w, uint32_t h, enum mf_format fmt) {
     /* but depth and stencil between two jobs of a pass, in rows */
-    return fmt == MF_FORMAT_D32F ? ((w * 4 + 63) & ~63u) * h : fmt == MF_FORMAT_S8 ? ((w + 63) & ~63u) * h : 0;
+    return fmt == MF_FORMAT_D32F ? ((w * 4 + 127) & ~127u) * h : fmt == MF_FORMAT_S8 ? ((w + 127) & ~127u) * h : 0;
 }
 void mf_surface_init_uif(struct mf_surface *s, struct mf_bo *bo, uint32_t offset_, uint32_t w, uint32_t h,
                          enum mf_format fmt) {
-    mf_surface_init_raster(s, bo, offset_, w, h, (w * mf_format_cpp(fmt) + 63) & ~63u, fmt);
+    /* 128: with 4 samples, half a row is one of a sample, and that is a multiple of 64 */
+    mf_surface_init_raster(s, bo, offset_, w, h, (w * mf_format_cpp(fmt) + 127) & ~127u, fmt);
 }
 bool mf_tfu_raster_to_uif(struct mf_device *dev, const struct mf_surface *src, const struct mf_surface *dst,
                           struct mf_submit_tfu *out) {
@@ -146,15 +147,20 @@ bool mf_job_begin_targets_layers(struct mf_device *dev, struct mf_job *job, stru
                                  uint32_t samples, uint32_t layers) {
     memset(job, 0, sizeof(*job));
     job->dev = dev;
-    if (samples != 1 || layers > 1 || !nrt || nrt > MF_MAX_RTS) return false;
+    if ((samples != 1 && samples != 4) || layers > 1 || nrt > MF_MAX_RTS || !width || !height) return false;
     for (uint32_t i = 0; i < nrt; i++) {
-        if (!target_fits(&rts[i].surf) || rts[i].surf.width != width || rts[i].surf.height != height || rts[i].resolve.bo)
+        const struct mf_surface *to = &rts[i].resolve;
+        if (!target_fits(&rts[i].surf) || rts[i].surf.width != width || rts[i].surf.height != height ||
+            (samples == 4 ? rts[i].surf.stride & 127 : to->bo != NULL) ||
+            (to->bo && (!target_fits(to) || to->width != width || to->height != height)))
             return false;
         job->rt[i] = rts[i];
     }
     job->general = true;
+    job->msaa = samples == 4;
     job->nrt = nrt;
-    job->color = rts[0].surf;
+    if (nrt) job->color = rts[0].surf;
+    else job->color.width = width, job->color.height = height; /* depth and stencil alone */
     return begin(job, pool);
 }
 
@@ -428,10 +434,10 @@ static void depth_state(const struct mf_job *job, const struct mf_draw *d, const
     const bool emits = fs->late & (A2M_WRITES_DEPTH | A2M_WRITES_STENCIL);
     const unsigned early = tests ? G77_EARLY : G77_AS_IT_LIKES;
     g->kill = emits || fs->late & A2M_WRITES_MEMORY ? G77_LATE : early;
-    g->update = emits || (fs->can_discard && writes) ? G77_LATE : early;
+    g->update = emits || ((fs->can_discard || g->alpha_to_coverage) && writes) ? G77_LATE : early;
     g->keep = (fs->late & A2M_WRITES_MEMORY) != 0;
     g->no_depth_clip = d->depth_clamp;
-    if (fs->late) g->opaque = 0;
+    if (fs->late & ~A2M_PER_SAMPLE) g->opaque = 0;
 }
 
 /* A larger heap for a job that is not submitted yet: only its end says where the heap is. */
@@ -454,9 +460,11 @@ bool mf_job_draw(struct mf_job *job, const struct mf_draw *d) {
     const struct mf_render_pipeline *p = d->pipeline;
     const uint32_t targets = mfv9_targets(job);
     if (job->failed || !p->vs.bo || !p->fs.bo) REFUSE("job failed %d, shaders %d %d", job->failed, !!p->vs.bo, !!p->fs.bo);
+    if (mfv9_program(&p->fs)->samples4 != job->msaa) REFUSE("shader for %d samples", job->msaa ? 1 : 4);
     const bool line = d->prim_type == MF_PRIM_LINES || d->prim_type == MF_PRIM_LINE_STRIP;
-    /* Not there: points, and triangles drawn as lines or fans. */
-    if (d->depth_bounds_enable || d->wireframe || d->discard || (d->prim_type > MF_PRIM_TRIANGLE_STRIP && !line) ||
+    const bool point = d->prim_type == MF_PRIM_POINTS;
+    /* Not there: triangles drawn as lines or fans. */
+    if (d->depth_bounds_enable || d->wireframe || d->discard || (d->prim_type > MF_PRIM_TRIANGLE_STRIP && !line && !point) ||
         d->num_textures > MF_MAX_DRAW_TEXTURES || p->num_vattrs > 16 || (d->index_bo && d->index_type > MF_INDEX_U32))
         REFUSE("bounds %d lines %d discard %d primitive %d textures %u attributes %u", d->depth_bounds_enable, d->wireframe,
                d->discard, d->prim_type, d->num_textures, p->num_vattrs);
@@ -482,7 +490,7 @@ bool mf_job_draw(struct mf_job *job, const struct mf_draw *d) {
     /* blending, and the shader that goes with it */
     const struct mf_shader *fs = &p->fs;
     uint32_t blend_va, *blend = NULL;
-    bool opaque = true;
+    bool opaque = targets != 0;
     struct {
         uint32_t equation;
         bool reads, opaque, off;
@@ -519,7 +527,8 @@ bool mf_job_draw(struct mf_job *job, const struct mf_draw *d) {
         opaque = opaque && eq[i].opaque && !eq[i].off;
     }
     const struct mfv9_program *vp = mfv9_program(&p->vs), *fp = mfv9_program(fs);
-    blend = take(&job->indirect, targets * 16, 16, &blend_va);
+    blend = take(&job->indirect, (targets ? targets : 1) * 16, 16, &blend_va);
+    if (!targets) g77_blend_off(blend);
     for (uint32_t i = 0; i < targets; i++) {
         const struct mfv9_format f = mfv9_format(mfv9_target(job, i)->format);
         if (eq[i].off)
@@ -541,7 +550,8 @@ bool mf_job_draw(struct mf_job *job, const struct mf_draw *d) {
     s.storage = va;
     uint32_t *depth_words = take(&job->indirect, 32, 32, &depth);
     struct g77_draw g = {
-        .mode = d->prim_type == MF_PRIM_LINES        ? G77_LINES
+        .mode = point                                ? G77_POINTS
+                : d->prim_type == MF_PRIM_LINES      ? G77_LINES
                 : d->prim_type == MF_PRIM_LINE_STRIP ? G77_LINE_STRIP
                 : d->prim_type == MF_PRIM_TRIANGLES  ? G77_TRIANGLES
                                                      : G77_TRIANGLE_STRIP,
@@ -549,19 +559,23 @@ bool mf_job_draw(struct mf_job *job, const struct mf_draw *d) {
         .vertices = d->vertex_count,
         .instances = instances,
         .restart = d->primitive_restart,
-        .cull_front = !line && d->cull_mode == MF_CULL_FRONT, /* a line has no back */
-        .cull_back = !line && d->cull_mode == MF_CULL_BACK,
+        .cull_front = !line && !point && d->cull_mode == MF_CULL_FRONT, /* these have no back */
+        .cull_back = !line && !point && d->cull_mode == MF_CULL_BACK,
         .front_ccw = d->front_ccw,
         .varying_bytes = vp->varying_bytes,
+        .point_size = point && vp->points,
         .x0 = x0,
         .y0 = y0,
         .x1 = x1 - 1,
         .y1 = y1 - 1,
         .depth_stencil = depth,
         .blend = blend_va,
-        .targets = targets,
+        .targets = targets ? targets : 1,
         .opaque = opaque && !fp->p.reads_tile,
         .discards = fp->p.can_discard,
+        .samples4 = job->msaa,
+        .per_sample = (fp->p.late & A2M_PER_SAMPLE) != 0,
+        .alpha_to_coverage = mfv9_program(&p->fs)->alpha_to_coverage,
         /* .tiler: mf_job_end */
     };
     depth_state(job, d, &fp->p, depth_words, &g);
@@ -725,22 +739,31 @@ static void clear_words(const struct mfv9_format *f, const double c[4], uint32_t
     w[0] = w[1] = w[2] = w[3] = v;
 }
 
+/* A picture for the shader that loads a tile. With 4 samples it is 4, one behind the other in the space for V3D's order (a picture
+ * twice as wide and high): half its stride is the stride of one. 'rows': of a sample. Room for 4 planes at 'p'. */
+static void loaded_picture(const struct mf_job *job, const struct mf_surface *c, uint32_t rows, uint32_t width, uint32_t height,
+                           const struct mfv9_format *f, uint32_t *p, uint32_t planes, uint32_t *t) {
+    const uint32_t stride = job->msaa ? c->stride / 2 : c->stride;
+    for (uint32_t s = 0; s < (job->msaa ? 4u : 1u); s++)
+        g77_plane_linear(p + 8 * s, c->bo->offset + c->offset + s * stride * rows, stride, rows, f->clump);
+    g77_texture_2d(t, width, height, f->texture, planes);
+    if (job->msaa) g77_texture_layers(t, 4);
+}
 /* the draw that puts the old contents into a tile; 0: failed */
 static bool preload(struct mf_job *job, uint32_t targets, const struct mfv9_format *f, uint32_t loaded, uint32_t *draw) {
     uint32_t raw = 0;
     for (uint32_t i = 0; i < targets; i++)
         raw |= (uint32_t)f[i].raw << i;
-    const struct mf_shader *sh = mfv9_preload_shader(job->dev, targets, raw);
+    const struct mf_shader *sh = mfv9_preload_shader(job->dev, targets, raw, job->msaa);
     if (!sh) return false;
     const struct mfv9_program *g = mfv9_program(sh);
     uint32_t planes, textures, samplers, table, storage, blend, depth, fau = 0;
-    uint32_t *p = take(&job->rcl, targets * 32, 64, &planes);
+    uint32_t *p = take(&job->rcl, targets * 4 * 32, 64, &planes);
     uint32_t *t = take(&job->rcl, targets * 32, 64, &textures);
     uint32_t *b = take(&job->rcl, targets * 16, 16, &blend);
     for (uint32_t i = 0; i < targets; i++) {
         const struct mf_surface *c = mfv9_target(job, i);
-        g77_plane_linear(p + 8 * i, c->bo->offset + c->offset, c->stride, c->height, f[i].clump);
-        g77_texture_2d(t + 8 * i, c->width, c->height, f[i].texture, planes + 32 * i);
+        loaded_picture(job, c, c->height, c->width, c->height, &f[i], p + 32 * i, planes + 128 * i, t + 8 * i);
         if (loaded >> i & 1)
             g77_blend(b + 4 * i, i, G77_BLEND_REPLACE, 0, 1, f[i].tile_format, f[i].srgb);
         else
@@ -760,22 +783,22 @@ static bool preload(struct mf_job *job, uint32_t targets, const struct mfv9_form
                                      .fau = fau,
                                      .fau_count = (g->p.fau_words + 1) / 2};
     g77_preload_draw(draw, targets, blend, depth, &e);
+    if (job->msaa) g77_preload_samples(draw);
     mf_job_add_bo(job, sh->bo);
     return true;
 }
 /* the same for depth and stencil: read as integers, written through the shader */
 static bool preload_depth(struct mf_job *job, bool load_z, bool load_s, uint32_t *draw) {
-    const struct mf_shader *sh = mfv9_preload_depth_shader(job->dev, load_z, load_s);
+    const struct mf_shader *sh = mfv9_preload_depth_shader(job->dev, load_z, load_s, job->msaa);
     if (!sh) return false;
     const struct mfv9_program *g = mfv9_program(sh);
     uint32_t planes, textures, samplers, table, storage, depth, fau = 0;
-    uint32_t *p = take(&job->rcl, 2 * 32, 64, &planes), *t = take(&job->rcl, 2 * 32, 64, &textures);
+    uint32_t *p = take(&job->rcl, 2 * 4 * 32, 64, &planes), *t = take(&job->rcl, 2 * 32, 64, &textures);
     for (uint32_t i = 0; i < 2; i++) { /* one that is not loaded is not read either; its place holds the other */
         const bool have = i ? load_s : load_z;
         const struct mf_surface *c = &job->zs[have ? i : !i].surf;
         const struct mfv9_format f = mfv9_format(c->format == MF_FORMAT_S8 ? MF_FORMAT_R8_UINT : MF_FORMAT_R32_UINT);
-        g77_plane_linear(p + 8 * i, c->bo->offset + c->offset, c->stride, job->height, f.clump);
-        g77_texture_2d(t + 8 * i, job->width, job->height, f.texture, planes + 32 * i);
+        loaded_picture(job, c, c->height, job->width, job->height, &f, p + 32 * i, planes + 128 * i, t + 8 * i);
     }
     g77_sampler(take(&job->rcl, 32, 32, &samplers), G77_WRAP_CLAMP, 0, 0);
     uint32_t *r = take(&job->rcl, A2M_TABLE_SLOTS * 16, 64, &table);
@@ -795,6 +818,7 @@ static bool preload_depth(struct mf_job *job, bool load_z, bool load_s, uint32_t
                                      .fau = fau,
                                      .fau_count = (g->p.fau_words + 1) / 2};
     g77_preload_depth_draw(draw, depth, &e);
+    if (job->msaa) g77_preload_samples(draw);
     mf_job_add_bo(job, sh->bo);
     return true;
 }
@@ -802,6 +826,14 @@ static bool preload_depth(struct mf_job *job, bool load_z, bool load_s, uint32_t
 bool mf_job_end(struct mf_job *job, struct mf_submit_cl *submit) {
     memset(submit, 0, sizeof(*submit));
     if (job->failed) return false;
+    bool averages = false;
+    for (uint32_t i = 0; job->general && i < job->nrt; i++)
+        if (job->rt[i].resolve.bo) {
+            if (job->rt[i].store) return false; /* two jobs' work: rp_split() */
+            averages = true;
+            mf_job_add_bo(job, job->rt[i].resolve.bo);
+        }
+    if (averages) job->render_bbox_only = false; /* all of the picture, drawn on or not */
     struct mf_rect r = extent(job);
     if (r.x1 <= r.x0 || r.y1 <= r.y0)
         r = (struct mf_rect){0, 0, 1, 1}; /* nothing drawn: one tile, left as it is */
@@ -813,9 +845,9 @@ bool mf_job_end(struct mf_job *job, struct mf_submit_cl *submit) {
     if (draws) {
         g77_tiler_heap(take(&job->rcl, G77_HEAP_WORDS * 4, 64, &heap), job->tile_alloc->offset,
                        job->tile_alloc->size);
-        g77_tiler(take(&job->rcl, G77_TILER_WORDS * 4, 64, &tiler), job->width, job->height, 0xff, heap);
+        g77_tiler(take(&job->rcl, G77_TILER_WORDS * 4, 64, &tiler), job->width, job->height, 0xff, heap, job->msaa);
     }
-    g77_sample_table(take(&job->rcl, 256, 64, &samples));
+    g77_sample_table(take(&job->rcl, 256, 64, &samples), job->msaa);
     struct g77_target t[MF_MAX_RTS] = {0};
     uint32_t loaded = 0;
     for (uint32_t i = 0; i < targets; i++) {
@@ -836,10 +868,21 @@ bool mf_job_end(struct mf_job *job, struct mf_submit_cl *submit) {
                                    /* the twin of the picture is written by the last draw, or not at all */
                                    .discard =
                                        rt ? !rt->store : i && (job->has_store_to || (job->color1_out && !job->color1_store))};
+        if (rt && rt->resolve.bo) {
+            const struct mf_surface *a = &rt->resolve;
+            t[i].base = a->bo->offset + a->offset, t[i].row_stride = a->stride, t[i].discard = 0;
+            t[i].all_tiles = 1;
+        } else if (job->msaa) {
+            t[i].row_stride = to->stride / 2, t[i].surface_stride = to->stride / 2 * to->height;
+        }
         double c[4];
         for (int k = 0; k < 4; k++)
             c[k] = rt ? load == MF_LOAD_CLEAR ? rt->clear[k] : 0 : job->clear_color[k];
         clear_words(&f[i], c, t[i].clear_color);
+    }
+    if (!targets) { /* the hardware wants one */
+        const struct mfv9_format any = mfv9_format(MF_FORMAT_RGBA8_UNORM);
+        t[0] = (struct g77_target){.internal = any.internal, .writeback = any.writeback, .swizzle = any.swizzle, .tile_bytes_per_pixel = any.tile_bytes, .discard = 1};
     }
     uint32_t dcds = 0;
     uint32_t *dcd = NULL;
@@ -847,7 +890,7 @@ bool mf_job_end(struct mf_job *job, struct mf_submit_cl *submit) {
                load_s = job->has_zs && job->zs[1].load && job->zs[1].surf.bo;
     /* A tile without primitives is written with both or neither. If one has a new value, the old one of the other
      * must be there. */
-    const bool all_tiles = zs_cleared(job) && ((load_z && job->zs[0].store) || (load_s && job->zs[1].store));
+    const bool all_tiles = (averages && loaded) || (zs_cleared(job) && ((load_z && job->zs[0].store) || (load_s && job->zs[1].store)));
     if (all_tiles || (draws && (loaded || load_z || load_s))) dcd = take(&job->rcl, 3 * G77_DRAW_WORDS * 4, 128, &dcds);
     if (loaded && dcd && !preload(job, job->color1_out ? 1 : targets, f, loaded, dcd)) return false;
     if ((load_z || load_s) && dcd && !preload_depth(job, load_z, load_s, dcd + G77_DRAW_WORDS)) return false;
@@ -856,11 +899,13 @@ bool mf_job_end(struct mf_job *job, struct mf_submit_cl *submit) {
         zs.depth = job->zs[0].surf.bo->offset + job->zs[0].surf.offset;
         zs.depth_stride = job->zs[0].surf.stride;
         zs.clean_depth = !job->zs[0].load;
+        if (job->msaa) zs.depth_stride /= 2, zs.depth_surface = zs.depth_stride * job->zs[0].surf.height;
     }
     if (job->has_zs && job->zs[1].store && job->zs[1].surf.bo) {
         zs.stencil = job->zs[1].surf.bo->offset + job->zs[1].surf.offset;
         zs.stencil_stride = job->zs[1].surf.stride;
         zs.clean_stencil = !job->zs[1].load;
+        if (job->msaa) zs.stencil_stride /= 2, zs.stencil_surface = zs.stencil_stride * job->zs[1].surf.height;
     }
     const struct g77_framebuffer fb = {
         .width = job->width,
@@ -877,8 +922,9 @@ bool mf_job_end(struct mf_job *job, struct mf_submit_cl *submit) {
         .preload = !dcds || !loaded ? 0 : all_tiles ? 2 : 1,
         .preload_depth = !dcds || !(load_z || load_s) ? 0 : all_tiles ? 2 : 1,
         .depth = job->has_zs ? &zs : NULL,
+        .samples4 = job->msaa,
         .targets = t,
-        .target_count = targets};
+        .target_count = targets ? targets : 1};
     const uint32_t tag =
         g77_framebuffer(take(&job->rcl, (G77_FRAMEBUFFER_WORDS + G77_DEPTH_TARGET_WORDS + MF_MAX_RTS * G77_TARGET_WORDS) * 4, 64, &fbd), &fb);
     uint32_t *j = take(&job->rcl, G77_JOB_WORDS * 4, G77_JOB_ALIGN, &va);

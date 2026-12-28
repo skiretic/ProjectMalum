@@ -75,7 +75,7 @@ static void fields(void) {
     { NEW(h, 8); pan_cast_and_pack(ref, TILER_HEAP, c) { c.size = 64 << 20; c.base = c.bottom = 0x10000000; c.top = 0x14000000; }
       g77_tiler_heap(h, 0x10000000, 64 << 20); same("tiler heap", h, ref, 32); }
     { NEW(t, 48); pan_cast_and_pack(ref, TILER_CONTEXT, c) { c.hierarchy_mask = 0x28; c.fb_width = 750; c.fb_height = 1334; c.heap = 0x20000040; c.first_provoking_vertex = true; }
-      g77_tiler(t, 750, 1334, 0x28, 0x20000040); same("tiler context", t, ref, 192); }
+      g77_tiler(t, 750, 1334, 0x28, 0x20000040, 0); same("tiler context", t, ref, 192); }
     for (int s = 1; s <= 4; s++) { NEW(p, 8);
       pan_cast_and_pack(ref, SHADER_PROGRAM, c) { c.stage = s > 3 ? 3 : s; if (s == 3) c.vertex_warp_limit = MALI_WARP_LIMIT_HALF; if (s == 2) { c.fragment_coverage_bitmask_type = MALI_COVERAGE_BITMASK_TYPE_GL; c.requires_helper_threads = true; }
         c.register_allocation = s == 1 ? MALI_SHADER_REGISTER_ALLOCATION_64_PER_THREAD : MALI_SHADER_REGISTER_ALLOCATION_32_PER_THREAD;
@@ -96,7 +96,7 @@ static void fields(void) {
     { NEW(a, 8); pan_cast_and_pack(ref, ATTRIBUTE, c) { c.attribute_type = MALI_ATTRIBUTE_TYPE_1D; c.format = MALI_RGBA32F << 12;
         c.frequency = MALI_ATTRIBUTE_FREQUENCY_INSTANCE; c.offset = 16; c.buffer_index = 6; c.stride = 48; }
       g77_attribute(a, 191 << 12, 16, 48, 0, 6); g77_attribute_per_instance(a); same("attribute per instance", a, ref, 32); }
-    for (int l = 0; l < 4; l++) for (int n = 0; n < 2; n++) { NEW(s, 8); pan_cast_and_pack(ref, SAMPLER, c) { c.minify_nearest = l & 1; c.magnify_nearest = l >> 1; c.normalized_coordinates = n;
+    for (int l = 0; l < 4; l++) for (int n = 0; n < 2; n++) { NEW(s, 8); pan_cast_and_pack(ref, SAMPLER, c) { c.minify_nearest = l & 1; c.magnify_nearest = l >> 1; c.round_to_nearest_even = l != 3; c.normalized_coordinates = n;
         c.wrap_mode_s = l & 1 ? MALI_WRAP_MODE_REPEAT : MALI_WRAP_MODE_CLAMP_TO_BORDER; c.wrap_mode_t = l & 2 ? MALI_WRAP_MODE_MIRRORED_REPEAT : MALI_WRAP_MODE_MIRRORED_CLAMP_TO_EDGE;
         const float white = l == 2, one = 1; memcpy(&c.border_color_r, &white, 4); memcpy(&c.border_color_g, &white, 4); memcpy(&c.border_color_b, &white, 4); if (l) memcpy(&c.border_color_a, &one, 4); }
       g77_sampler_state(s, l & 1 ? G77_WRAP_REPEAT : G77_WRAP_BORDER, l & 2 ? G77_WRAP_MIRROR : G77_WRAP_MIRROR_ONCE, !(l & 1), !(l >> 1), l == 2, l > 0, n); same("sampler state", s, ref, 32); }
@@ -106,7 +106,7 @@ static void fields(void) {
     { NEW(p, 8); pan_cast_and_pack(ref, GENERIC_PLANE, c) { c.clump_ordering = MALI_CLUMP_ORDERING_LINEAR; c.clump_format = MALI_CLUMP_FORMAT_RAW32;
         c.size = 2048 * 256; c.pointer = 0x43000000; c.row_stride = 2048; }
       g77_plane_linear(p, 0x43000000, 2048, 256, 2); same("plane", p, ref, 32); }
-    for (int l = 0; l < 2; l++) { NEW(s, 8); pan_cast_and_pack(ref, SAMPLER, c) { c.minify_nearest = c.magnify_nearest = !l; }
+    for (int l = 0; l < 2; l++) { NEW(s, 8); pan_cast_and_pack(ref, SAMPLER, c) { c.minify_nearest = c.magnify_nearest = !l; c.round_to_nearest_even = l; }
       g77_sampler(s, G77_WRAP_CLAMP, l, 1); same("sampler", s, ref, 32); }
     for (int o = 0; o < 2; o++) { NEW(b, 4);
       pan_cast_and_pack(ref, BLEND, c) { c.load_destination = !o; c.round_to_fb_precision = true; c.equation.color_mask = 15;
@@ -183,6 +183,35 @@ static void fields(void) {
       struct mali_framebuffer_pointer_packed p;
       pan_pack(&p, FRAMEBUFFER_POINTER, c) { c.render_target_count = 1; c.zs_crc_extension_present = v != 0; }
       same("framebuffer pointer with depth", &tag, &p, 4); }
+    for (int v = 0; v < 2; v++) { NEW(f, 80); /* 4 samples: each stored, or their average */
+      const struct g77_depth_target z = {.depth = 0x51000000, .stencil = 0x52000000, .depth_stride = 1536, .stencil_stride = 384, .depth_surface = 1536 * 200, .stencil_surface = 384 * 200};
+      const struct g77_target t[2] = {{.base = 0x7e7a0000, .row_stride = 1536, .surface_stride = v ? 0 : 1536 * 200, .internal = G77_INTERNAL_RGBA8, .writeback = G77_COLOR_RGBA8, .swizzle = G77_SWIZZLE_RGBA, .tile_bytes_per_pixel = 4, .all_tiles = v},
+        {.base = 0x7f000000, .row_stride = 3072, .surface_stride = v ? 0 : 3072 * 200, .internal = G77_INTERNAL_RGBA16F, .writeback = G77_COLOR_RGBA16F, .swizzle = G77_SWIZZLE_RGBA, .tile_bytes_per_pixel = 8}};
+      const struct g77_framebuffer g = {.width = 375, .height = 200, .x1 = 374, .y1 = 199, .samples4 = 1, .sample_table = 0x8000040, .depth = &z, .target_count = 2, .targets = t};
+      pan_cast_and_pack(ref, FRAMEBUFFER_PARAMETERS, c) { c.width = 375; c.height = 200; c.bound_max_x = 374; c.bound_max_y = 199; c.sample_count = 4; c.sample_pattern = MALI_SAMPLE_PATTERN_ROTATED_4X_GRID; c.sample_locations = 0x8000040;
+        c.tie_break_rule = MALI_TIE_BREAK_RULE_MINUS_180_IN_0_OUT; c.effective_tile_size = 64; c.first_provoking_vertex = true; c.point_sprite_coord_origin_max_y = false; c.render_target_count = 2; c.color_buffer_allocation = 3072; c.z_internal_format = MALI_Z_INTERNAL_FORMAT_D32;
+        c.z_write_enable = c.s_write_enable = c.has_zs_crc_extension = true; }
+      struct mali_zs_target_packed zp; struct mali_s_target_packed sp;
+      pan_pack(&zp, ZS_TARGET, c) { c.write_format = MALI_ZS_FORMAT_D32; c.block_format = MALI_BLOCK_FORMAT_LINEAR; c.msaa = MALI_MSAA_LAYERED; c.base = z.depth; c.row_stride = 1536; c.surface_stride = z.depth_surface; }
+      pan_pack(&sp, S_TARGET, c) { c.write_format = MALI_S_FORMAT_S8; c.block_format = MALI_BLOCK_FORMAT_LINEAR; c.msaa = MALI_MSAA_LAYERED; c.base = z.stencil; c.row_stride = 384; c.surface_stride = z.stencil_surface; }
+      for (int i = 0; i < 16; i++) ref[32 + i] = ((uint32_t *)&zp)[i] | ((uint32_t *)&sp)[i];
+      for (int k = 0; k < 2; k++) pan_cast_and_pack(ref + 48 + 16 * k, RGB_RENDER_TARGET, c) { c.write_enable = true; c.clean_tile_write_enable = v && !k; c.internal_buffer_offset = k ? 64 * 16 : 0;
+        c.internal_format = k ? G77_INTERNAL_RGBA16F : G77_INTERNAL_RGBA8; c.writeback_format = k ? G77_COLOR_RGBA16F : G77_COLOR_RGBA8; c.writeback_block_format = MALI_BLOCK_FORMAT_LINEAR; c.swizzle = G77_SWIZZLE_RGBA;
+        c.writeback_msaa = v ? MALI_MSAA_AVERAGE : MALI_MSAA_LAYERED; c.writeback_buffer.base = t[k].base; c.writeback_buffer.row_stride = t[k].row_stride; c.writeback_buffer.surface_stride = t[k].surface_stride; }
+      g77_framebuffer(f, &g); same("framebuffer with 4 samples", f, ref, 320); }
+    { NEW(t, 48); pan_cast_and_pack(ref, TILER_CONTEXT, c) { c.hierarchy_mask = 0x28; c.sample_pattern = MALI_SAMPLE_PATTERN_ROTATED_4X_GRID; c.fb_width = 750; c.fb_height = 1334; c.heap = 0x20000040; c.first_provoking_vertex = true; }
+      g77_tiler(t, 750, 1334, 0x28, 0x20000040, 1); same("tiler context with 4 samples", t, ref, 192); }
+    { NEW(t, 8); pan_cast_and_pack(ref, TEXTURE, c) { c.dimension = MALI_TEXTURE_DIMENSION_2D; c.format = G77_FORMAT_RGBA8; c.width = 512; c.height = 256; c.swizzle = G77_SWIZZLE_RGBA; c.array_size = 4; c.surfaces = 0x42000020; }
+      g77_texture_2d(t, 512, 256, G77_FORMAT_RGBA8, 0x42000020); g77_texture_layers(t, 4); same("texture of 4 layers", t, ref, 32); }
+    { NEW(j, 96); /* what 4 samples change in a draw */
+      const struct g77_draw plain = {.mode = G77_TRIANGLES, .vertices = 3, .instances = 1, .position = env, .fragment = env};
+      struct g77_draw d = plain; d.samples4 = d.per_sample = d.alpha_to_coverage = 1;
+      g77_malloc_vertex(ref, &plain); g77_malloc_vertex(j, &d);
+      struct mali_dcd_flags_0_packed now;
+      pan_pack(&now, DCD_FLAGS_0, c) { c.allow_forward_pixel_to_be_killed = true; c.multisample_enable = c.evaluate_per_sample = c.alpha_to_coverage = c.shader_modifies_coverage = true; }
+      memcpy(ref + 32, &now, 4); same("draw with 4 samples", j, ref, 384);
+      const uint16_t places[8] = {96, 32, 224, 96, 32, 160, 160, 224}; uint32_t table[64] = {0};
+      g77_sample_table(table, 1); same("places of 4 samples", table, places, 16); }
     { NEW(d, 32);
       pan_cast_and_pack(ref, DRAW, c) { c.flags_0.zs_update_operation = c.flags_0.pixel_kill_operation = MALI_PIXEL_KILL_FORCE_EARLY;
         c.flags_0.allow_forward_pixel_to_kill = c.flags_0.allow_forward_pixel_to_be_killed = c.flags_0.clean_fragment_write = true;
@@ -210,7 +239,7 @@ static void decode(void) {
     const struct g77_framebuffer f = {.width = 750, .height = 1334, .x1 = 749, .y1 = 1333, .sample_table = VA + 2048, .target_count = 1,
         .targets = &(struct g77_target){.base = 0x7e7a0000, .row_stride = 3008, .internal = G77_INTERNAL_RGBA8, .writeback = G77_COLOR_RGBA8,
                    .swizzle = G77_SWIZZLE_BGRA, .tile_bytes_per_pixel = 4, .clear = 1, .clear_color = {0xff8040ff, 0xff8040ff, 0xff8040ff, 0xff8040ff}}};
-    g77_sample_table(AT(2048));
+    g77_sample_table(AT(2048), 0);
     const uint64_t tag = g77_framebuffer(AT(1024), &f);
     g77_job_header(AT(512), G77_JOB_FRAGMENT, 1, 0, 0, 0, 0);
     g77_fragment(AT(512), 0, 0, 749, 1333, (VA + 1024) | tag);
