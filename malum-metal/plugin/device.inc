@@ -24,13 +24,18 @@ static BOOL rv_claims_apple_families(void) {
     return rv_is_sim_metal_host();
 }
 /* The code calling -supportsFamily: is WebKit's WebGL: the check in WebCore whether WebGL can run at all, or
- * ANGLE, which runs it. 'ra' is the method's return address (both call it, neither jumps to it). */
+ * ANGLE, which runs it; or a browser that draws all of its pages through its own copy of ANGLE or Dawn. 'ra' is the method's return address (both call it, neither jumps to it). */
 static BOOL rv_caller_is_webgl(const void *ra) {
     MalumDlInfo di;
     if (!ra || !dladdr(ra, &di) || !di.dli_fname) return NO;
     const char *name = strrchr(di.dli_fname, '/');
     name = name ? name + 1 : di.dli_fname;
-    return strcmp(name, "WebCore") == 0 || strcmp(name, "libANGLE-shared.dylib") == 0;
+    static const char *const kNames[] = {"WebCore", "libANGLE-shared.dylib", "libGLESv2.dylib" /* Firefox, and others */,
+                                         "Google Chrome Framework", "Chromium Framework", "Microsoft Edge Framework",
+                                         "Brave Browser Framework", "Electron Framework"};
+    for (unsigned i = 0; i < sizeof(kNames) / sizeof(kNames[0]); i++)
+        if (strcmp(name, kNames[i]) == 0) return YES;
+    return NO;
 }
 static void rv_sim_host_note(void) {
     static int sLogged = 0;
@@ -438,13 +443,11 @@ static void rv_fill_limits(id device) {
      * here and ends the command buffer with an error: more than four colour attachments.
      * Everybody else, CoreGraphics and QuartzCore in the same process included, keeps
      * the answer of this device. "webglfam" in malum_off: no WebGL, as before. */
-#ifdef MALUM_G77_METAL
-    return NO; /* WebGL needs depth, stencil and 4x targets: mfv9_job.c has none of them yet */
-#endif
-    if (family == 2002 && rv_caller_is_webgl(__builtin_return_address(0)) && !rv_off("webglfam")) {
+    /* ANGLE wants Mac1 besides Mac2 for OpenGL ES 3. */
+    if ((family == 2001 || family == 2002) && rv_caller_is_webgl(__builtin_return_address(0)) && !rv_off("webglfam")) {
         static int sLogged = 0;
         if (!__atomic_exchange_n(&sLogged, 1, __ATOMIC_RELAXED))
-            malum_public_log("V3D: Mac2 reported to WebKit's WebGL");
+            malum_public_log("V3D: Mac2 reported to the browser's OpenGL ES");
         return YES;
     }
     return NO;
