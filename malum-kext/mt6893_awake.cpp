@@ -1,6 +1,6 @@
-/* None of this target's drivers has a way back from a sleep: the fan, the watchdog and storage would each need one.
- * The display alone may sleep. With a battery macOS sleeps by itself after a minute, and the setting against it is on the disk. So the kernel holds two
- * of its own power assertions. A shutdown and a restart are not a sleep and still work. */
+/* None of this target's drivers has a way back from a sleep: the fan, the watchdog and storage would each need one. With a
+ * battery macOS sleeps by itself after a minute, and the setting against it is on the disk. So the kernel holds two of its own
+ * power assertions. The display alone may sleep. A shutdown and a restart are not a sleep and still work. */
 
 #include <stdint.h>
 
