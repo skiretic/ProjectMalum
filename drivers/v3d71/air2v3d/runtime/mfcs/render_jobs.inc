@@ -61,6 +61,16 @@ static void rp_unpin_locked(struct mfrp_pass *ps) { /* the pass is over, or was 
     ps->pins = NULL, ps->npins = ps->cap_pins = 0;
 }
 
+/* Finished passes for the next ones. One takes 35 KB, which malloc gives back to the system and fetches again. */
+#define RP_MAX_SPARE 10
+static struct mfrp_pass *spare_pass[RP_MAX_SPARE];
+static unsigned spare_count;
+static struct mfrp_pass *rp_pass_new_locked(void) {
+    if (!spare_count) return calloc(1, sizeof(struct mfrp_pass));
+    struct mfrp_pass *ps = spare_pass[--spare_count];
+    memset(ps, 0, sizeof(*ps));
+    return ps;
+}
 static void rp_pass_free_locked(struct mfrp_pass *ps) {
     /* A pass that fails or is dropped after queueing a copy: the shadow goes
      * back to the pool, or is sampled by an unqueued compute job, only once
@@ -81,7 +91,10 @@ static void rp_pass_free_locked(struct mfrp_pass *ps) {
     rp_unpin_locked(ps);
     free(ps->counters);
     free(ps->counts);
-    free(ps);
+    if (spare_count < RP_MAX_SPARE)
+        spare_pass[spare_count++] = ps;
+    else
+        free(ps);
 }
 
 /* Damage brackets the actual GPU write, including a queued job's lifetime.
@@ -862,7 +875,7 @@ static void cs_wait_uses_locked(const struct mfcs_pipeline *p, const struct mfcs
 
 static struct mfrp_pass *cs_pass_new_locked(uint32_t unif_bytes, struct mf_bo **scratch,
                                             struct mf_bo **unif) {
-    struct mfrp_pass *ps = calloc(1, sizeof(*ps));
+    struct mfrp_pass *ps = rp_pass_new_locked();
     if (!ps) return NULL;
     ps->compute = true;
     struct mf_bo *mem[2];
@@ -1150,18 +1163,20 @@ struct mfrp_pass *mfrp_pass_begin(const struct mfrp_pass_desc *d, char *err, siz
                  layers, MF_MAX_LAYERS);
         return NULL;
     }
-    struct mfrp_pass *ps = calloc(1, sizeof(*ps));
-    if (!ps) {
-        snprintf(err, err_size, "out of memory");
-        return NULL;
-    }
-    ps->samples = samples;
-    ps->layers = layers;
     struct mf_rt_target rts[MFRP_MAX_RTS];
     memset(rts, 0, sizeof(rts));
     uint32_t nrt = 0;
     pthread_mutex_lock(&g_lock);
-    if (in_flight_count == RP_MAX_POOLS - 1) {
+    struct mfrp_pass *ps = rp_pass_new_locked();
+    if (!ps) {
+        snprintf(err, err_size, "out of memory");
+        pthread_mutex_unlock(&g_lock);
+        return NULL;
+    }
+    ps->samples = samples;
+    ps->layers = layers;
+    /* An application keeps its number of pools; with more depth the submission makes room (rp_room_locked). */
+    if (in_flight_count == RP_MAX_POOLS - 1 && __atomic_load_n(&g_rp_depth, __ATOMIC_RELAXED) < RP_MAX_POOLS) {
         MF_WAIT_SCOPE(MF_WAIT_RP_POOL);
         rp_retire_locked();
     }
