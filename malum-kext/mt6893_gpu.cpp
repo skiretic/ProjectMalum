@@ -496,16 +496,17 @@ bool clean_gpu_caches() noexcept {
 /* The bootloader and the next system find the GPU as they know it. Only once nothing else changes the clock any more. */
 void clock_to_start() noexcept {
     const uint32_t step = clock_step();
-    if (step == 0u || g->clock_fault != Fault::None) return; /* after a fault it is at 350 MHz already */
-    Fault f = Fault::None;
-    if (!g->io.simulated) {
+    Fault f = g->clock_fault; /* then it is at 350 MHz already */
+    if (step != 0u && f == Fault::None && !g->io.simulated) {
         const auto locked = [](auto change) { return g->env.locked(change); };
         Power<SocBus> power(g->soc);
         f = power.to_step(step, 0u, locked);
         if (f != Fault::None) (void)power.fall_back(locked);
     }
     __atomic_store_n(&g->step, 0u, __ATOMIC_RELEASE);
-    klog("[MT6893-GPU] clock: %u kHz to %u kHz for the end: %s\n", kSteps[step].khz, kSteps[0].khz, f == Fault::None ? "ok" : name(f));
+    const ClockReading c = read_clock();
+    klog("[MT6893-GPU] clock at the end: from %u kHz to PLL %u kHz, GPU supply %u uV, SRAM %u uV: %s\n", kSteps[step].khz, c.pll_khz, c.gpu_uv,
+         c.sram_uv, f == Fault::None ? "ok" : name(f));
 }
 
 /* For the halt: the GPU writes to memory by itself. */
