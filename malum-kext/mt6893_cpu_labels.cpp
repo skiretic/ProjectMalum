@@ -3,7 +3,7 @@
  *
  * Not in the device tree that the kernel starts with: this kernel puts every core into one cluster, and with two kinds in it
  * the cluster has none, which makes hw.perflevel wrong. The kernel has read the tree long before this runs, so nothing here
- * changes how it schedules: it still treats all cores alike, and hw.nperflevels stays 1. */
+ * changes how it schedules, and hw.nperflevels stays 1. Big cores first is mt6893_sched_big.cpp's. */
 
 #include "mt6893_cpu_labels.hpp"
 

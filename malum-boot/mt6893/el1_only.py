@@ -15,6 +15,7 @@ kernel itself:
   - Where boot_args describe the landscape picture in RAM, screen.c copies it to the panel.
   - The kernel's memory may have holes, where the firmware lives (ram.h, ram.c).
   - The thread switch restarts the hardware watchdog, until the run limit that loader.c set.
+  - The scheduler can tell big cores from small ones, once the driver says which they are (sched_big.h).
 """
 from __future__ import annotations
 
@@ -45,6 +46,32 @@ SMP_SYMBOLS = {"low_reset_vector": 0xFFFFFE0009F08000, "reset_handler_data": 0xF
 # The end of the data region that --trace uses for its ring: a counter for each core, 64 bytes apart, and one address.
 CORE_DATA_VA, CORE_DATA_SIZE = 0xFFFFFE000AD91E00, 0x200
 SMP_SYMBOLS |= {"core_switches": CORE_DATA_VA, "g_cores_va": CORE_DATA_VA + 0x1F8}
+# For sched_big.c: the driver's word, a count, and a mark that says that this kernel has the code.
+SCHED_WORD_VA, SCHED_MOVES_VA, SCHED_MARK_VA, SCHED_MARK = CORE_DATA_VA + 0x1E0, CORE_DATA_VA + 0x1E8, CORE_DATA_VA + 0x1F0, 0x6769426465686353
+SCHED_SYMBOLS = {"sched_big_word": SCHED_WORD_VA, "sched_big_moves": SCHED_MOVES_VA,
+                 "choose_processor_back": 0xFFFFFE0009F99090, "processor_csw_check": 0xFFFFFE0009F90164}
+SCHED_SITES = (  # site, its instruction, link, stub
+    (0xFFFFFE0009F9908C, 0xD503237F, False, "sched_choose"),  # choose_processor: pacibsp
+    (0xFFFFFE0009F93B80, 0x97FFF179, True, "sched_check"),  # csw_check_locked: bl sched_clutch_processor_csw_check
+    (0xFFFFFE0009F94FB0, 0xB90057E9, True, "sched_select"),  # thread_select: str w9, [sp, #84]
+)
+SCHED_EXPECTED = (  # instructions that show the offsets of sched_big.h and what the registers hold
+    (0xFFFFFE0009F991EC, 0xF9402408),  # choose_processor: ldr x8, [x0, #72], idle cores
+    (0xFFFFFE0009F991F0, 0xF9403809),  # ldr x9, [x0, #112], recommended ones
+    (0xFFFFFE0009F991F8, 0xF95E5408),  # ldr x8, [x0, #15528]
+    (0xFFFFFE0009F99170, 0xF95E580B),  # ldr x11, [x0, #15536]
+    (0xFFFFFE0009F990B0, 0xF9401028),  # ldr x8, [x1, #32], a processor's set
+    (0xFFFFFE0009F99120, 0xB9406429),  # ldr w9, [x1, #100], its number
+    (0xFFFFFE0009F9911C, 0x79C3C84A),  # ldrsh w10, [x2, #484], sched_pri
+    (0xFFFFFE0009F92D70, 0xF9413A74),  # thread_setrun: ldr x20, [x19, #624], bound_processor
+    (0xFFFFFE0009F93B74, 0xAA0003F4),  # csw_check_locked: mov x20, x0, the thread
+    (0xFFFFFE0009F93B7C, 0xAA0103E0),  # mov x0, x1, the processor
+    (0xFFFFFE0009F94EE4, 0xF9002FE2),  # thread_select: str x2, [sp, #88], the reason's address
+    (0xFFFFFE0009F94EE8, 0xAA0103F4),  # mov x20, x1, the processor
+    (0xFFFFFE0009F94EEC, 0xAA0003F9),  # mov x25, x0, the thread
+    (0xFFFFFE0009F94FB4, 0xB90067E8),  # str w8, [sp, #100]
+    (0xFFFFFE0009F94FB8, 0x7200011F),  # tst w8, #1
+)
 ML_IO_MAP_VA, PANIC_VA = 0xFFFFFE000A0E6298, 0xFFFFFE000A87D194
 SWITCH_VA = 0xFFFFFE000A0EA784  # machine_switch_context
 # cons_ops[] at 0xfffffe00078b0400 has serial_putc_options, one branch to its body, and vcputc_options.
@@ -152,10 +179,10 @@ def build_cave(clean_rest: int = CACHE_VA, symbols: dict[str, int] | None = None
                         f"-Wl,--defsym=vcputc_options={VCPUTC_VA:#x}", "-Wl,-e,el1_hvc",
                         f"-Wl,--defsym=proc_selfpid={PROC_SELFPID_VA:#x}",
                         f"-Wl,--defsym=proc_selfname={PROC_SELFNAME_VA:#x}",
-                        *[f"-Wl,--defsym={k}={v:#x}" for k, v in (SMP_SYMBOLS | SCREEN_SYMBOLS | RAM_SYMBOLS
+                        *[f"-Wl,--defsym={k}={v:#x}" for k, v in (SMP_SYMBOLS | SCREEN_SYMBOLS | RAM_SYMBOLS | SCHED_SYMBOLS
                                                                  | {"a76_clean_rest": clean_rest}).items()],
                         f"-Wa,--defsym,TRACE_WRAP={int(wrap)}",
-                        *[str(HERE / name) for name in ("cave.S", "message.c", "secondary.c", "screen.c", "rotate.c", "ram.c")],
+                        *[str(HERE / name) for name in ("cave.S", "message.c", "secondary.c", "screen.c", "rotate.c", "ram.c", "sched_big.c")],
                         *([str(HERE / "trace.S")] if symbols else []),
                         *[f"-Wl,--defsym={k}={v:#x}" for k, v in (symbols or {}).items()], "-o", str(elf)], check=True)
         sections = subprocess.run([prefix + "readelf", "-SW", str(elf)], check=True, capture_output=True, text=True).stdout
@@ -276,6 +303,12 @@ def patch(kc: bytearray, trace: bool = False, trace_calls: Sequence[tuple[int, i
     if struct.unpack_from("<I", kc, off(va))[0] != expected:
         raise RuntimeError(f"unexpected instruction in the kernel's start at {va:#x}")
     struct.pack_into("<I", kc, off(va), new)
+    for va, expected in (*SCHED_EXPECTED, *(site[:2] for site in SCHED_SITES)):
+        if struct.unpack_from("<I", kc, off(va))[0] != expected:
+            raise RuntimeError(f"unexpected instruction in the scheduler at {va:#x}")
+    for va, _expected, link, stub in SCHED_SITES:
+        struct.pack_into("<I", kc, off(va), (enc_bl if link else enc_b)(va, syms[stub]))
+    struct.pack_into("<Q", kc, off(SCHED_MARK_VA), SCHED_MARK)
     if trace:
         for va, _expected, stub, _back in TRACE_SITES:
             struct.pack_into("<I", kc, off(va), enc_b(va, syms[stub]))

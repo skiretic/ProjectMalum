@@ -10,6 +10,7 @@
 #include "mt6893_clock.hpp"
 #include "mt6893_cpu_labels.hpp"
 #include "mt6893_safety.hpp"
+#include "mt6893_sched_big.hpp"
 #include "vma2_kpi.hpp"
 
 namespace malum::mt6893_gpu {
@@ -293,6 +294,15 @@ void finish(State &s) noexcept {
     mem_zero(&b, sizeof(b));
 }
 
+void print_moves(const char *tag) noexcept {
+    uint64_t moves = 0u;
+    uint32_t pauses = 0u;
+    bool paused = false;
+    if (mt6893_sched_big::counts(moves, pauses, paused))
+        klog("%s since the start: %llu moves from a small core to an idle big one, %u pauses because of heat%s\n", tag,
+             static_cast<unsigned long long>(moves), pauses, paused ? ", now too" : "");
+}
+
 void observe(void *arg) {
     auto &s = *static_cast<State *>(arg);
     Report ignored = {};
@@ -318,6 +328,7 @@ void observe(void *arg) {
         Text places;
         write(s.places, places);
         klog("[MALUM-LOAD] %s\n", places.get());
+        print_moves("[MALUM-LOAD]");
         s.all_places.add(s.places);
         mem_zero(&s.places, sizeof(s.places));
         finish(s);
@@ -363,6 +374,7 @@ void print_kept() noexcept {
         Text places;
         write(s->all_places, places);
         klog("[H] %% of a core, all of the run: %s\n", places.get());
+        print_moves("[H]");
     }
     for (uint32_t i = 0u; s && i < s->history.used && i < kHistory; ++i) {
         Text line;
