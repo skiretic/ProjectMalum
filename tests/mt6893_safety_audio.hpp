@@ -161,6 +161,28 @@ static void audio_driver() {
         malum_mt6893_halt_restart(7u); /* and a panic still ends it */
         CHECK(model::reg(model::kAfe + 0x10Cu) == 0u);
     }
+    /* The speakers' own limits hold whatever that argument says: also in their first test, and while they really play. */
+    for (const char *args :
+         {"malum_audio_jack=1 malum_audio_loud=1 malum_audio_test=8 malum_audio_cap=8000",
+          "malum_audio_jack=1 malum_audio_test=8 malum_audio_cap=8000", "malum_audio_loud=1"}) {
+        fresh(args);
+        CHECK(hw::open() && !hw::loud() && hw::start(kOut, kPhys, kRing));
+        CHECK(model::g_chip[left] == 7u && model::g_chip[right] == 7u);
+        uint32_t most = 0u;
+        for (int i = 0; i < 100; ++i) {
+            kpi_IOSleep(10u);
+            CHECK(hw::tick(kOut));
+            most = std::max(most, model::reg(model::kAfe + 0x10Cu) >> 16);
+        }
+        CHECK(most == 8000u && model::g_pmic[0x260Cu] == (18u << 7 | 18u));
+        CHECK(!mt6893_pmic::Session(10u).update(0x260Cu, 0x0F9Fu, 17u << 7 | 17u));
+        model::g_jack.plug(true); /* the plug switches them off */
+        for (int i = 0; i < 100; ++i) {
+            kpi_IOSleep(10u);
+            CHECK(hw::tick(kOut));
+        }
+        CHECK(off());
+    }
     /* The bus is held by somebody for good: no waiting for ever, no sound. */
     fresh();
     CHECK(hw::open());
