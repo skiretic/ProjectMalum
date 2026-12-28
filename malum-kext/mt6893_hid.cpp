@@ -147,6 +147,7 @@ bool publish(Device &d, IOService *provider) noexcept {
     kpi_IORegistryEntry_setName(service, kHidClass, nullptr);
     kpi_IORegistryEntry_setPropStr(service, "IOClass", kHidClass);
     kpi_IORegistryEntry_setPropStr(service, "HIDDefaultBehavior", ""); /* events go to the window server */
+    if (d.location != 0u) kpi_IORegistryEntry_setPropU64(service, "LocationID", d.location, 32u);
     provider = registry::provider_for(provider, "input device");
     if (!provider || !kpi_IOService_attach(service, provider)) return false;
     if (!kpi_IOHIDDevice_start(object, provider)) {

@@ -3,10 +3,13 @@
  *
  * macOS makes scrolling with momentum, pinching, turning and swipes itself, from the finger frames of a trackpad. Its
  * trackpad driver takes any HID device of the right usage and transport, asks it for the few reports of property() and
- * hands the frames to the window server. The frame is one of the simplest that it reads, number 0x28:
- *   byte 0: 0x28; 1: button (0), time in ms (7:2); 2 and 3: time
- *   then 9 bytes a finger: x and y, 13 bits each, signed, 0.02 mm, y up and 50 mm less; the long and the short axis of the
- *   contact; its strength (5:0); angle (7:2), and between them the finger's place in the frame, 4 bits; stage (7:4), finger
+ * hands the frames to the window server's plug-in for touch, which makes the gestures. The kernel passes more kinds of
+ * frames on than that plug-in reads, and it drops the others without a word: 0x28 is one of those. Number 0x31 is the
+ * simplest that it reads:
+ *   byte 0: 0x31; 1: button (0), time in ms (7:3); 2 and 3: time
+ *   then 9 bytes a finger: x and y, 13 bits each, signed, 0.02 mm, y up and 50 mm less; in the rest of byte 3 which finger
+ *   of the hand (4:2) and the stage (7:5); the long and the short axis of the contact; its strength; its force; the
+ *   finger's place in the frames (3:0) and its angle (7:5)
  *
  * One finger stays with the mouse of mt6893_touch_proto.hpp. Hand decides which of the two devices gets the touch. */
 
@@ -14,7 +17,7 @@
 
 namespace malum::mt6893_touch {
 
-inline constexpr uint8_t kTrackpadFrameReport = 0x28u;
+inline constexpr uint8_t kTrackpadFrameReport = 0x31u;
 inline constexpr uint32_t kFrameHead = 4u, kFingerBytes = 9u,
                           kTrackpadFrameBytes = kFrameHead + kMaxFingers * kFingerBytes;
 
@@ -109,21 +112,22 @@ enum Stage : uint8_t { kFree = 0u, kLands = 3u, kTouches = 4u, kLeaves = 5u, kGo
 inline constexpr void put_finger(uint8_t *out, uint32_t slot, Stage stage, Vector panel,
                                  uint32_t quarters) noexcept {
     constexpr uint8_t kLong = 110u, kShort = 100u; /* a fingertip of about 8 by 7 mm */
-    constexpr uint8_t kStrength = 8u, kUpright = 32u;
+    constexpr uint8_t kStrength = 20u, kUpright = 4u;
     const Vector size = picture_size(quarters), p = place(panel, quarters);
     const uint32_t x = static_cast<uint32_t>(to_length(2 * p.x - (size.x - 1)) / 4);
     const uint32_t y = static_cast<uint32_t>((to_length(size.y - 1 - p.y) - 5000) / 2);
     const bool down = stage == kLands || stage == kTouches;
-    const uint32_t number = slot + 1u;
+    /* The index finger first and the thumb last: a thumb is left out of gestures. */
+    const uint32_t finger = slot + 1u == kMaxFingers ? 1u : slot + 2u;
     out[0] = static_cast<uint8_t>(x);
     out[1] = static_cast<uint8_t>((x >> 8 & 0x1Fu) | y << 5);
     out[2] = static_cast<uint8_t>(y >> 3);
-    out[3] = static_cast<uint8_t>(y >> 11 & 3u);
+    out[3] = static_cast<uint8_t>((y >> 11 & 3u) | finger << 2 | static_cast<uint32_t>(stage) << 5);
     out[4] = down ? kLong : 0u;
     out[5] = down ? kShort : 0u;
-    out[6] = static_cast<uint8_t>((down ? kStrength : 0u) | number << 6);
-    out[7] = static_cast<uint8_t>((number >> 2 & 3u) | kUpright << 2);
-    out[8] = static_cast<uint8_t>(stage << 4 | number);
+    out[6] = down ? kStrength : 0u;
+    out[7] = 0u; /* the panel measures no force */
+    out[8] = static_cast<uint8_t>((slot + 1u) | kUpright << 5);
 }
 
 /* The fingers of one gesture, each in the same place of the frames from its landing to its leaving. */
@@ -150,9 +154,9 @@ class Contacts {
             if (!holds(touches.finger[i].finger)) land(touches.finger[i]);
         TrackpadFrame f = {kFrameHead, {}};
         f.data[0] = kTrackpadFrameReport;
-        f.data[1] = static_cast<uint8_t>(now_ms << 2);
-        f.data[2] = static_cast<uint8_t>(now_ms >> 6);
-        f.data[3] = static_cast<uint8_t>(now_ms >> 14);
+        f.data[1] = static_cast<uint8_t>(now_ms << 3);
+        f.data[2] = static_cast<uint8_t>(now_ms >> 5);
+        f.data[3] = static_cast<uint8_t>(now_ms >> 13);
         for (uint32_t i = 0u; i < kMaxFingers; ++i) {
             const Contact &c = contacts_[i];
             if (c.stage == kFree) continue;

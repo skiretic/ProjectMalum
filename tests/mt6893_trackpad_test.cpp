@@ -25,13 +25,13 @@ static int signed13(int v) {
     return (v & 0x1FFF) - ((v & 0x1000) << 1);
 }
 static std::vector<Seen> fingers(const TrackpadFrame &f) {
-    CHECK(f.bytes >= kFrameHead && (f.bytes - kFrameHead) % kFingerBytes == 0u && f.data[0] == 0x28u);
+    CHECK(f.bytes >= kFrameHead && (f.bytes - kFrameHead) % kFingerBytes == 0u && f.data[0] == 0x31u);
     std::vector<Seen> out;
     for (uint32_t at = kFrameHead; at < f.bytes; at += kFingerBytes) {
         const uint8_t *p = f.data + at;
         out.push_back({2 * signed13(p[0] | p[1] << 8),
-                       2 * signed13(p[1] >> 5 | p[2] << 3 | p[3] << 11) + 5000, p[8] & 15,
-                       p[6] >> 6 | (p[7] & 3) << 2, p[8] >> 4});
+                       2 * signed13(p[1] >> 5 | p[2] << 3 | p[3] << 11) + 5000, p[3] >> 2 & 7, p[8] & 15,
+                       p[3] >> 5});
     }
     return out;
 }
@@ -42,14 +42,14 @@ static void test_places() {
         CHECK(s.width == (q % 2u ? 5850 : 10405) && s.height == (q % 2u ? 10405 : 5850));
         for (const Vector v :
              {Vector{0, 0}, Vector{749, 0}, Vector{0, 1333}, Vector{749, 1333}, Vector{375, 667}}) {
-            TrackpadFrame f = {kFrameHead + kFingerBytes, {0x28u}};
+            TrackpadFrame f = {kFrameHead + kFingerBytes, {0x31u}};
             put_finger(f.data + kFrameHead, 0u, kTouches, v, q);
             const Vector p = place(v, q);
             const Seen a = fingers(f)[0];
             /* from the middle and the lower edge, to 0.1 mm */
             CHECK(std::abs(a.x - (p.x * s.width / picture_size(q).x - s.width / 2)) < 10);
             CHECK(std::abs(a.y - (s.height - p.y * s.height / picture_size(q).y)) < 14);
-            CHECK(a.number == 1 && a.slot == 1 && a.stage == kTouches);
+            CHECK(a.number == 2 && a.slot == 1 && a.stage == kTouches);
         }
     }
 }
@@ -91,7 +91,7 @@ static Play play(const std::function<Touches(uint32_t)> &touches, uint32_t ms, b
         if (f.bytes == 0u) continue;
         CHECK((r.bits & (kPressed | kSecondary)) == 0u); /* never both at once */
         if (out.pad.empty()) out.mouse_before_pad = out.mouse.size();
-        const uint32_t time = f.data[1] >> 2 | f.data[2] << 6 | f.data[3] << 14;
+        const uint32_t time = f.data[1] >> 3 | f.data[2] << 5 | f.data[3] << 13;
         CHECK(time == now && (out.pad.empty() || (time > last_time && time - last_time <= 24u)));
         last_time = time;
         out.pad.push_back(fingers(f));

@@ -457,6 +457,7 @@ bool publish_trackpad() noexcept {
         mt6893_hid::device("Retroid Pocket Trackpad", kTrackpadDescriptor, kTrackpadFrameBytes, 0x01u, 0x02u);
     g_trackpad.transport = "FIFO";
     g_trackpad.feature = trackpad_property;
+    g_trackpad.location = 1u; /* becomes the trackpad's number, and macOS leaves number 0 out of its list */
     return mt6893_hid::publish(g_trackpad, g_provider);
 }
 
