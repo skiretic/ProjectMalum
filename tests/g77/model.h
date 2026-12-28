@@ -76,6 +76,9 @@ struct Model : Io {
         l.on = false;
         s[n] = S{.active = true, .pending = s[n].pending, .head = l.head, .config = l.config, .status = 8};
     }
+    // How jobs were started: next to another one, or without a flush of their whole address space since the last start
+    unsigned together = 0, unflushed = 0;
+    u32 flushed = 0;
     bool late_report = false; // a stopped job faults once more just before it ends
     bool first_job_lost = true, reset_fails = false, slow_start = false;
     explicit Model(Memory &memory) : m(memory) {}
@@ -132,6 +135,12 @@ struct Model : Io {
         if (reg >= 0x1800 && reg < 0x1800 + Slots * 0x80) {
             const unsigned n = (reg - 0x1800) / 0x80, o = (reg - 0x1800) % 0x80;
             if (o >= 0x40 && o != 0x60) CHECK(!s[n].pending, "next registers written while a job waits in them");
+            if (o == 0x60 && v == 1) {
+                const u32 bit = 1u << (r[0x1858 + n * 0x80] & 15);
+                for (unsigned i = 0; i < Slots; i++) together += s[i].active || s[i].pending || loading[i].on;
+                unflushed += !(flushed & bit);
+                flushed = 0;
+            }
             if (o == 0x60) { CHECK(r[0x140] == 0x660067 && r[0x150] == 1 && r[0x160] == 1); s[n].pending = v == 1; if (v == 1 && !s[n].active && !loading[n].on && !(slow_start && rand() % 2)) step(n); return; }
             if (o == 0x20) {
                 CHECK(v == 5 || v == 7);
@@ -159,6 +168,7 @@ struct Model : Io {
             } else if (v == 5 || v == 4) {
                 const u64 lock = r[b + 0x10] | (u64)r[b + 0x14] << 32;
                 const unsigned width = (lock & 63) + 1;
+                if (v == 5 && width == 48) flushed |= 1u << a;
                 translations_dropped();
                 for (auto i = tlb.begin(); i != tlb.end();)
                     i = i->first.first == a && !((i->first.second ^ lock) >> width) ? tlb.erase(i) : std::next(i);

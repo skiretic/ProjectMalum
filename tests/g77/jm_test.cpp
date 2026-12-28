@@ -323,6 +323,33 @@ static void orders() {
         r->gpu.watch(3000, 500000);
         CHECK(r->log.jobs.size() == 2 && r->log.jobs[1].status == Done && r->gpu.ends(Vertex).lost == 1 && !r->gpu.resets());
     }
+    for (u32 order : {u32(FlushAll), u32(Alone), 63u}) { // one job at a time in both slots, each after a flush or not
+        auto r = std::make_unique<Rig>();
+        r->g.gap = order == 63;
+        r->gpu.set_order(order);
+        r->g.together = r->g.unflushed = 0;
+        for (u32 i = 1; i <= 20; i++)
+            r->gpu.submit((Slot)(i / 2 % 2), {.chain = r->job(i % 2, i, G77_JOB_NULL, 0, 0), .as = (uint8_t)(i % 2)});
+        r->run();
+        CHECK(r->log.jobs.size() == 20 && !r->g.together && !r->g.unflushed == (order != Alone));
+        CHECK(r->gpu.flushes().done == (order == Alone ? 0 : 20) && !r->gpu.flushes().given_up);
+        if (order == Alone) continue;
+        // not into another flush, and its end lets the job start
+        r->gpu.flush_start(0, Rig::VA, 4096, false);
+        r->gpu.submit(Vertex, {.chain = r->job(0, 21, G77_JOB_NULL, 0, 0)});
+        CHECK(!r->gpu.active(Vertex) && r->gpu.flushes().done == 20);
+        CHECK(r->gpu.flush_run(1000) == Gpu::Flush::Done && r->gpu.active(Vertex));
+        r->run();
+        // an MMU that does not answer: a reset, then the job. After a few times no more flushes
+        for (u32 i = 1; i <= 5; i++) {
+            r->g.mmu_busy = i <= Gpu::MostGivenUp;
+            r->gpu.submit(Vertex, {.chain = r->job(0, 21 + i, G77_JOB_NULL, 0, 0)});
+            r->gpu.watch(i * 1000, 500000);
+            r->run();
+            CHECK(r->log.jobs.size() == 21 + i && r->log.jobs.back().status == Done && r->gpu.resets() == (i < 3 ? i : 3));
+        }
+        CHECK(r->gpu.flushes().given_up == Gpu::MostGivenUp && !r->gpu.dead());
+    }
     {   // held: what is there ends, nothing new starts, also not after a reset
         auto r = std::make_unique<Rig>();
         const auto null = [&](u32 i) { return r->job(0, i, G77_JOB_NULL, 0, 0); };
@@ -425,7 +452,7 @@ int main() {
     u64 jobs = 0;
     for (unsigned seed = 0; seed < 400; seed++) jobs += random_run(seed, 500);
     CHECK(!too_early);
-    for (u32 order : {u32(OneVertexJob | AskSlot), u32(AskSlot), 15u})
+    for (u32 order : {u32(OneVertexJob | AskSlot), u32(AskSlot), 15u, u32(FlushAll), 63u})
         for (unsigned seed = 0; seed < 300; seed++) jobs += random_run(seed, 300, 1 + seed % 2, order);
     CHECK(!too_early, "%llu jobs", (unsigned long long)too_early);
     for (unsigned seed = 0; seed < 100; seed += 4) (void)random_run(seed, 300, 1 + seed / 4 % 2);
@@ -437,6 +464,6 @@ int main() {
         for (int i = 0; i < 1000; i++) { r->gpu.submit(Vertex, {.chain = r->job(0, 1 + i % 300, G77_JOB_NULL, 0, 0)}); r->run(); }
         printf("register accesses per job, submit to end: %.1f reads, %.1f writes\n", (r->g.reads - a) / 1000.0, (r->g.writes - b) / 1000.0);
     }
-    printf("job manager: %llu jobs in 1300 random runs, %s\n", (unsigned long long)jobs, errors ? "FAILED" : "all as expected");
+    printf("job manager: %llu jobs in 1900 random runs, %s\n", (unsigned long long)jobs, errors ? "FAILED" : "all as expected");
     return errors != 0;
 }
