@@ -406,7 +406,6 @@ bool mf_pipeline_compile_fs_targets_cb(struct mf_device *dev, nir_shader *fs, ui
     const char *no = nrt > MF_MAX_RTS ? "number of targets"
                      : num_vattrs > 16        ? "vertex attributes"
                      : !ms                    ? NULL
-                     : ms->clip_distances     ? "clip distances"
                      : ms->alpha_to_one                          ? "alpha to one"
                      : ms->soft_blend                            ? "blending of 32-bit floats"
                                                                  : NULL;
@@ -429,6 +428,8 @@ bool mf_pipeline_compile_fs_targets_cb(struct mf_device *dev, nir_shader *fs, ui
     }
     out->num_vattrs = num_vattrs;
     memcpy(out->vattr_components, components, num_vattrs);
+    /* No such unit here: the distances come to the pixels like every other output, and those with a negative one go. */
+    if (ms && ms->clip_distances) nir_lower_clip_fs(fs, (1u << ms->clip_distances) - 1, false, true);
     g->source = fs;
     g->targets = nrt;
     g->points = ms && ms->points;

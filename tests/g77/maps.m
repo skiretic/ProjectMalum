@@ -46,8 +46,13 @@ int main(int argc, char **argv) {
         const bool ok = size_only(d);
         if (*argv[1] != '-') our_device = d;
         MKMapSnapshotOptions *o = [MKMapSnapshotOptions new];
-        o.region = MKCoordinateRegionMakeWithDistance(CLLocationCoordinate2DMake(48.8584, 2.2945), 1500, 1500); // the Eiffel Tower
-        o.size = NSMakeSize(512, 512);
+        const double span = getenv("SPAN") ? atof(getenv("SPAN")) : 1500; // metres
+        o.region = MKCoordinateRegionMakeWithDistance(CLLocationCoordinate2DMake(48.8584, 2.2945), span, span); // the Eiffel Tower
+        if (getenv("REAL")) // as the Maps application: with heights
+            o.preferredConfiguration = [[MKStandardMapConfiguration alloc] initWithElevationStyle:MKMapElevationStyleRealistic];
+        if (getenv("SAT")) o.preferredConfiguration = [[MKImageryMapConfiguration alloc] initWithElevationStyle:MKMapElevationStyleRealistic];
+        const double side = getenv("SIDE") ? atof(getenv("SIDE")) : 512;
+        o.size = NSMakeSize(side, side);
         __block int done = 0;
         MKMapSnapshotter *s = [[MKMapSnapshotter alloc] initWithOptions:o];
         [s startWithCompletionHandler:^(MKMapSnapshot *m, NSError *e) {
