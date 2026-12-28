@@ -58,6 +58,10 @@ static enum pipe_format pipe_format(enum mf_format f) {
         return PIPE_FORMAT_R32G32_FLOAT;
     case MF_FORMAT_RGBA32F:
         return PIPE_FORMAT_R32G32B32A32_FLOAT;
+    case MF_FORMAT_ASTC_8X8:
+        return PIPE_FORMAT_ASTC_8x8;
+    case MF_FORMAT_ASTC_8X8_SRGB:
+        return PIPE_FORMAT_ASTC_8x8_SRGB;
     default:
         return PIPE_FORMAT_NONE;
     }
@@ -77,6 +81,7 @@ struct mfv9_format mfv9_format(enum mf_format f) {
     const struct pan_blendable_format *b = GENX(pan_blendable_format_from_pipe_format)(p);
     out.ok = true;
     out.srgb = util_format_is_srgb(p);
+    out.astc8 = f == MF_FORMAT_ASTC_8X8 || f == MF_FORMAT_ASTC_8X8_SRGB;
     out.swizzle = G77_SWIZZLE_RGBA;
     out.cpp = d->block.bits / 8;
     out.texture = GENX(pan_format_from_pipe_format)(p)->hw;
@@ -193,6 +198,8 @@ static void keep(struct mf_device *dev, const struct mfv9_cache_key *k, const st
     mfv9_cache_write(dev, k, e, n);
 }
 
+char mfv9_refusal[160]; /* why the last shader was refused, for the message; two at once may mix their texts */
+
 /* consumes 's' */
 static bool build_for(struct mf_device *dev, nir_shader *s, struct pan_varying_layout *varyings,
                       const struct a2m_options *options, bool points, struct mf_shader *out, FILE *log) {
@@ -219,9 +226,10 @@ static bool build_for(struct mf_device *dev, nir_shader *s, struct pan_varying_l
     const bool cached = restore(dev, &key, &g->p, varyings, &final);
     if (cached)
         ralloc_free(s);
-    else if (!a2m_compile_ex(s, varyings, &o, &g->p, err, sizeof(err)) || g->p.tls_size > MFV9_MAX_STACK ||
-        (g->p.tls_size && g->p.stage == MESA_SHADER_VERTEX)) {
-        if (log) fprintf(log, "mfv9: %s (%u bytes per thread)\n", err[0] ? err : "too much thread storage", g->p.tls_size);
+    else if (!a2m_compile_ex(s, varyings, &o, &g->p, err, sizeof(err)) || g->p.tls_size > MFV9_MAX_STACK) {
+        snprintf(mfv9_refusal, sizeof(mfv9_refusal), "%s (%u bytes per thread)", err[0] ? err : "too much thread storage",
+                 g->p.tls_size);
+        if (log) fprintf(log, "mfv9: %s\n", mfv9_refusal);
         goto fail;
     }
     if (!cached) keep(dev, &key, &g->p, varyings, &final);
@@ -414,7 +422,8 @@ bool mf_pipeline_compile_fs_targets_cb(struct mf_device *dev, nir_shader *fs, ui
     }
     struct mfv9_program *g = no ? NULL : calloc(1, sizeof(*g));
     if (!g) {
-        if (log) fprintf(log, "mfv9: %s: %s: not on this GPU\n", fs->info.name ? fs->info.name : "?", no ? no : "memory");
+        snprintf(mfv9_refusal, sizeof(mfv9_refusal), "%s: not on this GPU", no ? no : "memory");
+        if (log) fprintf(log, "mfv9: %s: %s\n", fs->info.name ? fs->info.name : "?", mfv9_refusal);
         ralloc_free(fs);
         return false;
     }

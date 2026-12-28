@@ -106,6 +106,9 @@ static void fields(void) {
     { NEW(p, 8); pan_cast_and_pack(ref, GENERIC_PLANE, c) { c.clump_ordering = MALI_CLUMP_ORDERING_LINEAR; c.clump_format = MALI_CLUMP_FORMAT_RAW32;
         c.size = 2048 * 256; c.pointer = 0x43000000; c.row_stride = 2048; }
       g77_plane_linear(p, 0x43000000, 2048, 256, 2); same("plane", p, ref, 32); }
+    for (int v = 0; v < 2; v++) { NEW(p, 8); pan_cast_and_pack(ref, ASTC_2D_PLANE, c) { c.clump_ordering = MALI_CLUMP_ORDERING_LINEAR; c.decode_wide = v; c.block_width = c.block_height = MALI_ASTC_2D_DIMENSION_8;
+        c.size = 1024 * 64; c.pointer = 0x43000000; c.row_stride = 1024; }
+      g77_plane_astc8(p, 0x43000000, 1024, 64, v); same("plane of 8x8 ASTC", p, ref, 32); }
     for (int l = 0; l < 2; l++) { NEW(s, 8); pan_cast_and_pack(ref, SAMPLER, c) { c.minify_nearest = c.magnify_nearest = !l; c.round_to_nearest_even = l; }
       g77_sampler(s, G77_WRAP_CLAMP, l, 1); same("sampler", s, ref, 32); }
     for (int o = 0; o < 2; o++) { NEW(b, 4);

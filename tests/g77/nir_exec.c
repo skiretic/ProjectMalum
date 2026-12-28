@@ -11,6 +11,8 @@
 #include "panfrost/compiler/pan_nir.h"
 #include "util/blob.h"
 #include "util/half_float.h"
+#include "util/format/u_format.h"
+#include "util/texcompress_astc.h"
 #include "util/ralloc.h"
 
 __thread uint64_t nx_instructions;
@@ -563,4 +565,8 @@ bool nx_run(struct nx_program *p, struct nx_env *e, uint32_t live) {
     r.all = p->s->info.stage == MESA_SHADER_FRAGMENT ? (1u << NX_QUAD) - 1 : live;
     list(&r, &p->impl->body, r.all);
     return !r.failed;
+}
+
+void nx_astc8(const uint8_t block[16], bool srgb, uint8_t pixels[256]) {
+    _mesa_unpack_astc_2d_ldr(pixels, 32, block, 16, 8, 8, srgb ? PIPE_FORMAT_ASTC_8x8_SRGB : PIPE_FORMAT_ASTC_8x8);
 }

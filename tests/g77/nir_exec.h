@@ -11,6 +11,9 @@ extern "C" {
 struct nir_shader;
 enum { NX_LANES = 16, NX_QUAD = 4 };
 
+/* 8x8 pixels of ASTC, as RGBA bytes */
+void nx_astc8(const uint8_t block[16], bool srgb, uint8_t pixels[256]);
+
 /* What surrounds the shader. Memory accesses return false when they fault. */
 struct nx_env {
     void *ctx;

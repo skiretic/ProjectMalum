@@ -304,7 +304,8 @@ static void texture(struct mf_job *job, const struct mf_texture_binding *b, uint
     const struct mf_surface *x = b->surface;
     const struct mfv9_format f = mfv9_format(x->format);
     if (!f.ok || x->tiling != MF_TILING_RASTER) job->failed = true;
-    g77_plane_linear(pl, x->bo->offset + x->offset, x->stride, x->height, f.clump);
+    if (f.astc8) g77_plane_astc8(pl, x->bo->offset + x->offset, x->stride, (x->height + 7) / 8, !f.srgb);
+    else g77_plane_linear(pl, x->bo->offset + x->offset, x->stride, x->height, f.clump);
     g77_texture_2d(tx, x->width, x->height, f.texture, pl_va);
     if (b->swizzle_explicit) { /* MTLTextureSwizzle: zero, one, red .. alpha */
         static const uint8_t channel[] = {4, 5, 0, 1, 2, 3};
@@ -542,8 +543,9 @@ bool mf_job_draw(struct mf_job *job, const struct mf_draw *d) {
     s.resources = resources(job, d);
     uint32_t *storage = take(&job->indirect, 32, 64, &va);
     g77_no_local_storage(storage);
-    if (fp->p.tls_size) {
-        struct mf_bo *stack = mfv9_stack(job->dev, fp->p.tls_size, storage);
+    const uint32_t per_thread = vp->p.tls_size > fp->p.tls_size ? vp->p.tls_size : fp->p.tls_size; /* a thread runs one of them at a time */
+    if (per_thread) {
+        struct mf_bo *stack = mfv9_stack(job->dev, per_thread, storage);
         if (!stack) return false;
         mf_job_add_bo(job, stack);
     }

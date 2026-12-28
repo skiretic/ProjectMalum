@@ -43,6 +43,7 @@ bool mfv9_grown(struct mf_device *dev, struct mf_bo **bo, uint32_t bytes, const 
 struct mfv9_format {
     bool ok, raw; /* raw: the shader reads and writes integers, no blending */
     bool srgb;
+    bool astc8; /* textures only: 16 bytes for 8x8 pixels */
     uint32_t internal, writeback, swizzle, tile_bytes;
     uint32_t tile_format; /* conversion for blending and LD_TILE */
     uint32_t texture;     /* pixel format of a texture on the same memory */

@@ -446,6 +446,20 @@ struct FragmentStage : Stage {
     }
 };
 
+// Blocks of 8x8 ASTC pixels, decoded by Mesa; each thread keeps the last ones.
+static const uint8_t *astc_pixel(const uint8_t block[16], bool srgb, unsigned x, unsigned y) {
+    struct Kept { uint8_t key[17], pixels[256]; };
+    static thread_local Kept kept[64] = {};
+    u32 h = srgb;
+    for (int i = 0; i < 16; i++) h = (h ^ block[i]) * 16777619u;
+    Kept &k = kept[h >> 26];
+    if (k.key[16] != 1 + srgb || memcmp(k.key, block, 16)) {
+        nx_astc8(block, srgb, k.pixels);
+        memcpy(k.key, block, 16), k.key[16] = 1 + srgb;
+    }
+    return k.pixels + 32 * y + 4 * x;
+}
+
 // Textures, for every kind of shader. The simulated ones have one level.
 inline void Stage::fill_texture(nx_env &e) {
     e.texture_size = [](void *c, uint32_t texture, uint32_t size[2]) {
@@ -465,16 +479,24 @@ inline void Stage::fill_texture(nx_env &e) {
         const Format type(format >> 12 & 255);
         const bool srgb = format >> 20 & 1;
         const u64 base = addr(pl, 2);
-        const u32 bytes = type.bytes();
+        const bool astc = bits(pl, 0, 4, 4) == 4; // the format is that of the decoded pixels
+        const u32 bytes = astc ? 16 : type.bytes();
+        if (astc) CHECK((format >> 12 & 255) == (srgb ? 187u : 223u) && bits(pl, 0, 24, 8) == (4u << 2 | 4u << 5 | (srgb ? 0 : 2)) && !(base & 63) && !(pl[4] & 63) && pl[4] >= (W + 7) / 8 * 16 && pl[1] >= pl[4] * ((H + 7) / 8), "plane of ASTC blocks: %08x", pl[0]);
         if (!bytes || (bytes & (bytes - 1)) || (order != 0 && order != 4 && order != 16 && order != 20 && order != 240)) return false;
-        CHECK(1u << bits(pl, 0, 24, 8) == bytes && !(base & 63) && !(pl[4] & 63), "plane of %u-byte pixels", bytes);
-        const bool integer = type.integer();
+        if (!astc) CHECK(1u << bits(pl, 0, 24, 8) == bytes && !(base & 63) && !(pl[4] & 63), "plane of %u-byte pixels: %08x, format %x, %ux%u, at %llx, row %u", bytes, pl[0], format, W, H, base, pl[4]);
+        const bool integer = !astc && type.integer();
         u32 edge[4] = {0, 0, 0, 0};
         const auto texel = [&](int x, int y, u32 *w) {
             if (x < 0 || y < 0 || x >= (int)W || y >= (int)H) { memcpy(w, edge, 16); return; }
             uint8_t b[16];
-            s.g.get(base + (u64)y * pl[4] + (u64)x * bytes, b, bytes);
-            type.read(b, w);
+            if (astc) {
+                s.g.get(base + (u64)(y / 8) * pl[4] + (u64)(x / 8) * 16, b, 16);
+                const uint8_t *p = astc_pixel(b, srgb, x & 7, y & 7);
+                for (int i = 0; i < 4; i++) w[i] = as_u32(p[i] / 255.0f);
+            } else {
+                s.g.get(base + (u64)y * pl[4] + (u64)x * bytes, b, bytes);
+                type.read(b, w);
+            }
             if (order & 4) std::swap(w[0], w[2]);
             if (srgb) for (int i = 0; i < 3; i++) w[i] = as_u32(to_linear(as_float(w[i])));
         };

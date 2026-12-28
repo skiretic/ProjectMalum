@@ -372,6 +372,18 @@ static inline void g77_texture_2d(g77_u32 *w, unsigned width, unsigned height, u
 }
 /* 'n' pictures one behind the other: as many planes at 'plane' */
 static inline void g77_texture_layers(g77_u32 *w, unsigned n) { g77_bits(w, 6, 0, 16, n - 1); }
+/* ASTC with blocks of 8x8 pixels, the rows of blocks one behind the other. 'wide': decoded to 16-bit floats, for all but sRGB. */
+static inline void g77_plane_astc8(g77_u32 *w, g77_u64 address, unsigned row_stride, unsigned rows, int wide) {
+    g77_bits(w, 0, 0, 4, 10);
+    g77_bits(w, 0, 4, 4, 4);
+    g77_bits(w, 0, 8, 4, 2); /* linear */
+    g77_bits(w, 0, 25, 1, wide != 0);
+    g77_bits(w, 0, 26, 3, 4); /* 8 pixels wide, */
+    g77_bits(w, 0, 29, 3, 4); /* and high */
+    g77_bits(w, 1, 0, 32, row_stride * rows);
+    g77_addr(w, 2, address);
+    g77_bits(w, 4, 0, 32, row_stride);
+}
 static inline void g77_plane_linear(g77_u32 *w, g77_u64 address, unsigned row_stride, unsigned height,
                                     unsigned clump_format) {
     g77_bits(w, 0, 0, 4, 10);
