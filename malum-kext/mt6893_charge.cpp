@@ -2,8 +2,8 @@
  * macOS can show. mt6893_charge_policy.hpp decides, and has the reasons.
  *
  * Boot-args: malum_charge=1 only reads and logs. 2 lets the input go up to what the supply offers, 2.5 A at most. 3 also lets the
- * battery take up to 1.5 A, as Linux does. malum_charge_sim=1 to 4 is a made-up charger for QEMU: a good supply, a weak one,
- * one that comes and goes, none.
+ * battery take up to 1.5 A, as Linux does. malum_charge_sim=1 to 5 is a made-up charger for QEMU: a good supply, a weak one,
+ * one that comes and goes, none, one that the charger loses for 3 s in every 7.
  * malum_battery=1 with any of them shows macOS a battery. Then macOS uses its settings for laptops, which sleep after a minute
  * without input: only with mt6893_awake.cpp.
  *
@@ -41,7 +41,7 @@ namespace malum::mt6893_charge {
 namespace {
 
 constexpr uint32_t kEveryMs = 1000u, kLogMs = 60000u, kWaitMs = 200u, kWrongMax = 3u;
-constexpr uint32_t kBatteryEveryMs = 10000u;
+constexpr uint32_t kBatteryEveryMs = 10000u, kLinesMax = 12u;
 
 struct Registers {
     uint8_t reg;
@@ -60,6 +60,7 @@ struct State {
     uint32_t changed;       /* atomic: this driver has written something */
     uint8_t input, current; /* the last that were read */
     uint8_t state;          /* kChargeStateReg */
+    uint8_t alert[2], role; /* kAlertReg, kRoleReg */
     uint8_t fake[2][256];
     IOService *battery;
 } g;
@@ -86,7 +87,8 @@ void fake_step(uint32_t now) noexcept {
     const bool there = g.sim != 4u && (g.sim != 3u || now / 20000u % 2u == 0u);
     const bool sags = g.sim == 2u && input_ma(c[kInputReg]) > 1200;
     p[kPowerReg] = there ? 0x0Du : 0u;
-    c[kEventsReg] = static_cast<uint8_t>((there ? 0x80u : 0u) | (there && sags ? 0x40u : 0u));
+    const bool lost = g.sim == 5u && now / 1000u % 7u >= 4u; /* 4 s good, 3 s lost */
+    c[kEventsReg] = static_cast<uint8_t>((there && !lost ? 0x80u : 0u) | (there && sags ? 0x40u : 0u));
 }
 
 struct FakeSession {
@@ -136,7 +138,8 @@ template <class AnyBus> bool look_at(AnyBus &bus, Look &l) noexcept {
         if (!bus.read(kCharger, r.reg, l.*r.at)) return false;
     for (const Registers &r : kPortRegs)
         if (!bus.read(kPort, r.reg, l.*r.at)) return false;
-    return bus.read(kCharger, kChargeStateReg, g.state);
+    return bus.read(kCharger, kChargeStateReg, g.state) && bus.read(kPort, kAlertReg, g.alert[0]) &&
+           bus.read(kPort, kAlertReg + 1u, g.alert[1]) && bus.read(kPort, kRoleReg, g.role);
 }
 
 /* Down before up, and the supply's side before the battery's. */
@@ -177,16 +180,16 @@ void publish_battery() noexcept {
     }
     g.battery = battery;
 }
-void tell_macos(const Gauge &gauge, bool supply, bool full, bool first) noexcept {
+void tell_macos(const Gauge &gauge, const Shown &shown, bool first) noexcept {
     IOService *const b = g.battery;
     if (!b) return;
-    kpi_IOPMPowerSource_setExternalConnected(b, supply);
-    kpi_IOPMPowerSource_setExternalChargeCapable(b, supply);
-    kpi_IOPMPowerSource_setIsCharging(b, supply && !full && gauge.ma() > 0);
+    kpi_IOPMPowerSource_setExternalConnected(b, shown.supply());
+    kpi_IOPMPowerSource_setExternalChargeCapable(b, shown.supply());
+    kpi_IOPMPowerSource_setIsCharging(b, shown.charging());
     kpi_IOPMPowerSource_setCurrentCapacity(b, gauge.percent());
     kpi_IOPMPowerSource_setVoltage(b, static_cast<uint32_t>(gauge.mv()));
-    kpi_IOPMPowerSource_setAmperage(b, gauge.ma());
-    kpi_IOPMPowerSource_setTimeRemaining(b, Gauge::minutes(gauge.percent(), gauge.ma()));
+    kpi_IOPMPowerSource_setAmperage(b, shown.ma());
+    kpi_IOPMPowerSource_setTimeRemaining(b, Gauge::minutes(gauge.percent(), shown.ma()));
     if (first) kpi_IOService_registerService(b, 0u);
     kpi_IOPMPowerSource_updateStatus(b);
 }
@@ -194,6 +197,9 @@ void tell_macos(const Gauge &gauge, bool supply, bool full, bool first) noexcept
 void run(void *) noexcept {
     Policy policy(g.mode >= 3u);
     Gauge gauge;
+    Shown shown;
+    uint32_t lost = 0u, lost_looks = 0u, lines = 0u; /* since the last regular line */
+    bool usable = true;
     const uint64_t start = now_usec();
     uint32_t log_at = 0u, battery_at = 0u, wrong = 0u, failed = 0u;
     Why printed = Why::Hold;
@@ -235,24 +241,51 @@ void run(void *) noexcept {
             g.mode = 1u;
             wrong = 0u;
         }
-        const bool supply = l.ok && (l.events & 1u << 7) != 0u && (l.boost & 1u) == 0u;
-        const bool full = supply && g.state >> 6 == 2u;
-        const uint32_t percent =
-            fresh && r.battery_ok ? gauge.step(now, r.mv, r.ma, r.charge_uah, supply, full) : gauge.percent();
-        if (l.ok && ((d.why != printed && d.why != Why::Hold) || (g.mode >= 2u && d.input_ma != printed_ma) ||
-                     now >= log_at)) {
-            print(now >= log_at ? "state" : "change", l, d, r, percent);
-            if (now >= log_at) log_at = now + kLogMs;
+        const bool there = (l.power & 1u << 2) != 0u && (l.power & 1u) != 0u && (l.boost & 1u) == 0u;
+        if (l.ok && fresh && r.battery_ok && Gauge::plausible(r.mv, r.ma))
+            shown.step(now, there, (l.events & 1u << 7) != 0u && g.state >> 6 == 2u, r.ma);
+        const uint32_t percent = fresh && r.battery_ok
+                                     ? gauge.step(now, r.mv, r.ma, r.charge_uah, shown.supply(), shown.full())
+                                     : gauge.percent();
+        const bool regular = now >= log_at;
+        const bool news =
+            (d.why != printed && d.why != Why::Hold) || (g.mode >= 2u && d.input_ma != printed_ma);
+        if (l.ok && (regular || (news && lines < kLinesMax))) {
+            print(regular ? "state" : "change", l, d, r, percent);
+            ++lines;
             printed = d.why;
             printed_ma = d.input_ma;
         }
-        if (g.battery && gauge.known() && l.ok && (now >= battery_at || supply != supply_told)) {
-            tell_macos(gauge, supply, full, !told);
+        if (l.ok && regular) {
+            klog("[MT6893-CHARGE] with its voltage there the charger lost the supply %u times, %u of 240 "
+                 "looks; macOS "
+                 "sees %s, %s, %d mA; alert %x %x, resistors %x\n",
+                 lost, lost_looks, shown.supply() ? "a supply" : "no supply",
+                 shown.full()       ? "full"
+                 : shown.charging() ? "charging"
+                                    : "not charging",
+                 shown.ma(), g.alert[0], g.alert[1], g.role);
+            log_at = now + kLogMs;
+            lost = lost_looks = lines = 0u;
+        }
+        if (g.battery && gauge.known() && l.ok && (now >= battery_at || shown.supply() != supply_told)) {
+            tell_macos(gauge, shown, !told);
             told = true;
-            supply_told = supply;
+            supply_told = shown.supply();
             battery_at = now + kBatteryEveryMs;
         }
-        kpi_IOSleep(kEveryMs);
+        /* Four short looks for the log: what comes and goes within a second. */
+        for (uint32_t i = 0u; i < 4u && __atomic_load_n(&g.stopping, __ATOMIC_ACQUIRE) == 0u; ++i) {
+            uint8_t events = 0u;
+            if (l.ok && there &&
+                with_bus(kWaitMs, [&](auto &bus) { return bus.read(kCharger, kEventsReg, events); })) {
+                const bool good = (events & 1u << 7) != 0u;
+                if (!good && usable) ++lost;
+                if (!good) ++lost_looks;
+                usable = good;
+            }
+            kpi_IOSleep(kEveryMs / 4u);
+        }
     }
 }
 

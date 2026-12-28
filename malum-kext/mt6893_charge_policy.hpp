@@ -32,6 +32,10 @@ inline constexpr uint8_t kEventsReg =
     0xE0u; /* bit 7: supply good, bit 6: at the floor, bit 4: the chip itself is hot */
 /* and its USB-C port controller, standard registers */
 inline constexpr uint8_t kPort = 0x4Eu;
+/* Two bytes, only for the log. They stay until somebody writes them; bit 3 of the first: a hard reset by the supply. */
+inline constexpr uint8_t kAlertReg = 0x10u;
+inline constexpr uint8_t kRoleReg =
+    0x1Au; /* which resistors we show, two bits for each CC pin. Only for the log */
 inline constexpr uint8_t kPinsReg = 0x1Du;    /* bit 4: we are the sink; two bits for each CC pin */
 inline constexpr uint8_t kPowerReg = 0x1Eu;   /* bit 0 sinking, 2 supply there, 4 sourcing */
 inline constexpr uint8_t kListensReg = 0x2Fu; /* bit 0: answers Power Delivery messages */
@@ -89,7 +93,20 @@ struct Look {
     int32_t board_mc = 0, chip_mc = 0;
 };
 
-enum class Why : uint32_t { Up, Hold, Top, Sags, Hot, New, NoOffer, NoSupply, WeSupply, Blind, NotOurs };
+enum class Why : uint32_t {
+    Up,
+    Hold,
+    Top,
+    Sags,
+    Hot,
+    New,
+    NoOffer,
+    NoSupply,
+    Drops,
+    WeSupply,
+    Blind,
+    NotOurs
+};
 inline constexpr const char *name(Why why) noexcept {
     switch (why) {
     case Why::Up:
@@ -108,6 +125,8 @@ inline constexpr const char *name(Why why) noexcept {
         return "the supply offers no more";
     case Why::NoSupply:
         return "no supply";
+    case Why::Drops:
+        return "the charger loses the supply, but its voltage is there";
     case Why::WeSupply:
         return "the port gives power, nothing is changed";
     case Why::Blind:
@@ -145,7 +164,9 @@ class Policy {
             return {Why::Blind, kLeastMa, kLeastMa};
         }
         seen_ms_ = l.now_ms;
-        const bool supply = (l.power & 1u << 2) != 0u && (l.events & 1u << 7) != 0u;
+        /* The port controller says whether there is a voltage, the charger whether it can use it. On the device the second went
+         * away for a second or more while the first stayed: that is the same supply, with the same contract. */
+        const bool there = (l.power & 1u << 2) != 0u, supply = there && (l.events & 1u << 7) != 0u;
         const bool first = !known_;
         started_ = true;
         ours_ = false;
@@ -167,16 +188,25 @@ class Policy {
             known_ = true;
             heat_ms_ = l.now_ms;
             /* Who listens may have a contract, and only its limit is known. */
-            contract_ = supply && (l.listens & 1u) != 0u;
-            found_ma_ = supply ? at_most(now_input, kMostInputMa) : 0;
+            contract_ = there && (l.listens & 1u) != 0u;
+            found_ma_ = there ? at_most(now_input, kMostInputMa) : 0;
             found_current_ma_ = at_most(now_current, kMostCurrentMa);
             asked_ = at_most(now_input, kMostInputMa);
             since_ms_ = l.now_ms;
         }
+        if (there && !supply && (l.power & 1u) != 0u) {
+            /* Not so much again from this one. */
+            if (!dropped_) ceiling_ma_ = least(asked_ - 2 * kStepMa);
+            restart(l.now_ms);
+            dropped_ = true;
+            return {Why::Drops, kLeastMa, kLeastMa};
+        }
+        dropped_ = false;
         if (!supply || (l.power & 1u) == 0u) {
             restart(l.now_ms);
             contract_ = false;
             found_ma_ = 0;
+            ceiling_ma_ = kMostInputMa;
             return {Why::NoSupply, kLeastMa, kLeastMa};
         }
         const int32_t offer = offered_ma(l.pins);
@@ -189,7 +219,7 @@ class Policy {
             }
         }
         const int32_t top =
-            at_most(contract_ ? found_ma_ : least(offer > found_ma_ ? offer : found_ma_), kMostInputMa);
+            at_most(contract_ ? found_ma_ : least(offer > found_ma_ ? offer : found_ma_), ceiling_ma_);
         if (asked_ > top) asked_ = least(top);
 
         if (l.heat_ok) heat_ms_ = l.now_ms;
@@ -252,9 +282,10 @@ class Policy {
     bool charge_more_;
     bool started_ = false, known_ = false, ours_ = false, contract_ = false, hot_ = false, warm_ = false,
          sagged_ = false;
-    bool first_supply_ = true; /* there since before the start: nothing to wait for */
+    bool first_supply_ = true, dropped_ = false; /* there since before the start: nothing to wait for */
     uint32_t seen_ms_ = 0u, heat_ms_ = 0u, since_ms_ = 0u, moved_ms_ = 0u, sagged_ms_ = 0u, sags_ = 0u;
-    int32_t found_ma_ = 0, found_current_ma_ = kLeastMa, asked_ = kLeastMa, offer_ = 0;
+    int32_t ceiling_ma_ = kMostInputMa, found_ma_ = 0, found_current_ma_ = kLeastMa, asked_ = kLeastMa,
+            offer_ = 0;
 };
 
 /* The battery's level: from its voltage at the start, then by counting what goes in and out. macOS may shut down for a low
@@ -322,6 +353,39 @@ class Gauge {
     int32_t first_[kStartReadings] = {}, readings_ = 0, uah_ = 0, mv_ = 0, ma_ = 0;
     int64_t level_uah_ = 0;
     uint32_t shown_ = 0u, shown_ms_ = 0u, counted_ms_ = 0u;
+};
+
+/* What macOS hears of the supply: a plug and a bolt in the menu bar, which must not blink. */
+class Shown {
+  public:
+    static constexpr uint32_t kHoldMs = 3000u, kFullMs = 10000u;
+    /* `there`: the port has a voltage and takes it. `done`: the charger says full, with a supply that it can use. */
+    void step(uint32_t now_ms, bool there, bool done, int32_t ma) noexcept {
+        if (!started_) {
+            started_ = true;
+            supply_ = there;
+            average_ = ma * 16;
+        }
+        if (there == supply_) since_ms_ = now_ms;
+        if (now_ms - since_ms_ >= kHoldMs) {
+            supply_ = there;
+            since_ms_ = now_ms;
+            average_ = ma * 16;
+        }
+        if (!done) full_ms_ = now_ms;
+        average_ += ma - average_ / 16; /* over about 16 looks */
+        full_ = supply_ && (now_ms - full_ms_ >= kFullMs || (full_ && average_ > -50 * 16));
+        charging_ = supply_ && !full_ && average_ > (charging_ ? 0 : 50 * 16);
+    }
+    bool supply() const noexcept { return supply_; }
+    bool full() const noexcept { return full_; }
+    bool charging() const noexcept { return charging_; }
+    int32_t ma() const noexcept { return average_ / 16; }
+
+  private:
+    bool started_ = false, supply_ = false, full_ = false, charging_ = false;
+    uint32_t since_ms_ = 0u, full_ms_ = 0u;
+    int32_t average_ = 0;
 };
 
 } // namespace malum::mt6893_charge

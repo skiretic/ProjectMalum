@@ -25,6 +25,7 @@ namespace safety = malum::mt6893_safety;
 namespace model {
 uint8_t g_chip[256], g_port[256];
 bool g_chip_hot; /* by its own sensor */
+bool g_lost;     /* the charger does not get the voltage that is there */
 bool g_plugged, g_dead, g_deaf, g_boost, g_held;
 int32_t g_offer, g_really;         /* mA: by the resistor, and before the voltage falls */
 int32_t g_contract;                /* 0: none */
@@ -40,7 +41,7 @@ std::function<bool()> g_every;
 std::jmp_buf g_out;
 struct Battery {
     bool external, charging, installed, registered;
-    uint32_t percent, mv, updates;
+    uint32_t percent, mv, updates, supply_changes, charging_changes;
     int32_t ma, minutes;
 } g_battery;
 
@@ -54,8 +55,8 @@ void refresh() {
     const bool there = g_plugged || g_boost;
     g_chip[0x11] = g_boost ? 1u : 0u;
     const bool sags = g_plugged && !g_boost && (g_need < limit() ? g_need : limit()) > g_really;
-    g_chip[0xE0] =
-        static_cast<uint8_t>((there ? 0x80u : 0u) | (sags ? 0x40u : 0u) | (g_chip_hot ? 0x10u : 0u));
+    g_chip[0xE0] = static_cast<uint8_t>((there && !g_lost ? 0x80u : 0u) | (sags ? 0x40u : 0u) |
+                                        (g_chip_hot ? 0x10u : 0u));
     g_port[0x1E] = static_cast<uint8_t>((there ? 0x0Cu : 0u) | (g_plugged && !g_boost ? 1u : 0u));
     const uint32_t rp = g_offer >= 3000 ? 3u : g_offer >= 1500 ? 2u : g_offer > 0 ? 1u : 0u;
     g_port[0x1D] = g_boost ? 0x02u : static_cast<uint8_t>(0x10u | (g_plugged ? rp : 0u));
@@ -72,7 +73,7 @@ void reset(const char *args, bool linux_first = false) {
     g_chip[0x1D] = 0x52u;
     g_port[0x2F] = linux_first ? 0x21u : 0u;
     g_plugged = g_fresh = true;
-    g_dead = g_deaf = g_boost = g_held = g_chip_hot = false;
+    g_dead = g_deaf = g_boost = g_held = g_chip_hot = g_lost = false;
     g_offer = g_really = 3000;
     g_contract = linux_first ? 2500 : 0;
     g_need = 3000;
@@ -101,13 +102,16 @@ void started() {
 /* Seconds from now; `every` before each look. */
 void go(uint32_t seconds, std::function<void(uint32_t)> every = {}) {
     const uint64_t from = g_now_us;
-    uint32_t looks = 0u;
+    uint32_t looks = 0u, last = ~0u;
     g_least_seen = 99999;
     g_most_seen = 0;
     g_every = [=]() mutable {
         const auto at = static_cast<uint32_t>((g_now_us - from) / 1000000u);
         if (at >= seconds) return false;
-        if (every) every(looks++);
+        if (at != last) {
+            last = at;
+            if (every) every(looks++);
+        }
         refresh();
         if (limit() < g_least_seen) g_least_seen = limit();
         if (limit() > g_most_seen) g_most_seen = limit();
@@ -174,6 +178,7 @@ malum::IOService *kpi_IOPMPowerSource_powerSource() {
     return reinterpret_cast<malum::IOService *>(&g_object);
 }
 void kpi_IOPMPowerSource_setExternalConnected(malum::IOService *, bool v) {
+    g_battery.supply_changes += v != g_battery.external;
     g_battery.external = v;
 }
 void kpi_IOPMPowerSource_setExternalChargeCapable(malum::IOService *, bool) {}
@@ -181,6 +186,7 @@ void kpi_IOPMPowerSource_setBatteryInstalled(malum::IOService *, bool v) {
     g_battery.installed = v;
 }
 void kpi_IOPMPowerSource_setIsCharging(malum::IOService *, bool v) {
+    g_battery.charging_changes += v != g_battery.charging;
     g_battery.charging = v;
 }
 void kpi_IOPMPowerSource_setCurrentCapacity(malum::IOService *, uint32_t v) {
@@ -398,6 +404,18 @@ static void after_linux() {
     });
     run();
     CHECK(limit() == 1000 && logged("does not know"));
+    /* It is not when only the charger loses the voltage. And then not so much again. */
+    reset("malum_charge=2", true);
+    g_contract = 1500;
+    g_chip[0x13] = 0x72u;
+    started();
+    go(200u, [](uint32_t look) {
+        g_lost = look >= 20u && look < 23u;
+        if (look > 21u && look < 30u) CHECK(limit() == 500);
+        if (look > 23u) CHECK(limit() <= 1000);
+    });
+    run();
+    CHECK(limit() == 1000 && logged("loses the supply"));
     /* A contract is gone when the supply has been away. */
     reset("malum_charge=2", true);
     g_contract = 1000;
@@ -608,6 +626,29 @@ static void battery() {
     });
     run();
     CHECK(g_battery.percent <= 10u);
+    /* As on the device: the voltage stays, the charger loses it for some seconds and says full in between. */
+    reset("malum_charge=1 malum_battery=1", true);
+    started();
+    go(300u, [](uint32_t look) {
+        if (look < 100u) return;
+        g_lost = look % 7u >= 4u;
+        g_chip[0x4A] = g_lost || look % 3u == 0u ? 0x82u : 0x62u;
+        g_reading.ma = g_lost ? -1400 : 200;
+    });
+    run();
+    CHECK(g_battery.external && g_battery.supply_changes == 1u && g_battery.charging_changes <= 2u &&
+          !g_battery.charging);
+    CHECK(g_writes == 0u && logged("loses the supply") && logged("macOS sees a supply, not charging"));
+    /* Pulled for good: known after 3 s. For a moment: never. */
+    reset("malum_charge=1 malum_battery=1", true);
+    started();
+    go(200u, [](uint32_t look) {
+        g_plugged = look < 100u ? look % 20u != 5u : false;
+        if (look > 10u && look < 100u) CHECK(g_battery.external);
+        if (look > 106u) CHECK(!g_battery.external);
+    });
+    run();
+    CHECK(!g_battery.external && g_battery.supply_changes == 2u);
     /* Nothing prevents a sleep: no battery. */
     reset("malum_charge=1 malum_battery=1 sleepy");
     started();
@@ -619,7 +660,7 @@ static void battery() {
 }
 
 static void simulated() {
-    for (const char *sim : {"1", "2", "3"}) {
+    for (const char *sim : {"1", "2", "3", "5"}) {
         reset((std::string("malum_charge=2 malum_charge_sim=") + sim).c_str());
         g_plugged = false;
         started();
