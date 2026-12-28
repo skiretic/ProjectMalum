@@ -315,7 +315,7 @@ Gpu::Flush Gpu::flush_run(u32 wait_us) {
         }
     }
     flush_.active = false;
-    if (off_ && !dead_) fill(); // jobs may wait for it
+    if ((off_ || order_ & FlushAll) && !dead_) fill(); // jobs may wait for it
     return dead_ && stuck_ ? Flush::Stuck : Flush::Done;
 }
 G77_RARE void Gpu::flush_late(bool again) {
@@ -362,6 +362,22 @@ u32 Gpu::submit(Slot slot, const Job &job) {
     return number;
 }
 
+// For tests (FlushAll, Alone). The lock is held for as long as the MMU takes.
+G77_RARE bool Gpu::may_start_alone(unsigned as) {
+    if (slots_[Vertex].running || slots_[Fragment].running) return false;
+    if (!(order_ & FlushAll) || flushes_.given_up >= MostGivenUp) return true;
+    if (flush_.active || hung_) return false; // not between the commands of another flush
+    const u64 start = io_.now_us();
+    if (!poll(as_reg(as, AsStatus), 1, 0, MmuTimeout) || !(region(as, 47), command(as, AsLock)) || !command(as, AsFlushMemory)) {
+        flushes_.given_up++;
+        hung_ = true;
+        return false;
+    }
+    flushes_.done++;
+    if (const u64 us = io_.now_us() - start; us > flushes_.longest_us) flushes_.longest_us = us;
+    return true;
+}
+
 // Two jobs per slot are in the hardware: the second starts without the CPU.
 void Gpu::fill() {
     if (off_) switch_on();
@@ -384,6 +400,7 @@ void Gpu::fill() {
                 }
             }
             if (io_.read(js(n, JsCommandNext)) != CommandNone) break;
+            if (order_ & (FlushAll | Alone) && !may_start_alone(q.job.as)) return; // an end, a flush or a reset comes back here
             u32 config = q.job.as | 8 << 16 | (q.number & 1) << 11;
             if (!q.job.keep_caches_before) config |= 3 << 8;
             if (!q.job.keep_caches_after) config |= 3 << 12;

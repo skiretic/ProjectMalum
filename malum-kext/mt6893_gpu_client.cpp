@@ -692,6 +692,10 @@ static void report_ends() noexcept {
     }
     klog("[MT6893-GPU] %s\n", t.get());
     load_log::keep(t.get());
+    if (const u32 order = g->hardware.gpu->order(); order & (g77::FlushAll | g77::Alone)) {
+        const auto f = g->hardware.gpu->flushes();
+        klog("[MT6893-GPU] order %u: all flushed before %u jobs, given up %u, longest %llu us\n", order, f.done, f.given_up, f.longest_us);
+    }
     const u32 early = ends[g77::Vertex].early + ends[g77::Fragment].early;
     if (early == g->early_told || g->early_lines >= 8u) return;
     g->early_told = early;

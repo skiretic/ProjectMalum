@@ -85,6 +85,8 @@ enum Order : u32 {
     VertexWaits = 2,     // a vertex job starts only after the fragment jobs that were sent before (g77_service.cpp)
     AskSlot = 4,         // the slot's registers, not JobState alone, say that the second of two jobs has ended
     ClockWhenIdle = 8,   // the clock changes only while no job is in the hardware (mt6893_gpu.cpp)
+    FlushAll = 16,       // Alone, and before each job all of its address space is flushed from the MMU and the GPU's caches
+    Alone = 32,          // a job starts only when no other is in the hardware: what FlushAll does without its flush
 };
 
 class Gpu {
@@ -128,6 +130,12 @@ class Gpu {
 
     void set_order(u32 order) { order_ = order; }
     u32 order() const { return order_; }
+    struct Flushes {
+        u32 done, given_up; // given_up: the MMU did not answer, so watch() resets the GPU. After MostGivenUp no more are tried
+        u64 longest_us;
+    };
+    static constexpr u32 MostGivenUp = 3;
+    const Flushes &flushes() const { return flushes_; }
     // Nothing new goes into the hardware while it is held; what is there goes on. Then idle() comes true.
     void hold(bool on) {
         held_ = on;
@@ -192,6 +200,7 @@ class Gpu {
         unsigned nothing_seen = 0; // calls of watch() in a row
     };
     bool second_runs(unsigned slot);
+    bool may_start_alone(unsigned as);
     bool has_ended(const State &s, const Sample &x) const;
     Sample sample(unsigned slot);
     bool poll(u32 reg, u32 mask, u32 value, u32 timeout_us);
@@ -218,6 +227,7 @@ class Gpu {
     } flush_{};
     Look fault_looks_[2] = {};
     Ends ends_[Slots];
+    Flushes flushes_{};
     Early early_{};
     u32 order_ = 0, clock_khz_ = 0;
     u64 clock_at_ = 0;
