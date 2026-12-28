@@ -1,4 +1,5 @@
-/* Gives Apple's audio libraries and Swift's sleep the machine's own timer frequency (mt6893_clock24.hpp says why).
+/* Gives Apple's audio libraries and Swift's sleep the machine's own timer frequency (mt6893_clock24.hpp says why), and
+ * objc_msgSend a check for half-read cache entries (mt6893_objc_cache.hpp).
  *
  * The kernel checks the hash of every page of a signed file once after reading it, before anybody can use it.
  * build_mt6893_kext.py leads the calls to that check through the hook below, which changes them right after
@@ -8,6 +9,7 @@
 #include <stdint.h>
 
 #include "mt6893_clock24.hpp"
+#include "mt6893_objc_cache.hpp"
 #include "vma2_kpi.hpp"
 
 using malum::klog;
@@ -21,6 +23,7 @@ namespace {
 
 uint32_t g_hz = 0u; /* 0: change nothing */
 uint32_t g_changed = 0u, g_foreign = 0u;
+uint32_t g_objc = 0u, g_objc_pages = 0u; /* g_objc 0: leave objc_msgSend alone */
 
 bool writable(const void *va) noexcept {
     uint64_t daif = 0u, par = 1u;
@@ -47,9 +50,38 @@ void sync_code(const void *page) noexcept {
                      "isb" ::: "memory");
 }
 
+void start_objc() noexcept {
+    uint32_t wanted = 1u;
+    (void)kpi_PE_parse_boot_argn("malum_objc_tear", &wanted, sizeof(wanted));
+    uint64_t isar1 = 0u, isar2 = 0u, mmfr2 = 0u;
+    __asm__("mrs %0, id_aa64isar1_el1\n"
+            "mrs %1, s3_0_c0_c6_2\n" /* id_aa64isar2_el1 */
+            "mrs %2, s3_0_c0_c7_2\n" /* id_aa64mmfr2_el1 */
+            : "=r"(isar1), "=r"(isar2), "=r"(mmfr2));
+    const bool on = wanted != 0u && mt6893_objc_cache::needed(isar1, isar2, mmfr2);
+    klog("[MT6893-OBJC] half-read cache entries: %s\n", on ? "caught in objc_msgSend" : "not looked for");
+    __atomic_store_n(&g_objc, on ? 1u : 0u, __ATOMIC_RELEASE);
+}
+
+void correct_objc(void *page) noexcept {
+    switch (mt6893_objc_cache::correct(static_cast<uint32_t *>(page), writable)) {
+    case mt6893_objc_cache::result::other:
+        break;
+    case mt6893_objc_cache::result::unknown:
+        klog("[MT6893-OBJC] BUG: a message-send page with other code, left alone\n");
+        break;
+    case mt6893_objc_cache::result::changed:
+        sync_code(page);
+        klog("[MT6893-OBJC] message-send page corrected, %u so far\n",
+             __atomic_add_fetch(&g_objc_pages, 1u, __ATOMIC_RELAXED));
+        break;
+    }
+}
+
 } // namespace
 
 void start() noexcept {
+    start_objc();
     uint32_t wanted = 0u;
     if (!kpi_PE_parse_boot_argn("malum_clock24", &wanted, sizeof(wanted)) || wanted != 1u) return;
     /* The ratio that user space gets from mach_timebase_info(), not the timer's register. */
@@ -70,9 +102,11 @@ extern "C" __attribute__((used)) int malum_mt6893_cs_validate_hook(void *blobs, 
                                                                    uint32_t *tainted) noexcept {
     using namespace malum::mt6893_clock24;
     const int valid = kpi_cs_validate_hash(blobs, pager, offset, data, bytes, tainted);
-    const uint32_t hz = __atomic_load_n(&g_hz, __ATOMIC_ACQUIRE);
-    if (hz == 0u || !valid || *tainted != 0u || *bytes != kPageBytes) return valid;
+    if (!valid || *tainted != 0u || *bytes != kPageBytes) return valid;
     /* The page is not in anybody's address space yet, and `data` is its place in the kernel's map of all memory. */
+    if (__atomic_load_n(&g_objc, __ATOMIC_ACQUIRE) != 0u) correct_objc(const_cast<void *>(data));
+    const uint32_t hz = __atomic_load_n(&g_hz, __ATOMIC_ACQUIRE);
+    if (hz == 0u) return valid;
     auto *words = static_cast<uint64_t *>(const_cast<void *>(data));
     switch (correct(words, offset, hz, writable)) {
     case result::other:
