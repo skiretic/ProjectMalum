@@ -66,7 +66,7 @@ static inline const struct mf_surface *mfv9_target(const struct mf_job *job, uin
 
 /* the program that loads a tile's old contents, for this mix of targets (raw: mask) */
 const struct mf_shader *mfv9_preload_shader(struct mf_device *dev, uint32_t targets, uint32_t raw, bool samples4);
-const struct mf_shader *mfv9_preload_depth_shader(struct mf_device *dev, bool depth, bool stencil, bool samples4);
+const struct mf_shader *mfv9_preload_depth_shader(struct mf_device *dev, bool depth, bool stencil, bool samples4, bool depth16);
 /* 'eq': per target rgb func | src << 4 | dst << 12, alpha the same << 32, mask << 60; blending the hardware
  * lacks. NULL: out of memory */
 struct mfv9_blend {

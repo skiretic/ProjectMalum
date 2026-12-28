@@ -162,6 +162,7 @@ struct g77_depth_target {
     unsigned depth_surface, stencil_surface; /* 4 samples: from one to the next */
     float clear_depth;
     unsigned clear_stencil;
+    int depth16;
     int clean_depth, clean_stencil; /* tiles without a primitive are written too: they hold the clear value */
 };
 struct g77_framebuffer {
@@ -223,7 +224,7 @@ static inline g77_u32 g77_framebuffer(g77_u32 *w, const struct g77_framebuffer *
             at += G77_DEPTH_TARGET_WORDS;
             g77_bits(w, 12, 21, 1, 1);
             if (d->depth) {
-                g77_bits(t, 0, 0, 4, 14); /* 32-bit float */
+                g77_bits(t, 0, 0, 4, d->depth16 ? 1 : 14); /* 16 bits, or 32-bit float */
                 g77_bits(t, 0, 4, 4, 2);  /* linear */
                 g77_addr(t, 8, d->depth);
                 g77_bits(t, 10, 0, 32, d->depth_stride);

@@ -36,6 +36,8 @@ static enum pipe_format pipe_format(enum mf_format f) {
         return PIPE_FORMAT_R32_UINT;
     case MF_FORMAT_R8_UINT:
         return PIPE_FORMAT_R8_UINT;
+    case MF_FORMAT_R16_UINT:
+        return PIPE_FORMAT_R16_UINT;
     case MF_FORMAT_RG16_UINT:
         return PIPE_FORMAT_R16G16_UINT;
     case MF_FORMAT_R8_UNORM:
@@ -600,11 +602,13 @@ const struct mf_shader *mfv9_blend_variant(struct mf_device *dev, const struct m
     return found;
 }
 /* texture 0 holds depth, texture 1 stencil */
-const struct mf_shader *mfv9_preload_depth_shader(struct mf_device *dev, bool depth, bool stencil, bool samples4) {
-    static struct mf_shader shaders[8];
+const struct mf_shader *mfv9_preload_depth_shader(struct mf_device *dev, bool depth, bool stencil, bool samples4,
+                                                  bool depth16) {
+    static struct mf_shader shaders[16];
+    depth16 = depth16 && depth;
     if (!depth && !stencil) return NULL;
     pthread_mutex_lock(&g_lock);
-    struct mf_shader *sh = &shaders[depth | stencil << 1 | samples4 << 2];
+    struct mf_shader *sh = &shaders[depth | stencil << 1 | samples4 << 2 | depth16 << 3];
     if (!sh->bo) {
         nir_builder b = nir_builder_init_simple_shader(MESA_SHADER_FRAGMENT, mf_nir_options(dev), "preload depth");
         for (uint32_t i = 0; i < 2; i++) {
@@ -613,7 +617,9 @@ const struct mf_shader *mfv9_preload_depth_shader(struct mf_device *dev, bool de
             nir_variable *o = nir_variable_create(b.shader, nir_var_shader_out, i ? glsl_int_type() : glsl_float_type(),
                                                   i ? "stencil" : "depth");
             o->data.location = i ? FRAG_RESULT_STENCIL : FRAG_RESULT_DEPTH;
-            nir_store_var(&b, o, nir_channel(&b, &t->def, 0), 1); /* the bits, for depth too */
+            nir_def *v = nir_channel(&b, &t->def, 0); /* the bits, for depth too */
+            if (!i && depth16) v = nir_fdiv_imm(&b, nir_u2f32(&b, v), 65535.0);
+            nir_store_var(&b, o, v, 1);
         }
         if (!build(dev, b.shader, NULL, &(struct a2m_options){.preload = true, .samples4 = samples4}, sh, stderr)) sh = NULL;
     }

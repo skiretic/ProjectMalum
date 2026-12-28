@@ -457,7 +457,7 @@ int mfrp_finish(struct mfrp_ticket *ticket) {
 static enum mf_format rp_zs_format(uint32_t depth_fmt, uint32_t stencil_fmt) {
 #ifdef MALUM_G77_METAL
     (void)depth_fmt, (void)stencil_fmt;
-    return MF_FORMAT_D32F; /* stencil is apart; 16-bit depth is never loaded or stored, so nobody sees more bits */
+    return MF_FORMAT_D32F; /* in the tile buffer; stencil is apart, and memory may have 16 bits */
 #endif
     if (depth_fmt == 250) return MF_FORMAT_D16;
     if (depth_fmt == 252 || depth_fmt == 260) return MF_FORMAT_D32F;

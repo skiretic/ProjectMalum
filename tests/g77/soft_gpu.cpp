@@ -63,7 +63,7 @@ struct Depth {
     u64 z_base = 0, s_base = 0;
     u32 z_stride = 0, s_stride = 0, z_each = 0, s_each = 0;
     u32 samples = 1;
-    bool clean = false;
+    bool clean = false, z16 = false;
 };
 bool compare(u32 f, float a, float b) { return f == 7 || (f & 1 && a < b) || (f & 2 && a == b) || (f & 4 && a > b); }
 
@@ -967,7 +967,8 @@ void SoftGpu::fragment_job(u64 job, u32 *status) {
             depth.z_base = addr(t, 8), depth.z_stride = t[10];
             depth.z_each = t[11];
             CHECK(S == 1 ? !t[11] && !bits(t, 0, 8, 2) : bits(t, 0, 8, 2) == 3 && t[11] >= t[10], "samples of depth");
-            CHECK((t[0] & 0xff) == (14 | 2 << 4) && !((depth.z_base | depth.z_stride) & 63), "depth target");
+            depth.z16 = (t[0] & 15) == 1;
+            CHECK((t[0] & 0xff) == ((depth.z16 ? 1 : 14) | 2 << 4) && !((depth.z_base | depth.z_stride) & 63), "depth target");
         }
         if (s_stored) {
             depth.s_base = addr(t, 12), depth.s_stride = t[14];
@@ -1243,7 +1244,11 @@ void SoftGpu::fragment_job(u64 job, u32 *status) {
                     float z[16];
                     uint8_t st[16];
                     for (u32 k = 0; k < n; k++) z[k] = depth.z[at + k * S], st[k] = depth.s[at + k * S];
-                    if (z_stored) put(depth.z_base + (u64)smp * depth.z_each + (u64)y * depth.z_stride + x0 * 4, z, n * 4);
+                    if (z_stored && depth.z16) {
+                        uint16_t h[16];
+                        for (u32 k = 0; k < n; k++) h[k] = (uint16_t)(std::min(std::max(z[k], 0.f), 1.f) * 65535.f + .5f);
+                        put(depth.z_base + (u64)smp * depth.z_each + (u64)y * depth.z_stride + x0 * 2, h, n * 2);
+                    } else if (z_stored) put(depth.z_base + (u64)smp * depth.z_each + (u64)y * depth.z_stride + x0 * 4, z, n * 4);
                     if (s_stored) put(depth.s_base + (u64)smp * depth.s_each + (u64)y * depth.s_stride + x0, st, n);
                 }
             }

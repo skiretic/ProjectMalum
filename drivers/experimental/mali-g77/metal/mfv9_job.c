@@ -400,7 +400,7 @@ void mf_job_set_zs_targets(struct mf_job *job, const struct mf_zs_target targets
         const struct mf_surface *s = &targets[i].surf;
         job->zs[i] = targets[i];
         if (!s->bo) continue;
-        if (s->format != (i ? MF_FORMAT_S8 : MF_FORMAT_D32F) || ((s->bo->offset + s->offset) | s->stride) & 63 ||
+        if ((s->format != (i ? MF_FORMAT_S8 : MF_FORMAT_D32F) && (i || s->format != MF_FORMAT_D16)) || ((s->bo->offset + s->offset) | s->stride) & 63 ||
             s->width < job->width || s->height < job->height)
             job->failed = true;
         else
@@ -800,7 +800,7 @@ static bool preload(struct mf_job *job, uint32_t targets, const struct mfv9_form
 }
 /* the same for depth and stencil: read as integers, written through the shader */
 static bool preload_depth(struct mf_job *job, bool load_z, bool load_s, uint32_t *draw) {
-    const struct mf_shader *sh = mfv9_preload_depth_shader(job->dev, load_z, load_s, job->msaa);
+    const struct mf_shader *sh = mfv9_preload_depth_shader(job->dev, load_z, load_s, job->msaa, job->zs[0].surf.format == MF_FORMAT_D16);
     if (!sh) return false;
     const struct mfv9_program *g = mfv9_program(sh);
     uint32_t planes, textures, samplers, table, storage, depth, fau = 0;
@@ -808,7 +808,9 @@ static bool preload_depth(struct mf_job *job, bool load_z, bool load_s, uint32_t
     for (uint32_t i = 0; i < 2; i++) { /* one that is not loaded is not read either; its place holds the other */
         const bool have = i ? load_s : load_z;
         const struct mf_surface *c = &job->zs[have ? i : !i].surf;
-        const struct mfv9_format f = mfv9_format(c->format == MF_FORMAT_S8 ? MF_FORMAT_R8_UINT : MF_FORMAT_R32_UINT);
+        const struct mfv9_format f = mfv9_format(c->format == MF_FORMAT_S8    ? MF_FORMAT_R8_UINT
+                                                  : c->format == MF_FORMAT_D16 ? MF_FORMAT_R16_UINT
+                                                                               : MF_FORMAT_R32_UINT);
         loaded_picture(job, c, c->height, job->width, job->height, &f, p + 32 * i, planes + 128 * i, t + 8 * i);
     }
     g77_sampler(take(&job->rcl, 32, 32, &samplers), G77_WRAP_CLAMP, 0, 0);
@@ -909,6 +911,7 @@ bool mf_job_end(struct mf_job *job, struct mf_submit_cl *submit) {
     if (job->has_zs && job->zs[0].store && job->zs[0].surf.bo) {
         zs.depth = job->zs[0].surf.bo->offset + job->zs[0].surf.offset;
         zs.depth_stride = job->zs[0].surf.stride;
+        zs.depth16 = job->zs[0].surf.format == MF_FORMAT_D16;
         zs.clean_depth = !job->zs[0].load;
         if (job->msaa) zs.depth_stride /= 2, zs.depth_surface = zs.depth_stride * job->zs[0].surf.height;
     }
