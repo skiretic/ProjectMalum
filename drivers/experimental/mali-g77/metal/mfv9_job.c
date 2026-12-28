@@ -146,7 +146,7 @@ static bool begin(struct mf_job *job, struct mf_job_pool *pool) {
     cl_init(&job->indirect, job, job->indirect_bo);
     mf_job_add_bo(job, job->tile_alloc);
     for (uint32_t i = 0; i < mfv9_targets(job); i++)
-        mf_job_add_bo(job, mfv9_target(job, i)->bo);
+        if (mfv9_target(job, i)->bo) mf_job_add_bo(job, mfv9_target(job, i)->bo);
     return true;
 }
 bool mf_job_begin_pooled_mrt(struct mf_device *dev, struct mf_job *job, struct mf_job_pool *pool,
@@ -170,17 +170,22 @@ bool mf_job_begin_targets_layers(struct mf_device *dev, struct mf_job *job, stru
     if ((samples != 1 && samples != 4) || layers > 1 || nrt > MF_MAX_RTS || !width || !height) return false;
     for (uint32_t i = 0; i < nrt; i++) {
         const struct mf_surface *to = &rts[i].resolve;
-        if (!target_fits(&rts[i].surf) || rts[i].surf.width != width || rts[i].surf.height != height ||
+        if (!rts[i].surf.bo) { /* a pass may leave attachments out: only in the tile buffer, never loaded or written */
+            job->rt[i] = (struct mf_rt_target){.surf.format = MF_FORMAT_RGBA8_UNORM, .load = MF_LOAD_DONT_CARE};
+            continue;
+        }
+        /* the pass is as large as its smallest attachment */
+        if (!target_fits(&rts[i].surf) || rts[i].surf.width < width || rts[i].surf.height < height ||
             (samples == 4 ? rts[i].surf.stride & 127 : to->bo != NULL) ||
-            (to->bo && (!target_fits(to) || to->width != width || to->height != height)))
+            (to->bo && (!target_fits(to) || to->width < width || to->height < height)))
             return false;
         job->rt[i] = rts[i];
     }
     job->general = true;
     job->msaa = samples == 4;
     job->nrt = nrt;
-    if (nrt) job->color = rts[0].surf;
-    else job->color.width = width, job->color.height = height; /* depth and stencil alone */
+    if (nrt) job->color = job->rt[0].surf;
+    job->color.width = width, job->color.height = height; /* also with depth and stencil alone */
     return begin(job, pool);
 }
 
@@ -524,6 +529,11 @@ bool mf_job_draw(struct mf_job *job, const struct mf_draw *d) {
         bool reads, opaque, off;
     } eq[MF_MAX_RTS];
     for (uint32_t i = 0; i < targets; i++) {
+        eq[i].off = !mfv9_target(job, i)->bo; /* no attachment here */
+        if (eq[i].off) {
+            opaque = false;
+            continue;
+        }
         const struct mfv9_format f = mfv9_format(mfv9_target(job, i)->format);
         struct mfv9_blend b = {.mask = i ? 15 : ~d->write_disable & 15,
                                .enable = p->blend_enable && !i && !f.raw,
@@ -780,9 +790,11 @@ static void loaded_picture(const struct mf_job *job, const struct mf_surface *c,
 }
 /* the draw that puts the old contents into a tile; 0: failed */
 static bool preload(struct mf_job *job, uint32_t targets, const struct mfv9_format *f, uint32_t loaded, uint32_t *draw) {
-    uint32_t raw = 0;
-    for (uint32_t i = 0; i < targets; i++)
-        raw |= (uint32_t)f[i].raw << i;
+    uint32_t raw = 0, from[MF_MAX_RTS]; /* the shader reads as many pictures as there are targets: in a gap one that is there */
+    for (uint32_t i = 0; i < targets; i++) {
+        from[i] = mfv9_target(job, i)->bo ? i : (uint32_t)__builtin_ctz(loaded);
+        raw |= (uint32_t)f[from[i]].raw << i;
+    }
     const struct mf_shader *sh = mfv9_preload_shader(job->dev, targets, raw, job->msaa);
     if (!sh) return false;
     const struct mfv9_program *g = mfv9_program(sh);
@@ -791,8 +803,8 @@ static bool preload(struct mf_job *job, uint32_t targets, const struct mfv9_form
     uint32_t *t = take(&job->rcl, targets * 32, 64, &textures);
     uint32_t *b = take(&job->rcl, targets * 16, 16, &blend);
     for (uint32_t i = 0; i < targets; i++) {
-        const struct mf_surface *c = mfv9_target(job, i);
-        loaded_picture(job, c, c->height, c->width, c->height, &f[i], p + 32 * i, planes + 128 * i, t + 8 * i);
+        const struct mf_surface *c = mfv9_target(job, from[i]);
+        loaded_picture(job, c, c->height, c->width, c->height, &f[from[i]], p + 32 * i, planes + 128 * i, t + 8 * i);
         if (loaded >> i & 1)
             g77_blend(b + 4 * i, i, G77_BLEND_REPLACE, 0, 1, f[i].tile_format, f[i].srgb);
         else
@@ -901,7 +913,7 @@ bool mf_job_end(struct mf_job *job, struct mf_submit_cl *submit) {
         const enum mf_load_action load = rt ? rt->load : job->load;
         f[i] = mfv9_format(to->format);
         if (load == MF_LOAD_LOAD) loaded |= 1u << i;
-        t[i] = (struct g77_target){.base = to->bo->offset + to->offset,
+        t[i] = (struct g77_target){.base = to->bo ? to->bo->offset + to->offset : 0,
                                    .row_stride = to->stride,
                                    .srgb = f[i].srgb,
                                    .internal = f[i].internal,
