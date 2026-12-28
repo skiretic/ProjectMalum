@@ -290,7 +290,8 @@ inline constexpr bool next_check(const char *&list, uint64_t card_blocks, uint64
 }
 
 /* SD card status (R1) */
-inline constexpr uint32_t kR1Errors = 0xFDF90000u; /* every error bit except CARD_IS_LOCKED (25) */
+inline constexpr uint32_t kR1DamagedCommand = 1u << 23; /* the command before this one had a wrong CRC */
+inline constexpr uint32_t kR1Errors = 0xFDF90000u;      /* every error bit except CARD_IS_LOCKED (25) */
 inline constexpr uint32_t kR1Ready = 1u << 8;
 inline constexpr uint32_t kR1StateTran = 4u;
 inline constexpr uint32_t kR1StateData = 5u;    /* sending, until CMD12 */

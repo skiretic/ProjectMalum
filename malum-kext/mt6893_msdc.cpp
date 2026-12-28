@@ -779,12 +779,14 @@ bool read_or_fall_back(uint64_t lba, uint32_t blocks) noexcept {
     return true;
 }
 
-/* For a flush. Every write was confirmed when it ended, so an answer that got lost can be asked for again. One that came
- * and tells of an error counts. */
+/* For a flush. Every write was confirmed when it ended, so if a question or its answer got lost or damaged on the way,
+ * ask again. An answer that tells of any other error counts. */
 bool confirm_stored() noexcept {
     for (uint32_t attempt = 0u; attempt < kTransferAttempts; ++attempt) {
+        g_ctl.last_events = g_ctl.last_status = 0u; /* a card that stays busy is not asked at all */
         if (finish_write()) return true;
-        if ((g_ctl.last_events & kIntCmdErrors) == 0u) return false;
+        if ((g_ctl.last_events & kIntCmdErrors) == 0u && (g_ctl.last_status & kR1Errors) != kR1DamagedCommand)
+            return false;
         note_error();
     }
     return fall_back() && finish_write();
@@ -1012,6 +1014,7 @@ const char *read_window(const Guid &wanted) noexcept {
 
 /* Decide what macOS gets to see. False: nothing. */
 bool choose_disk() noexcept {
+    if (g_ctl.block_count == 0u) return false; /* lost since the start */
     Guid wanted = {};
     const DiskArg arg = disk_argument(kpi_PE_boot_args(), wanted);
     if (arg == DiskArg::None) {

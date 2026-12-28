@@ -1814,8 +1814,36 @@ void test_sdr104() {
     lose = 0u;
     works();
     CHECK(start() && in_sdr104());
-    g_card.error = 1u << 19;
-    CHECK(synchronize() == kIOReturnIOError && in_sdr104());
+    for (const uint32_t error : {1u << 19, (1u << 19) | (1u << 23)}) {
+        g_card.error = error;
+        CHECK(synchronize() == kIOReturnIOError && in_sdr104());
+    }
+    /* The question itself is damaged: no answer, and the next one says why. */
+    g_command_fault = [](uint32_t index) {
+        if (index != 13u || !lose || !lose--) return kNone;
+        g_card.error |= 1u << 23;
+        return kNotReceived;
+    };
+    lose = 1u;
+    CHECK(synchronize() == kIOReturnSuccess && lose == 0u && in_sdr104());
+    /* A card that stays busy fails the flush once, not three times over. */
+    g_busy = ~0u;
+    const uint64_t asked_at = g_now_us;
+    CHECK(synchronize() == kIOReturnIOError && g_now_us - asked_at < 4000000u);
+    g_busy = 0u;
+    /* Lost for good while malum_sd_check reads: no disk of 0 blocks. */
+    static uint32_t before_check;
+    before_check = all - 3u + 4u; /* no lookups yet, but 4 more delays where answers come through */
+    CHECK(!start([] {
+        g_boot_args = "malum_sd_sdr104=1 malum_sd_check=0:64";
+        g_fast_answers = ~0u;
+        g_fast_bad_after = before_check, g_fast_bad_for = ~0u;
+        g_command_fault = [](uint32_t) {
+            if (g_card.sdr104 && g_fast_bad_after == 0u) g_other_card = 1u;
+            return kNone;
+        };
+    }));
+    CHECK(logged("did not come back") && !g_registered);
     /* Damage that no CRC tells: such delays are not used. */
     ddr50("not safe", [] {
         g_silent_delays = ~0u << 10;
