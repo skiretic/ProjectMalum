@@ -108,7 +108,7 @@ void follow(void *) {
             looked = now;
             const mt6893_safety::Reading r = mt6893_safety::last_reading();
             const bool fresh = r.now_ms - r.at_ms < kOldMs;
-            if (r.at_ms != reading_at || !fresh) limit = heat.reading(fresh && known(r), hottest(r));
+            if (!g_test.simulated && (r.at_ms != reading_at || !fresh)) limit = heat.reading(fresh && known(r), hottest(r));
             reading_at = r.at_ms;
         }
         if (!to(governor.next(clock_step(), part, limit))) return kpi_IOExitThread();
