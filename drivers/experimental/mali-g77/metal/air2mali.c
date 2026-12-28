@@ -278,10 +278,18 @@ static unsigned slot_size(const struct glsl_type *t, bool bindless) {
     return glsl_count_attribute_slots(t, false);
 }
 
-static void io_locations(nir_shader *s) {
+static uint32_t attribute_mask(nir_shader *s) {
+    uint32_t mask = 0;
+    nir_foreach_shader_in_variable(v, s) mask |= 1u << (v->data.location - VERT_ATTRIB_GENERIC0);
+    return mask;
+}
+
+/* 'attributes': the vertex attributes the shader came with. A draw describes these one after the other, without room
+ * for those between them; an unused one must not move the others either. */
+static void io_locations(nir_shader *s, uint32_t attributes) {
     if (s->info.stage == MESA_SHADER_VERTEX) {
         nir_foreach_shader_in_variable(v, s) v->data.driver_location =
-            v->data.location - VERT_ATTRIB_GENERIC0;
+            util_bitcount(attributes & ((1u << (v->data.location - VERT_ATTRIB_GENERIC0)) - 1));
     } else {
         nir_assign_io_var_locations(s, nir_var_shader_in);
     }
@@ -318,6 +326,7 @@ bool a2m_compile_ex(nir_shader *s, struct pan_varying_layout *varyings, const st
     const mesa_shader_stage stage = s->info.stage;
     s->options = pan_get_nir_shader_compiler_options(ARCH, stage, false);
     out->stage = stage;
+    const uint32_t attributes = stage == MESA_SHADER_VERTEX ? attribute_mask(s) : 0;
 
     struct fetch fetch = {.raw = o->raw_targets};
     NIR_PASS(_, s, nir_shader_intrinsics_pass, lower_fetch, nir_metadata_control_flow, &fetch);
@@ -349,7 +358,7 @@ bool a2m_compile_ex(nir_shader *s, struct pan_varying_layout *varyings, const st
     pan_preprocess_nir(s, ARCH);
 
     if (stage != MESA_SHADER_COMPUTE) {
-        io_locations(s);
+        io_locations(s, attributes);
         NIR_PASS(_, s, nir_lower_indirect_derefs_to_if_else_trees, nir_var_shader_in | nir_var_shader_out,
                  UINT32_MAX);
         NIR_PASS(_, s, nir_lower_io, nir_var_shader_in | nir_var_shader_out, slot_size,

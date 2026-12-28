@@ -15,7 +15,7 @@ static unsigned long host_jobs(void) { return 0; }
 unsigned host_service(void);
 unsigned long host_jobs(void);
 #endif
-enum { W = 1024, H = 512, SCENES = 17 };
+enum { W = 1024, H = 512, SCENES = 18 };
 static CGColorRef grey(double g, double a) { return CGColorCreateGenericGray(g, a); }
 static CGImageRef ring(void) { // a frame to be stretched in nine parts
     CGColorSpaceRef cs = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
@@ -62,6 +62,29 @@ static CALayer *scene(int n, double at) {
             [root addSublayer:s];
         }
         break;
+    case 17: // MALUM_WS_AIR=2m: shaders that use some of the vertex attributes only, not those before the color
+        l.hidden = YES;
+        for (int i = 0; i < 24; i++) {
+            const CGRect b = CGRectMake(0, 0, 110, 140);
+            CGColorRef blue = CGColorCreateSRGB(0, .47, 1, 1), red = CGColorCreateSRGB(1, .2, .2, .7);
+            CALayer *s;
+            if (i % 8 < 4) {
+                CAShapeLayer *q = [CAShapeLayer layer];
+                q.path = i & 1 ? CGPathCreateWithRoundedRect(CGRectInset(b, 5, 5), 20, 20, NULL) : CGPathCreateWithEllipseInRect(CGRectInset(b, 5, 5), NULL);
+                q.fillColor = i & 2 ? NULL : blue, q.strokeColor = i & 2 ? red : NULL, q.lineWidth = 6, s = q;
+            } else if (i % 8 < 6) {
+                CAGradientLayer *g = [CAGradientLayer layer];
+                g.colors = @[ (id)blue, (id)red, (id)CGColorCreateSRGB(1, 1, 0, 1) ], g.cornerRadius = 12;
+                if (i & 1) g.type = kCAGradientLayerRadial, g.startPoint = CGPointMake(.5, .5), g.endPoint = CGPointMake(1, 1);
+                s = g;
+            } else
+                s = [CALayer layer], s.contents = (id)ring();
+            s.frame = CGRectMake(15 + i % 8 * 125 + at, 20 + i / 8 * 160, 110, 140);
+            if (i / 8 == 1) s.shadowOpacity = .8, s.shadowColor = red, s.shadowRadius = 8, s.opacity = .9;
+            if (i / 8 == 2) s.masksToBounds = YES, s.cornerRadius = 30, s.cornerCurve = kCACornerCurveContinuous, s.borderWidth = 2, s.borderColor = blue;
+            [root addSublayer:s];
+        }
+        break;
     case 15: case 16: // blend functions beyond Porter-Duff, first drawn with QuartzCore's general shader
         l.hidden = YES;
         for (int i = 0; i < 6; i++) {
@@ -100,7 +123,7 @@ static CALayer *scene(int n, double at) {
     }
     return root;
 }
-static const char *names[] = {"round", "continuous", "border", "clip", "clip continuous", "one corner", "nine parts", "shadow", "clip in a group", "see-through", "boxes", "boxes and a frame", "glass", "five of glass", "many pictures", "plus lighter", "plus darker"};
+static const char *names[] = {"round", "continuous", "border", "clip", "clip continuous", "one corner", "nine parts", "shadow", "clip in a group", "see-through", "boxes", "boxes and a frame", "glass", "five of glass", "many pictures", "plus lighter", "plus darker", "shapes and gradients"};
 static void draw(id<MTLDevice> d, int n, double at, uint8_t *to) {
     id<MTLCommandQueue> q = [d newCommandQueue];
     MTLTextureDescriptor *t = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatBGRA8Unorm width:W height:H mipmapped:NO];
