@@ -326,9 +326,11 @@ audio front end, its digital gain, the MT6359's codec and headphone buffer (`mt6
 The amplifiers do not protect the speakers, and at this path's usual settings they rattle. So there are several limits, one behind the other:
 
 - samples: at most the volume's own gain, also for a mix above full scale. The speakers and the headphones each keep their own position of the
-  volume control: the slider moves when a plug goes in or out, and for 0.4 s nothing is heard, until the ring holds nothing of the old volume.
-  The speakers start at -28 dB, the headphones at -47 dB. Louder than -16 dB on the speakers and than its start on the headphones is refused until
-  something has been heard there, so a remembered position cannot be too loud. The chip's own peaks are compared with the gain 100 times a second, 5 % more ends the sound. Every start fades in over 50 ms. For the speakers nothing passes below 300 Hz, and a loud sound that lasts is turned down;
+  volume control (`Volumes` in `mt6893_audio_policy.hpp`), and the slider moves when a plug goes in or out. The speakers start at -28 dB, the
+  headphones at -47 dB. What may have been meant for the speakers never becomes the headphones' level: louder counts for the headphones only while
+  they play and have been heard for 2 s, so not while nothing plays, since the plug is only watched during a stream. The slider then
+  goes back when the sound starts. After a change nothing is heard until new samples have come and what the ring held before has been played
+  (0.4 s), and then the sound rises from silence. The speakers take no more than -16 dB until they have been heard. The chip's own peaks are compared with the gain 100 times a second, 5 % more ends the sound. Every start fades in over 50 ms. For the speakers nothing passes below 300 Hz, and a loud sound that lasts is turned down;
 - the front end's monitors, read 100 times a second: if they show more than the limit, the sound ends. `ioreg -r -c MalumMT6893AudioEngine` has their peaks since the last second
   (`MalumAudioChipLeft`, `Right`, `Out`; 8388608 would be full scale) and the plug (`MalumAudioPlug`: 1 plugged in);
 - the front end's gain field and the headphone buffer. They also hold when the CPU no longer runs. Together they are the loudest there is:

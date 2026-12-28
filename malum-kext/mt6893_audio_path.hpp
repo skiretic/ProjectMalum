@@ -188,6 +188,15 @@ template <class Hw> class Path {
         }
         return good;
     }
+    /* For the driver of macOS, at a tick: the ring may still hold what was meant for the other output. The silence begins again. */
+    void stay_quiet() noexcept {
+        if (!running_ || !hw_.desktop()) return;
+        gain(0u);
+        other_ticks_ = kOtherTicks;
+    }
+    bool audible() noexcept { /* and at its full level */
+        return running_ && level_ == top() && (front_.read(kMonitorLeft) | front_.read(kMonitorRight)) != 0u;
+    }
     bool speaking() const noexcept { return speaking_; } /* the speakers' amplifiers are on */
     uint32_t level() const noexcept { return level_; }
     jack::State plug() const noexcept { return jack_.state(); } /* as last seen */

@@ -455,11 +455,13 @@ static void asked(const char *device) {
 }
 
 namespace malum::mt6893_audio {
+#ifndef MT6893_WITH_AUDIO /* mt6893_audio_driver_test.cpp has the real one */
 bool quiesce(uint32_t wait_ms) noexcept {
     CHECK(wait_ms < 8000u);
     asked("audio ");
     return hw::quiesce(wait_ms);
 }
+#endif
 } // namespace malum::mt6893_audio
 namespace malum::mt6893_msdc {
 bool quiesce(uint32_t) noexcept {

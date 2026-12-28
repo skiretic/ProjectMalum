@@ -42,6 +42,10 @@ struct Kernel {
         }
         if (block == Block::Afe && reg == kGain && __atomic_load_n(&muted, __ATOMIC_ACQUIRE)) value = 0u;
         regs[static_cast<uint32_t>(block)].wr32(reg, value);
+        if (block != Block::Afe || reg != kGain) return;
+        platform::dsb_sy();                            /* as in mute(): one of the two sees the other */
+        if (__atomic_load_n(&muted, __ATOMIC_SEQ_CST)) /* a panic just now */
+            regs[static_cast<uint32_t>(block)].wr32(reg, 0u);
     }
     /* One session for each write: the safety layer needs the power chip, too. */
     bool pmic(uint16_t reg, uint16_t mask, uint16_t value) noexcept {
@@ -66,7 +70,6 @@ struct Kernel {
         if (!on) return mt6893_pmic::end_loud_headphones();
         mt6893_i2c::hold_amplifiers(true); /* lets "off" through */
         return amplifiers_off() && mt6893_pmic::allow_loud_headphones();
-        (!on || amplifiers_off()); /* the lock lets "off" through */
     }
     uint32_t wall() noexcept { return field_wall; }
     bool ending() const noexcept;
@@ -272,6 +275,16 @@ bool headphones() noexcept {
     return !g_path.speaking();
 }
 
+void stay_quiet() noexcept {
+    Turn turn;
+    g_path.stay_quiet();
+}
+
+bool audible() noexcept {
+    Turn turn;
+    return g_path.audible();
+}
+
 bool loud() noexcept {
     return g_kernel.louder;
 }
@@ -355,6 +368,7 @@ bool quiesce(uint32_t wait_ms) noexcept {
 
 void mute() noexcept {
     __atomic_store_n(&g_kernel.muted, true, __ATOMIC_RELEASE);
+    platform::dsb_sy();
     /* Without a ring the front end may be without a clock, and there is nothing to be heard. */
     if (__atomic_load_n(&ring_of(Stream::Speakers).phys, __ATOMIC_ACQUIRE) != 0u)
         g_kernel.write(Block::Afe, kGain, 0u);

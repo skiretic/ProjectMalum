@@ -79,12 +79,14 @@ struct engine {
     LoopClock clock{};
 
     /* Output. The volume word is written on the work loop and read by the thread that mixes. */
-    uint32_t volume = 0u; /* atomic: the wanted gain, and kMutedBit */
-    /* Speakers and headphones each keep their position of the volume control. Work loop only. */
+    uint32_t volume = 0u;              /* atomic: the wanted gain, and kMutedBit */
     IOAudioControl *control = nullptr; /* retained by the engine */
-    uint32_t position[2] = {}, output = 0u;
-    bool follows = true; /* the control shows what is in use: else no volume above the first is taken */
-    uint32_t gain = 0u;  /* where the ramp is */
+    Volumes volumes{};                 /* work loop only; not with malum_audio_jack=3 */
+    /* Counts the changes of the output. A clip that sees a new number starts from silence, and nothing is heard before one has. */
+    uint32_t turn = 0u, clipped = 0u;            /* atomic */
+    uint32_t clips_begun = 0u, clips_ended = 0u; /* atomic */
+    bool plugged = false;                        /* at the last tick. Work loop only, as volumes */
+    uint32_t gain = 0u;                          /* where the ramp is */
     uint64_t rng = 0u;
     HighPass filter[2] = {};
     AverageLimit average{};
@@ -175,13 +177,6 @@ void simulate_input(engine &e, uint64_t frames) noexcept {
 
 /* The engines. */
 
-/* The most that the volume may become before anything has been heard. */
-Range range_now(const engine &e) noexcept {
-    Range r = range();
-    if (!g_headphones) r.first = place_of(e.output != 0u, g_loud).first;
-    return r;
-}
-
 /* For tests: ioreg -r -c MalumMT6893AudioEngine -l */
 void publish(engine &e) noexcept {
     const auto put = [&e](const char *key, uint64_t v) noexcept {
@@ -206,23 +201,46 @@ void publish(engine &e) noexcept {
     }
 }
 
-/* On the work loop. The sound goes to the other output now: its volume, and the slider with it. The hardware is silent until the ring holds
- * nothing of the old volume any more (kOtherTicks). */
-void change_output(engine &e, bool headphones) noexcept {
-    const uint32_t now = headphones ? 1u : 0u;
-    if (e.input || g_headphones || now == e.output) return;
-    e.output = now;
-    const uint32_t value = e.position[now], muted = __atomic_load_n(&e.volume, __ATOMIC_RELAXED) & kMutedBit;
-    __atomic_store_n(&e.volume, output_gain(range(), value, false, g_cap) | muted, __ATOMIC_RELEASE);
-    __atomic_store_n(&e.peak, 0u, __ATOMIC_RELAXED); /* nothing has been heard there yet */
-    e.follows = false;
+/* On the work loop. The control shows the position of the output in use, and only a louder one than that is a wish to hear it louder. */
+void show_volume(engine &e, bool headphones) noexcept {
+    e.volumes.use(headphones);
+    const uint32_t value = e.volumes.position(),
+                   muted = __atomic_load_n(&e.volume, __ATOMIC_RELAXED) & kMutedBit;
+    __atomic_store_n(&e.volume, e.volumes.gain() | muted, __ATOMIC_SEQ_CST);
+    bool shown = false;
     if (OSObject *number = e.control ? kpi_OSNumber_withNumber(value, 32u) : nullptr) {
         (void)kpi_IOAudioControl_hardwareValueChanged(e.control, number); /* does not call volume_changed() */
         kpi_OSObject_release(number);
-        e.follows = kpi_IOAudioControl_getIntValue(e.control) == static_cast<int32_t>(value);
+        shown = kpi_IOAudioControl_getIntValue(e.control) == static_cast<int32_t>(value);
     }
+    e.volumes.shown(shown);
     klog("[MT6893-AUDIO] volume %u of %u for the %s%s\n", value, range().steps,
-         headphones ? "headphones" : "speakers", e.follows ? "" : ", but the slider does not show it");
+         headphones ? "headphones" : "speakers", shown ? "" : ", but the slider does not show it");
+}
+bool plugged_now() noexcept {
+    return !g_real || hw::plug() == jack::State::Plugged;
+}
+/* At every start and when the sound goes to the other output. */
+void use_output(engine &e, bool headphones) noexcept {
+    if (e.input || g_headphones) return;
+    show_volume(e, headphones);
+    e.plugged = headphones && plugged_now();
+    __atomic_store_n(&e.turn, e.turn + 1u, __ATOMIC_SEQ_CST); /* after the volume */
+}
+void watch_output(engine &e, bool headphones, bool sounds) noexcept {
+    if (e.input || g_headphones) return;
+    if (headphones != e.volumes.headphones()) return use_output(e, headphones);
+    /* Out and in again, too quickly for the speakers, or a moment in which the jack was not clear: the slider may have been moved for
+     * them. The sound goes on. */
+    const bool before = e.plugged;
+    e.plugged = headphones && plugged_now();
+    if (e.plugged && !before) show_volume(e, true);
+    if (__atomic_load_n(&e.clipped, __ATOMIC_ACQUIRE) !=
+        e.turn) { /* the ring may still hold the other one's sound */
+        if (g_real) hw::stay_quiet();
+    } else if (sounds && (!headphones || e.plugged)) {
+        e.volumes.sounds();
+    }
 }
 
 /* The real hardware. */
@@ -295,7 +313,7 @@ void tick_real(engine &e) noexcept {
     if (!hw::tick(stream_of(e)))
         keep_time_without(e);
     else if (!e.input)
-        change_output(e, hw::headphones());
+        watch_output(e, hw::headphones(), hw::audible());
 }
 
 /* Report the loops that have ended since the last tick. */
@@ -303,7 +321,9 @@ void tick(engine &e) noexcept {
     if (e.real) return tick_real(e);
     const uint64_t now = kpi_mach_absolute_time(), frames = frames_since_start(e, now);
     if (e.input && !g_real) simulate_input(e, frames);
-    if (g_sim_plug) change_output(e, nanoseconds(now) / 10000000000ull % 2u != 0u);
+    if (!e.input && !g_real)
+        watch_output(e, g_sim_plug && nanoseconds(now) / 10000000000ull % 2u != 0u,
+                     __atomic_load_n(&e.peak, __ATOMIC_RELAXED) != 0u);
     while (e.loops < frames / kRingFrames) {
         uint64_t stamp =
             calc::clamp_wrap_timestamp(e.last_stamp, now, time_of_frame(e, (e.loops + 1u) * kRingFrames));
@@ -354,6 +374,9 @@ IOReturn engine_start(void *self) noexcept {
     if (!e) return kIOReturnError;
     if (e->active) return kIOReturnBusy;
     if (const IOReturn rc = need_timer(*e); rc != kIOReturnSuccess) return rc;
+    /* A clip from before the last stop may still be held up on another core, and write its samples after this. */
+    const uint32_t ended = __atomic_load_n(&e->clips_ended, __ATOMIC_SEQ_CST);
+    const uint32_t begun = __atomic_load_n(&e->clips_begun, __ATOMIC_SEQ_CST);
     silence(*e, 0u, kRingFrames);
     e->gain = 0u; /* every start fades in */
     for (HighPass &f : e->filter)
@@ -365,8 +388,13 @@ IOReturn engine_start(void *self) noexcept {
         const bool runs = hw::start(stream_of(*e), e->phys, kRingFrames * kFrameBytes);
         if (!runs) ++e->failures;
         __atomic_store_n(&e->real, runs, __ATOMIC_RELEASE);
-        if (runs) change_output(*e, hw::headphones()); /* the ring is still silent */
     }
+    if (e->real || !g_real) use_output(*e, g_real && hw::headphones());
+    if (ended == begun && __atomic_load_n(&e->clips_begun, __ATOMIC_SEQ_CST) == begun)
+        __atomic_store_n(&e->clipped, e->turn,
+                         __ATOMIC_RELEASE); /* the ring is silent, and so is the start of the ramp */
+    else if (g_real && !e->input)
+        hw::stay_quiet(); /* until a clip with the new number has come */
     e->simulated = 0u;
     __atomic_store_n(&e->loops, 0u, __ATOMIC_RELEASE);
     if (e->input && !g_real) simulate_input(*e, 0u);
@@ -443,6 +471,9 @@ IOReturn engine_clip(void *self, const void *mix, void *ring, uint32_t first, ui
     engine *e = engine_for(self);
     if (!e || e->input) return kIOReturnError;
     if (!valid(*e, mix, ring, first, frames, format, stream) || ring != e->ring) return kIOReturnBadArgument;
+    __atomic_fetch_add(&e->clips_begun, 1u, __ATOMIC_SEQ_CST);
+    const uint32_t turn = __atomic_load_n(&e->turn, __ATOMIC_SEQ_CST); /* before the volume */
+    if (turn != __atomic_load_n(&e->clipped, __ATOMIC_RELAXED)) e->gain = 0u;
     const uint32_t volume = __atomic_load_n(&e->volume, __ATOMIC_ACQUIRE);
     const bool all =
         g_headphones ||
@@ -471,6 +502,8 @@ IOReturn engine_clip(void *self, const void *mix, void *ring, uint32_t first, ui
     if (g_real) cpu_cache_clean_inv(e->ring + first * e->channels, frames * kFrameBytes);
     if (!g_headphones) e->average.add(squares, frames * e->channels, frames, g_cap);
     e->gain = to;
+    __atomic_store_n(&e->clipped, turn, __ATOMIC_RELEASE); /* its samples are in the ring */
+    __atomic_fetch_add(&e->clips_ended, 1u, __ATOMIC_SEQ_CST);
     count(*e, frames, peak);
     return kIOReturnSuccess;
 }
@@ -520,14 +553,24 @@ IOReturn volume_changed(OSObject *target, IOAudioControl *, int32_t, int32_t val
     engine *e = engine_for(target);
     if (!e || value < 0 || value > static_cast<int32_t>(range().steps)) return kIOReturnBadArgument;
     const uint32_t muted = __atomic_load_n(&e->volume, __ATOMIC_RELAXED) & kMutedBit;
-    const uint32_t gain = output_gain(range(), value, false, g_cap);
-    if (!allowed(range_now(*e), gain, e->follows && __atomic_load_n(&e->peak, __ATOMIC_RELAXED) != 0u)) {
-        klog("[MT6893-AUDIO] volume %d refused, nothing has been heard yet\n", value);
+    uint32_t gain = output_gain(range(), value, false, g_cap);
+    bool good = false;
+    if (g_headphones) {
+        good = allowed(range(), gain, __atomic_load_n(&e->peak, __ATOMIC_RELAXED) != 0u);
+    } else {
+        const bool runs = __atomic_load_n(&e->active, __ATOMIC_ACQUIRE) &&
+                          (!g_real || __atomic_load_n(&e->real, __ATOMIC_ACQUIRE));
+        const bool sure = runs && (!g_real || (e->volumes.headphones()
+                                                   ? hw::headphones() && hw::plug() == jack::State::Plugged
+                                                   : !hw::headphones()));
+        good = e->volumes.take(static_cast<uint32_t>(value), sure);
+        gain = e->volumes.gain();
+    }
+    if (!good) {
+        klog("[MT6893-AUDIO] volume %d refused, too loud for now\n", value);
         return kNotPermitted; /* the control keeps its value, and macOS shows that */
     }
     __atomic_store_n(&e->volume, gain | muted, __ATOMIC_RELEASE);
-    e->position[e->output] = static_cast<uint32_t>(value);
-    e->follows = true; /* it comes from the slider */
     publish(*e);
     return kIOReturnSuccess;
 }
@@ -607,8 +650,7 @@ bool engine_init_hardware(void *self, IOService *provider) noexcept {
         e->rng = calc::kDitherSeed;
         const Range &r = range();
         e->volume = output_gain(r, r.start, false, g_cap);
-        for (uint32_t i = 0u; i < 2u; ++i)
-            e->position[i] = g_headphones ? r.start : place_of(i != 0u, g_loud).start;
+        e->volumes.begin(g_loud, g_cap);
         IOAudioControl *const control = kpi_IOAudioLevelControl_createVolumeControl(
             static_cast<int32_t>(r.start), 0, r.steps, r.min_db(), r.max_db, 0u, "All", 0u, kUsageOutput);
         const bool volume = add_control(*e, control, volume_changed);
