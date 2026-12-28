@@ -141,6 +141,16 @@ struct sub_slot {
 static struct sub_slot g_slots[NSUB];
 static int g_next_slot;          /* the slot used longest ago */
 static uint64_t g_done_ids[128]; /* batches that ran to their end, by id */
+static uint64_t g_failed_ids[32]; /* and the last ones that did not */
+static uint32_t g_failed_next;
+/* Who asks may be late: with commits that are not waited for, more than 128 batches can have ended since. */
+static bool batch_ran(uint64_t id) {
+    const uint64_t last = g_done_ids[id % 128];
+    if (last <= id) return last == id;
+    for (unsigned i = 0; i < 32; i++)
+        if (g_failed_ids[i] == id) return false;
+    return true;
+}
 
 /* What mfws_wait_queued() needs of each pending slot. mfrp calls it with its own lock held, so it
  * reads these without g_lock (relaxed atomics, written under g_lock). A thread sees its own jobs
@@ -2532,6 +2542,7 @@ static void wait_slot_locked(int idx) {
     g_stats.wait_us += dt;
     if (ok) g_done_ids[sl->batch % 128] = sl->batch;
     if (!ok) {
+        g_failed_ids[g_failed_next++ % 32] = sl->batch;
         char why[96];
         snprintf(why, sizeof(why), "WAIT_SEQNO failed (kr 0x%x, %u draws, target %ux%u)", kio->last_kr,
                  sl->draws, sl->w, sl->h);
@@ -4869,7 +4880,7 @@ int mfws_fold_finish(uint64_t id) {
         }
     for (int k = 0; k < NSUB; k++)
         if (g_slots[k].pending && g_slots[k].batch == id) wait_slot_locked(k);
-    const int ok = g_done_ids[id % 128] == id;
+    const int ok = batch_ran(id);
     pthread_mutex_unlock(&g_lock);
     return ok;
 }
