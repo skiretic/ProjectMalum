@@ -326,6 +326,12 @@ ref_input(int in, const struct rtex *t, float u, float v, float pu, float pv, fl
       k = ref_satf(0.5f - (a > b ? a : b));
       break;
    }
+   case MFWS_IN_SCD: {
+      float o[3];
+      rv_supercircle_sdf(fabsf(u), fabsf(v), g_ref_st, g_ref_st + 8, o);
+      k = ref_satf(0.5f - o[0]);
+      break;
+   }
    case MFWS_IN_REF: {
       float fw = pu > pv ? pu : pv;
       if (fw < 1e-4f) fw = 1e-4f;
@@ -384,7 +390,7 @@ struct rdraw {
 };
 
 static void
-ref_sdf_image(float u, float v, const float *A, float o[4])
+ref_sdf_image_in(int in, float u, float v, const float *A, float o[4])
 {
    float ax = fabsf(u), ay = fabsf(v);
    float sx = u >= 0.0f ? 1.0f : -1.0f, sy = v >= 0.0f ? 1.0f : -1.0f;
@@ -392,6 +398,7 @@ ref_sdf_image(float u, float v, const float *A, float o[4])
    float qx = ax - A[0], qy = ay - A[1];
    r[0] = qx > qy ? qx : qy;
    r[1] = qx > qy ? 1.0f : 0.0f; r[2] = qx > qy ? 0.0f : 1.0f;
+   if (in == MFWS_IN_SCD) rv_supercircle_sdf(ax, ay, A, A + 8, r);
    float n1x = r[1] * sx, n1y = r[2] * sy;
    float n2x = u, n2y = A[1] != 0.0f ? A[0] * v / A[1] : v;
    float l2 = n2x * n2x + n2y * n2y;
@@ -401,6 +408,7 @@ ref_sdf_image(float u, float v, const float *A, float o[4])
    if (ln > 0.0f) { ln = 1.0f / sqrtf(ln); nx *= ln; ny *= ln; }
    o[0] = r[0]; o[1] = A[4] * nx + A[5] * ny; o[2] = A[6] * nx + A[7] * ny; o[3] = 1.0f;
 }
+#define ref_sdf_image(u, v, A, o) ref_sdf_image_in(MFWS_IN_RSD, u, v, A, o)
 
 static float
 ref_sdf_rim(float d, float fw, float w, int soft)
@@ -432,8 +440,8 @@ ref_dkf_band(float L, float fw, float bw, float lit, float T, float soft)
 static float
 ref_dkf_distance(const struct rdraw *r, float u, float v, float sd[4])
 {
-   if (r->in[0] == MFWS_IN_RSD)
-      ref_sdf_image(u, v, r->st[0], sd);
+   if (r->in[0] == MFWS_IN_RSD || r->in[0] == MFWS_IN_SCD)
+      ref_sdf_image_in(r->in[0], u, v, r->st[0], sd);
    else
       ref_sample(r->t[0], u, v, sd);
    float n = sqrtf(sd[1] * sd[1] + sd[2] * sd[2]);
@@ -723,8 +731,8 @@ ref_draw(uint32_t *img, int pitch_px, int fmt, const struct rdraw *r)
                fw = fabsf(dx) + fabsf(dy);
             } else {
                float sd[4];
-               if (r->in[0] == MFWS_IN_RSD)
-                  ref_sdf_image(uv0[0], uv0[1], r->st[0], sd);
+               if (r->in[0] == MFWS_IN_RSD || r->in[0] == MFWS_IN_SCD)
+                  ref_sdf_image_in(r->in[0], uv0[0], uv0[1], r->st[0], sd);
                else
                   ref_sample(r->t[0], uv0[0], uv0[1], sd);
                float sw = (r->in[0] == MFWS_IN_TEX && r->t[0]->normalized) ? (float)r->t[0]->w : 1.0f;
@@ -735,6 +743,17 @@ ref_draw(uint32_t *img, int pitch_px, int fmt, const struct rdraw *r)
             float cov = ref_sdf_rim(dd, fw, r->hk[0], r->hk[1] != 0.0f);
             if (cov <= 0.0f) continue;
             for (int i = 0; i < 4; i++) src[i] = r->col[i] * cov;
+            break;
+         }
+         case MFWS_OP_SDF_DFF: {
+            float sd[4], px[4], py[4];
+            ref_sdf_image_in(r->in[0], uv0[0], uv0[1], r->st[0], sd);
+            ref_sdf_image_in(r->in[0], uv0[0] + (x & 1 ? -pu0 : pu0), uv0[1], r->st[0], px);
+            ref_sdf_image_in(r->in[0], uv0[0], uv0[1] + (y & 1 ? -pv0 : pv0), r->st[0], py);
+            const float fw = fminf(fmaxf(fabsf(px[0] - sd[0]) + fabsf(py[0] - sd[0]), 1e-4f), 1);
+            const float dd = sd[0] + r->hk[0], cov = ref_satf(0.5f - dd / fw);
+            if (dd > 1 || cov <= 0) continue;
+            for (int i = 0; i < 4; i++) src[i] = r->hk[4 + i] * cov;
             break;
          }
          case MFWS_OP_SDF_DKF: {
@@ -1827,6 +1846,9 @@ main(int argc, char **argv)
       { "MUA wht/RSD", { RECT(300, 240, 64, 48), .uv = { { 0, 0, 1, 1 }, { -1.2f, -1.2f, 1.2f, 1.2f } },
                          .col = { 1, .5f, 0, 1 }, .op = MFWS_OP_MUA, .in = { MFWS_IN_WHT, MFWS_IN_RSD }, .blend = 1,
                          .st = { { 0 }, { .8f, .5f } } } },
+      { "MUA wht/SCD", { RECT(300, 290, 64, 48), .uv = { { 0, 0, 1, 1 }, { -32, -24, 32, 24 } },
+                         .col = { 1, .5f, 0, 1 }, .op = MFWS_OP_MUA, .in = { MFWS_IN_WHT, MFWS_IN_SCD }, .blend = 1,
+                         .st = { { 0 }, { 28, 20, 0, 0, 0, 0, 0, 0, .3f, .1f, 12 } } } },
       { "fp16 tex", { RECT(380, 240, 64, 48), .uv = { { 0, 0, TW, 48 } }, .col = { 1, 1, 1, 1 }, .op = MFWS_OP_IMG,
                       .in = { MFWS_IN_TEX }, .t = { &rt_f16 } },
         { s_f16 } },
@@ -2029,15 +2051,15 @@ main(int argc, char **argv)
    }
 
    /* Wave 3 target (256x192 BGRA8): XR10_2P (BO + staged), XR10_1P, RGBA16U, VBLUR, chained DST, big_cache */
-   struct mf_bo *t4 = mf_bo_create(&g_dev, 256 * 4 * 192, "wave3_target");
+   struct mf_bo *t4 = mf_bo_create(&g_dev, 256 * 4 * 256, "wave3_target");
    struct mf_bo *xr2p_bo = mf_bo_create(&g_dev, TW * 4 * TH + TW * TH + 64, "xr10_2p");
    if (!t4 || !xr2p_bo) {
       printf("FAIL BO allocation\n");
       return 2;
    }
    uint32_t *t4p = t4->map;
-   uint32_t *ref4 = malloc(256 * 192 * 4);
-   for (int i = 0; i < 256 * 192; i++)
+   uint32_t *ref4 = malloc(256 * 256 * 4);
+   for (int i = 0; i < 256 * 256; i++)
       t4p[i] = ref4[i] = 0xff304050u;
    /* 2-plane RGB10A8_2P_XR10 in one BO: plane 0 at 0, plane 1 at TW*4*TH */
    uint32_t *xr2p_c = xr2p_bo->map;
@@ -2105,7 +2127,7 @@ main(int argc, char **argv)
    const struct rtex rt_sat = { (const uint8_t *)sat_cpu, TW + 1, TH + 1, (TW + 1) * 16, MFWS_FMT_RGBA32F, 1, 0, NULL, 0 };
    const struct rtex rt_m8n = { mp, TW, TH, TW, MFWS_FMT_R8, 1, 0, NULL, 0 };
    const struct rtex rt_bgran = { (const uint8_t *)tp, TW, TH, TW * 4, MFWS_FMT_BGRA8, 1, 0, NULL, 0 };
-   struct mfws_surface dst4 = surf(t4, 256, 192, 256 * 4, 4);
+   struct mfws_surface dst4 = surf(t4, 256, 256, 256 * 4, 4);
    struct stage_case w3[] = {
       { "xr10_2p bo", { RECT(0, 0, 64, 64), .uv = { { 0, 0, TW, TH } }, .col = { 1, 1, 1, 1 },
                         .op = MFWS_OP_IMG, .in = { MFWS_IN_TEX }, .t = { &rt_xr2p }, .blend = 1 }, { s_xr2p_bo } },
@@ -2279,7 +2301,7 @@ main(int argc, char **argv)
    s_sdf_raw.normalized = 1;
    s_sdf_raw.linear = 1;
    const struct rtex rt_sdf_raw = { (const uint8_t *)ref_sdf, 64, 64, 64 * 8, MFWS_FMT_RGBA16F_RAW, 1, 1, NULL, 0 };
-   struct stage_case sdf_c[3] = {
+   struct stage_case sdf_c[5] = {
       { "sdf_rim rect", { RECT(192, 64, 64, 64), .uv = { { -1.2f, -1.2f, 1.2f, 1.2f } }, .col = { .9f, .8f, .3f, .9f },
                          .op = MFWS_OP_SDF_RIM, .in = { MFWS_IN_REF },
                          .hk = { 0.25f, 1.0f }, .blend = 1 } },
@@ -2292,8 +2314,19 @@ main(int argc, char **argv)
                                    3.0f, 0.2f, 0.3f, 2.5f, 0.2f, 0.3f, 1.0f, 0,
                                    0.9f, 0.95f, 1.0f, 0.9f, 0.4f, 0.5f, 0.7f, 0.6f },
                            .blend = 1 }, { s_sdf_raw } },
+      { "sdf_dkf corners", { RECT(192, 192, 64, 64), .uv = { { -32, -32, 32, 32 } }, .col = { 1, 1, 1, 1 },
+                             .op = MFWS_OP_SDF_DKF, .in = { MFWS_IN_SCD },
+                             .st = { { 28, 26, 0, 0, 1, 0, 0, 1, 0, 0, 14 } },
+                             .hk = { 6.0f, 0.1f, 0.5f, 0.707f, -0.707f, 5.0f, 0.15f, 0.4f, 0, 0, 1.0f, 0.0f,
+                                     3.0f, 0.2f, 0.3f, 2.5f, 0.2f, 0.3f, 1.0f, 0,
+                                     0.9f, 0.95f, 1.0f, 0.9f, 0.4f, 0.5f, 0.7f, 0.6f },
+                             .blend = 1 } },
+      { "sdf_fill corners", { RECT(128, 192, 64, 64), .uv = { { -32, -32, 32, 32 } }, .col = { 1, 1, 1, 1 },
+                              .op = MFWS_OP_SDF_DFF, .in = { MFWS_IN_SCD },
+                              .st = { { 28, 26, 0, 0, 1, 0, 0, 1, .4f, .2f, 14 } },
+                              .hk = { .5f, 0, 0, 0, .6f, .3f, .1f, .7f }, .blend = 1 } },
    };
-   for (int i = 0; i < 3; i++) {
+   for (int i = 0; i < 5; i++) {
       squeued += gpu_rdraw(conn, dst4, &sdf_c[i].r, sdf_c[i].ts);
       ref_draw(ref4, 256, 0, &sdf_c[i].r);
    }
@@ -3075,7 +3108,7 @@ main(int argc, char **argv)
 
    mfws_flush();
    printf("%s\n", mfws_stats());
-   const int expect_sq = ncases + 2 + nxc + nxx + nw2 + nxf + 1 /* unbounded Bvcm */ + nw3 + 3 + nx2 + 5 + nx1 + 8 + 12;
+   const int expect_sq = ncases + 2 + nxc + nxx + nw2 + nxf + 1 /* unbounded Bvcm */ + nw3 + 3 + nx2 + 7 + nx1 + 8 + 12;
    if (queued != 7 || squeued != expect_sq) {
       printf("FAIL only %d of 7 + %d of %d draws were taken by the GPU path\n", queued, squeued, expect_sq);
       g_fail++;
@@ -3120,7 +3153,7 @@ main(int argc, char **argv)
          printf("\n");
          sb += rb > 0;
       }
-      for (int i = 0; i < 3; i++)
+      for (int i = 0; i < 5; i++)
          sb += compare_region(sdf_c[i].name, t4p, ref4, 256, sdf_c[i].r.x0, sdf_c[i].r.y0, sdf_c[i].r.x1,
                               sdf_c[i].r.y1, i == 0 ? 4 : 2) > 0;
       for (int i = 0; i < nx2; i++) {

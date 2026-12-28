@@ -1,6 +1,6 @@
 /* Core Animation layers with round corners on this Mac's GPU and on the plug-in with the simulated one, as WindowServer
  * and the applications draw them: layers PLUGIN.bundle [FOLDER for the pictures].
- * FROM=12: from that scene on. RUN=500 with G77_IDLE=1: the glass in motion, only the CPU time per picture, no comparison (MAC=1: Apple's GPU).
+ * FROM=12: from that scene on, TO=13: up to that one. RUN=500 with G77_IDLE=1: the glass in motion, only the CPU time per picture, no comparison (MAC=1: Apple's GPU).
  * layers - FOLDER: only the GPU that macOS has, for a run on the device. Compare the pictures with those of another. */
 #import <AppKit/AppKit.h>
 #import <Metal/Metal.h>
@@ -15,7 +15,7 @@ static unsigned long host_jobs(void) { return 0; }
 unsigned host_service(void);
 unsigned long host_jobs(void);
 #endif
-enum { W = 1024, H = 512, SCENES = 18 };
+enum { W = 1024, H = 512, SCENES = 20 };
 static CGColorRef grey(double g, double a) { return CGColorCreateGenericGray(g, a); }
 static CGImageRef ring(void) { // a frame to be stretched in nine parts
     CGColorSpaceRef cs = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
@@ -85,6 +85,30 @@ static CALayer *scene(int n, double at) {
             [root addSublayer:s];
         }
         break;
+    case 18: case 19: // distance fields, as glass draws its bright edges and fills itself: round or continuous corners, one shape or two merged
+        l.hidden = YES;
+        for (int i = 0; i < 6; i++) {
+            CALayer *f = [NSClassFromString(@"CASDFLayer") layer];
+            f.frame = CGRectMake(20 + i % 3 * 330 + at, 20 + i / 3 * 240, 300, 200);
+            id e = [NSClassFromString(@"CASDFKeyFillHighlightEffect") new];
+            for (NSString *k in @[ @"key", @"fill" ]) {
+                const double s = [k isEqual:@"key"] ? 1 : .6;
+                [e setValue:@(3 * s) forKey:[k stringByAppendingString:@"Height"]], [e setValue:@(1 * s) forKey:[k stringByAppendingString:@"Amount"]];
+                [e setValue:@(M_PI / 4 * (s == 1 ? 1 : 5)) forKey:[k stringByAppendingString:@"Angle"]], [e setValue:@(M_PI / 2) forKey:[k stringByAppendingString:@"Spread"]];
+                [e setValue:(id)grey(1, s) forKey:[k stringByAppendingString:@"Color"]];
+            }
+            [f setValue:e forKey:@"effect"];
+            if (n == 19) e = [NSClassFromString(@"CASDFFillEffect") new], [e setValue:(id)CGColorCreateSRGB(1, .4, .1, .6) forKey:@"color"], [f setValue:e forKey:@"effect"];
+            for (int k = 0; k <= i / 3; k++) {
+                CALayer *s = [NSClassFromString(@"CASDFElementLayer") layer];
+                s.frame = i < 3 ? CGRectMake(10, 10, 280, 180) : CGRectMake(10 + k * 130, 20 + k * 40, 140, 110);
+                s.cornerRadius = 40, s.cornerCurve = i % 3 ? kCACornerCurveContinuous : kCACornerCurveCircular;
+                if (i % 3 == 2) s.cornerRadius = i < 3 ? 90 : 55;
+                [f addSublayer:s];
+            }
+            [root addSublayer:f];
+        }
+        break;
     case 15: case 16: // blend functions beyond Porter-Duff, first drawn with QuartzCore's general shader
         l.hidden = YES;
         for (int i = 0; i < 6; i++) {
@@ -123,7 +147,7 @@ static CALayer *scene(int n, double at) {
     }
     return root;
 }
-static const char *names[] = {"round", "continuous", "border", "clip", "clip continuous", "one corner", "nine parts", "shadow", "clip in a group", "see-through", "boxes", "boxes and a frame", "glass", "five of glass", "many pictures", "plus lighter", "plus darker", "shapes and gradients"};
+static const char *names[] = {"round", "continuous", "border", "clip", "clip continuous", "one corner", "nine parts", "shadow", "clip in a group", "see-through", "boxes", "boxes and a frame", "glass", "five of glass", "many pictures", "plus lighter", "plus darker", "shapes and gradients", "distance fields", "filled distance fields"};
 static void draw(id<MTLDevice> d, int n, double at, uint8_t *to) {
     id<MTLCommandQueue> q = [d newCommandQueue];
     MTLTextureDescriptor *t = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatBGRA8Unorm width:W height:H mipmapped:NO];
@@ -187,7 +211,7 @@ int main(int argc, char **argv) {
         if (!ours) return printf("no plug-in\n"), 2;
         int bad = 0;
         if (getenv("RUN")) { for (int n = 12; n < 14; n++) run(getenv("MAC") ? MTLCreateSystemDefaultDevice() : ours, n, atoi(getenv("RUN"))); return 0; }
-        for (int n = getenv("FROM") ? atoi(getenv("FROM")) : 0; n < SCENES; n++)
+        for (int n = getenv("FROM") ? atoi(getenv("FROM")) : 0; n < (getenv("TO") ? atoi(getenv("TO")) + 1 : SCENES); n++)
             for (double at = 0; at < 1; at += .5) {
                 const unsigned long before = host_jobs();
                 draw(MTLCreateSystemDefaultDevice(), n, at, x), draw(ours, n, at, y);

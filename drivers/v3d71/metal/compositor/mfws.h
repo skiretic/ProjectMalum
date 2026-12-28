@@ -66,6 +66,7 @@ enum {
     MFWS_OP_CS_BLUR =
         22, /* QuartzCore compute blur/copy/downsample (blur_copy, narrow_blur_N, downsample_N) */
     MFWS_OP_HDR_BACKDROP_QUARTER = 23, /* RGBA16F capture with four ordered quarter-weight taps */
+    MFWS_OP_SDF_DFF = 24, /* sdf_fill (RV_TF_DFF): the color hk[4..7] inside the distance field moved by hk[0] */
     MFWS_OP_COUNT
 };
 /* Stage inputs; t = the texel as the stand-in decodes it (premultiplied RGBA) */
@@ -97,6 +98,7 @@ enum {
     MFWS_IN_ARX,     /* (t.abg, 1) */
     MFWS_IN_SUP,     /* supercircle_image coverage, params st[s][0..1] (supercircle.h) */
     MFWS_IN_SCF,     /* supercircle_field_image: the same, or the field for MFWS_OP_SDF_RIM */
+    MFWS_IN_SCD,     /* supercircle_sdf_image: as MFWS_IN_RSD, params st[s][0..10] (supercircle.h) */
     MFWS_IN_COUNT
 };
 /* Surface formats, decoded like the stand-in's malum_read_px_bgra_a */

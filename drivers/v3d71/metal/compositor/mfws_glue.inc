@@ -259,6 +259,7 @@ static int rv_gpu_input(int in, int hasT) {
         case RV_IN_REF: return MFWS_IN_REF;
         case RV_IN_SUP: return MFWS_IN_SUP;
         case RV_IN_SCF: return MFWS_IN_SCF;
+        case RV_IN_SCD: return MFWS_IN_SCD;
         case RV_IN_DFR: m = MFWS_IN_DFR; break;
         case RV_IN_DFA: m = MFWS_IN_DFA; break;
         case RV_IN_BLK: return MFWS_IN_BLK;
@@ -423,6 +424,8 @@ static BOOL rv_gpu_try(MalumV3DTexture *dstTex, const RvRaster *R, const RvVert 
                     d.op = MFWS_OP_SDF_OUT;
                 } else if (R->texFn == RV_TF_DKF) {
                     d.op = MFWS_OP_SDF_DKF;
+                } else if (R->texFn == RV_TF_DFF) {
+                    d.op = MFWS_OP_SDF_DFF;
                 } else {
                     reason = RVG_CPUONLY_TEXFN; detail = (uint32_t)R->texFn; goto cpu;
                 }
@@ -641,6 +644,7 @@ static BOOL rv_gpu_try(MalumV3DTexture *dstTex, const RvRaster *R, const RvVert 
     }
     reason = RVG_DECLINED;
 cpu:
+    if (rv_trace_on()) RV_LOG("  cpu draw: %s %x", kRvgName[reason], detail);
     rv_gpu_note(reason, detail, rv_gpu_area(R, verts, vok, cnt));
     mfws_flush();   /* the CPU is about to write: pending GPU work lands first */
     return NO;

@@ -1043,8 +1043,50 @@ static nir_def *rr_gaussian(nir_builder *b, nir_def *u, nir_def *v, unsigned s) 
     return nir_fsat(b, nir_fadd_imm(b, nir_fmul(b, q, e), 0.5));
 }
 
-/* Signed distance and normal for a rectangular input. */
-static nir_def *sdf_image(nir_builder *b, nir_def *u, nir_def *v) {
+/* rv_supercircle_sdf of supercircle.h: x, y not negative; distance and normal in r. */
+static void supercircle_sdf(nir_builder *b, nir_def *x, nir_def *y, unsigned s, nir_def *r[3]) {
+    nir_def *shape = ubo_load(b, 2, 1, nir_imm_int(b, POFF(st) + (int)s * 48));
+    nir_def *style = ubo_load(b, 4, 1, nir_imm_int(b, POFF(st) + (int)s * 48 + 32));
+    nir_def *zero = nir_imm_float(b, 0.0f), *one = nir_imm_float(b, 1.0f);
+    nir_def *kx = nir_channel(b, style, 0), *ky = nir_channel(b, style, 1);
+    nir_def *radius = nir_fabs(b, nir_channel(b, style, 2));
+    nir_def *corner = nir_fmul_imm(b, radius, 1.528665);
+    nir_def *round = nir_fadd(b, corner, nir_fmul(b, nir_fsub(b, radius, corner), nir_fmax(b, kx, ky)));
+    nir_def *dx = nir_fsub(b, x, nir_channel(b, shape, 0)), *dy = nir_fsub(b, y, nir_channel(b, shape, 1));
+    nir_def *nx = nir_fadd(b, dx, round), *ny = nir_fadd(b, dy, round);
+    nir_def *inside = nir_fmax(b, nx, ny);
+    nir_def *has = nir_fgt_imm(b, corner, 0.0), *by = nir_bcsel(b, has, corner, one);
+    nir_def *u = nir_fmax(b, nir_fdiv(b, nir_fadd(b, dx, corner), by), zero);
+    nir_def *v = nir_fmax(b, nir_fdiv(b, nir_fadd(b, dy, corner), by), zero);
+    nir_def *big = nir_fmax(b, u, v);
+    nir_def *t = nir_bcsel(b, nir_feq_imm(b, big, 0.0), zero,
+                           nir_fdiv(b, nir_fmin(b, u, v), nir_fmax(b, big, nir_imm_float(b, 1e-20f))));
+    nir_def *length = nir_fsqrt(b, nir_fadd(b, nir_fmul(b, u, u), nir_fmul(b, v, v)));
+    nir_def *bulge = nir_fadd_imm(b, nir_fmul_imm(b, t, -0.926054), 3.15601);
+    bulge = nir_fadd_imm(b, nir_fmul(b, bulge, t), -3.64122);
+    bulge = nir_fadd_imm(b, nir_fmul(b, bulge, t), 1.26803);
+    bulge = nir_fadd_imm(b, nir_fmul(b, bulge, t), 0.268531);
+    bulge = nir_fmul(b, nir_fmul(b, nir_fmul(b, t, t), nir_fmin(b, length, one)), bulge);
+    nir_def *full = nir_fsub(b, nir_fadd(b, length, one), nir_frcp(b, nir_fsub(b, one, bulge)));
+    nir_def *cx = nir_fmax(b, nir_fadd_imm(b, nir_fmul_imm(b, u, 1.528665), -0.528665), zero);
+    nir_def *cy = nir_fmax(b, nir_fadd_imm(b, nir_fmul_imm(b, v, 1.528665), -0.528665), zero);
+    nir_def *circle = nir_fsqrt(b, nir_fadd(b, nir_fmul(b, cx, cx), nir_fmul(b, cy, cy)));
+    circle = nir_fadd_imm(b, nir_fmul_imm(b, circle, 0.6541656), 0.3458344);
+    nir_def *side = nir_bcsel(b, nir_flt(b, u, v), one, nir_imm_float(b, -1.0f));
+    nir_def *w = nir_fsat(b, nir_fadd(b, nir_fsub(b, nir_imm_float(b, 0.5f), side), nir_fmul(b, side, t)));
+    nir_def *k = nir_fadd(b, kx, nir_fmul(b, nir_fsub(b, ky, kx), w));
+    nir_def *curve = nir_fsub(b, nir_fadd(b, full, nir_fmul(b, nir_fsub(b, circle, full), k)), one);
+    r[0] = nir_bcsel(b, has, nir_fadd(b, nir_fmin(b, inside, zero), nir_fmul(b, corner, curve)), inside);
+    nir_def *mx = nir_fmax(b, nx, zero), *my = nir_fmax(b, ny, zero);
+    nir_def *l = nir_fsqrt(b, nir_fadd(b, nir_fmul(b, mx, mx), nir_fmul(b, my, my)));
+    nir_def *out = nir_fgt_imm(b, l, 0.0), *il = nir_frcp(b, nir_bcsel(b, out, l, one));
+    nir_def *wide = nir_flt(b, ny, nx);
+    r[1] = nir_bcsel(b, out, nir_fmul(b, mx, il), nir_bcsel(b, wide, one, zero));
+    r[2] = nir_bcsel(b, out, nir_fmul(b, my, il), nir_bcsel(b, wide, zero, one));
+}
+
+/* Signed distance and normal for a rectangle, or one with continuous corners (rv_sdf_image). */
+static nir_def *sdf_image(nir_builder *b, unsigned in, nir_def *u, nir_def *v) {
     nir_def *a0 = ubo_load(b, 4, 1, nir_imm_int(b, POFF(st)));
     nir_def *a1 = ubo_load(b, 4, 1, nir_imm_int(b, POFF(st) + 16));
     nir_def *zero = nir_imm_float(b, 0.0f), *one = nir_imm_float(b, 1.0f);
@@ -1058,6 +1100,13 @@ static nir_def *sdf_image(nir_builder *b, nir_def *u, nir_def *v) {
     r0 = nir_fmax(b, qx, qy);
     r1 = nir_bcsel(b, qgt, one, zero);
     r2 = nir_bcsel(b, qgt, zero, one);
+    if (in == MFWS_IN_SCD) {
+        nir_def *r[3];
+        supercircle_sdf(b, ax, ay, 0, r);
+        r0 = r[0];
+        r1 = r[1];
+        r2 = r[2];
+    }
     nir_def *n1x = nir_fmul(b, r1, sx), *n1y = nir_fmul(b, r2, sy);
     nir_def *a0y = nir_channel(b, a0, 1);
     nir_def *n2x = u;
@@ -1081,7 +1130,7 @@ static nir_def *sdf_image(nir_builder *b, nir_def *u, nir_def *v) {
 /* rv_sdf_sample: stage-0 SDF sample -> vec4(d, nx, ny, a) */
 static nir_def *sdf_sample(nir_builder *b, uint64_t key, nir_def *uv0) {
     const unsigned in = KEY_IN(key, 0);
-    if (in == MFWS_IN_RSD) return sdf_image(b, nir_channel(b, uv0, 0), nir_channel(b, uv0, 1));
+    if (in == MFWS_IN_RSD || in == MFWS_IN_SCD) return sdf_image(b, in, nir_channel(b, uv0, 0), nir_channel(b, uv0, 1));
     nir_def *t = sample(b, 0, KEY_FMT(key, 0), KEY_LIN(key, 0), uv0);
     if (in == MFWS_IN_DFR) {
         nir_def *a = ubo_load(b, 4, 1, nir_imm_int(b, POFF(st)));
@@ -1344,6 +1393,11 @@ static nir_def *stage_input(nir_builder *b, uint64_t key, unsigned s, nir_def *u
         nir_def *d = nir_fmax(b, nir_fsub(b, nir_fabs(b, u), nir_channel(b, a, 0)),
                               nir_fsub(b, nir_fabs(b, v), nir_channel(b, a, 1)));
         return splat(b, nir_fsat(b, nir_fsub(b, nir_imm_float(b, 0.5f), d)));
+    }
+    case MFWS_IN_SCD: {
+        nir_def *r[3];
+        supercircle_sdf(b, nir_fabs(b, u), nir_fabs(b, v), s, r);
+        return splat(b, nir_fsat(b, nir_fsub(b, nir_imm_float(b, 0.5f), r[0])));
     }
     case MFWS_IN_REF: {
         nir_def *fw = nir_fmax(b, nir_fmax(b, footprint(b, u), footprint(b, v)), nir_imm_float(b, 1e-4f));
@@ -1947,6 +2001,17 @@ static nir_shader *build_fs(uint64_t key) {
         nir_def *cov = sdf_rim_cov(&b, d, fw, nir_channel(&b, hk0, 0), nir_channel(&b, hk0, 1));
         nir_demote_if(&b, nir_fge(&b, nir_imm_float(&b, 0.0f), cov));
         out = nir_fmul(&b, col, splat(&b, cov));
+        break;
+    }
+    case MFWS_OP_SDF_DFF: {
+        nir_def *sd = sdf_sample(&b, key, uv0);
+        nir_def *d = nir_fadd(&b, nir_channel(&b, sd, 0), ubo_load(&b, 1, 1, nir_imm_int(&b, POFF(hk))));
+        nir_def *fw = nir_fadd(&b, nir_fabs(&b, nir_ddx(&b, d)), nir_fabs(&b, nir_ddy(&b, d)));
+        fw = nir_fmin(&b, nir_fmax(&b, fw, nir_imm_float(&b, 1e-4f)), one);
+        nir_def *cov = nir_fsat(&b, nir_fsub(&b, nir_imm_float(&b, 0.5f), nir_fdiv(&b, d, fw)));
+        cov = nir_fmul(&b, cov, nir_fsat(&b, nir_channel(&b, sd, 3)));
+        nir_demote_if(&b, nir_ior(&b, nir_flt(&b, one, d), nir_fge(&b, nir_imm_float(&b, 0.0f), cov)));
+        out = nir_fmul(&b, ubo_load(&b, 4, 1, nir_imm_int(&b, POFF(hk) + 16)), splat(&b, cov));
         break;
     }
     case MFWS_OP_SDF_DKF: {
@@ -4188,7 +4253,8 @@ static int draw_locked(const struct mfws_draw *d) {
     }
     if (d->texfn == MFWS_TF_CM4) {
         memcpy(dp->hk, d->hk, 20 * sizeof(float));
-    } else if (n.op == MFWS_OP_SDF_OUT || n.op == MFWS_OP_SDF_RIM || n.op == MFWS_OP_SDF_DKF) {
+    } else if (n.op == MFWS_OP_SDF_OUT || n.op == MFWS_OP_SDF_RIM || n.op == MFWS_OP_SDF_DKF ||
+               n.op == MFWS_OP_SDF_DFF) {
         memcpy(dp->hk, d->hk, sizeof(dp->hk));
         dp->sdf_k = d->sdf_k;
     }
