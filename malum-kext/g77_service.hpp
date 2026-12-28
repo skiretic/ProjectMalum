@@ -96,6 +96,12 @@ class Service : public Events {
     void collect();
     bool work_to_collect() const;
     bool busy() const { return completed_ < submitted_; }
+    // Under the spin lock: has a whole job ended since the last call? If not, a look at the queue finds nothing new.
+    bool ended() {
+        const bool any = ended_;
+        ended_ = false;
+        return any;
+    }
     u64 failed() const { return failed_; } // jobs since the start
     u64 desktop_failed() const { return desktop_failed_; } // the desktop's, by their own fault
     u32 spaces() const { return live_spaces_; }
@@ -191,6 +197,7 @@ class Service : public Events {
         bool seen;
     } faults_[Hardware] = {}; // from here on: under the spin lock, as is Work's left and status
     u64 early_ = 0;
+    bool ended_ = false;
     Failure failures_[8] = {};
     Gone gone_[256] = {};
     u32 gone_next_ = 0;

@@ -138,6 +138,7 @@ struct Accelerator {
     u64 failure_told = 0;
     u32 resets_told = 0;
     bool stopping = false, given_up = false;
+    bool ended = false; /* a whole job has, since the last interrupt that woke the worker */
     struct {
         u64 seen, any_us, vertex_us, fragment_us, held_us, longest_us;
         bool vertex, fragment;
@@ -421,12 +422,17 @@ template <class Record> IOReturn submit(void *self, IOExternalMethodArguments &a
     mem_copy(&record, a.structureInput, sizeof(record));
     u64 number = 0;
     g77::Result r = g77::Result::Offline;
+    bool wake = false;
     {
         const Locked l;
+        const bool idle = !g->service.busy();
         if (!g->stopping) r = g->service.submit(record, owner(self), number);
+        /* A worker that knows of an unfinished job looks after the queue by itself: at its end, and every 10 ms. Woken for
+         * each job, it would only take the lock that the program needs for its next one. */
+        wake = idle || !g->hardware.interrupts || g->service.work_to_collect();
     }
     if (r != g77::Result::Ok) return code(r);
-    g->wake.signal();
+    if (wake) g->wake.signal();
     a.scalarOutput[0] = number;
     a.scalarOutputCount = 1u;
     return kIOReturnSuccess;
@@ -628,13 +634,17 @@ IOService *publish() noexcept {
 
 } // namespace
 
-void accelerator_interrupt() noexcept {
-    if (Accelerator *a = __atomic_load_n(&g, __ATOMIC_ACQUIRE)) a->wake.signal();
+void accelerator_interrupt(bool always) noexcept {
+    Accelerator *a = __atomic_load_n(&g, __ATOMIC_ACQUIRE);
+    if (!a) return;
+    /* the vertex half of a job alone gives the worker nothing to do */
+    if (__atomic_exchange_n(&a->ended, false, __ATOMIC_ACQ_REL) || always) a->wake.signal();
 }
 
 void accelerator_account(uint64_t entered) noexcept {
     Accelerator *a = __atomic_load_n(&g, __ATOMIC_ACQUIRE);
     if (!a) return;
+    if (a->service.ended()) __atomic_store_n(&a->ended, true, __ATOMIC_RELEASE);
     auto &l = a->load;
     const u64 now = now_usec(), us = now - l.seen;
     if (l.seen) {

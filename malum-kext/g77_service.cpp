@@ -367,7 +367,7 @@ void Service::job_finished(Slot slot, u32, void *cookie, u32 status) {
                                           status, seen.address, fault, 0, 0, 0, false, 0, 0, 0};
         seen.seen = false;
     }
-    w.left--;
+    ended_ |= !--w.left;
     // Once for each picture, and at most Depth jobs. An entry that has been used again has another number.
     for (u64 n = completed_ + 1; w.shows && n < w.number; n++) {
         const Work &before = work_[n % Depth];
