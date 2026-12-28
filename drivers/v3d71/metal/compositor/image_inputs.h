@@ -63,6 +63,17 @@ static inline int rv_input_for_function(unsigned function) {
     return RV_IN_NONE;
 }
 
+/* What becomes of an image's coordinates before it is read: byte 1 of its record in the generic shader's
+ * configuration, or a token after the input's name. The built-in renderer reads the image where the vertices say.
+ * A clamp to the source rectangle makes no difference to it; a radial or conic gradient ("Crd") and the repeated
+ * middle of a control ("Ctl") would become something else. */
+enum { RV_COORD_NONE = 0, RV_COORD_CLAMP = 5 };
+static inline int rv_input_moves(const char *token) {
+    for (; *token && *token != '_'; ++token)
+        if (token[0] == 'C' && token[1] >= 'a' && token[1] <= 'z' && !(token[1] == 'c' && token[2] == 'l')) return 1;
+    return 0;
+}
+
 static inline int rv_input_for_name(const char *name) {
     for (size_t i = 0; i < sizeof(kImageInputs) / sizeof(kImageInputs[0]); ++i) {
         const char *k = kImageInputs[i].name;

@@ -1007,9 +1007,13 @@ static inline const uint8_t *rv_enc_vbuf(MalumV3DRenderCommandEncoder *e, NSUInt
                 else
                     in1 = m;
             }
-            if (sRvDbgAll)
-                RV_LOG("  gcfg tfn=%d bfn=%d n=%d i0=%d i1=%d pbl=%d", tfn, bfn, nimg, fc[0], fc[16],
-                       pso->_rvBlend);
+            if (sRvDbgAll) {
+                char hex[2 * 48 + 1];
+                for (unsigned i = 0; i < 48; ++i)
+                    snprintf(hex + 2 * i, 3, "%02x", i < fcl ? fc[i] : 0);
+                RV_LOG("  gcfg tfn=%d bfn=%d n=%d i0=%d i1=%d pbl=%d %s", tfn, bfn, nimg, fc[0], fc[16],
+                       pso->_rvBlend, hex);
+            }
             if (bfn >= 1 && bfn <= 11 && !pso->_rvBlend) {
                 /* uber shader Porter-Duff blend via framebuffer fetch -> fixed-function factors */
                 static const uint8_t kPdS[12] = {0, 1, 0, 1, 8, 9, 8, 9, 0, 0, 9, 9};

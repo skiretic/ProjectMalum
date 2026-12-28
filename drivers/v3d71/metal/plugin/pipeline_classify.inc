@@ -560,10 +560,11 @@ static void malum_rv_classify(MalumV3DRenderPipelineState *pso) {
                         ++k;
                     int code = RV_IN_NONE;
                     /* "<in>" or "<in><modifiers>" (e.g. "srcM1", "srcCcl" = clamp to the source rect):
-                     * modifiers start upper-case; most only refine sampling and are ignored. "N3O..." is the
+                     * modifiers start upper-case; most only refine sampling and are ignored, but not those that
+                     * change the coordinates (rv_input_moves). "N3O..." is the
                      * image's colour program: _rvDraw takes it from the function constants (videocolor) */
                     int modOk = (k >= 3) && (k == 3 || (r[3] >= 'A' && r[3] <= 'Z'));
-                    if (modOk) code = rv_input_for_name(r);
+                    if (modOk && !rv_input_moves(r + 3)) code = rv_input_for_name(r);
                     if (code == RV_IN_NONE) bad = 1;
                     if (nIn < 2) ins[nIn] = code;
                     if (nIn < 2 && k >= 6 && malum_has_prefix(r + 3, "Fmb"))
