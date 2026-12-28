@@ -763,19 +763,22 @@ uint64_t busy_us(bool &working) noexcept {
     return us;
 }
 namespace {
-constexpr u64 kTester = 2; /* an owner, no address of a client */
+constexpr u64 kTurnOwner = 1, kTester = 2; /* owners, no addresses of clients */
 }
-bool test_buffer(uint64_t bytes, TestBuffer &out) noexcept {
+bool test_buffer(uint64_t bytes, TestBuffer &out, bool desktop) noexcept {
     const Locked l;
-    if (g->service.create(bytes, kTester, out.handle, out.va) != g77::Result::Ok) return false;
-    g77::Pages *pages = g->service.pages(out.handle, kTester);
+    out.owner = desktop ? kTurnOwner : kTester;
+    static bool told = false;
+    if (desktop && !told) g->service.desktop(kTurnOwner), told = true; /* there is no display in a test */
+    if (g->service.create(bytes, out.owner, out.handle, out.va) != g77::Result::Ok) return false;
+    g77::Pages *pages = g->service.pages(out.handle, out.owner);
     pages->cpu_mapped = true;
     out.at = static_cast<Block *>(pages->object)->at;
     return true;
 }
 void test_sync(const TestBuffer &buffer) noexcept {
     const Locked l;
-    (void)g->service.sync(buffer.handle, kTester, 0u, 0u);
+    (void)g->service.sync(buffer.handle, buffer.owner, 0u, 0u);
 }
 /* No cache maintenance here: test_sync() before, and after the end for what the GPU wrote. */
 uint64_t test_submit(const TestBuffer &job, const TestBuffer *use, uint32_t count) noexcept {
@@ -789,7 +792,7 @@ uint64_t test_submit(const TestBuffer &job, const TestBuffer *use, uint32_t coun
         g77::Result r = g77::Result::Offline;
         {
             const Locked l;
-            if (!g->stopping) r = g->service.submit(q, kTester, number);
+            if (!g->stopping) r = g->service.submit(q, job.owner, number);
         }
         if (r == g77::Result::Ok) {
             g->wake.signal();
@@ -816,6 +819,23 @@ bool test_healthy() noexcept {
     const Locked l;
     return !g->given_up && !g->service.failed() && !g->resets_told;
 }
+bool test_alive() noexcept {
+    const Locked l;
+    return !g->given_up && !g->resets_told;
+}
+void test_report(uint64_t number) noexcept {
+    const Locked l;
+    g77::Service::Failure f{};
+    const bool failed = g->service.failure(number, f);
+    g->memory.lock_gpu();
+    const u32 as = g->hardware.gpu->look(0).slot[g77::Vertex].config & 15u;
+    const auto look = g->hardware.gpu->look(as);
+    g->memory.unlock_gpu();
+    const auto &s = look.slot[g77::Vertex];
+    klog("[MT6893-GPU] job %llu: %s, status %#x, address %#llx; slot status %#x head %#x config %#x next %#x; space %u config %#x status %#x "
+         "fault %#x at %#llx; MMU raw %#x, GPU raw %#x\n", number, failed ? "failed" : "no failure noted", f.status, f.address, s.status, s.head,
+         s.config, s.command_next, as, look.config, look.as_status, look.fault_status, look.fault_address, look.mmu_raw, look.gpu_raw);
+}
 
 /* ---- turning pictures onto the panel ---- */
 
@@ -824,7 +844,7 @@ namespace {
  * WindowServer takes turns with. They stay mapped from one picture to the next. No cache maintenance: the CPU sees these surfaces
  * uncached (mt6893_iomfb.cpp), and the GPU cleans its own caches at the end of a job. */
 struct Turner {
-    static constexpr u64 kOwner = 1; /* no address of a client */
+    static constexpr u64 kOwner = kTurnOwner; /* no address of a client */
     static constexpr uint32_t kKept = 4;
     static constexpr u64 kIdleUs = 5000000, kPatienceUs = 3000000; /* longer than a job may take */
     enum { Unknown, Off, Fresh, Ready, Broken } state = Unknown;

@@ -31,12 +31,16 @@ uint64_t busy_us(bool &working) noexcept; /* how long the GPU has worked since t
 struct TestBuffer {
     uint32_t handle, va;
     uint8_t *at;
+    uint64_t owner;
 };
-bool test_buffer(uint64_t bytes, TestBuffer &out) noexcept;
+/* `desktop`: of the owner that turns the pictures, otherwise of an ordinary one. Each has its own address space. */
+bool test_buffer(uint64_t bytes, TestBuffer &out, bool desktop = false) noexcept;
 void test_sync(const TestBuffer &buffer) noexcept;
 uint64_t test_submit(const TestBuffer &job, const TestBuffer *use, uint32_t count) noexcept; /* 0: refused */
 bool test_wait(uint64_t number) noexcept; /* false: failed, or not done in time */
 bool test_healthy() noexcept; /* no job has failed and the GPU was never reset */
+bool test_alive() noexcept;   /* it was never reset or given up */
+void test_report(uint64_t number) noexcept; /* what driver and GPU say about the job that ended last */
 
 /* ---- mt6893_gpu_clock.cpp ---- */
 /* After the accelerator was published: what the boot argument malum_gpu_clock asks for. */

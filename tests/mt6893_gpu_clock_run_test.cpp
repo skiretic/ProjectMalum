@@ -126,9 +126,9 @@ Cycles read_cycles(bool) noexcept {
     return {cycles, w.us};
 }
 uint64_t busy_us(bool &working) noexcept { return working = true, w.us; }
-bool test_buffer(uint64_t bytes, TestBuffer &b) noexcept {
+bool test_buffer(uint64_t bytes, TestBuffer &b, bool desktop) noexcept {
     static uint32_t handle;
-    b = {++handle, handle << 24, static_cast<uint8_t *>(kpi_IOMallocData(bytes))};
+    b = {++handle, handle << 24, static_cast<uint8_t *>(kpi_IOMallocData(bytes)), desktop ? 1u : 2u};
     return true;
 }
 void test_sync(const TestBuffer &) noexcept {}
@@ -167,7 +167,9 @@ bool test_wait(uint64_t number) noexcept {
     programs_run();
     return true;
 }
-bool test_healthy() noexcept { return !(w.reset && w.wrong()); }
+bool test_healthy() noexcept { return !(w.reset && w.wrong()) && !(w.job_fails && w.wrong()); }
+bool test_alive() noexcept { return !(w.reset && w.wrong()); }
+void test_report(uint64_t) noexcept {}
 } // namespace malum::mt6893_gpu
 
 /* The real gate: does a program get through? */
@@ -198,6 +200,16 @@ static bool run(uint32_t mode, uint64_t at, const std::function<void()> &prepare
 }
 
 int main() {
+    /* the jobs that lead to the load: at 350 MHz only; a refused one does not end it, heat and a reset do */
+    g_case = "the jobs";
+    CHECK(run(4, ~0ull, [] {}));
+    CHECK(w.highest == 0 && w.restarts == 1 && w.guard && g_gate == kClosed && w.submitted == 9 && g_test.jobs == 9 && !g_test.why);
+    CHECK(!run(4, 0, [] { w.job_fails = true; }));
+    CHECK(w.highest == 0 && w.restarts == 1 && w.submitted == 9 && g_test.jobs == 0 && g_test.why);
+    CHECK(!run(4, 0, [] { w.reading = [](mt6893_safety::Reading &r) { r.soc_mc = 80000; }; }));
+    CHECK(w.restarts == 1 && w.submitted == 0);
+    CHECK(!run(4, 0, [] { w.reset = true; }));
+    CHECK(w.restarts == 1 && w.submitted == 0);
     for (const uint32_t mode : {2u, 3u}) {
         g_case = "all right";
         CHECK(run(mode, ~0ull, [] {}));
