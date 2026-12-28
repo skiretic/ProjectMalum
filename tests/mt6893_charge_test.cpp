@@ -518,6 +518,7 @@ static void trouble() {
     CHECK(!chg::quiesce(200u));
 }
 
+static uint32_t first_percent;
 static void battery() {
     /* Out at 1 A for an hour: 20 % less, one at a time, whatever the voltage does. */
     reset("malum_charge=1 malum_battery=1");
@@ -557,6 +558,56 @@ static void battery() {
     go(500u, [](uint32_t look) { g_reading.mv = look < 30u ? 3900 : 3480; });
     run();
     CHECK(g_battery.percent <= 5u);
+    /* Bad readings: at the start, later, for a long time, and a counter that jumps. macOS sees none of it. */
+    reset("malum_charge=1 malum_battery=1");
+    g_plugged = false;
+    started();
+    go(900u, [](uint32_t look) {
+        g_reading.mv = look < 2u           ? 3100
+                       : look % 50u == 7u  ? 0
+                       : look % 50u == 9u  ? 3050
+                       : look % 50u == 11u ? 9000
+                                           : 3900;
+        g_reading.ma = look % 50u == 13u ? -30000 : -300;
+        g_reading.charge_uah = look % 50u == 15u ? -4000000 : 0;
+        g_reading.battery_ok = look % 50u != 17u && (look < 300u || look > 500u);
+        g_fresh = look % 50u < 20u || look % 50u > 30u;
+        if (!g_reading.battery_ok) g_reading.mv = g_reading.ma = 0;
+        if (g_battery.registered)
+            CHECK(g_battery.percent >= 65u && g_battery.percent <= 75u && g_battery.mv >= 3000u &&
+                  g_battery.mv <= 3900u && g_battery.ma == -300);
+    });
+    run();
+    CHECK(g_battery.updates > 20u);
+    /* No readings for ten minutes at 2 A: what the counter then says is true. */
+    reset("malum_charge=1 malum_battery=1");
+    g_plugged = false;
+    g_reading.ma = -2000;
+    started();
+    go(700u, [](uint32_t look) {
+        if (look == 40u) first_percent = g_battery.percent;
+        g_reading.battery_ok = look < 50u || look > 650u;
+        g_reading.charge_uah = -static_cast<int32_t>(look) * 556;
+    });
+    run();
+    CHECK(first_percent - g_battery.percent >= 6u && first_percent - g_battery.percent <= 9u);
+    /* Never a good one: no battery at all. */
+    reset("malum_charge=1 malum_battery=1");
+    g_reading.mv = 0;
+    started();
+    go(120u);
+    run();
+    CHECK(!g_battery.registered && g_battery.updates == 0u);
+    /* The count says empty, the voltage does not: not a low battery. */
+    reset("malum_charge=1 malum_battery=1");
+    g_plugged = false;
+    started();
+    go(4000u, [](uint32_t look) {
+        g_reading.charge_uah = -static_cast<int32_t>(look) * 1300;
+        if (g_battery.registered) CHECK(g_battery.percent >= 9u);
+    });
+    run();
+    CHECK(g_battery.percent <= 10u);
     /* Nothing prevents a sleep: no battery. */
     reset("malum_charge=1 malum_battery=1 sleepy");
     started();
