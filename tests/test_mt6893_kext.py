@@ -117,6 +117,25 @@ class TestMt6893Kext(unittest.TestCase):
                                  code.header(sorted(code_pages), "macOS 27.3.1 (26C91)").split())
             self.run_cpp("mt6893_clock24_test.cpp", args=tuple(args))
 
+    def test_objc_cache(self) -> None:
+        """With MALUM_DYLD_CACHE=.../dyld_shared_cache_arm64e also on Apple's own message-send pages."""
+        with tempfile.TemporaryDirectory() as td:
+            args = []
+            if cache := os.environ.get("MALUM_DYLD_CACHE"):
+                load = struct.pack("<I", 0xA8FF25B1)  # ldp x17, x9, [x13], #-16
+                for path in sorted(Path(cache).parent.glob("*.[0-9][0-9]")):
+                    data, pages, at = path.read_bytes(), set(), -1
+                    while (at := data.find(load, at + 1)) >= 0:
+                        pages.add(at & ~0x3FFF)
+                    for page in pages:
+                        if data[page:page + 4] != b"\xcf\xfa\xed\xfe":
+                            continue  # the same number in other data
+                        out = Path(td) / f"{path.suffix}-{page:x}"
+                        out.write_bytes(data[page:page + 0x4000])
+                        args.append(str(out))
+                self.assertEqual(len(args), 36)  # macOS 27.3.1
+            self.run_cpp("mt6893_objc_cache_test.cpp", args=tuple(args))
+
     def test_clock_code_is_found(self) -> None:
         call, zero = 0x94000000, 0xD2800003
         nop = 0xD503201F
