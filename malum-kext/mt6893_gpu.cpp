@@ -436,9 +436,14 @@ Fault set_clock_step(uint32_t step) noexcept {
         Power<SocBus> power(g->soc);
         if (!g->io.simulated) f = power.to_step(clock_step(), step, locked);
         if (f != Fault::None) {
-            const Fault back = power.fall_back(locked);
+            Fault back = power.fall_back(locked);
+            for (uint32_t again = 0u; back != Fault::None && again < 5u; ++again) {
+                kpi_IOSleep(1u);
+                back = power.fall_back(locked);
+            }
             klog("[MT6893-GPU] clock: %u to %u kHz FAILED: %s; 350 MHz from now on%s%s\n", kSteps[clock_step()].khz, kSteps[step].khz, name(f),
                  back == Fault::None ? "" : ", NOT REACHED: ", back == Fault::None ? "" : name(back));
+            if (back != Fault::None) give_up_gpu();
         }
         __atomic_store_n(&g->step, f == Fault::None ? step : 0u, __ATOMIC_RELEASE);
     }

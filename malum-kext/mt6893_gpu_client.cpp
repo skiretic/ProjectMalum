@@ -138,7 +138,7 @@ struct Accelerator {
     IOSurfaceRoot *surfaces = nullptr;
     u64 failure_told = 0;
     u32 resets_told = 0;
-    bool stopping = false, given_up = false;
+    bool stopping = false, given_up = false, clock_lost = false;
     struct {
         u64 seen, total_us, any_us, vertex_us, fragment_us, held_us, longest_us;
         bool vertex, fragment;
@@ -225,7 +225,7 @@ void worker(void *) noexcept {
              * that has seen too many goes on with the CPU: the plug-in is told Offline from now on. */
             const bool enough = (g->hardware.failures && g->service.desktop_failed() >= g->hardware.failures) ||
                                 (g->hardware.tests_only && resets);
-            if ((enough || stuck) && !g->given_up) {
+            if ((enough || stuck || g->clock_lost) && !g->given_up) {
                 g->given_up = true;
                 g->memory.lock_gpu();
                 const bool quiet = g->hardware.gpu->halt();
@@ -804,6 +804,13 @@ bool test_wait(uint64_t number) noexcept {
     const Locked l;
     g77::Service::Status status{};
     return number && wait(number, kLongestWaitUs, status) == kIOReturnSuccess;
+}
+void give_up_gpu() noexcept {
+    {
+        const Locked l;
+        g->clock_lost = true;
+    }
+    g->wake.signal();
 }
 bool test_healthy() noexcept {
     const Locked l;

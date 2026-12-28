@@ -309,6 +309,10 @@ static void steps() {
                 CHECK(from == to ? got == Fault::None
                                  : got == (fault == 0 ? Fault::Pll : fault == 1 ? Fault::Mux : Fault::Supplies));
                 if (from != to && fault < 2) CHECK(bad.khz() + 10 >= kSteps[from].khz && bad.khz() <= kSteps[from].khz);
+                if (from != to && fault < 2) { /* still stuck: it says so, and the supply carries what runs */
+                    CHECK(falls_back(bad) == (fault == 0 ? Fault::Pll : Fault::Mux) || (fault == 0 && from == 0));
+                    CHECK(bad.khz() <= kSteps[from].khz);
+                }
                 bad.pll_stuck = bad.mux_stuck = false; /* a supply that hangs does not matter */
                 CHECK(falls_back(bad) == Fault::None && bad.khz() + 10 >= 350000 && bad.khz() <= 350000);
             }

@@ -1,5 +1,7 @@
 /* Host test of the tests in mt6893_gpu_clock.cpp: the file itself with a GPU, sensors, programs and a time that are made up here.
- * Whatever goes wrong, and whenever: the load ends, the GPU goes to 350 MHz, and the device restarts. Nobody is there to do it. */
+ * Whatever goes wrong, and whenever: the test ends its load, holds the programs back, asks for 350 MHz, and then for the restart. That
+ * the clock and the watchdog do it is not tested here; for the clock see mt6893_gpu_power_test.cpp. */
+#include <csetjmp>
 #include <cstdarg>
 #include <cstdio>
 #include <cstdlib>
@@ -23,10 +25,13 @@ static const char *g_case = "";
     } while (0)
 
 struct Exit {};
+static jmp_buf g_out;
 struct World {
     uint64_t us = 1000000;
     uint32_t mode = 2, step = 0, highest = 0, restarts = 0, submitted = 0, running = 0;
-    uint64_t load_ended = 0, slow_at = 0, restart_at = 0, last_submit = 0, free_at = 0, next_number = 0;
+    bool at_gate = false; /* client_opens() is called by a program */
+    uint32_t waits = 0;
+    uint64_t slow_at = 0, restart_at = 0, last_submit = 0, free_at = 0, next_number = 0;
     std::vector<uint64_t> done_at{0};
     bool guard = false;
     Fault broken = Fault::None;
@@ -52,6 +57,7 @@ static void programs_run() {
 
 extern "C" {
 void kpi_IOSleep(unsigned ms) {
+    if (w.at_gate && ++w.waits > 100) longjmp(g_out, 1);
     w.us += ms * 1000ull;
     programs_run();
 }
@@ -164,6 +170,20 @@ bool test_wait(uint64_t number) noexcept {
 bool test_healthy() noexcept { return !(w.reset && w.wrong()); }
 } // namespace malum::mt6893_gpu
 
+/* The real gate: does a program get through? */
+static bool passes(const char *program) {
+    w.at_gate = true;
+    w.waits = 0;
+    volatile bool passed = false;
+    if (setjmp(g_out) == 0) {
+        client_opens(program);
+        passed = true;
+    }
+    w.at_gate = false;
+    return passed;
+}
+static bool held_back() { return !passes("device-composito") && !passes("device-kernels") && !passes("device-frame"); }
+
 static bool run(uint32_t mode, uint64_t at, const std::function<void()> &prepare) {
     for (uint8_t *m : w.memory)
         std::free(m);
@@ -213,14 +233,21 @@ int main() {
                 CHECK(w.step == 0 && w.restarts == 1 && w.restart_at >= at && w.restart_at >= w.slow_at && g_gate == kClosed);
                 CHECK(w.last_submit <= w.restart_at && w.us == w.restart_at);
                 const uint64_t from = at > 13000000 ? at : 13000000; /* the test begins after 12 s */
+                CHECK(held_back());
                 if (c.within_us != ~0ull) CHECK(w.slow_at <= from + c.within_us && w.restart_at <= from + c.within_us + 500000);
             }
         g_case = "a program stops";
         for (uint32_t part = 0; part < 4; ++part) {
             CHECK(!run(mode, whole * part / 5, [] { w.programs_stop = true; }));
-            CHECK(w.step == 0 && w.restarts == 1 && g_gate == kClosed);
+            CHECK(w.step == 0 && w.restarts == 1 && g_gate == kClosed && held_back());
         }
     }
+    g_case = "the gate";
+    g_mode = 2, g_gate = 1, g_seen = 0;
+    CHECK(passes("device-composito") && passes("device-frame") && passes("device-composito") && passes("device-kernels") && g_seen == 3);
+    CHECK(!passes("device-composito") && g_gate == 0 && g_waiting == 1); /* the next turn's first */
+    g_gate = 2;
+    CHECK(passes("device-composito"));
     /* following the load */
     g_case = "follows";
     (void)run(1, ~0ull, [] {});

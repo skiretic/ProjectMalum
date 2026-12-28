@@ -54,7 +54,9 @@ int main() {
             CHECK(g.next(kTopStep, 1000, limit) == limit);
     }
     {
-        HeatLimit h;
+        HeatLimit early(85000);
+        CHECK(early.reading(true, 69000) == kTopStep && early.reading(true, 70000) == kTopStep - 2 && early.reading(true, 80000) == 0);
+        HeatLimit h(105000);
         CHECK(h.reading(true, 50000) == kTopStep);
         CHECK(h.reading(true, 85000) == kTopStep - 2 && h.reading(true, 84000) == kTopStep - 2 && h.reading(true, 86000) == kTopStep - 4);
         CHECK(h.reading(true, 79000) == kTopStep - 3);

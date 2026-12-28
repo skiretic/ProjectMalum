@@ -8,21 +8,25 @@ namespace malum::mt6893_gpu {
 inline constexpr uint32_t kTopStep = kStepCount - 1u;
 
 /* By heat. Linux slows this GPU down from 85 C on. A reading that is missing or old counts as hot. */
-inline constexpr int32_t kWarmMc = 85000, kHotMc = 95000, kCoolMc = 80000;
+inline constexpr int32_t kWarmMc = 85000, kHotMc = 95000, kCoolerMc = 5000;
 class HeatLimit {
   public:
+    /* `off_mc`: there the safety layer switches the power off. The GPU has to be slow well before that. */
+    explicit constexpr HeatLimit(int32_t off_mc) noexcept
+        : warm_(off_mc - 15000 < kWarmMc ? off_mc - 15000 : kWarmMc), hot_(off_mc - 5000 < kHotMc ? off_mc - 5000 : kHotMc) {}
     /* Once for each new reading. */
     uint32_t reading(bool known, int32_t hottest_mc) noexcept {
-        if (!known || hottest_mc >= kHotMc)
+        if (!known || hottest_mc >= hot_)
             limit_ = 0u;
-        else if (hottest_mc >= kWarmMc)
+        else if (hottest_mc >= warm_)
             limit_ = limit_ > 2u ? limit_ - 2u : 0u;
-        else if (hottest_mc < kCoolMc && limit_ < kTopStep)
+        else if (hottest_mc < warm_ - kCoolerMc && limit_ < kTopStep)
             ++limit_;
         return limit_;
     }
 
   private:
+    int32_t warm_, hot_;
     uint32_t limit_ = kTopStep;
 };
 

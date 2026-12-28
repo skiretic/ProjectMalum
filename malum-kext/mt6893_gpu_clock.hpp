@@ -7,7 +7,7 @@ namespace malum::mt6893_gpu {
 enum class Fault : uint8_t; /* mt6893_gpu_power.hpp */
 
 /* ---- mt6893_gpu.cpp. One thread at a time, and it may sleep. ---- */
-/* To a step of kSteps. After a failure the GPU goes to 350 MHz, clock_step() is 0, and each further change gives the same failure:
+/* To a step of kSteps. After a failure the GPU goes to 350 MHz, clock_step() is 0 (or the GPU is given up), and each further change gives the same failure:
  * the supplies are not known any more, and 350 MHz is right with all of them. */
 Fault set_clock_step(uint32_t step) noexcept;
 uint32_t clock_step() noexcept;
@@ -25,6 +25,8 @@ Cycles read_cycles(bool start) noexcept; /* all 0: simulated */
 bool halting() noexcept;
 
 /* ---- mt6893_gpu_client.cpp ---- */
+/* Its clock is not known and does not change: it stops for good, and a display's pictures come from the CPU. */
+void give_up_gpu() noexcept;
 uint64_t busy_us(bool &working) noexcept; /* how long the GPU has worked since the start, and does it now? */
 struct TestBuffer {
     uint32_t handle, va;

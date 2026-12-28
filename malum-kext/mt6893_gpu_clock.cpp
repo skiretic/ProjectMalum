@@ -76,7 +76,7 @@ bool known(const mt6893_safety::Reading &r) noexcept {
 
 void follow(void *) {
     Governor governor;
-    HeatLimit heat;
+    HeatLimit heat(static_cast<int32_t>(argument("malum_safety_c", 105u)) * 1000);
     uint32_t limit = kTopStep, reading_at = ~0u, quiet = 0u, ms_at[kStepCount] = {}, changes = 0u;
     bool working = false;
     uint64_t seen = now_usec(), busy = busy_us(working), told = seen, looked = 0u;
@@ -257,7 +257,8 @@ bool turn_picture() noexcept {
 /* Between the turns nothing says that a program found a wrong picture, but then none comes any more. */
 constexpr uint32_t kProgramMs = 120000u;
 bool programs_go_on() noexcept {
-    return static_cast<uint32_t>(now_usec() / 1000u) - load(g_opened_ms) < (g_test.simulated ? 15u : 1u) * kProgramMs ||
+    const uint32_t opened = load(g_opened_ms); /* first: a program may begin right now */
+    return static_cast<uint32_t>(now_usec() / 1000u) - opened < (g_test.simulated ? 15u : 1u) * kProgramMs ||
            stop("the test programs do not go on: see [gclk] above");
 }
 
