@@ -673,6 +673,9 @@ void kpi_IOAudioControl_setValueChangeHandler(malum::IOAudioControl *control,
                                                                          int32_t oldValue, int32_t newValue),
                                               malum::OSObject *target);
 int32_t kpi_IOAudioControl_getIntValue(malum::IOAudioControl *control);
+/* The hardware has another value now: on the work loop, tells the clients, does not call the handler. */
+malum::IOReturn kpi_IOAudioControl_hardwareValueChanged(malum::IOAudioControl *control,
+                                                        malum::OSObject *value);
 malum::IOReturn kpi_IOAudioEngine_addDefaultAudioControl(void *self, malum::IOAudioControl *control);
 
 /* IO80211 / IOSkywalk / CoreCapture (native macOS Wi-Fi) */

@@ -384,6 +384,7 @@ REQUIRED_KPIS: list[tuple[str, str]] = [
     ("kpi_IOAudioToggleControl_createMuteControl", "__ZN20IOAudioToggleControl17createMuteControlEbjPKcjj"),
     ("kpi_IOAudioControl_setValueChangeHandler", "__ZN14IOAudioControl21setValueChangeHandlerEPFiP8OSObjectPS_iiES1_"),
     ("kpi_IOAudioControl_getIntValue", "__ZN14IOAudioControl11getIntValueEv"),
+    ("kpi_IOAudioControl_hardwareValueChanged", "__ZN14IOAudioControl20hardwareValueChangedEP8OSObject"),
     ("kpi_IOAudioEngine_addDefaultAudioControl", "__ZN13IOAudioEngine22addDefaultAudioControlEP14IOAudioControl"),
     # IO80211 / IOSkywalk / CoreCapture (native macOS Wi-Fi menu)
     ("kpi_IO80211Controller_ctor", "__ZN17IO80211ControllerC2EPK11OSMetaClass"),

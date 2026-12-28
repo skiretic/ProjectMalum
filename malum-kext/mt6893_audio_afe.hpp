@@ -68,10 +68,43 @@ inline constexpr uint32_t kAfeState = 0x2ECu, kIrqEnable = 0x3A0u, kIrqClear = 0
 /* The hard limit of the sound, behind all software: it also holds for a buffer that repeats. The field's usual value is
  * 0xF74F, which the speakers do not stand for long. */
 inline constexpr uint32_t kGainFieldMax = 8000u;
-/* -0.3 dB, stock Android's. Only for headphones, while no amplifier can go on: mt6893_audio_path.hpp, loud(). */
+/* -0.3 dB, stock Android's. Only for headphones, while no amplifier can go on: mt6893_audio_path.hpp, top(). */
 inline constexpr uint32_t kGainFieldLoud = 63311u;
 inline constexpr bool afe_write_loud(uint32_t reg, uint32_t value) noexcept {
     return reg == kGain && (value & 0xFFFFu) == 0u && (value >> 16) <= kGainFieldLoud;
+}
+
+/* The speakers in macOS, with full-scale samples and the headphone buffer at -10 dB: -10.3 dB at the amplifiers' input, the loudest they get.
+ * On this handheld -16 dB was "not very loud" (12-27), -3.3 dB is what its owner has used in Linux for hours, and at +3.7 dB,
+ * Android's, they rattle. The next step would be -3.3 dB, the buffer at -3 dB; AverageLimit then needs another look, too. */
+inline constexpr uint32_t kGainFieldSpeakers = 63311u;
+inline constexpr bool afe_write_speakers(uint32_t reg, uint32_t value) noexcept {
+    return reg == kGain && (value & 0xFFFFu) == 0u && (value >> 16) <= kGainFieldSpeakers;
+}
+
+/* Only for the hands-on test of the speakers: how far the field may go in each of its parts. With full-scale samples and the headphone
+ * buffer at -10 dB that is -28.3, -22.2 and -16.0 dB at the amplifiers' input. In Linux a user called -10.3 dB too loud. */
+inline constexpr uint32_t kTestWalls[] = {kGainFieldMax, 16000u, 32768u};
+inline constexpr bool afe_write_test(uint32_t reg, uint32_t value, uint32_t wall) noexcept {
+    bool known = false;
+    for (const uint32_t w : kTestWalls)
+        known = known || w == wall;
+    return known && reg == kGain && (value & 0xFFFFu) == 0u && (value >> 16) <= wall;
+}
+
+/* All the gains between a sample and the output of the headphone buffer, on which the amplifiers hang, in tenths of a dB below full
+ * scale: `peak` of 65536, the gain field, the buffer's step. They add up: 8000 of 65536 in the samples and in the field, too, is -46.6 dB
+ * and cannot be heard. Up to 0.2 dB off. */
+inline constexpr uint32_t kSilentTenths = 999u;
+inline constexpr uint32_t tenths_below(uint64_t part, uint64_t full) noexcept {
+    uint32_t tenths = 0u;
+    for (uint64_t x = full << 16, y = part << 16; x > y && tenths < kSilentTenths; ++tenths)
+        x -= x * 7502u / 655360u; /* a tenth of a dB */
+    return tenths;
+}
+inline constexpr uint32_t tenths_at_amplifiers(uint32_t peak, uint32_t field, uint32_t step) noexcept {
+    const uint32_t digital = tenths_below(uint64_t{peak} * field, uint64_t{1} << 32);
+    return digital >= kSilentTenths || step < 8u ? kSilentTenths : digital + (step - 8u) * 10u;
 }
 
 /* What the driver may write to the AFE. Everything else is a mistake in the driver. */

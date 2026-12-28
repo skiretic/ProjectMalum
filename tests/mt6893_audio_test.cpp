@@ -7,6 +7,8 @@
 #include <cstring>
 #include <vector>
 
+#include "mt6893_audio_afe.hpp"
+#include "mt6893_audio_codec.hpp"
 #include "mt6893_audio_policy.hpp"
 
 using namespace malum::mt6893_audio;
@@ -31,7 +33,6 @@ static float real(uint32_t u) {
 }
 
 static void gains() {
-    CHECK(output_gain(kSpeakers, kSpeakers.start, false, kSpeakerCap) == 0);
     for (const Range &r : {kSpeakers, kHeadphones, kHeadphonesLoud}) {
         CHECK(output_gain(r, r.steps, false, r.top) == r.top);
         CHECK(std::abs(r.max_db / 65536.0 - 20 * std::log10(r.top / 65536.0)) < 1e-4);
@@ -52,7 +53,6 @@ static void gains() {
         CHECK(output_cap(r, 0, false) == r.top && output_cap(r, 0, true) == 0);
         CHECK(output_cap(r, 500, true) == 500 && output_cap(r, 0xFFFFFFFFu, true) == r.top);
     }
-    CHECK(kSpeakers.top == 8000 && output_cap(kSpeakers, 65535, true) == 8000);
 
     /* Headphones start just below the level that was worn, and an old position at the top is not taken over. */
     const uint32_t start = output_gain(kHeadphones, kHeadphones.start, false, 65536);
@@ -60,7 +60,25 @@ static void gains() {
           output_gain(kHeadphones, kHeadphones.start + 1, false, 65536) > kHeardLevel);
     CHECK(allowed(kHeadphones, start, false) && !allowed(kHeadphones, 65536, false) &&
           allowed(kHeadphones, 65536, true));
-    CHECK(allowed(kSpeakers, kSpeakerCap, false));
+    /* Speakers and headphones on one control: the same range, other starts. What comes out, with the gains behind the samples. */
+    CHECK(kSpeakers.steps == kHeadphonesLoud.steps && kSpeakers.top == kHeadphonesLoud.top);
+    const auto out = [](uint32_t gain, uint32_t field, uint32_t step) {
+        return 20 * std::log10(gain / 65536.0 * field / 65536.0) + 8.0 - step;
+    };
+    const auto gain = [](uint32_t v) { return output_gain(kSpeakers, v, false, 65536); };
+    CHECK(std::abs(out(gain(176), kGainFieldSpeakers, kGainInUse) + 10.3) < 0.05);
+    CHECK(std::abs(out(gain(place_of(false, true).start), kGainFieldSpeakers, kGainInUse) + 28.3) < 0.2);
+    CHECK(std::abs(out(place_of(false, true).first, kGainFieldSpeakers, kGainInUse) + 16.3) < 0.1);
+    CHECK(std::abs(out(gain(176), kGainFieldLoud, kGainLoud) + 1.3) < 0.05);
+    for (const bool loud :
+         {false, true}) { /* never louder on the ears than the headphones alone would start */
+        const Place p = place_of(true, loud);
+        const double start = out(gain(p.start), loud ? kGainFieldLoud : kGainFieldMax,
+                                 loud ? kGainLoud : kGainInUse),
+                     first =
+                         out(p.first, loud ? kGainFieldLoud : kGainFieldMax, loud ? kGainLoud : kGainInUse);
+        CHECK(start > -47.3 && start < -46.4 && first < -46.5 && gain(p.start) <= p.first);
+    }
 
     /* As loud as in Android: the start and the most before anything is heard are, in front of the jack, what they are without it. */
     const double more = 20 * std::log10(63311.0 / 8000.0) + 9.0;
@@ -73,7 +91,7 @@ static void gains() {
 }
 
 static void ramp() {
-    for (uint32_t top : {kSpeakerCap, 65536u}) {
+    for (uint32_t top : {kTestCap, 65536u}) {
         uint32_t g = 0, frames = 0;
         for (; g != top; frames += 128) {
             const uint32_t n = next_gain(g, top, 128, top);
@@ -87,7 +105,7 @@ static void ramp() {
             g = n;
         }
     }
-    CHECK(next_gain(5, 5, 0, kSpeakerCap) == 5 && next_gain(0, 100, 0, kSpeakerCap) == 0);
+    CHECK(next_gain(5, 5, 0, kTestCap) == 5 && next_gain(0, 100, 0, kTestCap) == 0);
 
     /* What was written with a gain is allowed for as long as it can be in the ring, and not much longer. */
     for (uint32_t phase = 0; phase < Loudest::kKeepTicks; ++phase) {
@@ -110,7 +128,7 @@ static void ramp() {
 static void output() {
     const float loud[] = {1.0f,   -1.0f,    0.5f,      31.0f, -31.0f, 1e30f,
                           -1e30f, INFINITY, -INFINITY, NAN,   1e-30f, 0.0f};
-    for (uint32_t cap : {65536u, 7843u, kSpeakerCap, 1000u, 0u}) {
+    for (uint32_t cap : {65536u, 7843u, kTestCap, 1000u, 0u}) {
         const int32_t top = std::min(int32_t(cap * 128), 0x7FFFFF);
         std::vector<calc::mix_word> mix;
         for (float f : loud)
@@ -249,12 +267,12 @@ static void high_pass() {
 
 static void average_limit() {
     AverageLimit a;
-    const uint64_t top = 8000u << 7;
+    const uint64_t top = 65536u << 7;
     const auto seconds = [&](double s, uint64_t square) {
         for (int i = 0; i < s * 48000 / 512; ++i)
-            a.add(square * 1024u, 1024u, 512u, kSpeakerCap);
+            a.add(square * 1024u, 1024u, 512u, 65536u);
     };
-    seconds(20, top * top / 17); /* just below: untouched */
+    seconds(20, top * top / 5); /* just below: untouched */
     CHECK(a.factor() == AverageLimit::kFull);
     seconds(3, top * top); /* a square wave at the limit */
     CHECK(a.factor() < AverageLimit::kFull * 6 / 10);
@@ -262,7 +280,7 @@ static void average_limit() {
     CHECK(a.factor() < AverageLimit::kFull / 50);
     seconds(60, 0);
     CHECK(a.factor() == AverageLimit::kFull);
-    a.add(~0ull, 0u, 0u, kSpeakerCap);
+    a.add(~0ull, 0u, 0u, 65536u);
     a.add(top * top * 8192u, 8192u, ~0u, ~0u);
     CHECK(a.factor() <= AverageLimit::kFull);
 }

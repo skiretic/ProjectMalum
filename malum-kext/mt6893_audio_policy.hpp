@@ -17,11 +17,9 @@ inline constexpr uint32_t kTickMs = 10u;
 inline constexpr uint32_t kOffsetFrames = 1024u;
 inline constexpr uint32_t kSampleBits = 24u; /* at the top of a 32-bit word */
 
-/* The speakers. Their amplifiers do not protect them, and they hang on the headphone output, which is too loud for
- * them at its lowest step. So samples never leave this driver above kSpeakerCap / 65536 of full scale (-18.3 dB), which
- * is half of what is a normal level under Linux. Nothing can raise it at run time; a boot argument can lower it. */
-inline constexpr uint32_t kSpeakerCap = 8000u;
-static_assert(kSpeakerCap <= 8000u, "a higher limit needs measurements on the speakers");
+/* The hands-on tests: no sample above 8000 / 65536 of full scale (-18.3 dB), except in the speakers' test, where the gain field is the
+ * only limit. Together with the field's own 8000 and the buffer's -10 dB it is -46.6 dB, and nobody hears the speakers (12-27). */
+inline constexpr uint32_t kTestCap = 8000u;
 
 /* What an output may do. Volume 0 is silence; the others are the upper steps of calc::volume_gain(), 0.376 dB each. */
 struct Range {
@@ -34,8 +32,19 @@ struct Range {
         return max_db - static_cast<int32_t>(static_cast<int64_t>(steps) * 24660375 / 1000);
     }
 };
-/* 48 dB: the third below that could not be heard at this limit. */
-inline constexpr Range kSpeakers = {kSpeakerCap, 128u, 0u, kSpeakerCap, -1197198};
+/* What the volume starts at, and the most until something has been heard: Range has them for its only output, or for each of two. */
+struct Place {
+    uint32_t start, first;
+};
+/* The speakers with a jack beside them. The samples may be full scale, the limit is the gain field (kGainFieldSpeakers): there is one limit
+ * at a time, and tenths_at_amplifiers() tells what comes out. The top is -10.3 dB at the amplifiers, the start 18 dB below it, which a user
+ * could just hear, and before anything has been heard it is at most -16.3 dB, which was "not very loud". */
+inline constexpr Range kSpeakers = {65536u, 176u, 128u, 32768u, 0};
+/* The headphones then have a position of their own. Their top is -28.3 dB, with malum_audio_loud=1 Android's. */
+inline constexpr Place kPlug = {127u, 8000u}, kPlugLoud = {55u, 358u};
+inline constexpr Place place_of(bool headphones, bool loud) noexcept {
+    return !headphones ? Place{kSpeakers.start, kSpeakers.first} : loud ? kPlugLoud : kPlug;
+}
 /* Headphones, only while no amplifier can be switched on (jack::Mode::Headphones). The top is Linux's level after its start. A user wore
  * them at 8000 ("not that loud at all"): macOS's slider gives that in its middle, and there it starts. A louder volume that macOS
  * remembers is refused, see allowed(). */
@@ -205,8 +214,9 @@ class HighPass {
 };
 
 /* Peaks are limited sample by sample, heat is not a matter of peaks: when the mean square over about a second is more than
- * a sixteenth of the square of the peak limit (-12 dB), the volume goes down by 3 dB a second, and comes back slowly. The
- * figure is a careful guess: nothing says what these speakers stand. */
+ * a quarter of the square of the peak limit (-6 dB), the volume goes down by 3 dB a second, and comes back slowly. At the amplifiers
+ * that is -16.3 dB, less than loud music at the level that the handheld's owner uses in Linux. A guess all the same: nothing says what
+ * these speakers stand. */
 class AverageLimit {
   public:
     static constexpr uint32_t kFull = 65536u;
@@ -218,9 +228,9 @@ class AverageLimit {
         if (frames > kRateHz / 4u) frames = kRateHz / 4u;
         const int64_t now = static_cast<int64_t>(sum / count), was = static_cast<int64_t>(mean_);
         mean_ = static_cast<uint64_t>(was + (now - was) / static_cast<int64_t>(kRateHz) * frames);
-        const uint64_t top = static_cast<uint64_t>(cap < kSpeakerCap ? cap : kSpeakerCap)
+        const uint64_t top = static_cast<uint64_t>(cap < kSpeakers.top ? cap : kSpeakers.top)
                              << (kSampleBits - 17u);
-        if (mean_ > top * top / 16u) {
+        if (mean_ > top * top / 4u) {
             factor_ -= static_cast<uint32_t>(static_cast<uint64_t>(factor_) * 3u * frames / (10u * kRateHz));
         } else {
             const uint32_t more = factor_ + factor_ / 8u * frames / kRateHz + 1u;
@@ -248,6 +258,8 @@ inline constexpr int32_t kToneQuarter[26] = {
     0,         13484161,  26915107,  40239831,  53405747,  66360894,  79054146,  91435407,  103455814,
     115067928, 126225922, 136885759, 147005372, 156544821, 165466459, 173735077, 181318041, 188185427,
     194310130, 199667980, 204237832, 208001650, 210944581, 213055010, 214324608, 214748365};
+
+inline constexpr int32_t kTonePeak = kToneQuarter[25];
 
 inline constexpr int32_t tone(uint64_t frame) noexcept {
     const uint32_t p = static_cast<uint32_t>(frame % kTonePeriod);

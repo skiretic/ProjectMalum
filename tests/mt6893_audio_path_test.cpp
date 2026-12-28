@@ -139,7 +139,7 @@ struct Model {
         if (recording) recording_intact();
         const uint32_t field = r(Block::Afe, kGain) >> 16;
         if (amplifier_on()) {
-            CHECK(field <= kGainFieldMax);
+            CHECK(field <= (at_desk ? kGainFieldSpeakers : kGainFieldMax) && !held);
             const uint32_t left = codec[kCodecGain] & 31u, right = codec[kCodecGain] >> 7 & 31u;
             CHECK(left >= kGainInUse && right >= kGainInUse);
             loudest = field > loudest ? field : loudest;
@@ -202,7 +202,8 @@ struct Model {
         ++ops;
         if (b == Block::Afe) {
             CHECK((r(Block::Spm, kDomainState1) & kDomainOn) != 0u && (reg == kAfeGates || afe_runs()));
-            CHECK(afe_write_allowed(reg, v) || (louder && afe_write_loud(reg, v)));
+            CHECK(afe_write_allowed(reg, v) || (louder && afe_write_loud(reg, v)) ||
+                  (at_desk && afe_write_speakers(reg, v)));
             if (reg == kAfeStreams && (v & ~r(b, reg) & kVul12On)) {
                 began_recording = now;
                 CHECK((r(b, kAfeGates) & kGateUplink) == 0u && r(b, kO21Sources) == 8u &&
@@ -241,7 +242,8 @@ struct Model {
 
     bool pmic(uint16_t reg, uint16_t mask, uint16_t value) {
         if (louder && mt6893_pmic::loud_headphones_write(reg, mask, value))
-            CHECK(!mt6893_pmic::write_allowed(reg, mask, value) && !amplifier_on());
+            CHECK(!mt6893_pmic::write_allowed(reg, mask, value) && !amplifier_on() &&
+                  (held || mode == jack::Mode::Headphones));
         else
             CHECK(mt6893_pmic::audio_write(reg, mask, value) != mt6893_pmic::jack_write(reg, mask, value) &&
                   mt6893_pmic::write_allowed(reg, mask, value));
@@ -296,6 +298,16 @@ struct Model {
     jack::Mode jack_mode() { return mode; }
     bool louder = false;
     bool loud() { return louder; }
+    bool at_desk = false, held = false;
+    bool desktop() { return at_desk; }
+    bool loud_plug(bool on) { /* mt6893_pmic::loud_headphones() */
+        if (on) return held = true, amplifiers_off();
+        uint16_t now = 0;
+        if (!pmic_read(kCodecGain, now) || (now & 31u) < 18u || (now >> 7 & 31u) < 18u) return false;
+        return held = false, true;
+    }
+    uint32_t field_wall = kGainFieldMax;
+    uint32_t wall() { return field_wall; }
     std::function<bool()> ends = [] { return false; };
     bool ending() { return ends(); }
     void wait_us(uint32_t us) { now += us; }
@@ -325,7 +337,7 @@ struct Model {
         bool write(uint8_t reg, uint8_t value) {
             const uint8_t data[2] = {reg, value};
             const uint8_t *t = m_.settings.data();
-            CHECK((reg == 1 && value == 0) || mt6893_i2c::amplifier_write(t, 0x58, data, 2));
+            CHECK((reg == 1 && value == 0) || (mt6893_i2c::amplifier_write(t, 0x58, data, 2) && !m_.held));
             if (failed() ||
                 (m_.fault == Fault::Forbidden && m_.ops >= m_.fault_at && !(reg == 1 && value == 0)))
                 return false;
@@ -530,9 +542,17 @@ static void limits() {
     for (uint32_t gain = 0; gain < 0x10000u; ++gain) {
         CHECK(afe_write_allowed(kGain, gain << 16) == (gain <= 8000u));
         CHECK(!afe_write_allowed(kGain, gain << 16 | 1u));
+        CHECK(afe_write_speakers(kGain, gain << 16) == (gain <= 63311u) &&
+              !afe_write_speakers(kGain, gain << 16 | 1u));
         CHECK(afe_write_loud(kGain, gain << 16) == (gain <= 63311u) &&
               !afe_write_loud(kGain, gain << 16 | 1u));
     }
+    for (uint32_t gain = 0; gain < 0x10000u;
+         ++gain) /* the speakers' test: up to its wall, and no other wall than those three */
+        for (const uint32_t wall : {8000u, 16000u, 32768u, 40000u, 63311u})
+            CHECK(afe_write_test(kGain, gain << 16, wall) == (wall <= 32768u && gain <= wall) &&
+                  !afe_write_test(kGain, gain << 16 | 1u, wall));
+    CHECK(!afe_write_test(kDownlink, 0u, 32768u));
     CHECK(!afe_write_loud(kDownlink, kDownlinkValue & ~2u) && !afe_write_loud(0x260u, 0u));
     CHECK(!afe_write_allowed(kDownlink, kDownlinkValue & ~2u)); /* no gain stage */
     for (uint32_t value = 0; value < 0x10000u;
@@ -645,6 +665,88 @@ static void headphones() {
         m.mode = jack::Mode::Ignore;
         Player path(m);
         CHECK(path.open() && path.start(kRing, kRingBytes) && speaking(m, path, 100) == 100u);
+    }
+}
+
+/* macOS with speakers and headphones: each has its own level, and nothing is heard while the ring may hold the other one's sound. */
+static void both_outputs() {
+    for (const bool louder : {false, true}) {
+        Model m;
+        m.at_desk = true;
+        m.louder = louder;
+        Player path(m);
+        const uint32_t plug_top = louder ? kGainFieldLoud : kGainFieldMax, plug_step = louder ? 9u : 18u;
+        CHECK(path.open());
+        for (int round = 0; round < 3; ++round) {
+            CHECK(path.start(kRing, kRingBytes) && path.speaking());
+            CHECK(speaking(m, path, 20) == 20u && path.level() == kGainFieldSpeakers);
+            CHECK(m.codec[kCodecGain] == both(18u) && !m.held);
+            for (int plugs = 0; plugs < 3; ++plugs) {
+                m.jack.plug(true);
+                CHECK(speaking(m, path, 1) == 0u && path.level() == 0u);
+                for (uint32_t i = 0; i < 30u; ++i) /* longer than the ring */
+                    CHECK(speaking(m, path, 1) == 0u && path.level() == 0u);
+                CHECK(speaking(m, path, 40) == 0u && path.level() == plug_top);
+                CHECK(m.codec[kCodecGain] == both(plug_step) && m.held == louder);
+                m.jack.plug(false);
+                uint32_t ticks = 0;
+                while (speaking(m, path, 1) == 0u)
+                    CHECK(++ticks < 200u);
+                CHECK(path.level() == 0u && m.codec[kCodecGain] == both(18u) && !m.held);
+                for (uint32_t i = 0; i < 30u; ++i)
+                    CHECK(speaking(m, path, 1) == 1u && path.level() == 0u);
+                CHECK(speaking(m, path, 40) == 40u && path.level() == kGainFieldSpeakers);
+            }
+            /* It ends with headphones, and they are out at the next start; or the codec has been off in between. */
+            m.jack.plug(true);
+            CHECK(speaking(m, path, 100) == 0u && path.level() == plug_top);
+            path.stop();
+            if (round == 1) path.rest();
+            if (round == 1) CHECK(!m.held);
+            if (round == 2) {
+                CHECK(path.start(kRing, kRingBytes) && !path.speaking() &&
+                      m.codec[kCodecGain] == both(plug_step));
+                CHECK(speaking(m, path, 20) == 0u && path.level() == plug_top);
+                path.stop();
+            }
+            m.jack.plug(false);
+            m.wait_us(500000u);
+        }
+        path.rest();
+        CHECK(!path.failed() && !m.held);
+        codec_off(m);
+    }
+    /* Any operation fails, once or for good, on the way to the headphones and back: watch() has the rules, and the next start works. */
+    for (const Fault fault : {Fault::Pmic, Fault::PmicForGood, Fault::Bus, Fault::BusForGood}) {
+        uint32_t failed = 0;
+        for (uint32_t at = 1;; ++at) {
+            Model m;
+            m.at_desk = m.louder = true;
+            Player path(m);
+            CHECK(path.open() && path.start(kRing, kRingBytes));
+            m.fault = fault;
+            m.fault_at = m.ops + at;
+            bool good = true;
+            for (int i = 0; i < 260 && good; ++i) {
+                if (i == 5) m.jack.plug(true);
+                if (i == 100) m.jack.plug(false);
+                m.wait_us(10000u);
+                good = path.tick();
+            }
+            const bool struck = m.ops >= m.fault_at;
+            failed += !good;
+            if (!good) CHECK(!path.speaking() && path.level() == 0u);
+            if (path.running()) path.stop();
+            path.rest();
+            m.fault = Fault::None;
+            m.jack.plug(false);
+            m.wait_us(500000u);
+            CHECK(path.start(kRing, kRingBytes));
+            CHECK(speaking(m, path, 150) > 50u && path.level() == kGainFieldSpeakers && !m.held);
+            if (!struck) break;
+            if (at > 300u) at += 12u;
+        }
+        CHECK(failed > 5u);
     }
 }
 
@@ -1164,6 +1266,7 @@ int main() {
     faults();
     while_playing();
     headphones();
+    both_outputs();
     plug_detection();
     old_answers();
     records();
