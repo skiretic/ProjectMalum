@@ -150,7 +150,7 @@ uint64_t test_submit(const TestBuffer &, const TestBuffer *use, uint32_t count) 
         }
         auto *out = reinterpret_cast<uint32_t *>(use[0].at);
         std::memcpy(out, right.data(), words * 4);
-        if (w.bad_word && w.wrong()) out[12345] ^= 1u << 20;
+        if (w.bad_word && w.wrong()) out[12345 + w.submitted % 100] ^= 1u << 20;
     } else {
         for (uint32_t row = 0; row < kWidth; ++row)
             for (uint32_t col = 0; col < kHeight; ++col)

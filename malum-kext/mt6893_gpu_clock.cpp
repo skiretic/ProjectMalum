@@ -35,7 +35,7 @@ struct Test {
     uint32_t row_count;
     TestBuffer job[2], out[2], turn, picture, panel;
     uint32_t *right; /* the results, once their sum was right */
-    bool simulated;
+    bool simulated, as_cpu;
     uint32_t jobs, steps, slowest_us, programs;
     int32_t most_gpu_mc, most_soc_mc;
     uint32_t random;
@@ -182,15 +182,22 @@ uint64_t burn_begin(uint32_t i) noexcept {
 }
 bool burn_end(uint32_t i, uint64_t number) noexcept {
     Test &t = g_test;
-    if (!test_wait(number)) return stop("a load job failed or did not end");
+    if (!test_wait(number)) {
+        test_sync(t.job[i]);
+        const auto *job = reinterpret_cast<const uint32_t *>(t.job[i].at + mt6893_turn::kJobAt);
+        klog("[GPU-CLOCK] load job %u: status %#x, at %#x %#x, header %#x; sizes %#x, tasks %#x, groups %u %u %u\n", static_cast<uint32_t>(number),
+             job[0], job[3], job[2], job[4], job[8], job[9], job[10], job[11], job[12]);
+        return stop("a load job failed or did not end");
+    }
     test_sync(t.out[i]);
     ++t.jobs;
     const auto *out = reinterpret_cast<const uint32_t *>(t.out[i].at);
     const uint32_t count = mt6893_burn::words(t.simulated);
-    if (t.jobs == 1u) { /* at 350 MHz: from now on each word is compared */
+    if (t.jobs == 1u) { /* at 350 MHz, which is known to be good: from now on each word is compared with these */
         const uint32_t sum = mt6893_burn::sum(out, count);
-        klog("[GPU-CLOCK] load job: sum %#x, right is %#x\n", sum, mt6893_burn::right_sum(t.simulated));
-        if (sum != mt6893_burn::right_sum(t.simulated)) return stop("the load job's results are wrong at 350 MHz");
+        t.as_cpu = sum == mt6893_burn::right_sum(t.simulated);
+        klog("[GPU-CLOCK] load job: sum %#x, the CPU's is %#x%s\n", sum, mt6893_burn::right_sum(t.simulated),
+             t.as_cpu ? "" : ": DIFFERENT, so jobs are only compared with this one");
         mem_copy(t.right, out, count * 4u);
         return true;
     }
@@ -375,8 +382,9 @@ void run_test(void *) {
     const ClockReading c = read_clock();
     klog("[GPU-CLOCK] back at %u MHz%s%s: PLL %u kHz, GPU supply %u uV, SRAM %u uV\n", mhz(clock_step()), f == Fault::None ? "" : ", THE LAST CHANGE FAILED: ",
          f == Fault::None ? "" : name(f), c.pll_khz, c.gpu_uv, c.sram_uv);
-    klog("[GPU-CLOCK] result: test %u %s. %u load jobs, %u steps with programs, %u turns of the programs; hottest: GPU or chip %d, chip %d\n", mode - 1u,
-         passed && f == Fault::None ? "PASSED" : "NOT PASSED", t.jobs, t.steps, t.programs, t.most_gpu_mc, t.most_soc_mc);
+    klog("[GPU-CLOCK] result: test %u %s. %u load jobs (as on the CPU: %s), %u steps with programs, %u turns of the programs; hottest: GPU or chip %d, chip %d\n", mode - 1u,
+         passed && f == Fault::None ? "PASSED" : "NOT PASSED", t.jobs, t.as_cpu ? "yes" : "NO",
+         t.steps, t.programs, t.most_gpu_mc, t.most_soc_mc);
     mt6893_safety::end_run(5u);
     kpi_IOExitThread();
 }

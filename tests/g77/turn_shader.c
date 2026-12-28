@@ -48,7 +48,9 @@ static nir_shader *shader(bool half) {
 }
 
 enum { BURN_OUT, BURN_ROUNDS_AT, BURN_PARAMETERS };
-enum { BURN_ROUNDS = 400, BURN_GROUPS = 4096, BURN_FEW_GROUPS = 32 }; /* of 16 threads; the few are for the software GPU */
+/* Groups of 16 threads; the few layers are for the software GPU. A whole layer of X and Y is one task for the hardware: a layer of 4096
+ * groups, 65536 threads, ended at once with "data invalid" (status 0x58) on the device. The picture's layers have 334 x 4 groups. */
+enum { BURN_ROUNDS = 400, BURN_X = 32, BURN_Y = 4, BURN_LAYERS = 32, BURN_FEW_LAYERS = 2 };
 static uint32_t bits(float f) { uint32_t u; memcpy(&u, &f, 4); return u; }
 static uint32_t burn_thread(uint32_t id) {
     uint32_t u = id * 2654435761u + 1;
@@ -66,9 +68,9 @@ static uint32_t burn_thread(uint32_t id) {
     }
     return u;
 }
-static uint32_t burn_sum(uint32_t groups) {
+static uint32_t burn_sum(uint32_t layers) {
     uint32_t sum = 2166136261u;
-    for (uint32_t id = 0; id < groups * 16; id++) sum = (sum ^ burn_thread(id)) * 16777619u;
+    for (uint32_t id = 0; id < layers * BURN_X * BURN_Y * 16; id++) sum = (sum ^ burn_thread(id)) * 16777619u;
     return sum;
 }
 static nir_shader *burn(void) {
@@ -80,8 +82,10 @@ static nir_shader *burn(void) {
     const struct glsl_type *uint = glsl_uint_type(), *vec = glsl_vec4_type();
     nir_variable *vu = nir_local_variable_create(b.impl, uint, "u"), *vf = nir_local_variable_create(b.impl, vec, "f"),
                  *vi = nir_local_variable_create(b.impl, uint, "i");
-    nir_def *id = nir_iadd(&b, nir_imul_imm(&b, nir_channel(&b, nir_load_workgroup_id(&b), 0), 16),
-                           nir_channel(&b, nir_load_local_invocation_id(&b), 0));
+    nir_def *group = nir_load_workgroup_id(&b), *id = nir_channel(&b, group, 2);
+    id = nir_iadd(&b, nir_imul_imm(&b, id, BURN_Y), nir_channel(&b, group, 1));
+    id = nir_iadd(&b, nir_imul_imm(&b, id, BURN_X), nir_channel(&b, group, 0));
+    id = nir_iadd(&b, nir_imul_imm(&b, id, 16), nir_channel(&b, nir_load_local_invocation_id(&b), 0));
     nir_def *first = nir_imul_imm(&b, id, 4);
     nir_def *start = nir_iand_imm(&b, nir_vec4(&b, first, nir_iadd_imm(&b, first, 1), nir_iadd_imm(&b, first, 2), nir_iadd_imm(&b, first, 3)), 0xffff);
     nir_store_var(&b, vf, nir_fmul_imm(&b, nir_u2f32(&b, start), 0x1p-16), 15);
@@ -161,8 +165,9 @@ int main(int argc, char **argv) {
         blob_finish(&nir);
     }
     fprintf(f, "/* The burn program: %u threads for each group, and what all their results add up to (burn_sum() in turn_shader.c). */\n"
-               "inline constexpr uint32_t kBurnRounds = %u, kBurnGroups = %u, kBurnSum = %#xu, kBurnFewGroups = %u, kBurnFewSum = %#xu;\n\n",
-            16u, BURN_ROUNDS, BURN_GROUPS, burn_sum(BURN_GROUPS), BURN_FEW_GROUPS, burn_sum(BURN_FEW_GROUPS));
+               "inline constexpr uint32_t kBurnRounds = %u, kBurnX = %u, kBurnY = %u, kBurnLayers = %u, kBurnSum = %#xu, kBurnFewLayers = %u, "
+               "kBurnFewSum = %#xu;\n\n",
+            16u, BURN_ROUNDS, BURN_X, BURN_Y, BURN_LAYERS, burn_sum(BURN_LAYERS), BURN_FEW_LAYERS, burn_sum(BURN_FEW_LAYERS));
     fprintf(f, "} // namespace malum::mt6893_turn\n");
     return fclose(f) != 0;
 }
