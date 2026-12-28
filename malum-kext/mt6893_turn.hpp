@@ -20,44 +20,41 @@ struct Copy {
     bool half; /* RGBA half floats, else B, G, R, A bytes */
 };
 
-constexpr uint32_t descriptor_at(bool half) noexcept {
-    const Program &p = half ? kHalf : kBytes8;
-    return kProgramsAt + (half ? kEach : 0u) + ((p.code_bytes + 63u) & ~63u);
-}
-static_assert(descriptor_at(false) + 128u + kBytes8.nir_bytes <= kProgramsAt + kEach &&
-              descriptor_at(true) + 128u + kHalf.nir_bytes <= kBytes);
+/* code, descriptor, then what the software GPU of the tests runs */
+constexpr uint32_t descriptor_after(const Program &p) noexcept { return (p.code_bytes + 63u) & ~63u; }
+constexpr uint32_t program_bytes(const Program &p) noexcept { return descriptor_after(p) + 128u + ((p.nir_bytes + 3u) & ~3u); }
+constexpr uint32_t program_at(bool half) noexcept { return kProgramsAt + (half ? kEach : 0u); }
+static_assert(program_bytes(kBytes8) <= kEach && program_bytes(kHalf) <= kEach);
 
 inline void copy_words(uint8_t *to, const uint32_t *from, uint32_t bytes) noexcept {
     for (uint32_t i = 0u; i < bytes / 4u; ++i)
         reinterpret_cast<uint32_t *>(to)[i] = from[i];
 }
 
+inline void write_program(uint8_t *memory, uint32_t va, uint32_t code, const Program &p, uint32_t name) noexcept {
+    const uint32_t at = code + descriptor_after(p);
+    copy_words(memory + code, p.code, p.code_bytes);
+    const struct g77_program program{.binary = va + code, .stage = G77_STAGE_COMPUTE, .registers = p.registers, .preload = p.preload, .helper_threads = 0,
+                                     .full_warps = 0};
+    ::g77_program(reinterpret_cast<uint32_t *>(memory + at), &program);
+    /* struct mfv9_nir */
+    auto *nir = reinterpret_cast<uint32_t *>(memory + at + 64u);
+    nir[0] = 0x4E495239u;
+    nir[1] = p.nir_bytes;
+    nir[2] = name;
+    nir[3] = 0x6B657874u;
+    copy_words(memory + at + 128u, p.nir, (p.nir_bytes + 3u) & ~3u); /* the array has whole words */
+}
 /* Once, into zeroed memory. */
 inline void write_programs(uint8_t *memory, uint32_t va) noexcept {
-    for (uint32_t i = 0u; i < 2u; ++i) {
-        const bool half = i != 0u;
-        const Program &p = half ? kHalf : kBytes8;
-        const uint32_t code = kProgramsAt + (half ? kEach : 0u), at = descriptor_at(half);
-        copy_words(memory + code, p.code, p.code_bytes);
-        const struct g77_program program{.binary = va + code, .stage = G77_STAGE_COMPUTE, .registers = p.registers, .preload = p.preload, .helper_threads = 0,
-                                         .full_warps = 0};
-        ::g77_program(reinterpret_cast<uint32_t *>(memory + at), &program);
-        /* struct mfv9_nir */
-        auto *nir = reinterpret_cast<uint32_t *>(memory + at + 64u);
-        nir[0] = 0x4E495239u;
-        nir[1] = p.nir_bytes;
-        nir[2] = half ? 0x7475726Eu : 0x7475726Du; /* its name */
-        nir[3] = 0x6B657874u;
-        copy_words(memory + at + 128u, p.nir, (p.nir_bytes + 3u) & ~3u); /* the array has whole words */
-    }
+    write_program(memory, va, program_at(false), kBytes8, 0x7475726Du);
+    write_program(memory, va, program_at(true), kHalf, 0x7475726Eu);
 }
 
-/* Before each run. The CPU's writes must reach memory before the GPU gets the job. */
-inline void write_job(uint8_t *memory, uint32_t va, const Copy &c) noexcept {
-    const Program &p = c.half ? kHalf : kBytes8;
+/* A run of the program at `code`, with groups of 16 threads. */
+inline void write_run(uint8_t *memory, uint32_t va, const Program &p, uint32_t code, const uint32_t *parameters, const unsigned (&groups)[3]) noexcept {
     for (uint32_t i = 0u; i < kFauAt + 64u; i += 4u)
         *reinterpret_cast<uint32_t *>(memory + i) = 0u;
-    const uint32_t parameters[] = {c.source, c.source_pitch, c.panel, c.panel_pitch};
     auto *fau = reinterpret_cast<uint32_t *>(memory + kFauAt);
     for (uint32_t i = p.system_words; i < p.fau_words; ++i)
         fau[i] = i < p.system_words + p.parameters ? parameters[p.fau[i]] : p.fau[i];
@@ -65,12 +62,17 @@ inline void write_job(uint8_t *memory, uint32_t va, const Copy &c) noexcept {
     auto *job = reinterpret_cast<uint32_t *>(memory + kJobAt);
     g77_job_header(job, G77_JOB_COMPUTE, 1, 0, 0, 0, 0);
     const struct g77_shader_env env{.resources = (va + kTablesAt) | kTables,
-                             .shader = va + descriptor_at(c.half),
+                             .shader = va + code + descriptor_after(p),
                              .thread_storage = va + kStorageAt,
                              .fau = va + kFauAt,
                              .fau_count = (p.fau_words + 1u) / 2u,
                              .attribute_offset = 0};
-    g77_compute(job, kThreads, kGroups, 0, &env);
+    g77_compute(job, kThreads, groups, 0, &env);
+}
+/* Before each run. The CPU's writes must reach memory before the GPU gets the job. */
+inline void write_job(uint8_t *memory, uint32_t va, const Copy &c) noexcept {
+    const uint32_t parameters[] = {c.source, c.source_pitch, c.panel, c.panel_pitch};
+    write_run(memory, va, c.half ? kHalf : kBytes8, program_at(c.half), parameters, kGroups);
 }
 
 } // namespace malum::mt6893_turn

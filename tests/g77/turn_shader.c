@@ -3,7 +3,10 @@
  * it again and compares.
  *   turn_shader FILE
  * 16 threads do 4x4 pixels, and a task is a band of 16 rows of the picture: it reads and writes few cache lines at a time, and the cores
- * share the bands. Pixels past the edge repeat the last one. */
+ * share the bands. Pixels past the edge repeat the last one.
+ * A third program, "burn", is no part of the display: it is the load for the clock's test (malum-kext/mt6893_gpu_clock.cpp). One wrong bit
+ * in any of its rounds changes the thread's result, and the results are known: burn_thread() is the same on the CPU. */
+#include <math.h>
 #include "air2mali.h"
 #include "compiler/nir/nir.h"
 #include "compiler/nir/nir_builder.h"
@@ -44,6 +47,66 @@ static nir_shader *shader(bool half) {
     return b.shader;
 }
 
+enum { BURN_OUT, BURN_ROUNDS_AT, BURN_PARAMETERS };
+enum { BURN_ROUNDS = 400, BURN_GROUPS = 4096, BURN_FEW_GROUPS = 32 }; /* of 16 threads; the few are for the software GPU */
+static uint32_t bits(float f) { uint32_t u; memcpy(&u, &f, 4); return u; }
+static uint32_t burn_thread(uint32_t id) {
+    uint32_t u = id * 2654435761u + 1;
+    float f[4];
+    for (int k = 0; k < 4; k++) f[k] = (float)((id * 4 + k) & 0xffff) * 0x1p-16f;
+    for (int i = 0; i < BURN_ROUNDS; i++) {
+        for (int k = 0; k < 4; k++) {
+            f[k] = fmaf(f[k], 3.0f, 0.1f);
+            f[k] = f[k] - floorf(f[k]);
+        }
+        u = u * 1664525u + 1013904223u;
+        u ^= u >> 13;
+        u ^= bits(f[0]) + bits(f[1]);
+        u += bits(f[2]) ^ bits(f[3]);
+    }
+    return u;
+}
+static uint32_t burn_sum(uint32_t groups) {
+    uint32_t sum = 2166136261u;
+    for (uint32_t id = 0; id < groups * 16; id++) sum = (sum ^ burn_thread(id)) * 16777619u;
+    return sum;
+}
+static nir_shader *burn(void) {
+    nir_builder b = nir_builder_init_simple_shader(MESA_SHADER_COMPUTE, NULL, "burn");
+    b.shader->info.workgroup_size[0] = 16;
+    b.shader->info.workgroup_size[1] = b.shader->info.workgroup_size[2] = 1;
+    b.shader->info.num_ubos = 1;
+    b.fp_math_ctrl = nir_fp_no_fast_math; /* as the CPU does it */
+    const struct glsl_type *uint = glsl_uint_type(), *vec = glsl_vec4_type();
+    nir_variable *vu = nir_local_variable_create(b.impl, uint, "u"), *vf = nir_local_variable_create(b.impl, vec, "f"),
+                 *vi = nir_local_variable_create(b.impl, uint, "i");
+    nir_def *id = nir_iadd(&b, nir_imul_imm(&b, nir_channel(&b, nir_load_workgroup_id(&b), 0), 16),
+                           nir_channel(&b, nir_load_local_invocation_id(&b), 0));
+    nir_def *first = nir_imul_imm(&b, id, 4);
+    nir_def *start = nir_iand_imm(&b, nir_vec4(&b, first, nir_iadd_imm(&b, first, 1), nir_iadd_imm(&b, first, 2), nir_iadd_imm(&b, first, 3)), 0xffff);
+    nir_store_var(&b, vf, nir_fmul_imm(&b, nir_u2f32(&b, start), 0x1p-16), 15);
+    nir_store_var(&b, vu, nir_iadd_imm(&b, nir_imul(&b, id, nir_imm_int(&b, (int)2654435761u)), 1), 1);
+    nir_store_var(&b, vi, nir_imm_int(&b, 0), 1);
+    nir_push_loop(&b);
+    {
+        nir_def *i = nir_load_var(&b, vi);
+        nir_break_if(&b, nir_uge(&b, i, parameter(&b, BURN_ROUNDS_AT)));
+        nir_def *f = nir_ffma(&b, nir_load_var(&b, vf), nir_imm_vec4(&b, 3, 3, 3, 3), nir_imm_vec4(&b, 0.1f, 0.1f, 0.1f, 0.1f));
+        f = nir_fsub(&b, f, nir_ffloor(&b, f));
+        nir_store_var(&b, vf, f, 15);
+        nir_def *u = nir_iadd_imm(&b, nir_imul_imm(&b, nir_load_var(&b, vu), 1664525), 1013904223);
+        u = nir_ixor(&b, u, nir_ushr_imm(&b, u, 13));
+        u = nir_ixor(&b, u, nir_iadd(&b, nir_channel(&b, f, 0), nir_channel(&b, f, 1)));
+        u = nir_iadd(&b, u, nir_ixor(&b, nir_channel(&b, f, 2), nir_channel(&b, f, 3)));
+        nir_store_var(&b, vu, u, 1);
+        nir_store_var(&b, vi, nir_iadd_imm(&b, i, 1), 1);
+    }
+    nir_pop_loop(&b, NULL);
+    nir_store_global(&b, nir_load_var(&b, vu), nir_u2u64(&b, nir_iadd(&b, parameter(&b, BURN_OUT), first)), .align_mul = 4);
+    nir_lower_vars_to_ssa(b.shader);
+    return b.shader;
+}
+
 static void keep(void *blob, nir_shader *s) { nir_serialize(blob, s, true); }
 
 static void words(FILE *f, const char *name, const void *data, size_t bytes) {
@@ -66,17 +129,17 @@ int main(int argc, char **argv) {
                "    uint32_t registers, preload;\n"
                "    uint32_t system_words, parameters, fau_words; /* constants: the driver's words, all 0; which parameters; then the rest */\n"
                "    uint32_t fau[16];\n};\n\n");
-    for (int half = 0; half < 2; half++) {
+    for (int n = 0; n < 3; n++) {
         struct blob nir;
         blob_init(&nir);
         struct a2m_program p;
         char err[256] = "";
         const struct a2m_options o = {.push_buffers = 1, .final_nir = keep, .ctx = &nir};
-        if (!a2m_compile_ex(shader(half), NULL, &o, &p, err, sizeof(err)) || p.tls_size || p.wls_size || p.fau_words > 16) {
+        if (!a2m_compile_ex(n == 2 ? burn() : shader(n == 1), NULL, &o, &p, err, sizeof(err)) || p.tls_size || p.wls_size || p.fau_words > 16) {
             fprintf(stderr, "%s: tls %u, wls %u, fau %u\n", err, p.tls_size, p.wls_size, p.fau_words);
             return 1;
         }
-        const char *name = half ? "Half" : "Bytes8";
+        const char *name = (const char *[]){"Bytes8", "Half", "Burn"}[n];
         char id[32];
         uint32_t parameters = 0;
         for (uint32_t i = 0; i < p.fau_words; i++)
@@ -97,6 +160,9 @@ int main(int argc, char **argv) {
         a2m_program_finish(&p);
         blob_finish(&nir);
     }
+    fprintf(f, "/* The burn program: %u threads for each group, and what all their results add up to (burn_sum() in turn_shader.c). */\n"
+               "inline constexpr uint32_t kBurnRounds = %u, kBurnGroups = %u, kBurnSum = %#xu, kBurnFewGroups = %u, kBurnFewSum = %#xu;\n\n",
+            16u, BURN_ROUNDS, BURN_GROUPS, burn_sum(BURN_GROUPS), BURN_FEW_GROUPS, burn_sum(BURN_FEW_GROUPS));
     fprintf(f, "} // namespace malum::mt6893_turn\n");
     return fclose(f) != 0;
 }

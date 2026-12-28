@@ -298,6 +298,9 @@ class TestMt6893Kext(unittest.TestCase):
     def test_gpu_power(self) -> None:
         self.run_cpp("mt6893_gpu_power_test.cpp")
 
+    def test_gpu_clock_policy(self) -> None:
+        self.run_cpp("mt6893_gpu_clock_test.cpp")
+
     def test_gpu_checks_against_model(self) -> None:
         self.run_cpp("mt6893_gpu_checks_test.cpp")
 

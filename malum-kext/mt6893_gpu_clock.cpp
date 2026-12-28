@@ -1,0 +1,381 @@
+/* The clock of the Mali-G77, once the accelerator runs. mt6893_gpu.cpp leaves it at 350 MHz.
+ *
+ *   malum_gpu_clock=1   it follows the load, 350 to 836 MHz, and the heat (mt6893_gpu_clock_policy.hpp)
+ *   malum_gpu_clock=2   test: every step up and down again, with known answers at each
+ *   malum_gpu_clock=3   test: many changes while jobs run, then malum_gpu_clock_s seconds (180) of load at the last step
+ *
+ * The tests need an image without a display. Test programs of the image take turns with them: a program that opens the GPU for the
+ * first time waits for its turn, and a turn ends when "device-compositor" comes again after "device-kernels". The first thing that is
+ * not right ends a test: back to 350 MHz, and the device restarts. */
+
+#include "irq_kernel.hpp"
+#include "malum_platform.hpp"
+#include "mt6893_gpu_burn.hpp"
+#include "mt6893_gpu_clock.hpp"
+#include "mt6893_gpu_clock_policy.hpp"
+#include "mt6893_safety.hpp"
+
+namespace malum::mt6893_gpu {
+namespace {
+
+constexpr uint32_t kFollow = 1u, kStepTest = 2u, kChangeTest = 3u;
+constexpr uint32_t kIdlePeriods = 50u;  /* then the thread sleeps until a job comes */
+constexpr uint32_t kOldMs = 5000u;      /* a reading: the safety layer looks once a second, a busy bus may hold it up */
+constexpr uint32_t kWidth = 1334u, kHeight = 750u, kPitch = kWidth * 4u, kPanelPitch = 752u * 4u;
+
+struct Test {
+    TestBuffer job[2], out[2], turn, picture, panel;
+    uint32_t *right; /* the results, once their sum was right */
+    bool simulated;
+    uint32_t jobs, steps, slowest_us, programs;
+    int32_t most_gpu_mc, most_soc_mc;
+    uint32_t random;
+    const char *why;
+};
+
+uint32_t g_mode;    /* atomic, like the others that more than one thread sees */
+uint32_t g_asleep;  /* the governor waits for a job */
+DeviceInterrupt g_wake;
+uint32_t g_gate;    /* the programs may go on */
+uint32_t g_seen;    /* 1: the compositor's program came in this turn, 2: and the kernels' */
+uint32_t g_waiting; /* a program is at the gate */
+Test g_test;
+
+uint32_t load(const uint32_t &v) noexcept { return __atomic_load_n(&v, __ATOMIC_ACQUIRE); }
+void store(uint32_t &v, uint32_t to) noexcept { __atomic_store_n(&v, to, __ATOMIC_RELEASE); }
+
+uint32_t argument(const char *name, uint32_t fallback) noexcept {
+    int value = 0;
+    return kpi_PE_parse_boot_argn(name, &value, sizeof(value)) ? static_cast<uint32_t>(value) : fallback;
+}
+constexpr uint32_t mhz(uint32_t step) noexcept { return kSteps[step].khz / 1000u; }
+
+/* ---- following the load ---- */
+
+int32_t hottest(const mt6893_safety::Reading &r) noexcept {
+    int32_t mc = r.soc_mc;
+    for (const int32_t gpu : r.gpu_mc)
+        if (gpu > mc) mc = gpu;
+    return mc;
+}
+
+void follow(void *) {
+    Governor governor;
+    HeatLimit heat;
+    uint32_t limit = kTopStep, reading_at = ~0u, quiet = 0u, ms_at[kStepCount] = {}, changes = 0u;
+    bool working = false;
+    uint64_t seen = now_usec(), busy = busy_us(working), told = seen, looked = 0u;
+    const auto to = [&](uint32_t step) {
+        if (step == clock_step()) return true;
+        ++changes;
+        const Fault f = set_clock_step(step);
+        if (f == Fault::None) return true;
+        klog("[MT6893-GPU] clock: %u to %u MHz FAILED: %s. It stays as it is from now on\n", mhz(clock_step()), mhz(step), name(f));
+        return false;
+    };
+    while (!halting()) {
+        const uint32_t ticket = g_wake.ticket();
+        if (quiet >= kIdlePeriods) {
+            if (!to(0u)) return kpi_IOExitThread();
+            store(g_asleep, 1u);
+            __atomic_thread_fence(__ATOMIC_SEQ_CST);
+            if (busy_us(working) == busy && !working) (void)g_wake.sleep(ticket, 2000000u);
+            store(g_asleep, 0u);
+            quiet = 0u;
+            seen = now_usec();
+            busy = busy_us(working);
+        }
+        kpi_IOSleep(kPeriodMs);
+        const uint64_t now = now_usec(), work = busy_us(working), us = now - seen;
+        const uint32_t part = us ? static_cast<uint32_t>((work - busy) * 1000u / us) : 0u;
+        quiet = work == busy && !working ? quiet + 1u : 0u;
+        ms_at[clock_step()] += static_cast<uint32_t>(us / 1000u);
+        seen = now;
+        busy = work;
+        if (now - looked >= 250000u) {
+            looked = now;
+            const mt6893_safety::Reading r = mt6893_safety::last_reading();
+            const bool fresh = r.now_ms - r.at_ms < kOldMs;
+            if (r.at_ms != reading_at || !fresh) limit = heat.reading(fresh && r.soc_ok && r.exact, hottest(r));
+            reading_at = r.at_ms;
+        }
+        if (!to(governor.next(clock_step(), part, limit))) return kpi_IOExitThread();
+        if (now - told >= 60000000u) {
+            told = now;
+            klog("[MT6893-GPU] clock: %u changes; ms at 350 MHz %u, 390 %u, 451 %u, 492 %u, 553 %u, 614 %u, 675 %u, 715 %u, 755 %u, 795 %u, "
+                 "836 %u; limit %u MHz\n", changes, ms_at[0], ms_at[1], ms_at[2], ms_at[3], ms_at[4], ms_at[5], ms_at[6], ms_at[7], ms_at[8],
+                 ms_at[9], ms_at[10], mhz(limit));
+            mem_zero(ms_at, sizeof(ms_at));
+            changes = 0u;
+        }
+    }
+    kpi_IOExitThread();
+}
+
+/* ---- the tests ---- */
+
+bool stop(const char *why) noexcept {
+    if (!g_test.why) g_test.why = why;
+    return false;
+}
+
+/* Everything that ends a test and is no result of a job. */
+bool all_well() noexcept {
+    Test &t = g_test;
+    if (t.why) return false;
+    if (halting()) return stop("macOS is stopping");
+    if (!test_healthy()) return stop("a job has failed, or the GPU was reset");
+    const mt6893_safety::Reading r = mt6893_safety::last_reading();
+    if (t.simulated) return true;
+    if (hottest(r) > t.most_gpu_mc) t.most_gpu_mc = hottest(r);
+    if (r.soc_mc > t.most_soc_mc) t.most_soc_mc = r.soc_mc;
+    const TestReading now{r.now_ms - r.at_ms < kOldMs, r.soc_ok, r.exact, r.board_ok, r.battery_ok, r.soc_mc, {r.gpu_mc[0], r.gpu_mc[1]},
+                          r.board_mc, r.mv};
+    const char *why = test_limit(now);
+    return why ? stop(why) : true;
+}
+
+bool to_step(uint32_t step) noexcept {
+    const uint32_t from = clock_step();
+    const Fault f = set_clock_step(step);
+    if (f == Fault::None) return true;
+    klog("[GPU-CLOCK] %u to %u MHz FAILED: %s\n", mhz(from), mhz(step), name(f));
+    return stop("a change of the clock failed");
+}
+
+bool prepare() noexcept {
+    Test &t = g_test;
+    const uint32_t bytes = mt6893_burn::words(t.simulated) * 4u;
+    t.right = static_cast<uint32_t *>(kpi_IOMallocData(bytes));
+    if (!t.right || !test_buffer(mt6893_turn::kBytes, t.turn) || !test_buffer(uint64_t{kPitch} * kHeight, t.picture) ||
+        !test_buffer(uint64_t{kPanelPitch} * kWidth, t.panel))
+        return stop("no memory");
+    for (uint32_t i = 0u; i < 2u; ++i) {
+        if (!test_buffer(mt6893_burn::kBytes, t.job[i]) || !test_buffer(bytes, t.out[i])) return stop("no memory");
+    }
+    for (uint32_t i = 0u; i < kWidth * kHeight; ++i)
+        reinterpret_cast<uint32_t *>(t.picture.at)[i] = i * 2654435761u;
+    test_sync(t.picture);
+    mt6893_turn::write_programs(t.turn.at, t.turn.va);
+    return true;
+}
+
+/* The GPU writes the end of a job into its own memory, so it is written anew each time. */
+uint64_t burn_begin(uint32_t i) noexcept {
+    Test &t = g_test;
+    auto *out = reinterpret_cast<uint32_t *>(t.out[i].at);
+    for (uint32_t w = 0u; w < mt6893_burn::words(t.simulated); w += 16u)
+        out[w] = 0u;
+    mt6893_burn::write(t.job[i].at, t.job[i].va, t.out[i].va, t.simulated);
+    test_sync(t.job[i]);
+    test_sync(t.out[i]);
+    return test_submit(t.job[i], &t.out[i], 1u);
+}
+bool burn_end(uint32_t i, uint64_t number) noexcept {
+    Test &t = g_test;
+    if (!test_wait(number)) return stop("a load job failed or did not end");
+    test_sync(t.out[i]);
+    ++t.jobs;
+    const auto *out = reinterpret_cast<const uint32_t *>(t.out[i].at);
+    const uint32_t count = mt6893_burn::words(t.simulated);
+    if (t.jobs == 1u) { /* at 350 MHz: from now on each word is compared */
+        const uint32_t sum = mt6893_burn::sum(out, count);
+        klog("[GPU-CLOCK] load job: sum %#x, right is %#x\n", sum, mt6893_burn::right_sum(t.simulated));
+        if (sum != mt6893_burn::right_sum(t.simulated)) return stop("the load job's results are wrong at 350 MHz");
+        mem_copy(t.right, out, count * 4u);
+        return true;
+    }
+    uint32_t wrong = 0u, first = 0u;
+    for (uint32_t w = 0u; w < count; ++w)
+        if (out[w] != t.right[w] && !wrong++) first = w;
+    if (!wrong) return true;
+    klog("[GPU-CLOCK] WRONG RESULTS at %u MHz: %u of %u words, the first is %u: %#x instead of %#x\n", mhz(clock_step()), wrong, count, first,
+         out[first], t.right[first]);
+    return stop("wrong results");
+}
+
+/* Two jobs in the queue all the time. With `measured`, the real clock in the middle of it. */
+bool burn(uint32_t ms, uint32_t *measured, uint32_t &each_us) noexcept {
+    const uint64_t start = now_usec();
+    uint64_t number[2] = {burn_begin(0u), burn_begin(1u)};
+    if (measured) *measured = measure_khz(20000u);
+    uint32_t done = 0u;
+    bool good = true, last = false;
+    for (uint32_t i = 0u; good && !last; ++done) {
+        const uint32_t which = done & 1u;
+        good = burn_end(which, number[which]) && all_well();
+        last = now_usec() - start >= ms * 1000u;
+        if (good && !last) number[which] = burn_begin(which);
+        i = which;
+        if (last) { /* the other one is still under way */
+            good = burn_end(i ^ 1u, number[i ^ 1u]) && good;
+            ++done;
+        }
+    }
+    each_us = done ? static_cast<uint32_t>((now_usec() - start) / done) : 0u;
+    return good;
+}
+
+/* The display driver's own job, 4 MB in and 4 MB out. */
+bool turn_picture() noexcept {
+    Test &t = g_test;
+    kpi_bzero(t.panel.at, uint64_t{kPanelPitch} * kWidth);
+    mt6893_turn::write_job(t.turn.at, t.turn.va, {t.picture.va, kPitch, t.panel.va, kPanelPitch, false});
+    test_sync(t.turn);
+    test_sync(t.panel);
+    const TestBuffer use[] = {t.picture, t.panel};
+    if (!test_wait(test_submit(t.turn, use, 2u))) return stop("a turning job failed or did not end");
+    test_sync(t.panel);
+    uint32_t wrong = 0u;
+    for (uint32_t row = 0u; row < kWidth; ++row) {
+        const auto *line = reinterpret_cast<const uint32_t *>(t.panel.at + row * kPanelPitch);
+        for (uint32_t col = 0u; col < kHeight; ++col)
+            wrong += line[col] != (((kHeight - 1u - col) * kWidth + row) * 2654435761u | 0xFF000000u);
+    }
+    if (!wrong) return true;
+    klog("[GPU-CLOCK] WRONG PICTURE at %u MHz: %u pixels\n", mhz(clock_step()), wrong);
+    return stop("a wrong picture");
+}
+
+/* The image's programs draw and calculate, and compare that themselves. One that fails says so in the log, and none comes after it. */
+bool programs(uint32_t seconds) noexcept {
+    const auto wait = [&](auto until) {
+        for (uint32_t ms = 0u; !until(); ms += 100u) {
+            if (!all_well()) return false;
+            if (ms >= seconds * 1000u) return stop("the test programs do not go on: see [gclk] above");
+            kpi_IOSleep(100u);
+        }
+        return true;
+    };
+    if (!wait([] { return load(g_waiting) != 0u; })) return false;
+    store(g_seen, 0u);
+    store(g_gate, 1u);
+    if (!wait([] { return load(g_waiting) == 0u; })) return false;
+    if (!wait([] { return load(g_gate) == 0u && load(g_waiting) != 0u; })) return false;
+    ++g_test.programs;
+    return true;
+}
+
+bool look(const char *when, uint32_t khz, uint32_t each_us) noexcept {
+    const uint32_t step = clock_step();
+    const Fault f = check_clock();
+    const ClockReading c = read_clock();
+    const mt6893_safety::Reading r = mt6893_safety::last_reading();
+    klog("[GPU-CLOCK] %s: %u MHz: PLL %u kHz, measured %u kHz; GPU supply %u uV, SRAM %u uV, %s; job %u us; GPU %d %d, chip %d, board %d, "
+         "%d mV %d mA, fan %u\n",
+         when, mhz(step), c.pll_khz, khz, c.gpu_uv, c.sram_uv, f == Fault::None ? "right" : name(f), each_us, r.gpu_mc[0], r.gpu_mc[1], r.soc_mc,
+         r.board_mc, r.mv, r.ma, r.duty);
+    if (f != Fault::None) return stop("clock or supplies are not what was set");
+    const uint32_t want = kSteps[step].khz;
+    if (khz && (khz > want + want / 200u || khz < want - want / 50u)) return stop("the measured clock is not the one that was set");
+    if (!g_test.simulated && !khz) return stop("the GPU's cycle counter stands still");
+    return true;
+}
+
+bool test_steps() noexcept {
+    for (uint32_t n = 0u; n < 2u * kStepCount - 1u; ++n) {
+        const uint32_t step = n < kStepCount ? n : 2u * kTopStep - n;
+        klog("[GPU-CLOCK] step %u of %u: %u MHz, %u uV\n", n + 1u, 2u * kStepCount - 1u, mhz(step), kSteps[step].uv);
+        uint32_t khz = 0u, each_us = 0u;
+        if (!all_well() || !to_step(step) || !burn(2000u, &khz, each_us) || !look("under load", khz, each_us)) return false;
+        for (uint32_t i = 0u; i < 3u; ++i)
+            if (!turn_picture()) return false;
+        if (g_test.simulated && step % kTopStep) continue; /* the software GPU takes minutes */
+        if (!programs(g_test.simulated ? 1800u : 120u)) return false;
+        if (!all_well() || !look("after the programs", kSteps[step].khz, 0u)) return false;
+        ++g_test.steps;
+    }
+    return true;
+}
+
+bool test_changes(uint32_t seconds) noexcept {
+    Test &t = g_test;
+    uint32_t khz = 0u, each_us = 0u;
+    if (!burn(1000u, &khz, each_us) || !look("before", khz, each_us)) return false;
+    store(g_gate, 2u); /* the programs go on at the same time, all the time */
+    const uint64_t start = now_usec();
+    uint32_t changes = 0u, shown = 0u;
+    for (uint64_t now = start; now - start < 60000000u; now = now_usec()) {
+        const uint64_t first = burn_begin(0u), second = burn_begin(1u);
+        for (uint32_t i = 0u; i < 3u; ++i, ++changes) { /* while they run */
+            t.random = t.random * 1664525u + 1013904223u;
+            if (!to_step((t.random >> 16) % kStepCount)) return false;
+        }
+        if (!burn_end(0u, first) || !burn_end(1u, second) || !all_well()) return false;
+        if (now - start >= (shown + 1u) * uint64_t{10000000}) {
+            klog("[GPU-CLOCK] %u s: %u changes, %u load jobs right\n", ++shown * 10u, changes, t.jobs);
+            if (check_clock() != Fault::None) return stop("clock or supplies are not what was set");
+        }
+    }
+    klog("[GPU-CLOCK] changes: %u while jobs ran, all right\n", changes);
+    if (!to_step(kTopStep)) return false;
+    for (uint32_t s = 0u; s < seconds; s += 5u) {
+        if (!burn(5000u, &khz, each_us) || !look("long load", khz, each_us) || !turn_picture()) return false;
+    }
+    if (!to_step(0u) || !burn(1000u, &khz, each_us)) return false;
+    return look("after", khz, each_us);
+}
+
+void run_test(void *) {
+    Test &t = g_test;
+    const uint32_t mode = load(g_mode);
+    kpi_IOSleep(t.simulated ? 1000u : 12000u); /* some readings of the safety layer */
+    klog("[GPU-CLOCK] test %u starts: the chip may get %d C, the board %d\n", mode - 1u, kTestChipMc / 1000, kTestBoardMc / 1000);
+    const bool passed = all_well() && prepare() && (mode == kStepTest ? test_steps() : test_changes(argument("malum_gpu_clock_s", 180u)));
+    const uint32_t at = mhz(clock_step());
+    const Fault f = clock_step() ? set_clock_step(0u) : Fault::None;
+    if (!passed) klog("[GPU-CLOCK] STOPPED at %u MHz: %s\n", at, t.why ? t.why : "?");
+    const ClockReading c = read_clock();
+    klog("[GPU-CLOCK] back at %u MHz%s%s: PLL %u kHz, GPU supply %u uV, SRAM %u uV\n", mhz(clock_step()), f == Fault::None ? "" : ", NOT CHANGED: ",
+         f == Fault::None ? "" : name(f), c.pll_khz, c.gpu_uv, c.sram_uv);
+    klog("[GPU-CLOCK] result: test %u %s. %u load jobs, %u steps with programs, %u turns of the programs; hottest: GPU or chip %d, chip %d\n", mode - 1u,
+         passed && f == Fault::None ? "PASSED" : "NOT PASSED", t.jobs, t.steps, t.programs, t.most_gpu_mc, t.most_soc_mc);
+    mt6893_safety::end_run(5u);
+    kpi_IOExitThread();
+}
+
+bool begins_with(const char *text, const char *with) noexcept {
+    while (*with)
+        if (*text++ != *with++) return false;
+    return true;
+}
+
+} // namespace
+
+void client_opens(const char *program) noexcept {
+    if (load(g_mode) < kStepTest) return;
+    if (begins_with(program, "device-kernels")) return store(g_seen, load(g_seen) | 2u);
+    if (!begins_with(program, "device-composito")) return;
+    if (load(g_gate) == 1u && load(g_seen) == 3u) store(g_gate, 0u); /* this one begins the next turn */
+    if (load(g_gate) == 0u) {
+        store(g_waiting, 1u);
+        while (load(g_gate) == 0u && !halting())
+            kpi_IOSleep(20u);
+        store(g_waiting, 0u);
+    }
+    store(g_seen, load(g_seen) | 1u);
+}
+
+void clock_wake() noexcept {
+    if (load(g_mode) == kFollow && load(g_asleep)) g_wake.signal();
+}
+
+void start_clock(bool tests_only, bool simulated) noexcept {
+    const uint32_t mode = argument("malum_gpu_clock", 0u);
+    if (!mode || mode > kChangeTest) return;
+    if (mode != kFollow && !tests_only) {
+        klog("[MT6893-GPU] clock: malum_gpu_clock=%u is a test and needs an image without a display. It stays at 350 MHz\n", mode);
+        return;
+    }
+    g_test.simulated = simulated;
+    g_test.random = 0x6893u;
+    if (mode == kFollow && !g_wake.enable()) return;
+    store(g_mode, mode);
+    if (!kpi_IOCreateThread(mode == kFollow ? follow : run_test, nullptr)) {
+        klog("[MT6893-GPU] clock: no thread\n");
+        return store(g_mode, 0u);
+    }
+    if (mode == kFollow) klog("[MT6893-GPU] clock: follows the load, 350 to %u MHz\n", mhz(kTopStep));
+}
+
+} // namespace malum::mt6893_gpu

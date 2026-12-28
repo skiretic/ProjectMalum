@@ -24,6 +24,7 @@ struct Reading {
     bool stopping, soc_ok, board_ok, exact;
     int32_t soc_mc, board_mc, mv, ma;
     int32_t cpu_mc[8]; /* the big cores, then the little ones; kNoReading */
+    int32_t gpu_mc[2]; /* the Mali's two; kNoReading */
     uint32_t duty;
     uint32_t at_ms, now_ms; /* when, and what the same clock says now */
     bool fast = false;      /* read with the clocks up: every 100 ms, and the fan is at full speed */
@@ -36,6 +37,9 @@ Reading last_reading() noexcept;
 /* For a driver that raises the clocks of the cores. All of these neither lock nor wait.
  * clocks_up(true) asks for fast readings and the whole fan; the clocks may go up once Reading::fast says so. */
 void clocks_up(bool up) noexcept;
+
+/* A test has ended: the watchdog resets the device after about that time and its own 31 s, as at the run limit. Nothing without one. */
+void end_run(uint32_t seconds) noexcept;
 
 /* `check` is called at every look at the sensors, and false means that the clocks have been taken back: it ends clocks_up().
  * `to_start_rows` is called before every power off, halt and restart, maybe with interrupts off, and maybe

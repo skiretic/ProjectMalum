@@ -8,7 +8,7 @@
  *   malum_gpu=6  a page fault and what must still work after it, ten resets with a job after each, and a page fault that
  *                nobody answers, which a reset has to end
  *   malum_gpu=7  the accelerator for WindowServer (mt6893_gpu_client.cpp) in place of the CPU's (mt6893_accel.cpp),
- *                which is published instead if any step fails
+ *                which is published instead if any step fails. Then malum_gpu_clock counts (mt6893_gpu_clock.cpp)
  *
  * Each step includes the ones before it, and the first failure ends the run: the cores are switched off and the
  * interrupts masked. The GPU keeps its power, as under Linux. Needs the node of pack.py --gpu.
@@ -21,6 +21,7 @@
 #include "malum_platform.hpp"
 #include "mt6893_gpu_checks.hpp"
 #include "mt6893_gpu_client.hpp"
+#include "mt6893_gpu_clock.hpp"
 #include "mt6893_gpu_power.hpp"
 #include "mt6893_pmic.hpp"
 #include "mt6893_usb_proto.hpp"
@@ -170,6 +171,7 @@ struct Device {
     Checks<Env> checks{env, gpu};
     IOService *nubs[kInterrupts] = {};
     uint32_t counts[kInterrupts] = {}, idle[kInterrupts] = {};
+    uint32_t step = 0, changing = 0; /* of kSteps; atomic */
 };
 Device *g;
 bool g_halting = false;
@@ -356,6 +358,7 @@ void bring_up(void *argument) noexcept {
         if (passed == 6 && publish()) {
             g->env.log("result: step 7 of 7 PASSED, %s\n",
                        g_display ? "MalumG77Metal.bundle draws the desktop" : "ready for test programs");
+            start_clock(!g_display, g->io.simulated);
             return kpi_IOExitThread();
         }
         if (g_display) (void)mt6893_accel::register_service();
@@ -415,11 +418,65 @@ uint32_t clock_khz() noexcept {
     return pll_khz(device->soc.rd(Block::Apmixed, kPllRate));
 }
 
+bool halting() noexcept {
+    return __atomic_load_n(&g_halting, __ATOMIC_SEQ_CST);
+}
+uint32_t clock_step() noexcept {
+    return __atomic_load_n(&g->step, __ATOMIC_ACQUIRE);
+}
+/* As in ready(): quiesce() sees `changing`, or this sees that it began. */
+Fault set_clock_step(uint32_t step) noexcept {
+    Fault f = Fault::None;
+    __atomic_store_n(&g->changing, 1u, __ATOMIC_SEQ_CST);
+    __atomic_thread_fence(__ATOMIC_SEQ_CST);
+    if (!halting()) {
+        if (step >= kStepCount) f = Fault::Supplies;
+        else if (!g->io.simulated) f = Power<SocBus>(g->soc).to_step(clock_step(), step, [](auto change) { return g->env.locked(change); });
+        if (f == Fault::None) __atomic_store_n(&g->step, step, __ATOMIC_RELEASE);
+    }
+    __atomic_store_n(&g->changing, 0u, __ATOMIC_SEQ_CST);
+    return f;
+}
+Fault check_clock() noexcept {
+    return g->io.simulated ? Fault::None : Power<SocBus>(g->soc).check_step(clock_step());
+}
+ClockReading read_clock() noexcept {
+    if (g->io.simulated) return {};
+    const State s = Power<SocBus>(g->soc).read_state();
+    return {s.on_pll() ? pll_khz(s.pll_rate) : 26000u, s.pmic == Fault::None ? gpu_supply_uv(s.gpu_actual) : 0u,
+            s.pmic == Fault::None ? sram_supply_uv(s.sram_code) : 0u};
+}
+uint32_t measure_khz(uint32_t us) noexcept {
+    if (g->io.simulated) return 0u;
+    constexpr uint32_t kCommand = 0x30u, kStartCounting = 5u, kCycles = 0x90u; /* and its upper half */
+    struct Sample {
+        uint64_t cycles, at;
+    };
+    const auto look = [](bool start) {
+        return g->env.locked([=] {
+            if (start) g->io.write(kCommand, kStartCounting); /* a reset stops it */
+            uint32_t high = g->io.read(kCycles + 4u), low = g->io.read(kCycles);
+            if (const uint32_t again = g->io.read(kCycles + 4u); again != high) { /* the lower half has just wrapped */
+                high = again;
+                low = g->io.read(kCycles);
+            }
+            return Sample{uint64_t{high} << 32 | low, now_usec()};
+        });
+    };
+    (void)look(true);
+    const Sample first = look(false);
+    kpi_IOSleep(us / 1000u + 1u);
+    const Sample last = look(false);
+    return last.at > first.at ? static_cast<uint32_t>((last.cycles - first.cycles) * 1000u / (last.at - first.at)) : 0u;
+}
+
 /* For the halt: the GPU writes to memory by itself. */
 bool quiesce(uint32_t wait_ms) noexcept {
     __atomic_store_n(&g_halting, true, __ATOMIC_SEQ_CST);
     __atomic_thread_fence(__ATOMIC_SEQ_CST);
     if (!__atomic_load_n(&g, __ATOMIC_ACQUIRE) || !g->env.kernel.simple) return true;
+    for (uint32_t ms = 0u; ms < wait_ms && __atomic_load_n(&g->changing, __ATOMIC_SEQ_CST); ++ms)
+        kpi_IOSleep(1); /* the change ends by itself; whatever step it leaves is a right one */
     (void)drain_accelerator(wait_ms);
     return g->env.locked([] { return g->gpu.halt(); });
 }

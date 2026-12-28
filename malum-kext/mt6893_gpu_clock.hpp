@@ -1,0 +1,43 @@
+#pragma once
+/* The Mali-G77's clock: mt6893_gpu_clock.cpp decides, mt6893_gpu.cpp changes it. */
+#include <stdint.h>
+
+namespace malum::mt6893_gpu {
+
+enum class Fault : uint8_t; /* mt6893_gpu_power.hpp */
+
+/* ---- mt6893_gpu.cpp. One thread at a time, and it may sleep. ---- */
+/* To a step of kSteps. Where the GPU is stays known: after a failure clock_step() still gives the last step that was confirmed. */
+Fault set_clock_step(uint32_t step) noexcept;
+uint32_t clock_step() noexcept;
+Fault check_clock() noexcept; /* reads only */
+/* What the registers say now; all 0 for a simulated GPU. */
+struct ClockReading {
+    uint32_t pll_khz, gpu_uv, sram_uv;
+};
+ClockReading read_clock() noexcept;
+/* The GPU's own cycles against the system timer. Counts only while a job runs. 0: simulated. */
+uint32_t measure_khz(uint32_t us) noexcept;
+bool halting() noexcept;
+
+/* ---- mt6893_gpu_client.cpp ---- */
+uint64_t busy_us(bool &working) noexcept; /* how long the GPU has worked since the start, and does it now? */
+struct TestBuffer {
+    uint32_t handle, va;
+    uint8_t *at;
+};
+bool test_buffer(uint64_t bytes, TestBuffer &out) noexcept;
+void test_sync(const TestBuffer &buffer) noexcept;
+uint64_t test_submit(const TestBuffer &job, const TestBuffer *use, uint32_t count) noexcept; /* 0: refused */
+bool test_wait(uint64_t number) noexcept; /* false: failed, or not done in time */
+bool test_healthy() noexcept; /* no job has failed and the GPU was never reset */
+
+/* ---- mt6893_gpu_clock.cpp ---- */
+/* After the accelerator was published: what the boot argument malum_gpu_clock asks for. */
+void start_clock(bool tests_only, bool simulated) noexcept;
+/* A program opens a client; in a test it may have to wait for its turn. */
+void client_opens(const char *program) noexcept;
+/* A job was handed over. From any thread. */
+void clock_wake() noexcept;
+
+} // namespace malum::mt6893_gpu
