@@ -52,6 +52,9 @@ extern void free(void *p);
 extern void *realloc(void *p, size_t n);
 extern void *memcpy(void *dst, const void *src, size_t n);
 extern void *memset(void *dst, int c, size_t n);
+/* Built with -fno-builtin, copies of a few bytes would be calls, for every attribute of every vertex. */
+#define memcpy(...) __builtin_memcpy(__VA_ARGS__)
+#define memset(...) __builtin_memset(__VA_ARGS__)
 extern int memcmp(const void *a, const void *b, size_t n);
 extern int printf(const char *fmt, ...);
 
