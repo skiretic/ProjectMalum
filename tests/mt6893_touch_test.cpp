@@ -218,6 +218,58 @@ static void test_gestures() {
     }
 }
 
+/* The clicks when a finger taps at `first`, is up for `gap_ms`, and lands at `second` for `ms`, moving `step` pixels every
+ * 8 ms. */
+static std::vector<TouchReport> clicks(Vector first, Vector second, uint32_t gap_ms, uint32_t ms = 64u,
+                                       int step = 0) {
+    Finger f(1u, true);
+    Seen s;
+    std::vector<TouchReport> out;
+    for (uint32_t now = 0u; now < 64u + gap_ms + ms + 200u; now += 8u) {
+        const uint32_t later = now - 64u - gap_ms;
+        const Touch t = now < 64u ? Touch{true, 1u, first}
+                        : later < ms
+                            ? Touch{true, 1u, {second.x, second.y + step * static_cast<int>(later / 8u)}}
+                            : Touch{};
+        const uint32_t before = s.presses;
+        const TouchReport r = f.update(now, t);
+        add(s, r);
+        if (s.presses != before) out.push_back(r);
+    }
+    CHECK(!f.busy() && s.presses == s.releases);
+    return out;
+}
+static void test_double_taps() {
+    const auto pressed = [](Vector at) { return touch_report(kInRange | kPressed, at, 1u); };
+    /* Pairs of taps by the user that macOS took for single ones: up to 44 pixels apart. */
+    for (const Vector d : {Vector{5, 0}, Vector{-26, 13}, Vector{-36, -25}, Vector{36, 15}}) {
+        const auto c = clicks({300, 400}, {300 + d.x, 400 + d.y}, 104u);
+        CHECK(c.size() == 2u && c[0] == pressed({300, 400}) && c[1] == c[0]);
+    }
+    const Vector near = {320, 410};
+    auto c = clicks({300, 400}, {400, 400}, 104u); /* another place */
+    CHECK(c.size() == 2u && c[1] == pressed({400, 400}));
+    c = clicks({300, 400}, near, 600u); /* later */
+    CHECK(c.size() == 2u && c[1] == pressed(near));
+    for (const uint32_t ms : {32u, 304u}) { /* a flick and a drag begin where the finger landed */
+        c = clicks({300, 400}, near, 104u, ms, 12);
+        CHECK(c.size() == 2u && c[1] == pressed(near));
+    }
+    CHECK(clicks({300, 400}, near, 104u, 800u).size() == 1u); /* resting it is no second click */
+    {                                                         /* a third tap belongs to the first place too */
+        Finger f(1u, true);
+        Seen s;
+        for (uint32_t now = 0u; now < 700u; now += 8u) {
+            const uint32_t tap = now / 200u;
+            const TouchReport r =
+                f.update(now, {tap < 3u && now % 200u < 64u, 1u, {300 + 25 * static_cast<int>(tap), 400}});
+            add(s, r);
+            if ((r.bits & kPressed) != 0u) CHECK(r == pressed({300, 400}));
+        }
+        CHECK(s.presses == 3u);
+    }
+}
+
 /* A finger that may be the first of several does not press at once, but its way is never lost. */
 static void test_patience() {
     for (const uint32_t steps : {4u, 5u, 30u}) { /* a flick that ends before kLandMs, and two that do not */
@@ -291,6 +343,7 @@ int main() {
     test_commands();
     test_places();
     test_gestures();
+    test_double_taps();
     test_volume();
     CHECK(report_bits(kDigitizerDescriptor) == 8u * sizeof(TouchReport));
     CHECK(report_bits(kTabletDescriptor) == 8u * sizeof(TouchReport));
