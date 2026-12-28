@@ -7,7 +7,8 @@
 #include "mt6893_safety_driver.cpp"
 #undef main
 
-static void (*g_in_clip)(); /* runs while a clip is under way */
+static void (*g_in_clip)();      /* runs while a clip is under way */
+static void (*g_during_start)(); /* runs when the slider is set */
 #undef cpu_cache_clean_inv
 #define cpu_cache_clean_inv(va, len) ((void)(va), (void)(len), g_in_clip ? g_in_clip() : (void)0)
 #include "../malum-kext/mt6893_audio.cpp"
@@ -94,6 +95,7 @@ OSObject *kpi_OSNumber_withNumber(uint64_t value, uint32_t) {
     return sim::object<OSObject>(5);
 }
 IOReturn kpi_IOAudioControl_hardwareValueChanged(IOAudioControl *, OSObject *value) {
+    if (g_during_start) g_during_start();
     if (!sim::g_slider_is_stuck) std::memcpy(&sim::g_shown, value, sizeof(sim::g_shown));
     return 0;
 }
@@ -373,6 +375,100 @@ void clip_held_up() {
     }
 }
 
+/* 5: out and in again before the speakers have gone on, with the slider moved in between, and then one step quieter. Also after so many
+ * changes that the speakers stay off, and when one answer of the jack is lost, which must not make a gap. */
+void out_and_in_again() {
+    for (const bool unsteady : {false, true})
+        for (const int out : {3, 10, 20, 30, 45}) {
+            Player p(kLoudArgs);
+            p.start();
+            p.run(300);
+            for (int i = 0; unsteady && i < 9; ++i) {
+                p.plug(true);
+                p.run(40);
+                p.plug(false);
+                p.run(120);
+            }
+            if (!unsteady) CHECK(sim::slide(100));
+            p.plug(true);
+            p.run(300);
+            p.forget();
+            p.plug(false);
+            p.run(unsteady ? 150 : 2); /* the speakers stay off, or the first looks */
+            CHECK(hw::headphones());
+            for (int i = 0; i < out; ++i) {
+                (void)sim::slide(std::min(176, 120 + 4 * i));
+                p.run(1);
+            }
+            CHECK(hw::headphones());
+            p.plug(true);
+            for (int i = 0; i < 200; ++i) {
+                p.run(1);
+                if (i > 0 && i < 20) (void)sim::slide(sim::g_shown - 6); /* a held key, quieter */
+            }
+            CHECK(p.most[1] <= kQuiet + 0.6);
+            p.stop();
+        }
+    Player p(kLoudArgs);
+    p.plug(true);
+    p.start();
+    p.run(300);
+    CHECK(sim::slide(80));
+    p.run(20);
+    model::g_pmic_dead = true;
+    p.run(1);
+    model::g_pmic_dead = false;
+    for (int i = 0; i < 100; ++i) {
+        p.run(1);
+        CHECK(p.now() > -38.5); /* no gap */
+    }
+    CHECK(sim::g_shown == 80);
+    p.stop();
+}
+
+/* 6: a clip from before a stop is held up on another core, and does its last part (samples, gain, its number) in the middle of the next
+ * start, after the ring was silenced. One thread cannot run that, so its writes are made here. */
+template <class E> void clip_begins(E &e) {
+    if constexpr (requires { e.clips_begun; }) ++e.clips_begun;
+}
+template <class E> void clip_ends(E &e, uint32_t turn, uint32_t gain) {
+    e.gain = gain;
+    if constexpr (requires { e.clipped; }) e.clipped = turn;
+    if constexpr (requires { e.clips_ended; }) ++e.clips_ended;
+}
+template <class E> uint32_t turn_of(E &e) {
+    if constexpr (requires { e.turn; }) return e.turn;
+    return 0u;
+}
+uint32_t g_old_turn, g_old_gain;
+void clip_across_a_start() {
+    Player p(kLoudArgs);
+    p.start();
+    p.run(300);
+    CHECK(sim::slide(176));
+    p.run(100);
+    g_player = &p;
+    static std::vector<int32_t> held;
+    held.assign(p.e->ring, p.e->ring + 2u * kRingFrames);
+    g_old_turn = turn_of(*p.e);
+    g_old_gain = p.e->gain;
+    CHECK(g_old_gain > 20000u);
+    clip_begins(*p.e);
+    p.stop();
+    p.plug(true);
+    g_during_start = [] {
+        g_during_start = nullptr;
+        std::copy(held.begin(), held.end(), g_player->e->ring);
+        clip_ends(*g_player->e, g_old_turn, g_old_gain);
+    };
+    p.start();
+    CHECK(g_during_start == nullptr);
+    p.look();
+    p.run(300);
+    NEAR(p.most[1], kQuiet);
+    p.stop();
+}
+
 /* Both keep their own level, the user can change both, and a start is not cut off. */
 void own_levels() {
     Player p(kLoudArgs);
@@ -445,7 +541,9 @@ int main(int count, char **names) {
     if (only.empty() || only == "2") slider_during_the_plug();
     if (only.empty() || only == "3") stall_during_the_plug();
     if (only.empty() || only == "4") clip_held_up();
-    if (only.empty() || only == "5") own_levels();
+    if (only.empty() || only == "5") out_and_in_again();
+    if (only.empty() || only == "6") clip_across_a_start();
+    if (only.empty() || only == "7") own_levels();
     if (g_failures == 0) std::puts("mt6893 audio driver: ok");
     return g_failures != 0;
 }

@@ -83,8 +83,10 @@ struct engine {
     IOAudioControl *control = nullptr; /* retained by the engine */
     Volumes volumes{};                 /* work loop only; not with malum_audio_jack=3 */
     /* Counts the changes of the output. A clip that sees a new number starts from silence, and nothing is heard before one has. */
-    uint32_t turn = 0u, clipped = 0u; /* atomic */
-    uint32_t gain = 0u;               /* where the ramp is */
+    uint32_t turn = 0u, clipped = 0u;            /* atomic */
+    uint32_t clips_begun = 0u, clips_ended = 0u; /* atomic */
+    bool plugged = false;                        /* at the last tick. Work loop only, as volumes */
+    uint32_t gain = 0u;                          /* where the ramp is */
     uint64_t rng = 0u;
     HighPass filter[2] = {};
     AverageLimit average{};
@@ -199,14 +201,12 @@ void publish(engine &e) noexcept {
     }
 }
 
-/* On the work loop, at every start and when the sound goes to the other output: its volume, and the slider with it. */
-void use_output(engine &e, bool headphones) noexcept {
-    if (e.input || g_headphones) return;
+/* On the work loop. The control shows the position of the output in use, and only a louder one than that is a wish to hear it louder. */
+void show_volume(engine &e, bool headphones) noexcept {
     e.volumes.use(headphones);
     const uint32_t value = e.volumes.position(),
                    muted = __atomic_load_n(&e.volume, __ATOMIC_RELAXED) & kMutedBit;
-    __atomic_store_n(&e.volume, e.volumes.gain() | muted, __ATOMIC_RELEASE);
-    __atomic_store_n(&e.turn, e.turn + 1u, __ATOMIC_RELEASE); /* after the volume */
+    __atomic_store_n(&e.volume, e.volumes.gain() | muted, __ATOMIC_SEQ_CST);
     bool shown = false;
     if (OSObject *number = e.control ? kpi_OSNumber_withNumber(value, 32u) : nullptr) {
         (void)kpi_IOAudioControl_hardwareValueChanged(e.control, number); /* does not call volume_changed() */
@@ -217,13 +217,28 @@ void use_output(engine &e, bool headphones) noexcept {
     klog("[MT6893-AUDIO] volume %u of %u for the %s%s\n", value, range().steps,
          headphones ? "headphones" : "speakers", shown ? "" : ", but the slider does not show it");
 }
+bool plugged_now() noexcept {
+    return !g_real || hw::plug() == jack::State::Plugged;
+}
+/* At every start and when the sound goes to the other output. */
+void use_output(engine &e, bool headphones) noexcept {
+    if (e.input || g_headphones) return;
+    show_volume(e, headphones);
+    e.plugged = headphones && plugged_now();
+    __atomic_store_n(&e.turn, e.turn + 1u, __ATOMIC_SEQ_CST); /* after the volume */
+}
 void watch_output(engine &e, bool headphones, bool sounds) noexcept {
     if (e.input || g_headphones) return;
     if (headphones != e.volumes.headphones()) return use_output(e, headphones);
+    /* Out and in again, too quickly for the speakers, or a moment in which the jack was not clear: the slider may have been moved for
+     * them. The sound goes on. */
+    const bool before = e.plugged;
+    e.plugged = headphones && plugged_now();
+    if (e.plugged && !before) show_volume(e, true);
     if (__atomic_load_n(&e.clipped, __ATOMIC_ACQUIRE) !=
         e.turn) { /* the ring may still hold the other one's sound */
         if (g_real) hw::stay_quiet();
-    } else if (sounds) {
+    } else if (sounds && (!headphones || e.plugged)) {
         e.volumes.sounds();
     }
 }
@@ -359,6 +374,9 @@ IOReturn engine_start(void *self) noexcept {
     if (!e) return kIOReturnError;
     if (e->active) return kIOReturnBusy;
     if (const IOReturn rc = need_timer(*e); rc != kIOReturnSuccess) return rc;
+    /* A clip from before the last stop may still be held up on another core, and write its samples after this. */
+    const uint32_t ended = __atomic_load_n(&e->clips_ended, __ATOMIC_SEQ_CST);
+    const uint32_t begun = __atomic_load_n(&e->clips_begun, __ATOMIC_SEQ_CST);
     silence(*e, 0u, kRingFrames);
     e->gain = 0u; /* every start fades in */
     for (HighPass &f : e->filter)
@@ -372,8 +390,11 @@ IOReturn engine_start(void *self) noexcept {
         __atomic_store_n(&e->real, runs, __ATOMIC_RELEASE);
     }
     if (e->real || !g_real) use_output(*e, g_real && hw::headphones());
-    __atomic_store_n(&e->clipped, e->turn,
-                     __ATOMIC_RELEASE); /* the ring is silent, and so is the start of the ramp */
+    if (ended == begun && __atomic_load_n(&e->clips_begun, __ATOMIC_SEQ_CST) == begun)
+        __atomic_store_n(&e->clipped, e->turn,
+                         __ATOMIC_RELEASE); /* the ring is silent, and so is the start of the ramp */
+    else if (g_real && !e->input)
+        hw::stay_quiet(); /* until a clip with the new number has come */
     e->simulated = 0u;
     __atomic_store_n(&e->loops, 0u, __ATOMIC_RELEASE);
     if (e->input && !g_real) simulate_input(*e, 0u);
@@ -450,7 +471,8 @@ IOReturn engine_clip(void *self, const void *mix, void *ring, uint32_t first, ui
     engine *e = engine_for(self);
     if (!e || e->input) return kIOReturnError;
     if (!valid(*e, mix, ring, first, frames, format, stream) || ring != e->ring) return kIOReturnBadArgument;
-    const uint32_t turn = __atomic_load_n(&e->turn, __ATOMIC_ACQUIRE); /* before the volume */
+    __atomic_fetch_add(&e->clips_begun, 1u, __ATOMIC_SEQ_CST);
+    const uint32_t turn = __atomic_load_n(&e->turn, __ATOMIC_SEQ_CST); /* before the volume */
     if (turn != __atomic_load_n(&e->clipped, __ATOMIC_RELAXED)) e->gain = 0u;
     const uint32_t volume = __atomic_load_n(&e->volume, __ATOMIC_ACQUIRE);
     const bool all =
@@ -481,6 +503,7 @@ IOReturn engine_clip(void *self, const void *mix, void *ring, uint32_t first, ui
     if (!g_headphones) e->average.add(squares, frames * e->channels, frames, g_cap);
     e->gain = to;
     __atomic_store_n(&e->clipped, turn, __ATOMIC_RELEASE); /* its samples are in the ring */
+    __atomic_fetch_add(&e->clips_ended, 1u, __ATOMIC_SEQ_CST);
     count(*e, frames, peak);
     return kIOReturnSuccess;
 }

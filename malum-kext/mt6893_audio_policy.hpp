@@ -88,7 +88,7 @@ class Volumes {
             first_[i] = place_of(i != 0u, loud).first;
         }
     }
-    /* At every start and every change of the output. The control must then show position(). */
+    /* At every start and every change of the output, and when the jack is clear again without one. The control must then show position(). */
     void use(bool headphones) noexcept {
         output_ = headphones ? 1u : 0u;
         heard_ = 0u;
@@ -107,6 +107,7 @@ class Volumes {
             if (g > first_[0] && !speakers_heard_ && g > gain_of(position_[0])) return false;
             position_[0] = value; /* louder is for the speakers alone, quieter for both */
             if (!sure && value < position_[1]) position_[1] = value;
+            if (output_ != 0u) shown_ = value == position_[1]; /* the slider may show the speakers' now */
             return true;
         }
         if (value > position_[1] && (!shown_ || (heard_ < kHeardTicks && g > first_[1]))) return false;
