@@ -1,5 +1,6 @@
 #include "nir_exec.h"
 
+#include <pthread.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -400,12 +401,15 @@ static void intrinsic(struct run *r, nir_intrinsic_instr *in, uint32_t mask) {
         break;
     case nir_intrinsic_global_atomic: case nir_intrinsic_global_atomic_swap:
     case nir_intrinsic_shared_atomic: case nir_intrinsic_shared_atomic_swap:
+    {
+        static pthread_mutex_t one = PTHREAD_MUTEX_INITIALIZER; /* groups run on several threads */
+        pthread_mutex_lock(&one);
         FOR_LANES(effects) {
             const bool shared = in->intrinsic == nir_intrinsic_shared_atomic || in->intrinsic == nir_intrinsic_shared_atomic_swap;
             const uint64_t a = shared ? e->shared + nir_intrinsic_base(in) + u32(r, in->src[0], 0, l) : val(r, in->src[0].ssa, 0, l)->u64;
             uint32_t old;
-            if (in->def.bit_size != 32) return fail(r, "size of", "atomic");
-            if (!e->load(e->ctx, a, &old, 4)) return fail(r, "page fault,", "atomic");
+            if (in->def.bit_size != 32) { fail(r, "size of", "atomic"); break; }
+            if (!e->load(e->ctx, a, &old, 4)) { fail(r, "page fault,", "atomic"); break; }
             const uint32_t x = u32(r, in->src[1], 0, l);
             uint32_t v;
             switch (nir_intrinsic_atomic_op(in)) {
@@ -420,12 +424,14 @@ static void intrinsic(struct run *r, nir_intrinsic_instr *in, uint32_t mask) {
             case nir_atomic_op_xchg: v = x; break;
             case nir_atomic_op_fadd: { float p, q; memcpy(&p, &old, 4), memcpy(&q, &x, 4); p += q; memcpy(&v, &p, 4); break; }
             case nir_atomic_op_cmpxchg: v = old == x ? u32(r, in->src[2], 0, l) : old; break;
-            default: return fail(r, "unknown", "atomic");
+            default: v = old; fail(r, "unknown", "atomic");
             }
-            if (!e->store(e->ctx, a, &v, 4)) return fail(r, "page fault,", "atomic");
+            if (!e->store(e->ctx, a, &v, 4)) { fail(r, "page fault,", "atomic"); break; }
             put(r, &in->def, l, &old);
         }
+        pthread_mutex_unlock(&one);
         break;
+    }
     default:
         fail(r, "unknown intrinsic", nir_intrinsic_infos[in->intrinsic].name);
     }
