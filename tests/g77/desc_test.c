@@ -35,12 +35,14 @@ static void fields(void) {
       g77_cache_flush(j, 1); same("cache flush job", j, ref, 128); }
     const struct g77_shader_env env = {.resources = 0x1000040 | 6, .shader = 0x2000080, .thread_storage = 0x30000c0,
                                        .fau = 0x4000100, .fau_count = 24, .attribute_offset = 3};
-    { NEW(j, 32);
+    for (int v = 0; v < 3; v++) { NEW(j, 32); /* a task is a layer, some rows, or some groups */
+      const unsigned *n = (const unsigned[3][3]){{10, 5, 3}, {100, 50, 3}, {4096, 1, 1}}[v];
       pan_section_pack(ref, COMPUTE_JOB, PAYLOAD, c) {
-        c.workgroup_size_x = 8; c.workgroup_size_y = 4; c.workgroup_size_z = 2; c.workgroup_count_x = 100;
-        c.workgroup_count_y = 50; c.workgroup_count_z = 3; c.allow_merging_workgroups = true;
-        c.task_axis = MALI_TASK_AXIS_Z; env_fill(&c.compute, &env); }
-      g77_compute(j, (unsigned[]){8, 4, 2}, (unsigned[]){100, 50, 3}, 1, &env); same("compute job", j, ref, 128); }
+        c.workgroup_size_x = 8; c.workgroup_size_y = 4; c.workgroup_size_z = 2; c.workgroup_count_x = n[0];
+        c.workgroup_count_y = n[1]; c.workgroup_count_z = n[2]; c.allow_merging_workgroups = true;
+        c.task_axis = v == 0 ? MALI_TASK_AXIS_Z : v == 1 ? MALI_TASK_AXIS_Y : MALI_TASK_AXIS_X;
+        c.task_increment = v == 0 ? 1 : v == 1 ? 3 : 334; env_fill(&c.compute, &env); }
+      g77_compute(j, (unsigned[]){8, 4, 2}, n, 1, &env); same("compute job", j, ref, 128); }
     { NEW(j, 32);
       pan_section_pack(ref, FRAGMENT_JOB, PAYLOAD, c) { c.bound_min_x = 2; c.bound_min_y = 3; c.bound_max_x = 46; c.bound_max_y = 83; c.framebuffer = 0x5000041;
         c.has_tile_enable_map = true; c.tile_enable_map = 0x6000040; c.tile_enable_map_row_stride = 8; }

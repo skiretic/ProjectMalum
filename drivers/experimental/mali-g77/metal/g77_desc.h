@@ -100,8 +100,14 @@ static inline void g77_compute(g77_u32 *job, const unsigned size[3], const unsig
         g77_bits(job, 10 + i, 0, 32, count[i]);
     }
     g77_bits(job, 8, 31, 1, merge != 0);
-    g77_bits(job, 9, 0, 14, 1); /* task increment */
-    g77_bits(job, 9, 14, 2, 2); /* along Z */
+    /* What one core takes at a time is a task: a layer of the grid. With 65536 threads in one the chip gave up
+     * (DATA_INVALID_FAULT), with 21376 it did not. A larger layer is cut into rows, a larger row into groups. */
+    enum { MOST = 21376 };
+    const g77_u64 group = (g77_u64)size[0] * size[1] * size[2], row = group * count[0];
+    const unsigned axis = row * count[1] <= MOST ? 2 : row <= MOST ? 1 : 0;
+    const g77_u64 fit = axis == 2 ? 1 : MOST / (axis ? row : group);
+    g77_bits(job, 9, 0, 14, fit ? (unsigned)(fit < 16383 ? fit : 16383) : 1);
+    g77_bits(job, 9, 14, 2, axis);
     g77_shader_env(job + 16, env);
 }
 
