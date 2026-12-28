@@ -492,9 +492,10 @@ uint64_t mf_iokit_submit_cl_async(struct mf_iokit *k, const struct mf_submit_cl 
         for (uint32_t i = 0; i < s->bo_handle_count; i++) {
             const uint64_t bit = 1ull << i;
             if (s->bo_filled[i] && !(s->bo_nosync_mask & bit)) mf_iokit_clean_lines(s->bo_filled[i], s->bo_used[i]);
-            r2.bo_handles[i] = s->bo_handles[i] | (s->bo_filled[i] || s->bo_nosync_mask & bit ? MALUM_JOB_CLEAN
-                                                   : s->bo_reads_mask & bit                 ? MALUM_JOB_READS
-                                                                                             : 0);
+            /* both can be true: the kernel counts who writes into a picture that is on the panel */
+            r2.bo_handles[i] = s->bo_handles[i] |
+                               (s->bo_filled[i] || s->bo_nosync_mask & bit ? MALUM_JOB_CLEAN : 0) |
+                               (s->bo_reads_mask & bit ? MALUM_JOB_READS : 0);
         }
     } else if (s->prefer_userspace_sync) {
         /* Pre-sync only the non-nosync BOs (skipping pre-synced large textures like big_cache);

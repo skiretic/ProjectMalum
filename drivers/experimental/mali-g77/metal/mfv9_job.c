@@ -836,6 +836,20 @@ static bool preload_depth(struct mf_job *job, bool load_z, bool load_s, uint32_t
     return true;
 }
 
+/* does the job draw into this memory? What shaders store by themselves is not seen here: this is for counting only. */
+static bool is_target(const struct mf_job *job, const struct mf_bo *bo) {
+    const struct mf_bo *all[2 * MF_MAX_RTS + 5] = {job->tile_alloc, job->has_store_to ? job->store_to.bo : NULL};
+    uint32_t n = 2;
+    for (uint32_t i = 0; i < mfv9_targets(job); i++) {
+        all[n++] = mfv9_target(job, i)->bo;
+        if (job->general) all[n++] = job->rt[i].resolve.bo;
+    }
+    for (uint32_t i = 0; job->has_zs && i < 2; i++)
+        all[n++] = job->zs[i].surf.bo;
+    for (uint32_t i = 0; i < n; i++)
+        if (all[i] && (all[i] == bo || (bo->handle && all[i]->handle == bo->handle))) return true;
+    return false;
+}
 bool mf_job_end(struct mf_job *job, struct mf_submit_cl *submit) {
     memset(submit, 0, sizeof(*submit));
     if (job->failed) return false;
@@ -977,6 +991,8 @@ bool mf_job_end(struct mf_job *job, struct mf_submit_cl *submit) {
         if (b->used && b->map) submit->bo_filled[i] = b->map, submit->bo_used[i] = b->used;
         if (b->no_sync) {
             submit->bo_nosync_mask |= 1ull << i;
+            /* Only here, where it changes no maintenance: the driver uses it to see who draws into a picture on the panel. */
+            if (!is_target(job, b)) submit->bo_reads_mask |= 1ull << i;
             if (mapped) skipped += bytes;
             if (mapped && !marks && !b->used && b->size >= 65536u && b->size != ~0u) submit->prefer_userspace_sync = true;
         } else if (mapped) {
