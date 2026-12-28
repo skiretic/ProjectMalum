@@ -84,7 +84,7 @@ bool set_amplifier_tuning(const uint8_t *pairs, uint32_t bytes) noexcept;
  * refused its next write. */
 void forbid_amplifiers() noexcept;
 /* The same until it is taken back, while headphones play with a gain that is too loud for the speakers. Only
- * mt6893_pmic::loud_headphones() takes it back. */
+ * mt6893_pmic::end_loud_headphones() takes it back. */
 void hold_amplifiers(bool held) noexcept;
 bool amplifiers_forbidden() noexcept; /* either of the two */
 
