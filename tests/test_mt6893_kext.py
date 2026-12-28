@@ -319,6 +319,19 @@ class TestMt6893Kext(unittest.TestCase):
                 mt.main(["--compile-only", "--synthetic-kpi", "--build-dir", td, *option])
                 self.assertEqual([p.name for p in Path(td).iterdir() if p.suffix in (".elf", ".bin")], [])
 
+    def test_kext_never_uses_x18(self) -> None:
+        """XNU reserves x18 and may change it in an interrupt."""
+        objdump = shutil.which("llvm-objdump")
+        if not objdump:
+            self.skipTest("llvm-objdump not installed")
+        with tempfile.TemporaryDirectory() as td:
+            mt.build(Path(td), None, parts=("wifi", "bluetooth"), defines=("-DMALUM_UFS_USERDATA",))
+            objs = sorted(map(str, Path(td).glob("*.o")))
+            self.assertTrue(objs)
+            code = subprocess.run([objdump, "-d", "--no-show-raw-insn", *objs], check=True, capture_output=True, text=True).stdout
+        self.assertGreater(code.count("\tret"), len(objs), "no code was disassembled")
+        self.assertEqual([line for line in code.splitlines() if re.search(r"\b[xw]18\b", line)][:5], [])
+
     def test_kext_code_is_checked(self) -> None:
         nop = struct.pack("<I", 0xD503201F)
         mt.check_instructions(struct.pack("<I", 0xD4000003), firmware_calls=True)  # smc #0, no other call
