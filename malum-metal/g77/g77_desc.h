@@ -170,7 +170,7 @@ struct g77_framebuffer {
     int preload;       /* the first draw loads the colours, and */
     int preload_depth; /* the second depth and stencil. 1: where primitives touch the tile, 2: in every tile */
     const struct g77_depth_target *depth; /* or NULL */
-    const struct g77_target *targets; /* 1..8 */
+    const struct g77_target *targets; /* 1..8: a pass without colours has one that is not stored */
     unsigned target_count;
 };
 /* 64 words, 64-byte aligned: one sample, in the middle of the pixel */
@@ -472,6 +472,7 @@ struct g77_draw {
     int base_vertex;
     g77_u64 indices;
     unsigned varying_bytes;  /* 0: position only */
+    int point_size;          /* the position shader writes one for each point; else they are a pixel wide */
     unsigned x0, y0, x1, y1; /* scissor, inclusive */
     g77_u64 tiler, depth_stencil, blend;
     unsigned targets; /* blend descriptors */
@@ -489,6 +490,7 @@ static inline void g77_malloc_vertex(g77_u32 *job, const struct g77_draw *d) {
     const int varying = d->varying_bytes != 0;
     g77_bits(job, 8, 0, 8, d->mode);
     g77_bits(job, 8, 8, 3, d->index_type);
+    g77_bits(job, 8, 11, 2, d->point_size ? 2 : 0); /* half floats, in the packets */
     g77_bits(job, 8, 15, 1, !g77_is_line(d->mode)); /* may rotate primitives */
     g77_bits(job, 8, 16, 2, d->no_depth_clip ? 0 : 3); /* near and far clipping */
     g77_bits(job, 8, 18, 1, varying);
@@ -503,7 +505,7 @@ static inline void g77_malloc_vertex(g77_u32 *job, const struct g77_draw *d) {
     g77_bits(job, 26, 16, 16, d->y0);
     g77_bits(job, 27, 0, 16, d->x1);
     g77_bits(job, 27, 16, 16, d->y1);
-    g77_float(job, 28, 1.0f);
+    if (!d->point_size) g77_float(job, 28, 1.0f);
     g77_addr(job, 30, d->indices);
 
     g77_u32 *w = job + 32;

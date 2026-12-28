@@ -13,6 +13,7 @@ struct mfv9_program {
     struct a2m_program p;
     uint32_t program_va, varying_program_va; /* descriptors; the second: 0 = no varyings */
     uint32_t varying_bytes;                  /* vertex: per vertex */
+    bool points;                             /* vertex: for points, whose size it writes */
     /* fragment */
     enum mf_format formats[MF_MAX_RTS];
     uint32_t targets;

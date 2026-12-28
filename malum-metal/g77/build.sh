@@ -11,7 +11,7 @@
 #   device      compositor and frame as programs for a macOS whose kext runs with malum_gpu=7: for root, without display
 #   turn        the display driver's shader (malum-kext/mt6893_turn_shader.h) is what its source gives, and its job turns a picture right
 #   host        the plug-in itself, loaded into a program of this Mac, on the software Mali-G77: RenderBox draws with it as with
-#               this Mac's GPU, and IconServices makes app icons. build/g77/host/renderbox MalumG77Metal.bundle [FOLDER]
+#               this Mac's GPU, and IconServices makes app icons; Core Image, Core Animation, OpenGL ES. build/g77/host/renderbox MalumG77Metal.bundle [FOLDER]
 #   qemu        the software Mali-G77 as the GPU of a macOS in QEMU (tests/g77/qemu_gpu.cpp), without sanitizers
 # Without a name, all but the last three. Builds only; run them from build/g77. SAN= builds without sanitizers.
 # Needs build_valkyrie.sh first.
@@ -104,7 +104,10 @@ for t; do
       for f in "$T"/soft_gpu.cpp "$T"/iokit_host.cpp "$K"/g77_jm.cpp "$K"/g77_service.cpp; do cxx "$(basename "$f" .cpp)" "$f" "${D[@]}" -O3; done
       cc host_shim "$T/host_shim.c"
       link libhostgpu.dylib -dynamiclib -install_name @rpath/libhostgpu.dylib $(objects host_shim "${GPU[@]}") "${LIBS[@]}" -framework IOKit -framework CoreFoundation -framework IOSurface
-      for f in renderbox icons coreimage layers; do clang -arch arm64 -fno-objc-arc -g -w -o "$O/$f" "$T/$f.m" "$O/libhostgpu.dylib" -Wl,-rpath,"$O" -framework AppKit -framework CoreImage -framework QuartzCore -framework Metal; done ) ;;
+      for f in renderbox icons coreimage layers; do clang -arch arm64 -fno-objc-arc -g -w -o "$O/$f" "$T/$f.m" "$O/libhostgpu.dylib" -Wl,-rpath,"$O" -framework AppKit -framework CoreImage -framework QuartzCore -framework Metal; done
+      # OpenGL ES, through the ANGLE of a browser on this Mac: angle FOLDER PLUGIN.bundle
+      clang -arch arm64 -dynamiclib -fno-objc-arc -w -o "$O/libourdevice.dylib" "$T/our_device.m" -install_name @rpath/libourdevice.dylib -framework Foundation -framework Metal
+      clang -arch arm64 -fno-objc-arc -g -w -I"$M/include" -o "$O/angle" "$T/angle.m" "$O/libourdevice.dylib" "$O/libhostgpu.dylib" -Wl,-rpath,"$O" -Wl,-rpath,/Applications/Firefox.app/Contents/MacOS -framework Foundation -framework Metal ) ;;
   programs) # which program draws with the GPU: gpu_programs.h
     clang -Wall -Wextra -Werror $SAN -I"$MM" "$T/programs_test.c" -o "$O/programs"; "$O/programs" ;;
   cache)

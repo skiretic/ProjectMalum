@@ -189,8 +189,13 @@ struct VertexStage : Stage {
     using Stage::Stage;
     u64 packets = 0;
     u32 stride = 0;
+    std::vector<float> *sizes = nullptr;
     void fill_vertex(nx_env &e) {
         fill(e);
+        e.point_size = [](void *c, uint32_t vertex, uint16_t half) {
+            auto *to = ((VertexStage *)c)->sizes;
+            if (to && vertex < to->size()) (*to)[vertex] = half_to_float(half);
+        };
         e.attribute = [](void *c, uint32_t handle, uint32_t vertex, uint32_t instance, uint32_t out[4]) {
             VertexStage &s = *(VertexStage *)c;
             u32 a[8], b[8];
@@ -226,6 +231,7 @@ struct FragmentStage : Stage {
     std::vector<float> varyings[3];
     float w[3] = {1, 1, 1}, z[3] = {};
     double bary[NX_QUAD][3] = {};
+    float inside[NX_QUAD][2] = {}; // a point
     u32 x = 0, y = 0;
     bool preload = false, front_ccw = false, cull_front = false, cull_back = false;
 
@@ -356,6 +362,7 @@ struct FragmentStage : Stage {
             }
             return true;
         };
+        e.point = [](void *c, unsigned lane, float *out) { memcpy(out, ((FragmentStage *)c)->inside[lane], 8); };
         e.special = [](void *c, unsigned lane, bool w, float *out) {
             FragmentStage &s = *(FragmentStage *)c;
             double v = 0;
@@ -713,8 +720,10 @@ void SoftGpu::vertex_job(u64 job, u32 *status) {
     get(job, j, sizeof(j));
     const unsigned mode = j[8] & 255, count = j[11], packet = j[13] & 0xffff, attributes = j[13] >> 16;
     const bool varying = bits(j, 8, 18, 1);
-    const bool line = g77_is_line(mode);
-    CHECK(mode == G77_TRIANGLES || mode == G77_TRIANGLE_STRIP || line, "draw mode %u", mode);
+    const bool line = g77_is_line(mode), point = mode == G77_POINTS, sized = bits(j, 8, 11, 2);
+    CHECK(!sized ? as_float(j[28]) == 1 : point && bits(j, 8, 11, 2) == 2 && !addr(j, 28), "point size %08x", j[28]);
+    CHECK(!point || !bits(j, 32, 17, 2), "a point may not be culled");
+    CHECK(mode == G77_TRIANGLES || mode == G77_TRIANGLE_STRIP || line || point, "draw mode %u", mode);
     CHECK(!line || (!bits(j, 8, 15, 1) && bits(j, 32, 13, 1) && !bits(j, 32, 17, 2)), "a line may not be rotated or culled, and its ends are aligned");
     const unsigned type = j[8] >> 8 & 7, instances = j[12];
     const bool restart = bits(j, 8, 19, 1);
@@ -760,13 +769,14 @@ void SoftGpu::vertex_job(u64 job, u32 *status) {
     const u32 mark = (u32)used;
     put(context + 160, &mark, 4);
 
+    std::vector<float> sizes(sized ? total : 0, NAN);
     for (int pass = 0; pass < (varying ? 2 : 1); pass++) {
         VertexStage s(*this);
         if (!s.open(j + (pass ? 80 : 64), G77_STAGE_VERTEX)) { *status = 0x58; return; }
-        s.packets = packets, s.stride = packet;
+        s.packets = packets, s.stride = packet, s.sizes = &sizes;
         nx_env e = {};
         s.fill_vertex(e);
-        e.outputs = pass ? 4 : 1;
+        e.outputs = pass ? 4 : 3; // the position, and the size of a point
         for (unsigned v = 0; v < total; v += NX_LANES) {
             u32 live = 0;
             for (unsigned l = 0; l < NX_LANES; l++) {
@@ -780,7 +790,7 @@ void SoftGpu::vertex_job(u64 job, u32 *status) {
     vertices += total;
     instructions += nx_instructions, nx_instructions = 0;
     auto &out = lists[list];
-    const unsigned n = mode == G77_TRIANGLES ? count / 3 : mode == G77_LINES ? count / 2 : mode == G77_LINE_STRIP ? (count ? count - 1 : 0) : count > 2 ? count - 2 : 0;
+    const unsigned n = point ? count : mode == G77_TRIANGLES ? count / 3 : mode == G77_LINES ? count / 2 : mode == G77_LINE_STRIP ? (count ? count - 1 : 0) : count > 2 ? count - 2 : 0;
     CHECK(!restart || mode == G77_TRIANGLE_STRIP || mode == G77_LINE_STRIP);
     for (unsigned instance = 0, i = 0, strip = 0; instance < instances; ++i >= n ? instance++, i = 0, strip = 0 : 0) {
         if (!n) break;
@@ -789,6 +799,7 @@ void SoftGpu::vertex_job(u64 job, u32 *status) {
             v[0] = mode == G77_LINES ? 2 * i : i, v[1] = v[2] = v[0] + 1;
             if (ends(v[0]) || ends(v[1])) continue;
         }
+        if (point) v[0] = v[1] = v[2] = i;
         if (mode == G77_TRIANGLE_STRIP) {
             if (ends(i) || ends(i + 1) || ends(i + 2)) {
                 if (ends(i + 2)) strip = i + 3; // the next one starts here
@@ -801,6 +812,8 @@ void SoftGpu::vertex_job(u64 job, u32 *status) {
         }
         Primitive p = {.dcd = job + 128, .x0 = j[26] & 0xffff, .y0 = j[26] >> 16, .x1 = j[27] & 0xffff, .y1 = j[27] >> 16, .varyings = varying, .stride = packet, .line = line};
         for (unsigned k = 0; k < 3; k++) p.packet[k] = packets + (u64)(instance * count + v[k]) * packet;
+        if (point) p.point = sized ? sizes[instance * count + i] : 1;
+        CHECK(!point || p.point >= 1, "a point of size %f", p.point);
         out.push_back(p);
     }
     primitives += n * instances;
@@ -1009,31 +1022,37 @@ void SoftGpu::fragment_job(u64 job, u32 *status) {
             const int64_t DX = X[1] - X[0], DY = Y[1] - Y[0];
             const bool flat = llabs(DX) >= llabs(DY);
             if (p.line) area = DX || DY ? -1 : 0;
+            if (p.point) area = -1;
             if (!area) continue;
             const int sign = area > 0 ? 1 : -1;
-            e.front = p.line || (area < 0) == s.front_ccw; // y goes down
+            e.front = p.line || p.point || (area < 0) == s.front_ccw; // y goes down
             if (e.front ? s.cull_front : s.cull_back) continue;
             s.front = e.front;
             if (has_depth) {
                 const double ax = pos[1][0] - pos[0][0], ay = pos[1][1] - pos[0][1], bx = pos[2][0] - pos[0][0], by = pos[2][1] - pos[0][1];
                 const double az = pos[1][2] - pos[0][2], bz = pos[2][2] - pos[0][2], n = ax * by - bx * ay;
-                s.slope = p.line ? (float)std::fabs(az / std::max(std::fabs(ax), std::fabs(ay))) : (float)std::max(std::fabs((az * by - bz * ay) / n), std::fabs((bz * ax - az * bx) / n));
+                s.slope = p.point ? 0 : p.line ? (float)std::fabs(az / std::max(std::fabs(ax), std::fabs(ay))) : (float)std::max(std::fabs((az * by - bz * ay) / n), std::fabs((bz * ax - az * bx) / n));
                 int exponent;
                 std::frexp(std::max({std::fabs(pos[0][2]), std::fabs(pos[1][2]), std::fabs(pos[2][2])}), &exponent);
                 s.unit = std::ldexp(1.0f, exponent - 1 - 23);
             }
             area *= sign;
-            const int64_t lx = std::max<int64_t>(std::max(p.x0, tx0 * 16), (std::min({X[0], X[1], X[2]}) - 128) >> 8);
-            const int64_t ly = std::max<int64_t>(std::max(p.y0, ty0 * 16), (std::min({Y[0], Y[1], Y[2]}) - 128) >> 8);
-            const int64_t hx = std::min<int64_t>(std::min({p.x1, W - 1, tx1 * 16 + 15}), (std::max({X[0], X[1], X[2]}) + 128) >> 8);
-            const int64_t hy = std::min<int64_t>(std::min({p.y1, H - 1, ty1 * 16 + 15}), (std::max({Y[0], Y[1], Y[2]}) + 128) >> 8);
+            const int64_t around = std::llrint(p.point * 128); // half its size
+            const int64_t lx = std::max<int64_t>(std::max(p.x0, tx0 * 16), (std::min({X[0], X[1], X[2]}) - 128 - around) >> 8);
+            const int64_t ly = std::max<int64_t>(std::max(p.y0, ty0 * 16), (std::min({Y[0], Y[1], Y[2]}) - 128 - around) >> 8);
+            const int64_t hx = std::min<int64_t>(std::min({p.x1, W - 1, tx1 * 16 + 15}), (std::max({X[0], X[1], X[2]}) + 128 + around) >> 8);
+            const int64_t hy = std::min<int64_t>(std::min({p.y1, H - 1, ty1 * 16 + 15}), (std::max({Y[0], Y[1], Y[2]}) + 128 + around) >> 8);
             for (int64_t y = ly & ~1; y <= hy; y += 2)
                 for (int64_t x = lx & ~1; x <= hx; x += 2) {
                     u32 cover = 0;
                     for (unsigned l = 0; l < NX_QUAD; l++) {
                         const int64_t px = x + (l & 1), py = y + (l >> 1), sx = px * 256 + 128, sy = py * 256 + 128;
                         bool in = px >= lx && px <= hx && py >= ly && py <= hy;
-                        if (p.line) {
+                        if (p.point) {
+                            in = in && sx >= X[0] - around && sx < X[0] + around && sy >= Y[0] - around && sy < Y[0] + around;
+                            s.bary[l][0] = 1, s.bary[l][1] = s.bary[l][2] = 0;
+                            s.inside[l][0] = (float)(sx - X[0] + around) / (2 * around), s.inside[l][1] = (float)(sy - Y[0] + around) / (2 * around);
+                        } else if (p.line) {
                             const double t = flat ? (double)(sx - X[0]) / DX : (double)(sy - Y[0]) / DY;
                             const double at = flat ? Y[0] + t * DY : X[0] + t * DX;
                             in = in && t >= 0 && t < 1 && (int64_t)std::floor(at / 256) == (flat ? py : px);

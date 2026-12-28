@@ -204,6 +204,10 @@ static void intrinsic(struct run *r, nir_intrinsic_instr *in, uint32_t mask) {
             }
         }
         break;
+    case nir_intrinsic_store_global_psiz_pan:
+        if (nir_src_bit_size(in->src[0]) != 16) return fail(r, "size of", "store_global_psiz");
+        FOR_LANES(effects) if (e->point_size) e->point_size(e->ctx, e->packet[l], val(r, in->src[0].ssa, 0, l)->u16);
+        break;
     case nir_intrinsic_load_global:
         FOR_LANES(mask) for (unsigned c = 0; c < n; c++) {
             nir_const_value v = {0};
@@ -230,9 +234,8 @@ static void intrinsic(struct run *r, nir_intrinsic_instr *in, uint32_t mask) {
         break;
     case nir_intrinsic_load_var_special_pan: {
         const unsigned name = nir_intrinsic_flags(in) & 3, place = nir_intrinsic_flags(in) >> 2 & 3;
-        if (name == PAN_VARYING_NAME_POINT) { /* there are no points here: something that shows if it is used */
-            w[0] = w[1] = 0x7fc00000;
-            FOR_LANES(mask) put(r, &in->def, l, w);
+        if (name == PAN_VARYING_NAME_POINT) {
+            FOR_LANES(mask) { float f[2]; e->point(e->ctx, l, f); memcpy(w, f, sizeof(f)); put(r, &in->def, l, w); }
             break;
         }
         if ((name != PAN_VARYING_NAME_FRAG_Z && name != PAN_VARYING_NAME_FRAG_W) || place == PAN_SAMPLE_LOC_EXPLICIT)

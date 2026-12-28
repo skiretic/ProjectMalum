@@ -33,6 +33,8 @@ struct nx_env {
     bool (*vertex_out)(void *ctx, bool varying, uint32_t vertex, uint32_t offset, const void *from, uint32_t bytes);
     bool (*varying)(void *ctx, uint32_t offset, unsigned lane, uint32_t components, bool flat, void *out);
     void (*special)(void *ctx, unsigned lane, bool w, float *out); /* depth or 1/w */
+    void (*point)(void *ctx, unsigned lane, float out[2]); /* where in a point, 0 to 1 */
+    void (*point_size)(void *ctx, uint32_t vertex, uint16_t half);
     bool (*texture)(void *ctx, unsigned lane, uint32_t texture, uint32_t sampler, bool fetch, bool computed, float lod, const float *uv,
                     const int32_t *xy,
                     uint32_t out[4]);

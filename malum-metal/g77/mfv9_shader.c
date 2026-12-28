@@ -193,8 +193,8 @@ static void keep(struct mf_device *dev, const struct mfv9_cache_key *k, const st
 }
 
 /* consumes 's' */
-static bool build(struct mf_device *dev, nir_shader *s, struct pan_varying_layout *varyings,
-                  const struct a2m_options *options, struct mf_shader *out, FILE *log) {
+static bool build_for(struct mf_device *dev, nir_shader *s, struct pan_varying_layout *varyings,
+                      const struct a2m_options *options, bool points, struct mf_shader *out, FILE *log) {
     struct mfv9_program *g = calloc(1, sizeof(*g));
     if (!g) {
         ralloc_free(s);
@@ -210,6 +210,10 @@ static bool build(struct mf_device *dev, nir_shader *s, struct pan_varying_layou
     }
     const uint64_t t0 = mf_perf_now_ns();
     struct mfv9_cache_key key;
+    /* nir_builder marks every shader as Mesa's own; for those Mesa leaves out the second copy without the point size.
+     * Before the key: the mark is part of it. */
+    if (s->info.stage == MESA_SHADER_VERTEX && nir_find_variable_with_location(s, nir_var_shader_out, VARYING_SLOT_PSIZ))
+        s->info.internal = false;
     key_of(&key, s, varyings, options);
     const bool cached = restore(dev, &key, &g->p, varyings, &final);
     if (cached)
@@ -234,7 +238,8 @@ static bool build(struct mf_device *dev, nir_shader *s, struct pan_varying_layou
                            : g->p.stage == MESA_SHADER_COMPUTE ? G77_STAGE_COMPUTE
                                                                : G77_STAGE_VERTEX;
     uint32_t *d = (uint32_t *)((uint8_t *)bo->map + descriptors);
-    g77_program(d, &(struct g77_program){.binary = bo->offset + g->p.triangles_offset,
+    g->points = points && g->p.triangles_offset; /* the code is there twice; the first writes a size */
+    g77_program(d, &(struct g77_program){.binary = bo->offset + (g->points ? 0 : g->p.triangles_offset),
                                          .stage = stage,
                                          .registers = g->p.work_regs,
                                          .preload = (uint32_t)(g->p.preload >> 48),
@@ -260,6 +265,11 @@ fail:
     a2m_program_finish(&g->p);
     free(g);
     return false;
+}
+
+static bool build(struct mf_device *dev, nir_shader *s, struct pan_varying_layout *varyings,
+                  const struct a2m_options *options, struct mf_shader *out, FILE *log) {
+    return build_for(dev, s, varyings, options, false, out, log);
 }
 
 void mf_shader_destroy(struct mf_device *dev, struct mf_shader *sh) {
@@ -383,11 +393,10 @@ bool mf_pipeline_compile_fs_targets_cb(struct mf_device *dev, nir_shader *fs, ui
                                        void *cb_ctx, struct mf_render_pipeline *out, FILE *log) {
     (void)dev, (void)tex_32bit_mask, (void)inputs_cb, (void)cb_ctx;
     memset(out, 0, sizeof(*out));
-    const char *no = !nrt || nrt > MF_MAX_RTS ? "number of targets"
+    const char *no = nrt > MF_MAX_RTS ? "number of targets"
                      : num_vattrs > 16        ? "vertex attributes"
                      : !ms                    ? NULL
                      : ms->msaa               ? "multisampling"
-                     : ms->points             ? "points"
                      : ms->clip_distances     ? "clip distances"
                      : ms->alpha_to_one || ms->alpha_to_coverage ? "alpha to coverage or one"
                      : ms->soft_blend                            ? "blending of 32-bit floats"
@@ -412,6 +421,7 @@ bool mf_pipeline_compile_fs_targets_cb(struct mf_device *dev, nir_shader *fs, ui
     memcpy(out->vattr_components, components, num_vattrs);
     g->source = fs;
     g->targets = nrt;
+    g->points = ms && ms->points;
     memcpy(g->formats, formats, nrt * sizeof(formats[0]));
     out->fs.prog_data = (void *)g;
     return true;
@@ -425,7 +435,7 @@ bool mf_pipeline_compile_vs_with_cs(struct mf_device *dev, nir_shader *vs, struc
     waiting->source = NULL;
     out->fs.prog_data = NULL;
     struct pan_varying_layout *l = calloc(1, sizeof(*l));
-    bool ok = l && build(dev, vs, l, &(struct a2m_options){0}, &out->vs, log);
+    bool ok = l && build_for(dev, vs, l, &(struct a2m_options){0}, waiting->points, &out->vs, log);
     if (!l) ralloc_free(vs);
     if (ok) ok = build_fragment(dev, fs, l, waiting->formats, waiting->targets, &out->fs, log);
     else ralloc_free(fs);
