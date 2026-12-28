@@ -4,6 +4,7 @@
 #include "mfv9_private.h"
 
 #include <pthread.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -273,6 +274,12 @@ static bool build_for(struct mf_device *dev, nir_shader *s, struct pan_varying_l
     }
     blob_finish(&final);
     memcpy(bo->map, g->p.code, g->p.size);
+    if (g->p.stage == MESA_SHADER_FRAGMENT && mfv9_edge("nodiscard")) { /* helper pixels run to the end */
+        int n = 0;
+        for (uint64_t *i = bo->map, *end = i + g->p.size / 8; i < end; i++)
+            if ((*i >> 59 & 15) == 13) *i &= ~(15ull << 59), n++;
+        fprintf(stderr, "nodiscard: %d instructions\n", n);
+    }
     const unsigned stage = g->p.stage == MESA_SHADER_FRAGMENT  ? G77_STAGE_FRAGMENT
                            : g->p.stage == MESA_SHADER_COMPUTE ? G77_STAGE_COMPUTE
                                                                : G77_STAGE_VERTEX;
@@ -282,7 +289,8 @@ static bool build_for(struct mf_device *dev, nir_shader *s, struct pan_varying_l
                                          .stage = stage,
                                          .registers = g->p.work_regs,
                                          .preload = (uint32_t)(g->p.preload >> 48),
-                                         .helper_threads = g->p.needs_helpers});
+                                         .helper_threads = g->p.needs_helpers || (stage == G77_STAGE_FRAGMENT && mfv9_edge("helpers"))});
+    if (mfv9_edge("ftz")) d[0] |= 1u << 17;
     g->program_va = bo->offset + descriptors;
     if (g->p.secondary_offset) {
         g77_program(d + 8, &(struct g77_program){.binary = bo->offset + g->p.secondary_offset,

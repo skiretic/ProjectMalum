@@ -93,4 +93,15 @@ struct mfv9_nir {
     uint64_t hash;
 };
 extern bool mfv9_keep_nir; /* set by mf_device_init() when the kernel says that the GPU is that one */
+/* Diagnostic builds: words in MALUM_EDGE change how this process draws, one difference to Mesa each (tests/g77/edges.m). */
+#if MALUM_GRAPHICS_DIAGNOSTICS
+#include <stdlib.h>
+#include "../switch_file.h"
+static inline bool mfv9_edge(const char *word) {
+    const char *text = getenv("MALUM_EDGE");
+    return text && malum_switch_word(text, word);
+}
+#else
+static inline bool mfv9_edge(const char *word) { return (void)word, false; }
+#endif
 #endif

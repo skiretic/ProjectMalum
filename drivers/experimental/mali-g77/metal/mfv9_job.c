@@ -658,6 +658,9 @@ bool mf_job_draw(struct mf_job *job, const struct mf_draw *d) {
     mf_job_add_bo(job, fs->bo);
     uint32_t *j = take(&job->bcl, G77_MALLOC_VERTEX_WORDS * 4, G77_JOB_ALIGN, &va);
     g77_malloc_vertex(j, &g);
+    if (mfv9_edge("norotate")) j[8] &= ~(1u << 15);
+    if (mfv9_edge("box")) j[32] |= 1u << 23;         /* scissor to bounding box */
+    if (mfv9_edge("nokill")) j[32] &= ~3u;            /* no forward pixel kill, either way */
 
     struct mf_rect bb = {(int)job->bb_x0, (int)job->bb_y0, (int)job->bb_x1, (int)job->bb_y1};
     job->last_clip = (struct mf_rect){(int)x0, (int)y0, (int)x1, (int)y1};
