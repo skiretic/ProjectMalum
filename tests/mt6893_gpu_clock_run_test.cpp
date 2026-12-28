@@ -115,6 +115,7 @@ void stops_end_run() noexcept { w.guard = true; }
 
 namespace malum::mt6893_gpu {
 bool halting() noexcept { return w.mode == 1 && w.us > 60000000; }
+Drains drains() noexcept { return {}; }
 uint32_t clock_step() noexcept { return w.step; }
 Fault set_clock_step(uint32_t step) noexcept {
     if (w.broken == Fault::None && w.no_change && w.wrong() && step != w.step) w.broken = Fault::Supplies;
