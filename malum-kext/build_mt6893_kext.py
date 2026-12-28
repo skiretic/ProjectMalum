@@ -84,6 +84,8 @@ SOURCES = (
     ("mt6893_touch.cpp", "-Oz"),
     ("mt6893_buttons.cpp", "-Oz"),
     ("mt6893_guide.cpp", "-Oz"),
+    ("mt6893_backlight.cpp", "-Oz"),
+    ("mt6893_vmm.cpp", "-Oz"),
     ("g77_jm.cpp", "-O2"),
     ("g77_service.cpp", "-O2"),
     ("mt6893_gpu.cpp", "-Oz"),
@@ -117,8 +119,7 @@ PARTS = {
     "bluetooth": ("-DMALUM_BLUETOOTH", BT_SOURCES),
     "sim_bt": ("-DMALUM_BT_SIM", SIM_BT_SOURCES),
 }
-BT_PORT_PARTS = {"bluetooth", "sim_bt"}
-VMM_HOOK = "malum_hv_vmm_present_hook"
+VMM_HOOK = "malum_mt6893_vmm_hook"
 ENTRY = "malum_mt6893_before_find_bsd_root"
 MSI_FRAME = "malum_apple_usb_msi_frame"
 HALT_HOOK = "malum_halt_hook"
@@ -307,7 +308,7 @@ def build(out: Path, kc_ref: Path | None, *, parts: tuple[str, ...] = (),
     script.write_text(text.replace("ENTRY(malum_pi5_before_find_bsd_root)", f"ENTRY({ENTRY})"))
     elf = out / "mt6893_kext.elf"
     roots = (ENTRY, MSI_FRAME, HALT_HOOK, VALIDATE_HOOK, HALT_RESTART_HOOK, CACHE_MODE_HOOK, PANIC_HOOK,
-             *((VMM_HOOK,) if BT_PORT_PARTS & set(parts) else ()))
+             VMM_HOOK)
     subprocess.run(["ld.lld", "-T", str(script), "--gc-sections", "-z", "max-page-size=16384", *[f"--undefined={root}" for root in roots],
                     *objs, "-o", str(elf)], check=True)
 
@@ -436,8 +437,8 @@ def patch_hook(kc: bytearray, entry_va: int) -> None:
 
 
 def hook_vmm(kc: bytearray, ref: bytes, ref_symbols: dict[str, int], syms: dict[str, int]) -> int:
-    """The kernel's handler for kern.hv_vmm_present continues in ours, which answers 0 to bluetoothd if there is a
-    controller, and to all others what the original does."""
+    """The kernel's handler for kern.hv_vmm_present continues in ours (mt6893_vmm.cpp), which answers 0 to a
+    few programs, and to all others what the original does."""
     at = gen_vma2_kpi.find_sysctl_hv_vmm_present(ref, ref_symbols)
     if struct.unpack_from("<I", kc, at - VIRT_BASE)[0] not in (0xD503237F, 0xD503245F):
         raise RuntimeError(f"unexpected instruction at sysctl_hv_vmm_present {at:#x}")
@@ -509,8 +510,7 @@ def main(argv: list[str] | None = None) -> None:
     print(f"[MT6893-KEXT] halt and restart stop the devices first: {halt_va:#x}")
     print(f"[MT6893-KEXT] {patch_usb(kc, args.kc_ref.read_bytes(), ref_symbols, syms)} changes to Apple's USB stack")
     print(f"[MT6893-KEXT] cache mode of IOSurfaces: {patch_cache_mode(kc, args.kc_ref.read_bytes(), ref_symbols, syms):#x}")
-    if BT_PORT_PARTS & set(parts):
-        print(f"[MT6893-KEXT] bluetoothd sees no virtual machine: {hook_vmm(kc, args.kc_ref.read_bytes(), ref_symbols, syms):#x}")
+    print(f"[MT6893-KEXT] who sees no virtual machine: {hook_vmm(kc, args.kc_ref.read_bytes(), ref_symbols, syms):#x}")
     if args.early_usb_hid:
         print(f"[MT6893-KEXT] {start_hid_early(kc)} HID personalities no longer deferred")
     (args.build_dir / "usb.json").write_text(json.dumps({"msi_frame_va": hex(syms[MSI_FRAME])}) + "\n")

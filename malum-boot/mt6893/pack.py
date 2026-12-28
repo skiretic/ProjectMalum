@@ -107,7 +107,7 @@ class Target:
     display: tuple[int, int | None] = (QEMU_DISP_PA, None)  # registers, interrupt (None: no hardware)
     ufs: tuple[int, int, int] | None = None  # controller, size, interrupt
     pad: tuple[str, int, int] | None = None  # the gamepad: node, UART, its interrupt
-    polled: tuple[tuple[str, int], ...] = ()  # touchscreen and volume keys: node, registers; no interrupt
+    polled: tuple[tuple[str, int], ...] = ()  # touchscreen, volume keys, backlight: node, registers; no interrupt
     # registers, size, interrupts (GPU, MMU, jobs), for --gpu; without interrupts: a simulated one
     gpu: tuple[int, int, tuple[int, ...]] = (QEMU_GPU_PA, 0x1000, ())
     safety: bool = False  # the boot-arg malum_safety is given: watch temperature and battery, drive the fan
@@ -124,7 +124,7 @@ TARGETS = {
                      msdc1=(0x11240000, 0x1000, 0x11E10000, 0x1000), connsys=True, xhci=0x11200000,
                      ufs=(0x11270000, 0x2300, 137),
                      pad=("mt6893-pad", 0x11003000, 32 + 110),
-                     display=(0x14000000, 32 + 255), polled=(("mt6893-touch", 0x11015000), ("mt6893-keys", 0x10010000)),
+                     display=(0x14000000, 32 + 255), polled=(("mt6893-touch", 0x11015000), ("mt6893-keys", 0x10010000), ("mt6893-backlight", 0x1100E000)),
                      gpu=(0x13000000, 0x4000, (32 + 362, 32 + 363, 32 + 364))),
     "qemu": Target(62_500_000, 0x08000000, (0x08000000, 0x10000, 0x080A0000, 0),
                    (f"-DWDT_PA={QEMU_WDT_PA:#x}UL",),
@@ -133,7 +133,7 @@ TARGETS = {
 # For a virtio-blk-pci disk: -M virt,gic-version=3,msi=gicv2m,highmem-ecam=off. The plain target keeps PCIe out, as on
 # the device.
 PAD_TEST = ("mt6893-pad-test", 0x09000000, 32 + 1)  # QEMU's PL011, for --pad-test; it also carries touches and volume keys
-POLLED_TEST = (("mt6893-touch-test", 0x09000000), ("mt6893-keys-test", 0x09000000))
+POLLED_TEST = (("mt6893-touch-test", 0x09000000), ("mt6893-keys-test", 0x09000000), ("mt6893-backlight-test", 0x09000000))
 TARGETS["qemu-disk"] = replace(TARGETS["qemu"], pcie=(0x3F000000, 0x01000000, 0x10000000, 0x2EFF0000, 0x08020000, 80))
 # For -device ufs,addr=1: -M virt,gic-version=3,highmem-ecam=off. The loader gives the controller its address, and macOS
 # finds it as on the device, without PCIe.

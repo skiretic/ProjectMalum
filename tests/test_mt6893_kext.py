@@ -60,6 +60,9 @@ class TestMt6893Kext(unittest.TestCase):
         self.run_cpp("mt6893_touch_test.cpp")
         self.run_cpp("mt6893_trackpad_test.cpp")
 
+    def test_backlight(self) -> None:
+        self.run_cpp("mt6893_backlight_test.cpp")
+
     def test_usb_input_next_to_other_data(self) -> None:
         self.run_cpp("mt6893_usb_bounce_test.cpp")
 

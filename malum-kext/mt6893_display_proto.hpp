@@ -328,7 +328,7 @@ template <typename Regs> struct Scanout {
 
 /* Where the fields of the swap record are: kpi::kSwap* from the kernel that the kext is built for. */
 struct SwapLayout {
-    uint32_t bytes, id, surfaces, sources, destinations, updates, disabled, dirty, dirty_valid;
+    uint32_t bytes, id, surfaces, sources, destinations, updates, disabled, dirty, dirty_valid, has_brightness, brightness; /* the last two: 0 if unknown */
 };
 
 struct SwapLayer {
@@ -344,6 +344,7 @@ struct Swap {
     bool other_layers = false; /* layers that this display does not have */
     bool has_dirty = false;
     Rect dirty{};
+    uint64_t brightness = 0u; /* nits, the bits of a double; 0: as it was */
 
     static bool read(const void *record, uint32_t bytes, const SwapLayout &at, Swap &out) noexcept {
         if (!record || bytes != at.bytes) return false;
@@ -371,6 +372,9 @@ struct Swap {
         out.other_layers = layer(2u).surface != 0u || layer(3u).surface != 0u;
         out.has_dirty = (word(at.dirty_valid) & 1u) != 0u;
         out.dirty = rect(at.dirty);
+        if (at.has_brightness != 0u && p[at.has_brightness] != 0u)
+            for (uint32_t i = 0u; i < 8u; ++i) /* not aligned */
+                out.brightness |= static_cast<uint64_t>(p[at.brightness + i]) << 8u * i;
         return true;
     }
 };

@@ -21,13 +21,16 @@ SWAP_RECORDS = {
     0x830: {"Id": 0xD8, "Surfaces": 0xDC, "Sources": 0xEC, "Destinations": 0x14C, "Updates": 0x18C, "Disabled": 0x190,
             "Dirty": 0x2D8, "DirtyValid": 0x32C},
 }
+# What the kernel's reader does not look at, so nothing checks it: SwapSetBrightness in the framework writes a flag and an
+# unaligned double. 0: nobody has looked.
+SWAP_BRIGHTNESS = {0x6E0: {"HasBrightness": 0, "Brightness": 0}, 0x830: {"HasBrightness": 0x3B4, "Brightness": 0x3BE}}
 # For builds without a kernel, which are never run: 26B131's.
 SYNTHETIC = {
     "kSizeIOService": 0x88, "kSizeIOUserClient": 0xD8, "kSizeIOAccelerator": 0x88, "kSizeIOGPU": 0x338,
     "kSizeIOMobileFramebufferLegacy": 0x1DE0, "kSizeIOBlockStorageDevice": 0x90, "kSizeIONVRAMController": 0x88,
     "kSizeIOHIDDevice": 0xD0, "kMfbWidthOffset": 0x1BF0, "kMfbHeightOffset": 0x1BF4, "kAvElementIdOffset": 0x10,
     "kAvElementScoreOffset": 0x18, "kSwapRecordBytes": 0x6E0,
-    **{f"kSwap{name}": at for name, at in SWAP_RECORDS[0x6E0].items()},
+    **{f"kSwap{name}": at for name, at in {**SWAP_RECORDS[0x6E0], **SWAP_BRIGHTNESS[0x6E0]}.items()},
 }
 
 
@@ -83,7 +86,7 @@ def swap_record(code: Code) -> dict[str, int]:
     missing = {n: hex(at) for n, at in SWAP_RECORDS[size].items() if at not in offsets_from(reader, copies[0])}
     if missing:
         raise RuntimeError(f"kernel layout: swap_submit does not read {missing}")
-    return {"kSwapRecordBytes": size, **{f"kSwap{name}": at for name, at in SWAP_RECORDS[size].items()}}
+    return {"kSwapRecordBytes": size, **{f"kSwap{name}": at for name, at in {**SWAP_RECORDS[size], **SWAP_BRIGHTNESS[size]}.items()}}
 
 
 def av_element(code: Code) -> dict[str, int]:

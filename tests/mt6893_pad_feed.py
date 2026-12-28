@@ -72,6 +72,11 @@ class Pad:
         self.send(0x11, struct.pack("<H", 0xFFFF & ~(up | down << 1)))
         time.sleep(0.3)
 
+    def brightness(self, up: bool = False, down: bool = False) -> None:
+        """The keys that malum-kext/mt6893_backlight.cpp has only in QEMU."""
+        self.send(0x11, struct.pack("<H", 0xFFFF & ~(up << 8 | down << 9)))
+        time.sleep(0.3)
+
     def wait_for_set_up(self) -> None:
         self.link.settimeout(0.1)
         while SET_UP not in self.received:
