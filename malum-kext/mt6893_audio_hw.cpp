@@ -66,7 +66,6 @@ struct Kernel {
         if (!on) return mt6893_pmic::end_loud_headphones();
         mt6893_i2c::hold_amplifiers(true); /* lets "off" through */
         return amplifiers_off() && mt6893_pmic::allow_loud_headphones();
-        (!on || amplifiers_off()); /* the lock lets "off" through */
     }
     uint32_t wall() noexcept { return field_wall; }
     bool ending() const noexcept;
