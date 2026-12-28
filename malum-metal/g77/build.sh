@@ -94,7 +94,9 @@ for t; do
   qemu)
     SAN= cc nir_exec_fast "$T/nir_exec.c" -Wall -Wno-gnu-variable-sized-type-not-at-end -O3
     SAN= cxx soft_gpu_fast "$T/soft_gpu.cpp" -O3; SAN= cxx qemu_gpu "$T/qemu_gpu.cpp"
-    SAN= link qemu_gpu $(objects nir_exec_fast soft_gpu_fast qemu_gpu) "${LIBS[@]}" ;;
+    SAN= link qemu_gpu $(objects nir_exec_fast soft_gpu_fast qemu_gpu) "${LIBS[@]}"
+    SAN= cxx g77_jm_plain "$K/g77_jm.cpp"; SAN= cxx qemu_gpu_test "$T/qemu_gpu_test.cpp"
+    SAN= link qemu_test $(objects nir_exec_fast soft_gpu_fast qemu_gpu_test g77_jm_plain) "${LIBS[@]}"; "$O/qemu_test" ;;
   host)
     ( SAN= ; O="$O/host"; mkdir -p "$O/obj"; D=()
       for f in ConnectCallMethod ConnectCallScalarMethod ConnectCallStructMethod ConnectMapMemory64 ConnectUnmapMemory64 ServiceGetMatchingService ServiceOpen ServiceClose ObjectRelease; do D+=("-DIO$f=sim_IO$f"); done

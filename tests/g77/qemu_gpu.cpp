@@ -44,6 +44,7 @@ struct Hardware : SoftGpu {
     u64 chains = 0;
     double seconds = 0;
 
+    virtual bool draw(unsigned as, u64 job, unsigned type, u32 *status, u64 *bad) { return SoftGpu::shade(as, job, type, status, bad); }
     bool shade(unsigned as, u64 job, unsigned type, u32 *status, u64 *bad) override {
         reset_fails = dead;
         if (hang_all || dead || hang_next > 0) {
@@ -60,7 +61,7 @@ struct Hardware : SoftGpu {
         drawing = true;
         lock.unlock();
         const auto t = std::chrono::steady_clock::now();
-        const bool known = SoftGpu::shade(as, job, type, status, bad);
+        const bool known = draw(as, job, type, status, bad);
         const double took = std::chrono::duration<double>(std::chrono::steady_clock::now() - t).count();
         lock.lock();
         drawing = false;
@@ -80,9 +81,13 @@ struct Hardware : SoftGpu {
     }
     bool work() {
         std::lock_guard l(lock);
-        const bool moved = (int)step(0) | (int)step(1);
-        for (auto [reg, value] : later) write(reg, value);
-        later.clear();
+        bool moved = false;
+        for (unsigned n : {0, 1}) {
+            moved |= step(n);
+            // Before the other slot goes on: it may have been given a job in an address space that was set up meanwhile.
+            for (auto [reg, value] : later) write(reg, value);
+            later.clear();
+        }
         return moved;
     }
 };
