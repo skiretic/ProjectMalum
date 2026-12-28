@@ -72,6 +72,7 @@ class TestSafety(unittest.TestCase):
         with tempfile.TemporaryDirectory() as td:
             subprocess.run([sys.executable, str(KEXT / "gen_vma2_kpi.py"), "--out-dir", td, "--synthetic"], check=True)
             kext.TestMt6893Kext.run_cpp(self, "mt6893_safety_driver.cpp", Path(td))
+            kext.TestMt6893Kext.run_cpp(self, "mt6893_audio_driver_test.cpp", Path(td))
 
 
     def test_fan_of_the_loader(self) -> None:

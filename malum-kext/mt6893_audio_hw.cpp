@@ -42,6 +42,9 @@ struct Kernel {
         }
         if (block == Block::Afe && reg == kGain && __atomic_load_n(&muted, __ATOMIC_ACQUIRE)) value = 0u;
         regs[static_cast<uint32_t>(block)].wr32(reg, value);
+        if (block == Block::Afe && reg == kGain &&
+            __atomic_load_n(&muted, __ATOMIC_SEQ_CST)) /* a panic just now */
+            regs[static_cast<uint32_t>(block)].wr32(reg, 0u);
     }
     /* One session for each write: the safety layer needs the power chip, too. */
     bool pmic(uint16_t reg, uint16_t mask, uint16_t value) noexcept {
@@ -269,6 +272,16 @@ void stop(Stream stream) noexcept {
 
 bool headphones() noexcept {
     return !g_path.speaking();
+}
+
+void stay_quiet() noexcept {
+    Turn turn;
+    g_path.stay_quiet();
+}
+
+bool audible() noexcept {
+    Turn turn;
+    return g_path.audible();
 }
 
 bool loud() noexcept {

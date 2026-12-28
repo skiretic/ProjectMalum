@@ -73,6 +73,57 @@ inline constexpr bool allowed(const Range &r, uint32_t gain, bool heard) noexcep
     return heard || gain <= r.first;
 }
 
+/* The volumes of speakers and headphones, which share one control. Ears come first: what may have been meant for the speakers never becomes
+ * the headphones' volume. Which output is in use is only known while a stream runs and the jack's answer is clear. */
+class Volumes {
+  public:
+    /* So many ticks of sound that really came out: 2 s, longer than a finger that is still on the slider when the plug goes in. */
+    static constexpr uint32_t kHeardTicks = 200u;
+
+    void begin(bool loud, uint32_t cap) noexcept {
+        *this = {};
+        cap_ = cap;
+        for (uint32_t i = 0u; i < 2u; ++i) {
+            position_[i] = place_of(i != 0u, loud).start;
+            first_[i] = place_of(i != 0u, loud).first;
+        }
+    }
+    /* At every start and every change of the output. The control must then show position(). */
+    void use(bool headphones) noexcept {
+        output_ = headphones ? 1u : 0u;
+        heard_ = 0u;
+        shown_ = false;
+    }
+    void shown(bool yes) noexcept { shown_ = yes; }
+    void sounds() noexcept {
+        if (heard_ < kHeardTicks) ++heard_;
+        if (output_ == 0u && heard_ == kHeardTicks) speakers_heard_ = true;
+    }
+    /* The user, or macOS, moves the control. `sure`: a stream runs, and the jack says the same as headphones(). False: refused. */
+    bool take(uint32_t value, bool sure) noexcept {
+        if (value > kSpeakers.steps) return false;
+        const uint32_t g = gain_of(value);
+        if (!sure || output_ == 0u) {
+            if (g > first_[0] && !speakers_heard_ && g > gain_of(position_[0])) return false;
+            position_[0] = value; /* louder is for the speakers alone, quieter for both */
+            if (!sure && value < position_[1]) position_[1] = value;
+            return true;
+        }
+        if (value > position_[1] && (!shown_ || (heard_ < kHeardTicks && g > first_[1]))) return false;
+        position_[1] = value;
+        shown_ = true;
+        return true;
+    }
+    bool headphones() const noexcept { return output_ != 0u; }
+    uint32_t position() const noexcept { return position_[output_]; }
+    uint32_t gain() const noexcept { return gain_of(position()); }
+
+  private:
+    uint32_t gain_of(uint32_t value) const noexcept { return output_gain(kSpeakers, value, false, cap_); }
+    uint32_t position_[2] = {}, first_[2] = {}, output_ = 0u, heard_ = 0u, cap_ = 0u;
+    bool speakers_heard_ = false, shown_ = false;
+};
+
 /* A mix may exceed full scale and would then pass the gain too loud: the last word on every sample. `limit`, of 65536, is the gain,
  * so that a low volume stays low whatever a program sends. */
 inline constexpr int32_t limit_sample(int32_t s, uint32_t limit) noexcept {

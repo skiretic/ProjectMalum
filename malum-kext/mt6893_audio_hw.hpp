@@ -29,7 +29,10 @@ bool headphones_only() noexcept;
 /* Only in the speakers' own hands-on test: from the next tick() on the gain field may go up to kTestWalls[part]. */
 void test_wall(uint32_t part) noexcept;
 bool amplifier_state(AmplifierState &s) noexcept;
-bool loud() noexcept; /* and as loud as in Android, malum_audio_loud=1 */
+bool loud() noexcept;
+/* Path::stay_quiet() and Path::audible(). */
+void stay_quiet() noexcept;
+bool audible() noexcept; /* and as loud as in Android, malum_audio_loud=1 */
 /* What the last tick saw at the jack. For the thread that calls tick(). */
 jack::State plug() noexcept;
 /* For a test, instead of tick() while nothing plays. */
