@@ -110,6 +110,10 @@ bool mf_iokit_finish_cl(struct mf_iokit *k, const struct mf_submit_cl *s, uint64
  * 'id', or of the pass that this thread is ending (0), which goes with a batch (mf_check_fold) or as a job of its own
  * (mf_check_sent, 0). 'say' gets a line for each difference, and now and then how much was compared. */
 extern bool mf_iokit_user_clean; /* false: the kernel cleans all that a job uses, nobody here does ("userclean" in malum_off) */
+/* For tests: memory that no job uses any more is filled with NaNs and cleaned to RAM. A job that reads what an earlier one left there
+ * then lacks parts each time, not only when the two differ. */
+void mf_poison(void *at, size_t bytes);
+extern bool mf_poison_heaps; /* the tiler heap, before each job that takes it */
 extern bool mf_iokit_job_ahead; /* false: each job is waited for before the next one ("jobahead" in malum_off) */
 /* true: no buffer is created or given back while a job of this program runs, as the kernel empties the GPU's caches
  * for that ("bufwait" in malum_on) */

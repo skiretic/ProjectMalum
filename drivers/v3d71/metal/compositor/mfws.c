@@ -2882,6 +2882,18 @@ static bool g_deep_ring;
 #else
 static bool g_deep_ring = true;
 #endif
+static bool g_poison_pages;
+/* For tests: the vertices and parameters of a slot are spoilt once its job is done, and the heaps. */
+void mfws_set_poison(int pages, int heaps) {
+    __atomic_store_n(&g_poison_pages, pages != 0, __ATOMIC_RELAXED);
+    __atomic_store_n(&mf_poison_heaps, heaps != 0, __ATOMIC_RELAXED);
+}
+static void poison_slot(const struct sub_slot *sl) {
+    mf_poison(sl->compact->map, COMPACT_BYTES);
+    if (sl->vb->used) mf_poison(sl->vb->map, sl->vb->used & ~3u);
+    for (unsigned i = 0; i < PARAM_BUFFERS; i++)
+        if (sl->params[i] && sl->params[i]->used) mf_poison(sl->params[i]->map, sl->params[i]->used & ~3u);
+}
 void mfws_set_deep_ring(int on) { __atomic_store_n(&g_deep_ring, on != 0, __ATOMIC_RELAXED); }
 static int ring_size(void) {
     if (!__atomic_load_n(&g_deep_ring, __ATOMIC_RELAXED)) return NSUB_SHALLOW;
@@ -2913,6 +2925,7 @@ static bool begin_locked(const struct mfws_surface *dst, enum mf_load_action loa
         wait_slot_locked(g_batch.slot);
     }
     if (g_dead) return false;
+    if (__atomic_load_n(&g_poison_pages, __ATOMIC_RELAXED)) poison_slot(&g_slots[g_batch.slot]);
     memset(&g_batch.dst_bo, 0, sizeof(g_batch.dst_bo));
     g_batch.dst = *dst;
     g_batch.dst_bo.handle = dst->handle;

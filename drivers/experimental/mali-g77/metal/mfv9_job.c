@@ -99,6 +99,23 @@ static bool target_fits(const struct mf_surface *s) {
            !(s->stride & 63);
 }
 
+/* mf_poison_heaps: the pool's last job is done. The ends of the heap are enough: the hardware starts there. */
+static void poison_heap(struct mf_device *dev, struct mf_job_pool *pool) {
+    enum { FIRST = 512 * 1024, LAST = 64 * 1024 };
+    struct mf_bo *bo = pool->tile_alloc;
+    if (bo && !bo->map) {
+        struct mf_bo *mapped = mf_bo_create_ex(dev, bo->size, "tiler heap", true);
+        if (!mapped || !mapped->map) return mf_bo_destroy(dev, mapped);
+        mf_bo_destroy(dev, bo);
+        pool->tile_alloc = bo = mapped;
+        bo->no_sync = true, bo->used = 64; /* cleaned here */
+        mf_poison(bo->map, bo->size);      /* all of it: the zeros of the allocation are still in the CPU's cache */
+    }
+    if (!bo) return;
+    mf_poison(bo->map, FIRST);
+    mf_poison((uint8_t *)bo->map + bo->size - LAST, LAST);
+}
+
 static bool begin(struct mf_job *job, struct mf_job_pool *pool) {
     struct mf_device *dev = job->dev;
     job->layers = 1;
@@ -121,6 +138,7 @@ static bool begin(struct mf_job *job, struct mf_job_pool *pool) {
     job->bcl_bo = pool->bcl;
     job->indirect_bo = pool->indirect;
     job->rcl_bo = pool->rcl;
+    if (mf_poison_heaps && job->pooled) poison_heap(dev, pool);
     job->tile_alloc = pool->tile_alloc;
     if (!job->bcl_bo || !job->rcl_bo || !job->indirect_bo || !job->tile_alloc) return false;
     cl_init(&job->bcl, job, job->bcl_bo);

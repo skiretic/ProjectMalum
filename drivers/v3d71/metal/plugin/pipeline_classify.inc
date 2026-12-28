@@ -162,10 +162,12 @@ static inline int rv_ws_commit_queue(void) {
  * screenshots, none of 150 with three); the cause is not known. "deepqueue" in malum_on (diagnostic builds): nine; in
  * malum_off: also fewer compositor jobs (mfws.c). */
 extern void mfws_set_deep_ring(int on);
+extern void mfws_set_poison(int pages, int heaps);
 static void rv_ws_queue_depth(void) {
     mfrp_set_depth(rv_on_word("deepqueue") ? 9 : 3);
 #ifdef MALUM_G77_METAL
     mfws_set_deep_ring(rv_on_word("deepring"));
+    mfws_set_poison(rv_on_word("pagepoison"), rv_on_word("heappoison")); /* mf_poison() */
 #endif
     mfrp_set_spare(!rv_off_word("passreuse")); /* the memory of finished passes for the next ones */
     mf_iokit_seq_cache = !rv_off_word("seqcache");

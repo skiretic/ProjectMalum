@@ -640,6 +640,13 @@ static kern_return_t submit_queued(struct mf_iokit *k, uint32_t method, const vo
 }
 
 bool mf_iokit_job_ahead = true;
+bool mf_poison_heaps;
+void mf_poison(void *at, size_t bytes) {
+    uint32_t *w = at;
+    for (size_t i = 0; i < bytes / 4; i++) w[i] = 0x7fc00000;
+    for (uintptr_t p = (uintptr_t)at & ~(uintptr_t)63; p < (uintptr_t)at + bytes; p += 64) __asm__ volatile("dc civac, %0" ::"r"(p));
+    __asm__ volatile("dsb sy" ::: "memory");
+}
 uint64_t mf_iokit_submit_cl_async(struct mf_iokit *k, const struct mf_submit_cl *s,
                                   bool *out_need_post_sync) {
     if (out_need_post_sync) *out_need_post_sync = false;
