@@ -332,6 +332,42 @@ class Rate {
     uint32_t start_ = 0u, frames_ = 0u, fingers_ = 0u;
 };
 
+/* One line a gesture: what the trackpad sent. The way of the first two fingers is in pixels of the panel. */
+class Sent {
+  public:
+    /* True when it printed a line. */
+    bool add(uint32_t now, const TrackpadFrame &frame, const Touches &touches, bool taken,
+             bool print) noexcept {
+        const uint32_t fingers = (frame.bytes - kFrameHead) / kFingerBytes;
+        if (frames_ == 0u) start_ = now;
+        ++frames_;
+        refused_ += !taken;
+        if (fingers > most_) most_ = fingers;
+        if (touches.count >= 2u) {
+            for (uint32_t i = 0u; i < 2u; ++i) {
+                to_[2u * i] = static_cast<int32_t>(touches.finger[i].at.x);
+                to_[2u * i + 1u] = static_cast<int32_t>(touches.finger[i].at.y);
+            }
+            if (!placed_) mem_copy(from_, to_, sizeof(to_));
+            placed_ = true;
+        }
+        if (fingers != 0u) return false;
+        if (print)
+            klog("[MT6893-TOUCH] TEST: trackpad sent %u frames in %u ms, up to %u fingers, moved %d, %d and "
+                 "%d, "
+                 "%d; %u refused\n",
+                 frames_, now - start_, most_, to_[0] - from_[0], to_[1] - from_[1], to_[2] - from_[2],
+                 to_[3] - from_[3], refused_);
+        *this = Sent();
+        return print;
+    }
+
+  private:
+    uint32_t start_ = 0u, frames_ = 0u, most_ = 0u, refused_ = 0u;
+    int32_t from_[4] = {}, to_[4] = {};
+    bool placed_ = false;
+};
+
 void run(uint32_t quarters, bool trackpad, bool log) noexcept {
     constexpr uint32_t kStepMs = 8u, kSlowLookMs = 100u, kSilentMs = 1000u, kMaxErrors = 10u,
                        kMaxRestarts = 5u;
@@ -339,6 +375,7 @@ void run(uint32_t quarters, bool trackpad, bool log) noexcept {
     Hand hand(quarters, trackpad);
     Touches touches = {};
     Rate rate;
+    Sent sent;
     TouchReport last = hand.release(0u); /* nothing is sent before the first touch: it would move a pointer */
     uint32_t looked = 0u, heard = 0u, errors = 0u, restarts = 0u, lines = 0u, count_at = kCountMs;
     bool listed = !log;
@@ -380,9 +417,11 @@ void run(uint32_t quarters, bool trackpad, bool log) noexcept {
             mt6893_guide::touch_report(report.bits, report.x_low | report.x_high << 8,
                                        report.y_low | report.y_high << 8);
         if (log && report.bits != last.bits && lines++ < kMaxLines) log_report(report, first, result);
-        if (const TrackpadFrame &frame = hand.frame(); frame.bytes != 0u)
-            g_counts.not_taken +=
-                mt6893_hid::deliver(g_trackpad, frame.data, frame.bytes) != kIOReturnSuccess;
+        if (const TrackpadFrame &frame = hand.frame(); frame.bytes != 0u) {
+            const bool taken = mt6893_hid::deliver(g_trackpad, frame.data, frame.bytes) == kIOReturnSuccess;
+            g_counts.not_taken += !taken;
+            lines += sent.add(now, frame, touches, taken, log && lines < kMaxLines);
+        }
         last = report;
         if (errors >= kMaxErrors) {
             errors = 0u;

@@ -229,7 +229,7 @@ having moved are a secondary click, sent by the mouse. Fingers that land during 
 
 `malum_touch=1` turns the touchscreen on, as a mouse with absolute positions and the trackpad; `2` is the mouse alone. `3` makes it a digitizer, for experiments: in the desktop in
 QEMU taps did not click then, and the pointer disappeared. `malum_rotate` is shared with the pad,
-`malum_touch_log=1` prints touches, and how many frames a second the chip sends for several fingers.
+`malum_touch_log=1` prints touches, how many frames a second the chip sends for several fingers, and a line for each gesture that the trackpad sent.
 
 The volume keys are a consumer control device, polled on the keypad block (`malum_buttons=1` turns them on, `malum_buttons_log=1` prints them). The power
 key is not read: it is behind the power chip.
