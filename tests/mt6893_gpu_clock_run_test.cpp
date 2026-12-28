@@ -58,7 +58,7 @@ static void programs_run() {
 extern "C" {
 void kpi_IOSleep(unsigned ms) {
     if (w.at_gate && ++w.waits > 100) longjmp(g_out, 1);
-    w.us += ms * 1000ull;
+    w.us += ms ? ms * 1000ull : 20u;
     programs_run();
 }
 void kpi_IOExitThread(void) { throw Exit{}; }
@@ -175,6 +175,8 @@ bool test_wait(uint64_t number) noexcept {
     return true;
 }
 bool test_healthy() noexcept { return !(w.reset && w.wrong()) && !(w.job_fails && w.wrong()); }
+bool clean_gpu_caches() noexcept { return true; }
+volatile uint32_t *test_uncached(const TestBuffer &b) noexcept { return reinterpret_cast<volatile uint32_t *>(b.at); }
 bool test_alive() noexcept { return !(w.reset && w.wrong()); }
 void test_report(uint64_t) noexcept {}
 } // namespace malum::mt6893_gpu
@@ -216,6 +218,10 @@ int main() {
     CHECK(!run(4, 0, [] { w.reading = [](mt6893_safety::Reading &r) { r.soc_mc = 80000; }; }));
     CHECK(w.restarts == 1 && w.submitted == 0);
     CHECK(!run(4, 0, [] { w.reset = true; }));
+    CHECK(w.restarts == 1 && w.submitted == 0);
+    (void)run(5, ~0ull, [] {});
+    CHECK(w.highest == 0 && w.restarts == 1 && w.submitted == 24 && g_gate == kClosed);
+    CHECK(!run(5, 0, [] { w.reading = [](mt6893_safety::Reading &r) { r.soc_mc = 80000; }; }));
     CHECK(w.restarts == 1 && w.submitted == 0);
     for (const uint32_t mode : {2u, 3u}) {
         g_case = "all right";

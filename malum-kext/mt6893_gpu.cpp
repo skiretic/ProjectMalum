@@ -473,6 +473,20 @@ Cycles read_cycles(bool start) noexcept {
     });
 }
 
+bool clean_gpu_caches() noexcept {
+    if (g->io.simulated) return true;
+    constexpr uint32_t kRaw = 0x20u, kClear = 0x24u, kCommand = 0x30u, kCleanInvalidate = 8u, kDone = 1u << 17;
+    return g->env.locked([=] {
+        g->io.write(kClear, kDone);
+        g->io.write(kCommand, kCleanInvalidate);
+        for (uint32_t us = 0u; us < 2000u; us += 5u) {
+            if (g->io.read(kRaw) & kDone) return g->io.write(kClear, kDone), true;
+            udelay(5u);
+        }
+        return false;
+    });
+}
+
 /* For the halt: the GPU writes to memory by itself. */
 bool quiesce(uint32_t wait_ms) noexcept {
     __atomic_store_n(&g_halting, true, __ATOMIC_SEQ_CST);

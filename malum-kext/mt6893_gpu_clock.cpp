@@ -4,6 +4,7 @@
  *   malum_gpu_clock=2   test: every step up and down again, with known answers at each
  *   malum_gpu_clock=3   test: many changes while jobs run, then malum_gpu_clock_s seconds (180) of load at the last step
  *   malum_gpu_clock=4   no change of the clock: a job that is known to work turns into the load of the tests, one thing at a time
+ *   malum_gpu_clock=5   the same, but only: when does the GPU see what the CPU has written, and the CPU what the GPU has?
  *
  * The tests need an image without a display. Test programs of the image take turns with them: a program that opens the GPU for the
  * first time waits for its turn, and a turn ends when "device-compositor" comes again after "device-kernels". The first thing that is
@@ -19,7 +20,7 @@
 namespace malum::mt6893_gpu {
 namespace {
 
-constexpr uint32_t kFollow = 1u, kStepTest = 2u, kJobTest = 4u; /* 3: many changes */
+constexpr uint32_t kFollow = 1u, kStepTest = 2u, kJobTest = 4u, kMemoryTest = 5u; /* 3: many changes */
 constexpr uint32_t kIdlePeriods = 50u;  /* then the thread sleeps until a job comes */
 constexpr uint32_t kOldMs = 5000u;      /* a reading: the safety layer looks once a second, a busy bus may hold it up */
 constexpr uint32_t kWidth = 1334u, kHeight = 750u, kPitch = kWidth * 4u, kPanelPitch = 752u * 4u;
@@ -469,13 +470,108 @@ bool test_jobs() noexcept {
     return t.jobs == t.steps || stop("the GPU refused a job, see [GPU-JOB]");
 }
 
+/* ---- who sees whose writes, and when? ---- */
+
+/* Every job writes another number. Memory is read past the CPU's caches, and through them after they were cleaned. */
+bool test_memory() noexcept {
+    Test &t = g_test;
+    const TestBuffer &job = t.job[0], &out = t.out[0], &big = t.panel;
+    volatile uint32_t *const raw_job = test_uncached(job), *const raw_out = test_uncached(out);
+    if (!raw_job || !raw_out) return stop("no uncached view of the memory");
+    auto *const words = reinterpret_cast<uint32_t *>(job.at);
+    auto *const result = reinterpret_cast<uint32_t *>(out.at);
+    constexpr uint32_t kNever = ~0u, kWays = 5u;
+    constexpr const char *kNames[kWays] = {"plain", "4 MB of other memory cleaned before", "a cache flush job behind it",
+                                           "the GPU's caches cleaned before", "5 ms between cleaning and start"};
+    uint32_t number = 0x68930000u;
+    for (uint32_t n = 0u; n < kWays * 4u; ++n) {
+        const uint32_t way = n % kWays, was = result[0];
+        if (!all_well(true)) return false;
+        kpi_bzero(job.at, 256u);
+        result[0] = 0u;
+        g77_job_header(words, G77_JOB_WRITE_VALUE, 1, 0, 0, 0, way == 2u ? job.va + 128u : 0u);
+        g77_write_value(words, 6u, out.va, ++number);
+        if (way == 2u) {
+            g77_job_header(words + 32, G77_JOB_CACHE_FLUSH, 2, 1, 0, 0, 0);
+            g77_cache_flush(words + 32, 1);
+        }
+        test_sync(job);
+        test_sync(out);
+        if (way == 1u) test_sync(big);
+        const bool cleaned = way != 3u || clean_gpu_caches();
+        if (way == 4u) kpi_IOSleep(5u);
+        const uint32_t before = raw_job[12], before_out = raw_out[0];
+        const uint64_t start = now_usec();
+        const uint64_t id = test_submit(job, &out, 1u);
+        const bool good = test_wait(id);
+        const uint64_t end = now_usec();
+        uint32_t seen[4] = {kNever, kNever, kNever, kNever}; /* result and status in memory; result and status by the caches */
+        for (uint32_t us = 0u; us < 20000u; us = static_cast<uint32_t>(now_usec() - end)) {
+            const uint32_t raw_result = raw_out[0], raw_status = raw_job[0];
+            test_sync(job);
+            test_sync(out);
+            const bool there[4] = {raw_result == number, raw_status == 1u, __atomic_load_n(result, __ATOMIC_RELAXED) == number,
+                                   __atomic_load_n(words, __ATOMIC_RELAXED) == 1u};
+            bool all = true;
+            for (uint32_t i = 0u; i < 4u; ++i) {
+                if (there[i] && seen[i] == kNever) seen[i] = us;
+                all = all && seen[i] != kNever;
+            }
+            if (all) break;
+            kpi_IOSleep(us < 1000u ? 0u : 1u);
+        }
+        const uint32_t late = raw_out[0];
+        const bool gpu = clean_gpu_caches();
+        const uint32_t after_gpu = raw_out[0];
+        test_sync(big);
+        test_sync(out);
+        klog("[GPU-MEM] %u, %s: %s after %u us; the number is %#x, in memory before the start %#x, result was %#x\n", n + 1u, kNames[way],
+             good ? "done" : "REFUSED", static_cast<uint32_t>(end - start), number, before, before_out);
+        klog("[GPU-MEM]   us until seen: result %d, status %d; by the CPU's caches %d, %d. Then %#x, GPU's caches cleaned%s %#x, CPU's %#x (earlier %#x)\n",
+             static_cast<int32_t>(seen[0]), static_cast<int32_t>(seen[1]), static_cast<int32_t>(seen[2]), static_cast<int32_t>(seen[3]), late,
+             gpu && cleaned ? "" : " (NO ANSWER)", after_gpu, result[0], was);
+        if (!good) test_report(id);
+        ++t.steps;
+        t.jobs += good && seen[0] == 0u && seen[2] == 0u;
+    }
+    /* the load, whose results fit into the uncached view */
+    const uint32_t count = mt6893_burn::words(true);
+    static_assert(mt6893_burn::words(true) * 4u <= 0x4000u);
+    for (uint32_t n = 0u; n < 4u; ++n) {
+        if (!all_well(true)) return false;
+        kpi_bzero(job.at, mt6893_burn::kBytes);
+        kpi_bzero(out.at, count * 4u);
+        mt6893_burn::write(job.at, job.va, out.va, true);
+        test_sync(job);
+        test_sync(out);
+        if (n & 1u) (void)clean_gpu_caches();
+        const uint64_t id = test_submit(job, &out, 1u);
+        const bool good = test_wait(id);
+        const uint32_t raw = mt6893_burn::sum(raw_out, count);
+        test_sync(out);
+        const uint32_t cached = mt6893_burn::sum(result, count);
+        kpi_IOSleep(20u);
+        const uint32_t late = mt6893_burn::sum(raw_out, count);
+        const bool gpu = clean_gpu_caches();
+        const uint32_t after_gpu = mt6893_burn::sum(raw_out, count);
+        klog("[GPU-MEM] load%s: %s; sum in memory %#x, by the CPU's caches %#x, 20 ms later %#x, GPU's caches cleaned%s %#x; right is %#x\n",
+             n & 1u ? ", GPU's caches cleaned before" : "", good ? "done" : "REFUSED", raw, cached, late, gpu ? "" : " (NO ANSWER)", after_gpu,
+             mt6893_burn::right_sum(true));
+        if (!good) test_report(id);
+        ++t.steps;
+        t.jobs += good && raw == mt6893_burn::right_sum(true);
+    }
+    klog("[GPU-MEM] %u of %u jobs right at once\n", t.jobs, t.steps);
+    return t.jobs == t.steps || stop("memory was not right at once, see [GPU-MEM]");
+}
+
 void run_test(void *) {
     Test &t = g_test;
     const uint32_t mode = load(g_mode);
     mt6893_safety::stops_end_run();
     kpi_IOSleep(t.simulated ? 1000u : 12000u); /* some readings of the safety layer */
     klog("[GPU-CLOCK] test %u starts: the chip may get %d C, the board %d\n", mode - 1u, kTestChipMc / 1000, kTestBoardMc / 1000);
-    const bool passed = all_well(mode == kJobTest) && prepare() && (mode == kStepTest ? test_steps() : mode == kJobTest ? test_jobs() : test_changes(argument("malum_gpu_clock_s", 180u)));
+    const bool passed = all_well(mode >= kJobTest) && prepare() && (mode == kStepTest ? test_steps() : mode == kJobTest ? test_jobs() : mode == kMemoryTest ? test_memory() : test_changes(argument("malum_gpu_clock_s", 180u)));
     store(g_gate, kClosed);
     const uint32_t at = mhz(clock_step());
     const Fault f = clock_step() ? set_clock_step(0u) : Fault::None;
@@ -528,7 +624,7 @@ void clock_wake() noexcept {
 
 void start_clock(bool tests_only, bool simulated) noexcept {
     const uint32_t mode = argument("malum_gpu_clock", 0u);
-    if (!mode || mode > kJobTest) return;
+    if (!mode || mode > kMemoryTest) return;
     if (mode != kFollow && !tests_only) {
         klog("[MT6893-GPU] clock: malum_gpu_clock=%u is a test and needs an image without a display. It stays at 350 MHz\n", mode);
         return;
@@ -536,7 +632,7 @@ void start_clock(bool tests_only, bool simulated) noexcept {
     g_test.simulated = simulated;
     g_test.random = 0x6893u;
     if (mode == kFollow && !g_wake.enable()) return;
-    if (mode == kJobTest) store(g_gate, kClosed); /* nobody else's jobs */
+    if (mode >= kJobTest) store(g_gate, kClosed); /* nobody else's jobs */
     store(g_mode, mode);
     if (!kpi_IOCreateThread(mode == kFollow ? follow : run_test, nullptr)) {
         klog("[MT6893-GPU] clock: no thread\n");

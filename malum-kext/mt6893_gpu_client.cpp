@@ -780,6 +780,13 @@ void test_sync(const TestBuffer &buffer) noexcept {
     const Locked l;
     (void)g->service.sync(buffer.handle, buffer.owner, 0u, 0u);
 }
+volatile uint32_t *test_uncached(const TestBuffer &buffer) noexcept {
+    const Locked l;
+    u64 bytes = 0;
+    const u64 pa = g->memory.segment(*g->service.pages(buffer.handle, buffer.owner), 0u, &bytes);
+    klog("[GPU-JOB] buffer %#x: memory %#llx, CPU attribute %#x\n", buffer.va, pa, memory_attribute(buffer.at));
+    return pa && bytes >= 0x4000u ? reinterpret_cast<volatile uint32_t *>(kpi_ml_io_map(pa, 0x4000u)) : nullptr;
+}
 /* No cache maintenance here: test_sync() before, and after the end for what the GPU wrote. */
 uint64_t test_submit(const TestBuffer &job, const TestBuffer *use, uint32_t count) noexcept {
     MalumQueuedCsd q{};

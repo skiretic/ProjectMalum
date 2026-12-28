@@ -23,6 +23,8 @@ struct Cycles {
 };
 Cycles read_cycles(bool start) noexcept; /* all 0: simulated */
 bool halting() noexcept;
+/* The GPU writes back and drops its caches, its L2 too. False: it did not say that it is done. Between jobs only. */
+bool clean_gpu_caches() noexcept;
 
 /* ---- mt6893_gpu_client.cpp ---- */
 /* Its clock is not known and does not change: it stops for good, and a display's pictures come from the CPU. */
@@ -36,6 +38,8 @@ struct TestBuffer {
 /* `desktop`: of the owner that turns the pictures, otherwise of an ordinary one. Each has its own address space. */
 bool test_buffer(uint64_t bytes, TestBuffer &out, bool desktop = false) noexcept;
 void test_sync(const TestBuffer &buffer) noexcept;
+/* Its first 16 KB once more, past the CPU's caches; null: no such mapping. Never unmapped. */
+volatile uint32_t *test_uncached(const TestBuffer &buffer) noexcept;
 uint64_t test_submit(const TestBuffer &job, const TestBuffer *use, uint32_t count) noexcept; /* 0: refused */
 bool test_wait(uint64_t number) noexcept; /* false: failed, or not done in time */
 bool test_healthy() noexcept; /* no job has failed and the GPU was never reset */
