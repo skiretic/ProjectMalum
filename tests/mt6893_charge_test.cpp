@@ -162,6 +162,12 @@ Reading last_reading() noexcept {
 }
 } // namespace malum::mt6893_safety
 
+namespace malum::mt6893_awake {
+bool hold() noexcept {
+    return g_args.find(" sleepy ") == std::string::npos;
+}
+} // namespace malum::mt6893_awake
+
 extern "C" {
 static int g_object;
 malum::IOService *kpi_IOPMPowerSource_powerSource() {
@@ -551,6 +557,12 @@ static void battery() {
     go(500u, [](uint32_t look) { g_reading.mv = look < 30u ? 3900 : 3480; });
     run();
     CHECK(g_battery.percent <= 5u);
+    /* Nothing prevents a sleep: no battery. */
+    reset("malum_charge=1 malum_battery=1 sleepy");
+    started();
+    go(60u);
+    run();
+    CHECK(!g_battery.installed && g_battery.updates == 0u);
     using G = chg::Gauge;
     static_assert(G::minutes(50u, -500) == 300 && G::minutes(50u, 500) == 300 && G::minutes(50u, 20) == -1);
 }

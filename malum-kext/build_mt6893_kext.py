@@ -58,6 +58,7 @@ SOURCES = (
     ("mt6893_pmic.cpp", "-Oz"),
     ("mt6893_safety.cpp", "-Oz"),
     ("mt6893_clock.cpp", "-Oz"),
+    ("mt6893_awake.cpp", "-Oz"),
     ("mt6893_charge.cpp", "-Oz"),
     ("mt6893_shutdown.cpp", "-Oz"),
     ("mt6893_load.cpp", "-O2"),
@@ -153,6 +154,7 @@ WATCH_HOOKS = (
      0xFFFFFE00071F0900),
 )
 # Called, not hooked.
+ROOT_DOMAIN = "__ZN14IOPMrootDomain"
 POWER_SOURCE = "__ZN15IOPMPowerSource"
 CLOCK_MANAGER = "__ZN22IOTimeSyncClockManager"
 EXTRA_KPI = (
@@ -160,6 +162,9 @@ EXTRA_KPI = (
     ("kpi_IOTimeSyncClockManager_sharedClockManager", CLOCK_MANAGER + "18sharedClockManagerEv", 0xFFFFFE00071F0B00),
     ("kpi_IOTimeSyncClockManager_updateTranslationService", CLOCK_MANAGER + "24updateTranslationServiceEv",
      0xFFFFFE00071F0C00),
+    ("kpi_IOService_getPMRootDomain", "__ZN9IOService15getPMRootDomainEv", 0xFFFFFE00071F2800),
+    ("kpi_IOPMrootDomain_createPMAssertion", ROOT_DOMAIN + "17createPMAssertionEyjP9IOServicePKc", 0xFFFFFE00071F2880),
+    ("kpi_IOPMrootDomain_getPMAssertionLevel", ROOT_DOMAIN + "19getPMAssertionLevelEy", 0xFFFFFE00071F2900),
     *((f"kpi_IOPMPowerSource_{name}", f"{POWER_SOURCE}{len(name)}{name}E{args}", 0xFFFFFE00071F2000 + i * 0x80)
       for i, (name, args) in enumerate((
           ("powerSource", "v"), ("setExternalConnected", "b"), ("setExternalChargeCapable", "b"),

@@ -4,8 +4,8 @@
  * Boot-args: malum_charge=1 only reads and logs. 2 lets the input go up to what the supply offers, 2.5 A at most. 3 also lets the
  * battery take up to 1.5 A, as Linux does. malum_charge_sim=1 to 4 is a made-up charger for QEMU: a good supply, a weak one,
  * one that comes and goes, none.
- * malum_battery=1 with any of them shows macOS a battery. Then macOS uses its settings for laptops: without a supply it
- * sleeps after a minute without input (pmset -b sleep 0 displaysleep 0 disksleep 0 turns that off).
+ * malum_battery=1 with any of them shows macOS a battery. Then macOS uses its settings for laptops, which sleep after a minute
+ * without input: only with mt6893_awake.cpp.
  *
  * Written are two registers, the input limit and the battery's current, and mt6893_i2c.hpp lets nothing else through. The
  * boost converter, the voltage, the second charger and the USB-C controller are never written. */
@@ -14,6 +14,7 @@
 #include <stdint.h>
 
 #include "malum_platform.hpp"
+#include "mt6893_awake.hpp"
 #include "mt6893_charge.hpp"
 #include "mt6893_charge_policy.hpp"
 #include "mt6893_i2c.hpp"
@@ -284,7 +285,7 @@ void start() noexcept {
          : g.mode == 2u ? "the input follows the supply"
                         : "the input follows the supply, the battery may take more",
          g.sim != 0u ? ", SIMULATED" : "");
-    if (argument("malum_battery", 0u) == 1u) publish_battery();
+    if (argument("malum_battery", 0u) == 1u && mt6893_awake::hold()) publish_battery();
     if (!kpi_IOCreateThread(run, nullptr)) klog("[MT6893-CHARGE] no thread\n");
 }
 
