@@ -217,7 +217,8 @@ The drivers that it tests must be turned on as well. To play them to macOS in QE
 
 The touchscreen, a Hynitron CST3xx on I2C0, is a pointer for one finger and a trackpad for more. One finger works on the device; more
 than one is tested only against a model of the chip and its bus, and in QEMU with frames made for the test. A tap clicks,
-moving the finger drags, resting it for 0.6 s is a secondary click. The driver polls: it looks at the chip's signal every 8 ms
+moving the finger drags, resting it for 0.6 s is a secondary click. A tap within 0.4 s and 5.8 mm of the last one
+clicks at the same place, because macOS counts no double click otherwise. The driver polls: it looks at the chip's signal every 8 ms
 and uses the bus only if there is one, while a finger is down, and ten times a second. It resets the chip and sends it nothing but
 the few commands of `write_allowed()` in `mt6893_touch_proto.hpp`. It relies on Linux for the chip's supply and the bus timing.
 

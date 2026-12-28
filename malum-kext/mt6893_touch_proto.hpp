@@ -139,11 +139,18 @@ inline constexpr uint8_t kTabletDescriptor[] = {
  * movement presses at the place where it started and drags, resting the finger is a secondary click. A button goes up while
  * the finger is still in range, and only then does the finger leave: with both in one report, macOS kept the button of the
  * digitizer pressed. With `patient`, a movement presses no sooner than kLandMs after the finger landed, because a second
- * finger may be about to land; nothing of the movement is lost. */
+ * finger may be about to land; nothing of the movement is lost.
+ *
+ * macOS counts two clicks as a double click only if they are nearly at the same place, as those of a mouse are. A fingertip
+ * lands up to 4 mm beside its last tap, so a tap soon after another and near it clicks where that one did. A drag still
+ * begins where the finger landed. */
 class Finger {
   public:
     static constexpr uint32_t kHoldMs = 600u, kClickMs = 30u, kLiftMs = 16u, kLandMs = 60u;
     static constexpr int32_t kStill = 14; /* pixels, about 1 mm */
+    static constexpr uint32_t kAgainMs =
+        400u; /* from a click to the next landing; macOS allows 500 between clicks */
+    static constexpr int32_t kNear = 75; /* pixels, 5.8 mm */
 
     explicit constexpr Finger(uint32_t quarters = 0u, bool patient = false) noexcept
         : quarters_(quarters), patient_(patient) {}
@@ -156,19 +163,28 @@ class Finger {
         case State::Up:
             if (!touch.down) break;
             start_ = at_ = last_ = touch.at;
+            tapped_ = tapped_ && now_ms - tap_ms_ <= kAgainMs && !far(start_, tap_, kNear);
+            if (tapped_) at_ = tap_;
             finger_ = touch.finger;
             since_ = now_ms;
             state_ = State::Waiting;
             break;
         case State::Waiting:
-            if ((!touch.down || other) && !far(last_, start_, kStill)) {
-                since_ = now_ms;
+            if (far(last_, start_, kStill)) { /* no tap */
                 at_ = start_;
+                tapped_ = false;
+            }
+            if ((!touch.down || other) && !far(last_, start_, kStill)) {
+                since_ = tap_ms_ = now_ms;
+                tap_ = at_;
+                tapped_ = true;
                 state_ = State::Clicking;
             } else if (!touch.down || other ||
                        (far(last_, start_, kStill) && (!patient_ || now_ms - since_ >= kLandMs))) {
                 state_ = State::Pressing; /* pressed at the start first, then it follows */
             } else if (now_ms - since_ >= kHoldMs) {
+                at_ = start_;
+                tapped_ = false;
                 state_ = State::Secondary;
             }
             break;
@@ -194,6 +210,7 @@ class Finger {
 
     /* The chip went silent: every button up, and no click. */
     TouchReport release(uint32_t now_ms) noexcept {
+        tapped_ = false;
         if (state_ == State::Waiting)
             state_ = State::Up;
         else if (state_ != State::Up && state_ != State::Lifting)
@@ -222,9 +239,9 @@ class Finger {
         return touch_report(bits, at_, quarters_);
     }
 
-    uint32_t quarters_, since_ = 0u;
-    bool patient_;
-    Vector start_ = {}, at_ = {}, last_ = {};
+    uint32_t quarters_, since_ = 0u, tap_ms_ = 0u;
+    bool patient_, tapped_ = false;
+    Vector start_ = {}, at_ = {}, last_ = {}, tap_ = {}; /* tap_: where the last click was */
     uint8_t finger_ = 0u;
     State state_ = State::Up;
 };
