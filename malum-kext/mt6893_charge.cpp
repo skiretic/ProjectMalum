@@ -146,16 +146,16 @@ template <class AnyBus> bool apply(AnyBus &bus, const Look &l, const Decision &d
     return ok;
 }
 
+/* What the registers had, and what they should have; in brackets the registers in the order of Look, then the charge state. */
 void print(const char *what, const Look &l, const Decision &d, const mt6893_safety::Reading &r,
            uint32_t percent) noexcept {
-    klog("[MT6893-CHARGE] %s: %s. input %d mA, battery at most %d mA and %d mV; offered %d mA%s; battery %d "
-         "mV %d mA, about "
-         "%u %%, board %d (%x %x %x %x %x %x %x %x, %x %x %x, %x)\n",
-         what, name(d.why), d.input_ma != 0 && g.mode >= 2u ? d.input_ma : input_ma(l.input),
-         d.current_ma != 0 && g.mode >= 2u ? d.current_ma : current_ma(l.current), voltage_mv(l.voltage),
-         offered_ma(l.pins), (l.listens & 1u) != 0u ? " or by contract" : "", r.mv, r.ma, percent, r.board_mc,
-         l.boost, l.select, l.input, l.voltage, l.floor, l.current, l.watchdog, l.events, l.pins, l.power,
-         l.listens, g.state);
+    klog("[MT6893-CHARGE] %s: %s. input %d mA, should be %d; battery at most %d mA, should be %d; offered %d "
+         "mA%s; battery "
+         "%d mV %d mA, about %u %%, board %d (%x %x %x %x %x %x %x %x, %x %x %x, %x)\n",
+         what, name(d.why), input_ma(l.input), d.input_ma != 0 ? d.input_ma : input_ma(l.input),
+         current_ma(l.current), d.current_ma != 0 ? d.current_ma : current_ma(l.current), offered_ma(l.pins),
+         (l.listens & 1u) != 0u ? " or by contract" : "", r.mv, r.ma, percent, r.board_mc, l.boost, l.select,
+         l.input, l.voltage, l.floor, l.current, l.watchdog, l.events, l.pins, l.power, l.listens, g.state);
 }
 
 /* The battery in macOS: percent, and whether a supply is there. */
@@ -237,7 +237,8 @@ void run(void *) noexcept {
         const bool full = supply && g.state >> 6 == 2u;
         const uint32_t percent =
             fresh && r.battery_ok ? gauge.step(now, r.mv, r.ma, r.charge_uah, supply, full) : gauge.percent();
-        if (l.ok && (d.why != printed || (g.mode >= 2u && d.input_ma != printed_ma) || now >= log_at)) {
+        if (l.ok && ((d.why != printed && d.why != Why::Hold) || (g.mode >= 2u && d.input_ma != printed_ma) ||
+                     now >= log_at)) {
             print(now >= log_at ? "state" : "change", l, d, r, percent);
             if (now >= log_at) log_at = now + kLogMs;
             printed = d.why;
