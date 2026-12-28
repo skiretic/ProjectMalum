@@ -82,6 +82,10 @@ class TestMt6893Cores(unittest.TestCase):
         self.assertIn(f"kWordAt = 0x{el1_only.SCHED_WORD_VA:X}ull, kMovesAt = kWordAt + 8u, kMarkAt = kWordAt + 16u", text)
         self.assertEqual((el1_only.SCHED_MOVES_VA, el1_only.SCHED_MARK_VA), (el1_only.SCHED_WORD_VA + 8, el1_only.SCHED_WORD_VA + 16))
         self.assertIn(f"kMark = 0x{el1_only.SCHED_MARK:x}ull", text)
+        self.assertIn("kMissedAt = kWordAt - 64u, kPullsAt = kMissedAt + 8u;", text)
+        self.assertEqual(el1_only.SCHED_COUNTS_VA, el1_only.SCHED_WORD_VA - 64)
+        self.assertGreaterEqual(el1_only.SCHED_COUNTS_VA, el1_only.CORE_DATA_VA + 6 * 64 + 24)
+        self.assertLessEqual(el1_only.SCHED_COUNTS_VA + 16, el1_only.CORE_DATA_VA + 7 * 64)
         # Eight cores with three numbers each, 64 bytes apart, and one address at the end.
         self.assertGreaterEqual(el1_only.SCHED_WORD_VA, el1_only.CORE_DATA_VA + 7 * 64 + 24)
         self.assertLessEqual(el1_only.SCHED_MARK_VA + 8, el1_only.SMP_SYMBOLS["g_cores_va"])

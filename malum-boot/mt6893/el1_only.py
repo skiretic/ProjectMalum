@@ -48,12 +48,18 @@ CORE_DATA_VA, CORE_DATA_SIZE = 0xFFFFFE000AD91E00, 0x200
 SMP_SYMBOLS |= {"core_switches": CORE_DATA_VA, "g_cores_va": CORE_DATA_VA + 0x1F8}
 # For sched_big.c: the driver's word, a count, and a mark that says that this kernel has the code.
 SCHED_WORD_VA, SCHED_MOVES_VA, SCHED_MARK_VA, SCHED_MARK = CORE_DATA_VA + 0x1E0, CORE_DATA_VA + 0x1E8, CORE_DATA_VA + 0x1F0, 0x6769426465686353
+SCHED_COUNTS_VA = CORE_DATA_VA + 0x1A0  # behind the three numbers of core 6
 SCHED_SYMBOLS = {"sched_big_word": SCHED_WORD_VA, "sched_big_moves": SCHED_MOVES_VA,
+                 "sched_big_missed": SCHED_COUNTS_VA, "sched_big_pulls": SCHED_COUNTS_VA + 8,
+                 "clutch_choose_thread": 0xFFFFFE0009F91B80, "pset_unlock": 0xFFFFFE0009F7F520, "cause_ast_check": 0xFFFFFE000A0E69C8,
+                 "processor_array": 0xFFFFFE000793D628,
                  "choose_processor_back": 0xFFFFFE0009F99090, "processor_csw_check": 0xFFFFFE0009F90164}
 SCHED_SITES = (  # site, its instruction, link, stub
     (0xFFFFFE0009F9908C, 0xD503237F, False, "sched_choose"),  # choose_processor: pacibsp
     (0xFFFFFE0009F93B80, 0x97FFF179, True, "sched_check"),  # csw_check_locked: bl sched_clutch_processor_csw_check
     (0xFFFFFE0009F94FB0, 0xB90057E9, True, "sched_select"),  # thread_select: str w9, [sp, #84]
+    (0xFFFFFE0009F95340, 0x97FFF210, True, "sched_take"),  # thread_select: bl sched_clutch_choose_thread
+    (0xFFFFFE0009F957FC, 0x97FFA749, True, "sched_idle"),  # thread_select: bl pset_unlock
 )
 SCHED_EXPECTED = (  # instructions that show the offsets of sched_big.h and what the registers hold
     (0xFFFFFE0009F991EC, 0xF9402408),  # choose_processor: ldr x8, [x0, #72], idle cores
@@ -71,6 +77,13 @@ SCHED_EXPECTED = (  # instructions that show the offsets of sched_big.h and what
     (0xFFFFFE0009F94EEC, 0xAA0003F9),  # mov x25, x0, the thread
     (0xFFFFFE0009F94FB4, 0xB90067E8),  # str w8, [sp, #100]
     (0xFFFFFE0009F94FB8, 0x7200011F),  # tst w8, #1
+    (0xFFFFFE0009F95748, 0xB9400288),  # thread_select: ldr w8, [x20], a core's state
+    (0xFFFFFE0009F95764, 0x52800082),  # mov w2, #4, idle
+    (0xFFFFFE0009F957F8, 0x91020260),  # add x0, x19, #0x80, the set's lock
+    (0xFFFFFE0009F95054, 0xB9402A89),  # ldr w9, [x20, #40], current_pri
+    (0xFFFFFE0009F95334, 0xAA1403E0),  # mov x0, x20
+    (0xFFFFFE0009F99220, 0x90FECD34),  # choose_processor: adrp x20, processor_array
+    (0xFFFFFE0009F99224, 0x9118A294),  # add x20, x20, #0x628
 )
 ML_IO_MAP_VA, PANIC_VA = 0xFFFFFE000A0E6298, 0xFFFFFE000A87D194
 SWITCH_VA = 0xFFFFFE000A0EA784  # machine_switch_context

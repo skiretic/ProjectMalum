@@ -295,12 +295,14 @@ void finish(State &s) noexcept {
 }
 
 void print_moves(const char *tag) noexcept {
-    uint64_t moves = 0u;
+    mt6893_sched_big::Counts c{};
     uint32_t pauses = 0u;
     bool paused = false;
-    if (mt6893_sched_big::counts(moves, pauses, paused))
-        klog("%s since the start: %llu moves from a small core to an idle big one, %u pauses because of heat%s\n", tag,
-             static_cast<unsigned long long>(moves), pauses, paused ? ", now too" : "");
+    if (mt6893_sched_big::counts(c, pauses, paused))
+        klog("%s since the start: %llu moves from a small core to an idle big one, %u pauses because of heat%s; %llu taken by a small core first, "
+             "%llu times a big core asked for one\n", tag, static_cast<unsigned long long>(c.moves), pauses,
+             paused ? ", now too" : "", static_cast<unsigned long long>(c.missed),
+             static_cast<unsigned long long>(c.pulls));
 }
 
 void observe(void *arg) {
