@@ -327,6 +327,15 @@ inline constexpr bool command_allowed(uint32_t raw, uint32_t arg, uint32_t block
     }
 }
 
+/* For a card that is to run in SDR104, which command_allowed() knows nothing of: the two CMD6 that ask for it and choose
+ * it. They store nothing. Everything else is still up to command_allowed(). */
+inline constexpr uint32_t kSwitchToSdr104 = 0x80FFFFF3u;
+inline constexpr uint32_t kAskForSdr104 = 0x00FFFFF3u;
+inline constexpr bool chooses_sdr104(uint32_t raw, uint32_t arg, uint32_t blocks, bool app) noexcept {
+    return !app && raw == encode_data_cmd(6u, false, 64u, 1u) && blocks == 1u &&
+           (arg == kSwitchToSdr104 || arg == kAskForSdr104);
+}
+
 /* malum_sd_write_test=N, once, N from 1 to 999999999. Anything else is 0: no test. */
 inline constexpr uint32_t test_run_argument(const char *args,
                                             const char *name = "malum_sd_write_test") noexcept {

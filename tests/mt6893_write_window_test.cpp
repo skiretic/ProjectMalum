@@ -297,6 +297,14 @@ static int test_command_words() {
             CHECK(other || !command_allowed(raw, g.arg, g.blocks, g.app, true, w));
         }
     }
+    /* SDR104 has a check of its own, for its two CMD6 and nothing else. */
+    CHECK(chooses_sdr104(0x00400886u, 0x80FFFFF3u, 1u, false) &&
+          chooses_sdr104(0x00400886u, 0x00FFFFF3u, 1u, false));
+    CHECK(!chooses_sdr104(0x00400886u, 0x80FFFFF3u, 2u, false) &&
+          !chooses_sdr104(0x00400886u, 0x80FFFFF3u, 1u, true) &&
+          !chooses_sdr104(0x00400886u, 0x80FFFFF2u, 1u, false) &&
+          !chooses_sdr104(0x00400886u, 0x80FFFF33u, 1u, false) &&
+          !chooses_sdr104(encode_data_cmd(24u, true, 512u, 1u), 0x80FFFFF3u, 1u, false));
     for (const uint32_t arg : {0x80FFFFF2u, 0x80FFFFF3u, 0x80FFFFF5u, 0x80FFFFEFu, 0x80FFFF1Fu, 0x80FFF1FFu,
                                0x80FFFFF0u, 0x00FFFFF1u, 0u})
         CHECK(!command_allowed(0x00400886u, arg, 1u, false, true, w));

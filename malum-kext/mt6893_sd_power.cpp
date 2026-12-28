@@ -26,7 +26,8 @@ constexpr uint32_t kSupplyOnMs = 20u;
 using mt6893_i2c::Bus;
 using mt6893_i2c::Session;
 
-MmioRegion g_top, g_infra, g_gpio, g_apmixed;
+MmioRegion g_top, g_infra, g_gpio, g_apmixed, g_pads;
+uint32_t g_linux_drive; /* known once g_pads is mapped */
 
 void run_gate(const Gate &gate) noexcept {
     g_infra.wr32(gate.run, gate.bit);
@@ -129,6 +130,18 @@ void log_clocks(const char *when) noexcept {
 
 void gate_source(bool running) noexcept {
     g_infra.wr32(running ? kGateMsdc1Source.run : kGateMsdc1Source.stop, kGateMsdc1Source.bit);
+}
+
+bool drive_strongly(bool strong) noexcept {
+    if (!g_pads.valid()) {
+        if (!strong) return true; /* never changed */
+        if (!g_pads.map(kSdPadPhys, kBlockBytes)) return false;
+        g_linux_drive = g_pads.rd32(0u) & kDriveMask;
+    }
+    const uint32_t now = g_pads.rd32(0u);
+    const uint32_t wanted = (now & ~kDriveMask) | (strong ? kDrive8mA : g_linux_drive);
+    if (wanted != now) g_pads.wr32(0u, wanted);
+    return g_pads.rd32(0u) == wanted;
 }
 
 bool pins_ready() noexcept {

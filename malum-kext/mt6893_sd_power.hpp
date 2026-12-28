@@ -14,6 +14,9 @@ void log_clocks(const char *when) noexcept;
 /* The source gate must be closed while the MSDC clock divider changes. */
 void gate_source(bool running) noexcept;
 
+/* The SD pins with 8 mA, which SDR104 needs, or again as Linux had set them. False if it did not take. */
+bool drive_strongly(bool strong) noexcept;
+
 bool pins_ready() noexcept;
 bool card_present() noexcept;
 
