@@ -475,7 +475,7 @@ void run_test(void *) {
     mt6893_safety::stops_end_run();
     kpi_IOSleep(t.simulated ? 1000u : 12000u); /* some readings of the safety layer */
     klog("[GPU-CLOCK] test %u starts: the chip may get %d C, the board %d\n", mode - 1u, kTestChipMc / 1000, kTestBoardMc / 1000);
-    const bool passed = all_well() && prepare() && (mode == kStepTest ? test_steps() : mode == kJobTest ? test_jobs() : test_changes(argument("malum_gpu_clock_s", 180u)));
+    const bool passed = all_well(mode == kJobTest) && prepare() && (mode == kStepTest ? test_steps() : mode == kJobTest ? test_jobs() : test_changes(argument("malum_gpu_clock_s", 180u)));
     store(g_gate, kClosed);
     const uint32_t at = mhz(clock_step());
     const Fault f = clock_step() ? set_clock_step(0u) : Fault::None;

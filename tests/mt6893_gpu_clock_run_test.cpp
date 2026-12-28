@@ -83,6 +83,13 @@ void kpi_clock_get_uptime(uint64_t *t) { *t = w.us * 1000; }
 void kpi_absolutetime_to_nanoseconds(uint64_t t, uint64_t *ns) { *ns = t; }
 void kpi_nanoseconds_to_absolutetime(uint64_t ns, uint64_t *t) { *t = ns; }
 IOSimpleLock *kpi_IOSimpleLockAlloc(void) { return reinterpret_cast<IOSimpleLock *>(&w); }
+/* only the governor that follows the load would use these */
+void kpi_IOSimpleLockLock(IOSimpleLock *) {}
+void kpi_IOSimpleLockUnlock(IOSimpleLock *) {}
+bool kpi_ml_set_interrupts_enabled(bool) { return true; }
+int kpi_assert_wait_deadline(void *, uint32_t, uint64_t) { return 0; }
+int kpi_thread_block(void (*)(void *, int)) { return 0; }
+int kpi_thread_wakeup_prim(void *, bool, int) { return 0; }
 void malum_darwin_iolog_tramp(const char *text, const uint64_t *, size_t) {
     if (std::getenv("SHOW")) std::printf("%s: %s", g_case, text);
 }
