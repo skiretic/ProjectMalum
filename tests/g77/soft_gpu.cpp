@@ -888,6 +888,7 @@ void SoftGpu::vertex_job(u64 job, u32 *status) {
     } else {
         used = t[40]; // kept here by this model only
         CHECK((j[5] >> 16) == (j[4] >> 16) - 1, "tiler jobs wait for one another");
+        CHECK((j[4] >> 16) != 1, "a chain begins with the tiler context %llx of another: list %llu, %u bytes", context, list, t[40]);
     }
     const u64 packets = addr(h, 2) + used, size = ((u64)total * packet + 63) & ~63ull;
     used += size;

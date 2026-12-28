@@ -107,8 +107,8 @@ for t; do
       link libhostgpu.dylib -dynamiclib -install_name @rpath/libhostgpu.dylib $(objects host_shim "${GPU[@]}") "${LIBS[@]}" -framework IOKit -framework CoreFoundation -framework IOSurface
       for f in renderbox icons coreimage layers depth16 commits; do clang -arch arm64 -fno-objc-arc -g -w -o "$O/$f" "$T/$f.m" "$O/libhostgpu.dylib" -Wl,-rpath,"$O" -framework AppKit -framework CoreImage -framework QuartzCore -framework IOSurface -framework Metal; done
       clang -arch arm64 -fno-objc-arc -g -w -o "$O/targets" "$T/targets.m" "$O/libhostgpu.dylib" -Wl,-rpath,"$O" -framework AppKit -framework SceneKit -framework Metal
-      clang -arch arm64 -fno-objc-arc -g -w -o "$O/edges" "$T/edges.m" "$O/libhostgpu.dylib" -Wl,-rpath,"$O" -framework Foundation -framework Metal
-      clang -arch arm64 -fno-objc-arc -O1 -w -DDEVICE -mmacosx-version-min=15.0 -o "$O/edges-device" "$T/edges.m" -framework Foundation -framework IOKit -framework Metal
+      clang -arch arm64 -fno-objc-arc -g -w -o "$O/edges" "$T/edges.m" "$O/libhostgpu.dylib" -Wl,-rpath,"$O" -framework AppKit -framework SceneKit -framework Metal
+      clang -arch arm64 -fno-objc-arc -O1 -w -DDEVICE -mmacosx-version-min=15.0 -o "$O/edges-device" "$T/edges.m" -framework AppKit -framework SceneKit -framework IOKit -framework Metal
       # OpenGL ES, through the ANGLE of a browser on this Mac: angle FOLDER PLUGIN.bundle
       clang -arch arm64 -dynamiclib -fno-objc-arc -w -o "$O/libourdevice.dylib" "$T/our_device.m" -install_name @rpath/libourdevice.dylib -framework Foundation -framework Metal
       clang -arch arm64 -fno-objc-arc -g -w -I"$M/include" -o "$O/angle" "$T/angle.m" "$O/libourdevice.dylib" "$O/libhostgpu.dylib" -Wl,-rpath,"$O" -Wl,-rpath,/Applications/Firefox.app/Contents/MacOS -framework Foundation -framework Metal
@@ -145,6 +145,11 @@ for t; do
     link air_test $(objects air_test "${BACKEND[@]}" "${GPU[@]}" "${AIR[@]}") "${LIBS[@]}" "${AIR_LIBS[@]}" -framework IOKit -framework CoreFoundation -framework IOSurface
     "$("$LLVM_CONFIG" --bindir)/llvm-as" "$ROOT/tests/graphics/air-unit/ushort_ids.ll" -o "$O/ushort_ids.bc"
     "$O/air_test" "$O/ushort_ids.bc" ushort_ids ;;
+  triangles) # are any lost when jobs overlap? For the software GPU, and for the real one
+    ( SAN= ; backend; simulator; cc test_triangles "$T/triangles.c" -w -I"$ROOT/tests/graphics"
+      link triangles $(objects test_triangles "${BACKEND[@]}" "${GPU[@]}") "${LIBS[@]}" -framework IOKit -framework CoreFoundation -framework IOSurface
+      link device-triangles $(objects test_triangles "${BACKEND[@]}") "${LIBS[@]}" -framework IOKit -framework CoreFoundation -framework IOSurface
+      codesign -f -s - "$O/device-triangles" ); done_backend= ;;
   device)
     ( SAN= ; backend; for f in frame compositor; do
       if [ $f = frame ]; then s="$T/frame.c"; else s="$ROOT/tests/graphics/test_mfws.c"; fi

@@ -116,11 +116,11 @@ void HostMemory::clean_here(const void *at, size_t bytes) {
         const u64 first = (const uint8_t *)at - b->cpu;
         CHECK(first + bytes <= b->bytes);
         cleaned_here += bytes, b->cleaned_here = true;
-        for (u64 i = first & ~63ull; i < first + bytes; i += 64)
-            if (memcmp(b->cpu + i, b->shadow.data() + i, 64)) {
-                memcpy(b->ram.data() + i, b->cpu + i, 64);
-                memcpy(b->shadow.data() + i, b->cpu + i, 64);
-            }
+        // The program has written all of it since the last job, also where the value is the one it had: the GPU may have
+        // changed that line since.
+        const u64 from = first & ~63ull, to = std::min((first + bytes + 63) & ~63ull, b->bytes);
+        memcpy(b->ram.data() + from, b->cpu + from, to - from);
+        memcpy(b->shadow.data() + from, b->cpu + from, to - from);
         return;
     }
     CHECK(!"memory that no buffer has");
