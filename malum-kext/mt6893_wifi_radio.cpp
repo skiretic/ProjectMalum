@@ -36,7 +36,6 @@ class Radio final : public RadioDevice {
         kpi_IOLockLock(power_lock_);
         const bool ok = device_.start(files_, events, address);
         kpi_IOLockUnlock(power_lock_);
-        __atomic_store_n(&g_tried, true, __ATOMIC_RELEASE);
         klog("[MT6893-WIFI] radio %s\n", ok ? "started" : "NOT started");
         return ok;
     }
@@ -47,6 +46,7 @@ class Radio final : public RadioDevice {
         if (!off) klog("[MT6893-WIFI] some of the radio STAYS ON\n");
     }
     void dispose() noexcept override;
+    bool can_try_again() const noexcept override { return true; }
 
     bool rest(Pace pace, bool moved) noexcept override {
         if (moved && pace == Pace::Active) return true; /* there may be more */
@@ -95,6 +95,8 @@ bool register_wifi(KernelBus &bus, mt6893_connsys::Power<KernelBus> &power, IOLo
     __atomic_store_n(&g_radio, radio, __ATOMIC_RELEASE);
     const native::StationOptions options{false, true, false, false, true};
     const bool ok = native::start_native_station(*radio, options);
+    /* Not before the last try: with Bluetooth on, a further try could not begin from no power. */
+    __atomic_store_n(&g_tried, true, __ATOMIC_RELEASE);
     klog("[MT6893-WIFI] interface %s\n", ok ? "on its way" : "NOT registered");
     return ok;
 }

@@ -115,6 +115,9 @@ template <class Bus, unsigned N> void apply(Bus &bus, const Step (&steps)[N], ui
 
 /* --- the machine --- */
 
+inline constexpr uint32_t kOffMs = 50u; /* between off and on; Linux leaves about 20 */
+inline constexpr uint32_t kOffAfterFailureMs = 500u;
+
 template <class Bus> class Power {
   public:
     explicit Power(Bus &bus) noexcept : bus_(bus) {}
@@ -135,6 +138,7 @@ template <class Bus> class Power {
             MT6893_RADIO_LOG(bus_, "not switched on: it did not go off the last time\n");
             return false;
         }
+        rest();
         const uint64_t start = bus_.now_us();
         if (!rails_as_expected()) return false; /* nothing was written */
         if (!common_rails(true)) {
@@ -211,9 +215,14 @@ template <class Bus> class Power {
         log_rails();
         on_ = false;
         left_on_ = !ok;
+        off_at_us_ = bus_.now_us();
+        was_off_ = true;
         clear_counts();
         return ok;
     }
+
+    /* The next switch_on() from no power waits longer, so that nothing of a start that failed is left in the chip. */
+    void rest_longer() noexcept { rest_ms_ = kOffAfterFailureMs; }
 
     /* Each radio has a wake request of its own; nested requests are counted. */
     bool wake(Radio radio) noexcept {
@@ -278,6 +287,12 @@ template <class Bus> class Power {
     }
 
   private:
+    void rest() noexcept {
+        const uint64_t off = was_off_ ? (bus_.now_us() - off_at_us_) / 1000u : rest_ms_;
+        if (off < rest_ms_) bus_.ms(static_cast<uint32_t>(rest_ms_ - off));
+        rest_ms_ = kOffMs;
+    }
+
     static constexpr uint32_t kPowerControl = 0x10006304u, kPowerStatus2 = 0x10006170u;
     static constexpr unsigned kSemSpi = 11u, kSemClockVotes = 19u, kSemBusClock = 20u;
     static constexpr uint32_t mask(Radio r) noexcept { return bit(static_cast<unsigned>(r)); }
@@ -632,6 +647,9 @@ template <class Bus> class Power {
 
     Bus &bus_;
     bool on_ = false, left_on_ = false; /* left_on_: the last switch-off did not work */
+    bool was_off_ = false;
+    uint64_t off_at_us_ = 0u;
+    uint32_t rest_ms_ = kOffMs;
     uint32_t radios_ = 0u;
     uint32_t wakes_[2] = {};
     uint32_t bus_clocks_ = 0u;
@@ -654,8 +672,6 @@ template <class Bus> class Awake {
     bool ok_;
 };
 
-inline constexpr uint32_t kOffMs = 50u; /* between off and on; Linux leaves about 20 */
-
 /* The way from what Linux left running to no power at all. Its DMA must be quiet first: a transfer that is cut in the
  * middle can block the bus. False: something stays on, and the subsystem must not be used. */
 template <class Bus> bool switch_off_linux(Bus &bus, Power<Bus> &power) noexcept {
@@ -669,9 +685,7 @@ template <class Bus> bool switch_off_linux(Bus &bus, Power<Bus> &power) noexcept
         }
     }
     MT6893_RADIO_LOG(bus, "switching off what Linux left\n");
-    if (!power.force_off()) return false;
-    bus.ms(kOffMs);
-    return true;
+    return power.force_off(); /* switch_on() waits */
 }
 
 } // namespace malum::mt6893_connsys

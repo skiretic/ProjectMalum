@@ -52,6 +52,7 @@ struct NativeStation {
     LinkReporter reporter;
     uint8_t reports_logged{}; // The first few of each connection are shown.
     uint64_t published_us{};
+    bool silent{}; // The radio does not run; macOS sees it switched off.
     StationEndpoint endpoint;
 };
 
@@ -895,6 +896,16 @@ void publish_counters(NativeStation &station) noexcept {
     return true;
 }
 
+[[gnu::cold]] bool try_to_start(NativeStation &station, const char *what) noexcept {
+    while (station.restarts.take(now_usec())) {
+        klog("[MALUM-WIFI-NATIVE] %s the radio (attempt %u of %u)\n", what, station.restarts.used(),
+             malum::radio::RestartBudget::kMaxRestarts);
+        station.device.stop();
+        if (bring_up(station)) return true;
+    }
+    return false;
+}
+
 // The radio died: an error on its bus or a halted firmware. Tell macOS the link is gone, then switch it off and
 // start it again. The interface stays registered throughout, so macOS
 // rejoins by itself. Returns false once the restart budget is used up.
@@ -929,14 +940,7 @@ void publish_counters(NativeStation &station) noexcept {
         post_assoc_failure(endpoint, 1, 1, bssid);
     prev_state = RadioLink::Station::Idle;
 
-    bool up = false;
-    while (!up && station.restarts.take(now_usec())) {
-        klog("[MALUM-WIFI-NATIVE] restarting the radio (attempt %u of %u)\n", station.restarts.used(),
-             malum::radio::RestartBudget::kMaxRestarts);
-        station.device.stop();
-        up = bring_up(station);
-    }
-    if (!up) return false;
+    if (!try_to_start(station, "restarting")) return false;
     station.device.begin_work();
 
     kpi_IOLockLock(endpoint.lock);
@@ -958,6 +962,31 @@ void publish_counters(NativeStation &station) noexcept {
     return true;
 }
 
+// The radio does not start. The interface stays, switched off, and the radio gets new tries each time macOS switches it on:
+// at its own start, and when the user does.
+[[gnu::cold, clang::minsize]] void wait_for_switch(NativeStation &station,
+                                                   RadioLink::Station &prev_state) noexcept {
+    auto &endpoint = station.endpoint;
+    do {
+        station.device.stop();
+        stop_mac80211_requests(endpoint);
+        kpi_IOLockLock(endpoint.lock);
+        endpoint.power_pending = endpoint.power_target = false;
+        endpoint.accepting = true;
+        kpi_IOLockUnlock(endpoint.lock);
+        klog("[MALUM-WIFI-NATIVE] the radio does not run; switching Wi-Fi on starts it again\n");
+        for (bool wanted = false; !wanted;) {
+            kpi_IOSleep(100);
+            kpi_IOLockLock(endpoint.lock);
+            wanted = endpoint.power_pending && endpoint.power_target;
+            endpoint.power_pending = false;
+            kpi_IOLockUnlock(endpoint.lock);
+        }
+        station.restarts = {};
+    } while (!restart_transport(station, prev_state));
+    (void)publish_mac80211_availability(true);
+}
+
 void worker(void *context) noexcept {
     auto *station = static_cast<NativeStation *>(context);
     if (!start_mac80211_service(station->endpoint)) {
@@ -965,9 +994,10 @@ void worker(void *context) noexcept {
         kpi_IOExitThread();
         return;
     }
+    auto prev_state = RadioLink::Station::Idle;
+    if (station->silent) wait_for_switch(*station, prev_state);
     station->device.begin_pass();
     station->device.begin_work();
-    auto prev_state = RadioLink::Station::Idle;
     for (;;) {
         station->device.begin_pass();
         service_leave_and_abort(*station, prev_state);
@@ -979,6 +1009,10 @@ void worker(void *context) noexcept {
         const uint64_t sent = station->tx_ok;
         if (!station->radio.service()) {
             if (restart_transport(*station, prev_state)) continue;
+            if (station->device.can_try_again()) {
+                wait_for_switch(*station, prev_state);
+                continue;
+            }
             station->device.stop();
             (void)publish_mac80211_availability(false);
             klog("[MALUM-WIFI-NATIVE] native firmware transport stopped; Wi-Fi is off until the next boot\n");
@@ -1178,12 +1212,15 @@ bool start_native_station(RadioDevice &radio, const StationOptions &options) noe
     endpoint.quiet_when_connected = options.quiet_when_connected;
     endpoint.wpa3 = options.wpa3;
     radio.board_power(endpoint.board_quarter_dbm);
-    if (endpoint.lock && bring_up(*station)) {
+    const bool again = radio.can_try_again();
+    const bool up = endpoint.lock && (again ? try_to_start(*station, "starting") : bring_up(*station));
+    if (up || (again && endpoint.lock && unicast_bssid(endpoint.address))) {
         mem_copy(endpoint.radio_address, endpoint.address, sizeof(endpoint.radio_address));
         station->radio.read_channels(endpoint.channels);
         int16_t noise = 0;
-        if (station->radio.read_noise(noise)) endpoint.cached_noise = noise;
-        endpoint.radio_up = true;
+        if (up && station->radio.read_noise(noise)) endpoint.cached_noise = noise;
+        endpoint.radio_up = up;
+        station->silent = !up;
         if (kpi_IOCreateThread(worker, station)) return true;
     }
     dispose(station);

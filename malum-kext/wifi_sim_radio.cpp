@@ -546,13 +546,16 @@ bool SimLink::read_totals(FirmwareTotals &totals) noexcept {
 
 class SimRadio final : public RadioDevice {
   public:
+    explicit SimRadio(unsigned failures) noexcept : failures_(failures) {}
     const RadioIdentity &identity() const noexcept override { return kIdentity; }
     RadioLink &link() noexcept override { return link_; }
     bool start(const RadioEvents &events, uint8_t (&address)[6]) noexcept override {
-        link_.start(events);
         mem_copy(address, kOwnAddress, sizeof(address));
+        if (failures_) return --failures_, false;
+        link_.start(events);
         return true;
     }
+    bool can_try_again() const noexcept override { return true; }
     void stop() noexcept override { link_.stop(); }
     void dispose() noexcept override {
         this->~SimRadio();
@@ -570,13 +573,14 @@ class SimRadio final : public RadioDevice {
 
   private:
     SimLink link_;
+    unsigned failures_;
 };
 
 } // namespace
 
-RadioDevice *make_radio() noexcept {
+RadioDevice *make_radio(unsigned failures) noexcept {
     void *memory = kpi_IOMallocData(sizeof(SimRadio));
-    return memory ? new (memory) SimRadio : nullptr;
+    return memory ? new (memory) SimRadio(failures) : nullptr;
 }
 
 Faults read_faults(RadioDevice &radio) noexcept {

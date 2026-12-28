@@ -143,6 +143,7 @@ template <class Bus> class WifiStart {
         }
         MT6893_RADIO_LOG(bus_, "Wi-Fi start failed: %s\n", failed);
         (void)stop();
+        power_.rest_longer();
         return false;
     }
 
@@ -166,13 +167,21 @@ template <class Bus> class WifiStart {
 
   private:
     using Radio = mt6893_connsys::Radio;
+    static constexpr uint32_t kIdleLoop = 0x184C1604u; /* 0x1D1E once the processor waits for us */
     static constexpr uint32_t kWindow = 0x18500000u, kWindowTarget = 0x18001120u, kWindowBytes = 0x10000u;
 
     /* Null, or the step that failed. */
     const char *bring_up(const WifiFiles &files, bool interrupts) noexcept {
         if (const char *const failed = processor_on(files)) return failed;
-        Subsystem<Bus> chip(bus_);
-        if (!chip.own()) return "ownership";
+        {
+            /* Nothing sleeps until the chip is ours. One start on the device waited for it in vain. */
+            const Awake<Bus> awake(power_, Radio::Wifi);
+            if (!awake) return "wake-up for ownership";
+            if (!Subsystem<Bus>(bus_).own()) {
+                MT6893_RADIO_LOG(bus_, "its processor reads %#x\n", bus_.rd(kIdleLoop));
+                return "ownership";
+            }
+        }
         __atomic_store_n(&owned_, true, __ATOMIC_RELEASE);
         if ((bus_.rd(kWifiReady) & 3u) == 3u) return "a firmware runs already";
         set_scheduler(bus_);
@@ -223,7 +232,7 @@ template <class Bus> class WifiStart {
             bus_.wr(0x185001E0u, 0u);
             change(bus_, 0x18000018u, 1u, 0u);
             change(bus_, 0x18000010u, 1u, 1u);
-            if (!poll(bus_, 100u, 1000u, [&] { return bus_.rd(0x184C1604u) == 0x1D1Eu; }))
+            if (!poll(bus_, 100u, 1000u, [&] { return bus_.rd(kIdleLoop) == 0x1D1Eu; }))
                 failed = "idle loop";
         }
         bus_.wr(mt6893_connsys::kHangDetector, mt6893_connsys::kHangDetectorValue);

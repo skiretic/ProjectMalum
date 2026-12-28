@@ -220,6 +220,10 @@ class RadioDevice {
     // it must not call back.
     virtual void wake() noexcept = 0;
 
+    // True: a start() that fails is tried again, each time from no power, and after that whenever the user switches Wi-Fi
+    // on. start() then fills in the address also when it fails, and link().read_channels() works without the radio.
+    virtual bool can_try_again() const noexcept { return false; }
+
     // The calibrated maximum transmit power for 2.4 and 5 GHz in quarter dBm. 0: not known.
     virtual void board_power(uint8_t (&quarter_dbm)[2]) noexcept { quarter_dbm[0] = quarter_dbm[1] = 0; }
     // Published as MalumWifiFastInUse.
