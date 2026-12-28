@@ -194,7 +194,7 @@ void Host::progress(bool all) {
 
 namespace {
 constexpr u64 Owner = 1;
-u64 most_open, most_open_at;
+u64 most_open, most_open_at, waits;
 kern_return_t code(Result r) {
     switch (r) {
     case Result::Ok: return kIOReturnSuccess;
@@ -266,6 +266,7 @@ kern_return_t call(uint32_t method, const uint64_t *in, uint32_t nin, const void
         return kIOReturnSuccess;
     }
     case MALUM_WAIT_SEQNO: case MALUM_QUERY_QUEUE: {
+        if (method == MALUM_WAIT_SEQNO && nin && in[0] == h.service.status(0).submitted && !h.service.status(in[0]).done) waits++;
         if (method == MALUM_WAIT_SEQNO) late() && nin && in[0] <= h.service.status(0).submitted ? h.progress_to(in[0]) : h.progress(true);
         const Service::Status s = h.service.status(nin ? in[0] : 0);
         const u64 v[6] = {s.completed, s.submitted, s.failed_last, 0, 0, 0};
@@ -313,8 +314,8 @@ kern_return_t IOObjectRelease(io_object_t) { return kIOReturnSuccess; }
 
 void host_report() {
     Host &h = host();
-    printf("caches: %llu MiB cleaned by the kernel, %llu MiB in the program, for %llu jobs, up to %llu of them open (job %llu)\n", h.memory.synced_bytes >> 20, h.memory.cleaned_here >> 20,
-           h.service.status(0).completed, most_open, most_open_at);
+    printf("caches: %llu MiB cleaned by the kernel, %llu MiB in the program, for %llu jobs, up to %llu of them open (job %llu), %llu waits for the newest one\n", h.memory.synced_bytes >> 20, h.memory.cleaned_here >> 20,
+           h.service.status(0).completed, most_open, most_open_at, waits);
     if (getenv("G77_CLEANS")) // the kernel's cleaning by the size of the buffer, each before or after a job
         for (auto &[what, n] : h.memory.cleans) printf("cleaned: %8llu bytes%s, %llu times\n", what.first, what.second ? " of a surface" : "", n);
     printf("software GPU: %llu threadgroups, %llu vertices, %llu triangles, %llu quads, %llu pixels written, tiles: %llu visited, %llu loaded, %llu stored; "
