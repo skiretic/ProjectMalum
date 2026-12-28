@@ -2,6 +2,7 @@
 // the middle of a larger one, the bytes around the panel's pixels, and its place in the queue behind another owner's drawing.
 #include "iokit_host.h"
 #include "mt6893_display_proto.hpp"
+#include "mt6893_gpu_burn.hpp"
 #include "mt6893_turn.hpp"
 #include <vector>
 
@@ -106,10 +107,26 @@ void after_the_drawing() {
     for (const Mem &m : {job, source, panel}) CHECK(h.service.destroy(m.handle, Turner) == Result::Ok);
     CHECK(h.service.destroy(draws.handle, Desktop) == Result::Ok);
 }
+
+// The load of the clock's test: the results that the kernel driver takes for right.
+void load() {
+    namespace burn = malum::mt6893_burn;
+    const Mem job = make(burn::kBytes, Turner), out = make(burn::words(true) * 4, Turner);
+    burn::write(job.cpu, job.va, out.va, true);
+    for (const Mem &m : {job, out}) sync(m, Turner);
+    const u64 number = submit(job, {out});
+    h.progress(true);
+    CHECK(h.service.status(number).done && !h.service.status(number).failed);
+    sync(out, Turner);
+    const u32 sum = burn::sum((const u32 *)out.cpu, burn::words(true));
+    CHECK(sum == burn::right_sum(true), "sum %#x, not %#x", sum, burn::right_sum(true));
+    for (const Mem &m : {job, out}) CHECK(h.service.destroy(m.handle, Turner) == Result::Ok);
+}
 } // namespace
 
 int main() {
     h.service.desktop(Turner);
+    load();
     after_the_drawing();
     picture(true, disp::kWidth * 8 + 48, 0, 0);
     picture(false, disp::kWidth * 4 + 8, 0, 0);

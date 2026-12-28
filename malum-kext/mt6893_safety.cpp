@@ -79,6 +79,7 @@ struct State {
     uint32_t sensors_on; /* bit per sensor, for the log */
     uint64_t run_end;    /* RL_LAST as loader.c set it, 0: the watchdog is not restarted */
     uint32_t mode, sim;
+    bool stops_end_run; /* atomic */
     uint32_t fan_repairs, fan_start, fan_max;
     bool amplifiers_done;
     int32_t charger2; /* -1: no answer, -2: not asked yet */
@@ -395,9 +396,10 @@ Sample measure(uint32_t now, bool up, bool fast, bool slow) noexcept {
 
 /* Let the kernel restart the watchdog for another `seconds`, but not beyond the run limit. */
 void hold_watchdog(uint32_t seconds) noexcept {
-    if (g.run_end == 0u) return;
+    const uint64_t end = __atomic_load_n(&g.run_end, __ATOMIC_ACQUIRE);
+    if (end == 0u) return;
     const uint64_t until = counter() + seconds * g.log.rd64(RL_HZ);
-    g.log.wr64(RL_LAST, until < g.run_end ? until : g.run_end);
+    g.log.wr64(RL_LAST, until < end ? until : end);
 }
 
 void print(const Sample &s, const Decision &d, uint32_t seconds) noexcept {
@@ -438,6 +440,8 @@ void publish(const Sample &s, const Decision &d, bool fan_ok) noexcept {
         r.cpu_mc[i] = g.cpu_mc[i];
         if (g.cpu_mc[i] < r.min_mc) r.min_mc = g.cpu_mc[i]; /* a missing one is the least of all */
     }
+    for (uint32_t i = 0u; i < 2u; ++i)
+        r.gpu_mc[i] = g.gpu_mc[i];
     r.duty = d.duty;
     r.at_ms = s.now_ms;
     __atomic_store_n(&g.reading, 0u, __ATOMIC_RELEASE);
@@ -507,6 +511,7 @@ void watch(void *) {
         if (d.stop != Stop::None) {
             if (d.stop != reported && g.mode == 2u)
                 klog("[MT6893-SAFETY] WOULD POWER OFF: %s (malum_safety=2)\n", stop_name(d.stop));
+            if (g.mode == 2u && __atomic_load_n(&g.stops_end_run, __ATOMIC_ACQUIRE)) end_run(0u);
             if (g.mode != 2u) {
                 mt6893_shutdown::power_off(stop_name(d.stop), grace_ms(d.stop), g.sim != kSimHang);
                 mt6893_shutdown::check_deadline();
@@ -611,6 +616,16 @@ Reading last_reading() noexcept {
 
 void clocks_up(bool up) noexcept {
     __atomic_store_n(&g.clocks_up, up ? 1u : 0u, __ATOMIC_RELEASE);
+}
+void stops_end_run() noexcept {
+    __atomic_store_n(&g.stops_end_run, true, __ATOMIC_RELEASE);
+}
+void end_run(uint32_t seconds) noexcept {
+    const uint64_t end = __atomic_load_n(&g.run_end, __ATOMIC_ACQUIRE);
+    if (end == 0u) return;
+    const uint64_t until = counter() + seconds * g.log.rd64(RL_HZ);
+    if (until < end) __atomic_store_n(&g.run_end, until, __ATOMIC_RELEASE);
+    hold_watchdog(0u);
 }
 void set_clock_driver(const ClockDriver *driver) noexcept {
     __atomic_store_n(&g.clocks, driver, __ATOMIC_RELEASE);

@@ -585,7 +585,7 @@ static void permissions() {
 /* malum_load: what ends it. */
 static void load() {
     using malum::mt6893_load::must_end;
-    const Reading good = {true, false, true, true, true, 80000, 50000, 3900, -3000, {}, 255u, 10000u, 0u};
+    const Reading good = {true, false, true, true, true, 80000, 50000, 3900, -3000, {}, {}, 255u, 10000u, 0u};
     CHECK(must_end(good, 10900u) == nullptr && must_end(good, 13001u) != nullptr);
     const auto ends = [&](const std::function<void(Reading &)> &change) {
         Reading r = good;

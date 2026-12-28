@@ -8,7 +8,7 @@
  *   malum_gpu=6  a page fault and what must still work after it, ten resets with a job after each, and a page fault that
  *                nobody answers, which a reset has to end
  *   malum_gpu=7  the accelerator for WindowServer (mt6893_gpu_client.cpp) in place of the CPU's (mt6893_accel.cpp),
- *                which is published instead if any step fails
+ *                which is published instead if any step fails. Then malum_gpu_clock counts (mt6893_gpu_clock.cpp)
  *
  * Each step includes the ones before it, and the first failure ends the run: the cores are switched off and the
  * interrupts masked. The GPU keeps its power, as under Linux. Needs the node of pack.py --gpu.
@@ -21,6 +21,7 @@
 #include "malum_platform.hpp"
 #include "mt6893_gpu_checks.hpp"
 #include "mt6893_gpu_client.hpp"
+#include "mt6893_gpu_clock.hpp"
 #include "mt6893_gpu_power.hpp"
 #include "mt6893_pmic.hpp"
 #include "mt6893_usb_proto.hpp"
@@ -170,6 +171,8 @@ struct Device {
     Checks<Env> checks{env, gpu};
     IOService *nubs[kInterrupts] = {};
     uint32_t counts[kInterrupts] = {}, idle[kInterrupts] = {};
+    uint32_t step = 0, changing = 0; /* of kSteps; atomic */
+    Fault clock_fault = Fault::None; /* the first failed change; for the thread that changes it */
 };
 Device *g;
 bool g_halting = false;
@@ -356,6 +359,7 @@ void bring_up(void *argument) noexcept {
         if (passed == 6 && publish()) {
             g->env.log("result: step 7 of 7 PASSED, %s\n",
                        g_display ? "MalumG77Metal.bundle draws the desktop" : "ready for test programs");
+            start_clock(!g_display, g->io.simulated);
             return kpi_IOExitThread();
         }
         if (g_display) (void)mt6893_accel::register_service();
@@ -415,13 +419,107 @@ uint32_t clock_khz() noexcept {
     return pll_khz(device->soc.rd(Block::Apmixed, kPllRate));
 }
 
+bool halting() noexcept {
+    return __atomic_load_n(&g_halting, __ATOMIC_SEQ_CST);
+}
+uint32_t clock_step() noexcept {
+    return __atomic_load_n(&g->step, __ATOMIC_ACQUIRE);
+}
+/* As in ready(): quiesce() sees `changing`, or this sees that it began. */
+Fault set_clock_step(uint32_t step) noexcept {
+    if (step >= kStepCount) return Fault::Supplies;
+    __atomic_store_n(&g->changing, 1u, __ATOMIC_SEQ_CST);
+    __atomic_thread_fence(__ATOMIC_SEQ_CST);
+    Fault &f = g->clock_fault;
+    if (!halting() && f == Fault::None) {
+        const auto locked = [](auto change) { return g->env.locked(change); };
+        Power<SocBus> power(g->soc);
+        if (!g->io.simulated) f = power.to_step(clock_step(), step, locked);
+        if (f == Fault::PmicTimeout) { /* somebody else had the bus for long: once more. It checks first that nothing has changed yet */
+            klog("[MT6893-GPU] clock: %s, once more in a second\n", name(f));
+            for (uint32_t ms = 0u; ms < 1000u && !halting(); ms += 10u)
+                kpi_IOSleep(10u);
+            if (!halting()) f = power.to_step(clock_step(), step, locked);
+        }
+        if (f != Fault::None) {
+            Fault back = power.fall_back(locked);
+            for (uint32_t again = 0u; back != Fault::None && again < 5u; ++again) {
+                kpi_IOSleep(1u);
+                back = power.fall_back(locked);
+            }
+            klog("[MT6893-GPU] clock: %u to %u kHz FAILED: %s; 350 MHz from now on%s%s\n", kSteps[clock_step()].khz, kSteps[step].khz, name(f),
+                 back == Fault::None ? "" : ", NOT REACHED: ", back == Fault::None ? "" : name(back));
+            if (back != Fault::None) give_up_gpu();
+        }
+        __atomic_store_n(&g->step, f == Fault::None ? step : 0u, __ATOMIC_RELEASE);
+    }
+    __atomic_store_n(&g->changing, 0u, __ATOMIC_SEQ_CST);
+    return f;
+}
+Fault check_clock() noexcept {
+    return g->io.simulated ? Fault::None : Power<SocBus>(g->soc).check_step(clock_step());
+}
+ClockReading read_clock() noexcept {
+    if (g->io.simulated) return {};
+    const State s = Power<SocBus>(g->soc).read_state();
+    return {s.on_pll() ? pll_khz(s.pll_rate) : 26000u, s.pmic == Fault::None ? gpu_supply_uv(s.gpu_actual) : 0u,
+            s.pmic == Fault::None ? sram_supply_uv(s.sram_code) : 0u};
+}
+Cycles read_cycles(bool start) noexcept {
+    if (g->io.simulated) return {};
+    constexpr uint32_t kCommand = 0x30u, kStartCounting = 5u, kCycles = 0x90u; /* and its upper half */
+    return g->env.locked([=] {
+        if (start) g->io.write(kCommand, kStartCounting);
+        uint32_t high = g->io.read(kCycles + 4u), low = g->io.read(kCycles);
+        if (const uint32_t again = g->io.read(kCycles + 4u); again != high) { /* the lower half has just wrapped */
+            high = again;
+            low = g->io.read(kCycles);
+        }
+        return Cycles{uint64_t{high} << 32 | low, now_usec()};
+    });
+}
+
+bool clean_gpu_caches() noexcept {
+    if (g->io.simulated) return true;
+    constexpr uint32_t kRaw = 0x20u, kClear = 0x24u, kCommand = 0x30u, kCleanInvalidate = 8u, kDone = 1u << 17;
+    return g->env.locked([=] {
+        g->io.write(kClear, kDone);
+        g->io.write(kCommand, kCleanInvalidate);
+        for (uint32_t us = 0u; us < 2000u; us += 5u) {
+            if (g->io.read(kRaw) & kDone) return g->io.write(kClear, kDone), true;
+            udelay(5u);
+        }
+        return false;
+    });
+}
+
+/* The bootloader and the next system find the GPU as they know it. Only once nothing else changes the clock any more. */
+void clock_to_start() noexcept {
+    const uint32_t step = clock_step();
+    Fault f = g->clock_fault; /* then it is at 350 MHz already */
+    if (step != 0u && f == Fault::None && !g->io.simulated) {
+        const auto locked = [](auto change) { return g->env.locked(change); };
+        Power<SocBus> power(g->soc);
+        f = power.to_step(step, 0u, locked);
+        if (f != Fault::None) (void)power.fall_back(locked);
+    }
+    __atomic_store_n(&g->step, 0u, __ATOMIC_RELEASE);
+    const ClockReading c = read_clock();
+    klog("[MT6893-GPU] clock at the end: from %u kHz to PLL %u kHz, GPU supply %u uV, SRAM %u uV: %s\n", kSteps[step].khz, c.pll_khz, c.gpu_uv,
+         c.sram_uv, f == Fault::None ? "ok" : name(f));
+}
+
 /* For the halt: the GPU writes to memory by itself. */
 bool quiesce(uint32_t wait_ms) noexcept {
     __atomic_store_n(&g_halting, true, __ATOMIC_SEQ_CST);
     __atomic_thread_fence(__ATOMIC_SEQ_CST);
     if (!__atomic_load_n(&g, __ATOMIC_ACQUIRE) || !g->env.kernel.simple) return true;
+    for (uint32_t ms = 0u; ms < wait_ms && __atomic_load_n(&g->changing, __ATOMIC_SEQ_CST); ++ms)
+        kpi_IOSleep(1); /* the change ends by itself; whatever step it leaves is a right one */
     (void)drain_accelerator(wait_ms);
-    return g->env.locked([] { return g->gpu.halt(); });
+    const bool quiet = g->env.locked([] { return g->gpu.halt(); });
+    if (!__atomic_load_n(&g->changing, __ATOMIC_SEQ_CST)) clock_to_start();
+    return quiet;
 }
 
 } // namespace malum::mt6893_gpu
