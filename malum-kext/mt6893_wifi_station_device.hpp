@@ -20,6 +20,7 @@ template <class Bus> class StationDevice {
     bool start(const WifiFiles &files, const wifi_native::RadioEvents &events,
                uint8_t (&address)[6]) noexcept {
         stop();
+        (void)choose_address(files.data, Capability{}, address); /* known without the radio */
         mcu_.listen({});
         __atomic_store_n(&starting_, true, __ATOMIC_SEQ_CST);
         bool ok = !__atomic_load_n(&ending_, __ATOMIC_SEQ_CST) && start_.start(files, false);

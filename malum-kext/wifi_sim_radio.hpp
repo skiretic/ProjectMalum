@@ -18,8 +18,8 @@ extern const Network kNetworks[];
 extern const unsigned kNetworkCount;
 const Network *find_network(ByteView name) noexcept;
 
-// Null without memory. Freed by RadioDevice::dispose().
-RadioDevice *make_radio() noexcept;
+// Null without memory. Freed by RadioDevice::dispose(). The first `failures` starts fail.
+RadioDevice *make_radio(unsigned failures = 0) noexcept;
 
 // What the access point saw go wrong, for tests.
 struct Faults {

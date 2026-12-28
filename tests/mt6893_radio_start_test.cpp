@@ -146,12 +146,40 @@ static int starts() {
     return 0;
 }
 
+/* The chip that does not hear the request for it. On the device this was the end of Wi-Fi until the next boot. */
+static int ownership() {
+    {
+        Machine m; /* asleep it hears nothing: it is kept awake, and one request that is lost is no failure */
+        m.chip.own_needs_wake = true;
+        m.chip.lost_owns = 1;
+        CHECK(m.wifi.start(m.files, false) && !m.chip.bad);
+        CHECK(m.chip.text.find("after 2 requests") != std::string::npos && m.wifi.stop() && m.chip.all_off());
+    }
+    for (const bool bluetooth : {false, true}) {
+        Machine m; /* two starts without an answer, then a good one; Bluetooth is not disturbed */
+        if (bluetooth) CHECK(m.power.switch_on(Radio::Bluetooth));
+        m.chip.gives_own = false;
+        for (int i = 0; i < 2; ++i) {
+            CHECK(!m.wifi.start(m.files, false) && !m.chip.bad && m.power.on() == bluetooth && m.chip.all_off() == !bluetooth);
+        }
+        m.chip.gives_own = true;
+        const auto off = m.chip.now;
+        CHECK(m.wifi.start(m.files, false) && !m.chip.bad && (bluetooth || m.chip.now - off > 500000));
+        m.wifi.stop();
+        m.power.switch_off(Radio::Bluetooth);
+        CHECK(m.chip.all_off() && !m.chip.bad);
+    }
+    return 0;
+}
+
 static int failures() {
     const auto fails = [](auto change, const char *message) {
         Machine m;
         const std::string &text = m.chip.text;
         change(m);
+        const auto began = m.chip.now;
         CHECK(!m.wifi.start(m.files, true) && text.find(message) != std::string::npos);
+        CHECK(m.chip.now - began < 9000000); /* Bluetooth waits 30 s for three of them */
         CHECK(!m.chip.bad && !m.wifi.running() && !m.power.on() && (!m.chip.pmic || m.chip.all_off()));
         return 0;
     };
@@ -367,5 +395,5 @@ static int packed(const std::string &path) {
 
 int main(int argc, char **argv) {
     if (argc == 3) return packed(argv[2]);
-    return formats() || starts() || failures() || address() || cold_test() || countries() || (argc > 1 && real_files(argv[1]));
+    return formats() || starts() || ownership() || failures() || address() || cold_test() || countries() || (argc > 1 && real_files(argv[1]));
 }

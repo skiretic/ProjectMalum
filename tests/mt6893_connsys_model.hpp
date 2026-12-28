@@ -24,7 +24,8 @@ inline void put32(Buffer &b, size_t at, uint32_t v) {
 
 struct Chip {
     /* What a test may set. */
-    bool on = true, firmware = true, wakes = true, gives_own = true, dma_stops = true, writable = true;
+    unsigned lost_owns = 0; /* requests for the chip that get no answer */
+    bool on = true, firmware = true, wakes = true, gives_own = true, own_needs_wake = false, dma_stops = true, writable = true;
     bool answers = true, ends_scan = true, crashes = false, fetches = true;
     unsigned own_delay_ms = 3;
     std::deque<Buffer> left_over;          /* events that Linux has not fetched */
@@ -110,7 +111,8 @@ struct Chip {
         if (!allowed(at)) return;
         if (at < 0x18000000) return wrong("write to a shared block", at);
         if (at == kWifiOwn) {
-            if (value == 2 && gives_own) own_at = now + own_delay_ms * 1000;
+            if (value == 2 && lost_owns) return static_cast<void>(--lost_owns);
+            if (value == 2 && gives_own && !(own_needs_wake && !(regs[kWakeWifi] & 1))) own_at = now + own_delay_ms * 1000;
             return;
         }
         if (at == kWakeWifi) {

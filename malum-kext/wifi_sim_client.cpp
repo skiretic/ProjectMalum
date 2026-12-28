@@ -45,6 +45,7 @@ static_assert(sizeof(Request) == 40);
 struct Client {
     WclKernelTarget target{};
     unsigned passed = 0, failed = 0;
+    bool silent = false;
     alignas(8) uint8_t data[kScanBytes]{};
 };
 
@@ -87,6 +88,12 @@ bool power_on(Client &client) noexcept {
     const int rc = ask(client, kSet, kPower, 24);
     klog("[MALUM-WIFI-TEST] power on rc=0x%x\n", rc);
     return !rc;
+}
+
+// 1: on, 0: off, -1: no answer.
+int power(Client &client) noexcept {
+    mem_zero(client.data, 24);
+    return ask(client, kGet, kPower, 24) ? -1 : static_cast<int>(load_le32(client.data + 8));
 }
 
 // Prints what macOS's scan cache holds and returns how many of our networks are in it.
@@ -274,7 +281,17 @@ void run(void *context) noexcept {
     result(client, "interface registered", client.target.gate != nullptr);
     if (client.target.gate) {
         kpi_IOSleep(1000);
-        (void)power_on(client);
+        if (client.silent) { // Seven starts fail: three before this, three now, and one of the next three.
+            result(client, "the interface is there, switched off", power(client) == 0);
+            (void)power_on(client);
+            kpi_IOSleep(2000);
+            result(client, "still off after three more failures", power(client) == 0);
+            (void)power_on(client);
+            kpi_IOSleep(2000);
+            result(client, "switching it on again starts the radio", power(client) == 1);
+        } else {
+            (void)power_on(client);
+        }
         result(client, "scan finds the networks", scan(client) >= kNetworkCount - 1);
         constexpr const char *kWorking[]{"Malum Open", "Malum WPA2", "Malum WPA3"};
         for (const char *name : kWorking) {
@@ -307,10 +324,11 @@ void run(void *context) noexcept {
 
 } // namespace
 
-bool start_test_client() noexcept {
+bool start_test_client(bool silent) noexcept {
     void *memory = kpi_IOMallocData(sizeof(Client));
     if (!memory) return false;
     mem_zero(memory, sizeof(Client));
+    static_cast<Client *>(memory)->silent = silent;
     if (kpi_IOCreateThread(run, memory)) return true;
     kpi_IOFreeData(memory, sizeof(Client));
     return false;

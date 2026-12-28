@@ -86,13 +86,19 @@ template <class Bus> class Subsystem {
 
     /* Until this succeeds the firmware may put the DMA engines to sleep: do not touch them. */
     bool own() noexcept {
-        bus_.wr(kWifiOwn, 2u);
-        if (poll(bus_, 2048u, 1000u, [&] {
-                const uint32_t v = bus_.rd(kWifiOwn);
-                return v != kDeadRead && (v & bit(2)) == 0u;
-            }))
+        /* Asked again and again: one request, sent while the processor falls asleep, can be lost. */
+        for (unsigned request = 1u; request <= kOwnRequests; ++request) {
+            bus_.wr(kWifiOwn, 2u);
+            if (!poll(bus_, 50u, 1000u, [&] {
+                    const uint32_t v = bus_.rd(kWifiOwn);
+                    return v != kDeadRead && (v & bit(2)) == 0u;
+                }))
+                continue;
+            if (request != 1u) MT6893_RADIO_LOG(bus_, "the firmware gave up the chip after %u requests\n", request);
             return true;
-        MT6893_RADIO_LOG(bus_, "the firmware does not give up the chip\n");
+        }
+        MT6893_RADIO_LOG(bus_, "the firmware does not give up the chip: owner %#x state %#x sleep %#x mcu %#x\n",
+                         bus_.rd(kWifiOwn), bus_.rd(kHostStatus), bus_.rd(kSleepStatus), bus_.rd(kMcuState));
         return false;
     }
 
@@ -123,6 +129,7 @@ template <class Bus> class Subsystem {
     }
 
   private:
+    static constexpr unsigned kOwnRequests = 40u;
     Bus &bus_;
     bool firmware_ready_ = false;
 };
