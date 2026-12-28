@@ -119,6 +119,8 @@ void follow(void *) {
             klog("[MT6893-GPU] clock: %u changes; ms at 350 MHz %u, 390 %u, 451 %u, 492 %u, 553 %u, 614 %u, 675 %u, 715 %u, 755 %u, 795 %u, "
                  "836 %u; limit %u MHz\n", changes, ms_at[0], ms_at[1], ms_at[2], ms_at[3], ms_at[4], ms_at[5], ms_at[6], ms_at[7], ms_at[8],
                  ms_at[9], ms_at[10], mhz(limit));
+            if (const Drains d = drains(); d.count)
+                klog("[MT6893-GPU] clock: kept idle for %u changes since the start, not in time %u, longest %llu us\n", d.count, d.late, d.longest_us);
             mem_zero(ms_at, sizeof(ms_at));
             changes = 0u;
         }

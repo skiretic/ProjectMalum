@@ -1,5 +1,6 @@
 // g77_jm.cpp against a model of the job manager, the MMU and a memory that the GPU does not snoop.
 #include "model.h"
+#include <functional>
 #include <memory>
 #include <stdio.h>
 #include <stdlib.h>
@@ -12,7 +13,11 @@ struct Log : Events {
     struct Entry { Slot slot; u32 number, status; };
     std::vector<Entry> jobs;
     std::vector<std::pair<unsigned, u64>> faults;
-    void job_finished(Slot slot, u32 number, void *, u32 status) override { jobs.push_back({slot, number, status}); }
+    std::function<void(const Entry &)> look; // at the moment a job is reported
+    void job_finished(Slot slot, u32 number, void *, u32 status) override {
+        jobs.push_back({slot, number, status});
+        if (look) look(jobs.back());
+    }
     void mmu_fault(unsigned as, u32, u64 address) override { faults.push_back({as, address}); }
 };
 
@@ -265,14 +270,93 @@ static void simple() {
     CHECK(r->gpu.stuck() && !r->gpu.halt() && !r->gpu.flush(0, Rig::VA, 4096));
 }
 
+// malum_gpu_order, and a slot that shows nothing while it takes over the next job.
+static void orders() {
+    const u32 out = 0x80000;
+    for (unsigned gap : {1u, 2u})
+        for (u32 order : {0u, (u32)AskSlot, (u32)OneVertexJob}) {
+            auto r = std::make_unique<Rig>();
+            r->run();
+            r->g.gap = gap;
+            r->gpu.set_order(order);
+            r->gpu.clock_is(614000);
+            const auto a = [&](u32 i) { return r->job(0, i, G77_JOB_WRITE_VALUE, i, Rig::VA + out + 4 * i); };
+            r->gpu.submit(Vertex, {.chain = a(1)}), r->gpu.submit(Vertex, {.chain = a(2)});
+            CHECK(r->g.s[1].pending == (order != OneVertexJob));
+            r->g.step(1), r->g.step(1), r->g.step(1); // takes the first, runs it, takes the second
+            CHECK(r->g.loading[1].on == (order != OneVertexJob) && r->result(0, out + 4) == 1 && !r->result(0, out + 8));
+            r->gpu.job_interrupt();
+            const auto &e = r->gpu.ends(Vertex);
+            CHECK(r->log.jobs.size() == (order ? 1 : 2)); // 0: the fault that is looked for
+            CHECK(e.both == (order != OneVertexJob) && e.early == e.both && e.kept == (order == AskSlot));
+            if (e.early) {
+                const auto &x = r->gpu.last_early();
+                CHECK(x.slot == Vertex && x.number == 2 && x.chain == (u32)a(2) && x.clock_khz == 614000 && x.looks == 3);
+                CHECK(x.at[0].status == Done && x.at[2].status == 8 && x.at[2].head == (u32)a(2));
+            }
+            r->run();
+            CHECK(r->log.jobs.size() == 2 && r->log.jobs[1].status == Done && r->result(0, out + 8) == 2);
+            CHECK(e.empty == !order && !e.lost && !r->gpu.active(Vertex));
+            // both have really ended before the interrupt is answered
+            r->gpu.submit(Vertex, {.chain = a(3)}), r->gpu.submit(Vertex, {.chain = a(4)});
+            const u32 early = e.early;
+            while (r->g.step(1)) {}
+            r->gpu.job_interrupt();
+            r->run();
+            CHECK(r->log.jobs.size() == 4 && e.early == early && !e.lost);
+        }
+    {   // a kept job whose interrupt never comes: watch() ends it
+        auto r = std::make_unique<Rig>();
+        r->g.gap = 1;
+        r->gpu.set_order(AskSlot);
+        r->gpu.submit(Vertex, {.chain = r->job(0, 1, G77_JOB_NULL, 0, 0)}), r->gpu.submit(Vertex, {.chain = r->job(0, 2, G77_JOB_NULL, 0, 0)});
+        r->g.step(1), r->g.step(1), r->g.step(1);
+        r->gpu.job_interrupt();
+        r->gpu.watch(1000, 500000);
+        CHECK(r->log.jobs.size() == 1 && r->gpu.active(Vertex)); // it runs
+        while (r->g.step(1)) {}
+        r->g.raw = 0;
+        r->gpu.watch(2000, 500000);
+        CHECK(r->log.jobs.size() == 2 && r->log.jobs[1].status == Done && r->gpu.ends(Vertex).lost == 1 && !r->gpu.resets());
+    }
+    {   // held: what is there ends, nothing new starts, also not after a reset
+        auto r = std::make_unique<Rig>();
+        const auto null = [&](u32 i) { return r->job(0, i, G77_JOB_NULL, 0, 0); };
+        r->gpu.submit(Vertex, {.chain = null(1)}), r->gpu.submit(Vertex, {.chain = null(2)}), r->gpu.submit(Vertex, {.chain = null(3)});
+        r->gpu.hold(true);
+        CHECK(!r->gpu.idle());
+        r->run();
+        CHECK(r->gpu.idle() && r->log.jobs.size() == 2 && r->gpu.queued(Vertex) == 1);
+        r->gpu.submit(Fragment, {.chain = null(4)});
+        CHECK(!r->g.s[0].pending && !r->g.s[0].active && r->gpu.idle());
+        r->gpu.hold(false);
+        CHECK(!r->gpu.idle());
+        r->run();
+        CHECK(r->log.jobs.size() == 4 && r->gpu.idle());
+        r->gpu.submit(Vertex, {.chain = r->job(0, 5, 126, 0, 0)}), r->gpu.submit(Vertex, {.chain = null(6)});
+        r->gpu.hold(true);
+        for (u64 t = 0; t < 2000000; t += 100000) r->run(), r->gpu.watch(t + 1, 500000);
+        CHECK(r->gpu.resets() == 1 && r->gpu.idle() && r->gpu.queued(Vertex) == 1);
+        r->gpu.hold(false), r->run();
+        CHECK(r->log.jobs.size() == 6 && r->log.jobs.back().status == Done);
+    }
+}
+
 // Any order of submits, GPU progress, late interrupts, faults and hangs.
-static u64 random_run(unsigned seed, int count) {
+static u64 too_early; // jobs that were reported as done before they had written their value
+static u64 random_run(unsigned seed, int count, unsigned gap = 0, u32 order = 0) {
     srand(seed);
     auto r = std::make_unique<Rig>();
     r->g.slow_start = seed & 4;
     r->g.late_report = seed & 8, r->g.repeats = seed & 16;
     struct Want { u32 value; u32 off; int as; bool good; Slot after_slot; u32 after; };
     std::vector<Want> want[2];
+    r->g.gap = gap;
+    r->gpu.set_order(order);
+    r->log.look = [&](const Log::Entry &e) {
+        const Want &w = want[e.slot][e.number - 1];
+        too_early += e.status == Done && r->result(w.as, w.off) != w.value;
+    };
     u64 now = 0;
     int left = count;
     const int trouble = seed % 4; // 0: none
@@ -294,14 +378,15 @@ static u64 random_run(unsigned seed, int count) {
             // on a job that was given out already and not longer ago than the driver remembers
             if (rand() % 3 == 0 && want[o].size()) { w.after_slot = o; w.after = (u32)want[o].size(); }
             Job j{.chain = r->job(as, index, type, w.value, target), .as = (uint8_t)as, .after_slot = w.after_slot, .after = w.after};
+            want[s].push_back(w); // first: it may end inside
             const u32 number = r->gpu.submit(s, j);
-            CHECK(number == want[s].size() + 1);
-            want[s].push_back(w);
+            CHECK(number == want[s].size());
             left--;
         } break;
         case 3: case 4: r->g.step(0); break;
         case 5: r->g.step(1); break;
-        case 6: if (r->g.raw && rand() % 2) r->gpu.job_interrupt(); break;
+        case 6: if (r->gpu.idle() && order) r->gpu.hold(rand() % 2); else r->gpu.hold(false);
+            if (r->g.raw && rand() % 2) r->gpu.job_interrupt(); break;
         case 7: if (r->g.mmu_raw && rand() % 2) r->gpu.mmu_interrupt(); {
             bool stuck = false; // time passes only when a slot hangs; a job that merely waits its turn is not late
             for (auto &x : r->g.s) stuck |= x.stuck || (x.faulted && !r->g.mmu_raw);
@@ -311,6 +396,7 @@ static u64 random_run(unsigned seed, int count) {
         } break;
         }
     }
+    r->run(); // one that was taken for done may still run
     u32 next[2] = {1, 1};
     std::vector<bool> ok[2] = {std::vector<bool>(want[0].size() + 1), std::vector<bool>(want[1].size() + 1)};
     for (auto &e : r->log.jobs) {
@@ -330,14 +416,22 @@ static u64 random_run(unsigned seed, int count) {
 int main() {
     tables();
     simple();
+    orders();
     u64 jobs = 0;
     for (unsigned seed = 0; seed < 400; seed++) jobs += random_run(seed, 500);
+    CHECK(!too_early);
+    for (u32 order : {u32(OneVertexJob | AskSlot), u32(AskSlot), 15u})
+        for (unsigned seed = 0; seed < 300; seed++) jobs += random_run(seed, 300, 1 + seed % 2, order);
+    CHECK(!too_early, "%llu jobs", (unsigned long long)too_early);
+    for (unsigned seed = 0; seed < 100; seed += 4) (void)random_run(seed, 300, 1 + seed / 4 % 2);
+    printf("with a gap in JobState and malum_gpu_order=0: %llu jobs taken for done too early\n", (unsigned long long)too_early);
+    CHECK(too_early);
     {   // what a job costs in register accesses
         auto r = std::make_unique<Rig>();
         const u32 a = r->g.reads, b = r->g.writes;
         for (int i = 0; i < 1000; i++) { r->gpu.submit(Vertex, {.chain = r->job(0, 1 + i % 300, G77_JOB_NULL, 0, 0)}); r->run(); }
         printf("register accesses per job, submit to end: %.1f reads, %.1f writes\n", (r->g.reads - a) / 1000.0, (r->g.writes - b) / 1000.0);
     }
-    printf("job manager: %llu jobs in 400 random runs, %s\n", (unsigned long long)jobs, errors ? "FAILED" : "all as expected");
+    printf("job manager: %llu jobs in 1300 random runs, %s\n", (unsigned long long)jobs, errors ? "FAILED" : "all as expected");
     return errors != 0;
 }

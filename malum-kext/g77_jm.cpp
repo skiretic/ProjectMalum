@@ -36,6 +36,7 @@ enum : u32 {
 enum : u32 { SoftReset = 1, HardReset = 2, ResetDone = 1u << 8, GpuFaults = 1u << 0 | 1u << 7 };
 enum : u32 { AsUpdate = 1, AsLock = 2, AsFlushTables = 4, AsFlushMemory = 5 };
 constexpr u32 MmuTimeout = 10000; // us, with interrupts off
+enum : u32 { StatusActive = 8 }; // seen on the device
 enum : u32 { CommandNone = 0, CommandStart = 1, HardStop0 = 5, HardStop1 = 7 };
 
 constexpr u32 js(unsigned slot, u32 reg) {
@@ -361,9 +362,11 @@ u32 Gpu::submit(Slot slot, const Job &job) {
 // Two jobs per slot are in the hardware: the second starts without the CPU.
 void Gpu::fill() {
     if (off_) switch_on();
+    if (held_) return;
     for (unsigned n = 0; n < Slots; n++) {
         State &s = slots_[n];
-        while (s.running < 2 && s.running < s.count && !s.stopping) {
+        const unsigned most = n == Vertex && order_ & OneVertexJob ? 1 : 2;
+        while (s.running < most && s.running < s.count && !s.stopping) {
             const Queued &q = s.ring[(s.head + s.running) % Queue];
             if (off_ >> q.job.as & 1) break;
             if (q.job.after) {
@@ -401,8 +404,42 @@ void Gpu::finish(Slot slot, u32 status) {
     if (s.running) s.running--;
     s.finished = q.number;
     s.failed = s.failed << 1 | (status != Done);
-    s.stopping = false;
+    s.stopping = s.unsure = false;
     events_.job_finished(slot, q.number, q.job.cookie, status);
+}
+
+bool Gpu::idle() {
+    for (unsigned n = 0; n < Slots; n++)
+        if (slots_[n].running || io_.read(js(n, JsCommandNext)) != CommandNone || io_.read(js(n, JsStatus)) == StatusActive) return false;
+    return true;
+}
+Gpu::Sample Gpu::sample(unsigned n) {
+    return {io_.read(js(n, JsStatus)), io_.read(js(n, JsHead)), io_.read(js(n, JsConfig)), io_.read(js(n, JsCommandNext))};
+}
+// Has the newest job in the hardware ended without a failure? Bit 11 of the configuration tells it from the one before.
+bool Gpu::has_ended(const State &s, const Sample &x) const {
+    const Queued &q = s.ring[(s.head + s.running - 1) % Queue];
+    return x.next == CommandNone && (x.config >> 11 & 1) == (q.number & 1) && x.status == Done;
+}
+// JobState says that both jobs of the slot have ended. Do its registers agree? They are read after the clear: a job that has
+// not ended by then raises an interrupt of its own.
+bool Gpu::second_runs(unsigned n) {
+    State &s = slots_[n];
+    Early e{};
+    e.slot = (Slot)n, e.clock_khz = clock_khz_, e.clock_us = io_.now_us() - clock_at_;
+    const Queued &first = s.ring[s.head], &second = s.ring[(s.head + 1) % Queue];
+    e.number = second.number, e.first_chain = (u32)first.job.chain, e.chain = (u32)second.job.chain;
+    bool early = false, ended = false;
+    for (u32 i = 0; i < 3; i++) {
+        if (i) io_.delay_us(i);
+        e.at[e.looks++] = sample(n);
+        ended = has_ended(s, e.at[i]);
+        early |= !ended;
+    }
+    if (!early) return false;
+    ends_[n].early++;
+    early_ = e;
+    return !ended;
 }
 
 void Gpu::job_interrupt() {
@@ -435,9 +472,23 @@ void Gpu::job_interrupt() {
                 s.running = 0; // the one that was taken back is first in the queue again
             } else {
                 // Two jobs can end in one interrupt; what the slot still holds says how many did.
-                const unsigned left = (state >> n & 1) + (state >> (16 + n) & 1) + (late >> n & 1);
+                unsigned left = (state >> n & 1) + (state >> (16 + n) & 1) + (late >> n & 1);
+                const unsigned had = s.running;
+                Ends &e = ends_[n];
+                bool kept = false;
+                if (had == 2 && !left) {
+                    e.both++, e.both_at = io_.now_us();
+                    if (second_runs(n) && order_ & AskSlot) left = 1, kept = true;
+                }
                 while (s.running > left)
                     finish((Slot)n, Done);
+                if (kept) e.kept++, s.unsure = true;
+                if (had == s.running) {
+                    e.empty++;
+                    const u64 us = e.both_at ? io_.now_us() - e.both_at : 0;
+                    if (us > e.longest_us) e.longest_us = us;
+                    e.both_at = 0;
+                }
             }
         }
         fill();
@@ -542,6 +593,12 @@ void Gpu::watch(u64 now_us, u64 limit_us) {
     job_interrupt(); // a lost interrupt must not look like a hang
     for (unsigned n = 0; n < Slots; n++) {
         State &s = slots_[n];
+        // The interrupt that a kept job should have raised. Looked for after the sample, so that none is missed.
+        if (s.unsure && s.running == 1 && has_ended(s, sample(n)) && !(io_.read(JobRaw) & both(n))) {
+            ends_[n].lost++;
+            finish((Slot)n, Done);
+            fill();
+        }
         if (!s.running) {
             s.watched = 0;
             continue;

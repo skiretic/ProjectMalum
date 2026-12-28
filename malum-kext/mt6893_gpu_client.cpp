@@ -145,6 +145,7 @@ struct Accelerator {
         bool vertex, fragment;
     } load{}; /* under the GPU's lock */
     u64 jobs_told = 0, failed_told = 0;
+    u32 early_told = 0, early_lines = 0;
     struct {
         u64 owner;
         char name[20];
@@ -666,6 +667,41 @@ void accelerator_account(uint64_t entered) noexcept {
     l.fragment = a->hardware.gpu->active(g77::Fragment);
 }
 
+/* Was a job taken for done while it still ran (g77_jm.hpp, Ends)? All since the start. */
+static void report_ends() noexcept {
+    g77::Gpu::Ends ends[g77::Slots];
+    g77::Gpu::Early e;
+    g->memory.lock_gpu();
+    for (u32 i = 0; i < g77::Slots; i++)
+        ends[i] = g->hardware.gpu->ends(static_cast<g77::Slot>(i));
+    e = g->hardware.gpu->last_early();
+    g->memory.unlock_gpu();
+    load_log::Text t;
+    const auto add = [&t](const char *what, u64 value) {
+        t.word(what);
+        t.number(value);
+    };
+    for (u32 i = 0; i < g77::Slots; i++) {
+        const auto &n = ends[i];
+        add(i == g77::Vertex ? "; vertex, two at once " : "job ends: pixels, two at once ", n.both);
+        add(", early ", n.early);
+        add(", kept ", n.kept);
+        add(", lost ", n.lost);
+        add(", none ", n.empty);
+        add(", us to none ", n.longest_us);
+    }
+    klog("[MT6893-GPU] %s\n", t.get());
+    load_log::keep(t.get());
+    const u32 early = ends[g77::Vertex].early + ends[g77::Fragment].early;
+    if (early == g->early_told || g->early_lines >= 8u) return;
+    g->early_told = early;
+    ++g->early_lines;
+    klog("[MT6893-GPU] EARLY END %u: slot %u job %u, %u kHz for %llu us, chains %#x then %#x; status, head, config, next after the clear: "
+         "%#x %#x %#x %#x; 1 us: %#x %#x %#x %#x; 3 us: %#x %#x %#x %#x\n", early, e.slot, e.number, e.clock_khz, e.clock_us, e.first_chain,
+         e.chain, e.at[0].status, e.at[0].head, e.at[0].config, e.at[0].next, e.at[1].status, e.at[1].head, e.at[1].config, e.at[1].next,
+         e.at[2].status, e.at[2].head, e.at[2].config, e.at[2].next);
+}
+
 void report_load(uint64_t us, uint64_t pictures) noexcept {
     if (!__atomic_load_n(&g, __ATOMIC_ACQUIRE) || !us) return;
     const Locked l;
@@ -693,6 +729,7 @@ void report_load(uint64_t us, uint64_t pictures) noexcept {
     add(", longest ", load.longest_us);
     klog("[MT6893-GPU] %s\n", t.get());
     load_log::keep(t.get());
+    report_ends();
     if (const auto o = g->service.order(); o.pictures) { /* since the start; both must stay 0 */
         load_log::Text line;
         line.word("order: pictures ");

@@ -66,6 +66,15 @@ struct Model : Io {
         if (!w) locking &= ~(1u << a);
         return w && locking >> a & 1;
     }
+    // Not seen on the device, only suspected: while a slot takes over the next job, JobState and the next registers show
+    // nothing. 1: the slot's registers still show the job before, 2: its configuration is the new one already.
+    unsigned gap = 0;
+    struct { bool on = false; u64 until = 0, head = 0; u32 config = 0; } loading[Slots];
+    void load(unsigned n) {
+        auto &l = loading[n];
+        l.on = false;
+        s[n] = S{.active = true, .pending = s[n].pending, .head = l.head, .config = l.config, .status = 8};
+    }
     bool late_report = false; // a stopped job faults once more just before it ends
     bool first_job_lost = true, reset_fails = false, slow_start = false;
     explicit Model(Memory &memory) : m(memory) {}
@@ -81,6 +90,8 @@ struct Model : Io {
         if (reg >= 0x2400 && reg < 0x2800 && (reg & 0x3f) == 0x28) return waits((reg - 0x2400) / 0x40);
         for (unsigned n = 0; n < Slots; n++) {
             if (reg == 0x1824 + n * 0x80) return s[n].status;
+            if (reg == 0x1800 + n * 0x80) return (u32)s[n].head;
+            if (reg == 0x1818 + n * 0x80) return s[n].config;
             if (reg == 0x1860 + n * 0x80) return s[n].pending;
         }
         return r.count(reg) ? r[reg] : 0;
@@ -93,6 +104,7 @@ struct Model : Io {
             for (auto &x : s) resets_while_waiting += x.active && x.faulted;
             locking = 0;
             for (auto &x : s) x = S{};
+            for (auto &l : loading) l = {};
             mmu_busy = false; offs_ignored = 0;
             r.clear(); tlb.clear(); translations_dropped(); raw = state = mmu_raw = 0;
             for (auto &a : as) a = As{};
@@ -119,7 +131,7 @@ struct Model : Io {
         if (reg >= 0x1800 && reg < 0x1800 + Slots * 0x80) {
             const unsigned n = (reg - 0x1800) / 0x80, o = (reg - 0x1800) % 0x80;
             if (o >= 0x40 && o != 0x60) CHECK(!s[n].pending, "next registers written while a job waits in them");
-            if (o == 0x60) { CHECK(r[0x140] == 0x660067 && r[0x150] == 1 && r[0x160] == 1); s[n].pending = v == 1; if (v == 1 && !s[n].active && !(slow_start && rand() % 2)) step(n); return; }
+            if (o == 0x60) { CHECK(r[0x140] == 0x660067 && r[0x150] == 1 && r[0x160] == 1); s[n].pending = v == 1; if (v == 1 && !s[n].active && !loading[n].on && !(slow_start && rand() % 2)) step(n); return; }
             if (o == 0x20) {
                 CHECK(v == 5 || v == 7);
                 if (s[n].active && (s[n].config >> 11 & 1) == (v == 7) && !s[n].stuck) { if (s[n].walking) s[n].stop = true; else end(n, 4); }
@@ -154,7 +166,12 @@ struct Model : Io {
         }
         r[reg] = v;
     }
-    void delay_us(u32 n) override { us += n; }
+    void delay_us(u32 n) override {
+        us += n;
+        for (unsigned i = 0; i < Slots; i++)
+            if (loading[i].on && us >= loading[i].until) load(i);
+    }
+    u64 now_us() override { return us; }
     // a job with shaders; false: this model has none. bad: the address of a page fault
     virtual bool shade(unsigned as, u64 job, unsigned type, u32 *status, u64 *bad) { (void)as, (void)job, (void)type, (void)status, (void)bad; return false; }
     virtual void translations_dropped() {}
@@ -192,9 +209,16 @@ struct Model : Io {
     // One thing happens in a slot: a waiting job starts, or the running chain runs to its end.
     bool step(unsigned n) {
         S &x = s[n];
+        if (loading[n].on) return load(n), true;
         if (!x.active) {
             if (!x.pending || x.halted) return false;
             const u32 b = 0x1840 + n * 0x80;
+            if (gap && resets >= 2) {
+                loading[n] = {true, us + 1 + rand() % 2, r[b] | (u64)r[b + 4] << 32, r[b + 0x18]};
+                x.pending = false;
+                if (gap == 2) x.config = r[b + 0x18];
+                return true;
+            }
             x = S{.active = true, .head = r[b] | (u64)r[b + 4] << 32, .config = r[b + 0x18], .status = 8};
             CHECK(r[b + 0x10] == 0x660067);
             if (first_job_lost && resets < 2) { x.active = false; x.status = 0; }
