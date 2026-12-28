@@ -11,6 +11,13 @@ enum class Fault : uint8_t; /* mt6893_gpu_power.hpp */
  * the supplies are not known any more, and 350 MHz is right with all of them. */
 Fault set_clock_step(uint32_t step) noexcept;
 uint32_t clock_step() noexcept;
+/* With malum_gpu_order=8: changes for which the GPU was kept idle, since the start. `late`: jobs did not end in time; a step up was then
+ * left out, a step down made all the same. The longest time without new jobs. For the thread that changes the clock. */
+struct Drains {
+    uint32_t count, late;
+    uint64_t longest_us;
+};
+Drains drains() noexcept;
 Fault check_clock() noexcept; /* reads only */
 /* What the registers say now; all 0 for a simulated GPU. */
 struct ClockReading {

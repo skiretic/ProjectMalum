@@ -36,7 +36,11 @@ enum : u32 {
 enum : u32 { SoftReset = 1, HardReset = 2, ResetDone = 1u << 8, GpuFaults = 1u << 0 | 1u << 7 };
 enum : u32 { AsUpdate = 1, AsLock = 2, AsFlushTables = 4, AsFlushMemory = 5 };
 constexpr u32 MmuTimeout = 10000; // us, with interrupts off
+enum : u32 { StatusActive = 8, StatusIdle = 0 }; // seen on the device: idle after a job that ended well, not Done
 enum : u32 { CommandNone = 0, CommandStart = 1, HardStop0 = 5, HardStop1 = 7 };
+
+// Rare and never in a hurry: small instead of fast, as the kext has little room.
+#define G77_RARE __attribute__((cold, minsize, noinline))
 
 constexpr u32 js(unsigned slot, u32 reg) {
     return 0x1800 + slot * 0x80 + reg;
@@ -87,7 +91,7 @@ bool PageTable::init(TableMemory &memory) {
     root_ = memory.alloc();
     return root_ != 0;
 }
-void PageTable::drop(u64 table, unsigned level) {
+G77_RARE void PageTable::drop(u64 table, unsigned level) {
     if (level < 3)
         for (unsigned i = 0; i < 512; i++) {
             const u64 e = memory_->at(table)[i];
@@ -95,7 +99,7 @@ void PageTable::drop(u64 table, unsigned level) {
         }
     memory_->free(table);
 }
-void PageTable::destroy() {
+G77_RARE void PageTable::destroy() {
     if (root_) drop(root_, 0);
     root_ = 0;
 }
@@ -183,7 +187,7 @@ bool Gpu::poll(u32 reg, u32 mask, u32 value, u32 timeout_us) {
         io_.delay_us(2);
     }
 }
-bool Gpu::reset() {
+G77_RARE bool Gpu::reset() {
     io_.write(GpuMask, 0);
     io_.write(JobMask, 0);
     io_.write(MmuMask, 0);
@@ -196,7 +200,7 @@ bool Gpu::reset() {
     }
     return !stuck_;
 }
-Gpu::Error Gpu::reset_and_power() {
+G77_RARE Gpu::Error Gpu::reset_and_power() {
     if (!reset()) return Error::Reset;
     io_.write(GpuClear, ~0u);
     io_.write(CoherencyEnable, 31);    // no snooping on this SoC
@@ -220,7 +224,7 @@ Gpu::Error Gpu::reset_and_power() {
     io_.write(MmuMask, ~0u);
     return Error::None;
 }
-Gpu::Error Gpu::start() {
+G77_RARE Gpu::Error Gpu::start() {
     if (halted_) return Error::Halted;
     info_ = {io_.read(GpuId), io_.read(MmuFeatures), io_.read(AsPresent), io_.read(JsPresent), 0, 0, 0};
     if (info_.id >> 16 != 0x9080) return Error::WrongGpu;
@@ -234,14 +238,14 @@ Gpu::Error Gpu::start() {
     dead_ = false;
     return Error::None;
 }
-void Gpu::stop() {
+G77_RARE void Gpu::stop() {
     io_.write(JobMask, 0);
     io_.write(MmuMask, 0);
     io_.write(GpuMask, 0);
     io_.write(TilerOff, info_.tiler);
     io_.write(ShaderOff, info_.shader);
 }
-bool Gpu::halt() {
+G77_RARE bool Gpu::halt() {
     halted_ = true;
     if (!dead_) {
         dead_ = true;
@@ -314,7 +318,7 @@ Gpu::Flush Gpu::flush_run(u32 wait_us) {
     if (off_ && !dead_) fill(); // jobs may wait for it
     return dead_ && stuck_ ? Flush::Stuck : Flush::Done;
 }
-void Gpu::flush_late(bool again) {
+G77_RARE void Gpu::flush_late(bool again) {
     if (!flush_.active || dead_ || resets_ != flush_.resets) return;
     if (again) return recover();
     // A job that waits for a translation holds the command up. It must not be there any more when the GPU is reset.
@@ -328,12 +332,12 @@ bool Gpu::flush(unsigned as, u64 va, u64 size, bool new_only) {
         flush_late(late != 0);
     return f == Flush::Done;
 }
-bool Gpu::bind(unsigned as, const PageTable &table) {
+G77_RARE bool Gpu::bind(unsigned as, const PageTable &table) {
     if (!(info_.as_present >> as & 1) || !table.root()) return false;
     roots_[as] = table.root();
     return flush(as, 0, 1ull << 48) && program(as);
 }
-bool Gpu::unbind(unsigned as) {
+G77_RARE bool Gpu::unbind(unsigned as) {
     roots_[as] = 0;
     return flush(as, 0, 1ull << 48) && program(as);
 }
@@ -361,9 +365,11 @@ u32 Gpu::submit(Slot slot, const Job &job) {
 // Two jobs per slot are in the hardware: the second starts without the CPU.
 void Gpu::fill() {
     if (off_) switch_on();
+    if (held_) return;
     for (unsigned n = 0; n < Slots; n++) {
         State &s = slots_[n];
-        while (s.running < 2 && s.running < s.count && !s.stopping) {
+        const unsigned most = n == Vertex && order_ & OneVertexJob ? 1 : 2;
+        while (s.running < most && s.running < s.count && !s.stopping) {
             const Queued &q = s.ring[(s.head + s.running) % Queue];
             if (off_ >> q.job.as & 1) break;
             if (q.job.after) {
@@ -401,8 +407,43 @@ void Gpu::finish(Slot slot, u32 status) {
     if (s.running) s.running--;
     s.finished = q.number;
     s.failed = s.failed << 1 | (status != Done);
-    s.stopping = false;
+    s.stopping = s.unsure = false;
+    s.nothing_seen = 0;
     events_.job_finished(slot, q.number, q.job.cookie, status);
+}
+
+bool Gpu::idle() {
+    for (unsigned n = 0; n < Slots; n++)
+        if (slots_[n].running || io_.read(js(n, JsCommandNext)) != CommandNone || io_.read(js(n, JsStatus)) == StatusActive) return false;
+    return true;
+}
+Gpu::Sample Gpu::sample(unsigned n) {
+    return {io_.read(js(n, JsStatus)), io_.read(js(n, JsHead)), io_.read(js(n, JsConfig)), io_.read(js(n, JsCommandNext))};
+}
+// Has the newest job in the hardware ended without a failure? Bit 11 of the configuration tells it from the one before.
+bool Gpu::has_ended(const State &s, const Sample &x) const {
+    const Queued &q = s.ring[(s.head + s.running - 1) % Queue];
+    return x.next == CommandNone && (x.config >> 11 & 1) == (q.number & 1) && (x.status == StatusIdle || x.status == Done);
+}
+// JobState says that both jobs of the slot have ended. Do its registers agree? They are read after the clear: a job that has
+// not ended by then raises an interrupt of its own.
+G77_RARE bool Gpu::second_runs(unsigned n) {
+    State &s = slots_[n];
+    Early e{};
+    e.slot = (Slot)n, e.clock_khz = clock_khz_, e.clock_us = io_.now_us() - clock_at_;
+    const Queued &first = s.ring[s.head], &second = s.ring[(s.head + 1) % Queue];
+    e.number = second.number, e.first_chain = (u32)first.job.chain, e.chain = (u32)second.job.chain;
+    bool early = false, ended = false;
+    for (u32 i = 0; i < 3; i++) {
+        if (i) io_.delay_us(i);
+        e.at[e.looks++] = sample(n);
+        ended = has_ended(s, e.at[i]);
+        early |= !ended;
+    }
+    if (!early) return false;
+    ends_[n].early++;
+    early_ = e;
+    return !ended;
 }
 
 void Gpu::job_interrupt() {
@@ -435,9 +476,23 @@ void Gpu::job_interrupt() {
                 s.running = 0; // the one that was taken back is first in the queue again
             } else {
                 // Two jobs can end in one interrupt; what the slot still holds says how many did.
-                const unsigned left = (state >> n & 1) + (state >> (16 + n) & 1) + (late >> n & 1);
+                unsigned left = (state >> n & 1) + (state >> (16 + n) & 1) + (late >> n & 1);
+                const unsigned had = s.running;
+                Ends &e = ends_[n];
+                bool kept = false;
+                if (had == 2 && !left) {
+                    e.both++, e.both_at = io_.now_us();
+                    if (second_runs(n) && order_ & AskSlot) left = 1, kept = true;
+                }
                 while (s.running > left)
                     finish((Slot)n, Done);
+                if (kept) e.kept++, s.unsure = true;
+                if (had == s.running) {
+                    e.empty++;
+                    const u64 us = e.both_at ? io_.now_us() - e.both_at : 0;
+                    if (us > e.longest_us) e.longest_us = us;
+                    e.both_at = 0;
+                }
             }
         }
         fill();
@@ -445,7 +500,7 @@ void Gpu::job_interrupt() {
 }
 
 // What the registers say about an address space and the slots; for the log of a fault. Changes nothing.
-Gpu::Look Gpu::look(unsigned as) {
+G77_RARE Gpu::Look Gpu::look(unsigned as) {
     Look l;
     l.mmu_raw = io_.read(MmuRaw);
     l.mmu_masked = io_.read(MmuRaw + 0xc);
@@ -467,7 +522,7 @@ Gpu::Look Gpu::look(unsigned as) {
  * with the same tables did not end such a job. So the address space is switched off, which refuses every access that
  * waits, and its jobs are stopped. It is switched on again when none of them is in the hardware any more; until then
  * its faults are of no interest. */
-void Gpu::switch_off(unsigned as) {
+G77_RARE void Gpu::switch_off(unsigned as) {
     fault_looks_[0] = look(as);
     report(as);
     stop_jobs(as);
@@ -486,7 +541,7 @@ void Gpu::switch_off(unsigned as) {
         hung_ = true;
     fault_looks_[1] = look(as);
 }
-void Gpu::switch_on() {
+G77_RARE void Gpu::switch_on() {
     for (unsigned as = 0; as < 16; as++) {
         if (!(off_ >> as & 1) || hung_) continue;
         bool used = flush_.active && flush_.as == as;
@@ -506,13 +561,13 @@ void Gpu::switch_on() {
         io_.write(MmuMask, fault_mask_);
     }
 }
-void Gpu::report(unsigned as) {
+G77_RARE void Gpu::report(unsigned as) {
     const u32 status = io_.read(as_reg(as, AsFaultStatus));
     const u64 address =
         io_.read(as_reg(as, AsFaultAddress)) | (u64)io_.read(as_reg(as, AsFaultAddress) + 4) << 32;
     events_.mmu_fault(as, status, address);
 }
-void Gpu::stop_jobs(unsigned as) {
+G77_RARE void Gpu::stop_jobs(unsigned as) {
     for (unsigned n = 0; n < Slots; n++) {
         State &s = slots_[n];
         if (!s.running || s.ring[s.head].job.as != as || s.stopping) continue;
@@ -542,6 +597,18 @@ void Gpu::watch(u64 now_us, u64 limit_us) {
     job_interrupt(); // a lost interrupt must not look like a hang
     for (unsigned n = 0; n < Slots; n++) {
         State &s = slots_[n];
+        // The interrupt that a kept job should have raised. Looked for after the sample, so that none is missed. Whatever the other
+        // registers say: twice nothing in the slot and no interrupt is an end.
+        if (s.unsure && s.running == 1) {
+            const Sample x = sample(n);
+            const bool nothing = x.status != StatusActive && x.next == CommandNone && !(io_.read(JobRaw) & both(n));
+            s.nothing_seen = nothing ? s.nothing_seen + 1 : 0;
+            if (s.nothing_seen >= 2) {
+                ends_[n].lost++;
+                finish((Slot)n, Done);
+                fill();
+            }
+        }
         if (!s.running) {
             s.watched = 0;
             continue;
@@ -559,12 +626,12 @@ void Gpu::watch(u64 now_us, u64 limit_us) {
         }
     }
 }
-void Gpu::end_all() {
+G77_RARE void Gpu::end_all() {
     for (unsigned n = 0; n < Slots; n++)
         while (slots_[n].count)
             finish((Slot)n, Terminated);
 }
-void Gpu::recover() {
+G77_RARE void Gpu::recover() {
     resets_++;
     // The first job of each slot is lost. The second never started, or is run again. Only one that did not stop when it was
     // told to is to blame.

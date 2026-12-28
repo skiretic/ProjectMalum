@@ -46,6 +46,31 @@ void owners() {
     CHECK(h.service.destroy(j.handle, Mine) == Result::Ok);
 }
 
+// malum_gpu_order=2: the vertex job of a pass waits for the pixel job of the one before.
+void vertex_waits() {
+    for (u32 order : {0u, (u32)VertexWaits}) {
+        const Job a = null_jobs(2), b = null_jobs(2);
+        u64 first = 0, second = 0;
+        h.gpu.set_order(order);
+        CHECK(h.service.submit(render(a, true), Mine, first) == Result::Ok && h.service.submit(render(b, true), Mine, second) == Result::Ok);
+        const auto interrupt = [] {
+            h.memory.lock_gpu();
+            h.gpu.job_interrupt();
+            h.memory.unlock_gpu();
+        };
+        while (h.soft.step(Vertex)) {}
+        interrupt();
+        CHECK(h.gpu.queued(Vertex) == (order ? 1 : 0) && h.gpu.active(Vertex) == false && h.gpu.queued(Fragment) == 2);
+        while (h.soft.step(Fragment)) {}
+        interrupt();
+        CHECK(h.gpu.active(Vertex) == (order != 0));
+        h.progress(true);
+        CHECK(h.service.status(second).done && !h.service.status(first).failed && !h.service.status(second).failed);
+        CHECK(h.service.destroy(a.handle, Mine) == Result::Ok && h.service.destroy(b.handle, Mine) == Result::Ok);
+    }
+    h.gpu.set_order(0);
+}
+
 void released_under_a_job() {
     const u32 before = h.service.buffers();
     const Job j = null_jobs(2);
@@ -416,6 +441,7 @@ void never_resets() {
 
 int main() {
     owners();
+    vertex_waits();
     released_under_a_job();
     full_queue();
     dies_in_submit();

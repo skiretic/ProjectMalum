@@ -308,7 +308,9 @@ Result Service::submit(const MalumQueuedCl &q, u64 owner, u64 &number) {
     w->left = draws ? 2 : 1;
     // A GPU that has died since then takes nothing: the work is over, and has failed.
     u32 vertex = 0;
-    if (draws && !(vertex = gpu_.submit(Vertex, {.chain = q.cl.bcl_start, .as = (uint8_t)w->as, .brief = brief, .cookie = w}))) {
+    const u32 before = gpu_.order() & VertexWaits ? last_[Fragment] : 0;
+    if (draws && !(vertex = gpu_.submit(Vertex, {.chain = q.cl.bcl_start, .as = (uint8_t)w->as, .after_slot = Fragment, .after = before,
+                                                 .only_order = true, .brief = brief, .cookie = w}))) {
         job_finished(Vertex, 0, w, Terminated);
         job_finished(Fragment, 0, w, Terminated);
     } else {

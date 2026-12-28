@@ -14,6 +14,7 @@ struct Io {
     virtual u32 read(u32 reg) = 0;
     virtual void write(u32 reg, u32 value) = 0;
     virtual void delay_us(u32 us) = 0;
+    virtual u64 now_us() { return 0; } // for Gpu::Ends only
 
   protected:
     ~Io() = default;
@@ -78,6 +79,14 @@ struct Info {
     u32 id, mmu_features, as_present, js_present, l2, shader, tiler;
 };
 
+// Ways to rule out a cause of missing parts in pictures (boot argument malum_gpu_order). 0: as always.
+enum Order : u32 {
+    OneVertexJob = 1,    // the vertex slot holds one job, not two
+    VertexWaits = 2,     // a vertex job starts only after the fragment jobs that were sent before (g77_service.cpp)
+    AskSlot = 4,         // the slot's registers, not JobState alone, say that the second of two jobs has ended
+    ClockWhenIdle = 8,   // the clock changes only while no job is in the hardware (mt6893_gpu.cpp)
+};
+
 class Gpu {
   public:
     static constexpr unsigned Queue = 64;
@@ -117,6 +126,16 @@ class Gpu {
     unsigned queued(Slot slot) const { return slots_[slot].count; }
     bool active(Slot slot) const { return slots_[slot].running != 0; } // as far as the interrupts have told
 
+    void set_order(u32 order) { order_ = order; }
+    u32 order() const { return order_; }
+    // Nothing new goes into the hardware while it is held; what is there goes on. Then idle() comes true.
+    void hold(bool on) {
+        held_ = on;
+        if (!on && !dead_) fill();
+    }
+    bool idle(); // by the registers, too
+    void clock_is(u32 khz) { clock_khz_ = khz, clock_at_ = io_.now_us(); } // for Early; 0: not known
+
     void job_interrupt();
     void mmu_interrupt();
     void gpu_interrupt();
@@ -125,6 +144,26 @@ class Gpu {
     bool dead() const { return dead_; }
     bool stuck() const { return stuck_; }
     u32 resets() const { return resets_; }
+    // Is a job ever taken for done while it still runs? Then its own interrupt comes later and finds nothing to end.
+    struct Ends {
+        u32 both = 0;   // interrupts that ended two jobs of a slot at once, as JobState says
+        u32 empty = 0;  // that ended none. 0 rules it out; a job that ends between the clear and the read of JobState gives one, too
+        u32 early = 0;  // of 'both': the slot's registers say that the second job had not ended
+        u32 kept = 0;   // of 'early', with AskSlot: it was not taken for done
+        u32 lost = 0;   // of 'kept': it ended without an interrupt, so watch() ended it. Must stay 0
+        u64 both_at = 0, longest_us = 0; // from a 'both' to the next 'empty'
+    };
+    const Ends &ends(Slot slot) const { return ends_[slot]; }
+    struct Sample {
+        u32 status, head, config, next;
+    };
+    struct Early { // the last one
+        Slot slot;
+        u32 number, first_chain, chain, clock_khz, looks;
+        u64 clock_us; // since the clock was changed
+        Sample at[3]; // 0, 1 and 3 us after the interrupt was cleared
+    };
+    const Early &last_early() const { return early_; }
     struct Look {
         u32 mmu_raw, mmu_masked, mmu_mask, job_raw, job_state, gpu_raw, as_status, fault_status, config;
         u64 fault_address;
@@ -149,7 +188,12 @@ class Gpu {
         u32 watched = 0;
         u64 since_us = 0;
         bool stopping = false;
+        bool unsure = false; // the last job in the hardware was kept against JobState
+        unsigned nothing_seen = 0; // calls of watch() in a row
     };
+    bool second_runs(unsigned slot);
+    bool has_ended(const State &s, const Sample &x) const;
+    Sample sample(unsigned slot);
     bool poll(u32 reg, u32 mask, u32 value, u32 timeout_us);
     bool command(unsigned as, u32 op);
     void switch_off(unsigned as);
@@ -173,6 +217,11 @@ class Gpu {
         bool active, update_due;
     } flush_{};
     Look fault_looks_[2] = {};
+    Ends ends_[Slots];
+    Early early_{};
+    u32 order_ = 0, clock_khz_ = 0;
+    u64 clock_at_ = 0;
+    bool held_ = false;
     Io &io_;
     Events &events_;
     Info info_{};

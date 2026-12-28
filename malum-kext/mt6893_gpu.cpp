@@ -102,6 +102,7 @@ struct GpuIo final : g77::Io {
         return region.rd32(16);
     }
     void delay_us(uint32_t us) override { udelay(us); }
+    g77::u64 now_us() override { return now_usec(); }
 };
 
 /* Page table pages, uncached. */
@@ -172,6 +173,7 @@ struct Device {
     IOService *nubs[kInterrupts] = {};
     uint32_t counts[kInterrupts] = {}, idle[kInterrupts] = {};
     uint32_t step = 0, changing = 0; /* of kSteps; atomic */
+    Drains drains{};
     Fault clock_fault = Fault::None; /* the first failed change; for the thread that changes it */
 };
 Device *g;
@@ -343,7 +345,14 @@ uint32_t run(uint32_t last) noexcept {
 bool g_display = false, g_mapped = false; /* g_mapped: the clock registers can be read */
 
 bool publish() noexcept {
-    (void)g->env.locked([] { return g->gpu.unbind(0); });
+    uint32_t order = 0;
+    if (!kpi_PE_parse_boot_argn("malum_gpu_order", &order, sizeof(order))) order = 0;
+    if (order) klog("[MT6893-GPU] malum_gpu_order=%u\n", order);
+    (void)g->env.locked([order] {
+        g->gpu.set_order(order);
+        g->gpu.clock_is(kSteps[0].khz);
+        return g->gpu.unbind(0);
+    });
     uint32_t failures = 0;
     if (!kpi_PE_parse_boot_argn("malum_gpu_failures", &failures, sizeof(failures))) failures = 0;
     return start_accelerator({&g->gpu, &g->env.kernel, g->env.interrupts, g->io.simulated, g_display ? failures : 1u, !g_display,
@@ -422,9 +431,32 @@ uint32_t clock_khz() noexcept {
 bool halting() noexcept {
     return __atomic_load_n(&g_halting, __ATOMIC_SEQ_CST);
 }
+Drains drains() noexcept { return g->drains; }
 uint32_t clock_step() noexcept {
     return __atomic_load_n(&g->step, __ATOMIC_ACQUIRE);
 }
+namespace {
+/* malum_gpu_order, ClockWhenIdle: no new job starts, and what is in the hardware ends. False: it takes too long, or macOS stops. */
+constexpr uint32_t kDrainMs = 100u;
+bool drain() noexcept {
+    (void)g->env.locked([] {
+        g->gpu.hold(true);
+        return 0;
+    });
+    for (uint32_t ms = 0u; ms < kDrainMs && !halting(); ++ms) {
+        if (g->env.locked([] { return g->gpu.idle(); })) return true;
+        kpi_IOSleep(1u);
+    }
+    return false;
+}
+void go_on() noexcept {
+    (void)g->env.locked([] {
+        g->gpu.hold(false);
+        return 0;
+    });
+}
+} // namespace
+
 /* As in ready(): quiesce() sees `changing`, or this sees that it began. */
 Fault set_clock_step(uint32_t step) noexcept {
     if (step >= kStepCount) return Fault::Supplies;
@@ -434,12 +466,34 @@ Fault set_clock_step(uint32_t step) noexcept {
     if (!halting() && f == Fault::None) {
         const auto locked = [](auto change) { return g->env.locked(change); };
         Power<SocBus> power(g->soc);
-        if (!g->io.simulated) f = power.to_step(clock_step(), step, locked);
+        const uint32_t from = clock_step();
+        const auto change = [&](bool again) -> Fault {
+            const uint64_t held = now_usec();
+            const bool when_idle = g->gpu.order() & g77::ClockWhenIdle && from != step, idle = when_idle && drain();
+            Fault result = Fault::None;
+            /* Later, then. Down it goes in any case, as it may be hot, and after a failure, as it is not known what has changed. */
+            if (when_idle && !idle && step > from && !again) step = from;
+            else if (!g->io.simulated) result = power.to_step(from, step, [step, from](auto part) {
+                return g->env.locked([&] {
+                    const Fault done = part();
+                    if (step != from) g->gpu.clock_is(done == Fault::None ? kSteps[step].khz : 0u);
+                    return done;
+                });
+            });
+            if (when_idle) {
+                go_on();
+                Drains &d = g->drains;
+                ++d.count, d.late += !idle;
+                if (const uint64_t us = now_usec() - held; us > d.longest_us) d.longest_us = us;
+            }
+            return result;
+        };
+        f = change(false);
         if (f == Fault::PmicTimeout) { /* somebody else had the bus for long: once more. It checks first that nothing has changed yet */
             klog("[MT6893-GPU] clock: %s, once more in a second\n", name(f));
             for (uint32_t ms = 0u; ms < 1000u && !halting(); ms += 10u)
                 kpi_IOSleep(10u);
-            if (!halting()) f = power.to_step(clock_step(), step, locked);
+            if (!halting()) f = change(true);
         }
         if (f != Fault::None) {
             Fault back = power.fall_back(locked);
@@ -450,6 +504,10 @@ Fault set_clock_step(uint32_t step) noexcept {
             klog("[MT6893-GPU] clock: %u to %u kHz FAILED: %s; 350 MHz from now on%s%s\n", kSteps[clock_step()].khz, kSteps[step].khz, name(f),
                  back == Fault::None ? "" : ", NOT REACHED: ", back == Fault::None ? "" : name(back));
             if (back != Fault::None) give_up_gpu();
+            else (void)locked([] {
+                g->gpu.clock_is(kSteps[0].khz);
+                return 0;
+            });
         }
         __atomic_store_n(&g->step, f == Fault::None ? step : 0u, __ATOMIC_RELEASE);
     }
