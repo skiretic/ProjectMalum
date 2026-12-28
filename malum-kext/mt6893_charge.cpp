@@ -2,8 +2,10 @@
  * macOS can show. mt6893_charge_policy.hpp decides, and has the reasons.
  *
  * Boot-args: malum_charge=1 only reads and logs. 2 lets the input go up to what the supply offers, 2.5 A at most. 3 also lets the
- * battery take up to 1.5 A, as Linux does. malum_charge_sim=1 to 3 is a made-up charger for QEMU: a good supply, a weak one,
- * one that comes and goes.
+ * battery take up to 1.5 A, as Linux does. malum_charge_sim=1 to 4 is a made-up charger for QEMU: a good supply, a weak one,
+ * one that comes and goes, none.
+ * malum_battery=1 with any of them shows macOS a battery. Then macOS uses its settings for laptops: without a supply it
+ * sleeps after a minute without input (pmset -b sleep 0 displaysleep 0 disksleep 0 turns that off).
  *
  * Written are two registers, the input limit and the battery's current, and mt6893_i2c.hpp lets nothing else through. The
  * boost converter, the voltage, the second charger and the USB-C controller are never written. */
@@ -80,7 +82,7 @@ void fake_begin() noexcept {
 }
 void fake_step(uint32_t now) noexcept {
     uint8_t *const c = g.fake[0], *const p = g.fake[1];
-    const bool there = g.sim != 3u || now / 20000u % 2u == 0u;
+    const bool there = g.sim != 4u && (g.sim != 3u || now / 20000u % 2u == 0u);
     const bool sags = g.sim == 2u && input_ma(c[kInputReg]) > 1200;
     p[kPowerReg] = there ? 0x0Du : 0u;
     c[kEventsReg] = static_cast<uint8_t>((there ? 0x80u : 0u) | (there && sags ? 0x40u : 0u));
@@ -282,7 +284,7 @@ void start() noexcept {
          : g.mode == 2u ? "the input follows the supply"
                         : "the input follows the supply, the battery may take more",
          g.sim != 0u ? ", SIMULATED" : "");
-    publish_battery();
+    if (argument("malum_battery", 0u) == 1u) publish_battery();
     if (!kpi_IOCreateThread(run, nullptr)) klog("[MT6893-CHARGE] no thread\n");
 }
 

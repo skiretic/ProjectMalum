@@ -283,7 +283,8 @@ static void supplies() {
     started();
     go(120u);
     run();
-    CHECK(g_writes == 0u && limit() == 500 && logged("only reading") && g_battery.updates > 5u);
+    CHECK(g_writes == 0u && limit() == 500 && logged("only reading") && !g_battery.installed &&
+          g_battery.updates == 0u);
     CHECK(chg::quiesce(200u) && g_writes == 0u);
 
     /* From the bootloader, a 3 A supply: up in steps, and the battery's current stays. */
@@ -406,7 +407,7 @@ static void after_linux() {
 
 static void trouble() {
     /* The port feeds the hub: no write, also not at the end. */
-    reset("malum_charge=3");
+    reset("malum_charge=3 malum_battery=1");
     g_plugged = false;
     g_boost = true;
     started();
@@ -415,13 +416,13 @@ static void trouble() {
     CHECK(g_writes == 0u && logged("the port gives power") && !g_battery.external);
     CHECK(chg::quiesce(200u) && g_writes == 0u);
     /* It begins later. The model's CHECK catches a write. */
-    reset("malum_charge=3");
+    reset("malum_charge=3 malum_battery=1");
     started();
     go(120u, [](uint32_t look) {
         if (look == 40u) g_boost = true;
     });
     run();
-    CHECK(!g_battery.external);
+    CHECK(g_battery.updates > 5u && !g_battery.external);
     g_writes = 0u;
     CHECK(chg::quiesce(200u) && g_writes == 0u);
 
@@ -513,7 +514,7 @@ static void trouble() {
 
 static void battery() {
     /* Out at 1 A for an hour: 20 % less, one at a time, whatever the voltage does. */
-    reset("malum_charge=1");
+    reset("malum_charge=1 malum_battery=1");
     g_plugged = false;
     g_reading.ma = -1000;
     started();
@@ -531,7 +532,7 @@ static void battery() {
     CHECK(!g_battery.external && !g_battery.charging && g_battery.installed && g_battery.ma == -1000);
     CHECK(g_battery.minutes > 0 && g_battery.minutes < 300);
     /* Plugged in and charging, then full. */
-    reset("malum_charge=1", true);
+    reset("malum_charge=1 malum_battery=1", true);
     g_reading.mv = 4340;
     g_reading.ma = 200;
     started();
@@ -543,7 +544,7 @@ static void battery() {
     run();
     CHECK(g_battery.percent == 100u && g_battery.external && !g_battery.charging);
     /* The guess at the start was wrong: empty long before the count says so. */
-    reset("malum_charge=1");
+    reset("malum_charge=1 malum_battery=1");
     g_plugged = false;
     g_reading.ma = -500;
     started();
