@@ -9,6 +9,7 @@
  * - the simulated CoreAnimation's shader libraries are iOS Simulator metallibs, which Metal's
  *   loader refuses on this device unless their header is retagged (metallib_retag.h). */
 #include "metallib_retag.h"
+#include "gpu_programs.h"
 static BOOL rv_is_sim_metal_host(void) {
     static int sIs = -1;
     int is = __atomic_load_n(&sIs, __ATOMIC_RELAXED);
@@ -69,17 +70,27 @@ static id rv_addon_desktop_device(mach_port_t port) {
 }
 
 #ifdef MALUM_G77_METAL
-/* Which applications get a device: those named here, if the kext lets them in (malum_gpu_apps=1). Without one, macOS
- * draws with Core Graphics and CoreImage. A device that cannot do anything is worse than none: MetalPerformanceShaders
- * aborts the process (iconservicesagent did with the CPU plug-in's device). So the first buffer is tried here. The kext
- * stops letting a program in that starts again and again. */
+/* Which applications get a device: every one that gpu-programs.txt does not send to the CPU (gpu_programs.h), if the
+ * kext lets it in (malum_gpu_apps=1: three programs, 2: all). Without one, macOS draws with Core Graphics and CoreImage.
+ * A device that cannot do anything is worse than none: MetalPerformanceShaders aborts the process (iconservicesagent did
+ * with the CPU plug-in's device). So the first buffer is tried here. */
+static int rv_program_rule(const char *program) {
+    char text[8192];
+    const int fd = open(MALUM_GPU_PROGRAMS, 0 /* O_RDONLY */);
+    if (fd < 0) return -1;
+    size_t n = 0;
+    for (long k; n < sizeof(text) - 1 && (k = read(fd, text + n, sizeof(text) - 1 - n)) > 0;) n += (size_t)k;
+    close(fd);
+    text[n] = 0;
+    return malum_program_rule(text, program);
+}
 static BOOL rv_g77_serves(const char *program, mach_port_t port) {
-    static const char *const kPrograms[] = {"Activity Monitor", "System Settings", "iconservicesagent"};
-    BOOL named = getenv("MALUM_G77_APP") != NULL;
-    for (size_t i = 0; program && i < sizeof(kPrograms) / sizeof(kPrograms[0]); ++i)
-        named = named || !strcmp(program, kPrograms[i]);
+    if (!getenv("MALUM_G77_APP") && program && !rv_program_rule(program)) {
+        malum_public_log("gpu-programs.txt: this application draws with the CPU");
+        return NO;
+    }
     mach_port_t conn = 0;
-    if (!named || IOServiceOpen(port, mach_task_self(), 0, &conn) != KERN_SUCCESS) return NO;
+    if (IOServiceOpen(port, mach_task_self(), 0, &conn) != KERN_SUCCESS) return NO;
     uint64_t buffer[3] = {0, 0, 0};
     const BOOL works = rv_create_bo(conn, 4096, buffer);
     if (works)
