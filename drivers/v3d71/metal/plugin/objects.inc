@@ -312,6 +312,27 @@ static inline void rv_tex_refresh_iosurf(MalumV3DTexture *t) {
         r->_contentGen = ++gMalumTexGen;
     }
 }
+/* Diagnostic builds: is a texture taken for clean although WindowServer's CPU wrote the same surface through another texture object
+ * since? Only the seed would tell the other one, and that moves with a lock. Counted for mf_marked_tell, nothing is changed. */
+static _Atomic uint64_t gRvOtherWrote;
+static struct {
+    _Atomic uint32_t surface;
+    _Atomic uint64_t gen;
+    _Atomic uintptr_t by;
+} gRvCpuWrote[256];
+static inline void rv_surface_cpu_wrote(MalumV3DTexture *r) {
+    if (!MALUM_GRAPHICS_DIAGNOSTICS || !gIsWindowServer || !r->_iosurface) return;
+    const uint32_t id = IOSurfaceGetID(r->_iosurface), i = id % 256u;
+    gRvCpuWrote[i].surface = 0;
+    gRvCpuWrote[i].gen = r->_contentGen;
+    gRvCpuWrote[i].by = (uintptr_t)r;
+    gRvCpuWrote[i].surface = id;
+}
+static inline void rv_surface_clean_check(MalumV3DTexture *r) {
+    if (!MALUM_GRAPHICS_DIAGNOSTICS || !r->_iosurface) return;
+    const uint32_t id = IOSurfaceGetID(r->_iosurface), i = id % 256u;
+    if (gRvCpuWrote[i].surface == id && gRvCpuWrote[i].by != (uintptr_t)r && gRvCpuWrote[i].gen > r->_contentGen) ++gRvOtherWrote;
+}
 static inline void rv_tex_mark_cpu_wrote(MalumV3DTexture *t) {
     MalumV3DTexture *r = rv_tex_root(t);
     if (!r) return;
@@ -322,6 +343,7 @@ static inline void rv_tex_mark_cpu_wrote(MalumV3DTexture *t) {
     rv_tex_bump_seed(r);
     if (r->_iosurface) r->_lastIosurfSeed = IOSurfaceGetSeed(r->_iosurface);
     r->_contentGen = ++gMalumTexGen;
+    rv_surface_cpu_wrote(r);
     rv_tex_damage_all(r);
     /* the surface's other textures have generations of their own (WindowServer tracks damage instead) */
     if (!gIsWindowServer) mfcs_surface_written(rv_surface_alias(r));
@@ -393,6 +415,7 @@ static inline int rv_tex_is_gpu_clean(MalumV3DTexture *t) {
     MalumV3DTexture *r = rv_tex_root(t);
     if (!r || r->_parentBuf) return 0;
     rv_tex_refresh_iosurf(r);
+    if (!r->_cpuDirty) rv_surface_clean_check(r);
     return r->_cpuDirty == 0;
 }
 static inline uint64_t rv_tex_gen(MalumV3DTexture *t) {

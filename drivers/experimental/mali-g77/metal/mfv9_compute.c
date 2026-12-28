@@ -62,6 +62,7 @@ static bool add(struct mf_submit_csd *s, const struct mf_bo *bo, bool written) {
     if (i >= MF_MAX_JOB_BOS || i >= 64) return false;
     s->bo_handles[i] = bo->handle;
     s->bo_touch[i] = (struct mf_touch){bo->touch_va, bo->touch_bytes};
+    s->bo_bytes[i] = bo->size != ~0u ? bo->size : 0;
     if (bo->no_sync) s->bo_pre_nosync_mask |= 1ull << i;
     if (bo->no_sync || !written || bo->no_post_sync) s->bo_post_nosync_mask |= 1ull << i;
     s->bo_handle_count++;

@@ -1018,6 +1018,7 @@ bool mf_job_end(struct mf_job *job, struct mf_submit_cl *submit) {
         const uint64_t bytes = b->size != ~0u ? b->size : 0;
         const bool mapped = b->map || b->client_mapped;
         submit->bo_handles[i] = b->handle;
+        submit->bo_bytes[i] = (uint32_t)bytes;
         if (b->used && b->map) submit->bo_filled[i] = b->map, submit->bo_used[i] = b->used;
         if (b->no_sync) {
             submit->bo_nosync_mask |= 1ull << i;

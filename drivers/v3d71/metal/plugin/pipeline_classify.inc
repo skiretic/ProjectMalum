@@ -89,6 +89,8 @@ extern void mfws_flush_before_pass(void);
 extern void mfws_wait_queued(const struct mf_submit_cl *next);
 extern bool mf_iokit_seq_cache, mf_iokit_wait_room, mf_iokit_user_clean, mf_iokit_job_ahead, mf_iokit_buffers_wait, mf_check_on; /* mfv3d_iokit.h */
 extern void mf_check_set(bool on, void (*say)(const char *));
+extern int mf_iokit_marked;
+extern void mf_marked_tell(void (*say)(const char *), uint64_t others);
 extern void mf_check_range(uint64_t id, const char *kind, const void *map, uint64_t lo, uint64_t hi);
 extern void mfws_set_pre_flush(void (*fn)(void));
 #ifdef MALUM_G77_METAL
@@ -179,7 +181,11 @@ static void rv_ws_queue_depth(void) {
     mf_iokit_job_ahead = !rv_off_word("jobahead") && !mf_iokit_flush_between;
 #endif
     mf_iokit_buffers_wait = rv_on_word("bufwait");
-    if (MALUM_GRAPHICS_DIAGNOSTICS) mf_check_set(rv_on_word("jobcheck"), malum_public_log);
+    if (MALUM_GRAPHICS_DIAGNOSTICS) {
+        mf_check_set(rv_on_word("jobcheck"), malum_public_log);
+        mf_iokit_marked = rv_on_word("syncall") ? 1 : rv_on_word("syncother") ? 2 : 0;
+        mf_marked_tell(malum_public_log, gRvOtherWrote);
+    }
 }
 /* mfws_set_pre_flush: once hand-drawn work stops draining the AIR passes, every compositor flush
  * (they all precede CPU access or untracked GPU work) drains them instead. Adapted from Jeff

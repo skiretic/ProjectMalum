@@ -116,6 +116,11 @@ void mf_poison(void *at, size_t bytes);
 extern bool mf_poison_heaps; /* the tiler heap, before each job that takes it */
 extern bool mf_iokit_flush_between; /* with mf_iokit_job_ahead false: the GPU's caches are emptied after each job */
 extern bool mf_iokit_job_ahead; /* false: each job is waited for before the next one ("jobahead" in malum_off) */
+/* For tests, what happens before a job to the buffers that it marks as clean (no_sync), which nobody cleans otherwise. 1, "syncall" in
+ * malum_on: the kernel cleans and invalidates all of each. 2, "syncother": it does that to as many bytes of a buffer that no job uses,
+ * so the time is about the same and the marked ones stay as they are. mf_marked_tell: at most every 5 s, how much that was. */
+extern int mf_iokit_marked;
+void mf_marked_tell(void (*say)(const char *), uint64_t others);
 /* true: no buffer is created or given back while a job of this program runs, as the kernel empties the GPU's caches
  * for that ("bufwait" in malum_on) */
 extern bool mf_iokit_buffers_wait;

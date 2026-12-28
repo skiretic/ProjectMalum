@@ -651,6 +651,71 @@ static kern_return_t submit_queued(struct mf_iokit *k, uint32_t method, const vo
     }
 }
 
+int mf_iokit_marked;
+enum { SPARE_BYTES = 32 << 20 };
+static struct {
+    uint64_t jobs, buffers, bytes, unknown, failed;
+} g_marked;
+/* its handle, and in *va where it is; 0: none */
+static uint64_t spare_buffer(uint32_t conn, uint64_t *va) {
+    static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
+    static uint32_t of;
+    static uint64_t handle, at;
+    pthread_mutex_lock(&lock);
+    if (of != conn) {
+        uint64_t in = SPARE_BYTES, o[3] = {0};
+        uint32_t n = 3;
+        handle = IOConnectCallScalarMethod(conn, MALUM_CREATE_BUFFER, &in, 1, o, &n) == KERN_SUCCESS && n >= 2 ? o[0] : 0;
+        at = o[1];
+        of = conn;
+    }
+    const uint64_t h = handle;
+    *va = at;
+    pthread_mutex_unlock(&lock);
+    return h;
+}
+static void sync_marked(struct mf_iokit *k, const uint32_t *handles, const uint32_t *bytes, uint32_t n, uint64_t marked) {
+    const int how = __atomic_load_n(&mf_iokit_marked, __ATOMIC_RELAXED);
+    if (!how) return;
+    uint64_t at = 0;
+    const uint64_t spare = how == 2 ? spare_buffer(k->conn, &at) : 0;
+    __atomic_add_fetch(&g_marked.jobs, 1, __ATOMIC_RELAXED);
+    for (uint32_t i = 0; i < n && i < 64; i++) {
+        if (!(marked & (1ull << i)) || !handles[i]) continue;
+        bool ok = true;
+        if (how == 1) {
+            const uint64_t h = handles[i];
+            ok = IOConnectCallScalarMethod(k->conn, MALUM_SYNC_BUFFER, &h, 1, NULL, NULL) == KERN_SUCCESS;
+        } else {
+            for (uint32_t left = bytes[i]; left && ok;) { /* in parts: the spare one can be smaller */
+                const uint32_t part = left < SPARE_BYTES ? left : SPARE_BYTES;
+                const uint64_t in[3] = {spare, at, part};
+                ok = spare && IOConnectCallScalarMethod(k->conn, MALUM_SYNC_BUFFER, in, 3, NULL, NULL) == KERN_SUCCESS;
+                left -= part;
+            }
+        }
+        __atomic_add_fetch(ok ? &g_marked.buffers : &g_marked.failed, 1, __ATOMIC_RELAXED);
+        if (ok) __atomic_add_fetch(&g_marked.bytes, bytes[i], __ATOMIC_RELAXED);
+        if (!bytes[i]) __atomic_add_fetch(&g_marked.unknown, 1, __ATOMIC_RELAXED);
+    }
+}
+void mf_marked_tell(void (*say)(const char *), uint64_t others) {
+    static uint64_t told, seen;
+    const int how = __atomic_load_n(&mf_iokit_marked, __ATOMIC_RELAXED);
+    const uint64_t now = mf_perf_now_ns();
+    if ((!how && others == seen) || now - __atomic_load_n(&told, __ATOMIC_RELAXED) < 5000000000ull) return;
+    __atomic_store_n(&told, now, __ATOMIC_RELAXED);
+    seen = others;
+    char m[300];
+    /* bisect_dock.sh keeps the last line with JOBCHECK and "so far" */
+    snprintf(m, sizeof(m), "JOBCHECK so far: %s, %llu jobs, %llu marked buffers, %llu MiB, %llu of unknown size, %llu failed; "
+             "%llu times clean although another texture of the surface was written",
+             how == 1 ? "syncall" : how == 2 ? "syncother" : "marked buffers left alone", (unsigned long long)g_marked.jobs,
+             (unsigned long long)g_marked.buffers, (unsigned long long)(g_marked.bytes >> 20), (unsigned long long)g_marked.unknown,
+             (unsigned long long)g_marked.failed, (unsigned long long)others);
+    if (say) say(m);
+}
+
 bool mf_iokit_job_ahead = true;
 bool mf_poison_heaps;
 void mf_poison(void *at, size_t bytes) {
@@ -673,6 +738,7 @@ uint64_t mf_iokit_submit_cl_async(struct mf_iokit *k, const struct mf_submit_cl 
                          .qma = s->qma,
                          .qms = s->qms,
                          .qts = s->qts};
+    sync_marked(k, s->bo_handles, s->bo_bytes, s->bo_handle_count, s->bo_nosync_mask);
     if (mf_iokit_takes_clean(k)) {
         r2.flags = MALUM_JOB_CACHE_SYNC | MALUM_JOB_MARKS_READS | MALUM_JOB_MARKS_CLEAN;
         for (uint32_t i = 0; i < s->bo_handle_count; i++) {
@@ -844,6 +910,7 @@ static bool io_submit_csd(void *ctx, const struct mf_submit_csd *s) {
     if (!sync_handles(k, s->bo_handles, s->bo_touch, s->bo_handle_count, s->bo_pre_nosync_mask,
                       MF_CLEAN_COMPUTE_BEFORE))
         return false;
+    sync_marked(k, s->bo_handles, s->bo_bytes, s->bo_handle_count, s->bo_pre_nosync_mask);
     MalumCsdJob req;
     memcpy(req.cfg, s->cfg, sizeof(req.cfg));
     req.cfg7 = s->cfg7;

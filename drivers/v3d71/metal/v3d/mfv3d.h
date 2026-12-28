@@ -81,6 +81,7 @@ struct mf_submit_cl {
     uint64_t bo_reads_mask;     /* the job cannot write these: no cache maintenance after it. 0: not known */
     const void *bo_filled[MF_MAX_JOB_BOS]; /* mf_bo.used: that memory, NULL: not known */
     uint32_t bo_used[MF_MAX_JOB_BOS];
+    uint32_t bo_bytes[MF_MAX_JOB_BOS]; /* sizes, 0: not known (mf_iokit_marked) */
     bool prefer_userspace_sync; /* v2: bypass K_V2_FLAG_CACHE_SYNC for large mapped no_sync BOs */
 };
 
@@ -120,6 +121,7 @@ struct mf_submit_csd {
     uint64_t bo_pre_nosync_mask;
     uint64_t bo_post_nosync_mask;
     struct mf_touch bo_touch[MF_MAX_JOB_BOS]; /* cache maintenance of these bytes only (0 bytes: all) */
+    uint32_t bo_bytes[MF_MAX_JOB_BOS];        /* as in mf_submit_cl */
 };
 
 struct mf_backend_ops {
