@@ -25,6 +25,7 @@ State *g_state = nullptr;
 Prev *g_prev = nullptr;
 uint32_t g_period_s = 0u;
 uint64_t g_shim_flags = 0u;     /* what configure_shim() published */
+bool g_frint = false;           /* it published jit_code::replace_frint */
 uint32_t g_flagm_patch = 0u;    /* malum_flagm_patch as applied (the default when absent) */
 bool g_flagm_default = false;   /* malum_flagm_patch was absent */
 bool g_shim_configured = false; /* configure_shim() has run */
@@ -177,7 +178,8 @@ uint64_t configure_shim(const Defaults &defaults) noexcept {
     uint32_t flagm_arg = 0u;
     const bool has_flagm = kpi_PE_parse_boot_argn("malum_flagm_patch", &flagm_arg, sizeof(flagm_arg)) != 0;
     uint64_t flagm = flagm_policy(has_flagm, flagm_arg);
-    if ((flagm & kFlagFlagmNop) != 0u) {
+    bool frint = (flagm_patch_arg(has_flagm, flagm_arg) & kFlagmPatchFrint) != 0u;
+    if ((flagm & kFlagFlagmNop) != 0u || frint) {
         /* The shim remembers the sites it has looked at and kept, so it analyses each one only once. */
         constexpr size_t kKeptBytes = kFlagmKeptSlots * sizeof(uint64_t);
         auto *kept = static_cast<uint64_t *>(kpi_IOMallocData(kKeptBytes));
@@ -186,6 +188,7 @@ uint64_t configure_shim(const Defaults &defaults) noexcept {
             __atomic_store_n(&malum_trap_census_abi.flagm_kept, kept, __ATOMIC_RELEASE);
         } else {
             flagm &= ~kFlagFlagmNop;
+            frint = false;
         }
     }
     const bool veneers = (flagm & kFlagFlagmNop) != 0u &&
@@ -195,7 +198,7 @@ uint64_t configure_shim(const Defaults &defaults) noexcept {
                      __ATOMIC_RELEASE);
     uint32_t rosetta_arg = defaults.rosetta_cpu;
     /* Without it a FRINT32Z in generated JavaScript is emulated every time (frint_site.h). */
-    const bool frint = (flagm & kFlagFlagmNop) != 0u && jit_code::start(malum_trap_census_abi.flagm_kept);
+    frint = frint && jit_code::start(malum_trap_census_abi.flagm_kept);
     __atomic_store_n(&malum_trap_census_abi.frint, frint ? &jit_code::replace_frint : nullptr,
                      __ATOMIC_RELEASE);
     const bool has_rosetta =
@@ -204,12 +207,13 @@ uint64_t configure_shim(const Defaults &defaults) noexcept {
                            rosetta_cpu_flags(has_rosetta || rosetta_arg != kRosettaCpuDefault, rosetta_arg, kpi_ml_get_cpu_count());
     __atomic_store_n(&malum_trap_census_abi.flags, flags, __ATOMIC_RELEASE);
     g_shim_flags = flags;
+    g_frint = frint;
     g_flagm_patch = flagm_patch_arg(has_flagm, flagm_arg);
     g_flagm_default = !has_flagm;
     g_rosetta_default = !has_rosetta;
     g_shim_configured = true;
-    klog("[malum:trap] flagm: fast=%u nop=%u veneers=%u (malum_flagm_patch=%u%s)\n",
-         (flags & kFlagFlagmFast) ? 1u : 0u, (flags & kFlagFlagmNop) ? 1u : 0u, veneers ? 1u : 0u,
+    klog("[malum:trap] flagm: fast=%u nop=%u frint=%u veneers=%u (malum_flagm_patch=%u%s)\n",
+         (flags & kFlagFlagmFast) ? 1u : 0u, (flags & kFlagFlagmNop) ? 1u : 0u, frint ? 1u : 0u, veneers ? 1u : 0u,
          g_flagm_patch, has_flagm ? "" : ", default");
     if (has_rosetta)
         klog("[malum:trap] x86_64 threads run on CPU %u, or the highest present below it "
@@ -234,6 +238,7 @@ bool publish_policy() noexcept {
     put(dict, "MalumFlagmPatchSource", g_flagm_default ? "default" : "boot-arg");
     put(dict, "VectorFastPath", (g_shim_flags & kFlagFlagmFast) != 0u ? 1ULL : 0ULL);
     put(dict, "FlagmNops", (g_shim_flags & kFlagFlagmNop) != 0u ? 1ULL : 0ULL);
+    put(dict, "FrintScvtf", g_frint ? 1ULL : 0ULL);
     put(dict, "CorecryptoRewrite", (g_shim_flags & kFlagCorecryptoRw) != 0u ? 1ULL : 0ULL);
     put(dict, "RosettaCPU", static_cast<uint64_t>(rosetta_cpu(g_shim_flags)));
     put(dict, "RosettaCPUSource", g_rosetta_default ? "default" : "boot-arg");

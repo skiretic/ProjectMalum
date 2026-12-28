@@ -233,7 +233,8 @@ a second). Patching those sites once instead of trapping on each execution is th
 [ARM64E-PI5-TRANSLATION-ARCHITECTURE.md](ARM64E-PI5-TRANSLATION-ARCHITECTURE.md)).
 
 Two pieces of that are in the kernel, both on by default; the boot-arg `malum_flagm_patch` (a bit mask, default
-`7`; bit `4` is for native programs) selects them, and `malum_flagm_patch=0` turns both off:
+`15`; bits `4` and `8` are for JavaScript and native programs and have nothing to do with Rosetta) selects them, and
+`malum_flagm_patch=0` turns all off:
 
 - `1`: the EL0 synchronous vector emulates the six FlagM instructions itself (`core/kernel/flagm_fast.S`), before
   XNU saves any state, instead of going through XNU's full exception path to the shim. It does the same for
