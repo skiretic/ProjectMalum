@@ -830,6 +830,7 @@ static bool io_submit_csd(void *ctx, const struct mf_submit_csd *s) {
         if (!q.bo_count || q.bo_count > MALUM_JOB_BUFFERS) return false;
         memcpy(q.bo_handles, s->bo_handles, q.bo_count * sizeof(q.bo_handles[0]));
         uint64_t seq = 0;
+        const uint64_t ahead = k->render_pending ? mf_iokit_last_sent() : 0;
         kr = submit_queued(k, MALUM_SUBMIT_CSD2, &q, sizeof(q), &seq);
         bool later = k->csd_async && kr == KERN_SUCCESS && seq;
         for (uint32_t i = 0; i < s->bo_handle_count && later; i++)
@@ -842,9 +843,15 @@ static bool io_submit_csd(void *ctx, const struct mf_submit_csd *s) {
         }
         if (kr == KERN_SUCCESS) {
             MF_WAIT_SCOPE(MF_WAIT_COMPUTE);
+            /* the time of this job alone, as it decides how large the next slice is */
+            uint64_t from = t0;
+            if (ahead) {
+                (void)v2_wait(k, ahead); /* who asks for that job gets its result again */
+                from = mf_perf_now_ns();
+            }
             if (!seq || !mf_iokit_wait_seqno(k, seq)) return false;
             k->last_seqno = seq;
-            us = (mf_perf_now_ns() - t0) / 1000;
+            us = (mf_perf_now_ns() - from) / 1000;
         }
     } else {
         kr = IOConnectCallMethod(k->conn, MALUM_SUBMIT_CSD, NULL, 0, &req, sizeof(req), &us, &oc, NULL, NULL);
