@@ -42,6 +42,10 @@ OSObject *hid_vendor_id(const void *) noexcept {
 OSObject *hid_product_id(const void *) noexcept {
     return kpi_OSNumber_withNumber(kProduct, 32u);
 }
+OSObject *hid_location(const void *self) noexcept {
+    const uint32_t location = device_of(self).location;
+    return location != 0u ? kpi_OSNumber_withNumber(location, 32u) : nullptr;
+}
 OSObject *hid_usage_page(const void *self) noexcept {
     return kpi_OSNumber_withNumber(device_of(self).usage_page, 32u);
 }
@@ -97,6 +101,7 @@ bool register_class() noexcept {
     set_vslot(vptr, kpi::kSlotHidNewProductString, hid_product);
     set_vslot(vptr, kpi::kSlotHidNewVendorIDNumber, hid_vendor_id);
     set_vslot(vptr, kpi::kSlotHidNewProductIDNumber, hid_product_id);
+    set_vslot(vptr, kpi::kSlotHidNewLocationIDNumber, hid_location);
     set_vslot(vptr, kpi::kSlotHidNewPrimaryUsagePageNumber, hid_usage_page);
     set_vslot(vptr, kpi::kSlotHidNewPrimaryUsageNumber, hid_usage);
     set_vslot(vptr, kpi::kSlotHidNewReportDescriptor, hid_descriptor);
@@ -147,7 +152,6 @@ bool publish(Device &d, IOService *provider) noexcept {
     kpi_IORegistryEntry_setName(service, kHidClass, nullptr);
     kpi_IORegistryEntry_setPropStr(service, "IOClass", kHidClass);
     kpi_IORegistryEntry_setPropStr(service, "HIDDefaultBehavior", ""); /* events go to the window server */
-    if (d.location != 0u) kpi_IORegistryEntry_setPropU64(service, "LocationID", d.location, 32u);
     provider = registry::provider_for(provider, "input device");
     if (!provider || !kpi_IOService_attach(service, provider)) return false;
     if (!kpi_IOHIDDevice_start(object, provider)) {
