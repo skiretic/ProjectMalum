@@ -23,7 +23,16 @@ constexpr uint32_t kIdlePeriods = 50u;  /* then the thread sleeps until a job co
 constexpr uint32_t kOldMs = 5000u;      /* a reading: the safety layer looks once a second, a busy bus may hold it up */
 constexpr uint32_t kWidth = 1334u, kHeight = 750u, kPitch = kWidth * 4u, kPanelPitch = 752u * 4u;
 
+/* One line of the table at the end: the log that outlives the restart keeps its beginning and its end, but not the middle. */
+struct Row {
+    uint32_t step, khz, each_us, gpu_uv, sram_uv;
+    int32_t gpu_mc, soc_mc, board_mc, mv, ma;
+};
+constexpr uint32_t kRows = 64u;
+
 struct Test {
+    Row *rows;
+    uint32_t row_count;
     TestBuffer job[2], out[2], turn, picture, panel;
     uint32_t *right; /* the results, once their sum was right */
     bool simulated;
@@ -146,7 +155,8 @@ bool prepare() noexcept {
     Test &t = g_test;
     const uint32_t bytes = mt6893_burn::words(t.simulated) * 4u;
     t.right = static_cast<uint32_t *>(kpi_IOMallocData(bytes));
-    if (!t.right || !test_buffer(mt6893_turn::kBytes, t.turn) || !test_buffer(uint64_t{kPitch} * kHeight, t.picture) ||
+    t.rows = static_cast<Row *>(kpi_IOMallocData(kRows * sizeof(Row)));
+    if (!t.right || !t.rows || !test_buffer(mt6893_turn::kBytes, t.turn) || !test_buffer(uint64_t{kPitch} * kHeight, t.picture) ||
         !test_buffer(uint64_t{kPanelPitch} * kWidth, t.panel))
         return stop("no memory");
     for (uint32_t i = 0u; i < 2u; ++i) {
@@ -280,6 +290,9 @@ bool look(const char *when, uint32_t khz, uint32_t each_us) noexcept {
          "%d mV %d mA, fan %u\n",
          when, mhz(step), c.pll_khz, khz, c.gpu_uv, c.sram_uv, f == Fault::None ? "right" : name(f), each_us, r.gpu_mc[0], r.gpu_mc[1], r.soc_mc,
          r.board_mc, r.mv, r.ma, r.duty);
+    if (g_test.row_count < kRows && each_us)
+        g_test.rows[g_test.row_count++] = {step, khz, each_us, c.gpu_uv, c.sram_uv, r.gpu_mc[0] > r.gpu_mc[1] ? r.gpu_mc[0] : r.gpu_mc[1], r.soc_mc,
+                                           r.board_mc, r.mv, r.ma};
     if (f != Fault::None) return stop("clock or supplies are not what was set");
     const uint32_t want = kSteps[step].khz;
     if (g_test.simulated || !each_us) return true;
@@ -351,6 +364,13 @@ void run_test(void *) {
     const uint32_t at = mhz(clock_step());
     const Fault f = clock_step() ? set_clock_step(0u) : Fault::None;
     if (!passed) klog("[GPU-CLOCK] STOPPED at %u MHz: %s\n", at, t.why ? t.why : "?");
+    kpi_IOSleep(500u); /* what the programs still say comes before */
+    klog("[GPU-CLOCK] all under load: MHz, measured kHz, job us, GPU uV, SRAM uV, GPU mC, chip mC, board mC, battery mV, mA\n");
+    for (uint32_t i = 0u; i < t.row_count; ++i) {
+        const Row &row = t.rows[i];
+        klog("[GPU-CLOCK] %u, %u, %u, %u, %u, %d, %d, %d, %d, %d\n", mhz(row.step), row.khz, row.each_us, row.gpu_uv, row.sram_uv, row.gpu_mc, row.soc_mc,
+             row.board_mc, row.mv, row.ma);
+    }
     const ClockReading c = read_clock();
     klog("[GPU-CLOCK] back at %u MHz%s%s: PLL %u kHz, GPU supply %u uV, SRAM %u uV\n", mhz(clock_step()), f == Fault::None ? "" : ", THE LAST CHANGE FAILED: ",
          f == Fault::None ? "" : name(f), c.pll_khz, c.gpu_uv, c.sram_uv);

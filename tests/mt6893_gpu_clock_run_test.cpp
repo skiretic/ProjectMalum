@@ -182,6 +182,7 @@ int main() {
         g_case = "all right";
         CHECK(run(mode, ~0ull, [] {}));
         CHECK(w.highest == kTopStep && w.step == 0 && w.restarts == 1 && w.guard && g_gate == kClosed && g_test.programs == (mode == 2 ? 21u : 1u));
+        CHECK(g_test.row_count == (mode == 2 ? 21u : 6u));
         const uint64_t whole = w.us;
         using Reading = mt6893_safety::Reading;
         const struct {
@@ -210,9 +211,9 @@ int main() {
                 const uint64_t at = whole * part / 5;
                 CHECK(!run(mode, at, c.prepare));
                 CHECK(w.step == 0 && w.restarts == 1 && w.restart_at >= at && w.restart_at >= w.slow_at && g_gate == kClosed);
-                CHECK(w.last_submit <= w.restart_at && w.us - w.restart_at < 1000);
+                CHECK(w.last_submit <= w.restart_at && w.us == w.restart_at);
                 const uint64_t from = at > 13000000 ? at : 13000000; /* the test begins after 12 s */
-                if (c.within_us != ~0ull) CHECK(w.restart_at <= from + c.within_us);
+                if (c.within_us != ~0ull) CHECK(w.slow_at <= from + c.within_us && w.restart_at <= from + c.within_us + 500000);
             }
         g_case = "a program stops";
         for (uint32_t part = 0; part < 4; ++part) {
