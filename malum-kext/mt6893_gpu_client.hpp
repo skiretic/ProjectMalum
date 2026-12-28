@@ -19,7 +19,7 @@ struct ClientHardware {
 /* Takes the GPU over and publishes the service. `events` is where the GPU's reports go. False: nothing is published. */
 bool start_accelerator(const ClientHardware &hardware, g77::Events *&events) noexcept;
 /* From the interrupt handlers, after the GPU's: a job may have ended. */
-void accelerator_interrupt() noexcept;
+void accelerator_interrupt(bool always) noexcept; /* always: not only when a whole job has ended */
 /* At the end of each time that the lock is held, since `entered`: how long the GPU works and the lock is taken. */
 void accelerator_account(uint64_t entered) noexcept;
 /* What the last `us` cost, in the log. */

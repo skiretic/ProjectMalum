@@ -53,6 +53,22 @@ void released_under_a_job() {
     CHECK(h.service.submit(render(j, true), Mine, number) == Result::Ok && !h.service.status(number).done);
     CHECK(h.service.destroy(j.handle, Mine) == Result::Ok && !h.service.pages(j.handle, Mine));
     CHECK(h.service.buffers() == before + 1); // the job still uses it
+    const auto ended = [] {
+        h.memory.lock_gpu();
+        const bool any = h.service.ended();
+        h.memory.unlock_gpu();
+        return any;
+    };
+    (void)ended();
+    // The interrupts of its halves, one by one: the worker is told when there is something to collect, and only then.
+    for (unsigned i = 0; !h.service.work_to_collect() && i < 100; i++) {
+        CHECK(!ended());
+        h.soft.step(i % 2);
+        h.memory.lock_gpu();
+        h.gpu.job_interrupt();
+        h.memory.unlock_gpu();
+    }
+    CHECK(h.service.work_to_collect() && ended() && !ended());
     h.progress(true);
     CHECK(h.service.status(number).done && !h.service.status(number).failed && h.service.buffers() == before);
 }

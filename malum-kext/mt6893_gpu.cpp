@@ -222,7 +222,7 @@ void on_interrupt(OSObject *, void *context, IOService *nub, int source) noexcep
         !cause && ++g->idle[i] >= kMaxIdle; /* not from the GPU: it would keep the core busy for good */
     kpi_IOSimpleLockUnlock(g->env.kernel.simple);
     if (stuck) (void)kpi_IOService_disableInterrupt(nub, source);
-    if (cause) accelerator_interrupt();
+    if (cause) accelerator_interrupt(i != 2);
 }
 
 void Env::counts(uint32_t (&c)[3]) const noexcept {
