@@ -1,4 +1,5 @@
 #include "iokit_host.h"
+#include <unistd.h>
 #include "mfv9_private.h"
 #include "nir_exec.h"
 #include <IOKit/IOKitLib.h>
@@ -79,11 +80,33 @@ void HostMemory::clean_invalidate(const Pages &p, u64 offset, u64 bytes) {
     synced_bytes += bytes;
     auto &n = cleans[{bytes, b.surface != nullptr}];
     n++;
-    if (coherent) return;
+    if (coherent) {
+        if (watch_caches() && !b.surface) memcpy(b.shadow.data() + offset, b.cpu + offset, std::min(bytes, b.bytes - offset));
+        return;
+    }
     for (u64 i = offset & ~63ull; i < offset + bytes; i += 64) {
         if (memcmp(b.cpu + i, b.shadow.data() + i, 64)) memcpy(b.ram.data() + i, b.cpu + i, 64);
         if (memcmp(b.cpu + i, b.ram.data() + i, 64)) memcpy(b.cpu + i, b.ram.data() + i, 64);
         memcpy(b.shadow.data() + i, b.ram.data() + i, 64);
+    }
+}
+
+// G77_CACHE=1, for a finished plug-in (coherent memory): which bytes of a buffer that the program called clean never
+// left the cache. Only buffers that the program cleans itself; what the GPU has written there is not known here.
+bool watch_caches() {
+    static const bool on = getenv("G77_CACHE");
+    return on;
+}
+void HostMemory::look_for_unclean(const Pages &p, u64 job) {
+    Block &b = *(Block *)p.object;
+    if (!b.cleaned_here || b.surface) return;
+    for (u64 i = 0; i < b.bytes; i += 64) {
+        if (!memcmp(b.cpu + i, b.shadow.data() + i, 64)) continue;
+        u64 end = i, n = 0;
+        for (u64 k = i; k < b.bytes; k += 64)
+            if (memcmp(b.cpu + k, b.shadow.data() + k, 64)) end = k + 64, n++;
+        if (unclean++ < 60) printf("UNCLEAN job %llu: buffer of %llu bytes, %llu lines in %llu..%llu\n", job, b.bytes, n, i, end);
+        return;
     }
 }
 
@@ -92,7 +115,7 @@ void HostMemory::clean_here(const void *at, size_t bytes) {
         if (at < b->cpu || at >= b->cpu + b->bytes) continue;
         const u64 first = (const uint8_t *)at - b->cpu;
         CHECK(first + bytes <= b->bytes);
-        cleaned_here += bytes;
+        cleaned_here += bytes, b->cleaned_here = true;
         for (u64 i = first & ~63ull; i < first + bytes; i += 64)
             if (memcmp(b->cpu + i, b->shadow.data() + i, 64)) {
                 memcpy(b->ram.data() + i, b->cpu + i, 64);
@@ -118,11 +141,48 @@ Host &host() {
 }
 __attribute__((constructor)) static void start() { host(); }
 
+// G77_LATE=ms: the GPU is slow. Jobs run only when somebody waits for one, that one and those before it and nothing
+// else, after up to so many ms. What a program takes back or writes too early is then seen in the picture.
+static int late() {
+    static const int ms = getenv("G77_LATE") ? atoi(getenv("G77_LATE")) : 0;
+    return ms;
+}
+bool Host::step(unsigned slot) {
+    if (!watch_caches()) return soft.step(slot);
+    std::vector<std::pair<HostMemory::Block *, std::vector<uint8_t>>> before; // what the GPU writes is in memory
+    for (auto &[pa, b] : memory.blocks)
+        if (b->cleaned_here) before.push_back({b.get(), {b->cpu, b->cpu + b->bytes}});
+    const bool moved = soft.step(slot);
+    for (auto &[b, old] : before)
+        for (u64 i = 0; i < b->bytes; i += 64)
+            if (memcmp(b->cpu + i, old.data() + i, 64)) memcpy(b->shadow.data() + i, b->cpu + i, 64);
+    return moved;
+}
+void Host::progress_to(u64 number) {
+    for (unsigned idle = 0; idle < 4;) {
+        service.collect();
+        if (service.status(number).done) return;
+        bool moved = step(1); // draws and kernels before the pictures
+        memory.lock_gpu();
+        if (soft.raw) gpu.job_interrupt(), moved = true;
+        memory.unlock_gpu();
+        service.collect();
+        if (service.status(number).done) return;
+        moved |= step(0);
+        memory.lock_gpu();
+        if (soft.mmu_raw) gpu.mmu_interrupt(), moved = true;
+        if (soft.raw) gpu.job_interrupt(), moved = true;
+        memory.unlock_gpu();
+        idle = moved ? 0 : idle + 1;
+    }
+    service.collect();
+}
 void Host::progress(bool all) {
+    if (!all && late()) return service.collect();
     for (int turns = all ? 1 << 20 : rand_r(&seed) % 3; turns--;) {
         bool moved = false;
-        if (all || rand_r(&seed) % 2) moved |= soft.step(0);
-        if (all || rand_r(&seed) % 2) moved |= soft.step(1);
+        if (all || rand_r(&seed) % 2) moved |= step(0);
+        if (all || rand_r(&seed) % 2) moved |= step(1);
         memory.lock_gpu();
         if (soft.mmu_raw) gpu.mmu_interrupt(), moved = true;
         if (soft.raw && (all || rand_r(&seed) % 2)) gpu.job_interrupt(), moved = true;
@@ -134,6 +194,7 @@ void Host::progress(bool all) {
 
 namespace {
 constexpr u64 Owner = 1;
+u64 most_open, most_open_at;
 kern_return_t code(Result r) {
     switch (r) {
     case Result::Ok: return kIOReturnSuccess;
@@ -148,8 +209,9 @@ kern_return_t code(Result r) {
 kern_return_t call(uint32_t method, const uint64_t *in, uint32_t nin, const void *is, size_t isn, uint64_t *out, uint32_t *nout,
                    void *os, size_t *osn) {
     Host &h = host();
-    std::lock_guard l(h.lock);
     method = malum_plain_method(method);
+    if (late() && method == MALUM_WAIT_SEQNO) usleep(arc4random_uniform((unsigned)late() * 1000));
+    std::lock_guard l(h.lock);
     u32 handle = 0, va = 0;
     u64 number = 0;
     switch (method) {
@@ -182,9 +244,14 @@ kern_return_t call(uint32_t method, const uint64_t *in, uint32_t nin, const void
         return code(h.service.sync((u32)in[0], Owner, nin == 3 ? in[1] : 0, nin == 3 ? in[2] : 0));
     case MALUM_SUBMIT_CL2: {
         CHECK(isn == sizeof(MalumQueuedCl));
-        const Result r = h.service.submit(*(const MalumQueuedCl *)is, Owner, number);
+        const MalumQueuedCl &q = *(const MalumQueuedCl *)is;
+        for (u32 i = 0; watch_caches() && q.flags & MALUM_JOB_MARKS_CLEAN && i < q.bo_count; i++)
+            if (q.bo_handles[i] & MALUM_JOB_CLEAN)
+                if (Pages *p = h.service.pages(q.bo_handles[i] & ~(MALUM_JOB_CLEAN | MALUM_JOB_READS), Owner)) h.memory.look_for_unclean(*p, h.service.status(0).submitted + 1);
+        const Result r = h.service.submit(q, Owner, number);
         h.progress(false);
         if (r != Result::Ok) return code(r);
+        if (const u64 open = number - h.service.status(0).completed; open > most_open) most_open = open, most_open_at = number;
         out[0] = number;
         *nout = 1;
         return kIOReturnSuccess;
@@ -199,7 +266,7 @@ kern_return_t call(uint32_t method, const uint64_t *in, uint32_t nin, const void
         return kIOReturnSuccess;
     }
     case MALUM_WAIT_SEQNO: case MALUM_QUERY_QUEUE: {
-        if (method == MALUM_WAIT_SEQNO) h.progress(true);
+        if (method == MALUM_WAIT_SEQNO) late() && nin && in[0] <= h.service.status(0).submitted ? h.progress_to(in[0]) : h.progress(true);
         const Service::Status s = h.service.status(nin ? in[0] : 0);
         const u64 v[6] = {s.completed, s.submitted, s.failed_last, 0, 0, 0};
         for (u32 i = 0; i < *nout && i < 6; i++) out[i] = v[i];
@@ -216,6 +283,7 @@ kern_return_t call(uint32_t method, const uint64_t *in, uint32_t nin, const void
 extern "C" {
 unsigned long host_jobs(void) { std::lock_guard l(host().lock); return host().service.status(0).submitted; }
 void host_coherent(void) { host().memory.coherent = true; }
+void host_clean_lines(const void *at, size_t bytes) { if (watch_caches()) { std::lock_guard l(host().lock); host().memory.clean_here(at, bytes); } } // from the plug-in
 void mf_iokit_clean_lines(const void *at, size_t bytes) { host().memory.clean_here(at, bytes); }
 kern_return_t IOConnectCallMethod(mach_port_t, uint32_t m, const uint64_t *in, uint32_t nin, const void *is, size_t isn, uint64_t *out,
                                   uint32_t *nout, void *os, size_t *osn) { return call(m, in, nin, is, isn, out, nout, os, osn); }
@@ -245,8 +313,8 @@ kern_return_t IOObjectRelease(io_object_t) { return kIOReturnSuccess; }
 
 void host_report() {
     Host &h = host();
-    printf("caches: %llu MiB cleaned by the kernel, %llu MiB in the program, for %llu jobs\n", h.memory.synced_bytes >> 20, h.memory.cleaned_here >> 20,
-           h.service.status(0).completed);
+    printf("caches: %llu MiB cleaned by the kernel, %llu MiB in the program, for %llu jobs, up to %llu of them open (job %llu)\n", h.memory.synced_bytes >> 20, h.memory.cleaned_here >> 20,
+           h.service.status(0).completed, most_open, most_open_at);
     if (getenv("G77_CLEANS")) // the kernel's cleaning by the size of the buffer, each before or after a job
         for (auto &[what, n] : h.memory.cleans) printf("cleaned: %8llu bytes%s, %llu times\n", what.first, what.second ? " of a surface" : "", n);
     printf("software GPU: %llu threadgroups, %llu vertices, %llu triangles, %llu quads, %llu pixels written, tiles: %llu visited, %llu loaded, %llu stored; "

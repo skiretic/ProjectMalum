@@ -1,8 +1,10 @@
 /* Core Animation layers with round corners on this Mac's GPU and on the plug-in with the simulated one, as WindowServer
  * and the applications draw them: layers PLUGIN.bundle [FOLDER for the pictures].
  * FROM=12: from that scene on, TO=13: up to that one. RUN=500 with G77_IDLE=1: the glass in motion, only the CPU time per picture, no comparison (MAC=1: Apple's GPU).
+ * FRAMES=20: so many pictures of a desktop in motion, none waited for, all compared at the end (with PROG=WindowServer G77_LATE=3).
  * layers - FOLDER: only the GPU that macOS has, for a run on the device. Compare the pictures with those of another. */
 #import <AppKit/AppKit.h>
+#import <IOSurface/IOSurface.h>
 #import <Metal/Metal.h>
 #import <QuartzCore/QuartzCore.h>
 @interface NSObject (Device)
@@ -162,6 +164,59 @@ static void draw(id<MTLDevice> d, int n, double at, uint8_t *to) {
     [c commit], [c waitUntilCompleted];
     [x getBytes:to bytesPerRow:W * 4 fromRegion:MTLRegionMake2D(0, 0, W, H) mipmapLevel:0];
 }
+/* pictures one after the other, each to its own texture; nobody waits before the last */
+static CGImageRef icon(int i) {
+    CGContextRef c = CGBitmapContextCreate(NULL, 64, 64, 8, 0, CGColorSpaceCreateWithName(kCGColorSpaceSRGB), kCGImageAlphaPremultipliedFirst | kCGBitmapByteOrder32Little);
+    CGContextSetRGBFillColor(c, i % 3 / 2., i % 5 / 4., i % 7 / 6., 1), CGContextFillRect(c, CGRectMake(4, 4, 56, 56));
+    CGContextSetRGBFillColor(c, 1, 1, 1, 1), CGContextFillRect(c, CGRectMake(10 + i, 20, 12, 30));
+    return CGBitmapContextCreateImage(c);
+}
+enum { FW = 1344, FH = 752 }; // what WindowServer takes for the display's picture: half floats, 1280 x 720 and more
+static void frames(id<MTLDevice> d, int count, uint8_t *to) {
+    id<MTLCommandQueue> q = [d newCommandQueue];
+    MTLTextureDescriptor *t = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatRGBA16Float width:FW height:FH mipmapped:NO];
+    t.usage = MTLTextureUsageRenderTarget | MTLTextureUsageShaderRead, t.storageMode = MTLStorageModeShared;
+    NSDictionary *mem = @{(id)kIOSurfaceWidth : @(FW), (id)kIOSurfaceHeight : @(FH), (id)kIOSurfaceBytesPerElement : @8, (id)kIOSurfaceBytesPerRow : @(FW * 8), (id)kIOSurfacePixelFormat : @('RGhA')};
+    NSMutableArray<id<MTLTexture>> *x = [NSMutableArray new];
+    for (int i = 0; i < count; i++) [x addObject:[d newTextureWithDescriptor:t iosurface:IOSurfaceCreate((CFDictionaryRef)mem) plane:0]];
+    CARenderer *r = [CARenderer rendererWithMTLTexture:x[0] options:@{kCARendererMetalCommandQueue : q}];
+    [CATransaction begin], [CATransaction setDisableActions:YES];
+    CALayer *l = scene(getenv("GLASS") ? 13 : 9, 0), *dock = [CALayer layer];
+    dock.frame = CGRectMake(1200, 20, 80, 470), dock.backgroundColor = grey(1, .3), dock.cornerRadius = 20, dock.cornerCurve = kCACornerCurveContinuous;
+    [l addSublayer:dock];
+    for (int i = 0; i < 9; i++) {
+        CALayer *s = [CALayer layer];
+        s.frame = CGRectMake(14, 10 + i * 51, 48, 48), s.contents = (id)icon(i);
+        if (i % 3 == 1) s.shadowOpacity = .7, s.shadowRadius = 5; // with QuartzCore's own shaders, in the compositor's job
+        [dock addSublayer:s];
+    }
+    r.layer = l, r.bounds = CGRectMake(0, 0, FW, FH);
+    [CATransaction commit], [CATransaction flush];
+    for (int i = 0; i < count; i++) @autoreleasepool {
+        [CATransaction begin], [CATransaction setDisableActions:YES];
+        for (int k = 0; k < 9; k++) ((CALayer *)dock.sublayers[k]).position = CGPointMake(38, 34 + k * 51 + i % 3), ((CALayer *)dock.sublayers[k]).opacity = 1 - (i + k) % 4 * .1;
+        for (int k = 0; k < 200 + i * 77 % 400; k++) { // more or fewer draws in each; they fill QuartzCore's vertex buffers
+            CALayer *s = [CALayer layer];
+            s.frame = CGRectMake(20 + k % 40 * 20, 100 + k / 40 * 24 + i, 15, 20), s.backgroundColor = CGColorCreateSRGB(k % 4 / 3., i % 5 / 4., .5, .8), s.cornerRadius = k % 3 * 3, s.name = @"x";
+            if (k % 50 == 7) s.shadowOpacity = .7, s.shadowRadius = 4;
+            [l addSublayer:s];
+        }
+        [CATransaction commit], [CATransaction flush];
+        [r setDestination:x[i]];
+        [r beginFrameAtTime:CACurrentMediaTime() timeStamp:NULL], [r addUpdateRect:r.bounds], [r render], [r endFrame];
+        [CATransaction begin], [CATransaction setDisableActions:YES];
+        for (CALayer *s in [l.sublayers copy]) if ([s.name isEqual:@"x"]) [s removeFromSuperlayer];
+        [CATransaction commit];
+    }
+    id<MTLCommandBuffer> c = [q commandBuffer];
+    [c commit], [c waitUntilCompleted];
+    __fp16 *h = malloc(FW * FH * 8);
+    for (int i = 0; i < count; i++) {
+        [x[i] getBytes:h bytesPerRow:FW * 8 fromRegion:MTLRegionMake2D(0, 0, FW, FH) mipmapLevel:0];
+        for (size_t k = 0; k < FW * FH * 4; k++) to[i * (size_t)FW * FH * 4 + (k & ~3ul) + (k % 4 < 3 ? 2 - k % 4 : 3)] = MAX(0, MIN(1, h[k])) * 255 + .5;
+    }
+    free(h);
+}
 static double cpu_(int k) { struct timespec t; clock_gettime(k, &t); return t.tv_sec * 1e3 + t.tv_nsec / 1e6; }
 #define cpu() cpu_(CLOCK_THREAD_CPUTIME_ID)
 #define all() cpu_(CLOCK_PROCESS_CPUTIME_ID)
@@ -190,11 +245,12 @@ static void run(id<MTLDevice> d, int n, int rounds) {
         sleep(1);
     }
 }
-static void save(const char *folder, NSString *name, uint8_t *p) {
-    CGContextRef c = CGBitmapContextCreate(p, W, H, 8, W * 4, CGColorSpaceCreateWithName(kCGColorSpaceSRGB), kCGImageAlphaNoneSkipFirst | kCGBitmapByteOrder32Little);
+static void save_(const char *folder, NSString *name, uint8_t *p, int w, int h) {
+    CGContextRef c = CGBitmapContextCreate(p, w, h, 8, w * 4, CGColorSpaceCreateWithName(kCGColorSpaceSRGB), kCGImageAlphaNoneSkipFirst | kCGBitmapByteOrder32Little);
     NSBitmapImageRep *r = [[NSBitmapImageRep alloc] initWithCGImage:CGBitmapContextCreateImage(c)];
     [[r representationUsingType:NSBitmapImageFileTypePNG properties:@{}] writeToFile:[NSString stringWithFormat:@"%s/%@.png", folder, name] atomically:NO];
 }
+static void save(const char *folder, NSString *name, uint8_t *p) { save_(folder, name, p, W, H); }
 int main(int argc, char **argv) {
     setvbuf(stdout, NULL, _IOLBF, 0), setenv("MALUM_G77_APP", "1", 1);
     if (getenv("PROG")) setprogname(getenv("PROG")); /* PROG=WindowServer: its way through the plug-in; a few corner pixels are up to 19 off there */
@@ -210,6 +266,30 @@ int main(int argc, char **argv) {
         id ours = [b load] ? [[b.principalClass alloc] initWithAcceleratorPort:host_service()] : nil;
         if (!ours) return printf("no plug-in\n"), 2;
         int bad = 0;
+        if (getenv("FRAMES")) {
+            const int count = atoi(getenv("FRAMES"));
+            uint8_t *a = malloc((size_t)count * FW * FH * 4), *b = malloc((size_t)count * FW * FH * 4);
+            frames(MTLCreateSystemDefaultDevice(), count, a);
+            const int threads = getenv("THREADS") ? atoi(getenv("THREADS")) : 1; // the others draw the same, as a screenshot does beside the display
+            uint8_t *more[8] = {b};
+            for (int i = 1; i < threads && i < 8; i++) more[i] = malloc((size_t)count * FW * FH * 4);
+            uint8_t **all_ = more;
+            dispatch_apply(threads, dispatch_get_global_queue(QOS_CLASS_USER_INTERACTIVE, 0), ^(size_t i) { frames(ours, count, all_[i]); });
+            for (int i = 1; i < threads; i++) if (memcmp(more[i], b, (size_t)count * FW * FH * 4)) {
+                unsigned long n = 0, first = 0;
+                for (size_t k = 0; k < (size_t)count * FW * FH * 4; k++) if (abs(more[i][k] - b[k]) > 30 && !n++) first = k;
+                if (n) bad++, printf("thread %d: %lu values unlike thread 0's, first in picture %lu WRONG\n", i, n, first / (FW * FH * 4));
+            }
+            for (int i = 0; i < count; i++) {
+                unsigned off = 0, y0 = FH, y1 = 0;
+                for (int k = 0; k < FW * FH * 4; k++)
+                    if (k % 4 < 3 && abs(a[(size_t)i * FW * FH * 4 + k] - b[(size_t)i * FW * FH * 4 + k]) > 30) off++, y0 = MIN(y0, k / 4 / FW), y1 = MAX(y1, k / 4 / FW);
+                if (off && ++bad) printf("picture %d: %u values off by more than 30, rows %u to %u\n", i, off, y0, y1);
+                if (argc > 2) save_(argv[2], [NSString stringWithFormat:@"f%d-mac", i], a + (size_t)i * FW * FH * 4, FW, FH), save_(argv[2], [NSString stringWithFormat:@"f%d-ours", i], b + (size_t)i * FW * FH * 4, FW, FH);
+            }
+            printf("%d of %d pictures wrong, %lu jobs\n", bad, count, host_jobs());
+            return bad != 0;
+        }
         if (getenv("RUN")) { for (int n = 12; n < 14; n++) run(getenv("MAC") ? MTLCreateSystemDefaultDevice() : ours, n, atoi(getenv("RUN"))); return 0; }
         for (int n = getenv("FROM") ? atoi(getenv("FROM")) : 0; n < (getenv("TO") ? atoi(getenv("TO")) + 1 : SCENES); n++)
             for (double at = 0; at < 1; at += .5) {
