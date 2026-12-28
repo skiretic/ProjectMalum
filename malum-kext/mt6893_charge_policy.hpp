@@ -154,7 +154,9 @@ struct Decision {
 class Policy {
   public:
     /* `charge_more`: also the battery's current, up to kMostCurrentMa. Otherwise it is only ever lowered. */
-    explicit Policy(bool charge_more = false) noexcept : charge_more_(charge_more) {}
+    /* `most_plain`: the most without a contract, whatever the resistor offers. */
+    explicit Policy(bool charge_more = false, int32_t most_plain = kMostInputMa) noexcept
+        : charge_more_(charge_more), most_plain_(most_plain) {}
 
     Decision step(const Look &l) noexcept {
         if (!l.ok) {
@@ -218,8 +220,9 @@ class Policy {
                 if (asked_ > offer) asked_ = least(offer);
             }
         }
-        const int32_t top =
-            at_most(contract_ ? found_ma_ : least(offer > found_ma_ ? offer : found_ma_), ceiling_ma_);
+        const int32_t top = at_most(
+            contract_ ? found_ma_ : least(at_most(offer > found_ma_ ? offer : found_ma_, most_plain_)),
+            ceiling_ma_);
         if (asked_ > top) asked_ = least(top);
 
         if (l.heat_ok) heat_ms_ = l.now_ms;
@@ -280,6 +283,7 @@ class Policy {
     }
 
     bool charge_more_;
+    int32_t most_plain_;
     bool started_ = false, known_ = false, ours_ = false, contract_ = false, hot_ = false, warm_ = false,
          sagged_ = false;
     bool first_supply_ = true, dropped_ = false; /* there since before the start: nothing to wait for */
@@ -294,7 +298,7 @@ class Policy {
 class Gauge {
   public:
     static constexpr int32_t kFullUah = 5000000, kStartReadings = 5;
-    static constexpr int32_t kLow = 10, kNotLow = 20; /* percent */
+    static constexpr int32_t kLow = 10, kNotLow = 20, kFull = 97; /* percent */
     static constexpr bool plausible(int32_t mv, int32_t ma) noexcept {
         return mv >= 3000 && mv <= 4500 && ma >= -6000 && ma <= 6000;
     }
@@ -327,7 +331,8 @@ class Gauge {
         if (moved >= -most && moved <= most) level_uah_ += moved;
         uah_ = uah;
         counted_ms_ = now_ms;
-        if (full) level_uah_ = kFullUah;
+        /* The charger also says full after a short loss of the supply. The voltage knows better. */
+        if (full && guess >= kFull) level_uah_ = kFullUah;
         /* Nearly empty by its voltage: believe that, a fifth of a percent with every second. The other way round, too. */
         if (ma < 0 && guess < 5 && level_uah_ > (guess + 1) * (kFullUah / 100)) level_uah_ -= kFullUah / 500;
         if (guess >= kNotLow && level_uah_ < kLow * (kFullUah / 100)) level_uah_ = kLow * (kFullUah / 100);
@@ -353,6 +358,52 @@ class Gauge {
     int32_t first_[kStartReadings] = {}, readings_ = 0, uah_ = 0, mv_ = 0, ma_ = 0;
     int64_t level_uah_ = 0;
     uint32_t shown_ = 0u, shown_ms_ = 0u, counted_ms_ = 0u;
+};
+
+/* A new plug. Linux leaves the port as the last one needed it: our resistor, by which a source finds us, only on the pin that
+ * was in use, and on the other perhaps 5 V for the cable's chip. A plug the other way up then gets no answer and gives no voltage.
+ * Once nothing is plugged in, this shows the resistor on both pins. We also stop acknowledging Power Delivery messages: a source
+ * that gets no acknowledgment gives plain 5 V, but one that is acknowledged and not answered resets the port. */
+inline constexpr uint8_t kControlReg =
+    0x1Cu; /* bit 0: 5 V for the cable's chip. The rest as Linux has it, 0x70 */
+inline constexpr uint8_t kControlPlain = 0x70u, kRoleBoth = 0x0Au, kRoleOne = 0x0Eu, kRoleTwo = 0x0Bu;
+inline constexpr int32_t kMostPlainMa = 1500; /* after that, whatever the resistor offers */
+
+/* For the owner of the bus: all that is ever written to the port controller. */
+inline constexpr bool port_write_allowed(uint8_t reg, uint8_t value) noexcept {
+    return (reg == kListensReg && value == 0u) || (reg == kControlReg && value == kControlPlain) ||
+           (reg == kRoleReg && value == kRoleBoth);
+}
+
+class Port {
+  public:
+    static constexpr uint32_t kGoneMs = 2000u;
+    struct Write {
+        uint8_t reg = 0u, value = 0u; /* reg 0: none */
+    };
+    /* Nothing is plugged in, and the port is one that Linux has set up. To be asked with fresh readings before every write. */
+    static constexpr bool empty(const Look &l, uint8_t role, uint8_t control) noexcept {
+        return l.ok && (l.boost & 1u) == 0u && (l.power & (1u << 4 | 1u << 2)) == 0u && l.pins == 0x10u &&
+               (role == kRoleOne || role == kRoleTwo || role == kRoleBoth) &&
+               (control & ~1u) == kControlPlain;
+    }
+    /* The next write, one after the other. The cable's 5 V goes before the resistor comes to that pin. */
+    static constexpr Write next(const Look &l, uint8_t role, uint8_t control) noexcept {
+        if (l.listens != 0u) return {kListensReg, 0u};
+        if (control != kControlPlain) return {kControlReg, kControlPlain};
+        if (role != kRoleBoth) return {kRoleReg, kRoleBoth};
+        return {};
+    }
+    /* True once it has been empty for kGoneMs, for as long as it is. */
+    bool gone(uint32_t now_ms, bool is_empty) noexcept {
+        if (!is_empty || !was_empty_) since_ms_ = now_ms;
+        was_empty_ = is_empty;
+        return is_empty && now_ms - since_ms_ >= kGoneMs;
+    }
+
+  private:
+    bool was_empty_ = false;
+    uint32_t since_ms_ = 0u;
 };
 
 /* What macOS hears of the supply: a plug and a bolt in the menu bar, which must not blink. */

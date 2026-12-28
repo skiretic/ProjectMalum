@@ -5,6 +5,7 @@
 #include <cstdio>
 #include <cstring>
 #include <functional>
+#include <memory>
 #include <string>
 
 #define MALUM_HOST_TEST 1
@@ -25,7 +26,11 @@ namespace safety = malum::mt6893_safety;
 namespace model {
 uint8_t g_chip[256], g_port[256];
 bool g_chip_hot; /* by its own sensor */
-bool g_lost;     /* the charger does not get the voltage that is there */
+bool g_ports;    /* the port has resistors and plugs, not only a voltage */
+uint32_t g_pin;  /* 1 or 2: where the plug has its source's pin */
+uint32_t g_port_writes;
+std::function<void()> g_after_port_write;
+bool g_lost; /* the charger does not get the voltage that is there */
 bool g_plugged, g_dead, g_deaf, g_boost, g_held;
 int32_t g_offer, g_really;         /* mA: by the resistor, and before the voltage falls */
 int32_t g_contract;                /* 0: none */
@@ -60,6 +65,14 @@ void refresh() {
     g_port[0x1E] = static_cast<uint8_t>((there ? 0x0Cu : 0u) | (g_plugged && !g_boost ? 1u : 0u));
     const uint32_t rp = g_offer >= 3000 ? 3u : g_offer >= 1500 ? 2u : g_offer > 0 ? 1u : 0u;
     g_port[0x1D] = g_boost ? 0x02u : static_cast<uint8_t>(0x10u | (g_plugged ? rp : 0u));
+    if (!g_ports || g_boost) return;
+    /* No voltage without our resistor on that pin, and none on a pin that has 5 V for the cable. */
+    const uint32_t shift = g_pin == 2u ? 2u : 0u;
+    const bool found = g_plugged && (g_port[0x1A] >> shift & 3u) == 2u;
+    if (found) return void(g_port[0x1D] = static_cast<uint8_t>(0x10u | rp << shift));
+    g_port[0x1D] = 0x10u;
+    g_port[0x1E] = static_cast<uint8_t>(0x09u | (g_port[0x1C] & 1u) << 1);
+    g_chip[0xE0] = 0u;
 }
 /* As the bootloader leaves it, or Linux. */
 void reset(const char *args, bool linux_first = false) {
@@ -73,7 +86,12 @@ void reset(const char *args, bool linux_first = false) {
     g_chip[0x1D] = 0x52u;
     g_port[0x2F] = linux_first ? 0x21u : 0u;
     g_plugged = g_fresh = true;
-    g_dead = g_deaf = g_boost = g_held = g_chip_hot = g_lost = false;
+    g_dead = g_deaf = g_boost = g_held = g_chip_hot = g_lost = g_ports = false;
+    g_pin = 1u;
+    g_port_writes = 0u;
+    g_after_port_write = nullptr;
+    g_port[0x1A] = 0x0Eu;
+    g_port[0x1C] = linux_first ? 0x71u : 0x70u;
     g_offer = g_really = 3000;
     g_contract = linux_first ? 2500 : 0;
     g_need = 3000;
@@ -142,13 +160,25 @@ bool Session::read(uint8_t address, uint8_t reg, uint8_t *data, uint32_t length)
 }
 bool Session::write(uint8_t address, const uint8_t *data, uint32_t length) noexcept {
     CHECK(write_allowed(Bus::I2c5, address, data, length));
+    if (address == 0x4Eu) {
+        refresh();
+        CHECK(length == 2u && g_ports && !g_boost &&
+              (g_port[0x1E] & 0x14u) == 0u); /* nothing there, nothing given */
+        if (data[0] == 0x1Au) CHECK((g_port[0x1C] & 1u) == 0u && g_port[0x2F] == 0u && limit() == 500);
+        if (g_dead) return false;
+        ++g_port_writes;
+        if (!g_deaf) g_port[data[0]] = data[1];
+        if (g_after_port_write) g_after_port_write();
+        return true;
+    }
     CHECK(address == 0x34u && length == 2u && (data[0] == 0x13u || data[0] == 0x17u) && !g_boost);
     if (g_dead) return false;
     ++g_writes;
     if (data[0] == 0x13u) {
         const int32_t to = chg::input_ma(data[1]);
         CHECK(to >= 500 && to <= 2500);
-        const int32_t most = g_contract != 0 ? g_contract : g_offer;
+        const int32_t offer = g_ports && g_offer > 1500 ? 1500 : g_offer;
+        const int32_t most = g_contract != 0 ? g_contract : offer;
         CHECK(!g_plugged || to <= (most < 500 ? 500 : most) || to < limit());
         CHECK((data[1] & 3u) == 2u); /* the other bits stay */
     } else
@@ -273,11 +303,16 @@ static void what_may_be_written() {
                 if (!malum::mt6893_i2c::write_allowed(Bus::I2c5, static_cast<uint8_t>(chip), data, 2u))
                     continue;
                 ++allowed;
+                if (chip == 0x4Eu) {
+                    CHECK((reg == 0x2Fu && value == 0u) || (reg == 0x1Cu && value == 0x70u) ||
+                          (reg == 0x1Au && value == 0x0Au));
+                    continue;
+                }
                 CHECK(chip == 0x34u && (reg == 0x13u || reg == 0x17u));
                 CHECK(reg != 0x13u || (value >= 0x20u && value <= 0xC3u && (value & 1u) == 0u));
                 CHECK(reg != 0x17u || (value >= 0x10u && value <= 0x3Bu));
             }
-    CHECK(allowed == 41u * 2u + 11u * 4u);
+    CHECK(allowed == 41u * 2u + 11u * 4u + 3u);
     const uint8_t two[3] = {0x13u, 0x22u, 0u};
     CHECK(!malum::mt6893_i2c::write_allowed(Bus::I2c5, 0x34u, two, 3u));
     CHECK(!malum::mt6893_i2c::write_allowed(Bus::I2c3, 0x1Au, two, 2u));
@@ -536,6 +571,130 @@ static void trouble() {
     CHECK(!chg::quiesce(200u));
 }
 
+static void plugs() {
+    /* Every source, both ways up, with the battery's current as Linux set it. */
+    for (const int32_t offer : {500, 1500, 3000, 0})
+        for (const uint32_t pin : {1u, 2u}) {
+            reset("malum_charge=1 malum_port=1 malum_battery=1", true);
+            g_ports = true;
+            g_contract = 1500;
+            g_chip[0x13] = 0x72u;
+            started();
+            go(100u, [=](uint32_t look) {
+                if (look < 20u) CHECK(g_writes == 0u && g_port_writes == 0u);
+                if (look == 20u) g_plugged = false, g_contract = 0;
+                if (look > 24u) CHECK(g_port[0x1A] == 0x0Au && g_port[0x1C] == 0x70u && g_port[0x2F] == 0u);
+                if (look == 30u) g_plugged = true, g_pin = pin, g_offer = g_really = offer;
+                if (look > 30u && look < 38u) CHECK(limit() == 500);
+            });
+            run();
+            CHECK(limit() == (offer < 500    ? 500
+                              : offer > 1500 ? 1500
+                                             : offer) &&
+                  current() == 1500 && g_port_writes == 3u);
+            CHECK(g_battery.external && chg::quiesce(200u) && limit() == 500 && current() == 1500);
+        }
+    /* Without the boot-arg: only reading, and the other way up nothing comes. */
+    reset("malum_charge=1", true);
+    g_ports = true;
+    started();
+    go(60u, [](uint32_t look) {
+        if (look == 20u) g_plugged = false;
+        if (look == 30u) g_plugged = true, g_pin = 2u;
+    });
+    run();
+    CHECK(g_writes == 0u && g_port_writes == 0u && (g_port[0x1E] & 4u) == 0u);
+    /* Plugged in again after a second, or for less than a look: the old limit does not stay. */
+    for (const bool blink : {false, true}) {
+        reset("malum_charge=1 malum_port=1", true);
+        g_ports = true;
+        started();
+        uint32_t sleeps = 0u;
+        go(60u, [&](uint32_t look) {
+            sleeps = look;
+            if (look == 20u) g_plugged = false, g_contract = 0;
+            if (look == 21u) g_plugged = true, g_offer = g_really = 500;
+        });
+        if (blink) {
+            const auto second = g_every;
+            auto short_looks = std::make_shared<uint32_t>(0u);
+            g_every = [=]() mutable { /* gone between two whole seconds */
+                                      const bool more = second();
+                                      ++*short_looks;
+                                      g_plugged = *short_looks != 82u;
+                                      g_offer = g_really = *short_looks >= 82u ? 500 : 3000;
+                                      g_contract = *short_looks >= 82u ? 0 : 2500;
+                                      refresh();
+                                      return more;
+            };
+        }
+        run();
+        CHECK(limit() == 500);
+    }
+    /* Plugged in after each of the writes, either way up, and pulled again: always ends well. */
+    for (uint32_t after = 1u; after <= 3u; ++after)
+        for (const uint32_t pin : {1u, 2u}) {
+            reset("malum_charge=1 malum_port=1", true);
+            g_ports = true;
+            started();
+            g_after_port_write = [=] {
+                if (g_port_writes == after) g_plugged = true, g_pin = pin, g_offer = g_really = 1500;
+            };
+            go(120u, [](uint32_t look) {
+                if (look == 20u) g_plugged = false, g_contract = 0;
+                if (look == 50u) g_plugged = false;
+                if (look == 60u) g_plugged = true, g_pin = 3u - g_pin;
+            });
+            run();
+            CHECK(limit() == 1500 && g_port_writes == 3u && !logged("DOES NOT TAKE"));
+        }
+    /* The same with a cable that has a voltage but says nothing on its pins. */
+    for (uint32_t after = 1u; after <= 2u; ++after) {
+        reset("malum_charge=1 malum_port=1", true);
+        g_ports = true;
+        started();
+        g_after_port_write = [=] {
+            if (g_port_writes == after) g_plugged = true, g_offer = 0;
+        };
+        go(60u, [](uint32_t look) {
+            if (look == 20u) g_plugged = false, g_contract = 0;
+        });
+        run();
+        CHECK(limit() == 500 && g_port_writes == after && !logged("DOES NOT TAKE"));
+    }
+    /* The port begins to give power, or the chip takes nothing, or it is not as Linux leaves it. */
+    reset("malum_charge=1 malum_port=1", true);
+    g_ports = true;
+    started();
+    go(60u, [](uint32_t look) {
+        if (look == 20u) g_plugged = false, g_boost = true;
+    });
+    run();
+    CHECK(g_port_writes == 0u && g_writes == 0u);
+    reset("malum_charge=1 malum_port=1", true);
+    g_ports = true;
+    started();
+    go(60u, [](uint32_t look) {
+        if (look == 20u) g_plugged = false, g_contract = 0;
+        if (look == 21u) CHECK(limit() == 500);
+        if (look == 21u) g_deaf = true;
+    });
+    run();
+    CHECK(g_port_writes == 3u && logged("DOES NOT TAKE THAT (3 of 3)"));
+    for (const auto &[reg, value] :
+         {std::pair{0x1A, 0x4Au}, std::pair{0x1A, 0x05u}, std::pair{0x1C, 0x60u}}) {
+        reset("malum_charge=1 malum_port=1", true);
+        g_ports = true;
+        g_port[reg] = static_cast<uint8_t>(value);
+        started();
+        go(60u, [](uint32_t look) {
+            if (look == 20u) g_plugged = false, g_contract = 0;
+        });
+        run();
+        CHECK(g_port_writes == 0u);
+    }
+}
+
 static uint32_t first_percent;
 static void battery() {
     /* Out at 1 A for an hour: 20 % less, one at a time, whatever the voltage does. */
@@ -649,6 +808,15 @@ static void battery() {
     });
     run();
     CHECK(!g_battery.external && g_battery.supply_changes == 2u);
+    /* The charger says full, at a voltage that is not. */
+    reset("malum_charge=1 malum_battery=1", true);
+    g_reading.mv = 4266;
+    g_reading.ma = -4;
+    g_chip[0x4A] = 0xA2u;
+    started();
+    go(200u);
+    run();
+    CHECK(g_battery.percent >= 95u && g_battery.percent <= 97u && !g_battery.charging);
     /* Nothing prevents a sleep: no battery. */
     reset("malum_charge=1 malum_battery=1 sleepy");
     started();
@@ -676,6 +844,7 @@ int main() {
     supplies();
     after_linux();
     trouble();
+    plugs();
     battery();
     simulated();
     if (g_failures == 0) std::puts("ok");

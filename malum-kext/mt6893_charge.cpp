@@ -2,13 +2,16 @@
  * macOS can show. mt6893_charge_policy.hpp decides, and has the reasons.
  *
  * Boot-args: malum_charge=1 only reads and logs. 2 lets the input go up to what the supply offers, 2.5 A at most. 3 also lets the
- * battery take up to 1.5 A, as Linux does. malum_charge_sim=1 to 5 is a made-up charger for QEMU: a good supply, a weak one,
- * one that comes and goes, none, one that the charger loses for 3 s in every 7.
+ * battery take up to 1.5 A, as Linux does. malum_charge_sim=1 to 6 is a made-up charger for QEMU: a good supply, a weak one,
+ * one that comes and goes, none, one that the charger loses for 3 s in every 7, plugs in both ways.
+ * malum_port=1 with any of them: once the supply that Linux left has gone, the port is made ready for a plug either way up, and the
+ * input limit follows the new source, 1.5 A at most. The battery's current is then still only written with 2 and 3.
  * malum_battery=1 with any of them shows macOS a battery. Then macOS uses its settings for laptops, which sleep after a minute
  * without input: only with mt6893_awake.cpp.
  *
- * Written are two registers, the input limit and the battery's current, and mt6893_i2c.hpp lets nothing else through. The
- * boost converter, the voltage, the second charger and the USB-C controller are never written. */
+ * Written are the input limit, the battery's current and, with malum_port, three registers of the USB-C controller;
+ * mt6893_i2c.hpp lets nothing else through. The boost converter, the voltage and the second charger are never written, and
+ * nothing is while the port gives power. */
 
 #include <stddef.h>
 #include <stdint.h>
@@ -55,12 +58,12 @@ constexpr Registers kPortRegs[] = {
     {kPinsReg, &Look::pins}, {kPowerReg, &Look::power}, {kListensReg, &Look::listens}};
 
 struct State {
-    uint32_t mode, sim;
-    uint32_t stopping;      /* atomic */
-    uint32_t changed;       /* atomic: this driver has written something */
-    uint8_t input, current; /* the last that were read */
-    uint8_t state;          /* kChargeStateReg */
-    uint8_t alert[2], role; /* kAlertReg, kRoleReg */
+    uint32_t mode, sim, port;        /* boot-args */
+    uint32_t stopping;               /* atomic */
+    uint32_t changed;                /* atomic: this driver has written something */
+    uint8_t input, current;          /* the last that were read */
+    uint8_t state;                   /* kChargeStateReg */
+    uint8_t alert[2], role, control; /* kAlertReg, kRoleReg, kControlReg */
     uint8_t fake[2][256];
     IOService *battery;
 } g;
@@ -81,8 +84,37 @@ void fake_begin() noexcept {
     c[kWatchdogReg] = 0x52u;
     c[kChargeStateReg] = 0x62u;
     p[kPinsReg] = 0x13u;
+    if (g.sim != 6u) return;
+    /* As Linux leaves it, with a contract on the first pin. */
+    c[kInputReg] = 0x72u;
+    c[kFloorReg] = 0x0Bu;
+    c[kCurrentReg] = 0x38u;
+    p[kListensReg] = 0x21u;
+    p[kControlReg] = 0x71u;
+    p[kRoleReg] = kRoleOne;
+}
+/* malum_charge_sim=6: from this second on a source on this CC pin, with this resistor (1: 0.5 A, 2: 1.5 A, 3: 3 A, 0: none). It
+ * gives a voltage only if it finds ours. */
+struct Plug {
+    uint32_t at_s;
+    uint8_t pin, resistor;
+};
+constexpr Plug kPlugs[] = {{0u, 1u, 3u},   {40u, 1u, 0u},  {50u, 2u, 2u},  {90u, 2u, 0u},  {92u, 2u, 1u},
+                           {120u, 1u, 0u}, {130u, 1u, 3u}, {170u, 1u, 0u}, {180u, 2u, 3u}, {183u, 2u, 0u},
+                           {184u, 1u, 1u}, {210u, 1u, 0u}, {220u, 2u, 2u}};
+void fake_plugs(uint32_t now) noexcept {
+    uint8_t *const c = g.fake[0], *const p = g.fake[1];
+    const Plug *plug = kPlugs;
+    for (const Plug &next : kPlugs)
+        if (now / 1000u >= next.at_s) plug = &next;
+    const uint32_t shift = plug->pin == 2u ? 2u : 0u;
+    const bool found = plug->resistor != 0u && (p[kRoleReg] >> shift & 3u) == 2u;
+    p[kPinsReg] = static_cast<uint8_t>(0x10u | (found ? plug->resistor << shift : 0u));
+    p[kPowerReg] = found ? 0x0Du : 0x09u;
+    c[kEventsReg] = found ? 0x80u : 0u;
 }
 void fake_step(uint32_t now) noexcept {
+    if (g.sim == 6u) return fake_plugs(now);
     uint8_t *const c = g.fake[0], *const p = g.fake[1];
     const bool there = g.sim != 4u && (g.sim != 3u || now / 20000u % 2u == 0u);
     const bool sags = g.sim == 2u && input_ma(c[kInputReg]) > 1200;
@@ -96,8 +128,8 @@ struct FakeSession {
         *data = g.fake[chip == kPort ? 1u : 0u][reg];
         return true;
     }
-    bool write(uint8_t, const uint8_t *data, uint32_t) noexcept {
-        g.fake[0][data[0]] = data[1];
+    bool write(uint8_t chip, const uint8_t *data, uint32_t) noexcept {
+        g.fake[chip == kPort ? 1u : 0u][data[0]] = data[1];
         return true;
     }
 };
@@ -116,6 +148,13 @@ template <class Session> class Bus {
         __atomic_store_n(&g.changed, 1u, __ATOMIC_RELEASE);
         uint8_t back = 0u;
         return session_.write(kCharger, data, sizeof(data)) && read(kCharger, reg, back) && back == value;
+    }
+
+    bool write_port(Port::Write w) noexcept {
+        const uint8_t data[2] = {w.reg, w.value};
+        uint8_t back = 0u;
+        return port_write_allowed(w.reg, w.value) && session_.write(kPort, data, sizeof(data)) &&
+               read(kPort, w.reg, back) && back == w.value;
     }
 
   private:
@@ -139,17 +178,31 @@ template <class AnyBus> bool look_at(AnyBus &bus, Look &l) noexcept {
     for (const Registers &r : kPortRegs)
         if (!bus.read(kPort, r.reg, l.*r.at)) return false;
     return bus.read(kCharger, kChargeStateReg, g.state) && bus.read(kPort, kAlertReg, g.alert[0]) &&
-           bus.read(kPort, kAlertReg + 1u, g.alert[1]) && bus.read(kPort, kRoleReg, g.role);
+           bus.read(kPort, kAlertReg + 1u, g.alert[1]) && bus.read(kPort, kRoleReg, g.role) &&
+           bus.read(kPort, kControlReg, g.control);
 }
 
 /* Down before up, and the supply's side before the battery's. */
-template <class AnyBus> bool apply(AnyBus &bus, const Look &l, const Decision &d) noexcept {
+template <class AnyBus> bool apply(AnyBus &bus, const Look &l, const Decision &d, bool battery_too) noexcept {
     bool ok = true;
     if (d.input_ma != 0 && input_ma(l.input) != d.input_ma)
         ok = bus.write(kInputReg, with_input(l.input, d.input_ma));
-    if (ok && d.current_ma != 0 && current_ma(l.current) != d.current_ma)
+    if (ok && battery_too && d.current_ma != 0 && current_ma(l.current) != d.current_ma)
         ok = bus.write(kCurrentReg, with_current(l.current, d.current_ma));
     return ok;
+}
+
+/* Ready for the next plug, whichever way up it comes. The input limit is at its lowest before a source can find us. */
+template <class AnyBus> bool open_port(AnyBus &bus, Look &l) noexcept {
+    for (;;) {
+        if (!look_at(bus, l)) return false;
+        if (!Port::empty(l, g.role, g.control)) return true; /* somebody was faster: next time */
+        if (input_ma(l.input) != kLeastMa) return false;
+        const Port::Write w = Port::next(l, g.role, g.control);
+        if (w.reg == 0u) return true;
+        klog("[MT6893-CHARGE] port: register %x becomes %x\n", w.reg, w.value);
+        if (!bus.write_port(w)) return false;
+    }
 }
 
 /* What the registers had, and what they should have; in brackets the registers in the order of Look, then the charge state. */
@@ -195,7 +248,11 @@ void tell_macos(const Gauge &gauge, const Shown &shown, bool first) noexcept {
 }
 
 void run(void *) noexcept {
-    Policy policy(g.mode >= 3u);
+    Policy policy(g.mode >= 3u, g.port != 0u ? kMostPlainMa : kMostInputMa);
+    Port port;
+    bool ours = false,
+         blinked = false; /* with malum_port: Linux's supply is gone; one short look found no voltage */
+    uint32_t port_failed = 0u;
     Gauge gauge;
     Shown shown;
     uint32_t lost = 0u, lost_looks = 0u, lines = 0u; /* since the last regular line */
@@ -218,7 +275,13 @@ void run(void *) noexcept {
         if (g.sim != 0u) fake_step(now);
         const bool wrote = with_bus(kWaitMs, [&](auto &bus) {
             l.ok = look_at(bus, l);
+            const Look real = l;
+            if (blinked)
+                l.power &= static_cast<uint8_t>(~(1u << 2)); /* gone and back: another one, perhaps */
+            blinked = false;
             d = policy.step(l);
+            if (g.port != 0u && d.why == Why::NoSupply) ours = true;
+            l = real;
             /* Without readings the last ones say what else is in the registers. */
             if (l.ok) {
                 g.input = l.input;
@@ -227,7 +290,18 @@ void run(void *) noexcept {
                 l.input = g.input;
                 l.current = g.current;
             }
-            return g.mode < 2u || __atomic_load_n(&g.stopping, __ATOMIC_ACQUIRE) != 0u || apply(bus, l, d);
+            if (__atomic_load_n(&g.stopping, __ATOMIC_ACQUIRE) != 0u) return true;
+            if (g.mode < 2u && !ours) return true;
+            if (!apply(bus, l, d, g.mode >= 2u)) return false;
+            if (ours && port_failed < kWrongMax && port.gone(now, Port::empty(l, g.role, g.control)) &&
+                Port::next(l, g.role, g.control).reg != 0u) {
+                Look again = l;
+                const bool ok = open_port(bus, again);
+                port_failed = ok ? 0u : port_failed + 1u;
+                if (!ok)
+                    klog("[MT6893-CHARGE] THE PORT DOES NOT TAKE THAT (%u of %u)\n", port_failed, kWrongMax);
+            }
+            return true;
         });
         if (!l.ok) {
             if (failed++ == 0u) klog("[MT6893-CHARGE] the charger does not answer\n");
@@ -239,6 +313,8 @@ void run(void *) noexcept {
         if (wrong >= kWrongMax) {
             klog("[MT6893-CHARGE] THE CHARGER DOES NOT KEEP WHAT IS WRITTEN: only reading from now on\n");
             g.mode = 1u;
+            g.port = 0u;
+            ours = false;
             wrong = 0u;
         }
         const bool there = (l.power & 1u << 2) != 0u && (l.power & 1u) != 0u && (l.boost & 1u) == 0u;
@@ -249,7 +325,7 @@ void run(void *) noexcept {
                                      : gauge.percent();
         const bool regular = now >= log_at;
         const bool news =
-            (d.why != printed && d.why != Why::Hold) || (g.mode >= 2u && d.input_ma != printed_ma);
+            (d.why != printed && d.why != Why::Hold) || ((g.mode >= 2u || ours) && d.input_ma != printed_ma);
         if (l.ok && (regular || (news && lines < kLinesMax))) {
             print(regular ? "state" : "change", l, d, r, percent);
             ++lines;
@@ -276,9 +352,11 @@ void run(void *) noexcept {
         }
         /* Four short looks for the log: what comes and goes within a second. */
         for (uint32_t i = 0u; i < 4u && __atomic_load_n(&g.stopping, __ATOMIC_ACQUIRE) == 0u; ++i) {
-            uint8_t events = 0u;
-            if (l.ok && there &&
-                with_bus(kWaitMs, [&](auto &bus) { return bus.read(kCharger, kEventsReg, events); })) {
+            uint8_t events = 0u, power = 0u;
+            if (l.ok && there && with_bus(kWaitMs, [&](auto &bus) {
+                    return bus.read(kCharger, kEventsReg, events) && bus.read(kPort, kPowerReg, power);
+                })) {
+                if ((power & 1u << 2) == 0u) blinked = true;
                 const bool good = (events & 1u << 7) != 0u;
                 if (!good && usable) ++lost;
                 if (!good) ++lost_looks;
@@ -301,7 +379,7 @@ bool quiesce(uint32_t wait_ms) noexcept {
             return false;
         if ((boost & 1u) != 0u) return true;
         const bool ok = bus.write(kInputReg, with_input(input, kLeastMa)) &&
-                        bus.write(kCurrentReg, with_current(current, kLeastMa));
+                        (g.mode < 2u || bus.write(kCurrentReg, with_current(current, kLeastMa)));
         klog("[MT6893-CHARGE] back at %d mA: %s\n", kLeastMa, ok ? "ok" : "NOT CONFIRMED");
         return ok;
     });
@@ -310,12 +388,14 @@ bool quiesce(uint32_t wait_ms) noexcept {
 void start() noexcept {
     g.mode = argument("malum_charge", 0u);
     g.sim = argument("malum_charge_sim", 0u);
+    g.port = argument("malum_port", 0u) == 1u ? 1u : 0u;
     if (g.mode == 0u || g.mode > 3u) return;
     if (g.sim != 0u) fake_begin();
-    klog("[MT6893-CHARGE] %s%s\n",
+    klog("[MT6893-CHARGE] %s%s%s\n",
          g.mode == 1u   ? "only reading"
          : g.mode == 2u ? "the input follows the supply"
                         : "the input follows the supply, the battery may take more",
+         g.port != 0u ? "; after Linux's supply the port and the input limit are ours" : "",
          g.sim != 0u ? ", SIMULATED" : "");
     if (argument("malum_battery", 0u) == 1u && mt6893_awake::hold()) publish_battery();
     if (!kpi_IOCreateThread(run, nullptr)) klog("[MT6893-CHARGE] no thread\n");
