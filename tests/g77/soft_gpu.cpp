@@ -758,6 +758,8 @@ bool SoftGpu::shade(unsigned as, u64 job, unsigned type, u32 *status, u64 *bad) 
     as_ = as;
     *status = 1;
     CHECK(job % 128 == 0, "job at %llx", job);
+    static const bool idle = getenv("G77_IDLE"); /* no pictures: to time the program that makes the jobs */
+    if (idle) return true;
     try {
         if (type == G77_JOB_FRAGMENT) fragment_job(job, status);
         else if (type == G77_JOB_COMPUTE) compute_job(job, status);

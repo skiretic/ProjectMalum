@@ -1,5 +1,6 @@
 /* Core Animation layers with round corners on this Mac's GPU and on the plug-in with the simulated one, as WindowServer
  * and the applications draw them: layers PLUGIN.bundle [FOLDER for the pictures].
+ * FROM=12: from that scene on. RUN=500 with G77_IDLE=1: the glass in motion, only the CPU time per picture, no comparison (MAC=1: Apple's GPU).
  * layers - FOLDER: only the GPU that macOS has, for a run on the device. Compare the pictures with those of another. */
 #import <AppKit/AppKit.h>
 #import <Metal/Metal.h>
@@ -14,7 +15,7 @@ static unsigned long host_jobs(void) { return 0; }
 unsigned host_service(void);
 unsigned long host_jobs(void);
 #endif
-enum { W = 1024, H = 512, SCENES = 12 };
+enum { W = 1024, H = 512, SCENES = 14 };
 static CGColorRef grey(double g, double a) { return CGColorCreateGenericGray(g, a); }
 static CGImageRef ring(void) { // a frame to be stretched in nine parts
     CGColorSpaceRef cs = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
@@ -50,11 +51,35 @@ static CALayer *scene(int n, double at) {
             [l addSublayer:box];
         }
         break;
+    case 12: case 13: { // Apple's glass over stripes: one panel, or a panel, a bar and three buttons
+        l.hidden = YES;
+        for (int i = 0; i < 24; i++) {
+            CALayer *s = [CALayer layer];
+            s.frame = CGRectMake(i * 43, i % 5 * 30, 26, 380), s.backgroundColor = CGColorCreateSRGB(i % 3 / 2., i % 5 / 4., i % 7 / 6., 1), s.cornerRadius = 9;
+            [root addSublayer:s];
+        }
+        static NSMutableArray *keep;
+        if (!keep) [NSApplication sharedApplication], keep = [NSMutableArray new];
+        const NSRect f[] = {{{60 + at, 60 + at}, {320, 300}}, {{420, 40}, {540, 90}}, {{440, 200}, {60, 60}}, {{520, 200}, {60, 60}}, {{620, 200}, {200, 36}}};
+        for (int i = 0; i < (n == 12 ? 1 : 5); i++) {
+            NSWindow *w = [[NSWindow alloc] initWithContentRect:NSMakeRect(0, 0, W, H) styleMask:0 backing:NSBackingStoreBuffered defer:YES];
+            NSView *g = [[NSClassFromString(@"NSGlassEffectView") alloc] initWithFrame:f[i]];
+            if (!g) { puts("no glass view"); break; }
+            [g setValue:@(i ? f[i].size.height / 2 : 26) forKey:@"cornerRadius"];
+            NSView *t = [[NSView alloc] initWithFrame:g.bounds];
+            [g setValue:t forKey:@"contentView"];
+            w.contentView.wantsLayer = YES, [w.contentView addSubview:g], [w.contentView layoutSubtreeIfNeeded], [w displayIfNeeded];
+            [keep addObject:w];
+            CALayer *gl = g.layer;
+            [gl removeFromSuperlayer], gl.frame = f[i], [root addSublayer:gl];
+        }
+        break;
+    }
     case 9: l.backgroundColor = grey(1, .05), l.cornerCurve = kCACornerCurveContinuous; break;
     }
     return root;
 }
-static const char *names[] = {"round", "continuous", "border", "clip", "clip continuous", "one corner", "nine parts", "shadow", "clip in a group", "see-through", "boxes", "boxes and a frame"};
+static const char *names[] = {"round", "continuous", "border", "clip", "clip continuous", "one corner", "nine parts", "shadow", "clip in a group", "see-through", "boxes", "boxes and a frame", "glass", "five of glass"};
 static void draw(id<MTLDevice> d, int n, double at, uint8_t *to) {
     id<MTLCommandQueue> q = [d newCommandQueue];
     MTLTextureDescriptor *t = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatBGRA8Unorm width:W height:H mipmapped:NO];
@@ -68,6 +93,34 @@ static void draw(id<MTLDevice> d, int n, double at, uint8_t *to) {
     id<MTLCommandBuffer> c = [q commandBuffer]; // after the renderer's
     [c commit], [c waitUntilCompleted];
     [x getBytes:to bytesPerRow:W * 4 fromRegion:MTLRegionMake2D(0, 0, W, H) mipmapLevel:0];
+}
+static double cpu_(int k) { struct timespec t; clock_gettime(k, &t); return t.tv_sec * 1e3 + t.tv_nsec / 1e6; }
+#define cpu() cpu_(CLOCK_THREAD_CPUTIME_ID)
+#define all() cpu_(CLOCK_PROCESS_CPUTIME_ID)
+/* one scene in motion: CPU time of this thread for each picture, without the simulated GPU, which has its own threads */
+static void run(id<MTLDevice> d, int n, int rounds) {
+    id<MTLCommandQueue> q = [d newCommandQueue];
+    MTLTextureDescriptor *t = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatBGRA8Unorm width:W height:H mipmapped:NO];
+    t.usage = MTLTextureUsageRenderTarget | MTLTextureUsageShaderRead, t.storageMode = MTLStorageModeShared;
+    CARenderer *r = [CARenderer rendererWithMTLTexture:[d newTextureWithDescriptor:t] options:@{kCARendererMetalCommandQueue : q}];
+    [CATransaction begin], [CATransaction setDisableActions:YES];
+    CALayer *l = scene(n, 0);
+    r.layer = l, r.bounds = CGRectMake(0, 0, W, H);
+    [CATransaction commit], [CATransaction flush];
+    for (int part = 0; part < 4; part++) {
+        const double c0 = cpu(), a0 = all(), w0 = CACurrentMediaTime(); const unsigned long j0 = host_jobs();
+        for (int i = 0; i < rounds; i++) @autoreleasepool {
+            [CATransaction begin], [CATransaction setDisableActions:YES];
+            for (int k = 1; k < 12; k++) ((CALayer *)l.sublayers[k]).position = CGPointMake(k * 43 + 20, 180 + (i * 7 + k * 5) % 60);
+            [CATransaction commit], [CATransaction flush];
+            [r beginFrameAtTime:CACurrentMediaTime() timeStamp:NULL], [r addUpdateRect:r.bounds], [r render], [r endFrame];
+        }
+        id<MTLCommandBuffer> c = [q commandBuffer];
+        const double c1 = cpu(), a1 = all(), w1 = CACurrentMediaTime();
+        [c commit], [c waitUntilCompleted];
+        printf("%s, part %d: %.2f ms of CPU (all threads %.2f, clock %.2f) and %.1f jobs per picture\n", names[n], part, (c1 - c0) / rounds, (a1 - a0) / rounds, (w1 - w0) * 1e3 / rounds, (double)(host_jobs() - j0) / rounds);
+        sleep(1);
+    }
 }
 static void save(const char *folder, NSString *name, uint8_t *p) {
     CGContextRef c = CGBitmapContextCreate(p, W, H, 8, W * 4, CGColorSpaceCreateWithName(kCGColorSpaceSRGB), kCGImageAlphaNoneSkipFirst | kCGBitmapByteOrder32Little);
@@ -89,7 +142,8 @@ int main(int argc, char **argv) {
         id ours = [b load] ? [[b.principalClass alloc] initWithAcceleratorPort:host_service()] : nil;
         if (!ours) return printf("no plug-in\n"), 2;
         int bad = 0;
-        for (int n = 0; n < SCENES; n++)
+        if (getenv("RUN")) { for (int n = 12; n < 14; n++) run(getenv("MAC") ? MTLCreateSystemDefaultDevice() : ours, n, atoi(getenv("RUN"))); return 0; }
+        for (int n = getenv("FROM") ? atoi(getenv("FROM")) : 0; n < SCENES; n++)
             for (double at = 0; at < 1; at += .5) {
                 const unsigned long before = host_jobs();
                 draw(MTLCreateSystemDefaultDevice(), n, at, x), draw(ours, n, at, y);
