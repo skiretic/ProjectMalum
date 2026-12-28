@@ -170,17 +170,17 @@ bool mf_check_on;
 static void (*g_check_say)(const char *);
 static pthread_mutex_t g_check_lock = PTHREAD_MUTEX_INITIALIZER;
 static struct check *g_checks;
-static uint64_t g_check_jobs, g_check_bytes, g_check_bad, g_check_told_ns;
+static uint64_t g_check_jobs, g_check_bytes, g_check_bad, g_check_told_ns, g_check_ram, g_check_ram_bad;
 
-/* under g_check_lock */
-static void check_compare(const struct check *c, const char *when) {
+/* Under g_check_lock. True: the memory is as it was. */
+static bool check_compare(const struct check *c, const char *when) {
     static uint8_t *now;
     static size_t room;
     if (room < c->bytes) {
         free(now);
         now = malloc(c->bytes);
         room = now ? c->bytes : 0;
-        if (!now) return;
+        if (!now) return false;
     }
     /* read by the kernel: the memory can be gone, which must not end the program */
     vm_size_t got = 0;
@@ -190,21 +190,34 @@ static void check_compare(const struct check *c, const char *when) {
         snprintf(m, sizeof(m), "JOBCHECK CHANGED %s: %s, job %llu, range %zu+%zu is no longer mapped", when, c->kind,
                  (unsigned long long)c->seq, c->offset, c->bytes);
         if (g_check_bad++ < 200 && g_check_say) g_check_say(m);
-        return;
+        return false;
     }
-    if (!memcmp(now, c->copy, c->bytes)) return;
+    if (!memcmp(now, c->copy, c->bytes)) return true;
     size_t first = 0, last = 0, n = 0;
     for (size_t i = 0; i < c->bytes; i++)
         if (now[i] != c->copy[i]) {
             if (!n++) first = i;
             last = i;
         }
-    if (!n || g_check_bad++ >= 200) return;
+    if (!n || g_check_bad++ >= 200) return false;
     char m[256];
     snprintf(m, sizeof(m), "JOBCHECK CHANGED %s: %s, job %llu batch %llu, range %zu+%zu, %zu bytes in %zu..%zu", when, c->kind,
              (unsigned long long)c->seq, (unsigned long long)c->batch, c->offset, c->bytes, n, c->offset + first,
              c->offset + last);
     if (g_check_say) g_check_say(m);
+    return false;
+}
+/* The comparison through the CPU's cache does not see that the GPU has written over the memory. The lines are dropped here and read
+ * again: a difference is something else's write. It does NOT find a line that was never cleaned: civac writes a line that is still dirty
+ * to memory first, and a program may not drop a line without that.
+ * Only the compositor's own buffers: they stay mapped, and nobody writes them before their job is known to be done. */
+static void check_memory(const struct check *c) {
+    if (strcmp(c->kind, "compact") && strcmp(c->kind, "vertices") && strcmp(c->kind, "parameters")) return;
+    for (uintptr_t p = (uintptr_t)c->at & ~(uintptr_t)63, end = (uintptr_t)c->at + c->bytes; p < end; p += 64)
+        __asm__ volatile("dc civac, %0" ::"r"(p));
+    __asm__ volatile("dsb sy" ::: "memory");
+    g_check_ram++;
+    g_check_ram_bad += !check_compare(c, "in RAM when it was done");
 }
 void mf_check_set(bool on, void (*say)(const char *)) {
     if (on == mf_check_on && !on) return;
@@ -219,9 +232,10 @@ void mf_check_set(bool on, void (*say)(const char *)) {
     const uint64_t now = mf_perf_now_ns();
     if (on && now - g_check_told_ns > 5000000000ull) {
         g_check_told_ns = now;
-        char m[160];
-        snprintf(m, sizeof(m), "JOBCHECK so far: %llu jobs, %llu MiB compared, %llu changes", (unsigned long long)g_check_jobs,
-                 (unsigned long long)(g_check_bytes >> 20), (unsigned long long)g_check_bad);
+        char m[200];
+        snprintf(m, sizeof(m), "JOBCHECK so far: %llu jobs, %llu MiB compared, %llu changes; %llu ranges read from RAM, %llu different",
+                 (unsigned long long)g_check_jobs, (unsigned long long)(g_check_bytes >> 20), (unsigned long long)g_check_bad,
+                 (unsigned long long)g_check_ram, (unsigned long long)g_check_ram_bad);
         if (say) say(m);
     }
     pthread_mutex_unlock(&g_check_lock);
@@ -265,7 +279,7 @@ static void check_done(uint64_t done) {
             p = &c->next;
             continue;
         }
-        check_compare(c, "before it was done");
+        if (check_compare(c, "before it was done")) check_memory(c);
         g_check_bytes += c->bytes;
         *p = c->next;
         free(c);
