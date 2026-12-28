@@ -7,7 +7,8 @@ namespace malum::mt6893_gpu {
 enum class Fault : uint8_t; /* mt6893_gpu_power.hpp */
 
 /* ---- mt6893_gpu.cpp. One thread at a time, and it may sleep. ---- */
-/* To a step of kSteps. Where the GPU is stays known: after a failure clock_step() still gives the last step that was confirmed. */
+/* To a step of kSteps. After a failure the GPU goes to 350 MHz, clock_step() is 0, and each further change gives the same failure:
+ * the supplies are not known any more, and 350 MHz is right with all of them. */
 Fault set_clock_step(uint32_t step) noexcept;
 uint32_t clock_step() noexcept;
 Fault check_clock() noexcept; /* reads only */
@@ -16,8 +17,11 @@ struct ClockReading {
     uint32_t pll_khz, gpu_uv, sram_uv;
 };
 ClockReading read_clock() noexcept;
-/* The GPU's own cycles against the system timer. Counts only while a job runs. 0: simulated. */
-uint32_t measure_khz(uint32_t us) noexcept;
+/* The GPU's own cycles, and the system's time in us. They count only while a job runs. `start`: a reset has stopped them. */
+struct Cycles {
+    uint64_t cycles, at;
+};
+Cycles read_cycles(bool start) noexcept; /* all 0: simulated */
 bool halting() noexcept;
 
 /* ---- mt6893_gpu_client.cpp ---- */

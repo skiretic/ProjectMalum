@@ -172,6 +172,7 @@ struct Device {
     IOService *nubs[kInterrupts] = {};
     uint32_t counts[kInterrupts] = {}, idle[kInterrupts] = {};
     uint32_t step = 0, changing = 0; /* of kSteps; atomic */
+    Fault clock_fault = Fault::None; /* the first failed change; for the thread that changes it */
 };
 Device *g;
 bool g_halting = false;
@@ -426,13 +427,20 @@ uint32_t clock_step() noexcept {
 }
 /* As in ready(): quiesce() sees `changing`, or this sees that it began. */
 Fault set_clock_step(uint32_t step) noexcept {
-    Fault f = Fault::None;
+    if (step >= kStepCount) return Fault::Supplies;
     __atomic_store_n(&g->changing, 1u, __ATOMIC_SEQ_CST);
     __atomic_thread_fence(__ATOMIC_SEQ_CST);
-    if (!halting()) {
-        if (step >= kStepCount) f = Fault::Supplies;
-        else if (!g->io.simulated) f = Power<SocBus>(g->soc).to_step(clock_step(), step, [](auto change) { return g->env.locked(change); });
-        if (f == Fault::None) __atomic_store_n(&g->step, step, __ATOMIC_RELEASE);
+    Fault &f = g->clock_fault;
+    if (!halting() && f == Fault::None) {
+        const auto locked = [](auto change) { return g->env.locked(change); };
+        Power<SocBus> power(g->soc);
+        if (!g->io.simulated) f = power.to_step(clock_step(), step, locked);
+        if (f != Fault::None) {
+            const Fault back = power.fall_back(locked);
+            klog("[MT6893-GPU] clock: %u to %u kHz FAILED: %s; 350 MHz from now on%s%s\n", kSteps[clock_step()].khz, kSteps[step].khz, name(f),
+                 back == Fault::None ? "" : ", NOT REACHED: ", back == Fault::None ? "" : name(back));
+        }
+        __atomic_store_n(&g->step, f == Fault::None ? step : 0u, __ATOMIC_RELEASE);
     }
     __atomic_store_n(&g->changing, 0u, __ATOMIC_SEQ_CST);
     return f;
@@ -446,28 +454,18 @@ ClockReading read_clock() noexcept {
     return {s.on_pll() ? pll_khz(s.pll_rate) : 26000u, s.pmic == Fault::None ? gpu_supply_uv(s.gpu_actual) : 0u,
             s.pmic == Fault::None ? sram_supply_uv(s.sram_code) : 0u};
 }
-uint32_t measure_khz(uint32_t us) noexcept {
-    if (g->io.simulated) return 0u;
+Cycles read_cycles(bool start) noexcept {
+    if (g->io.simulated) return {};
     constexpr uint32_t kCommand = 0x30u, kStartCounting = 5u, kCycles = 0x90u; /* and its upper half */
-    struct Sample {
-        uint64_t cycles, at;
-    };
-    const auto look = [](bool start) {
-        return g->env.locked([=] {
-            if (start) g->io.write(kCommand, kStartCounting); /* a reset stops it */
-            uint32_t high = g->io.read(kCycles + 4u), low = g->io.read(kCycles);
-            if (const uint32_t again = g->io.read(kCycles + 4u); again != high) { /* the lower half has just wrapped */
-                high = again;
-                low = g->io.read(kCycles);
-            }
-            return Sample{uint64_t{high} << 32 | low, now_usec()};
-        });
-    };
-    (void)look(true);
-    const Sample first = look(false);
-    kpi_IOSleep(us / 1000u + 1u);
-    const Sample last = look(false);
-    return last.at > first.at ? static_cast<uint32_t>((last.cycles - first.cycles) * 1000u / (last.at - first.at)) : 0u;
+    return g->env.locked([=] {
+        if (start) g->io.write(kCommand, kStartCounting);
+        uint32_t high = g->io.read(kCycles + 4u), low = g->io.read(kCycles);
+        if (const uint32_t again = g->io.read(kCycles + 4u); again != high) { /* the lower half has just wrapped */
+            high = again;
+            low = g->io.read(kCycles);
+        }
+        return Cycles{uint64_t{high} << 32 | low, now_usec()};
+    });
 }
 
 /* For the halt: the GPU writes to memory by itself. */

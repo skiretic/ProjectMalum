@@ -78,6 +78,7 @@ struct State {
     uint32_t sensors_on; /* bit per sensor, for the log */
     uint64_t run_end;    /* RL_LAST as loader.c set it, 0: the watchdog is not restarted */
     uint32_t mode, sim;
+    bool stops_end_run; /* atomic */
     uint32_t fan_repairs, fan_start, fan_max;
     bool amplifiers_done;
     int32_t charger2; /* -1: no answer, -2: not asked yet */
@@ -508,6 +509,7 @@ void watch(void *) {
         if (d.stop != Stop::None) {
             if (d.stop != reported && g.mode == 2u)
                 klog("[MT6893-SAFETY] WOULD POWER OFF: %s (malum_safety=2)\n", stop_name(d.stop));
+            if (g.mode == 2u && __atomic_load_n(&g.stops_end_run, __ATOMIC_ACQUIRE)) end_run(0u);
             if (g.mode != 2u) {
                 mt6893_shutdown::power_off(stop_name(d.stop), grace_ms(d.stop), g.sim != kSimHang);
                 mt6893_shutdown::check_deadline();
@@ -612,6 +614,9 @@ Reading last_reading() noexcept {
 
 void clocks_up(bool up) noexcept {
     __atomic_store_n(&g.clocks_up, up ? 1u : 0u, __ATOMIC_RELEASE);
+}
+void stops_end_run() noexcept {
+    __atomic_store_n(&g.stops_end_run, true, __ATOMIC_RELEASE);
 }
 void end_run(uint32_t seconds) noexcept {
     const uint64_t end = __atomic_load_n(&g.run_end, __ATOMIC_ACQUIRE);

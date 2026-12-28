@@ -227,6 +227,17 @@ template <class Bus> class Power {
             if (Fault f = change_gpu_supply(kSteps[from], kSteps[to]); f != Fault::None) return f;
         return check_step(to);
     }
+    /* After a failure of to_step(), wherever it stopped: 350 MHz, which every supply of kSteps carries. The supplies stay as they are,
+     * so that a PMIC that does not answer cannot hold this up. If the PLL does not take it, the GPU stays at 26 MHz. */
+    template <class Locked> Fault fall_back(Locked locked) noexcept {
+        return locked([&] {
+            if (Fault f = select_clock(0); f != Fault::None) return f;
+            const uint32_t old = bus_.rd(Block::Apmixed, kPllRate);
+            bus_.wr(Block::Apmixed, kPllRate, (old & ~kPllRateMask) | kSteps[0].rate() | kPllChange);
+            bus_.delay_us(50);
+            return pll_is(kSteps[0].rate()) ? select_clock(kGpuMuxPll) : Fault::Pll;
+        });
+    }
     /* Reads only: are clock and supplies those of this step? */
     Fault check_step(uint32_t step) noexcept {
         State now{};

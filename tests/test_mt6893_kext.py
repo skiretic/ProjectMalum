@@ -301,6 +301,11 @@ class TestMt6893Kext(unittest.TestCase):
     def test_gpu_clock_policy(self) -> None:
         self.run_cpp("mt6893_gpu_clock_test.cpp")
 
+    def test_gpu_clock_tests_end_by_themselves(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            subprocess.run([sys.executable, str(KEXT / "gen_vma2_kpi.py"), "--synthetic", "--out-dir", td], check=True, capture_output=True)
+            self.run_cpp("mt6893_gpu_clock_run_test.cpp", Path(td))
+
     def test_gpu_checks_against_model(self) -> None:
         self.run_cpp("mt6893_gpu_checks_test.cpp")
 

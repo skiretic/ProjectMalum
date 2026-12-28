@@ -271,6 +271,12 @@ static void steps() {
         m.at(Block::Apmixed, kPllRate) = kSteps[step].rate();
     };
     unsigned locked = 0;
+    const auto falls_back = [](Model &m) {
+        const unsigned writes = m.pmic_writes;
+        const Fault f = Power<Model>(m).fall_back([](auto g) { return g(); });
+        CHECK(m.pmic_writes == writes);
+        return f;
+    };
     const auto change = [&](Model &m, uint32_t from, uint32_t to) {
         return Power<Model>(m).to_step(from, to, [&](auto f) {
             ++locked;
@@ -303,6 +309,8 @@ static void steps() {
                 CHECK(from == to ? got == Fault::None
                                  : got == (fault == 0 ? Fault::Pll : fault == 1 ? Fault::Mux : Fault::Supplies));
                 if (from != to && fault < 2) CHECK(bad.khz() + 10 >= kSteps[from].khz && bad.khz() <= kSteps[from].khz);
+                bad.pll_stuck = bad.mux_stuck = false; /* a supply that hangs does not matter */
+                CHECK(falls_back(bad) == Fault::None && bad.khz() + 10 >= 350000 && bad.khz() <= 350000);
             }
             for (unsigned n = 0; n < 40; ++n) { /* the buses die */
                 Model dead;
@@ -310,6 +318,7 @@ static void steps() {
                 dead.dead_after = n;
                 const Fault got = change(dead, from, to);
                 CHECK(got == Fault::PmicTimeout || (got == Fault::None && n >= 8));
+                CHECK(falls_back(dead) == Fault::None && dead.khz() + 10 >= 350000 && dead.khz() <= 350000);
             }
             for (unsigned n = 0; n < 40; ++n) /* one wrong answer; Model::check() watches the rest */
                 for (uint32_t value : {0u, 1u, 4u, 5u, 0x28u, 0x60u, 0x78u, 0xFFu, 0xFFFFu}) {
@@ -319,6 +328,8 @@ static void steps() {
                     wrong.bad_value = value;
                     if (change(wrong, from, to) == Fault::None) CHECK(wrong.gpu.regs[kGpuPmicVoltage] == kSteps[to].code());
                     CHECK(wrong.gpu.regs[kGpuPmicEnable] == 5);
+                    wrong.bad_read = ~0u;
+                    CHECK(falls_back(wrong) == Fault::None && wrong.khz() + 10 >= 350000 && wrong.khz() <= 350000);
                 }
         }
     }

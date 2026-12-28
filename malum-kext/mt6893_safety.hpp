@@ -40,6 +40,8 @@ void clocks_up(bool up) noexcept;
 
 /* A test has ended: the watchdog resets the device after about that time and its own 31 s, as at the run limit. Nothing without one. */
 void end_run(uint32_t seconds) noexcept;
+/* With malum_safety=2, which only reports: from now on whatever would switch the power off ends the run instead. */
+void stops_end_run() noexcept;
 
 /* `check` is called at every look at the sensors, and false means that the clocks have been taken back: it ends clocks_up().
  * `to_start_rows` is called before every power off, halt and restart, maybe with interrupts off, and maybe
