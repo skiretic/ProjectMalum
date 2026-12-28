@@ -204,11 +204,21 @@ struct VertexStage : Stage {
         e.attribute = [](void *c, uint32_t handle, uint32_t vertex, uint32_t instance, uint32_t out[4]) {
             VertexStage &s = *(VertexStage *)c;
             u32 a[8], b[8];
-            if (!s.descriptor(handle, a, 32) || bits(a, 0, 0, 4) != 5) return false;
-            if (!s.descriptor(bits(a, 1, 0, 6) << 24 | a[3], b, 32) || bits(b, 0, 0, 4) != 9) return false;
+            // what is wrong, with the words found: whether something else was written there
+            const auto wrong = [&](const char *what, const u32 *d) {
+                snprintf(s.error, sizeof(s.error), "attribute %x of vertex %u, tables %llx: %s: %08x %08x %08x %08x %08x %08x %08x %08x", handle, vertex,
+                         (unsigned long long)s.tables, what, d[0], d[1], d[2], d[3], d[4], d[5], d[6], d[7]);
+                fprintf(stderr, "%s\n", s.error);
+                return false;
+            };
+            memset(a, 0, sizeof(a)), memset(b, 0, sizeof(b));
+            if (!s.descriptor(handle, a, 32)) return wrong("outside of its table", a);
+            if (bits(a, 0, 0, 4) != 5) return wrong("no attribute", a);
+            if (!s.descriptor(bits(a, 1, 0, 6) << 24 | a[3], b, 32)) return wrong("its buffer is outside of the table", a);
+            if (bits(b, 0, 0, 4) != 9) return wrong("its buffer is none", b);
             const u32 type = bits(a, 0, 10, 22) >> 12;
             const unsigned n = Format(type).bytes();
-            if (!n) return false;
+            if (!n) return wrong("unknown format", a);
             const u32 frequency = bits(a, 1, 6, 2);
             CHECK(frequency < 2 && !bits(a, 1, 24, 6) && !(frequency && bits(a, 0, 8, 1)), "attribute %08x %08x", a[0], a[1]);
             const u64 at = (u64)a[4] * (frequency ? instance : vertex + (bits(a, 0, 8, 1) ? s.attribute_offset : 0)) + a[2];
