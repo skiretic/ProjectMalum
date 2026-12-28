@@ -156,6 +156,18 @@ struct Locked {
     Locked(const Locked &) = delete;
 };
 
+/* The names of the last clients, for the log. Under the lock. */
+struct {
+    u64 owner;
+    char name[20];
+} g_names[32];
+uint32_t g_name_next;
+const char *name_of(u64 owner) noexcept {
+    for (uint32_t i = 1; i <= 32; i++) /* the newest first: an address can come again */
+        if (const auto &n = g_names[(g_name_next - i) % 32]; n.owner == owner && owner) return n.name;
+    return "?";
+}
+
 /* Takes ended jobs back, tells who waits for them, and looks after a GPU that hangs. */
 void worker(void *) noexcept {
     for (;;) {
@@ -182,8 +194,15 @@ void worker(void *) noexcept {
             const u64 last = g->service.status(0).failed_last;
             g77::Service::Failure f;
             if (last != g->failure_told && g->service.failure(last, f)) {
-                klog("[MT6893-GPU] job %llu FAILED: %s, status %#x, address %#llx\n", f.number,
-                     malum_fail_name(f.reason), f.status, f.has_address ? f.address : 0u);
+                klog("[MT6893-GPU] job %llu FAILED: %s, status %#x, address %#llx, of %s; buffer before it: %#llx, %llu bytes%s\n",
+                     f.number, malum_fail_name(f.reason), f.status, f.has_address ? f.address : 0u, name_of(f.owner), f.near_va,
+                     f.near_bytes, f.near_named ? ", of this job" : "");
+                if (f.gone_bytes)
+                    klog("[MT6893-GPU] job %llu: the address was in a buffer that went away %llu jobs before: %#llx, %llu bytes\n",
+                         f.number, f.gone_jobs, f.gone_va, f.gone_bytes);
+                g77::Service::Gone old;
+                for (u32 n = 0; n < 12u && !f.gone_bytes && g->service.gone(f.owner, n, old); ++n)
+                    klog("[MT6893-GPU] job %llu: went away: %#llx, %llu bytes, after job %llu\n", f.number, old.va, old.bytes, old.job);
                 g->failure_told = last;
             }
             /* Test programs never hang the GPU or let a job fail on purpose: nothing runs after the first one. A display
@@ -504,9 +523,12 @@ IOReturn new_client5(void *self, task_t task, void *security, uint32_t type, OSD
     return g_clients.open(static_cast<IOService *>(self), reply, [&](IOService *made) {
         const Who who = who_asks(task);
         client(made) = {task, who != Who::Nobody};
-        if (who == Who::WindowServer) {
+        if (who != Who::Nobody) {
             const Locked l;
-            g->service.desktop(owner(made));
+            auto &n = g_names[g_name_next++ % 32];
+            n = {.owner = owner(made)};
+            kpi_proc_selfname(n.name, sizeof(n.name));
+            if (who == Who::WindowServer) g->service.desktop(owner(made));
         }
         return kpi_IOUserClient_initWithTask4(made, task, security, type, properties);
     });

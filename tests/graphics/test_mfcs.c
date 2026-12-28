@@ -5340,6 +5340,45 @@ test_depth_random(const char *dir)
       if (good && !off) printf("  large mask: 20000 instances, all counted\n");
       mf_bo_destroy(&g_tdev, tb), mf_bo_destroy(&g_tdev, vb), mf_bo_destroy(&g_tdev, sb);
    }
+   if (g_hw) { /* the application lets go of the pipeline after its draw, and its memory finds other users before the pass ends */
+      struct mfrp_pipeline_desc pdsc = { .vs_bitcode = vs, .vs_size = vn, .vs_name = "dep_vs", .fs_bitcode = fs, .fs_size = fn,
+         .fs_name = "dep_fs", .rasterization_enabled = 1, .sample_count = 1 };
+      pdsc.color[0] = (struct mfrp_color_desc){ .pixel_format = 70, .write_mask = 0xf };
+      struct mfrp_pipeline *gone = mfrp_pipeline_create(&pdsc, err, sizeof(err));
+      struct mf_bo *tb = mf_bo_create(&g_tdev, cp * H, "rz_col"), *vb = mf_bo_create(&g_tdev, 4096, "rz_vtx"), *other[24];
+      struct { float p[4], c[4]; } *v = vb->map;
+      const float P[6][2] = { { -1, 1 }, { 1, 1 }, { -1, -1 }, { 1, 1 }, { 1, -1 }, { -1, -1 } };
+      for (int i = 0; i < 6; i++) memset(&v[i], 0, sizeof(v[i])), v[i].p[0] = P[i][0], v[i].p[1] = P[i][1], v[i].p[3] = 1, v[i].c[0] = 1;
+      struct mfrp_pass_desc pd = { .width = W, .height = H };
+      pd.color[0] = (struct mfrp_attachment){ .pixel_format = 70, .handle = tb->handle, .va = tb->offset, .width = W, .height = H,
+         .pitch = cp, .load = 2, .store = 1 };
+      struct mfrp_draw_state st = { .pipeline = gone, .depth_compare = 7 };
+      st.vs.buffers[0] = (struct mfcs_buffer){ .handle = vb->handle, .va = vb->offset, .size = 4096 };
+      st.viewport[2] = W; st.viewport[3] = H; st.viewport[5] = 1.0;
+      const struct mfrp_draw d = { .primitive = 3, .vertex_count = 6, .instance_count = 1 };
+      struct mfrp_pass *ps = gone ? mfrp_pass_begin(&pd, err, sizeof(err)) : NULL;
+      int good = ps && mfrp_draw(ps, &st, &d, err, sizeof(err));
+      if (gone) mfrp_pipeline_destroy(gone);
+      for (int i = 0; i < 24; i++) other[i] = mf_bo_create(&g_tdev, 4096u << i % 4, "rz_other");
+      if (ps && !good) mfrp_pass_abort(ps);
+      if (good) good = mfrp_pass_end(ps, NULL, err, sizeof(err));
+      uint32_t off = 0;
+      for (int i = 0; good && i < W * H; i++) off += ((uint8_t *)tb->map)[i / W * cp + i % W * 4] != 255;
+      CHECK(good && !off, "released pipeline: %s, %u pixels wrong", good ? "drawn" : err, off);
+      if (good && !off) printf("  released pipeline: its pass still has the shaders\n");
+      for (int i = 0; i < 24; i++) if (other[i]) mf_bo_destroy(&g_tdev, other[i]);
+      mf_bo_destroy(&g_tdev, tb), mf_bo_destroy(&g_tdev, vb);
+   }
+#ifdef MALUM_G77_METAL
+   { /* a draw has the address of its stack before its job is submitted: a later one that needs more must not free it */
+      extern struct mf_bo *mfv9_stack(struct mf_device *, uint32_t, uint32_t *);
+      uint32_t s[3][8] = { 0 };
+      struct mf_bo *small = mfv9_stack(&g_tdev, 100, s[0]), *large = mfv9_stack(&g_tdev, 2000, s[1]), *again = mfv9_stack(&g_tdev, 128, s[2]);
+      const int kept = small && large && small != large && again == small && !memcmp(s[0], s[2], sizeof(s[0]));
+      CHECK(kept, "the stack of an earlier draw was freed");
+      if (kept) printf("  stacks: one for each size, none freed\n");
+   }
+#endif
    uint32_t lines = 0;
    for (int run = 0; g_hw && run < 40 && !wrong; run++) { /* lines from middle to middle of pixels: all but the last one */
       const bool strip = run & 1, mask = run & 2;

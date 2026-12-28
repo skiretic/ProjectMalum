@@ -490,6 +490,10 @@ static int rp_draw(struct mfrp_pass *ps, const struct mfrp_draw_state *st, const
     if (!v) v = rp_get_variant(p, &key, err, err_size);
     pthread_mutex_lock(&g_lock);
     if (!v) goto out;
+    if (!rp_pin(ps, p)) {
+        snprintf(err, err_size, "%s: out of memory", p->name);
+        goto out;
+    }
 
     if (mf_perf_tracing()) {
         if (ps->width >= 1280 && ps->height >= 720) {

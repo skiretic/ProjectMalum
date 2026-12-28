@@ -166,6 +166,13 @@ void apart() {
     h.progress(true);
     Service::Failure f{};
     CHECK(h.service.status(nb).failed && h.service.failure(nb, f) && f.has_address && f.address == va);
+    CHECK(f.owner == Other && f.near_va && f.near_va + f.near_bytes <= va && f.near_bytes && !f.gone_bytes); // its own last buffer, not the desktop's
+    // a job that uses a buffer after it went away: the report says so
+    u32 brief, brief_va;
+    CHECK(h.service.create(4096, Other, brief, brief_va) == Result::Ok && h.service.destroy(brief, Other) == Result::Ok);
+    CHECK(b.run(brief_va + 8, 34, nb) == Result::Ok);
+    h.progress(true);
+    CHECK(h.service.failure(nb, f) && f.gone_va == brief_va && f.gone_bytes >= 4096 && f.gone_jobs == 1, "%llu", (unsigned long long)f.gone_jobs);
     CHECK(h.service.status(na).done && !h.service.status(na).failed && a.value(4) == 12 && h.service.desktop_failed() == failed);
     CHECK(h.service.sync(secret, Mine, 0, 0) == Result::Ok && *(u32 *)cpu(secret, Mine) == 0);
     // it hangs and does not stop: the reset costs the desktop nothing that waited behind it

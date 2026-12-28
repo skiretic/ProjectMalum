@@ -207,6 +207,7 @@ void Service::remove(u32 index) {
     // before the pages belong to somebody else
     if (!b.mapped || flush(s, b.va, b.pages.bytes)) platform_.release(b.pages);
     else lost_++;
+    gone_[gone_next_++ % 256] = {b.owner, b.va, b.pages.bytes, submitted_};
     u32 at = 0;
     while (at < live_ && order_[at] != index)
         at++;
@@ -355,7 +356,7 @@ void Service::job_finished(Slot slot, u32, void *cookie, u32 status) {
                                                     ? fault ? MALUM_FAIL_BCL_MMU : MALUM_FAIL_BCL_TIMEOUT
                                                 : fault ? MALUM_FAIL_RCL_MMU
                                                         : MALUM_FAIL_RCL_TIMEOUT),
-                                          status, seen.address, fault};
+                                          status, seen.address, fault, 0, 0, 0, false, 0, 0, 0};
         seen.seen = false;
     }
     w.left--;
@@ -370,6 +371,35 @@ void Service::collect() {
     while (work_to_collect())
         finish(work_[(completed_ + 1) % Depth]);
 }
+void Service::explain(const Work &w) {
+    Failure f;
+    if (!failure(w.number, f)) return;
+    f.owner = spaces_[w.space].owner;
+    u32 near = 0; // its handle
+    for (u32 i = 0; i < live_ && f.has_address; i++) {
+        const Buffer &b = buffers_[order_[i]];
+        if (b.space == w.space && b.va <= f.address) near = order_[i] + 1u, f.near_va = b.va, f.near_bytes = b.pages.bytes;
+    }
+    for (u32 k = 0; k < w.count; k++) f.near_named |= near && (w.handles[k] & ~w.marks) == near;
+    Gone old;
+    for (u32 n = 0; f.has_address && gone(f.owner, n, old); n++)
+        if (f.address >= old.va && f.address - old.va < old.bytes) {
+            f.gone_va = old.va, f.gone_bytes = old.bytes, f.gone_jobs = submitted_ - old.job;
+            break;
+        }
+    GpuLock l(platform_);
+    for (Failure &x : failures_)
+        if (x.number == w.number) x = f;
+}
+bool Service::gone(u64 owner, u32 n, Gone &out) const {
+    for (u32 i = 1; i <= 256; i++) {
+        const Gone &o = gone_[(gone_next_ - i) % 256];
+        if (!o.bytes || o.owner != owner || n--) continue;
+        out = o;
+        return true;
+    }
+    return false;
+}
 void Service::finish(Work &w) {
     completed_++;
     if (w.status != Done) {
@@ -377,6 +407,7 @@ void Service::finish(Work &w) {
         failed_++;
     }
     Space &s = spaces_[w.space];
+    if (w.status != Done) explain(w);
     if (w.status != Done && w.status != Lost) {
         s.failures++;
         desktop_failed_ += s.desktop;

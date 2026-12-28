@@ -377,8 +377,7 @@ static nir_shader *rp_clone_template(const struct rp_stage *stage) {
     return nir_deserialize(NULL, stage->options, &reader);
 }
 
-static void rp_destroy_locked(struct mfrp_pipeline *p) {
-    if (p->variants) rp_drain_locked();
+static void rp_free_pipeline(struct mfrp_pipeline *p) { /* no job uses it */
     for (struct rp_variant *v = p->variants, *n; v; v = n) {
         n = v->next;
         if (v->ok) mf_pipeline_destroy(&g_dev, &v->rp);
@@ -393,6 +392,10 @@ static void rp_destroy_locked(struct mfrp_pipeline *p) {
     pthread_cond_destroy(&p->cond);
     pthread_mutex_destroy(&p->lock);
     free(p);
+}
+static void rp_destroy_locked(struct mfrp_pipeline *p) {
+    if (p->variants) rp_drain_locked();
+    rp_free_pipeline(p);
 }
 
 static uint64_t rp_now_us(void) {
