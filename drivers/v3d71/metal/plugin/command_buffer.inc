@@ -200,6 +200,7 @@ static int gMalumCommitLog = 0;
 /* The colour attachments after the first. The first pass of the encoder clears or loads all of them. */
 static BOOL rv_ws_more_targets(MalumV3DRenderCommandEncoder *e, id atts) {
     unsigned n = 0;
+    static int logs;
     char sizes[200];
     size_t at = 0;
     sizes[0] = 0;
@@ -227,6 +228,7 @@ static BOOL rv_ws_more_targets(MalumV3DRenderCommandEncoder *e, id atts) {
         e->_clears[i][1] = c.green;
         e->_clears[i][2] = c.blue;
         e->_clears[i][3] = c.alpha;
+        if (!MALUM_GRAPHICS_DIAGNOSTICS || logs >= 6) continue;
         const int k = snprintf(sizes + at, sizeof(sizes) - at, "%s%lux%lu pf=%lu surface=%u.%lu load=%u",
                                i ? ", " : "", (unsigned long)tex->_width, (unsigned long)tex->_height,
                                (unsigned long)tex->_pixelFormat,
@@ -235,7 +237,6 @@ static BOOL rv_ws_more_targets(MalumV3DRenderCommandEncoder *e, id atts) {
         if (k > 0 && at + (size_t)k < sizeof(sizes)) at += (size_t)k;
     }
     e->_targets = n;
-    static int logs;
     if (n && logs < 6) {
         ++logs;
         rv_ws_air_log("pass with %u colour attachments: %s", n, sizes);
