@@ -338,7 +338,8 @@ def build(out: Path, kc_ref: Path | None, *, parts: tuple[str, ...] = (),
     elf = out / "mt6893_kext.elf"
     roots = (ENTRY, MSI_FRAME, HALT_HOOK, VALIDATE_HOOK, HALT_RESTART_HOOK, CACHE_MODE_HOOK, PANIC_HOOK,
              VMM_HOOK)
-    subprocess.run(["ld.lld", "-T", str(script), "--gc-sections", "-z", "max-page-size=16384", *[f"--undefined={root}" for root in roots],
+    # --icf=safe: functions with the same code are there once, but not those whose address somebody takes. For the space.
+    subprocess.run(["ld.lld", "-T", str(script), "--gc-sections", "--icf=safe", "-z", "max-page-size=16384", *[f"--undefined={root}" for root in roots],
                     *objs, "-o", str(elf)], check=True)
 
     def section(name: str) -> bytes:
