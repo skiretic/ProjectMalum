@@ -334,7 +334,7 @@ The amplifiers do not protect the speakers, and at this path's usual settings th
 - the front end's gain field and the headphone buffer. They also hold when the CPU no longer runs. Together they are the loudest there is:
   -10.3 dB for the speakers (63311 and -10 dB), -28.3 dB for headphones (8000 and -10 dB), or with `malum_audio_loud=1` -1.3 dB, stock Android's (63311
   and -1 dB). The buffer goes above -10 dB only while the amplifiers are locked off, and they are free again only after it has been read back as
-  low (`mt6893_pmic::loud_headphones()`); with `malum_audio_jack=3` they are locked until the next boot. On this handheld the speakers were "not
+  low (`mt6893_pmic::end_loud_headphones()`); with `malum_audio_jack=3` they are locked until the next boot. On this handheld the speakers were "not
   very loud" at -16 dB, its owner has used -3.3 dB in Linux for hours, and they rattle at Android's +3.7 dB. Not in the hands-on tests;
 - the amplifiers' own settings. They are the vendor's data and not in this repository: `pack.py --speaker-tuning FILE` takes them from a private
   file, and only the one with the known hash counts, in `pack.py` and in the kext;

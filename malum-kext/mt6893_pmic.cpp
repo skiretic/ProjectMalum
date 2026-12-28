@@ -67,11 +67,7 @@ bool allow_loud_headphones() noexcept {
     return locked;
 }
 
-bool loud_headphones(bool on) noexcept {
-    if (on) {
-        mt6893_i2c::hold_amplifiers(true); /* first */
-        return allow_loud_headphones();
-    }
+bool end_loud_headphones() noexcept {
     __atomic_store_n(&g_loud_headphones, false,
                      __ATOMIC_RELEASE); /* first: from here on the gain cannot go up again */
     uint16_t now = 0u;

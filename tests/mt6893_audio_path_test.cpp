@@ -300,7 +300,7 @@ struct Model {
     bool loud() { return louder; }
     bool at_desk = false, held = false;
     bool desktop() { return at_desk; }
-    bool loud_plug(bool on) { /* mt6893_pmic::loud_headphones() */
+    bool loud_plug(bool on) { /* mt6893_pmic::end_loud_headphones() */
         if (on) return held = true, amplifiers_off();
         uint16_t now = 0;
         if (!pmic_read(kCodecGain, now) || (now & 31u) < 18u || (now >> 7 & 31u) < 18u) return false;

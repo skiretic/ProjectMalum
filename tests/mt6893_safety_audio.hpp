@@ -233,8 +233,46 @@ static void audio_driver() {
         /* A halt with headphones in: locked for good, whatever is given free afterwards. */
         mt6893_shutdown::stop_devices();
         CHECK(off() && mt6893_i2c::amplifiers_forbidden());
-        (void)mt6893_pmic::loud_headphones(false);
+        (void)mt6893_pmic::end_loud_headphones();
         CHECK(mt6893_i2c::amplifiers_forbidden());
+    }
+    /* -10.3 dB is the speakers' most, whoever asks for more, without any malum_audio_cap: at the gain field, at the headphone buffer and for
+     * an amplifier that is to go on beside a loud buffer. Also with a cap above full scale, and at every tick around a plug that goes out. */
+    for (const char *args : {"", "malum_audio_loud=1", "malum_audio_loud=1 malum_audio_cap=4294967295"}) {
+        fresh(args);
+        const auto field = [] { return model::reg(model::kAfe + 0x10Cu) >> 16; };
+        const auto buffer = [] { return model::g_pmic[0x260Cu]; };
+        const auto refused = [&] {
+            const uint32_t before = field();
+            const uint16_t was = buffer();
+            for (const uint32_t more : {63312u, 65535u})
+                hw::g_kernel.write(mt6893_audio::Block::Afe, 0x10Cu, more << 16);
+            CHECK(field() == before && before <= 63311u);
+            if (!off()) { /* they are on: the buffer goes no higher, bit by bit or whole */
+                for (uint32_t index = 0u; index < 18u; ++index)
+                    for (const uint16_t mask :
+                         {uint16_t{0x0F9Fu}, uint16_t{0xFFFFu}, uint16_t{0x1Fu}, uint16_t{0xF80u}})
+                        CHECK(!mt6893_pmic::Session(10u).update(
+                            0x260Cu, mask, static_cast<uint16_t>((index << 7 | index) & mask)));
+                CHECK(buffer() == was && (was & 31u) >= 18u && (was >> 7 & 31u) >= 18u);
+            } else if ((was & 31u) <
+                       18u) { /* the buffer is loud: they do not go on, and are not given free */
+                const uint8_t on[2] = {1u, mt6893_i2c::kAmplifierOn};
+                for (const uint8_t address : mt6893_i2c::kAmplifiers)
+                    CHECK(!mt6893_i2c::Session(mt6893_i2c::Bus::I2c7, 10u).write(address, on, 2u));
+                CHECK(off() && mt6893_i2c::amplifiers_forbidden());
+            }
+        };
+        CHECK(hw::open() && hw::start(kOut, kPhys, kRing) && !off());
+        for (int i = 0; i < 950; ++i) {
+            if (i % 300 == 100) model::g_jack.plug(true);
+            if (i % 300 == 200) model::g_jack.plug(false);
+            kpi_IOSleep(10u);
+            CHECK(hw::tick(kOut));
+            if (i % 300 == 100) CHECK(off() && field() == 0u); /* the first look after the plug */
+            refused();
+        }
+        CHECK(!off() && field() == 63311u && (buffer() & 31u) == 18u);
     }
     /* The bus is held by somebody for good: no waiting for ever, no sound. */
     fresh();
