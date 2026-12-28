@@ -526,7 +526,7 @@ IOReturn new_client5(void *self, task_t task, void *security, uint32_t type, OSD
         if (who != Who::Nobody) {
             const Locked l;
             auto &n = g_names[g_name_next++ % 32];
-            n = {.owner = owner(made)};
+            n = {.owner = owner(made), .name = {}};
             kpi_proc_selfname(n.name, sizeof(n.name));
             if (who == Who::WindowServer) g->service.desktop(owner(made));
         }
