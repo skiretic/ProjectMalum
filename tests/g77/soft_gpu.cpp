@@ -465,6 +465,7 @@ inline void Stage::fill_texture(nx_env &e) {
             if (!std::isfinite(u) || !std::isfinite(v)) u = v = 0;
             u = std::clamp(u, -1e8f, 1e8f), v = std::clamp(v, -1e8f, 1e8f);
             if (nearest) {
+                if (bits(sm, 0, 21, 1)) u = std::nearbyint(u * 256) / 256, v = std::nearbyint(v * 256) / 256; // as measured on the device
                 texel(wrap((int)std::floor(u), mu, W), wrap((int)std::floor(v), mv, H), w);
             } else {
                 if (integer) return false;

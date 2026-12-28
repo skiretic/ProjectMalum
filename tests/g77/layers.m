@@ -1,14 +1,20 @@
 /* Core Animation layers with round corners on this Mac's GPU and on the plug-in with the simulated one, as WindowServer
- * and the applications draw them: layers PLUGIN.bundle [FOLDER for the pictures]. */
+ * and the applications draw them: layers PLUGIN.bundle [FOLDER for the pictures].
+ * layers - FOLDER: only the GPU that macOS has, for a run on the device. Compare the pictures with those of another. */
 #import <AppKit/AppKit.h>
 #import <Metal/Metal.h>
 #import <QuartzCore/QuartzCore.h>
 @interface NSObject (Device)
 - (id)initWithAcceleratorPort:(mach_port_t)port;
 @end
+#ifdef ALONE /* without the simulated GPU */
+static unsigned host_service(void) { return 0; }
+static unsigned long host_jobs(void) { return 0; }
+#else
 unsigned host_service(void);
 unsigned long host_jobs(void);
-enum { W = 320, H = 200 };
+#endif
+enum { W = 1024, H = 512, SCENES = 12 };
 static CGColorRef grey(double g, double a) { return CGColorCreateGenericGray(g, a); }
 static CGImageRef ring(void) { // a frame to be stretched in nine parts
     CGColorSpaceRef cs = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
@@ -35,11 +41,20 @@ static CALayer *scene(int n, double at) {
     case 6: l.cornerRadius = 0, l.contents = (id)ring(), l.contentsCenter = CGRectMake(20 / 41., 20 / 41., 1 / 41., 1 / 41.); break;
     case 7: l.shadowOpacity = .7, l.shadowRadius = 9, l.shadowOffset = CGSizeMake(0, -4); break;
     case 8: l.masksToBounds = YES, l.opacity = .6, l.cornerCurve = kCACornerCurveContinuous, [l addSublayer:in]; break;
+    case 10: case 11: // System Settings' boxes: a thin white over dark, in a window with round corners
+        l.frame = CGRectMake(96 + at, 40 + at, 741, 440), l.masksToBounds = n == 10, l.cornerCurve = kCACornerCurveContinuous, l.borderWidth = n - 10, l.borderColor = grey(1, .1);
+        for (int i = 0; i < 4; i++) {
+            CALayer *box = [CALayer layer];
+            box.frame = CGRectMake(253, 12 + i * 107, 468, 97), box.backgroundColor = grey(1, .04), box.cornerRadius = i < 2 ? 16 : 18;
+            box.cornerCurve = i & 1 ? kCACornerCurveContinuous : kCACornerCurveCircular;
+            [l addSublayer:box];
+        }
+        break;
     case 9: l.backgroundColor = grey(1, .05), l.cornerCurve = kCACornerCurveContinuous; break;
     }
     return root;
 }
-static const char *names[] = {"round", "continuous", "border", "clip", "clip continuous", "one corner", "nine parts", "shadow", "clip in a group", "see-through"};
+static const char *names[] = {"round", "continuous", "border", "clip", "clip continuous", "one corner", "nine parts", "shadow", "clip in a group", "see-through", "boxes", "boxes and a frame"};
 static void draw(id<MTLDevice> d, int n, double at, uint8_t *to) {
     id<MTLCommandQueue> q = [d newCommandQueue];
     MTLTextureDescriptor *t = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatBGRA8Unorm width:W height:H mipmapped:NO];
@@ -61,13 +76,20 @@ static void save(const char *folder, NSString *name, uint8_t *p) {
 }
 int main(int argc, char **argv) {
     setvbuf(stdout, NULL, _IOLBF, 0), setenv("MALUM_G77_APP", "1", 1);
+    if (getenv("PROG")) setprogname(getenv("PROG")); /* PROG=WindowServer: its way through the plug-in; a few corner pixels are up to 19 off there */
     @autoreleasepool {
+        static uint8_t x[W * H * 4], y[W * H * 4];
+        if (argc > 2 && !strcmp(argv[1], "-")) {
+            id<MTLDevice> d = MTLCreateSystemDefaultDevice();
+            printf("%s\n", d ? d.name.UTF8String : "no device");
+            for (int n = 0; d && n < 2 * SCENES; n++) draw(d, n / 2, n % 2 * .5, x), save(argv[2], [NSString stringWithFormat:@"%d-%g", n / 2, n % 2 * .5], x);
+            return !d;
+        }
         NSBundle *b = argc > 1 ? [NSBundle bundleWithPath:@(argv[1])] : nil;
         id ours = [b load] ? [[b.principalClass alloc] initWithAcceleratorPort:host_service()] : nil;
         if (!ours) return printf("no plug-in\n"), 2;
-        static uint8_t x[W * H * 4], y[W * H * 4];
         int bad = 0;
-        for (int n = 0; n < 10; n++)
+        for (int n = 0; n < SCENES; n++)
             for (double at = 0; at < 1; at += .5) {
                 const unsigned long before = host_jobs();
                 draw(MTLCreateSystemDefaultDevice(), n, at, x), draw(ours, n, at, y);

@@ -372,7 +372,8 @@ static inline void g77_sampler(g77_u32 *w, unsigned wrap, int linear, int normal
     g77_bits(w, 0, 8, 4, wrap);
     g77_bits(w, 0, 12, 4, wrap);
     g77_bits(w, 0, 16, 4, wrap);
-    g77_bits(w, 0, 21, 1, 1);
+    /* Coordinates are rounded to 1/256 of a texel. Without a filter they must be cut off: the end of a texel would show the next. */
+    g77_bits(w, 0, 21, 1, linear != 0);
     g77_bits(w, 0, 23, 1, 1);
     g77_bits(w, 0, 25, 1, normalized != 0);
     g77_bits(w, 0, 26, 1, 1);
@@ -382,7 +383,8 @@ static inline void g77_sampler(g77_u32 *w, unsigned wrap, int linear, int normal
 /* normalized: coordinates 0..1, otherwise texels. border: white or black, opaque or transparent */
 static inline void g77_sampler_state(g77_u32 *w, unsigned wrap_s, unsigned wrap_t, int min_linear, int mag_linear,
                                      int white, int opaque, int normalized) {
-    g77_sampler(w, wrap_s, 1, normalized);
+    g77_sampler(w, wrap_s, min_linear || mag_linear, normalized);
+    w[0] &= ~(3u << 27);
     g77_bits(w, 0, 12, 4, 0);
     w[0] = (w[0] & ~(0xfffu << 8)) | G77_WRAP_CLAMP << 8 | wrap_t << 12 | wrap_s << 16;
     g77_bits(w, 0, 27, 1, !min_linear);

@@ -96,7 +96,7 @@ static void fields(void) {
     { NEW(a, 8); pan_cast_and_pack(ref, ATTRIBUTE, c) { c.attribute_type = MALI_ATTRIBUTE_TYPE_1D; c.format = MALI_RGBA32F << 12;
         c.frequency = MALI_ATTRIBUTE_FREQUENCY_INSTANCE; c.offset = 16; c.buffer_index = 6; c.stride = 48; }
       g77_attribute(a, 191 << 12, 16, 48, 0, 6); g77_attribute_per_instance(a); same("attribute per instance", a, ref, 32); }
-    for (int l = 0; l < 4; l++) for (int n = 0; n < 2; n++) { NEW(s, 8); pan_cast_and_pack(ref, SAMPLER, c) { c.minify_nearest = l & 1; c.magnify_nearest = l >> 1; c.normalized_coordinates = n;
+    for (int l = 0; l < 4; l++) for (int n = 0; n < 2; n++) { NEW(s, 8); pan_cast_and_pack(ref, SAMPLER, c) { c.minify_nearest = l & 1; c.magnify_nearest = l >> 1; c.round_to_nearest_even = l != 3; c.normalized_coordinates = n;
         c.wrap_mode_s = l & 1 ? MALI_WRAP_MODE_REPEAT : MALI_WRAP_MODE_CLAMP_TO_BORDER; c.wrap_mode_t = l & 2 ? MALI_WRAP_MODE_MIRRORED_REPEAT : MALI_WRAP_MODE_MIRRORED_CLAMP_TO_EDGE;
         const float white = l == 2, one = 1; memcpy(&c.border_color_r, &white, 4); memcpy(&c.border_color_g, &white, 4); memcpy(&c.border_color_b, &white, 4); if (l) memcpy(&c.border_color_a, &one, 4); }
       g77_sampler_state(s, l & 1 ? G77_WRAP_REPEAT : G77_WRAP_BORDER, l & 2 ? G77_WRAP_MIRROR : G77_WRAP_MIRROR_ONCE, !(l & 1), !(l >> 1), l == 2, l > 0, n); same("sampler state", s, ref, 32); }
@@ -106,7 +106,7 @@ static void fields(void) {
     { NEW(p, 8); pan_cast_and_pack(ref, GENERIC_PLANE, c) { c.clump_ordering = MALI_CLUMP_ORDERING_LINEAR; c.clump_format = MALI_CLUMP_FORMAT_RAW32;
         c.size = 2048 * 256; c.pointer = 0x43000000; c.row_stride = 2048; }
       g77_plane_linear(p, 0x43000000, 2048, 256, 2); same("plane", p, ref, 32); }
-    for (int l = 0; l < 2; l++) { NEW(s, 8); pan_cast_and_pack(ref, SAMPLER, c) { c.minify_nearest = c.magnify_nearest = !l; }
+    for (int l = 0; l < 2; l++) { NEW(s, 8); pan_cast_and_pack(ref, SAMPLER, c) { c.minify_nearest = c.magnify_nearest = !l; c.round_to_nearest_even = l; }
       g77_sampler(s, G77_WRAP_CLAMP, l, 1); same("sampler", s, ref, 32); }
     for (int o = 0; o < 2; o++) { NEW(b, 4);
       pan_cast_and_pack(ref, BLEND, c) { c.load_destination = !o; c.round_to_fb_precision = true; c.equation.color_mask = 15;
