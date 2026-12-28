@@ -7,7 +7,7 @@
     .text
     .global el1_hvc, gic_bpr0, gic_igrpen0, ramlog_init, ramlog_tr0, ramlog_td0, ramlog_rr0, ramlog_rd0, wdt_switch
     .global console_both, screen_test_text, message_unknown, message_name, message_crumb, core_entry
-    .global ram_holes, ram_steal_panic, ram_clean, sched_choose, sched_check, sched_select
+    .global ram_holes, ram_steal_panic, ram_clean, sched_choose, sched_check, sched_select, sched_take, sched_idle
 
 /* Answers one HVC. A per-site stub saved x30 at [sp]; [sp, #8] is free. Changes x0 only and keeps the
  * flags, as the EL2 stub does. */
@@ -377,4 +377,35 @@ sched_select:
     mov     w8, #1
     mov     w9, #1
 1:  str     w9, [sp, #84]
+    ret
+
+/* thread_select's call that takes a thread from the queue. x19: set; x20: processor. */
+sched_take:
+    stp     x29, x30, [sp, #-32]!
+    bl      clutch_choose_thread
+    str     x0, [sp, #16]
+    cbz     x0, 1f
+    mov     x2, x0
+    mov     x0, x19
+    mov     x1, x20
+    bl      sched_took
+1:  ldr     x0, [sp, #16]
+    ldp     x29, x30, [sp], #32
+    ret
+
+/* thread_select's pset_unlock before it returns the idle thread. x0: lock; x19: set; x20: processor. */
+sched_idle:
+    stp     x0, x30, [sp, #-16]!
+    mov     x0, x19
+    mov     x1, x20
+    bl      sched_pull
+    ldr     x1, [sp]
+    str     x0, [sp]
+    mov     x0, x1
+    bl      pset_unlock
+    ldr     x0, [sp]
+    cbz     x0, 1f
+    bl      cause_ast_check
+1:  ldr     x30, [sp, #8]
+    add     sp, sp, #16
     ret

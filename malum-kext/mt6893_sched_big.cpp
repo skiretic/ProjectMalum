@@ -13,8 +13,8 @@ namespace malum::mt6893_sched_big {
 namespace {
 
 #ifdef MALUM_HOST_TEST
-uint64_t g_kernel[3]; /* word, moves, mark */
-uint64_t *at(uint64_t va) noexcept { return &g_kernel[(va - kWordAt) / 8u]; }
+uint64_t g_data[11], *const g_kernel = g_data + 8; /* two counts, others' data; word, moves, mark */
+uint64_t *at(uint64_t va) noexcept { return &g_data[(va - kMissedAt) / 8u]; }
 #else
 uint64_t *at(uint64_t va) noexcept { return reinterpret_cast<uint64_t *>(va); } /* this kernel is never slid */
 #endif
@@ -39,8 +39,9 @@ void start() noexcept {
     }
     const int count = kpi_ml_get_cpu_count();
     const uint32_t cores = count < 1 ? 1u : static_cast<uint32_t>(count), big = mt6893_cpu_labels::first_big();
-    const uint32_t floor = mode == 1 ? kFront : kNormal;
-    const uint64_t warm = word(cores, big, floor);
+    const uint32_t floor = mode == 1 || mode == 3 ? kFront : kNormal;
+    uint64_t warm = word(cores, big, floor);
+    if (warm != 0u && mode >= 3) warm |= kPull;
     if (warm == 0u) {
         klog("[MT6893-CORES] malum_sched_big: there is only one kind of core\n");
         return;
@@ -62,9 +63,10 @@ void heat(int32_t chip_mc) noexcept {
     if (now) (void)__atomic_fetch_add(&g_pauses, 1u, __ATOMIC_RELAXED);
 }
 
-bool counts(uint64_t &moves, uint32_t &pauses, bool &paused) noexcept {
+bool counts(Counts &c, uint32_t &pauses, bool &paused) noexcept {
     if (__atomic_load_n(&g_warm, __ATOMIC_ACQUIRE) == 0u) return false;
-    moves = __atomic_load_n(at(kMovesAt), __ATOMIC_RELAXED);
+    const auto count = [](uint64_t va) { return __atomic_load_n(at(va), __ATOMIC_RELAXED); };
+    c = {count(kMovesAt), count(kMissedAt), count(kPullsAt)};
     pauses = __atomic_load_n(&g_pauses, __ATOMIC_RELAXED);
     paused = __atomic_load_n(&g_paused, __ATOMIC_ACQUIRE);
     return true;

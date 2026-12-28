@@ -2,7 +2,8 @@
  * set of cores locked, as the kernel does it. Takes no lock and calls nothing. */
 #include "sched_big.h"
 
-extern volatile uint64_t sched_big_word, sched_big_moves;
+extern volatile uint64_t sched_big_word, sched_big_moves, sched_big_missed, sched_big_pulls;
+extern void *const processor_array[];
 
 void sched_prefer(void *pset, const void *hint, const void *thread) {
     (void)hint;
@@ -19,4 +20,17 @@ int sched_leaves(const void *processor, const void *thread, const uint32_t *reas
     if ((*reason & 0x10) != 0 || !sb_should_leave(processor, thread, sched_big_word)) return 0; /* AST_YIELD */
     sched_big_moves = sched_big_moves + 1;
     return 1;
+}
+
+/* After thread_select() took a thread from the queue. Counts only. */
+void sched_took(const void *pset, const void *processor, const void *thread) {
+    if (sb_missed(pset, processor, thread, sched_big_word)) sched_big_missed = sched_big_missed + 1;
+}
+
+/* thread_select() has found nothing for this core and marked it idle. The core to interrupt once the set is unlocked, or null. */
+void *sched_pull(const void *pset, const void *processor) {
+    const int from = sb_pull_from(pset, processor, processor_array, sched_big_word);
+    if (from < 0) return 0;
+    sched_big_pulls = sched_big_pulls + 1;
+    return processor_array[from];
 }

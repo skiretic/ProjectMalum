@@ -123,7 +123,7 @@ void test_leaving() {
 }
 
 void test_driver() {
-    uint64_t moves = 0u;
+    Counts moves{};
     uint32_t pauses = 0u;
     bool paused = false;
     start();
@@ -158,11 +158,74 @@ void test_driver() {
     g_mode = 2;
     start();
     CHECK(g_kernel[0] == word(8u, 4u, 31u));
+    g_mode = 3;
+    start();
+    CHECK(g_kernel[0] == (word(8u, 4u, 46u) | kPull));
+    heat(80000);
+    CHECK(g_kernel[0] == word(8u, 4u, kNobody));
+    heat(70000);
+    CHECK(g_kernel[0] == (word(8u, 4u, 46u) | kPull));
+    g_mode = 4;
+    start();
+    CHECK(g_kernel[0] == (word(8u, 4u, 31u) | kPull));
     CHECK(word(5u, 4u, 46u) == (0x10u | 0x0Fu << 8 | 46ull << 16) && word(1u, 4u, 46u) == 0u && word(8u, 9u, 46u) == 0u);
+}
+
+/* What a big core that becomes idle asks for, for every state of the small cores. */
+void test_fetching() {
+    const uint64_t w = word(8u, 4u, kFront) | kPull;
+    CHECK(kPull == SB_PULL && (w & 0xFFFFFFFFu) == word(8u, 4u, kFront));
+    Kernel k;
+    void *cores[8];
+    for (uint32_t i = 0u; i < 8u; ++i)
+        cores[i] = k.cpu[i];
+    const auto set = [&](uint32_t i, int state, int priority) {
+        k.at<int32_t>(k.cpu[i], SB_CPU_STATE) = state;
+        k.at<int32_t>(k.cpu[i], SB_CPU_PRI) = priority;
+    };
+    const auto from = [&](uint32_t cpu, uint64_t word) { return sb_pull_from(k.set, k.cpu[cpu], cores, word); };
+    set(5u, SB_CPU_RUNNING, 63); /* a big core keeps its own */
+    CHECK(from(4u, w) == -1);
+    for (const int priority : {0, 31, 45, 46, 47, 79, 80, 97})
+        for (int state = 0; state < 8; ++state) {
+            set(2u, state, priority);
+            const bool wanted = state == SB_CPU_RUNNING && priority >= 46 && priority < 80;
+            CHECK(from(4u, w) == (wanted ? 2 : -1));
+            CHECK(from(1u, w) == -1); /* a small core does not fetch */
+            CHECK(from(4u, w & ~kPull) == -1 && from(4u, word(8u, 4u, kNobody) | kPull) == -1 && from(4u, 0u) == -1);
+        }
+    set(2u, SB_CPU_RUNNING, 47), set(3u, SB_CPU_RUNNING, 55), set(0u, SB_CPU_RUNNING, 85);
+    CHECK(from(7u, w) == 3); /* the most important one that is not the kernel's */
+    k.recommended(0x0Fu);
+    CHECK(from(7u, w) == -1);
+    k.recommended(0xFFu);
+    cores[3] = nullptr;
+    CHECK(from(7u, w) == 2);
+    /* Whoever is asked gives its thread up, as the big core is idle then. */
+    k.priority(47, 47), k.idle(1u << 7);
+    CHECK(k.leaves(2u, w) && k.choose(2, w) == 7);
+}
+
+void test_misses() {
+    const uint64_t w = word(8u, 4u, kFront);
+    Kernel k;
+    k.priority(47, 47);
+    const auto missed = [&](uint32_t cpu) { return sb_missed(k.set, k.cpu[cpu], k.thread, w) != 0; };
+    CHECK(!missed(0u));
+    k.at<uint64_t>(k.set, SB_PSET_DISPATCHING) = 0x10u;
+    CHECK(missed(0u) && !missed(4u) && !sb_missed(k.set, k.cpu[0], k.thread, 0u));
+    k.at<uint64_t>(k.set, SB_PSET_DISPATCHING) = 0x02u;
+    CHECK(!missed(0u));
+    k.idle(0x80u);
+    CHECK(missed(0u));
+    k.priority(31, 31);
+    CHECK(!missed(0u));
 }
 } // namespace
 
 int main() {
+    test_fetching();
+    test_misses();
     test_choice();
     test_leaving();
     test_driver();
