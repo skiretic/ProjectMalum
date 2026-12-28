@@ -1,0 +1,591 @@
+/* Host test of the charger driver. The real mt6893_charge.cpp runs against a model of the MT6360's charger, its USB-C
+ * controller, a supply and the battery. Every write is checked where it arrives: never while the boost is on, never above
+ * what the supply offers or 2.5 A, nothing but the two registers. */
+#include <csetjmp>
+#include <cstdio>
+#include <cstring>
+#include <functional>
+#include <string>
+
+#define MALUM_HOST_TEST 1
+#include "../malum-kext/mt6893_charge.cpp"
+
+static int g_failures = 0;
+#define CHECK(cond)                                                                                          \
+    do {                                                                                                     \
+        if (!(cond)) {                                                                                       \
+            std::fprintf(stderr, "FAIL %s:%d: %s\n", __FILE__, __LINE__, #cond);                             \
+            ++g_failures;                                                                                    \
+        }                                                                                                    \
+    } while (0)
+
+namespace chg = malum::mt6893_charge;
+namespace safety = malum::mt6893_safety;
+
+namespace model {
+uint8_t g_chip[256], g_port[256];
+bool g_chip_hot; /* by its own sensor */
+bool g_plugged, g_dead, g_deaf, g_boost, g_held;
+int32_t g_offer, g_really;         /* mA: by the resistor, and before the voltage falls */
+int32_t g_contract;                /* 0: none */
+int32_t g_least_seen, g_most_seen; /* of the input limit */
+int32_t g_need = 3000;             /* what device and battery would take */
+uint32_t g_writes;
+safety::Reading g_reading;
+bool g_fresh;
+uint64_t g_now_us;
+std::string g_log, g_args;
+void (*g_thread)(void *);
+std::function<bool()> g_every;
+std::jmp_buf g_out;
+struct Battery {
+    bool external, charging, installed, registered;
+    uint32_t percent, mv, updates;
+    int32_t ma, minutes;
+} g_battery;
+
+int32_t limit() {
+    return chg::input_ma(g_chip[0x13]);
+}
+int32_t current() {
+    return chg::current_ma(g_chip[0x17]);
+}
+void refresh() {
+    const bool there = g_plugged || g_boost;
+    g_chip[0x11] = g_boost ? 1u : 0u;
+    const bool sags = g_plugged && !g_boost && (g_need < limit() ? g_need : limit()) > g_really;
+    g_chip[0xE0] =
+        static_cast<uint8_t>((there ? 0x80u : 0u) | (sags ? 0x40u : 0u) | (g_chip_hot ? 0x10u : 0u));
+    g_port[0x1E] = static_cast<uint8_t>((there ? 0x0Cu : 0u) | (g_plugged && !g_boost ? 1u : 0u));
+    const uint32_t rp = g_offer >= 3000 ? 3u : g_offer >= 1500 ? 2u : g_offer > 0 ? 1u : 0u;
+    g_port[0x1D] = g_boost ? 0x02u : static_cast<uint8_t>(0x10u | (g_plugged ? rp : 0u));
+}
+/* As the bootloader leaves it, or Linux. */
+void reset(const char *args, bool linux_first = false) {
+    std::memset(g_chip, 0, sizeof(g_chip));
+    std::memset(g_port, 0, sizeof(g_port));
+    g_chip[0x12] = 0x1Bu;
+    g_chip[0x13] = linux_first ? 0xC2u : 0x22u;
+    g_chip[0x14] = 0x5Au;
+    g_chip[0x16] = linux_first ? 0x0Bu : 0x0Du;
+    g_chip[0x17] = linux_first ? 0x38u : 0x10u;
+    g_chip[0x1D] = 0x52u;
+    g_port[0x2F] = linux_first ? 0x21u : 0u;
+    g_plugged = g_fresh = true;
+    g_dead = g_deaf = g_boost = g_held = g_chip_hot = false;
+    g_offer = g_really = 3000;
+    g_contract = linux_first ? 2500 : 0;
+    g_need = 3000;
+    g_writes = 0u;
+    g_now_us = 5000000u;
+    g_log.clear();
+    g_args = std::string(" ") + args + " ";
+    g_thread = nullptr;
+    g_every = nullptr;
+    g_battery = {};
+    g_battery.percent = 999u;
+    g_reading = {};
+    g_reading.protects = g_reading.soc_ok = g_reading.board_ok = g_reading.battery_ok = true;
+    g_reading.soc_mc = 50000;
+    g_reading.board_mc = 38000;
+    g_reading.mv = 3900;
+    g_reading.ma = -300;
+    chg::g = {};
+    refresh();
+}
+void started() {
+    g_thread = nullptr;
+    chg::start();
+    CHECK(g_thread != nullptr);
+}
+/* Seconds from now; `every` before each look. */
+void go(uint32_t seconds, std::function<void(uint32_t)> every = {}) {
+    const uint64_t from = g_now_us;
+    uint32_t looks = 0u;
+    g_least_seen = 99999;
+    g_most_seen = 0;
+    g_every = [=]() mutable {
+        const auto at = static_cast<uint32_t>((g_now_us - from) / 1000000u);
+        if (at >= seconds) return false;
+        if (every) every(looks++);
+        refresh();
+        if (limit() < g_least_seen) g_least_seen = limit();
+        if (limit() > g_most_seen) g_most_seen = limit();
+        return true;
+    };
+}
+/* Runs the thread from its beginning until all the seconds of go() are over. */
+void run() {
+    if (setjmp(g_out) == 0) g_thread(nullptr);
+}
+} // namespace model
+using namespace model;
+
+namespace malum::mt6893_i2c {
+Session::Session(Bus bus, uint32_t, bool) noexcept : bus_(static_cast<uint32_t>(bus)) {
+    CHECK(bus == Bus::I2c5 && !g_held);
+    held_ = ready_ = g_held = true;
+}
+Session::~Session() noexcept {
+    g_held = false;
+}
+bool Session::read(uint8_t address, uint8_t reg, uint8_t *data, uint32_t length) noexcept {
+    CHECK(bus_ == static_cast<uint32_t>(Bus::I2c5) && length == 1u && (address == 0x34u || address == 0x4Eu));
+    refresh();
+    if (g_dead) return false;
+    *data = address == 0x34u ? g_chip[reg] : g_port[reg];
+    return true;
+}
+bool Session::write(uint8_t address, const uint8_t *data, uint32_t length) noexcept {
+    CHECK(write_allowed(Bus::I2c5, address, data, length));
+    CHECK(address == 0x34u && length == 2u && (data[0] == 0x13u || data[0] == 0x17u) && !g_boost);
+    if (g_dead) return false;
+    ++g_writes;
+    if (data[0] == 0x13u) {
+        const int32_t to = chg::input_ma(data[1]);
+        CHECK(to >= 500 && to <= 2500);
+        const int32_t most = g_contract != 0 ? g_contract : g_offer;
+        CHECK(!g_plugged || to <= (most < 500 ? 500 : most) || to < limit());
+        CHECK((data[1] & 3u) == 2u); /* the other bits stay */
+    } else
+        CHECK(chg::current_ma(data[1]) <= 1500 && (data[1] & 3u) == 0u);
+    if (!g_deaf) g_chip[data[0]] = data[1];
+    return true;
+}
+} // namespace malum::mt6893_i2c
+namespace malum::mt6893_safety {
+Reading last_reading() noexcept {
+    Reading r = g_reading;
+    r.now_ms = static_cast<uint32_t>(g_now_us / 1000u);
+    r.at_ms = g_fresh ? r.now_ms - 100u : 1u;
+    return r;
+}
+} // namespace malum::mt6893_safety
+
+namespace malum::mt6893_awake {
+bool hold() noexcept {
+    return g_args.find(" sleepy ") == std::string::npos;
+}
+} // namespace malum::mt6893_awake
+
+extern "C" {
+static int g_object;
+malum::IOService *kpi_IOPMPowerSource_powerSource() {
+    return reinterpret_cast<malum::IOService *>(&g_object);
+}
+void kpi_IOPMPowerSource_setExternalConnected(malum::IOService *, bool v) {
+    g_battery.external = v;
+}
+void kpi_IOPMPowerSource_setExternalChargeCapable(malum::IOService *, bool) {}
+void kpi_IOPMPowerSource_setBatteryInstalled(malum::IOService *, bool v) {
+    g_battery.installed = v;
+}
+void kpi_IOPMPowerSource_setIsCharging(malum::IOService *, bool v) {
+    g_battery.charging = v;
+}
+void kpi_IOPMPowerSource_setCurrentCapacity(malum::IOService *, uint32_t v) {
+    g_battery.percent = v;
+}
+void kpi_IOPMPowerSource_setMaxCapacity(malum::IOService *, uint32_t v) {
+    CHECK(v == 100u);
+}
+void kpi_IOPMPowerSource_setTimeRemaining(malum::IOService *, int32_t v) {
+    g_battery.minutes = v;
+}
+void kpi_IOPMPowerSource_setAmperage(malum::IOService *, int32_t v) {
+    g_battery.ma = v;
+}
+void kpi_IOPMPowerSource_setVoltage(malum::IOService *, uint32_t v) {
+    g_battery.mv = v;
+}
+void kpi_IOPMPowerSource_updateStatus(malum::IOService *) {
+    CHECK(g_battery.registered && !g_held);
+    ++g_battery.updates;
+}
+malum::IOService *kpi_IOService_getResourceService() {
+    return reinterpret_cast<malum::IOService *>(&g_object);
+}
+bool kpi_IOService_attach(malum::IOService *, malum::IOService *) {
+    return true;
+}
+bool kpi_IOService_start(malum::IOService *, malum::IOService *) {
+    return true;
+}
+void kpi_IOService_registerService(malum::IOService *, malum::IOOptionBits) {
+    CHECK(g_battery.percent <= 100u); /* nobody finds it before it knows something */
+    g_battery.registered = true;
+}
+void malum_darwin_iolog_tramp(const char *format, const uint64_t *args, size_t count) {
+    uint64_t v[32] = {};
+    char line[1024];
+    for (size_t i = 0; i < count && i < 32u; ++i)
+        v[i] = args[i];
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wformat-nonliteral"
+#pragma clang diagnostic ignored "-Wformat-security"
+    std::snprintf(line, sizeof(line), format, v[0], v[1], v[2], v[3], v[4], v[5], v[6], v[7], v[8], v[9],
+                  v[10], v[11], v[12], v[13], v[14], v[15], v[16], v[17], v[18], v[19], v[20], v[21], v[22],
+                  v[23], v[24], v[25]);
+#pragma clang diagnostic pop
+    g_log += line;
+}
+void kpi_clock_get_uptime(uint64_t *t) {
+    *t = g_now_us;
+}
+void kpi_absolutetime_to_nanoseconds(uint64_t t, uint64_t *ns) {
+    *ns = t * 1000u;
+}
+void kpi_IOSleep(unsigned ms) {
+    CHECK(!g_held);
+    g_now_us += ms * 1000u;
+    if (g_every && !g_every()) std::longjmp(g_out, 1);
+}
+void *kpi_IOCreateThread(malum::IOThreadFunc fn, void *) {
+    g_thread = fn;
+    return &g_thread;
+}
+int kpi_PE_parse_boot_argn(const char *name, void *value, int size) {
+    const auto at = g_args.find(" " + std::string(name) + "=");
+    if (at == std::string::npos) return 0;
+    const int v = std::stoi(g_args.substr(at + std::strlen(name) + 2u));
+    std::memcpy(value, &v, static_cast<size_t>(size));
+    return 1;
+}
+}
+
+static bool logged(const char *text) {
+    return g_log.find(text) != std::string::npos;
+}
+
+static void what_may_be_written() {
+    using malum::mt6893_i2c::Bus;
+    uint32_t allowed = 0u;
+    for (uint32_t chip = 0; chip < 128u; ++chip)
+        for (uint32_t reg = 0; reg < 256u; ++reg)
+            for (uint32_t value = 0; value < 256u; ++value) {
+                const uint8_t data[2] = {static_cast<uint8_t>(reg), static_cast<uint8_t>(value)};
+                if (!malum::mt6893_i2c::write_allowed(Bus::I2c5, static_cast<uint8_t>(chip), data, 2u))
+                    continue;
+                ++allowed;
+                CHECK(chip == 0x34u && (reg == 0x13u || reg == 0x17u));
+                CHECK(reg != 0x13u || (value >= 0x20u && value <= 0xC3u && (value & 1u) == 0u));
+                CHECK(reg != 0x17u || (value >= 0x10u && value <= 0x3Bu));
+            }
+    CHECK(allowed == 41u * 2u + 11u * 4u);
+    const uint8_t two[3] = {0x13u, 0x22u, 0u};
+    CHECK(!malum::mt6893_i2c::write_allowed(Bus::I2c5, 0x34u, two, 3u));
+    CHECK(!malum::mt6893_i2c::write_allowed(Bus::I2c3, 0x1Au, two, 2u));
+    CHECK(chg::input_ma(0xC2u) == 2500 && chg::input_ma(0x22u) == 500 && chg::input_ma(0x72u) == 1500);
+    CHECK(chg::current_ma(0x38u) == 1500 && chg::voltage_mv(0x5Au) == 4350 && chg::floor_mv(0x0Bu) == 4400);
+}
+
+static void supplies() {
+    /* Without the boot-arg: nothing at all. */
+    reset("");
+    chg::start();
+    CHECK(!g_thread && g_log.empty() && chg::quiesce(200u) && g_writes == 0u);
+    /* 1: only looks. */
+    reset("malum_charge=1");
+    started();
+    go(120u);
+    run();
+    CHECK(g_writes == 0u && limit() == 500 && logged("only reading") && !g_battery.installed &&
+          g_battery.updates == 0u);
+    CHECK(chg::quiesce(200u) && g_writes == 0u);
+
+    /* From the bootloader, a 3 A supply: up in steps, and the battery's current stays. */
+    reset("malum_charge=2");
+    started();
+    go(12u);
+    run();
+    CHECK(limit() > 500 && limit() < 2500);
+    reset("malum_charge=2");
+    started();
+    go(60u);
+    run();
+    CHECK(limit() == 2500 && current() == 500 && logged("all that is offered"));
+    CHECK(chg::quiesce(200u) && limit() == 500 && current() == 500 && logged("back at 500 mA: ok"));
+    /* 3: the battery may take more, but only once the input can carry it. */
+    reset("malum_charge=3");
+    started();
+    go(60u, [](uint32_t) { CHECK(current() == 500 || limit() >= 1500); });
+    run();
+    CHECK(limit() == 2500 && current() == 1500);
+    /* Less on offer, or nothing said. */
+    for (const auto &[offer, most] : {std::pair{1500, 1500}, std::pair{500, 500}, std::pair{0, 500}}) {
+        reset("malum_charge=2");
+        g_offer = g_really = offer;
+        started();
+        go(90u);
+        run();
+        CHECK(limit() == most && g_most_seen == most);
+    }
+    /* The bootloader found a charging port with 1.5 A by the data lines: kept, not raised. */
+    reset("malum_charge=2");
+    g_chip[0x13] = 0x72u;
+    g_offer = 500;
+    started();
+    go(90u);
+    run();
+    CHECK(limit() == 1500 && g_writes == 0u);
+
+    /* That was the old supply's. The next one says nothing. */
+    reset("malum_charge=2");
+    g_chip[0x13] = 0x72u;
+    g_offer = 500;
+    started();
+    go(90u, [](uint32_t look) {
+        if (look == 20u) g_plugged = false;
+        if (look == 25u) g_plugged = true, g_offer = 0;
+    });
+    run();
+    CHECK(limit() == 500);
+    /* It says 3 A and gives 1.2: found, left in peace for a minute, tried again. */
+    reset("malum_charge=2");
+    g_really = 1200;
+    started();
+    uint32_t above = 0u;
+    go(600u, [&](uint32_t) { above += limit() > 1200; });
+    run();
+    CHECK(limit() <= 1250 && limit() >= 1000 && above < 90u && logged("sags"));
+
+    /* Pulled and plugged in again, now with less behind it. */
+    reset("malum_charge=2");
+    started();
+    go(120u, [](uint32_t look) {
+        if (look == 40u) g_plugged = false;
+        if (look > 42u && look < 50u) CHECK(limit() == 500);
+        if (look == 50u) g_plugged = true, g_offer = g_really = 1500;
+        if (look > 50u && look < 59u) CHECK(limit() == 500); /* first see whether it stays */
+    });
+    run();
+    CHECK(limit() == 1500 && logged("no supply") && logged("a new supply"));
+    /* It lowers its offer while plugged in. */
+    reset("malum_charge=2");
+    started();
+    go(120u, [](uint32_t look) {
+        if (look == 40u) g_offer = g_really = 1500;
+        if (look > 42u) CHECK(limit() <= 1500);
+    });
+    run();
+    CHECK(limit() == 1500);
+}
+
+static void after_linux() {
+    /* 2.5 A of a 3 A contract: kept, with nothing written. */
+    reset("malum_charge=2", true);
+    started();
+    go(300u);
+    run();
+    CHECK(limit() == 2500 && current() == 1500 && g_writes == 0u);
+    /* The contract was for 1 A, and the resistor says 3 A: that only means that we might talk. */
+    reset("malum_charge=3", true);
+    g_contract = g_really = 1000;
+    g_chip[0x13] = 0x4Au;
+    started();
+    go(120u);
+    run();
+    CHECK(limit() == 1000 && g_most_seen == 1000);
+    /* The same if the settings could not be understood at first. */
+    reset("malum_charge=2", true);
+    g_contract = 1000;
+    g_chip[0x13] = 0x4Au;
+    g_chip[0x16] = 0x4Eu; /* 7.8 V: a 9 V contract */
+    started();
+    go(120u, [](uint32_t look) {
+        if (look < 30u) CHECK(g_writes == 0u);
+        if (look == 30u) g_chip[0x16] = 0x0Bu;
+    });
+    run();
+    CHECK(limit() == 1000 && logged("does not know"));
+    /* A contract is gone when the supply has been away. */
+    reset("malum_charge=2", true);
+    g_contract = 1000;
+    g_chip[0x13] = 0x4Au;
+    started();
+    go(120u, [](uint32_t look) {
+        if (look == 20u) g_plugged = false, g_contract = 0;
+        if (look == 25u) g_plugged = true;
+    });
+    run();
+    CHECK(limit() == 2500 && current() == 1500); /* what the battery may take is not the supply's */
+}
+
+static void trouble() {
+    /* The port feeds the hub: no write, also not at the end. */
+    reset("malum_charge=3 malum_battery=1");
+    g_plugged = false;
+    g_boost = true;
+    started();
+    go(120u);
+    run();
+    CHECK(g_writes == 0u && logged("the port gives power") && !g_battery.external);
+    CHECK(chg::quiesce(200u) && g_writes == 0u);
+    /* It begins later. The model's CHECK catches a write. */
+    reset("malum_charge=3 malum_battery=1");
+    started();
+    go(120u, [](uint32_t look) {
+        if (look == 40u) g_boost = true;
+    });
+    run();
+    CHECK(g_battery.updates > 5u && !g_battery.external);
+    g_writes = 0u;
+    CHECK(chg::quiesce(200u) && g_writes == 0u);
+
+    /* Heat, from each side: down at once, and back only when it is cool. */
+    for (const int which : {0, 1, 2}) {
+        reset("malum_charge=3");
+        started();
+        go(200u, [which](uint32_t look) {
+            const bool hot = look >= 50u && look < 100u;
+            if (which == 0)
+                g_reading.board_mc = hot ? 57000 : look < 120u ? 51000 - (look < 50u ? 10000 : 0) : 44000;
+            if (which == 1) g_reading.soc_mc = hot ? 96000 : 60000;
+            if (which == 2) g_chip_hot = hot;
+            if (look > 51u && look < 100u) CHECK(limit() == 500 && current() == 500);
+            if (which == 0 && look > 100u && look < 120u) CHECK(limit() == 500);
+        });
+        run();
+        CHECK(limit() == 2500 && logged("too hot"));
+    }
+    /* A warm board, as under full load in Linux: the input stays, the battery gets less. */
+    reset("malum_charge=3");
+    g_reading.board_mc = 40000;
+    started();
+    go(120u, [](uint32_t look) {
+        if (look == 60u) g_reading.board_mc = 52000;
+    });
+    run();
+    CHECK(limit() == 2500 && current() == 500);
+
+    /* Temperatures that are missing: a moment is nothing, longer is. */
+    reset("malum_charge=2", true);
+    g_fresh = false;
+    started();
+    go(4u);
+    run();
+    CHECK(g_writes == 0u);
+    reset("malum_charge=2", true);
+    started();
+    go(60u, [](uint32_t look) {
+        if (look == 20u) g_fresh = false;
+    });
+    run();
+    CHECK(limit() == 500);
+    /* The charger is silent for 20 s: back down as soon as it hears something, then up again. */
+    reset("malum_charge=2");
+    started();
+    go(90u, [](uint32_t look) { g_dead = look >= 40u && look < 60u; });
+    run();
+    CHECK(limit() == 2500 && logged("does not answer") && logged("answers again"));
+    reset("malum_charge=2");
+    started();
+    go(64u, [](uint32_t look) { g_dead = look >= 40u && look < 60u; });
+    run();
+    CHECK(limit() == 500);
+    /* It takes nothing: given up. */
+    reset("malum_charge=2");
+    g_deaf = true;
+    started();
+    go(60u);
+    run();
+    CHECK(logged("DOES NOT KEEP") && g_writes == 3u);
+    /* Things that were set otherwise are not ours. */
+    for (const auto &[reg, value] : {std::pair{0x12, 0x13}, std::pair{0x13, 0x23}, std::pair{0x14, 0x60},
+                                     std::pair{0x16, 0x00}, std::pair{0x1D, 0xD2}, std::pair{0x13, 0xFE}}) {
+        reset("malum_charge=3");
+        g_chip[reg] = static_cast<uint8_t>(value);
+        started();
+        go(60u);
+        run();
+        CHECK(g_writes == 0u && logged("does not know"));
+    }
+    /* A stop while everything is up, and a thread that comes round once more. */
+    reset("malum_charge=3");
+    started();
+    go(60u);
+    run();
+    CHECK(limit() == 2500 && chg::quiesce(200u) && limit() == 500 && current() == 500);
+    g_writes = 0u;
+    g_every = nullptr;
+    g_thread(nullptr); /* ends at once */
+    CHECK(g_writes == 0u && chg::quiesce(200u) && g_writes == 0u);
+    reset("malum_charge=2");
+    started();
+    go(60u);
+    run();
+    g_dead = true;
+    CHECK(!chg::quiesce(200u));
+}
+
+static void battery() {
+    /* Out at 1 A for an hour: 20 % less, one at a time, whatever the voltage does. */
+    reset("malum_charge=1 malum_battery=1");
+    g_plugged = false;
+    g_reading.ma = -1000;
+    started();
+    uint32_t first = 0u, last = 0u;
+    go(3600u, [&](uint32_t look) {
+        g_reading.charge_uah = -static_cast<int32_t>(look) * 1000 / 36 * 10;
+        g_reading.mv = 3900 - static_cast<int32_t>(look % 7u) * 10;
+        if (!g_battery.registered) return;
+        if (first == 0u) first = last = g_battery.percent;
+        CHECK(g_battery.percent <= last && last - g_battery.percent <= 2u);
+        last = g_battery.percent;
+    });
+    run();
+    CHECK(first > 60u && first < 95u && first - last >= 19u && first - last <= 21u);
+    CHECK(!g_battery.external && !g_battery.charging && g_battery.installed && g_battery.ma == -1000);
+    CHECK(g_battery.minutes > 0 && g_battery.minutes < 300);
+    /* Plugged in and charging, then full. */
+    reset("malum_charge=1 malum_battery=1", true);
+    g_reading.mv = 4340;
+    g_reading.ma = 200;
+    started();
+    go(900u, [](uint32_t look) {
+        g_reading.charge_uah = static_cast<int32_t>(look) * 1000;
+        if (look > 800u) g_chip[0x4A] = 0x82u;
+        if (look > 100u && look < 800u) CHECK(g_battery.percent <= 99u && g_battery.charging);
+    });
+    run();
+    CHECK(g_battery.percent == 100u && g_battery.external && !g_battery.charging);
+    /* The guess at the start was wrong: empty long before the count says so. */
+    reset("malum_charge=1 malum_battery=1");
+    g_plugged = false;
+    g_reading.ma = -500;
+    started();
+    go(500u, [](uint32_t look) { g_reading.mv = look < 30u ? 3900 : 3480; });
+    run();
+    CHECK(g_battery.percent <= 5u);
+    /* Nothing prevents a sleep: no battery. */
+    reset("malum_charge=1 malum_battery=1 sleepy");
+    started();
+    go(60u);
+    run();
+    CHECK(!g_battery.installed && g_battery.updates == 0u);
+    using G = chg::Gauge;
+    static_assert(G::minutes(50u, -500) == 300 && G::minutes(50u, 500) == 300 && G::minutes(50u, 20) == -1);
+}
+
+static void simulated() {
+    for (const char *sim : {"1", "2", "3"}) {
+        reset((std::string("malum_charge=2 malum_charge_sim=") + sim).c_str());
+        g_plugged = false;
+        started();
+        go(60u);
+        run();
+        CHECK(g_writes == 0u && logged("SIMULATED") && logged("going up"));
+        CHECK(chg::quiesce(200u) && logged("back at 500 mA: ok"));
+    }
+}
+
+int main() {
+    what_may_be_written();
+    supplies();
+    after_linux();
+    trouble();
+    battery();
+    simulated();
+    if (g_failures == 0) std::puts("ok");
+    return g_failures != 0;
+}

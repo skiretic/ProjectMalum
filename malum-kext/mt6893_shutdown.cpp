@@ -11,6 +11,7 @@
 
 #include "../malum-boot/mt6893/ramlog.h"
 #include "malum_platform.hpp"
+#include "mt6893_charge.hpp"
 #include "mt6893_i2c.hpp"
 #include "mt6893_load_log.hpp"
 #include "mt6893_safety.hpp"
@@ -121,6 +122,7 @@ void stop_devices() noexcept {
     const bool usb = step([] { return mt6893_usb::quiesce(); });
     const bool gpu = step([] { return mt6893_gpu::quiesce(500u); });
     if (!step([] { return mt6893_audio::quiesce(1000u); })) klog("[MT6893-STOP] AUDIO'S DMA DOES NOT STOP\n");
+    if (!step([] { return mt6893_charge::quiesce(200u); })) klog("[MT6893-STOP] the input limit STAYS UP\n");
     const bool touch = step([] { return mt6893_touch::quiesce(200u); });
     klog("[MT6893-STOP] microSD %s, UFS %s, USB %s, GPU %s, amplifiers %s, touchscreen %s, after %llu ms\n",
          card ? "idle" : "NOT IDLE", ufs ? "idle" : "NOT IDLE", usb ? "stopped" : "NOT STOPPED",

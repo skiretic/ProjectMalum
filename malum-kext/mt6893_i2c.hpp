@@ -6,11 +6,14 @@
  * is not interrupted. Sessions of different buses do not wait for each other. A thread must not open a second session
  * of a bus that it holds.
  *
- * What may be written is a list, write_allowed(). It has no charger register in it. The speaker amplifiers have a second
- * list, amplifier_write(), for the audio driver, and a lock: after forbid_amplifiers() they can only be switched off. */
+ * What may be written is a list, write_allowed(). Of the main charger it has the input limit and the battery's current, within
+ * the limits of mt6893_charge_policy.hpp, and of the USB-C controller and the second charger nothing. The speaker amplifiers have
+ * a second list, amplifier_write(), for the audio driver, and a lock: after forbid_amplifiers() they can only be switched off. */
 
 #include <stddef.h>
 #include <stdint.h>
+
+#include "mt6893_charge_policy.hpp"
 
 namespace malum::mt6893_i2c {
 
@@ -24,6 +27,8 @@ inline constexpr uint8_t kSecondCharger = 0x1Au;         /* I2C3: SGM41513 */
 
 /* A bare write, `data` starting with the register number. */
 inline constexpr bool write_allowed(Bus bus, uint8_t address, const uint8_t *data, uint32_t length) noexcept {
+    if (bus == Bus::I2c5 && address == mt6893_charge::kCharger)
+        return length == 2u && mt6893_charge::write_allowed(data[0], data[1]);
     if (bus == Bus::I2c5) /* LDO3 and LDO5 control, LDO3 at 3.3 or 1.8 V: value, checksum, dummy */
         return address == kCardSupplies && length == 4u &&
                (data[0] == 0x05u || data[0] == 0x0Bu ||

@@ -377,7 +377,8 @@ static void battery() {
         CHECK(grace_ms(s) >= 15000u && grace_ms(s) <= 60000u && stop_name(s)[0] != '?');
 }
 
-/* Every possible one or two byte write to every address: only the amplifiers can be written, and only off. No charger. */
+/* Every possible one or two byte write to every address: the amplifiers can be written, and only off, and of the
+ * main charger the input limit and the battery's current (mt6893_charge_test.cpp has their values). */
 static void permissions() {
     using malum::mt6893_i2c::Bus;
     using malum::mt6893_i2c::write_allowed;
@@ -390,6 +391,7 @@ static void permissions() {
                     for (uint32_t length = 1u; length <= 3u; ++length) {
                         if (!write_allowed(bus, static_cast<uint8_t>(address), data, length)) continue;
                         ++allowed;
+                        if (bus == Bus::I2c5 && address == 0x34u && length == 2u && (reg == 0x13u || reg == 0x17u)) continue;
                         CHECK(bus == Bus::I2c7 && (address == 0x58u || address == 0x5Au) && reg == 1u &&
                               value == 0u);
                     }
@@ -397,7 +399,7 @@ static void permissions() {
                         CHECK(bus == Bus::I2c5 && address == 0x64u &&
                               (reg == 5u || reg == 11u || (reg == 9u && (value == 0xD0u || value == 0x40u))));
                 }
-    CHECK(allowed == 2u);
+    CHECK(allowed == 2u + 41u * 2u + 11u * 4u);
 
     using pmic_allowed = bool (*)(uint16_t, uint16_t, uint16_t) noexcept;
     constexpr pmic_allowed pmic = malum::mt6893_pmic::write_allowed;

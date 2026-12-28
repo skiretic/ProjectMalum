@@ -4,6 +4,8 @@
 #include <stdint.h>
 
 #include "bt_sim.hpp"
+#include "mt6893_awake.hpp"
+#include "mt6893_charge.hpp"
 #include "mt6893_clock.hpp"
 #include "mt6893_guide.hpp"
 #include "mt6893_load.hpp"
@@ -149,6 +151,8 @@ extern "C" int malum_mt6893_before_find_bsd_root(char *rootName, unsigned int ro
         if (display) malum::mt6893_backlight::start();
         malum::mt6893_guide::start();
         malum::mt6893_clock::start();
+        (void)malum::mt6893_awake::hold();
+        malum::mt6893_charge::start();
         malum::mt6893_load::start();
         malum::load_log::start();
 #ifdef MALUM_WIFI_SIM

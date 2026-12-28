@@ -481,6 +481,11 @@ bool quiesce() noexcept {
     return true;
 }
 } // namespace malum::mt6893_usb
+namespace malum::mt6893_charge {
+bool quiesce(uint32_t) noexcept {
+    return true;
+}
+} // namespace malum::mt6893_charge
 namespace malum::mt6893_touch {
 bool quiesce(uint32_t) noexcept {
     return true;

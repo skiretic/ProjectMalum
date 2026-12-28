@@ -9,8 +9,8 @@
  * The thread also holds the watchdog: it moves the time until which the kernel may restart it (ramlog.h, RL_LAST) a
  * minute ahead. If the thread stops, the device resets into Linux, which has its own protection.
  *
- * Charging is left as Linux set it up. No charger register is written here; the state of the second charger is read,
- * because it could charge beyond the battery's limit.
+ * No charger register is written here; mt6893_charge.cpp does that, if it is asked to. The state of the second charger is
+ * read, because it could charge beyond the battery's limit.
  *
  * Boot-args: malum_safety=0 leaves only the fan at full speed and the amplifiers off, malum_safety=2 never powers off.
  * malum_safety_c=95 and malum_safety_mv=3500 change the two limits, malum_safety_log=10 logs the
@@ -431,6 +431,7 @@ void publish(const Sample &s, const Decision &d, bool fan_ok) noexcept {
     r.mv = s.mv;
     r.ma = s.ma;
     r.battery_ok = s.mv_ok && s.ma_ok;
+    r.charge_uah = g.charge_known ? gauge_uah(g.charge_start, g.charge_now) : 0;
     r.min_mc = g.cpu_mc[0];
     for (uint32_t i = 0u; i < kCpuSensors; ++i) {
         r.cpu_mc[i] = g.cpu_mc[i];
