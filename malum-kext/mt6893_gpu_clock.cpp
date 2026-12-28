@@ -6,7 +6,7 @@
  *   malum_gpu_clock=4   no change of the clock: a job that is known to work turns into the load of the tests, one thing at a time
  *   malum_gpu_clock=5   the same, but only: when does the GPU see what the CPU has written, and the CPU what the GPU has?
  *
- * The tests need an image without a display. Test programs of the image take turns with them: a program that opens the GPU for the
+ * The tests need an image without a display, and a kext without radio drivers: there is no room for both. Test programs of the image take turns with them: a program that opens the GPU for the
  * first time waits for its turn, and a turn ends when "device-compositor" comes again after "device-kernels". The first thing that is
  * not right ends a test: back to 350 MHz, and the device restarts. */
 
@@ -20,17 +20,17 @@
 namespace malum::mt6893_gpu {
 namespace {
 
-constexpr uint32_t kFollow = 1u, kStepTest = 2u, kJobTest = 4u, kMemoryTest = 5u; /* 3: many changes */
+[[maybe_unused]] constexpr uint32_t kFollow = 1u, kStepTest = 2u, kJobTest = 4u, kMemoryTest = 5u; /* 3: many changes */
 constexpr uint32_t kIdlePeriods = 50u;  /* then the thread sleeps until a job comes */
 constexpr uint32_t kOldMs = 5000u;      /* a reading: the safety layer looks once a second, a busy bus may hold it up */
-constexpr uint32_t kWidth = 1334u, kHeight = 750u, kPitch = kWidth * 4u, kPanelPitch = 752u * 4u;
+[[maybe_unused]] constexpr uint32_t kWidth = 1334u, kHeight = 750u, kPitch = kWidth * 4u, kPanelPitch = 752u * 4u;
 
 /* One line of the table at the end: the log that outlives the restart keeps its beginning and its end, but not the middle. */
 struct Row {
     uint32_t step, khz, each_us, gpu_uv, sram_uv;
     int32_t gpu_mc, soc_mc, board_mc, mv, ma;
 };
-constexpr uint32_t kRows = 64u;
+[[maybe_unused]] constexpr uint32_t kRows = 64u;
 
 struct Test {
     Row *rows;
@@ -49,9 +49,9 @@ uint32_t g_asleep;  /* the governor waits for a job */
 DeviceInterrupt g_wake;
 uint32_t g_gate;    /* 0: a turn's first program waits, 1: one turn may go on, 2: all, kClosed: none, the test is over */
 constexpr uint32_t kClosed = 3u;
-uint32_t g_seen;    /* 1: the compositor's program came in this turn, 2: and the kernels' */
-uint32_t g_waiting; /* a program is at the gate */
-uint32_t g_opened_ms; /* the last program that began */
+[[maybe_unused]] uint32_t g_seen;    /* 1: the compositor's program came in this turn, 2: and the kernels' */
+[[maybe_unused]] uint32_t g_waiting; /* a program is at the gate */
+[[maybe_unused]] uint32_t g_opened_ms; /* the last program that began */
 Test g_test;
 
 uint32_t load(const uint32_t &v) noexcept { return __atomic_load_n(&v, __ATOMIC_ACQUIRE); }
@@ -126,6 +126,7 @@ void follow(void *) {
     kpi_IOExitThread();
 }
 
+#ifndef MALUM_WIFI
 /* ---- the tests ---- */
 
 bool stop(const char *why) noexcept {
@@ -599,9 +600,14 @@ bool begins_with(const char *text, const char *with) noexcept {
     return true;
 }
 
+#else
+void run_test(void *) { kpi_IOExitThread(); } /* never started */
+#endif
+
 } // namespace
 
 void client_opens(const char *program) noexcept {
+#ifndef MALUM_WIFI
     if (load(g_mode) < kStepTest) return;
     store(g_opened_ms, static_cast<uint32_t>(now_usec() / 1000u));
     while (load(g_gate) == kClosed && !halting())
@@ -616,6 +622,9 @@ void client_opens(const char *program) noexcept {
         store(g_waiting, 0u);
     }
     store(g_seen, load(g_seen) | 1u);
+#else
+    (void)program;
+#endif
 }
 
 void clock_wake() noexcept {
@@ -629,6 +638,12 @@ void start_clock(bool tests_only, bool simulated) noexcept {
         klog("[MT6893-GPU] clock: malum_gpu_clock=%u is a test and needs an image without a display. It stays at 350 MHz\n", mode);
         return;
     }
+#ifdef MALUM_WIFI
+    if (mode != kFollow) {
+        klog("[MT6893-GPU] clock: the tests are not in a kext with radio drivers\n");
+        return;
+    }
+#endif
     g_test.simulated = simulated;
     g_test.random = 0x6893u;
     if (mode == kFollow && !g_wake.enable()) return;

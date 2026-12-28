@@ -774,8 +774,10 @@ uint64_t busy_us(bool &working) noexcept {
     return us;
 }
 namespace {
-constexpr u64 kTurnOwner = 1, kTester = 2; /* owners, no addresses of clients */
+constexpr u64 kTurnOwner = 1; /* owners, no addresses of clients */
+[[maybe_unused]] constexpr u64 kTester = 2;
 }
+#ifndef MALUM_WIFI /* the tests, see mt6893_gpu_clock.cpp */
 bool test_buffer(uint64_t bytes, TestBuffer &out, bool desktop) noexcept {
     const Locked l;
     out.owner = desktop ? kTurnOwner : kTester;
@@ -826,6 +828,7 @@ bool test_wait(uint64_t number) noexcept {
     g77::Service::Status status{};
     return number && wait(number, kLongestWaitUs, status) == kIOReturnSuccess;
 }
+#endif
 void give_up_gpu() noexcept {
     {
         const Locked l;
@@ -833,6 +836,7 @@ void give_up_gpu() noexcept {
     }
     g->wake.signal();
 }
+#ifndef MALUM_WIFI /* the tests, see mt6893_gpu_clock.cpp */
 bool test_healthy() noexcept {
     const Locked l;
     return !g->given_up && !g->service.failed() && !g->resets_told;
@@ -854,6 +858,7 @@ void test_report(uint64_t number) noexcept {
          "fault %#x at %#llx; MMU raw %#x, GPU raw %#x\n", number, failed ? "failed" : "no failure noted", f.status, f.address, s.status, s.head,
          s.config, s.command_next, as, look.config, look.as_status, look.fault_status, look.fault_address, look.mmu_raw, look.gpu_raw);
 }
+#endif
 
 /* ---- turning pictures onto the panel ---- */
 

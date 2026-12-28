@@ -323,6 +323,16 @@ static void steps() {
                 const Fault got = change(dead, from, to);
                 CHECK(got == Fault::PmicTimeout || (got == Fault::None && n >= 8));
                 CHECK(falls_back(dead) == Fault::None && dead.khz() + 10 >= 350000 && dead.khz() <= 350000);
+                /* The buses come back: a second try either does all of it or finds that it does not know where it is. */
+                Model again;
+                at_step(again, from);
+                again.dead_after = n;
+                if (change(again, from, to) == Fault::None) continue;
+                again.dead_after = ~0u;
+                if (change(again, from, to) == Fault::None)
+                    CHECK(again.khz() + 10 >= kSteps[to].khz && again.gpu.regs[kGpuPmicVoltage] == kSteps[to].code());
+                else
+                    CHECK(falls_back(again) == Fault::None && again.khz() <= 350000);
             }
             for (unsigned n = 0; n < 40; ++n) /* one wrong answer; Model::check() watches the rest */
                 for (uint32_t value : {0u, 1u, 4u, 5u, 0x28u, 0x60u, 0x78u, 0xFFu, 0xFFFFu}) {
