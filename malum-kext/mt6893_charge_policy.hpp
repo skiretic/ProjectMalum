@@ -276,9 +276,8 @@ class Gauge {
         level_uah_ += uah - uah_;
         uah_ = uah;
         if (full) level_uah_ = kFullUah;
-        /* Nearly empty by its voltage: believe that. */
-        if (!supply && guess < 5 && level_uah_ > (guess + 5) * (kFullUah / 100))
-            level_uah_ -= kFullUah / 10000;
+        /* Nearly empty by its voltage: believe that, a fifth of a percent with every second. */
+        if (ma < 0 && guess < 5 && level_uah_ > (guess + 1) * (kFullUah / 100)) level_uah_ -= kFullUah / 500;
         level_uah_ = level_uah_ < 0 ? 0 : level_uah_ > kFullUah ? kFullUah : level_uah_;
         auto level = static_cast<uint32_t>(level_uah_ / (kFullUah / 100));
         if (level > 99u && supply && !full) level = 99u;

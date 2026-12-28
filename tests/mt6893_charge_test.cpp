@@ -542,6 +542,14 @@ static void battery() {
     });
     run();
     CHECK(g_battery.percent == 100u && g_battery.external && !g_battery.charging);
+    /* The guess at the start was wrong: empty long before the count says so. */
+    reset("malum_charge=1");
+    g_plugged = false;
+    g_reading.ma = -500;
+    started();
+    go(500u, [](uint32_t look) { g_reading.mv = look < 30u ? 3900 : 3480; });
+    run();
+    CHECK(g_battery.percent <= 5u);
     using G = chg::Gauge;
     static_assert(G::minutes(50u, -500) == 300 && G::minutes(50u, 500) == 300 && G::minutes(50u, 20) == -1);
 }
