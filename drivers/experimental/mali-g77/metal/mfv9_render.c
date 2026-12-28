@@ -118,5 +118,9 @@ uint32_t mf_job_draw_new_bos(const struct mf_job *job, const struct mf_draw *d) 
             have = job->bos[k] == all[i] || (all[i]->handle && job->bos[k]->handle == all[i]->handle);
         fresh += !have;
     }
-    return fresh + 1; /* the stacks */
+    /* the stacks; and what mf_job_end() adds: two shaders that load the old picture, and where the averages go */
+    uint32_t more = 3;
+    for (uint32_t i = 0; job->general && i < job->nrt; i++)
+        more += job->rt[i].resolve.bo != NULL;
+    return fresh + more;
 }
