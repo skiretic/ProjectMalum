@@ -44,6 +44,39 @@ int main() {
     check(add_up(many.get(), 1, out, 8) == 8, "room");
     check(busy_tenths(0, 0) == 0 && busy_tenths(3, 1) == 750 && busy_tenths(4000000000u, 0) == 1000, "ticks");
 
+    /* Where threads run. Two small and two big cores. */
+    check(kind_of(0, 95) == kKernel && kind_of(5, 47) == kFront && kind_of(5, 46) == kFront && kind_of(5, 37) == kNormal &&
+              kind_of(5, 31) == kNormal && kind_of(5, 20) == kLow && kind_of(5, 4) == kBackground,
+          "kinds");
+    Places p = {};
+    const auto look = [&](Kind a, Kind b, Kind c, Kind d) {
+        const uint8_t kinds[]{a, b, c, d};
+        p.look(kinds, 4, 2);
+    };
+    look(kFront, kIdle, kIdle, kFront);         /* a big core was free */
+    look(kFront, kNormal, kBackground, kFront); /* one did what can wait */
+    look(kFront, kBackground, kFront, kNormal); /* nothing was better */
+    look(kIdle, kFront, kUnknown, kFront);      /* the asking thread was on the big one: not counted as free */
+    look(kIdle, kIdle, kLow, kIdle);
+    check(p.rounds == 5 && p.on[kFront][0] == 4 && p.on[kFront][1] == 4 && p.missed[1][0] == 1 && p.missed[1][1] == 1 &&
+              p.missed[0][0] == 0 && p.missed[0][1] == 1 && p.on[kLow][1] == 1 && p.on[kUnknown][1] == 1,
+          "places");
+    Text where;
+    write(p, where);
+    check(!std::strcmp(where.get(),
+                       "front 160, small 50% (big idle 13%, at low work 13%); normal 40, small 50% (big idle 0%, at low work 50%); "
+                       "low 20, small 0%; background 40, small 50%; kernel 0, small 0%; 5 looks"),
+          where.get());
+    Places twice = p;
+    twice.add(p);
+    check(twice.rounds == 10 && twice.on[kFront][0] == 8 && twice.missed[0][1] == 2, "places added");
+    for (auto &row : twice.on)
+        row[0] = row[1] = 1u << 30;
+    twice.rounds = 1u << 28;
+    Text longest;
+    write(twice, longest);
+    check(std::strlen(longest.get()) < 215, "a line of the console, with its beginning");
+
     Report r = {};
     r.seconds = 90;
     r.cores = 2;

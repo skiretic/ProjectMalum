@@ -119,6 +119,76 @@ class Text {
     uint32_t used_ = 0u;
 };
 
+/* What a core was at when it was asked. The kernel is process 0. The others go by the base priority of the thread, which its
+ * quality of service decides: 46 and more is what the user looks at or hears (the program in front, WindowServer, audio), 31 to
+ * 45 is ordinary work, 5 to 30 can wait, below that is background work. */
+enum Kind : uint8_t { kUnknown, kIdle, kBackground, kLow, kNormal, kFront, kKernel, kKinds };
+
+inline constexpr Kind kind_of(int32_t pid, int32_t base_priority) noexcept {
+    if (pid == 0) return kKernel;
+    return base_priority >= 46 ? kFront : base_priority >= 31 ? kNormal : base_priority >= 5 ? kLow : kBackground;
+}
+
+/* Where threads run, while the kernel takes all cores for equal: counts of answers. */
+struct Places {
+    uint64_t rounds;
+    uint64_t on[kKinds][2];  /* on a small, on a big core */
+    uint64_t missed[2][2];   /* kNormal, kFront on a small core while a big one was idle; while one did work that can wait */
+
+    /* The answers of one round, all within some microseconds. The asking thread's own core is kUnknown, so a big core that it
+     * keeps busy is never taken for idle: 'missed' is rather too low than too high. */
+    void look(const uint8_t *kinds, uint32_t n, uint32_t first_big) noexcept {
+        bool idle = false, waits = false;
+        for (uint32_t i = first_big; i < n; ++i) {
+            idle |= kinds[i] == kIdle;
+            waits |= kinds[i] == kLow || kinds[i] == kBackground;
+        }
+        ++rounds;
+        for (uint32_t i = 0u; i < n; ++i) {
+            const uint8_t k = kinds[i];
+            if (k >= kKinds) continue;
+            ++on[k][i >= first_big];
+            if (i < first_big && (k == kNormal || k == kFront) && (idle || waits)) ++missed[k == kFront][!idle];
+        }
+    }
+    void add(const Places &p) noexcept {
+        rounds += p.rounds;
+        for (uint32_t k = 0u; k < kKinds; ++k)
+            for (uint32_t b = 0u; b < 2u; ++b)
+                on[k][b] += p.on[k][b];
+        for (uint32_t f = 0u; f < 2u; ++f)
+            for (uint32_t b = 0u; b < 2u; ++b)
+                missed[f][b] += p.missed[f][b];
+    }
+};
+
+/* "front 52% of a core, 23% of it on small ones (15% with a big one idle, 4% with one at work that can wait)" and so on. */
+inline void write(const Places &p, Text &t) noexcept {
+    constexpr struct {
+        Kind kind;
+        const char *name;
+    } kRows[]{{kFront, "front "}, {kNormal, "; normal "}, {kLow, "; low "}, {kBackground, "; background "}, {kKernel, "; kernel "}};
+    const auto share = [&](uint64_t part, uint64_t all) { t.number(all == 0u ? 0u : (part * 100u + all / 2u) / all); };
+    for (const auto &r : kRows) {
+        const uint64_t small = p.on[r.kind][0], all = small + p.on[r.kind][1];
+        t.word(r.name);
+        share(all, p.rounds);
+        t.word(", small ");
+        share(small, all);
+        t.word("%");
+        if (r.kind != kFront && r.kind != kNormal) continue;
+        const uint64_t (&missed)[2] = p.missed[r.kind == kFront];
+        t.word(" (big idle ");
+        share(missed[0], all);
+        t.word("%, at low work ");
+        share(missed[1], all);
+        t.word("%)");
+    }
+    t.word("; ");
+    t.number(p.rounds);
+    t.word(" looks");
+}
+
 struct Report {
     uint32_t seconds, cores;
     uint32_t busy[kCores];          /* tenths */

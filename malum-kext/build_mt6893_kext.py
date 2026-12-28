@@ -58,6 +58,7 @@ SOURCES = (
     ("mt6893_pmic.cpp", "-Oz"),
     ("mt6893_safety.cpp", "-Oz"),
     ("mt6893_clock.cpp", "-Oz"),
+    ("mt6893_cpu_labels.cpp", "-Oz"),
     ("mt6893_awake.cpp", "-Oz"),
     ("mt6893_charge.cpp", "-Oz"),
     ("mt6893_shutdown.cpp", "-Oz"),
@@ -252,6 +253,18 @@ RT_LIMITS = ("kpi_max_rt_quantum", "kpi_min_rt_quantum")
 RT_CHECK = struct.pack("<3I", 0x6B08013F, 0x7A4A2102, 0x7A4B9100)
 
 
+# proc_pidinfo's thread_info: sched_pri, base_pri and max_priority into pth_curpri, pth_priority and pth_maxpriority.
+# mt6893_load_log.cpp reads thread::base_pri.
+THREAD_PRIORITIES = struct.pack("<6I", 0x79C3CA88, 0xB90026C8,   # ldrsh w8, [x20, #484]; str w8, [x22, #36]
+                                0x79C3CE88, 0xB9002AC8,          # ldrsh w8, [x20, #486]; str w8, [x22, #40]
+                                0x79C3D688, 0xB9002EC8)          # ldrsh w8, [x20, #490]; str w8, [x22, #44]
+
+
+def check_thread_priorities(ref: bytes) -> None:
+    if ref.count(THREAD_PRIORITIES) != 1:
+        raise RuntimeError("struct thread is not the known one")
+
+
 def find_rt_limits(ref: bytes) -> dict[str, int]:
     at = ref.find(RT_CHECK)
     if at < 16 or ref.find(RT_CHECK, at + 4) >= 0:
@@ -305,6 +318,7 @@ def build(out: Path, kc_ref: Path | None, *, parts: tuple[str, ...] = (),
                     for i, (name, symbol) in enumerate(HOOKED_BODIES.items()))
     if kc_ref:
         ref = kc_ref.read_bytes()
+        check_thread_priorities(ref)
         unexported = find_unexported(ref) | find_rt_limits(ref) | {HALT_RESTART: find_halt_restart(ref, ref_symbols)}
         unexported["kpi_IOSurface_cache_mode_stored"] = find_cache_mode_store(ref, ref_symbols) + 4
         unexported[PANIC] = find_panic_trap(ref, ref_symbols["_panic"])

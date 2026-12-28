@@ -8,6 +8,7 @@
 
 #include "malum_platform.hpp"
 #include "mt6893_clock.hpp"
+#include "mt6893_cpu_labels.hpp"
 #include "mt6893_safety.hpp"
 #include "vma2_kpi.hpp"
 
@@ -21,6 +22,8 @@ namespace {
 constexpr uint32_t kRoom = 256u; /* processes, or threads of one */
 constexpr uint32_t kSecondsMin = 5u, kRepeatEvery = 2u, kSettleMs = 20u,
                    kClockEvery = 25u; /* rounds: about twice a second */
+constexpr uint32_t kKindRoom = 8u;
+static_assert(kKinds <= kKindRoom);
 constexpr int kCpuBasic = 1,
               kCpuLoad = 2; /* PROCESSOR_BASIC_INFO; PROCESSOR_CPU_LOAD_INFO: user, system, idle, nice */
 
@@ -37,6 +40,10 @@ struct State {
     uint32_t lines;        /* atomic: ever written */
     uint32_t filling;      /* atomic */
     uint32_t owes[kCores]; /* atomic: asked, and no answer yet */
+    uint32_t round;        /* atomic: the newest one, from 1 */
+    uint32_t found[kCores]; /* atomic: round * 8 + Kind, each core's newest answer */
+    uint32_t first_big;
+    Places places, all_places; /* this period's, only the observing thread's; all until the last report */
     uint32_t period, count;
 };
 State *g_state = nullptr;
@@ -53,6 +60,11 @@ void *idle_thread(void *processor) noexcept {
     return *reinterpret_cast<void *const *>(static_cast<const char *>(processor) + 16);
 }
 
+/* thread::base_pri; build_mt6893_kext.py checks the offset. Only of a thread that cannot end meanwhile. */
+int32_t base_priority(const void *thread) noexcept {
+    return *reinterpret_cast<const int16_t *>(static_cast<const char *>(thread) + 486);
+}
+
 /* On the asked core, in its interrupt. */
 void answer(void *arg) {
     auto *s = static_cast<State *>(arg);
@@ -61,10 +73,15 @@ void answer(void *arg) {
     const uint32_t side = __atomic_load_n(&s->filling, __ATOMIC_ACQUIRE);
     Core &core = s->cores[side][cpu];
     void *const thread = kpi_current_thread(), *const processor = kpi_cpu_to_processor(cpu);
-    if (processor && thread == idle_thread(processor))
+    Kind kind = kIdle;
+    if (processor && thread == idle_thread(processor)) {
         ++core.total;
-    else
-        core.add(kpi_proc_pid(kpi_current_proc()), kpi_thread_tid(thread));
+    } else {
+        const int32_t pid = kpi_proc_pid(kpi_current_proc());
+        core.add(pid, kpi_thread_tid(thread));
+        kind = kind_of(pid, base_priority(thread));
+    }
+    __atomic_store_n(&s->found[cpu], __atomic_load_n(&s->round, __ATOMIC_ACQUIRE) * kKindRoom + kind, __ATOMIC_RELEASE);
     __atomic_store_n(&s->owes[cpu], 0u, __ATOMIC_RELEASE);
 }
 
@@ -81,6 +98,17 @@ void ask(State &s, uint32_t core) noexcept {
     __atomic_store_n(&s.owes[core], 1u, __ATOMIC_RELEASE);
     if (kpi_cpu_xcall(static_cast<int>(core), answer, &s) != 0)
         __atomic_store_n(&s.owes[core], 0u, __ATOMIC_RELEASE);
+}
+
+/* The answers of the round before; the cores had 17 ms for them. */
+void look_at_places(State &s) noexcept {
+    uint8_t kinds[kCores];
+    for (uint32_t i = 0u; i < s.count; ++i) {
+        const uint32_t found = __atomic_load_n(&s.found[i], __ATOMIC_ACQUIRE);
+        kinds[i] = found / kKindRoom == s.round % (~0u / kKindRoom + 1u) ? static_cast<uint8_t>(found % kKindRoom) : kUnknown;
+    }
+    if (s.round != 0u) s.places.look(kinds, s.count, s.first_big);
+    (void)__atomic_add_fetch(&s.round, 1u, __ATOMIC_RELEASE);
 }
 
 void read_ticks(State &s, Report &r) noexcept {
@@ -274,6 +302,7 @@ void observe(void *arg) {
     for (uint32_t reports = 1u;; ++reports) {
         const uint64_t end = now_usec() + s.period * 1000000ull;
         for (uint32_t round = 0u; now_usec() < end; ++round) {
+            look_at_places(s);
             const int self = kpi_cpu_number(); /* a move to another core right now costs one answer */
             for (uint32_t i = 0u; i < s.count; ++i)
                 if (static_cast<int>(i) != self) ask(s, i);
@@ -286,6 +315,11 @@ void observe(void *arg) {
         kpi_IOSleep(kSettleMs); /* the last answers of the old side */
         report(s, s.cores[side]);
         report_storage(s, false);
+        Text places;
+        write(s.places, places);
+        klog("[MALUM-LOAD] %s\n", places.get());
+        s.all_places.add(s.places);
+        mem_zero(&s.places, sizeof(s.places));
         finish(s);
         if (reports % kRepeatEvery == 0u) print_kept();
     }
@@ -325,6 +359,11 @@ void print_kept() noexcept {
     const State *s = __atomic_load_n(&g_state, __ATOMIC_ACQUIRE);
     for (uint32_t i = 0u; s && i < 2u; ++i)
         klog("[H] %s\n", kLegend[i]);
+    if (s) {
+        Text places;
+        write(s->all_places, places);
+        klog("[H] %% of a core, all of the run: %s\n", places.get());
+    }
     for (uint32_t i = 0u; s && i < s->history.used && i < kHistory; ++i) {
         Text line;
         write(s->history.lines[i], line);
@@ -344,6 +383,7 @@ void start() noexcept {
     s->period = static_cast<uint32_t>(seconds) < kSecondsMin ? kSecondsMin : static_cast<uint32_t>(seconds);
     const int count = kpi_ml_get_cpu_count();
     s->count = count < 1 ? 1u : count > static_cast<int>(kCores) ? kCores : static_cast<uint32_t>(count);
+    s->first_big = mt6893_cpu_labels::first_big();
     __atomic_store_n(&g_state, s, __ATOMIC_RELEASE);
     if (!kpi_IOCreateThread(observe, s)) klog("[MALUM-LOAD] no thread\n");
 }
