@@ -224,6 +224,13 @@ static int rv_gpu_surface_desc(struct mfws_surface *s, MalumV3DTexture *t, int i
 }
 
 /* QuartzCore stage input (RV_IN_*) -> MFWS_IN_*; -1 = CPU only */
+/* Fills and continuous corners of distance fields, for tests. "gpushapes" in malum_off: the CPU draws them, after a wait for the GPU, as
+ * before 1957dab. "shapewait" in malum_on: the GPU draws them after the same wait. */
+static BOOL rv_shape_on_gpu(void) {
+    if (rv_off_word("gpushapes")) return NO;
+    if (rv_on_word("shapewait")) mfws_flush();
+    return YES;
+}
 static int rv_gpu_input(int in, int hasT) {
     int m;
     switch (in) {
@@ -259,7 +266,7 @@ static int rv_gpu_input(int in, int hasT) {
         case RV_IN_REF: return MFWS_IN_REF;
         case RV_IN_SUP: return MFWS_IN_SUP;
         case RV_IN_SCF: return MFWS_IN_SCF;
-        case RV_IN_SCD: return MFWS_IN_SCD;
+        case RV_IN_SCD: return rv_shape_on_gpu() ? MFWS_IN_SCD : -1;
         case RV_IN_DFR: m = MFWS_IN_DFR; break;
         case RV_IN_DFA: m = MFWS_IN_DFA; break;
         case RV_IN_BLK: return MFWS_IN_BLK;
@@ -424,7 +431,7 @@ static BOOL rv_gpu_try(MalumV3DTexture *dstTex, const RvRaster *R, const RvVert 
                     d.op = MFWS_OP_SDF_OUT;
                 } else if (R->texFn == RV_TF_DKF) {
                     d.op = MFWS_OP_SDF_DKF;
-                } else if (R->texFn == RV_TF_DFF) {
+                } else if (R->texFn == RV_TF_DFF && rv_shape_on_gpu()) {
                     d.op = MFWS_OP_SDF_DFF;
                 } else {
                     reason = RVG_CPUONLY_TEXFN; detail = (uint32_t)R->texFn; goto cpu;

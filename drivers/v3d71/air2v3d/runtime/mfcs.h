@@ -623,6 +623,7 @@ const char *mfrp_alone_reason_name(unsigned reason);
 void mfrp_set_async(int on);
 /* How many submitted passes may wait to be retired (3 by default, at most RP_MAX_QUEUED). */
 void mfrp_set_depth(unsigned n);
+void mfrp_set_spare(int on); /* for tests: 0, the memory of a finished pass goes back to malloc */
 /* Cross from tracked desktop passes to an engine without resource bindings. */
 void mfrp_desktop_barrier(void);
 /* airfold: the desktop compositor (mfws.h) takes a pass on its target into its own open job. The pass

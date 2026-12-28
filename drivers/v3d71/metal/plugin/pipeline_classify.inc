@@ -163,6 +163,7 @@ static inline int rv_ws_commit_queue(void) {
  * malum_off: also fewer compositor jobs (mfws.c). */
 static void rv_ws_queue_depth(void) {
     mfrp_set_depth(rv_on_word("deepqueue") ? 9 : 3);
+    mfrp_set_spare(!rv_off_word("passreuse")); /* the memory of finished passes for the next ones */
     mf_iokit_seq_cache = !rv_off_word("seqcache");
     mf_iokit_wait_room = !rv_off_word("queueroom");
 #ifdef MALUM_G77_METAL

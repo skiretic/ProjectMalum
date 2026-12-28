@@ -65,8 +65,10 @@ static void rp_unpin_locked(struct mfrp_pass *ps) { /* the pass is over, or was 
 #define RP_MAX_SPARE 10
 static struct mfrp_pass *spare_pass[RP_MAX_SPARE];
 static unsigned spare_count;
+static bool g_rp_no_spare; /* for tests */
+void mfrp_set_spare(int on) { __atomic_store_n(&g_rp_no_spare, !on, __ATOMIC_RELAXED); }
 static struct mfrp_pass *rp_pass_new_locked(void) {
-    if (!spare_count) return calloc(1, sizeof(struct mfrp_pass));
+    if (!spare_count || __atomic_load_n(&g_rp_no_spare, __ATOMIC_RELAXED)) return calloc(1, sizeof(struct mfrp_pass));
     struct mfrp_pass *ps = spare_pass[--spare_count];
     memset(ps, 0, sizeof(*ps));
     return ps;
@@ -91,7 +93,7 @@ static void rp_pass_free_locked(struct mfrp_pass *ps) {
     rp_unpin_locked(ps);
     free(ps->counters);
     free(ps->counts);
-    if (spare_count < RP_MAX_SPARE)
+    if (spare_count < RP_MAX_SPARE && !__atomic_load_n(&g_rp_no_spare, __ATOMIC_RELAXED))
         spare_pass[spare_count++] = ps;
     else
         free(ps);
