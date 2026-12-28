@@ -182,6 +182,69 @@ static int counts(id<MTLDevice> d, uint64_t *out) {
     }
     return 1;
 }
+/* Every kind of target: cleared and drawn, then loaded in a second pass, where a part is blended or, for whole numbers, replaced. */
+static const struct kind { const char *name; MTLPixelFormat f; char type; int bytes, bits; } kinds[] = { /* bits of a component; 11: packed */
+    {"R32F", MTLPixelFormatR32Float, 'f', 4, 32}, {"RG32F", MTLPixelFormatRG32Float, 'f', 8, 32}, {"RGBA32F", MTLPixelFormatRGBA32Float, 'f', 16, 32}, {"RG11B10F", MTLPixelFormatRG11B10Float, 'f', 4, 11},
+    {"R16", MTLPixelFormatR16Unorm, 'f', 2, 16}, {"RG16", MTLPixelFormatRG16Unorm, 'f', 4, 16}, {"RGBA16", MTLPixelFormatRGBA16Unorm, 'f', 8, 16}, {"RGBA16 signed", MTLPixelFormatRGBA16Snorm, 'f', 8, 16},
+    {"R8 signed", MTLPixelFormatR8Snorm, 'f', 1, 8}, {"RGBA8 signed", MTLPixelFormatRGBA8Snorm, 'f', 4, 8}, {"RGBA16F", MTLPixelFormatRGBA16Float, 'f', 8, 16},
+    {"R8I", MTLPixelFormatR8Sint, 'i', 1, 8}, {"RGBA8UI", MTLPixelFormatRGBA8Uint, 'u', 4, 8}, {"RGBA8I", MTLPixelFormatRGBA8Sint, 'i', 4, 8}, {"R16UI", MTLPixelFormatR16Uint, 'u', 2, 16}, {"RGBA16I", MTLPixelFormatRGBA16Sint, 'i', 8, 16},
+    {"RGB10A2UI", MTLPixelFormatRGB10A2Uint, 'u', 4, 10}, {"RG32UI", MTLPixelFormatRG32Uint, 'u', 8, 32}, {"RGBA32I", MTLPixelFormatRGBA32Sint, 'i', 16, 32}, {"RGBA32UI", MTLPixelFormatRGBA32Uint, 'u', 16, 32}};
+static int target(id<MTLDevice> d, const struct kind *k, uint8_t *out) {
+    NSError *e = nil;
+    const char *type = k->type == 'f' ? "float4" : k->type == 'i' ? "int4" : "uint4";
+    NSString *t = [NSString stringWithFormat:@"#include <metal_stdlib>\nusing namespace metal; struct V { float4 p [[position]]; float2 t; }; vertex V v(uint i [[vertex_id]], constant float4 &r [[buffer(0)]]) { float2 t = float2(i & 1, i >> 1); return {float4(mix(r.xy, r.zw, t), 0, 1), t}; }"
+        "fragment %s f(V in [[stage_in]]) { float4 c = float4(in.t, in.t.x * in.t.y, .25 + in.t.x * .5); return %s(%s); }", type, type, k->type == 'f' ? "c" : k->type == 'i' ? "(c - .5) * 200" : "c * 100"];
+    id<MTLLibrary> l = [d newLibraryWithSource:t options:nil error:&e];
+    MTLTextureDescriptor *td = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:k->f width:64 height:64 mipmapped:NO];
+    td.usage = MTLTextureUsageRenderTarget, td.storageMode = MTLStorageModePrivate;
+    MTLRenderPassDescriptor *r = [MTLRenderPassDescriptor renderPassDescriptor];
+    r.colorAttachments[0].texture = [d newTextureWithDescriptor:td], r.colorAttachments[0].storeAction = MTLStoreActionStore;
+    r.colorAttachments[0].clearColor = k->type == 'f' ? MTLClearColorMake(.2, .7, .4, .6) : MTLClearColorMake(3, 77, 5, 2);
+    id<MTLCommandBuffer> b = [[d newCommandQueue] commandBuffer];
+    for (int i = 0; i < 2; i++) {
+        MTLRenderPipelineDescriptor *pd = [MTLRenderPipelineDescriptor new];
+        pd.vertexFunction = [l newFunctionWithName:@"v"], pd.fragmentFunction = [l newFunctionWithName:@"f"], pd.colorAttachments[0].pixelFormat = k->f;
+        if (i && k->type == 'f') {
+            MTLRenderPipelineColorAttachmentDescriptor *c = pd.colorAttachments[0];
+            c.blendingEnabled = YES, c.sourceRGBBlendFactor = MTLBlendFactorSourceAlpha, c.destinationRGBBlendFactor = MTLBlendFactorOneMinusSourceAlpha, c.sourceAlphaBlendFactor = MTLBlendFactorOne, c.destinationAlphaBlendFactor = MTLBlendFactorOneMinusSourceAlpha;
+            c.writeMask = MTLColorWriteMaskAll & ~MTLColorWriteMaskGreen;
+        }
+        id<MTLRenderPipelineState> p = [d newRenderPipelineStateWithDescriptor:pd error:&e];
+        if (!p) return printf("%s: no pipeline: %s\n", k->name, e.description.UTF8String), 0;
+        r.colorAttachments[0].loadAction = i ? MTLLoadActionLoad : MTLLoadActionClear;
+        id<MTLRenderCommandEncoder> q = [b renderCommandEncoderWithDescriptor:r];
+        static const float where[2][4] = {{-.75, -.75, .5, .75}, {-.25, -.5, 1, 1}};
+        [q setRenderPipelineState:p], [q setVertexBytes:where[i] length:16 atIndex:0], [q drawPrimitives:MTLPrimitiveTypeTriangleStrip vertexStart:0 vertexCount:4], [q endEncoding];
+    }
+    id<MTLBuffer> o = [d newBufferWithLength:64 * 1024 options:MTLResourceStorageModeShared];
+    id<MTLBlitCommandEncoder> w = [b blitCommandEncoder];
+    [w copyFromTexture:r.colorAttachments[0].texture sourceSlice:0 sourceLevel:0 sourceOrigin:MTLOriginMake(0, 0, 0) sourceSize:MTLSizeMake(64, 64, 1) toBuffer:o destinationOffset:0 destinationBytesPerRow:1024 destinationBytesPerImage:64 * 1024];
+    [w endEncoding], [b commit], [b waitUntilCompleted];
+    if (b.status != MTLCommandBufferStatusCompleted) return printf("%s: failed: %s\n", k->name, b.error.description.UTF8String), 0;
+    return memcpy(out, o.contents, 64 * 1024), 1;
+}
+static int target_kinds(id<MTLDevice> apple, id<MTLDevice> ours) {
+    static uint8_t a[65536], b[65536];
+    int bad = 0;
+    for (unsigned i = 0; i < sizeof(kinds) / sizeof(kinds[0]); i++) {
+        const struct kind *k = &kinds[i];
+        int w = 0;
+        double most = 0;
+        const int ok = target(apple, k, a) && target(ours, k, b);
+        for (int y = 0; ok && y < 64; y++) for (int x = 0; x < 64 * k->bytes; x += k->bits == 8 ? 1 : k->bits == 16 ? 2 : 4) {
+            const uint8_t *p = a + 1024 * y + x, *q = b + 1024 * y + x;
+            double n = 0;
+            if (k->bits == 8) n = abs((int8_t)(*p - *q));
+            else if (k->bits == 16) n = abs((int16_t)(*(uint16_t *)p - *(uint16_t *)q));
+            else if (k->bits == 32 && k->type == 'f') n = fabs(*(float *)p - *(float *)q) * 1e5;
+            else if (k->bits == 32) n = llabs((long long)*(int *)p - *(int *)q);
+            else for (int c = 0, u = *(uint32_t *)p, v = *(uint32_t *)q; c < 3; c++) n = fmax(n, abs((int)((uint32_t)u >> (k->bits * c) & 1023) - (int)((uint32_t)v >> (k->bits * c) & 1023)));
+            w += n > (k->type == 'f' ? 2 : 0), most = fmax(most, n);
+        }
+        printf("target %s: %d values differ, at most %g, %s\n", k->name, w, most, ok && !w ? "PASSED" : "FAILED"), bad += !ok || w;
+    }
+    return bad;
+}
 static int scene(id<MTLDevice> d, uint32_t *out) {
     SCNScene *s = [SCNScene scene];
     s.background.contents = [NSColor colorWithSRGBRed:.1 green:.2 blue:.3 alpha:1];
@@ -246,6 +309,7 @@ int main(int argc, char **argv) {
             for (int i = 0; ok && i < 8; i++) w += llabs((long long)(n[0][i] - n[1][i])), printf("samples counted, %d: %llu, %llu\n", i, n[0][i], n[1][i]);
             printf("samples counted: %s\n", ok && !w ? "PASSED" : "FAILED"), bad += !ok || w;
         }
+        bad += target_kinds(apple, ours);
         if (scene(apple, s[0]) && scene(ours, s[1])) printf("SceneKit: %d values off by more than 4, %d by more than 32\n", differ(s[0], s[1], S * S, 4), differ(s[0], s[1], S * S, 32));
         if (argc > 2) for (int i = 0; i < 2; i++) [[NSData dataWithBytes:s[i] length:S * S * 4] writeToFile:[NSString stringWithFormat:@"%s.%d", argv[2], i] atomically:NO];
     }

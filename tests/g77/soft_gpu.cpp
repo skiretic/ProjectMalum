@@ -24,6 +24,78 @@ float to_srgb(float c) { return c <= 0.0031308f ? c * 12.92f : 1.055f * std::pow
 float unorm8(float f) { return f > 0 ? std::floor(std::min(f, 1.0f) * 255.0f + 0.5f) / 255.0f : 0.0f; }
 
 struct Pixel { u32 w[4]; };
+// A pixel or an attribute in memory; 'type' is the hardware's number
+struct Format {
+    enum { Snorm = 3, Uint, Unorm, Int };
+    u32 type, kind, n, size; // size: 3, 4, 5: bits of an integer, or of a float in the place of snorm or unorm: 7
+    explicit Format(u32 t) : type(t), kind(t / 32), n(t / 8 % 4 + 1), size(t % 8) {}
+    u32 one() const {
+        if (word() || type == 237) return 4;
+        if (kind < Snorm || kind > Int) return 0;
+        return size == 3 ? 1 : size == 4 ? 2 : size == 5 ? 4 : size != 7 ? 0 : kind == Unorm ? 4 : kind == Int ? 2 : 0;
+    }
+    bool word() const { return type == 67 || type == 71 || type == 89 || type == 91; } // all components in one: RGB10A2 (71: whole numbers), floats of 11, 11 and 10 bits, RGB9E5
+    u32 bytes() const { return word() ? 4 : one() * n; }
+    bool integer() const { return type == 71 || (!word() && size != 7 && (kind == Uint || kind == Int)); }
+    void read(const uint8_t *p, u32 out[4]) const {
+        out[0] = out[1] = out[2] = 0;
+        out[3] = integer() ? 1 : as_u32(1.0f);
+        if (type == 67) {
+            u32 v;
+            memcpy(&v, p, 4);
+            for (int i = 0; i < 4; i++) out[i] = as_u32(i < 3 ? (v >> 10 * i & 1023) / 1023.0f : (v >> 30) / 3.0f);
+            return;
+        }
+        if (word()) {
+            u32 v;
+            memcpy(&v, p, 4);
+            for (int i = 0; type == 71 && i < 4; i++) out[i] = i < 3 ? v >> 10 * i & 1023 : v >> 30;
+            if (type == 71) return;
+            for (int i = 0; i < 3; i++) {
+                const u32 c = v >> (type == 91 ? 9 : 11) * i;
+                out[i] = type == 91 ? as_u32(std::ldexp((float)(c & 511), (int)(v >> 27) - 24)) : as_u32(half_to_float((uint16_t)(i < 2 ? (c & 2047) << 4 : (c & 1023) << 5)));
+            }
+            return;
+        }
+        for (u32 i = 0; i < n; i++) {
+            u32 v = 0;
+            memcpy(&v, p + i * one(), one());
+            const u32 up = 32 - 8 * one();
+            const int32_t s = (int32_t)(v << up) >> up;
+            if (size == 7) out[i] = kind == Unorm ? v : as_u32(half_to_float((uint16_t)v));
+            else if (kind == Uint) out[i] = v;
+            else if (kind == Int) out[i] = (u32)s;
+            else if (kind == Unorm) out[i] = as_u32((float)(v / (double)(0xffffffffu >> up)));
+            else out[i] = as_u32(std::max(-1.0f, (float)(s / (double)(0x7fffffffu >> up))));
+        }
+    }
+    void write(uint8_t *p, const u32 in[4]) const {
+        u32 all = 0;
+        if (type == 89) { // no sign; towards zero
+            for (int i = 0; i < 3; i++) {
+                const float x = as_float(in[i]);
+                const u32 h = x > 0 ? float_to_half(std::min(x, 65024.0f)) : 0;
+                all |= (i < 2 ? h >> 4 : h >> 5) << 11 * i;
+            }
+        } else if (type == 71) {
+            for (int i = 0; i < 4; i++) all |= std::min(in[i], i < 3 ? 1023u : 3u) << 10 * i;
+        } else CHECK(!word(), "not written here: format %u", type);
+        if (word()) { memcpy(p, &all, 4); return; }
+        for (u32 i = 0; i < n; i++) {
+            const u32 up = 32 - 8 * one();
+            const u32 most = 0xffffffffu >> up, half = 0x7fffffffu >> up;
+            const double x = as_float(in[i]);
+            u32 v;
+            if (size == 7) v = kind == Unorm ? in[i] : float_to_half(as_float(in[i]));
+            else if (kind == Uint) v = std::min(in[i], most);
+            else if (kind == Int) v = (u32)std::clamp<int64_t>((int32_t)in[i], -(int64_t)half - 1, half);
+            else if (kind == Unorm) v = x > 0 ? (u32)std::llrint(std::min(x, 1.0) * most) : 0;
+            else v = x == x ? (u32)(int32_t)std::llrint(std::clamp(x, -1.0, 1.0) * half) : 0;
+            memcpy(p + i * one(), &v, one());
+        }
+    }
+};
+
 struct Target {
     u32 internal, writeback, swizzle, stride, clear[4];
     u64 base;
@@ -36,20 +108,28 @@ struct Target {
     u32 cpp() const { // 0: not known here
         switch (internal << 8 | writeback) {
         case 0x110: case 0x2000: return 1;
-        case 0x111: case 0x1010: return 2;
-        case 0x113: case 0x218: case 0x1111: case 0x2203: return 4;
-        case 0x1213: return 8;
+        case 0x111: case 0x1010: case 0x2101: return 2;
+        case 0x113: case 0x218: case 0x1111: case 0x1414: case 0x2203: return 4;
+        case 0x1213: case 0x2305: return 8;
+        case 0x2407: return 16;
         default: return 0;
         }
     }
     u32 tile_bytes() const { return raw() ? cpp() : internal == 16 ? 2 : internal == 18 ? 8 : 4; }
-    u32 raw_mask() const { return cpp() == 1 ? 0xff : ~0u; }
     u32 tile_format() const {
         return (u32)srgb << 20 | (internal == 1 ? G77_TILE_RGBA8 : internal == 2 ? G77_TILE_RGB10A2 : internal == 16 ? 199u << 12
-             : internal == 17 ? 207u << 12 : internal == 18 ? G77_TILE_RGBA16F : internal == 34 ? G77_RAW_R32UI : internal == 32 ? G77_RAW_R8UI : 0);
+             : internal == 17 ? 207u << 12 : internal == 18 ? G77_TILE_RGBA16F : internal == 20 ? 89u << 12 : 0);
     }
+    // bits as in memory: any format of their size will do
+    bool takes(u32 conversion) const { return raw() ? !(conversion >> 20) && Format(conversion >> 12 & 255).bytes() == cpp() : conversion == tile_format(); }
     float kept(float v, int channel) const {
         if (internal == 2) { const float most = channel < 3 ? 1023 : 3; return v > 0 ? std::floor(std::min(v, 1.0f) * most + 0.5f) / most : 0; }
+        if (internal == 20) {
+            u32 in[4] = {}, out[4];
+            uint8_t b[4];
+            in[channel % 3] = as_u32(v), Format(89).write(b, in), Format(89).read(b, out);
+            return channel < 3 ? as_float(out[channel]) : 1;
+        }
         if (internal > 2) return half_to_float(float_to_half(v));
         return srgb && channel < 3 ? to_linear(unorm8(to_srgb(std::max(v, 0.0f)))) : unorm8(v);
     }
@@ -153,51 +233,6 @@ struct Stage {
         fill_texture(e);
     }
     void fill_texture(nx_env &e);
-};
-
-// A pixel or an attribute in memory; 'type' is the hardware's number
-struct Format {
-    enum { Snorm = 3, Uint, Unorm, Int };
-    u32 type, kind, n, size; // size: 3, 4, 5: bits of an integer, or of a float in the place of snorm or unorm: 7
-    explicit Format(u32 t) : type(t), kind(t / 32), n(t / 8 % 4 + 1), size(t % 8) {}
-    u32 one() const {
-        if (word() || type == 237) return 4;
-        if (kind < Snorm || kind > Int) return 0;
-        return size == 3 ? 1 : size == 4 ? 2 : size == 5 ? 4 : size != 7 ? 0 : kind == Unorm ? 4 : kind == Int ? 2 : 0;
-    }
-    bool word() const { return type == 67 || type == 89 || type == 91; } // all components in one: RGB10A2, floats of 11, 11 and 10 bits, RGB9E5
-    u32 bytes() const { return word() ? 4 : one() * n; }
-    bool integer() const { return !word() && size != 7 && (kind == Uint || kind == Int); }
-    void read(const uint8_t *p, u32 out[4]) const {
-        out[0] = out[1] = out[2] = 0;
-        out[3] = integer() ? 1 : as_u32(1.0f);
-        if (type == 67) {
-            u32 v;
-            memcpy(&v, p, 4);
-            for (int i = 0; i < 4; i++) out[i] = as_u32(i < 3 ? (v >> 10 * i & 1023) / 1023.0f : (v >> 30) / 3.0f);
-            return;
-        }
-        if (word()) {
-            u32 v;
-            memcpy(&v, p, 4);
-            for (int i = 0; i < 3; i++) {
-                const u32 c = v >> (type == 91 ? 9 : 11) * i;
-                out[i] = type == 91 ? as_u32(std::ldexp((float)(c & 511), (int)(v >> 27) - 24)) : as_u32(half_to_float((uint16_t)(i < 2 ? (c & 2047) << 4 : (c & 1023) << 5)));
-            }
-            return;
-        }
-        for (u32 i = 0; i < n; i++) {
-            u32 v = 0;
-            memcpy(&v, p + i * one(), one());
-            const u32 up = 32 - 8 * one();
-            const int32_t s = (int32_t)(v << up) >> up;
-            if (size == 7) out[i] = kind == Unorm ? v : as_u32(half_to_float((uint16_t)v));
-            else if (kind == Uint) out[i] = v;
-            else if (kind == Int) out[i] = (u32)s;
-            else if (kind == Unorm) out[i] = as_u32((float)(v / (double)(0xffffffffu >> up)));
-            else out[i] = as_u32(std::max(-1.0f, (float)(s / (double)(0x7fffffffu >> up))));
-        }
-    }
 };
 
 struct VertexStage : Stage {
@@ -381,7 +416,7 @@ struct FragmentStage : Stage {
             const auto reads = [](u32 f) { return (f & 3) == 3 || (f >> 4 & 3) != 2 || (f >> 8 & 7) == 3 || (f >> 8 & 7) == 6; };
             CHECK(!(kills && (((reads(rgb) || reads(a)) && mode != 1) || b[1] >> 28 != 15)), "a draw that blends must not kill what is below");
             CHECK((mode == 2) == (bool)(b[0] & 1) || b[1] >> 28 != 15 || !(reads(rgb) || reads(a)), "load destination %u, mode %u, equation %08x", b[0] & 1, mode, b[1]);
-            CHECK(bits(b, 3, 0, 22) == (*targets)[i].tile_format(), "blend format %x, tile buffer %x", bits(b, 3, 0, 22), (*targets)[i].tile_format());
+            CHECK((*targets)[i].takes(bits(b, 3, 0, 22)), "blend format %x, tile buffer %x", bits(b, 3, 0, 22), (*targets)[i].tile_format());
             CHECK(bits(b, 2, 16, 4) == i && bits(b, 2, 3, 2) == 3 && bits(b, 0, 9, 1));
         }
         if (kills && p) CHECK(!nx_reads_tile(p) && !nx_discards(p), "%s reads the tile or discards, and kills what is below", nx_name(p));
@@ -435,9 +470,11 @@ struct FragmentStage : Stage {
             if (t >= s.targets->size() || smp >= s.samples) return false;
             CHECK(s.samples == 1 || s.per_sample, "%s reads the tile, and runs once for all samples", nx_name(s.p));
             const Target &x = (*s.targets)[t];
-            CHECK(conversion == x.tile_format(), "LD_TILE conversion %x, tile buffer %x", conversion, x.tile_format());
-            CHECK(integer == x.raw());
-            memcpy(out, s.pixel(t, lane, smp).w, 16);
+            CHECK(x.takes(conversion), "LD_TILE conversion %x, tile buffer %x", conversion, x.tile_format());
+            const Format f(conversion >> 12 & 255);
+            CHECK(integer == (x.raw() && f.integer()));
+            if (x.raw()) f.read((const uint8_t *)s.pixel(t, lane, smp).w, out);
+            else memcpy(out, s.pixel(t, lane, smp).w, 16);
             return true;
         };
         e.blend_descriptor = [](void *c, uint32_t t) -> uint64_t {
@@ -449,7 +486,8 @@ struct FragmentStage : Stage {
             if ((descriptor & 3) == 3) return true;
             if (t >= s.blends.size()) return false;
             Target &x = (*s.targets)[t];
-            CHECK(integer == x.raw(), "%s writes %s to target %u", nx_name(s.p), integer ? "integers" : "floats", t);
+            const Format f(bits(s.blends[t].data(), 3, 12, 8));
+            CHECK(integer == (x.raw() && f.integer()), "%s writes %s to target %u", nx_name(s.p), integer ? "integers" : "floats", t);
             const u32 eq = s.blends[t][1], mask = eq >> 28;
             s.g.worker().pixels++;
             for (unsigned smp = 0; smp < s.samples; smp++) {
@@ -457,8 +495,8 @@ struct FragmentStage : Stage {
             Pixel &p = s.pixel(t, lane, smp);
             if (mask) s.define(t, lane, smp);
             if (x.raw()) {
-                CHECK(mask == 15);
-                p.w[0] = in[0] & x.raw_mask();
+                CHECK(mask == 15 && bits(s.blends[t].data(), 2, 0, 2) == 1);
+                f.write((uint8_t *)p.w, in);
                 continue;
             }
             float src[4], dst[4];
@@ -972,10 +1010,11 @@ void SoftGpu::fragment_job(u64 job, u32 *status) {
         if (x.internal == 1) for (int k = 0; k < 4; k++) c.w[k] = as_u32((x.clear[0] >> 8 * k & 255) / 255.0f);
         else if (x.internal == 2) Format(67).read((const uint8_t *)x.clear, c.w);
         else if (x.internal >= 16 && x.internal <= 18) for (int k = 0; k < 4; k++) c.w[k] = as_u32(half_to_float((uint16_t)(x.clear[k / 2] >> 16 * (k & 1))));
-        else c.w[0] = x.clear[0] & x.raw_mask();
+        else if (x.internal == 20) Format(89).read((const uint8_t *)x.clear, c.w);
+        else memcpy(c.w, x.clear, 16);
         if (x.srgb) for (int k = 0; k < 3; k++) c.w[k] = as_u32(to_linear(as_float(c.w[k])));
         // without a clear the tile buffer starts with whatever was in it: something visible
-        if (!x.clean_store) c = x.raw() ? Pixel{{0xa5a5a5a5u & x.raw_mask()}} : Pixel{{as_u32(1), as_u32(0), as_u32(1), as_u32(1)}};
+        if (!x.clean_store) c = x.raw() ? Pixel{{0xa5a5a5a5u, 0xa5a5a5a5u, 0xa5a5a5a5u, 0xa5a5a5a5u}} : Pixel{{as_u32(1), as_u32(0), as_u32(1), as_u32(1)}};
         std::fill(x.px.begin(), x.px.end(), c);
         x.defined.assign(x.px.size(), x.clean_store);
     }
@@ -1269,7 +1308,8 @@ void SoftGpu::fragment_job(u64 job, u32 *status) {
                             u32 v = (u32)std::lrint(as_float(w[3]) * 3) << 30;
                             for (int k = 0; k < 3; k++) v |= (u32)std::lrint(as_float(w[x.swizzle >> 3 * k & 7]) * 1023) << 10 * k;
                             memcpy(o, &v, 4);
-                        } else if (x.internal <= 18)
+                        } else if (x.internal == 20) Format(89).write(o, w);
+                        else if (x.internal <= 18)
                             for (u32 k = 0; k < x.cpp() / 2; k++) { const uint16_t q = float_to_half(as_float(w[k])); memcpy(o + 2 * k, &q, 2); }
                         else memcpy(o, w, x.cpp());
                     }

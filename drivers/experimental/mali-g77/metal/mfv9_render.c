@@ -18,8 +18,7 @@ uint32_t mf_format_norm(enum mf_format f) {
     return 0;
 }
 bool mf_format_tlb_resolvable(enum mf_format f) {
-    return mfv9_format(f).ok && mfv9_format(f).tile_format && !mfv9_format(f).raw && f != MF_FORMAT_R32F &&
-           f != MF_FORMAT_RGBA32F;
+    return mfv9_format(f).ok && mfv9_format(f).tile_format && !mfv9_format(f).bits;
 }
 /* Smaller levels are read from memory by the shader (tmu_forbidden_mask). */
 bool mf_miptree_layout(struct mf_miptree *mt, uint32_t width, uint32_t height, enum mf_format fmt, uint32_t levels) {

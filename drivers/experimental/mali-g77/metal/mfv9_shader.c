@@ -88,10 +88,6 @@ struct mfv9_format mfv9_format(enum mf_format f) {
     const struct pan_blendable_format *b = GENX(pan_blendable_format_from_pipe_format)(p);
     out.ok = true;
     out.no_target = f == MF_FORMAT_RGB9E5;
-#define X(name, ...) out.no_target |= f == MF_FORMAT_##name;
-    MF_PLAIN_TARGETS(X)
-#undef X
-    if (f == MF_FORMAT_R16_UINT) out.no_target = false;
     out.srgb = util_format_is_srgb(p);
     out.astc8 = f == MF_FORMAT_ASTC_8X8 || f == MF_FORMAT_ASTC_8X8_SRGB;
     out.swizzle = G77_SWIZZLE_RGBA;
@@ -108,6 +104,7 @@ struct mfv9_format mfv9_format(enum mf_format f) {
         out.swizzle = d->swizzle[0] == PIPE_SWIZZLE_Z ? G77_SWIZZLE_BGRA : G77_SWIZZLE_RGBA;
     } else {
         static const uint8_t writeback[] = {0, 1, 3, 5, 7}; /* RAW8, 16, 32, 64, 128 */
+        out.bits = true;
         out.raw = util_format_is_pure_integer(p);
         out.internal = MALI_COLOR_BUFFER_INTERNAL_FORMAT_RAW8 + out.clump;
         out.writeback = writeback[out.clump];
@@ -115,6 +112,20 @@ struct mfv9_format mfv9_format(enum mf_format f) {
         out.tile_bytes = out.cpp;
     }
     return out;
+}
+
+void mfv9_clear_bits(enum mf_format f, const double c[4], uint32_t w[4]) {
+    const enum pipe_format p = pipe_format(f);
+    const uint32_t bytes = util_format_get_blocksize(p);
+    union pipe_color_union v;
+    uint8_t one[16] = {0};
+    for (int i = 0; i < 4; i++) {
+        if (!util_format_is_pure_integer(p)) v.f[i] = (float)c[i];
+        else if (util_format_is_pure_uint(p)) v.ui[i] = c[i] > 0 ? c[i] < 4294967295.0 ? (uint32_t)c[i] : UINT32_MAX : 0;
+        else v.i[i] = c[i] > -2147483648.0 ? c[i] < 2147483647.0 ? (int32_t)c[i] : INT32_MAX : INT32_MIN;
+    }
+    util_format_pack_rgba(p, one, &v, 1);
+    for (uint32_t i = 0; i < 16; i++) ((uint8_t *)w)[i] = one[i % bytes];
 }
 
 uint32_t mfv9_float_format(unsigned n) {
@@ -426,17 +437,10 @@ bool mf_pipeline_compile_fs_targets_cb(struct mf_device *dev, nir_shader *fs, ui
                      : num_vattrs > MF_MAX_ATTRS ? "vertex attributes"
                      : !ms                    ? NULL
                      : ms->alpha_to_one                          ? "alpha to one"
-                     : ms->soft_blend                            ? "blending of 32-bit floats"
                                                                  : NULL;
     for (uint32_t i = 0; i < nrt && !no; i++) {
-        static const enum mf_format can[] = {MF_FORMAT_BGRA8_UNORM, MF_FORMAT_RGBA8_UNORM, MF_FORMAT_BGRA8_SRGB,
-                                             MF_FORMAT_RGBA8_SRGB,  MF_FORMAT_R32_UINT,    MF_FORMAT_RGBA16F,
-                                             MF_FORMAT_R8_UINT,     MF_FORMAT_R8_UNORM,    MF_FORMAT_RG8_UNORM,
-                                             MF_FORMAT_R16F,        MF_FORMAT_RG16F,       MF_FORMAT_RGB10A2_UNORM,
-                                             MF_FORMAT_BGR10A2_UNORM};
-        no = "a target's format";
-        for (uint32_t k = 0; k < ARRAY_SIZE(can); k++)
-            if (formats[i] == can[k]) no = NULL;
+        const struct mfv9_format f = mfv9_format(formats[i]);
+        if (!f.ok || f.no_target || f.astc8) no = "a target's format";
     }
     struct mfv9_program *g = no ? NULL : calloc(1, sizeof(*g));
     if (!g) {
@@ -523,9 +527,9 @@ const struct mf_shader *mfv9_preload_shader(struct mf_device *dev, uint32_t targ
             const bool integer = raw >> i & 1;
             nir_tex_instr *t = old_pixel(&b, i, integer, samples4);
             nir_variable *o = nir_variable_create(b.shader, nir_var_shader_out,
-                                                  integer ? glsl_uint_type() : glsl_vec4_type(), "o");
+                                                  integer ? glsl_uvec4_type() : glsl_vec4_type(), "o");
             o->data.location = FRAG_RESULT_DATA0 + i;
-            nir_store_var(&b, o, integer ? nir_channel(&b, &t->def, 0) : &t->def, integer ? 1 : 0xf);
+            nir_store_var(&b, o, &t->def, 0xf);
         }
         if (!build(dev, b.shader, NULL, &(struct a2m_options){.preload = true, .raw_targets = raw, .samples4 = samples4}, sh,
                    stderr))
@@ -604,8 +608,9 @@ const struct mf_shader *mfv9_blend_variant(struct mf_device *dev, const struct m
         for (uint32_t i = 0; i < MF_MAX_RTS; i++) {
             const struct mfv9_blend *b = &all[i];
             if (!key[i]) continue;
-            o.rt[i].format = mfv9_format(g->formats[i]).internal >= G77_INTERNAL_R16F
-                                 ? PIPE_FORMAT_R16G16B16A16_FLOAT
+            const struct mfv9_format f = mfv9_format(g->formats[i]);
+            o.rt[i].format = f.bits                            ? pipe_format(g->formats[i])
+                             : f.internal >= G77_INTERNAL_R16F ? PIPE_FORMAT_R16G16B16A16_FLOAT
                                  : PIPE_FORMAT_R8G8B8A8_UNORM; /* what is clamped */
             o.rt[i].colormask = b->mask;
             o.rt[i].rgb = (nir_lower_blend_channel){function(b->func[0]), factor(b->src[0]), factor(b->dst[0])};

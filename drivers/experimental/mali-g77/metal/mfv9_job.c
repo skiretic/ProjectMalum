@@ -572,7 +572,7 @@ bool mf_job_draw(struct mf_job *job, const struct mf_draw *d) {
                                     .enable = d->rt[i].blend && !f.raw};
         if (f.raw && d->rt && b.mask) b.mask = 15; /* its bits are the shader's business */
         const bool is_float = f.internal == G77_INTERNAL_RGBA16F;
-        if (!mfv9_blend_equation(&b, is_float, &eq[i].equation, &eq[i].reads, &eq[i].opaque)) {
+        if ((f.bits && !f.raw && b.mask && (b.enable || b.mask != 15)) || !mfv9_blend_equation(&b, is_float, &eq[i].equation, &eq[i].reads, &eq[i].opaque)) {
             in_shader[i] = b;
             if (b.mask && i < mfv9_program(&p->fs)->targets) blends |= 1u << i;
             eq[i].equation = G77_BLEND_REPLACE;
@@ -774,7 +774,8 @@ static uint32_t half(double f) {
     return v.u;
 }
 /* the clear value as the tile buffer holds it */
-static void clear_words(const struct mfv9_format *f, const double c[4], uint32_t w[4]) {
+static void clear_words(enum mf_format format, const struct mfv9_format *f, const double c[4], uint32_t w[4]) {
+    if (f->bits || f->internal == G77_INTERNAL_RG11B10F) return mfv9_clear_bits(format, c, w);
     if (f->internal == G77_INTERNAL_RGBA16F) {
         w[0] = half(c[0]) | half(c[1]) << 16;
         w[1] = half(c[2]) | half(c[3]) << 16;
@@ -783,9 +784,7 @@ static void clear_words(const struct mfv9_format *f, const double c[4], uint32_t
         return;
     }
     uint32_t v = 0;
-    if (f->raw) {
-        v = (uint32_t)c[0];
-    } else if (f->internal == G77_INTERNAL_R16F || f->internal == G77_INTERNAL_RG16F) {
+    if (f->internal == G77_INTERNAL_R16F || f->internal == G77_INTERNAL_RG16F) {
         v = half(c[0]) | (f->internal == G77_INTERNAL_RG16F ? half(c[1]) << 16 : 0);
     } else {
         const bool ten = f->internal == G77_INTERNAL_RGB10A2;
@@ -812,10 +811,14 @@ static void loaded_picture(const struct mf_job *job, const struct mf_surface *c,
 }
 /* the draw that puts the old contents into a tile; 0: failed */
 static bool preload(struct mf_job *job, uint32_t targets, const struct mfv9_format *f, uint32_t loaded, uint32_t *draw) {
+    /* What the tile buffer holds as bits goes there as such: whole numbers of that size. */
+    static const enum mf_format same[] = {MF_FORMAT_R8_UINT, MF_FORMAT_R16_UINT, MF_FORMAT_R32_UINT, MF_FORMAT_RG32_UINT, MF_FORMAT_RGBA32_UINT};
+    struct mfv9_format as[MF_MAX_RTS];
     uint32_t raw = 0, from[MF_MAX_RTS]; /* the shader reads as many pictures as there are targets: in a gap one that is there */
     for (uint32_t i = 0; i < targets; i++) {
         from[i] = mfv9_target(job, i)->bo ? i : (uint32_t)__builtin_ctz(loaded);
-        raw |= (uint32_t)f[from[i]].raw << i;
+        as[i] = f[from[i]].bits ? mfv9_format(same[f[from[i]].clump]) : f[from[i]];
+        raw |= (uint32_t)as[i].bits << i;
     }
     const struct mf_shader *sh = mfv9_preload_shader(job->dev, targets, raw, job->msaa);
     if (!sh) return false;
@@ -826,9 +829,9 @@ static bool preload(struct mf_job *job, uint32_t targets, const struct mfv9_form
     uint32_t *b = take(&job->rcl, targets * 16, 16, &blend);
     for (uint32_t i = 0; i < targets; i++) {
         const struct mf_surface *c = mfv9_target(job, from[i]);
-        loaded_picture(job, c, c->height, c->width, c->height, &f[from[i]], p + 32 * i, planes + 128 * i, t + 8 * i);
+        loaded_picture(job, c, c->height, c->width, c->height, &as[i], p + 32 * i, planes + 128 * i, t + 8 * i);
         if (loaded >> i & 1)
-            g77_blend(b + 4 * i, i, G77_BLEND_REPLACE, 0, 1, f[i].tile_format, f[i].srgb);
+            g77_blend(b + 4 * i, i, G77_BLEND_REPLACE, 0, 1, as[i].tile_format, as[i].srgb);
         else
             g77_blend_off(b + 4 * i);
     }
@@ -957,7 +960,7 @@ bool mf_job_end(struct mf_job *job, struct mf_submit_cl *submit) {
         double c[4];
         for (int k = 0; k < 4; k++)
             c[k] = rt ? load == MF_LOAD_CLEAR ? rt->clear[k] : 0 : job->clear_color[k];
-        clear_words(&f[i], c, t[i].clear_color);
+        clear_words(to->format, &f[i], c, t[i].clear_color);
     }
     if (!targets) { /* the hardware wants one */
         const struct mfv9_format any = mfv9_format(MF_FORMAT_RGBA8_UNORM);

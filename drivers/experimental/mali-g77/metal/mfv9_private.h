@@ -40,10 +40,14 @@ enum {
 struct mf_bo *mfv9_stack(struct mf_device *dev, uint32_t bytes, uint32_t *storage);
 bool mfv9_grown(struct mf_device *dev, struct mf_bo **bo, uint32_t bytes, const char *name, bool map);
 
+/* a color as the tile buffer's clear value, for the formats that are kept as in memory */
+void mfv9_clear_bits(enum mf_format f, const double c[4], uint32_t w[4]);
+
 struct mfv9_format {
     bool ok, raw; /* raw: the shader reads and writes integers, no blending */
     bool srgb;
-    bool no_target; /* not drawn into yet: textures only */
+    bool no_target; /* textures only */
+    bool bits; /* the tile buffer holds the bits of memory: the hardware cannot blend them, nor average samples */
     bool astc8; /* textures only: 16 bytes for 8x8 pixels */
     uint32_t internal, writeback, swizzle, tile_bytes;
     uint32_t tile_format; /* conversion for blending and LD_TILE */
@@ -65,7 +69,7 @@ static inline const struct mf_surface *mfv9_target(const struct mf_job *job, uin
     return job->general ? &job->rt[i].surf : i ? &job->color1 : &job->color;
 }
 
-/* the program that loads a tile's old contents, for this mix of targets (raw: mask) */
+/* the program that loads a tile's old contents, for this mix of targets (raw: mask, those kept as bits) */
 const struct mf_shader *mfv9_preload_shader(struct mf_device *dev, uint32_t targets, uint32_t raw, bool samples4);
 const struct mf_shader *mfv9_preload_depth_shader(struct mf_device *dev, bool depth, bool stencil, bool samples4, bool depth16);
 /* 'eq': per target rgb func | src << 4 | dst << 12, alpha the same << 32, mask << 60; blending the hardware

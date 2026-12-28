@@ -289,7 +289,7 @@ static bool page(int n, uint8_t *to) {
         for (int i = 0; i < 2; i++) G(glGetQueryObjectuiv)(q[i], GL_QUERY_RESULT, seen + i);
         if (seen[0] != 1 || seen[1]) return printf("%s: %u %u\n", webgl[n], seen[0], seen[1]), false;
     } else if (n == 22) {
-        p = program(FULL, FS "uniform sampler2D s; void main() { o = t.y < .5 ? texture(s, vec2(t.x, t.y * 9.)) : textureLod(s, t, t.x * 6.9 + .031); }");
+        p = program(FULL, FS "uniform sampler2D s; void main() { o = t.y < .5 ? texture(s, vec2(t.x, t.y * 9.)) : textureLod(s, t, floor(t.x * 7.) + .2); }");
         texture(GL_TEXTURE_2D, GL_RGBA8, 64, 64, 0, GL_RGBA, GL_UNSIGNED_BYTE, noise, GL_LINEAR), G(glGenerateMipmap)(GL_TEXTURE_2D);
         G(glTexParameteri)(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST_MIPMAP_NEAREST), G(glTexParameteri)(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST), G(glTexParameteri)(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_REPEAT);
         G(glUseProgram)(p), use(p, "s", 0), G(glDrawArrays)(GL_TRIANGLE_STRIP, 0, 4);

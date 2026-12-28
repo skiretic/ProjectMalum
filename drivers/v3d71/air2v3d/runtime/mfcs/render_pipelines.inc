@@ -1022,7 +1022,9 @@ struct mfrp_pipeline *mfrp_pipeline_create(const struct mfrp_pipeline_desc *d, c
             p->color[i].dst_a = rp_opaque_factor(p->color[i].dst_a);
             if (p->color[i].src_a != 10) p->color[i].src_a = rp_opaque_factor(p->color[i].src_a);
         }
+#ifndef MALUM_G77_METAL /* there each draw's blending decides that (mfv9_job.c) */
         p->ms.soft_blend |= !mf_format_tlb_resolvable(p->rt_fmt[i]);
+#endif
     }
     for (unsigned i = 0; p->ms.soft_blend && i < p->nrt; i++) {
         struct mfrp_color_desc *t = &p->color[i];
