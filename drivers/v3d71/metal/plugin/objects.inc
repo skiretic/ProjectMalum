@@ -383,6 +383,11 @@ static inline void rv_tex_sync_for_cpu(MalumV3DTexture *t) {
         r->_gpuNeedsCpuSync = 0;
     }
 }
+/* No other object, process or pointer reaches the pixels. */
+static inline int rv_tex_own_memory(MalumV3DTexture *t) {
+    MalumV3DTexture *r = rv_tex_root(t);
+    return r && r->_boHandle && r->_ownedBoMap && !r->_parentBuf && !r->_iosurface;
+}
 static inline int rv_tex_is_gpu_clean(MalumV3DTexture *t) {
     if (!gIsWindowServer || !t) return 0;
     MalumV3DTexture *r = rv_tex_root(t);

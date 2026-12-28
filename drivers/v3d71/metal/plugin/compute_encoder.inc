@@ -377,6 +377,14 @@ MALUM_COMMAND_ERRORS("compute command encoder")
     }
     /* Non-queued v1 MALUM_SUBMIT_CSD overtakes the v2 FIFO queue; drain pending async TFU2 first. */
     if (!b->queue_behind) rv_cb_wait_tfu(_cb);
+#ifdef MALUM_G77_METAL
+    /* appkernels: an application's kernel that writes only textures with memory of their own is queued like its passes.
+     * The CPU's cached lines of those are dropped when the CPU looks (_gpuNeedsCpuSync). "appkernels" in malum_off:
+     * each is waited for. */
+    BOOL appQueue = !gIsWindowServer && _cb && _pso->_mfcs && rv_async_passes() && !rv_off("appkernels");
+    if (appQueue) mfrp_set_async(1);
+    const uint32_t written = appQueue ? mfcs_pipeline_tex_write_mask((struct mfcs_pipeline *)_pso->_mfcs) : 0;
+#endif
     for (int i = 0; i < 31; ++i) {
         if (_csBytesLen[i]) {
             b->buffers[i].bytes = _csBytes[i];
@@ -444,7 +452,16 @@ MALUM_COMMAND_ERRORS("compute command encoder")
             mt->owned_bo = rv_owned_texture(t);
             mt->gpu_clean = (uint8_t)rv_tex_is_gpu_clean(t);
             mt->no_post_sync = gIsWindowServer ? 1 : 0;
+#ifdef MALUM_G77_METAL
+            if (appQueue && rv_tex_own_memory(t)) {
+                mt->gpu_clean = rv_tex_root(t)->_cpuDirty == 0;
+                mt->no_post_sync = 1;
+            }
+#endif
         }
+#ifdef MALUM_G77_METAL
+        if (written & (1u << i) && !mt->no_post_sync) appQueue = NO;
+#endif
         if (t->_rvLevels > 1 && !(texMir & (1u << i))) {
             mt->levels = (uint32_t)t->_rvLevels;
             mt->level_offset[0] = mt->offset;
@@ -466,6 +483,12 @@ MALUM_COMMAND_ERRORS("compute command encoder")
         }
         rv_bind_plane(mt, rv_tex_root(t)->_pixelFormat);
     }
+#ifdef MALUM_G77_METAL
+    if (appQueue && !texMir) {
+        b->queue_behind = 1;
+        b->ticket = &_cb->_renderTicket;
+    }
+#endif
     b->imageblock_width = (uint32_t)_ibWidth;
     b->imageblock_height = (uint32_t)_ibHeight;
     for (int i = 0; i < MFCS_MAX_TG_BUFFERS; ++i)
@@ -509,7 +532,7 @@ MALUM_COMMAND_ERRORS("compute command encoder")
                         rv_cs_tex_writeback(t);
                         rv_tex_mark_cpu_wrote(t);
                     } else {
-                        rv_tex_mark_gpu_wrote(t, gIsWindowServer ? 1 : 0);
+                        rv_tex_mark_gpu_wrote(t, b->textures[i].no_post_sync);
                     }
                     if (gIsWindowServer && t->_contents) rv_cs_mark(t->_contents, 0);
                     if (gIsWindowServer && t->_viewOf && t->_viewOf->_contents)
