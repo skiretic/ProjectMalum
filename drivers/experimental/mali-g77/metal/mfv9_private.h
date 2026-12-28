@@ -43,6 +43,7 @@ bool mfv9_grown(struct mf_device *dev, struct mf_bo **bo, uint32_t bytes, const 
 struct mfv9_format {
     bool ok, raw; /* raw: the shader reads and writes integers, no blending */
     bool srgb;
+    bool no_target; /* not drawn into yet: textures only */
     bool astc8; /* textures only: 16 bytes for 8x8 pixels */
     uint32_t internal, writeback, swizzle, tile_bytes;
     uint32_t tile_format; /* conversion for blending and LD_TILE */
@@ -74,8 +75,8 @@ struct mfv9_blend {
     uint8_t mask;
     bool enable;
 };
-const struct mf_shader *mfv9_blend_variant(struct mf_device *dev, const struct mf_shader *fs, uint32_t target,
-                                           const struct mfv9_blend *b);
+const struct mf_shader *mfv9_blend_variant(struct mf_device *dev, const struct mf_shader *fs, uint32_t which,
+                                           const struct mfv9_blend *all);
 /* the equation word, false: not in hardware */
 bool mfv9_blend_equation(const struct mfv9_blend *b, bool is_float, uint32_t *equation, bool *reads,
                          bool *opaque);

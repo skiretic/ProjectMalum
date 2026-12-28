@@ -296,6 +296,35 @@ static unsigned rp_vertex_format(uint8_t f, uint8_t *type) {
     case 35:
         *type = MF_ATTR_INT;
         return 4;
+#ifdef MALUM_G77_METAL
+    case 45:
+        *type = MF_ATTR_UBYTE;
+        return 1;
+    case 46:
+        *type = MF_ATTR_BYTE;
+        return 1;
+    case 49:
+        *type = MF_ATTR_USHORT;
+        return 1;
+    case 50:
+        *type = MF_ATTR_SHORT;
+        return 1;
+    case 40:
+        *type = MF_ATTR_RGB10A2_SNORM;
+        return 4;
+    case 41:
+        *type = MF_ATTR_RGB10A2_UNORM;
+        return 4;
+    case 42:
+        *type = MF_ATTR_BGRA8_UNORM;
+        return 4;
+    case 54:
+        *type = MF_ATTR_RG11B10F;
+        return 3;
+    case 55:
+        *type = MF_ATTR_RGB9E5F;
+        return 3;
+#endif
     default:
         return 0;
     }

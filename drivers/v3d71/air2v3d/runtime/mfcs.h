@@ -220,7 +220,11 @@ int mfcs_dispatch(struct mfcs_pipeline *p, struct mfcs_bindings *bind, const uin
  * ------------------------------------------------------------------------ */
 /* Ported from Pectin (github.com/Cosmo/pectin, 7423058c) by Cosmo; MIT license. */
 #define MFRP_MAX_RTS 8
+#ifdef MALUM_G77_METAL
+#define MFRP_MAX_ATTRS 31
+#else
 #define MFRP_MAX_ATTRS 16
+#endif
 
 struct mfrp_color_desc {
     uint32_t pixel_format;                                /* MTLPixelFormat, 0 = no attachment */

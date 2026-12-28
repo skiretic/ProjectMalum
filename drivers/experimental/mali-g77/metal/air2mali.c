@@ -208,6 +208,9 @@ static bool lower_sysvals(nir_builder *b, nir_intrinsic_instr *in, void *data) {
     case nir_intrinsic_load_rt_conversion_pan:
         at = A2M_SYS_RT_CONVERSION + nir_intrinsic_base(in);
         break;
+    case nir_intrinsic_load_blend_const_color_rgba:
+        at = A2M_SYS_BLEND_CONSTANT;
+        break;
     case nir_intrinsic_load_num_workgroups:
         at = A2M_SYS_GROUPS;
         break;

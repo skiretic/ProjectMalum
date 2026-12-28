@@ -106,6 +106,43 @@ static int six(id<MTLDevice> d, unsigned there, int wide, int samples, uint32_t 
     for (int y = 0; y < H6 * 6; y++) memcpy(out + y * W6, (char *)o.contents + 3072 * y, W6 * 4);
     return 1;
 }
+/* 30 attributes from 30 buffers: one per vertex, the others per instance in steps of 1 to 4, or constant; instances from 5 on */
+static int attributes(id<MTLDevice> d, uint32_t *out) {
+    NSError *e = nil;
+    NSMutableString *t = [NSMutableString stringWithString:@"#include <metal_stdlib>\nusing namespace metal; struct V { float4 p [[position]]; float4 c; }; struct A { float2 p [[attribute(0)]];"], *sum = [NSMutableString string];
+    for (int i = 1; i < 30; i++) [t appendFormat:@"float a%d [[attribute(%d)]];", i, i], [sum appendFormat:@"c = fract(c * 1.1 + float4(a.a%d, a.a%d * .5, a.a%d * .3, 0));", i, i, i];
+    [t appendFormat:@"}; vertex V v(A a [[stage_in]], uint i [[instance_id]]) { float4 c = 0; %@ i -= 5; return {float4(a.p * .1 + float2(i %% 8, i / 8) * .25 - .875, 0, 1), c}; } fragment float4 f(V in [[stage_in]]) { return float4(in.c.xyz, 1); }", sum];
+    id<MTLLibrary> l = [d newLibraryWithSource:t options:nil error:&e];
+    MTLRenderPipelineDescriptor *pd = [MTLRenderPipelineDescriptor new];
+    pd.vertexFunction = [l newFunctionWithName:@"v"], pd.fragmentFunction = [l newFunctionWithName:@"f"], pd.colorAttachments[0].pixelFormat = MTLPixelFormatBGRA8Unorm;
+    MTLVertexDescriptor *vd = [MTLVertexDescriptor vertexDescriptor];
+    for (int i = 0; i < 30; i++) {
+        vd.attributes[i].format = i ? MTLVertexFormatFloat : MTLVertexFormatFloat2, vd.attributes[i].bufferIndex = i, vd.layouts[i].stride = 8;
+        vd.layouts[i].stepFunction = !i ? MTLVertexStepFunctionPerVertex : i % 5 ? MTLVertexStepFunctionPerInstance : MTLVertexStepFunctionConstant, vd.layouts[i].stepRate = i ? i % 5 : 1;
+    }
+    pd.vertexDescriptor = vd;
+    id<MTLRenderPipelineState> p = [d newRenderPipelineStateWithDescriptor:pd error:&e];
+    if (!p) return printf("no pipeline: %s\n", e.description.UTF8String), 0;
+    MTLTextureDescriptor *td = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatBGRA8Unorm width:256 height:256 mipmapped:NO];
+    td.usage = MTLTextureUsageRenderTarget, td.storageMode = MTLStorageModePrivate;
+    MTLRenderPassDescriptor *r = [MTLRenderPassDescriptor renderPassDescriptor];
+    r.colorAttachments[0].texture = [d newTextureWithDescriptor:td], r.colorAttachments[0].loadAction = MTLLoadActionClear, r.colorAttachments[0].storeAction = MTLStoreActionStore;
+    id<MTLCommandBuffer> b = [[d newCommandQueue] commandBuffer];
+    id<MTLRenderCommandEncoder> q = [b renderCommandEncoderWithDescriptor:r];
+    [q setRenderPipelineState:p];
+    for (int i = 0; i < 30; i++) {
+        float v[160] = {-1, -1, 1, -1, 0, 1};
+        for (int k = 0; i && k < 160; k++) v[k] = (k * 7 + i * 3) % 17 / 17.f;
+        [q setVertexBuffer:[d newBufferWithBytes:v length:640 options:MTLResourceStorageModeShared] offset:0 atIndex:i];
+    }
+    [q drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3 instanceCount:64 baseInstance:5], [q endEncoding];
+    id<MTLBuffer> o = [d newBufferWithLength:256 * 1024 options:MTLResourceStorageModeShared];
+    id<MTLBlitCommandEncoder> w = [b blitCommandEncoder];
+    [w copyFromTexture:r.colorAttachments[0].texture sourceSlice:0 sourceLevel:0 sourceOrigin:MTLOriginMake(0, 0, 0) sourceSize:MTLSizeMake(256, 256, 1) toBuffer:o destinationOffset:0 destinationBytesPerRow:1024 destinationBytesPerImage:256 * 1024];
+    [w endEncoding], [b commit], [b waitUntilCompleted];
+    if (b.status != MTLCommandBufferStatusCompleted) return printf("failed: %s\n", b.error.description.UTF8String), 0;
+    return memcpy(out, o.contents, 256 * 1024), 1;
+}
 static int scene(id<MTLDevice> d, uint32_t *out) {
     SCNScene *s = [SCNScene scene];
     s.background.contents = [NSColor colorWithSRGBRed:.1 green:.2 blue:.3 alpha:1];
@@ -158,6 +195,10 @@ int main(int argc, char **argv) {
             memset(x, 0, sizeof(x));
             const int ok = six(apple, sets[k].there, sets[k].wide, sets[k].samples, x[0]) && six(ours, sets[k].there, sets[k].wide, sets[k].samples, x[1]), w = differ(x[0], x[1], W6 * H6 * 6, sets[k].samples > 1 ? 40 : 3);
             printf("728x400, six attachments, %s: %d values differ, %s\n", sets[k].name, w, ok && w < 400 ? "PASSED" : "FAILED"), bad += !ok || w >= 400;
+        }
+        {
+            const int ok = attributes(apple, x[0]) && attributes(ours, x[1]), w = differ(x[0], x[1], 65536, 3);
+            printf("30 attributes from 30 buffers, instances from 5 on: %d values differ, %s\n", w, ok && w < 100 ? "PASSED" : "FAILED"), bad += !ok || w >= 100;
         }
         if (scene(apple, s[0]) && scene(ours, s[1])) printf("SceneKit: %d values off by more than 4, %d by more than 32\n", differ(s[0], s[1], S * S, 4), differ(s[0], s[1], S * S, 32));
         if (argc > 2) for (int i = 0; i < 2; i++) [[NSData dataWithBytes:s[i] length:S * S * 4] writeToFile:[NSString stringWithFormat:@"%s.%d", argv[2], i] atomically:NO];

@@ -161,12 +161,13 @@ struct Format {
     u32 type, kind, n, size; // size: 3, 4, 5: bits of an integer, or of a float in the place of snorm or unorm: 7
     explicit Format(u32 t) : type(t), kind(t / 32), n(t / 8 % 4 + 1), size(t % 8) {}
     u32 one() const {
-        if (type == 67 || type == 237) return 4;
+        if (word() || type == 237) return 4;
         if (kind < Snorm || kind > Int) return 0;
         return size == 3 ? 1 : size == 4 ? 2 : size == 5 ? 4 : size != 7 ? 0 : kind == Unorm ? 4 : kind == Int ? 2 : 0;
     }
-    u32 bytes() const { return type == 67 ? 4 : one() * n; }
-    bool integer() const { return type != 67 && size != 7 && (kind == Uint || kind == Int); }
+    bool word() const { return type == 67 || type == 89 || type == 91; } // all components in one: RGB10A2, floats of 11, 11 and 10 bits, RGB9E5
+    u32 bytes() const { return word() ? 4 : one() * n; }
+    bool integer() const { return !word() && size != 7 && (kind == Uint || kind == Int); }
     void read(const uint8_t *p, u32 out[4]) const {
         out[0] = out[1] = out[2] = 0;
         out[3] = integer() ? 1 : as_u32(1.0f);
@@ -174,6 +175,15 @@ struct Format {
             u32 v;
             memcpy(&v, p, 4);
             for (int i = 0; i < 4; i++) out[i] = as_u32(i < 3 ? (v >> 10 * i & 1023) / 1023.0f : (v >> 30) / 3.0f);
+            return;
+        }
+        if (word()) {
+            u32 v;
+            memcpy(&v, p, 4);
+            for (int i = 0; i < 3; i++) {
+                const u32 c = v >> (type == 91 ? 9 : 11) * i;
+                out[i] = type == 91 ? as_u32(std::ldexp((float)(c & 511), (int)(v >> 27) - 24)) : as_u32(half_to_float((uint16_t)(i < 2 ? (c & 2047) << 4 : (c & 1023) << 5)));
+            }
             return;
         }
         for (u32 i = 0; i < n; i++) {
@@ -201,7 +211,7 @@ struct VertexStage : Stage {
             auto *to = ((VertexStage *)c)->sizes;
             if (to && vertex < to->size()) (*to)[vertex] = half_to_float(half);
         };
-        e.attribute = [](void *c, uint32_t handle, uint32_t vertex, uint32_t instance, uint32_t out[4]) {
+        e.attribute = [](void *c, uint32_t handle, uint32_t vertex, uint32_t instance, uint32_t out[4]) -> int {
             VertexStage &s = *(VertexStage *)c;
             u32 a[8], b[8];
             // what is wrong, with the words found: whether something else was written there
@@ -220,12 +230,17 @@ struct VertexStage : Stage {
             const unsigned n = Format(type).bytes();
             if (!n) return wrong("unknown format", a);
             const u32 frequency = bits(a, 1, 6, 2);
-            CHECK(frequency < 2 && !bits(a, 1, 24, 6) && !(frequency && bits(a, 0, 8, 1)), "attribute %08x %08x", a[0], a[1]);
+            const u32 kind = bits(a, 0, 4, 4), shift = bits(a, 1, 24, 5), more = bits(a, 1, 29, 1);
+            CHECK(frequency < 2 && !(frequency && bits(a, 0, 8, 1)) && kind >= 1 && kind <= (frequency ? 3 : 1) && (kind > 1 || !(shift | more | a[5])) &&
+                  (kind != 2 || !(more | a[5])), "attribute %08x %08x", a[0], a[1]);
+            if (kind == 2) instance >>= shift;
+            if (kind == 3) instance = (u32)((unsigned __int128)((u64)instance + more) * (a[5] | (u64)1 << 31) >> (32 + shift));
             const u64 at = (u64)a[4] * (frequency ? instance : vertex + (bits(a, 0, 8, 1) ? s.attribute_offset : 0)) + a[2];
             uint8_t data[16] = {};
             if (at + n <= b[1]) s.g.get(addr(b, 2) + at, data, n);
             Format(type).read(data, out);
-            return true;
+            if ((bits(a, 0, 10, 22) & 0xfff) == 4) std::swap(out[0], out[2]);
+            return !Format(type).integer() ? 1 : Format(type).kind == Format::Int ? 3 : 2;
         };
         e.vertex_out = [](void *c, bool varying, uint32_t vertex, uint32_t offset, const void *from, uint32_t n) {
             VertexStage &s = *(VertexStage *)c;

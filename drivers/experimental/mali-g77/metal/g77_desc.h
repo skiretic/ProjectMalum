@@ -346,9 +346,24 @@ static inline void g77_attribute(g77_u32 *w, unsigned format, unsigned offset, u
     g77_bits(w, 3, 0, 32, index);
     g77_bits(w, 4, 0, 32, stride);
 }
-static inline void g77_attribute_per_instance(g77_u32 *w) {
+/* a step after 'divisor' instances, at least one */
+static inline void g77_attribute_per_instance(g77_u32 *w, unsigned divisor) {
     w[0] &= ~(1u << 8);
     g77_bits(w, 1, 6, 2, 1);
+    if (divisor < 2) return;
+    w[0] &= ~0xf0u;
+    unsigned r = 0;
+    while (divisor >> (r + 1)) r++;
+    g77_bits(w, 1, 24, 5, r);
+    if (!(divisor & (divisor - 1))) {
+        g77_bits(w, 0, 4, 4, 2); /* a shift */
+        return;
+    }
+    /* a multiplication with 2^(32 + r) / divisor, rounded; its highest bit is not written. Rounded down: one instance is added before */
+    const g77_u64 half = ((g77_u64)1 << (32 + r)) + divisor / 2;
+    g77_bits(w, 0, 4, 4, 3);
+    g77_bits(w, 1, 29, 1, half % divisor > divisor / 2);
+    g77_bits(w, 5, 0, 32, (g77_u32)(half / divisor - ((g77_u64)1 << 31)));
 }
 /* pixel formats: index << 12 | component order */
 #define G77_FORMAT_RGBA8 (187u << 12)

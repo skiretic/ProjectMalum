@@ -3,6 +3,7 @@
 #define PAN_ARCH 9
 #include "genxml/gen_macros.h"
 #include "genxml/decode.h"
+#include "pan_encoder.h"
 #include "g77_desc.h"
 #include <stdio.h>
 #include <stdlib.h>
@@ -95,7 +96,17 @@ static void fields(void) {
       g77_attribute(a, 175 << 12, 12, 32, 2, 5); same("attribute", a, ref, 32); }
     { NEW(a, 8); pan_cast_and_pack(ref, ATTRIBUTE, c) { c.attribute_type = MALI_ATTRIBUTE_TYPE_1D; c.format = MALI_RGBA32F << 12;
         c.frequency = MALI_ATTRIBUTE_FREQUENCY_INSTANCE; c.offset = 16; c.buffer_index = 6; c.stride = 48; }
-      g77_attribute(a, 191 << 12, 16, 48, 0, 6); g77_attribute_per_instance(a); same("attribute per instance", a, ref, 32); }
+      g77_attribute(a, 191 << 12, 16, 48, 0, 6); g77_attribute_per_instance(a, 1); same("attribute per instance", a, ref, 32); }
+    for (unsigned n = 2; n < 40; n++) {
+        NEW(a, 8);
+        pan_cast_and_pack(ref, ATTRIBUTE, c) {
+            c.format = MALI_RGBA32F << 12, c.frequency = MALI_ATTRIBUTE_FREQUENCY_INSTANCE, c.buffer_index = 6, c.stride = 48, c.offset = 16;
+            c.attribute_type = n & (n - 1) ? MALI_ATTRIBUTE_TYPE_1D_NPOT_DIVISOR : MALI_ATTRIBUTE_TYPE_1D_POT_DIVISOR;
+            if (n & (n - 1)) c.divisor_d = pan_compute_npot_divisor(n, &c.divisor_r, &c.divisor_e);
+            else c.divisor_r = __builtin_ctz(n);
+        }
+        g77_attribute(a, 191 << 12, 16, 48, 0, 6), g77_attribute_per_instance(a, n), same("attribute per some instances", a, ref, 32);
+    }
     for (int l = 0; l < 4; l++) for (int n = 0; n < 2; n++) { NEW(s, 8); pan_cast_and_pack(ref, SAMPLER, c) { c.minify_nearest = l & 1; c.magnify_nearest = l >> 1; c.round_to_nearest_even = l != 3; c.normalized_coordinates = n;
         c.wrap_mode_s = l & 1 ? MALI_WRAP_MODE_REPEAT : MALI_WRAP_MODE_CLAMP_TO_BORDER; c.wrap_mode_t = l & 2 ? MALI_WRAP_MODE_MIRRORED_REPEAT : MALI_WRAP_MODE_MIRRORED_CLAMP_TO_EDGE;
         const float white = l == 2, one = 1; memcpy(&c.border_color_r, &white, 4); memcpy(&c.border_color_g, &white, 4); memcpy(&c.border_color_b, &white, 4); if (l) memcpy(&c.border_color_a, &one, 4); }

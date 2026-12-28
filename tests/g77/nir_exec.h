@@ -35,7 +35,8 @@ struct nx_env {
     bool (*load)(void *ctx, uint64_t va, void *to, uint32_t bytes);
     bool (*store)(void *ctx, uint64_t va, const void *from, uint32_t bytes);
     bool (*buffer)(void *ctx, uint32_t handle, uint64_t *va, uint64_t *bytes); /* resource table look-up */
-    bool (*attribute)(void *ctx, uint32_t handle, uint32_t vertex, uint32_t instance, uint32_t out[4]);
+    /* 0: fault, 1: done, 2 and 3: whole numbers without and with sign, which become floats where the shader wants these */
+    int (*attribute)(void *ctx, uint32_t handle, uint32_t vertex, uint32_t instance, uint32_t out[4]);
     bool (*vertex_out)(void *ctx, bool varying, uint32_t vertex, uint32_t offset, const void *from, uint32_t bytes);
     bool (*varying)(void *ctx, uint32_t offset, unsigned lane, uint32_t components, bool flat, unsigned place, uint32_t where, void *out); /* place: PAN_SAMPLE_LOC_* */
     void (*special)(void *ctx, unsigned lane, bool w, unsigned place, uint32_t where, float *out); /* depth or 1/w */

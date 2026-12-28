@@ -691,7 +691,7 @@ static int rp_draw(struct mfrp_pass *ps, const struct mfrp_draw_state *st, const
     d.vp_h = (float)st->viewport[3];
     d.vp_zmin = (float)st->viewport[4];
     d.vp_zmax = (float)st->viewport[5];
-    if (st->has_scissor && (!st->scissor[2] || !st->scissor[3])) {
+    if (st->has_scissor && !p->discard && (!st->scissor[2] || !st->scissor[3])) {
         ret = 1; /* empty scissor rectangle: the draw covers no pixels */
         goto out_free;
     }
@@ -805,7 +805,8 @@ static int rp_draw(struct mfrp_pass *ps, const struct mfrp_draw_state *st, const
             d.attr_vb[i] = (uint8_t)s;
             d.attr_offsets[i] = p->attr_off[i];
             d.attr_type[i] = p->attr_type[i];
-            d.attr_divisor[i] = p->layout[bi].step_function == 2
+            d.attr_divisor[i] = p->layout[bi].step_function == 0 ? MF_DIVISOR_CONSTANT
+                                : p->layout[bi].step_function == 2
                                     ? (p->layout[bi].step_rate ? p->layout[bi].step_rate : 1)
                                     : 0;
         }

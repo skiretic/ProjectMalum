@@ -36,6 +36,7 @@ enum a2m_sysval {
     A2M_SYS_BASE_INSTANCE = 7,
     A2M_SYS_NOPERSPECTIVE = 8, /* mask, vertex */
     A2M_SYS_RT_CONVERSION = 0, /* uint[8], fragment: internal conversion of each target, for LD_TILE */
+    A2M_SYS_BLEND_CONSTANT = 8, /* float[4], fragment that blends */
     A2M_SYS_GROUPS = 0,        /* uint[3], kernel: threadgroups of the dispatch */
     A2M_SYS_BASE_GROUP = 3,    /* uint[3], kernel */
     A2M_SYS_GROUP_SIZE = 6,    /* uint[3], kernel whose threadgroup size comes with the dispatch */

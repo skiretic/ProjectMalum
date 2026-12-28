@@ -114,7 +114,7 @@ struct mf_air_indirect {
 struct mf_air_info {
     int stage;                  /* MESA_SHADER_VERTEX / _FRAGMENT */
     uint32_t vertex_input_mask; /* by [[attribute(n)]] */
-    uint8_t vertex_input_components[16];
+    uint8_t vertex_input_components[31];
     uint32_t buffer_mask; /* constant buffers, by [[buffer(n)]] */
     uint32_t buffer_size[31];
     uint32_t texture_mask;

@@ -94,7 +94,7 @@ bool mf_tfu_raster_to_uif(struct mf_device *dev, const struct mf_surface *src, c
 /* ---- begin ----------------------------------------------------------------------------------------- */
 static bool target_fits(const struct mf_surface *s) {
     /* the hardware writes linear targets in units of 64 bytes */
-    return s->bo && s->tiling == MF_TILING_RASTER && mfv9_format(s->format).ok && s->width && s->height &&
+    return s->bo && s->tiling == MF_TILING_RASTER && mfv9_format(s->format).ok && !mfv9_format(s->format).no_target && s->width && s->height &&
            s->width <= 65535 && s->height <= 65535 && !((s->bo->offset + s->offset) & 63) &&
            !(s->stride & 63);
 }
@@ -315,7 +315,11 @@ static bool environment(struct draw_state *s, struct g77_shader_env *e, const st
                 w[A2M_SYS_FIRST_VERTEX] = d->index_bo ? (uint32_t)d->base_vertex : d->first_vertex;
             if (p->sysval_words > A2M_SYS_BASE_INSTANCE) w[A2M_SYS_BASE_INSTANCE] = d->first_instance;
         } else if (p->sysval_words) {
-            for (uint32_t i = 0; i < p->sysval_words; i++)
+            if (p->sysval_words > A2M_SYS_BLEND_CONSTANT) {
+                static const float black[4];
+                memcpy(w + A2M_SYS_BLEND_CONSTANT, s->draw->has_blend_color ? s->draw->blend_color : black, 4 * (p->sysval_words - A2M_SYS_BLEND_CONSTANT));
+            }
+            for (uint32_t i = 0; i < p->sysval_words && i < 8; i++)
                 w[A2M_SYS_RT_CONVERSION + i] =
                     i < mfv9_targets(s->job) ? mfv9_format(mfv9_target(s->job, i)->format).tile_format : 0;
         }
@@ -363,7 +367,10 @@ static uint64_t resources(struct mf_job *job, const struct mf_draw *d) {
     const struct mf_render_pipeline *p = d->pipeline;
     uint32_t count = d->ubos ? d->ubo_count : 8;
     while (count && !(d->ubos ? d->ubos[count - 1] : d->ubo_bo[count - 1])) count--;
-    const uint32_t vertex = d->ubos ? count : VERTEX_BUFFER, all = vertex + 1 + (d->ubos ? 4 : 0);
+    uint32_t slots = 1;
+    for (uint32_t i = 0; i < p->num_vattrs; i++)
+        if (d->attr_vb[i] >= slots && d->attr_vb[i] < MF_MAX_VBS) slots = d->attr_vb[i] + 1u;
+    const uint32_t vertex = d->ubos ? count : VERTEX_BUFFER, all = vertex + slots;
     uint32_t *b = take(&job->indirect, all * 32, 64, &buffers);
     for (uint32_t i = 0; i < count; i++) {
         struct mf_bo *bo = d->ubos ? d->ubos[i] : d->ubo_bo[i];
@@ -381,16 +388,15 @@ static uint64_t resources(struct mf_job *job, const struct mf_draw *d) {
     if (p->num_vattrs) {
         uint32_t *a = take(&job->indirect, p->num_vattrs * 32, 64, &attributes);
         for (uint32_t i = 0; i < p->num_vattrs; i++) {
-            const uint32_t slot = d->attr_vb[i] < 5 ? d->attr_vb[i] : 0;
+            const uint32_t slot = d->attr_vb[i] < slots ? d->attr_vb[i] : 0;
             const struct mf_vertex_buffer *v = slot ? &d->extra_vbs[slot - 1] : &d->vb;
-            uint32_t at = d->attr_offsets[i], stride = v->stride;
-            if (d->attr_divisor[i]) { /* the hardware's instances begin at 0 */
-                at += d->first_instance / d->attr_divisor[i] * stride;
-                if (d->attr_divisor[i] != 1) job->failed = true; /* and it steps after each of them */
-            }
+            const bool constant = d->attr_divisor[i] == MF_DIVISOR_CONSTANT;
+            const uint32_t stride = constant ? 0 : v->stride;
+            /* the hardware's instances begin at 0 */
+            const uint32_t at = d->attr_offsets[i] + (d->attr_divisor[i] ? d->first_instance * stride : 0);
             g77_attribute(a + 8 * i, mfv9_attribute_format(d->attr_type[i], p->vattr_components[i]), at, stride,
                           A2M_TABLE_BUFFER, vertex + slot);
-            if (d->attr_divisor[i]) g77_attribute_per_instance(a + 8 * i);
+            if (d->attr_divisor[i]) g77_attribute_per_instance(a + 8 * i, constant ? 1 : d->attr_divisor[i]);
         }
     }
     uint32_t textures = 0, samplers = 0, planes;
@@ -491,6 +497,15 @@ static bool more_heap(struct mf_job *job, uint64_t need) {
 #define REFUSE(...) return snprintf(job->why, sizeof(job->why), __VA_ARGS__), false
 
 bool mf_job_draw(struct mf_job *job, const struct mf_draw *d) {
+    /* Nothing rasterized: the vertex shader runs for what it stores, once for each vertex. So they are points, which one
+     * pixel may have, and there they change nothing. */
+    struct mf_draw stores;
+    if (d->discard) {
+        stores = *d;
+        stores.prim_type = MF_PRIM_POINTS;
+        stores.primitive_restart = stores.depth_enable = stores.stencil_enable = false;
+        d = &stores;
+    }
     const struct mf_render_pipeline *p = d->pipeline;
     const uint32_t targets = mfv9_targets(job);
     if (job->failed || !p->vs.bo || !p->fs.bo) REFUSE("job failed %d, shaders %d %d", job->failed, !!p->vs.bo, !!p->fs.bo);
@@ -498,10 +513,10 @@ bool mf_job_draw(struct mf_job *job, const struct mf_draw *d) {
     const bool line = d->prim_type == MF_PRIM_LINES || d->prim_type == MF_PRIM_LINE_STRIP;
     const bool point = d->prim_type == MF_PRIM_POINTS;
     /* Not there: triangles drawn as lines or fans. */
-    if (d->depth_bounds_enable || d->wireframe || d->discard || (d->prim_type > MF_PRIM_TRIANGLE_STRIP && !line && !point) ||
-        d->num_textures > MF_MAX_DRAW_TEXTURES || p->num_vattrs > 16 || (d->index_bo && d->index_type > MF_INDEX_U32))
-        REFUSE("bounds %d lines %d discard %d primitive %d textures %u attributes %u", d->depth_bounds_enable, d->wireframe,
-               d->discard, d->prim_type, d->num_textures, p->num_vattrs);
+    if (d->depth_bounds_enable || d->wireframe || (d->prim_type > MF_PRIM_TRIANGLE_STRIP && !line && !point) ||
+        d->num_textures > MF_MAX_DRAW_TEXTURES || p->num_vattrs > MF_MAX_ATTRS || (d->index_bo && d->index_type > MF_INDEX_U32))
+        REFUSE("bounds %d lines %d primitive %d textures %u attributes %u", d->depth_bounds_enable, d->wireframe,
+               d->prim_type, d->num_textures, p->num_vattrs);
 
     /* pixels it can touch */
     uint32_t x0 = clip(floorf(d->vp_x), job->width), y0 = clip(floorf(d->vp_y), job->height);
@@ -513,6 +528,7 @@ bool mf_job_draw(struct mf_job *job, const struct mf_draw *d) {
         if (d->sc_x1 < x1) x1 = d->sc_x1;
         if (d->sc_y1 < y1) y1 = d->sc_y1;
     }
+    if (d->discard) x0 = y0 = 0, x1 = y1 = 1;
     const uint32_t instances = d->instance_count ? d->instance_count : 1;
     const uint64_t heap = heap_of(d);
     if (job->heap_used + heap > job->tile_alloc->size / 2 && !more_heap(job, job->heap_used + heap))
@@ -524,12 +540,14 @@ bool mf_job_draw(struct mf_job *job, const struct mf_draw *d) {
     const struct mf_shader *fs = &p->fs;
     uint32_t blend_va, *blend = NULL;
     bool opaque = targets != 0;
+    struct mfv9_blend in_shader[MF_MAX_RTS];
+    uint32_t blends = 0;
     struct {
         uint32_t equation;
         bool reads, opaque, off;
     } eq[MF_MAX_RTS];
     for (uint32_t i = 0; i < targets; i++) {
-        eq[i].off = !mfv9_target(job, i)->bo; /* no attachment here */
+        eq[i].off = !mfv9_target(job, i)->bo || d->discard; /* no attachment here */
         if (eq[i].off) {
             opaque = false;
             continue;
@@ -554,8 +572,8 @@ bool mf_job_draw(struct mf_job *job, const struct mf_draw *d) {
         if (f.raw && d->rt && b.mask) b.mask = 15; /* its bits are the shader's business */
         const bool is_float = f.internal == G77_INTERNAL_RGBA16F;
         if (!mfv9_blend_equation(&b, is_float, &eq[i].equation, &eq[i].reads, &eq[i].opaque)) {
-            fs = mfv9_blend_variant(job->dev, fs, i, &b);
-            if (!fs) REFUSE("no shader for this blending");
+            in_shader[i] = b;
+            if (b.mask && i < mfv9_program(&p->fs)->targets) blends |= 1u << i;
             eq[i].equation = G77_BLEND_REPLACE;
             eq[i].reads = false;
             eq[i].opaque = true;
@@ -564,6 +582,8 @@ bool mf_job_draw(struct mf_job *job, const struct mf_draw *d) {
         eq[i].off = i >= mfv9_program(&p->fs)->targets || !b.mask;
         opaque = opaque && eq[i].opaque && !eq[i].off;
     }
+    if (blends) fs = mfv9_blend_variant(job->dev, fs, blends, in_shader);
+    if (!fs) REFUSE("no shader for this blending");
     const struct mfv9_program *vp = mfv9_program(&p->vs), *fp = mfv9_program(fs);
     blend = take(&job->indirect, (targets ? targets : 1) * 16, 16, &blend_va);
     if (!targets) g77_blend_off(blend);

@@ -920,7 +920,7 @@ static void bind_args(struct ctx *c, LLVMValueRef fn, LLVMValueRef args_md) {
 
         if (!strcmp(kind, "air.vertex_input")) {
             const struct glsl_type *gt = glsl_io_for(ty);
-            if (!gt || loc >= 16) {
+            if (!gt || loc >= ARRAY_SIZE(c->info->vertex_input_components)) {
                 fail(c, "unsupported vertex input type/location");
                 return;
             }

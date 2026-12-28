@@ -834,10 +834,12 @@ static bool rp_translate(struct mfrp_pipeline *p, const struct mfrp_pipeline_des
                 snprintf(err, err_size, "vertex attribute %u: format %u is not supported", loc, a->format);
                 return false;
             }
+#ifndef MALUM_G77_METAL
             if (d->layout[a->buffer].step_function == 0) {
                 snprintf(err, err_size, "vertex attribute %u: constant step function is not supported", loc);
                 return false;
             }
+#endif
             const unsigned n = p->nattrs++;
             p->attr_loc[n] = (uint8_t)loc;
             /* UChar2 can feed either integer or floating-point shader inputs.

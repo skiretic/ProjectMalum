@@ -180,8 +180,12 @@ static void intrinsic(struct run *r, nir_intrinsic_instr *in, uint32_t mask) {
     case nir_intrinsic_load_idvs_output_buf_index_pan: FOR_LANES(mask) put(r, &in->def, l, &e->packet[l]); break;
     case nir_intrinsic_load_attr_pan:
         FOR_LANES(mask) {
-            if (!e->attribute(e->ctx, u32(r, in->src[2], 0, l), u32(r, in->src[0], 0, l), u32(r, in->src[1], 0, l), w))
-                return fail(r, "fault,", "load_attr");
+            const int got = e->attribute(e->ctx, u32(r, in->src[2], 0, l), u32(r, in->src[0], 0, l), u32(r, in->src[1], 0, l), w);
+            if (!got) return fail(r, "fault,", "load_attr");
+            for (int c = 0; got > 1 && c < 4 && nir_alu_type_get_base_type(nir_intrinsic_dest_type(in)) == nir_type_float; c++) {
+                const float f = got == 3 ? (float)(int32_t)w[c] : (float)w[c];
+                memcpy(&w[c], &f, 4);
+            }
             put(r, &in->def, l, w);
         }
         break;

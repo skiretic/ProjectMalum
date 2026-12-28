@@ -36,8 +36,6 @@ static enum pipe_format pipe_format(enum mf_format f) {
         return PIPE_FORMAT_R32_UINT;
     case MF_FORMAT_R8_UINT:
         return PIPE_FORMAT_R8_UINT;
-    case MF_FORMAT_R16_UINT:
-        return PIPE_FORMAT_R16_UINT;
     case MF_FORMAT_RG16_UINT:
         return PIPE_FORMAT_R16G16_UINT;
     case MF_FORMAT_R8_UNORM:
@@ -64,6 +62,13 @@ static enum pipe_format pipe_format(enum mf_format f) {
         return PIPE_FORMAT_ASTC_8x8;
     case MF_FORMAT_ASTC_8X8_SRGB:
         return PIPE_FORMAT_ASTC_8x8_SRGB;
+    case MF_FORMAT_RGB9E5:
+        return PIPE_FORMAT_R9G9B9E5_FLOAT;
+#define X(name, type, bits, cpp, image, pipe)                                                                          \
+    case MF_FORMAT_##name:                                                                                             \
+        return PIPE_FORMAT_##pipe;
+    MF_PLAIN_TARGETS(X)
+#undef X
     default:
         return PIPE_FORMAT_NONE;
     }
@@ -82,6 +87,11 @@ struct mfv9_format mfv9_format(enum mf_format f) {
     const struct util_format_description *d = util_format_description(p);
     const struct pan_blendable_format *b = GENX(pan_blendable_format_from_pipe_format)(p);
     out.ok = true;
+    out.no_target = f == MF_FORMAT_RGB9E5;
+#define X(name, ...) out.no_target |= f == MF_FORMAT_##name;
+    MF_PLAIN_TARGETS(X)
+#undef X
+    if (f == MF_FORMAT_R16_UINT) out.no_target = false;
     out.srgb = util_format_is_srgb(p);
     out.astc8 = f == MF_FORMAT_ASTC_8X8 || f == MF_FORMAT_ASTC_8X8_SRGB;
     out.swizzle = G77_SWIZZLE_RGBA;
@@ -122,6 +132,13 @@ uint32_t mfv9_attribute_format(uint8_t type, unsigned n) {
         [MF_ATTR_UBYTE] = ROW(8, UINT),         [MF_ATTR_UBYTE_SCALED] = ROW(8, USCALED), [MF_ATTR_SHORT] = ROW(16, SINT),
         [MF_ATTR_BYTE] = ROW(8, SINT)};
 #undef ROW
+    switch (type) {
+    case MF_ATTR_RGB10A2_UNORM: return GENX(pan_format_from_pipe_format)(PIPE_FORMAT_R10G10B10A2_UNORM)->hw;
+    case MF_ATTR_RGB10A2_SNORM: return GENX(pan_format_from_pipe_format)(PIPE_FORMAT_R10G10B10A2_SNORM)->hw;
+    case MF_ATTR_BGRA8_UNORM: return GENX(pan_format_from_pipe_format)(PIPE_FORMAT_B8G8R8A8_UNORM)->hw;
+    case MF_ATTR_RG11B10F: return GENX(pan_format_from_pipe_format)(PIPE_FORMAT_R11G11B10_FLOAT)->hw;
+    case MF_ATTR_RGB9E5F: return GENX(pan_format_from_pipe_format)(PIPE_FORMAT_R9G9B9E5_FLOAT)->hw;
+    }
     return GENX(pan_format_from_pipe_format)(p[type < ARRAY_SIZE(p) ? type : 0][(n - 1) & 3])->hw;
 }
 
@@ -406,7 +423,7 @@ bool mf_pipeline_compile_fs_targets_cb(struct mf_device *dev, nir_shader *fs, ui
     (void)dev, (void)tex_32bit_mask, (void)inputs_cb, (void)cb_ctx;
     memset(out, 0, sizeof(*out));
     const char *no = nrt > MF_MAX_RTS ? "number of targets"
-                     : num_vattrs > 16        ? "vertex attributes"
+                     : num_vattrs > MF_MAX_ATTRS ? "vertex attributes"
                      : !ms                    ? NULL
                      : ms->alpha_to_one                          ? "alpha to one"
                      : ms->soft_blend                            ? "blending of 32-bit floats"
@@ -565,32 +582,41 @@ bool mfv9_blend_equation(const struct mfv9_blend *b, bool is_float, uint32_t *eq
     return true;
 }
 
-const struct mf_shader *mfv9_blend_variant(struct mf_device *dev, const struct mf_shader *fs, uint32_t target,
-                                           const struct mfv9_blend *b) {
+/* 'which': the targets that the shader blends, each as its entry of 'all' says */
+const struct mf_shader *mfv9_blend_variant(struct mf_device *dev, const struct mf_shader *fs, uint32_t which,
+                                           const struct mfv9_blend *all) {
     struct mfv9_program *g = mfv9_program(fs);
-    if (!g->source || target >= g->targets || mfv9_format(g->formats[target]).raw) return NULL;
-    const uint32_t key = 1u << 31 | b->func[0] | b->src[0] << 3 | b->dst[0] << 7 | b->func[1] << 11 |
-                         b->src[1] << 14 | b->dst[1] << 18 | b->mask << 22;
+    uint32_t key[MF_MAX_RTS] = {0};
+    if (!g->source) return NULL;
+    for (uint32_t i = 0; i < MF_MAX_RTS; i++) {
+        const struct mfv9_blend *b = &all[i];
+        if (!(which >> i & 1)) continue;
+        if (i >= g->targets || mfv9_format(g->formats[i]).raw) return NULL;
+        key[i] = 1u << 31 | b->func[0] | b->src[0] << 3 | b->dst[0] << 7 | b->func[1] << 11 |
+                 b->src[1] << 14 | b->dst[1] << 18 | b->mask << 22;
+    }
     struct mf_shader *found = NULL;
     pthread_mutex_lock(&g_lock);
     for (struct mfv9_variant *v = g->variants; v && !found; v = v->next)
-        if (v->key[target] == key) found = &v->sh;
+        if (!memcmp(v->key, key, sizeof(key))) found = &v->sh;
     if (!found) {
         nir_lower_blend_options o = {0};
-        o.rt[target].format = mfv9_format(g->formats[target]).internal >= G77_INTERNAL_R16F
-                                  ? PIPE_FORMAT_R16G16B16A16_FLOAT
-                                  : PIPE_FORMAT_R8G8B8A8_UNORM; /* what is clamped */
-        o.rt[target].colormask = b->mask;
-        o.rt[target].rgb =
-            (nir_lower_blend_channel){function(b->func[0]), factor(b->src[0]), factor(b->dst[0])};
-        o.rt[target].alpha =
-            (nir_lower_blend_channel){function(b->func[1]), factor(b->src[1]), factor(b->dst[1])};
+        for (uint32_t i = 0; i < MF_MAX_RTS; i++) {
+            const struct mfv9_blend *b = &all[i];
+            if (!key[i]) continue;
+            o.rt[i].format = mfv9_format(g->formats[i]).internal >= G77_INTERNAL_R16F
+                                 ? PIPE_FORMAT_R16G16B16A16_FLOAT
+                                 : PIPE_FORMAT_R8G8B8A8_UNORM; /* what is clamped */
+            o.rt[i].colormask = b->mask;
+            o.rt[i].rgb = (nir_lower_blend_channel){function(b->func[0]), factor(b->src[0]), factor(b->dst[0])};
+            o.rt[i].alpha = (nir_lower_blend_channel){function(b->func[1]), factor(b->src[1]), factor(b->dst[1])};
+        }
         struct mfv9_variant *v = calloc(1, sizeof(*v));
         nir_shader *s = nir_shader_clone(NULL, g->source);
         const struct a2m_options a = {
             .push_buffers = push_buffers(s), .raw_targets = raw_targets(g->formats, g->targets), .samples4 = g->samples4, .blend = &o};
         if (v && build(dev, s, g->varyings, &a, &v->sh, stderr)) {
-            v->key[target] = key;
+            memcpy(v->key, key, sizeof(key));
             v->next = g->variants;
             g->variants = v;
             found = &v->sh;

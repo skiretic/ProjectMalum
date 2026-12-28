@@ -63,8 +63,15 @@ struct mf_bo {
 /* Mirrors struct drm_v3d_submit_cl (Linux include/uapi/drm/v3d_drm.h) so the
  * kernel interface can follow the Linux uAPI one-to-one. */
 #define MF_MAX_JOB_BOS 64
-/* One per attribute: ANGLE gives each WebGL attribute a Metal buffer index of its own */
+/* Vertex attributes of a draw, and buffers they come from. One buffer per attribute: ANGLE gives each WebGL attribute a
+ * Metal buffer index of its own. */
+#ifdef MALUM_G77_METAL
+#define MF_MAX_ATTRS 31
+#define MF_MAX_VBS 31
+#else
+#define MF_MAX_ATTRS 16
 #define MF_MAX_VBS 16
+#endif
 /* a range of GPU addresses */
 struct mf_touch {
     uint32_t va, bytes;
@@ -195,7 +202,7 @@ uint32_t mf_shader_threads(const struct mf_shader *sh);
 struct mf_render_pipeline {
     struct mf_shader cs, vs, fs;
     uint32_t num_vattrs;          /* vertex attribute slots used */
-    uint8_t vattr_components[16]; /* component count of each attribute in memory */
+    uint8_t vattr_components[MF_MAX_ATTRS]; /* component count of each attribute in memory */
     bool blend_enable;            /* premultiplied src-over when true */
     bool rt_uint;                 /* FS writes a uint to an R32_UINT target */
     bool vs_borrowed;             /* cs/vs belong to another pipeline (mf_pipeline_borrow_vs) */
@@ -444,6 +451,12 @@ enum mf_attr_type {
     MF_ATTR_UBYTE_SCALED = 10, /* unsigned byte converted to float, 0..255 */
     MF_ATTR_SHORT = 11,
     MF_ATTR_BYTE = 12,
+    /* one word for all components, in the G77 back end only */
+    MF_ATTR_RGB10A2_UNORM = 13,
+    MF_ATTR_RGB10A2_SNORM = 14,
+    MF_ATTR_BGRA8_UNORM = 15,
+    MF_ATTR_RG11B10F = 16,
+    MF_ATTR_RGB9E5F = 17,
 };
 
 struct mf_stencil_face {
@@ -797,10 +810,13 @@ struct mf_texture_binding {
 };
 #define MF_MAX_DRAW_TEXTURES 24
 
+/* an attribute that is the same for all vertices and instances (attr_divisor) */
+#define MF_DIVISOR_CONSTANT 0xffffffffu
+
 struct mf_draw {
     const struct mf_render_pipeline *pipeline;
     struct mf_vertex_buffer vb; /* all attributes interleaved in one buffer */
-    uint32_t attr_offsets[16];
+    uint32_t attr_offsets[MF_MAX_ATTRS];
     uint32_t first_vertex, vertex_count;
     /* Metal buffer index -> buffer for constant ('UBO') loads. index 0 is free. */
     struct mf_bo *ubo_bo[8];
@@ -853,10 +869,10 @@ struct mf_draw {
     uint32_t instance_count; /* 0 or 1 -> single instance; > 1 -> instanced */
     uint32_t first_instance;
     /* optional multi-VB / typed attributes / instanced divisors (0 = vb[0], FLOAT, divisor 0) */
-    struct mf_vertex_buffer extra_vbs[MF_MAX_VBS - 1]; /* vb slots 1..MF_MAX_VBS - 1 */
-    uint8_t attr_vb[16];                               /* 0 = draw->vb, else extra_vbs[slot-1] */
-    uint8_t attr_type[16];                             /* enum mf_attr_type (0 = FLOAT) */
-    uint32_t attr_divisor[16];                         /* 0 = per-vertex, >0 = per-instance divisor */
+    struct mf_vertex_buffer extra_vbs[MF_MAX_VBS - 1]; /* vb slots 1.. */
+    uint8_t attr_vb[MF_MAX_ATTRS];                     /* 0 = draw->vb, else extra_vbs[slot-1] */
+    uint8_t attr_type[MF_MAX_ATTRS];                   /* enum mf_attr_type (0 = FLOAT) */
+    uint32_t attr_divisor[MF_MAX_ATTRS];               /* 0 = per-vertex, >0 = per-instance divisor */
     /* --- general passes ---
     * rt: per target blend / write mask (job->nrt entries; NULL = legacy RT0 state)
     * ubos: NIR UBO index n -> buffer (replaces ubo_bo[] when ubo_count > 0)

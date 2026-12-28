@@ -99,14 +99,14 @@ struct mf_rect mf_job_touched(const struct mf_job *job) {
 }
 uint32_t mf_job_draw_new_bos(const struct mf_job *job, const struct mf_draw *d) {
     if (mfv9_heap_full(job, d)) return MF_MAX_JOB_BOS + 1; /* no room, as with too many buffers */
-    const struct mf_bo *all[128 + 2 * MF_MAX_DRAW_TEXTURES];
+    const struct mf_bo *all[128 + MF_MAX_VBS + 2 * MF_MAX_DRAW_TEXTURES];
     uint32_t n = 0, fresh = 0;
     for (uint32_t i = 0; i < (d->ubos ? d->ubo_count : 8) && i < 96; i++)
         all[n++] = d->ubos ? d->ubos[i] : d->ubo_bo[i];
     for (uint32_t i = 0; i < d->num_textures && i < MF_MAX_DRAW_TEXTURES; i++)
         all[n++] = d->textures[i].surface ? d->textures[i].surface->bo : NULL;
-    for (uint32_t i = 0; i < 4; i++)
-        all[n++] = d->extra_vbs[i].bo;
+    for (uint32_t i = 0; i < d->pipeline->num_vattrs; i++)
+        if (d->attr_vb[i] && d->attr_vb[i] < MF_MAX_VBS) all[n++] = d->extra_vbs[d->attr_vb[i] - 1].bo;
     all[n++] = d->vb.bo;
     all[n++] = d->index_bo;
     all[n++] = d->pipeline->vs.bo;
