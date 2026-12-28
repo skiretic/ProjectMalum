@@ -88,6 +88,8 @@ class TestTrapCensus(unittest.TestCase):
             r"uint64_t magic;\s*RecordFn record;[^\n]*\n\s*uint64_t flags;",
         )
         self.assertIn("abi[0] == TRAP_ABI_MAGIC ? abi[2] : 0ULL", shim)
+        self.assertRegex(header, r"uint64_t t1_hvc_logs;[^\n]*\n\s*uint64_t reserved;\n\s*VeneerSlotFn veneer_slot;")
+        self.assertEqual(_define(shim, "TRAP_ABI_VENEER_SLOT"), 6)
         # malum_rosetta_cpu: same field in both, and the kext's default is the shim's.
         shift = int(re.search(r"kRosettaCpuShift = (\d+)u;", header).group(1))
         self.assertEqual(_define(shim, "TRAP_ABI_ROSETTA_CPU_SHIFT"), shift)
