@@ -770,7 +770,8 @@ static void rv_mirror_note_draw(struct rv_mirror_set *ms, unsigned t, const stru
     for (NSUInteger m = 0; m < nbufs; ++m) {
         MalumV3DBuffer *b = bufs[m];
         const uint64_t len = b->_length;
-        BOOL whole = viewed && viewed(ctx, b);
+        const BOOL image = viewed && viewed(ctx, b);
+        BOOL whole = image;
         unsigned why = whole ? RV_MIR_WHY_VIEW : 0u, wslot = 32;
         MalumByteRange r = malum_range_empty();
         const unsigned firstPend = npend;
@@ -870,7 +871,7 @@ static void rv_mirror_note_draw(struct rv_mirror_set *ms, unsigned t, const stru
             r = malum_range_clip(0, len, len);
             rv_mir_tally_add(t, r, 1, wslot, why);
         }
-        const NSInteger vi = rv_mirror_note_range(ms, b, r);
+        const NSInteger vi = rv_mirror_note_range(ms, b, r, image);
         for (unsigned k = firstPend; k < npend; ++k)
             pend[k].vb = vi < 0 ? (NSUInteger)-1 : (NSUInteger)vi;
     }

@@ -603,14 +603,17 @@ struct rv_mirror_set {
     MalumByteRange *rng;
     struct rv_mirror_fetch *fx;
     NSUInteger nfx, capfx;
+    uint8_t stores; /* a shader of the pass writes memory: uploading a buffer again could overwrite that */
     uint8_t ranged;
     uint8_t exact; /* rng of the entries from 'exactFrom' on is what was uploaded, all the pass reads */
     NSUInteger exactFrom;
 };
-/* b's entry, added if new (-1: not mirrored, or out of memory) */
-static NSInteger rv_mirror_slot(struct rv_mirror_set *ms, MalumV3DBuffer *b) {
+/* b's entry, added if new (-1: not mirrored, or out of memory). One uploaded at a split is not taken for a draw
+ * after it: a program may write that draw's vertices only now, into the same buffer. But the memory of a target or
+ * texture ('image') is, or uploading it again would overwrite what was drawn before the split. */
+static NSInteger rv_mirror_slot_of(struct rv_mirror_set *ms, MalumV3DBuffer *b, BOOL image) {
     if (!b || !b->_mirHandle || (b->_boHandle && b->_gpuVa)) return -1;
-    for (NSUInteger i = 0; i < ms->n; ++i)
+    for (NSUInteger i = ms->stores || image ? 0 : ms->uploaded; i < ms->n; ++i)
         if (ms->b[i] == b) return (NSInteger)i;
     if (ms->n == ms->cap) {
         NSUInteger cap = ms->cap ? ms->cap * 2 : 8;
@@ -628,14 +631,20 @@ static NSInteger rv_mirror_slot(struct rv_mirror_set *ms, MalumV3DBuffer *b) {
     ms->b[ms->n] = [b retain];
     return (NSInteger)ms->n++;
 }
+static NSInteger rv_mirror_slot(struct rv_mirror_set *ms, MalumV3DBuffer *b) {
+    return rv_mirror_slot_of(ms, b, NO);
+}
 /* the bytes of b's entry the job reads grow by r */
-static NSInteger rv_mirror_note_range(struct rv_mirror_set *ms, MalumV3DBuffer *b, MalumByteRange r) {
-    const NSInteger i = rv_mirror_slot(ms, b);
+static NSInteger rv_mirror_note_range(struct rv_mirror_set *ms, MalumV3DBuffer *b, MalumByteRange r, BOOL image) {
+    const NSInteger i = rv_mirror_slot_of(ms, b, image);
     if (i >= 0 && ms->ranged) malum_range_add(&ms->rng[i], r);
     return i;
 }
 static void rv_mirror_note(struct rv_mirror_set *ms, MalumV3DBuffer *b) {
-    if (b) (void)rv_mirror_note_range(ms, b, malum_range_clip(0, b->_length, b->_length));
+    if (b) (void)rv_mirror_note_range(ms, b, malum_range_clip(0, b->_length, b->_length), NO);
+}
+static void rv_mirror_note_image(struct rv_mirror_set *ms, MalumV3DBuffer *b) {
+    if (b) (void)rv_mirror_note_range(ms, b, malum_range_clip(0, b->_length, b->_length), YES);
 }
 static void rv_mirror_upload(struct rv_mirror_set *ms) {
     /* a queued render pass may still read one of the mirrors (asyncpass) */

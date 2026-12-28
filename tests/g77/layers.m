@@ -15,7 +15,7 @@ static unsigned long host_jobs(void) { return 0; }
 unsigned host_service(void);
 unsigned long host_jobs(void);
 #endif
-enum { W = 1024, H = 512, SCENES = 14 };
+enum { W = 1024, H = 512, SCENES = 15 };
 static CGColorRef grey(double g, double a) { return CGColorCreateGenericGray(g, a); }
 static CGImageRef ring(void) { // a frame to be stretched in nine parts
     CGColorSpaceRef cs = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
@@ -51,6 +51,17 @@ static CALayer *scene(int n, double at) {
             [l addSublayer:box];
         }
         break;
+    case 14: // more textures than one job can name: the pass is split between two draws
+        l.hidden = YES;
+        for (int i = 0; i < 160; i++) {
+            CALayer *s = [CALayer layer];
+            uint32_t *px = malloc(16 * 16 * 4);
+            for (int k = 0; k < 256; k++) px[k] = 0xff000000u | (i * 53 & 255) << 16 | (i * 97 & 255) << 8 | (k * 3 & 255);
+            CGContextRef c = CGBitmapContextCreate(px, 16, 16, 8, 64, CGColorSpaceCreateWithName(kCGColorSpaceSRGB), kCGImageAlphaNoneSkipFirst | kCGBitmapByteOrder32Little);
+            s.frame = CGRectMake(10 + i % 20 * 50 + at, 10 + i / 20 * 60, 40, 48), s.contents = (id)CGBitmapContextCreateImage(c), s.magnificationFilter = kCAFilterNearest;
+            [root addSublayer:s];
+        }
+        break;
     case 12: case 13: { // Apple's glass over stripes: one panel, or a panel, a bar and three buttons
         l.hidden = YES;
         for (int i = 0; i < 24; i++) {
@@ -79,7 +90,7 @@ static CALayer *scene(int n, double at) {
     }
     return root;
 }
-static const char *names[] = {"round", "continuous", "border", "clip", "clip continuous", "one corner", "nine parts", "shadow", "clip in a group", "see-through", "boxes", "boxes and a frame", "glass", "five of glass"};
+static const char *names[] = {"round", "continuous", "border", "clip", "clip continuous", "one corner", "nine parts", "shadow", "clip in a group", "see-through", "boxes", "boxes and a frame", "glass", "five of glass", "many pictures"};
 static void draw(id<MTLDevice> d, int n, double at, uint8_t *to) {
     id<MTLCommandQueue> q = [d newCommandQueue];
     MTLTextureDescriptor *t = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatBGRA8Unorm width:W height:H mipmapped:NO];

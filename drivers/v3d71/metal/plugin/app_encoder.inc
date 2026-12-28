@@ -60,7 +60,7 @@ static void rv_app_tex(struct mfcs_texture *mt, id obj, struct rv_mirror_set *mi
     MalumV3DTexture *t = (MalumV3DTexture *)obj;
     if (t->_parentBuf) {
         uint32_t bh = 0, bva = 0;
-        if (rv_buf_gpu(t->_parentBuf, &bh, &bva)) rv_mirror_note(mir, t->_parentBuf);
+        if (rv_buf_gpu(t->_parentBuf, &bh, &bva)) rv_mirror_note_image(mir, t->_parentBuf);
         mt->handle = bh;
         mt->va = bva;
         mt->offset = (uint32_t)(t->_parentBufOff + t->_rvViewBaseOff);
@@ -1248,7 +1248,7 @@ struct rv_indirect_texture {
         [self rvFail:err];
         return;
     }
-    if (mfrp_pipeline_writes_memory(_st.pipeline)) _passWrites = YES;
+    if (mfrp_pipeline_writes_memory(_st.pipeline)) _passWrites = YES, _mir.stores = 1;
     ++_draws;
 }
 - (void)drawPrimitives:(NSUInteger)pt
