@@ -1,5 +1,5 @@
-/* None of this target's drivers has a way back from a sleep: the fan, the watchdog, storage and the panel would each need
- * one. With a battery macOS sleeps by itself after a minute, and the setting against it is on the disk. So the kernel holds two
+/* None of this target's drivers has a way back from a sleep: the fan, the watchdog and storage would each need one.
+ * The display alone may sleep. With a battery macOS sleeps by itself after a minute, and the setting against it is on the disk. So the kernel holds two
  * of its own power assertions. A shutdown and a restart are not a sleep and still work. */
 
 #include <stdint.h>
@@ -18,8 +18,8 @@ uint32_t kpi_IOPMrootDomain_getPMAssertionLevel(malum::IOService *, uint64_t);
 
 namespace malum::mt6893_awake {
 namespace {
-/* IOPM.h: kIOPMDriverAssertionCPUBit, ...PreventSystemIdleSleepBit, ...PreventDisplaySleepBit, ...LevelOn */
-constexpr uint64_t kSystem = 0x01u, kIdle = 0x02u, kDisplay = 0x40u;
+/* IOPM.h: kIOPMDriverAssertionCPUBit, ...PreventSystemIdleSleepBit, ...LevelOn */
+constexpr uint64_t kSystem = 0x01u, kIdle = 0x02u;
 constexpr uint32_t kOn = 255u;
 bool g_held = false;
 } // namespace
@@ -36,7 +36,7 @@ bool hold() noexcept {
         klog("[MT6893-AWAKE] no root domain: SLEEP IS NOT PREVENTED\n");
         return false;
     }
-    constexpr uint64_t kAll = kSystem | kIdle | kDisplay;
+    constexpr uint64_t kAll = kSystem | kIdle;
     const uint64_t id =
         kpi_IOPMrootDomain_createPMAssertion(root, kAll, kOn, nullptr, "malum.mt6893.no-sleep-yet");
     /* The level is set on the root domain's own thread. */

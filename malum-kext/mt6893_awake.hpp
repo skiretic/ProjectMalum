@@ -3,7 +3,7 @@
 
 namespace malum::mt6893_awake {
 
-/* From now on neither the system nor its display sleeps, whatever the settings say. True if that is so, or if the boot-arg
+/* From now on the system does not sleep, whatever the settings say. True if that is so, or if the boot-arg
  * malum_sleep=1 allows it. */
 bool hold() noexcept;
 
