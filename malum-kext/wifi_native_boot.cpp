@@ -962,8 +962,8 @@ void publish_counters(NativeStation &station) noexcept {
     return true;
 }
 
-// The radio does not start. The interface stays, switched off, and the radio gets new tries each time macOS switches it on:
-// at its own start, and when the user does.
+// The radio does not start. The interface stays, switched off, and the radio gets new tries each time macOS switches
+// it on: at its own start, and when the user does.
 [[gnu::cold, clang::minsize]] void wait_for_switch(NativeStation &station,
                                                    RadioLink::Station &prev_state) noexcept {
     auto &endpoint = station.endpoint;
