@@ -93,6 +93,7 @@ SOURCES = (
     ("g77_service.cpp", "-O2"),
     ("mt6893_gpu.cpp", "-Oz"),
     ("mt6893_gpu_client.cpp", "-Oz"),
+    ("mt6893_gpu_clock.cpp", "-Oz"),
 )
 # --sim-wifi: macOS's side of Wi-Fi with a simulated radio.
 WIFI_SOURCES = tuple((f"wifi_{name}.cpp", "-Oz") for name in (
@@ -223,7 +224,8 @@ RW_VA, RW_MAX = KEXT_RW_VA + TRACE_RING_BYTES, KEXT_RW_MAX - TRACE_RING_BYTES
 # Zero-initialised data in RW2, the rest of the kernel's last data page (build_malum_kext.py), because RW is nearly full.
 # What the safety layer, the clocks, a shutdown and the storage need stays in RW.
 FAR_BSS_SOURCES = (
-    "mt6893_display.cpp", "mt6893_iomfb.cpp", "mt6893_gpu_client.cpp", "mt6893_accel.cpp", "mt6893_connsys.cpp",
+    "mt6893_display.cpp", "mt6893_iomfb.cpp", "mt6893_gpu_client.cpp", "mt6893_gpu_clock.cpp", "mt6893_accel.cpp",
+    "mt6893_connsys.cpp",
     "wifi_native_registry.cpp", "mt6893_pad.cpp", "mt6893_touch.cpp", "mt6893_hid.cpp", "mt6893_audio.cpp",
 )
 # Cortex-A55 and Cortex-A78: code for the A55 runs on both.

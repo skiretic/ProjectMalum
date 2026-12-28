@@ -6,6 +6,7 @@
  * All clients share one GPU address space, so only WindowServer and root get past the questions about the device. */
 
 #include "mt6893_gpu_client.hpp"
+#include "mt6893_gpu_clock.hpp"
 #include "mt6893_load_log.hpp"
 
 #include "g77_service.hpp"
@@ -137,9 +138,9 @@ struct Accelerator {
     IOSurfaceRoot *surfaces = nullptr;
     u64 failure_told = 0;
     u32 resets_told = 0;
-    bool stopping = false, given_up = false;
+    bool stopping = false, given_up = false, clock_lost = false;
     struct {
-        u64 seen, any_us, vertex_us, fragment_us, held_us, longest_us;
+        u64 seen, total_us, any_us, vertex_us, fragment_us, held_us, longest_us;
         bool vertex, fragment;
     } load{}; /* under the GPU's lock */
     u64 jobs_told = 0, failed_told = 0;
@@ -224,7 +225,7 @@ void worker(void *) noexcept {
              * that has seen too many goes on with the CPU: the plug-in is told Offline from now on. */
             const bool enough = (g->hardware.failures && g->service.desktop_failed() >= g->hardware.failures) ||
                                 (g->hardware.tests_only && resets);
-            if ((enough || stuck) && !g->given_up) {
+            if ((enough || stuck || g->clock_lost) && !g->given_up) {
                 g->given_up = true;
                 g->memory.lock_gpu();
                 const bool quiet = g->hardware.gpu->halt();
@@ -427,6 +428,7 @@ template <class Record> IOReturn submit(void *self, IOExternalMethodArguments &a
     }
     if (r != g77::Result::Ok) return code(r);
     g->wake.signal();
+    clock_wake();
     a.scalarOutput[0] = number;
     a.scalarOutputCount = 1u;
     return kIOReturnSuccess;
@@ -535,6 +537,11 @@ IOReturn client_method(void *self, uint32_t method, IOExternalMethodArguments *a
 IOReturn new_client5(void *self, task_t task, void *security, uint32_t type, OSDictionary *properties,
                      IOUserClient **reply) noexcept {
     if (!task || type != 0u) return kIOReturnBadArgument;
+    if (g->hardware.tests_only) {
+        char name[32]{};
+        kpi_proc_selfname(name, sizeof(name));
+        client_opens(name);
+    }
     return g_clients.open(static_cast<IOService *>(self), reply, [&](IOService *made) {
         const Who who = who_asks(task);
         client(made) = {task, who != Who::Nobody};
@@ -638,7 +645,7 @@ void accelerator_account(uint64_t entered) noexcept {
     auto &l = a->load;
     const u64 now = now_usec(), us = now - l.seen;
     if (l.seen) {
-        if (l.vertex || l.fragment) l.any_us += us;
+        if (l.vertex || l.fragment) l.any_us += us, l.total_us += us;
         if (l.vertex) l.vertex_us += us;
         if (l.fragment) l.fragment_us += us;
         l.held_us += now - entered;
@@ -756,6 +763,98 @@ bool start_accelerator(const ClientHardware &hardware, g77::Events *&events) noe
     return true;
 }
 
+/* ---- for the clock ---- */
+
+uint64_t busy_us(bool &working) noexcept {
+    g->memory.lock_gpu();
+    accelerator_account(now_usec());
+    const u64 us = g->load.total_us;
+    working = g->load.vertex || g->load.fragment;
+    g->memory.unlock_gpu();
+    return us;
+}
+namespace {
+constexpr u64 kTurnOwner = 1, kTester = 2; /* owners, no addresses of clients */
+}
+bool test_buffer(uint64_t bytes, TestBuffer &out, bool desktop) noexcept {
+    const Locked l;
+    out.owner = desktop ? kTurnOwner : kTester;
+    static bool told = false;
+    if (desktop && !told) g->service.desktop(kTurnOwner), told = true; /* there is no display in a test */
+    if (g->service.create(bytes, out.owner, out.handle, out.va) != g77::Result::Ok) return false;
+    g77::Pages *pages = g->service.pages(out.handle, out.owner);
+    pages->cpu_mapped = true;
+    out.at = static_cast<Block *>(pages->object)->at;
+    return true;
+}
+void test_sync(const TestBuffer &buffer) noexcept {
+    const Locked l;
+    (void)g->service.sync(buffer.handle, buffer.owner, 0u, 0u);
+}
+volatile uint32_t *test_uncached(const TestBuffer &buffer) noexcept {
+    const Locked l;
+    u64 bytes = 0;
+    const u64 pa = g->memory.segment(*g->service.pages(buffer.handle, buffer.owner), 0u, &bytes);
+    klog("[GPU-JOB] buffer %#x: memory %#llx, CPU attribute %#x\n", buffer.va, pa, memory_attribute(buffer.at));
+    return pa && bytes >= 0x4000u ? reinterpret_cast<volatile uint32_t *>(kpi_ml_io_map(pa, 0x4000u)) : nullptr;
+}
+/* No cache maintenance here: test_sync() before, and after the end for what the GPU wrote. */
+uint64_t test_submit(const TestBuffer &job, const TestBuffer *use, uint32_t count) noexcept {
+    MalumQueuedCsd q{};
+    q.csd.cfg[0] = job.va;
+    q.bo_handles[q.bo_count++] = job.handle;
+    for (uint32_t i = 0; i < count; ++i)
+        q.bo_handles[q.bo_count++] = use[i].handle;
+    u64 number = 0;
+    for (uint32_t tries = 0; tries < 2000; ++tries) {
+        g77::Result r = g77::Result::Offline;
+        {
+            const Locked l;
+            if (!g->stopping) r = g->service.submit(q, job.owner, number);
+        }
+        if (r == g77::Result::Ok) {
+            g->wake.signal();
+            return number;
+        }
+        if (r != g77::Result::Busy) return 0;
+        kpi_IOSleep(1);
+    }
+    return 0;
+}
+bool test_wait(uint64_t number) noexcept {
+    const Locked l;
+    g77::Service::Status status{};
+    return number && wait(number, kLongestWaitUs, status) == kIOReturnSuccess;
+}
+void give_up_gpu() noexcept {
+    {
+        const Locked l;
+        g->clock_lost = true;
+    }
+    g->wake.signal();
+}
+bool test_healthy() noexcept {
+    const Locked l;
+    return !g->given_up && !g->service.failed() && !g->resets_told;
+}
+bool test_alive() noexcept {
+    const Locked l;
+    return !g->given_up && !g->resets_told;
+}
+void test_report(uint64_t number) noexcept {
+    const Locked l;
+    g77::Service::Failure f{};
+    const bool failed = g->service.failure(number, f);
+    g->memory.lock_gpu();
+    const u32 as = g->hardware.gpu->look(0).slot[g77::Vertex].config & 15u;
+    const auto look = g->hardware.gpu->look(as);
+    g->memory.unlock_gpu();
+    const auto &s = look.slot[g77::Vertex];
+    klog("[MT6893-GPU] job %llu: %s, status %#x, address %#llx; slot status %#x head %#x config %#x next %#x; space %u config %#x status %#x "
+         "fault %#x at %#llx; MMU raw %#x, GPU raw %#x\n", number, failed ? "failed" : "no failure noted", f.status, f.address, s.status, s.head,
+         s.config, s.command_next, as, look.config, look.as_status, look.fault_status, look.fault_address, look.mmu_raw, look.gpu_raw);
+}
+
 /* ---- turning pictures onto the panel ---- */
 
 namespace {
@@ -763,7 +862,7 @@ namespace {
  * WindowServer takes turns with. They stay mapped from one picture to the next. No cache maintenance: the CPU sees these surfaces
  * uncached (mt6893_iomfb.cpp), and the GPU cleans its own caches at the end of a job. */
 struct Turner {
-    static constexpr u64 kOwner = 1; /* no address of a client */
+    static constexpr u64 kOwner = kTurnOwner; /* no address of a client */
     static constexpr uint32_t kKept = 4;
     static constexpr u64 kIdleUs = 5000000, kPatienceUs = 3000000; /* longer than a job may take */
     enum { Unknown, Off, Fresh, Ready, Broken } state = Unknown;
@@ -873,6 +972,7 @@ bool turn(const TurnRequest &r, uint64_t &handed_over) noexcept {
     }
     if (result != g77::Result::Ok) return false;
     g->wake.signal();
+    clock_wake();
     handed_over = now_usec();
     g77::Service::Status status{};
     if (wait(number, Turner::kPatienceUs, status) == kIOReturnSuccess) return true;

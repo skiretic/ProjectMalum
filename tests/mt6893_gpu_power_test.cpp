@@ -91,10 +91,11 @@ struct Model {
         CHECK(g && s);
         CHECK(khz() != 0);
         static constexpr int kPoints[][2] = {{26000, 550000},  {350000, 600000}, {390000, 606250},
-                                             {451000, 618750}, {492000, 625000}, {614000, 643750},
-                                             {715000, 675000}, {755000, 700000}, {836000, 750000}};
+                                             {451000, 618750}, {492000, 625000}, {553000, 631250},
+                                             {614000, 643750}, {675000, 650000}, {715000, 675000},
+                                             {755000, 700000}, {795000, 725000}, {836000, 750000}};
         int needed = 1000000;
-        for (int i = 8; i >= 0; --i)
+        for (int i = 11; i >= 0; --i)
             if (static_cast<int>(khz()) <= kPoints[i][0]) needed = kPoints[i][1];
         CHECK(guv >= needed);
     }
@@ -158,6 +159,7 @@ struct Model {
                     ++pmic_writes;
                     CHECK(a == kGpuPmicEnable || a == kGpuPmicVoltage);
                     if (!ignored.count(a)) p->regs[a] = at(b, kPmicWriteData);
+                    if (!supply_stuck) p->regs[kGpuPmicActual] = p->regs[kGpuPmicVoltage];
                     if (!supply_stuck) gpu.regs[kGpuPmicStatus] = gpu.regs[kGpuPmicEnable] & 1;
                 } else {
                     p->data = answer(p->regs[a], 0xFF) | 0xAB0000;
@@ -257,8 +259,93 @@ static void leave(Model &m, int kind) {
     }
 }
 
+/* Every change between two steps, and everything that can go wrong in one. */
+static void steps() {
+    static constexpr uint32_t kLinux[][2] = {{350000, 600000}, {390000, 606250}, {451000, 618750}, {492000, 625000},
+                                             {553000, 631250}, {614000, 643750}, {675000, 650000}, {715000, 675000},
+                                             {755000, 700000}, {795000, 725000}, {836000, 750000}};
+    CHECK(kStepCount == 11);
+    CHECK(kSteps[10].rate() == (1u << 24 | 0x1013B1) && kSteps[3].rate() == (2u << 24 | 0x12EC4E)); /* as Linux set them */
+    const auto at_step = [](Model &m, uint32_t step) {
+        m.running(kSteps[step].khz, kSteps[step].divider, kSteps[step].uv);
+        m.at(Block::Apmixed, kPllRate) = kSteps[step].rate();
+    };
+    unsigned locked = 0;
+    const auto falls_back = [](Model &m) {
+        const unsigned writes = m.pmic_writes;
+        const Fault f = Power<Model>(m).fall_back([](auto g) { return g(); });
+        CHECK(m.pmic_writes == writes);
+        return f;
+    };
+    const auto change = [&](Model &m, uint32_t from, uint32_t to) {
+        return Power<Model>(m).to_step(from, to, [&](auto f) {
+            ++locked;
+            const unsigned writes = m.pmic_writes, commands = m.commands;
+            const uint64_t us = m.us;
+            const Fault result = f();
+            CHECK(m.pmic_writes == writes && m.commands == commands && m.us - us <= 100); /* no slow bus with interrupts off */
+            return result;
+        });
+    };
+    for (uint32_t from = 0; from < kStepCount; ++from) {
+        CHECK(kSteps[from].khz == kLinux[from][0] && kSteps[from].uv == kLinux[from][1]);
+        for (uint32_t to = 0; to < kStepCount; ++to) {
+            Model m;
+            at_step(m, from);
+            CHECK(change(m, from, to) == Fault::None);
+            CHECK(m.khz() + 10 >= kSteps[to].khz && m.khz() <= kSteps[to].khz);
+            CHECK(m.gpu.regs[kGpuPmicVoltage] == kSteps[to].code() && m.main.regs[kSramVoltage] == 0x28);
+            CHECK(m.pmic_writes == (from != to));
+            /* a wrong idea of where it is changes nothing */
+            Model other;
+            at_step(other, from);
+            if (from != to) CHECK(change(other, to, from) != Fault::None && other.pmic_writes == 0 && other.khz() + 10 >= kSteps[from].khz);
+            /* the rate is not taken, the multiplexer is stuck, the supply does not follow */
+            for (int fault = 0; fault < 3; ++fault) {
+                Model bad;
+                at_step(bad, from);
+                (fault == 0 ? bad.pll_stuck : fault == 1 ? bad.mux_stuck : bad.supply_stuck) = true;
+                const Fault got = change(bad, from, to);
+                CHECK(from == to ? got == Fault::None
+                                 : got == (fault == 0 ? Fault::Pll : fault == 1 ? Fault::Mux : Fault::Supplies));
+                if (from != to && fault < 2) CHECK(bad.khz() + 10 >= kSteps[from].khz && bad.khz() <= kSteps[from].khz);
+                if (from != to && fault < 2) { /* still stuck: it says so, and the supply carries what runs */
+                    CHECK(falls_back(bad) == (fault == 0 ? Fault::Pll : Fault::Mux) || (fault == 0 && from == 0));
+                    CHECK(bad.khz() <= kSteps[from].khz);
+                }
+                bad.pll_stuck = bad.mux_stuck = false; /* a supply that hangs does not matter */
+                CHECK(falls_back(bad) == Fault::None && bad.khz() + 10 >= 350000 && bad.khz() <= 350000);
+            }
+            for (unsigned n = 0; n < 40; ++n) { /* the buses die */
+                Model dead;
+                at_step(dead, from);
+                dead.dead_after = n;
+                const Fault got = change(dead, from, to);
+                CHECK(got == Fault::PmicTimeout || (got == Fault::None && n >= 8));
+                CHECK(falls_back(dead) == Fault::None && dead.khz() + 10 >= 350000 && dead.khz() <= 350000);
+            }
+            for (unsigned n = 0; n < 40; ++n) /* one wrong answer; Model::check() watches the rest */
+                for (uint32_t value : {0u, 1u, 4u, 5u, 0x28u, 0x60u, 0x78u, 0xFFu, 0xFFFFu}) {
+                    Model wrong;
+                    at_step(wrong, from);
+                    wrong.bad_read = n;
+                    wrong.bad_value = value;
+                    if (change(wrong, from, to) == Fault::None) CHECK(wrong.gpu.regs[kGpuPmicVoltage] == kSteps[to].code());
+                    CHECK(wrong.gpu.regs[kGpuPmicEnable] == 5);
+                    wrong.bad_read = ~0u;
+                    CHECK(falls_back(wrong) == Fault::None && wrong.khz() + 10 >= 350000 && wrong.khz() <= 350000);
+                }
+        }
+    }
+    CHECK(locked > 100);
+    Model m;
+    at_step(m, 0);
+    CHECK(change(m, 0, kStepCount) == Fault::Supplies && m.pmic_writes == 0);
+}
+
 int main() {
     CHECK(kGpuRate == 0x31AEC4F);
+    steps();
     for (int kind = 0; kind < 8; ++kind) {
         Model m;
         leave(m, kind);

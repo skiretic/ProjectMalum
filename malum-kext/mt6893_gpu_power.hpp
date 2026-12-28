@@ -3,7 +3,7 @@
  *
  * The kernel is started from Linux with kexec. Linux leaves the GPU powered at whatever clock it last used, or off if
  * its driver never ran, so everything is read first and both cases end in the same operating point: 350 MHz at
- * 600 mV, SRAM at 750 mV.
+ * 600 mV, SRAM at 750 mV. From there Power::to_step() changes between the points of kSteps.
  *
  * Hardware facts, no code, from: clk-mt6893-pg.c, clk-mt6893-{topckgen,apmixedsys,infra_ao}.c, clk-pll.c,
  * spmi-mtk-pmif.c, mtk-pmic-wrap.c, the mt6315 and mt6359 regulator drivers and the MT6893 device tree of Linux;
@@ -103,6 +103,33 @@ inline constexpr uint32_t kGpuRate = pll_rate(kGpuKhz, 3);
 static_assert(gpu_supply_uv(kGpuCode) == kGpuUv && sram_supply_uv(kSramCode) == kSramUv);
 static_assert(pll_khz(kGpuRate) >= kGpuKhz - 10 && pll_khz(kGpuRate) <= kGpuKhz);
 
+/* The operating points that Linux used on this device: the vendor's table, each with the higher of its two voltages for this
+ * chip. 836 MHz is the vendor's limit for it. The SRAM supply stays at 750 mV in all of them. Never add a faster one: above
+ * 848 MHz the PLL does not take the rate. The divider keeps the PLL itself above 1500 MHz. The rate is rounded down. */
+struct Step {
+    uint32_t khz, uv, divider;
+    constexpr uint32_t code() const noexcept { return uv / 6250; }
+    constexpr uint32_t rate() const noexcept {
+        return khz == kGpuKhz ? kGpuRate : divider << 24 | static_cast<uint32_t>((uint64_t{khz} << (14 + divider)) / 26000);
+    }
+};
+inline constexpr Step kSteps[] = {{kGpuKhz, kGpuUv, 3}, {390000, 606250, 2}, {451000, 618750, 2}, {492000, 625000, 2},
+                                  {553000, 631250, 2},  {614000, 643750, 2}, {675000, 650000, 2}, {715000, 675000, 2},
+                                  {755000, 700000, 1},  {795000, 725000, 1}, {836000, 750000, 1}};
+inline constexpr uint32_t kStepCount = sizeof(kSteps) / sizeof(kSteps[0]);
+constexpr bool steps_are_right() noexcept {
+    for (uint32_t i = 0; i < kStepCount; ++i) {
+        const Step &s = kSteps[i];
+        const uint32_t vco = s.khz << s.divider;
+        if (s.khz > 836000 || s.uv > 750000 || s.uv % 6250 || vco < 1500000 || vco > 3800000) return false;
+        if (i && (s.khz <= kSteps[i - 1].khz || s.uv <= kSteps[i - 1].uv || (uint64_t{26000} * (s.rate() & 0x3FFFFF)) > uint64_t{vco} << 14))
+            return false;
+        if (pll_khz(s.rate()) > s.khz || pll_khz(s.rate()) + 10 < s.khz) return false;
+    }
+    return true;
+}
+static_assert(steps_are_right());
+
 enum class Fault : uint8_t {
     None,
     PmicClock,    /* a PMIC bus has no clock: not touched */
@@ -184,6 +211,43 @@ template <class Bus> class Power {
         if (f == Fault::None) f = select_clock(kGpuMuxPll);
         if (f == Fault::None) configure();
         return f;
+    }
+
+    /* From one of kSteps to another while the GPU works: supply up before the clock, clock down before the supply. The PLL is
+     * never stopped; the GPU runs from 26 MHz while it changes. `locked(f)` runs f where nobody resets the GPU and nothing
+     * interrupts, for about 70 us; the supplies take longer and are changed outside of it. Everything is read back before the
+     * next part relies on it. On a failure nothing more is written, and what runs is a clock that the supply carries. */
+    template <class Locked> Fault to_step(uint32_t from, uint32_t to, Locked locked) noexcept {
+        if (from >= kStepCount || to >= kStepCount) return Fault::Supplies;
+        if (Fault f = check_step(from); f != Fault::None || from == to) return f;
+        if (to > from)
+            if (Fault f = change_gpu_supply(kSteps[from], kSteps[to]); f != Fault::None) return f;
+        if (Fault f = locked([&] { return retune(kSteps[from], kSteps[to]); }); f != Fault::None) return f;
+        if (to < from)
+            if (Fault f = change_gpu_supply(kSteps[from], kSteps[to]); f != Fault::None) return f;
+        return check_step(to);
+    }
+    /* After a failure of to_step(), wherever it stopped: 350 MHz, which every supply of kSteps carries. The supplies stay as they are,
+     * so that a PMIC that does not answer cannot hold this up. If the PLL does not take it, the GPU stays at 26 MHz. */
+    template <class Locked> Fault fall_back(Locked locked) noexcept {
+        return locked([&] {
+            if (Fault f = select_clock(0); f != Fault::None) return f;
+            const uint32_t old = bus_.rd(Block::Apmixed, kPllRate);
+            bus_.wr(Block::Apmixed, kPllRate, (old & ~kPllRateMask) | kSteps[0].rate() | kPllChange);
+            bus_.delay_us(50);
+            return pll_is(kSteps[0].rate()) ? select_clock(kGpuMuxPll) : Fault::Pll;
+        });
+    }
+    /* Reads only: are clock and supplies those of this step? */
+    Fault check_step(uint32_t step) noexcept {
+        State now{};
+        if (Fault f = read_supplies(now); f != Fault::None) return f;
+        if (!now.gpu_supplied() || !now.sram_supplied() || now.gpu_code != kSteps[step].code() ||
+            now.gpu_actual != kSteps[step].code() ||
+            (now.sram_code & kSramVoltageMask) != kSramCode)
+            return Fault::Supplies;
+        if ((bus_.rd(Block::Topckgen, kGpuMux) & (kGpuMuxField | kGpuMuxGate)) != kGpuMuxPll) return Fault::Mux;
+        return pll_is(kSteps[step].rate()) ? Fault::None : Fault::Pll;
     }
 
     bool gpu_accessible() noexcept {
@@ -317,6 +381,36 @@ template <class Bus> class Power {
         bus_.delay_us(10);
         const uint32_t now = bus_.rd(Block::Topckgen, kGpuMux);
         return (now & (kGpuMuxField | kGpuMuxGate)) == input ? Fault::None : Fault::Mux;
+    }
+
+    bool pll_is(uint32_t rate) noexcept {
+        return (bus_.rd(Block::Apmixed, kPllRate) & kPllRateMask) == rate && (bus_.rd(Block::Apmixed, kPllEnable) & kPllOn) &&
+               (bus_.rd(Block::Apmixed, kPllPower) & (kPllPowered | kPllIsolated)) == kPllPowered;
+    }
+    Fault change_gpu_supply(const Step &from, const Step &to) noexcept {
+        if (Fault f = pmic_change(Chip::Gpu, kGpuPmicVoltage, from.code(), 0xFF, to.code()); f != Fault::None) return f;
+        State now{};
+        for (uint32_t tries = 0; tries < 10; ++tries) { /* 21 us for the largest step up, 39 us down */
+            bus_.delay_us(100);
+            if (Fault f = read_supplies(now); f != Fault::None) return f;
+            if (now.gpu_actual == to.code()) break;
+        }
+        return now.gpu_supplied() && now.sram_supplied() && now.gpu_code == to.code() && now.gpu_actual == to.code()
+                   ? Fault::None
+                   : Fault::Supplies;
+    }
+    /* The supply carries both rates. If the PLL does not take the new one, the GPU goes back to it only at a rate that is
+     * known to be one of the two; otherwise it stays at 26 MHz. */
+    Fault retune(const Step &from, const Step &to) noexcept {
+        if (!pll_is(from.rate())) return Fault::Pll;
+        if (Fault f = select_clock(0); f != Fault::None) return f;
+        const uint32_t old = bus_.rd(Block::Apmixed, kPllRate);
+        bus_.wr(Block::Apmixed, kPllRate, (old & ~kPllRateMask) | to.rate() | kPllChange);
+        bus_.delay_us(50);
+        const bool taken = pll_is(to.rate());
+        if (!taken && !pll_is(from.rate())) return Fault::Pll;
+        const Fault f = select_clock(kGpuMuxPll);
+        return taken ? f : Fault::Pll;
     }
 
     Fault set_pll() noexcept {
