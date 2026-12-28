@@ -2,6 +2,8 @@
  * run against a model of the clock gates, pins, PWM, both kinds of temperature sensor, the power chip behind its wrapper,
  * and I2C3 and I2C7 with the second charger and the amplifiers. The model is built from the same register facts as the
  * driver, so it checks the driver's logic, order and error handling, not those facts. */
+#include <algorithm>
+#include <cmath>
 #include <csetjmp>
 #include <cstdio>
 #include <cstdlib>

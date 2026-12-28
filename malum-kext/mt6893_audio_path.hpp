@@ -18,6 +18,7 @@
  *   class Hw::Amplifier(Hw &, address): bool read(reg, uint8_t &), write(reg, value); holds the bus while it lives
  *   uint32_t word_mode();            kDl1WordTop or kDl1Word32
  *   jack::Mode jack_mode();
+ *   uint32_t wall();                 the most for the gain field with speakers: kGainFieldMax, in their hands-on test one of kTestWalls
  *   bool loud();                     the amplifiers are locked off for good, and the headphones may be as loud as in Android
  *   bool ending();                   the machine stops and waits for this
  *   void say(const char *, uint32_t reg, uint32_t value);
@@ -112,6 +113,7 @@ template <class Hw> class Path {
         last_ = at;
         still_ = good ? 0u : still_ + 1u;
         if (still_ >= 3u) return give_up("the stream stands still");
+        if (level_ > top()) gain(top()); /* the test has gone down, in silence */
         if (!follow_jack()) return false;
         if (front_.read(kGain) != level_ << 16) return give_up("the gain field is not as written");
         return true;
@@ -159,6 +161,17 @@ template <class Hw> class Path {
             good = chip.read(mt6893_i2c::kAmplifierControl, on) && good;
             good = good && on == (speaking_ ? mt6893_i2c::kAmplifierOn : 0u);
             now |= static_cast<uint32_t>(on) << (8u * i);
+        }
+        return good;
+    }
+    /* For a test, while it runs: all their registers that can be read. */
+    bool amplifier_state(AmplifierState &s) noexcept {
+        if (!running_) return false;
+        bool good = true;
+        for (uint32_t i = 0u; i < 2u; ++i) {
+            typename Hw::Amplifier chip(hw_, mt6893_i2c::kAmplifiers[i]);
+            for (uint32_t k = 0u; k < kAmplifierRegisters; ++k)
+                good = chip.read(amplifier_register(k), s.value[i][k]) && good;
         }
         return good;
     }
@@ -219,7 +232,7 @@ template <class Hw> class Path {
     /* The two gains behind the samples. The speakers hang on the same buffer, so the louder ones are only for a mode in which
      * they never go on. */
     bool loud() noexcept { return hw_.jack_mode() == jack::Mode::Headphones && hw_.loud(); }
-    uint32_t top() noexcept { return loud() ? kGainFieldLoud : kGainFieldMax; }
+    uint32_t top() noexcept { return loud() ? kGainFieldLoud : hw_.wall(); }
     uint32_t step() noexcept { return loud() ? kGainLoud : kGainInUse; }
 
     /* The only way to the gain. */

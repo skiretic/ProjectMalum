@@ -735,7 +735,10 @@ bool register_service() noexcept {
     g_cap = output_cap(range(), wanted, lower);
     uint32_t number = 0u;
     if (kpi_PE_parse_boot_argn("malum_audio_test", &number, sizeof(number)) && number != 0u)
-        return test::start(number, g_real, output_cap(kSpeakers, g_cap, true));
+        /* In the speakers' test the gain field alone is the limit: both at 8000 is what nobody heard. */
+        return test::start(number, g_real,
+                           number == 8u && lower ? (wanted < 65536u ? wanted : 65536u)
+                                                 : output_cap(kSpeakers, g_cap, true));
     if (!g_engines.make(g_headphones)) return false;
     IOService *resources = kpi_IOService_getResourceService();
     if (!resources || !make_classes()) {

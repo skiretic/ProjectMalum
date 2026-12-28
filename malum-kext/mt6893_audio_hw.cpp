@@ -35,7 +35,8 @@ struct Kernel {
     uint32_t read(Block block, uint32_t reg) noexcept { return regs[static_cast<uint32_t>(block)].rd32(reg); }
     void write(Block block, uint32_t reg, uint32_t value) noexcept {
         if (block == Block::Afe && !afe_write_allowed(reg, value) &&
-            !(louder && afe_write_loud(reg, value))) {
+            !(louder && afe_write_loud(reg, value)) &&
+            !(speaker_test && afe_write_test(reg, value, field_wall))) {
             klog("[MT6893-AUDIO] BUG: %#x to AFE register %#x, not written\n", value, reg);
             return;
         }
@@ -60,6 +61,7 @@ struct Kernel {
     uint32_t word_mode() noexcept { return other_word ? word ^ (kDl1WordTop ^ kDl1Word32) : word; }
     jack::Mode jack_mode() noexcept { return jack; }
     bool loud() noexcept { return louder; }
+    uint32_t wall() noexcept { return field_wall; }
     bool ending() const noexcept;
     void wait_us(uint32_t us) noexcept {
         if (us >= 500u)
@@ -86,7 +88,8 @@ struct Kernel {
     bool have_tuning = false;
     bool muted = false; /* atomic, for good */
     uint32_t word = kDl1Word32;
-    bool other_word = false, louder = false;
+    bool other_word = false, louder = false, speaker_test = false;
+    uint32_t field_wall = kGainFieldMax;
     jack::Mode jack = jack::Mode::Follow;
 };
 
@@ -190,6 +193,7 @@ bool open() noexcept {
     uint32_t loud = 0u, test = 0u;
     if (!kpi_PE_parse_boot_argn("malum_audio_loud", &loud, sizeof(loud))) loud = 0u;
     if (!kpi_PE_parse_boot_argn("malum_audio_test", &test, sizeof(test))) test = 0u;
+    g_kernel.speaker_test = test == 8u && g_kernel.jack == jack::Mode::Follow;
     if (loud == 1u && test == 0u &&
         headphones_only()) { /* the lock first: from here on nothing can switch a speaker on */
         mt6893_i2c::forbid_amplifiers();
@@ -290,6 +294,16 @@ bool monitors(Reading &r) noexcept {
 bool amplifiers(uint32_t &now) noexcept {
     Turn turn;
     return g_path.amplifiers(now);
+}
+
+void test_wall(uint32_t part) noexcept {
+    Turn turn;
+    g_kernel.field_wall = g_kernel.speaker_test && part < many(kTestWalls) ? kTestWalls[part] : kGainFieldMax;
+}
+
+bool amplifier_state(AmplifierState &s) noexcept {
+    Turn turn;
+    return g_path.amplifier_state(s);
 }
 
 bool snapshot(Snapshot &s) noexcept {

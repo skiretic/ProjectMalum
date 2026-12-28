@@ -32,6 +32,58 @@ inline constexpr bool louder_than(const Reading &r, uint32_t level) noexcept {
            size(static_cast<int32_t>(r.out << 4) >> 4) > after;
 }
 
+/* An amplifier's registers 0 to A, 59 to 60 and up to 7A. Their values are the vendor's: only the log of a test shows them. */
+inline constexpr uint32_t kAmplifierRegisters = 39u;
+inline constexpr uint8_t amplifier_register(uint32_t k) noexcept {
+    return static_cast<uint8_t>(k < 11u ? k : k == 11u ? 0x59u : 0x60u + k - 12u);
+}
+struct AmplifierState {
+    uint8_t value[2][kAmplifierRegisters];
+    template <class Out> void tell(Out &out, uint32_t step) const noexcept {
+        for (uint32_t chip = 0u; chip < 2u; ++chip)
+            for (uint32_t k = 0u; k < kAmplifierRegisters; k += 13u) {
+                const uint8_t *v = value[chip] + k;
+                out.say("AUDIO TEST AMPLIFIER %u, step %u, from %x: %x %x %x %x %x %x %x %x %x %x %x %x %x\n",
+                        chip, step, uint32_t{amplifier_register(k)}, v[0], v[1], v[2], v[3], v[4], v[5], v[6],
+                        v[7], v[8], v[9], v[10], v[11], v[12]);
+            }
+    }
+};
+
+/* How strong the test's tone is at the microphone, whatever else there is to hear: 480 Hz only, in blocks of 100 ms. Keeps no sound. */
+class Ear {
+  public:
+    void forget() noexcept { *this = {}; }
+    void add(int32_t sample, int32_t sine, int32_t cosine) noexcept { /* 24 bits; the others 32 */
+        block_[0] += int64_t{sample} * (sine >> 12);
+        block_[1] += int64_t{sample} * (cosine >> 12);
+        if (++count_ < kBlock) return;
+        sum_[0] += block_[0], sum_[1] += block_[1];
+        block_[0] = block_[1] = 0;
+        count_ = 0u;
+        ++blocks_;
+    }
+    uint32_t blocks() const noexcept { return blocks_; }
+    /* Tenths of a dB below full scale. `sine`: the peak of the one given. */
+    template <class Below> uint32_t tenths(int32_t sine, Below below) const noexcept {
+        if (blocks_ == 0u) return 999u;
+        const auto part = [&](int64_t sum) {
+            const int64_t v = sum / static_cast<int64_t>(blocks_ * kBlock) * 2 * 16 / (sine >> 12);
+            return static_cast<uint64_t>(v * v);
+        };
+        const uint64_t square = part(sum_[0]) + part(sum_[1]);
+        uint64_t root = 0u;
+        for (uint64_t bit = uint64_t{1} << 31; bit != 0u; bit >>= 1)
+            if ((root | bit) * (root | bit) <= square) root |= bit;
+        return below(root, uint64_t{1} << 27); /* 16 for the fraction */
+    }
+
+  private:
+    static constexpr uint32_t kBlock = 4800u;
+    int64_t block_[2] = {}, sum_[2] = {};
+    uint32_t count_ = 0u, blocks_ = 0u;
+};
+
 class Proof {
   public:
     static constexpr uint32_t kEnough = 5u, kReadings = 20u;

@@ -350,6 +350,10 @@ can come any more, three rounds of plugging, `8` the speakers, quiet and then at
 before was right and the user says "clean" with the plug. In `1` to `3`, `6` and `7` a plug that is not seen for 6 s gets a new set-up of the detection; in the
 rounds at the end of `7` only after 14 s, and the step then counts as failed. Use `malum_audio_jack=2` with 1 to 3, 6 and 7, so that the speakers stay off
 whatever the detection says, and `malum_audio_cap=2000` with 3, 6, 7 and the first run of 4. The tones are 480 Hz, at most `malum_audio_cap`, and pass the limits above.
+`8`, the speakers, wants `malum_audio_cap=65536`. All gains add up at the amplifiers' input: samples at 8000 and the gain field at 8000, too, were -46.6 dB,
+which nobody hears. So here the samples go to full scale and the gain field alone is the wall: -34, -28 and -22 dB, and only after the user has said "clean" with the
+plug -16 dB, never more (`kTestWalls`). The microphone measures how strong the tone arrives (`AUDIO TEST MICROPHONE`, no sound is kept), and the log has the amplifiers' registers:
+these are the vendor's values, so such a log is private.
 `9` asks one question: is anything heard? With `malum_audio_jack=2 malum_audio_cap=8000` a tone comes for 20 s each at a quarter of the limit, half and all of it, and who
 hears it pulls the plug out; then left, right and both, no louder than that. During every tone except the short beeps the test compares the peak at the front end's monitors, before and
 after the gain, with what it should be, and sees whether samples arrive in the codec. A tone without this proof is not ok; one that is louder ends the sound and the run. That
@@ -461,7 +465,7 @@ table of the device's unit, and checks that nothing outside macOS's partition ch
 | `malum_audio_word` | `2` | How the front end reads the ring: `1` 24 bits at the top of a word, `2` 32 bits, as Linux does on the handheld, where that was heard. |
 | `malum_audio_sim` | `0` | `1`: the speakers and the microphone appear, simulated. |
 | `malum_audio_loud` | `0` | `1`: headphones as loud as in stock Android at its highest. Only with `malum_audio_jack=3`. |
-| `malum_audio_cap` | `8000`, with `malum_audio_jack=3` `65536` | A lower limit, out of 65536 of full scale. It cannot be raised. |
+| `malum_audio_cap` | `8000`, with `malum_audio_jack=3` `65536` | A lower limit, out of 65536 of full scale. It cannot be raised, but for `malum_audio_test=8`, which takes up to `65536`: there the gain field is the limit. |
 | `malum_clock24` | `0` | `1`: Apple's audio libraries and Swift's sleep get the machine's timer frequency instead of 24 MHz. The device needs it. |
 | `malum_usb_keys` | `0` | `1` asks for key presses on the console 45 seconds after USB starts, for 70 seconds, and prints the first 80 changes of the input reports, so also what is typed. Without it they are only counted. |
 | `malum_radio_log` | `0` | `N`: prints the newest lines of the Wi-Fi and Bluetooth drivers (5 KiB) again every `N` seconds, at least 5. The device keeps only the start and the last 16 KiB of the console; with 15 one complete copy is among those. For tests. |

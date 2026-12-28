@@ -18,8 +18,10 @@ inline constexpr uint32_t kOffsetFrames = 1024u;
 inline constexpr uint32_t kSampleBits = 24u; /* at the top of a 32-bit word */
 
 /* The speakers. Their amplifiers do not protect them, and they hang on the headphone output, which is too loud for
- * them at its lowest step. So samples never leave this driver above kSpeakerCap / 65536 of full scale (-18.3 dB), which
- * is half of what is a normal level under Linux. Nothing can raise it at run time; a boot argument can lower it. */
+ * them at its lowest step. So samples never leave this driver above kSpeakerCap / 65536 of full scale (-18.3 dB). The gain field takes the
+ * same again (kGainFieldMax) and the buffer 10 dB: -46.6 dB at the amplifiers, 18 dB below Linux after its start. Nobody hears that
+ * (12-27). Safe, but not a level to use; the hands-on test looks for one. Nothing can raise it at run time; a boot argument can
+ * lower it. */
 inline constexpr uint32_t kSpeakerCap = 8000u;
 static_assert(kSpeakerCap <= 8000u, "a higher limit needs measurements on the speakers");
 
@@ -248,6 +250,8 @@ inline constexpr int32_t kToneQuarter[26] = {
     0,         13484161,  26915107,  40239831,  53405747,  66360894,  79054146,  91435407,  103455814,
     115067928, 126225922, 136885759, 147005372, 156544821, 165466459, 173735077, 181318041, 188185427,
     194310130, 199667980, 204237832, 208001650, 210944581, 213055010, 214324608, 214748365};
+
+inline constexpr int32_t kTonePeak = kToneQuarter[25];
 
 inline constexpr int32_t tone(uint64_t frame) noexcept {
     const uint32_t p = static_cast<uint32_t>(frame % kTonePeriod);

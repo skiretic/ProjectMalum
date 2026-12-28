@@ -296,6 +296,8 @@ struct Model {
     jack::Mode jack_mode() { return mode; }
     bool louder = false;
     bool loud() { return louder; }
+    uint32_t field_wall = kGainFieldMax;
+    uint32_t wall() { return field_wall; }
     std::function<bool()> ends = [] { return false; };
     bool ending() { return ends(); }
     void wait_us(uint32_t us) { now += us; }
@@ -533,6 +535,12 @@ static void limits() {
         CHECK(afe_write_loud(kGain, gain << 16) == (gain <= 63311u) &&
               !afe_write_loud(kGain, gain << 16 | 1u));
     }
+    for (uint32_t gain = 0; gain < 0x10000u;
+         ++gain) /* the speakers' test: up to its wall, and no other wall than those three */
+        for (const uint32_t wall : {8000u, 16000u, 32768u, 40000u, 63311u})
+            CHECK(afe_write_test(kGain, gain << 16, wall) == (wall <= 32768u && gain <= wall) &&
+                  !afe_write_test(kGain, gain << 16 | 1u, wall));
+    CHECK(!afe_write_test(kDownlink, 0u, 32768u));
     CHECK(!afe_write_loud(kDownlink, kDownlinkValue & ~2u) && !afe_write_loud(0x260u, 0u));
     CHECK(!afe_write_allowed(kDownlink, kDownlinkValue & ~2u)); /* no gain stage */
     for (uint32_t value = 0; value < 0x10000u;
