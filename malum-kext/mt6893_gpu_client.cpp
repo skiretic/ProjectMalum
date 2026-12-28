@@ -676,6 +676,17 @@ void report_load(uint64_t us, uint64_t pictures) noexcept {
     add(", longest ", load.longest_us);
     klog("[MT6893-GPU] %s\n", t.get());
     load_log::keep(t.get());
+    if (const auto o = g->service.order(); o.pictures) { /* since the start; both must stay 0 */
+        load_log::Text line;
+        line.word("order: pictures ");
+        line.number(o.pictures);
+        line.word(", drawing jobs still running when the panel's job ended ");
+        line.number(o.early);
+        line.word(", jobs that drew into a picture after its panel job was sent ");
+        line.number(o.late);
+        klog("[MT6893-GPU] %s\n", line.get());
+        load_log::keep(line.get());
+    }
     for (uint32_t i = g->failure_count > 3u ? g->failure_count - 3u : 0u; i < g->failure_count; i++) {
         const auto &f = g->failures[i % 3u];
         load_log::Text line;
@@ -853,7 +864,7 @@ bool turn(const TurnRequest &r, uint64_t &handed_over) noexcept {
     q.bo_handles[2] = k->handle;
     u64 number = 0;
     g77::Result result;
-    for (uint32_t tries = 0; (result = g->stopping ? g77::Result::Offline : g->service.submit(q, Turner::kOwner, number)) ==
+    for (uint32_t tries = 0; (result = g->stopping ? g77::Result::Offline : g->service.submit(q, Turner::kOwner, number, k->handle)) ==
                              g77::Result::Busy && tries < 100; ++tries) { /* WindowServer has filled the queue */
         uint64_t now = 0, delta = 0;
         kpi_clock_get_uptime(&now);

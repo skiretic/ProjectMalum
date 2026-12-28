@@ -278,7 +278,9 @@ Result Service::begin(const u32 *handles, u32 count, u32 flags, u64 owner, Work 
           .as = s->as,
           .status = Done,
           .sync = (flags & MALUM_JOB_CACHE_SYNC) != 0,
-          .marks = marked};
+          .marks = marked,
+          .draws = false,
+          .shows = false};
     for (u32 i = 0; i < count; i++) {
         w->handles[i] = handles[i];
         Buffer &b = buffers_[(handles[i] & ~marked) - 1];
@@ -299,6 +301,7 @@ Result Service::submit(const MalumQueuedCl &q, u64 owner, u64 &number) {
     Work *w;
     if (const Result r = begin(q.bo_handles, q.bo_count, q.flags, owner, w); r != Result::Ok) return r;
     number = ++submitted_;
+    w->draws = true;
     GpuLock l(platform_);
     const bool brief = !spaces_[w->space].desktop;
     // Set first: a job can end inside of submit(), when the one it waits for has failed.
@@ -323,7 +326,7 @@ Result Service::submit(const MalumQueuedCl &q, u64 owner, u64 &number) {
     }
     return Result::Ok;
 }
-Result Service::submit(const MalumQueuedCsd &q, u64 owner, u64 &number) {
+Result Service::submit(const MalumQueuedCsd &q, u64 owner, u64 &number, u32 picture) {
     if (!q.csd.cfg[0] || q.csd.cfg[0] & 127) return Result::BadArgument;
     {
         GpuLock l(platform_);
@@ -332,6 +335,11 @@ Result Service::submit(const MalumQueuedCsd &q, u64 owner, u64 &number) {
     Work *w;
     if (const Result r = begin(q.bo_handles, q.bo_count, 0, owner, w); r != Result::Ok) return r;
     number = ++submitted_;
+    if (const Buffer *b = picture ? find(picture, owner) : nullptr) {
+        u64 bytes = 0;
+        w->shows = true;
+        shown_[++pictures_ % 8] = {number, platform_.segment(b->pages, 0, &bytes)};
+    }
     GpuLock l(platform_);
     w->left = 1;
     // A kernel may read what was drawn before.
@@ -360,6 +368,11 @@ void Service::job_finished(Slot slot, u32, void *cookie, u32 status) {
         seen.seen = false;
     }
     w.left--;
+    // Once for each picture, and at most Depth jobs. An entry that has been used again has another number.
+    for (u64 n = completed_ + 1; w.shows && n < w.number; n++) {
+        const Work &before = work_[n % Depth];
+        early_ += before.number == n && before.draws && before.left;
+    }
 }
 bool Service::work_to_collect() const {
     if (completed_ == submitted_) return false;
@@ -400,7 +413,25 @@ bool Service::gone(u64 owner, u32 n, Gone &out) const {
     }
     return false;
 }
+void Service::drawn_late(const Work &w) {
+    const Shown *shown = nullptr; // the newest before this job
+    for (const Shown &s : shown_)
+        if (s.number && s.number < w.number && (!shown || s.number > shown->number)) shown = &s;
+    for (u32 i = 0; shown && i < w.count; i++) {
+        const Buffer &b = buffers_[(w.handles[i] & ~w.marks) - 1];
+        u64 bytes = 0;
+        if (!b.adopted || w.handles[i] & w.marks & MALUM_JOB_READS || platform_.segment(b.pages, 0, &bytes) != shown->memory)
+            continue;
+        late_++;
+        return;
+    }
+}
+Service::Order Service::order() const {
+    GpuLock l(platform_);
+    return {pictures_, early_, late_};
+}
 void Service::finish(Work &w) {
+    if (w.draws) drawn_late(w);
     completed_++;
     if (w.status != Done) {
         failed_last_ = w.number;

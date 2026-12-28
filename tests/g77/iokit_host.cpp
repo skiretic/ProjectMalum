@@ -46,6 +46,7 @@ bool HostMemory::allocate(u64 bytes, Pages &out) {
 void HostMemory::release(const Pages &p) {
     CHECK(!gpu_locked);
     Block *b = (Block *)p.object;
+    if (--b->users) return; // adopted more than once
     if (b->surface) IOSurfaceUnlock((IOSurfaceRef)b->surface, 0, nullptr), CFRelease(b->surface);
     else ::free(b->cpu);
     live_bytes -= b->bytes;

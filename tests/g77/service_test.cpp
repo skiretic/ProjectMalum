@@ -238,6 +238,54 @@ void more_than_the_hardware_has() {
     CHECK(h.service.spaces() == 0 && h.service.buffers() == 0 && h.memory.live_bytes == 0);
 }
 
+// Are pictures whole when they go onto the panel?
+void order_of_pictures() {
+    constexpr u64 Panel = 77;
+    h.service.desktop(Panel);
+    Program panel(Panel);
+    Pages memory[2];
+    u32 drawn[2], shown[2], va;
+    for (int i = 0; i < 2; i++) {
+        CHECK(h.memory.allocate(16384, memory[i]));
+        ((HostMemory::Block *)memory[i].object)->users = 2;
+        CHECK(h.service.adopt(memory[i], Mine, drawn[i], va) == Result::Ok && h.service.adopt(memory[i], Panel, shown[i], va) == Result::Ok);
+    }
+    const Job j = null_jobs(2);
+    u64 n;
+    const auto draw = [&](u32 picture, u32 mark = 0) {
+        MalumQueuedCl q = render(j, true);
+        q.bo_handles[q.bo_count++] = picture | mark;
+        if (mark) q.flags |= MALUM_JOB_MARKS_READS;
+        CHECK(h.service.submit(q, Mine, n) == Result::Ok);
+    };
+    const auto show = [&](int i) {
+        MalumQueuedCsd q = {};
+        q.csd.cfg[0] = panel.code_va, q.bo_count = 3, q.bo_handles[0] = panel.code, q.bo_handles[1] = panel.data, q.bo_handles[2] = shown[i];
+        CHECK(h.service.submit(q, Panel, n, shown[i]) == Result::Ok);
+    };
+    const auto counted = [&](u64 pictures, u64 early, u64 late) {
+        for (unsigned t = 0; h.service.busy() && t < 200; t++) clock_runs(1);
+        const auto o = h.service.order();
+        CHECK(!h.service.busy() && o.pictures == pictures && o.early == early && o.late == late, "%llu pictures, %llu early, %llu late", o.pictures, o.early, o.late);
+    };
+    CHECK(panel.run(panel.data_va, 1, n) == Result::Ok);
+    draw(drawn[0]), draw(drawn[0]), show(0), draw(drawn[1]), draw(drawn[1]), show(1); // the next picture is drawn meanwhile
+    counted(2, 0, 0);
+    draw(drawn[0]), draw(drawn[1], MALUM_JOB_READS), show(0); // the old picture may be drawn into again, and the new one read
+    counted(3, 0, 0);
+    draw(drawn[0]), draw(drawn[1]); // this is what must not happen
+    counted(3, 0, 1);
+    show(1);
+    counted(4, 0, 1);
+    // The panel's job waits for a drawing job that hangs, until that is stopped.
+    g77_job_header((u32 *)(cpu(j.handle, Mine) + 128), 125, 1, 0, 0, 0, 0);
+    CHECK(h.service.sync(j.handle, Mine, 0, 0) == Result::Ok);
+    draw(drawn[0]), show(0);
+    counted(5, 0, 1);
+    h.service.owner_gone(Mine), h.service.owner_gone(Panel);
+    h.service.desktop(Mine);
+}
+
 // Programs come, work, fail, hang and go in any order; what the desktop draws is always right.
 void any_order(unsigned seed) {
     srand(seed);
@@ -359,6 +407,7 @@ int main() {
     h.service.desktop(Mine);
     apart();
     more_than_the_hardware_has();
+    order_of_pictures();
     for (unsigned seed = 0; seed < 60; seed++) any_order(seed);
     CHECK(h.service.buffers() == 0 && h.memory.live_bytes == 0, "%u buffers, %llu bytes left", h.service.buffers(), h.memory.live_bytes);
     flush_waits();

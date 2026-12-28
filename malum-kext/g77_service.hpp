@@ -58,8 +58,14 @@ class Service : public Events {
     u32 lost() const { return lost_; } // buffers whose memory is kept for good, because the GPU did not reset
 
     Result submit(const MalumQueuedCl &job, u64 owner, u64 &number);
-    Result submit(const MalumQueuedCsd &job, u64 owner,
-                  u64 &number); // cfg[0]: the first job of a compute chain
+    // cfg[0]: the first job of a compute chain. picture: the handle of a desktop picture that it brings onto the panel.
+    Result submit(const MalumQueuedCsd &job, u64 owner, u64 &number, u32 picture = 0);
+    // Is a picture whole when it goes onto the panel? early: drawing jobs sent before its panel job that had not ended when that
+    // did. late: jobs that wrote into a picture, sent after its panel job and before that of the next picture.
+    struct Order {
+        u64 pictures, early, late;
+    };
+    Order order() const;
 
     struct Status {
         u64 submitted, completed, failed_last;
@@ -149,7 +155,9 @@ class Service : public Events {
         u32 status;
         bool sync;
         u32 marks; // which bits of the handles are marks
+        bool draws, shows; // a drawing job; a picture's panel job
     };
+    void drawn_late(const Work &w);
     Result insert(const Pages &pages, Space &s, bool adopted, u32 &handle, u32 &va);
     void remove(u32 index);
     Buffer *find(u32 handle, u64 owner);
@@ -173,11 +181,16 @@ class Service : public Events {
     u32 live_ = 0, lost_ = 0;
     Work work_[Depth] = {}; // work number n is in entry n % Depth
     u32 last_[Slots] = {}; // what submit() of the GPU returned: the slots do not wait for one another by themselves
+    struct Shown {
+        u64 number, memory; // the panel job; where the picture begins
+    } shown_[8] = {};       // the newest is pictures_ % 8
+    u64 pictures_ = 0, late_ = 0;
     u64 submitted_ = 0, completed_ = 0, failed_last_ = 0, failed_ = 0, desktop_failed_ = 0;
     struct {
         u64 address;
         bool seen;
     } faults_[Hardware] = {}; // from here on: under the spin lock, as is Work's left and status
+    u64 early_ = 0;
     Failure failures_[8] = {};
     Gone gone_[256] = {};
     u32 gone_next_ = 0;
