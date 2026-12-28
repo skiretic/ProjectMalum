@@ -30,23 +30,30 @@ static void make(Frame &f, int panel_x, int y, int finger = 1, int state = 3, in
     std::memcpy(f, made, sizeof(f));
 }
 
+/* The first finger; as the driver, which keeps the last touch if a frame is refused. */
+static bool decode(const Frame &f, Touch &t) {
+    Touches all = {};
+    if (!decode_frame(f, sizeof(f), all)) return false;
+    t = all.first();
+    return true;
+}
+
 static void test_frames() {
     Frame f;
     Touch t = {};
     for (const Vector v :
          {Vector{0, 0}, Vector{749, 0}, Vector{0, 1333}, Vector{749, 1333}, Vector{734, 56}}) {
         make(f, v.x, v.y);
-        CHECK(decode_frame(f, t) && t.down && t.finger == 1u && t.at.x == v.x && t.at.y == v.y);
+        CHECK(decode(f, t) && t.down && t.finger == 1u && t.at.x == v.x && t.at.y == v.y);
     }
     make(f, 100, 200, 2, 0);
-    CHECK(decode_frame(f, t) && !t.down);
+    CHECK(decode(f, t) && !t.down);
     make(f, 100, 200, 1, 3, 0x80); /* the top bit is no finger */
-    CHECK(decode_frame(f, t) && !t.down);
+    CHECK(decode(f, t) && !t.down);
 
     const Touch before = t = {true, 3u, {5, 6}};
     const auto refused = [&] {
-        return !decode_frame(f, t) && t.down == before.down && t.at.x == before.at.x &&
-               t.finger == before.finger;
+        return !decode(f, t) && t.down == before.down && t.at.x == before.at.x && t.finger == before.finger;
     };
     make(f, 100, 200), f[6] = 0u;
     CHECK(refused());
@@ -60,6 +67,38 @@ static void test_frames() {
     CHECK(refused());
     std::memset(f, 0xFF, sizeof(f)), f[6] = 0xABu;
     CHECK(refused());
+}
+
+static void test_several_fingers() {
+    uint8_t f[kLongFrameBytes] = {};
+    const auto fill = [&](int fingers) {
+        std::memset(f, 0, sizeof(f));
+        for (int i = 0; i < fingers; ++i) {
+            Frame one;
+            make(one, 100 + 50 * i, 300 + 200 * i, i + 1);
+            std::memcpy(f + (i == 0 ? 0 : 5 * i + 2), one, 5u);
+        }
+        f[5] = static_cast<uint8_t>(fingers), f[6] = f[5 * fingers + 2] = 0xABu;
+    };
+    for (int n = 2; n <= 5; ++n) {
+        fill(n);
+        const uint32_t bytes = static_cast<uint32_t>(5 * n + 3);
+        Touches t = {};
+        CHECK(frame_bytes(f) == bytes && decode_frame(f, bytes, t) && t.count == static_cast<uint32_t>(n));
+        for (int i = 0; i < n; ++i)
+            CHECK(t.finger[i].down && t.finger[i].finger == i + 1 && t.finger[i].at.x == 100 + 50 * i &&
+                  t.finger[i].at.y == 300 + 200 * i);
+        CHECK(!decode_frame(f, bytes - 1u, t) && !decode_frame(f, kFrameBytes, t));
+        f[bytes - 1u] = 0u;
+        CHECK(!decode_frame(f, sizeof(f), t) && t.count == static_cast<uint32_t>(n));
+    }
+    Touches t = {};
+    fill(3);
+    f[7] = 2 << 4; /* the second one is being lifted */
+    CHECK(decode_frame(f, sizeof(f), t) && t.count == 2u && t.finger[1].finger == 3u && !t.of(2u).down);
+    f[7] = 1 << 4 | 6; /* the same number twice */
+    CHECK(decode_frame(f, sizeof(f), t) && t.count == 2u && t.of(1u).at.x == 100);
+    CHECK(frame_bytes((const uint8_t[]){0, 0, 0, 0, 0, 0xFF, 0xAB}) == kFrameBytes);
 }
 
 static void test_commands() {
@@ -179,6 +218,27 @@ static void test_gestures() {
     }
 }
 
+/* A finger that may be the first of several does not press at once, but its way is never lost. */
+static void test_patience() {
+    for (const uint32_t steps : {4u, 5u, 30u}) { /* a flick that ends before kLandMs, and two that do not */
+        Finger f(1u, true);
+        Seen s;
+        uint32_t now = 0u;
+        int x = 100;
+        for (uint32_t i = 0u; i < steps; ++i, now += 8u) {
+            x = 100 + 20 * static_cast<int>(i);
+            add(s, f.update(now, {true, 1u, {x, 200}}));
+            if (now < Finger::kLandMs) CHECK(s.presses == 0u && f.may_yield());
+        }
+        for (int i = 0; i < 10; ++i, now += 8u)
+            add(s, f.update(now, Touch{}));
+        CHECK(!f.busy() && s.presses == 1u && s.releases == 1u);
+        CHECK(s.reports[1] == touch_report(kInRange | kPressed, {100, 200}, 1u));
+        CHECK(s.reports[s.reports.size() - 3u] == touch_report(kInRange | kPressed, {x, 200}, 1u));
+        CHECK(s.reports[s.reports.size() - 2u] == touch_report(kInRange, {x, 200}, 1u));
+    }
+}
+
 static void test_volume() {
     VolumeKeys v;
     CHECK(v.update(0xFFFFu) == 0u && v.update(0xFFFEu) == 0u && v.update(0xFFFEu) == kVolumeUp);
@@ -226,6 +286,8 @@ template <size_t N> static uint32_t report_bits(const uint8_t (&d)[N]) {
 
 int main() {
     test_frames();
+    test_several_fingers();
+    test_patience();
     test_commands();
     test_places();
     test_gestures();
