@@ -4,6 +4,7 @@
 
 #define MT6893_WITH_AUDIO 1
 #define main safety_main
+#include <vector>
 #include "mt6893_safety_driver.cpp"
 #undef main
 
