@@ -30,6 +30,7 @@ sources = [
     "mt6893_traps.cpp",
     "trap_census.cpp",
     "flagm_veneers.cpp",
+    "jit_code.cpp",
     "mt6893_sched_big.cpp",
     "mt6893_awake.cpp",
     "mt6893_charge.cpp",

@@ -88,7 +88,7 @@ class TestTrapCensus(unittest.TestCase):
             r"uint64_t magic;\s*RecordFn record;[^\n]*\n\s*uint64_t flags;",
         )
         self.assertIn("abi[0] == TRAP_ABI_MAGIC ? abi[2] : 0ULL", shim)
-        self.assertRegex(header, r"uint64_t t1_hvc_logs;[^\n]*\n\s*uint64_t reserved;\n\s*VeneerSlotFn veneer_slot;")
+        self.assertRegex(header, r"uint64_t t1_hvc_logs;[^\n]*\n\s*FrintFn frint;[^\n]*\n\s*VeneerSlotFn veneer_slot;")
         self.assertEqual(_define(shim, "TRAP_ABI_VENEER_SLOT"), 6)
         # malum_rosetta_cpu: same field in both, and the kext's default is the shim's.
         shift = int(re.search(r"kRosettaCpuShift = (\d+)u;", header).group(1))
@@ -100,6 +100,7 @@ class TestTrapCensus(unittest.TestCase):
         # Interrupt words: the shim uses word indices, EL2 a physical address.
         self.assertEqual(_define(shim, "TRAP_ABI_NO_RELAY"), 64 // 8)
         self.assertEqual(_define(shim, "TRAP_ABI_T1_LOGS"), 32 // 8)
+        self.assertEqual(_define(shim, "TRAP_ABI_FRINT"), 40 // 8)
         self.assertEqual(_define(shim, "TRAP_ABI_IRQS"), 128 // 8)
         self.assertEqual(_define(shim, "TRAP_ABI_IRQ_STRIDE"), 64 // 8)
         self.assertIn(
