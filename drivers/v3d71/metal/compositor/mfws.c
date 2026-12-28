@@ -190,11 +190,14 @@ static uint32_t param_at(uint32_t bytes) {
     return bytes > room ? at + room : at;
 }
 
+static bool mfws_off(const char *word);
 static struct draw_streams draw_streams(uint32_t vertex_bytes, uint32_t param_bytes) {
     const struct sub_slot *slot = &g_slots[g_batch.slot];
     const uint32_t at = param_at(param_bytes);
-    const bool vertices = g_batch.vb_used + vertex_bytes <= COMPACT_PARAMS;
-    const bool params = at + param_bytes <= COMPACT_UPLOAD - COMPACT_PARAMS;
+    /* "firstpage" in malum_off: not in the shared page. The offsets are the same, so it can change within a batch. */
+    const bool shared = !mfws_off("firstpage");
+    const bool vertices = shared && g_batch.vb_used + vertex_bytes <= COMPACT_PARAMS;
+    const bool params = shared && at + param_bytes <= COMPACT_UPLOAD - COMPACT_PARAMS;
     return (struct draw_streams){
         .vertex = vertices ? slot->compact : slot->vb,
         .params = params ? slot->compact : slot->params[at / PARAM_SIZE],
