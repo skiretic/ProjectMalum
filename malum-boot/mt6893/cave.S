@@ -7,7 +7,7 @@
     .text
     .global el1_hvc, gic_bpr0, gic_igrpen0, ramlog_init, ramlog_tr0, ramlog_td0, ramlog_rr0, ramlog_rd0, wdt_switch
     .global console_both, screen_test_text, message_unknown, message_name, message_crumb, core_entry
-    .global ram_holes, ram_steal_panic, ram_clean
+    .global ram_holes, ram_steal_panic, ram_clean, sched_choose, sched_check, sched_select
 
 /* Answers one HVC. A per-site stub saved x30 at [sp]; [sp, #8] is free. Changes x0 only and keeps the
  * flags, as the EL2 stub does. */
@@ -336,3 +336,45 @@ console_both:
     bl      serial_putc_body
     ldp     x0, x30, [sp], #16
     b       vcputc_options
+
+/* The scheduler, see sched_big.h. In place of choose_processor's PACIBSP: x0 set, x1 hint, x2 thread, x3 options. */
+sched_choose:
+    stp     x0, x1, [sp, #-48]!
+    stp     x2, x3, [sp, #16]
+    str     x30, [sp, #32]
+    bl      sched_prefer
+    ldr     x30, [sp, #32]
+    ldp     x2, x3, [sp, #16]
+    ldp     x0, x1, [sp], #48
+    hint    #27                         /* PACIBSP */
+    b       choose_processor_back
+
+/* csw_check_locked's call of the run queue's check: x0 processor; its thread is in x20. Returns the reason to interrupt it, or 0. */
+sched_check:
+    stp     x0, x30, [sp, #-16]!
+    bl      processor_csw_check
+    cbnz    w0, 1f
+    ldr     x0, [sp]
+    mov     x1, x20
+    bl      sched_should_leave          /* 1 is AST_PREEMPT */
+1:  ldr     x30, [sp, #8]
+    add     sp, sp, #16
+    ret
+
+/* In place of thread_select's str w9, [sp, #84]. w8: the thread cannot go on here; w9: it has to find another core; x20: processor;
+ * x25: thread; [sp, #88]: the reason's address. Only w8 and w9 are in use here. */
+sched_select:
+    tbnz    w8, #0, 1f
+    ldr     x2, [sp, #88]
+    stp     x8, x9, [sp, #-32]!
+    str     x30, [sp, #16]
+    mov     x0, x20
+    mov     x1, x25
+    bl      sched_leaves
+    ldr     x30, [sp, #16]
+    ldp     x8, x9, [sp], #32
+    cbz     w0, 1f
+    mov     w8, #1
+    mov     w9, #1
+1:  str     w9, [sp, #84]
+    ret

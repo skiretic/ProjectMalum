@@ -60,6 +60,8 @@ struct FakeMmio {
 #include "../malum-kext/mt6893_audio_hw.cpp"
 #include "../malum-kext/mt6893_audio_test.cpp"
 void malum::load_log::print_kept() noexcept {}
+static int32_t g_scheduler_mc = 0; /* what the scheduler was told last */
+void malum::mt6893_sched_big::heat(int32_t mc) noexcept { g_scheduler_mc = mc; }
 
 using namespace malum;
 namespace safety = malum::mt6893_safety;
@@ -623,6 +625,7 @@ static void healthy() {
     const safety::Reading r = safety::last_reading();
     CHECK(r.protects && !r.stopping && r.soc_ok && r.board_ok && r.exact && r.duty == 77u &&
           r.now_ms - r.at_ms < 1100u);
+    CHECK(g_scheduler_mc == r.soc_mc);
     CHECK(r.soc_mc > 44000 && r.soc_mc < 46000 && r.cpu_mc[7] > 44000 && r.cpu_mc[7] <= r.soc_mc);
     /* The watchdog may go on for a minute, not until the end of the run. */
     CHECK(model::log64(RL_LAST) > model::g_now_us + 55000000u &&
