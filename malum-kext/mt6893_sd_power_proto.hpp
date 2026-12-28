@@ -73,6 +73,13 @@ inline constexpr uint32_t gicd_bit(uint32_t interrupt) noexcept {
 inline constexpr uint32_t kFirstSdPin = 51u;
 inline constexpr uint32_t kLastSdPin = 56u;
 inline constexpr uint32_t kSdPinFunction = 1u;
+/* Their drive strength, 3 bits each for clock, command and all data lines: 1 = 4 mA (Linux), 3 = 8 mA. */
+inline constexpr uint64_t kSdPadPhys = 0x11E20000ULL;
+inline constexpr uint32_t drive_bits(uint32_t raw) noexcept {
+    return (raw << 18) | (raw << 21) | (raw << 24);
+}
+inline constexpr uint32_t kDriveMask = drive_bits(7u);
+inline constexpr uint32_t kDrive8mA = drive_bits(3u);
 inline constexpr uint32_t kCardDetectPin = 23u;
 inline constexpr uint32_t pin_mode_reg(uint32_t pin) noexcept {
     return 0x300u + (pin / 8u) * 0x10u;

@@ -176,7 +176,8 @@ python3 -m unittest tests.test_mt6893_kext tests.test_mt6893_safety tests.test_m
 `pack.py` adds the device tree node `/arm-io/mt6893-msdc1` for the handheld only. Without it, as in QEMU, the driver stays off and
 touches no register. The kext leaves the first 16 KiB of its RW region to the ring of `el1_only.py --trace`.
 
-The microSD driver works on the device: 4-bit High Speed at 48 MHz, 23 MB/s for reads, or DDR50, 44 MB/s for reads and 16 MB/s for writes. Checksums of
+The microSD driver works on the device: 4-bit High Speed at 48 MHz, 23 MB/s for reads, or DDR50, 44 MB/s for reads and 16 MB/s for writes. A test version also ran SDR104 at 192 MHz: up to 87 MB/s
+for reads and 35 MB/s for writes, and its write test passed. Checksums of
 ranges from the first to the last block match Linux's, and macOS finds the card's partitions. The write test has passed three times, once in DDR50, and Linux
 found nothing changed outside its window in the parts of the card that were compared. The nested disk has not been used on the device yet.
 
@@ -543,7 +544,8 @@ table of the device's unit, and checks that nothing outside macOS's partition ch
 | `malum_sd_read` | — | The same disk, read-only. Without either argument macOS sees the whole card, read-only. |
 | `malum_sd_write_test` | — | A run number, `1` to `999999999`: **overwrites** parts of that partition with a pattern that contains the number, and reads them back. Only if its GPT name is `MALUM-SCRATCH`, and only with a number that is not on the card yet. |
 | `malum_sd_write_speed` | `0` | `1`: **overwrites** the first 36 MiB of the partition given with `malum_sd_write`, only if its GPT name is `MALUM-SCRATCH`, and prints how long writes of different sizes take, and where the time goes. macOS gets no disk. |
-| `malum_sd_ddr` | `1` | 1.8 V signalling and DDR50, 48 MB/s on the bus instead of 24; `0` stays with High Speed at 3.3 V. DDR50 is used only if a sweep of the receive delay finds a safe window and repeated reads equal those at low speed. If it fails, at the start or later, the card is power-cycled and used in High Speed. Needs `malum_sd_power=1`. SDR104 is not supported. |
+| `malum_sd_ddr` | `1` | 1.8 V signalling and DDR50, 48 MB/s on the bus instead of 24; `0` stays with High Speed at 3.3 V. DDR50 is used only if a sweep of the receive delay finds a safe window and repeated reads equal those at low speed. If it fails, at the start or later, the card is power-cycled and used in High Speed. Needs `malum_sd_power=1`. |
+| `malum_sd_sdr104` | `0` | `1` tries SDR104 first: 192 MHz, 96 MB/s on the bus, with 8 mA drivers on the card's pins. It is used only if a sweep finds safe receive delays and repeated reads equal those at low speed. If it fails, at the start or later, or after four errors that a repeat could mend, the card is power-cycled and used in DDR50 (High Speed with `malum_sd_ddr=0`). Needs `malum_sd_power=1`. |
 | `malum_sd_power` | `1` | `0` skips the power cycle of the card and all I2C traffic to the MT6360. The card must then be powered already. |
 | `malum_sd_check` | — | `LBA:COUNT,...` in decimal blocks: reads these ranges at the start and prints their CRC-32 (as Python's `zlib.crc32`) and the speed, then the disks found on the card. |
 | `malum_ufs` | `0` | `1` turns the UFS driver on. |

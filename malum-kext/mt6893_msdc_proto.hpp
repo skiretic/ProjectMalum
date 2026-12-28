@@ -55,6 +55,7 @@ inline constexpr uint32_t kCfgClockStable = 1u << 7;
 inline constexpr uint32_t kCfgDivShift = 8u;
 inline constexpr uint32_t kCfgDivMax = 0xFFFu;
 inline constexpr uint32_t kCfgModeMask = 3u << 20; /* 0 = SDR with divider */
+inline constexpr uint32_t kCfgModeFull = 1u << 20; /* no divider: the source clock itself */
 inline constexpr uint32_t kCfgModeDdr = 2u << 20;  /* with divider 0: source / 4, data on both edges */
 inline constexpr uint32_t kCfgHs400 = 1u << 22;
 
@@ -88,6 +89,7 @@ inline constexpr uint32_t kSdcWriteTimeoutMask = 0x1FFFu << kSdcWriteTimeoutShif
 inline constexpr uint32_t kSdcWidthMask = 3u << 16;
 inline constexpr uint32_t kSdcWidth4 = 1u << 16;
 inline constexpr uint32_t kSdcSdio = 1u << 19;
+inline constexpr uint32_t kSdcDataTimeoutMask = 0xFFu << 24;
 inline constexpr uint32_t kSdcDataTimeoutShift = 24u; /* units of 2^20 card clocks */
 
 /* SDC_STS */

@@ -172,19 +172,22 @@ struct Card {
     bool present = true, app = false, selected = false, ready = false;
     uint32_t refuse_wide = 0u; /* 1: with an error bit, 2: without an answer */
     uint32_t state = 0u, error = 0u, width = 1u, read_at = 0u, write_at = 0u, power_cycles = 0u;
-    bool high_speed = false, ddr = false, at_1v8 = false;
+    bool high_speed = false, ddr = false, at_1v8 = false, sdr104 = false;
     uint32_t count = 0u; /* CMD23 */
     bool counted = false;
     uint32_t switching = 0u; /* to 1.8 V: 1 = lines low, waits for the clock to stop; 2 = stopped */
     uint64_t stopped_us = 0u;
 } g_card;
 /* What the card and the board can do. */
-bool g_offers_1v8, g_offers_ddr, g_switch_fails, g_no_switch;
-bool g_slow = true;       /* malum_sd_ddr=0, but for the tests that ask for DDR50 */
-uint32_t g_silent_delays; /* here it is damaged, and no CRC error tells */
-uint32_t g_good_delays;   /* bit n: DDR50 data arrives intact at receive delay n */
-uint32_t g_ddr_bad_after; /* so many DDR50 transfers work, then none */
-uint32_t g_other_card;    /* the next card to be powered has another serial number */
+bool g_offers_1v8, g_offers_ddr, g_offers_sdr104, g_switch_fails, g_no_switch;
+bool g_slow = true;                        /* malum_sd_ddr=0, but for the tests that ask for DDR50 */
+uint32_t g_silent_delays;                  /* here it is damaged, and no CRC error tells */
+uint32_t g_good_delays;                    /* bit n: DDR50 data arrives intact at receive delay n */
+uint32_t g_ddr_bad_after;                  /* so many DDR50 transfers work, then none */
+uint32_t g_fast_delays;                    /* bit n: SDR104 data arrives intact at receive delay n */
+uint32_t g_fast_answers;                   /* and so do answers */
+uint32_t g_fast_bad_after, g_fast_bad_for; /* so many SDR104 transfers work, then so many fail */
+uint32_t g_other_card;                     /* the next card to be powered has another serial number */
 bool card_powered() {
     return (g_ldo[power::kLdo5Control] & 0x40u) && (g_ldo[power::kLdo3Control] & 0x40u);
 }
@@ -290,6 +293,9 @@ void store(uint64_t at, const uint8_t *data, size_t bytes) {
 }
 
 void execute(uint32_t raw);
+bool fast_clock() {
+    return (reg(msdc::kRegCfg) & msdc::kCfgModeMask) == msdc::kCfgModeFull;
+}
 void send_command(uint32_t raw) {
     using namespace msdc;
     const uint32_t index = raw & 63u;
@@ -328,6 +334,13 @@ void execute(uint32_t raw) {
     const bool data = (raw & (3u << 11)) != 0u;
     CHECK(g_card.switching == 0u); /* no command before the switch is complete */
     const bool host_ddr = (reg(kRegCfg) & kCfgModeMask) == kCfgModeDdr;
+    if (fast_clock()) {
+        CHECK(g_card.sdr104 && g_msdc_input == 4u && ((reg(kRegCfg) >> 8) & 0xFFFu) == 0u);
+        CHECK((g_plain[power::kSdPadPhys] & power::kDriveMask) == power::kDrive8mA);
+        CHECK((reg(kRegSdcCfg) >> 24) == 160u && ((reg(kRegSdcCfg) >> 2) & 0x1FFFu) == 520u);
+    } else {
+        CHECK((reg(kRegSdcCfg) >> 24) == 40u && ((reg(kRegSdcCfg) >> 2) & 0x1FFFu) == 130u);
+    }
     CHECK(!host_ddr || ((reg(kRegCfg) >> 8) & 0xFFFu) == 0u);
     if (data) {
         CHECK(g_illegal_ok || host_ddr == g_card.ddr);
@@ -392,15 +405,19 @@ void execute(uint32_t raw) {
             g_card.width = arg == 2u ? 4u : 1u;
         } else {
             std::memset(g_small, 0, sizeof(g_small));
-            const bool can_ddr = g_offers_ddr && g_card.at_1v8;
+            const bool can_ddr = g_offers_ddr && g_card.at_1v8, can_104 = g_offers_sdr104 && g_card.at_1v8;
             CHECK((arg & 0x7FFFFFF0u) == 0x00FFFFF0u);
             const uint32_t function = arg & 15u;
-            CHECK(function == 1u || (function == 4u && g_card.at_1v8 && g_card.width == 4u));
-            g_small[13] = can_ddr ? 0x1Fu : 0x03u;
-            g_small[16] = function == 4u && !can_ddr ? 0xFu : static_cast<uint8_t>(function);
+            CHECK(function == 1u ||
+                  ((function == 3u || function == 4u) && g_card.at_1v8 && g_card.width == 4u));
+            g_small[13] = static_cast<uint8_t>((can_ddr ? 0x17u : 0x03u) | (can_104 ? 8u : 0u));
+            g_small[16] = (function == 4u && !can_ddr) || (function == 3u && !can_104)
+                              ? 0xFu
+                              : static_cast<uint8_t>(function);
             if (arg >> 31) {
                 g_card.high_speed = function == 1u;
                 g_card.ddr = function == 4u && can_ddr;
+                g_card.sdr104 = function == 3u && can_104;
             }
         }
         return answer(status);
@@ -500,6 +517,20 @@ void run_dma() {
         if (g_ddr_bad_after && --g_ddr_bad_after == 0u) g_good_delays = 0u;
         if (((g_good_delays >> delay) & 1u) == 0u) {
             if (g_pending == 17u || g_pending == 18u) std::memset(data, 0x77, bytes);
+            if (g_pending == 17u) g_card.state = 4u;
+            if (g_pending == 24u) start_program();
+            return raise(kIntDataCrc);
+        }
+    }
+    if (fast_clock()) {
+        const uint32_t delay = (g_plain[kMsdcTopPhys] >> 7) & 31u;
+        bool bad = ((g_fast_delays >> delay) & 1u) == 0u;
+        if (g_fast_bad_after != 0u)
+            --g_fast_bad_after;
+        else if (g_fast_bad_for != 0u)
+            --g_fast_bad_for, bad = true;
+        if (bad) {
+            if (!writing) std::memset(data, 0x77, bytes);
             if (g_pending == 17u) g_card.state = 4u;
             if (g_pending == 24u) start_program();
             return raise(kIntDataCrc);
@@ -663,6 +694,11 @@ void reset() {
     g_ldo[kLdo5Voltage] = 0x70u;
     g_card = {};
     g_offers_1v8 = g_offers_ddr = true;
+    g_offers_sdr104 = false;
+    g_fast_delays = 0xFFFFFC00u; /* as measured on the handheld */
+    g_fast_answers = 0xFFFFFC3Fu;
+    g_fast_bad_after = g_fast_bad_for = 0u;
+    g_plain[power::kSdPadPhys] = 0x01252011u;
     g_switch_fails = g_no_switch = false;
     g_silent_delays = 0u;
     g_good_delays = ~0u;
@@ -688,7 +724,7 @@ void reset() {
     g_write_commands = g_stray_writes = g_busy = g_program_error = g_partial = g_writes_left = 0u;
     g_busy_after = 3u;
     msdc::g_ctl = {};
-    power::g_top = power::g_infra = power::g_gpio = power::g_apmixed = {};
+    power::g_top = power::g_infra = power::g_gpio = power::g_apmixed = power::g_pads = {};
     malum::mt6893_i2c::g_state = {};
 }
 } // namespace model
@@ -1640,6 +1676,164 @@ void test_ddr50() {
     CHECK(!msdc::register_service() && logged("run 4 PASSED") && logged("DDR50 at 1.8 V"));
 }
 
+/* malum_sd_sdr104=1: SDR104, then DDR50, then High Speed. */
+void test_sdr104() {
+    using namespace model;
+    g_slow = false;
+    const uint32_t linux_drive = 0x01252011u;
+    const auto start = [](const std::function<void()> &change = [] {}) {
+        reset();
+        share_card();
+        g_boot_args += " malum_sd_sdr104=1";
+        g_offers_sdr104 = true;
+        g_illegal_ok = true; /* a command that got through although its answer did not */
+        g_command_fault = [](uint32_t) {
+            const uint32_t delay = (g_plain[msdc::kMsdcTopPhys + 4u] >> 5) & 31u;
+            return fast_clock() && ((g_fast_answers >> delay) & 1u) == 0u ? kAnswerLost : kNone;
+        };
+        change();
+        return msdc::register_service();
+    };
+    const auto in_sdr104 = [] {
+        return g_card.sdr104 && fast_clock() && msdc::g_ctl.mode == msdc::Mode::Sdr104;
+    };
+    const auto in_ddr50 = [&] {
+        return g_card.ddr && g_card.at_1v8 && msdc::g_ctl.mode == msdc::Mode::Ddr50 &&
+               g_plain[power::kSdPadPhys] == linux_drive;
+    };
+    const auto in_high_speed = [&] {
+        return g_card.high_speed && !g_card.at_1v8 && msdc::g_ctl.mode == msdc::Mode::HighSpeed &&
+               g_plain[power::kSdPadPhys] == linux_drive;
+    };
+    const auto works = [] {
+        const std::vector<uint8_t> old = g_media;
+        for (uint64_t block : {0u, 5u, 6000u})
+            CHECK(write_blocks(block, 300u, static_cast<uint8_t>(block + 3u)) == kIOReturnSuccess &&
+                  read_blocks(block, 300u) == kIOReturnSuccess);
+        CHECK(outside_unchanged(old) && synchronize() == kIOReturnSuccess);
+    };
+
+    /* Off by default: not even asked for, and the pins stay as they are. */
+    reset();
+    share_card();
+    g_offers_sdr104 = true;
+    CHECK(msdc::register_service() && in_ddr50() && !logged("SDR104") && !power::g_pads.valid());
+
+    CHECK(start() && in_sdr104() && g_card.power_cycles == 1u && logged("SDR104 at 1.8 V, 1919999"));
+    if (!logged("delay 20 and 20") && !logged("delay 21 and 21")) std::fputs(g_log.c_str(), stderr);
+    CHECK(logged("answers 0xfffffc3f, reads 0xfffffc00: delay 21 and 21"));
+    works();
+    CHECK(in_sdr104() && !logged("failed"));
+    /* Data and answers each get their own delay. */
+    CHECK(start([] { g_fast_answers = 0x0000FFFFu, g_fast_delays = 0xFFFF0000u >> 4; }) && !in_sdr104());
+    CHECK(start([] { g_fast_answers = 0x00FFFFFFu, g_fast_delays = 0xFFFFFF00u; }) && in_sdr104());
+    works();
+
+    /* It does not work at the start: DDR50. */
+    const auto ddr50 = [&](const char *why, const std::function<void()> &change) {
+        CHECK(start(change) && in_ddr50() && g_card.power_cycles == 2u);
+        CHECK(logged(why) && logged("no SDR104, trying DDR50") && logged("DDR50 at 1.8 V"));
+        works();
+    };
+    ddr50("offers no SDR104", [] { g_offers_sdr104 = false; });
+    ddr50("not safe", [] { g_fast_delays = 0u; });
+    ddr50("not safe", [] { g_fast_delays = 0x7Fu << 10; });
+    ddr50("not safe", [] { g_fast_answers = 0x7Fu << 10; });
+    ddr50("setup failed", [] { g_fast_bad_after = 55u, g_fast_bad_for = 1u; });
+    ddr50("setup failed", [] { /* silent at speed */
+                               g_command_fault = [](uint32_t) { return fast_clock() ? kNotReceived : kNone; };
+    });
+    ddr50("setup failed", [] { /* hangs until its power goes */
+                               g_command_fault = [](uint32_t) {
+                                   return g_card.sdr104 ? kNotReceived : kNone;
+                               };
+    });
+    /* Neither does DDR50, or it is not wanted. */
+    CHECK(start([] { g_fast_delays = g_good_delays = 0u; }) && in_high_speed() && g_card.power_cycles == 3u);
+    works();
+    CHECK(start([] { g_fast_delays = 0u, g_boot_args += " malum_sd_ddr=0"; }) && in_high_speed() &&
+          g_card.power_cycles == 2u);
+    CHECK(start([] { g_offers_1v8 = false; }) && in_high_speed() && g_card.power_cycles == 1u);
+    /* No power cycle, no 1.8 V. */
+    reset();
+    g_offers_sdr104 = true;
+    g_boot_args = "malum_sd_sdr104=1 malum_sd_power=0";
+    g_ldo[power::kLdo3Control] = g_ldo[power::kLdo5Control] = 0x44u;
+    CHECK(msdc::register_service() && in_high_speed());
+
+    /* It stops working in use: the same request goes on in DDR50, with its own data. */
+    for (const bool write : {true, false}) {
+        CHECK(start() && in_sdr104());
+        const std::vector<uint8_t> old = g_media;
+        g_fast_bad_after = 1u;
+        g_fast_bad_for = ~0u;
+        CHECK((write ? write_blocks(50u, 400u, 0x6Bu) : read_blocks(50u, 400u)) == kIOReturnSuccess);
+        CHECK(in_ddr50() && g_card.power_cycles == 2u && !msdc::g_ctl.write_failed);
+        CHECK(logged("SDR104 fails: starting the card again in DDR50"));
+        CHECK(outside_unchanged(old) && (write || g_media == old));
+        works();
+        /* And then DDR50 does. */
+        g_ddr_bad_after = 1u;
+        CHECK(write_blocks(50u, 400u, 0x6Cu) == kIOReturnSuccess && in_high_speed());
+        works();
+    }
+    /* DDR50 does not start either. */
+    CHECK(start() && in_sdr104());
+    g_fast_bad_for = ~0u;
+    g_good_delays = 0u;
+    CHECK(write_blocks(50u, 400u, 0x6Du) == kIOReturnSuccess && in_high_speed() && g_card.power_cycles == 3u);
+    works();
+    /* The stop command of a write gets lost: the card is still busy or waiting when the fall-back begins. */
+    CHECK(start() && in_sdr104());
+    g_command_fault = [](uint32_t index) { return index == 12u && fast_clock() ? kNotReceived : kNone; };
+    CHECK(write_blocks(50u, 400u, 0x6Eu) == kIOReturnSuccess && in_ddr50() && g_stray_writes == 0u);
+    works();
+    /* Single errors are repeated, but the fourth ends SDR104 although every request was good. */
+    CHECK(start() && in_sdr104());
+    for (uint32_t n = 1u; n <= 4u; ++n) {
+        CHECK(in_sdr104());
+        g_fast_bad_for = 1u;
+        CHECK((n & 1u ? write_blocks(50u, 4u, static_cast<uint8_t>(n)) : read_blocks(50u, 4u)) ==
+              kIOReturnSuccess);
+    }
+    CHECK(in_ddr50() && g_card.power_cycles == 2u);
+    works();
+
+    /* Never on another card. */
+    CHECK(start() && in_sdr104());
+    const std::vector<uint8_t> old = g_media;
+    g_fast_bad_for = ~0u;
+    g_other_card = 1u;
+    CHECK(write_blocks(50u, 4u, 0x6Du) == kIOReturnIOError && logged("did not come back"));
+    CHECK(write_blocks(50u, 4u, 0x6Eu) == kIOReturnIOError && read_blocks(50u, 4u) == kIOReturnIOError);
+    CHECK(g_media == old && synchronize() == kIOReturnIOError);
+
+    /* The window is the same in SDR104, down to the last check. */
+    CHECK(start() && in_sdr104());
+    const uint32_t sent = g_write_commands;
+    msdc::g_ctl.after_cmd55 = false;
+    reg(msdc::kRegBlkNum) = 1u;
+    for (const uint64_t at : {kFirst - 1u, g_may_last + 1u, uint64_t{0u}})
+        CHECK(!msdc::issue(msdc::encode_data_cmd(24u, true, 512u, 1u), static_cast<uint32_t>(at), true));
+    CHECK(g_write_commands == sent && g_stray_writes == 0u);
+    /* And outside SDR104 nothing can choose it. */
+    reset();
+    share_card();
+    g_offers_sdr104 = true;
+    CHECK(msdc::register_service() && in_ddr50());
+    reg(msdc::kRegBlkNum) = 1u;
+    CHECK(!msdc::issue(msdc::encode_data_cmd(6u, false, 64u, 1u), msdc::kSwitchToSdr104, true));
+
+    /* The write test, too. */
+    reset();
+    share_card("MALUM-SCRATCH");
+    g_offers_sdr104 = true;
+    g_boot_args += " malum_sd_sdr104=1 malum_sd_write_test=4";
+    g_fast_answers = ~0u;
+    CHECK(!msdc::register_service() && logged("run 4 PASSED") && logged("SDR104 at 1.8 V"));
+    g_slow = true;
+}
+
 /* A DMA that goes on for ever may still read the bounce buffer. */
 void test_stuck_write_dma() {
     using namespace model;
@@ -1679,7 +1873,8 @@ void test_use() {
         CHECK(request(m, 40u, 8u, r) == kIOReturnSuccess && r.status == kIOReturnSuccess);
     }
     const uint64_t passed = model::g_now_us - start;
-    CHECK(msdc::take_use(use) && use.requests[0] == 3u && use.bytes[0] == 3u * 4096u && use.requests[1] == 0u);
+    CHECK(msdc::take_use(use) && use.requests[0] == 3u && use.bytes[0] == 3u * 4096u &&
+          use.requests[1] == 0u);
     CHECK(use.busy_us != 0u && use.busy_us <= use.wait_us[0] && use.wait_us[0] <= passed);
     CHECK(use.longest_us * 3u >= use.wait_us[0] && use.longest_us <= use.wait_us[0]);
     CHECK(msdc::take_use(use) && use.requests[0] == 3u && use.longest_us == 0u);
@@ -1962,6 +2157,7 @@ int main() {
     test_swapped_card();
     test_stuck_write_dma();
     test_ddr50();
+    test_sdr104();
     model::reset();
     test_card_that_refuses_four_lines();
     test_use();
