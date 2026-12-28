@@ -105,6 +105,21 @@ uint64_t mf_iokit_submit_cl_async(struct mf_iokit *k, const struct mf_submit_cl 
 /* Complete cache maintenance after an asynchronous render receipt. */
 bool mf_iokit_finish_cl(struct mf_iokit *k, const struct mf_submit_cl *s, uint64_t seqno, bool post);
 /* uAPI v2 wait for a submitted seqno; false on timeout or GPU failure. */
+/* "jobcheck" in malum_on (diagnostic builds): copies of the memory a job reads, compared when it is sent and when it
+ * is done. A difference: the CPU wrote there too early. mf_check_range notes memory of the compositor's batch
+ * 'id', or of the pass that this thread is ending (0), which goes with a batch (mf_check_fold) or as a job of its own
+ * (mf_check_sent, 0). 'say' gets a line for each difference, and now and then how much was compared. */
+extern bool mf_iokit_user_clean; /* false: the kernel cleans all that a job uses, nobody here does ("userclean" in malum_off) */
+extern bool mf_iokit_job_ahead; /* false: each job is waited for before the next one ("jobahead" in malum_off) */
+/* true: no buffer is created or given back while a job of this program runs, as the kernel empties the GPU's caches
+ * for that ("bufwait" in malum_on) */
+extern bool mf_iokit_buffers_wait;
+void mf_iokit_before_buffers(uint32_t conn);
+extern bool mf_check_on;
+void mf_check_set(bool on, void (*say)(const char *));
+void mf_check_range(uint64_t id, const char *kind, const void *map, uint64_t lo, uint64_t hi);
+void mf_check_fold(uint64_t id);
+void mf_check_sent(uint64_t id, uint64_t seq);
 uint64_t mf_iokit_last_sent(void); /* the last job that this process has queued, by any thread; 0: none */
 bool mf_iokit_wait_seqno(struct mf_iokit *k, uint64_t seqno);
 /* Mali-G77: the GPU failed too often and gets no jobs for a while (gpu_health.h). Draw with the CPU. */

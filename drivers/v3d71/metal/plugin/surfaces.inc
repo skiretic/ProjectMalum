@@ -511,6 +511,9 @@ static inline uint32_t malum_tex_ensure_uif_va(MalumV3DTexture *tex) {
         const MalumSurface surface = malum_surface(malum_texture(w, h, maxLevel));
         uint64_t ubytes = surface.bytes;
         uint64_t out3[3] = {0, 0, 0}; uint32_t oc = 3;
+#ifdef MALUM_G77_METAL
+        mf_iokit_before_buffers(gDev.conn);
+#endif
         if (IOConnectCallScalarMethod(gDev.conn, MALUM_CREATE_BUFFER, &ubytes, 1, out3, &oc) != KERN_SUCCESS)
             return 0u;
         tex->_uifBoHandle = (uint32_t)out3[0];

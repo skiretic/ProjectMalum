@@ -942,6 +942,14 @@ static void cs_shared_grows_locked(uint32_t bytes) {
 }
 
 /* The pass's draws go into the compositor's open job, which runs later. */
+static void rp_check_memory(const struct mfrp_pass *ps) { /* jobcheck: what the pass itself has filled */
+    if (!mf_check_on) return;
+    for (uint32_t i = 0; i < ps->narena && !ps->ncounters; i++)
+        mf_check_range(0, "uploads", ps->arena[i]->map, 0, ps->arena[i]->used);
+    mf_check_range(0, "draws of a pass", ps->pool->indirect ? ps->pool->indirect->map : NULL, 0,
+                   ps->pool->indirect ? ps->pool->indirect->used : 0);
+}
+
 static bool rp_fold_locked(struct mfrp_pass *ps) {
     struct mfws_use uses[RP_FOLD_USES];
     const unsigned n = rp_uses(ps, uses);
@@ -960,6 +968,8 @@ static bool rp_fold_locked(struct mfrp_pass *ps) {
         if (!rp_fold_ordered()) g_fold.flush();
         return false;
     }
+    rp_check_memory(ps);
+    mf_check_fold(ps->fold);
     ps->job.store_bounds = mf_job_touched(&ps->job);
     rp_mark_store(ps, true);
     __atomic_add_fetch(&ps->ticket->held, 1u, __ATOMIC_RELEASE);
@@ -1031,6 +1041,8 @@ static bool rp_submit_render(struct mfrp_pass *ps, struct mf_submit_cl *sub, boo
             rp_mark_store(ps, false);
             return false;
         }
+        rp_check_memory(ps);
+        mf_check_sent(0, ps->receipt);
         ps->submitted = *sub;
         ps->copy_receipt = 0; /* the receipt retires after the copies */
         rp_queued_locked(ps);

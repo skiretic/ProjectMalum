@@ -624,6 +624,9 @@ static MalumV3DTexture *malum_create_present_stage(MalumV3DMTLDevice *dev, uint3
     NSUInteger bytes = pitch * (NSUInteger)h;
     uint64_t in1 = bytes, out3[3] = {0, 0, 0};
     uint32_t oc = 3;
+#ifdef MALUM_G77_METAL
+    mf_iokit_before_buffers(gDev.conn);
+#endif
     if (IOConnectCallScalarMethod(gDev.conn, MALUM_CREATE_BUFFER, &in1, 1, out3, &oc) != KERN_SUCCESS ||
         !out3[0] || !out3[1])
         return nil;
@@ -1315,6 +1318,7 @@ static int malum_present_timing_fd(void) {
 }
 
 - (void)commit {
+    if (gIsWindowServer) rv_ws_queue_depth(); /* also before the first picture is shown, and in tests that show none */
     /* The scanout converter may read another import of the same IOSurface. It joins the compositor's open
      * job, so the passes folded into that job are finished after it is queued. */
 #ifdef MALUM_G77_METAL

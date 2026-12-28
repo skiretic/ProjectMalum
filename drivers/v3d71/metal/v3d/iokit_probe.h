@@ -26,7 +26,13 @@ static inline int malum_probe_gpu(mach_port_t connection, MalumGpuInfo *info) {
 
 // The number to send a request under: the quiet one if this kernel knows it (v3d_jobs.h). Asked once, by
 // releasing buffer 0, which never exists.
+#ifdef MALUM_G77_METAL
+extern void mf_iokit_before_buffers(uint32_t connection); // mfv3d_iokit.h
+#endif
 static inline uint32_t malum_request(mach_port_t connection, uint32_t method) {
+#ifdef MALUM_G77_METAL
+    if (method == MALUM_RELEASE_BUFFER) mf_iokit_before_buffers(connection);
+#endif
     static int quiet; // 1 yes, -1 no, 0 not answered yet
     int known = __atomic_load_n(&quiet, __ATOMIC_RELAXED);
     if (!known) {

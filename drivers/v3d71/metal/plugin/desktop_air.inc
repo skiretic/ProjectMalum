@@ -673,6 +673,11 @@ static void rv_mirror_upload_ranged(struct rv_mirror_set *ms, int ranged, int or
         wrote[i] |= (uint8_t)rv_buf_upload_range_ordered(ms->b[i], ms->rng[i], ordered);
         done[i] = malum_range_clip(ms->rng[i].lo, ms->rng[i].hi, ms->b[i]->_length);
     }
+    struct rv_seen {
+        MalumV3DBuffer *b;
+        MalumByteRange r;
+    } seen[mf_check_on ? 512 : 1];
+    unsigned nseen = 0;
     int scanned = 0, sAny = 0;
     NSUInteger sIb = 0;
     uint64_t sOff = 0, sCount = 0;
@@ -718,6 +723,7 @@ static void rv_mirror_upload_ranged(struct rv_mirror_set *ms, int ranged, int or
         }
         rv_mir_tally_add(x->tally, want, tail, x->slot, x->ptr ? RV_MIR_WHY_EVAL : RV_MIR_WHY_INDEX);
         if (malum_range_is_empty(want)) continue;
+        if (mf_check_on && f < 512) seen[nseen++] = (struct rv_seen){vb, want};
         const MalumByteRange had = done[x->vb];
         malum_range_add(&done[x->vb], want);
         if (malum_range_is_empty(had)) {
@@ -735,7 +741,12 @@ static void rv_mirror_upload_ranged(struct rv_mirror_set *ms, int ranged, int or
         gRvAirStat.mirCopied += copied;
         gRvAirStat.mirSkipped += b->_length - copied;
         if (wrote[i]) rv_mirror_clean(b, done[i].lo, done[i].hi);
+        /* jobcheck: only what a draw reads; between those ranges the program may write */
+        if (mf_check_on && !malum_range_is_empty(ms->rng[i]))
+            mf_check_range(0, "a program's buffer, read directly", b->_mirMap, ms->rng[i].lo, ms->rng[i].hi);
     }
+    for (unsigned i = 0; i < nseen; ++i)
+        mf_check_range(0, "a program's buffer, vertices", seen[i].b->_mirMap, seen[i].r.lo, seen[i].r.hi);
     if (ordered) {
         memcpy(ms->rng + from, done + from, (ms->n - from) * sizeof(*done));
         ms->exact = 1;

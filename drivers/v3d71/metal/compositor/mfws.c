@@ -2769,6 +2769,15 @@ static bool submit_batch_locked(bool wait_all) {
                         } else {
                             synced_record_locked();
                             struct sub_slot *sl = &g_slots[g_batch.slot];
+                            if (mf_check_on) {
+                                mf_check_range(g_batch.id, "compact", sl->compact ? sl->compact->map : NULL, 0, COMPACT_BYTES);
+                                mf_check_range(g_batch.id, "vertices", sl->vb ? sl->vb->map : NULL, 0, g_batch.vb_used);
+                                for (unsigned i = 0; i < PARAM_BUFFERS && i * PARAM_SIZE < g_batch.param_used; i++)
+                                    if (sl->params[i]) mf_check_range(g_batch.id, "parameters", sl->params[i]->map, 0, sl->params[i]->used);
+                                mf_check_range(g_batch.id, "draws", sl->pool.indirect ? sl->pool.indirect->map : NULL, 0,
+                                               sl->pool.indirect ? sl->pool.indirect->used : 0);
+                                mf_check_sent(g_batch.id, seq);
+                            }
                             sl->pending = true;
                             sl->batch = g_batch.id;
                             sl->seqno = seq;

@@ -153,6 +153,126 @@ static void seq_note(uint64_t done, uint64_t failed) {
     }
 }
 
+/* ---- jobcheck (mfv3d_iokit.h) ---- */
+#include <mach/mach.h>
+#include <pthread.h>
+#include <stdio.h>
+struct check {
+    struct check *next;
+    const uint8_t *at;
+    size_t bytes, offset;
+    const char *kind;
+    uint64_t batch, seq;
+    pthread_t thread;
+    uint8_t copy[];
+};
+bool mf_check_on;
+static void (*g_check_say)(const char *);
+static pthread_mutex_t g_check_lock = PTHREAD_MUTEX_INITIALIZER;
+static struct check *g_checks;
+static uint64_t g_check_jobs, g_check_bytes, g_check_bad, g_check_told_ns;
+
+/* under g_check_lock */
+static void check_compare(const struct check *c, const char *when) {
+    static uint8_t *now;
+    static size_t room;
+    if (room < c->bytes) {
+        free(now);
+        now = malloc(c->bytes);
+        room = now ? c->bytes : 0;
+        if (!now) return;
+    }
+    /* read by the kernel: the memory can be gone, which must not end the program */
+    vm_size_t got = 0;
+    if (vm_read_overwrite(mach_task_self(), (vm_address_t)c->at, c->bytes, (vm_address_t)now, &got) != KERN_SUCCESS ||
+        got != c->bytes) {
+        char m[160];
+        snprintf(m, sizeof(m), "JOBCHECK CHANGED %s: %s, job %llu, range %zu+%zu is no longer mapped", when, c->kind,
+                 (unsigned long long)c->seq, c->offset, c->bytes);
+        if (g_check_bad++ < 200 && g_check_say) g_check_say(m);
+        return;
+    }
+    if (!memcmp(now, c->copy, c->bytes)) return;
+    size_t first = 0, last = 0, n = 0;
+    for (size_t i = 0; i < c->bytes; i++)
+        if (now[i] != c->copy[i]) {
+            if (!n++) first = i;
+            last = i;
+        }
+    if (!n || g_check_bad++ >= 200) return;
+    char m[256];
+    snprintf(m, sizeof(m), "JOBCHECK CHANGED %s: %s, job %llu batch %llu, range %zu+%zu, %zu bytes in %zu..%zu", when, c->kind,
+             (unsigned long long)c->seq, (unsigned long long)c->batch, c->offset, c->bytes, n, c->offset + first,
+             c->offset + last);
+    if (g_check_say) g_check_say(m);
+}
+void mf_check_set(bool on, void (*say)(const char *)) {
+    if (on == mf_check_on && !on) return;
+    pthread_mutex_lock(&g_check_lock);
+    g_check_say = say;
+    mf_check_on = on;
+    for (struct check *c = on ? NULL : g_checks, *n; c; c = n) {
+        n = c->next;
+        free(c);
+    }
+    if (!on) g_checks = NULL;
+    const uint64_t now = mf_perf_now_ns();
+    if (on && now - g_check_told_ns > 5000000000ull) {
+        g_check_told_ns = now;
+        char m[160];
+        snprintf(m, sizeof(m), "JOBCHECK so far: %llu jobs, %llu MiB compared, %llu changes", (unsigned long long)g_check_jobs,
+                 (unsigned long long)(g_check_bytes >> 20), (unsigned long long)g_check_bad);
+        if (say) say(m);
+    }
+    pthread_mutex_unlock(&g_check_lock);
+}
+void mf_check_range(uint64_t id, const char *kind, const void *map, uint64_t lo, uint64_t hi) {
+    if (!mf_check_on || !map || lo >= hi) return;
+    struct check *c = malloc(sizeof(*c) + (size_t)(hi - lo));
+    if (!c) return;
+    *c = (struct check){.at = (const uint8_t *)map + lo, .bytes = (size_t)(hi - lo), .offset = (size_t)lo, .kind = kind,
+                        .batch = id, .thread = pthread_self()};
+    memcpy(c->copy, c->at, c->bytes);
+    pthread_mutex_lock(&g_check_lock);
+    c->next = g_checks;
+    g_checks = c;
+    pthread_mutex_unlock(&g_check_lock);
+}
+void mf_check_fold(uint64_t id) {
+    if (!mf_check_on) return;
+    pthread_mutex_lock(&g_check_lock);
+    for (struct check *c = g_checks; c; c = c->next)
+        if (!c->seq && !c->batch && pthread_equal(c->thread, pthread_self())) c->batch = id;
+    pthread_mutex_unlock(&g_check_lock);
+}
+void mf_check_sent(uint64_t id, uint64_t seq) {
+    if (!mf_check_on) return;
+    pthread_mutex_lock(&g_check_lock);
+    g_check_jobs++;
+    for (struct check *c = g_checks; c; c = c->next)
+        if (!c->seq && c->batch == id && (id || pthread_equal(c->thread, pthread_self()))) {
+            c->seq = seq;
+            check_compare(c, "before it was sent");
+        }
+    pthread_mutex_unlock(&g_check_lock);
+}
+/* before anybody hears that these jobs are done */
+static void check_done(uint64_t done) {
+    if (!mf_check_on) return;
+    pthread_mutex_lock(&g_check_lock);
+    for (struct check **p = &g_checks, *c; (c = *p);) {
+        if (!c->seq || c->seq > done) {
+            p = &c->next;
+            continue;
+        }
+        check_compare(c, "before it was done");
+        g_check_bytes += c->bytes;
+        *p = c->next;
+        free(c);
+    }
+    pthread_mutex_unlock(&g_check_lock);
+}
+
 /* v2: wait for a seqno; true if it retired and did not fail on the GPU. */
 #ifdef MALUM_G77_METAL
 #include <pthread.h>
@@ -210,7 +330,10 @@ static bool v2_wait(struct mf_iokit *k, uint64_t seqno) {
         note_job(seqno, false);
         return false;
     }
-    if (no >= 3) seq_note(out[0], out[2]);
+    if (no >= 3) {
+        check_done(out[0]);
+        seq_note(out[0], out[2]);
+    }
     note_job(seqno, true);
     return true;
 }
@@ -252,7 +375,9 @@ static bool clean_kernel(uint32_t conn) {
 }
 /* Whether the kernel leaves buffers alone that this side has cleaned (MALUM_JOB_CLEAN). */
 static int g_takes_clean; /* 0: not asked yet, 1: yes, 2: no */
+bool mf_iokit_user_clean = true;
 bool mf_iokit_takes_clean(struct mf_iokit *k) {
+    if (!__atomic_load_n(&mf_iokit_user_clean, __ATOMIC_RELAXED)) return false;
     int known = k ? __atomic_load_n(&g_takes_clean, __ATOMIC_RELAXED) : 2;
     if (!known) {
         const uint64_t in[4] = {0};
@@ -261,8 +386,18 @@ bool mf_iokit_takes_clean(struct mf_iokit *k) {
     }
     return known == 1;
 }
+#if MALUM_GRAPHICS_DIAGNOSTICS
+#include <dlfcn.h>
+static void (*g_clean_told)(const void *, size_t); /* the simulator (tests/g77/iokit_host.cpp) wants to know, too */
+__attribute__((constructor)) static void find_simulator(void) {
+    g_clean_told = (void (*)(const void *, size_t))dlsym(RTLD_DEFAULT, "host_clean_lines");
+}
+#endif
 /* No kernel call: a program may clean what it has mapped. The lines stay valid, for the next job in this memory. */
 __attribute__((weak)) void mf_iokit_clean_lines(const void *at, size_t bytes) { /* weak: tests on the host have theirs */
+#if MALUM_GRAPHICS_DIAGNOSTICS
+    if (g_clean_told) g_clean_told(at, bytes);
+#endif
     for (uintptr_t p = (uintptr_t)at & ~(uintptr_t)63, end = (uintptr_t)at + bytes; p < end; p += 64)
         __asm__ volatile("dc cvac, %0" ::"r"(p));
     __asm__ volatile("dsb sy" ::: "memory");
@@ -296,6 +431,7 @@ static bool io_bo_alloc_ex(void *ctx, uint32_t size, const char *name, bool need
     (void)name;
     uint64_t in = size, o[3] = {0};
     uint32_t oc = 3;
+    mf_iokit_before_buffers(k->conn);
     kern_return_t kr = IOConnectCallScalarMethod(k->conn, MALUM_CREATE_BUFFER, &in, 1, o, &oc);
     if (kr != KERN_SUCCESS || oc < 3 || !o[0] || o[1] > 0xffffffffull) {
         k->last_kr = kr;
@@ -452,6 +588,14 @@ static bool wait_for_room(struct mf_iokit *k) {
 bool mf_iokit_wait_room = true;
 static uint64_t g_seq_sent;
 uint64_t mf_iokit_last_sent(void) { return __atomic_load_n(&g_seq_sent, __ATOMIC_ACQUIRE); }
+bool mf_iokit_buffers_wait;
+void mf_iokit_before_buffers(uint32_t conn) {
+    if (!mf_iokit_buffers_wait) return;
+    const uint64_t in[2] = {mf_iokit_last_sent(), 1000000};
+    uint64_t out[5];
+    uint32_t no = 5;
+    if (in[0]) (void)IOConnectCallScalarMethod(conn, MALUM_WAIT_SEQNO, in, 2, out, &no);
+}
 static kern_return_t submit_queued(struct mf_iokit *k, uint32_t method, const void *request, size_t bytes,
                                    uint64_t *seqno) {
     const uint64_t start = mf_perf_now_ns();
@@ -481,6 +625,7 @@ static kern_return_t submit_queued(struct mf_iokit *k, uint32_t method, const vo
     }
 }
 
+bool mf_iokit_job_ahead = true;
 uint64_t mf_iokit_submit_cl_async(struct mf_iokit *k, const struct mf_submit_cl *s,
                                   bool *out_need_post_sync) {
     if (out_need_post_sync) *out_need_post_sync = false;
@@ -532,6 +677,7 @@ uint64_t mf_iokit_submit_cl_async(struct mf_iokit *k, const struct mf_submit_cl 
         return 0;
     }
     k->last_seqno = seq;
+    if (!mf_iokit_job_ahead) (void)v2_wait(k, seq); /* who asks for the job later gets its result again */
     if (census) {
         census_wait(k, seq, t0);
         census_bin(k, s);
@@ -690,6 +836,7 @@ static bool io_submit_csd(void *ctx, const struct mf_submit_csd *s) {
             later = !s->bo_handles[i] || mf_skip_pre_sync(s->bo_post_nosync_mask, i);
         if (later) {
             k->last_seqno = k->csd_seqno = seq;
+            if (!mf_iokit_job_ahead) (void)v2_wait(k, seq);
             mf_perf_record_kcall(MF_PERF_K_CSD, mf_perf_now_ns() - t0, 0);
             return true;
         }

@@ -87,7 +87,9 @@ static void rv_merge_log(void) {
 extern void mfws_submit_pending(void);
 extern void mfws_flush_before_pass(void);
 extern void mfws_wait_queued(const struct mf_submit_cl *next);
-extern bool mf_iokit_seq_cache, mf_iokit_wait_room; /* mfv3d_iokit.h */
+extern bool mf_iokit_seq_cache, mf_iokit_wait_room, mf_iokit_user_clean, mf_iokit_job_ahead, mf_iokit_buffers_wait, mf_check_on; /* mfv3d_iokit.h */
+extern void mf_check_set(bool on, void (*say)(const char *));
+extern void mf_check_range(uint64_t id, const char *kind, const void *map, uint64_t lo, uint64_t hi);
 extern void mfws_set_pre_flush(void (*fn)(void));
 #ifdef MALUM_G77_METAL
 /* The GPU failed too often: until it is tried again, WindowServer draws as in the build without one. */
@@ -162,6 +164,12 @@ static void rv_ws_queue_depth(void) {
     mfrp_set_depth(rv_off_word("deepqueue") ? 3 : 9);
     mf_iokit_seq_cache = !rv_off_word("seqcache");
     mf_iokit_wait_room = !rv_off_word("queueroom");
+#ifdef MALUM_G77_METAL
+    mf_iokit_user_clean = !rv_off_word("userclean");
+    mf_iokit_job_ahead = !rv_off_word("jobahead");
+#endif
+    mf_iokit_buffers_wait = rv_on_word("bufwait");
+    if (MALUM_GRAPHICS_DIAGNOSTICS) mf_check_set(rv_on_word("jobcheck"), malum_public_log);
 }
 /* mfws_set_pre_flush: once hand-drawn work stops draining the AIR passes, every compositor flush
  * (they all precede CPU access or untracked GPU work) drains them instead. Adapted from Jeff

@@ -33,6 +33,9 @@ static BOOL rv_create_bo(mach_port_t conn, uint64_t bytes, uint64_t out3[3]) {
         uint64_t in1 = bytes;
         uint32_t oc = 3;
         out3[0] = out3[1] = out3[2] = 0;
+#ifdef MALUM_G77_METAL
+        mf_iokit_before_buffers(conn);
+#endif
         if (IOConnectCallScalarMethod(conn, MALUM_CREATE_BUFFER, &in1, 1, out3, &oc) == KERN_SUCCESS &&
             out3[0])
             return YES;
@@ -485,7 +488,12 @@ extern void mf_iokit_clean_lines(const void *at, size_t bytes); /* mfv3d_iokit.h
  * kernel cleans all of the buffer, and WindowServer's are 256 KB, of which a pass uses a few. */
 static void rv_mirror_clean(MalumV3DBuffer *b, uint64_t lo, uint64_t hi) {
 #ifdef MALUM_G77_METAL
-    mf_iokit_clean_lines((const uint8_t *)b->_mirMap + lo, (size_t)(hi - lo));
+    if (mf_iokit_user_clean)
+        mf_iokit_clean_lines((const uint8_t *)b->_mirMap + lo, (size_t)(hi - lo));
+    else {
+        uint64_t sh = b->_mirHandle;
+        IOConnectCallScalarMethod(gDev.conn, MALUM_SYNC_BUFFER, &sh, 1, NULL, NULL);
+    }
 #else
     uint64_t sh = b->_mirHandle;
     IOConnectCallScalarMethod(gDev.conn, MALUM_SYNC_BUFFER, &sh, 1, NULL, NULL);
