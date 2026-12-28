@@ -3,7 +3,7 @@
 // a page (malum-boot/mt6893/pack.py QEMU_GPU_PA, malum-kext/mt6893_gpu.cpp GpuIo::ask) through which it asks for every
 // register access. This answers, walks the guest's own page tables, and runs the job chains that WindowServer made.
 // To see what the guest does with a GPU that fails: SIGUSR1 hangs the next job, SIGUSR2 lets it fault, SIGHUP hangs all
-// from then on, or no more.
+// from then on, or no more. SIGWINCH: the next job hangs, and no reset helps.
 // Prints the counters every SECONDS (10), and whatever the software GPU complains about. Ends with QEMU's file's owner:
 // kill it, or let it notice that nobody asks for ten minutes.
 #include "soft_gpu.h"
@@ -24,7 +24,7 @@ namespace {
 constexpr u64 RamBase = 0x40000000, Page = 0x7EFC8000; // of QEMU's machine "virt"; pack.py QEMU_GPU_PA
 
 std::atomic<int> hang_next, fault_next;
-std::atomic<bool> hang_all;
+std::atomic<bool> hang_all, dead;
 
 struct Guest : Memory {
     char *ram;
@@ -44,9 +44,11 @@ struct Hardware : SoftGpu {
     u64 chains = 0;
     double seconds = 0;
 
+    virtual bool draw(unsigned as, u64 job, unsigned type, u32 *status, u64 *bad) { return SoftGpu::shade(as, job, type, status, bad); }
     bool shade(unsigned as, u64 job, unsigned type, u32 *status, u64 *bad) override {
-        if (hang_all || hang_next > 0) {
-            if (!hang_all) hang_next--;
+        reset_fails = dead;
+        if (hang_all || dead || hang_next > 0) {
+            if (!hang_all && !dead) hang_next--;
             printf("job %llx hangs\n", job);
             return s[type == G77_JOB_FRAGMENT ? 0 : 1].stuck = true;
         }
@@ -59,7 +61,7 @@ struct Hardware : SoftGpu {
         drawing = true;
         lock.unlock();
         const auto t = std::chrono::steady_clock::now();
-        const bool known = SoftGpu::shade(as, job, type, status, bad);
+        const bool known = draw(as, job, type, status, bad);
         const double took = std::chrono::duration<double>(std::chrono::steady_clock::now() - t).count();
         lock.lock();
         drawing = false;
@@ -79,9 +81,13 @@ struct Hardware : SoftGpu {
     }
     bool work() {
         std::lock_guard l(lock);
-        const bool moved = (int)step(0) | (int)step(1);
-        for (auto [reg, value] : later) write(reg, value);
-        later.clear();
+        bool moved = false;
+        for (unsigned n : {0, 1}) {
+            moved |= step(n);
+            // Before the other slot goes on: it may have been given a job in an address space that was set up meanwhile.
+            for (auto [reg, value] : later) write(reg, value);
+            later.clear();
+        }
         return moved;
     }
 };
@@ -101,6 +107,7 @@ int main(int argc, char **argv) {
     signal(SIGUSR1, [](int) { hang_next++; });
     signal(SIGUSR2, [](int) { fault_next++; });
     signal(SIGHUP, [](int) { hang_all = !hang_all; });
+    signal(SIGWINCH, [](int) { dead = !dead; });
     Guest memory(ram, st.st_size);
     static Hardware gpu(memory);
     const int every = argc > 2 ? atoi(argv[2]) : 10;
