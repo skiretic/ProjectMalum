@@ -186,6 +186,7 @@ uint32_t g_good_delays;                    /* bit n: DDR50 data arrives intact a
 uint32_t g_ddr_bad_after;                  /* so many DDR50 transfers work, then none */
 uint32_t g_fast_delays;                    /* bit n: SDR104 data arrives intact at receive delay n */
 uint32_t g_fast_answers;                   /* and so do answers */
+bool g_silent_fast_only, g_pads_stuck;     /* g_silent_delays is for SDR104; a write to the pads is lost */
 uint32_t g_fast_bad_after, g_fast_bad_for; /* so many SDR104 transfers work, then so many fail */
 uint32_t g_other_card;                     /* the next card to be powered has another serial number */
 bool card_powered() {
@@ -539,7 +540,8 @@ void run_dma() {
     const uint64_t at = static_cast<uint64_t>(g_card.read_at) * 512u;
     if (g_pending == 17u || g_pending == 18u) {
         std::memcpy(data, &g_media.at(at), bytes);
-        if (g_card.ddr && ((g_silent_delays >> ((g_plain[kMsdcTopPhys] >> 7) & 31u)) & 1u))
+        if ((g_silent_fast_only ? fast_clock() : g_card.ddr) &&
+            ((g_silent_delays >> ((g_plain[kMsdcTopPhys] >> 7) & 31u)) & 1u))
             data[bytes / 2u] ^= 4u;
         CHECK(at + bytes <= g_media.size());
         if (g_pending == 17u) g_card.state = 4u;
@@ -595,6 +597,7 @@ void write(uint64_t pa, uint32_t v) {
     ++g_accesses;
     using namespace msdc;
     using namespace power;
+    if (pa == kSdPadPhys && g_pads_stuck && (v & kDriveMask) != kDrive8mA) return;
     if (is_msdc(pa)) {
         CHECK(!gated(0x94u, 1u << 4));
         const uint32_t off = static_cast<uint32_t>(pa - kMsdcPhys);
@@ -607,6 +610,9 @@ void write(uint64_t pa, uint32_t v) {
                 g_card.switching = 2u;
                 g_card.stopped_us = g_now_us;
             }
+        } else if (off == kRegSdcCfg) {
+            CHECK(!gated(0x94u, 1u << 16)); /* as on the device so far */
+            reg(off) = v;
         } else if (off == kRegFifoCs) {
             reg(off) = 0u;
         } else if (off == kRegSdcArg) {
@@ -698,6 +704,7 @@ void reset() {
     g_fast_delays = 0xFFFFFC00u; /* as measured on the handheld */
     g_fast_answers = 0xFFFFFC3Fu;
     g_fast_bad_after = g_fast_bad_for = 0u;
+    g_silent_fast_only = g_pads_stuck = false;
     g_plain[power::kSdPadPhys] = 0x01252011u;
     g_switch_fails = g_no_switch = false;
     g_silent_delays = 0u;
@@ -1788,6 +1795,60 @@ void test_sdr104() {
     g_command_fault = [](uint32_t index) { return index == 12u && fast_clock() ? kNotReceived : kNone; };
     CHECK(write_blocks(50u, 400u, 0x6Eu) == kIOReturnSuccess && in_ddr50() && g_stray_writes == 0u);
     works();
+    /* It stops working before macOS has a disk: while the partitions are looked up. */
+    CHECK(start([] { g_fast_bad_after = 1000u; }) && in_sdr104());
+    const uint32_t all = 1000u - g_fast_bad_after;
+    for (uint32_t good = all - 3u; good < all; ++good) {
+        CHECK(start([&] { g_fast_bad_after = good, g_fast_bad_for = ~0u; }) && in_ddr50());
+        CHECK(logged("SDR104 fails: starting") && !logged("no SDR104"));
+        works();
+    }
+    /* A flush asks again if the answer got lost, and goes on in DDR50 if none comes; an error that is told counts. */
+    static uint32_t lose;
+    CHECK(start() && in_sdr104() && write_blocks(50u, 4u, 0x31u) == kIOReturnSuccess);
+    g_command_fault = [](uint32_t index) { return index == 13u && lose && lose-- ? kAnswerLost : kNone; };
+    lose = 1u;
+    CHECK(synchronize() == kIOReturnSuccess && lose == 0u && in_sdr104() && msdc::g_ctl.errors == 1u);
+    lose = 3u;
+    CHECK(synchronize() == kIOReturnSuccess && in_ddr50());
+    lose = 0u;
+    works();
+    CHECK(start() && in_sdr104());
+    g_card.error = 1u << 19;
+    CHECK(synchronize() == kIOReturnIOError && in_sdr104());
+    /* Damage that no CRC tells: such delays are not used. */
+    ddr50("not safe", [] {
+        g_silent_delays = ~0u << 10;
+        g_good_delays = ~0u;
+        g_silent_fast_only = true;
+    });
+    /* The card is taken out during a write. */
+    CHECK(start() && in_sdr104());
+    g_command_fault = [](uint32_t index) {
+        if (index == 24u || index == 25u) g_card.present = false;
+        return g_card.present ? kNone : kNotReceived;
+    };
+    CHECK(write_blocks(50u, 4u, 0x32u) == kIOReturnIOError && g_card.power_cycles == 1u);
+    /* The end begins while the card is being calmed: no new start. */
+    CHECK(start() && in_sdr104());
+    g_command_fault = [](uint32_t index) {
+        if (index == 13u && !fast_clock()) msdc::g_ctl.closing = true;
+        return kNone;
+    };
+    g_fast_bad_for = ~0u;
+    CHECK(write_blocks(50u, 4u, 0x33u) == kIOReturnIOError && g_card.power_cycles == 1u);
+    /* The pins cannot be set back: the slower modes go on anyway. */
+    CHECK(start([] { g_pads_stuck = true, g_fast_delays = 0u; }) && logged("keep their drive strength") &&
+          msdc::g_ctl.mode == msdc::Mode::Ddr50 && g_card.power_cycles == 2u);
+
+    /* Errors far apart do not add up. */
+    CHECK(start() && in_sdr104());
+    for (uint32_t n = 0u; n < 6u; ++n) {
+        g_fast_bad_for = 1u;
+        CHECK(read_blocks(50u, 4u) == kIOReturnSuccess);
+        msdc::g_ctl.transfers += 5000u;
+    }
+    CHECK(in_sdr104());
     /* Single errors are repeated, but the fourth ends SDR104 although every request was good. */
     CHECK(start() && in_sdr104());
     for (uint32_t n = 1u; n <= 4u; ++n) {

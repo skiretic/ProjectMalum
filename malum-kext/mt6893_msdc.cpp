@@ -57,6 +57,7 @@ constexpr uint32_t kHighSpeedHz = 50000000u;
 constexpr uint32_t kDdr50Hz = 50000000u;
 constexpr uint32_t kSdr104Hz = 200000000u;
 constexpr uint32_t kSdr104Errors = 4u; /* failed tries, even if a repeat worked: then no more SDR104 */
+constexpr uint32_t kErrorSpan = 4096u; /* among so many transfers */
 constexpr uint32_t kProbeBlocks = 34u; /* protective MBR, GPT header and its 32-block table */
 constexpr uint32_t kReadyTimeoutUs = 250000u;
 constexpr uint32_t kCommandTimeoutUs = 200000u;
@@ -98,6 +99,7 @@ struct Controller {
     Disk disk;
     bool write_failed; /* the card did not recover from a failed write: no more of them */
     bool after_cmd55;
+    uint32_t transfers, first_error; /* their number, and what it was at the first of `errors` */
     bool csd_v2;
     uint32_t refused_writes;
     bool takes_count; /* the card knows CMD23 */
@@ -220,13 +222,13 @@ bool set_card_clock(uint32_t max_hz, uint32_t mode = 0u) noexcept {
     clear_bits(kRegCfg, kCfgClockOn);
     mt6893_sd::gate_source(false);
     g_ctl.regs.wr32(kRegCfg, cfg_with_div(g_ctl.regs.rd32(kRegCfg), div) | mode);
-    /* The controller counts its timeouts in card clocks. */
-    const uint32_t times = mode == kCfgModeFull ? 4u : 1u;
-    g_ctl.regs.wr32(kRegSdcCfg,
-                    (g_ctl.regs.rd32(kRegSdcCfg) & ~(kSdcDataTimeoutMask | kSdcWriteTimeoutMask)) |
-                        (kDataTimeoutUnits * times << kSdcDataTimeoutShift) |
-                        (kWriteTimeoutUnits * times << kSdcWriteTimeoutShift));
     mt6893_sd::gate_source(true);
+    /* The controller counts its timeouts in card clocks. Untouched unless SDR104 is or was in use. */
+    const uint32_t times = mode == kCfgModeFull ? 4u : 1u, old = g_ctl.regs.rd32(kRegSdcCfg);
+    const uint32_t wanted = (old & ~(kSdcDataTimeoutMask | kSdcWriteTimeoutMask)) |
+                            (kDataTimeoutUnits * times << kSdcDataTimeoutShift) |
+                            (kWriteTimeoutUnits * times << kSdcWriteTimeoutShift);
+    if (wanted != old) g_ctl.regs.wr32(kRegSdcCfg, wanted);
     if (!run_card_clock()) return false;
     g_ctl.card_clock_hz = hz;
     g_ctl.ddr = mode == kCfgModeDdr;
@@ -430,15 +432,25 @@ bool transfer_once(uint32_t address, uint32_t blocks, bool write) noexcept {
     return ok;
 }
 
+/* Errors that lie far apart do not add up. */
+void note_error() noexcept {
+    if (g_ctl.errors == 0u || g_ctl.transfers - g_ctl.first_error > kErrorSpan) {
+        g_ctl.errors = 0u;
+        g_ctl.first_error = g_ctl.transfers;
+    }
+    ++g_ctl.errors;
+}
+
 /* Repeating a write of the same data to the same blocks is safe: the bounce buffer still holds it. */
 bool transfer_blocks(uint64_t lba, uint32_t blocks, bool write) noexcept {
     if (blocks == 0u || blocks > kMaxChunkBlocks) return false;
     if (write && (!can_write() || !g_ctl.window.allows(lba, blocks))) return false;
+    ++g_ctl.transfers;
     const uint64_t address = g_ctl.block_addressed ? lba : lba * kBlockSize;
     if (lba >= g_ctl.block_count || blocks > g_ctl.block_count - lba || address > UINT32_MAX) return false;
     for (uint32_t attempt = 0u; attempt < kTransferAttempts && !g_ctl.dma_stuck; ++attempt) {
         if (transfer_once(static_cast<uint32_t>(address), blocks, write)) return true;
-        ++g_ctl.errors;
+        note_error();
         klog("[MT6893-SD] %s of %u blocks at %llu failed: events %#x status %#x (attempt %u)\n",
              write ? "write" : "read", blocks, lba, g_ctl.last_events, g_ctl.last_status, attempt + 1u);
         if (!settle_card()) {
@@ -582,8 +594,9 @@ bool calm_sdr104() noexcept {
     return set_card_clock(kDefaultSpeedHz) && reset_controller() && settle_card();
 }
 
-/* The card is at 1.8 V, with 4 data lines, at 25 MHz. Clock, drive strength and the way to find the delays are those of
- * the write test that passed on the handheld on 2026-12-28. The first delays do not work there, so all are tried. */
+/* The card is at 1.8 V, with 4 data lines, at 25 MHz. Clock, drive strength and the search for the delays are those of
+ * the write test that passed on the handheld on 2026-12-28, but the blocks that are read are others. The first delays do
+ * not work there, so all are tried. */
 bool use_sdr104() noexcept {
     const uint32_t blocks = kMaxChunkBlocks;
     if (!g_ctl.block_addressed || g_ctl.block_count < blocks) return false;
@@ -593,8 +606,14 @@ bool use_sdr104() noexcept {
         if (!transfer_blocks(1u + i, 1u, false)) return false;
         single[i] = bounce_hash(1u);
     }
-    if (!probe_read(blocks)) return false;
-    const uint64_t expected = bounce_hash(blocks);
+    /* And long reads from all over the card, as its start may be mostly zeros. */
+    constexpr uint32_t kPlaces = 8u;
+    const uint64_t stride = (g_ctl.block_count - blocks) / (kPlaces - 1u);
+    uint64_t expected[kPlaces] = {};
+    for (uint32_t i = 0u; i < kPlaces; ++i) {
+        if (!transfer_blocks(stride * i, blocks, false)) return false;
+        expected[i] = bounce_hash(blocks);
+    }
     if (!select_mode(kAskForSdr104, kSwitchToSdr104, "SDR104")) return false;
     clear_bits(kRegCfg, kCfgClockOn);
     if (!mt6893_sd::drive_strongly(true) || !set_card_clock(kSdr104Hz, kCfgModeFull)) return false;
@@ -617,8 +636,9 @@ bool use_sdr104() noexcept {
          data, data_ok && answers_ok ? "" : ", not safe");
     if (!data_ok || !answers_ok) return false;
     set_delays(data, answer);
-    for (uint32_t n = 0u; n < 16u; ++n)
-        if (!sample(blocks, expected)) return false;
+    for (uint32_t n = 0u; n < 2u * kPlaces; ++n)
+        if (!sample(blocks, expected[n % kPlaces], static_cast<uint32_t>(stride * (n % kPlaces))))
+            return false;
     return true;
 }
 
@@ -701,7 +721,7 @@ bool set_up_card(bool power, Mode mode) noexcept {
     clear_bits(kRegSdcCfg, kSdcWidthMask);
     g_ctl.mode = mode;
     g_ctl.errors = 0u;
-    if (!mt6893_sd::drive_strongly(false)) return false;
+    if (!mt6893_sd::drive_strongly(false)) klog("[MT6893-SD] the pins keep their drive strength\n");
     g_ctl.rca = 0u;
     g_ctl.after_cmd55 = g_ctl.block_addressed = false;
     if (power && !mt6893_sd::power_cycle_card()) return false;
@@ -734,7 +754,8 @@ bool fall_back() noexcept {
     /* The card may still be storing what it got: let it end before its power goes. */
     if (g_ctl.mode == Mode::Sdr104) (void)calm_sdr104();
     bool started = false;
-    for (Mode mode = g_ctl.mode; !started && mode != Mode::HighSpeed && !g_ctl.dma_stuck;) {
+    for (Mode mode = g_ctl.mode; !started && mode != Mode::HighSpeed && !g_ctl.dma_stuck &&
+                                 !__atomic_load_n(&g_ctl.closing, __ATOMIC_SEQ_CST);) {
         const Mode next = slower_mode(mode);
         klog("[MT6893-SD] %s fails: starting the card again in %s\n", mode_name(mode), mode_name(next));
         started = set_up_card(true, next);
@@ -749,6 +770,24 @@ bool fall_back() noexcept {
     }
     g_ctl.write_failed = !same;
     return same;
+}
+
+/* A read by the driver itself, once macOS is to use the card */
+bool read_or_fall_back(uint64_t lba, uint32_t blocks) noexcept {
+    while (!transfer_blocks(lba, blocks, false))
+        if (!fall_back()) return false;
+    return true;
+}
+
+/* For a flush. Every write was confirmed when it ended, so an answer that got lost can be asked for again. One that came
+ * and tells of an error counts. */
+bool confirm_stored() noexcept {
+    for (uint32_t attempt = 0u; attempt < kTransferAttempts; ++attempt) {
+        if (finish_write()) return true;
+        if ((g_ctl.last_events & kIntCmdErrors) == 0u) return false;
+        note_error();
+    }
+    return fall_back() && finish_write();
 }
 
 bool start_card() noexcept {
@@ -820,7 +859,7 @@ IOReturn blk_doSynchronizeCache(void *) noexcept {
     const Request request;
     if (!request.open()) return kIOReturnOffline;
     platform::ScopedIoLock guard(g_ctl.lock);
-    if (g_ctl.dma_stuck || g_ctl.write_failed || !finish_write()) return kIOReturnIOError;
+    if (g_ctl.dma_stuck || g_ctl.write_failed || !confirm_stored()) return kIOReturnIOError;
     return kIOReturnSuccess;
 }
 IOReturn blk_doSynchronize(void *self, uint64_t, uint64_t, uint32_t) noexcept {
@@ -945,7 +984,7 @@ void check_ranges() noexcept {
             const uint64_t left = count - done;
             const uint32_t blocks = left < kMaxChunkBlocks ? static_cast<uint32_t>(left) : kMaxChunkBlocks;
             const uint64_t start = now_usec();
-            if (!transfer_blocks(lba + done, blocks, false)) break;
+            if (!read_or_fall_back(lba + done, blocks)) break;
             us += now_usec() - start;
             crc = crc32(crc, g_ctl.bounce_va, static_cast<size_t>(blocks) * kBlockSize);
             done += blocks;
@@ -962,9 +1001,9 @@ const char *read_window(const Guid &wanted) noexcept {
     auto *primary = static_cast<uint8_t *>(kpi_IOMallocData(primary_bytes));
     if (!primary) return "out of memory";
     const char *why = "the card's GPT cannot be read";
-    if (transfer_blocks(0u, kGptPrimaryBlocks, false)) {
+    if (read_or_fall_back(0u, kGptPrimaryBlocks)) {
         mem_copy(primary, g_ctl.bounce_va, primary_bytes);
-        if (transfer_blocks(g_ctl.block_count - kGptBackupBlocks, kGptBackupBlocks, false))
+        if (read_or_fall_back(g_ctl.block_count - kGptBackupBlocks, kGptBackupBlocks))
             why = find_write_window(primary, g_ctl.bounce_va, g_ctl.block_count, wanted, g_ctl.window);
     }
     kpi_IOFreeData(primary, primary_bytes);
@@ -990,7 +1029,7 @@ bool choose_disk() noexcept {
         if (!why && (test_run_argument(kpi_PE_boot_args()) != 0u || boot_flag("malum_sd_write_speed", false)))
             return true; /* a scratch partition holds no disk */
         if (!why)
-            why = transfer_blocks(g_ctl.window.first, 2u * kNestedBlockSectors, false)
+            why = read_or_fall_back(g_ctl.window.first, 2u * kNestedBlockSectors)
                       ? find_nested_disk(g_ctl.bounce_va, g_ctl.window, g_ctl.disk)
                       : "the partition cannot be read";
     }
