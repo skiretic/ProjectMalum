@@ -1446,10 +1446,19 @@ static int malum_present_timing_fd(void) {
     const double timingBeforeFinalFlush = timingFd >= 0 ? rv_host_seconds() : 0.0;
     /* the conversion may join the open job (onepass), so it comes before the flush */
     uint64_t overlapJob = 0;
-    if (gDev.displayDirectedSwaps)
-        malum_stage_dual_scanout(_device, _presentTex,
-                                 gIsWindowServer && !_sigCount && !_rvDrawableCount && timingFd < 0,
-                                 &overlapJob);
+    if (gDev.displayDirectedSwaps) {
+        const BOOL mayOverlap = gIsWindowServer && !_sigCount && !_rvDrawableCount && timingFd < 0;
+#ifdef MALUM_G77_METAL
+        /* The display driver takes the picture as it is, and its job that turns it onto the panel is queued behind
+         * all jobs sent before (g77_service.cpp): WindowServer can go on with the next picture. "overlap" in
+         * malum_off: it waits. */
+        if (mayOverlap && queue && _presentTex->_iosurface && malum_surface_kind(_presentTex) == 1 &&
+            !rv_off_word("overlap") && rv_overlap_queue())
+            overlapJob = mfws_submit_nowait();
+#else
+        malum_stage_dual_scanout(_device, _presentTex, mayOverlap, &overlapJob);
+#endif
+    }
     if (!overlapJob) {
         mfws_flush();
         if (folded) rv_render_barrier(self);
