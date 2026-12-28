@@ -294,6 +294,7 @@ const Sample kSamples[] = {
     {0xaa1f03e5u, Insn::kNative, "mov x5, xzr"},
     {0xd53be046u, Insn::kNative, "mrs x6, CNTVCT_EL0"},
     {0xd53be027u, Insn::kNative, "mrs x7, CNTPCT_EL0"},
+    {0x1e6200a3u, Insn::kNative, "scvtf d3, w5"},
     {0x8b020020u, Insn::kOther, "add x0, x1, x2"},
     {0xf9400483u, Insn::kOther, "ldr x3, [x4, #8]"},
     {0xf8bfc0c5u, Insn::kOther, "ldapr x5, [x6]"},
@@ -684,7 +685,7 @@ void test_flagm_policy() {
     static_assert(kFlagmPatchDefault == 15u && kFlagmPatchFrint == 4u && kFlagmPatchVeneers == 8u);
     assert(flagm_policy(false, 0u) == (kFlagFlagmFast | kFlagFlagmNop));
     assert(flagm_policy(false, 1u) == (kFlagFlagmFast | kFlagFlagmNop));
-    assert(flagm_patch_arg(false, 0u) == 7u && flagm_patch_arg(true, 0u) == 0u);
+    assert(flagm_patch_arg(false, 0u) == 15u && flagm_patch_arg(true, 0u) == 0u);
     assert(flagm_policy(true, 0u) == 0u);
     assert(flagm_policy(true, 1u) == kFlagFlagmFast);
     assert(flagm_policy(true, 2u) == kFlagFlagmNop);
@@ -712,7 +713,7 @@ void test_flagm_policy() {
     assert(g_logs.size() == 2 &&
            g_logs[0] == "[malum:trap] flagm: fast=%u nop=%u frint=%u veneers=%u (malum_flagm_patch=%u%s)\n");
 
-    /* Absent (the default, 7) with fips_mode=4: every flag, and a zeroed kept table published before the
+    /* Absent (the default, 15) with fips_mode=4: every flag, and a zeroed kept table published before the
      * flags. */
     reset_stubs();
     g_has_fips = true;
@@ -754,7 +755,7 @@ void test_flagm_policy() {
     g_malloc_fail_at = 1;
     assert(configure_shim() == kFlagFlagmFast && malum_trap_census_abi.flagm_kept == nullptr);
 
-    /* Veneers with bit 4, but not without the rewriting they are a part of, nor when they cannot start. */
+    /* Veneers with bit 8, but not without the rewriting they are a part of, nor when they cannot start. */
     const struct {
         bool has;
         uint32_t arg;
