@@ -1319,7 +1319,19 @@ int mfrp_pass_end_mip(struct mfrp_pass *ps, const struct mfcs_texture *root, uin
     const bool folds = rp_can_fold(ps);
     rp_before_compositor(ps, folds);
     rp_run_needed_locked(ps);
-    if (!rp_copy_shadows(ps, err, err_size)) ok = 0;
+#ifdef MALUM_G77_METAL
+    /* The hardware writes a target's samples or their average, not both: the samples now, the average in a job that
+     * loads them. */
+    bool both = false;
+    for (uint32_t i = 0; i < ps->nrt; i++)
+        both = both || (ps->rts[i].store && ps->rts[i].resolve.bo);
+    if (both) {
+        ok = rp_split(ps, MF_RP_BARRIER, err, err_size);
+        for (uint32_t i = 0; ok && i < ps->job.nrt; i++) ps->job.rt[i].store = false;
+        for (unsigned i = 0; ok && i < 2; i++) ps->job.zs[i].store = false;
+    }
+#endif
+    if (ok && !rp_copy_shadows(ps, err, err_size)) ok = 0;
     const enum mfrp_alone_reason alone = rp_alone(ps, root != NULL);
     g_merge.passes++;
     if (ok && alone == MFRP_ALONE_REASONS) {

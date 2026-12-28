@@ -136,6 +136,9 @@ static uint32_t tex_row(const struct mfcs_texture *t, uint32_t level) {
                    h = t->height >> level ? t->height >> level : 1;
     struct mf_surface s;
     mf_surface_init_uif(&s, NULL, 0, w * f, h * f, MF_FORMAT_S8);
+#ifdef MALUM_G77_METAL
+    return s.stride; /* rows, as everything else */
+#endif
     return s.padded_height_ub | (s.tiling == MF_TILING_UIF_XOR ? 1u << 31 : 0);
 }
 
@@ -143,6 +146,9 @@ static uint32_t tex_row(const struct mfcs_texture *t, uint32_t level) {
  * 256-byte blocks wide, a block 16 x 16 pixels in four 8 x 8 tiles, every other column's rows swapped
  * in groups of 16 when the image uses XOR addressing. */
 static nir_def *stencil_address(nir_builder *b, nir_def *x, nir_def *y, nir_def *layout) {
+#ifdef MALUM_G77_METAL
+    return nir_iadd(b, nir_imul(b, y, layout), x);
+#endif
     nir_def *bx = nir_ushr_imm(b, x, 4), *by = nir_ushr_imm(b, y, 4), *column = nir_ushr_imm(b, bx, 2);
     nir_def *flip = nir_iand(b, nir_ushr_imm(b, layout, 31), column); /* bit 0 */
     by = nir_ixor(b, by, nir_ishl_imm(b, nir_iand_imm(b, flip, 1), 4));

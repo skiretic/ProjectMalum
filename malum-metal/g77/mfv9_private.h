@@ -17,6 +17,7 @@ struct mfv9_program {
     /* fragment */
     enum mf_format formats[MF_MAX_RTS];
     uint32_t targets;
+    bool samples4, alpha_to_coverage;
     struct nir_shader *source;           /* for variants that blend in the shader */
     struct pan_varying_layout *varyings; /* of the vertex shader it is linked to */
     struct mfv9_variant {
@@ -62,8 +63,8 @@ static inline const struct mf_surface *mfv9_target(const struct mf_job *job, uin
 }
 
 /* the program that loads a tile's old contents, for this mix of targets (raw: mask) */
-const struct mf_shader *mfv9_preload_shader(struct mf_device *dev, uint32_t targets, uint32_t raw);
-const struct mf_shader *mfv9_preload_depth_shader(struct mf_device *dev, bool depth, bool stencil);
+const struct mf_shader *mfv9_preload_shader(struct mf_device *dev, uint32_t targets, uint32_t raw, bool samples4);
+const struct mf_shader *mfv9_preload_depth_shader(struct mf_device *dev, bool depth, bool stencil, bool samples4);
 /* 'eq': per target rgb func | src << 4 | dst << 12, alpha the same << 32, mask << 60; blending the hardware
  * lacks. NULL: out of memory */
 struct mfv9_blend {

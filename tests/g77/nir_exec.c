@@ -10,6 +10,7 @@
 #include "panfrost/compiler/pan_compiler.h"
 #include "panfrost/compiler/pan_nir.h"
 #include "util/blob.h"
+#include "util/half_float.h"
 #include "util/ralloc.h"
 
 __thread uint64_t nx_instructions;
@@ -219,7 +220,7 @@ static void intrinsic(struct run *r, nir_intrinsic_instr *in, uint32_t mask) {
     case nir_intrinsic_load_var_buf_flat_pan:
         if (in->def.bit_size != 32) return fail(r, "size of", "load_var_buf_flat");
         FOR_LANES(mask) {
-            if (!e->varying(e->ctx, u32(r, in->src[0], 0, l), l, n, true, w)) return fail(r, "fault,", "load_var_buf_flat");
+            if (!e->varying(e->ctx, u32(r, in->src[0], 0, l), l, n, true, 0, 0, w)) return fail(r, "fault,", "load_var_buf_flat");
             put(r, &in->def, l, w);
         }
         break;
@@ -227,7 +228,7 @@ static void intrinsic(struct run *r, nir_intrinsic_instr *in, uint32_t mask) {
         if (in->def.bit_size != 32 || nir_src_bit_size(in->src[0]) != 32) return fail(r, "size of", "load_var_buf");
         FOR_LANES(mask) {
             float f[4] = {0};
-            if (!e->varying(e->ctx, u32(r, in->src[0], 0, l), l, n, false, f)) return fail(r, "fault,", "load_var_buf");
+            if (!e->varying(e->ctx, u32(r, in->src[0], 0, l), l, n, false, nir_intrinsic_flags(in) & 3, u32(r, in->src[1], 0, l), f)) return fail(r, "fault,", "load_var_buf");
             memcpy(w, f, sizeof(w));
             put(r, &in->def, l, w);
         }
@@ -238,9 +239,9 @@ static void intrinsic(struct run *r, nir_intrinsic_instr *in, uint32_t mask) {
             FOR_LANES(mask) { float f[2]; e->point(e->ctx, l, f); memcpy(w, f, sizeof(f)); put(r, &in->def, l, w); }
             break;
         }
-        if ((name != PAN_VARYING_NAME_FRAG_Z && name != PAN_VARYING_NAME_FRAG_W) || place == PAN_SAMPLE_LOC_EXPLICIT)
+        if (name != PAN_VARYING_NAME_FRAG_Z && name != PAN_VARYING_NAME_FRAG_W)
             return fail(r, "unknown", "load_var_special");
-        FOR_LANES(mask) { float f; e->special(e->ctx, l, name == PAN_VARYING_NAME_FRAG_W, &f); put(r, &in->def, l, (uint32_t *)&f); }
+        FOR_LANES(mask) { float f; e->special(e->ctx, l, name == PAN_VARYING_NAME_FRAG_W, place, u32(r, in->src[0], 0, l), &f); put(r, &in->def, l, (uint32_t *)&f); }
         break;
     }
     case nir_intrinsic_load_pixel_coord:
@@ -267,11 +268,16 @@ static void intrinsic(struct run *r, nir_intrinsic_instr *in, uint32_t mask) {
         }
         break;
     }
-    case nir_intrinsic_load_cumulative_coverage_pan: FOR_LANES(mask) { w[0] = r->live >> l & 1; put(r, &in->def, l, w); } break;
+    case nir_intrinsic_load_cumulative_coverage_pan: case nir_intrinsic_load_sample_mask:
+        FOR_LANES(mask) { w[0] = r->live >> l & 1 ? e->cover[l] : 0; put(r, &in->def, l, w); }
+        break;
+    case nir_intrinsic_load_sample_mask_in: FOR_LANES(mask) put(r, &in->def, l, &e->raster[l]); break;
+    case nir_intrinsic_load_sample_id: FOR_LANES(mask) put(r, &in->def, l, &e->sample); break;
+    case nir_intrinsic_load_sample_centroid_pan: FOR_LANES(mask) { w[0] = 0; put(r, &in->def, l, w); } break;
     case nir_intrinsic_atest_pan:
         FOR_LANES(mask) {
             w[0] = u32(r, in->src[0], 0, l);
-            if (w[0] && effects >> l & 1 && e->atest && !e->atest(e->ctx, l)) w[0] = 0;
+            if (w[0] && effects >> l & 1 && e->atest) w[0] = e->atest(e->ctx, l, w[0], nir_src_bit_size(in->src[1]) == 32 ? f32(r, in->src[1], 0, l) : _mesa_half_to_float(val(r, in->src[1].ssa, 0, l)->u16));
             put(r, &in->def, l, w);
         }
         break;
@@ -282,9 +288,9 @@ static void intrinsic(struct run *r, nir_intrinsic_instr *in, uint32_t mask) {
             const uint32_t s = flags & BITFIELD_BIT(FRAG_RESULT_STENCIL) ? u32(r, in->src[2], 0, l) : 0;
             if (!e->emit) return fail(r, "no place for", "zs_emit");
             w[0] = u32(r, in->src[0], 0, l);
-            if (w[0] && effects >> l & 1 && !e->emit(e->ctx, l, flags & BITFIELD_BIT(FRAG_RESULT_DEPTH) ? &z : NULL,
-                                                     flags & BITFIELD_BIT(FRAG_RESULT_STENCIL) ? &s : NULL))
-                w[0] = 0;
+            if (w[0] && effects >> l & 1)
+                w[0] = e->emit(e->ctx, l, w[0], flags & BITFIELD_BIT(FRAG_RESULT_DEPTH) ? &z : NULL,
+                               flags & BITFIELD_BIT(FRAG_RESULT_STENCIL) ? &s : NULL);
             put(r, &in->def, l, w);
         }
         break;
@@ -299,7 +305,7 @@ static void intrinsic(struct run *r, nir_intrinsic_instr *in, uint32_t mask) {
     case nir_intrinsic_load_tile_pan: case nir_intrinsic_load_tile_res_pan:
         FOR_LANES(mask) {
             const uint32_t place = u32(r, in->src[0], 0, l);
-            if (!e->tile_load(e->ctx, l, place >> 8 & 0xff, u32(r, in->src[2], 0, l),
+            if (!e->tile_load(e->ctx, l, place >> 8 & 0xff, place & 0xff, u32(r, in->src[2], 0, l),
                               nir_alu_type_get_base_type(nir_intrinsic_dest_type(in)) != nir_type_float, w))
                 return fail(r, "fault,", "load_tile");
             put(r, &in->def, l, w);
@@ -309,10 +315,11 @@ static void intrinsic(struct run *r, nir_intrinsic_instr *in, uint32_t mask) {
         FOR_LANES(effects) {
             for (unsigned c = 0; c < 4; c++) w[c] = c < nir_src_num_components(in->src[2]) ? u32(r, in->src[2], c, l) : 0;
             if (nir_src_bit_size(in->src[2]) != 32) return fail(r, "16-bit", "blend");
-            if (!u32(r, in->src[0], 0, l)) continue; /* coverage */
+            const uint32_t cover = u32(r, in->src[0], 0, l);
+            if (!cover) continue;
             const nir_alu_type t = nir_alu_type_get_base_type(nir_intrinsic_src_type(in));
             if (!e->blend(e->ctx, l, nir_intrinsic_io_semantics(in).location - FRAG_RESULT_DATA0,
-                          val(r, in->src[1].ssa, 0, l)->u64, t != nir_type_float, w))
+                          val(r, in->src[1].ssa, 0, l)->u64, cover, t != nir_type_float, w))
                 return fail(r, "fault,", "blend");
         }
         break;
@@ -427,10 +434,10 @@ static void texture(struct run *r, nir_tex_instr *t, uint32_t mask) {
     const bool wide = t->backend_flags & 1; /* two full handles; otherwise both in one word */
     int at = nir_tex_instr_src_index(t, nir_tex_src_backend1);
     if (at < 0) at = nir_tex_instr_src_index(t, nir_tex_src_coord);
-    if (th < 0 || at < 0 || (t->sampler_dim != GLSL_SAMPLER_DIM_2D && t->sampler_dim != GLSL_SAMPLER_DIM_RECT) || t->is_array || t->is_shadow ||
+    if (th < 0 || at < 0 || (t->sampler_dim != GLSL_SAMPLER_DIM_2D && t->sampler_dim != GLSL_SAMPLER_DIM_RECT) || (t->is_array && t->op != nir_texop_txf) || t->is_shadow ||
         (t->op != nir_texop_tex && t->op != nir_texop_txl && t->op != nir_texop_txf && t->op != nir_texop_txb &&
          t->op != nir_texop_txd && t->op != nir_texop_gradient_pan) ||
-        (t->backend_flags & 0xe) /* arrays, offsets, comparisons */)
+        (t->backend_flags & 0xc) /* offsets, comparisons */ || (t->backend_flags >> 1 & 1) != t->is_array)
     {
         static char what[96];
         snprintf(what, sizeof(what), "texture operation %d, dimension %d%s%s, flags %#x, sources %d %d", t->op, t->sampler_dim,
@@ -465,7 +472,7 @@ static void texture(struct run *r, nir_tex_instr *t, uint32_t mask) {
         /* behind the coordinates: the level or what is added to it, in 1/256 */
         const float lod = (t->op == nir_texop_txb || t->op == nir_texop_txl || t->op == nir_texop_txd) && nir_src_num_components(t->src[at].src) > 2
                               ? (int16_t)u32(r, t->src[at].src, 2, l) / 256.0f : 0;
-        if (!r->e->texture(r->e->ctx, l & 3, h, sampler, t->op == nir_texop_txf, lod_mode == 1 || lod_mode == 3, lod, uv, xy, w))
+        if (!r->e->texture(r->e->ctx, l & 3, h, sampler, t->op == nir_texop_txf, lod_mode == 1 || lod_mode == 3, lod, uv, xy, t->is_array ? u32(r, t->src[at].src, 2, l) : 0, w))
             return fail(r, "fault,", "texture");
         put(r, &t->def, l, w);
     }

@@ -404,8 +404,15 @@ static bool lower_instr(nir_builder *b, nir_instr *instr, void *data) {
                 x = nir_umin(b, x, nir_iadd_imm(b, w, -1));
                 y = nir_umin(b, y, nir_iadd_imm(b, h, -1));
                 smp = nir_iand_imm(b, smp, 3);
+#ifdef MALUM_G77_METAL
+                /* there each sample is a picture of its own, in the same space (mfv9_job.c) */
+                nir_def *sx = x, *sy = y;
+                pitch = nir_ushr_imm(b, pitch, 1);
+                base_off = nir_iadd(b, base_off, nir_imul(b, smp, nir_imul(b, pitch, h)));
+#else
                 nir_def *sx = nir_iadd(b, nir_ishl_imm(b, x, 1), nir_iand_imm(b, smp, 1));
                 nir_def *sy = nir_iadd(b, nir_ishl_imm(b, y, 1), nir_ushr_imm(b, smp, 1));
+#endif
                 res =
                     nir_bcsel(b, in, fetch_at(b, lc, f, slot, sx, sy, nir_ishl_imm(b, w, 1), pitch, base_off),
                               nir_imm_vec4(b, 0, 0, 0, 0));

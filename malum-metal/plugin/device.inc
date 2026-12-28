@@ -458,11 +458,7 @@ static void rv_fill_limits(id device) {
 /* V3D's tile buffer holds 1 or 4 samples per pixel (TILE_RENDERING_MODE_CFG multisample_mode_4x);
  * 4x textures, render passes, resolves, sample masks, per-sample shading and texture2d_ms reads */
 - (BOOL)supportsTextureSampleCount:(NSUInteger)count {
-#ifdef MALUM_G77_METAL
-    return count == 1; /* mfv9_job.c has no multisampled targets yet */
-#else
     return count == 1 || count == 4;
-#endif
 }
 /* The encoder and pipeline accept one view. V3D has no multiview support. */
 - (BOOL)supportsVertexAmplificationCount:(NSUInteger)count {
@@ -652,10 +648,6 @@ static const char *rv_tex_desc_refusal(id desc, BOOL iosurface, char *buf, size_
                  "texture type %lu, sample count %lu: WindowServer's compositor renders single-sampled (4x "
                  "render passes are the application encoder's)",
                  (unsigned long)tt, (unsigned long)sc);
-#ifdef MALUM_G77_METAL
-    else if (tt == 4u)
-        snprintf(buf, n, "a multisampled texture: not on the Mali yet");
-#endif
     else if (tt == 4u && sc != 4u)
         snprintf(
             buf, n,
@@ -774,7 +766,7 @@ static BOOL rv_tex_desc_ok(id desc, BOOL iosurface, const char *what) {
     /* Depth32Float_Stencil8 and Stencil8 hold UIF S8 (mfrp_zs_pitch, mfrp_s8_pitch) */
     NSUInteger pitch = pf == 260   ? mfrp_zs_pitch(w * msf, h * msf)
                        : pf == 253 ? mfrp_s8_pitch(w * msf, h * msf)
-                                   : ((msf * malum_blocks(w, side) * bpp) + 63) & ~63UL;
+                                   : ((msf * malum_blocks(w, side) * bpp) + 64 * msf - 1) & ~(64 * msf - 1);
     NSUInteger bytes = pitch * malum_blocks(h, side) * msf;
     MALUM_TRACE("newTex %lux%lu pf=%lu bpp=%lu", (unsigned long)w, (unsigned long)h, (unsigned long)pf,
                 (unsigned long)bpp);
@@ -1387,8 +1379,8 @@ static id rv_new_air_render_pipeline(MalumV3DMTLDevice *dev, id desc, NSError **
                  d.vs_name, d.fs_name, rt_over, (unsigned)MFRP_MAX_RTS);
 #ifdef MALUM_G77_METAL
     /* What mfv9_job.c cannot do yet is refused here, where the program can still take another way, and not by its draws. */
-    } else if (d.sample_count > 1) {
-        snprintf(msg, sizeof(msg), "render pipeline (%s, %s): not on the Mali yet: multisampling", d.vs_name, d.fs_name);
+    } else if (d.alpha_to_one) {
+        snprintf(msg, sizeof(msg), "render pipeline (%s, %s): not on the Mali yet: alpha to one", d.vs_name, d.fs_name);
 #endif
     } else if (!linked_ok) {
         snprintf(msg, sizeof(msg), "render pipeline (%s, %s): %s", d.vs_name, d.fs_name, why);

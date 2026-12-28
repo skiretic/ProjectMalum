@@ -110,7 +110,8 @@ int main(int argc, char **argv) {
         NSBundle *b = [NSBundle bundleWithPath:@(argv[2])];
         our_device = [b load] ? [[b.principalClass alloc] initWithAcceleratorPort:host_service()] : nil;
         if (!our_device) return printf("no plug-in\n"), 2;
-        old_family = (void *)method_setImplementation(class_getInstanceMethod(object_getClass(our_device), @selector(supportsFamily:)), (IMP)family);
+        if (getenv("FAMILY")) /* else the plug-in sees who asks */
+            old_family = (void *)method_setImplementation(class_getInstanceMethod(object_getClass(our_device), @selector(supportsFamily:)), (IMP)family);
         const unsigned long before = host_jobs();
         int bad = !all(y, dy);
         for (int n = 0; n < 6; n++) {
