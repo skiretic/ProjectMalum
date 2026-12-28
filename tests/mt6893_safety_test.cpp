@@ -378,7 +378,8 @@ static void battery() {
 }
 
 /* Every possible one or two byte write to every address: the amplifiers can be written, and only off, and of the
- * main charger the input limit and the battery's current (mt6893_charge_test.cpp has their values). */
+ * main charger the input limit and the battery's current, and three registers of the USB-C controller (mt6893_charge_test.cpp has the
+ * values). */
 static void permissions() {
     using malum::mt6893_i2c::Bus;
     using malum::mt6893_i2c::write_allowed;
@@ -391,7 +392,12 @@ static void permissions() {
                     for (uint32_t length = 1u; length <= 3u; ++length) {
                         if (!write_allowed(bus, static_cast<uint8_t>(address), data, length)) continue;
                         ++allowed;
-                        if (bus == Bus::I2c5 && address == 0x34u && length == 2u && (reg == 0x13u || reg == 0x17u)) continue;
+                        if (bus == Bus::I2c5 && address == 0x34u && length == 2u &&
+                            (reg == 0x13u || reg == 0x17u))
+                            continue;
+                        if (bus == Bus::I2c5 && address == 0x4Eu && length == 2u &&
+                            (reg == 0x1Au || reg == 0x1Cu || reg == 0x2Fu))
+                            continue;
                         CHECK(bus == Bus::I2c7 && (address == 0x58u || address == 0x5Au) && reg == 1u &&
                               value == 0u);
                     }
@@ -399,7 +405,7 @@ static void permissions() {
                         CHECK(bus == Bus::I2c5 && address == 0x64u &&
                               (reg == 5u || reg == 11u || (reg == 9u && (value == 0xD0u || value == 0x40u))));
                 }
-    CHECK(allowed == 2u + 41u * 2u + 11u * 4u);
+    CHECK(allowed == 2u + 41u * 2u + 11u * 4u + 3u);
 
     using pmic_allowed = bool (*)(uint16_t, uint16_t, uint16_t) noexcept;
     constexpr pmic_allowed pmic = malum::mt6893_pmic::write_allowed;
@@ -591,7 +597,8 @@ static void load() {
     CHECK(ends([](Reading &r) { r.exact = false; }) && ends([](Reading &r) { r.soc_mc = 95000; }));
     CHECK(ends([](Reading &r) { r.board_mc = 60000; }) && !ends([](Reading &r) { r.soc_mc = 94999; }));
     CHECK(must_end(Reading{}, 0u) != nullptr); /* before the first sample */
-    CHECK(malum::mt6893_load::kChipStopMc < Limits{}.soc_off_mc && malum::mt6893_load::kBoardStopMc < kBoardOffMc);
+    CHECK(malum::mt6893_load::kChipStopMc < Limits{}.soc_off_mc &&
+          malum::mt6893_load::kBoardStopMc < kBoardOffMc);
     using malum::mt6893_load::core_of;
     CHECK(core_of(0x81000700u) == 7u && core_of(0x80000003u) == 3u && core_of(0x81000000u) == 0u);
 }
