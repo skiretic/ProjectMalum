@@ -36,7 +36,7 @@ INC+=" -I$MM"
 WARN="-Wall -Wextra -Wno-unused-parameter -Wno-sign-compare -Wno-gnu-variable-sized-type-not-at-end -Wno-missing-field-initializers"
 cc() { # OBJECT SOURCE options: ours
   local o="$O/obj/$1.o" s="$2"; shift 2
-  eval clang -arch arm64 -O1 -g -std=gnu11 -D_DARWIN_C_SOURCE -DMALUM_GRAPHICS_DIAGNOSTICS=0 "$DEFS" $INC "$@" -c '"$s"' -o '"$o"'
+  eval clang -arch arm64 -O1 -g -std=gnu11 -D_DARWIN_C_SOURCE -DMALUM_G77_METAL -DMALUM_GRAPHICS_DIAGNOSTICS=0 "$DEFS" $INC "$@" -c '"$s"' -o '"$o"'
 }
 cxx() { # OBJECT SOURCE options
   local o="$O/obj/$1.o" s="$2"; shift 2
@@ -61,10 +61,10 @@ backend() { # options
   for f in cache shader compute render job device present; do cc mfv9_$f "$G/mfv9_$f.c" $SAN $WARN; done
   cc air2mali "$G/air2mali.c" $SAN $WARN -Wno-unused-function
   # buffers and statistics are the V3D device's
-  cc v3d_device "$MM/v3d/mfv3d_device.c" $SAN -w -DMALUM_G77_METAL
-  cc iokit "$MM/v3d/mfv3d_iokit.c" $SAN -w -DMALUM_G77_METAL
+  cc v3d_device "$MM/v3d/mfv3d_device.c" $SAN -w
+  cc iokit "$MM/v3d/mfv3d_iokit.c" $SAN -w
   cc offline "$MM/v3d/mfv3d_offline.c" $SAN -w
-  cc mfws "$MM/compositor/mfws.c" $SAN -w -DMALUM_G77_METAL
+  cc mfws "$MM/compositor/mfws.c" $SAN -w
   cc pan_blend "$M/src/panfrost/lib/pan_blend.c" -w "$@"
 }
 simulator() {
@@ -106,6 +106,7 @@ for t; do
       cc host_shim "$T/host_shim.c"
       link libhostgpu.dylib -dynamiclib -install_name @rpath/libhostgpu.dylib $(objects host_shim "${GPU[@]}") "${LIBS[@]}" -framework IOKit -framework CoreFoundation -framework IOSurface
       for f in renderbox icons coreimage layers depth16 commits; do clang -arch arm64 -fno-objc-arc -g -w -o "$O/$f" "$T/$f.m" "$O/libhostgpu.dylib" -Wl,-rpath,"$O" -framework AppKit -framework CoreImage -framework QuartzCore -framework Metal; done
+      clang -arch arm64 -fno-objc-arc -g -w -o "$O/targets" "$T/targets.m" "$O/libhostgpu.dylib" -Wl,-rpath,"$O" -framework AppKit -framework SceneKit -framework Metal
       # OpenGL ES, through the ANGLE of a browser on this Mac: angle FOLDER PLUGIN.bundle
       clang -arch arm64 -dynamiclib -fno-objc-arc -w -o "$O/libourdevice.dylib" "$T/our_device.m" -install_name @rpath/libourdevice.dylib -framework Foundation -framework Metal
       clang -arch arm64 -fno-objc-arc -g -w -I"$M/include" -o "$O/angle" "$T/angle.m" "$O/libourdevice.dylib" "$O/libhostgpu.dylib" -Wl,-rpath,"$O" -Wl,-rpath,/Applications/Firefox.app/Contents/MacOS -framework Foundation -framework Metal
@@ -130,11 +131,11 @@ for t; do
   compositor | frame)
     [ -n "$done_backend" ] || { backend; simulator; }; done_backend=1
     if [ $t = frame ]; then s="$T/frame.c"; else s="$ROOT/tests/graphics/test_mfws.c"; fi
-    cc "test_$t" "$s" $SAN -w -DMALUM_G77_METAL -I"$ROOT/tests/graphics"
+    cc "test_$t" "$s" $SAN -w -I"$ROOT/tests/graphics"
     link $t $(objects "test_$t" "${BACKEND[@]}" "${GPU[@]}") "${LIBS[@]}" -framework IOKit -framework CoreFoundation -framework IOSurface ;;
   kernels)
     [ -n "$done_backend" ] || { backend; simulator; }; done_backend=1
-    air $SAN; cc test_mfcs "$ROOT/tests/graphics/test_mfcs.c" $SAN -w -DMALUM_G77_METAL -I"$ROOT/tests/graphics"
+    air $SAN; cc test_mfcs "$ROOT/tests/graphics/test_mfcs.c" $SAN -w -I"$ROOT/tests/graphics"
     link kernels $(objects test_mfcs "${BACKEND[@]}" "${GPU[@]}" "${AIR[@]}") "${LIBS[@]}" "${AIR_LIBS[@]}" -framework IOKit -framework CoreFoundation -framework IOSurface ;;
   air)
     [ -n "$done_backend" ] || { backend; simulator; }; done_backend=1
@@ -145,7 +146,7 @@ for t; do
   device)
     ( SAN= ; backend; for f in frame compositor; do
       if [ $f = frame ]; then s="$T/frame.c"; else s="$ROOT/tests/graphics/test_mfws.c"; fi
-      cc "test_$f" "$s" -w -DMALUM_G77_METAL -I"$ROOT/tests/graphics"
+      cc "test_$f" "$s" -w -I"$ROOT/tests/graphics"
       link "device-$f" $(objects "test_$f" "${BACKEND[@]}") "${LIBS[@]}" -framework IOKit -framework CoreFoundation -framework IOSurface
       codesign -f -s - "$O/device-$f"
     done ); done_backend= ;;
