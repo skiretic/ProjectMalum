@@ -779,8 +779,8 @@ ref_draw(uint32_t *img, int pitch_px, int fmt, const struct rdraw *r)
             if (sa == 0.0f) {
                memcpy(o, d, 16);
             } else {
-               for (int i = 0; i < 3; i++) o[i] = fminf(d[i] - sa * d[i] + fmaxf(src[i] - sa + sa * d[i], 0.0f), 1.0f);
-               o[3] = sa + d[3] - sa * d[3];
+               o[3] = fminf(sa + d[3], 1.0f);
+               for (int i = 0; i < 3; i++) o[i] = ref_satf(o[3] - (sa - src[i]) - (d[3] - d[i]));
             }
          } else if (r->blend == MFWS_BLEND_VCM) {
             if (!r->bvcm_ok) {

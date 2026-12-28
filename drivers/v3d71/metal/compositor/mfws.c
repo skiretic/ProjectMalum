@@ -1532,11 +1532,10 @@ static nir_def *shader_blend(nir_builder *b, unsigned sb, nir_def *s, nir_def *d
         return nir_vec4(b, ch[0], ch[1], ch[2], ch[3]);
     }
     case SB_PLUSD: {
-        /* out = D (1 - Sa) + max(0, S - Sa + Sa D); a = Sa + Da - Sa Da */
-        nir_def *sad = nir_fmul(b, d, sa);
-        nir_def *t = nir_fmax(b, nir_fadd(b, nir_fsub(b, s, splat(b, sa)), sad), nir_imm_float(b, 0.0f));
-        nir_def *o = nir_fmin(b, nir_fadd(b, nir_fsub(b, d, sad), t), one);
-        nir_def *oa = nir_fsat(b, nir_fsub(b, nir_fadd(b, sa, da), nir_fmul(b, sa, da)));
+        /* a = min(1, Sa + Da); out = max(0, a - (Sa - S) - (Da - D)) */
+        nir_def *oa = nir_fsat(b, nir_fadd(b, sa, da));
+        nir_def *dark = nir_fadd(b, nir_fsub(b, splat(b, sa), s), nir_fsub(b, splat(b, da), d));
+        nir_def *o = nir_fmin(b, nir_fmax(b, nir_fsub(b, splat(b, oa), dark), nir_imm_float(b, 0.0f)), one);
         return nir_bcsel(b, nir_feq_imm(b, sa, 0.0), d, with_alpha(b, o, oa));
     }
     case SB_VCM: {

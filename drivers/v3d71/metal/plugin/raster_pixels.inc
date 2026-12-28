@@ -603,18 +603,14 @@ static uint32_t rv_vcm_sover(const RvRaster *R, uint32_t s, uint32_t d) {
 static inline uint32_t rv_blend_plusd(uint32_t src, uint32_t dst) {
     uint32_t sa = src >> 24;
     if (sa == 0u) return dst;
-    uint32_t out = 0u;
+    const uint32_t da = dst >> 24, oa = sa + da > 255u ? 255u : sa + da;
+    uint32_t out = oa << 24;
     for (int sh = 0; sh < 24; sh += 8) {
-        int sc = (int)((src >> sh) & 0xffu), dc = (int)((dst >> sh) & 0xffu);
-        int t = sc - (int)sa + (int)((sa * (uint32_t)dc + 127u) / 255u);
-        if (t < 0) t = 0;
-        int o = dc - (int)((sa * (uint32_t)dc + 127u) / 255u) + t;
-        if (o > 255) o = 255;
-        out |= (uint32_t)o << sh;
+        const int sc = (int)((src >> sh) & 0xffu), dc = (int)((dst >> sh) & 0xffu);
+        const int o = (int)oa - ((int)sa - sc) - ((int)da - dc);
+        out |= (uint32_t)(o < 0 ? 0 : o > 255 ? 255 : o) << sh;
     }
-    uint32_t da = dst >> 24;
-    uint32_t oa = sa + da - (sa * da + 127u) / 255u;
-    return out | ((oa > 255u ? 255u : oa) << 24);
+    return out;
 }
 
 /* QuartzCore UberShader ColorDodge (blend_function 32, "Bcdg"), premultiplied:
