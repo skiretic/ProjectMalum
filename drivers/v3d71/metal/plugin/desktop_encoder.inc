@@ -479,6 +479,30 @@ static inline const uint8_t *rv_enc_vbuf(MalumV3DRenderCommandEncoder *e, NSUInt
         }
     }
     float tcMax = 0.0f;
+    /* where each attribute comes from: the same for all vertices of the draw */
+    struct {
+        const uint8_t *from, *end;
+        size_t stride;
+        NSUInteger format;
+        int out;
+        uint8_t perVertex;
+    } fetch[4];
+    int fetches = 0;
+    for (int q = 0; q < 4 && vs != RV_VS_QC_GEN; ++q) {
+        const int ai = q == 0 ? aPos : q == 1 ? aTc0 : q == 2 ? aTc1 : aCol;
+        if (ai < 0 || !pso->_rvAttrFmt[ai]) continue;
+        const NSUInteger b = pso->_rvAttrBuf[ai];
+        NSUInteger bl = 0;
+        const uint8_t *bp = rv_enc_vbuf(self, b, &bl);
+        if (!bp) continue;
+        fetch[fetches].from = bp + pso->_rvAttrOff[ai];
+        fetch[fetches].end = bp + bl;
+        fetch[fetches].stride = b < 8 ? pso->_rvStride[b] : 0u;
+        fetch[fetches].format = pso->_rvAttrFmt[ai];
+        fetch[fetches].out = q;
+        fetch[fetches++].perVertex = (b < 8 ? pso->_rvStep[b] : 1u) == 1u;
+    }
+    int64_t recent[4] = {-1, -1, -1, -1}; /* the vertices k - 4 to k - 1, by k % 4 */
     for (NSUInteger k = 0; k < cnt; ++k) {
         int64_t vid;
         if (indexed)
@@ -487,7 +511,20 @@ static inline const uint8_t *rv_enc_vbuf(MalumV3DRenderCommandEncoder *e, NSUInt
         else
             vid = (int64_t)(vstart + k);
         vok[k] = 0;
-        if (vid < 0) continue;
+        if (vid < 0) {
+            recent[k & 3u] = -1;
+            continue;
+        }
+        if (indexed) { /* two triangles of a rectangle share two of its corners */
+            NSUInteger back = 1;
+            while (back <= 4u && recent[(k - back) & 3u] != vid) ++back;
+            recent[k & 3u] = vid;
+            if (back <= 4u) {
+                vok[k] = vok[k - back];
+                if (vok[k]) verts[k] = verts[k - back];
+                continue;
+            }
+        }
         float pos[4], tc0[4], tc1[4], col[4];
         tc0[0] = tc0[1] = tc1[0] = tc1[1] = 0.0f;
         col[0] = col[1] = col[2] = col[3] = 1.0f;
@@ -495,22 +532,12 @@ static inline const uint8_t *rv_enc_vbuf(MalumV3DRenderCommandEncoder *e, NSUInt
             if (!malum_vertex(geometry, genBuf, genLen, (size_t)vid, pos, tc0, tc1, col)) continue;
         } else {
             int okPos = 0;
-            int attrs[4] = {aPos, aTc0, aTc1, aCol};
             float *outs[4] = {pos, tc0, tc1, col};
-            for (int q = 0; q < 4; ++q) {
-                int ai = attrs[q];
-                if (ai < 0 || !pso->_rvAttrFmt[ai]) continue;
-                NSUInteger b = pso->_rvAttrBuf[ai];
-                NSUInteger bl = 0;
-                const uint8_t *bp = rv_enc_vbuf(self, b, &bl);
-                if (!bp) continue;
-                uint32_t stride = (b < 8) ? pso->_rvStride[b] : 0u;
-                uint8_t step = (b < 8) ? pso->_rvStep[b] : 1u;
-                int64_t elem = (step == 1u) ? vid : 0;
-                const uint8_t *ap = bp + (size_t)elem * stride + pso->_rvAttrOff[ai];
-                if (ap < bp) continue;
-                int got = rv_fetch_attr(ap, bp + bl, pso->_rvAttrFmt[ai], outs[q]);
-                if (q == 0) okPos = got;
+            for (int q = 0; q < fetches; ++q) {
+                const uint8_t *ap = fetch[q].from + (fetch[q].perVertex ? (size_t)vid * fetch[q].stride : 0u);
+                if (ap < fetch[q].from) continue;
+                const int got = rv_fetch_attr(ap, fetch[q].end, fetch[q].format, outs[fetch[q].out]);
+                if (fetch[q].out == 0) okPos = got;
             }
             if (!okPos) continue;
         }
