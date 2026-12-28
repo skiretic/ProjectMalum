@@ -286,15 +286,21 @@ struct FragmentStage : Stage {
     bool clip = false, front = true;
     float slope = 0, unit = 0, emitted_z[NX_QUAD] = {};
     u32 emitted_s[NX_QUAD] = {};
+    u64 count_at = 0, counted = 0; // samples that passed
+    bool counts_late() const { return kill == 3 || update == 3; }
+    u32 count(u32 which, bool late) { if (count_at && late == counts_late()) counted += (u32)__builtin_popcount(which); return which; }
     void load_depth(const u32 *dcd, bool clips) {
         g.get(addr(dcd, 10), ds, 32);
         kill = bits(dcd, 0, 2, 2), update = bits(dcd, 0, 4, 2), clip = clips;
         CHECK(bits(ds, 0, 0, 4) == 7 && addr(dcd, 10) % 32 == 0 && kill != 1 && update != 1, "depth descriptor");
-        const bool emits = nx_emits_depth(p), writes = bits(ds, 4, 27, 1) || ds[0] >> 31;
+        const u32 how = bits(dcd, 0, 14, 2);
+        CHECK((how == 3 || !how) && !how == !addr(dcd, 14) && !(addr(dcd, 14) & 63), "samples are counted: %u, at %llx", how, addr(dcd, 14));
+        count_at = addr(dcd, 14);
+        const bool emits = nx_emits_depth(p), writes = bits(ds, 4, 27, 1) || ds[0] >> 31 || how;
         CHECK(!emits || (kill == 3 && update == 3), "%s emits depth, and the test is early", nx_name(p));
         CHECK(!(nx_discards(p) && writes) || update == 3, "%s discards, and depth or stencil is written before", nx_name(p));
         CHECK(!(dcd[0] & 1) || kill != 3, "%s: a late test, and what is below is killed before", nx_name(p));
-        CHECK(zs || (!writes && ds[4] >> 29 == 7), "a depth test in a pass without depth");
+        CHECK(zs || ((!writes || how) && !bits(ds, 4, 27, 1) && !(ds[0] >> 31) && ds[4] >> 29 == 7), "a depth test in a pass without depth");
     }
     float depth(unsigned lane, unsigned smp) const {
         double v = 0;
@@ -346,13 +352,14 @@ struct FragmentStage : Stage {
                 static const uint8_t some[5] = {0, 1, 9, 11, 15};
                 which &= some[(int)(std::clamp(alpha, 0.0f, 1.0f) * 4 + 0.5f)];
             }
-            return !s.zs || nx_emits_depth(s.p) || (s.kill != 3 && s.update != 3) ? which : s.tests(lane, which, true);
+            if (nx_emits_depth(s.p)) return which;
+            return s.count(!s.zs || (s.kill != 3 && s.update != 3) ? which : s.tests(lane, which, true), true);
         };
         e.emit = [](void *c, unsigned lane, uint32_t which, const float *z, const uint32_t *stencil) -> uint32_t {
             FragmentStage &s = *(FragmentStage *)c;
             if (z) s.emitted_z[lane] = *z;
             if (stencil) s.emitted_s[lane] = *stencil;
-            return !s.zs ? which : s.tests(lane, which, true);
+            return s.count(!s.zs ? which : s.tests(lane, which, true), true);
         };
     }
 
@@ -1096,8 +1103,16 @@ void SoftGpu::fragment_job(u64 job, u32 *status) {
         FragmentStage s(*this);
         nx_env e = {};
         u64 open = 0;
+        const auto tell = [&](FragmentStage &s) { // each strip as if on a core of its own; some have no such number
+            static std::mutex m;
+            const std::lock_guard l(m);
+            const u64 at = s.count_at + 8 * (ty0 / 4 % 23);
+            if (s.counted) { const u64 sum = get<u64>(at) + s.counted; put(at, &sum, 8); }
+            s.counted = 0;
+        };
         for (const Primitive &p : todo) {
             if (open != p.dcd) {
+                tell(s);
                 u32 d[32];
                 get(p.dcd, d, sizeof(d));
                 samples_of(s, d);
@@ -1208,9 +1223,11 @@ void SoftGpu::fragment_job(u64 job, u32 *status) {
                     touch((u32)x / 16, (u32)y / 16);
                     s.x = (u32)x, s.y = (u32)y;
                     if (s.zs) s.early();
+                    for (unsigned l = 0; l < NX_QUAD; l++) s.count(s.cover[l], false);
                     run(s, e);
                 }
         }
+        tell(s);
     }
     if (pre == 1 || pre_depth == 1) // in every tile. The hardware may count those as drawn on and store them: so does this
         for (u32 ty = ty0; ty <= ty1; ty++)

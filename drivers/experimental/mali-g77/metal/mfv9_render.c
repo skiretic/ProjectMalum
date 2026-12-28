@@ -86,9 +86,20 @@ bool mf_job_copy_rt0(struct mf_job *job, const struct mf_surface *dst) {
     (void)job, (void)dst;
     return false;
 }
+void mf_job_add_bo(struct mf_job *job, struct mf_bo *bo); /* mfv9_job.c */
 void mf_job_count_samples(struct mf_job *job, struct mf_bo *bo, uint32_t offset) {
-    (void)offset;
-    if (bo) job->failed = true;
+    job->count_bo = bo;
+    job->count_offset = offset;
+    if (bo) mf_job_add_bo(job, bo);
+}
+uint64_t mf_count_read(const struct mf_bo *bo, uint32_t offset) {
+    const volatile uint64_t *n = (const volatile uint64_t *)((const uint8_t *)bo->map + offset);
+    /* This side has cleaned the memory before the job, and its cache may still have the lines from then. */
+    for (uint32_t i = 0; i < MF_COUNTER_BYTES; i += 64) __asm__ volatile("dc civac, %0" ::"r"((const uint8_t *)n + i));
+    __asm__ volatile("dsb sy" ::: "memory");
+    uint64_t sum = 0;
+    for (uint32_t i = 0; i < MF_COUNTER_BYTES / 8; i++) sum += n[i];
+    return sum;
 }
 struct mf_rect mf_job_touched(const struct mf_job *job) {
     struct mf_rect r = {(int)job->bb_x0 & ~15, (int)job->bb_y0 & ~15, ((int)job->bb_x1 + 15) & ~15,

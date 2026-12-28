@@ -635,6 +635,8 @@ struct mf_job {
     bool failed;
     bool pooled; /* per-job BOs belong to a struct mf_job_pool */
     struct mf_job_pool *pool; /* that one (Mali) */
+    struct mf_bo *count_bo; /* mf_job_count_samples() (Mali) */
+    uint32_t count_offset;
     char why[80]; /* why mf_job_draw returned false, if it says so (Mali) */
     /* union of the draws' clip windows; with 'render_bbox_only' the RCL only
     * covers supertiles touching it (the rest of the target is not loaded or
@@ -973,9 +975,18 @@ struct mf_draw_rt {
 bool mf_job_draw(struct mf_job *job, const struct mf_draw *draw);
 /* The samples that pass depth and stencil in the job's next draws are added to the 32-bit counter at
  * bo + offset (bo NULL: not counted, as when a job begins). Counters lie in groups of up to 16, one
- * after another, each group on a 1024-byte boundary. */
+ * after another, each group on a 1024-byte boundary. On Mali a counter is a 64-bit number for each number a
+ * shader core may have, and there are fewer in a group; mf_count_read() adds them up. */
 #define MF_COUNTER_GROUP 1024u
+#ifdef MALUM_G77_METAL
+#define MF_COUNTERS_PER_GROUP 4u
+#define MF_COUNTER_BYTES 256u
+#else
 #define MF_COUNTERS_PER_GROUP 16u
+#define MF_COUNTER_BYTES 4u
+#endif
+/* once the job is done */
+uint64_t mf_count_read(const struct mf_bo *bo, uint32_t offset);
 void mf_job_count_samples(struct mf_job *job, struct mf_bo *bo, uint32_t offset);
 /* Number of BOs mf_job_draw(job, draw) would add to the job's list (at most
  * MF_MAX_JOB_BOS per job): the shader code, the constant buffers and textures

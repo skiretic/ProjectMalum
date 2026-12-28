@@ -143,6 +143,45 @@ static int attributes(id<MTLDevice> d, uint32_t *out) {
     if (b.status != MTLCommandBufferStatusCompleted) return printf("failed: %s\n", b.error.description.UTF8String), 0;
     return memcpy(out, o.contents, 256 * 1024), 1;
 }
+/* samples that pass: all; behind; half behind; dropped by the shader; without depth; none drawn; twice in one place; dropped and in front */
+static int counts(id<MTLDevice> d, uint64_t *out) {
+    NSError *e = nil;
+    id<MTLLibrary> l = [d newLibraryWithSource:@"#include <metal_stdlib>\nusing namespace metal; struct V { float4 p [[position]]; }; vertex V v(uint i [[vertex_id]], constant float4 &r [[buffer(0)]], constant float &z [[buffer(1)]]) { return {float4(mix(r.xy, r.zw, float2(i & 1, i >> 1)), z, 1)}; }"
+        "fragment float4 f(V in [[stage_in]]) { return float4(1); } fragment float4 g(V in [[stage_in]]) { if (int(in.p.x) % 3 == 0) discard_fragment(); return float4(.5); }" options:nil error:&e];
+    for (int samples = 1; samples < 5; samples += 3) {
+        id<MTLRenderPipelineState> p[2];
+        for (int i = 0; i < 2; i++) {
+            MTLRenderPipelineDescriptor *pd = [MTLRenderPipelineDescriptor new];
+            pd.vertexFunction = [l newFunctionWithName:@"v"], pd.fragmentFunction = [l newFunctionWithName:i ? @"g" : @"f"], pd.colorAttachments[0].pixelFormat = MTLPixelFormatBGRA8Unorm;
+            pd.depthAttachmentPixelFormat = MTLPixelFormatDepth32Float, pd.rasterSampleCount = samples;
+            if (!(p[i] = [d newRenderPipelineStateWithDescriptor:pd error:&e])) return printf("no pipeline: %s\n", e.description.UTF8String), 0;
+        }
+        MTLTextureDescriptor *td = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatBGRA8Unorm width:300 height:200 mipmapped:NO];
+        td.usage = MTLTextureUsageRenderTarget, td.storageMode = MTLStorageModePrivate, td.sampleCount = samples, td.textureType = samples > 1 ? MTLTextureType2DMultisample : MTLTextureType2D;
+        MTLRenderPassDescriptor *r = [MTLRenderPassDescriptor renderPassDescriptor];
+        r.colorAttachments[0].texture = [d newTextureWithDescriptor:td], r.colorAttachments[0].loadAction = MTLLoadActionClear, r.colorAttachments[0].storeAction = MTLStoreActionStore;
+        td.pixelFormat = MTLPixelFormatDepth32Float;
+        r.depthAttachment.texture = [d newTextureWithDescriptor:td], r.depthAttachment.loadAction = MTLLoadActionClear, r.depthAttachment.clearDepth = 1;
+        id<MTLBuffer> seen = r.visibilityResultBuffer = [d newBufferWithLength:64 options:MTLResourceStorageModeShared];
+        MTLDepthStencilDescriptor *sd = [MTLDepthStencilDescriptor new];
+        id<MTLDepthStencilState> always = [d newDepthStencilStateWithDescriptor:sd];
+        sd.depthCompareFunction = MTLCompareFunctionLess, sd.depthWriteEnabled = YES;
+        id<MTLDepthStencilState> less = [d newDepthStencilStateWithDescriptor:sd];
+        id<MTLCommandBuffer> b = [[d newCommandQueue] commandBuffer];
+        id<MTLRenderCommandEncoder> q = [b renderCommandEncoderWithDescriptor:r];
+        static const struct { float r[4], z; int shader, depth, times; } draw[8] = {{{-1, -1, 1, 1}, .5, 0, 1, 1}, {{-1, -1, 1, 1}, .7, 0, 1, 1}, {{-.5, -.5, .5, .5}, .3, 0, 1, 1}, {{-1, -1, 1, 1}, .4, 1, 1, 1},
+            {{-.9, -.9, .1, .2}, .9, 1, 0, 1}, {{-1, -1, 1, 1}, .1, 0, 1, 0}, {{-.8, -.8, .8, .8}, .9, 0, 0, 2}, {{-.7, -.3, .77, .61}, .2, 1, 1, 1}};
+        for (int i = 0; i < 8; i++) {
+            [q setRenderPipelineState:p[draw[i].shader]], [q setDepthStencilState:draw[i].depth ? less : always], [q setVisibilityResultMode:MTLVisibilityResultModeCounting offset:8 * i];
+            [q setVertexBytes:draw[i].r length:16 atIndex:0], [q setVertexBytes:&draw[i].z length:4 atIndex:1];
+            for (int k = 0; k < draw[i].times; k++) [q drawPrimitives:MTLPrimitiveTypeTriangleStrip vertexStart:0 vertexCount:4];
+        }
+        [q endEncoding], [b commit], [b waitUntilCompleted];
+        if (b.status != MTLCommandBufferStatusCompleted) return printf("failed: %s\n", b.error.description.UTF8String), 0;
+        for (int i = 0; i < 8; i++) out[i] = (samples > 1 ? out[i] * 1000000 : 0) + ((uint64_t *)seen.contents)[i];
+    }
+    return 1;
+}
 static int scene(id<MTLDevice> d, uint32_t *out) {
     SCNScene *s = [SCNScene scene];
     s.background.contents = [NSColor colorWithSRGBRed:.1 green:.2 blue:.3 alpha:1];
@@ -199,6 +238,13 @@ int main(int argc, char **argv) {
         {
             const int ok = attributes(apple, x[0]) && attributes(ours, x[1]), w = differ(x[0], x[1], 65536, 3);
             printf("30 attributes from 30 buffers, instances from 5 on: %d values differ, %s\n", w, ok && w < 100 ? "PASSED" : "FAILED"), bad += !ok || w >= 100;
+        }
+        {
+            uint64_t n[2][8];
+            const int ok = counts(apple, n[0]) && counts(ours, n[1]);
+            int w = 0;
+            for (int i = 0; ok && i < 8; i++) w += llabs((long long)(n[0][i] - n[1][i])), printf("samples counted, %d: %llu, %llu\n", i, n[0][i], n[1][i]);
+            printf("samples counted: %s\n", ok && !w ? "PASSED" : "FAILED"), bad += !ok || w;
         }
         if (scene(apple, s[0]) && scene(ours, s[1])) printf("SceneKit: %d values off by more than 4, %d by more than 32\n", differ(s[0], s[1], S * S, 4), differ(s[0], s[1], S * S, 32));
         if (argc > 2) for (int i = 0; i < 2; i++) [[NSData dataWithBytes:s[i] length:S * S * 4] writeToFile:[NSString stringWithFormat:@"%s.%d", argv[2], i] atomically:NO];

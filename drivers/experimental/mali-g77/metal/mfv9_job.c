@@ -470,7 +470,8 @@ static void depth_state(const struct mf_job *job, const struct mf_draw *d, const
         .front = stencil_face(&d->stencil_front),
         .back = stencil_face(d->stencil_two_sided ? &d->stencil_back : &d->stencil_front)};
     g77_depth_state(w, &s);
-    const bool tests = depth || stencil, writes = s.write || stencil;
+    /* counting is as writing depth: at the test, and after the shader if that may drop pixels */
+    const bool tests = depth || stencil || g->count, writes = s.write || stencil || g->count;
     const bool emits = fs->late & (A2M_WRITES_DEPTH | A2M_WRITES_STENCIL);
     const unsigned early = tests ? G77_EARLY : G77_AS_IT_LIKES;
     g->kill = emits || fs->late & A2M_WRITES_MEMORY ? G77_LATE : early;
@@ -635,6 +636,7 @@ bool mf_job_draw(struct mf_job *job, const struct mf_draw *d) {
         .samples4 = job->msaa,
         .per_sample = (fp->p.late & A2M_PER_SAMPLE) != 0,
         .alpha_to_coverage = mfv9_program(&p->fs)->alpha_to_coverage,
+        .count = job->count_bo && !d->discard ? job->count_bo->offset + job->count_offset : 0,
         /* .tiler: mf_job_end */
     };
     depth_state(job, d, &fp->p, depth_words, &g);

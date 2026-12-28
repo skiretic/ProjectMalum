@@ -1438,6 +1438,10 @@ void mf_job_count_samples(struct mf_job *job, struct mf_bo *bo, uint32_t offset)
     }
 }
 
+uint64_t mf_count_read(const struct mf_bo *bo, uint32_t offset) {
+    return *(const volatile uint32_t *)((const uint8_t *)bo->map + offset);
+}
+
 bool mf_job_draw(struct mf_job *job, const struct mf_draw *draw) {
     const struct mf_render_pipeline *p = draw->pipeline;
     struct draw_ctx dc = {.job = job, .draw = draw};

@@ -528,6 +528,7 @@ struct g77_draw {
     int samples4, per_sample; /* 4 samples per pixel; and the shader runs for each of them */
     int alpha_to_coverage;
     int keep; /* it writes memory: a later pixel in front of it must not stop it */
+    g77_u64 count;   /* 0, or where the samples that pass are added: 64 bits for each core number */
     unsigned kill, update; /* when pixels are dropped, and depth and stencil written: enum below */
     struct g77_shader_env position, varying, fragment;
 };
@@ -561,6 +562,7 @@ static inline void g77_malloc_vertex(g77_u32 *job, const struct g77_draw *d) {
     g77_bits(w, 0, 2, 2, d->kill);
     g77_bits(w, 0, 4, 2, d->update);
     g77_bits(w, 0, 13, 1, g77_is_line(d->mode)); /* ends as OpenGL and Metal have them, not a rectangle's */
+    g77_bits(w, 0, 14, 2, d->count ? 3 : 0);
     g77_bits(w, 0, 16, 1, d->front_ccw);
     g77_bits(w, 0, 17, 1, d->cull_front);
     g77_bits(w, 0, 18, 1, d->cull_back);
@@ -575,6 +577,7 @@ static inline void g77_malloc_vertex(g77_u32 *job, const struct g77_draw *d) {
     g77_addr(w, 10, d->depth_stencil);
     g77_bits(w, 12, 0, 4, d->targets);
     g77_addr(w, 12, d->blend);
+    g77_addr(w, 14, d->count);
     g77_shader_env(w + 16, &d->fragment);
     g77_shader_env(job + 64, &d->position);
     if (varying) g77_shader_env(job + 80, &d->varying);

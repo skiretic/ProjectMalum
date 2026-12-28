@@ -768,7 +768,7 @@ static bool rp_emit_count(struct mfrp_pass *ps) {
             (struct rp_count){.entry = ps->count_entry - 1,
                               .bo = ps->count_bo,
                               .offset = ps->count_offset + k / MF_COUNTERS_PER_GROUP * MF_COUNTER_GROUP +
-                                        k % MF_COUNTERS_PER_GROUP * 4};
+                                        k % MF_COUNTERS_PER_GROUP * MF_COUNTER_BYTES};
         c = &ps->counters[ps->ncounters++];
     }
     mf_job_count_samples(&ps->job, c ? c->bo : NULL, c ? c->offset : 0);
@@ -780,7 +780,7 @@ static bool rp_emit_count(struct mfrp_pass *ps) {
 static void rp_add_counts(struct mfrp_pass *ps) {
     for (uint32_t i = 0; i < ps->ncounters; i++) {
         const struct rp_count *c = &ps->counters[i];
-        ps->counts[c->entry] += *(const volatile uint32_t *)((const uint8_t *)c->bo->map + c->offset);
+        ps->counts[c->entry] += mf_count_read(c->bo, c->offset);
     }
     ps->ncounters = 0;
 }
