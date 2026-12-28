@@ -77,6 +77,8 @@ void HostMemory::clean_invalidate(const Pages &p, u64 offset, u64 bytes) {
     if (during_sync) during_sync();
     Block &b = *(Block *)p.object;
     synced_bytes += bytes;
+    auto &n = cleans[{bytes, b.surface != nullptr}];
+    n++;
     if (coherent) return;
     for (u64 i = offset & ~63ull; i < offset + bytes; i += 64) {
         if (memcmp(b.cpu + i, b.shadow.data() + i, 64)) memcpy(b.ram.data() + i, b.cpu + i, 64);
@@ -245,6 +247,8 @@ void host_report() {
     Host &h = host();
     printf("caches: %llu MiB cleaned by the kernel, %llu MiB in the program, for %llu jobs\n", h.memory.synced_bytes >> 20, h.memory.cleaned_here >> 20,
            h.service.status(0).completed);
+    if (getenv("G77_CLEANS")) // the kernel's cleaning by the size of the buffer, each before or after a job
+        for (auto &[what, n] : h.memory.cleans) printf("cleaned: %8llu bytes%s, %llu times\n", what.first, what.second ? " of a surface" : "", n);
     printf("software GPU: %llu threadgroups, %llu vertices, %llu triangles, %llu quads, %llu pixels written, tiles: %llu visited, %llu loaded, %llu stored; "
            "heap up to %llu KiB; %llu NIR instructions; %d complaints\n",
            h.soft.groups, h.soft.vertices, h.soft.primitives, h.soft.quads, h.soft.pixels, h.soft.tiles_visited, h.soft.tiles_loaded, h.soft.tiles_stored,

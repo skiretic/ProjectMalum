@@ -63,6 +63,8 @@ struct mfcs_buffer {
     uint32_t surface_id; /* nonzero for IOSurface-backed storage */
     uint32_t alias;      /* its IOSurface in any process, 0: none. Textures of one can have several handles */
     uint8_t owned_bo;    /* direct allocation with one handle, no heap, mirror or import */
+    uint8_t kept_clean;  /* the caller cleans what it writes there before the pass ends: a pass that only reads it needs
+                          * no cache maintenance for it */
     /* a dispatch that uses no more than this many bytes from 'offset' on: cache maintenance is for those only.
      * 0: not known */
     uint32_t touch_bytes;

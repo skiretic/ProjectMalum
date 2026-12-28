@@ -477,13 +477,33 @@ static BOOL rv_buf_gpu(MalumV3DBuffer *b, uint32_t *handle, uint32_t *va) {
     rv_mir_unlock();
     return *handle != 0;
 }
+#ifdef MALUM_G77_METAL
+extern void mf_iokit_clean_lines(const void *at, size_t bytes); /* mfv3d_iokit.h */
+#endif
+/* What was written to bytes [lo, hi) of the mirror goes to memory. The Mali build cleans those lines here: a call of the
+ * kernel cleans all of the buffer, and WindowServer's are 256 KB, of which a pass uses a few. */
+static void rv_mirror_clean(MalumV3DBuffer *b, uint64_t lo, uint64_t hi) {
+#ifdef MALUM_G77_METAL
+    mf_iokit_clean_lines((const uint8_t *)b->_mirMap + lo, (size_t)(hi - lo));
+#else
+    uint64_t sh = b->_mirHandle;
+    IOConnectCallScalarMethod(gDev.conn, MALUM_SYNC_BUFFER, &sh, 1, NULL, NULL);
+#endif
+}
+/* mfcs_buffer.kept_clean */
+static uint8_t rv_mirror_kept_clean(MalumV3DBuffer *b) {
+#ifdef MALUM_G77_METAL
+    return b->_mirHandle && !(b->_boHandle && b->_gpuVa);
+#else
+    return 0;
+#endif
+}
 static void rv_buf_upload(MalumV3DBuffer *b) {
     if (!b || !b->_mirHandle || (b->_boHandle && b->_gpuVa)) return;
     rv_mir_lock();
     memcpy(b->_mirMap, b->_contents, b->_length);
     rv_mir_unlock();
-    uint64_t sh = b->_mirHandle;
-    IOConnectCallScalarMethod(gDev.conn, MALUM_SYNC_BUFFER, &sh, 1, NULL, NULL);
+    rv_mirror_clean(b, 0, b->_length);
 }
 /* The same for a pass that may queue behind earlier ones (asyncpass). A mirror a queued pass
  * still reads (only passes that do not write their mirrors queue) keeps its bytes when host

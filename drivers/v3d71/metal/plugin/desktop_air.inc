@@ -734,9 +734,7 @@ static void rv_mirror_upload_ranged(struct rv_mirror_set *ms, int ranged, int or
         const uint64_t copied = malum_range_is_empty(done[i]) ? 0 : done[i].hi - done[i].lo;
         gRvAirStat.mirCopied += copied;
         gRvAirStat.mirSkipped += b->_length - copied;
-        if (!wrote[i]) continue;
-        uint64_t sh = b->_mirHandle;
-        IOConnectCallScalarMethod(gDev.conn, MALUM_SYNC_BUFFER, &sh, 1, NULL, NULL);
+        if (wrote[i]) rv_mirror_clean(b, done[i].lo, done[i].hi);
     }
     if (ordered) {
         memcpy(ms->rng + from, done + from, (ms->n - from) * sizeof(*done));
@@ -1376,6 +1374,7 @@ static BOOL rv_ws_air_draw(MalumV3DRenderCommandEncoder *e, MalumV3DRenderPipeli
                 sb->buffers[i].handle = bh;
                 sb->buffers[i].va = bva;
                 sb->buffers[i].owned_bo = rv_owned_buffer(b);
+                sb->buffers[i].kept_clean = rv_mirror_kept_clean(b);
                 if (b->_iosurface) sb->buffers[i].surface_id = IOSurfaceGetID(b->_iosurface);
                 sb->buffers[i].offset = (uint32_t)off;
                 sb->buffers[i].size = off < b->_length ? (uint32_t)(b->_length - off) : 0;
@@ -1456,6 +1455,7 @@ static BOOL rv_ws_air_draw(MalumV3DRenderCommandEncoder *e, MalumV3DRenderPipeli
         dr.index.va = bva;
         dr.index.offset = (uint32_t)ibo;
         dr.index.owned_bo = rv_owned_buffer((MalumV3DBuffer *)ibObj);
+        dr.index.kept_clean = rv_mirror_kept_clean((MalumV3DBuffer *)ibObj);
         void *surface = ((MalumV3DBuffer *)ibObj)->_iosurface;
         if (surface) dr.index.surface_id = IOSurfaceGetID(surface);
         dr.base_vertex = (int32_t)bv;

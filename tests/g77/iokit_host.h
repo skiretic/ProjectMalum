@@ -12,6 +12,7 @@ struct HostMemory : g77::Memory, g77::Platform { // TableMemory twice: Platform'
     bool import(unsigned id, g77::Pages &out); // an IOSurface; for coherent memory
     std::map<g77::u64, std::unique_ptr<Block>> blocks; // by physical address
     g77::u64 next = 0x800000000ull, live_bytes = 0, synced_bytes = 0, cleaned_here = 0;
+    std::map<std::pair<g77::u64, bool>, g77::u64> cleans; // how often a buffer of that size (is it a surface?) was cleaned as a whole or in part
     bool coherent = false; // the GPU sees what the CPU has: for a finished plug-in, whose cache instructions nobody sees here
     // the kext's spin lock: held around the hardware, never where the kernel may sleep or be busy for long
     bool gpu_locked = false;
