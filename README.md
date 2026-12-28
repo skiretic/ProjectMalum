@@ -15,11 +15,11 @@ State of 27 December 2026. Some of this is still in test and not pushed yet.
 | Desktop | ✅ Runs from the internal storage. Moving windows is still slow, roughly 20 pictures per second. |
 | CPU | ✅ All eight cores (4x Cortex-A55, 4x Cortex-A78), up to 2.0 and 2.6 GHz |
 | Memory | ✅ 7.7 of 8 GB |
-| Graphics | 🟡 The GPU draws the desktop and turns the picture to landscape. Every app may use it (in test). Maps opens, but its map is still black. Chrome and Safari's 3D pages don't use the GPU yet. |
+| Graphics | 🟡 The GPU draws the desktop and turns the picture to landscape. Every app may use it (in test). Maps draws labels and lines, but no land or sea yet. Chrome and Safari's 3D pages don't use the GPU yet. |
 | Screen, buttons, stick | ✅ Landscape |
 | Touch | ✅ With gestures: scroll, pinch, turn, right click, three and four fingers, double tap |
 | Brightness | ✅ Slider in System Settings, kept over a restart |
-| Battery | 🟡 Shown in the menu bar. A charger plugged directly into the handheld while macOS runs doesn't work yet. |
+| Battery | 🟡 Shown in the menu bar. A charger or a hub can be plugged in while macOS runs. |
 | Sleep | ❌ Only the screen sleeps |
 | Storage | ✅ Internal storage (UFS) and microSD |
 | Wi-Fi | ✅ 2.4 and 5 GHz |
@@ -31,12 +31,12 @@ State of 27 December 2026. Some of this is still in test and not pushed yet.
 | Speakers | ❌ Not yet, first tests are running |
 | Starting without Debian | ❌ Not yet |
 
-**Next:** the map in Maps, Chrome on the GPU, the charger plugged in directly, then the speakers.
+**Next:** the rest of the map in Maps, Chrome on the GPU, then the speakers.
 
 ## Follow along
 
 - **[Issues](https://github.com/skiretic/ProjectMalum/issues):** one per part, with what was tried and what came out.
-- **Code:** the `mt6893-*` branches. `mt6893-live6` is the newest combined state that has run on the handheld.
+- **Code:** the `mt6893-*` branches. `mt6893-live7` is the newest combined state that has run on the handheld.
 
 macOS itself, Apple's files and MediaTek's firmware are not in this repository.
 
