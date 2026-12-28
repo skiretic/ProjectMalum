@@ -58,6 +58,7 @@ SOURCES = (
     ("mt6893_pmic.cpp", "-Oz"),
     ("mt6893_safety.cpp", "-Oz"),
     ("mt6893_clock.cpp", "-Oz"),
+    ("mt6893_cpu_labels.cpp", "-Oz"),
     ("mt6893_awake.cpp", "-Oz"),
     ("mt6893_charge.cpp", "-Oz"),
     ("mt6893_shutdown.cpp", "-Oz"),
