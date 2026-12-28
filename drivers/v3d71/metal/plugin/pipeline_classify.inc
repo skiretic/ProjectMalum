@@ -158,10 +158,11 @@ static inline int rv_ws_cs_async(void) {
 static inline int rv_ws_commit_queue(void) {
     return rv_ws_hand_queue() && rv_ws_fold_queue() && !rv_off_word("commitqueue");
 }
-/* deepqueue: jobs and passes of a whole frame may wait to be retired. "deepqueue" in malum_off: 4 and 3 as
- * before (mfws.c checks the word itself). */
+/* Three passes wait to be retired. With nine, pictures on the MT6893 lacked parts of the Dock now and then (6 of 180
+ * screenshots, none of 150 with three); the cause is not known. "deepqueue" in malum_on (diagnostic builds): nine; in
+ * malum_off: also fewer compositor jobs (mfws.c). */
 static void rv_ws_queue_depth(void) {
-    mfrp_set_depth(rv_off_word("deepqueue") ? 3 : 9);
+    mfrp_set_depth(rv_on_word("deepqueue") ? 9 : 3);
     mf_iokit_seq_cache = !rv_off_word("seqcache");
     mf_iokit_wait_room = !rv_off_word("queueroom");
 #ifdef MALUM_G77_METAL
