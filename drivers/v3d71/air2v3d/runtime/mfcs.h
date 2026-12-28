@@ -645,6 +645,8 @@ void mfrp_set_fold(const struct mfrp_fold_ops *ops);
  * the folded passes: only for the passes that run as their own jobs */
 void mfrp_draw_barrier(void);
 void mfrp_wait_draw(uint32_t handle);
+/* Passes with several targets, depth, stencil, samples or layers are queued like the simple ones, if they have a ticket. */
+void mfrp_set_queue_targets(int on);
 /* A pass's job is binned for the part of a large target it draws to (airwin; off by default). */
 void mfrp_set_bin_window(int on);
 /* CPU cache maintenance, on by default: "ranges" for the bytes a copy uses instead of the whole buffers; "reads" none

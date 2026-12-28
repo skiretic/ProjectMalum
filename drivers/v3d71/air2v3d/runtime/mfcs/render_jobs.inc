@@ -219,6 +219,11 @@ void mfrp_set_fold(const struct mfrp_fold_ops *ops) {
     pthread_mutex_unlock(&g_lock);
 }
 
+static bool g_rp_queue_targets;
+void mfrp_set_queue_targets(int on) {
+    __atomic_store_n(&g_rp_queue_targets, on != 0, __ATOMIC_RELAXED);
+}
+
 static bool g_rp_bin_window;
 void mfrp_set_bin_window(int on) {
     __atomic_store_n(&g_rp_bin_window, on != 0, __ATOMIC_RELAXED);
@@ -1026,15 +1031,24 @@ static bool rp_submit_render(struct mfrp_pass *ps, struct mf_submit_cl *sub, boo
     const bool tracked =
         !ps->output.mark || (target && ps->output.sid && ps->output.sid == target->surface_id &&
                              ps->output.handle == target->handle);
+#ifdef MALUM_G77_METAL
+    const bool simple = ps->nrt == 1 && !ps->zs_on && ps->samples == 1 && ps->layers == 1;
+    bool resolves = false;
+    for (uint32_t i = 0; i < ps->nrt; i++)
+        resolves |= ps->rts[i].resolve.bo != NULL;
+    const bool may_queue = simple || (__atomic_load_n(&g_rp_queue_targets, __ATOMIC_RELAXED) && !resolves);
+#else
     const char *sync_3d_env = getenv("MALUM_SYNC_3D");
     const bool sync_3d = sync_3d_env && sync_3d_env[0] && sync_3d_env[0] != '0';
     const bool is_3d_or_msaa = ps->zs_on || ps->samples > 1 || ps->rts[0].resolve.bo != NULL;
     /* Stage 1 async 3D/MSAA: zs[0..1].surf.bo and rts[0].resolve.bo are already tracked
      * in ps->wraps (with exclusive write synchronization in rp_wait_storage_locked) and
      * retained until rp_retire_locked -> rp_pass_free_locked completes. */
+    const bool may_queue = ps->nrt == 1 && (!is_3d_or_msaa || !sync_3d) && ps->layers == 1;
+#endif
     rp_mark_store(ps, true);
-    if (last && ps->ticket && g_kio_used && g_kio_used->queued_compute && tracked && ps->nrt == 1 &&
-        (!is_3d_or_msaa || !sync_3d) && ps->layers == 1 && ps->njobs == 1 && !ps->ncounters) {
+    if (last && ps->ticket && g_kio_used && g_kio_used->queued_compute && tracked && ps->njobs == 1 &&
+        !ps->ncounters && may_queue) {
         rp_room_locked();
         ps->receipt = mf_iokit_submit_cl_async(g_kio_used, sub, &ps->post_sync);
         if (!ps->receipt) {

@@ -1540,15 +1540,28 @@ RV_TILE_SETTERS
     // moves when the pass is done (rv_render_barrier: before -commit returns,
     // any CPU access, blit, event or barrier).
     MalumV3DTexture *root = rv_tex_root(_colorTexs[0]);
+    const BOOL mirOK = !_mir.n || (async && wb == MALUM_WB_NONE);
+#ifdef MALUM_G77_METAL
+    BOOL surfOK = root && (!root->_iosurface || (async && !gIsWindowServer));
+    /* targetqueue: so can one with more targets, depth or stencil (icons are made of these). "targetqueue" in
+     * malum_off: it is waited for. */
+    const BOOL targets = async && !gIsWindowServer && !rv_off("targetqueue");
+    mfrp_set_queue_targets(targets);
+    for (unsigned i = 1; i < MFRP_MAX_RTS + 2 && targets; ++i) {
+        MalumV3DTexture *r = rv_tex_root(i < MFRP_MAX_RTS ? _colorTexs[i] : _zsTexs[i - MFRP_MAX_RTS]);
+        if ((r && r->_parentBuf) || (i < MFRP_MAX_RTS && _resolveTexs[i])) surfOK = NO;
+    }
+    const BOOL resOK = !_resolveTexs[0], zsOK = YES, colorStores = _pd.color[0].store;
+#else
     MalumV3DTexture *resRoot = _resolveTexs[0] ? rv_tex_root(_resolveTexs[0]) : nil;
     MalumV3DTexture *zsRoot0 = _zsTexs[0] ? rv_tex_root(_zsTexs[0]) : nil;
     MalumV3DTexture *zsRoot1 = _zsTexs[1] ? rv_tex_root(_zsTexs[1]) : nil;
-    const BOOL mirOK = !_mir.n || (async && wb == MALUM_WB_NONE);
     const BOOL surfOK = root && (!root->_iosurface || (async && !gIsWindowServer));
     const BOOL resOK =
         !resRoot || (!resRoot->_parentBuf && (!resRoot->_iosurface || (async && !gIsWindowServer)));
     const BOOL zsOK = (!zsRoot0 || !zsRoot0->_parentBuf) && (!zsRoot1 || !zsRoot1->_parentBuf);
     const BOOL colorStores = _pd.color[0].store || (_resolveTexs[0] && _pd.color[0].resolve);
+#endif
     const uint32_t queuedBefore = _cb ? __atomic_load_n(&_cb->_renderTicket.queued, __ATOMIC_RELAXED) : 0;
     /* (NULL: a resumed pass came with the ticket, and is waited for as well then) */
     const BOOL later = mirOK && _cb && surfOK && !root->_parentBuf && resOK && zsOK && colorStores;
