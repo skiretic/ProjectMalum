@@ -4597,6 +4597,21 @@ static void submit_all_locked(char why) {
     submit_batch_locked(false); /* a batch that only clears becomes the held clear here */
     if (!g_dead && g_pclear.active) pclear_submit_locked();
 }
+
+/* As mfws_submit_nowait, whatever drew last, also the pipelines' own shaders (mfrp): the number of the last job that this
+ * process has sent. 0: nothing was ever sent, or the GPU is given up; wait with mfws_flush. */
+uint64_t mfws_submit_commit(void) {
+    if (!g_inited) return 0;
+    uint64_t seq = 0;
+    pthread_mutex_lock(&g_lock);
+    if (!g_dead && has_async_v2()) {
+        submit_all_locked('P');
+        if (!g_dead && !g_pclear.active && !g_batch.active && !other_batch()->active) seq = mf_iokit_last_sent();
+    }
+    pthread_mutex_unlock(&g_lock);
+    return seq;
+}
+
 void mfws_submit_pending(void) {
     if (!g_inited) return;
     pthread_mutex_lock(&g_lock);

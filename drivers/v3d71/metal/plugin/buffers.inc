@@ -390,6 +390,7 @@ extern void mfws_flush_for(const struct mfws_use *uses, unsigned n);
 extern void mfws_submit_for(const struct mfws_use *uses, unsigned n);
 extern int mfws_submit_async(void);
 extern uint64_t mfws_submit_nowait(void);
+extern uint64_t mfws_submit_commit(void);
 extern int mfws_wait_job(uint64_t seq);
 static BOOL rv_gpu_clear(MalumV3DTexture *dstTex, float r, float g, float b, float a);
 static BOOL rv_gpu_blit_tex(MalumV3DTexture *src, NSUInteger sx, NSUInteger sy, NSUInteger w, NSUInteger h,

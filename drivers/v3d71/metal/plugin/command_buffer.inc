@@ -773,6 +773,7 @@ struct rv_overlap {
     uint64_t seq;
     struct rv_handlers done;
 };
+static int gOverlapPending; /* command buffers on the overlap queue */
 static _Thread_local const void *t_rvOverlapHandlers; /* whose completed handlers this thread runs */
 static void rv_overlap_handlers(void *ctx) {
     struct rv_overlap *o = ctx;
@@ -782,7 +783,7 @@ static void rv_overlap_handlers(void *ctx) {
 }
 static void rv_overlap_finish(void *ctx) {
     struct rv_overlap *o = ctx;
-    const int ok = mfws_wait_job(o->seq);
+    const int ok = !o->seq || mfws_wait_job(o->seq); /* 0: done before, and here for the order only */
     @autoreleasepool {
         MalumV3DCommandBuffer *cb = o->cb;
         static int sBad = 0;
@@ -803,11 +804,16 @@ static void rv_overlap_finish(void *ctx) {
         [cb release];
     }
     free(o);
+    __atomic_sub_fetch(&gOverlapPending, 1, __ATOMIC_ACQ_REL);
 }
 static MalumDispatchQueue rv_overlap_queue(void) {
-    static MalumDispatchQueue q; /* only the committing thread gets here, under gScanoutStagesLock */
-    if (!q) q = dispatch_queue_create("com.malum.MalumV3DMetal.overlap", NULL);
-    return q;
+    static MalumDispatchQueue q;
+    MalumDispatchQueue have = __atomic_load_n(&q, __ATOMIC_ACQUIRE);
+    if (have) return have;
+    MalumDispatchQueue made = dispatch_queue_create("com.malum.MalumV3DMetal.overlap", NULL);
+    if (__atomic_compare_exchange_n(&q, &have, made, false, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) return made;
+    dispatch_release(made);
+    return have;
 }
 
 /* Stage-2 double-buffered async -commit overlap for non-WindowServer applications:
@@ -1311,7 +1317,20 @@ static int malum_present_timing_fd(void) {
 - (void)commit {
     /* The scanout converter may read another import of the same IOSurface. It joins the compositor's open
      * job, so the passes folded into that job are finished after it is queued. */
-    const BOOL queue = rv_ws_commit_queue() && gDev.displayDirectedSwaps && _presentTex && !_cpuWrotePresent;
+#ifdef MALUM_G77_METAL
+    /* The display driver takes the picture as it is, and its job that turns it onto the panel is queued behind all
+     * jobs sent before (g77_service.cpp). So WindowServer goes on with the next command buffer or picture, and this
+     * one completes on another thread when its last job has. "overlap" in malum_off: it waits, "midcommit": it
+     * waits for those that show nothing. One that a completed handler commits is always waited for: the thread that
+     * would complete it runs that handler. */
+    const BOOL later = gIsWindowServer && rv_ws_commit_queue() && !_sigCount &&
+                       !_rvDrawableCount && !rv_off_word("overlap") && !t_rvOverlapHandlers && rv_overlap_queue() &&
+                       (_presentTex ? gDev.displayDirectedSwaps && !_cpuWrotePresent && _presentTex->_iosurface && malum_surface_kind(_presentTex) == 1
+                                    : !rv_off_word("midcommit"));
+#else
+    const BOOL later = NO;
+#endif
+    const BOOL queue = later || (rv_ws_commit_queue() && gDev.displayDirectedSwaps && _presentTex && !_cpuWrotePresent);
     const BOOL folded = queue || (gIsWindowServer && __atomic_load_n(&_renderTicket.held, __ATOMIC_ACQUIRE));
     const BOOL appAsync = !gIsWindowServer && !t_rvAppOverlapThread && !rv_app_sync_commit() &&
                           !rv_cb_defers(self) && !_cpuWrotePresent && !gDisplay.cpu[0] &&
@@ -1446,7 +1465,9 @@ static int malum_present_timing_fd(void) {
     const double timingBeforeFinalFlush = timingFd >= 0 ? rv_host_seconds() : 0.0;
     /* the conversion may join the open job (onepass), so it comes before the flush */
     uint64_t overlapJob = 0;
-    if (gDev.displayDirectedSwaps)
+    if (later)
+        overlapJob = mfws_submit_commit();
+    else if (gDev.displayDirectedSwaps)
         malum_stage_dual_scanout(_device, _presentTex,
                                  gIsWindowServer && !_sigCount && !_rvDrawableCount && timingFd < 0,
                                  &overlapJob);
@@ -1779,9 +1800,11 @@ static int malum_present_timing_fd(void) {
     rv_cb_await_over(self, 0);
     static int sDefer = -1;
     if (sDefer < 0) sDefer = getenv("MALUM_DEFER_DONE") ? 1 : 0;
-    if (overlapJob) {
+    /* one that was waited for still completes after those before it */
+    if (overlapJob || (gIsWindowServer && !t_rvOverlapHandlers && __atomic_load_n(&gOverlapPending, __ATOMIC_ACQUIRE))) {
         struct rv_overlap *o = calloc(1, sizeof(*o));
         if (o) {
+            __atomic_add_fetch(&gOverlapPending, 1, __ATOMIC_ACQ_REL);
             o->cb = [self retain];
             o->seq = overlapJob;
             o->done = completed;

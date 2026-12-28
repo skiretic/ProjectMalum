@@ -450,6 +450,8 @@ static bool wait_for_room(struct mf_iokit *k) {
 /* Submits one job, waiting while the queue is full: a refused job is missing from the picture. Without
  * mf_iokit_wait_room, as before: one more attempt, after this client's own last job if it has one. */
 bool mf_iokit_wait_room = true;
+static uint64_t g_seq_sent;
+uint64_t mf_iokit_last_sent(void) { return __atomic_load_n(&g_seq_sent, __ATOMIC_ACQUIRE); }
 static kern_return_t submit_queued(struct mf_iokit *k, uint32_t method, const void *request, size_t bytes,
                                    uint64_t *seqno) {
     const uint64_t start = mf_perf_now_ns();
@@ -460,6 +462,12 @@ static kern_return_t submit_queued(struct mf_iokit *k, uint32_t method, const vo
         const kern_return_t kr = IOConnectCallMethod(k->conn, malum_request(k->conn, method), NULL, 0,
                                                      request, bytes, seqno, &oc, NULL, NULL);
         note_refused(kr);
+        if (kr == KERN_SUCCESS) {
+            uint64_t had = __atomic_load_n(&g_seq_sent, __ATOMIC_RELAXED);
+            while (had < *seqno && !__atomic_compare_exchange_n(&g_seq_sent, &had, *seqno, false, __ATOMIC_RELEASE,
+                                                                __ATOMIC_RELAXED)) {
+            }
+        }
         if (kr != kIOReturnBusy) return kr;
         mf_perf_record_kcall(MF_PERF_K_BUSY, 0, 0);
         if (mf_iokit_wait_room) {
