@@ -28,7 +28,7 @@ State of 27 December 2026. Some of this is still in test and not pushed yet.
 | Microphone | ✅ |
 | Headphones | ✅ Sound in macOS with the volume slider, as loud as in Android |
 | Bluetooth | ✅ Sound over Bluetooth plays, with Wi-Fi in use |
-| Speakers | ❌ Not yet, first tests are running |
+| Speakers | 🟡 They play in a test image, not in macOS yet |
 | Starting without Debian | ❌ Not yet |
 
 **Next:** the rest of the map in Maps, Chrome on the GPU, then the speakers.
