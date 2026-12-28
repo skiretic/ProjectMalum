@@ -984,6 +984,8 @@ void publish_counters(NativeStation &station) noexcept {
         }
         station.restarts = {};
     } while (!restart_transport(station, prev_state));
+    station.restarts = {}; // A radio that breaks later has all its restarts.
+    station.restarts.came_up(now_usec());
     (void)publish_mac80211_availability(true);
 }
 
@@ -1221,6 +1223,8 @@ bool start_native_station(RadioDevice &radio, const StationOptions &options) noe
         if (up && station->radio.read_noise(noise)) endpoint.cached_noise = noise;
         endpoint.radio_up = up;
         station->silent = !up;
+        station->restarts = {}; // The tries of the first start are not restarts.
+        station->restarts.came_up(now_usec());
         if (kpi_IOCreateThread(worker, station)) return true;
     }
     dispose(station);
