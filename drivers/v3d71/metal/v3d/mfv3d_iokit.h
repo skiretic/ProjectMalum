@@ -114,6 +114,7 @@ extern bool mf_iokit_user_clean; /* false: the kernel cleans all that a job uses
  * then lacks parts each time, not only when the two differ. */
 void mf_poison(void *at, size_t bytes);
 extern bool mf_poison_heaps; /* the tiler heap, before each job that takes it */
+extern bool mf_iokit_flush_between; /* with mf_iokit_job_ahead false: the GPU's caches are emptied after each job */
 extern bool mf_iokit_job_ahead; /* false: each job is waited for before the next one ("jobahead" in malum_off) */
 /* true: no buffer is created or given back while a job of this program runs, as the kernel empties the GPU's caches
  * for that ("bufwait" in malum_on) */

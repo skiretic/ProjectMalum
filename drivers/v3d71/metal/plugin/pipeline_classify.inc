@@ -162,6 +162,7 @@ static inline int rv_ws_commit_queue(void) {
  * screenshots, none of 150 with three); the cause is not known. "deepqueue" in malum_on (diagnostic builds): nine; in
  * malum_off: also fewer compositor jobs (mfws.c). */
 extern void mfws_set_deep_ring(int on);
+extern bool mf_iokit_flush_between; /* mfv3d_iokit.h */
 extern void mfws_set_poison(int pages, int heaps);
 static void rv_ws_queue_depth(void) {
     mfrp_set_depth(rv_on_word("deepqueue") ? 9 : 3);
@@ -174,7 +175,8 @@ static void rv_ws_queue_depth(void) {
     mf_iokit_wait_room = !rv_off_word("queueroom");
 #ifdef MALUM_G77_METAL
     mf_iokit_user_clean = !rv_off_word("userclean");
-    mf_iokit_job_ahead = !rv_off_word("jobahead");
+    mf_iokit_flush_between = rv_on_word("flushahead"); /* each job is waited for as well */
+    mf_iokit_job_ahead = !rv_off_word("jobahead") && !mf_iokit_flush_between;
 #endif
     mf_iokit_buffers_wait = rv_on_word("bufwait");
     if (MALUM_GRAPHICS_DIAGNOSTICS) mf_check_set(rv_on_word("jobcheck"), malum_public_log);

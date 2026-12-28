@@ -601,6 +601,18 @@ static bool wait_for_room(struct mf_iokit *k) {
  * mf_iokit_wait_room, as before: one more attempt, after this client's own last job if it has one. */
 bool mf_iokit_wait_room = true;
 static uint64_t g_seq_sent;
+bool mf_iokit_flush_between;
+static bool v2_wait(struct mf_iokit *k, uint64_t seqno);
+/* "jobahead": nobody sends the next job before this one is done. mf_iokit_flush_between: the GPU's caches are emptied, too. The kernel does
+ * that when a buffer goes (FLUSH_MEM), so a small one comes and goes; of the MMU's translations only those near it are dropped. */
+static void wait_alone(struct mf_iokit *k, uint64_t seq) {
+    (void)v2_wait(k, seq);
+    if (!__atomic_load_n(&mf_iokit_flush_between, __ATOMIC_RELAXED)) return;
+    uint64_t in = 4096, o[3] = {0};
+    uint32_t n = 3;
+    if (IOConnectCallScalarMethod(k->conn, MALUM_CREATE_BUFFER, &in, 1, o, &n) == KERN_SUCCESS && n && o[0])
+        IOConnectCallScalarMethod(k->conn, malum_request(k->conn, MALUM_RELEASE_BUFFER), o, 1, NULL, NULL);
+}
 uint64_t mf_iokit_last_sent(void) { return __atomic_load_n(&g_seq_sent, __ATOMIC_ACQUIRE); }
 bool mf_iokit_buffers_wait;
 void mf_iokit_before_buffers(uint32_t conn) {
@@ -698,7 +710,7 @@ uint64_t mf_iokit_submit_cl_async(struct mf_iokit *k, const struct mf_submit_cl 
         return 0;
     }
     k->last_seqno = seq;
-    if (!mf_iokit_job_ahead) (void)v2_wait(k, seq); /* who asks for the job later gets its result again */
+    if (!mf_iokit_job_ahead) wait_alone(k, seq); /* who asks for the job later gets its result again */
     if (census) {
         census_wait(k, seq, t0);
         census_bin(k, s);
@@ -858,7 +870,7 @@ static bool io_submit_csd(void *ctx, const struct mf_submit_csd *s) {
             later = !s->bo_handles[i] || mf_skip_pre_sync(s->bo_post_nosync_mask, i);
         if (later) {
             k->last_seqno = k->csd_seqno = seq;
-            if (!mf_iokit_job_ahead) (void)v2_wait(k, seq);
+            if (!mf_iokit_job_ahead) wait_alone(k, seq);
             mf_perf_record_kcall(MF_PERF_K_CSD, mf_perf_now_ns() - t0, 0);
             return true;
         }
