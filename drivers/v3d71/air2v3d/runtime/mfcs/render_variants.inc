@@ -335,7 +335,7 @@ static bool rp_compile_variant(struct mfrp_pipeline *p, struct rp_variant *v) {
         if (!mf_pipeline_compile_fs_targets_cb(&g_dev, fs, p->nattrs, p->attr_comps, p->rt_fmt, p->nrt,
                                                v->tex32, &ms, NULL, NULL, &v->rp, g_log)) {
             ralloc_free(vs);
-            snprintf(err, err_size, "%s: V3D compile failed", p->name);
+            snprintf(err, err_size, "%s: " COMPILE_FAILED, p->name, COMPILE_WHY);
             logf_("mfrp: %s", err);
             return false;
         }
@@ -387,7 +387,7 @@ static bool rp_compile_variant(struct mfrp_pipeline *p, struct rp_variant *v) {
         mf_shader_destroy(&g_dev, &cj.cs);
         ralloc_free(vs);
         if (fs_ok) mf_pipeline_destroy(&g_dev, &v->rp);
-        snprintf(err, err_size, "%s: V3D compile failed", p->name);
+        snprintf(err, err_size, "%s: " COMPILE_FAILED, p->name, COMPILE_WHY);
         logf_("mfrp: %s", err);
         return false;
     }
@@ -408,7 +408,7 @@ static bool rp_compile_variant(struct mfrp_pipeline *p, struct rp_variant *v) {
     }
     const uint64_t vs_us = rp_now_us() - tv;
     if (!ok) {
-        snprintf(err, err_size, "%s: V3D compile failed", p->name);
+        snprintf(err, err_size, "%s: " COMPILE_FAILED, p->name, COMPILE_WHY);
         logf_("mfrp: %s", err);
         return false;
     }

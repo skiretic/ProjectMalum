@@ -182,6 +182,24 @@ static void malum_public_log(const char *msg) {
     if (gIsWindowServer) malum_record(&compositor_log, msg);
 }
 
+/* Each message once: a program may repeat one thousands of times, and hide the others behind a limit. */
+struct malum_seen {
+    uint32_t hashes[64];
+};
+static void malum_public_log_once(struct malum_seen *seen, const char *msg) {
+    uint32_t hash = 2166136261u;
+    for (const char *c = msg; *c; ++c) hash = (hash ^ (uint8_t)*c) * 16777619u;
+    hash |= 1;
+    for (unsigned i = 0; i < 64; ++i) {
+        uint32_t none = 0;
+        if (__atomic_compare_exchange_n(&seen->hashes[i], &none, hash, 0, __ATOMIC_RELAXED, __ATOMIC_RELAXED)) {
+            malum_public_log(msg);
+            return;
+        }
+        if (none == hash) return;
+    }
+}
+
 static int gMalumTraceCount = 0;
 #define MALUM_TRACE(fmt, ...)                                                                                \
     do {                                                                                                     \

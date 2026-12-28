@@ -345,13 +345,10 @@ MALUM_COMMAND_ERRORS("render command encoder")
 - (void)rvFail:(const char *)m {
     if (!_cb->_rvErr[0]) snprintf(_cb->_rvErr, sizeof(_cb->_rvErr), "%s", m);
     _failed = YES;
-    static int sLogs = 0;
-    if (sLogs < 40) {
-        ++sLogs;
-        char b[420];
-        snprintf(b, sizeof(b), "render encoder: %s", m);
-        malum_public_log(b);
-    }
+    static struct malum_seen seen;
+    char b[420];
+    snprintf(b, sizeof(b), "render encoder: %s", m);
+    malum_public_log_once(&seen, b);
 }
 - (void)rvKeep:(id)o {
     if (!o) return;

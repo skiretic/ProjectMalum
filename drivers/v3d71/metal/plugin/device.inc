@@ -1431,11 +1431,8 @@ static id rv_new_air_render_pipeline(MalumV3DMTLDevice *dev, id desc, NSError **
         }
         snprintf(msg, sizeof(msg), "render pipeline (%s, %s): %s", d.vs_name, d.fs_name, emsg);
     }
-    static int sLogs = 0;
-    if (sLogs < 40) {
-        ++sLogs;
-        malum_public_log(msg);
-    }
+    static struct malum_seen seen;
+    malum_public_log_once(&seen, msg);
     if (err) *err = rv_make_error(2 /* MTLLibraryErrorCompileFailure */, msg);
     return nil;
 }

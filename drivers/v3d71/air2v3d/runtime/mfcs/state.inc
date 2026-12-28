@@ -118,6 +118,15 @@ int mfcs_set_shader_cache_dir(const char *dir) {
     return ok;
 }
 
+#ifdef MALUM_G77_METAL
+extern char mfv9_refusal[160];
+#define COMPILE_FAILED "compile failed: %s"
+#define COMPILE_WHY mfv9_refusal
+#else
+#define COMPILE_FAILED "V3D compile failed%s"
+#define COMPILE_WHY ""
+#endif
+
 /* The driver log (under g_lock): MFCS_LOG names it; otherwise, if /private/tmp/mfcs_log_on
  * exists, /private/tmp/mfcs_<pid>.log. Processes launched without the caller's environment
  * (XPC services such as the iOS Simulator's SimMetalHost) can be logged only the second way.
