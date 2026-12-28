@@ -46,7 +46,7 @@ int main() {
     gpu.start(0, Picture, 0);
     for (int i = 0; i < 10; i++) gpu.work();
     CHECK(!gpu.mmu_raw, "page fault at %x", gpu.r[0x2400 + 0x40 + 0x20]);
-    for (int n = 0; n < 2; n++) CHECK(!gpu.s[n].active && gpu.s[n].status == 1, "slot %d: status %x", n, gpu.s[n].status);
+    for (int n = 0; n < 2; n++) CHECK(!gpu.s[n].active && gpu.s[n].status == gpu.idle_status, "slot %d: status %x", n, gpu.s[n].status);
     printf("simulator in QEMU: %s\n", errors ? "FAILED" : "PASSED");
     return errors != 0;
 }

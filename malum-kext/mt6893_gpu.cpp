@@ -467,11 +467,12 @@ Fault set_clock_step(uint32_t step) noexcept {
         const auto locked = [](auto change) { return g->env.locked(change); };
         Power<SocBus> power(g->soc);
         const uint32_t from = clock_step();
-        const auto change = [&]() -> Fault {
+        const auto change = [&](bool again) -> Fault {
             const uint64_t held = now_usec();
             const bool when_idle = g->gpu.order() & g77::ClockWhenIdle && from != step, idle = when_idle && drain();
             Fault result = Fault::None;
-            if (when_idle && !idle && step > from) step = from; /* later, then. Down it goes in any case: it may be hot */
+            /* Later, then. Down it goes in any case, as it may be hot, and after a failure, as it is not known what has changed. */
+            if (when_idle && !idle && step > from && !again) step = from;
             else if (!g->io.simulated) result = power.to_step(from, step, [step, from](auto part) {
                 return g->env.locked([&] {
                     const Fault done = part();
@@ -487,12 +488,12 @@ Fault set_clock_step(uint32_t step) noexcept {
             }
             return result;
         };
-        f = change();
+        f = change(false);
         if (f == Fault::PmicTimeout) { /* somebody else had the bus for long: once more. It checks first that nothing has changed yet */
             klog("[MT6893-GPU] clock: %s, once more in a second\n", name(f));
             for (uint32_t ms = 0u; ms < 1000u && !halting(); ms += 10u)
                 kpi_IOSleep(10u);
-            if (!halting()) f = change();
+            if (!halting()) f = change(true);
         }
         if (f != Fault::None) {
             Fault back = power.fall_back(locked);

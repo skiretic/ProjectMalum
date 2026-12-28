@@ -36,7 +36,7 @@ enum : u32 {
 enum : u32 { SoftReset = 1, HardReset = 2, ResetDone = 1u << 8, GpuFaults = 1u << 0 | 1u << 7 };
 enum : u32 { AsUpdate = 1, AsLock = 2, AsFlushTables = 4, AsFlushMemory = 5 };
 constexpr u32 MmuTimeout = 10000; // us, with interrupts off
-enum : u32 { StatusActive = 8 }; // seen on the device
+enum : u32 { StatusActive = 8, StatusIdle = 0 }; // seen on the device: idle after a job that ended well, not Done
 enum : u32 { CommandNone = 0, CommandStart = 1, HardStop0 = 5, HardStop1 = 7 };
 
 // Rare and never in a hurry: small instead of fast, as the kext has little room.
@@ -408,6 +408,7 @@ void Gpu::finish(Slot slot, u32 status) {
     s.finished = q.number;
     s.failed = s.failed << 1 | (status != Done);
     s.stopping = s.unsure = false;
+    s.nothing_seen = 0;
     events_.job_finished(slot, q.number, q.job.cookie, status);
 }
 
@@ -422,7 +423,7 @@ Gpu::Sample Gpu::sample(unsigned n) {
 // Has the newest job in the hardware ended without a failure? Bit 11 of the configuration tells it from the one before.
 bool Gpu::has_ended(const State &s, const Sample &x) const {
     const Queued &q = s.ring[(s.head + s.running - 1) % Queue];
-    return x.next == CommandNone && (x.config >> 11 & 1) == (q.number & 1) && x.status == Done;
+    return x.next == CommandNone && (x.config >> 11 & 1) == (q.number & 1) && (x.status == StatusIdle || x.status == Done);
 }
 // JobState says that both jobs of the slot have ended. Do its registers agree? They are read after the clear: a job that has
 // not ended by then raises an interrupt of its own.
@@ -596,11 +597,17 @@ void Gpu::watch(u64 now_us, u64 limit_us) {
     job_interrupt(); // a lost interrupt must not look like a hang
     for (unsigned n = 0; n < Slots; n++) {
         State &s = slots_[n];
-        // The interrupt that a kept job should have raised. Looked for after the sample, so that none is missed.
-        if (s.unsure && s.running == 1 && has_ended(s, sample(n)) && !(io_.read(JobRaw) & both(n))) {
-            ends_[n].lost++;
-            finish((Slot)n, Done);
-            fill();
+        // The interrupt that a kept job should have raised. Looked for after the sample, so that none is missed. Whatever the other
+        // registers say: twice nothing in the slot and no interrupt is an end.
+        if (s.unsure && s.running == 1) {
+            const Sample x = sample(n);
+            const bool nothing = x.status != StatusActive && x.next == CommandNone && !(io_.read(JobRaw) & both(n));
+            s.nothing_seen = nothing ? s.nothing_seen + 1 : 0;
+            if (s.nothing_seen >= 2) {
+                ends_[n].lost++;
+                finish((Slot)n, Done);
+                fill();
+            }
         }
         if (!s.running) {
             s.watched = 0;

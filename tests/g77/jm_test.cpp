@@ -278,6 +278,7 @@ static void orders() {
             auto r = std::make_unique<Rig>();
             r->run();
             r->g.gap = gap;
+            r->g.idle_status = gap - 1; // both values are right
             r->gpu.set_order(order);
             r->gpu.clock_is(614000);
             const auto a = [&](u32 i) { return r->job(0, i, G77_JOB_WRITE_VALUE, i, Rig::VA + out + 4 * i); };
@@ -292,7 +293,7 @@ static void orders() {
             if (e.early) {
                 const auto &x = r->gpu.last_early();
                 CHECK(x.slot == Vertex && x.number == 2 && x.chain == (u32)a(2) && x.clock_khz == 614000 && x.looks == 3);
-                CHECK(x.at[0].status == Done && x.at[2].status == 8 && x.at[2].head == (u32)a(2));
+                CHECK(x.at[0].status == r->g.idle_status && x.at[2].status == 8 && x.at[2].head == (u32)a(2));
             }
             r->run();
             CHECK(r->log.jobs.size() == 2 && r->log.jobs[1].status == Done && r->result(0, out + 8) == 2);
@@ -317,6 +318,9 @@ static void orders() {
         while (r->g.step(1)) {}
         r->g.raw = 0;
         r->gpu.watch(2000, 500000);
+        CHECK(r->log.jobs.size() == 1); // once is not enough
+        r->g.s[1].config ^= 1 << 11; // and no other register is believed
+        r->gpu.watch(3000, 500000);
         CHECK(r->log.jobs.size() == 2 && r->log.jobs[1].status == Done && r->gpu.ends(Vertex).lost == 1 && !r->gpu.resets());
     }
     {   // held: what is there ends, nothing new starts, also not after a reset
@@ -397,6 +401,7 @@ static u64 random_run(unsigned seed, int count, unsigned gap = 0, u32 order = 0)
         }
     }
     r->run(); // one that was taken for done may still run
+    if (order & AskSlot && !trouble) CHECK(!r->gpu.ends(Vertex).lost && !r->gpu.ends(Fragment).lost && !r->gpu.resets());
     u32 next[2] = {1, 1};
     std::vector<bool> ok[2] = {std::vector<bool>(want[0].size() + 1), std::vector<bool>(want[1].size() + 1)};
     for (auto &e : r->log.jobs) {

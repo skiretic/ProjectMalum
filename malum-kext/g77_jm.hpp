@@ -189,6 +189,7 @@ class Gpu {
         u64 since_us = 0;
         bool stopping = false;
         bool unsure = false; // the last job in the hardware was kept against JobState
+        unsigned nothing_seen = 0; // calls of watch() in a row
     };
     bool second_runs(unsigned slot);
     bool has_ended(const State &s, const Sample &x) const;

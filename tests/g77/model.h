@@ -69,6 +69,7 @@ struct Model : Io {
     // Not seen on the device, only suspected: while a slot takes over the next job, JobState and the next registers show
     // nothing. 1: the slot's registers still show the job before, 2: its configuration is the new one already.
     unsigned gap = 0;
+    u32 idle_status = 0; // of a slot whose job ended well: 0 on the device (2026-12-28); the job's header has the 1
     struct { bool on = false; u64 until = 0, head = 0; u32 config = 0; } loading[Slots];
     void load(unsigned n) {
         auto &l = loading[n];
@@ -196,7 +197,7 @@ struct Model : Io {
         return m.gpu((e & 0xfffffffff000ull) + (va & 0xfff));
     }
     void end(unsigned n, u32 status) {
-        s[n].active = false; s[n].status = status; s[n].stuck = s[n].faulted = s[n].walking = false;
+        s[n].active = false; s[n].status = status == 1 ? idle_status : status; s[n].stuck = s[n].faulted = s[n].walking = false;
         if (status == 1) raw |= 1u << n;
         else { raw |= 0x10000u << n; s[n].halted = true; }
     }
