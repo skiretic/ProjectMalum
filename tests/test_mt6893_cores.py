@@ -77,6 +77,15 @@ class TestMt6893Cores(unittest.TestCase):
             self.assertEqual(struct.unpack_from("<I", cave, reached(call)[0] - el1_only.CAVE_VA)[0], 0xD5380401, f"{call:#x}")
         self.assertEqual(reached(0x84000001)[1], 0x92800000)  # any other: x0 = -1
 
+    def test_scheduler_and_driver_agree(self) -> None:
+        text = (ROOT / "malum-kext/mt6893_sched_big.hpp").read_text()
+        self.assertIn(f"kWordAt = 0x{el1_only.SCHED_WORD_VA:X}ull, kMovesAt = kWordAt + 8u, kMarkAt = kWordAt + 16u", text)
+        self.assertEqual((el1_only.SCHED_MOVES_VA, el1_only.SCHED_MARK_VA), (el1_only.SCHED_WORD_VA + 8, el1_only.SCHED_WORD_VA + 16))
+        self.assertIn(f"kMark = 0x{el1_only.SCHED_MARK:x}ull", text)
+        # Eight cores with three numbers each, 64 bytes apart, and one address at the end.
+        self.assertGreaterEqual(el1_only.SCHED_WORD_VA, el1_only.CORE_DATA_VA + 7 * 64 + 24)
+        self.assertLessEqual(el1_only.SCHED_MARK_VA + 8, el1_only.SMP_SYMBOLS["g_cores_va"])
+
     def test_layout(self) -> None:
         self.assertGreaterEqual(pack.CORES_PA, pack.QEMU_WDT_PA + 0x1000)
         self.assertGreaterEqual(el1_only.CORE_DATA_VA, el1_only.TRACE_RING_VA + 0x3000)

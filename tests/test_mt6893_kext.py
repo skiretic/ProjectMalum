@@ -344,6 +344,7 @@ class TestMt6893Kext(unittest.TestCase):
             self.run_cpp("mt6893_clock_test.cpp", Path(td))
             self.run_cpp("mt6893_charge_test.cpp", Path(td))
             self.run_cpp("mt6893_cpu_labels_test.cpp", Path(td))
+            self.run_cpp("mt6893_sched_big_test.cpp", Path(td))
 
     def test_kext_builds_and_leaves_nothing_to_deploy(self) -> None:
         with tempfile.TemporaryDirectory() as td:

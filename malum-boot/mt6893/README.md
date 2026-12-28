@@ -71,7 +71,8 @@ different cores. `read_log.py` prints the record of each core, how far it got an
 
 The kernel has one scheduler for all cores and does not know that they differ: `cluster-type` in the device tree is
 left out, and a thread can land on a slow or a fast core. Putting it in would not help: this kernel makes one cluster of all
-cores, and with two kinds in it `hw.perflevel` is wrong. `malum-kext/mt6893_cpu_labels.cpp` adds it later, for programs. The A78 needs broadcast TLB invalidations done twice (Arm
+cores, and with two kinds in it `hw.perflevel` is wrong. `malum-kext/mt6893_cpu_labels.cpp` adds it later, for programs.
+`sched_big.h` gives threads a preference for one kind of core, once the driver asks for it with `malum_sched_big`. The A78 needs broadcast TLB invalidations done twice (Arm
 erratum 4193791): build with `el1_only.py --repeat-tlbi` before using cores 4 to 7.
 
 A small processor (MCUPM) sets clocks and voltages. Linux gives it a table and then only writes a row number for each

@@ -30,6 +30,7 @@
 #include "mt6893_lvts.hpp"
 #include "mt6893_pmic.hpp"
 #include "mt6893_safety.hpp"
+#include "mt6893_sched_big.hpp"
 #include "mt6893_safety_policy.hpp"
 #include "mt6893_shutdown.hpp"
 #include "vma2_kpi.hpp"
@@ -500,6 +501,7 @@ void watch(void *) {
         }
         known = s;
         publish(s, d, fan_ok);
+        if (s.soc_ok) mt6893_sched_big::heat(s.soc_mc);
         if (clocks && !clocks->check(now_usec())) clocks_up(false);
         if (now >= log_at || d.fan_forced != forced || d.stop != reported) {
             print(s, d, now / 1000u);
