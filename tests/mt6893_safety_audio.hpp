@@ -29,7 +29,8 @@ static void fresh_audio(const char *args, const std::string &property) {
     std::construct_at(&hw::g_capture, hw::g_kernel, hw::g_front);
     hw::g_kernel.jack = mt6893_audio::jack::Mode::Follow;
     hw::g_kernel.word = mt6893_audio::kDl1Word32;
-    hw::g_kernel.other_word = hw::g_kernel.louder = false;
+    hw::g_kernel.other_word = hw::g_kernel.louder = hw::g_kernel.speaker_test = false;
+    hw::g_kernel.field_wall = mt6893_audio::kGainFieldMax;
     mt6893_pmic::g_loud_headphones = false;
     model::g_jack = mt6893_audio::jack::SimChip();
     hw::g_taken = 0u;
@@ -161,6 +162,28 @@ static void audio_driver() {
         malum_mt6893_halt_restart(7u); /* and a panic still ends it */
         CHECK(model::reg(model::kAfe + 0x10Cu) == 0u);
     }
+    /* The speakers' own limits hold whatever that argument says: also in their first test, and while they really play. */
+    for (const char *args :
+         {"malum_audio_jack=1 malum_audio_loud=1 malum_audio_test=8 malum_audio_cap=8000",
+          "malum_audio_jack=1 malum_audio_test=8 malum_audio_cap=8000", "malum_audio_loud=1"}) {
+        fresh(args);
+        CHECK(hw::open() && !hw::loud() && hw::start(kOut, kPhys, kRing));
+        CHECK(model::g_chip[left] == 7u && model::g_chip[right] == 7u);
+        uint32_t most = 0u;
+        for (int i = 0; i < 100; ++i) {
+            kpi_IOSleep(10u);
+            CHECK(hw::tick(kOut));
+            most = std::max(most, model::reg(model::kAfe + 0x10Cu) >> 16);
+        }
+        CHECK(most == 8000u && model::g_pmic[0x260Cu] == (18u << 7 | 18u));
+        CHECK(!mt6893_pmic::Session(10u).update(0x260Cu, 0x0F9Fu, 17u << 7 | 17u));
+        model::g_jack.plug(true); /* the plug switches them off */
+        for (int i = 0; i < 100; ++i) {
+            kpi_IOSleep(10u);
+            CHECK(hw::tick(kOut));
+        }
+        CHECK(off());
+    }
     /* The bus is held by somebody for good: no waiting for ever, no sound. */
     fresh();
     CHECK(hw::open());
@@ -195,7 +218,8 @@ static void audio_test() {
     const std::string property(reinterpret_cast<const char *>(settings), sizeof(settings));
     const uint32_t left = 7u << 16 | 0x58u << 8 | 1u, right = 7u << 16 | 0x5Au << 8 | 1u;
     constexpr const char *kJack = "malum_audio_jack=2";
-    constexpr const char *kArgs[test::kTests] = {kJack, kJack, kJack, "", "", kJack, kJack, "", kJack};
+    constexpr const char *kArgs[test::kTests] = {
+        kJack, kJack, kJack, "", "", kJack, kJack, "malum_audio_test=8", kJack};
     using mt6893_audio::jack::SimChip;
     /* Every test, and those of the jack again on other chips. */
     for (uint32_t run = 0u; run < SimChip::kKinds * test::kTests; ++run) {
@@ -213,6 +237,7 @@ static void audio_test() {
         model::g_jack = SimChip(number == 2u, kind);
         CHECK(hw::open());
         uint32_t spoke = 0u, before = 0u;
+        std::map<std::string, double> loudest;
         std::string text;
         uint64_t since = 0u;
         test::Guard watch;
@@ -234,10 +259,31 @@ static void audio_test() {
             CHECK(!on || (speakers && !model::g_jack.plugged()) || ++before < 5u);
             if (!on) before = 0u;
             spoke += on;
-            CHECK(gain <= 8000u && (!test::g_silenced || gain == 0u));
+            CHECK(gain <= (number == 8u ? 32768u : 8000u) && (!test::g_silenced || gain == 0u));
+            /* What the speakers get, from the three places that make it: the ring, the gain field and the headphone buffer. */
+            const uint64_t start =
+                uint64_t{model::reg(model::kAfe + 0x50u)} << 32 | model::reg(model::kAfe + 0x54u);
+            if (on && number == 8u && start >= model::kRam) {
+                const auto *const test_ring =
+                    reinterpret_cast<const int32_t *>(model::g_ram + (start - model::kRam));
+                int64_t peak = 0;
+                for (uint32_t i = 0u; i < 2u * mt6893_audio::kRingFrames; ++i)
+                    peak = std::max(peak, std::abs(int64_t{test_ring[i]}));
+                const double level = peak == 0 || gain == 0u ? -999.0
+                                                             : 20 * std::log10(peak / 2147483648.0) +
+                                                                   20 * std::log10(gain / 65536.0) + 8.0 -
+                                                                   (model::g_pmic[0x260Cu] & 31u);
+                const std::string name = now.substr(now.find(": ") + 2u);
+                loudest[name] = std::max(loudest.count(name) ? loudest[name] : -999.0, level);
+                const bool agreed = model::g_log.find("LOUDER NOW") != std::string::npos;
+                CHECK(number != 8u || level < (agreed ? -16.0 : -22.2));
+            }
             if (!test::g_silenced) (void)test::guard_turn(watch);
         };
-        test::g_test = number, test::g_real = true, test::g_cap = number == 9u ? 8000u : 2000u;
+        test::g_test = number, test::g_real = true,
+        test::g_cap = number == 8u   ? 65536u
+                      : number == 9u ? 8000u
+                                     : 2000u;
         test::run<test::Real>();
         model::g_nap = nullptr;
         CHECK(logged("steps ok") && (model::g_log.find("NOT OK") == std::string::npos) != stuck);
@@ -247,6 +293,12 @@ static void audio_test() {
         CHECK(model::g_log.find("seen only after") == std::string::npos);
         CHECK(!stuck || number != 1u ||
               logged(kind == SimChip::Kind::Stuck ? "7 of 12 steps ok" : "4 of 12 steps ok"));
+        if (number == 8u && !stuck) {
+            const auto near = [&](const char *step, double db) { return std::abs(loudest[step] - db) < 0.1; };
+            CHECK(near("TONE A ", -34.3) && near("TONE B ", -28.3) && near("TONE C ", -22.25) &&
+                  near("TONE D ", -16.0) && near("LEFT ", -22.25));
+            CHECK(logged("20 of 20 steps ok") && logged("AUDIO TEST AMPLIFIER 1, step 12"));
+        }
         CHECK(stuck || number != 7u || logged("25 of 25 steps ok"));
         CHECK(stuck || number != 9u ||
               (logged("18 of 18 steps ok") && logged("HEARD at 2000 of 65536") &&

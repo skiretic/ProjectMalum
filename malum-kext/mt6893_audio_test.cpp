@@ -95,6 +95,8 @@ struct Real : Common {
     bool snapshot(Snapshot &s) noexcept { return hw::snapshot(s); }
     bool amplifiers(uint32_t &now) noexcept { return hw::amplifiers(now); }
     void other_word(bool other) noexcept { hw::other_word(other); }
+    void wall(uint32_t part) noexcept { hw::test_wall(part); }
+    bool amplifier_state(AmplifierState &s) noexcept { return hw::amplifier_state(s); }
     jack::State plug() noexcept { return hw::plug(); }
 };
 
@@ -144,12 +146,13 @@ struct SimulatedJack {
 
 /* Somebody who does what the panel says, two seconds later. */
 struct Simulated : Common {
-    uint64_t begun = 0u, asked = 0u;
+    uint64_t begun = 0u, asked = 0u, listening = 0u;
+    uint32_t field = kGainFieldMax;
     SimulatedJack chip;
     jack::Watch<SimulatedJack> watch{chip};
     bool next = false;
     bool start(bool record) noexcept {
-        begun = now_us();
+        (record ? listening : begun) = now_us();
         chip.notes = &notes;
         return record || (watch.set_up() && (watch.begin(), true));
     }
@@ -161,13 +164,18 @@ struct Simulated : Common {
     void stop(bool) noexcept {}
     void rest() noexcept {}
     bool quiesce() noexcept { return true; }
-    bool position(bool, uint32_t &frame) noexcept {
-        frame = static_cast<uint32_t>((now_us() - begun) * 48u / 1000u % kRingFrames);
+    bool position(bool record, uint32_t &frame) noexcept {
+        frame = static_cast<uint32_t>((now_us() - (record ? listening : begun)) * 48u / 1000u % kRingFrames);
         return true;
     }
     bool set_up_jack() noexcept { return watch.set_up_again(); }
     bool look() noexcept { return tick(false); }
     void other_word(bool) noexcept {}
+    void wall(uint32_t part) noexcept { field = kTestWalls[part]; }
+    bool amplifier_state(AmplifierState &s) noexcept {
+        s = {};
+        return true;
+    }
     bool monitors(Reading &r) noexcept { return reading(r); }
     bool amplifiers(uint32_t &now) noexcept {
         now = 0u;
@@ -185,8 +193,8 @@ struct Simulated : Common {
                        right = static_cast<uint32_t>(ring(false)[2u * at + 1u]);
         r = {left,
              right,
-             static_cast<uint32_t>(static_cast<int64_t>(static_cast<int32_t>(left)) * kGainFieldMax >> 24),
-             kGainFieldMax,
+             static_cast<uint32_t>(static_cast<int64_t>(static_cast<int32_t>(left)) * field >> 24),
+             field,
              static_cast<uint16_t>((left >> 19 & 0xFFu) | (right >> 19 & 0xFFu) << 8),
              0u,
              0u,

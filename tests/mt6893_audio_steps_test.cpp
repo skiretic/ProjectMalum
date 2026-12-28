@@ -1,5 +1,7 @@
 /* Host test of the hands-on audio test: plays every script against a front end that reads the ring at its own pace, on a
  * machine whose console is slow, and looks at each sample that comes out. */
+#include <algorithm>
+#include <cmath>
 #include <cstdarg>
 #include <cstdio>
 #include <cstdlib>
@@ -26,7 +28,10 @@ struct Model {
     std::vector<int32_t> rings[2] = {std::vector<int32_t>(2u * kRingFrames),
                                      std::vector<int32_t>(2u * kRingFrames)};
     uint64_t us = 1000000u, moved[2] = {};
-    uint64_t read = 0u;  /* frames since the start */
+    uint64_t passed[2] = {}; /* frames since the start */
+    uint64_t &read = passed[0];
+    uint32_t field = 8000u; /* the gain field's limit */
+    bool deaf_ear = false;
     uint64_t click = 0u; /* so many full-scale frames when the microphone goes on */
     bool on[2] = {}, quiet = false, late = false, dead = false, held = false;
     bool obeys = true; /* the user */
@@ -39,6 +44,7 @@ struct Model {
     struct Heard {
         int32_t left, right;
         int step;
+        uint32_t field;
     };
     std::vector<Heard> heard;
     Guard guard;
@@ -54,11 +60,20 @@ struct Model {
         for (int r = 0; r < 2; ++r) {
             if (!on[r]) continue;
             while (moved[r] + 1000000u / 48000u < us) { /* 20 us steps, a little fast: no matter */
+                uint64_t &read = passed[r];
                 moved[r] += 1000000u / 48000u + (read % 6u != 0u);
                 const uint32_t at = static_cast<uint32_t>(read % kRingFrames);
                 if (r == 0)
                     heard.push_back(
-                        {muted ? 0 : rings[0][2u * at], muted ? 0 : rings[0][2u * at + 1u], number});
+                        {muted ? 0 : rings[0][2u * at], muted ? 0 : rings[0][2u * at + 1u], number, field});
+                else if (on[0] && !heard.empty()) /* both speakers from far away, with a hum and some noise */
+                    rings[1][2u * at] =
+                        static_cast<int32_t>(
+                            deaf_ear
+                                ? 0
+                                : (int64_t{heard.back().left} + heard.back().right) * int64_t{field} >> 23) +
+                        static_cast<int32_t>(read % 960u) * 4000 +
+                        static_cast<int32_t>(read * 2654435761u >> 12 & 0xFFFFFu);
                 else
                     rings[1][2u * at] = read < click ? 1 << 30 : tone(read) / (number == 2 ? 1 : 100),
                                   rings[1][2u * at + 1u] = 12345678;
@@ -74,7 +89,7 @@ struct Model {
         for (const int32_t v : rings[record])
             CHECK(v == 0);
         on[record] = true;
-        read = 0u;
+        passed[record] = 0u;
         moved[record] = us;
         ++starts;
         pass(60000u);
@@ -96,7 +111,7 @@ struct Model {
         return !held;
     }
     bool position(bool record, uint32_t &frame) {
-        frame = static_cast<uint32_t>(read % kRingFrames);
+        frame = static_cast<uint32_t>(passed[record] % kRingFrames);
         return on[record];
     }
     /* The detection: Deaf misses the plugs that go in after the first, until it is set up again. Dead: also then. */
@@ -121,7 +136,7 @@ struct Model {
         const auto top = [](uint32_t v) {
             return static_cast<uint32_t>(static_cast<int32_t>(v) / 8 >> 16) & 0xFFu;
         };
-        const uint32_t gain = broken == 5 ? 6400u : 8000u;
+        const uint32_t gain = broken == 5 ? 6400u : field;
         const int64_t out =
             static_cast<int64_t>(static_cast<int32_t>(left)) * gain >> (broken == 7 ? 26 : 24);
         r = {left,
@@ -151,6 +166,16 @@ struct Model {
     void other_word(bool now) {
         CHECK(!on[0] && now != other);
         other = now;
+    }
+    void wall(uint32_t part) {
+        CHECK(part < many(kTestWalls) && (on[0] ? heard.empty() || heard.back().left == 0 : true));
+        field = kTestWalls[part];
+    }
+    bool amplifier_state(AmplifierState &s) {
+        CHECK(on[0]);
+        for (uint32_t k = 0; k < kAmplifierRegisters; ++k)
+            s.value[0][k] = s.value[1][k] = amplifier_register(k);
+        return true;
     }
     bool snapshot(Snapshot &r) {
         CHECK(on[0] && !heard.empty());
@@ -322,6 +347,56 @@ static void jack_steps() {
 }
 
 /* The runs in one go stop where something was not right, and where nobody says that it was. */
+/* What the amplifiers get: the sample, the gain field and the headphone buffer at step 18, all three. */
+static double at_amplifiers(const Model::Heard &h) {
+    const double peak =
+        std::max(std::abs(static_cast<double>(h.left)), std::abs(static_cast<double>(h.right))) /
+        2147483648.0;
+    return peak == 0 ? -999.0 : 20 * std::log10(peak) + 20 * std::log10(h.field / 65536.0) + (8.0 - 18.0);
+}
+
+static void speakers_levels() {
+    CHECK(tenths_at_amplifiers(8000u, 8000u, 18u) ==
+          466u); /* the first test: both limits at once, and silent */
+    for (uint32_t peak = 1u; peak <= 65536u; peak = peak * 5u / 4u + 1u)
+        for (const uint32_t field : kTestWalls) {
+            const double is = -200 * std::log10(peak / 65536.0 * (field / 65536.0)) + 100;
+            CHECK(is > 990 || std::abs(tenths_at_amplifiers(peak, field, 18u) - is) < 2.0);
+        }
+    Model m;
+    play(m, 8u, 65536u);
+    CHECK(m.logged("20 of 20 steps ok"));
+    double loudest[32] = {};
+    for (double &l : loudest)
+        l = -999.0;
+    for (const Model::Heard &h : m.heard)
+        loudest[h.step] = std::max(loudest[h.step], at_amplifiers(h));
+    const auto near = [&](int step, double db) { return std::abs(loudest[step] - db) < 0.1; };
+    CHECK(near(3, -34.3) && near(5, -28.3) && near(7, -22.25) && near(12, -16.0));
+    for (const int step : {8, 9, 10, 14, 16, 18, 20})
+        CHECK(near(step, -22.25));
+    for (const int step : {1, 2, 4, 6, 11, 13, 15, 17, 19})
+        CHECK(loudest[step] == -999.0);
+    CHECK(m.logged("step 7: -22.3 dB at the headphone buffer's output") &&
+          m.logged("step 12: -16.1 dB at the headphone"));
+    /* The microphone: every tone is heard above the hum, and the levels differ as they should. */
+    size_t tones = 0u;
+    for (size_t at = 0u; (at = m.log.find("it hears the tone", at)) != std::string::npos; ++at)
+        ++tones;
+    CHECK(tones == 7u && !m.logged("NO TONE"));
+    const auto heard = [&](int step) {
+        const std::string what = "MICROPHONE: step " + std::to_string(step) + ": ";
+        return std::atof(m.log.c_str() + m.log.find(what) + what.size());
+    };
+    CHECK(std::abs(heard(5) - heard(3) - 6.0) < 0.3 && std::abs(heard(12) - heard(5) - 12.25) < 0.3);
+    CHECK(m.logged("AUDIO TEST AMPLIFIER 1, step 12, from 6e: 6e"));
+    Model silent; /* no sound comes out: told, and nothing else changes */
+    silent.deaf_ear = true;
+    play(silent, 8u, 65536u);
+    CHECK(silent.logged("NO TONE") && !silent.logged("it hears the tone") &&
+          silent.logged("20 of 20 steps ok"));
+}
+
 static void in_one_go() {
     const auto steps = [](uint32_t test, const char *big) {
         for (uint32_t i = 0;; ++i)
@@ -333,11 +408,11 @@ static void in_one_go() {
                                               {8u, "IF THEY WERE", 10}}) {
         Model m;
         m.refuses = refuses;
-        play(m, test, test == 8u ? 8000u : 2000u);
+        play(m, test, test == 8u ? 65536u : 2000u);
         CHECK(steps(test, refuses) == last && m.number - 1 == last); /* and the word STOPPED */
         CHECK(m.logged("AUDIO TEST: STOPPED") && !m.dead && !m.muted);
         for (const Model::Heard &h : m.heard)
-            CHECK(test == 7u || std::abs(h.left) <= 2000 << 15);
+            CHECK(test == 7u || at_amplifiers(h) <= -22.2); /* no answer: never louder */
     }
     Model nobody; /* no headphones at all: not one tone */
     nobody.refuses = "PLUG IN";
@@ -442,7 +517,7 @@ static void hearing() {
     }
     Model half; /* one amplifier is off */
     half.broken = 10;
-    play(half, 8u, 8000u);
+    play(half, 8u, 65536u);
     CHECK(half.logged("the amplifiers while it plays: 7") &&
           half.logged("the amplifiers are not as they should be") && half.logged("STOPPED"));
     Listener loud; /* twice as loud as it should be: over within a tenth of a second */
@@ -515,6 +590,7 @@ int main() {
     jack_steps();
     errors();
     microphone();
+    speakers_levels();
     in_one_go();
     hearing();
     hang();
