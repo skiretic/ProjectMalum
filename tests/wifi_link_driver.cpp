@@ -891,7 +891,7 @@ void test_message2_element(ControlLink &radio) {
     uint8_t ptk[48];
     const auto start = [&] {
         StationBss bss{};
-        CHECK(radio.join_native({kSsid, 3}, {}, kAnyBssid, bss, false, false, kPmk, 32, false));
+        CHECK(join_network(radio, {kSsid, 3}, {}, false, false, {kPmk, 32, false}, {}, bss));
         CHECK(wpa2.arm(kPmk, kAp, kOwn, {}, clock_ns) && wpa2.needs_assoc_rsn());
     };
     const auto associate = [&] {
@@ -1104,8 +1104,8 @@ int main() {
         g_dat1_starts = 0;
         g_dat1_rearms = 0;
         const unsigned renewals_before = g_deadline_renewals;
-        CHECK(radio.passive_scan(&shared_dat1));
-        CHECK(radio.passive_scan(&shared_dat1));
+        CHECK(radio.scan(&shared_dat1, nullptr, nullptr, nullptr, nullptr));
+        CHECK(radio.scan(&shared_dat1, nullptr, nullptr, nullptr, nullptr));
         CHECK(g_dat1_starts == 0);
         CHECK(g_dat1_rearms >= 2);
         CHECK(g_deadline_renewals >= renewals_before + 2);

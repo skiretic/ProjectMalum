@@ -138,7 +138,7 @@ int main() {
         _compile_and_run_cpp(code)
 
     def test_safari_truthful_hv_vmm_present_hook(self):
-        bt_src = (REPO / "drivers/cyw43455/bluetooth_cyw43455.cpp").read_text()
+        bt_src = (REPO / "drivers/cyw43455/bt_serial_port.cpp").read_text()
         # Browser-specific VM hide must be removed; Safari/WebKit receive truthful kern.hv_vmm_present
         # so ordinary 2D page rendering works (WebGL/WebGPU are not claimed).
         assert "malum_webgpu" not in bt_src
@@ -159,7 +159,7 @@ static int g_last_sysctl_val = -1;
 namespace malum {{
 inline void mem_zero(void *p, size_t n) noexcept {{ std::memset(p, 0, n); }}
 namespace bt {{
-inline bool g_vmm_hide_for_bluetoothd = true;
+inline bool g_hide_vm = true;
 inline bool str_eq(const char *a, const char *b) noexcept {{ return std::strcmp(a, b) == 0; }}
 }} // namespace bt
 }} // namespace malum
@@ -203,9 +203,9 @@ int main() {{
     assert(query_as("WindowServer") == 1);
     assert(query_as("sysctl") == 1);
 
-    // When bluetooth controller is absent (g_vmm_hide_for_bluetoothd == false), bluetoothd gets 1;
+    // When bluetooth controller is absent (g_hide_vm == false), bluetoothd gets 1;
     // corebrightnessd still gets 0.
-    malum::bt::g_vmm_hide_for_bluetoothd = false;
+    malum::bt::g_hide_vm = false;
     assert(query_as("bluetoothd") == 1);
     assert(query_as("corebrightnessd") == 0);
     assert(query_as("Safari") == 1);
