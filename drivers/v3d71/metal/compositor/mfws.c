@@ -1389,7 +1389,8 @@ static nir_def *stage_input(nir_builder *b, uint64_t key, unsigned s, nir_def *u
         return dst;
     case MFWS_IN_CIR: {
         nir_def *r = nir_fsqrt(b, nir_fadd(b, nir_fmul(b, u, u), nir_fmul(b, v, v)));
-        nir_def *p = nir_fmul_imm(b, nir_fadd(b, footprint(b, u), footprint(b, v)), 0.5);
+        /* fwidth(r), as on an M1's pixels: the edge is wider along the diagonals */
+        nir_def *p = nir_fadd(b, nir_fabs(b, nir_ddx(b, r)), nir_fabs(b, nir_ddy(b, r)));
         return splat(b, edge_cov(b, nir_fsub(b, one, r), p));
     }
     case MFWS_IN_SQR: {

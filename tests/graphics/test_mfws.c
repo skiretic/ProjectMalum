@@ -316,7 +316,7 @@ ref_input(int in, const struct rtex *t, float u, float v, float pu, float pv, fl
    case MFWS_IN_RRRG: c[0] = c[1] = c[2] = s[0]; c[3] = s[1]; return;
    case MFWS_IN_BLK: c[0] = c[1] = c[2] = 0; c[3] = 1; return;
    case MFWS_IN_ZERO: c[0] = c[1] = c[2] = c[3] = 0; return;
-   case MFWS_IN_CIR: k = ref_edge(1.0f - sqrtf(u * u + v * v), 0.5f * (pu + pv)); break;
+   case MFWS_IN_CIR: k = sqrtf(u * u + v * v); k = ref_edge(1.0f - k, k > 0.0f ? (fabsf(u) * pu + fabsf(v) * pv) / k : pu + pv); break;
    case MFWS_IN_SQR: k = ref_edge(1.0f - fabsf(u), pu) * ref_edge(1.0f - fabsf(v), pv); break;
    case MFWS_IN_DST: memcpy(c, g_ref_dst, 16); return;
    case MFWS_IN_RRG: k = ref_rrg(u, v, g_ref_st); break;

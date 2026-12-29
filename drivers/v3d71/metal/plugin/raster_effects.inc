@@ -490,7 +490,8 @@ static inline uint32_t rv_qc_input(const RvRaster *R, int in, const RvTex *t, in
     }
     case RV_IN_CIR: {
         float r = __builtin_sqrtf(u * u + v * v);
-        float p = 0.5f * (pu + pv);
+        /* the change of r from pixel to pixel in x and in y, added (Metal's fwidth) */
+        float p = r > 0.0f ? ((u < 0.0f ? -u : u) * pu + (v < 0.0f ? -v : v) * pv) / r : pu + pv;
         return rv_cov_bgra(rv_edge_cov(1.0f - r, p));
     }
     case RV_IN_SQR: {
