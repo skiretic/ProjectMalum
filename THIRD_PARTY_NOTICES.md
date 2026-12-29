@@ -37,15 +37,18 @@ description of the v9 descriptors, and its test compares both.
 ### Generated AIR headers in `malum-air2v3d/runtime/`
 
 `mfcs_copy_bytes_air.h`, `mfcs_fill_buffer_air.h`, `mfcs_mip_air.h`,
-`mfcs_mip3d_air.h`, `mfcs_ycbcr_store_air.h` and `mfcs_ycbcr_load_air.h` hold
-byte arrays of AIR (LLVM bitcode). They are compiled
-output of this repository's own Metal sources, `mfcs_copy_bytes.metal`,
-`mfcs_fill_buffer.metal` and `mfcs_mip.metal` (MIT, from pectin) and
-`mfcs_ycbcr.metal` (MIT, written for this repository). They are
-not Apple-authored shaders and contain no Apple source code. Apple's Metal
-front end only did the compilation, through `-[MTLFunction bitcodeData]` in
-[mip_air_gen.m](tests/graphics/mfcs/mip_air_gen.m). They are under the same
-MIT terms as their sources.
+`mfcs_mip3d_air.h`, `mfcs_ycbcr_store_air.h`, `mfcs_ycbcr_load_air.h`,
+`mfcs_decode_bc_air.h`, `mfcs_resolve_air.h`, `mfcs_texels_air.h` and
+`mfcs_pvrtc_air.h` hold byte arrays of AIR (LLVM bitcode). They are compiled
+output of this repository's own Metal sources: `mfcs_copy_bytes.metal`,
+`mfcs_fill_buffer.metal` and `mfcs_mip.metal` (MIT, from pectin),
+`mfcs_decode_bc.metal` and `mfcs_resolve.metal` (MIT, from pectin 0235b232),
+`mfcs_texels.metal` (MIT, from pectin 6932d9a9, compiled into
+`mfcs_texels_air.h` and `mfcs_pvrtc_air.h`) and `mfcs_ycbcr.metal` (MIT,
+written for this repository). They are not Apple-authored shaders and contain
+no Apple source code. Apple's Metal front end only did the compilation, through
+`-[MTLFunction bitcodeData]` in [mip_air_gen.m](tests/graphics/mfcs/mip_air_gen.m).
+They are under the same MIT terms as their sources.
 
 To regenerate them, build the generator on an Apple silicon Mac and run it once
 per header from the repository root:
@@ -58,6 +61,10 @@ build/mip_air_gen malum-air2v3d/runtime/mfcs_fill_buffer.metal malum-air2v3d/run
 build/mip_air_gen malum-air2v3d/runtime/mfcs_copy_bytes.metal malum-air2v3d/runtime/mfcs_copy_bytes_air.h pectin_copy_bytes MFCS_COPY
 build/mip_air_gen malum-air2v3d/runtime/mfcs_ycbcr.metal malum-air2v3d/runtime/mfcs_ycbcr_store_air.h malum_store_ycbcr MFCS_YCC_STORE
 build/mip_air_gen malum-air2v3d/runtime/mfcs_ycbcr.metal malum-air2v3d/runtime/mfcs_ycbcr_load_air.h malum_load_ycbcr MFCS_YCC_LOAD
+build/mip_air_gen malum-air2v3d/runtime/mfcs_decode_bc.metal malum-air2v3d/runtime/mfcs_decode_bc_air.h pectin_decode_bc MFCS_DECODE
+build/mip_air_gen malum-air2v3d/runtime/mfcs_resolve.metal malum-air2v3d/runtime/mfcs_resolve_air.h pectin_resolve MFCS_RESOLVE
+build/mip_air_gen malum-air2v3d/runtime/mfcs_texels.metal malum-air2v3d/runtime/mfcs_texels_air.h pectin_texels MFCS_TEXELS
+build/mip_air_gen malum-air2v3d/runtime/mfcs_texels.metal malum-air2v3d/runtime/mfcs_pvrtc_air.h pectin_decode_pvrtc MFCS_PVRTC
 ```
 
 The bytes depend on the macOS Metal compiler version, so review the diff after a
@@ -106,6 +113,17 @@ source tree. Distribute `malum-24mhz-notices.txt` alongside `malum-24mhz.bin`.
 It includes the [TF-A BSD-3-Clause license](malum-xlate/rpi5/tf-a.txt),
 [runtime notices](malum-xlate/rpi5/tf-a-runtime.txt), [LLVM license](licenses/llvm.txt)
 and both projects' MIT notices.
+
+## Raspberry Pi icons
+
+`malum-metal/types/MalumTypes.bundle/Contents/Resources/RaspberryPi5.icns` is a
+render made for this project from Raspberry Pi's 3D model of the Raspberry Pi 5,
+Copyright (c) 2026 Raspberry Pi Ltd, under the [MIT license](licenses/raspberry-pi.txt).
+The other icons in that folder (`RaspberryPiCM5.icns`, `RaspberryPi500.icns` and
+`RaspberryPi500Plus.icns`) are renders of our own models, built from Raspberry Pi's
+published dimensions. The idea to pick one by board comes from
+[Pectin](https://github.com/Cosmo/pectin) (MIT, by Cosmo).
+Raspberry Pi is a trademark of Raspberry Pi Ltd.
 
 ## HakiOS / DarwinTV AIR front end (host tool, fetched)
 
@@ -237,11 +255,11 @@ patch's context lines do not change the result. Summary:
 | `arm64/docs/hfsprogs-host-source.patch` | `APSL-2.0` |
 | `patches/efi-native-nvram-20261025.patch` | `BSD-2-Clause-Patent` |
 | `patches/efiloader-vmware.patch` | `BSD-2-Clause-Patent AND MIT` |
-| `patches/recovery-disk-root.patch` (Apple `rc.cdrom` from Catalina recovery media; upstream terms not yet verified) | `LicenseRef-Apple-rc-cdrom-unverified` |
 | Patches to this repository's own probe kext and tools, and the two empty host-source placeholders | `MIT` |
 | `tools/prepare-mac-v80-backport.py` | `APSL-2.0` |
 | `malum-metal/mesa/patches/*.patch`, `malum-metal/drm-xnu/mesa-patches/*.patch` (Mesa, applied at build time) | `MIT` |
 | `malum-xlate/rpi5/syscnt.patch` (TF-A, applied at build time) | `BSD-3-Clause AND MIT` |
+| `malum-metal/types/MalumTypes.bundle/Contents/Resources/RaspberryPi5.icns` (render from Raspberry Pi 5 3D model) | `MIT` |
 
 Of these, only the Mesa and TF-A patches feed a Pi 5 build. The rest are legacy
 x86-64 and QEMU bring-up records.

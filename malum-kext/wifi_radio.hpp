@@ -29,6 +29,7 @@ namespace malum::wifi_native {
 
 inline constexpr unsigned kScanMaxChannels = 400;
 inline constexpr unsigned kScanMaxSsids = 10;
+inline constexpr unsigned kTxHeadroom = 32, kTxRoom = 2048; // For RadioLink::send_in_place().
 
 struct ScanTarget {
     bool active; // Ask by name. Otherwise only listen: never send on a channel without kChannelActive.
@@ -101,7 +102,7 @@ class RadioLink {
     virtual uint16_t last_disconnect_reason() const noexcept = 0;
     virtual bool last_disconnect_deauth() const noexcept = 0; // Deauthenticated, not disassociated.
 
-    // One pass: takes received frames (at most 32) and events, runs timers. False means that the radio is dead and has
+    // One pass: takes received frames (at most 64) and events, runs timers. False means that the radio is dead and has
     // to be started again.
     virtual bool service() noexcept = 0;
     // Frames received so far. Unchanged across service() means there was nothing to do.
@@ -120,6 +121,8 @@ class RadioLink {
     virtual bool join(const JoinParameters &network) noexcept = 0;
     // Ends the link or the join in progress, erases all keys and goes to Idle. Also valid in Idle.
     virtual bool disconnect() noexcept = 0;
+    // The name of the network. Only asked for after a roam, so a radio that never roams needs none.
+    virtual ByteView ssid() const noexcept { return {}; }
     // The RSNE passed to join().
     virtual ByteView last_assoc_rsn() const noexcept = 0;
     // The RSNE and RSNXE that were really in the last association request: message 2 of the handshake has to repeat
@@ -147,6 +150,8 @@ class RadioLink {
 
     // Takes a copy of the frame. EAPOL frames are allowed from Joining on, others only in Connected.
     virtual Tx send_data(ByteView packet) noexcept = 0;
+    // The same for a frame at room + kTxHeadroom. A radio may write into all kTxRoom bytes around it, which saves it the copy.
+    virtual Tx send_in_place(uint8_t *room, size_t bytes) noexcept { return send_data({room + kTxHeadroom, bytes}); }
 
     // After roam_started: checks the new access point, removes the old keys, fills in what a scan would have found and
     // goes to Associated. `on_selected` gets the new access point's beacon.
@@ -191,8 +196,9 @@ struct RadioIdentity {
     const char *driver_version, *hardware_version;
 };
 
-// Two reasons for the worker to rest differently: a link or join in progress, and a radio that is switched on.
-enum class Pace : uint8_t { Active, Idle, Off };
+// How long the worker may rest. Active: a join in progress, or traffic in the last 50 ms. Linked: connected and quiet.
+// Idle: switched on, no link.
+enum class Pace : uint8_t { Active, Linked, Idle, Off };
 
 class RadioDevice {
   public:

@@ -24,7 +24,7 @@ struct SerialBackend {
     void (*closing)(SerialPort &);
     void (*pause)(SerialPort &); /* the port became inactive but stays open */
     void (*wake)(SerialPort &);  /* there is something to send, or the port's state changed */
-    void (*flush_tx)(SerialPort &);
+    uint32_t (*flush_tx)(SerialPort &); /* how many bytes from tx_head on have to go out all the same */
     void (*flush_rx)(SerialPort &);
     void (*read)(SerialPort &); /* the receive ring has room again */
 };

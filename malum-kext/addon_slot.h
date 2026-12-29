@@ -60,11 +60,6 @@ struct addon_host {
     int32_t (*scanout_target)(uintptr_t owner, struct addon_scanout *out);
     int (*scanout_flip)(uintptr_t owner, uint32_t index); /* show the last target; 0: refused */
     void (*scanout_release)(uintptr_t owner);
-
-    /* The monitor on the driver's card, for a host without one of its own: while scanout_view is being asked, the desktop
-     * takes the size of the first detailed timing. edid: the first block, 128 bytes, copied; null: none. A new size
-     * needs another identity (bytes 8 to 17), or it counts as the same monitor. May wait for a mode change. */
-    void (*monitor)(const uint8_t *edid);
 };
 
 typedef void (*addon_entry_t)(const struct addon_host *host);
@@ -79,5 +74,12 @@ typedef void (*addon_entry_t)(const struct addon_host *host);
  * add-on again, without end. */
 #define ADDON_DESKTOP_BUNDLE "/Library/GPUBundles/AddonDesktop.bundle/Contents/MacOS/AddonDesktop"
 #define ADDON_DESKTOP_SYMBOL "addon_desktop_device"
+
+/* In every other program the plug-in may ask the same bundle, if ADDON_APPS_LIST exists:
+ *     id addon_app_device(uint32_t accelerator_port)   (0 or nil: the host uses its own)
+ * with the same rules. The list is the add-on's: it names the programs that get its device, one per line, "*" for all.
+ * The host only looks whether it is there, so that programs don't load the bundle for nothing. */
+#define ADDON_APPS_LIST "/Library/GPUBundles/addon-apps"
+#define ADDON_APP_SYMBOL "addon_app_device"
 
 #endif

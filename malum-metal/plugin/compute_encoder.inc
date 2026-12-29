@@ -375,6 +375,8 @@ MALUM_COMMAND_ERRORS("compute command encoder")
         b->queue_behind = [self rvFlushForDispatch] ? 1 : 0;
         if (b->queue_behind && _cb && rv_ws_cs_async()) b->ticket = &_cb->_renderTicket;
     }
+    /* Non-queued v1 MALUM_SUBMIT_CSD overtakes the v2 FIFO queue; drain pending async TFU2 first. */
+    if (!b->queue_behind) rv_cb_wait_tfu(_cb);
     for (int i = 0; i < 31; ++i) {
         if (_csBytesLen[i]) {
             b->buffers[i].bytes = _csBytes[i];
@@ -451,6 +453,16 @@ MALUM_COMMAND_ERRORS("compute command encoder")
                 mt->level_offset[l] = mt->offset + (uint32_t)t->_rvLvlOff[l];
                 mt->level_pitch[l] = (uint32_t)t->_rvLvlPitch[l];
             }
+        }
+        if (t->_pixelFormat == 543u) {
+            if (!t->_alphaContents) {
+                snprintf(emsg, sizeof(emsg), "texture %d (pf 543) is not over an x420 surface", i);
+                goto fail;
+            }
+            mt->levels = 2;
+            mt->level_offset[1] =
+                mt->offset + (uint32_t)((const uint8_t *)t->_alphaContents - (const uint8_t *)t->_contents);
+            mt->level_pitch[1] = (uint32_t)t->_alphaPitch;
         }
         rv_bind_plane(mt, rv_tex_root(t)->_pixelFormat);
     }

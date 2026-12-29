@@ -18,7 +18,6 @@ import re
 import select
 import shlex
 import shutil
-import signal
 import subprocess
 import sys
 import textwrap
@@ -32,6 +31,7 @@ import install_drive
 import install_events as events
 import install_media as media
 import installer_mascot as mascot
+import ipsw_stream
 import macos_account
 import metal_plugin
 from installer_mascot import GREEN, RED, Paint
@@ -46,6 +46,8 @@ WIDTH, HEIGHT = 80, 24
 
 TEXT_AT = mascot.STAGE + 3  # where the text next to the working mascot starts
 TICK = 0.125  # seconds between two pictures of the mascot; the text changes once a second
+# The account on the Pi has a password too, so it says whose this is.
+SUDO_PROMPT = f"  Your {'Mac password' if sys.platform == 'darwin' else 'password on this computer'} (you won't see it): "
 SGR = re.compile(r"\x1b\[[0-9;]*m")
 
 
@@ -82,11 +84,8 @@ def short_path(path) -> str:
     return str(path)
 
 
-def installer() -> str:
-    """How to start this malum-install again: from this folder, or from anywhere."""
-    path = ROOT / "malum-install"
-    if Path.cwd() == ROOT:
-        return "./malum-install"
+def typed(path: Path) -> str:
+    """The path for a command line: with ~ if that needs no quotes."""
     try:
         here = "~/" + str(path.relative_to(Path.home()))
     except ValueError:
@@ -94,9 +93,20 @@ def installer() -> str:
     return here if re.fullmatch(r"[\w./~-]+", here) else shlex.quote(str(path))
 
 
+def installer() -> str:
+    """How to start this malum-install again: from this folder, or from anywhere."""
+    return "./malum-install" if Path.cwd() == ROOT else typed(ROOT / "malum-install")
+
+
 def in_words(message: str) -> str:
     """The common system errors, said the way a person would."""
     message = re.sub(r"^(unexpected error: |install_drive: )", "", message)
+    lost = re.match(r"the download of \w+://([^/\s]+)\S* stopped(?:, and there was no connection for (\d+) min)?(.*?)"
+                    r"(\. Run the same command.*)?$", message)
+    if lost:
+        host, minutes, detail, _ = lost.groups()
+        return f"There was no connection to {host} for {minutes} minutes" if minutes else \
+            f"The download from {host} stopped{detail}"
     found = re.search(r"\[Errno (\d+)\] ([^:]*)", message)
     if not found:
         return message
@@ -124,6 +134,25 @@ def reduced_motion() -> bool:
         return False
     r = subprocess.run(["/usr/bin/defaults", "read", "com.apple.universalaccess", "reduceMotion"], capture_output=True)
     return r.stdout.strip() == b"1"
+
+
+def on_pi(model: Path = Path("/proc/device-tree/model")) -> bool:
+    """True if this computer is a Raspberry Pi itself, so that it may have to stop before its new drive can start."""
+    try:
+        return model.read_bytes().startswith(b"Raspberry Pi")
+    except OSError:
+        return False
+
+
+def desktop(env=None) -> bool:
+    """True if this runs in the session of the Mac's desktop, so that a notification reaches the person."""
+    env = os.environ if env is None else env
+    if sys.platform != "darwin" or "SSH_CONNECTION" in env or "SSH_TTY" in env:
+        return False
+    try:
+        return subprocess.run(["/bin/launchctl", "managername"], capture_output=True, timeout=5).stdout.strip() == b"Aqua"
+    except (OSError, subprocess.TimeoutExpired):
+        return False
 
 
 def wanted(args, env=None) -> bool:
@@ -170,11 +199,22 @@ class Step:
         trust = min(1.0, max(moved / self.total * 10, took / 30))
         return trust * measured + (1 - trust) * usual * togo / self.total + later
 
+    def silent(self, now: float) -> bool:
+        """A download that has brought nothing for ten seconds since it was started: its speed can't be known."""
+        if self.key not in ("ipsw", "metal") or self.label is None or self.label.startswith("Checking"):
+            return False
+        start, since = self.first[self.label]
+        return self.parts[self.label] <= start and now - since > 10
 
+
+WRITES = ("write", "macos", "volumes")  # steps that change the drive
 SAME_STEP = {"dtbs": "boot", "radio": "boot", "write.table": "write", "eject": "verify", "receipt": "verify"}
 # One true sentence about each step, shown while it runs.
 FACTS = {
     "ipsw": "This is the macOS that Apple ships for its own Macs, straight from Apple.",
+    "parts": "These parts tell Malum how this macOS starts. They come straight from Apple.",
+    "macos": "Every piece from Apple is unpacked, written and then checked, with no detour over another disk.",
+    "volumes": "This puts macOS and your settings together, as on a Mac's own disk.",
     "metal": "With it, macOS draws its windows on the Pi's graphics chip.",
     "kernel": "Malum translates the kernel for the Pi's processor and adds the Pi's drivers.",
     "images": "macOS comes encrypted. Apple's own tool unpacks it here, on this Mac.",
@@ -188,6 +228,9 @@ FACTS = {
 }
 TROUBLE = {
     "ipsw": ("macOS couldn't be downloaded", "The download continues where it stopped."),
+    "parts": ("The first parts of macOS couldn't be downloaded", "Check the internet connection first."),
+    "macos": ("macOS couldn't be written", "The same command goes on where it stopped."),
+    "volumes": ("The volumes couldn't be made", "macOS itself is written, so only this step starts again."),
     "metal": ("The graphics driver couldn't be downloaded", "Check the internet connection first."),
     "kernel": ("The kernel couldn't be built", "Finished downloads are kept."),
     "images": ("macOS couldn't be unpacked", "Finished downloads are kept."),
@@ -210,7 +253,7 @@ def make_steps(args, p, mode: str) -> list:
         steps.append(Step(key, title, expect, total, cost))
 
     if p.reuse:
-        add("build" if mode == "build" else "compose", "Use the image from last time", 1, 0, "ready")
+        add({"build": "build", "direct": "macos"}.get(mode, "compose"), "Use the image from last time", 1, 0, "ready")
     elif mode == "build":
         ipsw = Path(args.ipsw).expanduser() if args.ipsw else media.ipsw_path(args.cache)
         part = ipsw.with_name(ipsw.name + ".part")
@@ -234,16 +277,30 @@ def make_steps(args, p, mode: str) -> list:
             add("images", "Unpack macOS", 120, IMAGES_DATA, "2 to 5 min")
         add("boot", "Prepare the start files", 5, 0, "seconds")
         add("build", "Build the disk image", 100, IMAGE_DATA, "2 to 5 min")
+    elif mode == "direct":
+        add("parts", "Get the start parts of macOS", 10, 0, "seconds")
+        if p.fetch_plugin:
+            add("metal", "Get Malum's graphics driver", 5, metal_plugin.BYTES, "seconds")
+        if args.build_kernel:
+            add("kernel", "Build the kernel for the Pi", 90, 0, "1 to 3 min")
+        add("boot", "Prepare the start files", 5, 0, "seconds")
+        seconds = 0 if args.ipsw else ipsw_stream.TOTAL * 8 / 1e8
+        # Everything is counted twice: written, then read back.
+        add("macos", f"Put macOS {media.VERSION} on the drive" if p.drive else f"Get macOS {media.VERSION} from Apple",
+            max(seconds, 300) + 300, 2 * IMAGES_DATA,
+            "10 to 30 min" if args.ipsw else f"{round(seconds / 60) + 5} min at 100 Mbit/s")
+        steps[-1].shown = 0 if args.ipsw else ipsw_stream.TOTAL
+        add("volumes", "Make the volumes", 180, 0, "2 to 5 min")
     else:
         add("base", "Check the base image", 60, 0, "1 to 5 min")
         if not args.boot_from_base:
             add("boot", "Prepare the start files", 5, 0, "seconds")
         add("compose", "Fit the image to the drive" if p.drive else "Make the image", 120, 0, "2 to 5 min")
-    if p.drive:
+    if p.drive and mode != "direct":
         add("write", "Write the drive", 240, IMAGE_DATA, "2 to 15 min")
         if not args.skip_verify:
             add("verify", "Read it back and compare", 240, IMAGE_DATA, "2 to 15 min")
-    elif mode == "build" and (not p.reuse or compose.unhashed(p.reuse)):
+    elif not p.drive and mode in ("build", "direct") and (not p.reuse or compose.unhashed(p.reuse)):
         add("hash", "Take the image's checksum", 45, p.size, "about 1 min")
     return steps
 
@@ -314,6 +371,21 @@ class Screen(events.Reporter):
         return ["  " + (logo[i] if i < len(logo) else " " * mascot.WIDE) + "    " + line
                 for i, line in enumerate(lines)]
 
+    def call(self, text: str) -> None:
+        """For somebody who does something else meanwhile: the terminal's bell and a notification of macOS. If macOS
+        doesn't show it, the bell is all there is. The text is seen by everybody in the room, so it names nobody."""
+        try:
+            if not self.stream.isatty():
+                return
+            self.stream.write("\a")
+            self.stream.flush()
+            if desktop():
+                subprocess.Popen(["/usr/bin/osascript", "-e", f'display notification "{text}" with title "Malum"'],
+                                 stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                                 start_new_session=True)
+        except (OSError, ValueError):
+            pass
+
     def rows(self, pairs: list) -> None:
         """Labelled paragraphs: What happened, Your drive, Next."""
         for label, text in pairs:
@@ -353,7 +425,8 @@ class Screen(events.Reporter):
     def welcome(self) -> None:
         self.put()
         for line in self.beside_logo([self.paint.bold("Welcome to Malum"), "", "This makes a drive for your Raspberry Pi 5",
-                                      "that starts macOS.", "", "A few questions first. Then you see the whole",
+                                      "that starts macOS. You need the 8 GB model, the",
+                                      "only one we've tested.", "", "A few questions first. Then you see the whole",
                                       "plan, and nothing happens until you agree.", "", "Ctrl-C stops at any time."],
                                      mascot.drawing(0) if self.moves else None):
             self.put(line)
@@ -432,10 +505,11 @@ class Screen(events.Reporter):
         self.watching(lambda: run_doctor(quiet))
         found = {c["name"]: c for c in quiet.data.get("checks", [])}
         good = {"host": "This computer is supported", "tools": "Apple's command line tools are installed"
-                if sys.platform == "darwin" else "The tools for writing drives are installed",
+                if sys.platform == "darwin" else "The tools it needs are installed",
                 "space": "There's enough free space", "network": "The download servers answer"}
-        bad = {"host": "This needs a Mac with Apple silicon, or Linux with an image that a Mac built",
-               "tools": "Some tools are missing. Run  xcode-select --install  and start again",
+        bad = {"host": "This needs a Mac or Linux",
+               "tools": "Some tools are missing. Run  xcode-select --install  and start again"
+               if sys.platform == "darwin" else "Some tools are missing. Install them and start again",
                "space": "There isn't enough free space", "network": "The internet connection doesn't work yet"}
         for name, text in good.items():
             check = found.get(name)
@@ -449,7 +523,8 @@ class Screen(events.Reporter):
             if name == "space":
                 message = (f"{check['data']['free'] / 1e9:.0f} GB are free, and Malum needs about "
                            f"{check['data']['need'] / 1e9:.0f} GB on this disk while it builds")
-                hint = "Free up some space, then run the same command again"
+                hint = "Free up some space" + (" (System Settings > General > Storage shows what takes it up)"
+                                               if sys.platform == "darwin" else "") + ", then run the same command again"
             self.put(f"  {self.paint.colour('!', RED)} {bad[name]}")
             for line in self.wrap(message, 4):
                 self.put(line)
@@ -459,8 +534,12 @@ class Screen(events.Reporter):
     def tick(self) -> str:
         return self.paint.colour("\u2713", GREEN) if self.art else "OK:"
 
+    WHY_NOT = {"internal disk": "built into this computer", "smaller than 32 GB": "too small, it has to be 32 GB or more",
+               install_drive.PROTECTED: "in use by this computer"}
+
     def choose_drive(self, protect: list) -> None:
         """Sets args.disk or args.out. The rules for which drives are offered are install_drive's."""
+        looked = False
         while True:
             try:
                 drives, refusals = install_drive.drives(protect)
@@ -474,12 +553,17 @@ class Screen(events.Reporter):
                     self.put(f"  {self.paint.bold(str(i))}  {self.paint.bold(d.model)}, {drive_size(d.size)}, {d.bus} "
                              f"({d.name})")
                     self.put(f"     On it now: {', '.join(d.volumes) or 'nothing'}")
+            elif looked:
+                self.para("Still no drive to write to. Take it out and put it in again, or try another reader or port. It "
+                          "can take a few seconds until it shows up.")
             else:
                 self.para("Connect the SD card for the Pi now, 32 GB or more, in the Mac's own slot or in a USB reader. "
-                          "Then press Return.")
+                          "Then press Return." if sys.platform == "darwin" else
+                          "Connect the SD card for the Pi now, 32 GB or more, in a USB reader or in this computer's own "
+                          "slot. It can't be the one this computer runs from. Then press Return.")
             if refusals:
                 self.put()
-                self.para(f"Not offered: {'; '.join(f'{n} ({why})' for n, why in refusals[:4])}"
+                self.para(f"Not offered: {'; '.join(f'{n} ({self.WHY_NOT.get(why, why)})' for n, why in refusals[:4])}"
                           + (" and more" if len(refusals) > 4 else ""))
             self.put()
             self.para("Return looks again. F makes an image file instead of writing a drive.")
@@ -490,14 +574,19 @@ class Screen(events.Reporter):
                 name = self.ask("Save the image as", "malum.img")
                 self.args.out = Path(name).expanduser()
                 return
-            if answer.isdigit() and 1 <= int(answer) <= len(drives):
-                self.args.disk = drives[int(answer) - 1].name
+            found = next((d for i, d in enumerate(drives, 1) if answer in (str(i), d.name)), None)
+            if found:
+                self.args.disk = found.name
                 return
+            if answer:
+                self.para("That isn't one of the choices.")
+                self.put()
+            looked = True
 
     def ask_password(self, name: str) -> str:
         while True:
             try:
-                first = getpass.getpass(f"  Password for {name} (you won't see it): ")
+                first = getpass.getpass(f"  New password for {name} (you won't see it): ")
                 if first == getpass.getpass("  The same again: "):
                     return macos_account.check_password(first)
                 self.para("Those two were different. Please try again.")
@@ -515,25 +604,23 @@ class Screen(events.Reporter):
                 a.hostname = name
             else:
                 self.para("Please use letters, digits and hyphens only.")
-        user = getpass.getuser().lower()
-        try:
-            macos_account.check_name(user)
-        except ValueError:
-            user = "malum"
         while not a.account:
-            name = self.ask("Account name, the one you sign in with", user)
+            name = self.ask("Account name, the one you sign in with", "malum")
             try:
                 macos_account.check_name(name)
                 a.account = name
             except ValueError as error:
                 self.para(f"That name doesn't work: {error}")
+        self.para("Now a password for that account. It's for the Pi, so it needn't be the one of this computer.")
         a.password = self.ask_password(a.account)
         self.put()
         a.auto_login = self.yes("Sign in by itself when the Pi starts? Anyone with the drive could then get in.")
         for key in ("id_ed25519.pub", "id_ecdsa.pub", "id_rsa.pub"):
             key = Path.home() / ".ssh" / key
             if key.is_file():
-                if self.yes(f"Allow SSH with your key {short_path(key)}?"):
+                self.para(f"You have an SSH key, {short_path(key)}. With it you could use the Pi from this computer's "
+                          "terminal too.")
+                if self.yes("Allow that?"):
                     a.ssh_key = key
                 break
 
@@ -541,14 +628,6 @@ class Screen(events.Reporter):
         """./malum-install without options: fills in the same options that the command line has."""
         a, self.guided = self.args, True
         self.welcome()
-        if install_drive.host() != "darwin":
-            self.above = None
-            self.put()
-            self.para("On Linux, Malum starts from an image that a Mac built. See docs/INSTALL.md, Quick start.")
-            self.put()
-            while not a.base_image:
-                a.base_image = self.ask("Path of the image")
-            a.boot_from_base = True
         self.check_computer(run_doctor)
         self.put()
         self.ask("Press Return to choose the drive")
@@ -588,9 +667,12 @@ class Screen(events.Reporter):
             else:
                 self.put(f"  {i:2}  {s.title}")
                 self.put("      " + ", ".join(x for x in (amount, s.cost) if x))
+        whole = f"about {duration(max(60, round(sum(s.expect for s in self.steps) / 300) * 300))}"
+        self.put(f"      {'All of it':<45}   {whole}" if wide else f"      All of it: {whole}")
         self.put()
         facts = []
-        if any(s.key == "ipsw" and s.title.startswith("Download") for s in self.steps):
+        if any(s.key == "ipsw" and s.title.startswith("Download") or s.key == "macos" and getattr(s, "shown", 0)
+               for s in self.steps):
             facts.append(f"macOS comes straight from Apple ({media.IPSW_URL.split('/')[2]}).")
         if args.account:
             facts.append(f"Computer: {args.hostname or 'default name'}. Account: {args.account}"
@@ -598,6 +680,16 @@ class Screen(events.Reporter):
                          f"{'on' if args.ssh_key or args.root_ssh_key else 'off'}.")
         if not p.drive:
             facts.append(f"The result is a file: {short_path(p.image)}. No drive is touched.")
+        asks = next((i for i, s in enumerate(self.steps, 1) if s.key == "write" or
+                     (s.key == "build" or s.key == "macos" and p.drive) and not p.reuse), None)
+        if mode == "build":  # so it's a Mac
+            facts.append("Leave the Mac plugged in and its lid open." + (
+                f" It asks for your Mac password once, before step {asks}, and waits until you're there." if asks else ""))
+        elif mode == "direct" and not p.reuse:
+            facts.append("Leave this computer on and connected, and a laptop's lid open." + (
+                f" It asks for your password on it once, before step {asks}, and waits until you're there." if asks else ""))
+        elif asks:
+            facts.append(f"Before step {asks} you're asked for your password on this computer.")
         for fact in facts:
             self.para(fact)
         if facts:
@@ -647,9 +739,7 @@ class Screen(events.Reporter):
             os.dup2(log.fileno(), 1)
             os.dup2(log.fileno(), 2)
             self.keys(False)
-            atexit.register(self.leave)
-            for number in (signal.SIGTERM, signal.SIGHUP):
-                signal.signal(number, lambda which, _: sys.exit(128 + which))  # exits through leave
+            atexit.register(self.leave)  # also after a signal: malum_install.handle_stops
         # The questions and the plan move up out of the window; they can still be scrolled to.
         self.stream.write("\n" * self.size_of()[1] + "\x1b[H\x1b[?25l")
         self.ticker = threading.Thread(target=self.tick_tock, daemon=True)
@@ -834,7 +924,8 @@ class Screen(events.Reporter):
         part = self.overall()
         left = self.to_go()
         right += ["", self.paint.bold(f"{int(part * 100)}% done") + f" after {duration(self.clock() - self.began)}, "
-                  + (f"about {duration(left)} to go" if left >= 60 else "less than a minute to go")]
+                  + ("waiting for the download" if any(s.state == "active" and s.silent(self.clock()) for s in self.steps)
+                     else f"about {duration(left)} to go" if left >= 60 else "less than a minute to go")]
         if art:
             right = [""] * max(0, (12 - len(right)) // 2) + right
             right += [""] * (12 - len(right))
@@ -870,8 +961,11 @@ class Screen(events.Reporter):
         return {"none": "No drive is touched. Ctrl-C stops; finished parts are kept.",
                 "untouched": "The drive hasn't been touched yet. Ctrl-C stops; finished parts are kept.",
                 "writing": "The drive is being written. Please leave it connected.",
-                "unchecked": "Checking the card. Don't remove it yet.",
+                "unchecked": f"Checking the {self.medium()}. Don't remove it yet.",
                 "checked": "The drive is written and checked."}[self.disk]
+
+    def medium(self) -> str:
+        return "card" if self.drive and self.drive.bus in ("SD", "Secure Digital") else "drive"
 
     # ---- events ------------------------------------------------------------------------------------
     def move_to(self, key: str) -> Step | None:
@@ -902,7 +996,7 @@ class Screen(events.Reporter):
             after = next((s.key for s in self.steps if s.state == "waiting"), None)
             took = note or duration(step.took)
             if step.key == "write" and after == "verify":
-                self.para(f"Written, {took}. Checking the card next, don't remove it yet.")
+                self.para(f"Written, {took}. Checking the {self.medium()} next, don't remove it yet.")
             else:
                 self.para(f"Finished, {took}." + (" Checking the image next." if after == "hash" else ""))
 
@@ -910,6 +1004,8 @@ class Screen(events.Reporter):
         with self.lock:
             self.begin()
             self.log.start(step, message)
+            if self.drive and step in ("macos", "volumes"):
+                self.disk = "writing"
             self.move_to(step)
             if self.live:
                 self.draw()
@@ -920,7 +1016,7 @@ class Screen(events.Reporter):
             found = next((s for s in self.steps if s.key == step), None)
             if found:
                 self.finish(found)
-            if step == "write":
+            if step == "write" or step == "volumes" and self.drive:
                 self.disk = "checked" if data.get("verified", True) else "unchecked"
                 for s in self.steps:
                     self.finish(s)
@@ -950,10 +1046,12 @@ class Screen(events.Reporter):
             self.log.warning(step, message)
             if self.live and self.ticker:
                 self.erase()
-            for line in self.wrap("Note: " + message):
+            for line in self.wrap("Note: " + message + ("" if message.endswith((".", "!", "?")) else ".")):
                 self.put(line)
             if self.live and self.ticker:
                 self.draw()
+            else:
+                self.put()
 
     def failed(self, step: str, message: str) -> None:
         self.log.info(step, message)
@@ -973,8 +1071,8 @@ class Screen(events.Reporter):
         with self.lock:
             self.begin()
             self.log.progress(step, done, total, label, rate)
-            if step in ("write", "write.table", "verify"):
-                self.disk = "writing" if step == "write" else "unchecked"
+            if self.drive and step in ("write.table", "verify", *WRITES):
+                self.disk = "writing" if step in WRITES else "unchecked"
             s = self.move_to(step)
             if not s:
                 return
@@ -1004,7 +1102,7 @@ class Screen(events.Reporter):
         try:
             if status == "progress":
                 self.progress(step, event["done"], event["total"], message)
-            elif status in ("info", "warning"):
+            elif status in ("start", "done", "info", "warning"):
                 getattr(self, status)(step, message)
             else:
                 self.log.say(message)
@@ -1044,14 +1142,14 @@ class Screen(events.Reporter):
         with self.lock:  # the ticker waits for it, so nothing is drawn meanwhile
             if self.ticker:
                 self.erase()
-                self.stream.write("\x1b[?25h\a")
+                self.stream.write("\x1b[?25h")
                 self.keys(True)
+            self.call("The installer is waiting for your password.")
             self.para(why)
             self.stream.flush()
             out = self.stream.fileno() if self.saved else None
             # sudo gives up after five minutes, and the person may be away for the length of the download.
-            while subprocess.run(["sudo", "-v", "-p", "  Password for this computer: "], stdout=out,
-                                 stderr=out).returncode:
+            while subprocess.run(["sudo", "-v", "-p", SUDO_PROMPT], stdout=out, stderr=out).returncode:
                 self.put()
                 self.para("That took too long or wasn't the right password. Nothing is lost, the installer waits here.")
                 self.ask("Press Return to try again, or Ctrl-C to stop")
@@ -1071,6 +1169,9 @@ class Screen(events.Reporter):
     def result(self, code: int, message: str, hint: str | None = None, **data) -> None:
         self.log.result(code, message, hint)
         self.leave()
+        if self.began is not None and code != events.INTERRUPTED:  # before that, and at Ctrl-C, the person is there
+            self.call("The installer stopped with an error." if code != events.OK else
+                      f"Your {'drive' if self.drive else 'image'} is ready.")
         if code == events.OK:
             self.finished(message, data)
         elif code == events.INTERRUPTED:
@@ -1082,31 +1183,52 @@ class Screen(events.Reporter):
         took = f"It took {duration(self.clock() - self.began)}." if self.began is not None else ""
         if self.drive:
             checked = "written and checked" if self.disk == "checked" else "written, but not read back"
-            card = self.drive.bus in ("SD", "Secure Digital")
             right = [self.paint.bold("Your drive is ready"), "", f"The drive is {checked}. {took}", "",
-                     "1  Put the card into the Raspberry Pi 5, with a" if card else
+                     "1  Put the card into the Raspberry Pi 5, with a" if self.medium() == "card" else
                      "1  Connect the drive to the Raspberry Pi 5, and a",
                      "   monitor, a keyboard and a mouse.",
                      "2  Plug in the 27 W power supply. With a weaker",
                      "   one the Pi runs slowly.",
-                     "3  Wait. White text runs over the screen first, then",
-                     "   the desktop or the sign-in window appears.",
-                     "   The first start can take 10 minutes or more."]
+                     "3  Wait, up to 20 minutes the first time. White text",
+                     "   runs over the screen, then the sign-in window or",
+                     "   the desktop appears. Don't switch it off before."]
         else:
             right = [self.paint.bold("Your image is ready"), "", *self.wrap(short_path(self.target), 0, 52), took, "",
-                     "1  Write it to a drive of 32 GB or more:", "   malum-install --base-image, here or on Linux.",
+                     "1  Write it to a drive of 32 GB or more:", "   malum-install --base-image, on a Mac or Linux.",
                      "2  Connect the drive to the Raspberry Pi 5 and", "   plug in its 27 W power supply.",
                      "3  Wait until the white text ends and macOS appears.",
-                     "   The first start can take 10 minutes or more."]
+                     "   The first start can take up to 20 minutes."]
         self.scene(right, mascot.happy, 3.0)
         for note in self.notes:
             self.para("Note: " + note)
         if self.log_path:
             self.para(f"Log: {short_path(self.log_path)}")
+        self.para(f"Stuck? {HOME}/blob/main/docs/INSTALL.md#first-boot")
+        if self.drive:
+            if on_pi():
+                self.para("If this is the Pi for it: shut it down and unplug it before you change the card.")
+            self.para("Going back: shut down and put the old card in. The Pi itself isn't changed.")
         self.para("Intel apps need Rosetta, which isn't installed yet: docs/ROSETTA.md")
-        self.para(f"Malum lives at {HOME}")
-        self.para("Tell us how it went, good or bad, under Issues there.")
+        kept = self.downloads()
+        if kept > 1e9:
+            self.para(f"The downloads take up {kept / 1e9:.0f} GB here. This deletes them:")
+            self.put(f"  {self.cleaner()}")
+        self.para(f"Tell us how it went, good or bad: {HELP}")
         self.put()
+
+    def cleaner(self) -> str:
+        cache = "" if self.args.cache == (ROOT / "build/install").resolve() else f" --cache {typed(self.args.cache)}"
+        return f"{installer()}{cache} --clean all"
+
+    def downloads(self) -> float:
+        """Bytes of what a second drive could use again: the download and the unpacked macOS."""
+        total = 0
+        for folder in ("ipsw", "images"):
+            try:
+                total += sum(f.lstat().st_blocks * 512 for f in (self.args.cache / folder).iterdir())
+            except OSError:
+                pass
+        return total
 
     def scene(self, text: list, picture, seconds: float) -> None:
         """The last picture of a run: text next to the mascot, which moves for a moment and then stays as it is."""
@@ -1129,14 +1251,28 @@ class Screen(events.Reporter):
                 "checked": f"{name} is written and checked."}[self.disk]
 
     def again(self) -> str:
-        return f"Run  {self.command()}" if self.guided and (self.args.disk or self.args.out) else \
-            "Run the same command again."
+        if not self.answered():
+            return "Run the same command again."
+        return "The line below starts it again with the same answers." + (
+            " Only the password is asked for again." if self.args.account else "")
+
+    def answered(self) -> bool:
+        """The answers of the guided run are all there, so they can be given back as one command."""
+        return self.guided and bool(self.args.disk or self.args.out)
+
+    def again_line(self) -> None:
+        """In one piece, however long it is: a command that was broken into lines can't be copied."""
+        if self.answered():
+            self.put(f"  {self.command()}")
+            self.put()
 
     def stopped(self) -> None:
         self.put()
         self.heading("Stopped")
         self.rows([("Your drive", self.drive_state(True))] +
                   ([("Next", f"Finished parts are kept. {self.again()}")] if self.began is not None else []))
+        if self.began is not None:
+            self.again_line()
 
     def problem(self, code: int, message: str, hint: str | None) -> None:
         step = self.current if self.began is not None else None
@@ -1151,7 +1287,9 @@ class Screen(events.Reporter):
             advice = advice[:1].upper() + advice[1:] + ("" if command else ".")
             first, self.trouble = message.split(". ", 1)[1], None
         elif message.startswith("cancelled"):
-            title, first, advice = "Cancelled", "You didn't confirm, so nothing was changed.", ""
+            title, advice = "Cancelled", self.again()
+            first = "You didn't confirm, so nothing was changed." if message.startswith("cancelled.") else \
+                "That" + message.split(" that", 1)[1]
         elif code == events.ERROR:
             title, advice = "The installer has a bug", f"Please report it with the log: {HELP}"
         elif step:
@@ -1185,6 +1323,8 @@ class Screen(events.Reporter):
             if row[0] == "Next" and command:  # in one piece, so that it can be copied
                 self.put(f"  {command}")
                 self.put()
+            if row[1] and self.again() in row[1]:
+                self.again_line()
 
 
 class Quiet(events.Reporter):

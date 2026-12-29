@@ -33,6 +33,7 @@ import test_install_cli as cli  # noqa: E402
 import install_compose as compose  # noqa: E402
 import install_drive as drv  # noqa: E402
 import install_events as events  # noqa: E402
+import install_linux  # noqa: E402
 import install_media as media  # noqa: E402
 import installer_mascot as mascot  # noqa: E402
 import installer_ui as ui  # noqa: E402
@@ -340,7 +341,9 @@ class TestScreens(Folder):
         run.to("verify")
         run.screen.done("write", "Wrote it", verified=True)
         run.take()
-        run.screen.result(0, "Done")
+        with mock.patch.multiple(ui.Screen, downloads=lambda self: 42.8e9,
+                                 cleaner=lambda self: "~/Malum/v0.3.4/malum-install --clean all"):
+            run.screen.result(0, "Done")
         keep("finished", run)
         for name, step, env in (("refused by macOS", None, {"__CFBundleIdentifier": "com.apple.Terminal"}),
                                 ("refused while writing", "write", {"__CFBundleIdentifier": "com.mitchellh.ghostty"}),
@@ -425,6 +428,147 @@ class TestScreens(Folder):
             self.assertIn(title, text)
             self.assertIn(detail, text)
             self.assertIn("No drive was touched", text)
+
+    def answers(self, run: Run, text: str):
+        """The answers of a person at the questions."""
+        return mock.patch.object(sys, "stdin", io.StringIO(text))
+
+    def test_choosing_a_drive(self) -> None:
+        run = self.run_of()
+        run.args.disk = None
+        small = [("disk0", "internal disk"), ("disk5", "smaller than 32 GB"), ("disk6", "read-only")]
+        with mock.patch.object(drv, "drives", side_effect=[([], small), ([], small), ([DRIVE], small), ([DRIVE], small)]), \
+                self.answers(run, "\n\ndisk5\ndisk4\n"):
+            run.screen.choose_drive([])
+        self.assertEqual(run.args.disk, "disk4")
+        text = " ".join(words(run.take()).split())
+        self.assertIn("disk0 (built into this computer); disk5 (too small, it has to be 32 GB or more); disk6 (read-only)",
+                      text)
+        self.assertEqual((text.count("Connect the SD card for the Pi now"), text.count("Still no drive to write to")), (1, 1))
+        self.assertEqual(text.count("That isn't one of the choices."), 1)
+        for reason in run.screen.WHY_NOT:  # the reasons are install_drive's
+            self.assertIn(f'"{reason}"', Path(drv.__file__).read_text())
+
+    def test_the_questions_suggest_nothing_personal(self) -> None:
+        home = self.dir / "home"
+        (home / ".ssh").mkdir(parents=True)
+        (home / ".ssh/id_ed25519.pub").write_text("ssh-ed25519 AAAA firstname@macbook\n")
+        run = self.run_of()
+        run.args.account = run.args.hostname = None
+        with mock.patch.dict(os.environ, {"HOME": str(home), "USER": "firstname", "LOGNAME": "firstname"}), \
+                mock.patch.object(ui.getpass, "getpass", return_value="correct horse"), self.answers(run, "\n\n\ny\n"):
+            run.screen.ask_names()
+        self.assertEqual((run.args.hostname, run.args.account, run.args.auto_login), ("malum", "malum", False))
+        self.assertEqual(run.args.ssh_key, home / ".ssh/id_ed25519.pub")
+        self.assertNotIn("firstname", run.take())
+
+    def test_the_plan_says_when_the_password_is_needed(self) -> None:
+        run = self.run_of()
+        run.show()
+        names = [s.key for s in run.screen.steps]
+        self.assertIn(f"once, before step {names.index('build') + 1},", " ".join(words(run.take()).split()))
+        run = self.run_of(reuse=object())
+        run.show()
+        names = [s.key for s in run.screen.steps]
+        self.assertIn(f"once, before step {names.index('write') + 1},", " ".join(words(run.take()).split()))
+        run = self.run_of(drive=None)
+        run.screen.plan(run.args, run.plan, "compose")
+        self.assertNotIn("password", run.take())
+
+    def test_the_command_to_go_on_is_in_one_piece(self) -> None:
+        """With the answers of the guided run."""
+        for code, message, step in ((events.MEDIA, "it broke", "ipsw"), (events.INTERRUPTED, "interrupted", "ipsw"),
+                                    (events.REFUSED, "cancelled. Nothing was changed", None),
+                                    (events.WRITE, drv.NOT_LET + "Terminal open disk4. Most likely. The system says: x", "write")):
+            for guided in (True, False):
+                run = self.run_of()
+                run.screen.guided = guided
+                if step:
+                    run.to(step)
+                run.take()
+                with mock.patch.dict(os.environ, {"__CFBundleIdentifier": "com.apple.Terminal"}, clear=True):
+                    run.screen.result(code, message)
+                text = run.take()
+                self.assertEqual(text.count(f"\n  {run.screen.command()}\n"), int(guided), (message, guided))
+                self.assertEqual("Run the same command again." in " ".join(words(text).split()), not guided)
+        args = mi.build_parser().parse_args(ui.shlex.split(run.screen.command())[1:])
+        self.assertEqual((args.disk, args.account, args.hostname), ("disk4", "cam", "malum"))
+
+    def test_a_mistyped_password_is_asked_for_again(self) -> None:
+        """Also with the command to go on, which asks for nothing else."""
+        run = self.run_of()
+        run.args.interactive, run.args.password, run.args.password_file = True, None, None
+        typed = ["correct horse", "correct hose", "correct horse", "correct horse"]
+        with mock.patch.object(ui.getpass, "getpass", side_effect=typed) as asked, \
+                mock.patch.object(events, "CURRENT", run.screen):
+            self.assertEqual(mi.read_password(run.args), "correct horse")
+        self.assertEqual(asked.call_count, 4)
+        self.assertIn("Those two were different. Please try again.", run.take())
+
+    def test_on_the_pi_itself_it_says_to_stop_first(self) -> None:
+        model = self.dir / "model"
+        self.assertFalse(ui.on_pi(model))
+        for name, want in ((b"Raspberry Pi 5 Model B Rev 1.0\0", True), (b"Some other board\0", False)):
+            model.write_bytes(name)
+            self.assertEqual(ui.on_pi(model), want)
+        for here in (True, False):
+            run = self.run_of()
+            run.to("verify")
+            with mock.patch.object(ui, "on_pi", return_value=here):
+                run.screen.result(events.OK, "Done.")
+            self.assertEqual("shut it down and unplug it before you change the card" in " ".join(run.take().split()), here)
+
+    def test_a_mistyped_confirmation_says_so(self) -> None:
+        run = self.run_of()
+        run.args.interactive = True
+        for typed, want in (("erase disk4", "That wasn't exactly ERASE disk4, with the capital letters. Nothing was changed."),
+                            ("", "You didn't confirm, so nothing was changed.")):
+            with mock.patch.object(run.screen, "read", return_value=typed), self.assertRaises(events.InstallError) as error:
+                mi.confirm_erase(DRIVE, run.args, run.screen)
+            self.assertEqual(error.exception.code, events.REFUSED)
+            self.assertRegex(words(run.take()), r"may not\n  start from it\.\n\n  \u250f")
+            run.screen.result(error.exception.code, str(error.exception))
+            text = " ".join(re.sub(f"[{BLOCKS}]", "", words(run.take())).split())
+            self.assertIn(want, text)
+            self.assertIn("Cancelled", text)
+
+    def test_a_download_that_broke_off_in_words(self) -> None:
+        url = "https://updates.cdn-apple.com/2026/x.ipsw"
+        for error, want in (
+                (f"the download of {url} stopped, and there was no connection for 15 min (curl exit 6). Run the same "
+                 "command to resume", "There was no connection to updates.cdn-apple.com for 15 minutes"),
+                (f"the download of {url} stopped (curl exit 22, HTTP 403). Run the same command to resume",
+                 "The download from updates.cdn-apple.com stopped (curl exit 22, HTTP 403)")):
+            self.assertEqual(ui.in_words(error), want)
+        run = self.run_of()
+        run.to("ipsw")
+        run.take()
+        run.screen.result(events.MEDIA, f"the download of {url} stopped, and there was no connection for 15 min (curl exit "
+                          "6). Run the same command to resume")
+        text = " ".join(re.sub(f"[{BLOCKS}]", "", words(run.take())).split())
+        for part in ("There was no connection to updates.cdn-apple.com for 15 minutes.", "wasn't touched",
+                     "The download continues where it stopped."):
+            self.assertIn(part, text)
+
+    def test_the_end_says_how_to_delete_the_downloads(self) -> None:
+        for folder in ("ipsw", "images", "work"):
+            (self.dir / "cache" / folder).mkdir(parents=True)
+            (self.dir / "cache" / folder / "x").write_bytes(b"x" * 100000)
+        run = self.run_of()
+        run.to("verify")
+        blocks = (self.dir / "cache/ipsw/x").stat().st_blocks * 512
+        self.assertEqual(run.screen.downloads(), 2 * blocks)
+        run.screen.result(0, "Done")
+        self.assertNotIn("--clean", run.take())  # next to nothing is there
+        run = self.run_of()
+        run.to("verify")
+        run.take()
+        with mock.patch.object(run.screen, "downloads", return_value=43e9):
+            run.screen.result(0, "Done")
+        line = next(x.strip() for x in run.take().splitlines() if "--clean" in x)
+        args = mi.build_parser().parse_args(line.split()[1:])
+        self.assertEqual((args.command, args.clean, args.disk, args.out), ("install", "all", None, None))
+        self.assertEqual(args.cache, run.args.cache)
 
     def test_system_errors_in_words(self) -> None:
         self.assertIn("unplugged", ui.in_words("install_drive: [Errno 6] Device not configured: '/dev/rdisk4'"))
@@ -525,6 +669,21 @@ class TestScreens(Folder):
             run.screen.progress("ipsw", media.IPSW_BYTES // 3, media.IPSW_BYTES, "Downloading the IPSW")
         self.assertLess(run.screen.overall(), before + 0.05)
 
+    def test_no_time_to_go_while_a_download_has_brought_nothing(self) -> None:
+        for key, label, total in (("metal", "MalumV3DMetal.bundle.tar.gz", 19_000_000),
+                                  ("ipsw", "Downloading the IPSW", media.IPSW_BYTES)):
+            run = self.run_of()
+            run.to(key)
+            for second in range(60):
+                run.screen.progress(key, total // 4, total, label)
+                text = "\n".join(run.screen.frame(100))
+                self.assertEqual(("waiting for the download" in text, "to go" in text), (second > 10, second <= 10), second)
+                run.time += 1
+            run.screen.progress(key, total // 2, total, label)
+            text = "\n".join(run.screen.frame(100))
+            self.assertNotIn("waiting", text)
+            self.assertIn("to go", text)
+
     def test_a_mistake_in_the_picture_stops_nothing(self) -> None:
         for broken in ((mascot.Worker, "grid"), (ui.Screen, "frame"), (ui.Screen, "working"), (ui.Screen, "now")):
             run = self.run_of()
@@ -542,7 +701,7 @@ class TestScreens(Folder):
             text = run.take()
             self.assertEqual(text.count("The picture had a problem. The installation goes on without it."), 1, broken)
             self.assertIn("Read it back and compare", text)
-            self.assertIn("Checking the card. Don't remove it yet.", text)
+            self.assertIn("Checking the drive. Don't remove it yet.", text)
             self.assertEqual(text.count("Reading the drive back: "), 0 if broken[1] == "now" else 4, broken)
             self.assertIn("Traceback", log.getvalue())
             run.screen.done("write", "Wrote it", verified=True)
@@ -553,7 +712,7 @@ class TestScreens(Folder):
         run = self.run_of(speak=True)
         run.to("verify")
         text = " ".join(run.take().split())
-        self.assertIn("Written, 2 min. Checking the card next, don't remove it yet. Step", text)
+        self.assertIn("Written, 2 min. Checking the drive next, don't remove it yet. Step", text)
         self.assertEqual(text.count("don't remove it yet"), 1)
         run.screen.done("write", "Wrote it", verified=True)
         text += run.take()
@@ -697,6 +856,19 @@ tell("eject", "info", "sdb is written and synced.")
 """
 
 
+DIRECT_WRITER = WRITER.split("image, result", 1)[0] + """
+spec, result = json.load(open(a[a.index("--result") - 1])), a[a.index("--result") + 1]
+tell("macos", "start", "Getting macOS from Apple and writing it")
+for i in range(6):
+    tell("macos", "progress", "Downloading OS", done=i * 20000000, total=100000000)
+    time.sleep(0.4)
+tell("macos", "done", "macOS is written")
+tell("volumes", "start", "Making the volumes")
+tell("volumes", "done", "The volumes are written and read back")
+json.dump(dict(spec["receipt"], layout=dict(root_partuuid="X")), open(result, "w"))
+"""
+
+
 class TestTerminal(cli.Contract):
     def setUp(self) -> None:
         super().setUp()
@@ -704,6 +876,7 @@ class TestTerminal(cli.Contract):
         for p in (mock.patch.object(mi, "sudo_prefix", lambda args: [sys.executable, str(self.dir / "writer.py")]),
                   mock.patch.object(ui.Screen, "before_sudo", lambda self, why: None),
                   mock.patch.object(ui, "voiceover", lambda: False),
+                  mock.patch.object(ui, "desktop", lambda: False),
                   mock.patch.object(ui, "reduced_motion", lambda: False)):
             p.start()
             self.addCleanup(p.stop)
@@ -783,17 +956,53 @@ class TestTerminal(cli.Contract):
         self.assertIn("ZeroDivisionError", self.log())
         self.cursor_is_back(text)
 
+    def guided(self, answers: list, interrupt: str | None = None) -> tuple:
+        """./malum-install alone on Linux; the downloads, the kernel and linux_build.py are made up."""
+        (self.dir / "writer.py").write_text(DIRECT_WRITER)
+
+        def kernel(args, rep, p, ipsw, out) -> None:
+            p.kernel = {"sha256": "k" * 64, "boot_args": args.boot_args}
+
+        with contextlib.ExitStack() as stack:
+            for p in (mock.patch.dict(os.environ, {"HOME": str(self.dir)}),
+                      mock.patch.object(mi, "DEFAULT_CACHE", self.cache),
+                      mock.patch.object(media, "reachable", lambda url: None),
+                      mock.patch.object(media, "fetch_plugin", lambda folder: self.dir),
+                      mock.patch.object(mi, "make_kernel", kernel),
+                      mock.patch.object(mi, "stage", lambda args, rep, p, work: {"format": 1}),
+                      mock.patch.object(install_linux, "missing_tools", lambda drive=True: []),
+                      mock.patch.object(install_linux.platform, "system", lambda: "Linux"),
+                      mock.patch.object(install_linux, "fetch_parts", lambda args, rep: self.dir / "parts"),
+                      mock.patch.object(install_linux, "SPACE_CACHE", 1)):
+                stack.enter_context(p)
+            return in_terminal(lambda: mi.main([]), answers, interrupt=interrupt)
+
+    ANSWERS = [("Press Return", "\n"), ("Drive number", "9\n"), ("Drive number", "1\n"),
+               ("Name of the computer", "\n"), ("Account name", "cam\n"), ("see it)", "correct horse\n"),
+               ("same again", "correct horse\n"), ("Sign in by itself", "n\n"),
+               ("Type ERASE sdb", "ERASE sdb\n"), ("Continue? [y/N]", "y\n")]
+
     def test_guided(self) -> None:
-        with mock.patch.object(mi, "DEFAULT_CACHE", self.cache), \
-                mock.patch.object(media, "reachable", lambda url: None):
-            code, text, left = in_terminal(lambda: mi.main([]), [
-                ("Path of the image", str(self.base) + "\n"), ("Press Return", "\n"), ("Drive number", "9\n"),
-                ("Drive number", "1\n"),
-                ("Type ERASE sdb", "ERASE sdb\n"), ("Continue? [y/N]", "y\n")])
+        code, text, left = self.guided(self.ANSWERS)
         self.assertEqual((code, left), (0, []), text)
-        for part in ("Welcome to Malum", "This computer is supported", "The plan", "Your drive is ready"):
-            self.assertIn(part, text)
-        self.assertIn("--boot-from-base", self.log().split("without questions:")[1].splitlines()[0])
+        plain = ui.SGR.sub("", text)
+        tools = "Apple's command line tools" if sys.platform == "darwin" else "The tools it needs"
+        for part in ("Welcome to Malum", "This computer is supported", f"{tools} are installed", "The plan",
+                     "Put macOS 27.2.1 on the drive", "Make the volumes", "Your drive is ready"):
+            self.assertIn(part, plain)
+        said = " ".join(plain.split())
+        self.assertRegex(said, r"asks for your password on it once, before step \d+, and waits")
+        self.assertNotRegex(said, "[Tt]his Mac|the Mac|Mac password|System Settings")
+        self.assertNotIn("correct horse", text + self.log())
+        self.assertIn("--disk sdb --hostname malum --account cam", self.log().split("without questions:")[1])
+
+    def test_guided_and_stopped(self) -> None:
+        code, text, _ = self.guided(self.ANSWERS, interrupt=" MB of 100 MB")
+        self.assertEqual(code, events.INTERRUPTED, text)
+        said = " ".join(ui.SGR.sub("", text).split())
+        self.assertIn("is erased and not finished", said)
+        self.assertIn("--disk sdb", said[said.index("not finished"):])
+        self.cursor_is_back(text)
 
     def test_the_welcome_draws_itself(self) -> None:
         def welcome() -> int:
@@ -851,7 +1060,7 @@ class TestSameImage(cli.Contract):
                     mock.patch.object(mi.time, "gmtime", lambda *a: time.struct_time((2026, 12, 24, 0, 0, 0, 3, 358, 0))), \
                     mock.patch.object(compose.fat32.time, "time", lambda: 1.8e9), \
                     mock.patch.object(ui.Screen, "before_sudo", lambda self, why: None), \
-                    mock.patch.object(ui, "voiceover", lambda: False):
+                    mock.patch.object(ui, "voiceover", lambda: False), mock.patch.object(ui, "desktop", lambda: False):
                 return mi.main(argv)
         return in_terminal(run, answers)
 
@@ -877,7 +1086,7 @@ class TestSameImage(cli.Contract):
         password.write_text("correct horse\n")
         record = self.dir / "record.json"
 
-        def logged(cmd, log, rep, step, verbose, tag="") -> int:
+        def logged(cmd, log, rep, step, verbose, tag="", stopped=None) -> int:
             work = self.cache / "work"
             image = Path(cmd[cmd.index("--out") + 1])
             boot = {p.name: hashlib.sha256(p.read_bytes()).hexdigest() for p in sorted((work / "boot").iterdir())}
@@ -924,11 +1133,70 @@ class TestSameImage(cli.Contract):
         self.assertEqual(got["plain"], got["screens"])
 
 
+class TestCalls(Folder):
+    """The bell and the notification: waiting for the password, an error, the end."""
+
+    class Tty(io.StringIO):
+        def isatty(self) -> bool:
+            return True
+
+    def calls(self, run: Run, action, desktop: bool = True, popen=None) -> tuple:
+        """(bells, texts of the notifications)"""
+        run.screen.stream = run.out = self.Tty()
+        with mock.patch.object(ui, "desktop", return_value=desktop), \
+                mock.patch.object(ui.subprocess, "Popen", side_effect=popen) as started:
+            action()
+        for call in started.call_args_list:
+            self.assertEqual(call.args[0][:2], ["/usr/bin/osascript", "-e"])
+        return run.out.getvalue().count("\a"), [re.fullmatch(r'display notification "([\w .]+)" with title "Malum"',
+                                                             c.args[0][2]).group(1) for c in started.call_args_list]
+
+    def test_when(self) -> None:
+        def ended(code: int, step: str | None = "write", **kw) -> tuple:
+            run = self.run_of(**kw)
+            if step:
+                run.to(step)
+            return self.calls(run, lambda: run.screen.result(code, "x"))
+        self.assertEqual(ended(events.OK), (1, ["Your drive is ready."]))
+        self.assertEqual(ended(events.OK, "hash", drive=None), (1, ["Your image is ready."]))
+        self.assertEqual(ended(events.WRITE), (1, ["The installer stopped with an error."]))
+        self.assertEqual(ended(events.INTERRUPTED), (0, []))  # the person pressed Ctrl-C
+        self.assertEqual(ended(events.PREFLIGHT, None), (0, []))  # still at the questions
+
+    def test_waiting_for_the_password(self) -> None:
+        for needed in (True, False):
+            run = self.run_of()
+            with mock.patch.object(ui.subprocess, "run", side_effect=lambda argv, **_: SimpleNamespace(
+                    returncode=int(needed and argv[1] == "-n"))):
+                got = self.calls(run, lambda: run.screen.before_sudo("Why"))
+                run.screen.stop.set()
+            self.assertEqual(got, (1, ["The installer is waiting for your password."]) if needed else (0, []))
+
+    def test_only_the_bell_or_nothing(self) -> None:
+        run = self.run_of()
+        self.assertEqual(self.calls(run, lambda: run.screen.call("Hello."), desktop=False), (1, []))
+        self.assertEqual(self.calls(run, lambda: run.screen.call("Hello."), popen=OSError("no osascript"))[0], 1)
+        run = self.run_of()  # not a terminal
+        with mock.patch.object(ui.subprocess, "Popen", side_effect=AssertionError("called")):
+            run.screen.call("Hello.")
+        self.assertEqual(run.take(), "")
+
+    def test_desktop(self) -> None:
+        for platform, env, answer, want in (("darwin", {}, b"Aqua\n", True), ("darwin", {}, b"Background\n", False),
+                                            ("darwin", {"SSH_CONNECTION": "x"}, b"Aqua\n", False),
+                                            ("linux", {}, b"Aqua\n", False)):
+            with mock.patch.object(ui.sys, "platform", platform), \
+                    mock.patch.object(ui.subprocess, "run", return_value=SimpleNamespace(stdout=answer)):
+                self.assertEqual(ui.desktop(env), want)
+        with mock.patch.object(ui.sys, "platform", "darwin"), mock.patch.object(ui.subprocess, "run", side_effect=OSError):
+            self.assertFalse(ui.desktop({}))
+
+
 class TestSudo(Folder):
     def test_asks_only_when_needed(self) -> None:
         log = self.dir / "calls"
         sudo = self.dir / "sudo"
-        ask = "-v -p   Password for this computer: "
+        ask = "-v -p " + ui.SUDO_PROMPT
         for works, want in ((0, ["-n true"]), (1, ["-n true", ask]), (2, ["-n true", ask, ask])):  # 2: too late once
             log.write_text("")
             sudo.write_text(textwrap.dedent(f"""\

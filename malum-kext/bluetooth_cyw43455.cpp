@@ -781,6 +781,7 @@ void bt_io_worker(void *arg) {
             interrupts = port.interrupts;
         }
         const bool received = move_rx_locked(s);
+        if (received && s->acquired && !s->is_bluetool) mbox::notify_hid_input();
         const bool sent = move_tx_locked(s);
         {
             UartGuard hold(s);
@@ -927,6 +928,19 @@ void uart_closing_locked(SerialPort &port) {
     stop_uart_locked(s, true);
 }
 
+/* Ported from Pectin (github.com/Cosmo/pectin, 93394501) by Cosmo; MIT license.
+ * Drop queued TX packets on flush, but finish any packet the chip has already seen the start of
+ * so it does not interpret the next command as the missing tail. */
+uint32_t uart_flush_tx_locked(SerialPort &port) {
+    H4Commands wire = static_cast<BtUartService *>(&port)->sent;
+    uint32_t n = 0u;
+    while (n < port.tx_count && !wire.idle()) {
+        (void)wire.completes(port.tx_buf[(port.tx_head + n) % kTxRingSize]);
+        ++n;
+    }
+    return n;
+}
+
 void uart_flush_rx_locked(SerialPort &port) {
     auto *s = static_cast<BtUartService *>(&port);
     s->receiver = {};
@@ -950,7 +964,7 @@ constexpr SerialBackend kUartBackend{
     .closing = uart_closing_locked,
     .pause = [](SerialPort &port) { stop_uart_locked(static_cast<BtUartService *>(&port), false); },
     .wake = [](SerialPort &port) { wake_worker(static_cast<BtUartService *>(&port)); },
-    .flush_tx = [](SerialPort &port) { static_cast<BtUartService *>(&port)->sent = {}; },
+    .flush_tx = uart_flush_tx_locked,
     .flush_rx = uart_flush_rx_locked,
     .read = uart_read_locked,
 };

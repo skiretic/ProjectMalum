@@ -85,6 +85,7 @@ MALUM_COMMAND_ERRORS("command buffer")
 }
 - (void)dealloc {
     mfrp_finish(&_renderTicket);
+    rv_cb_wait_tfu(self);
     rv_cb_seeds_done(self);
     rv_cb_used_done(self);
     rv_cb_unuse(self);
@@ -425,7 +426,9 @@ static void rv_cb_await_over(MalumV3DCommandBuffer *cb, int completed) { /* its 
 - (void)addScheduledHandler:(void (^)(id))block {
     MALUM_TRACE("cb addSched blk=%p st=%lu", block, (unsigned long)_status);
     if (!block) return;
-    if (_status >= 3) {
+    while (__atomic_load_n(&_status, __ATOMIC_ACQUIRE) < 3 && rv_overlap_job_runs(&_rvOverlap))
+        usleep(100u);
+    if (__atomic_load_n(&_status, __ATOMIC_ACQUIRE) >= 3) {
         malum_invoke_block1((id)block, self);
         return;
     }
@@ -434,9 +437,9 @@ static void rv_cb_await_over(MalumV3DCommandBuffer *cb, int completed) { /* its 
 - (void)addCompletedHandler:(void (^)(id))block {
     MALUM_TRACE("cb addDone blk=%p st=%lu", block, (unsigned long)_status);
     if (!block) return;
-    while (rv_overlap_job_runs(&_rvOverlap))
-        usleep(100u); /* committed, its GPU job still runs */
-    if (_status >= 4) {
+    while (rv_overlap_before_completed(&_rvOverlap, t_rvOverlapHandlers == self))
+        usleep(100u); /* committed, its GPU job or scheduled handlers still run */
+    if (__atomic_load_n(&_status, __ATOMIC_ACQUIRE) >= 4) {
         malum_invoke_block1((id)block, self);
         return;
     }
@@ -678,6 +681,7 @@ struct rv_direct {
     MalumV3DTexture *texture;
     MalumDisplay *display;
     int buffer, lost;
+    uint32_t white;
 };
 static struct rv_direct rv_direct_target(MalumV3DMTLDevice *dev, uint32_t sid, uint32_t w, uint32_t h) {
     static MalumV3DTexture *textures[2][MALUM_DISPLAY_BUFFERS];
@@ -687,7 +691,7 @@ static struct rv_direct rv_direct_target(MalumV3DMTLDevice *dev, uint32_t sid, u
     static uint64_t acquireOp = 3;
     /* a kernel that does not know operation 4: only its single display can be drawn to directly */
     static BOOL oneDisplay;
-    struct rv_direct none = {0};
+    struct rv_direct none = {.white = gDisplay.mode.white};
     uint64_t out[4] = {0};
     if (rv_off_word("directdisplay")) return none;
     if (!oneDisplay && rv_direct_call(4, sid, 0, 0, 0, out) != KERN_SUCCESS) {
@@ -699,6 +703,7 @@ static struct rv_direct rv_direct_target(MalumV3DMTLDevice *dev, uint32_t sid, u
     MalumDisplay *display = which ? &gSecondDisplay : &gDisplay;
     malum_follow(display, w != display->mode.width || h != display->mode.height);
     const MalumDisplayMode mode = display->mode;
+    none.white = mode.white;
     const double now = rv_host_seconds();
     if (!known || now < retry[which] || w != mode.width || h != mode.height || (mode.pitch & 3u) ||
         mode.pitch < w * 4u || !display->cpu[0])
@@ -718,7 +723,8 @@ static struct rv_direct rv_direct_target(MalumV3DMTLDevice *dev, uint32_t sid, u
         return none;
     }
     none.lost = (out[0] & 0x100u) != 0; /* a job failed: no telling what the buffers hold */
-    out[0] &= ~(uint64_t)0x100u;
+    const uint32_t white = display->mode.white = none.white = (uint32_t)(out[0] >> 16);
+    out[0] &= 0xffu;
     if (out[0] >= MALUM_DISPLAY_BUFFERS) {
         rv_direct_call(2, sid, out[0], 0, which, NULL);
         retry[which] = now + 1.0;
@@ -736,13 +742,16 @@ static struct rv_direct rv_direct_target(MalumV3DMTLDevice *dev, uint32_t sid, u
         retry[which] = now + 1.0;
         return none;
     }
-    if (t->_boHandle && t->_boHandle != (uint32_t)out[3]) mfws_onepass_forget(t->_boHandle);
+    const NSUInteger format = white ? 94u : 80u;
+    if (t->_boHandle && (t->_boHandle != (uint32_t)out[3] || t->_pixelFormat != format))
+        mfws_onepass_forget(t->_boHandle);
     t->_device = dev;
     t->_conn = gDev.conn;
     t->_width = w;
     t->_height = h;
     t->_pitch = mode.pitch;
-    t->_pixelFormat = 80u;
+    t->_pixelFormat = format;
+    t->_hdrWhite = (float)white;
     t->_bytesLen = (NSUInteger)bytes;
     t->_boHandle = (uint32_t)out[3];
     t->_gpuVa = (uint32_t)out[1];
@@ -751,7 +760,7 @@ static struct rv_direct rv_direct_target(MalumV3DMTLDevice *dev, uint32_t sid, u
     t->_parentBuf = nil;
     t->_cpuDirty = 0;
     t->_gpuNeedsCpuSync = 0;
-    return (struct rv_direct){t, display, i, none.lost};
+    return (struct rv_direct){t, display, i, none.lost, white};
 }
 
 /* overlap: the commit that draws a finished desktop picture does not wait for the GPU. The kernel flips to
@@ -800,6 +809,144 @@ static MalumDispatchQueue rv_overlap_queue(void) {
     return q;
 }
 
+/* Stage-2 double-buffered async -commit overlap for non-WindowServer applications:
+ * Allows -commit to return immediately while V3D executes frame N, overlapping CPU frame N+1
+ * draw encoding with GPU frame N execution. Backpressure caps in-flight committed frames at 2.
+ * Set MALUM_SYNC_COMMIT=1 (or "overlap" in malum_off) to force synchronous -commit. */
+#define RV_APP_OVERLAP_MAX 2
+static rv_lock_t gAppOverlapInitLock;
+static MalumDispatchQueue gAppOverlapQueue;
+static void *gAppOverlapSem;
+static int gAppOverlapInFlight;
+static _Thread_local int t_rvAppOverlapThread;
+
+struct rv_app_overlap {
+    MalumV3DCommandBuffer *cb;
+    struct rv_handlers scheduled;
+    struct rv_handlers completed;
+    struct rv_handlers lateCompleted;
+    int tookSlot;
+};
+
+static int rv_app_sync_commit(void) {
+    static int sSync = -1;
+    int v = __atomic_load_n(&sSync, __ATOMIC_RELAXED);
+    if (v < 0) {
+        const char *e = getenv("MALUM_SYNC_COMMIT");
+        v = (e && e[0] && e[0] != '0') ? 1 : 0;
+        __atomic_store_n(&sSync, v, __ATOMIC_RELAXED);
+    }
+    return v || rv_off_word("overlap");
+}
+
+static MalumDispatchQueue rv_app_overlap_init(void **outSem) {
+    os_unfair_lock_lock(&gAppOverlapInitLock);
+    if (!gAppOverlapQueue)
+        gAppOverlapQueue = dispatch_queue_create("com.malum.MalumV3DMetal.app_overlap", NULL);
+    if (!gAppOverlapSem) gAppOverlapSem = dispatch_semaphore_create((intptr_t)RV_APP_OVERLAP_MAX);
+    MalumDispatchQueue q = gAppOverlapQueue;
+    if (outSem) *outSem = gAppOverlapSem;
+    os_unfair_lock_unlock(&gAppOverlapInitLock);
+    return q;
+}
+
+static void rv_app_overlap_drain(void) {
+    if (t_rvAppOverlapThread) return;
+    while (__atomic_load_n(&gAppOverlapInFlight, __ATOMIC_ACQUIRE) > 0)
+        usleep(100u);
+}
+
+static void rv_app_overlap_render_barrier(void *ctx) {
+    struct rv_app_overlap *o = ctx;
+    rv_render_barrier(o->cb);
+}
+
+static void rv_app_overlap_send_signals(void *ctx) {
+    struct rv_app_overlap *o = ctx;
+    rv_cb_send_signals(o->cb);
+}
+
+static void rv_app_overlap_mark_scheduled(void *ctx) {
+    struct rv_app_overlap *o = ctx;
+    __atomic_store_n(&o->cb->_status, (NSUInteger)3, __ATOMIC_RELEASE);
+}
+
+static void rv_app_overlap_present(void *ctx) {
+    struct rv_app_overlap *o = ctx;
+    if (rv_cb_present(o->cb) && MALUM_GRAPHICS_DIAGNOSTICS) mfcs_perf_take(NULL);
+}
+
+static void rv_app_overlap_scheduled(void *ctx) {
+    struct rv_app_overlap *o = ctx;
+    const void *prev = t_rvOverlapHandlers;
+    t_rvOverlapHandlers = o->cb;
+    rv_handlers_run(o->scheduled, o->cb, malum_invoke_block1);
+    rv_cb_await_over(o->cb, 0);
+    t_rvOverlapHandlers = prev;
+}
+
+static void rv_app_overlap_unuse(void *ctx) {
+    struct rv_app_overlap *o = ctx;
+    rv_cb_unuse(o->cb);
+}
+
+static void rv_app_overlap_take_late_completed(void *ctx) {
+    struct rv_app_overlap *o = ctx;
+    o->lateCompleted = rv_handlers_take(&o->cb->_completed);
+}
+
+static void rv_app_overlap_mark_completed(void *ctx) {
+    struct rv_app_overlap *o = ctx;
+    __atomic_store_n(&o->cb->_status, (NSUInteger)(o->cb->_rvErr[0] ? 5 : 4), __ATOMIC_RELEASE);
+}
+
+static void rv_app_overlap_release_slot(void *ctx) {
+    struct rv_app_overlap *o = ctx;
+    /* Release backpressure slot after GPU completion, drawable present, scheduled handlers,
+     * and rv_cb_unuse, before completed handlers run, so a handler committing cannot deadlock. */
+    __atomic_sub_fetch(&gAppOverlapInFlight, 1, __ATOMIC_RELEASE);
+    if (o->tookSlot && gAppOverlapSem) dispatch_semaphore_signal(gAppOverlapSem);
+}
+
+static void rv_app_overlap_handlers(void *ctx) {
+    struct rv_app_overlap *o = ctx;
+    const void *prev = t_rvOverlapHandlers;
+    t_rvOverlapHandlers = o->cb;
+    rv_handlers_run(o->completed, o->cb, malum_invoke_block1);
+    rv_handlers_run(o->lateCompleted, o->cb, malum_invoke_block1);
+    t_rvOverlapHandlers = prev;
+}
+
+static void rv_app_overlap_await_completed(void *ctx) {
+    struct rv_app_overlap *o = ctx;
+    rv_cb_await_over(o->cb, 1);
+}
+
+static void rv_app_overlap_finish(void *ctx) {
+    struct rv_app_overlap *o = ctx;
+    MalumV3DCommandBuffer *cb = o->cb;
+    static const struct rv_overlap_app_ops kOps = {
+        .render_barrier = rv_app_overlap_render_barrier,
+        .send_signals = rv_app_overlap_send_signals,
+        .mark_scheduled = rv_app_overlap_mark_scheduled,
+        .present = rv_app_overlap_present,
+        .run_scheduled = rv_app_overlap_scheduled,
+        .unuse = rv_app_overlap_unuse,
+        .take_late_completed = rv_app_overlap_take_late_completed,
+        .mark_completed = rv_app_overlap_mark_completed,
+        .release_slot = rv_app_overlap_release_slot,
+        .run_completed = rv_app_overlap_handlers,
+        .await_completed = rv_app_overlap_await_completed,
+    };
+    t_rvAppOverlapThread = 1;
+    @autoreleasepool {
+        rv_overlap_run_app_finish(&cb->_rvOverlap, &kOps, o);
+        [cb release];
+    }
+    t_rvAppOverlapThread = 0;
+    free(o);
+}
+
 static void malum_stage_dual_scanout(MalumV3DMTLDevice *device, MalumV3DTexture *source, BOOL mayOverlap,
                                      uint64_t *job) {
     if (!source || !source->_iosurface || source->_pixelFormat != 115u || source->_width > 4096u ||
@@ -826,7 +973,7 @@ static void malum_stage_dual_scanout(MalumV3DMTLDevice *device, MalumV3DTexture 
     uint32_t held = 0; /* the take the stage holds */
     struct Conversion {
         MalumDisplayMode mode;
-        uint32_t sid, handle, va, take;
+        uint32_t sid, handle, va, take, white;
     };
     static struct Conversion
         history[2][MALUM_DISPLAY_BUFFERS]; /* the last conversion into each display's scanout buffers */
@@ -841,11 +988,13 @@ static void malum_stage_dual_scanout(MalumV3DMTLDevice *device, MalumV3DTexture 
     const uint64_t acquireTime = rv_uptime_ns() - acquireStart;
     if (lost || !direct) memset(history, 0, sizeof(history));
     if (direct) {
-        next = (struct Conversion){target.display->mode, sid, direct->_boHandle, direct->_gpuVa};
+        next = (struct Conversion){target.display->mode, sid, direct->_boHandle,
+                                   direct->_gpuVa,       0u,  target.white};
         const struct Conversion prev = history[which][directIndex];
         for (int b = 0; b < MALUM_DISPLAY_BUFFERS; ++b)
             if (b != directIndex && history[which][b].sid == sid) otherSlot = 1;
-        remapped = prev.handle != next.handle || prev.va != next.va || !malum_same_mode(prev.mode, next.mode);
+        remapped = prev.handle != next.handle || prev.va != next.va || prev.white != target.white ||
+                   !malum_same_mode(prev.mode, next.mode);
         fresh = prev.sid != sid || remapped;
         held = fresh ? 0 : prev.take;
         // Consume the selected buffer: only a successful handoff can establish the
@@ -873,10 +1022,14 @@ static void malum_stage_dual_scanout(MalumV3DMTLDevice *device, MalumV3DTexture 
             if (stages[i].lastUse < slot->lastUse) slot = &stages[i];
         }
         if (slot->sid != sid || !slot->texture || slot->texture->_width != width ||
-            slot->texture->_height != height) {
+            slot->texture->_height != height || slot->texture->_hdrWhite != (float)target.white) {
             if (slot->texture) mfws_onepass_forget(slot->texture->_boHandle);
             [slot->texture release];
             slot->texture = malum_create_present_stage(device, width, height);
+            if (slot->texture && target.white) {
+                slot->texture->_pixelFormat = 94u;
+                slot->texture->_hdrWhite = (float)target.white;
+            }
             slot->sid = sid;
             slot->take = 0;
             fresh = 1;
@@ -895,7 +1048,7 @@ static void malum_stage_dual_scanout(MalumV3DMTLDevice *device, MalumV3DTexture 
         if (!direct) slot->take = 0; /* until this conversion is in */
         int converted;
         /* onepass: in the job that is still open, or (0) as its own job */
-        const bool fused = !fresh && rv_gpu_onepass(source, stage, rects, nrects);
+        const bool fused = !fresh && !target.white && rv_gpu_onepass(source, stage, rects, nrects);
         mfcs_perf_scanout(acquireTime, direct ? directIndex : -1, fresh, nrects < 0, fused, lastSource == sid,
                           otherSlot, lost, remapped);
         {
@@ -932,7 +1085,7 @@ static void malum_stage_dual_scanout(MalumV3DMTLDevice *device, MalumV3DTexture 
                                      ? mfws_submit_nowait()
                                      : 0;
             if (!seq) mfws_flush();
-            rv_gpu_onepass_pair(source, stage);
+            if (!target.white) rv_gpu_onepass_pair(source, stage);
             if (!direct) slot->take = take;
             if (direct) {
                 const kern_return_t rc = rv_direct_call(1, sid, (uint64_t)directIndex, seq, which, NULL);
@@ -1159,7 +1312,15 @@ static int malum_present_timing_fd(void) {
      * job, so the passes folded into that job are finished after it is queued. */
     const BOOL queue = rv_ws_commit_queue() && gDev.displayDirectedSwaps && _presentTex && !_cpuWrotePresent;
     const BOOL folded = queue || (gIsWindowServer && __atomic_load_n(&_renderTicket.held, __ATOMIC_ACQUIRE));
-    if (queue) {
+    const BOOL appAsync = !gIsWindowServer && !t_rvAppOverlapThread && !rv_app_sync_commit() &&
+                          !rv_cb_defers(self) && !_cpuWrotePresent && !gDisplay.cpu[0] &&
+                          (__atomic_load_n(&_renderTicket.outstanding, __ATOMIC_ACQUIRE) != 0 ||
+                           __atomic_load_n(&_renderTicket.kept, __ATOMIC_ACQUIRE) != 0);
+    if (appAsync) {
+        /* Stage-2 async -commit: kick off any passmerge-kept passes now without stalling;
+         * rv_app_overlap_finish will retire the ticket, present drawables, and run handlers. */
+        mfrp_flush_kept(&_renderTicket);
+    } else if (queue) {
         /* rv_render_barrier: below, or once the display's job has run (rv_overlap_finish) */
     } else if (folded) {
         mfrp_draw_barrier();
@@ -1349,6 +1510,32 @@ static int malum_present_timing_fd(void) {
         char tmp[128];
         snprintf(tmp, sizeof(tmp), "commit #%d start sched=%d done=%d", logIdx, scheduled.n, completed.n);
         malum_public_log(tmp);
+    }
+    if (appAsync) {
+        void *sem = NULL;
+        MalumDispatchQueue aq = rv_app_overlap_init(&sem);
+        struct rv_app_overlap *ao = aq ? calloc(1, sizeof(*ao)) : NULL;
+        if (ao) {
+            int took = 0;
+            if (!t_rvAppOverlapThread && sem) {
+                dispatch_semaphore_wait(sem, ~(uint64_t)0);
+                took = 1;
+            }
+            __atomic_add_fetch(&gAppOverlapInFlight, 1, __ATOMIC_RELEASE);
+            ao->cb = [self retain];
+            ao->scheduled = scheduled;
+            ao->completed = completed;
+            ao->tookSlot = took;
+            rv_overlap_begin(&_rvOverlap);
+            dispatch_async_f(aq, ao, rv_app_overlap_finish);
+            [self release];
+            return;
+        }
+        rv_render_barrier(self);
+        rv_app_overlap_drain();
+    } else if (!gIsWindowServer) {
+        /* Keep strict FIFO ordering for presents, events, and handlers behind earlier async commits. */
+        rv_app_overlap_drain();
     }
     static NSUInteger gLastPresentNz = (NSUInteger)-1;
     static int gPresentLogs = 0;
@@ -1657,6 +1844,10 @@ static int malum_present_timing_fd(void) {
     if (_rvScheduledGroup) {
         dispatch_group_wait(_rvScheduledGroup, ~(uint64_t)0);
         return;
+    }
+    while (rv_overlap_waits_scheduled(&_rvOverlap, t_rvOverlapHandlers == self)) {
+        if (gIsWindowServer && __atomic_load_n(&_status, __ATOMIC_ACQUIRE) >= 3) break;
+        usleep(100u);
     }
     while (_rvDefer && __atomic_load_n(&_status, __ATOMIC_ACQUIRE) == 2)
         usleep(100u);

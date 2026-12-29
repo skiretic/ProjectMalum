@@ -1,6 +1,7 @@
 /* Ported from Pectin (github.com/Cosmo/pectin, 60541f9) by Cosmo; used with permission. */
 #include "wifi_native_wpa2.hpp"
 #include "wifi_native_sae.hpp"
+#include "vma2_kpi.hpp"
 
 namespace malum::wifi_native::native {
 namespace {
@@ -186,6 +187,66 @@ void Wpa2Supplicant::hmac_sha1(const uint8_t *key, size_t key_len, const uint8_t
     erase_secret(&outer, sizeof(outer));
 }
 
+void JoinSecret::set(const uint8_t *data, unsigned size, bool is_text) noexcept {
+    count = size <= sizeof(bytes) ? size : 0;
+    text = is_text;
+    copy_b(bytes, data, count);
+}
+
+bool JoinSecret::make_wpa2_key(ByteView ssid) noexcept {
+    if (text && count == 64) { // The key itself, written as hex digits.
+        uint8_t written[32];
+        for (unsigned i = 0; i < 64; ++i) {
+            const uint8_t c = bytes[i], letter = c | 0x20;
+            const bool digit = c >= '0' && c <= '9';
+            if (!digit && (letter < 'a' || letter > 'f')) return false;
+            const auto value = static_cast<uint8_t>(digit ? c - '0' : letter - 'a' + 10);
+            written[i / 2] = static_cast<uint8_t>(i & 1 ? written[i / 2] | value : value << 4);
+        }
+        erase_secret(bytes, sizeof(bytes));
+        set(written, 32, false);
+        erase_secret(written, sizeof(written));
+        return true;
+    }
+    if (!text || count < 8 || count > 63 || !ssid.count || ssid.count > 32) return false;
+    // The password is the HMAC key of every round, so its two blocks are hashed only once.
+    Sha1State start[2]{}, inner, outer;
+    uint8_t pad[64], value[20], key[40];
+    for (unsigned side = 0; side < 2; ++side) {
+        for (unsigned i = 0; i < sizeof(pad); ++i)
+            pad[i] = static_cast<uint8_t>((i < count ? bytes[i] : 0) ^ (side ? 0x5cu : 0x36u));
+        start[side].update(pad, sizeof(pad));
+    }
+    zero_b(key, sizeof(key));
+    for (uint8_t block = 0; block < 2; ++block) {
+        for (unsigned round = 0; round < 4096; ++round) {
+            mem_copy(&inner, &start[0], sizeof(inner));
+            mem_copy(&outer, &start[1], sizeof(outer));
+            if (round) {
+                inner.update(value, sizeof(value));
+            } else {
+                const uint8_t number[4]{0, 0, 0, static_cast<uint8_t>(block + 1)};
+                inner.update(ssid.bytes, ssid.count);
+                inner.update(number, sizeof(number));
+            }
+            inner.finish(value);
+            outer.update(value, sizeof(value));
+            outer.finish(value);
+            for (unsigned i = 0; i < sizeof(value); ++i)
+                key[block * sizeof(value) + i] ^= value[i];
+        }
+    }
+    erase_secret(bytes, sizeof(bytes));
+    set(key, 32, false);
+    erase_secret(start, sizeof(start));
+    erase_secret(&inner, sizeof(inner));
+    erase_secret(&outer, sizeof(outer));
+    erase_secret(pad, sizeof(pad));
+    erase_secret(value, sizeof(value));
+    erase_secret(key, sizeof(key));
+    return true;
+}
+
 void Wpa2Supplicant::derive_ptk(const uint8_t pmk[32], const uint8_t aa[6], const uint8_t spa[6],
                                 const uint8_t anonce[32], const uint8_t snonce[32],
                                 uint8_t ptk[48]) noexcept {
@@ -356,6 +417,7 @@ void Wpa2Supplicant::reset() noexcept {
     erase_secret(&pending_, sizeof(pending_));
     zero_b(aa_, sizeof(aa_));
     zero_b(spa_, sizeof(spa_));
+    zero_b(message1_replay_, sizeof(message1_replay_));
     zero_b(last_replay_, sizeof(last_replay_));
     zero_b(assoc_rsn_, sizeof(assoc_rsn_));
     assoc_rsn_len_ = 0;
@@ -363,7 +425,8 @@ void Wpa2Supplicant::reset() noexcept {
 
 bool Wpa2Supplicant::arm_sae(const uint8_t pmk[32], const StationBss &peer, const uint8_t spa[6],
                              ByteView assoc_ies, uint64_t entropy_seed) noexcept {
-    if (!arm(pmk, peer.bssid, spa, assoc_ies, entropy_seed)) return false;
+    reset();
+    if (!assoc_ies.count || !arm(pmk, peer.bssid, spa, assoc_ies, entropy_seed)) return false;
     sae_ = true;
     peer_rsn_len_ = peer.rsn_bytes;
     peer_rsnxe_len_ = peer.rsnxe_bytes;
@@ -375,7 +438,7 @@ bool Wpa2Supplicant::arm_sae(const uint8_t pmk[32], const StationBss &peer, cons
 bool Wpa2Supplicant::arm(const uint8_t pmk[32], const uint8_t aa[6], const uint8_t spa[6], ByteView assoc_rsn,
                          uint64_t entropy_seed) noexcept {
     reset();
-    if (!pmk || !aa || !spa || !assoc_rsn.bytes || !assoc_rsn.count || assoc_rsn.count > sizeof(assoc_rsn_))
+    if (!pmk || !aa || !spa || (!assoc_rsn.bytes && assoc_rsn.count) || assoc_rsn.count > sizeof(assoc_rsn_))
         return false;
     copy_b(pmk_, pmk, 32);
     copy_b(aa_, aa, 6);
@@ -401,6 +464,21 @@ bool Wpa2Supplicant::arm(const uint8_t pmk[32], const uint8_t aa[6], const uint8
     erase_secret(h2, sizeof(h2));
     armed_ = true;
     return true;
+}
+
+void Wpa2Supplicant::answer_message1(Result &out) const noexcept {
+    out.reply_len = build_reply(pending_.kck, out.reply, message1_version_, 0x0108u, message1_replay_,
+                                snonce_, {assoc_rsn_, assoc_rsn_len_});
+    out.action = Action::SendM2;
+}
+
+void Wpa2Supplicant::set_assoc_rsn(ByteView assoc_rsn, Result &out) noexcept {
+    out.action = Action::None;
+    if (!needs_assoc_rsn() || !assoc_rsn.bytes || !assoc_rsn.count || assoc_rsn.count > sizeof(assoc_rsn_))
+        return;
+    copy_b(assoc_rsn_, assoc_rsn.bytes, assoc_rsn.count);
+    assoc_rsn_len_ = assoc_rsn.count;
+    if (have_pending_) answer_message1(out);
 }
 
 void Wpa2Supplicant::process_eapol(ByteView frame, Aes128DecryptFn aes_dec, Result &out) noexcept {
@@ -455,10 +533,9 @@ void Wpa2Supplicant::process_eapol(ByteView frame, Aes128DecryptFn aes_dec, Resu
         copy_b(pending_.tk, ptk + 32, 16);
         erase_secret(ptk, sizeof(ptk));
         have_pending_ = true;
-
-        out.reply_len = build_reply(pending_.kck, out.reply, eapol_ver, 0x0108u, replay, snonce_,
-                                    {assoc_rsn_, assoc_rsn_len_});
-        out.action = Action::SendM2;
+        copy_b(message1_replay_, replay, 8);
+        message1_version_ = eapol_ver;
+        if (assoc_rsn_len_) answer_message1(out);
         return;
     }
 
@@ -654,37 +731,6 @@ bool aes128_decrypt_block(const uint8_t key[16], const uint8_t in[16], uint8_t o
     volatile uint8_t *p = rk;
     for (size_t i = 0; i < sizeof(rk); ++i)
         p[i] = 0;
-    return true;
-}
-
-bool wpa2_key(ByteView password, ByteView ssid, uint8_t out[32]) noexcept {
-    if (!password.bytes || !ssid.bytes || !ssid.count || ssid.count > 32) return false;
-    if (password.count == 64) {
-        for (unsigned i = 0; i < 64; ++i) {
-            const uint8_t c = password.bytes[i], letter = c | 0x20;
-            const bool digit = c >= '0' && c <= '9';
-            if (!digit && (letter < 'a' || letter > 'f')) return false;
-            const auto value = static_cast<uint8_t>(digit ? c - '0' : letter - 'a' + 10);
-            out[i / 2] = static_cast<uint8_t>(i & 1 ? out[i / 2] | value : value << 4);
-        }
-        return true;
-    }
-    if (password.count < 8 || password.count > 63) return false;
-    uint8_t salt[32 + 4]{}, round[20], sum[20];
-    for (uint8_t block = 1; block <= 2; ++block) {
-        copy_b(salt, ssid.bytes, ssid.count);
-        salt[ssid.count + 3] = block;
-        Wpa2Supplicant::hmac_sha1(password.bytes, password.count, salt, ssid.count + 4, round);
-        copy_b(sum, round, sizeof(sum));
-        for (unsigned i = 1; i < 4096; ++i) {
-            Wpa2Supplicant::hmac_sha1(password.bytes, password.count, round, sizeof(round), round);
-            for (unsigned j = 0; j < sizeof(sum); ++j)
-                sum[j] ^= round[j];
-        }
-        copy_b(out + 20 * (block - 1), sum, block == 1 ? 20 : 12);
-    }
-    erase_secret(round, sizeof(round));
-    erase_secret(sum, sizeof(sum));
     return true;
 }
 

@@ -112,18 +112,21 @@ class Cyw43455Radio final : public RadioDevice {
 }
 
 bool Cyw43455Radio::rest(Pace pace, bool moved) noexcept {
+    // Ported from Pectin (github.com/Cosmo/pectin, e46f20bc) by FynnHicken; MIT license.
+    if (radio_.has_rx_pending()) return true;
     if (moved && (fast_ & kFastBusy)) return true;
     const bool active = pace == Pace::Active;
-    const unsigned idle_ms = active ? 1u : (pace == Pace::Idle ? 10u : 20u);
+    const unsigned idle_ms = active ? 1u : (pace == Pace::Off ? 20u : 10u);
     auto *dat1 = dat1_; // Only this thread changes it.
     if (!dat1) {
         kpi_IOSleep(idle_ms);
         return true;
     }
     if (!dat1->rearm_after_drain((fast_ & kFastBusy) ? 8u : 0u)) return false;
+    const unsigned wait_ms = active ? 5u : (pace == Pace::Linked ? 100u : idle_ms);
     uint64_t now = 0, delta = 0;
     kpi_clock_get_uptime(&now);
-    kpi_nanoseconds_to_absolutetime((active ? 5u : idle_ms) * 1000000ull, &delta);
+    kpi_nanoseconds_to_absolutetime(static_cast<uint64_t>(wait_ms) * 1000000ull, &delta);
     (void)dat1->wait(now + delta);
     return true;
 }

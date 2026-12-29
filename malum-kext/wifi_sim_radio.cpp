@@ -562,7 +562,7 @@ class SimRadio final : public RadioDevice {
         kpi_IOFreeData(this, sizeof(*this));
     }
     bool rest(Pace pace, bool) noexcept override {
-        kpi_IOSleep(pace == Pace::Active ? 1 : pace == Pace::Idle ? 10 : 20);
+        kpi_IOSleep(pace == Pace::Active || pace == Pace::Linked ? 1 : pace == Pace::Idle ? 10 : 20);
         return true;
     }
     void wake() noexcept override {}

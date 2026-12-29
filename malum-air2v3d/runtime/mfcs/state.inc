@@ -3,9 +3,22 @@
 /* ---- state -------------------------------------------------------------- */
 
 static pthread_mutex_t g_lock = PTHREAD_MUTEX_INITIALIZER;
-/* AIR -> NIR translation (LLVM) of pipeline creation, kept out of g_lock so
- * running passes are not held up by it */
+/* Optional serialization mutex for AIR -> NIR (LLVM) frontend translation.
+ * mf_air_to_nir_linked() creates/disposes a per-call LLVMContext, uses _Thread_local
+ * t_int64, and builds stack-local LLVM PassManagers, so workers translate in parallel
+ * across cores by default. Set MALUM_SERIAL_LLVM=1 to re-enable serialization for A/B. */
 static pthread_mutex_t g_front_lock = PTHREAD_MUTEX_INITIALIZER;
+
+static inline bool mf_serial_llvm(void) {
+    static int s_serial = -1;
+    int v = __atomic_load_n(&s_serial, __ATOMIC_RELAXED);
+    if (v < 0) {
+        const char *e = getenv("MALUM_SERIAL_LLVM");
+        v = (e && e[0] && e[0] != '0') ? 1 : 0;
+        __atomic_store_n(&s_serial, v, __ATOMIC_RELAXED);
+    }
+    return v != 0;
+}
 static struct mf_iokit g_kio;
 /* the IOKit backend the device submits through: g_kio (mfcs_init), or the caller's
  * (mfcs_init_backend with mf_iokit_ops); NULL for other backends. Its last_kr / last_job_us
@@ -91,7 +104,12 @@ static void logf_(const char *fmt, ...) {
     fflush(g_log);
 }
 
+/* the compile thread limit (mfrp_set_compile_threads) */
+static unsigned g_rp_thread_limit;
+
 static bool finish_init_locked(void) {
+    /* A process that limits its compile threads (WindowServer) keeps the other cores for drawing. */
+    mf_device_set_strategy_threads(&g_dev, g_rp_thread_limit ? g_rp_thread_limit - 1 : 3);
     g_scratch = mf_bo_create(&g_dev, SCRATCH_SIZE, "mfcs_scratch");
     if (!g_scratch || !g_scratch->map) {
         logf_("mfcs: scratch BO allocation failed");

@@ -2,6 +2,9 @@
 """Tests for build_nvme_image.provision_data (the headless Data-volume setup)."""
 from __future__ import annotations
 
+import contextlib
+import errno
+import io
 import ipaddress
 import os
 import plistlib
@@ -29,6 +32,38 @@ class TestValidateNtpServer(unittest.TestCase):
             self.assertFalse(bni.validate_ntp_server(host), host)
 
 
+class TestApfsGrow(unittest.TestCase):
+    """The image always gets the arm64 program. The Mac runs one that its own processor can run."""
+
+    def build(self, machine: str) -> tuple:
+        ran = []
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(bni, "run", lambda *cmd: ran.append(cmd)), \
+                mock.patch.object(bni.platform, "machine", return_value=machine):
+            host = bni.build_apfs_grow(Path(tmp, "apfs_grow"), Path(tmp, "apfs_grow_xart"))
+            return host.name, [" ".join(cmd).replace(f"{tmp}/", "") for cmd in ran]
+
+    def test_apple_silicon_runs_the_one_from_the_image(self) -> None:
+        self.assertEqual(self.build("arm64"), ("apfs_grow", [
+            f"clang -arch arm64 -O2 -o apfs_grow {bni.APFS_GROW_SRC}",
+            "codesign -s - -f apfs_grow",
+            "cp apfs_grow apfs_grow_xart",
+            "codesign -s - -f --entitlements apfs_grow.entitlements apfs_grow_xart"]))
+
+    def test_intel_gets_one_more(self) -> None:
+        host, ran = self.build("x86_64")
+        self.assertEqual((host, ran[:-1]), ("apfs_grow_host", self.build("arm64")[1]))
+        self.assertEqual(ran[-1], f"clang -arch x86_64 -O2 -o apfs_grow_host {bni.APFS_GROW_SRC}")
+
+    def test_groups_with_the_program_it_is_given(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            program = Path(tmp, "apfs_grow_host")
+            program.write_text('#!/bin/sh\necho "$@" >> "$0.log"\n[ "$1" = vgadd ] || '
+                               'case $3 in 0) echo old_role=1;; 1) echo old_role=64;; esac\n')
+            program.chmod(0o755)
+            self.assertTrue(bni.group_system_data(program, "disk9s1"))
+            self.assertEqual(Path(f"{program}.log").read_text().splitlines()[-1], "vgadd disk9s1 0 1")
+
+
 class TestProvisionDataHost(unittest.TestCase):
     """Non-root unit tests for provision_data (mocking os.chown so they run in Linux CI)."""
 
@@ -48,7 +83,7 @@ class TestProvisionDataHost(unittest.TestCase):
         self.assertTrue(base["com.apple.lskdd"])
         other = {"com.apple.ftpd": True, "org.example.kept": False}
         for before in (None, {}, other, {**other, "com.apple.lskdd": True}, {**other, "com.apple.lskdd": False}):
-            with self.subTest(before=before), mock.patch("os.chown"):
+            with self.subTest(before=before), mock.patch("os.lchown"):
                 path.unlink(missing_ok=True)
                 if before is not None:
                     path.parent.mkdir(parents=True, exist_ok=True)
@@ -58,7 +93,7 @@ class TestProvisionDataHost(unittest.TestCase):
                     self.assertEqual(self.disabled(), {**(before or {}), **base})
 
     def test_ntp_server_configures_timed_and_netsetup(self) -> None:
-        with mock.patch("os.chown"):
+        with mock.patch("os.lchown"):
             bni.provision_data(self.data, None, None, "malum", "America/Chicago", "time.apple.com")
         self.assertEqual(
             self.disabled(),
@@ -79,7 +114,7 @@ class TestProvisionDataHost(unittest.TestCase):
         )
 
     def test_software_update_only_installs_security_data(self) -> None:
-        with mock.patch("os.chown"):
+        with mock.patch("os.lchown"):
             bni.provision_data(self.data, None, None)
         path = self.data / "Library/Preferences/com.apple.SoftwareUpdate.plist"
         prefs = plistlib.loads(path.read_bytes())
@@ -89,14 +124,14 @@ class TestProvisionDataHost(unittest.TestCase):
         self.assertNotIn("AutomaticCheckEnabled", prefs)  # turning the check off would stop the data updates
 
     def test_no_ntp_omits_timed_override_and_ntp_commands(self) -> None:
-        with mock.patch("os.chown"):
+        with mock.patch("os.lchown"):
             bni.provision_data(self.data, None, None, ntp_server=None)
         self.assertNotIn("com.apple.timed", self.disabled())
         netsetup = plistlib.loads((self.data / "Library/LaunchDaemons/local.malum.netsetup.plist").read_bytes())
         self.assertEqual(netsetup["ProgramArguments"], ["/bin/sh", "-c", "/usr/sbin/networksetup -detectnewhardware"])
 
     def test_display_keep_job_is_installed(self) -> None:
-        with mock.patch("os.chown"):
+        with mock.patch("os.lchown"):
             built = self.data / "built"
             built.write_bytes(b"program")
             bni.provision_data(self.data, None, None, "malum", "America/Chicago", None, display_keep=built)
@@ -106,7 +141,7 @@ class TestProvisionDataHost(unittest.TestCase):
         self.assertEqual((program.read_bytes(), program.stat().st_mode & 0o777), (b"program", 0o755))
 
     def test_graphics_keeps_window_server_and_sshd_without_root_key(self) -> None:
-        with mock.patch("os.chown"):
+        with mock.patch("os.lchown"):
             bni.provision_data(self.data, None, None, ntp_server=None, enable_sshd=True, graphics=True)
         disabled = self.disabled()
         self.assertNotIn("com.apple.WindowServer", disabled)
@@ -119,12 +154,12 @@ class TestProvisionDataHost(unittest.TestCase):
 
     def test_coreauth_is_opt_in(self) -> None:
         user = self.data / "private/var/db/com.apple.xpc.launchd/disabled.501.plist"
-        with mock.patch("os.chown"):
+        with mock.patch("os.lchown"):
             bni.provision_data(self.data, None, None, ntp_server=None)
         self.assertTrue(set(bni.COREAUTH_DAEMONS).isdisjoint(self.disabled()))
         self.assertTrue(set(bni.COREAUTH_AGENTS).isdisjoint(plistlib.loads(user.read_bytes())))
         self.assertFalse(bni.build_parser().parse_args([]).disable_coreauth)
-        with mock.patch("os.chown"):
+        with mock.patch("os.lchown"):
             bni.provision_data(self.data, None, None, ntp_server=None, disable_coreauth=True)
         self.assertEqual({k: self.disabled()[k] for k in bni.COREAUTH_DAEMONS},
                          {"com.apple.CoreAuthentication.daemon": True})
@@ -265,6 +300,26 @@ class TestAttachedImage(unittest.TestCase):
                 bni.isc_partition("/dev/disk6")
 
 
+class TestStoppedBuild(unittest.TestCase):
+    def test_the_tools_folder_is_handed_back_before_the_first_tool(self) -> None:
+        """Otherwise rm -rf ~/Malum fails after a build that was stopped."""
+        class Stop(Exception):
+            pass
+
+        with tempfile.TemporaryDirectory() as tmp:
+            top = Path(tmp)
+            for name in (bni.OS_DMG, bni.SYSTEMOS_DMG, bni.APPOS_DMG):
+                (top / name).touch()
+            argv = ["x", "--rootfs-dir", tmp, "--out", str(top / "o.img"), "--size", "30g", "--tools-dir", str(top / "tools")]
+            with mock.patch.object(sys, "argv", argv), mock.patch.object(sys, "platform", "darwin"), \
+                    mock.patch.object(os, "geteuid", return_value=0), mock.patch.object(bni.signal, "signal"), \
+                    mock.patch.dict(os.environ, {"SUDO_UID": "501", "SUDO_GID": "20"}), \
+                    mock.patch.object(bni, "build_apfs_grow", side_effect=Stop), \
+                    mock.patch.object(os, "chown") as chown, self.assertRaises(Stop):
+                bni.main()
+            chown.assert_called_once_with(top / "tools", 501, 20)
+
+
 @unittest.skipUnless(os.geteuid() == 0, "chowns to root")
 class TestProvisionData(unittest.TestCase):
     def setUp(self) -> None:
@@ -276,6 +331,12 @@ class TestProvisionData(unittest.TestCase):
 
     def disabled(self, name: str = "disabled.plist") -> dict:
         return plistlib.loads((self.data / "private/var/db/com.apple.xpc.launchd" / name).read_bytes())
+
+    def test_the_comment_of_a_key_stays_at_home(self) -> None:
+        path = self.data / "key.pub"
+        for comment in ("", " firstname@Firstnames-MacBook-Air.local", " My work key"):
+            path.write_text(f"ssh-ed25519 AAAAC3Nz{comment}\n")
+            self.assertEqual(bni.read_public_key(path), "ssh-ed25519 AAAAC3Nz")
 
     def test_ssh_and_static_ip(self) -> None:
         bni.provision_data(self.data, KEY, ipaddress.IPv4Interface("10.0.2.250/24"), "malum", "America/Chicago")
@@ -310,6 +371,295 @@ class TestProvisionData(unittest.TestCase):
         self.assertFalse((self.data / "private/var/root/.ssh").exists())
         self.assertEqual([f.name for f in (self.data / "Library/LaunchDaemons").iterdir()],
                          ["local.malum.netsetup.plist"])
+
+
+class TestBusyPartition(unittest.TestCase):
+    """macOS can hold a partition for a moment after an unmount that it has reported as done."""
+
+    def opened(self, *results, ours: bool = True, stop: BaseException | None = None) -> tuple:
+        """(what open_partition returned or raised, how often it opened, how long it slept). results: one per try, and
+        the last one again and again."""
+        opens, clock = [], [0.0]
+
+        def opening(path: str, flags: int) -> int:
+            opens.append((path, flags))
+            result = results[min(len(opens), len(results)) - 1]
+            if isinstance(result, int):
+                return result
+            raise result
+
+        def sleep(seconds: float) -> None:
+            clock[0] += seconds
+
+        images = [{"image-path": "/other.img", "system-entities": [{"dev-entry": "/dev/disk4"}]},
+                  {"image-path": "/new.img" if ours else "/else.img",
+                   "system-entities": [{"dev-entry": "/dev/disk14"}, {"dev-entry": "/dev/disk14s2"}]}]
+        with mock.patch.object(bni.os, "open", opening), mock.patch.object(bni.os, "close") as closed, \
+                mock.patch.object(bni.time, "sleep", sleep), \
+                mock.patch.object(bni.time, "monotonic", lambda: clock[0]), \
+                mock.patch.object(bni, "plist", return_value={"images": images}, side_effect=stop) as info, \
+                mock.patch.object(bni.os.path, "samefile", lambda a, b: str(a) == str(b)), \
+                contextlib.redirect_stdout(io.StringIO()) as said:
+            try:
+                got = bni.open_partition("/dev/disk14s2", Path("/new.img"), "/dev/disk14")
+            except (OSError, SystemExit) as error:
+                got = error
+        self.assertEqual(set(opens), {("/dev/rdisk14s2", os.O_RDWR)})
+        self.info, self.closed = info.call_count, [c.args for c in closed.call_args_list]
+        self.told = said.getvalue().count("[NVME-IMG]")  # what the installer shows; the rest is only in its log
+        return got, len(opens), round(clock[0], 1)
+
+    BUSY = OSError(errno.EBUSY, "Resource busy")
+
+    def test_free_at_once(self) -> None:
+        self.assertEqual(self.opened(7), (7, 1, 0))
+        self.assertEqual(self.info, 0)  # nothing more than before
+
+    def test_busy_twice(self) -> None:
+        self.assertEqual(self.opened(self.BUSY, self.BUSY, 7), (7, 3, 0.2))
+        self.assertEqual((self.info, self.closed, self.told), (1, [], 0))
+
+    def test_busy_for_good(self) -> None:
+        got, _, slept = self.opened(self.BUSY)
+        self.assertIsInstance(got, SystemExit)
+        self.assertRegex(got.code, "disk14s2 busy for 20 seconds. Nothing was written")
+        self.assertAlmostEqual(slept, bni.BUSY_SECONDS, delta=0.11)
+        self.assertEqual(self.told, 1)
+
+    def test_another_error_stops_at_once(self) -> None:
+        denied = PermissionError(errno.EPERM, "Operation not permitted")
+        self.assertEqual(self.opened(denied), (denied, 1, 0))
+        self.assertEqual(self.opened(self.BUSY, denied), (denied, 2, 0.1))
+
+    def test_another_image_got_the_number(self) -> None:
+        got, _, _ = self.opened(self.BUSY, 7, ours=False)
+        self.assertIsInstance(got, SystemExit)
+        self.assertIn("no longer the new image", got.code)
+        self.assertEqual(self.closed, [(7,)])
+
+    def test_a_stop_during_the_check_closes_the_partition(self) -> None:
+        """Or the image couldn't be detached on the way out."""
+        stop = SystemExit(143)
+        self.assertEqual(self.opened(self.BUSY, 7, stop=stop)[0], stop)
+        self.assertEqual(self.closed, [(7,)])
+
+    def test_a_check_that_fails_writes_nothing(self) -> None:
+        got, _, _ = self.opened(self.BUSY, 7, stop=FileNotFoundError(errno.ENOENT, "gone"))
+        self.assertIsInstance(got, SystemExit)
+        self.assertRegex(got.code, "couldn't check that /dev/disk14 is still the new image .*Nothing was written")
+        self.assertEqual(self.closed, [(7,)])
+
+    def test_the_image_is_compared_as_a_file(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            new, other = Path(tmp, "private", "new.img"), Path(tmp, "private", "other.img")
+            new.parent.mkdir()
+            new.touch()
+            other.touch()
+            Path(tmp, "tmp").symlink_to(new.parent)  # /tmp and /private/tmp
+            Path(tmp, "link.img").symlink_to(new)
+            os.link(new, Path(tmp, "second.img"))  # like /System/Volumes/Data: no link that realpath could follow
+            for reported, wanted in ((new, True), (Path(tmp, "tmp/new.img"), True), (Path(tmp, "link.img"), True),
+                                     (Path(tmp, "second.img"), True), (other, False)):
+                images = [{"image-path": "ram://1"}, {"image-path": str(Path(tmp, "gone")),
+                                                      "system-entities": [{"dev-entry": "/dev/disk3"}]},
+                          {"image-path": str(reported), "system-entities": [{"dev-entry": "/dev/disk4"}]}]
+                with mock.patch.object(bni, "plist", return_value={"images": images}):
+                    self.assertIs(bni.attached(new, "/dev/disk4"), wanted, reported)
+                    self.assertIs(bni.attached(new, "/dev/disk5"), False)
+                    with self.assertRaises(FileNotFoundError):
+                        bni.attached(new, "/dev/disk3")
+
+
+class TestInstallTypesBundle(unittest.TestCase):
+    """About This Mac Raspberry Pi 5 icon bundle: contents and all install routes."""
+
+    def setUp(self) -> None:
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.root = Path(self.tmp.name)
+        self.data = self.root / "data"
+        self.data.mkdir()
+
+    def types_parent(self) -> Path:
+        return self.data / bni.TYPES_DIR
+
+    def check_installed(self, dest: Path) -> None:
+        self.assertTrue(dest.is_dir())
+        for dirpath, _dirnames, filenames in os.walk(dest):
+            dp = Path(dirpath)
+            self.assertEqual(dp.stat().st_mode & 0o777, 0o755, dp)
+            for name in filenames:
+                fp = dp / name
+                self.assertEqual(fp.stat().st_mode & 0o777, 0o644, fp)
+        self.assertEqual(
+            (dest / "Contents/Info.plist").read_bytes(),
+            (bni.TYPES_BUNDLE / "Contents/Info.plist").read_bytes(),
+        )
+        self.assertEqual(
+            (dest / "Contents/Resources/RaspberryPi5.icns").read_bytes(),
+            (bni.TYPES_BUNDLE / "Contents/Resources/RaspberryPi5.icns").read_bytes(),
+        )
+
+    def test_bundle_plist_and_icns(self) -> None:
+        plist_data = plistlib.loads((bni.TYPES_BUNDLE / "Contents/Info.plist").read_bytes())
+        decls = plist_data["UTExportedTypeDeclarations"]
+        codes = [c for d in decls for c in d["UTTypeTagSpecification"]["com.apple.device-model-code"]]
+        self.assertIn("VirtualMac2,1", codes)
+        icon = (bni.TYPES_BUNDLE / "Contents/Resources/RaspberryPi5.icns").read_bytes()
+        self.assertTrue(icon.startswith(b"icns"))
+
+    def test_install_modes_owner_idempotent_and_leaves_others_alone(self) -> None:
+        parent = self.types_parent()
+        other = parent / "OtherTypes.bundle/Contents"
+        other.mkdir(parents=True)
+        (other / "Info.plist").write_text("keep")
+
+        with mock.patch.object(os, "geteuid", return_value=0), mock.patch.object(os, "chown") as chown:
+            self.assertTrue(bni.install_types_bundle(self.data, create_dir=True))
+        dest = parent / bni.TYPES_NAME
+        self.check_installed(dest)
+        chowned = {c.args for c in chown.call_args_list}
+        self.assertTrue(all(uid == 0 and gid == 0 for _, uid, gid in chowned))
+        self.assertGreaterEqual(len(chowned), 5)
+
+        # Second run changes nothing and leaves other bundles untouched.
+        before = {p.relative_to(dest): (p.stat().st_mode & 0o777, p.read_bytes() if p.is_file() else None)
+                  for p in sorted(dest.rglob("*"))}
+        self.assertTrue(bni.install_types_bundle(self.data, create_dir=True))
+        after = {p.relative_to(dest): (p.stat().st_mode & 0o777, p.read_bytes() if p.is_file() else None)
+                 for p in sorted(dest.rglob("*"))}
+        self.assertEqual(before, after)
+        self.assertEqual(sorted(p.name for p in parent.iterdir()), [bni.TYPES_NAME, "OtherTypes.bundle"])
+        self.assertEqual((other / "Info.plist").read_text(), "keep")
+
+    def test_missing_folder_does_not_fail_when_not_creating(self) -> None:
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            ok = bni.install_types_bundle(self.data, create_dir=False)
+        self.assertFalse(ok)
+        self.assertFalse(self.types_parent().exists())
+        self.assertEqual(len(buf.getvalue().strip().splitlines()), 1)
+
+    def test_creates_missing_folder_when_allowed(self) -> None:
+        self.assertTrue(bni.install_types_bundle(self.data, create_dir=True))
+        self.check_installed(self.types_parent() / bni.TYPES_NAME)
+
+    def test_plugin_install_script_copies_types_bundle(self) -> None:
+        import shutil
+        import subprocess
+
+        script = Path(bni.__file__).resolve().parents[1] / "scripts/malum-plugin-install.sh"
+        bin_dir = self.root / "bin"
+        bin_dir.mkdir()
+        for name, body in (
+            ("id", "echo 0"),
+            ("codesign", "echo 'CDHash=0000000000000000000000000000000000000000' >&2; exit 0"),
+            ("chown", "exit 0"),
+            ("perl", "exit 0"),
+            ("sync", "exit 0"),
+            ("sudo", f'echo "$@" >> "{self.root}/sudo.log"; exit 1'),
+        ):
+            tool = bin_dir / name
+            tool.write_text(f"#!/bin/sh\n{body}\n")
+            tool.chmod(0o755)
+
+        bundle = self.root / "MalumV3DMetal.bundle"
+        (bundle / "Contents/MacOS").mkdir(parents=True)
+        exe = bundle / "Contents/MacOS/MalumV3DMetal"
+        exe.write_bytes(b"fake")
+        exe.chmod(0o755)
+        (self.data / "Library/LaunchDaemons").mkdir(parents=True)
+        env = {**os.environ, "MALUM_TEST_ROOT": str(self.data), "PATH": f"{bin_dir}:{os.environ['PATH']}"}
+
+        # Missing folder on Data does not fail the install.
+        r = subprocess.run(["sh", str(script), str(bundle)], env=env, capture_output=True, text=True)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("keeps its usual picture", r.stdout)
+        self.assertFalse(self.types_parent().exists())
+
+        # Existing folder: installs bundle, leaves other bundles untouched, second run changes nothing.
+        other = self.types_parent() / "OtherTypes.bundle/Contents"
+        other.mkdir(parents=True)
+        (other / "Info.plist").write_text("keep")
+        for _ in range(2):
+            r = subprocess.run(["sh", str(script), str(bundle)], env=env, capture_output=True, text=True)
+            self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+            self.check_installed(self.types_parent() / bni.TYPES_NAME)
+            self.assertEqual(sorted(p.name for p in self.types_parent().iterdir()),
+                             [bni.TYPES_NAME, "OtherTypes.bundle"])
+            self.assertEqual((other / "Info.plist").read_text(), "keep")
+        self.assertFalse((self.root / "sudo.log").exists())
+
+        # Run with sudo: the user's list of types is renewed. An error there doesn't stop the install.
+        core_types = self.types_parent().parents[1]
+        support = "System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support"
+        lsregister = self.data / support / "lsregister"
+        lsregister.parent.mkdir(parents=True)
+        lsregister.write_text("#!/bin/sh\n")
+        lsregister.chmod(0o755)
+        env["SUDO_USER"] = "someone"
+        r = subprocess.run(["sh", str(script), str(bundle)], env=env, capture_output=True, text=True)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual((self.root / "sudo.log").read_text(), f"-u someone {lsregister} -f {core_types}\n")
+        self.assertIn("may keep its usual picture", r.stdout)
+        shutil.rmtree(self.types_parent() / bni.TYPES_NAME)
+
+
+class TestCopyCryptex(unittest.TestCase):
+    """Apple's two extra system images are opened without mounting them, then mounted, copied and closed."""
+
+    def copied(self, volumes: int = 1, fails: str = "") -> tuple[list[str], str | int | None]:
+        said: list[str] = []
+
+        def plist(*cmd: str) -> dict:
+            said.append(" ".join(cmd))
+            return {
+                "hdiutil attach": {"system-entities": [
+                    {"dev-entry": "/dev/disk11", "content-hint": bni.APFS_CONTAINER_HINT},
+                    {"dev-entry": "/dev/disk11s1"}, {"dev-entry": "/dev/disk10"}]},
+                "diskutil list": {"AllDisksAndPartitions": [{"DeviceIdentifier": "disk10"}]},
+                "diskutil apfs": {"Containers": [
+                    {"PhysicalStores": [{"DeviceIdentifier": "disk0s4"}], "Volumes": [{"DeviceIdentifier": "disk1s1"}]},
+                    {"PhysicalStores": [{"DeviceIdentifier": "disk10"}],
+                     "Volumes": [{"DeviceIdentifier": f"disk11s{i + 1}"} for i in range(volumes)]}]},
+                "diskutil info": {"MountPoint": "/Volumes/System 2"},
+            }[" ".join(cmd[:2])]
+
+        def run(*cmd: str) -> str:
+            said.append(" ".join(cmd))
+            if fails and fails in said[-1]:
+                sys.exit(f"{fails} failed")
+            return ""
+
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(bni, "plist", plist), \
+                mock.patch.object(bni, "run", run):
+            self.dest = Path(tmp) / "Cryptexes/OS"
+            try:
+                bni.copy_cryptex(Path("/images/os.dmg"), self.dest)
+            except SystemExit as error:
+                return said, error.code
+        return said, None
+
+    def test_mounts_in_a_step_of_its_own(self) -> None:
+        said, error = self.copied()
+        self.assertIsNone(error)
+        self.assertEqual(said[0], "hdiutil attach -plist -nobrowse -readonly -nomount /images/os.dmg")
+        self.assertEqual([c for c in said if c.split()[1] in ("mount", "/Volumes/System", "detach")],
+                         ["diskutil mount readOnly /dev/disk11s1", f"ditto /Volumes/System 2 {self.dest}",
+                          "hdiutil detach /dev/disk10"])
+
+    def test_always_closes_the_image(self) -> None:
+        for kw, why in (({"fails": "diskutil mount"}, "diskutil mount failed"), ({"fails": "ditto"}, "ditto failed"),
+                        ({"volumes": 0}, "expected one volume"), ({"volumes": 2}, "expected one volume")):
+            with self.subTest(kw):
+                said, error = self.copied(**kw)
+                self.assertIn(why, str(error))
+                self.assertEqual(said[-1], "hdiutil detach /dev/disk10")
+
+    def test_failed_question_says_why(self) -> None:
+        with self.assertRaises(SystemExit) as failed:
+            bni.plist("sh", "-c", "echo no mountable file systems >&2; exit 3")
+        self.assertRegex(str(failed.exception.code), r"failed \(3\):\nno mountable file systems")
 
 
 if __name__ == "__main__":

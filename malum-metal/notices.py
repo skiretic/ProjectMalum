@@ -16,6 +16,7 @@ def runtime_notices(project=PROJECT):
         ("Broadcom brcmfmac (Wi-Fi driver)", licenses / "broadcom-isc.txt"),
         ("MediaTek mt76 (Wi-Fi structures)", licenses / "mediatek-bsd-clear.txt"),
         ("MediaTek gen4m (Wi-Fi structures)", licenses / "mediatek-bsd.txt"),
+        ("Raspberry Pi 5 3D model", licenses / "raspberry-pi.txt"),
     ]
     blocks = []
     for title, path in sections:

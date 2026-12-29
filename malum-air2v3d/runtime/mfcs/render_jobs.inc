@@ -118,10 +118,18 @@ static void rp_retire_locked(void) {
                     if (c->bo[b].gpu_writes)
                         shadow_cache_invalidate_locked(c->bo[b].handle, rp_bo_surface(&c->bo[b]));
         }
-        for (uint32_t i = 0; i < ps->nrt; i++)
+        for (uint32_t i = 0; i < ps->nrt; i++) {
             if (ps->rts[i].surf.bo)
                 shadow_cache_invalidate_locked(ps->rts[i].surf.bo->handle,
                                                rp_target_sid(ps, ps->rts[i].surf.bo));
+            if (ps->rts[i].resolve.bo)
+                shadow_cache_invalidate_locked(ps->rts[i].resolve.bo->handle,
+                                               rp_target_sid(ps, ps->rts[i].resolve.bo));
+        }
+        for (unsigned i = 0; i < 2; ++i)
+            if (ps->zs[i].surf.bo)
+                shadow_cache_invalidate_locked(ps->zs[i].surf.bo->handle,
+                                               rp_target_sid(ps, ps->zs[i].surf.bo));
         __atomic_store_n(&ps->ticket->failed, 1, __ATOMIC_RELEASE);
     }
     --in_flight_count;
@@ -412,6 +420,19 @@ void mfrp_enqueue(struct mfrp_pass *pass, struct mfrp_ticket *ticket) {
     pass->ticket = ticket;
 }
 
+/* Submits any passmerge-kept passes belonging to ticket asynchronously without waiting for
+ * completion, so Stage-2 async -commit can kick off GPU work before returning to the caller. */
+void mfrp_flush_kept(struct mfrp_ticket *ticket) {
+    if (!ticket || !__atomic_load_n(&ticket->kept, __ATOMIC_ACQUIRE)) return;
+    pthread_mutex_lock(&g_lock);
+    for (unsigned i = 0; i < kept_count;)
+        if (kept[i]->ticket == ticket)
+            (void)rp_run_kept_locked(i, MFRP_RUN_FINISH, NULL);
+        else
+            i++;
+    pthread_mutex_unlock(&g_lock);
+}
+
 int mfrp_finish(struct mfrp_ticket *ticket) {
     /* 'kept' first: a pass that is submitted meanwhile counts as outstanding before it leaves it */
     if (__atomic_load_n(&ticket->kept, __ATOMIC_ACQUIRE) ||
@@ -536,7 +557,8 @@ static bool rp_zs_attachment(struct mfrp_pass *ps, const struct mfrp_attachment 
     if (!a->pixel_format || (a->load != 1 && !a->store)) return true;
     const char *name = stencil ? "stencil" : "depth";
     const bool combined = a->pixel_format == 260;
-    if (!combined && a->pixel_format != (stencil ? 253 : 252)) {
+    const bool d16 = !stencil && a->pixel_format == 250;
+    if (!combined && !d16 && a->pixel_format != (stencil ? 253 : 252)) {
         snprintf(err, err_size, "%s attachment format %u does not support load/store", name, a->pixel_format);
         return false;
     }
@@ -550,8 +572,11 @@ static bool rp_zs_attachment(struct mfrp_pass *ps, const struct mfrp_attachment 
                       a->pitch < mfrp_zs_pitch(a->width * f, a->height * f))) ||
         (stencil && !combined &&
          (a->offset % 64 || a->layer_stride % 64 || a->pitch < mfrp_s8_pitch(a->width * f, a->height * f))) ||
-        pitch < (uint64_t)f * a->width * (combined || !stencil ? 4 : 1) || end > UINT32_MAX ||
-        end > (uint64_t)UINT32_MAX + 1 - a->va ||
+        pitch < (uint64_t)f * a->width *
+                    (d16                    ? 2
+                     : combined || !stencil ? 4
+                                            : 1) ||
+        end > UINT32_MAX || end > (uint64_t)UINT32_MAX + 1 - a->va ||
         (ps->layers > 1 && (a->layer_stride % 16 || a->layer_stride < image))) {
         snprintf(err, err_size, "%s attachment has invalid GPU memory or layout", name);
         return false;
@@ -566,7 +591,8 @@ static bool rp_zs_attachment(struct mfrp_pass *ps, const struct mfrp_attachment 
         mf_surface_init_uif(&t->surf, bo, a->offset + (combined ? image / 2 : 0), a->width * f, a->height * f,
                             MF_FORMAT_S8);
     else
-        mf_surface_init_raster(&t->surf, bo, a->offset, a->width, a->height, pitch, MF_FORMAT_D32F);
+        mf_surface_init_raster(&t->surf, bo, a->offset, a->width, a->height, pitch,
+                               d16 ? MF_FORMAT_D16 : MF_FORMAT_D32F);
 #ifdef MALUM_G77_METAL /* the samples are pictures of their own (mfv9_job.c) */
     if (stencil) t->surf.width /= f, t->surf.height /= f;
 #endif
@@ -973,13 +999,19 @@ static bool rp_submit_render(struct mfrp_pass *ps, struct mf_submit_cl *sub, boo
         rp_foreign_wait(NULL); /* runs as a v1 job */
     else if (sub->prefer_userspace_sync)
         rp_foreign_wait(sub);
-    const struct mf_bo *target = ps->job.rt[0].surf.bo;
+    const struct mf_bo *target = ps->job.rt[0].resolve.bo ? ps->job.rt[0].resolve.bo : ps->job.rt[0].surf.bo;
     const bool tracked =
         !ps->output.mark || (target && ps->output.sid && ps->output.sid == target->surface_id &&
                              ps->output.handle == target->handle);
+    const char *sync_3d_env = getenv("MALUM_SYNC_3D");
+    const bool sync_3d = sync_3d_env && sync_3d_env[0] && sync_3d_env[0] != '0';
+    const bool is_3d_or_msaa = ps->zs_on || ps->samples > 1 || ps->rts[0].resolve.bo != NULL;
+    /* Stage 1 async 3D/MSAA: zs[0..1].surf.bo and rts[0].resolve.bo are already tracked
+     * in ps->wraps (with exclusive write synchronization in rp_wait_storage_locked) and
+     * retained until rp_retire_locked -> rp_pass_free_locked completes. */
     rp_mark_store(ps, true);
     if (last && ps->ticket && g_kio_used && g_kio_used->queued_compute && tracked && ps->nrt == 1 &&
-        !ps->zs_on && ps->samples == 1 && ps->layers == 1 && ps->njobs == 1 && !ps->ncounters) {
+        (!is_3d_or_msaa || !sync_3d) && ps->layers == 1 && ps->njobs == 1 && !ps->ncounters) {
         rp_room_locked();
         ps->receipt = mf_iokit_submit_cl_async(g_kio_used, sub, &ps->post_sync);
         if (!ps->receipt) {
@@ -1086,6 +1118,9 @@ static int rp_split(struct mfrp_pass *ps, enum mf_rp_end reason, char *err, size
     rp_release_shadows_locked(ps);
     logf_("mfrp: pass %ux%u split: job %u ran %u draws, %u BOs", ps->width, ps->height, ps->njobs, draws,
           bos);
+    ps->param_ubo_dirty = true;
+    ps->last_param_ubo_bo = NULL;
+    memset(ps->setbytes_cache, 0, sizeof(ps->setbytes_cache));
     mf_job_destroy(&ps->job);
     if (!rp_job_begin(ps)) {
         snprintf(err, err_size, "render job set-up failed (%ux%u, %u targets)", ps->width, ps->height,
@@ -1305,7 +1340,7 @@ static int rp_stage_key(const struct mfrp_pipeline *p, const struct rp_stage *st
                      bt->pixel_format);
             return 0;
         }
-        const uint32_t align = f->bpp > 4 ? 8 : fmt_is_422(f) ? 4 : f->bpp;
+        const uint32_t align = f->bpp > 4 ? 8 : fmt_is_subsampled(f) ? 4 : f->bpp;
         if (bt->offset % align || bt->pitch % align) {
             snprintf(err, err_size, "%s: %s texture %u is misaligned", p->name, what, t);
             return 0;

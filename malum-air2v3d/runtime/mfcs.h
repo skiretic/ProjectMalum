@@ -55,6 +55,7 @@ struct mfcs_buffer {
     uint32_t size;     /* bytes from offset (0 = rest of the BO) */
     const void *bytes; /* setBytes: data copied into mfcs' own BO (handle ignored) */
     uint32_t bytes_len;
+    uint64_t bytes_gen; /* monotonic generation bumped by rvSetBytes for arena reuse */
     /* the attributeStride: of the binding: the vertex stride where the pipeline's layout
     * for this buffer is MTLBufferLayoutStrideDynamic. 0 where none was given
     * (MTLAttributeStrideStatic): Apple's GPU then reads every vertex at the same place */
@@ -215,7 +216,8 @@ int mfcs_dispatch(struct mfcs_pipeline *p, struct mfcs_bindings *bind, const uin
  * A pass records draws into one V3D render job and runs it (synchronously)
  * at mfrp_pass_end.
  * ------------------------------------------------------------------------ */
-#define MFRP_MAX_RTS 4
+/* Ported from Pectin (github.com/Cosmo/pectin, 7423058c) by Cosmo; MIT license. */
+#define MFRP_MAX_RTS 8
 #define MFRP_MAX_ATTRS 16
 
 struct mfrp_color_desc {
@@ -378,6 +380,7 @@ struct mfrp_stage_bindings {
     struct mfcs_buffer buffers[MFCS_MAX_BUFFERS];
     struct mfcs_texture textures[MFCS_MAX_TEXTURES];
     struct mfcs_sampler samplers[MFCS_MAX_SAMPLERS];
+    uint64_t tex_gen; /* bumped on texture binding changes for MFCS_PARAM_UBO reuse */
 };
 
 struct mfrp_stencil_face {
@@ -539,6 +542,7 @@ struct mfrp_ticket {
     uint32_t kept;   /* passes kept back for a later part (mfrp_pass_resume), not yet submitted */
 };
 void mfrp_enqueue(struct mfrp_pass *pass, struct mfrp_ticket *ticket);
+void mfrp_flush_kept(struct mfrp_ticket *ticket);
 int mfrp_finish(struct mfrp_ticket *ticket);
 void mfrp_wait_resource(uint32_t handle);
 /* The CPU reads or writes memory that stays allocated. As mfrp_wait_resource, but a pass that is kept back

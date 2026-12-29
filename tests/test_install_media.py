@@ -151,6 +151,18 @@ class TestIpswChecks(unittest.TestCase):
         with self.assertRaisesRegex(media.MediaError, "not a partial download"):
             media.download_ipsw(self.cache)
 
+    def test_a_damaged_download_does_not_stay_in_the_way(self) -> None:
+        part = media.ipsw_path(self.cache).with_name(media.IPSW_NAME + ".part")
+        part.parent.mkdir(parents=True)
+        for size, kept in ((media.IPSW_BYTES - 1, True), (media.IPSW_BYTES, False)):
+            with part.open("wb") as f:
+                f.truncate(size)
+            with mock.patch.object(media, "fetch"), mock.patch.object(media, "verified", return_value=False), \
+                    mock.patch.object(media.shutil, "disk_usage", return_value=mock.Mock(free=10 ** 12)), \
+                    self.assertRaisesRegex(media.MediaError, "Run the same command"):
+                media.download_ipsw(self.cache)
+            self.assertEqual(part.exists(), kept)
+
     def test_manifest_must_match_the_pin(self) -> None:
         buf = io.BytesIO()
         with zipfile.ZipFile(buf, "w") as z:
@@ -227,10 +239,14 @@ class TestCurl(unittest.TestCase):
     def test_an_answer_of_the_server_is_final(self) -> None:
         with self.assertRaisesRegex(media.MediaError, "HTTP 404"):
             self.fetch((0, 22, "404"))
+        with self.assertRaisesRegex(media.MediaError, "HTTP 404"):  # what macOS's curl says over HTTP/2
+            self.fetch((0, 56, "404"))
         with self.assertRaisesRegex(media.MediaError, "curl exit 23"):  # the disk is full
             self.fetch((10, 23, "206"))
         self.assertEqual(self.waits, [])
         self.assertEqual(self.fetch((0, 22, "503"), (90, 0, "206")), 2)
+        self.part.unlink()
+        self.assertEqual(self.fetch((0, 56, "503"), (100, 0, "200")), 2)
 
     def test_what_is_left_of_the_ipsw(self) -> None:
         cache = Path(self.tmp.name)

@@ -2,9 +2,11 @@
 """Package Apple macOS 27.2.1 (26B131) vma2 + Pure-EL1 (e)/GICv2 shim + 4-Core EL2 Stub
 into a bare-metal Raspberry Pi 5 (BCM2712) netbootable kernel_2712.img!
 
-Memory layout on physical Raspberry Pi 5 (8 GB, clean upper RAM 0x40000000..0x1ffffffff):
+Memory layout on physical Raspberry Pi 5 (clean upper RAM from 0x40000000 to the end of RAM, which stage1_ram.c
+finds at boot):
   - 0x00080000 : Pi 5 EEPROM loads kernel_2712.img (~78 MiB, ends < 0x05000000)
   - 0x06000000 : VideoCore Property Mailbox request/response buffer (144 B)
+  - 0x06001000 : Stage-1 EL2 4 KiB L1 identity page table (1 GiB blocks, torn down before EL2 entry)
   - 0x40080000 : vma2_el2_pi5.bin (9.6 KiB, HCR_EL2.VM=0 pure-EL1 boot stub)
   - 0x42FE4000 : PHYS_BASE & External TrustCache (23.3 KiB, < segLOWEST!)
   - 0x43004000 : vma2_arm64_e.img (81.67 MB static arm64e->v8.2 + 3.2 KiB EL1 (e)/GICv2 shim)
@@ -38,6 +40,20 @@ RD_IMG = WORK / "ramdisk_gpt.raw"
 
 STAGE_ADDR      = 0x00080000
 MBOX_BUF_PA     = 0x06000000
+STAGE1_PT_PA    = MBOX_BUF_PA + 0x1000  # 4 KiB-aligned L1 identity page table (torn down before EL2 entry)
+# EL2 Non-VHE (HCR_EL2.E2H=0) Stage-1 4 KiB granule, 39-bit VA (T0SZ=25 -> 512 x 1 GiB L1 blocks):
+#   - Attr0 = 0xFF: Normal Memory, Outer/Inner Write-Back Non-transient Read/Write-Allocate
+#   - Attr1 = 0x00: Device-nGnRnE
+#   - Entries 0..15  (0x00_0000_0000..0x03_FFFF_FFFF, 16 GiB): Normal WB WA, ISH, RW, X (BCM2712 4/8/16 GB DRAM;
+#     unlike BCM2711, BCM2712 has no MMIO at 0xFC000000..0xFFFF_FFFF — verified in stage1_ram.c & malum_platform.hpp)
+#   - Entries 64..127 (0x10_0000_0000..0x1F_FFFF_FFFF, 64 GiB): Device-nGnRnE, RW, XN (BCM2712 /arm-io + RP1 MMIO)
+STAGE1_MAIR_EL2       = 0x00000000000000FF
+STAGE1_TCR_EL2        = 0x80823519  # RES1(31,23) | PS=40b(2<<16) | TG0=4K | SH0=ISH | ORGN0=WBWA | IRGN0=WBWA | T0SZ=25
+STAGE1_L1_DRAM_ATTR   = 0x0000000000000741  # Valid|Block | AttrIndx=0 | AP[1]=1(RES1) | SH=ISH | AF=1 | XN=0
+STAGE1_L1_MMIO_ATTR   = 0x0040000000000445  # Valid|Block | AttrIndx=1 | AP[1]=1(RES1) | SH=0   | AF=1 | XN=1
+STAGE1_DRAM_GIB_COUNT = 16
+STAGE1_MMIO_GIB_START = 64
+STAGE1_MMIO_GIB_COUNT = 64
 INITRD_STAGE_PA = 0x08000000  # Optional 358 MiB initramfs staging (if used)
 CONSOLE_UART_PA = {"rp1": 0x1c00030000, "debug": 0x107d001000}  # RP1 UART0 (GPIO14/15), J14 debug UART
 ARM_IO_BASE     = 0x1000000000
@@ -47,6 +63,8 @@ EL2_PA         = 0x40080000
 PHYS_BASE      = 0x42F04000  # radio_firmware.py uses the 1 MiB below 0x42F00000
 VIRT_BASE = 0xfffffe0006F04000
 MEM_SIZE  = 0xBC000000        # ~2.93 GiB (safe on both 4 GB & 8 GB Pi 5; expandable to 7 GiB)
+# --mem-gb: RAM from PHYS_BASE up. Each ends 0x10FC000 below the end of a 4, 8 or 16 GB board's RAM.
+MEM_PROFILES = {3: MEM_SIZE, 7: 0x1BC000000, 15: 0x3BC000000}
 FB_RESERVE = 0x400000         # 4 MiB fallback framebuffer at the top of RAM, outside dram-size
 PANIC_SIZE = 0x100000         # 1 MiB panic log (/pram) just below it, inside dram-size, outside /memory
 TC_PA     = 0x42F04000
@@ -254,6 +272,15 @@ def quiet_patch_offset(cmdline: bytes) -> int | None:
     return digit_patch_offset(cmdline, SERIAL_ARG)
 
 
+def verbose_patch_offset(cmdline: bytes) -> int | None:
+    """Offset of the packer's '-v' flag inside boot_args, blanked to spaces when BOOT/cmdline.txt says quiet."""
+    hits = [m.start() for m in re.finditer(rb"(?:^| )(-v)(?:$| )", cmdline)]
+    if len(hits) != 1:
+        return None
+    pos = cmdline.find(b"-v", hits[0])
+    return 0x6C + pos if pos >= 0 else None
+
+
 def digit_patch_asm(bit: int, offset: int | None, name: str) -> str:
     """Stage-1 code that writes '0' over one boot_args digit when bit `bit` of malum_stage1_words() is set."""
     if offset is None:
@@ -268,8 +295,199 @@ def digit_patch_asm(bit: int, offset: int | None, name: str) -> str:
 """
 
 
+def verbose_patch_asm(bit: int, offset: int | None, name: str) -> str:
+    """Stage-1 code that blanks '-v' with spaces when bit `bit` of malum_stage1_words() is set."""
+    if offset is None:
+        return ""
+    return f"""    tbz     x15, #{bit}, {name}_done
+    ldr     x0, ={hex(BA_PA + offset)}
+    mov     w1, #0x20
+    strb    w1, [x0]
+    strb    w1, [x0, #1]
+{name}_done:
+"""
+
+
+def ram_detect_asm(table: list[int], stage1_sz: int) -> tuple[str, str]:
+    """Stage-1's call of stage1_ram.c, after DeviceTree and boot_args are in place, and the table it reads."""
+    code = f"""
+    /* Size boot_args and the DeviceTree for the RAM the firmware reports */
+    adr     x0, _start
+    add     x0, x0, #{stage1_sz:#x}
+    mov     sp, x0
+    sub     sp, sp, #32
+    stp     x15, x17, [sp]
+    str     x20, [sp, #16]
+    adr     x0, ram_layout
+    bl      malum_stage1_ram
+    ldp     x15, x17, [sp]
+    ldr     x20, [sp, #16]
+    add     sp, sp, #32
+    adr     x1, msg_ram_ok
+    adr     x2, msg_ram_packed
+    cmp     w0, #16
+    csel    x0, x1, x2, lo
+    bl      puts
+"""
+    data = f"""
+msg_ram_ok:     .asciz "[PI5-SILICON-M27] RAM size taken from the firmware\\r\\n"
+msg_ram_packed: .asciz "[PI5-SILICON-M27] RAM size unclear: keeping the packed size\\r\\n"
+.balign 8
+ram_layout: .quad {', '.join(f'{v:#x}' for v in table)}
+"""
+    return code, data
+
+
+
+def stage1_l1_descriptors() -> list[int]:
+    """Reference 512-entry EL2 Stage-1 L1 1 GiB-block page table for BCM2712 (4/8/16 GB Pi 5)."""
+    table = [0] * 512
+    for i in range(STAGE1_DRAM_GIB_COUNT):
+        table[i] = (i << 30) | STAGE1_L1_DRAM_ATTR
+    for i in range(STAGE1_MMIO_GIB_START, STAGE1_MMIO_GIB_START + STAGE1_MMIO_GIB_COUNT):
+        table[i] = (i << 30) | STAGE1_L1_MMIO_ATTR
+    return table
+
+
+def stage1_dcache_helpers_asm() -> str:
+    """Leaf ARM64 helpers (zero stack writes) for temporary EL2 identity-mapped D-cache around bulk copy64."""
+    mmio_base_desc = (STAGE1_MMIO_GIB_START << 30) | STAGE1_L1_MMIO_ATTR
+    return f"""
+stage1_mmu_enable:
+    /* Build 4 KiB L1 identity page table (512 x 1 GiB blocks) at x0 (STAGE1_PT_PA) */
+    mov     x1, x0
+    add     x2, x0, #0x1000
+1:  stp     xzr, xzr, [x1], #16
+    cmp     x1, x2
+    b.lo    1b
+
+    /* DRAM 0x00_0000_0000..0x03_FFFF_FFFF (entries 0..15): Normal WB RW-Allocate, ISH, RW, X */
+    mov     x1, x0
+    movz    x2, #{hex(STAGE1_L1_DRAM_ATTR)}
+    mov     x3, #{STAGE1_DRAM_GIB_COUNT}
+    mov     x4, #0x40000000
+2:  str     x2, [x1], #8
+    add     x2, x2, x4
+    subs    x3, x3, #1
+    b.ne    2b
+
+    /* BCM2712 /arm-io + RP1 MMIO 0x10_0000_0000..0x1F_FFFF_FFFF (entries 64..127): Device-nGnRnE, XN */
+    add     x1, x0, #{STAGE1_MMIO_GIB_START * 8}
+    ldr     x2, ={hex(mmio_base_desc)}
+    mov     x3, #{STAGE1_MMIO_GIB_COUNT}
+3:  str     x2, [x1], #8
+    add     x2, x2, x4
+    subs    x3, x3, #1
+    b.ne    3b
+
+    dsb     sy
+    movz    x1, #{hex(STAGE1_MAIR_EL2)}
+    msr     mair_el2, x1
+    ldr     x1, ={hex(STAGE1_TCR_EL2)}
+    msr     tcr_el2, x1
+    msr     ttbr0_el2, x0
+    tlbi    alle2
+    dsb     sy
+    isb
+
+    mrs     x28, sctlr_el2
+    bic     x1, x28, #(1 << 19)         /* clear WXN so writable identity-mapped Stage-1 text stays executable */
+    orr     x1, x1, #(1 << 0)           /* SCTLR_EL2.M */
+    orr     x1, x1, #(1 << 2)           /* SCTLR_EL2.C */
+    orr     x1, x1, #(1 << 12)          /* SCTLR_EL2.I */
+    bic     x28, x28, #(1 << 0)         /* ensure teardown always clears M */
+    bic     x28, x28, #(1 << 2)         /* ensure teardown always clears C */
+    msr     sctlr_el2, x1
+    isb
+    ret
+
+stage1_dc_civac:
+    cbz     x1, 2f
+    add     x1, x0, x1
+    bic     x0, x0, #63
+1:  dc      civac, x0
+    add     x0, x0, #64
+    cmp     x0, x1
+    b.lo    1b
+2:  ret
+
+stage1_mmu_disable:
+    dsb     sy
+    isb
+    msr     sctlr_el2, x28              /* clear SCTLR_EL2.M | SCTLR_EL2.C (restore pre-MMU state) */
+    dsb     sy
+    isb
+    tlbi    alle2
+    ic      iallu
+    dsb     sy
+    isb
+    ret
+"""
+
+
+def stage1_dcache_copy_asm(kc_off: int, kc_len: int, rd_sz: int, enabled: bool = True) -> str:
+    """Stage-1 bulk copy64 sequence for kernelcache + optional ramdisk, with EL2 D-cache when enabled."""
+    kc_aligned = align64(kc_len)
+    rd_aligned = align64(rd_sz)
+    if not enabled:
+        return f"""
+    /* Copy vma2_arm64_e.img (81.67 MB) -> {hex(KC_PA)} (uncached: --no-stage1-dcache) */
+    adr     x0, msg_copy_kc
+    bl      puts
+    adr     x10, _start
+    ldr     x11, ={hex(kc_off)}
+    add     x0, x10, x11
+    ldr     x1, ={hex(KC_PA)}
+    ldr     x2, ={hex(kc_aligned)}
+    bl      copy64
+
+    /* Optional: copy 358 MiB initramfs -> {hex(RD_PA)} */
+    ldr     x2, ={hex(rd_aligned)}
+    cbz     x2, skip_rd
+    adr     x0, msg_copy_rd
+    bl      puts
+    ldr     x0, ={hex(INITRD_STAGE_PA)}
+    ldr     x1, ={hex(RD_PA)}
+    ldr     x2, ={hex(rd_aligned)}  /* puts clobbers x2 */
+    bl      copy64
+skip_rd:
+"""
+    return f"""
+    /* Copy vma2_arm64_e.img (81.67 MB) -> {hex(KC_PA)} with temporary EL2 identity-mapped D-cache */
+    adr     x0, msg_copy_kc
+    bl      puts
+    ldr     x0, ={hex(STAGE1_PT_PA)}
+    bl      stage1_mmu_enable
+
+    adr     x10, _start
+    ldr     x11, ={hex(kc_off)}
+    add     x0, x10, x11
+    ldr     x1, ={hex(KC_PA)}
+    ldr     x2, ={hex(kc_aligned)}
+    bl      copy64
+    ldr     x0, ={hex(KC_PA)}
+    ldr     x1, ={hex(kc_aligned)}
+    bl      stage1_dc_civac
+
+    /* Optional: copy 358 MiB initramfs -> {hex(RD_PA)} while EL2 D-cache is active */
+    ldr     x2, ={hex(rd_aligned)}
+    cbz     x2, skip_rd
+    adr     x0, msg_copy_rd
+    bl      puts
+    ldr     x0, ={hex(INITRD_STAGE_PA)}
+    ldr     x1, ={hex(RD_PA)}
+    ldr     x2, ={hex(rd_aligned)}  /* puts clobbers x2 */
+    bl      copy64
+    ldr     x0, ={hex(RD_PA)}
+    ldr     x1, ={hex(rd_aligned)}
+    bl      stage1_dc_civac
+skip_rd:
+    bl      stage1_mmu_disable
+"""
+
 STAGE1_CONSOLE_C = SRC / "stage1_console.c"
 STAGE1_RANDOM_C = SRC / "stage1_random.c"
+STAGE1_RAM_C = SRC / "stage1_ram.c"
 STAGE1_CFLAGS = [
     "-Os", "-mstrict-align", "-mgeneral-regs-only", "-fno-pie", "-fno-stack-protector",
     "-fno-asynchronous-unwind-tables", "-fno-unwind-tables", "-fno-builtin", "-Wall", "-Wextra", "-Werror",
@@ -278,12 +496,13 @@ STAGE1_STACK = 0x400  # Stage-1 keeps at least this much of its 0x2000 slot free
 
 
 def build_stage1(asm: str, limit: int) -> bytes:
-    """Assemble Stage-1 and link the firmware-bootargs reader (stage1_console.c) and the
-    RNG200 seed mixer (stage1_random.c) behind it."""
+    """Assemble Stage-1 and link the firmware-bootargs reader (stage1_console.c), the RNG200 seed
+    mixer (stage1_random.c) and the RAM size detection (stage1_ram.c) behind it."""
     with tempfile.TemporaryDirectory() as td:
         s_file = Path(td) / "stage1.S"
         c_obj = Path(td) / "stage1_console.o"
         r_obj = Path(td) / "stage1_random.o"
+        m_obj = Path(td) / "stage1_ram.o"
         elf_file = Path(td) / "stage1.elf"
         bin_file = Path(td) / "stage1.bin"
         s_file.write_text(asm)
@@ -292,16 +511,16 @@ def build_stage1(asm: str, limit: int) -> bytes:
         if clang_tools.enabled():
             c_flags = ["-ffreestanding", *STAGE1_CFLAGS]
             objects = clang_tools.compile_objects(Path(td), [s_file], ["-ffreestanding"])
-            objects += clang_tools.compile_objects(Path(td), [STAGE1_CONSOLE_C, STAGE1_RANDOM_C], c_flags)
+            objects += clang_tools.compile_objects(Path(td), [STAGE1_CONSOLE_C, STAGE1_RANDOM_C, STAGE1_RAM_C], c_flags)
             return checked_stage1(clang_tools.text_only(elflink.link(objects, script), "stage 1"), limit)
-        for src, obj in ((STAGE1_CONSOLE_C, c_obj), (STAGE1_RANDOM_C, r_obj)):
+        for src, obj in ((STAGE1_CONSOLE_C, c_obj), (STAGE1_RANDOM_C, r_obj), (STAGE1_RAM_C, m_obj)):
             subprocess.run(["aarch64-linux-gnu-gcc", "-ffreestanding", "-nostdlib", *STAGE1_CFLAGS, "-c",
                             str(src), "-o", str(obj)], check=True)
         ld_s1 = Path(td) / "s1.ld"
         ld_s1.write_text(script)
         subprocess.run([
             "aarch64-linux-gnu-gcc", "-ffreestanding", "-nostdlib",
-            "-Wl,-T," + str(ld_s1), str(s_file), str(c_obj), str(r_obj), "-o", str(elf_file)
+            "-Wl,-T," + str(ld_s1), str(s_file), str(c_obj), str(r_obj), str(m_obj), "-o", str(elf_file)
         ], check=True)
         subprocess.run(["aarch64-linux-gnu-objcopy", "-O", "binary", "-j", ".text", str(elf_file), str(bin_file)],
                        check=True)
@@ -324,7 +543,11 @@ def build_parser():
     ap.add_argument("--cpus", type=int, default=4)
     ap.add_argument("--keep-rtc", action=argparse.BooleanOptionalAction, default=True,
                     help="Keep pl031-rtc mapped to BCM2712 SYS_TIMER (required by bsd_init)")
-    ap.add_argument("--mem-gb", type=int, default=7, choices=[3, 7], help="3 GiB (safe) or 7 GiB (Pi 5 8 GB full RAM)")
+    ap.add_argument("--stage1-dcache", action=argparse.BooleanOptionalAction, default=True,
+                    help="Enable temporary EL2 identity-mapped D-cache around Stage-1 bulk copy64 (default: on)")
+    ap.add_argument("--mem-gb", type=int, default=None, choices=sorted(MEM_PROFILES),
+                    help="always use 3, 7 or 15 GiB (4, 8 or 16 GB boards). Default: the size Stage-1 finds at boot, "
+                         "or 7 GiB if the firmware's device tree doesn't give a clear answer")
     ap.add_argument("--trustcache", type=Path, default=None, help="Single raw or IM4P TrustCache file (default: WORK/ramdisk.trustcache.ext)")
     ap.add_argument("--trustcaches", default="", help="Comma-separated list of raw/IM4P TrustCache files to combine into a multi-module External TrustCache")
     ap.add_argument("--extra-bins", default="", help="Comma-separated list of ad-hoc signed Mach-O binaries whose CDHashes are injected into TrustCache v2 Module 0")
@@ -353,7 +576,7 @@ def main():
         verify_boot_files(tftp, WORK)
 
     uart_pa = CONSOLE_UART_PA[args.console]
-    mem_size = 0x1BC000000 if args.mem_gb == 7 else MEM_SIZE
+    mem_size = MEM_PROFILES[args.mem_gb or 7]
     fb_width, fb_height, fb_stride, fb_reserve = 1024, 768, 4096, FB_RESERVE
     fb_fallback_pa = PHYS_BASE + mem_size - fb_reserve
     panic_pa, managed_mem, dram_size = panic_region_layout(mem_size, fb_reserve)
@@ -630,8 +853,9 @@ def main():
     add_sd_card_node(dt)
     add_nvme_msi_node(dt)
 
-    # BCM2712 MIP0 (RP1 MSI-X) interrupt controller node: 7 edge-triggered GIC-400 SPIs
-    # starting at INTID 160 (SPI 128). 0 to 5 are the 40-pin header's, 6 is Ethernet's. Ported from Pectin (github.com/Cosmo/pectin, 60541f9).
+    # BCM2712 MIP0 (RP1 MSI-X) interrupt controller node: 9 edge-triggered GIC-400 SPIs
+    # starting at INTID 160 (SPI 128). 0 to 5 are the 40-pin header's, 6 is Ethernet's,
+    # 7 is xHCI0's (RP1 line 31), 8 is xHCI1's (RP1 line 36). Ported from Pectin (github.com/Cosmo/pectin, 60541f9).
     gic_phandle = dt.nodes["/device-tree/arm-io/gic"]["AAPL,phandle"].value
     rp1_msi_path = "/device-tree/arm-io/rp1-msi"
     dt.nodes[rp1_msi_path] = {
@@ -639,7 +863,7 @@ def main():
         "compatible": Property("compatible", b"brcm,bcm2712-mip\x00"),
         "reg": Property("reg", struct.pack("<QQ", 0x130000, 0xc0)),
         "interrupt-parent": Property("interrupt-parent", gic_phandle),
-        "interrupts": Property("interrupts", struct.pack("<14I", *(x for n in range(160, 167) for x in (n, 0)))),
+        "interrupts": Property("interrupts", struct.pack("<18I", *(x for n in range(160, 169) for x in (n, 0)))),
     }
     dt.children.setdefault("/device-tree/arm-io", []).append(rp1_msi_path)
     dt.children[rp1_msi_path] = []
@@ -647,6 +871,9 @@ def main():
     # Stage-1 records the firmware FDT passed in x0 here: <u64 pa, u64 totalsize>, both 0 if
     # x0 held no valid FDT. Ported from Pectin (github.com/Cosmo/pectin, 60541f9) by Cosmo.
     dt.put("/device-tree/chosen", "firmware-fdt", bytes(16))
+    # What stage1_ram.c found: <u32 result, u32 board revision, u64 end of the RAM found>. All 0: --mem-gb was given.
+    # Result 1: size changed, 2: the packed size was right, 16 and up: packed size kept (reasons in stage1_ram.c).
+    dt.put("/device-tree/chosen", "malum-ram", bytes(16))
     if args.apple_usb_layout:
         dt = add_apple_usb(dt, args.apple_usb_layout)  # before the offsets below are taken
     dt_blob, dt_offs = dt.serialize_indexed()
@@ -659,6 +886,10 @@ def main():
     radio_descs = [dt_offs["/device-tree/chosen/" + n] for n in ("pi5-wifi-firmware", "pi5-bluetooth-hcd")]
     if [size for _, size in radio_descs] != [radio_firmware.WIFI_DESC_BYTES, radio_firmware.HCD_DESC_BYTES]:
         raise ValueError("Invalid radio firmware descriptors in DeviceTree")
+    ram_offs = [off_fdt, *(dt_offs["/device-tree/" + n][0] for n in (
+        "chosen/dram-size", "memory/reg", "pram/reg", "chosen/memory-map/Framebuffer", "chosen/malum-ram"))]
+    if any(off % 4 for off in ram_offs):
+        raise ValueError("Invalid RAM size properties in DeviceTree")
     (WORK / "vma2_pi5.dt").write_bytes(dt_blob)
 
     # 3. Build macOS 27 boot_args (4 KiB)
@@ -711,10 +942,20 @@ def main():
     radio_off = kc_off + align64(len(kc_blob)) + radio_firmware.HEADER_BYTES
     total_sz = radio_off + radio_firmware.SLOT_BYTES
     assert STAGE_ADDR + total_sz < MBOX_BUF_PA, f"Image overlaps MBOX_BUF_PA: {hex(STAGE_ADDR + total_sz)}"
-    # BOOT/cmdline.txt said quiet: boot_args serial=3 -> serial=0 (no XNU serial console).
+    # BOOT/cmdline.txt said quiet: boot_args serial=3 -> serial=0 and '-v' -> spaces (quiet console).
     # It said malum_native_irq=0: malum_native_irq=1 -> 0, so EL2 relays interrupts.
-    words_asm = digit_patch_asm(0, quiet_off, "quiet") + digit_patch_asm(
-        1, digit_patch_offset(cmdline, NATIVE_IRQ_ARG), "relay")
+    verbose_off = verbose_patch_offset(cmdline)
+    words_asm = (
+        digit_patch_asm(0, quiet_off, "quiet")
+        + verbose_patch_asm(0, verbose_off, "quiet_v")
+        + digit_patch_asm(1, digit_patch_offset(cmdline, NATIVE_IRQ_ARG), "relay")
+    )
+
+    ram_asm, ram_table = ram_detect_asm([
+        DT_PA, BA_PA, *ram_offs, PHYS_BASE, mem_size, fb_reserve, PANIC_SIZE, top_kd + 0x1000000,
+    ], stage1_sz) if args.mem_gb is None else ("", "")
+    bulk_copy_asm = stage1_dcache_copy_asm(kc_off, len(kc_blob), rd_sz, enabled=args.stage1_dcache)
+    dcache_helpers = stage1_dcache_helpers_asm() if args.stage1_dcache else ""
 
     asm = f"""
 .section .text.boot, "ax"
@@ -847,27 +1088,8 @@ seed_said:
     ldr     x1, ={hex(BA_PA)}
     ldr     x2, ={hex(align64(len(ba)))}
     bl      copy64
-{words_asm}
-    /* Copy vma2_arm64_e.img (81.67 MB) -> {hex(KC_PA)} */
-    adr     x0, msg_copy_kc
-    bl      puts
-    adr     x10, _start
-    ldr     x11, ={hex(kc_off)}
-    add     x0, x10, x11
-    ldr     x1, ={hex(KC_PA)}
-    ldr     x2, ={hex(align64(len(kc_blob)))}
-    bl      copy64
-
-    /* Optional: copy 358 MiB initramfs -> {hex(RD_PA)} */
-    ldr     x2, ={hex(align64(rd_sz))}
-    cbz     x2, skip_rd
-    adr     x0, msg_copy_rd
-    bl      puts
-    ldr     x0, ={hex(INITRD_STAGE_PA)}
-    ldr     x1, ={hex(RD_PA)}
-    ldr     x2, ={hex(align64(rd_sz))}  /* puts clobbers x2 */
-    bl      copy64
-skip_rd:
+{words_asm}{ram_asm}
+{bulk_copy_asm}
 
     /* Query Pi 5 VideoCore Property Mailbox for real 1024x768x32 HDMI framebuffer */
     ldr     x21, ={hex(MBOX_BUF_PA)}
@@ -963,13 +1185,8 @@ fl_radio:
     cmp     x0, x1
     b.lo    fl_radio
 
-    ldr     x0, ={hex(PHYS_BASE)}
-    ldr     x1, ={hex(top_kd)}
-fl_kc:
-    dc      cvac, x0
-    add     x0, x0, #64
-    cmp     x0, x1
-    b.lo    fl_kc
+    /* Bulk copy64 ran with temporary EL2 D-cache cleaned+invalidated via dc civac before SCTLR_EL2.M|C teardown
+     * (or uncached with --no-stage1-dcache); all payloads are at PoC/DRAM. Sync + invalidate I-cache before EL2. */
     dsb     sy
     ic      iallu
     dsb     sy
@@ -994,6 +1211,7 @@ copy_loop:
     b.hi    copy_loop
 copy_done:
     ret
+{dcache_helpers}
 
 puts:
     ldrb    w1, [x0], #1
@@ -1027,7 +1245,7 @@ msg_fb_ok:   .asciz "[PI5-SILICON-M27] VideoCore HDMI 1024x768x32 Framebuffer Ac
 msg_jump:    .asciz "[PI5-SILICON-M27] Flushing caches & jumping to Pure-EL1 EL2 Stub @ 0x40080000...\\r\\n"
 msg_relay:   .asciz "[PI5-SILICON-M27] cmdline.txt says malum_native_irq=0: EL2 relays interrupts\\r\\n"
 msg_quiet:   .asciz "[PI5-SILICON-M27] cmdline.txt says quiet: XNU serial console off (serial=0)\\r\\n"
-.balign 4
+{ram_table}.balign 4
 """
 
     stage1_blob = build_stage1(asm, stage1_sz)

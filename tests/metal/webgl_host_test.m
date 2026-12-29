@@ -32,6 +32,42 @@ static struct {
 static uint32_t gBufs = 1, gVa = 0x100000;
 static uint64_t gSeq;
 static pthread_mutex_t gLock = PTHREAD_MUTEX_INITIALIZER;
+enum { WEBGL_HOST_HIST = 64, WEBGL_HOST_HIST_BOS = 32 };
+static struct {
+    uint64_t seq;
+    uint32_t method;
+    uint32_t bo_count;
+    uint32_t bo_handles[WEBGL_HOST_HIST_BOS];
+} gJobHist[WEBGL_HOST_HIST];
+__attribute__((visibility("default"))) uint64_t webgl_host_seq(void) {
+    pthread_mutex_lock(&gLock);
+    const uint64_t s = gSeq;
+    pthread_mutex_unlock(&gLock);
+    return s;
+}
+__attribute__((visibility("default"))) unsigned
+webgl_host_jobs_with_surface(uint64_t after_seq, uint64_t through_seq, IOSurfaceID sid,
+                             unsigned *queued_out) {
+    unsigned matched = 0, queued = 0;
+    pthread_mutex_lock(&gLock);
+    for (uint32_t i = 0; i < WEBGL_HOST_HIST; i++) {
+        const uint64_t s = gJobHist[i].seq;
+        if (s <= after_seq || s > through_seq) continue;
+        const uint32_t m = gJobHist[i].method;
+        if (m == MALUM_SUBMIT_CL2 || m == MALUM_SUBMIT_TFU2 || m == MALUM_SUBMIT_CSD2) queued++;
+        for (uint32_t k = 0; k < gJobHist[i].bo_count; k++) {
+            const uint32_t h = gJobHist[i].bo_handles[k];
+            if (h && h < BUFFERS && gBuf[h].mem && gBuf[h].surface &&
+                IOSurfaceGetID(gBuf[h].surface) == sid) {
+                matched++;
+                break;
+            }
+        }
+    }
+    pthread_mutex_unlock(&gLock);
+    if (queued_out) *queued_out = queued;
+    return matched;
+}
 #ifdef WEBGL_HOST_MODEL
 /* Queued jobs run when somebody waits for them, which is as late as a GPU may be: whoever looks at their output,
  * writes to their input or gives their memory away without waiting changes the picture. */
@@ -64,6 +100,15 @@ static void later(uint32_t method, uint32_t handle, const void *rec, size_t size
     gLates++;
 }
 #endif
+/* the accelerator's buffers that nobody released (buffer_owner_test.m) */
+unsigned webgl_host_live(void) {
+    unsigned n = 0;
+    pthread_mutex_lock(&gLock);
+    for (uint32_t i = 1; i < gBufs; i++)
+        n += gBuf[i].mem != NULL;
+    pthread_mutex_unlock(&gLock);
+    return n;
+}
 static bool mine(mach_port_t c) {
     return c && c == gWebGLHostAccelerator;
 }
@@ -174,20 +219,37 @@ static kern_return_t request(uint32_t method, const uint64_t *in, uint32_t nin, 
         printf("     request %u?\n", method);
         return kIOReturnUnsupported;
     }
+    const uint32_t plain_m = malum_plain_method(method);
 #ifdef WEBGL_HOST_MODEL
     { /* a job without the queue overtakes it: it runs now (web_jobs_test.m) */
-        const uint32_t m = malum_plain_method(method);
-        const size_t size = m == MALUM_SUBMIT_CL2    ? sizeof(MalumQueuedCl)
-                            : m == MALUM_SUBMIT_TFU2 ? sizeof(MalumQueuedTfu)
-                            : m == MALUM_SUBMIT_CSD2 ? sizeof(MalumQueuedCsd)
-                                                     : 0;
+        const size_t size = plain_m == MALUM_SUBMIT_CL2    ? sizeof(MalumQueuedCl)
+                            : plain_m == MALUM_SUBMIT_TFU2 ? sizeof(MalumQueuedTfu)
+                            : plain_m == MALUM_SUBMIT_CSD2 ? sizeof(MalumQueuedCsd)
+                                                           : 0;
         if (size)
-            later(m, 0, rec, size, gSeq + 1);
+            later(plain_m, 0, rec, size, gSeq + 1);
         else
-            WEBGL_HOST_MODEL(m, rec);
+            WEBGL_HOST_MODEL(plain_m, rec);
     }
 #endif
     ++gSeq;
+    {
+        const uint32_t *bos = plain_m == MALUM_SUBMIT_CL2    ? ((const MalumQueuedCl *)rec)->bo_handles
+                              : plain_m == MALUM_SUBMIT_TFU2 ? ((const MalumQueuedTfu *)rec)->bo_handles
+                              : plain_m == MALUM_SUBMIT_CSD2 ? ((const MalumQueuedCsd *)rec)->bo_handles
+                                                             : NULL;
+        const uint32_t nbos = plain_m == MALUM_SUBMIT_CL2    ? ((const MalumQueuedCl *)rec)->bo_count
+                              : plain_m == MALUM_SUBMIT_TFU2 ? ((const MalumQueuedTfu *)rec)->bo_count
+                              : plain_m == MALUM_SUBMIT_CSD2 ? ((const MalumQueuedCsd *)rec)->bo_count
+                                                             : 0;
+        const uint32_t slot = (uint32_t)(gSeq % WEBGL_HOST_HIST);
+        const uint32_t keep = nbos < WEBGL_HOST_HIST_BOS ? nbos : WEBGL_HOST_HIST_BOS;
+        gJobHist[slot].seq = gSeq;
+        gJobHist[slot].method = plain_m;
+        gJobHist[slot].bo_count = keep;
+        for (uint32_t i = 0; i < keep; i++)
+            gJobHist[slot].bo_handles[i] = bos[i] & ~MALUM_JOB_READS;
+    }
     if (room) out[0] = gSeq, *nout = 1;
     return KERN_SUCCESS;
 }
@@ -1021,6 +1083,35 @@ static void marks_and_winding(void) {
     GL(void, DrawArrays, U, int, int)(4, 0, 3);
     GL(void, Finish, void)();
 }
+/* ANGLE gives every attribute a Metal buffer index of its own, also when they share one buffer: particle systems
+ * have 7 attributes (the WebGL Aquarium's bubbles), and WebGL promises 16 */
+static void many_attributes(void) {
+    static const int counts[] = {5, 6, 7, 16};
+    float data[4 * 16 * 2] = {0}; /* two floats each: WebGL allows a stride of 255 */
+    U b;
+    GL(void, GenBuffers, int, U *)(1, &b);
+    GL(void, BindBuffer, U, U)(0x8892, b);
+    GL(void, BufferData, U, long, const void *, U)(0x8892, sizeof data, data, 0x88E4);
+    for (size_t c = 0; c < sizeof(counts) / sizeof(*counts); ++c) {
+        const int n = counts[c];
+        NSMutableString *in = [NSMutableString string], *sum = [NSMutableString stringWithString:@"a0"];
+        for (int i = 0; i < n; ++i) {
+            [in appendFormat:@"layout(location = %d) in vec2 a%d; ", i, i];
+            if (i) [sum appendFormat:@" + a%d", i];
+        }
+        program([NSString stringWithFormat:@"#version 300 es\n%@void main() { gl_Position = vec4(%@, 0., 1.); }", in, sum].UTF8String,
+                "#version 300 es\nprecision mediump float; out vec4 o; void main() { o = vec4(1.); }");
+        for (int i = 0; i < n; ++i) {
+            GL(void, EnableVertexAttribArray, U)((U)i);
+            GL(void, VertexAttribPointer, U, int, U, uint8_t, int, const void *)
+            ((U)i, 2, 0x1406, 0, n * 8, (const void *)(intptr_t)(i * 8));
+        }
+        clear();
+        GL(void, DrawArrays, U, int, int)(5, 0, 4);
+        read_back();
+        STEP();
+    }
+}
 static void timer_query(void) {
     U q;
     uint64_t ns = 0;
@@ -1202,7 +1293,7 @@ static void scene(const char *name, int version, void (*draw)(void), bool gap) {
 }
 static char **gArgv;
 static int gChild = -1;
-enum { FORMATS = sizeof(kFormats) / sizeof(*kFormats), CHILDREN = FORMATS + 6 };
+enum { FORMATS = sizeof(kFormats) / sizeof(*kFormats), CHILDREN = FORMATS + 7 };
 static BOOL run_angle(void) {
     gl_ = dlopen("/System/Library/Frameworks/WebKit.framework/Versions/A/Frameworks/WebCore.framework/"
                  "Versions/A/Frameworks/libANGLE-shared.dylib",
@@ -1242,6 +1333,8 @@ static BOOL run_angle(void) {
         scene("formats that are only sampled", 2, sampled_formats, false);
     else if (gChild == FORMATS + 4)
         scene("blending of 32-bit float targets", 2, float_blending, false);
+    else if (gChild == FORMATS + 5)
+        scene("up to 16 vertex attributes", 2, many_attributes, false);
     else {
         gFormat = &kFormats[FORMATS - 1];
         gStencilToo = true;

@@ -10,6 +10,7 @@
  *   loader refuses on this device unless their header is retagged (metallib_retag.h). */
 #include "metallib_retag.h"
 #include "gpu_programs.h"
+#include "opengl.h"
 static BOOL rv_is_sim_metal_host(void) {
     static int sIs = -1;
     int is = __atomic_load_n(&sIs, __ATOMIC_RELAXED);
@@ -67,10 +68,10 @@ static id rv_sim_retagged_library_data(id data) {
     return dd;
 }
 
-/* An add-on's device for WindowServer (kernel hook: addon_slot.h). Nil without one, or when it declines. */
-static id rv_addon_desktop_device(mach_port_t port) {
+/* An add-on's device for WindowServer or an app (kernel hook: addon_slot.h). Nil without one, or when it declines. */
+static id rv_addon_device(const char *symbol, mach_port_t port) {
     void *bundle = dlopen(ADDON_DESKTOP_BUNDLE, 5 /* RTLD_LAZY | RTLD_LOCAL */);
-    id (*make)(uint32_t) = bundle ? (id(*)(uint32_t))dlsym(bundle, ADDON_DESKTOP_SYMBOL) : NULL;
+    id (*make)(uint32_t) = bundle ? (id(*)(uint32_t))dlsym(bundle, symbol) : NULL;
     return make ? make(port) : nil;
 }
 
@@ -154,15 +155,40 @@ static void rv_fill_limits(id device) {
 - (void)setAllowLibrariesFromOtherPlatforms:(BOOL)allow {
     _allowLibrariesFromOtherPlatforms = allow;
 }
+/* The kernel announces a scaler that processes HDR, without which QuartzCore offers no HDR modes, but nothing
+ * can use it. QuartzCore's own setting makes it adapt HDR videos on the GPU. Ported from Pectin (8faf196d, MIT). */
+static void rv_hdr_videos_on_gpu(void) {
+    static int done;
+    if (__atomic_exchange_n(&done, 1, __ATOMIC_ACQ_REL)) return;
+    const char *(*option)(unsigned) =
+        (const char *(*)(unsigned))dlsym((void *)-2, "CAGetDebugOptionEnvVariableName");
+    const char *(*value)(unsigned) =
+        (const char *(*)(unsigned))dlsym((void *)-2, "CAGetDebugValueEnvVariableName");
+    void (*setOption)(unsigned, unsigned) =
+        (void (*)(unsigned, unsigned))dlsym((void *)-2, "CASetDebugOption");
+    void (*setValue)(unsigned, unsigned) = (void (*)(unsigned, unsigned))dlsym((void *)-2, "CASetDebugValue");
+    if (!option || !value || !setOption || !setValue) return;
+    const unsigned forced = 62, which = 65, gpu = 2;
+    const char *a = option(forced), *b = value(which);
+    if (!a || strcmp(a, "CA_FORCE_PREFERRED_TONEMAP_ACCELERATOR") || !b ||
+        strcmp(b, "CA_PREFERRED_TONEMAP_ACCELERATOR")) {
+        malum_public_log("QuartzCore has no setting for HDR videos on the GPU");
+        return;
+    }
+    setValue(which, gpu);
+    setOption(forced, 1);
+}
+
 - (instancetype)initWithAcceleratorPort:(mach_port_t)port { return [self initWithAcceleratorPort:port options:0]; }
 - (instancetype)initWithAcceleratorPort:(mach_port_t)port options:(uint64_t)opts {
     (void)opts;
+    rv_hdr_videos_on_gpu();
     const char *prog = getprogname();
     if (prog && strcmp(prog, "WindowServer") == 0) {
         if (getenv("MALUM_NO_METAL_WS")) {
             return nil;
         }
-        id addon = rv_addon_desktop_device(port);
+        id addon = rv_addon_device(ADDON_DESKTOP_SYMBOL, port);
         if (addon) return addon;
         gDev.isWindowServer = 1;
         gIsWindowServer = 1;
@@ -185,6 +211,8 @@ static void rv_fill_limits(id device) {
         return nil;
 #endif
         if (getenv("MALUM_NO_METAL_APP")) return nil;
+        id addon = access(ADDON_APPS_LIST, 0 /* F_OK */) == 0 ? rv_addon_device(ADDON_APP_SYMBOL, port) : nil;
+        if (addon) return addon;
     }
 #if (defined(MALUM_CPU_METAL) && !defined(MALUM_G77_METAL)) || defined(MALUM_RK3588_MALI_METAL)
     gDev.useHwBo = 0;
@@ -561,8 +589,9 @@ static void rv_iosurface_refused(uint32_t sid, const char *why) {
 }
 static BOOL rv_pf_known(NSUInteger pf, BOOL iosurface) {
     /* 2-plane formats: only over an IOSurface, whose planes they read */
-    if (malum_block_side(pf) > 1) return !iosurface;
+    if (malum_block_side(pf) > 1) return !iosurface && malum_compressed_supported(pf);
     if (pf >= 505u && pf <= 507u) return iosurface && gIsWindowServer;
+    if (pf == 543u) return iosurface; /* 'x420', raw values: for compute (HDRProcessing) */
     if (pf == 500u || pf == 502u || pf == 503u || pf == 550u || pf == 551u) return iosurface;
     switch (pf) {
     case 1:
@@ -612,6 +641,7 @@ static BOOL rv_pf_known(NSUInteger pf, BOOL iosurface) {
     case 94:
     case 554:
     case 555: /* 32-bit */
+    case 250:
     case 252:
     case 253:
     case 255:
@@ -1499,6 +1529,7 @@ static int rv_ws_foreign_path(const char *p) {
     static const char *const kDirs[] = {
         "/System/Library/Frameworks/CoreImage.framework/",
         "/System/Library/Frameworks/MetalPerformanceShaders.framework/",
+        "/System/Library/PrivateFrameworks/HDRProcessing.framework/",
     };
     if (!p) return 0;
     for (unsigned i = 0; i < sizeof(kDirs) / sizeof(kDirs[0]); ++i) {
@@ -1633,8 +1664,15 @@ static void malum_warn_stub_library(void) {
 }
 - (id)newRenderPipelineStateWithDescriptor:(id)desc error:(NSError **)err {
     if (err) *err = nil;
-    if (!gDev.isWindowServer && desc) {
+    if (!gDev.isWindowServer) {
         id vf = [desc respondsToSelector:@selector(vertexFunction)] ? [desc vertexFunction] : nil;
+        if (!vf) { /* Apple's Metal stops the program here, or returns this error for no descriptor */
+            const char *why = desc ? "render pipeline: vertexFunction must not be nil"
+                                   : "render pipeline: pipeline descriptor is nil";
+            malum_public_log(why);
+            if (err) *err = rv_make_error(3 /* MTLLibraryErrorCompileFailure */, why);
+            return nil;
+        }
         id ff = [desc respondsToSelector:@selector(fragmentFunction)] ? [desc fragmentFunction] : nil;
         if ((vf && !malum_is_cls(vf, "MalumV3DFunction")) || (ff && !malum_is_cls(ff, "MalumV3DFunction")))
             return rv_new_air_render_pipeline(self, desc, err);
@@ -1730,10 +1768,10 @@ static void malum_warn_stub_library(void) {
         [desc respondsToSelector:@selector(magFilter)] && [desc respondsToSelector:@selector(minFilter)]) {
         s->_rvValid = 1;
         s->_rvNormalized = [desc normalizedCoordinates] ? 1 : 0;
-        s->_rvLinear =
-            ([desc magFilter] == 1 || [desc minFilter] == 1) ? 1 : 0; /* MTLSamplerMinMagFilterLinear */
-        s->_rvMinLinear = [desc minFilter] == 1;
-        s->_rvMagLinear = [desc magFilter] == 1;
+        /* MTLSamplerMinMagFilter: 0 nearest, 1 linear, 2 bicubic, which V3D doesn't have: linear comes closest */
+        s->_rvMinLinear = [desc minFilter] != 0;
+        s->_rvMagLinear = [desc magFilter] != 0;
+        s->_rvLinear = s->_rvMinLinear || s->_rvMagLinear;
         if ([desc respondsToSelector:@selector(sAddressMode)]) s->_rvAddrS = (uint8_t)[desc sAddressMode];
         if ([desc respondsToSelector:@selector(tAddressMode)]) s->_rvAddrT = (uint8_t)[desc tAddressMode];
         if ([desc respondsToSelector:@selector(borderColor)]) s->_rvBorder = (uint8_t)[desc borderColor];
@@ -1899,7 +1937,7 @@ static void malum_warn_stub_library(void) {
 - (NSUInteger)maxVertexAttributes {
     return MFRP_MAX_ATTRS;
 }
-/* per pixel, all colour attachments: 4 render targets of up to 128 bits (RGBA32) in the tile buffer */
+/* per pixel, all colour attachments: 8 render targets of up to 128 bits (RGBA32) in the V3D 7.1 tile buffer */
 - (NSUInteger)maxFramebufferStorageBits {
     return MFRP_MAX_RTS * 128u;
 }

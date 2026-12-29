@@ -786,6 +786,15 @@ static nir_def *fetch(nir_builder *b, unsigned t, unsigned fmt, nir_def *x, nir_
         return nir_vec4(b, nir_channel(b, c, 2), nir_channel(b, c, 1), nir_channel(b, c, 0),
                         nir_channel(b, c, 3));
     }
+    if (fmt == MFWS_FMT_BGR10A2) {
+        nir_def *w = ubo_load(b, 1, 2 + t, nir_iadd(b, row, nir_ishl_imm(b, x, 2)));
+        nir_def *c[3];
+        for (int i = 0; i < 3; i++)
+            c[i] = nir_fmul_imm(b, nir_u2f32(b, nir_iand_imm(b, nir_ushr_imm(b, w, 20 - 10 * i), 0x3ff)),
+                                1.0 / 1023.0);
+        return nir_vec4(b, c[0], c[1], c[2],
+                        nir_fmul_imm(b, nir_u2f32(b, nir_ushr_imm(b, w, 30)), 1.0 / 3.0));
+    }
     if (fmt == MFWS_FMT_XR10)
         return xr10_decode(b, ubo_load(b, 1, 2 + t, nir_iadd(b, row, nir_ishl_imm(b, x, 2))));
     if (fmt == MFWS_FMT_XR10_2P) {
@@ -1251,7 +1260,7 @@ static nir_def *color_program(nir_builder *b, uint64_t key, unsigned s, nir_def 
     const uint32_t prog = g_cprogs[id - 1];
     const int block = (int)PARAM_STRIDE * (s && KEY_CPROG(key, 0) ? 2 : 1);
     nir_def *c = nir_channels(b, t, 0x7), *a = nir_channel(b, t, 3);
-    const bool premultiplied = !mfws_fmt_is_ycc((int)KEY_FMT(key, s));
+    const bool premultiplied = !mfws_fmt_is_ycc((int)KEY_FMT(key, s)) && KEY_IN(key, s) != MFWS_IN_XRG;
     if (premultiplied) c = nir_fdiv(b, c, nir_fmax(b, a, nir_imm_float(b, 0.0005f)));
     for (int k = 0; k < MFWS_CPROG_OPS; k++)
         c = color_opcode(b, (prog >> (5 * k)) & 31u, c, block + k * 7 * 16);
@@ -2261,7 +2270,7 @@ static nir_shader *build_fs(uint64_t key) {
             nir_if *nif = nir_push_if(&b, inside);
             nir_def *in_col;
             if (mode == 1u) {
-                /* narrow_blur: single loop k = 0 .. 2*pairs - 1 (even=c-off, odd=c+off) */
+                /* narrow_blur: symmetric loop k = 0 .. pairs - 1 pairing (c - off) + (c + off) */
                 nir_variable *vk = nir_local_variable_create(b.impl, glsl_int_type(), "nb_k");
                 nir_variable *vacc = nir_local_variable_create(b.impl, glsl_vec4_type(), "nb_acc");
                 nir_store_var(&b, vk, nir_imm_int(&b, 0), 0x1);
@@ -2269,14 +2278,12 @@ static nir_shader *build_fs(uint64_t key) {
                 nir_loop *lp = nir_push_loop(&b);
                 nir_def *k = nir_load_var(&b, vk);
                 nir_break_if(&b, nir_ige(&b, k, cs_n));
-                nir_def *pidx = nir_ushr_imm(&b, k, 1);
-                nir_def *pos = nir_ine_imm(&b, nir_iand_imm(&b, k, 1), 0);
-                nir_def *ov = ubo_load(&b, 2, 1, nir_iadd_imm(&b, nir_ishl_imm(&b, pidx, 3), POFF(blur_off)));
-                nir_def *wk = ubo_load(&b, 1, 1, nir_iadd_imm(&b, nir_ishl_imm(&b, pidx, 2), POFF(blur_w)));
+                nir_def *ov = ubo_load(&b, 2, 1, nir_iadd_imm(&b, nir_ishl_imm(&b, k, 3), POFF(blur_off)));
+                nir_def *wk = ubo_load(&b, 1, 1, nir_iadd_imm(&b, nir_ishl_imm(&b, k, 2), POFF(blur_w)));
                 nir_def *ox = nir_channel(&b, ov, 0), *oy = nir_channel(&b, ov, 1);
-                nir_def *sx = nir_bcsel(&b, pos, nir_fadd(&b, cx, ox), nir_fsub(&b, cx, ox));
-                nir_def *sy = nir_bcsel(&b, pos, nir_fadd(&b, cy, oy), nir_fsub(&b, cy, oy));
-                nir_def *t = cs_bilinear(&b, 0, f0, sx, sy, w, h, pitch);
+                nir_def *t = nir_fadd(
+                    &b, cs_bilinear(&b, 0, f0, nir_fsub(&b, cx, ox), nir_fsub(&b, cy, oy), w, h, pitch),
+                    cs_bilinear(&b, 0, f0, nir_fadd(&b, cx, ox), nir_fadd(&b, cy, oy), w, h, pitch));
                 nir_store_var(&b, vacc, nir_fadd(&b, nir_load_var(&b, vacc), nir_fmul(&b, t, wk)), 0xf);
                 nir_store_var(&b, vk, nir_iadd_imm(&b, k, 1), 0x1);
                 nir_pop_loop(&b, lp);
@@ -2355,6 +2362,13 @@ static nir_shader *build_fs(uint64_t key) {
     default:
         out = col;
         break;
+    }
+    if (KEY_OP(key) == MFWS_OP_COPY_CLAMP && KEY_CPROG(key, 0)) {
+        nir_def *c = nir_channels(&b, out, 0x7);
+        for (int k = 0; k < MFWS_CPROG_OPS; k++)
+            c = color_opcode(&b, (g_cprogs[KEY_CPROG(key, 0) - 1] >> (5 * k)) & 31u, c,
+                             (int)PARAM_STRIDE + k * 7 * 16);
+        out = with_alpha(&b, c, one);
     }
     if (KEY_SB(key) != SB_HW || xr)
         /* the uber shader feeds Bvcm the unclamped stage result (its alpha is the blend weight) */
@@ -2820,6 +2834,7 @@ static bool begin_locked(const struct mfws_surface *dst, enum mf_load_action loa
                            dst->fmt == MFWS_FMT_RGBA8     ? MF_FORMAT_RGBA8_UNORM
                            : xr_u32                       ? MF_FORMAT_R32_UINT
                            : dst->fmt == MFWS_FMT_RGBA16F ? MF_FORMAT_RGBA16F
+                           : dst->fmt == MFWS_FMT_BGR10A2 ? MF_FORMAT_BGR10A2_UNORM
                                                           : MF_FORMAT_BGRA8_UNORM);
     struct mf_surface surf1;
     const struct mfws_surface *twin = twin_of(dst);
@@ -3766,10 +3781,13 @@ static int draw_locked(const struct mfws_draw *d) {
     if (n.op == MFWS_OP_SDF_OUT && (!f16 || (d->blend != MFWS_BLEND_NONE && d->blend != MFWS_BLEND_SDFU)))
         return decline("sdf-out-target", d);
     if (d->blend == MFWS_BLEND_SDFU && n.op != MFWS_OP_SDF_OUT) return decline("sdfu-op", d);
+    const bool hdr10 = dfmt == MFWS_FMT_BGR10A2;
+    if (hdr10 && (n.op != MFWS_OP_COPY_CLAMP || d->blend != MFWS_BLEND_NONE)) return decline("hdr10-op", d);
     const uint32_t dbpp = f16 ? 8u : 4u;
-    if (!d->dst.handle || !d->dst.va || (dfmt != MFWS_FMT_BGRA8 && dfmt != MFWS_FMT_RGBA8 && !xr && !f16) ||
-        d->dst.bpp == 1 || d->dst.width > MAX_TARGET || d->dst.height > MAX_TARGET ||
-        d->dst.pitch < d->dst.width * dbpp || (d->dst.bo_offset & 3u) != 0 ||
+    if (!d->dst.handle || !d->dst.va ||
+        (dfmt != MFWS_FMT_BGRA8 && dfmt != MFWS_FMT_RGBA8 && !xr && !f16 && !hdr10) || d->dst.bpp == 1 ||
+        d->dst.width > MAX_TARGET || d->dst.height > MAX_TARGET || d->dst.pitch < d->dst.width * dbpp ||
+        (d->dst.bo_offset & 3u) != 0 ||
         (uint64_t)d->dst.bo_offset + (uint64_t)d->dst.pitch * d->dst.height > d->dst.len ||
         (xr2p &&
          (d->dst.alpha_pitch < d->dst.width || (uint64_t)d->dst.bo_offset + (uint64_t)d->dst.alpha_off +
@@ -4157,7 +4175,7 @@ static int draw_locked(const struct mfws_draw *d) {
         } else if (n.op == MFWS_OP_CS_BLUR) {
             dp->cs_outside = d->copy_edge ? 1 : 0;
             if (d->blur_taps >= 1 && d->blur_taps <= 8) {
-                dp->cs_n = d->blur_taps * 2;
+                dp->cs_n = d->blur_taps;
             } else if (d->blur_taps >= 102) {
                 int dn = d->blur_taps - 100;
                 dp->cs_n = (dn & 1) ? dn : (dn / 2);
@@ -4407,8 +4425,8 @@ int mfws_clear(uint32_t conn, const struct mfws_surface *dst, const float rgba[4
         dfmt == MFWS_FMT_RGBA16F && c[0] == 0.0f && c[1] == 0.0f && c[2] == 0.0f && c[3] == 0.0f;
     const bool all_zero = c[0] == 0.0f && c[1] == 0.0f && c[2] == 0.0f && c[3] == 0.0f;
     if (dfmt == MFWS_FMT_RG16U && !all_zero) return 0; /* only zero clears for unsigned integer targets */
-    const bool can_hw_clear =
-        dfmt == MFWS_FMT_BGRA8 || dfmt == MFWS_FMT_RGBA8 || f16_zero || dfmt == MFWS_FMT_RG16U;
+    const bool can_hw_clear = dfmt == MFWS_FMT_BGRA8 || dfmt == MFWS_FMT_RGBA8 || f16_zero ||
+                              dfmt == MFWS_FMT_RG16U || dfmt == MFWS_FMT_BGR10A2;
     const uint32_t dbpp = dfmt == MFWS_FMT_RGBA16F ? 8u : 4u;
     if (can_hw_clear && dst->handle && dst->va && dst->bpp != 1 && dst->width <= MAX_TARGET &&
         dst->height <= MAX_TARGET && dst->pitch >= dst->width * dbpp && (dst->bo_offset & 3u) == 0 &&

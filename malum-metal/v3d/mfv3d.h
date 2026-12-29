@@ -63,6 +63,8 @@ struct mf_bo {
 /* Mirrors struct drm_v3d_submit_cl (Linux include/uapi/drm/v3d_drm.h) so the
  * kernel interface can follow the Linux uAPI one-to-one. */
 #define MF_MAX_JOB_BOS 64
+/* One per attribute: ANGLE gives each WebGL attribute a Metal buffer index of its own */
+#define MF_MAX_VBS 16
 /* a range of GPU addresses */
 struct mf_touch {
     uint32_t va, bytes;
@@ -151,6 +153,8 @@ struct mf_device {
 
 bool mf_device_init(struct mf_device *dev, const struct mf_backend_ops *ops, void *backend);
 void mf_device_finish(struct mf_device *dev);
+/* Extra threads that may compile one large shader (default 0). Set it before the first compile. */
+void mf_device_set_strategy_threads(struct mf_device *dev, unsigned n);
 /* Keep compiled QPU programs in a private directory (created if needed) and in
  * memory, so the same shader is compiled once rather than in every process.
  * Programs are only reused for the same input, compiler build and GPU.
@@ -347,7 +351,24 @@ enum mf_format {
     MF_FORMAT_S8,
     MF_FORMAT_ASTC_8X8,
     MF_FORMAT_ASTC_8X8_SRGB,
-    MF_FORMAT_RGB9E5, /* sampled only */
+    /* Ported from Pectin (github.com/Cosmo/pectin, 0235b232, 6932d9a9) by Cosmo; MIT license. */
+    MF_FORMAT_BC1,
+    MF_FORMAT_BC1_SRGB,
+    MF_FORMAT_BC2,
+    MF_FORMAT_BC2_SRGB,
+    MF_FORMAT_BC3,
+    MF_FORMAT_BC3_SRGB,
+    MF_FORMAT_RGB9E5,
+    MF_FORMAT_ETC2_RGB8,
+    MF_FORMAT_ETC2_RGB8_SRGB,
+    MF_FORMAT_ETC2_RGB8A1,
+    MF_FORMAT_ETC2_RGB8A1_SRGB,
+    MF_FORMAT_ETC2_RGBA8,
+    MF_FORMAT_ETC2_RGBA8_SRGB,
+    MF_FORMAT_EAC_R11,
+    MF_FORMAT_EAC_R11_SNORM,
+    MF_FORMAT_EAC_RG11,
+    MF_FORMAT_EAC_RG11_SNORM,
 #define X(name, ...) MF_FORMAT_##name,
     MF_PLAIN_TARGETS(X)
 #undef X
@@ -492,7 +513,8 @@ struct mf_cl {
 
 enum mf_load_action { MF_LOAD_DONT_CARE, MF_LOAD_LOAD, MF_LOAD_CLEAR };
 
-#define MF_MAX_RTS 4
+/* Ported from Pectin (github.com/Cosmo/pectin, 7423058c) by Cosmo; MIT license. */
+#define MF_MAX_RTS 8
 /* One colour target of a general render pass. */
 struct mf_rt_target {
     struct mf_surface surf; /* surf.bo == NULL: no target in this slot */
@@ -519,6 +541,51 @@ struct mf_zs_target {
     bool load, store;
 };
 
+/* Per-job V3D 7.1 hardware Early-Z state machine (mirrors Mesa v3dv_ez_state). */
+enum mf_ez_state {
+    MF_EZ_UNDECIDED = 0,
+    MF_EZ_LT_LE = 1, /* EARLY_Z_DIRECTION_LT_LE */
+    MF_EZ_GT_GE = 2, /* EARLY_Z_DIRECTION_GT_GE */
+    MF_EZ_DISABLED = 3,
+};
+
+/* Per-job BCL dirty-state cache to skip redundant identical packets between draws.
+ * Invalidated on job_begin_cfg(), mf_job_new_part(), and mf_job_append().
+ * CLIP_WINDOW and VIEWPORT_OFFSET deduplication is strictly disabled when job->bin_window is set. */
+struct mf_bcl_state_cache {
+    bool valid;
+    uint32_t cfg_bits_key;
+    bool stencil_valid;
+    bool stencil_two_sided;
+    uint8_t stencil_front_raw[16];
+    uint8_t stencil_back_raw[16];
+    uint32_t color_write_mask;
+    uint32_t blend_enables;
+    uint32_t blend_cfg[MF_MAX_RTS];
+    bool blend_color_valid;
+    uint16_t blend_color_f16[4];
+    bool depth_bounds_valid;
+    float depth_bounds_min;
+    float depth_bounds_max;
+    float depth_offset_factor;
+    float depth_offset_units;
+    float depth_offset_limit;
+    uint32_t flat_flags[4];
+    uint32_t nopersp_flags[4];
+    uint32_t centroid_flags[4];
+    bool clip_valid;
+    uint32_t clip_x0, clip_y0, clip_x1, clip_y1;
+    bool vp_offset_valid;
+    float vp_tx, vp_ty;
+    float vp_sx, vp_sy;
+    float vp_tz, vp_sz;
+    float zmin, zmax;
+    float point_size;
+    float line_width;
+    uint8_t vpm_bin_Vc;
+    uint8_t vpm_Vc;
+};
+
 #define MF_MAX_WINDOW_DRAWS 384
 struct mf_job {
     /* Half-open pixel extent of contiguous loaded tiles stored by the RCL.
@@ -541,6 +608,8 @@ struct mf_job {
     struct mf_zs_target zs[2];
     bool has_zs;
     enum mf_format zs_format;
+    uint8_t ez_state;       /* enum mf_ez_state */
+    uint8_t first_ez_state; /* first decided direction for RCL config */
     float clear_depth;
     uint8_t clear_stencil;
     enum mf_load_action load;
@@ -588,6 +657,9 @@ struct mf_job {
     * every sample of every target and of depth/stencil; loads and stores move all samples
     * (struct mf_rt_target), a depth/stencil surface is 2x as wide and tall as the pass */
     bool msaa;
+    /* A draw counts samples: every tile then ends by switching the counter off. The renderer keeps the
+     * address after the job, and later jobs would write to it when the memory has another use. */
+    bool counted;
     /* layered pass: 'layers' layers rendered from per-layer tile lists (the binner sorts
     * primitives by their geometry shader's layer); each target's layer k at k * layer_stride,
     * depth/stencil's at k * zs[i].layer_stride. 0 or 1: one layer. */
@@ -610,6 +682,7 @@ struct mf_job {
         uint16_t x0, y0, x1, y1;
         float tx, ty;
     } clips[MF_MAX_WINDOW_DRAWS];
+    struct mf_bcl_state_cache bcl_cache;
 };
 
 /* General render pass: colour targets 'rts[0..nrt-1]' (empty slots allowed)
@@ -778,10 +851,10 @@ struct mf_draw {
     uint32_t instance_count; /* 0 or 1 -> single instance; > 1 -> instanced */
     uint32_t first_instance;
     /* optional multi-VB / typed attributes / instanced divisors (0 = vb[0], FLOAT, divisor 0) */
-    struct mf_vertex_buffer extra_vbs[4]; /* vb slots 1..4 */
-    uint8_t attr_vb[16];                  /* 0 = draw->vb, 1..4 = extra_vbs[slot-1] */
-    uint8_t attr_type[16];                /* enum mf_attr_type (0 = FLOAT) */
-    uint32_t attr_divisor[16];            /* 0 = per-vertex, >0 = per-instance divisor */
+    struct mf_vertex_buffer extra_vbs[MF_MAX_VBS - 1]; /* vb slots 1..MF_MAX_VBS - 1 */
+    uint8_t attr_vb[16];                               /* 0 = draw->vb, else extra_vbs[slot-1] */
+    uint8_t attr_type[16];                             /* enum mf_attr_type (0 = FLOAT) */
+    uint32_t attr_divisor[16];                         /* 0 = per-vertex, >0 = per-instance divisor */
     /* --- general passes ---
     * rt: per target blend / write mask (job->nrt entries; NULL = legacy RT0 state)
     * ubos: NIR UBO index n -> buffer (replaces ubo_bo[] when ubo_count > 0)

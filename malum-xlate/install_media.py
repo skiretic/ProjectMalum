@@ -134,11 +134,12 @@ def publish(part: Path, final: Path, digest: str) -> None:
 
 
 class Lock:
-    """One installer per cache directory."""
+    """One installer per cache directory, and none while a helper of an earlier one is still at work."""
 
     def __init__(self, cache: Path) -> None:
         cache.mkdir(parents=True, exist_ok=True)
         self.file = (cache / "lock").open("a")
+        self.helper = cache / "helper.lock"  # install_helper.py holds it; made here, so that it isn't root's
 
     def __enter__(self) -> "Lock":
         try:
@@ -146,6 +147,14 @@ class Lock:
         except BlockingIOError:
             raise MediaError(f"another malum-install is using {Path(self.file.name).parent}",
                              events.PREFLIGHT) from None
+        with self.helper.open("a") as file:
+            try:
+                fcntl.flock(file, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                self.file.close()
+                raise MediaError("an earlier malum-install has ended, but its helper is still finishing. Nothing was "
+                                 "changed. Wait a minute, then run the same command again. If it still says this, "
+                                 "restart the computer first", events.PREFLIGHT) from None
         return self
 
     def __exit__(self, *exc) -> None:
@@ -224,7 +233,8 @@ def fetch(url: str, part: Path, total: int | None, label: str) -> None:
         code, status = _curl(url, part, total, label)
         if code == 0:
             return
-        if code not in LOST and not (code == 22 and status in ("408", "429", "500", "502", "503", "504")):
+        refused = status[:1] in ("4", "5") and status not in BUSY  # curl's exit code for it is 22, over HTTP/2 also 56
+        if refused or code not in LOST and not (code == 22 and status in BUSY):
             raise MediaError(f"the download of {url} stopped (curl exit {code}, HTTP {status}). Run the same command "
                              "to resume")
         now = time.monotonic()
@@ -242,6 +252,7 @@ def fetch(url: str, part: Path, total: int | None, label: str) -> None:
 
 # curl's exit codes for a network that is gone: no DNS, no connection, cut off, too slow (--speed-time), TLS cut off.
 LOST = (5, 6, 7, 16, 18, 28, 35, 52, 55, 56, 92)
+BUSY = ("408", "429", "500", "502", "503", "504")  # answers of a server that are worth another try
 PATIENCE = 900  # seconds without a single new byte before a download is given up
 
 
@@ -313,8 +324,11 @@ def download_ipsw(cache: Path) -> Path:
         events.CURRENT.info(STEP, f"Downloading macOS {VERSION} ({BUILD}), {need / 1e9:.1f} GB to go. "
                             "Interrupting is safe; the next run resumes.")
         fetch(IPSW_URL, part, IPSW_BYTES, "Downloading the IPSW")
-    if part.stat().st_size != IPSW_BYTES or not verified(part, IPSW_DIGEST, "IPSW"):
-        raise MediaError(f"{part} does not match the pinned SHA-256. Delete it and run again")
+    if part.stat().st_size != IPSW_BYTES:
+        raise MediaError("the download of macOS ended too early. Run the same command to resume")
+    if not verified(part, IPSW_DIGEST, "IPSW"):
+        part.unlink()  # going on with it could never work
+        raise MediaError("the downloaded macOS was damaged, so it was removed. Run the same command to download it again")
     publish(part, final, IPSW_DIGEST)
     return final
 

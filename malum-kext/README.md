@@ -81,7 +81,7 @@ These are the kext's defaults. Your packed image can already set some, like `mal
 | `pi5_pcie_gen` | `2` | PCIe generation 1–3 for NVMe link training when PCIe1 is down. Without it, `dtparam=pciex1_gen=<1..3>` in `config.txt` (firmware FDT `max-link-speed`) applies, and Gen 2 otherwise. If the firmware already trained the link (NVMe boot), we keep its speed. |
 | `malum_nvme` | `1` | `0` skips Stage 2b PCIe1/NVMe bring-up, for boards with no NVMe HAT. |
 | `malum_nvme_pollers` | `1` | How many NVMe I/O waiters poll the completion queue at once (1 to 63); the rest sleep until their command is done. One suits the Pi's 4 cores. Raise it where an XNU thread wakeup costs much more than a poll. |
-| `malum_nvme_irq` | `0` | `1` lets the NVMe waiter that polls the completion queue sleep until the drive's MSI-X interrupt, after 20 µs of polling. The interrupt is tested once with an admin command, and after every controller reset. If it does not arrive, or goes missing three times in a row, the driver polls again. Off until it has been tested with a drive. On `MalumPi5Status`, `NvmeInterruptDriven`, `NvmeSleeps` and `NvmeWaitsPolled` mean the same as the SD ones. |
+| `malum_nvme_irq` | `1` | `1` lets the NVMe waiter that polls the completion queue sleep until the drive's MSI-X interrupt, after 20 µs of polling. The interrupt is tested once with an admin command, and after every controller reset. If it does not arrive, or goes missing three times in a row, the driver polls again. `0` always polls. On `MalumPi5Status`, `NvmeInterruptDriven`, `NvmeSleeps` and `NvmeWaitsPolled` mean the same as the SD ones. |
 | `pi5_nvme_hmb_mb` | `128` | Cap in MiB on the NVMe host memory buffer offered to DRAM-less controllers, never more than the controller's HMPRE. `0` turns it off. `HMBPreferredPages` and `HMBAllocatedPages` on `MalumPi5NVMeController` show what was asked for and what was allocated. |
 | `malum_quiesce` | `1` | At halt and restart, before PSCI: stops RP1 Ethernet DMA, halts both RP1 xHCIs and sends the NVMe a normal shutdown (CC.SHN), then waits for CSTS.SHST up to the drive's RTD3E clamped to 1–10 s, or 5 s if the drive doesn't report one. `0` publishes no `MalumPi5Quiesce` service and shuts down the old way. |
 | `pi5_pwrbtn` | `1` | Power button. `0` leaves the pin alone and publishes no service, `1` sends the macOS power key, `2` only logs and counts presses. |
@@ -95,6 +95,8 @@ These are the kext's defaults. Your packed image can already set some, like `mal
 | `malum_wifi_diag` | `0` | Sum of switches for finding out why Wi-Fi frames get lost: 1 logs the firmware's totals that changed every five seconds and every event of a join, 2 stops asking for the noise level, 4 leaves the retry limits at the firmware's 7 and 6 instead of 15, 8 turns Bluetooth coexistence off in the Wi-Fi firmware, 16 sends everything at 24 Mbit/s, 32 answers scans with nothing while connected. None changes the transmit power. |
 | `malum_wifi_wpa3` | `0` | `1` offers WPA3-Personal to macOS and joins WPA3-only networks. Not tried on a Pi yet; see [`docs/WIFI_PERF.md`](../docs/WIFI_PERF.md) |
 | `malum_usb_quirks` | `1` | Programs the Pi 5 device tree's DWC3 settings on both RP1 xHCIs: AXI pipe limit 8 (field value 7), TX threshold of 2 packets with burst 8, park mode off for SS, HS and FS/LS, enhanced FS NAK handling, and no receiver detection in P3. `0` goes back to the earlier register values (pipe field 8, no quirk bits). |
+| `malum_xhci_irq` | `0` | Opt-in RP1 xHCI MSI-X wakeup mode (`1` enables; default `0` keeps polling until verified on Pi 5 hardware). When enabled, checks the firmware FDT USB interrupt mask, quiesces controller state before routing (default edge; see `malum_xhci_irq_level`), self-tests both controllers with a No-Op command TRB, and falls back to polling on self-test failure, missed interrupts, or an empty-ISR storm. |
+| `malum_xhci_irq_level` | `0` | With `malum_xhci_irq=1`, selects RP1 MSI-X trigger mode for xHCI0/xHCI1: `0` uses edge-triggered MSI-X matching Pi 5 `rp1.dtsi`; `1` uses level-triggered MSI-X with APBS acknowledge after MMIO readback. |
 | `malum_eth_irq` | `1` | The Ethernet worker sleeps until the GEM's interrupt. The interrupt is tested when the port starts; if it does not arrive, the worker polls. `0` makes it poll always. `MalumEthInterruptDriven` in `ioreg -r -n ethernet` says which is in use, next to the packet, drop and wakeup counters. |
 | `malum_eth_tso` | `1` | macOS hands over TCP frames of up to 64 KiB and the driver cuts them into segments, with checksums from the GEM. `0` leaves the cutting to macOS. |
 | `malum_eth_txkick` | `1` | Restarts the Ethernet transmitter when it sits idle with frames still queued. `EthTxRestarts` on `MalumPi5Status` counts the restarts. `0` leaves it alone. |
@@ -110,7 +112,7 @@ These are the kext's defaults. Your packed image can already set some, like `mal
 | `malum_bo_bench` | `0` | `1` measures allocating, clearing, reading and writing 1, 8 and 32 MiB buffers in both modes once at startup (`[malum:bo]` lines). |
 | `malum_sd` | `1` | RK3588 (`rk3588_dwmmc.cpp`): `0` disables the DesignWare microSD block driver (`0xFE2C0000`). |
 | `rd` | — | Standard XNU root-device boot-arg (e.g. `rd=disk1s1` for ramdisk boot); RK3588's `rk3588_dwmmc.cpp` checks it to defer microSD registration until after ramdisk root discovery. |
-| `pi5_v3d_mmu_fatal` | `0` | `1` fails a job on any GPU MMU fault. At `0`, binning and rendering run past page-table-invalid faults (counted as `V3DSoftMmuFaults`); see `v3d_mmu_fault.hpp`. |
+| `pi5_v3d_mmu_fatal` | `0` | `1` fails a job on any GPU MMU fault. At `0`, binning and rendering run past page-table-invalid faults (counted as `V3DSoftMmuFaults`, the newest one in `V3DSoftFaultJob`, `Address`, `Buffer` and `Flags`); see `v3d_mmu_fault.hpp`. `V3DLastFailure` and its `Job`, `Address`, `Buffer` and `Us` describe the last job that failed, also at a timeout; `v3d_jobs.h` explains the bits. |
 | `pi5_v3d_selftest` | `1` | Runs TFU and compute diagnostics during GPU init. |
 | `malum_header` | `0` | `1` turns on the RP1 40-pin header drivers (GPIO, I²C1, SPI0, UART0..4) for the interfaces enabled in the firmware FDT. |
 | `malum_hdmi_audio` | `0` | `1` publishes the HDMI audio output (LPCM in stereo, 5.1 and 7.1 at 32 to 192 kHz, 16 bit: what the monitor's EDID lists and the video mode has room for) as a CoreAudio device. Clean-room driver, see [docs/CLEANROOM-HDMI-AUDIO.md](../docs/CLEANROOM-HDMI-AUDIO.md). |
@@ -118,7 +120,7 @@ These are the kext's defaults. Your packed image can already set some, like `mal
 | `malum_hdmi_audio_test_sad` | `0` | For silent tests only: one short audio descriptor and its speakers, `0x`, the first speaker byte and the three EDID bytes (`0x097f01` = stereo, 32 to 192 kHz, 16 bit; `0x4f0f7f07` = 7.1, 32 to 192 kHz, 16 to 24 bit), added to those of the monitor, so that formats it does not take can be set up. Sound in such a format may be noise. |
 | `malum_hdmi_audio_unproven` | `0` | Also offer what the monitor lists but nobody has verified on this hardware: `1` = 20 and 24 bit, `2` = 7.1 at 176.4 and 192 kHz, `3` = both. |
 | `malum_hdmi_audio_thr` | `0` | Non-zero: raw value written to the MAI FIFO threshold register instead of the driver default, for tuning on the Pi. |
-| `malum_hotplug` | `1` | Polls both HDMI connectors. `0` keeps whatever was connected at boot, `2` reports connected at startup no matter what. Without a monitor, macOS keeps drawing the first display while an add-on (`addon_slot.h`) reads it, at 1920x1080 if none was there at startup or at the size of the monitor on the add-on's card if the add-on passes on its EDID, and lets it go 30 s after the add-on stops. |
+| `malum_hotplug` | `1` | Polls both HDMI connectors. `0` keeps whatever was connected at boot, `2` reports connected at startup no matter what. Without a monitor, macOS keeps drawing the first display while an add-on (`addon_slot.h`) reads it, at 1920x1080 if none was there at startup, and lets it go 30 s after the add-on stops. |
 | `malum_dual_hdmi` | `1` | Publishes independent displays when it can. This also turns on display-directed swaps with one active sink. `0` skips registering the second display. |
 | `malum_dual_direct` | `0` | With two displays, `1` draws a picture straight into its display's back buffer instead of copying it there. Not tried with two monitors yet. One display always works that way. |
 | `malum_edid_colors` | `0` | `1` tells macOS the colours that the display reports instead of sRGB. On a display with many colours, 8-bit windows then look too strong: the compositor converts only video and RGBA16Float pictures. |
@@ -139,6 +141,33 @@ These are the kext's defaults. Your packed image can already set some, like `mal
 | `fips_mode` | Unset | corecrypto's own flags, passed on by `cc_fips_test`; the integration boot-args set `4`, which skips the userspace self-test. The kext only reads it for `malum_pacrw`. |
 | `malum_devfused` | `0` | At `0`, Malum sets `effective-production-status-ap` in `IODeviceTree:/chosen` to `1`: a Pi 5 is shipping silicon, while the Apple VM device tree says dev-fused prototype, which apps like Geekbench read. `1` keeps the booted value. Geekbench also reads `hw.engineering_sample`; `malum_pack.py` boots XNU with `-engineering_sample_hide_status`, so it reads 0. |
 | `pi5_res` | Unset | Optional `WxH` override for the framebuffer resolution, e.g. `1920x1080` or `1280x720`. |
+| `malum_dvfs_boost_ms` | `350` | Input/activity DVFS boost duration in milliseconds (`0` to `2000`) when `malum_dvfs` is enabled. |
+| `malum_nvme_hmb_mb` | `64` | Caps NVMe Host Memory Buffer allocation in MiB (up to `256`; `0` disables HMB). Alias: `pi5_nvme_hmb_mb`. |
+| `malum_nvme_zeromap` | `1` | Enables zero-map DMA for NVMe I/O buffers. `0` disables zero-map DMA. |
+| `malum_nvme_vptr_cache` | `1` | Enables virtual-to-physical translation caching for NVMe transfers (`0` disables). |
+| `malum_nvme_posted_db` | `1` | Maps NVMe doorbell registers as posted Device-GRE memory (`0` falls back to Device-nGnRnE BAR0). |
+| `malum_nvme_fast_barriers` | `1` | Uses lightweight barriers on the NVMe submission/completion fast path (`0` uses full barriers). |
+| `malum_nvme_fast_4k` | `1` | Enables the 4 KiB single-page fast path in the NVMe driver (`0` disables). |
+| `malum_nvme_dc_ivac` | `2` | Cache-invalidation mode for NVMe reads (`0` to `2`; `2` uses targeted `dc ivac` invalidation). |
+| `malum_nvme_mdts_kb` | `1024` | Caps maximum NVMe data transfer size in KiB (`256` to `2048`). |
+| `malum_nvme_apst` | `0` | `0` disables NVMe Autonomous Power State Transitions for lower latency; `1` keeps the drive default. |
+| `malum_nvme_unmap` | `1` | Enables NVMe Dataset Management (TRIM/UNMAP) support (`0` disables). |
+| `malum_nvme_lowqd_spin_us` | `1` | Low-QD foreground read spin window in microseconds (`0` = early-yield only; non-zero enables predictive adaptive spin). |
+| `malum_nvme_bg_chunk_kb` | `256` | Enables adaptive NVMe background write chunking with the given chunk size in KiB (`0` disables). |
+| `malum_nvme_bg_fg_window` | Default | Foreground activity window size (`1` to `4`) for NVMe adaptive background write chunking. |
+| `malum_nvme_fg_reserve` | Default | Hardware I/O slots reserved for foreground traffic (`0` to `15`) during adaptive background chunking. |
+| `malum_nvme_fg_grace_us` | Default | Foreground grace window in microseconds before background writes resume full throughput. |
+| `malum_nvme_bg_starve_us` | Default | Maximum background write starvation threshold in microseconds (`1000` to `250000`). |
+| `malum_nvme_bg_pace_us` | `0` | Base inter-chunk pacing delay in microseconds for NVMe background writes (`0` disables pacing). |
+| `malum_nvme_bg_credit_kb` | Default | Background write burst credit in KiB when pacing is enabled (`0`, or `256` to `8192`). |
+| `malum_nvme_bg_credit_min_kb` | Default | Minimum background write chunk size in KiB under credit pressure. |
+| `malum_nvme_fg_target_us` | Default | Target foreground read latency in microseconds (`100` to `2000`) for adaptive background pacing. |
+| `malum_nvme_bg_debt_max_us` | Default | Maximum pacing debt cap in microseconds (`malum_nvme_bg_pace_us` to `2000`). |
+| `malum_pcie_aspm` | `0` | `1` allows PCIe Active State Power Management; `0` keeps ASPM disabled for lower NVMe latency. |
+| `malum_pcie_mps` | Auto | Overrides PCIe Max Payload Size in bytes (`128`, `256`, or `512`, clamped to common link capability). |
+| `malum_pcie_exttag` | `1` | Enables PCIe 8-bit Extended Tag Field when supported by the endpoint (`0` disables). |
+| `malum_pcie_mrrs` | Auto | Overrides PCIe Max Read Request Size in bytes (`128` to `4096`, at least `MPS`). |
+| `malum_sync_boot` | `0` | `1` forces synchronous driver initialization during boot instead of overlapping independent stages asynchronously. |
 
 > [!WARNING]
 > RTC charging needs a compatible rechargeable cell. Check the cell's rated charge voltage first, because the

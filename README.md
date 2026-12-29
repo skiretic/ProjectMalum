@@ -67,6 +67,8 @@ No virtual machine. No remote desktop. No Linux underneath.</p>
 
 The Pi built the app. It's running the iPhone Simulator, too.
 
+**[Watch the film](https://youtu.be/lDtjLkdpAQc)** (45 seconds). The computers in it are 3D, the screens were recorded on a Pi 5.
+
 ## It shouldn't work
 
 macOS expects Apple's chips at every level. The Pi has none of them.
@@ -129,7 +131,7 @@ Tested on an 8 GB Pi 5 with macOS 27.2.1 (`26B131`).
 | Xcode | Write a SwiftUI app, press Run, and it runs. |
 | iPhone Simulator | Boots iOS 27.3 and runs apps. It takes its time, and many of its background services have to be off. |
 | Metal apps | SpriteKit and SceneKit draw. Other apps are hit and miss, and Weather still crashes. |
-| Safari | Pages, JavaScript, WebGL and video, drawn by the GPU. Google Maps is missing its controls. |
+| Safari | Pages, JavaScript, WebGL and video, drawn by the GPU. Videos with sound need [HDMI sound turned on](docs/STATUS.md#known-problems). Google Maps' controls don't always appear. |
 | Spotify, Firefox | Spotify's Mac app plays your music once HDMI sound is on. Firefox plays Widevine video. |
 | Minecraft: Java Edition | Yes, really. In a small window and with mods, for now. We changed one of the mods for the Pi, and that version isn't published yet. |
 | Intel apps | Old Intel Mac apps run through Rosetta 2. Slowly. You add Apple's Rosetta yourself, by hand. [Details](docs/ROSETTA.md) |
@@ -138,8 +140,8 @@ Tested on an 8 GB Pi 5 with macOS 27.2.1 (`26B131`).
 | HDMI sound | Off until you turn it on with `malum_hdmi_audio=1`. We'd like to hear from more TVs. |
 | Ethernet and Wi-Fi | Gigabit over the cable, and WPA2 Wi-Fi from the normal menu. WPA3 is built in, but off until we've tested it. |
 | Bluetooth | It starts and shows up in macOS. Mice and headsets need more testing. |
-| Storage | macOS starts from an SD card. NVMe is in too: up to 63 commands at once, host memory buffer, and PCIe Gen 2, or Gen 3 with one line in `config.txt`. [Pectin](https://github.com/Cosmo/pectin) reads at over 500 MB/s with a similar driver. We don't have a drive to test Malum's with, so [tell us your number](https://github.com/Cam396/ProjectMalum/issues/new). |
-| Start over the network | macOS can come from another computer over Ethernet. One Pi 5 has reached the desktop that way, once. We're still testing it. |
+| Storage | macOS starts from an SD card and runs from an NVMe drive. Starting from an NVMe drive alone isn't tested yet. Our Samsung PM991 reads at up to 880 MB/s and writes at up to 826 MB/s over PCIe Gen 3, and does up to 162,000 small random reads a second. Gen 3 is one line in `config.txt`; without it, the drive runs at Gen 2. [Details](docs/STATUS.md#nvme) |
+| Start over the network | macOS can come from another computer over Ethernet. Images built only on a Mac reached the desktop on our Pi 5 in 10 of 11 first starts that way. It needs one extra setting. [Details](docs/STATUS.md#network-and-storage) |
 | USB | Keyboards, mice, hubs and drives. Plug them in and they work. |
 | 40-pin header | GPIO, I²C, SPI and serial. Off until you turn it on with `malum_header=1`. |
 | Fan, clock, power button | All there. Restart and shut down work too. |
@@ -165,9 +167,9 @@ Want one of these gone? That's what [Help out](#help-out) is for. The rest is in
 
 ## Install
 
-**One command on a Mac. That's the whole setup.**
+**One command on a Mac or a Linux computer. That's the whole setup.**
 
-1. Open Terminal on an Apple silicon Mac and paste this:
+1. Open Terminal on a Mac (Apple silicon or Intel) or on Linux and paste this:
 
    ```bash
    curl -fsSL https://raw.githubusercontent.com/Cam396/ProjectMalum/main/install.sh | bash
@@ -178,13 +180,16 @@ Want one of these gone? That's what [Help out](#help-out) is for. The rest is in
 
 It takes about 30 minutes on a fast connection, most of it Apple's 25.6 GB download, plus the time to write the card.
 
-**The installer is new.** It was tested on disk images, and an image built only on a Mac started a Pi 5 over the network
-and reached the desktop, once. Nobody has started a Pi from a card it made yet, so please
+**The installer is new.** We've used it for one real SD card so far. It ran on the Pi itself, and the Pi then started
+from that card alone. Nobody has told us yet how it goes with a card made on a Mac, so please
 [tell us](https://github.com/Cam396/ProjectMalum/issues/new) how it goes, good or bad.
 
-No Linux machine, no Xcode, no Homebrew. macOS comes straight from Apple, and nothing from Apple is in this repo.
+**Intel Macs and Linux are the newest part.** An image made only on Linux reached the desktop on our Pi. On an Intel
+laptop that runs macOS (not one of Apple's) the installer made a complete image, but we haven't started a Pi from that one yet.
 
-You need an Apple silicon Mac with about 100 GB free, a Raspberry Pi 5 with 8 GB of memory and the official 27 W supply, and a spare SD card of 32 GB or more. **The card gets erased**, but only after you've typed its name. The installer can write an NVMe drive in a USB enclosure too, but [we haven't tested starting from one](docs/STATUS.md#nvme).
+No Xcode, no Homebrew. macOS comes straight from Apple: there are no macOS files and no Apple binaries in this repo.
+
+You need a Mac with about 100 GB free or a Linux computer with Debian 13, Raspberry Pi OS from October 2025, or newer, a Raspberry Pi 5 with 8 GB of memory and the official 27 W supply, and a spare SD card of 32 GB or more. **The card gets erased**, but only after you've typed its name. The installer can write an NVMe drive in a USB enclosure too, but [we haven't tested starting from one](docs/STATUS.md#nvme).
 
 Want to look before you run it? [Read the script](install.sh), or [clone the repo and start it yourself](docs/INSTALL.md).
 
@@ -243,10 +248,10 @@ that name. Here it runs directly on the Pi, with nothing underneath but the boot
 
 ## Numbers
 
-![Up to 2,100 multi-core and 940 single-core in Geekbench 7, 120 fps on the desktop, 1 Gbit/s over Ethernet, 140 Mbit/s over Wi-Fi, 90 MB/s from the SD card](docs/assets/best-numbers.webp)
+![Up to 2,100 multi-core and 940 single-core in Geekbench 7, 120 fps on the desktop, 1 Gbit/s over Ethernet, 140 Mbit/s over Wi-Fi, 900 MB/s reading from an NVMe drive](docs/assets/best-numbers.webp)
 
 Rounded up a little. Measured: [936 and 2,097 in Geekbench 7](https://browser.geekbench.com/v7/cpu/1140590), 941 Mbit/s over
-Ethernet, 135 Mbit/s over Wi-Fi, 87 MB/s from the SD card. That's an overclocked Pi with a big cooler: 3.4 GHz for
+Ethernet, 135 Mbit/s over Wi-Fi, 880 MB/s from the SSD and 87 MB/s from an SD card. That's an overclocked Pi with a big cooler: 3.4 GHz for
 Geekbench, 3.1 GHz for the rest. The 120 fps is the best case, seen on a 120 Hz monitor. Our own test screen stops at 60.
 
 A stock Pi scores [728 and 1,777](https://browser.geekbench.com/v7/cpu/1140693). **[All numbers, and how we measured them →](docs/PERFORMANCE.md)**
@@ -259,9 +264,12 @@ A stock Pi scores [728 and 1,777](https://browser.geekbench.com/v7/cpu/1140693).
   crypto library.
 - **Missing:** pointer authentication, which the Pi's processor doesn't have, and separate GPU memory for each program.
   They all share one address space.
-- **Still on:** Apple's code signing check (AMFI).
+- **Partly on:** Apple's code signing check (AMFI). It still checks the signature of a program when it starts. It no
+  longer notices code that's changed in memory afterwards, and two smaller checks are looser.
+- **Same for everyone:** the key that stands in for the Secure Enclave, which a Pi doesn't have. It's in our source code, so
+  don't count on the keychain to protect a password.
 
-[SECURITY.md](SECURITY.md) and [docs/SIP-MINIMAL.md](docs/SIP-MINIMAL.md) say exactly what is off and why.
+[SECURITY.md](SECURITY.md) and [docs/SIP-MINIMAL.md](docs/SIP-MINIMAL.md) say what is off and why.
 
 ## Malum and Pectin
 

@@ -12,15 +12,20 @@ APFS partition (root=PARTUUID=), and the image boots directly. malum_install.py 
 from __future__ import annotations
 
 import argparse
+import contextlib
+import errno
 import hashlib
 import ipaddress
 import json
 import os
+import platform
 import plistlib
 import re
+import shutil
 import signal
 import subprocess
 import sys
+import time
 import uuid
 from pathlib import Path
 
@@ -38,6 +43,9 @@ ISC_BYTES = 2 << 30
 ISC_VOLUMES = (("iSCPreboot", "b"), ("xART", None), ("Hardware", "h"))  # xART's role: apfs_xart.assign_xart
 XART_ENTITLEMENT = "com.apple.private.apfs.xart"
 XART_ROLE = 256
+BUSY_SECONDS = 20
+DETACH_TRIES = 20  # one second apart
+STOPPED = []  # the signal, if one ended this
 APFS_TYPE = "7C3457EF-0000-11AA-AA11-00306543ECAC"
 EFI_TYPE = "C12A7328-F81F-11D2-BA4B-00A0C93EC93B"
 CMDLINE_TEMPLATE = Path(__file__).resolve().parents[1] / "config/cmdline.txt"
@@ -54,6 +62,9 @@ NVRAM_STORE = "PI5NVRAM.BIN"
 # than WebKit waits and stays blank, which is worse than the missing icons.
 METAL_BUNDLE_DIR = "System/Library/Extensions"
 METAL_OVERRIDE_DIR = "Library/GPUBundles"  # on Data; a copy here hides the one above
+TYPES_BUNDLE = Path(__file__).resolve().parent.parent / "malum-metal/types/MalumTypes.bundle"
+TYPES_DIR = "System/Library/CoreServices/CoreTypes.bundle/Contents/Library"
+TYPES_NAME = "MalumTypes.bundle"
 DISABLED_SERVICES = {"com.apple.WindowServer": True, "com.apple.DumpPanic": True}  # crash-loop without the GPU bundle
 # Background daemons that keep the Pi's load average high and slow the desktop; coreduetd and dasd also
 # flood the serial console with AppleVPKeyStore failures (no device keybag). mobileactivationd can't
@@ -100,7 +111,15 @@ def stop_once(number: int, _frame) -> None:
     """Ctrl-C, or a closed window: the disk images are detached on the way out, and nothing interrupts that."""
     for n in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
         signal.signal(n, signal.SIG_IGN)
+    STOPPED.append(number)
     sys.exit(128 + number)
+
+
+def handle_stops() -> None:
+    signal.signal(signal.SIGINT, stop_once)
+    signal.signal(signal.SIGTERM, stop_once)  # the installer is gone (install_helper.py)
+    if signal.getsignal(signal.SIGHUP) != signal.SIG_IGN:  # nohup says to go on
+        signal.signal(signal.SIGHUP, stop_once)
 
 
 def run(*cmd: str) -> str:
@@ -115,7 +134,10 @@ def run(*cmd: str) -> str:
 
 
 def plist(*cmd: str) -> dict:
-    return plistlib.loads(subprocess.run(cmd, check=True, capture_output=True).stdout)
+    r = subprocess.run(cmd, capture_output=True)
+    if r.returncode:
+        sys.exit(f"{' '.join(cmd)} failed ({r.returncode}):\n{r.stderr.decode(errors='replace')}")
+    return plistlib.loads(r.stdout)
 
 
 def attach(path: Path, *opts: str) -> list[dict]:
@@ -123,6 +145,35 @@ def attach(path: Path, *opts: str) -> list[dict]:
 
 
 APFS_CONTAINER_HINT = "EF57347C-0000-11AA-AA11-00306543ECAC"  # synthesized container disks
+
+
+def detach(*disks: str) -> None:
+    """Every image gets its tries, whatever happens to the others or to this build. macOS can go on with a step for a
+    while after its command was stopped (seen with resizeContainer), and an image that stays attached keeps its space
+    until the next restart, even without its file."""
+    failed, stop = [], None
+    for disk in disks:
+        tries = 0
+        while True:
+            try:
+                if tries:
+                    time.sleep(1)
+                run("hdiutil", "detach", disk)
+                break
+            except SystemExit as error:
+                if isinstance(error.code, int):  # stop_once, and that comes only once: this try doesn't count
+                    stop = error
+                    continue
+                tries += 1
+                if not os.path.exists(disk):  # gone all the same
+                    break
+                if tries == DETACH_TRIES:
+                    failed.append(f"{disk} is still attached: {error.code}")
+                    break
+    if failed:
+        sys.exit("\n".join(failed))
+    if stop:
+        raise stop
 
 
 def whole_disk(entities: list[dict]) -> str:
@@ -146,6 +197,52 @@ def raw(dev: str) -> str:
     return dev.replace("/dev/disk", "/dev/rdisk")
 
 
+def attached(image: Path, disk: str) -> bool:
+    """Whether disk is the attached image file, and not something that got its number since. Not by the path: a file
+    has more than one on macOS (/private/tmp, /System/Volumes/Data/Users), and realpath doesn't know all of them."""
+    for i in plist("hdiutil", "info", "-plist")["images"]:
+        if any(e.get("dev-entry") == disk for e in i.get("system-entities", [])):
+            return os.path.samefile(i["image-path"], image)
+    return False
+
+
+def open_partition(target: str, image: Path, disk: str) -> int:
+    """target, a partition of the attached image, for raw writing. macOS holds it for a moment longer than it says
+    after an unmount, mostly less than 0.1 s. Only that is worth waiting for, and nothing has been written then."""
+    began, waited, told = time.monotonic(), False, False
+    while True:
+        try:
+            fd = os.open(raw(target), os.O_RDWR)
+            break
+        except OSError as error:
+            if error.errno != errno.EBUSY:
+                raise
+        busy = time.monotonic() - began
+        if busy >= BUSY_SECONDS:
+            sys.exit(f"macOS kept the new image's partition {target} busy for {BUSY_SECONDS} seconds. Nothing was "
+                     "written to it. Run the same command again")
+        if busy >= 2 and not told:
+            print(f"[NVME-IMG] macOS still holds the new image's partition; trying again for {BUSY_SECONDS} seconds",
+                  flush=True)
+            told = True
+        waited = True
+        time.sleep(0.1)
+    try:
+        if waited:  # it is open now, so it can't change any more
+            print(f"{target} was busy for {time.monotonic() - began:.1f} s", flush=True)
+            try:
+                same = attached(image, disk)
+            except Exception as error:  # noqa: BLE001 - whatever the reason, not knowing is not enough to write
+                sys.exit(f"couldn't check that {disk} is still the new image ({error}). Nothing was written to it. "
+                         "Run the same command again")
+            if not same:
+                sys.exit(f"{disk} is no longer the new image. Nothing was written to it. Run the same command again")
+    except BaseException:  # a signal too: an open partition would keep the image attached
+        os.close(fd)
+        raise
+    return fd
+
+
 def container_for_store(store: str) -> dict:
     for c in plist("diskutil", "apfs", "list", "-plist")["Containers"]:
         if any("/dev/" + s["DeviceIdentifier"] == store for s in c["PhysicalStores"]):
@@ -166,9 +263,10 @@ def mount(dev: str) -> Path:
     return Path(plist("diskutil", "info", "-plist", dev)["MountPoint"])
 
 
-def build_apfs_grow(out: Path, xart_out: Path) -> None:
+def build_apfs_grow(out: Path, xart_out: Path) -> Path:
     """Ad-hoc signed, so malum_pack.py --extra-bins can put the CDHash in the TrustCache. The second
-    copy also claims the xART entitlement, honored because the TrustCache makes it a platform binary."""
+    copy also claims the xART entitlement, honored because the TrustCache makes it a platform binary.
+    Returns the one to run on this Mac: an Intel Mac can't run what goes to the Pi and gets a copy of its own."""
     run("clang", "-arch", "arm64", "-O2", "-o", str(out), str(APFS_GROW_SRC))
     run("codesign", "-s", "-", "-f", str(out))
     ents = out.with_suffix(".entitlements")
@@ -177,6 +275,11 @@ def build_apfs_grow(out: Path, xart_out: Path) -> None:
                     f'<plist version="1.0"><dict><key>{XART_ENTITLEMENT}</key><true/></dict></plist>\n')
     run("cp", str(out), str(xart_out))
     run("codesign", "-s", "-", "-f", "--entitlements", str(ents), str(xart_out))
+    if platform.machine() == "arm64":
+        return out
+    host = out.with_name("apfs_grow_host")
+    run("clang", "-arch", platform.machine(), "-O2", "-o", str(host), str(APFS_GROW_SRC))
+    return host
 
 
 def build_display_keep(out: Path) -> None:
@@ -225,6 +328,19 @@ def boot_command(template: str, root: str) -> str:
     return template.strip().replace("{root_uuid}", str(uuid.UUID(root)).upper()) + "\n"
 
 
+PERSONAL = ("account", "hostname", "timezone", "ip")
+
+
+def boot_receipt(receipt: dict) -> bytes:
+    """The receipt as it goes on BOOT, which every computer can read and which goes along with an image: without names,
+    time zone and address. The whole one stays in the cache."""
+    public = json.loads(json.dumps(receipt))
+    for part in (public, public.get("base") or {}):
+        for key in PERSONAL:
+            (part.get("options") or {}).pop(key, None)
+    return (json.dumps(public, indent=2, sort_keys=True) + "\n").encode()
+
+
 def fill_boot(image: Path, boot_dir: Path, root_guid: str, receipt: dict | None) -> dict:
     """Write the boot files as FAT32 into the image's EFI partition; returns their SHA-256s.
 
@@ -242,7 +358,7 @@ def fill_boot(image: Path, boot_dir: Path, root_guid: str, receipt: dict | None)
     hashes = {name: hashlib.sha256(data).hexdigest() for name, data in files.items()}
     if receipt is not None:
         receipt["boot_files"] = hashes
-        files[RECEIPT_NAME] = (json.dumps(receipt, indent=2, sort_keys=True) + "\n").encode()
+        files[RECEIPT_NAME] = boot_receipt(receipt)
     with image.open("r+b") as f:
         efi = [p for p in gpt.partitions(f) if p["type"] == EFI_TYPE]
         if len(efi) != 1:
@@ -270,6 +386,26 @@ def install_bundle(bundle: Path, system: Path, data: Path) -> None:
     run("codesign", "--verify", "--strict", "--all-architectures", str(dest))
 
 
+def install_types_bundle(data: Path, *, create_dir: bool = False) -> bool:
+    """The Raspberry Pi 5 picture for About This Mac. An install never fails because of it."""
+    dest = data / TYPES_DIR / TYPES_NAME
+    try:
+        if create_dir:
+            dest.parent.mkdir(parents=True, exist_ok=True)
+        elif not dest.parent.is_dir():
+            raise FileNotFoundError(f"no {dest.parent}")
+        shutil.rmtree(dest, ignore_errors=True)
+        shutil.copytree(TYPES_BUNDLE, dest, copy_function=shutil.copyfile)
+        for path in (dest, *dest.rglob("*")):
+            path.chmod(0o755 if path.is_dir() else 0o644)
+            if os.geteuid() == 0:
+                os.chown(path, 0, 0)
+    except OSError as error:
+        print(f"About This Mac keeps its usual picture: {error}", flush=True)
+        return False
+    return True
+
+
 def group_system_data(grow: Path, system: str) -> bool:
     """Volume-group System (index 0) and Data (index 1); False if macOS refuses."""
     roles = []
@@ -287,7 +423,7 @@ def group_system_data(grow: Path, system: str) -> bool:
 def root_file(path: Path, content: bytes, mode: int = 0o644) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_bytes(content)
-    os.chown(path, 0, 0)
+    macos_account.set_owner(path, 0, 0)
     path.chmod(mode)
 
 
@@ -328,7 +464,7 @@ def provision_data(data: Path, ssh_key: str | None, ip: ipaddress.IPv4Interface 
     if ssh_key:
         ssh_dir = data / "private/var/root/.ssh"
         ssh_dir.mkdir(parents=True, exist_ok=True)
-        os.chown(ssh_dir, 0, 0)
+        macos_account.set_owner(ssh_dir, 0, 0)
         ssh_dir.chmod(0o700)
         root_file(ssh_dir / "authorized_keys", f"{ssh_key}\n".encode(), 0o600)
     root_file(disabled_path, plistlib.dumps(disabled))
@@ -349,7 +485,7 @@ def provision_data(data: Path, ssh_key: str | None, ip: ipaddress.IPv4Interface 
         # macOS forgets the Underscan slider without it (docs/OVERSCAN.md); the same files as malum-display-keep.sh
         keep_dir = data / "Library/Application Support/Malum"
         keep_dir.mkdir(parents=True, exist_ok=True)
-        os.chown(keep_dir, 0, 0)
+        macos_account.set_owner(keep_dir, 0, 0)
         keep_dir.chmod(0o755)
         root_file(keep_dir / "malum-display-keep", display_keep.read_bytes(), 0o755)
         root_file(data / "Library/LaunchDaemons/local.malum.display-keep.plist",
@@ -361,20 +497,26 @@ def provision_data(data: Path, ssh_key: str | None, ip: ipaddress.IPv4Interface 
 
 
 def copy_cryptex(dmg: Path, dest: Path) -> None:
-    ents = attach(dmg, "-readonly")
+    # Mounting is a step of its own: on a Pi, hdiutil says "no mountable file systems" about the larger one.
+    disk = whole_disk(attach(dmg, "-readonly", "-nomount"))
     try:
-        mnt = next(e["mount-point"] for e in ents if "mount-point" in e)
+        volumes = container_for_store(apfs_partition(disk))["Volumes"]
+        if len(volumes) != 1:
+            sys.exit(f"expected one volume in {dmg}, got {len(volumes)}")
+        dev = "/dev/" + volumes[0]["DeviceIdentifier"]
+        run("diskutil", "mount", "readOnly", dev)
         dest.mkdir(parents=True, exist_ok=True)
-        run("ditto", mnt, str(dest))
+        run("ditto", plist("diskutil", "info", "-plist", dev)["MountPoint"], str(dest))
     finally:
-        run("hdiutil", "detach", whole_disk(ents))
+        detach(disk)
 
 
 def read_public_key(path: Path) -> str:
+    """The key without its comment, which is usually the name of a person and of their computer."""
     key = path.read_text().strip()
     if "\n" in key or not key.startswith(("ssh-", "ecdsa-", "sk-")):
         sys.exit(f"{path} is not a single OpenSSH public key")
-    return key
+    return " ".join(key.split()[:2])
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -407,13 +549,36 @@ def build_parser() -> argparse.ArgumentParser:
     return ap
 
 
+def to_caller(*paths: Path) -> None:
+    """What root made here belongs to whoever called sudo."""
+    if os.environ.get("SUDO_UID"):
+        for path in paths:
+            os.chown(path, int(os.environ["SUDO_UID"]), int(os.environ["SUDO_GID"]))
+
+
 def main() -> None:
+    made = []
+    try:
+        build(made)
+    except BaseException as error:
+        if not STOPPED:
+            raise
+        if not isinstance(error, SystemExit) or isinstance(error.code, str):
+            with contextlib.suppress(OSError):  # whoever read this may be gone
+                print(error, flush=True)
+        for path in made:  # an unfinished image is of no use to the next run
+            with contextlib.suppress(OSError):
+                path.unlink()
+        sys.exit(128 + STOPPED[0])
+
+
+def build(made: list) -> None:
+    """The file of the new image goes into made before it exists."""
     ap = build_parser()
     args = ap.parse_args()
     if sys.platform != "darwin" or os.geteuid() != 0:
         sys.exit("run on macOS with sudo")
-    for n in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
-        signal.signal(n, stop_once)
+    handle_stops()
     ssh_key = read_public_key(args.root_ssh_key) if args.root_ssh_key else None
     user_key = read_public_key(args.user_ssh_key) if args.user_ssh_key else None
     if (args.kcpassword or user_key) and not args.account:
@@ -443,9 +608,11 @@ def main() -> None:
     args.out.parent.mkdir(parents=True, exist_ok=True)
     tools = args.tools_dir or args.out.parent
     tools.mkdir(parents=True, exist_ok=True)
+    if args.tools_dir:  # at once: a build that is stopped must leave nothing that only root can remove
+        to_caller(tools)
     grow = tools / "apfs_grow"
     grow_xart = tools / "apfs_grow_xart"
-    build_apfs_grow(grow, grow_xart)
+    host_grow = build_apfs_grow(grow, grow_xart)
     display_keep = tools / "malum-display-keep"
     build_display_keep(display_keep)
     # Block-copy the OS image's container (sealed System volume intact) into an APFS partition of the
@@ -456,6 +623,7 @@ def main() -> None:
         src = apfs_partition(whole_disk(os_ents))
         src_bytes = plist("diskutil", "info", "-plist", src)["TotalSize"]
         part_bytes = ((src_bytes + (1 << 20) - 1) & ~((1 << 20) - 1)) + (1 << 20)  # diskutil may round down
+        made.append(args.out)
         run("mkfile", "-n", args.size, str(args.out))
         ents = attach(args.out, "-imagekey", "diskimage-class=CRawDiskImage", "-nomount")
         disk = whole_disk(ents)
@@ -464,11 +632,13 @@ def main() -> None:
         if plist("diskutil", "info", "-plist", target)["TotalSize"] < src_bytes:
             sys.exit(f"partition {target} is smaller than the OS container ({src_bytes} B)")
         run("diskutil", "unmountDisk", "force", disk)
-        subprocess.run(["dd", f"if={raw(src)}", f"of={raw(target)}", "bs=4m", "status=progress"], check=True)
+        fd = open_partition(target, args.out, disk)
+        try:
+            subprocess.run(["dd", f"if={raw(src)}", "bs=4m", "status=progress"], stdout=fd, check=True)
+        finally:
+            os.close(fd)
     finally:
-        if disk:
-            run("hdiutil", "detach", disk)
-        run("hdiutil", "detach", whole_disk(os_ents))
+        detach(*([disk] if disk else []), whole_disk(os_ents))
     with args.out.open("r+b") as f:  # apfs_boot_util aborts mount-phase-1 without an iSC container
         isc_first, isc_last = gpt.add_partition(f, ISC_BYTES, ISC_TYPE, "iSC")
 
@@ -502,6 +672,7 @@ def main() -> None:
         run("mount", "-uw", str(sys_mnt))
         if args.metal_bundle:
             install_bundle(args.metal_bundle, sys_mnt, data_mnt)
+            install_types_bundle(data_mnt, create_dir=True)
         fips = sys_mnt / "usr/libexec/cc_fips_test"
         run("mv", str(fips), f"{fips}.orig")
         run("cp", str(sys_mnt / "usr/bin/true"), str(fips))
@@ -510,11 +681,13 @@ def main() -> None:
         preboot = mount(volume_with_role(c, "Preboot"))
         copy_cryptex(args.rootfs_dir / SYSTEMOS_DMG, preboot / "Cryptexes/OS")
         copy_cryptex(args.rootfs_dir / APPOS_DMG, preboot / "Cryptexes/App")
-        grouped = group_system_data(grow, system)
+        grouped = group_system_data(host_grow, system)
         print(run("diskutil", "apfs", "list", cref), flush=True)
     finally:
-        run("diskutil", "unmountDisk", "force", disk)
-        run("hdiutil", "detach", disk)
+        try:
+            run("diskutil", "unmountDisk", "force", disk)
+        finally:
+            detach(disk)
     if not grouped and args.require_group:
         sys.exit("System and Data are not volume-grouped; this image needs a single-user pass (see README)")
 
@@ -532,7 +705,7 @@ def main() -> None:
         run("diskutil", "verifyVolume", container_for_store(apfs_partition(disk))["ContainerReference"])
         root_guid = plist("diskutil", "info", "-plist", apfs_partition(disk))["DiskUUID"]
     finally:
-        run("hdiutil", "detach", disk)
+        detach(disk)
 
     if receipt is not None and args.boot_dir:
         with args.out.open("rb") as f:
@@ -551,10 +724,8 @@ def main() -> None:
         sys.exit("the APFS partition GUID changed after BOOT was written")
     if receipt is not None:
         args.receipt.write_text(json.dumps(receipt, indent=2, sort_keys=True) + "\n")
-    if os.environ.get("SUDO_UID"):
-        for path in (args.out, grow, grow_xart, grow.with_suffix(".entitlements"),
-                     *([tools] if args.tools_dir else []), *([args.receipt] if args.receipt else [])):
-            os.chown(path, int(os.environ["SUDO_UID"]), int(os.environ["SUDO_GID"]))
+    to_caller(args.out, grow, grow_xart, grow.with_suffix(".entitlements"), *([host_grow] if host_grow != grow else []),
+              *([args.receipt] if args.receipt else []))
     print(f"[NVME-IMG] {args.out}, {grow} and {grow_xart} ready")
     if args.boot_dir:
         print(f"[NVME-IMG] BOOT holds the boot files and cmdline.txt root=PARTUUID={str(uuid.UUID(root_guid)).upper()}")

@@ -3,6 +3,7 @@
  * AIR 2.9 bitcode as-is) and Mesa's nir_builder. */
 #include "air2nir.h"
 
+#include <math.h>
 #include <stdarg.h>
 #include <stdio.h>
 #include <string.h>
@@ -582,6 +583,31 @@ static struct aval *get(struct ctx *c, LLVMValueRef v) {
         }
         return a;
     }
+    /* clip distances: one vector, as insertvalue keeps them */
+    if (LLVMGetTypeKind(LLVMTypeOf(v)) == LLVMArrayTypeKind &&
+        LLVMGetTypeKind(LLVMGetElementType(LLVMTypeOf(v))) == LLVMFloatTypeKind &&
+        LLVMGetArrayLength(LLVMTypeOf(v)) <= MAX_CLIP_DISTANCES) {
+        nir_builder *b = &c->b;
+        const unsigned len = LLVMGetArrayLength(LLVMTypeOf(v)), size = nir_round_up_components(len);
+        nir_cursor saved = b->cursor;
+        b->cursor = nir_before_impl(b->impl);
+        nir_def *lane[MAX_CLIP_DISTANCES];
+        bool known = len > 0;
+        for (unsigned i = 0; i < size && known; i++) {
+            LLVMValueRef e = i < len ? LLVMGetAggregateElement(v, i) : NULL;
+            lane[i] = e ? const_scalar(c, e, 32, true) : nir_undef(b, 1, 32);
+            known = lane[i] != NULL;
+        }
+        nir_def *d = known ? nir_vec(b, lane, size) : NULL;
+        b->cursor = saved;
+        if (!d) {
+            fail(c, "unsupported constant array");
+            return NULL;
+        }
+        struct aval *a = new_val(c, v, AV_VALUE);
+        a->def = d;
+        return a;
+    }
     /* constants: scalars and vectors of scalars */
     unsigned n, bits;
     bool f;
@@ -710,11 +736,11 @@ static int fc_predicate(struct ctx *c, LLVMValueRef *ops, unsigned *n, unsigned 
     LLVMValueRef pops[4];
     LLVMValueRef pred = md_ops(ops[at + 1], pops, 4) >= 1 ? pops[0] : NULL;
     LLVMValueRef pv = pred && LLVMIsAGlobalVariable(pred) ? LLVMGetInitializer(pred) : NULL;
-    if (!pv || !LLVMIsAConstantInt(pv)) {
+    if (!pv || (!LLVMIsAConstantInt(pv) && !LLVMIsAConstantFP(pv))) {
         fail(c, "function-constant predicate did not fold");
         return -1;
     }
-    if (!LLVMConstIntGetZExtValue(pv)) return 0;
+    if (LLVMIsNull(pv)) return 0;
     memmove(&ops[at], &ops[at + 2], (*n - at - 2) * sizeof(ops[0]));
     *n -= 2;
     return 1;
@@ -1263,10 +1289,11 @@ static void make_outputs(struct ctx *c, LLVMTypeRef ret, LLVMValueRef outs_md, s
         LLVMTypeRef ty = is_struct ? LLVMStructGetTypeAtIndex(ret, e) : ret;
         if (kind && !strcmp(kind, "air.clip_distance") && b->shader->info.stage == MESA_SHADER_VERTEX) {
             const int idx = md_find(ops, nops, "air.clip_distance_array_size");
-            const int64_t count = idx >= 0 && idx + 1 < nops ? md_int(ops[idx + 1], 0) : 0;
-            if (count < 1 || count > MAX_CLIP_DISTANCES || LLVMGetTypeKind(ty) != LLVMArrayTypeKind ||
-                LLVMGetArrayLength(ty) != count ||
-                LLVMGetTypeKind(LLVMGetElementType(ty)) != LLVMFloatTypeKind) {
+            /* one distance may also be a plain float, then without a size */
+            const bool many = LLVMGetTypeKind(ty) == LLVMArrayTypeKind;
+            const int64_t count = idx >= 0 && idx + 1 < nops ? md_int(ops[idx + 1], 0) : !many;
+            if (count < 1 || count > MAX_CLIP_DISTANCES || (many ? LLVMGetArrayLength(ty) : 1) != count ||
+                LLVMGetTypeKind(many ? LLVMGetElementType(ty) : ty) != LLVMFloatTypeKind) {
                 fail(c, "unsupported clip distance array");
                 return;
             }
@@ -3066,6 +3093,59 @@ static nir_def *convert(nir_builder *b, nir_def *x, char k, char dk, unsigned bi
     return k == 's' ? nir_i2iN(b, x, bits) : nir_u2uN(b, x, bits);
 }
 
+/* float or half -> short, ushort, char, uchar (dk 's' or 'u'): towards zero, the nearest value outside the
+ * type's range, 0 for NaN. The conversion itself is 32 bits wide, so without this the upper bits are cut off. */
+static nir_def *narrow_int(nir_builder *b, nir_def *x, char dk, unsigned bits) {
+    const uint32_t ctrl = b->fp_math_ctrl;
+    b->fp_math_ctrl |= nir_fp_exact | nir_fp_preserve_nan | nir_fp_preserve_inf;
+    x = nir_f2fN(b, x, 32); /* half can't hold 32767 or 65535 */
+    x = nir_bcsel(b, nir_feq(b, x, x), x, nir_imm_float(b, 0));
+    const float lo = dk == 's' ? -(float)(1u << (bits - 1)) : 0;
+    const float hi = (float)((1u << (dk == 's' ? bits - 1 : bits)) - 1);
+    x = nir_fmin(b, nir_fmax(b, x, nir_imm_float(b, lo)), nir_imm_float(b, hi));
+    b->fp_math_ctrl = ctrl;
+    return dk == 's' ? nir_i2iN(b, nir_f2i32(b, x), bits) : nir_u2uN(b, nir_f2u32(b, x), bits);
+}
+
+/* fmod(x, y) = x - y * trunc(x / y) with the sign of x. V3D divides by multiplying with a rounded reciprocal, so the
+ * quotient can come out one too low or too high, and y * quotient does not fit a float. y is split into two halves of
+ * 12 bits, which keeps both products exact up to a quotient of 4096, and the remainder is then moved back into 0..|y|. */
+static nir_def *float_mod(nir_builder *b, nir_def *x, nir_def *y) {
+    const unsigned bits = x->bit_size;
+    const uint32_t ctrl = b->fp_math_ctrl;
+    b->fp_math_ctrl |= nir_fp_exact | nir_fp_preserve_nan | nir_fp_preserve_inf;
+    x = nir_f2fN(b, x, 32);
+    y = nir_f2fN(b, y, 32);
+    nir_def *ax = nir_iand_imm(b, x, 0x7fffffff), *ay = nir_iand_imm(b, y, 0x7fffffff);
+    nir_def *q = nir_ftrunc(b, nir_fdiv(b, ax, ay));
+    nir_def *hi = nir_iand_imm(b, ay, 0xfffff000);
+    nir_def *lo = nir_fsub(b, ay, hi);
+    nir_def *r = nir_fsub(b, nir_fsub(b, ax, nir_fmul(b, q, hi)), nir_fmul(b, q, lo));
+    r = nir_bcsel(b, nir_flt(b, r, nir_imm_float(b, 0)), nir_fadd(b, r, ay), r);
+    r = nir_bcsel(b, nir_fge(b, r, ay), nir_fsub(b, r, ay), r);
+    r = nir_bcsel(b, nir_flt(b, ax, ay), ax, r); /* also for an infinite y */
+    r = nir_ior(b, r, nir_iand_imm(b, x, 0x80000000));
+    r = nir_f2fN(b, r, bits);
+    b->fp_math_ctrl = ctrl;
+    return r;
+}
+
+/* frexp on the bits of x: V3D's instruction gives other results for subnormal numbers, infinities and NaNs on the Pi.
+ * 0, infinities and NaNs come back as they are, with the exponent 0. */
+static nir_def *float_frexp(nir_builder *b, nir_def *x, nir_def **exponent) {
+    const unsigned bits = x->bit_size;
+    x = nir_f2fN(b, x, 32);
+    nir_def *a = nir_iand_imm(b, x, 0x7fffffff);
+    nir_def *small = nir_ult_imm(b, a, 0x00800000);
+    nir_def *shift = nir_iadd_imm(b, nir_uclz(b, a), -8);
+    nir_def *fraction = nir_iand_imm(b, nir_bcsel(b, small, nir_ishl(b, a, shift), a), 0x007fffff);
+    nir_def *e = nir_bcsel(b, small, nir_isub_imm(b, 1, shift), nir_ushr_imm(b, a, 23));
+    nir_def *keep = nir_ior(b, nir_ieq_imm(b, a, 0), nir_uge_imm(b, a, 0x7f800000));
+    nir_def *sig = nir_ior(b, nir_iand_imm(b, x, 0x80000000), nir_ior_imm(b, fraction, 0x3f000000));
+    *exponent = nir_bcsel(b, keep, nir_imm_int(b, 0), nir_iadd_imm(b, e, -126));
+    return nir_f2fN(b, nir_bcsel(b, keep, x, sig), bits);
+}
+
 /* Widen narrow (16-bit / 8-bit) values to 32-bit for V3D subgroup shuffles/reductions
  * (V3D vir_SHUFFLE operates on 32-bit registers) and narrow back after. */
 static nir_def *subgroup_widen(nir_builder *b, nir_def *v, bool is_float, bool is_signed) {
@@ -3079,6 +3159,12 @@ static nir_def *subgroup_narrow(nir_builder *b, nir_def *v, unsigned orig_bits, 
     if (orig_bits == 32 || orig_bits == 1 || v->bit_size == orig_bits) return v;
     if (is_float) return nir_f2fN(b, v, orig_bits);
     return is_signed ? nir_i2iN(b, v, orig_bits) : nir_u2uN(b, v, orig_bits);
+}
+
+/* The index of an extractelement or insertelement. A bool is 0 or 1; u2u32 would make ~0 of true, as the V3D
+ * compiler has 32-bit bools. */
+static nir_def *element_index(nir_builder *b, nir_def *i) {
+    return i->bit_size == 1 ? nir_b2i32(b, i) : nir_u2u32(b, i);
 }
 
 /* Parse the scalar kind (float / signed / unsigned) from an AIR SIMD suffix
@@ -3630,6 +3716,12 @@ static bool emit_simd_call(struct ctx *c, LLVMValueRef inst, const char *name, u
         if (c->failed) return true;
         bool is_float = false, is_signed = false;
         simd_type_flags(strchr(base, '.'), &is_float, &is_signed);
+        if (is_quad) { /* the first active lane of the thread's own quad */
+            nir_def *first = nir_reduce(b, nir_load_subgroup_invocation(b), .reduction_op = nir_op_umin,
+                                        .cluster_size = 4);
+            set_def(c, inst, emit_simd_shuffle(b, val, first, is_float));
+            return true;
+        }
         const unsigned orig_bits = val->bit_size;
         nir_def *w = subgroup_widen(b, val, is_float, is_signed);
         nir_def *res;
@@ -3803,7 +3895,7 @@ static bool emit_atomic_call(struct ctx *c, LLVMValueRef inst, const char *name,
         return true;
     }
 
-    /* air.atomic.{global,local}.cmpxchg.{weak,strong}.i32(ptr, expected_ptr, desired, ...) */
+    /* air.atomic.{global,local}.cmpxchg.weak.{i32,f32}(ptr, expected_ptr, desired, ...): the value found */
     if (starts(p, "cmpxchg.")) {
         if (nargs < 3) {
             fail(c, "atomic %s missing operands", name);
@@ -3829,7 +3921,7 @@ static bool emit_atomic_call(struct ctx *c, LLVMValueRef inst, const char *name,
         nir_def *ok = nir_ieq(b, old, exp_val);
         /* On failure Metal writes the observed value back to *expected_ptr */
         store_ptr(c, exp_ptr, nir_bcsel(b, ok, exp_val, old), 4);
-        set_def(c, inst, ok);
+        set_def(c, inst, old); /* Apple's compiler compares it with the expected value itself */
         return true;
     }
 
@@ -4015,6 +4107,25 @@ static nir_def *bit_scan(nir_builder *b, nir_def *x, char op) {
             r = nir_umin(b, nir_find_lsb(b, w), nir_imm_int(b, bits));
     }
     return nir_u2uN(b, r, bits);
+}
+
+/* Metal's pow(x, y). V3D computes nir_fpow as exp2(log2(x) * y), which is NaN for every x < 0 and for x = 0
+ * with y = 0. Apple's GPUs give pow(-2, 2) = 4, pow(-2, 3) = -8 and pow(x, 0) = 1, also with fast math; powr
+ * is NaN there too. */
+static nir_def *metal_pow(nir_builder *b, nir_def *x, nir_def *y) {
+    bool fraction = nir_src_is_const(nir_src_for_ssa(y));
+    for (unsigned i = 0; fraction && i < y->num_components; i++) {
+        const double v = nir_src_comp_as_float(nir_src_for_ssa(y), i);
+        fraction = v != trunc(v);
+    }
+    if (fraction) return nir_fpow(b, x, y); /* NaN is right for x < 0 */
+    nir_def *size = nir_fpow(b, nir_fabs(b, x), y);
+    nir_def *whole = nir_feq(b, nir_ftrunc(b, y), y);
+    nir_def *odd = nir_feq_imm(b, nir_ffract(b, nir_fmul_imm(b, y, 0.5)), 0.5);
+    nir_def *negative = nir_bcsel(b, odd, nir_fneg(b, size), size);
+    negative = nir_bcsel(b, whole, negative, nir_imm_floatN_t(b, NAN, x->bit_size));
+    nir_def *d = nir_bcsel(b, nir_flt_imm(b, x, 0.0), negative, size);
+    return nir_bcsel(b, nir_feq_imm(b, y, 0.0), nir_imm_floatN_t(b, 1.0, x->bit_size), d);
 }
 
 static void emit_call(struct ctx *c, LLVMValueRef inst) {
@@ -4225,8 +4336,9 @@ static void emit_call(struct ctx *c, LLVMValueRef inst) {
             fail(c, "frexp with an unsupported exponent pointer");
             return;
         }
-        if (ep->kind != AV_NULL_PTR) store_ptr(c, ep, nir_frexp_exp(b, x), 0);
-        set_def(c, inst, nir_frexp_sig(b, x));
+        nir_def *exponent, *sig = float_frexp(b, x, &exponent);
+        if (ep->kind != AV_NULL_PTR) store_ptr(c, ep, exponent, 0);
+        set_def(c, inst, sig);
         return;
     }
     if ((starts(name, "air.modf.") || starts(name, "air.fast_modf.")) && nargs == 2) {
@@ -4262,12 +4374,16 @@ static void emit_call(struct ctx *c, LLVMValueRef inst) {
         const char *q = strchr(name + 14, '.');
         const char sk = q ? q[1] : 0;
         if ((dk == 'f' || dk == 's' || dk == 'u') && (sk == 'f' || sk == 's' || sk == 'u')) {
-            set_def(c, inst, convert(b, a[0], sk, dk, result_bits(LLVMTypeOf(inst))));
+            const unsigned bits = result_bits(LLVMTypeOf(inst));
+            const bool narrow = sk == 'f' && dk != 'f' && (bits == 8 || bits == 16);
+            set_def(c, inst, narrow ? narrow_int(b, a[0], dk, bits) : convert(b, a[0], sk, dk, bits));
             return;
         }
     }
     if (starts(name, "air.unpack.unorm4x8.")) {
         d = nir_unpack_unorm_4x8(b, nir_u2u32(b, a[0]));
+        if (starts(name, "air.unpack.unorm4x8.srgb.")) /* alpha is linear */
+            d = nir_vector_insert_imm(b, nir_format_srgb_to_linear(b, d), nir_channel(b, d, 3), 3);
         if (result_bits(LLVMTypeOf(inst)) == 16) d = nir_f2f16(b, d);
         set_def(c, inst, d);
         return;
@@ -4303,9 +4419,13 @@ static void emit_call(struct ctx *c, LLVMValueRef inst) {
         d = nir_imin(b, nir_imax(b, a[0], a[1]), a[2]);
     else if (starts(name, "air.clamp.u."))
         d = nir_umin(b, nir_umax(b, a[0], a[1]), a[2]);
-    else if (starts(name, "air.pack.unorm4x8."))
-        d = nir_pack_unorm_4x8(b, a[0]->bit_size == 16 ? nir_f2f32(b, a[0]) : a[0]);
-    else if (starts(name, "air.pack.unorm.rgb565.")) {
+    else if (starts(name, "air.pack.unorm4x8.")) {
+        d = a[0]->bit_size == 16 ? nir_f2f32(b, a[0]) : a[0];
+        if (starts(name, "air.pack.unorm4x8.srgb.")) /* alpha is linear */
+            d = nir_vector_insert_imm(b, nir_format_linear_to_srgb(b, nir_fsat(b, d)), nir_channel(b, d, 3),
+                                      3);
+        d = nir_pack_unorm_4x8(b, d);
+    } else if (starts(name, "air.pack.unorm.rgb565.")) {
         /* pack_{float,half}_to_unorm565: x in bits 4:0, y 10:5, z 15:11, each
        * saturated and rounded to nearest (measured on the M5 Max: host-verify/pack565) */
         static const unsigned bits565[3] = {5, 6, 5};
@@ -4367,8 +4487,7 @@ static void emit_call(struct ctx *c, LLVMValueRef inst) {
         d = nir_fadd(b, t, up);
         b->fp_math_ctrl = ctrl;
     } else if (starts(name, "air.fmod."))
-        /* Metal fmod(x, y) = x - y * trunc(x / y) (preserves sign of x) */
-        d = nir_fsub(b, a[0], nir_fmul(b, a[1], nir_ftrunc(b, nir_fdiv(b, a[0], a[1]))));
+        d = float_mod(b, a[0], a[1]);
     else if (starts(name, "air.fract."))
         d = nir_ffract(b, a[0]);
     else if (starts(name, "air.log2."))
@@ -4377,7 +4496,9 @@ static void emit_call(struct ctx *c, LLVMValueRef inst) {
         d = nir_fexp2(b, a[0]);
     else if (starts(name, "air.ldexp."))
         d = nir_ldexp(b, a[0], nir_i2i32(b, a[1]));
-    else if (starts(name, "air.pow.") || starts(name, "air.powr."))
+    else if (starts(name, "air.pow."))
+        d = metal_pow(b, a[0], a[1]);
+    else if (starts(name, "air.powr."))
         d = nir_fpow(b, a[0], a[1]);
     else if (starts(name, "air.exp."))
         d = nir_fexp2(b, nir_fmul_imm(b, a[0], 1.4426950408889634));
@@ -4520,7 +4641,10 @@ static void emit_call(struct ctx *c, LLVMValueRef inst) {
     else if (starts(name, "air.fast_clamp.") || starts(name, "air.clamp."))
         d = nir_fmin(b, nir_fmax(b, a[0], a[1]), a[2]);
     else if (starts(name, "air.mix."))
-        d = nir_flrp(b, a[0], a[1], a[2]);
+        /* x + (y - x) * a, as Metal has it: with a = 0 an infinite x gives NaN. The other form is as good
+         * where that need not be kept, and V3D does it in fewer steps. */
+        d = b->fp_math_ctrl ? nir_fadd(b, a[0], nir_fmul(b, nir_fsub(b, a[1], a[0]), a[2]))
+                            : nir_flrp(b, a[0], a[1], a[2]);
     else if (starts(name, "air.fast_rsqrt."))
         d = nir_frsq(b, a[0]);
     else if (starts(name, "air.fast_fabs."))
@@ -4530,7 +4654,7 @@ static void emit_call(struct ctx *c, LLVMValueRef inst) {
     else if (starts(name, "air.fast_fract."))
         d = nir_ffract(b, a[0]);
     else if (starts(name, "air.fast_pow."))
-        d = nir_fpow(b, a[0], a[1]);
+        d = metal_pow(b, a[0], a[1]);
     else if (starts(name, "air.sign."))
         d = nir_fsign(b, a[0]);
     else if (starts(name, "air.dfdx."))
@@ -4671,8 +4795,38 @@ static nir_def *ptr_address(nir_builder *b, const struct aval *p) {
     return p->nn ? nir_bcsel(b, p->nn, p->offset, nir_imm_int(b, 0)) : p->offset;
 }
 
+/* Metal's safe math mode puts no fast-math flags on arithmetic and on calls of math functions; its fast and relaxed
+ * modes always leave some (keep_inf_nan_semantics takes two of them away). Without flags NIR has to keep NaNs,
+ * infinities, signed zeros and the order of operations, or it takes x * 0 and x - x for 0 whatever x is.
+ * Conversions and reads have no flags in any mode, and nothing to keep. */
+static uint32_t fp_math(LLVMValueRef inst) {
+    switch (LLVMGetInstructionOpcode(inst)) {
+    case LLVMFAdd:
+    case LLVMFSub:
+    case LLVMFMul:
+    case LLVMFDiv:
+    case LLVMFRem:
+    case LLVMFNeg:
+    case LLVMFCmp:
+        break;
+    case LLVMCall: {
+        static const char *const none[] = {"air.convert.", "air.sample_", "air.gather_", "air.read_"};
+        size_t n = 0;
+        const char *name = LLVMGetValueName2(LLVMGetCalledValue(inst), &n);
+        for (unsigned i = 0; i < sizeof(none) / sizeof(none[0]); i++)
+            if (n > strlen(none[i]) && !memcmp(name, none[i], strlen(none[i]))) return nir_fp_fast_math;
+        if (!LLVMCanValueUseFastMathFlags(inst)) return nir_fp_fast_math;
+        break;
+    }
+    default:
+        return nir_fp_fast_math;
+    }
+    return LLVMGetFastMathFlags(inst) ? nir_fp_fast_math : nir_fp_no_fast_math;
+}
+
 static void emit_inst(struct ctx *c, LLVMValueRef inst, struct outputs *outs) {
     nir_builder *b = &c->b;
+    b->fp_math_ctrl = fp_math(inst);
     const LLVMOpcode op = LLVMGetInstructionOpcode(inst);
     c->info->instructions++;
 #define OPD(i) getd(c, LLVMGetOperand(inst, i))
@@ -4994,7 +5148,7 @@ static void emit_inst(struct ctx *c, LLVMValueRef inst, struct outputs *outs) {
         if (c->failed) break;
         set_def(c, inst,
                 LLVMIsAConstantInt(idx) ? nir_channel(b, v, (unsigned)LLVMConstIntGetZExtValue(idx))
-                                        : nir_vector_extract(b, v, nir_u2u32(b, getd(c, idx))));
+                                        : nir_vector_extract(b, v, element_index(b, getd(c, idx))));
         break;
     }
     case LLVMInsertElement: {
@@ -5006,7 +5160,7 @@ static void emit_inst(struct ctx *c, LLVMValueRef inst, struct outputs *outs) {
         set_def(c, inst,
                 LLVMIsAConstantInt(idx)
                     ? nir_vector_insert_imm(b, v, s, (unsigned)LLVMConstIntGetZExtValue(idx))
-                    : nir_vector_insert(b, v, s, nir_u2u32(b, getd(c, idx))));
+                    : nir_vector_insert(b, v, s, element_index(b, getd(c, idx))));
         break;
     }
     case LLVMShuffleVector: {
@@ -5609,6 +5763,36 @@ static LLVMValueRef fc_const(LLVMTypeRef t, const uint8_t *raw) {
     }
 }
 
+static LLVMValueRef splat(LLVMValueRef v, LLVMTypeRef t) {
+    if (LLVMGetTypeKind(t) != LLVMVectorTypeKind) return v;
+    LLVMValueRef el[16];
+    const unsigned n = LLVMGetVectorSize(t);
+    for (unsigned i = 0; i < n && i < 16; i++)
+        el[i] = v;
+    return LLVMConstVector(el, n);
+}
+
+static LLVMTypeRef scalar_type(LLVMTypeRef t) {
+    return LLVMGetTypeKind(t) == LLVMVectorTypeKind ? LLVMGetElementType(t) : t;
+}
+
+/* A float outside the integer type's range becomes the nearest value inside it and NaN becomes 0, as in
+ * narrow_int. LLVM's own cast leaves both undefined, and globalopt doesn't evaluate its saturating one. */
+static LLVMValueRef saturating_cast(LLVMBuilderRef bld, LLVMValueRef x, LLVMTypeRef t, bool is_signed) {
+    LLVMTypeRef ft = LLVMTypeOf(x), it = scalar_type(t);
+    const unsigned bits = LLVMGetIntTypeWidth(it);
+    const uint64_t min = is_signed ? 1ull << (bits - 1) : 0;
+    const uint64_t max = (~0ull >> (64 - bits)) >> is_signed;
+    LLVMValueRef top = splat(LLVMConstReal(scalar_type(ft), ldexp(1, (int)(bits - is_signed))), ft);
+    LLVMValueRef bottom = splat(LLVMConstReal(scalar_type(ft), is_signed ? -ldexp(1, (int)bits - 1) : 0), ft);
+    LLVMValueRef y = is_signed ? LLVMBuildFPToSI(bld, x, t, "") : LLVMBuildFPToUI(bld, x, t, "");
+    y = LLVMBuildSelect(bld, LLVMBuildFCmp(bld, LLVMRealOGE, x, top, ""), splat(LLVMConstInt(it, max, 0), t),
+                        y, "");
+    y = LLVMBuildSelect(bld, LLVMBuildFCmp(bld, LLVMRealOLT, x, bottom, ""),
+                        splat(LLVMConstInt(it, min, 0), t), y, "");
+    return LLVMBuildSelect(bld, LLVMBuildFCmp(bld, LLVMRealUNO, x, x, ""), LLVMConstNull(t), y, "");
+}
+
 static bool specialize(struct ctx *c, const struct mf_air_constants *fc) {
     const char *md = "air.function_constants";
     unsigned n = LLVMGetNamedMetadataNumOperands(c->mod, md);
@@ -5664,7 +5848,8 @@ static bool specialize(struct ctx *c, const struct mf_air_constants *fc) {
         }
     }
 
-    /* air.normalize_function_constant_predicate.iN(x) -> zext(x != 0) */
+    /* air.normalize_function_constant_predicate.T(x) -> (T)(x != 0). For a float or half Apple's GPUs look at
+     * the bits: -0, NaN and denormals are true. */
     LLVMBuilderRef bld = LLVMCreateBuilderInContext(LLVMGetModuleContext(c->mod));
     for (LLVMValueRef f = LLVMGetFirstFunction(c->mod); f; f = LLVMGetNextFunction(f)) {
         size_t len;
@@ -5679,13 +5864,20 @@ static bool specialize(struct ctx *c, const struct mf_air_constants *fc) {
         for (unsigned i = 0; i < nc; i++) {
             LLVMPositionBuilderBefore(bld, calls[i]);
             LLVMValueRef x = LLVMGetOperand(calls[i], 0);
+            const LLVMTypeRef t = LLVMTypeOf(x);
+            const LLVMTypeKind k = LLVMGetTypeKind(t);
+            const bool is_float = k == LLVMFloatTypeKind || k == LLVMHalfTypeKind;
+            if (is_float) {
+                const unsigned bits = k == LLVMHalfTypeKind ? 16 : 32;
+                x = LLVMBuildBitCast(bld, x, LLVMIntTypeInContext(LLVMGetModuleContext(c->mod), bits), "");
+            }
             LLVMValueRef ne = LLVMBuildICmp(bld, LLVMIntNE, x, LLVMConstNull(LLVMTypeOf(x)), "");
-            LLVMValueRef z = LLVMBuildZExt(bld, ne, LLVMTypeOf(calls[i]), "");
+            LLVMValueRef z = is_float ? LLVMBuildUIToFP(bld, ne, t, "") : LLVMBuildZExt(bld, ne, t, "");
             LLVMReplaceAllUsesWith(calls[i], z);
             LLVMInstructionEraseFromParent(calls[i]);
         }
     }
-    /* air.convert.<dk>.<dtype>.<sk>.<stype> in the constructor -> an LLVM cast, which globalopt folds */
+    /* air.convert.<dk>.<dtype>.<sk>.<stype> in the constructor -> LLVM casts, which globalopt folds */
     for (LLVMValueRef f = LLVMGetFirstFunction(c->mod); f; f = LLVMGetNextFunction(f)) {
         const char *sec = LLVMGetSection(f);
         if (!sec || strcmp(sec, "air.static_init")) continue;
@@ -5708,8 +5900,7 @@ static bool specialize(struct ctx *c, const struct mf_air_constants *fc) {
                 else if (dk == 's' || dk == 'u')
                     y = sk != 'f'
                             ? (sk == 's' || sk == 'u' ? LLVMBuildIntCast2(bld, x, t, sk == 's', "") : NULL)
-                        : dk == 's' ? LLVMBuildFPToSI(bld, x, t, "")
-                                    : LLVMBuildFPToUI(bld, x, t, "");
+                            : saturating_cast(bld, x, t, dk == 's');
                 else
                     y = NULL;
                 if (!y) continue;

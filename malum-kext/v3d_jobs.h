@@ -127,6 +127,20 @@ static inline int malum_disjoint_jobs(const uint32_t *a, uint32_t na, const uint
 // MALUM_G77_SIMULATED for the software GPU of tests/g77.
 enum { MALUM_BOARD_G77 = 0x9080, MALUM_G77_SIMULATED = 0x53494d };
 
+// True when cand can safely pre-clean its BOs while cur's RCL is about to run:
+// no BO written by cur (bit clear in cur_reads) may appear in cand's BO list.
+// Callers must also require private_memory on both jobs so handles uniquely identify storage.
+static inline int malum_can_overlap_cache_sync(const uint32_t *cur, uint32_t ncur, uint64_t cur_reads,
+                                               const uint32_t *cand, uint32_t ncand) {
+    if (ncur > MALUM_JOB_BUFFERS || ncand > MALUM_JOB_BUFFERS) return 0;
+    for (uint32_t i = 0; i < ncur; ++i) {
+        if ((cur_reads >> i) & 1ULL) continue;
+        for (uint32_t j = 0; j < ncand; ++j)
+            if (cur[i] == cand[j]) return 0;
+    }
+    return 1;
+}
+
 // GET_INFO returns 26 words followed by four 64-bit counters.
 typedef struct {
     uint32_t hub_ident0, hub_ident1, hub_ident2, hub_ident3;
@@ -211,14 +225,18 @@ enum MalumJobFailure {
 };
 
 enum {
-    MALUM_FAILF_VA = 1,       // [7] is the faulting address
-    MALUM_FAILF_IN_BO = 2,    // ... inside buffer [8]
-    MALUM_FAILF_PAST_BO = 4,  // ... past the end of buffer [8]
-    MALUM_FAILF_FREED = 8,    // ... inside buffer [8], released since
-    MALUM_FAILF_LISTED = 16,  // buffer [8] is in the job's buffer list
-    MALUM_FAILF_MOVING = 32,  // the control list was still advancing at the timeout
-    MALUM_FAILF_RESET = 64,   // the GPU was reset after the failure
-    MALUM_FAILF_BLOCKED = 128 // ... and that reset failed
+    MALUM_FAILF_VA = 1,        // [7] is the faulting address
+    MALUM_FAILF_IN_BO = 2,     // ... inside buffer [8]
+    MALUM_FAILF_PAST_BO = 4,   // ... past the end of buffer [8]
+    MALUM_FAILF_FREED = 8,     // ... inside buffer [8], released since
+    MALUM_FAILF_LISTED = 16,   // buffer [8] is in the job's buffer list
+    MALUM_FAILF_MOVING = 32,   // the control list was still advancing at the timeout
+    MALUM_FAILF_RESET = 64,    // the GPU was reset after the failure
+    MALUM_FAILF_BLOCKED = 128, // ... and that reset failed
+    // bits 8..11: MALUM_FAILF_WHERE
+    MALUM_FAILF_WRITE = 4096, // the MMU fault was a write to a page without write permission
+    MALUM_FAILF_CAP = 8192    // ... an address past the MMU's limit. Neither: the page is not mapped,
+                              // and the hardware does not say whether it was read or written
 };
 
 // A render list that stopped: (flags >> MALUM_FAILF_WHERE_SHIFT) & MALUM_FAILF_WHERE_MASK

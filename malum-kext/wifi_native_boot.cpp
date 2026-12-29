@@ -18,9 +18,10 @@ namespace {
 
 // Queries that fill the values macOS shows. One at a time, so they never hold up traffic together.
 enum class Telemetry : uint8_t { Rssi, Noise, Rate, RateDetails, TxPower, Count };
-constexpr uint64_t kTelemetryUs = 200000; // Each value is refreshed once a second.
-constexpr unsigned kRxGroup = 32;         // Must stay below the receive queue's capacity.
-constexpr unsigned kTxPerPass = 32;
+constexpr uint64_t kTelemetryUs = 200000;      // Each value is refreshed once a second when idle.
+constexpr uint64_t kTelemetryBusyUs = 1000000; // Throttle synchronous iovars during active traffic.
+constexpr unsigned kRxGroup = 32;              // Must stay below the receive queue's capacity.
+constexpr unsigned kTxPerPass = 64;
 
 struct NativeStation {
     NativeStation(RadioDevice &d, const StationOptions &o) noexcept
@@ -53,6 +54,7 @@ struct NativeStation {
     uint8_t reports_logged{}; // The first few of each connection are shown.
     uint64_t published_us{};
     bool silent{}; // The radio does not run; macOS sees it switched off.
+    uint64_t last_traffic_us{};
     StationEndpoint endpoint;
 };
 
@@ -220,6 +222,8 @@ void receive_frame(void *context, ByteView frame) noexcept {
             (void)stage_pending_eapol(station.pending_eapol, res);
         } else if (res.action == Wpa2Supplicant::Action::MicMismatch) {
             klog("[MALUM-WIFI-NATIVE] native WPA2 EAPOL MIC mismatch (wrong password?)\n");
+        } else if (station.wpa2.message1_waits()) {
+            klog("[MALUM-WIFI-NATIVE] native WPA2 M1 waits for the association request\n");
         } else {
             klog("[MALUM-WIFI-NATIVE] native WPA2 EAPOL ignored (info=%02x%02x bytes=%zu)\n",
                  frame.count > 20 ? frame.bytes[19] : 0u, frame.count > 20 ? frame.bytes[20] : 0u,
@@ -278,21 +282,19 @@ void service_cipher_keys(NativeStation &station) noexcept {
         kpi_IOLockUnlock(endpoint.lock);
         if (!have) break;
 
-        if (item.cipher_type == 6u || item.cipher_type == 9u || item.cipher_type == kCipherSaePassword) {
+        if (item.cipher_type == 6u || is_password(item.cipher_type)) {
             kpi_IOLockLock(endpoint.lock);
             erase_secret(endpoint.cached_pmk, sizeof(endpoint.cached_pmk));
             if (item.key_len && item.key_len <= sizeof(endpoint.cached_pmk)) {
                 mem_copy(endpoint.cached_pmk, item.key_data, item.key_len);
                 endpoint.cached_pmk_len = item.key_len;
-                endpoint.cached_pmk_passphrase = (item.cipher_type == 9u);
             } else {
                 endpoint.cached_pmk_len = 0;
-                endpoint.cached_pmk_passphrase = false;
             }
-            endpoint.cached_sae_password = (item.cipher_type == kCipherSaePassword);
+            endpoint.cached_pmk_text = is_password(item.cipher_type);
             kpi_IOLockUnlock(endpoint.lock);
-            klog("[MALUM-WIFI-NATIVE] native PMK cached len=%u pass=%u\n", item.key_len,
-                 item.cipher_type == 9u);
+            klog("[MALUM-WIFI-NATIVE] native PMK cached len=%u pass=%u\n",
+                 logged_key_bytes(item.cipher_type, item.key_len), is_password(item.cipher_type));
         } else if (item.cipher_type == 0u) {
             (void)station.radio.clear_keys();
             erase_secret(station.pairwise_key.group, sizeof(station.pairwise_key.group));
@@ -356,19 +358,16 @@ void service_roam(NativeStation &station, RadioLink::Station &prev_state) noexce
     if (!station.roam_pending) return;
     station.roam_pending = false;
     auto &endpoint = station.endpoint;
-    uint8_t pmk[32];
+    JoinSecret secret;
     uint8_t active_mac[6];
     uint8_t old_bssid[6];
-    bool have_pmk = false;
     kpi_IOLockLock(endpoint.lock);
-    if (endpoint.cached_pmk_len == sizeof(pmk) && !endpoint.cached_pmk_passphrase &&
-        !endpoint.cached_sae_password) {
-        mem_copy(pmk, endpoint.cached_pmk, sizeof(pmk));
-        have_pmk = true;
-    }
+    secret.set(endpoint.cached_pmk, endpoint.cached_pmk_len, endpoint.cached_pmk_text);
     mem_copy(active_mac, endpoint.radio_address, sizeof(active_mac));
     mem_copy(old_bssid, endpoint.active_bss.bssid, sizeof(old_bssid));
     kpi_IOLockUnlock(endpoint.lock);
+    if (!station.sae_link) (void)secret.make_wpa2_key(station.radio.ssid());
+    const bool have_pmk = secret.count == 32 && !secret.text;
 
     StationBss new_bss{};
     uint8_t rsn[kRsnIeMax];
@@ -382,8 +381,9 @@ void service_roam(NativeStation &station, RadioLink::Station &prev_state) noexce
         // The roam removed the radio's keys.
         erase_secret(&station.pairwise_key, sizeof(station.pairwise_key));
         station.wpa2.reset();
-        const bool armed = station.wpa2.arm(pmk, new_bss.bssid, active_mac, {rsn, rsn_len}, now_usec());
-        erase_secret(pmk, sizeof(pmk));
+        const bool armed =
+            station.wpa2.arm(secret.bytes, new_bss.bssid, active_mac, {rsn, rsn_len}, now_usec());
+        erase_secret(&secret, sizeof(secret));
         if (armed) {
             kpi_IOLockLock(endpoint.lock);
             remember_access_point(endpoint, new_bss, {beacon, beacon_len}, {rsn, rsn_len});
@@ -394,7 +394,7 @@ void service_roam(NativeStation &station, RadioLink::Station &prev_state) noexce
             return;
         }
     }
-    erase_secret(pmk, sizeof(pmk));
+    erase_secret(&secret, sizeof(secret));
     forget_handshake(station);
     (void)station.radio.disconnect();
     kpi_IOLockLock(endpoint.lock);
@@ -519,47 +519,20 @@ void service_mac_address(NativeStation &station) noexcept {
 void service_join(NativeStation &station, RadioLink::Station &prev_state) noexcept {
     auto &endpoint = station.endpoint;
     uint8_t request[kWclAssociateBytes];
-    uint8_t pmk[64];
-    unsigned pmk_len = 0;
-    bool pmk_pass = false, sae_password = false;
+    JoinSecret secret{};
     uint8_t old_bssid[6];
     bool was_up = false;
     kpi_IOLockLock(endpoint.lock);
     const bool pending = endpoint.join_pending;
     if (pending) {
         mem_copy(request, endpoint.join_request, sizeof(request));
-        pmk_len = endpoint.cached_pmk_len;
-        pmk_pass = endpoint.cached_pmk_passphrase;
-        sae_password = endpoint.cached_sae_password;
-        if (pmk_len) mem_copy(pmk, endpoint.cached_pmk, pmk_len);
+        secret.set(endpoint.cached_pmk, endpoint.cached_pmk_len, endpoint.cached_pmk_text);
         was_up = endpoint.associated || endpoint.connected;
         mem_copy(old_bssid, endpoint.active_bss.bssid, sizeof(old_bssid));
         endpoint.join_pending = false;
     }
     kpi_IOLockUnlock(endpoint.lock);
     if (!pending) return;
-
-    // macOS 27.3.1 hands over the password of a WPA2 network as it does for WPA3, and leaves the key to us.
-    WclJoinRequest wanted{};
-    if (pmk_len && (pmk_pass || sae_password) &&
-        read_wcl_join_request({request, sizeof(request)}, wanted) == JoinRequestResult::Valid &&
-        wanted.authentication == PersonalAuthentication::Wpa2Psk) {
-        uint8_t key[32];
-        if (wpa2_key({pmk, pmk_len}, wanted.ssid, key)) {
-            mem_copy(pmk, key, sizeof(key));
-            pmk_len = sizeof(key);
-            pmk_pass = sae_password = false;
-            kpi_IOLockLock(endpoint.lock);
-            if (!endpoint.join_pending) { // For roaming.
-                erase_secret(endpoint.cached_pmk, sizeof(endpoint.cached_pmk));
-                mem_copy(endpoint.cached_pmk, key, sizeof(key));
-                endpoint.cached_pmk_len = sizeof(key);
-                endpoint.cached_pmk_passphrase = endpoint.cached_sae_password = false;
-            }
-            kpi_IOLockUnlock(endpoint.lock);
-        }
-        erase_secret(key, sizeof(key));
-    }
 
     station.roam_pending = false;
     forget_handshake(station);
@@ -576,40 +549,37 @@ void service_join(NativeStation &station, RadioLink::Station &prev_state) noexce
     StationBss selected{};
     uint8_t beacon[kWclBeaconBytesMax];
     size_t beacon_len = 0;
-    bool submitted =
-        begin_wcl_native_join(station.radio, {request, sizeof(request)}, pmk_len ? pmk : nullptr, pmk_len,
-                              pmk_pass || sae_password, selected, beacon, &beacon_len, &endpoint.channels);
+    WclJoinRequest parsed{};
+    const bool readable =
+        read_wcl_join_request({request, sizeof(request)}, parsed) == JoinRequestResult::Valid;
+    if (readable && parsed.authentication == PersonalAuthentication::Wpa2Psk && secret.text)
+        klog("[MALUM-WIFI-NATIVE] WPA2 key from a password (ok=%u)\n", secret.make_wpa2_key(parsed.ssid));
+    bool submitted = begin_wcl_native_join(station.radio, {request, sizeof(request)},
+                                           secret.count ? secret.bytes : nullptr, secret.count, secret.text,
+                                           selected, beacon, &beacon_len, &endpoint.channels);
     if (submitted) {
         uint8_t active_mac[6];
         kpi_IOLockLock(endpoint.lock);
         mem_copy(active_mac, endpoint.radio_address, sizeof(active_mac));
         kpi_IOLockUnlock(endpoint.lock);
-        WclJoinRequest parsed{};
-        (void)read_wcl_join_request({request, sizeof(request)},
-                                    parsed); // It has just been read successfully.
-        station.own_handshake = parsed.authentication != PersonalAuthentication::Open && pmk_len;
+        station.own_handshake = parsed.authentication != PersonalAuthentication::Open && secret.count;
         if (parsed.authentication == PersonalAuthentication::Wpa3Sae) {
-            const ByteView ssid{request + 0x20, load_le32(request + 0x1c)};
-            station.sae_link = sae_password && station.sae.arm({pmk, pmk_len}, ssid, active_mac, now_usec());
+            station.sae_link = secret.text && station.sae.arm({secret.bytes, secret.count}, parsed.ssid,
+                                                              active_mac, now_usec());
             submitted = station.sae_link;
             if (!submitted) {
                 klog("[MALUM-WIFI-NATIVE] WPA3 join without a password\n");
                 (void)station.radio.disconnect();
             }
         } else if (station.own_handshake) {
-            (void)station.wpa2.arm(pmk, selected.bssid, active_mac, station.radio.last_assoc_rsn(),
-                                   now_usec());
+            // service_wpa2() finds out what the association request really held.
+            (void)station.wpa2.arm(secret.bytes, selected.bssid, active_mac, {}, now_usec());
         }
     }
-    erase_secret(pmk, sizeof(pmk));
+    erase_secret(&secret, sizeof(secret));
     if (!submitted) {
-        WclJoinRequest parsed{};
         WclJoinCandidate cand{};
-        const uint8_t *fail_bssid =
-            (read_wcl_join_request({request, sizeof(request)}, parsed) == JoinRequestResult::Valid &&
-             parsed.candidate_at(0, cand))
-                ? cand.bssid
-                : kAnyBssid;
+        const uint8_t *fail_bssid = readable && parsed.candidate_at(0, cand) ? cand.bssid : kAnyBssid;
         kpi_IOLockLock(endpoint.lock);
         const bool replaced = endpoint.join_pending;
         kpi_IOLockUnlock(endpoint.lock);
@@ -634,6 +604,19 @@ void service_join(NativeStation &station, RadioLink::Station &prev_state) noexce
     station.telemetry_refused = 0;
     kpi_IOLockUnlock(endpoint.lock);
     prev_state = RadioLink::Station::Joining;
+}
+
+void service_wpa2(NativeStation &station) noexcept {
+    if (!station.wpa2.needs_assoc_rsn()) return;
+    Wpa2Supplicant::Result res{};
+    const auto step = confirm_assoc_rsn(station.wpa2, station.radio, res);
+    if (step.done) {
+        const bool waited = res.action == Wpa2Supplicant::Action::SendM2;
+        if (waited) (void)stage_pending_eapol(station.pending_eapol, res);
+        klog("[MALUM-WIFI-NATIVE] WPA2 association request read=%u changed=%u m1_waited=%u\n", step.read,
+             step.changed, waited);
+    }
+    erase_secret(&res, sizeof(res));
 }
 
 void service_sae(NativeStation &station) noexcept {
@@ -753,26 +736,41 @@ void service_station_state(NativeStation &station, RadioLink::Station &prev_stat
 bool service_tx_ring(NativeStation &station) noexcept {
     auto &endpoint = station.endpoint;
     if (!endpoint.tx) return false;
-    bool more = false;
-    for (unsigned n = 0; n < kTxPerPass; ++n) {
-        kpi_IOLockLock(endpoint.lock);
-        auto *packet = endpoint.tx_waiting.front();
-        kpi_IOLockUnlock(endpoint.lock);
-        if (!packet) break;
-        const auto tx = transmit_skywalk_packet(station.radio, *endpoint.tx, *packet);
-        if (tx == PacketTransmission::Retry) {
+    ::IOSkywalkPacket *batch[kTxPerPass];
+    uint8_t rings[kTxPerPass];
+    kpi_IOLockLock(endpoint.lock);
+    const unsigned count = endpoint.tx_waiting.pop_batch(batch, rings, kTxPerPass);
+    bool more = endpoint.tx_waiting.count() != 0;
+    kpi_IOLockUnlock(endpoint.lock);
+    if (!count) return false;
+
+    ::IOSkywalkPacket *done[kTxPerPass];
+    unsigned done_count = 0;
+    unsigned retry_from = count;
+    alignas(8) uint8_t room[kTxRoom];
+    for (unsigned i = 0; i < count; ++i) {
+        const unsigned payload_len =
+            copy_skywalk_tx_payload(*batch[i], room + kTxHeadroom, kStationFrameMax);
+        const auto tx =
+            payload_len ? station.radio.send_in_place(room, payload_len) : RadioLink::Tx::Failed;
+        if (tx == RadioLink::Tx::Blocked) {
+            retry_from = i;
             more = true;
             break;
         }
-        if (tx == PacketTransmission::Sent) {
+        if (tx == RadioLink::Tx::Sent) {
             ++station.tx_ok;
             endpoint.tx_packets = station.tx_ok;
         } else {
             ++station.counters.tx_dropped;
         }
+        done[done_count++] = batch[i];
+    }
+    if (done_count) complete_skywalk_tx_packets(*endpoint.tx, done, done_count);
+    if (retry_from < count) {
         kpi_IOLockLock(endpoint.lock);
-        endpoint.tx_waiting.pop();
-        more = endpoint.tx_waiting.count() != 0;
+        for (unsigned j = count; j > retry_from; --j)
+            endpoint.tx_waiting.push_front(rings[j - 1], batch[j - 1]);
         kpi_IOLockUnlock(endpoint.lock);
     }
     return more;
@@ -800,9 +798,10 @@ bool during_scan(void *context) noexcept {
     return true;
 }
 
-void service_telemetry(NativeStation &station) noexcept {
+void service_telemetry(NativeStation &station, bool busy) noexcept {
     const uint64_t now = now_usec();
-    if (now - station.telemetry_us < kTelemetryUs) return;
+    const uint64_t interval = busy ? kTelemetryBusyUs : kTelemetryUs;
+    if (now - station.telemetry_us < interval) return;
     station.telemetry_us = now;
     const auto step = static_cast<Telemetry>(station.telemetry_step);
     const auto bit = static_cast<uint8_t>(1u << station.telemetry_step);
@@ -1022,6 +1021,7 @@ void worker(void *context) noexcept {
         }
         deliver_received(*station);
         service_sae(*station);
+        service_wpa2(*station);
         flush_pending_eapol(*station);
         service_roam(*station, prev_state);
         service_station_state(*station, prev_state);
@@ -1034,18 +1034,26 @@ void worker(void *context) noexcept {
         }
 
         const auto st = station->radio.station();
+        const bool pass_busy =
+            tx_busy || station->radio.frames_received() != received || station->tx_ok != sent;
         if (st == RadioLink::Station::Connected) {
-            service_telemetry(*station);
+            service_telemetry(*station, pass_busy);
             service_link_report(*station);
         } else if (st != RadioLink::Station::Roaming) {
             station->reporter.stop();
         }
         publish_counters(*station);
         deliver_received(*station); // Frames that arrived while the firmware was answering a query.
-        const bool active = tx_busy || st == RadioLink::Station::Joining ||
-                            st == RadioLink::Station::Associated || st == RadioLink::Station::Connected;
         const bool moved = station->radio.frames_received() != received || station->tx_ok != sent;
-        const auto pace = active ? Pace::Active : station->endpoint.radio_up ? Pace::Idle : Pace::Off;
+        const uint64_t now_us = now_usec();
+        if (moved || tx_busy) station->last_traffic_us = now_us;
+        const bool recent_io = station->last_traffic_us != 0u && (now_us - station->last_traffic_us) < 50000u;
+        const bool active = tx_busy || moved || recent_io || st == RadioLink::Station::Joining ||
+                            st == RadioLink::Station::Associated;
+        const auto pace = active                                  ? Pace::Active
+                          : st == RadioLink::Station::Connected ? Pace::Linked
+                          : station->endpoint.radio_up          ? Pace::Idle
+                                                                : Pace::Off;
         // service() meets an error of the radio again on the next pass and restarts it.
         if (!station->device.rest(pace, moved)) kpi_IOSleep(1);
     }

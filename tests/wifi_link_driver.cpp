@@ -19,18 +19,20 @@
 using namespace malum::wifi_native;
 using namespace malum::wifi_native::native;
 
-#define CHECK(condition) do { \
-    if (!(condition)) { \
-        std::fprintf(stderr, "%s:%d: %s\n", __FILE__, __LINE__, #condition); \
-        std::abort(); \
-    } \
-} while (false)
+#define CHECK(condition)                                                                                     \
+    do {                                                                                                     \
+        if (!(condition)) {                                                                                  \
+            std::fprintf(stderr, "%s:%d: %s\n", __FILE__, __LINE__, #condition);                             \
+            std::abort();                                                                                    \
+        }                                                                                                    \
+    } while (false)
 
 namespace {
 
 using Bytes = std::vector<uint8_t>;
 constexpr uint8_t kAp[6]{2, 0x7a, 0xa4, 0x93, 0xcd, 0xe0};
-constexpr uint8_t kRsn[]{48, 20, 1, 0, 0, 0x0f, 0xac, 4, 1, 0, 0, 0x0f, 0xac, 4, 1, 0, 0, 0x0f, 0xac, 2, 0, 0};
+constexpr uint8_t kRsn[]{48,   20,   1, 0, 0, 0x0f, 0xac, 4,    1, 0, 0,
+                         0x0f, 0xac, 4, 1, 0, 0,    0x0f, 0xac, 2, 0, 0};
 
 constexpr uint8_t kRsnMixed[]{48, 24, 1, 0, 0,    0x0f, 0xac, 4, 1,    0,    0, 0x0f, 0xac,
                               4,  2,  0, 0, 0x0f, 0xac, 2,    0, 0x0f, 0xac, 8, 0x80, 0};
@@ -66,7 +68,8 @@ struct Firmware {
     Bytes counters; // The answer to "counters". Empty: refused.
     Bytes ies{kRsn, kRsn + sizeof(kRsn)};
     uint8_t ap[6]{kAp[0], kAp[1], kAp[2], kAp[3], kAp[4], kAp[5]}; // Its address.
-    Bytes asked_ies; // What the last association request held. Empty: the WPA3 ones.
+    Bytes asked_ies;           // What the last association request held. Empty: the WPA3 ones.
+    uint32_t answered_ies = 0; // How long the access point's answer to it was.
     std::map<std::string, uint32_t> values;
     uint32_t tries[2]{7, 6}; // The firmware's retry limits, short and long.
     // WPA3: the other end of the exchange, and what goes wrong.
@@ -92,7 +95,8 @@ struct Firmware {
         std::memcpy(f.data() + 12, body.data(), body.size());
         const Due due{clock_ns + delay, f};
         auto at = queue.end();
-        while (at != queue.begin() && (at - 1)->at > due.at) --at;
+        while (at != queue.begin() && (at - 1)->at > due.at)
+            --at;
         queue.insert(at, due);
     }
 
@@ -101,7 +105,8 @@ struct Firmware {
         b[0] = 0x20;
         uint8_t *p = b.data() + 4;
         const auto be32 = [](uint8_t *q, uint32_t v) {
-            for (int i = 0; i < 4; ++i) q[i] = static_cast<uint8_t>(v >> (24 - 8 * i));
+            for (int i = 0; i < 4; ++i)
+                q[i] = static_cast<uint8_t>(v >> (24 - 8 * i));
         };
         p[12] = 0x88, p[13] = 0x6c, p[14] = 0x80, p[15] = 0x01, p[20] = 0x10, p[21] = 0x18, p[23] = 1;
         uint8_t *m = p + 24;
@@ -184,7 +189,8 @@ struct Firmware {
     void escan(const uint8_t *r) {
         Escan s{load_le16(r + 4), load_le16(r + 6), r[51] == 0, {}, {}};
         const unsigned count = load_le16(r + 68), names = load_le16(r + 70);
-        for (unsigned i = 0; i < count; ++i) s.channels.push_back(load_le16(r + 72 + 2 * i));
+        for (unsigned i = 0; i < count; ++i)
+            s.channels.push_back(load_le16(r + 72 + 2 * i));
         if (names) {
             const uint8_t *n = r + 72 + ((2 * count + 3) & ~3u);
             s.ssid.assign(reinterpret_cast<const char *>(n + 4), load_le32(n));
@@ -255,6 +261,7 @@ struct Firmware {
             store_le32(reply.data() + 16, values["extsae_pwe"]);
         } else if (command == kGetIovar && !std::strcmp(name, "assoc_info") && !asked_ies.empty()) {
             store_le32(reply.data() + 16, static_cast<uint32_t>(asked_ies.size()));
+            store_le32(reply.data() + 20, answered_ies);
         } else if (command == kGetIovar && !std::strcmp(name, "assoc_req_ies") && !asked_ies.empty()) {
             std::memcpy(reply.data() + 16, asked_ies.data(), asked_ies.size());
         } else if (command == kGetIovar && !std::strcmp(name, "assoc_info")) {
@@ -296,25 +303,47 @@ bool traffic(void *context) {
 } // namespace
 
 extern "C" {
-void kpi_clock_get_uptime(uint64_t *out) { *out = clock_ns += 1000; }
-void kpi_absolutetime_to_nanoseconds(uint64_t in, uint64_t *out) { *out = in; }
-void kpi_nanoseconds_to_absolutetime(uint64_t in, uint64_t *out) { *out = in; }
-void kpi_IOSleep(unsigned ms) { clock_ns += ms * 1000000ull; }
-void *kpi_IOMallocData(size_t n) { return std::calloc(1, n); }
-void kpi_IOFreeData(void *p, size_t) { std::free(p); }
+void kpi_clock_get_uptime(uint64_t *out) {
+    *out = clock_ns += 1000;
+}
+void kpi_absolutetime_to_nanoseconds(uint64_t in, uint64_t *out) {
+    *out = in;
+}
+void kpi_nanoseconds_to_absolutetime(uint64_t in, uint64_t *out) {
+    *out = in;
+}
+void kpi_IOSleep(unsigned ms) {
+    clock_ns += ms * 1000000ull;
+}
+void *kpi_IOMallocData(size_t n) {
+    return std::calloc(1, n);
+}
+void kpi_IOFreeData(void *p, size_t) {
+    std::free(p);
+}
 void malum_darwin_iolog_tramp(const char *, const uint64_t *, size_t) {}
 }
 
 namespace malum::wifi_native {
+unsigned g_read32_calls = 0;
+bool g_sim_halt = false;
 bool Backplane::read32(uint32_t address, uint32_t &value) noexcept {
+    ++g_read32_calls;
     clock_ns += 20000;
     static bool started = false;
     value = 0;
+    if (g_sim_halt) {
+        if ((address & 0xff) == 0x20) value = 1u << 7;
+        if ((address & 0xff) == 0x4c) value = 0x10u;
+        return true;
+    }
     if ((address & 0xff) == 0x20) value = !started ? 1u << 7 : chip.ready() ? 1u << 6 : 0;
     if ((address & 0xff) == 0x4c) value = 0x00040008, started = true;
     return true;
 }
-bool Backplane::write32(uint32_t, uint32_t) noexcept { return true; }
+bool Backplane::write32(uint32_t, uint32_t) noexcept {
+    return true;
+}
 bool Backplane::fifo(sdio::Direction direction, uint8_t *data, uint32_t size) noexcept {
     clock_ns += 40000;
     if (direction == sdio::Direction::Write) {
@@ -335,10 +364,25 @@ bool Backplane::fifo(sdio::Direction direction, uint8_t *data, uint32_t size) no
         data[i] = chip.taken < chip.current.size() ? chip.current[chip.taken] : 0;
     return true;
 }
+unsigned g_dat1_starts = 0, g_dat1_rearms = 0, g_deadline_renewals = 0;
 namespace sdio {
-bool Dat1Interrupt::start() noexcept { return true; }
-bool Dat1Interrupt::wait(uint64_t) noexcept { return true; }
-bool Dat1Interrupt::rearm_after_drain(unsigned) noexcept { return true; }
+bool Dat1Interrupt::start() noexcept {
+    ++g_dat1_starts;
+    return true;
+}
+bool Dat1Interrupt::wait(uint64_t) noexcept {
+    clock_ns += 2000000;
+    ++count_;
+    return true;
+}
+bool Dat1Interrupt::rearm_after_drain(unsigned) noexcept {
+    ++g_dat1_rearms;
+    return true;
+}
+void Bcm2712Host::begin_firmware_probe() noexcept {
+    ++g_deadline_renewals;
+}
+Dat1Interrupt::~Dat1Interrupt() {}
 void Bcm2712Host::shutdown() noexcept {}
 } // namespace sdio
 } // namespace malum::wifi_native
@@ -392,10 +436,10 @@ void test_joins(ControlLink &radio) {
     // A hidden network answers only when asked by name.
     chip.hidden = true;
     CHECK(join(radio, 0xe02a) && chip.escans.size() == 1);
-    // The network moved: listen everywhere, which misses a hidden one, then ask everywhere allowed.
-    CHECK(join(radio, 0x1006) && chip.escans.size() == 3);
-    CHECK(!chip.escans[1].active && chip.escans[1].channels.empty() && chip.escans[2].active);
-    CHECK(chip.escans[2].channels.size() == 20);
+    // The network moved: listen everywhere matches the hidden beacon by candidate BSSID (Pectin 7b9528af),
+    // without needing to broadcast extra active probe requests for the hidden SSID.
+    CHECK(join(radio, 0x1006) && chip.escans.size() == 2);
+    CHECK(!chip.escans[1].active && chip.escans[1].channels.empty());
     chip.hidden = false;
     CHECK(join(radio, 0x1006) && chip.escans.size() == 2);
 
@@ -796,6 +840,138 @@ void test_roam(ControlLink &radio) {
     chip.asked_ies.clear();
 }
 
+// Ported from Pectin (github.com/Cosmo/pectin, dbb7979b) by Cosmo; MIT license.
+// The firmware may send other RSN capabilities than it was asked for. Message 2 repeats what it sent.
+constexpr uint8_t kRsnSent[]{48,   20,   1, 0, 0, 0x0f, 0xac, 4,    1, 0,    0,
+                             0x0f, 0xac, 4, 1, 0, 0,    0x0f, 0xac, 2, 0x0c, 0};
+
+struct KeyFrame {
+    uint8_t bytes[113]{};
+    KeyFrame(uint16_t info, uint8_t replay, uint8_t nonce) {
+        std::memcpy(bytes, kOwn, 6);
+        std::memcpy(bytes + 6, kAp, 6);
+        const uint8_t head[]{0x88, 0x8e, 2, 3, 0, 95, 2, uint8_t(info >> 8), uint8_t(info), 0, 16};
+        std::memcpy(bytes + 12, head, sizeof(head));
+        bytes[30] = replay;
+        std::memset(bytes + 31, nonce, 32);
+    }
+};
+
+using Handshake = Wpa2Supplicant::Action;
+
+Wpa2Supplicant::Result receive(Wpa2Supplicant &wpa2, const KeyFrame &frame) {
+    Wpa2Supplicant::Result res{};
+    wpa2.process_eapol({frame.bytes, sizeof(frame.bytes)}, aes128_decrypt_block, res);
+    return res;
+}
+
+void check_mic(const uint8_t *kck, const uint8_t *frame, size_t bytes, uint8_t *out) {
+    Bytes covered(frame + 14, frame + bytes);
+    std::fill(covered.begin() + 81, covered.begin() + 97, 0);
+    uint8_t mic[20];
+    Wpa2Supplicant::hmac_sha1(kck, 16, covered.data(), covered.size(), mic);
+    std::memcpy(out, mic, 16);
+}
+
+// `res` is message 2: the right element, the counter of the message it answers, and a MIC that fits.
+void check_message2(const Wpa2Supplicant::Result &res, const KeyFrame &message1, ByteView element,
+                    uint8_t (&ptk)[48]) {
+    CHECK(res.action == Handshake::SendM2 && res.reply_len == 113 + element.count);
+    CHECK(res.reply[112] == element.count && !std::memcmp(res.reply + 113, element.bytes, element.count));
+    CHECK(!std::memcmp(res.reply + 23, message1.bytes + 23, 8));
+    uint8_t mic[16];
+    Wpa2Supplicant::derive_ptk(kPmk, kAp, kOwn, message1.bytes + 31, res.reply + 31, ptk);
+    check_mic(ptk, res.reply, res.reply_len, mic);
+    CHECK(!std::memcmp(mic, res.reply + 95, 16));
+}
+
+void test_message2_element(ControlLink &radio) {
+    constexpr ByteView sent{kRsnSent, sizeof(kRsnSent)}, asked{kRsn, sizeof(kRsn)};
+    static Wpa2Supplicant wpa2;
+    uint8_t ptk[48];
+    const auto start = [&] {
+        StationBss bss{};
+        CHECK(radio.join_native({kSsid, 3}, {}, kAnyBssid, bss, false, false, kPmk, 32, false));
+        CHECK(wpa2.arm(kPmk, kAp, kOwn, {}, clock_ns) && wpa2.needs_assoc_rsn());
+    };
+    const auto associate = [&] {
+        chip.event(kSetSsidEvent, kEventSuccess, {}, 0);
+        CHECK(radio.service() && radio.station() == ControlLink::Station::Associated);
+    };
+    chip.asked_ies = {0, 3, 'P', 'i', '5'};
+    chip.asked_ies.insert(chip.asked_ies.end(), kRsnSent, kRsnSent + sizeof(kRsnSent));
+
+    // Message 1 comes first, twice, and before the firmware reports the association. The last one is answered.
+    start();
+    const KeyFrame first(0x008a, 1, 1), second(0x008a, 2, 2), third(0x008a, 3, 3);
+    CHECK(receive(wpa2, first).action == Handshake::None && receive(wpa2, second).action == Handshake::None);
+    Wpa2Supplicant::Result res{};
+    CHECK(!confirm_assoc_rsn(wpa2, radio, res).done && res.action == Handshake::None);
+    associate();
+    auto step = confirm_assoc_rsn(wpa2, radio, res);
+    CHECK(step.done && step.read && step.changed);
+    check_message2(res, second, sent, ptk);
+    // Message 3 fits the keys that waited, and nothing is read a second time.
+    KeyFrame message3(0x01ca, 3, 2);
+    check_mic(ptk, message3.bytes, sizeof(message3.bytes), message3.bytes + 95);
+    const auto finished = receive(wpa2, message3);
+    CHECK(finished.action == Handshake::InstallPtkGtkAndSendM4 && !std::memcmp(finished.tk, ptk + 32, 16));
+    CHECK(!confirm_assoc_rsn(wpa2, radio, res).done);
+
+    // Message 1 comes after it. The access point's answer does not fit the buffer, which does not matter.
+    chip.answered_ies = 900;
+    start();
+    associate();
+    res = {};
+    step = confirm_assoc_rsn(wpa2, radio, res);
+    CHECK(step.done && step.read && step.changed && res.action == Handshake::None);
+    check_message2(receive(wpa2, first), first, sent, ptk);
+    check_message2(receive(wpa2, third), third, sent, ptk);
+    chip.answered_ies = 0;
+
+    // A new join forgets a message 1 that still waits.
+    start();
+    CHECK(receive(wpa2, first).action == Handshake::None && wpa2.message1_waits());
+    start();
+    associate();
+    CHECK(!wpa2.message1_waits() && confirm_assoc_rsn(wpa2, radio, res).done &&
+          res.action == Handshake::None);
+
+    // Later requests hold what was asked for.
+    chip.asked_ies.assign(kRsn, kRsn + sizeof(kRsn));
+    start();
+    associate();
+    step = confirm_assoc_rsn(wpa2, radio, res);
+    CHECK(step.done && step.read && !step.changed);
+    check_message2(receive(wpa2, first), first, asked, ptk);
+
+    // The firmware does not say: what was asked for is the best guess.
+    chip.asked_ies = {0, 0};
+    start();
+    CHECK(receive(wpa2, first).action == Handshake::None);
+    associate();
+    step = confirm_assoc_rsn(wpa2, radio, res);
+    CHECK(step.done && !step.read && !step.changed);
+    check_message2(res, first, asked, ptk);
+
+    // After a roam and with WPA3 the element is known from the start. It stays, and message 1 does not wait.
+    CHECK(wpa2.arm(kPmk, kAp, kOwn, sent, clock_ns) && !confirm_assoc_rsn(wpa2, radio, res).done);
+    check_message2(receive(wpa2, first), first, sent, ptk);
+    StationBss peer{};
+    std::memcpy(peer.bssid, kAp, 6);
+    Bytes sae_ies(kRsnSae, kRsnSae + sizeof(kRsnSae));
+    sae_ies.insert(sae_ies.end(), kRsnxe, kRsnxe + sizeof(kRsnxe));
+    CHECK(!wpa2.arm_sae(kPmk, peer, kOwn, {}, clock_ns) && !wpa2.armed());
+    CHECK(wpa2.arm_sae(kPmk, peer, kOwn, {sae_ies.data(), sae_ies.size()}, clock_ns));
+    CHECK(!confirm_assoc_rsn(wpa2, radio, res).done);
+    res = receive(wpa2, KeyFrame(0x0088, 1, 1));
+    CHECK(res.action == Handshake::SendM2 && res.reply_len == 113 + sae_ies.size() &&
+          !std::memcmp(res.reply + 113, sae_ies.data(), sae_ies.size()));
+    wpa2.reset();
+    CHECK(!wpa2.needs_assoc_rsn() && radio.disconnect());
+    chip.asked_ies.clear();
+}
+
 // Message 4 leaves before its keys are used, a repeated message 3 is answered the same way, and a key in use is never
 // installed again.
 void test_key_order(ControlLink &radio) {
@@ -850,7 +1026,8 @@ void test_key_order(ControlLink &radio) {
     const auto answers = count("EAPOL");
     p = g1;
     step = service_pending_eapol(p, key, radio, 3000000);
-    CHECK(step.done && step.sent && step.installed && count("wsec_key") == 5 && count("EAPOL") == answers + 1);
+    CHECK(step.done && step.sent && step.installed && count("wsec_key") == 5 &&
+          count("EAPOL") == answers + 1);
     p = g1;
     p.gtk_index = 1;
     CHECK(service_pending_eapol(p, key, radio, 3100000).installed && count("wsec_key") == 6);
@@ -915,10 +1092,57 @@ int main() {
     test_link_reports(radio);
     test_join_retries(radio, counters);
     test_wpa2_key(radio);
+    test_message2_element(radio);
     test_key_order(radio);
     test_roam(radio);
     test_wpa3(radio, sae);
+    // Ported from Pectin (github.com/Cosmo/pectin, d81d0360 / 092d0c15 / 7b9528af) by Cosmo; MIT license.
+    // 1. Multiple scans with a shared Dat1Interrupt never call start() again and renew the deadline each scan.
+    {
+        sdio::Dat1Interrupt shared_dat1(*reinterpret_cast<sdio::Bcm2712Host *>(memory));
+        radio.set_during_scan(nullptr, nullptr);
+        g_dat1_starts = 0;
+        g_dat1_rearms = 0;
+        const unsigned renewals_before = g_deadline_renewals;
+        CHECK(radio.passive_scan(&shared_dat1));
+        CHECK(radio.passive_scan(&shared_dat1));
+        CHECK(g_dat1_starts == 0);
+        CHECK(g_dat1_rearms >= 2);
+        CHECK(g_deadline_renewals >= renewals_before + 2);
+    }
+    // 2. hidden_ssid() accepts empty and all-zero SSIDs and rejects non-empty names.
+    {
+        const uint8_t zeros[4]{0, 0, 0, 0};
+        const uint8_t name[3]{0x50, 0x69, 0x35};
+        CHECK(hidden_ssid({}));
+        CHECK(hidden_ssid({zeros, sizeof(zeros)}));
+        CHECK(!hidden_ssid({name, sizeof(name)}));
+    }
+    // 3. Passive join finds a hidden network when macOS candidate rank identifies the BSSID.
+    {
+        chip.hidden = true;
+        uint8_t wire[kWclAssociateBytes];
+        join_wire(wire, chip.channel);
+        StationBss selected{};
+        const FirmwareScanChannels allowed = us_channels();
+        uint8_t beacon[kWclBeaconBytesMax]{};
+        size_t beacon_len = 0;
+        CHECK(begin_wcl_native_join(radio, {wire, sizeof(wire)}, nullptr, 0, false, selected, beacon,
+                                    &beacon_len, &allowed));
+        CHECK(std::memcmp(selected.bssid, chip.ap, 6) == 0);
+        CHECK(beacon_len > 0);
+        chip.hidden = false;
+    }
+    // 4. Firmware halt mailbox (0x10) latches halted_ so subsequent service() calls fail without bus reads.
+    {
+        g_sim_halt = true;
+        CHECK(!radio.service());
+        g_sim_halt = false;
+        const unsigned reads_after_halt = g_read32_calls;
+        CHECK(!radio.service());
+        CHECK(g_read32_calls == reads_after_halt);
+    }
     std::puts("PASS: joins by candidate, name and full search, traffic during scans, stopped scans, late "
               "replies, link reports, join retries, "
-              "key order, roaming, send queues, WPA3");
+              "key order, roaming, send queues, WPA3, shared DAT1, hidden passive join");
 }

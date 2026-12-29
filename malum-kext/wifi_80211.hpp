@@ -167,6 +167,14 @@ constexpr bool matches_personal_network(const ScanBss &bss, ByteView ssid, const
            same_bytes(bss.ssid.bytes, ssid.bytes, ssid.count) && matches_bssid(peer, bss.bssid);
 }
 
+// Ported from Pectin (github.com/Cosmo/pectin, 7b9528af) by Cosmo; MIT license.
+// A hidden network beacon has an empty name, or zeros in place of the name.
+constexpr bool hidden_ssid(ByteView ssid) noexcept {
+    for (size_t i = 0; i < ssid.count; ++i)
+        if (ssid.bytes[i]) return false;
+    return true;
+}
+
 // The 20 MHz chanspec of the primary channel, or 0.
 constexpr uint16_t station_join_chanspec(const StationBss &bss) noexcept {
     constexpr uint16_t band_mask = 0xc000, width_mask = 0x3800, width20 = 0x1000;

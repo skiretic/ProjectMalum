@@ -49,8 +49,8 @@ class Radio final : public RadioDevice {
     bool can_try_again() const noexcept override { return true; }
 
     bool rest(Pace pace, bool moved) noexcept override {
-        if (moved && pace == Pace::Active) return true; /* there may be more */
-        const uint64_t ms = pace == Pace::Active ? 1u : pace == Pace::Idle ? 10u : 50u;
+        if (moved && (pace == Pace::Active || pace == Pace::Linked)) return true; /* there may be more */
+        const uint64_t ms = pace == Pace::Active || pace == Pace::Linked ? 1u : pace == Pace::Idle ? 10u : 50u;
         uint64_t now = 0u, delta = 0u;
         kpi_clock_get_uptime(&now);
         kpi_nanoseconds_to_absolutetime(ms * 1000000u, &delta);

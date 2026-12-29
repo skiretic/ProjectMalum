@@ -20,32 +20,32 @@ namespace malum::v3d {
 namespace {
 
 /* Verified BCM2712 V3D 7.1.7 physical hardware map */
-inline constexpr uint64_t kPmBasePhys     = 0x107d200000ULL;
-inline constexpr uint64_t kV3dHubPhys     = 0x1002000000ULL;
-inline constexpr uint64_t kV3dCore0Phys   = 0x1002008000ULL;
-inline constexpr uint64_t kV3dSmsPhys     = 0x1002030800ULL;
+inline constexpr uint64_t kPmBasePhys = 0x107d200000ULL;
+inline constexpr uint64_t kV3dHubPhys = 0x1002000000ULL;
+inline constexpr uint64_t kV3dCore0Phys = 0x1002008000ULL;
+inline constexpr uint64_t kV3dSmsPhys = 0x1002030800ULL;
 
 /* Low-RAM V3D MMU arenas (below 0x08000000 initramfs and 0x40000000 XNU RAM) */
-inline constexpr uint64_t kV3dScratchPhys = 0x06001000ULL;  /* 4 KiB illegal-addr scratch, guard page */
-inline constexpr uint64_t kV3dPtPhys      = 0x06400000ULL;  /* 4 MiB flat 1-level PT */
-inline constexpr uint32_t kV3dPtBytes     = 4u * 1024u * 1024u;
-inline constexpr uint32_t kV3dPtEntries   = kV3dPtBytes / 4u;  /* 1M x 4 KiB = 4 GiB VA */
+inline constexpr uint64_t kV3dScratchPhys = 0x06001000ULL; /* 4 KiB illegal-addr scratch, guard page */
+inline constexpr uint64_t kV3dPtPhys = 0x06400000ULL;      /* 4 MiB flat 1-level PT */
+inline constexpr uint32_t kV3dPtBytes = 4u * 1024u * 1024u;
+inline constexpr uint32_t kV3dPtEntries = kV3dPtBytes / 4u; /* 1M x 4 KiB = 4 GiB VA */
 
 /* PM_GRAFX_2712 */
-inline constexpr uint32_t kPmPassword  = 0x5a000000u;
+inline constexpr uint32_t kPmPassword = 0x5a000000u;
 inline constexpr uint32_t kPmGrafx2712 = 0x304u;
-inline constexpr uint32_t kPmV3dRstn   = (1u << 6);
+inline constexpr uint32_t kPmV3dRstn = (1u << 6);
 
 /* V3D 7.1 HUB registers */
-inline constexpr uint32_t kHubIdent0    = 0x00008u;
-inline constexpr uint32_t kHubIdent1    = 0x0000cu;
-inline constexpr uint32_t kHubIdent2    = 0x00010u;
-inline constexpr uint32_t kHubIdent3    = 0x00014u;
-inline constexpr uint32_t kHubIntSts    = 0x00050u;
-inline constexpr uint32_t kHubIntClr    = 0x00058u;
+inline constexpr uint32_t kHubIdent0 = 0x00008u;
+inline constexpr uint32_t kHubIdent1 = 0x0000cu;
+inline constexpr uint32_t kHubIdent2 = 0x00010u;
+inline constexpr uint32_t kHubIdent3 = 0x00014u;
+inline constexpr uint32_t kHubIntSts = 0x00050u;
+inline constexpr uint32_t kHubIntClr = 0x00058u;
 inline constexpr uint32_t kHubIntMskSet = 0x00060u;
 inline constexpr uint32_t kHubIntMskClr = 0x00064u;
-inline constexpr uint32_t kHubIntTfuC   = (1u << 1);
+inline constexpr uint32_t kHubIntTfuC = (1u << 1);
 inline constexpr uint32_t kHubIntMmuCap = (1u << 3);
 inline constexpr uint32_t kHubIntMmuPti = (1u << 4);
 inline constexpr uint32_t kHubIntMmuWrv = (1u << 5);
@@ -62,64 +62,64 @@ inline constexpr uint32_t kDefaultQueueSpinUs = 60u;
 inline constexpr uint32_t kDefaultWaitSpinUs = 50u;
 
 /* V3D 7.1 TFU registers (HUB offsets) */
-inline constexpr uint32_t kTfuCs      = 0x00700u;
-inline constexpr uint32_t kTfuIcfg    = 0x00708u;
-inline constexpr uint32_t kTfuIia     = 0x0070cu;
-inline constexpr uint32_t kTfuIca     = 0x00710u;
-inline constexpr uint32_t kTfuIis     = 0x00714u;
-inline constexpr uint32_t kTfuIua     = 0x00718u;
-inline constexpr uint32_t kTfuIoc     = 0x0071cu;
-inline constexpr uint32_t kTfuIoa     = 0x00720u;
-inline constexpr uint32_t kTfuIos     = 0x00724u;
-inline constexpr uint32_t kTfuCoef0   = 0x00728u;
-inline constexpr uint32_t kTfuCoef1   = 0x0072cu;
-inline constexpr uint32_t kTfuCoef2   = 0x00730u;
-inline constexpr uint32_t kTfuCoef3   = 0x00734u;
+inline constexpr uint32_t kTfuCs = 0x00700u;
+inline constexpr uint32_t kTfuIcfg = 0x00708u;
+inline constexpr uint32_t kTfuIia = 0x0070cu;
+inline constexpr uint32_t kTfuIca = 0x00710u;
+inline constexpr uint32_t kTfuIis = 0x00714u;
+inline constexpr uint32_t kTfuIua = 0x00718u;
+inline constexpr uint32_t kTfuIoc = 0x0071cu;
+inline constexpr uint32_t kTfuIoa = 0x00720u;
+inline constexpr uint32_t kTfuIos = 0x00724u;
+inline constexpr uint32_t kTfuCoef0 = 0x00728u;
+inline constexpr uint32_t kTfuCoef1 = 0x0072cu;
+inline constexpr uint32_t kTfuCoef2 = 0x00730u;
+inline constexpr uint32_t kTfuCoef3 = 0x00734u;
 inline constexpr uint32_t kTfuIcfgIoc = (1u << 0);
 
 /* V3D 7.1 MMU registers (HUB offsets) */
-inline constexpr uint32_t kMmucControl       = 0x01000u;
-inline constexpr uint32_t kMmucEnable        = (1u << 0);
-inline constexpr uint32_t kMmucFlush         = (1u << 1);
-inline constexpr uint32_t kMmucFlushing      = (1u << 2);
-inline constexpr uint32_t kMmuCtl            = 0x01200u;
-inline constexpr uint32_t kMmuCtlEnable      = (1u << 0);
-inline constexpr uint32_t kMmuCtlTlbClear    = (1u << 2);
+inline constexpr uint32_t kMmucControl = 0x01000u;
+inline constexpr uint32_t kMmucEnable = (1u << 0);
+inline constexpr uint32_t kMmucFlush = (1u << 1);
+inline constexpr uint32_t kMmucFlushing = (1u << 2);
+inline constexpr uint32_t kMmuCtl = 0x01200u;
+inline constexpr uint32_t kMmuCtlEnable = (1u << 0);
+inline constexpr uint32_t kMmuCtlTlbClear = (1u << 2);
 inline constexpr uint32_t kMmuCtlTlbClearing = (1u << 7);
-inline constexpr uint32_t kMmuCtlWrvInt      = (1u << 10);
-inline constexpr uint32_t kMmuCtlWrvAbort    = (1u << 11);
-inline constexpr uint32_t kMmuCtlPtiEnable   = (1u << 16);
-inline constexpr uint32_t kMmuCtlPtiInt      = (1u << 18);
-inline constexpr uint32_t kMmuCtlPtiAbort    = (1u << 19);
-inline constexpr uint32_t kMmuCtlCapInt      = (1u << 25);
-inline constexpr uint32_t kMmuCtlCapAbort    = (1u << 26);
-inline constexpr uint32_t kMmuPtPaBase       = 0x01204u;
-inline constexpr uint32_t kMmuIllegalAddr    = 0x01230u;
-inline constexpr uint32_t kMmuIllegalEnable  = (1u << 31);
-inline constexpr uint32_t kMmuVioAddr        = 0x01234u;
-inline constexpr uint32_t kMmuDebugInfo      = 0x01238u;
+inline constexpr uint32_t kMmuCtlWrvInt = (1u << 10);
+inline constexpr uint32_t kMmuCtlWrvAbort = (1u << 11);
+inline constexpr uint32_t kMmuCtlPtiEnable = (1u << 16);
+inline constexpr uint32_t kMmuCtlPtiInt = (1u << 18);
+inline constexpr uint32_t kMmuCtlPtiAbort = (1u << 19);
+inline constexpr uint32_t kMmuCtlCapInt = (1u << 25);
+inline constexpr uint32_t kMmuCtlCapAbort = (1u << 26);
+inline constexpr uint32_t kMmuPtPaBase = 0x01204u;
+inline constexpr uint32_t kMmuIllegalAddr = 0x01230u;
+inline constexpr uint32_t kMmuIllegalEnable = (1u << 31);
+inline constexpr uint32_t kMmuVioAddr = 0x01234u;
+inline constexpr uint32_t kMmuDebugInfo = 0x01238u;
 
 /* V3D 7.1 CORE0 registers */
-inline constexpr uint32_t kCtlIdent0    = 0x00000u;
-inline constexpr uint32_t kCtlIdent1    = 0x00004u;
-inline constexpr uint32_t kCtlIdent2    = 0x00008u;
-inline constexpr uint32_t kCtlSlcaCtl   = 0x00024u;
-inline constexpr uint32_t kCtlL2tcaCtl  = 0x00030u;
-inline constexpr uint32_t kCtlL2tFlSta  = 0x00034u;
-inline constexpr uint32_t kCtlL2tFlEnd  = 0x00038u;
-inline constexpr uint32_t kCtlIntSts    = 0x00050u;
-inline constexpr uint32_t kCtlIntClr    = 0x00058u;
+inline constexpr uint32_t kCtlIdent0 = 0x00000u;
+inline constexpr uint32_t kCtlIdent1 = 0x00004u;
+inline constexpr uint32_t kCtlIdent2 = 0x00008u;
+inline constexpr uint32_t kCtlSlcaCtl = 0x00024u;
+inline constexpr uint32_t kCtlL2tcaCtl = 0x00030u;
+inline constexpr uint32_t kCtlL2tFlSta = 0x00034u;
+inline constexpr uint32_t kCtlL2tFlEnd = 0x00038u;
+inline constexpr uint32_t kCtlIntSts = 0x00050u;
+inline constexpr uint32_t kCtlIntClr = 0x00058u;
 inline constexpr uint32_t kCtlIntMskSet = 0x00060u;
 inline constexpr uint32_t kCtlIntMskClr = 0x00064u;
-inline constexpr uint32_t kIntFrDone    = (1u << 0);
-inline constexpr uint32_t kIntFlDone    = (1u << 1);
-inline constexpr uint32_t kIntOutOMem   = (1u << 2);
+inline constexpr uint32_t kIntFrDone = (1u << 0);
+inline constexpr uint32_t kIntFlDone = (1u << 1);
+inline constexpr uint32_t kIntOutOMem = (1u << 2);
 inline constexpr uint32_t kIntCsdDoneV7 = (1u << 6);
 inline constexpr uint32_t kCoreIrqMask = kIntFrDone | kIntFlDone | kIntOutOMem | kIntCsdDoneV7;
 
 /* V3D 7.1 CLE registers (CORE0 offsets) */
-inline constexpr uint32_t kCleCt0Cs  = 0x00100u;
-inline constexpr uint32_t kCleCt1Cs  = 0x00104u;
+inline constexpr uint32_t kCleCt0Cs = 0x00100u;
+inline constexpr uint32_t kCleCt1Cs = 0x00104u;
 inline constexpr uint32_t kCleCt0Ea = 0x00108u;
 inline constexpr uint32_t kCleCt0Ca = 0x00110u;
 /* CT1 registers sit 4 bytes above their CT0 twins, as CS, QBA and QEA do here */
@@ -138,7 +138,7 @@ inline constexpr uint32_t kPtbBpoa = 0x00308u;
 inline constexpr uint32_t kPtbBpos = 0x0030cu;
 
 /* V3D 7.1 CSD registers (CORE0 offsets) */
-inline constexpr uint32_t kCsdStatus     = 0x00900u;
+inline constexpr uint32_t kCsdStatus = 0x00900u;
 inline constexpr uint32_t kCsdQueuedCfg0 = 0x00930u;
 inline constexpr uint32_t kCsdQueuedCfg7 = 0x0094cu;
 
@@ -296,9 +296,9 @@ struct State {
     uint32_t live_bos;      /* written under lock, read atomically by query_perf_stats */
     uint32_t lent_head;     /* destroyed buffers, oldest first: slot + 1, 0 if none (lock; read atomically) */
     uint32_t lent_tail;
-    uint64_t lent_bytes;    /* lock; read atomically */
-    BoFailure bo_failure;   /* lock */
-    uint64_t bo_failures;   /* client CREATE/IMPORT requests that failed */
+    uint64_t lent_bytes;  /* lock; read atomically */
+    BoFailure bo_failure; /* lock */
+    uint64_t bo_failures; /* client CREATE/IMPORT requests that failed */
     IOSurfaceRoot *surface_root;
     DisplayMapping scanouts[2][MALUM_DISPLAY_BUFFERS]; /* display, scanout buffer index */
     /* Scanout telemetry: TFU jobs whose output is the HDMI framebuffer BO, i.e. the
@@ -659,6 +659,9 @@ bool absorb_page_fault(uint32_t core_mask, uint32_t c, uint32_t &h) noexcept {
     acknowledge_page_fault(ctl);
     h &= ~kHubIntMmuPti;
     g.soft.take();
+    g.soft.address = fault_address(vio, g.va_width);
+    g.soft.phase = fault_phase_bits((core_mask & kIntFrDone) != 0u, (core_mask & kIntFlDone) != 0u,
+                                    (core_mask & kIntCsdDoneV7) != 0u);
     uint64_t held = 0;
     if (g.soft.log.admit(now_usec(), held)) {
         klog("[malum:gpu] MMU fault absorbed: pte invalid at va=0x%llx while %s, job seq=%llu fault %u, "
@@ -1109,22 +1112,22 @@ bool destroy_bo_locked(uint32_t handle) noexcept {
     return true;
 }
 
-bool submit_tfu_locked(const TfuJobReq &req, uint64_t *elapsed_us) noexcept {
+bool submit_tfu_locked(const TfuJobReq &req, uint64_t *elapsed_us, FailNote *note = nullptr) noexcept {
     if (!begin_job_locked()) return false;
     clear_irq_state(0u, kHubIntTfuC | kHubIntMmuErr);
 
     const uint64_t t0 = now_usec();
-    g.hub.wr32(kTfuIia, req.iia);
-    g.hub.wr32(kTfuIis, req.iis);
-    g.hub.wr32(kTfuIca, req.ica);
-    g.hub.wr32(kTfuIua, req.iua);
-    g.hub.wr32(kTfuIoa, req.ioa);
-    g.hub.wr32(kTfuIoc, req.ioc);
-    g.hub.wr32(kTfuIos, req.ios);
-    g.hub.wr32(kTfuCoef0, req.coef[0]);
-    g.hub.wr32(kTfuCoef1, req.coef[1]);
-    g.hub.wr32(kTfuCoef2, req.coef[2]);
-    g.hub.wr32(kTfuCoef3, req.coef[3]);
+    g.hub.wr32_relaxed(kTfuIia, req.iia);
+    g.hub.wr32_relaxed(kTfuIis, req.iis);
+    g.hub.wr32_relaxed(kTfuIca, req.ica);
+    g.hub.wr32_relaxed(kTfuIua, req.iua);
+    g.hub.wr32_relaxed(kTfuIoa, req.ioa);
+    g.hub.wr32_relaxed(kTfuIoc, req.ioc);
+    g.hub.wr32_relaxed(kTfuIos, req.ios);
+    g.hub.wr32_relaxed(kTfuCoef0, req.coef[0]);
+    g.hub.wr32_relaxed(kTfuCoef1, req.coef[1]);
+    g.hub.wr32_relaxed(kTfuCoef2, req.coef[2]);
+    g.hub.wr32_relaxed(kTfuCoef3, req.coef[3]);
     g.hub.wr32(kTfuIcfg, req.icfg | kTfuIcfgIoc);
     const uint64_t deadline = g.irq.enabled ? make_deadline_us(200000ULL) : 0ULL;
 
@@ -1133,6 +1136,7 @@ bool submit_tfu_locked(const TfuJobReq &req, uint64_t *elapsed_us) noexcept {
     const uint64_t dt = now_usec() - t0;
 
     if (!done || (sts & kHubIntMmuErr) != 0u) {
+        if (note) note_failure(*note, MALUM_FAIL_TFU, csts, sts, dt); /* before the reset */
         klog("[malum:gpu] TFU FAIL done=%d sts=0x%08x vio=0x%08x cs=0x%08x\n", done ? 1 : 0, sts,
              g.hub.rd32(kMmuVioAddr), g.hub.rd32(kTfuCs));
         (void)
@@ -1147,13 +1151,13 @@ bool submit_tfu_locked(const TfuJobReq &req, uint64_t *elapsed_us) noexcept {
 
 static void start_compute(const CsdJobReq &req) noexcept {
     for (uint32_t i = 1u; i <= 6u; ++i) {
-        g.core0.wr32(kCsdQueuedCfg0 + 4u * i, req.cfg[i]);
+        g.core0.wr32_relaxed(kCsdQueuedCfg0 + 4u * i, req.cfg[i]);
     }
-    g.core0.wr32(kCsdQueuedCfg7, req.cfg7);
+    g.core0.wr32_relaxed(kCsdQueuedCfg7, req.cfg7);
     g.core0.wr32(kCsdQueuedCfg0, req.cfg[0]);
 }
 
-bool submit_csd_locked(const CsdJobReq &req, uint64_t *elapsed_us) noexcept {
+bool submit_csd_locked(const CsdJobReq &req, uint64_t *elapsed_us, FailNote *note = nullptr) noexcept {
     if (!begin_job_locked()) return false;
     invalidate_gpu_caches();
     clear_irq_state(kIntCsdDoneV7, kHubIntMmuErr);
@@ -1167,6 +1171,7 @@ bool submit_csd_locked(const CsdJobReq &req, uint64_t *elapsed_us) noexcept {
     const uint64_t dt = now_usec() - t0;
 
     if (!clean || !done || (csts & kIntCsdDoneV7) == 0u || (hsts & kHubIntMmuErr) != 0u) {
+        if (note) note_failure(*note, MALUM_FAIL_CSD, csts, hsts, dt);
         klog("[malum:gpu] CSD FAIL done=%d csts=0x%08x hsts=0x%08x vio=0x%08x csd=0x%08x\n", done ? 1 : 0,
              csts, hsts, g.hub.rd32(kMmuVioAddr), g.core0.rd32(kCsdStatus));
         (void)reset_after_fault_locked(); /* as for the TFU */
@@ -1215,9 +1220,9 @@ void start_bcl_hw_regs(const ClJobReq &req, BclExecState &st) noexcept {
         g.core0.wr32(kCleCt0Qms, req.qms);
     }
     if (req.qts) {
-        g.core0.wr32(kCleCt0Qts, (1u << 1) | req.qts);
+        g.core0.wr32_relaxed(kCleCt0Qts, (1u << 1) | req.qts);
     }
-    g.core0.wr32(kCleCt0Qba, req.bcl_start);
+    g.core0.wr32_relaxed(kCleCt0Qba, req.bcl_start);
     g.core0.wr32(kCleCt0Qea, req.bcl_end);
     st.deadline = g.irq.enabled ? make_deadline_us(500000ULL) : 0ULL;
 }
@@ -1317,7 +1322,7 @@ bool submit_cl_locked(const ClJobReq &req, uint64_t *elapsed_us) noexcept {
         invalidate_gpu_caches();
         clear_irq_state(kIntFrDone, kHubIntMmuErr);
         const uint64_t start = now_usec();
-        g.core0.wr32(kCleCt1Qba, req.rcl_start);
+        g.core0.wr32_relaxed(kCleCt1Qba, req.rcl_start);
         g.core0.wr32(kCleCt1Qea, req.rcl_end);
         const uint64_t rcl_deadline = g.irq.enabled ? make_deadline_us(500000ULL) : 0ULL;
 
@@ -1477,7 +1482,7 @@ void run_boot_selftests_locked() noexcept {
     }
 }
 
-}  // namespace
+} // namespace
 
 bool init() noexcept {
     if (g.online) return true;
@@ -1527,25 +1532,25 @@ bool init() noexcept {
         klog("[malum:gpu] failed to map HUB/CORE0\n");
         return false;
     }
-    g.hub_ident0  = g.hub.rd32(kHubIdent0);
-    g.hub_ident1  = g.hub.rd32(kHubIdent1);
-    g.hub_ident2  = g.hub.rd32(kHubIdent2);
-    g.hub_ident3  = g.hub.rd32(kHubIdent3);
+    g.hub_ident0 = g.hub.rd32(kHubIdent0);
+    g.hub_ident1 = g.hub.rd32(kHubIdent1);
+    g.hub_ident2 = g.hub.rd32(kHubIdent2);
+    g.hub_ident3 = g.hub.rd32(kHubIdent3);
     g.core_ident0 = g.core0.rd32(kCtlIdent0);
     g.core_ident1 = g.core0.rd32(kCtlIdent1);
     g.core_ident2 = g.core0.rd32(kCtlIdent2);
-    g.mmu_debug   = g.hub.rd32(kMmuDebugInfo);
+    g.mmu_debug = g.hub.rd32(kMmuDebugInfo);
 
     const uint32_t tver = g.hub_ident1 & 0xfu;
-    const uint32_t rev  = (g.hub_ident1 >> 4) & 0xfu;
-    g.ver        = tver * 10u + rev;
-    g.iprev      = (g.hub_ident3 >> 8) & 0xffu;
-    g.ncores     = (g.hub_ident1 >> 8) & 0xfu;
-    g.nslc       = (g.core_ident1 >> 4) & 0xfu;
-    g.qups       = (g.core_ident1 >> 8) & 0xfu;
+    const uint32_t rev = (g.hub_ident1 >> 4) & 0xfu;
+    g.ver = tver * 10u + rev;
+    g.iprev = (g.hub_ident3 >> 8) & 0xffu;
+    g.ncores = (g.hub_ident1 >> 8) & 0xfu;
+    g.nslc = (g.core_ident1 >> 4) & 0xfu;
+    g.qups = (g.core_ident1 >> 8) & 0xfu;
     g.total_qpus = g.nslc * g.qups;
-    g.va_width   = 30u + ((g.mmu_debug >> 4) & 0xfu);
-    g.pa_width   = 30u + ((g.mmu_debug >> 8) & 0xfu);
+    g.va_width = 30u + ((g.mmu_debug >> 4) & 0xfu);
+    g.pa_width = 30u + ((g.mmu_debug >> 8) & 0xfu);
 
     klog("[malum:gpu] HUB_ID0=0x%08x (V3D %u.%u.%u) cores=%u slices=%u "
          "qpus=%u (SIMD16=%u) VA=%ub PA=%ub clk=%uMHz\n",
@@ -1560,7 +1565,8 @@ bool init() noexcept {
         return false;
     }
     g.pt = reinterpret_cast<volatile uint32_t *>(g.pt_map.raw());
-    for (uint32_t i = 0; i < kV3dPtEntries; ++i) g.pt[i] = 0u;
+    for (uint32_t i = 0; i < kV3dPtEntries; ++i)
+        g.pt[i] = 0u;
     /* The GPU reads this page behind every buffer. To a list reader zeros mean halt. */
     for (uint32_t at = 0; at < 0x1000u; at += 4u)
         g.scratch_map.wr32(at, 0u);
@@ -1620,7 +1626,7 @@ bool init() noexcept {
     (void)kpi_PE_parse_boot_argn("malum_bo_bench", &bench, sizeof(bench));
     if (bench) kpi_IOCreateThread([](void *) { measure_bo_memory(); }, nullptr);
 
-    int run_st = 1;
+    int run_st = 0;
     (void)kpi_PE_parse_boot_argn("pi5_v3d_selftest", &run_st, sizeof(run_st));
     if (run_st != 0) {
         kpi_IOCreateThread(
@@ -1637,7 +1643,9 @@ bool init() noexcept {
     return true;
 }
 
-bool is_online() noexcept { return g.online; }
+bool is_online() noexcept {
+    return g.online;
+}
 
 void query_info(DeviceInfo &out) noexcept {
     mem_zero(&out, sizeof(out));
@@ -1662,7 +1670,7 @@ void query_info(DeviceInfo &out) noexcept {
     out.csd_jobs = g.csd_jobs;
 
     mbox::Telemetry tel{};
-    mbox::query_telemetry(tel);
+    mbox::query_telemetry_cached(tel);
     out.board_rev = tel.board_rev;
     out.arm_cur_hz = tel.arm_cur_hz;
     out.arm_meas_hz = tel.arm_meas_hz;
@@ -1778,9 +1786,10 @@ bool register_scanout_conversion(uint32_t surface_id, task_t task, uintptr_t own
     const uint32_t width = surface ? kpi_IOSurface_getWidth(surface) : 0u;
     const uint32_t height = surface ? kpi_IOSurface_getHeight(surface) : 0u;
     const uint32_t format = surface ? kpi_IOSurface_getPixelFormat(surface) : 0u;
-    const bool valid = needs_conversion(format) && width >= 640u && width <= 4096u && height >= 400u &&
-                       height <= 2160u && pitch >= width * 4u && (pitch & 3u) == 0u &&
-                       pitch / 4u <= 0xffffu && static_cast<uint64_t>(pitch) * height <= bo->size_bytes;
+    const bool valid = (needs_conversion(format) || format == kScanoutBgra) && width >= 640u &&
+                       width <= 4096u && height >= 400u && height <= 2160u && pitch >= width * 4u &&
+                       (pitch & 3u) == 0u && pitch / 4u <= 0xffffu &&
+                       static_cast<uint64_t>(pitch) * height <= bo->size_bytes;
     if (valid) {
         if (bo->scanout_source != surface) {
             if (bo->scanout_source)
@@ -1802,7 +1811,7 @@ bool register_scanout_conversion(uint32_t surface_id, task_t task, uintptr_t own
     return valid;
 }
 
-bool missing_conversion(uint32_t surface_id, task_t task, uintptr_t owner,
+bool missing_conversion(uint32_t surface_id, task_t task, uintptr_t owner, bool hdr,
                         display::CopyTiming &waits) noexcept {
     if (!g.online || !task || !owner || !surface_id) return false;
     const auto start = now_usec();
@@ -1814,7 +1823,7 @@ bool missing_conversion(uint32_t surface_id, task_t task, uintptr_t owner,
     // that the copy path itself requires to have been staged.
     bool missing = false;
     if (surface) {
-        missing = needs_conversion(kpi_IOSurface_getPixelFormat(surface)) &&
+        missing = (hdr || needs_conversion(kpi_IOSurface_getPixelFormat(surface))) &&
                   !find_conversion(g.bos, g.bo_active_end, surface, owner, kpi_IOSurface_getWidth(surface),
                                    kpi_IOSurface_getHeight(surface));
     }
@@ -1825,7 +1834,7 @@ bool missing_conversion(uint32_t surface_id, task_t task, uintptr_t owner,
 
 display::CopyResult present_iosurface_on_scanout(uint32_t surface_id, task_t task, uintptr_t owner,
                                                  uint32_t port, uint32_t buffer, uint64_t phys,
-                                                 uint32_t capacity, display::Raster output,
+                                                 uint32_t capacity, display::Raster output, bool hdr,
                                                  display::Raster &layout,
                                                  display::CopyTiming &waits) noexcept {
     using display::CopyResult;
@@ -1866,9 +1875,9 @@ display::CopyResult present_iosurface_on_scanout(uint32_t surface_id, task_t tas
     const auto bytes = pitch * height;
     layout = width == output.width && height == output.height ? display::Raster{} : raster;
     uint32_t src_pitch = kpi_IOSurface_getBytesPerRow(surf);
-    const bool direct = format == kScanoutBgra && src_pitch >= width * 4u && (src_pitch & 3u) == 0u &&
-                        src_pitch / 4u <= 0xffffu;
-    const bool converted = needs_conversion(format);
+    const bool converted = hdr || needs_conversion(format);
+    const bool direct = !converted && format == kScanoutBgra && src_pitch >= width * 4u &&
+                        (src_pitch & 3u) == 0u && src_pitch / 4u <= 0xffffu;
     BoEntry *src = nullptr;
     if (converted) {
         src = find_conversion(g.bos, g.bo_active_end, surf, owner, width, height);
@@ -1998,9 +2007,7 @@ IOMemoryDescriptor *retain_bo_memory(uint32_t handle, uintptr_t owner) noexcept 
             bytes = bo->size_bytes;
         }
         bo->cpu_mapped = true;
-        md = (bo->kind == kBoKindAlloc)
-                 ? reinterpret_cast<IOMemoryDescriptor *>(bo->mem)
-                 : bo->ext_md;
+        md = (bo->kind == kBoKindAlloc) ? reinterpret_cast<IOMemoryDescriptor *>(bo->mem) : bo->ext_md;
     }
     if (md) kpi_OSObject_retain(reinterpret_cast<const OSObject *>(md));
     kpi_IOLockUnlock(g.lock);
@@ -2332,7 +2339,8 @@ struct QueueStorage {
     FailRecord failures[kFailRecords];
     uint32_t next_failure;
     uint64_t mmu_faults, timeouts, last_failure; /* read without q.lock by query_perf_stats */
-    struct {                                     /* report_stuck_rcl's, worker thread only */
+    uint64_t last_failure_job, last_failure_words[3], soft_fault[4]; /* the same */
+    struct { /* report_stuck_rcl's, worker thread only */
         uint8_t rcl[2048], list[256], near[96];
         char text[1024];
     } stuck;
@@ -2467,6 +2475,8 @@ FailRecord describe_failure(const QueuedJob &job, const FailNote &n, uint32_t re
     bool own = false;
     if ((n.hsts & kHubIntMmuErr) != 0u && n.regs) {
         flags |= MALUM_FAILF_VA;
+        if (n.hsts & kHubIntMmuWrv) flags |= MALUM_FAILF_WRITE;
+        if (n.hsts & kHubIntMmuCap) flags |= MALUM_FAILF_CAP;
         kpi_IOLockLock(g.lock);
         const BoEntry *bo = nullptr;
         flags |= classify_va_locked(va, job, handle, rel, bo);
@@ -2484,7 +2494,11 @@ FailRecord describe_failure(const QueuedJob &job, const FailNote &n, uint32_t re
         rel = n.where_offset;
     }
     r.words[0] = failure_word(n.reason, flags, n.ct0cs, n.ct1cs) | (uint64_t{soft_faults & 0xffu} << 8);
-    r.words[1] = (flags & MALUM_FAILF_VA) ? va : n.reason == MALUM_FAIL_BCL_TIMEOUT ? n.ct0ca : n.ct1ca;
+    /* compute and TFU jobs have no control list */
+    r.words[1] = (flags & MALUM_FAILF_VA)             ? va
+                 : job.type != kJobCl                 ? 0u
+                 : n.reason == MALUM_FAIL_BCL_TIMEOUT ? n.ct0ca
+                                                      : n.ct1ca;
     r.words[2] = handle | (uint64_t{rel} << 32);
     r.words[3] = n.phase_us;
 
@@ -2787,6 +2801,22 @@ void remember_failure_locked(const FailRecord &r) noexcept {
     if (mmu_failure(reason)) __atomic_add_fetch(&s.mmu_faults, 1ULL, __ATOMIC_RELAXED);
     if (timeout_failure(reason)) __atomic_add_fetch(&s.timeouts, 1ULL, __ATOMIC_RELAXED);
     __atomic_store_n(&s.last_failure, r.words[0], __ATOMIC_RELAXED);
+    __atomic_store_n(&s.last_failure_job, r.seqno, __ATOMIC_RELAXED);
+    for (uint32_t i = 0; i < 3u; ++i)
+        __atomic_store_n(&s.last_failure_words[i], r.words[i + 1u], __ATOMIC_RELAXED);
+}
+
+/* Before the job's buffers are unpinned, so that the one at the address is still there. */
+void remember_soft_fault(const QueuedJob &job, uint64_t address, uint32_t phase) noexcept {
+    uint32_t handle = 0u, rel = 0u;
+    const BoEntry *bo = nullptr;
+    kpi_IOLockLock(g.lock);
+    const uint32_t flags = classify_va_locked(address, job, handle, rel, bo);
+    kpi_IOLockUnlock(g.lock);
+    const SoftFaultReport r = soft_fault_report(job.seqno, address, handle, rel, flags, phase);
+    const uint64_t words[4] = {r.seqno, r.address, r.buffer, r.flags};
+    for (uint32_t i = 0; i < 4u; ++i)
+        __atomic_store_n(&q.storage->soft_fault[i], words[i], __ATOMIC_RELAXED);
 }
 
 inline uint64_t recovery_count() noexcept {
@@ -2820,7 +2850,7 @@ bool run_pair(const ClJobReq &cl, const CsdJobReq &csd, uint64_t &render_us, Fai
     clear_irq_state(kIntFrDone | kIntCsdDoneV7, kHubIntMmuErr);
     const uint64_t start = now_usec();
     const uint64_t deadline = g.irq.enabled ? make_deadline_us(500000ULL) : 0ULL;
-    g.core0.wr32(kCleCt1Qba, cl.rcl_start);
+    g.core0.wr32_relaxed(kCleCt1Qba, cl.rcl_start);
     g.core0.wr32(kCleCt1Qea, cl.rcl_end);
     start_compute(csd);
     uint32_t pending = kIntFrDone | kIntCsdDoneV7;
@@ -2862,6 +2892,58 @@ uint64_t busy_locked() noexcept {
     return g.busy_cl_us + g.busy_csd_us + g.busy_tfu_us;
 }
 
+/* Snapshot pinned BO mappings under g.lock (~2 us), then run pre-DMA cache maintenance WITHOUT
+ * holding g.lock. May be called with or without g.hw_lock (strictly respects hw_lock > lock). */
+uint32_t snapshot_and_preclean_spans(const QueuedJob &j, SyncSpan *out_spans) noexcept {
+    uint32_t nspans = 0u;
+    kpi_IOLockLock(g.lock);
+    for (uint32_t i = 0; i < j.bo_count; ++i) {
+        BoEntry *bo = find_bo_locked(j.bo_handles[i]);
+        if (!bo || !bo->kvaddr || !bo->size_bytes) continue;
+        const bool written = !((j.reads >> i) & 1u);
+        bool dup = false;
+        for (uint32_t k = 0; k < nspans; ++k) {
+            if (out_spans[k].kvaddr == bo->kvaddr) {
+                dup = true;
+                out_spans[k].post_sync |= written; /* one mention that may write is enough */
+                break;
+            }
+        }
+        if (dup) continue;
+        if (g.d4_opt_enabled) {
+            if (!bo->cpu_mapped) {
+                g.d4_skipped_syncs += 2u;
+                g.d4_skipped_bytes += static_cast<uint64_t>(bo->size_bytes) * 2u;
+                continue;
+            }
+            if (is_pure_tile_scratch(*bo, j)) {
+                if (bo->tile_scratch_cleaned) {
+                    g.d4_skipped_syncs += 2u;
+                    g.d4_skipped_bytes += static_cast<uint64_t>(bo->size_bytes) * 2u;
+                    continue;
+                }
+                bo->tile_scratch_cleaned = true;
+                g.d4_skipped_syncs += 1u;
+                g.d4_skipped_bytes += bo->size_bytes;
+                out_spans[nspans].kvaddr = bo->kvaddr;
+                out_spans[nspans].size = bo->size_bytes;
+                out_spans[nspans].post_sync = false;
+                ++nspans;
+                continue;
+            }
+        }
+        out_spans[nspans].kvaddr = bo->kvaddr;
+        out_spans[nspans].size = bo->size_bytes;
+        out_spans[nspans].post_sync = written;
+        ++nspans;
+    }
+    kpi_IOLockUnlock(g.lock);
+    for (uint32_t i = 0; i < nspans; ++i) {
+        clean_buffer(out_spans[i].kvaddr, out_spans[i].size, out_spans[i].size, kCleanBefore);
+    }
+    return nspans;
+}
+
 void worker_thread(void *) noexcept {
     QueuedJob job;
     QueuedJob pref;
@@ -2869,6 +2951,8 @@ void worker_thread(void *) noexcept {
     BclExecState pref_bcl{};
     bool has_pref = false;
     SyncSpan spans[kV2MaxJobBos];
+    SyncSpan pref_spans[kV2MaxJobBos];
+    uint32_t pref_nspans = 0u;
     uint32_t stats_logs = 0u;
     uint32_t slow_logs = 0u;
 
@@ -2881,6 +2965,10 @@ void worker_thread(void *) noexcept {
             kpi_IOLockUnlock(q.lock);
             copy_job(job, pref);
             cur_bcl = pref_bcl;
+            for (uint32_t i = 0; i < pref_nspans; ++i)
+                spans[i] = pref_spans[i];
+            nspans = pref_nspans;
+            pref_nspans = 0u;
             has_pref = false;
         } else {
             if (g.qspin_us > 0u && __atomic_load_n(&q.count_atomic, __ATOMIC_ACQUIRE) == 0u) {
@@ -2913,61 +3001,15 @@ void worker_thread(void *) noexcept {
             mem_zero(&cur_bcl, sizeof(cur_bcl));
             cur_bcl.ok = true;
 
-            /* Snapshot pinned BO mappings under g.lock (~2 us), then run cache maintenance and V3D
-             * hardware execution WITHOUT holding g.lock so SUBMIT_CL2/CREATE_BO never stall on a
-             * running GPU job. BOs stay pinned until unpin_locked() below. */
             if (!job.cancelled && g.online && (job.flags & kV2FlagCacheSync)) {
-                kpi_IOLockLock(g.lock);
-                for (uint32_t i = 0; i < job.bo_count; ++i) {
-                    BoEntry *bo = find_bo_locked(job.bo_handles[i]);
-                    if (!bo || !bo->kvaddr || !bo->size_bytes) continue;
-                    const bool written = !((job.reads >> i) & 1u);
-                    bool dup = false;
-                    for (uint32_t j = 0; j < nspans; ++j) {
-                        if (spans[j].kvaddr == bo->kvaddr) {
-                            dup = true;
-                            spans[j].post_sync |= written; /* one mention that may write is enough */
-                            break;
-                        }
-                    }
-                    if (dup) continue;
-                    if (g.d4_opt_enabled) {
-                        if (!bo->cpu_mapped) {
-                            g.d4_skipped_syncs += 2u;
-                            g.d4_skipped_bytes += static_cast<uint64_t>(bo->size_bytes) * 2u;
-                            continue;
-                        }
-                        if (is_pure_tile_scratch(*bo, job)) {
-                            if (bo->tile_scratch_cleaned) {
-                                g.d4_skipped_syncs += 2u;
-                                g.d4_skipped_bytes += static_cast<uint64_t>(bo->size_bytes) * 2u;
-                                continue;
-                            }
-                            bo->tile_scratch_cleaned = true;
-                            g.d4_skipped_syncs += 1u;
-                            g.d4_skipped_bytes += bo->size_bytes;
-                            spans[nspans].kvaddr = bo->kvaddr;
-                            spans[nspans].size = bo->size_bytes;
-                            spans[nspans].post_sync = false;
-                            ++nspans;
-                            continue;
-                        }
-                    }
-                    spans[nspans].kvaddr = bo->kvaddr;
-                    spans[nspans].size = bo->size_bytes;
-                    spans[nspans].post_sync = written;
-                    ++nspans;
-                }
-                kpi_IOLockUnlock(g.lock);
-                for (uint32_t i = 0; i < nspans; ++i) {
-                    clean_buffer(spans[i].kvaddr, spans[i].size, spans[i].size, kCleanBefore);
-                }
+                nspans = snapshot_and_preclean_spans(job, spans);
             }
         }
 
         bool paired = false;
         bool ok = !job.cancelled && g.online;
-        uint32_t reset_flags = 0u, soft_faults = 0u;
+        uint32_t reset_flags = 0u, soft_faults = 0u, soft_phase = 0u;
+        uint64_t soft_address = 0u;
         if (!job.cancelled && !g.online) note_failure(cur_bcl.note, MALUM_FAIL_OFFLINE, 0u, 0u, 0u);
         if (ok) {
             kpi_IOLockLock(g.hw_lock);
@@ -2977,9 +3019,10 @@ void worker_thread(void *) noexcept {
             g.soft.begin(job.seqno);
             if (job.type == kJobTfu || job.type == kJobCsd) {
                 uint64_t dt = 0;
-                ok = job.type == kJobTfu ? submit_tfu_locked(job.tfu, &dt) : submit_csd_locked(job.csd, &dt);
-                /* their own FAIL lines carry the registers, read before the reset */
-                if (!ok) cur_bcl.note.reason = job.type == kJobTfu ? MALUM_FAIL_TFU : MALUM_FAIL_CSD;
+                ok = job.type == kJobTfu ? submit_tfu_locked(job.tfu, &dt, &cur_bcl.note)
+                                         : submit_csd_locked(job.csd, &dt, &cur_bcl.note);
+                if (!ok && !cur_bcl.note.reason)
+                    cur_bcl.note.reason = job.type == kJobTfu ? MALUM_FAIL_TFU : MALUM_FAIL_CSD;
             } else {
                 /* a binning that ran ahead and failed was followed by a reset already */
                 bool did_reset = !cur_bcl.ok;
@@ -3029,8 +3072,13 @@ void worker_thread(void *) noexcept {
                                                  cand.private_memory &&
                                                  malum_disjoint_jobs(job.bo_handles, job.bo_count,
                                                                      cand.bo_handles, cand.bo_count);
-                            if ((bin || compute) && !cand.cancelled && cand.owner == job.owner &&
-                                (cand.flags & kV2FlagCacheSync) == 0u && g.mappings.idle()) {
+                            const bool cache_ok =
+                                (cand.flags & kV2FlagCacheSync) == 0u ||
+                                (job.private_memory && cand.private_memory &&
+                                 malum_can_overlap_cache_sync(job.bo_handles, job.bo_count, job.reads,
+                                                              cand.bo_handles, cand.bo_count));
+                            if ((bin || compute) && !cand.cancelled && cand.owner == job.owner && cache_ok &&
+                                g.mappings.idle()) {
                                 copy_job(pref, cand);
                                 q.storage->ring[q.head].type = kJobFree;
                                 q.head = (q.head + 1u) % kQueueDepth;
@@ -3044,6 +3092,11 @@ void worker_thread(void *) noexcept {
                             }
                         }
                         kpi_IOLockUnlock(q.lock);
+                        /* Pre-clean prefetched/paired job BOs before GPU cache invalidation.
+                         * Lock order strictly obeys hw_lock > lock (q.lock is already released). */
+                        if ((has_pref || paired) && (pref.flags & kV2FlagCacheSync)) {
+                            pref_nspans = snapshot_and_preclean_spans(pref, pref_spans);
+                        }
                     }
 
                     invalidate_gpu_caches();
@@ -3053,7 +3106,7 @@ void worker_thread(void *) noexcept {
                         clear_irq_state(kIntFrDone | kIntFlDone | kIntOutOMem, kHubIntMmuErr);
                         uint64_t bcl_end_us = 0, render_end_us = 0;
                         const uint64_t rcl_t0 = now_usec();
-                        g.core0.wr32(kCleCt1Qba, job.cl.rcl_start);
+                        g.core0.wr32_relaxed(kCleCt1Qba, job.cl.rcl_start);
                         g.core0.wr32(kCleCt1Qea, job.cl.rcl_end);
                         start_bcl_hw_regs(pref.cl, pref_bcl);
                         const uint64_t rcl_deadline = g.irq.enabled ? make_deadline_us(500000ULL) : 0ULL;
@@ -3171,7 +3224,7 @@ void worker_thread(void *) noexcept {
                     } else {
                         clear_irq_state(kIntFrDone, kHubIntMmuErr);
                         const uint64_t rcl_t0 = now_usec();
-                        g.core0.wr32(kCleCt1Qba, job.cl.rcl_start);
+                        g.core0.wr32_relaxed(kCleCt1Qba, job.cl.rcl_start);
                         g.core0.wr32(kCleCt1Qea, job.cl.rcl_end);
                         const uint64_t rcl_deadline = g.irq.enabled ? make_deadline_us(500000ULL) : 0ULL;
 
@@ -3254,11 +3307,14 @@ void worker_thread(void *) noexcept {
             if (recovery_count() != resets_before) reset_flags |= MALUM_FAILF_RESET;
             if (g.recovery.blocked()) reset_flags |= MALUM_FAILF_BLOCKED;
             soft_faults = g.soft.reported();
+            soft_address = g.soft.address;
+            soft_phase = g.soft.phase;
             v3d_svc::charge_client(job.owner, busy_locked() - busy);
             kpi_IOLockUnlock(g.hw_lock);
         } else {
-            retire_tiles(cur_bcl, true);
+            retire_tiles(cur_bcl, !g.recovery.blocked());
         }
+        if (soft_faults) remember_soft_fault(job, soft_address, soft_phase);
         const bool failed = !ok && !job.cancelled;
         const FailRecord why =
             failed ? describe_failure(job, cur_bcl.note, reset_flags, soft_faults) : FailRecord{};
@@ -3267,6 +3323,14 @@ void worker_thread(void *) noexcept {
             if (spans[i].post_sync) {
                 clean_buffer(spans[i].kvaddr, spans[i].size, spans[i].size, kCleanAfter);
             }
+        }
+        if (paired) {
+            for (uint32_t i = 0; i < pref_nspans; ++i) {
+                if (pref_spans[i].post_sync) {
+                    clean_buffer(pref_spans[i].kvaddr, pref_spans[i].size, pref_spans[i].size, kCleanAfter);
+                }
+            }
+            pref_nspans = 0u;
         }
         kpi_IOLockLock(g.lock);
         unpin_locked(job);
@@ -3597,6 +3661,11 @@ void query_perf_stats(PerfStats &out) noexcept {
         out.mmu_fault_jobs = __atomic_load_n(&s->mmu_faults, __ATOMIC_RELAXED);
         out.timeout_jobs = __atomic_load_n(&s->timeouts, __ATOMIC_RELAXED);
         out.last_failure = __atomic_load_n(&s->last_failure, __ATOMIC_RELAXED);
+        out.last_failure_job = __atomic_load_n(&s->last_failure_job, __ATOMIC_RELAXED);
+        for (uint32_t i = 0; i < 3u; ++i)
+            out.last_failure_words[i] = __atomic_load_n(&s->last_failure_words[i], __ATOMIC_RELAXED);
+        for (uint32_t i = 0; i < 4u; ++i)
+            out.soft_fault_last[i] = __atomic_load_n(&s->soft_fault[i], __ATOMIC_RELAXED);
     }
 }
 

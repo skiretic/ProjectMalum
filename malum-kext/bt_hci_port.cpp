@@ -336,7 +336,11 @@ constexpr SerialBackend kBackend{
     .closing = new_epoch,
     .pause = [](SerialPort &) {},
     .wake = [](SerialPort &port) { wake(of(port)); },
-    .flush_tx = new_epoch,
+    .flush_tx =
+        [](SerialPort &port) {
+            new_epoch(port);
+            return 0u;
+        },
     .flush_rx = [](SerialPort &) {},
     .read = [](SerialPort &) {}, // The worker polls, or has something held.
 };

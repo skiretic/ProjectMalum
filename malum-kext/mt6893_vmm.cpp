@@ -16,20 +16,14 @@ bool same(const char *a, const char *b) noexcept {
 } // namespace
 
 extern "C" int malum_mt6893_vmm_hook(void *oidp, [[maybe_unused]] void *arg1, [[maybe_unused]] int arg2, void *req) {
-    if (malum::mt6893_backlight::running()) {
-        char name[32] = {};
-        kpi_proc_selfname(name, static_cast<int>(sizeof(name)));
-        if (same(name, "corebrightnessd")) {
-            int none = 0;
-            return kpi_sysctl_handle_int(oidp, &none, 0, req);
-        }
-    }
+    char name[32] = {};
+    kpi_proc_selfname(name, static_cast<int>(sizeof(name)));
+    const bool brightness = same(name, "corebrightnessd");
 #if defined(MALUM_BLUETOOTH) || defined(MALUM_BT_SIM)
-    return malum_hv_vmm_present_hook(oidp, arg1, arg2, req);
-#else
+    if (!brightness) return malum_hv_vmm_present_hook(oidp, arg1, arg2, req); // That one always hides it from corebrightnessd.
+#endif
     uint32_t standard = 0u;
     (void)kpi_PE_get_default("vmm-present", &standard, sizeof(standard));
-    int present = standard != 0u ? 1 : 0;
+    int present = standard != 0u && !(brightness && malum::mt6893_backlight::running()) ? 1 : 0;
     return kpi_sysctl_handle_int(oidp, &present, 0, req);
-#endif
 }

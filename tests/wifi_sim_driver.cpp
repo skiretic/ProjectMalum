@@ -27,6 +27,14 @@ using sim::Security;
 
 namespace {
 
+bool password_key(ByteView password, ByteView ssid, uint8_t (&out)[32]) {
+    native::JoinSecret secret{};
+    secret.set(password.bytes, static_cast<unsigned>(password.count), true);
+    if (!secret.make_wpa2_key(ssid)) return false;
+    memcpy(out, secret.bytes, sizeof(out));
+    return true;
+}
+
 using Bytes = std::vector<uint8_t>;
 using State = RadioLink::Station;
 uint64_t clock_ns = 1000000000, random_state = 1;
@@ -124,7 +132,7 @@ struct Station {
         pending = {}, keys = {}, early.clear(), received.clear();
         sae_link = security == Security::Wpa3, accepted = false;
         uint8_t pmk[32]{};
-        if (security == Security::Wpa2) CHECK(wpa2_key(sim::text(password), sim::text(name), pmk));
+        if (security == Security::Wpa2) CHECK(password_key(sim::text(password), sim::text(name), pmk));
         // As macOS writes it: no group management cipher for WPA2, no PMKID for WPA3.
         const auto rsn = sim::rsn_element(security);
         const NetworkKey key = security == Security::Open ? NetworkKey{}
@@ -192,14 +200,14 @@ void test_known_answers() {
     uint8_t key[32];
     // IEEE 802.11-2020, J.4.2.
     const auto expected = unhex("f42c6fc52df0ebef9ebb4b90b38a5f902e83fe1b135a70e23aed762e9710a12e");
-    CHECK(wpa2_key(sim::text("password"), sim::text("IEEE"), key) && Bytes(key, key + 32) == expected);
+    CHECK(password_key(sim::text("password"), sim::text("IEEE"), key) && Bytes(key, key + 32) == expected);
     // The key itself, written out. Not a password: too short, or 64 characters that are no hex digits.
     malum::mem_zero(key, sizeof(key));
-    CHECK(wpa2_key(sim::text("F42C6FC52DF0EBEF9EBB4B90B38A5F902e83fe1b135a70e23aed762e9710a12e"),
+    CHECK(password_key(sim::text("F42C6FC52DF0EBEF9EBB4B90B38A5F902e83fe1b135a70e23aed762e9710a12e"),
                    sim::text("IEEE"), key) &&
           Bytes(key, key + 32) == expected);
-    CHECK(!wpa2_key(sim::text("seven77"), sim::text("IEEE"), key));
-    CHECK(!wpa2_key(sim::text("g42c6fc52df0ebef9ebb4b90b38a5f902e83fe1b135a70e23aed762e9710a12e"),
+    CHECK(!password_key(sim::text("seven77"), sim::text("IEEE"), key));
+    CHECK(!password_key(sim::text("g42c6fc52df0ebef9ebb4b90b38a5f902e83fe1b135a70e23aed762e9710a12e"),
                     sim::text("IEEE"), key));
     // RFC 3394, 4.1, and back with the driver's own function.
     const auto kek = unhex("000102030405060708090a0b0c0d0e0f"),

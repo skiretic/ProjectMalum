@@ -10,6 +10,9 @@
 
 namespace malum::wifi_native {
 
+static_assert(kTxHeadroom >= kStationFrameHead && !((kTxHeadroom - kStationFrameHead) % 8) &&
+              kTxRoom - kTxHeadroom + kStationFrameHead >= sdpcm_round_block(kStationFrameHead + kStationFrameMax));
+
 class ControlLink final : public RadioLink {
   public:
     explicit ControlLink(Backplane &bus) noexcept : bus_(bus) {}
@@ -38,7 +41,10 @@ class ControlLink final : public RadioLink {
     uint16_t last_disconnect_reason() const noexcept override { return last_disconnect_reason_; }
     bool last_disconnect_deauth() const noexcept override { return last_disconnect_deauth_; }
     bool service() noexcept override;
+    // Ported from Pectin (github.com/Cosmo/pectin, e46f20bc) by FynnHicken; MIT license.
+    bool has_rx_pending() const noexcept { return drain_; }
     unsigned frames_received() const noexcept override { return frames_received_; }
+    ByteView ssid() const noexcept override { return {station_ssid_, station_ssid_bytes_}; }
     bool scan(ScanReport report, void *context, ScanCompletion *completion,
               const ScanTarget *target) noexcept override {
         return scan(nullptr, report, context, completion, target);
@@ -61,6 +67,9 @@ class ControlLink final : public RadioLink {
     bool clear_keys() noexcept override;
     bool authorize() noexcept override;
     Tx send_data(ByteView packet) noexcept override;
+    Tx send_in_place(uint8_t *room, size_t bytes) noexcept override {
+        return send_data_in_place(room + kTxHeadroom - kStationFrameHead, bytes);
+    }
     bool confirm_wpa2_roam(StationBss &bss, uint8_t *request_rsn, unsigned &request_bytes,
                            ScanReport on_selected, void *selected_context) noexcept override;
     bool read_rssi(int16_t &dbm) noexcept override;
@@ -77,6 +86,9 @@ class ControlLink final : public RadioLink {
     bool sae() const noexcept { return sae_; }
     bool own_handshake() const noexcept { return own_handshake_; }
     const uint8_t *eapol_peer() const noexcept { return station_ == Station::Roaming ? roam_peer_ : bssid_; }
+    // Zero-extra-copy path: `frame` must hold at least sdpcm_round_block(kStationFrameHead + kStationFrameMax)
+    // bytes with the Ethernet payload already placed at `frame + kStationFrameHead`.
+    Tx send_data_in_place(uint8_t *frame, size_t payload_bytes) noexcept;
     bool iovar(uint32_t command, const char *name, uint8_t *data, uint32_t bytes,
                bool allow_short = false) noexcept {
         return exchange(command, command == kSetIovar, name, data, bytes, allow_short);
@@ -153,6 +165,8 @@ class ControlLink final : public RadioLink {
     uint8_t credit_ = 4;
     uint16_t request_ = 0;
     bool drain_ = false;
+    // Ported from Pectin (github.com/Cosmo/pectin, 0a64020a) by Cosmo; MIT license.
+    bool halted_ = false;
     bool scan_pending_ = false;
     uint32_t scan_status_ = 0;
     unsigned scan_reports_ = 0;

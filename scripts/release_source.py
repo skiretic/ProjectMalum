@@ -24,7 +24,18 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 INSTALL = ROOT / "install.sh"
 PINS = re.compile(r"^(    local pinned=)(\S*)\n(    local sha256=)(\S*)$", re.M)
-NEEDED = ("malum-install", "malum-xlate/malum_install.py", "malum-xlate/COMMIT", "config/pi5-usb.txt", "LICENSE")
+NEEDED = (
+    "malum-install",
+    "malum-xlate/malum_install.py",
+    "malum-xlate/COMMIT",
+    "config/pi5-usb.txt",
+    "LICENSE",
+    "malum-metal/types/MalumTypes.bundle/Contents/Info.plist",
+    "malum-metal/types/MalumTypes.bundle/Contents/Resources/RaspberryPi5.icns",
+    "malum-metal/types/MalumTypes.bundle/Contents/Resources/RaspberryPiCM5.icns",
+    "malum-metal/types/MalumTypes.bundle/Contents/Resources/RaspberryPi500.icns",
+    "malum-metal/types/MalumTypes.bundle/Contents/Resources/RaspberryPi500Plus.icns",
+)
 
 
 def name(version: str) -> str:

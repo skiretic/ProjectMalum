@@ -20,7 +20,11 @@ void select_bss(void *context, const ScanBss &bss) noexcept {
     auto &selection = *static_cast<Selection *>(context);
     const auto &search = selection.search;
     auto &selected = selection.selected;
-    if (!matches_personal_network(bss, selection.ssid, search.wanted_bssid)) return;
+    // Ported from Pectin (github.com/Cosmo/pectin, 7b9528af) by Cosmo; MIT license.
+    // The rank accepts only access points that macOS chose for this network, so they need no name in the beacon.
+    ScanBss named = bss;
+    if (search.rank && hidden_ssid(bss.ssid)) named.ssid = selection.ssid;
+    if (!matches_personal_network(named, selection.ssid, search.wanted_bssid)) return;
     const uint32_t rank = search.rank ? search.rank(search.rank_context, bss) : 0;
     if (rank == UINT32_MAX ||
         (selection.found &&
@@ -29,7 +33,7 @@ void select_bss(void *context, const ScanBss &bss) noexcept {
     const auto rsn = find_ie(bss.information_elements, 48);
     if (!selection.open && !rsn_personal(rsn, selection.sae)) return;
     copy_bss(bss, selection.open ? ByteView{} : rsn, selected);
-    if (search.on_selected) search.on_selected(search.selected_context, bss);
+    if (search.on_selected) search.on_selected(search.selected_context, named);
     selection.selected_rank = rank;
     selection.found = true;
 }
@@ -65,8 +69,8 @@ bool join_network(RadioLink &radio, ByteView ssid, ByteView rsn, bool open, bool
     if (radio.station() != RadioLink::Station::Idle) (void)radio.disconnect();
     const bool have_key = key.bytes && key.count;
     if (!open && !sae && have_key && (key.passphrase || key.count != 32)) {
-        klog("[MALUM-WIFI-NATIVE] WPA2 join without a usable key (len=%u pass=%u)\n", key.count,
-             key.passphrase);
+        klog("[MALUM-WIFI-NATIVE] WPA2 join without a usable key (len=%u pass=%u)\n",
+             key.passphrase ? 0 : key.count, key.passphrase);
         return false;
     }
 

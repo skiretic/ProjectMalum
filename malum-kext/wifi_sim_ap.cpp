@@ -205,7 +205,12 @@ void AccessPoint::associate(ByteView ies, const uint8_t *pmkid, uint64_t now_us)
     if (sae())
         mem_copy(pmk_, exchange_.pmk(), sizeof(pmk_));
     else
-        (void)native::wpa2_key(text(network_->password), text(network_->name), pmk_);
+    {
+        const auto password = text(network_->password);
+        native::JoinSecret secret{};
+        secret.set(password.bytes, static_cast<unsigned>(password.count), true);
+        if (secret.make_wpa2_key(text(network_->name))) mem_copy(pmk_, secret.bytes, sizeof(pmk_));
+    }
     random_(anonce_, sizeof(anonce_));
     random_(igtk_, sizeof(igtk_));
     new_group_key();

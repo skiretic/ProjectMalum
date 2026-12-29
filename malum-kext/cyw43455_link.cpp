@@ -13,7 +13,7 @@ constexpr uint32_t kFrameIndication = 1u << 6;
 constexpr uint32_t kMailboxIndication = 1u << 7;
 constexpr uint32_t kHostInterrupts = 0xf0u | (1u << 29);
 constexpr uint32_t kSdpcmVersion = 4;
-constexpr unsigned kFramesPerPass = 32;
+constexpr unsigned kFramesPerPass = 64;
 
 uint64_t probe_usec() noexcept {
     return now_usec();
@@ -22,6 +22,9 @@ uint64_t probe_usec() noexcept {
 
 [[gnu::cold, clang::minsize]] bool ControlLink::poll(uint32_t &signals, uint32_t &mailbox) noexcept {
     mailbox = 0;
+    // Ported from Pectin (github.com/Cosmo/pectin, 0a64020a) by Cosmo; MIT license.
+    // The firmware reports a halt once. Any command can read the report, but only service() ends the link.
+    if (halted_) return false;
     if (!bus_.read32(core_ + kIntStatus, signals)) return false;
     const uint32_t ack = signals & (kHostInterrupts & ~(1u << 4)); // Flow-control state is read-only.
     if (ack && !bus_.write32(core_ + kIntStatus, ack)) return false;
@@ -31,6 +34,7 @@ uint64_t probe_usec() noexcept {
         (!bus_.read32(core_ + kToHostData, mailbox) || !bus_.write32(core_ + kToBackplaneMailbox, 2)))
         return false;
     if (!(mailbox & 0x10u)) return true;
+    halted_ = true;
     klog("[MALUM-WIFI-NATIVE] firmware halted (mailbox=%08x)\n", mailbox);
     return false;
 }
@@ -266,6 +270,9 @@ void ControlLink::receive_event(ByteView body) noexcept {
 bool ControlLink::scan(sdio::Dat1Interrupt *dat1, ScanReport report, void *context,
                        ScanCompletion *completion, const ScanTarget *target) noexcept {
     constexpr uint32_t up = 2, unsupported = static_cast<uint32_t>(-23);
+    // Ported from Pectin (github.com/Cosmo/pectin, 092d0c15) by Cosmo; MIT license.
+    // One scan can take most of the transport time limit, and a worker pass can run several.
+    bus_.renew_deadline();
     uint8_t value[4]{};
     uint8_t events[16]{}; // Legacy event_msgs supports ESCAN_RESULT (69).
     if (completion) *completion = {};
@@ -280,10 +287,9 @@ bool ControlLink::scan(sdio::Dat1Interrupt *dat1, ScanReport report, void *conte
         !iovar(kSetIovar, "mpc", value, sizeof(value)))
         return false;
 
-    if (dat1 && !dat1->start()) {
-        klog("[MALUM-WIFI-NATIVE] SDIO2 DAT1 setup failed\n");
-        return false;
-    }
+    // Ported from Pectin (github.com/Cosmo/pectin, 821a4f36) by Cosmo; MIT license.
+    // The owner has started the interrupt. The first wait below needs it armed.
+    if (dat1 && !dat1->rearm_after_drain()) return false;
     scan_reports_ = scan_invalid_ = 0;
     ++scan_id_;
     uint8_t request[kEscanTargetedBytes];
@@ -609,7 +615,7 @@ unsigned ControlLink::association_rsn(uint8_t *out, uint8_t *rsnxe, unsigned &rs
         return 0;
     const unsigned req = load_le32(ies);
     const unsigned resp = load_le32(ies + 4);
-    if (!req || req > sizeof(ies) || resp > sizeof(ies)) return 0;
+    if (!req || req > sizeof(ies)) return 0;
     mem_zero(ies, sizeof(ies));
     if (!exchange(kGetIovar, false, "assoc_req_ies", ies, sizeof(ies), true, {}, &returned) || returned < req)
         return 0;
@@ -947,10 +953,12 @@ bool ControlLink::service() noexcept {
     return true;
 }
 
-ControlLink::Tx ControlLink::send_data(ByteView packet) noexcept {
+ControlLink::Tx ControlLink::send_data_in_place(uint8_t *frame, size_t payload_bytes) noexcept {
+    const ByteView packet{frame + kStationFrameHead, payload_bytes};
     const bool eapol_ok =
         (station_ == Station::Joining || station_ == Station::Associated) && eapol_frame(packet);
-    if ((station_ != Station::Connected && !eapol_ok) || packet.count < 14 || packet.count > kStationFrameMax)
+    if ((station_ != Station::Connected && !eapol_ok) || payload_bytes < 14 ||
+        payload_bytes > kStationFrameMax)
         return Tx::Failed;
     const auto credit = static_cast<uint8_t>(credit_ - sequence_);
     const uint8_t priority = fast_ & kFastPriority ? frame_priority(packet) : 0;
@@ -959,16 +967,21 @@ ControlLink::Tx ControlLink::send_data(ByteView packet) noexcept {
         ++counters_->tx_blocked;
         return Tx::Blocked;
     }
-    alignas(8) uint8_t frame[sdpcm_round_block(kStationFrameHead + kStationFrameMax)];
-    const unsigned size = static_cast<unsigned>(kStationFrameHead + packet.count);
+    const unsigned size = static_cast<unsigned>(kStationFrameHead + payload_bytes);
     const unsigned padded = sdpcm_tx_padded(size, (fast_ & kFastBusy) != 0);
     pack_station_data(frame, static_cast<uint16_t>(size), sequence_);
     frame[13] = priority;
-    mem_copy(frame + kStationFrameHead, packet.bytes, packet.count);
     mem_zero(frame + size, padded - size);
     if (!bus_.fifo(Direction::Write, frame, padded)) return Tx::Failed;
     ++sequence_;
     return Tx::Sent;
+}
+
+ControlLink::Tx ControlLink::send_data(ByteView packet) noexcept {
+    if (packet.count < 14 || packet.count > kStationFrameMax) return Tx::Failed;
+    alignas(8) uint8_t frame[sdpcm_round_block(kStationFrameHead + kStationFrameMax)];
+    mem_copy(frame + kStationFrameHead, packet.bytes, packet.count);
+    return send_data_in_place(frame, packet.count);
 }
 
 } // namespace malum::wifi_native

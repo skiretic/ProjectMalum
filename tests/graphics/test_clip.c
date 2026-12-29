@@ -37,6 +37,70 @@ int main(void)
    }
    mfrp_pipeline_destroy(p);
    puts("PASS integer vertex fetch, bit extraction and six clip distances");
+
+   /* Every kind of draw has a variant that takes the distances of its own vertex function in and tests depth
+    * after them: colour, no fragment function, four samples, points and the shader of one draw of many. */
+   static const struct { const char *name; unsigned n; } cuts[] = {
+      { "one_vertex", 1 }, { "fixed_vertex", 2 }, { "clip_vertex", 6 }, { "mixed_vertex", 7 }, { "zero_vertex", 8 } };
+   unsigned cut_variants = 0;
+   for (unsigned c = 0; c < sizeof(cuts) / sizeof(cuts[0]); c++)
+      for (unsigned shape = 0; shape < 4; shape++) {
+         struct mfrp_pipeline_desc e = d;
+         e.vs_name = cuts[c].name;
+         if (shape) e.depth_format = 252;
+         if (shape == 1) {
+            e.fs_bitcode = NULL;
+            e.fs_size = 0;
+            e.fs_name = NULL;
+         }
+         if (shape == 2) e.sample_count = 4;
+         if (shape == 3) e.color[1] = (struct mfrp_color_desc){ .pixel_format = 70, .write_mask = 15 };
+         struct mf_fs_inputs want = { .valid = true, .n = cuts[c].n };
+         for (unsigned i = 0; i < want.n; i++)
+            want.slots[i] =
+               v3d_slot_from_slot_and_component(VARYING_SLOT_CLIP_DIST0 + i / 4, i % 4).slot_and_component;
+         p = mfrp_pipeline_create(&e, err, sizeof(err));
+         for (unsigned k = 0; k < 3; k++) {
+            struct rp_key vk = { .points = k == 1, .raster_fragment_mask = k == 2 };
+            v = p ? rp_get_variant(p, &vk, err, sizeof(err)) : NULL;
+            const struct v3d_fs_prog_data *cut = v ? (const void *)v->rp.fs.prog_data : NULL;
+            if (!cut || !cut->disable_ez || !mf_pipeline_fs_inputs_equal(&v->rp, &want)) {
+               fprintf(stderr, "%s, shape %u, key %u: %s\n", cuts[c].name, shape, k, err);
+               return 1;
+            }
+            cut_variants++;
+         }
+         mfrp_pipeline_destroy(p);
+      }
+   printf("PASS one to eight distances, constants too, in every kind of draw (%u variants)\n", cut_variants);
+
+   /* With layers the distances go through the geometry shader. It takes in only what it hands on, so each distance
+    * the fragment shader reads has to be among its inputs, for points, lines, triangles and strips. */
+   static const struct { const char *name; unsigned n; } layered[] = {
+      { "layer_one_vertex", 1 }, { "layer_mixed_vertex", 2 }, { "layer_vertex", 6 } };
+   for (unsigned c = 0; c < sizeof(layered) / sizeof(layered[0]); c++) {
+      struct mfrp_pipeline_desc e = d;
+      e.vs_name = layered[c].name;
+      p = mfrp_pipeline_create(&e, err, sizeof(err));
+      for (unsigned prim = MF_GS_PRIM_POINTS; prim <= MF_GS_PRIM_TRIANGLE_STRIP; prim++) {
+         struct rp_key vk = { .points = prim == MF_GS_PRIM_POINTS, .layer_prim = 1 + prim };
+         v = p ? rp_get_variant(p, &vk, err, sizeof(err)) : NULL;
+         const struct v3d_gs_prog_data *gs = v ? (const void *)v->rp.gs.prog_data : NULL;
+         unsigned found = 0;
+         for (unsigned i = 0; i < layered[c].n; i++) {
+            const uint8_t want = v3d_slot_from_slot_and_component(VARYING_SLOT_CLIP_DIST0 + i / 4, i % 4).slot_and_component;
+            for (unsigned k = 0; gs && k < gs->num_inputs; k++)
+               found += gs->input_slots[k].slot_and_component == want;
+         }
+         if (found != layered[c].n) {
+            fprintf(stderr, "%s, primitive %u: %u of %u distances in the geometry shader %s\n", layered[c].name, prim,
+                    found, layered[c].n, err);
+            return 1;
+         }
+      }
+      mfrp_pipeline_destroy(p);
+   }
+   puts("PASS distances of a layered draw go through its geometry shader");
    d.vs_name = "packed_vertex";
    d.fs_name = "depth_fragment";
    d.depth_format = 252;
@@ -195,5 +259,25 @@ int main(void)
    d.fs_size = 16;
    if (mfrp_pipeline_create(&d, err, sizeof(err))) return 1;
    puts("PASS vertex-only pipelines, and fragment sizes without a function refused");
+
+   /* Samplers written in a shader, as Metal's compiler on the M1 packs them. */
+   static const struct { const char *name; uint64_t bits; uint8_t address, border, linear; } samplers[] = {
+      { "clamp_to_edge", 34901797601017929, MFCS_ADDR_CLAMP_EDGE, 0, 0 },
+      { "clamp_to_zero", 34901797601017856, MFCS_ADDR_CLAMP_ZERO, 0, 0 },
+      { "opaque_black", 106959391638945792, MFCS_ADDR_CLAMP_BORDER, MFCS_BORDER_OPAQUE_BLACK, 0 },
+      { "opaque_black, linear", 106959391638948352, MFCS_ADDR_CLAMP_BORDER, MFCS_BORDER_OPAQUE_BLACK, 1 },
+      { "opaque_white", 179016985676873728, MFCS_ADDR_CLAMP_BORDER, MFCS_BORDER_OPAQUE_WHITE, 0 },
+      { "opaque_white, linear", 179016985676876288, MFCS_ADDR_CLAMP_BORDER, MFCS_BORDER_OPAQUE_WHITE, 1 } };
+   for (unsigned i = 0; i < sizeof(samplers) / sizeof(samplers[0]); i++) {
+      struct sampler_key k = {0};
+      decode_inline_sampler(samplers[i].bits, &k);
+      if (k.addr_s != samplers[i].address || k.addr_t != k.addr_s || k.addr_r != k.addr_s ||
+          k.border != samplers[i].border || k.min_linear != samplers[i].linear || k.mag_linear != k.min_linear) {
+         fprintf(stderr, "sampler %s: address %u %u %u, border %u\n", samplers[i].name, k.addr_s, k.addr_t, k.addr_r,
+                 k.border);
+         return 1;
+      }
+   }
+   puts("PASS border colours of samplers written in a shader");
    return 0;
 }
