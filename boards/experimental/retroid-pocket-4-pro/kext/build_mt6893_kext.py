@@ -126,6 +126,9 @@ EXTRA_KPI = (
     ("kpi_IOService_getPMRootDomain", "__ZN9IOService15getPMRootDomainEv", 0xFFFFFE00071F2800),
     ("kpi_IOPMrootDomain_createPMAssertion", ROOT_DOMAIN + "17createPMAssertionEyjP9IOServicePKc", 0xFFFFFE00071F2880),
     ("kpi_IOPMrootDomain_getPMAssertionLevel", ROOT_DOMAIN + "19getPMAssertionLevelEy", 0xFFFFFE00071F2900),
+    # Files, for mt6893_report.cpp
+    *((f"kpi_{name}", f"_{name}", 0xFFFFFE00071F2A00 + i * 0x80) for i, name in enumerate((
+        "vnode_open", "vnode_close", "vnode_isreg", "vn_rdwr", "vfs_context_create", "vfs_context_rele", "vfs_context_ucred"))),
     *((f"kpi_IOPMPowerSource_{name}", f"{POWER_SOURCE}{len(name)}{name}E{args}", 0xFFFFFE00071F2000 + i * 0x80)
       for i, (name, args) in enumerate((
           ("powerSource", "v"), ("setExternalConnected", "b"), ("setExternalChargeCapable", "b"),

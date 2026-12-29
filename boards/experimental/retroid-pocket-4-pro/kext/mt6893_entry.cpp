@@ -13,6 +13,7 @@
 #include "mt6893_load.hpp"
 #include "mt6893_load_log.hpp"
 #include "mt6893_ram.hpp"
+#include "mt6893_report.hpp"
 #include "mt6893_safety.hpp"
 #include "mt6893_touch.hpp"
 #include "mt6893_traps.hpp"
@@ -161,6 +162,7 @@ extern "C" int malum_mt6893_before_find_bsd_root(char *rootName, unsigned int ro
         malum::mt6893_charge::start();
         malum::mt6893_load::start();
         malum::load_log::start();
+        malum::mt6893_report::start();
 #ifdef MALUM_WIFI_SIM
         malum::wifi_native::sim::register_simulated_wifi();
 #endif
