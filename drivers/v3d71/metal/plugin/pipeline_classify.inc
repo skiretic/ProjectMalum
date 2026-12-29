@@ -20,6 +20,11 @@ static const char *rv_switch_buf(const char *path, char *buf, size_t size, uint6
         char b[MALUM_SWITCH_BYTES];
         memset(b, 0, sizeof(b)); /* NUL past the words: a draw reading buf mid-copy stays inside it */
         int fd = open(path, 0);
+        if (fd < 0) { /* a sandbox: WebKit's GPU process may read this folder, but not /private/tmp */
+            char other[96];
+            snprintf(other, sizeof(other), "/Library/GPUBundles/%s", strrchr(path, '/') + 1);
+            fd = open(other, 0);
+        }
         if (fd >= 0) {
             long n = read(fd, b, sizeof(b) - 1);
             b[n > 0 ? n : 0] = 0;

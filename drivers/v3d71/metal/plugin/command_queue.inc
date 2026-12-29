@@ -2,10 +2,16 @@
  * Part of MalumV3DMetal.m, which is compiled as a whole. */
 /* Does an application's work run at the commit (rv_cb_records)? Off, each encoder's work is sent when it ends, as it was before:
  * for programs started while the file /private/tmp/malum_before_commit exists, or with MALUM_BEFORE_COMMIT in their environment;
+ * or in /Library/GPUBundles, which the sandbox of a browser's GPU process lets it read;
  * in diagnostic builds also at once, with "atcommit" in malum_off. */
 static BOOL rv_work_at_commit(void) {
     static int off = -1;
-    if (off < 0) off = getenv("MALUM_BEFORE_COMMIT") || access("/private/tmp/malum_before_commit", 0) == 0;
+    if (off < 0) {
+        int fd = open("/private/tmp/malum_before_commit", 0); /* opened, not only looked for: the sandbox has its own rule for that */
+        if (fd < 0) fd = open("/Library/GPUBundles/malum_before_commit", 0);
+        off = fd >= 0 || getenv("MALUM_BEFORE_COMMIT");
+        if (fd >= 0) close(fd);
+    }
     return !gIsWindowServer && !off && !rv_off_word("atcommit");
 }
 @implementation MalumV3DCommandQueue
