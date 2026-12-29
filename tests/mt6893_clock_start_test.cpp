@@ -399,8 +399,12 @@ static uint32_t crc(uint32_t from, uint32_t to) {
     return ~sum;
 }
 
+/* The limit that the first images had. */
+constexpr const char *kLimit900 = " malum_cpu=1 malum_cpu_mv=900 ";
+
 static void normal(const char *dump) {
-    reset("normal");
+    reset("a limit of 900 mV");
+    g_args = kLimit900;
     begin::run();
     CHECK(begin::outcome() == Outcome::Started &&
           g_log.find("without Linux: 1350 1335 1370 MHz, no row above 900 mV") != std::string::npos);
@@ -429,6 +433,7 @@ static void normal(const char *dump) {
 
     /* A firmware that later gives more than it should. */
     reset("too much later");
+    g_args = kLimit900;
     begin::run();
     clk::start();
     run_thread([] {
@@ -438,8 +443,8 @@ static void normal(const char *dump) {
     CHECK(logged("GIVES UP: a supply is above the limit") && rows_are(6u, 10u, 11u));
 
     reset("the whole table");
-    g_args = " malum_cpu=1 malum_cpu_mv=1050 ";
     begin::run();
+    CHECK(logged("no row above 1050 mV"));
     clk::start();
     run_thread([] { return g_now_us < 60000000u; });
     CHECK(rows_are(0u, 0u, 0u) && g_most_seen[0] == 105000u && g_most_seen[1] == 100000u &&
@@ -451,7 +456,6 @@ static void normal(const char *dump) {
     /* Only the A78: the supply that the A55 share with the bus has to follow, and the log shows it, once. */
     for (const uint32_t cluster : {1u, 2u}) {
         reset("only the A78");
-        g_args = " malum_cpu=1 malum_cpu_mv=1050 ";
         begin::run();
         clk::start();
         clk::allow(1u << cluster);
@@ -470,6 +474,7 @@ static void normal(const char *dump) {
     CHECK(clk::state().runs && clk::state().at_top && g_most_seen[0] <= 85000u && g_most_seen[1] <= 85000u);
 
     reset("too little later");
+    g_args = kLimit900;
     begin::run();
     clk::start();
     run_thread([] {
@@ -481,6 +486,7 @@ static void normal(const char *dump) {
     /* The first rows: the lowest of --mhz, malum_cpu_mhz and what is calm. */
     reset("fast first clocks");
     put64(kPage + 8u * CH_MHZ, 2000u | 2600ULL << 16 | 2600ULL << 32);
+    g_args = kLimit900;
     begin::run();
     CHECK(begin::outcome() == Outcome::Started && rows_are(6u, 10u, 11u) && g_most_seen[0] == 78750u);
     reset("fast first clocks, low limit");
@@ -575,6 +581,7 @@ static void doubts() {
 /* After the start: the slowest rows, nobody asks for more, and no cluster is ever called off while its cores run. */
 static void failed(const char *why, const std::function<void()> &spoil) {
     reset(why);
+    g_args = kLimit900;
     spoil();
     const uint64_t from = g_now_us;
     begin::run();
@@ -606,6 +613,7 @@ static void faults() {
     failed("a row that does not exist", [=] { bus(16u); });
     /* What was seen on the device is fine: 37.5 mV below the table. */
     reset("a little less");
+    g_args = kLimit900;
     fw.too_little = 3750u;
     begin::run();
     CHECK(begin::outcome() == Outcome::Started);
@@ -664,7 +672,7 @@ static void kept_table() {
     begin::run();
     clk::start();
     run_thread([] { return g_now_us < 60000000u; });
-    CHECK(begin::outcome() == Outcome::Started && fw.started && rows_are(4u, 5u, 6u) && clk::state().runs);
+    CHECK(begin::outcome() == Outcome::Started && fw.started && rows_are(0u, 0u, 0u) && clk::state().runs);
 }
 
 /* Linux was here: not one access, and mt6893_clock.cpp as ever. */
