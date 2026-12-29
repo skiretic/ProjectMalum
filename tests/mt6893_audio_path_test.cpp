@@ -75,6 +75,7 @@ struct Model {
         r(Block::Topckgen, 0x80) = 0x83000000u;
         r(Block::Topckgen, 0x90) = 0x00000081u;
         r(Block::Spm, kDomainState1) = r(Block::Spm, kDomainState2) = kDomainOn;
+        r(Block::Spm, kDomainControl) = kDomainRunning;
         r(Block::Afe, kAfeGates) = kGateAfe | kGateDownlink | kGateUplink;
         r(Block::Afe, kAfeStreams) = kAfeOn | kDl1On | kVul12On; /* what Linux leaves, too */
         r(Block::Topckgen, kPhaseMeter) = 0x5A5A0000u;
@@ -101,6 +102,12 @@ struct Model {
         return (fault == once && ops == fault_at) || (fault == for_good && ops >= fault_at);
     }
 
+    bool domain_ready() {
+        return (r(Block::Spm, kDomainState1) & r(Block::Spm, kDomainState2) & kDomainOn) != 0u &&
+               (r(Block::Spm, kDomainControl) & (kDomainMemoryOff | kDomainMemoryState | kDomainIsolated)) ==
+                   0u &&
+               (r(Block::Infra, kBusProtection) & kAudioProtected) == 0u;
+    }
     bool afe_runs() { return (r(Block::Afe, kAfeGates) & kGateAfe) == 0u; }
     bool amplifier_on() const {
         for (const Chip &c : chips)
@@ -182,7 +189,7 @@ struct Model {
 
     uint32_t read(Block b, uint32_t reg) {
         if (b == Block::Afe) {
-            CHECK((r(Block::Spm, kDomainState1) & kDomainOn) != 0u);
+            CHECK(domain_ready());
             CHECK(reg == kAfeGates || afe_runs());
             if (reg == kDl1Position) {
                 if (fault == Fault::Standstill && now >= fault_at) return r(b, kDl1Start) + 128u;
@@ -201,7 +208,7 @@ struct Model {
     void write(Block b, uint32_t reg, uint32_t v) {
         ++ops;
         if (b == Block::Afe) {
-            CHECK((r(Block::Spm, kDomainState1) & kDomainOn) != 0u && (reg == kAfeGates || afe_runs()));
+            CHECK(domain_ready() && (reg == kAfeGates || afe_runs()));
             CHECK(afe_write_allowed(reg, v) || (louder && afe_write_loud(reg, v)) ||
                   (at_desk && afe_write_speakers(reg, v)));
             if (reg == kAfeStreams && (v & ~r(b, reg) & kVul12On)) {
@@ -215,8 +222,12 @@ struct Model {
             }
         }
         if (b == Block::Infra) {
-            CHECK((reg == 0x8C && v == 1u << 25) || (reg == 0xA8 && v == 1u << 4));
-            r(b, reg == 0x8C ? 0x94 : 0xAC) &= ~v;
+            CHECK((reg == 0x8C && v == 1u << 25) || (reg == 0xA8 && v == 1u << 4) ||
+                  (reg == kBusProtectionClear && v == kAudioProtected && domain_steps == 7u));
+            if (reg != kBusProtectionClear)
+                r(b, reg == 0x8C ? 0x94 : 0xAC) &= ~v;
+            else if (domain_deaf != 3u)
+                r(b, kBusProtection) &= ~v;
         } else if (b == Block::Topckgen) {
             if (reg == 0x88 || reg == 0x98)
                 r(b, reg - 8) &= ~v;
@@ -234,10 +245,41 @@ struct Model {
                 r(b, reg - kPinClear) &= ~v;
             CHECK((r(b, 0x4A0) & 0x00FFFFFFu) == 0x00345678u); /* other pins */
         } else {
-            CHECK(b != Block::Spm);
+            if (b == Block::Spm) return domain_write(reg, v);
             r(b, reg) = v;
         }
         watch();
+    }
+
+    /* The audio block's power domain, off after the first bootloader: one bit at a time, in Linux's order, with its clocks
+     * running, and never while it is on. */
+    uint32_t domain_steps = 7u, domain_deaf = 0u; /* 1: no power, 2: no memory, 3: stays protected */
+    bool unlocked = false;
+    void domain_off() {
+        r(Block::Spm, kDomainState1) = r(Block::Spm, kDomainState2) = 0xFFFFFFFFu & ~kDomainOn;
+        r(Block::Spm, kDomainControl) =
+            kDomainIsolated | kDomainClockOff | kDomainMemoryOff | kDomainMemoryState;
+        r(Block::Infra, kBusProtection) = 3u | kAudioProtected;
+        domain_steps = 0u;
+    }
+    void domain_write(uint32_t reg, uint32_t v) {
+        if (reg == kSpmUnlock) {
+            CHECK(v == 0x0B160001u);
+            unlocked = true;
+            return;
+        }
+        constexpr uint32_t kStep[] = {kDomainPower,    kDomainPower2, kDomainClockOff,
+                                      kDomainIsolated, kDomainReset,  kDomainMemoryOff};
+        CHECK(reg == kDomainControl && unlocked && domain_steps < 6u);
+        CHECK((r(Block::Infra, 0x94) & 1u << 25) == 0u && (r(Block::Infra, 0xAC) & 1u << 4) == 0u);
+        uint32_t &control = r(Block::Spm, kDomainControl);
+        CHECK((v ^ control) == kStep[domain_steps]);
+        control = v;
+        if (++domain_steps == 2u && domain_deaf != 1u)
+            r(Block::Spm, kDomainState1) |= kDomainOn, r(Block::Spm, kDomainState2) |= kDomainOn;
+        if (domain_steps < 6u) return;
+        domain_steps = 7u;
+        if (domain_deaf != 2u) control &= ~kDomainMemoryState;
     }
 
     bool pmic(uint16_t reg, uint16_t mask, uint16_t value) {
@@ -455,11 +497,30 @@ static void refuses() {
         CHECK(path.open() && !path.start(kRing, kRingBytes) && m.ons == 0u);
         asleep(m);
     }
-    { /* the domain is off: not one access to the AFE, which the model would refuse */
+    { /* after Linux the domain is on: the model has no write to it then, see domain_write() */
         Model m;
-        m.r(Block::Spm, kDomainState1) = 0u;
         Player path(m);
-        CHECK(!path.open() && !path.start(kRing, kRingBytes));
+        CHECK(path.open() && path.start(kRing, kRingBytes) && !m.unlocked && !m.logged("power domain"));
+    }
+    { /* the domain is off: switched on first */
+        Model m;
+        m.domain_off();
+        Player path(m);
+        CHECK(path.open() && path.start(kRing, kRingBytes) && m.domain_steps == 7u && m.domain_ready());
+        CHECK(m.logged("the power domain is off") && m.logged("the power domain is on: 0x354 0xd"));
+    }
+    /* A step gets no answer: an end within 50 ms, and not one access to the AFE, which the model would refuse. */
+    for (uint32_t deaf = 1u; deaf <= 3u; ++deaf) {
+        Model m;
+        m.domain_off();
+        m.domain_deaf = deaf;
+        Player path(m);
+        const uint64_t before = m.now;
+        CHECK(!path.open() && m.now - before < 50000u && !m.logged("the power domain is on"));
+        CHECK((m.r(Block::Infra, kBusProtection) & kAudioProtected) != 0u);
+        CHECK(m.logged(deaf == 1u   ? "does not come up"
+                       : deaf == 2u ? "memory does not come up"
+                                    : "stays cut off from the bus"));
     }
     { /* another chip, or none, on the bus */
         Model m;

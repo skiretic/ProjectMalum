@@ -183,7 +183,13 @@ inline constexpr ClockMux kAudioMuxes[] = {{0x090u, 0x094u, 0x098u, 3u << 0, 1u 
 inline constexpr uint32_t kDomainState1 = 0x16Cu, kDomainState2 = 0x170u, kDomainOn = 1u << 21;
 inline constexpr uint32_t kDomainControl = 0x354u;
 inline constexpr uint32_t kDomainMemoryOff = 1u << 8, kDomainMemoryState = 1u << 12;
-inline constexpr uint32_t kBusProtection = 0x724u, kAudioProtected = 1u << 4;
+inline constexpr uint32_t kBusProtection = 0x724u, kBusProtectionClear = 0x718u, kAudioProtected = 1u << 4;
+/* Its control register, as Linux switches it on: power, second power, clock no longer stopped, no longer isolated, out of
+ * reset. The register reads kDomainRunning while Linux plays. */
+inline constexpr uint32_t kDomainReset = 1u << 0, kDomainIsolated = 1u << 1, kDomainPower = 1u << 2,
+                          kDomainPower2 = 1u << 3, kDomainClockOff = 1u << 4;
+inline constexpr uint32_t kDomainRunning = kDomainReset | kDomainPower | kDomainPower2;
+inline constexpr uint32_t kSpmUnlock = 0x000u, kSpmUnlockValue = 0xB16u << 16 | 1u;
 
 /* Pins 214 to 219 of the link to the power chip: clock, sync, two lanes out, two lanes in. Function 1; set and clear
  * registers at +4, +8. `pull_bits`: which of them are pulled down while they are off. */
