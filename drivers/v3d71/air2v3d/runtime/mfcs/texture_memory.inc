@@ -962,6 +962,25 @@ static const struct sampler_key *smp_key(struct lower_ctx *lc, unsigned s) {
     return &lc->smp[k];
 }
 
+/* A cube's rho squared, in texels. The derivatives are the direction's, taken to the face of this pixel: those of cube_face's
+ * coordinates are wrong in a quad that lies on two faces, which then read the smallest level, a dotted line along the cube's edges. */
+static nir_def *cube_rho2(nir_builder *b, nir_def *coord, nir_def *size) {
+    nir_def *p = nir_trim_vector(b, coord, 3), *a = nir_fabs(b, p);
+    nir_def *ax = nir_channel(b, a, 0), *ay = nir_channel(b, a, 1), *az = nir_channel(b, a, 2);
+    nir_def *on_x = nir_iand(b, nir_fge(b, ax, ay), nir_fge(b, ax, az)), *on_y = nir_fge(b, ay, az);
+    static const unsigned yzx[3] = {1, 2, 0}, xzy[3] = {0, 2, 1};
+    nir_def *v[3] = {p, nir_ddx(b, p), nir_ddy(b, p)}; /* each: the two along the face, then the largest */
+    for (int i = 0; i < 3; i++)
+        v[i] = nir_bcsel(b, on_x, nir_swizzle(b, v[i], yzx, 3), nir_bcsel(b, on_y, nir_swizzle(b, v[i], xzy, 3), v[i]));
+    nir_def *over = nir_frcp(b, nir_channel(b, v[0], 2)), *at = nir_fmul(b, nir_trim_vector(b, v[0], 2), over);
+    nir_def *scale = nir_fmul(b, nir_fmul_imm(b, size, 0.5), over), *rho2[2]; /* a face goes from -1 to 1 */
+    for (int i = 0; i < 2; i++) {
+        nir_def *d = nir_fmul(b, nir_fsub(b, nir_trim_vector(b, v[i + 1], 2), nir_fmul(b, at, nir_channel(b, v[i + 1], 2))), scale);
+        rho2[i] = nir_fdot(b, d, d);
+    }
+    return nir_fmax(b, rho2[0], rho2[1]);
+}
+
 /* The implicit LOD of a fragment function's sample: log2 of the larger footprint (texels per
  * pixel along x or y; cubes: on the face the direction selects) */
 static nir_def *implicit_lod(nir_builder *b, const struct lower_ctx *lc, const nir_tex_instr *tex, unsigned t,
@@ -969,11 +988,7 @@ static nir_def *implicit_lod(nir_builder *b, const struct lower_ctx *lc, const n
     nir_def *size = nir_u2f32(b, param(b, PARAM_TEX + 16 * (lc->tex_param_base + t), 2));
     nir_def *uv, *scale;
     if (tex->sampler_dim == GLSL_SAMPLER_DIM_CUBE) {
-        nir_def *face, *fs, *ft;
-        cube_face(b, nir_channel(b, coord, 0), nir_channel(b, coord, 1), nir_channel(b, coord, 2), &face, &fs,
-                  &ft);
-        uv = nir_vec2(b, fs, ft);
-        scale = size;
+        return nir_fmul_imm(b, nir_flog2(b, cube_rho2(b, coord, size)), 0.5);
     } else if (tex->sampler_dim == GLSL_SAMPLER_DIM_3D) {
         uv = nir_trim_vector(b, coord, 3);
         nir_def *dd = nir_u2f32(b, tex_layers(b, lc, t, true, NULL));
