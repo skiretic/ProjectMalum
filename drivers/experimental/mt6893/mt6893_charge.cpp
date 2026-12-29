@@ -5,7 +5,9 @@
  * board is warm, at 57 C or without readings the input too, and both come back to what they were. If the supply is unplugged
  * while its limit is low, that follows the next one, 1.5 A and what it was before at most. With a contract for more than 5 V
  * only the battery's current goes down against heat, with 2 and 3 too. 2 lets the input go up
- * to what the supply offers, 1.5 A at most. 3 also lets the battery take up to 1.5 A, as Linux does, while the second charger is known to be off. malum_charge_sim=1
+ * to what the supply offers, 1.5 A at most, and lowers the voltage at which the charger takes no more to Linux's 4.4 V. 3 allows 2.5 A
+ * from a supply that offers 3 A, and also lets the battery take up to 1.5 A, both as Linux does, the second while the other charger is
+ * known to be off. malum_charge_sim=1
  * to 6 is a made-up charger for QEMU: a good supply, a weak one, one that comes and goes, none, one that the charger
  * loses for 3 s in every 7, plugs in both ways.
  * malum_port=1 with any of them: once the supply that Linux left has gone, the port is made ready for a plug either way
@@ -14,7 +16,7 @@
  * malum_battery=1 with any of them shows macOS a battery. Then macOS uses its settings for laptops, which sleep after a minute
  * without input: only with mt6893_awake.cpp.
  *
- * Written are the input limit, the battery's current and, with malum_port, three registers of the USB-C controller;
+ * Written are the input limit and its floor, the battery's current and, with malum_port, three registers of the USB-C controller;
  * mt6893_i2c.hpp lets nothing else through. The boost converter, the voltage and the second charger are never written, and
  * nothing is while the port gives power. */
 
@@ -192,10 +194,11 @@ template <class AnyBus> bool look_at(AnyBus &bus, Look &l) noexcept {
 /* Down before up, and the supply's side before the battery's. The battery's goes down even if the supply's was refused. A limit
  * that is already below the lowest one stays, except that a new supply gets that much. */
 template <class AnyBus> bool apply(AnyBus &bus, const Look &l, const Decision &d) noexcept {
-    bool ok = true;
+    bool ok = d.floor_mv == 0 || floor_mv(l.floor) == d.floor_mv ||
+              bus.write(kFloorReg, with_floor(l.floor, d.floor_mv));
     const bool heat = d.why == Why::Hot || d.why == Why::Blind;
     if (d.input_ma != 0 && input_ma(l.input) != d.input_ma && !(heat && input_ma(l.input) < d.input_ma))
-        ok = bus.write(kInputReg, with_input(l.input, d.input_ma));
+        ok = bus.write(kInputReg, with_input(l.input, d.input_ma)) && ok;
     if ((ok || d.current_ma < current_ma(l.current)) && d.current_ma != 0 &&
         current_ma(l.current) != d.current_ma &&
         !(d.current_ma == kLeastMa && current_ma(l.current) < kLeastMa))
@@ -449,7 +452,7 @@ void start() noexcept {
     klog("[MT6893-CHARGE] %s%s%s\n",
          g.mode == 1u   ? "only reading, and less for the battery when the board is warm"
          : g.mode == 2u ? "the input follows the supply"
-                        : "the input follows the supply, the battery may take more",
+                        : "the input follows the supply, 2500 mA at most, the battery may take more",
          g.port != 0u ? "; after Linux's supply the port and the input limit are ours" : "",
          g.sim != 0u ? ", SIMULATED" : "");
     if (argument("malum_battery", 0u) == 1u && mt6893_awake::hold()) publish_battery();
