@@ -27,6 +27,8 @@ sources = [
     "mt6893_safety.cpp",
     "mt6893_clock.cpp",
     "mt6893_cpu_labels.cpp",
+    "mt6893_traps.cpp",
+    "trap_census.cpp",
     "mt6893_sched_big.cpp",
     "mt6893_awake.cpp",
     "mt6893_charge.cpp",

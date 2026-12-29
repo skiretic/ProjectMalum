@@ -173,10 +173,8 @@ CACHE_MODE_STORE = (0x12180D08,  # and w8, w8, #0xf00
                     0x1A9F3109,  # csel w9, w8, wzr, lo
                     0xB9009E69)  # str w9, [x19, #156]
 TRACE_RING_BYTES = 0x4000  # el1_only.py TRACE_RING_VA = KEXT_RW_VA, pack.py TRACE_SIZE
-# malum_el1_shim.c TRAP_ABI_*, in the first words of the ring: magic, no census function, flags, no FlagM table. The flag
-# lets the shim rewrite libcorecrypto's pages like any others, instead of emulating their instructions every time. That
-# breaks the self-test in cc_fips_test, which build_mt6893_image.py replaces.
-SHIM_POLICY = struct.pack("<4Q", 0x32534E4350415254, 0, 1, 0)
+# The first words of the ring are malum_trap_census_abi, which the EL1 shim reads there (trap_census.hpp, mt6893_traps.cpp).
+TRAP_ABI = ".trap_abi"
 RW_VA, RW_MAX = KEXT_RW_VA + TRACE_RING_BYTES, KEXT_RW_MAX - TRACE_RING_BYTES
 # Zero-initialised data in RW2, the rest of the kernel's last data page (build_malum_kext.py), because RW is nearly full.
 # What the safety layer, the clocks, a shutdown and the storage need stays in RW.
@@ -249,7 +247,7 @@ def find_halt_restart(ref: bytes, symbols: dict[str, int]) -> int:
 
 
 def build(out: Path, kc_ref: Path | None, *, parts: tuple[str, ...] = (),
-          defines: tuple[str, ...] = ()) -> tuple[bytes, bytes, bytes, dict[str, int]]:
+          defines: tuple[str, ...] = ()) -> tuple[bytes, bytes, bytes, bytes, dict[str, int]]:
     """Compile and link; without kc_ref against synthetic KPI addresses. Returns RO, RX, RW and the symbols."""
     out.mkdir(parents=True, exist_ok=True)
     kpi = ["--kc", str(kc_ref)] if kc_ref else ["--synthetic"]
@@ -282,6 +280,10 @@ def build(out: Path, kc_ref: Path | None, *, parts: tuple[str, ...] = (),
         unexported[HALT_RESTART] = 0xFFFFFE00071F3F00
         unexported[PANIC] = 0xFFFFFE00071F1100
     text += "".join(f"PROVIDE({name} = {va:#x});\n" for name, va in unexported.items())
+    region = f"  . = {RW_VA:#x};\n"
+    if text.count(region) != 1:
+        raise RuntimeError("the linker script has no single place for RW")
+    text = text.replace(region, f"  {TRAP_ABI} {KEXT_RW_VA:#x} : {{ KEEP(*(.data.malum_trap_abi)) }}\n{region}")
     if "wifi" in parts or "sim_wifi" in parts:
         text += "".join(f"PROVIDE({name} = {ref_symbols[symbol] if kc_ref else 0xFFFFFE00071F2000 + 0x100 * i:#x});\n"
                         for i, (name, symbol) in enumerate(SIM_WIFI_SYMBOLS.items()))
@@ -300,12 +302,14 @@ def build(out: Path, kc_ref: Path | None, *, parts: tuple[str, ...] = (),
         raw.unlink()
         return data
 
-    ro, rx, rw = section(".rodata"), section(".text"), section(".data")
+    ro, rx, rw, trap_abi = section(".rodata"), section(".text"), section(".data"), section(TRAP_ABI)
     nm = subprocess.run(["llvm-nm", str(elf)], check=True, capture_output=True, text=True).stdout
     syms = {p[2]: int(p[0], 16) for p in map(str.split, nm.splitlines()) if len(p) == 3}
+    if syms["malum_trap_census_abi"] != KEXT_RW_VA or not 0 < len(trap_abi) <= TRACE_RING_BYTES:
+        raise RuntimeError(f"the shim's table is at {syms['malum_trap_census_abi']:#x}, {len(trap_abi)} bytes")
     if not kc_ref:
         elf.unlink()  # nothing with made-up addresses is left to deploy
-    return ro, rx, rw, syms
+    return ro, rx, rw, trap_abi, syms
 
 
 def check_instructions(rx: bytes, firmware_calls: bool = False) -> None:
@@ -459,7 +463,7 @@ def main(argv: list[str] | None = None) -> None:
         ap.error("--kc-in and --kc-out are needed without --compile-only")
 
     parts = tuple(part for part in PARTS if getattr(args, part))
-    ro, rx, rw, syms = build(args.build_dir, None if args.synthetic_kpi else args.kc_ref, parts=parts,
+    ro, rx, rw, trap_abi, syms = build(args.build_dir, None if args.synthetic_kpi else args.kc_ref, parts=parts,
                              defines=("-DMALUM_UFS_WRITES",) if args.ufs_writes else
                              ("-DMALUM_UFS_USERDATA",) if args.ufs_userdata else
                              ("-DMALUM_UFS_LINK_START",) if args.ufs_link_start else ())
@@ -481,7 +485,7 @@ def main(argv: list[str] | None = None) -> None:
     hook_calls(kc, syms[PANIC], syms[PANIC_HOOK], PANIC_CALLS, "panic_trap_to_debugger")
     inject_kext_regions(kc, ro, rx, rw, rw_span, rw_va=RW_VA, rw_max=RW_MAX, rw2_span=rw2_span)
     ring = KEXT_RW_VA - VIRT_BASE
-    kc[ring:ring + TRACE_RING_BYTES] = SHIM_POLICY.ljust(TRACE_RING_BYTES, b"\0")
+    kc[ring:ring + TRACE_RING_BYTES] = trap_abi.ljust(TRACE_RING_BYTES, b"\0")
     patch_hook(kc, syms[ENTRY])
     struct.pack_into("<I", kc, syms[HALT_RESTART] - VIRT_BASE,
                      apple_usb_patches.enc_b(syms[HALT_RESTART], syms[HALT_RESTART_HOOK]))

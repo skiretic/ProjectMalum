@@ -15,6 +15,7 @@
 #include "mt6893_ram.hpp"
 #include "mt6893_safety.hpp"
 #include "mt6893_touch.hpp"
+#include "mt6893_traps.hpp"
 #include "nvram_controller.hpp"
 #include "vma2_kpi.hpp"
 #include "wifi_sim.hpp"
@@ -137,6 +138,7 @@ extern "C" int malum_mt6893_before_find_bsd_root(char *rootName, unsigned int ro
         malum::klog("[MT6893-KEXT] online\n");
         malum::radio_journal::start();
         malum::mt6893_safety::start();
+        malum::mt6893_traps::start();
         malum::mt6893_ram::start(); /* its test wants the memory before the others take it */
         (void)malum::nvram::register_controller();
         (void)malum::mt6893_msdc::register_service();

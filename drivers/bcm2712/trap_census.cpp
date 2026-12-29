@@ -167,11 +167,11 @@ bool start() noexcept {
     return true;
 }
 
-uint64_t configure_shim() noexcept {
-    uint32_t pacrw = 1u, fips_mode = 0u;
+uint64_t configure_shim(const Defaults &defaults) noexcept {
+    uint32_t pacrw = defaults.pacrw, fips_mode = 0u;
     const bool has_pacrw = kpi_PE_parse_boot_argn("malum_pacrw", &pacrw, sizeof(pacrw)) != 0;
     const bool has_fips = kpi_PE_parse_boot_argn("fips_mode", &fips_mode, sizeof(fips_mode)) != 0;
-    const bool corecrypto = pac_rewrite_policy(has_pacrw, pacrw, has_fips, fips_mode);
+    const bool corecrypto = pac_rewrite_policy(has_pacrw || defaults.pacrw != 1u, pacrw, has_fips, fips_mode);
     uint32_t flagm_arg = 0u;
     const bool has_flagm = kpi_PE_parse_boot_argn("malum_flagm_patch", &flagm_arg, sizeof(flagm_arg)) != 0;
     uint64_t flagm = flagm_policy(has_flagm, flagm_arg);
@@ -186,11 +186,11 @@ uint64_t configure_shim() noexcept {
             flagm &= ~kFlagFlagmNop;
         }
     }
-    uint32_t rosetta_arg = 0u;
+    uint32_t rosetta_arg = defaults.rosetta_cpu;
     const bool has_rosetta =
         kpi_PE_parse_boot_argn("malum_rosetta_cpu", &rosetta_arg, sizeof(rosetta_arg)) != 0;
     const uint64_t flags = (corecrypto ? kFlagCorecryptoRw : 0u) | flagm |
-                           rosetta_cpu_flags(has_rosetta, rosetta_arg, kpi_ml_get_cpu_count());
+                           rosetta_cpu_flags(has_rosetta || rosetta_arg != kRosettaCpuDefault, rosetta_arg, kpi_ml_get_cpu_count());
     __atomic_store_n(&malum_trap_census_abi.flags, flags, __ATOMIC_RELEASE);
     g_shim_flags = flags;
     g_flagm_patch = flagm_patch_arg(has_flagm, flagm_arg);
@@ -206,10 +206,10 @@ uint64_t configure_shim() noexcept {
     const char *mode = corecrypto ? "rewrite" : "emulate";
     if (has_fips)
         klog("[malum:trap] corecrypto pages: %s (malum_pacrw=%u fips_mode=0x%x)\n", mode,
-             has_pacrw ? pacrw : 1u, fips_mode);
+             pacrw, fips_mode);
     else
         klog("[malum:trap] corecrypto pages: %s (malum_pacrw=%u, no fips_mode)\n", mode,
-             has_pacrw ? pacrw : 1u);
+             pacrw);
     return flags;
 }
 

@@ -585,8 +585,15 @@ constexpr uint32_t period_seconds(uint32_t arg) noexcept {
 bool start() noexcept;
 
 /* Publish the shim's policy flags from boot-args (malum_pacrw, fips_mode, malum_flagm_patch) and log them.
- * Must run before userland starts; returns the flags published. */
-uint64_t configure_shim() noexcept;
+ * Must run before userland starts; returns the flags published.
+ *
+ * A board may have other defaults for arguments that are absent: malum_pacrw (1: fips_mode decides), and malum_rosetta_cpu
+ * (kRosettaCpuDefault). */
+struct Defaults {
+    uint32_t pacrw = 1u;
+    uint32_t rosetta_cpu = kRosettaCpuDefault;
+};
+uint64_t configure_shim(const Defaults &defaults = {}) noexcept;
 
 /* Copy what configure_shim() decided to the "TrapShim" property of MalumPi5Status (ioreg -rn MalumPi5Status
  * -w0), where it stays readable after the boot log has scrolled out of the message buffer. Call after
