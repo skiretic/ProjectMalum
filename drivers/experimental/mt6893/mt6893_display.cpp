@@ -623,6 +623,12 @@ void set_power(bool on) noexcept {
     g_scanout.on_next = on;
 }
 
+bool is_on() noexcept {
+    if (!g.started) return true;
+    Guard guard;
+    return g_scanout.on_next;
+}
+
 Statistics statistics() noexcept {
     Guard guard;
     return {

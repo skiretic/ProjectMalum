@@ -51,6 +51,7 @@ void hide_cursor(const Shown &swap) noexcept;
 /* A swap that changes nothing on this display is shown with the next frame. */
 void nothing_new(const Shown &swap) noexcept;
 void set_power(bool on) noexcept;
+bool is_on() noexcept; /* what macOS asked for last; true without this driver */
 Statistics statistics() noexcept;
 /* The text console again, until the next picture. */
 void show_console() noexcept;

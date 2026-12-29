@@ -12,6 +12,7 @@
 #include "mt6893_guide.hpp"
 #include "mt6893_load.hpp"
 #include "mt6893_load_log.hpp"
+#include "mt6893_power_key.hpp"
 #include "mt6893_ram.hpp"
 #include "mt6893_safety.hpp"
 #include "mt6893_touch.hpp"
@@ -152,6 +153,7 @@ extern "C" int malum_mt6893_before_find_bsd_root(char *rootName, unsigned int ro
         malum::mt6893_pad::start();
         malum::mt6893_touch::start();
         malum::mt6893_buttons::start();
+        malum::mt6893_power_key::start();
         if (display) malum::mt6893_backlight::start();
         malum::mt6893_guide::start();
         malum::mt6893_clock::start();
