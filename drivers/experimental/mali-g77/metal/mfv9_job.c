@@ -24,7 +24,26 @@ enum {
     HEAP_SHARED = 16 * 1024 *
         1024, /* so much of it is for several draws. The next one goes to another job: heaps stay
                                      * with the pool, which has one for every job in flight */
+    HEAP_CHUNK = 2 * 1024 * 1024,
 };
+
+/* ---- the tiler's heap ------------------------------------------------------------------------------
+ * The hardware takes it in chunks that end at multiples of 2 MiB. If less than 64 KiB (measured, for a small picture) are left
+ * before the first of them, vertices are wrong or missing, and the job ends well all the same (tests/g77/heap_place.m). The
+ * kernel puts a buffer at any page, so the hardware gets only the whole chunks in it. */
+static uint32_t heap_at(const struct mf_bo *bo) {
+    return (bo->offset + HEAP_CHUNK - 1) & ~(uint32_t)(HEAP_CHUNK - 1);
+}
+static uint32_t heap_bytes(const struct mf_bo *bo) {
+    const uint32_t before = heap_at(bo) - bo->offset;
+    return bo->size > before ? (bo->size - before) & ~(uint32_t)(HEAP_CHUNK - 1) : 0;
+}
+static struct mf_bo *heap_create(struct mf_device *dev, uint32_t bytes, bool map) {
+    struct mf_bo *bo = mf_bo_create_ex(dev, bytes, "tiler heap", map);
+    if (!bo || heap_bytes(bo) >= bytes) return bo;
+    mf_bo_destroy(dev, bo);
+    return mf_bo_create_ex(dev, bytes + HEAP_CHUNK, "tiler heap", map);
+}
 
 /* ---- memory --------------------------------------------------------------------------------------- */
 static uint32_t offset(const struct mf_cl *cl) {
@@ -107,7 +126,7 @@ static void poison_heap(struct mf_device *dev, struct mf_job_pool *pool) {
     enum { FIRST = 512 * 1024, LAST = 64 * 1024 };
     struct mf_bo *bo = pool->tile_alloc;
     if (bo && !bo->map) {
-        struct mf_bo *mapped = mf_bo_create_ex(dev, bo->size, "tiler heap", true);
+        struct mf_bo *mapped = heap_create(dev, heap_bytes(bo), true);
         if (!mapped || !mapped->map) return mf_bo_destroy(dev, mapped);
         mf_bo_destroy(dev, bo);
         pool->tile_alloc = bo = mapped;
@@ -116,8 +135,9 @@ static void poison_heap(struct mf_device *dev, struct mf_job_pool *pool) {
                   bo->size); /* all of it: the zeros of the allocation are still in the CPU's cache */
     }
     if (!bo) return;
-    mf_poison(bo->map, FIRST);
-    mf_poison((uint8_t *)bo->map + bo->size - LAST, LAST);
+    uint8_t *heap = (uint8_t *)bo->map + (heap_at(bo) - bo->offset);
+    mf_poison(heap, FIRST);
+    mf_poison(heap + heap_bytes(bo) - LAST, LAST);
 }
 
 static bool begin(struct mf_job *job, struct mf_job_pool *pool) {
@@ -138,7 +158,7 @@ static bool begin(struct mf_job *job, struct mf_job_pool *pool) {
         pool->indirect =
             mf_bo_create(dev, pool->indirect_size ? pool->indirect_size : INDIRECT_BYTES, "indirect");
     if (!pool->rcl) pool->rcl = mf_bo_create(dev, RCL_BYTES, "fragment");
-    if (!pool->tile_alloc) pool->tile_alloc = mf_bo_create_ex(dev, HEAP_BYTES, "tiler heap", false);
+    if (!pool->tile_alloc) pool->tile_alloc = heap_create(dev, HEAP_BYTES, false);
     job->bcl_bo = pool->bcl;
     job->indirect_bo = pool->indirect;
     job->rcl_bo = pool->rcl;
@@ -233,7 +253,7 @@ bool mfv9_heap_full(const struct mf_job *job, const struct mf_draw *d) {
     return job->draw_count && job->heap_used + heap_of(d) > HEAP_SHARED;
 }
 bool mf_job_has_room(const struct mf_job *job, uint32_t bcl_bytes, uint32_t indirect_bytes) {
-    return !job->failed && (!job->draw_count || job->heap_used < job->tile_alloc->size / 2) &&
+    return !job->failed && (!job->draw_count || job->heap_used < heap_bytes(job->tile_alloc) / 2) &&
            offset(&job->bcl) + bcl_bytes < job->bcl.size &&
            offset(&job->indirect) + indirect_bytes < job->indirect.size;
 }
@@ -508,7 +528,7 @@ static bool more_heap(struct mf_job *job, uint64_t need) {
     while (bytes / 2 < need && bytes < HEAP_MOST)
         bytes *= 2;
     struct mf_bo *old = job->tile_alloc;
-    struct mf_bo *bo = bytes / 2 < need ? NULL : mf_bo_create_ex(job->dev, bytes, "tiler heap", false);
+    struct mf_bo *bo = bytes / 2 < need ? NULL : heap_create(job->dev, bytes, false);
     if (!bo) return false;
     for (uint32_t i = 0; i < job->bo_count; i++)
         if (job->bos[i] == old) job->bos[i] = bo;
@@ -557,7 +577,7 @@ bool mf_job_draw(struct mf_job *job, const struct mf_draw *d) {
     if (d->discard) x0 = y0 = 0, x1 = y1 = 1;
     const uint32_t instances = d->instance_count ? d->instance_count : 1;
     const uint64_t heap = heap_of(d);
-    if (job->heap_used + heap > job->tile_alloc->size / 2 && !more_heap(job, job->heap_used + heap))
+    if (job->heap_used + heap > heap_bytes(job->tile_alloc) / 2 && !more_heap(job, job->heap_used + heap))
         REFUSE("%u vertices, %u instances, %llu bytes of tile lists", d->vertex_count, instances,
                (unsigned long long)heap);
     job->draw_count++;
@@ -707,7 +727,7 @@ static bool same_target(const struct mf_surface *a, const struct mf_surface *b) 
 
 bool mf_job_append(struct mf_job *dst, const struct mf_job *src) {
     if (dst->failed || src->failed || dst->general || src->general ||
-        dst->heap_used + src->heap_used > dst->tile_alloc->size / 2 || dst->color1_store ||
+        dst->heap_used + src->heap_used > heap_bytes(dst->tile_alloc) / 2 || dst->color1_store ||
         (dst->has_color1 && !dst->color1_out) || (src->has_color1 != dst->has_color1) ||
         !same_target(&dst->color, &src->color))
         return false;
@@ -1009,8 +1029,8 @@ bool mf_job_end(struct mf_job *job, struct mf_submit_cl *submit) {
 
     uint32_t heap, tiler = 0, samples, fbd, va;
     if (draws) {
-        g77_tiler_heap(take(&job->rcl, G77_HEAP_WORDS * 4, 64, &heap), job->tile_alloc->offset,
-                       job->tile_alloc->size);
+        g77_tiler_heap(take(&job->rcl, G77_HEAP_WORDS * 4, 64, &heap), heap_at(job->tile_alloc),
+                       heap_bytes(job->tile_alloc));
         g77_tiler(take(&job->rcl, G77_TILER_WORDS * 4, 64, &tiler), job->width, job->height, 0xff, heap,
                   job->msaa);
     }
@@ -1133,8 +1153,8 @@ bool mf_job_end(struct mf_job *job, struct mf_submit_cl *submit) {
     }
     submit->bcl_start = draws ? job->bcl_bo->offset : 0;
     submit->bcl_end = submit->bcl_start + draws * size;
-    submit->qma = job->tile_alloc->offset;
-    submit->qms = job->tile_alloc->size;
+    submit->qma = heap_at(job->tile_alloc);
+    submit->qms = heap_bytes(job->tile_alloc);
 
     /* This memory belongs to the job alone. What the hardware writes in it (a job's status, the tiler's state) nobody reads. */
     job->bcl_bo->used = draws ? draws * size : 64;

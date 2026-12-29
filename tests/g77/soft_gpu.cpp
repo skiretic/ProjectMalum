@@ -878,7 +878,7 @@ void SoftGpu::vertex_job(u64 job, u32 *status) {
     u32 t[48], h[8];
     get(context, t, sizeof(t));
     get(addr(t, 6), h, sizeof(h));
-    CHECK(addr(h, 2) == addr(h, 4) && addr(h, 6) == addr(h, 2) + h[1] && !(h[1] & 4095) && !(h[2] & 4095), "tiler heap");
+    CHECK(addr(h, 2) == addr(h, 4) && addr(h, 6) == addr(h, 2) + h[1] && h[1] && !(h[1] & 0x1fffff) && !(h[2] & 0x1fffff), "tiler heap: whole chunks of 2 MiB");
     u64 list = addr(t, 0), used;
     const u32 W = bits(t, 3, 0, 16) + 1, H = bits(t, 3, 16, 16) + 1;
     if (!list) {
