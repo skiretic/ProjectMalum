@@ -126,7 +126,7 @@ environment boots from such a disk in QEMU.
 ```bash
 python3 boards/experimental/retroid-pocket-4-pro/boot/pack.py --target qemu-disk --timer-hz 13000000 --root system --kernel KC --trustcache OS.trustcache \
   SYSTEMOS.trustcache APPOS.trustcache --extra-args malum_clock24=1 --out build/work/full-qemu.img
-qemu-system-aarch64 -nic none -M virt,gic-version=3,msi=gicv2m,highmem-ecam=off -cpu cortex-a55,cntfrq=13000000 -m 8G -display none \
+qemu-system-aarch64 -nic none -M virt,secure=on,gic-version=3,msi=gicv2m,highmem-ecam=off -cpu cortex-a55,cntfrq=13000000 -m 8G -display none \
   -kernel build/work/full-qemu.img -drive if=none,id=hd0,file=DISK,format=raw,snapshot=on \
   -device virtio-blk-pci,drive=hd0,disable-legacy=on,logical_block_size=4096,physical_block_size=4096
 ```

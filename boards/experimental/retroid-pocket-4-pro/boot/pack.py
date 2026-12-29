@@ -173,12 +173,12 @@ TARGETS = {
                    (f"-DWDT_PA={QEMU_WDT_PA:#x}UL",),
                    ('-DPSCI="hvc"', "-DMONITOR_MPIDR=1UL"), psci_smc=False, mpidr_shift=0),
 }
-# For a virtio-blk-pci disk: -M virt,gic-version=3,msi=gicv2m,highmem-ecam=off. The plain target keeps PCIe out, as on
+# For a virtio-blk-pci disk: -M virt,secure=on,gic-version=3,msi=gicv2m,highmem-ecam=off. The plain target keeps PCIe out, as on
 # the device.
 PAD_TEST = ("mt6893-pad-test", 0x09000000, 32 + 1)  # QEMU's PL011, for --pad-test; it also carries touches and volume keys
 POLLED_TEST = (("mt6893-touch-test", 0x09000000), ("mt6893-keys-test", 0x09000000), ("mt6893-backlight-test", 0x09000000))
 TARGETS["qemu-disk"] = replace(TARGETS["qemu"], pcie=(0x3F000000, 0x01000000, 0x10000000, 0x2EFF0000, 0x08020000, 80))
-# For -device ufs,addr=1: -M virt,gic-version=3,highmem-ecam=off. The loader gives the controller its address, and macOS
+# For -device ufs,addr=1: -M virt,secure=on,gic-version=3,highmem-ecam=off. The loader gives the controller its address, and macOS
 # finds it as on the device, without PCIe.
 TARGETS["qemu-ufs"] = replace(TARGETS["qemu"], ufs=(0x10000000, 0x1000, 36), defines=(
     *TARGETS["qemu"].defines, "-DUFS_PA=0x10000000UL", "-DUFS_PCI_CONFIG=0x3F008000UL"))
