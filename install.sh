@@ -22,8 +22,8 @@
 main() {
     set -eu
     # scripts/release_source.py writes these two when a release has been made.
-    local pinned=v0.3.5
-    local sha256=7cb8895b41b964d71e678a777c89b72036fc7c7750b3ab7dfecba063caac88a4
+    local pinned=v0.3.6
+    local sha256=71a7035d26fa3586a41aef2a57f353d40ae2e5b797e5e25383fe7c8e93ac094f
 
     local version=${MALUM_VERSION:-$pinned}
     local dir=${MALUM_DIR:-$HOME/Malum}
@@ -108,8 +108,9 @@ check_linux() {
 }
 
 linux_packages() {
-    local missing
-    missing=$(python3 "$1/boards/raspberry-pi-5/installer/install_linux.py") || stop "Malum's own check of this computer failed, see above."
+    local missing check=$1/boards/raspberry-pi-5/installer/install_linux.py
+    [ -f "$check" ] || check=$1/malum-xlate/install_linux.py  # where v0.3.5 has it
+    missing=$(python3 "$check") || stop "Malum's own check of this computer failed, see above."
     [ -n "$missing" ] || return 0
     if ! command -v apt-get >/dev/null; then
         stop "Malum needs some tools that are missing here. Install them and run the same line again." \

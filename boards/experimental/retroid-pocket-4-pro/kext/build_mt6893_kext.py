@@ -50,6 +50,7 @@ from build_malum_kext import (  # noqa: E402
 from inject_el1_shim import HALT_STRINGS, TEXT_EXEC_OFF, TEXT_EXEC_SIZE, find_function_by_strings  # noqa: E402
 from usb_single_interrupter import apply_single_interrupter_patches  # noqa: E402
 
+BOARD = board_file.find(Path(__file__).resolve().parents[1].name, experimental=True)
 SOURCES = tuple((name, "-O2" if name in BOARD.fast else "-Oz" if name in BOARD.small else "-Os") for name in BOARD.sources)
 # --sim-wifi: macOS's side of Wi-Fi with a simulated radio.
 WIFI_SOURCES = tuple((f"wifi_{name}.cpp", "-Oz") for name in (
@@ -167,7 +168,6 @@ HOOKED_BODIES = {
 # Where IOSurface::parse_properties stores the cache mode that a program asked for. mt6893_accel.cpp takes its place.
 PARSE_SURFACE = "__ZN9IOSurface16parse_propertiesEP12OSDictionary"
 CACHE_MODE_HOOK = "mt6893_iosurface_cache_mode"
-BOARD = board_file.find(Path(__file__).resolve().parents[1].name, experimental=True)
 CACHE_MODE_STORE = (0x12180D08,  # and w8, w8, #0xf00
                     0x7128011F,  # cmp w8, #0xa00
                     0x1A9F3109,  # csel w9, w8, wzr, lo

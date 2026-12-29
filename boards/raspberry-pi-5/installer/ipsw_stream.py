@@ -15,12 +15,14 @@ import io
 import json
 import os
 import queue
+import ssl
 import struct
 import threading
 import time
 import urllib.error
 import urllib.request
 import zipfile
+import zlib
 from pathlib import Path
 
 import aea
@@ -32,6 +34,20 @@ from install_media import MediaError
 PATIENCE = 900  # seconds without a single new byte before a download is given up
 BOOT_PARTS = ("KernelCache", "DeviceTree")  # and all trust caches
 TOTAL = 13_770_000_000  # what is downloaded, for messages
+
+
+def keep(part: Path, final: Path) -> None:
+    """Give a finished file its name. After a power cut it's there as a whole or not at all: a file system may have the
+    name on the drive half a minute before the contents."""
+    with part.open("r+b") as file:
+        os.fsync(file.fileno())
+    os.replace(part, final)
+    with contextlib.suppress(OSError):  # Windows can't open a folder, and doesn't need it
+        folder = os.open(final.parent, os.O_RDONLY)
+        try:
+            os.fsync(folder)
+        finally:
+            os.close(folder)
 
 
 class Remote(io.RawIOBase):
@@ -96,7 +112,10 @@ class Remote(io.RawIOBase):
                     raise MediaError(f"{self.url}: HTTP {error.code}") from None
                 reason = f"HTTP {error.code}"
             except (OSError, urllib.error.URLError, ValueError) as error:  # ValueError: http.client on a cut chunk
-                reason = str(getattr(error, "reason", error)) or type(error).__name__
+                cause = getattr(error, "reason", error)
+                reason = str(cause) or type(error).__name__
+                if isinstance(cause, ssl.SSLCertVerificationError):  # goes on by itself once the clock was set
+                    reason = f"no safe connection. Is this computer's clock right? It says {time.strftime('%d %B %Y')}"
             self._hang_up()
             if time.monotonic() - started > self.patience:
                 raise MediaError(f"the download stopped, and there was no connection for "
@@ -114,6 +133,7 @@ class Ipsw:
         try:
             self.archive = zipfile.ZipFile(self.raw if path else io.BufferedReader(self.raw, 1 << 20))
         except zipfile.BadZipFile as error:
+            self.raw.close()  # Windows doesn't replace a file that's still open
             raise MediaError(f"{path or media.IPSW_URL} can't be read as an IPSW: {error}") from None
         self.manifest = media.manifest_identity(self.archive)
 
@@ -165,8 +185,20 @@ def boot_parts(ipsw: Ipsw, out: Path) -> Path:
         small.writestr("BuildManifest.plist", ipsw.archive.read("BuildManifest.plist"))
         for key in keys:
             small.writestr(ipsw.info(key).filename, ipsw.part(key))
-    part.replace(out)
+    keep(part, out)
     return out
+
+
+def has_boot_parts(path: Path) -> bool:
+    """Whether path is what boot_parts() made, with every part in it undamaged."""
+    try:
+        with Ipsw(path) as small:
+            for key in small.manifest:
+                if key in BOOT_PARTS or key.endswith("TrustCache"):
+                    small.part(key)
+    except (MediaError, OSError, ValueError, KeyError, EOFError, zipfile.BadZipFile, zlib.error):
+        return False
+    return True
 
 
 class Resume:
@@ -189,9 +221,11 @@ class Resume:
         part = self.path.with_name(self.path.name + ".part")
         with part.open("w") as f:
             json.dump(self.data, f)
-            f.flush()
-            os.fsync(f.fileno())
-        part.replace(self.path)
+        keep(part, self.path)
+
+    def start(self, target: str) -> None:
+        """Nothing is finished on this target yet."""
+        self.data = {"target": target}
 
     def forget(self) -> None:
         self.data = {"target": self.data["target"]}
@@ -241,18 +275,20 @@ class Sink:
             raise MediaError(f"writing failed: {self.error}", events.WRITE)
 
 
-def _open_archive(ipsw: Ipsw, key: str, tries: int = 5) -> aea.Archive:
+def _open_archive(ipsw: Ipsw, key: str) -> aea.Archive:
     size = ipsw.info(key).file_size
     head = ipsw.reader(key, 0)(min(size, 1 << 16))
-    for attempt in range(tries):
+    started, pause = time.monotonic(), 1
+    while True:
         try:
             return aea.Archive(head, media.aea_key(head), size)
         except OSError as error:  # the key is on another server of Apple's
-            if attempt == tries - 1:
+            if time.monotonic() - started > PATIENCE:
                 raise MediaError(f"the key for {ipsw.info(key).filename} couldn't be fetched ({error}). Run the same "
                                  "command to resume") from None
-            time.sleep(2 ** attempt)
-    raise AssertionError
+            events.CURRENT.info(media.STEP, f"No answer from Apple's key server ({error}), trying again in {pause} s")
+        time.sleep(pause)
+        pause = min(2 * pause, 30)
 
 
 def image_size(ipsw: Ipsw, key: str) -> int:

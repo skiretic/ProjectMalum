@@ -1,6 +1,9 @@
 """Read, write and extend the GPT of a disk image in place. Blocks have 512 bytes unless a caller says otherwise."""
 from __future__ import annotations
 
+import contextlib
+import io
+import os
 import struct
 import uuid
 import zlib
@@ -92,11 +95,15 @@ def write_table(f: BinaryIO, total_sectors: int, parts: list[dict], guid: uuid.U
     backup_table = total_sectors - 1 - table_sectors
     f.seek(0)
     f.write(mbr)
+    for at in (2, backup_table):
+        f.seek(at * sector)
+        f.write(table)
+    f.flush()
+    with contextlib.suppress(io.UnsupportedOperation):  # a header must never be on the drive before what it speaks of
+        os.fsync(f.fileno())
     for cur, other, at in ((1, total_sectors - 1, 2), (total_sectors - 1, 1, backup_table)):
         hdr = [b"EFI PART", 0x10000, HEADER.size, 0, 0, cur, other, first_usable, last_usable, guid.bytes_le,
                at, count, ENTRY.size, crc]
-        f.seek(at * sector)
-        f.write(table)
         _write_header(f, hdr, crc, sector)
         f.seek(cur * sector + HEADER.size)
         f.write(bytes(sector - HEADER.size))

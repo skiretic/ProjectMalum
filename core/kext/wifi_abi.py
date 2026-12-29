@@ -10,7 +10,7 @@ gen_vma2_kpi.py calls this in every build that has a kernelcache, so a kernel th
 
 After a new kernel: compare each function that is reported with the old kernel's (line numbers of log messages change every
 time), correct the C++ side where needed, then update AUDITED with the output of
-python3 drivers/cyw43455/wifi_abi.py KERNELCACHE
+python3 core/kext/wifi_abi.py KERNELCACHE
 """
 from __future__ import annotations
 
