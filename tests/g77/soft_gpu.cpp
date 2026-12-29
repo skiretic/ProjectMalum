@@ -100,6 +100,7 @@ struct Target {
     u32 internal, writeback, swizzle, stride, clear[4];
     u64 base;
     bool store, clean_store, srgb;
+    u32 one = 0; // only the first sample is written
     u32 each = 0, average = 0; // 4 samples: from one to the next; or what is written is their average
     std::vector<Pixel> px;
     std::vector<uint8_t> defined; // per sample of a pixel: loaded, cleared or drawn
@@ -313,6 +314,7 @@ struct FragmentStage : Stage {
     }
     float inside[NX_QUAD][2] = {}; // a point
     u32 x = 0, y = 0;
+    bool last = false; // the draw at the end of a tile: it reads any sample
     bool preload = false, front_ccw = false, cull_front = false, cull_back = false;
 
     // ---- depth and stencil
@@ -468,7 +470,7 @@ struct FragmentStage : Stage {
         e.tile_load = [](void *c, unsigned lane, uint32_t t, uint32_t smp, uint32_t conversion, bool integer, uint32_t out[4]) {
             FragmentStage &s = *(FragmentStage *)c;
             if (t >= s.targets->size() || smp >= s.samples) return false;
-            CHECK(s.samples == 1 || s.per_sample, "%s reads the tile, and runs once for all samples", nx_name(s.p));
+            CHECK(s.samples == 1 || s.per_sample || s.last, "%s reads the tile, and runs once for all samples", nx_name(s.p));
             const Target &x = (*s.targets)[t];
             CHECK(x.takes(conversion), "LD_TILE conversion %x, tile buffer %x", conversion, x.tile_format());
             const Format f(conversion >> 12 & 255);
@@ -1003,8 +1005,8 @@ void SoftGpu::fragment_job(u64 job, u32 *status) {
         x.srgb = bits(t, 1, 14, 1);
         CHECK(bits(t, 1, 8, 4) == 2);
         const u32 how = bits(t, 1, 12, 2);
-        CHECK(S == 1 ? !how && !t[11] : (how == 1 && !t[11] && !x.raw()) || (how == 3 && t[11] >= x.stride && !(t[11] & 63)), "samples of a target: %u, %u apart", how, t[11]);
-        x.each = how == 3 ? t[11] : 0, x.average = how == 1;
+        CHECK(S == 1 ? !how && !t[11] : (how == 1 && !t[11] && !x.raw() && !(x.internal >= 16 && x.internal <= 18) /* it would average the bits of half floats */) || (how == 0 && !t[11] && bits(f, 0, 6, 3)) || (how == 3 && t[11] >= x.stride && !(t[11] & 63)), "samples of a target: %u, %u apart", how, t[11]);
+        x.each = how == 3 ? t[11] : 0, x.average = how == 1, x.one = how == 0;
         bytes += tile * x.tile_bytes() * S;
         x.px.resize((size_t)((W + 1) & ~1u) * ((H + 1) & ~1u) * S);
         Pixel c = {};
@@ -1121,6 +1123,23 @@ void SoftGpu::fragment_job(u64 job, u32 *status) {
         CHECK(!bits(d, 12, 0, 4) && nx_emits_depth(load_depth.p) && load_depth.kill == 3);
         load_depth.fill_fragment(load_depth_env);
         load_depth.fill_depth(load_depth_env);
+    }
+    FragmentStage last(*this);
+    nx_env last_env = {};
+    const unsigned post = bits(f, 0, 6, 3);
+    CHECK(post <= 2);
+    if (post) { // runs when a tile is done
+        u32 d[32];
+        CHECK(addr(f, 6) % 128 == 0);
+        get(addr(f, 6) + 256, d, sizeof(d));
+        samples_of(last, d);
+        CHECK(!(d[0] & 1), "it reads the tile, and kills what is below");
+        last.targets = &targets, last.width = (W + 1) & ~1u;
+        if (!last.open(d + 16, G77_STAGE_FRAGMENT)) { *status = 0x58; return; }
+        last.preload = last.last = true;
+        last.blends.resize(bits(d, 12, 0, 4));
+        for (unsigned i = 0; i < last.blends.size(); i++) get((addr(d, 12) & ~15ull) + 16 * i, last.blends[i].data(), 16);
+        last.fill_fragment(last_env);
     }
     const auto load_tile = [&](u32 tx, u32 ty, bool color, bool zs) {
         worker().loaded++;
@@ -1285,6 +1304,18 @@ void SoftGpu::fragment_job(u64 job, u32 *status) {
         for (u32 ty = ty0; ty <= ty1; ty++)
             for (u32 tx = tx0; tx <= tx1; tx++)
                 if (!touched[ty * tw + tx]) load_tile(tx, ty, pre == 1, pre_depth == 1), touched[ty * tw + tx] = 1;
+    if (post)
+        for (u32 ty = ty0; ty <= ty1; ty++)
+            for (u32 tx = tx0; tx <= tx1; tx++) {
+                if (post == 2 && !touched[ty * tw + tx]) continue;
+                for (u32 y = ty * 16; y < std::min(H, ty * 16 + 16); y += 2)
+                    for (u32 x = tx * 16; x < std::min(W, tx * 16 + 16); x += 2) {
+                        const u32 live = 1u | (x + 1 < W) << 1 | (y + 1 < H) << 2 | (x + 1 < W && y + 1 < H) << 3;
+                        last.x = x, last.y = y;
+                        for (unsigned l = 0; l < NX_QUAD; l++) last.cover[l] = last.raster[l] = live >> l & 1 ? S == 4 ? 15 : 1 : 0;
+                        run(last, last_env);
+                    }
+            }
     });
     if (*status != 1) return;
 
@@ -1297,7 +1328,7 @@ void SoftGpu::fragment_job(u64 job, u32 *status) {
                 any = true;
                 const u32 x0 = std::max(tx * 16, bx0), x1 = std::min(tx * 16 + 15, bx1);
                 u32 undefined = 0;
-                for (u32 smp = 0; smp < (x.average ? 1 : S); smp++)
+                for (u32 smp = 0; smp < (x.average || x.one ? 1 : S); smp++)
                 for (u32 y = std::max(ty * 16, by0); y <= std::min(ty * 16 + 15, by1); y++) {
                     uint8_t row[16 * 16];
                     for (u32 px = x0; px <= x1; px++) {

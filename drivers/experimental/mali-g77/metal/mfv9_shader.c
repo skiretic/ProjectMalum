@@ -17,6 +17,7 @@
 #include "pan_blend.h"
 #include "pan_format.h"
 #include "panfrost/compiler/pan_compiler.h"
+#include "panfrost/compiler/pan_nir.h"
 #include "util/blob.h"
 #include "util/format/u_format.h"
 #include "util/ralloc.h"
@@ -103,6 +104,7 @@ struct mfv9_format mfv9_format(enum mf_format f) {
                          : b->internal == MALI_COLOR_BUFFER_INTERNAL_FORMAT_R16F  ? 2
                                                                                   : 4;
         out.swizzle = d->swizzle[0] == PIPE_SWIZZLE_Z ? G77_SWIZZLE_BGRA : G77_SWIZZLE_RGBA;
+        out.half = util_format_is_float16(p);
     } else {
         static const uint8_t writeback[] = {0, 1, 3, 5, 7}; /* RAW8, 16, 32, 64, 128 */
         out.bits = true;
@@ -542,6 +544,31 @@ const struct mf_shader *mfv9_preload_shader(struct mf_device *dev, uint32_t targ
         if (!build(dev, b.shader, NULL, &(struct a2m_options){.preload = true, .raw_targets = raw, .samples4 = samples4}, sh,
                    stderr))
             sh = NULL;
+    }
+    pthread_mutex_unlock(&g_lock);
+    return sh && sh->bo ? sh : NULL;
+}
+
+/* The last draw of a tile: each of these targets gets the average of a pixel's 4 samples in all of them. */
+const struct mf_shader *mfv9_average_shader(struct mf_device *dev, uint32_t targets) {
+    static struct mf_shader shaders[1 << MF_MAX_RTS];
+    if (!targets || targets >> MF_MAX_RTS) return NULL;
+    pthread_mutex_lock(&g_lock);
+    struct mf_shader *sh = &shaders[targets];
+    if (!sh->bo) {
+        nir_builder b = nir_builder_init_simple_shader(MESA_SHADER_FRAGMENT, mf_nir_options(dev), "average");
+        for (uint32_t i = 0; i < MF_MAX_RTS; i++) {
+            if (!(targets >> i & 1)) continue;
+            const nir_io_semantics io = {.location = FRAG_RESULT_DATA0 + i, .num_slots = 1};
+            nir_def *how = nir_load_rt_conversion_pan(&b, .base = i, .src_type = nir_type_float32), *v[4];
+            for (int s = 0; s < 4; s++)
+                v[s] = nir_load_tile_pan(&b, 4, 32, pan_nir_tile_location_sample(&b, io.location, nir_imm_int(&b, s)),
+                                         pan_nir_tile_default_coverage(&b), how, .dest_type = nir_type_float32, .io_semantics = io);
+            nir_variable *o = nir_variable_create(b.shader, nir_var_shader_out, glsl_vec4_type(), "o");
+            o->data.location = io.location;
+            nir_store_var(&b, o, nir_fmul_imm(&b, nir_fadd(&b, nir_fadd(&b, v[0], v[1]), nir_fadd(&b, v[2], v[3])), 0.25), 0xf);
+        }
+        if (!build(dev, b.shader, NULL, &(struct a2m_options){.preload = true, .samples4 = true}, sh, stderr)) sh = NULL;
     }
     pthread_mutex_unlock(&g_lock);
     return sh && sh->bo ? sh : NULL;

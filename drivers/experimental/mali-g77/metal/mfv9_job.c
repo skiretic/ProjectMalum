@@ -856,6 +856,31 @@ static bool preload(struct mf_job *job, uint32_t targets, const struct mfv9_form
     mf_job_add_bo(job, sh->bo);
     return true;
 }
+/* the draw that averages samples in these targets */
+static bool average(struct mf_job *job, uint32_t targets, const struct mfv9_format *f, uint32_t which, uint32_t *draw) {
+    const struct mf_shader *sh = mfv9_average_shader(job->dev, which);
+    if (!sh) return false;
+    const struct mfv9_program *g = mfv9_program(sh);
+    uint32_t table, storage, blend, depth, fau = 0;
+    uint32_t *b = take(&job->rcl, targets * 16, 16, &blend);
+    for (uint32_t i = 0; i < targets; i++) {
+        if (which >> i & 1) g77_blend(b + 4 * i, i, G77_BLEND_REPLACE, 0, 1, f[i].tile_format, 0);
+        else g77_blend_off(b + 4 * i);
+    }
+    take(&job->rcl, A2M_TABLE_SLOTS * 16, 64, &table); /* empty */
+    g77_no_local_storage(take(&job->rcl, 32, 64, &storage));
+    g77_no_depth(take(&job->rcl, 32, 32, &depth));
+    if (g->p.fau_words) {
+        uint32_t *w = take(&job->rcl, (g->p.fau_words * 4 + 7) & ~7u, 64, &fau);
+        memcpy(w, g->p.fau, g->p.fau_words * 4);
+        for (uint32_t i = 0; i < g->p.sysval_words; i++) w[A2M_SYS_RT_CONVERSION + i] = i < targets ? f[i].tile_format : 0;
+    }
+    const struct g77_shader_env e = {.resources = table | A2M_TABLE_SLOTS, .shader = g->program_va, .thread_storage = storage,
+                                     .fau = fau, .fau_count = (g->p.fau_words + 1) / 2};
+    g77_average_draw(draw, targets, blend, depth, &e);
+    mf_job_add_bo(job, sh->bo);
+    return true;
+}
 /* the same for depth and stencil: read as integers, written through the shader */
 static bool preload_depth(struct mf_job *job, bool load_z, bool load_s, uint32_t *draw) {
     const struct mf_shader *sh = mfv9_preload_depth_shader(job->dev, load_z, load_s, job->msaa, job->zs[0].surf.format == MF_FORMAT_D16);
@@ -934,7 +959,7 @@ bool mf_job_end(struct mf_job *job, struct mf_submit_cl *submit) {
     }
     g77_sample_table(take(&job->rcl, 256, 64, &samples), job->msaa);
     struct g77_target t[MF_MAX_RTS] = {0};
-    uint32_t loaded = 0;
+    uint32_t loaded = 0, ours = 0; /* ours: averages that the hardware cannot make */
     for (uint32_t i = 0; i < targets; i++) {
         const struct mf_surface *to = !i && job->has_store_to ? &job->store_to : mfv9_target(job, i);
         const struct mf_rt_target *rt = job->general ? &job->rt[i] : NULL;
@@ -957,6 +982,7 @@ bool mf_job_end(struct mf_job *job, struct mf_submit_cl *submit) {
             const struct mf_surface *a = &rt->resolve;
             t[i].base = a->bo->offset + a->offset, t[i].row_stride = a->stride, t[i].discard = 0;
             t[i].all_tiles = 1;
+            if (f[i].half && job->msaa) ours |= 1u << i, t[i].first_sample = 1;
         } else if (job->msaa) {
             t[i].row_stride = to->stride / 2, t[i].surface_stride = to->stride / 2 * to->height;
         }
@@ -976,9 +1002,10 @@ bool mf_job_end(struct mf_job *job, struct mf_submit_cl *submit) {
     /* A tile without primitives is written with both or neither. If one has a new value, the old one of the other
      * must be there. */
     const bool all_tiles = (averages && loaded) || (zs_cleared(job) && ((load_z && job->zs[0].store) || (load_s && job->zs[1].store)));
-    if (all_tiles || (draws && (loaded || load_z || load_s))) dcd = take(&job->rcl, 3 * G77_DRAW_WORDS * 4, 128, &dcds);
+    if (ours || all_tiles || (draws && (loaded || load_z || load_s))) dcd = take(&job->rcl, 3 * G77_DRAW_WORDS * 4, 128, &dcds);
     if (loaded && dcd && !preload(job, job->color1_out ? 1 : targets, f, loaded, dcd)) return false;
     if ((load_z || load_s) && dcd && !preload_depth(job, load_z, load_s, dcd + G77_DRAW_WORDS)) return false;
+    if (ours && !average(job, targets, f, ours, dcd + 2 * G77_DRAW_WORDS)) return false;
     struct g77_depth_target zs = {.clear_depth = job->clear_depth, .clear_stencil = job->clear_stencil};
     if (job->has_zs && job->zs[0].store && job->zs[0].surf.bo) {
         zs.depth = job->zs[0].surf.bo->offset + job->zs[0].surf.offset;
@@ -1005,6 +1032,7 @@ bool mf_job_end(struct mf_job *job, struct mf_submit_cl *submit) {
         .sample_table = samples,
         .tiler = tiler,
         .pre_frame_dcds = dcds,
+        .average = !ours ? 0 : draws && !loaded ? 1 : 2, /* a tile that is only cleared has 4 equal samples */
         .preload = !dcds || !loaded ? 0 : all_tiles ? 2 : 1,
         .preload_depth = !dcds || !(load_z || load_s) ? 0 : all_tiles ? 2 : 1,
         .depth = job->has_zs ? &zs : NULL,

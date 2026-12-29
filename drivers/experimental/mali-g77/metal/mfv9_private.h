@@ -49,6 +49,7 @@ struct mfv9_format {
     bool no_target; /* textures only */
     bool bits; /* the tile buffer holds the bits of memory: the hardware cannot blend them, nor average samples */
     bool astc8; /* textures only: 16 bytes for 8x8 pixels */
+    bool half;  /* half floats: the hardware blends them, but cannot average samples (Mesa, MIT: not before v11). It averages the bits */
     uint32_t internal, writeback, swizzle, tile_bytes;
     uint32_t tile_format; /* conversion for blending and LD_TILE */
     uint32_t texture;     /* pixel format of a texture on the same memory */
@@ -71,6 +72,7 @@ static inline const struct mf_surface *mfv9_target(const struct mf_job *job, uin
 
 /* the program that loads a tile's old contents, for this mix of targets (raw: mask, those kept as bits) */
 const struct mf_shader *mfv9_preload_shader(struct mf_device *dev, uint32_t targets, uint32_t raw, bool samples4);
+const struct mf_shader *mfv9_average_shader(struct mf_device *dev, uint32_t targets); /* a bit for each */
 const struct mf_shader *mfv9_preload_depth_shader(struct mf_device *dev, bool depth, bool stencil, bool samples4, bool depth16);
 /* 'eq': per target rgb func | src << 4 | dst << 12, alpha the same << 32, mask << 60; blending the hardware
  * lacks. NULL: out of memory */

@@ -154,6 +154,7 @@ struct g77_target {
     int discard;            /* only in the tile buffer: not written */
     int all_tiles;           /* tiles without a primitive are written too, as with a clear: they hold what was loaded */
     unsigned surface_stride; /* 4 samples: each is a picture of its own, this far from the one before; 0: their average is written */
+    int first_sample;        /* or only the first: the last draw has put the average there */
     g77_u32 clear_color[4]; /* in the internal format */
 };
 /* Depth as 32-bit float and stencil as 8 bits, each in linear memory of its own, 64-byte aligned. 0: only in the tile buffer. */
@@ -173,6 +174,7 @@ struct g77_framebuffer {
     g77_u64 tiler;           /* 0: nothing was binned */
     g77_u64 pre_frame_dcds;  /* 3 draws, 0: none. The first loads the old contents. */
     int preload;       /* the first draw loads the colours, and */
+    int average;       /* the third runs when a tile is done, with the same numbers: averages of samples */
     int preload_depth; /* the second depth and stencil. 1: where primitives touch the tile, 2: in every tile */
     const struct g77_depth_target *depth; /* or NULL */
     const struct g77_target *targets; /* 1..8: a pass without colours has one that is not stored */
@@ -198,6 +200,7 @@ static inline g77_u32 g77_framebuffer(g77_u32 *w, const struct g77_framebuffer *
     if (tile > 256) tile = 256;
     g77_bits(w, 0, 0, 3, f->preload ? 3 - f->preload : 0);
     g77_bits(w, 0, 3, 3, f->preload_depth ? 3 - f->preload_depth : 0);
+    g77_bits(w, 0, 6, 3, f->average ? 3 - f->average : 0);
     g77_addr(w, 4, f->sample_table);
     g77_addr(w, 6, f->pre_frame_dcds);
     g77_bits(w, 8, 0, 16, f->width - 1);
@@ -252,7 +255,7 @@ static inline g77_u32 g77_framebuffer(g77_u32 *w, const struct g77_framebuffer *
         g77_bits(t, 1, 0, 1, !c->discard);
         g77_bits(t, 1, 3, 5, c->writeback);
         g77_bits(t, 1, 8, 4, 2); /* linear */
-        if (f->samples4) g77_bits(t, 1, 12, 2, c->surface_stride ? G77_WRITE_EACH : G77_WRITE_AVERAGE);
+        if (f->samples4) g77_bits(t, 1, 12, 2, c->surface_stride ? G77_WRITE_EACH : c->first_sample ? G77_WRITE_ONE : G77_WRITE_AVERAGE);
         g77_bits(t, 1, 14, 1, c->srgb);
         g77_bits(t, 1, 16, 12, c->swizzle);
         g77_bits(t, 1, 31, 1, (c->clear || c->all_tiles) && !c->discard); /* tiles without a primitive are written too */
@@ -609,5 +612,11 @@ static inline void g77_preload_depth_draw(g77_u32 *w, g77_u64 depth_stencil, con
 }
 /* either of the two, with 4 samples: its shader runs for each */
 static inline void g77_preload_samples(g77_u32 *w) { g77_bits(w, 0, 11, 1, 1), g77_bits(w, 0, 19, 1, 1); }
+/* the third: reads the tile, so what is below it must not be killed for it. Runs for each pixel */
+static inline void g77_average_draw(g77_u32 *w, unsigned targets, g77_u64 blend, g77_u64 depth_stencil, const struct g77_shader_env *fragment) {
+    g77_preload_draw(w, targets, blend, depth_stencil, fragment);
+    w[0] &= ~1u;
+    g77_bits(w, 0, 19, 1, 1);
+}
 enum { G77_DRAW_WORDS = 32 };
 #endif
