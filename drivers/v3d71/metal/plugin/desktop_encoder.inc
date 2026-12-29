@@ -556,6 +556,7 @@ static inline const uint8_t *rv_enc_vbuf(MalumV3DRenderCommandEncoder *e, NSUInt
         v->g = col[1];
         v->b = col[2];
         v->a = col[3];
+        v->w = cw;
         if (pso->_rvGlassTint == 1) {
             v->r = v->g = v->b = v->a = 0.22f;
         }

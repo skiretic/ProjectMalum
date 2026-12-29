@@ -94,6 +94,7 @@ typedef struct {
     float x, y;           /* window coordinates (pixels, y down) */
     float u0, v0, u1, v1; /* texcoords after the texture matrix */
     float r, g, b, a;     /* premultiplied colour */
+    float w;              /* of a layer in perspective (mfws.h) */
 } RvVert;
 
 typedef struct {

@@ -208,6 +208,7 @@ struct mfws_vertex {
     float x, y; /* window pixels, y down */
     float u0, v0, u1, v1;
     float r, g, b, a; /* premultiplied */
+    float w;          /* of a layer in perspective: the texture runs with it. 0 is 1 */
 };
 
 struct mfws_surface {

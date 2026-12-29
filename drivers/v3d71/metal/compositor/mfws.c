@@ -28,7 +28,7 @@
 #define UPLOAD_LG_SIZE (10u << 20) /* staging ring for large CPU-only textures (<= 10 MiB) */
 #define BIG_CACHE_MAX (64u << 20)  /* persistent cached BO for >10 MiB CPU textures (4K wallpaper / SAT) */
 #define MAX_UPLOADS 32
-#define VERTEX_STRIDE 40u /* pos2 + uv4 + colour4 floats */
+#define VERTEX_STRIDE 44u /* x, y, w, uv4, colour4 floats */
 #define MAX_FOREIGN 40    /* textures + target per batch (job limit is 64 BOs) */
 #define MAX_PIPES 1024
 #define CENSUS_KINDS 12
@@ -409,10 +409,10 @@ static void go_dead(const char *why) {
 
 /* ---- shaders ---------------------------------------------------------------- */
 
-/* VS: attr0 = NDC xy, attr1 = (u0 v0 u1 v1), attr2 = colour. */
+/* VS: attr0 = NDC xy and w, attr1 = (u0 v0 u1 v1), attr2 = colour. */
 static nir_shader *build_vs(void) {
     nir_builder b = nir_builder_init_simple_shader(MESA_SHADER_VERTEX, mf_nir_options(&g_dev), "mfws_vs");
-    nir_variable *ip = nir_variable_create(b.shader, nir_var_shader_in, glsl_vec_type(2), "pos");
+    nir_variable *ip = nir_variable_create(b.shader, nir_var_shader_in, glsl_vec_type(3), "pos");
     ip->data.location = VERT_ATTRIB_GENERIC0;
     nir_variable *iu = nir_variable_create(b.shader, nir_var_shader_in, glsl_vec4_type(), "uv");
     iu->data.location = VERT_ATTRIB_GENERIC1;
@@ -427,7 +427,7 @@ static nir_shader *build_vs(void) {
     nir_def *p = nir_load_var(&b, ip);
     nir_store_var(&b, op,
                   nir_vec4(&b, nir_channel(&b, p, 0), nir_channel(&b, p, 1), nir_imm_float(&b, 0.0f),
-                           nir_imm_float(&b, 1.0f)),
+                           nir_channel(&b, p, 2)),
                   0xf);
     nir_store_var(&b, ou, nir_load_var(&b, iu), 0xf);
     nir_store_var(&b, oc, nir_load_var(&b, ic), 0xf);
@@ -2501,7 +2501,7 @@ static const struct mf_render_pipeline *get_pipe(uint64_t key) {
     if (!s->tried) {
         s->tried = true;
         s->key = key;
-        static const uint8_t comps[3] = {2, 4, 4};
+        static const uint8_t comps[3] = {3, 4, 4};
         uint64_t t0 = now_us();
         /* RT1 as RGBA16F: the shader then writes 16-bit floats, as the copy job's does; the tile buffer makes them 8 bit */
         static const enum mf_format both[2] = {MF_FORMAT_RGBA16F, MF_FORMAT_RGBA16F};
@@ -4173,16 +4173,18 @@ static int draw_locked(const struct mfws_draw *d) {
         for (int k = 0; k < 3; k++) {
             const struct mfws_vertex *v = &d->verts[idx[k]];
             float *o = vp + nv * (VERTEX_STRIDE / 4);
-            o[0] = v->x * sx - 1.0f;
-            o[1] = 1.0f - v->y * sy;
-            o[2] = v->u0;
-            o[3] = v->v0;
-            o[4] = v->u1;
-            o[5] = v->v1;
-            o[6] = v->r;
-            o[7] = v->g;
-            o[8] = v->b;
-            o[9] = v->a;
+            const float w = v->w > 0.0f ? v->w : 1.0f;
+            o[0] = (v->x * sx - 1.0f) * w;
+            o[1] = (1.0f - v->y * sy) * w;
+            o[2] = w;
+            o[3] = v->u0;
+            o[4] = v->v0;
+            o[5] = v->u1;
+            o[6] = v->v1;
+            o[7] = v->r;
+            o[8] = v->g;
+            o[9] = v->b;
+            o[10] = v->a;
             nv++;
         }
     }
@@ -4352,8 +4354,8 @@ static int draw_locked(const struct mfws_draw *d) {
     md.vb.offset = 0;
     md.vb.stride = VERTEX_STRIDE;
     md.attr_offsets[0] = 0;
-    md.attr_offsets[1] = 8;
-    md.attr_offsets[2] = 24;
+    md.attr_offsets[1] = 12;
+    md.attr_offsets[2] = 28;
     md.first_vertex = g_batch.vb_used / VERTEX_STRIDE;
     md.vertex_count = nv;
     /* NIR UBO index i is ubo_bo[i] (the compiler reserves unit 0 for plain uniforms) */
@@ -4475,7 +4477,7 @@ static int onepass_locked(const struct mfws_surface *src, uint32_t bgra_handle, 
     struct mf_bo *vb = streams.vertex;
     float *o = (float *)((uint8_t *)vb->map + g_batch.vb_used);
     memset(o, 0, 6 * VERTEX_STRIDE);
-    static const float xy[6][2] = {{-1, 1}, {1, 1}, {-1, -1}, {1, 1}, {1, -1}, {-1, -1}};
+    static const float xy[6][3] = {{-1, 1, 1}, {1, 1, 1}, {-1, -1, 1}, {1, 1, 1}, {1, -1, 1}, {-1, -1, 1}};
     for (int i = 0; i < 6; i++)
         memcpy(o + i * (VERTEX_STRIDE / 4), xy[i], sizeof(xy[i]));
     struct mf_draw md;
@@ -4483,8 +4485,8 @@ static int onepass_locked(const struct mfws_surface *src, uint32_t bgra_handle, 
     md.pipeline = p;
     md.vb.bo = vb;
     md.vb.stride = VERTEX_STRIDE;
-    md.attr_offsets[1] = 8;
-    md.attr_offsets[2] = 24;
+    md.attr_offsets[1] = 12;
+    md.attr_offsets[2] = 28;
     md.first_vertex = g_batch.vb_used / VERTEX_STRIDE;
     md.vertex_count = 6;
     md.ubo_bo[1] = streams.params;
