@@ -2,6 +2,7 @@
  * See air2nir.h for scope. Uses only the LLVM-C API (Homebrew LLVM 23 reads
  * AIR 2.9 bitcode as-is) and Mesa's nir_builder. */
 #include "air2nir.h"
+#include "air2nir_choice.h"
 
 #include <math.h>
 #include <stdarg.h>
@@ -6287,6 +6288,13 @@ struct nir_shader *mf_air_to_nir_linked(struct mf_device *dev, const void *bitco
         goto out_mod;
     }
     if (unresolved_calls(&c)) goto out_mod;
+    choose_textures(lctx, fn);
+    if (getenv("MFCS_DUMP_AIR")) { /* and what is translated */
+        char path[1024], *msg = NULL;
+        snprintf(path, sizeof path, "%s/%s.after.ll", getenv("MFCS_DUMP_AIR"), name);
+        if (LLVMPrintModuleToFile(c.mod, path, &msg) && msg) fprintf(stderr, "MFCS_DUMP_AIR: %s\n", msg);
+        if (msg) LLVMDisposeMessage(msg);
+    }
 
     /* stage from !air.vertex / !air.fragment / !air.kernel */
     const char *stages[3] = {"air.vertex", "air.fragment", "air.kernel"};
