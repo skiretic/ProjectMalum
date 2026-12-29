@@ -138,7 +138,7 @@ static bool layer(const struct mode *m, int s, uint32_t picture, bool last)
       d.tex[0] = surf(g_white, 64, 64, 256, 4); d.tex[0].fmt = MFWS_FMT_BGRA8; d.tex[0].normalized = d.tex[0].linear = 1;
       d.clip_x1 = m->w; d.clip_y1 = m->h; d.verts = v + q * 6; d.count = n * 6;
       if (!mfws_draw(g_kio.conn, &d)) return printf("a draw went to the CPU\n"), false;
-      if (m->with & COPIES && last && peeks < 3 && q + n >= quads * (peeks + 2) / 4) {
+      while (m->with & COPIES && last && peeks < 3 && q + n >= quads * (peeks + 2) / 4) { /* a long draw may pass several of these places */
          g_peeks[s][peeks] = (int)rnd(q + n);
          if (!peek(m, s, peeks, g_peeks[s][peeks])) return printf("a copy went to the CPU\n"), false;
          peeks++;
