@@ -9,7 +9,7 @@ import unittest
 from pathlib import Path
 
 TESTS = Path(__file__).resolve().parent
-BOOT = TESTS.parent / "malum-boot/mt6893"
+BOOT = TESTS.parent / "boards/experimental/retroid-pocket-4-pro/boot"
 sys.path.insert(0, str(BOOT))
 
 import pack  # noqa: E402
@@ -20,8 +20,8 @@ class TestRotate(unittest.TestCase):
     def run_with(self, *flags: str) -> None:
         with tempfile.TemporaryDirectory() as td:
             exe = Path(td) / "rotate"
-            subprocess.run(["cc", "-std=c11", "-Wall", "-Wextra", "-Werror", *flags, "-I", str(BOOT),
-                            str(TESTS / "mt6893_rotate_test.c"), str(BOOT / "rotate.c"), "-o", str(exe)], check=True)
+            subprocess.run(["cc", "-std=c11", "-Wall", "-Wextra", "-Werror", *flags, "-I", str(BOOT.parent / "kext"), "-I", str(BOOT),
+                            str(TESTS / "mt6893_rotate_test.c"), str(BOOT.parent / "kext/rotate.c"), "-o", str(exe)], check=True)
             res = subprocess.run([str(exe)], capture_output=True, text=True, timeout=120)
         self.assertEqual((res.returncode, res.stdout.strip()), (0, "rotate: PASS"), res.stdout + res.stderr)
 

@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: MIT */
-/* Counts how often objc_msgSend jumps to address 0 because it read half of a new method cache entry (malum-kext/mt6893_objc_cache.hpp).
+/* Counts how often objc_msgSend jumps to address 0 because it read half of a new method cache entry (drivers/experimental/mt6893/mt6893_objc_cache.hpp).
  * For macOS on the handheld, not part of the suite: with malum_objc_tear=0 there should be some, without it none.
  *
  * One thread empties the method cache of a class again and again; three send it eight messages each round, so that they

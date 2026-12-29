@@ -1,6 +1,6 @@
 // The software Mali-G77 as the GPU of a macOS that runs in QEMU: qemu_gpu RAM-FILE [SECONDS].
 // QEMU keeps the guest's memory in a file (-object memory-backend-file,share=on), or in shared memory: shm:/NAME. The kext finds no registers there but
-// a page (malum-boot/mt6893/pack.py QEMU_GPU_PA, malum-kext/mt6893_gpu.cpp GpuIo::ask) through which it asks for every
+// a page (boards/experimental/retroid-pocket-4-pro/boot/pack.py QEMU_GPU_PA, drivers/experimental/mt6893/mt6893_gpu.cpp GpuIo::ask) through which it asks for every
 // register access. This answers, walks the guest's own page tables, and runs the job chains that WindowServer made.
 // To see what the guest does with a GPU that fails: SIGUSR1 hangs the next job, SIGUSR2 lets it fault, SIGHUP hangs all
 // from then on, or no more. SIGWINCH: the next job hangs, and no reset helps.

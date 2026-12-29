@@ -7,7 +7,8 @@ import sys
 import unittest
 from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "malum-kext"))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import source_tree  # noqa: E402,F401
 import kernel_layout as kl  # noqa: E402
 
 BASE, RET = 0xFFFFFE0007004000, 0xD65F03C0

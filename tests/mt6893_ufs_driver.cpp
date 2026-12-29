@@ -158,7 +158,7 @@ struct IOMemoryDescriptor {
 #define cpu_cache_clean_inv test_cache_clean
 #define memory_attribute test_attribute
 #define MALUM_HOST_TEST 0x84448004u
-#include "../malum-kext/mt6893_ufs.cpp"
+#include "../drivers/experimental/mt6893/mt6893_ufs.cpp"
 
 using namespace malum;
 namespace drv = malum::mt6893_ufs;

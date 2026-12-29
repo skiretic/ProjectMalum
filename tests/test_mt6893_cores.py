@@ -12,8 +12,10 @@ import unittest
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-BOOT = ROOT / "malum-boot/mt6893"
-sys.path[:0] = [str(BOOT), str(ROOT / "malum-xlate")]
+BOOT = ROOT / "boards/experimental/retroid-pocket-4-pro/boot"
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import source_tree  # noqa: E402,F401
+sys.path[:0] = [str(BOOT)]
 
 import el1_only  # noqa: E402
 import pack  # noqa: E402
@@ -78,7 +80,7 @@ class TestMt6893Cores(unittest.TestCase):
         self.assertEqual(reached(0x84000001)[1], 0x92800000)  # any other: x0 = -1
 
     def test_scheduler_and_driver_agree(self) -> None:
-        text = (ROOT / "malum-kext/mt6893_sched_big.hpp").read_text()
+        text = (ROOT / "drivers/experimental/mt6893/mt6893_sched_big.hpp").read_text()
         self.assertIn(f"kWordAt = 0x{el1_only.SCHED_WORD_VA:X}ull, kMovesAt = kWordAt + 8u, kMarkAt = kWordAt + 16u", text)
         self.assertEqual((el1_only.SCHED_MOVES_VA, el1_only.SCHED_MARK_VA), (el1_only.SCHED_WORD_VA + 8, el1_only.SCHED_WORD_VA + 16))
         self.assertIn(f"kMark = 0x{el1_only.SCHED_MARK:x}ull", text)

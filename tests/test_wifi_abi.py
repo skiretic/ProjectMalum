@@ -10,7 +10,8 @@ from pathlib import Path
 from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT / "malum-kext"))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import source_tree  # noqa: E402,F401
 
 import gen_vma2_kpi  # noqa: E402
 import wifi_abi  # noqa: E402

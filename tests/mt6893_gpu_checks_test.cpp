@@ -9,7 +9,7 @@
 #include <string>
 #include <vector>
 
-#include "../malum-kext/g77_jm.cpp"
+#include "../drivers/experimental/mali-g77/g77_jm.cpp"
 #include "mt6893_gpu_checks.hpp"
 
 using namespace g77;

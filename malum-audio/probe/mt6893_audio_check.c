@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: MIT
- * Checks the simulated speakers and microphone of malum-kext/mt6893_audio.cpp through CoreAudio, inside macOS:
+ * Checks the simulated speakers and microphone of drivers/experimental/mt6893/mt6893_audio.cpp through CoreAudio, inside macOS:
  *
  *   mt6893-audio-check list     every audio device with its streams, volume and the defaults
  *   mt6893-audio-check record [frames]   2 s from the microphone must be the 480 Hz sine of mt6893_audio_policy.hpp

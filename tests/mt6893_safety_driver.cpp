@@ -52,13 +52,13 @@ struct FakeMmio {
 #define MALUM_HOST_TEST 1
 #define MmioRegion FakeMmio
 #define cpu_cache_clean_inv(va, len) ((void)(va), (void)(len))
-#include "../malum-kext/mt6893_i2c.cpp"
-#include "../malum-kext/mt6893_pmic.cpp"
-#include "../malum-kext/mt6893_safety.cpp"
-#include "../malum-kext/mt6893_shutdown.cpp"
+#include "../drivers/experimental/mt6893/mt6893_i2c.cpp"
+#include "../drivers/experimental/mt6893/mt6893_pmic.cpp"
+#include "../drivers/experimental/mt6893/mt6893_safety.cpp"
+#include "../drivers/experimental/mt6893/mt6893_shutdown.cpp"
 
-#include "../malum-kext/mt6893_audio_hw.cpp"
-#include "../malum-kext/mt6893_audio_test.cpp"
+#include "../drivers/experimental/mt6893/mt6893_audio_hw.cpp"
+#include "../drivers/experimental/mt6893/mt6893_audio_test.cpp"
 void malum::load_log::print_kept() noexcept {}
 static int32_t g_scheduler_mc = 0; /* what the scheduler was told last */
 void malum::mt6893_sched_big::heat(int32_t mc) noexcept { g_scheduler_mc = mc; }

@@ -5,7 +5,7 @@
 #include <initializer_list>
 
 #define MALUM_HOST_TEST 1
-#include "../malum-boot/mt6893/sched_big.h"
+#include "../boards/experimental/retroid-pocket-4-pro/boot/sched_big.h"
 #include "mt6893_sched_big.cpp"
 
 static int g_mode = 0, g_count = 8, g_bad = 0;

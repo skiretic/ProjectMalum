@@ -9,7 +9,7 @@ import unittest
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-BOOT = ROOT / "malum-boot" / "mt6893"
+BOOT = ROOT / "boards/experimental/retroid-pocket-4-pro/boot"
 sys.path.insert(0, str(BOOT))
 import pack  # noqa: E402
 

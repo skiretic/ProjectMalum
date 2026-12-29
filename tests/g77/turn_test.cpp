@@ -1,4 +1,4 @@
-// The display driver's turning job (malum-kext/mt6893_turn.hpp) on the software GPU: every value of a half float, both formats, a picture in
+// The display driver's turning job (drivers/experimental/mt6893/mt6893_turn.hpp) on the software GPU: every value of a half float, both formats, a picture in
 // the middle of a larger one, the bytes around the panel's pixels, and its place in the queue behind another owner's drawing.
 #include "iokit_host.h"
 #include "mt6893_display_proto.hpp"

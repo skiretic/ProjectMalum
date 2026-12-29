@@ -1,5 +1,5 @@
 /* mt6893_clock_identity.cpp against a clock manager that is only its fields: when it makes an identity up, and when not. */
-#include "../malum-kext/mt6893_clock_identity.cpp"
+#include "../drivers/experimental/mt6893/mt6893_clock_identity.cpp"
 
 #include <stdio.h>
 #include <string.h>

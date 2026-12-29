@@ -1,7 +1,7 @@
 #include <assert.h>
 #include <math.h>
 #include <stdio.h>
-#include "../../malum-metal/compositor/supercircle.h"
+#include "../../drivers/v3d71/metal/compositor/supercircle.h"
 
 int main(void) {
     static const float kArgs[][4] = {{0, 0}, {1, 1}, {0.4f, 0.7f}};

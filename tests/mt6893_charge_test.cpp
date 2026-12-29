@@ -9,7 +9,7 @@
 #include <string>
 
 #define MALUM_HOST_TEST 1
-#include "../malum-kext/mt6893_charge.cpp"
+#include "../drivers/experimental/mt6893/mt6893_charge.cpp"
 
 static int g_failures = 0;
 #define CHECK(cond)                                                                                          \

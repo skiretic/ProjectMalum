@@ -15,9 +15,12 @@ import unittest
 from array import array
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import source_tree  # noqa: E402
+
 ROOT = Path(__file__).resolve().parent.parent
-KEXT = ROOT / "malum-kext"
-sys.path[:0] = [str(KEXT), str(ROOT / "malum-boot" / "mt6893")]
+KEXT = source_tree.KEXT
+sys.path[:0] = [str(ROOT / "boards/experimental/retroid-pocket-4-pro/boot")]
 
 import build_mt6893_kext as mt  # noqa: E402
 import find_clock_code as code  # noqa: E402
@@ -34,13 +37,14 @@ class TestMt6893Kext(unittest.TestCase):
             root = ROOT
             if platform.machine() not in ("arm64", "aarch64"):  # malum_platform.hpp holds bare Arm barriers
                 root = Path(td) / "src"
-                shutil.copytree(KEXT, root / "malum-kext")
-                shutil.copytree(ROOT / "tests", root / "tests")
-                header = root / "malum-kext" / "malum_platform.hpp"
+                for folder in ("core", "drivers", "boards", "tests"):
+                    shutil.copytree(ROOT / folder, root / folder)
+                header = root / "drivers/bcm2712/malum_platform.hpp"
                 header.write_text(re.sub(r"__asm__ volatile\([^;]*\);", "__sync_synchronize();", header.read_text()))
             for mode, flags in MODES.items():
                 exe = Path(td) / mode
-                subprocess.run(["clang++", "-std=c++20", "-Wall", "-Wextra", "-Werror", *flags, f"-I{root / 'malum-kext'}",
+                subprocess.run(["clang++", "-std=c++20", "-Wall", "-Wextra", "-Werror", *flags,
+                                *[f"-I{root / f.relative_to(ROOT)}" for f in KEXT.folders],
                                 *[f"-I{i}" for i in include], str(root / "tests" / name), "-o", str(exe)], check=True)
                 subprocess.run([str(exe), *args], check=True)
 
@@ -311,7 +315,7 @@ class TestMt6893Kext(unittest.TestCase):
         with tempfile.TemporaryDirectory() as td:
             exe = Path(td) / "loader"
             subprocess.run(["clang", "-std=c11", "-Wall", "-Wextra", "-Werror", *MODES["debug"],
-                            f"-I{ROOT / 'malum-boot' / 'mt6893'}", str(ROOT / "tests" / "mt6893_loader_test.c"),
+                            f"-I{ROOT / 'boards/experimental/retroid-pocket-4-pro/boot'}", str(ROOT / "tests" / "mt6893_loader_test.c"),
                             "-o", str(exe)], check=True)
             subprocess.run([str(exe)], check=True)
     def test_gpu_power(self) -> None:
@@ -377,7 +381,7 @@ class TestMt6893Kext(unittest.TestCase):
                 mt.check_instructions(nop + struct.pack("<I", insn))
 
     def test_regions_match_the_boot_scripts(self) -> None:
-        boot = ROOT / "malum-boot" / "mt6893"
+        boot = ROOT / "boards/experimental/retroid-pocket-4-pro/boot"
         el1, pack = (boot / "el1_only.py").read_text(), (boot / "pack.py").read_text()
         ring = int(re.search(r"^TRACE_RING_VA = (\w+)", el1, re.M)[1], 16)
         self.assertEqual(ring, int(re.search(r"^TRACE_VA = (\w+)", pack, re.M)[1], 16))

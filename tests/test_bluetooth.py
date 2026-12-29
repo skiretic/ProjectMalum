@@ -9,6 +9,7 @@ from pathlib import Path
 
 import source_tree
 
+
 TESTS = Path(__file__).resolve().parent
 KEXT = source_tree.KEXT
 
@@ -70,7 +71,7 @@ class TestBluetoothHost(unittest.TestCase):
                                                              "-fno-sanitize-recover=all"])):
             with self.subTest(name):
                 exe = self.dir / f"bt_port_{name}"
-                subprocess.run([cxx, "-std=c++20", "-Wall", "-Wextra", "-Werror", *flags, "-I", KEXT, "-I", self.dir,
+                subprocess.run([cxx, "-std=c++20", "-Wall", "-Wextra", "-Werror", *flags, *KEXT.includes, "-I", self.dir,
                                 TESTS / "bt_port_driver.cpp", KEXT / "bt_sim_controller.cpp", KEXT / "bt_sim_devices.cpp",
                                 KEXT / "wifi_native_wpa2.cpp", KEXT / "wifi_native_sae.cpp", "-o", exe], check=True)
                 subprocess.run([exe], check=True)

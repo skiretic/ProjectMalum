@@ -1,4 +1,4 @@
-// Host test of malum-kext/mt6893_display_proto.hpp: geometry, damage, the swap record, and page flips and the cursor
+// Host test of drivers/experimental/mt6893/mt6893_display_proto.hpp: geometry, damage, the swap record, and page flips and the cursor
 // layer against a model of the MT6893's overlays that scans a frame out of memory, as the panel would show it.
 #include <algorithm>
 #include <cmath>
@@ -9,7 +9,7 @@
 #include <random>
 #include <vector>
 
-#include "../malum-boot/mt6893/rotate.h"
+#include "../boards/experimental/retroid-pocket-4-pro/kext/rotate.h"
 #include "mt6893_display_proto.hpp"
 
 using namespace malum::mt6893_display;

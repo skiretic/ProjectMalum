@@ -1,4 +1,4 @@
-/* Host test of malum-boot/mt6893/usb_halt.h against a small model of the USB block. */
+/* Host test of boards/experimental/retroid-pocket-4-pro/boot/usb_halt.h against a small model of the USB block. */
 #include <stdint.h>
 #include <stdio.h>
 #include <string.h>

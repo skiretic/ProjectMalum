@@ -24,7 +24,7 @@ static uint32_t *reg(uint64_t pa) {
 static void put(char c) { const size_t n = strlen(g_log); if (n + 1 < sizeof g_log) { g_log[n] = c; g_log[n + 1] = 0; } }
 static void puts_(const char *s) { while (*s) put(*s++); }
 static void hex(uint64_t v) { char b[24]; snprintf(b, sizeof b, "%#llx", (unsigned long long)v); puts_(b); }
-#include "../malum-boot/mt6893/ufs_stop.h"
+#include "../boards/experimental/retroid-pocket-4-pro/boot/ufs_stop.h"
 
 #define CHECK(c) do { if (!(c)) { printf("FAIL line %d: %s\n%s", __LINE__, #c, g_log); ++g_failures; } } while (0)
 

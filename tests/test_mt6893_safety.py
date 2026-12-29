@@ -12,9 +12,11 @@ import unittest
 import zlib
 from pathlib import Path
 
+import source_tree
+
 ROOT = Path(__file__).resolve().parent.parent
-KEXT, BOOT = ROOT / "malum-kext", ROOT / "malum-boot" / "mt6893"
-sys.path[:0] = [str(BOOT), str(KEXT), str(ROOT / "tests")]
+KEXT, BOOT = source_tree.KEXT, ROOT / "boards/experimental/retroid-pocket-4-pro/boot"
+sys.path[:0] = [str(BOOT), str(ROOT / "tests")]
 
 import pack  # noqa: E402
 import thermal_handover as handover  # noqa: E402
@@ -157,7 +159,7 @@ class TestHandover(unittest.TestCase):
         with tempfile.TemporaryDirectory() as td:
             source, exe = Path(td) / "r.cpp", Path(td) / "r"
             source.write_text(READ_RECORD)
-            subprocess.run(["clang++", "-std=c++20", f"-I{KEXT}", str(source), "-o", str(exe)], check=True)
+            subprocess.run(["clang++", "-std=c++20", *KEXT.includes, str(source), "-o", str(exe)], check=True)
 
             def read(data: bytes) -> str:
                 return subprocess.run([str(exe), data.hex()], check=True, capture_output=True, text=True).stdout

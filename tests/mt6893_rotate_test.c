@@ -1,4 +1,4 @@
-/* Host test of malum-boot/mt6893/rotate.c against a pixel by pixel copy. With an argument, times a full screen. */
+/* Host test of boards/experimental/retroid-pocket-4-pro/kext/rotate.c against a pixel by pixel copy. With an argument, times a full screen. */
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>

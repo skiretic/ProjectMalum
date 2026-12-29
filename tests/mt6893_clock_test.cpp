@@ -42,7 +42,7 @@ struct FakeMmio {
 } // namespace malum
 #define MALUM_HOST_TEST 1
 #define MmioRegion FakeMmio
-#include "../malum-kext/mt6893_clock.cpp"
+#include "../drivers/experimental/mt6893/mt6893_clock.cpp"
 void malum::mt6893_backlight::panicked() noexcept {}
 #include "mt6893_load.hpp"
 

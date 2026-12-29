@@ -1,4 +1,4 @@
-"""Host tests of what puts the first stage in front of Linux (malum-boot/mt6893/start/pack_stage1.py)."""
+"""Host tests of what puts the first stage in front of Linux (boards/experimental/retroid-pocket-4-pro/boot/start/pack_stage1.py)."""
 import gzip
 import random
 import struct
@@ -7,7 +7,7 @@ import unittest
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT / "malum-boot" / "mt6893" / "start"))
+sys.path.insert(0, str(ROOT / "boards/experimental/retroid-pocket-4-pro/boot/start"))
 import pack_stage1 as ps  # noqa: E402
 import read_note  # noqa: E402
 

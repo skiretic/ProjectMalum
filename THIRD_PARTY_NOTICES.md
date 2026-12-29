@@ -28,10 +28,10 @@ by [mip_air_gen.m](tests/graphics/mfcs/mip_air_gen.m).
 
 ### Mali-G77 back end
 
-`malum-metal/g77/` compiles shaders with the Valhall compiler of
+`drivers/experimental/mali-g77/metal/` compiles shaders with the Valhall compiler of
 [Valkyrie](https://github.com/skiretic/valkyrie), a Mesa fork under the
 [Mesa licenses](licenses/mesa.txt), pinned as the submodule `third_party/valkyrie`.
-The descriptor encoder `malum-metal/g77/g77_desc.h` was written from Mesa's
+The descriptor encoder `drivers/experimental/mali-g77/metal/g77_desc.h` was written from Mesa's
 description of the v9 descriptors, and its test compares both.
 
 ### Generated AIR headers in `drivers/v3d71/air2v3d/runtime/`
@@ -223,7 +223,7 @@ so anyone who shares one must follow those terms.
    - License: MIT License (Copyright Broadcom / Intel / Mesa contributors).
    - Generated V3D 7.1 CLE packet packing headers (`v3d_packet_v71_pack.h`, `v3d_packet_helpers.h`) and offline QPU shader generation (`drivers/v3d71/metal/shaders/compile.cpp`, `malum-air2v3d`) use Mesa's MIT-licensed Broadcom V3D 7.1 compiler and CLE definitions.
 
-## MediaTek Wi-Fi interface (`malum-kext/mt6893_wifi_*.hpp`)
+## MediaTek Wi-Fi interface (`drivers/experimental/mt6635/mt6893_wifi_*.hpp`)
 
 The MT6893's Wi-Fi driver is our own code. Structure layouts, command numbers, ring numbers and the order of the DMA start
 come from two MediaTek sources, whose notices ship with this repository:

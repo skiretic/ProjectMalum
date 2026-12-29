@@ -1,11 +1,11 @@
-// malum-boot/mt6893/ram.c against a model of the kernel around it, and the arithmetic of mt6893_ram.hpp.
+// boards/experimental/retroid-pocket-4-pro/boot/ram.c against a model of the kernel around it, and the arithmetic of mt6893_ram.hpp.
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <set>
 #include <vector>
 
-#include "../malum-kext/mt6893_ram.hpp"
+#include "../drivers/experimental/mt6893/mt6893_ram.hpp"
 #include "ram.h"
 
 #define CHECK(x) \

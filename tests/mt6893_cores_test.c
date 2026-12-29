@@ -1,4 +1,4 @@
-/* Host test of malum-boot/mt6893/cores.h's choice of a clock, on a model of the SRAM that Linux leaves behind. */
+/* Host test of boards/experimental/retroid-pocket-4-pro/boot/cores.h's choice of a clock, on a model of the SRAM that Linux leaves behind. */
 #include <stdio.h>
 #include <string.h>
 

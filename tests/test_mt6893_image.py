@@ -11,13 +11,14 @@ from pathlib import Path
 from unittest import mock
 
 ROOT = Path(__file__).resolve().parent.parent
-sys.path.insert(0, str(ROOT / "malum-xlate"))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import source_tree  # noqa: E402
 
 import build_mt6893_image as image  # noqa: E402
 import fill_mt6893_image as fill  # noqa: E402
 import gpt  # noqa: E402
 
-WINDOW = ROOT / "malum-kext" / "mt6893_write_window.hpp"
+WINDOW = ROOT / "drivers/experimental/mt6893/mt6893_write_window.hpp"
 # The card's partition of the plan: sectors 68165632 to 249735167.
 CHECK = """
 #include <cstdio>
@@ -106,7 +107,7 @@ class TestDevices(unittest.TestCase):
         """The writing part has a child of its own, as ditto is. Neither may live on, or the volumes stay busy."""
         script = f"""
 import os, signal, sys, threading
-sys.path.insert(0, {str(ROOT / "malum-xlate")!r})
+sys.path[:0] = {[str(f) for f in source_tree.XLATE.folders]!r}
 import fill_mt6893_image as fill
 for n in fill.STOP_SIGNALS:
     signal.signal(n, fill.stop_once)
@@ -133,7 +134,7 @@ finally:
 
     def test_fill_does_nothing_outside_the_sandbox(self) -> None:
         with tempfile.TemporaryDirectory() as td:
-            r = subprocess.run([sys.executable, str(ROOT / "malum-xlate/fill_mt6893_image.py"), "--inside", "--rehearse",
+            r = subprocess.run([sys.executable, str(ROOT / "boards/experimental/retroid-pocket-4-pro/boot/fill_mt6893_image.py"), "--inside", "--rehearse",
                                 "--mount-dir", td], capture_output=True, text=True)
             self.assertIn("not in the sandbox", r.stderr)
             self.assertEqual(list(Path(td).iterdir()), [])

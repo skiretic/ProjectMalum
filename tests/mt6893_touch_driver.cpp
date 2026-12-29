@@ -41,9 +41,9 @@ struct FakeMmio {
 };
 } // namespace malum
 #define MmioRegion FakeMmio
-#include "../malum-kext/mt6893_touch.cpp"
+#include "../boards/experimental/retroid-pocket-4-pro/kext/mt6893_touch.cpp"
 
-#include "../malum-kext/mt6893_buttons.cpp"
+#include "../boards/experimental/retroid-pocket-4-pro/kext/mt6893_buttons.cpp"
 
 using namespace malum;
 using Bytes = std::vector<uint8_t>;

@@ -12,7 +12,7 @@ static void (*g_in_clip)();      /* runs while a clip is under way */
 static void (*g_during_start)(); /* runs when the slider is set */
 #undef cpu_cache_clean_inv
 #define cpu_cache_clean_inv(va, len) ((void)(va), (void)(len), g_in_clip ? g_in_clip() : (void)0)
-#include "../malum-kext/mt6893_audio.cpp"
+#include "../drivers/experimental/mt6893/mt6893_audio.cpp"
 
 namespace sim {
 constexpr size_t kBytes = 512;

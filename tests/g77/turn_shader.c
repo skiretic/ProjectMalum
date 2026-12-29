@@ -1,10 +1,10 @@
-/* turn_shader: writes malum-kext/mt6893_turn_shader.h, the machine code of the kernel that turns WindowServer's landscape picture onto the
- * upright panel (malum-kext/mt6893_turn.hpp). The kext has no shader compiler, so the code is kept in the repository; build.sh turn makes
+/* turn_shader: writes drivers/experimental/mt6893/mt6893_turn_shader.h, the machine code of the kernel that turns WindowServer's landscape picture onto the
+ * upright panel (drivers/experimental/mt6893/mt6893_turn.hpp). The kext has no shader compiler, so the code is kept in the repository; build.sh turn makes
  * it again and compares.
  *   turn_shader FILE
  * 16 threads do 4x4 pixels, and a task is a band of 16 rows of the picture: it reads and writes few cache lines at a time, and the cores
  * share the bands. Pixels past the edge repeat the last one.
- * A third program, "burn", is no part of the display: it is the load for the clock's test (malum-kext/mt6893_gpu_clock.cpp). One wrong bit
+ * A third program, "burn", is no part of the display: it is the load for the clock's test (drivers/experimental/mt6893/mt6893_gpu_clock.cpp). One wrong bit
  * in any of its rounds changes the thread's result, and the results are known: burn_thread() is the same on the CPU. */
 #include <math.h>
 #include "air2mali.h"
@@ -126,7 +126,7 @@ static void words(FILE *f, const char *name, const void *data, size_t bytes) {
 int main(int argc, char **argv) {
     FILE *f = argc == 2 ? fopen(argv[1], "w") : NULL;
     if (!f) return 2;
-    fprintf(f, "// Written by tests/g77/turn_shader.c (malum-metal/g77/build.sh turn). Do not edit.\n#pragma once\n#include <stdint.h>\n\n"
+    fprintf(f, "// Written by tests/g77/turn_shader.c (drivers/experimental/mali-g77/metal/build.sh turn). Do not edit.\n#pragma once\n#include <stdint.h>\n\n"
                "namespace malum::mt6893_turn {\n\n"
                "struct Program {\n    const uint32_t *code;\n    uint32_t code_bytes;\n"
                "    const uint32_t *nir; /* the same for the software GPU of the tests, which runs no machine code */\n    uint32_t nir_bytes;\n"

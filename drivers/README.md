@@ -195,10 +195,10 @@ python3 core/kext/build_malum_kext.py \
 ## MT6893
 
 macOS starts from a running Linux with kexec. Build on the output of `inject_el1_shim.py`, then run
-`malum-boot/mt6893/el1_only.py` on the result:
+`boards/experimental/retroid-pocket-4-pro/boot/el1_only.py` on the result:
 
 ```sh
-python3 malum-kext/build_mt6893_kext.py --kc-ref build/work/vma2_arm64.img \
+python3 boards/experimental/retroid-pocket-4-pro/kext/build_mt6893_kext.py --kc-ref build/work/vma2_arm64.img \
     --kc-in build/work/vma2_mt.img --kc-out build/work/vma2_mt_kext.img
 python3 -m unittest tests.test_mt6893_kext tests.test_mt6893_safety tests.test_mt6893_ufs   # encodings, and the drivers against models
 ```
@@ -282,9 +282,9 @@ macOS sees one landscape mode, 1334x750 at 60 Hz. Linux has set up panel, clocks
 |---|---|
 | `mt6893_display_proto.hpp` | Geometry, damage, swap record, page flips and pointer layer. No kernel calls: `tests/mt6893_display_test.cpp` runs it against a register model. |
 | `mt6893_display.cpp` | Has the Mali turn each picture into the hidden one of two panel buffers and flips after RDMA0's frame-end interrupt. Without a GPU it compares with the last picture and turns what differs itself. The pointer is a layer of its own, so moving it draws nothing. |
-| `mt6893_turn.hpp`, `mt6893_turn_shader.h` | The Mali's job for that: a compute shader of a few dozen instructions, sent by `turn()` in `mt6893_gpu_client.cpp`. `tests/g77/turn_shader.c` makes the machine code, `malum-metal/g77/build.sh turn` compares it with its source and runs the job on the software GPU. |
+| `mt6893_turn.hpp`, `mt6893_turn_shader.h` | The Mali's job for that: a compute shader of a few dozen instructions, sent by `turn()` in `mt6893_gpu_client.cpp`. `tests/g77/turn_shader.c` makes the machine code, `drivers/experimental/mali-g77/metal/build.sh turn` compares it with its source and runs the job on the software GPU. |
 | `mt6893_iomfb.cpp` | The IOMobileFramebuffer service and its user client. Apple's class sizes and field places come from the kernel at build time (`kernel_layout.py`). |
-| `mt6893_accel.cpp` | The accelerator service that makes WindowServer load `MalumCpuMetal.bundle` (`malum-metal/build_cpu_metal.py`), which draws on the CPU. |
+| `mt6893_accel.cpp` | The accelerator service that makes WindowServer load `MalumCpuMetal.bundle` (`drivers/experimental/mali-g77/metal/build_cpu_metal.py`), which draws on the CPU. |
 | `mt6893_clock_identity.cpp` | Without an Ethernet interface macOS has no clock identity, and WindowServer waits for one at its start. 15 seconds after the kext has started, this makes one up if there is still none. |
 | `mt6893_display_check.cpp` | `malum_display_test`. |
 
@@ -317,7 +317,7 @@ restart. A driver with DMA of its own adds its stop function to `stop_devices()`
 the device again.
 
 A start without Linux, from the first bootloader, has no record from Linux, and nobody has set up the sensors. `loader.c` then passes the
-fuse values from the bootloader's device tree (`malum-boot/mt6893/fuses.h`), and the kext sets the sensors up itself (`mt6893_lvts.hpp`) and
+fuse values from the bootloader's device tree (`boards/experimental/retroid-pocket-4-pro/boot/fuses.h`), and the kext sets the sensors up itself (`mt6893_lvts.hpp`) and
 compares each with the board's sensor. The fan starts at full speed and slows down once the sensors are trusted. If the
 values are missing or damaged, it stays at full speed and only the board's sensor watches. The I2C buses get their timing from
 `set_up_buses()`. None of this has run on the device yet, only against a model.
@@ -503,7 +503,7 @@ device image only with its own `--ufs-link-start`.
 At a halt or restart the driver takes no new requests, waits up to 4 seconds for the open ones, has the device store its write cache (only if
 macOS may write) and stops the lists.
 
-`pack.py --target qemu-ufs` is for QEMU's `-device ufs`. `malum-boot/mt6893/ufs_test_disk.py` makes a disk for it, with `--userdata` one with the size and
+`pack.py --target qemu-ufs` is for QEMU's `-device ufs`. `boards/experimental/retroid-pocket-4-pro/boot/ufs_test_disk.py` makes a disk for it, with `--userdata` one with the size and
 table of the device's unit, and checks that nothing outside macOS's partition changed, `ufs_power_cut.py` makes from a log of QEMU's writes the disk that a power cut would leave.
 
 | Boot-arg | Default | What it does |
@@ -559,7 +559,7 @@ table of the device's unit, and checks that nothing outside macOS's partition ch
 | `malum_display_test` | `0` | MT6893: for so many seconds, show a picture, a moving box and a moving pointer without WindowServer, then print the cost and return to the text console. |
 | `malum_pad` | `0` | `1` turns on the built-in gamepad. |
 | `malum_touch` | `0` | `1` turns on the touchscreen, as a mouse with absolute positions for one finger and a trackpad for more; `2` the mouse alone; `3` as a digitizer, with which taps do not click yet. |
-| `malum_gpu` | `0` | `1` prints the state of the Mali-G77's power and clocks, `2` to `6` bring it up step by step and test it (the steps are at the top of `mt6893_gpu.cpp`). `7` lets WindowServer draw with it, through `mt6893_gpu_client.cpp`; if a step fails, the CPU draws. Needs the device tree node of `pack.py --gpu`, which sets the argument too, and for `7` also `malum_display=1` and `MalumG77Metal.bundle` (`malum-metal/build_g77_metal.py`). Without `malum_display`, `7` is for root's test programs only (`malum-metal/g77/build.sh device`). |
+| `malum_gpu` | `0` | `1` prints the state of the Mali-G77's power and clocks, `2` to `6` bring it up step by step and test it (the steps are at the top of `mt6893_gpu.cpp`). `7` lets WindowServer draw with it, through `mt6893_gpu_client.cpp`; if a step fails, the CPU draws. Needs the device tree node of `pack.py --gpu`, which sets the argument too, and for `7` also `malum_display=1` and `MalumG77Metal.bundle` (`drivers/experimental/mali-g77/metal/build_g77_metal.py`). Without `malum_display`, `7` is for root's test programs only (`drivers/experimental/mali-g77/metal/build.sh device`). |
 | `malum_gpu_clock` | `0` | With `malum_gpu=7`. `0`: the Mali stays at 350 MHz. `1`: its clock follows the load, 350 to 836 MHz, and goes down from 85 C on; one log line per minute. `4` and `5`: no change of the clock, but a few single jobs, from one that works to the load of the tests, with what the GPU says about each (`4`), or when CPU and GPU see each other's writes (`5`). `2` and `3` are tests for images without a display, whose programs take turns with them (`mt6893_gpu_clock.cpp`): `2` goes through every step, up and down, `3` changes the clock while jobs run, then loads the GPU at 836 MHz for `malum_gpu_clock_s` seconds (`180`). They end at the first wrong result, failed job, failed change or wrong clock, at 78 C, or when a temperature is missing or 5 s old: no more load, 350 MHz, and the watchdog restarts the device. With `malum_safety=2` everything that would switch the power off restarts it too. `2` and `3` have passed on the device. `2` to `5` are only in a kext without radio drivers, as there is no room for both. Before a halt or restart the clock goes back to 350 MHz. A power chip that does not answer in time is asked once more after a second; then the clock stays at 350 MHz until the next start. `1` has not run on the device yet. |
 | `malum_gpu_order` | `0` | With `malum_gpu=7`, to find out why parts of a picture are missing; the bits add up. `1`: the vertex slot holds one job instead of two. `2`: a vertex job waits for the pixel jobs that were sent before it. `4`: the slot's registers decide, not the job state alone, whether the second of two jobs has ended. `8`: with `malum_gpu_clock=1`, the clock changes only while no job is in the hardware. `16`: one job at a time in the whole GPU, and before each one all of its address space is flushed from the MMU and the GPU's caches; slow, and the log says how often. `32`: one job at a time without that flush. Whatever it is, the log has a line `job ends`, and up to eight lines `EARLY END` with the clock of that moment. |
 | `malum_gpu_failures` | `0` | With `malum_gpu=7`: after so many failed jobs the GPU stays off until the next start and the CPU draws. `0`: the plug-in alone decides, and tries the GPU again after a pause. |
@@ -586,6 +586,6 @@ table of the device's unit, and checks that nothing outside macOS's partition ch
 | `malum_ufs_bench` | — | MiB to read from the start of the unit at several sizes and queue depths, to compare speeds. Writes nothing. |
 | `malum_ufs_cold` | `0` | `1` lets any but the read-only build start the link itself. The read-only build says that it does not, and stays off. |
 | `malum_ufs_gear` | `4` | The highest gear for that, `0` stays in the slow mode. |
-| `malum_ufs_log` | `0` | `1`: each line of the UFS driver is printed again with a number and a CRC-32, at once and three times later. A reset turns over bits in the memory that holds the console; `malum-boot/mt6893/ufs_lines.py LOG` finds the good copies and says if one is missing. |
+| `malum_ufs_log` | `0` | `1`: each line of the UFS driver is printed again with a number and a CRC-32, at once and three times later. A reset turns over bits in the memory that holds the console; `boards/experimental/retroid-pocket-4-pro/boot/ufs_lines.py LOG` finds the good copies and says if one is missing. |
 | `malum_ufs_irq` | `1` | `0` polls. An interrupt that goes missing three times in a row has the same effect. |
 | `rd` | — | With `rd=md...` the card is registered only after the root is found, as is any card without an APFS partition. |

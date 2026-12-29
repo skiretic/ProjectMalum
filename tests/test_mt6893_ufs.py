@@ -11,9 +11,9 @@ import unittest
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from test_mt6893_kext import KEXT, TestMt6893Kext, mt, pack  # noqa: E402
+from test_mt6893_kext import KEXT, ROOT, TestMt6893Kext, mt, pack  # noqa: E402
 
-sys.path.insert(0, str(KEXT.parent / "malum-boot" / "mt6893"))
+sys.path.insert(0, str(ROOT / "boards/experimental/retroid-pocket-4-pro/boot"))
 import ufs_lines  # noqa: E402
 
 
@@ -29,8 +29,8 @@ class TestUfs(unittest.TestCase):
     def test_lines_from_a_damaged_log(self) -> None:
         with tempfile.TemporaryDirectory() as td:
             exe = Path(td) / "journal"
-            subprocess.run(["clang++", "-std=c++20", "-Wall", "-Wextra", "-Werror", f"-I{KEXT}", "-o", str(exe),
-                            str(KEXT.parent / "tests" / "ufs_journal_test.cpp")], check=True)
+            subprocess.run(["clang++", "-std=c++20", "-Wall", "-Wextra", "-Werror", *KEXT.includes, "-o", str(exe),
+                            str(ROOT / "tests" / "ufs_journal_test.cpp")], check=True)
             log = subprocess.run([str(exe)], check=True, capture_output=True).stdout
         want = {0: "link: gear 1/1", 1: "  the clock: 0x3 0", 2: "", 3: "x" * 156}
         self.assertEqual({n: v[0] for n, v in ufs_lines.lines(log).items()}, want)
@@ -63,7 +63,7 @@ class TestUfs(unittest.TestCase):
             subprocess.run([sys.executable, str(KEXT / "gen_vma2_kpi.py"), "--out-dir", td, "--synthetic"], check=True)
             self.run_cpp("mt6893_ufs_driver.cpp", Path(td))
             for build, mark in (("read_only", "TEST_READ_ONLY"), ("link_start", "TEST_LINK_START"), ("userdata", "TEST_USERDATA")):
-                wrapper = KEXT.parent / "tests" / f"mt6893_ufs_driver_{build}.cpp"
+                wrapper = ROOT / "tests" / f"mt6893_ufs_driver_{build}.cpp"
                 self.assertIn(mark, wrapper.read_text())
                 self.run_cpp(wrapper.name, Path(td))
 

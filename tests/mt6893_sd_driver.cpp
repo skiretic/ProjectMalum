@@ -51,9 +51,9 @@ void test_cache_clean(void *va, size_t len) noexcept;
 }
 #define MmioRegion FakeMmio
 #define cpu_cache_clean_inv test_cache_clean
-#include "../malum-kext/mt6893_i2c.cpp"
-#include "../malum-kext/mt6893_sd_power.cpp"
-#include "../malum-kext/mt6893_msdc.cpp"
+#include "../drivers/experimental/mt6893/mt6893_i2c.cpp"
+#include "../drivers/experimental/mt6893/mt6893_sd_power.cpp"
+#include "../drivers/experimental/mt6893/mt6893_msdc.cpp"
 
 using namespace malum;
 namespace msdc = malum::mt6893_msdc;
@@ -764,9 +764,9 @@ void malum::test_cache_clean(void *va, size_t len) noexcept {
     model::cache_clean(va, len);
 }
 
-/* The first stage's use of the driver (malum-boot/mt6893/start): with the bootloader's leftovers instead of Linux's. */
-#include "../malum-boot/mt6893/start/bare.h"
-#include "../malum-boot/mt6893/start/store.h"
+/* The first stage's use of the driver (boards/experimental/retroid-pocket-4-pro/boot/start): with the bootloader's leftovers instead of Linux's. */
+#include "../boards/experimental/retroid-pocket-4-pro/boot/start/bare.h"
+#include "../boards/experimental/retroid-pocket-4-pro/boot/start/store.h"
 #define g_descriptors (*reinterpret_cast<msdc::DescriptorSet *>(&model::g_ram[0x8000]))
 namespace {
 uint64_t dma_address(const void *at) noexcept {
@@ -774,7 +774,7 @@ uint64_t dma_address(const void *at) noexcept {
 }
 } // namespace
 static uint8_t *const g_bounce = &model::g_ram[0x10000];
-#include "../malum-boot/mt6893/start/card.inc"
+#include "../boards/experimental/retroid-pocket-4-pro/boot/start/card.inc"
 
 /* Kernel functions */
 extern "C" {

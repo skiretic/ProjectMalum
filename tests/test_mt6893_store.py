@@ -17,7 +17,7 @@ from pathlib import Path
 from unittest import mock
 
 ROOT = Path(__file__).resolve().parent.parent
-START = ROOT / "malum-boot/mt6893/start"
+START = ROOT / "boards/experimental/retroid-pocket-4-pro/boot/start"
 sys.path.insert(0, str(START))
 
 import image_store  # noqa: E402
@@ -197,7 +197,7 @@ class TestStore(unittest.TestCase):
             self.tool("show", "/dev/null")
 
     def test_fields_match_ramlog(self) -> None:
-        text = (ROOT / "malum-boot/mt6893/ramlog.h").read_text()
+        text = (ROOT / "boards/experimental/retroid-pocket-4-pro/boot/ramlog.h").read_text()
         self.assertIn("#define RL_END 0x178 ", text)
 
 

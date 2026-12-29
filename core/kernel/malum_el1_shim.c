@@ -702,7 +702,7 @@ __attribute__((section(".text.gicv2"))) int malum_gicv2_pe_fiq_init(void) {
         if (is_gicv3_ns()) {
             /* Non-Secure GICv3 (GICD_CTLR.DS == 0): PPI 27 stays Group 1 NS because GICR_IGROUPR0
              * is RAZ/WI in NS. The group 0 ICC registers are not: with SCR_EL3.FIQ set, stock's writes to
-             * ICC_BPR0_EL1 and ICC_IGRPEN0_EL1 trap to EL3 (malum-boot/mt6893/el1_only.py skips them). Enable Group 1 NS delivery with EOImode = 0
+             * ICC_BPR0_EL1 and ICC_IGRPEN0_EL1 trap to EL3 (boards/experimental/retroid-pocket-4-pro/boot/el1_only.py skips them). Enable Group 1 NS delivery with EOImode = 0
              * before stock pe_fiq_init wakes GICR_WAKER and sets GICR_ISENABLER0 bit 27. */
             uint64_t sre = 0, ctlr = 0;
             __asm__ volatile("mrs %0, S3_0_C12_C12_5" : "=r"(sre));

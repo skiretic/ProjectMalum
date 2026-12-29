@@ -2,7 +2,7 @@
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
-#include "../../malum-metal/compositor/triangle_edge.h"
+#include "../../drivers/v3d71/metal/compositor/triangle_edge.h"
 
 /* How the renderer did it before: from the first vertex, whichever that is. */
 static float from_first(float ax, float ay, float bx, float by, float y) {

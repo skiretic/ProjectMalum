@@ -73,7 +73,7 @@ class Pad:
         time.sleep(0.3)
 
     def brightness(self, up: bool = False, down: bool = False) -> None:
-        """The keys that malum-kext/mt6893_backlight.cpp has only in QEMU."""
+        """The keys that boards/experimental/retroid-pocket-4-pro/kext/mt6893_backlight.cpp has only in QEMU."""
         self.send(0x11, struct.pack("<H", 0xFFFF & ~(up << 8 | down << 9)))
         time.sleep(0.3)
 
