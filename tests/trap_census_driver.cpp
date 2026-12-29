@@ -22,7 +22,6 @@
 #include <thread>
 #include <vector>
 
-#include "flagm_veneers.hpp"
 #include "jit_code.hpp"
 #include "trap_census.hpp"
 #include "vma2_kpi.hpp"
@@ -31,7 +30,6 @@ using namespace malum::trap_census;
 
 namespace {
 
-bool g_veneers_start = true;
 
 bool g_has_arg = false;
 uint32_t g_arg = 0;
@@ -682,10 +680,10 @@ void test_pac_rewrite_policy() {
 
 void test_flagm_policy() {
     /* Absent: the default, all. */
-    static_assert(kFlagmPatchDefault == 15u && kFlagmPatchFrint == 4u && kFlagmPatchVeneers == 8u);
+    static_assert(kFlagmPatchDefault == 7u && kFlagmPatchFrint == 4u);
     assert(flagm_policy(false, 0u) == (kFlagFlagmFast | kFlagFlagmNop));
     assert(flagm_policy(false, 1u) == (kFlagFlagmFast | kFlagFlagmNop));
-    assert(flagm_patch_arg(false, 0u) == 15u && flagm_patch_arg(true, 0u) == 0u);
+    assert(flagm_patch_arg(false, 0u) == 7u && flagm_patch_arg(true, 0u) == 0u);
     assert(flagm_policy(true, 0u) == 0u);
     assert(flagm_policy(true, 1u) == kFlagFlagmFast);
     assert(flagm_policy(true, 2u) == kFlagFlagmNop);
@@ -702,7 +700,7 @@ void test_flagm_policy() {
     assert(configure_shim() == 0u && malum_trap_census_abi.flagm_kept == nullptr && g_malloc_calls == 0);
     assert(malum_trap_census_abi.frint == nullptr);
     assert(g_logs.size() == 2 &&
-           g_logs[0] == "[malum:trap] flagm: fast=%u nop=%u frint=%u veneers=%u (malum_flagm_patch=%u%s)\n");
+           g_logs[0] == "[malum:trap] flagm: fast=%u nop=%u frint=%u (malum_flagm_patch=%u%s)\n");
 
     /* =1: the vector fast path only; nothing to allocate. */
     reset_stubs();
@@ -711,9 +709,9 @@ void test_flagm_policy() {
     assert(configure_shim() == kFlagFlagmFast && g_malloc_calls == 0);
     assert(malum_trap_census_abi.frint == nullptr);
     assert(g_logs.size() == 2 &&
-           g_logs[0] == "[malum:trap] flagm: fast=%u nop=%u frint=%u veneers=%u (malum_flagm_patch=%u%s)\n");
+           g_logs[0] == "[malum:trap] flagm: fast=%u nop=%u frint=%u (malum_flagm_patch=%u%s)\n");
 
-    /* Absent (the default, 15) with fips_mode=4: every flag, and a zeroed kept table published before the
+    /* Absent (the default, 7) with fips_mode=4: every flag, and a zeroed kept table published before the
      * flags. */
     reset_stubs();
     g_has_fips = true;
@@ -755,26 +753,6 @@ void test_flagm_policy() {
     g_malloc_fail_at = 1;
     assert(configure_shim() == kFlagFlagmFast && malum_trap_census_abi.flagm_kept == nullptr);
 
-    /* Veneers with bit 8, but not without the rewriting they are a part of, nor when they cannot start. */
-    const struct {
-        bool has;
-        uint32_t arg;
-        bool starts, there;
-    } veneers[] = {{false, 0u, true, true},   {true, 10u, true, true},  {true, 15u, true, true},
-                   {true, 15u, false, false}, {true, 7u, true, false}, {true, 13u, true, false},
-                   {true, 8u, true, false}};
-    for (const auto &c : veneers) {
-        reset_stubs();
-        g_has_flagm = c.has;
-        g_flagm = c.arg;
-        g_veneers_start = c.starts;
-        (void)configure_shim();
-        assert((malum_trap_census_abi.veneer_slot == &malum::flagm_veneers::slot) == c.there);
-        assert(c.there || malum_trap_census_abi.veneer_slot == nullptr);
-        std::free(malum_trap_census_abi.flagm_kept);
-        malum_trap_census_abi.flagm_kept = nullptr;
-    }
-    g_veneers_start = true;
     assert(malum_trap_census_abi.frint == nullptr);
 
     /* =7, no memory for jit_code.cpp: FRINT32Z is emulated every time, the rest is as usual. */
@@ -820,15 +798,6 @@ void test_rosetta_cpu() {
 }
 
 } // namespace
-
-namespace malum::flagm_veneers {
-bool start() noexcept {
-    return g_veneers_start;
-}
-uint64_t slot(uint64_t) noexcept {
-    return 0u;
-}
-} // namespace malum::flagm_veneers
 
 namespace malum::status {
 bool set_object(const char *key, OSObject *) noexcept {

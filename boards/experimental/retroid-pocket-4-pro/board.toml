@@ -29,7 +29,6 @@ sources = [
     "mt6893_cpu_labels.cpp",
     "mt6893_traps.cpp",
     "trap_census.cpp",
-    "flagm_veneers.cpp",
     "jit_code.cpp",
     "mt6893_sched_big.cpp",
     "mt6893_awake.cpp",
@@ -124,7 +123,7 @@ small = [
 ]
 
 # Code in the second code region (RX2), because RX is full: the radios. Not for files whose addresses the EL1 shim or
-# apple_usb_patches.py take, those have to be in RX (jit_code.cpp, flagm_veneers.cpp, trap_census.cpp, mt6893_usb*.cpp).
+# apple_usb_patches.py take, those have to be in RX (jit_code.cpp, trap_census.cpp, mt6893_usb*.cpp).
 far_text = [
     "mt6893_connsys.cpp",
 ]

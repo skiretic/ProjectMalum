@@ -404,10 +404,6 @@ int kpi_copyin(uint64_t uaddr, void *kaddr, size_t nbytes);
 void *kpi_get_task_map(malum::task_t task);
 malum::task_t kpi_current_task(void);
 int32_t kpi_proc_selfpid(void);
-int kpi_mach_vm_allocate(void *map, uint64_t *address, uint64_t size, int flags);
-int kpi_mach_vm_deallocate(void *map, uint64_t address, uint64_t size);
-int kpi_mach_vm_protect(void *map, uint64_t address, uint64_t size, int set_maximum, int protection);
-int kpi_vm_map_wire(void *map, uint64_t start, uint64_t end, int access, int user_wire);
 /* flavor and info: mach/vm_region.h; the region at or after *address. A kern_return_t, 0 for success. */
 int kpi_mach_vm_region(void *map, uint64_t *address, uint64_t *size, int flavor, void *info, uint32_t *count,
                        void **object_name);

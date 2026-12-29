@@ -149,9 +149,11 @@ Compilers for macOS take the processor for an M1 and use `LDAPUR`, `LDAPURS` and
 `BCAX` (FEAT_SHA3) for two exclusive-ors in a row. No single instruction of the A76 does the same, so they stay emulated. `flagm_fast.S` does that
 in the exception vector, 4 to 6 times as fast as through XNU, with the same steps as the C shim: `AT S1E0R` or `S1E0W` at the user's address, then `LDAR` or
 `STLR` at the page's direct-map address. What is unaligned, unmapped, not allowed or not write-back memory still goes to the C shim. `tests/test_flagm_fast.py` compares both in
-QEMU, and `insncheck/rcpc2_faults.c` tries the faults on the machine and measures. Code of x86 programs that was translated ahead of time brings its own `CFINV` and
-`RMIF`; what `flagm_veneer.h` puts in their place is checked against the instructions in QEMU (`tests/flagm_veneer_diff.c`) and on
-the machine by `insncheck/veneers.c`.
+QEMU, and `insncheck/rcpc2_faults.c` tries the faults on the machine and measures.
+
+Code of x86 programs that was translated ahead of time brings its own `CFINV` and `RMIF`. They trap each time: nothing takes their place
+in memory that a program can write, because one instruction cannot do the same, and a branch to code that can is wrong as soon as the
+program moves, shares or changes its code. `tests/test_code_change.py` has these cases.
 
 ## Loads with pointer authentication
 
