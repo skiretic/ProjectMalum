@@ -41,6 +41,9 @@ class Service : public Events {
     // What others leave to the desktop, and how many jobs one of them can have waiting.
     static constexpr u32 DesktopBuffers = 2048, OtherTables = 1024 /* table pages */, DesktopDepth = 16,
                          OwnerDepth = 16;
+    // An owner with so many buffers or more leaves as many to the others: one that takes all it can get must not
+    // end the rest.
+    static constexpr u32 OthersBuffers = 1024;
     static constexpr u32 OwnerFailures =
         8; // an owner with so many failed jobs gets no more; the desktop's are counted only
 

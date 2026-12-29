@@ -142,7 +142,9 @@ u32 Service::place(u32 space, u64 bytes) const {
 }
 
 Result Service::insert(const Pages &pages, Space &s, bool adopted, u32 &handle, u32 &va) {
-    if (!s.desktop && foreign_buffers_ >= Buffers - DesktopBuffers) return Result::NoMemory;
+    if (!s.desktop &&
+        foreign_buffers_ >= Buffers - DesktopBuffers - (s.buffers >= OthersBuffers ? OthersBuffers : 0))
+        return Result::NoMemory;
     const u32 number = (u32)(&s - spaces_);
     u32 index = 0;
     while (index < Buffers && buffers_[index].live)

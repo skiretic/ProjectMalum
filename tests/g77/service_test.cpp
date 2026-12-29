@@ -439,6 +439,25 @@ void never_resets() {
 }
 } // namespace
 
+// One that takes every buffer it can get (Maps did, and Safari's page went gray): those that have few still get theirs.
+void takes_all_buffers() {
+    Program desktop(Mine), greedy(100), modest(101);
+    u32 handle, va, got = 0;
+    while (h.service.create(4096, greedy.owner, handle, va) == Result::Ok) got++;
+    const u32 others = Service::Buffers - Service::DesktopBuffers;
+    CHECK(got + 4 == others - Service::OthersBuffers, "%u", got);
+    for (u32 i = 0; i < Service::OthersBuffers - 100; i++) CHECK(h.service.create(4096, modest.owner, handle, va) == Result::Ok, "%u", i);
+    Program late(102);
+    u64 n;
+    CHECK(late.run(late.data_va, 5, n) == Result::Ok);
+    h.progress(true);
+    CHECK(late.value() == 5);
+    for (u32 i = 0; i < 1000; i++) CHECK(h.service.create(4096, desktop.owner, handle, va) == Result::Ok, "%u", i);
+    for (u64 o : {u64{100}, u64{101}, u64{102}, u64{Mine}}) h.service.owner_gone(o);
+    CHECK(h.service.spaces() == 0 && h.service.buffers() == 0 && h.memory.live_bytes == 0);
+    h.service.desktop(Mine);
+}
+
 int main() {
     owners();
     vertex_waits();
@@ -450,6 +469,7 @@ int main() {
     apart();
     more_than_the_hardware_has();
     order_of_pictures();
+    takes_all_buffers();
     for (unsigned seed = 0; seed < 60; seed++) any_order(seed);
     CHECK(h.service.buffers() == 0 && h.memory.live_bytes == 0, "%u buffers, %llu bytes left", h.service.buffers(), h.memory.live_bytes);
     flush_waits();
