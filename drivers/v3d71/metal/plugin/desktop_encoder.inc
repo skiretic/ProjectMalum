@@ -186,6 +186,17 @@ static inline const uint8_t *rv_enc_vbuf(MalumV3DRenderCommandEncoder *e, NSUInt
     return NULL;
 }
 
+static BOOL rv_reads_outside(const RvVert *v, const uint8_t *ok, NSUInteger n, MalumV3DTexture *t,
+                             const MalumV3DSamplerState *s) {
+    if (!t) return NO;
+    const BOOL texels = s && !s->_rvNormalized;
+    const float w = texels ? (float)t->_width : 1.0f, h = texels ? (float)t->_height : 1.0f;
+    for (NSUInteger i = 0; i < n; ++i)
+        if (ok[i] && (v[i].u0 < -0.001f * w || v[i].u0 > 1.001f * w || v[i].v0 < -0.001f * h || v[i].v0 > 1.001f * h))
+            return YES;
+    return NO;
+}
+
 /* Execute one WindowServer draw exactly on the CPU. Returns NO only when the pipeline is not
  * understood at all (then the legacy heuristic compositor handles it). */
 - (BOOL)_rvDraw:(NSUInteger)pt
@@ -196,6 +207,7 @@ static inline const uint8_t *rv_enc_vbuf(MalumV3DRenderCommandEncoder *e, NSUInt
     indexOffset:(NSUInteger)ibo
       indexType:(NSUInteger)it
      baseVertex:(NSInteger)bv {
+    const NSUInteger ptAsked = pt, cntAsked = cnt;
     MalumV3DRenderPipelineState *pso = _pso;
     if (_ycc) {
         rv_ycc_before_draw(self, pso);
@@ -215,7 +227,7 @@ static inline const uint8_t *rv_enc_vbuf(MalumV3DRenderCommandEncoder *e, NSUInt
             fcl = _fbufs[0]->_length - _foffs[0];
         }
     }
-    const BOOL dynamicShader = fragment_requires_air(fc, fcl);
+    const BOOL dynamicShader = fragment_requires_air(fc, fcl) || _readsOutside;
     const BOOL air = pso && pso->_rvAirState > 0 && gRvForceLegacy != 1 && pt <= 4u &&
                      rv_ws_air_allows(self, pso, dynamicShader);
     const BOOL legacy = !pso || (pso->_rvVs == RV_VS_UNKNOWN && !air) || gRvForceLegacy == 1;
@@ -717,6 +729,19 @@ static inline const uint8_t *rv_enc_vbuf(MalumV3DRenderCommandEncoder *e, NSUInt
         pt = 3u;
     }
 
+    /* A clamp to a rectangle that is smaller than the texture (glass keeps the shrunken backdrop in a corner of one):
+     * only the shader knows the rectangle. It matters where the draw reads beyond the picture, so those draws go to
+     * the shader itself; without it the blur took in what lies right of the glass and below. */
+    if (!_readsOutside && (pso->_rvClamps || (fc && fcl >= 40 && fc[36] && fc[1] == RV_COORD_CLAMP)) &&
+        rv_reads_outside(verts, vok, cnt, _textures.fragment[3], _fragSamp[0])) {
+        if (verts != stackVerts) free(verts);
+        if (vok != stackOk) free(vok);
+        _readsOutside = YES;
+        const BOOL done = [self _rvDraw:ptAsked start:vstart count:cntAsked indexed:indexed indexBuf:ibObj
+                            indexOffset:ibo indexType:it baseVertex:bv];
+        _readsOutside = NO;
+        return done;
+    }
     int sRvDbgAll = rv_trace_on();
     if (sRvDbgAll) {
         MalumV3DTexture *lt = _textures.fragment[(vs == RV_VS_QC_SPC || vs == RV_VS_QC_GEN) ? 3 : 0];

@@ -533,6 +533,7 @@ struct RvFcVal {
     int _rvTexMatrix; /* QuartzCore texture matrix at vertex buffer 3 */
     int _rvQcOp, _rvQcIn0, _rvQcIn1;
     uint8_t _rvMipFour; /* bit s: stage image s has the filter "Fmb" (MFWS_MIP_FOUR) */
+    uint8_t _rvClamps; /* stage image 0 is clamped to a rectangle ("Ccl") */
     int _rvGlassTint;   /* 1 fixed tint, 2 analytic shape, 3 texture-backed shape */
     int _rvPlusD;       /* "Bpld" in the fragment name: plus-darker blend done in the shader */
     int _rvTexFn;       /* RV_TF_*: extra texture-stage function ("Tmpc" luminance curve, ...) */
@@ -842,6 +843,7 @@ static void rv_app_tex(struct mfcs_texture *mt, id obj, struct rv_mirror_set *mi
     BOOL _cullBack;
     BOOL _hwPassActive;
     BOOL _wsHwPassActive;
+    BOOL _readsOutside; /* this draw goes to its own shader (rv_reads_outside) */
     BOOL _cpuWrote;
     MalumV3DSamplerState *_fragSamp[16];
     /* tile render pipelines (-dispatchThreadsPerTile:): bound pipeline, the tile function's
