@@ -305,6 +305,12 @@ void finish_locked() noexcept {
     changed_locked();
 }
 
+/* Before the surface is WindowServer's again. */
+void give_back(const Picture &p) noexcept {
+    mt6893_gpu::let_go(p.handed_over);
+    p.release(p.surface, p.mapping);
+}
+
 /* A buffer to draw into. While both are in use, one is on screen and the other waits for the end of the frame. */
 int32_t take_buffer() noexcept {
     int32_t buffer = -1;
@@ -358,7 +364,7 @@ void copier(void *) noexcept {
             if (!g.copying) continue;
         }
         if (const int32_t buffer = turn_by_gpu(g.picture); buffer >= 0) {
-            g.picture.release(g.picture.surface, g.picture.mapping);
+            give_back(g.picture);
             {
                 Guard guard;
                 g_scanout.flip(buffer);
@@ -377,7 +383,7 @@ void copier(void *) noexcept {
                                     g.picture.image.pitch * g.picture.image.height);
             changed = take_over(g.picture);
         }
-        g.picture.release(g.picture.surface, g.picture.mapping);
+        give_back(g.picture);
         const uint64_t compared = now_usec();
         g.compare_us += compared - started;
         const bool same = !changed.count && !g.whole_next;
@@ -545,9 +551,11 @@ bool can_show(const Picture &p) noexcept {
            p.image.height <= 8192u;
 }
 
-IOReturn show(const Picture &picture, const Shown &swap) noexcept {
+IOReturn show(const Picture &given, const Shown &swap) noexcept {
+    Picture picture = given;
+    picture.handed_over = mt6893_gpu::hand_over(picture.surface);
     if (!g.started || !can_show(picture)) {
-        picture.release(picture.surface, picture.mapping);
+        give_back(picture);
         return g.started ? kIOReturnUnsupported : kIOReturnNotReady;
     }
     const auto take = [&] {
@@ -560,7 +568,7 @@ IOReturn show(const Picture &picture, const Shown &swap) noexcept {
         return true;
     };
     if (!wait_for(1000000u, take)) {
-        picture.release(picture.surface, picture.mapping);
+        give_back(picture);
         return kIOReturnBusy;
     }
     wake();

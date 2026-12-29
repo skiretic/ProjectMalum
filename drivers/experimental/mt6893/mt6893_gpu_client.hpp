@@ -45,6 +45,10 @@ bool can_turn() noexcept;
 /* One at a time, from a thread that may sleep. True: the whole panel buffer is in memory. False: nobody knows what is in it.
  * `handed_over`: when the CPU was done with it (now_usec()); after that it only waited. */
 bool turn(const TurnRequest &request, uint64_t &handed_over) noexcept;
+/* The display has a picture, from WindowServer's swap until let_go() with the number returned, which comes before the surface is
+ * released. Nobody may draw into it meanwhile; the log counts who does. 0: nobody counts. */
+uint64_t hand_over(const void *surface) noexcept;
+void let_go(uint64_t number) noexcept;
 /* Now and then: gives surfaces back that were not shown for some seconds. */
 void turn_idle() noexcept;
 
