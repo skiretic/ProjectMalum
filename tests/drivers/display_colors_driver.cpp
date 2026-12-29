@@ -140,13 +140,14 @@ bool edid_colors_wanted() noexcept {
 using namespace malum::display;
 
 int main(int argc, char **argv) {
-    CHECK(argc == 4); // sdr|hdr: what is expected, then the boot-args and cmdline.txt
-    const bool offered = !std::strcmp(argv[1], "hdr");
+    CHECK(argc == 4); // sdr|hdr|hdr10bit: what is expected, then the boot-args and cmdline.txt
+    const bool offered = std::strcmp(argv[1], "sdr") != 0;
+    const bool ten_bits = !std::strcmp(argv[1], "hdr10bit");
     g_boot_args = argv[2];
     malum::bootdev::g_cmdline = argv[3];
     read_option();
 
-    // The monitor of issue #69: 4K at 30 Hz and 1080p at 120 Hz both fit at 10 bits, 4K at 60 Hz doesn't.
+    // The monitor of issue #69: everything fits at 8 bits per color. At 10, 4K at 60 Hz doesn't.
     DisplayState d;
     d.edid_mode.is_hdmi = d.edid_mode.scdc_supported = true;
     d.edid_mode.max_tmds_mhz = 600u;
@@ -155,7 +156,7 @@ int main(int argc, char **argv) {
     const struct {
         uint32_t w, h, mhz, pclk;
         bool fits;
-    } modes[] = {{3840u, 2160u, 60000u, 594000000u, false},
+    } modes[] = {{3840u, 2160u, 60000u, 594000000u, !ten_bits},
                  {3840u, 2160u, 30000u, 297000000u, true},
                  {1920u, 1080u, 120000u, 297000000u, true}};
     for (const auto &m : modes) {
@@ -186,4 +187,24 @@ int main(int argc, char **argv) {
     for (const char *key : {"SupportsPQEOTF", "SupportsBT2020YCC", "SupportsHDRStaticMetadataType1"})
         CHECK(attributes[key]->number == (offered ? 1u : 0u));
     CHECK((attributes.count("Luminance") != 0u) == offered);
+    CHECK(attributes["DefaultColorSpaceIsSRGB"]->number == (offered ? 0u : 1u)); // Display P3 with HDR
+
+    // How far HDR goes above white, for macOS in a virtual machine. An M28U says 102 (454 nits).
+    const auto headroom = [&](uint8_t peak) {
+        d.edid_mode.hdr.peak = peak;
+        publish_iomfb_display_attributes(d, &service);
+        auto &caps = service.properties["ParavirtBrightnessCaps"]->keys;
+        CHECK(caps.size() == 2u && caps["BuiltIn"]->number == 0u);
+        const uint32_t bits = static_cast<uint32_t>(caps["EDRPotentialHeadroom"]->number);
+        float value;
+        std::memcpy(&value, &bits, sizeof(value));
+        return value;
+    };
+    CHECK((service.properties.count("ParavirtBrightnessCaps") != 0u) == offered);
+    if (offered) {
+        const float m28u = headroom(102u), not_given = headroom(0u), dim = headroom(1u);
+        CHECK(m28u > 2.2f && m28u < 2.3f);
+        CHECK(not_given > 4.9f && not_given < 5.1f);
+        CHECK(dim == 1.0f);
+    }
 }

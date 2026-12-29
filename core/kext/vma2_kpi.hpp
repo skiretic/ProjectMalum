@@ -28,8 +28,8 @@ inline constexpr IOReturn kIOReturnBadArgument = static_cast<IOReturn>(0xe00002c
 inline constexpr IOReturn kIOReturnExclusiveAccess = static_cast<IOReturn>(0xe00002c5U);
 inline constexpr IOReturn kIOReturnUnsupported = static_cast<IOReturn>(0xe00002c7U);
 inline constexpr IOReturn kIOReturnIOError = static_cast<IOReturn>(0xe00002caU);
-inline constexpr IOReturn kIOReturnLockedWrite = static_cast<IOReturn>(0xe00002d3U);
 inline constexpr IOReturn kIOReturnNotWritable = static_cast<IOReturn>(0xe00002cfU); /* EROFS */
+inline constexpr IOReturn kIOReturnLockedWrite = static_cast<IOReturn>(0xe00002c4U);
 inline constexpr IOReturn kIOReturnNotReady = static_cast<IOReturn>(0xe00002d8U);
 inline constexpr IOReturn kIOReturnOffline = static_cast<IOReturn>(0xe00002d9U);
 inline constexpr IOReturn kIOReturnNotOpen = static_cast<IOReturn>(0xe00002cdU);
@@ -252,6 +252,7 @@ malum::IOReturn kpi_IOService_unregisterInterrupt(malum::IOService *self, int so
 char *kpi_PE_boot_args(void);
 int kpi_PE_parse_boot_argn(const char *arg_string, void *arg_ptr, int max_len);
 void kpi_clock_get_uptime(uint64_t *result);
+void kpi_clock_get_calendar_microtime(unsigned long *secs, uint32_t *microsecs);
 void kpi_read_random(void *buffer, uint32_t bytes);
 void kpi_absolutetime_to_nanoseconds(uint64_t abstime, uint64_t *result);
 uint64_t kpi_mach_absolute_time(void);
@@ -533,6 +534,8 @@ malum::errno_t kpi_ifnet_set_addrlen(malum::ifnet_t interface, uint8_t addrlen);
 malum::errno_t kpi_ifnet_set_hdrlen(malum::ifnet_t interface, uint8_t hdrlen);
 malum::errno_t kpi_ifnet_set_baudrate(malum::ifnet_t interface, uint64_t baudrate);
 malum::errno_t kpi_ifnet_set_lladdr(malum::ifnet_t interface, const void *lladdr, size_t lladdr_len);
+malum::errno_t kpi_ifnet_stat_increment(malum::ifnet_t interface,
+                                        const malum::ifnet_stat_increment_param *counts);
 malum::errno_t kpi_ifnet_stat_increment_out(malum::ifnet_t interface, uint64_t packets_out,
                                             uint64_t bytes_out, uint64_t errors_out);
 malum::errno_t kpi_ifnet_link_status_report(malum::ifnet_t interface, const void *buffer, size_t buffer_len);

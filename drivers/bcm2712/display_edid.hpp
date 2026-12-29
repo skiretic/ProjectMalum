@@ -32,8 +32,9 @@ struct EdidTiming {
     uint8_t vic;
     bool preferred;
     uint8_t hdr_peak = 0u; /* EDID peak luminance code for HDR10, 0 for SDR */
+    bool ten_bits = false; /* 10 bits per color on the cable instead of 8: 5/4 of the characters */
     constexpr uint32_t link_hz() const noexcept {
-        return hdr_peak ? static_cast<uint32_t>(static_cast<uint64_t>(pclk_hz) * 5u / 4u) : pclk_hz;
+        return ten_bits ? static_cast<uint32_t>(static_cast<uint64_t>(pclk_hz) * 5u / 4u) : pclk_hz;
     }
 };
 
@@ -104,13 +105,15 @@ inline bool edid_colors_ok(const EdidMode &m) noexcept {
            m.white_x && m.white_y;
 }
 
-/* What macOS is told about the colours: x and y (16.16) of red, green, blue and white. sRGB unless the display's
- * own are wanted, and it reports some that can be right. */
+/* What macOS is told about the colours: x and y (16.16) of red, green, blue and white. Display P3 with HDR: apps
+ * play HDR only on a display with that many colours, and mfws_hdr10_colors() converts from them. Otherwise sRGB,
+ * unless the display's own are wanted, and it reports some that can be right. */
 struct PublishedColors {
     uint32_t xy[8];
     bool srgb; /* the default colour space */
 };
-inline PublishedColors published_colors(const EdidMode *m, bool own) noexcept {
+inline PublishedColors published_colors(const EdidMode *m, bool own, bool hdr) noexcept {
+    if (hdr) return {{44564u, 20972u, 17367u, 45220u, 9830u, 3932u, 20493u, 21561u}, false};
     if (!own || !m || !edid_colors_ok(*m))
         return {{41943u, 21627u, 19661u, 39322u, 9830u, 3932u, 20493u, 21561u}, true};
     return {{m->red_x, m->red_y, m->green_x, m->green_y, m->blue_x, m->blue_y, m->white_x, m->white_y},
