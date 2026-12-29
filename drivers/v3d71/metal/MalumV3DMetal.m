@@ -23,6 +23,7 @@
 #include "plugin/blit_kernels.inc"
 #include "plugin/ycbcr_target.inc"
 #include "plugin/draw_profile.inc"
+#include "plugin/late_writes.inc"
 #include "plugin/desktop_encoder.inc"
 #include "plugin/app_encoder.inc"
 #include "plugin/recorded_encoders.inc"

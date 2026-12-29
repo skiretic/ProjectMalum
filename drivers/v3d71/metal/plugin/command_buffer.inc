@@ -1318,6 +1318,7 @@ static int malum_present_timing_fd(void) {
 }
 
 - (void)commit {
+    rv_late_check(self);
     if (gIsWindowServer) rv_ws_queue_depth(); /* also before the first picture is shown, and in tests that show none */
     /* The scanout converter may read another import of the same IOSurface. It joins the compositor's open
      * job, so the passes folded into that job are finished after it is queued. */

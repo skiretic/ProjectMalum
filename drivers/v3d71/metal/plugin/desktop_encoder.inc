@@ -478,6 +478,7 @@ static inline const uint8_t *rv_enc_vbuf(MalumV3DRenderCommandEncoder *e, NSUInt
             return YES;
         }
     }
+    int64_t vmin = INT64_MAX, vmax = -1;
     float tcMax = 0.0f;
     unsigned gone[3] = {0}; /* vertices without an index, a position, a place in front of the eye */
     /* where each attribute comes from: the same for all vertices of the draw */
@@ -486,7 +487,7 @@ static inline const uint8_t *rv_enc_vbuf(MalumV3DRenderCommandEncoder *e, NSUInt
         size_t stride;
         NSUInteger format;
         int out;
-        uint8_t perVertex;
+        uint8_t perVertex, slot;
     } fetch[4];
     int fetches = 0;
     for (int q = 0; q < 4 && vs != RV_VS_QC_GEN; ++q) {
@@ -501,6 +502,7 @@ static inline const uint8_t *rv_enc_vbuf(MalumV3DRenderCommandEncoder *e, NSUInt
         fetch[fetches].stride = b < 8 ? pso->_rvStride[b] : 0u;
         fetch[fetches].format = pso->_rvAttrFmt[ai];
         fetch[fetches].out = q;
+        fetch[fetches].slot = (uint8_t)b;
         fetch[fetches++].perVertex = (b < 8 ? pso->_rvStep[b] : 1u) == 1u;
     }
     int64_t recent[4] = {-1, -1, -1, -1}; /* the vertices k - 4 to k - 1, by k % 4 */
@@ -511,6 +513,8 @@ static inline const uint8_t *rv_enc_vbuf(MalumV3DRenderCommandEncoder *e, NSUInt
                 (int64_t)((it == 1u) ? ((const uint32_t *)ip)[k] : (uint32_t)((const uint16_t *)ip)[k]) + bv;
         else
             vid = (int64_t)(vstart + k);
+        if (vid >= 0 && vid < vmin) vmin = vid;
+        if (vid > vmax) vmax = vid;
         vok[k] = 0;
         if (vid < 0) {
             gone[0]++;
@@ -585,6 +589,17 @@ static inline const uint8_t *rv_enc_vbuf(MalumV3DRenderCommandEncoder *e, NSUInt
         vok[k] = 1;
     }
 
+    if (MALUM_GRAPHICS_DIAGNOSTICS && vmax >= 0) { /* "latecheck" */
+        if (indexed && ip) rv_late_note(_cb, (MalumV3DBuffer *)ibObj, (const uint8_t *)ip, cnt * (it == 1u ? 4u : 2u), "indices");
+        if (genBuf) rv_late_note_binding(self, 1, genBuf + (size_t)vmin * geometry.stride, (size_t)(vmax - vmin + 1) * geometry.stride, "vertices");
+        for (int q = 0; q < fetches; ++q)
+            if (fetch[q].perVertex)
+                rv_late_note_binding(self, fetch[q].slot, fetch[q].from + (size_t)vmin * fetch[q].stride,
+                                     (size_t)(vmax - vmin) * fetch[q].stride + 8, "attributes");
+        NSUInteger ml = 0;
+        const uint8_t *mp = mvpSlot >= 0 ? rv_enc_vbuf(self, (NSUInteger)mvpSlot, &ml) : NULL;
+        if (mp && ml >= 64) rv_late_note_binding(self, (NSUInteger)mvpSlot, mp, 64, "matrix");
+    }
     if (MALUM_GRAPHICS_DIAGNOSTICS && (gone[0] | gone[1] | gone[2])) {
         /* their triangles are left out without a word: is that what is missing in the Dock now and then? */
         static unsigned sTold;
