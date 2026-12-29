@@ -97,13 +97,22 @@ static bool kernel(void)
       nir_def *at = nir_ishl_imm(&b, nir_channel(&b, nir_load_global_invocation_id(&b, 32), 0), 2);
       nir_def *v = nir_load_ssbo(&b, 1, 32, nir_imm_int(&b, 0), at, .align_mul = 4);
       nir_store_ssbo(&b, nir_iadd_imm(&b, v, 1), nir_imm_int(&b, 0), at, .write_mask = 1, .align_mul = 4);
-      if (!mf_compute_compile(&g_copy_dev, b.shader, 0, &p, stdout)) return false;
+      if (!mf_compute_compile(&g_copy_dev, b.shader, 0, &p, stdout)) return printf("the kernel does not compile\n"), false;
    }
    struct mf_compute_dispatch d;
    memset(&d, 0, sizeof(d));
    d.pipeline = &p; d.wg_x = 64; d.wg_y = d.wg_z = 1; d.ssbo_bo[0] = g_from;
-   g_from->no_post_sync = g_kio.csd_async = true; /* not waited for */
-   return mf_compute_run(&g_copy_dev, &d);
+   /* Not waited for, so each has arguments of its own: 64 of them are more than one client may have queued. */
+   static struct mf_bo *args[64];
+   static unsigned turn;
+   struct mf_bo **a = &args[turn++ % 64];
+   if (!*a && !(*a = mf_bo_create(&g_copy_dev, mf_compute_uniform_bytes(&p), "arguments"))) return printf("no memory for arguments\n"), false;
+   d.unif_bo = *a;
+   g_from->no_post_sync = g_kio.csd_async = true;
+   g_kio.last_kr = 0;
+   if (mf_compute_run(&g_copy_dev, &d)) return true;
+   printf("the kernel does not run: %#x, program %u, arguments %u\n", g_kio.last_kr, p.cs.bo ? p.cs.bo->handle : 0, (*a)->handle);
+   return false;
 }
 
 static int g_peeks[MOST][3]; /* the quads they look at */
@@ -202,7 +211,7 @@ int main(int argc, char **argv)
          const uint32_t first = picture;
          for (int s = 0; s < m->open; s++, picture++) {
             for (int l = 0; l <= m->layers; l++) if (!layer(m, s, picture, l == m->layers)) return 2;
-            if (m->with & KERNELS && !kernel()) return printf("no kernel\n"), 2;
+            if (m->with & KERNELS && !kernel()) return printf("no kernel, picture %u of '%s'\n", picture, m->name), 2;
             if (m->with & PAUSES && !rnd(4)) mfws_submit_pending(), usleep(rnd(3) ? rnd(300) : rnd(20000));
          }
          mfws_flush();

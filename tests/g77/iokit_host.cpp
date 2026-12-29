@@ -133,7 +133,7 @@ Host::Host() {
     CHECK(gpu.start() == Gpu::Error::None);
     memory.unlock_gpu();
     CHECK(service.start());
-    service.desktop(1);
+    if (!getenv("G77_FOREIGN")) service.desktop(1); // else an ordinary program, with its limits
 }
 Host &host() {
     static Host &h = *new Host;

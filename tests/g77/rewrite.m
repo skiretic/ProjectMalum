@@ -14,7 +14,7 @@
 #include <mach/mach.h>
 #ifdef DEVICE
 #include <IOKit/IOKitLib.h>
-static mach_port_t host_service(void) { return MACH_PORT_NULL; }
+static mach_port_t host_service(void) { return IOServiceGetMatchingService(0, IOServiceMatching("IOAccelerator")); }
 #else
 mach_port_t host_service(void);
 #endif
