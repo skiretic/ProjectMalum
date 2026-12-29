@@ -1,11 +1,41 @@
 /* The kernel extension's SD, I2C and power chip drivers without a kernel: MMU off, one core, no interrupts. The drivers are the
  * very same files. Here are the few kernel calls that they need, and what the first stage asks of them (bare.h).
- * Physical addresses are used as they are, and with the MMU off nothing is cached. */
+ * Physical addresses are used as they are, and with the MMU off nothing is cached: all memory is of the Device type. There the
+ * MT6893 answers the processor's atomic instructions with an abort, also in RAM. One core without interrupts does not need them. */
 #include <stddef.h>
 #include <stdint.h>
 
 #include "bare.h"
 #include "store.h"
+
+namespace {
+/* The barriers keep the order that the drivers ask for, also between two blocks of registers. */
+template <typename T> __remove_cv(T) plain_load(T *at) noexcept {
+    const __remove_cv(T) v = *static_cast<const volatile T *>(at);
+    __asm__ volatile("dmb sy" ::: "memory");
+    return v;
+}
+template <typename T, typename V> void plain_store(T *at, V v) noexcept {
+    __asm__ volatile("dmb sy" ::: "memory");
+    *static_cast<volatile T *>(at) = static_cast<T>(v);
+    __asm__ volatile("dmb sy" ::: "memory");
+}
+template <typename T, typename V> T plain_exchange(T *at, V v) noexcept {
+    const T old = plain_load(at);
+    plain_store(at, v);
+    return old;
+}
+template <typename T, typename V> T plain_add(T *at, V v) noexcept {
+    plain_store(at, plain_load(at) + v);
+    return plain_load(at);
+}
+} // namespace
+/* For the drivers below. pack_stage1.py looks for what is missing here. */
+#define __atomic_load_n(at, order) plain_load(at)
+#define __atomic_store_n(at, v, order) plain_store(at, v)
+#define __atomic_exchange_n(at, v, order) plain_exchange(at, v)
+#define __atomic_add_fetch(at, v, order) plain_add(at, v)
+#define __atomic_sub_fetch(at, v, order) plain_add(at, 0u - (v))
 
 #include "mt6893_i2c.cpp"
 #include "mt6893_msdc.cpp"
