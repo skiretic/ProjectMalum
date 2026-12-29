@@ -27,6 +27,10 @@ bool power_cycle_card() noexcept;
  * power_cycle_card() goes back to 3.3 V. */
 bool signal_1v8() noexcept;
 
+/* The touchscreen's supply: 2.8 V and on. Writes nothing if it is, as after Linux. Waits for the chip's start if it was not.
+ * May be called at any time from a thread. False: it is not known to be on. */
+bool supply_touchscreen() noexcept;
+
 /* State of the USB port's supplies in the same chip, for the log. Reads only. */
 struct PortPower {
     uint8_t charger_control; /* bit 0: the boost converter drives 5 V out of the port */

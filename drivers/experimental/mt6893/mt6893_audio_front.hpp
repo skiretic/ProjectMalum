@@ -136,14 +136,49 @@ template <class Hw> class Front {
         return true;
     }
 
-    /* Linux leaves the domain on. It is not switched on here: nobody has seen it off yet, and the steps for that are
-     * better tried when it is known to be needed. */
+    bool domain_on() noexcept {
+        return (hw_.read(Block::Spm, kDomainState1) & hw_.read(Block::Spm, kDomainState2) & kDomainOn) !=
+                   0u &&
+               !stopped(hw_.read(Block::Spm, kDomainControl), kDomainMemoryOff | kDomainMemoryState) &&
+               !stopped(hw_.read(Block::Infra, kBusProtection), kAudioProtected);
+    }
+    template <class Done> bool wait(Done done) noexcept {
+        for (uint32_t i = 0u; i < 1000u; ++i) {
+            if (done()) return true;
+            hw_.wait_us(10u);
+        }
+        return false;
+    }
+    /* Linux leaves the domain on, and then nothing is written. The first bootloader may leave it off. The clocks run already.
+     * If a step gets no answer the rest is not done: the block stays cut off from the bus, and there is no sound. */
     bool domain() noexcept {
-        const bool on =
-            (hw_.read(Block::Spm, kDomainState1) & hw_.read(Block::Spm, kDomainState2) & kDomainOn) != 0u &&
-            !stopped(hw_.read(Block::Spm, kDomainControl), kDomainMemoryOff | kDomainMemoryState) &&
-            !stopped(hw_.read(Block::Infra, kBusProtection), kAudioProtected);
-        return on || no("the power domain of the audio block is off");
+        if (domain_on()) return true;
+        const auto control = [this](uint32_t off, uint32_t on) {
+            change(Block::Spm, kDomainControl, off | on, on);
+        };
+        const uint32_t found = hw_.read(Block::Spm, kDomainControl);
+        hw_.say("the power domain is off, switching it on", kDomainControl, found);
+        hw_.write(Block::Spm, kSpmUnlock, kSpmUnlockValue);
+        control(0u, kDomainPower);
+        control(0u, kDomainPower2);
+        if (!wait([this] {
+                return (hw_.read(Block::Spm, kDomainState1) & hw_.read(Block::Spm, kDomainState2) &
+                        kDomainOn) != 0u;
+            }))
+            return no("the power domain does not come up");
+        control(kDomainClockOff, 0u);
+        control(kDomainIsolated, 0u);
+        control(0u, kDomainReset);
+        control(kDomainMemoryOff, 0u);
+        if (!wait([this] { return !stopped(hw_.read(Block::Spm, kDomainControl), kDomainMemoryState); }))
+            return no("the power domain's memory does not come up");
+        hw_.write(Block::Infra, kBusProtectionClear, kAudioProtected);
+        if (!wait([this] { return domain_on(); })) return no("the power domain stays cut off from the bus");
+        const uint32_t now = hw_.read(Block::Spm, kDomainControl);
+        constexpr uint32_t kAll = kDomainRunning | kDomainIsolated | kDomainClockOff;
+        if ((now & kAll) != kDomainRunning) return no("the power domain does not keep its settings");
+        hw_.say("the power domain is on", kDomainControl, now);
+        return true;
     }
 
     bool no(const char *why) noexcept {

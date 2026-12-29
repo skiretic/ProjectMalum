@@ -3,13 +3,17 @@
 Linux makes and the loader passes on, and the numbers that several files share."""
 from __future__ import annotations
 
+import os
+import platform
 import re
+import shutil
 import struct
 import subprocess
 import sys
 import tempfile
 import unittest
 import zlib
+from dataclasses import replace
 from pathlib import Path
 
 import source_tree
@@ -119,6 +123,43 @@ class TestSafety(unittest.TestCase):
             for at in range(0, 200 + len(value) // 8, 3):  # whatever is wrong, nothing outside the tree is read
                 for byte in (0xFF, 0x01):
                     page(good[:at] + bytes([byte]) + good[at + 1:])
+
+    @unittest.skipUnless(platform.machine() in ("arm64", "aarch64"), "cores.h holds Arm instructions")
+    def test_loader_clears_an_old_clock_table(self) -> None:
+        """clock_memory.h: only if nothing says that a Linux ran since the reset."""
+        values = ("atag,devinfo", fuses(50))
+        with tempfile.TemporaryDirectory() as td:
+            exe = Path(td) / "memory"
+            found = re.search(r"^const uint8_t \*command_line\(.*?^}\n", (BOOT / "loader.c").read_text(), re.M | re.S)
+            assert found is not None
+            (Path(td) / "command_line.h").write_text("static " + found[0])
+            subprocess.run(["clang", "-std=c11", "-Wall", "-Wextra", "-Werror", *kext.MODES["debug"], f"-I{BOOT}", f"-I{td}",
+                            str(ROOT / "tests" / "mt6893_clock_memory_test.c"), "-o", str(exe)], check=True)
+
+            def words(*chosen: tuple[str, bytes]) -> tuple[list[int], bytes]:
+                made = subprocess.run([str(exe)], input=tree([("chosen", list(chosen))]).ljust(0x400, b"\0"),
+                                      check=True, capture_output=True)
+                return list(struct.unpack("<1280I", made.stdout)), made.stderr
+            kept, said = words(("bootargs", bytes(600)))
+            self.assertEqual(kept[0], 0x55AA55AA)
+            self.assertIn(b"the clock firmware's table stays", said)
+            for linux in (("linux,booted-from-kexec", b""), ("bootargs", b"macos.time=5 macos.thermal=5e5e\0")):
+                self.assertEqual(words(values, linux)[0], kept)
+            cleared, said = words(values, ("bootargs", b"macos.time=5\0"))
+            self.assertIn(b"a table from before the restart, cleared", said)
+            changed = {i * 4 for i in range(1280) if cleared[i] != kept[i]}
+            self.assertEqual(changed, {0, 4, 8, 12, 0x2A0, 0x1224, 0x1228, 0x122C})
+            self.assertEqual({cleared[at // 4] for at in changed}, {0})
+
+    @unittest.skipUnless(shutil.which(os.environ.get("CROSS_COMPILE", "aarch64-linux-gnu-") + "gcc"), "no cross compiler")
+    def test_only_a_start_without_linux_clears_the_table(self) -> None:
+        """The loader itself, with and without the fan."""
+        for name in ("mt6893", "qemu"):
+            for fan in ((), ("-DFAN",)) if name == "mt6893" else ((),):
+                target = replace(pack.TARGETS[name], defines=pack.TARGETS[name].defines + fan)
+                for alone in (False, True):
+                    loader = pack.build_loader(target, 0x4000000, False, from_bootloader=alone)
+                    self.assertEqual(b"a table from before the restart, cleared" in loader, alone, (name, fan))
 
 
 class TestImageWithoutProtection(unittest.TestCase):

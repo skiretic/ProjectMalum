@@ -9,12 +9,13 @@
  * The thread also holds the watchdog: it moves the time until which the kernel may restart it (ramlog.h, RL_LAST) a
  * minute ahead. If the thread stops, the device resets into Linux, which has its own protection.
  *
- * No charger register is written here; mt6893_charge.cpp does that, if it is asked to. The state of the second charger is
- * read, because it could charge beyond the battery's limit.
+ * No register of the main charger is written here; mt6893_charge.cpp does that, if it is asked to. The second charger is
+ * switched off if it is on, because it would charge beyond the battery's limit.
  *
  * Boot-args: malum_safety=0 leaves only the fan at full speed and the amplifiers off, malum_safety=2 never powers off.
  * malum_safety_c=95 and malum_safety_mv=3500 change the two limits, malum_safety_log=10 logs the
- * temperatures every 10 seconds for the whole run. malum_safety_sim=N pretends a fault, 20 seconds
+ * temperatures every 10 seconds for the whole run. malum_no_linux=1, for tests, has the drivers set up after Linux what else they
+ * set up only after the first bootloader (without_linux()); the sensors stay as Linux left them. malum_safety_sim=N pretends a fault, 20 seconds
  * after the start: 1 a hot chip, 2 an empty battery, 3 no temperature sensors, 4 no battery voltage, 5 a hot chip and an
  * orderly stop that hangs, 6 the thread stops, 7 a chip that heats by 50 C a second while the clocks are up, 8 no more
  * readings of the chip, 9 a chip that heats as fast whatever is asked for, 10 one reading of 125 C every second, 11 like 9 up
@@ -29,6 +30,7 @@
 #include "mt6893_i2c.hpp"
 #include "mt6893_lvts.hpp"
 #include "mt6893_pmic.hpp"
+#include "mt6893_port_power.hpp"
 #include "mt6893_safety.hpp"
 #include "mt6893_sched_big.hpp"
 #include "mt6893_safety_policy.hpp"
@@ -42,6 +44,7 @@ constexpr uint64_t kLogPhys = 0x2000E0000ULL; /* pack.py LOG_PA */
 constexpr size_t kBlock = 0x1000u;
 constexpr uint32_t kHoldS = 60u; /* the thread may stand still this long */
 constexpr uint32_t kLogEveryMs = 60000u;
+constexpr uint32_t kCharger2Tries = 5u;
 constexpr uint32_t kBusEveryMs = 10000u; /* second charger, and amplifiers that did not answer */
 constexpr uint32_t kBusSlowestMs = 600000u;
 constexpr uint32_t kFrozenMs = 20000u;    /* the last digit always moves */
@@ -70,10 +73,12 @@ struct State {
     MmioRegion top, infra, gpio, pwm, lvts_cpu, lvts_soc, auxadc, log;
     Handover linux_values;
     Fuses fuses; /* after a start without Linux, until the sensors are set up */
-    /* The bootloader's fuse values are there, good or bad, and no record of Linux: nobody has set up the buses. */
-    bool no_linux;
-    bool cold;    /* and the values are good: linux_values has only `golden`, and it is from the fuses */
-    bool suspect; /* the calibration gives values that cannot be */
+    /* The bootloader's fuse values are there, good or bad, and no record of Linux: nobody has set up the buses. Set before any
+     * other driver starts. */
+    bool no_linux, pretends;
+    bool cold;     /* and the values are good: linux_values has only `golden`, and it is from the fuses */
+    uint32_t chip; /* Fuses::chip, 0: not known */
+    bool suspect;  /* the calibration gives values that cannot be */
     bool compared;
     uint32_t raw_sum, raw_same_since;
     uint32_t sensors_on; /* bit per sensor, for the log */
@@ -83,7 +88,8 @@ struct State {
     uint32_t fan_repairs, fan_start, fan_max, fan_busy;
     uint64_t fan_test; /* atomic: until when in us << 8 | duty, 0: no test */
     bool amplifiers_done;
-    int32_t charger2; /* -1: no answer, -2: not asked yet */
+    int32_t charger2;         /* -1: no answer, -2: not asked yet */
+    uint32_t charger2_failed; /* attempts to switch it off */
     uint32_t charge_start, charge_now;
     int32_t cpu_mc[kCpuSensors], gpu_mc[2];
     Reading last;
@@ -304,8 +310,40 @@ void read_battery(Sample &s, bool fast) noexcept {
     g.charge_now = charge;
 }
 
-/* Linux switches the second charger off before kexec; the first bootloader leaves it as it is. If it is on, only the
- * battery's voltage protects it. */
+/* True: read back as off. First its watchdog: when that runs out, the chip goes back to its start values, which charge. */
+bool switch_off_charger2(mt6893_i2c::Session &bus, uint8_t &control) noexcept {
+    constexpr uint8_t kChip = mt6893_i2c::kSecondCharger;
+    const uint8_t found = control;
+    uint8_t part = 0u, timer = 0u;
+    const char *why = nullptr;
+    if (!bus.read(kChip, kCharger2Part, &part, 1u) || !bus.read(kChip, kCharger2Timer, &timer, 1u))
+        why = "it does not answer";
+    else if (!charger2_known(part))
+        why = "another chip";
+    else if ((found & kCharger2Converter) != 0u)
+        why = "it gives 5 V to the port";
+    else if ((found & 0x0Eu) != 0x0Au || (timer & 0xC7u) != 0x87u)
+        why = "unknown settings";
+    if (!why && (timer & kCharger2Watchdog) != 0u) {
+        const uint8_t stop[2] = {kCharger2Timer, static_cast<uint8_t>(timer & ~kCharger2Watchdog)};
+        if (!bus.write(kChip, stop, 2u) || !bus.read(kChip, kCharger2Timer, &timer, 1u) ||
+            (timer & kCharger2Watchdog) != 0u)
+            why = "its watchdog does not stop";
+    }
+    if (!why) {
+        const uint8_t off[2] = {kCharger2Control,
+                                static_cast<uint8_t>(found & ~(kCharger2On | kCharger2Restart))};
+        if (!bus.write(kChip, off, 2u) || !bus.read(kChip, kCharger2Control, &control, 1u) ||
+            (control & kCharger2On) != 0u)
+            why = "it stays on";
+    }
+    klog("[MT6893-SAFETY] second charger was on (%#x, chip %#x), %s%s\n", found, part,
+         why ? "NOT switched off: " : "now off", why ? why : "");
+    return !why;
+}
+
+/* Linux switches the second charger off before kexec; the first bootloader leaves it charging up to 4.40 V. If it stays on,
+ * only the battery's voltage protects it. */
 void check_second_charger(uint32_t wait_ms) noexcept {
     uint8_t control = 0u, status = 0u;
     int32_t state = -1;
@@ -313,6 +351,12 @@ void check_second_charger(uint32_t wait_ms) noexcept {
         mt6893_i2c::Session bus(mt6893_i2c::Bus::I2c3, wait_ms);
         if (bus.read(mt6893_i2c::kSecondCharger, kCharger2Control, &control, 1u))
             state = (control & kCharger2On) != 0u;
+        if (state == 1 && g.charger2_failed < kCharger2Tries) {
+            if (switch_off_charger2(bus, control))
+                state = 0;
+            else
+                ++g.charger2_failed;
+        }
         if (state == 1 && bus.read(mt6893_i2c::kSecondCharger, kCharger2Status, &status, 1u) &&
             (status & kCharger2Charging) != 0u)
             state = 2;
@@ -324,7 +368,7 @@ void check_second_charger(uint32_t wait_ms) noexcept {
              : state == 1 ? "ON, WITHOUT CONTROL, not charging now"
                           : "ON, WITHOUT CONTROL, CHARGING",
              control, status);
-    g.charger2 = state;
+    __atomic_store_n(&g.charger2, state, __ATOMIC_RELEASE);
 }
 
 /* Readings that Linux's values contradict mean that the calibration does not belong to this start. Only "too cool" is
@@ -517,6 +561,7 @@ void watch(void *) {
                                                          : kBusSlowestMs;
             bus_at = now + bus_every;
         }
+        mt6893_port_power::check_alive(fast ? kFastMs : 500u);
         Sample s = measure(now, up, fast, slow);
         s.test_duty = fan_test(now_usec(), test_silent);
         s.still_fast = clocks && clocks->still_fast && clocks->still_fast();
@@ -591,6 +636,7 @@ void take_fuses(const MmioRegion &page) noexcept {
     if (why) return;
     g.cold = true;
     g.linux_values.golden = g.fuses.golden;
+    g.chip = g.fuses.chip;
 }
 
 void set_up_sensors() noexcept {
@@ -632,14 +678,32 @@ void take_handover() noexcept {
     g.fan_start = fan_start_duty(record, size);
     klog("[MT6893-SAFETY] calibration from Linux: %s%s\n", why ? "none, " : "ok", why ? why : "");
     if (mapped) take_fuses(page);
+    if (!g.no_linux && argument("malum_no_linux", 0u) == 1u) {
+        klog("[MT6893-SAFETY] TEST: the drivers set up what Linux has set up already\n");
+        g.no_linux = g.pretends = true;
+    }
     if (why && !g.cold)
         klog("[MT6893-SAFETY] the chip is taken as hot as it can be, and the fan stays at full speed\n");
 }
 
 } // namespace
 
+bool from_bootloader() noexcept {
+    return g.real && g.no_linux && !g.pretends;
+}
+uint32_t chip_class() noexcept {
+    return g.chip;
+}
+
 bool amplifiers_confirmed() noexcept {
     return g.real && __atomic_load_n(&g.amplifiers_done, __ATOMIC_ACQUIRE);
+}
+
+bool without_linux() noexcept {
+    return g.no_linux;
+}
+bool second_charger_off() noexcept {
+    return g.real && g.mode != 0u && __atomic_load_n(&g.charger2, __ATOMIC_ACQUIRE) == 0;
 }
 
 Reading last_reading() noexcept {

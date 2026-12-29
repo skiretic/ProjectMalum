@@ -1,7 +1,8 @@
 /* The first stage's entry. The bootloader starts the Linux image in front of it, whose first instruction leads here:
- * EL1, MMU and data cache off, x0 = device tree. Runs at any address that is a multiple of 4 KiB. */
+ * EL1, MMU and data cache off, x0 = device tree. Runs at any address that is a multiple of 4 KiB.
+ * With the MMU off all memory is of the Device type: pack_stage1.py refuses the instructions that abort there. */
     .section .text.head, "ax"
-    .global _start, leave
+    .global _start, leave, attempt, give_up, attempt_sp
 _start:
     msr     daifset, #0xf
     mov     x19, x0
@@ -53,6 +54,46 @@ leave:                                      /* x0 = entry, x1 = device tree */
     mov     x2, #0
     mov     x3, #0
     br      x9
+
+/* int attempt(void (*run)(void *), void *context): 0, or 1 if a data abort ended it. May be nested. */
+attempt:
+    stp     x29, x30, [sp, #-176]!
+    stp     x19, x20, [sp, #16]
+    stp     x21, x22, [sp, #32]
+    stp     x23, x24, [sp, #48]
+    stp     x25, x26, [sp, #64]
+    stp     x27, x28, [sp, #80]
+    stp     d8, d9, [sp, #96]
+    stp     d10, d11, [sp, #112]
+    stp     d12, d13, [sp, #128]
+    stp     d14, d15, [sp, #144]
+    adrp    x9, attempt_sp
+    ldr     x10, [x9, :lo12:attempt_sp]
+    str     x10, [sp, #160]                 /* the one around it */
+    mov     x10, sp
+    str     x10, [x9, :lo12:attempt_sp]
+    mov     x8, x0
+    mov     x0, x1
+    blr     x8
+    mov     x0, #0
+1:  ldr     x10, [sp, #160]
+    adrp    x9, attempt_sp
+    str     x10, [x9, :lo12:attempt_sp]
+    ldp     x19, x20, [sp, #16]
+    ldp     x21, x22, [sp, #32]
+    ldp     x23, x24, [sp, #48]
+    ldp     x25, x26, [sp, #64]
+    ldp     x27, x28, [sp, #80]
+    ldp     d8, d9, [sp, #96]
+    ldp     d10, d11, [sp, #112]
+    ldp     d12, d13, [sp, #128]
+    ldp     d14, d15, [sp, #144]
+    ldp     x29, x30, [sp], #176
+    ret
+give_up:                                    /* x0 = what attempt_sp was when the exception came */
+    mov     sp, x0
+    mov     x0, #1
+    b       1b
     .balign 2048
 vectors:
     .rept   16
@@ -60,12 +101,17 @@ vectors:
     mrs     x0, esr_el1
     mrs     x1, elr_el1
     mrs     x2, far_el1
+    adrp    x3, attempt_sp                  /* keep the stack of what goes on after an attempt */
+    ldr     x3, [x3, :lo12:attempt_sp]
+    cbnz    x3, 1f
     adrp    x3, stack_top
     add     x3, x3, :lo12:stack_top
-    mov     sp, x3
+1:  mov     sp, x3
     b       stage1_fault
     .endr
     .bss
     .balign 16
     .skip   0x8000
 stack_top:
+attempt_sp:
+    .skip   8

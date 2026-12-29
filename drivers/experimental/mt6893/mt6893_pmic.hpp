@@ -235,10 +235,15 @@ inline constexpr bool jack_write(uint16_t reg, uint16_t mask, uint16_t value) no
     }
 }
 
+/* mt6893_usb_phy.hpp: the supplies of the USB PHY, on, never off. */
+inline constexpr bool usb_write(uint16_t reg, uint16_t mask, uint16_t value) noexcept {
+    return (reg == 0x1D08u || reg == 0x1C64u || reg == 0x1C40u) && mask == 1u && value == 1u;
+}
+
 inline constexpr bool write_allowed(uint16_t reg, uint16_t mask, uint16_t value) noexcept {
     return mask != 0u && (value & ~mask) == 0u &&
            (safety_write(reg, mask, value) || gpu_write(reg, mask, value) || radio_write(reg, mask, value) ||
-            audio_write(reg, mask, value) || jack_write(reg, mask, value));
+            audio_write(reg, mask, value) || jack_write(reg, mask, value) || usb_write(reg, mask, value));
 }
 
 class Session {

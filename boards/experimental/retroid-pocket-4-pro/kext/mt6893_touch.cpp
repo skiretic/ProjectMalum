@@ -5,9 +5,10 @@
  * while a finger is down, and ten times a second in any case. No interrupt: the chip's line ends at the pin interrupt
  * block, which several drivers will want and which has no driver yet.
  *
- * Set up here: the clock gates, the interrupt type of the chip's pin, a reset of the chip. Relied on from Linux: the
- * chip's supply (a regulator behind I2C5, always on there), the I2C clock source and bus timing (100 kHz), the function
- * and strength of the bus's pins. Only the bytes of write_allowed() are ever sent to the chip.
+ * Set up here: the clock gates, the interrupt type of the chip's pin, a reset of the chip, and its supply if that is off or
+ * too low (a regulator behind I2C5, always on in Linux). Relied on from Linux: the I2C clock source, and the bus's timing
+ * (100 kHz) and pins. Without Linux mt6893_i2c::set_up_buses() has set these up; if they are missing, that is done here.
+ * Only the bytes of write_allowed() are ever sent to the chip.
  *
  * Boot-args: malum_touch=1 turns it on, as a mouse with absolute positions and a trackpad for two and more fingers; 2 is
  * the mouse alone. malum_touch=3 reports a digitizer
@@ -21,6 +22,8 @@
 #include "malum_platform.hpp"
 #include "mt6893_guide.hpp"
 #include "mt6893_hid.hpp"
+#include "mt6893_i2c.hpp"
+#include "mt6893_sd_power.hpp"
 #include "mt6893_sd_power_proto.hpp"
 #include "mt6893_touch_proto.hpp"
 #include "mt6893_trackpad_proto.hpp"
@@ -71,28 +74,20 @@ class Bus {
             klog("[MT6893-TOUCH] could not map the registers\n");
             return false;
         }
+        /* The events are polled, but the controller also raises its interrupt, which nobody handles. */
+        gicd.wr32(mt6893_sd::gicd_disable_reg(kI2cInterrupt), mt6893_sd::gicd_bit(kI2cInterrupt));
+        if (!clocks_run(top)) return false;
+        const auto pins_right = [&gpio] { return (gpio.rd32(kBusPins) & kBusPinsMask) == kBusPinsMode; };
+        /* Nobody has set the bus up. What is missing after this is an error. */
+        if ((!pins_right() || !has_timing()) && !mt6893_i2c::set_up_bus(mt6893_i2c::Bus::I2c0)) return false;
         const uint32_t pins = gpio.rd32(kBusPins);
-        if ((pins & kBusPinsMask) != kBusPinsMode) {
+        if (!pins_right()) {
             klog("[MT6893-TOUCH] the bus's pins have another function: %#x\n", pins);
             return false;
         }
-        /* The events are polled, but the controller also raises its interrupt, which nobody handles. */
-        gicd.wr32(mt6893_sd::gicd_disable_reg(kI2cInterrupt), mt6893_sd::gicd_bit(kI2cInterrupt));
-        /* The other I2C buses share this multiplexer and the DMA's gates: opening them again changes nothing. */
-        top.wr32(mt6893_sd::kMuxI2c.clear, mt6893_sd::kMuxI2c.gate);
-        top.wr32(mt6893_sd::kMuxI2c.update, mt6893_sd::kMuxI2c.update_bit);
-        const Gate gates[] = {mt6893_sd::kGateApDmaBus, mt6893_sd::kGateApDma, kGateI2c0};
-        for (const Gate &gate : gates)
-            infra_.wr32(gate.run, gate.bit);
-        udelay(10u);
-        for (const Gate &gate : gates)
-            if ((infra_.rd32(gate.status) & gate.bit) != 0u) {
-                klog("[MT6893-TOUCH] a clock does not start: %#x\n", infra_.rd32(gate.status));
-                return false;
-            }
         const uint16_t high = i2c_.rd16(kTiming), low = i2c_.rd16(kLowTiming);
-        klog("[MT6893-TOUCH] from Linux: bus timing %#x %#x, divider %#x\n", high, low, i2c_.rd16(kDivider));
-        if (high == 0u || low == 0u) return false; /* never set up */
+        klog("[MT6893-TOUCH] found: bus timing %#x %#x, divider %#x\n", high, low, i2c_.rd16(kDivider));
+        if (!has_timing()) return false;
         reset();
         return true;
     }
@@ -120,6 +115,24 @@ class Bus {
     uint32_t last_events() const noexcept { return events_; }
 
   private:
+    /* The other I2C buses share this multiplexer and the DMA's gates: opening them again changes nothing. */
+    bool clocks_run(const MmioRegion &top) noexcept {
+        top.wr32(mt6893_sd::kMuxI2c.clear, mt6893_sd::kMuxI2c.gate);
+        top.wr32(mt6893_sd::kMuxI2c.update, mt6893_sd::kMuxI2c.update_bit);
+        const Gate gates[] = {mt6893_sd::kGateApDmaBus, mt6893_sd::kGateApDma, kGateI2c0};
+        for (const Gate &gate : gates)
+            infra_.wr32(gate.run, gate.bit);
+        udelay(10u);
+        for (const Gate &gate : gates)
+            if ((infra_.rd32(gate.status) & gate.bit) != 0u) {
+                klog("[MT6893-TOUCH] a clock does not start: %#x\n", infra_.rd32(gate.status));
+                return false;
+            }
+        return true;
+    }
+    /* With the clocks running. */
+    bool has_timing() const noexcept { return i2c_.rd16(kTiming) != 0u && i2c_.rd16(kLowTiming) != 0u; }
+
     void reset() noexcept {
         uint16_t timing[sizeof(kTimingRegs) / sizeof(kTimingRegs[0])];
         uint32_t n = 0u;
@@ -467,6 +480,7 @@ void drive() noexcept {
     const bool tablet = mode != 3;
     if (!g_test_source) {
         klog("[MT6893-TOUCH] switching on I2C0\n"); /* the last line if that hangs */
+        (void)mt6893_sd::supply_touchscreen();      /* if it stays off, the chip gives no answer */
         if (!g_pins.open() || !g_bus.open() || !start_chip()) {
             klog("[MT6893-TOUCH] off: the chip cannot be used\n");
             return;

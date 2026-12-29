@@ -4,9 +4,11 @@
  * mt6893_usb_dma.cpp.
  *
  * Set up here: the controller's clock gates, power and port in the host role, the PHY's role, a controller reset.
+ * After a start without Linux also: a reset of both controllers, and the PHY's supplies and settings (mt6893_usb_phy.hpp).
  * Relied on from Linux: the PLLs, the PHY's supplies and calibration, and 5 V on the port. That comes from the
- * charger chip's boost converter and is on if Linux had a USB device attached when macOS was started. Nothing here
- * writes to the charger chip; its state is read and logged, to show who supplies the port.
+ * charger chip's boost converter and is on if Linux had a USB device attached when macOS was started. Without
+ * Linux mt6893_port_power.cpp switches it. Nothing here writes to the charger chip; its state is read and logged, to show who
+ * supplies the port.
  *
  * The controller also needs a plan for each interrupt and isochronous endpoint, which Apple's driver does not know:
  * mt6893_usb_proto.hpp, plan_periodic().
@@ -24,7 +26,10 @@
 #include "apple_usb_bridge.hpp"
 #include "malum_platform.hpp"
 #include "mt6893_guide.hpp"
+#include "mt6893_pmic.hpp"
+#include "mt6893_safety.hpp"
 #include "mt6893_sd_power.hpp"
+#include "mt6893_usb_phy.hpp"
 #include "mt6893_usb_proto.hpp"
 #include "vma2_kpi.hpp"
 #include "xhci_handoff.hpp"
@@ -61,7 +66,7 @@ constexpr uint32_t kWatchdogMs = 50u;
 constexpr uint32_t kMaxPortLines = 40u;
 
 constinit Bridge g_bridge;
-MmioRegion g_top, g_infra, g_ippc, g_phy, g_device, g_xhci, g_gicd;
+MmioRegion g_top, g_infra, g_ippc, g_phy, g_phy_block, g_device, g_xhci, g_gicd;
 uint32_t g_op, g_runtime, g_kicks;
 bool g_polled, g_no_plan, g_show_keys;
 uint32_t g_hid_reads, g_hid_reports, g_hid_keys; /* keys: reports with a key held down */
@@ -72,8 +77,8 @@ uint32_t g_init_state;
 bool map_all() noexcept {
     return g_top.map(kTopckgenPhys, kBlockBytes) && g_infra.map(kInfraAoPhys, kBlockBytes) &&
            g_ippc.map(kIppcPhys, kIppcBytes) && g_phy.map(kPhyPhys, kPhyBytes) &&
-           g_device.map(kDevicePhys, kDeviceBytes) && g_xhci.map(kXhciPhys, kXhciBytes) &&
-           g_gicd.map(kGicdPhys, kGicdBytes);
+           g_phy_block.map(kPhyBlockPhys, kPhyBlockBytes) && g_device.map(kDevicePhys, kDeviceBytes) &&
+           g_xhci.map(kXhciPhys, kXhciBytes) && g_gicd.map(kGicdPhys, kGicdBytes);
 }
 
 /* Before anything else: a register access to a block without its clock may never return. */
@@ -94,14 +99,36 @@ bool start_clocks() noexcept {
     return false;
 }
 
+/* After Linux only for the log, where both should say 0. The PHY's supplies come before its registers. */
+void prepare_phy() noexcept {
+    const bool bare = mt6893_safety::without_linux();
+    uint32_t off = ~0u;
+    {
+        mt6893_pmic::Session pmic(1000u);
+        if (pmic.ready()) off = check_phy_supplies(pmic, bare);
+    }
+    udelay(1000u); /* the supplies' own time to come up, 960 us */
+    if (bare) {
+        const uint32_t reset = g_ippc.rd32(kIppcReset);
+        klog("[MT6893-USB] resetting both controllers: %#x\n", reset);
+        g_ippc.wr32(kIppcReset, reset | 1u);
+        udelay(1u);
+        g_ippc.wr32(kIppcReset, reset & ~1u);
+    }
+    const uint32_t bias = g_phy_block.rd32(0x304u), slew = g_phy_block.rd32(0x314u);
+    const uint32_t different = set_up_phy(g_phy_block, bare);
+    klog("[MT6893-USB] PHY: supplies off %#x, %u settings unlike Linux's%s; bias %#x, slew %#x\n", off,
+         different, bare ? ", set" : "", bias >> 19 & 0x1Fu, slew >> 12 & 7u);
+}
+
 bool host_role() noexcept {
     const uint32_t port = g_ippc.rd32(kIppcPort), role = g_phy.rd32(kPhyRole);
     const uint32_t power = g_ippc.rd32(kIppcHostPower);
     const bool was_host = port_is_host(port) && phy_is_host(role);
-    klog("[MT6893-USB] from Linux: %s role, port %#x, PHY %#x, power %#x, status %#x %#x\n",
+    klog("[MT6893-USB] found: %s role, port %#x, PHY %#x, power %#x, status %#x %#x\n",
          was_host ? "host" : "device", port, role, power, g_ippc.rd32(kIppcStatus1),
          g_ippc.rd32(kIppcStatus2));
-    if (!was_host) klog("[MT6893-USB] Linux had no USB device attached: expect no 5 V on the port\n");
+    if (!was_host) klog("[MT6893-USB] no USB device was attached: expect no 5 V on the port\n");
 
     if ((power & kHostPoweredDown) != 0u) g_ippc.wr32(kIppcHostPower, power & ~kHostPoweredDown);
     if (!phy_is_host(role)) g_phy.wr32(kPhyRole, phy_host(role));
@@ -303,7 +330,9 @@ bool bring_up() noexcept {
         klog("[MT6893-USB] could not map the registers\n");
         return false;
     }
-    if (!start_clocks() || !host_role()) return false;
+    if (!start_clocks()) return false;
+    prepare_phy();
+    if (!host_role()) return false;
 
     const uint32_t first = g_xhci.rd32(0u), structure = g_xhci.rd32(4u), features = g_xhci.rd32(0x10u);
     const xhci::host::Capabilities caps = {first & 0xFFu, first >> 16, 0u, g_xhci.rd32(0x18u) & ~31u,

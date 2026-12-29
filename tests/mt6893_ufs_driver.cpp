@@ -41,6 +41,7 @@ uint32_t top_mux, infra_gates, ref_clock = 3, link = 2, other_writes;
 bool in_quiesce = false;
 bool combined = true; /* the kernel maps memory uncached if asked */
 bool generic = true, node = true, irq_works = true, registered, locked;
+bool without_linux = false; /* the first bootloader has started macOS */
 std::string args, log;
 int thread = 1; /* 1: a caller, 2: the collector */
 malum::IOInterruptHandlerFn handler;
@@ -162,6 +163,9 @@ struct IOMemoryDescriptor {
 
 using namespace malum;
 namespace drv = malum::mt6893_ufs;
+bool malum::mt6893_safety::without_linux() noexcept {
+    return world::without_linux;
+}
 void malum::ufs_journal::start() noexcept {} /* mt6893_ufs_journal.cpp */
 
 static uint64_t get_segment(IOMemoryDescriptor *md, uint64_t at, uint64_t *len, uint32_t) {
@@ -696,7 +700,10 @@ struct ChipRig : Rig {
         world::generic = false;
         world::chip = &chip;
     }
-    ~ChipRig() { world::chip = nullptr; }
+    ~ChipRig() {
+        world::chip = nullptr;
+        world::without_linux = false;
+    }
     bool reads(uint64_t block, uint64_t offset = 0) {
         IOMemoryDescriptor in{nullptr, {{kBuffers, 8192}}, kIODirectionIn};
         return whole(in, block, 2) == 0 && shows(*this, in, offset + block);
@@ -779,6 +786,23 @@ const std::vector<std::function<void(ufsmodel::Chip &)>> kNoLink = {
         ChipRig r;
         CHECK(r.start(kCold) && r.m.starts == 0 && r.chip.changes == 0 && r.reads(5));
         r.clean();
+    }
+    { /* but not the bootloader's: its gear is not known */
+        ChipRig r;
+        world::without_linux = true;
+        CHECK(r.start(kCold) && r.m.starts == 1 && r.m.gear_changes == 1 && logged("gear 4/4, lanes 2/2"));
+        CHECK(logged("whatever the bootloader left") && r.reads(77) && r.reads(65534));
+        r.clean();
+        ChipRig q; /* and without leave to start a new one there is no disk */
+        world::without_linux = true;
+        CHECK(!q.start("") && q.m.starts == 0 && q.m.commands == 0 && q.chip.changes == 0 &&
+              logged("the link has to start anew"));
+        q.clean();
+        ChipRig s; /* a link that the bootloader left hibernating or off */
+        world::without_linux = true;
+        s.chip.hibernating = true;
+        CHECK(s.start(kCold) && s.m.starts == 1 && s.reads(5));
+        s.clean();
     }
     for (int gear = 0; gear <= 5; ++gear) {
         ChipRig r;

@@ -6,7 +6,9 @@
 #include "bt_sim.hpp"
 #include "mt6893_awake.hpp"
 #include "mt6893_charge.hpp"
+#include "mt6893_port_power.hpp"
 #include "mt6893_clock.hpp"
+#include "mt6893_clock_start.hpp"
 #include "mt6893_cpu_labels.hpp"
 #include "mt6893_sched_big.hpp"
 #include "mt6893_guide.hpp"
@@ -138,6 +140,7 @@ extern "C" int malum_mt6893_before_find_bsd_root(char *rootName, unsigned int ro
         malum::klog("[MT6893-KEXT] online\n");
         malum::radio_journal::start();
         malum::mt6893_safety::start();
+        malum::mt6893_clock_start::run(); /* before the GPU: both use the same way to a power chip */
         malum::mt6893_traps::start();
         malum::mt6893_ram::start(); /* its test wants the memory before the others take it */
         (void)malum::nvram::register_controller();
@@ -159,6 +162,7 @@ extern "C" int malum_mt6893_before_find_bsd_root(char *rootName, unsigned int ro
         malum::mt6893_sched_big::start();
         (void)malum::mt6893_awake::hold();
         malum::mt6893_charge::start();
+        malum::mt6893_port_power::start();
         malum::mt6893_load::start();
         malum::load_log::start();
 #ifdef MALUM_WIFI_SIM

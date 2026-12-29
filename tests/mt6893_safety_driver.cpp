@@ -62,7 +62,9 @@ struct FakeMmio {
 #include "../drivers/experimental/mt6893/mt6893_audio_test.cpp"
 void malum::load_log::print_kept() noexcept {}
 static int32_t g_scheduler_mc = 0; /* what the scheduler was told last */
-void malum::mt6893_sched_big::heat(int32_t mc) noexcept { g_scheduler_mc = mc; }
+void malum::mt6893_sched_big::heat(int32_t mc) noexcept {
+    g_scheduler_mc = mc;
+}
 
 using namespace malum;
 namespace safety = malum::mt6893_safety;
@@ -99,6 +101,7 @@ void (*g_thread)(void *);
 
 /* A start without Linux: controllers that nobody has set up, and what is behind their command register. */
 bool g_cold;
+bool g_stuck_charger; /* the second one takes no value */
 struct Lvts {
     bool dead;      /* does not answer at all */
     uint32_t count; /* of its oscillator, 0: a broken one */
@@ -107,6 +110,8 @@ struct Lvts {
 };
 std::map<uint64_t, Lvts> g_lvts;
 int32_t g_cool_sensor; /* its fuse value is another chip's: -1 none */
+
+constexpr uint32_t kCharger2 = 3u << 16 | 0x1Au << 8;
 
 uint32_t &reg(uint64_t pa) {
     return g_regs[pa];
@@ -177,8 +182,14 @@ void i2c_start(uint32_t bus, uint64_t i2c, uint64_t dma) {
         g_ram[reg(dma + 0x20u) - static_cast<uint32_t>(kRam)] = g_audio && tx[0] == 0u ? 0x76u : g_chip[key];
     } else {
         ++g_i2c_writes;
-        CHECK(bus == 7u && tx_len == 2u && ((tx[0] == 1u && tx[1] == 0u) || g_audio));
-        if (!(g_stuck_amplifier && address == 0x5Au)) g_chip[key] = tx[1];
+        if (bus == 3u) { /* the second charger: first the watchdog, then off */
+            CHECK(tx_len == 2u && ((tx[0] == 5u && tx[1] == 0x87u) || (tx[0] == 1u && tx[1] == 0x8Bu)));
+            CHECK(tx[0] == 5u || (g_chip[bus << 16 | address << 8 | 5u] & 0x30u) == 0u);
+            if (!g_stuck_charger) g_chip[key] = tx[1];
+        } else {
+            CHECK(bus == 7u && tx_len == 2u && ((tx[0] == 1u && tx[1] == 0u) || g_audio));
+            if (!(g_stuck_amplifier && address == 0x5Au)) g_chip[key] = tx[1];
+        }
     }
     reg(i2c + 0x0Cu) |= 1u;
 }
@@ -286,6 +297,7 @@ void write(uint64_t pa, uint32_t v) {
     for (const auto &[run, status] : gates)
         if (pa == kInfra + run) reg(kInfra + status) &= ~v;
     if (pa == 0x11CB2E04u) reg(0x11CB2E00u) &= ~v;
+    if (pa == 0x11008E04u) reg(0x11008E00u) &= ~v;
     if (pa == kWrap + 0xCA4u) g_wait_value = 0u;
     if (pa == 0x11CB000Cu || pa == 0x11D0300Cu) {
         reg(pa) &= ~v;
@@ -350,6 +362,7 @@ void hand_over_fuses(uint32_t golden, const std::function<void(uint8_t *)> &dama
         for (uint32_t b = 0u; b < 3u; ++b)
             put(safety::kFuseClock[i][b], clock_of(i) >> (8u * b));
     put(3u, golden);
+    p[4u * 31u] = 0x10u; /* the chip's class */
     if (damage) damage(p);
     const uint64_t at = safety::kHandoverPhys + safety::kFusesAt;
     reg(at) = static_cast<uint32_t>(safety::kFusesMagic);
@@ -381,7 +394,9 @@ void reset(const std::string &args = "") {
             reg(base + 0x54u + 4u * i) = 5000u;
     }
     g_chip[7u << 16 | 0x58u << 8 | 1u] = g_chip[7u << 16 | 0x5Au << 8 | 1u] = 7u;
-    g_chip[3u << 16 | 0x1Au << 8 | 1u] = 0x8Bu;
+    g_chip[kCharger2 | 1u] = 0x8Bu;
+    g_chip[kCharger2 | 5u] = 0x87u;
+    g_stuck_charger = false;
     g_now_us = 5000000u;
     set_log64(RL_HZ, 1000000u);
     set_log64(RL_WDT_PA, 0x10007000u);
@@ -428,7 +443,11 @@ void reset_cold(const std::string &args = "") {
             reg(base + off) = 0u;
         g_lvts[base] = {false, clock_of(i), 0u, {}};
     }
-    for (const uint64_t i2c : {0x11CB0000u, 0x11D03000u})
+    reg(0x11008E00u) = 0x1Fu;
+    reg(kGpio + 0x490u) = 0x33000022u;
+    reg(0x11F20060u) = 0x00018002u;
+    reg(0x11F200D0u) = 0xAF00u;
+    for (const uint64_t i2c : {0x11CB0000u, 0x11D03000u, 0x11015000u})
         reg(i2c + 0x20u) = 0x1303u, reg(i2c + 0x2Cu) = 0u;
     reg(kGpio + 0x440u) = 0x11000000u;
     reg(0x11EA00B0u) = 0xAF00u;
@@ -492,6 +511,16 @@ bool quiesce() noexcept {
     return true;
 }
 } // namespace malum::mt6893_usb
+namespace malum::mt6893_port_power {
+uint32_t g_quiet_stops, g_looks; /* mt6893_port_power_test.cpp runs the real one */
+bool quiesce(uint32_t, bool quiet) noexcept {
+    g_quiet_stops += quiet;
+    return true;
+}
+void check_alive(uint32_t) noexcept {
+    ++g_looks;
+}
+} // namespace malum::mt6893_port_power
 namespace malum::mt6893_charge {
 bool quiesce(uint32_t) noexcept {
     return true;
@@ -703,12 +732,20 @@ static void without_linux() {
     CHECK(logged("I2C5 set up for 400 kHz: ok") && model::reg(0x11F00020u) == 0x1Bu &&
           model::reg(0x11F00028u) == 0x1201u && model::reg(0x11F0002Cu) == 0x23u &&
           model::reg(0x11F0003Cu) == 0x100Au && logged("I2C7 set up for 100 kHz: ok"));
+    CHECK(logged("I2C0 set up for 100 kHz: ok") && model::reg(0x11015020u) == 0x13Bu &&
+          model::reg(0x11015028u) == 0x7E01u && model::reg(0x1101502Cu) == 0x7Fu &&
+          model::reg(0x1101503Cu) == 0x1013u && model::reg(0x11008E00u) == 0x1Eu &&
+          !(model::reg(model::kInfra + 0x90u) & 1u << 11));
+    CHECK(model::reg(model::kGpio + 0x490u) == 0x33110022u && model::reg(0x11F20060u) == 2u &&
+          model::reg(0x11F20080u) == 3u << 15 && model::reg(0x11F20020u) == 0x3Fu &&
+          model::reg(0x11F200D0u) == 0xAF0Fu);
     for (uint32_t i = 0u; i < 0x400u; i += 4u) /* taken */
         CHECK(model::reg(page + i) == 0u);
     CHECK(model::reg(model::kGpio + 0x440u) == 0x11000011u && model::reg(0x11EA0050u) == 1u &&
           model::reg(0x11EA0070u) == 0x01800000u && model::reg(0x11EA0020u) == 0x3Fu);
     CHECK(!model::run(120u) && model::duty() == 77u && !safety::g.suspect &&
           safety::g.sensors_on == 0x1FFFFu);
+    CHECK(safety::from_bootloader() && safety::chip_class() == 0x10u);
     CHECK(model::reg(safety::kLvtsCpuPhys + 0x54u) == model::clock_of(0u) * model::gain(0u) >> 14);
     /* The limit is where it should be. */
     model::g_soc_mc = 104000;
@@ -719,11 +756,35 @@ static void without_linux() {
     /* The second charger, as somebody left it. */
     model::reset_cold();
     model::hand_over_fuses(40u);
-    model::g_chip[3u << 16 | 0x1Au << 8 | 1u] = 0x9Bu;
-    model::g_chip[3u << 16 | 0x1Au << 8 | 8u] = 0x14u;
-    model::g_mv = 4380;
-    CHECK(model::run(30u) && logged("ON, WITHOUT CONTROL, CHARGING") && logged("charged too far"));
-    CHECK(model::g_i2c_writes == 4u); /* the amplifiers, twice; nothing to the charger: i2c_start() checks */
+    model::g_chip[model::kCharger2 | 1u] = 0x9Bu;
+    model::g_chip[model::kCharger2 | 8u] = 0x14u;
+    CHECK(!model::run(60u) && logged("second charger was on (0x9b, chip 0), now off") &&
+          logged("second charger: off (0x8b 0)"));
+    CHECK(model::g_chip[model::kCharger2 | 1u] == 0x8Bu && model::g_i2c_writes == 3u);
+    CHECK(safety::second_charger_off() && safety::from_bootloader() &&
+          malum::mt6893_port_power::g_looks >= 50u);
+    model::g_chip[model::kCharger2 | 1u] = 0x9Bu; /* it comes back with its start values */
+    model::g_chip[model::kCharger2 | 5u] = 0x9Fu & 0xB7u;
+    CHECK(!model::run(20u) && model::g_chip[model::kCharger2 | 1u] == 0x8Bu &&
+          model::g_chip[model::kCharger2 | 5u] == 0x87u && model::g_i2c_writes == 5u);
+
+    /* One that cannot be switched off, is another chip, or gives 5 V: a few tries, then only the voltage protects. */
+    for (const uint32_t what : {0u, 1u, 2u, 3u}) {
+        model::reset_cold();
+        model::hand_over_fuses(40u);
+        model::g_stuck_charger = what == 0u;
+        model::g_chip[model::kCharger2 | 0x0Bu] = what == 1u ? 0x10u : 0x08u;
+        model::g_chip[model::kCharger2 | 1u] = what == 2u ? 0xBBu : what == 3u ? 0x95u : 0x9Bu;
+        model::g_chip[model::kCharger2 | 8u] = 0x14u;
+        CHECK(!model::run(120u) && logged("ON, WITHOUT CONTROL, CHARGING") && !safety::second_charger_off());
+        CHECK(logged(what == 0u   ? "it stays on"
+                     : what == 1u ? "another chip"
+                     : what == 2u ? "it gives 5 V"
+                                  : "unknown settings"));
+        CHECK(model::g_i2c_writes == (what == 0u ? 7u : 2u)); /* two for the amplifiers */
+        model::g_mv = 4380;
+        CHECK(model::run(30u) && logged("charged too far"));
+    }
 
     /* An oscillator that counts wrong: the factory's count. */
     model::reset_cold();
@@ -758,6 +819,7 @@ static void without_linux() {
         model::reset_cold();
         model::hand_over_fuses(40u, damage);
         CHECK(!model::run(60u) && model::duty() == 255u && logged(why) && !safety::g.cold);
+        CHECK(safety::from_bootloader() && safety::chip_class() == 0u);
         CHECK(safety::g.amplifiers_done && logged("second charger: off")); /* their buses work all the same */
     }
     model::reset_cold();
@@ -778,6 +840,7 @@ static void without_linux() {
     model::hand_over(40u, 47000, 42000);
     CHECK(!model::run(120u) && model::duty() == 77u && logged("Linux's record is there") &&
           model::reg(page + 16u) == 0u);
+    CHECK(!safety::from_bootloader() && safety::chip_class() == 0u);
     CHECK(!logged("I2C3 set up")); /* the buses, too */
 }
 
@@ -800,7 +863,8 @@ static void faults() {
          [] {
              model::g_mv = 4380;
              model::g_current = 200;
-             model::g_chip[3u << 16 | 0x1Au << 8 | 1u] = 0x9Bu;
+             model::g_chip[model::kCharger2 | 1u] = 0x9Bu;
+             model::g_stuck_charger = true;
          }},
     };
     for (const Case &c : cases)
@@ -926,10 +990,12 @@ static void clocks() {
     safety::clocks_up(true);
     CHECK(!model::run(60u) && safety::last_reading().fast && model::duty() == 77u);
     CHECK(!safety::test_fan(29u) && !safety::test_fan(101u) && !model::run(1u) && model::duty() == 77u);
-    CHECK(safety::test_fan(65u) && !model::run(1u) && model::duty() == 165u && safety::last_reading().duty == 165u &&
-          safety::last_reading().fast);
-    CHECK(!model::run(8u) && model::duty() == 165u && safety::test_fan(65u) && !model::run(8u) && model::duty() == 165u);
-    CHECK(!model::run(3u) && model::duty() == 255u && logged("fan test: no answer any more")); /* it has died */
+    CHECK(safety::test_fan(65u) && !model::run(1u) && model::duty() == 165u &&
+          safety::last_reading().duty == 165u && safety::last_reading().fast);
+    CHECK(!model::run(8u) && model::duty() == 165u && safety::test_fan(65u) && !model::run(8u) &&
+          model::duty() == 165u);
+    CHECK(!model::run(3u) && model::duty() == 255u &&
+          logged("fan test: no answer any more")); /* it has died */
     CHECK(!model::run(60u) && model::duty() == 255u);
     CHECK(safety::test_fan(0u) && !model::run(90u) && model::duty() == 77u);
     /* A panic: the whole fan at once, and the watching thread, on a core that still runs, does not slow it down. */
@@ -984,7 +1050,8 @@ static void clocks() {
     begin("malum_fan_busy=50");
     model::g_board_raw = 1700; /* below 40 C */
     safety::clocks_up(true);
-    CHECK(safety::test_fan(65u) && !model::run(300u) && model::duty() == 255u); /* dead for good: not for ever */
+    CHECK(safety::test_fan(65u) && !model::run(300u) &&
+          model::duty() == 255u); /* dead for good: not for ever */
     CHECK(!model::run(420u) && logged("back to the rules"));
     begin("malum_fan_busy=3");
     CHECK(logged("77/255 at full load"));
@@ -1060,7 +1127,9 @@ static void cuts() {
         model::g_soc_mc = t < 5000u ? 45000 : 45000 + static_cast<int32_t>(t - 5000u) * 50;
         if (model::g_soc_mc > 140000) model::g_soc_mc = 140000;
     };
+    malum::mt6893_port_power::g_quiet_stops = 0u;
     CHECK(model::run(20u) && was_cut("CUTTING THE POWER NOW: the chip is too hot"));
+    CHECK(malum::mt6893_port_power::g_quiet_stops == 1u); /* the port's 5 V */
     CHECK(since() > 6340u && since() < 6700u);
     /* The same, unseen by any driver of the clocks. */
     begin();

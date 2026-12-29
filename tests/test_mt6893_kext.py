@@ -70,6 +70,9 @@ class TestMt6893Kext(unittest.TestCase):
     def test_usb_input_next_to_other_data(self) -> None:
         self.run_cpp("mt6893_usb_bounce_test.cpp")
 
+    def test_usb_phy_without_linux(self) -> None:
+        self.run_cpp("mt6893_usb_phy_test.cpp")
+
     def test_audio_limits(self) -> None:
         self.run_cpp("mt6893_audio_test.cpp")
 
@@ -346,7 +349,9 @@ class TestMt6893Kext(unittest.TestCase):
             self.run_cpp("mt6893_touch_driver.cpp", Path(td))
             self.run_cpp("mt6893_clock_identity_test.cpp", Path(td))
             self.run_cpp("mt6893_clock_test.cpp", Path(td))
+            self.run_cpp("mt6893_clock_start_test.cpp", Path(td))
             self.run_cpp("mt6893_charge_test.cpp", Path(td))
+            self.run_cpp("mt6893_port_power_test.cpp", Path(td))
             self.run_cpp("mt6893_cpu_labels_test.cpp", Path(td))
             self.run_cpp("mt6893_sched_big_test.cpp", Path(td))
 

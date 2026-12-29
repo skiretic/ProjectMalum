@@ -193,13 +193,19 @@ static __attribute__((noreturn)) void go_to_linux(const char *why) {
     leave(entry, tree);
 }
 
-/* Any exception. The stack is empty again. */
+/* Any exception. The stack is empty again, or as it was when the attempt began that ended here. */
+extern uint64_t attempt_sp __attribute__((visibility("hidden")));
+void give_up(uint64_t sp) __attribute__((noreturn, visibility("hidden")));
 void stage1_fault(uint64_t esr, uint64_t elr, uint64_t far) {
     static int again;
-    if (again)
-        for (;;)
-            __asm__ volatile("wfe"); /* the watchdog ends it, and the next start is Linux */
-    again = 1;
+    const uint64_t back = attempt_sp;
+    attempt_sp = 0; /* an exception in here is not part of it */
+    if (!back) {
+        if (again)
+            for (;;)
+                __asm__ volatile("wfe"); /* the watchdog ends it, and the next start is Linux */
+        again = 1;
+    }
     puts_("\nexception ");
     hex(esr);
     puts_(" at ");
@@ -207,6 +213,10 @@ void stage1_fault(uint64_t esr, uint64_t elr, uint64_t far) {
     puts_(" address ");
     hex(far);
     put('\n');
+    if (back && esr >> 26 == 0x25) { /* a data abort */
+        puts_("the rest of this is left out\n");
+        give_up(back);
+    }
     go_to_linux("the first stage failed");
 }
 

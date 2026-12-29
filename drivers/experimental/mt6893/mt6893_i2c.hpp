@@ -6,8 +6,9 @@
  * is not interrupted. Sessions of different buses do not wait for each other. A thread must not open a second session
  * of a bus that it holds.
  *
- * What may be written is a list, write_allowed(). Of the main charger it has the input limit and the battery's current, and of
- * the USB-C controller one value each for three registers, see mt6893_charge_policy.hpp; of the second charger nothing. The
+ * What may be written is a list, write_allowed(). Of the main charger it has the input limit and the battery's current
+ * (mt6893_charge_policy.hpp) and the 5 V for the port (mt6893_port_power.hpp), and of the USB-C controller a few values of three
+ * registers; the second charger can only be switched off. The
  * speaker amplifiers have a second list, amplifier_write(), for the audio driver, and a lock: after forbid_amplifiers() they
  * can only be switched off. */
 
@@ -15,11 +16,13 @@
 #include <stdint.h>
 
 #include "mt6893_charge_policy.hpp"
+#include "mt6893_port_power.hpp"
 
 namespace malum::mt6893_i2c {
 
-enum class Bus : uint32_t { I2c3, I2c5, I2c7 };
-inline constexpr uint32_t kBuses = 3u;
+/* I2C0 is the touchscreen's, whose driver has a way of its own to it (mt6893_touch.cpp): here it is only set up. */
+enum class Bus : uint32_t { I2c3, I2c5, I2c7, I2c0 };
+inline constexpr uint32_t kBuses = 4u;
 
 inline constexpr uint8_t kCardSupplies = 0x64u;          /* I2C5: MT6360 LDO block */
 inline constexpr uint8_t kAmplifiers[] = {0x58u, 0x5Au}; /* I2C7: AW87390, left and right */
@@ -29,23 +32,31 @@ inline constexpr uint8_t kSecondCharger = 0x1Au;         /* I2C3: SGM41513 */
 /* A bare write, `data` starting with the register number. */
 inline constexpr bool write_allowed(Bus bus, uint8_t address, const uint8_t *data, uint32_t length) noexcept {
     if (bus == Bus::I2c5 && address == mt6893_charge::kCharger)
-        return length == 2u && mt6893_charge::write_allowed(data[0], data[1]);
+        return length == 2u && (mt6893_charge::write_allowed(data[0], data[1]) ||
+                                mt6893_port_power::boost_write_allowed(data[0], data[1]));
     if (bus == Bus::I2c5 && address == mt6893_charge::kPort)
-        return length == 2u && mt6893_charge::port_write_allowed(data[0], data[1]);
-    if (bus == Bus::I2c5) /* LDO3 and LDO5 control, LDO3 at 3.3 or 1.8 V: value, checksum, dummy */
+        return length == 2u && (mt6893_charge::port_write_allowed(data[0], data[1]) ||
+                                mt6893_port_power::role_write_allowed(data[0], data[1]));
+    if (bus == Bus::I2c5) /* LDO3 and LDO5 control, LDO3 at 3.3 or 1.8 V: value, checksum, dummy.
+                           * LDO2, the touchscreen's: 2.8 V and on, never off */
         return address == kCardSupplies && length == 4u &&
                (data[0] == 0x05u || data[0] == 0x0Bu ||
-                (data[0] == 0x09u && (data[1] == 0xD0u || data[1] == 0x40u)));
+                (data[0] == 0x09u && (data[1] == 0xD0u || data[1] == 0x40u)) ||
+                (data[0] == 0x11u && (data[1] & 0x4Fu) == 0x40u) || (data[0] == 0x15u && data[1] == 0x8Au));
+    if (bus == Bus::I2c3) /* charging and 5 V off, watchdog off; the other bits as this chip has them */
+        return address == kSecondCharger && length == 2u &&
+               ((data[0] == 0x01u && (data[1] & 0x7Eu) == 0x0Au) ||
+                (data[0] == 0x05u && (data[1] | 0x08u) == 0x8Fu));
     if (bus == Bus::I2c7) /* off, always. amplifier_write() has the rest. */
         return (address == kAmplifiers[0] || address == kAmplifiers[1]) && length == 2u &&
                data[0] == kAmplifierControl && data[1] == 0u;
     return false;
 }
 
-/* After a start without Linux: the clocks of a bus and its timing, at the speed that it has in Linux. Before the first
- * Session. False if its clock does not run. */
+/* After a start without Linux: the clocks of a bus and its timing, at the speed that it has in Linux, and for I2C0 and I2C3
+ * the pins. Before the first Session. False if its clock does not run. */
 bool set_up_bus(Bus bus) noexcept;
-/* This for every bus here, and the pins of I2C3. The first bootloader has set up the pins of the other two. */
+/* This for every bus here. The first bootloader has set up the pins of I2C5 and I2C7. */
 void set_up_buses() noexcept;
 
 /* The amplifiers' settings are the vendor's data for these speakers, among them their limits of voltage and power. Another
@@ -104,6 +115,7 @@ class Session {
     bool read(uint8_t address, uint8_t reg, uint8_t *data, uint32_t length) noexcept;
 
   private:
+    mt6893_port_power::Empty empty_; /* see there: without it the port's 5 V do not go on */
     static void note_amplifier(uint8_t address, const uint8_t *data) noexcept;
     uint32_t bus_;
     bool held_ = false, ready_ = false;
