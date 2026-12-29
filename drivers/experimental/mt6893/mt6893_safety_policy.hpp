@@ -115,13 +115,15 @@ inline constexpr uint32_t soc_duty(int32_t mc) noexcept {
 
 /* With the clocks up. The chip passes 80 C within a second whatever the fan does, and the clocks' driver answers that. What
  * the fan decides is how warm the board gets over minutes, so its speed follows the board, without jumps that one can hear.
- * kBusyDuty is the lowest speed that costs no clocks at full load, heat-soaked; malum_fan_busy=PERCENT replaces it.
- * Measured: not yet, so the whole fan as before. */
-inline constexpr uint32_t kBusyDuty = kDutyFull;
-inline constexpr int32_t kBusyFromMc = 40000, kBusyMc = 44000, kBusyToMc = 47000;
-/* The battery has no sensor, only the board near it. From 45 C on it gets 500 mA at most, and only at 57 C the charger also
- * takes less from the supply (mt6893_charge_policy.hpp): nothing ever stops the charging. */
-inline constexpr int32_t kFanFullBoardMc = 50000;
+ * kBusyDuty costs next to no work at full load, heat-soaked; malum_fan_busy=PERCENT replaces it. Measured in Linux at 65 %,
+ * against the whole fan: 1.9 % less from all cores and 0.3 % from the big ones, with the GPU busy too 2.7 % and 3.1 %, and a
+ * board that is 1.5 to 2.2 C warmer, 51.0 C at most. At 40 % all cores lost 9 to 11 %. */
+inline constexpr uint32_t kBusyDuty = 178u; /* 70 % */
+inline constexpr int32_t kBusyFromMc = 40000, kBusyMc = 44000, kBusyToMc = 51500;
+/* Above what full load reaches with kBusyDuty, about 51 C, and 4 C before the charger takes less from the supply. The battery
+ * has no sensor, only the board near it: with malum_charge it gets 500 mA at most from 45 C on (mt6893_charge_policy.hpp).
+ * Nothing ever stops the charging. */
+inline constexpr int32_t kFanFullBoardMc = 53000;
 inline constexpr int32_t kFanFullSocMc = 85000; /* the clocks go back to the start rows */
 inline constexpr uint32_t kFanFullMs = 30000u;  /* at least that long */
 /* The board has to be that much cooler before the fan slows down. */

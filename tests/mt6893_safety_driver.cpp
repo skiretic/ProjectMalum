@@ -13,6 +13,7 @@
 #include <memory>
 #include <sstream>
 #include <string>
+#include <utility>
 
 #include "vma2_kpi.hpp"
 
@@ -82,7 +83,9 @@ std::function<void()> g_every; /* before each look */
 std::function<void()> g_nap;   /* while one thread waits for the other in stop_devices() */
 int32_t g_soc_mc, g_board_raw, g_mv;
 int16_t g_current;
-uint32_t g_peak; /* fastest that the fan ran */
+uint32_t g_peak;                   /* fastest that the fan ran */
+uint32_t g_least;                  /* lowest speed that was written, if a test sets it to more first */
+std::function<void()> g_gate_read; /* once, before the next read of the PWM's clock gate */
 uint32_t duty();
 uint32_t g_golden; /* what the sensors were calibrated with */
 bool g_lvts_dead, g_lvts_frozen, g_adc_dead, g_pmic_dead, g_no_ack, g_stuck_amplifier;
@@ -190,6 +193,7 @@ int32_t playing(uint32_t side) {
 }
 
 uint32_t read(uint64_t pa) {
+    if (g_gate_read && pa == kInfra + FAN_GATE_STATUS) std::exchange(g_gate_read, nullptr)();
     if (pa >= kPwm && pa < kPwm + 0x1000u) CHECK(!stopped(FAN_GATE_STATUS, FAN_GATE_BITS));
     for (const uint64_t base : {safety::kLvtsCpuPhys, safety::kLvtsSocPhys}) {
         if (pa < base || pa >= base + 0x400u) continue;
@@ -294,6 +298,7 @@ void write(uint64_t pa, uint32_t v) {
     reg(pa) = v;
     if ((pa >= kPwm && pa < kPwm + 0x1000u) || pa - kGpio < 0x1000u)
         g_peak = duty() > g_peak ? duty() : g_peak;
+    if (pa == kPwm + FAN_PWM_DUTY) g_least = std::min(g_least, (v + 1u) * 255u / FAN_PERIOD_TICKS);
     if (pa == kWrap + 0xC80u) pmic_command(v);
     if (pa == 0x11CB0024u && (v & 1u)) i2c_start(3u, 0x11CB0000u, 0x11000300u);
     if (pa == 0x11D03024u && (v & 1u)) i2c_start(7u, 0x11D03000u, 0x11000600u);
@@ -865,7 +870,7 @@ static void clocks() {
         const safety::Reading r = safety::last_reading();
         if (r.fast && r.now_ms - r.at_ms > oldest) oldest = r.now_ms - r.at_ms;
     };
-    begin();
+    begin("malum_fan_busy=100");
     safety::clocks_up(true);
     CHECK(!model::run(1u) && safety::last_reading().fast && safety::last_reading().duty == 255u &&
           model::duty() == 255u);
@@ -886,7 +891,7 @@ static void clocks() {
           !safety::last_reading().battery_ok);
     mt6893_pmic::g_taken = 0u;
     /* Sensors that always say the same are not believed for long. */
-    begin();
+    begin("malum_fan_busy=100");
     safety::clocks_up(true);
     static uint64_t from, lost;
     from = lost = 0u;
@@ -904,6 +909,15 @@ static void clocks() {
     g_clocks_good = false;
     CHECK(!model::run(3u) && !safety::last_reading().fast && model::duty() > 200u);
     CHECK(!model::run(60u) && model::duty() == 77u && g_taken_back == 0u);
+
+    /* Without the boot-arg: the measured speed at 50 C, the whole fan from 53 C. */
+    begin();
+    CHECK(logged("178/255 at full load"));
+    model::g_board_raw = 1225;
+    safety::clocks_up(true);
+    CHECK(!model::run(90u) && model::duty() == 178u);
+    model::g_board_raw = 1090;
+    CHECK(!model::run(2u) && safety::last_reading().board_mc > 53000 && model::duty() == 255u);
 
     /* The quieter fan, and a program that sets it. */
     begin("malum_fan_busy=50");
@@ -928,6 +942,20 @@ static void clocks() {
     __atomic_store_n(&safety::g.panicking, 1u, __ATOMIC_RELEASE);
     safety::after_panic(1u);
     CHECK(model::duty() == 255u);
+    /* The same with the driver's own write, in each of its two ways. The thread then goes on with its low speed. */
+    for (const bool stopped : {false, true}) {
+        begin("malum_fan_busy=50");
+        if (stopped) model::reg(model::kInfra + 0x90u) |= FAN_GATE_BITS;
+        model::g_gate_read = [] { safety::panicked(); }; /* right after its look at the mark */
+        safety::set_fan(100u);
+        CHECK(!model::g_gate_read && model::duty() == 255u);
+        /* And once the mark is there, no lower speed is written at all, not even for a moment. */
+        model::g_least = 255u;
+        safety::set_fan(100u);
+        model::reg(model::kInfra + 0x90u) |= FAN_GATE_BITS;
+        safety::set_fan(100u);
+        CHECK(model::duty() == 255u && model::g_least == 255u);
+    }
     /* With the PWM's clock stopped its registers are not touched: the model checks that. */
     begin("malum_fan_busy=50");
     model::reg(model::kInfra + 0x90u) |= FAN_GATE_BITS;
@@ -942,11 +970,17 @@ static void clocks() {
     g_given_up = true;
     CHECK(!model::run(1u) && model::duty() == 255u);
     g_fast_rows = g_given_up = false;
-    begin("malum_fan_busy=50 malum_fan_max=40"); /* a night: its own limit, as before */
-    safety::clocks_up(true);
-    CHECK(!model::run(60u) && model::duty() == 102u);
-    safety::panicked();
-    CHECK(model::duty() == 102u);
+    for (const char *args : {"malum_fan_busy=50 malum_fan_max=40", "malum_fan_max=40"}) {
+        begin(args); /* a night: its own limit, as before */
+        safety::clocks_up(true);
+        CHECK(!model::run(1u) && model::duty() == 102u);
+        for (const int32_t raw : {1700, 1225, 1090}) { /* below 40 C, 50 C, above 53 C */
+            model::g_board_raw = raw;
+            CHECK(!model::run(60u) && model::duty() == 102u);
+        }
+        safety::panicked();
+        CHECK(model::duty() == 102u && model::g_peak == 102u);
+    }
     begin("malum_fan_busy=50");
     model::g_board_raw = 1700; /* below 40 C */
     safety::clocks_up(true);
