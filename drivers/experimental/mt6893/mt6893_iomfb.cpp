@@ -225,19 +225,22 @@ IOReturn submit(void *self, const void *record, uint32_t bytes) noexcept {
 
 /* ---- notifications ---- */
 
-/* QuartzCore sets the phase of its own display clock by these. */
-void swap_shown(const disp::Shown &swap) noexcept {
-    if (!g_notify->info_wanted(0u)) return;
+/* QuartzCore sets the phase of its own display clock by these, and a program's drawables get their presentedTime from them. */
+bool swap_shown(const disp::Shown &swap) noexcept {
+    if (!g_notify->info_wanted(0u)) return false;
+    bool told = false;
     kpi_IOLockLock(g_notify_lock);
     g_notify->for_frame_info(0u, swap.client, [&](hotplug::NotifyClient<void> &to) {
         uint64_t a[frameinfo::kMaxArgs];
         const uint32_t n =
             frameinfo::message(a, to.info.tags, swap.id, swap.time, to.info.last, swap.requested);
         if (swap.time > to.info.last) to.info.last = swap.time;
-        (void)kpi_IOUserClient_sendAsyncResult64WithOptions(to.info.ref, kIOReturnSuccess, a, n,
-                                                            1u /* kIOUserNotifyOptionCanDrop */);
+        told = kpi_IOUserClient_sendAsyncResult64WithOptions(to.info.ref, kIOReturnSuccess, a, n,
+                                                             1u /* kIOUserNotifyOptionCanDrop */) ==
+               kIOReturnSuccess;
     });
     kpi_IOLockUnlock(g_notify_lock);
+    return told;
 }
 
 void forget_client(void *self) noexcept {

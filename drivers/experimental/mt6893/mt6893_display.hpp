@@ -23,13 +23,13 @@ struct Picture {
     uint64_t handed_over = 0u; /* show()'s: mt6893_gpu::hand_over() */
 };
 
-/* A swap that is on the glass since `time` (absolute time). Called on the driver's thread. */
+/* A swap that is on the glass since `time` (absolute time). Called on the driver's thread. True: its client was told. */
 struct Shown {
     uint32_t id;
     uint64_t requested, time;
     const void *client; /* only to compare, it may be gone */
 };
-using ShownFn = void (*)(const Shown &);
+using ShownFn = bool (*)(const Shown &);
 
 struct Statistics {
     uint64_t frames, flips, underflows, pictures, pixels_turned, cursor_moves, cursor_shapes, late_flips;

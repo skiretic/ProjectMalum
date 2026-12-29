@@ -110,6 +110,7 @@ for t; do
       clang -arch arm64 -fno-objc-arc -g -w -o "$O/edges" "$T/edges.m" "$O/libhostgpu.dylib" -Wl,-rpath,"$O" -framework AppKit -framework SceneKit -framework Metal
       clang -arch arm64 -fno-objc-arc -O1 -w -DDEVICE -mmacosx-version-min=15.0 -o "$O/rewrite-device" "$T/rewrite.m" -framework IOKit -framework Metal -framework Foundation
       clang -arch arm64 -fno-objc-arc -O1 -w -DDEVICE -mmacosx-version-min=15.0 -o "$O/edges-device" "$T/edges.m" -framework AppKit -framework SceneKit -framework IOKit -framework Metal
+      clang -arch arm64 -fobjc-arc -O1 -Wall -Wextra -mmacosx-version-min=15.0 -o "$O/presented-device" "$T/presented.m" -framework AppKit -framework QuartzCore -framework Metal
       # OpenGL ES, through the ANGLE of a browser on this Mac: angle FOLDER PLUGIN.bundle
       clang -arch arm64 -dynamiclib -fno-objc-arc -w -o "$O/libourdevice.dylib" "$T/our_device.m" -install_name @rpath/libourdevice.dylib -framework Foundation -framework Metal
       clang -arch arm64 -fno-objc-arc -g -w -I"$M/include" -o "$O/angle" "$T/angle.m" "$O/libourdevice.dylib" "$O/libhostgpu.dylib" -Wl,-rpath,"$O" -Wl,-rpath,/Applications/Firefox.app/Contents/MacOS -framework Foundation -framework Metal
