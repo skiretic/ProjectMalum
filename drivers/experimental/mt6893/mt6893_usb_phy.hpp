@@ -2,7 +2,8 @@
 /* What the MT6893's USB 2.0 PHY needs after a start without Linux: its supplies and its settings (mt6893_usb.cpp). Pure, so
  * that tests/mt6893_usb_phy_test.cpp can check it on a Mac.
  *
- * Register facts from Linux: phy-mtk-tphy.c, mt6359-regulator.c and the device tree. The first bootloader has used the port
+ * Register facts from Linux: phy-mtk-tphy.c (0xB04 is its U3D_USB30_PHYA_REG1, bit 29 RG_SSUSB_VUSB09_ON), for the supplies
+ * include/linux/mfd/mt6359p/registers.h (MT6359P_LDO_VUSB, _VA12 and _VA09, each _CON0 and _MON), and our device tree. The first bootloader has used the port
  * itself and leaves the PHY as a device's. Two values are the chip's own and stay as they are found: the bias current, which
  * the PHY loads from its fuses, and the slew rate, which the bootloader has measured. */
 
@@ -28,8 +29,10 @@ inline constexpr PhyField kPhyFields[] = {
     {0x320u, 3u << 8, 0u},      /* the pins are not GPIOs */
     /* Charger detection off; squelch 2, disconnect 7, VBUS comparator on. */
     {0x318u, 1u << 23 | 1u << 20 | 0xFFu, 1u << 20 | 7u << 4 | 2u},
-    {0x304u, 7u << 12 | 7u << 8, 4u << 12 | 4u << 8}, /* the eye: voltage and termination */
-    {0xB04u, 1u << 29, 1u << 29},                     /* the 0.9 V supply is there */
+    /* The eye: voltage and termination. Stock Android has 6 and 6. These are what our Linux uses, from another device with this
+     * chip, and all that has run here: hub, keyboard and disk worked with them. Nobody has compared the two. */
+    {0x304u, 7u << 12 | 7u << 8, 4u << 12 | 4u << 8},
+    {0xB04u, 1u << 29, 1u << 29}, /* the 0.9 V supply is there */
 };
 
 /* Writes only what differs. How many registers did; `write` false: only counts. */
