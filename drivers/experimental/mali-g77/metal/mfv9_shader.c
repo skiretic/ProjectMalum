@@ -104,7 +104,7 @@ struct mfv9_format mfv9_format(enum mf_format f) {
                          : b->internal == MALI_COLOR_BUFFER_INTERNAL_FORMAT_R16F  ? 2
                                                                                   : 4;
         out.swizzle = d->swizzle[0] == PIPE_SWIZZLE_Z ? G77_SWIZZLE_BGRA : G77_SWIZZLE_RGBA;
-        out.half = util_format_is_float16(p);
+        out.no_average = util_format_is_float16(p) || p == PIPE_FORMAT_R11G11B10_FLOAT; /* the second is not in Mesa's list; measured on the MT6893 */
     } else {
         static const uint8_t writeback[] = {0, 1, 3, 5, 7}; /* RAW8, 16, 32, 64, 128 */
         out.bits = true;

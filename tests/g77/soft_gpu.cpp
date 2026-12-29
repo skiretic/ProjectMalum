@@ -1005,7 +1005,7 @@ void SoftGpu::fragment_job(u64 job, u32 *status) {
         x.srgb = bits(t, 1, 14, 1);
         CHECK(bits(t, 1, 8, 4) == 2);
         const u32 how = bits(t, 1, 12, 2);
-        CHECK(S == 1 ? !how && !t[11] : (how == 1 && !t[11] && !x.raw() && !(x.internal >= 16 && x.internal <= 18) /* it would average the bits of half floats */) || (how == 0 && !t[11] && bits(f, 0, 6, 3)) || (how == 3 && t[11] >= x.stride && !(t[11] & 63)), "samples of a target: %u, %u apart", how, t[11]);
+        CHECK(S == 1 ? !how && !t[11] : (how == 1 && !t[11] && !x.raw() && !(x.internal >= 16 && x.internal <= 20) /* it would average the bits of floats */) || (how == 0 && !t[11] && bits(f, 0, 6, 3)) || (how == 3 && t[11] >= x.stride && !(t[11] & 63)), "samples of a target: %u, %u apart", how, t[11]);
         x.each = how == 3 ? t[11] : 0, x.average = how == 1, x.one = how == 0;
         bytes += tile * x.tile_bytes() * S;
         x.px.resize((size_t)((W + 1) & ~1u) * ((H + 1) & ~1u) * S);

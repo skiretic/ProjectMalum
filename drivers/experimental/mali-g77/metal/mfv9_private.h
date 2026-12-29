@@ -49,7 +49,7 @@ struct mfv9_format {
     bool no_target; /* textures only */
     bool bits; /* the tile buffer holds the bits of memory: the hardware cannot blend them, nor average samples */
     bool astc8; /* textures only: 16 bytes for 8x8 pixels */
-    bool half;  /* half floats: the hardware blends them, but cannot average samples (Mesa, MIT: not before v11). It averages the bits */
+    bool no_average; /* floats: the hardware blends them, but averages their bits, not their values (Mesa, MIT, for half floats: not before v11) */
     uint32_t internal, writeback, swizzle, tile_bytes;
     uint32_t tile_format; /* conversion for blending and LD_TILE */
     uint32_t texture;     /* pixel format of a texture on the same memory */

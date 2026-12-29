@@ -982,7 +982,7 @@ bool mf_job_end(struct mf_job *job, struct mf_submit_cl *submit) {
             const struct mf_surface *a = &rt->resolve;
             t[i].base = a->bo->offset + a->offset, t[i].row_stride = a->stride, t[i].discard = 0;
             t[i].all_tiles = 1;
-            if (f[i].half && job->msaa) ours |= 1u << i, t[i].first_sample = 1;
+            if (f[i].no_average && job->msaa) ours |= 1u << i, t[i].first_sample = 1;
         } else if (job->msaa) {
             t[i].row_stride = to->stride / 2, t[i].surface_stride = to->stride / 2 * to->height;
         }
