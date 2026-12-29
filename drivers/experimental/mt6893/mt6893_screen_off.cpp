@@ -5,7 +5,7 @@
  * do not know about the screen. When the display comes on, or the power key is pressed, screen() and hurry() undo everything themselves;
  * the thread here only decides when to rest, and prints.
  *
- * Boot-arg: malum_screen_off, a sum of the parts in mt6893_screen_off.hpp; 7 is all of them, 16 only measures. */
+ * Boot-arg: malum_screen_off, a sum of the parts in mt6893_screen_off.hpp; 15 is all of them, 16 only measures. */
 
 #include "mt6893_screen_off.hpp"
 
@@ -14,6 +14,7 @@
 #include "malum_platform.hpp"
 #include "mt6893_clock.hpp"
 #include "mt6893_display.hpp"
+#include "mt6893_gpu_clock.hpp"
 #include "mt6893_safety.hpp"
 #include "mt6893_screen_off_policy.hpp"
 
@@ -42,6 +43,7 @@ void awake() noexcept {
     __atomic_store_n(&g_resting, 0u, __ATOMIC_SEQ_CST);
     if ((__atomic_load_n(&g_parts, __ATOMIC_ACQUIRE) & kClocks) != 0u) mt6893_clock::allow(kAllClusters);
     mt6893_display::rest(false);
+    mt6893_gpu::clock_wake(); /* its thread then looks at g_resting */
 }
 
 /* Ticks in which any core worked. */

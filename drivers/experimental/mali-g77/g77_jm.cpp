@@ -33,7 +33,14 @@ enum : u32 {
     MmuClear = 0x2004,
     MmuMask = 0x2008,
 };
-enum : u32 { SoftReset = 1, HardReset = 2, ResetDone = 1u << 8, GpuFaults = 1u << 0 | 1u << 7 };
+enum : u32 {
+    SoftReset = 1,
+    HardReset = 2,
+    CleanInvalidate = 8,
+    ResetDone = 1u << 8,
+    CachesDone = 1u << 17,
+    GpuFaults = 1u << 0 | 1u << 7
+};
 enum : u32 { AsUpdate = 1, AsLock = 2, AsFlushTables = 4, AsFlushMemory = 5 };
 constexpr u32 MmuTimeout = 10000; // us, with interrupts off
 enum : u32 {
@@ -215,6 +222,7 @@ G77_RARE Gpu::Error Gpu::reset_and_power() {
     if (!poll(ShaderReady, info_.shader, info_.shader, 20000)) return Error::Shader;
     io_.write(TilerOn, info_.tiler);
     if (!poll(TilerReady, info_.tiler, info_.tiler, 20000)) return Error::Tiler;
+    lies_ = false;
     for (unsigned as = 0; as < 16; as++)
         if (info_.as_present >> as & 1 && !program(as)) return Error::Mmu;
     hung_ = flush_.update_due = false;
@@ -247,6 +255,36 @@ G77_RARE void Gpu::stop() {
     io_.write(GpuMask, 0);
     io_.write(TilerOff, info_.tiler);
     io_.write(ShaderOff, info_.shader);
+}
+G77_RARE bool Gpu::cores_on() {
+    io_.write(ShaderOn, info_.shader);
+    io_.write(TilerOn, info_.tiler);
+    return poll(ShaderReady, info_.shader, info_.shader, 5000) &&
+           poll(TilerReady, info_.tiler, info_.tiler, 5000);
+}
+G77_RARE bool Gpu::lie_down() {
+    if (dead_ || held_ || lies_ || hung_ || off_ || flush_.active || slots_[Fragment].count ||
+        slots_[Vertex].count || !idle())
+        return false;
+    io_.write(GpuClear, CachesDone);
+    io_.write(GpuCommand, CleanInvalidate);
+    if (!poll(GpuRaw, CachesDone, CachesDone, 2000)) return false;
+    io_.write(GpuClear, CachesDone);
+    io_.write(TilerOff, info_.tiler);
+    io_.write(ShaderOff, info_.shader);
+    lies_ = true;
+    if (poll(ShaderReady, info_.shader, 0, 5000) && poll(TilerReady, info_.tiler, 0, 5000)) return true;
+    get_up();
+    return false;
+}
+G77_RARE void Gpu::get_up() {
+    if (!lies_ || dead_) return;
+    if (!cores_on()) {
+        hung_ = true; // and still lying, so that no job starts before the reset
+        return;
+    }
+    lies_ = false;
+    fill();
 }
 G77_RARE bool Gpu::halt() {
     halted_ = true;
@@ -386,7 +424,7 @@ G77_RARE bool Gpu::may_start_alone(unsigned as) {
 // Two jobs per slot are in the hardware: the second starts without the CPU.
 void Gpu::fill() {
     if (off_) switch_on();
-    if (held_) return;
+    if (held_ || lies_) return;
     for (unsigned n = 0; n < Slots; n++) {
         State &s = slots_[n];
         const unsigned most = n == Vertex && order_ & OneVertexJob ? 1 : 2;

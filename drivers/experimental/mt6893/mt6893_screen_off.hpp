@@ -10,9 +10,10 @@ enum Part : uint32_t {
     kClocks = 1u,   /* the CPU stays at its start rows, unless there is work */
     kPolling = 2u,  /* touchscreen and volume keys are looked at less often */
     kFrames = 4u,   /* no interrupt at the end of each frame */
+    kGpu = 8u,      /* the Mali's cores are off between jobs: mt6893_gpu_clock.cpp, with malum_gpu_clock=1 */
     kMeasure = 16u, /* nothing rests, but the log says what the battery gave: to compare with */
 };
-inline constexpr uint32_t kParts = kClocks | kPolling | kFrames;
+inline constexpr uint32_t kParts = kClocks | kPolling | kFrames | kGpu;
 
 inline uint32_t g_resting = 0u; /* atomic: the parts that rest now. Only mt6893_screen_off.cpp writes it. */
 

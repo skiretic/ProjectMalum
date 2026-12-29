@@ -29,6 +29,7 @@ static struct World {
     double ticks = 0.0;
     uint32_t clusters = 7u;
     bool frames_rest = false;
+    uint32_t gpu_calls = 0u; /* to look at g_resting */
     int32_t uah = 0;
     std::function<void()> tick;     /* each time that the thread sleeps */
     std::function<void()> in_allow; /* in the middle of the thread's own work */
@@ -114,6 +115,11 @@ void allow(uint32_t clusters) noexcept {
     if (clusters == 0u && w.in_allow) std::exchange(w.in_allow, nullptr)();
 }
 } // namespace malum::mt6893_clock
+namespace malum::mt6893_gpu {
+void clock_wake() noexcept {
+    ++w.gpu_calls;
+}
+} // namespace malum::mt6893_gpu
 namespace malum::mt6893_display {
 bool is_on() noexcept {
     return true;
@@ -191,8 +197,10 @@ static void test_thread() {
     at(9.0, [] { CHECK(all_awake()); });
     at(13.0, [] { CHECK(g_resting == kParts && w.clusters == 0u && w.frames_rest); });
     at(20.0, [] {
+        const uint32_t calls = w.gpu_calls;
         screen(true);
         CHECK(all_awake()); /* at once, before the thread runs */
+        CHECK(w.gpu_calls == calls + 1u);
     });
     run(60.0);
     CHECK(all_awake());
@@ -227,7 +235,7 @@ static void test_thread() {
 
     begin(kParts, 900u); /* the load test owns the clocks */
     at(1.0, [] { screen(false); });
-    at(30.0, [] { CHECK(w.clusters == 7u && g_resting == (kPolling | kFrames)); });
+    at(30.0, [] { CHECK(w.clusters == 7u && g_resting == (kPolling | kFrames | kGpu)); });
     run(40.0);
 
     /* the screen comes on, or the key is pressed, while the thread is putting things to rest */
