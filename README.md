@@ -25,8 +25,8 @@ State of 29 December 2026.
 | Battery | ✅ Shown in the menu bar. A charger works through a USB hub or plugged in directly. Under full load the battery still drains slowly. |
 | USB | ✅ Hub, keyboard and mouse |
 | Storage | ✅ Internal storage (UFS) and microSD. The card's fastest mode, SDR104, passed its tests with reads at 87 MB/s. It's still an option that's off by default. |
-| Overheating protection | ✅ |
-| Fan | 🟡 A quieter fan is on its way. In Linux, a fan at 65 % cost only 2 to 3 % of the CPU's work at full load, so macOS will run it at 70 % under load, and at full speed if the handheld still gets too warm. <!-- TODO-FAN: result of the first run in macOS --> |
+| Overheating protection | ✅ Charging also slows down when the handheld is warm. |
+| Fan | ✅ Quiet when the handheld is cool, 70 % under full load, and full speed only when it gets too warm. In a 20-minute run with all cores busy, 70 % was as fast as 100 %, and the board got less than 1 °C warmer. |
 | System sleep | ❌ Only the screen sleeps |
 | Starting without Debian | ❌ Not yet |
 | Installer | ❌ Not yet |
