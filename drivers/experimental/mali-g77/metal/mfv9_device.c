@@ -15,6 +15,10 @@ bool mf_device_init(struct mf_device *dev, const struct mf_backend_ops *ops, voi
     if (ops == &mf_iokit_ops) mfv9_keep_nir = ((struct mf_iokit *)backend)->info.hub_ident1 == MALUM_G77_SIMULATED;
     return true;
 }
+/* Only the V3D compiler tries several strategies for a large shader. */
+void mf_device_set_strategy_threads(struct mf_device *dev, unsigned n) {
+    (void)dev, (void)n;
+}
 bool mfv9_grown(struct mf_device *dev, struct mf_bo **bo, uint32_t bytes, const char *name, bool map) {
     if (*bo && (*bo)->size >= bytes) return true;
     struct mf_bo *b = mf_bo_create_ex(dev, bytes, name, map);
