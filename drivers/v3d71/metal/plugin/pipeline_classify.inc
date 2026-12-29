@@ -900,6 +900,7 @@ static int rv_tex_from(RvTex *t, MalumV3DTexture *tex, MalumV3DSamplerState *sam
     t->alphaLen = tex->_alphaLen;
     t->normalized = (samp && samp->_rvValid) ? samp->_rvNormalized : -1; /* -1: decide from texcoord range */
     t->linear = samp ? samp->_rvLinear : 1;
+    if (samp && samp->_rvValid && samp->_rvMinLinear != samp->_rvMagLinear) t->nearest = samp->_rvMagLinear ? 2 : 1;
     t->mip = samp && samp->_rvValid && samp->_rvMip <= 2 ? samp->_rvMip : 0;
     return 1;
 }

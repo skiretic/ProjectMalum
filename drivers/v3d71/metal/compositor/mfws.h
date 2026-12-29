@@ -241,6 +241,7 @@ struct mfws_surface {
     uint32_t surface_id;  /* IOSurface behind it, which can have several handles; 0: none */
     /* textures in a BO: levels 1 .. levels - 1, raster like level 0; byte offsets are from level 0 */
     uint8_t mip, levels; /* MFWS_MIP_*, number of levels (0 and 1: level 0 only) */
+    uint8_t nearest;     /* not bilinear after all where a flat draw 1: enlarges it, 2: makes it smaller */
     struct {
         uint32_t offset, pitch;
     } level[MFWS_MAX_LEVELS];

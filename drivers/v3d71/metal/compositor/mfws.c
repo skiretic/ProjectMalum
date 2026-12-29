@@ -3826,6 +3826,19 @@ static const struct mfws_draw *pick_levels(const struct mfws_draw *d, struct mfw
     for (int t = 0; t < 2; t++) {
         const struct mfws_surface *s = &d->tex[t];
         float fu, fv;
+        /* A sampler can enlarge with another filter than it shrinks with, as Core Animation's for the magnificationFilter
+         * "nearest". */
+        if (s->nearest && s->linear && !mfws_fmt_ycc_planes(s->fmt) && mip_footprint(d, t, &fu, &fv)) {
+            const float most = s->normalized ? fmaxf(fu, fv) : fmaxf(fu / (float)s->width, fv / (float)s->height);
+            if ((most <= 1.0001f) == (s->nearest == 1)) {
+                if (r == d) {
+                    *e = *d;
+                    r = e;
+                }
+                e->tex[t].linear = 0;
+                continue;
+            }
+        }
         if (s->mip == MFWS_MIP_NONE || s->levels < 2 || s->levels > MFWS_MAX_LEVELS || !s->handle ||
             !s->normalized || !s->linear ||
             !(s->fmt == MFWS_FMT_RGBA8 || s->fmt == MFWS_FMT_RGBA16F || s->fmt == MFWS_FMT_RGBA16F_RAW ||

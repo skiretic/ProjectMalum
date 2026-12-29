@@ -611,6 +611,7 @@ static BOOL rv_gpu_try(MalumV3DTexture *dstTex, const RvRaster *R, const RvVert 
             d.tex[s].fmt = MFWS_FMT_RGBA16F_RAW;
         d.tex[s].normalized = rt->normalized > 0;
         d.tex[s].linear = rt->linear != 0;
+        d.tex[s].nearest = (uint8_t)rt->nearest;
         /* iconmips: the smaller levels are in the image's own BO after level 0 */
         if (rt->mip && t->_rvLevels > 1 && t->_rvLevels <= MFWS_MAX_LEVELS && d.tex[s].handle &&
             !t->_iosurface && !t->_parentBuf) {

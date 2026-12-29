@@ -106,6 +106,7 @@ typedef struct {
     size_t alphaPitch, alphaLen;
     int normalized; /* texcoords are 0..1 (else texels) */
     int linear;     /* bilinear filtering */
+    int nearest;    /* not bilinear after all where the picture is 1: enlarged, 2: made smaller (GPU path only) */
     int alphaOnly;  /* use only .a, broadcast */
     int mip;        /* MFWS_MIP_*: how smaller levels are used (GPU path only) */
 } RvTex;

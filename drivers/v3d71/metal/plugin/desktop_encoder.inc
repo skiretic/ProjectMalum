@@ -1523,11 +1523,13 @@ static inline const uint8_t *rv_enc_vbuf(MalumV3DRenderCommandEncoder *e, NSUInt
         }
         R.t1.normalized = 1;
         R.t1.linear = 1;
+        R.t1.nearest = 0;
         if (tex0 && !rv_cs_dirty(tex0->_contents)) {
             R.hasT0 = rv_tex_from(&R.t0, tex0, _fragSamp[s0Slot]);
             if (R.hasT0) {
                 R.t0.normalized = 1;
                 R.t0.linear = 1;
+                R.t0.nearest = 0;
             }
         }
         /* Decode GlassBackgroundUniforms (fragment buffer 1, 240B):
