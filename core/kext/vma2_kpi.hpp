@@ -1077,6 +1077,11 @@ inline uint64_t *clone_vtable(const uint64_t *src_ztv, uint32_t num_slots) noexc
     return copy + 2;
 }
 
+/* The kernel's own function in a slot of a class. kpi_vtable_* points to the table's header, two words before slot 0. */
+template <typename Fn> inline Fn inherited(const uint64_t *src_ztv, uint32_t slot) noexcept {
+    return reinterpret_cast<Fn>(src_ztv[2u + slot]);
+}
+
 template <typename Fn> inline void set_vslot(uint64_t *vptr, uint32_t slot, Fn fn) noexcept {
     vptr[slot] = reinterpret_cast<uint64_t>(fn);
 }

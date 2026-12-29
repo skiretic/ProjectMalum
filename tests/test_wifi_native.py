@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import re
 import shutil
 import struct
 import subprocess
@@ -312,6 +313,28 @@ class TestWifiNative(unittest.TestCase):
         gen_src = (KEXT / "gen_vma2_kpi.py").read_text()
         self.assertIn("18getHardwareAddressEP17IOEthernetAddress", gen_src)
         self.assertNotIn('"18getHardwareAddressE"', gen_src)
+
+    def test_on_and_off_run_the_kernels_functions(self) -> None:
+        """station_enable() and station_disable() of the driver, with a method table in which every slot says its number."""
+        source = (KEXT / "wifi_native_registry.cpp").read_text(encoding="utf-8")
+        start, end = source.index("IOReturn station_enable("), source.index("bool start_capture_stream(")
+        out = Path(self._tmp.name)
+        (out / "wifi_station_code.inc").write_text(source[start:end], encoding="utf-8")
+        exe = out / "wifi_station_driver"
+        subprocess.run([_compiler(), "-std=c++20", "-O1", "-Wall", "-Wextra", "-Werror", *KEXT.includes, "-I", str(out),
+                        str(TESTS / "wifi_station_driver.cpp"), "-o", str(exe)], check=True)
+        run = subprocess.run([str(exe)], capture_output=True, text=True, check=False)
+        self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
+
+    def test_no_slot_is_counted_from_the_header(self) -> None:
+        """kpi_vtable_* points to the header of a method table: a slot is found with inherited(), or in a copy of the table."""
+        found = []
+        for source in [*KEXT.glob("*.cpp"), *KEXT.glob("*.hpp")]:
+            code = " ".join(source.read_text(encoding="utf-8").split())
+            for index in re.findall(r"\bkpi_vtable_\w+\s*\[([^\]]*)\]", code):
+                if "Slot" in index and not index.startswith("2"):
+                    found.append(f"{source.name}: {index}")
+        self.assertEqual(found, [])
 
     def test_defer_bsd_attach_checks_ioreturn(self) -> None:
         kpi_hdr = (KEXT / "vma2_kpi.hpp").read_text()
