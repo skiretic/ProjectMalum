@@ -535,7 +535,8 @@ static void permissions() {
                              (reg == 0x1Du && (value == 0x52u || value == 0xD2u))))
                             continue;
                         if (bus == Bus::I2c5 && address == 0x4Eu && length == 2u &&
-                            (reg == 0x1Au || reg == 0x1Cu || reg == 0x2Fu))
+                            (reg == 0x1Au || reg == 0x1Cu || reg == 0x2Fu ||
+                             (reg == 0x8Fu && value == 0x7Au)))
                             continue;
                         if (bus == Bus::I2c3 && address == 0x1Au && length == 2u &&
                             ((reg == 1u && (value & 0x7Eu) == 0x0Au) ||
@@ -551,7 +552,7 @@ static void permissions() {
                                (reg == 0x11u && (value & 0x4Fu) == 0x40u) ||
                                (reg == 0x15u && value == 0x8Au)));
                 }
-    CHECK(allowed == 2u + 21u * 2u + 11u * 4u + 4u + 19u + 4u + 2u);
+    CHECK(allowed == 2u + 21u * 2u + 11u * 4u + 4u + 19u + 5u + 2u);
 
     using pmic_allowed = bool (*)(uint16_t, uint16_t, uint16_t) noexcept;
     constexpr pmic_allowed pmic = malum::mt6893_pmic::write_allowed;
