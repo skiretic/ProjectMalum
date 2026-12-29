@@ -6,12 +6,19 @@ namespace malum::mt6893_burn {
 
 using mt6893_turn::kBurn;
 inline constexpr uint32_t kProgramAt = 4096u, kBytes = kProgramAt + mt6893_turn::kEach;
-inline constexpr uint32_t layers(bool few) noexcept { return few ? mt6893_turn::kBurnFewLayers : mt6893_turn::kBurnLayers; }
-inline constexpr uint32_t words(bool few) noexcept { return layers(few) * mt6893_turn::kBurnY * mt6893_turn::kBurnX * 16u; }
+inline constexpr uint32_t layers(bool few) noexcept {
+    return few ? mt6893_turn::kBurnFewLayers : mt6893_turn::kBurnLayers;
+}
+inline constexpr uint32_t words(bool few) noexcept {
+    return layers(few) * mt6893_turn::kBurnY * mt6893_turn::kBurnX * 16u;
+}
 /* A layer is one task for the hardware. No larger in any direction than the picture's, which works on the device. */
-static_assert(mt6893_turn::kBurnX <= mt6893_turn::kGroups[0] && mt6893_turn::kBurnY <= mt6893_turn::kGroups[1] &&
+static_assert(mt6893_turn::kBurnX <= mt6893_turn::kGroups[0] &&
+              mt6893_turn::kBurnY <= mt6893_turn::kGroups[1] &&
               mt6893_turn::kBurnLayers <= mt6893_turn::kGroups[2]);
-inline constexpr uint32_t right_sum(bool few) noexcept { return few ? mt6893_turn::kBurnFewSum : mt6893_turn::kBurnSum; }
+inline constexpr uint32_t right_sum(bool few) noexcept {
+    return few ? mt6893_turn::kBurnFewSum : mt6893_turn::kBurnSum;
+}
 inline constexpr uint32_t sum(const volatile uint32_t *results, uint32_t count) noexcept {
     uint32_t s = 2166136261u;
     for (uint32_t i = 0u; i < count; ++i)

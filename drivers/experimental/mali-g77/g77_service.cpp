@@ -142,7 +142,9 @@ u32 Service::place(u32 space, u64 bytes) const {
 }
 
 Result Service::insert(const Pages &pages, Space &s, bool adopted, u32 &handle, u32 &va) {
-    if (!s.desktop && foreign_buffers_ >= Buffers - DesktopBuffers) return Result::NoMemory;
+    if (!s.desktop &&
+        foreign_buffers_ >= Buffers - DesktopBuffers - (s.buffers >= OthersBuffers ? OthersBuffers : 0))
+        return Result::NoMemory;
     const u32 number = (u32)(&s - spaces_);
     u32 index = 0;
     while (index < Buffers && buffers_[index].live)
@@ -205,8 +207,10 @@ void Service::remove(u32 index) {
     Space &s = spaces_[b.space];
     if (b.mapped) s.table.unmap(b.va, b.pages.bytes);
     // before the pages belong to somebody else
-    if (!b.mapped || flush(s, b.va, b.pages.bytes)) platform_.release(b.pages);
-    else lost_++;
+    if (!b.mapped || flush(s, b.va, b.pages.bytes))
+        platform_.release(b.pages);
+    else
+        lost_++;
     gone_[gone_next_++ % 256] = {b.owner, b.va, b.pages.bytes, submitted_};
     u32 at = 0;
     while (at < live_ && order_[at] != index)
@@ -253,7 +257,8 @@ Result Service::begin(const u32 *handles, u32 count, u32 flags, u64 owner, Work 
         GpuLock l(platform_);
         if (gpu_.dead()) return Result::Offline;
     }
-    if (count > MALUM_JOB_BUFFERS || flags & ~(u32)(MALUM_JOB_CACHE_SYNC | MALUM_JOB_MARKS_READS | MALUM_JOB_MARKS_CLEAN))
+    if (count > MALUM_JOB_BUFFERS ||
+        flags & ~(u32)(MALUM_JOB_CACHE_SYNC | MALUM_JOB_MARKS_READS | MALUM_JOB_MARKS_CLEAN))
         return Result::BadArgument;
     if (submitted_ - completed_ >= Depth) return Result::Busy;
     Space *const s = space(owner, false);
@@ -285,7 +290,8 @@ Result Service::begin(const u32 *handles, u32 count, u32 flags, u64 owner, Work 
         w->handles[i] = handles[i];
         Buffer &b = buffers_[(handles[i] & ~marked) - 1];
         b.uses++;
-        if (w->sync && b.pages.cpu_mapped && !(handles[i] & marked & MALUM_JOB_CLEAN)) platform_.clean_invalidate(b.pages, 0, b.pages.bytes);
+        if (w->sync && b.pages.cpu_mapped && !(handles[i] & marked & MALUM_JOB_CLEAN))
+            platform_.clean_invalidate(b.pages, 0, b.pages.bytes);
     }
     return Result::Ok;
 }
@@ -309,8 +315,13 @@ Result Service::submit(const MalumQueuedCl &q, u64 owner, u64 &number) {
     // A GPU that has died since then takes nothing: the work is over, and has failed.
     u32 vertex = 0;
     const u32 before = gpu_.order() & VertexWaits ? last_[Fragment] : 0;
-    if (draws && !(vertex = gpu_.submit(Vertex, {.chain = q.cl.bcl_start, .as = (uint8_t)w->as, .after_slot = Fragment, .after = before,
-                                                 .only_order = true, .brief = brief, .cookie = w}))) {
+    if (draws && !(vertex = gpu_.submit(Vertex, {.chain = q.cl.bcl_start,
+                                                 .as = (uint8_t)w->as,
+                                                 .after_slot = Fragment,
+                                                 .after = before,
+                                                 .only_order = true,
+                                                 .brief = brief,
+                                                 .cookie = w}))) {
         job_finished(Vertex, 0, w, Terminated);
         job_finished(Fragment, 0, w, Terminated);
     } else {
@@ -323,8 +334,10 @@ Result Service::submit(const MalumQueuedCl &q, u64 owner, u64 &number) {
                                                     .only_order = !vertex,
                                                     .brief = brief,
                                                     .cookie = w});
-        if (fragment) last_[Fragment] = fragment;
-        else job_finished(Fragment, 0, w, Terminated);
+        if (fragment)
+            last_[Fragment] = fragment;
+        else
+            job_finished(Fragment, 0, w, Terminated);
     }
     return Result::Ok;
 }
@@ -345,10 +358,17 @@ Result Service::submit(const MalumQueuedCsd &q, u64 owner, u64 &number, u32 pict
     GpuLock l(platform_);
     w->left = 1;
     // A kernel may read what was drawn before.
-    const u32 kernel = gpu_.submit(Vertex, {.chain = q.csd.cfg[0], .as = (uint8_t)w->as, .after_slot = Fragment, .after = last_[Fragment],
-                                            .only_order = true, .brief = !spaces_[w->space].desktop, .cookie = w});
-    if (kernel) last_[Vertex] = kernel;
-    else job_finished(Vertex, 0, w, Terminated);
+    const u32 kernel = gpu_.submit(Vertex, {.chain = q.csd.cfg[0],
+                                            .as = (uint8_t)w->as,
+                                            .after_slot = Fragment,
+                                            .after = last_[Fragment],
+                                            .only_order = true,
+                                            .brief = !spaces_[w->space].desktop,
+                                            .cookie = w});
+    if (kernel)
+        last_[Vertex] = kernel;
+    else
+        job_finished(Vertex, 0, w, Terminated);
     return Result::Ok;
 }
 
@@ -366,7 +386,16 @@ void Service::job_finished(Slot slot, u32, void *cookie, u32 status) {
                                                     ? fault ? MALUM_FAIL_BCL_MMU : MALUM_FAIL_BCL_TIMEOUT
                                                 : fault ? MALUM_FAIL_RCL_MMU
                                                         : MALUM_FAIL_RCL_TIMEOUT),
-                                          status, seen.address, fault, 0, 0, 0, false, 0, 0, 0};
+                                          status,
+                                          seen.address,
+                                          fault,
+                                          0,
+                                          0,
+                                          0,
+                                          false,
+                                          0,
+                                          0,
+                                          0};
         seen.seen = false;
     }
     ended_ |= !--w.left;
@@ -393,9 +422,11 @@ void Service::explain(const Work &w) {
     u32 near = 0; // its handle
     for (u32 i = 0; i < live_ && f.has_address; i++) {
         const Buffer &b = buffers_[order_[i]];
-        if (b.space == w.space && b.va <= f.address) near = order_[i] + 1u, f.near_va = b.va, f.near_bytes = b.pages.bytes;
+        if (b.space == w.space && b.va <= f.address)
+            near = order_[i] + 1u, f.near_va = b.va, f.near_bytes = b.pages.bytes;
     }
-    for (u32 k = 0; k < w.count; k++) f.near_named |= near && (w.handles[k] & ~w.marks) == near;
+    for (u32 k = 0; k < w.count; k++)
+        f.near_named |= near && (w.handles[k] & ~w.marks) == near;
     Gone old;
     for (u32 n = 0; f.has_address && gone(f.owner, n, old); n++)
         if (f.address >= old.va && f.address - old.va < old.bytes) {
@@ -422,7 +453,8 @@ void Service::drawn_late(const Work &w) {
     for (u32 i = 0; shown && i < w.count; i++) {
         const Buffer &b = buffers_[(w.handles[i] & ~w.marks) - 1];
         u64 bytes = 0;
-        if (!b.adopted || w.handles[i] & w.marks & MALUM_JOB_READS || platform_.segment(b.pages, 0, &bytes) != shown->memory)
+        if (!b.adopted || w.handles[i] & w.marks & MALUM_JOB_READS ||
+            platform_.segment(b.pages, 0, &bytes) != shown->memory)
             continue;
         late_++;
         return;

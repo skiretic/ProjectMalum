@@ -232,8 +232,7 @@ template <class Bus> class WifiStart {
             bus_.wr(0x185001E0u, 0u);
             change(bus_, 0x18000018u, 1u, 0u);
             change(bus_, 0x18000010u, 1u, 1u);
-            if (!poll(bus_, 100u, 1000u, [&] { return bus_.rd(kIdleLoop) == 0x1D1Eu; }))
-                failed = "idle loop";
+            if (!poll(bus_, 100u, 1000u, [&] { return bus_.rd(kIdleLoop) == 0x1D1Eu; })) failed = "idle loop";
         }
         bus_.wr(mt6893_connsys::kHangDetector, mt6893_connsys::kHangDetectorValue);
         (void)power_.bus_clocks(false);

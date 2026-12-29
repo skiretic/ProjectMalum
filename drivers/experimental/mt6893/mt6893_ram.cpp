@@ -32,7 +32,8 @@ struct Test {
 
 uint32_t read_pieces(Piece *pieces) noexcept {
     const IORegistryPlane *plane = kpi_IORegistryEntry_getPlane("IODeviceTree");
-    IORegistryEntry *node = plane ? kpi_IORegistryEntry_fromPath("/chosen", plane, nullptr, nullptr, nullptr) : nullptr;
+    IORegistryEntry *node =
+        plane ? kpi_IORegistryEntry_fromPath("/chosen", plane, nullptr, nullptr, nullptr) : nullptr;
     OSObject *prop = node ? kpi_IORegistryEntry_copyProperty(node, "malum-ram") : nullptr;
     uint32_t count = 0u;
     if (prop && kpi_OSMetaClassBase_metaCast(prop, "OSData")) {
@@ -55,8 +56,10 @@ uint32_t free_pages() noexcept {
 
 uint64_t physical(const void *at) noexcept {
     uint64_t par;
-    __asm__ volatile("mrs x9, daif\n msr daifset, #0xf\n at s1e1r, %1\n isb\n mrs %0, par_el1\n msr daif, x9" : "=r"(par)
-                     : "r"(at) : "x9");
+    __asm__ volatile("mrs x9, daif\n msr daifset, #0xf\n at s1e1r, %1\n isb\n mrs %0, par_el1\n msr daif, x9"
+                     : "=r"(par)
+                     : "r"(at)
+                     : "x9");
     return par & 1u ? 0u : par & 0x0000FFFFFFFFC000ull;
 }
 
@@ -94,7 +97,8 @@ void check(Test &t, uint64_t flip, const Piece *pieces, uint32_t count, bool fir
             for (uint32_t i = 0u; i < kWords; ++i) {
                 const uint64_t got = words[i], want = expected(pa + i * 8u, flip);
                 if (got == want) continue;
-                if (t.bad++ < kBadShown) klog("[MT6893-RAM] WRONG at 0x%llx: 0x%llx, not 0x%llx\n", pa + i * 8u, got, want);
+                if (t.bad++ < kBadShown)
+                    klog("[MT6893-RAM] WRONG at 0x%llx: 0x%llx, not 0x%llx\n", pa + i * 8u, got, want);
             }
             send_out(t.block[b] + p); /* the next reading must not come from the caches either */
         }
@@ -106,7 +110,9 @@ bool test(const Piece *pieces, uint32_t count, uint32_t blocks, bool alone) noex
     auto *const t = static_cast<Test *>(kpi_IOMallocData(sizeof(Test)));
     if (!t) return false;
     mem_zero(t, sizeof(*t));
-    if (!kpi_PE_parse_boot_argn("malum_ram_step", &t->step, sizeof(t->step)) || t->step == 0u || t->step > kBlock / kPage) t->step = 1u;
+    if (!kpi_PE_parse_boot_argn("malum_ram_step", &t->step, sizeof(t->step)) || t->step == 0u ||
+        t->step > kBlock / kPage)
+        t->step = 1u;
     const uint32_t keep = alone ? kKeepFreeAlone : kKeepFree;
     const uint64_t from = now_usec();
     while (t->blocks < blocks && free_pages() > keep + kBlock / kPage) {
@@ -122,11 +128,13 @@ bool test(const Piece *pieces, uint32_t count, uint32_t blocks, bool alone) noex
         check(*t, flip, pieces, count, round == 0u);
     }
     for (uint32_t i = 0u; i < count; ++i)
-        klog("[MT6893-RAM] tested in 0x%llx: %llu of %llu MiB\n", pieces[i].at, t->pages[i] / 64u, pieces[i].size >> 20);
+        klog("[MT6893-RAM] tested in 0x%llx: %llu of %llu MiB\n", pieces[i].at, t->pages[i] / 64u,
+             pieces[i].size >> 20);
     const bool good = t->blocks != 0u && t->bad == 0u && t->outside == 0u;
-    klog("[MT6893-RAM] test %s: %u words wrong, %u pages not ours, %llu s\n", good ? "passed" : "FAILED", t->bad,
-         t->outside, (now_usec() - from) / 1000000u);
-    if (t->step != 1u && !alone) return good; /* QEMU: nobody touches the other pages, and macOS lives in what is left */
+    klog("[MT6893-RAM] test %s: %u words wrong, %u pages not ours, %llu s\n", good ? "passed" : "FAILED",
+         t->bad, t->outside, (now_usec() - from) / 1000000u);
+    if (t->step != 1u && !alone)
+        return good; /* QEMU: nobody touches the other pages, and macOS lives in what is left */
     for (uint32_t b = 0u; b < t->blocks; ++b)
         kpi_IOFreeData(t->block[b], kBlock);
     kpi_IOFreeData(t, sizeof(Test));
@@ -144,12 +152,14 @@ void start() noexcept {
         total += pieces[i].size;
     klog("[MT6893-RAM] %llu MiB in %u pieces, %u MiB free\n", total >> 20, count, free_pages() / 64u);
     for (uint32_t i = 0u; i < count; ++i)
-        klog("[MT6893-RAM] 0x%llx to 0x%llx, %llu KiB\n", pieces[i].at, pieces[i].at + pieces[i].size, pieces[i].size >> 10);
+        klog("[MT6893-RAM] 0x%llx to 0x%llx, %llu KiB\n", pieces[i].at, pieces[i].at + pieces[i].size,
+             pieces[i].size >> 10);
     uint32_t wanted = 0u, alone = 0u;
     if (!kpi_PE_parse_boot_argn("malum_ram_test", &wanted, sizeof(wanted)) || wanted == 0u) return;
     (void)kpi_PE_parse_boot_argn("malum_ram_only", &alone, sizeof(alone));
     const uint32_t blocks = wanted / (kBlock >> 20);
-    const bool good = test(pieces, count, wanted == 1u || blocks > kBlocksMax ? kBlocksMax : blocks, alone == 1u);
+    const bool good =
+        test(pieces, count, wanted == 1u || blocks > kBlocksMax ? kBlocksMax : blocks, alone == 1u);
     if (alone != 1u) return;
     /* No driver for a disk has been started yet, and none will be. */
     klog("\n\n    MEMORY TEST %s\n\n    Restart in %u s.\n", good ? "PASSED" : "FAILED", kShowMs / 1000u);

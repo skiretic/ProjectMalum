@@ -33,7 +33,9 @@ VIRT_BASE, KC_VIRT = 0xFFFFFE0006F04000, 0xFFFFFE0007004000
 KERNEL_ENTRY = 0xFFFFFE0009F08480
 RAM_H = (Path(__file__).resolve().parent / "ram.h").read_text()
 RAM = {name: int(value, 16) for name, value in re.findall(r"#define (\w+) (0x[0-9a-f]+)UL", RAM_H)}
-HOLES = [(int(a, 16), int(b, 16)) for a, b in re.findall(r"X\((0x[0-9a-f]+), (0x[0-9a-f]+)\)", RAM_H)]
+HOLES = [(int(a, 16), int(b, 16)) for a, b in re.findall(r"X\((0x[0-9a-f]+),[\s\\]*(0x[0-9a-f]+)\)", RAM_H)]
+if len(HOLES) != len(re.findall(r"\bX\(0x", RAM_H)):
+    raise ValueError("ram.h: a reserved area that this program cannot read")
 PANIC_SIZE = 0x100000
 DRAM = (0x40000000, 0x200000000)
 # First address, size, and the end of what the kernel maps for its start (ram.c), which has to come before the first hole.

@@ -13,12 +13,20 @@ static int gRvKindCount;
 static void rv_profile(const RvRaster *R, const RvVert *v, uint64_t ticks) {
     static uint64_t printed;
     const int qc = R->fs == RV_FS_QC;
-    const struct rv_kind kind = {R->fs,      qc ? R->qcOp : 0,   qc ? R->qcIn0 : 0,           qc ? R->qcIn1 : 0,
-                                 R->texFn,   R->blendOn ? R->sRGB << 8 | R->dRGB : 0, R->blendFn, (int)R->dstPf,
-                                 R->hasT0 ? (int)R->t0.pf : 0, v && v->r == 1 && v->g == 1 && v->b == 1 && v->a == 1,
+    const struct rv_kind kind = {R->fs,
+                                 qc ? R->qcOp : 0,
+                                 qc ? R->qcIn0 : 0,
+                                 qc ? R->qcIn1 : 0,
+                                 R->texFn,
+                                 R->blendOn ? R->sRGB << 8 | R->dRGB : 0,
+                                 R->blendFn,
+                                 (int)R->dstPf,
+                                 R->hasT0 ? (int)R->t0.pf : 0,
+                                 v && v->r == 1 && v->g == 1 && v->b == 1 && v->a == 1,
                                  R->t0.linear};
     int i = 0;
-    while (i < gRvKindCount && memcmp(&gRvKinds[i].kind, &kind, sizeof(kind))) ++i;
+    while (i < gRvKindCount && memcmp(&gRvKinds[i].kind, &kind, sizeof(kind)))
+        ++i;
     if (i == gRvKindCount) {
         if (i == 64) return;
         gRvKinds[gRvKindCount++].kind = kind;
@@ -38,9 +46,10 @@ static void rv_profile(const RvRaster *R, const RvVert *v, uint64_t ticks) {
         if (most < 0) break;
         const struct rv_kind *k = &gRvKinds[most].kind;
         const double ms = (double)(gRvKinds[most].ticks * tb.numer / tb.denom) / 1e6;
-        RV_LOG("prof %d: %.0f ms, %llu draws, %llu kpixels, fs %d op %d in %d %d fn %d blend %x/%d to %d from %d white %d linear %d",
-               n, ms, gRvKinds[most].draws, gRvKinds[most].pixels / 1000u, k->fs, k->op, k->in0, k->in1, k->fn, k->blend,
-               k->blendFn, k->dst, k->src, k->white, k->linear);
+        RV_LOG("prof %d: %.0f ms, %llu draws, %llu kpixels, fs %d op %d in %d %d fn %d blend %x/%d to %d "
+               "from %d white %d linear %d",
+               n, ms, gRvKinds[most].draws, gRvKinds[most].pixels / 1000u, k->fs, k->op, k->in0, k->in1,
+               k->fn, k->blend, k->blendFn, k->dst, k->src, k->white, k->linear);
         gRvKinds[most].ticks = 0;
     }
     memset(gRvKinds, 0, sizeof(gRvKinds));

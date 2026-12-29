@@ -216,12 +216,14 @@ void report(HciPort *s, uint64_t now) noexcept {
     LinkStats &t = s->stats;
     const uint64_t packets = t.sent_packets + t.got_packets + t.ended;
     if (packets != s->reported_packets) {
-        klog("[MALUM-BT] data out %llu packets, %llu bytes, taken %llu; in %llu, %llu bytes; buffers %u of %u bytes, most "
-             "used %u; longest ms: wait %u, gap %u, pass %u; links %u, ended %u (last reason %#x); %u lost, %u restarts\n",
-             t.sent_packets, t.sent_bytes, t.taken_packets, t.got_packets, t.got_bytes, t.buffers, t.buffer_bytes,
-             t.most_in_flight, static_cast<uint32_t>(t.longest_wait / 1000u),
-             static_cast<uint32_t>(t.longest_gap / 1000u), static_cast<uint32_t>(s->longest_pass_us / 1000u), t.links,
-             t.ended, t.last_reason, s->dropped, s->restarts);
+        klog("[MALUM-BT] data out %llu packets, %llu bytes, taken %llu; in %llu, %llu bytes; buffers %u of "
+             "%u bytes, most "
+             "used %u; longest ms: wait %u, gap %u, pass %u; links %u, ended %u (last reason %#x); %u lost, "
+             "%u restarts\n",
+             t.sent_packets, t.sent_bytes, t.taken_packets, t.got_packets, t.got_bytes, t.buffers,
+             t.buffer_bytes, t.most_in_flight, static_cast<uint32_t>(t.longest_wait / 1000u),
+             static_cast<uint32_t>(t.longest_gap / 1000u), static_cast<uint32_t>(s->longest_pass_us / 1000u),
+             t.links, t.ended, t.last_reason, s->dropped, s->restarts);
     }
     s->reported_packets = packets;
     s->reported_us = now;

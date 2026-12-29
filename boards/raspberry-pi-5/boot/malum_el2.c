@@ -403,9 +403,9 @@ static void el2_clean_poc_range(uint64_t pa, uint64_t len) {
 
 static void el2_flush_xnu_smp_handoff(void) {
     const uint64_t reset_data_pa = 0x4389c000ULL;
-    const uint64_t boot_args_pa  = 0x438b0c48ULL;
-    const uint64_t boot_pt_pa    = 0x438b4000ULL;
-    const uint64_t cpu_ttep_pa   = 0x4393c000ULL;
+    const uint64_t boot_args_pa = 0x438b0c48ULL;
+    const uint64_t boot_pt_pa = 0x438b4000ULL;
+    const uint64_t cpu_ttep_pa = 0x4393c000ULL;
 
     el2_clean_poc_range(reset_data_pa, 0x100ULL);
     el2_clean_poc_range(boot_args_pa,  0x1000ULL);

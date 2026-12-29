@@ -331,7 +331,9 @@ static inline void rv_surface_cpu_wrote(MalumV3DTexture *r) {
 static inline void rv_surface_clean_check(MalumV3DTexture *r) {
     if (!MALUM_GRAPHICS_DIAGNOSTICS || !r->_iosurface) return;
     const uint32_t id = IOSurfaceGetID(r->_iosurface), i = id % 256u;
-    if (gRvCpuWrote[i].surface == id && gRvCpuWrote[i].by != (uintptr_t)r && gRvCpuWrote[i].gen > r->_contentGen) ++gRvOtherWrote;
+    if (gRvCpuWrote[i].surface == id && gRvCpuWrote[i].by != (uintptr_t)r &&
+        gRvCpuWrote[i].gen > r->_contentGen)
+        ++gRvOtherWrote;
 }
 static inline void rv_tex_mark_cpu_wrote(MalumV3DTexture *t) {
     MalumV3DTexture *r = rv_tex_root(t);
@@ -533,7 +535,7 @@ struct RvFcVal {
     int _rvTexMatrix; /* QuartzCore texture matrix at vertex buffer 3 */
     int _rvQcOp, _rvQcIn0, _rvQcIn1;
     uint8_t _rvMipFour; /* bit s: stage image s has the filter "Fmb" (MFWS_MIP_FOUR) */
-    uint8_t _rvClamps; /* stage image 0 is clamped to a rectangle ("Ccl") */
+    uint8_t _rvClamps;  /* stage image 0 is clamped to a rectangle ("Ccl") */
     int _rvGlassTint;   /* 1 fixed tint, 2 analytic shape, 3 texture-backed shape */
     int _rvPlusD;       /* "Bpld" in the fragment name: plus-darker blend done in the shader */
     int _rvTexFn;       /* RV_TF_*: extra texture-stage function ("Tmpc" luminance curve, ...) */

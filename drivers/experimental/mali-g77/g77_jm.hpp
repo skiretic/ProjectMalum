@@ -48,8 +48,14 @@ class PageTable {
     u64 root_ = 0;
 };
 
-enum Slot : unsigned { Fragment = 0, Vertex = 1, Slots = 2 };     // Vertex: vertex, tiler and compute chains
-enum : u32 { Done = 1, Stopped = 3, Terminated = 4, Lost = 5, Active = 8 }; // job status; from 0x40 on a fault. Lost: ended by a reset that another job caused
+enum Slot : unsigned { Fragment = 0, Vertex = 1, Slots = 2 }; // Vertex: vertex, tiler and compute chains
+enum : u32 {
+    Done = 1,
+    Stopped = 3,
+    Terminated = 4,
+    Lost = 5,
+    Active = 8
+}; // job status; from 0x40 on a fault. Lost: ended by a reset that another job caused
 constexpr bool is_fault(u32 status) {
     return status >= 0x40;
 }
@@ -61,7 +67,7 @@ struct Job {
          keep_caches_after = false; // only between jobs that share no memory with the CPU
     u32 flush_id = 0;               // latest_flush_id() from when the CPU last wrote the job's memory
     Slot after_slot = Fragment;
-    u32 after = 0; // a number that submit() returned for after_slot; 0 = none
+    u32 after = 0;           // a number that submit() returned for after_slot; 0 = none
     bool only_order = false; // starts even if that one has failed; otherwise it fails too
     bool brief = false;      // may run only for a quarter of watch()'s limit: others wait for it
     void *cookie = nullptr;
@@ -81,12 +87,14 @@ struct Info {
 
 // Ways to rule out a cause of missing parts in pictures (boot argument malum_gpu_order). 0: as always.
 enum Order : u32 {
-    OneVertexJob = 1,    // the vertex slot holds one job, not two
-    VertexWaits = 2,     // a vertex job starts only after the fragment jobs that were sent before (g77_service.cpp)
-    AskSlot = 4,         // the slot's registers, not JobState alone, say that the second of two jobs has ended
-    ClockWhenIdle = 8,   // the clock changes only while no job is in the hardware (mt6893_gpu.cpp)
-    FlushAll = 16,       // Alone, and before each job all of its address space is flushed from the MMU and the GPU's caches
-    Alone = 32,          // a job starts only when no other is in the hardware: what FlushAll does without its flush
+    OneVertexJob = 1, // the vertex slot holds one job, not two
+    VertexWaits =
+        2,       // a vertex job starts only after the fragment jobs that were sent before (g77_service.cpp)
+    AskSlot = 4, // the slot's registers, not JobState alone, say that the second of two jobs has ended
+    ClockWhenIdle = 8, // the clock changes only while no job is in the hardware (mt6893_gpu.cpp)
+    FlushAll =
+        16, // Alone, and before each job all of its address space is flushed from the MMU and the GPU's caches
+    Alone = 32, // a job starts only when no other is in the hardware: what FlushAll does without its flush
 };
 
 class Gpu {
@@ -102,7 +110,7 @@ class Gpu {
     // Whatever runs: ends every access to memory with a reset, and every job. Nothing starts afterwards, not even by
     // start(). False: no reset came, so the GPU may still write.
     bool halt();
-    void ignore_faults(); // for tests: page faults are not answered until the next reset
+    void ignore_faults();                   // for tests: page faults are not answered until the next reset
     void allow_start() { halted_ = false; } // after halt(), for tests
     const Info &info() const { return info_; }
 
@@ -131,7 +139,8 @@ class Gpu {
     void set_order(u32 order) { order_ = order; }
     u32 order() const { return order_; }
     struct Flushes {
-        u32 done, given_up; // given_up: the MMU did not answer, so watch() resets the GPU. After MostGivenUp no more are tried
+        u32 done,
+            given_up; // given_up: the MMU did not answer, so watch() resets the GPU. After MostGivenUp no more are tried
         u64 longest_us;
     };
     static constexpr u32 MostGivenUp = 3;
@@ -141,7 +150,7 @@ class Gpu {
         held_ = on;
         if (!on && !dead_) fill();
     }
-    bool idle(); // by the registers, too
+    bool idle();                                                           // by the registers, too
     void clock_is(u32 khz) { clock_khz_ = khz, clock_at_ = io_.now_us(); } // for Early; 0: not known
 
     void job_interrupt();
@@ -154,11 +163,12 @@ class Gpu {
     u32 resets() const { return resets_; }
     // Is a job ever taken for done while it still runs? Then its own interrupt comes later and finds nothing to end.
     struct Ends {
-        u32 both = 0;   // interrupts that ended two jobs of a slot at once, as JobState says
-        u32 empty = 0;  // that ended none. 0 rules it out; a job that ends between the clear and the read of JobState gives one, too
-        u32 early = 0;  // of 'both': the slot's registers say that the second job had not ended
-        u32 kept = 0;   // of 'early', with AskSlot: it was not taken for done
-        u32 lost = 0;   // of 'kept': it ended without an interrupt, so watch() ended it. Must stay 0
+        u32 both = 0; // interrupts that ended two jobs of a slot at once, as JobState says
+        u32 empty =
+            0; // that ended none. 0 rules it out; a job that ends between the clear and the read of JobState gives one, too
+        u32 early = 0; // of 'both': the slot's registers say that the second job had not ended
+        u32 kept = 0;  // of 'early', with AskSlot: it was not taken for done
+        u32 lost = 0;  // of 'kept': it ended without an interrupt, so watch() ended it. Must stay 0
         u64 both_at = 0, longest_us = 0; // from a 'both' to the next 'empty'
     };
     const Ends &ends(Slot slot) const { return ends_[slot]; }
@@ -180,7 +190,9 @@ class Gpu {
         } slot[Slots];
     };
     Look look(unsigned as);
-    const Look &fault_look(unsigned after) const { return fault_looks_[after]; } // of the last fault: before and after the answer
+    const Look &fault_look(unsigned after) const {
+        return fault_looks_[after];
+    } // of the last fault: before and after the answer
 
   private:
     struct Queued {
@@ -196,7 +208,7 @@ class Gpu {
         u32 watched = 0;
         u64 since_us = 0;
         bool stopping = false;
-        bool unsure = false; // the last job in the hardware was kept against JobState
+        bool unsure = false;       // the last job in the hardware was kept against JobState
         unsigned nothing_seen = 0; // calls of watch() in a row
     };
     bool second_runs(unsigned slot);
@@ -238,9 +250,9 @@ class Gpu {
     State slots_[Slots];
     u64 roots_[16] = {};
     u32 resets_ = 0;
-    u32 fault_mask_ = ~0u;    // what MmuMask holds while the GPU runs
-    u32 off_ = 0;             // bit n: address space n is switched off after a fault
-    bool hung_ = false;       // the MMU does not take commands: watch() resets
+    u32 fault_mask_ = ~0u; // what MmuMask holds while the GPU runs
+    u32 off_ = 0;          // bit n: address space n is switched off after a fault
+    bool hung_ = false;    // the MMU does not take commands: watch() resets
     bool dead_ = true;
     bool stuck_ = false;  // a reset did not come: what ran may still run
     bool halted_ = false; // for good

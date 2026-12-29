@@ -142,14 +142,41 @@ static BOOL rv_rec_ptr_arg(id inv, SEL sel, NSUInteger idx, NSUInteger nargs, si
 
 enum rv_rec_code {
     RV_REC_CALL, /* an invocation */
-    RV_REC_PIPELINE, RV_REC_DEPTH_STENCIL, RV_REC_VIEWPORT, RV_REC_SCISSOR, RV_REC_CULL, RV_REC_WINDING, RV_REC_STENCIL_REF,
-    RV_REC_VBUFFER, RV_REC_FBUFFER, RV_REC_VOFFSET, RV_REC_FOFFSET, RV_REC_VBYTES, RV_REC_FBYTES,
-    RV_REC_VTEXTURE, RV_REC_FTEXTURE, RV_REC_VSAMPLER, RV_REC_FSAMPLER, RV_REC_VSAMPLER_LOD, RV_REC_FSAMPLER_LOD,
-    RV_REC_DRAW, RV_REC_DRAW_INDEXED, RV_REC_USE, RV_REC_USE_STAGES,
-    RV_REC_CPIPELINE, RV_REC_CBUFFER, RV_REC_COFFSET, RV_REC_CBYTES, RV_REC_CTEXTURE, RV_REC_CSAMPLER, RV_REC_GROUPS, RV_REC_THREADS,
+    RV_REC_PIPELINE,
+    RV_REC_DEPTH_STENCIL,
+    RV_REC_VIEWPORT,
+    RV_REC_SCISSOR,
+    RV_REC_CULL,
+    RV_REC_WINDING,
+    RV_REC_STENCIL_REF,
+    RV_REC_VBUFFER,
+    RV_REC_FBUFFER,
+    RV_REC_VOFFSET,
+    RV_REC_FOFFSET,
+    RV_REC_VBYTES,
+    RV_REC_FBYTES,
+    RV_REC_VTEXTURE,
+    RV_REC_FTEXTURE,
+    RV_REC_VSAMPLER,
+    RV_REC_FSAMPLER,
+    RV_REC_VSAMPLER_LOD,
+    RV_REC_FSAMPLER_LOD,
+    RV_REC_DRAW,
+    RV_REC_DRAW_INDEXED,
+    RV_REC_USE,
+    RV_REC_USE_STAGES,
+    RV_REC_CPIPELINE,
+    RV_REC_CBUFFER,
+    RV_REC_COFFSET,
+    RV_REC_CBYTES,
+    RV_REC_CTEXTURE,
+    RV_REC_CSAMPLER,
+    RV_REC_GROUPS,
+    RV_REC_THREADS,
 };
 /* Room for the arguments of one more call; NULL: not recorded, with the reason kept. */
-static uint64_t *rv_rec_put(MalumV3DRecEncoder *r, enum rv_rec_code code, unsigned objects, NSUInteger words) {
+static uint64_t *rv_rec_put(MalumV3DRecEncoder *r, enum rv_rec_code code, unsigned objects,
+                            NSUInteger words) {
     if (r->_ended) {
         [r rvRecFail:"recorded encoder: a call after -endEncoding is ignored"];
         return NULL;
@@ -160,7 +187,8 @@ static uint64_t *rv_rec_put(MalumV3DRecEncoder *r, enum rv_rec_code code, unsign
     }
     if (r->_capOps - r->_nops < words + 1) {
         NSUInteger cap = r->_capOps ? 2 * r->_capOps : 512;
-        while (cap - r->_nops < words + 1) cap *= 2;
+        while (cap - r->_nops < words + 1)
+            cap *= 2;
         uint64_t *ops = realloc(r->_ops, cap * sizeof(*ops));
         if (!ops) {
             [r rvRecFail:"recorded encoder: out of memory"];
@@ -174,7 +202,8 @@ static uint64_t *rv_rec_put(MalumV3DRecEncoder *r, enum rv_rec_code code, unsign
     r->_nops += words + 1;
     return w + 1;
 }
-static void rv_rec_bytes(MalumV3DRecEncoder *r, enum rv_rec_code code, const void *p, NSUInteger len, NSUInteger idx) {
+static void rv_rec_bytes(MalumV3DRecEncoder *r, enum rv_rec_code code, const void *p, NSUInteger len,
+                         NSUInteger idx) {
     uint64_t *w = rv_rec_put(r, code, 0, 3 + (p ? len / 8 + (len % 8 != 0) : 0));
     if (!w) return;
     w[0] = len;
@@ -197,9 +226,15 @@ static void rv_rec_play(MalumV3DRecEncoder *r, id to) {
         const uint64_t *w = r->_ops + at + 1;
         float f[2];
         switch ((enum rv_rec_code)(r->_ops[at] & 0xffff)) {
-        case RV_REC_CALL: [r->_inv[w[0]] invokeWithTarget:to]; break;
-        case RV_REC_PIPELINE: [e setRenderPipelineState:RV_O(0)]; break;
-        case RV_REC_DEPTH_STENCIL: [e setDepthStencilState:RV_O(0)]; break;
+        case RV_REC_CALL:
+            [r->_inv[w[0]] invokeWithTarget:to];
+            break;
+        case RV_REC_PIPELINE:
+            [e setRenderPipelineState:RV_O(0)];
+            break;
+        case RV_REC_DEPTH_STENCIL:
+            [e setDepthStencilState:RV_O(0)];
+            break;
         case RV_REC_VIEWPORT: {
             MTLViewport v;
             memcpy(&v, w, sizeof(v));
@@ -212,19 +247,45 @@ static void rv_rec_play(MalumV3DRecEncoder *r, id to) {
             [e setScissorRect:v];
             break;
         }
-        case RV_REC_CULL: [e setCullMode:w[0]]; break;
-        case RV_REC_WINDING: [e setFrontFacingWinding:w[0]]; break;
-        case RV_REC_STENCIL_REF: [e setStencilReferenceValue:(uint32_t)w[0]]; break;
-        case RV_REC_VBUFFER: [e setVertexBuffer:RV_O(0) offset:w[1] atIndex:w[2]]; break;
-        case RV_REC_FBUFFER: [e setFragmentBuffer:RV_O(0) offset:w[1] atIndex:w[2]]; break;
-        case RV_REC_VOFFSET: [e setVertexBufferOffset:w[0] atIndex:w[1]]; break;
-        case RV_REC_FOFFSET: [e setFragmentBufferOffset:w[0] atIndex:w[1]]; break;
-        case RV_REC_VBYTES: [e setVertexBytes:w[2] ? w + 3 : NULL length:w[0] atIndex:w[1]]; break;
-        case RV_REC_FBYTES: [e setFragmentBytes:w[2] ? w + 3 : NULL length:w[0] atIndex:w[1]]; break;
-        case RV_REC_VTEXTURE: [e setVertexTexture:RV_O(0) atIndex:w[1]]; break;
-        case RV_REC_FTEXTURE: [e setFragmentTexture:RV_O(0) atIndex:w[1]]; break;
-        case RV_REC_VSAMPLER: [e setVertexSamplerState:RV_O(0) atIndex:w[1]]; break;
-        case RV_REC_FSAMPLER: [e setFragmentSamplerState:RV_O(0) atIndex:w[1]]; break;
+        case RV_REC_CULL:
+            [e setCullMode:w[0]];
+            break;
+        case RV_REC_WINDING:
+            [e setFrontFacingWinding:w[0]];
+            break;
+        case RV_REC_STENCIL_REF:
+            [e setStencilReferenceValue:(uint32_t)w[0]];
+            break;
+        case RV_REC_VBUFFER:
+            [e setVertexBuffer:RV_O(0) offset:w[1] atIndex:w[2]];
+            break;
+        case RV_REC_FBUFFER:
+            [e setFragmentBuffer:RV_O(0) offset:w[1] atIndex:w[2]];
+            break;
+        case RV_REC_VOFFSET:
+            [e setVertexBufferOffset:w[0] atIndex:w[1]];
+            break;
+        case RV_REC_FOFFSET:
+            [e setFragmentBufferOffset:w[0] atIndex:w[1]];
+            break;
+        case RV_REC_VBYTES:
+            [e setVertexBytes:w[2] ? w + 3 : NULL length:w[0] atIndex:w[1]];
+            break;
+        case RV_REC_FBYTES:
+            [e setFragmentBytes:w[2] ? w + 3 : NULL length:w[0] atIndex:w[1]];
+            break;
+        case RV_REC_VTEXTURE:
+            [e setVertexTexture:RV_O(0) atIndex:w[1]];
+            break;
+        case RV_REC_FTEXTURE:
+            [e setFragmentTexture:RV_O(0) atIndex:w[1]];
+            break;
+        case RV_REC_VSAMPLER:
+            [e setVertexSamplerState:RV_O(0) atIndex:w[1]];
+            break;
+        case RV_REC_FSAMPLER:
+            [e setFragmentSamplerState:RV_O(0) atIndex:w[1]];
+            break;
         case RV_REC_VSAMPLER_LOD:
             memcpy(f, w + 1, sizeof(f));
             [e setVertexSamplerState:RV_O(0) lodMinClamp:f[0] lodMaxClamp:f[1] atIndex:w[2]];
@@ -237,19 +298,42 @@ static void rv_rec_play(MalumV3DRecEncoder *r, id to) {
             [e drawPrimitives:w[0] vertexStart:w[1] vertexCount:w[2] instanceCount:w[3] baseInstance:w[4]];
             break;
         case RV_REC_DRAW_INDEXED:
-            [e drawIndexedPrimitives:w[1] indexCount:w[2] indexType:w[3] indexBuffer:RV_O(0) indexBufferOffset:w[4]
-                       instanceCount:w[5] baseVertex:(NSInteger)w[6] baseInstance:w[7]];
+            [e drawIndexedPrimitives:w[1]
+                          indexCount:w[2]
+                           indexType:w[3]
+                         indexBuffer:RV_O(0)
+                   indexBufferOffset:w[4]
+                       instanceCount:w[5]
+                          baseVertex:(NSInteger)w[6]
+                        baseInstance:w[7]];
             break;
-        case RV_REC_USE: [e useResource:RV_O(0) usage:w[1]]; break;
-        case RV_REC_USE_STAGES: [e useResource:RV_O(0) usage:w[1] stages:w[2]]; break;
-        case RV_REC_CPIPELINE: [c setComputePipelineState:RV_O(0)]; break;
-        case RV_REC_CBUFFER: [c setBuffer:RV_O(0) offset:w[1] atIndex:w[2]]; break;
-        case RV_REC_COFFSET: [c setBufferOffset:w[0] atIndex:w[1]]; break;
-        case RV_REC_CBYTES: [c setBytes:w[2] ? w + 3 : NULL length:w[0] atIndex:w[1]]; break;
-        case RV_REC_CTEXTURE: [c setTexture:RV_O(0) atIndex:w[1]]; break;
-        case RV_REC_CSAMPLER: [c setSamplerState:RV_O(0) atIndex:w[1]]; break;
+        case RV_REC_USE:
+            [e useResource:RV_O(0) usage:w[1]];
+            break;
+        case RV_REC_USE_STAGES:
+            [e useResource:RV_O(0) usage:w[1] stages:w[2]];
+            break;
+        case RV_REC_CPIPELINE:
+            [c setComputePipelineState:RV_O(0)];
+            break;
+        case RV_REC_CBUFFER:
+            [c setBuffer:RV_O(0) offset:w[1] atIndex:w[2]];
+            break;
+        case RV_REC_COFFSET:
+            [c setBufferOffset:w[0] atIndex:w[1]];
+            break;
+        case RV_REC_CBYTES:
+            [c setBytes:w[2] ? w + 3 : NULL length:w[0] atIndex:w[1]];
+            break;
+        case RV_REC_CTEXTURE:
+            [c setTexture:RV_O(0) atIndex:w[1]];
+            break;
+        case RV_REC_CSAMPLER:
+            [c setSamplerState:RV_O(0) atIndex:w[1]];
+            break;
         case RV_REC_GROUPS:
-            [c dispatchThreadgroups:(MTLSize){w[0], w[1], w[2]} threadsPerThreadgroup:(MTLSize){w[3], w[4], w[5]}];
+            [c dispatchThreadgroups:(MTLSize){w[0], w[1], w[2]}
+                threadsPerThreadgroup:(MTLSize){w[3], w[4], w[5]}];
             break;
         case RV_REC_THREADS:
             [c dispatchThreads:(MTLSize){w[0], w[1], w[2]} threadsPerThreadgroup:(MTLSize){w[3], w[4], w[5]}];
@@ -381,6 +465,9 @@ static void rv_rec_play(MalumV3DRecEncoder *r, id to) {
         }
         [inv setArgument:&cp atIndex:(NSInteger)i];
     }
+    /* retainArguments keeps the target too. That is this encoder, which would then hold itself and everything it recorded for
+     * good; the replay names its own target. */
+    [inv setTarget:nil];
     [inv retainArguments];
     if (!rv_rec_grow((void ***)&_inv, &_ninv, &_capInv)) {
         [self rvRecFail:"deferred command buffer: out of memory"];
@@ -400,8 +487,12 @@ static void rv_rec_play(MalumV3DRecEncoder *r, id to) {
     } while (0)
 #define RV_P(o) ((uint64_t)(uintptr_t)(o))
 /* the frequent calls (an invocation costs about a microsecond) */
-- (void)setRenderPipelineState:(id)p { RV_REC(RV_REC_PIPELINE, 1, RV_P(p)); }
-- (void)setDepthStencilState:(id)p { RV_REC(RV_REC_DEPTH_STENCIL, 1, RV_P(p)); }
+- (void)setRenderPipelineState:(id)p {
+    RV_REC(RV_REC_PIPELINE, 1, RV_P(p));
+}
+- (void)setDepthStencilState:(id)p {
+    RV_REC(RV_REC_DEPTH_STENCIL, 1, RV_P(p));
+}
 - (void)setViewport:(MTLViewport)v {
     _Static_assert(sizeof(v) == 48, "a viewport is six words");
     uint64_t *w = rv_rec_put(self, RV_REC_VIEWPORT, 0, 6);
@@ -412,51 +503,116 @@ static void rv_rec_play(MalumV3DRecEncoder *r, id to) {
     uint64_t *w = rv_rec_put(self, RV_REC_SCISSOR, 0, 4);
     if (w) memcpy(w, &v, sizeof(v));
 }
-- (void)setCullMode:(NSUInteger)m { RV_REC(RV_REC_CULL, 0, m); }
-- (void)setFrontFacingWinding:(NSUInteger)m { RV_REC(RV_REC_WINDING, 0, m); }
-- (void)setStencilReferenceValue:(uint32_t)v { RV_REC(RV_REC_STENCIL_REF, 0, v); }
-- (void)setVertexBuffer:(id)b offset:(NSUInteger)o atIndex:(NSUInteger)i { RV_REC(RV_REC_VBUFFER, 1, RV_P(b), o, i); }
-- (void)setFragmentBuffer:(id)b offset:(NSUInteger)o atIndex:(NSUInteger)i { RV_REC(RV_REC_FBUFFER, 1, RV_P(b), o, i); }
-- (void)setVertexBufferOffset:(NSUInteger)o atIndex:(NSUInteger)i { RV_REC(RV_REC_VOFFSET, 0, o, i); }
-- (void)setFragmentBufferOffset:(NSUInteger)o atIndex:(NSUInteger)i { RV_REC(RV_REC_FOFFSET, 0, o, i); }
-- (void)setVertexBytes:(const void *)p length:(NSUInteger)n atIndex:(NSUInteger)i { rv_rec_bytes(self, RV_REC_VBYTES, p, n, i); }
-- (void)setFragmentBytes:(const void *)p length:(NSUInteger)n atIndex:(NSUInteger)i { rv_rec_bytes(self, RV_REC_FBYTES, p, n, i); }
-- (void)setVertexTexture:(id)t atIndex:(NSUInteger)i { RV_REC(RV_REC_VTEXTURE, 1, RV_P(t), i); }
-- (void)setFragmentTexture:(id)t atIndex:(NSUInteger)i { RV_REC(RV_REC_FTEXTURE, 1, RV_P(t), i); }
-- (void)setVertexSamplerState:(id)s atIndex:(NSUInteger)i { RV_REC(RV_REC_VSAMPLER, 1, RV_P(s), i); }
-- (void)setFragmentSamplerState:(id)s atIndex:(NSUInteger)i { RV_REC(RV_REC_FSAMPLER, 1, RV_P(s), i); }
+- (void)setCullMode:(NSUInteger)m {
+    RV_REC(RV_REC_CULL, 0, m);
+}
+- (void)setFrontFacingWinding:(NSUInteger)m {
+    RV_REC(RV_REC_WINDING, 0, m);
+}
+- (void)setStencilReferenceValue:(uint32_t)v {
+    RV_REC(RV_REC_STENCIL_REF, 0, v);
+}
+- (void)setVertexBuffer:(id)b offset:(NSUInteger)o atIndex:(NSUInteger)i {
+    RV_REC(RV_REC_VBUFFER, 1, RV_P(b), o, i);
+}
+- (void)setFragmentBuffer:(id)b offset:(NSUInteger)o atIndex:(NSUInteger)i {
+    RV_REC(RV_REC_FBUFFER, 1, RV_P(b), o, i);
+}
+- (void)setVertexBufferOffset:(NSUInteger)o atIndex:(NSUInteger)i {
+    RV_REC(RV_REC_VOFFSET, 0, o, i);
+}
+- (void)setFragmentBufferOffset:(NSUInteger)o atIndex:(NSUInteger)i {
+    RV_REC(RV_REC_FOFFSET, 0, o, i);
+}
+- (void)setVertexBytes:(const void *)p length:(NSUInteger)n atIndex:(NSUInteger)i {
+    rv_rec_bytes(self, RV_REC_VBYTES, p, n, i);
+}
+- (void)setFragmentBytes:(const void *)p length:(NSUInteger)n atIndex:(NSUInteger)i {
+    rv_rec_bytes(self, RV_REC_FBYTES, p, n, i);
+}
+- (void)setVertexTexture:(id)t atIndex:(NSUInteger)i {
+    RV_REC(RV_REC_VTEXTURE, 1, RV_P(t), i);
+}
+- (void)setFragmentTexture:(id)t atIndex:(NSUInteger)i {
+    RV_REC(RV_REC_FTEXTURE, 1, RV_P(t), i);
+}
+- (void)setVertexSamplerState:(id)s atIndex:(NSUInteger)i {
+    RV_REC(RV_REC_VSAMPLER, 1, RV_P(s), i);
+}
+- (void)setFragmentSamplerState:(id)s atIndex:(NSUInteger)i {
+    RV_REC(RV_REC_FSAMPLER, 1, RV_P(s), i);
+}
 - (void)setVertexSamplerState:(id)s lodMinClamp:(float)a lodMaxClamp:(float)b atIndex:(NSUInteger)i {
     RV_REC(RV_REC_VSAMPLER_LOD, 1, RV_P(s), rv_rec_floats(a, b), i);
 }
 - (void)setFragmentSamplerState:(id)s lodMinClamp:(float)a lodMaxClamp:(float)b atIndex:(NSUInteger)i {
     RV_REC(RV_REC_FSAMPLER_LOD, 1, RV_P(s), rv_rec_floats(a, b), i);
 }
-- (void)drawPrimitives:(NSUInteger)pt vertexStart:(NSUInteger)vs vertexCount:(NSUInteger)vc instanceCount:(NSUInteger)ic baseInstance:(NSUInteger)bi {
+- (void)drawPrimitives:(NSUInteger)pt
+           vertexStart:(NSUInteger)vs
+           vertexCount:(NSUInteger)vc
+         instanceCount:(NSUInteger)ic
+          baseInstance:(NSUInteger)bi {
     RV_REC(RV_REC_DRAW, 0, pt, vs, vc, ic, bi);
 }
-- (void)drawPrimitives:(NSUInteger)pt vertexStart:(NSUInteger)vs vertexCount:(NSUInteger)vc instanceCount:(NSUInteger)ic {
+- (void)drawPrimitives:(NSUInteger)pt
+           vertexStart:(NSUInteger)vs
+           vertexCount:(NSUInteger)vc
+         instanceCount:(NSUInteger)ic {
     RV_REC(RV_REC_DRAW, 0, pt, vs, vc, ic, 0);
 }
-- (void)drawPrimitives:(NSUInteger)pt vertexStart:(NSUInteger)vs vertexCount:(NSUInteger)vc { RV_REC(RV_REC_DRAW, 0, pt, vs, vc, 1, 0); }
-- (void)drawIndexedPrimitives:(NSUInteger)pt indexCount:(NSUInteger)ic indexType:(NSUInteger)it indexBuffer:(id)ib indexBufferOffset:(NSUInteger)ibo
-                instanceCount:(NSUInteger)inst baseVertex:(NSInteger)bv baseInstance:(NSUInteger)bi {
+- (void)drawPrimitives:(NSUInteger)pt vertexStart:(NSUInteger)vs vertexCount:(NSUInteger)vc {
+    RV_REC(RV_REC_DRAW, 0, pt, vs, vc, 1, 0);
+}
+- (void)drawIndexedPrimitives:(NSUInteger)pt
+                   indexCount:(NSUInteger)ic
+                    indexType:(NSUInteger)it
+                  indexBuffer:(id)ib
+            indexBufferOffset:(NSUInteger)ibo
+                instanceCount:(NSUInteger)inst
+                   baseVertex:(NSInteger)bv
+                 baseInstance:(NSUInteger)bi {
     RV_REC(RV_REC_DRAW_INDEXED, 1, RV_P(ib), pt, ic, it, ibo, inst, (uint64_t)bv, bi);
 }
-- (void)drawIndexedPrimitives:(NSUInteger)pt indexCount:(NSUInteger)ic indexType:(NSUInteger)it indexBuffer:(id)ib indexBufferOffset:(NSUInteger)ibo
+- (void)drawIndexedPrimitives:(NSUInteger)pt
+                   indexCount:(NSUInteger)ic
+                    indexType:(NSUInteger)it
+                  indexBuffer:(id)ib
+            indexBufferOffset:(NSUInteger)ibo
                 instanceCount:(NSUInteger)inst {
     RV_REC(RV_REC_DRAW_INDEXED, 1, RV_P(ib), pt, ic, it, ibo, inst, 0, 0);
 }
-- (void)drawIndexedPrimitives:(NSUInteger)pt indexCount:(NSUInteger)ic indexType:(NSUInteger)it indexBuffer:(id)ib indexBufferOffset:(NSUInteger)ibo {
+- (void)drawIndexedPrimitives:(NSUInteger)pt
+                   indexCount:(NSUInteger)ic
+                    indexType:(NSUInteger)it
+                  indexBuffer:(id)ib
+            indexBufferOffset:(NSUInteger)ibo {
     RV_REC(RV_REC_DRAW_INDEXED, 1, RV_P(ib), pt, ic, it, ibo, 1, 0, 0);
 }
-- (void)useResource:(id)o usage:(NSUInteger)u { RV_REC(RV_REC_USE, 1, RV_P(o), u); }
-- (void)useResource:(id)o usage:(NSUInteger)u stages:(NSUInteger)st { RV_REC(RV_REC_USE_STAGES, 1, RV_P(o), u, st); }
-- (void)setComputePipelineState:(id)p { RV_REC(RV_REC_CPIPELINE, 1, RV_P(p)); }
-- (void)setBuffer:(id)b offset:(NSUInteger)o atIndex:(NSUInteger)i { RV_REC(RV_REC_CBUFFER, 1, RV_P(b), o, i); }
-- (void)setBufferOffset:(NSUInteger)o atIndex:(NSUInteger)i { RV_REC(RV_REC_COFFSET, 0, o, i); }
-- (void)setBytes:(const void *)p length:(NSUInteger)n atIndex:(NSUInteger)i { rv_rec_bytes(self, RV_REC_CBYTES, p, n, i); }
-- (void)setTexture:(id)t atIndex:(NSUInteger)i { RV_REC(RV_REC_CTEXTURE, 1, RV_P(t), i); }
-- (void)setSamplerState:(id)s atIndex:(NSUInteger)i { RV_REC(RV_REC_CSAMPLER, 1, RV_P(s), i); }
+- (void)useResource:(id)o usage:(NSUInteger)u {
+    RV_REC(RV_REC_USE, 1, RV_P(o), u);
+}
+- (void)useResource:(id)o usage:(NSUInteger)u stages:(NSUInteger)st {
+    RV_REC(RV_REC_USE_STAGES, 1, RV_P(o), u, st);
+}
+- (void)setComputePipelineState:(id)p {
+    RV_REC(RV_REC_CPIPELINE, 1, RV_P(p));
+}
+- (void)setBuffer:(id)b offset:(NSUInteger)o atIndex:(NSUInteger)i {
+    RV_REC(RV_REC_CBUFFER, 1, RV_P(b), o, i);
+}
+- (void)setBufferOffset:(NSUInteger)o atIndex:(NSUInteger)i {
+    RV_REC(RV_REC_COFFSET, 0, o, i);
+}
+- (void)setBytes:(const void *)p length:(NSUInteger)n atIndex:(NSUInteger)i {
+    rv_rec_bytes(self, RV_REC_CBYTES, p, n, i);
+}
+- (void)setTexture:(id)t atIndex:(NSUInteger)i {
+    RV_REC(RV_REC_CTEXTURE, 1, RV_P(t), i);
+}
+- (void)setSamplerState:(id)s atIndex:(NSUInteger)i {
+    RV_REC(RV_REC_CSAMPLER, 1, RV_P(s), i);
+}
 - (void)dispatchThreadgroups:(MTLSize)g threadsPerThreadgroup:(MTLSize)t {
     RV_REC(RV_REC_GROUPS, 0, g.width, g.height, g.depth, t.width, t.height, t.depth);
 }
@@ -464,9 +620,14 @@ static void rv_rec_play(MalumV3DRecEncoder *r, id to) {
     RV_REC(RV_REC_THREADS, 0, g.width, g.height, g.depth, t.width, t.height, t.depth);
 }
 /* nothing to do, as in the encoders themselves */
-- (void)pushDebugGroup:(NSString *)s { (void)s; }
-- (void)popDebugGroup { }
-- (void)insertDebugSignpost:(NSString *)s { (void)s; }
+- (void)pushDebugGroup:(NSString *)s {
+    (void)s;
+}
+- (void)popDebugGroup {
+}
+- (void)insertDebugSignpost:(NSString *)s {
+    (void)s;
+}
 #undef RV_REC
 #undef RV_P
 - (void)endEncoding {

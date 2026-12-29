@@ -39,8 +39,13 @@ class Service : public Events {
     static constexpr u32 Buffers = 8192, Depth = 48, Spaces = 64;
     static constexpr u32 Desktops = 8; // each client of WindowServer, and the job that turns its pictures
     // What others leave to the desktop, and how many jobs one of them can have waiting.
-    static constexpr u32 DesktopBuffers = 2048, OtherTables = 1024 /* table pages */, DesktopDepth = 16, OwnerDepth = 16;
-    static constexpr u32 OwnerFailures = 8; // an owner with so many failed jobs gets no more; the desktop's are counted only
+    static constexpr u32 DesktopBuffers = 2048, OtherTables = 1024 /* table pages */, DesktopDepth = 16,
+                         OwnerDepth = 16;
+    // An owner with so many buffers or more leaves as many to the others: one that takes all it can get must not
+    // end the rest.
+    static constexpr u32 OthersBuffers = 1024;
+    static constexpr u32 OwnerFailures =
+        8; // an owner with so many failed jobs gets no more; the desktop's are counted only
 
     Service(Gpu &gpu, Platform &platform) : gpu_(gpu), platform_(platform) {}
     bool start(); // the GPU has started
@@ -102,7 +107,7 @@ class Service : public Events {
         ended_ = false;
         return any;
     }
-    u64 failed() const { return failed_; } // jobs since the start
+    u64 failed() const { return failed_; }                 // jobs since the start
     u64 desktop_failed() const { return desktop_failed_; } // the desktop's, by their own fault
     u32 spaces() const { return live_spaces_; }
     u32 moves() const { return moves_; } // how often an address space was taken from one owner for another
@@ -137,11 +142,12 @@ class Service : public Events {
     };
     struct Space {
         PageTable table;
-        u64 owner, used; // used: when it last had a job, by job number
+        u64 owner, used;                 // used: when it last had a job, by job number
         u32 as, buffers, jobs, failures; // as: None while it is not in the hardware
         bool live, leaving, desktop;     // leaving: its owner has gone, but jobs still run
     };
-    bool flush(const Space &s, u64 va, u64 bytes, bool new_only = false); // false: the GPU may still reach the memory
+    bool flush(const Space &s, u64 va, u64 bytes,
+               bool new_only = false); // false: the GPU may still reach the memory
     Space *space(u64 owner, bool create);
     bool enter(Space &s); // into the hardware; false: all are busy
     bool leave(Space &s); // out of it; false: the GPU may still use its table
@@ -160,7 +166,7 @@ class Service : public Events {
         u32 space, as;
         u32 status;
         bool sync;
-        u32 marks; // which bits of the handles are marks
+        u32 marks;         // which bits of the handles are marks
         bool draws, shows; // a drawing job; a picture's panel job
     };
     void drawn_late(const Work &w);
@@ -169,7 +175,8 @@ class Service : public Events {
     Buffer *find(u32 handle, u64 owner);
     u32 place(u32 space, u64 bytes) const;
     static u32 marks(u32 flags) { // the bits of a handle that are not its number
-        return (flags & MALUM_JOB_MARKS_READS ? MALUM_JOB_READS : 0) | (flags & MALUM_JOB_MARKS_CLEAN ? MALUM_JOB_CLEAN : 0);
+        return (flags & MALUM_JOB_MARKS_READS ? MALUM_JOB_READS : 0) |
+               (flags & MALUM_JOB_MARKS_CLEAN ? MALUM_JOB_CLEAN : 0);
     }
     Result begin(const u32 *handles, u32 count, u32 flags, u64 owner, Work *&w);
     void explain(const Work &w); // why it failed, for the log
@@ -179,14 +186,15 @@ class Service : public Events {
     Platform &platform_;
     Tables tables_{platform_};
     Space spaces_[Spaces] = {};
-    Space *in_[Hardware] = {}; // by hardware address space
+    Space *in_[Hardware] = {};    // by hardware address space
     u64 desktops_[Desktops] = {}; // WindowServer opens several, the display driver has one
     u32 live_spaces_ = 0, moves_ = 0, foreign_buffers_ = 0, foreign_jobs_ = 0; // foreign: not the desktop's
     Buffer buffers_[Buffers] = {};
     u16 order_[Buffers] = {}; // live buffers by space, then by address
     u32 live_ = 0, lost_ = 0;
     Work work_[Depth] = {}; // work number n is in entry n % Depth
-    u32 last_[Slots] = {}; // what submit() of the GPU returned: the slots do not wait for one another by themselves
+    u32 last_[Slots] =
+        {}; // what submit() of the GPU returned: the slots do not wait for one another by themselves
     struct Shown {
         u64 number, memory; // the panel job; where the picture begins
     } shown_[8] = {};       // the newest is pictures_ % 8

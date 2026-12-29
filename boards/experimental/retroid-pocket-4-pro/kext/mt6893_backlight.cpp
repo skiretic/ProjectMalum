@@ -43,7 +43,8 @@ void print(const char *why) noexcept {
 
 /* QEMU has no such registers: memory that starts as the loader leaves them. */
 bool simulate() noexcept {
-    auto *memory = static_cast<platform::UncachedDmaRegion *>(kpi_IOMallocData(sizeof(platform::UncachedDmaRegion)));
+    auto *memory =
+        static_cast<platform::UncachedDmaRegion *>(kpi_IOMallocData(sizeof(platform::UncachedDmaRegion)));
     if (!memory) return false;
     mem_zero(memory, sizeof(*memory));
     if (!memory->alloc(2u * kHostPageSize, kHostPageSize) || !g->pwm.map(memory->phys, kBlockBytes) ||
@@ -58,7 +59,8 @@ bool simulate() noexcept {
 bool open() noexcept {
     if (g->simulated) return simulate();
     MmioRegion top;
-    if (!top.map(mt6893_sd::kTopckgenPhys, mt6893_sd::kBlockBytes) || !g->gpio.map(kGpioPhys, kBlockBytes)) return false;
+    if (!top.map(mt6893_sd::kTopckgenPhys, mt6893_sd::kBlockBytes) || !g->gpio.map(kGpioPhys, kBlockBytes))
+        return false;
     if ((top.rd32(kMuxValue) & kMuxStopped) != 0u) { /* then the PWM's registers may not answer */
         klog("[MT6893-LIGHT] the PWM has no clock: %#x\n", top.rd32(kMuxValue));
         return false;
@@ -93,10 +95,11 @@ bool publish() noexcept {
     const struct {
         const char *key;
         uint32_t value;
-    } entries[] = {{"MinNits", float_of_centinits(g->light.floor_centinits())},
-                   {"MaxNits", float_of_centinits(kMaxCentinits)},
-                   {"EDRPotentialHeadroom", float_of_centinits(100u)}, /* without it macOS multiplies every level by 0 */
-                   {"EDRReferenceHeadroom", float_of_centinits(100u)}};
+    } entries[] = {
+        {"MinNits", float_of_centinits(g->light.floor_centinits())},
+        {"MaxNits", float_of_centinits(kMaxCentinits)},
+        {"EDRPotentialHeadroom", float_of_centinits(100u)}, /* without it macOS multiplies every level by 0 */
+        {"EDRReferenceHeadroom", float_of_centinits(100u)}};
     for (const auto &e : entries) {
         OSObject *number = kpi_OSNumber_withNumber(e.value, 32u);
         if (!number || !kpi_OSDictionary_setObject(table, e.key, number)) return false;
@@ -137,11 +140,14 @@ void start() noexcept {
         return;
     }
     print("from the loader");
-    klog(publish() ? "[MT6893-LIGHT] brightness control published\n" : "[MT6893-LIGHT] NO BRIGHTNESS CONTROL\n");
+    klog(publish() ? "[MT6893-LIGHT] brightness control published\n"
+                   : "[MT6893-LIGHT] NO BRIGHTNESS CONTROL\n");
     if (g->simulated) (void)kpi_IOCreateThread(play_test_keys, nullptr);
 }
 
-bool running() noexcept { return g != nullptr; }
+bool running() noexcept {
+    return g != nullptr;
+}
 
 void set(uint64_t nits) noexcept {
     const uint32_t centinits = centinits_of_double(nits);

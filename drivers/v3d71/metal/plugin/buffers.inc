@@ -644,7 +644,8 @@ static NSInteger rv_mirror_slot(struct rv_mirror_set *ms, MalumV3DBuffer *b) {
     return rv_mirror_slot_of(ms, b, NO);
 }
 /* the bytes of b's entry the job reads grow by r */
-static NSInteger rv_mirror_note_range(struct rv_mirror_set *ms, MalumV3DBuffer *b, MalumByteRange r, BOOL image) {
+static NSInteger rv_mirror_note_range(struct rv_mirror_set *ms, MalumV3DBuffer *b, MalumByteRange r,
+                                      BOOL image) {
     const NSInteger i = rv_mirror_slot_of(ms, b, image);
     if (i >= 0 && ms->ranged) malum_range_add(&ms->rng[i], r);
     return i;

@@ -45,8 +45,9 @@ static struct mf_shader_cache *cache(struct mf_device *dev) {
     struct mf_shader_cache *c = dev->shader_cache;
     if (!c && (c = calloc(1, sizeof(*c)))) {
         pthread_mutex_init(&c->lock, NULL);
-        c->writer = dispatch_queue_create("com.malum.g77-shader-store",
-                                          dispatch_queue_attr_make_with_qos_class(NULL, QOS_CLASS_UTILITY, 0));
+        c->writer =
+            dispatch_queue_create("com.malum.g77-shader-store",
+                                  dispatch_queue_attr_make_with_qos_class(NULL, QOS_CLASS_UTILITY, 0));
         dev->shader_cache = c;
     }
     pthread_mutex_unlock(&create);
@@ -92,8 +93,9 @@ static void *load(const char *dir, uid_t owner, const blake3_hash key, size_t *n
     struct header h;
     blake3_hash sum;
     void *data = NULL;
-    if (!fstat(fd, &st) && S_ISREG(st.st_mode) && only_from(&st, owner) && read(fd, &h, sizeof(h)) == sizeof(h) &&
-        !memcmp(h.magic, MAGIC, 8) && !memcmp(h.key, key, sizeof(h.key)) && h.bytes && h.bytes <= MAX_FILE &&
+    if (!fstat(fd, &st) && S_ISREG(st.st_mode) && only_from(&st, owner) &&
+        read(fd, &h, sizeof(h)) == sizeof(h) && !memcmp(h.magic, MAGIC, 8) &&
+        !memcmp(h.key, key, sizeof(h.key)) && h.bytes && h.bytes <= MAX_FILE &&
         (uint64_t)st.st_size == sizeof(h) + h.bytes && (data = malloc(h.bytes))) {
         bool ok = read(fd, data, h.bytes) == (ssize_t)h.bytes;
         if (ok) sum_of(data, h.bytes, sum);
@@ -162,7 +164,8 @@ static void store(void *arg) {
     struct mf_shader_cache *c = j->c;
     if (!c->looked) look(c); /* c->dir does not change once there is work */
     struct stat st;
-    if (c->in_dir + j->h.bytes <= MAX_ALL && !lstat(c->dir, &st) && S_ISDIR(st.st_mode) && only_from(&st, geteuid())) {
+    if (c->in_dir + j->h.bytes <= MAX_ALL && !lstat(c->dir, &st) && S_ISDIR(st.st_mode) &&
+        only_from(&st, geteuid())) {
         char path[1200], tmp[1240];
         name_of(c->dir, j->h.key, path, sizeof(path));
         snprintf(tmp, sizeof(tmp), "%s.%d.tmp", path, getpid());
@@ -234,7 +237,8 @@ bool mf_device_set_shader_cache_dir(struct mf_device *dev, const char *dir) {
 bool mf_device_use_user_cache(struct mf_device *dev) {
     char path[1000];
     const size_t n = confstr(_CS_DARWIN_USER_CACHE_DIR, path, sizeof(path));
-    return n > 1 && n <= sizeof(path) && strlcat(path, "/com.malum.MalumG77Metal", sizeof(path)) < sizeof(path) &&
+    return n > 1 && n <= sizeof(path) &&
+           strlcat(path, "/com.malum.MalumG77Metal", sizeof(path)) < sizeof(path) &&
            mf_device_set_shader_cache_dir(dev, path);
 }
 /* Waits until what was stored so far is on the disk. */

@@ -11,9 +11,10 @@ inline constexpr uint64_t kWordAt = 0xFFFFFE000AD91FE0ull, kMovesAt = kWordAt + 
                           kMark = 0x6769426465686353ull;
 
 inline constexpr uint64_t kMissedAt = kWordAt - 64u, kPullsAt = kMissedAt + 8u; /* counts */
-inline constexpr uint64_t kPull = 1ull << 32; /* sched_big.h's flag */
+inline constexpr uint64_t kPull = 1ull << 32;                                   /* sched_big.h's flag */
 
-inline constexpr uint32_t kFront = 46u, kNormal = 31u, kNobody = 0xFFFFu; /* the least priority that belongs on a big core */
+inline constexpr uint32_t kFront = 46u, kNormal = 31u,
+                          kNobody = 0xFFFFu; /* the least priority that belongs on a big core */
 /* From the throttle point on, where the clocks go down too (mt6893_clock_policy.hpp), new work stays off the big cores while a
  * small one is idle. Some degrees lower they get it again. */
 inline constexpr int32_t kOffMc = 80000, kOnMc = 75000;
@@ -23,9 +24,12 @@ inline constexpr uint64_t word(uint32_t cores, uint32_t first_big, uint32_t floo
     const uint32_t all = cores >= 8u ? 0xFFu : (1u << cores) - 1u;
     const uint32_t small_cores = first_big >= 8u ? all : all & ((1u << first_big) - 1u);
     const uint32_t big = all & ~small_cores;
-    return big == 0u || small_cores == 0u ? 0u : big | small_cores << 8u | static_cast<uint64_t>(floor) << 16u;
+    return big == 0u || small_cores == 0u ? 0u
+                                          : big | small_cores << 8u | static_cast<uint64_t>(floor) << 16u;
 }
-inline constexpr bool hot(bool was, int32_t mc) noexcept { return was ? mc >= kOnMc : mc >= kOffMc; }
+inline constexpr bool hot(bool was, int32_t mc) noexcept {
+    return was ? mc >= kOnMc : mc >= kOffMc;
+}
 
 /* malum_sched_big: 0 as Apple's kernel does it, 1 for what the user looks at or hears, 2 for ordinary work too. 3 and 4: as 1 and 2,
  * and a big core that becomes idle also fetches such work from a small one. */

@@ -18,9 +18,10 @@ extern "C" void kpi_IOTimeSyncClockManager_updateTranslationService(malum::IOSer
 namespace malum::mt6893_clock_identity {
 namespace {
 
-constexpr uint32_t kWaitSeconds = 15; /* for a real interface; with one, the identity is there within a few seconds */
-constexpr uint32_t kIdentity = 160, kAudioDomain = 168, kDynamicBase = 176, kDynamicNext = 184, kValid = 187, kLock = 248,
-                   kTranslation = 320;
+constexpr uint32_t kWaitSeconds =
+    15; /* for a real interface; with one, the identity is there within a few seconds */
+constexpr uint32_t kIdentity = 160, kAudioDomain = 168, kDynamicBase = 176, kDynamicNext = 184, kValid = 187,
+                   kLock = 248, kTranslation = 320;
 
 template <class T> volatile T &field(IOService *manager, uint32_t offset) noexcept {
     return *reinterpret_cast<volatile T *>(reinterpret_cast<uintptr_t>(manager) + offset);
@@ -56,8 +57,8 @@ void thread(void *) {
         kpi_IOLockUnlock(lock);
         if (!ours) break;
         kpi_IORegistryEntry_setPropU64(manager, "TimeSyncTimeClockID", identity, 64u);
-        kpi_IORegistryEntry_setPropU64(manager, "TimeSyncTimeCoreAudioClockDomain", field<uint32_t>(manager, kAudioDomain),
-                                       32u);
+        kpi_IORegistryEntry_setPropU64(manager, "TimeSyncTimeCoreAudioClockDomain",
+                                       field<uint32_t>(manager, kAudioDomain), 32u);
         kpi_IOTimeSyncClockManager_updateTranslationService(manager);
         kpi_IOService_publishResource("IOTimeSyncClockManager", nullptr);
         kpi_IOService_registerService(manager, 0u);

@@ -89,7 +89,9 @@ template <class Env> class Checks final : public g77::Events {
         }
         const uint64_t ticks = stamp[1] - stamp[0], us = at[1] - at[0];
         env_.log("time stamp %#llx, %llu ticks in %llu us, job status %#x%s\n", stamp[0], ticks, us, status,
-                 status != g77::Done ? ": the job FAILED" : stamp[0] && ticks ? "" : ": it does not run, which does no harm");
+                 status != g77::Done ? ": the job FAILED"
+                 : stamp[0] && ticks ? ""
+                                     : ": it does not run, which does no harm");
         return true;
     }
 
@@ -103,9 +105,10 @@ template <class Env> class Checks final : public g77::Events {
         const bool good_end = ended(next, "job after the fault");
         env_.counts(count[1]);
         const uint32_t reports = faults_ - before, status = env_.locked([&] { return status_of(bad); });
-        env_.log("fault: job status %#x, %u MMU reports, the last %#x at %#llx; interrupts GPU %u, MMU %u, jobs %u\n", status,
-                 reports, fault_status_, fault_address_, count[1][0] - count[0][0], count[1][1] - count[0][1],
-                 count[1][2] - count[0][2]);
+        env_.log("fault: job status %#x, %u MMU reports, the last %#x at %#llx; interrupts GPU %u, MMU %u, "
+                 "jobs %u\n",
+                 status, reports, fault_status_, fault_address_, count[1][0] - count[0][0],
+                 count[1][1] - count[0][1], count[1][2] - count[0][2]);
         if (reports) {
             print_look("fault, before the answer", gpu_.fault_look(0));
             print_look("fault, after the answer", gpu_.fault_look(1));
@@ -134,8 +137,8 @@ template <class Env> class Checks final : public g77::Events {
         (void)env_.wait(20000, [] { return false; });
         look("unanswered fault");
         const bool freed = watched(next);
-        env_.log("reset after an unanswered fault: %u resets, GPU %s, the slot is %s\n", gpu_.resets() - resets,
-                 gpu_.stuck() ? "STUCK" : "answers", freed ? "free" : "BLOCKED");
+        env_.log("reset after an unanswered fault: %u resets, GPU %s, the slot is %s\n",
+                 gpu_.resets() - resets, gpu_.stuck() ? "STUCK" : "answers", freed ? "free" : "BLOCKED");
         look("after the reset");
         if (!freed || gpu_.dead() || gpu_.resets() != resets + 1) {
             env_.log("reset after a fault FAILED\n");
@@ -158,10 +161,10 @@ template <class Env> class Checks final : public g77::Events {
   private:
     static constexpr uint32_t kHangUs = 500000;
     void print_look(const char *when, const g77::Gpu::Look &l) noexcept {
-        env_.log("%s: MMU raw %#x masked %#x mask %#x, space busy %#x config %#x, fault %#x at %#llx\n", when, l.mmu_raw,
-                 l.mmu_masked, l.mmu_mask, l.as_status, l.config, l.fault_status, l.fault_address);
-        env_.log("%s: jobs raw %#x state %#x, GPU raw %#x, slot 1 status %#x head %#x config %#x next %#x\n", when,
-                 l.job_raw, l.job_state, l.gpu_raw, l.slot[1].status, l.slot[1].head, l.slot[1].config,
+        env_.log("%s: MMU raw %#x masked %#x mask %#x, space busy %#x config %#x, fault %#x at %#llx\n", when,
+                 l.mmu_raw, l.mmu_masked, l.mmu_mask, l.as_status, l.config, l.fault_status, l.fault_address);
+        env_.log("%s: jobs raw %#x state %#x, GPU raw %#x, slot 1 status %#x head %#x config %#x next %#x\n",
+                 when, l.job_raw, l.job_state, l.gpu_raw, l.slot[1].status, l.slot[1].head, l.slot[1].config,
                  l.slot[1].command_next);
     }
     void look(const char *when) noexcept {
@@ -199,8 +202,8 @@ template <class Env> class Checks final : public g77::Events {
         }
         const uint32_t resets = gpu_.resets();
         const bool freed = watched(next);
-        env_.log("the watch: %u resets, GPU %s, the slot is %s\n", gpu_.resets() - resets, gpu_.stuck() ? "STUCK" : "answers",
-                 freed ? "FREE" : "still blocked");
+        env_.log("the watch: %u resets, GPU %s, the slot is %s\n", gpu_.resets() - resets,
+                 gpu_.stuck() ? "STUCK" : "answers", freed ? "FREE" : "still blocked");
         look("after the watch");
         if (freed && !gpu_.dead()) env_.log("jobs after that: %s\n", jobs(16) ? "good" : "FAILED");
     }

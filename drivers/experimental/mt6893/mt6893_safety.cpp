@@ -44,7 +44,7 @@ constexpr uint32_t kHoldS = 60u; /* the thread may stand still this long */
 constexpr uint32_t kLogEveryMs = 60000u;
 constexpr uint32_t kBusEveryMs = 10000u; /* second charger, and amplifiers that did not answer */
 constexpr uint32_t kBusSlowestMs = 600000u;
-constexpr uint32_t kFrozenMs = 20000u; /* the last digit always moves */
+constexpr uint32_t kFrozenMs = 20000u;    /* the last digit always moves */
 constexpr uint32_t kFrozenFastMs = 2000u; /* the same with the clocks up */
 constexpr uint32_t kSimAtMs = 20000u;
 constexpr int32_t kTooCoolMc = 20000;    /* below what Linux read */
@@ -196,7 +196,8 @@ uint32_t fan_test(uint64_t now_us, bool &silent) noexcept {
     const bool late = now_us > test >> 8;
     if (late && !silent) klog("[MT6893-SAFETY] fan test: no answer any more, the whole fan\n");
     silent = late;
-    if (now_us > (test >> 8) + 1000u * static_cast<uint64_t>(kFanTestOverMs)) { /* dead for good: enough noise */
+    if (now_us >
+        (test >> 8) + 1000u * static_cast<uint64_t>(kFanTestOverMs)) { /* dead for good: enough noise */
         uint64_t old = test;
         if (__atomic_compare_exchange_n(&g.fan_test, &old, 0u, false, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE))
             klog("[MT6893-SAFETY] fan test: over, back to the rules\n");

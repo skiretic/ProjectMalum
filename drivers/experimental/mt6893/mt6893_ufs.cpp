@@ -69,7 +69,7 @@ struct Request {
     Note *note;                 /* null: somebody waits for `finished` */
     uint64_t bytes;
     uint64_t came_us; /* when the system asked for it; 0: nobody counts it */
-    int bounce; /* -1: the device reads and writes the buffer itself */
+    int bounce;       /* -1: the device reads and writes the buffer itself */
     uint32_t extents;
     bool write;
     bool finished;

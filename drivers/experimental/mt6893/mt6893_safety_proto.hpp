@@ -37,7 +37,7 @@ inline constexpr LvtsController kLvts[] = {
 };
 inline constexpr uint32_t kSensors = 17u;
 inline constexpr uint32_t kGpuSensors = 10u; /* and the next */
-inline constexpr uint32_t kCpuSensors = 8u; /* the first ones; all of them have to work */
+inline constexpr uint32_t kCpuSensors = 8u;  /* the first ones; all of them have to work */
 
 /* The one calibration value that is not in the controllers' registers: the temperature at which the chip was measured in
  * the factory, in half degrees of offset. Linux ignores values from 62 on. Not knowing it, take the largest: that gives

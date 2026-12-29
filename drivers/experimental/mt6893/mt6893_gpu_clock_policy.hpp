@@ -13,7 +13,8 @@ class HeatLimit {
   public:
     /* `off_mc`: there the safety layer switches the power off. The GPU has to be slow well before that. */
     explicit constexpr HeatLimit(int32_t off_mc) noexcept
-        : warm_(off_mc - 15000 < kWarmMc ? off_mc - 15000 : kWarmMc), hot_(off_mc - 5000 < kHotMc ? off_mc - 5000 : kHotMc) {}
+        : warm_(off_mc - 15000 < kWarmMc ? off_mc - 15000 : kWarmMc),
+          hot_(off_mc - 5000 < kHotMc ? off_mc - 5000 : kHotMc) {}
     /* Once for each new reading. */
     uint32_t reading(bool known, int32_t hottest_mc) noexcept {
         if (!known || hottest_mc >= hot_)
@@ -36,7 +37,8 @@ inline constexpr uint32_t kPeriodMs = 20u, kAimBusy = 700u, kFullBusy = 900u, kQ
 class Governor {
   public:
     uint32_t next(uint32_t step, uint32_t busy, uint32_t limit) noexcept {
-        const uint32_t wanted = busy >= kFullBusy ? kTopStep : enough(kSteps[step].khz / 1000u * busy / kAimBusy);
+        const uint32_t wanted =
+            busy >= kFullBusy ? kTopStep : enough(kSteps[step].khz / 1000u * busy / kAimBusy);
         if (wanted >= step) {
             quiet_ = most_ = 0u;
             step = wanted;
@@ -70,7 +72,8 @@ inline constexpr const char *test_limit(const TestReading &r) noexcept {
     if (!r.fresh || !r.soc_ok || !r.exact || !r.board_ok) return "a temperature is not known";
     const int32_t chip[] = {r.soc_mc, r.gpu_mc[0], r.gpu_mc[1]};
     for (const int32_t mc : chip)
-        if (mc < 0 || mc >= kTestChipMc) return mc < 0 ? "a temperature is not known" : "the chip is at the test's limit";
+        if (mc < 0 || mc >= kTestChipMc)
+            return mc < 0 ? "a temperature is not known" : "the chip is at the test's limit";
     if (r.board_mc >= kTestBoardMc) return "the board is at the test's limit";
     if (!r.battery_ok || r.mv < kTestBatteryMv) return "the battery is low or not known";
     return nullptr;

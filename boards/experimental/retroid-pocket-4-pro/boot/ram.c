@@ -14,8 +14,8 @@
 extern uint64_t gVirtBase, gPhysBase, vm_pages, vm_first_phys;
 extern uint16_t *pp_attr_table;
 extern uint32_t vm_pages_first_pnum;
-extern void arm_vm_page_granular_prot(uint64_t start, uint64_t size, uint64_t pa_offset, uint64_t a, uint64_t b, uint64_t c,
-                                      uint64_t d, uint64_t e);
+extern void arm_vm_page_granular_prot(uint64_t start, uint64_t size, uint64_t pa_offset, uint64_t a,
+                                      uint64_t b, uint64_t c, uint64_t d, uint64_t e);
 extern void vm_page_release_startup(const uint64_t *list, uint64_t options);
 extern void panic(const char *text) __attribute__((noreturn));
 /* In cave.S, because only .text is taken from here. */
@@ -26,7 +26,8 @@ extern const char ram_steal_panic[];
 #define VM_PAGE_BYTES 48u
 #define VM_WIMG_IO 7u
 
-void ram_map(uint64_t start, uint64_t size, uint64_t pa_offset, uint64_t a, uint64_t b, uint64_t c, uint64_t d, uint64_t e) {
+void ram_map(uint64_t start, uint64_t size, uint64_t pa_offset, uint64_t a, uint64_t b, uint64_t c,
+             uint64_t d, uint64_t e) {
     const uint64_t to_pa = gPhysBase - gVirtBase - pa_offset;
     uint64_t pa = start + to_pa;
     const uint64_t end = pa + size;
@@ -40,7 +41,8 @@ void ram_map(uint64_t start, uint64_t size, uint64_t pa_offset, uint64_t a, uint
 
 /* The list has one page. */
 void ram_release(const uint64_t *list, uint64_t options) {
-    const uint64_t index = (list[0] - vm_pages) / VM_PAGE_BYTES, pa = (vm_pages_first_pnum + index) << PAGE_SHIFT;
+    const uint64_t index = (list[0] - vm_pages) / VM_PAGE_BYTES, pa = (vm_pages_first_pnum + index)
+                                                                      << PAGE_SHIFT;
     for (const uint64_t (*hole)[2] = ram_holes; (*hole)[1]; ++hole) {
         /* The pages before the first free one have been used up already, without asking anybody. */
         if (index == 0 && (*hole)[1] > gPhysBase && (*hole)[0] < pa) panic(ram_steal_panic);

@@ -18,10 +18,29 @@ static inline int fragment_built_in(const uint8_t *config) {
         if (coordinates != RV_COORD_NONE && coordinates != RV_COORD_CLAMP) return 0;
     }
     switch (function) {
-    case 1: case 3: case 11: case 12: case 18: case 19: case 20: case 22:
-    case 53: case 57: case 60: case 68: case 91: case 103: case 104:
+    case 1:
+    case 3:
+    case 11:
+    case 12:
+    case 18:
+    case 19:
+    case 20:
+    case 22:
+    case 53:
+    case 57:
+    case 60:
+    case 68:
+    case 91:
+    case 103:
+    case 104:
         return images == 1;
-    case 5: case 6: case 7: case 10: case 14: case 15: case 52:
+    case 5:
+    case 6:
+    case 7:
+    case 10:
+    case 14:
+    case 15:
+    case 52:
         return images == 2;
     case 56:
         return 1;

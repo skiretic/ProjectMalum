@@ -66,7 +66,8 @@ enum {
     MFWS_OP_CS_BLUR =
         22, /* QuartzCore compute blur/copy/downsample (blur_copy, narrow_blur_N, downsample_N) */
     MFWS_OP_HDR_BACKDROP_QUARTER = 23, /* RGBA16F capture with four ordered quarter-weight taps */
-    MFWS_OP_SDF_DFF = 24, /* sdf_fill (RV_TF_DFF): the color hk[4..7] inside the distance field moved by hk[0] */
+    MFWS_OP_SDF_DFF =
+        24, /* sdf_fill (RV_TF_DFF): the color hk[4..7] inside the distance field moved by hk[0] */
     MFWS_OP_COUNT
 };
 /* Stage inputs; t = the texel as the stand-in decodes it (premultiplied RGBA) */

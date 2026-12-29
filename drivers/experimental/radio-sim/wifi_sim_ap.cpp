@@ -204,8 +204,7 @@ void AccessPoint::associate(ByteView ies, const uint8_t *pmkid, uint64_t now_us)
     association_bytes_ = ies.count;
     if (sae())
         mem_copy(pmk_, exchange_.pmk(), sizeof(pmk_));
-    else
-    {
+    else {
         const auto password = text(network_->password);
         native::JoinSecret secret{};
         secret.set(password.bytes, static_cast<unsigned>(password.count), true);

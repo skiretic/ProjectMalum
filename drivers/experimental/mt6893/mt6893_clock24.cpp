@@ -43,11 +43,14 @@ bool writable(const void *va) noexcept {
  * instruction caches read it, and out of those. 64 bytes is the shortest line of both kinds of core. */
 void sync_code(const void *page) noexcept {
     const auto at = reinterpret_cast<uintptr_t>(page);
-    for (uintptr_t va = at; va < at + kPageBytes; va += 64u) __asm__ volatile("dc cvau, %0" ::"r"(va) : "memory");
+    for (uintptr_t va = at; va < at + kPageBytes; va += 64u)
+        __asm__ volatile("dc cvau, %0" ::"r"(va) : "memory");
     __asm__ volatile("dsb ish" ::: "memory");
-    for (uintptr_t va = at; va < at + kPageBytes; va += 64u) __asm__ volatile("ic ivau, %0" ::"r"(va) : "memory");
+    for (uintptr_t va = at; va < at + kPageBytes; va += 64u)
+        __asm__ volatile("ic ivau, %0" ::"r"(va) : "memory");
     __asm__ volatile("dsb ish\n"
-                     "isb" ::: "memory");
+                     "isb" ::
+                         : "memory");
 }
 
 void start_objc() noexcept {

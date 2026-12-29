@@ -19,7 +19,7 @@ using display::scanout::Rect;
 
 inline constexpr uint32_t kWidth = 1334u, kHeight = 750u; /* what macOS sees */
 inline constexpr uint32_t kPanelWidth = kHeight, kPanelHeight = kWidth;
-inline constexpr uint32_t kPanelPitch = 3008u; /* bytes; pack.py, screen.h */
+inline constexpr uint32_t kPanelPitch = 3008u;      /* bytes; pack.py, screen.h */
 inline constexpr uint32_t kRefreshMilliHz = 60088u; /* 74.927 MHz / (901 x 1384) */
 
 /* The bootloader's three framebuffers. macOS's text console is in the middle one and stays there. */
@@ -40,8 +40,12 @@ constexpr Rect to_panel(Rect r) noexcept {
     return {static_cast<int32_t>(kPanelWidth) - r.y - r.height, r.x, r.height, r.width};
 }
 
-constexpr int32_t smaller(int32_t a, int32_t b) noexcept { return a < b ? a : b; }
-constexpr int32_t larger(int32_t a, int32_t b) noexcept { return a > b ? a : b; }
+constexpr int32_t smaller(int32_t a, int32_t b) noexcept {
+    return a < b ? a : b;
+}
+constexpr int32_t larger(int32_t a, int32_t b) noexcept {
+    return a > b ? a : b;
+}
 
 /* Empty (all 0) if nothing is left. Any input is safe. */
 constexpr Rect clip(Rect r, int32_t width, int32_t height) noexcept {
@@ -58,7 +62,9 @@ constexpr Rect both(Rect a, Rect b) noexcept {
     const int32_t x0 = smaller(a.x, b.x), y0 = smaller(a.y, b.y);
     return {x0, y0, larger(a.x + a.width, b.x + b.width) - x0, larger(a.y + a.height, b.y + b.height) - y0};
 }
-constexpr int64_t area(Rect r) noexcept { return static_cast<int64_t>(r.width) * r.height; }
+constexpr int64_t area(Rect r) noexcept {
+    return static_cast<int64_t>(r.width) * r.height;
+}
 
 /* What a buffer has missed, as a few rectangles of the landscape picture. They may overlap. */
 struct Damage {
@@ -111,7 +117,8 @@ struct HalfTable {
         for (uint32_t h = 0u; h <= kOne; ++h) {
             const uint32_t exponent = h >> 10, shift = 25u - exponent; /* value = mantissa / 2^shift */
             const uint32_t mantissa = (h & 0x3FFu) | 0x400u;
-            to8[h] = exponent < 5u ? 0u : static_cast<uint8_t>((mantissa * 255u + (1u << (shift - 1u))) >> shift);
+            to8[h] =
+                exponent < 5u ? 0u : static_cast<uint8_t>((mantissa * 255u + (1u << (shift - 1u))) >> shift);
         }
     }
     uint32_t channel(uint64_t h) const noexcept { /* negative: 0. Above 1, infinity, not a number: 255. */
@@ -191,14 +198,30 @@ struct LastPicture {
 
 inline constexpr uint32_t kOvl0 = 0x0000u, kOvl0_2l = 0x1000u, kRdma0 = 0x3000u, kRegsSize = 0x4000u;
 inline constexpr uint32_t kOvlEnable = 0x00Cu, kOvlRoiSize = 0x020u, kOvlLayers = 0x02Cu;
-constexpr uint32_t ovl_con(uint32_t n) noexcept { return 0x030u + 0x20u * n; }
-constexpr uint32_t ovl_size(uint32_t n) noexcept { return 0x038u + 0x20u * n; }
-constexpr uint32_t ovl_offset(uint32_t n) noexcept { return 0x03Cu + 0x20u * n; }
-constexpr uint32_t ovl_pitch_high(uint32_t n) noexcept { return 0x040u + 0x20u * n; }
-constexpr uint32_t ovl_pitch(uint32_t n) noexcept { return 0x044u + 0x20u * n; }
-constexpr uint32_t ovl_fetch(uint32_t n) noexcept { return 0x0C0u + 0x20u * n; }
-constexpr uint32_t ovl_fetch_priority(uint32_t n) noexcept { return 0x0C8u + 0x20u * n; }
-constexpr uint32_t ovl_address(uint32_t n) noexcept { return 0xF40u + 0x20u * n; }
+constexpr uint32_t ovl_con(uint32_t n) noexcept {
+    return 0x030u + 0x20u * n;
+}
+constexpr uint32_t ovl_size(uint32_t n) noexcept {
+    return 0x038u + 0x20u * n;
+}
+constexpr uint32_t ovl_offset(uint32_t n) noexcept {
+    return 0x03Cu + 0x20u * n;
+}
+constexpr uint32_t ovl_pitch_high(uint32_t n) noexcept {
+    return 0x040u + 0x20u * n;
+}
+constexpr uint32_t ovl_pitch(uint32_t n) noexcept {
+    return 0x044u + 0x20u * n;
+}
+constexpr uint32_t ovl_fetch(uint32_t n) noexcept {
+    return 0x0C0u + 0x20u * n;
+}
+constexpr uint32_t ovl_fetch_priority(uint32_t n) noexcept {
+    return 0x0C8u + 0x20u * n;
+}
+constexpr uint32_t ovl_address(uint32_t n) noexcept {
+    return 0xF40u + 0x20u * n;
+}
 inline constexpr uint32_t kConFormat = 0xF000u, kConArgb8888 = 0x2000u; /* B, G, R, A in memory */
 inline constexpr uint32_t kConBlend = 1u << 8, kConOpaque = 0xFFu;
 inline constexpr uint32_t kPitchIgnoreAlpha = 1u << 28;
@@ -224,7 +247,7 @@ inline constexpr uint32_t kGaps = 4u;
 /* Not locked: the caller holds one lock, which the interrupt handler takes too. */
 template <typename Regs> struct Scanout {
     const Regs *hw = nullptr;
-    uint32_t base = 0u; /* physical address of the three framebuffers */
+    uint32_t base = 0u;            /* physical address of the three framebuffers */
     int32_t front = -1, next = -1; /* buffers; front -1: the console is still on screen */
     Cursor cursor_now, cursor_next;
     bool on = true, on_next = true;
@@ -262,8 +285,9 @@ template <typename Regs> struct Scanout {
     void write_cursor(const Cursor &c) const noexcept {
         const uint32_t layers = hw->rd32(kOvl0 + kOvlLayers), bit = 1u << kCursorLayer;
         const Rect panel = to_panel(c.rect);
-        const Rect seen = c.visible ? clip(panel, static_cast<int32_t>(kPanelWidth), static_cast<int32_t>(kPanelHeight))
-                                    : Rect{};
+        const Rect seen =
+            c.visible ? clip(panel, static_cast<int32_t>(kPanelWidth), static_cast<int32_t>(kPanelHeight))
+                      : Rect{};
         if (!seen.width) {
             hw->wr32(kOvl0 + kOvlLayers, layers & ~bit);
             hw->wr32(kOvl0 + ovl_fetch(kCursorLayer), 0u);
@@ -275,9 +299,9 @@ template <typename Regs> struct Scanout {
         hw->wr32(kOvl0 + ovl_pitch_high(kCursorLayer), 0u);
         hw->wr32(kOvl0 + ovl_pitch(kCursorLayer), kCursorPitch);
         hw->wr32(kOvl0 + ovl_size(kCursorLayer),
-                  static_cast<uint32_t>(seen.height) << 16 | static_cast<uint32_t>(seen.width));
+                 static_cast<uint32_t>(seen.height) << 16 | static_cast<uint32_t>(seen.width));
         hw->wr32(kOvl0 + ovl_offset(kCursorLayer),
-                  static_cast<uint32_t>(seen.y) << 16 | static_cast<uint32_t>(seen.x));
+                 static_cast<uint32_t>(seen.y) << 16 | static_cast<uint32_t>(seen.x));
         hw->wr32(kOvl0 + ovl_address(kCursorLayer), bank_address(c.bank) + skip);
         hw->wr32(kOvl0 + ovl_fetch_priority(kCursorLayer), kFetchPriority);
         hw->wr32(kOvl0 + ovl_fetch(kCursorLayer), 1u);
@@ -336,11 +360,12 @@ template <typename Regs> struct Scanout {
 
 /* Where the fields of the swap record are: kpi::kSwap* from the kernel that the kext is built for. */
 struct SwapLayout {
-    uint32_t bytes, id, surfaces, sources, destinations, updates, disabled, dirty, dirty_valid, has_brightness, brightness; /* the last two: 0 if unknown */
+    uint32_t bytes, id, surfaces, sources, destinations, updates, disabled, dirty, dirty_valid,
+        has_brightness, brightness; /* the last two: 0 if unknown */
 };
 
 struct SwapLayer {
-    bool changed = false; /* else the layer stays as it was */
+    bool changed = false;  /* else the layer stays as it was */
     uint32_t surface = 0u; /* 0: off */
     Rect source{}, destination{};
 };
@@ -394,20 +419,25 @@ struct CursorPicture {
     uint32_t pixels[kCursorSide * kCursorSide];
     int32_t width, height;
 
-    Result draw(const display::scanout::Image &from, Rect source, int32_t to_width, int32_t to_height) noexcept {
+    Result draw(const display::scanout::Image &from, Rect source, int32_t to_width,
+                int32_t to_height) noexcept {
         const auto side = static_cast<int32_t>(kCursorSide);
         if (!from.pixels || !source.fits(from.width, from.height) || to_width <= 0 || to_height <= 0 ||
             static_cast<uint64_t>(from.pitch) * from.height > from.bytes || (from.pitch & 3u) != 0u ||
-            static_cast<uint64_t>(from.width) * 4u > from.pitch || (reinterpret_cast<uintptr_t>(from.pixels) & 3u))
+            static_cast<uint64_t>(from.width) * 4u > from.pitch ||
+            (reinterpret_cast<uintptr_t>(from.pixels) & 3u))
             return refused;
         const int32_t w = smaller(to_width, side), h = smaller(to_height, side);
         Result result = w != width || h != height ? changed : same;
         for (int32_t y = 0; y < h; ++y) {
-            const int64_t sy = source.y + (2 * static_cast<int64_t>(y) + 1) * source.height / (2 * static_cast<int64_t>(to_height));
-            const auto *row = reinterpret_cast<const uint32_t *>(from.pixels + static_cast<uint64_t>(sy) * from.pitch);
+            const int64_t sy = source.y + (2 * static_cast<int64_t>(y) + 1) * source.height /
+                                              (2 * static_cast<int64_t>(to_height));
+            const auto *row =
+                reinterpret_cast<const uint32_t *>(from.pixels + static_cast<uint64_t>(sy) * from.pitch);
             uint32_t *out = pixels + static_cast<uint32_t>(y) * kCursorSide;
             for (int32_t x = 0; x < w; ++x) {
-                const int64_t sx = source.x + (2 * static_cast<int64_t>(x) + 1) * source.width / (2 * static_cast<int64_t>(to_width));
+                const int64_t sx = source.x + (2 * static_cast<int64_t>(x) + 1) * source.width /
+                                                  (2 * static_cast<int64_t>(to_width));
                 if (out[x] == row[sx]) continue;
                 out[x] = row[sx];
                 result = changed;

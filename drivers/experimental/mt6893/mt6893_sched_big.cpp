@@ -14,16 +14,22 @@ namespace {
 
 #ifdef MALUM_HOST_TEST
 uint64_t g_data[11], *const g_kernel = g_data + 8; /* two counts, others' data; word, moves, mark */
-uint64_t *at(uint64_t va) noexcept { return &g_data[(va - kMissedAt) / 8u]; }
+uint64_t *at(uint64_t va) noexcept {
+    return &g_data[(va - kMissedAt) / 8u];
+}
 #else
-uint64_t *at(uint64_t va) noexcept { return reinterpret_cast<uint64_t *>(va); } /* this kernel is never slid */
+uint64_t *at(uint64_t va) noexcept {
+    return reinterpret_cast<uint64_t *>(va);
+} /* this kernel is never slid */
 #endif
 
 uint64_t g_warm = 0u, g_hot = 0u; /* the two words; 0: not in use */
 uint32_t g_pauses = 0u;           /* atomic */
 bool g_paused = false;            /* atomic */
 
-void put(uint64_t w) noexcept { __atomic_store_n(at(kWordAt), w, __ATOMIC_RELEASE); }
+void put(uint64_t w) noexcept {
+    __atomic_store_n(at(kWordAt), w, __ATOMIC_RELEASE);
+}
 
 } // namespace
 
@@ -38,7 +44,8 @@ void start() noexcept {
         return;
     }
     const int count = kpi_ml_get_cpu_count();
-    const uint32_t cores = count < 1 ? 1u : static_cast<uint32_t>(count), big = mt6893_cpu_labels::first_big();
+    const uint32_t cores = count < 1 ? 1u : static_cast<uint32_t>(count),
+                   big = mt6893_cpu_labels::first_big();
     const uint32_t floor = mode == 1 || mode == 3 ? kFront : kNormal;
     uint64_t warm = word(cores, big, floor);
     if (warm != 0u && mode >= 3) warm |= kPull;
@@ -48,8 +55,10 @@ void start() noexcept {
     }
     __atomic_store_n(&g_hot, word(cores, big, kNobody), __ATOMIC_RELEASE);
     put(warm);
-    __atomic_store_n(&g_warm, warm, __ATOMIC_RELEASE); /* last: from here on heat() changes the kernel's word */
-    klog("[MT6893-CORES] big cores first from priority %u on, small ones first below %u, until %d C (malum_sched_big=%d)\n",
+    __atomic_store_n(&g_warm, warm,
+                     __ATOMIC_RELEASE); /* last: from here on heat() changes the kernel's word */
+    klog("[MT6893-CORES] big cores first from priority %u on, small ones first below %u, until %d C "
+         "(malum_sched_big=%d)\n",
          floor, kNormal, kOffMc / 1000, mode);
 }
 

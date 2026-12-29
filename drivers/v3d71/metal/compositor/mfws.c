@@ -1023,8 +1023,10 @@ static nir_def *supercircle_field(nir_builder *b, nir_def *u, nir_def *v, unsign
 static nir_def *supercircle_coverage(nir_builder *b, nir_def *u, nir_def *v, unsigned s) {
     nir_def *r = nir_fsqrt(b, nir_fadd(b, nir_fmul(b, u, u), nir_fmul(b, v, v)));
     nir_def *pu = footprint(b, u);
-    nir_def *step = nir_fadd(b, nir_fmul(b, nir_fabs(b, u), pu), nir_fmul(b, nir_fabs(b, v), footprint(b, v)));
-    step = nir_bcsel(b, nir_fgt_imm(b, r, 0.0), nir_fdiv(b, step, nir_fmax(b, r, nir_imm_float(b, 1e-9f))), pu);
+    nir_def *step =
+        nir_fadd(b, nir_fmul(b, nir_fabs(b, u), pu), nir_fmul(b, nir_fabs(b, v), footprint(b, v)));
+    step =
+        nir_bcsel(b, nir_fgt_imm(b, r, 0.0), nir_fdiv(b, step, nir_fmax(b, r, nir_imm_float(b, 1e-9f))), pu);
     step = nir_fmax(b, step, nir_imm_float(b, 1e-4f));
     return nir_fsat(b, nir_fsub(b, nir_imm_float(b, 0.5f), nir_fdiv(b, supercircle_field(b, u, v, s), step)));
 }
@@ -1145,7 +1147,8 @@ static nir_def *sdf_image(nir_builder *b, unsigned in, nir_def *u, nir_def *v) {
 /* rv_sdf_sample: stage-0 SDF sample -> vec4(d, nx, ny, a) */
 static nir_def *sdf_sample(nir_builder *b, uint64_t key, nir_def *uv0) {
     const unsigned in = KEY_IN(key, 0);
-    if (in == MFWS_IN_RSD || in == MFWS_IN_SCD) return sdf_image(b, in, nir_channel(b, uv0, 0), nir_channel(b, uv0, 1));
+    if (in == MFWS_IN_RSD || in == MFWS_IN_SCD)
+        return sdf_image(b, in, nir_channel(b, uv0, 0), nir_channel(b, uv0, 1));
     nir_def *t = sample(b, 0, KEY_FMT(key, 0), KEY_LIN(key, 0), uv0);
     if (in == MFWS_IN_DFR) {
         nir_def *a = ubo_load(b, 4, 1, nir_imm_int(b, POFF(st)));
@@ -2776,11 +2779,17 @@ static bool submit_batch_locked(bool wait_all) {
                             synced_record_locked();
                             struct sub_slot *sl = &g_slots[g_batch.slot];
                             if (mf_check_on) {
-                                mf_check_range(g_batch.id, "compact", sl->compact ? sl->compact->map : NULL, 0, COMPACT_BYTES);
-                                mf_check_range(g_batch.id, "vertices", sl->vb ? sl->vb->map : NULL, 0, g_batch.vb_used);
-                                for (unsigned i = 0; i < PARAM_BUFFERS && i * PARAM_SIZE < g_batch.param_used; i++)
-                                    if (sl->params[i]) mf_check_range(g_batch.id, "parameters", sl->params[i]->map, 0, sl->params[i]->used);
-                                mf_check_range(g_batch.id, "draws", sl->pool.indirect ? sl->pool.indirect->map : NULL, 0,
+                                mf_check_range(g_batch.id, "compact", sl->compact ? sl->compact->map : NULL,
+                                               0, COMPACT_BYTES);
+                                mf_check_range(g_batch.id, "vertices", sl->vb ? sl->vb->map : NULL, 0,
+                                               g_batch.vb_used);
+                                for (unsigned i = 0; i < PARAM_BUFFERS && i * PARAM_SIZE < g_batch.param_used;
+                                     i++)
+                                    if (sl->params[i])
+                                        mf_check_range(g_batch.id, "parameters", sl->params[i]->map, 0,
+                                                       sl->params[i]->used);
+                                mf_check_range(g_batch.id, "draws",
+                                               sl->pool.indirect ? sl->pool.indirect->map : NULL, 0,
                                                sl->pool.indirect ? sl->pool.indirect->used : 0);
                                 mf_check_sent(g_batch.id, seq);
                             }
@@ -2895,7 +2904,9 @@ static void poison_slot(const struct sub_slot *sl) {
     for (unsigned i = 0; i < PARAM_BUFFERS; i++)
         if (sl->params[i] && sl->params[i]->used) mf_poison(sl->params[i]->map, sl->params[i]->used & ~3u);
 }
-void mfws_set_deep_ring(int on) { __atomic_store_n(&g_deep_ring, on != 0, __ATOMIC_RELAXED); }
+void mfws_set_deep_ring(int on) {
+    __atomic_store_n(&g_deep_ring, on != 0, __ATOMIC_RELAXED);
+}
 static int ring_size(void) {
     if (!__atomic_load_n(&g_deep_ring, __ATOMIC_RELAXED)) return NSUB_SHALLOW;
     return mfws_off("deepqueue") ? NSUB_SHALLOW : NSUB;
@@ -3830,7 +3841,8 @@ static const struct mfws_draw *pick_levels(const struct mfws_draw *d, struct mfw
         /* A sampler can enlarge with another filter than it shrinks with, as Core Animation's for the magnificationFilter
          * "nearest". */
         if (s->nearest && s->linear && !mfws_fmt_ycc_planes(s->fmt) && mip_footprint(d, t, &fu, &fv)) {
-            const float most = s->normalized ? fmaxf(fu, fv) : fmaxf(fu / (float)s->width, fv / (float)s->height);
+            const float most =
+                s->normalized ? fmaxf(fu, fv) : fmaxf(fu / (float)s->width, fv / (float)s->height);
             if ((most <= 1.0001f) == (s->nearest == 1)) {
                 if (r == d) {
                     *e = *d;
@@ -4667,7 +4679,8 @@ uint64_t mfws_submit_commit(void) {
     pthread_mutex_lock(&g_lock);
     if (!g_dead && has_async_v2()) {
         submit_all_locked('P');
-        if (!g_dead && !g_pclear.active && !g_batch.active && !other_batch()->active) seq = mf_iokit_last_sent();
+        if (!g_dead && !g_pclear.active && !g_batch.active && !other_batch()->active)
+            seq = mf_iokit_last_sent();
     }
     pthread_mutex_unlock(&g_lock);
     return seq;

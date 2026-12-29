@@ -11,7 +11,8 @@
 namespace malum::wifi_native {
 
 static_assert(kTxHeadroom >= kStationFrameHead && !((kTxHeadroom - kStationFrameHead) % 8) &&
-              kTxRoom - kTxHeadroom + kStationFrameHead >= sdpcm_round_block(kStationFrameHead + kStationFrameMax));
+              kTxRoom - kTxHeadroom + kStationFrameHead >=
+                  sdpcm_round_block(kStationFrameHead + kStationFrameMax));
 
 class ControlLink final : public RadioLink {
   public:

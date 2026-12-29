@@ -22,7 +22,8 @@ namespace malum::mt6893_display {
 namespace {
 
 constexpr uint32_t kFrameUs = 16642u;
-constexpr uint32_t kLateUs = 100000u; /* no frame end for this long: the interrupt is missing, or the stream stands */
+constexpr uint32_t kLateUs =
+    100000u; /* no frame end for this long: the interrupt is missing, or the stream stands */
 constexpr uint32_t kPollUs = 1000u;
 constexpr uint32_t kLastPitch = kWidth * 4u;
 constexpr uint32_t kBgra = 0x42475241u, kRgba16f = 0x52476841u; /* 'BGRA', 'RGhA' */
@@ -39,13 +40,13 @@ struct State {
     MmioRegion regs;
     IOService *node;
     ShownFn shown;
-    uint8_t *panel;     /* the three framebuffers, write-combined */
-    uint64_t panel_at;  /* their physical address */
+    uint8_t *panel;    /* the three framebuffers, write-combined */
+    uint64_t panel_at; /* their physical address */
     LastPicture last;
     uint64_t *line; /* one converted row */
     CursorPicture *shape;
     IOLock *cursor_lock; /* move_cursor() is not reentrant */
-    MmioRegion ram_log; /* the once-a-second look at the display in cave.S, taken over */
+    MmioRegion ram_log;  /* the once-a-second look at the display in cave.S, taken over */
     bool simulated, interrupt, started;
 
     Picture picture; /* handed over, not copied yet; release != nullptr: there is one */
@@ -53,12 +54,12 @@ struct State {
     uint32_t picture_id;
     Damage missed[kBuffers];
     bool whole_next; /* nothing of the desktop is on the panel yet */
-    Told *told; /* kTold of them */
+    Told *told;      /* kTold of them */
     uint32_t told_count;
     uint64_t frame_time;
     uint64_t pictures, whole, pixels, moves, shapes, late, same, compare_us, turn_us, by_gpu, hand_us, gpu_us;
     uint32_t report_s; /* malum_display_stats=SECONDS: print the load that often */
-    uint32_t events; /* changes with everything a thread may wait for */
+    uint32_t events;   /* changes with everything a thread may wait for */
 };
 State g{};
 Scanout<MmioRegion> g_scanout{};
@@ -77,8 +78,12 @@ uint64_t absolute_now() noexcept {
     return t;
 }
 
-void changed_locked() noexcept { ++g.events; }
-void wake() noexcept { g.wait.wake(&g.events); }
+void changed_locked() noexcept {
+    ++g.events;
+}
+void wake() noexcept {
+    g.wait.wake(&g.events);
+}
 
 /* Sleep until ready() or the time is up. ready() runs under the lock. */
 template <class Ready> bool wait_for(uint32_t limit_us, Ready ready) noexcept {
@@ -183,7 +188,8 @@ const uint32_t *scaled_row(const Picture &p, int32_t y) noexcept {
     const uint8_t *row = p.image.pixels + static_cast<uint64_t>(sy) * p.image.pitch;
     auto *out = reinterpret_cast<uint32_t *>(g.line);
     for (uint32_t x = 0u; x < kWidth; ++x) {
-        const uint32_t sx = static_cast<uint32_t>(p.source.x) + x * static_cast<uint32_t>(p.source.width) / kWidth;
+        const uint32_t sx =
+            static_cast<uint32_t>(p.source.x) + x * static_cast<uint32_t>(p.source.width) / kWidth;
         out[x] = p.format == kBgra ? reinterpret_cast<const uint32_t *>(row)[sx]
                                    : g.last.table->pixel(reinterpret_cast<const uint64_t *>(row)[sx]);
     }
@@ -206,8 +212,8 @@ void turn(uint32_t buffer, const Damage &damage) noexcept {
     const rotation to{g.last.pixels, g.panel + kBufferAt[buffer], kLastPitch, kPanelPitch, kWidth, kHeight};
     for (uint32_t i = 0u; i < damage.count; ++i) {
         const Rect r = damage.rects[i];
-        rotate_rect(&to, static_cast<uint32_t>(r.x), static_cast<uint32_t>(r.y), static_cast<uint32_t>(r.width),
-                    static_cast<uint32_t>(r.height));
+        rotate_rect(&to, static_cast<uint32_t>(r.x), static_cast<uint32_t>(r.y),
+                    static_cast<uint32_t>(r.width), static_cast<uint32_t>(r.height));
     }
     __asm__ volatile("dsb sy" ::: "memory");
 }
@@ -230,15 +236,18 @@ void tell_shown() noexcept {
 
 /* What the last seconds cost. A still screen should print zeros. */
 void report_load() noexcept {
-    static uint64_t at, pictures, whole, pixels, moves, shapes, same, compare_us, turn_us, by_gpu, hand_us, gpu_us;
+    static uint64_t at, pictures, whole, pixels, moves, shapes, same, compare_us, turn_us, by_gpu, hand_us,
+        gpu_us;
     static uint64_t frames, gaps[kGaps];
     const uint64_t now = now_usec();
     if (!g.report_s || now - at < g.report_s * 1000000ull) return;
-    klog("[MT6893-DISP] %llu s: %llu pictures (%llu without a dirty rectangle, %llu with nothing new) compared in %llu "
-         "us, %llu kpixels turned in %llu us, %llu by the GPU after %llu us of CPU in %llu us, pointer %llu moves %llu shapes, late %llu\n",
-         (now - at) / 1000000u, g.pictures - pictures, g.whole - whole, g.same - same, g.compare_us - compare_us,
-         (g.pixels - pixels) / 1000u, g.turn_us - turn_us, g.by_gpu - by_gpu, g.hand_us - hand_us, g.gpu_us - gpu_us,
-         g.moves - moves, g.shapes - shapes, g.late);
+    klog("[MT6893-DISP] %llu s: %llu pictures (%llu without a dirty rectangle, %llu with nothing new) "
+         "compared in %llu "
+         "us, %llu kpixels turned in %llu us, %llu by the GPU after %llu us of CPU in %llu us, pointer %llu "
+         "moves %llu shapes, late %llu\n",
+         (now - at) / 1000000u, g.pictures - pictures, g.whole - whole, g.same - same,
+         g.compare_us - compare_us, (g.pixels - pixels) / 1000u, g.turn_us - turn_us, g.by_gpu - by_gpu,
+         g.hand_us - hand_us, g.gpu_us - gpu_us, g.moves - moves, g.shapes - shapes, g.late);
     uint64_t refreshes, gap[kGaps];
     {
         Guard guard;
@@ -249,7 +258,8 @@ void report_load() noexcept {
             gaps[i] = g_scanout.gaps[i];
         }
     }
-    klog("[MT6893-DISP] %llu refreshes; pictures shown 1 refresh after the one before: %llu, 2: %llu, 3: %llu, 4 or more: "
+    klog("[MT6893-DISP] %llu refreshes; pictures shown 1 refresh after the one before: %llu, 2: %llu, 3: "
+         "%llu, 4 or more: "
          "%llu\n",
          refreshes, gap[0], gap[1], gap[2], gap[3]);
     load_log::Text t;
@@ -315,8 +325,8 @@ int32_t turn_by_gpu(const Picture &p) noexcept {
     const uint32_t texel = p.format == kBgra ? 4u : 8u;
     const bool turned = mt6893_gpu::turn(
         {static_cast<IOSurface *>(p.surface),
-         static_cast<uint64_t>(p.source.y) * p.image.pitch + static_cast<uint32_t>(p.source.x) * texel, p.image.pitch,
-         p.format != kBgra, g.panel_at, 3u * kBufferStep, kBufferAt[buffer], kPanelPitch},
+         static_cast<uint64_t>(p.source.y) * p.image.pitch + static_cast<uint32_t>(p.source.x) * texel,
+         p.image.pitch, p.format != kBgra, g.panel_at, 3u * kBufferStep, kBufferAt[buffer], kPanelPitch},
         handed_over);
     g.hand_us += handed_over - started;
     g.gpu_us += now_usec() - handed_over;
@@ -332,7 +342,8 @@ void copier(void *) noexcept {
     (void)make_current_thread_realtime(kFrameUs, 8000u);
     uint64_t frames = 0u;
     for (;;) {
-        const bool work = wait_for(10u * kLateUs, [] { return g.copying || (g.told_count && g.told[0].time); });
+        const bool work =
+            wait_for(10u * kLateUs, [] { return g.copying || (g.told_count && g.told[0].time); });
         if (!work && g.interrupt && g_scanout.frames == frames) {
             g.interrupt = false;
             klog("[MT6893-DISP] the frame interrupt has stopped: polling\n");
@@ -362,7 +373,8 @@ void copier(void *) noexcept {
         Damage changed;
         if (!g.picture.map || g.picture.map(g.picture)) {
             if (g.picture.own_view)
-                cpu_cache_clean_inv(const_cast<uint8_t *>(g.picture.image.pixels), g.picture.image.pitch * g.picture.image.height);
+                cpu_cache_clean_inv(const_cast<uint8_t *>(g.picture.image.pixels),
+                                    g.picture.image.pitch * g.picture.image.height);
             changed = take_over(g.picture);
         }
         g.picture.release(g.picture.surface, g.picture.mapping);
@@ -408,7 +420,8 @@ void remember_locked(const Shown &swap, bool waits_for_copy) noexcept {
 bool node_words(IORegistryEntry *entry, const char *name, uint64_t *out, uint32_t count) noexcept {
     OSObject *prop = kpi_IORegistryEntry_copyProperty(entry, name);
     if (!prop) return false;
-    const bool ok = kpi_OSMetaClassBase_metaCast(prop, "OSData") && kpi_OSData_getLength(prop) == count * sizeof(uint64_t);
+    const bool ok = kpi_OSMetaClassBase_metaCast(prop, "OSData") &&
+                    kpi_OSData_getLength(prop) == count * sizeof(uint64_t);
     if (ok) mem_copy(out, kpi_OSData_getBytesNoCopy(prop), count * sizeof(uint64_t));
     kpi_OSObject_release(prop);
     return ok;
@@ -429,12 +442,15 @@ uint8_t *map_panel(uint64_t physical) noexcept {
     auto *memory = kpi_IOMemoryDescriptor_withPhysicalAddress(physical, 3u * kBufferStep, kIODirectionInOut);
     auto *map = memory ? kpi_IOMemoryDescriptor_map(memory, kIOMapWriteCombineCache) : nullptr;
     if (memory) kpi_OSObject_release(reinterpret_cast<const OSObject *>(memory));
-    return map ? reinterpret_cast<uint8_t *>(kpi_IOMemoryMap_getVirtualAddress(map)) : nullptr; /* mapped for good */
+    return map ? reinterpret_cast<uint8_t *>(kpi_IOMemoryMap_getVirtualAddress(map))
+               : nullptr; /* mapped for good */
 }
 
 } // namespace
 
-IOService *provider() noexcept { return g.node; }
+IOService *provider() noexcept {
+    return g.node;
+}
 
 bool start(ShownFn shown) noexcept {
     if (g.started) return true;
@@ -442,8 +458,8 @@ bool start(ShownFn shown) noexcept {
     if (!entry) return false;
     /* Registers, their size; framebuffers, their size; the RAM console's page. Physical addresses. */
     uint64_t place[5]{};
-    if (!node_words(entry, "malum-memory", place, 5u) || place[1] != kRegsSize || place[3] < 3u * kBufferStep ||
-        place[2] + place[3] > 1ull << 32) {
+    if (!node_words(entry, "malum-memory", place, 5u) || place[1] != kRegsSize ||
+        place[3] < 3u * kBufferStep || place[2] + place[3] > 1ull << 32) {
         klog("[MT6893-DISP] off: %s does not say where the display is\n", kNode);
         return false;
     }
@@ -457,9 +473,11 @@ bool start(ShownFn shown) noexcept {
     g_scanout.hw = &g.regs;
     g_scanout.base = static_cast<uint32_t>(place[2]);
     if (!g_scanout.usable()) {
-        klog("[MT6893-DISP] off: the display does not run as expected (enable %#x %#x, layers %#x, size %#x, con %#x)\n",
-             g.regs.rd32(kOvl0 + kOvlEnable), g.regs.rd32(kOvl0_2l + kOvlEnable), g.regs.rd32(kOvl0_2l + kOvlLayers),
-             g.regs.rd32(kOvl0_2l + ovl_size(0u)), g.regs.rd32(kOvl0_2l + ovl_con(0u)));
+        klog("[MT6893-DISP] off: the display does not run as expected (enable %#x %#x, layers %#x, size %#x, "
+             "con %#x)\n",
+             g.regs.rd32(kOvl0 + kOvlEnable), g.regs.rd32(kOvl0_2l + kOvlEnable),
+             g.regs.rd32(kOvl0_2l + kOvlLayers), g.regs.rd32(kOvl0_2l + ovl_size(0u)),
+             g.regs.rd32(kOvl0_2l + ovl_con(0u)));
         return false;
     }
     g.panel = map_panel(place[2]);
@@ -472,7 +490,8 @@ bool start(ShownFn shown) noexcept {
     g.shape = static_cast<CursorPicture *>(kpi_IOMallocData(sizeof(CursorPicture)));
     g.cursor_lock = kpi_IOLockAlloc();
     g.told = static_cast<Told *>(kpi_IOMallocData(kTold * sizeof(Told)));
-    if (!g.panel || !g.last.pixels || !g.last.halves || !table || !g.line || !g.shape || !g.cursor_lock || !g.told) {
+    if (!g.panel || !g.last.pixels || !g.last.halves || !table || !g.line || !g.shape || !g.cursor_lock ||
+        !g.told) {
         klog("[MT6893-DISP] off: no memory\n");
         return false;
     }
@@ -511,14 +530,16 @@ bool start(ShownFn shown) noexcept {
     if (!g.interrupt) threads = kpi_IOCreateThread(frame_thread, nullptr) != nullptr && threads;
     g.started = threads;
     klog("[MT6893-DISP] %ux%u, turned to the panel; frame ends come from %s\n", kWidth, kHeight,
-         g.interrupt ? "the interrupt" : g.simulated ? "a clock (no display hardware)" : "polling: the interrupt does not come");
+         g.interrupt   ? "the interrupt"
+         : g.simulated ? "a clock (no display hardware)"
+                       : "polling: the interrupt does not come");
     return threads;
 }
 
 bool can_show(const Picture &p) noexcept {
     const uint32_t bytes = p.format == kBgra ? 4u : p.format == kRgba16f ? 8u : 0u;
-    return bytes && (p.image.pixels || p.map) && p.source.fits(p.image.width, p.image.height) && !(p.image.pitch % bytes) &&
-           !(reinterpret_cast<uintptr_t>(p.image.pixels) % 8u) &&
+    return bytes && (p.image.pixels || p.map) && p.source.fits(p.image.width, p.image.height) &&
+           !(p.image.pitch % bytes) && !(reinterpret_cast<uintptr_t>(p.image.pixels) % 8u) &&
            static_cast<uint64_t>(p.image.width) * bytes <= p.image.pitch &&
            static_cast<uint64_t>(p.image.pitch) * p.image.height <= p.image.bytes && p.image.width <= 8192u &&
            p.image.height <= 8192u;
@@ -547,7 +568,8 @@ IOReturn show(const Picture &picture, const Shown &swap) noexcept {
     return kIOReturnSuccess;
 }
 
-IOReturn move_cursor(const display::scanout::Image &image, const SwapLayer &layer, const Shown &swap) noexcept {
+IOReturn move_cursor(const display::scanout::Image &image, const SwapLayer &layer,
+                     const Shown &swap) noexcept {
     if (!g.started) return kIOReturnNotReady;
     IOReturn result = kIOReturnSuccess;
     kpi_IOLockLock(g.cursor_lock);
@@ -562,8 +584,12 @@ IOReturn move_cursor(const display::scanout::Image &image, const SwapLayer &laye
             if (drawn == CursorPicture::changed) c.bank = g_scanout.free_bank();
         }
         if (drawn == CursorPicture::changed) {
-            const rotation turn{g.shape->pixels, g.panel + c.bank * kBufferStep + kCursorAt, kCursorPitch, kCursorPitch,
-                                static_cast<uint32_t>(g.shape->width), static_cast<uint32_t>(g.shape->height)};
+            const rotation turn{g.shape->pixels,
+                                g.panel + c.bank * kBufferStep + kCursorAt,
+                                kCursorPitch,
+                                kCursorPitch,
+                                static_cast<uint32_t>(g.shape->width),
+                                static_cast<uint32_t>(g.shape->height)};
             rotate_rect(&turn, 0u, 0u, turn.width, turn.height);
             __asm__ volatile("dsb sy" ::: "memory");
         }
@@ -599,8 +625,10 @@ void set_power(bool on) noexcept {
 
 Statistics statistics() noexcept {
     Guard guard;
-    return {g_scanout.frames, g_scanout.flips, g_scanout.underflows, g.pictures, g.pixels,
-            g.moves, g.shapes, g.late, g.same, g.compare_us, g.turn_us, g.by_gpu, g.hand_us, g.gpu_us, g.interrupt};
+    return {
+        g_scanout.frames, g_scanout.flips, g_scanout.underflows, g.pictures, g.pixels, g.moves,   g.shapes,
+        g.late,           g.same,          g.compare_us,         g.turn_us,  g.by_gpu, g.hand_us, g.gpu_us,
+        g.interrupt};
 }
 
 void show_console() noexcept {

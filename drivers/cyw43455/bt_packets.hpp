@@ -71,8 +71,8 @@ inline uint32_t vendor_answer(const uint8_t *command, uint8_t (&out)[kVendorAnsw
  * the list that macOS gets names them (Vol 4 Part E 6.27), and a refusal is answered here. Only voice loses by it. */
 inline constexpr uint32_t kCommandListBytes = 71u; /* the whole event */
 inline bool name_settings(const uint8_t *event, uint32_t bytes, uint8_t (&out)[kCommandListBytes]) noexcept {
-    if (bytes != kCommandListBytes || event[0] != 4u || event[1] != 0x0eu || event[2] != 68u || event[4] != 0x02u ||
-        event[5] != 0x10u || event[6] != 0u)
+    if (bytes != kCommandListBytes || event[0] != 4u || event[1] != 0x0eu || event[2] != 68u ||
+        event[4] != 0x02u || event[5] != 0x10u || event[6] != 0u)
         return false;
     for (uint32_t i = 0u; i < bytes; ++i)
         out[i] = event[i];

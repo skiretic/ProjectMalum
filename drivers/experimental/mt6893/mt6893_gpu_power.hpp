@@ -17,8 +17,8 @@
 namespace malum::mt6893_gpu {
 
 enum class Block : uint8_t { Spm, Infra, Topckgen, Apmixed, Spmi, Mfg, Count };
-inline constexpr uint64_t kBlockPhys[] = {0x10006000, 0x10001000, 0x10000000, 0x1000C000,
-                                          0x10027000, 0x13FBF000};
+inline constexpr uint64_t kBlockPhys[] = {0x10006000, 0x10001000, 0x10000000,
+                                          0x1000C000, 0x10027000, 0x13FBF000};
 inline constexpr size_t kBlockBytes = 0x1000;
 static_assert(sizeof(kBlockPhys) / sizeof(kBlockPhys[0]) == static_cast<size_t>(Block::Count));
 
@@ -110,19 +110,23 @@ struct Step {
     uint32_t khz, uv, divider;
     constexpr uint32_t code() const noexcept { return uv / 6250; }
     constexpr uint32_t rate() const noexcept {
-        return khz == kGpuKhz ? kGpuRate : divider << 24 | static_cast<uint32_t>((uint64_t{khz} << (14 + divider)) / 26000);
+        return khz == kGpuKhz
+                   ? kGpuRate
+                   : divider << 24 | static_cast<uint32_t>((uint64_t{khz} << (14 + divider)) / 26000);
     }
 };
-inline constexpr Step kSteps[] = {{kGpuKhz, kGpuUv, 3}, {390000, 606250, 2}, {451000, 618750, 2}, {492000, 625000, 2},
-                                  {553000, 631250, 2},  {614000, 643750, 2}, {675000, 650000, 2}, {715000, 675000, 2},
-                                  {755000, 700000, 1},  {795000, 725000, 1}, {836000, 750000, 1}};
+inline constexpr Step kSteps[] = {{kGpuKhz, kGpuUv, 3}, {390000, 606250, 2}, {451000, 618750, 2},
+                                  {492000, 625000, 2},  {553000, 631250, 2}, {614000, 643750, 2},
+                                  {675000, 650000, 2},  {715000, 675000, 2}, {755000, 700000, 1},
+                                  {795000, 725000, 1},  {836000, 750000, 1}};
 inline constexpr uint32_t kStepCount = sizeof(kSteps) / sizeof(kSteps[0]);
 constexpr bool steps_are_right() noexcept {
     for (uint32_t i = 0; i < kStepCount; ++i) {
         const Step &s = kSteps[i];
         const uint32_t vco = s.khz << s.divider;
         if (s.khz > 836000 || s.uv > 750000 || s.uv % 6250 || vco < 1500000 || vco > 3800000) return false;
-        if (i && (s.khz <= kSteps[i - 1].khz || s.uv <= kSteps[i - 1].uv || (uint64_t{26000} * (s.rate() & 0x3FFFFF)) > uint64_t{vco} << 14))
+        if (i && (s.khz <= kSteps[i - 1].khz || s.uv <= kSteps[i - 1].uv ||
+                  (uint64_t{26000} * (s.rate() & 0x3FFFFF)) > uint64_t{vco} << 14))
             return false;
         if (pll_khz(s.rate()) > s.khz || pll_khz(s.rate()) + 10 < s.khz) return false;
     }
@@ -243,10 +247,10 @@ template <class Bus> class Power {
         State now{};
         if (Fault f = read_supplies(now); f != Fault::None) return f;
         if (!now.gpu_supplied() || !now.sram_supplied() || now.gpu_code != kSteps[step].code() ||
-            now.gpu_actual != kSteps[step].code() ||
-            (now.sram_code & kSramVoltageMask) != kSramCode)
+            now.gpu_actual != kSteps[step].code() || (now.sram_code & kSramVoltageMask) != kSramCode)
             return Fault::Supplies;
-        if ((bus_.rd(Block::Topckgen, kGpuMux) & (kGpuMuxField | kGpuMuxGate)) != kGpuMuxPll) return Fault::Mux;
+        if ((bus_.rd(Block::Topckgen, kGpuMux) & (kGpuMuxField | kGpuMuxGate)) != kGpuMuxPll)
+            return Fault::Mux;
         return pll_is(kSteps[step].rate()) ? Fault::None : Fault::Pll;
     }
 
@@ -339,7 +343,9 @@ template <class Bus> class Power {
                    : Fault::Supplies;
     }
     Fault change_supplies(const State &s) noexcept {
-        const auto gpu = [&] { return settle(pmic_change(Chip::Gpu, kGpuPmicVoltage, s.gpu_code, 0xFF, kGpuCode)); };
+        const auto gpu = [&] {
+            return settle(pmic_change(Chip::Gpu, kGpuPmicVoltage, s.gpu_code, 0xFF, kGpuCode));
+        };
         const auto sram = [&] {
             return settle(pmic_change(Chip::Main, kSramVoltage, s.sram_code, kSramVoltageMask, kSramCode));
         };
@@ -384,18 +390,21 @@ template <class Bus> class Power {
     }
 
     bool pll_is(uint32_t rate) noexcept {
-        return (bus_.rd(Block::Apmixed, kPllRate) & kPllRateMask) == rate && (bus_.rd(Block::Apmixed, kPllEnable) & kPllOn) &&
+        return (bus_.rd(Block::Apmixed, kPllRate) & kPllRateMask) == rate &&
+               (bus_.rd(Block::Apmixed, kPllEnable) & kPllOn) &&
                (bus_.rd(Block::Apmixed, kPllPower) & (kPllPowered | kPllIsolated)) == kPllPowered;
     }
     Fault change_gpu_supply(const Step &from, const Step &to) noexcept {
-        if (Fault f = pmic_change(Chip::Gpu, kGpuPmicVoltage, from.code(), 0xFF, to.code()); f != Fault::None) return f;
+        if (Fault f = pmic_change(Chip::Gpu, kGpuPmicVoltage, from.code(), 0xFF, to.code()); f != Fault::None)
+            return f;
         State now{};
         for (uint32_t tries = 0; tries < 10; ++tries) { /* 21 us for the largest step up, 39 us down */
             bus_.delay_us(100);
             if (Fault f = read_supplies(now); f != Fault::None) return f;
             if (now.gpu_actual == to.code()) break;
         }
-        return now.gpu_supplied() && now.sram_supplied() && now.gpu_code == to.code() && now.gpu_actual == to.code()
+        return now.gpu_supplied() && now.sram_supplied() && now.gpu_code == to.code() &&
+                       now.gpu_actual == to.code()
                    ? Fault::None
                    : Fault::Supplies;
     }

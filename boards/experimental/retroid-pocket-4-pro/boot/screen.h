@@ -6,4 +6,4 @@
 #define PANEL_SIZE 0x3f0000
 #define PICTURE_WIDTH PANEL_HEIGHT
 #define PICTURE_HEIGHT PANEL_WIDTH
-#define PICTURE_PITCH 5376          /* a multiple of 64 */
+#define PICTURE_PITCH 5376 /* a multiple of 64 */

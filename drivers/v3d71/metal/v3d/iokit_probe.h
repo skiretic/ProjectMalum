@@ -12,11 +12,9 @@ static inline int malum_probe_gpu(mach_port_t connection, MalumGpuInfo *info) {
     if (info->board_rev != MALUM_BOARD_G77 || info->ver || info->iprev || info->total_qpus) return 0;
 #elif defined(MALUM_CPU_METAL)
     /* No V3D here, so all of it is zero. MT6893: 0x6893, everything is drawn on the CPU. */
-    if (info->board_rev != 0x6893u || info->ver || info->iprev || info->total_qpus)
-        return 0;
+    if (info->board_rev != 0x6893u || info->ver || info->iprev || info->total_qpus) return 0;
 #else
-    if (info->ver != 71 || !info->iprev || !info->total_qpus)
-        return 0;
+    if (info->ver != 71 || !info->iprev || !info->total_qpus) return 0;
 #endif
     uint64_t stats[MALUM_QUEUE_WORDS];
     uint32_t count = MALUM_QUEUE_WORDS;

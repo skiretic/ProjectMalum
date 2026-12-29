@@ -21,12 +21,13 @@ bool mf_format_tlb_resolvable(enum mf_format f) {
     return mfv9_format(f).ok && mfv9_format(f).tile_format && !mfv9_format(f).bits;
 }
 /* Smaller levels are read from memory by the shader (tmu_forbidden_mask). */
-bool mf_miptree_layout(struct mf_miptree *mt, uint32_t width, uint32_t height, enum mf_format fmt, uint32_t levels) {
+bool mf_miptree_layout(struct mf_miptree *mt, uint32_t width, uint32_t height, enum mf_format fmt,
+                       uint32_t levels) {
     (void)mt, (void)width, (void)height, (void)fmt, (void)levels;
     return false;
 }
-void mf_surface_init_miptree_level(struct mf_surface *s, struct mf_bo *bo, uint32_t base, const struct mf_miptree *mt,
-                                   uint32_t level, enum mf_format fmt) {
+void mf_surface_init_miptree_level(struct mf_surface *s, struct mf_bo *bo, uint32_t base,
+                                   const struct mf_miptree *mt, uint32_t level, enum mf_format fmt) {
     (void)bo, (void)base, (void)mt, (void)level, (void)fmt;
     memset(s, 0, sizeof(*s));
 }
@@ -62,8 +63,8 @@ bool mf_pipeline_vs_compatible(const struct mf_render_pipeline *lender, const st
     (void)lender, (void)p;
     return false;
 }
-bool mf_pipeline_borrow_vs(struct mf_device *dev, struct mf_render_pipeline *out, const struct mf_render_pipeline *lender,
-                           FILE *log) {
+bool mf_pipeline_borrow_vs(struct mf_device *dev, struct mf_render_pipeline *out,
+                           const struct mf_render_pipeline *lender, FILE *log) {
     (void)lender, (void)log;
     mf_pipeline_destroy(dev, out);
     return false;
@@ -94,10 +95,12 @@ void mf_job_count_samples(struct mf_job *job, struct mf_bo *bo, uint32_t offset)
 uint64_t mf_count_read(const struct mf_bo *bo, uint32_t offset) {
     const volatile uint64_t *n = (const volatile uint64_t *)((const uint8_t *)bo->map + offset);
     /* This side has cleaned the memory before the job, and its cache may still have the lines from then. */
-    for (uint32_t i = 0; i < MF_COUNTER_BYTES; i += 64) __asm__ volatile("dc civac, %0" ::"r"((const uint8_t *)n + i));
+    for (uint32_t i = 0; i < MF_COUNTER_BYTES; i += 64)
+        __asm__ volatile("dc civac, %0" ::"r"((const uint8_t *)n + i));
     __asm__ volatile("dsb sy" ::: "memory");
     uint64_t sum = 0;
-    for (uint32_t i = 0; i < MF_COUNTER_BYTES / 8; i++) sum += n[i];
+    for (uint32_t i = 0; i < MF_COUNTER_BYTES / 8; i++)
+        sum += n[i];
     return sum;
 }
 struct mf_rect mf_job_touched(const struct mf_job *job) {

@@ -126,14 +126,19 @@ enum Kind : uint8_t { kUnknown, kIdle, kBackground, kLow, kNormal, kFront, kKern
 
 inline constexpr Kind kind_of(int32_t pid, int32_t base_priority) noexcept {
     if (pid == 0) return kKernel;
-    return base_priority >= 46 ? kFront : base_priority >= 31 ? kNormal : base_priority >= 5 ? kLow : kBackground;
+    return base_priority >= 46   ? kFront
+           : base_priority >= 31 ? kNormal
+           : base_priority >= 5  ? kLow
+                                 : kBackground;
 }
 
 /* Where threads run, while the kernel takes all cores for equal: counts of answers. */
 struct Places {
     uint64_t rounds;
-    uint64_t on[kKinds][2];  /* on a small, on a big core */
-    uint64_t missed[2][2];   /* kNormal, kFront on a small core while a big one was idle; while one did work that can wait */
+    uint64_t on[kKinds][2]; /* on a small, on a big core */
+    uint64_t missed
+        [2]
+        [2]; /* kNormal, kFront on a small core while a big one was idle; while one did work that can wait */
 
     /* The answers of one round, all within some microseconds. The asking thread's own core is kUnknown, so a big core that it
      * keeps busy is never taken for idle: 'missed' is rather too low than too high. */
@@ -148,7 +153,8 @@ struct Places {
             const uint8_t k = kinds[i];
             if (k >= kKinds) continue;
             ++on[k][i >= first_big];
-            if (i < first_big && (k == kNormal || k == kFront) && (idle || waits)) ++missed[k == kFront][!idle];
+            if (i < first_big && (k == kNormal || k == kFront) && (idle || waits))
+                ++missed[k == kFront][!idle];
         }
     }
     void add(const Places &p) noexcept {
@@ -167,8 +173,14 @@ inline void write(const Places &p, Text &t) noexcept {
     constexpr struct {
         Kind kind;
         const char *name;
-    } kRows[]{{kFront, "front "}, {kNormal, "; normal "}, {kLow, "; low "}, {kBackground, "; background "}, {kKernel, "; kernel "}};
-    const auto share = [&](uint64_t part, uint64_t all) { t.number(all == 0u ? 0u : (part * 100u + all / 2u) / all); };
+    } kRows[]{{kFront, "front "},
+              {kNormal, "; normal "},
+              {kLow, "; low "},
+              {kBackground, "; background "},
+              {kKernel, "; kernel "}};
+    const auto share = [&](uint64_t part, uint64_t all) {
+        t.number(all == 0u ? 0u : (part * 100u + all / 2u) / all);
+    };
     for (const auto &r : kRows) {
         const uint64_t small = p.on[r.kind][0], all = small + p.on[r.kind][1];
         t.word(r.name);
@@ -295,11 +307,11 @@ inline void write(const Storage &s, Text &t) noexcept {
 struct Brief {
     uint32_t seconds; /* since the start, at its end */
     uint64_t ms;
-    uint64_t busy[3], cores[3]; /* small, big and prime cores; how many times ms */
+    uint64_t busy[3], cores[3];                  /* small, big and prime cores; how many times ms */
     uint64_t kernel, thread, window_server, top; /* thread: the kernel's busiest one */
     char name[20];                               /* of the busiest other process */
-    uint64_t mhz[4], looks[4];                   /* small, big and prime cores, GPU: the clocks each time that they were read */
-    uint32_t chip_c;                             /* the hottest */
+    uint64_t mhz[4], looks[4]; /* small, big and prime cores, GPU: the clocks each time that they were read */
+    uint32_t chip_c;           /* the hottest */
     uint64_t pictures, gpu_us, jobs, failed;
     uint64_t requests[2], bytes[2], wait_us[2], longest_us; /* internal storage, read and written */
     uint64_t paged_in, compressed, free_mb;                 /* pages of 16 KiB; free: the least */
@@ -369,11 +381,12 @@ struct History {
 };
 
 /* A line of the console has room for 256 characters. */
-inline constexpr char kLegend[2][200] = {
-    "end/length in s: % of a core for small, big, prime; k kernel (its busiest thread) w WindowServer, busiest other; MHz of "
-    "small, big, prime, GPU; chip; pictures, GPU busy, jobs, failed;",
-    "storage: r reads*ms each, w writes*ms each, longest ms; MB/s paged in, compressed, MB free; draws by GPU/by CPU/not "
-    "drawn, declined pipelines"};
+inline constexpr char kLegend[2][200] = {"end/length in s: % of a core for small, big, prime; k kernel (its "
+                                         "busiest thread) w WindowServer, busiest other; MHz of "
+                                         "small, big, prime, GPU; chip; pictures, GPU busy, jobs, failed;",
+                                         "storage: r reads*ms each, w writes*ms each, longest ms; MB/s paged "
+                                         "in, compressed, MB free; draws by GPU/by CPU/not "
+                                         "drawn, declined pipelines"};
 
 inline void write(const Brief &b, Text &t) noexcept {
     const uint64_t ms = b.ms == 0u ? 1u : b.ms;

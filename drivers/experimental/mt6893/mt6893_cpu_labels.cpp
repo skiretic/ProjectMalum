@@ -34,7 +34,8 @@ bool read_reg(IORegistryEntry *entry, uint32_t &reg) noexcept {
 
 uint32_t first_big() noexcept {
     int n = 0;
-    return kpi_PE_parse_boot_argn("malum_cpu_first_big", &n, sizeof(n)) && n > 0 ? static_cast<uint32_t>(n) : 4u;
+    return kpi_PE_parse_boot_argn("malum_cpu_first_big", &n, sizeof(n)) && n > 0 ? static_cast<uint32_t>(n)
+                                                                                 : 4u;
 }
 
 void publish() noexcept {

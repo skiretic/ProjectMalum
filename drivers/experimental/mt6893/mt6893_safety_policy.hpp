@@ -73,7 +73,7 @@ inline constexpr Limits limits_from(int32_t soc_c, int32_t low_mv) noexcept { /*
     return l;
 }
 
-inline constexpr int32_t kSocFastMc = 90000;      /* look more often from here on */
+inline constexpr int32_t kSocFastMc = 90000; /* look more often from here on */
 /* While the clocks are up: eight busy cores pass 82 C within a second. */
 inline constexpr uint32_t kFastMs = 100u;
 /* No time left for an orderly stop: the file systems matter less than the chip. Above any limit from limits_from(), below
@@ -122,8 +122,8 @@ inline constexpr int32_t kBusyFromMc = 40000, kBusyMc = 44000, kBusyToMc = 47000
 /* The battery has no sensor, only the board near it. From 45 C on it gets 500 mA at most, and only at 57 C the charger also
  * takes less from the supply (mt6893_charge_policy.hpp): nothing ever stops the charging. */
 inline constexpr int32_t kFanFullBoardMc = 50000;
-inline constexpr int32_t kFanFullSocMc = 85000;   /* the clocks go back to the start rows */
-inline constexpr uint32_t kFanFullMs = 30000u;    /* at least that long */
+inline constexpr int32_t kFanFullSocMc = 85000; /* the clocks go back to the start rows */
+inline constexpr uint32_t kFanFullMs = 30000u;  /* at least that long */
 /* The board has to be that much cooler before the fan slows down. */
 inline constexpr int32_t kBusyBackMc = 2000;
 inline constexpr uint32_t kBusyStep = 13u, kBusyStepMs = 5000u;
@@ -163,7 +163,7 @@ struct Sample {
     bool second_charger_on = false;
     bool still_fast = false; /* the cores run faster than the fan can cool, whatever was asked for */
     bool clocks_up = false;
-    bool given_up = false;   /* the clocks' driver has: with still_fast nothing slows the cores down any more */
+    bool given_up = false; /* the clocks' driver has: with still_fast nothing slows the cores down any more */
     uint32_t test_duty = 0u; /* a measuring program sets the fan; 0: none does */
 };
 

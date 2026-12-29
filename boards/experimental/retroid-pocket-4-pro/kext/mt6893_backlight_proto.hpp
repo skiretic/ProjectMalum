@@ -17,7 +17,8 @@ inline constexpr size_t kBlockBytes = 0x1000u;
 
 inline constexpr uint32_t kPwmEnable = 0x00u; /* bit 0 */
 inline constexpr uint32_t kPwmCommit = 0x0Cu; /* 1, then 0: the next period takes the duty over */
-inline constexpr uint32_t kPwmDuty = 0x1Cu;   /* bits 11:0: period - 1; from bit 16: how long the output is high */
+inline constexpr uint32_t kPwmDuty =
+    0x1Cu; /* bits 11:0: period - 1; from bit 16: how long the output is high */
 inline constexpr uint32_t kPeriodMask = 0xFFFu, kHighShift = 16u;
 inline constexpr uint32_t kFullDuty = 0x3FFu; /* 26 MHz / 1024 */
 
@@ -33,9 +34,12 @@ inline constexpr uint32_t kPinBit = 1u << kPin % 32u;
 inline constexpr uint32_t kMaxCentinits = 63900u;
 inline constexpr uint32_t kDefaultFloor = 8u, kHighestFloor = 60u; /* of 255; the slider's lower end */
 
-inline constexpr uint32_t duty_of_level(uint32_t level) noexcept { return level * kFullDuty / 255u; }
+inline constexpr uint32_t duty_of_level(uint32_t level) noexcept {
+    return level * kFullDuty / 255u;
+}
 inline constexpr uint32_t duty_of(uint32_t centinits) noexcept {
-    return centinits >= kMaxCentinits ? kFullDuty : (centinits * kFullDuty + kMaxCentinits / 2u) / kMaxCentinits;
+    return centinits >= kMaxCentinits ? kFullDuty
+                                      : (centinits * kFullDuty + kMaxCentinits / 2u) / kMaxCentinits;
 }
 inline constexpr uint32_t centinits_of(uint32_t duty) noexcept {
     return duty >= kFullDuty ? kMaxCentinits : (duty * kMaxCentinits + kFullDuty / 2u) / kFullDuty;
@@ -75,8 +79,11 @@ template <class Registers> class Backlight {
         pwm_ = pwm;
         gpio_ = gpio;
         const uint32_t duty = pwm_->rd32(kPwmDuty), mode = pin_mode();
-        if ((pwm_->rd32(kPwmEnable) & 1u) == 0u || (duty & kPeriodMask) != kFullDuty || mode > kPinFunction) return false;
-        floor_ = centinits_of(duty_of_level(floor_level > kHighestFloor ? kHighestFloor : floor_level == 0u ? 1u : floor_level));
+        if ((pwm_->rd32(kPwmEnable) & 1u) == 0u || (duty & kPeriodMask) != kFullDuty || mode > kPinFunction)
+            return false;
+        floor_ = centinits_of(duty_of_level(floor_level > kHighestFloor ? kHighestFloor
+                                            : floor_level == 0u         ? 1u
+                                                                        : floor_level));
         lit_ = mode == kPinFunction ? duty >> kHighShift : 0u;
         if (lit_ > kFullDuty) lit_ = kFullDuty;
         wanted_ = lit_;

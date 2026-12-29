@@ -27,7 +27,8 @@ enum MalumV3DMethod {
     MALUM_REGISTER_SCANOUT_CONVERSION = 20,
     MALUM_DIRECT_SCANOUT = 21,
     MALUM_SUBMIT_CSD2 = 22,
-    MALUM_COUNT_DRAWS = 23, // Mali-G77: since the last call, WindowServer's draws by GPU, by CPU, not drawn; declined pipelines
+    MALUM_COUNT_DRAWS =
+        23, // Mali-G77: since the last call, WindowServer's draws by GPU, by CPU, not drawn; declined pipelines
 
     MALUM_FAN_TEST = 24, // Retroid Pocket 4 Pro, root only: fan in %, 0: back to the rules, no input: only look. MALUM_FAN_WORDS
 
@@ -106,7 +107,12 @@ enum { MALUM_WAIT_RELEASE = 1 };
 // MALUM_JOB_MARKS_CLEAN (render jobs): MALUM_JOB_CLEAN is set in the handles of buffers that need no maintenance at all:
 // the client has cleaned what it wrote, and nobody reads there what the job writes. Kernels that know the flag answer
 // kIOReturnNotFound to MALUM_SYNC_BUFFER with four inputs.
-enum { MALUM_JOB_BUFFERS = 64, MALUM_JOB_CACHE_SYNC = 1, MALUM_JOB_MARKS_READS = 2, MALUM_JOB_MARKS_CLEAN = 4 };
+enum {
+    MALUM_JOB_BUFFERS = 64,
+    MALUM_JOB_CACHE_SYNC = 1,
+    MALUM_JOB_MARKS_READS = 2,
+    MALUM_JOB_MARKS_CLEAN = 4
+};
 #define MALUM_JOB_READS 0x80000000u
 #define MALUM_JOB_CLEAN 0x40000000u
 

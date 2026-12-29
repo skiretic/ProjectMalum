@@ -19,7 +19,9 @@ constexpr uint32_t piece_of(const Piece *pieces, uint32_t count, uint64_t pa) no
 }
 
 /* What the test writes to a word: different for each address, and with bits of both kinds everywhere. */
-constexpr uint64_t expected(uint64_t pa, uint64_t flip) noexcept { return (pa * 0x9E3779B97F4A7C15ull) ^ flip; }
+constexpr uint64_t expected(uint64_t pa, uint64_t flip) noexcept {
+    return (pa * 0x9E3779B97F4A7C15ull) ^ flip;
+}
 
 void start() noexcept;
 

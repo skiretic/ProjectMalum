@@ -628,11 +628,11 @@ static int shim_translate(arm_saved_state64_t *ss, uint64_t pc, struct shim_note
      * our load of *kva here. If *kva is now a rewritten ARMv8.2 instruction,
      * invalidate I-cache and cleanly retry ss->pc instead of raising SIGILL!
      * SCVTF Dd, Wn is there from frint_fn_t; no processor traps on it otherwise. */
-    if ((w & 0xfffffc00u) == 0x1e620000u || (w & 0xfc000000u) == 0x14000000u /* B, to a veneer or over a CFINV */ ||
-        w == 0xd503201fu || w == 0xd65f03c0u || w == 0xd5033fdfu ||
-        (w & 0xfffffc1fu) == 0xd63f0000u || (w & 0xfffffc1fu) == 0xd61f0000u ||
-        (w & 0xffffffe0u) == 0xaa1f03e0u || (w & 0xffffffe0u) == 0xd53be040u ||
-        (w & 0xffffffe0u) == 0xd53be020u) {
+    if ((w & 0xfffffc00u) == 0x1e620000u ||
+        (w & 0xfc000000u) == 0x14000000u /* B, to a veneer or over a CFINV */ || w == 0xd503201fu ||
+        w == 0xd65f03c0u || w == 0xd5033fdfu || (w & 0xfffffc1fu) == 0xd63f0000u ||
+        (w & 0xfffffc1fu) == 0xd61f0000u || (w & 0xffffffe0u) == 0xaa1f03e0u ||
+        (w & 0xffffffe0u) == 0xd53be040u || (w & 0xffffffe0u) == 0xd53be020u) {
         flush_code_word(kva);
         note->disp = CENSUS_RETRY;
         return 0;

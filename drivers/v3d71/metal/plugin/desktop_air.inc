@@ -1279,7 +1279,9 @@ static void rv_ws_air_pass_end(MalumV3DRenderCommandEncoder *e) {
         rv_ws_air_upload(e->_airMir, gIsWindowServer && !rv_off_word("mirrange"));
         for (NSUInteger i = 0; MALUM_GRAPHICS_DIAGNOSTICS && i < e->_airMir->n; ++i) {
             MalumV3DBuffer *b = e->_airMir->b[i];
-            const MalumByteRange r = e->_airMir->rng ? malum_range_clip(e->_airMir->rng[i].lo, e->_airMir->rng[i].hi, b->_length) : malum_range_empty();
+            const MalumByteRange r =
+                e->_airMir->rng ? malum_range_clip(e->_airMir->rng[i].lo, e->_airMir->rng[i].hi, b->_length)
+                                : malum_range_empty();
             if (b->_contents && !b->_iosurface && !malum_range_is_empty(r))
                 rv_late_note(e->_cb, b, (const uint8_t *)b->_contents + r.lo, r.hi - r.lo, "a pass from AIR");
         }

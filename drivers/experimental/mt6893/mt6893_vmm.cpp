@@ -10,17 +10,21 @@ extern "C" int malum_hv_vmm_present_hook(void *oidp, void *arg1, int arg2, void 
 
 namespace {
 bool same(const char *a, const char *b) noexcept {
-    while (*a && *a == *b) ++a, ++b;
+    while (*a && *a == *b)
+        ++a, ++b;
     return *a == *b;
 }
 } // namespace
 
-extern "C" int malum_mt6893_vmm_hook(void *oidp, [[maybe_unused]] void *arg1, [[maybe_unused]] int arg2, void *req) {
+extern "C" int malum_mt6893_vmm_hook(void *oidp, [[maybe_unused]] void *arg1, [[maybe_unused]] int arg2,
+                                     void *req) {
     char name[32] = {};
     kpi_proc_selfname(name, static_cast<int>(sizeof(name)));
     const bool brightness = same(name, "corebrightnessd");
 #if defined(MALUM_BLUETOOTH) || defined(MALUM_BT_SIM)
-    if (!brightness) return malum_hv_vmm_present_hook(oidp, arg1, arg2, req); // That one always hides it from corebrightnessd.
+    if (!brightness)
+        return malum_hv_vmm_present_hook(oidp, arg1, arg2,
+                                         req); // That one always hides it from corebrightnessd.
 #endif
     uint32_t standard = 0u;
     (void)kpi_PE_get_default("vmm-present", &standard, sizeof(standard));

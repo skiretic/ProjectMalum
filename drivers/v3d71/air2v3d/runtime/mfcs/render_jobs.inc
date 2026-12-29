@@ -66,9 +66,12 @@ static void rp_unpin_locked(struct mfrp_pass *ps) { /* the pass is over, or was 
 static struct mfrp_pass *spare_pass[RP_MAX_SPARE];
 static unsigned spare_count;
 static bool g_rp_no_spare; /* for tests */
-void mfrp_set_spare(int on) { __atomic_store_n(&g_rp_no_spare, !on, __ATOMIC_RELAXED); }
+void mfrp_set_spare(int on) {
+    __atomic_store_n(&g_rp_no_spare, !on, __ATOMIC_RELAXED);
+}
 static struct mfrp_pass *rp_pass_new_locked(void) {
-    if (!spare_count || __atomic_load_n(&g_rp_no_spare, __ATOMIC_RELAXED)) return calloc(1, sizeof(struct mfrp_pass));
+    if (!spare_count || __atomic_load_n(&g_rp_no_spare, __ATOMIC_RELAXED))
+        return calloc(1, sizeof(struct mfrp_pass));
     struct mfrp_pass *ps = spare_pass[--spare_count];
     memset(ps, 0, sizeof(*ps));
     return ps;
@@ -497,7 +500,8 @@ void mfrp_s8_move(void *image, uint32_t width, uint32_t height, uint32_t x, uint
                   uint32_t h, void *rows, uint32_t pitch, int load) {
     const uint32_t stride = mfrp_s8_pitch(width, height);
     for (uint32_t i = 0; i < h; i++) {
-        uint8_t *in = (uint8_t *)image + (size_t)(y + i) * stride + x, *row = (uint8_t *)rows + (size_t)i * pitch;
+        uint8_t *in = (uint8_t *)image + (size_t)(y + i) * stride + x,
+                *row = (uint8_t *)rows + (size_t)i * pitch;
         memcpy(load ? row : in, load ? in : row, w);
     }
 }
@@ -1204,7 +1208,8 @@ struct mfrp_pass *mfrp_pass_begin(const struct mfrp_pass_desc *d, char *err, siz
     ps->samples = samples;
     ps->layers = layers;
     /* An application keeps its number of pools; with more depth the submission makes room (rp_room_locked). */
-    if (in_flight_count == RP_MAX_POOLS - 1 && __atomic_load_n(&g_rp_depth, __ATOMIC_RELAXED) < RP_MAX_POOLS) {
+    if (in_flight_count == RP_MAX_POOLS - 1 &&
+        __atomic_load_n(&g_rp_depth, __ATOMIC_RELAXED) < RP_MAX_POOLS) {
         MF_WAIT_SCOPE(MF_WAIT_RP_POOL);
         rp_retire_locked();
     }

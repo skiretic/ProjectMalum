@@ -34,14 +34,14 @@ struct State {
     uint32_t busy[kCores], idle[kCores];
     char kept[kKept][kLineBytes];
     History history;
-    Brief brief;               /* the report that is being made; only the observing thread's */
+    Brief brief; /* the report that is being made; only the observing thread's */
     uint64_t pictures, gpu_us, jobs, failed, draws[kDraws]; /* atomic: counted since the last report */
-    mt6893_msdc::DiskUse card, ufs; /* what the last report saw */
+    mt6893_msdc::DiskUse card, ufs;                         /* what the last report saw */
     uint64_t paged_in, compressed, decompressed, storage_us;
-    uint32_t lines;        /* atomic: ever written */
-    uint32_t filling;      /* atomic */
-    uint32_t owes[kCores]; /* atomic: asked, and no answer yet */
-    uint32_t round;        /* atomic: the newest one, from 1 */
+    uint32_t lines;         /* atomic: ever written */
+    uint32_t filling;       /* atomic */
+    uint32_t owes[kCores];  /* atomic: asked, and no answer yet */
+    uint32_t round;         /* atomic: the newest one, from 1 */
     uint32_t found[kCores]; /* atomic: round * 8 + Kind, each core's newest answer */
     uint32_t first_big;
     Places places, all_places; /* this period's, only the observing thread's; all until the last report */
@@ -82,7 +82,8 @@ void answer(void *arg) {
         core.add(pid, kpi_thread_tid(thread));
         kind = kind_of(pid, base_priority(thread));
     }
-    __atomic_store_n(&s->found[cpu], __atomic_load_n(&s->round, __ATOMIC_ACQUIRE) * kKindRoom + kind, __ATOMIC_RELEASE);
+    __atomic_store_n(&s->found[cpu], __atomic_load_n(&s->round, __ATOMIC_ACQUIRE) * kKindRoom + kind,
+                     __ATOMIC_RELEASE);
     __atomic_store_n(&s->owes[cpu], 0u, __ATOMIC_RELEASE);
 }
 
@@ -106,7 +107,9 @@ void look_at_places(State &s) noexcept {
     uint8_t kinds[kCores];
     for (uint32_t i = 0u; i < s.count; ++i) {
         const uint32_t found = __atomic_load_n(&s.found[i], __ATOMIC_ACQUIRE);
-        kinds[i] = found / kKindRoom == s.round % (~0u / kKindRoom + 1u) ? static_cast<uint8_t>(found % kKindRoom) : kUnknown;
+        kinds[i] = found / kKindRoom == s.round % (~0u / kKindRoom + 1u)
+                       ? static_cast<uint8_t>(found % kKindRoom)
+                       : kUnknown;
     }
     if (s.round != 0u) s.places.look(kinds, s.count, s.first_big);
     (void)__atomic_add_fetch(&s.round, 1u, __ATOMIC_RELEASE);
@@ -299,10 +302,11 @@ void print_moves(const char *tag) noexcept {
     uint32_t pauses = 0u;
     bool paused = false;
     if (mt6893_sched_big::counts(c, pauses, paused))
-        klog("%s since the start: %llu moves from a small core to an idle big one, %u pauses because of heat%s; %llu taken by a small core first, "
-             "%llu times a big core asked for one\n", tag, static_cast<unsigned long long>(c.moves), pauses,
-             paused ? ", now too" : "", static_cast<unsigned long long>(c.missed),
-             static_cast<unsigned long long>(c.pulls));
+        klog("%s since the start: %llu moves from a small core to an idle big one, %u pauses because of "
+             "heat%s; %llu taken by a small core first, "
+             "%llu times a big core asked for one\n",
+             tag, static_cast<unsigned long long>(c.moves), pauses, paused ? ", now too" : "",
+             static_cast<unsigned long long>(c.missed), static_cast<unsigned long long>(c.pulls));
 }
 
 void observe(void *arg) {

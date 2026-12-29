@@ -7,7 +7,8 @@
 static BOOL rv_work_at_commit(void) {
     static int off = -1;
     if (off < 0) {
-        int fd = open("/private/tmp/malum_before_commit", 0); /* opened, not only looked for: the sandbox has its own rule for that */
+        int fd = open("/private/tmp/malum_before_commit",
+                      0); /* opened, not only looked for: the sandbox has its own rule for that */
         if (fd < 0) fd = open("/Library/GPUBundles/malum_before_commit", 0);
         off = fd >= 0 || getenv("MALUM_BEFORE_COMMIT");
         if (fd >= 0) close(fd);
