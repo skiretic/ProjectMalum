@@ -11,9 +11,10 @@ struct ClientHardware {
     KernelWait *lock; /* the interrupt handlers' */
     bool interrupts;  /* false: the client's thread asks the GPU */
     bool simulated;   /* a software GPU: seconds for a picture, and shaders carry their NIR (mfv9_shader.c) */
-    uint32_t failures; /* so many failed jobs switch the GPU off until the next start; 0: any number is fine */
-    bool tests_only;  /* no display: for root's test programs, and no Metal plug-in is named */
-    void (*poll)();   /* handles what the GPU reports; called with the lock held */
+    uint32_t
+        failures;    /* so many failed jobs switch the GPU off until the next start; 0: any number is fine */
+    bool tests_only; /* no display: for root's test programs, and no Metal plug-in is named */
+    void (*poll)();  /* handles what the GPU reports; called with the lock held */
 };
 
 /* Takes the GPU over and publishes the service. `events` is where the GPU's reports go. False: nothing is published. */
@@ -34,7 +35,7 @@ struct TurnRequest {
     IOSurface *surface; /* the picture; what the GPU drew of it before is waited for by the GPU itself */
     uint64_t offset;    /* of the first pixel */
     uint32_t pitch;
-    bool half;           /* RGBA half floats, else B, G, R, A bytes */
+    bool half;                   /* RGBA half floats, else B, G, R, A bytes */
     uint64_t panel, panel_bytes; /* physical memory that holds all panel buffers */
     uint64_t panel_offset;       /* of the one to draw */
     uint32_t panel_pitch;

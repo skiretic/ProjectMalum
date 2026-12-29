@@ -11,7 +11,8 @@ typedef __fp16 rv_half4 __attribute__((ext_vector_type(4)));
 
 /* malum_read and malum_write for RGBA16Float, all four channels at once and with the same result. */
 static inline uint32_t rv_half_read(const uint8_t *from) {
-    const float32x4_t v = vminnmq_f32(vmulq_n_f32(vcvt_f32_f16(vreinterpret_f16_u8(vld1_u8(from))), 255.0f), vdupq_n_f32(255.0f));
+    const float32x4_t v = vminnmq_f32(vmulq_n_f32(vcvt_f32_f16(vreinterpret_f16_u8(vld1_u8(from))), 255.0f),
+                                      vdupq_n_f32(255.0f));
     const uint16x4_t c = vmovn_u32(vcvtaq_u32_f32(v)); /* below zero: 0 */
     const uint32_t rgba = vget_lane_u32(vreinterpret_u32_u8(vmovn_u16(vcombine_u16(c, c))), 0);
     return malum_swap_rb(rgba);
@@ -39,7 +40,8 @@ static inline rv_half4 rv_half4_over(rv_half4 s, rv_half4 d) {
 }
 
 static inline void rv_half_table(uint16_t table[256]) {
-    for (unsigned c = 0; c < 256; ++c) table[c] = malum_byte_half((uint8_t)c);
+    for (unsigned c = 0; c < 256; ++c)
+        table[c] = malum_byte_half((uint8_t)c);
 }
 
 static inline void rv_span_bgra_to_half(uint8_t *to, const uint8_t *from, int n, int over, uint32_t set,

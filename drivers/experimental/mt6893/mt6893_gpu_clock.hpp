@@ -48,9 +48,9 @@ void test_sync(const TestBuffer &buffer) noexcept;
 /* Its first 16 KB once more, past the CPU's caches; null: no such mapping. Never unmapped. */
 volatile uint32_t *test_uncached(const TestBuffer &buffer) noexcept;
 uint64_t test_submit(const TestBuffer &job, const TestBuffer *use, uint32_t count) noexcept; /* 0: refused */
-bool test_wait(uint64_t number) noexcept; /* false: failed, or not done in time */
-bool test_healthy() noexcept; /* no job has failed and the GPU was never reset */
-bool test_alive() noexcept;   /* it was never reset or given up */
+bool test_wait(uint64_t number) noexcept;   /* false: failed, or not done in time */
+bool test_healthy() noexcept;               /* no job has failed and the GPU was never reset */
+bool test_alive() noexcept;                 /* it was never reset or given up */
 void test_report(uint64_t number) noexcept; /* what driver and GPU say about the job that ended last */
 
 /* ---- mt6893_gpu_clock.cpp ---- */

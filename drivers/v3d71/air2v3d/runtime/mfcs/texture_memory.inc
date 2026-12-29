@@ -395,13 +395,17 @@ static unsigned fmt_channels(const struct fmt_desc *f) {
     case F_R8:
     case F_R16F:
     case F_R32F:
-    case F_R16UN: return 1;
+    case F_R16UN:
+        return 1;
     case F_RG8:
     case F_RG16F:
     case F_RG32F:
-    case F_RG16UN: return 2;
-    case F_SNORM: return f->nc;
-    default: return 4;
+    case F_RG16UN:
+        return 2;
+    case F_SNORM:
+        return f->nc;
+    default:
+        return 4;
     }
 }
 static nir_def *border_color(nir_builder *b, const struct fmt_desc *f, const struct sampler_key *s) {
@@ -971,11 +975,15 @@ static nir_def *cube_rho2(nir_builder *b, nir_def *coord, nir_def *size) {
     static const unsigned yzx[3] = {1, 2, 0}, xzy[3] = {0, 2, 1};
     nir_def *v[3] = {p, nir_ddx(b, p), nir_ddy(b, p)}; /* each: the two along the face, then the largest */
     for (int i = 0; i < 3; i++)
-        v[i] = nir_bcsel(b, on_x, nir_swizzle(b, v[i], yzx, 3), nir_bcsel(b, on_y, nir_swizzle(b, v[i], xzy, 3), v[i]));
-    nir_def *over = nir_frcp(b, nir_channel(b, v[0], 2)), *at = nir_fmul(b, nir_trim_vector(b, v[0], 2), over);
+        v[i] = nir_bcsel(b, on_x, nir_swizzle(b, v[i], yzx, 3),
+                         nir_bcsel(b, on_y, nir_swizzle(b, v[i], xzy, 3), v[i]));
+    nir_def *over = nir_frcp(b, nir_channel(b, v[0], 2)),
+            *at = nir_fmul(b, nir_trim_vector(b, v[0], 2), over);
     nir_def *scale = nir_fmul(b, nir_fmul_imm(b, size, 0.5), over), *rho2[2]; /* a face goes from -1 to 1 */
     for (int i = 0; i < 2; i++) {
-        nir_def *d = nir_fmul(b, nir_fsub(b, nir_trim_vector(b, v[i + 1], 2), nir_fmul(b, at, nir_channel(b, v[i + 1], 2))), scale);
+        nir_def *d = nir_fmul(
+            b, nir_fsub(b, nir_trim_vector(b, v[i + 1], 2), nir_fmul(b, at, nir_channel(b, v[i + 1], 2))),
+            scale);
         rho2[i] = nir_fdot(b, d, d);
     }
     return nir_fmax(b, rho2[0], rho2[1]);

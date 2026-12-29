@@ -352,7 +352,8 @@ template <class Bus> class Link final : public wifi_native::RadioLink {
         if (now - step_us_ > (own_limit ? kGrantMs * 1000u : limit_us(step_))) {
             constexpr const char *kWhat[] = {"", "the channel", "authentication", "association",
                                              "the station record"};
-            return fail(1u, false, may_send_ ? kWhat[static_cast<unsigned>(step_)] : "its beacon was not heard");
+            return fail(1u, false,
+                        may_send_ ? kWhat[static_cast<unsigned>(step_)] : "its beacon was not heard");
         }
         if (step_ == Step::Channel && !channel_) { /* where we may only listen until it has been heard */
             if (!may_send_) return listen(now);

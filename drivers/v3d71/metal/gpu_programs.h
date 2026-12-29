@@ -14,11 +14,14 @@ static inline int malum_program_rule(const char *text, const char *program) {
     while (*text) {
         const size_t line = strcspn(text, "\r\n");
         const char *p = text, *end = text + line;
-        while (p < end && (*p == ' ' || *p == '\t')) p++;
-        while (end > p && (end[-1] == ' ' || end[-1] == '\t')) end--;
+        while (p < end && (*p == ' ' || *p == '\t'))
+            p++;
+        while (end > p && (end[-1] == ' ' || end[-1] == '\t'))
+            end--;
         const int gpu = end - p > 4 && !strncmp(p, "gpu", 3), cpu = end - p > 4 && !strncmp(p, "cpu", 3);
         if ((gpu || cpu) && (p[3] == ' ' || p[3] == '\t')) {
-            for (p += 4; *p == ' ' || *p == '\t';) p++;
+            for (p += 4; *p == ' ' || *p == '\t';)
+                p++;
             const size_t n = (size_t)(end - p);
             if ((n == 1 && *p == '*') || (n == want && !strncmp(p, program, n))) return gpu;
         }

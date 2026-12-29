@@ -36,7 +36,10 @@ enum : u32 {
 enum : u32 { SoftReset = 1, HardReset = 2, ResetDone = 1u << 8, GpuFaults = 1u << 0 | 1u << 7 };
 enum : u32 { AsUpdate = 1, AsLock = 2, AsFlushTables = 4, AsFlushMemory = 5 };
 constexpr u32 MmuTimeout = 10000; // us, with interrupts off
-enum : u32 { StatusActive = 8, StatusIdle = 0 }; // seen on the device: idle after a job that ended well, not Done
+enum : u32 {
+    StatusActive = 8,
+    StatusIdle = 0
+}; // seen on the device: idle after a job that ended well, not Done
 enum : u32 { CommandNone = 0, CommandStart = 1, HardStop0 = 5, HardStop1 = 7 };
 
 // Rare and never in a hurry: small instead of fast, as the kext has little room.
@@ -298,7 +301,8 @@ Gpu::Flush Gpu::flush_run(u32 wait_us) {
         if (!poll(status, 1, 0, wait_us)) return Flush::Waits;
         // First answer a fault: a command that waits for the job would never end.
         if (io_.read(MmuRaw) & fault_mask_ & both(flush_.as)) switch_off(flush_.as);
-        if (flush_.update_due) { // a fault was reported meanwhile; the update ends the lock, so from the start again
+        if (flush_
+                .update_due) { // a fault was reported meanwhile; the update ends the lock, so from the start again
             flush_.update_due = false;
             flush_.step = 0;
             configure(flush_.as, off_ >> flush_.as & 1 ? 0 : roots_[flush_.as]);
@@ -368,7 +372,8 @@ G77_RARE bool Gpu::may_start_alone(unsigned as) {
     if (!(order_ & FlushAll) || flushes_.given_up >= MostGivenUp) return true;
     if (flush_.active || hung_) return false; // not between the commands of another flush
     const u64 start = io_.now_us();
-    if (!poll(as_reg(as, AsStatus), 1, 0, MmuTimeout) || !(region(as, 47), command(as, AsLock)) || !command(as, AsFlushMemory)) {
+    if (!poll(as_reg(as, AsStatus), 1, 0, MmuTimeout) || !(region(as, 47), command(as, AsLock)) ||
+        !command(as, AsFlushMemory)) {
         flushes_.given_up++;
         hung_ = true;
         return false;
@@ -400,7 +405,8 @@ void Gpu::fill() {
                 }
             }
             if (io_.read(js(n, JsCommandNext)) != CommandNone) break;
-            if (order_ & (FlushAll | Alone) && !may_start_alone(q.job.as)) return; // an end, a flush or a reset comes back here
+            if (order_ & (FlushAll | Alone) && !may_start_alone(q.job.as))
+                return; // an end, a flush or a reset comes back here
             u32 config = q.job.as | 8 << 16 | (q.number & 1) << 11;
             if (!q.job.keep_caches_before) config |= 3 << 8;
             if (!q.job.keep_caches_after) config |= 3 << 12;
@@ -431,16 +437,20 @@ void Gpu::finish(Slot slot, u32 status) {
 
 bool Gpu::idle() {
     for (unsigned n = 0; n < Slots; n++)
-        if (slots_[n].running || io_.read(js(n, JsCommandNext)) != CommandNone || io_.read(js(n, JsStatus)) == StatusActive) return false;
+        if (slots_[n].running || io_.read(js(n, JsCommandNext)) != CommandNone ||
+            io_.read(js(n, JsStatus)) == StatusActive)
+            return false;
     return true;
 }
 Gpu::Sample Gpu::sample(unsigned n) {
-    return {io_.read(js(n, JsStatus)), io_.read(js(n, JsHead)), io_.read(js(n, JsConfig)), io_.read(js(n, JsCommandNext))};
+    return {io_.read(js(n, JsStatus)), io_.read(js(n, JsHead)), io_.read(js(n, JsConfig)),
+            io_.read(js(n, JsCommandNext))};
 }
 // Has the newest job in the hardware ended without a failure? Bit 11 of the configuration tells it from the one before.
 bool Gpu::has_ended(const State &s, const Sample &x) const {
     const Queued &q = s.ring[(s.head + s.running - 1) % Queue];
-    return x.next == CommandNone && (x.config >> 11 & 1) == (q.number & 1) && (x.status == StatusIdle || x.status == Done);
+    return x.next == CommandNone && (x.config >> 11 & 1) == (q.number & 1) &&
+           (x.status == StatusIdle || x.status == Done);
 }
 // JobState says that both jobs of the slot have ended. Do its registers agree? They are read after the clear: a job that has
 // not ended by then raises an interrupt of its own.
@@ -527,7 +537,8 @@ G77_RARE Gpu::Look Gpu::look(unsigned as) {
     l.gpu_raw = io_.read(GpuRaw);
     l.as_status = io_.read(as_reg(as, AsStatus));
     l.fault_status = io_.read(as_reg(as, AsFaultStatus));
-    l.fault_address = io_.read(as_reg(as, AsFaultAddress)) | (u64)io_.read(as_reg(as, AsFaultAddress) + 4) << 32;
+    l.fault_address = io_.read(as_reg(as, AsFaultAddress)) | (u64)io_.read(as_reg(as, AsFaultAddress) + 4)
+                                                                 << 32;
     l.config = io_.read(as_reg(as, AsConfig));
     for (unsigned n = 0; n < Slots; n++)
         l.slot[n] = {io_.read(js(n, JsStatus)), io_.read(js(n, JsHead)), io_.read(js(n, JsConfig)),
@@ -550,7 +561,8 @@ G77_RARE void Gpu::switch_off(unsigned as) {
     // The registers are written only while no command runs: it is not known when the MMU looks at them.
     // Nobody waits for the command here: the next one does.
     if (flush_.active && flush_.as == as)
-        flush_.update_due = true; // not between its commands: whoever waits for the flush sends it, or resets the GPU
+        flush_.update_due =
+            true; // not between its commands: whoever waits for the flush sends it, or resets the GPU
     else if (poll(as_reg(as, AsStatus), 1, 0, 50)) {
         configure(as, 0);
         io_.write(as_reg(as, AsCommand), AsUpdate);
@@ -580,8 +592,8 @@ G77_RARE void Gpu::switch_on() {
 }
 G77_RARE void Gpu::report(unsigned as) {
     const u32 status = io_.read(as_reg(as, AsFaultStatus));
-    const u64 address =
-        io_.read(as_reg(as, AsFaultAddress)) | (u64)io_.read(as_reg(as, AsFaultAddress) + 4) << 32;
+    const u64 address = io_.read(as_reg(as, AsFaultAddress)) | (u64)io_.read(as_reg(as, AsFaultAddress) + 4)
+                                                                   << 32;
     events_.mmu_fault(as, status, address);
 }
 G77_RARE void Gpu::stop_jobs(unsigned as) {
@@ -618,7 +630,8 @@ void Gpu::watch(u64 now_us, u64 limit_us) {
         // registers say: twice nothing in the slot and no interrupt is an end.
         if (s.unsure && s.running == 1) {
             const Sample x = sample(n);
-            const bool nothing = x.status != StatusActive && x.next == CommandNone && !(io_.read(JobRaw) & both(n));
+            const bool nothing =
+                x.status != StatusActive && x.next == CommandNone && !(io_.read(JobRaw) & both(n));
             s.nothing_seen = nothing ? s.nothing_seen + 1 : 0;
             if (s.nothing_seen >= 2) {
                 ends_[n].lost++;

@@ -132,7 +132,7 @@ extern int sysctlbyname(const char *name, void *oldp, size_t *oldlenp, void *new
 extern void *method_getImplementation(void *m);
 extern void *method_setImplementation(void *m, void *imp);
 extern SEL sel_registerName(const char *name);
-#include "mfcs.h"       /* Metal compute pipelines from AIR (V3D CSD) */
+#include "mfcs.h" /* Metal compute pipelines from AIR (V3D CSD) */
 #if defined(MALUM_CPU_METAL) && !defined(MALUM_G77_METAL)
 #define mfcs_init(conn) (0)
 #endif
@@ -192,11 +192,13 @@ struct malum_seen {
 };
 static void malum_public_log_once(struct malum_seen *seen, const char *msg) {
     uint32_t hash = 2166136261u;
-    for (const char *c = msg; *c; ++c) hash = (hash ^ (uint8_t)*c) * 16777619u;
+    for (const char *c = msg; *c; ++c)
+        hash = (hash ^ (uint8_t)*c) * 16777619u;
     hash |= 1;
     for (unsigned i = 0; i < 64; ++i) {
         uint32_t none = 0;
-        if (__atomic_compare_exchange_n(&seen->hashes[i], &none, hash, 0, __ATOMIC_RELAXED, __ATOMIC_RELAXED)) {
+        if (__atomic_compare_exchange_n(&seen->hashes[i], &none, hash, 0, __ATOMIC_RELAXED,
+                                        __ATOMIC_RELAXED)) {
             malum_public_log(msg);
             return;
         }

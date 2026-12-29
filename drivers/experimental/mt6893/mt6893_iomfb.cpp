@@ -32,9 +32,9 @@ constexpr uint32_t kPointsPerInch = 100u; /* see publish_attributes() */
 /* WindowServer's sandbox lets it open clients whose class starts with this. */
 constexpr char kClientName[] = "IOMobileFramebufferMt6893UserClient";
 constexpr char kName[] = "MalumMt6893Framebuffer"; /* drivers/v3d71/metal/plugin/surfaces.inc looks for it */
-constexpr disp::SwapLayout kSwapLayout{kpi::kSwapRecordBytes, kpi::kSwapId,       kpi::kSwapSurfaces,
-                                       kpi::kSwapSources,     kpi::kSwapDestinations, kpi::kSwapUpdates,
-                                       kpi::kSwapDisabled,    kpi::kSwapDirty,    kpi::kSwapDirtyValid,
+constexpr disp::SwapLayout kSwapLayout{kpi::kSwapRecordBytes,   kpi::kSwapId,           kpi::kSwapSurfaces,
+                                       kpi::kSwapSources,       kpi::kSwapDestinations, kpi::kSwapUpdates,
+                                       kpi::kSwapDisabled,      kpi::kSwapDirty,        kpi::kSwapDirtyValid,
                                        kpi::kSwapHasBrightness, kpi::kSwapBrightness};
 
 struct Client {
@@ -59,7 +59,9 @@ struct Counters {
     uint64_t swaps, desktops, whole, refused;
 } g_count{};
 
-Client *client(void *self) noexcept { return reinterpret_cast<Client *>(static_cast<uint8_t *>(self) + kClientState); }
+Client *client(void *self) noexcept {
+    return reinterpret_cast<Client *>(static_cast<uint8_t *>(self) + kClientState);
+}
 
 /* ---- swaps ---- */
 
@@ -91,14 +93,16 @@ IOMemoryMap *own_view(IOMemoryDescriptor *memory) noexcept {
     if (wanted < 0) wanted = mt6893_hid::number_arg("malum_display_own_view", 0) != 0;
     if (!wanted) return nullptr;
     const auto at = [](IOMemoryMap *m) {
-        return m ? memory_attribute(reinterpret_cast<const void *>(kpi_IOMemoryMap_getVirtualAddress(m))) : 0u;
+        return m ? memory_attribute(reinterpret_cast<const void *>(kpi_IOMemoryMap_getVirtualAddress(m)))
+                 : 0u;
     };
     IOMemoryMap *usual = told < 6u ? kpi_IOMemoryDescriptor_map(memory, 0u) : nullptr;
     const uint32_t before = at(usual);
     IOMemoryMap *own = kpi_IOMemoryDescriptor_map(memory, kIOMapCopybackCache);
     if (usual) {
         ++told;
-        klog("[MT6893-DISP] own view: the usual one %#x before and %#x after, ours %#x\n", before, at(usual), at(own));
+        klog("[MT6893-DISP] own view: the usual one %#x before and %#x after, ours %#x\n", before, at(usual),
+             at(own));
         kpi_OSObject_release(reinterpret_cast<const OSObject *>(usual));
     }
     return own;
@@ -116,7 +120,9 @@ bool map_with(disp::Picture &p, bool ours) noexcept {
     return p.image.pixels && !(reinterpret_cast<uintptr_t>(p.image.pixels) % 8u);
 }
 /* For the pictures that the CPU has to turn. While the GPU does the others, nothing may make them cached: see own_view(). */
-bool map_desktop(disp::Picture &p) noexcept { return map_with(p, !mt6893_gpu::can_turn()); }
+bool map_desktop(disp::Picture &p) noexcept {
+    return map_with(p, !mt6893_gpu::can_turn());
+}
 
 /* The surface in use, until p.release(), and mapped unless it is a desktop. False: nothing is held. */
 bool open_surface(task_t task, uint32_t id, disp::Picture &p, bool desktop = false) noexcept {
@@ -149,7 +155,8 @@ uint32_t memory_attribute(const void *at) noexcept {
 }
 
 bool whole_screen(disp::Rect r) noexcept {
-    return !r.x && !r.y && r.width == static_cast<int32_t>(kWidth) && r.height == static_cast<int32_t>(kHeight);
+    return !r.x && !r.y && r.width == static_cast<int32_t>(kWidth) &&
+           r.height == static_cast<int32_t>(kHeight);
 }
 
 /* Holds the client's lock on entry and on return, but not while it waits for the display. */
@@ -166,14 +173,16 @@ IOReturn submit(void *self, const void *record, uint32_t bytes) noexcept {
         disp::Picture p;
         IOReturn moved = kIOReturnNotFound;
         if (swap.cursor.surface && open_surface(c.task, swap.cursor.surface, p)) {
-            moved = p.format == 0x42475241u ? disp::move_cursor(p.image, swap.cursor, told) : kIOReturnUnsupported;
+            moved = p.format == 0x42475241u ? disp::move_cursor(p.image, swap.cursor, told)
+                                            : kIOReturnUnsupported;
             release_surface(p.surface, p.mapping);
         }
         if (moved != kIOReturnSuccess) {
             if (swap.cursor.surface && g_count.refused++ < 8u)
-                klog("[MT6893-DISP] cursor refused: surface %u, format %#x, %dx%d to %dx%d (%#x)\n", swap.cursor.surface,
-                     p.format, swap.cursor.source.width, swap.cursor.source.height, swap.cursor.destination.width,
-                     swap.cursor.destination.height, static_cast<uint32_t>(moved));
+                klog("[MT6893-DISP] cursor refused: surface %u, format %#x, %dx%d to %dx%d (%#x)\n",
+                     swap.cursor.surface, p.format, swap.cursor.source.width, swap.cursor.source.height,
+                     swap.cursor.destination.width, swap.cursor.destination.height,
+                     static_cast<uint32_t>(moved));
             disp::hide_cursor(told);
         }
         will_tell = true;
@@ -194,14 +203,16 @@ IOReturn submit(void *self, const void *record, uint32_t bytes) noexcept {
         p.source = {0, 0, static_cast<int32_t>(p.image.width), static_cast<int32_t>(p.image.height)};
     p.has_dirty = swap.has_dirty;
     p.dirty = swap.dirty;
-    const bool first = g_count.desktops++ < 4u, known = disp::can_show(p), placed = whole_screen(swap.desktop.destination);
+    const bool first = g_count.desktops++ < 4u, known = disp::can_show(p),
+               placed = whole_screen(swap.desktop.destination);
     if ((!known || !placed || first) && g_count.refused++ < 16u)
         klog("[MT6893-DISP] swap %u: surface %u, %ux%u, format %#x, row %u, from %d,%d %dx%d to %d,%d %dx%d, "
              "dirty %d: %d,%d %dx%d%s\n",
-             swap.id, swap.desktop.surface, p.image.width, p.image.height, p.format, p.image.pitch, p.source.x, p.source.y,
-             p.source.width, p.source.height, swap.desktop.destination.x, swap.desktop.destination.y,
-             swap.desktop.destination.width, swap.desktop.destination.height, swap.has_dirty, swap.dirty.x, swap.dirty.y,
-             swap.dirty.width, swap.dirty.height, known ? "" : ": REFUSED");
+             swap.id, swap.desktop.surface, p.image.width, p.image.height, p.format, p.image.pitch,
+             p.source.x, p.source.y, p.source.width, p.source.height, swap.desktop.destination.x,
+             swap.desktop.destination.y, swap.desktop.destination.width, swap.desktop.destination.height,
+             swap.has_dirty, swap.dirty.x, swap.dirty.y, swap.dirty.width, swap.dirty.height,
+             known ? "" : ": REFUSED");
     if (!p.has_dirty) ++g_count.whole;
     const uint32_t id = swap.id;
     kpi_IOLockUnlock(c.lock);
@@ -220,10 +231,11 @@ void swap_shown(const disp::Shown &swap) noexcept {
     kpi_IOLockLock(g_notify_lock);
     g_notify->for_frame_info(0u, swap.client, [&](hotplug::NotifyClient<void> &to) {
         uint64_t a[frameinfo::kMaxArgs];
-        const uint32_t n = frameinfo::message(a, to.info.tags, swap.id, swap.time, to.info.last, swap.requested);
+        const uint32_t n =
+            frameinfo::message(a, to.info.tags, swap.id, swap.time, to.info.last, swap.requested);
         if (swap.time > to.info.last) to.info.last = swap.time;
         (void)kpi_IOUserClient_sendAsyncResult64WithOptions(to.info.ref, kIOReturnSuccess, a, n,
-                                                           1u /* kIOUserNotifyOptionCanDrop */);
+                                                            1u /* kIOUserNotifyOptionCanDrop */);
     });
     kpi_IOLockUnlock(g_notify_lock);
 }
@@ -246,7 +258,8 @@ IOReturn client_register_port(void *self, void *port, uint32_t type, uint32_t) n
     void *old = nullptr;
     kpi_IOLockLock(c.lock);
     kpi_IOLockLock(g_notify_lock);
-    const IOReturn rc = g_notify->register_port_if_open(c.closed, self, type, port, [&](void *p) { old = p; });
+    const IOReturn rc =
+        g_notify->register_port_if_open(c.closed, self, type, port, [&](void *p) { old = p; });
     kpi_IOLockUnlock(g_notify_lock);
     kpi_IOLockUnlock(c.lock);
     if (old) kpi_ipc_port_release_send(old);
@@ -255,9 +268,15 @@ IOReturn client_register_port(void *self, void *port, uint32_t type, uint32_t) n
 
 /* ---- the user client ---- */
 
-const OSMetaClass *client_meta(const void *) noexcept { return g_clients.type.as_meta(); }
-const OSMetaClass *framebuffer_meta(const void *) noexcept { return g_framebuffer.type.as_meta(); }
-OSObject *no_alloc(const OSMetaClass *) noexcept { return nullptr; }
+const OSMetaClass *client_meta(const void *) noexcept {
+    return g_clients.type.as_meta();
+}
+const OSMetaClass *framebuffer_meta(const void *) noexcept {
+    return g_framebuffer.type.as_meta();
+}
+OSObject *no_alloc(const OSMetaClass *) noexcept {
+    return nullptr;
+}
 void never_freed(void *) noexcept {}
 
 bool client_init(void *self, task_t task, void *security, uint32_t type, OSDictionary *properties) noexcept {
@@ -357,8 +376,9 @@ IOReturn call(void *self, uint32_t method, const Arguments &x) noexcept {
         return x.out(1u);
     case 23u: /* set_digital_out_mode(colour, timing): there is one of each */
         if (!x.in(2u)) return kIOReturnBadArgument;
-        return x.scalar(0u) == modes::kColorIdBase && x.scalar(1u) == modes::kTimingIdBase ? kIOReturnSuccess
-                                                                                           : kIOReturnUnsupported;
+        return x.scalar(0u) == modes::kColorIdBase && x.scalar(1u) == modes::kTimingIdBase
+                   ? kIOReturnSuccess
+                   : kIOReturnUnsupported;
     case 24u: /* get_HDCP_downstream_state: none */
         return x.structure(0x10u) ? kIOReturnSuccess : kIOReturnBadArgument;
     case 28u: /* get_dot_pitch, 16.16 */
@@ -394,11 +414,11 @@ IOReturn call(void *self, uint32_t method, const Arguments &x) noexcept {
     case 72u: { /* set_notify(callback, context, type, tags) */
         if (!x.in(3u)) return kIOReturnBadArgument;
         kpi_IOLockLock(g_notify_lock);
-        const IOReturn rc = g_notify->set_notify(self, x.scalar(0u), x.scalar(1u), static_cast<uint32_t>(x.scalar(2u)),
-                                                [&](void *port, uint64_t callback, uint64_t context, uint64_t ref[8]) {
-                                                    kpi_IOUserClient_setAsyncReference64(ref, port, callback, context,
-                                                                                         c.task);
-                                                });
+        const IOReturn rc = g_notify->set_notify(
+            self, x.scalar(0u), x.scalar(1u), static_cast<uint32_t>(x.scalar(2u)),
+            [&](void *port, uint64_t callback, uint64_t context, uint64_t ref[8]) {
+                kpi_IOUserClient_setAsyncReference64(ref, port, callback, context, c.task);
+            });
         kpi_IOLockUnlock(g_notify_lock);
         return rc;
     }
@@ -413,7 +433,8 @@ IOReturn call(void *self, uint32_t method, const Arguments &x) noexcept {
     case 74u: { /* supported_frame_info(tag) -> number of tags, flags; name */
         const uint64_t tag = x.in(1u) ? x.scalar(0u) : 0u;
         if (tag >= frameinfo::kTags) return kIOReturnBadArgument;
-        if (uint32_t *name = x.structure(64u)) mem_copy(name, frameinfo::kTagNames[tag], sizeof(frameinfo::kTagNames[0]));
+        if (uint32_t *name = x.structure(64u))
+            mem_copy(name, frameinfo::kTagNames[tag], sizeof(frameinfo::kTagNames[0]));
         return x.out(frameinfo::kTags, 0u);
     }
     case 77u: { /* get_current_absolute_time */
@@ -433,8 +454,28 @@ IOReturn call(void *self, uint32_t method, const Arguments &x) noexcept {
         return x.in(1u) && x.scalar(0u) < 4u ? x.out(c.surfaces[x.scalar(0u)]) : kIOReturnBadArgument;
     /* Settings for hardware that is not here: brightness, dithering, colour, mirroring. WindowServer takes a refusal for
      * a broken display, so they are accepted, as in the other two drivers. */
-    case 13u: case 14u: case 15u: case 20u: case 22u: case 30u: case 31u: case 33u: case 43u: case 44u: case 50u:
-    case 51u: case 53u: case 55u: case 66u: case 68u: case 69u: case 78u: case 84u: case 87u: case 88u: case 89u:
+    case 13u:
+    case 14u:
+    case 15u:
+    case 20u:
+    case 22u:
+    case 30u:
+    case 31u:
+    case 33u:
+    case 43u:
+    case 44u:
+    case 50u:
+    case 51u:
+    case 53u:
+    case 55u:
+    case 66u:
+    case 68u:
+    case 69u:
+    case 78u:
+    case 84u:
+    case 87u:
+    case 88u:
+    case 89u:
         if (x.a->scalarOutput && x.a->scalarOutputCount) return x.out(0u);
         return kIOReturnSuccess;
     default:
@@ -442,8 +483,8 @@ IOReturn call(void *self, uint32_t method, const Arguments &x) noexcept {
     }
 }
 
-IOReturn client_method(void *self, uint32_t method, IOExternalMethodArguments *a, IOExternalMethodDispatch *, OSObject *,
-                       void *) noexcept {
+IOReturn client_method(void *self, uint32_t method, IOExternalMethodArguments *a, IOExternalMethodDispatch *,
+                       OSObject *, void *) noexcept {
     Client &c = *client(self);
     if (!a) return kIOReturnBadArgument;
     if (!c.lock) return kIOReturnNotOpen;
@@ -464,13 +505,19 @@ IOReturn new_client5(void *self, task_t task, void *security, uint32_t type, OSD
 IOReturn new_client4(void *self, task_t task, void *security, uint32_t type, IOUserClient **reply) noexcept {
     return new_client5(self, task, security, type, nullptr, reply);
 }
-uint32_t display_width(const void *) noexcept { return kWidth; }
-uint32_t display_height(const void *) noexcept { return kHeight; }
+uint32_t display_width(const void *) noexcept {
+    return kWidth;
+}
+uint32_t display_height(const void *) noexcept {
+    return kHeight;
+}
 void display_size(const void *, uint32_t *w, uint32_t *h) noexcept {
     if (w) *w = kWidth;
     if (h) *h = kHeight;
 }
-uint32_t framebuffer_id(const void *) noexcept { return g_display_id; }
+uint32_t framebuffer_id(const void *) noexcept {
+    return g_display_id;
+}
 
 /* A dictionary for setProperty. Every value is released here, the dictionary by whoever takes it. */
 struct Dictionary {
@@ -481,9 +528,15 @@ struct Dictionary {
         if (value) kpi_OSObject_release(value);
         return *this;
     }
-    Dictionary &number(const char *key, uint32_t value) noexcept { return object(key, kpi_OSNumber_withNumber(value, 32u)); }
-    Dictionary &text(const char *key, const char *value) noexcept { return object(key, kpi_OSString_withCString(value)); }
-    Dictionary &flag(const char *key, bool value) noexcept { return object(key, kpi_OSBoolean_withBoolean(value)); }
+    Dictionary &number(const char *key, uint32_t value) noexcept {
+        return object(key, kpi_OSNumber_withNumber(value, 32u));
+    }
+    Dictionary &text(const char *key, const char *value) noexcept {
+        return object(key, kpi_OSString_withCString(value));
+    }
+    Dictionary &flag(const char *key, bool value) noexcept {
+        return object(key, kpi_OSBoolean_withBoolean(value));
+    }
 };
 
 void set_property(IOService *to, const char *key, OSObject *value) noexcept {
@@ -505,7 +558,8 @@ OSObject *array_of(OSObject *only) noexcept {
 void publish_attributes(IOService *mfb) noexcept {
     /* The panel is 104 x 59 mm. macOS would take that for a Retina display and offer 667x375 points: too few for most
      * windows. So it is told the size at which 1334x750 points have an ordinary density. */
-    constexpr uint32_t width_cm = kWidth * 254u / (kPointsPerInch * 100u), height_cm = kHeight * 254u / (kPointsPerInch * 100u);
+    constexpr uint32_t width_cm = kWidth * 254u / (kPointsPerInch * 100u),
+                       height_cm = kHeight * 254u / (kPointsPerInch * 100u);
     set_property(mfb, "DisplayAttributes",
                  Dictionary{}
                      .object("ProductAttributes", Dictionary{}
@@ -533,21 +587,25 @@ void publish_attributes(IOService *mfb) noexcept {
                      .number("PreciseAspectRatio", (kWidth << 16) / kHeight)
                      .d);
     set_property(mfb, "Transport", Dictionary{}.text("Upstream", "HDMI").text("Downstream", "HDMI").d);
-    set_property(mfb, "IOMFBMaxSrcPixels", Dictionary{}
-                                               .number("MaxSrcBufferWidth", 4096u)
-                                               .number("MaxSrcBufferHeight", 2560u)
-                                               .number("MaxSrcRectWidth", 4096u)
-                                               .number("MaxSrcRectTotal", 4096u * 2560u)
-                                               .number("IOMFBMaxCompressedSizeInBytes", 0u)
-                                               .d);
-    set_property(mfb, "IOMFBScalingLimits", Dictionary{}
-                                                .number("RGBLayer_MinScaleFraction", 1u)
-                                                .number("RGBLayer_MaxScale", 1u)
-                                                .number("YUVLayer_MinScaleFraction", 1u)
-                                                .number("YUVLayer_MaxScale", 1u)
-                                                .d);
-    set_property(mfb, "IOMFBNumLayers", Dictionary{}.number("FullFrameRequired", 0u).number("MaxNumLayers", 2u).d);
-    kpi_IORegistryEntry_setPropU64(mfb, "CursorPlane", 1u, 32u); /* QuartzCore: the pointer is layer 1 of a swap */
+    set_property(mfb, "IOMFBMaxSrcPixels",
+                 Dictionary{}
+                     .number("MaxSrcBufferWidth", 4096u)
+                     .number("MaxSrcBufferHeight", 2560u)
+                     .number("MaxSrcRectWidth", 4096u)
+                     .number("MaxSrcRectTotal", 4096u * 2560u)
+                     .number("IOMFBMaxCompressedSizeInBytes", 0u)
+                     .d);
+    set_property(mfb, "IOMFBScalingLimits",
+                 Dictionary{}
+                     .number("RGBLayer_MinScaleFraction", 1u)
+                     .number("RGBLayer_MaxScale", 1u)
+                     .number("YUVLayer_MinScaleFraction", 1u)
+                     .number("YUVLayer_MaxScale", 1u)
+                     .d);
+    set_property(mfb, "IOMFBNumLayers",
+                 Dictionary{}.number("FullFrameRequired", 0u).number("MaxNumLayers", 2u).d);
+    kpi_IORegistryEntry_setPropU64(mfb, "CursorPlane", 1u,
+                                   32u); /* QuartzCore: the pointer is layer 1 of a swap */
 }
 
 /* The one mode, as IOAVFamily's objects. IOMobileFramebuffer.framework reads them from the properties. */
@@ -558,8 +616,8 @@ bool publish_mode(IOService *mfb) noexcept {
         *reinterpret_cast<uint64_t *>(raw + kpi::kAvElementIdOffset) = id;
         *reinterpret_cast<uint32_t *>(raw + kpi::kAvElementScoreOffset) = score;
     };
-    OSObject *color = kpi_IOAVVideoColorElement_withCapabilities(2u, 8u, 0u, 0u, 0u, 10u, false, nullptr, nullptr, nullptr,
-                                                                 nullptr);
+    OSObject *color = kpi_IOAVVideoColorElement_withCapabilities(2u, 8u, 0u, 0u, 0u, 10u, false, nullptr,
+                                                                 nullptr, nullptr, nullptr);
     if (!color) return false;
     place(color, modes::kColorIdBase, modes::kColorIdBase);
     OSObject *colors = array_of(color);
@@ -595,32 +653,37 @@ bool publish_mode(IOService *mfb) noexcept {
 
 bool register_classes() noexcept {
     void *module = kpi_OSMetaClass_preModLoad("com.apple.driver.FairPlayIOKit");
-    const bool ok = g_clients.type.init(kClientName, &kpi_gMetaClass_IOUserClient, kClientState + sizeof(Client), no_alloc) &&
-                    g_clcd2.init("AppleCLCD2", &kpi_gMetaClass_IOMobileFramebufferLegacy,
-                                 kpi::kSizeIOMobileFramebufferLegacy, no_alloc) &&
-                    g_framebuffer.type.init(kName, g_clcd2.as_meta(), kpi::kSizeIOMobileFramebufferLegacy, no_alloc);
+    const bool ok =
+        g_clients.type.init(kClientName, &kpi_gMetaClass_IOUserClient, kClientState + sizeof(Client),
+                            no_alloc) &&
+        g_clcd2.init("AppleCLCD2", &kpi_gMetaClass_IOMobileFramebufferLegacy,
+                     kpi::kSizeIOMobileFramebufferLegacy, no_alloc) &&
+        g_framebuffer.type.init(kName, g_clcd2.as_meta(), kpi::kSizeIOMobileFramebufferLegacy, no_alloc);
     if (module) kpi_OSMetaClass_postModLoad(module);
-    return ok && g_clients.prepare(kpi_vtable_IOUserClient, kpi::kVtableSlotsIOUserClient, [](uint64_t *v) {
-        g_client_base_dtor = reinterpret_cast<void (*)(void *)>(v[kpi::kSlotDtorD1]);
-        set_vslot(v, kpi::kSlotDtorD1, client_destroy);
-        set_vslot(v, kpi::kSlotDtorD0, client_delete);
-        set_vslot(v, kpi::kSlotGetMetaClass, client_meta);
-        set_vslot(v, kpi::kSlotUCInitWithTask4, client_init);
-        set_vslot(v, kpi::kSlotUCClientClose, client_close);
-        set_vslot(v, kpi::kSlotUCExternalMethod, client_method);
-        set_vslot(v, kpi::kSlotUCRegisterNotificationPort, client_register_port);
-    }) && g_framebuffer.prepare(kpi_vtable_IOMobileFramebufferLegacy, kpi::kVtableSlotsIOMobileFramebufferLegacy,
-                                [](uint64_t *v) {
-        set_vslot(v, kpi::kSlotDtorD1, never_freed);
-        set_vslot(v, kpi::kSlotDtorD0, never_freed);
-        set_vslot(v, kpi::kSlotGetMetaClass, framebuffer_meta);
-        set_vslot(v, kpi::kSlotNewUserClient5, new_client5);
-        set_vslot(v, kpi::kSlotNewUserClient4, new_client4);
-        set_vslot(v, kpi::kSlotMfbDisplayWidth, display_width);
-        set_vslot(v, kpi::kSlotMfbDisplayHeight, display_height);
-        set_vslot(v, kpi::kSlotMfbGetDisplaySize, display_size);
-        set_vslot(v, kpi::kSlotMfbGetFramebufferId, framebuffer_id);
-    });
+    return ok &&
+           g_clients.prepare(kpi_vtable_IOUserClient, kpi::kVtableSlotsIOUserClient,
+                             [](uint64_t *v) {
+                                 g_client_base_dtor = reinterpret_cast<void (*)(void *)>(v[kpi::kSlotDtorD1]);
+                                 set_vslot(v, kpi::kSlotDtorD1, client_destroy);
+                                 set_vslot(v, kpi::kSlotDtorD0, client_delete);
+                                 set_vslot(v, kpi::kSlotGetMetaClass, client_meta);
+                                 set_vslot(v, kpi::kSlotUCInitWithTask4, client_init);
+                                 set_vslot(v, kpi::kSlotUCClientClose, client_close);
+                                 set_vslot(v, kpi::kSlotUCExternalMethod, client_method);
+                                 set_vslot(v, kpi::kSlotUCRegisterNotificationPort, client_register_port);
+                             }) &&
+           g_framebuffer.prepare(kpi_vtable_IOMobileFramebufferLegacy,
+                                 kpi::kVtableSlotsIOMobileFramebufferLegacy, [](uint64_t *v) {
+                                     set_vslot(v, kpi::kSlotDtorD1, never_freed);
+                                     set_vslot(v, kpi::kSlotDtorD0, never_freed);
+                                     set_vslot(v, kpi::kSlotGetMetaClass, framebuffer_meta);
+                                     set_vslot(v, kpi::kSlotNewUserClient5, new_client5);
+                                     set_vslot(v, kpi::kSlotNewUserClient4, new_client4);
+                                     set_vslot(v, kpi::kSlotMfbDisplayWidth, display_width);
+                                     set_vslot(v, kpi::kSlotMfbDisplayHeight, display_height);
+                                     set_vslot(v, kpi::kSlotMfbGetDisplaySize, display_size);
+                                     set_vslot(v, kpi::kSlotMfbGetFramebufferId, framebuffer_id);
+                                 });
 }
 
 } // namespace
@@ -639,11 +702,14 @@ int race_test(IOService *node) noexcept {
     if (!s_parent) return 0;
     kpi_IOService_detach(s_node, s_parent);
     klog("[MT6893-DISP] race test %d: node taken out, connected %d\n", race, registry::connected(s_node));
-    kpi_IOCreateThread([](void *) {
-        kpi_IOSleep(1000u);
-        const bool back = kpi_IOService_attach(s_node, s_parent);
-        klog("[MT6893-DISP] race test: node put back %d, connected %d\n", back, registry::connected(s_node));
-    }, nullptr);
+    kpi_IOCreateThread(
+        [](void *) {
+            kpi_IOSleep(1000u);
+            const bool back = kpi_IOService_attach(s_node, s_parent);
+            klog("[MT6893-DISP] race test: node put back %d, connected %d\n", back,
+                 registry::connected(s_node));
+        },
+        nullptr);
     return race;
 }
 
@@ -707,8 +773,11 @@ bool register_service() noexcept {
     kpi_IORegistryEntry_setPropU64(mfb, "DisplayID", g_display_id, 32u);
     const bool found = registry::connected(mfb);
     kpi_IOService_registerService(mfb, 0u);
-    if (found) klog("[MT6893-DISP] framebuffer service online, display %u\n", g_display_id);
-    else klog("[MT6893-DISP] THE FRAMEBUFFER SERVICE IS NOT IN THE REGISTRY: WindowServer will not find the display\n");
+    if (found)
+        klog("[MT6893-DISP] framebuffer service online, display %u\n", g_display_id);
+    else
+        klog("[MT6893-DISP] THE FRAMEBUFFER SERVICE IS NOT IN THE REGISTRY: WindowServer will not find the "
+             "display\n");
     disp::start_check();
     return true;
 }

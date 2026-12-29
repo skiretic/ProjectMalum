@@ -64,8 +64,9 @@ struct SocBus {
         return true;
     }
     bool main_update(uint32_t reg, uint32_t expected, uint32_t mask, uint32_t bits) const noexcept {
-        return mt6893_pmic::Session(1000u).update_from(static_cast<uint16_t>(expected), static_cast<uint16_t>(reg),
-                                                       static_cast<uint16_t>(mask), static_cast<uint16_t>(bits));
+        return mt6893_pmic::Session(1000u).update_from(
+            static_cast<uint16_t>(expected), static_cast<uint16_t>(reg), static_cast<uint16_t>(mask),
+            static_cast<uint16_t>(bits));
     }
     void delay_us(uint32_t us) const noexcept {
         if (us >= 1000)
@@ -287,8 +288,8 @@ uint32_t run(uint32_t last) noexcept {
         if (!ready()) return 0;
         const uint32_t id = g->io.read(0);
         g->env.log("simulated GPU, ID %#x\n", id);
-        const bool good = id >> 16 == 0x9080 && g->checks.reset() && g->checks.jobs(16) && g->checks.fault() &&
-                          g->checks.jobs(16) && g->checks.reset() && g->checks.jobs(2) &&
+        const bool good = id >> 16 == 0x9080 && g->checks.reset() && g->checks.jobs(16) &&
+                          g->checks.fault() && g->checks.jobs(16) && g->checks.reset() && g->checks.jobs(2) &&
                           (last != 6 || g->checks.reset_after_fault());
         return good ? 6 : 0;
     }
@@ -355,8 +356,8 @@ bool publish() noexcept {
     });
     uint32_t failures = 0;
     if (!kpi_PE_parse_boot_argn("malum_gpu_failures", &failures, sizeof(failures))) failures = 0;
-    return start_accelerator({&g->gpu, &g->env.kernel, g->env.interrupts, g->io.simulated, g_display ? failures : 1u, !g_display,
-                              poll_gpu},
+    return start_accelerator({&g->gpu, &g->env.kernel, g->env.interrupts, g->io.simulated,
+                              g_display ? failures : 1u, !g_display, poll_gpu},
                              g->events.to);
 }
 
@@ -399,7 +400,8 @@ bool start(bool display) noexcept {
     }
     uint64_t page = 0;
     if (OSObject *property = kpi_IORegistryEntry_copyProperty(entry, "malum-simulated")) {
-        if (kpi_OSMetaClassBase_metaCast(property, "OSData") && kpi_OSData_getLength(property) == sizeof(page))
+        if (kpi_OSMetaClassBase_metaCast(property, "OSData") &&
+            kpi_OSData_getLength(property) == sizeof(page))
             mem_copy(&page, kpi_OSData_getBytesNoCopy(property), sizeof(page));
         kpi_OSObject_release(property);
     }
@@ -431,7 +433,9 @@ uint32_t clock_khz() noexcept {
 bool halting() noexcept {
     return __atomic_load_n(&g_halting, __ATOMIC_SEQ_CST);
 }
-Drains drains() noexcept { return g->drains; }
+Drains drains() noexcept {
+    return g->drains;
+}
 uint32_t clock_step() noexcept {
     return __atomic_load_n(&g->step, __ATOMIC_ACQUIRE);
 }
@@ -469,17 +473,20 @@ Fault set_clock_step(uint32_t step) noexcept {
         const uint32_t from = clock_step();
         const auto change = [&](bool again) -> Fault {
             const uint64_t held = now_usec();
-            const bool when_idle = g->gpu.order() & g77::ClockWhenIdle && from != step, idle = when_idle && drain();
+            const bool when_idle = g->gpu.order() & g77::ClockWhenIdle && from != step,
+                       idle = when_idle && drain();
             Fault result = Fault::None;
             /* Later, then. Down it goes in any case, as it may be hot, and after a failure, as it is not known what has changed. */
-            if (when_idle && !idle && step > from && !again) step = from;
-            else if (!g->io.simulated) result = power.to_step(from, step, [step, from](auto part) {
-                return g->env.locked([&] {
-                    const Fault done = part();
-                    if (step != from) g->gpu.clock_is(done == Fault::None ? kSteps[step].khz : 0u);
-                    return done;
+            if (when_idle && !idle && step > from && !again)
+                step = from;
+            else if (!g->io.simulated)
+                result = power.to_step(from, step, [step, from](auto part) {
+                    return g->env.locked([&] {
+                        const Fault done = part();
+                        if (step != from) g->gpu.clock_is(done == Fault::None ? kSteps[step].khz : 0u);
+                        return done;
+                    });
                 });
-            });
             if (when_idle) {
                 go_on();
                 Drains &d = g->drains;
@@ -489,7 +496,9 @@ Fault set_clock_step(uint32_t step) noexcept {
             return result;
         };
         f = change(false);
-        if (f == Fault::PmicTimeout) { /* somebody else had the bus for long: once more. It checks first that nothing has changed yet */
+        if (f ==
+            Fault::
+                PmicTimeout) { /* somebody else had the bus for long: once more. It checks first that nothing has changed yet */
             klog("[MT6893-GPU] clock: %s, once more in a second\n", name(f));
             for (uint32_t ms = 0u; ms < 1000u && !halting(); ms += 10u)
                 kpi_IOSleep(10u);
@@ -501,13 +510,16 @@ Fault set_clock_step(uint32_t step) noexcept {
                 kpi_IOSleep(1u);
                 back = power.fall_back(locked);
             }
-            klog("[MT6893-GPU] clock: %u to %u kHz FAILED: %s; 350 MHz from now on%s%s\n", kSteps[clock_step()].khz, kSteps[step].khz, name(f),
+            klog("[MT6893-GPU] clock: %u to %u kHz FAILED: %s; 350 MHz from now on%s%s\n",
+                 kSteps[clock_step()].khz, kSteps[step].khz, name(f),
                  back == Fault::None ? "" : ", NOT REACHED: ", back == Fault::None ? "" : name(back));
-            if (back != Fault::None) give_up_gpu();
-            else (void)locked([] {
-                g->gpu.clock_is(kSteps[0].khz);
-                return 0;
-            });
+            if (back != Fault::None)
+                give_up_gpu();
+            else
+                (void)locked([] {
+                    g->gpu.clock_is(kSteps[0].khz);
+                    return 0;
+                });
         }
         __atomic_store_n(&g->step, f == Fault::None ? step : 0u, __ATOMIC_RELEASE);
     }
@@ -520,7 +532,8 @@ Fault check_clock() noexcept {
 ClockReading read_clock() noexcept {
     if (g->io.simulated) return {};
     const State s = Power<SocBus>(g->soc).read_state();
-    return {s.on_pll() ? pll_khz(s.pll_rate) : 26000u, s.pmic == Fault::None ? gpu_supply_uv(s.gpu_actual) : 0u,
+    return {s.on_pll() ? pll_khz(s.pll_rate) : 26000u,
+            s.pmic == Fault::None ? gpu_supply_uv(s.gpu_actual) : 0u,
             s.pmic == Fault::None ? sram_supply_uv(s.sram_code) : 0u};
 }
 Cycles read_cycles(bool start) noexcept {
@@ -529,7 +542,8 @@ Cycles read_cycles(bool start) noexcept {
     return g->env.locked([=] {
         if (start) g->io.write(kCommand, kStartCounting);
         uint32_t high = g->io.read(kCycles + 4u), low = g->io.read(kCycles);
-        if (const uint32_t again = g->io.read(kCycles + 4u); again != high) { /* the lower half has just wrapped */
+        if (const uint32_t again = g->io.read(kCycles + 4u);
+            again != high) { /* the lower half has just wrapped */
             high = again;
             low = g->io.read(kCycles);
         }
@@ -539,7 +553,8 @@ Cycles read_cycles(bool start) noexcept {
 
 bool clean_gpu_caches() noexcept {
     if (g->io.simulated) return true;
-    constexpr uint32_t kRaw = 0x20u, kClear = 0x24u, kCommand = 0x30u, kCleanInvalidate = 8u, kDone = 1u << 17;
+    constexpr uint32_t kRaw = 0x20u, kClear = 0x24u, kCommand = 0x30u, kCleanInvalidate = 8u,
+                       kDone = 1u << 17;
     return g->env.locked([=] {
         g->io.write(kClear, kDone);
         g->io.write(kCommand, kCleanInvalidate);
@@ -563,8 +578,8 @@ void clock_to_start() noexcept {
     }
     __atomic_store_n(&g->step, 0u, __ATOMIC_RELEASE);
     const ClockReading c = read_clock();
-    klog("[MT6893-GPU] clock at the end: from %u kHz to PLL %u kHz, GPU supply %u uV, SRAM %u uV: %s\n", kSteps[step].khz, c.pll_khz, c.gpu_uv,
-         c.sram_uv, f == Fault::None ? "ok" : name(f));
+    klog("[MT6893-GPU] clock at the end: from %u kHz to PLL %u kHz, GPU supply %u uV, SRAM %u uV: %s\n",
+         kSteps[step].khz, c.pll_khz, c.gpu_uv, c.sram_uv, f == Fault::None ? "ok" : name(f));
 }
 
 /* For the halt: the GPU writes to memory by itself. */

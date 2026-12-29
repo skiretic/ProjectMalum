@@ -26,8 +26,8 @@ struct Reading {
     int32_t cpu_mc[8]; /* the big cores, then the little ones; kNoReading */
     int32_t gpu_mc[2]; /* the Mali's two; kNoReading */
     uint32_t duty;
-    uint32_t at_ms, now_ms; /* when, and what the same clock says now */
-    bool fast = false;      /* read with the clocks up: every 100 ms, and the fan is at full speed */
+    uint32_t at_ms, now_ms;      /* when, and what the same clock says now */
+    bool fast = false;           /* read with the clocks up: every 100 ms, and the fan is at full speed */
     int32_t min_mc = kNoReading; /* the coolest of cpu_mc, if all are there */
     bool battery_ok = false;     /* mv and ma are both known; otherwise either may be 0 */
     int32_t charge_uah = 0;      /* into the battery since the start, negative: out of it */

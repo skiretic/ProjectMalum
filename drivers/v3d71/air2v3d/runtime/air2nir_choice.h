@@ -42,7 +42,8 @@ static bool choice_cast(LLVMValueRef v) {
     if (!v || !LLVMIsAInstruction(v)) return false;
     const LLVMOpcode op = LLVMGetInstructionOpcode(v);
     if (op == LLVMLoad) return choice_held(v) != NULL;
-    return op == LLVMIntToPtr || op == LLVMPtrToInt || op == LLVMBitCast || op == LLVMAddrSpaceCast || op == LLVMFreeze;
+    return op == LLVMIntToPtr || op == LLVMPtrToInt || op == LLVMBitCast || op == LLVMAddrSpaceCast ||
+           op == LLVMFreeze;
 }
 
 /* Metal's compiler sends a texture through a variable and a 64-bit integer when it chose among variables. */
@@ -55,13 +56,15 @@ static LLVMValueRef choice_plain(LLVMValueRef v) {
 static bool choice_is(LLVMValueRef v) {
     if (!v || !LLVMIsAInstruction(v)) return false;
     const LLVMTypeKind t = LLVMGetTypeKind(LLVMTypeOf(v));
-    if (t != LLVMPointerTypeKind && (t != LLVMIntegerTypeKind || LLVMGetIntTypeWidth(LLVMTypeOf(v)) != 64)) return false;
+    if (t != LLVMPointerTypeKind && (t != LLVMIntegerTypeKind || LLVMGetIntTypeWidth(LLVMTypeOf(v)) != 64))
+        return false;
     const LLVMOpcode op = LLVMGetInstructionOpcode(v);
     return op == LLVMPHI || (op == LLVMSelect && !LLVMIsAConstantInt(LLVMGetOperand(v, 0)));
 }
 
 static bool choice_null(LLVMValueRef v) {
-    return LLVMIsAConstantPointerNull(v) || (LLVMIsAConstantInt(v) && !LLVMConstIntGetZExtValue(v)) || LLVMIsAUndefValue(v) || LLVMIsAPoisonValue(v);
+    return LLVMIsAConstantPointerNull(v) || (LLVMIsAConstantInt(v) && !LLVMConstIntGetZExtValue(v)) ||
+           LLVMIsAUndefValue(v) || LLVMIsAPoisonValue(v);
 }
 
 /* Which textures 'v' can be. False if one of them may not be there where the read is, or if there are too many. */
@@ -124,9 +127,10 @@ static LLVMValueRef choice_number(struct choice *c, LLVMValueRef v) {
 }
 
 static bool choice_reads(const char *name) {
-    static const char *const kReads[] = {"air.sample_", "air.gather_", "air.read_", "air.get_width_", "air.get_height_",
-                                         "air.get_depth_", "air.get_array_size_", "air.get_num_", "air.is_null_texture_",
-                                         "air.is_null_depth_", "air.calculate_"};
+    static const char *const kReads[] = {"air.sample_",         "air.gather_",     "air.read_",
+                                         "air.get_width_",      "air.get_height_", "air.get_depth_",
+                                         "air.get_array_size_", "air.get_num_",    "air.is_null_texture_",
+                                         "air.is_null_depth_",  "air.calculate_"};
     for (unsigned i = 0; i < sizeof(kReads) / sizeof(kReads[0]); ++i)
         if (!strncmp(name, kReads[i], strlen(kReads[i]))) return true;
     return false;
@@ -145,12 +149,14 @@ static bool choice_split(struct choice *c, LLVMValueRef call, unsigned op) {
         is[i] = LLVMBuildICmp(c->b, LLVMIntEQ, number, LLVMConstInt(c->i32, i, 0), "");
     }
     LLVMTypeRef t = LLVMTypeOf(call);
-    const bool parts = LLVMGetTypeKind(t) == LLVMStructTypeKind; /* the value, and whether its pages are there */
+    const bool parts =
+        LLVMGetTypeKind(t) == LLVMStructTypeKind; /* the value, and whether its pages are there */
     LLVMValueRef all = parts ? LLVMGetUndef(t) : NULL;
     for (unsigned m = 0, n = parts ? LLVMCountStructElementTypes(t) : 1; m < n; ++m) {
         LLVMValueRef r = LLVMConstNull(parts ? LLVMStructGetTypeAtIndex(t, m) : t);
         for (unsigned i = 0; i < c->leaves; ++i)
-            r = LLVMBuildSelect(c->b, is[i], parts ? LLVMBuildExtractValue(c->b, one[i], m, "") : one[i], r, "");
+            r = LLVMBuildSelect(c->b, is[i], parts ? LLVMBuildExtractValue(c->b, one[i], m, "") : one[i], r,
+                                "");
         all = parts ? LLVMBuildInsertValue(c->b, all, r, m, "") : r;
     }
     LLVMReplaceAllUsesWith(call, all);
@@ -165,7 +171,9 @@ static bool choice_unused(LLVMValueRef v, LLVMValueRef *seen, unsigned *n) {
     if (*n == CHOICE_NODES) return false;
     seen[(*n)++] = v;
     for (LLVMUseRef u = LLVMGetFirstUse(v); u; u = LLVMGetNextUse(u))
-        if (!(choice_is(LLVMGetUser(u)) || choice_cast(LLVMGetUser(u))) || !choice_unused(LLVMGetUser(u), seen, n)) return false;
+        if (!(choice_is(LLVMGetUser(u)) || choice_cast(LLVMGetUser(u))) ||
+            !choice_unused(LLVMGetUser(u), seen, n))
+            return false;
     return true;
 }
 
@@ -179,17 +187,21 @@ static void choose_textures(LLVMContextRef lctx, LLVMValueRef fn) {
     for (LLVMBasicBlockRef bb = LLVMGetFirstBasicBlock(fn); bb; bb = LLVMGetNextBasicBlock(bb)) {
         for (LLVMValueRef i = LLVMGetFirstInstruction(bb), next; i; i = next) {
             next = LLVMGetNextInstruction(i);
-            LLVMValueRef callee = LLVMIsACallInst(i) ? LLVMGetCalledValue(i) : NULL, before = LLVMGetPreviousInstruction(i);
+            LLVMValueRef callee = LLVMIsACallInst(i) ? LLVMGetCalledValue(i) : NULL,
+                         before = LLVMGetPreviousInstruction(i);
             size_t len;
-            if (!callee || !LLVMIsAFunction(callee) || !choice_reads(LLVMGetValueName2(callee, &len))) continue;
+            if (!callee || !LLVMIsAFunction(callee) || !choice_reads(LLVMGetValueName2(callee, &len)))
+                continue;
             for (unsigned o = 0, n = LLVMGetNumArgOperands(i); o < n; ++o) {
                 LLVMValueRef x = LLVMGetOperand(i, o);
-                if (LLVMGetTypeKind(LLVMTypeOf(x)) != LLVMPointerTypeKind || (x == choice_plain(x) && !choice_is(x)))
+                if (LLVMGetTypeKind(LLVMTypeOf(x)) != LLVMPointerTypeKind ||
+                    (x == choice_plain(x) && !choice_is(x)))
                     continue;
                 if (!budget || !choice_split(c, i, o)) break;
                 budget -= budget < c->leaves ? budget : c->leaves;
                 any = true;
-                next = before ? LLVMGetNextInstruction(before) : LLVMGetFirstInstruction(bb); /* they may choose a sampler too */
+                next = before ? LLVMGetNextInstruction(before)
+                              : LLVMGetFirstInstruction(bb); /* they may choose a sampler too */
                 break;
             }
         }
@@ -215,7 +227,8 @@ static void choose_textures(LLVMContextRef lctx, LLVMValueRef fn) {
             next = LLVMGetNextInstruction(i);
             LLVMUseRef u = LLVMIsAStoreInst(i) && LLVMIsAAllocaInst(LLVMGetOperand(i, 1)) &&
                                    LLVMGetTypeKind(LLVMTypeOf(LLVMGetOperand(i, 0))) == LLVMPointerTypeKind
-                               ? LLVMGetFirstUse(LLVMGetOperand(i, 1)) : NULL;
+                               ? LLVMGetFirstUse(LLVMGetOperand(i, 1))
+                               : NULL;
             if (u && !LLVMGetNextUse(u)) LLVMInstructionEraseFromParent(i);
         }
     }

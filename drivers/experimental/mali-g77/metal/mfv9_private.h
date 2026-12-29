@@ -47,9 +47,11 @@ struct mfv9_format {
     bool ok, raw; /* raw: the shader reads and writes integers, no blending */
     bool srgb;
     bool no_target; /* textures only */
-    bool bits; /* the tile buffer holds the bits of memory: the hardware cannot blend them, nor average samples */
+    bool
+        bits; /* the tile buffer holds the bits of memory: the hardware cannot blend them, nor average samples */
     bool astc8; /* textures only: 16 bytes for 8x8 pixels */
-    bool no_average; /* floats: the hardware blends them, but averages their bits, not their values (Mesa, MIT, for half floats: not before v11) */
+    bool
+        no_average; /* floats: the hardware blends them, but averages their bits, not their values (Mesa, MIT, for half floats: not before v11) */
     uint32_t internal, writeback, swizzle, tile_bytes;
     uint32_t tile_format; /* conversion for blending and LD_TILE */
     uint32_t texture;     /* pixel format of a texture on the same memory */
@@ -61,7 +63,8 @@ struct mfv9_format mfv9_format(enum mf_format f);
 uint32_t mfv9_attribute_format(uint8_t type, unsigned components);
 uint32_t mfv9_float_format(unsigned components); /* of a vertex attribute */
 
-bool mfv9_heap_full(const struct mf_job *job, const struct mf_draw *d); /* the draw belongs into another job */
+bool mfv9_heap_full(const struct mf_job *job,
+                    const struct mf_draw *d); /* the draw belongs into another job */
 /* up to MF_MAX_RTS targets */
 static inline uint32_t mfv9_targets(const struct mf_job *job) {
     return job->general ? job->nrt : job->has_color1 ? 2 : 1;
@@ -71,9 +74,11 @@ static inline const struct mf_surface *mfv9_target(const struct mf_job *job, uin
 }
 
 /* the program that loads a tile's old contents, for this mix of targets (raw: mask, those kept as bits) */
-const struct mf_shader *mfv9_preload_shader(struct mf_device *dev, uint32_t targets, uint32_t raw, bool samples4);
+const struct mf_shader *mfv9_preload_shader(struct mf_device *dev, uint32_t targets, uint32_t raw,
+                                            bool samples4);
 const struct mf_shader *mfv9_average_shader(struct mf_device *dev, uint32_t targets); /* a bit for each */
-const struct mf_shader *mfv9_preload_depth_shader(struct mf_device *dev, bool depth, bool stencil, bool samples4, bool depth16);
+const struct mf_shader *mfv9_preload_depth_shader(struct mf_device *dev, bool depth, bool stencil,
+                                                  bool samples4, bool depth16);
 /* 'eq': per target rgb func | src << 4 | dst << 12, alpha the same << 32, mask << 60; blending the hardware
  * lacks. NULL: out of memory */
 struct mfv9_blend {
@@ -104,6 +109,8 @@ static inline bool mfv9_edge(const char *word) {
     return text && malum_switch_word(text, word);
 }
 #else
-static inline bool mfv9_edge(const char *word) { return (void)word, false; }
+static inline bool mfv9_edge(const char *word) {
+    return (void)word, false;
+}
 #endif
 #endif

@@ -26,10 +26,8 @@ static bool iokit_probe(struct mf_iokit *k, FILE *log);
 
 bool mf_iokit_open(struct mf_iokit *k, FILE *log) {
     memset(k, 0, sizeof(*k));
-    io_service_t svc =
-        IOServiceGetMatchingService(kIOMainPortDefault, IOServiceMatching(ACCELERATOR));
-    if (!svc)
-        svc = IOServiceGetMatchingService(kIOMainPortDefault, IOServiceNameMatching(ACCELERATOR));
+    io_service_t svc = IOServiceGetMatchingService(kIOMainPortDefault, IOServiceMatching(ACCELERATOR));
+    if (!svc) svc = IOServiceGetMatchingService(kIOMainPortDefault, IOServiceNameMatching(ACCELERATOR));
     if (!svc) {
         if (log) fprintf(log, "iokit: " ACCELERATOR " service unavailable\n");
         return false;
@@ -61,7 +59,8 @@ static bool iokit_probe(struct mf_iokit *k, FILE *log) {
     }
     k->queued_compute = true;
 #ifdef MALUM_G77_METAL
-    k->wait_timeout_us = 10000000; /* the kernel ends a job that hangs after 2.25 s; there may be others before it */
+    k->wait_timeout_us =
+        10000000; /* the kernel ends a job that hangs after 2.25 s; there may be others before it */
 #else
     k->wait_timeout_us = 2000000;
 #endif
@@ -184,11 +183,12 @@ static bool check_compare(const struct check *c, const char *when) {
     }
     /* read by the kernel: the memory can be gone, which must not end the program */
     vm_size_t got = 0;
-    if (vm_read_overwrite(mach_task_self(), (vm_address_t)c->at, c->bytes, (vm_address_t)now, &got) != KERN_SUCCESS ||
+    if (vm_read_overwrite(mach_task_self(), (vm_address_t)c->at, c->bytes, (vm_address_t)now, &got) !=
+            KERN_SUCCESS ||
         got != c->bytes) {
         char m[160];
-        snprintf(m, sizeof(m), "JOBCHECK CHANGED %s: %s, job %llu, range %zu+%zu is no longer mapped", when, c->kind,
-                 (unsigned long long)c->seq, c->offset, c->bytes);
+        snprintf(m, sizeof(m), "JOBCHECK CHANGED %s: %s, job %llu, range %zu+%zu is no longer mapped", when,
+                 c->kind, (unsigned long long)c->seq, c->offset, c->bytes);
         if (g_check_bad++ < 200 && g_check_say) g_check_say(m);
         return false;
     }
@@ -201,9 +201,10 @@ static bool check_compare(const struct check *c, const char *when) {
         }
     if (!n || g_check_bad++ >= 200) return false;
     char m[256];
-    snprintf(m, sizeof(m), "JOBCHECK CHANGED %s: %s, job %llu batch %llu, range %zu+%zu, %zu bytes in %zu..%zu", when, c->kind,
-             (unsigned long long)c->seq, (unsigned long long)c->batch, c->offset, c->bytes, n, c->offset + first,
-             c->offset + last);
+    snprintf(m, sizeof(m),
+             "JOBCHECK CHANGED %s: %s, job %llu batch %llu, range %zu+%zu, %zu bytes in %zu..%zu", when,
+             c->kind, (unsigned long long)c->seq, (unsigned long long)c->batch, c->offset, c->bytes, n,
+             c->offset + first, c->offset + last);
     if (g_check_say) g_check_say(m);
     return false;
 }
@@ -233,9 +234,12 @@ void mf_check_set(bool on, void (*say)(const char *)) {
     if (on && now - g_check_told_ns > 5000000000ull) {
         g_check_told_ns = now;
         char m[200];
-        snprintf(m, sizeof(m), "JOBCHECK so far: %llu jobs, %llu MiB compared, %llu changes; %llu ranges read from RAM, %llu different",
-                 (unsigned long long)g_check_jobs, (unsigned long long)(g_check_bytes >> 20), (unsigned long long)g_check_bad,
-                 (unsigned long long)g_check_ram, (unsigned long long)g_check_ram_bad);
+        snprintf(m, sizeof(m),
+                 "JOBCHECK so far: %llu jobs, %llu MiB compared, %llu changes; %llu ranges read from RAM, "
+                 "%llu different",
+                 (unsigned long long)g_check_jobs, (unsigned long long)(g_check_bytes >> 20),
+                 (unsigned long long)g_check_bad, (unsigned long long)g_check_ram,
+                 (unsigned long long)g_check_ram_bad);
         if (say) say(m);
     }
     pthread_mutex_unlock(&g_check_lock);
@@ -244,8 +248,12 @@ void mf_check_range(uint64_t id, const char *kind, const void *map, uint64_t lo,
     if (!mf_check_on || !map || lo >= hi) return;
     struct check *c = malloc(sizeof(*c) + (size_t)(hi - lo));
     if (!c) return;
-    *c = (struct check){.at = (const uint8_t *)map + lo, .bytes = (size_t)(hi - lo), .offset = (size_t)lo, .kind = kind,
-                        .batch = id, .thread = pthread_self()};
+    *c = (struct check){.at = (const uint8_t *)map + lo,
+                        .bytes = (size_t)(hi - lo),
+                        .offset = (size_t)lo,
+                        .kind = kind,
+                        .batch = id,
+                        .thread = pthread_self()};
     memcpy(c->copy, c->at, c->bytes);
     pthread_mutex_lock(&g_check_lock);
     c->next = g_checks;
@@ -294,7 +302,7 @@ static void check_done(uint64_t done) {
 #include "gpu_health.h"
 static pthread_mutex_t g_health_lock = PTHREAD_MUTEX_INITIALIZER;
 static struct gpu_health g_health; /* of the process: all its parts use one GPU */
-bool mf_iokit_force_off; /* for tests */
+bool mf_iokit_force_off;           /* for tests */
 bool mf_iokit_gpu_off(void) {
     if (mf_iokit_force_off) return true;
     pthread_mutex_lock(&g_health_lock);
@@ -317,9 +325,15 @@ static void note_refused(kern_return_t kr) {
     pthread_mutex_unlock(&g_health_lock);
 }
 #else
-static void note_refused(kern_return_t kr) { (void)kr; }
-bool mf_iokit_gpu_off(void) { return false; }
-static void note_job(uint64_t seqno, bool worked) { (void)seqno, (void)worked; }
+static void note_refused(kern_return_t kr) {
+    (void)kr;
+}
+bool mf_iokit_gpu_off(void) {
+    return false;
+}
+static void note_job(uint64_t seqno, bool worked) {
+    (void)seqno, (void)worked;
+}
 #endif
 
 static bool v2_wait(struct mf_iokit *k, uint64_t seqno) {
@@ -395,20 +409,24 @@ bool mf_iokit_takes_clean(struct mf_iokit *k) {
     int known = k ? __atomic_load_n(&g_takes_clean, __ATOMIC_RELAXED) : 2;
     if (!known) {
         const uint64_t in[4] = {0};
-        known = IOConnectCallScalarMethod(k->conn, MALUM_SYNC_BUFFER, in, 4, NULL, NULL) == kIOReturnNotFound ? 1 : 2;
+        known = IOConnectCallScalarMethod(k->conn, MALUM_SYNC_BUFFER, in, 4, NULL, NULL) == kIOReturnNotFound
+                    ? 1
+                    : 2;
         __atomic_store_n(&g_takes_clean, known, __ATOMIC_RELAXED);
     }
     return known == 1;
 }
 #if MALUM_GRAPHICS_DIAGNOSTICS
 #include <dlfcn.h>
-static void (*g_clean_told)(const void *, size_t); /* the simulator (tests/g77/iokit_host.cpp) wants to know, too */
+static void (*g_clean_told)(const void *,
+                            size_t); /* the simulator (tests/g77/iokit_host.cpp) wants to know, too */
 __attribute__((constructor)) static void find_simulator(void) {
     g_clean_told = (void (*)(const void *, size_t))dlsym(RTLD_DEFAULT, "host_clean_lines");
 }
 #endif
 /* No kernel call: a program may clean what it has mapped. The lines stay valid, for the next job in this memory. */
-__attribute__((weak)) void mf_iokit_clean_lines(const void *at, size_t bytes) { /* weak: tests on the host have theirs */
+__attribute__((weak)) void mf_iokit_clean_lines(const void *at,
+                                                size_t bytes) { /* weak: tests on the host have theirs */
 #if MALUM_GRAPHICS_DIAGNOSTICS
     if (g_clean_told) g_clean_told(at, bytes);
 #endif
@@ -613,7 +631,9 @@ static void wait_alone(struct mf_iokit *k, uint64_t seq) {
     if (IOConnectCallScalarMethod(k->conn, MALUM_CREATE_BUFFER, &in, 1, o, &n) == KERN_SUCCESS && n && o[0])
         IOConnectCallScalarMethod(k->conn, malum_request(k->conn, MALUM_RELEASE_BUFFER), o, 1, NULL, NULL);
 }
-uint64_t mf_iokit_last_sent(void) { return __atomic_load_n(&g_seq_sent, __ATOMIC_ACQUIRE); }
+uint64_t mf_iokit_last_sent(void) {
+    return __atomic_load_n(&g_seq_sent, __ATOMIC_ACQUIRE);
+}
 bool mf_iokit_buffers_wait;
 void mf_iokit_before_buffers(uint32_t conn) {
     if (!mf_iokit_buffers_wait) return;
@@ -634,8 +654,8 @@ static kern_return_t submit_queued(struct mf_iokit *k, uint32_t method, const vo
         note_refused(kr);
         if (kr == KERN_SUCCESS) {
             uint64_t had = __atomic_load_n(&g_seq_sent, __ATOMIC_RELAXED);
-            while (had < *seqno && !__atomic_compare_exchange_n(&g_seq_sent, &had, *seqno, false, __ATOMIC_RELEASE,
-                                                                __ATOMIC_RELAXED)) {
+            while (had < *seqno && !__atomic_compare_exchange_n(&g_seq_sent, &had, *seqno, false,
+                                                                __ATOMIC_RELEASE, __ATOMIC_RELAXED)) {
             }
         }
         if (kr != kIOReturnBusy) return kr;
@@ -665,7 +685,9 @@ static uint64_t spare_buffer(uint32_t conn, uint64_t *va) {
     if (of != conn) {
         uint64_t in = SPARE_BYTES, o[3] = {0};
         uint32_t n = 3;
-        handle = IOConnectCallScalarMethod(conn, MALUM_CREATE_BUFFER, &in, 1, o, &n) == KERN_SUCCESS && n >= 2 ? o[0] : 0;
+        handle = IOConnectCallScalarMethod(conn, MALUM_CREATE_BUFFER, &in, 1, o, &n) == KERN_SUCCESS && n >= 2
+                     ? o[0]
+                     : 0;
         at = o[1];
         of = conn;
     }
@@ -674,7 +696,8 @@ static uint64_t spare_buffer(uint32_t conn, uint64_t *va) {
     pthread_mutex_unlock(&lock);
     return h;
 }
-static void sync_marked(struct mf_iokit *k, const uint32_t *handles, const uint32_t *bytes, uint32_t n, uint64_t marked) {
+static void sync_marked(struct mf_iokit *k, const uint32_t *handles, const uint32_t *bytes, uint32_t n,
+                        uint64_t marked) {
     const int how = __atomic_load_n(&mf_iokit_marked, __ATOMIC_RELAXED);
     if (!how) return;
     uint64_t at = 0;
@@ -690,7 +713,8 @@ static void sync_marked(struct mf_iokit *k, const uint32_t *handles, const uint3
             for (uint32_t left = bytes[i]; left && ok;) { /* in parts: the spare one can be smaller */
                 const uint32_t part = left < SPARE_BYTES ? left : SPARE_BYTES;
                 const uint64_t in[3] = {spare, at, part};
-                ok = spare && IOConnectCallScalarMethod(k->conn, MALUM_SYNC_BUFFER, in, 3, NULL, NULL) == KERN_SUCCESS;
+                ok = spare &&
+                     IOConnectCallScalarMethod(k->conn, MALUM_SYNC_BUFFER, in, 3, NULL, NULL) == KERN_SUCCESS;
                 left -= part;
             }
         }
@@ -708,11 +732,16 @@ void mf_marked_tell(void (*say)(const char *), uint64_t others) {
     seen = others;
     char m[300];
     /* bisect_dock.sh keeps the last line with JOBCHECK and "so far" */
-    snprintf(m, sizeof(m), "JOBCHECK so far: %s, %llu jobs, %llu marked buffers, %llu MiB, %llu of unknown size, %llu failed; "
-             "%llu times clean although another texture of the surface was written",
-             how == 1 ? "syncall" : how == 2 ? "syncother" : "marked buffers left alone", (unsigned long long)g_marked.jobs,
-             (unsigned long long)g_marked.buffers, (unsigned long long)(g_marked.bytes >> 20), (unsigned long long)g_marked.unknown,
-             (unsigned long long)g_marked.failed, (unsigned long long)others);
+    snprintf(
+        m, sizeof(m),
+        "JOBCHECK so far: %s, %llu jobs, %llu marked buffers, %llu MiB, %llu of unknown size, %llu failed; "
+        "%llu times clean although another texture of the surface was written",
+        how == 1   ? "syncall"
+        : how == 2 ? "syncother"
+                   : "marked buffers left alone",
+        (unsigned long long)g_marked.jobs, (unsigned long long)g_marked.buffers,
+        (unsigned long long)(g_marked.bytes >> 20), (unsigned long long)g_marked.unknown,
+        (unsigned long long)g_marked.failed, (unsigned long long)others);
     if (say) say(m);
 }
 
@@ -720,8 +749,10 @@ bool mf_iokit_job_ahead = true;
 bool mf_poison_heaps;
 void mf_poison(void *at, size_t bytes) {
     uint32_t *w = at;
-    for (size_t i = 0; i < bytes / 4; i++) w[i] = 0x7fc00000;
-    for (uintptr_t p = (uintptr_t)at & ~(uintptr_t)63; p < (uintptr_t)at + bytes; p += 64) __asm__ volatile("dc civac, %0" ::"r"(p));
+    for (size_t i = 0; i < bytes / 4; i++)
+        w[i] = 0x7fc00000;
+    for (uintptr_t p = (uintptr_t)at & ~(uintptr_t)63; p < (uintptr_t)at + bytes; p += 64)
+        __asm__ volatile("dc civac, %0" ::"r"(p));
     __asm__ volatile("dsb sy" ::: "memory");
 }
 uint64_t mf_iokit_submit_cl_async(struct mf_iokit *k, const struct mf_submit_cl *s,
@@ -743,7 +774,8 @@ uint64_t mf_iokit_submit_cl_async(struct mf_iokit *k, const struct mf_submit_cl 
         r2.flags = MALUM_JOB_CACHE_SYNC | MALUM_JOB_MARKS_READS | MALUM_JOB_MARKS_CLEAN;
         for (uint32_t i = 0; i < s->bo_handle_count; i++) {
             const uint64_t bit = 1ull << i;
-            if (s->bo_filled[i] && !(s->bo_nosync_mask & bit)) mf_iokit_clean_lines(s->bo_filled[i], s->bo_used[i]);
+            if (s->bo_filled[i] && !(s->bo_nosync_mask & bit))
+                mf_iokit_clean_lines(s->bo_filled[i], s->bo_used[i]);
             /* both can be true: the kernel counts who writes into a picture that is on the panel */
             r2.bo_handles[i] = s->bo_handles[i] |
                                (s->bo_filled[i] || s->bo_nosync_mask & bit ? MALUM_JOB_CLEAN : 0) |
@@ -760,7 +792,8 @@ uint64_t mf_iokit_submit_cl_async(struct mf_iokit *k, const struct mf_submit_cl 
         r2.flags = MALUM_JOB_CACHE_SYNC;
     }
     r2.bo_count = s->bo_handle_count;
-    if (!(r2.flags & MALUM_JOB_MARKS_CLEAN)) memcpy(r2.bo_handles, s->bo_handles, s->bo_handle_count * sizeof(uint32_t));
+    if (!(r2.flags & MALUM_JOB_MARKS_CLEAN))
+        memcpy(r2.bo_handles, s->bo_handles, s->bo_handle_count * sizeof(uint32_t));
     if (r2.flags && !(r2.flags & MALUM_JOB_MARKS_CLEAN) && s->bo_reads_mask && clean_kernel(k->conn)) {
         r2.flags |= MALUM_JOB_MARKS_READS;
         for (uint32_t i = 0; i < r2.bo_count; i++)

@@ -73,7 +73,7 @@ inline constexpr Limits limits_from(int32_t soc_c, int32_t low_mv) noexcept { /*
     return l;
 }
 
-inline constexpr int32_t kSocFastMc = 90000;      /* look more often from here on */
+inline constexpr int32_t kSocFastMc = 90000; /* look more often from here on */
 /* While the clocks are up: eight busy cores pass 82 C within a second. */
 inline constexpr uint32_t kFastMs = 100u;
 /* No time left for an orderly stop: the file systems matter less than the chip. Above any limit from limits_from(), below
@@ -126,7 +126,7 @@ struct Sample {
     int32_t ma = 0; /* positive: charging */
     bool second_charger_on = false;
     bool still_fast = false; /* the cores run faster than the fan can cool, whatever was asked for */
-    bool clocks_up = false; /* the whole fan before it gets warm: later it cannot keep up */
+    bool clocks_up = false;  /* the whole fan before it gets warm: later it cannot keep up */
 };
 
 struct Decision {

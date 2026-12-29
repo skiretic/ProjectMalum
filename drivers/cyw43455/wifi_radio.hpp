@@ -151,7 +151,9 @@ class RadioLink {
     // Takes a copy of the frame. EAPOL frames are allowed from Joining on, others only in Connected.
     virtual Tx send_data(ByteView packet) noexcept = 0;
     // The same for a frame at room + kTxHeadroom. A radio may write into all kTxRoom bytes around it, which saves it the copy.
-    virtual Tx send_in_place(uint8_t *room, size_t bytes) noexcept { return send_data({room + kTxHeadroom, bytes}); }
+    virtual Tx send_in_place(uint8_t *room, size_t bytes) noexcept {
+        return send_data({room + kTxHeadroom, bytes});
+    }
 
     // After roam_started: checks the new access point, removes the old keys, fills in what a scan would have found and
     // goes to Associated. `on_selected` gets the new access point's beacon.

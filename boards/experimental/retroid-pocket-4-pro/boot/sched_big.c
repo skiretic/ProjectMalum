@@ -17,7 +17,8 @@ int sched_should_leave(const void *processor, const void *thread) {
 
 /* For thread_select(), which then gives the core to another thread; the kernel sends the old one through choose_processor(). */
 int sched_leaves(const void *processor, const void *thread, const uint32_t *reason) {
-    if ((*reason & 0x10) != 0 || !sb_should_leave(processor, thread, sched_big_word)) return 0; /* AST_YIELD */
+    if ((*reason & 0x10) != 0 || !sb_should_leave(processor, thread, sched_big_word))
+        return 0; /* AST_YIELD */
     sched_big_moves = sched_big_moves + 1;
     return 1;
 }

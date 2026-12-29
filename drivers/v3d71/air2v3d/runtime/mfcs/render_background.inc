@@ -523,8 +523,8 @@ static uint32_t rp_not_sampled(const struct mfrp_pipeline *p, const struct mfrp_
     uint32_t mask = 0;
     for (unsigned t = 0; t < MFCS_MAX_TEXTURES; t++) {
         const struct mfcs_texture *x = &b->textures[t];
-        if ((p->fs.tex_mask & (1u << t)) &&
-            (x->levels > 1 || x->layers > 1 || x->kind != MFCS_TEX_2D || (x->va + x->offset) % 64 || x->pitch % 64))
+        if ((p->fs.tex_mask & (1u << t)) && (x->levels > 1 || x->layers > 1 || x->kind != MFCS_TEX_2D ||
+                                             (x->va + x->offset) % 64 || x->pitch % 64))
             mask |= 1u << t;
     }
     return mask;

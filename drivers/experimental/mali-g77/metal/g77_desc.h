@@ -124,7 +124,12 @@ static inline void g77_fragment_tiles(g77_u32 *job, g77_u64 map, unsigned stride
 }
 
 /* ---- framebuffer: 64-byte aligned, 32 words + 16 per target ---------------------------------------- */
-enum { G77_FRAMEBUFFER_WORDS = 32, G77_DEPTH_TARGET_WORDS = 16, G77_TARGET_WORDS = 16, G77_TILE_BYTES = 4096 };
+enum {
+    G77_FRAMEBUFFER_WORDS = 32,
+    G77_DEPTH_TARGET_WORDS = 16,
+    G77_TARGET_WORDS = 16,
+    G77_TILE_BYTES = 4096
+};
 enum {
     G77_INTERNAL_RGBA8 = 1,
     G77_INTERNAL_RGB10A2 = 2,
@@ -151,10 +156,11 @@ struct g77_target {
     unsigned internal, writeback, swizzle, srgb;
     unsigned tile_bytes_per_pixel; /* of the internal format */
     int clear;
-    int discard;            /* only in the tile buffer: not written */
-    int all_tiles;           /* tiles without a primitive are written too, as with a clear: they hold what was loaded */
-    unsigned surface_stride; /* 4 samples: each is a picture of its own, this far from the one before; 0: their average is written */
-    int first_sample;        /* or only the first: the last draw has put the average there */
+    int discard;   /* only in the tile buffer: not written */
+    int all_tiles; /* tiles without a primitive are written too, as with a clear: they hold what was loaded */
+    unsigned
+        surface_stride; /* 4 samples: each is a picture of its own, this far from the one before; 0: their average is written */
+    int first_sample;       /* or only the first: the last draw has put the average there */
     g77_u32 clear_color[4]; /* in the internal format */
 };
 /* Depth as 32-bit float and stencil as 8 bits, each in linear memory of its own, 64-byte aligned. 0: only in the tile buffer. */
@@ -173,11 +179,11 @@ struct g77_framebuffer {
     g77_u64 sample_table;    /* g77_sample_table() */
     g77_u64 tiler;           /* 0: nothing was binned */
     g77_u64 pre_frame_dcds;  /* 3 draws, 0: none. The first loads the old contents. */
-    int preload;       /* the first draw loads the colours, and */
+    int preload;             /* the first draw loads the colours, and */
     int average;       /* the third runs when a tile is done, with the same numbers: averages of samples */
     int preload_depth; /* the second depth and stencil. 1: where primitives touch the tile, 2: in every tile */
     const struct g77_depth_target *depth; /* or NULL */
-    const struct g77_target *targets; /* 1..8: a pass without colours has one that is not stored */
+    const struct g77_target *targets;     /* 1..8: a pass without colours has one that is not stored */
     unsigned target_count;
     int samples4; /* 4 samples per pixel, else one */
 };
@@ -186,8 +192,12 @@ static inline void g77_sample_table(g77_u32 *w, int samples4) {
     w[0] = w[32] = 128 | 128 << 16;
     if (samples4) w[0] = 96 | 32 << 16, w[1] = 224 | 96 << 16, w[2] = 32 | 160 << 16, w[3] = 160 | 224 << 16;
 }
-enum { G77_SAMPLES_1 = 0, G77_SAMPLES_ROTATED_4 = 2 };      /* patterns */
-enum { G77_WRITE_ONE = 0, G77_WRITE_AVERAGE = 1, G77_WRITE_EACH = 3 }; /* what a target's memory gets of the samples */
+enum { G77_SAMPLES_1 = 0, G77_SAMPLES_ROTATED_4 = 2 }; /* patterns */
+enum {
+    G77_WRITE_ONE = 0,
+    G77_WRITE_AVERAGE = 1,
+    G77_WRITE_EACH = 3
+}; /* what a target's memory gets of the samples */
 
 /* w: 32 + 16 per target words, and 16 if depth or stencil has memory; zeroed. Returns the bits to add to the address. */
 static inline g77_u32 g77_framebuffer(g77_u32 *w, const struct g77_framebuffer *f) {
@@ -215,7 +225,8 @@ static inline g77_u32 g77_framebuffer(g77_u32 *w, const struct g77_framebuffer *
     g77_bits(w, 11, 14, 1, 1); /* first vertex provokes, as for the tiler */
     g77_bits(w, 11, 19, 4, f->target_count - 1);
     g77_bits(w, 11, 24, 8, (tile * bytes + 1023) >> 10);
-    g77_bits(w, 12, 16, 2, f->depth ? 2 : 1); /* depth in the tile buffer: 32-bit float, or 24 bits that nobody uses */
+    g77_bits(w, 12, 16, 2,
+             f->depth ? 2 : 1); /* depth in the tile buffer: 32-bit float, or 24 bits that nobody uses */
     unsigned at = G77_FRAMEBUFFER_WORDS;
     if (f->depth) {
         const struct g77_depth_target *d = f->depth;
@@ -229,17 +240,19 @@ static inline g77_u32 g77_framebuffer(g77_u32 *w, const struct g77_framebuffer *
             g77_bits(w, 12, 21, 1, 1);
             if (d->depth) {
                 g77_bits(t, 0, 0, 4, d->depth16 ? 1 : 14); /* 16 bits, or 32-bit float */
-                g77_bits(t, 0, 4, 4, 2);  /* linear */
+                g77_bits(t, 0, 4, 4, 2);                   /* linear */
                 g77_addr(t, 8, d->depth);
                 g77_bits(t, 10, 0, 32, d->depth_stride);
-                if (f->samples4) g77_bits(t, 0, 8, 2, G77_WRITE_EACH), g77_bits(t, 11, 0, 32, d->depth_surface);
+                if (f->samples4)
+                    g77_bits(t, 0, 8, 2, G77_WRITE_EACH), g77_bits(t, 11, 0, 32, d->depth_surface);
             }
             if (d->stencil) {
                 g77_bits(t, 0, 16, 4, 1); /* 8 bits */
                 g77_bits(t, 0, 20, 4, 2);
                 g77_addr(t, 12, d->stencil);
                 g77_bits(t, 14, 0, 32, d->stencil_stride);
-                if (f->samples4) g77_bits(t, 0, 24, 2, G77_WRITE_EACH), g77_bits(t, 15, 0, 32, d->stencil_surface);
+                if (f->samples4)
+                    g77_bits(t, 0, 24, 2, G77_WRITE_EACH), g77_bits(t, 15, 0, 32, d->stencil_surface);
             }
             g77_bits(t, 0, 31, 1, (d->depth && d->clean_depth) || (d->stencil && d->clean_stencil));
         }
@@ -255,10 +268,15 @@ static inline g77_u32 g77_framebuffer(g77_u32 *w, const struct g77_framebuffer *
         g77_bits(t, 1, 0, 1, !c->discard);
         g77_bits(t, 1, 3, 5, c->writeback);
         g77_bits(t, 1, 8, 4, 2); /* linear */
-        if (f->samples4) g77_bits(t, 1, 12, 2, c->surface_stride ? G77_WRITE_EACH : c->first_sample ? G77_WRITE_ONE : G77_WRITE_AVERAGE);
+        if (f->samples4)
+            g77_bits(t, 1, 12, 2,
+                     c->surface_stride ? G77_WRITE_EACH
+                     : c->first_sample ? G77_WRITE_ONE
+                                       : G77_WRITE_AVERAGE);
         g77_bits(t, 1, 14, 1, c->srgb);
         g77_bits(t, 1, 16, 12, c->swizzle);
-        g77_bits(t, 1, 31, 1, (c->clear || c->all_tiles) && !c->discard); /* tiles without a primitive are written too */
+        g77_bits(t, 1, 31, 1,
+                 (c->clear || c->all_tiles) && !c->discard); /* tiles without a primitive are written too */
         g77_addr(t, 8, c->base);
         g77_bits(t, 10, 0, 32, c->row_stride);
         g77_bits(t, 11, 0, 32, c->surface_stride);
@@ -267,7 +285,8 @@ static inline g77_u32 g77_framebuffer(g77_u32 *w, const struct g77_framebuffer *
                 t[12 + i] = c->clear_color[i];
         offset += tile * c->tile_bytes_per_pixel * (f->samples4 ? 4 : 1);
     }
-    return 1 | (at != G77_FRAMEBUFFER_WORDS) << 1 | (f->target_count - 1) << 2; /* a framebuffer, depth target, targets */
+    return 1 | (at != G77_FRAMEBUFFER_WORDS) << 1 |
+           (f->target_count - 1) << 2; /* a framebuffer, depth target, targets */
 }
 
 /* ---- tiler ------------------------------------------------------------------------------------------ */
@@ -357,7 +376,8 @@ static inline void g77_attribute_per_instance(g77_u32 *w, unsigned divisor) {
     if (divisor < 2) return;
     w[0] &= ~0xf0u;
     unsigned r = 0;
-    while (divisor >> (r + 1)) r++;
+    while (divisor >> (r + 1))
+        r++;
     g77_bits(w, 1, 24, 5, r);
     if (!(divisor & (divisor - 1))) {
         g77_bits(w, 0, 4, 4, 2); /* a shift */
@@ -391,9 +411,12 @@ static inline void g77_texture_2d(g77_u32 *w, unsigned width, unsigned height, u
     g77_addr(w, 4, plane);
 }
 /* 'n' pictures one behind the other: as many planes at 'plane' */
-static inline void g77_texture_layers(g77_u32 *w, unsigned n) { g77_bits(w, 6, 0, 16, n - 1); }
+static inline void g77_texture_layers(g77_u32 *w, unsigned n) {
+    g77_bits(w, 6, 0, 16, n - 1);
+}
 /* ASTC with blocks of 8x8 pixels, the rows of blocks one behind the other. 'wide': decoded to 16-bit floats, for all but sRGB. */
-static inline void g77_plane_astc8(g77_u32 *w, g77_u64 address, unsigned row_stride, unsigned rows, int wide) {
+static inline void g77_plane_astc8(g77_u32 *w, g77_u64 address, unsigned row_stride, unsigned rows,
+                                   int wide) {
     g77_bits(w, 0, 0, 4, 10);
     g77_bits(w, 0, 4, 4, 4);
     g77_bits(w, 0, 8, 4, 2); /* linear */
@@ -414,7 +437,13 @@ static inline void g77_plane_linear(g77_u32 *w, g77_u64 address, unsigned row_st
     g77_addr(w, 2, address);
     g77_bits(w, 4, 0, 32, row_stride);
 }
-enum { G77_WRAP_REPEAT = 8, G77_WRAP_CLAMP = 9, G77_WRAP_BORDER = 11, G77_WRAP_MIRROR = 12, G77_WRAP_MIRROR_ONCE = 13 };
+enum {
+    G77_WRAP_REPEAT = 8,
+    G77_WRAP_CLAMP = 9,
+    G77_WRAP_BORDER = 11,
+    G77_WRAP_MIRROR = 12,
+    G77_WRAP_MIRROR_ONCE = 13
+};
 static inline void g77_sampler(g77_u32 *w, unsigned wrap, int linear, int normalized) {
     g77_bits(w, 0, 0, 4, 1);
     g77_bits(w, 0, 8, 4, wrap);
@@ -429,8 +458,8 @@ static inline void g77_sampler(g77_u32 *w, unsigned wrap, int linear, int normal
 }
 
 /* normalized: coordinates 0..1, otherwise texels. border: white or black, opaque or transparent */
-static inline void g77_sampler_state(g77_u32 *w, unsigned wrap_s, unsigned wrap_t, int min_linear, int mag_linear,
-                                     int white, int opaque, int normalized) {
+static inline void g77_sampler_state(g77_u32 *w, unsigned wrap_s, unsigned wrap_t, int min_linear,
+                                     int mag_linear, int white, int opaque, int normalized) {
     g77_sampler(w, wrap_s, min_linear || mag_linear, normalized);
     w[0] &= ~(3u << 27);
     g77_bits(w, 0, 12, 4, 0);
@@ -474,8 +503,14 @@ struct g77_stencil_face {
     unsigned write_mask, compare_mask, reference;
 };
 enum {
-    G77_STENCIL_KEEP, G77_STENCIL_REPLACE, G77_STENCIL_ZERO, G77_STENCIL_INVERT, G77_STENCIL_INCREMENT_WRAP,
-    G77_STENCIL_DECREMENT_WRAP, G77_STENCIL_INCREMENT, G77_STENCIL_DECREMENT
+    G77_STENCIL_KEEP,
+    G77_STENCIL_REPLACE,
+    G77_STENCIL_ZERO,
+    G77_STENCIL_INVERT,
+    G77_STENCIL_INCREMENT_WRAP,
+    G77_STENCIL_DECREMENT_WRAP,
+    G77_STENCIL_INCREMENT,
+    G77_STENCIL_DECREMENT
 };
 struct g77_depth_state {
     unsigned function; /* 0 never, 1 less, 2 equal, 3 at most, 4 greater, 5 not equal, 6 at least, 7 always */
@@ -526,23 +561,25 @@ struct g77_draw {
     unsigned targets; /* blend descriptors */
     int opaque;       /* hides what is below it: earlier pixels may be killed */
     int discards;
-    int restart;               /* the highest index starts a new strip */
+    int restart; /* the highest index starts a new strip */
     int cull_front, cull_back, front_ccw;
-    int no_depth_clip; /* what lies before the near or behind the far plane is kept */
+    int no_depth_clip;        /* what lies before the near or behind the far plane is kept */
     int samples4, per_sample; /* 4 samples per pixel; and the shader runs for each of them */
     int alpha_to_coverage;
-    int keep; /* it writes memory: a later pixel in front of it must not stop it */
-    g77_u64 count;   /* 0, or where the samples that pass are added: 64 bits for each core number */
+    int keep;              /* it writes memory: a later pixel in front of it must not stop it */
+    g77_u64 count;         /* 0, or where the samples that pass are added: 64 bits for each core number */
     unsigned kill, update; /* when pixels are dropped, and depth and stencil written: enum below */
     struct g77_shader_env position, varying, fragment;
 };
-static inline int g77_is_line(unsigned mode) { return mode == G77_LINES || mode == G77_LINE_STRIP; }
+static inline int g77_is_line(unsigned mode) {
+    return mode == G77_LINES || mode == G77_LINE_STRIP;
+}
 static inline void g77_malloc_vertex(g77_u32 *job, const struct g77_draw *d) {
     const int varying = d->varying_bytes != 0;
     g77_bits(job, 8, 0, 8, d->mode);
     g77_bits(job, 8, 8, 3, d->index_type);
-    g77_bits(job, 8, 11, 2, d->point_size ? 2 : 0); /* half floats, in the packets */
-    g77_bits(job, 8, 15, 1, !g77_is_line(d->mode)); /* may rotate primitives */
+    g77_bits(job, 8, 11, 2, d->point_size ? 2 : 0);    /* half floats, in the packets */
+    g77_bits(job, 8, 15, 1, !g77_is_line(d->mode));    /* may rotate primitives */
     g77_bits(job, 8, 16, 2, d->no_depth_clip ? 0 : 3); /* near and far clipping */
     g77_bits(job, 8, 18, 1, varying);
     g77_bits(job, 8, 19, 1, d->restart && d->index_type);
@@ -600,7 +637,8 @@ static inline void g77_preload_draw(g77_u32 *w, unsigned targets, g77_u64 blend,
     g77_shader_env(w + 16, fragment);
 }
 /* the second of them: depth and stencil, which the shader emits. That is possible only late. */
-static inline void g77_preload_depth_draw(g77_u32 *w, g77_u64 depth_stencil, const struct g77_shader_env *fragment) {
+static inline void g77_preload_depth_draw(g77_u32 *w, g77_u64 depth_stencil,
+                                          const struct g77_shader_env *fragment) {
     g77_bits(w, 0, 1, 1, 1);
     g77_bits(w, 0, 2, 2, G77_LATE);
     g77_bits(w, 0, 4, 2, G77_LATE);
@@ -611,9 +649,12 @@ static inline void g77_preload_depth_draw(g77_u32 *w, g77_u64 depth_stencil, con
     g77_shader_env(w + 16, fragment);
 }
 /* either of the two, with 4 samples: its shader runs for each */
-static inline void g77_preload_samples(g77_u32 *w) { g77_bits(w, 0, 11, 1, 1), g77_bits(w, 0, 19, 1, 1); }
+static inline void g77_preload_samples(g77_u32 *w) {
+    g77_bits(w, 0, 11, 1, 1), g77_bits(w, 0, 19, 1, 1);
+}
 /* the third: reads the tile, so what is below it must not be killed for it. Runs for each pixel */
-static inline void g77_average_draw(g77_u32 *w, unsigned targets, g77_u64 blend, g77_u64 depth_stencil, const struct g77_shader_env *fragment) {
+static inline void g77_average_draw(g77_u32 *w, unsigned targets, g77_u64 blend, g77_u64 depth_stencil,
+                                    const struct g77_shader_env *fragment) {
     g77_preload_draw(w, targets, blend, depth_stencil, fragment);
     w[0] &= ~1u;
     g77_bits(w, 0, 19, 1, 1);

@@ -8,7 +8,8 @@
 
 /* sum_rgba_columns, then sum_rgba_rows: every pixel becomes the sum of itself and all pixels above it, or left of it.
  * Texture 0 is the source, texture 1 the destination (RGBA32Float); buffer 0 is { int2 origin; ushort2 size }. */
-static int rv_cpu_running_sum(MalumV3DTexture *src, MalumV3DTexture *dst, const uint8_t *u, NSUInteger ul, int rows) {
+static int rv_cpu_running_sum(MalumV3DTexture *src, MalumV3DTexture *dst, const uint8_t *u, NSUInteger ul,
+                              int rows) {
     if (!src || !dst || !src->_contents || !dst->_contents || !u || ul < 12) return 0;
     const int32_t *origin = (const int32_t *)u;
     const uint16_t *size = (const uint16_t *)(u + 8);
@@ -42,7 +43,8 @@ static int rv_cpu_running_sum(MalumV3DTexture *src, MalumV3DTexture *dst, const 
     }
     return 1;
 }
-static int rv_cpu_kernel(const char *name, MalumV3DTexture *src, MalumV3DTexture *dst, const uint8_t *u, NSUInteger ul) {
+static int rv_cpu_kernel(const char *name, MalumV3DTexture *src, MalumV3DTexture *dst, const uint8_t *u,
+                         NSUInteger ul) {
     const int rows = !strcmp(name, "sum_rgba_rows");
     if (!rows && strcmp(name, "sum_rgba_columns")) return 0;
     if (!rv_cpu_running_sum(src, dst, u, ul, rows)) return 0;

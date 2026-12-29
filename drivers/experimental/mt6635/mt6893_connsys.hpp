@@ -94,10 +94,12 @@ template <class Bus> class Subsystem {
                     return v != kDeadRead && (v & bit(2)) == 0u;
                 }))
                 continue;
-            if (request != 1u) MT6893_RADIO_LOG(bus_, "the firmware gave up the chip after %u requests\n", request);
+            if (request != 1u)
+                MT6893_RADIO_LOG(bus_, "the firmware gave up the chip after %u requests\n", request);
             return true;
         }
-        MT6893_RADIO_LOG(bus_, "the firmware does not give up the chip: owner %#x state %#x sleep %#x mcu %#x\n",
+        MT6893_RADIO_LOG(bus_,
+                         "the firmware does not give up the chip: owner %#x state %#x sleep %#x mcu %#x\n",
                          bus_.rd(kWifiOwn), bus_.rd(kHostStatus), bus_.rd(kSleepStatus), bus_.rd(kMcuState));
         return false;
     }

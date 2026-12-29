@@ -159,7 +159,7 @@ template <class Parse> UsbMode usb_mode(Parse &&parse) noexcept {
 /* The RAM that pack.py gives macOS lies in here, without the firmware's holes. */
 inline constexpr bool dma_in_ram(uint64_t pa, uint64_t len) noexcept {
     if (pa < RAM_BASE || pa >= RAM_END || len > RAM_END - pa) return false;
-#define MALUM_HOLE(from, to) \
+#define MALUM_HOLE(from, to)                                                                                 \
     if (pa < (to) && pa + len > (from)) return false;
     RAM_HOLES(MALUM_HOLE)
 #undef MALUM_HOLE

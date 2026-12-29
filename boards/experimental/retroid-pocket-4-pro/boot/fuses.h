@@ -28,15 +28,16 @@ static const uint8_t *find_fuses(uint64_t fdt, uint32_t *length) {
     for (const uint8_t *p = tree + nodes; end - p >= 4;) {
         const uint32_t token = tree_word(p);
         p += 4;
-        if (token == 1) {                           /* a node, with its name */
+        if (token == 1) { /* a node, with its name */
             ++depth;
             if (depth == 2) chosen = (uint32_t)tree_name(p, end, "chosen");
-            while (p < end && *p) ++p;
-            p += 4 - ((p - tree) & 3);              /* the zero and the padding */
+            while (p < end && *p)
+                ++p;
+            p += 4 - ((p - tree) & 3); /* the zero and the padding */
         } else if (token == 2) {
             if (depth == 0) return 0;
             if (depth-- == 2) chosen = 0;
-        } else if (token == 3) {                    /* a property: length, name, value */
+        } else if (token == 3) { /* a property: length, name, value */
             if (end - p < 8) return 0;
             const uint32_t n = tree_word(p), name = tree_word(p + 4);
             p += 8;
@@ -58,15 +59,24 @@ static const uint8_t *find_fuses(uint64_t fdt, uint32_t *length) {
 static void pass_fuses(uint64_t fdt, uint64_t to) {
     uint32_t n = 0, crc = ~0u;
     const uint8_t *const from = find_fuses(fdt, &n);
-    if (!from) { puts_("[loader] no fuse values in the device tree\n"); return; }
-    if (n > FUSES_MAX) { puts_("[loader] fuse values: too many\n"); return; }
+    if (!from) {
+        puts_("[loader] no fuse values in the device tree\n");
+        return;
+    }
+    if (n > FUSES_MAX) {
+        puts_("[loader] fuse values: too many\n");
+        return;
+    }
     for (uint32_t i = 0; i < n; ++i) {
         *(volatile uint8_t *)(to + 16 + i) = from[i];
         crc ^= from[i];
-        for (uint32_t bit = 0; bit < 8; ++bit) crc = (crc >> 1) ^ ((crc & 1u) ? 0xEDB88320u : 0u);
+        for (uint32_t bit = 0; bit < 8; ++bit)
+            crc = (crc >> 1) ^ ((crc & 1u) ? 0xEDB88320u : 0u);
     }
     *(volatile uint32_t *)(to + 8) = n;
     *(volatile uint32_t *)(to + 12) = ~crc;
-    *(volatile uint64_t *)to = 0x5355463339383654ULL;   /* "T6893FUS" */
-    puts_("[loader] fuse values: "); hex(n); puts_(" bytes\n");
+    *(volatile uint64_t *)to = 0x5355463339383654ULL; /* "T6893FUS" */
+    puts_("[loader] fuse values: ");
+    hex(n);
+    puts_(" bytes\n");
 }

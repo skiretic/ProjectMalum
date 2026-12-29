@@ -5,22 +5,26 @@
 
 #define HIDDEN __attribute__((visibility("hidden")))
 extern const uint8_t core_entry[] HIDDEN, low_reset_vector[] HIDDEN;
-extern volatile uint64_t reset_handler_data[] HIDDEN;   /* +8: physical address of CpuDataEntries */
+extern volatile uint64_t reset_handler_data[] HIDDEN; /* +8: physical address of CpuDataEntries */
 extern uint8_t kernel_boot_args[] HIDDEN, kernel_boot_tables[] HIDDEN, kernel_ttep[] HIDDEN;
-extern uint64_t g_cores_va HIDDEN;                      /* set by cave.S's ramlog_init */
+extern uint64_t g_cores_va HIDDEN; /* set by cave.S's ramlog_init */
 #define PSCI_CPU_ON 0xc4000003UL
 #define PSCI_DENIED (-3L)
 
 static int64_t psci(int smc, uint64_t fn, uint64_t a, uint64_t b, uint64_t c) {
     register uint64_t x0 __asm__("x0") = fn, x1 __asm__("x1") = a, x2 __asm__("x2") = b, x3 __asm__("x3") = c;
-#define CLOBBERS "x4", "x5", "x6", "x7", "x8", "x9", "x10", "x11", "x12", "x13", "x14", "x15", "x16", "x17", "memory"
-    if (smc) __asm__ volatile("smc #0" : "+r"(x0), "+r"(x1), "+r"(x2), "+r"(x3) :: CLOBBERS);
-    else __asm__ volatile("hvc #0" : "+r"(x0), "+r"(x1), "+r"(x2), "+r"(x3) :: CLOBBERS);
+#define CLOBBERS                                                                                             \
+    "x4", "x5", "x6", "x7", "x8", "x9", "x10", "x11", "x12", "x13", "x14", "x15", "x16", "x17", "memory"
+    if (smc)
+        __asm__ volatile("smc #0" : "+r"(x0), "+r"(x1), "+r"(x2), "+r"(x3)::CLOBBERS);
+    else
+        __asm__ volatile("hvc #0" : "+r"(x0), "+r"(x1), "+r"(x2), "+r"(x3)::CLOBBERS);
     return (int64_t)x0;
 }
 
 static void clean(const volatile void *at, uint64_t size) {
-    for (uint64_t p = (uint64_t)at & ~63UL; p < (uint64_t)at + size; p += 64) __asm__ volatile("dc civac, %0" :: "r"(p));
+    for (uint64_t p = (uint64_t)at & ~63UL; p < (uint64_t)at + size; p += 64)
+        __asm__ volatile("dc civac, %0" ::"r"(p));
 }
 
 /* The new core reads all of this before it turns its caches on. */
@@ -31,7 +35,7 @@ static void clean_start_data(uint64_t delta) {
     clean(kernel_ttep, 0x100);
     const volatile uint64_t *const entries = (const volatile uint64_t *)(reset_handler_data[1] + delta);
     clean(entries, 32 * 16);
-    for (uint32_t i = 0; i < 32; ++i)                   /* physical, virtual address of each core's cpu_data */
+    for (uint32_t i = 0; i < 32; ++i) /* physical, virtual address of each core's cpu_data */
         if (entries[i * 2]) clean((const volatile void *)entries[i * 2 + 1], 0x1000);
     __asm__ volatile("dsb sy");
 }
@@ -41,12 +45,13 @@ HIDDEN int64_t core_on(uint64_t mpidr, uint64_t entry) {
     volatile uint64_t *const head = (volatile uint64_t *)page;
     if (!page) return PSCI_DENIED;
     const uint64_t core = mpidr >> head[CH_SHIFT];
-    if (head[CH_MAGIC] != CORES_MAGIC || core >= CORES_MAX || core << head[CH_SHIFT] != mpidr || !(head[CH_MASK] >> core & 1))
+    if (head[CH_MAGIC] != CORES_MAGIC || core >= CORES_MAX || core << head[CH_SHIFT] != mpidr ||
+        !(head[CH_MASK] >> core & 1))
         return PSCI_DENIED;
     const uint64_t delta = (uint64_t)low_reset_vector - entry;
     clean_start_data(delta);
     volatile uint64_t *const r = CORE_RECORD(page, core);
-    head[CH_ENTRY] = entry;                             /* not as PSCI's context ID: the hypervisor is in between */
+    head[CH_ENTRY] = entry; /* not as PSCI's context ID: the hypervisor is in between */
     r[CR_ASKED] = ticks();
     const int64_t answer = psci((int)head[CH_SMC], PSCI_CPU_ON, mpidr, (uint64_t)core_entry - delta, 0);
     r[CR_ANSWER] = (uint64_t)answer;
@@ -66,11 +71,11 @@ static void start_clock(volatile uint64_t *head, uint32_t cluster, uint64_t mhz)
     if (!(head[CH_CLUSTERS] >> cluster & 1)) {
         head[CH_CLUSTERS] |= 1UL << cluster;
         clock_write(sram, CLOCK_POWER(cluster), CLOCK_ON);
-        for (const uint64_t from = ticks(); ticks() - from < freq / 50;)    /* 20 ms */
+        for (const uint64_t from = ticks(); ticks() - from < freq / 50;) /* 20 ms */
             if (!clock_read(sram, CLOCK_POWER(cluster))) break;
     }
     clock_write(sram, CLOCK_WANTED(cluster), row);
-    for (const uint64_t from = ticks(); ticks() - from < freq / 20;)        /* 50 ms */
+    for (const uint64_t from = ticks(); ticks() - from < freq / 20;) /* 50 ms */
         if (clock_read(sram, CLOCK_NOW(cluster)) == row) break;
 }
 
@@ -84,16 +89,20 @@ HIDDEN void core_main(uint32_t core, uint64_t sctlr) {
     r[CR_OFFSET] = COUNTERS_UNREAD;
     __asm__ volatile("dsb sy");
     r[CR_OFFSET] = (uint64_t)counter_offset();
-    if (!same_time((int64_t)r[CR_OFFSET], (int64_t)CORE_RECORD(CORES_PA, head[CH_BOOT])[CR_OFFSET], r[CR_FREQ])) {
-        r[CR_STAGE] = CORE_REFUSED;                     /* the kernel panics after a second: this core did not come */
-        for (;;) __asm__ volatile("dsb sy\n wfi");
+    if (!same_time((int64_t)r[CR_OFFSET], (int64_t)CORE_RECORD(CORES_PA, head[CH_BOOT])[CR_OFFSET],
+                   r[CR_FREQ])) {
+        r[CR_STAGE] = CORE_REFUSED; /* the kernel panics after a second: this core did not come */
+        for (;;)
+            __asm__ volatile("dsb sy\n wfi");
     }
-    if (head[CH_GICR_PA]) {                             /* Linux's private interrupts: off, and forgotten */
+    if (head[CH_GICR_PA]) { /* Linux's private interrupts: off, and forgotten */
         volatile uint32_t *const sgi = (volatile uint32_t *)(head[CH_GICR_PA] + core * 0x20000UL + 0x10000UL);
         r[CR_GIC] = (uint64_t)sgi[0x100 / 4] << 32 | sgi[0x200 / 4];
         sgi[0x180 / 4] = 0xffffffff;
         __asm__ volatile("dsb sy");
-        for (uint32_t n = 0; n < 100000 && *(volatile uint32_t *)(head[CH_GICR_PA] + core * 0x20000UL) >> 3 & 1; ++n) {}
+        for (uint32_t n = 0;
+             n < 100000 && *(volatile uint32_t *)(head[CH_GICR_PA] + core * 0x20000UL) >> 3 & 1; ++n) {
+        }
         sgi[0x280 / 4] = 0xffffffff;
         sgi[0x380 / 4] = 0xffffffff;
         __asm__ volatile("dsb sy");

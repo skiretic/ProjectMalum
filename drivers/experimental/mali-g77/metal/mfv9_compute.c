@@ -122,9 +122,15 @@ bool mf_compute_run(struct mf_device *dev, const struct mf_compute_dispatch *d) 
 
     uint32_t *fau = (uint32_t *)(m + FAU);
     memcpy(fau, g->p.fau, 4 * g->p.fau_words);
-    const uint32_t system[9] = {
-        d->all_x ? d->all_x : d->wg_x, d->all_y ? d->all_y : d->wg_y, d->all_z ? d->all_z : d->wg_z,
-        d->base_x, d->base_y, d->base_z, p->local_size[0], p->local_size[1], p->local_size[2]};
+    const uint32_t system[9] = {d->all_x ? d->all_x : d->wg_x,
+                                d->all_y ? d->all_y : d->wg_y,
+                                d->all_z ? d->all_z : d->wg_z,
+                                d->base_x,
+                                d->base_y,
+                                d->base_z,
+                                p->local_size[0],
+                                p->local_size[1],
+                                p->local_size[2]};
     memcpy(fau, system, 4 * (g->p.sysval_words < 9 ? g->p.sysval_words : 9));
 
     uint32_t *job = (uint32_t *)(m + JOB);
@@ -137,7 +143,8 @@ bool mf_compute_run(struct mf_device *dev, const struct mf_compute_dispatch *d) 
                                          .fau_count = (g->p.fau_words + 1) / 2});
     sub.cfg[0] = va + JOB;
     if (d->not_first || d->not_last)
-        for (uint32_t i = 2; i < sub.bo_handle_count; i++) { /* the slices around this one do the maintenance */
+        for (uint32_t i = 2; i < sub.bo_handle_count;
+             i++) { /* the slices around this one do the maintenance */
             if (d->not_first) sub.bo_pre_nosync_mask |= 1ull << i;
             if (d->not_last) sub.bo_post_nosync_mask |= 1ull << i;
         }

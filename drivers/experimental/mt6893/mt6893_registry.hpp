@@ -37,7 +37,8 @@ inline bool wait_connected(const void *service, uint32_t ms) noexcept {
 inline IOService *provider_for(IOService *node, const char *who) noexcept {
     if (connected(node)) return node;
     const bool late = wait_connected(node, 3000u);
-    klog("[MT6893-KEXT] %s: its node was not in the registry yet, %s\n", who, late ? "waited for it" : "taking IOResources");
+    klog("[MT6893-KEXT] %s: its node was not in the registry yet, %s\n", who,
+         late ? "waited for it" : "taking IOResources");
     return late ? node : kpi_IOService_getResourceService();
 }
 

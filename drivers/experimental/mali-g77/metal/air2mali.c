@@ -70,14 +70,16 @@ static bool lower_fixed_inputs(nir_builder *b, nir_intrinsic_instr *in, void *da
     case VARYING_SLOT_POS:
         /* it becomes load_pixel_coord, a whole number; the shader wants the middle of the pixel */
         v = nir_fadd(b, nir_load_frag_coord(b), nir_imm_vec4(b, 0.5, 0.5, 0, 0));
-        if (b->shader->info.fs.uses_sample_shading) { /* or the sample's place, as V3D has it: air2nir.c asks for the middle where it wants that */
+        if (b->shader->info.fs
+                .uses_sample_shading) { /* or the sample's place, as V3D has it: air2nir.c asks for the middle where it wants that */
             nir_def *id = nir_load_sample_id(b), *at = nir_imm_vec2(b, 0.625, 0.875); /* g77_sample_table() */
             at = nir_bcsel(b, nir_ieq_imm(b, id, 2), nir_imm_vec2(b, 0.125, 0.625), at);
             at = nir_bcsel(b, nir_ieq_imm(b, id, 1), nir_imm_vec2(b, 0.875, 0.375), at);
             at = nir_bcsel(b, nir_ieq_imm(b, id, 0), nir_imm_vec2(b, 0.375, 0.125), at);
             nir_def *c = nir_load_frag_coord(b);
-            v = nir_vec4(b, nir_fadd(b, nir_channel(b, c, 0), nir_channel(b, at, 0)), nir_fadd(b, nir_channel(b, c, 1), nir_channel(b, at, 1)),
-                         nir_channel(b, c, 2), nir_channel(b, c, 3));
+            v = nir_vec4(b, nir_fadd(b, nir_channel(b, c, 0), nir_channel(b, at, 0)),
+                         nir_fadd(b, nir_channel(b, c, 1), nir_channel(b, at, 1)), nir_channel(b, c, 2),
+                         nir_channel(b, c, 3));
         }
         break;
     case VARYING_SLOT_PNTC:
@@ -106,11 +108,13 @@ static bool read_sample(nir_builder *b, nir_intrinsic_instr *in, void *data) {
     if (in->intrinsic != nir_intrinsic_load_output) return false;
     const unsigned at = nir_intrinsic_io_semantics(in).location;
     b->cursor = nir_before_instr(&in->instr);
-    nir_def *conversion = nir_load_rt_conversion_pan(b, .base = at - FRAG_RESULT_DATA0, .src_type = nir_intrinsic_dest_type(in));
+    nir_def *conversion = nir_load_rt_conversion_pan(b, .base = at - FRAG_RESULT_DATA0,
+                                                     .src_type = nir_intrinsic_dest_type(in));
     nir_def_replace(&in->def, nir_load_tile_pan(b, in->def.num_components, in->def.bit_size,
                                                 pan_nir_tile_location_sample(b, at, nir_load_sample_id(b)),
                                                 pan_nir_tile_default_coverage(b), conversion,
-                                                .dest_type = nir_intrinsic_dest_type(in), .io_semantics = nir_intrinsic_io_semantics(in)));
+                                                .dest_type = nir_intrinsic_dest_type(in),
+                                                .io_semantics = nir_intrinsic_io_semantics(in)));
     return true;
 }
 
@@ -123,8 +127,10 @@ static bool add_first_group(nir_builder *b, nir_intrinsic_instr *in, void *data)
     nir_def *first = nir_load_base_workgroup_id(b, in->def.bit_size);
     if (thread) {
         const uint16_t *n = b->shader->info.workgroup_size;
-        first = nir_imul(b, first, nir_vec3(b, nir_imm_intN_t(b, n[0], in->def.bit_size), nir_imm_intN_t(b, n[1], in->def.bit_size),
-                                            nir_imm_intN_t(b, n[2], in->def.bit_size)));
+        first = nir_imul(b, first,
+                         nir_vec3(b, nir_imm_intN_t(b, n[0], in->def.bit_size),
+                                  nir_imm_intN_t(b, n[1], in->def.bit_size),
+                                  nir_imm_intN_t(b, n[2], in->def.bit_size)));
     }
     nir_def *sum = nir_iadd(b, &in->def, first);
     nir_def_rewrite_uses_after(&in->def, sum);
@@ -436,7 +442,8 @@ bool a2m_compile_ex(nir_shader *s, struct pan_varying_layout *varyings, const st
     pan_fau_foreach_imm(&info.fau, i) out->fau[i] = info.fau.words[i].constant;
     if (stage == MESA_SHADER_FRAGMENT) {
         out->can_discard = info.fs.can_discard || info.fs.writes_coverage;
-        out->late = (info.fs.writes_depth ? A2M_WRITES_DEPTH : 0) | (info.fs.writes_stencil ? A2M_WRITES_STENCIL : 0) |
+        out->late = (info.fs.writes_depth ? A2M_WRITES_DEPTH : 0) |
+                    (info.fs.writes_stencil ? A2M_WRITES_STENCIL : 0) |
                     (info.writes_global && !info.fs.early_fragment_tests ? A2M_WRITES_MEMORY : 0) |
                     (info.fs.sample_shading ? A2M_PER_SAMPLE : 0);
     }

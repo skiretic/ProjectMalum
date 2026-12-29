@@ -31,7 +31,8 @@ namespace malum::mt6893_accel {
 namespace {
 
 constexpr uint32_t kNodeBytes = kpi::kSizeIOService, kClientBytes = kpi::kSizeIOUserClient;
-constexpr uint32_t kServiceBytes = kpi::kSizeIOGPU > kpi::kSizeIOAccelerator ? kpi::kSizeIOGPU : kpi::kSizeIOAccelerator;
+constexpr uint32_t kServiceBytes =
+    kpi::kSizeIOGPU > kpi::kSizeIOAccelerator ? kpi::kSizeIOGPU : kpi::kSizeIOAccelerator;
 constexpr char kPlugin[] = "MalumCpuMetal";
 constexpr char kClientName[] = "IOAccelMt6893UserClient"; /* sandboxes allow clients by the prefix IOAccel */
 
@@ -40,10 +41,18 @@ v3d_svc::ServiceClass<kServiceBytes> g_service{};
 v3d_svc::ServiceClass<kClientBytes> g_clients{};
 v3d_svc::Publication g_live{};
 
-const OSMetaClass *node_meta(const void *) noexcept { return g_node.type.as_meta(); }
-const OSMetaClass *service_meta(const void *) noexcept { return g_service.type.as_meta(); }
-const OSMetaClass *client_meta(const void *) noexcept { return g_clients.type.as_meta(); }
-OSObject *no_alloc(const OSMetaClass *) noexcept { return nullptr; }
+const OSMetaClass *node_meta(const void *) noexcept {
+    return g_node.type.as_meta();
+}
+const OSMetaClass *service_meta(const void *) noexcept {
+    return g_service.type.as_meta();
+}
+const OSMetaClass *client_meta(const void *) noexcept {
+    return g_clients.type.as_meta();
+}
+OSObject *no_alloc(const OSMetaClass *) noexcept {
+    return nullptr;
+}
 void never_freed(void *) noexcept {}
 void (*g_client_base_dtor)(void *) = nullptr;
 
@@ -57,8 +66,8 @@ IOReturn client_close(void *self) noexcept {
     return kIOReturnSuccess;
 }
 
-IOReturn client_method(void *, uint32_t method, IOExternalMethodArguments *a, IOExternalMethodDispatch *, OSObject *,
-                       void *) noexcept {
+IOReturn client_method(void *, uint32_t method, IOExternalMethodArguments *a, IOExternalMethodDispatch *,
+                       OSObject *, void *) noexcept {
     if (!a) return kIOReturnBadArgument;
     switch (method) {
     case MALUM_GPU_INFO:
@@ -117,17 +126,22 @@ IOService *publish() noexcept {
         g_clients.type.init(kClientName, &kpi_gMetaClass_IOUserClient, kClientBytes, no_alloc) &&
         g_service.type.init("MalumMt6893Accelerator", &kpi_gMetaClass_IOGPU, kServiceBytes, no_alloc);
     if (module) kpi_OSMetaClass_postModLoad(module);
-    if (!ok || !g_node.prepare(kpi_vtable_IOService, kpi::kVtableSlotsIOService, [](uint64_t *v) {
-            set_vslot(v, kpi::kSlotDtorD1, never_freed);
-            set_vslot(v, kpi::kSlotDtorD0, never_freed);
-            set_vslot(v, kpi::kSlotGetMetaClass, node_meta);
-        }) || !g_clients.prepare(kpi_vtable_IOUserClient, kpi::kVtableSlotsIOUserClient, [](uint64_t *v) {
-            g_client_base_dtor = reinterpret_cast<void (*)(void *)>(v[kpi::kSlotDtorD1]);
-            set_vslot(v, kpi::kSlotDtorD0, client_delete);
-            set_vslot(v, kpi::kSlotGetMetaClass, client_meta);
-            set_vslot(v, kpi::kSlotUCClientClose, client_close);
-            set_vslot(v, kpi::kSlotUCExternalMethod, client_method);
-        }) || !g_service.prepare(kpi_vtable_IOGPU, kpi::kVtableSlotsIOGPU, [](uint64_t *v) {
+    if (!ok ||
+        !g_node.prepare(kpi_vtable_IOService, kpi::kVtableSlotsIOService,
+                        [](uint64_t *v) {
+                            set_vslot(v, kpi::kSlotDtorD1, never_freed);
+                            set_vslot(v, kpi::kSlotDtorD0, never_freed);
+                            set_vslot(v, kpi::kSlotGetMetaClass, node_meta);
+                        }) ||
+        !g_clients.prepare(kpi_vtable_IOUserClient, kpi::kVtableSlotsIOUserClient,
+                           [](uint64_t *v) {
+                               g_client_base_dtor = reinterpret_cast<void (*)(void *)>(v[kpi::kSlotDtorD1]);
+                               set_vslot(v, kpi::kSlotDtorD0, client_delete);
+                               set_vslot(v, kpi::kSlotGetMetaClass, client_meta);
+                               set_vslot(v, kpi::kSlotUCClientClose, client_close);
+                               set_vslot(v, kpi::kSlotUCExternalMethod, client_method);
+                           }) ||
+        !g_service.prepare(kpi_vtable_IOGPU, kpi::kVtableSlotsIOGPU, [](uint64_t *v) {
             set_vslot(v, kpi::kSlotDtorD1, never_freed);
             set_vslot(v, kpi::kSlotDtorD0, never_freed);
             set_vslot(v, kpi::kSlotGetMetaClass, service_meta);
@@ -138,7 +152,8 @@ IOService *publish() noexcept {
 
     IOService *service = g_service.create(kpi_IOGPU_ctor), *node = g_node.create(kpi_IOService_ctor);
     IOService *resources = kpi_IOService_getResourceService();
-    if (!service || !node || !resources || !kpi_IOService_init(service, nullptr) || !kpi_IOService_init(node, nullptr))
+    if (!service || !node || !resources || !kpi_IOService_init(service, nullptr) ||
+        !kpi_IOService_init(node, nullptr))
         return nullptr;
     /* The node "sgx" is where Apple's tools look for the number of GPU cores. */
     kpi_IORegistryEntry_setName(node, "sgx", nullptr);
@@ -171,7 +186,8 @@ IOService *publish() noexcept {
 
 bool register_service() noexcept {
     if (!g_live.install(publish)) return false;
-    if (mt6893_hid::number_arg("malum_cached_pictures", 1) != 0) __atomic_store_n(&g_mt6893_cpu_draws, 1u, __ATOMIC_RELEASE);
+    if (mt6893_hid::number_arg("malum_cached_pictures", 1) != 0)
+        __atomic_store_n(&g_mt6893_cpu_draws, 1u, __ATOMIC_RELEASE);
     return true;
 }
 

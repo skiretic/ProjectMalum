@@ -264,9 +264,12 @@ static int rv_gpu_input(int in, int hasT) {
         case RV_IN_RRG: return MFWS_IN_RRG;
         case RV_IN_RSD: return MFWS_IN_RSD;
         case RV_IN_REF: return MFWS_IN_REF;
-        case RV_IN_SUP: return MFWS_IN_SUP;
-        case RV_IN_SCF: return MFWS_IN_SCF;
-        case RV_IN_SCD: return rv_shape_on_gpu() ? MFWS_IN_SCD : -1;
+        case RV_IN_SUP:
+            return MFWS_IN_SUP;
+        case RV_IN_SCF:
+            return MFWS_IN_SCF;
+        case RV_IN_SCD:
+            return rv_shape_on_gpu() ? MFWS_IN_SCD : -1;
         case RV_IN_DFR: m = MFWS_IN_DFR; break;
         case RV_IN_DFA: m = MFWS_IN_DFA; break;
         case RV_IN_BLK: return MFWS_IN_BLK;

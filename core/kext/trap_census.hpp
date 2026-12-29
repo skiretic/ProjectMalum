@@ -70,7 +70,7 @@ struct Abi {
     uint64_t flags;       /* set once by configure_shim(), before userland runs */
     uint64_t *flagm_kept; /* kFlagmKeptSlots words, or nullptr; set before kFlagFlagmNop and frint */
     uint64_t t1_hvc_logs; /* EL1 gate for MALUM_HVC_EL0_TIER1 (capped at 12 boot logs) */
-    FrintFn frint;            /* jit_code::replace_frint, or nullptr */
+    FrintFn frint;        /* jit_code::replace_frint, or nullptr */
     VeneerSlotFn veneer_slot; /* flagm_veneers::slot, or nullptr */
     uint64_t reserved;
     /* Interrupts. EL2 writes no_relay before XNU starts (and clears it if a later CPU needs the relay), so it

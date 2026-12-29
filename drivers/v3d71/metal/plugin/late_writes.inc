@@ -22,7 +22,9 @@ static unsigned gLateNotes;
 
 static int rv_late_on(void) {
     static int env = -1;
-    if (env < 0) env = getenv("MALUM_LATECHECK") ? getenv("MALUM_LATECHECK")[0] - 48 : 0; /* 2: each 100th copy is made wrong, to try the check */
+    if (env < 0)
+        env = getenv("MALUM_LATECHECK") ? getenv("MALUM_LATECHECK")[0] - 48
+                                        : 0; /* 2: each 100th copy is made wrong, to try the check */
     gLateSpoil = env == 2;
     return gIsWindowServer && (env || rv_on_word("latecheck"));
 }
@@ -46,8 +48,10 @@ static void rv_late_note(const void *cb, MalumV3DBuffer *b, const uint8_t *p, si
     os_unfair_lock_unlock(&gLateLock);
 }
 /* a vertex binding: only if it is a buffer, not bytes that were copied when they were set */
-static void rv_late_note_binding(MalumV3DRenderCommandEncoder *e, NSUInteger idx, const uint8_t *p, size_t len, const char *what) {
-    if (idx < 16 && !(idx < 8 && e->_vertexData[idx].length)) rv_late_note(e->_cb, e->_vbufs[idx], p, len, what);
+static void rv_late_note_binding(MalumV3DRenderCommandEncoder *e, NSUInteger idx, const uint8_t *p,
+                                 size_t len, const char *what) {
+    if (idx < 16 && !(idx < 8 && e->_vertexData[idx].length))
+        rv_late_note(e->_cb, e->_vbufs[idx], p, len, what);
 }
 static void rv_late_check(const void *cb) {
     if (!gLateN && !rv_late_on()) return;
@@ -64,8 +68,10 @@ static void rv_late_check(const void *cb) {
         ++gLateRanges;
         gLateBytes += r->len;
         if (memcmp(was, r->p, r->len)) {
-            while (first < r->len && was[first] == r->p[first]) ++first;
-            while (last > first && was[last - 1] == r->p[last - 1]) --last;
+            while (first < r->len && was[first] == r->p[first])
+                ++first;
+            while (last > first && was[last - 1] == r->p[last - 1])
+                --last;
             ++gLateChanged;
             if (last > first && gLateTold < 200) {
                 ++gLateTold;
@@ -74,8 +80,11 @@ static void rv_late_check(const void *cb) {
                 memcpy(&a, was + at, n);
                 memcpy(&z, r->p + at, n);
                 char m[240];
-                snprintf(m, sizeof(m), "WRITTEN AFTER THE DRAW: %s, read %u of command buffer %p, %lu bytes, changed from %lu to %lu, first %08x, now %08x",
-                         r->what, i, cb, (unsigned long)r->len, (unsigned long)first, (unsigned long)last, a, z);
+                snprintf(m, sizeof(m),
+                         "WRITTEN AFTER THE DRAW: %s, read %u of command buffer %p, %lu bytes, changed from "
+                         "%lu to %lu, first %08x, now %08x",
+                         r->what, i, cb, (unsigned long)r->len, (unsigned long)first, (unsigned long)last, a,
+                         z);
                 malum_public_log(m);
             }
         }
@@ -87,8 +96,11 @@ static void rv_late_check(const void *cb) {
     char m[200] = "";
     if (now - gLateSaid > 10000000000ull) {
         gLateSaid = now;
-        snprintf(m, sizeof(m), "LATECHECK so far: %llu reads, %llu KiB, %llu changed before the commit, %u not looked at; %u draws left out",
-                 (unsigned long long)gLateRanges, (unsigned long long)(gLateBytes >> 10), (unsigned long long)gLateChanged, gLateFull, gRvStatSkips);
+        snprintf(m, sizeof(m),
+                 "LATECHECK so far: %llu reads, %llu KiB, %llu changed before the commit, %u not looked at; "
+                 "%u draws left out",
+                 (unsigned long long)gLateRanges, (unsigned long long)(gLateBytes >> 10),
+                 (unsigned long long)gLateChanged, gLateFull, gRvStatSkips);
     }
     os_unfair_lock_unlock(&gLateLock);
     if (m[0]) malum_public_log(m);

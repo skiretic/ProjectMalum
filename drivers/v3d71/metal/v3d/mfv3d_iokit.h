@@ -109,13 +109,16 @@ bool mf_iokit_finish_cl(struct mf_iokit *k, const struct mf_submit_cl *s, uint64
  * is done. A difference: the CPU wrote there too early. mf_check_range notes memory of the compositor's batch
  * 'id', or of the pass that this thread is ending (0), which goes with a batch (mf_check_fold) or as a job of its own
  * (mf_check_sent, 0). 'say' gets a line for each difference, and now and then how much was compared. */
-extern bool mf_iokit_user_clean; /* false: the kernel cleans all that a job uses, nobody here does ("userclean" in malum_off) */
+extern bool
+    mf_iokit_user_clean; /* false: the kernel cleans all that a job uses, nobody here does ("userclean" in malum_off) */
 /* For tests: memory that no job uses any more is filled with NaNs and cleaned to RAM. A job that reads what an earlier one left there
  * then lacks parts each time, not only when the two differ. */
 void mf_poison(void *at, size_t bytes);
 extern bool mf_poison_heaps; /* the tiler heap, before each job that takes it */
-extern bool mf_iokit_flush_between; /* with mf_iokit_job_ahead false: the GPU's caches are emptied after each job */
-extern bool mf_iokit_job_ahead; /* false: each job is waited for before the next one ("jobahead" in malum_off) */
+extern bool
+    mf_iokit_flush_between; /* with mf_iokit_job_ahead false: the GPU's caches are emptied after each job */
+extern bool
+    mf_iokit_job_ahead; /* false: each job is waited for before the next one ("jobahead" in malum_off) */
 /* For tests, what happens before a job to the buffers that it marks as clean (no_sync), which nobody cleans otherwise. 1, "syncall" in
  * malum_on: the kernel cleans and invalidates all of each. 2, "syncother": it does that to as many bytes of a buffer that no job uses,
  * so the time is about the same and the marked ones stay as they are. mf_marked_tell: at most every 5 s, how much that was. */

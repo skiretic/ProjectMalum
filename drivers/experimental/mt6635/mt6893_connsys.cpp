@@ -129,7 +129,8 @@ class Shared {
     void no_wifi() noexcept { __atomic_store_n(&wifi_, false, __ATOMIC_RELEASE); }
     void wait_for_turn() noexcept {
 #ifdef MALUM_WIFI
-        for (unsigned i = 0u; i < 300u && __atomic_load_n(&wifi_, __ATOMIC_ACQUIRE) && !mt6893_wifi::wifi_tried(); ++i)
+        for (unsigned i = 0u;
+             i < 300u && __atomic_load_n(&wifi_, __ATOMIC_ACQUIRE) && !mt6893_wifi::wifi_tried(); ++i)
             kpi_IOSleep(100u);
         no_wifi();
 #endif

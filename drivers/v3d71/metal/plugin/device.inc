@@ -31,9 +31,14 @@ static BOOL rv_caller_is_webgl(const void *ra) {
     if (!ra || !dladdr(ra, &di) || !di.dli_fname) return NO;
     const char *name = strrchr(di.dli_fname, '/');
     name = name ? name + 1 : di.dli_fname;
-    static const char *const kNames[] = {"WebCore", "libANGLE-shared.dylib", "libGLESv2.dylib" /* Firefox, and others */,
-                                         "Google Chrome Framework", "Chromium Framework", "Microsoft Edge Framework",
-                                         "Brave Browser Framework", "Electron Framework"};
+    static const char *const kNames[] = {"WebCore",
+                                         "libANGLE-shared.dylib",
+                                         "libGLESv2.dylib" /* Firefox, and others */,
+                                         "Google Chrome Framework",
+                                         "Chromium Framework",
+                                         "Microsoft Edge Framework",
+                                         "Brave Browser Framework",
+                                         "Electron Framework"};
     for (unsigned i = 0; i < sizeof(kNames) / sizeof(kNames[0]); i++)
         if (strcmp(name, kNames[i]) == 0) return YES;
     return NO;
@@ -85,7 +90,8 @@ static int rv_program_rule(const char *program) {
     const int fd = open(MALUM_GPU_PROGRAMS, 0 /* O_RDONLY */);
     if (fd < 0) return -1;
     size_t n = 0;
-    for (long k; n < sizeof(text) - 1 && (k = read(fd, text + n, sizeof(text) - 1 - n)) > 0;) n += (size_t)k;
+    for (long k; n < sizeof(text) - 1 && (k = read(fd, text + n, sizeof(text) - 1 - n)) > 0;)
+        n += (size_t)k;
     close(fd);
     text[n] = 0;
     return malum_program_rule(text, program);
@@ -102,7 +108,8 @@ static BOOL rv_g77_serves(const char *program, mach_port_t port) {
     if (works)
         IOConnectCallScalarMethod(conn, malum_request(conn, MALUM_RELEASE_BUFFER), buffer, 1, NULL, NULL);
     IOServiceClose(conn);
-    malum_public_log(works ? "this application draws with the GPU" : "the kext does not let this application use the GPU");
+    malum_public_log(works ? "this application draws with the GPU"
+                           : "the kext does not let this application use the GPU");
     return works;
 }
 #endif
@@ -115,25 +122,59 @@ extern void *method_getImplementation(void *method);
 static void rv_fill_limits(id device) {
     static const char kType[] =
         "r^{?=IIIIIIIIIIIIIIIIIIIIIIIIIIffIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIQ}16@0:8";
-    static const char *const kFields[] = {
-        "maxFramebufferStorageBits", "linearTextureArrayAlignmentBytes", "linearTextureArrayAlignmentSlice",
-        "maxTileBuffers", "maxTileTextures", "maxTileSamplers", "maxTileInlineDataSize", "minTilePixels",
-        "maxColorAttachments", "maxVertexAttributes", "maxVertexBuffers", "maxVertexTextures", "maxVertexSamplers",
-        "maxVertexInlineDataSize", "maxInterpolants", "maxFragmentBuffers", "maxFragmentTextures",
-        "maxFragmentSamplers", "maxFragmentInlineDataSize", "maxComputeBuffers", "maxComputeTextures",
-        "maxComputeSamplers", "maxComputeInlineDataSize", "maxComputeLocalMemorySizes",
-        "maxTotalComputeThreadsPerThreadgroup", "maxComputeThreadgroupMemory", NULL /* line width */,
-        NULL /* point size */, "maxVisibilityQueryOffset", NULL /* no name */, "minConstantBufferAlignmentBytes",
-        "minBufferNoCopyAlignmentBytes", "maxTextureWidth1D", "maxTextureWidth2D", "maxTextureHeight2D",
-        "maxTextureWidth3D", "maxTextureHeight3D", "maxTextureDepth3D", "maxTextureDimensionCube", "maxTextureLayers",
-        "linearTextureAlignmentBytes", "iosurfaceTextureAlignmentBytes", "iosurfaceReadOnlyTextureAlignmentBytes",
-        "deviceLinearTextureAlignmentBytes", "deviceLinearReadOnlyTextureAlignmentBytes",
-        "maxFunctionConstantIndices", "maxComputeThreadgroupMemoryAlignmentBytes"};
+    static const char *const kFields[] = {"maxFramebufferStorageBits",
+                                          "linearTextureArrayAlignmentBytes",
+                                          "linearTextureArrayAlignmentSlice",
+                                          "maxTileBuffers",
+                                          "maxTileTextures",
+                                          "maxTileSamplers",
+                                          "maxTileInlineDataSize",
+                                          "minTilePixels",
+                                          "maxColorAttachments",
+                                          "maxVertexAttributes",
+                                          "maxVertexBuffers",
+                                          "maxVertexTextures",
+                                          "maxVertexSamplers",
+                                          "maxVertexInlineDataSize",
+                                          "maxInterpolants",
+                                          "maxFragmentBuffers",
+                                          "maxFragmentTextures",
+                                          "maxFragmentSamplers",
+                                          "maxFragmentInlineDataSize",
+                                          "maxComputeBuffers",
+                                          "maxComputeTextures",
+                                          "maxComputeSamplers",
+                                          "maxComputeInlineDataSize",
+                                          "maxComputeLocalMemorySizes",
+                                          "maxTotalComputeThreadsPerThreadgroup",
+                                          "maxComputeThreadgroupMemory",
+                                          NULL /* line width */,
+                                          NULL /* point size */,
+                                          "maxVisibilityQueryOffset",
+                                          NULL /* no name */,
+                                          "minConstantBufferAlignmentBytes",
+                                          "minBufferNoCopyAlignmentBytes",
+                                          "maxTextureWidth1D",
+                                          "maxTextureWidth2D",
+                                          "maxTextureHeight2D",
+                                          "maxTextureWidth3D",
+                                          "maxTextureHeight3D",
+                                          "maxTextureDepth3D",
+                                          "maxTextureDimensionCube",
+                                          "maxTextureLayers",
+                                          "linearTextureAlignmentBytes",
+                                          "iosurfaceTextureAlignmentBytes",
+                                          "iosurfaceReadOnlyTextureAlignmentBytes",
+                                          "deviceLinearTextureAlignmentBytes",
+                                          "deviceLinearReadOnlyTextureAlignmentBytes",
+                                          "maxFunctionConstantIndices",
+                                          "maxComputeThreadgroupMemoryAlignmentBytes"};
     const id base = (id)objc_getClass("_MTLDevice");
     void *get = class_getInstanceMethod(base, sel_registerName("limits"));
     const char *type = get ? method_getTypeEncoding(get) : NULL;
     if (!type || strcmp(type, kType)) return;
-    uint32_t *to = ((uint32_t * (*)(id, SEL)) method_getImplementation(get))(device, sel_registerName("limits"));
+    uint32_t *to =
+        ((uint32_t *(*)(id, SEL))method_getImplementation(get))(device, sel_registerName("limits"));
     for (size_t i = 0; to && i < sizeof(kFields) / sizeof(kFields[0]); ++i) {
         const SEL name = kFields[i] ? sel_registerName(kFields[i]) : NULL;
         void *mine = name ? class_getInstanceMethod((id)object_getClass(device), name) : NULL;
@@ -303,14 +344,26 @@ static void rv_hdr_videos_on_gpu(void) {
     if (!sArch) sArch = [[MalumV3DArchitecture alloc] init];
     return sArch;
 }
-#if   defined(MALUM_G77_METAL)
-- (NSString *)vendorName { return [NSString stringWithUTF8String:"ARM"]; }
-- (NSString *)familyName { return [NSString stringWithUTF8String:"Mali-G77"]; }
-- (NSString *)productName { return [NSString stringWithUTF8String:"ARM Mali-G77 MC9"]; }
+#if defined(MALUM_G77_METAL)
+- (NSString *)vendorName {
+    return [NSString stringWithUTF8String:"ARM"];
+}
+- (NSString *)familyName {
+    return [NSString stringWithUTF8String:"Mali-G77"];
+}
+- (NSString *)productName {
+    return [NSString stringWithUTF8String:"ARM Mali-G77 MC9"];
+}
 #elif defined(MALUM_CPU_METAL)
-- (NSString *)vendorName { return [NSString stringWithUTF8String:"Project Malum"]; }
-- (NSString *)familyName { return [NSString stringWithUTF8String:"Software Metal"]; }
-- (NSString *)productName { return [NSString stringWithUTF8String:"Software Metal (CPU)"]; }
+- (NSString *)vendorName {
+    return [NSString stringWithUTF8String:"Project Malum"];
+}
+- (NSString *)familyName {
+    return [NSString stringWithUTF8String:"Software Metal"];
+}
+- (NSString *)productName {
+    return [NSString stringWithUTF8String:"Software Metal (CPU)"];
+}
 #else
 - (NSString *)vendorName { return [NSString stringWithUTF8String:"Broadcom"]; }
 - (NSString *)familyName { return [NSString stringWithUTF8String:"VideoCore VII"]; }
@@ -468,7 +521,8 @@ static void rv_hdr_videos_on_gpu(void) {
      * Everybody else, CoreGraphics and QuartzCore in the same process included, keeps
      * the answer of this device. "webglfam" in malum_off: no WebGL, as before. */
     /* ANGLE wants Mac1 besides Mac2 for OpenGL ES 3. */
-    if ((family == 2001 || family == 2002) && rv_caller_is_webgl(__builtin_return_address(0)) && !rv_off("webglfam")) {
+    if ((family == 2001 || family == 2002) && rv_caller_is_webgl(__builtin_return_address(0)) &&
+        !rv_off("webglfam")) {
         static int sLogged = 0;
         if (!__atomic_exchange_n(&sLogged, 1, __ATOMIC_RELAXED))
             malum_public_log("V3D: Mac2 reported to the browser's OpenGL ES");
@@ -1407,9 +1461,10 @@ static id rv_new_air_render_pipeline(MalumV3DMTLDevice *dev, id desc, NSError **
                  "(maxColorAttachments)",
                  d.vs_name, d.fs_name, rt_over, (unsigned)MFRP_MAX_RTS);
 #ifdef MALUM_G77_METAL
-    /* What mfv9_job.c cannot do yet is refused here, where the program can still take another way, and not by its draws. */
+        /* What mfv9_job.c cannot do yet is refused here, where the program can still take another way, and not by its draws. */
     } else if (d.alpha_to_one) {
-        snprintf(msg, sizeof(msg), "render pipeline (%s, %s): not on the Mali yet: alpha to one", d.vs_name, d.fs_name);
+        snprintf(msg, sizeof(msg), "render pipeline (%s, %s): not on the Mali yet: alpha to one", d.vs_name,
+                 d.fs_name);
 #endif
     } else if (!linked_ok) {
         snprintf(msg, sizeof(msg), "render pipeline (%s, %s): %s", d.vs_name, d.fs_name, why);

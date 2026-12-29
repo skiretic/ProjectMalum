@@ -204,7 +204,8 @@ uint64_t configure_shim(const Defaults &defaults) noexcept {
     const bool has_rosetta =
         kpi_PE_parse_boot_argn("malum_rosetta_cpu", &rosetta_arg, sizeof(rosetta_arg)) != 0;
     const uint64_t flags = (corecrypto ? kFlagCorecryptoRw : 0u) | flagm |
-                           rosetta_cpu_flags(has_rosetta || rosetta_arg != kRosettaCpuDefault, rosetta_arg, kpi_ml_get_cpu_count());
+                           rosetta_cpu_flags(has_rosetta || rosetta_arg != kRosettaCpuDefault, rosetta_arg,
+                                             kpi_ml_get_cpu_count());
     __atomic_store_n(&malum_trap_census_abi.flags, flags, __ATOMIC_RELEASE);
     g_shim_flags = flags;
     g_frint = frint;
@@ -213,19 +214,17 @@ uint64_t configure_shim(const Defaults &defaults) noexcept {
     g_rosetta_default = !has_rosetta;
     g_shim_configured = true;
     klog("[malum:trap] flagm: fast=%u nop=%u frint=%u veneers=%u (malum_flagm_patch=%u%s)\n",
-         (flags & kFlagFlagmFast) ? 1u : 0u, (flags & kFlagFlagmNop) ? 1u : 0u, frint ? 1u : 0u, veneers ? 1u : 0u,
-         g_flagm_patch, has_flagm ? "" : ", default");
+         (flags & kFlagFlagmFast) ? 1u : 0u, (flags & kFlagFlagmNop) ? 1u : 0u, frint ? 1u : 0u,
+         veneers ? 1u : 0u, g_flagm_patch, has_flagm ? "" : ", default");
     if (has_rosetta)
         klog("[malum:trap] x86_64 threads run on CPU %u, or the highest present below it "
              "(malum_rosetta_cpu)\n",
              rosetta_cpu(flags));
     const char *mode = corecrypto ? "rewrite" : "emulate";
     if (has_fips)
-        klog("[malum:trap] corecrypto pages: %s (malum_pacrw=%u fips_mode=0x%x)\n", mode,
-             pacrw, fips_mode);
+        klog("[malum:trap] corecrypto pages: %s (malum_pacrw=%u fips_mode=0x%x)\n", mode, pacrw, fips_mode);
     else
-        klog("[malum:trap] corecrypto pages: %s (malum_pacrw=%u, no fips_mode)\n", mode,
-             pacrw);
+        klog("[malum:trap] corecrypto pages: %s (malum_pacrw=%u, no fips_mode)\n", mode, pacrw);
     return flags;
 }
 

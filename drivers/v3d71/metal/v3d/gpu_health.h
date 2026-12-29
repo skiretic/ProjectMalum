@@ -40,11 +40,14 @@ static inline bool gpu_health_failed(struct gpu_health *h, uint64_t job, uint64_
     const uint64_t oldest = h->failed_at[h->next]; /* of the last GPU_BAD_JOBS, with this one */
     if (h->off || (!h->on_trial && (!oldest || now - oldest > GPU_BAD_WINDOW))) return false;
     if (h->back_at && now - h->back_at >= GPU_PAUSE_LONGEST) h->pause = 0;
-    h->pause = !h->pause ? GPU_PAUSE_FIRST : h->pause * 2 < GPU_PAUSE_LONGEST ? h->pause * 2 : GPU_PAUSE_LONGEST;
+    h->pause = !h->pause                          ? GPU_PAUSE_FIRST
+               : h->pause * 2 < GPU_PAUSE_LONGEST ? h->pause * 2
+                                                  : GPU_PAUSE_LONGEST;
     h->retry_at = now + h->pause;
     h->off = true;
     h->on_trial = false;
-    for (int i = 0; i < GPU_BAD_JOBS; i++) h->failed_at[i] = 0;
+    for (int i = 0; i < GPU_BAD_JOBS; i++)
+        h->failed_at[i] = 0;
     return true;
 }
 

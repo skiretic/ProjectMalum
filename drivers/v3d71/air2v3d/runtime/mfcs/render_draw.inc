@@ -83,8 +83,9 @@ static int rp_bind_stage(struct mfrp_pass *ps, const struct mfrp_pipeline *p, co
 
 #ifdef MALUM_G77_METAL
 static bool rp_is_attachment(const struct mfrp_pass *ps, const struct mfcs_texture *bt);
-static const struct mf_surface *rp_texture(struct mfrp_pass *ps, const struct mfcs_texture *bt, enum mf_format mf,
-                                           struct mf_surface *out, char *err, size_t err_size) {
+static const struct mf_surface *rp_texture(struct mfrp_pass *ps, const struct mfcs_texture *bt,
+                                           enum mf_format mf, struct mf_surface *out, char *err,
+                                           size_t err_size) {
     if (!mf_format_cpp(mf) || rp_is_attachment(ps, bt)) {
         snprintf(err, err_size, "a texture of format %u%s", bt->pixel_format,
                  rp_is_attachment(ps, bt) ? " that is a target of the pass, read at other pixels" : "");
@@ -897,7 +898,8 @@ static int rp_draw(struct mfrp_pass *ps, const struct mfrp_draw_state *st, const
         goto out_free;
     }
     if (!mf_job_draw(&ps->job, &d)) {
-        snprintf(err, err_size, "%s: draw encoding failed%s%s", p->name, ps->job.why[0] ? ": " : "", ps->job.why);
+        snprintf(err, err_size, "%s: draw encoding failed%s%s", p->name, ps->job.why[0] ? ": " : "",
+                 ps->job.why);
         goto out_free;
     }
     mf_job_cover(&ps->job, &ps->job.last_clip, 1, NULL, 0); /* (only with tile_cover) */
@@ -1380,8 +1382,10 @@ int mfrp_pass_end_mip(struct mfrp_pass *ps, const struct mfcs_texture *root, uin
         both = both || (ps->rts[i].store && ps->rts[i].resolve.bo);
     if (both) {
         ok = rp_split(ps, MF_RP_BARRIER, err, err_size);
-        for (uint32_t i = 0; ok && i < ps->job.nrt; i++) ps->job.rt[i].store = false;
-        for (unsigned i = 0; ok && i < 2; i++) ps->job.zs[i].store = false;
+        for (uint32_t i = 0; ok && i < ps->job.nrt; i++)
+            ps->job.rt[i].store = false;
+        for (unsigned i = 0; ok && i < 2; i++)
+            ps->job.zs[i].store = false;
     }
 #endif
     if (ok && !rp_copy_shadows(ps, err, err_size)) ok = 0;

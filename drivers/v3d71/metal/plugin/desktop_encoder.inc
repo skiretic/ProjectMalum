@@ -192,7 +192,8 @@ static BOOL rv_reads_outside(const RvVert *v, const uint8_t *ok, NSUInteger n, M
     const BOOL texels = s && !s->_rvNormalized;
     const float w = texels ? (float)t->_width : 1.0f, h = texels ? (float)t->_height : 1.0f;
     for (NSUInteger i = 0; i < n; ++i)
-        if (ok[i] && (v[i].u0 < -0.001f * w || v[i].u0 > 1.001f * w || v[i].v0 < -0.001f * h || v[i].v0 > 1.001f * h))
+        if (ok[i] &&
+            (v[i].u0 < -0.001f * w || v[i].u0 > 1.001f * w || v[i].v0 < -0.001f * h || v[i].v0 > 1.001f * h))
             return YES;
     return NO;
 }
@@ -535,7 +536,8 @@ static BOOL rv_reads_outside(const RvVert *v, const uint8_t *ok, NSUInteger n, M
         }
         if (indexed) { /* two triangles of a rectangle share two of its corners */
             NSUInteger back = 1;
-            while (back <= 4u && recent[(k - back) & 3u] != vid) ++back;
+            while (back <= 4u && recent[(k - back) & 3u] != vid)
+                ++back;
             recent[k & 3u] = vid;
             if (back <= 4u) {
                 vok[k] = vok[k - back];
@@ -602,8 +604,12 @@ static BOOL rv_reads_outside(const RvVert *v, const uint8_t *ok, NSUInteger n, M
     }
 
     if (MALUM_GRAPHICS_DIAGNOSTICS && vmax >= 0) { /* "latecheck" */
-        if (indexed && ip) rv_late_note(_cb, (MalumV3DBuffer *)ibObj, (const uint8_t *)ip, cnt * (it == 1u ? 4u : 2u), "indices");
-        if (genBuf) rv_late_note_binding(self, 1, genBuf + (size_t)vmin * geometry.stride, (size_t)(vmax - vmin + 1) * geometry.stride, "vertices");
+        if (indexed && ip)
+            rv_late_note(_cb, (MalumV3DBuffer *)ibObj, (const uint8_t *)ip, cnt * (it == 1u ? 4u : 2u),
+                         "indices");
+        if (genBuf)
+            rv_late_note_binding(self, 1, genBuf + (size_t)vmin * geometry.stride,
+                                 (size_t)(vmax - vmin + 1) * geometry.stride, "vertices");
         for (int q = 0; q < fetches; ++q)
             if (fetch[q].perVertex)
                 rv_late_note_binding(self, fetch[q].slot, fetch[q].from + (size_t)vmin * fetch[q].stride,
@@ -618,11 +624,14 @@ static BOOL rv_reads_outside(const RvVert *v, const uint8_t *ok, NSUInteger n, M
         if (sTold < 400) {
             ++sTold;
             char m[280];
-            snprintf(m, sizeof(m), "VERTICES LEFT OUT: %u index, %u position, %u place of %lu, type %lu, %s, from %lu base %lld, buffer %lu bytes, "
+            snprintf(m, sizeof(m),
+                     "VERTICES LEFT OUT: %u index, %u position, %u place of %lu, type %lu, %s, from %lu base "
+                     "%lld, buffer %lu bytes, "
                      "target %lux%lu, M %g %g %g %g w %g %g %g %g",
-                     gone[0], gone[1], gone[2], (unsigned long)cnt, (unsigned long)pt, indexed ? "indexed" : "in order", (unsigned long)vstart,
-                     (long long)bv, (unsigned long)genLen, (unsigned long)_colorTex->_width, (unsigned long)_colorTex->_height, M[0], M[5],
-                     M[12], M[13], M[3], M[7], M[11], M[15]);
+                     gone[0], gone[1], gone[2], (unsigned long)cnt, (unsigned long)pt,
+                     indexed ? "indexed" : "in order", (unsigned long)vstart, (long long)bv,
+                     (unsigned long)genLen, (unsigned long)_colorTex->_width,
+                     (unsigned long)_colorTex->_height, M[0], M[5], M[12], M[13], M[3], M[7], M[11], M[15]);
             malum_public_log(m);
         }
     }
@@ -737,8 +746,14 @@ static BOOL rv_reads_outside(const RvVert *v, const uint8_t *ok, NSUInteger n, M
         if (verts != stackVerts) free(verts);
         if (vok != stackOk) free(vok);
         _readsOutside = YES;
-        const BOOL done = [self _rvDraw:ptAsked start:vstart count:cntAsked indexed:indexed indexBuf:ibObj
-                            indexOffset:ibo indexType:it baseVertex:bv];
+        const BOOL done = [self _rvDraw:ptAsked
+                                  start:vstart
+                                  count:cntAsked
+                                indexed:indexed
+                               indexBuf:ibObj
+                            indexOffset:ibo
+                              indexType:it
+                             baseVertex:bv];
         _readsOutside = NO;
         return done;
     }
@@ -1247,7 +1262,8 @@ static BOOL rv_reads_outside(const RvVert *v, const uint8_t *ok, NSUInteger n, M
      * texture) that is either written raw into an RGBA16Float target (SDF build passes, optionally
      * merged with sdf_union) or turned into glass rim highlights (dkf). */
     if (R.fs == RV_FS_QC && R.qcOp == RV_OP_IMG) {
-        int sdfIn = (R.qcIn0 == RV_IN_RSD || R.qcIn0 == RV_IN_SCD || R.qcIn0 == RV_IN_DFR || R.qcIn0 == RV_IN_DFA);
+        int sdfIn =
+            (R.qcIn0 == RV_IN_RSD || R.qcIn0 == RV_IN_SCD || R.qcIn0 == RV_IN_DFR || R.qcIn0 == RV_IN_DFA);
         int srcF = (R.qcIn0 == RV_IN_SRC && tex0 && tex0->_pixelFormat == 115u);
         if ((R.texFn == RV_TF_DKF || R.texFn == RV_TF_DFF) && (sdfIn || srcF)) {
             R.sdfPath = 1;

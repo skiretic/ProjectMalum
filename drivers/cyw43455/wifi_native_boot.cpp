@@ -749,10 +749,8 @@ bool service_tx_ring(NativeStation &station) noexcept {
     unsigned retry_from = count;
     alignas(8) uint8_t room[kTxRoom];
     for (unsigned i = 0; i < count; ++i) {
-        const unsigned payload_len =
-            copy_skywalk_tx_payload(*batch[i], room + kTxHeadroom, kStationFrameMax);
-        const auto tx =
-            payload_len ? station.radio.send_in_place(room, payload_len) : RadioLink::Tx::Failed;
+        const unsigned payload_len = copy_skywalk_tx_payload(*batch[i], room + kTxHeadroom, kStationFrameMax);
+        const auto tx = payload_len ? station.radio.send_in_place(room, payload_len) : RadioLink::Tx::Failed;
         if (tx == RadioLink::Tx::Blocked) {
             retry_from = i;
             more = true;
@@ -1050,7 +1048,7 @@ void worker(void *context) noexcept {
         const bool recent_io = station->last_traffic_us != 0u && (now_us - station->last_traffic_us) < 50000u;
         const bool active = tx_busy || moved || recent_io || st == RadioLink::Station::Joining ||
                             st == RadioLink::Station::Associated;
-        const auto pace = active                                  ? Pace::Active
+        const auto pace = active                                ? Pace::Active
                           : st == RadioLink::Station::Connected ? Pace::Linked
                           : station->endpoint.radio_up          ? Pace::Idle
                                                                 : Pace::Off;

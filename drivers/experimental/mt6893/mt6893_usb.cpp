@@ -502,7 +502,8 @@ extern "C" MALUM_HOOK void malum_mt6893_usb_report(void *device, void *, uint32_
     }
     if (mt6893_guide::enabled() && status == 0u && (data & 0x0000FFFFFFFFFFFFULL) != 0u) {
         const uint32_t key = static_cast<uint32_t>(data >> 40) & 0xFFu;
-        mt6893_guide::keyboard_key(key >= kUsageA && key <= kUsageZ ? static_cast<char>('A' + key - kUsageA) : '\0');
+        mt6893_guide::keyboard_key(key >= kUsageA && key <= kUsageZ ? static_cast<char>('A' + key - kUsageA)
+                                                                    : '\0');
     }
     const uint32_t line = __atomic_add_fetch(&s_lines, 1u, __ATOMIC_RELAXED);
     if (line == kMaxLines + 1u) klog("######## more key changes are counted, not shown\n");

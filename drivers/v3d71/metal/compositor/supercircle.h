@@ -30,7 +30,8 @@ static inline float rv_supercircle_coverage(float u, float v, float pu, float pv
 /* supercircle_sdf_image, function 21 "scd": the same shape as a distance field for a whole rectangle. x, y: from its
  * middle, not negative. shape: half width, half height. style: straightness for x and y, and the corner's radius.
  * out: distance in the units of x (negative inside) and the direction outwards. */
-static inline void rv_supercircle_sdf(float x, float y, const float *shape, const float *style, float out[3]) {
+static inline void rv_supercircle_sdf(float x, float y, const float *shape, const float *style,
+                                      float out[3]) {
     const float kx = style[0], ky = style[1], radius = __builtin_fabsf(style[2]);
     const float corner = 1.528665f * radius; /* the length of the side that the curve takes */
     const float round = corner + (radius - corner) * (kx > ky ? kx : ky);

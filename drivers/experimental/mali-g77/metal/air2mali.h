@@ -34,19 +34,19 @@ enum a2m_sysval {
     A2M_SYS_VIEWPORT_OFFSET = 3, /* float[3], vertex */
     A2M_SYS_FIRST_VERTEX = 6,
     A2M_SYS_BASE_INSTANCE = 7,
-    A2M_SYS_NOPERSPECTIVE = 8, /* mask, vertex */
-    A2M_SYS_RT_CONVERSION = 0, /* uint[8], fragment: internal conversion of each target, for LD_TILE */
+    A2M_SYS_NOPERSPECTIVE = 8,  /* mask, vertex */
+    A2M_SYS_RT_CONVERSION = 0,  /* uint[8], fragment: internal conversion of each target, for LD_TILE */
     A2M_SYS_BLEND_CONSTANT = 8, /* float[4], fragment that blends */
-    A2M_SYS_GROUPS = 0,        /* uint[3], kernel: threadgroups of the dispatch */
-    A2M_SYS_BASE_GROUP = 3,    /* uint[3], kernel */
-    A2M_SYS_GROUP_SIZE = 6,    /* uint[3], kernel whose threadgroup size comes with the dispatch */
+    A2M_SYS_GROUPS = 0,         /* uint[3], kernel: threadgroups of the dispatch */
+    A2M_SYS_BASE_GROUP = 3,     /* uint[3], kernel */
+    A2M_SYS_GROUP_SIZE = 6,     /* uint[3], kernel whose threadgroup size comes with the dispatch */
 };
 
 enum a2m_late { /* why a fragment shader's depth and stencil test must wait for it */
-    A2M_WRITES_DEPTH = 1,
-    A2M_WRITES_STENCIL = 2,
-    A2M_WRITES_MEMORY = 4,
-    A2M_PER_SAMPLE = 8, /* no reason to wait: it runs once for each sample */
+                A2M_WRITES_DEPTH = 1,
+                A2M_WRITES_STENCIL = 2,
+                A2M_WRITES_MEMORY = 4,
+                A2M_PER_SAMPLE = 8, /* no reason to wait: it runs once for each sample */
 };
 
 struct a2m_program {

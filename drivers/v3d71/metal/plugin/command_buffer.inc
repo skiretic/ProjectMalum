@@ -776,7 +776,7 @@ struct rv_overlap {
     uint64_t seq;
     struct rv_handlers done;
 };
-static int gOverlapPending; /* command buffers on the overlap queue */
+static int gOverlapPending;                           /* command buffers on the overlap queue */
 static _Thread_local const void *t_rvOverlapHandlers; /* whose completed handlers this thread runs */
 static void rv_overlap_handlers(void *ctx) {
     struct rv_overlap *o = ctx;
@@ -1330,7 +1330,9 @@ static void rv_load_log(MalumV3DCommandBuffer *cb) {
     if (now - since >= 5.0) {
         const double used = (double)clock_gettime_nsec_np(12 /* CLOCK_PROCESS_CPUTIME_ID */) * 1e-9;
         if (since != 0.0 && now - since < 8.0)
-            snprintf(m, sizeof(m), "LOAD %.2f s: %u commits, %u with a picture, %u recorded encoders, %.3f s of processor time; at the commit: %d",
+            snprintf(m, sizeof(m),
+                     "LOAD %.2f s: %u commits, %u with a picture, %u recorded encoders, %.3f s of processor "
+                     "time; at the commit: %d",
                      now - since, commits, presents, encoders, used - cpu, cb->_rvRecord);
         since = now;
         cpu = used;
@@ -1354,7 +1356,8 @@ static void rv_load_log(MalumV3DCommandBuffer *cb) {
         }
     }
     rv_late_check(self);
-    if (gIsWindowServer) rv_ws_queue_depth(); /* also before the first picture is shown, and in tests that show none */
+    if (gIsWindowServer)
+        rv_ws_queue_depth(); /* also before the first picture is shown, and in tests that show none */
     /* The scanout converter may read another import of the same IOSurface. It joins the compositor's open
      * job, so the passes folded into that job are finished after it is queued. */
 #ifdef MALUM_G77_METAL
@@ -1363,14 +1366,16 @@ static void rv_load_log(MalumV3DCommandBuffer *cb) {
      * one completes on another thread when its last job has. "overlap" in malum_off: it waits, "midcommit": it
      * waits for those that show nothing. One that a completed handler commits is always waited for: the thread that
      * would complete it runs that handler. */
-    const BOOL later = gIsWindowServer && rv_ws_commit_queue() && !_sigCount &&
-                       !_rvDrawableCount && !rv_off_word("overlap") && !t_rvOverlapHandlers && rv_overlap_queue() &&
-                       (_presentTex ? gDev.displayDirectedSwaps && !_cpuWrotePresent && _presentTex->_iosurface && malum_surface_kind(_presentTex) == 1
+    const BOOL later = gIsWindowServer && rv_ws_commit_queue() && !_sigCount && !_rvDrawableCount &&
+                       !rv_off_word("overlap") && !t_rvOverlapHandlers && rv_overlap_queue() &&
+                       (_presentTex ? gDev.displayDirectedSwaps && !_cpuWrotePresent &&
+                                          _presentTex->_iosurface && malum_surface_kind(_presentTex) == 1
                                     : !rv_off_word("midcommit"));
 #else
     const BOOL later = NO;
 #endif
-    const BOOL queue = later || (rv_ws_commit_queue() && gDev.displayDirectedSwaps && _presentTex && !_cpuWrotePresent);
+    const BOOL queue =
+        later || (rv_ws_commit_queue() && gDev.displayDirectedSwaps && _presentTex && !_cpuWrotePresent);
     const BOOL folded = queue || (gIsWindowServer && __atomic_load_n(&_renderTicket.held, __ATOMIC_ACQUIRE));
     const BOOL appAsync = !gIsWindowServer && !t_rvAppOverlapThread && !rv_app_sync_commit() &&
                           !rv_cb_defers(self) && !_cpuWrotePresent && !gDisplay.cpu[0] &&
@@ -1841,7 +1846,8 @@ static void rv_load_log(MalumV3DCommandBuffer *cb) {
     static int sDefer = -1;
     if (sDefer < 0) sDefer = getenv("MALUM_DEFER_DONE") ? 1 : 0;
     /* one that was waited for still completes after those before it */
-    if (overlapJob || (gIsWindowServer && !t_rvOverlapHandlers && __atomic_load_n(&gOverlapPending, __ATOMIC_ACQUIRE))) {
+    if (overlapJob ||
+        (gIsWindowServer && !t_rvOverlapHandlers && __atomic_load_n(&gOverlapPending, __ATOMIC_ACQUIRE))) {
         struct rv_overlap *o = calloc(1, sizeof(*o));
         if (o) {
             __atomic_add_fetch(&gOverlapPending, 1, __ATOMIC_ACQ_REL);

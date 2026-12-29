@@ -187,7 +187,8 @@ void worker(void *) noexcept {
             const Locked l;
             g->memory.lock_gpu();
             if (!g->hardware.interrupts) g->hardware.poll();
-            g->hardware.gpu->watch(now_usec(), g->hardware.simulated ? kJobLimitUs * kSimulatedSlower : kJobLimitUs);
+            g->hardware.gpu->watch(now_usec(),
+                                   g->hardware.simulated ? kJobLimitUs * kSimulatedSlower : kJobLimitUs);
             const u32 resets = g->hardware.gpu->resets();
             const bool stuck = g->hardware.gpu->stuck();
             g->memory.unlock_gpu();
@@ -204,15 +205,18 @@ void worker(void *) noexcept {
             const u64 last = g->service.status(0).failed_last;
             g77::Service::Failure f;
             if (last != g->failure_told && g->service.failure(last, f)) {
-                klog("[MT6893-GPU] job %llu FAILED: %s, status %#x, address %#llx, of %s; buffer before it: %#llx, %llu bytes%s\n",
-                     f.number, malum_fail_name(f.reason), f.status, f.has_address ? f.address : 0u, name_of(f.owner), f.near_va,
-                     f.near_bytes, f.near_named ? ", of this job" : "");
+                klog("[MT6893-GPU] job %llu FAILED: %s, status %#x, address %#llx, of %s; buffer before it: "
+                     "%#llx, %llu bytes%s\n",
+                     f.number, malum_fail_name(f.reason), f.status, f.has_address ? f.address : 0u,
+                     name_of(f.owner), f.near_va, f.near_bytes, f.near_named ? ", of this job" : "");
                 if (f.gone_bytes)
-                    klog("[MT6893-GPU] job %llu: the address was in a buffer that went away %llu jobs before: %#llx, %llu bytes\n",
+                    klog("[MT6893-GPU] job %llu: the address was in a buffer that went away %llu jobs "
+                         "before: %#llx, %llu bytes\n",
                          f.number, f.gone_jobs, f.gone_va, f.gone_bytes);
                 g77::Service::Gone old;
                 for (u32 n = 0; n < 12u && !f.gone_bytes && g->service.gone(f.owner, n, old); ++n)
-                    klog("[MT6893-GPU] job %llu: went away: %#llx, %llu bytes, after job %llu\n", f.number, old.va, old.bytes, old.job);
+                    klog("[MT6893-GPU] job %llu: went away: %#llx, %llu bytes, after job %llu\n", f.number,
+                         old.va, old.bytes, old.job);
                 auto &kept = g->failures[g->failure_count++ % 3u];
                 kept.what = f;
                 kept.seconds = static_cast<u32>(now_usec() / 1000000u);
@@ -225,14 +229,16 @@ void worker(void *) noexcept {
             }
             /* Test programs never hang the GPU or let a job fail on purpose: nothing runs after the first one. A display
              * that has seen too many goes on with the CPU: the plug-in is told Offline from now on. */
-            const bool enough = (g->hardware.failures && g->service.desktop_failed() >= g->hardware.failures) ||
-                                (g->hardware.tests_only && resets);
+            const bool enough =
+                (g->hardware.failures && g->service.desktop_failed() >= g->hardware.failures) ||
+                (g->hardware.tests_only && resets);
             if ((enough || stuck || g->clock_lost) && !g->given_up) {
                 g->given_up = true;
                 g->memory.lock_gpu();
                 const bool quiet = g->hardware.gpu->halt();
                 g->memory.unlock_gpu();
-                klog("[MT6893-GPU] %s, the GPU is %s\n", g->hardware.tests_only ? "tests STOPPED" : "GIVEN UP, the CPU draws",
+                klog("[MT6893-GPU] %s, the GPU is %s\n",
+                     g->hardware.tests_only ? "tests STOPPED" : "GIVEN UP, the CPU draws",
                      quiet ? "reset and off" : "STILL RUNNING");
                 g->service.collect();
                 kpi_IOLockWakeup(g->lock, g, false);
@@ -264,16 +270,26 @@ v3d_svc::ServiceClass<kClientBytes> g_clients{};
 v3d_svc::Publication g_live{};
 void (*g_client_base_dtor)(void *) = nullptr;
 
-const OSMetaClass *node_meta(const void *) noexcept { return g_node.type.as_meta(); }
-const OSMetaClass *service_meta(const void *) noexcept { return g_service.type.as_meta(); }
-const OSMetaClass *client_meta(const void *) noexcept { return g_clients.type.as_meta(); }
-OSObject *no_alloc(const OSMetaClass *) noexcept { return nullptr; }
+const OSMetaClass *node_meta(const void *) noexcept {
+    return g_node.type.as_meta();
+}
+const OSMetaClass *service_meta(const void *) noexcept {
+    return g_service.type.as_meta();
+}
+const OSMetaClass *client_meta(const void *) noexcept {
+    return g_clients.type.as_meta();
+}
+OSObject *no_alloc(const OSMetaClass *) noexcept {
+    return nullptr;
+}
 void never_freed(void *) noexcept {}
 
 Client &client(void *self) noexcept {
     return *reinterpret_cast<Client *>(static_cast<uint8_t *>(self) + kClientState);
 }
-u64 owner(const void *self) noexcept { return reinterpret_cast<uintptr_t>(self); }
+u64 owner(const void *self) noexcept {
+    return reinterpret_cast<uintptr_t>(self);
+}
 
 /* Who asks for a client. malum_gpu_apps: 1 lets the programs named here in as well, 2 every program. */
 enum class Who { Nobody, Program, WindowServer };
@@ -297,7 +313,8 @@ bool let_in(Named &n, task_t task) noexcept {
     if (!n.starts || now - n.since_us > kStartsUs) n.starts = 0, n.since_us = now;
     n.last = task;
     n.refused = ++n.starts > kStarts;
-    klog("[MT6893-GPU] %s %s\n", n.name, n.refused ? "starts again and again: no GPU for it any more" : "may use the GPU");
+    klog("[MT6893-GPU] %s %s\n", n.name,
+         n.refused ? "starts again and again: no GPU for it any more" : "may use the GPU");
     return !n.refused;
 }
 
@@ -329,13 +346,20 @@ Who who_asks(task_t task) noexcept {
 
 IOReturn code(g77::Result r) noexcept {
     switch (r) {
-    case g77::Result::Ok: return kIOReturnSuccess;
-    case g77::Result::BadArgument: return kIOReturnBadArgument;
-    case g77::Result::NotFound: return kIOReturnNotFound;
-    case g77::Result::NoMemory: return kIOReturnNoMemory;
-    case g77::Result::Busy: return kIOReturnBusy;
-    case g77::Result::Offline: return kIOReturnOffline;
-    default: return kIOReturnUnsupported;
+    case g77::Result::Ok:
+        return kIOReturnSuccess;
+    case g77::Result::BadArgument:
+        return kIOReturnBadArgument;
+    case g77::Result::NotFound:
+        return kIOReturnNotFound;
+    case g77::Result::NoMemory:
+        return kIOReturnNoMemory;
+    case g77::Result::Busy:
+        return kIOReturnBusy;
+    case g77::Result::Offline:
+        return kIOReturnOffline;
+    default:
+        return kIOReturnUnsupported;
     }
 }
 
@@ -357,7 +381,8 @@ IOReturn client_close(void *self) noexcept {
     return kIOReturnSuccess;
 }
 
-IOReturn client_memory(void *self, uint32_t type, IOOptionBits *options, IOMemoryDescriptor **memory) noexcept {
+IOReturn client_memory(void *self, uint32_t type, IOOptionBits *options,
+                       IOMemoryDescriptor **memory) noexcept {
     if (!memory) return kIOReturnBadArgument;
     const Locked l;
     g77::Pages *pages = g->service.pages(type, owner(self));
@@ -449,8 +474,8 @@ IOReturn answer_buffer(IOExternalMethodArguments &a, u32 handle, u32 va, u64 byt
     return kIOReturnSuccess;
 }
 
-IOReturn client_method(void *self, uint32_t method, IOExternalMethodArguments *args, IOExternalMethodDispatch *,
-                       OSObject *, void *) noexcept {
+IOReturn client_method(void *self, uint32_t method, IOExternalMethodArguments *args,
+                       IOExternalMethodDispatch *, OSObject *, void *) noexcept {
     if (!args) return kIOReturnBadArgument;
     IOExternalMethodArguments &a = *args;
     method = malum_plain_method(method);
@@ -495,10 +520,13 @@ IOReturn client_method(void *self, uint32_t method, IOExternalMethodArguments *a
         if (count == 4u) return kIOReturnNotFound; /* MALUM_JOB_MARKS_CLEAN is known here */
         if ((count != 1u && !range) || in[0] > UINT32_MAX || (range && !in[2])) return kIOReturnBadArgument;
         const Locked l;
-        return code(g->service.sync(static_cast<u32>(in[0]), owner(self), range ? in[1] : 0u, range ? in[2] : 0u));
+        return code(
+            g->service.sync(static_cast<u32>(in[0]), owner(self), range ? in[1] : 0u, range ? in[2] : 0u));
     }
-    case MALUM_SUBMIT_CL2: return submit<MalumQueuedCl>(self, a);
-    case MALUM_SUBMIT_CSD2: return submit<MalumQueuedCsd>(self, a);
+    case MALUM_SUBMIT_CL2:
+        return submit<MalumQueuedCl>(self, a);
+    case MALUM_SUBMIT_CSD2:
+        return submit<MalumQueuedCsd>(self, a);
     case MALUM_WAIT_SEQNO:
     case MALUM_QUERY_QUEUE: {
         const bool waits = method == MALUM_WAIT_SEQNO;
@@ -516,9 +544,16 @@ IOReturn client_method(void *self, uint32_t method, IOExternalMethodArguments *a
             if (!waits && count) failed = g->service.failure(in[0], f);
         }
         const u64 words[MALUM_QUEUE_DETAIL_WORDS] = {
-            s.completed, s.submitted, s.failed_last, 0u, s.submitted - s.completed, 0u,
-            failed ? f.reason | (f.has_address ? u64{MALUM_FAILF_VA} << 16 : 0u) : 0u, failed ? f.address : 0u};
-        const uint32_t most = !waits && count ? uint32_t{MALUM_QUEUE_DETAIL_WORDS} : uint32_t{MALUM_QUEUE_WORDS};
+            s.completed,
+            s.submitted,
+            s.failed_last,
+            0u,
+            s.submitted - s.completed,
+            0u,
+            failed ? f.reason | (f.has_address ? u64{MALUM_FAILF_VA} << 16 : 0u) : 0u,
+            failed ? f.address : 0u};
+        const uint32_t most =
+            !waits && count ? uint32_t{MALUM_QUEUE_DETAIL_WORDS} : uint32_t{MALUM_QUEUE_WORDS};
         if (!a.scalarOutput) a.scalarOutputCount = 0u;
         if (a.scalarOutputCount > most) a.scalarOutputCount = most;
         for (uint32_t i = 0; i < a.scalarOutputCount; ++i)
@@ -537,7 +572,8 @@ IOReturn client_method(void *self, uint32_t method, IOExternalMethodArguments *a
         a.scalarOutput[0] = 2u;
         a.scalarOutputCount = 1u;
         return kIOReturnSuccess;
-    default: return kIOReturnUnsupported;
+    default:
+        return kIOReturnUnsupported;
     }
 }
 
@@ -586,19 +622,24 @@ IOService *publish() noexcept {
         g_clients.type.init(kClientName, &kpi_gMetaClass_IOUserClient, kClientBytes, no_alloc) &&
         g_service.type.init("MalumG77Accelerator", &kpi_gMetaClass_IOGPU, kServiceBytes, no_alloc);
     if (module) kpi_OSMetaClass_postModLoad(module);
-    if (!ok || !g_node.prepare(kpi_vtable_IOService, kpi::kVtableSlotsIOService, [](uint64_t *v) {
-            set_vslot(v, kpi::kSlotDtorD1, never_freed);
-            set_vslot(v, kpi::kSlotDtorD0, never_freed);
-            set_vslot(v, kpi::kSlotGetMetaClass, node_meta);
-        }) || !g_clients.prepare(kpi_vtable_IOUserClient, kpi::kVtableSlotsIOUserClient, [](uint64_t *v) {
-            g_client_base_dtor = reinterpret_cast<void (*)(void *)>(v[kpi::kSlotDtorD1]);
-            set_vslot(v, kpi::kSlotDtorD1, client_destroy);
-            set_vslot(v, kpi::kSlotDtorD0, client_delete);
-            set_vslot(v, kpi::kSlotGetMetaClass, client_meta);
-            set_vslot(v, kpi::kSlotUCClientClose, client_close);
-            set_vslot(v, kpi::kSlotUCClientMemoryForType, client_memory);
-            set_vslot(v, kpi::kSlotUCExternalMethod, client_method);
-        }) || !g_service.prepare(kpi_vtable_IOGPU, kpi::kVtableSlotsIOGPU, [](uint64_t *v) {
+    if (!ok ||
+        !g_node.prepare(kpi_vtable_IOService, kpi::kVtableSlotsIOService,
+                        [](uint64_t *v) {
+                            set_vslot(v, kpi::kSlotDtorD1, never_freed);
+                            set_vslot(v, kpi::kSlotDtorD0, never_freed);
+                            set_vslot(v, kpi::kSlotGetMetaClass, node_meta);
+                        }) ||
+        !g_clients.prepare(kpi_vtable_IOUserClient, kpi::kVtableSlotsIOUserClient,
+                           [](uint64_t *v) {
+                               g_client_base_dtor = reinterpret_cast<void (*)(void *)>(v[kpi::kSlotDtorD1]);
+                               set_vslot(v, kpi::kSlotDtorD1, client_destroy);
+                               set_vslot(v, kpi::kSlotDtorD0, client_delete);
+                               set_vslot(v, kpi::kSlotGetMetaClass, client_meta);
+                               set_vslot(v, kpi::kSlotUCClientClose, client_close);
+                               set_vslot(v, kpi::kSlotUCClientMemoryForType, client_memory);
+                               set_vslot(v, kpi::kSlotUCExternalMethod, client_method);
+                           }) ||
+        !g_service.prepare(kpi_vtable_IOGPU, kpi::kVtableSlotsIOGPU, [](uint64_t *v) {
             set_vslot(v, kpi::kSlotDtorD1, never_freed);
             set_vslot(v, kpi::kSlotDtorD0, never_freed);
             set_vslot(v, kpi::kSlotGetMetaClass, service_meta);
@@ -694,16 +735,19 @@ static void report_ends() noexcept {
     load_log::keep(t.get());
     if (const u32 order = g->hardware.gpu->order(); order & (g77::FlushAll | g77::Alone)) {
         const auto f = g->hardware.gpu->flushes();
-        klog("[MT6893-GPU] order %u: all flushed before %u jobs, given up %u, longest %llu us\n", order, f.done, f.given_up, f.longest_us);
+        klog("[MT6893-GPU] order %u: all flushed before %u jobs, given up %u, longest %llu us\n", order,
+             f.done, f.given_up, f.longest_us);
     }
     const u32 early = ends[g77::Vertex].early + ends[g77::Fragment].early;
     if (early == g->early_told || g->early_lines >= 8u) return;
     g->early_told = early;
     ++g->early_lines;
-    klog("[MT6893-GPU] EARLY END %u: slot %u job %u, %u kHz for %llu us, chains %#x then %#x; status, head, config, next after the clear: "
-         "%#x %#x %#x %#x; 1 us: %#x %#x %#x %#x; 3 us: %#x %#x %#x %#x\n", early, e.slot, e.number, e.clock_khz, e.clock_us, e.first_chain,
-         e.chain, e.at[0].status, e.at[0].head, e.at[0].config, e.at[0].next, e.at[1].status, e.at[1].head, e.at[1].config, e.at[1].next,
-         e.at[2].status, e.at[2].head, e.at[2].config, e.at[2].next);
+    klog("[MT6893-GPU] EARLY END %u: slot %u job %u, %u kHz for %llu us, chains %#x then %#x; status, head, "
+         "config, next after the clear: "
+         "%#x %#x %#x %#x; 1 us: %#x %#x %#x %#x; 3 us: %#x %#x %#x %#x\n",
+         early, e.slot, e.number, e.clock_khz, e.clock_us, e.first_chain, e.chain, e.at[0].status,
+         e.at[0].head, e.at[0].config, e.at[0].next, e.at[1].status, e.at[1].head, e.at[1].config,
+         e.at[1].next, e.at[2].status, e.at[2].head, e.at[2].config, e.at[2].next);
 }
 
 void report_load(uint64_t us, uint64_t pictures) noexcept {
@@ -753,8 +797,10 @@ void report_load(uint64_t us, uint64_t pictures) noexcept {
             if (!hex) return line.number(value);
             char digits[17] = {}; /* a 64-bit number, without zeros in front */
             u32 n = 1;
-            while (n < 16u && value >> (4u * n)) n++;
-            for (u32 k = 0; k < n; k++) digits[k] = "0123456789abcdef"[value >> (4u * (n - 1u - k)) & 15u];
+            while (n < 16u && value >> (4u * n))
+                n++;
+            for (u32 k = 0; k < n; k++)
+                digits[k] = "0123456789abcdef"[value >> (4u * (n - 1u - k)) & 15u];
             line.word(digits);
         };
         put("job ", f.what.number, false);
@@ -827,7 +873,7 @@ uint64_t busy_us(bool &working) noexcept {
 namespace {
 constexpr u64 kTurnOwner = 1; /* owners, no addresses of clients */
 [[maybe_unused]] constexpr u64 kTester = 2;
-}
+} // namespace
 #ifndef MALUM_WIFI /* the tests, see mt6893_gpu_clock.cpp */
 bool test_buffer(uint64_t bytes, TestBuffer &out, bool desktop) noexcept {
     const Locked l;
@@ -848,8 +894,10 @@ volatile uint32_t *test_uncached(const TestBuffer &buffer) noexcept {
     const Locked l;
     u64 bytes = 0;
     const u64 pa = g->memory.segment(*g->service.pages(buffer.handle, buffer.owner), 0u, &bytes);
-    klog("[GPU-JOB] buffer %#x: memory %#llx, CPU attribute %#x\n", buffer.va, pa, memory_attribute(buffer.at));
-    return pa && bytes >= 0x4000u ? reinterpret_cast<volatile uint32_t *>(kpi_ml_io_map(pa, 0x4000u)) : nullptr;
+    klog("[GPU-JOB] buffer %#x: memory %#llx, CPU attribute %#x\n", buffer.va, pa,
+         memory_attribute(buffer.at));
+    return pa && bytes >= 0x4000u ? reinterpret_cast<volatile uint32_t *>(kpi_ml_io_map(pa, 0x4000u))
+                                  : nullptr;
 }
 /* No cache maintenance here: test_sync() before, and after the end for what the GPU wrote. */
 uint64_t test_submit(const TestBuffer &job, const TestBuffer *use, uint32_t count) noexcept {
@@ -905,9 +953,12 @@ void test_report(uint64_t number) noexcept {
     const auto look = g->hardware.gpu->look(as);
     g->memory.unlock_gpu();
     const auto &s = look.slot[g77::Vertex];
-    klog("[MT6893-GPU] job %llu: %s, status %#x, address %#llx; slot status %#x head %#x config %#x next %#x; space %u config %#x status %#x "
-         "fault %#x at %#llx; MMU raw %#x, GPU raw %#x\n", number, failed ? "failed" : "no failure noted", f.status, f.address, s.status, s.head,
-         s.config, s.command_next, as, look.config, look.as_status, look.fault_status, look.fault_address, look.mmu_raw, look.gpu_raw);
+    klog("[MT6893-GPU] job %llu: %s, status %#x, address %#llx; slot status %#x head %#x config %#x next "
+         "%#x; space %u config %#x status %#x "
+         "fault %#x at %#llx; MMU raw %#x, GPU raw %#x\n",
+         number, failed ? "failed" : "no failure noted", f.status, f.address, s.status, s.head, s.config,
+         s.command_next, as, look.config, look.as_status, look.fault_status, look.fault_address, look.mmu_raw,
+         look.gpu_raw);
 }
 #endif
 
@@ -938,7 +989,8 @@ bool turn_adopt(IOMemoryDescriptor *memory, IOSurface *surface, u32 &handle, u32
     if (!block || kpi_IOGeneralMemoryDescriptor_prepare(memory, kIODirectionInOut) != kIOReturnSuccess) {
         if (block) kpi_IOFreeData(block, sizeof(Block));
         if (surface || memory)
-            kpi_OSObject_release(surface ? reinterpret_cast<const OSObject *>(surface) : reinterpret_cast<const OSObject *>(memory));
+            kpi_OSObject_release(surface ? reinterpret_cast<const OSObject *>(surface)
+                                         : reinterpret_cast<const OSObject *>(memory));
         return false;
     }
     *block = {memory, nullptr, surface, nullptr};
@@ -956,8 +1008,9 @@ bool turn_prepare(const TurnRequest &r) noexcept {
     g->service.desktop(Turner::kOwner);
     u64 bytes = 0;
     if (g->service.create(mt6893_turn::kBytes, Turner::kOwner, t.job, t.job_va) != g77::Result::Ok ||
-        !turn_adopt(kpi_IOMemoryDescriptor_withPhysicalAddress(r.panel, r.panel_bytes, kIODirectionInOut), nullptr, t.panel,
-                    t.panel_va, bytes) || bytes != r.panel_bytes) {
+        !turn_adopt(kpi_IOMemoryDescriptor_withPhysicalAddress(r.panel, r.panel_bytes, kIODirectionInOut),
+                    nullptr, t.panel, t.panel_va, bytes) ||
+        bytes != r.panel_bytes) {
         klog("[MT6893-GPU] no memory to turn pictures: the CPU does it\n");
         return false;
     }
@@ -979,7 +1032,8 @@ Turner::Kept *turn_surface(IOSurface *surface) noexcept {
     *place = {};
     kpi_OSObject_retain(reinterpret_cast<const OSObject *>(surface));
     Turner::Kept k{surface, 0, 0, 0, 0};
-    if (!turn_adopt(kpi_IOSurface_getMemoryDescriptor(surface), surface, k.handle, k.va, k.bytes)) return nullptr;
+    if (!turn_adopt(kpi_IOSurface_getMemoryDescriptor(surface), surface, k.handle, k.va, k.bytes))
+        return nullptr;
     *place = k;
     return place;
 }
@@ -1008,8 +1062,9 @@ bool turn(const TurnRequest &r, uint64_t &handed_over) noexcept {
         r.panel_offset + u64{r.panel_pitch} * (kColumns - 1) + kRows * 4u > r.panel_bytes)
         return false;
     kpi_clock_get_uptime(&k->used);
-    mt6893_turn::write_job(t.memory, t.job_va, {static_cast<u32>(k->va + r.offset), r.pitch, static_cast<u32>(t.panel_va + r.panel_offset),
-                                             r.panel_pitch, r.half});
+    mt6893_turn::write_job(t.memory, t.job_va,
+                           {static_cast<u32>(k->va + r.offset), r.pitch,
+                            static_cast<u32>(t.panel_va + r.panel_offset), r.panel_pitch, r.half});
     cpu_cache_clean_inv(t.memory, mt6893_turn::kProgramsAt);
     MalumQueuedCsd q{};
     q.csd.cfg[0] = t.job_va + mt6893_turn::kJobAt;
@@ -1019,8 +1074,11 @@ bool turn(const TurnRequest &r, uint64_t &handed_over) noexcept {
     q.bo_handles[2] = k->handle;
     u64 number = 0;
     g77::Result result;
-    for (uint32_t tries = 0; (result = g->stopping ? g77::Result::Offline : g->service.submit(q, Turner::kOwner, number, k->handle)) ==
-                             g77::Result::Busy && tries < 100; ++tries) { /* WindowServer has filled the queue */
+    for (uint32_t tries = 0; (result = g->stopping ? g77::Result::Offline
+                                                   : g->service.submit(q, Turner::kOwner, number,
+                                                                       k->handle)) == g77::Result::Busy &&
+                             tries < 100;
+         ++tries) { /* WindowServer has filled the queue */
         uint64_t now = 0, delta = 0;
         kpi_clock_get_uptime(&now);
         kpi_nanoseconds_to_absolutetime(5000000u, &delta);

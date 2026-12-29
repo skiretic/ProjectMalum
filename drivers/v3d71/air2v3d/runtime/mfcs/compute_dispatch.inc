@@ -269,8 +269,8 @@ static struct variant *get_variant(struct mfcs_pipeline *p, const struct variant
     mf_perf_record_setup(0, mf_perf_now_ns() - lower_start);
     v->ok = mf_compute_compile(&g_dev, s, tex32, &v->cp, g_log);
     if (!v->ok) {
-        snprintf(err, err_size, "%s: " COMPILE_FAILED " (local %ux%ux%u)", p->name, COMPILE_WHY, key->local[0],
-                 key->local[1], key->local[2]);
+        snprintf(err, err_size, "%s: " COMPILE_FAILED " (local %ux%ux%u)", p->name, COMPILE_WHY,
+                 key->local[0], key->local[1], key->local[2]);
         logf_("mfcs: %s", err);
         return NULL;
     }

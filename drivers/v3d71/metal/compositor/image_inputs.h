@@ -52,8 +52,7 @@ static const struct {
     {23, "clr", RV_IN_ZERO}, {24, "red", RV_IN_RED},  {25, "alp", RV_IN_ALP},  {32, "inv", RV_IN_INV},
     {33, "sa1", RV_IN_AAA1}, {34, "sr1", RV_IN_RRR1}, {35, "srg", RV_IN_RRRG}, {37, "wht", RV_IN_WHT},
     {38, "grn", RV_IN_GRN},  {39, "blu", RV_IN_BLU},  {42, "dst", RV_IN_DST},  {46, "dfr", RV_IN_DFR},
-    {47, "dfa", RV_IN_DFA},  {11, "sup", RV_IN_SUP},  {18, "scf", RV_IN_SCF},
-    {21, "scd", RV_IN_SCD},
+    {47, "dfa", RV_IN_DFA},  {11, "sup", RV_IN_SUP},  {18, "scf", RV_IN_SCF},  {21, "scd", RV_IN_SCD},
 };
 
 /* RV_IN_NONE: an input the built-in renderer does not know */
@@ -71,7 +70,8 @@ static inline int rv_input_for_function(unsigned function) {
 enum { RV_COORD_NONE = 0, RV_COORD_CLAMP = 5 };
 static inline int rv_input_moves(const char *token) {
     for (; *token && *token != '_'; ++token)
-        if (token[0] == 'C' && token[1] >= 'a' && token[1] <= 'z' && !(token[1] == 'c' && token[2] == 'l')) return 1;
+        if (token[0] == 'C' && token[1] >= 'a' && token[1] <= 'z' && !(token[1] == 'c' && token[2] == 'l'))
+            return 1;
     return 0;
 }
 

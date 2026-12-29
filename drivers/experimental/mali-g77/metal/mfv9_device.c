@@ -12,7 +12,8 @@
 bool mf_device_init(struct mf_device *dev, const struct mf_backend_ops *ops, void *backend) {
     *dev = (struct mf_device){.ops = ops, .backend = backend};
     glsl_type_singleton_init_or_ref();
-    if (ops == &mf_iokit_ops) mfv9_keep_nir = ((struct mf_iokit *)backend)->info.hub_ident1 == MALUM_G77_SIMULATED;
+    if (ops == &mf_iokit_ops)
+        mfv9_keep_nir = ((struct mf_iokit *)backend)->info.hub_ident1 == MALUM_G77_SIMULATED;
     return true;
 }
 /* Only the V3D compiler tries several strategies for a large shader. */
@@ -33,7 +34,8 @@ struct mf_bo *mfv9_stack(struct mf_device *dev, uint32_t bytes, uint32_t *storag
     const uint32_t each = 1u << g77_log2(bytes < 16 ? 16 : bytes), i = g77_log2(each) - 4;
     if (i >= sizeof(dev->stacks) / sizeof(dev->stacks[0])) return NULL;
     pthread_mutex_lock(&lock);
-    const bool ok = mfv9_grown(dev, &dev->stacks[i], each * MFV9_CORE_THREADS * MFV9_CORES, "thread stacks", false);
+    const bool ok =
+        mfv9_grown(dev, &dev->stacks[i], each * MFV9_CORE_THREADS * MFV9_CORES, "thread stacks", false);
     pthread_mutex_unlock(&lock);
     if (!ok) return NULL;
     g77_stack(storage, each, dev->stacks[i]->offset);

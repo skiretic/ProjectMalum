@@ -19,12 +19,13 @@
 #define CELL_WIDTH 8u
 #define CELL_HEIGHT 16u
 #define SCROLL_ROWS 12u
-#define THREAD_CPU 400              /* the thread's core, low 16 bits, as the debugger compares it with debugger_cpu */
-#define MAP_WRITE_COMBINED 6u       /* VM_WIMG_WCOMB: Device-GRE in this kernel */
+#define THREAD_CPU 400 /* the thread's core, low 16 bits, as the debugger compares it with debugger_cpu */
+#define MAP_WRITE_COMBINED 6u /* VM_WIMG_WCOMB: Device-GRE in this kernel */
 
 extern volatile uint64_t *g_pl011_base HIDDEN;
 /* osfmk/console/video_console.c, addresses in el1_only.py */
-extern volatile uint32_t gc_x HIDDEN, gc_y HIDDEN, gc_enabled HIDDEN, gc_escape HIDDEN, gc_columns HIDDEN, gc_rows HIDDEN;
+extern volatile uint32_t gc_x HIDDEN, gc_y HIDDEN, gc_enabled HIDDEN, gc_escape HIDDEN, gc_columns HIDDEN,
+    gc_rows HIDDEN;
 extern volatile uint32_t vc_background HIDDEN, panics HIDDEN, debugger_entries HIDDEN, debugger_cpu HIDDEN;
 extern uint8_t *gc_attributes HIDDEN, *gc_characters HIDDEN, *gc_colors HIDDEN;
 extern volatile uint8_t gc_color HIDDEN;
@@ -33,10 +34,15 @@ extern void *kernel_memmove(void *to, const void *from, uint64_t size) HIDDEN;
 extern void gc_scroll_up(uint32_t top, uint32_t bottom) HIDDEN;
 extern void panic(const char *format, ...) HIDDEN;
 extern const char screen_test_text[] HIDDEN;
-extern uint64_t io_map(uint64_t pa, uint64_t size, uint32_t flags, uint32_t protection, uint32_t unmappable) HIDDEN;
+extern uint64_t io_map(uint64_t pa, uint64_t size, uint32_t flags, uint32_t protection,
+                       uint32_t unmappable) HIDDEN;
 
-static inline volatile uint64_t *field(uint32_t at) { return g_pl011_base + at / 8; }
-static inline int turned(void) { return g_pl011_base && *field(RL_PANEL_VA); }
+static inline volatile uint64_t *field(uint32_t at) {
+    return g_pl011_base + at / 8;
+}
+static inline int turned(void) {
+    return g_pl011_base && *field(RL_PANEL_VA);
+}
 static inline uint64_t ticks(void) {
     uint64_t t;
     __asm__ volatile("isb\n mrs %0, cntvct_el0" : "=r"(t));
@@ -45,20 +51,28 @@ static inline uint64_t ticks(void) {
 
 static void copy(uint32_t x, uint32_t y, uint32_t width, uint32_t height) {
     const struct rotation r = {
-        (const void *)*field(RL_PICTURE_VA), (void *)*field(RL_PANEL_VA), PICTURE_PITCH, PANEL_PITCH,
-        PICTURE_WIDTH, PICTURE_HEIGHT,
+        (const void *)*field(RL_PICTURE_VA),
+        (void *)*field(RL_PANEL_VA),
+        PICTURE_PITCH,
+        PANEL_PITCH,
+        PICTURE_WIDTH,
+        PICTURE_HEIGHT,
     };
     rotate_rect(&r, x, y, width, height);
 }
-static void copy_cell(uint32_t x, uint32_t y) { copy(x * CELL_WIDTH, y * CELL_HEIGHT, CELL_WIDTH, CELL_HEIGHT); }
+static void copy_cell(uint32_t x, uint32_t y) {
+    copy(x * CELL_WIDTH, y * CELL_HEIGHT, CELL_WIDTH, CELL_HEIGHT);
+}
 
 /* In place of initialize_screen's call of io_map. The picture is part of the memory below topOfKernelData, which the
  * kernel has mapped already, cacheable. The panel is mapped here, once, in the way the picture would have been. */
-HIDDEN uint64_t screen_map(uint64_t pa, uint64_t size, uint32_t flags, uint32_t protection, uint32_t unmappable) {
+HIDDEN uint64_t screen_map(uint64_t pa, uint64_t size, uint32_t flags, uint32_t protection,
+                           uint32_t unmappable) {
     if (!g_pl011_base || !*field(RL_PANEL_PA) || pa != *field(RL_PICTURE_PA))
         return io_map(pa, size, flags, protection, unmappable);
     if (!*field(RL_PANEL_VA))
-        *field(RL_PANEL_VA) = io_map(*field(RL_PANEL_PA), PANEL_SIZE, MAP_WRITE_COMBINED, protection, unmappable);
+        *field(RL_PANEL_VA) =
+            io_map(*field(RL_PANEL_PA), PANEL_SIZE, MAP_WRITE_COMBINED, protection, unmappable);
     *field(RL_COPY_ALL) = 1;
     return *field(RL_PICTURE_VA);
 }
@@ -80,7 +94,8 @@ static void free_lock_in_panic(void *lock) {
     volatile uint8_t *const ticket = (volatile uint8_t *)lock + 10;
     const uint8_t *thread;
     __asm__ volatile("mrs %0, tpidr_el1" : "=r"(thread));
-    if (!panics || !debugger_entries || debugger_cpu != *(const volatile uint16_t *)(thread + THREAD_CPU)) return;
+    if (!panics || !debugger_entries || debugger_cpu != *(const volatile uint16_t *)(thread + THREAD_CPU))
+        return;
     uint64_t freq;
     __asm__ volatile("mrs %0, cntfrq_el0" : "=r"(freq));
     for (const uint64_t from = ticks(); (ticket[0] & 0xfeu) != ticket[1];) {
@@ -107,12 +122,12 @@ HIDDEN void screen_unlock(void *lock) {
         const int all = *field(RL_COPY_ALL) || (before >> 32 && !gc_escape);
         if (all) {
             *field(RL_COPY_ALL) = 0;
-            __asm__ volatile("dmb sy");             /* screen_enable: the clearing is visible before the flag */
+            __asm__ volatile("dmb sy"); /* screen_enable: the clearing is visible before the flag */
             copy(0, 0, PICTURE_WIDTH, PICTURE_HEIGHT);
         } else {
-            copy_cell(old_x, old_y);                /* the character, or the old cursor */
+            copy_cell(old_x, old_y); /* the character, or the old cursor */
             if (x != old_x || y != old_y) copy_cell(x, y);
-            if (x && (y != old_y || x - 1 != old_x)) copy_cell(x - 1, y);   /* a character after a line wrap */
+            if (x && (y != old_y || x - 1 != old_x)) copy_cell(x - 1, y); /* a character after a line wrap */
         }
         __asm__ volatile("dsb st");
         const uint64_t took = ticks() - start;
@@ -137,15 +152,17 @@ HIDDEN uint32_t screen_scroll(uint32_t top, uint32_t bottom) {
     uint8_t *const picture = (uint8_t *)*field(RL_PICTURE_VA) + top * row;
     kernel_memmove(picture, picture + SCROLL_ROWS * row, keep * row);
     const uint64_t color = vc_background | (uint64_t)vc_background << 32;
-    for (uint64_t *p = (uint64_t *)(picture + keep * row), *end = p + SCROLL_ROWS * row / 8; p < end; ++p) *p = color;
+    for (uint64_t *p = (uint64_t *)(picture + keep * row), *end = p + SCROLL_ROWS * row / 8; p < end; ++p)
+        *p = color;
     const uint64_t columns = gc_columns;
-    if (columns && bottom <= gc_rows) {             /* what is on the screen, which later scrolls and escapes use */
-        uint8_t *const parts[3] = { gc_attributes, gc_characters, gc_colors };
-        const uint8_t blank[3] = { 0, ' ', gc_color };
+    if (columns && bottom <= gc_rows) { /* what is on the screen, which later scrolls and escapes use */
+        uint8_t *const parts[3] = {gc_attributes, gc_characters, gc_colors};
+        const uint8_t blank[3] = {0, ' ', gc_color};
         for (uint32_t i = 0; i < 3; ++i) {
             uint8_t *const part = parts[i] + top * columns;
             kernel_memmove(part, part + SCROLL_ROWS * columns, keep * columns);
-            for (uint64_t k = keep * columns; k < (keep + SCROLL_ROWS) * columns; ++k) part[k] = blank[i];
+            for (uint64_t k = keep * columns; k < (keep + SCROLL_ROWS) * columns; ++k)
+                part[k] = blank[i];
         }
     }
     *field(RL_SCROLLS) += 1;

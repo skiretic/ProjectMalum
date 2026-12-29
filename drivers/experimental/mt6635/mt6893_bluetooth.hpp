@@ -141,8 +141,10 @@ template <class Bus> class Bluetooth {
         }
         if (firmware_talk(p)) {
             if (b.talk_++ == 0u)
-                MT6893_RADIO_LOG(b.bus_, "Bluetooth: the firmware's own messages are kept from macOS, first %02x%02x%02x\n",
-                                 p.data[0], p.data[1], p.data[2]);
+                MT6893_RADIO_LOG(
+                    b.bus_,
+                    "Bluetooth: the firmware's own messages are kept from macOS, first %02x%02x%02x\n",
+                    p.data[0], p.data[1], p.data[2]);
             return;
         }
         b.deliver_(b.context_, p);

@@ -22,8 +22,8 @@ struct SerialBackend {
     void (*opening)(SerialPort &);
     bool (*prepare)(SerialPort &); /* without the lock, may take seconds: brings the link back in step */
     void (*closing)(SerialPort &);
-    void (*pause)(SerialPort &); /* the port became inactive but stays open */
-    void (*wake)(SerialPort &);  /* there is something to send, or the port's state changed */
+    void (*pause)(SerialPort &);        /* the port became inactive but stays open */
+    void (*wake)(SerialPort &);         /* there is something to send, or the port's state changed */
     uint32_t (*flush_tx)(SerialPort &); /* how many bytes from tx_head on have to go out all the same */
     void (*flush_rx)(SerialPort &);
     void (*read)(SerialPort &); /* the receive ring has room again */
