@@ -465,6 +465,9 @@ static void rv_rec_play(MalumV3DRecEncoder *r, id to) {
         }
         [inv setArgument:&cp atIndex:(NSInteger)i];
     }
+    /* retainArguments keeps the target too. That is this encoder, which would then hold itself and everything it recorded for
+     * good; the replay names its own target. */
+    [inv setTarget:nil];
     [inv retainArguments];
     if (!rv_rec_grow((void ***)&_inv, &_ninv, &_capInv)) {
         [self rvRecFail:"deferred command buffer: out of memory"];

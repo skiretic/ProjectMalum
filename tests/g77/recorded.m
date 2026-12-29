@@ -1,11 +1,12 @@
 /* recorded: work that is recorded while it is encoded and runs at the commit, where that could go wrong: signals and waits in
  * one command buffer and over two, a wait for a value that comes after the commit, a parallel encoder, a command buffer that is
- * never committed, all bindings by array, a kernel, and what the processor writes last.
+ * never committed, all bindings by array, a kernel, and what the processor writes last. Then: is everything let go afterwards?
  *   recorded PLUGIN.bundle|-     "-": this Mac's GPU
  * SPDX-License-Identifier: MIT */
 #import <Foundation/Foundation.h>
 #import <Metal/Metal.h>
 #include <mach/mach.h>
+#include <objc/runtime.h>
 #ifdef DEVICE
 #include <IOKit/IOKitLib.h>
 static mach_port_t host_service(void) { return IOServiceGetMatchingService(0, IOServiceMatching("IOAccelerator")); }
@@ -46,6 +47,33 @@ static void copy(id<MTLCommandBuffer> cb, id<MTLBuffer> a, id<MTLBuffer> b) {
 }
 static void check(const char *what, uint64_t is, uint64_t want) { const int ok = is == want; bad += !ok; printf("%s %s: %llx, want %llx\n", ok ? "ok  " : "FAIL", what, is, want); }
 static int over(id<MTLCommandBuffer> cb) { for (int i = 0; i < 3000 && cb.status < MTLCommandBufferStatusCompleted; i++) usleep(1000); if (cb.error) printf("     %s\n", cb.error.localizedDescription.UTF8String); return (int)cb.status; }
+/* Command buffers that use a buffer of their own through frequent and rare calls; how many of those buffers outlive them. */
+static _Atomic int g_alive;
+@interface Life : NSObject
+@end
+@implementation Life
+- (id)init { g_alive++; return [super init]; }
+- (void)dealloc { g_alive--; [super dealloc]; }
+@end
+static id<MTLBuffer> counted(void) {
+    static const char key; id<MTLBuffer> b = [[d newBufferWithLength:256 options:0] autorelease];
+    objc_setAssociatedObject(b, &key, [[Life new] autorelease], OBJC_ASSOCIATION_RETAIN); return b;
+}
+static void lives(const char *what, int kind) {
+    const int before = g_alive;
+    for (int i = 0; i < 100; i++) @autoreleasepool {
+        id<MTLBuffer> b = counted(), o = counted(); id<MTLTexture> t = target(); id<MTLCommandBuffer> x = [q commandBuffer]; const NSUInteger at[1] = {0};
+        if (kind == 0) { id<MTLRenderCommandEncoder> e = [x renderCommandEncoderWithDescriptor:pass(t, 0)]; box(e, -1, 1, 9, 0, 0); [e setVertexBuffer:b offset:0 atIndex:1]; [e endEncoding]; }
+        if (kind == 1) { id<MTLRenderCommandEncoder> e = [x renderCommandEncoderWithDescriptor:pass(t, 0)]; [e pushDebugGroup:@"rare"]; [e setVertexBuffers:&b offsets:at withRange:NSMakeRange(1, 1)]; box(e, -1, 1, 9, 0, 0); [e popDebugGroup]; [e endEncoding]; }
+        if (kind == 2) copy(x, b, o);
+        if (kind == 3) { id<MTLComputeCommandEncoder> e = [x computeCommandEncoder]; const uint32_t n = 1; [e setComputePipelineState:add]; [e setBuffers:&b offsets:at withRange:NSMakeRange(0, 1)]; [e setBytes:&n length:4 atIndex:1]; [e dispatchThreads:MTLSizeMake(8, 1, 1) threadsPerThreadgroup:MTLSizeMake(8, 1, 1)]; [e endEncoding]; }
+        if (kind == 4) { id<MTLParallelRenderCommandEncoder> pe = [x parallelRenderCommandEncoderWithDescriptor:pass(t, 0)]; id<MTLRenderCommandEncoder> e = [pe renderCommandEncoder]; [e setVertexBuffers:&b offsets:at withRange:NSMakeRange(1, 1)]; box(e, -1, 1, 9, 0, 0); [e endEncoding]; [pe endEncoding]; }
+        if (kind != 5) [x commit], [x waitUntilCompleted];
+        else { id<MTLBlitCommandEncoder> e = [x blitCommandEncoder]; [e pushDebugGroup:@"rare"]; [e copyFromBuffer:b sourceOffset:0 toBuffer:o destinationOffset:0 size:64]; [e popDebugGroup]; [e endEncoding]; }
+    }
+    for (int i = 0; i < 1000 && g_alive > before + 4; i++) usleep(1000);
+    const int left = g_alive - before, ok = left <= 4; bad += !ok; printf("%s let go, %s: %d of 200 buffers are left\n", ok ? "ok  " : "FAIL", what, left);
+}
 int main(int c, char **v) { @autoreleasepool {
     alarm(60); setvbuf(stdout, NULL, _IOLBF, 0);
     if (c > 1 && v[1][0] != '-') { NSBundle *b = [NSBundle bundleWithPath:@(v[1])]; if (![b load]) return 2; d = [[[b principalClass] alloc] initWithAcceleratorPort:host_service()]; }
@@ -83,4 +111,5 @@ int main(int c, char **v) { @autoreleasepool {
         id<MTLComputeCommandEncoder> ce = [x computeCommandEncoder]; [ce setComputePipelineState:add]; [ce setBuffer:a offset:0 atIndex:0]; for (uint32_t i = 1; i < 3; i++) { [ce setBytes:&i length:4 atIndex:1]; [ce dispatchThreads:MTLSizeMake(8, 1, 1) threadsPerThreadgroup:MTLSizeMake(8, 1, 1)]; } [ce endEncoding];
         pa[1] = 6; [x commit]; check("arrays and a kernel, status", over(x), 4); check("arrays", pixel(t, 8, 8), 0xff00004d); check("kernel", pa[1], (6 * 3 + 1) * 3 + 2);
     }
+    lives("frequent calls", 0); lives("rare calls", 1); lives("copies", 2); lives("a kernel", 3); lives("parallel", 4); lives("never committed", 5);
     printf("recorded: %s\n", bad ? "FAILED" : "PASSED"); return bad != 0; } }
