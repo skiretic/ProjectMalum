@@ -479,6 +479,7 @@ static inline const uint8_t *rv_enc_vbuf(MalumV3DRenderCommandEncoder *e, NSUInt
         }
     }
     float tcMax = 0.0f;
+    unsigned gone[3] = {0}; /* vertices without an index, a position, a place in front of the eye */
     /* where each attribute comes from: the same for all vertices of the draw */
     struct {
         const uint8_t *from, *end;
@@ -512,6 +513,7 @@ static inline const uint8_t *rv_enc_vbuf(MalumV3DRenderCommandEncoder *e, NSUInt
             vid = (int64_t)(vstart + k);
         vok[k] = 0;
         if (vid < 0) {
+            gone[0]++;
             recent[k & 3u] = -1;
             continue;
         }
@@ -529,7 +531,10 @@ static inline const uint8_t *rv_enc_vbuf(MalumV3DRenderCommandEncoder *e, NSUInt
         tc0[0] = tc0[1] = tc1[0] = tc1[1] = 0.0f;
         col[0] = col[1] = col[2] = col[3] = 1.0f;
         if (vs == RV_VS_QC_GEN) {
-            if (!malum_vertex(geometry, genBuf, genLen, (size_t)vid, pos, tc0, tc1, col)) continue;
+            if (!malum_vertex(geometry, genBuf, genLen, (size_t)vid, pos, tc0, tc1, col)) {
+                gone[1]++;
+                continue;
+            }
         } else {
             int okPos = 0;
             float *outs[4] = {pos, tc0, tc1, col};
@@ -539,12 +544,18 @@ static inline const uint8_t *rv_enc_vbuf(MalumV3DRenderCommandEncoder *e, NSUInt
                 const int got = rv_fetch_attr(ap, fetch[q].end, fetch[q].format, outs[fetch[q].out]);
                 if (fetch[q].out == 0) okPos = got;
             }
-            if (!okPos) continue;
+            if (!okPos) {
+                gone[1]++;
+                continue;
+            }
         }
         float cx = M[0] * pos[0] + M[4] * pos[1] + M[8] * pos[2] + M[12] * pos[3];
         float cy = M[1] * pos[0] + M[5] * pos[1] + M[9] * pos[2] + M[13] * pos[3];
         float cw = M[3] * pos[0] + M[7] * pos[1] + M[11] * pos[2] + M[15] * pos[3];
-        if (!(cw > 1e-6f) || !rv_isfinite(cx) || !rv_isfinite(cy)) continue;
+        if (!(cw > 1e-6f) || !rv_isfinite(cx) || !rv_isfinite(cy)) {
+            gone[2]++;
+            continue;
+        }
         RvVert *v = &verts[k];
         v->x = (float)(vpX + ((double)(cx / cw) + 1.0) * 0.5 * vpW);
         v->y = (float)(vpY + (1.0 - (double)(cy / cw)) * 0.5 * vpH);
@@ -572,6 +583,21 @@ static inline const uint8_t *rv_enc_vbuf(MalumV3DRenderCommandEncoder *e, NSUInt
         if (au > tcMax) tcMax = au;
         if (av > tcMax) tcMax = av;
         vok[k] = 1;
+    }
+
+    if (MALUM_GRAPHICS_DIAGNOSTICS && (gone[0] | gone[1] | gone[2])) {
+        /* their triangles are left out without a word: is that what is missing in the Dock now and then? */
+        static unsigned sTold;
+        if (sTold < 400) {
+            ++sTold;
+            char m[280];
+            snprintf(m, sizeof(m), "VERTICES LEFT OUT: %u index, %u position, %u place of %lu, type %lu, %s, from %lu base %lld, buffer %lu bytes, "
+                     "target %lux%lu, M %g %g %g %g w %g %g %g %g",
+                     gone[0], gone[1], gone[2], (unsigned long)cnt, (unsigned long)pt, indexed ? "indexed" : "in order", (unsigned long)vstart,
+                     (long long)bv, (unsigned long)genLen, (unsigned long)_colorTex->_width, (unsigned long)_colorTex->_height, M[0], M[5],
+                     M[12], M[13], M[3], M[7], M[11], M[15]);
+            malum_public_log(m);
+        }
     }
 
     /* ---- point / line primitives -> exact triangle coverage ----
