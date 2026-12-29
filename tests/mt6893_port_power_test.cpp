@@ -186,11 +186,8 @@ Reading last_reading() noexcept {
     r.mv = g_mv;
     return r;
 }
-bool without_linux() noexcept {
-    return g_no_linux;
-}
-bool pretends_no_linux() noexcept {
-    return g_pretends;
+bool from_bootloader() noexcept {
+    return g_no_linux && !g_pretends;
 }
 } // namespace malum::mt6893_safety
 

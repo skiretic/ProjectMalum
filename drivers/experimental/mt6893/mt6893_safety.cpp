@@ -76,8 +76,9 @@ struct State {
     /* The bootloader's fuse values are there, good or bad, and no record of Linux: nobody has set up the buses. Set before any
      * other driver starts. */
     bool no_linux, pretends;
-    bool cold;    /* and the values are good: linux_values has only `golden`, and it is from the fuses */
-    bool suspect; /* the calibration gives values that cannot be */
+    bool cold;     /* and the values are good: linux_values has only `golden`, and it is from the fuses */
+    uint32_t chip; /* Fuses::chip, 0: not known */
+    bool suspect;  /* the calibration gives values that cannot be */
     bool compared;
     uint32_t raw_sum, raw_same_since;
     uint32_t sensors_on; /* bit per sensor, for the log */
@@ -635,6 +636,7 @@ void take_fuses(const MmioRegion &page) noexcept {
     if (why) return;
     g.cold = true;
     g.linux_values.golden = g.fuses.golden;
+    g.chip = g.fuses.chip;
 }
 
 void set_up_sensors() noexcept {
@@ -686,15 +688,19 @@ void take_handover() noexcept {
 
 } // namespace
 
+bool from_bootloader() noexcept {
+    return g.real && g.no_linux && !g.pretends;
+}
+uint32_t chip_class() noexcept {
+    return g.chip;
+}
+
 bool amplifiers_confirmed() noexcept {
     return g.real && __atomic_load_n(&g.amplifiers_done, __ATOMIC_ACQUIRE);
 }
 
 bool without_linux() noexcept {
     return g.no_linux;
-}
-bool pretends_no_linux() noexcept {
-    return g.pretends;
 }
 bool second_charger_off() noexcept {
     return g.real && g.mode != 0u && __atomic_load_n(&g.charger2, __ATOMIC_ACQUIRE) == 0;

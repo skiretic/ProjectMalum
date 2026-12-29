@@ -158,7 +158,7 @@ void check_alive(uint32_t wait_ms) noexcept {
 void start() noexcept {
     int value = -1;
     if (!kpi_PE_parse_boot_argn("malum_usb_5v", &value, sizeof(value)))
-        value = mt6893_safety::without_linux() && !mt6893_safety::pretends_no_linux() ? 1 : 0;
+        value = mt6893_safety::from_bootloader() ? 1 : 0;
     if (value != 1) return;
     uint8_t volts = 0u, limit = 0u;
     {

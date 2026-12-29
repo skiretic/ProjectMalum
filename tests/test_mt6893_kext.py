@@ -349,6 +349,7 @@ class TestMt6893Kext(unittest.TestCase):
             self.run_cpp("mt6893_touch_driver.cpp", Path(td))
             self.run_cpp("mt6893_clock_identity_test.cpp", Path(td))
             self.run_cpp("mt6893_clock_test.cpp", Path(td))
+            self.run_cpp("mt6893_clock_start_test.cpp", Path(td))
             self.run_cpp("mt6893_charge_test.cpp", Path(td))
             self.run_cpp("mt6893_port_power_test.cpp", Path(td))
             self.run_cpp("mt6893_cpu_labels_test.cpp", Path(td))
