@@ -29,7 +29,7 @@ SECTIONS {
   . = 0x44000000;
   .payload : { *(.payload) *(.text* .rodata* .data*) }
   .payload_bss : { *(.bss*) *(.payload_bss) }
-  . = 0x46d1e000;
+  . = 0x46d8e000;
   .abi : { *(.abi) }
   . = 0x4828006c;
   .cmdline : { *(.cmdline) }

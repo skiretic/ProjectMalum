@@ -10,7 +10,7 @@
 #define GICD ((volatile uint32_t *)0x08000000UL)
 #define GICC ((volatile uint32_t *)0x08010000UL)
 #define UART ((volatile uint32_t *)0x09000000UL)
-#define ABI ((volatile uint64_t *)0x46d1e000UL) /* SHIM_ABI_PA */
+#define ABI ((volatile uint64_t *)0x46d8e000UL) /* SHIM_ABI_PA */
 #define ABI_MAGIC 0x32534e4350415254ULL
 #define SPI 40u
 
