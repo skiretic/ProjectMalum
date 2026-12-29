@@ -21,13 +21,20 @@ CFLAGS = ["-ffreestanding", "-nostdlib", "-static", "-no-pie", "-O2", "-Wall", "
 @unittest.skipUnless(shutil.which(CC) and shutil.which(QEMU), f"needs {CC} and {QEMU}")
 class TestEarlyIrq(unittest.TestCase):
     def test_hook_before_and_after_the_gic_driver(self) -> None:
+        self.run_with(2)
+
+    def test_gicv3(self) -> None:
+        """The handheld hung at its first timer interrupt when the hook took the GICv2 path there."""
+        self.run_with(3, "-DTEST_GICV3", "-Wno-unused-variable")
+
+    def run_with(self, version: int, *defines: str) -> None:
         with tempfile.TemporaryDirectory() as td:
             elf = Path(td) / "early_irq.elf"
-            subprocess.run([CC, *CFLAGS, *XLATE.includes, str(TESTS / "early_irq_qemu.c"), str(XLATE / "fcma_fp.S"),
+            subprocess.run([CC, *CFLAGS, *defines, *XLATE.includes, str(TESTS / "early_irq_qemu.c"), str(XLATE / "fcma_fp.S"),
                             "-DMALUM_LSE2_TEST", str(XLATE / "lse2_ops.S"),
                             "-o", str(elf)], check=True)
             res = subprocess.run(
-                [QEMU, "-M", "virt,gic-version=2", "-cpu", "cortex-a76", "-m", "256", "-display", "none", "-serial",
+                [QEMU, "-M", f"virt,gic-version={version}", "-cpu", "cortex-a76", "-m", "256", "-display", "none", "-serial",
                  "stdio", "-monitor", "none", "-no-reboot", "-kernel", str(elf)],
                 stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=60)
         self.assertIn("early_irq: PASS", res.stdout, res.stdout + res.stderr)

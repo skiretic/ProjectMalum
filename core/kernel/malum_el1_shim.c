@@ -986,15 +986,17 @@ __attribute__((section(".text.gicv2"))) static void gicv3_ns_hw_crumb(void *ctx,
 
 __attribute__((section(".text.gicv2"))) uint64_t malum_gicv2_sleh_irq_hook(void) {
     uint64_t ic = *(volatile uint64_t *)VMA2_G_INT_CTRL;
-    volatile uint32_t *gicc = (volatile uint32_t *)(*(volatile uint64_t *)VMA2_GICC_VA_PTR);
-    if (!gicc) { /* GICv3, where nothing sets it: on a GICv2 no MRS ID_AA64PFR0_EL1 for each interrupt */
-        if (!has_gicv3_sysregs() || !is_gicv3_ns()) return ic;
+    /* First of all: with a GICv3 the pointer below is not null, it holds the address of the redistributors. */
+    if (has_gicv3_sysregs()) {
+        if (!is_gicv3_ns()) return ic;
         const gicv3_ns_ops_t ops = {
             gicv3_ns_hw_read_hppir1,   gicv3_ns_hw_read_iar1, gicv3_ns_hw_write_eoir1,
             gicv3_ns_hw_handle_vtimer, gicv3_ns_hw_repend,    gicv3_ns_hw_crumb,
         };
         return gicv3_ns_sleh_irq_dispatch(ic, &ops, (void *)0);
     }
+    volatile uint32_t *gicc = (volatile uint32_t *)(*(volatile uint64_t *)VMA2_GICC_VA_PTR);
+    if (!gicc) return ic;
     const uint64_t published = ic != 0ULL;
     if (published && *(volatile uint64_t *)(ic + PASSTHRU_HANDLER_OFF) == 0ULL) ic = 0ULL;
     volatile uint64_t *abi = (volatile uint64_t *)TRAP_ABI_VA;

@@ -52,10 +52,50 @@ static const struct irq_case cases[] = {
     {"SPI, handler", 100, 1, 1, 1, NONE, NONE, 0},
 };
 
+#ifdef TEST_GICV3
+/* The virtual timer on QEMU's own GICv3, before and after the driver registers. The distributor that the hook sees says that it
+ * has two security states, as the MT6893's does and QEMU's without EL3 does not; the kernel's second pointer holds the
+ * redistributors, as on every GICv3. */
+#define GICD ((volatile uint32_t *)0x08000000UL)
+#define GICR ((volatile uint32_t *)0x080a0000UL)
+static unsigned test_gicv3(void) {
+    unsigned bad = 0;
+    GICD[0] = 0x12;               /* affinity routing, group 1 */
+    GICR[0x14 / 4] = 0;           /* GICR_WAKER: awake */
+    while (GICR[0x14 / 4] & 4u) {}
+    GICR[0x10080 / 4] = ~0u;      /* GICR_IGROUPR0 */
+    GICR[0x10100 / 4] = 1u << 27; /* GICR_ISENABLER0 */
+    __asm__ volatile("msr S3_0_C12_C12_5, %0\nisb\nmsr S3_0_C4_C6_0, %1\nmsr S3_0_C12_C12_7, %2\nisb" /* SRE, PMR, IGRPEN1 */
+                     ::"r"(7ul), "r"(0xfful), "r"(1ul));
+    fake_gicd_va = (uint64_t)gicd;
+    fake_gicc_va = (uint64_t)GICR;
+    gicd[0] = 0; /* GICD_CTLR.DS */
+    for (int controller = 0; controller < 2; ++controller) {
+        uint64_t left = 0;
+        fake_int_ctrl = controller ? (uint64_t)passthru : 0;
+        passthru[PASSTHRU_HANDLER_OFF / 8] = 0x1234;
+        timer_calls = 0;
+        __asm__ volatile("msr cntv_tval_el0, xzr\nmsr cntv_ctl_el0, %0\nisb" ::"r"(1ul));
+        do __asm__ volatile("mrs %0, isr_el1" : "=r"(left));
+        while (!(left & 0x80u));
+        const uint64_t ret = malum_gicv2_sleh_irq_hook();
+        __asm__ volatile("msr cntv_ctl_el0, xzr\nisb\nmrs %0, S3_0_C12_C11_3" : "=r"(left)); /* ICC_RPR_EL1 */
+        const int ok = ret == 0 && timer_calls == 1 && (left & 0xffu) == 0xffu; /* 0xff: nothing is active any more */
+        print(ok ? "ok   " : "FAIL ");
+        print(controller ? "GICv3 timer, handler\n" : "GICv3 timer, no controller\n");
+        bad += !ok;
+    }
+    return bad;
+}
+#endif
+
 void test_main(void) {
     unsigned bad = 0;
     __asm__ volatile("msr tpidr_el1, %0" ::"r"(thread));
     thread[408 / 8] = (uint64_t)cpu_data;
+#ifdef TEST_GICV3
+    bad = test_gicv3();
+#else
     fake_gicd_va = (uint64_t)gicd;
     fake_gicc_va = (uint64_t)gicc;
     for (unsigned i = 0; i < sizeof(cases) / sizeof(cases[0]); ++i) {
@@ -77,6 +117,7 @@ void test_main(void) {
         print("\n");
         bad += !ok;
     }
+#endif
     print(bad ? "early_irq: FAIL\n" : "early_irq: PASS\n");
     register uint64_t x0 __asm__("x0") = 0x84000008; /* PSCI SYSTEM_OFF */
     __asm__ volatile("hvc #0" : "+r"(x0));
