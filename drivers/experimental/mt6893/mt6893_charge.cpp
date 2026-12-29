@@ -5,7 +5,7 @@
  * board is warm, at 57 C or without readings the input too, and both come back to what they were. If the supply is unplugged
  * while its limit is low, that follows the next one, 1.5 A and what it was before at most. With a contract for more than 5 V
  * only the battery's current goes down against heat, with 2 and 3 too. 2 lets the input go up
- * to what the supply offers, 1.5 A at most. 3 also lets the battery take up to 1.5 A, as Linux does. malum_charge_sim=1
+ * to what the supply offers, 1.5 A at most. 3 also lets the battery take up to 1.5 A, as Linux does, while the second charger is known to be off. malum_charge_sim=1
  * to 6 is a made-up charger for QEMU: a good supply, a weak one, one that comes and goes, none, one that the charger
  * loses for 3 s in every 7, plugs in both ways.
  * malum_port=1 with any of them: once the supply that Linux left has gone, the port is made ready for a plug either way
@@ -283,6 +283,7 @@ void run(void *) noexcept {
         Look l;
         l.now_ms = now;
         l.heat_ok = fresh && r.soc_ok && r.board_ok;
+        l.alone = g.sim != 0u || mt6893_safety::second_charger_off();
         l.board_mc = r.board_mc;
         l.chip_mc = r.soc_mc;
         Decision d, todo;

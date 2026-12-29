@@ -12,6 +12,9 @@ void start() noexcept;
 /* The first bootloader has started macOS, not Linux, so nobody has set up what the drivers else take over from Linux. After
  * start(). The boot-arg malum_no_linux=1 says so too, to try those steps after Linux. */
 bool without_linux() noexcept;
+bool pretends_no_linux() noexcept; /* only because of that boot-arg */
+/* The last look at the second charger, every 10 s, has found it off. */
+bool second_charger_off() noexcept;
 
 /* Switch both speaker amplifiers off and read back that they are. True also where there are none (QEMU).
  * `for_good`: nothing can switch them on again before the next boot, even if they do not answer now. */

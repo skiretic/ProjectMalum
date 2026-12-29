@@ -2,7 +2,10 @@
  * its own. mt6893_port_power.hpp decides, and has the reasons.
  *
  * After a start without Linux it is on; after Linux it does nothing, as Linux's own choice stays. malum_usb_5v=1 has it on after
- * Linux too, malum_usb_5v=0 never. 5 V that somebody else has switched on are left alone. */
+ * Linux too, malum_usb_5v=0 never; malum_no_linux=1 does not switch it on. 5 V that somebody else has switched on are left alone.
+ *
+ * They go off at every stop, also at an emergency one. If this driver's thread hangs, the safety layer's thread switches them off; if
+ * all of macOS does, only the charger's own watchdog is left, and nobody has tried that one. */
 
 #include <stdint.h>
 
@@ -21,10 +24,20 @@ using mt6893_charge::kPort;
 using Bus = mt6893_i2c::Session;
 
 constexpr int32_t kLeastMv = 3600, kStopMv = 3500; /* the safety layer stops the device at 3450 */
-constexpr uint32_t kMostLines = 40u;
+constexpr uint32_t kReadingMs = 3000u;             /* an older one says nothing */
+constexpr uint32_t kMostLines = 40u, kTries = 3u;
 
 uint32_t g_started, g_stopping; /* atomic */
-bool g_ours;                    /* the 5 V are, or may be. Only with the bus held */
+/* Atomic, changed only with the bus held: the 5 V are ours, or may be; the port shows a source's resistor, or may. */
+uint32_t g_ours, g_asking;
+uint64_t g_alive_us; /* atomic: the thread's last look */
+
+void set(uint32_t &flag, bool on) noexcept {
+    __atomic_store_n(&flag, on ? 1u : 0u, __ATOMIC_RELEASE);
+}
+bool is(const uint32_t &flag) noexcept {
+    return __atomic_load_n(&flag, __ATOMIC_ACQUIRE) != 0u;
+}
 
 bool write(Bus &bus, uint8_t chip, uint8_t reg, uint8_t value) noexcept {
     const uint8_t data[2] = {reg, value};
@@ -39,6 +52,7 @@ void look_at(Bus &bus, Look &l) noexcept {
     };
     /* The voltage last: nothing comes between it and the switch. */
     constexpr Register kRegisters[] = {{kCharger, kBoostVoltsReg, &Look::volts},
+                                       {kCharger, kBoostLimitReg, &Look::limit},
                                        {kCharger, mt6893_charge::kWatchdogReg, &Look::watchdog},
                                        {kPort, kRoleReg, &Look::role},
                                        {kPort, mt6893_charge::kControlReg, &Look::control},
@@ -53,16 +67,35 @@ void look_at(Bus &bus, Look &l) noexcept {
         l.ok = l.ok && bus.read(r.chip, r.reg, &(l.*r.to), 1u);
 }
 
+bool show(Bus &bus, mt6893_charge::Port::Write w) noexcept {
+    if (w.reg == kRoleReg && w.value == kRoleSource) set(g_asking, true);
+    if (!write(bus, kPort, w.reg, w.value)) return false;
+    if (w.reg == kRoleReg && w.value == kRoleBoth) set(g_asking, false);
+    return true;
+}
+/* The watchdog first, and the voltage once more after everything else. */
+bool switch_on(Bus &bus, const Look &l) noexcept {
+    set(g_ours, true);
+    const auto least = static_cast<uint8_t>(l.limit & ~kBoostLimitMask);
+    if (least != l.limit && !write(bus, kCharger, kBoostLimitReg, least)) return false;
+    if (!write(bus, kCharger, kWatchdogReg, kWatchdogOn)) return false;
+    Look again;
+    look_at(bus, again);
+    return again.ok && !powered(again) && write(bus, kCharger, kBoostReg, 1u);
+}
+bool switch_off(Bus &bus) noexcept {
+    if (!write(bus, kCharger, kBoostReg, 0u) || !write(bus, kCharger, kWatchdogReg, kWatchdogOff))
+        return false;
+    set(g_ours, false);
+    return true;
+}
 /* False: not written, or not kept. */
-bool act(Bus &bus, const Step &s) noexcept {
+bool act(Bus &bus, const Look &l, const Step &s) noexcept {
     bool ok = true;
-    if (s.boost != Boost::Leave) {
-        const bool on = s.boost == Boost::On;
-        if (on) g_ours = true;
-        ok = write(bus, kCharger, kBoostReg, on ? 1u : 0u);
-        if (!on && ok) g_ours = false;
-    }
-    if (s.port.reg != 0u) ok = write(bus, kPort, s.port.reg, s.port.value) && ok;
+    if (s.boost == Boost::On) ok = switch_on(bus, l);
+    if (s.boost == Boost::Off) ok = switch_off(bus);
+    if (s.kick) ok = write(bus, kCharger, kWatchdogReg, kWatchdogOn);
+    if (s.port.reg != 0u) ok = show(bus, s.port) && ok;
     return ok;
 }
 
@@ -73,7 +106,8 @@ void run(void *) noexcept {
     bool battery = false;
     while (!source.given_up()) {
         const mt6893_safety::Reading r = mt6893_safety::last_reading();
-        battery = r.battery_ok && r.mv >= (battery ? kStopMv : kLeastMv);
+        battery = r.battery_ok && r.at_ms != 0u && r.now_ms - r.at_ms <= kReadingMs &&
+                  r.mv >= (battery ? kStopMv : kLeastMv);
         Look l;
         l.battery = battery;
         l.now_ms = static_cast<uint32_t>((now_usec() - start) / 1000u);
@@ -81,17 +115,19 @@ void run(void *) noexcept {
         bool ok = true;
         {
             Bus bus(mt6893_i2c::Bus::I2c5, 200u, true);
-            if (__atomic_load_n(&g_stopping, __ATOMIC_ACQUIRE) != 0u) return;
+            if (is(g_stopping)) return;
             look_at(bus, l);
             s = source.step(l);
-            ok = act(bus, s);
+            ok = act(bus, l, s);
         }
+        __atomic_store_n(&g_alive_us, now_usec(), __ATOMIC_RELEASE);
         if (!ok && l.ok) source.refused();
         if ((s.news || (!ok && l.ok)) && lines < kMostLines) {
             ++lines;
-            klog("[MT6893-5V] t=%u ms: %s%s (boost %x %x %x %x, port %x %x %x %x %x %x)\n", l.now_ms,
-                 s.news ? s.news : "", ok ? "" : " NOT WRITTEN", l.boost, l.volts, l.watchdog, l.events,
-                 l.role, l.control, l.pins, l.power, l.fault, l.listens);
+            klog(
+                "[MT6893-5V] t=%u ms: %s%s (charger 11=%x 15=%x 1a=%x 1d=%x e0=%x, port %x %x %x %x %x %x)\n",
+                l.now_ms, s.news ? s.news : "", ok ? "" : " NOT WRITTEN", l.boost, l.volts, l.limit,
+                l.watchdog, l.events, l.role, l.control, l.pins, l.power, l.fault, l.listens);
         }
         kpi_IOSleep(s.next_ms);
     }
@@ -99,21 +135,30 @@ void run(void *) noexcept {
 
 } // namespace
 
-bool quiesce(uint32_t wait_ms) noexcept {
-    __atomic_store_n(&g_stopping, 1u, __ATOMIC_RELEASE);
-    if (__atomic_load_n(&g_started, __ATOMIC_ACQUIRE) == 0u) return true;
-    Bus bus(mt6893_i2c::Bus::I2c5, wait_ms); /* the thread may be just switching them on */
+bool quiesce(uint32_t wait_ms, bool quiet) noexcept {
+    set(g_stopping, true);
+    if (!is(g_started)) return true;
+    Bus bus(mt6893_i2c::Bus::I2c5, wait_ms, quiet); /* the thread may be just switching them on */
     if (!bus.ready()) return false;
-    if (!g_ours) return true;
-    const bool off = act(bus, {Boost::Off, {kRoleReg, kRoleBoth}, 0u, nullptr});
-    klog("[MT6893-5V] 5 V off: %s\n", off ? "ok" : "NOT CONFIRMED");
+    if (!is(g_ours) && !is(g_asking)) return true;
+    bool off = false;
+    for (uint32_t i = 0u; i < kTries && !off; ++i)
+        off = (!is(g_ours) || switch_off(bus)) && show(bus, {kRoleReg, kRoleBoth});
+    if (!quiet) klog("[MT6893-5V] 5 V off: %s\n", off ? "ok" : "NOT CONFIRMED");
     return off;
+}
+
+void check_alive(uint32_t wait_ms) noexcept {
+    const uint64_t now = now_usec();
+    if (!is(g_ours) || now - __atomic_load_n(&g_alive_us, __ATOMIC_ACQUIRE) < kSilentMs * 1000ull) return;
+    klog("[MT6893-5V] NOBODY LOOKS AFTER THE 5 V: off\n");
+    if (!quiesce(wait_ms)) __atomic_store_n(&g_alive_us, now, __ATOMIC_RELEASE); /* again after kSilentMs */
 }
 
 void start() noexcept {
     int value = -1;
     if (!kpi_PE_parse_boot_argn("malum_usb_5v", &value, sizeof(value)))
-        value = mt6893_safety::without_linux() ? 1 : 0;
+        value = mt6893_safety::without_linux() && !mt6893_safety::pretends_no_linux() ? 1 : 0;
     if (value != 1) return;
     uint8_t volts = 0u, limit = 0u;
     {
@@ -126,7 +171,7 @@ void start() noexcept {
     }
     klog("[MT6893-5V] on for a device on the port while no cable gives power: %d mV, limit %#x\n",
          boost_mv(volts), limit);
-    __atomic_store_n(&g_started, 1u, __ATOMIC_RELEASE);
+    set(g_started, true);
     if (!kpi_IOCreateThread(run, nullptr)) klog("[MT6893-5V] no thread\n");
 }
 

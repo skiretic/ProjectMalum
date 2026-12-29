@@ -511,8 +511,13 @@ bool quiesce() noexcept {
 }
 } // namespace malum::mt6893_usb
 namespace malum::mt6893_port_power {
-bool quiesce(uint32_t) noexcept {
+uint32_t g_quiet_stops, g_looks; /* mt6893_port_power_test.cpp runs the real one */
+bool quiesce(uint32_t, bool quiet) noexcept {
+    g_quiet_stops += quiet;
     return true;
+}
+void check_alive(uint32_t) noexcept {
+    ++g_looks;
 }
 } // namespace malum::mt6893_port_power
 namespace malum::mt6893_charge {
@@ -754,21 +759,26 @@ static void without_linux() {
     CHECK(!model::run(60u) && logged("second charger was on (0x9b, chip 0), now off") &&
           logged("second charger: off (0x8b 0)"));
     CHECK(model::g_chip[model::kCharger2 | 1u] == 0x8Bu && model::g_i2c_writes == 3u);
+    CHECK(safety::second_charger_off() && !safety::pretends_no_linux() &&
+          malum::mt6893_port_power::g_looks >= 50u);
     model::g_chip[model::kCharger2 | 1u] = 0x9Bu; /* it comes back with its start values */
     model::g_chip[model::kCharger2 | 5u] = 0x9Fu & 0xB7u;
     CHECK(!model::run(20u) && model::g_chip[model::kCharger2 | 1u] == 0x8Bu &&
           model::g_chip[model::kCharger2 | 5u] == 0x87u && model::g_i2c_writes == 5u);
 
     /* One that cannot be switched off, is another chip, or gives 5 V: a few tries, then only the voltage protects. */
-    for (const uint32_t what : {0u, 1u, 2u}) {
+    for (const uint32_t what : {0u, 1u, 2u, 3u}) {
         model::reset_cold();
         model::hand_over_fuses(40u);
         model::g_stuck_charger = what == 0u;
         model::g_chip[model::kCharger2 | 0x0Bu] = what == 1u ? 0x10u : 0x08u;
-        model::g_chip[model::kCharger2 | 1u] = what == 2u ? 0xBBu : 0x9Bu;
+        model::g_chip[model::kCharger2 | 1u] = what == 2u ? 0xBBu : what == 3u ? 0x95u : 0x9Bu;
         model::g_chip[model::kCharger2 | 8u] = 0x14u;
-        CHECK(!model::run(120u) && logged("ON, WITHOUT CONTROL, CHARGING"));
-        CHECK(logged(what == 0u ? "it stays on" : what == 1u ? "another chip" : "it gives 5 V"));
+        CHECK(!model::run(120u) && logged("ON, WITHOUT CONTROL, CHARGING") && !safety::second_charger_off());
+        CHECK(logged(what == 0u   ? "it stays on"
+                     : what == 1u ? "another chip"
+                     : what == 2u ? "it gives 5 V"
+                                  : "unknown settings"));
         CHECK(model::g_i2c_writes == (what == 0u ? 7u : 2u)); /* two for the amplifiers */
         model::g_mv = 4380;
         CHECK(model::run(30u) && logged("charged too far"));
@@ -1113,7 +1123,9 @@ static void cuts() {
         model::g_soc_mc = t < 5000u ? 45000 : 45000 + static_cast<int32_t>(t - 5000u) * 50;
         if (model::g_soc_mc > 140000) model::g_soc_mc = 140000;
     };
+    malum::mt6893_port_power::g_quiet_stops = 0u;
     CHECK(model::run(20u) && was_cut("CUTTING THE POWER NOW: the chip is too hot"));
+    CHECK(malum::mt6893_port_power::g_quiet_stops == 1u); /* the port's 5 V */
     CHECK(since() > 6340u && since() < 6700u);
     /* The same, unseen by any driver of the clocks. */
     begin();

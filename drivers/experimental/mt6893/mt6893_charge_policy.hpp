@@ -99,6 +99,7 @@ struct Look {
     uint8_t boost = 0u, select = 0u, input = 0u, voltage = 0u, floor = 0u, current = 0u, watchdog = 0u,
             events = 0u;
     uint8_t pins = 0u, power = 0u, listens = 0u;
+    bool alone = false;   /* the second charger is known to be off */
     bool heat_ok = false; /* board and chip temperature are known, and fresh */
     int32_t board_mc = 0, chip_mc = 0;
 };
@@ -202,7 +203,8 @@ class Heat {
 
 class Policy {
   public:
-    /* `charge_more`: also the battery's current, up to kMostCurrentMa. Otherwise it is only ever lowered. */
+    /* `charge_more`: also the battery's current, up to kMostCurrentMa, but only kLeastMa while the second charger may charge it, too.
+     * Otherwise it is only ever lowered. */
     explicit Policy(bool charge_more = false) noexcept : charge_more_(charge_more) {}
 
     Decision step(const Look &l) noexcept {
@@ -213,6 +215,7 @@ class Policy {
             return {Why::Blind, kLeastMa, kLeastMa};
         }
         seen_ms_ = l.now_ms;
+        alone_ = l.alone;
         heat_.step(l);
         /* The port controller says whether there is a voltage, the charger whether it can use it. On the device the second went
          * away for a second or more while the first stayed: that is the same supply, with the same contract. */
@@ -314,14 +317,14 @@ class Policy {
     }
     /* More for the battery only while the input can carry it, and not into a warm one. */
     int32_t battery(int32_t now) const noexcept {
-        const int32_t most = charge_more_ ? kMostCurrentMa : found_current_ma_;
+        const int32_t most = !charge_more_ ? found_current_ma_ : alone_ ? kMostCurrentMa : kLeastMa;
         if (heat_.warm()) return kLeastMa;
         if (charge_more_ && now < most && asked_ < kMostCurrentMa) return least(at_most(now, most));
         return least(most);
     }
 
     Heat heat_;
-    bool charge_more_;
+    bool charge_more_, alone_ = false;
     bool started_ = false, known_ = false, ours_ = false, contract_ = false, sagged_ = false;
     bool first_supply_ = true, dropped_ = false; /* there since before the start: nothing to wait for */
     uint32_t seen_ms_ = 0u, since_ms_ = 0u, moved_ms_ = 0u, sagged_ms_ = 0u, sags_ = 0u;

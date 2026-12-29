@@ -6,7 +6,11 @@
  * always. So the port first has to be without one for two seconds while we show that resistor on both CC pins. Only then we
  * show the resistor of a source, for a moment once a second. A device answers with its own on exactly one pin. The voltage is
  * looked at again right before the switch, with the bus held. While we give 5 V only the device's resistor tells whether it is
- * still there, so without it they go off at once, and everything starts from the beginning. */
+ * still there, so without it they go off at once, and everything starts from the beginning.
+ *
+ * If all of macOS stops, in a panic or a hang, nobody switches them off. So the charger's own watchdog runs while they are on, as in
+ * stock Android (en_otg_wdt in its device tree). NOT KNOWN: after how long it ends, whether it then switches the 5 V off, and whether
+ * writing its register again restarts it. If that does not, the 5 V go off by themselves, which counts as a failure. */
 
 #include <stdint.h>
 
@@ -19,7 +23,11 @@ using mt6893_charge::kRoleBoth;
 using mt6893_charge::kRoleReg;
 
 inline constexpr uint8_t kBoostVoltsReg = 0x15u; /* bits 7:2: 4.425 V + 25 mV each */
-inline constexpr uint8_t kBoostLimitReg = 0x1Au; /* only for the log */
+/* Bits 3:0: the current that it gives, 0.5 A with 0 and 3 A with 15. A device behind kRoleSource may take 0.5 A. */
+inline constexpr uint8_t kBoostLimitReg = 0x1Au, kBoostLimitMask = 0x0Fu;
+/* The charger's watchdog off and on: the two values that the first bootloader writes at every start (mt6360_enable_wdt in its log). */
+inline constexpr uint8_t kWatchdogReg = mt6893_charge::kWatchdogReg, kWatchdogOff = 0x52u,
+                         kWatchdogOn = 0xD2u;
 inline constexpr uint8_t kFaultReg = 0x1Fu;   /* of the port controller; bits stay until they are written */
 inline constexpr uint8_t kRoleSource = 0x05u; /* a source's resistor on both pins, 0.5 A */
 inline constexpr uint8_t kFaults = 1u << 2 | 1u << 3; /* too much voltage, too much current */
@@ -29,14 +37,35 @@ inline constexpr int32_t boost_mv(uint8_t reg) noexcept {
 }
 /* For the owner of the bus: all that this driver writes besides what mt6893_charge::port_write_allowed() has. */
 inline constexpr bool boost_write_allowed(uint8_t reg, uint8_t value) noexcept {
-    return reg == kBoostReg && value <= 1u;
+    return (reg == kBoostReg && value == 0u) || (reg == kBoostLimitReg && (value & kBoostLimitMask) == 0u) ||
+           (reg == kWatchdogReg && (value == kWatchdogOff || value == kWatchdogOn));
 }
+/* Switching them on is not on that list. The owner of the bus lets it through only if both chips have said in the same session
+ * that the port has no voltage, each time anew. */
+class Empty {
+  public:
+    void read(uint8_t chip, uint8_t reg, uint8_t value) noexcept {
+        if (chip == mt6893_charge::kPort && reg == mt6893_charge::kPowerReg)
+            port_ = (value & (1u << 2 | 1u << 3)) == 1u << 3; /* it watches, and sees none */
+        if (chip == mt6893_charge::kCharger && reg == mt6893_charge::kEventsReg)
+            charger_ = (value & 1u << 7) == 0u;
+    }
+    bool take(uint8_t reg, uint8_t value) noexcept {
+        const bool both = port_ && charger_;
+        port_ = charger_ = false;
+        return both && reg == kBoostReg && value == 1u;
+    }
+
+  private:
+    bool port_ = false, charger_ = false;
+};
 inline constexpr bool role_write_allowed(uint8_t reg, uint8_t value) noexcept {
     return reg == kRoleReg && value == kRoleSource;
 }
 
 struct Look {
     bool ok = false;
+    uint8_t limit = 0u;
     uint8_t boost = 0u, volts = 0u, watchdog = 0u, events = 0u;                       /* the charger */
     uint8_t role = 0u, control = 0u, pins = 0u, power = 0u, fault = 0u, listens = 0u; /* the port */
     bool battery = false; /* has enough for this */
@@ -47,6 +76,7 @@ enum class Boost : uint8_t { Leave, On, Off };
 /* What to do now, in this order: the boost, then one register of the port. And when to look again. */
 struct Step {
     Boost boost = Boost::Leave;
+    bool kick = false; /* the watchdog starts again */
     mt6893_charge::Port::Write port = {};
     uint32_t next_ms = 500u;
     const char *news = nullptr; /* for the log */
@@ -54,7 +84,11 @@ struct Step {
 
 inline constexpr uint32_t kEmptyMs = 2000u, kAskEveryMs = 1000u, kFirstAnswerMs = 60u, kAnswerMs = 50u;
 inline constexpr uint32_t kAnswers = 3u, kOnMs = 100u, kGoneLooks = 2u, kBlindLooks = 3u, kUpMs = 500u;
-inline constexpr uint32_t kAgainMs = 10000u, kMostFailures = 5u;
+inline constexpr uint32_t kKickMs = 5000u;
+/* Failures: one after the other, and in all. Only a minute without one, or another plug, begins the first count anew. */
+inline constexpr uint32_t kAgainMs = 10000u, kMostFailures = 5u, kMostInAll = 10u, kWellMs = 60000u;
+inline constexpr uint32_t kTooSoonMs = 2000u,
+                          kMostTimes = 100u; /* a device that goes that soon counts as a failure */
 
 /* Any sign of a voltage on the port, by either chip. */
 inline constexpr bool powered(const Look &l) noexcept {
@@ -68,20 +102,27 @@ inline constexpr bool device(uint8_t pins) noexcept {
 /* Why there must not be 5 V now, or null. */
 inline constexpr const char *forbidden(const Look &l) noexcept {
     if (powered(l)) return "the port has a voltage";
-    if (l.boost != 0u) return "the charger's boost register is not as expected";
+    if ((l.boost & 1u) != 0u) return "somebody else gives 5 V";
+    if (l.boost != 0u) return "charger register 0x11 HAS UNKNOWN BITS, the first number here; it has to be 0";
     if ((l.power & 1u << 3) == 0u || (l.power & (1u << 4 | 1u << 6)) != 0u)
         return "the port controller does not watch the voltage";
-    if ((l.watchdog & 1u << 7) != 0u) return "the charger's watchdog runs";
+    if ((l.fault & kFaults) != 0u) return "the port controller reports too much voltage or current";
+    if (l.watchdog != kWatchdogOff) return "the charger's watchdog is not as the bootloader leaves it";
     if (boost_mv(l.volts) < 4900 || boost_mv(l.volts) > 5300) return "the boost is not set to 5 V";
     if ((l.control & ~1u) != mt6893_charge::kControlPlain) return "the port controller has unknown settings";
     if (!l.battery) return "the battery is low, or not known";
     return nullptr;
 }
 
-/* Does nothing after Linux, which decides about the 5 V itself, unless malum_usb_5v=1; never with malum_usb_5v=0. */
+/* Does nothing after Linux, which decides about the 5 V itself, unless malum_usb_5v=1; never with malum_usb_5v=0. The boot-arg
+ * malum_no_linux=1 alone does not count as a start without Linux here. */
 void start() noexcept;
-/* 5 V off if this driver has switched them on. Waits at most `wait_ms` for the bus. */
-bool quiesce(uint32_t wait_ms) noexcept;
+/* 5 V off if this driver has switched them on, and the port shows a sink's resistor again. Waits at most `wait_ms` for the bus.
+ * `quiet`: without a log line, for whoever must not wait for the console. */
+bool quiesce(uint32_t wait_ms, bool quiet = false) noexcept;
+/* For another thread, often: quiesce(), if they are on and this driver's thread has not looked after them for kSilentMs. */
+inline constexpr uint32_t kSilentMs = 3000u;
+void check_alive(uint32_t wait_ms) noexcept;
 
 class Source {
   public:
@@ -105,7 +146,7 @@ class Source {
     }
     /* What was to be written did not arrive, or did not stay. */
     void refused() noexcept {
-        ++failures_;
+        failed();
         state_ = state_ == State::On || state_ == State::Stops ? State::Stops : State::Waits;
         known_ = false;
         hold_ms_ = kAgainMs;
@@ -121,15 +162,15 @@ class Source {
         known_ = false; /* nobody knows what was plugged in meanwhile */
         ++blind_;
         if (state_ == State::On && blind_ >= kBlindLooks) return stop("the chips do not answer", true);
-        if (state_ == State::Stops) return {Boost::Off, {}, kOnMs, nullptr};
+        if (state_ == State::Stops) return {Boost::Off, false, {}, kOnMs, nullptr};
         if (state_ == State::Asks) return back(kOnMs);
-        return {Boost::Leave, {}, state_ == State::On ? kOnMs : 500u, nullptr};
+        return {Boost::Leave, false, {}, state_ == State::On ? kOnMs : 500u, nullptr};
     }
     Step waits(const Look &l) noexcept {
         const bool ours = l.role == kRoleSource; /* left over from asking */
-        if (failures_ >= kMostFailures && !ours) {
+        if (!ours && (failures_ >= kMostFailures || in_all_ >= kMostInAll || times_ >= kMostTimes)) {
             state_ = State::GivenUp;
-            return {Boost::Leave, {}, 500u, "given up"};
+            return {Boost::Leave, false, {}, 500u, "given up"};
         }
         const char *why = forbidden(l);
         if (!why && !ours && l.role != mt6893_charge::kRoleOne && l.role != mt6893_charge::kRoleTwo &&
@@ -141,26 +182,26 @@ class Source {
             since_ms_ = l.now_ms;
             const char *news = why != why_ ? why : nullptr;
             why_ = why;
-            if (ours) return {Boost::Leave, {kRoleReg, kRoleBoth}, 100u, news};
-            return {Boost::Leave, {}, why ? 500u : 100u, news};
+            if (ours) return {Boost::Leave, false, {kRoleReg, kRoleBoth}, 100u, news};
+            return {Boost::Leave, false, {}, why ? 500u : 100u, news};
         }
-        if (l.now_ms - since_ms_ < kEmptyMs + hold_ms_) return {Boost::Leave, {}, 100u, nullptr};
+        if (l.now_ms - since_ms_ < kEmptyMs + hold_ms_) return {Boost::Leave, false, {}, 100u, nullptr};
         mt6893_charge::Look port;
         port.listens = l.listens;
         const mt6893_charge::Port::Write next = mt6893_charge::Port::next(port, l.role, l.control);
         if (next.reg != 0u) {
             known_ = false; /* two seconds with this, too */
-            return {Boost::Leave, next, 100u, nullptr};
+            return {Boost::Leave, false, next, 100u, nullptr};
         }
         if (l.pins != 0x10u) {
             why_ = "the port controller does not look at its pins";
             known_ = false;
-            return {Boost::Leave, {}, 500u, why_};
+            return {Boost::Leave, false, {}, 500u, why_};
         }
         hold_ms_ = 0u;
         answers_ = 0u;
         state_ = State::Asks;
-        return {Boost::Leave, {kRoleReg, kRoleSource}, kFirstAnswerMs, nullptr};
+        return {Boost::Leave, false, {kRoleReg, kRoleSource}, kFirstAnswerMs, nullptr};
     }
     Step asks(const Look &l) noexcept {
         if (forbidden(l)) {
@@ -168,55 +209,70 @@ class Source {
             return back(100u);
         }
         if (l.role != kRoleSource || !device(l.pins)) {
+            failures_ = 0u; /* nothing there: whatever failed is unplugged */
             since_ms_ = l.now_ms - kEmptyMs + kAskEveryMs;
             return back(100u);
         }
-        if (++answers_ < kAnswers) return {Boost::Leave, {}, kAnswerMs, nullptr};
+        if (++answers_ < kAnswers) return {Boost::Leave, false, {}, kAnswerMs, nullptr};
         state_ = State::On;
-        since_ms_ = l.now_ms;
+        since_ms_ = kicked_ms_ = l.now_ms;
         gone_ = 0u;
-        faults_ = l.fault;
-        return {Boost::On, {}, kOnMs, "a device is plugged in: 5 V on"};
+        ++times_;
+        return {Boost::On, false, {}, kOnMs, "a device is plugged in: 5 V on"};
     }
     Step on(const Look &l) noexcept {
-        const bool up = l.now_ms - since_ms_ >= kUpMs;
+        const uint32_t for_ms = l.now_ms - since_ms_;
+        const bool up = for_ms >= kUpMs;
         if ((l.boost & 1u) == 0u) return stop("the charger has switched them off", true);
-        if ((l.fault & ~faults_ & kFaults) != 0u) return stop("a fault at the port", true);
+        if ((l.watchdog & 1u << 7) == 0u) return stop("the charger's watchdog has stopped", true);
+        if ((l.fault & kFaults) != 0u) return stop("too much voltage or current at the port", true);
         if (!l.battery) return stop("the battery is low", false);
         const bool there = l.role == kRoleSource && device(l.pins);
         if (there && (powered(l) || !up)) {
             gone_ = 0u;
-            if (up) failures_ = 0u;
-            return {Boost::Leave, {}, kOnMs, nullptr};
+            if (for_ms >= kWellMs) failures_ = 0u;
+            Step s;
+            s.next_ms = kOnMs;
+            s.kick = l.now_ms - kicked_ms_ >= kKickMs;
+            if (s.kick) kicked_ms_ = l.now_ms;
+            return s;
         }
-        if (++gone_ < kGoneLooks) return {Boost::Leave, {}, kOnMs / 2u, nullptr};
-        return there ? stop("they do not arrive at the port", true) : stop("the device is gone", false);
+        if (++gone_ < kGoneLooks) return {Boost::Leave, false, {}, kOnMs / 2u, nullptr};
+        if (there) return stop("they do not arrive at the port", true);
+        if (for_ms < kTooSoonMs) return stop("the device is gone already", true);
+        failures_ = 0u;
+        return stop("the device is gone", false);
     }
     /* Until the charger says that it is off. */
     Step stops(const Look &l) noexcept {
-        if ((l.boost & 1u) != 0u) return {Boost::Off, {}, kOnMs, nullptr};
+        if ((l.boost & 1u) != 0u || (l.watchdog & 1u << 7) != 0u)
+            return {Boost::Off, false, {}, kOnMs, nullptr};
         state_ = State::Waits;
         known_ = false;
-        return {Boost::Leave, {kRoleReg, kRoleBoth}, 100u, nullptr};
+        return {Boost::Off, false, {kRoleReg, kRoleBoth}, 100u, nullptr};
     }
 
-    Step stop(const char *why, bool failed) noexcept {
-        if (failed) {
-            ++failures_;
+    void failed() noexcept {
+        ++failures_;
+        ++in_all_;
+    }
+    Step stop(const char *why, bool counts) noexcept {
+        if (counts) {
+            failed();
             hold_ms_ = kAgainMs;
         }
         state_ = State::Stops;
-        return {Boost::Off, {}, 10u, why};
+        return {Boost::Off, false, {}, 10u, why};
     }
     Step back(uint32_t next_ms) noexcept {
         state_ = State::Waits;
-        return {Boost::Leave, {kRoleReg, kRoleBoth}, next_ms, nullptr};
+        return {Boost::Leave, false, {kRoleReg, kRoleBoth}, next_ms, nullptr};
     }
 
     State state_ = State::Waits;
     bool known_ = false; /* since_ms_ counts */
-    uint8_t faults_ = 0u;
-    uint32_t since_ms_ = 0u, hold_ms_ = 0u, answers_ = 0u, gone_ = 0u, blind_ = 0u, failures_ = 0u;
+    uint32_t since_ms_ = 0u, hold_ms_ = 0u, kicked_ms_ = 0u;
+    uint32_t answers_ = 0u, gone_ = 0u, blind_ = 0u, failures_ = 0u, in_all_ = 0u, times_ = 0u;
     const char *why_ = nullptr;
 };
 

@@ -40,6 +40,7 @@ int32_t g_need = 3000;             /* what device and battery would take */
 uint32_t g_writes;
 safety::Reading g_reading;
 bool g_fresh;
+bool g_alone; /* the second charger is off */
 uint64_t g_now_us;
 std::string g_log, g_args;
 void (*g_thread)(void *);
@@ -86,7 +87,7 @@ void reset(const char *args, bool linux_first = false) {
     g_chip[0x17] = linux_first ? 0x38u : 0x10u;
     g_chip[0x1D] = 0x52u;
     g_port[0x2F] = linux_first ? 0x21u : 0u;
-    g_plugged = g_fresh = true;
+    g_plugged = g_fresh = g_alone = true;
     g_dead = g_deaf = g_boost = g_held = g_chip_hot = g_lost = g_ports = g_deaf_input = false;
     g_pin = 1u;
     g_port_writes = 0u;
@@ -189,6 +190,9 @@ bool Session::write(uint8_t address, const uint8_t *data, uint32_t length) noexc
 }
 } // namespace malum::mt6893_i2c
 namespace malum::mt6893_safety {
+bool second_charger_off() noexcept {
+    return g_alone;
+}
 Reading last_reading() noexcept {
     Reading r = g_reading;
     r.now_ms = static_cast<uint32_t>(g_now_us / 1000u);
@@ -304,8 +308,11 @@ static void what_may_be_written() {
                 if (!malum::mt6893_i2c::write_allowed(Bus::I2c5, static_cast<uint8_t>(chip), data, 2u))
                     continue;
                 ++allowed;
-                if (chip == 0x34u && reg == 0x11u) { /* the port's 5 V, for mt6893_port_power.cpp */
-                    CHECK(value <= 1u && !chg::write_allowed(data[0], data[1]));
+                if (chip == 0x34u && reg != 0x13u &&
+                    reg != 0x17u) { /* the port's 5 V, for mt6893_port_power.cpp */
+                    CHECK((reg == 0x11u && value == 0u) || (reg == 0x1Au && (value & 15u) == 0u) ||
+                          (reg == 0x1Du && (value == 0x52u || value == 0xD2u)));
+                    CHECK(!chg::write_allowed(data[0], data[1]));
                     continue;
                 }
                 if (chip == 0x4Eu) {
@@ -317,7 +324,7 @@ static void what_may_be_written() {
                 CHECK(reg != 0x13u || (value >= 0x20u && value <= 0x73u && (value & 1u) == 0u));
                 CHECK(reg != 0x17u || (value >= 0x10u && value <= 0x3Bu));
             }
-    CHECK(allowed == 21u * 2u + 11u * 4u + 2u + 4u);
+    CHECK(allowed == 21u * 2u + 11u * 4u + 1u + 16u + 2u + 4u);
     const uint8_t two[3] = {0x13u, 0x22u, 0u};
     CHECK(!malum::mt6893_i2c::write_allowed(Bus::I2c5, 0x34u, two, 3u));
     /* The second charger: off, and its watchdog off. */
@@ -326,8 +333,8 @@ static void what_may_be_written() {
             for (uint32_t value = 0; value < 256u; ++value) {
                 const uint8_t data[3] = {static_cast<uint8_t>(reg), static_cast<uint8_t>(value), 0u};
                 const auto c = static_cast<uint8_t>(chip);
-                const bool off =
-                    chip == 0x1Au && ((reg == 1u && !(value & 0x70u)) || (reg == 5u && !(value & 0x30u)));
+                const bool off = chip == 0x1Au && ((reg == 1u && (value & 0x7Eu) == 0x0Au) ||
+                                                   (reg == 5u && (value == 0x87u || value == 0x8Fu)));
                 CHECK(malum::mt6893_i2c::write_allowed(Bus::I2c3, c, data, 2u) == off);
                 CHECK(!malum::mt6893_i2c::write_allowed(Bus::I2c3, c, data, 3u));
                 CHECK(!malum::mt6893_i2c::write_allowed(Bus::I2c0, c, data, 2u));
@@ -368,6 +375,20 @@ static void supplies() {
     go(60u, [](uint32_t) { CHECK(current() == 500 || limit() >= 1500); });
     run();
     CHECK(limit() == 1500 && current() == 1500);
+    /* Not while the second charger may be on: 500 mA, also if Linux left more. */
+    for (const bool linux_first : {false, true}) {
+        reset("malum_charge=3", linux_first);
+        g_alone = false;
+        started();
+        go(120u, [](uint32_t look) {
+            if (look > 1u && look < 60u) CHECK(current() == 500);
+            if (look == 60u) g_alone = true;
+            if (look == 90u) CHECK(current() == 1500);
+            if (look == 90u) g_alone = false;
+        });
+        run();
+        CHECK(limit() == 1500 && current() == 500);
+    }
     /* Less on offer, or nothing said. */
     for (const auto &[offer, most] : {std::pair{1500, 1500}, std::pair{500, 500}, std::pair{0, 500}}) {
         reset("malum_charge=2");

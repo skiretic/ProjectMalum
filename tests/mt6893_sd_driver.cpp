@@ -228,6 +228,22 @@ void ldo_apply(uint8_t r, uint8_t v) {
     }
 }
 
+/* The charger and the USB-C port controller, plain bytes: only for test_five_volts(). */
+std::map<uint32_t, uint8_t> g_bytes; /* the address as on the bus, and the register */
+void charger_transfer() {
+    const uint64_t dma = power::kI2c5DmaPhys, i2c = power::kI2c5Phys;
+    const uint32_t address = g_plain[i2c + 0x04u];
+    CHECK(address == 0x34u * 2u || address == 0x4Eu * 2u);
+    const uint32_t tx_len = g_plain[dma + 0x24u];
+    const uint8_t *tx =
+        ram((static_cast<uint64_t>(g_plain[dma + 0x54u]) << 32) | g_plain[dma + 0x1Cu], tx_len);
+    if (g_plain[i2c + 0x10u] & 0x10u)
+        *ram((static_cast<uint64_t>(g_plain[dma + 0x58u]) << 32) | g_plain[dma + 0x20u], 1u) =
+            g_bytes[address << 8 | tx[0]];
+    else
+        g_bytes[address << 8 | tx[0]] = tx[1];
+    g_plain[i2c + 0x0Cu] |= 1u;
+}
 bool g_cold_bus; /* never used by Linux: the timing is the first stage's */
 void i2c_start() {
     using namespace power;
@@ -246,7 +262,7 @@ void i2c_start() {
         events |= 3u;
         return;
     }
-    CHECK(g_plain[i2c + 0x04u] == 0xC8u);
+    if (g_plain[i2c + 0x04u] != 0xC8u) return charger_transfer();
     const uint32_t tx_len = g_plain[dma + 0x24u];
     CHECK(tx_len == g_plain[i2c + 0x14u]);
     const uint8_t *tx =
@@ -2232,6 +2248,34 @@ void test_first_stage() {
     model::g_cold_bus = false;
 }
 
+/* The bus's owner lets 5 V go on only after both chips have said, in this session, that there is no voltage. */
+void test_five_volts() {
+    using malum::mt6893_i2c::Session;
+    constexpr uint32_t kBoost = 0x6811u, kEvents = 0x68E0u, kPower = 0x9C1Eu;
+    const uint8_t on[2] = {0x11u, 1u}, off[2] = {0x11u, 0u};
+    for (uint32_t what = 0u; what < 6u; ++what) {
+        model::reset();
+        model::g_bytes = {{kBoost, uint8_t{0u}}, {kEvents, uint8_t{0u}}, {kPower, uint8_t{8u}}};
+        if (what == 1u) model::g_bytes[kEvents] = 0x80u;
+        if (what == 2u) model::g_bytes[kPower] = 0x0Cu;
+        const auto look = [](Session &bus) {
+            uint8_t value = 0u;
+            CHECK(bus.read(0x34u, 0xE0u, &value, 1u) && bus.read(0x4Eu, 0x1Eu, &value, 1u));
+        };
+        if (what == 3u) { /* another session's look does not count */
+            Session before(malum::mt6893_i2c::Bus::I2c5);
+            look(before);
+        }
+        Session bus(malum::mt6893_i2c::Bus::I2c5);
+        if (what != 3u && what != 4u) look(bus);
+        CHECK(bus.write(0x34u, on, 2u) == (what == 0u || what == 5u));
+        CHECK(model::g_bytes[kBoost] == (what == 0u || what == 5u ? 1u : 0u));
+        CHECK(!bus.write(0x34u, on, 2u)); /* once for each look */
+        CHECK(bus.write(0x34u, off, 2u) && model::g_bytes[kBoost] == 0u);
+    }
+    model::reset();
+}
+
 void test_touch_supply() {
     using namespace power;
     const auto start = [](uint8_t control, uint8_t volts) {
@@ -2249,6 +2293,13 @@ void test_touch_supply() {
     CHECK(supply_touchscreen() && model::g_ldo_writes == 2u && model::g_ldo[kLdo2Control] == 0x74u &&
           model::g_ldo[kLdo2Voltage] == 0x8Au && model::g_now_us - began >= 100000u);
     CHECK(model::g_ldo[kLdo3Control] == 0u && model::g_ldo[kLdo5Control] == 0u);
+    start(0x80u, 0x40u); /* what the card's two read in Linux when they are off */
+    CHECK(supply_touchscreen() && model::g_ldo[kLdo2Control] == 0xC4u);
+    for (const uint8_t control : {0x01u, 0x4Cu}) { /* a bit that nobody knows */
+        start(control, 0x40u);
+        CHECK(supply_touchscreen() == ((control & 4u) != 0u) && model::g_ldo_writes == 0u &&
+              logged("unknown settings"));
+    }
     start(0x74u, 0x40u);
     CHECK(supply_touchscreen() && model::g_ldo_writes == 1u && model::g_ldo[kLdo2Voltage] == 0x8Au);
     start(0x30u, 0x8Au);
@@ -2270,6 +2321,7 @@ void test_touch_supply() {
 int main() {
     test_first_stage();
     test_touch_supply();
+    test_five_volts();
     test_quiesce();
     test_start_and_read();
     test_requests_are_checked();

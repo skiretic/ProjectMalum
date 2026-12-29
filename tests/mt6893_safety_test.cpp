@@ -530,13 +530,16 @@ static void permissions() {
                         if (!write_allowed(bus, static_cast<uint8_t>(address), data, length)) continue;
                         ++allowed;
                         if (bus == Bus::I2c5 && address == 0x34u && length == 2u &&
-                            (reg == 0x13u || reg == 0x17u || (reg == 0x11u && value <= 1u)))
+                            (reg == 0x13u || reg == 0x17u || (reg == 0x11u && value == 0u) ||
+                             (reg == 0x1Au && (value & 15u) == 0u) ||
+                             (reg == 0x1Du && (value == 0x52u || value == 0xD2u))))
                             continue;
                         if (bus == Bus::I2c5 && address == 0x4Eu && length == 2u &&
                             (reg == 0x1Au || reg == 0x1Cu || reg == 0x2Fu))
                             continue;
                         if (bus == Bus::I2c3 && address == 0x1Au && length == 2u &&
-                            ((reg == 1u && (value & 0x70u) == 0u) || (reg == 5u && (value & 0x30u) == 0u)))
+                            ((reg == 1u && (value & 0x7Eu) == 0x0Au) ||
+                             (reg == 5u && (value == 0x87u || value == 0x8Fu))))
                             continue;
                         CHECK(bus == Bus::I2c7 && (address == 0x58u || address == 0x5Au) && reg == 1u &&
                               value == 0u);
@@ -545,9 +548,10 @@ static void permissions() {
                                       4u)) /* the card's supplies, the touchscreen's */
                         CHECK(bus == Bus::I2c5 && address == 0x64u &&
                               (reg == 5u || reg == 11u || (reg == 9u && (value == 0xD0u || value == 0x40u)) ||
-                               (reg == 0x11u && (value & 0x40u)) || (reg == 0x15u && value == 0x8Au)));
+                               (reg == 0x11u && (value & 0x4Fu) == 0x40u) ||
+                               (reg == 0x15u && value == 0x8Au)));
                 }
-    CHECK(allowed == 2u + 21u * 2u + 11u * 4u + 4u + 2u + 32u + 64u);
+    CHECK(allowed == 2u + 21u * 2u + 11u * 4u + 4u + 19u + 4u + 2u);
 
     using pmic_allowed = bool (*)(uint16_t, uint16_t, uint16_t) noexcept;
     constexpr pmic_allowed pmic = malum::mt6893_pmic::write_allowed;

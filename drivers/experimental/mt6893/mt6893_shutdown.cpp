@@ -168,6 +168,7 @@ void cut_power(const char *why) noexcept {
     /* Another thread writes it: somebody may hold the console, and this must not wait for them. */
     g_cut_why = why;
     (void)kpi_IOCreateThread(last_words, nullptr);
+    (void)mt6893_port_power::quiesce(50u, true); /* they would stay on without us */
     kpi_IOSleep(kLastWordsMs);
     kpi_halt_all_cpus(0);
 }

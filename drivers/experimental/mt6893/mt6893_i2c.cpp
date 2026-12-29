@@ -374,7 +374,7 @@ void Session::note_amplifier(uint8_t address, const uint8_t *data) noexcept {
 Session::Session(Bus bus, uint32_t wait_ms, bool quiet) noexcept : bus_(static_cast<uint32_t>(bus)) {
     held_ = take(g_state.bus[bus_].taken, wait_ms);
     if (held_) g_state.bus[bus_].quiet = quiet;
-    if (!held_) klog("[MT6893-I2C] %s stayed busy for %u ms\n", kInfo[bus_].name, wait_ms);
+    if (!held_ && !quiet) klog("[MT6893-I2C] %s stayed busy for %u ms\n", kInfo[bus_].name, wait_ms);
     ready_ = held_ && start(bus_);
 }
 
@@ -390,7 +390,9 @@ bool Session::write(uint8_t address, const uint8_t *data, uint32_t length) noexc
         klog("[MT6893-I2C] the amplifiers are locked off\n");
         return false;
     }
-    if (!write_allowed(bus, address, data, length) &&
+    const bool five_volts = bus == Bus::I2c5 && address == mt6893_charge::kCharger && length == 2u &&
+                            empty_.take(data[0], data[1]);
+    if (!write_allowed(bus, address, data, length) && !five_volts &&
         !(bus == Bus::I2c7 && amplifier_write(tuning, address, data, length))) {
         klog("[MT6893-I2C] BUG: write of register %#x to %#x on %s not sent\n", data[0], address,
              kInfo[bus_].name);
@@ -416,6 +418,7 @@ bool Session::read(uint8_t address, uint8_t reg, uint8_t *data, uint32_t length)
     if (!transfer(bus_, address, 1u, length)) return false;
     for (uint32_t i = 0u; i < length; ++i)
         data[i] = buffer[kRxOffset + i];
+    if (static_cast<Bus>(bus_) == Bus::I2c5 && length == 1u) empty_.read(address, reg, data[0]);
     return true;
 }
 

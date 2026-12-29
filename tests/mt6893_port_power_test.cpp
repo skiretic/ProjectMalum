@@ -30,8 +30,13 @@ enum class Plug { None, Device, DeviceTurned, DeviceWithChip, Source, Cable, Deb
 Plug g_plug;
 uint64_t g_plugged_us, g_now_us, g_on_us, g_wrong_us;
 uint8_t g_chip[256], g_port[256];
-bool g_dead, g_held, g_no_linux, g_weak, g_deaf, g_chip_stops;
+bool g_dead, g_held, g_no_linux, g_pretends, g_weak, g_deaf, g_chip_stops;
+bool g_blind_port, g_blind_charger; /* that chip never reports a voltage */
+uint8_t g_power_set, g_power_clear; /* other bits of the port's power state */
+uint32_t g_lost_writes;             /* the next ones do not arrive */
+uint64_t g_kicked_us;
 int32_t g_mv;
+uint32_t g_age_ms; /* of the battery's reading */
 uint32_t g_ons, g_writes;
 std::string g_log, g_args;
 void (*g_thread)(void *);
@@ -55,9 +60,12 @@ void plug(Plug p) {
 }
 void refresh() {
     if (g_chip_stops) g_chip[0x11] = 0u;
+    /* The watchdog. Only a write of its own restarts it here: whether a read does, too, is not known. */
+    if ((g_chip[0x1D] & 0x80u) != 0u && g_now_us - g_kicked_us > 20000000u) g_chip[0x11] = 0u;
     const bool volts = outside() || (boost() && !g_weak);
-    g_chip[0xE0] = volts ? 0x80u : 0u;
-    g_port[0x1E] = static_cast<uint8_t>(0x08u | (volts ? 4u : 0u) | (outside() ? 1u : 0u));
+    g_chip[0xE0] = volts && !g_blind_charger ? 0x80u : 0u;
+    g_port[0x1E] = static_cast<uint8_t>(0x08u | (volts && !g_blind_port ? 4u : 0u) | (outside() ? 1u : 0u));
+    g_port[0x1E] = static_cast<uint8_t>((g_port[0x1E] | g_power_set) & ~g_power_clear);
     const bool source = g_port[0x1A] == 0x05u;
     uint32_t one = 0u, two = 0u;
     if (source) {
@@ -81,6 +89,7 @@ void reset(const char *args, bool no_linux = true) {
     std::memset(g_chip, 0, sizeof(g_chip));
     std::memset(g_port, 0, sizeof(g_port));
     g_chip[0x15] = 25u << 2; /* 5.05 V */
+    g_chip[0x1A] = 0x5Fu;    /* 3 A */
     g_chip[0x1D] = 0x52u;
     g_port[0x1A] = 0x0Eu; /* as the bootloader leaves it: one pin */
     g_port[0x1C] = 0x70u;
@@ -88,7 +97,10 @@ void reset(const char *args, bool no_linux = true) {
     g_plug = Plug::None;
     g_now_us = 5000000u;
     g_plugged_us = g_wrong_us = 0u;
-    g_dead = g_held = g_weak = g_deaf = g_chip_stops = false;
+    g_dead = g_held = g_weak = g_deaf = g_chip_stops = g_pretends = g_blind_port = g_blind_charger = false;
+    g_power_set = g_power_clear = 0u;
+    g_lost_writes = g_age_ms = 0u;
+    g_kicked_us = 0u;
     g_no_linux = no_linux;
     g_mv = 3900;
     g_ons = g_writes = 0u;
@@ -96,7 +108,8 @@ void reset(const char *args, bool no_linux = true) {
     g_args = std::string(" ") + args + " ";
     g_thread = nullptr;
     pp::g_started = pp::g_stopping = 0u;
-    pp::g_ours = false;
+    pp::g_ours = pp::g_asking = 0u;
+    pp::g_alive_us = 0u;
 }
 /* So many ms; `every` before each look, with the time since the start. */
 void run(uint32_t ms, std::function<void(uint32_t)> every = {}) {
@@ -128,16 +141,26 @@ bool Session::read(uint8_t address, uint8_t reg, uint8_t *data, uint32_t length)
     refresh();
     if (g_dead) return false;
     *data = address == 0x34u ? g_chip[reg] : g_port[reg];
+    empty_.read(address, reg, *data);
     return true;
 }
 bool Session::write(uint8_t address, const uint8_t *data, uint32_t length) noexcept {
-    CHECK(length == 2u && write_allowed(Bus::I2c5, address, data, length));
+    const bool on = address == 0x34u && empty_.take(data[0], data[1]);
+    CHECK(length == 2u && (on || write_allowed(Bus::I2c5, address, data, length)));
     if (g_dead) return false;
     ++g_writes;
+    if (g_lost_writes != 0u) return --g_lost_writes, true;
     if (address == 0x34u) {
-        CHECK(data[0] == 0x11u);
+        if (data[0] != 0x11u) {
+            CHECK((data[0] == 0x1Au && data[1] == 0x50u) ||
+                  (data[0] == 0x1Du && (!boost() || data[1] == 0xD2u)));
+            g_chip[data[0]] = data[1];
+            if (data[0] == 0x1Du) g_kicked_us = g_now_us;
+            return true;
+        }
         if (data[1] == 1u) {
             refresh();
+            CHECK(g_chip[0x1D] == 0xD2u && g_chip[0x1A] == 0x50u && (g_port[0x1F] & 0x0Cu) == 0u);
             CHECK(!outside() && (g_port[0x1E] & 4u) == 0u && is_device() && !boost() && g_mv >= 3500);
             CHECK(g_port[0x1A] == 0x05u && g_port[0x2F] == 0u && g_port[0x1C] == 0x70u);
             ++g_ons;
@@ -158,11 +181,16 @@ namespace malum::mt6893_safety {
 Reading last_reading() noexcept {
     Reading r = {};
     r.battery_ok = g_mv != 0;
+    r.now_ms = static_cast<uint32_t>(g_now_us / 1000u);
+    r.at_ms = r.now_ms - g_age_ms;
     r.mv = g_mv;
     return r;
 }
 bool without_linux() noexcept {
     return g_no_linux;
+}
+bool pretends_no_linux() noexcept {
+    return g_pretends;
 }
 } // namespace malum::mt6893_safety
 
@@ -219,6 +247,12 @@ static void who_decides() {
         pp::start();
         CHECK((g_thread != nullptr) == runs && g_writes == 0u && pp::quiesce(200u) && g_writes == 0u);
     }
+    for (const bool asked : {false, true}) { /* malum_no_linux=1 alone is not enough */
+        reset(asked ? "malum_usb_5v=1" : "");
+        g_pretends = true;
+        pp::start();
+        CHECK((g_thread != nullptr) == asked);
+    }
     reset("");
     g_dead = true;
     pp::start();
@@ -232,7 +266,10 @@ static void devices() {
         run(20000u);
         CHECK(boost() && g_ons == 1u && g_on_us > 5000000u + 4000000u && g_on_us < 5000000u + 7000000u &&
               logged("5 V on"));
-        CHECK(pp::quiesce(200u) && !boost() && g_port[0x1A] == 0x0Au && logged("5 V off: ok"));
+        CHECK(g_chip[0x1D] == 0xD2u);
+        g_lost_writes = 2u; /* tried again */
+        CHECK(pp::quiesce(200u) && !boost() && g_port[0x1A] == 0x0Au && logged("5 V off: ok") &&
+              g_chip[0x1D] == 0x52u);
         run(20000u); /* the thread ends, or would, without another try */
         CHECK(!boost() && g_ons == 1u);
     }
@@ -287,6 +324,15 @@ static void sources() {
             CHECK(g_ons == 1u && !boost() && (g_port[0x1E] & 4u) != 0u);
         }
     }
+    /* The two chips disagree: one of them is enough. The hub looks like a device, so nothing else keeps the 5 V off. */
+    for (const bool port : {false, true}) {
+        reset("");
+        plug(Plug::Hub);
+        g_plugged_us = 0u; /* its voltage is there from the start */
+        (port ? g_blind_port : g_blind_charger) = true;
+        run(30000u);
+        CHECK(g_ons == 0u && g_writes == 0u && logged("the port has a voltage"));
+    }
     reset("");
     plug(Plug::Debug);
     run(20000u);
@@ -297,8 +343,16 @@ static void doubts() {
     const std::pair<const char *, std::function<void()>> cases[] = {
         {"the boost is not set to 5 V", [] { g_chip[0x15] = 57u << 2; }},
         {"the boost is not set to 5 V", [] { g_chip[0x15] = 0u; }},
-        {"boost register", [] { g_chip[0x11] = 4u; }},
-        {"watchdog runs", [] { g_chip[0x1D] = 0xD2u; }},
+        {"0x11 HAS UNKNOWN BITS", [] { g_chip[0x11] = 4u; }},
+        {"0x11 HAS UNKNOWN BITS", [] { g_chip[0x11] = 0x80u; }}, /* as the bootloader left it once */
+        {"watchdog is not", [] { g_chip[0x1D] = 0xD2u; }},
+        {"watchdog is not", [] { g_chip[0x1D] = 0x42u; }},
+        {"does not watch", [] { g_power_clear = 8u; }},
+        {"does not watch", [] { g_power_set = 0x10u; }},
+        {"does not watch", [] { g_power_set = 0x40u; }},
+        {"too much voltage", [] { g_port[0x1F] = 0x84u; }},
+        {"too much voltage", [] { g_port[0x1F] = 0x88u; }},
+        {"battery is low", [] { g_age_ms = 3100u; }},
         {"unknown settings", [] { g_port[0x1C] = 0x60u; }},
         {"unknown resistors", [] { g_port[0x1A] = 0x4Au; }},
         {"battery is low", [] { g_mv = 3550; }},
@@ -333,6 +387,33 @@ static void doubts() {
         });
         CHECK(!boost() && g_ons == 5u && g_port[0x1A] == 0x0Au && logged("given up"));
     }
+    /* A cut-off some time after each start: the count goes on, up to a minute; then there is a limit in all. */
+    for (const auto &[after_ms, times] :
+         {std::pair{800u, 5u}, std::pair{3000u, 5u}, std::pair{61000u, 10u}}) {
+        reset("");
+        plug(Plug::Device);
+        run(1200000u,
+            [after = after_ms](uint32_t) { g_chip_stops = boost() && g_now_us - g_on_us > after * 1000u; });
+        CHECK(!boost() && g_ons == times && logged("given up"));
+    }
+    /* A device that comes and goes within a second. */
+    reset("");
+    run(600000u, [](uint32_t) {
+        if (boost() && g_now_us - g_on_us > 900000u)
+            plug(Plug::None);
+        else if (g_plug == Plug::None && g_now_us - g_plugged_us > 13500000u)
+            plug(Plug::Device);
+    });
+    CHECK(!boost() && g_ons == 10u && logged("gone already") && logged("given up"));
+    /* The port reports a fault: off, and it has to be gone before another try. */
+    reset("");
+    plug(Plug::Device);
+    run(60000u, [](uint32_t ms) {
+        if (ms == 10000u) CHECK(boost());
+        if (ms == 10000u) g_port[0x1F] |= 8u;
+        if (ms == 10300u) CHECK(!boost());
+    });
+    CHECK(!boost() && g_ons == 1u && logged("at the port") && logged("reports too much"));
     /* The chips fall silent: off as soon as they answer. */
     reset("");
     plug(Plug::Device);
@@ -343,6 +424,84 @@ static void doubts() {
         if (ms == 15200u) CHECK(!boost());
     });
     CHECK(!boost() && g_ons == 1u && logged("do not answer"));
+}
+
+/* Nobody is there any more to switch them off. */
+static void nobody_left() {
+    const auto pass = [](uint32_t ms) {
+        for (; ms != 0u; --ms) {
+            g_now_us += 1000u;
+            refresh();
+        }
+    };
+    const auto on = [] {
+        reset("");
+        plug(Plug::Device);
+        run(60000u);
+        CHECK(boost());
+    };
+    on(); /* the charger's watchdog */
+    pass(21000u);
+    CHECK(!boost());
+    on(); /* this driver's thread hangs, the safety layer's does not */
+    pp::check_alive(50u);
+    pass(2500u);
+    pp::check_alive(50u);
+    CHECK(boost());
+    pass(1000u);
+    pp::check_alive(50u);
+    CHECK(!boost() && logged("NOBODY LOOKS AFTER") && g_port[0x1A] == 0x0Au);
+    const uint32_t writes = g_writes;
+    pass(10000u);
+    pp::check_alive(50u);
+    CHECK(g_writes == writes);
+    on(); /* the bus fails at first */
+    pass(3500u);
+    g_dead = true;
+    pp::check_alive(50u);
+    pass(1000u);
+    g_dead = false;
+    pp::check_alive(50u);
+    CHECK(boost());
+    pass(2100u);
+    pp::check_alive(50u);
+    CHECK(!boost());
+    on(); /* an emergency stop waits for no console */
+    g_log.clear();
+    CHECK(pp::quiesce(50u, true) && !boost() && g_log.empty());
+    /* A stop while the port asks: a charger has to find us afterwards. */
+    for (const uint32_t at : {3000u, 20000u}) {
+        reset("");
+        uint32_t end = 0u;
+        run(at + 3000u, [&](uint32_t ms) {
+            if (ms > at && end == 0u && g_port[0x1A] == 0x05u) {
+                end = ms;
+                CHECK(pp::quiesce(200u) && g_port[0x1A] == 0x0Au);
+            }
+        });
+        CHECK(end != 0u && g_port[0x1A] == 0x0Au);
+    }
+}
+
+/* Of each chip its own word, new for every try. */
+static void both_chips() {
+    for (uint32_t what = 0u; what < 64u; ++what) {
+        pp::Empty e;
+        const bool port = what & 1u, charger = what & 2u;
+        if (port) e.read(0x4Eu, 0x1Eu, what & 4u ? 0x0Cu : what & 8u ? 0u : 0x08u);
+        if (charger) e.read(0x34u, 0xE0u, what & 16u ? 0x80u : 0x40u);
+        if (what & 32u) e.read(0x34u, 0x1Eu, 8u), e.read(0x4Eu, 0xE0u, 0u); /* the other chip's register */
+        CHECK(e.take(0x11u, 1u) == (port && charger && !(what & (4u | 8u | 16u))));
+        CHECK(!e.take(0x11u, 1u));
+    }
+    for (const auto &[reg, value] : {std::pair{0x11, 3}, std::pair{0x11, 0x81}, std::pair{0x12, 1}}) {
+        pp::Empty e;
+        e.read(0x4Eu, 0x1Eu, 8u);
+        e.read(0x34u, 0xE0u, 0u);
+        CHECK(!e.take(static_cast<uint8_t>(reg), static_cast<uint8_t>(value)));
+    }
+    const uint8_t on[2] = {0x11u, 1u};
+    CHECK(!malum::mt6893_i2c::write_allowed(malum::mt6893_i2c::Bus::I2c5, 0x34u, on, 2u));
 }
 
 /* Anything but the hub in any order. The model checks the rule every ms. */
@@ -365,6 +524,8 @@ int main() {
     devices();
     sources();
     doubts();
+    nobody_left();
+    both_chips();
     anything();
     if (g_failures == 0) std::puts("mt6893_port_power_test: ok");
     return g_failures != 0;

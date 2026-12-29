@@ -207,6 +207,10 @@ bool supply_touchscreen() noexcept {
             klog("[MT6893-SD] the touchscreen's supply cannot be read, left as it is\n");
             return false;
         }
+        if ((control & 0x0Bu) != 0u) {
+            klog("[MT6893-SD] the touchscreen's supply has unknown settings: %#x, left as it is\n", control);
+            return (control & kLdoIsOn) != 0u;
+        }
         const bool right = volts >= kLdo2At2v8 && volts <= kLdo2At2v8Last, on = (control & kLdoEnable) != 0u;
         if (right && on) return true;
         klog("[MT6893-SD] the touchscreen's supply was %s, voltage %#x: 2.8 V and on\n", on ? "on" : "off",

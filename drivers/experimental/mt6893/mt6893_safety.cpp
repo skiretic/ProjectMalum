@@ -30,6 +30,7 @@
 #include "mt6893_i2c.hpp"
 #include "mt6893_lvts.hpp"
 #include "mt6893_pmic.hpp"
+#include "mt6893_port_power.hpp"
 #include "mt6893_safety.hpp"
 #include "mt6893_sched_big.hpp"
 #include "mt6893_safety_policy.hpp"
@@ -74,7 +75,7 @@ struct State {
     Fuses fuses; /* after a start without Linux, until the sensors are set up */
     /* The bootloader's fuse values are there, good or bad, and no record of Linux: nobody has set up the buses. Set before any
      * other driver starts. */
-    bool no_linux;
+    bool no_linux, pretends;
     bool cold;    /* and the values are good: linux_values has only `golden`, and it is from the fuses */
     bool suspect; /* the calibration gives values that cannot be */
     bool compared;
@@ -320,6 +321,8 @@ bool switch_off_charger2(mt6893_i2c::Session &bus, uint8_t &control) noexcept {
         why = "another chip";
     else if ((found & kCharger2Converter) != 0u)
         why = "it gives 5 V to the port";
+    else if ((found & 0x0Eu) != 0x0Au || (timer & 0xC7u) != 0x87u)
+        why = "unknown settings";
     if (!why && (timer & kCharger2Watchdog) != 0u) {
         const uint8_t stop[2] = {kCharger2Timer, static_cast<uint8_t>(timer & ~kCharger2Watchdog)};
         if (!bus.write(kChip, stop, 2u) || !bus.read(kChip, kCharger2Timer, &timer, 1u) ||
@@ -364,7 +367,7 @@ void check_second_charger(uint32_t wait_ms) noexcept {
              : state == 1 ? "ON, WITHOUT CONTROL, not charging now"
                           : "ON, WITHOUT CONTROL, CHARGING",
              control, status);
-    g.charger2 = state;
+    __atomic_store_n(&g.charger2, state, __ATOMIC_RELEASE);
 }
 
 /* Readings that Linux's values contradict mean that the calibration does not belong to this start. Only "too cool" is
@@ -557,6 +560,7 @@ void watch(void *) {
                                                          : kBusSlowestMs;
             bus_at = now + bus_every;
         }
+        mt6893_port_power::check_alive(fast ? kFastMs : 500u);
         Sample s = measure(now, up, fast, slow);
         s.test_duty = fan_test(now_usec(), test_silent);
         s.still_fast = clocks && clocks->still_fast && clocks->still_fast();
@@ -674,7 +678,7 @@ void take_handover() noexcept {
     if (mapped) take_fuses(page);
     if (!g.no_linux && argument("malum_no_linux", 0u) == 1u) {
         klog("[MT6893-SAFETY] TEST: the drivers set up what Linux has set up already\n");
-        g.no_linux = true;
+        g.no_linux = g.pretends = true;
     }
     if (why && !g.cold)
         klog("[MT6893-SAFETY] the chip is taken as hot as it can be, and the fan stays at full speed\n");
@@ -688,6 +692,12 @@ bool amplifiers_confirmed() noexcept {
 
 bool without_linux() noexcept {
     return g.no_linux;
+}
+bool pretends_no_linux() noexcept {
+    return g.pretends;
+}
+bool second_charger_off() noexcept {
+    return g.real && g.mode != 0u && __atomic_load_n(&g.charger2, __ATOMIC_ACQUIRE) == 0;
 }
 
 Reading last_reading() noexcept {
