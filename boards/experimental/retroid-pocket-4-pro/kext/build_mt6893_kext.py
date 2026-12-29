@@ -35,6 +35,7 @@ from build_malum_kext import (  # noqa: E402
     KEXT_RW2_VA,
     KEXT_RW_MAX,
     KEXT_RW_VA,
+    KEXT_RX2_VA,
     KEXT_RX_MAX,
     KEXT_RX_VA,
     VIRT_BASE,
@@ -179,6 +180,8 @@ RW_VA, RW_MAX = KEXT_RW_VA + TRACE_RING_BYTES, KEXT_RW_MAX - TRACE_RING_BYTES
 # Zero-initialised data in RW2, the rest of the kernel's last data page (build_malum_kext.py), because RW is nearly full.
 # What the safety layer, the clocks, a shutdown and the storage need stays in RW.
 FAR_BSS_SOURCES = (*BOARD.far_bss, "wifi_native_registry.cpp")
+# Code in RX2: the radios, with everything that only one of the parts needs. RX is nearly full.
+FAR_TEXT_SOURCES = (*BOARD.far_text, *(name for name, _ in WIFI_SOURCES), "mt6893_wifi_radio.cpp")
 # Cortex-A55 and Cortex-A78: code for the A55 runs on both.
 CXXFLAGS = (
     "--target=aarch64-none-elf", "-mcpu=cortex-a55", "-std=c++20", "-ffreestanding", "-nostdinc++", "-nostdlib",
@@ -247,8 +250,9 @@ def find_halt_restart(ref: bytes, symbols: dict[str, int]) -> int:
 
 
 def build(out: Path, kc_ref: Path | None, *, parts: tuple[str, ...] = (),
-          defines: tuple[str, ...] = ()) -> tuple[bytes, bytes, bytes, bytes, dict[str, int]]:
-    """Compile and link; without kc_ref against synthetic KPI addresses. Returns RO, RX, RW and the symbols."""
+          defines: tuple[str, ...] = ()) -> tuple[bytes, bytes, bytes, bytes, bytes, dict[str, int]]:
+    """Compile and link; without kc_ref against synthetic KPI addresses. Returns RO, RX, RX2, RW, the
+    shim's table and the symbols."""
     out.mkdir(parents=True, exist_ok=True)
     kpi = ["--kc", str(kc_ref)] if kc_ref else ["--synthetic"]
     subprocess.run([sys.executable, str(ROOT / "core/kext/gen_vma2_kpi.py"), "--out-dir", str(out), *kpi], check=True)
@@ -261,7 +265,7 @@ def build(out: Path, kc_ref: Path | None, *, parts: tuple[str, ...] = (),
                         str(BOARD.path(name)), "-o", str(obj)], check=True)
         objs.append(str(obj))
     script = out / "mt6893_kext.ld"
-    text = generate_linker_script(out / "vma2_kpi_addrs.ld", rw_va=RW_VA, far_sources=(),
+    text = generate_linker_script(out / "vma2_kpi_addrs.ld", rw_va=RW_VA, far_sources=FAR_TEXT_SOURCES,
                                   far_bss_sources=FAR_BSS_SOURCES)
     ref_symbols = gen_vma2_kpi.load_symbols(kc_ref)[0] if kc_ref else {}
     text += "".join(f"PROVIDE({name} = {ref_symbols[symbol] if kc_ref else synthetic:#x});\n"
@@ -302,17 +306,18 @@ def build(out: Path, kc_ref: Path | None, *, parts: tuple[str, ...] = (),
         raw.unlink()
         return data
 
-    ro, rx, rw, trap_abi = section(".rodata"), section(".text"), section(".data"), section(TRAP_ABI)
+    ro, rx, rx2, rw = section(".rodata"), section(".text"), section(".text_far"), section(".data")
+    trap_abi = section(TRAP_ABI)
     nm = subprocess.run(["llvm-nm", str(elf)], check=True, capture_output=True, text=True).stdout
     syms = {p[2]: int(p[0], 16) for p in map(str.split, nm.splitlines()) if len(p) == 3}
     if syms["malum_trap_census_abi"] != KEXT_RW_VA or not 0 < len(trap_abi) <= TRACE_RING_BYTES:
         raise RuntimeError(f"the shim's table is at {syms['malum_trap_census_abi']:#x}, {len(trap_abi)} bytes")
     if not kc_ref:
         elf.unlink()  # nothing with made-up addresses is left to deploy
-    return ro, rx, rw, trap_abi, syms
+    return ro, rx, rx2, rw, trap_abi, syms
 
 
-def check_instructions(rx: bytes, firmware_calls: bool = False) -> None:
+def check_instructions(rx: bytes, firmware_calls: bool = False, at: int = KEXT_RX_VA) -> None:
     """Fail on what the vendor hypervisor or the firmware would answer, and on registers that only Apple's CPUs have.
     `firmware_calls`: SMC #0 is wanted, for the cold start of the UFS host (mt6893_ufs_power.hpp)."""
     for i, (insn,) in enumerate(struct.iter_unpack("<I", rx[:len(rx) & ~3])):
@@ -320,7 +325,7 @@ def check_instructions(rx: bytes, firmware_calls: bool = False) -> None:
         call = call and not (firmware_calls and insn == 0xD4000003)
         impl_defined = insn & 0xFFD00000 == 0xD5100000 and insn >> 12 & 15 in (11, 15)
         if call or impl_defined:
-            raise RuntimeError(f"instruction {insn:#010x} at {KEXT_RX_VA + i * 4:#x} cannot run on the MT6893")
+            raise RuntimeError(f"instruction {insn:#010x} at {at + i * 4:#x} cannot run on the MT6893")
 
 
 def patch_usb(kc: bytearray, ref: bytes, ref_symbols: dict[str, int], syms: dict[str, int]) -> int:
@@ -463,16 +468,18 @@ def main(argv: list[str] | None = None) -> None:
         ap.error("--kc-in and --kc-out are needed without --compile-only")
 
     parts = tuple(part for part in PARTS if getattr(args, part))
-    ro, rx, rw, trap_abi, syms = build(args.build_dir, None if args.synthetic_kpi else args.kc_ref, parts=parts,
+    ro, rx, rx2, rw, trap_abi, syms = build(args.build_dir, None if args.synthetic_kpi else args.kc_ref, parts=parts,
                              defines=("-DMALUM_UFS_WRITES",) if args.ufs_writes else
                              ("-DMALUM_UFS_USERDATA",) if args.ufs_userdata else
                              ("-DMALUM_UFS_LINK_START",) if args.ufs_link_start else ())
     check_instructions(rx, args.ufs_writes or args.ufs_userdata or args.ufs_link_start)
+    check_instructions(rx2, at=KEXT_RX2_VA)
     ro_span, rx_span, rw_span = (syms[f"_{n}_end"] - va for n, va in
                                  (("ro", KEXT_RO_VA), ("rx", KEXT_RX_VA), ("rw", RW_VA)))
-    rw2_span = syms["_rw2_end"] - KEXT_RW2_VA
-    validate_region_sizes(len(ro), ro_span, len(rx), rx_span, rw_span, rw_max=RW_MAX, rw2_span=rw2_span)
-    print(f"[MT6893-KEXT] RX {rx_span}, RO {ro_span}, RW {rw_span} of {RW_MAX}, RW2 {rw2_span} of {KEXT_RW2_MAX} bytes, entry {syms[ENTRY]:#x}")
+    rx2_span, rw2_span = syms["_rx2_end"] - KEXT_RX2_VA, syms["_rw2_end"] - KEXT_RW2_VA
+    validate_region_sizes(len(ro), ro_span, len(rx), rx_span, rw_span, rw_max=RW_MAX, rx2_span=rx2_span,
+                          rw2_span=rw2_span)
+    print(f"[MT6893-KEXT] RX {rx_span} of {KEXT_RX_MAX}, RX2 {rx2_span}, RO {ro_span}, RW {rw_span} of {RW_MAX}, RW2 {rw2_span} of {KEXT_RW2_MAX} bytes, entry {syms[ENTRY]:#x}")
     if args.compile_only:
         return
 
@@ -483,7 +490,7 @@ def main(argv: list[str] | None = None) -> None:
         raise SystemExit(f"ERROR: {args.kc_ref} is not the kernel version that this script is for")
     hook_page_checks(kc, syms[VALIDATE], syms[VALIDATE_HOOK])  # before the kext, which calls the function too
     hook_calls(kc, syms[PANIC], syms[PANIC_HOOK], PANIC_CALLS, "panic_trap_to_debugger")
-    inject_kext_regions(kc, ro, rx, rw, rw_span, rw_va=RW_VA, rw_max=RW_MAX, rw2_span=rw2_span)
+    inject_kext_regions(kc, ro, rx, rw, rw_span, rw_va=RW_VA, rw_max=RW_MAX, rx2_bytes=rx2, rw2_span=rw2_span)
     ring = KEXT_RW_VA - VIRT_BASE
     kc[ring:ring + TRACE_RING_BYTES] = trap_abi.ljust(TRACE_RING_BYTES, b"\0")
     patch_hook(kc, syms[ENTRY])

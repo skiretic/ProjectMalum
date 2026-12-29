@@ -56,7 +56,7 @@ class TestTranslation(unittest.TestCase):
     def test_every_ldraa_against_its_plain_load(self):
         with tempfile.TemporaryDirectory() as td:
             exe = Path(td) / "ldraa_plain"
-            subprocess.run(["cc", "-std=c11", "-Wall", "-Wextra", "-Werror", "-O2", "-I", str(XLATE),
+            subprocess.run(["cc", "-std=c11", "-Wall", "-Wextra", "-Werror", "-O2", *XLATE.includes,
                             str(Path(__file__).with_name("test_ldraa_plain.c")), "-o", str(exe)], check=True)
             done = subprocess.run([exe], capture_output=True, text=True)
         self.assertEqual((done.returncode, done.stdout), (0, "1241216 replaced, 2953088 kept\n"))

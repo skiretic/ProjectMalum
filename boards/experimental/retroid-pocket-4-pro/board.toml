@@ -123,6 +123,12 @@ small = [
     "mt6893_gpu_clock.cpp",
 ]
 
+# Code in the second code region (RX2), because RX is full: the radios. Not for files whose addresses the EL1 shim or
+# apple_usb_patches.py take, those have to be in RX (jit_code.cpp, flagm_veneers.cpp, trap_census.cpp, mt6893_usb*.cpp).
+far_text = [
+    "mt6893_connsys.cpp",
+]
+
 # Zero-initialised data in RW2, because RW is nearly full. What the safety layer, the clocks, a shutdown and the storage need stays
 # in RW.
 far_bss = [

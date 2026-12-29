@@ -172,7 +172,9 @@ class TestInstall(unittest.TestCase):
         self.assertEqual([i for i in insns if re.search(r"\bmsr\t(fpcr|cpacr_el1)", i)], [])
 
 
-CPUS = ("cortex-a76", "cortex-a55", "cortex-a78ae")  # the Pi 5's, and the MT6893's (QEMU has no plain A78)
+# The Pi 5's core, and the MT6893's two. The virt machine has no Cortex-A78: an A76 has the same instructions, and says here that
+# it is one.
+CPUS = ("cortex-a76", "cortex-a55", "cortex-a76,midr=0x411fd410")
 
 
 @unittest.skipUnless(shutil.which("aarch64-linux-gnu-gcc") and shutil.which("qemu-system-aarch64"),
@@ -193,7 +195,7 @@ class TestFastPathOnTheCores(unittest.TestCase):
             outs = {cpu: subprocess.run(
                 # Memory up to 0x280002000, for code at the borders of the shared cache. Only what is touched is taken.
                 ["qemu-system-aarch64", "-M", "virt,memory-backend=ram", "-cpu", cpu, "-m", "9218M",
-                 "-object", "memory-backend-ram,id=ram,size=9218M,reserve=off", "-nographic",
+                 "-object", "memory-backend-ram,id=ram,size=9218M" + (",reserve=off" if sys.platform == "linux" else ""), "-nographic",
                  "-no-reboot", "-kernel", str(elf)],
                 stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=120,
             ) for cpu in CPUS}

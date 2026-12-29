@@ -50,6 +50,7 @@ class TestTrapCensus(unittest.TestCase):
                     "-std=c++20",
                     "-O2",
                     "-DMALUM_HOST_TEST",
+                    *(["-Dsection(name)=used"] if sys.platform == "darwin" else []),  # Mach-O has other names for sections
                     "-Wall",
                     "-Wextra",
                     "-Werror",

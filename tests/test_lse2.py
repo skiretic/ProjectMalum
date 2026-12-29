@@ -47,7 +47,7 @@ class TestEmulation(unittest.TestCase):
         self.run_on("cortex-a55")
 
     def test_on_a_cortex_a78(self) -> None:
-        self.run_on("cortex-a78ae")
+        self.run_on("cortex-a76,midr=0x411fd410")  # QEMU's virt machine has none; the same instructions
 
 
 class TestPatch(unittest.TestCase):

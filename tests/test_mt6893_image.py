@@ -70,7 +70,7 @@ class TestLayout(unittest.TestCase):
         image.write_layout(self.path, image.TOTAL_BLOCKS, 256)
         source, exe = Path(self.dir.name) / "check.cpp", Path(self.dir.name) / "check"
         source.write_text(CHECK)
-        subprocess.run(["clang++", "-std=c++20", f"-I{WINDOW.parent}", str(source), "-o", str(exe)], check=True)
+        subprocess.run(["clang++", "-std=c++20", *source_tree.KEXT.includes, str(source), "-o", str(exe)], check=True)
         self.assertEqual(subprocess.run([str(exe), str(self.path)], check=True, capture_output=True).stdout, b"accepted\n")
 
 
