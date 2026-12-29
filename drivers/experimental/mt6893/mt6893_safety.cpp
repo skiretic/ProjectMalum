@@ -68,13 +68,16 @@ enum Sim : uint32_t {
     kSimHotLost
 };
 
+enum : uint32_t { kNotAsked, kAsking, kAnswered };
+
 struct State {
     bool real; /* false: QEMU, no hardware at all */
     MmioRegion top, infra, gpio, pwm, lvts_cpu, lvts_soc, auxadc, log;
     Handover linux_values;
     Fuses fuses; /* after a start without Linux, until the sensors are set up */
-    /* The bootloader's fuse values are there, good or bad, and no record of Linux: nobody has set up the buses. Set before any
-     * other driver starts. */
+    uint32_t
+        handover; /* atomic: kNotAsked, kAsking, kAnswered. Everything that take_handover() finds out counts from kAnswered on */
+    /* The bootloader's fuse values are there, good or bad, and no record of Linux: nobody has set up the buses. */
     bool no_linux, pretends;
     bool cold;     /* and the values are good: linux_values has only `golden`, and it is from the fuses */
     uint32_t chip; /* Fuses::chip, 0: not known */
@@ -686,10 +689,25 @@ void take_handover() noexcept {
         klog("[MT6893-SAFETY] the chip is taken as hot as it can be, and the fan stays at full speed\n");
 }
 
+/* Once, for whoever asks first: the USB driver does on the first PCI access, long before start(). */
+bool know_start() noexcept {
+    uint32_t state = kNotAsked;
+    if (__atomic_compare_exchange_n(&g.handover, &state, kAsking, false, __ATOMIC_ACQ_REL,
+                                    __ATOMIC_ACQUIRE)) {
+        g.real = has_node("/arm-io/mt6893-safety");
+        if (g.real || has_node("/arm-io/mt6893-safety-sim")) take_handover();
+        __atomic_store_n(&g.handover, kAnswered, __ATOMIC_RELEASE);
+    } else {
+        while (__atomic_load_n(&g.handover, __ATOMIC_ACQUIRE) != kAnswered)
+            kpi_IOSleep(1u);
+    }
+    return g.real;
+}
+
 } // namespace
 
 bool from_bootloader() noexcept {
-    return g.real && g.no_linux && !g.pretends;
+    return know_start() && g.no_linux && !g.pretends;
 }
 uint32_t chip_class() noexcept {
     return g.chip;
@@ -700,6 +718,7 @@ bool amplifiers_confirmed() noexcept {
 }
 
 bool without_linux() noexcept {
+    (void)know_start();
     return g.no_linux;
 }
 bool second_charger_off() noexcept {
@@ -776,12 +795,11 @@ bool amplifiers_off(uint32_t wait_ms, bool for_good) noexcept {
 }
 
 void start() noexcept {
-    g.real = has_node("/arm-io/mt6893-safety");
-    if (!g.real && !has_node("/arm-io/mt6893-safety-sim")) return;
+    if (!know_start() && !has_node("/arm-io/mt6893-safety-sim")) return;
     g.mode = argument("malum_safety", 1u);
     g.sim = argument("malum_safety_sim", kSimNone);
     g.charger2 = -2;
-    g.fan_start = g.fan_max = kDutyFull;
+    g.fan_max = kDutyFull;
     const uint32_t percent = argument("malum_fan_max", 100u);
     if (percent < 100u) {
         g.fan_max = kDutyFull * (percent < 30u ? 30u : percent) / 100u;
@@ -793,7 +811,6 @@ void start() noexcept {
     g.fan_busy = g.fan_max < kDutyFull ? kDutyFull : busy == 0u ? kBusyDuty : duty_of(busy);
     klog("[MT6893-SAFETY] fan with the clocks up: %u/255 at full load, the whole fan near a limit\n",
          g.fan_busy);
-    take_handover();
     if (g.real) {
         if (!map_all()) {
             klog("[MT6893-SAFETY] could not map the registers: NO PROTECTION, the fan stays as it is\n");

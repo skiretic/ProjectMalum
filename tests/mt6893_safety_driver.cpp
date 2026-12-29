@@ -703,6 +703,14 @@ static void quiet_start() {
 }
 
 static void calibration() {
+    /* Asked before the start: Linux was there, and its record still counts. */
+    model::reset();
+    model::hand_over(40u, 45000, 41000);
+    CHECK(!safety::without_linux() && !safety::from_bootloader());
+    CHECK(!model::run(600u) && model::duty() < 255u && logged("calibration from Linux: ok"));
+    model::reset("malum_no_linux=1");
+    model::hand_over(40u, 45000, 41000);
+    CHECK(safety::without_linux() && !safety::from_bootloader());
     /* None, and one that does not fit: never cooler than it is, and the fan stays at full speed. */
     for (const int what : {0, 1, 2}) {
         model::reset();
@@ -725,7 +733,10 @@ static void without_linux() {
     const uint64_t page = safety::kHandoverPhys + safety::kFusesAt;
     model::reset_cold();
     model::hand_over_fuses(40u);
+    /* The USB driver asks before this one starts, and has to get the same answer then. */
+    CHECK(safety::without_linux() && safety::from_bootloader());
     CHECK(!model::run(2u) && model::duty() == 255u);
+    CHECK(model::g_log.find("fuse values") == model::g_log.rfind("fuse values"));
     CHECK(logged("fuse values from the bootloader: ok") &&
           logged("sensors set up: 7 of 7 controllers, 0 sensors") && logged("I2C3 set up for 100 kHz: ok") &&
           logged("second charger: off"));
