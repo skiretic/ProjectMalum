@@ -70,6 +70,11 @@ class TestMt6893Kext(unittest.TestCase):
     def test_power_key(self) -> None:
         self.run_cpp("mt6893_power_key_test.cpp")
 
+    def test_screen_off(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            subprocess.run([sys.executable, str(KEXT / "gen_vma2_kpi.py"), "--synthetic", "--out-dir", td], check=True, capture_output=True)
+            self.run_cpp("mt6893_screen_off_test.cpp", Path(td))
+
     def test_usb_input_next_to_other_data(self) -> None:
         self.run_cpp("mt6893_usb_bounce_test.cpp")
 

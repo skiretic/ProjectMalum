@@ -14,6 +14,7 @@
 #include "mt6893_gpu_client.hpp"
 #include "mt6893_hid.hpp"
 #include "mt6893_registry.hpp"
+#include "mt6893_screen_off.hpp"
 #include "v3d_service_class.hpp"
 
 namespace malum::mt6893_iomfb {
@@ -297,6 +298,7 @@ IOReturn client_close(void *self) noexcept {
     }
     forget_client(self);
     disp::set_power(true);
+    mt6893_screen_off::screen(true);
     (void)kpi_IOService_terminate(static_cast<IOService *>(self), 0u);
     return kIOReturnSuccess;
 }
@@ -360,6 +362,7 @@ IOReturn call(void *self, uint32_t method, const Arguments &x) noexcept {
         if (!x.in(1u)) return kIOReturnBadArgument;
         disp::set_power(x.scalar(0u) != 0u);
         mt6893_backlight::set_power(x.scalar(0u) != 0u);
+        mt6893_screen_off::screen(x.scalar(0u) != 0u);
         return kIOReturnSuccess;
     case 17u: /* set_gamma_table: kept, not applied */
         if (!x.a->structureInput || x.a->structureInputSize != kGammaBytes) return kIOReturnBadArgument;

@@ -21,6 +21,7 @@
 #include "malum_platform.hpp"
 #include "mt6893_guide.hpp"
 #include "mt6893_hid.hpp"
+#include "mt6893_screen_off.hpp"
 #include "mt6893_sd_power_proto.hpp"
 #include "mt6893_touch_proto.hpp"
 #include "mt6893_trackpad_proto.hpp"
@@ -371,6 +372,7 @@ class Sent {
 void run(uint32_t quarters, bool trackpad, bool log) noexcept {
     constexpr uint32_t kStepMs = 8u, kSlowLookMs = 100u, kSilentMs = 1000u, kMaxErrors = 10u,
                        kMaxRestarts = 5u;
+    constexpr uint32_t kRestStepMs = 40u, kRestLookMs = 500u; /* mt6893_screen_off.cpp */
     constexpr uint32_t kMaxLines = 200u, kListMs = 10000u, kCountMs = 60000u;
     Hand hand(quarters, trackpad);
     Touches touches = {};
@@ -384,13 +386,17 @@ void run(uint32_t quarters, bool trackpad, bool log) noexcept {
     for (;;) {
         /* The bus takes up to 5 ms for five fingers: that is part of the step. */
         const uint64_t busy_ms = (now_usec() - began) / 1000u;
-        kpi_IOSleep(busy_ms + 2u >= kStepMs ? 2u : kStepMs - static_cast<uint32_t>(busy_ms));
+        /* In the dark, but not with a finger down. The chip's signal is latched: a touch is only noticed a little later. */
+        const uint32_t step_ms =
+            touches.count != 0u ? kStepMs : mt6893_screen_off::poll_ms(kStepMs, kRestStepMs);
+        const uint32_t slow_look_ms = mt6893_screen_off::poll_ms(kSlowLookMs, kRestLookMs);
+        kpi_IOSleep(busy_ms + 2u >= step_ms ? 2u : step_ms - static_cast<uint32_t>(busy_ms));
         if (__atomic_load_n(&g_stop, __ATOMIC_ACQUIRE)) return;
         began = now_usec();
         const uint32_t now = static_cast<uint32_t>((now_usec() - start) / 1000u);
         const bool fallen = !g_test_source && g_pins.fallen(), low = !g_test_source && g_pins.low();
         bool fresh = false;
-        if (fallen || low || touches.count != 0u || g_test_source || now - looked >= kSlowLookMs) {
+        if (fallen || low || touches.count != 0u || g_test_source || now - looked >= slow_look_ms) {
             looked = now;
             const bool was_down = touches.count != 0u;
             const Look look = read_touch(touches);

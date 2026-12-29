@@ -48,6 +48,7 @@ struct State {
     IOLock *cursor_lock; /* move_cursor() is not reentrant */
     MmioRegion ram_log;  /* the once-a-second look at the display in cave.S, taken over */
     bool simulated, interrupt, started;
+    FrameRest rest;
 
     Picture picture; /* handed over, not copied yet; release != nullptr: there is one */
     bool copying;
@@ -106,6 +107,11 @@ template <class Ready> bool wait_for(uint32_t limit_us, Ready ready) noexcept {
         if (!same) wake(); /* it happened before prepare(): do not sleep through it */
         if (waiting) g.wait.block();
     }
+}
+
+/* Something needs the end of a frame. */
+void frames_needed_locked() noexcept {
+    if (g.rest.needed()) g_scanout.interrupt_on();
 }
 
 /* A frame has ended: interrupt context, or frame_thread(). True: somebody has to know. A still screen wakes nobody. */
@@ -344,7 +350,15 @@ void copier(void *) noexcept {
     for (;;) {
         const bool work =
             wait_for(10u * kLateUs, [] { return g.copying || (g.told_count && g.told[0].time); });
-        if (!work && g.interrupt && g_scanout.frames == frames) {
+        auto look = FrameRest::Look::Nothing;
+        if (g.interrupt) {
+            Guard guard;
+            const bool idle =
+                !g_scanout.on && !g_scanout.on_next && g_scanout.next < 0 && !g.copying && !g.told_count;
+            look = g.rest.look(!work, g_scanout.frames != frames, idle);
+            if (look == FrameRest::Look::SwitchOff) g_scanout.interrupt_off();
+        }
+        if (look == FrameRest::Look::Stopped) {
             g.interrupt = false;
             klog("[MT6893-DISP] the frame interrupt has stopped: polling\n");
             (void)kpi_IOCreateThread(frame_thread, nullptr);
@@ -409,6 +423,7 @@ void copier(void *) noexcept {
 }
 
 void remember_locked(const Shown &swap, bool waits_for_copy) noexcept {
+    frames_needed_locked();
     if (g.told_count == kTold) { /* nobody is told for a while (display off): drop the oldest */
         --g.told_count;
         for (uint32_t i = 0u; i < g.told_count; ++i)
@@ -621,6 +636,14 @@ void set_power(bool on) noexcept {
     if (!g.started) return;
     Guard guard;
     g_scanout.on_next = on;
+    frames_needed_locked();
+}
+
+void rest(bool allowed) noexcept {
+    if (!g.started) return;
+    Guard guard;
+    g.rest.allow(allowed);
+    if (!allowed) frames_needed_locked();
 }
 
 bool is_on() noexcept {
@@ -642,6 +665,7 @@ void show_console() noexcept {
     Guard guard;
     g_scanout.cursor_next.visible = false;
     if (g_scanout.next < 0) g_scanout.flip(kConsoleBuffer);
+    frames_needed_locked();
 }
 
 } // namespace malum::mt6893_display

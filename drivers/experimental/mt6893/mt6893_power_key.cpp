@@ -11,6 +11,7 @@
 #include "mt6893_hid.hpp"
 #include "mt6893_pmic.hpp"
 #include "mt6893_power_key_policy.hpp"
+#include "mt6893_screen_off.hpp"
 #include "mt6893_touch.hpp"
 
 namespace malum::mt6893_power_key {
@@ -83,6 +84,7 @@ void thread(void *) noexcept {
         if (log && pressed != was)
             klog("[MT6893-POWERKEY] %s, the screen is %s\n", pressed ? "PRESSED" : "released",
                  dark ? "off" : "on");
+        if (pressed && !was && dark) mt6893_screen_off::hurry();
         was = pressed;
         const uint8_t report =
             sender.step(static_cast<uint32_t>((now_usec() - start) / 1000u), pressed, dark);

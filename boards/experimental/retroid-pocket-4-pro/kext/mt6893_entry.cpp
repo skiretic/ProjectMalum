@@ -15,6 +15,7 @@
 #include "mt6893_power_key.hpp"
 #include "mt6893_ram.hpp"
 #include "mt6893_safety.hpp"
+#include "mt6893_screen_off.hpp"
 #include "mt6893_touch.hpp"
 #include "mt6893_traps.hpp"
 #include "nvram_controller.hpp"
@@ -157,6 +158,7 @@ extern "C" int malum_mt6893_before_find_bsd_root(char *rootName, unsigned int ro
         if (display) malum::mt6893_backlight::start();
         malum::mt6893_guide::start();
         malum::mt6893_clock::start();
+        malum::mt6893_screen_off::start();
         malum::mt6893_cpu_labels::publish();
         malum::mt6893_sched_big::start();
         (void)malum::mt6893_awake::hold();
