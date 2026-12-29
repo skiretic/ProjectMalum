@@ -321,7 +321,8 @@ A start without Linux, from the first bootloader, has no record from Linux, and 
 fuse values from the bootloader's device tree (`boards/experimental/retroid-pocket-4-pro/boot/fuses.h`), and the kext sets the sensors up itself (`mt6893_lvts.hpp`) and
 compares each with the board's sensor. The fan starts at full speed and slows down once the sensors are trusted. If the
 values are missing or damaged, it stays at full speed and only the board's sensor watches. The I2C buses get their timing from
-`set_up_buses()`. None of this has run on the device yet, only against a model.
+`set_up_buses()`. The drivers ask `mt6893_safety::without_linux()` whether to do what Linux else has done; `malum_no_linux=1` has them do it
+after Linux too, for tests. None of this has run on the device yet, only against a model.
 
 There is no sensor in the battery. How much the main charger takes from the USB-C port stays as Linux or the bootloader left it
 (2.5 A or 0.5 A), unless `malum_charge=2` or `3` lets `mt6893_charge.cpp` raise it to what the supply offers, 2.5 A at most. It goes
@@ -492,8 +493,8 @@ module that calls `ufshcd_hold()` once, which ends clock gating, and removes the
 `ufs_device_wlun`. The loader then waits for Linux's last requests before it copies the kernel, and turns the controller off if one does
 not end. The read-only build cannot start the link, so a fatal error ends the disk: all requests fail from then on.
 
-With `--ufs-link-start` (or `--ufs-userdata`, `--ufs-writes`) and `malum_ufs_cold=1` the driver starts the MT6893's link itself (`mt6893_ufs_power.hpp`), when Linux left none
-and after a fatal error or a lost link. It opens the clocks, wakes the M-PHY, resets device and host, starts the link and changes to
+With `--ufs-link-start` (or `--ufs-userdata`, `--ufs-writes`) and `malum_ufs_cold=1` the driver starts the MT6893's link itself (`mt6893_ufs_power.hpp`), when Linux left none,
+after a fatal error or a lost link, and always after the first bootloader, whose link's gear is not known. It opens the clocks, wakes the M-PHY, resets device and host, starts the link and changes to
 high-speed gear 4 with two lanes. If a gear does not work it tries again with half of it, down to the slow mode of the link's startup.
 Open requests are then sent again, but after four restarts the driver gives up: every restart resets the device. If the link fails twice at
 one gear, the next restart uses half of it. If written data had not been flushed, it is lost, and all later writes fail. The start has run on the
@@ -527,6 +528,7 @@ table of the device's unit, and checks that nothing outside macOS's partition ch
 | `malum_load` | `0` | Test only: keeps every core busy with integers and vectors for so many seconds, 900 at most, 20 s after the start, and logs temperatures, fan and measured clocks every 5 s. Needs `malum_safety=1` with the whole fan, and ends by itself at 95 C, below 3.50 V, at a wrong result or a wrong clock. `malum_load_threads`: `8`. `malum_load_plan` with `malum_cpu`: `1` one cluster after the other at its top for 60 s, `2` up until something says no further, `3` up for the whole time, `4` all three in one run of about eleven minutes. |
 | `malum_safety_c`, `malum_safety_mv` | `105`, `3450` | The chip's limit in C (70 to 110) and the battery's in mV (3350 to 3800). At 112 C the power is cut at once, without an orderly stop: two readings in a row, 100 ms apart. Also if the chip was over its limit, or its cores cannot be slowed down, and there has been no reading for a second. |
 | `malum_safety_log` | `60` | Seconds between two log lines with temperatures, fan and battery. In the first minute 10 at most. |
+| `malum_no_linux` | `0` | MT6893, for tests: `1` has the drivers do after Linux what they else do only after the first bootloader: set up the I2C buses, start the UFS link anew. The sensors stay as Linux left them. |
 | `malum_safety_sim` | `0` | Pretends a fault 20 s after the start, for tests: `1` hot chip, `2` empty battery, `3` no temperature sensors, `4` no battery voltage, `5` hot chip and an orderly stop that hangs, `6` the thread stops, `7` a chip that heats by 50 C a second while the clocks are up (`clocks_up()`) and cools by 10 when not, `8` no more readings of the chip, `9` a chip that heats as fast whatever is asked for, `10` one reading of 125 C every second, `11` 106 C and then no more readings. **The power off is real.** |
 | `malum_usb` | on | `0` leaves the USB controller alone. `poll` raises its interrupt from a thread, `noplan` leaves out the schedule of interrupt endpoints, both for tests. |
 | `malum_pci` | `0` | `1`: the PCIe bridge is the machine's own, not the one emulated for USB. `pack.py --target qemu-disk` sets it. |

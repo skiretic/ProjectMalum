@@ -9,6 +9,10 @@ namespace malum::mt6893_safety {
  * device tree node that boards/experimental/retroid-pocket-4-pro/boot/pack.py adds. */
 void start() noexcept;
 
+/* The first bootloader has started macOS, not Linux, so nobody has set up what the drivers else take over from Linux. After
+ * start(). The boot-arg malum_no_linux=1 says so too, to try those steps after Linux. */
+bool without_linux() noexcept;
+
 /* Switch both speaker amplifiers off and read back that they are. True also where there are none (QEMU).
  * `for_good`: nothing can switch them on again before the next boot, even if they do not answer now. */
 bool amplifiers_off(uint32_t wait_ms, bool for_good) noexcept;

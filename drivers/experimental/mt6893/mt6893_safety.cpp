@@ -14,7 +14,8 @@
  *
  * Boot-args: malum_safety=0 leaves only the fan at full speed and the amplifiers off, malum_safety=2 never powers off.
  * malum_safety_c=95 and malum_safety_mv=3500 change the two limits, malum_safety_log=10 logs the
- * temperatures every 10 seconds for the whole run. malum_safety_sim=N pretends a fault, 20 seconds
+ * temperatures every 10 seconds for the whole run. malum_no_linux=1, for tests, has the drivers set up after Linux what else they
+ * set up only after the first bootloader (without_linux()); the sensors stay as Linux left them. malum_safety_sim=N pretends a fault, 20 seconds
  * after the start: 1 a hot chip, 2 an empty battery, 3 no temperature sensors, 4 no battery voltage, 5 a hot chip and an
  * orderly stop that hangs, 6 the thread stops, 7 a chip that heats by 50 C a second while the clocks are up, 8 no more
  * readings of the chip, 9 a chip that heats as fast whatever is asked for, 10 one reading of 125 C every second, 11 like 9 up
@@ -70,7 +71,8 @@ struct State {
     MmioRegion top, infra, gpio, pwm, lvts_cpu, lvts_soc, auxadc, log;
     Handover linux_values;
     Fuses fuses; /* after a start without Linux, until the sensors are set up */
-    /* The bootloader's fuse values are there, good or bad, and no record of Linux: nobody has set up the buses. */
+    /* The bootloader's fuse values are there, good or bad, and no record of Linux: nobody has set up the buses. Set before any
+     * other driver starts. */
     bool no_linux;
     bool cold;    /* and the values are good: linux_values has only `golden`, and it is from the fuses */
     bool suspect; /* the calibration gives values that cannot be */
@@ -632,6 +634,10 @@ void take_handover() noexcept {
     g.fan_start = fan_start_duty(record, size);
     klog("[MT6893-SAFETY] calibration from Linux: %s%s\n", why ? "none, " : "ok", why ? why : "");
     if (mapped) take_fuses(page);
+    if (!g.no_linux && argument("malum_no_linux", 0u) == 1u) {
+        klog("[MT6893-SAFETY] TEST: the drivers set up what Linux has set up already\n");
+        g.no_linux = true;
+    }
     if (why && !g.cold)
         klog("[MT6893-SAFETY] the chip is taken as hot as it can be, and the fan stays at full speed\n");
 }
@@ -640,6 +646,10 @@ void take_handover() noexcept {
 
 bool amplifiers_confirmed() noexcept {
     return g.real && __atomic_load_n(&g.amplifiers_done, __ATOMIC_ACQUIRE);
+}
+
+bool without_linux() noexcept {
+    return g.no_linux;
 }
 
 Reading last_reading() noexcept {
