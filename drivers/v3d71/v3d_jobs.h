@@ -30,7 +30,8 @@ enum MalumV3DMethod {
     MALUM_COUNT_DRAWS =
         23, // Mali-G77: since the last call, WindowServer's draws by GPU, by CPU, not drawn; declined pipelines
 
-    MALUM_FAN_TEST = 24, // Retroid Pocket 4 Pro, root only: fan in %, 0: back to the rules, no input: only look. MALUM_FAN_WORDS
+    MALUM_FAN_TEST =
+        24, // Retroid Pocket 4 Pro, root only: fan in %, 0: back to the rules, no input: only look. MALUM_FAN_WORDS
 
     // The frequent requests again, under numbers that the message filter in WebKit's GPU sandbox profile allows
     // without a report. It allows the plain ones too, but the kernel logs each call: about 500 lines a second
@@ -90,7 +91,7 @@ enum {
     MALUM_FAN_MHZ = 3, // three: small, big, prime
     MALUM_FAN_WHY = 6, // mt6893_clock::Why
     MALUM_FAN_MV = 7,
-    MALUM_FAN_MA = 8, // positive: charging
+    MALUM_FAN_MA = 8,   // positive: charging
     MALUM_FAN_GOOD = 9, // 1: fresh readings, clocks allowed
     MALUM_FAN_AGE = 10, // ms
     MALUM_FAN_WORDS = 11
