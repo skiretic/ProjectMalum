@@ -17,7 +17,7 @@ static unsigned long host_jobs(void) { return 0; }
 unsigned host_service(void);
 unsigned long host_jobs(void);
 #endif
-enum { W = 1024, H = 512, SCENES = 20 };
+enum { W = 1024, H = 512, SCENES = 22 };
 static CGColorRef grey(double g, double a) { return CGColorCreateGenericGray(g, a); }
 static CGImageRef ring(void) { // a frame to be stretched in nine parts
     CGColorSpaceRef cs = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
@@ -111,6 +111,27 @@ static CALayer *scene(int n, double at) {
             [root addSublayer:f];
         }
         break;
+    case 20: case 21: { // cards turned about the vertical, in perspective, as iStat Menus shows its themes
+        l.hidden = YES;
+        CATransform3D far = CATransform3DIdentity;
+        far.m34 = -1 / 500.;
+        for (int i = 0; i < 9; i++) {
+            CALayer *s = [CALayer layer], *t = [CALayer layer];
+            uint32_t *px = malloc(200 * 320 * 4);
+            for (int k = 0; k < 200 * 320; k++) {
+                const int x = k % 200, y = k / 200;
+                px[k] = y > 200 && y < 290 && x > 15 && x < 185 && x / 4 % 2 && y > 205 + x * 37 % 50 ? 0xffff5090u : x / 8 + y / 8 & 1 && y < 60 ? 0xff40a0ffu : 0xff000000u | (40 + i * 13) << 16 | (90 - i * 7) << 8 | 72;
+            }
+            CGContextRef c = CGBitmapContextCreate(px, 200, 320, 8, 800, CGColorSpaceCreateWithName(kCGColorSpaceSRGB), kCGImageAlphaNoneSkipFirst | kCGBitmapByteOrder32Little);
+            s.bounds = CGRectMake(0, 0, 200, 320), s.position = CGPointMake(512 + (i - 4) * 105 + at, 250), s.contents = (id)CGBitmapContextCreateImage(c), s.zPosition = -abs(i - 4) * 30;
+            if (n == 21) s.cornerRadius = 16, s.masksToBounds = YES, s.borderWidth = 2, s.borderColor = grey(1, .3);
+            s.transform = CATransform3DMakeRotation(i == 4 ? 0 : i < 4 ? 1.05 : -1.05, 0, 1, 0);
+            t.frame = CGRectMake(20, 20, 60, 30), t.backgroundColor = grey(1, .8), [s addSublayer:t];
+            [root addSublayer:s];
+        }
+        root.sublayerTransform = far;
+        break;
+    }
     case 15: case 16: // blend functions beyond Porter-Duff, first drawn with QuartzCore's general shader
         l.hidden = YES;
         for (int i = 0; i < 6; i++) {
@@ -149,7 +170,7 @@ static CALayer *scene(int n, double at) {
     }
     return root;
 }
-static const char *names[] = {"round", "continuous", "border", "clip", "clip continuous", "one corner", "nine parts", "shadow", "clip in a group", "see-through", "boxes", "boxes and a frame", "glass", "five of glass", "many pictures", "plus lighter", "plus darker", "shapes and gradients", "distance fields", "filled distance fields"};
+static const char *names[] = {"round", "continuous", "border", "clip", "clip continuous", "one corner", "nine parts", "shadow", "clip in a group", "see-through", "boxes", "boxes and a frame", "glass", "five of glass", "many pictures", "plus lighter", "plus darker", "shapes and gradients", "distance fields", "filled distance fields", "tilted cards", "tilted round cards"};
 static void draw(id<MTLDevice> d, int n, double at, uint8_t *to) {
     id<MTLCommandQueue> q = [d newCommandQueue];
     MTLTextureDescriptor *t = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatBGRA8Unorm width:W height:H mipmapped:NO];

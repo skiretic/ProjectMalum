@@ -105,13 +105,16 @@ for t; do
       for f in "$T"/soft_gpu.cpp "$T"/iokit_host.cpp "$K"/g77_jm.cpp "$K"/g77_service.cpp; do cxx "$(basename "$f" .cpp)" "$f" "${D[@]}" -O3; done
       cc host_shim "$T/host_shim.c"
       link libhostgpu.dylib -dynamiclib -install_name @rpath/libhostgpu.dylib $(objects host_shim "${GPU[@]}") "${LIBS[@]}" -framework IOKit -framework CoreFoundation -framework IOSurface
-      for f in renderbox icons coreimage layers depth16 commits; do clang -arch arm64 -fno-objc-arc -g -w -o "$O/$f" "$T/$f.m" "$O/libhostgpu.dylib" -Wl,-rpath,"$O" -framework AppKit -framework CoreImage -framework QuartzCore -framework IOSurface -framework Metal; done
+      for f in renderbox icons coreimage layers depth16 commits rewrite; do clang -arch arm64 -fno-objc-arc -g -w -o "$O/$f" "$T/$f.m" "$O/libhostgpu.dylib" -Wl,-rpath,"$O" -framework AppKit -framework CoreImage -framework QuartzCore -framework IOSurface -framework Metal; done
       clang -arch arm64 -fno-objc-arc -g -w -o "$O/targets" "$T/targets.m" "$O/libhostgpu.dylib" -Wl,-rpath,"$O" -framework AppKit -framework SceneKit -framework Metal
       clang -arch arm64 -fno-objc-arc -g -w -o "$O/edges" "$T/edges.m" "$O/libhostgpu.dylib" -Wl,-rpath,"$O" -framework AppKit -framework SceneKit -framework Metal
+      clang -arch arm64 -fno-objc-arc -O1 -w -DDEVICE -mmacosx-version-min=15.0 -o "$O/rewrite-device" "$T/rewrite.m" -framework IOKit -framework Metal -framework Foundation
       clang -arch arm64 -fno-objc-arc -O1 -w -DDEVICE -mmacosx-version-min=15.0 -o "$O/edges-device" "$T/edges.m" -framework AppKit -framework SceneKit -framework IOKit -framework Metal
       # OpenGL ES, through the ANGLE of a browser on this Mac: angle FOLDER PLUGIN.bundle
       clang -arch arm64 -dynamiclib -fno-objc-arc -w -o "$O/libourdevice.dylib" "$T/our_device.m" -install_name @rpath/libourdevice.dylib -framework Foundation -framework Metal
       clang -arch arm64 -fno-objc-arc -g -w -I"$M/include" -o "$O/angle" "$T/angle.m" "$O/libourdevice.dylib" "$O/libhostgpu.dylib" -Wl,-rpath,"$O" -Wl,-rpath,/Applications/Firefox.app/Contents/MacOS -framework Foundation -framework Metal
+      clang -arch arm64 -fno-objc-arc -g -w -I"$M/include" -o "$O/aquarium" "$T/aquarium.m" "$O/libourdevice.dylib" "$O/libhostgpu.dylib" -Wl,-rpath,"$O" -framework Foundation -framework ImageIO -framework CoreGraphics -framework Metal
+      clang -arch arm64 -fno-objc-arc -O1 -w -DDEVICE -mmacosx-version-min=15.0 -I"$M/include" -o "$O/aquarium-device" "$T/aquarium.m" "$O/libourdevice.dylib" -Wl,-rpath,@executable_path -framework Foundation -framework ImageIO -framework CoreGraphics -framework IOKit -framework Metal
       clang -arch arm64 -fno-objc-arc -g -w -o "$O/maps" "$T/maps.m" "$O/libourdevice.dylib" "$O/libhostgpu.dylib" -Wl,-rpath,"$O" -framework AppKit -framework MapKit -framework CoreLocation -framework IOKit -framework Metal ) ;;
   programs) # which program draws with the GPU: gpu_programs.h
     clang -Wall -Wextra -Werror $SAN -I"$MM" "$T/programs_test.c" -o "$O/programs"; "$O/programs" ;;

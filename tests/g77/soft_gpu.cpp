@@ -1194,7 +1194,16 @@ void SoftGpu::fragment_job(u64 job, u32 *status) {
             if (p.point) area = -1;
             if (!area) continue;
             const int sign = area > 0 ? 1 : -1;
-            e.front = p.line || p.point || (area < 0) == s.front_ccw; // y goes down
+            // corners behind the eye (w < 0) are projected through it: a pixel is inside where the weights in space are positive, and w is
+            const bool corner_behind = !p.line && !p.point && (s.w[0] < 0 || s.w[1] < 0 || s.w[2] < 0), mirrored = corner_behind && ((s.w[0] < 0) ^ (s.w[1] < 0) ^ (s.w[2] < 0));
+            if (corner_behind && s.w[0] < 0 && s.w[1] < 0 && s.w[2] < 0) continue;
+            const auto in_front = [&](const auto &b) {
+                double q = 0;
+                bool in = true;
+                for (int k = 0; k < 3; k++) q += b[k] * s.w[k], in = in && b[k] * s.w[k] >= 0;
+                return in && q > 0;
+            };
+            e.front = p.line || p.point || ((area < 0) != mirrored) == s.front_ccw; // y goes down
             if (e.front ? s.cull_front : s.cull_back) continue;
             s.front = e.front;
             if (has_depth) {
@@ -1207,10 +1216,11 @@ void SoftGpu::fragment_job(u64 job, u32 *status) {
             }
             area *= sign;
             const int64_t around = std::llrint(p.point * 128); // half its size
-            const int64_t lx = std::max<int64_t>(std::max(p.x0, tx0 * 16), (std::min({X[0], X[1], X[2]}) - 128 - around) >> 8);
-            const int64_t ly = std::max<int64_t>(std::max(p.y0, ty0 * 16), (std::min({Y[0], Y[1], Y[2]}) - 128 - around) >> 8);
-            const int64_t hx = std::min<int64_t>(std::min({p.x1, W - 1, tx1 * 16 + 15}), (std::max({X[0], X[1], X[2]}) + 128 + around) >> 8);
-            const int64_t hy = std::min<int64_t>(std::min({p.y1, H - 1, ty1 * 16 + 15}), (std::max({Y[0], Y[1], Y[2]}) + 128 + around) >> 8);
+            int64_t lx = std::max(p.x0, tx0 * 16), ly = std::max(p.y0, ty0 * 16), hx = std::min({p.x1, W - 1, tx1 * 16 + 15}), hy = std::min({p.y1, H - 1, ty1 * 16 + 15});
+            if (!corner_behind) {
+                lx = std::max<int64_t>(lx, (std::min({X[0], X[1], X[2]}) - 128 - around) >> 8), ly = std::max<int64_t>(ly, (std::min({Y[0], Y[1], Y[2]}) - 128 - around) >> 8);
+                hx = std::min<int64_t>(hx, (std::max({X[0], X[1], X[2]}) + 128 + around) >> 8), hy = std::min<int64_t>(hy, (std::max({Y[0], Y[1], Y[2]}) + 128 + around) >> 8);
+            }
             for (int64_t y = ly & ~1; y <= hy; y += 2)
                 for (int64_t x = lx & ~1; x <= hx; x += 2) {
                     u32 any = 0;
@@ -1228,10 +1238,11 @@ void SoftGpu::fragment_job(u64 job, u32 *status) {
                             } else if (!p.line) for (int c = 0; c < 3; c++) {
                                 const int a = (c + 1) % 3, b = (c + 2) % 3;
                                 const int64_t dx = (X[b] - X[a]) * sign, dy = (Y[b] - Y[a]) * sign, v = dx * (ky - Y[a]) - dy * (kx - X[a]);
-                                hit = hit && (v > 0 || (v == 0 && (dy < 0 || (dy == 0 && dx > 0))));
+                                hit = hit && (corner_behind || v > 0 || (v == 0 && (dy < 0 || (dy == 0 && dx > 0))));
                                 s.sample_bary[k][l][c] = (double)v / (double)area;
                                 s.step[0][c] = -(double)dy * 256 / (double)area, s.step[1][c] = (double)dx * 256 / (double)area;
                             }
+                            if (corner_behind) hit = hit && in_front(s.sample_bary[k][l]);
                             which |= (u32)hit << k;
                         }
                         if (p.point) {
@@ -1248,10 +1259,11 @@ void SoftGpu::fragment_job(u64 job, u32 *status) {
                             const int64_t dx = (X[b] - X[a]) * sign, dy = (Y[b] - Y[a]) * sign;
                             const int64_t v = dx * (sy - Y[a]) - dy * (sx - X[a]);
                             const bool top_left = dy < 0 || (dy == 0 && dx > 0);
-                            in = in && (v > 0 || (v == 0 && top_left));
+                            in = in && (corner_behind || v > 0 || (v == 0 && top_left));
                             s.bary[l][k] = (double)v / (double)area;
                             s.step[0][k] = -(double)dy * 256 / (double)area, s.step[1][k] = (double)dx * 256 / (double)area;
                         }
+                        if (corner_behind) in = in && in_front(s.bary[l]);
                         if (S == 1) which = in;
                         else if (p.line) { // as with one sample: what the hardware does is not known here
                             which = in ? 15 : 0;
