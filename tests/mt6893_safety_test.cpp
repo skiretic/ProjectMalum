@@ -586,7 +586,9 @@ static void permissions() {
         {0x258Cu, 0xFFFFu, 0xF133u, false}, {0x2590u, 0xFFFFu, 0u, false},
         {0x259Cu, 0xFFFFu, 0u, false},      {0x259Cu, 0xFFFFu, 0x0087u, false},
         {0x259Eu, 0x0380u, 0x0080u, false}, {0x25A0u, 0x00C3u, 0u, false},
-        {0x25A0u, 0x0100u, 0u, true},       {0x2608u, 0xFFFFu, 0u, false}};
+        {0x25A0u, 0x0100u, 0u, true},       {0x2608u, 0xFFFFu, 0u, false},
+        {0x1D08u, 0x0001u, 0x0001u, false}, {0x1C64u, 0x0001u, 0x0001u, false}, /* USB PHY */
+        {0x1C40u, 0x0001u, 0x0001u, false}};
     const auto values = [&](uint32_t reg, uint32_t mask, std::initializer_list<uint32_t> list) {
         for (const uint32_t value : list)
             entries.push_back({reg, mask, value, false});

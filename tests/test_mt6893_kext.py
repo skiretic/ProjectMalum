@@ -70,6 +70,9 @@ class TestMt6893Kext(unittest.TestCase):
     def test_usb_input_next_to_other_data(self) -> None:
         self.run_cpp("mt6893_usb_bounce_test.cpp")
 
+    def test_usb_phy_without_linux(self) -> None:
+        self.run_cpp("mt6893_usb_phy_test.cpp")
+
     def test_audio_limits(self) -> None:
         self.run_cpp("mt6893_audio_test.cpp")
 

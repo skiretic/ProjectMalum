@@ -35,6 +35,7 @@ inline constexpr uint32_t kMuxUpdate = 0x008u;
 inline constexpr MuxGate kMuxes[] = {{0x0A0u, 0x0A8u, 1u << 31, 1u << 8}, {0x0B0u, 0x0B8u, 1u << 7, 1u << 9}};
 
 /* IPPC */
+inline constexpr uint32_t kIppcReset = 0x00u;     /* bit 0 holds both controllers in reset */
 inline constexpr uint32_t kIppcHostPower = 0x04u; /* bit 0 = powered down */
 inline constexpr uint32_t kIppcStatus1 = 0x10u;
 inline constexpr uint32_t kIppcStatus2 = 0x14u;
