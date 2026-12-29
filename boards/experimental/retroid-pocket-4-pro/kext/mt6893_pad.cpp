@@ -25,6 +25,7 @@
 #include "mt6893_pad_proto.hpp"
 #include "mt6893_touch.hpp"
 #include "mt6893_usb_proto.hpp"
+#include "mt6893_unfreeze.hpp"
 #include "vma2_kpi.hpp"
 
 namespace malum::mt6893_pad {
@@ -370,6 +371,7 @@ void deliver_changes() noexcept {
     IOReturn result = kIOReturnSuccess;
     if (m.x != 0 || m.y != 0 || m.wheel != 0 || m.pan != 0 || m.buttons != g_mouse.report[0])
         result = mt6893_hid::deliver(g_mouse, &m);
+    mt6893_unfreeze::pointer_by(m.x, m.y);
     const IOReturn keys = mt6893_hid::deliver_change(g_keyboard, &k);
     if (result == kIOReturnSuccess) result = keys;
     g_test.update(g_mapper, result);

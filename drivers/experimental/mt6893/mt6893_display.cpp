@@ -631,6 +631,15 @@ Statistics statistics() noexcept {
         g.interrupt};
 }
 
+Life life() noexcept {
+    Guard guard;
+    return {g_scanout.frames, g.pictures, g_scanout.on_next, g.copying, g_scanout.cursor_next.visible};
+}
+
+bool running() noexcept {
+    return g.started;
+}
+
 void show_console() noexcept {
     if (!g.started) return;
     Guard guard;

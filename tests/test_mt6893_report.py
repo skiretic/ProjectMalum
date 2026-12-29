@@ -98,8 +98,8 @@ class TestReport(unittest.TestCase):
         why, _ = self.both(dump(text + "[MT6893-STOP] POWER OFF: the chip is too hot. 20 s for an orderly stop\n"), cr.POWER)
         self.assertEqual(why, "POWER OFF: the chip is too hot. 20 s for an orderly stop")
         # The desktop's watch restarts in order, so the end is good, and yet there is something to tell.
-        why, _ = self.both(dump(text + "[MT6893-UNFREEZE] RESTART: no picture\n", end=good, freeze=cr.FROZEN | 1), cr.FREEZE)
-        self.assertEqual(why, "RESTART: no picture")
+        why, _ = self.both(dump(text + "[MT6893-UNFREEZE] STANDS STILL: no picture\n", end=good, freeze=cr.FROZEN | 1), cr.FREEZE)
+        self.assertEqual(why, "STANDS STILL: no picture")
         self.assertEqual(self.take(bytes(0x20000))[0], cr.GOOD)  # the power was off
         self.assertEqual(self.take(random.Random(3).randbytes(0x20000))[0], cr.GOOD)
 
@@ -131,7 +131,7 @@ class TestReport(unittest.TestCase):
         """Both programs keep the same lines of any console, also with lines that are too long, wrong bits and a full ring."""
         r = random.Random(12)
         parts = [*cr.LINES, *cr.IN_PANIC, PANIC, "panic(cpu ", "ssid", "Key:", "a1:b2:c3:d4:e5:f6:07", "a1-b2-c3-d4-e5-f6", "\n", "\n",
-                 "\r\n", "\t", "\0", "\xff", "word ", "[MT6893-STOP] POWER OFF: ", "z" * 200, "[MT6893-UNFREEZE] RESTART: "]
+                 "\r\n", "\t", "\0", "\xff", "word ", "[MT6893-STOP] POWER OFF: ", "z" * 200, "[MT6893-UNFREEZE] STANDS STILL: "]
         for size in (0, 1, 50, 3000, 30000, ROOM - 1, ROOM, ROOM + 1, ROOM + 5000, ROOM + cr.TAIL, 3 * ROOM):
             text = ""
             while len(text) < size:

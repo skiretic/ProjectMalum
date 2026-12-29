@@ -17,6 +17,7 @@
 #include "mt6893_safety.hpp"
 #include "mt6893_touch.hpp"
 #include "mt6893_traps.hpp"
+#include "mt6893_unfreeze.hpp"
 #include "nvram_controller.hpp"
 #include "vma2_kpi.hpp"
 #include "wifi_sim.hpp"
@@ -163,6 +164,7 @@ extern "C" int malum_mt6893_before_find_bsd_root(char *rootName, unsigned int ro
         malum::mt6893_load::start();
         malum::load_log::start();
         malum::mt6893_report::start();
+        malum::mt6893_unfreeze::start();
 #ifdef MALUM_WIFI_SIM
         malum::wifi_native::sim::register_simulated_wifi();
 #endif

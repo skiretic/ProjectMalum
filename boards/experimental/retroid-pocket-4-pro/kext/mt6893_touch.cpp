@@ -24,6 +24,7 @@
 #include "mt6893_sd_power_proto.hpp"
 #include "mt6893_touch_proto.hpp"
 #include "mt6893_trackpad_proto.hpp"
+#include "mt6893_unfreeze.hpp"
 
 namespace malum::mt6893_touch {
 namespace {
@@ -239,6 +240,7 @@ Pins g_pins;
 bool g_test_source;
 IOService *g_provider;
 mt6893_hid::Device g_device, g_trackpad;
+bool g_moves_pointer;   /* one finger is a mouse, not a digitizer's */
 bool g_running, g_stop; /* atomic */
 
 /* Reset, then what the vendor's driver does: enter the information mode, check the code, leave it. */
@@ -412,6 +414,8 @@ void run(uint32_t quarters, bool trackpad, bool log) noexcept {
         const Touch first = touches.first();
         if (lost) touches = {};
         const TouchReport report = lost ? hand.release(now) : hand.update(now, touches, fresh);
+        if (g_moves_pointer && !(report == last))
+            mt6893_unfreeze::pointer_to(report.x_low | report.x_high << 8, report.y_low | report.y_high << 8);
         const IOReturn result = report == last ? kIOReturnSuccess : mt6893_hid::deliver(g_device, &report);
         if (mt6893_guide::enabled())
             mt6893_guide::touch_report(report.bits, report.x_low | report.x_high << 8,
@@ -475,6 +479,7 @@ void drive() noexcept {
     constexpr const char *kName = "Retroid Pocket Touchscreen";
     g_device = tablet ? mt6893_hid::device(kName, kTabletDescriptor, sizeof(TouchReport), 0x01u, 0x02u)
                       : mt6893_hid::device(kName, kDigitizerDescriptor, sizeof(TouchReport), 0x0Du, 0x04u);
+    g_moves_pointer = tablet;
     if (!mt6893_hid::publish(g_device, g_provider)) {
         klog("[MT6893-TOUCH] could not publish the HID device\n");
         return;

@@ -14,7 +14,7 @@ LOG_PA, WINDOW, LOG_SIZE, PAGE_AT = 0x2000E0000, 0x20000, 0x14000, 0x18000
 LOG_MAGIC, PAGE_MAGIC, END_GOOD, FROZEN = 0x474F4C3339383654, 0x5450523339383654, 0x444E454433393836, 0x4E455A4F52460000
 TEXT, TAIL, PAGE_TEXT, PAGE_ROOM, LINE = 0x180, 0x4000, 0x200, 0x3E00, 256
 GOOD, PANIC, POWER, FREEZE, EARLY, RUN_LIMIT, NO_WATCH, HANG = range(8)
-CAUSES = ("", "kernel panic", "the safety layer switched the power off", "the desktop stood still, and the Mac was restarted",
+CAUSES = ("", "kernel panic", "the safety layer switched the power off", "the desktop stood still, although the kernel went on",
           "reset before the kernel had set up its watchdog", "reset at the run limit; macOS was still running",
           "reset by the watchdog: the thread that watches the temperatures had stopped",
           "reset while macOS was running: a hang that the watchdog ended, or somebody held the power button")
@@ -61,7 +61,7 @@ def keep(text: str) -> tuple[int, str, str]:
             found, line = PANIC, line[at:]
         elif line.startswith(("[MT6893-STOP] POWER OFF: ", "[MT6893-STOP] CUTTING THE POWER NOW: ")):
             found, why = POWER, 14
-        elif line.startswith("[MT6893-UNFREEZE] RESTART: "):
+        elif line.startswith("[MT6893-UNFREEZE] STANDS STILL: "):
             found, why = FREEZE, 18
         elif not line.startswith(LINES) and not (cause == PANIC and line.lstrip(" \t").startswith(IN_PANIC)):
             continue

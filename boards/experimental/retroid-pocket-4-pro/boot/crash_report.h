@@ -28,8 +28,7 @@
 /* The run that goes on now. */
 #define CR_LIMIT                                                                                             \
     0x100 /* RL_LAST as the loader sets it: where the run limit ends the restarts of the watchdog */
-#define CR_FREEZE                                                                                            \
-    0x108 /* CR_FROZEN + why (mt6893_unfreeze_policy.hpp), once the driver gives up on the desktop */
+#define CR_FREEZE 0x108   /* CR_FROZEN + why (mt6893_unfreeze_policy.hpp): the desktop has stood still */
 #define CR_RESTARTS 0x110 /* how often it has restarted the Mac in a row */
 #define CR_TEXT 0x200
 #define CR_TEXT_SIZE (CR_SIZE - CR_TEXT)
@@ -47,7 +46,7 @@ static inline const char *cr_causes(void) {
     return "\0"
            "kernel panic\0"
            "the safety layer switched the power off\0"
-           "the desktop stood still, and the Mac was restarted\0"
+           "the desktop stood still, although the kernel went on\0"
            "reset before the kernel had set up its watchdog\0"
            "reset at the run limit; macOS was still running\0"
            "reset by the watchdog: the thread that watches the temperatures had stopped\0"
@@ -154,7 +153,7 @@ static inline const char *cr_private(void) {
 #define CR_PANIC_LINE "panic(cpu "
 #define CR_POWER_LINE "[MT6893-STOP] POWER OFF: "
 #define CR_CUT_LINE "[MT6893-STOP] CUTTING THE POWER NOW: "
-#define CR_FREEZE_LINE "[MT6893-UNFREEZE] RESTART: "
+#define CR_FREEZE_LINE "[MT6893-UNFREEZE] STANDS STILL: "
 
 typedef volatile uint8_t *cr_bytes;
 static inline uint64_t cr_get(cr_bytes p, uint32_t at) {
