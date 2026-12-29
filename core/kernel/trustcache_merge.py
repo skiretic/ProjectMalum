@@ -1,7 +1,7 @@
 """Merge Apple IM4P/raw TrustCache v1/v2 blobs and ad-hoc Mach-O CDHashes into one TrustCache v2 Module 0.
 
 XNU ignores external TrustCache module indices >= 2 (treating them as engineering trustcaches),
-so booting full macOS 27.2.1 (OS + SystemOS Cryptex + AppOS Cryptex + tools) requires merging
+so booting full macOS 27.3.1 (OS + SystemOS Cryptex + AppOS Cryptex + tools) requires merging
 all entries into a single sorted TrustCache v2 module with constraint_category cleared to 0.
 """
 from __future__ import annotations
@@ -147,3 +147,11 @@ def merge_trustcaches(
     sorted_entries = [by_hash[k] for k in sorted(by_hash)]
     merged = struct.pack("<I", 2) + base_uuid + struct.pack("<I", len(sorted_entries)) + b"".join(sorted_entries)
     return struct.pack("<II", 1, 8) + merged, len(sorted_entries)
+
+
+def unwrap_trustcache(raw_tc: bytes) -> bytes:
+    """Unwrap an IM4P TrustCache if needed and wrap raw v1/v2 TrustCache in the external module header."""
+    if len(raw_tc) >= 8 and struct.unpack_from("<II", raw_tc, 0) == (1, 8):
+        return raw_tc
+    blob, _ = merge_trustcaches([raw_tc], clear_constraints=False)
+    return blob

@@ -10,10 +10,9 @@ static inline int malum_probe_gpu(mach_port_t connection, MalumGpuInfo *info) {
         return 0;
 #ifdef MALUM_G77_METAL
     if (info->board_rev != MALUM_BOARD_G77 || info->ver || info->iprev || info->total_qpus) return 0;
-#elif defined(MALUM_CPU_METAL) || defined(MALUM_RK3588_MALI_METAL)
-    /* No V3D here, so all of it is zero. RK3588: board_rev 0x3588, Mali-G610 is queried via MALUM_MALI_GET_INFO.
-     * MT6893: 0x6893, everything is drawn on the CPU. */
-    if ((info->board_rev != 0x3588u && info->board_rev != 0x6893u) || info->ver || info->iprev || info->total_qpus)
+#elif defined(MALUM_CPU_METAL)
+    /* No V3D here, so all of it is zero. MT6893: 0x6893, everything is drawn on the CPU. */
+    if (info->board_rev != 0x6893u || info->ver || info->iprev || info->total_qpus)
         return 0;
 #else
     if (info->ver != 71 || !info->iprev || !info->total_qpus)

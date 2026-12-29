@@ -21,10 +21,13 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parents[1] / "malum-xlate"))
 from appledt import DeviceTree
-from malum_pack_rk3588 import ROOT_MATCH_SYSTEM, parse_macho_vm_span, unwrap_trustcache
 from nvram import NVRAMBootSpec, empty_bank
-from trustcache_merge import merge_trustcaches
+from trustcache_merge import merge_trustcaches, unwrap_trustcache
 
+ROOT_MATCH_SYSTEM = (
+    b"<dict><key>IOProviderClass</key><string>AppleAPFSVolume</string><key>IOPropertyMatch</key>"
+    b"<dict><key>Role</key><array><string>System</string></array></dict></dict>\x00"
+)
 VIRT_BASE, KC_VIRT = 0xFFFFFE0006F04000, 0xFFFFFE0007004000
 KERNEL_ENTRY = 0xFFFFFE0009F08480
 RAM_H = (Path(__file__).resolve().parent / "ram.h").read_text()
@@ -36,6 +39,45 @@ DRAM = (0x40000000, 0x200000000)
 # PHYS_BASE needs VIRT_BASE's 32 MiB offset. "small" is one piece without a hole, for the large RAM disk.
 LAYOUTS = {"all": (RAM["RAM_BASE"], RAM["RAM_END"] - RAM["RAM_BASE"], 0x5E000000),
            "small": (0x140F04000, 0xB8000000, 0x1F8000000)}
+
+
+def parse_macho_vm_span(kc: bytes) -> int:
+    """Return the exact VM span (max(vmaddr + vmsize) - KC_VIRT) from Mach-O LC_SEGMENT_64."""
+    if len(kc) < 32:
+        raise ValueError("kernelcache too small to contain Mach-O header")
+    magic, cputype, _, _, ncmds, _, _, _ = struct.unpack_from("<8I", kc, 0)
+    if magic != 0xFEEDFACF or cputype != 0x0100000C:
+        raise ValueError(f"not an arm64 Mach-O kernelcache (magic={magic:#x}, cputype={cputype:#x})")
+    p = 32
+    max_end = KC_VIRT
+    found = False
+    for _ in range(ncmds):
+        if p + 8 > len(kc):
+            raise ValueError("truncated Mach-O load commands")
+        cmd, cmdsize = struct.unpack_from("<2I", kc, p)
+        if cmdsize < 8 or p + cmdsize > len(kc):
+            raise ValueError("invalid Mach-O load command size")
+        if cmd == 0x19:  # LC_SEGMENT_64
+            if cmdsize < 72:
+                raise ValueError("truncated LC_SEGMENT_64")
+            name, vmaddr, vmsize, fileoff, filesize = struct.unpack_from("<16s4Q", kc, p + 8)
+            seg = name.rstrip(b"\0").decode("latin1")
+            if vmaddr < KC_VIRT:
+                raise ValueError(f"segment {seg} vmaddr {vmaddr:#x} < KC_VIRT {KC_VIRT:#x}")
+            if filesize and fileoff != vmaddr - KC_VIRT:
+                raise ValueError(
+                    f"segment {seg} fileoff {fileoff:#x} != vmaddr - KC_VIRT {vmaddr - KC_VIRT:#x}"
+                )
+            if fileoff + filesize > len(kc):
+                raise ValueError(f"segment {seg} exceeds kernelcache file length")
+            end = vmaddr + vmsize
+            if end > max_end:
+                max_end = end
+            found = True
+        p += cmdsize
+    if not found:
+        raise ValueError("kernelcache contains no LC_SEGMENT_64 commands")
+    return max(max_end - KC_VIRT, len(kc))
 
 
 def use_layout(name: str) -> None:

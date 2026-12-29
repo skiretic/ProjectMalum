@@ -978,7 +978,7 @@ __attribute__((section(".text.gicv2"))) uint64_t malum_gicv2_sleh_irq_hook(void)
  * serial_init() from /arm-io/uart0 at VMA2_PL011_BASE_PTR (0xfffffe000ace9160).
  */
 __attribute__((section(".text.uart"))) void malum_dw8250_init(void) {
-    /* Preserve firmware-configured baud divisor (1.5 Mbaud 8N1) and FIFO on RK3588 UART2. */
+    /* Preserve firmware-configured baud divisor and FIFO. */
 }
 
 __attribute__((section(".text.uart"))) int malum_dw8250_tr0(void) {

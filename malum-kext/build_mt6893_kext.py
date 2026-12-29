@@ -43,9 +43,9 @@ from build_malum_kext import (
     inject_kext_regions,
     validate_region_sizes,
 )
-from build_rk3588_kext import apply_single_interrupter_patches
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "malum-xlate"))
+from usb_single_interrupter import apply_single_interrupter_patches  # noqa: E402
 from inject_el1_shim import HALT_STRINGS, TEXT_EXEC_OFF, TEXT_EXEC_SIZE, find_function_by_strings  # noqa: E402
 
 SOURCES = (
@@ -370,7 +370,7 @@ def check_instructions(rx: bytes, firmware_calls: bool = False) -> None:
 
 def patch_usb(kc: bytearray, ref: bytes, ref_symbols: dict[str, int], syms: dict[str, int]) -> int:
     """Hand the controller to AppleUSBXHCIPCI. It has two interrupters and Apple's driver wants three, so send all
-    events to the first one, as on the RK3588."""
+    events to the first one."""
     check_fields(ref, ref_symbols)
     set_spec = gen_vma2_kpi.find_iodmacommand_set_specification(ref, ref_symbols)
     log = apple_usb_patches.apply(kc, ref, ref_symbols, set_spec, syms, KEXT_RX_VA, KEXT_RX_VA + KEXT_RX_MAX)

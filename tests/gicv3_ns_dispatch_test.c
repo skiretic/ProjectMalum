@@ -1,4 +1,4 @@
-/* rk3588_host_test.c — Host unit tests for RK3588 MPIDR topology admission and GICv3 NS IRQ dispatch.
+/* Host unit tests for the interrupt dispatch on a GICv3 in Non-Secure state.
  *
  * Uses runtime checks (never NDEBUG-stripped assert()) so both Debug and Release (-O2 -DNDEBUG)
  * builds execute every verification.
@@ -7,8 +7,7 @@
 #include <stdio.h>
 #include <string.h>
 
-#include "../malum-xlate/gicv3_ns_dispatch.h"
-#include "../malum-xlate/rk3588_topology.h"
+#include "../core/kernel/gicv3_ns_dispatch.h"
 
 #define CHECK(cond, msg)                                                                                     \
     do {                                                                                                     \
@@ -75,54 +74,6 @@ static const gicv3_ns_ops_t kMockOps = {
     mock_read_hppir1, mock_read_iar1, mock_write_eoir1, mock_handle_vtimer, mock_repend, mock_crumb,
 };
 
-static int test_topology_and_psci(void) {
-    /* Valid A55, A76, and octa-core MPIDRs (including hardware RES1/MT bits 31 & 24) */
-    for (uint32_t slot = 0; slot < 8u; ++slot) {
-        uint64_t mpidr = 0x81000000ULL | ((uint64_t)slot << 8);
-        CHECK(rk3588_mpidr_to_slot(mpidr, 0xffu) == (int)slot, "all-cores slot match");
-    }
-    CHECK(rk3588_mpidr_to_slot(0x000ULL, 0x0fu) == 0, "a55-4 slot 0");
-    CHECK(rk3588_mpidr_to_slot(0x300ULL, 0x0fu) == 3, "a55-4 slot 3");
-    CHECK(rk3588_mpidr_to_slot(0x400ULL, 0x0fu) == -1, "a55-4 rejects A76 0x400");
-    CHECK(rk3588_mpidr_to_slot(0x400ULL, 0xf0u) == 4, "a76-4 slot 4");
-    CHECK(rk3588_mpidr_to_slot(0x700ULL, 0xf0u) == 7, "a76-4 slot 7");
-    CHECK(rk3588_mpidr_to_slot(0x000ULL, 0xf0u) == -1, "a76-4 rejects A55 0x000");
-
-    /* Invalid affinities must NEVER fold onto a valid slot */
-    CHECK(rk3588_mpidr_to_slot(0x001ULL, 0xffu) == -1, "reject non-zero Aff0");
-    CHECK(rk3588_mpidr_to_slot(0x101ULL, 0xffu) == -1, "reject Aff1+Aff0");
-    CHECK(rk3588_mpidr_to_slot(0x800ULL, 0xffu) == -1, "reject Aff1 == 8");
-    CHECK(rk3588_mpidr_to_slot(0x10000ULL, 0xffu) == -1, "reject non-zero Aff2");
-    CHECK(rk3588_mpidr_to_slot(0x100000000ULL, 0xffu) == -1, "reject non-zero Aff3");
-
-    /* PSCI CPU_ON admission for a55-4 */
-    volatile uint64_t entries[RK3588_MAX_CPUS];
-    memset((void *)entries, 0, sizeof(entries));
-    int slot = -1;
-    CHECK(rk3588_validate_cpu_on(0x000ULL, 0x000ULL, 0x0fu, entries, &slot) == RK3588_PSCI_ALREADY_ON,
-          "reject boot cpu 0x000");
-    CHECK(rk3588_validate_cpu_on(0x400ULL, 0x000ULL, 0x0fu, entries, &slot) == RK3588_PSCI_INVALID_PARAMETERS,
-          "reject unselected 0x400");
-    CHECK(rk3588_validate_cpu_on(0x100ULL, 0x000ULL, 0x0fu, entries, &slot) == RK3588_PSCI_SUCCESS &&
-              slot == 1,
-          "admit secondary 0x100");
-    entries[1] = 0x43890000ULL;
-    CHECK(rk3588_validate_cpu_on(0x100ULL, 0x000ULL, 0x0fu, entries, &slot) == RK3588_PSCI_ALREADY_ON,
-          "reject already-started slot 1");
-
-    /* PSCI CPU_ON admission for a76-4 (boot_mpidr = 0x400) */
-    memset((void *)entries, 0, sizeof(entries));
-    CHECK(rk3588_validate_cpu_on(0x400ULL, 0x400ULL, 0xf0u, entries, &slot) == RK3588_PSCI_ALREADY_ON,
-          "a76-4 reject boot cpu 0x400");
-    CHECK(rk3588_validate_cpu_on(0x000ULL, 0x400ULL, 0xf0u, entries, &slot) == RK3588_PSCI_INVALID_PARAMETERS,
-          "a76-4 reject A55 0x000");
-    CHECK(rk3588_validate_cpu_on(0x500ULL, 0x400ULL, 0xf0u, entries, &slot) == RK3588_PSCI_SUCCESS &&
-              slot == 5,
-          "a76-4 admit secondary 0x500");
-
-    return 0;
-}
-
 static int test_gicv3_ns_dispatch(void) {
     CHECK(gicv3_is_ns_gicd(0x00000037u) == 1, "DS==0 is Non-Secure");
     CHECK(gicv3_is_ns_gicd(0x00000077u) == 0, "DS==1 is single security state (QEMU)");
@@ -184,7 +135,6 @@ static int test_gicv3_ns_dispatch(void) {
 }
 
 int main(void) {
-    if (test_topology_and_psci() != 0) return 1;
     if (test_gicv3_ns_dispatch() != 0) return 1;
     return 0;
 }

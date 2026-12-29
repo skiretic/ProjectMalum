@@ -128,18 +128,15 @@ extern int sysctlbyname(const char *name, void *oldp, size_t *oldlenp, void *new
 extern void *method_getImplementation(void *m);
 extern void *method_setImplementation(void *m, void *imp);
 extern SEL sel_registerName(const char *name);
-#include "mfcs.h"       /* Metal compute pipelines from AIR (V3D CSD or RK3588 Mali-G610 CSF) */
+#include "mfcs.h"       /* Metal compute pipelines from AIR (V3D CSD) */
 #if defined(MALUM_CPU_METAL) && !defined(MALUM_G77_METAL)
 #define mfcs_init(conn) (0)
 #endif
-#if (defined(MALUM_CPU_METAL) && !defined(MALUM_G77_METAL)) || defined(MALUM_RK3588_MALI_METAL)
-/* V3D 3D render pipeline (mfrp) targets VideoCore VII only; RK3588 Mali-G610 uses mfws_mali + mfcs_mali. */
+#if defined(MALUM_CPU_METAL) && !defined(MALUM_G77_METAL)
+/* V3D 3D render pipeline (mfrp) targets VideoCore VII only. */
 #define mfrp_backend_available(conn) (0)
 #else
 #define mfrp_backend_available(conn) mfcs_init(conn)
-#endif
-#ifdef MALUM_RK3588_MALI_METAL
-#include "mfws_mali.h"
 #endif
 #include "air_stitch.h" /* AIR reflection ([[stitchable]] functions, function constants) */
 extern void *_os_log_default_sym __asm__("__os_log_default");

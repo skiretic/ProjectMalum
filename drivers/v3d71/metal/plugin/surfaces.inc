@@ -73,8 +73,6 @@ static void malum_refresh_display_size(int force) {
         ++gMalumMfbTried;
 #ifdef MALUM_CPU_METAL
         void *m = IOServiceMatching("MalumMt6893Framebuffer");
-#elif defined(MALUM_RK3588_MALI_METAL)
-        void *m = IOServiceMatching("RavynRk3588MobileFramebuffer");
 #else
         void *m = IOServiceMatching("MalumPi5MobileFramebuffer");
 #endif

@@ -4,7 +4,7 @@
  * Register offsets, field positions and descriptor layout are hardware facts read from Linux
  * drivers/mmc/host/mtk-sd.c (MT8183 generation: 12-bit divider, 36-bit DMA, separate top pad block) and the
  * MT6893 device tree: MSDC1 at 0x11240000, its top pad block at 0x11e10000, GIC SPI 103.
- * R2/CSD/CID decoding and request range checks are shared with rk3588_dwmmc_proto.hpp: both controllers return
+ * R2/CSD/CID decoding and request range checks are shared with sd_csd.hpp: both controllers return
  * the 136-bit response as bits [31:0]..[127:96] in RESP0..RESP3.
  */
 

@@ -65,7 +65,7 @@ SLEH_FIQ_RTCPOP_ORIG = (
 )
 
 # 26C91 PL011 pe_serial_functions (0xfffffe00079cd730): full verified instructions of all 5 functions.
-# Used when --uart dw8250 redirects XNU's serial console to RK3588 DW-APB-UART (g_pl011_base @ 0xfffffe000ace9160).
+# Used when --uart dw8250 redirects XNU's serial console to a DesignWare 8250 UART (g_pl011_base @ 0xfffffe000ace9160).
 PL011_BASE_VA = 0xFFFFFE000ACE9160
 PL011_UART_HOOKS: tuple[tuple[int, tuple[int, ...], str], ...] = (
     # rd0 (RX data): adrp x8, 0xace9000; ldr x8, [x8, #352]; ldr w8, [x8]; and w0, w8, #0xff; ret
@@ -85,7 +85,7 @@ PL011_UART_HOOKS: tuple[tuple[int, tuple[int, ...], str], ...] = (
 
 # 26C91 LowResetVectorBase secondary CPU lookup (0xfffffe0009f08410..0xfffffe0009f08418):
 # Stock vma2 masks MPIDR_EL1 with #0xff (Aff0 only), while ml_get_cpu_number, pe_fiq_init, and
-# AppleARMGICv3 all mask with #0xffff (Aff1:Aff0). On MT=1 multi-cluster SoCs like RK3588
+# AppleARMGICv3 all mask with #0xffff (Aff1:Aff0). On MT=1 multi-cluster SoCs
 # (Aff1=0..7, Aff0=0), #0xff maps every secondary CPU onto cpu0's cpu_data_t; --mpidr-16bit
 # widens this single mask to #0xffff (0x92403de0) while preserving exact Aff1==0 behavior.
 LOW_RESET_MPIDR_VA = 0xFFFFFE0009F08410
@@ -1224,12 +1224,12 @@ def build_parser() -> argparse.ArgumentParser:
         "--uart",
         choices=("pl011", "dw8250"),
         default="pl011",
-        help="XNU serial console backend: pl011 (default, Pi 5 / QEMU) or dw8250 (RK3588 UART2)",
+        help="XNU serial console backend: pl011 (default, Pi 5 / QEMU) or dw8250 (DesignWare)",
     )
     ap.add_argument(
         "--mpidr-16bit",
         action="store_true",
-        help="Widen LowResetVectorBase MPIDR_EL1 mask from #0xff to #0xffff for Aff1 SMP targets (RK3588)",
+        help="Widen LowResetVectorBase MPIDR_EL1 mask from #0xff to #0xffff for chips that number their cores in Aff1",
     )
     return ap
 

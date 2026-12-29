@@ -36,7 +36,7 @@
 #include "mt6893_sd_power.hpp"
 #include "mt6893_write_window.hpp"
 #include "partition_map.hpp"
-#include "rk3588_dwmmc_proto.hpp"
+#include "sd_csd.hpp"
 #include "sd_cid.hpp"
 #include "storage_props.hpp"
 #include "vma2_kpi.hpp"
@@ -44,8 +44,8 @@
 namespace malum::mt6893_msdc {
 namespace {
 
-using rk3588_dwmmc::decode_csd_blocks;
-using rk3588_dwmmc::dwmmc_r2_to_sdhci;
+using sd::decode_csd_blocks;
+using sd::r2_to_sdhci;
 
 constexpr const char *kClassName = "MalumMt6893MSDC";
 constexpr uint32_t kInstanceSize = 0x200u;
@@ -539,7 +539,7 @@ bool identify_card(bool &at_1v8) noexcept {
     g_ctl.rca = rca >> 16;
     if (g_ctl.rca == 0u || !command(9u, g_ctl.rca << 16, RespType::R2, csd)) return false;
     uint32_t cid_sdhci[4] = {};
-    dwmmc_r2_to_sdhci(g_ctl.cid, cid_sdhci);
+    r2_to_sdhci(g_ctl.cid, cid_sdhci);
     g_ctl.ident = sd::decode_sdhci_cid(cid_sdhci, g_ctl.block_addressed);
     if (!g_ctl.ident.valid) {
         sd::detail::copy_str(g_ctl.ident.vendor, sizeof(g_ctl.ident.vendor), "Generic");

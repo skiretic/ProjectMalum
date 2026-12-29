@@ -214,7 +214,7 @@ static void rv_hdr_videos_on_gpu(void) {
         id addon = access(ADDON_APPS_LIST, 0 /* F_OK */) == 0 ? rv_addon_device(ADDON_APP_SYMBOL, port) : nil;
         if (addon) return addon;
     }
-#if (defined(MALUM_CPU_METAL) && !defined(MALUM_G77_METAL)) || defined(MALUM_RK3588_MALI_METAL)
+#if defined(MALUM_CPU_METAL) && !defined(MALUM_G77_METAL)
     gDev.useHwBo = 0;
 #else
     gDev.useHwBo = (!gDev.isWindowServer && !getenv("MALUM_CPU_ONLY")) ? 1 : 0;
@@ -303,11 +303,7 @@ static void rv_hdr_videos_on_gpu(void) {
     if (!sArch) sArch = [[MalumV3DArchitecture alloc] init];
     return sArch;
 }
-#ifdef MALUM_RK3588_MALI_METAL
-- (NSString *)vendorName { return [NSString stringWithUTF8String:"ARM"]; }
-- (NSString *)familyName { return [NSString stringWithUTF8String:"Mali-G610"]; }
-- (NSString *)productName { return [NSString stringWithUTF8String:"ARM Mali-G610 MP4 (RK3588 CSF)"]; }
-#elif defined(MALUM_G77_METAL)
+#if   defined(MALUM_G77_METAL)
 - (NSString *)vendorName { return [NSString stringWithUTF8String:"ARM"]; }
 - (NSString *)familyName { return [NSString stringWithUTF8String:"Mali-G77"]; }
 - (NSString *)productName { return [NSString stringWithUTF8String:"ARM Mali-G77 MC9"]; }
