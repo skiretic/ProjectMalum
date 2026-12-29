@@ -3,7 +3,7 @@
  * tests/mt6893_charge_test.cpp can check them on a Mac.
  *
  * The MT6360 limits the input. The bootloader leaves it at 500 mA, less than macOS needs under load, and the battery drains
- * with a supply plugged in. Up to 2.5 A are allowed here, if the source offers them; that is what the owner's Linux uses. The
+ * with a supply plugged in. Up to 1.5 A are allowed here, if the source offers them, as in the owner's Linux. The
  * battery's side stays within 1.5 A and 4.35 V, and the second charger stays off.
  *
  * What a source offers is the resistor on its CC pin, but only as long as there is no USB Power Delivery contract: then that
@@ -58,12 +58,10 @@ inline constexpr bool by_contract(uint8_t floor) noexcept {
     return floor_mv(floor) > 4600;
 }
 
-inline constexpr int32_t kLeastMa = 500; /* what every supply has to give; the bootloader's value */
-inline constexpr int32_t kMostInputMa =
-    2500; /* Linux's: with more the cable's voltage sags and nothing is gained */
+inline constexpr int32_t kLeastMa = 500;        /* what every supply has to give; the bootloader's value */
+inline constexpr int32_t kMostInputMa = 1500;   /* Linux's, whatever is offered or was found */
 inline constexpr int32_t kMostCurrentMa = 1500; /* Linux's and Android's */
 inline constexpr int32_t kMostVoltageMv = 4350;
-inline constexpr int32_t kMostPlainMa = 1500; /* after a new plug, whatever the resistor offers */
 
 inline constexpr uint8_t with_input(uint8_t reg, int32_t ma) noexcept {
     return static_cast<uint8_t>(((ma - 100) / 50) << 2 | (reg & 3));
@@ -205,9 +203,7 @@ class Heat {
 class Policy {
   public:
     /* `charge_more`: also the battery's current, up to kMostCurrentMa. Otherwise it is only ever lowered. */
-    /* `most_plain`: the most without a contract, whatever the resistor offers. */
-    explicit Policy(bool charge_more = false, int32_t most_plain = kMostInputMa) noexcept
-        : charge_more_(charge_more), most_plain_(most_plain) {}
+    explicit Policy(bool charge_more = false) noexcept : charge_more_(charge_more) {}
 
     Decision step(const Look &l) noexcept {
         if (!l.ok) {
@@ -271,7 +267,7 @@ class Policy {
             }
         }
         const int32_t top = at_most(
-            contract_ ? found_ma_ : least(at_most(offer > found_ma_ ? offer : found_ma_, most_plain_)),
+            contract_ ? found_ma_ : least(at_most(offer > found_ma_ ? offer : found_ma_, kMostInputMa)),
             ceiling_ma_);
         if (asked_ > top) asked_ = least(top);
 
@@ -326,7 +322,6 @@ class Policy {
 
     Heat heat_;
     bool charge_more_;
-    int32_t most_plain_;
     bool started_ = false, known_ = false, ours_ = false, contract_ = false, sagged_ = false;
     bool first_supply_ = true, dropped_ = false; /* there since before the start: nothing to wait for */
     uint32_t seen_ms_ = 0u, since_ms_ = 0u, moved_ms_ = 0u, sagged_ms_ = 0u, sags_ = 0u;
@@ -337,15 +332,14 @@ class Policy {
 /* What malum_charge=1 writes, which otherwise only reads: at most kLeastMa for the battery when the board is warm, and from the
  * supply when it is hot. Never more than there was. Afterwards exactly what was there before the first write, however the
  * policy would judge the supply. If that supply may have gone meanwhile, its input limit does not come back. If it surely has,
- * the policy decides about the next one, up to kMostPlainMa and what there was: else 500 mA would stay until a restart.
+ * the policy decides about the next one, up to kMostInputMa and what there was: else 500 mA would stay until a restart.
  * With a contract for more than 5 V every mode writes the battery's limit this way, and never the input's. */
 class HeatOnly {
   public:
     /* `ours`: the port is, and the policy decides about the input. */
     Decision of(const Heat &heat, const Look &l, const Decision &d, bool ours) noexcept {
         const bool gone = d.why == Why::NoSupply || d.why == Why::WeSupply;
-        if (!ours && gone && input_.before != 0)
-            next_ma_ = input_.before < kMostPlainMa ? input_.before : kMostPlainMa;
+        if (!ours && gone && input_.before != 0) next_ma_ = input_.before;
         /* The last: the charger was silent for so long that it may be another supply. */
         if (ours || gone || (!l.ok && d.input_ma != 0)) input_ = {};
         Decision out = {d.why, ours || next_ma_ != 0 ? d.input_ma : 0, 0};

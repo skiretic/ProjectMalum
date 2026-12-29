@@ -547,7 +547,7 @@ static void permissions() {
                               (reg == 5u || reg == 11u || (reg == 9u && (value == 0xD0u || value == 0x40u)) ||
                                (reg == 0x11u && (value & 0x40u)) || (reg == 0x15u && value == 0x8Au)));
                 }
-    CHECK(allowed == 2u + 41u * 2u + 11u * 4u + 3u + 32u + 64u);
+    CHECK(allowed == 2u + 21u * 2u + 11u * 4u + 3u + 32u + 64u);
 
     using pmic_allowed = bool (*)(uint16_t, uint16_t, uint16_t) noexcept;
     constexpr pmic_allowed pmic = malum::mt6893_pmic::write_allowed;
