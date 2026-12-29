@@ -29,16 +29,25 @@ MOVED = {name: va + 0x40 for name, va in SYMS.items()}
 
 @unittest.skipUnless(shutil.which(CC) and shutil.which(QEMU), f"needs {CC} and {QEMU}")
 class TestEmulation(unittest.TestCase):
-    def test_on_a_cortex_a76(self) -> None:
+    def run_on(self, cpu: str) -> None:
         with tempfile.TemporaryDirectory() as td:
             elf = Path(td) / "lse2.elf"
             subprocess.run([CC, *CFLAGS, *XLATE.includes, str(TESTS / "lse2_qemu.c"), str(XLATE / "fcma_fp.S"),
                             str(XLATE / "lse2_ops.S"), "-o", str(elf)], check=True)
             res = subprocess.run(
-                [QEMU, "-M", "virt,gic-version=2", "-cpu", "cortex-a76", "-smp", "4", "-m", "256", "-display", "none",
+                [QEMU, "-M", "virt,gic-version=2", "-cpu", cpu, "-smp", "4", "-m", "256", "-display", "none",
                  "-serial", "stdio", "-monitor", "none", "-no-reboot", "-kernel", str(elf)],
                 stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=600)
         self.assertIn("lse2: PASS", res.stdout, res.stdout + res.stderr)
+
+    def test_on_a_cortex_a76(self) -> None:
+        self.run_on("cortex-a76")
+
+    def test_on_a_cortex_a55(self) -> None:
+        self.run_on("cortex-a55")
+
+    def test_on_a_cortex_a78(self) -> None:
+        self.run_on("cortex-a78ae")
 
 
 class TestPatch(unittest.TestCase):

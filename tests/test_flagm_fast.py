@@ -172,9 +172,12 @@ class TestInstall(unittest.TestCase):
         self.assertEqual([i for i in insns if re.search(r"\bmsr\t(fpcr|cpacr_el1)", i)], [])
 
 
+CPUS = ("cortex-a76", "cortex-a55", "cortex-a78ae")  # the Pi 5's, and the MT6893's (QEMU has no plain A78)
+
+
 @unittest.skipUnless(shutil.which("aarch64-linux-gnu-gcc") and shutil.which("qemu-system-aarch64"),
                      "needs aarch64-linux-gnu-gcc and qemu-system-aarch64")
-class TestFastPathOnCortexA76(unittest.TestCase):
+class TestFastPathOnTheCores(unittest.TestCase):
     def test_bare_metal(self) -> None:
         with tempfile.TemporaryDirectory() as td:
             ld, elf = Path(td) / "link.ld", Path(td) / "flagm_fast_qemu.elf"
@@ -187,15 +190,17 @@ class TestFastPathOnCortexA76(unittest.TestCase):
                  str(XLATE / "flagm_fast.S"), "-o", str(elf)],
                 check=True,
             )
-            out = subprocess.run(
+            outs = {cpu: subprocess.run(
                 # Memory up to 0x280002000, for code at the borders of the shared cache. Only what is touched is taken.
-                ["qemu-system-aarch64", "-M", "virt,memory-backend=ram", "-cpu", "cortex-a76", "-m", "9218M",
+                ["qemu-system-aarch64", "-M", "virt,memory-backend=ram", "-cpu", cpu, "-m", "9218M",
                  "-object", "memory-backend-ram,id=ram,size=9218M,reserve=off", "-nographic",
                  "-no-reboot", "-kernel", str(elf)],
                 stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=120,
-            )
-        self.assertIn("flagm_fast: PASS", out.stdout, out.stdout + out.stderr)
-        self.assertRegex(out.stdout, r"\b(\d{4,}) cases, 0 failures")
+            ) for cpu in CPUS}
+        for cpu, out in outs.items():
+            with self.subTest(cpu=cpu):
+                self.assertIn("flagm_fast: PASS", out.stdout, out.stdout + out.stderr)
+                self.assertRegex(out.stdout, r"\b(\d{4,}) cases, 0 failures")
 
 
 if __name__ == "__main__":
