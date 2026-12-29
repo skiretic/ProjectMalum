@@ -77,7 +77,7 @@ void record_power_chips() noexcept {
 
 /* Its clocks run, or why not. Nothing is switched on for this. */
 const char *usb_is_off() noexcept {
-    if ((look(0x100010ACULL) & (1u | 1u << 31)) != 0u) return "a gate of the block is closed";
+    if ((look(0x100010ACULL) & (1u << 1 | 1u << 31)) != 0u) return "a gate of the block is closed";
     const uint32_t a = look(0x100000A0ULL), b = look(0x100000B0ULL);
     if ((a & (1u << 31)) != 0u || (b & (1u << 7)) != 0u) return "a multiplexer is closed";
     if (((a >> 24) & 3u) != 0u || (b & 3u) != 0u) {
