@@ -7,6 +7,9 @@
  * Here and not in the loader: the ways to both power chips, the temperature watch and the log exist here already, and Linux
  * does it at the same point, with all cores running.
  *
+ * The voltages are the chip maker's, the same for every chip of this class. Boot-arg: malum_cpu_mv=900 is the highest one that a
+ * row may have.
+ *
  * Nothing here writes to a power chip. Up to the message "start" every doubt ends it, with the clocks as they were. The
  * addresses, the order and the answers are what was seen on the device in some 60 starts of Linux. */
 
@@ -297,7 +300,7 @@ const char *ask_and_wait(const uint32_t (&rows)[kClusters]) noexcept {
 /* Writes nothing, except that a power chip is read through a mailbox of its own. */
 const char *look_first(uint64_t limits, Supplies &s) noexcept {
     if (mt6893_safety::chip_class() != kChipClass) return "the table is not for this chip";
-    const uint32_t mv = argument("malum_cpu_mv", kUsualMv);
+    const uint32_t mv = argument("malum_cpu_mv", kMostMv);
     if (mv < kLeastMv || mv > kMostMv) return "malum_cpu_mv is out of range";
     g.most = mv * 100u / kStep;
     /* The rows go up only under a watch that may power off and use the whole fan: without one nothing is gained. */
