@@ -2,7 +2,9 @@
  * macOS can show. mt6893_charge_policy.hpp decides, and has the reasons.
  *
  * Boot-args: malum_charge=1 reads and logs, and writes only against heat: the battery's current goes down while the
- * board is warm, at 57 C or without readings the input too, and both come back to what they were. 2 lets the input go up
+ * board is warm, at 57 C or without readings the input too, and both come back to what they were. If the supply is unplugged
+ * while its limit is low, that follows the next one, 1.5 A and what it was before at most. With a contract for more than 5 V
+ * only the battery's current goes down against heat, with 2 and 3 too. 2 lets the input go up
  * to what the supply offers, 2.5 A at most. 3 also lets the battery take up to 1.5 A, as Linux does. malum_charge_sim=1
  * to 6 is a made-up charger for QEMU: a good supply, a weak one, one that comes and goes, none, one that the charger
  * loses for 3 s in every 7, plugs in both ways.
@@ -63,6 +65,7 @@ constexpr Registers kPortRegs[] = {
 
 struct State {
     uint32_t mode, sim, port;        /* boot-args */
+    uint32_t asked;                  /* malum_charge itself: `mode` goes back to 1 if the charger refuses */
     uint32_t stopping;               /* atomic */
     uint32_t changed;                /* atomic: this driver has written something */
     uint8_t input, current;          /* the last that were read */
@@ -186,16 +189,17 @@ template <class AnyBus> bool look_at(AnyBus &bus, Look &l) noexcept {
            bus.read(kPort, kControlReg, g.control);
 }
 
-/* Down before up, and the supply's side before the battery's. A limit that is already below the lowest one stays, except that a
- * new supply gets that much. */
+/* Down before up, and the supply's side before the battery's. The battery's goes down even if the supply's was refused. A limit
+ * that is already below the lowest one stays, except that a new supply gets that much. */
 template <class AnyBus> bool apply(AnyBus &bus, const Look &l, const Decision &d) noexcept {
     bool ok = true;
     const bool heat = d.why == Why::Hot || d.why == Why::Blind;
     if (d.input_ma != 0 && input_ma(l.input) != d.input_ma && !(heat && input_ma(l.input) < d.input_ma))
         ok = bus.write(kInputReg, with_input(l.input, d.input_ma));
-    if (ok && d.current_ma != 0 && current_ma(l.current) != d.current_ma &&
+    if ((ok || d.current_ma < current_ma(l.current)) && d.current_ma != 0 &&
+        current_ma(l.current) != d.current_ma &&
         !(d.current_ma == kLeastMa && current_ma(l.current) < kLeastMa))
-        ok = bus.write(kCurrentReg, with_current(l.current, d.current_ma));
+        ok = bus.write(kCurrentReg, with_current(l.current, d.current_ma)) && ok;
     return ok;
 }
 
@@ -303,10 +307,12 @@ void run(void *) noexcept {
             }
             if (__atomic_load_n(&g.stopping, __ATOMIC_ACQUIRE) != 0u) return true;
             todo = d;
-            if (g.mode < 2u) {
-                todo = {d.why, 0, 0};
-                if (waits) return true;
-                todo = heat_only.of(policy.heat(), l, d, ours);
+            if (g.mode < 2u || d.why == Why::Contract) {
+                todo = heat_only.of(policy.heat(), l, d, ours); /* also while it waits: the supply may go */
+                if (waits) {
+                    todo = {d.why, 0, 0};
+                    return true;
+                }
             }
             if (!apply(bus, l, todo)) return false;
             if (ours && port_failed < kWrongMax && port.gone(now, Port::empty(l, g.role, g.control)) &&
@@ -364,7 +370,7 @@ void run(void *) noexcept {
         const bool news =
             (d.why != printed && d.why != Why::Hold) || ((g.mode >= 2u || ours) && d.input_ma != printed_ma);
         if (l.ok && (regular || (news && lines < kLinesMax))) {
-            print(regular ? "state" : "change", l, g.mode < 2u ? todo : d, r, percent);
+            print(regular ? "state" : "change", l, todo, r, percent);
             ++lines;
             printed = d.why;
             printed_ma = d.input_ma;
@@ -410,20 +416,25 @@ bool quiesce(uint32_t wait_ms) noexcept {
     if (__atomic_exchange_n(&g.stopping, 1u, __ATOMIC_ACQ_REL) != 0u) return true;
     if (__atomic_load_n(&g.changed, __ATOMIC_ACQUIRE) == 0u) return true;
     return with_bus(wait_ms, [](auto &bus) {
-        uint8_t boost = 0u, input = 0u, current = 0u;
+        uint8_t boost = 0u, input = 0u, floor = 0u, current = 0u;
         if (!bus.read(kCharger, kBoostReg, boost) || !bus.read(kCharger, kInputReg, input) ||
-            !bus.read(kCharger, kCurrentReg, current))
+            !bus.read(kCharger, kFloorReg, floor) || !bus.read(kCharger, kCurrentReg, current))
             return false;
         if ((boost & 1u) != 0u) return true;
-        const bool ok = (input_ma(input) <= kLeastMa || bus.write(kInputReg, with_input(input, kLeastMa))) &&
-                        (g.mode < 2u || bus.write(kCurrentReg, with_current(current, kLeastMa)));
-        klog("[MT6893-CHARGE] back at %d mA: %s\n", kLeastMa, ok ? "ok" : "NOT CONFIRMED");
+        const bool stays = by_contract(floor);
+        const bool less =
+            stays || input_ma(input) <= kLeastMa || bus.write(kInputReg, with_input(input, kLeastMa));
+        const bool ok = (g.asked < 2u || current_ma(current) <= kLeastMa ||
+                         bus.write(kCurrentReg, with_current(current, kLeastMa))) &&
+                        less;
+        klog("[MT6893-CHARGE] %s %d mA: %s\n", stays ? "the input stays at" : "back at",
+             stays ? input_ma(input) : kLeastMa, ok ? "ok" : "NOT CONFIRMED");
         return ok;
     });
 }
 
 void start() noexcept {
-    g.mode = argument("malum_charge", 0u);
+    g.mode = g.asked = argument("malum_charge", 0u);
     g.sim = argument("malum_charge_sim", 0u);
     g.port = argument("malum_port", 0u) == 1u ? 1u : 0u;
     if (g.mode == 0u || g.mode > 3u) return;

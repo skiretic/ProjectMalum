@@ -32,6 +32,7 @@ uint32_t g_port_writes;
 std::function<void()> g_after_port_write;
 bool g_lost; /* the charger does not get the voltage that is there */
 bool g_plugged, g_dead, g_deaf, g_boost, g_held;
+bool g_deaf_input;                 /* only the input's limit is not kept */
 int32_t g_offer, g_really;         /* mA: by the resistor, and before the voltage falls */
 int32_t g_contract;                /* 0: none */
 int32_t g_least_seen, g_most_seen; /* of the input limit */
@@ -86,7 +87,7 @@ void reset(const char *args, bool linux_first = false) {
     g_chip[0x1D] = 0x52u;
     g_port[0x2F] = linux_first ? 0x21u : 0u;
     g_plugged = g_fresh = true;
-    g_dead = g_deaf = g_boost = g_held = g_chip_hot = g_lost = g_ports = false;
+    g_dead = g_deaf = g_boost = g_held = g_chip_hot = g_lost = g_ports = g_deaf_input = false;
     g_pin = 1u;
     g_port_writes = 0u;
     g_after_port_write = nullptr;
@@ -176,14 +177,14 @@ bool Session::write(uint8_t address, const uint8_t *data, uint32_t length) noexc
     ++g_writes;
     if (data[0] == 0x13u) {
         const int32_t to = chg::input_ma(data[1]);
-        CHECK(to >= 500 && to <= 2500);
+        CHECK(to >= 500 && to <= 2500 && !chg::by_contract(g_chip[0x16]));
         const int32_t offer = g_ports && g_offer > 1500 ? 1500 : g_offer;
         const int32_t most = g_contract != 0 ? g_contract : offer;
         CHECK(!g_plugged || to <= (most < 500 ? 500 : most) || to < limit());
         CHECK((data[1] & 3u) == 2u); /* the other bits stay */
     } else
         CHECK(chg::current_ma(data[1]) <= 1500 && (data[1] & 3u) == 0u);
-    if (!g_deaf) g_chip[data[0]] = data[1];
+    if (!g_deaf && !(g_deaf_input && data[0] == 0x13u)) g_chip[data[0]] = data[1];
     return true;
 }
 } // namespace malum::mt6893_i2c
@@ -438,7 +439,7 @@ static void after_linux() {
         if (look == 30u) g_chip[0x16] = 0x0Bu;
     });
     run();
-    CHECK(limit() == 1000 && logged("does not know"));
+    CHECK(limit() == 1000 && logged("a contract for more than 5 V"));
     /* It is not when only the charger loses the voltage. And then not so much again. */
     reset("malum_charge=2", true);
     g_contract = 1500;
@@ -463,6 +464,8 @@ static void after_linux() {
     run();
     CHECK(limit() == 2500 && current() == 1500); /* what the battery may take is not the supply's */
 }
+
+#include "mt6893_charge_heat.hpp"
 
 static void trouble() {
     /* The port feeds the hub: no write, also not at the end. */
@@ -565,15 +568,7 @@ static void trouble() {
         run();
         CHECK(limit() == 1000 && g_writes == 2u);
     }
-    /* Unplugged while it was hot: the next supply does not get the old one's limit. */
-    reset("malum_charge=1", true);
-    started();
-    go(200u, [](uint32_t look) {
-        g_reading.board_mc = look >= 20u && look < 60u ? 58000 : 40000;
-        g_plugged = look < 40u || look >= 50u;
-    });
-    run();
-    CHECK(limit() == 500 && current() == 1500);
+    unplugged_while_hot();
     /* No temperatures: after 5 s as if it were hot, and back with them. */
     reset("malum_charge=1", true);
     g_contract = 1500;
@@ -633,7 +628,7 @@ static void trouble() {
     started();
     go(330u);
     run();
-    CHECK(g_writes >= 6u && g_writes <= 9u);
+    CHECK(g_writes == 2u * (3u + 5u)); /* the battery's limit does not wait for the input's */
     /* A warm board, as under full load in Linux: the input stays, the battery gets less. */
     reset("malum_charge=3");
     g_reading.board_mc = 40000;
@@ -977,6 +972,9 @@ int main() {
     supplies();
     after_linux();
     trouble();
+    nine_volts();
+    heat_flaps();
+    one_refused();
     plugs();
     battery();
     simulated();

@@ -53,11 +53,17 @@ inline constexpr int32_t floor_mv(uint8_t reg) noexcept {
     return 3900 + 100 * (reg >> 1);
 }
 
+/* Linux moves the floor up with a contract for more than 5 V. */
+inline constexpr bool by_contract(uint8_t floor) noexcept {
+    return floor_mv(floor) > 4600;
+}
+
 inline constexpr int32_t kLeastMa = 500; /* what every supply has to give; the bootloader's value */
 inline constexpr int32_t kMostInputMa =
     2500; /* Linux's: with more the cable's voltage sags and nothing is gained */
 inline constexpr int32_t kMostCurrentMa = 1500; /* Linux's and Android's */
 inline constexpr int32_t kMostVoltageMv = 4350;
+inline constexpr int32_t kMostPlainMa = 1500; /* after a new plug, whatever the resistor offers */
 
 inline constexpr uint8_t with_input(uint8_t reg, int32_t ma) noexcept {
     return static_cast<uint8_t>(((ma - 100) / 50) << 2 | (reg & 3));
@@ -84,6 +90,9 @@ inline constexpr uint32_t kBlindMs = 5000u;
  * at 54 C; the battery's own current stays at its lowest until kBoardMildMc. */
 inline constexpr int32_t kBoardHotMc = 57000, kBoardCoolMc = 55000, kChipHotMc = 95000, kChipCoolMc = 90000;
 inline constexpr uint32_t kChipLooks = 5u; /* one after the other: the chip jumps by 30 C within a second */
+inline constexpr uint32_t kBackLooks = 5u; /* the same for temperatures that were missing */
+/* The charger's own "hot" goes away as soon as it has less to do. */
+inline constexpr uint32_t kChargerHotMs = 60000u;
 inline constexpr int32_t kBoardWarmMc = 45000, kBoardMildMc = 42000; /* only for the battery's current */
 
 struct Look {
@@ -108,6 +117,7 @@ enum class Why : uint32_t {
     Drops,
     WeSupply,
     Blind,
+    Contract,
     NotOurs
 };
 inline constexpr const char *name(Why why) noexcept {
@@ -134,6 +144,8 @@ inline constexpr const char *name(Why why) noexcept {
         return "the port gives power, nothing is changed";
     case Why::Blind:
         return "a reading is missing";
+    case Why::Contract:
+        return "a contract for more than 5 V, only the battery's limit goes down against heat";
     case Why::NotOurs:
         return "settings that this driver does not know, nothing is changed";
     }
@@ -158,10 +170,16 @@ struct Decision {
 class Heat {
   public:
     void step(const Look &l) noexcept {
-        if (l.heat_ok || !started_) seen_ms_ = l.now_ms;
+        back_looks_ = l.heat_ok ? back_looks_ + 1u : 0u;
+        if (!started_ || (l.heat_ok && !lost_) || back_looks_ >= kBackLooks) seen_ms_ = l.now_ms;
         started_ = true;
         lost_ = l.now_ms - seen_ms_ >= kBlindMs;
-        charger_ = (l.events & 1u << 4) != 0u; /* its own limit */
+        if ((l.events & 1u << 4) != 0u) { /* its own limit */
+            charger_ = true;
+            charger_ms_ = l.now_ms;
+        } else if (l.now_ms - charger_ms_ >= kChargerHotMs) {
+            charger_ = false;
+        }
         if (!l.heat_ok) return;
         if (l.board_mc >= kBoardHotMc) board_ = true;
         if (l.board_mc < kBoardCoolMc) board_ = false;
@@ -175,12 +193,13 @@ class Heat {
     }
     /* Little from the supply and for the battery. Also without readings: nobody knows then. */
     bool hot() const noexcept { return lost_ || charger_ || board_ || chip_; }
+    bool lost() const noexcept { return lost_; }
     /* Little for the battery. */
     bool warm() const noexcept { return warm_; }
 
   private:
     bool started_ = false, lost_ = false, charger_ = false, board_ = false, chip_ = false, warm_ = false;
-    uint32_t seen_ms_ = 0u, chip_looks_ = 0u;
+    uint32_t seen_ms_ = 0u, chip_looks_ = 0u, back_looks_ = 0u, charger_ms_ = 0u;
 };
 
 class Policy {
@@ -212,11 +231,10 @@ class Policy {
             found_ma_ = 0;
             return {Why::WeSupply, 0, 0};
         }
-        /* The floor also tells a 9 V contract. */
         if ((l.select >> 2 & 3u) != 2u || (l.input & 1u) != 0u || (l.watchdog & 1u << 7) != 0u ||
-            voltage_mv(l.voltage) > kMostVoltageMv || floor_mv(l.floor) < 4400 || floor_mv(l.floor) > 4600 ||
-            input_ma(l.input) > 3000)
+            voltage_mv(l.voltage) > kMostVoltageMv || floor_mv(l.floor) < 4400 || input_ma(l.input) > 3000)
             return {Why::NotOurs, 0, 0};
+        if (by_contract(l.floor)) return {Why::Contract, 0, 0};
         ours_ = true;
         const int32_t now_input = input_ma(l.input), now_current = current_ma(l.current);
         if (first) {
@@ -260,7 +278,7 @@ class Policy {
         if (heat_.hot()) {
             asked_ = kLeastMa;
             moved_ms_ = l.now_ms;
-            return {l.heat_ok ? Why::Hot : Why::Blind, asked_, kLeastMa};
+            return {l.heat_ok && !heat_.lost() ? Why::Hot : Why::Blind, asked_, kLeastMa};
         }
         if (!l.heat_ok) return {Why::Blind, 0, 0}; /* for a moment: everything stays as it is */
         /* The chip holds the supply at the floor by itself. This only leaves a supply that cannot give so much in peace. */
@@ -318,17 +336,23 @@ class Policy {
 
 /* What malum_charge=1 writes, which otherwise only reads: at most kLeastMa for the battery when the board is warm, and from the
  * supply when it is hot. Never more than there was. Afterwards exactly what was there before the first write, however the
- * policy would judge the supply; if that supply has gone meanwhile, its input limit does not come back. */
+ * policy would judge the supply. If that supply may have gone meanwhile, its input limit does not come back. If it surely has,
+ * the policy decides about the next one, up to kMostPlainMa and what there was: else 500 mA would stay until a restart.
+ * With a contract for more than 5 V every mode writes the battery's limit this way, and never the input's. */
 class HeatOnly {
   public:
     /* `ours`: the port is, and the policy decides about the input. */
     Decision of(const Heat &heat, const Look &l, const Decision &d, bool ours) noexcept {
-        Decision out = {d.why, ours ? d.input_ma : 0, 0};
-        if (ours || d.why == Why::NoSupply) input_ = {};
-        if (!l.ok || d.why == Why::NoSupply || d.why == Why::Drops || d.why == Why::WeSupply ||
-            d.why == Why::NotOurs)
-            return out;
-        if (!ours) out.input_ma = input_.step(heat.hot(), input_ma(l.input), kMostInputMa);
+        const bool gone = d.why == Why::NoSupply || d.why == Why::WeSupply;
+        if (!ours && gone && input_.before != 0)
+            next_ma_ = input_.before < kMostPlainMa ? input_.before : kMostPlainMa;
+        /* The last: the charger was silent for so long that it may be another supply. */
+        if (ours || gone || (!l.ok && d.input_ma != 0)) input_ = {};
+        Decision out = {d.why, ours || next_ma_ != 0 ? d.input_ma : 0, 0};
+        if (!ours && out.input_ma > next_ma_) out.input_ma = next_ma_;
+        if (!l.ok || gone || d.why == Why::Drops || d.why == Why::NotOurs) return out;
+        if (!ours && next_ma_ == 0 && d.why != Why::Contract)
+            out.input_ma = input_.step(heat.hot(), input_ma(l.input), kMostInputMa);
         out.current_ma = battery_.step(heat.warm() || heat.hot(), current_ma(l.current), kMostCurrentMa);
         return out;
     }
@@ -348,6 +372,8 @@ class HeatOnly {
         }
     };
     Limit input_, battery_;
+    /* The most for the supplies after one that went while its limit was low. 0: none did. */
+    int32_t next_ma_ = 0;
 };
 
 /* The battery's level: from its voltage at the start, then by counting what goes in and out. macOS may shut down for a low
@@ -425,7 +451,6 @@ class Gauge {
 inline constexpr uint8_t kControlReg =
     0x1Cu; /* bit 0: 5 V for the cable's chip. The rest as Linux has it, 0x70 */
 inline constexpr uint8_t kControlPlain = 0x70u, kRoleBoth = 0x0Au, kRoleOne = 0x0Eu, kRoleTwo = 0x0Bu;
-inline constexpr int32_t kMostPlainMa = 1500; /* after that, whatever the resistor offers */
 
 /* For the owner of the bus: all that is ever written to the port controller. */
 inline constexpr bool port_write_allowed(uint8_t reg, uint8_t value) noexcept {
