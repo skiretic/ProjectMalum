@@ -40,7 +40,7 @@ State of 29 December 2026.
 ## Follow along
 
 - **[Issues](https://github.com/skiretic/ProjectMalum/issues):** one per part, with what was tried and what came out.
-- **Code:** [`mt6893-boards`](https://github.com/skiretic/ProjectMalum/tree/mt6893-boards) is the current branch, in the folder layout of Project Malum v0.3.6. [`mt6893-merged`](https://github.com/skiretic/ProjectMalum/tree/mt6893-merged), the one GitHub opens first, is older and still has the old layout.
+- **Code:** [`mt6893-boards`](https://github.com/skiretic/ProjectMalum/tree/mt6893-boards) is the current branch and the one GitHub opens first, in the folder layout of Project Malum v0.3.6. [`mt6893-merged`](https://github.com/skiretic/ProjectMalum/tree/mt6893-merged) is older and still has the old layout.
 
 macOS itself, Apple's files and MediaTek's firmware are not in this repository.
 
