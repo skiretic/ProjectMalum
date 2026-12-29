@@ -1317,7 +1317,36 @@ static int malum_present_timing_fd(void) {
     return logFd;
 }
 
+/* Diagnostic builds: how much an application commits and presents, and the processor time of its whole process, every 5 s in
+ * which it commits (tools/measure_apps.sh) */
+static void rv_load_log(MalumV3DCommandBuffer *cb) {
+#if MALUM_GRAPHICS_DIAGNOSTICS
+    static char busy;
+    static double since, cpu;
+    static unsigned commits, presents, encoders;
+    if (gIsWindowServer || __atomic_test_and_set(&busy, __ATOMIC_ACQUIRE)) return;
+    const double now = rv_host_seconds();
+    char m[200] = "";
+    if (now - since >= 5.0) {
+        const double used = (double)clock_gettime_nsec_np(12 /* CLOCK_PROCESS_CPUTIME_ID */) * 1e-9;
+        if (since != 0.0 && now - since < 8.0)
+            snprintf(m, sizeof(m), "LOAD %.2f s: %u commits, %u with a picture, %u recorded encoders, %.3f s of processor time; at the commit: %d",
+                     now - since, commits, presents, encoders, used - cpu, cb->_rvRecord);
+        since = now;
+        cpu = used;
+        commits = presents = encoders = 0;
+    }
+    ++commits;
+    presents += cb->_rvDrawableCount != 0;
+    encoders += (unsigned)cb->_rvNops;
+    __atomic_clear(&busy, __ATOMIC_RELEASE);
+    if (m[0]) malum_public_log(m);
+#else
+    (void)cb;
+#endif
+}
 - (void)commit {
+    rv_load_log(self);
     /* what was recorded runs now, unless it waits for an event or for the queue's earlier work that does */
     if (_rvRecord && _status < 2 && _rvPc < _rvNops && !rv_cb_defers(self)) {
         @autoreleasepool {

@@ -40,6 +40,7 @@ extern mach_port_t mach_task_self_;
 #define mach_task_self() mach_task_self_
 extern const char *getprogname(void);
 extern char *getenv(const char *name);
+extern int access(const char *path, int mode);
 extern int strcmp(const char *a, const char *b);
 static inline int malum_has_prefix(const char *s, const char *p) {
     if (!s || !p) return 0;

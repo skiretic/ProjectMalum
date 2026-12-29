@@ -115,6 +115,7 @@ int main(int argc, char **argv) {
         NSError *e = nil;
         int bad = 0;
         NSBundle *plugin = argc > 1 && strcmp(argv[1], "-") ? [NSBundle bundleWithPath:@(argv[1])] : nil;
+        if (!plugin && argc > 1 && strcmp(argv[1], "-")) return printf("no plug-in %s\n", argv[1]), 2;
         id<MTLDevice> d = plugin ? ([plugin load] ? [[plugin.principalClass alloc] initWithAcceleratorPort:host_service()] : nil) : MTLCreateSystemDefaultDevice();
         if (!d) return printf("no device\n"), 2;
         printf("%s\n", d.name.UTF8String);

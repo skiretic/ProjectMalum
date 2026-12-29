@@ -1,5 +1,13 @@
 /* MTLCommandQueue and the device's MTLCompiler object.
  * Part of MalumV3DMetal.m, which is compiled as a whole. */
+/* Does an application's work run at the commit (rv_cb_records)? Off, each encoder's work is sent when it ends, as it was before:
+ * for programs started while the file /private/tmp/malum_before_commit exists, or with MALUM_BEFORE_COMMIT in their environment;
+ * in diagnostic builds also at once, with "atcommit" in malum_off. */
+static BOOL rv_work_at_commit(void) {
+    static int off = -1;
+    if (off < 0) off = getenv("MALUM_BEFORE_COMMIT") || access("/private/tmp/malum_before_commit", 0) == 0;
+    return !gIsWindowServer && !off && !rv_off_word("atcommit");
+}
 @implementation MalumV3DCommandQueue
 - (uint64_t)globalTraceObjectID {
     return (uint64_t)(uintptr_t)self;
@@ -38,7 +46,7 @@
         cb->_rvCompletedGroup = dispatch_group_create();
         rv_cb_set_defer(cb);
     }
-    cb->_rvRecord = !gIsWindowServer && !rv_off_word("atcommit"); /* off: each encoder's work is sent when it ends */
+    cb->_rvRecord = rv_work_at_commit();
     return [cb autorelease];
 }
 - (id)commandBufferWithDescriptor:(id)desc { (void)desc; return [self commandBuffer]; }
