@@ -535,17 +535,27 @@ IOReturn client_method(void *self, uint32_t method, IOExternalMethodArguments *a
     }
     case MALUM_FAN_TEST: {
         if (kpi_kauth_getuid() != 0u) return kIOReturnNotPrivileged;
-        if (count > 1u || !a.scalarOutput || a.scalarOutputCount < MALUM_FAN_WORDS) return kIOReturnBadArgument;
-        if (count && (in[0] > 100u || !mt6893_safety::test_fan(static_cast<uint32_t>(in[0])))) return kIOReturnBadArgument;
+        if (count > 1u || !a.scalarOutput || a.scalarOutputCount < MALUM_FAN_WORDS)
+            return kIOReturnBadArgument;
+        if (count && (in[0] > 100u || !mt6893_safety::test_fan(static_cast<uint32_t>(in[0]))))
+            return kIOReturnBadArgument;
         const mt6893_safety::Reading r = mt6893_safety::last_reading();
         const mt6893_clock::State c = mt6893_clock::state();
         uint32_t mhz[3] = {c.mhz[0], c.mhz[1], c.mhz[2]};
         (void)mt6893_clock::now_mhz(mhz);
         const auto word = [](int32_t v) { return static_cast<uint64_t>(static_cast<int64_t>(v)); };
-        const uint64_t words[MALUM_FAN_WORDS] = {
-            r.duty, word(r.soc_mc), word(r.board_mc), mhz[0], mhz[1], mhz[2], c.why, word(r.mv), word(r.ma),
-            c.runs && r.protects && !r.stopping && r.soc_ok && r.board_ok && r.exact && r.fast && r.battery_ok,
-            r.now_ms - r.at_ms};
+        const uint64_t words[MALUM_FAN_WORDS] = {r.duty,
+                                                 word(r.soc_mc),
+                                                 word(r.board_mc),
+                                                 mhz[0],
+                                                 mhz[1],
+                                                 mhz[2],
+                                                 c.why,
+                                                 word(r.mv),
+                                                 word(r.ma),
+                                                 c.runs && r.protects && !r.stopping && r.soc_ok &&
+                                                     r.board_ok && r.exact && r.fast && r.battery_ok,
+                                                 r.now_ms - r.at_ms};
         for (uint32_t i = 0; i < MALUM_FAN_WORDS; ++i)
             a.scalarOutput[i] = words[i];
         a.scalarOutputCount = MALUM_FAN_WORDS;

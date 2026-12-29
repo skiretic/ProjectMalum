@@ -88,7 +88,7 @@ static void busy_fan() {
         CHECK(busy_duty(mc, kDutyQuiet) <= d);
         before = d;
     }
-    CHECK(busy_duty(48000, busy) == busy && busy_duty(53000, busy) == busy && busy_duty(56000, busy) == 255u);
+    CHECK(busy_duty(48000, busy) == busy && busy_duty(52000, busy) == busy && busy_duty(54000, busy) == 255u);
 
     static int32_t board, chip;
     static uint32_t test;
@@ -127,7 +127,7 @@ static void busy_fan() {
         board = 50000, chip = 79000;
         r.go(120.0, with);
         CHECK(r.last.duty == busy);
-        (by_chip ? chip : board) = by_chip ? 85000 : 56000;
+        (by_chip ? chip : board) = by_chip ? 85000 : 54000;
         r.go(by_chip ? 0.05 : 0.1, with);
         CHECK(r.last.duty == 255u);
         board = 50000, chip = 79000;

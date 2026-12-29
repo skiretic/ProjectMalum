@@ -118,16 +118,20 @@ inline constexpr uint32_t soc_duty(int32_t mc) noexcept {
  * kBusyDuty is the lowest speed that costs no clocks at full load, heat-soaked; malum_fan_busy=PERCENT replaces it.
  * Measured: not yet, so the whole fan as before. */
 inline constexpr uint32_t kBusyDuty = kDutyFull;
-inline constexpr int32_t kBusyFromMc = 42000, kBusyMc = 48000, kBusyToMc = 53000;
-inline constexpr int32_t kFanFullBoardMc = 56000; /* the chargers stop at 57 C */
+inline constexpr int32_t kBusyFromMc = 42000, kBusyMc = 48000, kBusyToMc = 52000;
+inline constexpr int32_t kFanFullBoardMc = 54000; /* the chargers stop at 57 C */
 inline constexpr int32_t kFanFullSocMc = 85000;   /* the clocks go back to the start rows */
 inline constexpr uint32_t kFanFullMs = 30000u;    /* at least that long */
-inline constexpr int32_t kBusyBackMc = 2000;      /* the board has to be that much cooler before the fan slows down */
+/* The board has to be that much cooler before the fan slows down. */
+inline constexpr int32_t kBusyBackMc = 2000;
 inline constexpr uint32_t kBusyStep = 13u, kBusyStepMs = 5000u;
 inline constexpr uint32_t duty_of(uint32_t percent) noexcept { /* never less than what surely turns the fan */
-    return percent >= 100u ? kDutyFull : percent * kDutyFull / 100u < kDutyQuiet ? kDutyQuiet : percent * kDutyFull / 100u;
+    return percent >= 100u                           ? kDutyFull
+           : percent * kDutyFull / 100u < kDutyQuiet ? kDutyQuiet
+                                                     : percent * kDutyFull / 100u;
 }
-inline constexpr uint32_t between(int32_t mc, int32_t from_mc, int32_t to_mc, uint32_t from, uint32_t to) noexcept {
+inline constexpr uint32_t between(int32_t mc, int32_t from_mc, int32_t to_mc, uint32_t from,
+                                  uint32_t to) noexcept {
     return from + static_cast<uint32_t>(static_cast<int64_t>(mc - from_mc) * (to - from) / (to_mc - from_mc));
 }
 inline constexpr uint32_t busy_duty(int32_t mc, uint32_t busy) noexcept {
@@ -290,7 +294,8 @@ class Policy {
         }
         if (busy_ >= kDutyFull) return false;
         if (s.now_ms - duty_ms_ < kBusyStepMs) return true;
-        const uint32_t up = busy_duty(board_.value(), busy_), down = busy_duty(board_.value() + kBusyBackMc, busy_);
+        const uint32_t up = busy_duty(board_.value(), busy_),
+                       down = busy_duty(board_.value() + kBusyBackMc, busy_);
         if (up > duty_)
             duty_ = up - duty_ > kBusyStep ? duty_ + kBusyStep : up;
         else if (down < duty_)

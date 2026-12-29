@@ -631,7 +631,8 @@ void clocks_up(bool up) noexcept {
 }
 bool test_fan(uint32_t percent) noexcept {
     if (percent != 0u && (percent < 30u || percent > 100u)) return false;
-    __atomic_store_n(&g.fan_test, percent == 0u ? 0u : (now_usec() + 1000u * kFanTestMs) << 8 | duty_of(percent),
+    __atomic_store_n(&g.fan_test,
+                     percent == 0u ? 0u : (now_usec() + 1000u * kFanTestMs) << 8 | duty_of(percent),
                      __ATOMIC_RELEASE);
     return true;
 }
@@ -690,7 +691,8 @@ void start() noexcept {
     }
     const uint32_t busy = argument("malum_fan_busy", 0u);
     g.fan_busy = busy == 0u ? kBusyDuty : duty_of(busy);
-    klog("[MT6893-SAFETY] fan with the clocks up: %u/255 at full load, the whole fan near a limit\n", g.fan_busy);
+    klog("[MT6893-SAFETY] fan with the clocks up: %u/255 at full load, the whole fan near a limit\n",
+         g.fan_busy);
     take_handover();
     if (g.real) {
         if (!map_all()) {
