@@ -12,6 +12,7 @@ drivers = [
     "cyw43455",
     "v3d71",
     "bcm2712",
+    "rp1",
 ]
 
 # In link order.
