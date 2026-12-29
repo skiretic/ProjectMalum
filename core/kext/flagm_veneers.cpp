@@ -1,7 +1,6 @@
 /* See flagm_veneers.hpp. */
 
 #include "flagm_veneers.hpp"
-#include "malum_platform.hpp"
 #include "vma2_kpi.hpp"
 
 namespace malum::flagm_veneers {

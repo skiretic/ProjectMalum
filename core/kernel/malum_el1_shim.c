@@ -292,9 +292,17 @@ static __attribute__((noinline, cold)) int frint_replaced(uint64_t pc, uint64_t 
 
 /* Every core fetches the word at kva anew. By the kernel's address, not the program's: another thread can unmap that at
  * any time, and IC IVAU of an unmapped address is a fault, at EL1 the end of the kernel. It reaches every mapping of the
- * page all the same, as the A76's instruction cache is physically tagged and indexed (CTR_EL0.L1Ip). */
+ * page all the same on a machine of A76 cores, whose instruction cache is physically tagged and indexed (CTR_EL0.L1Ip).
+ * A Cortex-A55's is virtually indexed, and one may be next to the big core that runs this: so any other processor
+ * empties the instruction caches of all cores. */
+#define MIDR_PART_A76 0xd0bu
 static __attribute__((noinline)) void flush_code_word(uint64_t kva) {
-    __asm__ volatile("dc cvau, %0\ndsb ish\nic ivau, %0\ndsb ish\nisb" ::"r"(kva) : "memory");
+    uint64_t midr;
+    __asm__ volatile("mrs %0, midr_el1" : "=r"(midr));
+    if (((midr >> 4) & 0xfffu) == MIDR_PART_A76)
+        __asm__ volatile("dc cvau, %0\ndsb ish\nic ivau, %0\ndsb ish\nisb" ::"r"(kva) : "memory");
+    else
+        __asm__ volatile("dc cvau, %0\ndsb ish\nic ialluis\ndsb ish\nisb" ::"r"(kva) : "memory");
 }
 
 static inline uint32_t flagm_kept_slot(uint64_t pa) {
