@@ -25,7 +25,9 @@
 #define RL_REWRITTEN 0xb0   /* code pages that it rewrote */
 #define RL_CRUMBS 0xb8      /* its other messages */
 #define RL_SEEN 0xc0        /* the first RL_SEEN_WORDS different unknown instructions, 32 bits each */
-#define RL_SEEN_WORDS 16
+#define RL_SEEN_WORDS 12
+#define RL_STORM 0xf0       /* the last message about an interrupt << 32, and how often it has come since RL_STORM_AT */
+#define RL_STORM_AT 0xf8
 #define RL_PANEL_PA 0x100   /* the panel's buffer if a landscape picture is copied to it (screen.c), else 0 */
 #define RL_PANEL_VA 0x108   /* once the kernel has mapped it */
 #define RL_PICTURE_PA 0x110

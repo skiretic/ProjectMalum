@@ -7,6 +7,7 @@
     .text
     .global el1_hvc, gic_bpr0, gic_igrpen0, ramlog_init, ramlog_tr0, ramlog_td0, ramlog_rr0, ramlog_rd0, wdt_switch
     .global console_both, screen_test_text, message_unknown, message_name, message_crumb, core_entry
+    .global storm_text, storm_panic
     .global ram_holes, ram_steal_panic, ram_clean, sched_choose, sched_check, sched_select, sched_take, sched_idle
 
 /* Answers one HVC. A per-site stub saved x30 at [sp]; [sp, #8] is free. Changes x0 only and keeps the
@@ -120,6 +121,10 @@ message_name:
     .asciz  " in "
 message_crumb:
     .asciz  "[EL1-SHIM] "
+storm_text:                             /* the order of storm() in message.c */
+    .asciz  "[EL1-SHIM] interrupt storm. Message, number: \0 core: \0 pending: \0 running priority: \0 mask: \0 timer control: \0 ISR: \0 GICD_CTLR: \0 group: \0 enabled: \0 pending: \0 active: "
+storm_panic:
+    .asciz  "interrupt storm, see the line before"
     .balign 4
 
 /* ICC_BPR0_EL1 = 0 and ICC_IGRPEN0_EL1 = x8, unless the distributor has two security states (GICD_CTLR.DS = 0).

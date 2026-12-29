@@ -46,7 +46,7 @@ if panel and panel_va and full and cells and hz:  # screen.c
           f"{(full_ticks + cell_ticks + scroll_ticks) / hz:.2f} s in all")
 print(f"--- EL1 shim: {rewritten} code pages rewritten, {unknown} unknown instructions, {crumbs} other messages")
 if unknown:
-    print("--- unknown:", *(f"{insn:#010x}" for insn in struct.unpack_from("<16I", raw, 0xC0) if insn))
+    print("--- unknown:", *(f"{insn:#010x}" for insn in struct.unpack_from("<12I", raw, 0xC0) if insn))
 
 if len(raw) >= CORES_AT + CORES_SIZE and (struct.unpack_from("<Q", raw, CORES_AT)[0] ^ CORES_MAGIC).bit_count() <= 4:
     _, _, _, shift, mask, _, mhz, boot = struct.unpack_from("<8Q", raw, CORES_AT)
