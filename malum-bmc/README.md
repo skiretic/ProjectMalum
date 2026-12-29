@@ -22,9 +22,9 @@ pads are under the Active Cooler: [j2-under-cooler-guide.png](j2-under-cooler-gu
 | [`host/pi5_grab_screenshot.py`](host/pi5_grab_screenshot.py) / [`host/pi5_hid_send.py`](host/pi5_hid_send.py) | Framebuffer screenshots and UDP HID injection. |
 
 The experimental V3D 7.1.7 Vulkan ICD, the RCL/CSD hardware tests and the GPU clock/thermal tool are in
-`malum-metal/`: [`MalumV3DVulkan.c`](../malum-metal/MalumV3DVulkan.c),
-[`pi5v3d_rcl_test.c`](../malum-metal/pi5v3d_rcl_test.c) and [`pi5gpu.c`](../malum-metal/pi5gpu.c). The Metal
-plug-in is [malum-metal](../malum-metal/README.md).
+`drivers/v3d71/metal/`: [`MalumV3DVulkan.c`](../drivers/v3d71/metal/MalumV3DVulkan.c),
+[`pi5v3d_rcl_test.c`](../drivers/v3d71/metal/pi5v3d_rcl_test.c) and [`pi5gpu.c`](../drivers/v3d71/metal/pi5gpu.c). The Metal
+plug-in is [malum-metal](../drivers/v3d71/metal/README.md).
 
 ## Wiring
 
@@ -64,7 +64,7 @@ Wired directly with no transistor, leave it at `False` (strict open-drain) and k
 
 - Short tap (`250 ms`) while off: powers on and boots the Pi 5.
 - Short tap (`250 ms`) while on: sends a power-button press to the running OS. Linux shuts down cleanly. On
-  Malum, `pi5_pwrbtn` in [malum-kext](../malum-kext/README.md#pi-5-boot-arguments) decides what macOS gets.
+  Malum, `pi5_pwrbtn` in [malum-kext](../drivers/README.md#pi-5-boot-arguments) decides what macOS gets.
 - Long hold (`6,500 ms`, `PWR_HARD_OFF_MS`): the DA9091 PMIC's hardware power-off. It works even when XNU is
   deadlocked at EL1/EL2 with interrupts masked.
 - `power cycle`: holds `J2` for 6.5 s, releases it for 1.8 s, then taps for 250 ms. That's a cold boot.

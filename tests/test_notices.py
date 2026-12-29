@@ -6,8 +6,10 @@ from tempfile import TemporaryDirectory
 
 import sys
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "malum-metal"))
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "drivers/v3d71/metal"))
 from notices import PROJECT, RESOURCE, runtime_notices, verify_notices  # noqa: E402
+
+import source_tree
 
 try:
     import tomllib
@@ -138,7 +140,7 @@ class ProvenanceNoticeTests(unittest.TestCase):
             "patches/ravynos-macos-bringup-xnu.patch": "APSL-1.1",
             "patches/monterey-mac-v80-initial.patch": "APSL-2.0",
             "patches/efiloader-vmware.patch": "BSD-2-Clause-Patent",
-            "malum-xlate/rpi5/syscnt.patch": "BSD-3-Clause",
+            "boards/raspberry-pi-5/boot/rpi5/syscnt.patch": "BSD-3-Clause",
             "tools/prepare-mac-v80-backport.py": "APSL-2.0",
         }
         for rel, spdx in expected.items():
@@ -180,7 +182,7 @@ class ProvenanceNoticeTests(unittest.TestCase):
         self.assertIn("`tools/prepare-mac-v80-backport.py`", self.notices)
 
     def test_generated_air_headers_are_documented(self):
-        headers = sorted((PROJECT / "malum-air2v3d/runtime").glob("mfcs_*_air.h"))
+        headers = sorted((PROJECT / "drivers/v3d71/air2v3d/runtime").glob("mfcs_*_air.h"))
         self.assertEqual(len(headers), 10)
         for header in headers:
             with self.subTest(header=header.name):
@@ -189,18 +191,18 @@ class ProvenanceNoticeTests(unittest.TestCase):
                 self.assertIsNotNone(m, head)
                 self.assertTrue((header.parent / m.group(1)).is_file())
                 self.assertIn(f"`{header.name}`", self.notices)
-                self.assertRegex(self.notices, rf"build/mip_air_gen malum-air2v3d/runtime/{re.escape(m.group(1))} "
-                                               rf"malum-air2v3d/runtime/{re.escape(header.name)}")
+                self.assertRegex(self.notices, rf"build/mip_air_gen drivers/v3d71/air2v3d/runtime/{re.escape(m.group(1))} "
+                                               rf"drivers/v3d71/air2v3d/runtime/{re.escape(header.name)}")
 
     def test_darwintv_pin_matches_fetch_script(self):
-        script = (PROJECT / "malum-metal/air/build_air_host.sh").read_text(encoding="utf-8")
+        script = (PROJECT / "drivers/v3d71/metal/air/build_air_host.sh").read_text(encoding="utf-8")
         pin = re.search(r"^DTV_COMMIT=([0-9a-f]{40})$", script, re.M)
         self.assertIsNotNone(pin)
         self.assertIn(pin.group(1), self.notices)
         self.assertIn("HakiOS contributors", self.notices)
 
     def test_radio_firmware_is_documented_and_not_tracked(self):
-        pack = "".join((PROJECT / "malum-xlate" / n).read_text(encoding="utf-8")
+        pack = "".join((source_tree.XLATE / n).read_text(encoding="utf-8")
                        for n in ("malum_pack.py", "radio_firmware.py"))
         for needle in ("--wifi-firmware-dir", "--bt-hcd", "brcmfmac43455-sdio", "BCM4345C0.hcd"):
             with self.subTest(needle=needle):
@@ -217,7 +219,7 @@ class ProvenanceNoticeTests(unittest.TestCase):
     def test_raspberry_pi_icon_is_documented(self):
         self.requireToml()
         _, annotations = reuse_annotations()
-        rel = "malum-metal/types/MalumTypes.bundle/Contents/Resources/RaspberryPi5.icns"
+        rel = "boards/raspberry-pi-5/types/MalumTypes.bundle/Contents/Resources/RaspberryPi5.icns"
         self.assertEqual(reuse_license(rel, annotations), "MIT")
         self.assertIn(rel, self.notices)
         self.assertIn("licenses/raspberry-pi.txt", self.notices)

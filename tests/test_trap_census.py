@@ -1,4 +1,4 @@
-"""Host unit tests for malum-kext/trap_census.{hpp,cpp} and the EL1 shim's side of its ABI."""
+"""Host unit tests for trap_census.{hpp,cpp} and the EL1 shim's side of its ABI."""
 
 import importlib.util
 import re
@@ -9,10 +9,12 @@ import tempfile
 import unittest
 from pathlib import Path
 
+import source_tree
+
 TESTS = Path(__file__).resolve().parent
 REPO = TESTS.parent
-KEXT = REPO / "malum-kext"
-SHIM = REPO / "malum-xlate" / "malum_el1_shim.c"
+KEXT = source_tree.KEXT
+SHIM = REPO / "core/kernel/malum_el1_shim.c"
 
 
 def _build_mod():
@@ -52,8 +54,7 @@ class TestTrapCensus(unittest.TestCase):
                     "-Wextra",
                     "-Werror",
                     "-pthread",
-                    "-I",
-                    str(KEXT),
+                    *KEXT.includes,
                     "-I",
                     str(tmp),
                     str(TESTS / "trap_census_driver.cpp"),
@@ -103,7 +104,7 @@ class TestTrapCensus(unittest.TestCase):
             f"uint64_t irqs[{_define(shim, 'TRAP_ABI_IRQ_CPUS')}][{_define(shim, 'TRAP_ABI_IRQ_STRIDE')}];",
             header,
         )
-        el2 = (REPO / "malum-xlate" / "malum_el2.c").read_text()
+        el2 = (REPO / "boards/raspberry-pi-5/boot/malum_el2.c").read_text()
         self.assertIn(f"(0x43004000ULL + (0x{build.KEXT_RW_VA & 0xffffffff:08x}ULL - 0x07004000ULL))", el2)
         self.assertRegex(el2, rf"#define SHIM_ABI_MAGIC +{magic:#x}ULL")
         self.assertIn("(SHIM_ABI_PA + 64ULL)", el2)

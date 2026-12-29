@@ -6,9 +6,11 @@ import sys
 import unittest
 from pathlib import Path
 
+import source_tree
+
 REPO_ROOT = Path(__file__).resolve().parents[1]
-KEXT_DIR = REPO_ROOT / "malum-kext"
-PACK_PATH = REPO_ROOT / "malum-xlate" / "malum_pack.py"
+KEXT_DIR = source_tree.KEXT
+PACK_PATH = REPO_ROOT / "boards/raspberry-pi-5/boot/malum_pack.py"
 
 
 def _load_malum_pack():
@@ -28,10 +30,10 @@ class TestBootArgDocs(unittest.TestCase):
             used_keys.update(pat.findall(src.read_text(encoding="utf-8")))
         self.assertTrue(used_keys, "expected at least one kpi_PE_parse_boot_argn call")
 
-        readme = (KEXT_DIR / "README.md").read_text(encoding="utf-8")
+        readme = (REPO_ROOT / "drivers/README.md").read_text(encoding="utf-8")
         table_keys = set(re.findall(r"^\|\s*`([a-zA-Z0-9_]+)`\s*\|", readme, flags=re.MULTILINE))
         missing = sorted(used_keys - table_keys)
-        self.assertEqual(missing, [], f"Boot-args missing from malum-kext/README.md table: {missing}")
+        self.assertEqual(missing, [], f"Boot-args missing from drivers/README.md table: {missing}")
 
 
 class TestMalumPackCli(unittest.TestCase):
@@ -85,7 +87,7 @@ class TestMalumPackCli(unittest.TestCase):
 class TestPlatformProfilesAndPacker(unittest.TestCase):
     def test_config_profiles_exist(self):
         for name in ("cm5-nvme.txt", "pi5-usb.txt"):
-            p = REPO_ROOT / "config" / name
+            p = REPO_ROOT / "boards/raspberry-pi-5/config" / name
             self.assertTrue(p.is_file(), f"missing config profile: {p}")
             text = p.read_text(encoding="utf-8")
             self.assertIn("kernel=kernel_2712.img", text)

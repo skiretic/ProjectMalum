@@ -1,4 +1,4 @@
-"""Host tests for the NVRAM store: malum-kext/nvram_store.cpp and nvram_vars.hpp on FAT32 and FAT16 disk images.
+"""Host tests for the NVRAM store: core/kext/nvram_store.cpp and nvram_vars.hpp on FAT32 and FAT16 disk images.
 
 The images are built here from the FAT specification, with the file's clusters placed on purpose, so the test
 knows which blocks the store may touch without asking the code under test. fsck.fat runs too where installed.
@@ -15,9 +15,11 @@ import uuid
 from pathlib import Path
 
 TESTS = Path(__file__).resolve().parent
-sys.path.insert(0, str(TESTS.parent / "malum-xlate"))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import source_tree  # noqa: E402
 
 import nvram  # noqa: E402
+
 
 FILE = 64 * 1024
 NAME = b"PI5NVRAMBIN"
@@ -140,9 +142,9 @@ class Store(unittest.TestCase):
         cls.addClassCleanup(cls.tmp.cleanup)
         cls.dir = Path(cls.tmp.name)
         cls.exe = cls.dir / "driver"
-        kext = TESTS.parent / "malum-kext"
+        kext = source_tree.KEXT
         subprocess.run([cxx, "-std=c++20", "-O2", "-g", "-Wall", "-Wextra", "-Werror", "-fsanitize=address,undefined",
-                        "-fno-sanitize-recover=all", "-I", kext, kext / "nvram_store.cpp",
+                        "-fno-sanitize-recover=all", *kext.includes, kext / "nvram_store.cpp",
                         TESTS / "nvram_store_driver.cpp", "-o", cls.exe], check=True)
 
     def run_driver(self, *args):

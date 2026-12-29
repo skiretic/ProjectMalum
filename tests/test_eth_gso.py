@@ -9,9 +9,11 @@ from pathlib import Path
 
 from test_eth_updown import cut
 
+import source_tree
+
 TESTS = Path(__file__).resolve().parent
 ROOT = TESTS.parent
-KEXT = ROOT / "malum-kext"
+KEXT = source_tree.KEXT
 
 
 class TestEthGso(unittest.TestCase):
@@ -41,7 +43,7 @@ class TestEthGso(unittest.TestCase):
             exe = Path(tmp) / "eth_gso_driver"
             subprocess.run(
                 [cxx, "-std=c++20", "-O1", "-g", "-fsanitize=address,undefined", "-fno-sanitize-recover=undefined",
-                 "-Wall", "-Wextra", "-Werror", "-Wno-empty-body", "-I", tmp, "-I", KEXT,
+                 "-Wall", "-Wextra", "-Werror", "-Wno-empty-body", "-I", tmp, *KEXT.includes,
                  TESTS / "eth_gso_driver.cpp", "-o", exe],
                 check=True,
             )
@@ -50,7 +52,7 @@ class TestEthGso(unittest.TestCase):
     def test_interrupt_is_described(self):
         """The driver's MSI line is also its index in the device tree node that malum_pack.py writes."""
         line = int(re.search(r"kMsiLine = (\d+)u", self.source).group(1))
-        pack = (ROOT / "malum-xlate" / "malum_pack.py").read_text()
+        pack = (ROOT / "boards/raspberry-pi-5/boot/malum_pack.py").read_text()
         count, first, end = map(int, re.search(r'"<(\d+)I", \*\(x for n in range\((\d+), (\d+)\)', pack).groups())
         self.assertEqual(count, 2 * (end - first))
         self.assertEqual(first, 160)

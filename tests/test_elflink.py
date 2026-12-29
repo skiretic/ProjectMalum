@@ -8,7 +8,8 @@ import unittest
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-sys.path[:0] = [str(ROOT / "malum-xlate"), str(ROOT / "malum-kext")]
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import source_tree  # noqa: E402,F401
 import build_malum_kext as kext  # noqa: E402
 import clang_tools  # noqa: E402
 import elflink  # noqa: E402
@@ -95,7 +96,7 @@ class AgainstLld(unittest.TestCase):
 
     def test_driver_suite(self):
         build = self.dir / "kext"
-        subprocess.run([sys.executable, ROOT / "malum-kext/build_malum_kext.py", "--compile-only", "--synthetic-kpi",
+        subprocess.run([sys.executable, ROOT / "core/kext/build_malum_kext.py", "--compile-only", "--synthetic-kpi",
                         "--build-dir", build], check=True, stdout=subprocess.DEVNULL)
         objects = [build / (Path(s).stem + ".o") for s in kext.SOURCES]
         script = kext.generate_linker_script(build / "vma2_kpi_addrs.ld")

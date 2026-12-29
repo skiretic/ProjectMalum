@@ -4,8 +4,8 @@ import unittest
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-PACK = ROOT / "malum-metal" / "v3d_packet_v71_pack.h"
-WALK = ROOT / "malum-kext" / "v3d_cl_walk.hpp"
+PACK = ROOT / "drivers/v3d71/metal/v3d_packet_v71_pack.h"
+WALK = ROOT / "drivers/v3d71/v3d_cl_walk.hpp"
 
 
 class TestClPacketLengths(unittest.TestCase):
