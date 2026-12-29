@@ -515,7 +515,7 @@ static void battery() {
 }
 
 /* Every possible one or two byte write to every address: the amplifiers can be written, and only off, and of the
- * main charger the input limit and the battery's current, and three registers of the USB-C controller (mt6893_charge_test.cpp has the
+ * main charger the input limit and the battery's current, and three registers of the USB-C controller; the second charger only off (mt6893_charge_test.cpp has the
  * values). */
 static void permissions() {
     using malum::mt6893_i2c::Bus;
@@ -535,6 +535,9 @@ static void permissions() {
                         if (bus == Bus::I2c5 && address == 0x4Eu && length == 2u &&
                             (reg == 0x1Au || reg == 0x1Cu || reg == 0x2Fu))
                             continue;
+                        if (bus == Bus::I2c3 && address == 0x1Au && length == 2u &&
+                            ((reg == 1u && (value & 0x70u) == 0u) || (reg == 5u && (value & 0x30u) == 0u)))
+                            continue;
                         CHECK(bus == Bus::I2c7 && (address == 0x58u || address == 0x5Au) && reg == 1u &&
                               value == 0u);
                     }
@@ -544,7 +547,7 @@ static void permissions() {
                               (reg == 5u || reg == 11u || (reg == 9u && (value == 0xD0u || value == 0x40u)) ||
                                (reg == 0x11u && (value & 0x40u)) || (reg == 0x15u && value == 0x8Au)));
                 }
-    CHECK(allowed == 2u + 41u * 2u + 11u * 4u + 3u);
+    CHECK(allowed == 2u + 41u * 2u + 11u * 4u + 3u + 32u + 64u);
 
     using pmic_allowed = bool (*)(uint16_t, uint16_t, uint16_t) noexcept;
     constexpr pmic_allowed pmic = malum::mt6893_pmic::write_allowed;

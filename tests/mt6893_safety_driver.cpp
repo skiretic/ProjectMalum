@@ -101,6 +101,7 @@ void (*g_thread)(void *);
 
 /* A start without Linux: controllers that nobody has set up, and what is behind their command register. */
 bool g_cold;
+bool g_stuck_charger; /* the second one takes no value */
 struct Lvts {
     bool dead;      /* does not answer at all */
     uint32_t count; /* of its oscillator, 0: a broken one */
@@ -109,6 +110,8 @@ struct Lvts {
 };
 std::map<uint64_t, Lvts> g_lvts;
 int32_t g_cool_sensor; /* its fuse value is another chip's: -1 none */
+
+constexpr uint32_t kCharger2 = 3u << 16 | 0x1Au << 8;
 
 uint32_t &reg(uint64_t pa) {
     return g_regs[pa];
@@ -179,8 +182,14 @@ void i2c_start(uint32_t bus, uint64_t i2c, uint64_t dma) {
         g_ram[reg(dma + 0x20u) - static_cast<uint32_t>(kRam)] = g_audio && tx[0] == 0u ? 0x76u : g_chip[key];
     } else {
         ++g_i2c_writes;
-        CHECK(bus == 7u && tx_len == 2u && ((tx[0] == 1u && tx[1] == 0u) || g_audio));
-        if (!(g_stuck_amplifier && address == 0x5Au)) g_chip[key] = tx[1];
+        if (bus == 3u) { /* the second charger: first the watchdog, then off */
+            CHECK(tx_len == 2u && ((tx[0] == 5u && tx[1] == 0x87u) || (tx[0] == 1u && tx[1] == 0x8Bu)));
+            CHECK(tx[0] == 5u || (g_chip[bus << 16 | address << 8 | 5u] & 0x30u) == 0u);
+            if (!g_stuck_charger) g_chip[key] = tx[1];
+        } else {
+            CHECK(bus == 7u && tx_len == 2u && ((tx[0] == 1u && tx[1] == 0u) || g_audio));
+            if (!(g_stuck_amplifier && address == 0x5Au)) g_chip[key] = tx[1];
+        }
     }
     reg(i2c + 0x0Cu) |= 1u;
 }
@@ -384,7 +393,9 @@ void reset(const std::string &args = "") {
             reg(base + 0x54u + 4u * i) = 5000u;
     }
     g_chip[7u << 16 | 0x58u << 8 | 1u] = g_chip[7u << 16 | 0x5Au << 8 | 1u] = 7u;
-    g_chip[3u << 16 | 0x1Au << 8 | 1u] = 0x8Bu;
+    g_chip[kCharger2 | 1u] = 0x8Bu;
+    g_chip[kCharger2 | 5u] = 0x87u;
+    g_stuck_charger = false;
     g_now_us = 5000000u;
     set_log64(RL_HZ, 1000000u);
     set_log64(RL_WDT_PA, 0x10007000u);
@@ -733,11 +744,30 @@ static void without_linux() {
     /* The second charger, as somebody left it. */
     model::reset_cold();
     model::hand_over_fuses(40u);
-    model::g_chip[3u << 16 | 0x1Au << 8 | 1u] = 0x9Bu;
-    model::g_chip[3u << 16 | 0x1Au << 8 | 8u] = 0x14u;
-    model::g_mv = 4380;
-    CHECK(model::run(30u) && logged("ON, WITHOUT CONTROL, CHARGING") && logged("charged too far"));
-    CHECK(model::g_i2c_writes == 4u); /* the amplifiers, twice; nothing to the charger: i2c_start() checks */
+    model::g_chip[model::kCharger2 | 1u] = 0x9Bu;
+    model::g_chip[model::kCharger2 | 8u] = 0x14u;
+    CHECK(!model::run(60u) && logged("second charger was on (0x9b, chip 0), now off") &&
+          logged("second charger: off (0x8b 0)"));
+    CHECK(model::g_chip[model::kCharger2 | 1u] == 0x8Bu && model::g_i2c_writes == 3u);
+    model::g_chip[model::kCharger2 | 1u] = 0x9Bu; /* it comes back with its start values */
+    model::g_chip[model::kCharger2 | 5u] = 0x9Fu & 0xB7u;
+    CHECK(!model::run(20u) && model::g_chip[model::kCharger2 | 1u] == 0x8Bu &&
+          model::g_chip[model::kCharger2 | 5u] == 0x87u && model::g_i2c_writes == 5u);
+
+    /* One that cannot be switched off, is another chip, or gives 5 V: a few tries, then only the voltage protects. */
+    for (const uint32_t what : {0u, 1u, 2u}) {
+        model::reset_cold();
+        model::hand_over_fuses(40u);
+        model::g_stuck_charger = what == 0u;
+        model::g_chip[model::kCharger2 | 0x0Bu] = what == 1u ? 0x10u : 0x08u;
+        model::g_chip[model::kCharger2 | 1u] = what == 2u ? 0xBBu : 0x9Bu;
+        model::g_chip[model::kCharger2 | 8u] = 0x14u;
+        CHECK(!model::run(120u) && logged("ON, WITHOUT CONTROL, CHARGING"));
+        CHECK(logged(what == 0u ? "it stays on" : what == 1u ? "another chip" : "it gives 5 V"));
+        CHECK(model::g_i2c_writes == (what == 0u ? 7u : 2u)); /* two for the amplifiers */
+        model::g_mv = 4380;
+        CHECK(model::run(30u) && logged("charged too far"));
+    }
 
     /* An oscillator that counts wrong: the factory's count. */
     model::reset_cold();
@@ -814,7 +844,8 @@ static void faults() {
          [] {
              model::g_mv = 4380;
              model::g_current = 200;
-             model::g_chip[3u << 16 | 0x1Au << 8 | 1u] = 0x9Bu;
+             model::g_chip[model::kCharger2 | 1u] = 0x9Bu;
+             model::g_stuck_charger = true;
          }},
     };
     for (const Case &c : cases)

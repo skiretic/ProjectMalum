@@ -7,7 +7,7 @@
  * of a bus that it holds.
  *
  * What may be written is a list, write_allowed(). Of the main charger it has the input limit and the battery's current, and of
- * the USB-C controller one value each for three registers, see mt6893_charge_policy.hpp; of the second charger nothing. The
+ * the USB-C controller one value each for three registers, see mt6893_charge_policy.hpp; the second charger can only be switched off. The
  * speaker amplifiers have a second list, amplifier_write(), for the audio driver, and a lock: after forbid_amplifiers() they
  * can only be switched off. */
 
@@ -39,6 +39,10 @@ inline constexpr bool write_allowed(Bus bus, uint8_t address, const uint8_t *dat
                (data[0] == 0x05u || data[0] == 0x0Bu ||
                 (data[0] == 0x09u && (data[1] == 0xD0u || data[1] == 0x40u)) ||
                 (data[0] == 0x11u && (data[1] & 0x40u) != 0u) || (data[0] == 0x15u && data[1] == 0x8Au));
+    if (bus == Bus::I2c3) /* charging and 5 V off, watchdog off */
+        return address == kSecondCharger && length == 2u &&
+               ((data[0] == 0x01u && (data[1] & 0x70u) == 0u) ||
+                (data[0] == 0x05u && (data[1] & 0x30u) == 0u));
     if (bus == Bus::I2c7) /* off, always. amplifier_write() has the rest. */
         return (address == kAmplifiers[0] || address == kAmplifiers[1]) && length == 2u &&
                data[0] == kAmplifierControl && data[1] == 0u;

@@ -9,8 +9,8 @@
  * The thread also holds the watchdog: it moves the time until which the kernel may restart it (ramlog.h, RL_LAST) a
  * minute ahead. If the thread stops, the device resets into Linux, which has its own protection.
  *
- * No charger register is written here; mt6893_charge.cpp does that, if it is asked to. The state of the second charger is
- * read, because it could charge beyond the battery's limit.
+ * No register of the main charger is written here; mt6893_charge.cpp does that, if it is asked to. The second charger is
+ * switched off if it is on, because it would charge beyond the battery's limit.
  *
  * Boot-args: malum_safety=0 leaves only the fan at full speed and the amplifiers off, malum_safety=2 never powers off.
  * malum_safety_c=95 and malum_safety_mv=3500 change the two limits, malum_safety_log=10 logs the
@@ -43,6 +43,7 @@ constexpr uint64_t kLogPhys = 0x2000E0000ULL; /* pack.py LOG_PA */
 constexpr size_t kBlock = 0x1000u;
 constexpr uint32_t kHoldS = 60u; /* the thread may stand still this long */
 constexpr uint32_t kLogEveryMs = 60000u;
+constexpr uint32_t kCharger2Tries = 5u;
 constexpr uint32_t kBusEveryMs = 10000u; /* second charger, and amplifiers that did not answer */
 constexpr uint32_t kBusSlowestMs = 600000u;
 constexpr uint32_t kFrozenMs = 20000u;    /* the last digit always moves */
@@ -85,7 +86,8 @@ struct State {
     uint32_t fan_repairs, fan_start, fan_max, fan_busy;
     uint64_t fan_test; /* atomic: until when in us << 8 | duty, 0: no test */
     bool amplifiers_done;
-    int32_t charger2; /* -1: no answer, -2: not asked yet */
+    int32_t charger2;         /* -1: no answer, -2: not asked yet */
+    uint32_t charger2_failed; /* attempts to switch it off */
     uint32_t charge_start, charge_now;
     int32_t cpu_mc[kCpuSensors], gpu_mc[2];
     Reading last;
@@ -306,8 +308,38 @@ void read_battery(Sample &s, bool fast) noexcept {
     g.charge_now = charge;
 }
 
-/* Linux switches the second charger off before kexec; the first bootloader leaves it as it is. If it is on, only the
- * battery's voltage protects it. */
+/* True: read back as off. First its watchdog: when that runs out, the chip goes back to its start values, which charge. */
+bool switch_off_charger2(mt6893_i2c::Session &bus, uint8_t &control) noexcept {
+    constexpr uint8_t kChip = mt6893_i2c::kSecondCharger;
+    const uint8_t found = control;
+    uint8_t part = 0u, timer = 0u;
+    const char *why = nullptr;
+    if (!bus.read(kChip, kCharger2Part, &part, 1u) || !bus.read(kChip, kCharger2Timer, &timer, 1u))
+        why = "it does not answer";
+    else if (!charger2_known(part))
+        why = "another chip";
+    else if ((found & kCharger2Converter) != 0u)
+        why = "it gives 5 V to the port";
+    if (!why && (timer & kCharger2Watchdog) != 0u) {
+        const uint8_t stop[2] = {kCharger2Timer, static_cast<uint8_t>(timer & ~kCharger2Watchdog)};
+        if (!bus.write(kChip, stop, 2u) || !bus.read(kChip, kCharger2Timer, &timer, 1u) ||
+            (timer & kCharger2Watchdog) != 0u)
+            why = "its watchdog does not stop";
+    }
+    if (!why) {
+        const uint8_t off[2] = {kCharger2Control,
+                                static_cast<uint8_t>(found & ~(kCharger2On | kCharger2Restart))};
+        if (!bus.write(kChip, off, 2u) || !bus.read(kChip, kCharger2Control, &control, 1u) ||
+            (control & kCharger2On) != 0u)
+            why = "it stays on";
+    }
+    klog("[MT6893-SAFETY] second charger was on (%#x, chip %#x), %s%s\n", found, part,
+         why ? "NOT switched off: " : "now off", why ? why : "");
+    return !why;
+}
+
+/* Linux switches the second charger off before kexec; the first bootloader leaves it charging up to 4.40 V. If it stays on,
+ * only the battery's voltage protects it. */
 void check_second_charger(uint32_t wait_ms) noexcept {
     uint8_t control = 0u, status = 0u;
     int32_t state = -1;
@@ -315,6 +347,12 @@ void check_second_charger(uint32_t wait_ms) noexcept {
         mt6893_i2c::Session bus(mt6893_i2c::Bus::I2c3, wait_ms);
         if (bus.read(mt6893_i2c::kSecondCharger, kCharger2Control, &control, 1u))
             state = (control & kCharger2On) != 0u;
+        if (state == 1 && g.charger2_failed < kCharger2Tries) {
+            if (switch_off_charger2(bus, control))
+                state = 0;
+            else
+                ++g.charger2_failed;
+        }
         if (state == 1 && bus.read(mt6893_i2c::kSecondCharger, kCharger2Status, &status, 1u) &&
             (status & kCharger2Charging) != 0u)
             state = 2;

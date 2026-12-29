@@ -128,9 +128,17 @@ inline constexpr uint32_t battery_percent(int32_t mv, int32_t ma) noexcept {
     return 100u;
 }
 
-/* Second charger (SGM41513), read only. */
+/* Second charger (SGM41513): only ever switched off. Registers 0x09 and 0x0E would lose what they hold when read. */
 inline constexpr uint8_t kCharger2Control = 0x01u;
 inline constexpr uint8_t kCharger2On = 1u << 4;
+inline constexpr uint8_t kCharger2Converter = 1u << 5; /* gives 5 V to the port */
+inline constexpr uint8_t kCharger2Restart = 1u << 6;   /* restarts its watchdog */
+inline constexpr uint8_t kCharger2Timer = 0x05u, kCharger2Watchdog = 3u << 4;
+inline constexpr uint8_t kCharger2Part = 0x0Bu, kCharger2PartMask = 0x78u;
+/* 0 is this device's, 1 the same chip with another start value. */
+inline constexpr bool charger2_known(uint8_t part) noexcept {
+    return (part & kCharger2PartMask) <= 1u << 3;
+}
 inline constexpr uint8_t kCharger2Status = 0x08u;
 inline constexpr uint8_t kCharger2Charging = 3u << 3; /* 0: not charging */
 

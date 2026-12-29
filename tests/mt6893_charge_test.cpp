@@ -316,7 +316,18 @@ static void what_may_be_written() {
     CHECK(allowed == 41u * 2u + 11u * 4u + 3u);
     const uint8_t two[3] = {0x13u, 0x22u, 0u};
     CHECK(!malum::mt6893_i2c::write_allowed(Bus::I2c5, 0x34u, two, 3u));
-    CHECK(!malum::mt6893_i2c::write_allowed(Bus::I2c3, 0x1Au, two, 2u));
+    /* The second charger: off, and its watchdog off. */
+    for (uint32_t chip = 0; chip < 128u; ++chip)
+        for (uint32_t reg = 0; reg < 256u; ++reg)
+            for (uint32_t value = 0; value < 256u; ++value) {
+                const uint8_t data[3] = {static_cast<uint8_t>(reg), static_cast<uint8_t>(value), 0u};
+                const auto c = static_cast<uint8_t>(chip);
+                const bool off =
+                    chip == 0x1Au && ((reg == 1u && !(value & 0x70u)) || (reg == 5u && !(value & 0x30u)));
+                CHECK(malum::mt6893_i2c::write_allowed(Bus::I2c3, c, data, 2u) == off);
+                CHECK(!malum::mt6893_i2c::write_allowed(Bus::I2c3, c, data, 3u));
+                CHECK(!malum::mt6893_i2c::write_allowed(Bus::I2c0, c, data, 2u));
+            }
     CHECK(chg::input_ma(0xC2u) == 2500 && chg::input_ma(0x22u) == 500 && chg::input_ma(0x72u) == 1500);
     CHECK(chg::current_ma(0x38u) == 1500 && chg::voltage_mv(0x5Au) == 4350 && chg::floor_mv(0x0Bu) == 4400);
 }
@@ -518,15 +529,19 @@ static void trouble() {
     CHECK(input > 500 && battery > 500);
     started();
     go(400u, [=](uint32_t look) {
-        g_reading.board_mc = look < 50u ? 44000 : look < 100u ? 46000 : look < 150u ? 41000 : look < 200u ? 57000 : 41000;
+        g_reading.board_mc = look < 50u    ? 44000
+                             : look < 100u ? 46000
+                             : look < 150u ? 41000
+                             : look < 200u ? 57000
+                                           : 41000;
         if (look < 50u) CHECK(g_writes == 0u);
         if (look > 52u && look < 100u) CHECK(limit() == input && current() == 500);
         if (look > 102u && look < 150u) CHECK(limit() == input && current() == battery);
         if (look > 152u && look < 200u) CHECK(limit() == 500 && current() == 500);
     });
     run();
-    CHECK(limit() == input && current() == battery && logged("too hot") && logged("the board is warm: 46000") &&
-          logged("the board is no longer warm: 41000"));
+    CHECK(limit() == input && current() == battery && logged("too hot") &&
+          logged("the board is warm: 46000") && logged("the board is no longer warm: 41000"));
     /* A loose plug lowers the policy's own ceiling. That is no reason to come back with less. */
     reset("malum_charge=1", true);
     g_contract = 1500;
@@ -620,7 +635,8 @@ static void trouble() {
         if (look > 90u && look < 150u) CHECK(limit() == 500 && current() == 500);
     });
     run();
-    CHECK(limit() == 1500 && current() == 1500 && logged("only reading from now on") && logged("written again"));
+    CHECK(limit() == 1500 && current() == 1500 && logged("only reading from now on") &&
+          logged("written again"));
     /* For good: one try a minute, not more. */
     reset("malum_charge=1", true);
     g_deaf = true;

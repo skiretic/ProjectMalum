@@ -328,8 +328,8 @@ after Linux too, for tests. None of this has run on the device yet, only against
 There is no sensor in the battery. How much the main charger takes from the USB-C port stays as Linux or the bootloader left it
 (2.5 A or 0.5 A), unless `malum_charge=2` or `3` lets `mt6893_charge.cpp` raise it to what the supply offers, 2.5 A at most. It goes
 back to 0.5 A when the supply goes, when the board or the chip is hot, when readings are missing, and before every stop; a step down
-when the supply's voltage sags. While the port gives power nothing is written, and the charge voltage, the 5 V converter and the
-second charger never are. macOS does not speak USB Power Delivery: after a start from Linux the limit that it found is the most,
+when the supply's voltage sags. While the port gives power nothing is written, and the charge voltage and the 5 V converter
+never are. The second charger is switched off if it is on, as the bootloader leaves it, and then stays off. macOS does not speak USB Power Delivery: after a start from Linux the limit that it found is the most,
 until the supply has been unplugged once. **Only run against a model so far.** `mt6893_i2c.hpp` and `mt6893_pmic.hpp` list
 everything that may be written over I2C and to the power chip, and are the only way to these buses: open a `Session`, which holds
 the bus until it ends. The speaker amplifiers are switched off at the start and read back.
