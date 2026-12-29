@@ -55,6 +55,10 @@ const char *why() noexcept {
 uint32_t most_steps() noexcept {
     return 0u;
 }
+const char *wrong_supplies(bool) noexcept {
+    CHECK(!"Linux's table is the limit");
+    return nullptr;
+}
 } // namespace malum::mt6893_clock_start
 #include "mt6893_load.hpp"
 

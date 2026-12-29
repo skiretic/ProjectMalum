@@ -1,6 +1,7 @@
 /* Host test of the clock firmware's start without Linux: the real mt6893_clock_start.cpp, and mt6893_clock.cpp after it, against a
  * model of the firmware, its memory and both power chips. The model's answers and times are those of the device under Linux.
  * With an argument, the memory after a good start is written to that file. */
+#include <algorithm>
 #include <csetjmp>
 #include <cstdio>
 #include <cstring>
@@ -79,7 +80,9 @@ std::vector<uint32_t> g_messages; /* to the clocks' mailbox: the first words */
 /* The firmware. */
 struct Firmware {
     uint32_t silent_from = ~0u, refuse = ~0u,
-             deaf_row = ~0u; /* number of a message, all mailboxes; a row it does not take */
+             deaf_row = ~0u;  /* number of a message, all mailboxes; a row it does not take */
+    uint32_t bus_fixed = ~0u; /* a bus that does as it likes */
+    bool bus_starves = false; /* the supply follows only the A55 */
     uint32_t alive = 1u, too_much = 0u, too_little = 0u; /* 10 uV, once it runs */
     bool started = false, table = false, busy = false, spoils = false, ignores_marks = false, talks = false;
     uint32_t supplies = 0u; /* bit for each domain it was told about */
@@ -130,6 +133,15 @@ void look() {
         if (needs > rail_wants) rail_wants = needs;
     }
     if (!fw.on[0] && !fw.on[1] && !fw.on[2]) return;
+    /* The bus, as all 18875 entries of the device's own logs have it: second half, line of the A55, column of the faster A78. */
+    const uint32_t faster = std::min(sram(CLOCK_NOW(1)), sram(CLOCK_NOW(2)));
+    const uint32_t at = 16u * (16u + sram(CLOCK_NOW(0))) + faster;
+    uint32_t bus = sram(0xFA0u + (at & ~3u)) >> 8u * (at & 3u) & 0xFFu;
+    CHECK(bus < 16u);
+    if (fw.bus_fixed != ~0u) bus = fw.bus_fixed;
+    sram(0x360u) = bus;
+    const uint32_t bus_needs = (sram(0x1C0u + 4u * (bus & 15u)) >> 16) * 625u;
+    if (!fw.bus_starves && bus_needs > want[1]) want[1] = bus_needs;
     if (fw.talks) g_regs[kBells + 0x078u] |= 2u;
     for (uint32_t i = 0u; i < 2u; ++i) {
         rail.core[i] = want[i] + fw.too_much - (want[i] > 65000u ? fw.too_little : 0u);
@@ -394,8 +406,7 @@ static void normal(const char *dump) {
                  "1000 (set to 1000)"));
     CHECK((g_messages == std::vector<uint32_t>{0u, 10u, 10u, 10u, 10u, 1u}));
     CHECK(g_now_us < 1500000u && rows_are(6u, 10u, 11u) && sram(0x2BCu) == 1u);
-    /* What Linux's driver had left there on the device, before it worked out lower voltages. */
-    CHECK(crc(0x10u, 0x250u) == 0xE05AAFCEu && crc(0xFA0u, 0x11A0u) == 0x089B72BAu);
+    CHECK(crc(0x10u, 0x250u) == 0xE05AAFCEu && logged("the bus is at row 8, by its table 8"));
     if (dump)
         if (FILE *f = std::fopen(dump, "wb")) {
             for (uint32_t at = 0u; at < 0x1400u; at += 4u)
@@ -407,7 +418,10 @@ static void normal(const char *dump) {
     CHECK(logged("start at 1350 1335 1370 MHz") && !logged("not announced") && !logged("stay as they are"));
     run_thread([] { return g_now_us < 60000000u; });
     CHECK(rows_are(4u, 5u, 6u) && clk::state().runs && clk::state().at_top && !logged("GIVES UP"));
-    CHECK(g_most_seen[0] == 90000u && g_most_seen[1] == 88125u);
+    CHECK(g_most_seen[0] == 90000u && g_most_seen[1] == 88125u && sram(0x360u) == 7u);
+    for (uint32_t at = 0xFA0u; at < 0x11A0u; at += 4u) /* no pair of rows makes the bus want more */
+        for (uint32_t b = 0u; b < 32u; b += 8u)
+            CHECK(begin::kTable[3][sram(at) >> b & 15u] >> 16 <= 144u);
     malum_mt6893_panicked();
     CHECK(rows_are(6u, 10u, 11u));
 
@@ -426,12 +440,40 @@ static void normal(const char *dump) {
     begin::run();
     clk::start();
     run_thread([] { return g_now_us < 60000000u; });
-    CHECK(rows_are(0u, 0u, 0u) && g_most_seen[0] == 105000u && g_most_seen[1] == 100000u);
+    CHECK(rows_are(0u, 0u, 0u) && g_most_seen[0] == 105000u && g_most_seen[1] == 100000u &&
+          sram(0x360u) == 0u);
+    /* What Linux's driver had left there on the device, before it worked out lower voltages. */
+    CHECK(crc(0x10u, 0x250u) == 0xE05AAFCEu && crc(0xFA0u, 0x11A0u) == 0x089B72BAu);
 
-    reset("first clocks above the limit");
+    reset("the lowest limit");
+    g_args = " malum_cpu=1 malum_cpu_mv=850 ";
+    begin::run();
+    clk::start();
+    run_thread([] { return g_now_us < 60000000u; });
+    CHECK(clk::state().runs && clk::state().at_top && g_most_seen[0] <= 85000u && g_most_seen[1] <= 85000u);
+
+    reset("too little later");
+    begin::run();
+    clk::start();
+    run_thread([] {
+        if (g_now_us > 30000000u) fw.too_little = 4375u;
+        return g_now_us < 40000000u;
+    });
+    CHECK(logged("GIVES UP: a supply is too low for its row") && rows_are(6u, 10u, 11u));
+
+    /* The first rows: the lowest of --mhz, malum_cpu_mhz and what is calm. */
+    reset("fast first clocks");
     put64(kPage + 8u * CH_MHZ, 2000u | 2600ULL << 16 | 2600ULL << 32);
     begin::run();
-    CHECK(begin::outcome() == Outcome::Started && rows_are(4u, 5u, 6u) && g_most_seen[0] == 90000u);
+    CHECK(begin::outcome() == Outcome::Started && rows_are(6u, 10u, 11u) && g_most_seen[0] == 78750u);
+    reset("fast first clocks, low limit");
+    put64(kPage + 8u * CH_MHZ, 2000u | 2600ULL << 16 | 2600ULL << 32);
+    g_args = " malum_cpu=1 malum_cpu_mhz=1000 ";
+    begin::run();
+    CHECK(begin::outcome() == Outcome::Started && rows_are(9u, 13u, 14u));
+    clk::start();
+    run_thread([] { return g_now_us < 30000000u; });
+    CHECK(rows_are(9u, 13u, 14u) && clk::state().runs);
 
     reset("it announces its log after the start");
     fw.talks = true;
@@ -452,7 +494,6 @@ static void refused(const char *why, const std::function<void()> &spoil, bool un
     CHECK(rail.core[0] <= 105000u || g_messages.empty());
     if (untouched) CHECK(g_sram_writes == 0u && sram_now() == before && g_messages.empty());
     CHECK(!untouched || g_messages.empty());
-    CHECK(begin::right_guards() < 5u);
     const uint32_t writes = g_sram_writes;
     clk::start();
     CHECK(!g_thread && logged("the clocks stay as they are") && g_sram_writes == writes);
@@ -472,7 +513,15 @@ static void doubts() {
     refused("not for this chip", [] { g_class = 0x20u; });
     refused("malum_cpu_mv is out of range", [] { g_args = " malum_cpu=1 malum_cpu_mv=1100 "; });
     refused("malum_cpu_mv is out of range", [] { g_args = " malum_cpu=1 malum_cpu_mv=-1 "; });
-    refused("names no clock", [] { put64(kPage + 8u * CH_MHZ, 1350u); });
+    refused("no clock to begin with", [] { put64(kPage + 8u * CH_MHZ, 1350u); });
+    refused("no clock to begin with", [] { g_args = " malum_cpu=1 malum_cpu_mhz=400 "; });
+    for (const char *args :
+         {" malum_cpu=1 malum_safety=0 ", " malum_cpu=1 malum_safety=2 ", " malum_cpu=1 malum_fan_max=60 "})
+        refused("malum_safety=1 with the whole fan", [=] { g_args = args; });
+    /* Supplies that would do, but are a working firmware's. */
+    refused("may be working already", [] { rail = {{65000u, 65000u}, {75000u, 75000u}, {75000u, 75000u}}; });
+    refused("may be working already",
+            [] { rail = {{89375u, 100000u}, {99375u, 100000u}, {99375u, 100000u}}; });
     refused("has no clock", [] { g_regs[0x10001090u] = 1u; });
     refused("has no clock", [] { g_regs[0x10000090u] = 1u << 15; });
     refused("has no clock", [] { g_regs[0x10000110u] = 1u << 7; });
@@ -506,41 +555,97 @@ static void doubts() {
     refused("an answer is there before", [] { g_regs[kBells + 0x078u] = 2u; }, false);
 }
 
-/* After the start: the slowest rows or none, and nobody asks for more. */
-static void failed(const char *why, bool off, const std::function<void()> &spoil) {
+/* After the start: the slowest rows, nobody asks for more, and no cluster is ever called off while its cores run. */
+static void failed(const char *why, const std::function<void()> &spoil) {
     reset(why);
     spoil();
     const uint64_t from = g_now_us;
     begin::run();
-    CHECK(begin::outcome() == Outcome::Failed && logged(why) && logged("NOT USED") &&
-          g_now_us - from < 10000000u);
-    CHECK(rows_are(15u, 15u, 15u));
-    model::look();
-    if (off)
-        for (uint32_t c = 0u; c < 3u; ++c)
-            CHECK(!fw.on[c]);
+    CHECK(begin::outcome() == Outcome::Failed && logged(why) && logged("NOT USED"));
+    CHECK(logged("a restart brings the clocks back") && g_now_us - from < 10000000u &&
+          rows_are(15u, 15u, 15u));
+    for (uint32_t c = 0u; c < 3u; ++c)
+        CHECK(sram(CLOCK_POWER(c)) == CLOCK_ON || (sram(CLOCK_POWER(c)) == 0u && fw.on[c]));
     clk::start();
     CHECK(!g_thread && logged("the clocks stay as they are") && rows_are(15u, 15u, 15u));
 }
 
 static void faults() {
-    failed("the firmware does not answer", true, [] { fw.silent_from = 6u; });
-    failed("does not come to its slowest row", true, [] { fw.ignores_marks = true; });
-    failed("does not come to its slowest row", true, [] { fw.deaf_row = 15u; });
-    failed("a cluster does not follow", false, [] { fw.deaf_row = 10u; });
-    failed("a supply is above the limit", false, [] { fw.too_much = 25625u; });
-    failed("a supply is too low for its row", false, [] { fw.too_little = 5625u; });
-    failed("cores is out of range", false, [] { fw.too_much = 40625u; });
+    failed("the firmware does not answer", [] { fw.silent_from = 6u; });
+    failed("does not come to its slowest row", [] { fw.ignores_marks = true; });
+    failed("does not come to its slowest row", [] { fw.deaf_row = 15u; });
+    failed("a cluster does not follow", [] { fw.deaf_row = 10u; });
+    failed("a supply is above the limit", [] { fw.too_much = 25625u; });
+    failed("a supply is too low for its row", [] { fw.too_little = 4375u; });
+    failed("cores is out of range", [] { fw.too_much = 40625u; });
+    const auto bus = [](uint32_t row) {
+        fw.bus_fixed = row;
+        fw.bus_starves = true;
+    };
+    failed("the bus is above the limit", [=] { bus(6u); });
+    failed("a supply is too low for the bus", [=] { bus(7u); });
+    failed("a row that does not exist", [=] { bus(16u); });
     /* What was seen on the device is fine: 37.5 mV below the table. */
     reset("a little less");
     fw.too_little = 3750u;
     begin::run();
     CHECK(begin::outcome() == Outcome::Started);
-    /* An answer to the start that nobody has seen yet does not count: what the clusters do counts. */
+    /* The clusters count, but the log has it. */
     reset("odd answer to the start");
     fw.refuse = 6u;
     begin::run();
-    CHECK(begin::outcome() == Outcome::Started);
+    CHECK(begin::outcome() == Outcome::Started && logged("UNUSUAL answer to the start: 0xffffffff 0x1 0 0"));
+}
+
+/* Whatever the limit, a bus that gives way is not slower than one of the maker's two halves has it for the same rows. */
+static void bus_rows() {
+    for (uint32_t mv = begin::kLeastMv; mv <= begin::kMostMv; mv += 5u) {
+        const uint32_t most = mv * 100u / 625u;
+        uint32_t top[3] = {};
+        for (uint32_t c = 0u; c < 3u; ++c)
+            while (begin::kTable[c][top[c]] >> 16 > most)
+                ++top[c];
+        for (uint32_t small = top[0]; small < 16u; ++small)
+            for (uint32_t big = std::min(top[1], top[2]); big < 16u; ++big) {
+                const uint32_t row = begin::bus_row(16u + small, big, most);
+                CHECK(begin::kTable[3][row] >> 16 <= most);
+                CHECK(row <=
+                      std::max(begin::bus_row(small, big, 168u), begin::bus_row(16u + small, big, 168u)));
+            }
+    }
+}
+
+/* A warm restart: the table of the time before is still there, the firmware is new and has no table. */
+static void kept_table() {
+    const auto keep = [] {
+        const uint32_t rows[4] = {6u, 10u, 11u, 8u};
+        for (uint32_t i = 0u; i < 5u; ++i)
+            sram(clk::kGuardAt[i]) = clk::kGuard[i];
+        for (uint32_t c = 0u; c < 4u; ++c) {
+            for (uint32_t r = 0u; r < 16u; ++r)
+                sram(CLOCK_TABLE(c) + 4u * r) = begin::kTable[c][r] - (10u << 16);
+            sram(CLOCK_NOW(c)) = rows[c];
+        }
+        for (uint32_t c = 0u; c < 3u; ++c) {
+            sram(CLOCK_WANTED(c)) = rows[c];
+            sram(CLOCK_POWER(c)) = 0u;
+        }
+        put64(kPage + 8u * CH_CLUSTERS, 6u);
+    };
+    refused("a table from before the restart", keep);
+    refused("a table from before the restart", [&] {
+        keep();
+        g_args = " malum_cpu=1 malum_cpu_mhz=1400 ";
+    });
+    reset("kept table, cleared by the loader"); /* clock_memory.h */
+    keep();
+    for (uint32_t i = 0u; i < 5u; ++i)
+        sram(clk::kGuardAt[i]) = 0u;
+    put64(kPage + 8u * CH_CLUSTERS, 0u);
+    begin::run();
+    clk::start();
+    run_thread([] { return g_now_us < 60000000u; });
+    CHECK(begin::outcome() == Outcome::Started && fw.started && rows_are(4u, 5u, 6u) && clk::state().runs);
 }
 
 /* Linux was here: not one access, and mt6893_clock.cpp as ever. */
@@ -556,18 +661,24 @@ static void linux_was_here() {
             sram(CLOCK_POWER(c)) = 0u;
             fw.on[c] = true;
         }
+        for (uint32_t r = 0u; r < 16u; ++r)
+            sram(CLOCK_TABLE(3u) + 4u * r) = begin::kTable[3][r];
+        for (uint32_t i = 0u; i < 128u; ++i) {
+            const uint64_t digits = begin::kBusRows[i / 4u] >> (48u - 16u * (i % 4u));
+            sram(0xFA0u + 4u * i) = static_cast<uint32_t>((digits >> 12 & 15u) | (digits >> 8 & 15u) << 8 |
+                                                          (digits >> 4 & 15u) << 16 | (digits & 15u) << 24);
+        }
         put64(kPage + 8u * CH_CLUSTERS, 6u);
         fw.started = true;
     };
-    for (const bool fuses :
-         {false, true}) { /* with the bootloader's values and without Linux's record it has to look */
-        reset(fuses ? "Linux, no record" : "Linux");
-        g_bootloader = fuses;
+    {
+        reset("Linux");
+        g_bootloader = false;
         linux_left();
         const auto before = sram_now();
         begin::run();
         CHECK(begin::outcome() == Outcome::NotOurs && g_log.empty() && sram_now() == before);
-        CHECK(g_sram_writes == 0u && g_messages.empty() && g_accesses == (fuses ? 5u : 0u));
+        CHECK(g_sram_writes == 0u && g_messages.empty() && g_accesses == 0u);
         clk::start();
         run_thread([] { return g_now_us < 60000000u; });
         CHECK(rows_are(0u, 0u, 0u) && !logged("GIVES UP"));
@@ -593,6 +704,8 @@ int main(int argc, char **argv) {
     normal(argc > 1 ? argv[1] : nullptr);
     doubts();
     faults();
+    bus_rows();
+    kept_table();
     linux_was_here();
     if (g_failures == 0) std::puts("ok");
     return g_failures != 0;

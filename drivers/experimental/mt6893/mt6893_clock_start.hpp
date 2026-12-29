@@ -30,7 +30,10 @@ inline constexpr uint32_t kTable[kDomains][kTableRows] = {
      row_word(520, 104)}};
 /* What the PLL is divided by: 1 up to the first of the two rows, 2 up to the second, then 4. */
 inline constexpr uint32_t kDivider[kDomains][2] = {{4u, 13u}, {8u, 14u}, {10u, 15u}, {1u, 13u}};
-/* The bus's row for each pair of rows, a digit each, the first one on the left. The first 16 lines are what is used. */
+/* The bus's row, which the firmware picks itself: a digit for each row of the faster A78 cluster, the first one on the left, in
+ * the line of the A55's row. Two halves, for a slow and a fast bus: on the device, without anybody choosing, it is the
+ * second half (all 18875 entries of the firmware's own log). The bus and the A55 have one supply, which gets what the higher
+ * of the two needs. */
 inline constexpr uint64_t kBusRows[32] = {
     0x4566788888888888, 0x4566789AAAAAAAAA, 0x4566789AAAAAAAAA, 0x4566789AABBBBBBB, 0x4566789AABCCCCCC,
     0x4566789AABDDDDDD, 0x4566789AABDDDDDD, 0x4566789AABDDEEEE, 0x4566789AABDDEFFF, 0x4566789AABDDEFFF,
@@ -52,11 +55,20 @@ constexpr bool table_falls() noexcept {
 }
 static_assert(table_falls());
 
-/* In mV, malum_cpu_mv. No row above it is asked for. The default is less than Linux's own fastest rows get. */
+/* The bus's row in the table that the firmware gets. A row that needs more than `most` steps gives way to the first one that
+ * does not: clock and voltage of a row always stay together. */
+inline constexpr uint32_t bus_row(uint32_t line, uint32_t column, uint32_t most) noexcept {
+    uint32_t row = static_cast<uint32_t>(kBusRows[line] >> (60u - 4u * column)) & 15u;
+    while (row < kTableRows - 1u && kTable[3][row] >> 16 > most)
+        ++row;
+    return row;
+}
+
+/* In mV, malum_cpu_mv. No row above it is asked for, and the bus gets none. The default is less than Linux's own fastest rows get. */
 inline constexpr uint32_t kUsualMv = 900u, kLeastMv = 850u, kMostMv = 1050u;
 
 enum class Outcome : uint8_t {
-    NotOurs, /* Linux was here, or nobody asked for clocks: nothing was even read */
+    NotOurs, /* Linux was here, or nobody asked for clocks: nothing was touched */
     Started,
     Refused, /* before the firmware took over: the clocks are the bootloader's */
     Failed   /* after that */
@@ -68,5 +80,7 @@ Outcome outcome() noexcept;
 const char *why() noexcept; /* Refused, Failed */
 /* Started: the highest supply that a row may need, in steps of 6.25 mV. */
 uint32_t most_steps() noexcept;
+/* Started: null, or what is wrong with the supplies that the firmware reports. `settled`: no row has changed lately. */
+const char *wrong_supplies(bool settled) noexcept;
 
 } // namespace malum::mt6893_clock_start

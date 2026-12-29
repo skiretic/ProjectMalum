@@ -33,7 +33,6 @@ constexpr uint32_t kEveryMs = 50u;
 constexpr uint32_t kAnswerMs = 500u;   /* the firmware takes a few ms */
 constexpr uint64_t kAliveUs = 500000u; /* check() */
 constexpr uint32_t kLogMs = 1000u, kStateMs = 60000u;
-constexpr uint32_t kSuppliesAt[] = {0x32Cu, 0x330u}; /* what the firmware gives the cores, in 10 uV */
 constexpr uint32_t kGuardAt[] = {0u, 4u, 8u, 12u, 0x2A0u};
 constexpr uint32_t kGuard[] = {0x55AA55AAu, 0xAA55AA55u, 0x55AA55AAu, 0xAA55AA55u, 0x55AA55AAu};
 
@@ -102,8 +101,10 @@ const char *look(uint32_t now_ms) noexcept {
     if (g.simulated) return nullptr;
     for (uint32_t i = 0u; i < 5u; ++i)
         if (g.sram.rd32(kGuardAt[i]) != kGuard[i]) return "a guard word has changed";
-    for (const uint32_t at : kSuppliesAt)
-        if (g.most_volt != 0u && g.sram.rd32(at) > g.most_volt * 625u) return "a supply is above the limit";
+    if (g.most_volt != 0u)
+        if (const char *wrong =
+                mt6893_clock_start::wrong_supplies(g.governor.settled_ms(now_ms) >= kAnswerMs))
+            return wrong;
     for (uint32_t c = 0u; c < kClusters; ++c) {
         if ((g.clusters >> c & 1u) == 0u) continue;
         const uint32_t row = get(g.asked[c]);

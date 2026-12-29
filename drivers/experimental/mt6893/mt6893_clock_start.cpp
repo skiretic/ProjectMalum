@@ -15,6 +15,7 @@
 
 #include "../../../boards/experimental/retroid-pocket-4-pro/boot/cores.h"
 #include "malum_platform.hpp"
+#include "mt6893_clock_policy.hpp"
 #include "mt6893_clock_start.hpp"
 #include "mt6893_gpu_power.hpp"
 #include "mt6893_pmic.hpp"
@@ -57,12 +58,25 @@ constexpr uint32_t kStep = 625u;
 constexpr uint32_t kSupplyOf[kDomains] = {1u, 0u, 0u, 1u};
 constexpr uint32_t kCoreRegister[2] = {6u << 24 | 0x1449u, 7u << 24 | 0x144Du}; /* chip, register */
 constexpr uint16_t kMemorySet[2] = {0x1B44u, 0x1B46u}, kMemoryNow[2] = {0x1E90u, 0x1EB0u};
-/* The bootloader leaves 650 and 750 mV on the first, 1000 and 1000 on the second. 750 is right there: 850 is a limit for
- * changing the supply by hand, which nobody does. */
+/* What the bootloader leaves, every time. 750 is right: 850 is a limit for changing the supply by hand, which nobody does.
+ * Anything else may be a firmware that works already, and that must not be started again. */
+constexpr uint32_t kCoreFirst[2] = {65000u, 100000u}, kMemoryFirst[2] = {75000u, 100000u};
 constexpr uint32_t kCoreLeast = 60000u, kMemoryLeast = 75000u, kMost = kHighestSteps * kStep;
 constexpr uint32_t kMemoryAbove = 25000u;
 /* The firmware has been seen up to 37.5 mV below its table. */
-constexpr uint32_t kBelowTable = 5000u;
+constexpr uint32_t kBelowTable = 3750u;
+constexpr uint32_t kBus = 3u;                       /* the bus's place among the domains */
+constexpr uint32_t kReported[2] = {0x330u, 0x32Cu}; /* the two supplies, as the firmware says */
+/* The first rows are for a chip that nobody has to slow down, and fit under any limit. */
+constexpr uint32_t first_row(uint32_t cluster, uint32_t mhz) noexcept {
+    uint32_t row = 0u;
+    while (row < kSlowest && (kTable[cluster][row] & 0xFFFFu) > mhz)
+        ++row;
+    return row;
+}
+static_assert(kTable[0][first_row(0u, mt6893_clock::kCalmMhz)] >> 16 <= kLeastMv * 100u / kStep &&
+              kTable[1][first_row(1u, mt6893_clock::kCalmMhz)] >> 16 <= kLeastMv * 100u / kStep &&
+              kTable[2][first_row(2u, mt6893_clock::kCalmMhz)] >> 16 <= kLeastMv * 100u / kStep);
 
 struct State {
     MmioRegion sram, bells, boxes, spmi, infra, top;
@@ -142,15 +156,24 @@ const char *judge(const Supplies &s) noexcept {
     return nullptr;
 }
 
-/* With the firmware at `rows`. */
+/* The supplies for these rows of the three clusters and the bus. */
+const char *too_low(const uint32_t (&core)[2], const uint32_t (&rows)[kDomains]) noexcept {
+    for (uint32_t d = 0u; d < kDomains; ++d) {
+        if (rows[d] >= kTableRows) return "the firmware reports a row that does not exist";
+        if (core[kSupplyOf[d]] + kBelowTable < (kTable[d][rows[d]] >> 16) * kStep)
+            return d == kBus ? "a supply is too low for the bus" : "a supply is too low for its row";
+    }
+    return nullptr;
+}
+
+/* With the firmware at `rows`; the bus's row is what the firmware says. */
 const char *judge_rows(const Supplies &s, const uint32_t (&rows)[kClusters]) noexcept {
     if (const char *wrong = judge(s)) return wrong;
     for (uint32_t i = 0u; i < 2u; ++i)
         if (s.core[i] > g.most * kStep) return "a supply is above the limit";
-    for (uint32_t c = 0u; c < kClusters; ++c)
-        if (s.core[kSupplyOf[c]] + kBelowTable < (kTable[c][rows[c]] >> 16) * kStep)
-            return "a supply is too low for its row";
-    return nullptr;
+    const uint32_t bus = g.sram.rd32(CLOCK_NOW(kBus));
+    if (bus < kTableRows && kTable[kBus][bus] >> 16 > g.most) return "the bus is above the limit";
+    return too_low(s.core, {rows[0], rows[1], rows[2], bus});
 }
 /* On the way down the supplies follow the clocks, so they get a moment. */
 const char *judge_at(const uint32_t (&rows)[kClusters], const char *when) noexcept {
@@ -163,6 +186,8 @@ const char *judge_at(const uint32_t (&rows)[kClusters], const char *when) noexce
         if ((wrong = judge_rows(s, rows)) == nullptr) break;
     }
     print(when, s);
+    klog("[MT6893-CPU] the bus is at row %u, by its table %u\n", g.sram.rd32(CLOCK_NOW(kBus)),
+         bus_row(16u + rows[0], rows[1] < rows[2] ? rows[1] : rows[2], g.most));
     return wrong;
 }
 
@@ -228,7 +253,7 @@ template <class F> bool each_table_word(F f) noexcept {
         for (uint32_t i = 0u; i < 4u; ++i) {
             uint32_t word = 0u;
             for (uint32_t b = 0u; b < 4u; ++b)
-                word |= static_cast<uint32_t>(kBusRows[line] >> (60u - 4u * (4u * i + b)) & 15u) << 8u * b;
+                word |= bus_row(line, 4u * i + b, g.most) << 8u * b;
             if (!f(kBusTable + 16u * line + 4u * i, word)) return false;
         }
     return true;
@@ -275,12 +300,16 @@ const char *look_first(uint64_t limits, Supplies &s) noexcept {
     const uint32_t mv = argument("malum_cpu_mv", kUsualMv);
     if (mv < kLeastMv || mv > kMostMv) return "malum_cpu_mv is out of range";
     g.most = mv * 100u / kStep;
+    /* The rows go up only under a watch that may power off and use the whole fan: without one nothing is gained. */
+    if (argument("malum_safety", 1u) != 1u || argument("malum_fan_max", 100u) < 100u)
+        return "it needs malum_safety=1 with the whole fan";
+    const uint32_t fastest = argument("malum_cpu_mhz", 2600u);
     for (uint32_t c = 0u; c < kClusters; ++c) {
-        const uint32_t mhz = static_cast<uint32_t>(limits >> 16u * c) & 0xFFFFu;
-        uint32_t row = 0u;
-        while (row < kSlowest && ((kTable[c][row] & 0xFFFFu) > mhz || kTable[c][row] >> 16 > g.most))
-            ++row;
-        if ((kTable[c][row] & 0xFFFFu) > mhz) return "the image names no clock to begin with (pack.py --mhz)";
+        uint32_t mhz = static_cast<uint32_t>(limits >> 16u * c) & 0xFFFFu;
+        if (mhz > fastest) mhz = fastest;
+        if (mhz > mt6893_clock::kCalmMhz) mhz = mt6893_clock::kCalmMhz;
+        const uint32_t row = first_row(c, mhz);
+        if ((kTable[c][row] & 0xFFFFu) > mhz) return "no clock to begin with (pack.py --mhz, malum_cpu_mhz)";
         g.rows[c] = row;
     }
     if (!g.bells.map(kBellsPhys, kBlock) || !g.boxes.map(kBoxesPhys, kBlock) ||
@@ -296,7 +325,11 @@ const char *look_first(uint64_t limits, Supplies &s) noexcept {
         return "the way to a power chip has no clock";
     if (const char *wrong = read_supplies(s)) return wrong;
     print("from the bootloader", s);
-    return judge(s);
+    if (const char *wrong = judge(s)) return wrong;
+    for (uint32_t i = 0u; i < 2u; ++i)
+        if (s.core[i] != kCoreFirst[i] || s.memory[i] != kMemoryFirst[i])
+            return "the supplies are not the bootloader's: the firmware may be working already";
+    return nullptr;
 }
 
 const char *prepare_firmware(const Supplies &s) noexcept {
@@ -330,22 +363,21 @@ const char *start_firmware() noexcept {
     constexpr uint32_t slowest[kClusters] = {kSlowest, kSlowest, kSlowest};
     uint32_t answer[4] = {};
     const char *wrong = send(kClocks, {kStart, 0u, 0u, 0u}, answer, kStartMs);
-    if (!wrong) {
-        g.sram.wr32(kNoScheduler, 1u); /* rows come only from CLOCK_WANTED */
-        if (!table_is_right()) wrong = "the table has changed";
-    }
-    if (!wrong) {
-        mark_clusters(CLOCK_ON);
-        for (uint32_t c = 0u; !wrong && c < kClusters; ++c)
-            if (!wait_ms(kRowMs, [=] {
-                    return g.sram.rd32(CLOCK_POWER(c)) == 0u && g.sram.rd32(CLOCK_NOW(c)) == kSlowest;
-                }))
-                wrong = "a cluster does not come to its slowest row";
-    }
-    if (wrong) {
-        mark_clusters(CLOCK_OFF); /* as Linux does: it then changes nothing for them */
-        return wrong;
-    }
+    /* Always 0, 1, 0, 0 under Linux. Its log may write to the same place, so what the clusters do counts, not this. */
+    if (!wrong && (answer[0] != 0u || answer[1] != kStart || answer[2] != 0u || answer[3] != 0u))
+        klog("[MT6893-CPU] UNUSUAL answer to the start: %#x %#x %#x %#x\n", answer[0], answer[1], answer[2],
+             answer[3]);
+    g.sram.wr32(kNoScheduler, 1u); /* rows come only from CLOCK_WANTED */
+    if (!table_is_right()) return "the table has changed";
+    /* Also without an answer: a firmware that works all the same has to know that the clusters run, and never hears that they
+     * are off. Nobody has seen what it does with the supply of a cluster that it takes for off. The slowest rows are asked for. */
+    mark_clusters(CLOCK_ON);
+    if (wrong) return wrong;
+    for (uint32_t c = 0u; c < kClusters; ++c)
+        if (!wait_ms(kRowMs, [=] {
+                return g.sram.rd32(CLOCK_POWER(c)) == 0u && g.sram.rd32(CLOCK_NOW(c)) == kSlowest;
+            }))
+            return "a cluster does not come to its slowest row";
     wrong = judge_at(slowest, "at the slowest rows");
     if (!wrong) wrong = ask_and_wait(g.rows);
     if (!wrong) wrong = judge_at(g.rows, "at the first rows");
@@ -362,6 +394,8 @@ void end(Outcome outcome, const char *why) noexcept {
          outcome == Outcome::Refused ? "left alone, the clocks are the bootloader's"
                                      : "started, but is NOT USED",
          why);
+    if (outcome == Outcome::Failed)
+        klog("[MT6893-CPU] the slowest rows stay asked for; a restart brings the clocks back\n");
 }
 
 } // namespace
@@ -375,6 +409,13 @@ const char *why() noexcept {
 uint32_t most_steps() noexcept {
     return g.most;
 }
+const char *wrong_supplies(bool settled) noexcept {
+    const uint32_t core[2] = {g.sram.rd32(kReported[0]), g.sram.rd32(kReported[1])};
+    if (core[0] > g.most * kStep || core[1] > g.most * kStep) return "a supply is above the limit";
+    if (!settled) return nullptr;
+    return too_low(core, {g.sram.rd32(CLOCK_NOW(0u)), g.sram.rd32(CLOCK_NOW(1u)), g.sram.rd32(CLOCK_NOW(2u)),
+                          g.sram.rd32(CLOCK_NOW(kBus))});
+}
 
 void run() noexcept {
     if (argument("malum_cpu", 0u) != 1u || !mt6893_safety::from_bootloader()) return;
@@ -382,7 +423,10 @@ void run() noexcept {
     if (!page.map(CORES_PA, kBlock) || page.rd64(8u * CH_MAGIC) != CORES_MAGIC) return;
     const uint64_t sram = page.rd64(8u * CH_CSRAM_PA);
     if (sram == 0u || !g.sram.map(sram, kSramBytes)) return;
-    if (right_guards() == 5u) return; /* Linux's table: mt6893_clock.cpp looks at it as ever */
+    /* Not Linux's, which leaves no fuse values. The new firmware knows nothing of it, whatever the rows in it say. */
+    if (right_guards() == 5u)
+        return end(Outcome::Refused,
+                   "a table from before the restart is there (pack.py --from-bootloader clears it)");
     Supplies before;
     if (const char *wrong = look_first(page.rd64(8u * CH_MHZ), before)) return end(Outcome::Refused, wrong);
     if (const char *wrong = prepare_firmware(before)) {
