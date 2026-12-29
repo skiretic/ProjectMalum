@@ -41,6 +41,7 @@ uint32_t g_writes;
 safety::Reading g_reading;
 bool g_fresh;
 bool g_alone; /* the second charger is off */
+bool g_bare;  /* no Linux before: the port has fixed resistors and never says who the sink is */
 uint64_t g_now_us;
 std::string g_log, g_args;
 void (*g_thread)(void *);
@@ -58,7 +59,7 @@ int32_t limit() {
 int32_t current() {
     return chg::current_ma(g_chip[0x17]);
 }
-void refresh() {
+void refresh_port() {
     const bool there = g_plugged || g_boost;
     g_chip[0x11] = g_boost ? 1u : 0u;
     const bool sags = g_plugged && !g_boost && (g_need < limit() ? g_need : limit()) > g_really;
@@ -76,6 +77,12 @@ void refresh() {
     g_port[0x1E] = static_cast<uint8_t>(0x09u | (g_port[0x1C] & 1u) << 1);
     g_chip[0xE0] = 0u;
 }
+void refresh() {
+    refresh_port();
+    if (!g_bare) return;
+    g_port[0x1D] &= 0x0Fu;
+    g_port[0x1E] &= 0xFEu;
+}
 /* As the bootloader leaves it, or Linux. */
 void reset(const char *args, bool linux_first = false) {
     std::memset(g_chip, 0, sizeof(g_chip));
@@ -89,6 +96,7 @@ void reset(const char *args, bool linux_first = false) {
     g_port[0x2F] = linux_first ? 0x21u : 0u;
     g_plugged = g_fresh = g_alone = true;
     g_dead = g_deaf = g_boost = g_held = g_chip_hot = g_lost = g_ports = g_deaf_input = false;
+    g_bare = false;
     g_pin = 1u;
     g_port_writes = 0u;
     g_after_port_write = nullptr;
@@ -190,6 +198,9 @@ bool Session::write(uint8_t address, const uint8_t *data, uint32_t length) noexc
 }
 } // namespace malum::mt6893_i2c
 namespace malum::mt6893_safety {
+bool from_bootloader() noexcept {
+    return g_bare;
+}
 bool second_charger_off() noexcept {
     return g_alone;
 }
@@ -342,6 +353,37 @@ static void what_may_be_written() {
             }
     CHECK(chg::input_ma(0xC2u) == 2500 && chg::input_ma(0x22u) == 500 && chg::input_ma(0x72u) == 1500);
     CHECK(chg::current_ma(0x38u) == 1500 && chg::voltage_mv(0x5Au) == 4350 && chg::floor_mv(0x0Bu) == 4400);
+}
+
+/* Without Linux the port controller has only been woken: pins 02 and power 0C with the hub's charger, as on the device. */
+static void bare_port() {
+    for (const int32_t offer : {500, 1500, 3000}) {
+        reset("malum_charge=1 malum_port=1 malum_battery=1");
+        g_bare = g_ports = true;
+        g_port[0x1A] = 0x0Au;
+        g_offer = g_really = offer;
+        g_plugged = offer != 3000; /* there from the start, or plugged in later */
+        g_reading.ma = 300;
+        started();
+        go(60u, [](uint32_t s) { g_plugged = g_plugged || s == 20u; });
+        run();
+        CHECK(limit() == (offer < 1500 ? 500 : 1500) && current() == 500 && logged("we are the sink"));
+        CHECK(g_battery.external && g_battery.charging);
+        go(20u, [](uint32_t) { g_plugged = false; });
+        run();
+        CHECK(!g_battery.external && !g_battery.charging && limit() == 500 && g_port_writes == 0u);
+    }
+    /* Somebody gives power, or the resistors are not a sink's: never. */
+    chg::Look l;
+    l.pins = 0x02u;
+    l.power = 0x1Cu;
+    chg::as_sink(l, 0x0Au);
+    CHECK(l.pins == 0x02u && l.power == 0x1Cu);
+    l.power = 0x0Cu;
+    chg::as_sink(l, 0x05u);
+    CHECK(l.pins == 0x02u && l.power == 0x0Cu);
+    chg::as_sink(l, 0x0Au);
+    CHECK(l.pins == 0x12u && l.power == 0x0Du && chg::offered_ma(l.pins) == 1500);
 }
 
 static void supplies() {
@@ -1020,6 +1062,7 @@ static void simulated() {
 }
 
 int main() {
+    bare_port();
     what_may_be_written();
     supplies();
     after_linux();
