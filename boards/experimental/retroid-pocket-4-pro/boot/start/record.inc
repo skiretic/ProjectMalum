@@ -44,11 +44,19 @@ void record_display() noexcept {
     }
 }
 
+void byte(mt6893_i2c::Session &bus, uint8_t chip, uint8_t reg) noexcept {
+    uint8_t v = 0u;
+    if (bus.read(chip, reg, &v, 1u))
+        klog("%x.%x %x\n", chip, reg, v);
+    else
+        klog("%x.%x no answer\n", chip, reg);
+}
+
 void record_power_chips() noexcept {
     group(2u, "MT6359");
     {
         mt6893_pmic::Session chip(100u);
-        constexpr uint16_t kRegs[] = {0x0008, 0x1D08, 0x1D0C, 0x1D1A, 0x1C40, 0x1C44};
+        constexpr uint16_t kRegs[] = {0x0008, 0x1D08, 0x1D0C, 0x1D1A, 0x1C40, 0x1C44, 0x1C64, 0x1C68};
         for (const uint16_t reg : kRegs) {
             uint16_t v = 0u;
             if (chip.read(reg, v))
@@ -60,19 +68,12 @@ void record_power_chips() noexcept {
     group(3u, "MT6360");
     if (!mt6893_i2c::set_up_bus(mt6893_i2c::Bus::I2c5)) return;
     mt6893_i2c::Session bus(mt6893_i2c::Bus::I2c5, 100u);
-    const auto byte = [&](uint8_t chip, uint8_t reg) {
-        uint8_t v = 0u;
-        if (bus.read(chip, reg, &v, 1u))
-            klog("%x.%x %x\n", chip, reg, v);
-        else
-            klog("%x.%x no answer\n", chip, reg);
-    };
     for (uint8_t reg = 0x10u; reg <= 0x1Fu; ++reg)
-        if (reg <= 0x15u || reg >= 0x18u) byte(0x4Eu, reg);
-    byte(0x4Eu, 0x2Eu);
-    byte(0x34u, 0x11u);
-    byte(0x34u, 0x1Du);
-    byte(0x34u, 0x4Au);
+        if (reg <= 0x15u || reg >= 0x18u) byte(bus, 0x4Eu, reg);
+    byte(bus, 0x4Eu, 0x2Eu);
+    byte(bus, 0x34u, 0x11u);
+    byte(bus, 0x34u, 0x1Du);
+    byte(bus, 0x34u, 0x4Au);
 }
 
 /* Its clocks run, or why not. Nothing is switched on for this. */
@@ -159,6 +160,18 @@ void record_card() noexcept {
     }
 }
 
+/* Settings and the state 0xE0, which keeps its bits when it is read; the events that Linux clears are at 0xD0. */
+void record_charging() noexcept {
+    constexpr uint8_t kCharger[] = {0x12, 0x13, 0x14, 0x15, 0x16, 0x17, 0x1A, 0xE0}, kPort[] = {0x2F, 0x8F};
+    group(17u, "charger");
+    mt6893_i2c::Session bus(mt6893_i2c::Bus::I2c5, 100u);
+    for (const uint8_t reg : kCharger)
+        byte(bus, 0x34u, reg);
+    group(18u, "USB-C port");
+    for (const uint8_t reg : kPort)
+        byte(bus, 0x4Eu, reg);
+}
+
 /* The gates and the multiplexer that ufs_stop.h asks for. */
 void record_ufs() noexcept {
     group(16u, "UFS");
@@ -169,11 +182,27 @@ void record_ufs() noexcept {
     constexpr uint16_t kHost[] = {0x00, 0x08, 0x20, 0x30, 0x34, 0x50, 0x54, 0x58, 0x60, 0x70, 0x78};
     show_all(0x11270000ULL, kHost);
 }
+
+/* Last, so that a hang here loses nothing else. The pads need no clock. Linux reads the controller with these two clocks and never
+ * touches the second gate, 0x11008E00: it stays out, as nothing shows which clock that block itself needs. */
+void record_touch_bus() noexcept {
+    group(19u, "touchscreen's pads");
+    constexpr uint16_t kPads[] = {0x20, 0x60, 0x80, 0xD0};
+    show_all(0x11F20000ULL, kPads);
+    group(20u, "I2C0");
+    if ((show(0x10001090ULL) & (1u << 11)) != 0u || (show(0x100000B0ULL) & (1u << 15)) != 0u) {
+        klog("left out\n");
+        return;
+    }
+    constexpr uint32_t kTiming[] = {0x11015020u, 0x1101502Cu};
+    for (const uint32_t pa : kTiming)
+        klog("%x %x\n", pa, *reinterpret_cast<volatile uint16_t *>(static_cast<uint64_t>(pa)));
+}
 } // namespace
 
 extern "C" void record(void) {
     group(1u, "clocks");
-    constexpr uint16_t kInfra[] = {0x0AC, 0x090, 0x094, 0x0D8}, kTop[] = {0x0A0, 0x0B0},
+    constexpr uint16_t kInfra[] = {0x0AC, 0x090, 0x094, 0x0D8}, kTop[] = {0x090, 0x0A0, 0x0B0, 0x110},
                        kPll[] = {0x308, 0x30C, 0x314};
     show_all(0x10001000ULL, kInfra);
     show_all(0x10000000ULL, kTop);
@@ -182,7 +211,9 @@ extern "C" void record(void) {
     record_pins_and_power();
     record_power_chips();
     record_card();
+    record_charging();
     record_ufs();
     record_usb();
+    record_touch_bus();
     klog("end of the record\n");
 }
