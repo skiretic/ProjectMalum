@@ -3,6 +3,7 @@
  * with the buffer and sometimes not; and in memory of Metal's or of the program's own. Each draw has to see its own bytes.
  * Last, what Metal allows as well: the processor writes a buffer after the draw is encoded, or after its encoder has ended, and
  * commits only then.
+ * As WindowServer (PROG) nothing is drawn: there the plug-in takes no shaders from source, so that says nothing about it.
  *   rewrite PLUGIN.bundle|- [WORD]     "-": this Mac's GPU. WORD: only cases whose name has it.  PROG=name: as that program
  *
  * From malum-metal/programs/tests/rewrite.m of MordorMinion/ProjectMalum (branch rk3588, 15cee5f), Copyright (c) 2026 cam396 and
