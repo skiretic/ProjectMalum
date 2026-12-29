@@ -2,11 +2,14 @@
  * and the applications draw them: layers PLUGIN.bundle [FOLDER for the pictures].
  * FROM=12: from that scene on, TO=13: up to that one. RUN=500 with G77_IDLE=1: the glass in motion, only the CPU time per picture, no comparison (MAC=1: Apple's GPU).
  * FRAMES=20: so many pictures of a desktop in motion, none waited for, all compared at the end (with PROG=WindowServer G77_LATE=3).
+ * APPLES=1: Core Animation's own steps for this Mac's GPU, glass then differs by up to 27.
  * layers - FOLDER: only the GPU that macOS has, for a run on the device. Compare the pictures with those of another. */
 #import <AppKit/AppKit.h>
 #import <IOSurface/IOSurface.h>
 #import <Metal/Metal.h>
 #import <QuartzCore/QuartzCore.h>
+#import <dlfcn.h>
+#import <objc/runtime.h>
 @interface NSObject (Device)
 - (id)initWithAcceleratorPort:(mach_port_t)port;
 @end
@@ -18,6 +21,18 @@ unsigned host_service(void);
 unsigned long host_jobs(void);
 #endif
 enum { W = 1024, H = 512, SCENES = 22 };
+/* Core Animation draws in other steps for a GPU of Apple's (glass above all). For a comparison of the drawing alone, this
+ * Mac's GPU gives it the plug-in's answers. APPLES=1: its own. */
+static BOOL (*family)(id, SEL, NSInteger);
+static BOOL as_ours(id d, SEL c, NSInteger f) {
+    Dl_info from = {0};
+    if (dladdr(__builtin_return_address(0), &from) && from.dli_fname && strstr(from.dli_fname, "QuartzCore")) return f == MTLGPUFamilyCommon1;
+    return family(d, c, f);
+}
+static void same_answers(id<MTLDevice> mac) {
+    Method m = class_getInstanceMethod(object_getClass(mac), @selector(supportsFamily:));
+    family = (void *)method_setImplementation(m, (IMP)as_ours);
+}
 static CGColorRef grey(double g, double a) { return CGColorCreateGenericGray(g, a); }
 static CGImageRef ring(void) { // a frame to be stretched in nine parts
     CGColorSpaceRef cs = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
@@ -312,6 +327,7 @@ int main(int argc, char **argv) {
             return bad != 0;
         }
         if (getenv("RUN")) { for (int n = 12; n < 14; n++) run(getenv("MAC") ? MTLCreateSystemDefaultDevice() : ours, n, atoi(getenv("RUN"))); return 0; }
+        if (!getenv("APPLES")) same_answers(MTLCreateSystemDefaultDevice());
         for (int n = getenv("FROM") ? atoi(getenv("FROM")) : 0; n < (getenv("TO") ? atoi(getenv("TO")) + 1 : SCENES); n++)
             for (double at = 0; at < 1; at += .5) {
                 const unsigned long before = host_jobs();
