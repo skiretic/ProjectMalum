@@ -317,6 +317,7 @@ static void what_may_be_written() {
                 }
                 if (chip == 0x4Eu) {
                     CHECK((reg == 0x2Fu && value == 0u) || (reg == 0x1Cu && value == 0x70u) ||
+                          (reg == 0x8Fu && value == 0x7Au) ||
                           (reg == 0x1Au && (value == 0x0Au || value == 0x05u)));
                     continue;
                 }
@@ -324,7 +325,7 @@ static void what_may_be_written() {
                 CHECK(reg != 0x13u || (value >= 0x20u && value <= 0x73u && (value & 1u) == 0u));
                 CHECK(reg != 0x17u || (value >= 0x10u && value <= 0x3Bu));
             }
-    CHECK(allowed == 21u * 2u + 11u * 4u + 1u + 16u + 2u + 4u);
+    CHECK(allowed == 21u * 2u + 11u * 4u + 1u + 16u + 2u + 5u);
     const uint8_t two[3] = {0x13u, 0x22u, 0u};
     CHECK(!malum::mt6893_i2c::write_allowed(Bus::I2c5, 0x34u, two, 3u));
     /* The second charger: off, and its watchdog off. */

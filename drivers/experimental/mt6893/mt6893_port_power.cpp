@@ -133,6 +133,24 @@ void run(void *) noexcept {
     }
 }
 
+/* Only from the bootloader's own two values, in Linux's order. The controller then looks at its pins, as a sink. */
+void wake_port() noexcept {
+    Bus bus(mt6893_i2c::Bus::I2c5, 1000u);
+    uint8_t mode = 0u, control = 0u;
+    if (!bus.read(kPort, kModeReg, &mode, 1u) || !bus.read(kPort, mt6893_charge::kControlReg, &control, 1u)) {
+        klog("[MT6893-5V] the port controller does not answer\n");
+        return;
+    }
+    if (mode == kModeAwake && (control & ~1u) == mt6893_charge::kControlPlain) return;
+    const char *how = "unknown settings, left as they are";
+    if (mode == kModeAsleep && control == kControlAsleep)
+        how = write(bus, kPort, mt6893_charge::kControlReg, mt6893_charge::kControlPlain) &&
+                      write(bus, kPort, kModeReg, kModeAwake)
+                  ? "now awake"
+                  : "NOT awake, it does not keep what is written";
+    klog("[MT6893-5V] port controller as found: 8f=%x 1c=%x: %s\n", mode, control, how);
+}
+
 } // namespace
 
 bool quiesce(uint32_t wait_ms, bool quiet) noexcept {
@@ -156,6 +174,7 @@ void check_alive(uint32_t wait_ms) noexcept {
 }
 
 void start() noexcept {
+    if (mt6893_safety::without_linux()) wake_port();
     int value = -1;
     if (!kpi_PE_parse_boot_argn("malum_usb_5v", &value, sizeof(value)))
         value = mt6893_safety::from_bootloader() ? 1 : 0;

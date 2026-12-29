@@ -31,6 +31,9 @@ inline constexpr uint8_t kWatchdogReg = mt6893_charge::kWatchdogReg, kWatchdogOf
 inline constexpr uint8_t kFaultReg = 0x1Fu;   /* of the port controller; bits stay until they are written */
 inline constexpr uint8_t kRoleSource = 0x05u; /* a source's resistor on both pins, 0.5 A */
 inline constexpr uint8_t kFaults = 1u << 2 | 1u << 3; /* too much voltage, too much current */
+/* The first bootloader leaves the port controller in its shipping mode, which sees a voltage but not what is plugged in, and with
+ * a load on the port (recorded 2026-12-29: 0x8F = 0x52, 0x1C = 0x68, and no state of the pins). Linux's driver ends both at its start. */
+inline constexpr uint8_t kModeReg = 0x8Fu, kModeAsleep = 0x52u, kModeAwake = 0x7Au, kControlAsleep = 0x68u;
 
 inline constexpr int32_t boost_mv(uint8_t reg) noexcept {
     return 4425 + 25 * (reg >> 2);
@@ -60,7 +63,7 @@ class Empty {
     bool port_ = false, charger_ = false;
 };
 inline constexpr bool role_write_allowed(uint8_t reg, uint8_t value) noexcept {
-    return reg == kRoleReg && value == kRoleSource;
+    return (reg == kRoleReg && value == kRoleSource) || (reg == kModeReg && value == kModeAwake);
 }
 
 struct Look {
@@ -114,7 +117,8 @@ inline constexpr const char *forbidden(const Look &l) noexcept {
     return nullptr;
 }
 
-/* Does nothing after Linux, which decides about the 5 V itself, unless malum_usb_5v=1; never with malum_usb_5v=0. The boot-arg
+/* After a start without Linux it first wakes the port controller, whatever malum_usb_5v says: the charger's driver needs it too, for
+ * what a supply offers. Else it does nothing after Linux, which decides about the 5 V itself, unless malum_usb_5v=1; never with malum_usb_5v=0. The boot-arg
  * malum_no_linux=1 alone does not count as a start without Linux here. */
 void start() noexcept;
 /* 5 V off if this driver has switched them on, and the port shows a sink's resistor again. Waits at most `wait_ms` for the bus.

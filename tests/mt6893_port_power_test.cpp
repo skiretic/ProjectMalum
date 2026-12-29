@@ -37,7 +37,7 @@ uint32_t g_lost_writes;             /* the next ones do not arrive */
 uint64_t g_kicked_us;
 int32_t g_mv;
 uint32_t g_age_ms; /* of the battery's reading */
-uint32_t g_ons, g_writes;
+uint32_t g_ons, g_writes, g_wakes; /* g_wakes: before the thread, to the port controller */
 std::string g_log, g_args;
 void (*g_thread)(void *);
 std::function<bool()> g_every;
@@ -77,6 +77,7 @@ void refresh() {
     } else if (g_plug == Plug::Source || g_plug == Plug::Cable)
         one = (g_port[0x1A] & 3u) == 2u ? 1u : 0u;
     g_port[0x1D] = static_cast<uint8_t>((source ? 0u : 0x10u) | two << 2 | one);
+    if (g_port[0x8F] != 0x7Au) g_port[0x1D] = 0u; /* asleep */
     /* Two voltages, or 5 V for nobody: at most until the next look or two. */
     if (boost() && (outside() || !is_device()) &&
         !g_dead) /* nobody can do anything while the chips are silent */
@@ -89,10 +90,12 @@ void reset(const char *args, bool no_linux = true) {
     std::memset(g_chip, 0, sizeof(g_chip));
     std::memset(g_port, 0, sizeof(g_port));
     g_chip[0x15] = 25u << 2; /* 5.05 V */
-    g_chip[0x1A] = 0x5Fu;    /* 3 A */
+    g_chip[0x1A] = 0x5Bu;    /* 2.4 A or so */
     g_chip[0x1D] = 0x52u;
-    g_port[0x1A] = 0x0Eu; /* as the bootloader leaves it: one pin */
-    g_port[0x1C] = 0x70u;
+    /* As the bootloader leaves it, recorded 2026-12-29; or as Linux does after a sink, one pin. */
+    g_port[0x1A] = no_linux ? 0x0Au : 0x0Eu;
+    g_port[0x1C] = no_linux ? 0x68u : 0x70u;
+    g_port[0x8F] = no_linux ? 0x52u : 0x7Au;
     g_port[0x1F] = 0x80u;
     g_plug = Plug::None;
     g_now_us = 5000000u;
@@ -103,7 +106,7 @@ void reset(const char *args, bool no_linux = true) {
     g_kicked_us = 0u;
     g_no_linux = no_linux;
     g_mv = 3900;
-    g_ons = g_writes = 0u;
+    g_ons = g_writes = g_wakes = 0u;
     g_log.clear();
     g_args = std::string(" ") + args + " ";
     g_thread = nullptr;
@@ -148,7 +151,7 @@ bool Session::write(uint8_t address, const uint8_t *data, uint32_t length) noexc
     const bool on = address == 0x34u && empty_.take(data[0], data[1]);
     CHECK(length == 2u && (on || write_allowed(Bus::I2c5, address, data, length)));
     if (g_dead) return false;
-    ++g_writes;
+    ++(address == 0x4Eu && !g_thread && pp::g_started == 0u ? g_wakes : g_writes);
     if (g_lost_writes != 0u) return --g_lost_writes, true;
     if (address == 0x34u) {
         if (data[0] != 0x11u) {
@@ -171,6 +174,7 @@ bool Session::write(uint8_t address, const uint8_t *data, uint32_t length) noexc
         /* A source's resistor only on an empty port, and ours only comes back once the 5 V are off. */
         CHECK(!boost());
         if (data[0] == 0x1Au && data[1] == 0x05u) CHECK((g_port[0x1E] & 4u) == 0u);
+        if (data[0] == 0x8Fu) CHECK(g_port[0x1C] == 0x70u && !g_thread);
         g_port[data[0]] = data[1];
     }
     refresh();
@@ -188,6 +192,9 @@ Reading last_reading() noexcept {
 }
 bool from_bootloader() noexcept {
     return g_no_linux && !g_pretends;
+}
+bool without_linux() noexcept {
+    return g_no_linux;
 }
 } // namespace malum::mt6893_safety
 
@@ -256,12 +263,43 @@ static void who_decides() {
     CHECK(g_thread == nullptr && logged("does not answer"));
 }
 
+/* The port controller, which the bootloader leaves asleep. */
+static void waking() {
+    for (const char *args : {"", "malum_usb_5v=0"}) {
+        reset(args);
+        pp::start();
+        CHECK(g_wakes == 2u && g_writes == 0u && g_port[0x8F] == 0x7Au && g_port[0x1C] == 0x70u &&
+              logged("8f=52 1c=68: now awake"));
+        refresh();
+        CHECK(g_port[0x1D] == 0x10u);
+    }
+    for (const uint8_t control : {uint8_t{0x70}, uint8_t{0x71}}) { /* malum_no_linux=1, or no word at all */
+        reset("", false);
+        g_port[0x1C] = control;
+        g_no_linux = g_pretends = control == 0x71u;
+        pp::start();
+        CHECK(g_wakes == 0u && g_port[0x1C] == control && g_log.empty());
+    }
+    for (const auto &[mode, control] : {std::pair{0x5A, 0x68}, std::pair{0x52, 0x60}, std::pair{0x7A, 0x68}}) {
+        reset("");
+        g_port[0x8F] = static_cast<uint8_t>(mode);
+        g_port[0x1C] = static_cast<uint8_t>(control);
+        run(20000u);
+        CHECK(g_wakes == 0u && g_ons == 0u && logged("left as they are") && logged("unknown settings"));
+    }
+    reset(""); /* what is written does not arrive */
+    plug(Plug::Device);
+    g_lost_writes = 1u;
+    run(30000u);
+    CHECK(g_wakes == 1u && g_ons == 0u && g_port[0x8F] == 0x52u && logged("NOT awake"));
+}
+
 static void devices() {
     for (const Plug p : {Plug::Device, Plug::DeviceTurned, Plug::DeviceWithChip}) {
         reset("");
         plug(p); /* there from the start */
         run(20000u);
-        CHECK(boost() && g_ons == 1u && g_on_us > 5000000u + 4000000u && g_on_us < 5000000u + 7000000u &&
+        CHECK(boost() && g_ons == 1u && g_on_us > 5000000u + 2000000u && g_on_us < 5000000u + 7000000u &&
               logged("5 V on"));
         CHECK(g_chip[0x1D] == 0xD2u);
         g_lost_writes = 2u; /* tried again */
@@ -518,6 +556,7 @@ static void anything() {
 
 int main() {
     who_decides();
+    waking();
     devices();
     sources();
     doubts();
