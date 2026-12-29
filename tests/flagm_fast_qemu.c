@@ -59,13 +59,13 @@ uint32_t flagm_fp_regs(uint32_t w, uint64_t v[2], uint32_t fpcr) {
 #define CPACR_FP_EL1_ONLY (1ull << 20) /* FPEN 0b01: EL0 FP accesses trap, EL1 ones do not */
 #define CPACR_FP_OFF 0ull
 
-static volatile uint32_t user_code[64] __attribute__((aligned(4096)));
+static volatile uint32_t user_code[2048] __attribute__((aligned(4096)));
 static volatile uint32_t *code = user_code; /* where the next cases run */
 #define USER_BYTES 1024u
 static uint8_t user_data[USER_BYTES] __attribute__((aligned(4096)));
 static uint64_t user_sp;
 
-/* Page tables: everything at its own address, for EL1 only but for the two pages above, and user_data again at VIEWS. */
+/* Page tables: everything at its own address, for EL1 only but for the pages above, and user_data again at VIEWS. */
 #define VIEWS 0x80000000ull
 enum { READ_WRITE, READ_ONLY, UNMAPPED, KERNEL_ONLY, UNCACHED, WRITE_THROUGH, DEVICE, VIEW_COUNT };
 static uint64_t data_va; /* where EL0 sees user_data */
@@ -89,6 +89,7 @@ static void mmu_on(void) {
     }
     l2[0][0] = (uint64_t)(uintptr_t)l3[0] | 3u; /* this program is in the first 2 MiB */
     l3[0][(code >> 12) & 511u] = code | 0x743ull;
+    l3[0][(code >> 12 & 511u) + 1u] = (code + 4096u) | 0x743ull;
     l3[0][(data >> 12) & 511u] = data | 0x743ull;
     l2[1][0] = (uint64_t)(uintptr_t)l3[1] | 3u;
     for (uint32_t i = 0; i < VIEW_COUNT; ++i)
@@ -554,6 +555,55 @@ static void frint_sites(void) {
     flagm_trap_abi.kept = 0;
 }
 
+/* Two CFINV in a row take one trap. Only the first is in the kept table: were the second one to trap, XNU would see it. */
+static void cfinv_pairs(void) {
+    const uint32_t cfinv = 0xd500401fu, clear = 0xd51b421fu /* msr nzcv, xzr */, svc = 0xd4000001u;
+    const struct {
+        const char *name;
+        uint32_t at, enter, words[4];
+        uint32_t slow, keep, turn; /* NZCV afterwards = before & keep ^ turn */
+    } runs[] = {
+        {"pair", 0, 0, {cfinv, cfinv, svc, svc}, 0, 15, 0},
+        {"pair whose second word has changed", 0, 0, {cfinv, clear, svc, svc}, 0, 0, 0},
+        {"three", 0, 0, {cfinv, cfinv, cfinv, svc}, 1, 15, 2},
+        {"jump to the second", 0, 1, {cfinv, cfinv, svc, svc}, 1, 15, 2},
+        {"pair up to the end of a page", 1022, 0, {cfinv, cfinv, svc, svc}, 0, 15, 0},
+        {"pair across two pages", 1023, 0, {cfinv, cfinv, svc, svc}, 1, 15, 0},
+    };
+    static struct hframe in;
+    memset(&in, 0, sizeof in);
+    flagm_trap_abi.kept = kept_table;
+    flagm_trap_abi.flags = FLAG_FAST | FLAG_NOP;
+    for (uint32_t i = 0; i < sizeof runs / sizeof *runs; ++i) {
+        volatile uint32_t *const to = &user_code[runs[i].at];
+        const uint64_t first = (uint64_t)(uintptr_t)to;
+        uint32_t end = 0;
+        for (uint32_t k = 0; k < 4u; ++k)
+            to[k] = runs[i].words[k];
+        while (to[end++] != svc) {} /* after the SVC */
+        __asm__ volatile("dsb sy\nic iallu\ndsb sy\nisb" ::: "memory");
+        kept_table[kept_slot(first)] = first | 1u;
+        for (uint32_t flags = 0; flags < 16u; ++flags) {
+            for (int r = 0; r < 31; ++r)
+                in.x[r] = rnd();
+            in.elr = first + 4u * runs[i].enter;
+            in.spsr = flags << 28;
+            slow_ec0 = 0;
+            harness_run(&in);
+            ++cases;
+            const uint32_t want = (flags & runs[i].keep) ^ runs[i].turn;
+            if (result.spsr >> 28 != want) fail(runs[i].name, cfinv, result.spsr >> 28, want);
+            if (result.elr != first + 4u * end) fail(runs[i].name, cfinv, result.elr, first + 4u * end);
+            if (slow_ec0 != runs[i].slow) fail(runs[i].name, cfinv, slow_ec0, runs[i].slow);
+            for (int r = 0; r < 31; ++r)
+                if (result.x[r] != in.x[r]) fail(runs[i].name, cfinv, result.x[r], in.x[r]);
+        }
+        kept_table[kept_slot(first)] = 0;
+    }
+    flagm_trap_abi.kept = 0;
+    flagm_trap_abi.flags = FLAG_FAST;
+}
+
 void harness_main(void) {
     mmu_on();
     puts_("flagm_fast: start\n");
@@ -664,6 +714,7 @@ void harness_main(void) {
     flagm_trap_abi.kept = 0; /* NOP flag without a table: the fast path handles everything */
     run_case(0xd500401fu, 0, 1);
     frint_sites();
+    cfinv_pairs();
     flagm_trap_abi.flags = FLAG_FAST | FLAG_NOP;
     /* An address the direct map does not cover: to XNU. */
     flagm_ptov_table[2] = 0x1000;

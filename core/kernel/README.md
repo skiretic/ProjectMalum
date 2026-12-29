@@ -153,7 +153,8 @@ QEMU, and `insncheck/rcpc2_faults.c` tries the faults on the machine and measure
 
 Code of x86 programs that was translated ahead of time brings its own `CFINV` and `RMIF`. They trap each time: nothing takes their place
 in memory that a program can write, because one instruction cannot do the same, and a branch to code that can is wrong as soon as the
-program moves, shares or changes its code. `tests/test_code_change.py` has these cases.
+program moves, shares or changes its code. `tests/test_code_change.py` has these cases. Two `CFINV` in a row, which such code has, take one trap:
+the vector looks at the next instruction each time.
 
 ## Loads with pointer authentication
 
