@@ -55,12 +55,19 @@ int main() {
         CHECK(set_up_phy(phy, true) == phy.writes && phy.writes != 0u);
         for (const PhyField &f : kPhyFields)
             CHECK((phy.regs[f.reg] & f.mask) == f.value && (phy.regs[f.reg] & ~f.mask) == (before & ~f.mask));
-        CHECK(phy.regs[0x304u] >> 19 == before >> 19);               /* the chip's own bias */
-        CHECK((phy.regs[0x314u] >> 12 & 7u) == (before >> 12 & 7u)); /* and slew rate */
+        CHECK(phy.regs[0x304u] >> 19 == before >> 19); /* the chip's own bias */
+        CHECK((phy.regs[0x314u] >> 12 & 7u) == 4u);
         CHECK(phy_is_host(phy.regs[0x300u + kPhyRole]) && phy.regs.size() == 8u);
         const uint32_t writes = phy.writes;
         CHECK(set_up_phy(phy, true) == 0u && phy.writes == writes); /* a second time there is nothing to do */
     }
+    /* What the bootloader leaves, recorded on the device, with an invented bias current in 0x304: the slew rate, the squelch and
+     * the role are set, no more. */
+    Phy found;
+    found.regs = {{0x300u, 0x463C6Eu}, {0x304u, 0x844400u}, {0x314u, 0x40801000u}, {0x318u, 0x900442u},
+                  {0x320u, 0x1Au},     {0x368u, 0x2000000u}, {0x36Cu, 0u},          {0xB04u, 0x60000007u}};
+    CHECK(set_up_phy(found, true) == 3u && found.regs[0x314u] == 0x40804000u &&
+          found.regs[0x318u] == 0x100472u && found.regs[0x36Cu] == 0x3624u && found.regs[0x304u] == 0x844400u);
     /* What the role register reads in Linux as a host. */
     Phy linux_host;
     linux_host.regs[0x36Cu] = 0x3624u;

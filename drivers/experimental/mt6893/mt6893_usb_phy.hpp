@@ -4,8 +4,8 @@
  *
  * Register facts from Linux: phy-mtk-tphy.c (0xB04 is its U3D_USB30_PHYA_REG1, bit 29 RG_SSUSB_VUSB09_ON), for the supplies
  * include/linux/mfd/mt6359p/registers.h (MT6359P_LDO_VUSB, _VA12 and _VA09, each _CON0 and _MON), and our device tree. The first bootloader has used the port
- * itself and leaves the PHY as a device's. Two values are the chip's own and stay as they are found: the bias current, which
- * the PHY loads from its fuses, and the slew rate, which the bootloader has measured. */
+ * itself and leaves the PHY as a device's. One value is the chip's own and stays as it is found: the bias current, which
+ * the PHY loads from its fuses at each start. */
 
 #include <stddef.h>
 #include <stdint.h>
@@ -25,8 +25,9 @@ inline constexpr PhyField kPhyFields[] = {
     {0x36Cu, 1u << 16 | 1u << 13 | 1u << 12 | 1u << 10 | 1u << 9 | 1u << 5 | 1u << 4 | 1u << 2 | 1u << 1,
      1u << 13 | 1u << 12 | 1u << 10 | 1u << 9 | 1u << 5 | 1u << 2},
     {0x300u, 1u << 5, 1u << 5}, /* bias on */
-    {0x314u, 1u << 11, 0u},     /* none of it for a USB 3 PHY */
-    {0x320u, 3u << 8, 0u},      /* the pins are not GPIOs */
+    /* None of the bias for a USB 3 PHY. The slew rate that Linux measures on this device; the bootloader leaves 1. */
+    {0x314u, 1u << 11 | 7u << 12, 4u << 12},
+    {0x320u, 3u << 8, 0u}, /* the pins are not GPIOs */
     /* Charger detection off; squelch 2, disconnect 7, VBUS comparator on. */
     {0x318u, 1u << 23 | 1u << 20 | 0xFFu, 1u << 20 | 7u << 4 | 2u},
     /* The eye: voltage and termination. Stock Android has 6 and 6. These are what our Linux uses, from another device with this
