@@ -230,7 +230,11 @@ const char *prepare() noexcept {
     return nullptr;
 }
 
-constexpr mt6893_safety::ClockDriver kDriver = {check, to_start_rows, still_fast};
+bool given_up() noexcept {
+    return get(g.latched) != 0u;
+}
+
+constexpr mt6893_safety::ClockDriver kDriver = {check, to_start_rows, still_fast, given_up};
 
 } // namespace
 
@@ -306,6 +310,7 @@ void start() noexcept {
 extern "C" void malum_mt6893_panicked() {
     malum::mt6893_backlight::panicked();
     malum::mt6893_clock::to_start_rows();
+    malum::mt6893_safety::panicked();
 }
 #if defined(__aarch64__) && !defined(MALUM_HOST_TEST)
 __asm__(".pushsection .text.malum_hooks,\"ax\"\n"

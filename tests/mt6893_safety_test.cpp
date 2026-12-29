@@ -88,7 +88,7 @@ static void busy_fan() {
         CHECK(busy_duty(mc, kDutyQuiet) <= d);
         before = d;
     }
-    CHECK(busy_duty(48000, busy) == busy && busy_duty(52000, busy) == busy && busy_duty(54000, busy) == 255u);
+    CHECK(busy_duty(44000, busy) == busy && busy_duty(47000, busy) == busy && busy_duty(50000, busy) == 255u);
 
     static int32_t board, chip;
     static uint32_t test;
@@ -114,23 +114,23 @@ static void busy_fan() {
         }
     };
     changed = 0u;
-    watch(300.0, [](double t) { board = 38000 + static_cast<int32_t>(t * 1000.0 / 24.0); });
-    CHECK(board > 50000 && r.last.duty == busy);
+    watch(300.0, [](double t) { board = 38000 + static_cast<int32_t>(t * 1000.0 / 35.0); });
+    CHECK(board > 46000 && r.last.duty == busy);
     changes = 0u;
-    watch(120.0, [](double t) { board = static_cast<int32_t>(t) % 2 ? 46500 : 47500; });
-    CHECK(changes <= 3u);
+    watch(120.0, [](double t) { board = static_cast<int32_t>(t) % 2 ? 42500 : 43500; });
+    CHECK(changes <= 5u);
     changes = 0u;
-    watch(120.0, [](double t) { board = static_cast<int32_t>(t) % 2 ? 46500 : 47500; });
+    watch(120.0, [](double t) { board = static_cast<int32_t>(t) % 2 ? 42500 : 43500; });
     CHECK(changes == 0u);
     /* A limit: the whole fan at the first reading, for half a minute, then down in small steps. */
     for (const bool by_chip : {true, false}) {
-        board = 50000, chip = 79000;
+        board = 45000, chip = 79000;
         r.go(120.0, with);
         CHECK(r.last.duty == busy);
-        (by_chip ? chip : board) = by_chip ? 85000 : 54000;
+        (by_chip ? chip : board) = by_chip ? 85000 : 50000;
         r.go(by_chip ? 0.05 : 0.1, with);
         CHECK(r.last.duty == 255u);
-        board = 50000, chip = 79000;
+        board = 45000, chip = 79000;
         r.go(29.0, with);
         CHECK(r.last.duty == 255u);
         r.go(8.0, with);
@@ -151,11 +151,42 @@ static void busy_fan() {
     CHECK(r.last.duty == 255u && r.last.fan_forced);
     r.go(60.0, with);
     CHECK(r.last.duty == 77u);
-    r.go(1.0, [](Sample &s, double) { s.test_duty = test, s.board_mc = 50000; });
+    r.go(1.0, [](Sample &s, double) { s.test_duty = test, s.board_mc = 46000; });
     CHECK(r.last.duty == 255u);
     r.go(0.1, with);
     chip = 106000;
     CHECK(r.go(1.0, with) >= 0.0 && r.last.stop == Stop::SocHot && r.last.duty == 255u);
+    /* The clocks' driver has given up and the firmware does not obey: the whole fan. Each of the two alone is normal. */
+    board = 38000, chip = 79000, test = 0u;
+    Run lost({}, 1000u, kDutyFull, busy);
+    lost.go(120.0, with);
+    lost.go(60.0, [&](Sample &s, double t) { with(s, t), s.still_fast = true; });
+    CHECK(lost.last.duty == kDutyQuiet);
+    lost.go(60.0, [&](Sample &s, double t) { with(s, t), s.given_up = true; });
+    CHECK(lost.last.duty == kDutyQuiet);
+    lost.go(0.1, [&](Sample &s, double t) { with(s, t), s.given_up = s.still_fast = true, s.test_duty = busy; });
+    CHECK(lost.last.duty == 255u);
+    /* The board's sensor hangs: noticed by its value, and by the chip if that stays warm. */
+    Run stuck({}, 1000u, kDutyFull, busy);
+    stuck.go(290.0, with);
+    CHECK(stuck.last.duty == kDutyQuiet);
+    stuck.go(15.0, with);
+    CHECK(stuck.last.duty == 255u);
+    board = 38041;
+    stuck.go(120.0, with);
+    CHECK(stuck.last.duty == kDutyQuiet);
+    const auto noisy = [&](Sample &s, double t) { with(s, t), s.board_mc += static_cast<int32_t>(t) % 2 * 41; };
+    Run warm({}, 1000u, kDutyFull, busy);
+    warm.go(600.0, noisy);
+    CHECK(warm.last.duty == kDutyQuiet);
+    chip = 84900;
+    warm.go(10.0, noisy);
+    CHECK(warm.last.duty == kDutyQuiet); /* not for a burst */
+    warm.go(240.0, noisy);
+    CHECK(warm.last.duty == 255u);
+    chip = 76000;
+    warm.go(300.0, noisy);
+    CHECK(warm.last.duty == kDutyQuiet);
     /* Without a measured speed all is as it was: the whole fan while the clocks are up. */
     board = 38000, chip = 45000, test = 0u;
     Run old;

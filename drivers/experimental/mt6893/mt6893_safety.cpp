@@ -91,6 +91,7 @@ struct State {
     uint64_t start_us;
     bool charge_known;
     uint32_t clocks_up;        /* atomic */
+    uint32_t fan_ready;        /* atomic: its registers are mapped and set */
     const ClockDriver *clocks; /* atomic */
     int32_t sim_mc;
     uint32_t sim_ms;
@@ -179,6 +180,13 @@ uint32_t fan_test(uint64_t now_us, bool &silent) noexcept {
     const bool late = now_us > test >> 8;
     if (late && !silent) klog("[MT6893-SAFETY] fan test: no answer any more, the whole fan\n");
     silent = late;
+    if (now_us > (test >> 8) + 1000u * static_cast<uint64_t>(kFanTestOverMs)) { /* dead for good: enough noise */
+        uint64_t old = test;
+        if (__atomic_compare_exchange_n(&g.fan_test, &old, 0u, false, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE))
+            klog("[MT6893-SAFETY] fan test: over, back to the rules\n");
+        silent = false;
+        return 0u;
+    }
     return late ? kDutyFull : static_cast<uint32_t>(test & 0xFFu);
 }
 
@@ -495,6 +503,7 @@ void watch(void *) {
         Sample s = measure(now, up, fast, slow);
         s.test_duty = fan_test(now_usec(), test_silent);
         s.still_fast = clocks && clocks->still_fast && clocks->still_fast();
+        s.given_up = clocks && clocks->given_up && clocks->given_up();
         if (!g.real) /* every simulated core is as warm as the chip */
             for (int32_t &t : g.cpu_mc)
                 t = s.soc_ok ? s.soc_mc : kUnknownMc;
@@ -629,6 +638,13 @@ Reading last_reading() noexcept {
 void clocks_up(bool up) noexcept {
     __atomic_store_n(&g.clocks_up, up ? 1u : 0u, __ATOMIC_RELEASE);
 }
+void panicked() noexcept {
+    /* With its clock stopped or the pin given away the PWM is left alone: a read of the block could hang. */
+    if (__atomic_load_n(&g.fan_ready, __ATOMIC_ACQUIRE) == 0u ||
+        (g.infra.rd32(FAN_GATE_STATUS) & FAN_GATE_BITS) != 0u)
+        return;
+    g.pwm.wr32(FAN_PWM_DUTY, FAN_PERIOD_TICKS * g.fan_max / FAN_FULL - 1u);
+}
 bool test_fan(uint32_t percent) noexcept {
     if (percent != 0u && (percent < 30u || percent > 100u)) return false;
     __atomic_store_n(&g.fan_test,
@@ -690,7 +706,8 @@ void start() noexcept {
              g.fan_max);
     }
     const uint32_t busy = argument("malum_fan_busy", 0u);
-    g.fan_busy = busy == 0u ? kBusyDuty : duty_of(busy);
+    /* With a lower limit of its own, as at night, the fan stays at that, as before. */
+    g.fan_busy = g.fan_max < kDutyFull ? kDutyFull : busy == 0u ? kBusyDuty : duty_of(busy);
     klog("[MT6893-SAFETY] fan with the clocks up: %u/255 at full load, the whole fan near a limit\n",
          g.fan_busy);
     take_handover();
@@ -702,6 +719,7 @@ void start() noexcept {
         const uint32_t duty = g.mode != 0u ? g.fan_start : kDutyFull;
         klog("[MT6893-SAFETY] fan starts at %u/255: %s\n", duty < g.fan_max ? duty : g.fan_max,
              set_fan(duty) ? "ok" : "FAILED");
+        __atomic_store_n(&g.fan_ready, 1u, __ATOMIC_RELEASE);
         g.fan_repairs = 0u;
         if (g.cold) set_up_sensors();
         if (g.no_linux) mt6893_i2c::set_up_buses(); /* the amplifiers must go off whatever the sensors do */

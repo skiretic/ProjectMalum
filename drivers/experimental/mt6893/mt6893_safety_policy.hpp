@@ -118,13 +118,21 @@ inline constexpr uint32_t soc_duty(int32_t mc) noexcept {
  * kBusyDuty is the lowest speed that costs no clocks at full load, heat-soaked; malum_fan_busy=PERCENT replaces it.
  * Measured: not yet, so the whole fan as before. */
 inline constexpr uint32_t kBusyDuty = kDutyFull;
-inline constexpr int32_t kBusyFromMc = 42000, kBusyMc = 48000, kBusyToMc = 52000;
-inline constexpr int32_t kFanFullBoardMc = 54000; /* the chargers stop at 57 C */
+inline constexpr int32_t kBusyFromMc = 40000, kBusyMc = 44000, kBusyToMc = 47000;
+/* The battery has no sensor, only the board near it. From 45 C on it gets 500 mA at most, and only at 57 C the charger also
+ * takes less from the supply (mt6893_charge_policy.hpp): nothing ever stops the charging. */
+inline constexpr int32_t kFanFullBoardMc = 50000;
 inline constexpr int32_t kFanFullSocMc = 85000;   /* the clocks go back to the start rows */
 inline constexpr uint32_t kFanFullMs = 30000u;    /* at least that long */
 /* The board has to be that much cooler before the fan slows down. */
 inline constexpr int32_t kBusyBackMc = 2000;
 inline constexpr uint32_t kBusyStep = 13u, kBusyStepMs = 5000u;
+/* The board's sensor alone would do if it could not fail. A chip that stays this warm for a minute or so gets the whole fan
+ * too, in the same small steps: the clocks' driver goes down from 80 C on, so with a fan that is fast enough the mean is lower. */
+inline constexpr int32_t kChipLongMc = 82000, kChipLongBackMc = 79000;
+inline constexpr int64_t kChipLongMs = 60000;
+/* And a board under load never reads the same to the thousandth of a degree for this long. */
+inline constexpr uint32_t kBoardFrozenMs = 300000u;
 inline constexpr uint32_t duty_of(uint32_t percent) noexcept { /* never less than what surely turns the fan */
     return percent >= 100u                           ? kDutyFull
            : percent * kDutyFull / 100u < kDutyQuiet ? kDutyQuiet
@@ -155,6 +163,7 @@ struct Sample {
     bool second_charger_on = false;
     bool still_fast = false; /* the cores run faster than the fan can cool, whatever was asked for */
     bool clocks_up = false;
+    bool given_up = false;   /* the clocks' driver has: with still_fast nothing slows the cores down any more */
     uint32_t test_duty = 0u; /* a measuring program sets the fan; 0: none does */
 };
 
@@ -209,6 +218,7 @@ class Policy {
         Decision d;
         soc_.step(s.soc_ok, s.soc_mc, s.now_ms);
         board_.step(s.board_ok, s.board_mc, s.now_ms);
+        watch_long(s);
         const Stop heat = check_heat(s);
         const Stop battery = check_battery(s, d);
         if (stop_ == Stop::None) stop_ = heat != Stop::None ? heat : battery;
@@ -278,8 +288,25 @@ class Policy {
         return Stop::None;
     }
 
+    /* What only shows over minutes: the chip's mean, and a board sensor that repeats itself. */
+    void watch_long(const Sample &s) noexcept {
+        if (s.board_ok && (s.board_mc != frozen_mc_ || !s.clocks_up)) {
+            frozen_mc_ = s.board_mc;
+            frozen_ms_ = s.now_ms;
+        }
+        frozen_ = s.clocks_up && s.now_ms - frozen_ms_ >= kBoardFrozenMs;
+        if (!s.soc_ok) return;
+        const int64_t now = static_cast<int64_t>(s.soc_mc) * 1000;
+        const int64_t dt = s.now_ms - mean_ms_ < 1000u ? s.now_ms - mean_ms_ : 1000;
+        mean_ = mean_ == 0 ? now : mean_ + (now - mean_) * dt / kChipLongMs;
+        mean_ms_ = s.now_ms;
+        if (mean_ >= static_cast<int64_t>(kChipLongMc) * 1000) warm_long_ = true;
+        if (mean_ < static_cast<int64_t>(kChipLongBackMc) * 1000) warm_long_ = false;
+    }
+
     /* With the clocks up and all sensors good. False: the whole fan. */
     bool set_busy_fan(const Sample &s) noexcept {
+        if (s.given_up && s.still_fast) return false;
         if (soc_.value() >= kFanFullSocMc || board_.value() >= kFanFullBoardMc) {
             near_ = true;
             near_ms_ = s.now_ms;
@@ -292,10 +319,10 @@ class Policy {
             duty_ms_ = s.now_ms;
             return true;
         }
-        if (busy_ >= kDutyFull) return false;
+        if (busy_ >= kDutyFull || frozen_) return false;
         if (s.now_ms - duty_ms_ < kBusyStepMs) return true;
-        const uint32_t up = busy_duty(board_.value(), busy_),
-                       down = busy_duty(board_.value() + kBusyBackMc, busy_);
+        const uint32_t up = warm_long_ ? kDutyFull : busy_duty(board_.value(), busy_),
+                       down = warm_long_ ? kDutyFull : busy_duty(board_.value() + kBusyBackMc, busy_);
         if (up > duty_)
             duty_ = up - duty_ > kBusyStep ? duty_ + kBusyStep : up;
         else if (down < duty_)
@@ -343,6 +370,10 @@ class Policy {
     uint32_t duty_, duty_ms_ = 0u, busy_;
     bool near_ = false; /* a limit, a moment ago */
     uint32_t near_ms_ = 0u;
+    int32_t frozen_mc_ = kUnknownMc;
+    uint32_t frozen_ms_ = 0u, mean_ms_ = 0u;
+    int64_t mean_ = 0; /* of the chip, in millionths of a degree */
+    bool frozen_ = false, warm_long_ = false;
 };
 
 } // namespace malum::mt6893_safety

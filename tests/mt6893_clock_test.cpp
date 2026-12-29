@@ -57,6 +57,7 @@ std::string g_log, g_args;
 safety::Reading g_reading;
 bool g_up;
 const safety::ClockDriver *g_driver;
+uint32_t g_panics;
 void (*g_thread)(void *);
 std::function<void()> g_in_reading; /* while the thread looks at the temperatures */
 std::function<bool()> g_every;      /* at each sleep: false ends the thread */
@@ -153,6 +154,9 @@ Reading last_reading() noexcept {
 }
 void clocks_up(bool up) noexcept {
     model::g_up = up;
+}
+void panicked() noexcept {
+    ++model::g_panics;
 }
 void set_clock_driver(const ClockDriver *driver) noexcept {
     model::g_driver = driver;
@@ -519,7 +523,10 @@ static void driver() {
     clk::start();
     run_thread([&] { return g_now_us < 40000000u; });
     CHECK(are(0u, 0u, 0u) && noted() == CORE_ROWS(0u, 0u, 0u, 0u));
+    CHECK(!g_driver->given_up());
+    const uint32_t panics = g_panics;
     malum_mt6893_panicked();
+    CHECK(g_panics == panics + 1u && g_driver->given_up());
     CHECK(are(6u, 10u, 11u) && noted() == CORE_ROWS(6u, 10u, 11u, 1u));
 }
 

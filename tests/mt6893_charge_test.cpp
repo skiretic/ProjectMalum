@@ -492,7 +492,7 @@ static void trouble() {
         go(200u, [which](uint32_t look) {
             const bool hot = look >= 50u && look < 100u;
             if (which == 0)
-                g_reading.board_mc = hot ? 57000 : look < 120u ? 51000 - (look < 50u ? 10000 : 0) : 44000;
+                g_reading.board_mc = hot ? 57000 : look < 120u ? 55000 - (look < 50u ? 10000 : 0) : 44000;
             if (which == 1) g_reading.soc_mc = hot ? 96000 : 60000;
             if (which == 2) g_chip_hot = hot;
             if (look > 51u && look < 100u) CHECK(limit() == 500 && current() == 500);
@@ -501,6 +501,36 @@ static void trouble() {
         run();
         CHECK(limit() == 2500 && logged("too hot"));
     }
+    /* Hot once, and then a load that keeps the board at 53 C: the supply is used again, the battery still gets little. */
+    reset("malum_charge=3");
+    started();
+    go(200u, [](uint32_t look) { g_reading.board_mc = look < 50u ? 40000 : look < 60u ? 57000 : 53000; });
+    run();
+    CHECK(limit() == 2500 && current() == 500);
+    /* malum_charge=1 with Linux's supply: nothing is written but against heat, and all comes back. */
+    reset("malum_charge=1", true);
+    g_contract = 1500;
+    g_chip[0x13] = 0x72u;
+    const int32_t input = limit(), battery = current();
+    CHECK(input > 500 && battery > 500);
+    started();
+    go(400u, [=](uint32_t look) {
+        g_reading.board_mc = look < 50u ? 44000 : look < 100u ? 46000 : look < 150u ? 41000 : look < 200u ? 57000 : 41000;
+        if (look < 50u) CHECK(g_writes == 0u);
+        if (look > 52u && look < 100u) CHECK(limit() == input && current() == 500);
+        if (look > 102u && look < 150u) CHECK(limit() == input && current() == battery);
+        if (look > 152u && look < 200u) CHECK(limit() == 500 && current() == 500);
+    });
+    run();
+    CHECK(limit() == 1500 && current() == battery && logged("too hot"));
+    /* It does not keep what is written: tried three times, then left alone. */
+    reset("malum_charge=1", true);
+    g_deaf = true;
+    g_reading.board_mc = 46000;
+    started();
+    go(60u);
+    run();
+    CHECK(g_writes == 3u && logged("only reading from now on"));
     /* A warm board, as under full load in Linux: the input stays, the battery gets less. */
     reset("malum_charge=3");
     g_reading.board_mc = 40000;

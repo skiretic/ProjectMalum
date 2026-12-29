@@ -37,10 +37,13 @@ Reading last_reading() noexcept;
 /* For a driver that raises the clocks of the cores. All of these neither lock nor wait.
  * clocks_up(true) asks for fast readings and the fan for them; the clocks may go up once Reading::fast says so. */
 void clocks_up(bool up) noexcept;
+/* In a panic, when nobody watches the temperatures any more: the fan as fast as it may. One write, no lock, no wait, no log. */
+void panicked() noexcept;
 
 /* A measuring program sets the fan, 30 to 100 %, and has to repeat that at least every kFanTestMs: after that the whole fan
- * runs until it answers again. 0: back to the rules. Only with the clocks up, and never against a sensor or a limit. */
-inline constexpr uint32_t kFanTestMs = 10000u;
+ * runs until it answers again, or for kFanTestOverMs, then the rules apply. 0: back to the rules at once. Only with the clocks up,
+ * and never against a sensor or a limit. */
+inline constexpr uint32_t kFanTestMs = 10000u, kFanTestOverMs = 600000u;
 bool test_fan(uint32_t percent) noexcept;
 
 /* A test has ended: the watchdog resets the device after about that time and its own 31 s, as at the run limit. Nothing without one. */
@@ -56,6 +59,8 @@ struct ClockDriver {
     void (*to_start_rows)() noexcept;
     /* Do cores run faster than the start rows, by what the firmware says and not by what it was asked? */
     bool (*still_fast)() noexcept = nullptr;
+    /* Has the driver taken the clocks back for good? Together with still_fast() the whole fan runs. */
+    bool (*given_up)() noexcept = nullptr;
 };
 void set_clock_driver(const ClockDriver *driver) noexcept; /* it has to stay where it is */
 void take_clocks_back() noexcept;                          /* to_start_rows(), if there is one */

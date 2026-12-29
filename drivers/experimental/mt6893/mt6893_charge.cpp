@@ -1,11 +1,12 @@
 /* Supply and battery of the Retroid Pocket 4 Pro: how much the MT6360 charger may take from the USB-C port, and a battery that
  * macOS can show. mt6893_charge_policy.hpp decides, and has the reasons.
  *
- * Boot-args: malum_charge=1 only reads and logs. 2 lets the input go up to what the supply offers, 2.5 A at most. 3 also lets the
+ * Boot-args: malum_charge=1 reads and logs, and writes only against heat: the battery's current goes down while the board is
+ * warm, at 57 C the input too, and both come back to what Linux had. 2 lets the input go up to what the supply offers, 2.5 A at most. 3 also lets the
  * battery take up to 1.5 A, as Linux does. malum_charge_sim=1 to 6 is a made-up charger for QEMU: a good supply, a weak one,
  * one that comes and goes, none, one that the charger loses for 3 s in every 7, plugs in both ways.
  * malum_port=1 with any of them: once the supply that Linux left has gone, the port is made ready for a plug either way up, and the
- * input limit follows the new source, 1.5 A at most. The battery's current is then still only written with 2 and 3.
+ * input limit follows the new source, 1.5 A at most. With 1 the battery's current is then still only lowered, against heat.
  * malum_battery=1 with any of them shows macOS a battery. Then macOS uses its settings for laptops, which sleep after a minute
  * without input: only with mt6893_awake.cpp.
  *
@@ -183,11 +184,11 @@ template <class AnyBus> bool look_at(AnyBus &bus, Look &l) noexcept {
 }
 
 /* Down before up, and the supply's side before the battery's. */
-template <class AnyBus> bool apply(AnyBus &bus, const Look &l, const Decision &d, bool battery_too) noexcept {
+template <class AnyBus> bool apply(AnyBus &bus, const Look &l, const Decision &d) noexcept {
     bool ok = true;
     if (d.input_ma != 0 && input_ma(l.input) != d.input_ma)
         ok = bus.write(kInputReg, with_input(l.input, d.input_ma));
-    if (ok && battery_too && d.current_ma != 0 && current_ma(l.current) != d.current_ma)
+    if (ok && d.current_ma != 0 && current_ma(l.current) != d.current_ma)
         ok = bus.write(kCurrentReg, with_current(l.current, d.current_ma));
     return ok;
 }
@@ -249,6 +250,8 @@ void tell_macos(const Gauge &gauge, const Shown &shown, bool first) noexcept {
 
 void run(void *) noexcept {
     Policy policy(g.mode >= 3u, g.port != 0u ? kMostPlainMa : kMostInputMa);
+    HeatOnly heat_only;
+    bool refused = false; /* the charger did not keep what was written */
     Port port;
     bool ours = false,
          blinked = false; /* with malum_port: Linux's supply is gone; one short look found no voltage */
@@ -291,8 +294,13 @@ void run(void *) noexcept {
                 l.current = g.current;
             }
             if (__atomic_load_n(&g.stopping, __ATOMIC_ACQUIRE) != 0u) return true;
-            if (g.mode < 2u && !ours) return true;
-            if (!apply(bus, l, d, g.mode >= 2u)) return false;
+            Decision todo = d;
+            if (g.mode < 2u) {
+                todo = heat_only.of(policy, d);
+                if (refused) return true;
+                if (ours) todo.input_ma = d.input_ma;
+            }
+            if (!apply(bus, l, todo)) return false;
             if (ours && port_failed < kWrongMax && port.gone(now, Port::empty(l, g.role, g.control)) &&
                 Port::next(l, g.role, g.control).reg != 0u) {
                 Look again = l;
@@ -314,6 +322,7 @@ void run(void *) noexcept {
             klog("[MT6893-CHARGE] THE CHARGER DOES NOT KEEP WHAT IS WRITTEN: only reading from now on\n");
             g.mode = 1u;
             g.port = 0u;
+            refused = true;
             ours = false;
             wrong = 0u;
         }
@@ -392,7 +401,7 @@ void start() noexcept {
     if (g.mode == 0u || g.mode > 3u) return;
     if (g.sim != 0u) fake_begin();
     klog("[MT6893-CHARGE] %s%s%s\n",
-         g.mode == 1u   ? "only reading"
+         g.mode == 1u   ? "only reading, and less for the battery when the board is warm"
          : g.mode == 2u ? "the input follows the supply"
                         : "the input follows the supply, the battery may take more",
          g.port != 0u ? "; after Linux's supply the port and the input limit are ours" : "",

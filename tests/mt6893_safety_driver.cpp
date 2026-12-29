@@ -906,6 +906,7 @@ static void clocks() {
 
     /* The quieter fan, and a program that sets it. */
     begin("malum_fan_busy=50");
+    model::g_board_raw = 1700; /* below 40 C */
     CHECK(logged("127/255 at full load"));
     safety::clocks_up(true);
     CHECK(!model::run(60u) && safety::last_reading().fast && model::duty() == 77u);
@@ -916,6 +917,19 @@ static void clocks() {
     CHECK(!model::run(3u) && model::duty() == 255u && logged("fan test: no answer any more")); /* it has died */
     CHECK(!model::run(60u) && model::duty() == 255u);
     CHECK(safety::test_fan(0u) && !model::run(90u) && model::duty() == 77u);
+    /* A panic: the whole fan with one write, and nothing if its clock stands still. */
+    safety::panicked();
+    CHECK(model::duty() == 255u);
+    begin("malum_fan_busy=50 malum_fan_max=40"); /* a night: its own limit, as before */
+    safety::clocks_up(true);
+    CHECK(!model::run(60u) && model::duty() == 102u);
+    safety::panicked();
+    CHECK(model::duty() == 102u);
+    begin("malum_fan_busy=50");
+    model::g_board_raw = 1700; /* below 40 C */
+    safety::clocks_up(true);
+    CHECK(safety::test_fan(65u) && !model::run(300u) && model::duty() == 255u); /* dead for good: not for ever */
+    CHECK(!model::run(420u) && logged("back to the rules"));
     begin("malum_fan_busy=3");
     CHECK(logged("77/255 at full load"));
 

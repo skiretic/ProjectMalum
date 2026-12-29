@@ -80,7 +80,9 @@ inline constexpr uint32_t kSagLooks = 3u;     /* one after the other */
 inline constexpr uint32_t kTryAgainMs = 60000u;
 inline constexpr uint32_t kBlindMs = 5000u;
 /* The battery has no sensor. The board was at 52 C at most in Linux, with 2.5 A and every core busy. */
-inline constexpr int32_t kBoardHotMc = 57000, kBoardCoolMc = 50000, kChipHotMc = 95000, kChipCoolMc = 85000;
+/* Hot: little from the supply too, so the battery drains under load. That ends 3 C lower, as full load alone keeps the board at
+ * about 50 C; the battery's own current stays at its lowest until kBoardMildMc. */
+inline constexpr int32_t kBoardHotMc = 57000, kBoardCoolMc = 54000, kChipHotMc = 95000, kChipCoolMc = 85000;
 inline constexpr int32_t kBoardWarmMc = 45000, kBoardMildMc = 42000; /* only for the battery's current */
 
 struct Look {
@@ -260,6 +262,8 @@ class Policy {
         return d;
     }
 
+    bool warm() const noexcept { return warm_; }
+
   private:
     static constexpr int32_t at_most(int32_t a, int32_t b) noexcept { return a < b ? a : b; }
     static constexpr int32_t least(int32_t ma) noexcept { return ma < kLeastMa ? kLeastMa : ma; }
@@ -290,6 +294,22 @@ class Policy {
     uint32_t seen_ms_ = 0u, heat_ms_ = 0u, since_ms_ = 0u, moved_ms_ = 0u, sagged_ms_ = 0u, sags_ = 0u;
     int32_t ceiling_ma_ = kMostInputMa, found_ma_ = 0, found_current_ma_ = kLeastMa, asked_ = kLeastMa,
             offer_ = 0;
+};
+
+/* What malum_charge=1 writes, which otherwise only reads: less when the board is warm, and afterwards what was there before. */
+class HeatOnly {
+  public:
+    Decision of(const Policy &policy, const Decision &d) noexcept {
+        if (d.why == Why::Hot) hot_ = true;
+        if (hot_) return d; /* from then on also the way back up */
+        if (policy.warm()) lowered_ = true;
+        const bool there = d.why != Why::NoSupply && d.why != Why::Drops && d.why != Why::WeSupply &&
+                           d.why != Why::Blind && d.why != Why::NotOurs;
+        return {d.why, 0, there && lowered_ ? d.current_ma : 0};
+    }
+
+  private:
+    bool hot_ = false, lowered_ = false;
 };
 
 /* The battery's level: from its voltage at the start, then by counting what goes in and out. macOS may shut down for a low
