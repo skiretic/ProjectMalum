@@ -8,35 +8,39 @@ It's based on [Project Malum](https://github.com/Cam396/ProjectMalum) by Cam396,
 
 ## How far it is
 
-State of 27 December 2026. Some of this is still in test and not pushed yet.
+State of 29 December 2026.
 
 | Part | State |
 |---|---|
-| Desktop | ✅ Runs from the internal storage. Moving windows is still slow, roughly 20 pictures per second. |
-| CPU | ✅ All eight cores (4x Cortex-A55, 4x Cortex-A78), up to 2.0 and 2.6 GHz |
+| Desktop | ✅ Runs from the internal storage. A test page in Safari scrolls at 60 pictures per second. |
+| Graphics | ✅ Every program can use the GPU: Safari and Chrome with WebGL, Maps, iStat Menus. A heavy WebGL page, the well-known aquarium, runs at about 21 pictures per second. |
+| CPU | ✅ All eight cores (4x Cortex-A55, 4x Cortex-A78), up to 2.0 and 2.6 GHz. The big cores run slower when all eight are busy. |
 | Memory | ✅ 7.7 of 8 GB |
-| Graphics | 🟡 The GPU draws the desktop and turns the picture to landscape. Every app may use it (in test). Maps draws labels and lines, but no land or sea yet. Chrome and Safari's 3D pages don't use the GPU yet. |
-| Screen, buttons, stick | ✅ Landscape |
-| Touch | ✅ With gestures: scroll, pinch, turn, right click, three and four fingers, double tap |
-| Brightness | ✅ Slider in System Settings, kept over a restart |
-| Battery | 🟡 Shown in the menu bar. A charger or a hub can be plugged in while macOS runs. |
-| Sleep | ❌ Only the screen sleeps |
-| Storage | ✅ Internal storage (UFS) and microSD |
+| Screen, buttons, stick | ✅ Landscape, with a brightness slider. The screen turns off when it's idle. |
+| Touch | ✅ Multitouch: scroll, pinch, turn, right click, three and four fingers |
 | Wi-Fi | ✅ 2.4 and 5 GHz |
+| Bluetooth | 🟡 Sound works, with Wi-Fi in use. Calls, keyboards and gamepads aren't tested. |
+| Headphones, microphone | ✅ |
+| Speakers | 🟡 They play in a test. How they sound in everyday use isn't checked yet. |
+| Battery | ✅ Shown in the menu bar. A charger works through a USB hub or plugged in directly. Under full load the battery still drains slowly. |
 | USB | ✅ Hub, keyboard and mouse |
-| Fan and overheating protection | ✅ |
-| Microphone | ✅ |
-| Headphones | ✅ Sound in macOS with the volume slider, as loud as in Android |
-| Bluetooth | ✅ Sound over Bluetooth plays, with Wi-Fi in use |
-| Speakers | 🟡 They play in a test image, not in macOS yet |
+| Storage | ✅ Internal storage (UFS) and microSD. The card's fastest mode, SDR104, passed its tests with reads at 87 MB/s. It's still an option that's off by default. |
+| Overheating protection | ✅ Charging also slows down when the handheld is warm. |
+| Fan | ✅ Quiet when the handheld is cool, 70 % under full load, and full speed only when it gets too warm. In a 20-minute run with all cores busy, 70 % was as fast as 100 %, and the board got less than 1 °C warmer. |
+| System sleep | ❌ Only the screen sleeps |
 | Starting without Debian | ❌ Not yet |
+| Installer | ❌ Not yet |
 
-**Next:** the rest of the map in Maps, Chrome on the GPU, then the speakers.
+**Fixed this week**, all three in the graphics driver:
+
+- **Lines along edges in 3D scenes.** The GPU averages some kinds of color samples wrongly, so a small shader of ours does it now.
+- **WebGL pages that went gray after a while.** Some programs never gave their graphics memory back, until there was none left for anyone.
+- **Wrong shapes and missing parts in Maps.** A work area of the GPU began at an address that the hardware doesn't handle well. It showed in about 1 of 20 starts of Maps, and in none of 78 since the fix.
 
 ## Follow along
 
 - **[Issues](https://github.com/skiretic/ProjectMalum/issues):** one per part, with what was tried and what came out.
-- **Code:** the `mt6893-*` branches. `mt6893-live7` is the newest combined state that has run on the handheld.
+- **Code:** [`mt6893-boards`](https://github.com/skiretic/ProjectMalum/tree/mt6893-boards) is the current branch, in the folder layout of Project Malum v0.3.6. [`mt6893-merged`](https://github.com/skiretic/ProjectMalum/tree/mt6893-merged), the one GitHub opens first, is older and still has the old layout.
 
 macOS itself, Apple's files and MediaTek's firmware are not in this repository.
 
