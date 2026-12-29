@@ -725,7 +725,10 @@ struct rv_drawable {
      * queue order, once the waits are satisfied (rv_q_run) */
     BOOL _rvDefer, _rvDeferCounted;
     BOOL _rvRecord; /* its encoders record, the work runs in -commit (rv_cb_records) */
-    BOOL _rvReady;
+    BOOL _rvReady;  /* committed: the queue may run it */
+    BOOL _rvQueued; /* an application's: in the queue's list since -enqueue, which does not retain it */
+    BOOL _rvWaits;  /* it, or one before it, had to wait for an event (rv_cb_waits) */
+    BOOL _rvInner;  /* committed by a handler on the thread that completes command buffers */
     void *_rvScheduledGroup, *_rvCompletedGroup;
     int _rvOverlap;  /* RV_OVERLAP_*: -commit left the last GPU job or its handlers to rv_overlap_finish */
     void **_rvInUse; /* IOSurfaces its work uses (rv_cb_use) */
@@ -900,11 +903,14 @@ static void rv_app_tex(struct mfcs_texture *mt, id obj, struct rv_mirror_set *mi
     MalumV3DMTLDevice *_device;
     mach_port_t _conn;
     NSString *_label;
-    /* deferred execution: committed command buffers that recorded their work, in commit order */
+    /* deferred execution: command buffers that recorded their work, in the order of -enqueue, or of
+     * -commit without one */
     MalumV3DCommandBuffer *_rvHead, *_rvTail;
     int _rvDeferring; /* command buffers of this queue that defer and have not run yet */
     rv_lock_t _rvLock;
     int _rvRunning, _rvKick, _rvPosted;
+    int _rvWaiting;        /* those of _rvDeferring with _rvWaits */
+    rv_lock_t _rvWorkLock; /* held while a command buffer's work is handed to the GPU (rv_q_work_begin) */
     void *_rvSlots;
     NSUInteger _rvLimit;
 }

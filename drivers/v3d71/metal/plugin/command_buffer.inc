@@ -4,7 +4,8 @@ static void rv_count_draws(void); /* desktop_air.inc */
 @interface MalumV3DCommandBuffer (MalumDefer)
 - (void)rvFinishDeferred;
 @end
-/* Runs the queue's recorded command buffers in commit order until one waits (or none is left).
+static BOOL rv_app_overlap_take(MalumV3DCommandBuffer *cb);
+/* Runs the queue's recorded command buffers in their order until one waits (or none is left).
  * One runner at a time; a wake-up while it runs makes it look again. */
 static void rv_q_run(MalumV3DCommandQueue *q) {
     rv_q_lock(q);
@@ -21,7 +22,7 @@ static void rv_q_run(MalumV3DCommandQueue *q) {
         rv_q_lock(q);
         q->_rvKick = 0;
         MalumV3DCommandBuffer *cb = q->_rvHead;
-        if (cb && q->_rvSlots && !cb->_rvReady) cb = nil;
+        if (cb && !cb->_rvReady) cb = nil; /* enqueued, not committed yet: those behind it wait */
         rv_q_unlock(q);
         /* Bound autorelease lifetime even when producers never let the queue
          * go idle. Recorded ops themselves retain every live argument. */
@@ -37,7 +38,7 @@ static void rv_q_run(MalumV3DCommandQueue *q) {
             if (!q->_rvHead) q->_rvTail = nil;
             cb->_rvNext = nil;
             rv_q_unlock(q);
-            [cb rvFinishDeferred];
+            if (!rv_app_overlap_take(cb)) [cb rvFinishDeferred];
             [cb release];
             continue;
         }
@@ -84,6 +85,7 @@ MALUM_COMMAND_ERRORS("command buffer")
     }
 }
 - (void)dealloc {
+    if (_rvQueued && !_rvReady) rv_q_forget((MalumV3DCommandQueue *)_queue, self);
     mfrp_finish(&_renderTicket);
     rv_cb_wait_tfu(self);
     rv_cb_seeds_done(self);
@@ -394,11 +396,15 @@ static BOOL rv_ws_more_targets(MalumV3DRenderCommandEncoder *e, id atts) {
         dispatch_semaphore_wait(q->_rvSlots, ~(uint64_t)0);
         [self retain];
         rv_q_lock(q);
-        if (q->_rvTail)
-            q->_rvTail->_rvNext = self;
-        else
-            q->_rvHead = self;
-        q->_rvTail = self;
+        rv_q_append(q, self);
+        rv_q_unlock(q);
+    } else if (!gIsWindowServer && _queue) {
+        /* Its place in the order is fixed now: it records, and so do all that come after it (rv_cb_defers). */
+        MalumV3DCommandQueue *q = (MalumV3DCommandQueue *)_queue;
+        rv_cb_set_defer(self);
+        rv_q_lock(q);
+        rv_q_append(q, self);
+        _rvQueued = YES;
         rv_q_unlock(q);
     }
     _status = 1;
@@ -499,7 +505,7 @@ static void rv_cb_await_over(MalumV3DCommandBuffer *cb, int completed) { /* its 
     if (!ev || strcmp(object_getClassName(ev), "MalumV3DEvent") != 0) return;
     const uint64_t cur = rv_event_value((MalumV3DEvent *)ev);
     if (!gIsWindowServer && _status < 2 && (cur < val || rv_cb_defers(self))) {
-        if (cur < val) rv_cb_set_defer(self);
+        if (cur < val) rv_cb_waits(self);
         if (_rvDefer) {
             if (cur < val && gRvDeferLogs < 16) {
                 ++gRvDeferLogs;
@@ -957,6 +963,43 @@ static void rv_app_overlap_finish(void *ctx) {
     free(o);
 }
 
+/* The work of a recorded command buffer is with the GPU. One that recorded only because of -enqueue, its own or that
+ * of one before it, completes on the other thread, as it would have without: so its -commit returns early, too.
+ * NO: the caller completes it (rvFinishDeferred), as ever for one that an event held up. It does so also for one
+ * that a handler has committed: the handler may wait for it, and may be what the other thread runs. */
+static BOOL rv_app_overlap_takes(MalumV3DCommandBuffer *cb) {
+    return !gIsWindowServer && !cb->_rvCompletedGroup && !cb->_rvWaits && !cb->_rvInner &&
+           !rv_app_sync_commit() && !cb->_cpuWrotePresent && !gDisplay.cpu[0];
+}
+static BOOL rv_app_overlap_take(MalumV3DCommandBuffer *cb) {
+    if (!rv_app_overlap_takes(cb)) return NO;
+    void *sem = NULL;
+    MalumDispatchQueue aq = rv_app_overlap_init(&sem);
+    struct rv_app_overlap *o = aq ? calloc(1, sizeof(*o)) : NULL;
+    if (!o) return NO;
+    o->tookSlot = sem && dispatch_semaphore_wait(sem, 0 /* DISPATCH_TIME_NOW */) == 0;
+    if (cb->_gpuStart == 0.0) cb->_gpuStart = cb->_gpuEnd = rv_host_seconds();
+    __atomic_add_fetch(&gAppOverlapInFlight, 1, __ATOMIC_RELEASE);
+    o->cb = [cb retain];
+    rv_overlap_begin(&cb->_rvOverlap); /* from here on nobody adds a handler */
+    o->scheduled = rv_handlers_take(&cb->_scheduled);
+    o->completed = rv_handlers_take(&cb->_completed);
+    dispatch_async_f(aq, o, rv_app_overlap_finish);
+    rv_cb_undefer_count(cb); /* after that: a commit that finds nobody deferring completes behind it */
+    return YES;
+}
+/* The limit of RV_APP_OVERLAP_MAX for those: the thread that commits waits until a slot is free, not the one that
+ * runs the queue, which others may wait for. */
+static void rv_app_overlap_throttle(void) {
+    if (t_rvAppOverlapThread || __atomic_load_n(&gAppOverlapInFlight, __ATOMIC_ACQUIRE) <= RV_APP_OVERLAP_MAX)
+        return;
+    void *sem = NULL;
+    (void)rv_app_overlap_init(&sem);
+    if (!sem) return;
+    dispatch_semaphore_wait(sem, ~(uint64_t)0);
+    dispatch_semaphore_signal(sem);
+}
+
 static void malum_stage_dual_scanout(MalumV3DMTLDevice *device, MalumV3DTexture *source, BOOL mayOverlap,
                                      uint64_t *job) {
     if (!source || !source->_iosurface || source->_pixelFormat != 115u || source->_width > 4096u ||
@@ -1350,11 +1393,14 @@ static void rv_load_log(MalumV3DCommandBuffer *cb) {
 - (void)commit {
     rv_load_log(self);
     /* what was recorded runs now, unless it waits for an event or for the queue's earlier work that does */
+    BOOL ran = NO;
     if (_rvRecord && _status < 2 && _rvPc < _rvNops && !rv_cb_defers(self)) {
         @autoreleasepool {
-            (void)rv_cb_step(self, (MalumV3DCommandQueue *)_queue);
+            ran = rv_cb_step(self, (MalumV3DCommandQueue *)_queue);
         }
     }
+    /* asked once: what has run does not go behind one that another thread enqueues now */
+    const BOOL defers = !ran && rv_cb_defers(self);
     rv_late_check(self);
     if (gIsWindowServer)
         rv_ws_queue_depth(); /* also before the first picture is shown, and in tests that show none */
@@ -1377,8 +1423,8 @@ static void rv_load_log(MalumV3DCommandBuffer *cb) {
     const BOOL queue =
         later || (rv_ws_commit_queue() && gDev.displayDirectedSwaps && _presentTex && !_cpuWrotePresent);
     const BOOL folded = queue || (gIsWindowServer && __atomic_load_n(&_renderTicket.held, __ATOMIC_ACQUIRE));
-    const BOOL appAsync = !gIsWindowServer && !t_rvAppOverlapThread && !rv_app_sync_commit() &&
-                          !rv_cb_defers(self) && !_cpuWrotePresent && !gDisplay.cpu[0] &&
+    const BOOL appAsync = !gIsWindowServer && !t_rvAppOverlapThread && !rv_app_sync_commit() && !defers &&
+                          !_cpuWrotePresent && !gDisplay.cpu[0] &&
                           (__atomic_load_n(&_renderTicket.outstanding, __ATOMIC_ACQUIRE) != 0 ||
                            __atomic_load_n(&_renderTicket.kept, __ATOMIC_ACQUIRE) != 0);
     if (appAsync) {
@@ -1394,7 +1440,7 @@ static void rv_load_log(MalumV3DCommandBuffer *cb) {
         rv_render_barrier(self);
     }
     if (!gIsWindowServer) rv_merge_log();
-    if (!gIsWindowServer && rv_cb_defers(self)) {
+    if (defers) {
         [self rvCommitDeferred];
         return;
     }
@@ -1888,22 +1934,23 @@ static void rv_load_log(MalumV3DCommandBuffer *cb) {
         dispatch_group_wait(_rvScheduledGroup, ~(uint64_t)0);
         return;
     }
+    /* first until a recorded one has run: rv_app_overlap_take may only then give it to the other thread */
+    while (_rvDefer && __atomic_load_n(&_status, __ATOMIC_ACQUIRE) == 2)
+        usleep(100u);
     while (rv_overlap_waits_scheduled(&_rvOverlap, t_rvOverlapHandlers == self)) {
         if (gIsWindowServer && __atomic_load_n(&_status, __ATOMIC_ACQUIRE) >= 3) break;
         usleep(100u);
     }
-    while (_rvDefer && __atomic_load_n(&_status, __ATOMIC_ACQUIRE) == 2)
-        usleep(100u);
 }
 - (void)waitUntilCompleted {
     if (_rvCompletedGroup) {
         dispatch_group_wait(_rvCompletedGroup, ~(uint64_t)0);
         return;
     }
-    while (rv_overlap_waits(&_rvOverlap, t_rvOverlapHandlers == self))
-        usleep(100u);
-    while (_rvDefer && __atomic_load_n(&_status, __ATOMIC_ACQUIRE) >= 2 &&
+    while (_rvDefer && t_rvOverlapHandlers != self && __atomic_load_n(&_status, __ATOMIC_ACQUIRE) >= 2 &&
            __atomic_load_n(&_status, __ATOMIC_ACQUIRE) < 4)
+        usleep(100u);
+    while (rv_overlap_waits(&_rvOverlap, t_rvOverlapHandlers == self))
         usleep(100u);
     malum_flush_deferred_done();
 }
@@ -1916,9 +1963,10 @@ static void rv_load_log(MalumV3DCommandBuffer *cb) {
 }
 /* -commit of a command buffer that recorded its work: Committed now (committed handlers, and the
  * signals encoded before the recording started, whose work has run), then it is queued and runs
- * in commit order (rv_q_run) */
+ * in the queue's order (rv_q_run) */
 - (void)rvCommitDeferred {
     if (_status >= 2) return;
+    _rvInner = t_rvAppOverlapThread != 0;
     if (_rvCompletedGroup) {
         [self enqueue];
         dispatch_group_enter(_rvScheduledGroup);
@@ -1935,21 +1983,20 @@ static void rv_load_log(MalumV3DCommandBuffer *cb) {
         rv_q_request(q);
         return;
     }
+    const BOOL limited = rv_app_overlap_takes(self); /* asked before it runs: it may be gone then */
     [self retain]; /* the queue's list holds it until it has run */
     rv_q_lock(q);
-    _rvNext = nil;
-    if (q->_rvTail)
-        q->_rvTail->_rvNext = self;
-    else
-        q->_rvHead = self;
-    q->_rvTail = self;
+    if (!_rvQueued) rv_q_append(q, self);
+    _rvReady = YES;
     rv_q_unlock(q);
     rv_q_run(q);
+    if (limited) rv_app_overlap_throttle();
 }
 /* the recorded work has run: Scheduled (drawables presented, scheduled handlers), then Completed
  * or Error (completed handlers), as at the end of -commit */
 - (void)rvFinishDeferred {
     rv_render_barrier(self);
+    rv_cb_send_signals(self); /* those that rv_cb_step left */
     rv_cb_undefer_count(self);
     if (_gpuStart == 0.0) _gpuStart = _gpuEnd = rv_host_seconds();
     __atomic_store_n(&_status, (NSUInteger)3, __ATOMIC_RELEASE);

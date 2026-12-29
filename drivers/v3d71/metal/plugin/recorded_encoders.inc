@@ -11,7 +11,7 @@
  * on, the command buffer records its work instead: every encoder it hands out is a
  * MalumV3DRecEncoder, which keeps the frequent calls as words and each other one as an NSInvocation (with copies of the arrays and
  * bytes its pointer arguments point to), and waits and signals become ops in encoding order. After
- * -commit the queue runs the recorded command buffers in commit order (rv_q_run): a wait that is
+ * -commit the queue runs the recorded command buffers in the order of -enqueue, or of -commit (rv_q_run): a wait that is
  * not satisfied yet parks the queue until the event reaches the value (rv_event_when), each
  * recorded encoder is replayed on a real encoder, then the command buffer is scheduled and
  * completed (handlers, presentDrawable:, status) as one that ran at -commit. Command buffers of a
@@ -675,6 +675,31 @@ static inline void rv_q_lock(MalumV3DCommandQueue *q) {
 static inline void rv_q_unlock(MalumV3DCommandQueue *q) {
     os_unfair_lock_unlock(&q->_rvLock);
 }
+/* The work of a queue's command buffers goes to the GPU one after the other: two threads that commit must not
+ * mix their passes, which may use the same textures and buffers. Inside the lock no handler runs, no event is
+ * signalled, nobody waits for another command buffer to complete, and what the program made is not let go
+ * (its end may call the program); only the GPU is waited for, where the work itself needs that. A commit from
+ * inside the work would find the lock taken by its own thread, and goes on. */
+static _Thread_local MalumV3DCommandQueue *t_rvWorks;
+static MalumV3DCommandQueue *rv_q_work_begin(MalumV3DCommandQueue *q) {
+    MalumV3DCommandQueue *outer = t_rvWorks;
+    if (outer != q) os_unfair_lock_lock(&q->_rvWorkLock);
+    t_rvWorks = q;
+    return outer;
+}
+static void rv_q_work_end(MalumV3DCommandQueue *q, MalumV3DCommandQueue *outer) {
+    t_rvWorks = outer;
+    if (outer != q) os_unfair_lock_unlock(&q->_rvWorkLock);
+}
+/* with the queue's lock */
+static void rv_q_append(MalumV3DCommandQueue *q, MalumV3DCommandBuffer *cb) {
+    cb->_rvNext = nil;
+    if (q->_rvTail)
+        q->_rvTail->_rvNext = cb;
+    else
+        q->_rvHead = cb;
+    q->_rvTail = cb;
+}
 static int gRvDeferLogs = 0;
 static BOOL rv_cb_add_op(MalumV3DCommandBuffer *cb, int kind, id obj, uint64_t value);
 /* From now on cb records its work (it runs after -commit, in queue order) */
@@ -693,6 +718,18 @@ static void rv_cb_set_defer(MalumV3DCommandBuffer *cb) {
     [q retain];
     rv_q_lock(q);
     ++q->_rvDeferring;
+    cb->_rvWaits = q->_rvWaiting > 0;
+    q->_rvWaiting += cb->_rvWaits;
+    rv_q_unlock(q);
+}
+/* cb waits for a value that its event has not reached */
+static void rv_cb_waits(MalumV3DCommandBuffer *cb) {
+    rv_cb_set_defer(cb);
+    if (!cb->_rvDefer || cb->_rvWaits) return;
+    MalumV3DCommandQueue *q = (MalumV3DCommandQueue *)cb->_queue;
+    rv_q_lock(q);
+    cb->_rvWaits = YES;
+    ++q->_rvWaiting;
     rv_q_unlock(q);
 }
 static void rv_cb_undefer_count(MalumV3DCommandBuffer *cb) {
@@ -701,6 +738,7 @@ static void rv_cb_undefer_count(MalumV3DCommandBuffer *cb) {
     MalumV3DCommandQueue *q = (MalumV3DCommandQueue *)cb->_queue;
     rv_q_lock(q);
     --q->_rvDeferring;
+    q->_rvWaiting -= cb->_rvWaits;
     rv_q_unlock(q);
     [q release];
 }
@@ -920,6 +958,7 @@ static id rv_rec_make(MalumV3DCommandBuffer *cb, int kind, id desc) {
 @end
 
 static void rv_q_run(MalumV3DCommandQueue *q);
+static BOOL rv_cb_add_signal(MalumV3DCommandBuffer *cb, id ev, uint64_t value);
 /* A single posted or running consumer per async queue. A parked event never
  * holds a thread. Wakeups only request another scan of the FIFO. */
 static void rv_q_worker(void *ctx) {
@@ -942,6 +981,25 @@ static void rv_q_request(MalumV3DCommandQueue *q) {
         q->_rvKick = 1;
     rv_q_unlock(q);
     if (post) dispatch_async_f(dispatch_get_global_queue(0, 0), [q retain], rv_q_worker);
+}
+/* An enqueued command buffer goes away without a commit: the ones behind it need not wait. */
+static void rv_q_forget(MalumV3DCommandQueue *q, MalumV3DCommandBuffer *cb) {
+    rv_q_lock(q);
+    MalumV3DCommandBuffer *before = nil, *x = q->_rvHead;
+    while (x && x != cb) {
+        before = x;
+        x = x->_rvNext;
+    }
+    if (x) {
+        if (before)
+            before->_rvNext = cb->_rvNext;
+        else
+            q->_rvHead = cb->_rvNext;
+        if (q->_rvTail == cb) q->_rvTail = before;
+    }
+    const BOOL more = x && q->_rvHead;
+    rv_q_unlock(q);
+    if (more) dispatch_async_f(dispatch_get_global_queue(0, 0), [q retain], rv_q_worker);
 }
 static void rv_q_wake(void *ctx, uint64_t v) {
     (void)v;
@@ -1046,10 +1104,44 @@ static BOOL rv_cb_wait_timed_out(struct rv_cb_op *op, MalumV3DCommandQueue *q) {
     }
     return YES;
 }
+/* The encoders from cb's next op up to a wait or a signal, as one piece. NO: they have to wait after all. */
+static BOOL rv_cb_encoders(MalumV3DCommandBuffer *cb, MalumV3DCommandQueue *q) {
+    const int first = cb->_rvPc;
+    MalumV3DCommandQueue *outer = rv_q_work_begin(q);
+    /* asked again: one that defers may have begun while this thread waited for the lock */
+    const BOOL runs = cb->_rvDefer || !rv_cb_defers(cb);
+    for (; runs && cb->_rvPc < cb->_rvNops && cb->_rvOps[cb->_rvPc].kind == RV_OP_ENCODER; ++cb->_rvPc) {
+        MalumV3DRecEncoder *r = (MalumV3DRecEncoder *)cb->_rvOps[cb->_rvPc].obj;
+        if (r->_kind == 0) rv_render_barrier(cb);
+        const double t0 = rv_host_seconds();
+        rv_rec_replay(r, cb);
+        if (cb->_gpuStart == 0.0) cb->_gpuStart = t0;
+        if (cb->_gpuEnd < t0) cb->_gpuEnd = rv_host_seconds(); /* copies do not set it */
+    }
+    mfrp_flush_kept(&cb->_renderTicket); /* sent, not waited for: the next one's work goes behind it */
+    rv_q_work_end(q, outer);
+    for (int i = first; i < cb->_rvPc; ++i) {
+        [cb->_rvOps[i].obj release];
+        cb->_rvOps[i].obj = nil;
+    }
+    return runs;
+}
+static BOOL rv_cb_signals_last(const MalumV3DCommandBuffer *cb) { /* only signals are left */
+    for (int i = cb->_rvPc; i < cb->_rvNops; ++i)
+        if (cb->_rvOps[i].kind != RV_OP_SIGNAL) return NO;
+    return YES;
+}
 static BOOL rv_cb_step(MalumV3DCommandBuffer *cb, MalumV3DCommandQueue *q) {
     while (cb->_rvPc < cb->_rvNops) {
         struct rv_cb_op *op = &cb->_rvOps[cb->_rvPc];
-        if (op->kind != RV_OP_ENCODER || ((MalumV3DRecEncoder *)op->obj)->_kind == 0) rv_render_barrier(cb);
+        if (op->kind == RV_OP_ENCODER) {
+            if (!rv_cb_encoders(cb, q)) return NO;
+            continue;
+        }
+        /* where nothing waits for an event they are sent when cb completes, and nobody waits here for the GPU */
+        const BOOL later =
+            op->kind == RV_OP_SIGNAL && !cb->_rvWaits && !cb->_rvCompletedGroup && rv_cb_signals_last(cb);
+        if (!later) rv_render_barrier(cb);
         if (op->kind == RV_OP_WAIT) {
             MalumV3DEvent *ev = (MalumV3DEvent *)op->obj;
             if (rv_event_value(ev) < op->value) {
@@ -1061,13 +1153,9 @@ static BOOL rv_cb_step(MalumV3DCommandBuffer *cb, MalumV3DCommandQueue *q) {
                 }
                 if (!rv_cb_wait_timed_out(op, q)) return NO;
             }
-        } else if (op->kind == RV_OP_SIGNAL) {
+        } else if (!later || !rv_cb_add_signal(cb, op->obj, op->value)) {
+            if (later) rv_render_barrier(cb);
             rv_event_signal((MalumV3DEvent *)op->obj, op->value, YES);
-        } else {
-            const double t0 = rv_host_seconds();
-            rv_rec_replay((MalumV3DRecEncoder *)op->obj, cb);
-            if (cb->_gpuStart == 0.0) cb->_gpuStart = t0;
-            if (cb->_gpuEnd < t0) cb->_gpuEnd = rv_host_seconds(); /* copies do not set it */
         }
         [op->obj release];
         op->obj = nil;
