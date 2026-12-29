@@ -38,6 +38,7 @@
         cb->_rvCompletedGroup = dispatch_group_create();
         rv_cb_set_defer(cb);
     }
+    cb->_rvRecord = !gIsWindowServer && !rv_off_word("atcommit"); /* off: each encoder's work is sent when it ends */
     return [cb autorelease];
 }
 - (id)commandBufferWithDescriptor:(id)desc { (void)desc; return [self commandBuffer]; }

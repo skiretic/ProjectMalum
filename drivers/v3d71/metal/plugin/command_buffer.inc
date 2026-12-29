@@ -154,14 +154,14 @@ MALUM_COMMAND_ERRORS("command buffer")
     if (gIsWindowServer) mfrp_desktop_barrier();
     rv_render_barrier(self);
     MALUM_TRACE("blitEnc");
-    if (rv_cb_defers(self)) return rv_rec_make(self, 0, nil);
+    if (rv_cb_records(self)) return rv_rec_make(self, 0, nil);
     MalumV3DBlitCommandEncoder *e = [[MalumV3DBlitCommandEncoder alloc] init];
     e->_cb = self;
     return [e autorelease];
 }
 - (id)blitCommandEncoderWithDescriptor:(id)desc { (void)desc; return [self blitCommandEncoder]; }
 - (id)computeCommandEncoder {
-    if (rv_cb_defers(self)) return rv_rec_make(self, 1, nil);
+    if (rv_cb_records(self)) return rv_rec_make(self, 1, nil);
     MalumV3DComputeCommandEncoder *e = [[MalumV3DComputeCommandEncoder alloc] init];
     e->_cb = self;
     return [e autorelease];
@@ -246,7 +246,7 @@ static BOOL rv_ws_more_targets(MalumV3DRenderCommandEncoder *e, id atts) {
 - (id)renderCommandEncoderWithDescriptor:(id)desc {
     /* applications draw with their own (AIR) render pipelines */
     if (!gDev.isWindowServer) {
-        if (rv_cb_defers(self)) return rv_rec_make(self, 2, desc);
+        if (rv_cb_records(self)) return rv_rec_make(self, 2, desc);
         return [[[MalumV3DAppRenderEncoder alloc] initWithCommandBuffer:self device:_device
                                                              descriptor:desc] autorelease];
     }
@@ -1318,6 +1318,12 @@ static int malum_present_timing_fd(void) {
 }
 
 - (void)commit {
+    /* what was recorded runs now, unless it waits for an event or for the queue's earlier work that does */
+    if (_rvRecord && _status < 2 && _rvPc < _rvNops && !rv_cb_defers(self)) {
+        @autoreleasepool {
+            (void)rv_cb_step(self, (MalumV3DCommandQueue *)_queue);
+        }
+    }
     rv_late_check(self);
     if (gIsWindowServer) rv_ws_queue_depth(); /* also before the first picture is shown, and in tests that show none */
     /* The scanout converter may read another import of the same IOSurface. It joins the compositor's open

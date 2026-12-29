@@ -721,6 +721,7 @@ struct rv_drawable {
      * reached on, the command buffer records its work (rv_cb_op) and runs it after -commit, in
      * queue order, once the waits are satisfied (rv_q_run) */
     BOOL _rvDefer, _rvDeferCounted;
+    BOOL _rvRecord; /* its encoders record, the work runs in -commit (rv_cb_records) */
     BOOL _rvReady;
     void *_rvScheduledGroup, *_rvCompletedGroup;
     int _rvOverlap;  /* RV_OVERLAP_*: -commit left the last GPU job or its handlers to rv_overlap_finish */

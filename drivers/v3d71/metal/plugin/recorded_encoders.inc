@@ -3,12 +3,13 @@
 /* =========================================================================
  * Deferred command buffer execution (applications)
  *
- * The work of an application command buffer normally runs while it is encoded (each encoder at
+ * All encoders of an application record, and the work runs in -commit (rv_cb_records). Without that ("atcommit" in malum_off)
+ * the work of an application command buffer runs while it is encoded (each encoder at
  * -endEncoding: synchronous V3D jobs). That cannot honour -encodeWaitForEvent:value: for a value
  * the event has not reached yet: the work after the wait may only start once the event gets there,
  * which is usually after -commit (the CPU or another command buffer signals it). From such a wait
  * on, the command buffer records its work instead: every encoder it hands out is a
- * MalumV3DRecEncoder, which keeps each call as an NSInvocation (with copies of the arrays and
+ * MalumV3DRecEncoder, which keeps the frequent calls as words and each other one as an NSInvocation (with copies of the arrays and
  * bytes its pointer arguments point to), and waits and signals become ops in encoding order. After
  * -commit the queue runs the recorded command buffers in commit order (rv_q_run): a wait that is
  * not satisfied yet parks the queue until the event reaches the value (rv_event_when), each
@@ -30,10 +31,14 @@
     NSString *_label;
     char _err[240];
     BOOL _ended;
-    /* a parallel render encoder's sub-encoders one after the other: the invocation indices
-     * where the next sub-encoder starts - the draw state goes back to a new encoder's there */
-    NSUInteger *_segs;
-    NSUInteger _nsegs;
+    /* the calls in order: a head (enum rv_rec_code, words that follow, which of the first 16 are retained objects), then the
+     * arguments. The frequent ones as they are, the others as the number of an invocation. */
+    uint64_t *_ops;
+    NSUInteger _nops, _capOps;
+    /* a parallel render encoder: _ids are its sub-encoders in order and its store actions; the draw state goes back to
+     * a new encoder's before each of the first _nsubs, but the first */
+    BOOL _merged;
+    NSUInteger _nsubs;
     NSUInteger _dispType; /* compute: the MTLDispatchType it was made with */
 }
 @end
@@ -111,6 +116,10 @@ static BOOL rv_rec_ptr_arg(id inv, SEL sel, NSUInteger idx, NSUInteger nargs, si
         *elem = sizeof(MTLViewport);
     } else if (rv_has_suffix(s, n, "ScissorRects")) {
         *elem = sizeof(MTLScissorRect);
+    } else if (rv_has_suffix(s, n, "viewMappings")) { /* setVertexAmplificationCount:viewMappings: */
+        *elem = sizeof(MTLVertexAmplificationViewMapping);
+        [inv getArgument:count atIndex:2];
+        return YES;
     } else {
         return NO;
     }
@@ -131,8 +140,131 @@ static BOOL rv_rec_ptr_arg(id inv, SEL sel, NSUInteger idx, NSUInteger nargs, si
     return NO;
 }
 
+enum rv_rec_code {
+    RV_REC_CALL, /* an invocation */
+    RV_REC_PIPELINE, RV_REC_DEPTH_STENCIL, RV_REC_VIEWPORT, RV_REC_SCISSOR, RV_REC_CULL, RV_REC_WINDING, RV_REC_STENCIL_REF,
+    RV_REC_VBUFFER, RV_REC_FBUFFER, RV_REC_VOFFSET, RV_REC_FOFFSET, RV_REC_VBYTES, RV_REC_FBYTES,
+    RV_REC_VTEXTURE, RV_REC_FTEXTURE, RV_REC_VSAMPLER, RV_REC_FSAMPLER, RV_REC_VSAMPLER_LOD, RV_REC_FSAMPLER_LOD,
+    RV_REC_DRAW, RV_REC_DRAW_INDEXED, RV_REC_USE, RV_REC_USE_STAGES,
+    RV_REC_CPIPELINE, RV_REC_CBUFFER, RV_REC_COFFSET, RV_REC_CBYTES, RV_REC_CTEXTURE, RV_REC_CSAMPLER, RV_REC_GROUPS, RV_REC_THREADS,
+};
+/* Room for the arguments of one more call; NULL: not recorded, with the reason kept. */
+static uint64_t *rv_rec_put(MalumV3DRecEncoder *r, enum rv_rec_code code, unsigned objects, NSUInteger words) {
+    if (r->_ended) {
+        [r rvRecFail:"recorded encoder: a call after -endEncoding is ignored"];
+        return NULL;
+    }
+    if (words >= 1u << 30) {
+        [r rvRecFail:"recorded encoder: argument too large"];
+        return NULL;
+    }
+    if (r->_capOps - r->_nops < words + 1) {
+        NSUInteger cap = r->_capOps ? 2 * r->_capOps : 512;
+        while (cap - r->_nops < words + 1) cap *= 2;
+        uint64_t *ops = realloc(r->_ops, cap * sizeof(*ops));
+        if (!ops) {
+            [r rvRecFail:"recorded encoder: out of memory"];
+            return NULL;
+        }
+        r->_ops = ops;
+        r->_capOps = cap;
+    }
+    uint64_t *w = r->_ops + r->_nops;
+    w[0] = (uint64_t)code | (uint64_t)objects << 16 | (uint64_t)words << 32;
+    r->_nops += words + 1;
+    return w + 1;
+}
+static void rv_rec_bytes(MalumV3DRecEncoder *r, enum rv_rec_code code, const void *p, NSUInteger len, NSUInteger idx) {
+    uint64_t *w = rv_rec_put(r, code, 0, 3 + (p ? len / 8 + (len % 8 != 0) : 0));
+    if (!w) return;
+    w[0] = len;
+    w[1] = idx;
+    w[2] = p != NULL;
+    if (p) memcpy(w + 3, p, len);
+}
+static inline uint64_t rv_rec_floats(float a, float b) {
+    const float f[2] = {a, b};
+    uint64_t w;
+    memcpy(&w, f, sizeof(w));
+    return w;
+}
+/* the calls of r on the encoder that does the work */
+static void rv_rec_play(MalumV3DRecEncoder *r, id to) {
+    MalumV3DAppRenderEncoder *e = to;
+    MalumV3DComputeCommandEncoder *c = to;
+#define RV_O(i) ((id)(uintptr_t)w[i])
+    for (NSUInteger at = 0; at < r->_nops; at += 1 + (NSUInteger)(r->_ops[at] >> 32)) {
+        const uint64_t *w = r->_ops + at + 1;
+        float f[2];
+        switch ((enum rv_rec_code)(r->_ops[at] & 0xffff)) {
+        case RV_REC_CALL: [r->_inv[w[0]] invokeWithTarget:to]; break;
+        case RV_REC_PIPELINE: [e setRenderPipelineState:RV_O(0)]; break;
+        case RV_REC_DEPTH_STENCIL: [e setDepthStencilState:RV_O(0)]; break;
+        case RV_REC_VIEWPORT: {
+            MTLViewport v;
+            memcpy(&v, w, sizeof(v));
+            [e setViewport:v];
+            break;
+        }
+        case RV_REC_SCISSOR: {
+            MTLScissorRect v;
+            memcpy(&v, w, sizeof(v));
+            [e setScissorRect:v];
+            break;
+        }
+        case RV_REC_CULL: [e setCullMode:w[0]]; break;
+        case RV_REC_WINDING: [e setFrontFacingWinding:w[0]]; break;
+        case RV_REC_STENCIL_REF: [e setStencilReferenceValue:(uint32_t)w[0]]; break;
+        case RV_REC_VBUFFER: [e setVertexBuffer:RV_O(0) offset:w[1] atIndex:w[2]]; break;
+        case RV_REC_FBUFFER: [e setFragmentBuffer:RV_O(0) offset:w[1] atIndex:w[2]]; break;
+        case RV_REC_VOFFSET: [e setVertexBufferOffset:w[0] atIndex:w[1]]; break;
+        case RV_REC_FOFFSET: [e setFragmentBufferOffset:w[0] atIndex:w[1]]; break;
+        case RV_REC_VBYTES: [e setVertexBytes:w[2] ? w + 3 : NULL length:w[0] atIndex:w[1]]; break;
+        case RV_REC_FBYTES: [e setFragmentBytes:w[2] ? w + 3 : NULL length:w[0] atIndex:w[1]]; break;
+        case RV_REC_VTEXTURE: [e setVertexTexture:RV_O(0) atIndex:w[1]]; break;
+        case RV_REC_FTEXTURE: [e setFragmentTexture:RV_O(0) atIndex:w[1]]; break;
+        case RV_REC_VSAMPLER: [e setVertexSamplerState:RV_O(0) atIndex:w[1]]; break;
+        case RV_REC_FSAMPLER: [e setFragmentSamplerState:RV_O(0) atIndex:w[1]]; break;
+        case RV_REC_VSAMPLER_LOD:
+            memcpy(f, w + 1, sizeof(f));
+            [e setVertexSamplerState:RV_O(0) lodMinClamp:f[0] lodMaxClamp:f[1] atIndex:w[2]];
+            break;
+        case RV_REC_FSAMPLER_LOD:
+            memcpy(f, w + 1, sizeof(f));
+            [e setFragmentSamplerState:RV_O(0) lodMinClamp:f[0] lodMaxClamp:f[1] atIndex:w[2]];
+            break;
+        case RV_REC_DRAW:
+            [e drawPrimitives:w[0] vertexStart:w[1] vertexCount:w[2] instanceCount:w[3] baseInstance:w[4]];
+            break;
+        case RV_REC_DRAW_INDEXED:
+            [e drawIndexedPrimitives:w[1] indexCount:w[2] indexType:w[3] indexBuffer:RV_O(0) indexBufferOffset:w[4]
+                       instanceCount:w[5] baseVertex:(NSInteger)w[6] baseInstance:w[7]];
+            break;
+        case RV_REC_USE: [e useResource:RV_O(0) usage:w[1]]; break;
+        case RV_REC_USE_STAGES: [e useResource:RV_O(0) usage:w[1] stages:w[2]]; break;
+        case RV_REC_CPIPELINE: [c setComputePipelineState:RV_O(0)]; break;
+        case RV_REC_CBUFFER: [c setBuffer:RV_O(0) offset:w[1] atIndex:w[2]]; break;
+        case RV_REC_COFFSET: [c setBufferOffset:w[0] atIndex:w[1]]; break;
+        case RV_REC_CBYTES: [c setBytes:w[2] ? w + 3 : NULL length:w[0] atIndex:w[1]]; break;
+        case RV_REC_CTEXTURE: [c setTexture:RV_O(0) atIndex:w[1]]; break;
+        case RV_REC_CSAMPLER: [c setSamplerState:RV_O(0) atIndex:w[1]]; break;
+        case RV_REC_GROUPS:
+            [c dispatchThreadgroups:(MTLSize){w[0], w[1], w[2]} threadsPerThreadgroup:(MTLSize){w[3], w[4], w[5]}];
+            break;
+        case RV_REC_THREADS:
+            [c dispatchThreads:(MTLSize){w[0], w[1], w[2]} threadsPerThreadgroup:(MTLSize){w[3], w[4], w[5]}];
+            break;
+        }
+    }
+#undef RV_O
+}
+
 @implementation MalumV3DRecEncoder
 - (void)dealloc {
+    for (NSUInteger at = 0; at < _nops; at += 1 + (NSUInteger)(_ops[at] >> 32))
+        for (unsigned objects = (unsigned)(_ops[at] >> 16) & 0xffff, i = 0; objects; objects >>= 1, ++i)
+            if (objects & 1) [(id)(uintptr_t)_ops[at + 1 + i] release];
+    free(_ops);
     for (NSUInteger i = 0; i < _ninv; ++i)
         [_inv[i] release];
     for (NSUInteger i = 0; i < _nids; ++i)
@@ -142,7 +274,6 @@ static BOOL rv_rec_ptr_arg(id inv, SEL sel, NSUInteger idx, NSUInteger nargs, si
     free(_inv);
     free(_ids);
     free(_mem);
-    free(_segs);
     if (_desc) [_desc release];
     if (_label) [_label release];
     [super dealloc];
@@ -173,9 +304,9 @@ static BOOL rv_rec_ptr_arg(id inv, SEL sel, NSUInteger idx, NSUInteger nargs, si
     return [super conformsToProtocol:aProtocol];
 }
 - (BOOL)respondsToSelector:(SEL)sel {
-    if ([super respondsToSelector:sel]) return YES;
+    /* (not "super": the methods below are those of all kinds) */
     Class c = rv_rec_real_class(_kind);
-    return c ? [(id)c instancesRespondToSelector:sel] : NO;
+    return (c && [(id)c instancesRespondToSelector:sel]) || [NSObject instancesRespondToSelector:sel];
 }
 - (id)methodSignatureForSelector:(SEL)sel {
     Class c = rv_rec_real_class(_kind);
@@ -255,8 +386,89 @@ static BOOL rv_rec_ptr_arg(id inv, SEL sel, NSUInteger idx, NSUInteger nargs, si
         [self rvRecFail:"deferred command buffer: out of memory"];
         return;
     }
+    uint64_t *w = rv_rec_put(self, RV_REC_CALL, 0, 1);
+    if (!w) return;
+    w[0] = _ninv;
     _inv[_ninv++] = [inv retain];
 }
+#define RV_REC(code, objects, ...)                                                                           \
+    do {                                                                                                     \
+        const uint64_t a_[] = {__VA_ARGS__};                                                                 \
+        uint64_t *w_ = rv_rec_put(self, code, objects, sizeof(a_) / 8);                                      \
+        if (w_) memcpy(w_, a_, sizeof(a_));                                                                  \
+        if (w_ && (objects)) [(id)(uintptr_t)a_[0] retain];                                                  \
+    } while (0)
+#define RV_P(o) ((uint64_t)(uintptr_t)(o))
+/* the frequent calls (an invocation costs about a microsecond) */
+- (void)setRenderPipelineState:(id)p { RV_REC(RV_REC_PIPELINE, 1, RV_P(p)); }
+- (void)setDepthStencilState:(id)p { RV_REC(RV_REC_DEPTH_STENCIL, 1, RV_P(p)); }
+- (void)setViewport:(MTLViewport)v {
+    _Static_assert(sizeof(v) == 48, "a viewport is six words");
+    uint64_t *w = rv_rec_put(self, RV_REC_VIEWPORT, 0, 6);
+    if (w) memcpy(w, &v, sizeof(v));
+}
+- (void)setScissorRect:(MTLScissorRect)v {
+    _Static_assert(sizeof(v) == 32, "a scissor rectangle is four words");
+    uint64_t *w = rv_rec_put(self, RV_REC_SCISSOR, 0, 4);
+    if (w) memcpy(w, &v, sizeof(v));
+}
+- (void)setCullMode:(NSUInteger)m { RV_REC(RV_REC_CULL, 0, m); }
+- (void)setFrontFacingWinding:(NSUInteger)m { RV_REC(RV_REC_WINDING, 0, m); }
+- (void)setStencilReferenceValue:(uint32_t)v { RV_REC(RV_REC_STENCIL_REF, 0, v); }
+- (void)setVertexBuffer:(id)b offset:(NSUInteger)o atIndex:(NSUInteger)i { RV_REC(RV_REC_VBUFFER, 1, RV_P(b), o, i); }
+- (void)setFragmentBuffer:(id)b offset:(NSUInteger)o atIndex:(NSUInteger)i { RV_REC(RV_REC_FBUFFER, 1, RV_P(b), o, i); }
+- (void)setVertexBufferOffset:(NSUInteger)o atIndex:(NSUInteger)i { RV_REC(RV_REC_VOFFSET, 0, o, i); }
+- (void)setFragmentBufferOffset:(NSUInteger)o atIndex:(NSUInteger)i { RV_REC(RV_REC_FOFFSET, 0, o, i); }
+- (void)setVertexBytes:(const void *)p length:(NSUInteger)n atIndex:(NSUInteger)i { rv_rec_bytes(self, RV_REC_VBYTES, p, n, i); }
+- (void)setFragmentBytes:(const void *)p length:(NSUInteger)n atIndex:(NSUInteger)i { rv_rec_bytes(self, RV_REC_FBYTES, p, n, i); }
+- (void)setVertexTexture:(id)t atIndex:(NSUInteger)i { RV_REC(RV_REC_VTEXTURE, 1, RV_P(t), i); }
+- (void)setFragmentTexture:(id)t atIndex:(NSUInteger)i { RV_REC(RV_REC_FTEXTURE, 1, RV_P(t), i); }
+- (void)setVertexSamplerState:(id)s atIndex:(NSUInteger)i { RV_REC(RV_REC_VSAMPLER, 1, RV_P(s), i); }
+- (void)setFragmentSamplerState:(id)s atIndex:(NSUInteger)i { RV_REC(RV_REC_FSAMPLER, 1, RV_P(s), i); }
+- (void)setVertexSamplerState:(id)s lodMinClamp:(float)a lodMaxClamp:(float)b atIndex:(NSUInteger)i {
+    RV_REC(RV_REC_VSAMPLER_LOD, 1, RV_P(s), rv_rec_floats(a, b), i);
+}
+- (void)setFragmentSamplerState:(id)s lodMinClamp:(float)a lodMaxClamp:(float)b atIndex:(NSUInteger)i {
+    RV_REC(RV_REC_FSAMPLER_LOD, 1, RV_P(s), rv_rec_floats(a, b), i);
+}
+- (void)drawPrimitives:(NSUInteger)pt vertexStart:(NSUInteger)vs vertexCount:(NSUInteger)vc instanceCount:(NSUInteger)ic baseInstance:(NSUInteger)bi {
+    RV_REC(RV_REC_DRAW, 0, pt, vs, vc, ic, bi);
+}
+- (void)drawPrimitives:(NSUInteger)pt vertexStart:(NSUInteger)vs vertexCount:(NSUInteger)vc instanceCount:(NSUInteger)ic {
+    RV_REC(RV_REC_DRAW, 0, pt, vs, vc, ic, 0);
+}
+- (void)drawPrimitives:(NSUInteger)pt vertexStart:(NSUInteger)vs vertexCount:(NSUInteger)vc { RV_REC(RV_REC_DRAW, 0, pt, vs, vc, 1, 0); }
+- (void)drawIndexedPrimitives:(NSUInteger)pt indexCount:(NSUInteger)ic indexType:(NSUInteger)it indexBuffer:(id)ib indexBufferOffset:(NSUInteger)ibo
+                instanceCount:(NSUInteger)inst baseVertex:(NSInteger)bv baseInstance:(NSUInteger)bi {
+    RV_REC(RV_REC_DRAW_INDEXED, 1, RV_P(ib), pt, ic, it, ibo, inst, (uint64_t)bv, bi);
+}
+- (void)drawIndexedPrimitives:(NSUInteger)pt indexCount:(NSUInteger)ic indexType:(NSUInteger)it indexBuffer:(id)ib indexBufferOffset:(NSUInteger)ibo
+                instanceCount:(NSUInteger)inst {
+    RV_REC(RV_REC_DRAW_INDEXED, 1, RV_P(ib), pt, ic, it, ibo, inst, 0, 0);
+}
+- (void)drawIndexedPrimitives:(NSUInteger)pt indexCount:(NSUInteger)ic indexType:(NSUInteger)it indexBuffer:(id)ib indexBufferOffset:(NSUInteger)ibo {
+    RV_REC(RV_REC_DRAW_INDEXED, 1, RV_P(ib), pt, ic, it, ibo, 1, 0, 0);
+}
+- (void)useResource:(id)o usage:(NSUInteger)u { RV_REC(RV_REC_USE, 1, RV_P(o), u); }
+- (void)useResource:(id)o usage:(NSUInteger)u stages:(NSUInteger)st { RV_REC(RV_REC_USE_STAGES, 1, RV_P(o), u, st); }
+- (void)setComputePipelineState:(id)p { RV_REC(RV_REC_CPIPELINE, 1, RV_P(p)); }
+- (void)setBuffer:(id)b offset:(NSUInteger)o atIndex:(NSUInteger)i { RV_REC(RV_REC_CBUFFER, 1, RV_P(b), o, i); }
+- (void)setBufferOffset:(NSUInteger)o atIndex:(NSUInteger)i { RV_REC(RV_REC_COFFSET, 0, o, i); }
+- (void)setBytes:(const void *)p length:(NSUInteger)n atIndex:(NSUInteger)i { rv_rec_bytes(self, RV_REC_CBYTES, p, n, i); }
+- (void)setTexture:(id)t atIndex:(NSUInteger)i { RV_REC(RV_REC_CTEXTURE, 1, RV_P(t), i); }
+- (void)setSamplerState:(id)s atIndex:(NSUInteger)i { RV_REC(RV_REC_CSAMPLER, 1, RV_P(s), i); }
+- (void)dispatchThreadgroups:(MTLSize)g threadsPerThreadgroup:(MTLSize)t {
+    RV_REC(RV_REC_GROUPS, 0, g.width, g.height, g.depth, t.width, t.height, t.depth);
+}
+- (void)dispatchThreads:(MTLSize)g threadsPerThreadgroup:(MTLSize)t {
+    RV_REC(RV_REC_THREADS, 0, g.width, g.height, g.depth, t.width, t.height, t.depth);
+}
+/* nothing to do, as in the encoders themselves */
+- (void)pushDebugGroup:(NSString *)s { (void)s; }
+- (void)popDebugGroup { }
+- (void)insertDebugSignpost:(NSString *)s { (void)s; }
+#undef RV_REC
+#undef RV_P
 - (void)endEncoding {
     _ended = YES;
 }
@@ -287,13 +499,10 @@ static void rv_rec_replay(MalumV3DRecEncoder *r, MalumV3DCommandBuffer *cb) {
             snprintf(cb->_rvErr, sizeof(cb->_rvErr), "deferred command buffer: no encoder to run on");
         return;
     }
-    NSUInteger seg = 0;
-    for (NSUInteger i = 0; i < r->_ninv; ++i) {
-        while (seg < r->_nsegs && r->_segs[seg] <= i) {
-            if (r->_segs[seg] > 0 && r->_kind == 2) [(MalumV3DAppRenderEncoder *)real rvResetDrawState];
-            ++seg;
-        }
-        [r->_inv[i] invokeWithTarget:real];
+    if (!r->_merged) rv_rec_play(r, real);
+    for (NSUInteger i = 0; r->_merged && i < r->_nids; ++i) {
+        if (i && i < r->_nsubs) [(MalumV3DAppRenderEncoder *)real rvResetDrawState];
+        rv_rec_play((MalumV3DRecEncoder *)r->_ids[i], real);
     }
     [real endEncoding];
     [real release];
@@ -306,6 +515,7 @@ static inline void rv_q_unlock(MalumV3DCommandQueue *q) {
     os_unfair_lock_unlock(&q->_rvLock);
 }
 static int gRvDeferLogs = 0;
+static BOOL rv_cb_add_op(MalumV3DCommandBuffer *cb, int kind, id obj, uint64_t value);
 /* From now on cb records its work (it runs after -commit, in queue order) */
 static void rv_cb_set_defer(MalumV3DCommandBuffer *cb) {
     if (cb->_rvDefer) return;
@@ -313,6 +523,12 @@ static void rv_cb_set_defer(MalumV3DCommandBuffer *cb) {
     if (!q) return;
     cb->_rvDefer = YES;
     cb->_rvDeferCounted = YES;
+    /* its signals so far wait for the work recorded before them, and may be what it waits for */
+    for (int i = 0; cb->_rvRecord && i < cb->_sigCount; ++i) {
+        rv_cb_add_op(cb, RV_OP_SIGNAL, cb->_sig[i].ev, cb->_sig[i].value);
+        [cb->_sig[i].ev release];
+    }
+    if (cb->_rvRecord) cb->_sigCount = 0;
     [q retain];
     rv_q_lock(q);
     ++q->_rvDeferring;
@@ -340,6 +556,11 @@ static BOOL rv_cb_defers(MalumV3DCommandBuffer *cb) {
     if (d <= 0) return NO;
     rv_cb_set_defer(cb);
     return cb->_rvDefer;
+}
+/* Does an encoder of cb record? All of an application's do: Metal's GPU reads memory after -commit, so what the program writes
+ * after a draw, and before -commit, counts. Without a wait the work runs in -commit, which then goes on as ever. */
+static BOOL rv_cb_records(MalumV3DCommandBuffer *cb) {
+    return rv_cb_defers(cb) || (cb && cb->_rvRecord);
 }
 static BOOL rv_cb_add_op(MalumV3DCommandBuffer *cb, int kind, id obj, uint64_t value) {
     if (cb->_rvNops == cb->_rvCapOps) {
@@ -507,8 +728,7 @@ static id rv_rec_make(MalumV3DCommandBuffer *cb, int kind, id desc) {
     m->_desc = _desc ? [_desc retain] : nil;
     m->_ended = YES;
     if (_err[0]) [m rvRecFail:_err];
-    m->_segs = (NSUInteger *)calloc(_nsub ? _nsub : 1, sizeof(NSUInteger));
-    if (!m->_segs) [m rvRecFail:"parallel render encoder: out of memory"];
+    m->_merged = YES;
     for (NSUInteger k = 0; k <= _nsub && !m->_err[0]; ++k) {
         MalumV3DRecEncoder *r = k < _nsub ? _subs[k] : _tail;
         if (!r) continue;
@@ -523,22 +743,14 @@ static id rv_rec_make(MalumV3DCommandBuffer *cb, int kind, id desc) {
             [m rvRecFail:e];
             break;
         }
-        if (k < _nsub) m->_segs[m->_nsegs++] = m->_ninv;
-        /* the sub-encoder keeps its argument copies: the merged one keeps the sub-encoder */
+        if (k < _nsub) ++m->_nsubs;
         if (!rv_rec_grow((void ***)&m->_ids, &m->_nids, &m->_capIds)) {
             [m rvRecFail:"parallel render encoder: out of memory"];
             break;
         }
         m->_ids[m->_nids++] = [r retain];
-        for (NSUInteger i = 0; i < r->_ninv; ++i) {
-            if (!rv_rec_grow((void ***)&m->_inv, &m->_ninv, &m->_capInv)) {
-                [m rvRecFail:"parallel render encoder: out of memory"];
-                break;
-            }
-            m->_inv[m->_ninv++] = [r->_inv[i] retain];
-        }
     }
-    if (rv_cb_defers(_cb))
+    if (rv_cb_records(_cb))
         rv_cb_add_op(_cb, RV_OP_ENCODER, m, 0);
     else
         rv_rec_replay(m, _cb);
