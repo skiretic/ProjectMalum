@@ -252,7 +252,8 @@ than one is tested only against a model of the chip and its bus, and in QEMU wit
 moving the finger drags, resting it for 0.6 s is a secondary click. A tap within 0.4 s and 5.8 mm of the last one
 clicks at the same place, because macOS counts no double click otherwise. The driver polls: it looks at the chip's signal every 8 ms
 and uses the bus only if there is one, while a finger is down, and ten times a second. It resets the chip and sends it nothing but
-the few commands of `write_allowed()` in `mt6893_touch_proto.hpp`. It relies on Linux for the chip's supply and the bus timing.
+the few commands of `write_allowed()` in `mt6893_touch_proto.hpp`. The chip's supply, 2.8 V from the MT6360, is switched on if it is off or
+too low, and the bus gets its timing and pins if nobody has set them. Linux does both, so after Linux neither happens.
 
 Two to five fingers are a trackpad: a second HID device, to which macOS attaches its own driver for built-in trackpads. The driver
 sends it the fingers' places, 0.01 mm being the unit, and the window server makes scrolling with momentum, pinching, turning and swipes of

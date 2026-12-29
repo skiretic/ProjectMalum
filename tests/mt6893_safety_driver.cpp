@@ -62,7 +62,9 @@ struct FakeMmio {
 #include "../drivers/experimental/mt6893/mt6893_audio_test.cpp"
 void malum::load_log::print_kept() noexcept {}
 static int32_t g_scheduler_mc = 0; /* what the scheduler was told last */
-void malum::mt6893_sched_big::heat(int32_t mc) noexcept { g_scheduler_mc = mc; }
+void malum::mt6893_sched_big::heat(int32_t mc) noexcept {
+    g_scheduler_mc = mc;
+}
 
 using namespace malum;
 namespace safety = malum::mt6893_safety;
@@ -286,6 +288,7 @@ void write(uint64_t pa, uint32_t v) {
     for (const auto &[run, status] : gates)
         if (pa == kInfra + run) reg(kInfra + status) &= ~v;
     if (pa == 0x11CB2E04u) reg(0x11CB2E00u) &= ~v;
+    if (pa == 0x11008E04u) reg(0x11008E00u) &= ~v;
     if (pa == kWrap + 0xCA4u) g_wait_value = 0u;
     if (pa == 0x11CB000Cu || pa == 0x11D0300Cu) {
         reg(pa) &= ~v;
@@ -428,7 +431,11 @@ void reset_cold(const std::string &args = "") {
             reg(base + off) = 0u;
         g_lvts[base] = {false, clock_of(i), 0u, {}};
     }
-    for (const uint64_t i2c : {0x11CB0000u, 0x11D03000u})
+    reg(0x11008E00u) = 0x1Fu;
+    reg(kGpio + 0x490u) = 0x33000022u;
+    reg(0x11F20060u) = 0x00018002u;
+    reg(0x11F200D0u) = 0xAF00u;
+    for (const uint64_t i2c : {0x11CB0000u, 0x11D03000u, 0x11015000u})
         reg(i2c + 0x20u) = 0x1303u, reg(i2c + 0x2Cu) = 0u;
     reg(kGpio + 0x440u) = 0x11000000u;
     reg(0x11EA00B0u) = 0xAF00u;
@@ -703,6 +710,13 @@ static void without_linux() {
     CHECK(logged("I2C5 set up for 400 kHz: ok") && model::reg(0x11F00020u) == 0x1Bu &&
           model::reg(0x11F00028u) == 0x1201u && model::reg(0x11F0002Cu) == 0x23u &&
           model::reg(0x11F0003Cu) == 0x100Au && logged("I2C7 set up for 100 kHz: ok"));
+    CHECK(logged("I2C0 set up for 100 kHz: ok") && model::reg(0x11015020u) == 0x13Bu &&
+          model::reg(0x11015028u) == 0x7E01u && model::reg(0x1101502Cu) == 0x7Fu &&
+          model::reg(0x1101503Cu) == 0x1013u && model::reg(0x11008E00u) == 0x1Eu &&
+          !(model::reg(model::kInfra + 0x90u) & 1u << 11));
+    CHECK(model::reg(model::kGpio + 0x490u) == 0x33110022u && model::reg(0x11F20060u) == 2u &&
+          model::reg(0x11F20080u) == 3u << 15 && model::reg(0x11F20020u) == 0x3Fu &&
+          model::reg(0x11F200D0u) == 0xAF0Fu);
     for (uint32_t i = 0u; i < 0x400u; i += 4u) /* taken */
         CHECK(model::reg(page + i) == 0u);
     CHECK(model::reg(model::kGpio + 0x440u) == 0x11000011u && model::reg(0x11EA0050u) == 1u &&
@@ -926,10 +940,12 @@ static void clocks() {
     safety::clocks_up(true);
     CHECK(!model::run(60u) && safety::last_reading().fast && model::duty() == 77u);
     CHECK(!safety::test_fan(29u) && !safety::test_fan(101u) && !model::run(1u) && model::duty() == 77u);
-    CHECK(safety::test_fan(65u) && !model::run(1u) && model::duty() == 165u && safety::last_reading().duty == 165u &&
-          safety::last_reading().fast);
-    CHECK(!model::run(8u) && model::duty() == 165u && safety::test_fan(65u) && !model::run(8u) && model::duty() == 165u);
-    CHECK(!model::run(3u) && model::duty() == 255u && logged("fan test: no answer any more")); /* it has died */
+    CHECK(safety::test_fan(65u) && !model::run(1u) && model::duty() == 165u &&
+          safety::last_reading().duty == 165u && safety::last_reading().fast);
+    CHECK(!model::run(8u) && model::duty() == 165u && safety::test_fan(65u) && !model::run(8u) &&
+          model::duty() == 165u);
+    CHECK(!model::run(3u) && model::duty() == 255u &&
+          logged("fan test: no answer any more")); /* it has died */
     CHECK(!model::run(60u) && model::duty() == 255u);
     CHECK(safety::test_fan(0u) && !model::run(90u) && model::duty() == 77u);
     /* A panic: the whole fan at once, and the watching thread, on a core that still runs, does not slow it down. */
@@ -984,7 +1000,8 @@ static void clocks() {
     begin("malum_fan_busy=50");
     model::g_board_raw = 1700; /* below 40 C */
     safety::clocks_up(true);
-    CHECK(safety::test_fan(65u) && !model::run(300u) && model::duty() == 255u); /* dead for good: not for ever */
+    CHECK(safety::test_fan(65u) && !model::run(300u) &&
+          model::duty() == 255u); /* dead for good: not for ever */
     CHECK(!model::run(420u) && logged("back to the rules"));
     begin("malum_fan_busy=3");
     CHECK(logged("77/255 at full load"));

@@ -18,8 +18,9 @@
 
 namespace malum::mt6893_i2c {
 
-enum class Bus : uint32_t { I2c3, I2c5, I2c7 };
-inline constexpr uint32_t kBuses = 3u;
+/* I2C0 is the touchscreen's, whose driver has a way of its own to it (mt6893_touch.cpp): here it is only set up. */
+enum class Bus : uint32_t { I2c3, I2c5, I2c7, I2c0 };
+inline constexpr uint32_t kBuses = 4u;
 
 inline constexpr uint8_t kCardSupplies = 0x64u;          /* I2C5: MT6360 LDO block */
 inline constexpr uint8_t kAmplifiers[] = {0x58u, 0x5Au}; /* I2C7: AW87390, left and right */
@@ -32,20 +33,22 @@ inline constexpr bool write_allowed(Bus bus, uint8_t address, const uint8_t *dat
         return length == 2u && mt6893_charge::write_allowed(data[0], data[1]);
     if (bus == Bus::I2c5 && address == mt6893_charge::kPort)
         return length == 2u && mt6893_charge::port_write_allowed(data[0], data[1]);
-    if (bus == Bus::I2c5) /* LDO3 and LDO5 control, LDO3 at 3.3 or 1.8 V: value, checksum, dummy */
+    if (bus == Bus::I2c5) /* LDO3 and LDO5 control, LDO3 at 3.3 or 1.8 V: value, checksum, dummy.
+                           * LDO2, the touchscreen's: 2.8 V and on, never off */
         return address == kCardSupplies && length == 4u &&
                (data[0] == 0x05u || data[0] == 0x0Bu ||
-                (data[0] == 0x09u && (data[1] == 0xD0u || data[1] == 0x40u)));
+                (data[0] == 0x09u && (data[1] == 0xD0u || data[1] == 0x40u)) ||
+                (data[0] == 0x11u && (data[1] & 0x40u) != 0u) || (data[0] == 0x15u && data[1] == 0x8Au));
     if (bus == Bus::I2c7) /* off, always. amplifier_write() has the rest. */
         return (address == kAmplifiers[0] || address == kAmplifiers[1]) && length == 2u &&
                data[0] == kAmplifierControl && data[1] == 0u;
     return false;
 }
 
-/* After a start without Linux: the clocks of a bus and its timing, at the speed that it has in Linux. Before the first
- * Session. False if its clock does not run. */
+/* After a start without Linux: the clocks of a bus and its timing, at the speed that it has in Linux, and for I2C0 and I2C3
+ * the pins. Before the first Session. False if its clock does not run. */
 bool set_up_bus(Bus bus) noexcept;
-/* This for every bus here, and the pins of I2C3. The first bootloader has set up the pins of the other two. */
+/* This for every bus here. The first bootloader has set up the pins of I2C5 and I2C7. */
 void set_up_buses() noexcept;
 
 /* The amplifiers' settings are the vendor's data for these speakers, among them their limits of voltage and power. Another

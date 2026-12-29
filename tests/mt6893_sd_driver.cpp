@@ -144,6 +144,7 @@ bool g_gic_stuck;
 
 /* MT6360 supplies */
 uint8_t g_ldo[64];
+uint32_t g_ldo_writes;
 uint32_t g_i2c_errors, g_bad_crc_replies, g_i2c_transfers;
 
 /* Card */
@@ -203,12 +204,15 @@ bool g_dma_stuck;
 uint32_t g_resp[4], g_data_block, g_pending;
 uint8_t g_small[64];
 
+bool g_ldo2_dead;
 void ldo_apply(uint8_t r, uint8_t v) {
+    ++g_ldo_writes;
     const bool before = card_powered();
     if (r == power::kLdo3Voltage && before) { /* only in the middle of the switch, and only to 1.8 V */
         CHECK(v == power::kLdo3At1v8 && g_card.switching == 2u);
     }
     g_ldo[r] = v;
+    if (r == power::kLdo2Control) g_ldo[r] = g_ldo2_dead ? v & ~4u : (v & 0x40u) >> 4 | (v & ~4u);
     if (r == power::kLdo3Control || r == power::kLdo5Control) {
         g_ldo[r] = static_cast<uint8_t>((v & ~4u) | ((v & 0x40u) ? 4u : 0u));
         if (before && !card_powered()) {
@@ -1151,7 +1155,8 @@ void test_last_check_alone() {
         CHECK(!msdc::data_command(blocks > 1u ? 25u : 24u, lba, true, 512u, blocks) && logged("not sent"));
         CHECK(!msdc::transfer_once(lba, blocks, true));
         g_log.clear();
-        CHECK(!msdc::transfer_blocks(lba, blocks, true) && g_log.empty()); /* stopped before issue() */
+        CHECK(!msdc::transfer_blocks(lba, blocks, true) &&
+              !logged("supply was")); /* stopped before issue() */
     }
     /* A block count that changes between the driver and the register. */
     reg(msdc::kRegBlkNum) = 2u;
@@ -2227,8 +2232,44 @@ void test_first_stage() {
     model::g_cold_bus = false;
 }
 
+void test_touch_supply() {
+    using namespace power;
+    const auto start = [](uint8_t control, uint8_t volts) {
+        model::reset();
+        model::g_ldo[kLdo2Control] = control;
+        model::g_ldo[kLdo2Voltage] = volts;
+        model::g_ldo_writes = 0u;
+    };
+    for (const uint8_t volts : {0x8Au, 0x8Du, 0x90u}) { /* as after Linux: nothing is written */
+        start(0x74u, volts);
+        CHECK(supply_touchscreen() && model::g_ldo_writes == 0u && !logged("supply was"));
+    }
+    start(0x30u, 0x40u); /* off, and at the bootloader's 1.8 V: the voltage first */
+    const uint64_t began = model::g_now_us;
+    CHECK(supply_touchscreen() && model::g_ldo_writes == 2u && model::g_ldo[kLdo2Control] == 0x74u &&
+          model::g_ldo[kLdo2Voltage] == 0x8Au && model::g_now_us - began >= 100000u);
+    CHECK(model::g_ldo[kLdo3Control] == 0u && model::g_ldo[kLdo5Control] == 0u);
+    start(0x74u, 0x40u);
+    CHECK(supply_touchscreen() && model::g_ldo_writes == 1u && model::g_ldo[kLdo2Voltage] == 0x8Au);
+    start(0x30u, 0x8Au);
+    CHECK(supply_touchscreen() && model::g_ldo_writes == 1u && model::g_ldo[kLdo2Control] == 0x74u);
+
+    start(0x30u, 0x40u);
+    model::g_ldo2_dead = true;
+    CHECK(!supply_touchscreen() && logged("did not come up"));
+    model::g_ldo2_dead = false;
+    start(0x30u, 0x40u);
+    model::g_i2c_errors = 1000u;
+    CHECK(!supply_touchscreen() && model::g_ldo_writes == 0u && logged("cannot be read"));
+    start(0x30u, 0x40u);
+    model::g_bad_crc_replies = 1000u;
+    CHECK(!supply_touchscreen() && model::g_ldo_writes == 0u);
+    model::reset();
+}
+
 int main() {
     test_first_stage();
+    test_touch_supply();
     test_quiesce();
     test_start_and_read();
     test_requests_are_checked();

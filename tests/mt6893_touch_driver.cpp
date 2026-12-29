@@ -75,6 +75,10 @@ struct State {
     std::vector<std::pair<uint64_t, Bytes>> reports;
     std::vector<std::pair<uint64_t, Bytes>> frames; /* of the trackpad */
     bool published = false;
+    uint32_t timing = 0x1234u, low_timing = 0x56u; /* Linux's */
+    bool powered = true;                           /* the chip's supply */
+    uint32_t set_ups = 0u;
+    bool set_up_fails = false;
     uint8_t usage_page = 0u; /* of the device: 1 a mouse, 0x0D a digitizer */
 };
 State g;
@@ -92,8 +96,7 @@ bool runs() {
 void transfer() {
     CHECK(reg(kI2c + 0x24u) == ((1u << 0) | (1u << 14)) && reg(kI2c + 0x18u) == 1u &&
           reg(kI2c + 0x34u) == 3u);
-    CHECK(reg(kI2c + 0x20u) == 0x1234u &&
-          reg(kI2c + 0x2Cu) == 0x56u); /* Linux's timing, also after a reset */
+    CHECK(reg(kI2c + 0x20u) == g.timing && reg(kI2c + 0x2Cu) == g.low_timing); /* also after a reset */
     CHECK(reg(kDma + 8u) == 1u);
     const uint32_t slave = reg(kI2c + 4u), length = reg(kI2c + 0x14u);
     const bool receive = (slave & 1u) != 0u;
@@ -108,7 +111,7 @@ void transfer() {
     g.done_us = g.now_us + 90u * (length + 1u);
     g.events = 1u;
     if (g.now_us >= g.fail_at_us) g.fail_at_us = ~0ull, g.bus_fails = g.fail_count;
-    if (g.bus_fails != 0u || !g.present || g.in_reset || g.now_us < g.ready_us) {
+    if (g.bus_fails != 0u || !g.present || !g.powered || g.in_reset || g.now_us < g.ready_us) {
         if (g.bus_fails != 0u) --g.bus_fails;
         g.events = 1u << 1;
         return;
@@ -262,6 +265,23 @@ const Bytes kNobody = {0, 0, 0, 0, 0, 0, 0xAB};
 
 /* --- What the kernel gives ----------------------------------------------------------------------------------------- */
 
+namespace malum::mt6893_i2c {
+bool set_up_bus(Bus bus) noexcept { /* mt6893_safety_driver.cpp runs the real one */
+    CHECK(bus == Bus::I2c0);
+    ++model::g.set_ups;
+    if (model::g.set_up_fails) return false;
+    model::g.regs[model::kI2c + 0x20u] = model::g.timing = 0x13Bu;
+    model::g.regs[model::kI2c + 0x2Cu] = model::g.low_timing = 0x7Fu;
+    model::g.regs[model::kGpio + 0x490u] = 0x33110022u;
+    return true;
+}
+} // namespace malum::mt6893_i2c
+namespace malum::mt6893_sd {
+bool supply_touchscreen() noexcept { /* mt6893_sd_driver.cpp runs the real one */
+    CHECK(model::g.resets == 0u);    /* before the chip's reset */
+    return model::g.powered = model::g.args.count("no_supply") == 0u;
+}
+} // namespace malum::mt6893_sd
 namespace malum::mt6893_guide {
 bool enabled() noexcept {
     return false;
@@ -375,7 +395,7 @@ int main() {
         return kNobody;
     };
     CHECK(!touch(4000u));
-    CHECK(g.published && g.resets == 1u && logged("chip found") && !g.info);
+    CHECK(g.published && g.resets == 1u && logged("chip found") && !g.info && g.set_ups == 0u);
     CHECK(g.frames_read == g.acknowledged || g.frames_read == g.acknowledged + 1u);
     CHECK(g.frames_read < 250u); /* the bus rests when nobody touches: 10 looks a second */
     uint32_t presses = 0u;
@@ -388,6 +408,16 @@ int main() {
           (first[3] | first[4] << 8) == 375 * 32767 / 749);
 
     CHECK(g.usage_page == 1u); /* a mouse: that works in macOS */
+
+    /* Without Linux: no timing, or another function of the pins. The bus is set up once, or the driver stays off. */
+    for (const uint32_t what : {0u, 1u, 2u, 3u}) {
+        set_up();
+        if (what == 0u) g.regs[kI2c + 0x20u] = 0u;
+        if (what == 1u) g.regs[kI2c + 0x2Cu] = 0u;
+        if (what >= 2u) g.regs[kGpio + 0x490u] = 0x33000022u;
+        g.set_up_fails = what == 3u;
+        CHECK(touch(1000u) == (what == 3u) && g.published == (what != 3u) && g.set_ups == 1u);
+    }
     for (const int mode : {2, 3}) {
         set_up();
         g.args["malum_touch"] = mode;
@@ -447,11 +477,12 @@ int main() {
     g.bus_fails = 2u; /* the first attempt to start it fails, the second works */
     CHECK(!touch(1000u) && g.resets == 2u && logged("chip found"));
 
-    /* No chip, a wrong chip, no timing from Linux, other pins, switched off: nothing is published. */
+    /* No chip, a wrong chip, no supply, a bus that cannot be set up, other pins, switched off: nothing is published. */
     const std::function<void()> broken[] = {[] { g.present = false; },
                                             [] { g.bad_code = true; },
-                                            [] { g.regs[kI2c + 0x20u] = 0u; },
-                                            [] { g.regs[kGpio + 0x490u] = 0u; },
+                                            [] { g.args["no_supply"] = 1; },
+                                            [] { g.regs[kI2c + 0x20u] = 0u, g.set_up_fails = true; },
+                                            [] { g.regs[kGpio + 0x490u] = 0u, g.set_up_fails = true; },
                                             [] { g.regs[kGpio + 0x320u] = 1u << 16; },
                                             [] { g.args.erase("malum_touch"); }};
     for (const auto &breaks : broken) {

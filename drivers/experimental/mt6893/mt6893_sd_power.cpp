@@ -198,6 +198,32 @@ bool power_cycle_card() noexcept {
     return true;
 }
 
+bool supply_touchscreen() noexcept {
+    constexpr uint32_t kStartMs = 100u;
+    {
+        Session bus(Bus::I2c5, 1000u);
+        uint8_t control = 0u, volts = 0u;
+        if (!bus.ready() || !ldo_read(bus, kLdo2Control, control) || !ldo_read(bus, kLdo2Voltage, volts)) {
+            klog("[MT6893-SD] the touchscreen's supply cannot be read, left as it is\n");
+            return false;
+        }
+        const bool right = volts >= kLdo2At2v8 && volts <= kLdo2At2v8Last, on = (control & kLdoEnable) != 0u;
+        if (right && on) return true;
+        klog("[MT6893-SD] the touchscreen's supply was %s, voltage %#x: 2.8 V and on\n", on ? "on" : "off",
+             volts);
+        if (!right && !ldo_write(bus, kLdo2Voltage, kLdo2At2v8, 0xFFu)) return false;
+        const uint8_t wanted = static_cast<uint8_t>((control & ~kLdoIsOn) | kLdoEnable);
+        if (!on && !ldo_write(bus, kLdo2Control, wanted, kLdoControlBits)) return false;
+        kpi_IOSleep(kSupplyOnMs);
+        if (!ldo_read(bus, kLdo2Control, control) || (control & kLdoIsOn) == 0u) {
+            klog("[MT6893-SD] the touchscreen's supply did not come up: %#x\n", control);
+            return false;
+        }
+    }
+    kpi_IOSleep(kStartMs);
+    return true;
+}
+
 bool signal_1v8() noexcept {
     Session bus(Bus::I2c5);
     return ldo_write(bus, kLdo3Voltage, kLdo3At1v8, 0xFFu);

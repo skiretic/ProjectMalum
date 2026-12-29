@@ -1,7 +1,7 @@
 /* I2C controllers of the MT6893 (mt6893_i2c.hpp), polled, with their AP DMA channels.
  *
  * Set up here: the clock gates. The interrupt of the bus is turned off in the GIC.
- * After a start without Linux, set_up_buses() also sets the timing, and the function and pulls of the pins of I2C3.
+ * After a start without Linux, set_up_buses() also sets the timing, and the function and pulls of the pins of I2C0 and I2C3.
  * Relied on from Linux otherwise: MAINPLL, the I2C clock source, the bus timing, and the function and pulls of the pins. A bus that
  * Linux never used has no timing and is refused.
  *
@@ -67,7 +67,8 @@ constexpr uint32_t kI2cTimeoutUs = 20000u;
 constexpr size_t kRxOffset = 64u; /* its own cache line */
 constexpr uint32_t kMaxBytes = 16u;
 
-/* The second gate block of some buses, 1 = stopped. Linux opens it as well as the one in infracfg_ao. */
+/* The second gate block of some buses, 1 = stopped. Linux opens it for I2C3, as well as the one in infracfg_ao. For I2C0 Linux
+ * leaves it as the bootloader did, which is not known to be open. */
 constexpr uint32_t kWrapRun = 0xE04u;
 constexpr uint32_t kWrapStatus = 0xE00u;
 
@@ -91,6 +92,15 @@ constexpr Info kInfo[kBuses] = {
      100u},
     {"I2C5", kI2c5Phys, kI2c5DmaPhys, kGateI2c5, kI2c5Interrupt, 0u, 0u, 400u},
     {"I2C7", 0x11D03000ULL, 0x11000600ULL, {0xC0u, 0xC4u, 0xC8u, 1u << 22}, 32u + 119u, 0u, 0u, 100u},
+    /* At 400 kHz the touchscreen does not answer reliably. */
+    {"I2C0",
+     0x11015000ULL,
+     0x11000080ULL,
+     {0x80u, 0x84u, 0x90u, 1u << 11},
+     32u + 112u,
+     0x11008000ULL,
+     1u << 0,
+     100u},
 };
 
 struct State {
@@ -274,17 +284,39 @@ constexpr uint16_t kI2cFast[] = {0x001Bu, 0x1201u, 0x0023u, 0u, 0x100Au, 0u, 0u}
 static_assert(sizeof(kI2cStandard) / sizeof(uint16_t) == sizeof(kI2cTimingRegs) / sizeof(uint32_t));
 static_assert(sizeof(kI2cFast) == sizeof(kI2cStandard));
 
-/* GPIO160 clock and GPIO161 data: function 1, pull-up of the third strength, 1 mA, as in Linux's device tree. */
-constexpr uint64_t kPadsPhys = 0x11EA0000ULL;
+/* Clock and data: function 1, pull-up of the third strength, 1 mA, as in Linux's device tree. */
 struct Field {
     uint32_t reg, mask, value;
 };
-constexpr Field kI2c3Pads[] = {
-    {0x20u, 0x3Fu, 0x3Fu}, {0x50u, 3u << 23, 0u}, {0x70u, 3u << 23, 3u << 23}, {0xB0u, 0xFu, 0xFu}};
-constexpr Field kI2c3Pins = {pin_mode_reg(160u), 0xFFu, 0x11u};
+struct Pads {
+    Bus bus;
+    uint64_t phys;
+    Field pads[4]; /* strength, no pull-down, pull-up, its strength */
+    Field pins;
+};
+constexpr Pads kPads[] = {
+    {Bus::I2c3, /* GPIO160, 161 */
+     0x11EA0000ULL,
+     {{0x20u, 0x3Fu, 0x3Fu}, {0x50u, 3u << 23, 0u}, {0x70u, 3u << 23, 3u << 23}, {0xB0u, 0xFu, 0xFu}},
+     {pin_mode_reg(160u), 0xFFu, 0x11u}},
+    {Bus::I2c0, /* GPIO204, 205 */
+     0x11F20000ULL,
+     {{0x20u, 0x3Fu, 0x3Fu}, {0x60u, 3u << 15, 0u}, {0x80u, 3u << 15, 3u << 15}, {0xD0u, 0xFu, 0xFu}},
+     {pin_mode_reg(204u), 0xFFu << 16, 0x11u << 16}},
+};
 
 void set_field(const MmioRegion &r, const Field &f) noexcept {
     r.wr32(f.reg, (r.rd32(f.reg) & ~f.mask) | f.value);
+}
+
+void set_up_pins(Bus bus) noexcept {
+    for (const Pads &p : kPads) {
+        MmioRegion pads, pins;
+        if (p.bus != bus || !pads.map(p.phys, kBlockBytes) || !pins.map(kGpioPhys, kBlockBytes)) continue;
+        for (const Field &f : p.pads)
+            set_field(pads, f);
+        set_field(pins, p.pins);
+    }
 }
 
 } // namespace
@@ -294,6 +326,7 @@ bool set_up_bus(Bus which) noexcept {
     const Info &info = kInfo[bus];
     State::Channel &c = g_state.bus[bus];
     if (!take(c.taken, 1000u)) return false;
+    set_up_pins(which);
     bool ok = map(c, info);
     if (ok) open_clocks(c, info);
     ok = ok && clocks_run(c, info);
@@ -308,12 +341,6 @@ bool set_up_bus(Bus which) noexcept {
 }
 
 void set_up_buses() noexcept {
-    MmioRegion pads, pins;
-    if (pads.map(kPadsPhys, kBlockBytes) && pins.map(kGpioPhys, kBlockBytes)) {
-        for (const Field &f : kI2c3Pads)
-            set_field(pads, f);
-        set_field(pins, kI2c3Pins);
-    }
     for (uint32_t bus = 0u; bus < kBuses; ++bus)
         (void)set_up_bus(static_cast<Bus>(bus));
 }
