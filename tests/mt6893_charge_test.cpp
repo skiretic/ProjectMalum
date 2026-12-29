@@ -232,6 +232,19 @@ bool hold() noexcept {
 }
 } // namespace malum::mt6893_awake
 
+namespace malum::mt6893_pd {
+bool g_talks; /* mt6893_pd_test.cpp has the real one */
+Agreed agreed() noexcept {
+    return {};
+}
+bool enabled() noexcept {
+    return false;
+}
+bool active() noexcept {
+    return g_talks;
+}
+} // namespace malum::mt6893_pd
+
 extern "C" {
 static int g_object;
 malum::IOService *kpi_IOPMPowerSource_powerSource() {
@@ -332,9 +345,14 @@ static void what_may_be_written() {
                 const uint8_t data[2] = {static_cast<uint8_t>(reg), static_cast<uint8_t>(value)};
                 if (!malum::mt6893_i2c::write_allowed(Bus::I2c5, static_cast<uint8_t>(chip), data, 2u))
                     continue;
+                /* mt6893_pd_test.cpp has these */
+                if ((chip == 0x34u && malum::mt6893_pd::charger_write_allowed(data[0], data[1])) ||
+                    (chip == 0x4Eu && malum::mt6893_pd::port_write_allowed(data, 2u) && reg != 0x2Fu))
+                    continue;
+                if (chip == 0x4Eu && reg == 0x2Fu && value == 0x21u) continue;
                 ++allowed;
                 if (chip == 0x34u && reg == 0x16u) {
-                    CHECK(value == 0x0Bu);
+                    CHECK(value == 0x0Bu || value == 0x4Fu); /* 4.4 V, and 7.8 for a supply of 9 V */
                     continue;
                 }
                 if (chip == 0x34u && reg != 0x13u &&
@@ -354,7 +372,7 @@ static void what_may_be_written() {
                 CHECK(reg != 0x13u || (value >= 0x20u && value <= 0xC3u && (value & 1u) == 0u));
                 CHECK(reg != 0x17u || (value >= 0x10u && value <= 0x3Bu));
             }
-    CHECK(allowed == 41u * 2u + 1u + 11u * 4u + 1u + 16u + 2u + 5u);
+    CHECK(allowed == 41u * 2u + 2u + 11u * 4u + 1u + 16u + 2u + 5u);
     const uint8_t two[3] = {0x13u, 0x22u, 0u};
     CHECK(!malum::mt6893_i2c::write_allowed(Bus::I2c5, 0x34u, two, 3u));
     /* The second charger: off, and its watchdog off. */

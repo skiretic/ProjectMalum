@@ -528,9 +528,17 @@ static void permissions() {
                     const uint8_t data[4] = {static_cast<uint8_t>(reg), static_cast<uint8_t>(value), 0u, 0u};
                     for (uint32_t length = 1u; length <= 3u; ++length) {
                         if (!write_allowed(bus, static_cast<uint8_t>(address), data, length)) continue;
+                        /* USB Power Delivery: mt6893_pd_test.cpp has these. 0x2F = 0 is older. */
+                        if (bus == Bus::I2c5 &&
+                            ((address == 0x34u && length == 2u &&
+                              malum::mt6893_pd::charger_write_allowed(data[0], data[1])) ||
+                             (address == 0x4Eu && malum::mt6893_pd::port_write_allowed(data, length) &&
+                              !(reg == 0x2Fu && value == 0u))))
+                            continue;
                         ++allowed;
                         if (bus == Bus::I2c5 && address == 0x34u && length == 2u &&
-                            (reg == 0x13u || reg == 0x17u || (reg == 0x16u && value == 0x0Bu) ||
+                            (reg == 0x13u || reg == 0x17u ||
+                             (reg == 0x16u && (value == 0x0Bu || value == 0x4Fu)) ||
                              (reg == 0x11u && value == 0u) || (reg == 0x1Au && (value & 15u) == 0u) ||
                              (reg == 0x1Du && (value == 0x52u || value == 0xD2u))))
                             continue;
@@ -552,7 +560,7 @@ static void permissions() {
                                (reg == 0x11u && (value & 0x4Fu) == 0x40u) ||
                                (reg == 0x15u && value == 0x8Au)));
                 }
-    CHECK(allowed == 2u + 41u * 2u + 1u + 11u * 4u + 4u + 19u + 5u + 2u);
+    CHECK(allowed == 2u + 41u * 2u + 2u + 11u * 4u + 4u + 19u + 5u + 2u);
 
     using pmic_allowed = bool (*)(uint16_t, uint16_t, uint16_t) noexcept;
     constexpr pmic_allowed pmic = malum::mt6893_pmic::write_allowed;

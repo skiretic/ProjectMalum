@@ -36,7 +36,7 @@ uint8_t g_power_set, g_power_clear; /* other bits of the port's power state */
 uint32_t g_lost_writes;             /* the next ones do not arrive */
 uint64_t g_kicked_us;
 int32_t g_mv;
-uint32_t g_age_ms; /* of the battery's reading */
+uint32_t g_age_ms;                 /* of the battery's reading */
 uint32_t g_ons, g_writes, g_wakes; /* g_wakes: before the thread, to the port controller */
 std::string g_log, g_args;
 void (*g_thread)(void *);
@@ -198,6 +198,19 @@ bool without_linux() noexcept {
 }
 } // namespace malum::mt6893_safety
 
+namespace malum::mt6893_pd {
+bool g_talks; /* mt6893_pd_test.cpp has the real one */
+Agreed agreed() noexcept {
+    return {};
+}
+bool enabled() noexcept {
+    return false;
+}
+bool active() noexcept {
+    return g_talks;
+}
+} // namespace malum::mt6893_pd
+
 extern "C" {
 void malum_darwin_iolog_tramp(const char *format, const uint64_t *args, size_t count) {
     uint64_t v[16] = {};
@@ -280,7 +293,8 @@ static void waking() {
         pp::start();
         CHECK(g_wakes == 0u && g_port[0x1C] == control && g_log.empty());
     }
-    for (const auto &[mode, control] : {std::pair{0x5A, 0x68}, std::pair{0x52, 0x60}, std::pair{0x7A, 0x68}}) {
+    for (const auto &[mode, control] :
+         {std::pair{0x5A, 0x68}, std::pair{0x52, 0x60}, std::pair{0x7A, 0x68}}) {
         reset("");
         g_port[0x8F] = static_cast<uint8_t>(mode);
         g_port[0x1C] = static_cast<uint8_t>(control);

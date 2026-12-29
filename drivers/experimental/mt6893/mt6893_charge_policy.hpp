@@ -13,7 +13,7 @@
  * bootloader's is 4.5.
  *
  * What a source offers is the resistor on its CC pin, but only as long as there is no USB Power Delivery contract: then that
- * resistor only says who may talk. macOS does not speak Power Delivery and cannot know the contract. So the limit that Linux
+ * resistor only says who may talk. Without mt6893_pd.cpp macOS does not speak Power Delivery and cannot know the contract. So the limit that Linux
  * found under its contract is the most until the supply has been away once. */
 
 #include <stdint.h>
@@ -69,6 +69,7 @@ inline constexpr int32_t kMostInputMa = 1500; /* whatever is offered or was foun
 inline constexpr int32_t kMoreInputMa =
     2500; /* Linux's from a source that offers 3 A, only with malum_charge=3 */
 inline constexpr int32_t kFloorMv = 4400;       /* Linux's */
+inline constexpr int32_t kNineFloorMv = 7800;   /* with 9 V, Linux's and Android's */
 inline constexpr int32_t kMostCurrentMa = 1500; /* Linux's and Android's */
 inline constexpr int32_t kMostVoltageMv = 4350;
 
@@ -85,7 +86,7 @@ inline constexpr uint8_t with_current(uint8_t reg, int32_t ma) noexcept {
 inline constexpr bool write_allowed(uint8_t reg, uint8_t value) noexcept {
     if (reg == kInputReg)
         return input_ma(value) >= kLeastMa && input_ma(value) <= kMoreInputMa && (value & 1u) == 0u;
-    if (reg == kFloorReg) return value == with_floor(1u, kFloorMv);
+    if (reg == kFloorReg) return value == with_floor(1u, kFloorMv) || value == with_floor(1u, kNineFloorMv);
     if (reg == kCurrentReg) return current_ma(value) >= kLeastMa && current_ma(value) <= kMostCurrentMa;
     return false;
 }
@@ -107,12 +108,18 @@ inline constexpr uint32_t kBackLooks = 5u; /* the same for temperatures that wer
 inline constexpr uint32_t kChargerHotMs = 60000u;
 inline constexpr int32_t kBoardWarmMc = 45000, kBoardMildMc = 42000; /* only for the battery's current */
 
+/* What mt6893_pd.cpp has agreed with the supply. Busy: it is about to, and only 500 mA may be taken meanwhile; it sees to that
+ * itself. */
+enum class Talk : uint32_t { None, Busy, Five, Nine };
+
 struct Look {
     uint32_t now_ms = 0u;
     bool ok = false; /* everything below was read just now */
     uint8_t boost = 0u, select = 0u, input = 0u, voltage = 0u, floor = 0u, current = 0u, watchdog = 0u,
             events = 0u;
     uint8_t pins = 0u, power = 0u, listens = 0u;
+    Talk talk = Talk::None;
+    int32_t talk_ma = 0;
     bool alone = false;   /* the second charger is known to be off */
     bool heat_ok = false; /* board and chip temperature are known, and fresh */
     int32_t board_mc = 0, chip_mc = 0;
@@ -130,6 +137,7 @@ enum class Why : uint32_t {
     Drops,
     WeSupply,
     Blind,
+    Talks,
     Contract,
     NotOurs
 };
@@ -157,6 +165,8 @@ inline constexpr const char *name(Why why) noexcept {
         return "the port gives power, nothing is changed";
     case Why::Blind:
         return "a reading is missing";
+    case Why::Talks:
+        return "the port asks the supply what it has";
     case Why::Contract:
         return "a contract for more than 5 V, only the battery's limit goes down against heat";
     case Why::NotOurs:
@@ -262,17 +272,23 @@ class Policy {
         if ((l.select >> 2 & 3u) != 2u || (l.input & 1u) != 0u || (l.watchdog & 1u << 7) != 0u ||
             voltage_mv(l.voltage) > kMostVoltageMv || floor_mv(l.floor) < 4400 || input_ma(l.input) > 3000)
             return {Why::NotOurs, 0, 0};
-        if (by_contract(l.floor)) return {Why::Contract, 0, 0};
+        if (l.talk == Talk::None && by_contract(l.floor)) return {Why::Contract, 0, 0};
         ours_ = true;
         const int32_t now_input = input_ma(l.input), now_current = current_ma(l.current);
         if (first) {
             known_ = true;
             /* Who listens may have a contract, and only its limit is known. */
-            contract_ = there && (l.listens & 1u) != 0u;
+            contract_ = there && (l.listens & 1u) != 0u && l.talk == Talk::None;
             found_ma_ = there ? at_most(now_input, most_ma_) : 0;
             found_current_ma_ = at_most(now_current, kMostCurrentMa);
             asked_ = at_most(now_input, most_ma_);
             since_ms_ = l.now_ms;
+        }
+        if (l.talk == Talk::Busy) {
+            restart(l.now_ms);
+            contract_ = false;
+            found_ma_ = 0;
+            return {Why::Talks, 0, 0};
         }
         if (there && !supply && (l.power & 1u) != 0u) {
             /* Not so much again from this one. */
@@ -294,7 +310,8 @@ class Policy {
             ceiling_ma_ = at_most(ceiling_ma_ + kStepMa, most_ma_);
             dropped_ms_ = l.now_ms;
         }
-        const int32_t offer = offered_ma(l.pins);
+        const bool agreed = l.talk != Talk::None;
+        const int32_t offer = agreed ? l.talk_ma : offered_ma(l.pins);
         if (!contract_ && offer != offer_) {
             offer_ = offer;
             if (!first) { /* it may say less than before */
@@ -324,7 +341,7 @@ class Policy {
         if (settled_ && l.now_ms - found_ms_ >= kTryAgainMs) settled_ = false;
         Decision d;
         d.why = settled_ ? Why::Floor : asked_ < top ? Why::Hold : top > kLeastMa ? Why::Top : Why::NoOffer;
-        if (l.now_ms - since_ms_ < kSteadyMs && !first_supply_)
+        if (l.now_ms - since_ms_ < kSteadyMs && !first_supply_ && !agreed)
             d.why = Why::New;
         else if (!settled_ && floor_looks_ == 0u && asked_ < top && l.now_ms - moved_ms_ >= kStepMs) {
             asked_ = at_most(asked_ + (weak_ ? kSmallStepMa : kStepMa), top);
@@ -335,7 +352,7 @@ class Policy {
             }
             d.why = Why::Up;
         }
-        d.floor_mv = kFloorMv;
+        d.floor_mv = l.talk == Talk::Nine ? kNineFloorMv : kFloorMv;
         d.input_ma = asked_;
         d.current_ma = battery(now_current);
         return d;

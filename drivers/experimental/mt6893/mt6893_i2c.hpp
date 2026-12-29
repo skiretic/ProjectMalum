@@ -8,7 +8,7 @@
  *
  * What may be written is a list, write_allowed(). Of the main charger it has the input limit and the battery's current
  * (mt6893_charge_policy.hpp) and the 5 V for the port (mt6893_port_power.hpp), and of the USB-C controller a few values of three
- * registers; the second charger can only be switched off. The
+ * registers, and the messages of USB Power Delivery (mt6893_pd_proto.hpp); the second charger can only be switched off. The
  * speaker amplifiers have a second list, amplifier_write(), for the audio driver, and a lock: after forbid_amplifiers() they
  * can only be switched off. */
 
@@ -16,6 +16,7 @@
 #include <stdint.h>
 
 #include "mt6893_charge_policy.hpp"
+#include "mt6893_pd_proto.hpp"
 #include "mt6893_port_power.hpp"
 
 namespace malum::mt6893_i2c {
@@ -33,10 +34,12 @@ inline constexpr uint8_t kSecondCharger = 0x1Au;         /* I2C3: SGM41513 */
 inline constexpr bool write_allowed(Bus bus, uint8_t address, const uint8_t *data, uint32_t length) noexcept {
     if (bus == Bus::I2c5 && address == mt6893_charge::kCharger)
         return length == 2u && (mt6893_charge::write_allowed(data[0], data[1]) ||
-                                mt6893_port_power::boost_write_allowed(data[0], data[1]));
+                                mt6893_port_power::boost_write_allowed(data[0], data[1]) ||
+                                mt6893_pd::charger_write_allowed(data[0], data[1]));
     if (bus == Bus::I2c5 && address == mt6893_charge::kPort)
-        return length == 2u && (mt6893_charge::port_write_allowed(data[0], data[1]) ||
-                                mt6893_port_power::role_write_allowed(data[0], data[1]));
+        return (length == 2u && (mt6893_charge::port_write_allowed(data[0], data[1]) ||
+                                 mt6893_port_power::role_write_allowed(data[0], data[1]))) ||
+               mt6893_pd::port_write_allowed(data, length);
     if (bus == Bus::I2c5) /* LDO3 and LDO5 control, LDO3 at 3.3 or 1.8 V: value, checksum, dummy.
                            * LDO2, the touchscreen's: 2.8 V and on, never off */
         return address == kCardSupplies && length == 4u &&
