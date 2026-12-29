@@ -92,6 +92,7 @@ struct State {
     bool charge_known;
     uint32_t clocks_up;        /* atomic */
     uint32_t fan_ready;        /* atomic: its registers are mapped and set */
+    uint32_t panicking;        /* atomic: only the whole fan from now on */
     const ClockDriver *clocks; /* atomic */
     int32_t sim_mc;
     uint32_t sim_ms;
@@ -156,17 +157,32 @@ void set_up_fan(uint32_t ticks) noexcept {
     g.gpio.wr32(FAN_POWER_MODE, g.gpio.rd32(FAN_POWER_MODE) & ~FAN_POWER_MODE_MASK);
 }
 
+uint32_t panic_ticks() noexcept {
+    return FAN_PERIOD_TICKS * g.fan_max / FAN_FULL - 1u;
+}
+
+/* This thread may still run on its core when another one panics. Whatever it wrote, the panic's speed comes last: either its write
+ * is later than the one here, or this sees its mark. */
+void after_panic(uint32_t ticks) noexcept {
+    __atomic_thread_fence(__ATOMIC_SEQ_CST);
+    if (__atomic_load_n(&g.panicking, __ATOMIC_ACQUIRE) != 0u && ticks != panic_ticks())
+        g.pwm.wr32(FAN_PWM_DUTY, panic_ticks());
+}
+
 bool set_fan(uint32_t duty) noexcept {
     if (!g.real) return true;
+    if (__atomic_load_n(&g.panicking, __ATOMIC_ACQUIRE) != 0u) duty = kDutyFull;
     if (duty > g.fan_max) duty = g.fan_max;
     const uint32_t ticks = FAN_PERIOD_TICKS * duty / FAN_FULL - 1u;
     /* Reads of the block with its clock stopped could hang: fan_is() looks at the clock first. */
     if (fan_is(ticks)) return true;
     if ((g.infra.rd32(FAN_GATE_STATUS) & FAN_GATE_BITS) == 0u) {
         g.pwm.wr32(FAN_PWM_DUTY, ticks);
+        after_panic(ticks);
         if (fan_is(ticks)) return true;
     }
     set_up_fan(ticks);
+    after_panic(ticks);
     const bool ok = fan_is(ticks);
     if (++g.fan_repairs <= 10u)
         klog("[MT6893-SAFETY] fan set up again: %s\n", ok ? "ok" : "ITS REGISTERS DO NOT KEEP THE VALUES");
@@ -639,11 +655,13 @@ void clocks_up(bool up) noexcept {
     __atomic_store_n(&g.clocks_up, up ? 1u : 0u, __ATOMIC_RELEASE);
 }
 void panicked() noexcept {
+    __atomic_store_n(&g.panicking, 1u, __ATOMIC_SEQ_CST);
+    __atomic_thread_fence(__ATOMIC_SEQ_CST);
     /* With its clock stopped or the pin given away the PWM is left alone: a read of the block could hang. */
     if (__atomic_load_n(&g.fan_ready, __ATOMIC_ACQUIRE) == 0u ||
         (g.infra.rd32(FAN_GATE_STATUS) & FAN_GATE_BITS) != 0u)
         return;
-    g.pwm.wr32(FAN_PWM_DUTY, FAN_PERIOD_TICKS * g.fan_max / FAN_FULL - 1u);
+    g.pwm.wr32(FAN_PWM_DUTY, panic_ticks());
 }
 bool test_fan(uint32_t percent) noexcept {
     if (percent != 0u && (percent < 30u || percent > 100u)) return false;

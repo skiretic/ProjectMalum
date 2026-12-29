@@ -37,7 +37,8 @@ Reading last_reading() noexcept;
 /* For a driver that raises the clocks of the cores. All of these neither lock nor wait.
  * clocks_up(true) asks for fast readings and the fan for them; the clocks may go up once Reading::fast says so. */
 void clocks_up(bool up) noexcept;
-/* In a panic, when nobody watches the temperatures any more: the fan as fast as it may. One write, no lock, no wait, no log. */
+/* In a panic, when nobody watches the temperatures any more: the fan as fast as it may. No lock, no wait, no log, and the
+ * watching thread does not slow it down again. */
 void panicked() noexcept;
 
 /* A measuring program sets the fan, 30 to 100 %, and has to repeat that at least every kFanTestMs: after that the whole fan

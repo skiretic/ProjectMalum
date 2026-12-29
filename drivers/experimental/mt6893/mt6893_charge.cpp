@@ -1,12 +1,14 @@
 /* Supply and battery of the Retroid Pocket 4 Pro: how much the MT6360 charger may take from the USB-C port, and a battery that
  * macOS can show. mt6893_charge_policy.hpp decides, and has the reasons.
  *
- * Boot-args: malum_charge=1 reads and logs, and writes only against heat: the battery's current goes down while the board is
- * warm, at 57 C the input too, and both come back to what Linux had. 2 lets the input go up to what the supply offers, 2.5 A at most. 3 also lets the
- * battery take up to 1.5 A, as Linux does. malum_charge_sim=1 to 6 is a made-up charger for QEMU: a good supply, a weak one,
- * one that comes and goes, none, one that the charger loses for 3 s in every 7, plugs in both ways.
- * malum_port=1 with any of them: once the supply that Linux left has gone, the port is made ready for a plug either way up, and the
- * input limit follows the new source, 1.5 A at most. With 1 the battery's current is then still only lowered, against heat.
+ * Boot-args: malum_charge=1 reads and logs, and writes only against heat: the battery's current goes down while the
+ * board is warm, at 57 C or without readings the input too, and both come back to what they were. 2 lets the input go up
+ * to what the supply offers, 2.5 A at most. 3 also lets the battery take up to 1.5 A, as Linux does. malum_charge_sim=1
+ * to 6 is a made-up charger for QEMU: a good supply, a weak one, one that comes and goes, none, one that the charger
+ * loses for 3 s in every 7, plugs in both ways.
+ * malum_port=1 with any of them: once the supply that Linux left has gone, the port is made ready for a plug either way
+ * up, and the input limit follows the new source, 1.5 A at most. With 1 the battery's current is then still only
+ * lowered, against heat.
  * malum_battery=1 with any of them shows macOS a battery. Then macOS uses its settings for laptops, which sleep after a minute
  * without input: only with mt6893_awake.cpp.
  *
@@ -46,6 +48,7 @@ namespace {
 
 constexpr uint32_t kEveryMs = 1000u, kLogMs = 60000u, kWaitMs = 200u, kWrongMax = 3u;
 constexpr uint32_t kBatteryEveryMs = 10000u, kLinesMax = 12u;
+constexpr uint32_t kRefusedMs = 60000u; /* then heat may try again */
 
 struct Registers {
     uint8_t reg;
@@ -183,12 +186,15 @@ template <class AnyBus> bool look_at(AnyBus &bus, Look &l) noexcept {
            bus.read(kPort, kControlReg, g.control);
 }
 
-/* Down before up, and the supply's side before the battery's. */
+/* Down before up, and the supply's side before the battery's. A limit that is already below the lowest one stays, except that a
+ * new supply gets that much. */
 template <class AnyBus> bool apply(AnyBus &bus, const Look &l, const Decision &d) noexcept {
     bool ok = true;
-    if (d.input_ma != 0 && input_ma(l.input) != d.input_ma)
+    const bool heat = d.why == Why::Hot || d.why == Why::Blind;
+    if (d.input_ma != 0 && input_ma(l.input) != d.input_ma && !(heat && input_ma(l.input) < d.input_ma))
         ok = bus.write(kInputReg, with_input(l.input, d.input_ma));
-    if (ok && d.current_ma != 0 && current_ma(l.current) != d.current_ma)
+    if (ok && d.current_ma != 0 && current_ma(l.current) != d.current_ma &&
+        !(d.current_ma == kLeastMa && current_ma(l.current) < kLeastMa))
         ok = bus.write(kCurrentReg, with_current(l.current, d.current_ma));
     return ok;
 }
@@ -251,7 +257,8 @@ void tell_macos(const Gauge &gauge, const Shown &shown, bool first) noexcept {
 void run(void *) noexcept {
     Policy policy(g.mode >= 3u, g.port != 0u ? kMostPlainMa : kMostInputMa);
     HeatOnly heat_only;
-    bool refused = false; /* the charger did not keep what was written */
+    bool refused = false, was_warm = false; /* refused: the charger did not keep what was written */
+    uint32_t refused_at = 0u;
     Port port;
     bool ours = false,
          blinked = false; /* with malum_port: Linux's supply is gone; one short look found no voltage */
@@ -274,8 +281,9 @@ void run(void *) noexcept {
         l.heat_ok = fresh && r.soc_ok && r.board_ok;
         l.board_mc = r.board_mc;
         l.chip_mc = r.soc_mc;
-        Decision d;
+        Decision d, todo;
         if (g.sim != 0u) fake_step(now);
+        const bool waits = refused && now - refused_at < kRefusedMs;
         const bool wrote = with_bus(kWaitMs, [&](auto &bus) {
             l.ok = look_at(bus, l);
             const Look real = l;
@@ -294,11 +302,11 @@ void run(void *) noexcept {
                 l.current = g.current;
             }
             if (__atomic_load_n(&g.stopping, __ATOMIC_ACQUIRE) != 0u) return true;
-            Decision todo = d;
+            todo = d;
             if (g.mode < 2u) {
-                todo = heat_only.of(policy, d);
-                if (refused) return true;
-                if (ours) todo.input_ma = d.input_ma;
+                todo = {d.why, 0, 0};
+                if (waits) return true;
+                todo = heat_only.of(policy.heat(), l, d, ours);
             }
             if (!apply(bus, l, todo)) return false;
             if (ours && port_failed < kWrongMax && port.gone(now, Port::empty(l, g.role, g.control)) &&
@@ -317,14 +325,34 @@ void run(void *) noexcept {
             klog("[MT6893-CHARGE] the charger answers again, after %u times\n", failed);
             failed = 0u;
         }
-        wrong = wrote || !l.ok ? 0u : wrong + 1u;
+        if (!wrote && l.ok)
+            ++wrong;
+        else if (!waits)
+            wrong = 0u;
+        if (refused && !waits && l.ok && (todo.input_ma != 0 || todo.current_ma != 0)) {
+            if (wrote) {
+                klog("[MT6893-CHARGE] the charger keeps what is written again\n");
+                refused = false;
+            } else {
+                refused_at = now; /* one try a minute */
+            }
+            wrong = 0u;
+        }
         if (wrong >= kWrongMax) {
-            klog("[MT6893-CHARGE] THE CHARGER DOES NOT KEEP WHAT IS WRITTEN: only reading from now on\n");
+            klog("[MT6893-CHARGE] THE CHARGER DOES NOT KEEP WHAT IS WRITTEN: only reading from now on, and "
+                 "one try a minute against heat\n");
             g.mode = 1u;
             g.port = 0u;
             refused = true;
+            refused_at = now;
             ours = false;
             wrong = 0u;
+        }
+        if (policy.heat().warm() != was_warm) {
+            was_warm = !was_warm;
+            klog("[MT6893-CHARGE] the board is %s: %d. The battery's limit was %d mA%s\n",
+                 was_warm ? "warm" : "no longer warm", l.board_mc, current_ma(l.current),
+                 was_warm ? ", 500 at most now, if its settings are known" : "");
         }
         const bool there = (l.power & 1u << 2) != 0u && (l.power & 1u) != 0u && (l.boost & 1u) == 0u;
         if (l.ok && fresh && r.battery_ok && Gauge::plausible(r.mv, r.ma))
@@ -336,7 +364,7 @@ void run(void *) noexcept {
         const bool news =
             (d.why != printed && d.why != Why::Hold) || ((g.mode >= 2u || ours) && d.input_ma != printed_ma);
         if (l.ok && (regular || (news && lines < kLinesMax))) {
-            print(regular ? "state" : "change", l, d, r, percent);
+            print(regular ? "state" : "change", l, g.mode < 2u ? todo : d, r, percent);
             ++lines;
             printed = d.why;
             printed_ma = d.input_ma;
@@ -387,7 +415,7 @@ bool quiesce(uint32_t wait_ms) noexcept {
             !bus.read(kCharger, kCurrentReg, current))
             return false;
         if ((boost & 1u) != 0u) return true;
-        const bool ok = bus.write(kInputReg, with_input(input, kLeastMa)) &&
+        const bool ok = (input_ma(input) <= kLeastMa || bus.write(kInputReg, with_input(input, kLeastMa))) &&
                         (g.mode < 2u || bus.write(kCurrentReg, with_current(current, kLeastMa)));
         klog("[MT6893-CHARGE] back at %d mA: %s\n", kLeastMa, ok ? "ok" : "NOT CONFIRMED");
         return ok;

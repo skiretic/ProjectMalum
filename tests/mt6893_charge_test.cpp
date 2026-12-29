@@ -492,10 +492,10 @@ static void trouble() {
         go(200u, [which](uint32_t look) {
             const bool hot = look >= 50u && look < 100u;
             if (which == 0)
-                g_reading.board_mc = hot ? 57000 : look < 120u ? 55000 - (look < 50u ? 10000 : 0) : 44000;
+                g_reading.board_mc = hot ? 57000 : look < 120u ? 56000 - (look < 50u ? 10000 : 0) : 44000;
             if (which == 1) g_reading.soc_mc = hot ? 96000 : 60000;
             if (which == 2) g_chip_hot = hot;
-            if (look > 51u && look < 100u) CHECK(limit() == 500 && current() == 500);
+            if (look > 56u && look < 100u) CHECK(limit() == 500 && current() == 500);
             if (which == 0 && look > 100u && look < 120u) CHECK(limit() == 500);
         });
         run();
@@ -522,7 +522,90 @@ static void trouble() {
         if (look > 152u && look < 200u) CHECK(limit() == 500 && current() == 500);
     });
     run();
-    CHECK(limit() == 1500 && current() == battery && logged("too hot"));
+    CHECK(limit() == input && current() == battery && logged("too hot") && logged("the board is warm: 46000") &&
+          logged("the board is no longer warm: 41000"));
+    /* A loose plug lowers the policy's own ceiling. That is no reason to come back with less. */
+    reset("malum_charge=1", true);
+    g_contract = 1500;
+    g_chip[0x13] = 0x72u;
+    started();
+    go(200u, [](uint32_t look) {
+        g_lost = look == 10u || look == 20u || look == 30u;
+        g_reading.board_mc = look >= 60u && look < 80u ? 57000 : 40000;
+        if (look > 62u && look < 80u) CHECK(limit() == 500 && current() == 500);
+    });
+    run();
+    CHECK(limit() == 1500 && current() == battery);
+    /* The chip: not for one reading, and 86 C is no reason to go on. */
+    reset("malum_charge=1", true);
+    g_contract = 1500;
+    g_chip[0x13] = 0x72u;
+    started();
+    go(200u, [](uint32_t look) {
+        g_reading.soc_mc = look == 20u || look == 30u || (look >= 50u && look < 80u) ? 96000 : 86000;
+        if (look < 50u) CHECK(g_writes == 0u);
+        if (look > 57u && look < 80u) CHECK(limit() == 500 && current() == 500);
+        if (look > 90u) CHECK(limit() == 1500 && current() == 1500);
+    });
+    run();
+    /* No contract, only a resistor that offers 3 A: back to what was there, not to the offer. With the port ours too. */
+    for (const char *args : {"malum_charge=1", "malum_charge=1 malum_port=1"}) {
+        reset(args);
+        started();
+        go(200u, [](uint32_t look) {
+            g_reading.board_mc = look >= 20u && look < 40u ? 58000 : 40000;
+            CHECK(limit() == 500 && current() == 500);
+        });
+        run();
+        CHECK(g_writes == 0u);
+        reset(args);
+        g_chip[0x13] = 0x4Au; /* 1000 mA */
+        started();
+        go(200u, [](uint32_t look) { g_reading.board_mc = look >= 20u && look < 40u ? 58000 : 40000; });
+        run();
+        CHECK(limit() == 1000 && g_writes == 2u);
+    }
+    /* Unplugged while it was hot: the next supply does not get the old one's limit. */
+    reset("malum_charge=1", true);
+    started();
+    go(200u, [](uint32_t look) {
+        g_reading.board_mc = look >= 20u && look < 60u ? 58000 : 40000;
+        g_plugged = look < 40u || look >= 50u;
+    });
+    run();
+    CHECK(limit() == 500 && current() == 1500);
+    /* No temperatures: after 5 s as if it were hot, and back with them. */
+    reset("malum_charge=1", true);
+    g_contract = 1500;
+    g_chip[0x13] = 0x72u;
+    started();
+    go(300u, [](uint32_t look) {
+        g_fresh = look < 20u || look >= 200u;
+        if (look < 23u) CHECK(limit() == 1500 && current() == 1500);
+        if (look > 28u && look < 200u) CHECK(limit() == 500 && current() == 500);
+    });
+    run();
+    CHECK(limit() == 1500 && current() == 1500);
+    /* Limits that are lower than ours stay, and come from nobody else's writes. */
+    for (const char *args : {"malum_charge=1", "malum_charge=2"}) {
+        reset(args, true);
+        g_contract = 1500;
+        g_chip[0x13] = 0x72u;
+        g_chip[0x17] = 0x08u; /* 300 mA */
+        started();
+        go(200u, [](uint32_t look) {
+            g_reading.board_mc = look < 20u ? 40000 : look < 60u ? 58000 : 40000;
+            CHECK(current() == 300);
+        });
+        run();
+        CHECK(limit() == 1500);
+    }
+    reset("malum_charge=1", true);
+    g_chip[0x13] = 0x22u - 0x10u; /* 300 mA */
+    started();
+    go(100u, [](uint32_t look) { g_reading.board_mc = look < 20u ? 40000 : look < 60u ? 58000 : 40000; });
+    run();
+    CHECK(limit() == 300 && current() == 1500);
     /* It does not keep what is written: tried three times, then left alone. */
     reset("malum_charge=1", true);
     g_deaf = true;
@@ -531,6 +614,26 @@ static void trouble() {
     go(60u);
     run();
     CHECK(g_writes == 3u && logged("only reading from now on"));
+    /* For 4 s: a minute later the heat counts again. */
+    reset("malum_charge=1", true);
+    g_contract = 1500;
+    g_chip[0x13] = 0x72u;
+    started();
+    go(200u, [](uint32_t look) {
+        g_deaf = look >= 20u && look < 24u;
+        g_reading.board_mc = look < 20u ? 40000 : look < 150u ? 60000 : 40000;
+        if (look > 90u && look < 150u) CHECK(limit() == 500 && current() == 500);
+    });
+    run();
+    CHECK(limit() == 1500 && current() == 1500 && logged("only reading from now on") && logged("written again"));
+    /* For good: one try a minute, not more. */
+    reset("malum_charge=1", true);
+    g_deaf = true;
+    g_reading.board_mc = 60000;
+    started();
+    go(330u);
+    run();
+    CHECK(g_writes >= 6u && g_writes <= 9u);
     /* A warm board, as under full load in Linux: the input stays, the battery gets less. */
     reset("malum_charge=3");
     g_reading.board_mc = 40000;

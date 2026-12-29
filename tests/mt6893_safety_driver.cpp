@@ -840,7 +840,7 @@ static void faults() {
 /* The deadline passes while the orderly stop is still stopping the devices. */
 /* A driver that has raised the clocks. */
 static uint32_t g_taken_back, g_checks;
-static bool g_clocks_good, g_fast_rows;
+static bool g_clocks_good, g_fast_rows, g_given_up;
 static constexpr safety::ClockDriver kClocks = {[](uint64_t) noexcept {
                                                     ++g_checks;
                                                     return g_clocks_good;
@@ -849,7 +849,8 @@ static constexpr safety::ClockDriver kClocks = {[](uint64_t) noexcept {
                                                     CHECK(model::g_halts == 0u);
                                                     ++g_taken_back;
                                                 },
-                                                []() noexcept { return g_fast_rows; }};
+                                                []() noexcept { return g_fast_rows; },
+                                                []() noexcept { return g_given_up; }};
 static void clocks() {
     const auto begin = [](const char *args = "") {
         model::reset(args);
@@ -917,9 +918,30 @@ static void clocks() {
     CHECK(!model::run(3u) && model::duty() == 255u && logged("fan test: no answer any more")); /* it has died */
     CHECK(!model::run(60u) && model::duty() == 255u);
     CHECK(safety::test_fan(0u) && !model::run(90u) && model::duty() == 77u);
-    /* A panic: the whole fan with one write, and nothing if its clock stands still. */
+    /* A panic: the whole fan at once, and the watching thread, on a core that still runs, does not slow it down. */
     safety::panicked();
     CHECK(model::duty() == 255u);
+    CHECK(!model::run(60u) && model::duty() == 255u);
+    /* It comes between that thread's look and its write. */
+    begin("malum_fan_busy=50");
+    model::g_board_raw = 1700;
+    __atomic_store_n(&safety::g.panicking, 1u, __ATOMIC_RELEASE);
+    safety::after_panic(1u);
+    CHECK(model::duty() == 255u);
+    /* With the PWM's clock stopped its registers are not touched: the model checks that. */
+    begin("malum_fan_busy=50");
+    model::reg(model::kInfra + 0x90u) |= FAN_GATE_BITS;
+    safety::panicked();
+    /* The clocks' driver has given up, and the cores are still fast. */
+    begin("malum_fan_busy=50");
+    model::g_board_raw = 1700; /* below 40 C */
+    safety::clocks_up(true);
+    CHECK(!model::run(60u) && model::duty() == 77u);
+    g_fast_rows = true;
+    CHECK(!model::run(5u) && model::duty() == 77u);
+    g_given_up = true;
+    CHECK(!model::run(1u) && model::duty() == 255u);
+    g_fast_rows = g_given_up = false;
     begin("malum_fan_busy=50 malum_fan_max=40"); /* a night: its own limit, as before */
     safety::clocks_up(true);
     CHECK(!model::run(60u) && model::duty() == 102u);

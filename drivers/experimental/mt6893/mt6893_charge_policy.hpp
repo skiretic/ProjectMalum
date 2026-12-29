@@ -80,9 +80,10 @@ inline constexpr uint32_t kSagLooks = 3u;     /* one after the other */
 inline constexpr uint32_t kTryAgainMs = 60000u;
 inline constexpr uint32_t kBlindMs = 5000u;
 /* The battery has no sensor. The board was at 52 C at most in Linux, with 2.5 A and every core busy. */
-/* Hot: little from the supply too, so the battery drains under load. That ends 3 C lower, as full load alone keeps the board at
- * about 50 C; the battery's own current stays at its lowest until kBoardMildMc. */
-inline constexpr int32_t kBoardHotMc = 57000, kBoardCoolMc = 54000, kChipHotMc = 95000, kChipCoolMc = 85000;
+/* Hot: little from the supply too, so the battery drains under load. That ends 2 C lower, as full load alone can keep the board
+ * at 54 C; the battery's own current stays at its lowest until kBoardMildMc. */
+inline constexpr int32_t kBoardHotMc = 57000, kBoardCoolMc = 55000, kChipHotMc = 95000, kChipCoolMc = 90000;
+inline constexpr uint32_t kChipLooks = 5u; /* one after the other: the chip jumps by 30 C within a second */
 inline constexpr int32_t kBoardWarmMc = 45000, kBoardMildMc = 42000; /* only for the battery's current */
 
 struct Look {
@@ -153,6 +154,35 @@ struct Decision {
     int32_t input_ma = 0, current_ma = 0;
 };
 
+/* What the temperatures ask for, whatever the supply does. One look a second. */
+class Heat {
+  public:
+    void step(const Look &l) noexcept {
+        if (l.heat_ok || !started_) seen_ms_ = l.now_ms;
+        started_ = true;
+        lost_ = l.now_ms - seen_ms_ >= kBlindMs;
+        charger_ = (l.events & 1u << 4) != 0u; /* its own limit */
+        if (!l.heat_ok) return;
+        if (l.board_mc >= kBoardHotMc) board_ = true;
+        if (l.board_mc < kBoardCoolMc) board_ = false;
+        chip_looks_ = (chip_ ? l.chip_mc < kChipCoolMc : l.chip_mc >= kChipHotMc) ? chip_looks_ + 1u : 0u;
+        if (chip_looks_ >= kChipLooks) {
+            chip_ = !chip_;
+            chip_looks_ = 0u;
+        }
+        if (l.board_mc >= kBoardWarmMc) warm_ = true;
+        if (l.board_mc < kBoardMildMc) warm_ = false;
+    }
+    /* Little from the supply and for the battery. Also without readings: nobody knows then. */
+    bool hot() const noexcept { return lost_ || charger_ || board_ || chip_; }
+    /* Little for the battery. */
+    bool warm() const noexcept { return warm_; }
+
+  private:
+    bool started_ = false, lost_ = false, charger_ = false, board_ = false, chip_ = false, warm_ = false;
+    uint32_t seen_ms_ = 0u, chip_looks_ = 0u;
+};
+
 class Policy {
   public:
     /* `charge_more`: also the battery's current, up to kMostCurrentMa. Otherwise it is only ever lowered. */
@@ -168,6 +198,7 @@ class Policy {
             return {Why::Blind, kLeastMa, kLeastMa};
         }
         seen_ms_ = l.now_ms;
+        heat_.step(l);
         /* The port controller says whether there is a voltage, the charger whether it can use it. On the device the second went
          * away for a second or more while the first stayed: that is the same supply, with the same contract. */
         const bool there = (l.power & 1u << 2) != 0u, supply = there && (l.events & 1u << 7) != 0u;
@@ -190,7 +221,6 @@ class Policy {
         const int32_t now_input = input_ma(l.input), now_current = current_ma(l.current);
         if (first) {
             known_ = true;
-            heat_ms_ = l.now_ms;
             /* Who listens may have a contract, and only its limit is known. */
             contract_ = there && (l.listens & 1u) != 0u;
             found_ma_ = there ? at_most(now_input, kMostInputMa) : 0;
@@ -227,13 +257,7 @@ class Policy {
             ceiling_ma_);
         if (asked_ > top) asked_ = least(top);
 
-        if (l.heat_ok) heat_ms_ = l.now_ms;
-        if (l.now_ms - heat_ms_ >= kBlindMs || (l.events & 1u << 4) != 0u ||
-            (l.heat_ok && (l.board_mc >= kBoardHotMc || l.chip_mc >= kChipHotMc)))
-            hot_ = true;
-        else if (l.heat_ok && l.board_mc < kBoardCoolMc && l.chip_mc < kChipCoolMc)
-            hot_ = false;
-        if (hot_) {
+        if (heat_.hot()) {
             asked_ = kLeastMa;
             moved_ms_ = l.now_ms;
             return {l.heat_ok ? Why::Hot : Why::Blind, asked_, kLeastMa};
@@ -258,11 +282,11 @@ class Policy {
             d.why = Why::Up;
         }
         d.input_ma = asked_;
-        d.current_ma = battery(l, now_current);
+        d.current_ma = battery(now_current);
         return d;
     }
 
-    bool warm() const noexcept { return warm_; }
+    const Heat &heat() const noexcept { return heat_; }
 
   private:
     static constexpr int32_t at_most(int32_t a, int32_t b) noexcept { return a < b ? a : b; }
@@ -275,41 +299,55 @@ class Policy {
         offer_ = 0;
     }
     /* More for the battery only while the input can carry it, and not into a warm one. */
-    int32_t battery(const Look &l, int32_t now) noexcept {
-        if (l.board_mc >= kBoardWarmMc)
-            warm_ = true;
-        else if (l.board_mc < kBoardMildMc)
-            warm_ = false;
+    int32_t battery(int32_t now) const noexcept {
         const int32_t most = charge_more_ ? kMostCurrentMa : found_current_ma_;
-        if (warm_) return kLeastMa;
+        if (heat_.warm()) return kLeastMa;
         if (charge_more_ && now < most && asked_ < kMostCurrentMa) return least(at_most(now, most));
         return least(most);
     }
 
+    Heat heat_;
     bool charge_more_;
     int32_t most_plain_;
-    bool started_ = false, known_ = false, ours_ = false, contract_ = false, hot_ = false, warm_ = false,
-         sagged_ = false;
+    bool started_ = false, known_ = false, ours_ = false, contract_ = false, sagged_ = false;
     bool first_supply_ = true, dropped_ = false; /* there since before the start: nothing to wait for */
-    uint32_t seen_ms_ = 0u, heat_ms_ = 0u, since_ms_ = 0u, moved_ms_ = 0u, sagged_ms_ = 0u, sags_ = 0u;
+    uint32_t seen_ms_ = 0u, since_ms_ = 0u, moved_ms_ = 0u, sagged_ms_ = 0u, sags_ = 0u;
     int32_t ceiling_ma_ = kMostInputMa, found_ma_ = 0, found_current_ma_ = kLeastMa, asked_ = kLeastMa,
             offer_ = 0;
 };
 
-/* What malum_charge=1 writes, which otherwise only reads: less when the board is warm, and afterwards what was there before. */
+/* What malum_charge=1 writes, which otherwise only reads: at most kLeastMa for the battery when the board is warm, and from the
+ * supply when it is hot. Never more than there was. Afterwards exactly what was there before the first write, however the
+ * policy would judge the supply; if that supply has gone meanwhile, its input limit does not come back. */
 class HeatOnly {
   public:
-    Decision of(const Policy &policy, const Decision &d) noexcept {
-        if (d.why == Why::Hot) hot_ = true;
-        if (hot_) return d; /* from then on also the way back up */
-        if (policy.warm()) lowered_ = true;
-        const bool there = d.why != Why::NoSupply && d.why != Why::Drops && d.why != Why::WeSupply &&
-                           d.why != Why::Blind && d.why != Why::NotOurs;
-        return {d.why, 0, there && lowered_ ? d.current_ma : 0};
+    /* `ours`: the port is, and the policy decides about the input. */
+    Decision of(const Heat &heat, const Look &l, const Decision &d, bool ours) noexcept {
+        Decision out = {d.why, ours ? d.input_ma : 0, 0};
+        if (ours || d.why == Why::NoSupply) input_ = {};
+        if (!l.ok || d.why == Why::NoSupply || d.why == Why::Drops || d.why == Why::WeSupply ||
+            d.why == Why::NotOurs)
+            return out;
+        if (!ours) out.input_ma = input_.step(heat.hot(), input_ma(l.input), kMostInputMa);
+        out.current_ma = battery_.step(heat.warm() || heat.hot(), current_ma(l.current), kMostCurrentMa);
+        return out;
     }
 
   private:
-    bool hot_ = false, lowered_ = false;
+    struct Limit {
+        int32_t before = 0; /* 0: not lowered */
+        /* What to write, 0: nothing. `most`: more is never written, whatever was there. */
+        int32_t step(bool low, int32_t now, int32_t most) noexcept {
+            if (low) {
+                if (now <= kLeastMa) return 0;
+                if (before == 0) before = now < most ? now : most;
+                return kLeastMa;
+            }
+            if (now == before) before = 0;
+            return before;
+        }
+    };
+    Limit input_, battery_;
 };
 
 /* The battery's level: from its voltage at the start, then by counting what goes in and out. macOS may shut down for a low

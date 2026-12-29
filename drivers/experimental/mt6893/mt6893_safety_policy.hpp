@@ -313,13 +313,13 @@ class Policy {
         } else if (near_ && s.now_ms - near_ms_ >= kFanFullMs) {
             near_ = false;
         }
-        if (near_) return false;
-        if (s.test_duty != 0u) {
+        if (near_ || frozen_) return false;
+        if (s.test_duty != 0u && !warm_long_) {
             duty_ = s.test_duty < kDutyQuiet ? kDutyQuiet : s.test_duty > kDutyFull ? kDutyFull : s.test_duty;
             duty_ms_ = s.now_ms;
             return true;
         }
-        if (busy_ >= kDutyFull || frozen_) return false;
+        if (busy_ >= kDutyFull) return false;
         if (s.now_ms - duty_ms_ < kBusyStepMs) return true;
         const uint32_t up = warm_long_ ? kDutyFull : busy_duty(board_.value(), busy_),
                        down = warm_long_ ? kDutyFull : busy_duty(board_.value() + kBusyBackMc, busy_);

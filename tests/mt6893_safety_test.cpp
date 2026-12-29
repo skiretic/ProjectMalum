@@ -172,6 +172,10 @@ static void busy_fan() {
     CHECK(stuck.last.duty == kDutyQuiet);
     stuck.go(15.0, with);
     CHECK(stuck.last.duty == 255u);
+    test = busy; /* a measurement does not hide it */
+    stuck.go(1.0, with);
+    CHECK(stuck.last.duty == 255u);
+    test = 0u;
     board = 38041;
     stuck.go(120.0, with);
     CHECK(stuck.last.duty == kDutyQuiet);
@@ -184,6 +188,10 @@ static void busy_fan() {
     CHECK(warm.last.duty == kDutyQuiet); /* not for a burst */
     warm.go(240.0, noisy);
     CHECK(warm.last.duty == 255u);
+    test = busy;
+    warm.go(10.0, noisy);
+    CHECK(warm.last.duty == 255u);
+    test = 0u;
     chip = 76000;
     warm.go(300.0, noisy);
     CHECK(warm.last.duty == kDutyQuiet);
