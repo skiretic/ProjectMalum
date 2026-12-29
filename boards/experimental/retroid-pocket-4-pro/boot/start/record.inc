@@ -1,4 +1,4 @@
-/* What the bootloader leaves: registers of USB, power, clocks and display, as "address value" lines in the log. Only reads. A
+/* What the bootloader leaves: registers of USB, power, clocks, pins, card, UFS and display, as "address value" lines in the log. Only reads. A
  * block whose clock is off hangs the bus when it is read, so its gates are looked at first and a stopped block is left out.
  * Each group is named before it is read: if one hangs, the watchdog resets, and the last line tells which. */
 
@@ -122,6 +122,53 @@ void record_usb() noexcept {
     (void)show(kXhci + length + 4u);
     (void)show(kXhci + length + 0x400u);
 }
+/* Always on, as loader.c and the drivers read them after Linux too. */
+void record_pins_and_power() noexcept {
+    group(12u, "pins");
+    for (uint32_t at = 0u; at < 7u; ++at) {
+        (void)show(0x10005000ULL + at * 0x10u); /* direction, output, input */
+        (void)show(0x10005100ULL + at * 0x10u);
+        (void)show(0x10005200ULL + at * 0x10u);
+    }
+    for (uint32_t at = 0x300u; at <= 0x4B0u; at += 0x10u)
+        (void)show(0x10005000ULL + at);
+    group(13u, "power domains");
+    constexpr uint16_t kSpm[] = {0x16C, 0x170, 0x354, 0x504}, kInfra[] = {0x228, 0x724};
+    show_all(0x10006000ULL, kSpm);
+    show_all(0x10001000ULL, kInfra);
+    group(14u, "clock firmware");
+    constexpr uint16_t kSram[] = {0x000, 0x004, 0x008, 0x00C, 0x010, 0x04C, 0x0A0, 0x0DC, 0x130, 0x16C, 0x2A0, 0x354, 0x358,
+                                  0x35C, 0x37C, 0x380, 0x384, 0x11E0, 0x11E4, 0x11E8, 0x1224, 0x1228, 0x122C};
+    show_all(0x0011BC00ULL, kSram);
+}
+
+void record_card() noexcept {
+    group(15u, "card clocks and supplies");
+    constexpr uint16_t kPll[] = {0x350, 0x354, 0x35C};
+    show_all(0x1000C000ULL, kPll);
+    (void)show(0x10000080ULL);
+    mt6893_i2c::Session bus(mt6893_i2c::Bus::I2c5, 100u);
+    /* LDO3, LDO5 and, for the touchscreen, LDO2: control, voltage */
+    constexpr uint8_t kSupplies[] = {0x05, 0x09, 0x0B, 0x0F, 0x11, 0x15};
+    for (const uint8_t reg : kSupplies) {
+        uint8_t reply[mt6893_sd::kLdoReadBytes] = {};
+        if (bus.read(mt6893_i2c::kCardSupplies, reg, reply, sizeof(reply)))
+            klog("64.%x %x\n", reg, reply[0]);
+        else
+            klog("64.%x no answer\n", reg);
+    }
+}
+
+/* The gates and the multiplexer that ufs_stop.h asks for. */
+void record_ufs() noexcept {
+    group(16u, "UFS");
+    if ((show(0x100000D0ULL) & (1u << 23)) != 0u || (show(0x100010ACULL) & (1u << 28 | 1u << 13 | 1u << 11)) != 0u) {
+        klog("left out\n");
+        return;
+    }
+    constexpr uint16_t kHost[] = {0x00, 0x08, 0x20, 0x30, 0x34, 0x50, 0x54, 0x58, 0x60, 0x70, 0x78};
+    show_all(0x11270000ULL, kHost);
+}
 } // namespace
 
 extern "C" void record(void) {
@@ -132,7 +179,10 @@ extern "C" void record(void) {
     show_all(0x10000000ULL, kTop);
     show_all(0x1000C000ULL, kPll);
     record_display();
+    record_pins_and_power();
     record_power_chips();
+    record_card();
+    record_ufs();
     record_usb();
     klog("end of the record\n");
 }
