@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import re
 import shutil
 import struct
 import subprocess
@@ -34,10 +35,33 @@ LK_LIMIT = 25 << 20  # kernel and RAM disk, packed: it stops at 26 MiB
 CONFIG_MAGIC = 0x31454741545334
 
 
+# With the MMU off all memory is of the Device type. There these abort or are undefined: exclusive and atomic instructions, dc zva and
+# its kin, memory copy and set instructions, memory tags. Unaligned accesses abort too: -mstrict-align, and a run with SCTLR_EL1.A set.
+NEEDS_MMU = re.compile(r"(ld|st)a?l?x[rp][bh]?|(cas|swp)p?t?a?l?[bh]?|(ld|st)t?(add|clr|eor|set|[su]max|[su]min)p?a?l?[bh]?|rcws?\w+|"
+                       r"(ld|st)64b\w*|(cpyf?|setg?)[pme]\w*|stz?2?gm?|stgp|ldgm?|dc (g?z?va|gva|gzva)|<unknown>")
+
+
 def tool(name: str) -> str:
     found = shutil.which(name) or shutil.which(name, path="/opt/homebrew/opt/llvm/bin:/opt/homebrew/bin")
     if not found:
         raise SystemExit(f"{name} not found")
+    return found
+
+
+def needs_mmu(elf: Path) -> list[str]:
+    """The instructions of a program that must not run with the MMU off, each with its address and function."""
+    text = subprocess.run([tool("llvm-objdump"), "-d", "--no-show-raw-insn", "--mattr=+all", str(elf)], check=True, capture_output=True, text=True).stdout
+    found, function, count = [], "", 0
+    for line in text.splitlines():
+        if m := re.fullmatch(r"[0-9a-f]+ <(.*)>:", line):
+            function = m[1]
+        elif m := re.match(r"\s*([0-9a-f]+):\s+(\S+)\s*(\S*)", line):
+            count += 1
+            what = f"{m[2]} {m[3].rstrip(',')}" if m[2] == "dc" else m[2]
+            if NEEDS_MMU.fullmatch(what):
+                found.append(f"{m[1]} {function}: {what}")
+    if not count:
+        raise SystemExit("BUG: nothing disassembled")
     return found
 
 
@@ -61,6 +85,8 @@ def build(partition: str, qemu: int = 0, record: bool = False) -> bytes:
         elf, raw = out / "stage1.elf", out / "stage1.bin"
         subprocess.run([tool("ld.lld"), "-pie", "--no-dynamic-linker", "--gc-sections", "-z", "notext", "--apply-dynamic-relocs", "-T",
                         str(HERE / "stage1.ld"), *objects, "-o", str(elf)], check=True)
+        if bad := needs_mmu(elf):
+            raise SystemExit("BUG: not possible with the MMU off:\n" + "\n".join(bad))
         subprocess.run([tool("llvm-objcopy"), "-O", "binary", "--set-section-flags", ".bss=alloc,load,contents", str(elf), str(raw)], check=True)
         return raw.read_bytes()
 

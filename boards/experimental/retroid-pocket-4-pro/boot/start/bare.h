@@ -7,6 +7,7 @@ extern "C" {
 #endif
 void put(char c); /* stage1.c: the log */
 uint64_t now_us(void);
+int attempt(void (*run)(void *), void *context); /* stage1.S: 1 if a data abort ended it. No destructor runs then */
 
 /* The card: its number of sectors, or 0. Then reads, and writes to the state of the partition that starts at `first` only. */
 uint64_t card_start(void);
