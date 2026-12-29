@@ -264,8 +264,8 @@ void run(void *) noexcept {
     bool refused = false, was_warm = false; /* refused: the charger did not keep what was written */
     uint32_t refused_at = 0u;
     Port port;
-    bool ours = false,
-         blinked = false; /* with malum_port: Linux's supply is gone; one short look found no voltage */
+    bool ours = g.port != 0u && mt6893_safety::from_bootloader(), /* there never was a contract of Linux's */
+        blinked = false; /* with malum_port: Linux's supply is gone; one short look found no voltage */
     uint32_t port_failed = 0u;
     Gauge gauge;
     Shown shown;
@@ -275,7 +275,7 @@ void run(void *) noexcept {
     uint32_t log_at = 0u, battery_at = 0u, wrong = 0u, failed = 0u;
     Why printed = Why::Hold;
     int32_t printed_ma = -1;
-    bool told = false, supply_told = false;
+    bool told = false, supply_told = false, told_sink = false;
     while (__atomic_load_n(&g.stopping, __ATOMIC_ACQUIRE) == 0u) {
         const auto now = static_cast<uint32_t>((now_usec() - start) / 1000u);
         const mt6893_safety::Reading r = mt6893_safety::last_reading();
@@ -291,6 +291,12 @@ void run(void *) noexcept {
         const bool waits = refused && now - refused_at < kRefusedMs;
         const bool wrote = with_bus(kWaitMs, [&](auto &bus) {
             l.ok = look_at(bus, l);
+            const uint8_t pins = l.pins, power = l.power;
+            if (l.ok && ours) as_sink(l, g.role);
+            if (l.ok && !told_sink && (pins != l.pins || power != l.power)) {
+                told_sink = true;
+                klog("[MT6893-CHARGE] the port says %x %x: we are the sink\n", pins, power);
+            }
             const Look real = l;
             if (blinked)
                 l.power &= static_cast<uint8_t>(~(1u << 2)); /* gone and back: another one, perhaps */

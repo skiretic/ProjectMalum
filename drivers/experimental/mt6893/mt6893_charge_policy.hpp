@@ -151,6 +151,18 @@ inline constexpr const char *name(Why why) noexcept {
     return "?";
 }
 
+/* After a start without Linux nobody has told the port controller to look for a connection or to take power. With fixed resistors
+ * it then never sets "we are the sink" and "sinking", but it reports the source's resistor and the voltage all the same, and the
+ * charger takes the power (seen on the device: pins 02, power 0C, and the battery's current fell). So with our resistor on the
+ * port, no toggling, and nobody giving power, we are the sink. */
+inline constexpr void as_sink(Look &l, uint8_t role) noexcept {
+    const bool fixed =
+        role == 0x0Au || role == 0x0Eu || role == 0x0Bu; /* kRoleBoth, kRoleOne, kRoleTwo below */
+    if (!fixed || (l.boost & 1u) != 0u || (l.power & 1u << 4) != 0u || (l.pins & 1u << 5) != 0u) return;
+    l.pins |= 1u << 4;
+    if ((l.power & 1u << 2) != 0u) l.power |= 1u;
+}
+
 /* By the resistor, in mA. 0: none, or not one that a source has. */
 inline constexpr int32_t offered_ma(uint8_t pins) noexcept {
     if ((pins & 1u << 4) == 0u) return 0;
