@@ -22,7 +22,7 @@
  *   bool loud();                     headphones may be as loud as in Android: with Mode::Headphones the amplifiers are locked off for good,
  *                                    with Mode::Follow only between loud_plug(true) and loud_plug(false)
  *   bool loud_plug(bool on);         on: locks the amplifiers and reads them back as off. off: gives them free, if the buffer is at -10 dB or less
- *   bool desktop();                  not a hands-on test: the speakers get kGainFieldSpeakers
+ *   bool desktop();                  not a hands-on test: the speakers get kGainFieldSpeakers and kGainSpeakers
  *   bool ending();                   the machine stops and waits for this
  *   void say(const char *, uint32_t reg, uint32_t value);
  *   void say_jack(...);              mt6893_audio_jack.hpp
@@ -45,6 +45,8 @@ inline constexpr uint32_t kMostChanges = 10u, kForgetTicks = 600u;
 /* The speakers and the headphones have volumes of their own, and the ring still holds up to 256 ms at the other one's. So after a change
  * nothing is heard for so many ticks. */
 inline constexpr uint32_t kOtherTicks = 40u;
+/* So many ticks in a row may the buffer's gain not go down from the speakers' to the headphones'. */
+inline constexpr uint32_t kMostLate = 100u;
 
 template <class Hw> class Path {
   public:
@@ -91,7 +93,7 @@ template <class Hw> class Path {
         if (!front_.moves([this](uint32_t &now) noexcept { return position(now); }, last_))
             return give_up("the stream does not run");
         if (!checked()) return give_up("no sound: the speakers stay off");
-        empty_ticks_ = changes_ = forget_ = other_ticks_ = 0u;
+        empty_ticks_ = changes_ = forget_ = other_ticks_ = late_ = 0u;
         unsteady_ = false;
         const jack::State state = jack_.begin();
         if (!speakers()) {
@@ -101,7 +103,7 @@ template <class Hw> class Path {
                                                   : "the jack is not clear: the speakers stay off");
             if (state == jack::State::Plugged && !plug_gain(true))
                 return give_up("the headphone buffer's gain does not go up");
-        } else if (!amplifiers_on()) {
+        } else if (!speakers_loud() || !amplifiers_on()) {
             return give_up("no sound: the speakers stay off");
         }
         return true;
@@ -195,7 +197,8 @@ template <class Hw> class Path {
         other_ticks_ = kOtherTicks;
     }
     bool audible() noexcept { /* and at its full level */
-        return running_ && level_ == top() && (front_.read(kMonitorLeft) | front_.read(kMonitorRight)) != 0u;
+        return running_ && level_ != 0u && level_ == top() &&
+               (front_.read(kMonitorLeft) | front_.read(kMonitorRight)) != 0u;
     }
     bool speaking() const noexcept { return speaking_; } /* the speakers' amplifiers are on */
     uint32_t level() const noexcept { return level_; }
@@ -205,6 +208,9 @@ template <class Hw> class Path {
     void look_at_jack() noexcept {
         if (opened_ && !running_) (void)jack_.follow();
     }
+
+    /* Between two streams, for the volume. */
+    jack::State glance() noexcept { return opened_ && !running_ ? jack_.glance() : jack::State::Unknown; }
 
     /* For a test, while it runs: every register of the path, each read alone. */
     bool snapshot(Snapshot &s) noexcept {
@@ -257,6 +263,7 @@ template <class Hw> class Path {
     bool loud_plug() noexcept { return hw_.jack_mode() == jack::Mode::Follow && hw_.loud(); }
     uint32_t top() noexcept {
         if (step_ == kGainLoud) return kGainFieldLoud;
+        if (step_ < kGainInUse && !speaking_) return 0u; /* the speakers' gain is not for headphones */
         return speaking_ && hw_.desktop() ? kGainFieldSpeakers : hw_.wall();
     }
     /* Mode::Follow: the buffer to the headphones' gain or back, in silence. Up only with the amplifiers off and locked, and they are free
@@ -272,6 +279,15 @@ template <class Hw> class Path {
         if (!codec::go_to(front_.put(), step_, to)) return false; /* give_up() takes the buffer off */
         step_ = to;
         return up || free_amplifiers();
+    }
+    /* The buffer to the speakers' gain, in silence and before their amplifiers go on. */
+    bool speakers_loud() noexcept {
+        if (!hw_.desktop() || step_ == kGainSpeakers) return true;
+        gain(0u);
+        if (!codec::go_to(front_.put(), step_, kGainSpeakers))
+            return false; /* give_up() takes the buffer off */
+        step_ = kGainSpeakers;
+        return checked();
     }
     bool free_amplifiers() noexcept {
         if (held_ && hw_.loud_plug(false)) held_ = false;
@@ -350,13 +366,19 @@ template <class Hw> class Path {
             }
         } else if (!speaking_ && state == jack::State::Plugged && loud_plug() && step_ != kGainLoud) {
             if (!plug_gain(true)) return give_up("the headphone buffer's gain does not go up");
+        } else if (!speaking_ && step_ == kGainSpeakers) {
+            /* Until this has worked there is silence: one answer of the power chip that is lost must not end the stream. */
+            if (!plug_gain(false) && ++late_ >= kMostLate)
+                return give_up("the headphone buffer's gain does not go down");
+            if (step_ == kGainInUse) late_ = 0u;
         } else if (!speaking_ && empty_ticks_ == kEmptyTicks && may_speak()) {
             const uint32_t less = top() / kRampSteps;
             if (level_ != 0u) {
                 gain(level_ > less ? level_ - less : 0u);
                 return true;
             }
-            if (!plug_gain(false) || !checked() || !amplifiers_on()) return give_up("the speakers stay off");
+            if (!plug_gain(false) || !checked() || !speakers_loud() || !amplifiers_on())
+                return give_up("the speakers stay off");
             other_ticks_ = hw_.desktop() ? kOtherTicks : 0u;
             hw_.say("no headphones: the speakers are on");
             ++changes_;
@@ -480,7 +502,7 @@ template <class Hw> class Path {
     jack::Watch<Hw> jack_;
     uint64_t ring_ = 0u;
     uint32_t bytes_ = 0u, level_ = 0u, last_ = 0u, still_ = 0u, empty_ticks_ = 0u, changes_ = 0u,
-             forget_ = 0u, other_ticks_ = 0u, step_ = kGainInUse;
+             forget_ = 0u, other_ticks_ = 0u, late_ = 0u, step_ = kGainInUse;
     bool held_ = false; /* the amplifiers, by plug_gain() */
     bool opened_ = false, speaking_ = false, running_ = false, codec_on_ = false, failed_ = false,
          unsteady_ = false;

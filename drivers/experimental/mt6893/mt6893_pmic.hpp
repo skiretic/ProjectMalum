@@ -160,7 +160,7 @@ inline constexpr bool audio_write(uint16_t reg, uint16_t mask, uint16_t value) n
     case 0x2608u:
         return whole && value == 0u;
     case 0x260Cu: { /* gain of the headphone buffer, which also feeds the speaker amplifiers. It counts backwards: 0 is
-                     * +8 dB, 18 is -10 dB, 30 is -22 dB, 31 is off. Louder than 18 is forbidden. */
+                     * +8 dB, 18 is -10 dB, 30 is -22 dB, 31 is off. Louder than 18: see below. */
         const uint32_t left = value & 31u;
         return (whole || mask == 0x0F9Fu) && left >= 18u && value == (left << 7 | left);
     }
@@ -179,6 +179,13 @@ bool allow_loud_headphones() noexcept;
 /* Takes that back, and gives the amplifiers free again if only hold_amplifiers() had locked them. False, and they stay locked, unless the
  * buffer reads -10 dB or less. */
 bool end_loud_headphones() noexcept;
+
+/* The same between -9 and -3 dB, for the speakers in macOS: only after allow_loud_speakers(). */
+inline constexpr bool loud_speakers_write(uint16_t reg, uint16_t mask, uint16_t value) noexcept {
+    return loud_headphones_write(reg, mask, value) && (value & 31u) >= 11u;
+}
+/* Once, by the audio driver, and never in its hands-on tests. */
+void allow_loud_speakers() noexcept;
 
 /* mt6893_audio_jack.hpp: exactly its sequences. */
 inline constexpr bool jack_write(uint16_t reg, uint16_t mask, uint16_t value) noexcept {

@@ -256,7 +256,7 @@ struct Player {
         if (std::abs((level) - (db)) > 0.6) std::printf("  %s is %.1f dB, not %.1f\n", #level, level, db);   \
         CHECK(std::abs((level) - (db)) <= 0.6);                                                              \
     } while (0)
-constexpr double kQuiet = -46.8, kSpeakersStart = -28.3;
+constexpr double kQuiet = -37.4, kSpeakersStart = -19.9;
 const char *const kLoudArgs = "malum_audio_loud=1";
 
 /* 1: headphones, stop, unplug, louder for the speakers, and the next plug still gets the headphones' own level. */
@@ -274,8 +274,8 @@ void slider_without_sound() {
         if (start_between) {
             p.start();
             p.run(300);
-            CHECK(p.most[1] == kNone); /* there it counts; 176 was too much before they had been heard */
-            NEAR(p.most[0], -23.8);
+            CHECK(p.most[1] == kNone); /* there it counts; more was too much before they had been heard */
+            NEAR(p.most[0], -10.3);
             p.plug(true);
             p.forget();
             p.run(300);
@@ -285,7 +285,7 @@ void slider_without_sound() {
             p.run(300);
         }
         NEAR(p.most[1], kQuiet);
-        CHECK(sim::g_shown == 55);
+        CHECK(sim::g_shown == 80);
         p.stop();
     }
     { /* the half second after a plug has gone out while it plays */
@@ -414,16 +414,16 @@ void out_and_in_again() {
     p.plug(true);
     p.start();
     p.run(300);
-    CHECK(sim::slide(80));
+    CHECK(sim::slide(100));
     p.run(20);
     model::g_pmic_dead = true;
     p.run(1);
     model::g_pmic_dead = false;
     for (int i = 0; i < 100; ++i) {
         p.run(1);
-        CHECK(p.now() > -38.5); /* no gap */
+        CHECK(p.now() > -31.0); /* no gap */
     }
-    CHECK(sim::g_shown == 80);
+    CHECK(sim::g_shown == 100);
     p.stop();
 }
 
@@ -473,16 +473,19 @@ void clip_across_a_start() {
 /* Both keep their own level, the user can change both, and a start is not cut off. */
 void own_levels() {
     Player p(kLoudArgs);
-    CHECK(sim::g_shown == 128 && !sim::slide(176)); /* a remembered volume before anything has been heard */
+    CHECK(sim::g_shown == 88 && !sim::slide(176) &&
+          sim::g_shown == 139); /* a remembered volume before anything has been heard */
     p.start();
     p.run(15);
     CHECK(p.first_sound >= 0 && p.first_sound < 8); /* short sounds, too, come at once */
-    p.run(285);
+    p.run(25);
     NEAR(p.most[0], kSpeakersStart);
+    p.run(260);
+    NEAR(p.most[0], -10.3);
     CHECK(sim::slide(176));
     p.forget();
     p.run(20);
-    NEAR(p.most[0], -10.3);
+    NEAR(p.most[0], -3.3);
     p.plug(true);
     p.forget();
     p.run(1);
@@ -495,21 +498,21 @@ void own_levels() {
         CHECK(p.now() >= last - 0.6 || p.now() == kNone);
         last = std::max(last, p.now());
     }
-    NEAR(last, kQuiet);
-    CHECK(sim::slide(100)); /* heard for two seconds: now louder is what the listener wants */
+    NEAR(last, -28.4);      /* what macOS remembered, but no more */
+    CHECK(sim::slide(110)); /* heard for two seconds: now louder is what the listener wants */
     p.forget();
     p.run(20);
-    NEAR(p.most[1], -29.9);
+    NEAR(p.most[1], -26.1);
     p.plug(false);
     p.run(200);
     CHECK(!hw::headphones() && sim::g_shown == 176);
     p.plug(true);
     p.forget();
     p.run(200);
-    NEAR(p.most[1], -29.9); /* their own, kept */
-    CHECK(sim::g_shown == 100);
+    NEAR(p.most[1], -26.1); /* their own, kept */
+    CHECK(sim::g_shown == 110);
     p.stop();
-    CHECK(sim::slide(60)); /* quieter without a stream counts for both */
+    CHECK(sim::slide(60)); /* without a stream, too */
     p.start();
     p.run(100);
     CHECK(sim::g_shown == 60);
@@ -527,6 +530,39 @@ void own_levels() {
     p.run(20);
     NEAR(p.most[1], -44.9);
     p.stop();
+    /* Short sounds with the slider moved between them: the headphones follow, from one stream to the next. */
+    Player h(kLoudArgs);
+    h.plug(true);
+    for (int i = 0; i < 12; ++i) {
+        h.start();
+        h.run(40);
+        h.stop();
+    }
+    NEAR(h.most[1], kQuiet);
+    CHECK(sim::slide(100) && !sim::slide(176) && sim::g_shown == 104 && sim::slide(100));
+    h.start();
+    h.run(40);
+    NEAR(h.most[1], -29.9);
+    CHECK(sim::slide(150)); /* louder than ever while it plays */
+    h.forget();
+    h.run(250);
+    NEAR(h.most[1], -11.1);
+    h.stop();
+    kpi_IOSleep(6000u);
+    h.start();
+    h.run(40);
+    NEAR(h.most[1], -11.1);
+    CHECK(sim::g_shown == 150);
+    h.stop();
+    /* The plug is out, and coreaudiod or a hand sets the speakers' volume while nothing plays; it is in again for the next sound. */
+    h.plug(false);
+    kpi_IOSleep(500u);
+    (void)sim::slide(176);
+    h.plug(true);
+    h.start();
+    h.run(100);
+    CHECK(h.most[1] < -10.5);
+    h.stop();
     /* Without the argument the headphones have 27 dB less, and start as loud. */
     Player q("");
     q.plug(true);

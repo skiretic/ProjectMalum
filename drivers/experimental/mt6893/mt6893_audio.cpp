@@ -201,12 +201,16 @@ void publish(engine &e) noexcept {
     }
 }
 
-/* On the work loop. The control shows the position of the output in use, and only a louder one than that is a wish to hear it louder. */
-void show_volume(engine &e, bool headphones) noexcept {
-    e.volumes.use(headphones);
-    const uint32_t value = e.volumes.position(),
-                   muted = __atomic_load_n(&e.volume, __ATOMIC_RELAXED) & kMutedBit;
+/* On the work loop. */
+void set_gain(engine &e) noexcept {
+    const uint32_t muted = __atomic_load_n(&e.volume, __ATOMIC_RELAXED) & kMutedBit;
     __atomic_store_n(&e.volume, e.volumes.gain() | muted, __ATOMIC_SEQ_CST);
+}
+/* The control shows the position of the output in use, and only a louder one than that is a wish to hear it louder. */
+void show_volume(engine &e, bool headphones, bool changed) noexcept {
+    e.volumes.use(headphones, changed);
+    const uint32_t value = e.volumes.position();
+    set_gain(e);
     bool shown = false;
     if (OSObject *number = e.control ? kpi_OSNumber_withNumber(value, 32u) : nullptr) {
         (void)kpi_IOAudioControl_hardwareValueChanged(e.control, number); /* does not call volume_changed() */
@@ -223,7 +227,7 @@ bool plugged_now() noexcept {
 /* At every start and when the sound goes to the other output. */
 void use_output(engine &e, bool headphones) noexcept {
     if (e.input || g_headphones) return;
-    show_volume(e, headphones);
+    show_volume(e, headphones, false);
     e.plugged = headphones && plugged_now();
     __atomic_store_n(&e.turn, e.turn + 1u, __ATOMIC_SEQ_CST); /* after the volume */
 }
@@ -234,12 +238,13 @@ void watch_output(engine &e, bool headphones, bool sounds) noexcept {
      * them. The sound goes on. */
     const bool before = e.plugged;
     e.plugged = headphones && plugged_now();
-    if (e.plugged && !before) show_volume(e, true);
+    if (e.plugged && !before) show_volume(e, true, true);
     if (__atomic_load_n(&e.clipped, __ATOMIC_ACQUIRE) !=
         e.turn) { /* the ring may still hold the other one's sound */
         if (g_real) hw::stay_quiet();
     } else if (sounds && (!headphones || e.plugged)) {
         e.volumes.sounds();
+        set_gain(e); /* it rises after the first sound */
     }
 }
 
@@ -500,7 +505,7 @@ IOReturn engine_clip(void *self, const void *mix, void *ring, uint32_t first, ui
                                 }
                             });
     if (g_real) cpu_cache_clean_inv(e->ring + first * e->channels, frames * kFrameBytes);
-    if (!g_headphones) e->average.add(squares, frames * e->channels, frames, g_cap);
+    if (!all) e->average.add(squares, frames * e->channels, frames, g_cap);
     e->gain = to;
     __atomic_store_n(&e->clipped, turn, __ATOMIC_RELEASE); /* its samples are in the ring */
     __atomic_fetch_add(&e->clips_ended, 1u, __ATOMIC_SEQ_CST);
@@ -563,8 +568,17 @@ IOReturn volume_changed(OSObject *target, IOAudioControl *, int32_t, int32_t val
         const bool sure = runs && (!g_real || (e->volumes.headphones()
                                                    ? hw::headphones() && hw::plug() == jack::State::Plugged
                                                    : !hw::headphones()));
-        good = e->volumes.take(static_cast<uint32_t>(value), sure);
+        const uint32_t v = static_cast<uint32_t>(value);
+        if (runs) {
+            good = e->volumes.take(v, sure);
+        } else {
+            const jack::State now = g_real ? hw::glance_at_jack() : jack::State::Unknown;
+            good = e->volumes.take_idle(v, now == jack::State::Empty     ? Volumes::Jack::Empty
+                                           : now == jack::State::Plugged ? Volumes::Jack::Plugged
+                                                                         : Volumes::Jack::Unclear);
+        }
         gain = e->volumes.gain();
+        if (!good) show_volume(*e, e->volumes.headphones(), false); /* what it is instead */
     }
     if (!good) {
         klog("[MT6893-AUDIO] volume %d refused, too loud for now\n", value);
@@ -649,8 +663,8 @@ bool engine_init_hardware(void *self, IOService *provider) noexcept {
     if (!e->input) {
         e->rng = calc::kDitherSeed;
         const Range &r = range();
-        e->volume = output_gain(r, r.start, false, g_cap);
         e->volumes.begin(g_loud, g_cap);
+        e->volume = g_headphones ? output_gain(r, r.start, false, g_cap) : e->volumes.gain();
         IOAudioControl *const control = kpi_IOAudioLevelControl_createVolumeControl(
             static_cast<int32_t>(r.start), 0, r.steps, r.min_db(), r.max_db, 0u, "All", 0u, kUsageOutput);
         const bool volume = add_control(*e, control, volume_changed);

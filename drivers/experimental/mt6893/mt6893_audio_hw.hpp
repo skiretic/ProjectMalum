@@ -35,6 +35,8 @@ void stay_quiet() noexcept;
 bool audible() noexcept;
 /* What the last tick saw at the jack. For the thread that calls tick(). */
 jack::State plug() noexcept;
+/* What it says now, while nothing plays. */
+jack::State glance_at_jack() noexcept;
 /* For a test, instead of tick() while nothing plays. */
 bool look_at_jack() noexcept;
 /* For a test, while the speakers' stream runs. */

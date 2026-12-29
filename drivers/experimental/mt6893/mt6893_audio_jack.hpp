@@ -152,6 +152,9 @@ template <class Hw> class Watch {
         return state_;
     }
 
+    /* While nothing plays: only a look, nothing is set up or acknowledged. Not clear before the first begin(). */
+    State glance() noexcept { return look(); }
+
     /* At every tick. */
     State follow() noexcept {
         (void)look();
