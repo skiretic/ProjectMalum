@@ -30,6 +30,7 @@ import pack  # noqa: E402
 MODES = {"debug": ["-O0", "-g", "-fsanitize=address,undefined", "-fno-sanitize-recover=all"],
          "release": ["-O2", "-DNDEBUG"]}
 
+APPLE_TREE = pack.DOWNLOADS / "DeviceTree.vma2macosap.bin"
 
 class TestMt6893Kext(unittest.TestCase):
     def run_cpp(self, name: str, *include: Path, args: tuple[str, ...] = ()) -> None:
@@ -70,6 +71,9 @@ class TestMt6893Kext(unittest.TestCase):
     def test_power_key(self) -> None:
         self.run_cpp("mt6893_power_key_test.cpp")
 
+    def test_heat_warning(self) -> None:
+        self.run_cpp("mt6893_heat_test.cpp")
+
     def test_screen_off(self) -> None:
         with tempfile.TemporaryDirectory() as td:
             subprocess.run([sys.executable, str(KEXT / "gen_vma2_kpi.py"), "--synthetic", "--out-dir", td], check=True, capture_output=True)
@@ -97,6 +101,17 @@ class TestMt6893Kext(unittest.TestCase):
                     pack.speaker_tuning(path)
         if private := os.environ.get("MALUM_SPEAKER_TUNING"):
             self.assertEqual(pack.speaker_tuning(Path(private)), Path(private).read_bytes())
+
+    @unittest.skipUnless(APPLE_TREE.is_file(), f"needs {APPLE_TREE}")
+    def test_heat_warning_node(self) -> None:
+        """Apple's driver starts on it, so it is there only if mt6893_heat.cpp answers."""
+        from appledt import DeviceTree
+        path = "/device-tree/arm-io/smc-tempsensor"
+        for heat in (False, True):
+            tree = DeviceTree(pack.device_tree(APPLE_TREE.read_bytes(), pack.TARGETS["qemu"], 1, 0, 0, heat=heat))
+            self.assertEqual(path in tree.nodes, heat)
+        self.assertEqual(tree.get(path, "compatible"), b"smc-tempsensor\0")
+        self.assertEqual(tree.get(path, "sensor"), b"mTPL")
 
     def test_clock_constants(self) -> None:
         """With MALUM_DYLD_CACHE=.../dyld_shared_cache_arm64e also against Apple's own pages, and with

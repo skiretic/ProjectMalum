@@ -10,6 +10,7 @@
 #include "mt6893_cpu_labels.hpp"
 #include "mt6893_sched_big.hpp"
 #include "mt6893_guide.hpp"
+#include "mt6893_heat.hpp"
 #include "mt6893_load.hpp"
 #include "mt6893_load_log.hpp"
 #include "mt6893_power_key.hpp"
@@ -163,6 +164,7 @@ extern "C" int malum_mt6893_before_find_bsd_root(char *rootName, unsigned int ro
         malum::mt6893_sched_big::start();
         (void)malum::mt6893_awake::hold();
         malum::mt6893_charge::start();
+        malum::mt6893_heat::start();
         malum::mt6893_load::start();
         malum::load_log::start();
 #ifdef MALUM_WIFI_SIM

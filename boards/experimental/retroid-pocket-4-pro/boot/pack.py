@@ -236,7 +236,7 @@ def speaker_tuning(path: Path) -> bytes:
 
 def device_tree(raw: bytes, t: Target, cores: int, tc_size: int, rd_size: int, root_system: bool = False,
                 usb_frame_va: int | None = None, *, display: bool = False, gpu: bool = False, radio_size: int = 0,
-                tuning: bytes = b"") -> bytes:
+                tuning: bytes = b"", heat: bool = False) -> bytes:
     dt = DeviceTree(raw)
     dt.resolve_placeholders()
     managed = MEM_SIZE - PANIC_SIZE
@@ -361,6 +361,15 @@ def device_tree(raw: bytes, t: Target, cores: int, tc_size: int, rd_size: int, r
         dt.children[io].append(path)
         dt.set(path, "name", path.rsplit("/", 1)[1].encode() + b"\0")
         dt.set(path, "compatible", b"malum,mt6893-safety\0")
+    if heat:  # malum_heat_warning=1, drivers/experimental/mt6893/mt6893_heat.cpp. As on a Mac: starts Apple's driver that reads this key
+        path = io + "/smc-tempsensor"
+        dt.nodes[path], dt.children[path] = {}, []
+        dt.children[io].append(path)
+        dt.set(path, "name", b"smc-tempsensor\0")
+        dt.set(path, "device_type", b"smctempsensor\0")
+        dt.set(path, "compatible", b"smc-tempsensor\0")
+        dt.set(path, "sensor", b"mTPL")
+        dt.set(path, "timerInterval", struct.pack("<I", 1000))  # ms
     if tuning:  # for drivers/experimental/mt6893/mt6893_audio_hw.cpp, if malum_audio=1 turns it on
         path = f"{io}/mt6893-audio"
         dt.nodes[path], dt.children[path] = {}, []
@@ -625,7 +634,8 @@ def main() -> None:
     dt = device_tree((DOWNLOADS / "DeviceTree.vma2macosap.bin").read_bytes(), t, cores, len(tc), len(rd), bool(a.root),
                      check_usb_frame(kc, int(json.loads(a.usb.read_text())["msi_frame_va"], 0)) if a.usb else None,
                      display="malum_display=1" in a.extra_args.split(), gpu=bool(a.gpu),
-                     radio_size=len(radio), tuning=speaker_tuning(a.speaker_tuning) if a.speaker_tuning else b"")
+                     radio_size=len(radio), tuning=speaker_tuning(a.speaker_tuning) if a.speaker_tuning else b"",
+                     heat="malum_heat_warning=1" in a.extra_args.split())
     if len(dt) > BA_PA - DT_PA:
         raise SystemExit("the device tree does not fit its place")
     picture, top = place_picture(len(rd))
