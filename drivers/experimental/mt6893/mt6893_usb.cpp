@@ -6,8 +6,9 @@
  * Set up here: the controller's clock gates, power and port in the host role, the PHY's role, a controller reset.
  * After a start without Linux also: a reset of both controllers, and the PHY's supplies and settings (mt6893_usb_phy.hpp).
  * Relied on from Linux: the PLLs, the PHY's supplies and calibration, and 5 V on the port. That comes from the
- * charger chip's boost converter and is on if Linux had a USB device attached when macOS was started. Nothing here
- * writes to the charger chip; its state is read and logged, to show who supplies the port.
+ * charger chip's boost converter and is on if Linux had a USB device attached when macOS was started. Without
+ * Linux mt6893_port_power.cpp switches it. Nothing here writes to the charger chip; its state is read and logged, to show who
+ * supplies the port.
  *
  * The controller also needs a plan for each interrupt and isochronous endpoint, which Apple's driver does not know:
  * mt6893_usb_proto.hpp, plan_periodic().

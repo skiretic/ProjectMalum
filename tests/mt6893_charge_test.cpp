@@ -304,16 +304,20 @@ static void what_may_be_written() {
                 if (!malum::mt6893_i2c::write_allowed(Bus::I2c5, static_cast<uint8_t>(chip), data, 2u))
                     continue;
                 ++allowed;
+                if (chip == 0x34u && reg == 0x11u) { /* the port's 5 V, for mt6893_port_power.cpp */
+                    CHECK(value <= 1u && !chg::write_allowed(data[0], data[1]));
+                    continue;
+                }
                 if (chip == 0x4Eu) {
                     CHECK((reg == 0x2Fu && value == 0u) || (reg == 0x1Cu && value == 0x70u) ||
-                          (reg == 0x1Au && value == 0x0Au));
+                          (reg == 0x1Au && (value == 0x0Au || value == 0x05u)));
                     continue;
                 }
                 CHECK(chip == 0x34u && (reg == 0x13u || reg == 0x17u));
                 CHECK(reg != 0x13u || (value >= 0x20u && value <= 0x73u && (value & 1u) == 0u));
                 CHECK(reg != 0x17u || (value >= 0x10u && value <= 0x3Bu));
             }
-    CHECK(allowed == 21u * 2u + 11u * 4u + 3u);
+    CHECK(allowed == 21u * 2u + 11u * 4u + 2u + 4u);
     const uint8_t two[3] = {0x13u, 0x22u, 0u};
     CHECK(!malum::mt6893_i2c::write_allowed(Bus::I2c5, 0x34u, two, 3u));
     /* The second charger: off, and its watchdog off. */

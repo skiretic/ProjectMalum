@@ -1,0 +1,371 @@
+/* Host test of the 5 V that the USB-C port gives. The real mt6893_port_power.cpp runs against a model of the MT6360's boost
+ * converter, its USB-C controller, and what may be plugged in. The rule is checked at every write and at every moment: 5 V only
+ * while there is no other voltage and one device's resistor. */
+#include <csetjmp>
+#include <cstdio>
+#include <cstring>
+#include <functional>
+#include <random>
+#include <string>
+
+#define MALUM_HOST_TEST 1
+#include "../drivers/experimental/mt6893/mt6893_port_power.cpp"
+
+static int g_failures = 0;
+#define CHECK(cond)                                                                                          \
+    do {                                                                                                     \
+        if (!(cond)) {                                                                                       \
+            std::fprintf(stderr, "FAIL %s:%d: %s\n", __FILE__, __LINE__, #cond);                             \
+            ++g_failures;                                                                                    \
+        }                                                                                                    \
+    } while (0)
+
+namespace pp = malum::mt6893_port_power;
+namespace safety = malum::mt6893_safety;
+
+namespace model {
+enum class Plug { None, Device, DeviceTurned, DeviceWithChip, Source, Cable, Debug, Hub };
+/* Source: USB-C, a voltage 150 ms after it finds our resistor. Cable: USB-A, always a voltage. DeviceWithChip: also a chip
+ * in the cable, on the other pin. Hub: has the resistor of a device, and 30 ms later a voltage of its own. */
+Plug g_plug;
+uint64_t g_plugged_us, g_now_us, g_on_us, g_wrong_us;
+uint8_t g_chip[256], g_port[256];
+bool g_dead, g_held, g_no_linux, g_weak, g_deaf, g_chip_stops;
+int32_t g_mv;
+uint32_t g_ons, g_writes;
+std::string g_log, g_args;
+void (*g_thread)(void *);
+std::function<bool()> g_every;
+std::jmp_buf g_out;
+
+bool boost() {
+    return (g_chip[0x11] & 1u) != 0u;
+}
+bool is_device() {
+    return g_plug == Plug::Device || g_plug == Plug::DeviceTurned || g_plug == Plug::DeviceWithChip;
+}
+bool outside() {
+    if (g_plug == Plug::Cable) return true;
+    if (g_plug == Plug::Hub) return g_now_us - g_plugged_us > 30000u;
+    return g_plug == Plug::Source && g_port[0x1A] != 0x05u && g_now_us - g_plugged_us > 150000u;
+}
+void plug(Plug p) {
+    g_plug = p;
+    g_plugged_us = g_now_us;
+}
+void refresh() {
+    if (g_chip_stops) g_chip[0x11] = 0u;
+    const bool volts = outside() || (boost() && !g_weak);
+    g_chip[0xE0] = volts ? 0x80u : 0u;
+    g_port[0x1E] = static_cast<uint8_t>(0x08u | (volts ? 4u : 0u) | (outside() ? 1u : 0u));
+    const bool source = g_port[0x1A] == 0x05u;
+    uint32_t one = 0u, two = 0u;
+    if (source) {
+        if (g_plug == Plug::Device || g_plug == Plug::DeviceWithChip || g_plug == Plug::Debug ||
+            g_plug == Plug::Hub)
+            one = 2u;
+        if (g_plug == Plug::DeviceTurned || g_plug == Plug::Debug) two = 2u;
+        if (g_plug == Plug::DeviceWithChip) two = 1u;
+    } else if (g_plug == Plug::Source || g_plug == Plug::Cable)
+        one = (g_port[0x1A] & 3u) == 2u ? 1u : 0u;
+    g_port[0x1D] = static_cast<uint8_t>((source ? 0u : 0x10u) | two << 2 | one);
+    /* Two voltages, or 5 V for nobody: at most until the next look or two. */
+    if (boost() && (outside() || !is_device()) &&
+        !g_dead) /* nobody can do anything while the chips are silent */
+        g_wrong_us = g_wrong_us == 0u ? g_now_us : g_wrong_us;
+    else
+        g_wrong_us = 0u;
+    CHECK(g_wrong_us == 0u || g_now_us - g_wrong_us <= 250000u);
+}
+void reset(const char *args, bool no_linux = true) {
+    std::memset(g_chip, 0, sizeof(g_chip));
+    std::memset(g_port, 0, sizeof(g_port));
+    g_chip[0x15] = 25u << 2; /* 5.05 V */
+    g_chip[0x1D] = 0x52u;
+    g_port[0x1A] = 0x0Eu; /* as the bootloader leaves it: one pin */
+    g_port[0x1C] = 0x70u;
+    g_port[0x1F] = 0x80u;
+    g_plug = Plug::None;
+    g_now_us = 5000000u;
+    g_plugged_us = g_wrong_us = 0u;
+    g_dead = g_held = g_weak = g_deaf = g_chip_stops = false;
+    g_no_linux = no_linux;
+    g_mv = 3900;
+    g_ons = g_writes = 0u;
+    g_log.clear();
+    g_args = std::string(" ") + args + " ";
+    g_thread = nullptr;
+    pp::g_started = pp::g_stopping = 0u;
+    pp::g_ours = false;
+}
+/* So many ms; `every` before each look, with the time since the start. */
+void run(uint32_t ms, std::function<void(uint32_t)> every = {}) {
+    const uint64_t from = g_now_us;
+    g_every = [=] {
+        const auto at = static_cast<uint32_t>((g_now_us - from) / 1000u);
+        if (every) every(at);
+        refresh();
+        return at < ms;
+    };
+    refresh();
+    if (!g_thread) pp::start();
+    CHECK(g_thread != nullptr);
+    if (g_thread && setjmp(g_out) == 0) g_thread(nullptr);
+}
+} // namespace model
+using namespace model;
+
+namespace malum::mt6893_i2c {
+Session::Session(Bus bus, uint32_t, bool) noexcept : bus_(static_cast<uint32_t>(bus)) {
+    CHECK(bus == Bus::I2c5 && !g_held);
+    held_ = ready_ = g_held = true;
+}
+Session::~Session() noexcept {
+    g_held = false;
+}
+bool Session::read(uint8_t address, uint8_t reg, uint8_t *data, uint32_t length) noexcept {
+    CHECK(length == 1u && (address == 0x34u || address == 0x4Eu));
+    refresh();
+    if (g_dead) return false;
+    *data = address == 0x34u ? g_chip[reg] : g_port[reg];
+    return true;
+}
+bool Session::write(uint8_t address, const uint8_t *data, uint32_t length) noexcept {
+    CHECK(length == 2u && write_allowed(Bus::I2c5, address, data, length));
+    if (g_dead) return false;
+    ++g_writes;
+    if (address == 0x34u) {
+        CHECK(data[0] == 0x11u);
+        if (data[1] == 1u) {
+            refresh();
+            CHECK(!outside() && (g_port[0x1E] & 4u) == 0u && is_device() && !boost() && g_mv >= 3500);
+            CHECK(g_port[0x1A] == 0x05u && g_port[0x2F] == 0u && g_port[0x1C] == 0x70u);
+            ++g_ons;
+            g_on_us = g_now_us;
+        }
+        if (!g_deaf) g_chip[0x11] = data[1];
+    } else {
+        /* A source's resistor only on an empty port, and ours only comes back once the 5 V are off. */
+        CHECK(!boost());
+        if (data[0] == 0x1Au && data[1] == 0x05u) CHECK((g_port[0x1E] & 4u) == 0u);
+        g_port[data[0]] = data[1];
+    }
+    refresh();
+    return true;
+}
+} // namespace malum::mt6893_i2c
+namespace malum::mt6893_safety {
+Reading last_reading() noexcept {
+    Reading r = {};
+    r.battery_ok = g_mv != 0;
+    r.mv = g_mv;
+    return r;
+}
+bool without_linux() noexcept {
+    return g_no_linux;
+}
+} // namespace malum::mt6893_safety
+
+extern "C" {
+void malum_darwin_iolog_tramp(const char *format, const uint64_t *args, size_t count) {
+    uint64_t v[16] = {};
+    char line[512];
+    for (size_t i = 0; i < count && i < 16u; ++i)
+        v[i] = args[i];
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wformat-nonliteral"
+#pragma clang diagnostic ignored "-Wformat-security"
+    std::snprintf(line, sizeof(line), format, v[0], v[1], v[2], v[3], v[4], v[5], v[6], v[7], v[8], v[9],
+                  v[10], v[11], v[12], v[13], v[14], v[15]);
+#pragma clang diagnostic pop
+    g_log += line;
+}
+void kpi_clock_get_uptime(uint64_t *t) {
+    *t = g_now_us;
+}
+void kpi_absolutetime_to_nanoseconds(uint64_t t, uint64_t *ns) {
+    *ns = t * 1000u;
+}
+void kpi_IOSleep(unsigned ms) {
+    CHECK(!g_held && ms != 0u);
+    for (; ms != 0u; --ms) { /* so that the rule is looked at every ms */
+        g_now_us += 1000u;
+        if (g_every && !g_every()) std::longjmp(g_out, 1);
+    }
+}
+void *kpi_IOCreateThread(malum::IOThreadFunc fn, void *) {
+    g_thread = fn;
+    return &g_thread;
+}
+int kpi_PE_parse_boot_argn(const char *name, void *value, int size) {
+    const auto at = g_args.find(" " + std::string(name) + "=");
+    if (at == std::string::npos) return 0;
+    const int v = std::stoi(g_args.substr(at + std::strlen(name) + 2u));
+    std::memcpy(value, &v, static_cast<size_t>(size));
+    return 1;
+}
+}
+
+static bool logged(const char *text) {
+    return g_log.find(text) != std::string::npos;
+}
+
+/* When it runs at all. */
+static void who_decides() {
+    for (const auto &[args, no_linux, runs] :
+         {std::tuple{"", true, true}, std::tuple{"", false, false}, std::tuple{"malum_usb_5v=1", false, true},
+          std::tuple{"malum_usb_5v=0", true, false}, std::tuple{"malum_usb_5v=2", true, false}}) {
+        reset(args, no_linux);
+        pp::start();
+        CHECK((g_thread != nullptr) == runs && g_writes == 0u && pp::quiesce(200u) && g_writes == 0u);
+    }
+    reset("");
+    g_dead = true;
+    pp::start();
+    CHECK(g_thread == nullptr && logged("does not answer"));
+}
+
+static void devices() {
+    for (const Plug p : {Plug::Device, Plug::DeviceTurned, Plug::DeviceWithChip}) {
+        reset("");
+        plug(p); /* there from the start */
+        run(20000u);
+        CHECK(boost() && g_ons == 1u && g_on_us > 5000000u + 4000000u && g_on_us < 5000000u + 7000000u &&
+              logged("5 V on"));
+        CHECK(pp::quiesce(200u) && !boost() && g_port[0x1A] == 0x0Au && logged("5 V off: ok"));
+        run(20000u); /* the thread ends, or would, without another try */
+        CHECK(!boost() && g_ons == 1u);
+    }
+    /* In and out again and again. */
+    reset("");
+    uint32_t looks_on = 0u;
+    run(120000u, [&](uint32_t ms) {
+        const bool in = ms % 12000u >= 4000u;
+        if (in != is_device()) plug(in ? Plug::Device : Plug::None);
+        looks_on += boost();
+    });
+    CHECK(g_ons == 10u && looks_on > 40000u && !logged("given up"));
+    /* As Linux leaves the port after a session with a contract. */
+    reset("malum_usb_5v=1", false);
+    g_port[0x2F] = 0x21u;
+    g_port[0x1C] = 0x71u;
+    run(20000u, [](uint32_t ms) {
+        if (ms == 8000u) plug(Plug::Device);
+    });
+    CHECK(boost() && g_port[0x2F] == 0u && g_port[0x1C] == 0x70u);
+    /* 5 V that Linux has switched on for a device stay Linux's. */
+    reset("malum_usb_5v=1", false);
+    plug(Plug::Device);
+    g_port[0x1A] = 0x04u;
+    g_chip[0x11] = 1u;
+    run(30000u);
+    CHECK(boost() && g_writes == 0u && g_ons == 0u && pp::quiesce(200u) && boost());
+}
+
+static void sources() {
+    for (const Plug p : {Plug::Source, Plug::Cable, Plug::Hub}) {
+        reset(""); /* there from the start: nothing is written at all */
+        plug(p);
+        g_port[0x1A] = p == Plug::Source ? 0x0Eu : 0x0Bu;
+        run(60000u);
+        CHECK(g_ons == 0u && g_writes == 0u);
+        for (uint32_t at = 5000u; at < 7300u; at += 7u) { /* at any moment, also while we ask */
+            reset("");
+            run(12000u, [&](uint32_t ms) {
+                if (ms == at) plug(p);
+            });
+            CHECK(g_ons == 0u && (g_port[0x1E] & 4u) != 0u && g_port[0x1A] == 0x0Au);
+        }
+        if (p == Plug::Hub) continue; /* from one device to the next within 200 ms cannot be told */
+        for (uint32_t at = 9000u; at < 9300u; at += 7u) { /* right after a device */
+            reset("");
+            plug(Plug::Device);
+            run(20000u, [&](uint32_t ms) {
+                if (ms == at) CHECK(boost());
+                if (ms == at) plug(p);
+            });
+            CHECK(g_ons == 1u && !boost() && (g_port[0x1E] & 4u) != 0u);
+        }
+    }
+    reset("");
+    plug(Plug::Debug);
+    run(20000u);
+    CHECK(g_ons == 0u);
+}
+
+static void doubts() {
+    const std::pair<const char *, std::function<void()>> cases[] = {
+        {"the boost is not set to 5 V", [] { g_chip[0x15] = 57u << 2; }},
+        {"the boost is not set to 5 V", [] { g_chip[0x15] = 0u; }},
+        {"boost register", [] { g_chip[0x11] = 4u; }},
+        {"watchdog runs", [] { g_chip[0x1D] = 0xD2u; }},
+        {"unknown settings", [] { g_port[0x1C] = 0x60u; }},
+        {"unknown resistors", [] { g_port[0x1A] = 0x4Au; }},
+        {"battery is low", [] { g_mv = 3550; }},
+        {"battery is low", [] { g_mv = 0; }},
+    };
+    for (const auto &[text, change] : cases) {
+        reset("");
+        plug(Plug::Device);
+        change();
+        run(30000u);
+        CHECK(g_ons == 0u && g_writes == 0u && logged(text));
+    }
+    /* The battery goes down while a device is there. */
+    reset("");
+    plug(Plug::Device);
+    run(40000u, [](uint32_t ms) {
+        if (ms == 10000u) CHECK(boost());
+        if (ms == 10000u) g_mv = 3550;
+        if (ms == 15000u) CHECK(boost());
+        if (ms == 15000u) g_mv = 3490;
+        if (ms == 20000u) g_mv = 3590;
+    });
+    CHECK(!boost() && g_ons == 1u);
+    /* Overloaded: no voltage arrives, the chip switches off, or it does not keep what is written. A few tries. */
+    for (const uint32_t what : {0u, 1u, 2u}) {
+        reset("");
+        plug(Plug::Device);
+        g_weak = what == 0u;
+        g_deaf = what == 2u;
+        run(200000u, [&](uint32_t) {
+            if (what == 1u) g_chip_stops = boost() && g_now_us - g_on_us > 20000u;
+        });
+        CHECK(!boost() && g_ons == 5u && g_port[0x1A] == 0x0Au && logged("given up"));
+    }
+    /* The chips fall silent: off as soon as they answer. */
+    reset("");
+    plug(Plug::Device);
+    run(30000u, [](uint32_t ms) {
+        if (ms == 10000u) g_dead = true;
+        if (ms == 10500u) plug(Plug::None);
+        if (ms == 15000u) g_dead = false;
+        if (ms == 15200u) CHECK(!boost());
+    });
+    CHECK(!boost() && g_ons == 1u && logged("do not answer"));
+}
+
+/* Anything but the hub in any order. The model checks the rule every ms. */
+static void anything() {
+    for (uint32_t seed = 1u; seed <= 60u; ++seed) {
+        std::mt19937 random(seed);
+        reset("");
+        uint32_t next = 0u;
+        run(120000u, [&](uint32_t ms) {
+            if (ms < next) return;
+            plug(static_cast<Plug>(random() % 7u));
+            next = ms + 1u + random() % (random() % 4u == 0u ? 6000u : 400u);
+        });
+        CHECK(pp::quiesce(200u) && !boost());
+    }
+}
+
+int main() {
+    who_decides();
+    devices();
+    sources();
+    doubts();
+    anything();
+    if (g_failures == 0) std::puts("mt6893_port_power_test: ok");
+    return g_failures != 0;
+}

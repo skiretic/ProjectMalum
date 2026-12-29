@@ -510,6 +510,11 @@ bool quiesce() noexcept {
     return true;
 }
 } // namespace malum::mt6893_usb
+namespace malum::mt6893_port_power {
+bool quiesce(uint32_t) noexcept {
+    return true;
+}
+} // namespace malum::mt6893_port_power
 namespace malum::mt6893_charge {
 bool quiesce(uint32_t) noexcept {
     return true;

@@ -14,6 +14,7 @@
 #include "mt6893_charge.hpp"
 #include "mt6893_i2c.hpp"
 #include "mt6893_load_log.hpp"
+#include "mt6893_port_power.hpp"
 #include "mt6893_safety.hpp"
 #include "mt6893_shutdown.hpp"
 #include "mt6893_touch.hpp"
@@ -120,6 +121,8 @@ void stop_devices() noexcept {
         klog("[MT6893-STOP] Bluetooth's DMA DOES NOT STOP\n");
 #endif
     const bool usb = step([] { return mt6893_usb::quiesce(); });
+    if (!step([] { return mt6893_port_power::quiesce(200u); }))
+        klog("[MT6893-STOP] THE PORT'S 5 V STAY ON\n");
     const bool gpu = step([] { return mt6893_gpu::quiesce(500u); });
     if (!step([] { return mt6893_audio::quiesce(1000u); })) klog("[MT6893-STOP] AUDIO'S DMA DOES NOT STOP\n");
     if (!step([] { return mt6893_charge::quiesce(200u); })) klog("[MT6893-STOP] the input limit STAYS UP\n");

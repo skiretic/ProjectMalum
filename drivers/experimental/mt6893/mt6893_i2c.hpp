@@ -6,8 +6,9 @@
  * is not interrupted. Sessions of different buses do not wait for each other. A thread must not open a second session
  * of a bus that it holds.
  *
- * What may be written is a list, write_allowed(). Of the main charger it has the input limit and the battery's current, and of
- * the USB-C controller one value each for three registers, see mt6893_charge_policy.hpp; the second charger can only be switched off. The
+ * What may be written is a list, write_allowed(). Of the main charger it has the input limit and the battery's current
+ * (mt6893_charge_policy.hpp) and the 5 V for the port (mt6893_port_power.hpp), and of the USB-C controller a few values of three
+ * registers; the second charger can only be switched off. The
  * speaker amplifiers have a second list, amplifier_write(), for the audio driver, and a lock: after forbid_amplifiers() they
  * can only be switched off. */
 
@@ -15,6 +16,7 @@
 #include <stdint.h>
 
 #include "mt6893_charge_policy.hpp"
+#include "mt6893_port_power.hpp"
 
 namespace malum::mt6893_i2c {
 
@@ -30,9 +32,11 @@ inline constexpr uint8_t kSecondCharger = 0x1Au;         /* I2C3: SGM41513 */
 /* A bare write, `data` starting with the register number. */
 inline constexpr bool write_allowed(Bus bus, uint8_t address, const uint8_t *data, uint32_t length) noexcept {
     if (bus == Bus::I2c5 && address == mt6893_charge::kCharger)
-        return length == 2u && mt6893_charge::write_allowed(data[0], data[1]);
+        return length == 2u && (mt6893_charge::write_allowed(data[0], data[1]) ||
+                                mt6893_port_power::boost_write_allowed(data[0], data[1]));
     if (bus == Bus::I2c5 && address == mt6893_charge::kPort)
-        return length == 2u && mt6893_charge::port_write_allowed(data[0], data[1]);
+        return length == 2u && (mt6893_charge::port_write_allowed(data[0], data[1]) ||
+                                mt6893_port_power::role_write_allowed(data[0], data[1]));
     if (bus == Bus::I2c5) /* LDO3 and LDO5 control, LDO3 at 3.3 or 1.8 V: value, checksum, dummy.
                            * LDO2, the touchscreen's: 2.8 V and on, never off */
         return address == kCardSupplies && length == 4u &&
