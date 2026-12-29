@@ -211,6 +211,7 @@ inline constexpr bool near_usual(uint32_t value, uint32_t usual) noexcept {
 
 struct Fuses {
     uint32_t golden;
+    uint32_t chip; /* which class of the MT6893: word 30 */
     uint32_t gain[kSensors];
     uint32_t clock[kControllers];
 };
@@ -228,6 +229,8 @@ inline const char *read_fuses(const uint8_t *p, uint32_t size, uint32_t crc, Fus
     };
     Fuses f = {};
     f.golden = p[fuse_byte(3u)];
+    for (uint32_t b = 0u; b < 4u; ++b)
+        f.chip |= static_cast<uint32_t>(p[4u * (1u + 30u) + b]) << 8u * b;
     if (f.golden == 0u || f.golden > kGoldenMax) return "the temperature is out of range";
     for (uint32_t i = 0u; i < kSensors; ++i) {
         f.gain[i] = three(4u + 4u * i, 5u + 4u * i, 6u + 4u * i);

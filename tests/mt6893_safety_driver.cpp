@@ -350,6 +350,7 @@ void hand_over_fuses(uint32_t golden, const std::function<void(uint8_t *)> &dama
         for (uint32_t b = 0u; b < 3u; ++b)
             put(safety::kFuseClock[i][b], clock_of(i) >> (8u * b));
     put(3u, golden);
+    p[4u * 31u] = 0x10u; /* the chip's class */
     if (damage) damage(p);
     const uint64_t at = safety::kHandoverPhys + safety::kFusesAt;
     reg(at) = static_cast<uint32_t>(safety::kFusesMagic);
@@ -709,6 +710,7 @@ static void without_linux() {
           model::reg(0x11EA0070u) == 0x01800000u && model::reg(0x11EA0020u) == 0x3Fu);
     CHECK(!model::run(120u) && model::duty() == 77u && !safety::g.suspect &&
           safety::g.sensors_on == 0x1FFFFu);
+    CHECK(safety::from_bootloader() && safety::chip_class() == 0x10u);
     CHECK(model::reg(safety::kLvtsCpuPhys + 0x54u) == model::clock_of(0u) * model::gain(0u) >> 14);
     /* The limit is where it should be. */
     model::g_soc_mc = 104000;
@@ -758,6 +760,7 @@ static void without_linux() {
         model::reset_cold();
         model::hand_over_fuses(40u, damage);
         CHECK(!model::run(60u) && model::duty() == 255u && logged(why) && !safety::g.cold);
+        CHECK(safety::from_bootloader() && safety::chip_class() == 0u);
         CHECK(safety::g.amplifiers_done && logged("second charger: off")); /* their buses work all the same */
     }
     model::reset_cold();
@@ -778,6 +781,7 @@ static void without_linux() {
     model::hand_over(40u, 47000, 42000);
     CHECK(!model::run(120u) && model::duty() == 77u && logged("Linux's record is there") &&
           model::reg(page + 16u) == 0u);
+    CHECK(!safety::from_bootloader() && safety::chip_class() == 0u);
     CHECK(!logged("I2C3 set up")); /* the buses, too */
 }
 

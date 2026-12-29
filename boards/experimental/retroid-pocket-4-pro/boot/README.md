@@ -80,6 +80,9 @@ cluster; both stay over kexec. `pack.py --mhz A55[,A78[,PRIME]]`, or `macos.mhz=
 the given clock. No other clock or voltage is ever requested, and without the option nothing is written. The loader prints
 the firmware's state and the measured clock in any case.
 
+Without Linux there is no table, and the loader leaves the clocks alone: `NOT USABLE` in its log is right then. With
+`malum_cpu=1` the kext starts the firmware itself and then asks for the clocks of `--mhz`.
+
 Nothing slows the cores down on that way: keep it to about 1350 MHz. Eight busy cores at the top rows can heat the chip
 above 82 C in about a second. Faster clocks are for `malum_cpu=1` ([malum-kext](../../../../drivers/README.md)), which starts
 from these rows and falls back to them.

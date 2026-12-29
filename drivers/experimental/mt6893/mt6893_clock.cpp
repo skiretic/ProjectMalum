@@ -3,6 +3,8 @@
  * A small processor in the chip (MCUPM) sets clocks and voltages. Linux started it and gave it the table that Linux uses
  * itself; both stay over kexec. A request is the number of a row in that table, one word for each cluster, and this file
  * never writes anything else. So no clock and no voltage can result that Linux does not use on this very device.
+ * After a start without Linux mt6893_clock_start.cpp has given it the chip maker's table, and only the rows up to its
+ * voltage limit are asked for.
  *
  * Boot-args: malum_cpu=1 lets every cluster go up row by row, as long as mt6893_clock_policy.hpp sees no reason against it.
  * malum_cpu_mhz=2000 is the fastest that any cluster may get. malum_cpu=2 does the same without a clock firmware and
@@ -19,6 +21,7 @@
 #include "mt6893_backlight.hpp"
 #include "mt6893_clock.hpp"
 #include "mt6893_clock_policy.hpp"
+#include "mt6893_clock_start.hpp"
 #include "mt6893_safety.hpp"
 #include "vma2_kpi.hpp"
 
@@ -30,6 +33,7 @@ constexpr uint32_t kEveryMs = 50u;
 constexpr uint32_t kAnswerMs = 500u;   /* the firmware takes a few ms */
 constexpr uint64_t kAliveUs = 500000u; /* check() */
 constexpr uint32_t kLogMs = 1000u, kStateMs = 60000u;
+constexpr uint32_t kSuppliesAt[] = {0x32Cu, 0x330u}; /* what the firmware gives the cores, in 10 uV */
 constexpr uint32_t kGuardAt[] = {0u, 4u, 8u, 12u, 0x2A0u};
 constexpr uint32_t kGuard[] = {0x55AA55AAu, 0xAA55AA55u, 0x55AA55AAu, 0xAA55AA55u, 0x55AA55AAu};
 
@@ -39,6 +43,7 @@ struct Driver {
     uint32_t clusters; /* the ones whose cores macOS runs */
     uint32_t allowed;  /* atomic */
     Table table;
+    uint32_t most_volt; /* steps; 0: Linux started the firmware, and its table is the limit */
     uint32_t start[kClusters];
     uint32_t asked[kClusters]; /* atomic */
     uint32_t ready, latched;   /* atomic */
@@ -97,6 +102,8 @@ const char *look(uint32_t now_ms) noexcept {
     if (g.simulated) return nullptr;
     for (uint32_t i = 0u; i < 5u; ++i)
         if (g.sram.rd32(kGuardAt[i]) != kGuard[i]) return "a guard word has changed";
+    for (const uint32_t at : kSuppliesAt)
+        if (g.most_volt != 0u && g.sram.rd32(at) > g.most_volt * 625u) return "a supply is above the limit";
     for (uint32_t c = 0u; c < kClusters; ++c) {
         if ((g.clusters >> c & 1u) == 0u) continue;
         const uint32_t row = get(g.asked[c]);
@@ -191,6 +198,10 @@ const char *prepare() noexcept {
     if (g.simulated) {
         pretend_table();
     } else {
+        using mt6893_clock_start::Outcome;
+        const Outcome begun = mt6893_clock_start::outcome();
+        if (begun == Outcome::Refused || begun == Outcome::Failed) return mt6893_clock_start::why();
+        if (begun == Outcome::Started) g.most_volt = mt6893_clock_start::most_steps();
         const uint64_t sram = g.page.rd64(8u * CH_CSRAM_PA);
         if (sram == 0u || !g.sram.map(sram, kSramSize)) return "there is no clock firmware";
         const char *wrong = read_table(g.table);
@@ -203,8 +214,10 @@ const char *prepare() noexcept {
     if (!g.simulated) {
         /* Linux told the firmware that a cluster is off once its last core had stopped. The loader takes that back, but only
          * for a cluster that it was given a clock for (pack.py --mhz); the first core's was never off. */
-        const uint32_t on = static_cast<uint32_t>(g.page.rd64(8u * CH_CLUSTERS)) |
-                            1u << core_cluster(static_cast<uint32_t>(g.page.rd64(8u * CH_BOOT)) & 7u);
+        const uint32_t on =
+            g.most_volt != 0u ? (1u << kClusters) - 1u /* mt6893_clock_start.cpp has announced all */
+                              : static_cast<uint32_t>(g.page.rd64(8u * CH_CLUSTERS)) |
+                                    1u << core_cluster(static_cast<uint32_t>(g.page.rd64(8u * CH_BOOT)) & 7u);
         const uint32_t left = g.clusters & ~on;
         for (uint32_t c = 0u; c < kClusters; ++c)
             if ((left >> c & 1u) != 0u && g.table.mhz(c, g.sram.rd32(CLOCK_NOW(c)) & kSlowest) > kCalmMhz)
@@ -225,6 +238,8 @@ const char *prepare() noexcept {
         if (g.start[c] < calm) g.start[c] = calm;
         g.asked[c] = g.simulated ? g.start[c] : g.sram.rd32(CLOCK_WANTED(c));
         top[c] = (g.clusters >> c & 1u) != 0u ? g.table.row(c, limit) : g.start[c];
+        while (g.most_volt != 0u && top[c] < kSlowest && g.table.word[c][top[c]] >> 16 > g.most_volt)
+            ++top[c];
     }
     g.governor.begin(g.start, top, 0u);
     return nullptr;
