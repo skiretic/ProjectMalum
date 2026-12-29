@@ -81,7 +81,9 @@ the given clock. No other clock or voltage is ever requested, and without the op
 the firmware's state and the measured clock in any case.
 
 Without Linux there is no table, and the loader leaves the clocks alone: `NOT USABLE` in its log is right then. With
-`malum_cpu=1` the kext starts the firmware itself and then asks for the clocks of `--mhz`.
+`malum_cpu=1` the kext starts the firmware itself and then asks for the clocks of `--mhz`, 1400 MHz at most. After a warm
+restart an old table may still be there, which the new firmware knows nothing of: an image made with `--from-bootloader`
+clears its guard words, unless something says that a Linux ran since the reset.
 
 Nothing slows the cores down on that way: keep it to about 1350 MHz. Eight busy cores at the top rows can heat the chip
 above 82 C in about a second. Faster clocks are for `malum_cpu=1` ([malum-kext](../../../../drivers/README.md)), which starts
