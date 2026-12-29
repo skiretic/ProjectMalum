@@ -40,8 +40,8 @@ struct Run {
     Policy policy;
     uint32_t now = 1000u;
     Decision last;
-    explicit Run(const Limits &l = {}, uint32_t start = 1000u, uint32_t duty = kDutyFull)
-        : policy(l, duty), now(start) {}
+    explicit Run(const Limits &l = {}, uint32_t start = 1000u, uint32_t duty = kDutyFull, uint32_t busy = kDutyFull)
+        : policy(l, duty, busy), now(start) {}
     /* Seconds until it stops, or -1. */
     double go(double seconds, const std::function<void(Sample &, double)> &change = {}) {
         const uint32_t start = now;
@@ -75,6 +75,96 @@ static void clocks_up() {
         s.soc_mc = 45000 + static_cast<int32_t>(t * 50000.0);
     });
     CHECK(at > 1.2 && at < 1.45);
+}
+
+/* The quieter fan with the clocks up. */
+static void busy_fan() {
+    CHECK(duty_of(30u) == 77u && duty_of(1u) == 77u && duty_of(40u) == 102u && duty_of(100u) == 255u && duty_of(900u) == 255u);
+    const uint32_t busy = duty_of(50u);
+    uint32_t before = 0u;
+    for (int32_t mc = -40000; mc < 120000; mc += 100) { /* never slower when warmer */
+        const uint32_t d = busy_duty(mc, busy);
+        CHECK(d >= before && d >= kDutyQuiet && d <= kDutyFull && d == busy_duty(mc, busy));
+        CHECK(busy_duty(mc, kDutyQuiet) <= d);
+        before = d;
+    }
+    CHECK(busy_duty(48000, busy) == busy && busy_duty(53000, busy) == busy && busy_duty(56000, busy) == 255u);
+
+    static int32_t board, chip;
+    static uint32_t test;
+    const auto with = [](Sample &s, double) {
+        s.clocks_up = true;
+        s.board_mc = board;
+        s.soc_mc = chip;
+        s.test_duty = test;
+    };
+    board = 38000, chip = 79000, test = 0u;
+    Run r({}, 1000u, kDutyFull, busy);
+    r.go(120.0, with);
+    CHECK(r.last.duty == kDutyQuiet && !r.last.fan_forced && r.last.next_ms == 100u);
+    /* Warmer and cooler: small steps, five seconds apart, and to and fro by a degree changes nothing. */
+    uint32_t last = r.last.duty, changes = 0u, changed = r.now;
+    const auto watch = [&](double seconds, const std::function<void(double)> &change) {
+        for (double t = 0.0; t < seconds; t += 0.1) {
+            change(t);
+            r.go(0.1, with);
+            if (r.last.duty == last) continue;
+            CHECK((r.last.duty > last ? r.last.duty - last : last - r.last.duty) <= kBusyStep && r.now - changed >= 4900u);
+            last = r.last.duty, changed = r.now, ++changes;
+        }
+    };
+    changed = 0u;
+    watch(300.0, [](double t) { board = 38000 + static_cast<int32_t>(t * 1000.0 / 24.0); });
+    CHECK(board > 50000 && r.last.duty == busy);
+    changes = 0u;
+    watch(120.0, [](double t) { board = static_cast<int32_t>(t) % 2 ? 46500 : 47500; });
+    CHECK(changes <= 3u);
+    changes = 0u;
+    watch(120.0, [](double t) { board = static_cast<int32_t>(t) % 2 ? 46500 : 47500; });
+    CHECK(changes == 0u);
+    /* A limit: the whole fan at the first reading, for half a minute, then down in small steps. */
+    for (const bool by_chip : {true, false}) {
+        board = 50000, chip = 79000;
+        r.go(120.0, with);
+        CHECK(r.last.duty == busy);
+        (by_chip ? chip : board) = by_chip ? 85000 : 56000;
+        r.go(by_chip ? 0.05 : 0.1, with);
+        CHECK(r.last.duty == 255u);
+        board = 50000, chip = 79000;
+        r.go(29.0, with);
+        CHECK(r.last.duty == 255u);
+        r.go(8.0, with);
+        CHECK(r.last.duty < 255u && r.last.duty >= 255u - 2u * kBusyStep);
+    }
+    /* A test: at once, but never against a limit or a sensor, and not with the clocks down. */
+    r.go(120.0, with);
+    test = duty_of(30u);
+    r.go(0.1, with);
+    CHECK(r.last.duty == 77u);
+    chip = 85000;
+    r.go(0.1, with);
+    CHECK(r.last.duty == 255u);
+    chip = 79000;
+    r.go(31.0, with);
+    CHECK(r.last.duty == 77u);
+    r.go(5.0, [](Sample &s, double) { s.clocks_up = true, s.test_duty = test, s.board_ok = false; });
+    CHECK(r.last.duty == 255u && r.last.fan_forced);
+    r.go(60.0, with);
+    CHECK(r.last.duty == 77u);
+    r.go(1.0, [](Sample &s, double) { s.test_duty = test, s.board_mc = 50000; });
+    CHECK(r.last.duty == 255u);
+    r.go(0.1, with);
+    chip = 106000;
+    CHECK(r.go(1.0, with) >= 0.0 && r.last.stop == Stop::SocHot && r.last.duty == 255u);
+    /* Without a measured speed all is as it was: the whole fan while the clocks are up. */
+    board = 38000, chip = 45000, test = 0u;
+    Run old;
+    old.go(60.0);
+    CHECK(old.last.duty == kDutyQuiet);
+    old.go(0.1, with);
+    CHECK(old.last.duty == 255u);
+    old.go(300.0, with);
+    CHECK(old.last.duty == 255u);
 }
 
 /* When the power goes without an orderly stop. */
@@ -605,6 +695,7 @@ static void load() {
 
 int main() {
     clocks_up();
+    busy_fan();
     cut();
     load();
     conversions();

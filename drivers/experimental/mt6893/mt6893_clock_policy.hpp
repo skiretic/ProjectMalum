@@ -115,7 +115,7 @@ class Governor {
         seen_ms_ = r.at_ms;
         for (uint32_t c = 0u; c < kClusters; ++c)
             if ((allowed >> c & 1u) == 0u && row_[c] < start_[c]) set(c, start_[c], now);
-        /* `fast` also means that the fan runs at full speed: it has to, before the heat is there. */
+        /* `fast` also means that the fan does what the safety rules ask of it. */
         if (!trusted(r) || !r.fast || !r.battery_ok) return to_start(now, Why::Blind);
         if (r.soc_mc >= kSlowestMc) {
             for (uint32_t c = 0u; c < kClusters; ++c)

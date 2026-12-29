@@ -80,7 +80,8 @@ struct State {
     uint64_t run_end;    /* RL_LAST as loader.c set it, 0: the watchdog is not restarted */
     uint32_t mode, sim;
     bool stops_end_run; /* atomic */
-    uint32_t fan_repairs, fan_start, fan_max;
+    uint32_t fan_repairs, fan_start, fan_max, fan_busy;
+    uint64_t fan_test; /* atomic: until when in us << 8 | duty, 0: no test */
     bool amplifiers_done;
     int32_t charger2; /* -1: no answer, -2: not asked yet */
     uint32_t charge_start, charge_now;
@@ -169,6 +170,16 @@ bool set_fan(uint32_t duty) noexcept {
     if (++g.fan_repairs <= 10u)
         klog("[MT6893-SAFETY] fan set up again: %s\n", ok ? "ok" : "ITS REGISTERS DO NOT KEEP THE VALUES");
     return ok;
+}
+
+/* What a measuring program wants, 0: there is none. The whole fan once it has gone silent. */
+uint32_t fan_test(uint64_t now_us, bool &silent) noexcept {
+    const uint64_t test = __atomic_load_n(&g.fan_test, __ATOMIC_ACQUIRE);
+    if (test == 0u) return 0u;
+    const bool late = now_us > test >> 8;
+    if (late && !silent) klog("[MT6893-SAFETY] fan test: no answer any more, the whole fan\n");
+    silent = late;
+    return late ? kDutyFull : static_cast<uint32_t>(test & 0xFFu);
 }
 
 /* One reading of the chip's sensors: the hottest, if all of the CPU's answer. */
@@ -450,14 +461,14 @@ void publish(const Sample &s, const Decision &d, bool fan_ok) noexcept {
 void watch(void *) {
     Policy policy(limits_from(static_cast<int32_t>(argument("malum_safety_c", 0u)),
                               static_cast<int32_t>(argument("malum_safety_mv", 0u))),
-                  g.fan_start);
+                  g.fan_start, g.fan_busy);
     const uint64_t start = now_usec();
     __atomic_store_n(&g.start_us, start, __ATOMIC_RELEASE);
     const uint32_t log_s = argument("malum_safety_log", 0u);
     const uint32_t log_every = log_s == 0u || log_s > 60u ? kLogEveryMs : 1000u * log_s;
     uint32_t log_at = 0u, bus_at = 0u, bus_every = kBusEveryMs, slow_at = 0u;
     Sample known; /* with the last board and battery */
-    bool forced = false, soon = false;
+    bool forced = false, soon = false, test_silent = false;
     Stop reported = Stop::None;
     for (;;) {
         const auto now = static_cast<uint32_t>((now_usec() - start) / 1000u);
@@ -482,6 +493,7 @@ void watch(void *) {
             bus_at = now + bus_every;
         }
         Sample s = measure(now, up, fast, slow);
+        s.test_duty = fan_test(now_usec(), test_silent);
         s.still_fast = clocks && clocks->still_fast && clocks->still_fast();
         if (!g.real) /* every simulated core is as warm as the chip */
             for (int32_t &t : g.cpu_mc)
@@ -617,6 +629,12 @@ Reading last_reading() noexcept {
 void clocks_up(bool up) noexcept {
     __atomic_store_n(&g.clocks_up, up ? 1u : 0u, __ATOMIC_RELEASE);
 }
+bool test_fan(uint32_t percent) noexcept {
+    if (percent != 0u && (percent < 30u || percent > 100u)) return false;
+    __atomic_store_n(&g.fan_test, percent == 0u ? 0u : (now_usec() + 1000u * kFanTestMs) << 8 | duty_of(percent),
+                     __ATOMIC_RELEASE);
+    return true;
+}
 void stops_end_run() noexcept {
     __atomic_store_n(&g.stops_end_run, true, __ATOMIC_RELEASE);
 }
@@ -670,6 +688,9 @@ void start() noexcept {
         klog("[MT6893-SAFETY] TEST ONLY: the fan never runs faster than %u/255, whatever happens\n",
              g.fan_max);
     }
+    const uint32_t busy = argument("malum_fan_busy", 0u);
+    g.fan_busy = busy == 0u ? kBusyDuty : duty_of(busy);
+    klog("[MT6893-SAFETY] fan with the clocks up: %u/255 at full load, the whole fan near a limit\n", g.fan_busy);
     take_handover();
     if (g.real) {
         if (!map_all()) {

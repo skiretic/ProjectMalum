@@ -904,6 +904,21 @@ static void clocks() {
     CHECK(!model::run(3u) && !safety::last_reading().fast && model::duty() > 200u);
     CHECK(!model::run(60u) && model::duty() == 77u && g_taken_back == 0u);
 
+    /* The quieter fan, and a program that sets it. */
+    begin("malum_fan_busy=50");
+    CHECK(logged("127/255 at full load"));
+    safety::clocks_up(true);
+    CHECK(!model::run(60u) && safety::last_reading().fast && model::duty() == 77u);
+    CHECK(!safety::test_fan(29u) && !safety::test_fan(101u) && !model::run(1u) && model::duty() == 77u);
+    CHECK(safety::test_fan(65u) && !model::run(1u) && model::duty() == 165u && safety::last_reading().duty == 165u &&
+          safety::last_reading().fast);
+    CHECK(!model::run(8u) && model::duty() == 165u && safety::test_fan(65u) && !model::run(8u) && model::duty() == 165u);
+    CHECK(!model::run(3u) && model::duty() == 255u && logged("fan test: no answer any more")); /* it has died */
+    CHECK(!model::run(60u) && model::duty() == 255u);
+    CHECK(safety::test_fan(0u) && !model::run(90u) && model::duty() == 77u);
+    begin("malum_fan_busy=3");
+    CHECK(logged("77/255 at full load"));
+
     /* The limit: off within half a second, and the clocks are down before the stop begins. */
     begin();
     safety::clocks_up(true);

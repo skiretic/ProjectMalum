@@ -6,7 +6,7 @@
  *
  * Boot-args: malum_cpu=1 lets every cluster go up row by row, as long as mt6893_clock_policy.hpp sees no reason against it.
  * malum_cpu_mhz=2000 is the fastest that any cluster may get. malum_cpu=2 does the same without a clock firmware and
- * writes nothing (QEMU). Needs malum_safety=1 with the whole fan.
+ * writes nothing (QEMU). Needs malum_safety=1 without malum_fan_max.
  *
  * Whatever does not fit ends it for good, with the start rows: a table or a guard word that changes, a firmware that does
  * not do what it was asked, a thread that stands still. */

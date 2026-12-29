@@ -6,8 +6,10 @@
  * All clients share one GPU address space, so only WindowServer and root get past the questions about the device. */
 
 #include "mt6893_gpu_client.hpp"
+#include "mt6893_clock.hpp"
 #include "mt6893_gpu_clock.hpp"
 #include "mt6893_load_log.hpp"
+#include "mt6893_safety.hpp"
 
 #include "g77_service.hpp"
 #include "malum_platform.hpp"
@@ -529,6 +531,24 @@ IOReturn client_method(void *self, uint32_t method, IOExternalMethodArguments *a
         if (count != load_log::kDraws) return kIOReturnBadArgument;
         const uint64_t draws[load_log::kDraws] = {in[0], in[1], in[2], in[3]};
         load_log::count_draws(draws);
+        return kIOReturnSuccess;
+    }
+    case MALUM_FAN_TEST: {
+        if (kpi_kauth_getuid() != 0u) return kIOReturnNotPrivileged;
+        if (count > 1u || !a.scalarOutput || a.scalarOutputCount < MALUM_FAN_WORDS) return kIOReturnBadArgument;
+        if (count && (in[0] > 100u || !mt6893_safety::test_fan(static_cast<uint32_t>(in[0])))) return kIOReturnBadArgument;
+        const mt6893_safety::Reading r = mt6893_safety::last_reading();
+        const mt6893_clock::State c = mt6893_clock::state();
+        uint32_t mhz[3] = {c.mhz[0], c.mhz[1], c.mhz[2]};
+        (void)mt6893_clock::now_mhz(mhz);
+        const auto word = [](int32_t v) { return static_cast<uint64_t>(static_cast<int64_t>(v)); };
+        const uint64_t words[MALUM_FAN_WORDS] = {
+            r.duty, word(r.soc_mc), word(r.board_mc), mhz[0], mhz[1], mhz[2], c.why, word(r.mv), word(r.ma),
+            c.runs && r.protects && !r.stopping && r.soc_ok && r.board_ok && r.exact && r.fast && r.battery_ok,
+            r.now_ms - r.at_ms};
+        for (uint32_t i = 0; i < MALUM_FAN_WORDS; ++i)
+            a.scalarOutput[i] = words[i];
+        a.scalarOutputCount = MALUM_FAN_WORDS;
         return kIOReturnSuccess;
     }
     case MALUM_ENABLE_DISPLAY_SWAPS: /* version 2 -> 2: SwapSubmit names the surface to show */

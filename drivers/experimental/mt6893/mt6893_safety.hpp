@@ -27,7 +27,7 @@ struct Reading {
     int32_t gpu_mc[2]; /* the Mali's two; kNoReading */
     uint32_t duty;
     uint32_t at_ms, now_ms; /* when, and what the same clock says now */
-    bool fast = false;      /* read with the clocks up: every 100 ms, and the fan is at full speed */
+    bool fast = false;      /* read with the clocks up: every 100 ms, and the fan does what the rules ask */
     int32_t min_mc = kNoReading; /* the coolest of cpu_mc, if all are there */
     bool battery_ok = false;     /* mv and ma are both known; otherwise either may be 0 */
     int32_t charge_uah = 0;      /* into the battery since the start, negative: out of it */
@@ -35,8 +35,13 @@ struct Reading {
 Reading last_reading() noexcept;
 
 /* For a driver that raises the clocks of the cores. All of these neither lock nor wait.
- * clocks_up(true) asks for fast readings and the whole fan; the clocks may go up once Reading::fast says so. */
+ * clocks_up(true) asks for fast readings and the fan for them; the clocks may go up once Reading::fast says so. */
 void clocks_up(bool up) noexcept;
+
+/* A measuring program sets the fan, 30 to 100 %, and has to repeat that at least every kFanTestMs: after that the whole fan
+ * runs until it answers again. 0: back to the rules. Only with the clocks up, and never against a sensor or a limit. */
+inline constexpr uint32_t kFanTestMs = 10000u;
+bool test_fan(uint32_t percent) noexcept;
 
 /* A test has ended: the watchdog resets the device after about that time and its own 31 s, as at the run limit. Nothing without one. */
 void end_run(uint32_t seconds) noexcept;

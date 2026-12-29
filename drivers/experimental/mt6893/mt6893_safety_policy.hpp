@@ -113,6 +113,30 @@ inline constexpr uint32_t soc_duty(int32_t mc) noexcept {
     return ramp(mc, 65000, 85000);
 }
 
+/* With the clocks up. The chip passes 80 C within a second whatever the fan does, and the clocks' driver answers that. What
+ * the fan decides is how warm the board gets over minutes, so its speed follows the board, without jumps that one can hear.
+ * kBusyDuty is the lowest speed that costs no clocks at full load, heat-soaked; malum_fan_busy=PERCENT replaces it.
+ * Measured: not yet, so the whole fan as before. */
+inline constexpr uint32_t kBusyDuty = kDutyFull;
+inline constexpr int32_t kBusyFromMc = 42000, kBusyMc = 48000, kBusyToMc = 53000;
+inline constexpr int32_t kFanFullBoardMc = 56000; /* the chargers stop at 57 C */
+inline constexpr int32_t kFanFullSocMc = 85000;   /* the clocks go back to the start rows */
+inline constexpr uint32_t kFanFullMs = 30000u;    /* at least that long */
+inline constexpr int32_t kBusyBackMc = 2000;      /* the board has to be that much cooler before the fan slows down */
+inline constexpr uint32_t kBusyStep = 13u, kBusyStepMs = 5000u;
+inline constexpr uint32_t duty_of(uint32_t percent) noexcept { /* never less than what surely turns the fan */
+    return percent >= 100u ? kDutyFull : percent * kDutyFull / 100u < kDutyQuiet ? kDutyQuiet : percent * kDutyFull / 100u;
+}
+inline constexpr uint32_t between(int32_t mc, int32_t from_mc, int32_t to_mc, uint32_t from, uint32_t to) noexcept {
+    return from + static_cast<uint32_t>(static_cast<int64_t>(mc - from_mc) * (to - from) / (to_mc - from_mc));
+}
+inline constexpr uint32_t busy_duty(int32_t mc, uint32_t busy) noexcept {
+    if (mc <= kBusyFromMc) return kDutyQuiet;
+    if (mc < kBusyMc) return between(mc, kBusyFromMc, kBusyMc, kDutyQuiet, busy);
+    if (mc <= kBusyToMc) return busy;
+    return mc < kFanFullBoardMc ? between(mc, kBusyToMc, kFanFullBoardMc, busy, kDutyFull) : kDutyFull;
+}
+
 struct Sample {
     uint32_t now_ms = 0u;
     bool soc_ok = false;    /* all CPU sensors answered */
@@ -126,7 +150,8 @@ struct Sample {
     int32_t ma = 0; /* positive: charging */
     bool second_charger_on = false;
     bool still_fast = false; /* the cores run faster than the fan can cool, whatever was asked for */
-    bool clocks_up = false; /* the whole fan before it gets warm: later it cannot keep up */
+    bool clocks_up = false;
+    uint32_t test_duty = 0u; /* a measuring program sets the fan; 0: none does */
 };
 
 struct Decision {
@@ -173,8 +198,8 @@ class Policy {
   public:
     /* `duty`: what the fan starts with, fan_start_duty(). If less than full, Linux's readings vouch for the first ones here:
      * the fan does not wait at full speed until there are kSensorBackSamples of them. */
-    explicit Policy(const Limits &limits = {}, uint32_t duty = kDutyFull) noexcept
-        : limits_(limits), vouched_(duty < kDutyFull), duty_(duty) {}
+    explicit Policy(const Limits &limits = {}, uint32_t duty = kDutyFull, uint32_t busy = kBusyDuty) noexcept
+        : limits_(limits), vouched_(duty < kDutyFull), duty_(duty), busy_(busy) {}
 
     Decision step(const Sample &s) noexcept {
         Decision d;
@@ -249,10 +274,41 @@ class Policy {
         return Stop::None;
     }
 
+    /* With the clocks up and all sensors good. False: the whole fan. */
+    bool set_busy_fan(const Sample &s) noexcept {
+        if (soc_.value() >= kFanFullSocMc || board_.value() >= kFanFullBoardMc) {
+            near_ = true;
+            near_ms_ = s.now_ms;
+        } else if (near_ && s.now_ms - near_ms_ >= kFanFullMs) {
+            near_ = false;
+        }
+        if (near_) return false;
+        if (s.test_duty != 0u) {
+            duty_ = s.test_duty < kDutyQuiet ? kDutyQuiet : s.test_duty > kDutyFull ? kDutyFull : s.test_duty;
+            duty_ms_ = s.now_ms;
+            return true;
+        }
+        if (busy_ >= kDutyFull) return false;
+        if (s.now_ms - duty_ms_ < kBusyStepMs) return true;
+        const uint32_t up = busy_duty(board_.value(), busy_), down = busy_duty(board_.value() + kBusyBackMc, busy_);
+        if (up > duty_)
+            duty_ = up - duty_ > kBusyStep ? duty_ + kBusyStep : up;
+        else if (down < duty_)
+            duty_ = duty_ - down > kBusyStep ? duty_ - kBusyStep : down;
+        else
+            return true;
+        duty_ms_ = s.now_ms;
+        return true;
+    }
+
     /* Up at once, down slowly. */
     void set_fan(const Sample &s, Decision &d) noexcept {
         if (s.soc_ok) exact_ = s.soc_exact;
         d.fan_forced = !trusted(soc_) || !trusted(board_) || !exact_;
+        if (!d.fan_forced && s.clocks_up && stop_ == Stop::None && set_busy_fan(s)) {
+            d.duty = duty_;
+            return;
+        }
         uint32_t want = kDutyFull;
         if (!d.fan_forced && !s.clocks_up && stop_ == Stop::None) {
             const uint32_t soc = soc_duty(soc_.value()), board = board_duty(board_.value());
@@ -279,7 +335,9 @@ class Policy {
     int32_t mv_[kBatterySamples] = {}, ma_[kBatterySamples] = {};
     uint32_t filled_ = 0u, next_ = 0u, battery_seen_ms_ = 0u;
     bool battery_started_ = false, exact_ = false;
-    uint32_t duty_, duty_ms_ = 0u;
+    uint32_t duty_, duty_ms_ = 0u, busy_;
+    bool near_ = false; /* a limit, a moment ago */
+    uint32_t near_ms_ = 0u;
 };
 
 } // namespace malum::mt6893_safety
