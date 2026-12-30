@@ -128,8 +128,7 @@ class Governor {
         if (r.mv < kStartRowsMv) return to_start(now, Why::Battery);
         if (r.ma < -kStartRowsMa) return to_start(now, Why::Current);
         if (r.soc_mc >= kDownMc) {
-            for (uint32_t c = 0u; fresh && c < kClusters; ++c)
-                if (row_[c] < start_[c]) set(c, row_[c] + 1u, now);
+            if (fresh) down_furthest(now);
             return Why::Warm;
         }
         for (uint32_t c = 0u; c < kClusters; ++c) /* back from the slowest rows */
@@ -157,6 +156,18 @@ class Governor {
     void set(uint32_t cluster, uint32_t row, uint32_t now) noexcept {
         row_[cluster] = row;
         changed_ms_ = waits_ms_ = now;
+    }
+    /* One row down for the clusters that are the most rows above their start rows. All go up together from there, so on the way
+     * down this meets the same rows again, whether the load came at the top or on the way up. One row down for all of them
+     * would not: at the top the A55 is six rows above its start row and the big ones are ten and eleven, so after five idle
+     * minutes the same load left it at 1525 MHz, and at 1800 when it began on the way up, with the big ones about the same.
+     * From the top to the start rows it takes 11 readings either way. */
+    void down_furthest(uint32_t now) noexcept {
+        uint32_t most = 0u;
+        for (uint32_t c = 0u; c < kClusters; ++c)
+            if (row_[c] < start_[c] && start_[c] - row_[c] > most) most = start_[c] - row_[c];
+        for (uint32_t c = 0u; most != 0u && c < kClusters; ++c)
+            if (row_[c] < start_[c] && start_[c] - row_[c] == most) set(c, row_[c] + 1u, now);
     }
     /* Never faster than now: from the slowest rows the way back is step()'s, below kDownMc. */
     Why to_start(uint32_t now, Why why) noexcept {

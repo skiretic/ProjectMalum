@@ -246,11 +246,15 @@ static void governor() {
         CHECK(step(100u) == clk::Why::Hold);
     /* Down one row at each new reading, not at each look. */
     r.soc_mc = clk::kDownMc;
-    CHECK(step(100u) == clk::Why::Warm && gov.row(1) == 1u);
-    CHECK(gov.step(r, 7u) == clk::Why::Warm && gov.row(1) == 1u);
-    for (int i = 0; i < 30; ++i)
+    CHECK(step(100u) == clk::Why::Warm && gov.row(0) == 0u && gov.row(1) == 0u && gov.row(2) == 1u);
+    CHECK(gov.step(r, 7u) == clk::Why::Warm && gov.row(2) == 1u);
+    CHECK(step(100u) == clk::Why::Warm && gov.row(0) == 0u && gov.row(1) == 1u && gov.row(2) == 2u);
+    for (int i = 0; i < 8; ++i)
         step(100u);
+    CHECK(gov.row(0) == 5u && gov.row(1) == 9u && gov.row(2) == 10u);
+    step(100u); /* the 11th reading */
     CHECK(gov.row(0) == 6u && gov.row(1) == 10u && gov.row(2) == 11u);
+    CHECK(step(100u) == clk::Why::Warm && gov.row(0) == 6u && gov.row(1) == 10u && gov.row(2) == 11u);
     /* A jump: no steps in between. */
     r.soc_mc = 50000;
     for (int i = 0; i < 400; ++i)
@@ -324,6 +328,34 @@ static void governor() {
         step(100u, 2u);
     CHECK(gov.row(0) == 6u && gov.row(1) == 0u && gov.row(2) == 11u && gov.at_top(2u) && !gov.at_top(7u));
     CHECK(step(100u, 0u) == clk::Why::NotAllowed && gov.row(1) == 10u && !gov.at_top(0u));
+}
+
+/* All cores busy: heat takes back what the way up gave, wherever the load began. After n rows down from the top the rows are
+ * those that the way up had 11 - n steps after the start rows. */
+static void same_rows_from_both_sides() {
+    const uint32_t start[3] = {6u, 10u, 11u}, top[3] = {0u, 0u, 0u};
+    for (uint32_t steps = 0u; steps <= 11u; ++steps) {
+        clk::Governor below, above;
+        below.begin(start, top, 0u);
+        above.begin(start, top, 0u);
+        safety::Reading r = cool();
+        r.fast = true;
+        const auto step = [&r](clk::Governor &gov, int32_t mc) {
+            r.now_ms += clk::kUpEveryMs;
+            r.at_ms = r.now_ms;
+            r.soc_mc = mc;
+            return gov.step(r, 7u);
+        };
+        for (uint32_t i = 0u; i < steps; ++i)
+            CHECK(step(below, 60000) == clk::Why::Up);
+        for (uint32_t i = 0u; i < 11u; ++i)
+            step(above, 60000);
+        CHECK(above.at_top(7u));
+        for (uint32_t i = steps; i < 11u; ++i)
+            CHECK(step(above, clk::kDownMc) == clk::Why::Warm);
+        for (uint32_t c = 0u; c < 3u; ++c)
+            CHECK(above.row(c) == below.row(c));
+    }
 }
 
 static void tables() {
@@ -579,6 +611,7 @@ static void load() {
 int main() {
     load();
     governor();
+    same_rows_from_both_sides();
     tables();
     driver();
     if (g_failures == 0) std::puts("ok");
