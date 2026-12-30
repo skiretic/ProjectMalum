@@ -9,7 +9,6 @@
 #include <vector>
 
 #include "mt6893_audio_afe.hpp"
-#include "mt6893_audio_codec.hpp"
 #include "mt6893_audio_policy.hpp"
 
 using namespace malum::mt6893_audio;

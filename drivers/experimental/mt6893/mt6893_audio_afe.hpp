@@ -90,6 +90,15 @@ inline constexpr bool afe_write_speakers(uint32_t reg, uint32_t value) noexcept 
     return reg == kGain && (value & 0xFFFFu) == 0u && (value >> 16) <= kGainFieldSpeakers;
 }
 
+/* The headphone buffer of the MT6359, behind the field: 0x260C, left 4:0, right 11:7, counted backwards in dB. 8 would be 0 dB, 31 is
+ * off. mt6893_pmic.hpp has the limits. */
+inline constexpr uint16_t kCodecGain = 0x260Cu, kCodecGainMask = 0x0F9Fu;
+inline constexpr uint32_t kGainInUse = 18u;
+inline constexpr uint32_t kGainLoud =
+    9u; /* -1 dB, stock Android's for a headset. Never while an amplifier can go on. */
+inline constexpr uint32_t kGainSpeakers =
+    11u; /* -3 dB, only for the speakers in macOS. Headphones never get it. */
+
 /* Only for the hands-on test of the speakers: how far the field may go in each of its parts. With full-scale samples and the headphone
  * buffer at -10 dB that is -28.3, -22.2 and -16.0 dB at the amplifiers' input. */
 inline constexpr uint32_t kTestWalls[] = {kGainFieldMax, 16000u, 32768u};

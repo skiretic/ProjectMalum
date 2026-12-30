@@ -29,9 +29,12 @@
  *   void say_jack(...);              mt6893_audio_jack.hpp
  *   void wait_us(uint32_t);  void say(const char *)
  *
- * Sources of the hardware facts: mt6893_audio_afe.hpp, mt6893_audio_codec.hpp, and for the amplifiers Linux's
+ * The codec and its headphone buffer are mt6359_playback.hpp's, the plug detection mt6359_plug.hpp's.
+ *
+ * Sources of the hardware facts: mt6893_audio_afe.hpp, and for the amplifiers Linux's
  * sound/soc/codecs/aw87390.c (GPL-2.0-only), no code taken. */
 
+#include "mt6359_playback.hpp"
 #include "mt6893_audio_front.hpp"
 #include "mt6893_audio_jack.hpp"
 #include "mt6893_audio_proof.hpp"
@@ -52,10 +55,14 @@ inline constexpr uint32_t kOtherTicks = 40u;
 /* So many ticks in a row may the buffer's gain not go down from the speakers' to the headphones'. */
 inline constexpr uint32_t kMostLate = 100u;
 inline constexpr uint32_t kNoRegister = ~0u;
+inline constexpr uint32_t kTells = 3u; /* reports about the codec when it is off */
 
 template <class Hw> class Path {
   public:
-    constexpr Path(Hw &hw, Front<Hw> &front) noexcept : hw_(hw), front_(front), jack_(hw) {}
+    constexpr Path(Hw &hw, Front<Hw> &front) noexcept
+        : hw_(hw), front_(front), chip_{hw}, codec_(chip_), jack_(hw) {}
+    Path(const Path &) = delete;
+    Path &operator=(const Path &) = delete;
 
     /* Once: everything off, whatever Linux left. No sound can come before start(). */
     bool open() noexcept {
@@ -63,8 +70,9 @@ template <class Hw> class Path {
             return fail("the speaker amplifiers are not confirmed off: malum_safety= is needed");
         if (!front_.wake(kPlay)) return fail("no playback");
         gain(0u);
-        auto put = front_.put();
-        const bool good = codec::cut(put) && codec::set_up(put) && set_codec_pins_off() && jack_.set_up();
+        const bool quiet = codec_.take_over(false); /* its first write mutes the buffer */
+        tell_what_is_on();
+        const bool good = quiet && jack_.set_up();
         rest_afe();
         if (!good) return fail("the codec does not answer");
         if (uint16_t left = 0u; hw_.pmic_read(jack::kHeadsetSupply, left) && (left & 1u) != 0u)
@@ -86,7 +94,9 @@ template <class Hw> class Path {
             codec_on_ = true;
             front_.codec_used(kPlay, true);
             step_ = loud() ? kGainLoud : kGainInUse;
-            if (!codec::up(front_.put(), step_)) return give_up("the codec does not start");
+            if (!codec_is_off_ && !cut_codec()) return give_up("the codec does not go off");
+            codec_is_off_ = false;
+            if (!codec_.rise(step_, allowance(step_))) return give_up("the codec does not start");
         } else if (!loud() && !plug_gain(false)) {
             return give_up("the headphone buffer's gain does not go down");
         }
@@ -152,10 +162,13 @@ template <class Hw> class Path {
     /* Everything off that is not needed for the next start. */
     void rest() noexcept {
         if (!front_.awake(kPlay) || running_) return;
-        const bool keep = front_.codec_shared(kPlay);
-        if (codec_on_ && !codec::down(front_.put(), keep, step_)) {
+        if (codec_on_) {
+            codec_is_off_ = codec_.go_down(front_.codec_shared(kPlay));
+            tell_what_is_on();
+        }
+        if (!codec_is_off_) {
             hw_.say("the codec did not go off in order");
-            (void)codec::cut(front_.put(), keep);
+            (void)cut_codec();
         }
         codec_on_ = false;
         buffer_is_off();
@@ -258,9 +271,62 @@ template <class Hw> class Path {
     }
 
   private:
-    bool set_codec_pins_off() noexcept {
-        auto p = front_.put();
-        return p(0x00DCu, 0xFFFFu, 0x0FF8u, 0u) && p(0x0088u, 0x0E00u, 0u, 0u);
+    /* What mt6359_playback.hpp needs. */
+    struct Chip {
+        /* A gain above -10 dB passes mt6893_pmic.hpp only under the mask of its two fields. The other bits are 0 since the first
+         * write of the gain, which is a whole one. */
+        bool change(uint16_t reg, uint16_t mask, uint16_t value) noexcept {
+            if (reg == kCodecGain && mask == 0xFFFFu && (value & 31u) < kGainInUse) mask = kCodecGainMask;
+            return hw.pmic(reg, mask, value);
+        }
+        bool read(uint16_t reg, uint16_t &value) noexcept { return hw.pmic_read(reg, value); }
+        void wait_us(uint32_t us) noexcept { hw.wait_us(us); }
+        Hw &hw;
+    };
+    static_assert(!mt6359_playback::modulator_prelude, "mt6893_pmic.hpp does not let 0x0006 through");
+
+    /* The permission that belongs to a gain. Each of its callers has made sure of what it stands for. */
+    static constexpr mt6359_playback::Permission allowance(uint32_t step) noexcept {
+        return step == kGainLoud       ? mt6359_playback::Permission::headphones
+               : step == kGainSpeakers ? mt6359_playback::Permission::speakers
+                                       : mt6359_playback::Permission::none;
+    }
+    /* Off at once, whatever it does. What recording uses stays. */
+    bool cut_codec() noexcept {
+        codec_is_off_ = codec_.cut(front_.codec_shared(kPlay));
+        tell_what_is_on();
+        return codec_is_off_;
+    }
+    /* What reads otherwise than off, the first few times. Only the gain and the buffer decide whether it counts. */
+    void tell_what_is_on() noexcept {
+        if (told_ == kTells) return;
+        ++told_;
+        const mt6359_playback::OffReport &report = codec_.off_report();
+        for (uint32_t i = 0u; i < report.count; ++i)
+            hw_.say(report.entry[i].weight == mt6359_playback::Weight::remark
+                        ? "the codec is off, and a setting"
+                        : "the codec is off, but a part that is on",
+                    report.entry[i].finding.address, report.entry[i].finding.value);
+    }
+    /* The buffer to another gain, both sides, a dB at a time, with the gain field at 0. If a step fails the buffer is off
+     * afterwards, and the next try begins there, from silence. */
+    bool buffer_to(uint32_t to) noexcept {
+        if (cut_) {
+            if ((!codec_is_off_ && !cut_codec()) || !codec_.rise(kGainInUse, allowance(kGainInUse))) {
+                (void)cut_codec();
+                return false;
+            }
+            cut_ = codec_is_off_ = false;
+            step_ = kGainInUse;
+        }
+        if (step_ == to) return true;
+        if (codec_.move(to, allowance(to))) {
+            step_ = to;
+            return true;
+        }
+        cut_ = true;
+        (void)cut_codec();
+        return false;
     }
 
     /* The two gains behind the samples. The speakers hang on the same buffer, so the louder ones are only for headphones, and while the
@@ -282,18 +348,14 @@ template <class Hw> class Path {
             if (!hw_.loud_plug(true)) return false;
         }
         const uint32_t to = up ? kGainLoud : kGainInUse;
-        if (!codec::go_to(front_.put(), step_, to)) return false; /* give_up() takes the buffer off */
-        step_ = to;
+        if (!buffer_to(to)) return false;
         return up || free_amplifiers();
     }
     /* The buffer to the speakers' gain, in silence and before their amplifiers go on. */
     bool speakers_loud() noexcept {
         if (!hw_.desktop() || step_ == kGainSpeakers) return true;
         gain(0u);
-        if (!codec::go_to(front_.put(), step_, kGainSpeakers))
-            return false; /* give_up() takes the buffer off */
-        step_ = kGainSpeakers;
-        return checked();
+        return buffer_to(kGainSpeakers) && checked();
     }
     bool free_amplifiers() noexcept {
         if (held_ && hw_.loud_plug(false)) held_ = false;
@@ -302,6 +364,7 @@ template <class Hw> class Path {
     /* After the codec has gone off, in whatever way. */
     void buffer_is_off() noexcept {
         step_ = kGainInUse;
+        cut_ = false;
         if (!free_amplifiers())
             hw_.say("the headphone buffer is not confirmed low: the speakers stay locked");
     }
@@ -324,7 +387,7 @@ template <class Hw> class Path {
     /* After an error, from any point of start() on. */
     bool give_up(const char *why, uint32_t reg = kNoRegister, uint32_t value = 0u) noexcept {
         cut_sound();
-        (void)codec::cut(front_.put(), front_.codec_shared(kPlay));
+        (void)cut_codec();
         codec_on_ = false;
         buffer_is_off();
         front_.codec_used(kPlay, false);
@@ -337,8 +400,9 @@ template <class Hw> class Path {
         speaking_ = false;
         gain(0u);
         if (!off) { /* the last thing between the DACs and them */
-            hw_.say("an amplifier is not confirmed off: opening the codec's inputs");
-            (void)hw_.pmic(kCodecCore, 0x0F00u, 0u);
+            hw_.say("an amplifier is not confirmed off: cutting the codec");
+            (void)cut_codec(); /* its first write mutes the buffer, the second opens the inputs */
+            codec_on_ = false;
         }
         front_.write(kAfeStreams, front_.read(kAfeStreams) & ~kDl1On);
         running_ = false;
@@ -438,16 +502,12 @@ template <class Hw> class Path {
 
     /* Everything in front of the amplifiers is what it should be. */
     bool codec_checked(bool tell = false) noexcept {
-        for (const CodecWrite &w : kCodecRunning) {
-            uint16_t now = 0u;
-            const uint16_t value = w.reg == kCodecGain ? both(step_) : w.value;
-            const bool answers = hw_.pmic_read(w.reg, now);
-            if (answers && (now & w.mask) == value) continue;
-            if (tell)
-                hw_.say(answers ? "the codec is not as written" : "the codec does not answer", w.reg, now);
-            return false;
-        }
-        return true;
+        mt6359_playback::Finding wrong = {};
+        if (codec_.index() == step_ && codec_.check(wrong)) return true;
+        if (tell)
+            hw_.say(wrong.answered ? "the codec is not as written" : "the codec does not answer",
+                    wrong.address, wrong.value);
+        return false;
     }
     bool checked() noexcept {
         if (!codec_checked(true)) return false;
@@ -523,11 +583,15 @@ template <class Hw> class Path {
 
     Hw &hw_;
     Front<Hw> &front_;
+    Chip chip_;
+    mt6359_playback::Playback<Chip> codec_;
     jack::Watch<Hw> jack_;
     uint64_t ring_ = 0u;
     uint32_t bytes_ = 0u, level_ = 0u, last_ = 0u, still_ = 0u, empty_ticks_ = 0u, changes_ = 0u,
-             forget_ = 0u, other_ticks_ = 0u, late_ = 0u, step_ = kGainInUse;
+             forget_ = 0u, other_ticks_ = 0u, late_ = 0u, step_ = kGainInUse, told_ = 0u;
     bool held_ = false; /* the amplifiers, by plug_gain() */
+    bool cut_ = false;  /* a step of the buffer's gain has failed: it is off, though the codec counts as on */
+    bool codec_is_off_ = true; /* and has read so. No start before that */
     bool opened_ = false, speaking_ = false, running_ = false, codec_on_ = false, failed_ = false,
          unsteady_ = false;
 };

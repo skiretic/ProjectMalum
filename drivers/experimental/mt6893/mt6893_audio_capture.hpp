@@ -15,6 +15,34 @@
 
 namespace malum::mt6893_audio {
 
+struct CodecWrite {
+    uint16_t reg, mask, value, wait_us;
+};
+
+namespace codec {
+
+template <class Put, uint32_t n> inline bool all(Put &put, const CodecWrite (&list)[n]) noexcept {
+    for (const CodecWrite &w : list)
+        if (!put(w.reg, w.mask, w.value, w.wait_us)) return false;
+    return true;
+}
+/* What playback and recording both need: the digital part, the clocks, the global bias, the crystal's audio output. */
+inline constexpr bool shared(uint16_t reg, uint16_t mask) noexcept {
+    return (reg == 0x2388u && mask == 1u) || (reg == 0x2396u && (mask == 0x0080u || mask == 0x0005u)) ||
+           (reg == 0x230Cu && (mask == 0x0002u || mask == 0x0004u)) || (reg == 0x2536u && mask == 1u) ||
+           (reg == 0x25A2u && mask == 0x0010u) || (reg == 0x07A8u && mask == 0x2000u);
+}
+/* Off must not end half way: the rest is still worth writing. `keep`: the other direction runs, so leave the shared parts. */
+template <class Put, uint32_t n>
+inline bool every(Put &put, const CodecWrite (&list)[n], bool keep = false) noexcept {
+    bool good = true;
+    for (const CodecWrite &w : list)
+        if (!keep || !shared(w.reg, w.mask)) good = put(w.reg, w.mask, w.value, w.wait_us) && good;
+    return good;
+}
+
+} // namespace codec
+
 inline constexpr uint32_t kPhases = 43u; /* settings of the delay of a lane's clock in the power chip */
 
 /* Between the power chip and the ADDA each lane arrives with an unknown delay of its own. The power chip can send its lanes

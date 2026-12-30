@@ -8,7 +8,6 @@
  * Sources of the power domain's facts: mt6893_audio_afe.hpp. */
 
 #include "mt6893_audio_afe.hpp"
-#include "mt6893_audio_codec.hpp"
 
 namespace malum::mt6893_audio {
 

@@ -135,6 +135,7 @@ static void audio_driver() {
         fresh("malum_audio_jack=3");
         if (!there) g_tuning_property = nullptr;
         CHECK(hw::open() && hw::headphones_only() && !hw::g_kernel.have_tuning);
+        CHECK(logged("headphones only: no speaker settings are taken"));
         CHECK(hw::start(kOut, kPhys, kRing));
         for (int i = 0; i < 300; ++i) {
             kpi_IOSleep(10u);

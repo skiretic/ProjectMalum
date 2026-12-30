@@ -23,7 +23,6 @@
  *   void show(const char *big, const char *big2);  void say(const char *format, ...) */
 
 #include "mt6893_audio_afe.hpp"
-#include "mt6893_audio_codec.hpp"
 #include "mt6893_audio_jack.hpp"
 #include "mt6893_audio_policy.hpp"
 #include "mt6893_audio_proof.hpp"

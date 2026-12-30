@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 /* What mt6893_audio_path.hpp needs of the kernel: registers, the power chip, the amplifiers' bus.
  *
- * Sources of the hardware facts: mt6893_audio_afe.hpp, mt6893_audio_codec.hpp, mt6893_audio_path.hpp. */
+ * Sources of the hardware facts: mt6893_audio_afe.hpp, mt6893_audio_path.hpp. */
 
 #include <stdint.h>
 
@@ -202,6 +202,9 @@ bool open() noexcept {
             klog("[MT6893-AUDIO] the speaker settings of the image are not the known ones\n");
             return false;
         }
+    } else {
+        klog("[MT6893-AUDIO] headphones only: no speaker settings are taken, nothing can switch the "
+             "amplifiers on\n");
     }
     uint32_t loud = 0u, test = 0u;
     if (!kpi_PE_parse_boot_argn("malum_audio_loud", &loud, sizeof(loud))) loud = 0u;
@@ -235,6 +238,20 @@ bool open() noexcept {
     return true;
 }
 
+/* The first starts after a boot, for the log: start() has just compared the codec with what it should be, and here is what the buffer and
+ * the amplifiers say themselves. */
+void log_start() noexcept {
+    static constinit uint32_t told = 0u; /* under Turn */
+    if (told == 3u) return;
+    ++told;
+    uint16_t gain = 0xFFFFu;
+    uint32_t amplifiers = 0u;
+    if (!g_kernel.pmic_read(kCodecGain, gain)) gain = 0xFFFFu;
+    const bool known = g_path.amplifiers(amplifiers);
+    klog("[MT6893-AUDIO] start %u: the codec reads as written, 260c=%x, amplifiers %x%s, gain field %x\n",
+         told, gain, amplifiers, known ? "" : " NOT AS THEY SHOULD BE", g_kernel.read(Block::Afe, kGain));
+}
+
 bool has_microphone() noexcept {
     return g_microphone;
 }
@@ -243,6 +260,7 @@ bool start(Stream stream, uint64_t phys, uint32_t bytes) noexcept {
     Turn turn;
     if (!g_open || __atomic_load_n(&g_ended, __ATOMIC_ACQUIRE)) return false;
     if (stream == Stream::Speakers ? !g_path.start(phys, bytes) : !g_capture.start(phys, bytes)) return false;
+    if (stream == Stream::Speakers) log_start();
     ring_of(stream).bytes = bytes;
     __atomic_store_n(&ring_of(stream).phys, phys, __ATOMIC_RELEASE);
     return true;

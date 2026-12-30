@@ -83,115 +83,118 @@ inline constexpr bool fields_allow(const Field (&fields)[n], uint16_t reg, uint1
     return left == 0u && mask != 0u;
 }
 
-/* mt6893_audio_codec.hpp and mt6893_audio_capture.hpp: the audio codec. mt6893_audio_jack.hpp has a list of its own. A field that has only one safe value takes only that. */
+/* The audio codec: mt6359_playback.hpp and mt6893_microphone.hpp. By address. Registers with more than one whole value, and those
+ * whose fields depend on each other, are in audio_write(). */
+inline constexpr Field kAudioFields[] = {
+    {0x0032u, 0x3FF0u, Field::Only,
+     0x3FF0u}, /* the pins to the application processor: Schmitt inputs, 4 mA */
+    {0x003Cu, 0xFFFFu, Field::Only, 0x8888u},
+    {0x003Eu, 0xFFFFu, Field::Only, 0x8888u},
+    {0x0040u, 0x00FFu, Field::Only, 0x0088u},
+    {0x0088u, 0x0E00u, Field::Only}, /* their directions: inputs. Playback's three, then recording's five */
+    {0x0088u, 0xE000u, Field::Only},
+    {0x008Eu, 0x0003u, Field::Only},
+    {0x07A8u, 0x2000u, Field::Free}, /* crystal clock for audio. The other bits are other chips' clocks. */
+    {0x1C9Au, 0x0001u, Field::Only, 0x0001u}, /* VAUD18: on, never off */
+    {0x230Cu, 0x0066u, Field::Free},          /* clock gates of the codec */
+    {0x2388u, 0x0001u, Field::Free},          /* digital part */
+    {0x238Au, 0x0001u, Field::Free},          /* downlink filter */
+    {0x238Eu, 0x0001u, Field::Free},          /* uplink filter, */
+    {0x238Eu, 0x0002u, Field::Only},          /* never the digital microphone */
+    {0x2394u, 0x0003u, Field::Only},          /* no test tone */
+    {0x2396u, 0x00FDu, Field::Free},          /* power of the digital part */
+    {0x23CAu, 0xFFFFu, Field::Only, 0x0210u}, /* sender to the application processor */
+    {0x23E0u, 0x0003u, Field::Free},          /* clock of the microphone's coupling: on, without power; */
+    {0x23E0u, 0x0014u, Field::Only},          /* its source */
+    {0x23E0u, 0xFFE0u, Field::Only, 0x2060u}, /* and 50 kHz */
+    {0x23E2u, 0xFFFFu, Field::Only, 0x0100u},
+    {0x23FAu, 0x000Fu, Field::Only},
+    {0x2508u, 0x1007u, Field::Free},          /* the microphone's preamp and converter: only */
+    {0x2508u, 0x00C0u, Field::Only, 0x0040u}, /* the built-in microphone, */
+    {0x2508u, 0x0700u, Field::Only, 0x0400u}, /* 24 dB, */
+    {0x2508u, 0x6000u, Field::Only, 0x4000u}, /* through the preamp */
+    {0x2512u, 0x0001u, Field::Free},          /* the converter's clock */
+    {0x2512u, 0x0006u, Field::Only},
+    {0x2512u, 0x0018u, Field::Only},
+    {0x2524u, 0xFFFFu, Field::Only, 0x0004u},
+    {0x2536u, 0x0001u, Field::Free}, /* 26 MHz input, */
+    {0x2536u, 0x0002u, Field::Only}, /* from the crystal */
+    {0x258Cu, 0x0100u, Field::Free}, /* reference ground */
+    {0x2590u, 0xFFFFu, Field::Only},
+    {0x259Eu, 0x0380u, Field::Only, 0x0080u}, /* bias of the headphone driver */
+    {0x25A0u, 0x0003u, Field::Only},
+    {0x25A0u, 0x00C0u, Field::Only},
+    {0x25A0u, 0x0100u, Field::Free},
+    {0x25A2u, 0x0011u, Field::Free},
+    {0x25A4u, 0x0015u, Field::Free}, /* the codec's own regulators */
+    {0x2608u, 0xFFFFu, Field::Only}, /* zero crossing: off */
+};
+
+/* mt6359_playback.hpp and mt6893_microphone.hpp: the audio codec. mt6359_plug.hpp has a list of its own. A field that has only one
+ * safe value takes only that. */
 inline constexpr bool audio_write(uint16_t reg, uint16_t mask, uint16_t value) noexcept {
     const bool whole = mask == 0xFFFFu;
-    const auto within = [mask](uint16_t bits) { return (mask & ~bits) == 0; };
+    const auto one_of = [value](auto... allowed) { return ((value == allowed) || ...); };
+    const auto only_bits = [value](uint16_t bits) { return value != 0u && (value & ~bits) == 0; };
+    /* Left and right of a pair, or of two pairs that must be alike. */
+    const auto alike = [value](uint32_t a, uint32_t b, uint32_t bits) {
+        return (value >> a & bits) == (value >> b & bits);
+    };
     switch (reg) {
-    case 0x0032u: /* the pins to the application processor: Schmitt inputs, 4 mA */
-        return mask == 0x3FF0u && value == 0x3FF0u;
-    case 0x003Cu:
-    case 0x003Eu:
-        return whole && value == 0x8888u;
-    case 0x0040u:
-        return mask == 0x00FFu && value == 0x0088u;
-    case 0x0088u: /* data pins as inputs */
-        return (mask == 0x0E00u || mask == 0xE000u) && value == 0u;
-    case 0x008Eu:
-        return mask == 0x0003u && value == 0u;
-    case 0x00DAu: /* pin functions: set, clear, set, clear */
-        return whole && value == 0x0249u;
-    case 0x00DCu:
-        return whole && (value == 0x0FFEu || value == 0x0FF8u);
+    case 0x00DAu: /* pin functions: set, clear, set, clear. 1 is audio, and nothing else is ever set. */
+        return whole && only_bits(0x0249u);
+    case 0x00DCu: /* the clock pin's own bit stays */
+        return whole && only_bits(0x0FFEu);
     case 0x00E0u:
-        return whole && (value == 0x0001u || value == 0x0200u);
-    case 0x00E2u:
-        return whole && (value == 0x0006u || value == 0x0E00u);
+        return whole && only_bits(0x0201u);
+    case 0x00E2u: /* and the sync pin's */
+        return whole && only_bits(0x0E06u);
     case 0x00E6u:
-        return whole && value == 0x0009u;
+        return whole && only_bits(0x0009u);
     case 0x00E8u:
-        return whole && value == 0x003Fu;
-    case 0x07A8u: /* crystal clock for audio. The other bits are other chips' clocks. */
-        return mask == 0x2000u;
-    case 0x1C9Au: /* VAUD18: on, never off */
-        return mask == 1u && value == 1u;
-    case 0x230Cu: /* clock gates of the codec */
-        return within(0x0066u);
-    case 0x2388u: /* digital part, downlink filter */
-    case 0x238Au:
-        return mask == 1u;
-    case 0x238Eu: /* uplink filter, never the digital microphone */
-        return mask == 1u || (mask == 2u && value == 0u);
-    case 0x2394u: /* no test tone */
-        return mask == 3u && value == 0u;
-    case 0x2396u: /* power of the digital part */
-        return within(0x00FDu);
+        return whole && only_bits(0x003Fu);
     case 0x239Au: /* scrambler */
-        return whole && (value == 0xCBA0u || value == 0xCBA1u);
+        return whole && one_of(0xCBA0u, 0xCBA1u);
     case 0x239Eu: /* modulator */
-        return mask == 2u || (mask == 0xFFFDu && (value == 0u || value == 1u || value == 4u || value == 9u));
-    case 0x23CAu: /* sender to the application processor */
-        return whole && value == 0x0210u;
-    case 0x23E0u:
-        return mask == 0xFFF7u && (value == 0x2060u || value == 0x2061u || value == 0x2062u);
-    case 0x23E2u:
-        return whole && value == 0x0100u;
+        return whole && one_of(0u, 0x0002u, 0x0003u, 0x000Bu);
     case 0x23E4u: /* phases of the lanes, and the test pattern */
         return whole && (value & 0x7Fu) <= 42u && (value >> 8 & 0x7Fu) <= 42u;
-    case 0x23E8u:
-        return mask == 0xFF00u && (value == 0x3000u || value == 0x3800u || value == 0x3900u);
-    case 0x23FAu:
-        return mask == 0x000Fu && value == 0u;
-    case 0x2508u: /* the microphone's preamp and converter: only the built-in microphone, 24 dB */
-        return mask == 0x0001u || mask == 0x0002u || mask == 0x0004u || mask == 0x1000u ||
-               (mask == 0x00C0u && value == 0x0040u) || (mask == 0x6000u && value == 0x4000u) ||
-               (mask == 0x0700u && value == 0x0400u);
-    case 0x2512u: /* the converter's clock */
-        return mask == 0x0001u || ((mask == 0x0018u || mask == 0x0006u) && value == 0u) ||
-               (mask == 0x0060u && (value == 0u || value == 0x0020u));
-    case 0x2524u:
-        return whole && value == 0x0004u;
-    case 0x2526u: /* the microphone's supply, 1.9 V */
-        return mask == 0x0001u || (whole && (value == 0u || value == 0x0020u));
+    case 0x23E8u: /* sender: its FIFO alone only goes off */
+        return (mask == 0xFF00u && one_of(0x3000u, 0x3800u, 0x3900u)) || (mask == 0x0100u && value == 0u);
     case 0x24DEu: /* charge pump */
-        return whole && (value == 0xC800u || value == 0xC801u);
-    case 0x2536u:
-        return mask == 1u || (mask == 2u && value == 0u);
-    case 0x2588u: /* headphone buffer: core, DACs, inputs */
-        return (whole && (value == 0x3000u || value == 0x30C0u || value == 0x30F0u || value == 0x30FFu ||
-                          value == 0x32FFu || value == 0x3AFFu)) ||
-               (mask == 0x3000u && value == 0x3000u) || (mask == 0x0F00u && value == 0u);
-    case 0x258Au: /* its output stages */
-        return whole &&
-               ((value & 0x88FFu) == 0x00FFu || value == 0u || value == 0x000Cu || value == 0x003Cu ||
-                value == 0x00FCu || value == 0x77CFu || value == 0x77C3u || value == 0x7703u);
+        return whole && one_of(0xC800u, 0xC801u);
+    case 0x2512u:
+        if ((mask & 0x0060u) != 0u) /* the generator of the converter's clock: off or 6.5 MHz */
+            return (mask & 0x0060u) == 0x0060u && (value & 0x0060u) <= 0x0020u &&
+                   (mask == 0x0060u || fields_allow(kAudioFields, reg, mask & 0xFF9Fu, value & 0xFF9Fu));
+        break;
+    case 0x2526u: /* the microphone's supply, 1.9 V */
+        return (whole && one_of(0u, 0x0020u, 0x0021u)) || mask == 0x0001u; /* mt6893_audio_capture.hpp: the switch alone */
+    case 0x2588u: /* headphone buffer. The converters and their second supply alike; an input only while everything behind it is on */
+        return whole && (value & 0xF000u) == 0x3000u && alike(0u, 2u, 3u) &&
+               ((value & 0x0F00u) == 0u || (value & 0x0FFFu) == 0x0AFFu);
+    case 0x258Au: /* its output stages: both sides alike, and strength only for a main stage that is on */
+        return whole && (value & 0x8800u) == 0u && alike(8u, 12u, 7u) && alike(0u, 1u, 1u) &&
+               alike(2u, 3u, 1u) && alike(4u, 5u, 1u) && alike(6u, 7u, 1u) &&
+               ((value & 0x7000u) == 0u || (value & 3u) == 3u);
     case 0x258Cu: /* pull-down, reference */
-        return mask == 0x7000u || mask == 0x0100u || (whole && value == 0xF133u);
-    case 0x2590u:
-        return whole && value == 0u;
-    case 0x259Au: /* common mode */
-        return whole && ((value & 0x0FFFu) == 0x0200u || value == 0x0C00u || value == 0x0E00u ||
-                         value == 0x0E01u || value == 0x0C01u || value == 0x0201u);
+        if (mask == 0x7000u) return true;
+        if (whole) return value == 0xF133u;
+        break;
+    case 0x259Au: /* common mode: the helper's feedback fades only while the main stage has its loop */
+        return whole && (value & 0x01FFu) == 0u && alike(10u, 11u, 1u) &&
+               ((value & 0xF000u) == 0u || (value & 0x0200u) != 0u);
     case 0x259Cu:
-        return whole && (value == 0u || value == 0x0087u);
-    case 0x259Eu:
-        return mask == 0x0380u && value == 0x0080u;
-    case 0x25A0u:
-        return (mask == 0x00C3u && value == 0u) || mask == 0x0100u;
-    case 0x25A2u:
-        return within(0x0011u);
-    case 0x25A4u: /* the codec's own regulators */
-        return within(0x0015u);
-    case 0x2608u:
-        return whole && value == 0u;
+        return whole && one_of(0u, 0x0087u);
     case 0x260Cu: { /* gain of the headphone buffer, which also feeds the speaker amplifiers. It counts backwards: 0 is
                      * +8 dB, 18 is -10 dB, 30 is -22 dB, 31 is off. Louder than 18: see below. */
         const uint32_t left = value & 31u;
         return (whole || mask == 0x0F9Fu) && left >= 18u && value == (left << 7 | left);
     }
     default:
-        return false;
+        break;
     }
+    return fields_allow(kAudioFields, reg, mask, value);
 }
 
 /* The headphone buffer between -9 and -1 dB, which audio_write() forbids: only after allow_loud_headphones(). */

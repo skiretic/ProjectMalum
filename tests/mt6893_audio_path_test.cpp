@@ -3,8 +3,8 @@
  * the power chip and the two speaker amplifiers. The model is built from the same register facts as the driver, so it
  * checks order, limits and error handling, not those facts. After every single access it looks for what must never be.
  *
- * Hardware facts: sources in drivers/experimental/mt6893/mt6893_audio_afe.hpp, mt6893_audio_codec.hpp and
- * mt6893_audio_path.hpp. */
+ * Hardware facts: sources in drivers/experimental/mt6893/mt6893_audio_afe.hpp and
+ * mt6893_audio_path.hpp; for the power chip the tables below, read on the device while it plays and records. */
 #include <algorithm>
 #include <array>
 #include <cstdio>
@@ -34,9 +34,21 @@ using namespace malum::mt6893_audio;
 constexpr uint64_t kRing = 0x1A3450000ull;
 constexpr uint32_t kRingBytes = 12288u * 8u;
 
+constexpr uint16_t kCodecCore = 0x2588u;
+constexpr uint16_t both(uint32_t index) {
+    return static_cast<uint16_t>(index << 7 | index);
+}
 struct Expected {
     uint16_t reg, mask, value;
 };
+/* While it plays, before the amplifiers may go on. The gain is looked at apart. */
+constexpr Expected kPlaying[] = {
+    {0x07A8, 0x2000, 0x2000}, {0x1C9E, 0x0001, 0x0001}, {0x230C, 0x0066, 0x0000}, {0x2388, 0x0001, 0x0001},
+    {0x238A, 0x0001, 0x0001}, {0x2394, 0x0003, 0x0000}, {0x2396, 0x00C5, 0x0000}, {0x239A, 0xFFFF, 0xCBA1},
+    {0x239E, 0xFFFF, 0x000B}, {0x24DE, 0xFFFF, 0xC801}, {0x2536, 0x0003, 0x0001}, {0x2588, 0xFFFF, 0x3AFF},
+    {0x258A, 0xFFFF, 0x7703}, {0x2590, 0xFFFF, 0x0000}, {0x259A, 0xFFFF, 0xF200}, {0x259C, 0xFFFF, 0x0087},
+    {0x259E, 0x0380, 0x0080}, {0x25A0, 0x01C3, 0x0000}, {0x25A2, 0x0011, 0x0001}, {0x25A4, 0x0015, 0x0015},
+    {0x2608, 0xFFFF, 0x0000}, {0x00D8, 0x0FFF, 0x0249}, {0x00DE, 0x0007, 0x0001}};
 /* The plug detection, set up: without that its answer means nothing. */
 constexpr Expected kDetecting[] = {{0x268A, 0x1443, 0x0040}, {0x268C, 0xFFFF, 0x0067},
                                    {0x2528, 0x3074, 0x3004}, {0x252C, 0x188F, 0x008F},
@@ -78,7 +90,8 @@ struct Model {
     int jack_reads = -1;      /* not what the chip says */
     std::vector<uint16_t> jack_answers;        /* before that one */
     uint32_t jack_writes = 0, jack_lost = ~0u; /* one write that does not arrive, and nobody says so */
-    uint32_t edge[2] = {2, 1}, cycles[2] = {3, 3}, silent_lanes = 0; /* the link: where its counts change */
+    uint32_t edge[2] = {2, 1}, cycles[2] = {3, 3}, silent_lanes = 0,
+             shift = 0;     /* the link: where its counts change, and how far the inverted clock moves that */
     bool recording = false; /* set by a test: from now on nothing may disturb it */
     std::string log;
 
@@ -131,11 +144,9 @@ struct Model {
 
     /* The way to the speakers, from the clocks on. Recording may start and stop beside it, but not touch it. */
     void playing_intact() {
-        for (const CodecWrite &w : kCodecRunning)
-            CHECK((codec[w.reg] & w.mask) ==
-                  (w.reg == kCodecGain ? both(at_desk ? kGainSpeakers : kGainInUse) : w.value));
-        CHECK((codec[0x2396] & 0xC5u) == 0u && (codec[0x230C] & 0x66u) == 0u && codec[0x2536] == 1u);
-        CHECK((codec[0x25A2] & 0x11u) == 1u && (codec[0x07A8] & 0x2000u) != 0u);
+        for (const Expected &w : kPlaying)
+            CHECK((codec[w.reg] & w.mask) == w.value);
+        CHECK(codec[kCodecGain] == both(at_desk ? kGainSpeakers : kGainInUse) && codec[0x258C] == 0x8133u);
         CHECK((r(Block::Afe, kAfeStreams) & (kAfeOn | kDl1On)) == (kAfeOn | kDl1On));
         CHECK((r(Block::Afe, kAfeGates) & (kGateAfe | kGateDownlink)) == 0u && r(Block::Afe, kAdda) == 1u);
         CHECK((r(Block::Gpio, 0x4A0) >> 24) == 0x11u && (r(Block::Gpio, 0x4B0) & 0xFFu) == 0x11u);
@@ -173,7 +184,7 @@ struct Model {
         CHECK((r(Block::Topckgen, kPhaseMeter) >> 16) == 0x5A5Au);
     }
 
-    static constexpr uint16_t kLoop = codec::kLinkLoop;
+    static constexpr uint16_t kLoop = 0x8080u;
 
     uint32_t recorded() {
         const uint32_t start = r(Block::Afe, kVul12Start), size = r(Block::Afe, kVul12End) + 1u - start;
@@ -189,10 +200,11 @@ struct Model {
         CHECK(r(Block::Afe, kReceiver) == kReceiverOn && r(Block::Gpio, 0x4B0) % 0x10000u == 0x1111u);
         CHECK((codec[0x230C] & 0x66u) == 0u && (codec[0x07A8] & 0x2000u) != 0u);
         uint32_t out = 0u;
+        const uint32_t inverted = (r(Block::Afe, kLink) & kLinkCalibrated) != 0u ? shift : 0u;
         for (uint32_t lane = 0; lane < 2; ++lane) {
             const uint32_t phase = codec[0x23E4] >> (8 * lane) & 0x7Fu;
             if (silent_lanes >> lane & 1u) continue;
-            out |= 1u << (28 + lane) | (cycles[lane] + (phase >= edge[lane])) << (4 * lane);
+            out |= 1u << (28 + lane) | (cycles[lane] + (phase >= edge[lane] + inverted)) << (4 * lane);
         }
         return out;
     }
@@ -218,6 +230,7 @@ struct Model {
                 if (fault == Fault::Standstill && now >= fault_at) return r(b, kVul12Start) + 128u;
                 return recorded();
             }
+            if (reg == 0x380u) return recorded() != 0u ? r(b, kVul12StartHigh) : 0u; /* its upper half */
             if (reg == kAfeState) return r(b, kAfeStreams) & 1u;
         }
         if (b == Block::Topckgen && reg == kPhaseCounts) return phase_counts();
@@ -316,7 +329,8 @@ struct Model {
         /* The amplifiers must not hear the codec go on or off: watch(). If they no longer answer, it is cut off from them
          * first. */
         if (amplifier_on() && bus_dead())
-            CHECK((reg == kCodecCore && mask == 0x0F00u && value == 0u) ||
+            CHECK((reg == kCodecGain && value == both(31u)) ||
+                  (reg == kCodecCore && (value & 0x0F00u) == 0u && codec[kCodecGain] == both(31u)) ||
                   (codec[kCodecCore] & 0x0F00u) == 0u);
         if (mt6893_pmic::jack_write(reg, mask, value)) {
             CHECK(mode != jack::Mode::Ignore);
@@ -324,7 +338,14 @@ struct Model {
         }
         const bool seen = reg == 0x26AC && value == 0x0500;
         if (seen && seen_refused != 0u) return --seen_refused, false;
-        codec[reg] = static_cast<uint16_t>((codec[reg] & ~mask) | value);
+        if (reg == 0x00DA || reg == 0x00E0 ||
+            reg == 0x00E6) { /* they set and clear bits of the register before them */
+            codec[static_cast<uint16_t>(reg - 2)] |= value;
+        } else if (reg == 0x00DC || reg == 0x00E2 || reg == 0x00E8) {
+            codec[static_cast<uint16_t>(reg - 4)] &= static_cast<uint16_t>(~value);
+        } else {
+            codec[reg] = static_cast<uint16_t>((codec[reg] & ~mask) | value);
+        }
         jack.written(reg, codec[reg]);
         if (reg == 0x1C9A) codec[0x1C9E] = value;
         watch();
@@ -426,11 +447,7 @@ struct Model {
             CHECK(m_.r(Block::Afe, kDownlink) == (kDownlinkValue | 1u) && m_.r(Block::Afe, kAdda) == 1u);
             CHECK(m_.r(Block::Afe, kO3Sources) == 0x20u && m_.r(Block::Afe, kO4Sources) == 0x40u);
             CHECK((m_.r(Block::Gpio, 0x4A0) >> 24) == 0x11u && (m_.r(Block::Gpio, 0x4B0) & 0xFFu) == 0x11u);
-            for (const CodecWrite &w : kCodecRunning)
-                CHECK((m_.codec[w.reg] & w.mask) ==
-                      (w.reg == kCodecGain && m_.at_desk ? both(kGainSpeakers) : w.value));
-            CHECK((m_.codec[0x258C] & 0x7000u) == 0u && (m_.codec[0x2396] & 0xC5u) == 0u &&
-                  (m_.codec[0x230C] & 0x66u) == 0u);
+            m_.playing_intact();
         }
         Model &m_;
         Chip &c_;
@@ -662,6 +679,49 @@ static void limits() {
             allowed += mt6893_i2c::amplifier_write(t.data(), static_cast<uint8_t>(address), data, 2);
         }
     CHECK(allowed == 2u * mt6893_i2c::kTuningPairs);
+}
+
+/* What mt6893_pmic.hpp lets through to the codec, whoever asks: every value under the masks that could do harm. */
+static void lists() {
+    const auto passes = [](uint32_t reg, uint32_t mask, uint32_t value) {
+        return (value & ~mask) == 0u &&
+               mt6893_pmic::write_allowed(static_cast<uint16_t>(reg), static_cast<uint16_t>(mask),
+                                          static_cast<uint16_t>(value));
+    };
+    for (uint32_t v = 0; v < 0x10000u; ++v) {
+        const uint32_t left = v & 31u;
+        const bool quiet = left >= 18u && v == (left << 7 | left); /* both sides alike, -10 dB or less */
+        for (const uint32_t mask : {0xFFFFu, 0x0F9Fu, 0x001Fu, 0x0F80u, 0x000Fu, 0x0010u, 0x7FFFu})
+            CHECK(passes(0x260C, mask, v) == (quiet && (mask == 0xFFFFu || mask == 0x0F9Fu)));
+        /* The buffer: always without its protection, an input only on a buffer that is wholly on, both sides at once. */
+        const uint32_t inputs = v & 0x0F00u;
+        CHECK(!passes(0x2588, 0xFFFF, v) ||
+              ((v & 0xF000u) == 0x3000u && (v & 3u) == (v >> 2 & 3u) && (inputs == 0u || v == 0x3AFFu)));
+        CHECK(!passes(0x2588, 0x0F00, v) && !passes(0x2588, 0x3000, v) && !passes(0x2588, 0x00FF, v));
+        CHECK(!passes(0x258A, 0xFFFF, v) || ((v >> 8 & 7u) == (v >> 12 & 7u) && (v & 0x8800u) == 0u));
+        CHECK(!passes(0x259A, 0xFFFF, v) || (v & 0x01FFu) == 0u);
+        CHECK(passes(0x239E, 0xFFFF, v) == (v == 0u || v == 2u || v == 3u || v == 0xBu));
+        CHECK(passes(0x2524, 0xFFFF, v) == (v == 4u));
+        CHECK(passes(0x2526, 0xFFFF, v) == (v == 0u || v == 0x20u || v == 0x21u));
+        CHECK(passes(0x2334, 0xFFFF, v) == (v == 0x60u));
+        for (const uint32_t reg :
+             {0x07A8u, 0x230Cu, 0x2396u, 0x1C9Au, 0x2508u, 0x2528u, 0x268Au, 0x26ACu, 0x2320u})
+            CHECK(!passes(reg, 0xFFFF, v)); /* shared with others: never whole */
+        CHECK(!passes(0x07A8, v, v) || v == 0x2000u);
+        CHECK(!passes(0x2528, v, 0u) || (v & ~0x0070u) == 0u); /* a headset's microphone gets no supply, */
+        CHECK(!passes(0x2528, v, v) || (v & 1u) == 0u);
+        CHECK(!passes(0x2508, 0x0700, v) || v == 0x0400u); /* ours gets 24 dB and no other input */
+        CHECK(!passes(0x2508, 0x00C0, v) || v == 0x0040u);
+    }
+    for (const uint32_t mask : {1u, 2u, 3u})
+        for (uint32_t v = 1; v < 4u; ++v)
+            CHECK(!passes(0x2394, mask, v & mask) || (v & mask) == 0u); /* no test tone */
+    CHECK(passes(0x1C9A, 1, 1) && !passes(0x1C9A, 1, 0));
+    for (uint32_t reg = 0; reg < 0x2800u; ++reg) /* registers that nobody has asked for */
+        if (reg % 2u != 0u || reg == 0x2586u || reg == 0x258Eu || reg == 0x2592u || reg == 0x2596u ||
+            reg == 0x260Au || reg == 0x260Eu || reg == 0x2610u)
+            for (const uint32_t v : {0u, 1u, 0xFFFFu})
+                CHECK(!passes(reg, 0xFFFF, v));
 }
 
 /* Runs `ticks` ticks of 10 ms and counts those that end with the speakers on. */
@@ -1340,6 +1400,7 @@ static void microphone_faults() {
 
 int main() {
     limits();
+    lists();
     plays();
     refuses();
     faults();
