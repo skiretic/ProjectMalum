@@ -152,12 +152,11 @@ static void guard() {
         for (uint32_t id = 0; id < 65536; ++id)
             for (uint32_t value : {0u, 1u, 2u, 3u, 0x11u, 8191u, 32767u, 65535u}) {
                 const bool get = c == 1 || c == 3;
-                /* Gear, lanes, termination, series, adapt, mode, timeouts, LCC, and four of MediaTek's. */
+                /* Gear, lanes, termination, series, adapt, mode, timeouts, LCC, and two of MediaTek's. */
                 const bool link = id == 0x155E || id == 0x1560 || id == 0x1568 || id == 0x1569 ||
                                   id == 0x156A || id == 0x1571 || id == 0x1580 || id == 0x1583 ||
                                   id == 0x1584 || id == 0x15D4 || (id >= 0x15B0 && id <= 0x15B5) ||
-                                  (id >= 0xD041 && id <= 0xD043) || id == 0xD0A1 || id == 0xD0A6 ||
-                                  id == 0xD0A8;
+                                  (id >= 0xD041 && id <= 0xD043) || id == 0xD0A6 || id == 0xD0A8;
                 CHECK(uic_allowed(c, id << 16, value, false) == get);
                 const bool ok = uic_allowed(c, id << 16, value, true);
                 CHECK(!ok || get || (kStarts && (c == 0x16 || (c == 2 && link))));

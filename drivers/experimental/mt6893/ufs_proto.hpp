@@ -60,7 +60,7 @@ inline constexpr uint32_t kPaLocalTxLcc = 0x155Eu, kPaConnectedTxLanes = 0x1561u
 inline constexpr uint32_t kFastMode = 0x11u, kSeriesB = 2u, kAdaptInitial = 1u, kAdaptNone = 3u,
                           kVersion18 = 5u, kMaxGear = 4u, kMaxLanes = 2u;
 /* MediaTek's, in the same numbering */
-inline constexpr uint32_t kMtkDebugClock = 0xD0A1u, kMtkSavePower = 0xD0A6u, kMtkPowerDown = 0xD0A8u;
+inline constexpr uint32_t kMtkSavePower = 0xD0A6u, kMtkPowerDown = 0xD0A8u;
 /* Data link timeouts for flow control, replay and acknowledgement: the standard's defaults, for each traffic class. */
 inline constexpr uint32_t kLinkTimeouts[3] = {8191u, 65535u, 32767u};
 

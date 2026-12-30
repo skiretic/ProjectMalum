@@ -392,9 +392,9 @@ static void command_list() {
     for (uint32_t id = 0; id < 65536; ++id)
         for (uint32_t v : {0u, 1u, 2u, 3u, 4u, 5u, 0x11u, 0x55u, 8191u, 32767u, 65535u, ~0u}) {
             const auto it = settable.find(id);
-            const bool may = id == 0xD0A1 || id == 0xD0A6 ||
-                             (it != settable.end() &&
-                              std::find(it->second.begin(), it->second.end(), v) != it->second.end());
+            const bool may =
+                id == 0xD0A6 || (it != settable.end() &&
+                                 std::find(it->second.begin(), it->second.end(), v) != it->second.end());
             CHECK(uic_allowed(2, id << 16, v, true) == may);
             CHECK(!uic_allowed(2, id << 16, v, false) && !uic_allowed(2, id << 16 | 1, v, true) &&
                   !uic_allowed(4, id << 16, v, true));

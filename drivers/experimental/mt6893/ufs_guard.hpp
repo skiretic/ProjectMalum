@@ -239,7 +239,6 @@ inline constexpr bool uic_allowed(uint32_t command, uint32_t argument, uint32_t 
         return value == kAdaptInitial || value == kAdaptNone;
     case kPaPowerMode:
         return value == kFastMode;
-    case kMtkDebugClock:
     case kMtkSavePower:
         return true; /* clock gating inside the controller */
     default:
