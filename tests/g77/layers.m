@@ -21,17 +21,25 @@ unsigned host_service(void);
 unsigned long host_jobs(void);
 #endif
 enum { W = 1024, H = 512, SCENES = 22 };
-/* Core Animation draws in other steps for a GPU of Apple's (glass above all). For a comparison of the drawing alone, this
- * Mac's GPU gives it the plug-in's answers. APPLES=1: its own. */
-static BOOL (*family)(id, SEL, NSInteger);
-static BOOL as_ours(id d, SEL c, NSInteger f) {
+/* Core Animation draws in other steps for a GPU of Apple's: glass; the outline of a shape, which the GPU then draws itself
+ * instead of taking a picture of it from the CPU (up to 62 off along the edge); all layers in one pass with more targets.
+ * For a comparison of the drawing alone, this Mac's GPU gives it the plug-in's answers. APPLES=1: its own. */
+static bool for_ca(void *caller) {
     Dl_info from = {0};
-    if (dladdr(__builtin_return_address(0), &from) && from.dli_fname && strstr(from.dli_fname, "QuartzCore")) return f == MTLGPUFamilyCommon1;
-    return family(d, c, f);
+    return dladdr(caller, &from) && from.dli_fname && strstr(from.dli_fname, "QuartzCore");
 }
-static void same_answers(id<MTLDevice> mac) {
+static BOOL (*family)(id, SEL, NSInteger);
+static BOOL as_ours(id d, SEL c, NSInteger f) { return for_ca(__builtin_return_address(0)) ? f == MTLGPUFamilyCommon1 : family(d, c, f); }
+static void same_answers(id<MTLDevice> mac, id<MTLDevice> ours) {
     Method m = class_getInstanceMethod(object_getClass(mac), @selector(supportsFamily:));
     family = (void *)method_setImplementation(m, (IMP)as_ours);
+    for (NSString *name in @[ @"supportsMemorylessRenderTargets", @"supportsTileShaders", @"supportsNativeHardwareFP16", @"supportsSIMDGroup", @"supportsSIMDReduction", @"supportsYCBCRFormats12", @"supportsYCBCRPackedFormats12", @"supportsExtendedXR10Formats" ]) {
+        const SEL ask = NSSelectorFromString(name);
+        m = class_getInstanceMethod(object_getClass(mac), ask);
+        if (!m || ([ours respondsToSelector:ask] && ((BOOL (*)(id, SEL))[(id)ours methodForSelector:ask])(ours, ask))) continue;
+        BOOL (*own)(id, SEL) = (void *)method_getImplementation(m);
+        method_setImplementation(m, imp_implementationWithBlock(^BOOL(id d) { return !for_ca(__builtin_return_address(0)) && own(d, ask); }));
+    }
 }
 static CGColorRef grey(double g, double a) { return CGColorCreateGenericGray(g, a); }
 static CGImageRef ring(void) { // a frame to be stretched in nine parts
@@ -72,9 +80,10 @@ static CALayer *scene(int n, double at) {
         l.hidden = YES;
         for (int i = 0; i < 160; i++) {
             CALayer *s = [CALayer layer];
-            uint32_t *px = malloc(16 * 16 * 4);
-            for (int k = 0; k < 256; k++) px[k] = 0xff000000u | (i * 53 & 255) << 16 | (i * 97 & 255) << 8 | (k * 3 & 255);
-            CGContextRef c = CGBitmapContextCreate(px, 16, 16, 8, 64, CGColorSpaceCreateWithName(kCGColorSpaceSRGB), kCGImageAlphaNoneSkipFirst | kCGBitmapByteOrder32Little);
+            enum { N = 17 }; // with 16 the middle of every fifth pixel is on the border of two texels, and either is right
+            uint32_t *px = malloc(N * N * 4);
+            for (int k = 0; k < N * N; k++) px[k] = 0xff000000u | (i * 53 & 255) << 16 | (i * 97 & 255) << 8 | (k * 3 & 255);
+            CGContextRef c = CGBitmapContextCreate(px, N, N, 8, N * 4, CGColorSpaceCreateWithName(kCGColorSpaceSRGB), kCGImageAlphaNoneSkipFirst | kCGBitmapByteOrder32Little);
             s.frame = CGRectMake(10 + i % 20 * 50 + at, 10 + i / 20 * 60, 40, 48), s.contents = (id)CGBitmapContextCreateImage(c), s.magnificationFilter = kCAFilterNearest;
             [root addSublayer:s];
         }
@@ -110,7 +119,9 @@ static CALayer *scene(int n, double at) {
             id e = [NSClassFromString(@"CASDFKeyFillHighlightEffect") new];
             for (NSString *k in @[ @"key", @"fill" ]) {
                 const double s = [k isEqual:@"key"] ? 1 : .6;
-                [e setValue:@(3 * s) forKey:[k stringByAppendingString:@"Height"]], [e setValue:@(1 * s) forKey:[k stringByAppendingString:@"Amount"]];
+                /* Not the whole amount: with 1 Core Animation divides the cover of a pixel by itself, so a trace of it is white, and
+                 * rounding decides about the pixels where it ends. */
+                [e setValue:@(3 * s) forKey:[k stringByAppendingString:@"Height"]], [e setValue:@(.8 * s) forKey:[k stringByAppendingString:@"Amount"]];
                 [e setValue:@(M_PI / 4 * (s == 1 ? 1 : 5)) forKey:[k stringByAppendingString:@"Angle"]], [e setValue:@(M_PI / 2) forKey:[k stringByAppendingString:@"Spread"]];
                 [e setValue:(id)grey(1, s) forKey:[k stringByAppendingString:@"Color"]];
             }
@@ -186,19 +197,42 @@ static CALayer *scene(int n, double at) {
     return root;
 }
 static const char *names[] = {"round", "continuous", "border", "clip", "clip continuous", "one corner", "nine parts", "shadow", "clip in a group", "see-through", "boxes", "boxes and a frame", "glass", "five of glass", "many pictures", "plus lighter", "plus darker", "shapes and gradients", "distance fields", "filled distance fields", "tilted cards", "tilted round cards"};
-static void draw(id<MTLDevice> d, int n, double at, uint8_t *to) {
+static void draw_as(id<MTLDevice> d, int n, double at, uint8_t *to, int mirror) { // 1: left to right, 2: top to bottom, 3: both
     id<MTLCommandQueue> q = [d newCommandQueue];
     MTLTextureDescriptor *t = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatBGRA8Unorm width:W height:H mipmapped:NO];
     t.usage = MTLTextureUsageRenderTarget | MTLTextureUsageShaderRead, t.storageMode = MTLStorageModeShared;
     id<MTLTexture> x = [d newTextureWithDescriptor:t];
     CARenderer *r = [CARenderer rendererWithMTLTexture:x options:@{kCARendererMetalCommandQueue : q}];
     [CATransaction begin], [CATransaction setDisableActions:YES];
-    r.layer = scene(n, at), r.bounds = CGRectMake(0, 0, W, H);
+    CALayer *all = scene(n, at);
+    if (mirror) {
+        CALayer *turned = [CALayer layer];
+        turned.frame = all.frame, [turned addSublayer:all], all.transform = CATransform3DMakeScale(mirror & 1 ? -1 : 1, mirror & 2 ? -1 : 1, 1), all = turned;
+    }
+    r.layer = all, r.bounds = CGRectMake(0, 0, W, H);
     [CATransaction commit], [CATransaction flush];
     [r beginFrameAtTime:CACurrentMediaTime() timeStamp:NULL], [r addUpdateRect:r.bounds], [r render], [r endFrame];
     id<MTLCommandBuffer> c = [q commandBuffer]; // after the renderer's
     [c commit], [c waitUntilCompleted];
     [x getBytes:to bytesPerRow:W * 4 fromRegion:MTLRegionMake2D(0, 0, W, H) mipmapLevel:0];
+}
+static void draw(id<MTLDevice> d, int n, double at, uint8_t *to) { draw_as(d, n, at, to, 0); }
+/* This Mac's GPU doesn't always agree with itself: the straight edge of a tilted layer covers 0.89 of its pixels, and an M1
+ * Pro gives 1 in some rows, but 0.89 in the same rows of the same scene in a mirror. So where ours differs, it must be what
+ * this Mac's GPU gives in one of the mirrors. How many values are not: */
+static unsigned in_no_mirror(id<MTLDevice> mac, int n, double at, const uint8_t *x, const uint8_t *y) {
+    static uint8_t again[W * H * 4], found[W * H * 4];
+    unsigned left = 0;
+    memset(found, 0, sizeof(found));
+    for (int m = 1; m < 4; m++) {
+        draw_as(mac, n, at, again, m);
+        for (int i = 0; i < W * H * 4; i++) {
+            const int px = i / 4 % W, py = i / 4 / W, from = ((m & 2 ? H - 1 - py : py) * W + (m & 1 ? W - 1 - px : px)) * 4 + i % 4;
+            found[i] |= abs(again[from] - y[i]) <= 4;
+        }
+    }
+    for (int i = 0; i < W * H * 4; i++) left += i % 4 < 3 && abs(x[i] - y[i]) > 4 && !found[i];
+    return left;
 }
 /* pictures one after the other, each to its own texture; nobody waits before the last */
 static CGImageRef icon(int i) {
@@ -327,7 +361,7 @@ int main(int argc, char **argv) {
             return bad != 0;
         }
         if (getenv("RUN")) { for (int n = 12; n < 14; n++) run(getenv("MAC") ? MTLCreateSystemDefaultDevice() : ours, n, atoi(getenv("RUN"))); return 0; }
-        if (!getenv("APPLES")) same_answers(MTLCreateSystemDefaultDevice());
+        if (!getenv("APPLES")) same_answers(MTLCreateSystemDefaultDevice(), ours);
         for (int n = getenv("FROM") ? atoi(getenv("FROM")) : 0; n < (getenv("TO") ? atoi(getenv("TO")) + 1 : SCENES); n++)
             for (double at = 0; at < 1; at += .5) {
                 const unsigned long before = host_jobs();
@@ -339,10 +373,11 @@ int main(int argc, char **argv) {
                         most = MAX(most, v);
                         if (v > 4) off++, x0 = MIN(x0, px), x1 = MAX(x1, px), y0 = MIN(y0, py), y1 = MAX(y1, py);
                     }
-                const bool good = !off && host_jobs() > before;
+                const unsigned wrong = off ? in_no_mirror(MTLCreateSystemDefaultDevice(), n, at, x, y) : 0;
+                const bool good = !wrong && host_jobs() > before;
                 bad += !good;
                 printf("%s at %.1f: %lu jobs, %u values off by more than 4, at most %u", names[n], at, host_jobs() - before, off, most);
-                if (off) printf(", in %u,%u to %u,%u", x0, y0, x1, y1);
+                if (off) printf(", in %u,%u to %u,%u, %u of them also from every mirror", x0, y0, x1, y1, wrong);
                 puts(good ? "" : "  WRONG");
                 if (argc > 2) save(argv[2], [NSString stringWithFormat:@"%d-%g-mac", n, at], x), save(argv[2], [NSString stringWithFormat:@"%d-%g-ours", n, at], y);
             }
