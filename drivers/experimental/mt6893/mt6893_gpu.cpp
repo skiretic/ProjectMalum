@@ -77,6 +77,7 @@ struct SocBus {
         else
             udelay(us);
     }
+    uint64_t now_us() const noexcept { return now_usec(); }
 };
 
 struct GpuIo final : g77::Io {
@@ -270,10 +271,10 @@ void print(const char *when, const State &s) noexcept {
     g->env.log("%s: islands %#x of 0x7f (%#x %#x), controls %#x %#x %#x %#x %#x %#x %#x\n", when,
                s.islands_on(), s.status, s.status2, s.island[0], s.island[1], s.island[2], s.island[3],
                s.island[4], s.island[5], s.island[6]);
-    g->env.log("%s: clock input %u%s, PLL %s, %u kHz (%#x %#x %#x), bus protection %#x %#x %#x %#x %#x\n",
-               when, s.mux >> 8 & 3, s.mux & kGpuMuxGate ? " (stopped)" : "", s.pll_runs() ? "on" : "off",
+    g->env.log("%s: clock input %u%s, PLL %s, %u kHz (%#x %#x %#x), bus protection %#x %#x %#x %#x\n", when,
+               s.mux >> 8 & 3, s.mux & kGpuMuxGate ? " (stopped)" : "", s.pll_runs() ? "on" : "off",
                pll_khz(s.pll_rate), s.pll_enable, s.pll_rate, s.pll_power, s.protection[0], s.protection[1],
-               s.protection[2], s.protection[3], s.protection[4]);
+               s.protection[2], s.protection[3]);
     if (s.pmic != Fault::None) {
         g->env.log("%s: supplies unknown: %s. Raw %#x %#x, ID %#x\n", when, name(s.pmic), s.gpu_enable,
                    s.gpu_code, s.main_id);
@@ -283,6 +284,16 @@ void print(const char *when, const State &s) noexcept {
         "%s: GPU supply %s %u uV (enable %#x, actual %#x), SRAM supply %s %u uV (enable %#x), PMIC %#x\n",
         when, s.gpu_supplied() ? "on" : "off", gpu_supply_uv(s.gpu_code), s.gpu_enable, s.gpu_actual,
         s.sram_supplied() ? "on" : "off", sram_supply_uv(s.sram_code), s.sram_enable, s.main_id);
+}
+
+/* What mt6893_gpu_start.hpp says about a part of the start that failed. */
+void print(const char *part, const mt6893_gpu_start::Result &r) noexcept {
+    constexpr const char *kFailures[] = {
+        "none",           "rate refused", "PLL", "power switch does not close",
+        "SRAM stays off", "island",       "bus", "setting does not stay"};
+    if (!r.fine)
+        g->env.log("%s: %s, island %d, register %#x reads %#x\n", part,
+                   kFailures[static_cast<uint8_t>(r.failure)], r.island, r.offset, r.value);
 }
 
 /* The number of the last step that passed. */
@@ -308,8 +319,13 @@ uint32_t run(uint32_t last) noexcept {
     if (last < 2) return 1;
 
     g->env.log("step 2: %s\n", before.all_on() ? "taking the running GPU over" : "power on");
-    const Fault f = power.on(before);
+    Power<SocBus>::Report report;
+    const Fault f = power.on(before, report);
     print("after", power.read_state());
+    print("PLL", report.pll);
+    print("islands", report.islands);
+    print("settings", report.settings);
+    g->env.log("the longest wait for an island's SRAM: %u us\n", report.islands.sram_us);
     if (f != Fault::None || !power.gpu_accessible()) {
         g->env.log("step 2 FAILED: %s\n", name(f));
         return 1;

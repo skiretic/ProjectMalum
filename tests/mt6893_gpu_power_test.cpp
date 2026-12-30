@@ -23,6 +23,12 @@ static int g_failures = 0;
         }                                                                                                    \
     } while (0)
 
+namespace gpu_start = malum::mt6893_gpu_start;
+/* SPM's key, and an island's control: running, isolated, two switches, clock stopped, SRAM off, and its answer. */
+constexpr uint32_t kKey = 0x000, kRunning = 1u << 0, kIsolated = 1u << 1, kSwitch1 = 1u << 2,
+                   kSwitch2 = 1u << 3, kStopped = 1u << 4, kSramOff = 1u << 8, kSramIsOff = 1u << 12,
+                   kPllSupplied = 1u << 31;
+
 struct Model {
     std::map<uint32_t, uint32_t> r[static_cast<size_t>(Block::Count)];
     struct Pmic {
@@ -36,11 +42,19 @@ struct Model {
     unsigned dead_after = ~0u; /* PMIC buses stop answering after this many commands */
     unsigned commands = 0;
     int broken_island = -1;
-    bool pll_stuck = false, mux_stuck = false, protection_stuck = false, supply_stuck = false;
+    int broken_sram = -1;
+    uint32_t stuck_setting = 0;
+    uint64_t pll_changed = 0;
+    unsigned island_writes = 0, pll_writes = 0, bus_writes = 0;
+    bool pll_unpowered = false, pll_stuck = false, mux_stuck = false, protection_stuck = false,
+         supply_stuck = false;
     std::set<uint32_t> ignored; /* PMIC registers that do not take a write */
 
     uint32_t &at(Block b, uint32_t reg) { return r[static_cast<size_t>(b)][reg]; }
-    bool island(uint32_t i) { return at(Block::Spm, kSpmStatus) >> (2 + i) & 1; }
+    bool island(uint32_t i) {
+        return (at(Block::Spm, kSpmStatus) & at(Block::Spm, kSpmStatus2)) >> (2 + i) & 1;
+    }
+    uint64_t now_us() { return us; }
     bool any_island() { return (at(Block::Spm, kSpmStatus) & kIslandStatus) != 0; }
     uint32_t khz() {
         switch (applied_mux >> 8 & 3) {
@@ -71,7 +85,7 @@ struct Model {
         for (uint32_t i = 0; i < kIslands; ++i)
             at(Block::Spm, island_control(i)) = 0xD;
         at(Block::Apmixed, kPllRate) = pll_rate(khz, divider);
-        at(Block::Apmixed, kPllPower) = kPllPowered;
+        at(Block::Apmixed, kPllPower) = kPllPowered | kPllSupplied;
         at(Block::Apmixed, kPllEnable) = kPllOn;
         at(Block::Topckgen, kGpuMux) = applied_mux = kGpuMuxPll;
         gpu.regs[kGpuPmicEnable] = 5;
@@ -131,7 +145,8 @@ struct Model {
         CHECK(reg < kBlockBytes && reg % 4 == 0);
         if (b == Block::Mfg)
             CHECK(island(0) && island(1) && !(at(Block::Infra, 0x220) & 3u << 21) &&
-                  !(at(Block::Infra, 0x250) & 7u << 19));
+                  !(at(Block::Infra, 0x250) & 7u << 19) && !(at(Block::Infra, 0x710) & 7u << 5) &&
+                  !(at(Block::Infra, 0xBB4) & 5u << 17));
         if (pmic(b)) {
             CHECK(!(at(Block::Infra, kPmicGateStatus) & 3));
             CHECK(!(at(Block::Topckgen, kPwrapMux) & 1u << 15) && !(at(Block::Topckgen, kSpmiMux) & 1u << 7));
@@ -176,32 +191,39 @@ struct Model {
         }
         switch (b) {
         case Block::Spm: {
-            if (reg == kSpmUnlock) {
+            if (reg == kKey) {
                 CHECK(v == 0xB160001);
                 at(b, reg) = v;
                 return;
             }
-            CHECK(at(b, kSpmUnlock) == 0xB160001);
+            ++island_writes;
+            CHECK(at(b, kKey) == 0xB160001);
             const uint32_t i = (reg - island_control(0)) / 4;
             CHECK(reg >= island_control(0) && i < kIslands);
             const uint32_t old = at(b, reg);
             CHECK(!i || island(i - 1));
-            /* the supply first, isolation ends before the reset does */
-            if ((v & kIslandReset) && !(old & kIslandReset))
-                CHECK(!(old & (kIslandIsolated | kIslandClockOff | kIslandSramOff)));
-            if (!(v & kIslandIsolated) && (old & kIslandIsolated))
-                CHECK(island(i) && (old & kIslandOn) == kIslandOn);
-            CHECK((v & ~0x11Fu) == (old & ~0x11Fu));
+            /* the supply first, and isolation ends before the reset does */
+            if ((v & kRunning) && !(old & kRunning)) CHECK(!(old & (kIsolated | kStopped)));
+            if (!(v & kIsolated) && (old & kIsolated)) CHECK(island(i));
+            CHECK((v & ~0x11Fu) == (old & ~0x11Fu) && !(v & ~old & (kIsolated | kStopped | kSramOff)) &&
+                  !(old & ~v & (kRunning | kSwitch1 | kSwitch2)));
             at(b, reg) = v;
-            if ((v & kIslandOn) == kIslandOn && static_cast<int>(i) != broken_island) {
-                at(b, kSpmStatus) |= 4u << i;
-                at(b, kSpmStatus2) |= 4u << i;
+            if (static_cast<int>(i) != broken_island) {
+                if (v & kSwitch1) at(b, kSpmStatus) |= 4u << i;
+                if (v & kSwitch2) at(b, kSpmStatus2) |= 4u << i;
             }
+            /* As on the device on December 30: in reset only island 0 says that its SRAM is on. */
+            if (!(v & kSramOff) && ((v & kRunning) || !i) && static_cast<int>(i) != broken_sram)
+                at(b, reg) &= ~kSramIsOff;
             break;
         }
         case Block::Infra:
-            for (const Protection &p : kProtection)
-                if (reg == p.clear && !protection_stuck) at(b, p.enable) &= ~v;
+            ++bus_writes;
+            for (const auto &p : kProtection)
+                if (reg == p.release) {
+                    CHECK(island(1) && !(v & ~p.bits));
+                    if (!protection_stuck) at(b, p.state) &= ~v;
+                }
             break;
         case Block::Topckgen:
             if (reg == kGpuMuxClear)
@@ -211,13 +233,21 @@ struct Model {
             else
                 CHECK(reg == kMuxUpdate && v == kGpuMuxUpdate);
             if (reg == kMuxUpdate && !mux_stuck) applied_mux = at(b, kGpuMux);
+            if (applied_mux == kGpuMuxPll) CHECK(us - pll_changed >= 20 || !pll_writes); /* it has settled */
             if (mux_stuck) at(b, kGpuMux) = applied_mux;
             break;
         case Block::Apmixed:
             CHECK(reg == kPllEnable || reg == kPllRate || reg == kPllPower);
             /* the PLL is not touched while a powered GPU runs from it */
             if (any_island()) CHECK((applied_mux >> 8 & 3) != 1);
+            ++pll_writes;
+            pll_changed = us;
             if (!(pll_stuck && reg == kPllRate)) at(b, reg) = reg == kPllRate ? v & ~kPllChange : v;
+            if (reg == kPllPower && (v & kPllPowered) && !pll_unpowered) at(b, reg) |= kPllSupplied;
+            break;
+        case Block::Mfg:
+            CHECK((applied_mux >> 8 & 3) == 0); /* the slow clock until all of them are made */
+            at(b, reg) = reg == stuck_setting ? 0 : v;
             break;
         default:
             at(b, reg) = v;
@@ -227,12 +257,14 @@ struct Model {
     void delay_us(uint32_t n) { us += n; }
 };
 
+static Power<Model>::Report g_report;
 static Fault bring_up(Model &m) {
     Power<Model> power(m);
     const unsigned writes = m.pmic_writes;
     const State before = power.read_state();
     CHECK(m.pmic_writes == writes);
-    return power.on(before);
+    g_report = {};
+    return power.on(before, g_report);
 }
 
 static void check_done(Model &m) {
@@ -242,8 +274,11 @@ static void check_done(Model &m) {
     CHECK(m.at(Block::Spm, kSpmStatus) ==
           (0x10380002 | kIslandStatus | (m.at(Block::Spm, kSpmStatus) & 0xE00)));
     for (uint32_t i = 0; i < kIslands; ++i)
-        CHECK((m.at(Block::Spm, island_control(i)) & 0x11F) == 0xD);
-    CHECK(m.at(Block::Mfg, kMfgTimestamp) == 3);
+        CHECK(m.at(Block::Spm, island_control(i)) == 0xD);
+    CHECK(m.at(Block::Mfg, 0x130) == 3 && m.at(Block::Mfg, 0x008) == 1 &&
+          m.at(Block::Mfg, 0x020) == 0xFu << 22 && m.at(Block::Mfg, 0x024) == 1 &&
+          m.at(Block::Mfg, 0x02C) == 0xF000 && m.at(Block::Mfg, 0x0B4) == 0x10);
+    CHECK(g_report.pll.fine && g_report.islands.fine && g_report.settings.fine);
     Power<Model> power(m);
     CHECK(power.gpu_accessible());
     CHECK(power.read_state().all_on() && power.read_state().on_pll() && power.read_state().pll_runs());
@@ -256,7 +291,7 @@ static void leave(Model &m, int kind) {
     if (kind >= 1 && kind <= 6)
         m.running(kLeft[kind - 1][0], kLeft[kind - 1][1], kLeft[kind - 1][2], kind == 6 ? 800000 : kSramUv);
     if (kind == 7) {
-        m.at(Block::Apmixed, kPllPower) = 1;
+        m.at(Block::Apmixed, kPllPower) = kPllPowered | kPllSupplied;
         m.at(Block::Apmixed, kPllEnable) = 1;
         m.at(Block::Topckgen, kGpuMux) = m.applied_mux = kGpuMuxPll | kGpuMuxGate;
     }
@@ -364,9 +399,21 @@ int main() {
         leave(m, kind);
         CHECK(bring_up(m) == Fault::None);
         check_done(m);
-        const unsigned writes = m.pmic_writes;
-        CHECK(bring_up(m) == Fault::None); /* again: the supplies are left alone */
-        CHECK(m.pmic_writes == writes);
+        const unsigned writes = m.pmic_writes, islands = m.island_writes, plls = m.pll_writes;
+        CHECK(kind != 1 || (islands == 0 && plls == 0)); /* all of it was right */
+        CHECK(bring_up(m) == Fault::None);               /* again: supplies, islands and PLL are left alone */
+        CHECK(m.pmic_writes == writes && m.island_writes == islands && m.pll_writes == plls &&
+              m.bus_writes == 0);
+        check_done(m);
+    }
+    { /* as a start left it that waited for island 1's SRAM in reset */
+        Model m;
+        m.running(350000, 3, 600000);
+        m.at(Block::Topckgen, kGpuMux) = m.applied_mux = 0;
+        for (uint32_t i = 1; i < kIslands; ++i)
+            m.at(Block::Spm, island_control(i)) = i == 1 ? 0x100C : 0x1112;
+        m.at(Block::Spm, kSpmStatus) = m.at(Block::Spm, kSpmStatus2) = 0x1038000E;
+        CHECK(bring_up(m) == Fault::None);
         check_done(m);
     }
     { /* a read that Linux did not finish, protection left on, two islands on already */
@@ -376,12 +423,15 @@ int main() {
         for (uint32_t i = 2; i < kIslands; ++i)
             m.at(Block::Spm, island_control(i)) = 0x1112;
         m.at(Block::Spm, kSpmStatus) = m.at(Block::Spm, kSpmStatus2) = 0x1038000E;
-        for (const Protection &p : kProtection)
-            m.at(Block::Infra, p.enable) |= p.bits | 1;
+        for (const auto &p : kProtection)
+            m.at(Block::Infra, p.state) |= p.bits | 1;
+        const State shown = Power<Model>(m).read_state();
+        for (size_t i = 0; i < 4; ++i)
+            CHECK(shown.protection[i] == kProtection[i].bits);
         CHECK(bring_up(m) == Fault::None);
         check_done(m);
-        for (const Protection &p : kProtection)
-            CHECK(m.at(Block::Infra, p.enable) == 1);
+        for (const auto &p : kProtection)
+            CHECK(m.at(Block::Infra, p.state) == 1);
     }
     const auto fails = [](Fault wanted, auto prepare) {
         for (int kind = 0; kind < 8; ++kind) {
@@ -402,11 +452,30 @@ int main() {
     fails(Fault::PmicMismatch, [](Model &m) { m.ignored = {kSramEnable}; });
     fails(Fault::Supplies, [](Model &m) { m.supply_stuck = true; });
     fails(Fault::Island, [](Model &m) { m.broken_island = 4; });
+    CHECK(!g_report.islands.fine && g_report.islands.failure == gpu_start::Failure::power_switch &&
+          g_report.islands.island == 4);
+    fails(Fault::Island, [](Model &m) { m.broken_sram = 2; });
     fails(Fault::Pll, [](Model &m) { m.pll_stuck = true; });
+    fails(Fault::Pll, [](Model &m) { m.pll_unpowered = true; });
     fails(Fault::Protection, [](Model &m) {
         m.at(Block::Infra, 0xBB4) = 1u << 17;
         m.protection_stuck = true;
     });
+    { /* the failure's name for the log */
+        Model m;
+        m.broken_sram = 2;
+        CHECK(bring_up(m) == Fault::Island && g_report.islands.failure == gpu_start::Failure::sram &&
+              g_report.islands.island == 2 && m.applied_mux == 0 &&
+              m.r[static_cast<size_t>(Block::Mfg)].empty());
+    }
+    for (int kind = 0; kind < 2;
+         ++kind) { /* a setting that does not read back: only said, and the GPU runs */
+        Model m;
+        leave(m, kind);
+        m.stuck_setting = 0x0B4;
+        CHECK(bring_up(m) == Fault::None && !g_report.settings.fine && g_report.settings.offset == 0x0B4 &&
+              m.at(Block::Mfg, 0x130) == 3 && Power<Model>(m).read_state().on_pll());
+    }
     { /* the multiplexer does not leave the PLL: nothing else may change */
         Model m;
         m.running(836000, 1, 750000);
@@ -419,7 +488,7 @@ int main() {
         m.running(350000, 3, 600000);
         m.gpu.regs[kGpuPmicEnable] = 4;
         m.contradiction = true;
-        CHECK(Power<Model>(m).on(Power<Model>(m).read_state()) == Fault::Supplies && m.pmic_writes == 0);
+        CHECK(bring_up(m) == Fault::Supplies && m.pmic_writes == 0);
     }
     for (int kind = 0; kind < 8; ++kind) /* the PMIC buses die at any point */
         for (unsigned n = 0; n < 40; ++n) {

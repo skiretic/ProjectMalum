@@ -9,9 +9,8 @@
  * Hardware facts from Linux (GPL-2.0): drivers/clk/mediatek/clk-mt6893-pg.c (its GPU islands begun by CtaNgH),
  * clk-mt6893-{topckgen,apmixedsys,infra_ao}.c and clk-pll.c, drivers/gpu/drm/panfrost/panfrost_device.c,
  * drivers/spmi/spmi-mtk-pmif.c, drivers/soc/mediatek/mtk-pmic-wrap.c, the mt6315 and mt6359 drivers in
- * drivers/regulator, and the MT6893 device tree; the order of the islands, bus protection, MFG configuration and time stamp
- * from the vendor's kernel (GPL-2.0); the operating point and the state after Linux from measurements on the device.
- * island_on(), release_bus() and configure() follow these sources step by step. To be rewritten from the facts alone.
+ * drivers/regulator, and the MT6893 device tree; the operating point and the state after Linux from measurements on the
+ * device. The PLL's start, the islands, the bus and the first settings are mt6893_gpu_start.hpp's.
  *
  * The order in which the supplies go on, the GPU's before its SRAM's, is the one in that panfrost_device.c. Another
  * vendor's MT6893 kernel switches the SRAM's on first. Not tried here: both were on already at every start in our logs.
@@ -19,6 +18,8 @@
 
 #include <stddef.h>
 #include <stdint.h>
+
+#include "mt6893_gpu_start.hpp"
 
 namespace malum::mt6893_gpu {
 
@@ -30,25 +31,14 @@ static_assert(sizeof(kBlockPhys) / sizeof(kBlockPhys[0]) == static_cast<size_t>(
 
 /* SPM: seven islands, MFG0 to MFG6. Each needs the ones before it. */
 inline constexpr uint32_t kIslands = 7;
-inline constexpr uint32_t kSpmUnlock = 0x000, kSpmUnlockValue = 0xB16u << 16 | 1;
 inline constexpr uint32_t kSpmStatus = 0x16C, kSpmStatus2 = 0x170;
 inline constexpr uint32_t kIslandStatus = 0x7Fu << 2; /* in both status registers */
 inline constexpr uint32_t island_control(uint32_t island) noexcept {
     return 0x308 + 4 * island;
 }
-inline constexpr uint32_t kIslandReset = 1u << 0; /* 1: running */
-inline constexpr uint32_t kIslandIsolated = 1u << 1, kIslandOn = 3u << 2, kIslandClockOff = 1u << 4,
-                          kIslandSramOff = 1u << 8;
 
 /* infracfg_ao: bus protection in front of MFG1. While a bit is set, an access from or to the GPU never ends. */
-struct Protection {
-    uint32_t enable, clear, bits;
-};
-inline constexpr Protection kProtection[] = {{0x220, 0x2A4, 3u << 21},
-                                             {0x710, 0x718, 1u << 7},
-                                             {0xBB4, 0xBBC, 5u << 17},
-                                             {0x250, 0x2AC, 7u << 19},
-                                             {0x710, 0x718, 3u << 5}};
+inline constexpr auto &kProtection = mt6893_gpu_start::detail::protections;
 inline constexpr uint32_t kPmicGateStatus = 0x90, kPmicGates = 3u << 0; /* 1: stopped. Both PMIC buses */
 
 /* topckgen */
@@ -69,11 +59,6 @@ inline constexpr uint32_t pll_khz(uint32_t rate) noexcept {
 inline constexpr uint32_t pll_rate(uint32_t khz, uint32_t divider) noexcept {
     return divider << 24 | static_cast<uint32_t>(((uint64_t{khz} << (14 + divider)) + 13000) / 26000);
 }
-
-/* MFG configuration, next to the GPU: only with the first two islands on. */
-inline constexpr uint32_t kMfgGateStatus = 0x000, kMfgGateRun = 0x008, kMfgGate = 1u << 0;
-inline constexpr uint32_t kMfgAsync = 0x020, kMfgAsync1 = 0x024, kMfgAsync3 = 0x02C, kMfgGlobal = 0x0B0,
-                          kMfgQChannel = 0x0B4, kMfgTimestamp = 0x130;
 
 /* The software channel of the SPMI bus to the MT6315. Channel 2 belongs to the application processor; other channels to
  * its power firmware. The MT6359 behind the PMIC wrapper is reached through mt6893_pmic.hpp. */
@@ -183,7 +168,7 @@ struct State {
     bool sram_supplied() const noexcept { return (sram_enable & kSramOn) && (sram_status & 1); }
 };
 
-/* Bus: uint32_t rd(Block, uint32_t), void wr(Block, uint32_t, uint32_t), void delay_us(uint32_t), and for the MT6359
+/* Bus: uint32_t rd(Block, uint32_t), void wr(Block, uint32_t, uint32_t), void delay_us(uint32_t), uint64_t now_us(), and for the MT6359
  * bool main_read(uint32_t reg, uint32_t &value) and bool main_update(uint32_t reg, uint32_t expected, uint32_t mask,
  * uint32_t bits), which writes only if the register still reads as `expected`. Not reentrant, and nothing else in macOS may use channel 2 of the SPMI bus at the same time. */
 template <class Bus> class Power {
@@ -198,7 +183,7 @@ template <class Bus> class Power {
         for (uint32_t i = 0; i < kIslands; ++i)
             s.island[i] = bus_.rd(Block::Spm, island_control(i));
         for (size_t i = 0; i < kProtections; ++i)
-            s.protection[i] = bus_.rd(Block::Infra, kProtection[i].enable) & kProtection[i].bits;
+            s.protection[i] = bus_.rd(Block::Infra, kProtection[i].state) & kProtection[i].bits;
         s.mux = bus_.rd(Block::Topckgen, kGpuMux);
         s.pll_enable = bus_.rd(Block::Apmixed, kPllEnable);
         s.pll_rate = bus_.rd(Block::Apmixed, kPllRate);
@@ -207,20 +192,32 @@ template <class Bus> class Power {
         return s;
     }
 
+    /* How the parts of the start ended, for the log. `settings` may have failed with the GPU usable all the same. */
+    struct Report {
+        mt6893_gpu_start::Result pll = mt6893_gpu_start::detail::all_fine, islands = pll, settings = pll;
+    };
     /* From any state that Linux or the bootloader leaves to the operating point. On a failure nothing more is
      * written; what is on stays on, at a clock that its supply carries. */
-    Fault on(const State &before) noexcept {
+    Fault on(const State &before, Report &report) noexcept {
         if (before.pmic != Fault::None) return before.pmic;
         if (before.any_on() && !(before.gpu_supplied() && before.sram_supplied())) return Fault::Supplies;
         /* 26 MHz while supplies and PLL change: right at any voltage, and the PLL never stops under a powered GPU. */
         Fault f = select_clock(0);
         if (f == Fault::None) f = set_supplies(before);
-        if (f == Fault::None) f = set_pll();
-        for (uint32_t i = 0; f == Fault::None && i < kIslands; ++i)
-            f = island_on(i);
-        if (f == Fault::None) f = select_clock(kGpuMuxPll);
-        if (f == Fault::None) configure();
-        return f;
+        if (f != Fault::None) return f;
+        Window window{bus_};
+        report.pll = mt6893_gpu_start::run_pll(window, kGpuRate);
+        if (!report.pll.fine) return Fault::Pll;
+        report.islands = mt6893_gpu_start::power_up(window);
+        if (!report.islands.fine)
+            return report.islands.failure == mt6893_gpu_start::Failure::bus ? Fault::Protection
+                                                                            : Fault::Island;
+        /* Whether each setting can be read back is not known: a failure is for the caller's log. But without an open way
+         * to the GPU nothing was written, and nobody may use it. */
+        report.settings = mt6893_gpu_start::apply_settings(window);
+        if (!report.settings.fine && report.settings.failure != mt6893_gpu_start::Failure::settings)
+            return Fault::Island;
+        return select_clock(kGpuMuxPll);
     }
 
     /* From one of kSteps to another while the GPU works: supply up before the clock, clock down before the supply. The PLL is
@@ -267,6 +264,30 @@ template <class Bus> class Power {
 
   private:
     static constexpr size_t kProtections = sizeof(kProtection) / sizeof(kProtection[0]);
+
+    /* The four blocks for mt6893_gpu_start.hpp. */
+    struct Window {
+        Bus &bus;
+        static constexpr Block block(mt6893_gpu_start::Area area) noexcept {
+            switch (area) {
+            case mt6893_gpu_start::Area::power:
+                return Block::Spm;
+            case mt6893_gpu_start::Area::bus:
+                return Block::Infra;
+            case mt6893_gpu_start::Area::pll:
+                return Block::Apmixed;
+            case mt6893_gpu_start::Area::settings:
+                break;
+            }
+            return Block::Mfg;
+        }
+        uint32_t read(mt6893_gpu_start::Area area, uint32_t reg) noexcept { return bus.rd(block(area), reg); }
+        void write(mt6893_gpu_start::Area area, uint32_t reg, uint32_t value) noexcept {
+            bus.wr(block(area), reg, value);
+        }
+        uint64_t now_us() noexcept { return bus.now_us(); }
+        void wait_us(uint32_t us) noexcept { bus.delay_us(us); }
+    };
 
     template <class Pred> bool wait(uint32_t timeout_us, Pred pred) noexcept {
         for (uint32_t t = 0;; t += 2) {
@@ -426,69 +447,6 @@ template <class Bus> class Power {
         if (!taken && !pll_is(from.rate())) return Fault::Pll;
         const Fault f = select_clock(kGpuMuxPll);
         return taken ? f : Fault::Pll;
-    }
-
-    Fault set_pll() noexcept {
-        const auto change = [&](uint32_t reg, uint32_t clear, uint32_t set) {
-            const uint32_t old = bus_.rd(Block::Apmixed, reg);
-            bus_.wr(Block::Apmixed, reg, (old & ~clear) | set);
-        };
-        change(kPllPower, 0, kPllPowered);
-        bus_.delay_us(2);
-        change(kPllPower, kPllIsolated, 0);
-        bus_.delay_us(2);
-        change(kPllRate, kPllRateMask, kGpuRate | kPllChange);
-        change(kPllEnable, 0, kPllOn);
-        bus_.delay_us(50);
-        const bool right = (bus_.rd(Block::Apmixed, kPllRate) & kPllRateMask) == kGpuRate &&
-                           (bus_.rd(Block::Apmixed, kPllEnable) & kPllOn);
-        return right ? Fault::None : Fault::Pll;
-    }
-
-    Fault island_on(uint32_t island) noexcept {
-        const uint32_t reg = island_control(island), bit = 1u << (2 + island);
-        const auto up = [&] {
-            return (bus_.rd(Block::Spm, kSpmStatus) & bus_.rd(Block::Spm, kSpmStatus2) & bit) != 0;
-        };
-        constexpr uint32_t kOff = kIslandIsolated | kIslandClockOff | kIslandSramOff;
-        const uint32_t old = bus_.rd(Block::Spm, reg);
-        if (!up() || (old & (kIslandReset | kIslandOn | kOff)) != (kIslandReset | kIslandOn)) {
-            bus_.wr(Block::Spm, kSpmUnlock, kSpmUnlockValue);
-            bus_.wr(Block::Spm, reg, old | kIslandOn);
-            if (!wait(30000, up)) return Fault::Island;
-            bus_.wr(Block::Spm, reg, (old | kIslandOn) & ~kOff);
-            bus_.wr(Block::Spm, reg, ((old | kIslandOn) & ~kOff) | kIslandReset);
-            /* The SRAM's acknowledgement is not known. Linux waits this long, and that works. */
-            bus_.delay_us(30000);
-            const uint32_t now = bus_.rd(Block::Spm, reg);
-            if (!up() || (now & (kIslandReset | kIslandOn | kOff)) != (kIslandReset | kIslandOn))
-                return Fault::Island;
-        }
-        return island == 1 ? release_bus() : Fault::None;
-    }
-
-    Fault release_bus() noexcept {
-        for (const Protection &p : kProtection)
-            if (bus_.rd(Block::Infra, p.enable) & p.bits) bus_.wr(Block::Infra, p.clear, p.bits);
-        bus_.delay_us(10);
-        for (const Protection &p : kProtection)
-            if (bus_.rd(Block::Infra, p.enable) & p.bits) return Fault::Protection;
-        return Fault::None;
-    }
-
-    void configure() noexcept {
-        const auto change = [&](uint32_t reg, uint32_t clear, uint32_t set) {
-            const uint32_t old = bus_.rd(Block::Mfg, reg);
-            bus_.wr(Block::Mfg, reg, (old & ~clear) | set);
-        };
-        bus_.wr(Block::Mfg, kMfgGateRun, kMfgGate);
-        change(kMfgAsync, 0, 0xFu << 22); /* clock gating of the memory ports */
-        change(kMfgAsync3, 0, 0xFu << 12);
-        change(kMfgGlobal, 7u << 8 | 1u << 19, 0); /* no free-running clocks */
-        change(kMfgQChannel, 0, 1u << 4);
-        change(kMfgAsync1, 0, 1u << 0);
-        bus_.wr(Block::Mfg, kMfgTimestamp,
-                3); /* on, from the system timer; otherwise the GPU's time stamp is 0 */
     }
 
     Bus &bus_;
