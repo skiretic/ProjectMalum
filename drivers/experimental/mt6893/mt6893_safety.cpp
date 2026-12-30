@@ -1091,6 +1091,7 @@ void start() noexcept {
         if (g.no_linux) mt6893_i2c::set_up_buses(); /* the amplifiers must go off whatever the sensors do */
         set_confirmed(amplifiers_off(500u, false));
         klog("[MT6893-SAFETY] speaker amplifiers: %s\n", g.amplifiers_done ? "off" : "trying again later");
+        mt6893_i2c::show_speeds();
     }
     if (g.mode == 0u) {
         klog("[MT6893-SAFETY] off (malum_safety=0): NO PROTECTION, the fan stays at full speed\n");

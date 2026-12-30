@@ -223,7 +223,10 @@ void i2c_start(uint32_t bus, uint64_t i2c, uint64_t dma) {
         return;
     }
     if (reg(i2c + 0x10u) & 0x10u) {
-        CHECK(tx_len == 1u && reg(dma + 0x28u) == 1u);
+        const uint32_t rx_len = reg(dma + 0x28u);
+        CHECK(tx_len == 1u &&
+              (rx_len == 1u || (rx_len == 8u && g_args.find("i2c_speed") != std::string::npos)));
+        g_now_us += (reg(i2c + 0x48u) == 0x0404u ? 90u : 18u) * (rx_len + 3u); /* as measured, and as set */
         g_ram[reg(dma + 0x20u) - static_cast<uint32_t>(kRam)] = g_audio && tx[0] == 0u ? 0x76u : g_chip[key];
     } else {
         ++g_i2c_writes;
@@ -822,6 +825,9 @@ static void without_linux() {
     CHECK(logged("I2C5 set up for 400 kHz: ok") && model::reg(0x11F00020u) == 0x1Bu &&
           model::reg(0x11F00028u) == 0x1201u && model::reg(0x11F0002Cu) == 0x23u &&
           model::reg(0x11F0003Cu) == 0x100Au && logged("I2C7 set up for 100 kHz: ok"));
+    for (const uint64_t i2c : {0x11CB0000u, 0x11F00000u, 0x11D03000u, 0x11015000u})
+        CHECK(model::reg(i2c + 0x48u) == 0u); /* the divider, only with malum_i2c_slow */
+    CHECK(model::g_log.find("speed") == std::string::npos && model::g_log.find("TEST") == std::string::npos);
     CHECK(logged("I2C0 set up for 100 kHz: ok") && model::reg(0x11015020u) == 0x13Bu &&
           model::reg(0x11015028u) == 0x7E01u && model::reg(0x1101502Cu) == 0x7Fu &&
           model::reg(0x1101503Cu) == 0x1013u && model::reg(0x11008E00u) == 0x1Eu &&
@@ -829,6 +835,26 @@ static void without_linux() {
     CHECK(model::reg(model::kGpio + 0x490u) == 0x33110022u && model::reg(0x11F20060u) == 2u &&
           model::reg(0x11F20080u) == 3u << 15 && model::reg(0x11F20020u) == 0x3Fu &&
           model::reg(0x11F200D0u) == 0xAF0Fu);
+    /* Issue 211: one bus after the other divides its clock, and the time for each byte shows it. */
+    constexpr uint64_t kI2c[] = {0x11CB0000u, 0x11F00000u, 0x11D03000u, 0x11015000u};
+    for (uint32_t bus = 0u; bus < 4u; ++bus) {
+        model::reset_cold("malum_i2c_speed=1 malum_i2c_slow=" + std::to_string(1u << bus));
+        model::hand_over_fuses(40u);
+        CHECK(!model::run(2u) && logged("speaker amplifiers: off") && logged("second charger: off"));
+        for (uint32_t i = 0u; i < 4u; ++i)
+            CHECK(model::reg(kI2c[i] + 0x48u) == (i == bus ? 0x0404u : 0u));
+        const auto khz = [](const std::string &name) {
+            const size_t at = model::g_log.find(name + " speed: ");
+            return at == std::string::npos
+                       ? 0
+                       : std::atoi(model::g_log.c_str() + model::g_log.find("so ", at) + 3);
+        };
+        CHECK(khz("I2C3") == (bus == 0u ? 100 : 500) && khz("I2C7") == (bus == 2u ? 100 : 500));
+        CHECK(logged("I2C5 speed: not measured, bus lost")); /* nobody answers there in this model */
+    }
+    model::reset_cold();
+    model::hand_over_fuses(40u);
+    CHECK(safety::from_bootloader() && !model::run(2u));
     for (uint32_t i = 0u; i < 0x400u; i += 4u) /* taken */
         CHECK(model::reg(page + i) == 0u);
     CHECK(model::reg(model::kGpio + 0x440u) == 0x11000011u && model::reg(0x11EA0050u) == 1u &&

@@ -128,6 +128,7 @@ bool start_chip() noexcept {
         ok = ok && ask(bus, kCheckRegister, code) && check_code_valid(code) &&
              ask(bus, kVersionRegister, version);
         const uint32_t events = bus.last_events();
+        if (ok) bus.show_speed(kChipAddress, kVersionRegister, sizeof(kVersionRegister));
         const bool left = tell(bus, kInfoEnd);
         kpi_IOSleep(5u);
         if (ok && left) {

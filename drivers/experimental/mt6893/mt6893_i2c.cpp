@@ -9,6 +9,9 @@
  *
  * Boot-args, for the first runs of mt6893_twowire.hpp on the device: malum_i2c_strict=1 makes a read fail if its DMA channel stays
  * busy. Without it the bytes are taken as they lie in memory, and only counted. malum_i2c_log=1 prints the counts.
+ * Two more for issue 211, the buses that run about five times faster than they are set: malum_i2c_speed=1 measures at the start how long
+ * one more byte takes on each bus, with reads only. malum_i2c_slow, a sum of 1 for I2C3, 2 for I2C5, 4 for I2C7 and 8 for I2C0, has those buses
+ * divide their clock by 5 in the controller, after a start without Linux.
  *
  * Hardware facts from Linux (GPL-2.0): drivers/i2c/busses/i2c-mt65xx.c (the timing for 100 and 400 kHz),
  * drivers/clk/mediatek/clk-mt6893-infra_ao.c, clk-mt6893-imp_iic_wrap.c and the MT6893 device tree. No code taken. */
@@ -305,6 +308,15 @@ constexpr uint16_t kI2cStandard[] = {0x013Bu, 0x7E01u, 0x007Fu, 0u, 0x1013u, 0u,
 constexpr uint16_t kI2cFast[] = {0x001Bu, 0x1201u, 0x0023u, 0u, 0x100Au, 0u, 0u};
 static_assert(sizeof(kI2cStandard) / sizeof(uint16_t) == sizeof(kTimingRegs) / sizeof(uint32_t));
 static_assert(sizeof(kI2cFast) == sizeof(kI2cStandard));
+/* For malum_i2c_slow. Both tables count on a clock of 124.8 MHz / 5, and the times on the wires say that nobody divides it: 124 + 128
+ * steps of 124.8 MHz are 495 kHz, not 100. This is the controller's own divider, one less than what it divides by, for both speeds. */
+constexpr uint32_t kDivider = 0x48u;
+constexpr uint16_t kDivideBy5 = 0x0404u;
+
+uint32_t number(const char *name) noexcept {
+    int value = 0;
+    return kpi_PE_parse_boot_argn(name, &value, sizeof(value)) != 0 ? static_cast<uint32_t>(value) : 0u;
+}
 
 /* Clock and data: function 1, pull-up of the third strength, 1 mA, as in Linux's device tree. */
 struct Field {
@@ -356,8 +368,10 @@ bool set_up_bus(Bus which) noexcept {
     if (ok)
         for (const uint32_t reg : kTimingRegs)
             c.regs.wr16(reg, *value++);
-    klog("[MT6893-I2C] %s set up for %u kHz: %s\n", info.name, info.khz,
-         ok ? "ok" : "ITS CLOCK DOES NOT RUN");
+    const bool slow = (number("malum_i2c_slow") >> bus & 1u) != 0u;
+    if (ok && slow) c.regs.wr16(kDivider, kDivideBy5);
+    klog("[MT6893-I2C] %s set up for %u kHz: %s%s\n", info.name, info.khz,
+         ok ? "ok" : "ITS CLOCK DOES NOT RUN", slow ? ", TEST: its clock divided by 5" : "");
     give(c.taken);
     return ok;
 }
@@ -440,6 +454,53 @@ bool Session::read(uint8_t address, uint8_t reg, uint8_t *data, uint32_t length)
 
 bool Session::receive(uint8_t address, uint8_t *data, uint32_t length) noexcept {
     return ready_ && carry(bus_, {.chip = address, .in = data, .in_count = length});
+}
+
+void Session::show_speed(uint8_t address, const uint8_t *reg, uint32_t reg_bytes) noexcept {
+    if (!ready_ || !asked_for("malum_i2c_speed")) return;
+    constexpr uint32_t kRounds = 50u, kLess = 1u, kMore = 8u;
+    State::Channel &c = g_state.bus[bus_];
+    const bool joined = reg_bytes == 1u;
+    uint8_t data[kMore];
+    uint64_t us[2] = {};
+    for (uint32_t i = 0u; i < 2u * kRounds; ++i) {
+        const Errand tell = {.chip = address, .out = reg, .out_count = reg_bytes};
+        Errand read = {.chip = address, .in = data, .in_count = (i & 1u) != 0u ? kMore : kLess};
+        if (joined) {
+            read.out = reg;
+            read.out_count = reg_bytes;
+        }
+        Verdict verdict = joined ? Verdict::Done : c.wire->carry_out(tell);
+        const uint64_t begin = now_usec();
+        if (verdict == Verdict::Done) verdict = c.wire->carry_out(read);
+        us[i & 1u] += now_usec() - begin;
+        if (verdict == Verdict::Done) continue;
+        klog("[MT6893-I2C] %s speed: not measured, %s\n", kInfo[bus_].name, name_of(verdict));
+        return;
+    }
+    const uint64_t more = us[1] > us[0] ? us[1] - us[0] : 0u;
+    const auto ns = static_cast<uint32_t>(more * 1000u / (kRounds * (kMore - kLess)));
+    klog(
+        "[MT6893-I2C] %s speed: %u ns for each more byte, so %u kHz, set to %u; one byte %u us, eight %u us; "
+        "divider %#x\n",
+        kInfo[bus_].name, ns, ns != 0u ? 9000000u / ns : 0u, kInfo[bus_].khz,
+        static_cast<uint32_t>(us[0] / kRounds), static_cast<uint32_t>(us[1] / kRounds),
+        c.regs.rd16(kDivider));
+}
+
+void show_speeds() noexcept {
+    if (!asked_for("malum_i2c_speed")) return;
+    struct Chip {
+        Bus bus;
+        uint8_t address, reg; /* settings, which nothing changes by reading */
+    };
+    constexpr Chip kChips[] = {{Bus::I2c3, kSecondCharger, 0u},
+                               {Bus::I2c7, kAmplifiers[0], 0u},
+                               {Bus::I2c5, mt6893_charge::kCharger, mt6893_charge::kSelectReg}};
+    for (const Chip &chip : kChips) {
+        Session session(chip.bus, 500u);
+        session.show_speed(chip.address, &chip.reg, 1u);
+    }
 }
 
 uint32_t Session::last_events() const noexcept {

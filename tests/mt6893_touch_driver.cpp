@@ -85,12 +85,13 @@ struct State {
     uint32_t timing = 0x1234u, low_timing = 0x56u; /* Linux's */
     bool powered = true;                           /* the chip's supply */
     uint32_t set_ups = 0u;
-    bool set_up_fails = false;                     /* its clock does not start */
-    uint8_t usage_page = 0u; /* of the device: 1 a mouse, 0x0D a digitizer */
+    bool set_up_fails = false; /* its clock does not start */
+    uint8_t usage_page = 0u;   /* of the device: 1 a mouse, 0x0D a digitizer */
 };
 State g;
 jmp_buf g_stop;
 bool g_running;
+uint64_t g_speed_ns; /* as logged */
 
 uint32_t reg(uint64_t pa) {
     return g.regs[pa];
@@ -140,6 +141,7 @@ void transfer() {
             out = {0x11, 0x22, 0xCA, 0xCA};
         } else if (g.info && g.pointer == 0xD208u) {
             out = {3, 0, 0, 1};
+            if (g.args.count("malum_i2c_speed") != 0u) out.resize(length); /* it reads 1 and 8 */
         }
         CHECK(out.size() == length);
         std::memcpy(data, out.data(), length);
@@ -159,6 +161,8 @@ void transfer() {
 
 uint32_t read(uint64_t pa) {
     if (pa >= kI2c && pa < kI2c + 0x1000u) CHECK(runs()); /* reading a stopped block would hang the bus */
+    /* The driver spins for 10 us between two looks, which is no time in this model. */
+    if (pa == kI2c + 0x0Cu && g.args.count("malum_i2c_speed") != 0u) g.now_us += 10u;
     if (pa == kI2c + 0x0Cu) return g.now_us >= g.done_us ? g.events : 0u;
     if (pa == kI2c + 0x24u) return g.now_us >= g.done_us ? 0u : reg(pa); /* falls at the end */
     if (pa == kEint && g.now_us >= g.signal_us) g.signal_us = ~0ull, g.regs[kEint] |= 1u << 21;
@@ -347,8 +351,9 @@ uint32_t picture_quarters() noexcept {
 } // namespace malum::mt6893_hid
 
 extern "C" {
-void malum_darwin_iolog_tramp(const char *fmt, const uint64_t *, size_t) {
+void malum_darwin_iolog_tramp(const char *fmt, const uint64_t *args, size_t count) {
     model::g_log += fmt;
+    if (std::strstr(fmt, "speed: %u ns") && count >= 2u) model::g_speed_ns = args[1];
 }
 void kpi_IODelay(unsigned us) {
     model::g.now_us += us;
@@ -367,8 +372,10 @@ void *kpi_IOCreateThread(IOThreadFunc entry, void *arg) {
     entry(arg);
     return arg ? arg : &model::g;
 }
-int kpi_PE_parse_boot_argn(const char *, void *, int) {
-    return 0;
+int kpi_PE_parse_boot_argn(const char *name, void *value, int size) {
+    if (std::strcmp(name, "malum_i2c_speed") != 0 || model::g.args.count(name) == 0u) return 0;
+    std::memcpy(value, &model::g.args[name], static_cast<size_t>(size));
+    return 1;
 }
 uintptr_t kpi_ml_io_map(uint64_t pa, uint64_t) {
     return reinterpret_cast<uintptr_t>(model::g_ram) + (pa - model::kRam);
@@ -426,6 +433,13 @@ int main() {
           (first[3] | first[4] << 8) == 375 * 32767 / 749);
 
     CHECK(g.usage_page == 1u); /* a mouse: that works in macOS */
+    CHECK(g_speed_ns == 0u);
+
+    /* The time for each byte, 90 us here. The driver looks every 10 us. */
+    set_up();
+    g.args["malum_i2c_speed"] = 1;
+    CHECK(!touch(1000u) && g.published && g.resets == 1u && logged("chip found") && !g.info);
+    CHECK(g_speed_ns > 88500u && g_speed_ns < 91500u);
 
     /* Without Linux: no timing, or another function of the pins. The bus is set up once, or the driver stays off. */
     for (const uint32_t what : {0u, 1u, 2u, 3u}) {

@@ -66,6 +66,8 @@ inline constexpr bool write_allowed(Bus bus, uint8_t address, const uint8_t *dat
 bool set_up_bus(Bus bus) noexcept;
 /* This for every bus here. The first bootloader has set up the pins of I2C5 and I2C7. */
 void set_up_buses() noexcept;
+/* Session::show_speed() for a chip on each bus but the touchscreen's. */
+void show_speeds() noexcept;
 
 /* The amplifiers' settings are the vendor's data for these speakers, among them their limits of voltage and power. Another
  * value may destroy the speakers, and nothing in the chip's names says which direction is the safe one. So the values are
@@ -125,6 +127,9 @@ class Session {
     bool receive(uint8_t address, uint8_t *data, uint32_t length) noexcept;
     /* The controller's events at the end of the last transaction, for a message. */
     uint32_t last_events() const noexcept;
+    /* With malum_i2c_speed=1, for the log: how long one more byte takes, by reading 1 and 8 bytes 50 times each. With `reg_bytes` of 1
+     * in one transaction with the register number; else for a chip that wants two. */
+    void show_speed(uint8_t address, const uint8_t *reg, uint32_t reg_bytes) noexcept;
 
   private:
     mt6893_port_power::Empty empty_; /* see there: without it the port's 5 V do not go on */
