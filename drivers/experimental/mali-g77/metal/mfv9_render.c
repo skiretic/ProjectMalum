@@ -1,12 +1,12 @@
 /* What general render passes need beside mfv9_job.c and mfv9_shader.c: pipelines from Metal's functions (mfcs/render_*.inc).
  *
- * Refused, so that the caller draws by other means: multisampling, layers, points and lines, counters
- * of visible pixels, and what mf_pipeline_compile_fs_targets_cb() lists. */
+ * Refused, so that the caller draws by other means: more than one layer in a pass, and what mf_pipeline_compile_fs_targets_cb() lists. */
 #include "mfv9_private.h"
 
 #include <string.h>
 
 #include "compiler/nir/nir.h"
+#include "compiler/nir/nir_builder.h"
 #include "util/ralloc.h"
 
 /* ---- formats --------------------------------------------------------------------------------------- */
@@ -69,13 +69,30 @@ bool mf_pipeline_borrow_vs(struct mf_device *dev, struct mf_render_pipeline *out
     mf_pipeline_destroy(dev, out);
     return false;
 }
+/* There are only passes with one layer here (mf_job_begin_targets_layers), and all is drawn into that one, whatever
+ * number the shader writes. The fragment shader, which waits for its vertex shader, reads 0. */
+static void forget_layer(nir_shader *s, nir_variable_mode mode) {
+    nir_variable *v = nir_find_variable_with_location(s, mode, VARYING_SLOT_LAYER);
+    if (!v) return;
+    v->data.mode = nir_var_shader_temp;
+    nir_fixup_deref_modes(s);
+    if (mode == nir_var_shader_in) {
+        nir_builder b = nir_builder_at(nir_before_impl(nir_shader_get_entrypoint(s)));
+        nir_store_var(&b, v, nir_imm_zero(&b, 1, glsl_get_bit_size(v->type)), 1);
+        nir_progress(true, b.impl, nir_metadata_control_flow);
+    }
+    NIR_PASS(_, s, nir_lower_global_vars_to_local);
+    NIR_PASS(_, s, nir_lower_vars_to_ssa);
+    NIR_PASS(_, s, nir_opt_dce);
+    NIR_PASS(_, s, nir_remove_dead_variables, nir_var_shader_temp | nir_var_function_temp, NULL);
+    nir_shader_gather_info(s, nir_shader_get_entrypoint(s));
+}
 bool mf_pipeline_compile_layered_vertex(struct mf_device *dev, nir_shader *vs, uint8_t gs_prim,
                                         struct mf_render_pipeline *out, FILE *log) {
     (void)gs_prim;
-    if (log) fprintf(log, "mfv9: layers: not on this GPU\n");
-    ralloc_free(vs);
-    mf_pipeline_destroy(dev, out);
-    return false;
+    forget_layer(vs, nir_var_shader_out);
+    forget_layer(mfv9_program(&out->fs)->source, nir_var_shader_in);
+    return mf_pipeline_compile_vs_with_cs(dev, vs, NULL, out, log);
 }
 
 /* ---- jobs ------------------------------------------------------------------------------------------- */
