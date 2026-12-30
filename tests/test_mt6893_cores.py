@@ -2,6 +2,7 @@
 """Host tests of the MT6893 port's multi-core code: the choice of a clock, and what reaches the kernelcache."""
 from __future__ import annotations
 
+import os
 import platform
 import shutil
 import struct
@@ -96,6 +97,92 @@ class TestMt6893Cores(unittest.TestCase):
         self.assertGreaterEqual(pack.CORES_PA, pack.QEMU_WDT_PA + 0x1000)
         self.assertGreaterEqual(el1_only.CORE_DATA_VA, el1_only.TRACE_RING_VA + 0x3000)
         self.assertEqual(el1_only.CORE_DATA_VA + el1_only.CORE_DATA_SIZE, el1_only.TRACE_RING_VA + pack.TRACE_SIZE)
+
+
+INJECTED = Path(os.environ.get("MALUM_KC_INJECTED", "build/work/vma2_mt.img"))  # inject_el1_shim.py --mpidr-16bit
+
+
+class TestBroadcastTlbi(unittest.TestCase):
+    """The workaround for Arm's errata 4193791 (A78) and 2441007 (A55)."""
+
+    def test_which_instructions(self) -> None:
+        for insn in (0xD508831F, 0xD50883A8, 0xD508811F, 0xD5088228, 0xD5088528, 0xD508931F, 0xD50C831F, 0xD50C8748, 0xD50E831F):
+            self.assertTrue(el1_only.is_broadcast_tlbi(insn), hex(insn))
+        for insn in (0xD508871F, 0xD5088748, 0xD5088628, 0xD508711F, 0xD50B7A20, 0xD50B7520, 0xD5033B9F, 0xD5380401, 0xD65F03C0):
+            self.assertFalse(el1_only.is_broadcast_tlbi(insn), hex(insn))
+        self.assertEqual(el1_only.TLBI_VALE1IS_XZR, 0xD5088300 | 5 << 5 | 31)
+
+    @unittest.skipUnless(shutil.which("aarch64-linux-gnu-gcc") and INJECTED.is_file(), f"needs aarch64-linux-gnu-gcc and {INJECTED}")
+    def test_kernel(self) -> None:
+        plain = INJECTED.read_bytes()
+        sites = el1_only.broadcast_tlbis(plain)
+        lo, hi = el1_only.EXEC_TEXT
+        words = struct.unpack_from(f"<{(hi - lo) // 4}I", plain, el1_only.off(lo))
+        self.assertEqual(sites, {lo + i * 4: w for i, w in enumerate(words) if el1_only.is_broadcast_tlbi(w)})
+        self.assertEqual(len(sites), 21)
+        with self.assertRaisesRegex(RuntimeError, "without the second one.*" + ", ".join(hex(va) for va in sites).replace(", ", ".*")):
+            el1_only.check_tlbi(plain)
+        with tempfile.TemporaryDirectory() as directory:
+            kernel = Path(directory) / "single.kc"
+            kernel.write_bytes(plain)
+            done = subprocess.run([sys.executable, str(Path(pack.__file__)), "--kernel", str(kernel), "--trustcache", str(kernel),
+                                   "--root", "system", "--target", "qemu", "--out", str(Path(directory) / "out.img")], capture_output=True, text=True)
+            self.assertNotEqual(done.returncode, 0)
+            self.assertIn("erratum 4193791", done.stderr)
+        for strict in (False, True):
+            kc = bytearray(plain)
+            self.assertEqual(el1_only.patch(kc, strict=strict)["tlbi"], 21)
+            self.assertEqual(el1_only.check_tlbi(kc), 21)
+
+        def word(va: int) -> int:
+            return struct.unpack_from("<I", kc, el1_only.off(va))[0]
+
+        broken = []
+        for va, insn in sites.items():
+            if va in el1_only.LOOP_TLBI:
+                self.assertEqual(word(va), insn)
+                self.assertLess(va, el1_only.LOOP_EXIT)
+                continue
+            to = el1_only.branch_target(va, word(va))
+            self.assertEqual([word(to), word(to + 4), word(to + 8), el1_only.branch_target(to + 12, word(to + 12))],
+                             [insn, el1_only.DSB_ISH, insn, va + 4])
+            broken += [(va, insn), (to + 4, 0xD503201F), (to + 8, 0xD503201F), (to + 12, el1_only.enc_b(to + 12, va + 8))]
+        end = el1_only.branch_target(el1_only.LOOP_EXIT, word(el1_only.LOOP_EXIT))
+        self.assertEqual([word(end), word(end + 4), word(end + 8)], [el1_only.DSB_ISH, el1_only.TLBI_VALE1IS_XZR, el1_only.RET])
+        broken += [(el1_only.LOOP_EXIT, el1_only.RET), (end, 0xD503201F), (end + 4, 0xD503201F)]
+        more = end + 0x40  # as if a patch or a driver brought one more, of any kind
+        broken += [(more, insn) for insn in (0xD508831F, 0xD50883BF, 0xD508811F, 0xD5088228, 0xD508931F)]
+        for va, insn in broken:
+            with self.subTest(hex(va), insn=hex(insn)):
+                kept = word(va)
+                struct.pack_into("<I", kc, el1_only.off(va), insn)
+                with self.assertRaisesRegex(RuntimeError, "erratum 4193791"):
+                    el1_only.check_tlbi(kc)
+                struct.pack_into("<I", kc, el1_only.off(va), kept)
+        self.assertEqual(el1_only.check_tlbi(kc), 21)
+
+    @unittest.skipUnless(INJECTED.is_file(), f"needs {INJECTED}")
+    def test_all_pages_loops_end_at_the_repetition(self) -> None:
+        """From each TLBI in a loop, every way out goes through LOOP_EXIT."""
+        kc = INJECTED.read_bytes()
+        for start in el1_only.LOOP_TLBI:
+            todo, seen = [start], set()
+            while todo:
+                va = todo.pop()
+                if va in seen or va == el1_only.LOOP_EXIT:
+                    continue
+                seen.add(va)
+                self.assertTrue(0xFFFFFE000A0BD8DC <= va < el1_only.LOOP_EXIT, hex(va))
+                insn = struct.unpack_from("<I", kc, el1_only.off(va))[0]
+                self.assertNotEqual(insn & 0xFE000000, 0xD6000000, hex(va))  # no RET, BR or BLR
+                if insn >> 26 == 0b000101:
+                    todo.append(el1_only.branch_target(va, insn))
+                    continue
+                if insn & 0xFF000010 == 0x54000000:  # B.cond
+                    todo.append(va + 4 * ((insn >> 5 & 0x7FFFF) - ((insn >> 5 & 0x40000) << 1)))
+                else:  # straight on: an add, a compare or the TLBI itself, no other kind of branch
+                    self.assertIn(insn >> 24, (0x8B, 0xEB, 0xD5), hex(va))
+                todo.append(va + 4)
 
 
 if __name__ == "__main__":

@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import argparse
 import os
+import re
 import struct
 import subprocess
 import sys
@@ -174,8 +175,15 @@ EARLY_MAP_LOAD = (0xFFFFFE0009F0C094, 0xF9400E98, 0xF9400298 | 0xF00 // 8 << 10)
 CFLAGS = ("-Os", "-Wall", "-Wextra", "-Werror", "-ffreestanding", "-fno-pic", "-mcpu=cortex-a55", "-mgeneral-regs-only",
           "-mstrict-align", "-ffixed-x18", "-fno-stack-protector", "-fno-builtin", "-fno-tree-loop-distribute-patterns",
           "-fno-asynchronous-unwind-tables", "-fno-jump-tables")
+# The Cortex-A78 (erratum 4193791, CVE-2025-10263, r0p0 to r1p2) and the Cortex-A55 (2441007, r0p0 to r2p0): a store of another core may
+# still go to the old page after TLBI and DSB. Arm's workaround: one more broadcast TLBI and a DSB after that DSB, for any number of
+# TLBIs that it completes. See repeat_tlbi().
 TLBI_IS, TLBI_IS_MASK, DSB_ISH = 0xD5088300, 0xFFFFFF00, 0xD5033B9F  # TLBI <op>IS, Xt
+TLBI_VALE1IS_XZR, RET = 0xD50883BF, 0xD65F03C0
 EXPECTED_TLBI = 21
+# flush_mmu_tlb_region_asid_async: its four loops over the pages, which all end at the same RET
+LOOP_TLBI = (0xFFFFFE000A0BDA18, 0xFFFFFE000A0BDA54, 0xFFFFFE000A0BDA78, 0xFFFFFE000A0BDA9C)
+LOOP_EXIT = 0xFFFFFE000A0BDAAC
 UART_NAMES = {"malum_dw8250_rd0": "ramlog_rd0", "malum_dw8250_rr0": "ramlog_rr0", "malum_dw8250_td0": "ramlog_td0",
               "malum_dw8250_tr0": "ramlog_tr0", "malum_dw8250_init": "ramlog_init"}
 
@@ -226,8 +234,79 @@ def trace_symbols(kc: bytearray) -> dict[str, int]:
     return out
 
 
+def broadcast_tlbis(kc: bytes) -> dict[int, int]:
+    """{address: instruction} in all code of the kernel file, which is one segment."""
+    found, at = [], 32
+    for _ in range(struct.unpack_from("<I", kc, 16)[0]):
+        cmd, size = struct.unpack_from("<2I", kc, at)
+        if cmd == 0x19:  # LC_SEGMENT_64
+            va, vmsize, _fileoff, _filesize, maxprot, prot = struct.unpack_from("<4Q2i", kc, at + 24)
+            if (maxprot | prot) & 4:
+                found.append((va, va + vmsize))
+        at += size
+    if found != [EXEC_TEXT]:
+        raise RuntimeError(f"the kernel's code is not where it was: {[tuple(map(hex, f)) for f in found]}")
+    lo, hi = EXEC_TEXT
+    code = bytes(kc[off(lo):off(hi)])
+    if len(code) != hi - lo:
+        raise RuntimeError("the kernel file is cut off")
+    at = [m.start() - 2 for m in re.finditer(rb"[\x08-\x0f]\xd5", code) if m.start() % 4 == 2]  # the upper half of each SYS, op0 = 1
+    return {lo + i: insn for i in at if is_broadcast_tlbi(insn := struct.unpack_from("<I", code, i)[0])}
+
+
+def is_broadcast_tlbi(insn: int) -> bool:
+    """TLBI for more than this core, also in the forms that this kernel does not have: outer shareable, ranges, nXS, EL2, EL3."""
+    op1, crn, crm = insn >> 16 & 7, insn >> 12 & 15, insn >> 8 & 15
+    return insn & 0xFFF80000 == 0xD5080000 and crn in (8, 9) and not (op1 == 0 and crm in (6, 7))
+
+
+def repeat_tlbi(kc: bytearray, at: int) -> bytes:
+    """Has every broadcast TLBI done twice, with a DSB in between, by code at `at`. The kernel's own DSB completes the second one."""
+    sites = list(broadcast_tlbis(kc).items())
+    if len(sites) != EXPECTED_TLBI or any(w & TLBI_IS_MASK != TLBI_IS for _, w in sites):
+        raise RuntimeError(f"expected {EXPECTED_TLBI} inner shareable TLBI, found {[(hex(va), hex(w)) for va, w in sites]}")
+    if struct.unpack_from("<I", kc, off(LOOP_EXIT))[0] != RET:
+        raise RuntimeError(f"no RET at {LOOP_EXIT:#x}")
+    code = bytearray()
+    for va, insn in sites:
+        if va in LOOP_TLBI:
+            continue
+        struct.pack_into("<I", kc, off(va), enc_b(va, at + len(code)))
+        code += struct.pack("<4I", insn, DSB_ISH, insn, enc_b(at + len(code) + 12, va + 4))
+    struct.pack_into("<I", kc, off(LOOP_EXIT), enc_b(LOOP_EXIT, at + len(code)))  # once for all pages of a loop
+    return bytes(code) + struct.pack("<3I", DSB_ISH, TLBI_VALE1IS_XZR, RET)
+
+
+def check_tlbi(kc: bytes) -> int:
+    """Raises if a broadcast TLBI in the finished kernel is not followed by a second one, whoever put it there. Returns how many
+    there are, without the second ones."""
+    found = broadcast_tlbis(kc)
+
+    def word(va: int) -> int:
+        return struct.unpack_from("<I", kc, off(va))[0] if EXEC_TEXT[0] <= va < EXEC_TEXT[1] else 0
+
+    exit_code = branch_target(LOOP_EXIT, word(LOOP_EXIT))
+    loops = exit_code is not None and [word(exit_code + i) for i in (0, 4, 8)] == [DSB_ISH, TLBI_VALE1IS_XZR, RET]
+    second, count, single = {exit_code + 4} if loops else set(), 0, []
+    for va, insn in found.items():
+        if va in second:
+            continue
+        count += 1
+        if va in LOOP_TLBI and loops:
+            continue
+        back = branch_target(va + 12, word(va + 12))
+        if (word(va + 4), word(va + 8)) == (DSB_ISH, insn) and back is not None and branch_target(back - 4, word(back - 4)) == va:
+            second.add(va + 8)
+            continue
+        single.append(f"{va:#x} ({insn:#x})")
+    if single or not count:
+        raise RuntimeError("broadcast TLBI without the second one that the Cortex-A78 needs (erratum 4193791): "
+                           + (", ".join(single) or "none found at all"))
+    return count
+
+
 def patch(kc: bytearray, trace: bool = False, trace_calls: Sequence[tuple[int, int]] = (),
-          trace_last: bool = False, trace_entries: Sequence[int] = (), repeat_tlbi: bool = False,
+          trace_last: bool = False, trace_entries: Sequence[int] = (),
           strict: bool = False) -> dict[str, int]:
     for va in (PROC_SELFPID_VA, PROC_SELFNAME_VA):
         if struct.unpack_from("<I", kc, off(va))[0] != PACIBSP:
@@ -341,19 +420,11 @@ def patch(kc: bytearray, trace: bool = False, trace_calls: Sequence[tuple[int, i
         code += struct.pack("<4I", 0xA9BF7BF0, enc_bl(at + 4, syms["trace_call"]), 0xA8C17BF0, enc_b(at + 12, va + 4))
         struct.pack_into("<I", kc, off(va), enc_b(va, at))
         at += 16
-    if repeat_tlbi:  # after everything else, over all executable code of the kernel and the kexts
-        lo, hi = EXEC_TEXT
-        words = struct.unpack_from(f"<{(hi - lo) // 4}I", kc, off(lo))
-        sites = [(lo + i * 4, w) for i, w in enumerate(words) if w & TLBI_IS_MASK == TLBI_IS]
-        if len(sites) != EXPECTED_TLBI:
-            raise RuntimeError(f"expected {EXPECTED_TLBI} broadcast TLBI, found {len(sites)}")
-        for va, insn in sites:
-            code += struct.pack("<4I", insn, DSB_ISH, insn, enc_b(at + 12, va + 4))
-            struct.pack_into("<I", kc, off(va), enc_b(va, at))
-            at += 16
+    code += repeat_tlbi(kc, at)  # after everything else, over all code of the kernel and the kexts
     if len(code) > CAVE_MAX:
         raise RuntimeError(f"EL1-only code is {len(code):#x} bytes, max {CAVE_MAX:#x}")
     kc[off(CAVE_VA):off(CAVE_VA) + len(code)] = code
+    counts["tlbi"] = check_tlbi(kc)
     if strict:
         words = struct.unpack_from(f"<{len(kc) // 4}I", kc, 0)
         sites = [(i * 4, w & 31) for i, w in enumerate(words) if w & ~31 in CLEANS]
@@ -373,17 +444,15 @@ def main() -> None:
     ap.add_argument("--trace-entry", action="append", default=[], metavar="ADDRESS", type=lambda v: int(v, 16),
                     help="with --trace: record every entry to the function whose PACIBSP is here")
     ap.add_argument("--trace-last", action="store_true", help="with --trace: keep the last records, not the first")
-    ap.add_argument("--repeat-tlbi", action="store_true",
-                    help="for the Cortex-A78 cores: do every broadcast TLB invalidation twice (Arm erratum 4193791)")
     ap.add_argument("--strict", action="store_true",
                     help="for QEMU only, whose cache maintenance never faults: load from each address instead of cleaning it")
     a = ap.parse_args()
     if (a.trace_calls or a.trace_entry or a.trace_last) and not a.trace:
         ap.error("--trace-calls, --trace-entry and --trace-last need --trace")
     kc = bytearray(a.kc_in.read_bytes())
-    counts = patch(kc, a.trace, a.trace_calls, a.trace_last, a.trace_entry, a.repeat_tlbi, a.strict)
+    counts = patch(kc, a.trace, a.trace_calls, a.trace_last, a.trace_entry, a.strict)
     a.kc_out.write_bytes(kc)
-    print(f"[EL1-ONLY] {counts['hvc']} + {counts['shim hvc']} HVC and {counts['sysreg']} register sites -> {a.kc_out}")
+    print(f"[EL1-ONLY] {counts['hvc']} + {counts['shim hvc']} HVC and {counts['sysreg']} register sites, {counts['tlbi']} TLBI twice -> {a.kc_out}")
 
 
 if __name__ == "__main__":

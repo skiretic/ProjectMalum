@@ -200,8 +200,7 @@ python3 core/kext/build_malum_kext.py \
 
 macOS starts from a running Linux with kexec, or without Linux from a first stage ([boot](../boards/experimental/retroid-pocket-4-pro/boot/README.md)).
 "On the device" always means my one Retroid Pocket 4 Pro. Build on the output of `inject_el1_shim.py`, then run
-`boards/experimental/retroid-pocket-4-pro/boot/el1_only.py` on the result, with `--repeat-tlbi` if cores 4 to 7 are used
-([why](../boards/experimental/retroid-pocket-4-pro/boot/README.md#cores-and-clocks)):
+`boards/experimental/retroid-pocket-4-pro/boot/el1_only.py` on the result:
 
 ```sh
 python3 boards/experimental/retroid-pocket-4-pro/kext/build_mt6893_kext.py --kc-ref build/work/vma2_arm64.img \

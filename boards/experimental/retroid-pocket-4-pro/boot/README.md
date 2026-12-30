@@ -11,9 +11,6 @@ The vendor hypervisor keeps EL2, so Linux on the device runs at EL1, and so does
 
 I have one device. Nothing here has been tried on another one.
 
-**Important:** the A78 cores need a workaround for an erratum (4193791), and you only get it with `el1_only.py --repeat-tlbi`. The option is off by
-default: the build command below sets it, my own images ran without it until now. See [Cores and clocks](#cores-and-clocks).
-
 | File | What it does |
 |---|---|
 | `el1_probe.S`, `read_probe.py` | First test: records what EL1 may do, then resets |
@@ -44,7 +41,7 @@ default: the build command below sets it, my own images ran without it until now
 | QEMU, Cortex-A55, EL1, no EL2 stub, one core, restore RAM disk | Reaches Apple's restore environment in user space |
 | QEMU, two to eight cores | The same. Also with a QEMU changed to number its cores as this chip does (MPIDR 0x100 apart), to take PSCI calls by SMC and to mix Cortex-A55 and A78 |
 | Device: full macOS | Desktop from the internal storage. The longest run was two hours, started from Linux, with lower CPU clocks and a dark screen |
-| Device: cores and clocks | All eight cores, up to 2.0 and 2.6 GHz. **Without `--repeat-tlbi`**: the workaround has never run on the device |
+| Device: cores and clocks | All eight cores, up to 2.0 and 2.6 GHz. |
 | Device: start without Linux | Works, several starts on one evening: desktop, Wi-Fi, USB, touch, sound and charging, and an orderly restart into Linux |
 | Device: first stage | Linux by default, macOS when it was chosen for one start. Only in QEMU: Vol-Down, a damaged image, a card that doesn't answer |
 | Device: `start_macos` | Not tried |
@@ -85,17 +82,12 @@ different cores. `read_log.py` prints the record of each core, how far it got an
 The kernel has one scheduler for all cores and does not know that they differ: `cluster-type` in the device tree is
 left out, and a thread can land on a slow or a fast core. Putting it in would not help: this kernel makes one cluster of all
 cores, and with two kinds in it `hw.perflevel` is wrong. `drivers/experimental/mt6893/mt6893_cpu_labels.cpp` adds it later, for programs.
-`sched_big.h` gives threads a preference for one kind of core, once the driver asks for it with `malum_sched_big`. The A78 needs broadcast TLB invalidations done twice (Arm
-erratum 4193791): an access may still use an old translation after a broadcast invalidation has completed, which could show as rare memory
-corruption or crashes. `el1_only.py --repeat-tlbi` does it for the kernel's 21 places:
+`sched_big.h` gives threads a preference for one kind of core, once the driver asks for it with `malum_sched_big`.
 
-```bash
-python3 boards/experimental/retroid-pocket-4-pro/boot/el1_only.py --repeat-tlbi KC_IN KC_OUT
-```
-
-**It is off by default, and nothing warns you:** `pack.py` takes a kernel without it for cores 4 to 7, too. All my runs on the device so far were
-without it. I haven't seen a fault that I can blame on it, but that proves nothing. What the option costs isn't measured. Until it is the
-default, set it for every image that uses cores 4 to 7.
+After a broadcast TLBI and its DSB, a store of another core may still go to the old page: Arm's errata 4193791 for the A78 (CVE-2025-10263)
+and 2441007 for the A55, both present in our revisions, r1p0 and r2p0. So `el1_only.py` puts Arm's workaround into every kernel: a second
+TLBI and DSB after the first, for all 21 places. `pack.py` refuses a kernel where one is missing.
+Kernels made before December 29, 2026, don't have it: make them again.
 
 A small processor (MCUPM) sets clocks and voltages. Linux gives it a table and then only writes a row number for each
 cluster; both stay over kexec. `pack.py --mhz A55[,A78[,PRIME]]`, or `macos.mhz=`, asks for the fastest row that is not above
@@ -225,7 +217,7 @@ After `extract_ipsw.py --ramdisk` and `malum_xlate.py` (see [malum-xlate](../../
 
 ```bash
 python3 core/kernel/inject_el1_shim.py --mpidr-16bit --kc-out build/work/vma2_mt.img
-python3 boards/experimental/retroid-pocket-4-pro/boot/el1_only.py --repeat-tlbi build/work/vma2_mt.img build/work/vma2_mt_el1.img
+python3 boards/experimental/retroid-pocket-4-pro/boot/el1_only.py build/work/vma2_mt.img build/work/vma2_mt_el1.img
 python3 boards/experimental/retroid-pocket-4-pro/boot/pack.py --kernel build/work/vma2_mt_el1.img --trustcache TRUSTCACHE \
   --ramdisk RAMDISK --out build/work/macos-mt6893.img      # --target qemu for QEMU's virt machine, 8 GB of RAM
 ```

@@ -21,6 +21,7 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[3]
 sys.path[:0] = [str(ROOT / folder) for folder in ("core/kernel", "boards/raspberry-pi-5/boot")]
+import el1_only
 from appledt import DeviceTree
 from nvram import NVRAMBootSpec, empty_bank
 from trustcache_merge import merge_trustcaches, unwrap_trustcache
@@ -616,6 +617,10 @@ def main() -> None:
     if t.msdc1 and (warning := safety_warning(a.cpus, a.run_limit, a.extra_args)):
         print(warning, file=sys.stderr)
     kc, blobs = a.kernel.read_bytes(), [p.read_bytes() for p in a.trustcache]
+    try:
+        el1_only.check_tlbi(kc)
+    except RuntimeError as error:
+        raise SystemExit(f"{a.kernel}: {error}. Make it again with el1_only.py") from None
     if len(blobs) > 1 or a.extra_bins:
         tc, count = merge_trustcaches(blobs, extra_bins=a.extra_bins)
         print(f"[PACK] {len(blobs)} trust caches and {len(a.extra_bins)} programs: {count:,} entries, {len(tc):,} bytes")
