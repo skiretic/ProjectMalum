@@ -25,6 +25,7 @@ Single-instruction hook in bsd_init:
 from __future__ import annotations
 
 import argparse
+import importlib.util
 import json
 import os
 import shutil
@@ -74,6 +75,7 @@ def empty_addon_slot() -> bytes:
 
 
 DEFAULT_BOARD = "raspberry-pi-5"
+DEFAULT_ENTRY, DEFAULT_CPU = "malum_pi5_before_find_bsd_root", "cortex-a76"
 
 
 def use_board(board: board_file.Board) -> None:
@@ -259,10 +261,15 @@ def generate_linker_script(
     ro_va: int = KEXT_RO_VA,
     rx_va: int = KEXT_RX_VA,
     rw_va: int = KEXT_RW_VA,
-    far_sources: tuple[str, ...] = FAR_TEXT_SOURCES,
-    far_bss_sources: tuple[str, ...] = FAR_BSS_SOURCES,
+    far_sources: tuple[str, ...] | None = None,
+    far_bss_sources: tuple[str, ...] | None = None,
+    entry: str = DEFAULT_ENTRY,
 ) -> str:
-    """Generate the ld.lld linker script placing .rodata in RO (or in RX for --brk-test-ro)."""
+    """Generate the ld.lld linker script placing .rodata in RO (or in RX for --brk-test-ro).
+
+    Without far_sources and far_bss_sources, those of the board that is being built."""
+    far_sources = FAR_TEXT_SOURCES if far_sources is None else far_sources
+    far_bss_sources = FAR_BSS_SOURCES if far_bss_sources is None else far_bss_sources
     far_text = " ".join(f"*/{Path(s).stem}.o" for s in far_sources) or "*/none.o"
     far_bss = " ".join(f"*/{Path(s).stem}.o" for s in far_bss_sources)
     rx2 = f"""
@@ -283,7 +290,7 @@ def generate_linker_script(
     if brk_test_ro:
         return f"""
 INCLUDE "{kpi_ld_path}"
-ENTRY(malum_pi5_before_find_bsd_root)
+ENTRY({entry})
 malum_addon_slot = {ADDON_SLOT_VA:#x};
 SECTIONS {{
   . = {ro_va:#x};
@@ -319,7 +326,7 @@ SECTIONS {{
 
     return f"""
 INCLUDE "{kpi_ld_path}"
-ENTRY(malum_pi5_before_find_bsd_root)
+ENTRY({entry})
 malum_addon_slot = {ADDON_SLOT_VA:#x};
 SECTIONS {{
   . = {ro_va:#x};
@@ -409,15 +416,36 @@ def inject_kext_regions(
 
 
 LINK_ROOTS = ("malum_hv_vmm_present_hook", "malum_halt_hook")  # called only through patched kernel code
+# clang refuses or warns about these in a C file.
+CXX_ONLY = ("-nostdinc++", "-fno-rtti", "-fno-threadsafe-statics", "-fno-use-cxa-atexit")
 
 
-def lld_link(build: Path, ld_path: Path, objs: list[Path], args) -> tuple[bytes, bytes, bytes, bytes, dict[str, int]]:
+def compile_command(cflags: list[str], src: Path, opt: str, obj: Path) -> list[str]:
+    if src.suffix == ".c":
+        cflags = ["clang", "-std=c11", *(f for f in cflags[1:] if f not in CXX_ONLY and f != "-std=c++20")]
+    return [*cflags, opt, "-c", str(src), "-o", str(obj)]
+
+
+def board_addresses(board: board_file.Board, kernel: Path | None) -> dict[str, int]:
+    """What this board's drivers use of the kernel beyond gen_vma2_kpi.py: symbol -> address. Its file has a function
+    kernel_addresses(kernel), which finds them in that kernelcache, or makes them up if there is none."""
+    if not board.addresses:
+        return {}
+    path = board.folder / "kext" / board.addresses
+    spec = importlib.util.spec_from_file_location(path.stem, path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module.kernel_addresses(kernel)
+
+
+def lld_link(build: Path, ld_path: Path, objs: list[Path], args,
+             roots: tuple[str, ...] = LINK_ROOTS) -> tuple[bytes, bytes, bytes, bytes, dict[str, int]]:
     """Link with ld.lld and return the RO, RX, RW and RX2 bytes and the symbols."""
     elf_name = "pi5_kext_SYNTHETIC_DO_NOT_DEPLOY.elf" if args.synthetic_kpi else "pi5_kext.elf"
     elf_path = build / elf_name
     subprocess.run(
         ["ld.lld", "-T", str(ld_path), "--gc-sections", "--icf=safe", "-z", "max-page-size=16384",
-         *(x for root in LINK_ROOTS for x in ("-u", root)), *[str(o) for o in objs], "-o", str(elf_path)],
+         *(x for root in roots for x in ("-u", root)), *[str(o) for o in objs], "-o", str(elf_path)],
         check=True,
     )
 
@@ -506,6 +534,9 @@ def main() -> None:
         )
 
     use_board(board_file.find(args.board, args.experimental))
+    if (BOARD.hooks or BOARD.addresses) and not args.compile_only:
+        raise SystemExit(f"ERROR: {args.board} patches the kernel in places that this script does not know. "
+                         "Its own script makes the kernel; here only --compile-only works.")
     unknown_opt = sorted((SPEED_OPT_SOURCES | COMPACT_OPT_SOURCES) - set(SOURCES))
     if unknown_opt:
         raise SystemExit(f"ERROR: optimisation sets contain unknown files: {unknown_opt}")
@@ -543,7 +574,7 @@ def main() -> None:
         "-nostdlib",
         "-ffunction-sections",
         "-fdata-sections",
-        "-mcpu=cortex-a76",
+        f"-mcpu={BOARD.cpu or DEFAULT_CPU}",
         "-mgeneral-regs-only",
         # Keep x29 as a valid frame pointer for XNU stack unwinding.
         "-fno-omit-frame-pointer",
@@ -569,36 +600,40 @@ def main() -> None:
     commands = []
     for src_name in SOURCES:
         obj = build / (Path(src_name).stem + ".o")
-        commands.append([*cflags, opt_flag_for_source(src_name), "-c", str(BOARD.path(src_name)), "-o", str(obj)])
+        commands.append(compile_command(cflags, BOARD.path(src_name), opt_flag_for_source(src_name), obj))
         objs.append(obj)
     compile_all(commands, args.jobs)
 
     # 3. Link into exact FairPlayIOKit RO (.rodata), RX (.text), and RW (.data + .bss) addresses
     ld_path = build / "pi5_kext.ld"
-    ld_path.write_text(generate_linker_script(build / "vma2_kpi_addrs.ld", brk_test_ro=args.brk_test_ro))
+    entry, roots = BOARD.entry or DEFAULT_ENTRY, BOARD.hooks or LINK_ROOTS
+    script = generate_linker_script(build / "vma2_kpi_addrs.ld", brk_test_ro=args.brk_test_ro, entry=entry)
+    addresses = board_addresses(BOARD, None if args.synthetic_kpi else args.kc_ref)
+    ld_path.write_text(script + "".join(f"PROVIDE({name} = {va:#x});\n" for name, va in addresses.items()))
 
     # 4. Get the RO, RX, and RW payloads and verify symbol & size invariants
     if own_linker:
-        linked = elflink.link([(str(o), o.read_bytes()) for o in objs], ld_path.read_text(), keep=LINK_ROOTS, gc=True)
+        linked = elflink.link([(str(o), o.read_bytes()) for o in objs], ld_path.read_text(), keep=roots, gc=True)
         ro_bytes = b"" if args.brk_test_ro else linked.data(".rodata")
         rx_bytes = linked.binary(".text", ".rodata") if args.brk_test_ro else linked.data(".text")
         rw_bytes, rx2_bytes, syms = linked.data(".data"), linked.data(".text_far"), linked.symbols
     else:
-        ro_bytes, rx_bytes, rw_bytes, rx2_bytes, syms = lld_link(build, ld_path, objs, args)
+        ro_bytes, rx_bytes, rw_bytes, rx2_bytes, syms = lld_link(build, ld_path, objs, args, roots)
 
+    if missing_roots := [name for name in (entry, *roots) if name not in syms]:
+        raise SystemExit(f"ERROR: no source of {args.board} has {', '.join(missing_roots)}")
     ro_span = syms["_ro_end"] - KEXT_RO_VA
     rx_span = syms["_rx_end"] - KEXT_RX_VA
     rw_span = syms["_rw_end"] - KEXT_RW_VA
     rx2_span = syms["_rx2_end"] - KEXT_RX2_VA
     rw2_span = syms["_rw2_end"] - KEXT_RW2_VA
-    entry_va = syms["malum_pi5_before_find_bsd_root"]
+    entry_va = syms[entry]
     # The EL1 shim reads the trap-census switch at the first word of the RW region (TRAP_ABI_VA).
     if syms["malum_trap_census_abi"] != KEXT_RW_VA:
         raise SystemExit(
             f"ERROR: malum_trap_census_abi at {syms['malum_trap_census_abi']:#x}, "
             f"the EL1 shim expects it at {KEXT_RW_VA:#x}"
         )
-    vmm_hook_va = syms["malum_hv_vmm_present_hook"]
 
     validate_region_sizes(len(ro_bytes), ro_span, len(rx_bytes), rx_span, rw_span,
                           rx2_span=rx2_span, rw2_span=rw2_span)
@@ -647,6 +682,7 @@ def main() -> None:
     kc_syms, _ = gen_vma2_kpi.load_symbols(args.kc_ref)
 
     # Patch sysctl_hv_vmm_present -> malum_hv_vmm_present_hook (no-op unless malum_bt=1)
+    vmm_hook_va = syms["malum_hv_vmm_present_hook"]
     vmm_target_va = gen_vma2_kpi.find_sysctl_hv_vmm_present(ref, kc_syms)
     vmm_off = vmm_target_va - VIRT_BASE
     cur_vmm = struct.unpack_from("<I", kc, vmm_off)[0]

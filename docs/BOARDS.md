@@ -23,9 +23,15 @@ The parts keep their names. `malum-xlate` is what makes and packs the kernel, `m
 | `name`, `owner` | The board, and the GitHub name of the person who has one and tests it |
 | `boot` | How it starts: `pi-firmware`, or `u-boot`. Only a note for now, no script reads it |
 | `drivers` | Folders in `drivers/`. Only these are searched for files and headers |
-| `sources` | The C++ files, in link order |
+| `sources` | The C++ and C files, in link order |
 | `fast`, `small` | Files built with `-O2` and `-Oz`. The others get `-Os` |
 | `far_text`, `far_bss` | Files whose code or data goes into the second memory range |
+| `cpu` | The CPU for the compiler, if it isn't `cortex-a76` |
+| `entry`, `hooks` | The function that starts the drivers, and those that only patched kernel code calls, if they aren't the Pi's |
+| `addresses` | A Python file in `kext/` whose `kernel_addresses()` finds what only this board uses of Apple's kernel |
+
+With `hooks` or `addresses`, `build_malum_kext.py` only compiles and links (`--compile-only`), because it doesn't know what the
+board changes in Apple's kernel. The board's own script makes the kernel then.
 
 ## Rules
 

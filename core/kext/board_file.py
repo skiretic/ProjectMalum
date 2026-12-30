@@ -13,8 +13,8 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
 BOARDS = ROOT / "boards"
 ENTRY = re.compile(r'^(\w+)[ \t]*=[ \t]*("[^"\n]*"|\[[^\]]*\])[ \t]*$', re.M)
-TEXTS = ("name", "owner", "boot")
-LISTS = ("drivers", "sources", "fast", "small", "far_text", "far_bss")
+TEXTS = ("name", "owner", "boot", "cpu", "entry", "addresses")
+LISTS = ("drivers", "sources", "fast", "small", "far_text", "far_bss", "hooks")
 
 
 class BoardError(SystemExit):
@@ -33,6 +33,10 @@ class Board:
     small: tuple[str, ...] = ()  # -Oz; the others get -Os
     far_text: tuple[str, ...] = ()
     far_bss: tuple[str, ...] = ()
+    cpu: str = ""  # -mcpu; this and the next three are empty where build_malum_kext.py's own are right
+    entry: str = ""  # the function that bsd_init calls
+    hooks: tuple[str, ...] = ()  # functions that only patched kernel code calls
+    addresses: str = ""  # a Python file in the board's kext/, see build_malum_kext.board_addresses()
     folders: tuple[Path, ...] = field(default=())  # the only ones its files and headers come from
 
     @property
