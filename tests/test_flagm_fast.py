@@ -6,6 +6,7 @@ like the Pi): every FlagM encoding through the fast path and through the XNU sta
 preservation, and each condition that must send a trap on to XNU."""
 from __future__ import annotations
 
+import os
 import platform
 import re
 import shutil
@@ -15,6 +16,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import source_tree  # noqa: E402
@@ -144,6 +146,11 @@ class TestInstall(unittest.TestCase):
 
     @unittest.skipUnless(HAVE_BINUTILS and shutil.which("aarch64-linux-gnu-gcc"), "aarch64 gcc/binutils not installed")
     def test_links_inside_the_slot(self) -> None:
+        for tools in ("gnu", "clang"):
+            with self.subTest(tools=tools), mock.patch.dict(os.environ, MALUM_TOOLS=tools):
+                self.links_inside_the_slot()
+
+    def links_inside_the_slot(self) -> None:
         with tempfile.TemporaryDirectory() as td:
             _, shim_syms = m.compile_shim(Path(td))
             code, syms = m.link_flagm_fast(Path(td), shim_syms)

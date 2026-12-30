@@ -820,7 +820,8 @@ ASSERT(SIZEOF(.extra) == 0, "{name}.S must be pure .text")
 def gnu_slot(work: Path, name: str, script: str, defsyms: dict[str, int]) -> tuple[bytes, dict[str, int]]:
     lds, obj, elf, binf = (work / f"{name}{ext}" for ext in (".ld", ".o", ".elf", ".bin"))
     lds.write_text(script)
-    subprocess.run(["aarch64-linux-gnu-as", "-march=armv8.2-a", str(SRC / f"{name}.S"), "-o", str(obj)], check=True)
+    # GCC and not the assembler alone: flagm_fast.S includes a header, which only the preprocessor sees.
+    subprocess.run(["aarch64-linux-gnu-gcc", "-c", "-march=armv8.2-a", str(SRC / f"{name}.S"), "-o", str(obj)], check=True)
     subprocess.run(
         ["aarch64-linux-gnu-ld", "--build-id=none", "-T", str(lds),
          *(f"--defsym={k}={v:#x}" for k, v in defsyms.items()), str(obj), "-o", str(elf)],
