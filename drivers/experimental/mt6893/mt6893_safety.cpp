@@ -81,7 +81,8 @@ struct State {
     bool no_linux, pretends;
     bool cold;     /* and the values are good: linux_values has only `golden`, and it is from the fuses */
     uint32_t chip; /* Fuses::chip, 0: not known */
-    bool suspect;  /* the calibration gives values that cannot be */
+    uint32_t cpu_fuses[kCpuFuses]; /* until take_cpu_fuses() */
+    bool suspect;                  /* the calibration gives values that cannot be */
     bool compared;
     uint32_t raw_sum, raw_same_since;
     uint32_t sensors_on; /* bit per sensor, for the log */
@@ -640,6 +641,9 @@ void take_fuses(const MmioRegion &page) noexcept {
     g.cold = true;
     g.linux_values.golden = g.fuses.golden;
     g.chip = g.fuses.chip;
+    static_assert(kCpuFuses == kFuseCpuWords);
+    for (uint32_t i = 0u; i < kCpuFuses; ++i)
+        g.cpu_fuses[i] = g.fuses.cpu[i];
 }
 
 void set_up_sensors() noexcept {
@@ -711,6 +715,13 @@ bool from_bootloader() noexcept {
 }
 uint32_t chip_class() noexcept {
     return g.chip;
+}
+bool take_cpu_fuses(uint32_t (&words)[kCpuFuses]) noexcept {
+    for (uint32_t i = 0u; i < kCpuFuses; ++i) {
+        words[i] = g.cpu_fuses[i];
+        *const_cast<volatile uint32_t *>(&g.cpu_fuses[i]) = 0u;
+    }
+    return g.cold;
 }
 
 bool amplifiers_confirmed() noexcept {

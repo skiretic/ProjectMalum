@@ -218,7 +218,11 @@ inline constexpr bool near_usual(uint32_t value, uint32_t usual) noexcept {
     return value > usual - usual / 4u && value < usual + usual / 4u;
 }
 
+/* For the CPU's voltages, words 50 to 63. mt6893_voltage.hpp judges them. */
+inline constexpr uint32_t kFuseCpuWord = 50u, kFuseCpuWords = 14u;
+
 struct Fuses {
+    uint32_t cpu[kFuseCpuWords];
     uint32_t golden;
     uint32_t chip; /* which class of the MT6893: word 30 */
     uint32_t gain[kSensors];
@@ -238,8 +242,14 @@ inline const char *read_fuses(const uint8_t *p, uint32_t size, uint32_t crc, Fus
     };
     Fuses f = {};
     f.golden = p[fuse_byte(3u)];
-    for (uint32_t b = 0u; b < 4u; ++b)
-        f.chip |= static_cast<uint32_t>(p[4u * (1u + 30u) + b]) << 8u * b;
+    const auto word = [p](uint32_t n) {
+        const uint8_t *const w = p + 4u * (1u + n);
+        return w[0] | static_cast<uint32_t>(w[1]) << 8 | static_cast<uint32_t>(w[2]) << 16 |
+               static_cast<uint32_t>(w[3]) << 24;
+    };
+    f.chip = word(30u);
+    for (uint32_t i = 0u; i < kFuseCpuWords; ++i)
+        f.cpu[i] = word(kFuseCpuWord + i);
     if (f.golden == 0u || f.golden > kGoldenMax) return "the temperature is out of range";
     for (uint32_t i = 0u; i < kSensors; ++i) {
         f.gain[i] = three(4u + 4u * i, 5u + 4u * i, 6u + 4u * i);

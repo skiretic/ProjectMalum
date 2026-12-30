@@ -2,6 +2,7 @@
  * model of the firmware, its memory and both power chips. The model's answers and times are those of the device under Linux.
  * With an argument, the memory after a good start is written to that file. */
 #include <algorithm>
+#include <cmath>
 #include <csetjmp>
 #include <cstdio>
 #include <cstring>
@@ -103,6 +104,77 @@ uint32_t g_spmi_state, g_spmi_answer;
 bool g_spmi_dead, g_pmic_dead;
 uint16_t g_pmic_id;
 uint32_t g_most_seen[2];
+
+/* The detectors behind the fuses. All values are invented: the third byte of a fuse word is how many steps the chip needs less
+ * than the maker's table, at both ends of the part that the word is for. */
+constexpr uint64_t kDet = 0x11278000u, kCopy = 0x5FF60000u;
+constexpr uint32_t kInvented[14] = {0x00020002u, 0x510C2431u, 0x42142432u, 0x630D2433u, 0x740C2434u,
+                                    0x25102435u, 0u,          0x360B2436u, 0x470D2437u, 0x58112438u,
+                                    0x690A2439u, 0x7A13243Au, 0x1B14243Bu, 0x3C7D243Cu};
+struct Detectors {
+    uint32_t reg[4][64] = {}, select = 0x100u, ends_at = 0u, asked = 0u, writes = 0u;
+    uint32_t silent = ~0u, error = ~0u, stuck = ~0u; /* number of a question */
+    std::function<uint32_t(uint32_t, uint32_t)> answer;
+    uint64_t due = 0u;
+} det;
+uint32_t g_fuses[14];
+bool g_known;
+
+uint32_t det_read(uint32_t at) {
+    CHECK((g_regs[0x10001090u] & 1u << 10) == 0u); /* it would hang */
+    const uint32_t d = det.select & 7u;
+    if (at == 0xF00u) return det.select;
+    if (at == 0xF08u) return 0xFu & ~(det.due != 0u && g_now_us >= det.due ? 1u << d : 0u);
+    if (at == 0xF20u) return g_regs[kDet + at];
+    CHECK(at >= 0xC00u && at < 0xD00u && d < 4u);
+    return det.reg[d][(at - 0xC00u) / 4u];
+}
+void det_write(uint32_t at, uint32_t v) {
+    ++det.writes;
+    if (at == 0xF00u) {
+        det.select = v;
+        return;
+    }
+    const uint32_t d = det.select & 7u;
+    CHECK(at >= 0xC00u && at < 0xD00u && d < 4u);
+    uint32_t (&r)[64] = det.reg[d];
+    if (at == 0xC54u) { /* write a one to clear */
+        r[0x15] &= ~v;
+        det.due = 0u;
+        return;
+    }
+    if (at == 0xC38u && v == 0u && det.stuck != ~0u && det.asked > det.stuck) return;
+    r[(at - 0xC00u) / 4u] = v;
+    if (at != 0xC38u || v == 0u) return;
+    CHECK(v == 5u && r[0x15] == 0u);
+    const uint32_t number = det.asked++;
+    /* Everything that Linux programs. */
+    CHECK(r[4] == 1u && r[5] == 0x555555u && r[13] == 0x80000000u && r[7] == 0u && r[8] == 0x991801FEu);
+    CHECK(r[10] == 0xA28u && r[11] == 0xFFFFu && r[25] == 0x87u && r[23] == 0x5F01u && r[15] == 0u);
+    CHECK(r[2] == (0x3Cu | 0x7Du << 8));
+    /* The parts, slowest first, and the word for each. */
+    constexpr struct {
+        uint32_t domain, first, last, fuse;
+    } order[] = {{0, 4, 15, 2}, {0, 0, 3, 1},   {1, 6, 15, 5}, {1, 0, 5, 4}, {2, 7, 15, 9},
+                 {2, 0, 6, 8},  {3, 6, 15, 12}, {3, 2, 5, 11}, {3, 0, 1, 10}};
+    constexpr uint32_t whole[] = {1000u, 2600u, 2000u, 1000u};
+    CHECK(number < 9u);
+    const auto &p = order[number % 9u];
+    const auto percent = [&](uint32_t row) {
+        return static_cast<uint32_t>(std::ceil((begin::kTable[p.domain][row] & 0xFFFFu) * 100.0 / whole[d]));
+    };
+    const uint32_t word = kInvented[p.fuse];
+    CHECK(d == p.domain && r[6] == (percent(p.first) | percent(p.last) << 8));
+    CHECK(r[0] == (word >> 24 | (word >> 16 & 0xFFu) << 8) && r[1] == (0x100006u | (word & 0xFFu) << 8));
+    CHECK(r[34] == (d == 1u ? 0x05400007u : d == 2u ? 0x00010001u : 0xBA98000Fu));
+    if (number == det.silent) return;
+    const uint32_t less = r[0] >> 8 & 0xFFu;
+    const auto code = [&](uint32_t row) { return (begin::kTable[d][row] >> 16) - 64u - less; };
+    r[27] = det.answer ? det.answer(number, code(p.first) | code(p.last) << 8)
+                       : 0x18180000u | code(p.first) | code(p.last) << 8;
+    r[0x15] = number == det.error ? 2u : 1u;
+    det.due = g_now_us + 900u;
+}
 
 void put64(uint64_t pa, uint64_t v) {
     g_regs[pa] = static_cast<uint32_t>(v);
@@ -206,6 +278,7 @@ uint32_t read(uint64_t pa) {
             }
         return g_regs[pa];
     }
+    if (pa >= kDet && pa < kDet + 0x1000u) return det_read(static_cast<uint32_t>(pa - kDet));
     if (pa == kSpmi + 0xCA8u) return g_spmi_state << 1;
     if (pa == kSpmi + 0xC94u) return g_spmi_answer | 0xABCDEF00u; /* one byte counts */
     return g_regs[pa];
@@ -217,7 +290,10 @@ void write(uint64_t pa, uint32_t v) {
         g_regs[pa] = v;
         return;
     }
-    if (pa == kBells + 0x154u) {
+    if (pa >= kDet && pa < kDet + 0x1000u) {
+        CHECK(!fw.table); /* before the firmware hears of anything */
+        det_write(static_cast<uint32_t>(pa - kDet), v);
+    } else if (pa == kBells + 0x154u) {
         CHECK(v == 1u || v == 2u);
         message(v - 1u);
     } else if (pa == kBells + 0x074u) {
@@ -268,6 +344,11 @@ void reset(const char *what) {
     g_spmi_dead = g_pmic_dead = false;
     g_pmic_id = 0x5930u;
     g_most_seen[0] = g_most_seen[1] = 0u;
+    det = {};
+    for (uint32_t d = 0u; d < 4u; ++d)
+        det.reg[d][0x17] = 0x40u + d; /* events: to be put back */
+    std::copy(std::begin(kInvented), std::end(kInvented), g_fuses);
+    g_known = true;
     clk::g = {};
     begin::g = {};
     put64(kPage + 8u * CH_MAGIC, CORES_MAGIC);
@@ -310,6 +391,11 @@ bool from_bootloader() noexcept {
 }
 uint32_t chip_class() noexcept {
     return model::g_class;
+}
+bool take_cpu_fuses(uint32_t (&words)[kCpuFuses]) noexcept {
+    for (uint32_t i = 0u; i < kCpuFuses; ++i)
+        words[i] = model::g_known ? model::g_fuses[i] : 0u;
+    return model::g_known;
 }
 } // namespace malum::mt6893_safety
 
@@ -399,13 +485,14 @@ static uint32_t crc(uint32_t from, uint32_t to) {
     return ~sum;
 }
 
-/* The limit that the first images had. */
-constexpr const char *kLimit900 = " malum_cpu=1 malum_cpu_mv=900 ";
+/* The maker's voltages, with the limit that the first images had. */
+constexpr const char *kMaker900 = " malum_cpu=1 malum_cpu_eem=0 malum_cpu_mv=900 ";
 
-static void normal(const char *dump) {
-    reset("a limit of 900 mV");
-    g_args = kLimit900;
+static void makers_table(const char *dump) {
+    reset("the maker's voltages");
+    g_args = kMaker900;
     begin::run();
+    CHECK(logged("the voltages are the maker's: malum_cpu_eem") && det.writes == 0u);
     CHECK(begin::outcome() == Outcome::Started &&
           g_log.find("without Linux: 1350 1335 1370 MHz, no row above 900 mV") != std::string::npos);
     CHECK(logged("from the bootloader: A78 650 mV, their memory 750 (set to 750); A55 1000 mV, their memory "
@@ -433,7 +520,7 @@ static void normal(const char *dump) {
 
     /* A firmware that later gives more than it should. */
     reset("too much later");
-    g_args = kLimit900;
+    g_args = kMaker900;
     begin::run();
     clk::start();
     run_thread([] {
@@ -443,8 +530,8 @@ static void normal(const char *dump) {
     CHECK(logged("GIVES UP: a supply is above the limit") && rows_are(6u, 10u, 11u));
 
     reset("the whole table");
+    g_args = " malum_cpu=1 malum_cpu_eem=0 ";
     begin::run();
-    CHECK(logged("no row above 1050 mV"));
     clk::start();
     run_thread([] { return g_now_us < 60000000u; });
     CHECK(rows_are(0u, 0u, 0u) && g_most_seen[0] == 105000u && g_most_seen[1] == 100000u &&
@@ -456,6 +543,7 @@ static void normal(const char *dump) {
     /* Only the A78: the supply that the A55 share with the bus has to follow, and the log shows it, once. */
     for (const uint32_t cluster : {1u, 2u}) {
         reset("only the A78");
+        g_args = " malum_cpu=1 malum_cpu_eem=0 ";
         begin::run();
         clk::start();
         clk::allow(1u << cluster);
@@ -467,14 +555,14 @@ static void normal(const char *dump) {
     }
 
     reset("the lowest limit");
-    g_args = " malum_cpu=1 malum_cpu_mv=850 ";
+    g_args = " malum_cpu=1 malum_cpu_eem=0 malum_cpu_mv=850 ";
     begin::run();
     clk::start();
     run_thread([] { return g_now_us < 60000000u; });
     CHECK(clk::state().runs && clk::state().at_top && g_most_seen[0] <= 85000u && g_most_seen[1] <= 85000u);
 
     reset("too little later");
-    g_args = kLimit900;
+    g_args = kMaker900;
     begin::run();
     clk::start();
     run_thread([] {
@@ -486,7 +574,7 @@ static void normal(const char *dump) {
     /* The first rows: the lowest of --mhz, malum_cpu_mhz and what is calm. */
     reset("fast first clocks");
     put64(kPage + 8u * CH_MHZ, 2000u | 2600ULL << 16 | 2600ULL << 32);
-    g_args = kLimit900;
+    g_args = kMaker900;
     begin::run();
     CHECK(begin::outcome() == Outcome::Started && rows_are(6u, 10u, 11u) && g_most_seen[0] == 78750u);
     reset("fast first clocks, low limit");
@@ -581,7 +669,7 @@ static void doubts() {
 /* After the start: the slowest rows, nobody asks for more, and no cluster is ever called off while its cores run. */
 static void failed(const char *why, const std::function<void()> &spoil) {
     reset(why);
-    g_args = kLimit900;
+    g_args = kMaker900;
     spoil();
     const uint64_t from = g_now_us;
     begin::run();
@@ -613,7 +701,7 @@ static void faults() {
     failed("a row that does not exist", [=] { bus(16u); });
     /* What was seen on the device is fine: 37.5 mV below the table. */
     reset("a little less");
-    g_args = kLimit900;
+    g_args = kMaker900;
     fw.too_little = 3750u;
     begin::run();
     CHECK(begin::outcome() == Outcome::Started);
@@ -673,6 +761,7 @@ static void kept_table() {
     clk::start();
     run_thread([] { return g_now_us < 60000000u; });
     CHECK(begin::outcome() == Outcome::Started && fw.started && rows_are(0u, 0u, 0u) && clk::state().runs);
+    CHECK(logged("this chip's mV"));
 }
 
 /* Linux was here: not one access, and mt6893_clock.cpp as ever. */
@@ -727,8 +816,250 @@ static void linux_was_here() {
     CHECK(begin::outcome() == Outcome::NotOurs && g_accesses == 0u);
 }
 
+/* In the firmware's memory, in steps. */
+static uint32_t steps_of(uint32_t domain, uint32_t row) {
+    return sram(0x10u + 0x90u * domain + 4u * row) >> 16;
+}
+static bool makers_voltages() {
+    bool same = true;
+    for (uint32_t d = 0u; d < 4u; ++d)
+        for (uint32_t r = 0u; r < 16u; ++r)
+            same = same && sram(0x10u + 0x90u * d + 4u * r) == begin::kTable[d][r];
+    return same;
+}
+
+static void own_voltages() {
+    reset("this chip's voltages");
+    begin::run();
+    CHECK(begin::outcome() == Outcome::Started && det.asked == 9u && !makers_voltages());
+    CHECK(logged("the detectors answered in") && logged("not compared"));
+    /* By hand: the maker's 2000 MHz has 160 steps, this chip needs 12 less, and 3 are added. */
+    CHECK(steps_of(0u, 0u) == 151u && steps_of(1u, 0u) == 159u && steps_of(2u, 0u) == 158u &&
+          steps_of(3u, 0u) == 153u);
+    CHECK(logged("no row above 993 mV"));
+    /* 1855 MHz ends a part of the A78's: 143 - 12 + 3; 1740 begins the next: 139 - 16 + 3. */
+    CHECK(steps_of(1u, 5u) == 134u && steps_of(1u, 6u) == 126u);
+    /* 1335 MHz may run in the cold: 8 are added. Slow rows end at 600 mV. */
+    CHECK(steps_of(1u, 10u) >= 126u - 16u + 7u && steps_of(1u, 15u) >= 96u);
+    for (uint32_t d = 0u; d < 4u; ++d)
+        for (uint32_t r = 0u; r < 16u; ++r) {
+            CHECK((sram(0x10u + 0x90u * d + 4u * r) & 0xFFFFu) == (begin::kTable[d][r] & 0xFFFFu));
+            CHECK(steps_of(d, r) <= begin::kTable[d][r] >> 16 && steps_of(d, r) >= 96u);
+            CHECK(r == 0u || steps_of(d, r) <= steps_of(d, r - 1u));
+        }
+    for (uint32_t d = 0u; d < 4u; ++d) /* left as they were found */
+        CHECK(det.reg[d][0x0E] == 0u && det.reg[d][0x17] == 0x40u + d && det.reg[d][0x15] == 0u);
+    CHECK(det.select == 0x100u);
+    clk::start();
+    run_thread([] { return g_now_us < 60000000u; });
+    CHECK(rows_are(0u, 0u, 0u) && clk::state().runs && sram(0x360u) == 0u);
+    CHECK(g_most_seen[0] == 159u * 625u && g_most_seen[1] == 153u * 625u);
+
+    const auto at = g_log.find(" us, number ");
+    CHECK(at != std::string::npos);
+    const int number = std::stoi(g_log.substr(at + 12u));
+    reset("the same answers as before");
+    g_args = " malum_cpu=1 malum_cpu_eem_sum=" + std::to_string(number) + " ";
+    begin::run();
+    CHECK(logged("as expected") && !makers_voltages());
+
+    for (const uint32_t mv : {850u, 900u, 950u}) {
+        reset("this chip's voltages under a limit");
+        g_args = " malum_cpu=1 malum_cpu_mv=" + std::to_string(mv) + " ";
+        begin::run();
+        clk::start();
+        run_thread([] { return g_now_us < 60000000u; });
+        const uint32_t most = mv * 100u / 625u;
+        CHECK(clk::state().runs && clk::state().at_top && !makers_voltages());
+        CHECK(g_most_seen[0] <= mv * 100u && g_most_seen[1] <= mv * 100u);
+        for (uint32_t c = 0u; c < 3u; ++c) {
+            const uint32_t row = sram(CLOCK_WANTED(c));
+            CHECK(steps_of(c, row) <= most && (row == 0u || steps_of(c, row - 1u) > most));
+        }
+    }
+    reset("the first start's limit");
+    g_args = " malum_cpu=1 malum_cpu_mhz=1400 ";
+    begin::run();
+    clk::start();
+    run_thread([] { return g_now_us < 60000000u; });
+    CHECK(rows_are(6u, 10u, 11u) && clk::state().runs && !makers_voltages());
+
+    /* The supply may lack what was added, and nothing more. */
+    for (const uint32_t lacks : {1875u, 2500u}) {
+        reset("a supply below this chip's table");
+        begin::run();
+        clk::start();
+        run_thread([=] {
+            if (g_now_us > 30000000u) fw.too_little = lacks;
+            return g_now_us < 40000000u;
+        });
+        CHECK(logged("GIVES UP: a supply is too low") == (lacks > 1875u));
+    }
+    reset("a supply above this chip's table");
+    begin::run();
+    clk::start();
+    run_thread([] {
+        if (g_now_us > 30000000u) fw.too_much = 625u;
+        return g_now_us < 40000000u;
+    });
+    CHECK(logged("GIVES UP: a supply is above the limit"));
+}
+
+/* Any doubt: the maker's voltages in every row, and the clocks work all the same. */
+static void doubted(const char *why, const std::function<void()> &spoil, bool asked = true) {
+    reset(why);
+    spoil();
+    const uint64_t from = g_now_us;
+    const auto events = det.reg[2][0x17];
+    begin::run();
+    CHECK(logged((std::string("the voltages are the maker's: ") + why).c_str()) && makers_voltages());
+    CHECK(begin::outcome() == Outcome::Started && g_now_us - from < 1000000u);
+    CHECK((det.asked != 0u) == asked && det.select == 0x100u && det.reg[2][0x17] == events);
+    clk::start();
+    run_thread([] { return g_now_us < 60000000u; });
+    CHECK(rows_are(0u, 0u, 0u) && clk::state().runs && g_most_seen[0] == 105000u);
+}
+
+static void voltage_doubts() {
+    doubted("the bootloader passed no fuse values", [] { g_known = false; }, false);
+    doubted("the factory's program is older", [] { std::fill_n(g_fuses, 14, 0u); }, false);
+    doubted("the factory's program is older", [] { g_fuses[0] = 1u; }, false);
+    for (const uint32_t i : {1u, 2u, 4u, 5u, 8u, 9u, 10u, 11u, 12u, 13u})
+        for (const uint32_t v : {0u, ~0u})
+            doubted(
+                i == 13u ? "the fuse word for all questions is empty" : "a fuse word is empty",
+                [=] { g_fuses[i] = v; }, false);
+    doubted("the detectors have no clock", [] { g_regs[0x10001090u] = 1u << 10; }, false);
+    doubted("a detector is already in use", [] { det.reg[2][0x0E] = 5u; }, false);
+    CHECK(det.reg[2][0x0E] == 5u); /* and may go on */
+    doubted(
+        "a second copy of the fuse words is at an unknown address",
+        [] { g_regs[kDet + 0xF20u] = 0x40000000u; }, false);
+    const auto copy = [](uint32_t head) {
+        g_regs[kDet + 0xF20u] = 0x5FF00000u;
+        g_regs[kCopy] = head;
+        for (uint32_t i = 0u; i < 14u; ++i)
+            g_regs[kCopy + 4u + 4u * i] = kInvented[i];
+    };
+    doubted(
+        "the second copy of the fuse words differs",
+        [=] {
+            copy(0xA5000E00u);
+            g_regs[kCopy + 4u + 4u * 9u] ^= 1u;
+        },
+        false);
+    for (const uint32_t head : {0xA5000E00u, 0xA500FF00u, 0xA5000000u, 0x12345678u}) {
+        reset("a second copy that is fine, or none");
+        copy(head);
+        begin::run();
+        CHECK(!makers_voltages());
+    }
+    for (uint32_t n = 0u; n < 9u; ++n) {
+        doubted("a detector does not finish", [=] { det.silent = n; });
+        CHECK(det.asked == n + 1u);
+        doubted("a detector reports an error", [=] { det.error = n; });
+        for (const uint32_t bad : {0u, 0x18180000u, 0x00004000u, 0x00000040u, 0x00004540u})
+            doubted("a detector's answer makes no sense",
+                    [=] { det.answer = [=](uint32_t i, uint32_t good) { return i == n ? bad : good; }; });
+        doubted("a voltage would be far below the maker's",
+                [=] { det.answer = [=](uint32_t i, uint32_t good) { return i == n ? 0x0101u : good; }; });
+    }
+    doubted("an answer is far above the maker's voltage",
+            [] { det.answer = [](uint32_t, uint32_t) { return 0xFFFFu; }; });
+    doubted("nothing gained", [] {
+        det.answer = [](uint32_t i,
+                        uint32_t good) { /* the maker's voltages, exactly */
+                                         constexpr uint32_t words[] = {2u, 1u, 5u, 4u, 9u, 8u, 12u, 11u, 10u};
+                                         return good + (kInvented[words[i]] >> 16 & 0xFFu) * 0x101u;
+        };
+    });
+    doubted("the answers are not those", [] { g_args = " malum_cpu=1 malum_cpu_eem_sum=77 "; });
+    reset("a detector that cannot be stopped");
+    det.stuck = 3u;
+    begin::run();
+    CHECK(makers_voltages() && logged("the voltages are the maker's"));
+}
+
+/* malum_cpu_eem=2 after Linux: reads only. The comparison itself is in mt6893_voltage_test.cpp. */
+static void compare() {
+    const auto linux_table = [](uint32_t added) {
+        constexpr struct {
+            uint32_t domain, first, last, fuse;
+        } parts[] = {{0, 4, 15, 2}, {0, 0, 3, 1},   {1, 6, 15, 5}, {1, 0, 5, 4}, {2, 7, 15, 9},
+                     {2, 0, 6, 8},  {3, 6, 15, 12}, {3, 2, 5, 11}, {3, 0, 1, 10}};
+        uint32_t need[4][16] = {};
+        for (const auto &p : parts) { /* a line between the ends, rounded up */
+            const auto end = [&](uint32_t row) {
+                return (begin::kTable[p.domain][row] >> 16) - 64u - (kInvented[p.fuse] >> 16 & 0xFFu);
+            };
+            const auto mhz = [&](uint32_t row) { return begin::kTable[p.domain][row] & 0xFFFFu; };
+            for (uint32_t r = p.first; r <= p.last; ++r)
+                need[p.domain][r] =
+                    end(p.last) +
+                    static_cast<uint32_t>(std::ceil((end(p.first) - end(p.last)) * 1.0 *
+                                                    (mhz(r) - mhz(p.last)) / (mhz(p.first) - mhz(p.last))));
+        }
+        need[1][15] = std::max(need[1][15], need[1][14]);
+        for (uint32_t i = 0u; i < 5u; ++i)
+            sram(clk::kGuardAt[i]) = clk::kGuard[i];
+        for (uint32_t d = 0u; d < 4u; ++d)
+            for (uint32_t r = 16u, slower = 88u; r-- != 0u;) {
+                const uint32_t most = (begin::kTable[d][r] >> 16) + (added == 8u ? 8u : 0u);
+                slower = std::max(slower, std::min(64u + need[d][r] + added, most));
+                sram(0x10u + 0x90u * d + 4u * r) = (begin::kTable[d][r] & 0xFFFFu) | slower << 16;
+            }
+        /* What Linux leaves. It gives 0xF00 and 0xC5C their old values back: reset() has some. */
+        constexpr uint32_t left[][2] = {{0xC04u, 0x100006u},       {0xC10u, 1u},     {0xC14u, 0x555555u},
+                                        {0xC20u, 0x991801FEu},     {0xC28u, 0xA28u}, {0xC2Cu, 0xFFFFu},
+                                        {0xC34u, 0x80000000u},     {0xC64u, 0x87u},  {0xC88u, 0xBA98000Fu},
+                                        {0xC18u, 200u | 163u << 8}};
+        for (const auto &w : left)
+            det.reg[0][(w[0] - 0xC00u) / 4u] = w[1];
+        det.reg[0][27] = need[0][0] | need[0][3] << 8;
+    };
+    const auto look = [&](const char *what, uint32_t added, const std::function<void()> &change) {
+        reset(what);
+        g_bootloader = g_known = false;
+        g_args = " malum_cpu_eem=2 ";
+        linux_table(added);
+        change();
+        const auto before = g_regs;
+        begin::run();
+        CHECK(begin::outcome() == Outcome::NotOurs && g_sram_writes == 0u && det.writes == 0u);
+        for (const auto &[pa, v] : before)
+            CHECK(g_regs[pa] == v);
+        CHECK(g_messages.empty());
+    };
+    for (const uint32_t added : {0u, 3u, 8u}) {
+        look("compare", added, [] {});
+        CHECK(logged("COMPARE: nothing contradicts Linux"));
+        CHECK(logged(("the answer to question 1 fits with " + std::to_string(added) + " steps").c_str()));
+        CHECK(logged("COMPARE: A78 from row 0: ") && logged("/993 "));
+    }
+    const auto contradicts = [&](const char *says, const std::function<void()> &change) {
+        look(says, 0u, change);
+        CHECK(logged(says) && !logged("nothing contradicts"));
+    };
+    contradicts("A78 row 2: our line is too low", [] { sram(0x10u + 0x90u + 8u) += 3u << 16; });
+    contradicts("A55 row 0 has a clock of 1999 MHz, ours 2000", [] { sram(0x10u) -= 1u; });
+    contradicts("setting 0xc28 is 0x7, ours is 0xa28", [] { det.reg[0][10] = 7u; });
+    contradicts("does not fit Linux's table", [] { det.reg[0][27] += 1u; });
+    contradicts("there is no table of Linux's", [] { sram(0u) = 0u; });
+    look("other clocks", 0u, [] { det.reg[0][6] = 0x1234u; });
+    CHECK(logged("is none of ours"));
+    look("no clock", 0u, [] { g_regs[0x10001090u] = 1u << 10; });
+    CHECK(logged("the block cannot be read"));
+    reset("compare without Linux");
+    g_args = " malum_cpu=1 malum_cpu_eem=2 ";
+    begin::run();
+    CHECK(!logged("COMPARE") && makers_voltages() && det.writes == 0u);
+}
+
 int main(int argc, char **argv) {
-    normal(argc > 1 ? argv[1] : nullptr);
+    makers_table(argc > 1 ? argv[1] : nullptr);
+    own_voltages();
+    voltage_doubts();
+    compare();
     doubts();
     faults();
     bus_rows();

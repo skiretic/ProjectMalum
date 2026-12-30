@@ -7,7 +7,7 @@
 namespace malum::mt6893_clock_start {
 
 /* One word for each row, the fastest first: MHz in the lower half, the supply in 6.25 mV steps in the upper one. The chip
- * maker's own table for this class of the chip, without the lower voltages that Linux works out for the single chip. */
+ * maker's own table for this class of the chip. mt6893_voltage.hpp works out lower voltages for the single chip. */
 inline constexpr uint32_t kDomains = 4u, kTableRows = 16u; /* A55, A78, fast A78, the bus between them */
 inline constexpr uint32_t row_word(uint32_t mhz, uint32_t steps) noexcept {
     return steps << 16 | mhz;
@@ -56,11 +56,25 @@ constexpr bool table_falls() noexcept {
 }
 static_assert(table_falls());
 
+/* The supplies alone, in steps: the clocks of kTable never change. */
+struct Volts {
+    uint8_t steps[kDomains][kTableRows];
+};
+constexpr Volts stock_volts() noexcept {
+    Volts v = {};
+    for (uint32_t d = 0u; d < kDomains; ++d)
+        for (uint32_t r = 0u; r < kTableRows; ++r)
+            v.steps[d][r] = static_cast<uint8_t>(kTable[d][r] >> 16);
+    return v;
+}
+inline constexpr Volts kStock = stock_volts();
+
 /* The bus's row in the table that the firmware gets. A row that needs more than `most` steps gives way to the first one that
  * does not: clock and voltage of a row always stay together. */
-inline constexpr uint32_t bus_row(uint32_t line, uint32_t column, uint32_t most) noexcept {
+inline constexpr uint32_t bus_row(uint32_t line, uint32_t column, uint32_t most,
+                                  const Volts &volts = kStock) noexcept {
     uint32_t row = static_cast<uint32_t>(kBusRows[line] >> (60u - 4u * column)) & 15u;
-    while (row < kTableRows - 1u && kTable[3][row] >> 16 > most)
+    while (row < kTableRows - 1u && volts.steps[3][row] > most)
         ++row;
     return row;
 }
@@ -79,7 +93,7 @@ enum class Outcome : uint8_t {
 void run() noexcept;
 Outcome outcome() noexcept;
 const char *why() noexcept; /* Refused, Failed */
-/* Started: the highest supply that a row may need, in steps of 6.25 mV. */
+/* Started: the highest supply that a row may get, in steps of 6.25 mV. */
 uint32_t most_steps() noexcept;
 /* Started: a log line with the supply that the A55 and the bus share. */
 void print_shared_supply() noexcept;

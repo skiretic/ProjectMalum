@@ -18,6 +18,9 @@ bool second_charger_off() noexcept;
 bool from_bootloader() noexcept;
 /* The chip's class by those values, for mt6893_clock_start.cpp. 0: not known. */
 uint32_t chip_class() noexcept;
+/* The fuse words for the CPU's voltages (mt6893_voltage.hpp), only once: they are erased here. False: there are none. */
+inline constexpr uint32_t kCpuFuses = 14u;
+bool take_cpu_fuses(uint32_t (&words)[kCpuFuses]) noexcept;
 
 /* Switch both speaker amplifiers off and read back that they are. True also where there are none (QEMU).
  * `for_good`: nothing can switch them on again before the next boot, even if they do not answer now. */

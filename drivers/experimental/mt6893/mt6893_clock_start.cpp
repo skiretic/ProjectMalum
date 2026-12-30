@@ -7,8 +7,12 @@
  * Here and not in the loader: the ways to both power chips, the temperature watch and the log exist here already, and Linux
  * does it at the same point, with all cores running.
  *
- * The voltages are the chip maker's, the same for every chip of this class. Boot-arg: malum_cpu_mv=900 is the highest one that a
- * row may have.
+ * The table has the chip maker's clocks. Its voltages are the ones that the chip's fuses allow (mt6893_voltage.hpp), or, at any
+ * doubt about one of them, the maker's in every row.
+ *
+ * Boot-args: malum_cpu_mv=900 is the highest voltage that a row may have. malum_cpu_eem=0 leaves the fuses alone.
+ * malum_cpu_eem_sum=N wants the same answers as in an earlier start, whose log has the number; else the maker's voltages.
+ * malum_cpu_eem=2 is for a start after Linux: it writes nothing and compares Linux's table with our arithmetic.
  *
  * Nothing here writes to a power chip. Up to the message "start" every doubt ends it, with the clocks as they were. The order and the
  * answers were also seen on the device, in some 60 starts of Linux.
@@ -27,6 +31,8 @@
 #include "mt6893_gpu_power.hpp"
 #include "mt6893_pmic.hpp"
 #include "mt6893_safety.hpp"
+#include "mt6893_safety_proto.hpp"
+#include "mt6893_voltage.hpp"
 #include "vma2_kpi.hpp"
 
 namespace malum::mt6893_clock_start {
@@ -70,8 +76,8 @@ constexpr uint16_t kMemorySet[2] = {0x1B44u, 0x1B46u}, kMemoryNow[2] = {0x1E90u,
 constexpr uint32_t kCoreFirst[2] = {65000u, 100000u}, kMemoryFirst[2] = {75000u, 100000u};
 constexpr uint32_t kCoreLeast = 60000u, kMemoryLeast = 75000u, kMost = kHighestSteps * kStep;
 constexpr uint32_t kMemoryAbove = 25000u;
-/* The firmware has been seen up to 37.5 mV below its table. */
-constexpr uint32_t kBelowTable = 3750u;
+/* The firmware has been seen up to 37.5 mV below the maker's table, never below a lower one. There the margin is all there is. */
+constexpr uint32_t kBelowTable = 3750u, kBelowOwn = mt6893_voltage::kLeastAdded * kStep;
 constexpr uint32_t kBus = 3u;                       /* the bus's place among the domains */
 constexpr uint32_t kReported[2] = {0x330u, 0x32Cu}; /* the two supplies, as the firmware says */
 /* The first rows are for a chip that nobody has to slow down, and fit under any limit. */
@@ -87,6 +93,8 @@ static_assert(kTable[0][first_row(0u, mt6893_clock::kCalmMhz)] >> 16 <= kLeastMv
 
 struct State {
     MmioRegion sram, bells, boxes, spmi, infra, top;
+    Volts volts;    /* what the firmware gets */
+    uint32_t below; /* 10 uV that a supply may lack */
     Outcome outcome;
     const char *why;
     uint32_t most;            /* steps */
@@ -167,7 +175,7 @@ const char *judge(const Supplies &s) noexcept {
 const char *too_low(const uint32_t (&core)[2], const uint32_t (&rows)[kDomains]) noexcept {
     for (uint32_t d = 0u; d < kDomains; ++d) {
         if (rows[d] >= kTableRows) return "the firmware reports a row that does not exist";
-        if (core[kSupplyOf[d]] + kBelowTable < (kTable[d][rows[d]] >> 16) * kStep)
+        if (core[kSupplyOf[d]] + g.below < g.volts.steps[d][rows[d]] * kStep)
             return d == kBus ? "a supply is too low for the bus" : "a supply is too low for its row";
     }
     return nullptr;
@@ -179,7 +187,7 @@ const char *judge_rows(const Supplies &s, const uint32_t (&rows)[kClusters]) noe
     for (uint32_t i = 0u; i < 2u; ++i)
         if (s.core[i] > g.most * kStep) return "a supply is above the limit";
     const uint32_t bus = g.sram.rd32(CLOCK_NOW(kBus));
-    if (bus < kTableRows && kTable[kBus][bus] >> 16 > g.most) return "the bus is above the limit";
+    if (bus < kTableRows && g.volts.steps[kBus][bus] > g.most) return "the bus is above the limit";
     return too_low(s.core, {rows[0], rows[1], rows[2], bus});
 }
 /* On the way down the supplies follow the clocks, so they get a moment. */
@@ -194,7 +202,7 @@ const char *judge_at(const uint32_t (&rows)[kClusters], const char *when) noexce
     }
     print(when, s);
     klog("[MT6893-CPU] the bus is at row %u, by its table %u\n", g.sram.rd32(CLOCK_NOW(kBus)),
-         bus_row(16u + rows[0], rows[1] < rows[2] ? rows[1] : rows[2], g.most));
+         bus_row(16u + rows[0], rows[1] < rows[2] ? rows[1] : rows[2], g.most, g.volts));
     return wrong;
 }
 
@@ -250,7 +258,7 @@ template <class F> bool each_table_word(F f) noexcept {
         for (uint32_t i = 0u; i < 36u; ++i) {
             const uint32_t row = i - kTableRows;
             const uint32_t divider = row < kDivider[d][0] ? 1u : row < kDivider[d][1] ? 2u : 4u;
-            const uint32_t word = i < kTableRows         ? kTable[d][i]
+            const uint32_t word = i < kTableRows ? row_word(kTable[d][i] & 0xFFFFu, g.volts.steps[d][i])
                                   : i < 2u * kTableRows  ? 1u << 16 | divider
                                   : i == 2u * kTableRows ? ~0u
                                                          : 0u;
@@ -260,7 +268,7 @@ template <class F> bool each_table_word(F f) noexcept {
         for (uint32_t i = 0u; i < 4u; ++i) {
             uint32_t word = 0u;
             for (uint32_t b = 0u; b < 4u; ++b)
-                word |= bus_row(line, 4u * i + b, g.most) << 8u * b;
+                word |= bus_row(line, 4u * i + b, g.most, g.volts) << 8u * b;
             if (!f(kBusTable + 16u * line + 4u * i, word)) return false;
         }
     return true;
@@ -337,6 +345,72 @@ const char *look_first(uint64_t limits, Supplies &s) noexcept {
         if (s.core[i] != kCoreFirst[i] || s.memory[i] != kMemoryFirst[i])
             return "the supplies are not the bootloader's: the firmware may be working already";
     return nullptr;
+}
+
+/* The voltages */
+
+constexpr const char *kDomainName[kDomains] = {"A55", "A78", "fast A78", "bus"};
+
+const char *own_volts(const uint32_t (&fuses)[mt6893_safety::kCpuFuses], bool known) noexcept {
+    if (argument("malum_cpu_eem", 1u) != 1u) return "malum_cpu_eem";
+    if (!known) return "the bootloader passed no fuse values";
+    if ((g.infra.rd32(mt6893_safety::kClockLvts.status) & mt6893_safety::kClockLvts.bit) != 0u)
+        return "the detectors have no clock";
+    MmioRegion block;
+    if (!block.map(mt6893_voltage::kBlockPhys, mt6893_voltage::kBlockBytes))
+        return "no memory for the detectors' registers";
+    mt6893_voltage::Said said;
+    const uint64_t from = now_usec();
+    if (const char *wrong = mt6893_voltage::ask_block(block, fuses, said)) return wrong;
+    const uint32_t sum = mt6893_voltage::number_of(said), wanted = argument("malum_cpu_eem_sum", 0u);
+    klog("[MT6893-CPU] the detectors answered in %u us, number %u, %s\n",
+         static_cast<uint32_t>(now_usec() - from), sum,
+         wanted == 0u    ? "not compared"
+         : wanted == sum ? "as expected"
+                         : "NOT AS EXPECTED");
+    if (wanted != 0u && wanted != sum) return "the answers are not those of malum_cpu_eem_sum";
+    return mt6893_voltage::make_volts(said, g.volts);
+}
+
+/* The maker's voltages stay where anything is in doubt: all of them or none. */
+void choose_volts(const uint32_t (&fuses)[mt6893_safety::kCpuFuses], bool known) noexcept {
+    g.volts = kStock;
+    g.below = kBelowTable;
+    if (const char *why = own_volts(fuses, known)) {
+        klog("[MT6893-CPU] the voltages are the maker's: %s\n", why);
+        return;
+    }
+    g.below = kBelowOwn;
+    uint32_t highest = 0u;
+    for (uint32_t d = 0u; d < kDomains; ++d) {
+        const uint8_t (&s)[kTableRows] = g.volts.steps[d];
+        if (s[0] > highest) highest = s[0];
+        for (uint32_t r = 0u; r < kTableRows; r += 8u)
+            klog("[MT6893-CPU] this chip's mV, %s from row %u: %u %u %u %u %u %u %u %u\n", kDomainName[d], r,
+                 s[r] * kStep / 100u, s[r + 1u] * kStep / 100u, s[r + 2u] * kStep / 100u,
+                 s[r + 3u] * kStep / 100u, s[r + 4u] * kStep / 100u, s[r + 5u] * kStep / 100u,
+                 s[r + 6u] * kStep / 100u, s[r + 7u] * kStep / 100u);
+    }
+    if (highest < g.most) g.most = highest; /* more than any row needs would be a mistake of the firmware */
+}
+
+/* Linux's table is there. Reads only: the detectors cannot be asked, since that would need writes, and the fuse values, which
+ * Linux does not pass on. */
+void compare_with_linux() noexcept {
+    if (right_guards() != 5u) {
+        klog("[MT6893-CPU] COMPARE: there is no table of Linux's\n");
+        return;
+    }
+    uint32_t rows[kDomains][kTableRows];
+    for (uint32_t d = 0u; d < kDomains; ++d)
+        for (uint32_t r = 0u; r < kTableRows; ++r)
+            rows[d][r] = g.sram.rd32(kTables + 0x90u * d + 4u * r);
+    MmioRegion block; /* only with its clock: without, a read hangs */
+    const bool readable =
+        g.infra.map(mt6893_gpu::kBlockPhys[static_cast<size_t>(Block::Infra)], kBlock) &&
+        (g.infra.rd32(mt6893_safety::kClockLvts.status) & mt6893_safety::kClockLvts.bit) == 0u &&
+        block.map(mt6893_voltage::kBlockPhys, mt6893_voltage::kBlockBytes);
+    (void)mt6893_voltage::compare_with_linux(readable ? &block : nullptr, rows);
 }
 
 const char *prepare_firmware(const Supplies &s) noexcept {
@@ -432,17 +506,25 @@ const char *wrong_supplies(bool settled) noexcept {
 }
 
 void run() noexcept {
-    if (argument("malum_cpu", 0u) != 1u || !mt6893_safety::from_bootloader()) return;
+    uint32_t fuses[mt6893_safety::kCpuFuses];
+    const bool known =
+        mt6893_safety::take_cpu_fuses(fuses); /* also if nobody uses them: they are erased there */
+    const bool compares = argument("malum_cpu_eem", 1u) == 2u && !mt6893_safety::from_bootloader();
+    if (!compares && (argument("malum_cpu", 0u) != 1u || !mt6893_safety::from_bootloader())) return;
     MmioRegion page;
     if (!page.map(CORES_PA, kBlock) || page.rd64(8u * CH_MAGIC) != CORES_MAGIC) return;
     const uint64_t sram = page.rd64(8u * CH_CSRAM_PA);
     if (sram == 0u || !g.sram.map(sram, kSramBytes)) return;
+    if (compares) return compare_with_linux();
     /* Not Linux's, which leaves no fuse values. The new firmware knows nothing of it, whatever the rows in it say. */
     if (right_guards() == 5u)
         return end(Outcome::Refused,
                    "a table from before the restart is there (pack.py --from-bootloader clears it)");
     Supplies before;
     if (const char *wrong = look_first(page.rd64(8u * CH_MHZ), before)) return end(Outcome::Refused, wrong);
+    choose_volts(fuses, known);
+    for (uint32_t &word : fuses)
+        *const_cast<volatile uint32_t *>(&word) = 0u;
     if (const char *wrong = prepare_firmware(before)) {
         /* It was never told to start. Nobody shall take the table for Linux's. */
         for (uint32_t i = 0u; right_guards() != 0u && i < 5u; ++i)

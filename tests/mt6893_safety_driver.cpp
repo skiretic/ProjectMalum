@@ -362,7 +362,9 @@ void hand_over_fuses(uint32_t golden, const std::function<void(uint8_t *)> &dama
         for (uint32_t b = 0u; b < 3u; ++b)
             put(safety::kFuseClock[i][b], clock_of(i) >> (8u * b));
     put(3u, golden);
-    p[4u * 31u] = 0x10u; /* the chip's class */
+    p[4u * 31u] = 0x10u;                /* the chip's class */
+    for (uint32_t i = 0u; i < 14u; ++i) /* for the CPU's voltages */
+        p[4u * (51u + i)] = static_cast<uint8_t>(0x21u + i), p[4u * (51u + i) + 3u] = 0x80u;
     if (damage) damage(p);
     const uint64_t at = safety::kHandoverPhys + safety::kFusesAt;
     reg(at) = static_cast<uint32_t>(safety::kFusesMagic);
@@ -763,6 +765,13 @@ static void without_linux() {
     CHECK(!model::run(120u) && model::duty() == 77u && !safety::g.suspect &&
           safety::g.sensors_on == 0x1FFFFu);
     CHECK(safety::from_bootloader() && safety::chip_class() == 0x10u);
+    uint32_t words[safety::kCpuFuses];
+    CHECK(safety::take_cpu_fuses(words));
+    for (uint32_t i = 0u; i < 14u; ++i)
+        CHECK(words[i] == (0x80000021u + i));
+    CHECK(safety::take_cpu_fuses(words));
+    for (const uint32_t w : words) /* only once */
+        CHECK(w == 0u);
     CHECK(model::reg(safety::kLvtsCpuPhys + 0x54u) == model::clock_of(0u) * model::gain(0u) >> 14);
     /* The limit is where it should be. */
     model::g_soc_mc = 104000;
@@ -837,6 +846,8 @@ static void without_linux() {
         model::hand_over_fuses(40u, damage);
         CHECK(!model::run(60u) && model::duty() == 255u && logged(why) && !safety::g.cold);
         CHECK(safety::from_bootloader() && safety::chip_class() == 0u);
+        uint32_t words[safety::kCpuFuses];
+        CHECK(!safety::take_cpu_fuses(words) && words[1] == 0u);
         CHECK(safety::g.amplifiers_done && logged("second charger: off")); /* their buses work all the same */
     }
     model::reset_cold();
