@@ -658,9 +658,16 @@ static bool rp_job_begin(struct mfrp_pass *ps) {
     if (ps->njobs)
         for (uint32_t i = 0; i < ps->nrt; i++)
             if (rts[i].surf.bo) rts[i].load = MF_LOAD_LOAD;
-    if (!mf_job_begin_targets_layers(&g_dev, &ps->job, ps->pool, rts, ps->nrt, ps->width, ps->height,
-                                     ps->samples, ps->layers))
-        return false;
+    bool begun = mf_job_begin_targets_layers(&g_dev, &ps->job, ps->pool, rts, ps->nrt, ps->width, ps->height,
+                                             ps->samples, ps->layers);
+#ifdef MALUM_G77_METAL
+    /* no memory for the job's lists: what is kept for reuse goes, and once more */
+    if (!begun && (!ps->pool->bcl || !ps->pool->indirect || !ps->pool->rcl || !ps->pool->tile_alloc) &&
+        rp_reclaim_locked())
+        begun = mf_job_begin_targets_layers(&g_dev, &ps->job, ps->pool, rts, ps->nrt, ps->width, ps->height,
+                                            ps->samples, ps->layers);
+#endif
+    if (!begun) return false;
     bool all_load = true;
     for (uint32_t i = 0; i < ps->nrt; i++)
         if (rts[i].surf.bo && rts[i].load != MF_LOAD_LOAD) all_load = false;
