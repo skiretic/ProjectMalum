@@ -26,7 +26,7 @@ static BOOL rv_claims_apple_families(void) {
 }
 /* The code calling -supportsFamily: is WebKit's WebGL: the check in WebCore whether WebGL can run at all, or
  * ANGLE, which runs it; or a browser that draws all of its pages through its own copy of ANGLE or Dawn. 'ra' is the method's return address (both call it, neither jumps to it). */
-static BOOL rv_caller_is_webgl(const void *ra) {
+static BOOL rv_find_webgl_caller(const void *ra) {
     MalumDlInfo di;
     if (!ra || !dladdr(ra, &di) || !di.dli_fname) return NO;
     const char *name = strrchr(di.dli_fname, '/');
@@ -42,6 +42,19 @@ static BOOL rv_caller_is_webgl(const void *ra) {
     for (unsigned i = 0; i < sizeof(kNames) / sizeof(kNames[0]); i++)
         if (strcmp(name, kNames[i]) == 0) return YES;
     return NO;
+}
+/* ANGLE asks before every draw, and dladdr() searches all symbols of its library: 17 ms in each picture of a page with
+ * 600 draws. The answer for an address stays the same, so it is kept, with the address in one word: whoever finds
+ * another address there looks again. */
+static BOOL rv_caller_is_webgl(const void *ra) {
+    static uint64_t sKnown[64]; /* address << 1 | answer, 0: none */
+    const uint64_t a = (uint64_t)(uintptr_t)ra;
+    uint64_t *const slot = &sKnown[(a >> 2 ^ a >> 8) % 64];
+    const uint64_t known = __atomic_load_n(slot, __ATOMIC_RELAXED);
+    if (a && known >> 1 == a) return known & 1 ? YES : NO;
+    const BOOL is = rv_find_webgl_caller(ra);
+    __atomic_store_n(slot, a << 1 | (is ? 1 : 0), __ATOMIC_RELAXED);
+    return is;
 }
 static void rv_sim_host_note(void) {
     static int sLogged = 0;
