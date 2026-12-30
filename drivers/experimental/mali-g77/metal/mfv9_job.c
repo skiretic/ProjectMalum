@@ -437,6 +437,7 @@ static void texture(struct mf_job *job, const struct mf_texture_binding *b, uint
             g77_plane_linear(pl, at, stride, rows, f.clump);
     }
     g77_texture_2d(tx, x->width, x->height, f.texture, pl_va);
+    if (f.astc8) g77_texture_interleaved(tx);
     if (levels > 1) g77_texture_levels(tx, levels);
     if (x->cube) g77_texture_cube(tx);
     if (x->layers > 1) g77_texture_layers(tx, x->layers);

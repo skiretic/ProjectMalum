@@ -603,6 +603,7 @@ inline void Stage::fill_texture(nx_env &e) {
         const u32 bytes = astc ? 16 : type.bytes();
         if (astc) CHECK((format >> 12 & 255) == (srgb ? 187u : 223u) && bits(pl, 0, 24, 8) == (4u << 2 | 4u << 5 | (srgb ? 0 : 2)) && !(base & 63) && !(pl[4] & 63) && pl[4] >= (W + 7) / 8 * 16 && pl[1] >= pl[4] * ((H + 7) / 8), "plane of ASTC blocks: %08x", pl[0]);
         if (!bytes || (bytes & (bytes - 1)) || (order != 0 && order != 4 && order != 16 && order != 20 && order != 240)) return false;
+        CHECK(bits(t, 2, 12, 1) == astc, "texel interleave with plane %08x", pl[0]);
         if (!astc) CHECK(1u << bits(pl, 0, 24, 8) == bytes && !(base & 63) && !(pl[4] & 63), "plane of %u-byte pixels: %08x, format %x, %ux%u, at %llx, row %u", bytes, pl[0], format, W, H, base, pl[4]);
         const bool integer = !astc && type.integer();
         u32 edge[4] = {0, 0, 0, 0};

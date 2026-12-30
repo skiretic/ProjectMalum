@@ -117,6 +117,9 @@ static void fields(void) {
     { NEW(t, 8); pan_cast_and_pack(ref, TEXTURE, c) { c.dimension = MALI_TEXTURE_DIMENSION_2D; c.format = MALI_RGBA8_UNORM << 12;
         c.width = 512; c.height = 256; c.swizzle = G77_SWIZZLE_RGBA; c.surfaces = 0x42000020; c.levels = 10; c.maximum_lod = 9; }
       g77_texture_2d(t, 512, 256, G77_FORMAT_RGBA8, 0x42000020); g77_texture_levels(t, 10); same("texture of 10 levels", t, ref, 32); }
+    { NEW(t, 8); pan_cast_and_pack(ref, TEXTURE, c) { c.dimension = MALI_TEXTURE_DIMENSION_2D; c.format = MALI_RGBA8_UNORM << 12; c.texel_interleave = true;
+        c.width = 512; c.height = 256; c.swizzle = G77_SWIZZLE_RGBA; c.surfaces = 0x42000020; }
+      g77_texture_2d(t, 512, 256, G77_FORMAT_RGBA8, 0x42000020); g77_texture_interleaved(t); same("texture of blocks", t, ref, 32); }
     for (int l = 0; l < 2; l++) { NEW(s, 8); pan_cast_and_pack(ref, SAMPLER, c) { c.mipmap_mode = l ? MALI_MIPMAP_MODE_TRILINEAR : MALI_MIPMAP_MODE_NEAREST;
         c.minimum_lod = 1.5; c.maximum_lod = 15.99609375; }
       g77_sampler(s, G77_WRAP_CLAMP, 1, 1); g77_sampler_levels(s, l, 0x180, 0xfff); same("sampler of levels", s, ref, 32); }
