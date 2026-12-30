@@ -254,6 +254,8 @@ void pins_changed(uint8_t before, uint8_t now) {
 void heard(uint16_t header, uint32_t object) {
     const uint32_t type = header & 31u, n = header >> 12 & 7u, id = header >> 9 & 7u;
     CHECK((header & 1u << 8) == 0u && (header >> 6 & 3u) == 1u); /* a sink, revision 2.0 */
+    /* A supply without voltage has said nothing yet: this answers the one that was pulled out a moment ago. */
+    if (g_mv == 0) return;
     if (id == g_last_seen) return;
     g_last_seen = id;
     if (n == 1u && type == 2u) {
