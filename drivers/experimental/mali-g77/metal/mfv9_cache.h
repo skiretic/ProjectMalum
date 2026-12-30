@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: MIT */
 /* Compiled shaders on disk: make a key, add what counts, read; if there is nothing, write. */
 #ifndef MFV9_CACHE_H
 #define MFV9_CACHE_H

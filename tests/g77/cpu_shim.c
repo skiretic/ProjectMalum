@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: MIT */
 /* The accelerator service of an MT6893 without its GPU (drivers/experimental/mt6893/mt6893_accel.cpp), for running
  * MalumCpuMetal.bundle in a program on a Mac. Linked in as a library, it takes the place of IOKit's calls. */
 #include <IOKit/IOKitLib.h>

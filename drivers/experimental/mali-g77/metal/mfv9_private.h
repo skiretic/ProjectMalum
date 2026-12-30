@@ -1,4 +1,6 @@
-/* Mali v9 (Mali-G77) behind the renderer's mfv3d.h: what the shader and job halves share. */
+/* SPDX-License-Identifier: MIT */
+/* Mali v9 (Mali-G77) behind the renderer's mfv3d.h: what the shader and job halves share.
+ * What the hardware wants to know of a shader, a format and a blend: Mesa's src/panfrost (MIT). */
 #ifndef MFV9_PRIVATE_H
 #define MFV9_PRIVATE_H
 #include "mfv3d.h"

@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: MIT */
 /* rewrite: a small buffer gets new bytes between two draws that use it, over and over, as with OpenGL's glBufferSubData: by a
  * blit, and by a kernel; in one command buffer or one for each, waited for or not, so that the GPU is sometimes still busy
  * with the buffer and sometimes not; and in memory of Metal's or of the program's own. Each draw has to see its own bytes.
@@ -7,8 +8,7 @@
  *   rewrite PLUGIN.bundle|- [WORD]     "-": this Mac's GPU. WORD: only cases whose name has it.  PROG=name: as that program
  *
  * From malum-metal/programs/tests/rewrite.m of MordorMinion/ProjectMalum (branch rk3588, 15cee5f), Copyright (c) 2026 cam396 and
- * contributors, MIT; the plug-in as an argument, the choice of cases and late() are new.
- * SPDX-License-Identifier: MIT */
+ * contributors, MIT; the plug-in as an argument, the choice of cases and late() are new. */
 #import <Foundation/Foundation.h>
 #import <Metal/Metal.h>
 #include <mach/mach.h>

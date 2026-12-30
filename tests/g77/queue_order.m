@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: MIT */
 /* queue_order: does the work of one command queue run in Metal's order, and one command buffer after the other, when several threads
  * commit? The order is that of -enqueue, or of -commit for a command buffer that was not enqueued.
  *   enqueued    two are enqueued, the second is committed first: it has to wait for the first
@@ -12,8 +13,7 @@
  *   dropped     every third enqueued one is let go while threads commit the others (ours, too)
  *   thrown away an enqueued one that is let go without a commit does not hold up the rest (ours: Metal does not promise it)
  *   queue_order PLUGIN.bundle|- [ROUNDS]     "-": the system's own device
- * For the software GPU: link build/g77/host/libhostgpu.dylib. For the device: -DDEVICE -framework IOKit.
- * SPDX-License-Identifier: MIT */
+ * For the software GPU: link build/g77/host/libhostgpu.dylib. For the device: -DDEVICE -framework IOKit. */
 #import <Foundation/Foundation.h>
 #import <Metal/Metal.h>
 #include <mach/mach.h>

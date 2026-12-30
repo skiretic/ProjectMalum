@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 // Buffers and the job queue (drivers/experimental/mali-g77/g77_service.cpp) at their edges, on the software GPU: clients that touch what is
 // not theirs, buffers released under a running job, a full queue, and a GPU that dies while a job is handed to it.
 #include "iokit_host.h"

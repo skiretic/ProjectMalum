@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: MIT */
 /* The files of the shader cache (mfv9_cache.c): what was stored comes back, and nothing that is damaged or not ours does. */
 #include <dirent.h>
 #include <fcntl.h>

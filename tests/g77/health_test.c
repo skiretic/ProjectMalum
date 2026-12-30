@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: MIT */
 /* gpu_health.h: when the GPU is given up and when it is tried again */
 #include "gpu_health.h"
 #include <stdio.h>

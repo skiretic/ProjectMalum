@@ -1,3 +1,6 @@
+/* SPDX-License-Identifier: MIT */
+/* See mfv9_present.h. Its shaders are made like those of drivers/v3d71/metal/compositor/mfws.c, by Cosmo for Pectin and
+ * cam396 for Malum (both MIT). */
 #include "mfv9_present.h"
 
 #include <string.h>

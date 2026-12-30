@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: MIT */
 /* The WebGL aquarium (webglsamples.org), drawn through ANGLE as a browser does it: its models, shaders, render states and one set of uniforms for
  * each fish. Looks for wrong colours at the edges of triangles and for triangles that are missing now and then.
  *   aquarium bake FOLDER SCENE                             FOLDER: aquarium.html and assets/ of the page. Everything into one file (not ours, stays local)

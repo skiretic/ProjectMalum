@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: MIT */
 /* The last pass: the landscape picture onto the panel, which is mounted upright and scanned out as it is.
  * Landscape pixel (x, y) is panel pixel (panel width - 1 - y, x). In the scaled mode the desktop is drawn 1.5
  * times as large as the panel, and this pass brings it down as well: every panel pixel is the exact average of

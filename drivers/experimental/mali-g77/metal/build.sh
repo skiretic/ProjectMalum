@@ -1,4 +1,5 @@
 #!/bin/bash
+# SPDX-License-Identifier: MIT
 # drivers/experimental/mali-g77/metal/build.sh [TEST...]: the renderer's back end for the Mali-G77 and its tests, into build/g77.
 #   desc        descriptors against the packers that Mesa generates
 #   jm          job queue, faults and resets against a model of the job manager; and jm_extra, where it also moves between any two accesses

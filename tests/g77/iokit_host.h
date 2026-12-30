@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 // The kernel's side of the plug-in on the host: IOKit's user client calls answered by g77_service on the
 // software GPU. mfv3d_iokit.c runs unchanged on top of it.
 #pragma once

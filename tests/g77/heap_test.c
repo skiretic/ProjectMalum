@@ -1,6 +1,6 @@
+/* SPDX-License-Identifier: MIT */
 /* heap_test: mfv9_heap.h, the arithmetic of the tiler's heap. Without a name all is tested, then again with each mistake put in, which must
- * be found.
- * SPDX-License-Identifier: MIT */
+ * be found. */
 #include "mfv9_heap.h"
 #include <stdio.h>
 #include <stdlib.h>

@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: MIT
 """Build MalumCpuMetal.bundle: the Metal plug-in with every GPU path off, for machines whose GPU has no driver yet.
 
 WindowServer needs a Metal device. This one draws the desktop with the plug-in's own CPU code, which is also the

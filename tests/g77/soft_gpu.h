@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 // A software Mali-G77 for tests on the host: the job manager and MMU of model.h, plus vertex, tiler,
 // fragment and compute work. It follows the job chains and descriptors in the memory the GPU would see, and runs
 // the shaders' NIR as the code generator got it. What it does not show: whether the generated machine code

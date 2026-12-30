@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: MIT */
 /* 16-bit depth that is stored by one pass and loaded by the next, on this Mac's GPU and on ours: depth16 PLUGIN.bundle */
 #import <Foundation/Foundation.h>
 #import <Metal/Metal.h>

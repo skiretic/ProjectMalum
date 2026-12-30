@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: MIT */
 /* turn_shader: writes drivers/experimental/mt6893/mt6893_turn_shader.h, the machine code of the kernel that turns WindowServer's landscape picture onto the
  * upright panel (drivers/experimental/mt6893/mt6893_turn.hpp). The kext has no shader compiler, so the code is kept in the repository; build.sh turn makes
  * it again and compares.

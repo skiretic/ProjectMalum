@@ -1,4 +1,7 @@
-/* See air2mali.h. */
+/* SPDX-License-Identifier: MIT */
+/* See air2mali.h. The order of the passes, and what the code generator wants to be told, are after its callers in Mesa:
+ * src/panfrost/vulkan/panvk_vX_shader.c (MIT; Copyright (C) 2021 Collabora Ltd., 2025 Arm Ltd., 2019-2026 Google LLC, 2015 Intel
+ * Corporation). */
 #include "air2mali.h"
 #include "air2nir.h"
 

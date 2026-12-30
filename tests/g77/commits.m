@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: MIT */
 /* WindowServer's command buffers that complete on another thread: in the order of their commits, also those that are waited for,
  * those that are committed and waited for inside a completed handler, and with work of another thread between: commits PLUGIN.bundle */
 #import <Foundation/Foundation.h>

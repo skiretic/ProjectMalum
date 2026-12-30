@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: MIT */
 /* Core Image on this Mac's GPU and on the plug-in with the simulated one: coreimage PLUGIN.bundle. The chain is that of
  * MapKit's gradients (blur, gradient mask, blend); Maps ends itself when it comes back without a picture. */
 #import <CoreImage/CoreImage.h>

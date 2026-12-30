@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: MIT */
 #include "nir_exec.h"
 
 #include <pthread.h>

@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: MIT */
 /* A floor that runs away from the camera, with anisotropic filtering, on this Mac's GPU and on ours: anisotropic PLUGIN.bundle [OUT]
  * The texture is fine stripes in the direction of view, the smaller levels are plain grey: where stripes are left, the filter works. OUT gets both pictures. */
 #import <Foundation/Foundation.h>

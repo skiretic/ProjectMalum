@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 // g77_jm.cpp against a model of the job manager, the MMU and a memory that the GPU does not snoop.
 #include "model.h"
 #include <functional>

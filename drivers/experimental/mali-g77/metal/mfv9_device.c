@@ -1,5 +1,8 @@
+/* SPDX-License-Identifier: MIT */
 /* The device of the Mali v9 back end. Buffers, statistics and the kernel interface are the renderer's own
- * (mfv3d_device.c, mfv3d_iokit.c); mfv3d_device.c is built with its two V3D functions renamed. */
+ * (mfv3d_device.c, mfv3d_iokit.c); mfv3d_device.c is built with its two V3D functions renamed.
+ * What is here in their place is after drivers/v3d71/metal/v3d/mfv3d_device.c,
+ * by Cosmo for Pectin and cam396 for Malum (both MIT). */
 #include "mfv9_private.h"
 
 #include "mfv3d_iokit.h"

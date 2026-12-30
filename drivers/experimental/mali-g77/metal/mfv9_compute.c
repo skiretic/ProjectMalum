@@ -1,7 +1,11 @@
+/* SPDX-License-Identifier: MIT */
 /* Kernels of the Mali v9 back end: mf_compute_* of mfv3d.h, one compute job per dispatch.
  *
  * Textures come as buffers: mfcs lowers every texture access to loads and stores of linear memory when the back end has
- * no texture units for it (tmu_forbidden_mask). */
+ * no texture units for it (tmu_forbidden_mask).
+ *
+ * Its list of buffers and the way through a dispatch are after the V3D back end's
+ * drivers/v3d71/metal/v3d/mfv3d_job.c, by Cosmo for Pectin and cam396 for Malum (both MIT). Sizes of stacks and workgroup memory: after Mesa's src/panfrost (MIT). */
 #include "mfv9_private.h"
 
 #include <string.h>

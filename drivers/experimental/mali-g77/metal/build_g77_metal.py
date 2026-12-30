@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: MIT
 """Build MalumG77Metal.bundle: the Metal plug-in whose compositor draws with a Mali-G77 (drivers/experimental/mali-g77/metal).
 
 It is MalumCpuMetal (build_cpu_metal.py) with the GPU paths on: WindowServer's own draws go to the compositor (mfws), its

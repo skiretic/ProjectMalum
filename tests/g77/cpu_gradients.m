@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: MIT */
 /* Core Animation's gradients (straight, radial, conic) as MalumCpuMetal.bundle draws them, against this Mac's GPU, every
  * pixel: cpu_gradients PLUGIN.bundle. The login screen is darker around its middle: a radial one.
  * clang -dynamiclib -framework IOKit -install_name @rpath/libcpushim.dylib -o libcpushim.dylib tests/g77/cpu_shim.c

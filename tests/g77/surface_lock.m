@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: MIT */
 /* surface_lock: IOSurfaceLock and a GPU that still works, every pixel looked at, thousands of times. Each round has its own color.
  *   here      the GPU draws, -waitUntilScheduled, this program locks and looks
  *   there     the same, but another program looks
@@ -9,8 +10,7 @@
  *   freed     surface, texture and command buffer are let go while the GPU draws
  *   hang      only when asked for: a job that does not end. The lock has to return
  *   surface_lock PLUGIN.bundle|- [ROUNDS [LOOPS]] [hang]     "-": the system's own device
- * clang -fno-objc-arc -DDEVICE -framework IOKit -framework IOSurface -framework Metal -framework Foundation
- * SPDX-License-Identifier: MIT */
+ * clang -fno-objc-arc -DDEVICE -framework IOKit -framework IOSurface -framework Metal -framework Foundation */
 #import <Foundation/Foundation.h>
 #import <IOSurface/IOSurface.h>
 #import <Metal/Metal.h>

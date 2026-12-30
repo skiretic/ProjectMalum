@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: MIT */
 /* How large the tiler's heap of a job is: the arithmetic, without the GPU (tests/g77/heap_test.c).
  *
  * The hardware puts every vertex that it shades into the heap, with its position and outputs, and lists of primitives for the
@@ -9,8 +10,7 @@
  * (the first two with Valkyrie, a Mesa for this chip, under Linux). A heap that is too small is not always reported: some of those
  * draws lost points in a job that ended well. So a smaller count needs a look at what was used, see 'learn'.
  *
- * Counted bytes are half of what the heap must have.
- * SPDX-License-Identifier: MIT */
+ * Counted bytes are half of what the heap must have. */
 #pragma once
 #include <stdbool.h>
 #include <stdint.h>

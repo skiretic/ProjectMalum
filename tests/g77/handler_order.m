@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: MIT */
 /* handler_order: a scheduled handler commits work of its own while older command buffers of the program still run. In which order do they
  * complete? F is long; N has a scheduled handler, which commits I; L is committed right behind N, on their queue.
  *   same       I on their queue too: Apple's driver completes them as F N I L, always (it hangs when the handler waits for I)
@@ -6,8 +7,7 @@
  *   waits      as other, and the handler waits for I
  *   signal     as other, and the handler waits for a semaphore that I's completed handler signals
  *   handler_order PLUGIN.bundle|- [LOOPS]     "-": the system's own device
- * For the software GPU: link build/g77/host/libhostgpu.dylib. For the device: -DDEVICE -framework IOKit.
- * SPDX-License-Identifier: MIT */
+ * For the software GPU: link build/g77/host/libhostgpu.dylib. For the device: -DDEVICE -framework IOKit. */
 #import <Foundation/Foundation.h>
 #import <Metal/Metal.h>
 #include <mach/mach.h>

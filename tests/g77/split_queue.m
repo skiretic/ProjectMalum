@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: MIT */
 /* split_queue: passes that use more buffers than one job can name run as several jobs, which stay queued while the encoder and the CPU
  * go on. Each draw has its own vertices, constants and texture, blends over what is there, and goes by depth and stencil that
  * earlier draws have left: a job that starts from the wrong color, depth or stencil, or memory that is used again too early, changes the picture.
@@ -9,8 +10,7 @@
  *   host      memory of the program, not copied by it, with other contents after each command buffer
  *   counted   visibility results               stores    a fragment shader writes a buffer that the next pass's vertices come from
  *   dropped   a command buffer that is never committed, and one encoder after it
- *   threads   four threads with a queue each
- * SPDX-License-Identifier: MIT */
+ *   threads   four threads with a queue each */
 #import <Foundation/Foundation.h>
 #import <Metal/Metal.h>
 #include <mach/mach.h>

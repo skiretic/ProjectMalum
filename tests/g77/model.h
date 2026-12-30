@@ -1,6 +1,7 @@
+// SPDX-License-Identifier: MIT
 // A model of the Mali-G77's job manager and MMU, and of a memory that the GPU does not snoop. For tests on
 // the host. It is written from the register description; it can only show that the driver is consistent with
-// that description, not that the description is right.
+// that description, not that the description is right. Where the facts come from: g77_jm.cpp.
 #pragma once
 #include "g77_desc.h"
 #include "g77_jm.hpp"

@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: MIT */
 /* Gives the plug-in's device to libraries that ask Metal for one themselves. A library, as only those take calls over. */
 #import <Metal/Metal.h>
 id<MTLDevice> our_device;

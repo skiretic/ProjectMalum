@@ -1,10 +1,10 @@
+/* SPDX-License-Identifier: MIT */
 /* heap_place: does a picture depend on where the tiler's heap lies? The hardware takes the heap in chunks that end at multiples
  * of 2 MiB. With a heap that began shortly before one, triangles had wrong corners or were missing, as long as the program ran
  * (Maps, 2026-12-29). Each round is a process of its own: a small picture first, then a buffer that moves what comes after it, then
  * pictures that begin with a large mesh, which needs a large heap. 32 smaller ones cover the lower half, each in its own color. Every pixel
  * is compared.
- *   heap_place [KiB ...]     on the device; how much larger than 20 MiB the buffer is (default: 0 to 2 MiB)
- * SPDX-License-Identifier: MIT */
+ *   heap_place [KiB ...]     on the device; how much larger than 20 MiB the buffer is (default: 0 to 2 MiB) */
 #import <Foundation/Foundation.h>
 #import <Metal/Metal.h>
 #include <mach/mach.h>

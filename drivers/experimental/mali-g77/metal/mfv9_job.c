@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: MIT */
 /* Render jobs of the Mali v9 back end, for the job manager.
  *
  * A job is two chains: the draws (one malloc-vertex job each: vertices are shaded, binned and kept by the
@@ -6,7 +7,11 @@
  *   bcl       the draws' jobs, one after the other
  *   indirect  what they point at. Nothing in it refers to the job, so mf_job_append copies only the jobs
  *   rcl       tiler context, framebuffer, fragment job, the draw that loads tiles
- * Memory that is not drawn on is left alone: a tile is loaded and stored only if a primitive touches it. */
+ * Memory that is not drawn on is left alone: a tile is loaded and stored only if a primitive touches it.
+ *
+ * Beginning, joining, copying and ending a job, its list of buffers and its bookkeeping are after the V3D back end's
+ * drivers/v3d71/metal/v3d/mfv3d_job.c, by Cosmo for Pectin and cam396 for Malum (both MIT). Which descriptors a job needs,
+ * and what goes into them: after Mesa's src/panfrost (MIT). */
 #include "mfv9_private.h"
 #include "mfv9_heap.h"
 #include "mfv3d_iokit.h"

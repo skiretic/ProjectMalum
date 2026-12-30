@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: MIT */
 /* App icons made by macOS's IconServices in this process, on this Mac's GPU and on the plug-in with the simulated one.
  * icons - FOLDER SIZE APP...              keeps this Mac's own in FOLDER
  * icons PLUGIN.bundle FOLDER SIZE APP...  compares the plug-in's with them. Two processes, as IconServices keeps its first device.

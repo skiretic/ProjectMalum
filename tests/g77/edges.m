@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: MIT */
 /* "crowd": depth, a card behind drawn first, an indexed mesh, blending, BGRA, and jobs that are not waited for.
  * The shared edge of two triangles: a card, facing the viewer and tilted, in perspective, with varyings, derivatives and textures. In the blocks of
  * 2x2 pixels that an edge cuts, the pixels outside of a triangle run its shader too, for the derivatives.

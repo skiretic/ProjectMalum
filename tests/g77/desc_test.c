@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: MIT */
 /* Every function of g77_desc.h against the packers generated from Mesa's v9.xml; then a whole frame is
  * decoded by pandecode, which follows the pointers like the hardware does. */
 #define PAN_ARCH 9

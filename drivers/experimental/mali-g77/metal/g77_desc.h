@@ -1,6 +1,8 @@
+/* SPDX-License-Identifier: MIT */
 /* Descriptors of Mali Valhall v9 (Mali-G77), as the job manager and the shader cores read them.
  * Freestanding C, usable from a kext. Bit positions are hardware facts; desc_test.c checks every function
- * against the packers that Mesa generates from its v9 description. */
+ * against the packers that Mesa generates from its v9 description.
+ * All of them are from that description: src/panfrost/genxml/v9.xml (MIT). The functions are written for this driver. */
 #ifndef G77_DESC_H
 #define G77_DESC_H
 #include <stdint.h>

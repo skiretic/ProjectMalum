@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: MIT */
 /* gpu_programs.h: which program draws with the GPU */
 #include "gpu_programs.h"
 #include <stdio.h>

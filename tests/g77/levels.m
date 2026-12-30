@@ -1,7 +1,7 @@
+/* SPDX-License-Identifier: MIT */
 /* levels: textures with mipmap levels and cube maps, by every filter, with limits of the level, a bias, a level or a gradient given by the shader, odd sizes,
  * several formats, and views that begin at another level.
- *   levels PLUGIN.bundle|- OUT [REFERENCE [REFERENCE]]     writes all pictures to OUT and compares them with those of other runs ("-": this Mac's GPU)
- * SPDX-License-Identifier: MIT */
+ *   levels PLUGIN.bundle|- OUT [REFERENCE [REFERENCE]]     writes all pictures to OUT and compares them with those of other runs ("-": this Mac's GPU) */
 #import <Foundation/Foundation.h>
 #import <Metal/Metal.h>
 #ifdef DEVICE

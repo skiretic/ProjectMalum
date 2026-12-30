@@ -1,9 +1,9 @@
+/* SPDX-License-Identifier: MIT */
 /* heap_use: draws that need much of the tiler's heap, and how the plug-in divides them among jobs (mfv9_heap.h).
  *   heap_use PLUGIN.bundle OUT [REFERENCE [SCENE ...]]     writes the pictures to OUT and compares them, bit for bit, with those of another run
  * The reference comes from a run with MALUM_HEAP=old. Other runs: MALUM_HEAP unset, =watch (stderr says what each job used) and =learn. On the
  * software GPU also with HOST_LARGEST=MiB or HOST_MEMORY=MiB (heaps are refused), G77_HEAP_MODEL=worst, G77_HEAP_SILENT=1.
- * MAY_FAIL=1: draws that cannot be cut may be refused, but must say why. ROUNDS=n: each scene n times.
- * SPDX-License-Identifier: MIT */
+ * MAY_FAIL=1: draws that cannot be cut may be refused, but must say why. ROUNDS=n: each scene n times. */
 #import <Foundation/Foundation.h>
 #import <Metal/Metal.h>
 #ifdef DEVICE

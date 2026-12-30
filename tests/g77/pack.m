@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: MIT */
 /* Metal's functions that pack and unpack small numbers, and code that LLVM turns into functions for bits, on this Mac's GPU and on ours: pack PLUGIN.bundle */
 #import <Foundation/Foundation.h>
 #import <Metal/Metal.h>

@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: MIT */
 /* OpenGL ES on Metal (ANGLE, as in Chrome, Firefox and WebKit) with this Mac's GPU and with the plug-in on the simulated
  * one: angle FOLDER PLUGIN.bundle [FOLDER for the pictures]. FOLDER holds libEGL.dylib and libGLESv2.dylib, from Firefox for example. */
 #define EGL_EGLEXT_PROTOTYPES 1

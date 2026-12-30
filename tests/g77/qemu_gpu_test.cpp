@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 // The software GPU of a macOS in QEMU: an address space that is set up while a long picture is drawn serves the job that is
 // sent to the other slot after that. macOS saw a page fault at the first byte of a program's first job otherwise.
 #define main qemu_gpu_main

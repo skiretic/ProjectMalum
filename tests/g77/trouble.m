@@ -1,11 +1,11 @@
+/* SPDX-License-Identifier: MIT */
 /* trouble: a program harms the GPU on purpose, while the desktop and a second client of this program use it. Its own jobs have to
  * fail, everybody else's have to end well, with their values written. For the device, with malum_gpu=7 and malum_gpu_apps=2.
  *   trouble fault [COUNT]                    jobs that write to an address without memory (20), each with a good one behind it
  *   trouble hang PLUGIN.bundle|- [COUNT]     kernels that never end (3; the plug-in switches the GPU off after 4 in a minute); "-": the system's own device
  *   trouble try PLUGIN.bundle|-              the same kernel, told to end at once: does it run at all?
  * Exit code 0: as expected. The kernel's log says more: status and address of each failed job, resets, the desktop's failed jobs.
- * Software GPU (fault and try only, a kernel without an end would never come back): link iokit_host or libhostgpu.dylib.
- * SPDX-License-Identifier: MIT */
+ * Software GPU (fault and try only, a kernel without an end would never come back): link iokit_host or libhostgpu.dylib. */
 #import <Foundation/Foundation.h>
 #include <IOKit/IOKitLib.h>
 #import <Metal/Metal.h>

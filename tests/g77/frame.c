@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: MIT */
 /* frame: complete frames of a desktop through the renderer's compositor and the last pass, on the software
  * GPU, or on the real one (build.sh device): 1334x750 and the scaled 2000x1124, as 8-bit and as half-float pictures, whole and with small damage.
  * The CPU references are those of the compositor's own test (tests/graphics/test_mfws.c), which this includes.

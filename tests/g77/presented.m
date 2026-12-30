@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 // presented-device [PICTURES [REFRESHES]]: does a program learn when its pictures were on the screen? A small window with a CAMetalLayer
 // shows PICTURES (default 180) pictures, each for at least REFRESHES (default 1) refreshes, and compares the presentedTime of its
 // drawables with the display's own refresh. Time 0: never shown, as the first ones are while the window comes up. Exit code 0: after

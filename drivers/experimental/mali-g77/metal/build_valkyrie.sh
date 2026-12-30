@@ -1,8 +1,9 @@
 #!/bin/bash
+# SPDX-License-Identifier: MIT
 # Builds Valkyrie's shader compiler, descriptor packers and job decoder for this Mac, from the submodule
 # third_party/valkyrie into build/g77/valkyrie. Needs meson and ninja, and python3 with mako, packaging and pyyaml.
 # PLUGIN=1 builds only the libraries that the Metal plug-in links, for the device's cores and without assertions, into
-# build/g77/valkyrie-plugin.
+# build/g77/valkyrie-plugin. After drivers/v3d71/metal/mesa/build.sh, by Cosmo for Pectin and cam396 for Malum (both MIT).
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/../../../.." && pwd)"
 SRC="${VALKYRIE:-$ROOT/third_party/valkyrie}"; O="$ROOT/build/g77"

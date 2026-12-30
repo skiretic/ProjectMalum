@@ -1,8 +1,8 @@
+/* SPDX-License-Identifier: MIT */
 /* recorded: work that is recorded while it is encoded and runs at the commit, where that could go wrong: signals and waits in
  * one command buffer and over two, a wait for a value that comes after the commit, a parallel encoder, a command buffer that is
  * never committed, all bindings by array, a kernel, and what the processor writes last. Then: is everything let go afterwards?
- *   recorded PLUGIN.bundle|-     "-": this Mac's GPU
- * SPDX-License-Identifier: MIT */
+ *   recorded PLUGIN.bundle|-     "-": this Mac's GPU */
 #import <Foundation/Foundation.h>
 #import <Metal/Metal.h>
 #include <mach/mach.h>

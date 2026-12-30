@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: MIT */
 /* Shaders that choose among textures and samplers at run time, on this Mac's GPU and on ours: choose PLUGIN.bundle */
 #import <Foundation/Foundation.h>
 #import <Metal/Metal.h>

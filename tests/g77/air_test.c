@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: MIT */
 /* Vertex functions whose AIR came out wrong for the Mali: translated, then checked by NIR's own validation, which the plug-in is
  * built without. air_test FILE.bc FUNCTION ... */
 #include "air2nir.h"

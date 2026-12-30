@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: MIT */
 /* Core Animation layers with round corners on this Mac's GPU and on the plug-in with the simulated one, as WindowServer
  * and the applications draw them: layers PLUGIN.bundle [FOLDER for the pictures].
  * FROM=12: from that scene on, TO=13: up to that one. RUN=500 with G77_IDLE=1: the glass in motion, only the CPU time per picture, no comparison (MAC=1: Apple's GPU).

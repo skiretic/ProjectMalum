@@ -1,9 +1,9 @@
+/* SPDX-License-Identifier: MIT */
 /* handler_thread: the scheduled and the completed handler of a command buffer wait for something that the committing thread does only when
  * -commit has returned. Apple's driver runs both on threads of its own, so all is well there; a driver that runs them within -commit hangs.
  * For each kind of work: nothing, compute, a copy, a render pass. Then the same with a lock that the thread holds during -commit.
  *   handler_thread PLUGIN.bundle|-     "-": the system's own device
- * For the software GPU: link build/g77/host/libhostgpu.dylib. For the device: -DDEVICE -framework IOKit.
- * SPDX-License-Identifier: MIT */
+ * For the software GPU: link build/g77/host/libhostgpu.dylib. For the device: -DDEVICE -framework IOKit. */
 #import <Foundation/Foundation.h>
 #import <Metal/Metal.h>
 #include <mach/mach.h>

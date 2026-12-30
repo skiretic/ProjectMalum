@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: MIT */
 /* A map drawn by MapKit (VectorKit, the renderer of Maps) without a window: maps PLUGIN.bundle|- OUT.rgba. With "-" this Mac's GPU draws it. */
 #import <MapKit/MapKit.h>
 #import <Metal/Metal.h>

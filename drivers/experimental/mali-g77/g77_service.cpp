@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: MIT
+// Hardware facts, where shader code may lie, from: Linux's panfrost_gem.c and panfrost_mmu.c (GPL-2.0). No code taken.
 #include "g77_service.hpp"
 
 namespace g77 {

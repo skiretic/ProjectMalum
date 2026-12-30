@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: MIT */
 /* A tilted quad of one color that covers the whole picture: every pixel has to have that color, those on the line between its two triangles too.
  * seam [BUNDLE]: in ten formats, with one sample and four, blended or not, with depth or not, colors from the shader, a varying and a texture;
  * then the same from SceneKit. */

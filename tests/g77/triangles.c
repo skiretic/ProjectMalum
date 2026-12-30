@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: MIT */
 /* triangles: are triangles lost when jobs overlap? The desktop loses a run of them now and then (icons of the Dock, cut along their diagonal).
  * Pictures of 1024 to 4096 triangles through the compositor, several of them queued at once. Every triangle has its own colour, another one in
  * every picture, and every one is looked for: this counts what screenshots show only now and then. Each mode after the first adds one thing that

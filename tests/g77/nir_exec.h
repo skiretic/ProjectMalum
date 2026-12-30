@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: MIT */
 /* Runs the NIR that the Valhall code generator gets, up to 16 invocations at a time: a warp of vertices or of a kernel, or the four of a
  * quad. */
 #ifndef NIR_EXEC_H

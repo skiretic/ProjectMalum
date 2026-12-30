@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: MIT */
 /* Eight colour attachments, written, loaded and blended, with one sample and with four, and a scene of SceneKit, on this Mac's GPU and
  * on ours: targets PLUGIN.bundle
  * And six in the formats of a renderer, with gaps between them. */

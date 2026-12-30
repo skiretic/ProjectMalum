@@ -2,6 +2,7 @@
 // Job manager and MMU of the Mali-G77 behind three small interfaces, so that the same code runs in a kext
 // and against the model in jm_test.cpp. No allocation, no locks: the caller serialises the calls (in the
 // kext: a spin lock that the interrupt handler takes too).
+// Where the hardware facts come from: g77_jm.cpp.
 #pragma once
 #include <stddef.h>
 #include <stdint.h>

@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: MIT */
 /* scheduled: a program passes an IOSurface on as soon as its command buffer is scheduled. By then the surface's seed has moved, and who
  * locks the surface for the CPU gets the finished picture; who copies it with the GPU, on another queue, does too.
  *   plain     -commit, -waitUntilScheduled
@@ -7,8 +8,7 @@
  *   scheduled PLUGIN.bundle|- [LOOPS]     "-": the system's own device
  * LOOPS makes the pixels expensive, so that the GPU still draws when the lock is asked for. The software GPU has no lock that waits:
  * there the pixels are looked at after -waitUntilCompleted. For the software GPU: link build/g77/host/libhostgpu.dylib. For the
- * device: -DDEVICE -framework IOKit.
- * SPDX-License-Identifier: MIT */
+ * device: -DDEVICE -framework IOKit. */
 #import <Foundation/Foundation.h>
 #import <IOSurface/IOSurface.h>
 #import <Metal/Metal.h>

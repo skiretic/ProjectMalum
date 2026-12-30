@@ -1,4 +1,9 @@
-/* Shaders of the Mali v9 back end: NIR through air2mali, one BO per program. */
+/* SPDX-License-Identifier: MIT */
+/* Shaders of the Mali v9 back end: NIR through air2mali, one BO per program.
+ *
+ * The functions that build pipelines are after the V3D back end's drivers/v3d71/metal/v3d/mfv3d_shader.c,
+ * by Cosmo for Pectin and cam396 for Malum (both MIT).
+ * The hardware's formats, blending and what a shader's descriptor says: after Mesa's src/panfrost (MIT). */
 #define PAN_ARCH 9
 #include "mfv9_cache.h"
 #include "mfv9_private.h"

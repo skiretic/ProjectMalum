@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: MIT */
 /* A vertex function that names its layer, in passes with one layer, on this Mac's GPU and on ours: one_layer PLUGIN.bundle
  * MoltenVK copies pictures this way: into slice 1 of an array, whose other slices must not change. */
 #import <Foundation/Foundation.h>

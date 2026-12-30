@@ -1,6 +1,10 @@
+/* SPDX-License-Identifier: MIT */
 /* What general render passes need beside mfv9_job.c and mfv9_shader.c: pipelines from Metal's functions (mfcs/render_*.inc).
  *
- * Refused, so that the caller draws by other means: more than one layer in a pass, and what mf_pipeline_compile_fs_targets_cb() lists. */
+ * Refused, so that the caller draws by other means: more than one layer in a pass, and what mf_pipeline_compile_fs_targets_cb() lists.
+ *
+ * The functions answer to those of the V3D back end, and parts of them are after it:
+ * drivers/v3d71/metal/v3d/mfv3d_shader.c and mfv3d_job.c, by Cosmo for Pectin and cam396 for Malum (both MIT). */
 #include "mfv9_private.h"
 
 #include <string.h>

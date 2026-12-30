@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: MIT */
 /* Compiled shaders on disk.
  *
  * A large shader takes seconds to compile on a small core. So programs, and the translations of Metal functions
@@ -8,7 +9,10 @@
  * gets what is missing there. Neither is used if somebody else could have written to it. A file is used if its key, size and
  * checksum are right; it gets its name when it is complete. Another compiler's files are deleted.
  *
- * What is in these files is made from the application's or Apple's shaders. */
+ * What is in these files is made from the application's or Apple's shaders.
+ *
+ * The way through the files is after the V3D back end's shader store in drivers/v3d71/metal/v3d/mfv3d_shader.c,
+ * by Cosmo for Pectin and cam396 for Malum (both MIT). */
 #include "mfv9_cache.h"
 
 #include <dirent.h>

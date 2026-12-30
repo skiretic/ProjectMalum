@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: MIT */
 /* A fragment function that gives the depth, on this Mac's GPU and on ours: depth_output PLUGIN.bundle
  * In a pass without a depth target (SuperTuxKart's lights), with one that nothing is tested against, and with a test. */
 #import <Foundation/Foundation.h>

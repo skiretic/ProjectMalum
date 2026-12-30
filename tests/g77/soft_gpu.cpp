@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: MIT
+// Where the hardware facts come from: g77_jm.cpp for registers, Mesa's src/panfrost (MIT) for descriptors, formats and tiles.
 #include "soft_gpu.h"
 #include "mfv9_private.h"
 #include "nir_exec.h"

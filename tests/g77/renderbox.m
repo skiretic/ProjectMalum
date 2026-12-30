@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: MIT */
 /* RenderBox (what draws SwiftUI and the app icons) on the plug-in with the simulated GPU, against this Mac's own GPU.
  * renderbox PLUGIN.bundle [FOLDER for pictures that differ] */
 #import <AppKit/AppKit.h>
