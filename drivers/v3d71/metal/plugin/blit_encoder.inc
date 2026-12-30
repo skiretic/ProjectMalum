@@ -478,6 +478,8 @@ MALUM_COMMAND_ERRORS("blit command encoder")
         return;
     } else if (src->_rvKind == RV_TEX_2D_MS) {
         snprintf(why, sizeof(why), "a copy from a 4x texture to a buffer (Metal has none)");
+    } else if (src->_glBlocks) { /* it holds the texels, and the caller has room for blocks */
+        snprintf(why, sizeof(why), "a copy of BC blocks to a buffer");
     } else if (!rv_tex_region_why(src, ss, sl, so, sz, "source", why, sizeof(why))) {
         const NSUInteger side = malum_block_side(src->_pixelFormat);
         const int plane = rv_tex_plane(src, opts);
