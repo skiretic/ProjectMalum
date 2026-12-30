@@ -72,6 +72,9 @@ template <class Host> class Controller {
     bool dead = false;        /* no more requests; all were completed with an error */
     bool stuck = false; /* and the controller may still write to memory: requests in it are never completed */
     bool writes_lost = false;
+    /* For a test of the recovery on a real device: poll() resets the controller once, as after a fatal error, at the first moment
+     * when requests are with the device and all written data is stored. So the link starts anew under load, and nothing is lost. */
+    bool provoke_reset = false;
     uint32_t refused = 0u, resets = 0u, retries = 0u, link_errors = 0u;
     const char *why = ""; /* the last failure of start() and identify() */
 
@@ -219,6 +222,13 @@ template <class Host> class Controller {
             const uint32_t doorbell = host.rd(kRegTrlDoorbell);
             host.sync();
             bool reset = (is & kIsFatal) != 0u;
+            const uint32_t open = issued(); /* some may just have ended; recover() sends them again as well */
+            if (provoke_reset && written_ == flushed_ && open != 0u) {
+                provoke_reset = false;
+                host.note("A RESET ON PURPOSE (requests with the device, resets before)", open, resets);
+                recover();
+                return finished();
+            }
             if ((is & kIsUicError) != 0u) reset = read_link_errors() || reset;
             for (uint32_t t = 0u; t < slot_count; ++t)
                 if (slots[t].state == SlotState::Issued && (doorbell & (1u << t)) == 0u && !finish(t))
@@ -230,6 +240,9 @@ template <class Host> class Controller {
                 look_at_clock();
             }
         }
+        return finished();
+    }
+    uint32_t finished() const noexcept {
         uint32_t done = 0u;
         for (uint32_t t = 0u; t < slot_count; ++t)
             if (slots[t].state == SlotState::Done) done |= 1u << t;
@@ -241,6 +254,14 @@ template <class Host> class Controller {
         uint32_t n = 0u;
         for (uint32_t t = 0u; t < slot_count; ++t)
             n += slots[t].state == SlotState::Issued || slots[t].state == SlotState::Waiting ? 1u : 0u;
+        return n;
+    }
+
+    /* Those that are with the device. */
+    uint32_t issued() const noexcept {
+        uint32_t n = 0u;
+        for (uint32_t t = 0u; t < slot_count; ++t)
+            n += slots[t].state == SlotState::Issued ? 1u : 0u;
         return n;
     }
 

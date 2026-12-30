@@ -658,6 +658,7 @@ table of the device's unit, and checks that nothing outside macOS's partition ch
 | `malum_ufs_bench` | — | MiB to read from the start of the unit at several sizes and queue depths, to compare speeds. Writes nothing. |
 | `malum_ufs_cold` | `0` | `1` lets any but the read-only build start the link itself. The read-only build says that it does not, and stays off. |
 | `malum_ufs_gear` | `4` | The highest gear for that, `0` stays in the slow mode. |
+| `malum_ufs_fault` | `0` | For a test of the recovery: that many seconds after the start the driver resets the controller once, as after a fatal error, at a moment when requests are open and all written data is stored. The link has to start again and the requests have to end well. Needs `malum_ufs_cold=1`. Only run against a model so far. |
 | `malum_ufs_log` | `0` | `1`: each line of the UFS driver is printed again with a number and a CRC-32, at once and three times later. A reset turns over bits in the memory that holds the console; `boards/experimental/retroid-pocket-4-pro/boot/ufs_lines.py LOG` finds the good copies and says if one is missing. |
 | `malum_ufs_irq` | `1` | `0` polls. An interrupt that goes missing three times in a row has the same effect. |
 | `rd` | — | With `rd=md...` the card is registered only after the root is found, as is any card without an APFS partition. |

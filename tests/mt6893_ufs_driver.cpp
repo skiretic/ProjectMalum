@@ -1038,6 +1038,54 @@ const std::vector<std::function<void(ufsmodel::Chip &)>> kNoLink = {
     r.clean();
 }
 
+/* malum_ufs_fault: one reset while requests are open, not before all that was written is stored. */
+[[maybe_unused]] void reset_on_purpose() {
+    for (const bool asked : {true, false}) {
+        ChipRig r;
+        r.window();
+        CHECK(r.start(kWrite + kCold + (asked ? " malum_ufs_fault=2" : "")));
+        const uint32_t before = r.m.starts;
+        IOMemoryDescriptor out{nullptr, {{kBuffers + 0x10000, 8192}}, kIODirectionOut};
+        std::memset(out.byte(0), 0x5A, 8192);
+        CHECK(whole(out, 100, 2) == 0); /* in the drive's cache only */
+        r.m.now += 3000000;
+        const auto load = [&](int first) {
+            std::vector<IOMemoryDescriptor> d;
+            for (uint64_t i = 0; i < 6; ++i)
+                d.push_back({nullptr,
+                             {{kBuffers + 0x20000 + i * 8192, 8192}},
+                             i % 2 ? kIODirectionOut : kIODirectionIn});
+            Result done[6];
+            for (uint64_t i = 0; i < 6; ++i) {
+                if (i % 2) std::memset(d[i].byte(0), first + static_cast<int>(i), 8192);
+                CHECK(request(d[i], i % 2 ? 200 + 10 * i : 100, 2, done[i]) == 0);
+            }
+            for (uint64_t i = 0; i < 6; ++i) {
+                pump(done[i]);
+                CHECK(done[i].calls == 1 && done[i].status == 0 &&
+                      shows(r, d[i], kFirst + (i % 2 ? 200 + 10 * i : 100)));
+            }
+        };
+        load(1);
+        CHECK(drv::g->core.resets == 0 && r.m.starts == before &&
+              logged("the next requests meet a reset") == asked);
+        CHECK(flush() == 0);
+        load(11);
+        CHECK(drv::g->core.resets == (asked ? 1u : 0u) && r.m.starts == before + (asked ? 1u : 0u));
+        CHECK(logged("A RESET ON PURPOSE") == asked && logged("the link was started again") == asked);
+        CHECK(!drv::g->core.writes_lost && !drv::g->core.dead && flush() == 0 && r.reads(100, kFirst));
+        r.m.now += 9000000;
+        load(21); /* only once */
+        CHECK(drv::g->core.resets == (asked ? 1u : 0u) && flush() == 0);
+        r.clean();
+    }
+    ChipRig r; /* a link that cannot be started again is left alone */
+    CHECK(r.start(" malum_ufs_fault=2"));
+    r.m.now += 3000000;
+    CHECK(r.reads(5) && r.reads(9) && logged("cannot be started again") && drv::g->core.resets == 0);
+    r.clean();
+}
+
 /* What the link-start build has to do, with everything else open: reads go on, and nothing is ever written. */
 [[maybe_unused]] void link_restart_reads() {
     uint32_t resets = 0;
@@ -1380,6 +1428,7 @@ int main() {
     gives_up();
     bench_ends();
     link_restart();
+    reset_on_purpose();
     buffers();
     chains();
     interrupts();

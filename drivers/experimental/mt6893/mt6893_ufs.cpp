@@ -17,6 +17,8 @@
  * an unknown state; malum_ufs_gear=N limits its gear, 0 is slow.
  * Not in the read-only build. malum_ufs_log=1 prints every line again with a checksum (ufs_journal.hpp).
  *
+ * For a test of the recovery, malum_ufs_fault=SECONDS: that long after the start one reset on purpose, while requests are open.
+ *
  * g->lock guards the core and the requests' states. Callers submit and return; one thread, the collector, is woken by the
  * interrupt, takes what is finished and calls the completions without the lock. A completion may start the next request
  * right there, so a collector that finds no free slot collects instead of sleeping. The handler only turns the interrupt
@@ -102,6 +104,7 @@ struct Driver {
     bool closing, stopped; /* quiesce() asked for the end, and the collector has reached it */
     uint32_t missed, refused_writes, bounced;
     uint64_t reads, writes, flushes, failures, bytes, max_depth, told, told_us;
+    uint64_t fault_us; /* malum_ufs_fault: when, 0 for never */
     mt6893_msdc::DiskUse use;
 };
 
@@ -357,6 +360,13 @@ void collector_round() noexcept {
     }
     stop_if_asked();
     const uint64_t requests = g->reads + g->writes + g->flushes, now = now_usec();
+    if (g->fault_us != 0u && now >= g->fault_us) {
+        g->fault_us = 0u;
+        platform::ScopedIoLock guard(g->lock);
+        g->core.provoke_reset = g->core.host.can_restart(); /* else it would be the end of the disk */
+        klog("[UFS] test: %s\n", g->core.provoke_reset ? "the next requests meet a reset"
+                                                       : "no reset, this link cannot be started again");
+    }
     if (requests != g->told && now - g->told_us > 30000000u) {
         g->told = requests;
         g->told_us = now;
@@ -1033,6 +1043,9 @@ bool register_service() noexcept {
         return false;
     }
     start_interrupt(generic);
+    int fault_s = 0; /* a number is stored as 32 bits, whatever the buffer */
+    if (kpi_PE_parse_boot_argn("malum_ufs_fault", &fault_s, sizeof(fault_s)) && fault_s > 0)
+        g->fault_us = now_usec() + static_cast<uint64_t>(fault_s) * 1000000u;
     if (!kpi_IOCreateThread(collector, nullptr) || !publish_block_device()) {
         klog("[UFS] could not publish the disk\n");
         return false;
