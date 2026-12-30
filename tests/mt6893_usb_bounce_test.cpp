@@ -142,11 +142,12 @@ static int test_predicate() {
 
 /* An 8-byte report at 0x4008, in a buffer that begins `offset` bytes before it. The CPU writes to the bytes before and after it
  * while the device writes `received`. */
-static int transfer(bool protect, uint64_t offset, uint32_t received, bool &intact) {
+static int transfer(bool protect, uint64_t offset, uint32_t received, bool &intact,
+                    uint32_t direction = kDirectionIn) {
     static Memory m;
     m = Memory{};
     Kernel k{m};
-    Descriptor buffer = {{0x4008u - offset, 0u}, {offset + 0x40u, 0u}, kDirectionIn};
+    Descriptor buffer = {{0x4008u - offset, 0u}, {offset + 0x40u, 0u}, direction};
     Command c(&buffer, offset + 0x40u);
     for (uint32_t i = 0; i < 0x100u; ++i)
         m.write(0x3FC0u + i, 0x11u);
@@ -161,6 +162,8 @@ static int transfer(bool protect, uint64_t offset, uint32_t received, bool &inta
     if (protect) CHECK(prepare_command(k, &c, offset, 8u, false) == 0); /* again, as it was */
     const uint64_t target = k.device_address(&c, 0u);
     CHECK(target == (protect ? k.copy.pa[0] : 0x4008u));
+    if (protect && direction == 3u) /* as Apple's prepare() does after ours */
+        CHECK(synchronize_command(k, &c, kDirectionOut) == 0);
 
     m.write(0x4007u, 0x22u);
     m.write(0x4010u, 0x33u);
@@ -185,6 +188,8 @@ static int test_transfer() {
         CHECK(transfer(false, offset, 8u, intact) == 0 && !intact); /* the bug: the model shows it */
         CHECK(transfer(true, offset, 8u, intact) == 0 && intact);
         CHECK(transfer(true, offset, 3u, intact) == 0 && intact); /* short packet: the rest keeps its value */
+        CHECK(transfer(true, offset, 8u, intact, 3u) == 0 && intact); /* memory for both directions */
+        CHECK(transfer(true, offset, 3u, intact, 3u) == 0 && intact);
     }
     return 0;
 }

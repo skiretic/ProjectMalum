@@ -115,13 +115,18 @@ auto prepare_command(Kernel &kernel, void *command, uint64_t offset, uint64_t le
     return result;
 }
 
-/* synchronize() of a USB command, which copies. Kernel supplies drop and synchronize. */
+/* synchronize() of a USB command, which copies. Kernel supplies drop, store and synchronize. */
 template <class Kernel> auto synchronize_command(Kernel &kernel, void *command, uint32_t options) noexcept {
     const DmaCommand c{command};
     /* What the cache may have fetched meanwhile. */
     if ((options & 3u) == kDirectionIn && c.active() != 0u && c.copy())
         kernel.drop(c.copy(), c.prepared_length());
-    return with_real_offset(c, [&] { return kernel.synchronize(command, options); });
+    const auto result = with_real_offset(c, [&] { return kernel.synchronize(command, options); });
+    /* AppleUSBHostControllerDMACommand::prepare() copies the old bytes again, after prepare_command() stored them, if the
+     * memory is for both directions. Left in the cache they would come over the device's later. */
+    if ((options & 3u) == kDirectionOut && c.active() != 0u && c.copy())
+        kernel.store(c.copy(), c.prepared_length());
+    return result;
 }
 
 } // namespace malum::mt6893_usb
