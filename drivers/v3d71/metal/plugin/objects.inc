@@ -327,7 +327,7 @@ static int rv_off(const char *word);
 static inline void rv_tex_bump_seed(MalumV3DTexture *r) {
     void *surface = rv_tex_surface(r);
     if (surface && !gIsWindowServer && !rv_off("seedbump") &&
-        IOSurfaceLock(surface, 2u /* kIOSurfaceLockAvoidSync */, NULL) == KERN_SUCCESS)
+        IOSurfaceLock(surface, 2u /* kIOSurfaceLockAvoidSync */ | MALUM_LOCK_NO_PIXELS, NULL) == KERN_SUCCESS)
         IOSurfaceUnlock(surface, 2u, NULL);
 }
 static inline void rv_tex_refresh_iosurf(MalumV3DTexture *t) {
@@ -759,6 +759,8 @@ struct rv_drawable {
     BOOL _rvWaits;  /* it, or one before it, had to wait for an event (rv_cb_waits) */
     BOOL _rvInner;  /* committed by a handler on the thread that completes command buffers */
     void *_rvScheduledGroup, *_rvCompletedGroup;
+    int _rvSent;     /* Scheduled although its GPU jobs still run (rv_cb_sent); 2: its scheduled handlers still
+                      * run; 3: they do, and it completes without waiting for them (rv_sent_let_on) */
     int _rvOverlap;  /* RV_OVERLAP_*: -commit left the last GPU job or its handlers to rv_overlap_finish */
     void **_rvInUse; /* IOSurfaces its work uses (rv_cb_use) */
     unsigned _rvInUseCount, _rvInUseCap;
@@ -942,6 +944,7 @@ static void rv_app_tex(struct mfcs_texture *mt, id obj, struct rv_mirror_set *mi
     rv_lock_t _rvWorkLock; /* held while a command buffer's work is handed to the GPU (rv_q_work_begin) */
     void *_rvSlots;
     NSUInteger _rvLimit;
+    uint64_t _rvTaken, _rvDone; /* command buffers the other thread completes: given to it, completed (in that order) */
 }
 - (id)commandBuffer;
 - (id)commandBufferWithUnretainedReferences;

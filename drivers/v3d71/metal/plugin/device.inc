@@ -289,6 +289,7 @@ static void rv_hdr_videos_on_gpu(void) {
     }
     gDev.accelPort = port;
     gDev.conn = conn;
+    (void)rv_lock_waits(); /* the kernel has to know before the first job */
     rv_fill_limits(self);
     IORegistryEntryGetRegistryEntryID(port, &gDev.registryID);
     gDev.ver = info.ver;
@@ -1005,10 +1006,10 @@ static BOOL rv_target_too_large(id desc) {
      * in malum_tex_ensure_gpu_va) so both CPU and VideoCore VII share physical RAM zero-copy! */
     CFRetain(iosurface);
     uint32_t lockOpts = 0u;
-    kern_return_t lkr = IOSurfaceLock(iosurface, 0u, NULL);
+    kern_return_t lkr = IOSurfaceLock(iosurface, MALUM_LOCK_NO_PIXELS, NULL);
     if (lkr != KERN_SUCCESS) {
         lockOpts = 1u; /* kIOSurfaceLockReadOnly */
-        lkr = IOSurfaceLock(iosurface, lockOpts, NULL);
+        lkr = IOSurfaceLock(iosurface, lockOpts | MALUM_LOCK_NO_PIXELS, NULL);
     }
     if (lkr != KERN_SUCCESS) {
         CFRelease(iosurface);
@@ -2049,10 +2050,10 @@ static void malum_warn_stub_library(void) {
     if (!sz) return nil;
     CFRetain(surf);
     uint32_t lockOpts = 0u;
-    kern_return_t lkr = IOSurfaceLock(surf, 0u, NULL);
+    kern_return_t lkr = IOSurfaceLock(surf, MALUM_LOCK_NO_PIXELS, NULL);
     if (lkr != KERN_SUCCESS) {
         lockOpts = 1u; /* kIOSurfaceLockReadOnly */
-        lkr = IOSurfaceLock(surf, lockOpts, NULL);
+        lkr = IOSurfaceLock(surf, lockOpts | MALUM_LOCK_NO_PIXELS, NULL);
     }
     void *base = lkr == KERN_SUCCESS ? IOSurfaceGetBaseAddress(surf) : NULL;
     if (!base) {

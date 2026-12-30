@@ -242,6 +242,7 @@ kern_return_t call(uint32_t method, const uint64_t *in, uint32_t nin, const void
     case MALUM_SYNC_BUFFER:
         if (nin == 4) return getenv("G77_OLD_KERNEL") ? kIOReturnBadArgument : kIOReturnNotFound;
         if (nin == 5) return getenv("G77_OLD_KERNEL") || getenv("G77_SHORT_JOBS") ? kIOReturnBadArgument : kIOReturnNotFound;
+        if (nin == 6) return getenv("G77_OLD_KERNEL") || getenv("G77_LOCK_NO_WAIT") ? kIOReturnBadArgument : kIOReturnNotFound;
         return code(h.service.sync((u32)in[0], Owner, nin == 3 ? in[1] : 0, nin == 3 ? in[2] : 0));
     case MALUM_SUBMIT_CL2: {
         MalumQueuedClLong q; // a short request fills its beginning
