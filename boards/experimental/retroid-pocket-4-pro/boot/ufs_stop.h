@@ -6,7 +6,9 @@
  * what is in them before the kernel is copied over their memory: a request in progress would write into the kernel, or
  * store parts of it. Waits first, since the device finishes a request in milliseconds. If one does not end, the
  * controller is turned off, and macOS then has no UFS. Nothing else changes: no reset, and the link stays up.
- * A register access without the block's clocks may never return, so these come first. Without them it does nothing. */
+ * A register access without the block's clocks may never return, so these come first. Without them it does nothing.
+ *
+ * Sources of the registers: drivers/experimental/mt6893/ufs_proto.hpp. */
 static uint64_t ufs_ticks(void) {
     uint64_t now;
     __asm__ volatile("isb\n mrs %0, cntvct_el0" : "=r"(now));

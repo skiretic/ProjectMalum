@@ -1,5 +1,7 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: MIT
+# Where the calibration value lies in the fuse words: Linux's drivers/thermal/mediatek/lvts_thermal.c (GPL-2.0). No
+# code taken.
 """Print the kernel command line argument that tells macOS how to read the chip's temperature sensors. Run on the device in
 Linux, right before kexec:
 

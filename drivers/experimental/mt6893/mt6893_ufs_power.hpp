@@ -2,7 +2,8 @@
 #pragma once
 /* Cold start of the MT6893's UFS host: everything around the standard controller. Clocks, the M-PHY, the reference clock,
  * and the resets of the device and the host. No kernel dependencies; tests/mt6893_ufs_driver.cpp runs it against a model.
- * It has never run on the device.
+ * On the device it has started the link in the slow mode and in gear 4 with two lanes; a restart after an error has run only in
+ * the tests.
  *
  * What stays as it is: the source of the UFS clock (the boot loader chose it), and the supplies (always on).
  *
@@ -12,7 +13,11 @@
  * wake_phy() leave. A refused reset of the device is different: without it the start is not safe, and ends.
  *
  * Io: rd(block, offset), wr(block, offset, value), firmware(operation, a, b) (the call to TF-A, 0 is success), now_us(),
- * pause(us), nap(ms), note(text, a, b). */
+ * pause(us), nap(ms), note(text, a, b).
+ *
+ * From Linux: drivers/phy/mediatek/phy-mtk-ufs.c, drivers/ufs/host/ufs-mediatek.c (GPL-2.0),
+ * drivers/ufs/core/ufshcd.c (GPL-2.0-or-later). wake_phy(), reset_all(), start_ref_clock(), before_link() and
+ * after_link() follow these files step by step. To be rewritten from the facts alone. */
 
 #include "mt6893_ufs_host.hpp"
 #include "ufs_proto.hpp"

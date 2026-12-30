@@ -4,7 +4,8 @@
  * nothing here runs. The first bootloader does not use them, and there is no reset: the chip's own controllers might read
  * them.
  *
- * Facts from Linux: lvts_thermal.c with its MT6893 part, which did the same on this device at every start. */
+ * From Linux's drivers/thermal/mediatek/lvts_thermal.c (GPL-2.0) with its MT6893 part by wuer2023, which is not in
+ * mainline. lvts_count() and lvts_set_up() follow it step by step. To be rewritten from the facts alone. */
 
 #include "malum_platform.hpp"
 #include "mt6893_safety_proto.hpp"

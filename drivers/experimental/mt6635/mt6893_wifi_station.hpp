@@ -4,10 +4,10 @@
  * WMM, keys. Only encoding and decoding.
  *
  * Channel request, WMM, cipher numbers and the use of the key table from MediaTek's gen4m driver (nic_cmd_event.h, cnm.c,
- * que_mgt.h, privacy.c), used under its BSD licence: licenses/mediatek-bsd.txt.
+ * que_mgt.h, privacy.c), used under its BSD license: licenses/mediatek-bsd.txt.
  * Channel grant, station record, BSS with its channel part, "connected" and key come from gen4m's wsys_cmd_handler_fw.h,
  * which has a proprietary notice in this device's kernel: facts from a written description, no code taken.
- * THIRD_PARTY_NOTICES.md names public files under a BSD licence with the same facts. */
+ * THIRD_PARTY_NOTICES.md names public files under a BSD license with the same facts. */
 
 #include "mt6893_wifi_elements.hpp"
 

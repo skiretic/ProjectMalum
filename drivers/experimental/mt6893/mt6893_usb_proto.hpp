@@ -2,8 +2,10 @@
 #pragma once
 /* Pure, host-testable register helpers of the MT6893 USB port (mt6893_usb.cpp).
  *
- * Hardware facts read from Linux: mtu3_hw_regs.h, mtu3_dr.c, mtu3_host.c, xhci-mtk.c, phy-mtk-tphy.c,
- * clk-mt6893-{infra_ao,topckgen}.c and the MT6893 device tree. The register sizes are the device tree's.
+ * Hardware facts from Linux (GPL-2.0): drivers/usb/mtu3/mtu3_hw_regs.h, mtu3_dr.c and mtu3_host.c,
+ * drivers/usb/host/xhci-mtk.c and xhci-mtk-sch.c (the periodic endpoints' plan), drivers/phy/mediatek/phy-mtk-tphy.c,
+ * drivers/clk/mediatek/clk-mt6893-{infra_ao,topckgen}.c and the MT6893 device tree, whose register sizes these are.
+ * No code taken.
  */
 
 #include <stddef.h>

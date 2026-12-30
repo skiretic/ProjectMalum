@@ -2,8 +2,9 @@
 #pragma once
 /* Pure, host-testable MT6893 clock, pin and card power helpers for the microSD slot (mt6893_sd_power.cpp).
  *
- * Hardware facts read from Linux: clk-mt6893-{infra_ao,topckgen,apmixedsys}.c, pinctrl-mt6893.c,
- * i2c-mt65xx.c (MT8192 register layout), mt6360-core.c, mt6360-regulator.c and the MT6893 device tree.
+ * Hardware facts from Linux (GPL-2.0): drivers/clk/mediatek/clk-mt6893-{infra_ao,topckgen,apmixedsys}.c,
+ * drivers/pinctrl/mediatek/pinctrl-mt6893.c, drivers/i2c/busses/i2c-mt65xx.c (MT8192 register layout),
+ * drivers/mfd/mt6360-core.c, drivers/regulator/mt6360-regulator.c and the MT6893 device tree. No code taken.
  */
 
 #include <stddef.h>

@@ -4,7 +4,9 @@
  *
  * Boot-args: malum_power_key=1 wakes the screen and does nothing while it is on. malum_power_key=2 reports every press as a Mac's power
  * key (Consumer page, Power), as Apple's own virtual machine does; loginwindow decides what that means, and a long press asks
- * about shutting down. malum_power_key_log=1 prints the presses. */
+ * about shutting down. malum_power_key_log=1 prints the presses.
+ *
+ * Hardware facts from Linux (GPL-2.0): drivers/input/keyboard/mtk-pmic-keys.c. No code taken. */
 
 #include "mt6893_power_key.hpp"
 

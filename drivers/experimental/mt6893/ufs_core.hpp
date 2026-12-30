@@ -13,7 +13,10 @@
  * to use, 0 to stay in the slow mode that a link startup gives).
  *
  * The device has a volatile write cache. If it is reset while that may hold data which was reported as written, this data
- * may be gone, and nobody but this driver knows: then writes and flushes fail from there on (writes_lost). */
+ * may be gone, and nobody but this driver knows: then writes and flushes fail from there on (writes_lost).
+ *
+ * cold_start_steps() and change_gear() follow the order of Linux's drivers/ufs/core/ufshcd.c (GPL-2.0-or-later). To
+ * be rewritten from the facts alone. Registers and layouts: ufs_proto.hpp. */
 
 #include "ufs_guard.hpp"
 

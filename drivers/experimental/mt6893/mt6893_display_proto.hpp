@@ -8,7 +8,8 @@
  * layer 0 of OVL0_2L (the desktop) and layer 3 of OVL0, which lies above it (the cursor). Registers are written right
  * after RDMA0 has finished a frame, so a frame never mixes two states.
  *
- * Register facts: Linux's mtk_disp_ovl.c and mtk_disp_rdma.c (GPL-2.0, no code taken) and mt6893.dtsi. */
+ * Register facts from Linux (GPL-2.0): drivers/gpu/drm/mediatek/mtk_disp_ovl.c and mtk_disp_rdma.c, and the MT6893 device tree.
+ * No code taken. */
 
 #include <stdint.h>
 

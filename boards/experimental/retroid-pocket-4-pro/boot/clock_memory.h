@@ -5,7 +5,9 @@
  * of it. Clearing its guard words shows that to cores.c and to the kext's mt6893_clock_start.cpp.
  *
  * Under a firmware that works with its table this would be wrong, so not if a Linux ran since the reset: its kexec says so in
- * the device tree, our record of its sensors is in the command line, and the bootloader's fuse values are not there. */
+ * the device tree, our record of its sensors is in the command line, and the bootloader's fuse values are not there.
+ *
+ * Sources of the memory's layout: drivers/experimental/mt6893/mt6893_clock_start.cpp. */
 #include "cores.h"
 
 static int linux_ran(uint64_t fdt) {

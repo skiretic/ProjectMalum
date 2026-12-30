@@ -5,7 +5,9 @@
  * The firmware tunes, times, repeats, encrypts, picks rates and answers block acknowledgement requests. This is the rest:
  * mt6893_wifi_mac.hpp lists it. The commands and their order follow mt6893_wifi_station.hpp. Everything runs in the
  * worker's thread, and nothing waits for the firmware except scan() and the short farewell in disconnect(): what comes
- * later is collected by service(). */
+ * later is collected by service().
+ *
+ * Sources of the firmware's layouts: mt6893_wifi_frames.hpp, mt6893_wifi_station.hpp. */
 
 #include "mt6893_wifi_journal.hpp"
 #include "mt6893_wifi_mac.hpp"

@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: MIT
 #pragma once
-/* The scans of mt6893_wifi_link.hpp, which includes this file. */
+/* The scans of mt6893_wifi_link.hpp, which includes this file.
+ *
+ * Sources of the firmware's layouts: mt6893_wifi_frames.hpp, mt6893_wifi_station.hpp. */
 
 #include "mt6893_wifi_link.hpp"
 

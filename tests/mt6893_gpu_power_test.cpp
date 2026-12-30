@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: MIT
 /* Host test of mt6893_gpu_power.hpp against a model of the clocks, power islands and supplies. The model is written
  * from the same facts as the driver. It checks the order: no access that would hang the bus, no clock that the supply
- * does not carry, and none of the neighbours' bits changed, whatever state was left and whatever fails. */
+ * does not carry, and none of the neighbours' bits changed, whatever state was left and whatever fails.
+ *
+ * Hardware facts: sources in drivers/experimental/mt6893/mt6893_gpu_power.hpp. */
 #include <cstdio>
 #include <cstdlib>
 #include <map>

@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
-/* MT6893 MSDC1 microSD driver and IOBlockStorageDevice service for macOS 27.3.1, written from register facts
- * (mt6893_msdc_proto.hpp).
+/* MT6893 MSDC1 microSD driver and IOBlockStorageDevice service for macOS 27.3.1. Sources of the register
+ * facts: mt6893_msdc_proto.hpp.
  *
  * The card is power-cycled and initialised from scratch at 3.3 V. Then 1.8 V signalling and DDR50 (up to 50 MB/s), or,
  * with malum_sd_ddr=0, 4-bit High Speed (up to 25 MB/s). With malum_sd_sdr104=1, SDR104 at 192 MHz comes first (up to

@@ -2,7 +2,8 @@
 /* The accelerator service that WindowServer looks for before it draws anything. Metal loads the plug-in that is named
  * in its properties (MalumCpuMetal, drivers/experimental/mali-g77/metal/build_cpu_metal.py), which draws on the CPU into IOSurfaces. So there
  * is no GPU work here at all: this only says who we are, and that finished pictures come through SwapSubmit
- * (mt6893_iomfb.cpp) and not from the plug-in. Goes away when the Mali-G77 has a driver.
+ * (mt6893_iomfb.cpp) and not from the plug-in. It is what remains when the Mali-G77's driver is
+ * off or does not start (mt6893_gpu_client.cpp).
  *
  * The service, its user client and the way they are published are after Malum's drivers/v3d71/malum_v3d_service.cpp
  * (cam396, MIT) and the ROCK 5B port's rk3588_gpu_sw.cpp (pull request 57 of Project Malum) by Sven Guenther

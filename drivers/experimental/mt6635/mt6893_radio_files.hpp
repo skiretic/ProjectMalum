@@ -7,7 +7,7 @@
  * Everything here checks what it reads: a damaged package must end in a message, not in the radio's processor.
  *
  * Firmware formats from Linux's mt76 (mt76_connac_mcu.h, licenses/mediatek-bsd-clear.txt) and MediaTek's gen4m (fw_dl.h,
- * CFG_Wifi_File.h; under its BSD licence, licenses/mediatek-bsd.txt). */
+ * CFG_Wifi_File.h; under its BSD license, licenses/mediatek-bsd.txt). */
 
 #include "mt6893_connsys_regs.hpp"
 #include "mt6893_wifi_frames.hpp"

@@ -2,7 +2,9 @@
 #pragma once
 /* A UFS host controller with a device behind it, for the host tests. It has its own reading of the registers and
  * descriptors and does not use the driver's headers, so that both cannot share a mistake. Every write that reaches the
- * device is held against `may_first` and `may_last`, which only the test sets. */
+ * device is held against `may_first` and `may_last`, which only the test sets.
+ *
+ * Hardware facts: sources in drivers/experimental/mt6893/ufs_proto.hpp. */
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>

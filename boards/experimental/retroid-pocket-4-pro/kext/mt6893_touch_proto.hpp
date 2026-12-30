@@ -8,7 +8,10 @@
  * valid if byte 6 is AB, and must be acknowledged with D0 00 AB:
  *   byte 0: finger number (7:4), state (3:1, 3 = down); 1 and 3: x; 2 and 3: y; 4: pressure; 5: fingers
  * With more fingers, up to five, each has five more bytes like the first five, and AB comes once more behind the last.
- * X counts against the panel's. */
+ * X counts against the panel's.
+ *
+ * The chip's commands and frames are as in Linux's drivers/input/touchscreen/hynitron_cstxxx.c (GPL-2.0-only). No
+ * code taken. */
 
 #include <stddef.h>
 #include <stdint.h>

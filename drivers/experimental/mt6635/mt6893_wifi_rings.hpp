@@ -4,7 +4,7 @@
  * stop of the two DMA engines.
  *
  * Ring numbers, the order of the start and the prefetch windows follow MediaTek's gen4m driver (soc3_0.c, hal_pdma.c,
- * hif_pdma.h), used under its BSD licence: licenses/mediatek-bsd.txt.
+ * hif_pdma.h), used under its BSD license: licenses/mediatek-bsd.txt.
  *
  * The engines take 32-bit addresses and do not snoop the caches. All of kDmaMemory is reached through Bus's
  * from_memory()/to_memory(), never by pointer, so there is one place that knows how it is mapped. */

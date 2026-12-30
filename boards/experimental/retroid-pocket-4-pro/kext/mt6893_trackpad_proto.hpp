@@ -12,7 +12,9 @@
  *   of the hand (4:2) and the stage (7:5); the long and the short axis of the contact; its strength; its force; the
  *   finger's place in the frames (3:0) and its angle (7:5)
  *
- * One finger stays with the mouse of mt6893_touch_proto.hpp. Hand decides which of the two devices gets the touch. */
+ * One finger stays with the mouse of mt6893_touch_proto.hpp. Hand decides which of the two devices gets the touch.
+ *
+ * The format was found in Apple's kernel and in MultitouchSupport. No code taken. */
 
 #include "mt6893_touch_proto.hpp"
 

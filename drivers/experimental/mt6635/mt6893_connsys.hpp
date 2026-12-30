@@ -12,7 +12,10 @@
  *   void to_memory(uint32_t address, const void *, uint32_t bytes); void from_memory(void *, uint32_t, uint32_t);
  *   void discard_cache(uint32_t address, uint32_t bytes);       nothing of the range is left in a cache
  *   template <class... A> void log(const char *format, A...);
- * Memory addresses are physical and 4-byte aligned; a length is rounded up to 4. */
+ * Memory addresses are physical and 4-byte aligned; a length is rounded up to 4.
+ *
+ * Hardware facts from Linux (GPL-2.0): drivers/misc/mediatek/connectivity/conninfra/platform/mt6893/mt6893_pos.c, the
+ * vendor's, not in mainline. No code taken. */
 
 #include "mt6893_connsys_regs.hpp"
 

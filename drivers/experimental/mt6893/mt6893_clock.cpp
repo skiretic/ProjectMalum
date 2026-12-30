@@ -12,7 +12,9 @@
  * writes nothing (QEMU). Needs malum_safety=1 without malum_fan_max.
  *
  * Whatever does not fit ends it for good, with the start rows: a table or a guard word that changes, a firmware that does
- * not do what it was asked, a thread that stands still. */
+ * not do what it was asked, a thread that stands still.
+ *
+ * Sources of the hardware facts: mt6893_clock_start.cpp. */
 
 #include <stddef.h>
 #include <stdint.h>

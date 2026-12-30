@@ -10,7 +10,11 @@
  *   bool pmic_read(uint16_t reg, uint16_t &value);              the MT6359 power chip
  *   bool pmic_update(uint16_t expected, uint16_t reg, uint16_t mask, uint16_t value);   only if it still reads as expected
  *   bool pmic_write(uint16_t reg, uint16_t value);              for registers that set or clear the written bits
- * and must refuse whatever radio_write() of mt6893_pmic.hpp refuses. */
+ * and must refuse whatever radio_write() of mt6893_pmic.hpp refuses.
+ *
+ * Registers, values and the order from the vendor's Linux (GPL-2.0), not in mainline:
+ * drivers/misc/mediatek/connectivity/conninfra/platform/mt6893/mt6893_pos.c, through a written description.
+ * calibrate_front_end() and kFrontEnd follow that file closely. To be rewritten from the facts alone. */
 
 #include "mt6893_connsys.hpp"
 

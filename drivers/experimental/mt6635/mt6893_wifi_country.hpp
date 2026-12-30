@@ -2,7 +2,7 @@
 #pragma once
 /* Which channels a country allows, and how loud: for macOS, and as the MT6893's Wi-Fi firmware wants to be told.
  *
- * Payloads from MediaTek's gen4m driver (rlm_domain.c, nic_cmd_event.h), used under its BSD licence:
+ * Payloads from MediaTek's gen4m driver (rlm_domain.c, nic_cmd_event.h), used under its BSD license:
  * licenses/mediatek-bsd.txt. The channel groups and limits are ours.
  *
  * The limits are deliberately low and the same for all rates: 16 dBm, or 11 dBm where a country allows only 14 dBm

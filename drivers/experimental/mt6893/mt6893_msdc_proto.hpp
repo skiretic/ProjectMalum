@@ -2,12 +2,13 @@
 #pragma once
 /* Pure, host-testable MT6893 MSDC1 (microSD) helpers: register map, command word, clock divider, DMA descriptors.
  *
- * Register offsets, field positions and descriptor layout are hardware facts read from Linux
- * drivers/mmc/host/mtk-sd.c (MT8183 generation: 12-bit divider, 36-bit DMA, separate top pad block) and the
+ * Register offsets, field positions and descriptor layout are hardware facts from Linux's
+ * drivers/mmc/host/mtk-sd.c (GPL-2.0-only; MT8183 generation: 12-bit divider, 36-bit DMA, separate top pad block) and the
  * MT6893 device tree: MSDC1 at 0x11240000, its top pad block at 0x11e10000, GIC SPI 103.
  * R2/CSD/CID decoding and request range checks are shared with sd_csd.hpp: both controllers return
  * the 136-bit response as bits [31:0]..[127:96] in RESP0..RESP3.
- */
+ *
+ * choose_delay() picks by the same rule as mtk-sd.c. To be rewritten from the facts alone. */
 
 #include <stddef.h>
 #include <stdint.h>

@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: MIT
 /* Host test of the 5 V that the USB-C port gives. The real mt6893_port_power.cpp runs against a model of the MT6360's boost
  * converter, its USB-C controller, and what may be plugged in. The rule is checked at every write and at every moment: 5 V only
- * while there is no other voltage and one device's resistor. */
+ * while there is no other voltage and one device's resistor.
+ *
+ * Hardware facts: sources in drivers/experimental/mt6893/mt6893_port_power.hpp. */
 #include <csetjmp>
 #include <cstdio>
 #include <cstring>

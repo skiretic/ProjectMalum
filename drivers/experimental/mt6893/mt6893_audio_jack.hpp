@@ -12,7 +12,10 @@
  * To acknowledge the change alone is not enough: the answer goes back to "empty", but that is a new change, which waits in
  * kInterrupt, and until the next set-up nothing moves any more, not even bits 1 and 0. On the handheld two plugs that
  * went in after that were not seen for 45 s each, and a set-up showed the third at once. So "empty" also counts only while
- * no change waits, and each start of a stream that may use the speakers begins with a set-up. */
+ * no change waits, and each start of a stream that may use the speakers begins with a set-up.
+ *
+ * Registers and the set-up in kSetUp are from Linux's sound/soc/codecs/mt6359-accdet.c (GPL-2.0), through a written
+ * description, and in its order. To be rewritten from the facts alone. Watch and the rules above are ours. */
 
 #include <stdint.h>
 

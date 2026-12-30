@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: MIT
 /* A model of the MT6893's radio subsystem for host tests: what it does with register accesses, DMA and commands, and
- * which accesses the real one would not survive. Violations are counted in `bad` and printed. */
+ * which accesses the real one would not survive. Violations are counted in `bad` and printed.
+ *
+ * Hardware facts: sources in drivers/experimental/mt6635/mt6893_connsys.hpp and mt6893_wifi_frames.hpp. */
 #pragma once
 #include <cstdint>
 #include <cstdio>

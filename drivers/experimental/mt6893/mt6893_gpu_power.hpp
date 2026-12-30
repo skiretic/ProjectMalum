@@ -6,10 +6,13 @@
  * its driver never ran, so everything is read first and both cases end in the same operating point: 350 MHz at
  * 600 mV, SRAM at 750 mV. From there Power::to_step() changes between the points of kSteps.
  *
- * Hardware facts, no code, from: clk-mt6893-pg.c, clk-mt6893-{topckgen,apmixedsys,infra_ao}.c, clk-pll.c,
- * spmi-mtk-pmif.c, mtk-pmic-wrap.c, the mt6315 and mt6359 regulator drivers and the MT6893 device tree of Linux;
- * the order of the islands and supplies, bus protection, MFG configuration and time stamp from the vendor's kernel;
- * the operating point and the state after Linux from measurements on the device.
+ * Hardware facts from Linux (GPL-2.0): drivers/clk/mediatek/clk-mt6893-pg.c (its GPU islands begun by CtaNgH),
+ * clk-mt6893-{topckgen,apmixedsys,infra_ao}.c and clk-pll.c, drivers/gpu/drm/panfrost/panfrost_device.c,
+ * drivers/spmi/spmi-mtk-pmif.c, drivers/soc/mediatek/mtk-pmic-wrap.c, the mt6315 and mt6359 drivers in
+ * drivers/regulator, and the MT6893 device tree; the order of the islands and supplies, bus protection, MFG
+ * configuration and time stamp from the vendor's kernel (GPL-2.0); the operating point and the state after Linux from
+ * measurements on the device.
+ * island_on(), release_bus() and configure() follow these sources step by step. To be rewritten from the facts alone.
  */
 
 #include <stddef.h>

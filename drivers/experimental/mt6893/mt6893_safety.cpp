@@ -20,7 +20,9 @@
  * after the start: 1 a hot chip, 2 an empty battery, 3 no temperature sensors, 4 no battery voltage, 5 a hot chip and an
  * orderly stop that hangs, 6 the thread stops, 7 a chip that heats by 50 C a second while the clocks are up, 8 no more
  * readings of the chip, 9 a chip that heats as fast whatever is asked for, 10 one reading of 125 C every second, 11 like 9 up
- * to 106 C, and then no more readings. The fan and the power off are real. */
+ * to 106 C, and then no more readings. The fan and the power off are real.
+ *
+ * Sources of the hardware facts: mt6893_safety_proto.hpp. */
 
 #include <stddef.h>
 #include <stdint.h>

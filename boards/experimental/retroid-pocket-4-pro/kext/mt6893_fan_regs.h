@@ -3,7 +3,8 @@
  * The fan of the Retroid Pocket 4 Pro: channel 1 of the MT6893's PWM block, power through a pin. No tachometer. Plain C,
  * for boards/experimental/retroid-pocket-4-pro/boot/loader.c too: Linux's shutdown stops the fan and cuts its power, and kexec runs that shutdown.
  *
- * Register facts from Linux: pwm-mediatek.c (MT8183 layout), clk-mt6893-{infra_ao,topckgen}.c, pinctrl-mt6893.c. */
+ * Hardware facts from Linux (GPL-2.0): drivers/pwm/pwm-mediatek.c (MT8183 layout),
+ * drivers/clk/mediatek/clk-mt6893-{infra_ao,topckgen}.c, drivers/pinctrl/mediatek/pinctrl-mt6893.c. No code taken. */
 #ifndef MT6893_FAN_REGS_H
 #define MT6893_FAN_REGS_H
 

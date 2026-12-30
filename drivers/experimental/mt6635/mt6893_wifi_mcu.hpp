@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: MIT
 #pragma once
-/* Commands to the MT6893's Wi-Fi firmware and what comes back: answers, events, frames. One thread at a time. */
+/* Commands to the MT6893's Wi-Fi firmware and what comes back: answers, events, frames. One thread at a time.
+ *
+ * Sources of the firmware's layouts: mt6893_wifi_frames.hpp, mt6893_wifi_station.hpp. */
 
 #include "mt6893_wifi_frames.hpp"
 #include "mt6893_wifi_rings.hpp"

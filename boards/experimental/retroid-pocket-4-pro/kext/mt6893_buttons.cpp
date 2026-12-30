@@ -4,7 +4,9 @@
  * A thread looks at them every 20 ms. Linux leaves the block scanning; if it does not run, it is started. The power key
  * is not here: it is behind the power chip's bus, which must have one owner.
  *
- * Boot-args: malum_buttons=1 turns it on, malum_buttons_log=1 prints the keys, for tests. */
+ * Boot-args: malum_buttons=1 turns it on, malum_buttons_log=1 prints the keys, for tests.
+ *
+ * Hardware facts from Linux (GPL-2.0): drivers/input/keyboard/mt6779-keypad.c. No code taken. */
 
 #include "mt6893_guide.hpp"
 #include "mt6893_hid.hpp"

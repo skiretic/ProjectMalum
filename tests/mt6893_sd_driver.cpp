@@ -2,7 +2,9 @@
 /* Host test of the MT6893 microSD driver. The real mt6893_sd_power.cpp and mt6893_msdc.cpp run against a model of
  * the clock gates, I2C5 with its DMA, the MT6360 card supplies, MSDC1 with descriptor DMA, and an SD card.
  * The model is built from the same register facts as the driver, so it checks the driver's logic, order and
- * error handling, not those facts. */
+ * error handling, not those facts.
+ *
+ * Hardware facts: sources in drivers/experimental/mt6893/mt6893_msdc_proto.hpp and mt6893_sd_power_proto.hpp. */
 #include <algorithm>
 #include <chrono>
 #include <cstdio>

@@ -16,7 +16,10 @@
  * instead: taps do not click in macOS's desktop then, and the pointer disappears. malum_rotate as for the gamepad, malum_touch_log=1 prints touches, for tests: without it none is ever
  * logged.
  *
- * I2C register facts from Linux: i2c-mt65xx.c (MT8192 layout), mtk-eint.c, clk-mt6893-infra_ao.c, the device tree. */
+ * Hardware facts from Linux (GPL-2.0): drivers/i2c/busses/i2c-mt65xx.c (MT8192 layout),
+ * drivers/pinctrl/mediatek/mtk-eint.c, drivers/clk/mediatek/clk-mt6893-infra_ao.c and the MT6893 device tree.
+ * Bus::reset() and Bus::transfer() follow i2c-mt65xx.c step by step. To be rewritten from the facts alone, or
+ * replaced by mt6893_i2c.cpp. */
 
 #include "mt6893_touch.hpp"
 

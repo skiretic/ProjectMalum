@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: MIT
-/* Host test of mt6893_usb_phy.hpp: which bits of the PHY and of the power chip are written, and when nothing is. */
+/* Host test of mt6893_usb_phy.hpp: which bits of the PHY and of the power chip are written, and when nothing is.
+ *
+ * Hardware facts: sources in drivers/experimental/mt6893/mt6893_usb_phy.hpp. */
 #include <cstdio>
 #include <map>
 

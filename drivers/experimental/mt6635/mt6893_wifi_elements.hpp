@@ -4,7 +4,9 @@
  *
  * Offered: 802.11a/b/g/n/ac, two streams, 20 to 80 MHz on 5 GHz and 20 MHz on 2.4 GHz. LDPC, STBC, beamforming,
  * 160 MHz and 802.11ax are left out: the link works without them, and each needs a look at the hardware first. Everything
- * received is untrusted; elements are only read when they are long enough. */
+ * received is untrusted; elements are only read when they are long enough.
+ *
+ * The elements are those of IEEE 802.11. Sources of the firmware's layouts: mt6893_wifi_frames.hpp. */
 
 #include "mt6893_wifi_country.hpp"
 #include "mt6893_wifi_frames.hpp"

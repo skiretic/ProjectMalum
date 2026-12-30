@@ -1,7 +1,10 @@
 // SPDX-License-Identifier: MIT
 #pragma once
 /* The MT6359 power chip behind the MT6893's "pwrap" (mt6893_pmic.cpp): the only way to it, for every driver that needs
- * it. A Session holds the interface from its constructor to its destructor; a thread must not open a second one. */
+ * it. A Session holds the interface from its constructor to its destructor; a thread must not open a second one.
+ *
+ * Register numbers of the chip from Linux (GPL-2.0): include/linux/mfd/mt6359p/registers.h,
+ * include/linux/mfd/mt6359/registers.h. No code taken. Each driver's list has its own sources, in that driver. */
 
 #include <stdint.h>
 

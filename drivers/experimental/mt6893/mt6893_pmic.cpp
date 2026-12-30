@@ -2,7 +2,8 @@
 /* Access to the MT6359 power chip (mt6893_pmic.hpp) through the application processor's port of the wrapper's arbiter.
  * The bootloader sets the wrapper up and Linux leaves it running; nothing here changes its setup.
  *
- * Register facts from Linux: mtk-pmic-wrap.c (MT6873 layout) and clk-mt6893-infra_ao.c. */
+ * Hardware facts from Linux (GPL-2.0): drivers/soc/mediatek/mtk-pmic-wrap.c (MT6873 layout),
+ * drivers/clk/mediatek/clk-mt6893-infra_ao.c. No code taken. */
 
 #include <stdint.h>
 

@@ -15,7 +15,9 @@
  * interrupts masked. The GPU keeps its power, as under Linux. Needs the node of pack.py --gpu.
  *
  * In QEMU the node names a page of RAM instead, where tests/g77/qemu_gpu.cpp answers register accesses from outside: it
- * is the GPU. There are no supplies and no interrupts, so those steps are left out. */
+ * is the GPU. There are no supplies and no interrupts, so those steps are left out.
+ *
+ * Sources of the hardware facts: mt6893_gpu_power.hpp, and for the GPU itself drivers/experimental/mali-g77. */
 
 #include "g77_jm.hpp"
 #include "irq_kernel.hpp"

@@ -6,8 +6,9 @@
  * Relied on from Linux otherwise: MAINPLL, the I2C clock source, the bus timing, and the function and pulls of the pins. A bus that
  * Linux never used has no timing and is refused.
  *
- * Register facts from Linux: i2c-mt65xx.c (MT8192 layout), clk-mt6893-{infra_ao,imp_iic_wrap}.c and the MT6893 device
- * tree. */
+ * Hardware facts from Linux (GPL-2.0): drivers/i2c/busses/i2c-mt65xx.c (MT8192 layout),
+ * drivers/clk/mediatek/clk-mt6893-infra_ao.c, clk-mt6893-imp_iic_wrap.c and the MT6893 device tree. reset() and
+ * transfer() follow i2c-mt65xx.c step by step. To be rewritten from the facts alone. */
 
 #include <stddef.h>
 #include <stdint.h>

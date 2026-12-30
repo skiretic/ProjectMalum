@@ -1,6 +1,9 @@
 /* SPDX-License-Identifier: MIT
  *
- * Part of loader.c, separate for tests/mt6893_display_takeover_test.c. Needs REG, puts_, put and hex. */
+ * Part of loader.c, separate for tests/mt6893_display_takeover_test.c. Needs REG, puts_, put and hex.
+ *
+ * Hardware facts from Linux (GPL-2.0): drivers/mailbox/mtk-cmdq-mailbox.c, drivers/gpu/drm/mediatek/mtk_disp_ovl.c
+ * and mtk_disp_rdma.c, drivers/pwm/pwm-mtk-disp.c. No code taken. */
 /* Command engine threads of Linux's display driver may still run and write display registers. After the bootloader the
  * engine may have no clock. Then it does nothing, and an access to it could hang the bus. */
 static void stop_gce(void) {

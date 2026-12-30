@@ -4,7 +4,12 @@
  *
  *   microphone -> MT6359 preamp, converter, uplink filter -> two lanes -> ADDA -> VUL12 -> memory
  *
- * The microphone and its supply are on only between start() and stop(). `Hw` is what mt6893_audio_path.hpp says. */
+ * The microphone and its supply are on only between start() and stop(). `Hw` is what mt6893_audio_path.hpp says.
+ *
+ * Registers, values and the order of the steps are from Linux (GPL-2.0), through a written description:
+ * sound/soc/codecs/mt6359.c, and for measure_link() sound/soc/mediatek/mt8192/mt8192-mt6359-rt1015-rt5682.c. The
+ * description gave the order as it is there, so this follows these files closely. To be rewritten from the facts
+ * alone. */
 
 #include "mt6893_audio_front.hpp"
 

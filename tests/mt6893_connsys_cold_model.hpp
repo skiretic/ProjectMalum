@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: MIT
 /* mt6893_connsys_model.hpp's chip from the state without power: rails, power switches, bus gates, semaphores, the radio
- * chip behind its serial link, the Wi-Fi processor and its loader. */
+ * chip behind its serial link, the Wi-Fi processor and its loader.
+ *
+ * Hardware facts: sources in drivers/experimental/mt6635/mt6893_connsys_power.hpp and mt6893_wifi_start.hpp. */
 #pragma once
 #include "mt6893_pmic.hpp"
 #include "mt6893_connsys_model.hpp"

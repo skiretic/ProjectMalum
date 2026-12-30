@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: MIT
-/* What mt6893_audio_path.hpp needs of the kernel: registers, the power chip, the amplifiers' bus. */
+/* What mt6893_audio_path.hpp needs of the kernel: registers, the power chip, the amplifiers' bus.
+ *
+ * Sources of the hardware facts: mt6893_audio_afe.hpp, mt6893_audio_codec.hpp, mt6893_audio_path.hpp. */
 
 #include <stdint.h>
 

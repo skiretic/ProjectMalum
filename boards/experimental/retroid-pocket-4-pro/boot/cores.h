@@ -4,7 +4,9 @@
  * core fills in itself before it enters the kernel. Shared by the loader (cores.c), the code in the kernelcache
  * (secondary.c) and read_log.py, which has its own copy of the offsets. All accesses are 64 bits wide.
  *
- * Core number: position in the MPIDR, 0 to 7. On the MT6893 0 to 3 are Cortex-A55, 4 to 6 and 7 the two A78 clusters. */
+ * Core number: position in the MPIDR, 0 to 7. On the MT6893 0 to 3 are Cortex-A55, 4 to 6 and 7 the two A78 clusters.
+ *
+ * The clock firmware's memory: sources in drivers/experimental/mt6893/mt6893_clock_start.cpp. */
 #ifndef MT6893_CORES_H
 #define MT6893_CORES_H
 #include <stdint.h>

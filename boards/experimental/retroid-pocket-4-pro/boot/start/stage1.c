@@ -5,7 +5,9 @@
  * damaged table, state or image, a processor exception, and a first stage that did not come to an end the last time.
  * The watchdog runs all the time.
  *
- * QEMU build: the card is a piece of RAM, and so are the watchdog and the pages that keep their contents over a reset. */
+ * QEMU build: the card is a piece of RAM, and so are the watchdog and the pages that keep their contents over a reset.
+ *
+ * The watchdog's registers: Linux's drivers/watchdog/mtk_wdt.c (GPL-2.0-or-later). No code taken. */
 #include <arm_neon.h>
 #include <stdint.h>
 

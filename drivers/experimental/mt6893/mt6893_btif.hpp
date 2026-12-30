@@ -4,7 +4,10 @@
  *
  * Two rings of the peripherals' DMA engine carry the bytes. The engine moves blocks of eight by itself; the end of a
  * packet needs a flush. The rings lie behind Wi-Fi's in the reserved memory: 32-bit addresses, not coherent with the
- * caches, reached only through Bus. Everything is polled, and used by one thread. */
+ * caches, reached only through Bus. Everything is polled, and used by one thread.
+ *
+ * Hardware facts from Linux (GPL-2.0): drivers/misc/mediatek/btif/common/btif_plat.c and btif_dma_plat.c, the
+ * vendor's, not in mainline. No code taken. */
 
 #include "mt6893_connsys.hpp"
 #include "mt6893_wifi_frames.hpp"

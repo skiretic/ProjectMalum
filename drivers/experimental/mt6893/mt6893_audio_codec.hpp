@@ -4,7 +4,11 @@
  * (register, mask, value, microseconds to wait afterwards), which returns false if it failed; mt6893_pmic.hpp lists
  * what is allowed. Nothing here is specific to the kernel: tests/mt6893_audio_path_test.cpp runs it.
  *
- * The analog side ends in the headphone buffer. The 3.5 mm jack and the speakers' amplifiers both hang on it. */
+ * The analog side ends in the headphone buffer. The 3.5 mm jack and the speakers' amplifiers both hang on it.
+ *
+ * Registers, values and the order of the steps are from Linux's sound/soc/codecs/mt6359.c (GPL-2.0), through a
+ * written description. The description gave the order as it is there, so this follows that file closely. To be
+ * rewritten from the facts alone. */
 
 #include <stdint.h>
 

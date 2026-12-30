@@ -11,7 +11,9 @@
  * (mt6893_charge_policy.hpp) and the 5 V for the port (mt6893_port_power.hpp), and of the USB-C controller a few values of three
  * registers, and the messages of USB Power Delivery (mt6893_pd_proto.hpp); the second charger can only be switched off. The
  * speaker amplifiers have a second list, amplifier_write(), for the audio driver, and a lock: after forbid_amplifiers() they
- * can only be switched off. */
+ * can only be switched off.
+ *
+ * Sources of the hardware facts: mt6893_i2c.cpp. */
 
 #include <stddef.h>
 #include <stdint.h>

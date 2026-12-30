@@ -1,8 +1,10 @@
 // SPDX-License-Identifier: MIT
 #pragma once
 /* UFS host controller registers, transfer descriptors and UPIUs. No kernel dependencies, host-tested.
- * From JEDEC JESD223 (UFSHCI 3.0) and JESD220 (UFS 3.1); register numbers compared with OpenBSD's ufshcireg.h and
- * FreeBSD's ufshci_reg.h. Descriptors are little-endian, UPIUs big-endian. */
+ * The layouts are those of JEDEC JESD223 (UFSHCI 3.0) and JESD220 (UFS 3.1), but they came through a fact sheet and
+ * were compared with OpenBSD's ufshcireg.h and FreeBSD's ufshci_reg.h (BSD), not with the standards themselves.
+ * MediaTek's attributes: Linux's drivers/ufs/host/ufs-mediatek.h (GPL-2.0). Descriptors are little-endian, UPIUs
+ * big-endian. */
 
 #include <stddef.h>
 #include <stdint.h>

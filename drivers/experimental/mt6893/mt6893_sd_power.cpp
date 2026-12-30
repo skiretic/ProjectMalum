@@ -6,7 +6,8 @@
  * Set up here: MSDCPLL, the MSDC1 multiplexer and clock gates (all that Linux's driver uses), LDO3 and LDO5 over I2C5 (mt6893_i2c.cpp).
  * Relied on from Linux: MSDCPLL's multiplier, the function, pull and drive strength of the MSDC1 pins, and LDO5's voltage
  * setting. What can be checked is checked and logged.
- */
+ *
+ * Sources of the hardware facts: mt6893_sd_power_proto.hpp. */
 
 #include <stddef.h>
 #include <stdint.h>

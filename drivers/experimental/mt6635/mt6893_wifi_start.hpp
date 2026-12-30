@@ -3,7 +3,7 @@
 /* From a radio subsystem with power (mt6893_connsys_power.hpp) to a running Wi-Fi firmware: the processor's ROM additions, the
  * patch, the radio's calibration, the main firmware; and back.
  *
- * The order follows MediaTek's gen4m driver (soc3_0.c, fw_dl.c), used under its BSD licence: licenses/mediatek-bsd.txt.
+ * The order follows MediaTek's gen4m driver (soc3_0.c, fw_dl.c), used under its BSD license: licenses/mediatek-bsd.txt.
  * The values in set_scheduler() are facts from gen4m's hal_dmashdl_soc3_0.h (GPL-2.0), from a written description; no code
  * taken.
  *

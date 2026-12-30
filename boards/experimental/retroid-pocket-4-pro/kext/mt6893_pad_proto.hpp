@@ -10,7 +10,10 @@
  *   up to the LEFT and UPWARDS. About 123 frames a second.
  * Command 1, first payload byte: 1 "ready", repeated until the pad is set up; 6 asks for a 2; 7 asks for the screen
  *   state. To the pad, also command 1: 5 1 (u32 BE 5) (u32 BE 4) sets up the reports, 7 1 says the screen is on.
- */
+ *
+ * The frames are as in retroid-pocket-gamepad.c (GPL-2.0-only), a Linux driver of the same author as this port, not
+ * in mainline. The mouse's report descriptor is close to that in the ROCK 5B port's rk3588_usb2_ohci_proto.hpp (pull
+ * request 57 of Project Malum) by Sven Guenther (0x6e3078, MIT). */
 
 #include <stddef.h>
 #include <stdint.h>

@@ -3,7 +3,9 @@
 /* What surrounds the MT6893's UFS host: clocks, resets, the M-PHY, the reference clock and the firmware's part, for the
  * test of the cold start. Like ufs_model.hpp it has its own numbers and does not use the driver's headers. It is stricter
  * than the chip may be: a register behind a stopped clock, a closed reset or without its memory's supply is a failure,
- * and the controller may be enabled only once everything before it was done. */
+ * and the controller may be enabled only once everything before it was done.
+ *
+ * Hardware facts: sources in drivers/experimental/mt6893/mt6893_ufs_power.hpp and mt6893_ufs_host.hpp. */
 #include "ufs_model.hpp"
 
 namespace ufsmodel {

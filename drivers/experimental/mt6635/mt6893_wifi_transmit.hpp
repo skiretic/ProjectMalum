@@ -3,7 +3,7 @@
 /* Sending data frames through the MT6893's Wi-Fi: descriptors, and who owns which frame buffer.
  *
  * Layouts from Linux's mt76 (mt76_connac2_mac.h, licenses/mediatek-bsd-clear.txt) and MediaTek's gen4m (nic_txd_v2.c,
- * hal_pdma.c, nic_rx.h, used under its BSD licence, licenses/mediatek-bsd.txt).
+ * hal_pdma.c, nic_rx.h, used under its BSD license, licenses/mediatek-bsd.txt).
  *
  * The chip takes Ethernet frames and makes 802.11 of them. It fetches the descriptor from the ring at once, but the frame
  * itself later, from the address in the descriptor's appendix. So a buffer is only free when the chip has returned its

@@ -2,7 +2,9 @@
 /* Host test of the MT6893 safety driver. The real mt6893_safety.cpp, mt6893_shutdown.cpp, mt6893_pmic.cpp and mt6893_i2c.cpp
  * run against a model of the clock gates, pins, PWM, both kinds of temperature sensor, the power chip behind its wrapper,
  * and I2C3 and I2C7 with the second charger and the amplifiers. The model is built from the same register facts as the
- * driver, so it checks the driver's logic, order and error handling, not those facts. */
+ * driver, so it checks the driver's logic, order and error handling, not those facts.
+ *
+ * Hardware facts: sources in drivers/experimental/mt6893/mt6893_safety_proto.hpp, mt6893_i2c.cpp and mt6893_pmic.cpp. */
 #include <algorithm>
 #include <cmath>
 #include <csetjmp>

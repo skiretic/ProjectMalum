@@ -27,7 +27,10 @@
  *   bool ending();                   the machine stops and waits for this
  *   void say(const char *, uint32_t reg, uint32_t value);
  *   void say_jack(...);              mt6893_audio_jack.hpp
- *   void wait_us(uint32_t);  void say(const char *) */
+ *   void wait_us(uint32_t);  void say(const char *)
+ *
+ * Sources of the hardware facts: mt6893_audio_afe.hpp, mt6893_audio_codec.hpp, and for the amplifiers Linux's
+ * sound/soc/codecs/aw87390.c (GPL-2.0-only), no code taken. */
 
 #include "mt6893_audio_front.hpp"
 #include "mt6893_audio_jack.hpp"

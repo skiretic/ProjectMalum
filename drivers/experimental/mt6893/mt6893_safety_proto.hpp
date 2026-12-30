@@ -3,8 +3,10 @@
 /* Pure, host-testable facts and conversions for mt6893_safety.cpp: temperature sensors, fan, battery gauge, and the
  * calibration that Linux hands over.
  *
- * Register facts read from Linux: lvts_thermal.c, mt6577_auxadc.c, mt6359-auxadc.c, clk-mt6893-infra_ao.c, the MT6893
- * device tree and MediaTek's MT6359 gauge driver. Battery and resistor values are this device's. */
+ * Hardware facts from Linux (GPL-2.0): drivers/thermal/mediatek/lvts_thermal.c with its MT6893 part by wuer2023,
+ * drivers/iio/adc/mt6577_auxadc.c, drivers/iio/adc/mt6359-auxadc.c, drivers/clk/mediatek/clk-mt6893-infra_ao.c, the
+ * MT6893 device tree and MediaTek's MT6359 gauge driver, which is not in mainline. Battery and resistor values are
+ * the Retroid Pocket 4 Pro's. clock_count() follows lvts_thermal.c. To be rewritten with mt6893_lvts.hpp. */
 
 #include <stddef.h>
 #include <stdint.h>

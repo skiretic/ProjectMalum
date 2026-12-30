@@ -3,9 +3,12 @@
 /* Registers of the MT6893's audio front end (AFE), with the clocks, the power domain and the pins that belong
  * to it, and the limits of what may be written to the AFE. Without anything of the kernel.
  *
- * Hardware facts of the power domain from Linux (GPL-2.0): drivers/pmdomain/mediatek/mtk-pm-domains.c and mt6893-pm-domains.h,
- * include/linux/soc/mediatek/infracfg.h; the registers and the order also in Arm Trusted Firmware (BSD-3-Clause):
- * plat/mediatek/mt8192/drivers/spm/mt_spm_reg.h, plat/mediatek/drivers/mtcmos/mtcmos.c. No code taken. */
+ * Hardware facts of the front end from Linux (GPL-2.0): sound/soc/mediatek/mt8192/mt8192-reg.h and mt8192-afe-pcm.c;
+ * of its clocks and pins: drivers/clk/mediatek/clk-mt6893-topckgen.c, clk-mt6893-infra_ao.c,
+ * drivers/pinctrl/mediatek/pinctrl-mt6893.c; of the power domain: drivers/pmdomain/mediatek/mtk-pm-domains.c and
+ * mt6893-pm-domains.h, include/linux/soc/mediatek/infracfg.h; the domain's registers and order also in Arm Trusted
+ * Firmware (BSD-3-Clause): plat/mediatek/mt8192/drivers/spm/mt_spm_reg.h, plat/mediatek/drivers/mtcmos/mtcmos.c. The
+ * gains named Android's are the vendor's settings. No code taken. */
 
 #include <stdint.h>
 

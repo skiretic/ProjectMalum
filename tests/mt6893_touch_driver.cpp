@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: MIT
 /* Host test of the touchscreen and volume key drivers. The real mt6893_touch.cpp and mt6893_buttons.cpp run against a
  * model of the clock gates, I2C0 with its DMA, the pins and the touch chip. The model is built from the same register
- * facts as the drivers, so it checks their logic, order and error handling, not those facts. */
+ * facts as the drivers, so it checks their logic, order and error handling, not those facts.
+ *
+ * Hardware facts: sources in boards/experimental/retroid-pocket-4-pro/kext/mt6893_touch.cpp and mt6893_buttons.cpp. */
 #include <csetjmp>
 #include <cstdio>
 #include <cstdlib>

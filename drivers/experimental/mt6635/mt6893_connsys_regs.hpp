@@ -2,7 +2,10 @@
 #pragma once
 /* Registers of the MT6893's radio subsystem ("connsys": conn_infra, the Wi-Fi and the Bluetooth part) that this port
  * uses. Physical addresses, 32-bit accesses. An access to 0x18000000..0x18ffffff may hang the bus unless the subsystem
- * is powered and its bus is open: mt6893_connsys.hpp checks that with registers outside that range. */
+ * is powered and its bus is open: mt6893_connsys.hpp checks that with registers outside that range.
+ *
+ * From Linux (GPL-2.0): drivers/misc/mediatek/connectivity/conninfra/platform/mt6893/mt6893_pos.c, the vendor's, not
+ * in mainline. No code taken. */
 
 #include <stdint.h>
 

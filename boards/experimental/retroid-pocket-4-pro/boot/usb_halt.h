@@ -6,7 +6,8 @@
  * and data into memory that is about to be the kernel's. Halt it, whether macOS drives the port or not. Only that: no
  * reset, and the port keeps its role and its 5 V. The same goes for the queues of the device controller, which run if
  * Linux has a USB gadget and a computer on the port. A register access without the block's clocks may never return, and
- * a controller without its clocks or power writes nothing. Bits as in drivers/experimental/mt6893/mt6893_usb_proto.hpp. */
+ * a controller without its clocks or power writes nothing. Bits as in
+ * drivers/experimental/mt6893/mt6893_usb_proto.hpp, from Linux's drivers/usb/mtu3/mtu3_hw_regs.h (GPL-2.0). No code taken. */
 static int usb_clocks_on(void) {
     const uint32_t gates = REG(INFRA_PA + 0xac), mux = REG(TOPCK_PA + 0xa0), host_mux = REG(TOPCK_PA + 0xb0);
     puts_("[loader] USB: gates ");

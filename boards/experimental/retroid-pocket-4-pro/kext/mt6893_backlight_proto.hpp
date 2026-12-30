@@ -6,7 +6,10 @@
  * This macOS is the one for virtual machines. For their displays it has a brightness control without a device behind it:
  * what the user sets comes with every picture (IOMobileFramebufferSwapSetBrightness), in nits, as a double. The control
  * is a service named "AppleParavirtDisplay" with a table of what the display can do, its numbers as the bits of floats.
- * BrightnessControl.framework finds the display that belongs to it by the container ID that both have. */
+ * BrightnessControl.framework finds the display that belongs to it by the container ID that both have.
+ *
+ * Hardware facts from Linux (GPL-2.0): drivers/pwm/pwm-mtk-disp.c. No code taken. The brightness service's names and
+ * table are from Apple's frameworks. */
 
 #include <stddef.h>
 #include <stdint.h>

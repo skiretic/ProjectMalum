@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: MIT
 /* Host test of the clock firmware's start without Linux: the real mt6893_clock_start.cpp, and mt6893_clock.cpp after it, against a
  * model of the firmware, its memory and both power chips. The model's answers and times are those of the device under Linux.
- * With an argument, the memory after a good start is written to that file. */
+ * With an argument, the memory after a good start is written to that file.
+ *
+ * Hardware facts: sources in drivers/experimental/mt6893/mt6893_clock_start.cpp. */
 #include <algorithm>
 #include <cmath>
 #include <csetjmp>

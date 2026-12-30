@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: MIT
-/* Host test of the CPU clocks: the decisions, then the real mt6893_clock.cpp against a model of the clock firmware. */
+/* Host test of the CPU clocks: the decisions, then the real mt6893_clock.cpp against a model of the clock firmware.
+ *
+ * Hardware facts: sources in drivers/experimental/mt6893/mt6893_clock_start.cpp. */
 #include <csetjmp>
 #include <cstdio>
 #include <cstring>

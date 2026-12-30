@@ -3,7 +3,10 @@
 /* Bluetooth on the MT6893: start its processor in the radio subsystem that it shares with Wi-Fi, load the firmware, and
  * carry HCI packets. The Bluetooth stack above it is macOS's.
  *
- * The caller holds the subsystem's lock around start() and stop(); send() and service() need none. */
+ * The caller holds the subsystem's lock around start() and stop(); send() and service() need none.
+ *
+ * Hardware facts from Linux (GPL-2.0): drivers/misc/mediatek/connectivity/bt/mt66xx, the vendor's, not in mainline;
+ * the firmware's download also in drivers/bluetooth/btmtk.c and btmtk.h (ISC). No code taken. */
 
 #include "mt6893_btif.hpp"
 #include "mt6893_connsys_power.hpp"

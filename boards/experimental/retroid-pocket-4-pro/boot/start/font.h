@@ -1,4 +1,5 @@
-/* 5 x 7 pixels for the characters ' ' to '~', five columns each, bit 0 on top. */
+/* 5 x 7 pixels for the characters ' ' to '~', five columns each, bit 0 on top.
+ * Where this font comes from is not known, so it has no license line. To be replaced. */
 static const uint8_t font[95][5] = {{0, 0, 0, 0, 0},
                                     {0, 0, 0x5f, 0, 0},
                                     {0, 7, 0, 7, 0},
