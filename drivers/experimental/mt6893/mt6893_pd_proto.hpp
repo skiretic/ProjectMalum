@@ -5,7 +5,11 @@
  *
  * It asks for a fixed 9 V, 2 A at most, or stays with the source's 5 V. Never anything else: a dock offers 20 V in the same
  * list. While nothing is agreed, and during every change, the charger takes 500 mA with its floor at 4.4 V. 9 V count only
- * once the charger itself has held a floor of 7.8 V. Whatever goes wrong ends in a hard reset, after which a source gives 5 V again.
+ * once the charger itself has held a floor of 7.8 V. Whatever goes wrong ends in our pins opened for a second: for the source that is
+ * the same as an unplugged cable, and it begins again with 5 V. Not with a hard reset at first: tried on the device with a hub that
+ * also supplies the power (2026-12-29), the hub took its voltage away after one and then waited as a sink, for ever. It gives
+ * power again once it has seen a source's resistor for a moment, which works without any voltage from us. So that is done, too,
+ * if the voltage stays away after a reset.
  *
  * We never give power, so a power role swap is refused. We are the USB host, so a data role swap is accepted if it makes us
  * the host, and refused otherwise. */
@@ -32,8 +36,12 @@ inline constexpr uint8_t kFaultsOff = 0x06u, kFaultsOn = 0x00u;
 /* The receiver's settings as this device's Linux has them (recorded 2026-12-29). */
 struct Setting {
     uint8_t reg, value;
+    bool stays; /* the chip changes the low bits of 0xCE by itself while messages come in */
 };
-inline constexpr Setting kReceiver[] = {{0x82u, 0x82u}, {0x86u, 0x36u}, {0xCEu, 0xE8u}, {0xCFu, 0x8Fu}};
+inline constexpr Setting kReceiver[] = {
+    {0x82u, 0x82u, true}, {0x86u, 0x36u, true}, {0xCEu, 0xE8u, false}, {0xCFu, 0x8Fu, true}};
+/* Our resistors, besides a sink's: none, and a source's. */
+inline constexpr uint8_t kPinsOpen = 0x0Fu, kPinsSource = 0x05u;
 /* The charger switches its input off above this. Bits 6:5: 5.5, 6.5, 11 or 14.5 V. */
 inline constexpr uint8_t kTooMuchReg = 0x61u, kTooMuchMask = 0x60u, kTooMuch11V = 0x40u, kTooMuch6V5 = 0x20u;
 
@@ -111,6 +119,8 @@ inline constexpr bool port_write_allowed(const uint8_t *data, uint32_t length) n
         for (const Setting &s : kReceiver)
             if (reg == s.reg) return value == s.value;
         return (reg == kPlugReg && value <= 1u) ||
+               (reg == mt6893_charge::kRoleReg &&
+                (value == kPinsOpen || value == kPinsSource || value == mt6893_charge::kRoleBoth)) ||
                (reg == kFaultControlReg && (value == kFaultsOff || value == kFaultsOn)) ||
                (reg == kHeaderReg && (value == kAsDevice || value == kAsHost)) ||
                (reg == kListenReg && (value == kListen || value == 0u)) ||
@@ -141,7 +151,7 @@ struct Look {
     bool ok = false;
     bool voltage = false; /* on the port */
     uint32_t pin = 0u;    /* 1 or 2: where a source shows its resistor. 0: nowhere, or on both */
-    bool ours = false;    /* our own resistors are a sink's, and nobody gives 5 V */
+    bool ours = false;    /* our own resistors are a sink's or what pins() says, and nobody gives 5 V */
     uint16_t alerts = 0u;
     bool message = false; /* `received` has one */
     Message received;
@@ -152,6 +162,7 @@ enum class Send : uint8_t { Nothing, Message, Reset };
 /* In this order. `low`: 500 mA and a floor of 4.4 V. */
 struct Step {
     bool low = false, begin = false, roles = false, raise = false, end = false;
+    uint8_t pins = 0u; /* our resistors from now on; 0: as they are */
     Send send = Send::Nothing;
     Message message;
     uint32_t next_ms = 10u;
@@ -164,8 +175,12 @@ inline constexpr uint32_t kListMs = 700u,
 inline constexpr uint32_t kAnswerMs = 60u, kChangeMs = 550u, kWaitMs = 120u;
 inline constexpr uint32_t kHeldAfterMs = 100u, kHeldLooks = 3u, kHeldMs = 1000u;
 inline constexpr uint32_t
+    kOpenMs = 1000u, /* the hub took the voltage away after 0.17 s, and gave it again 0.16 s after the end */
     kOffMs = 1500u,
-    kBackMs = 5000u; /* after a hard reset the voltage goes within 0.7 s, and is back 1.3 s later */
+    kKickAfterMs =
+        2500u, /* after a source's hard reset the voltage goes within 0.7 s, and is back 1.3 s later */
+    kKickMs = 300u, kBackMs = 12000u;
+inline constexpr uint32_t kMostOpens = 2u, kMostTries = 5u;
 inline constexpr uint32_t kMostResets = 3u, kMostWaits = 5u, kWellMs = 60000u, kBlindMs = 200u;
 
 class Sink {
@@ -189,14 +204,22 @@ class Sink {
     bool is_down() const noexcept {
         const bool may_get_nine =
             (state_ == State::Asked || state_ == State::Changes) && wanted_.mv == kNineMv;
-        return state_ == State::Off || (!nine_ && !may_get_nine);
+        return state_ == State::Off || (!nine_ && !may_get_nine) || (state_ == State::Resets && went_);
     }
     /* Something did not arrive at the chips: 9 V are not safe with them. */
     Step refused(uint32_t now) noexcept {
+        if (state_ == State::Off || state_ == State::Ended) return {};
+        if (state_ == State::List && !nine_) { /* nothing is agreed: 5 V, as without this driver */
+            if (++tries_ >= kMostTries) return end("the port cannot be set up: 5 V without a contract");
+            state_ = State::Off;
+            since_ms_ = now;
+            Step s;
+            s.end = true;
+            s.news = "once more";
+            return s;
+        }
         no_nine_ = true;
-        return state_ == State::Off || state_ == State::Ended
-                   ? Step{}
-                   : reset(now, "a chip does not keep what is written");
+        return reset(now, "a chip does not keep what is written");
     }
     Step give_up(uint32_t now) noexcept { return reset(now, "ending it"); }
 
@@ -209,6 +232,7 @@ class Sink {
     int32_t ma() const noexcept { return state_ == State::Ready ? agreed_.ma : 0; }
     bool active() const noexcept { return state_ != State::Off; }
     bool host() const noexcept { return host_; }
+    uint8_t pins() const noexcept { return pins_; }
     bool wants_held() const noexcept {
         return state_ == State::Checks || (state_ == State::Ready && agreed_.mv == kNineMv);
     }
@@ -271,6 +295,7 @@ class Sink {
     Step off(const Look &l) noexcept {
         if (!l.voltage || l.pin == 0u || !l.ours || !fresh_) {
             since_ms_ = l.now_ms;
+            if (!l.voltage) tries_ = 0u;
             return {};
         }
         if (l.now_ms - since_ms_ < kSettleMs) return {};
@@ -320,6 +345,12 @@ class Sink {
             break;
         case State::Resets:
             if (!l.voltage) went_ = true;
+            if (pins_ == kPinsOpen) return spent >= kOpenMs ? set_pins(mt6893_charge::kRoleBoth) : Step{};
+            if (pins_ == kPinsSource) {
+                if (!l.voltage && now - kicked_ms_ < kKickMs) return {};
+                kicked_ms_ = now;
+                return set_pins(mt6893_charge::kRoleBoth);
+            }
             if (l.voltage && went_) {
                 nine_ = false;
                 if (resets_ > kMostResets) return end("no Power Delivery with this supply");
@@ -338,6 +369,10 @@ class Sink {
                                  : "no Power Delivery with this supply");
             }
             if (!l.voltage && spent >= kBackMs) return detach("the supply does not come back");
+            if (!l.voltage && now - kicked_ms_ >= kKickAfterMs) {
+                kicked_ms_ = now;
+                return set_pins(kPinsSource);
+            }
             break;
         case State::Ready:
             if (spent >= kWellMs) resets_ = 0u;
@@ -441,8 +476,10 @@ class Sink {
         return s;
     }
     Step reset(uint32_t now, const char *why) noexcept {
+        const bool deaf = resets_ >= kMostOpens; /* or it does not look at our pins */
         Step s = wait_for_reset(now, why);
-        s.send = Send::Reset;
+        s.pins = pins_ = kPinsOpen;
+        if (deaf) s.send = Send::Reset;
         return s;
     }
     Step wait_for_reset(uint32_t now, const char *why) noexcept {
@@ -450,8 +487,9 @@ class Sink {
         /* A second one soon after 9 V were asked for: not again with this supply. */
         if (++resets_ >= 2u && nine_) no_nine_ = true;
         went_ = false;
+        kicked_ms_ = now;
         to(State::Resets, now, 0u);
-        Step s;
+        Step s = sink_pins();
         s.low = true;
         s.news = why;
         return s;
@@ -459,7 +497,7 @@ class Sink {
     Step end(const char *why) noexcept {
         unknown_ = nine_;
         state_ = State::Ended;
-        Step s;
+        Step s = sink_pins();
         s.low = true;
         s.end = !unknown_;
         s.news = why;
@@ -469,10 +507,18 @@ class Sink {
         state_ = State::Off;
         fresh_ = false; /* until the voltage has been away */
         nine_ = false;
-        Step s;
+        Step s = sink_pins();
         s.low = s.end = true;
         s.news = why;
         return s;
+    }
+    Step set_pins(uint8_t pins) noexcept {
+        Step s;
+        s.pins = pins_ = pins;
+        return s;
+    }
+    Step sink_pins() noexcept {
+        return pins_ == mt6893_charge::kRoleBoth ? Step{} : set_pins(mt6893_charge::kRoleBoth);
     }
     void forget() noexcept {
         id_ = 0u;
@@ -494,7 +540,8 @@ class Sink {
     bool unknown_ = false; /* and nobody can end that */
     uint32_t since_ms_ = 0u, limit_ms_ = 0u, pin_ms_ = 0u, seen_ms_ = 0u, held_ms_ = 0u, id_ = 0u,
              last_ = kNoId;
-    uint32_t resets_ = 0u, waits_ = 0u, gone_ = 0u, held_ = 0u;
+    uint8_t pins_ = mt6893_charge::kRoleBoth;
+    uint32_t kicked_ms_ = 0u, tries_ = 0u, resets_ = 0u, waits_ = 0u, gone_ = 0u, held_ = 0u;
     Message list_;
     Offer wanted_, agreed_;
 };

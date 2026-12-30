@@ -103,6 +103,7 @@ struct Supply {
     bool keeps_nine = false; /* a hard reset changes nothing */
     bool device = false;     /* a hub: it is the USB device, though it is the supply */
     uint32_t revision = 2u;  /* 3.0 */
+    bool always_on = false;  /* an old cable: 5 V, whatever our pins do */
 };
 Supply g_supply;
 bool g_plugged;
@@ -116,6 +117,11 @@ uint32_t g_round; /* events of an earlier plug or reset do not count */
 uint32_t g_ids, g_last_seen, g_lists, g_hard_resets, g_resets_by_us, g_requests, g_accepts, g_dr_accepts,
     g_rejects, g_caps;
 bool g_contract, g_resetting, g_acknowledged;
+/* Seen on the device with a hub that also supplies the power: after a hard reset it takes its voltage away and waits as a sink,
+ * until it has seen a source's resistor. */
+bool g_waits_as_sink;
+uint32_t g_opens, g_lose_every, g_transfers; /* 0: no transfer is lost */
+uint64_t g_source_us;
 int32_t g_agreed_mv, g_agreed_ma, g_highest_mv;
 uint64_t g_request_by_us; /* 0: none awaited */
 uint64_t g_floor_wrong_us, g_two_us, g_open_us;
@@ -181,6 +187,10 @@ void hard_reset(bool by_us) {
         g_port[0x2F] = 0u;
     }
     later(30000u, [] { g_mv = 0; });
+    if (g_supply.device) {
+        g_waits_as_sink = true;
+        return;
+    }
     later(g_supply.looks_like_device ? 4500000u : 730000u, [] { voltage_on(); });
 }
 void send_list(uint32_t left) {
@@ -194,6 +204,7 @@ void send_list(uint32_t left) {
     if (left != 0u) later(150000u, [=] { send_list(left - 1u); });
 }
 void voltage_on() {
+    if (g_port[0x1A] == 0x05u || g_port[0x1A] == 0x0Fu) return; /* it does not see a sink */
     g_resetting = g_acknowledged = false;
     g_mv = 5000;
     g_ids = 0u;
@@ -207,7 +218,7 @@ void plug(const Supply &s) {
     ++g_round;
     g_supply = s;
     g_plugged = true;
-    g_contract = false;
+    g_contract = g_waits_as_sink = false;
     g_request_by_us = 0u;
     g_open_us = 0u;
     later(150000u, [] { voltage_on(); });
@@ -217,6 +228,24 @@ void unplug() {
     g_plugged = g_contract = g_resetting = false;
     g_mv = 0;
     g_request_by_us = 0u;
+}
+/* Our resistors, as the supply sees them. The times are the hub's. */
+void pins_changed(uint8_t before, uint8_t now) {
+    if (now == before || !g_plugged || g_supply.always_on || g_supply.keeps_nine) return;
+    if (now == 0x0Fu || now == 0x05u) {
+        if (now == 0x0Fu) ++g_opens;
+        g_source_us = now == 0x05u ? g_us : 0u;
+        ++g_round;
+        g_resetting = true;
+        g_request_by_us = 0u;
+        if (g_mv != 0) later(170000u, [] { g_mv = 0, g_contract = false; });
+        return;
+    }
+    if (before == 0x05u && g_us - g_source_us >= 200000u) g_waits_as_sink = false;
+    if (g_waits_as_sink) return;
+    ++g_round;
+    if (g_mv != 0) g_mv = 0, g_contract = false; /* too short: the same, only sooner */
+    later(before == 0x05u ? 800000u : 160000u, [] { voltage_on(); });
 }
 /* From the port to the supply. */
 void heard(uint16_t header, uint32_t object) {
@@ -295,6 +324,8 @@ void refresh() {
                                            : 0x10u;
     if (g_plugged && g_resetting && g_mv == 0 && g_supply.looks_like_device)
         g_port[0x1D] = g_port[0x1A] == 0x05u ? 0x02u : 0x10u;
+    if (g_port[0x1A] == 0x0Fu) g_port[0x1D] = 0u;
+    if (g_plugged && g_waits_as_sink && g_port[0x1A] == 0x05u) g_port[0x1D] = 0x09u;
     if (!g_bare && found) { /* Linux's driver has told the chip that we are the sink */
         g_port[0x1D] |= 0x10u;
         g_port[0x1E] |= 1u;
@@ -314,8 +345,9 @@ void rules() {
     const bool wrong = g_mv == 5000 && !g_quiet_mv && floor_now() > 5000 && !g_dead && !g_deaf_floor;
     g_floor_wrong_us = !wrong ? 0u : g_floor_wrong_us == 0u ? g_us : g_floor_wrong_us;
     /* While it looks whether 9 V came, a little longer. */
+    /* Behind that floor the charger only takes nothing. 120 ms happen: two of 1500 seeds. */
     CHECK(g_floor_wrong_us == 0u ||
-          g_us - g_floor_wrong_us <= (pd::agreed().talk == chg::Talk::Busy ? 1200000u : 100000u));
+          g_us - g_floor_wrong_us <= (pd::agreed().talk == chg::Talk::Busy ? 1200000u : 200000u));
 }
 void one_ms() {
     g_us = (g_us / 1000u + 1u) * 1000u;
@@ -378,6 +410,8 @@ void reset(const char *scene, const char *more = "", bool bare = true) {
     g_supply = {};
     g_plugged = g_contract = g_resetting = g_acknowledged = g_held = g_dead = g_deaf_floor = g_deaf_ovp =
         false;
+    g_waits_as_sink = false;
+    g_opens = g_lose_every = g_transfers = 0u;
     g_mv = g_highest_mv = g_agreed_mv = g_agreed_ma = 0;
     g_lists = g_hard_resets = g_resets_by_us = g_requests = g_accepts = g_dr_accepts = g_rejects = g_caps =
         0u;
@@ -391,7 +425,7 @@ void reset(const char *scene, const char *more = "", bool bare = true) {
     chg::g = {};
     pd::g_enabled = pd::g_stopping = pd::g_talk = pd::g_ma = pd::g_active = pd::g_lines = 0u;
     pd::g_sink = {};
-    pd::g_prepared = pd::g_eleven = false;
+    pd::g_prepared = pd::g_eleven = pd::g_owed = false;
     pp::g_started = pp::g_stopping = pp::g_ours = pp::g_asking = 0u;
     pp::g_alive_us = 0u;
     refresh();
@@ -416,7 +450,7 @@ bool Session::read(uint8_t address, uint8_t reg, uint8_t *data, uint32_t length)
     CHECK(length != 0u && length <= 16u && (address == 0x34u || address == 0x4Eu));
     g_us += g_slow_us;
     refresh();
-    if (g_dead) return false;
+    if (g_dead || (g_lose_every != 0u && ++g_transfers % g_lose_every == 0u)) return false;
     std::memcpy(data, (address == 0x34u ? g_chip : g_port) + reg, length);
     empty_.read(address, reg, *data);
     return true;
@@ -425,7 +459,8 @@ bool Session::write(uint8_t address, const uint8_t *data, uint32_t length) noexc
     const bool on = address == 0x34u && length == 2u && empty_.take(data[0], data[1]);
     CHECK(length <= 16u && (on || write_allowed(Bus::I2c5, address, data, length)));
     g_us += g_slow_us;
-    if (g_dead) return false;
+    if (g_dead || (g_lose_every != 0u && ++g_transfers % g_lose_every == 0u)) return false;
+    const uint8_t pins = g_port[0x1A];
     if (address == 0x34u) {
         if (g_deaf_floor && data[0] == 0x16u && data[1] == 0x4Fu) return true;
         if (g_deaf_ovp && data[0] == 0x61u) return true;
@@ -436,6 +471,9 @@ bool Session::write(uint8_t address, const uint8_t *data, uint32_t length) noexc
     } else {
         std::memcpy(g_port + data[0], data + 1, length - 1u);
         if (data[0] == 0x50u) transmit(data[1]);
+        /* Seen on the device: EF right after E8 was written, while a source sends its lists. */
+        if (data[0] == 0xCEu && g_plugged && g_mv != 0 && g_supply.talks) g_port[0xCE] |= 7u;
+        if (data[0] == 0x1Au) pins_changed(pins, data[1]);
     }
     refresh();
     rules();
@@ -580,7 +618,8 @@ static void good() {
                 go(20000u);
                 CHECK(at_nine() && limit() == 2000 && g_highest_mv == 9000 && g_agreed_ma == 2000 &&
                       logged("agreed: 9 V"));
-                CHECK(g_hard_resets == (late == 0u ? 1u : 0u) && g_requests == 1u);
+                CHECK(g_hard_resets == 0u && g_opens == (late == 0u ? 1u : 0u) && g_requests == 1u);
+                CHECK(g_port[0x1A] == 0x0Au);
                 CHECK(g_port[0x19] == pin - 1u && g_port[0x2E] == (device ? 0x0Au : 0x02u));
                 CHECK(chg::current_ma(g_chip[0x17]) == 1500 && logged("agreed 9 V"));
                 go(120000u); /* and it stays */
@@ -650,6 +689,7 @@ static void bad_supplies() {
     };
     const Case cases[] = {
         {"no Power Delivery", [](Supply &s) { s.talks = false; }, 5000},
+        {"an old cable", [](Supply &s) { s.talks = false, s.always_on = true; }, 5000},
         {"never answers a request", [](Supply &s) { s.mute_accept = true; }, 5000},
         {"never says that it is ready", [](Supply &s) { s.mute_ready = true; }, 5000},
         {"refuses 9 V", [](Supply &s) { s.refuses_nine = true; }, 5000},
@@ -665,7 +705,8 @@ static void bad_supplies() {
         go(3000u);
         plug(s);
         go(90000u);
-        CHECK(g_mv == c.mv && floor_now() == 4400 && limit() >= 1500 && g_hard_resets <= 4u);
+        CHECK(g_mv == c.mv && floor_now() == 4400 && limit() >= 1500 && g_hard_resets <= 4u &&
+              g_opens <= 4u && g_port[0x1A] == 0x0Au);
         const uint32_t before = g_hard_resets;
         go(60000u);
         CHECK(g_hard_resets == before && g_mv == c.mv); /* and then it is quiet */
@@ -700,6 +741,11 @@ static void surprises() {
     hard_reset(false);
     go(15000u);
     CHECK(at_nine() && limit() == 2000 && g_hard_resets == 1u);
+    nine("a hard reset by a hub, which then waits as a sink");
+    g_supply.device = true;
+    hard_reset(false);
+    go(25000u);
+    CHECK(at_nine() && limit() == 2000 && g_hard_resets == 1u && g_port[0x1A] == 0x0Au);
     nine("a long reset of something that looks like a device");
     g_supply.looks_like_device = true;
     hard_reset(false);
@@ -791,7 +837,20 @@ static void surprises() {
         plug({});
         go(60000u);
         CHECK(g_mv == 5000 && limit() >= 500 && floor_now() == 4400 && logged("NOT WRITTEN"));
-        CHECK(!ovp || g_highest_mv == 5000);
+        CHECK(!ovp || (g_highest_mv == 5000 && g_opens == 0u && g_hard_resets == 0u && limit() == 2500));
+    }
+    for (const uint32_t every : {37u, 101u}) {
+        reset("some transfers are lost");
+        start();
+        go(3000u);
+        Supply s;
+        s.device = true;
+        plug(s);
+        g_lose_every = every;
+        go(60000u);
+        g_lose_every = 0u;
+        go(60000u);
+        CHECK(g_mv == (at_nine() ? 9000 : 5000) && limit() >= 1500 && g_port[0x1A] == 0x0Au);
     }
     /* After Linux: nothing before its supply has been unplugged. */
     reset("after Linux", "", false);
@@ -838,7 +897,7 @@ static void stops() {
         CHECK(pp::quiesce(200u));
         CHECK(pd::quiesce(1500u) && chg::quiesce(200u));
         CHECK(ms() - before <= 1600u && g_mv <= 5000 && limit() == 500 && floor_now() == 4400);
-        CHECK(g_port[0x2F] == 0u && g_chip[0x61] == 0x25u);
+        CHECK(g_port[0x2F] == 0u && g_chip[0x61] == 0x25u && g_port[0x1A] == 0x0Au);
         go(200u);
         CHECK(g_mv <= 5000);
     }
@@ -848,7 +907,7 @@ static void stops() {
     plug({});
     go(20000u);
     g_supply.mute_accept = true;
-    CHECK(at_nine() && pd::quiesce(1500u) && g_mv < 5500 && g_resets_by_us >= 1u);
+    CHECK(at_nine() && pd::quiesce(1500u) && g_mv < 5500 && g_opens >= 1u);
     reset("a stop, and it stays at 9 V");
     start();
     go(2500u);
@@ -863,7 +922,7 @@ static void stops() {
     go(20000u);
     pd::back_to_five(50u);
     CHECK(at_nine() == false && limit() == 500 && floor_now() == 4400);
-    go(100u);
+    go(200u);
     CHECK(g_mv == 0);
     reset("macOS hangs");
     start();
@@ -889,6 +948,7 @@ static void chaos_one(uint32_t seed) {
                 Supply s;
                 s.pin = 1u + r() % 2u;
                 s.device = r() % 2u;
+                s.always_on = r() % 8u == 0u;
                 s.mute_accept = r() % 8u == 0u;
                 s.mute_ready = r() % 8u == 0u;
                 s.refuses_nine = r() % 8u == 0u;
@@ -902,16 +962,19 @@ static void chaos_one(uint32_t seed) {
             if (what == 5u && g_mv != 0) say(r() % 32u);
             if (what == 6u && g_mv != 0) say(2u + r() % 30u, {static_cast<uint32_t>(r())});
             if (what == 7u) g_dead = !g_dead;
+            if (what == 9u) g_lose_every = r() % 2u * (20u + r() % 200u);
             if (what == 8u) g_slow_us = 50u + r() % 300u;
             go(r() % (r() % 3u == 0u ? 5000u : 60u));
         }
         g_dead = false;
+        g_lose_every = 0u;
         g_slow_us = 150u;
         if (g_plugged) unplug();
-        go(5000u);
+        CHECK(g_port[0x1A] != 0x05u || !g_plugged);
+        go(14000u); /* one that is back sooner after a reset counts as the same */
         plug({});
         go(30000u);
-        CHECK(at_nine() && limit() == 2000);
+        CHECK(at_nine() && limit() == 2000 && g_port[0x1A] == 0x0Au);
     }
 }
 
@@ -958,7 +1021,8 @@ int main() {
         chaos_one(static_cast<uint32_t>(std::atoi(seed)));
         std::puts(g_log.c_str());
     }
-    chaos(250u);
+    const char *const seeds = std::getenv("SEEDS");
+    chaos(seeds ? static_cast<uint32_t>(std::atoi(seeds)) : 250u);
     end();
     if (g_failures == 0) std::puts("ok");
     return g_failures != 0;

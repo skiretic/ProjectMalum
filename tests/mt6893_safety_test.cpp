@@ -528,12 +528,12 @@ static void permissions() {
                     const uint8_t data[4] = {static_cast<uint8_t>(reg), static_cast<uint8_t>(value), 0u, 0u};
                     for (uint32_t length = 1u; length <= 3u; ++length) {
                         if (!write_allowed(bus, static_cast<uint8_t>(address), data, length)) continue;
-                        /* USB Power Delivery: mt6893_pd_test.cpp has these. 0x2F = 0 is older. */
+                        /* USB Power Delivery: mt6893_pd_test.cpp has these. 0x2F = 0 and a sink's or a source's resistors are older. */
                         if (bus == Bus::I2c5 &&
                             ((address == 0x34u && length == 2u &&
                               malum::mt6893_pd::charger_write_allowed(data[0], data[1])) ||
                              (address == 0x4Eu && malum::mt6893_pd::port_write_allowed(data, length) &&
-                              !(reg == 0x2Fu && value == 0u))))
+                              !(reg == 0x2Fu && value == 0u) && !(reg == 0x1Au && value != 0x0Fu))))
                             continue;
                         ++allowed;
                         if (bus == Bus::I2c5 && address == 0x34u && length == 2u &&

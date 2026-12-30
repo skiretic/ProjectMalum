@@ -33,6 +33,7 @@ uint32_t g_talk, g_ma, g_active; /* atomic, written only with the bus held */
 /* The rest only with the bus held. */
 constinit Sink g_sink;
 uint8_t g_too_much;
+bool g_owed;               /* an end that did not arrive at the chips */
 bool g_prepared, g_eleven; /* the chips are set up for this; the charger's input stands 9 V */
 uint32_t g_lines;
 
@@ -49,8 +50,17 @@ bool write(Bus &bus, uint8_t chip, uint8_t reg, uint8_t value) noexcept {
 /* Written if it is not there already, and there. */
 bool set(Bus &bus, uint8_t chip, uint8_t reg, uint8_t value) noexcept {
     uint8_t back = 0u;
-    if (read(bus, chip, reg, back) && back == value) return true;
-    return write(bus, chip, reg, value) && read(bus, chip, reg, back) && back == value;
+    bool sent = false, read_back = read(bus, chip, reg, back);
+    for (uint32_t i = 0u; i < 3u; ++i) {
+        if (read_back && back == value) return true;
+        sent = write(bus, chip, reg, value);
+        read_back = read(bus, chip, reg, back);
+    }
+    if (read_back && back == value) return true;
+    if (g_lines++ < kMostLines)
+        klog("[MT6893-PD] register %x of %x: %x wanted, %x there (sent %u, read %u)\n", reg, chip, value,
+             back, sent, read_back);
+    return false;
 }
 
 void publish() noexcept {
@@ -86,7 +96,7 @@ bool prepare(Bus &bus, uint32_t pin) noexcept {
     bool ok = g_eleven && set(bus, kPort, kFaultControlReg, kFaultsOff) &&
               set(bus, kPort, kPlugReg, pin == 2u ? 1u : 0u);
     for (const Setting &s : kReceiver)
-        ok = ok && set(bus, kPort, s.reg, s.value);
+        ok = ok && (s.stays ? set(bus, kPort, s.reg, s.value) : write(bus, kPort, s.reg, s.value));
     const uint8_t clear[3] = {kAlertReg, kAlerts & 0xFFu, kAlerts >> 8};
     return ok && bus.write(kPort, clear, sizeof(clear));
 }
@@ -96,7 +106,7 @@ bool put_back(Bus &bus) noexcept {
     if (!g_prepared) return ok;
     ok = set(bus, kPort, kFaultControlReg, kFaultsOn) && ok;
     if ((g_too_much & kTooMuchMask) == kTooMuch6V5) ok = set(bus, kCharger, kTooMuchReg, g_too_much) && ok;
-    g_prepared = g_eleven = false;
+    if (ok) g_prepared = g_eleven = false;
     return ok;
 }
 bool send(Bus &bus, const Message &m) noexcept {
@@ -137,7 +147,8 @@ void look_at(Bus &bus, Look &l) noexcept {
     l.voltage = (power & 1u << 2) != 0u;
     const uint32_t one = pins & 3u, two = pins >> 2 & 3u;
     l.pin = one != 0u && two == 0u ? 1u : two != 0u && one == 0u ? 2u : 0u;
-    l.ours = (role == charge::kRoleBoth || role == charge::kRoleOne || role == charge::kRoleTwo) &&
+    l.ours = (role == charge::kRoleBoth || role == charge::kRoleOne || role == charge::kRoleTwo ||
+              role == g_sink.pins()) &&
              (boost & 1u) == 0u && (power & 1u << 4) == 0u;
     l.held = (events & 0xC0u) == 0x80u;
     l.alerts = static_cast<uint16_t>((alerts[0] | alerts[1] << 8) & kAlerts);
@@ -157,6 +168,7 @@ bool act(Bus &bus, const Look &l, const Step &s) noexcept {
     if (s.roles) ok = ok && set(bus, kPort, kHeaderReg, g_sink.host() ? kAsHost : kAsDevice);
     if (s.begin) ok = ok && set(bus, kPort, kListenReg, kListen);
     if (s.raise) ok = ok && g_eleven && set_floor(bus, charge::kNineFloorMv);
+    if (s.pins != 0u) ok = set(bus, kPort, charge::kRoleReg, s.pins) && ok;
     /* A request only once the charger takes no more than 500 mA. */
     if (s.send == Send::Message) ok = ok && send(bus, s.message);
     if (s.send == Send::Reset) ok = write(bus, kPort, kTransmitReg, kSendReset) && ok;
@@ -174,11 +186,14 @@ uint32_t turn(Bus &bus, bool down) noexcept {
     l.now_ms = now_ms();
     look_at(bus, l);
     Step s = g_sink.step(l);
+    if (g_owed && l.ok && l.ours && !g_sink.active())
+        g_owed = !(low(bus) && put_back(bus) && set(bus, kPort, charge::kRoleReg, charge::kRoleBoth));
     if (down && l.ok && s.send == Send::Nothing) {
         const Step more = g_sink.go_down(l.now_ms);
         if (more.send != Send::Nothing) s = more;
     }
     const bool ok = act(bus, l, s); /* before any line: a source does not wait for the console */
+    if (s.end && !ok) g_owed = true;
     if (l.message && count(l.received.header) != 0u && type(l.received.header) == SourceCap &&
         g_lines < kMostLines) {
         ++g_lines;
@@ -190,10 +205,25 @@ uint32_t turn(Bus &bus, bool down) noexcept {
     if (!ok && l.ok) {
         const Step last = g_sink.refused(l.now_ms);
         const bool sent = act(bus, l, last);
+        if (last.end && !sent) g_owed = true;
         say(l.now_ms, l, last, sent);
     }
     publish();
     return s.next_ms;
+}
+
+/* Every minute: the log's first minute is soon overwritten. */
+void tell(uint32_t now) noexcept {
+    static uint32_t last;
+    if (now - last < 60000u) return;
+    last = now;
+    const charge::Talk talk = g_sink.talk();
+    klog("[MT6893-PD] now: %s, %d mA\n",
+         talk == charge::Talk::Nine   ? "9 V"
+         : talk == charge::Talk::Five ? "5 V by contract"
+         : talk == charge::Talk::Busy ? "talking"
+                                      : "no contract",
+         g_sink.ma());
 }
 
 void run(void *) noexcept {
@@ -204,6 +234,7 @@ void run(void *) noexcept {
             if (__atomic_load_n(&g_stopping, __ATOMIC_ACQUIRE) != 0u) return;
             if (bus.ready()) next = turn(bus, false);
         }
+        tell(now_ms());
         kpi_IOSleep(next);
     }
 }
@@ -236,14 +267,15 @@ bool quiesce(uint32_t wait_ms) noexcept {
                     forced = true;
                     (void)act(bus, {}, g_sink.give_up(now_ms()));
                 }
-                if (down) down = low(bus) && put_back(bus);
+                if (down)
+                    down = low(bus) && put_back(bus) && set(bus, kPort, charge::kRoleReg, charge::kRoleBoth);
                 /* The charger's thread leaves the limits alone from now on. */
                 __atomic_store_n(&g_talk, static_cast<uint32_t>(charge::Talk::Busy), __ATOMIC_RELEASE);
             }
         }
         if (!down) kpi_IOSleep(kStopStepMs);
     }
-    klog("[MT6893-PD] back to 5 V%s: %s, %u ms\n", forced ? " by a hard reset" : "",
+    klog("[MT6893-PD] back to 5 V%s: %s, %u ms\n", forced ? " by opened pins" : "",
          down ? "ok" : "NOT CONFIRMED", now_ms() - start);
     return down;
 }
@@ -253,7 +285,7 @@ void back_to_five(uint32_t wait_ms) noexcept {
     Bus bus(mt6893_i2c::Bus::I2c5, wait_ms, true);
     if (!bus.ready() || !g_sink.active()) return;
     (void)low(bus);
-    (void)write(bus, kPort, kTransmitReg, kSendReset);
+    (void)write(bus, kPort, charge::kRoleReg, kPinsOpen); /* for the supply that is an unplugged cable */
 }
 
 void start() noexcept {

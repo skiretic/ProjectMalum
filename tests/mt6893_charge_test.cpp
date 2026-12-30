@@ -347,7 +347,8 @@ static void what_may_be_written() {
                     continue;
                 /* mt6893_pd_test.cpp has these */
                 if ((chip == 0x34u && malum::mt6893_pd::charger_write_allowed(data[0], data[1])) ||
-                    (chip == 0x4Eu && malum::mt6893_pd::port_write_allowed(data, 2u) && reg != 0x2Fu))
+                    (chip == 0x4Eu && malum::mt6893_pd::port_write_allowed(data, 2u) && reg != 0x2Fu &&
+                     (reg != 0x1Au || value == 0x0Fu)))
                     continue;
                 if (chip == 0x4Eu && reg == 0x2Fu && value == 0x21u) continue;
                 ++allowed;

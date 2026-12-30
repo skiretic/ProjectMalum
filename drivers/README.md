@@ -334,10 +334,11 @@ charger is switched off if it is on, as the bootloader leaves it, and then stays
 until the supply has been unplugged once.
 
 `malum_pd=1`, only with `malum_charge=3`, speaks USB Power Delivery (`mt6893_pd.cpp`): 9 V at 2 A at most from a supply that has
-them, else its 5 V with the current that it names. It is off by default and has not run on the device. `mt6893_pd_proto.hpp` holds the
-decisions and the list of messages that may be sent. After a start without Linux a supply that is already plugged in has stopped asking, and gets a hard reset:
-its voltage is away for about a second, and a hub's devices come back after that.
-**Only run against a model so far.** `mt6893_i2c.hpp` and `mt6893_pmic.hpp` list
+them, else its 5 V with the current that it names. It is off by default. `mt6893_pd_proto.hpp` holds the decisions and the list of
+messages that may be sent. After a start without Linux a supply that is already plugged in has stopped asking, so the port opens its
+pins for a second, which is an unplugged cable for the supply: the voltage goes away and comes back, and with it a hub's devices.
+**The driver has not had a contract on the device yet.** The same registers and messages, sent from Linux by a script, got 9 V
+from a hub. `mt6893_i2c.hpp` and `mt6893_pmic.hpp` list
 everything that may be written over I2C and to the power chip, and are the only way to these buses: open a `Session`, which holds
 the bus until it ends. The speaker amplifiers are switched off at the start and read back.
 
