@@ -535,6 +535,36 @@ void real_faults() {
     }
 }
 
+/* A program that asks late still gets nothing from the time in which the microphone's supply comes up, and the driver notes
+ * what the chip delivered after it. */
+void microphone_start() {
+    Player p("");
+    engine &m = g_engines.first[1];
+    std::vector<int32_t> ring(2u * kRingFrames);
+    std::vector<uint32_t> out(kRingFrames);
+    m.object = sim::object<void>(7);
+    m.stream = sim::object<IOAudioStream>(2);
+    m.ring = ring.data();
+    m.real = m.active = true;
+    kpi_IOSleep(900u);
+    m.begun = model::g_now_us - 120000u; /* 120 ms, 5760 frames: the last 20 ms are sound */
+    for (uint32_t i = 0; i < kRingFrames; ++i)
+        ring[2u * i] = i < kMicrophoneSettleFrames ? INT32_MAX : 1000 << 8;
+    const stream_format f = format_of(1u);
+    const auto ask = [&](uint32_t first, uint32_t count) {
+        return engine_convert_input(m.object, m.ring, out.data(), first, count,
+                                    reinterpret_cast<const _IOAudioStreamFormat *>(&f), m.stream);
+    };
+    CHECK(ask(kMicrophoneSettleFrames - 480u, 960u) == kIOReturnSuccess);
+    for (uint32_t i = 0; i < 960u; ++i)
+        CHECK(out[i] == (i < 480u ? 0u : float_bits(4000 << 8)));
+    CHECK(m.notes.clipped == 0u && m.notes.loudest == 1000u && m.peak == 4000u);
+    ring[2u * 5000u] = INT32_MAX;
+    CHECK(ask(4990u, 20u) == kIOReturnSuccess && m.notes.clipped == 1u && m.notes.longest == 1u &&
+          m.notes.first_ms == 104u && m.notes.loudest == 8388607u);
+    m.object = nullptr;
+}
+
 /* Both keep their own level, the user can change both, and a start is not cut off. */
 void own_levels() {
     Player p(kLoudArgs);
@@ -648,6 +678,7 @@ int main(int count, char **names) {
     if (only.empty() || only == "7") stop_during_a_tick();
     if (only.empty() || only == "8") real_faults();
     if (only.empty() || only == "9") own_levels();
+    if (only.empty() || only == "10") microphone_start();
     if (g_failures == 0) std::puts("mt6893 audio driver: ok");
     return g_failures != 0;
 }

@@ -374,6 +374,52 @@ inline constexpr int32_t louder(int32_t s) noexcept {
     return s > kTop ? INT32_MAX : s < -kTop ? -INT32_MAX : s * 4;
 }
 
+/* The frame at `index` of the ring was recorded this many frames after the start, if the hardware is at `age` now. False: it has
+ * not been recorded yet. */
+inline constexpr bool recorded_at(uint64_t age, uint32_t index, uint64_t &frame) noexcept {
+    const uint64_t back = (age % kRingFrames + kRingFrames - index) % kRingFrames;
+    if (back > age) return false;
+    frame = age - back;
+    return true;
+}
+/* What a program may have of it: nothing from the time in which the supply comes up, however late it asks. */
+inline constexpr bool settled(uint64_t age, uint32_t index) noexcept {
+    uint64_t frame = 0u;
+    return recorded_at(age, index, frame) && frame >= kMicrophoneSettleFrames;
+}
+
+/* What the chip delivered since the start of the stream, in numbers only. A sound that is too loud is a row of samples at the
+ * limit, many times; a bad bit on the way from the power chip is one sample alone, with a jump before and after it. */
+struct MicrophoneNotes {
+    uint32_t loudest = 0u;                /* of 8388608, before the 12 dB */
+    uint32_t clipped = 0u, rows = 0u;     /* samples that the 12 dB take over the limit, and how often in a row */
+    uint32_t longest = 0u, jump = 0u;     /* the longest row; the largest step from one sample to the next, of 16777216 */
+    uint32_t first_ms = 0u, last_ms = 0u; /* the first and the last of them, after the start */
+    int32_t before = 0;
+    uint32_t row = 0u;
+    bool any = false;
+
+    /* `s` as in the ring, 32 bits. */
+    void add(int32_t s, uint64_t frame) noexcept {
+        const int32_t now = s >> (32u - kSampleBits);
+        const uint32_t size = static_cast<uint32_t>(now < 0 ? -now : now);
+        if (size > loudest) loudest = size;
+        const uint32_t step = static_cast<uint32_t>(now > before ? now - before : before - now);
+        if (any && step > jump) jump = step;
+        before = now;
+        any = true;
+        if (louder(s) != INT32_MAX && louder(s) != -INT32_MAX) {
+            row = 0u;
+            return;
+        }
+        const uint32_t ms = static_cast<uint32_t>(frame * 1000u / kRateHz);
+        if (clipped++ == 0u) first_ms = ms;
+        last_ms = ms;
+        if (row++ == 0u) ++rows;
+        if (row > longest) longest = row;
+    }
+};
+
 /* The microphone of the simulation: a 480 Hz sine at -20 dBFS. Its period of 100 frames does not divide the ring, so
  * old samples that are read again show as a jump. */
 inline constexpr uint32_t kTonePeriod = 100u;

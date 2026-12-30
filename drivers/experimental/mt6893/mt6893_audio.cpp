@@ -98,6 +98,7 @@ struct engine {
         {}; /* the loudest at the front end's monitors since the last publish(): left, right, left after the gain */
     uint32_t starts = 0u, calls = 0u, peak = 0u, bad = 0u;
     uint64_t frames = 0u;
+    MicrophoneNotes notes{}; /* input: of the last stream. Written by the thread that reads, printed as they are */
 };
 
 /* On the heap, for the kext's static data has little room. Never given back. */
@@ -192,6 +193,15 @@ void publish(engine &e) noexcept {
     put("MalumAudioReal", __atomic_load_n(&e.real, __ATOMIC_RELAXED));
     put("MalumAudioFailures", e.failures);
     put("MalumAudioBadCalls", __atomic_load_n(&e.bad, __ATOMIC_RELAXED));
+    if (e.input) {
+        put("MalumAudioRawPeak", __atomic_load_n(&e.notes.loudest, __ATOMIC_RELAXED));
+        put("MalumAudioRawJump", __atomic_load_n(&e.notes.jump, __ATOMIC_RELAXED));
+        put("MalumAudioClipped", __atomic_load_n(&e.notes.clipped, __ATOMIC_RELAXED));
+        put("MalumAudioClippedRows", __atomic_load_n(&e.notes.rows, __ATOMIC_RELAXED));
+        put("MalumAudioClippedLongest", __atomic_load_n(&e.notes.longest, __ATOMIC_RELAXED));
+        put("MalumAudioClippedFirstMs", __atomic_load_n(&e.notes.first_ms, __ATOMIC_RELAXED));
+        put("MalumAudioClippedLastMs", __atomic_load_n(&e.notes.last_ms, __ATOMIC_RELAXED));
+    }
     if (!e.input) put("MalumAudioVolumeWord", __atomic_load_n(&e.volume, __ATOMIC_RELAXED));
     if (e.input || !g_real) return;
     put("MalumAudioHeadphones", e.real && hw::headphones());
@@ -398,6 +408,7 @@ IOReturn engine_start(void *self) noexcept {
     for (HighPass &f : e->filter)
         f.reset();
     e->average.reset();
+    e->notes = {};
     e->cleared = e->seen = 0u;
     if (g_real) {
         kpi_IOTimerEventSource_cancelTimeout(e->timer);
@@ -540,7 +551,10 @@ IOReturn engine_convert_input(void *self, const void *ring, void *out, uint32_t 
     auto *to = static_cast<calc::mix_word *>(out);
     uint32_t peak = 0u;
     for (uint32_t i = 0u; i < frames; ++i) {
-        const int32_t s = !g_real ? from[i] : age < kMicrophoneSettleFrames ? 0 : louder(from[i * step]);
+        uint64_t frame = 0u;
+        const bool sound = !g_real || settled(age, first + i);
+        if (g_real && sound && recorded_at(age, first + i, frame)) e->notes.add(from[i * step], frame);
+        const int32_t s = !g_real ? from[i] : sound ? louder(from[i * step]) : 0;
         const uint32_t size = static_cast<uint32_t>((s < 0 ? -(s + 1) : s) >> (32u - kSampleBits));
         if (size > peak) peak = size;
         to[i] = float_bits(s);

@@ -345,6 +345,32 @@ static void microphone_level() {
     CHECK(louder(-256) == -1024 && louder(256) == 1024);
 }
 
+/* What the chip delivers, told apart: a click while the supply comes up, one bad sample, and a sound that is too loud. */
+static void microphone_notes() {
+    uint64_t frame = 0;
+    CHECK(!recorded_at(100u, 101u, frame) && recorded_at(100u, 100u, frame) && frame == 100u);
+    CHECK(recorded_at(kRingFrames + 5u, 5u, frame) && frame == kRingFrames + 5u);
+    CHECK(recorded_at(kRingFrames + 5u, 6u, frame) && frame == 6u);
+    /* By the frame's own time, not by the time of the question. */
+    CHECK(!settled(kMicrophoneSettleFrames + 1000u, kMicrophoneSettleFrames - 1u));
+    CHECK(settled(kMicrophoneSettleFrames + 1000u, kMicrophoneSettleFrames));
+    CHECK(settled(100ull * kRingFrames, 0u) && settled(100ull * kRingFrames, kRingFrames - 1u));
+
+    constexpr int32_t kUnit = 1 << 8, kLimit = 1 << 21; /* of 24 bits: from here on 12 dB more are too much */
+    MicrophoneNotes n;
+    for (uint32_t i = 0; i < 48000u; ++i)
+        n.add((i % 100u < 50u ? 40000 : -40000) * kUnit, i);
+    CHECK(n.loudest == 40000u && n.jump == 80000u && n.clipped == 0u && n.rows == 0u && n.last_ms == 0u);
+    n.add(-8388608 * kUnit, 48000u); /* one bad sample */
+    n.add(40000 * kUnit, 48001u);
+    CHECK(n.loudest == 8388608u && n.jump == 8428608u && n.clipped == 1u && n.rows == 1u && n.longest == 1u &&
+          n.first_ms == 1000u && n.last_ms == 1000u);
+    for (uint32_t i = 0; i < 30u; ++i) /* a loud sound, both ways */
+        n.add((i < 15u ? kLimit : -kLimit) * kUnit, 96000u + i * 48u);
+    n.add(0, 98000u);
+    CHECK(n.clipped == 31u && n.rows == 2u && n.longest == 30u && n.first_ms == 1000u && n.last_ms == 2029u);
+}
+
 static void high_pass() {
     CHECK(std::abs(through(300, 1e6) - std::sqrt(0.5)) < 0.002);
     CHECK(through(30, 1e6) < 0.0102 && through(3000, 1e6) > 0.98 &&
@@ -396,6 +422,7 @@ int main() {
     played_once();
     high_pass();
     microphone_level();
+    microphone_notes();
     average_limit();
     rt();
     gains();
