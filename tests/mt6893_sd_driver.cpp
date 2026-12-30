@@ -1640,7 +1640,7 @@ void test_ddr50() {
     CHECK(msdc::register_service() && logged("High Speed, ") && !g_card.at_1v8 && g_card.power_cycles == 1u);
     g_slow = true;
     CHECK(start() && g_card.ddr && g_card.at_1v8 && !g_card.high_speed && g_card.width == 4u);
-    CHECK(logged("DDR50 at 1.8 V, 47999984 Hz") && logged("receive delay 10 of a window of 32"));
+    CHECK(logged("DDR50 at 1.8 V, 47999984 Hz") && logged("8 reads are right at receive delay 16"));
     CHECK(g_ldo[power::kLdo3Voltage] == power::kLdo3At1v8 && g_ldo[power::kLdo5Voltage] == 0x70u);
     CHECK(g_card.power_cycles == 1u);
     const std::vector<uint8_t> before = g_media;
@@ -1649,11 +1649,9 @@ void test_ddr50() {
               read_blocks(block, 300u) == kIOReturnSuccess);
     CHECK(outside_unchanged(before));
 
-    /* The window: its middle, or not DDR50 at all. */
-    CHECK(start([] { g_good_delays = 0x000FFFFFu; }) && logged("receive delay 6 of a window of 20") &&
-          g_card.ddr);
-    CHECK(start([] { g_good_delays = 0x3FFF000Fu; }) && logged("receive delay 23 of a window of 14") &&
-          g_card.ddr);
+    /* Step 16, whatever the others do, or not DDR50 at all. */
+    CHECK(start([] { g_good_delays = 1u << 16; }) && logged("at receive delay 16") && g_card.ddr);
+    CHECK(start([] { g_silent_delays = ~(1u << 16); }) && logged("at receive delay 16") && g_card.ddr);
     const auto slow = [&](const char *why, const std::function<void()> &change) {
         CHECK(start(change) && logged("trying High Speed") && logged("High Speed, 47999984 Hz"));
         CHECK(logged(why));
@@ -1663,15 +1661,14 @@ void test_ddr50() {
         CHECK(g_plain[msdc::kMsdcTopPhys] == 0xA000u && g_plain[msdc::kMsdcTopPhys + 4u] == 0x800u);
         CHECK(write_blocks(9u, 20u, 0x44u) == kIOReturnSuccess && read_blocks(0u, 200u) == kIOReturnSuccess);
     };
-    slow("no safe receive delay", [] { g_good_delays = 0u; });
-    slow("no safe receive delay", [] { g_good_delays = 0x7Fu; });
-    slow("no safe receive delay", [] { g_good_delays = ~1u; });
+    slow("read 1 of 8 failed or differs", [] { g_good_delays = 0u; });
+    slow("read 1 of 8 failed or differs", [] { g_good_delays = ~(1u << 16); });
+    slow("read 8 of 8 failed or differs", [] { g_ddr_bad_after = 8u; });
     slow("offers no DDR50", [] { g_offers_ddr = false; });
     slow("the switch to 1.8 V failed", [] { g_switch_fails = true; });
     slow("the switch to 1.8 V failed", [] { g_no_switch = true; });
-    slow("no safe receive delay", [] { g_silent_delays = ~0u; });
-    CHECK(start([] { g_silent_delays = 0xFFF00000u; }) && logged("receive delay 6 of a window of 20"));
-    slow("setup failed", [] { g_ddr_bad_after = 34u; });
+    slow("read 1 of 8 failed or differs", [] { g_silent_delays = 1u << 16; });
+    slow("setup failed", [] { g_ddr_bad_after = 9u; });
     /* A card without 1.8 V: High Speed at once. */
     CHECK(start([] { g_offers_1v8 = false; }) && g_card.power_cycles == 1u &&
           logged("High Speed, 47999984 Hz"));
@@ -1758,13 +1755,16 @@ void test_sdr104() {
     CHECK(msdc::register_service() && in_ddr50() && !logged("SDR104") && !power::g_pads.valid());
 
     CHECK(start() && in_sdr104() && g_card.power_cycles == 1u && logged("SDR104 at 1.8 V, 1919999"));
-    if (!logged("delay 20 and 20") && !logged("delay 21 and 21")) std::fputs(g_log.c_str(), stderr);
-    CHECK(logged("answers 0xfffffc3f, reads 0xfffffc00: delay 21 and 21"));
+    CHECK(logged("answers 0xfffffc3f, reads 0xfffffc00: delay 20 of 22 steps and 20 of 22"));
     works();
     CHECK(in_sdr104() && !logged("failed"));
     /* Data and answers each get their own delay. */
     CHECK(start([] { g_fast_answers = 0x0000FFFFu, g_fast_delays = 0xFFFF0000u >> 4; }) && !in_sdr104());
     CHECK(start([] { g_fast_answers = 0x00FFFFFFu, g_fast_delays = 0xFFFFFF00u; }) && in_sdr104());
+    works();
+
+    CHECK(start([] { g_fast_answers = 0x0000FFFFu, g_fast_delays = 0xFFFFFF00u; }) && in_sdr104() &&
+          logged("delay 7 of 16 steps and 11 of 8")); /* neither works for the other */
     works();
 
     /* It does not work at the start: DDR50. */

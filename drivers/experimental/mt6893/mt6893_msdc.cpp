@@ -4,8 +4,8 @@
  *
  * The card is power-cycled and initialised from scratch at 3.3 V. Then 1.8 V signalling and DDR50 (up to 50 MB/s), or,
  * with malum_sd_ddr=0, 4-bit High Speed (up to 25 MB/s). With malum_sd_sdr104=1, SDR104 at 192 MHz comes first (up to
- * 96 MB/s), with stronger pins. Each of the two fast modes is used only after a sweep of the receive delay and
- * after repeated reads that equal those at low speed. If anything about it fails, now or later, the card is power-cycled
+ * 96 MB/s), with stronger pins and after a sweep of the receive delay (mt6893_sampling.hpp); DDR50 has a fixed one. Each of
+ * the two is used only after repeated reads that equal those at low speed. If anything about it fails, now or later, the card is power-cycled
  * and used in the next slower one. No SDR50. Transfers go through one 512 KiB bounce buffer with descriptor DMA and
  * are polled, asleep for most of the time; every wait has a deadline. MSDC1 is not cache-coherent and reaches 64 GiB,
  * which covers all RAM here.
@@ -37,6 +37,7 @@
 #include "malum_platform.hpp"
 #include "mt6893_disk_use.hpp"
 #include "mt6893_msdc_proto.hpp"
+#include "mt6893_sampling.hpp"
 #include "mt6893_sd_power.hpp"
 #include "mt6893_write_window.hpp"
 #include "partition_map.hpp"
@@ -633,13 +634,13 @@ bool use_sdr104() noexcept {
         else if (!calm_sdr104() || !set_card_clock(kSdr104Hz, kCfgModeFull))
             return false;
     }
-    uint32_t data = 0u, answer = 0u, data_steps = 0u, answer_steps = 0u;
-    const bool data_ok = choose_delay(reads, data, data_steps),
-               answers_ok = choose_delay(answers, answer, answer_steps);
-    klog("[MT6893-SD] SDR104: answers %#010x, reads %#010x: delay %u and %u%s\n", answers, reads, answer,
-         data, data_ok && answers_ok ? "" : ", not safe");
-    if (!data_ok || !answers_ok) return false;
-    set_delays(data, answer);
+    const mt6893_sampling::Choice answer = mt6893_sampling::choose(answers),
+                                  data = mt6893_sampling::choose(reads);
+    const bool safe = answer.usable && data.usable;
+    klog("[MT6893-SD] SDR104: answers %#010x, reads %#010x: delay %u of %u steps and %u of %u%s\n", answers,
+         reads, answer.step, answer.room, data.step, data.room, safe ? "" : ", not safe");
+    if (!safe) return false;
+    set_delays(data.step, answer.step);
     for (uint32_t n = 0u; n < 2u * kPlaces; ++n)
         if (!sample(blocks, expected[n % kPlaces], static_cast<uint32_t>(stride * (n % kPlaces))))
             return false;
@@ -655,25 +656,13 @@ bool use_ddr50() noexcept {
     if (!select_mode(kAskForDdr50, kSwitchToDdr50, "DDR50") || !set_card_clock(kDdr50Hz, kCfgModeDdr))
         return false;
 
-    uint32_t good = 0u, delay = 0u, steps = 0u;
-    for (uint32_t at = 0u; at < kDelaySteps; ++at) {
-        set_delay(at);
-        if (sample(blocks, expected)) {
-            good |= 1u << at;
-            continue;
-        }
-        if ((good & 1u) == 0u) break; /* at 48 MHz the first step works, or something else is wrong */
-        set_delay(0u);
-        if (!settle_card()) return false;
-    }
-    if (!choose_delay(good, delay, steps)) {
-        klog("[MT6893-SD] DDR50: no safe receive delay (map %#x)\n", good);
+    set_delay(kDdr50Delay);
+    for (uint32_t n = 0u; n < 8u; ++n) {
+        if (sample(blocks, expected)) continue;
+        klog("[MT6893-SD] DDR50: read %u of 8 failed or differs, at receive delay %u\n", n + 1u, kDdr50Delay);
         return false;
     }
-    set_delay(delay);
-    for (uint32_t n = 0u; n < 8u; ++n)
-        if (!sample(blocks, expected)) return false;
-    klog("[MT6893-SD] DDR50: receive delay %u of a window of %u (map %#x)\n", delay, steps, good);
+    klog("[MT6893-SD] DDR50: 8 reads are right at receive delay %u\n", kDdr50Delay);
     return true;
 }
 

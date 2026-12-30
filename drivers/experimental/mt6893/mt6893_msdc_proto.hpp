@@ -6,9 +6,7 @@
  * drivers/mmc/host/mtk-sd.c (GPL-2.0-only; MT8183 generation: 12-bit divider, 36-bit DMA, separate top pad block) and the
  * MT6893 device tree: MSDC1 at 0x11240000, its top pad block at 0x11e10000, GIC SPI 103.
  * R2/CSD/CID decoding and request range checks are shared with sd_csd.hpp: both controllers return
- * the 136-bit response as bits [31:0]..[127:96] in RESP0..RESP3.
- *
- * choose_delay() picks by the same rule as mtk-sd.c. To be rewritten from the facts alone. */
+ * the 136-bit response as bits [31:0]..[127:96] in RESP0..RESP3. No code taken. */
 
 #include <stddef.h>
 #include <stdint.h>
@@ -124,25 +122,8 @@ inline constexpr uint32_t top_cmd(uint32_t delay) noexcept {
     return kTopCmdDelaySel | ((delay & 31u) << 5);
 }
 
-/* Bit n of `good` says that reads work at delay n. The first third of a window that starts at 0, as its real start lies
- * before that; else its middle. False if the largest window has fewer than kDelayWindow steps. */
-inline constexpr uint32_t kDelayWindow = 8u;
-inline constexpr bool choose_delay(uint32_t good, uint32_t &delay, uint32_t &steps) noexcept {
-    steps = 0u;
-    uint32_t start = 0u;
-    for (uint32_t at = 0u; at < kDelaySteps; ++at) {
-        uint32_t len = 0u;
-        while (at + len < kDelaySteps && ((good >> (at + len)) & 1u) != 0u)
-            ++len;
-        if (len > steps) {
-            steps = len;
-            start = at;
-        }
-        at += len;
-    }
-    delay = start == 0u ? steps / 3u : start + steps / 2u;
-    return steps >= kDelayWindow;
-}
+/* At 48 MHz on both edges all steps worked in every sweep on the device, with one card: the one farthest from both ends. */
+inline constexpr uint32_t kDdr50Delay = kDelaySteps / 2u;
 
 /* How long the data of a transfer takes on the bus */
 inline constexpr uint32_t bus_us(uint32_t bytes, uint32_t clock_hz, uint32_t lines, bool ddr) noexcept {
