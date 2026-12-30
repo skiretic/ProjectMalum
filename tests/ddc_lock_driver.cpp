@@ -2,10 +2,10 @@
 /* Host test for the lock around HDMI control bus transfers. Two threads use the driver's own functions (cut out
  * of hdmi_ddc.cpp by test_ddc_lock.py) on one model bus controller: one reads the EDID, as the hot-plug
  * check does, the other writes the scrambling setting, as a mode change does. Then one thread reads a display
- * with more than two EDID blocks. */
+ * with more than two EDID blocks, and one that loses the CPU for longer than a transfer may take.
+ * The clock is the test's own and moves only in udelay(), so no other load on the machine can use up the time. */
 
 #include <atomic>
-#include <chrono>
 #include <cstdint>
 #include <cstdio>
 #include <mutex>
@@ -29,29 +29,32 @@ struct ScopedIoLock {
 };
 } // namespace platform
 
+std::atomic<uint64_t> g_now_us{1000000u};
+std::atomic<uint32_t> g_lost_us{0u}; /* the CPU is gone for this long in every wait */
 uint64_t now_usec() {
-    using namespace std::chrono;
-    return static_cast<uint64_t>(duration_cast<microseconds>(steady_clock::now().time_since_epoch()).count());
+    return g_now_us;
 }
 void klog(const char *, ...) {}
 void mem_zero(void *p, size_t n) {
     __builtin_memset(p, 0, n);
 }
-void udelay(uint32_t) {
+void udelay(uint32_t us) {
+    g_now_us += us + g_lost_us;
     std::this_thread::yield();
 }
 
-/* The controller: a transfer starts with the enable bit and is done after a few looks at the status. */
+/* The controller: a transfer starts with the enable bit and is done some time later. */
 struct Bus {
     std::mutex m;
     uint32_t reg[0x60 / 4];
-    int looks_left;
+    uint64_t done_us;
     uint8_t offset; /* the EDID byte the display sends next */
     uint32_t segment;
     bool no_segments;    /* an old display: nobody answers at the segment's address */
     const uint8_t *edid; /* what the display holds, or a counter */
     std::atomic<int> scdc_good, scdc_bad;
 } g_bus;
+bool g_never; /* it never gets done */
 struct MmioRegion {
     void wr32(uint32_t at, uint32_t value) const;
     uint32_t rd32(uint32_t at) const;
@@ -63,13 +66,13 @@ bool ddc_region(uint32_t port, MmioRegion &out);
 void MmioRegion::wr32(uint32_t at, uint32_t value) const {
     std::lock_guard guard(g_bus.m);
     g_bus.reg[at / 4] = value & ~(at == kBscRegIicEn ? kBscIicIntrp : 0u);
-    if (at == kBscRegIicEn && (value & kBscIicEnable)) g_bus.looks_left = 3;
+    if (at == kBscRegIicEn && (value & kBscIicEnable)) g_bus.done_us = g_never ? ~0ull : now_usec() + 50u;
 }
 uint32_t MmioRegion::rd32(uint32_t at) const {
     std::lock_guard guard(g_bus.m);
     auto &r = g_bus.reg;
     if (at != kBscRegIicEn || !(r[at / 4] & kBscIicEnable) || (r[at / 4] & kBscIicIntrp)) return r[at / 4];
-    if (g_bus.looks_left-- > 0) return r[at / 4];
+    if (now_usec() < g_bus.done_us) return r[at / 4];
     const uint32_t chip = r[kBscRegChipAddr / 4], count = r[kBscRegCnt / 4], data = r[kBscRegDataIn0 / 4];
     if (chip == 0x54u << 1) {
         const bool good = count == 2u && data == 0x0320u && (r[kBscRegCtl / 4] & 1u) == 0u;
@@ -156,7 +159,23 @@ int main() {
         std::fprintf(stderr, "FAIL EDID blocks after the second\n");
         return 1;
     }
-    if (read == kRounds && wrote == kRounds && g_bus.scdc_good == kRounds && !g_bus.scdc_bad) return 0;
+    /* The transfer is done when the CPU comes back, so its time being up must not count. */
+    uint8_t block[128];
+    uint32_t st = 0u;
+    g_bus.edid = nullptr;
+    g_lost_us = 40000u;
+    if (!bsc_ddc_read_block({}, 0u, block, &st) || !scdc_write(0u, 0x20u, 0x03u)) {
+        std::fprintf(stderr, "FAIL a finished transfer was given up\n");
+        return 1;
+    }
+    g_lost_us = 0u;
+    g_never = true;
+    const uint64_t start = now_usec();
+    if (scdc_write(0u, 0x20u, 0x03u) || now_usec() - start < 30000u || now_usec() - start > 31000u) {
+        std::fprintf(stderr, "FAIL a transfer that never ends is given up after 30 ms\n");
+        return 1;
+    }
+    if (read == kRounds && wrote == kRounds && g_bus.scdc_good == kRounds + 1 && !g_bus.scdc_bad) return 0;
     std::fprintf(stderr, "FAIL transfers disturbed each other\n");
     return 1;
 }

@@ -44,9 +44,11 @@ bool ddc_region(uint32_t port, MmioRegion &out) noexcept {
 bool bsc_wait_intrp(const MmioRegion &bsc, uint32_t *out_st) noexcept {
     const uint64_t t0 = now_usec();
     uint32_t st = 0u;
-    while (now_usec() - t0 < 30000ULL) {
+    for (;;) {
+        /* The clock first: a thread that lost the CPU past the limit still sees a finished transfer. */
+        const bool late = now_usec() - t0 >= 30000ULL;
         st = bsc.rd32(kBscRegIicEn);
-        if ((st & kBscIicIntrp) != 0u) break;
+        if ((st & kBscIicIntrp) != 0u || late) break;
         udelay(20u);
     }
     if (out_st) *out_st = st;
