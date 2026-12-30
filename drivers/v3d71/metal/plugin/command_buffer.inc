@@ -959,7 +959,8 @@ static void rv_app_overlap_finish(void *ctx) {
     t_rvAppOverlapThread = 1;
     @autoreleasepool {
         rv_overlap_run_app_finish(&cb->_rvOverlap, &kOps, o);
-        __atomic_add_fetch(&((MalumV3DCommandQueue *)cb->_queue)->_rvDone, 1u, __ATOMIC_RELEASE);
+        if (cb->_queue) /* one that a test makes by itself has none */
+            __atomic_add_fetch(&((MalumV3DCommandQueue *)cb->_queue)->_rvDone, 1u, __ATOMIC_RELEASE);
         [cb release];
     }
     t_rvAppOverlapThread = 0;
@@ -1005,6 +1006,7 @@ static BOOL rv_cb_inner(const MalumV3DCommandBuffer *cb) {
 static void rv_cb_inner_older(MalumV3DCommandBuffer *cb) {
     if (t_rvAppOverlapThread != 2) return;
     MalumV3DCommandQueue *q = (MalumV3DCommandQueue *)cb->_queue;
+    if (!q) return;
     const uint64_t taken = __atomic_load_n(&q->_rvTaken, __ATOMIC_ACQUIRE);
     if (__atomic_load_n(&q->_rvDone, __ATOMIC_ACQUIRE) >= taken) return;
     rv_sent_let_on();
@@ -1702,7 +1704,7 @@ static void rv_load_log(MalumV3DCommandBuffer *cb) {
                 took = 1;
             }
             __atomic_add_fetch(&gAppOverlapInFlight, 1, __ATOMIC_RELEASE);
-            __atomic_add_fetch(&((MalumV3DCommandQueue *)_queue)->_rvTaken, 1u, __ATOMIC_RELEASE);
+            if (_queue) __atomic_add_fetch(&((MalumV3DCommandQueue *)_queue)->_rvTaken, 1u, __ATOMIC_RELEASE);
             ao->cb = [self retain];
             ao->scheduled = scheduled;
             ao->completed = completed;
