@@ -231,6 +231,7 @@ struct {
 } g_line;
 bool g_print_lock;
 bool g_stubborn; /* the drive keeps its access to memory, whatever the driver writes */
+void end_outage_at_reset();
 
 } // namespace
 
@@ -309,6 +310,7 @@ void malum_darwin_iolog_tramp(const char *f, const uint64_t *args, size_t) {
 }
 
 void kpi_clock_get_uptime(uint64_t *out) {
+    end_outage_at_reset();
     *out = ticks();
 }
 void kpi_absolutetime_to_nanoseconds(uint64_t t, uint64_t *ns) {
@@ -372,13 +374,18 @@ struct Lock {
     uint32_t held, owner;
 } g_locks[8];
 uint32_t g_locks_used;
+/* Not 0, which is a CPU: it would take itself for the owner until the lock's first one has written its number. */
+constexpr uint32_t kNobody = ~0u;
 IOLock *kpi_IOLockAlloc() {
-    return reinterpret_cast<IOLock *>(&g_locks[g_locks_used++]);
+    Lock &l = g_locks[g_locks_used++];
+    l.owner = kNobody;
+    return reinterpret_cast<IOLock *>(&l);
 }
 void kpi_IOLockFree(IOLock *) {}
 void kpi_IOLockLock(IOLock *lock) {
     auto &l = *reinterpret_cast<Lock *>(lock);
-    CHECK(!l.held || l.owner != cpu(), FAIL0);
+    /* Without the lock, but only this CPU ever writes its own number there. */
+    CHECK(__atomic_load_n(&l.owner, __ATOMIC_RELAXED) != cpu(), FAIL0);
     for (uint32_t tries = 0u; __atomic_exchange_n(&l.held, 1u, __ATOMIC_ACQUIRE); ++tries) {
         if (tries < 100u) {
             __asm__ volatile("yield");
@@ -388,12 +395,12 @@ void kpi_IOLockLock(IOLock *lock) {
         idle(ticks() + hertz() / 50000u);
         interrupts(true);
     }
-    l.owner = cpu();
+    __atomic_store_n(&l.owner, cpu(), __ATOMIC_RELAXED);
 }
 void kpi_IOLockUnlock(IOLock *lock) {
     auto &l = *reinterpret_cast<Lock *>(lock);
     CHECK(l.held && l.owner == cpu(), FAIL0);
-    l.owner = ~0u;
+    __atomic_store_n(&l.owner, kNobody, __ATOMIC_RELAXED);
     __atomic_store_n(&l.held, 0u, __ATOMIC_RELEASE);
 }
 IOSimpleLock *kpi_IOSimpleLockAlloc() {
@@ -799,7 +806,7 @@ enum Counter { Reads, Writes, Flushes, Trims, Trimmed, Failed, Torn, kCounters }
 struct {
     uint64_t n[kCounters];
     uint64_t random, slowest_us;
-    uint32_t generation;
+    uint32_t generation, steps;
     bool stop;
 } g_worker[kCpus];
 uint32_t g_done, g_go;
@@ -1036,6 +1043,52 @@ void doorbells(bool arrive) {
     __asm__ volatile("dsb ish\ntlbi vmalle1is\ndsb ish\nisb" ::: "memory");
 }
 
+/* An outage in Hiccup: the drive doesn't hear of commands until end_outage(), but at the latest when the driver
+ * starts to reset it. The time can't promise that: if this machine takes the CPU away from CPU 0 long enough, the
+ * driver loses patience during the outage, its reset fails, and it rightly gives the drive up, as in Silent.
+ * The driver looks at the clock after it has counted the reset and before the reset needs a doorbell. */
+struct {
+    Spin lock;
+    bool on;
+    uint32_t resets; /* before it */
+} g_outage;
+void start_outage() {
+    platform::ScopedIoLock guard(g_nvme->lock); /* no reset is under way */
+    g_outage.lock.lock();
+    g_outage.resets = __atomic_load_n(&g_nvme->resets, __ATOMIC_ACQUIRE);
+    doorbells(false);
+    __atomic_store_n(&g_outage.on, true, __ATOMIC_RELEASE);
+    g_outage.lock.unlock();
+}
+void end_outage(bool only_if_reset = false) {
+    g_outage.lock.lock();
+    if (g_outage.on &&
+        (!only_if_reset || __atomic_load_n(&g_nvme->resets, __ATOMIC_ACQUIRE) != g_outage.resets)) {
+        doorbells(true);
+        __atomic_store_n(&g_outage.on, false, __ATOMIC_RELEASE);
+    }
+    g_outage.lock.unlock();
+}
+void end_outage_at_reset() {
+    if (__atomic_load_n(&g_outage.on, __ATOMIC_ACQUIRE)) end_outage(true);
+}
+
+/* Every other CPU ends what it was doing. After a reset that includes the second try of each command it cost: a
+ * third one doesn't exist, so the next outage must not hit the second. */
+void others_finish_a_step() {
+    uint32_t before[kCpus];
+    for (uint32_t i = 1; i < kCpus; ++i)
+        before[i] = __atomic_load_n(&g_worker[i].steps, __ATOMIC_ACQUIRE);
+    const uint64_t start = now_usec();
+    for (uint32_t i = 1; i < kCpus; ++i)
+        while (is_online() && __atomic_load_n(&g_worker[i].steps, __ATOMIC_ACQUIRE) == before[i]) {
+            wait_ms(1u);
+            if (now_usec() - start < 60000000u) continue;
+            CHECK(!"a CPU gets nothing done", i, 0ULL, 0ULL);
+            return;
+        }
+}
+
 /* The tables of generations go onto the disk through the driver as well, for the next start and the host. */
 void tables(bool write) {
     Worker me(0u);
@@ -1057,8 +1110,10 @@ void work(uint32_t id) {
     if (scenario == Bad) return;
     const bool failures = scenario != Mixed && scenario != Hiccup; /* resets are the driver's business */
     for (uint32_t i = 0;
-         scenario == Mixed ? i < rounds : !__atomic_load_n(&g_worker[0].stop, __ATOMIC_ACQUIRE); ++i)
+         scenario == Mixed ? i < rounds : !__atomic_load_n(&g_worker[0].stop, __ATOMIC_ACQUIRE); ++i) {
         if (!me.step(failures)) break;
+        __atomic_add_fetch(&g_worker[id].steps, 1u, __ATOMIC_RELEASE);
+    }
     if (is_online()) me.verify_all();
 }
 
@@ -1112,17 +1167,18 @@ void disturb() {
             const uint32_t resets = g_nvme->resets;
             /* Every CPU soon waits for a command that the drive never heard of. Then the drive hears everything
              * again, but nobody tells it anything until the driver has lost patience: after 5 s, or after 1 s if
-             * one of the CPUs asked for a setting. A longer outage would hit the reset as well, as in Silent.
+             * one of the CPUs asked for a setting. If that comes first, it ends the outage.
              * If a CPU still sends a command after the outage, its doorbell tells the drive about the lost ones
              * too and nothing has to be reset: then the next outage counts. */
-            doorbells(false);
+            start_outage();
             wait_ms(700u);
-            CHECK(g_nvme->io.in_flight() > 0u, FAIL0);
-            doorbells(true);
+            CHECK(g_nvme->io.in_flight() > 0u || g_nvme->resets != resets, FAIL0);
+            end_outage();
             for (uint32_t ms = 0; g_nvme->resets == resets && ms < 7000u; ++ms)
                 wait_ms(1u);
             CHECK(g_nvme->resets <= resets + 1u, g_nvme->resets, resets, 0ULL);
             wait_ms(1000u);
+            others_finish_a_step();
         }
     } else {
         if (scenario == Gone) *reinterpret_cast<volatile uint32_t *>(g_registers + kLink) = 0u;
