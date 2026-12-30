@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-/* Host test of the touchscreen and volume key drivers. The real mt6893_touch.cpp and mt6893_buttons.cpp run against a
+/* Host test of the touchscreen and volume key drivers. The real mt6893_touch.cpp, mt6893_i2c.cpp and mt6893_buttons.cpp run against a
  * model of the clock gates, I2C0 with its DMA, the pins and the touch chip. The model is built from the same register
  * facts as the drivers, so it checks their logic, order and error handling, not those facts.
  *
@@ -47,6 +47,7 @@ struct FakeMmio {
 namespace malum::mt6893_unfreeze {
 void pointer_to(uint32_t, uint32_t) noexcept {}
 } // namespace malum::mt6893_unfreeze
+#include "../drivers/experimental/mt6893/mt6893_i2c.cpp"
 #include "../boards/experimental/retroid-pocket-4-pro/kext/mt6893_touch.cpp"
 
 #include "../boards/experimental/retroid-pocket-4-pro/kext/mt6893_buttons.cpp"
@@ -58,7 +59,7 @@ namespace model {
 
 constexpr uint64_t kI2c = 0x11015000u, kDma = 0x11000080u, kInfra = 0x10001000u, kTop = 0x10000000u,
                    kGpio = 0x10005000u, kEint = 0x1000B000u, kKeypad = 0x10010000u, kGic = 0x0C000000u,
-                   kRam = 0x1C0000000u;
+                   kWrap = 0x11008000u, kPads = 0x11F20000u, kRam = 0x1C0000000u;
 alignas(16384) uint8_t g_ram[16384];
 
 struct State {
@@ -84,7 +85,7 @@ struct State {
     uint32_t timing = 0x1234u, low_timing = 0x56u; /* Linux's */
     bool powered = true;                           /* the chip's supply */
     uint32_t set_ups = 0u;
-    bool set_up_fails = false;
+    bool set_up_fails = false;                     /* its clock does not start */
     uint8_t usage_page = 0u; /* of the device: 1 a mouse, 0x0D a digitizer */
 };
 State g;
@@ -159,6 +160,7 @@ void transfer() {
 uint32_t read(uint64_t pa) {
     if (pa >= kI2c && pa < kI2c + 0x1000u) CHECK(runs()); /* reading a stopped block would hang the bus */
     if (pa == kI2c + 0x0Cu) return g.now_us >= g.done_us ? g.events : 0u;
+    if (pa == kI2c + 0x24u) return g.now_us >= g.done_us ? 0u : reg(pa); /* falls at the end */
     if (pa == kEint && g.now_us >= g.signal_us) g.signal_us = ~0ull, g.regs[kEint] |= 1u << 21;
     if (pa == kKeypad + 4u) return g.keys(g.now_us / 1000u);
     return reg(pa);
@@ -181,13 +183,29 @@ void write(uint64_t pa, uint32_t value) {
         return;
     }
     if (pa >= kDma && pa < kDma + 0x80u) {
+        g.regs[pa] = pa == kDma + 0x0Cu ? value & ~1u : value; /* the gentle reset ends by itself */
+        if (pa == kDma + 0x0Cu && value != 0u) g.regs[kDma + 8u] = 0u;
+        return;
+    }
+    if (pa == kWrap + 0xE04u) { /* the second clock gate */
+        if (!g.set_up_fails) change(kWrap + 0xE00u, false);
+        return;
+    }
+    if (pa >= kPads && pa < kPads + 0x1000u) {
         g.regs[pa] = value;
         return;
     }
     if (pa == kInfra + 0x84u) return change(kInfra + 0x90u, false);
     if (pa >= kInfra && pa < kInfra + 0x1000u) return;
     if (pa >= kTop && pa < kTop + 0x1000u) return;
-    if (pa >= kGpio && pa < kGpio + 0x1000u) { /* only the chip's reset */
+    if (pa == kGpio + 0x490u) { /* the bus is set up: function 1 for its two pins, the others stay */
+        CHECK(value == ((reg(pa) & ~(0xFFu << 16)) | 0x11u << 16));
+        g.regs[pa] = value;
+        g.timing = 0x13Bu, g.low_timing = 0x7Fu;
+        ++g.set_ups;
+        return;
+    }
+    if (pa >= kGpio && pa < kGpio + 0x1000u) { /* else only the chip's reset */
         CHECK(value == 1u << 20);
         if (pa == kGpio + 0x108u)
             g.in_reset = true, g.info = g.unread = false;
@@ -218,6 +236,8 @@ void set_up() {
     g_log.clear();
     mt6893_touch::g_counts = {};
     mt6893_touch::g_stop = mt6893_touch::g_running = false;
+    mt6893_i2c::g_state = {};
+    g.regs[kWrap + 0xE00u] = 1u;
     std::memset(g_ram, 0, sizeof(g_ram));
     g.regs[kInfra + 0x90u] = 1u << 11; /* Linux stopped the clock */
     g.regs[kI2c + 0x20u] = 0x1234u;
@@ -271,17 +291,6 @@ const Bytes kNobody = {0, 0, 0, 0, 0, 0, 0xAB};
 
 /* --- What the kernel gives ----------------------------------------------------------------------------------------- */
 
-namespace malum::mt6893_i2c {
-bool set_up_bus(Bus bus) noexcept { /* mt6893_safety_driver.cpp runs the real one */
-    CHECK(bus == Bus::I2c0);
-    ++model::g.set_ups;
-    if (model::g.set_up_fails) return false;
-    model::g.regs[model::kI2c + 0x20u] = model::g.timing = 0x13Bu;
-    model::g.regs[model::kI2c + 0x2Cu] = model::g.low_timing = 0x7Fu;
-    model::g.regs[model::kGpio + 0x490u] = 0x33110022u;
-    return true;
-}
-} // namespace malum::mt6893_i2c
 namespace malum::mt6893_sd {
 bool supply_touchscreen() noexcept { /* mt6893_sd_driver.cpp runs the real one */
     CHECK(model::g.resets == 0u);    /* before the chip's reset */
@@ -357,6 +366,9 @@ void kpi_absolutetime_to_nanoseconds(uint64_t t, uint64_t *ns) {
 void *kpi_IOCreateThread(IOThreadFunc entry, void *arg) {
     entry(arg);
     return arg ? arg : &model::g;
+}
+int kpi_PE_parse_boot_argn(const char *, void *, int) {
+    return 0;
 }
 uintptr_t kpi_ml_io_map(uint64_t pa, uint64_t) {
     return reinterpret_cast<uintptr_t>(model::g_ram) + (pa - model::kRam);
@@ -514,6 +526,27 @@ int main() {
         return kNobody;
     };
     CHECK(touch(2000u) && g.now_us < 800000u && mt6893_touch::quiesce(0u));
+
+    /* Nothing but the seven messages goes to the chip, and nothing to another address. */
+    const auto allowed = [](uint8_t address, const Bytes &b) {
+        return mt6893_i2c::write_allowed(mt6893_i2c::Bus::I2c0, address, b.data(),
+                                         static_cast<uint32_t>(b.size()));
+    };
+    uint32_t two = 0u, three = 0u;
+    for (uint32_t v = 0u; v < 0x10000u; ++v) {
+        const Bytes b = {static_cast<uint8_t>(v >> 8), static_cast<uint8_t>(v)};
+        two += allowed(0x1Au, b);
+        CHECK(b[0] == 0xD0u || b[0] >= 0xD1u || !allowed(0x1Au, b));
+        for (uint32_t last = 0u; last < 256u; ++last)
+            three += allowed(0x1Au, {b[0], b[1], static_cast<uint8_t>(last)});
+    }
+    CHECK(two == 6u && three == 1u && !allowed(0x1Bu, {0xD0u, 0u}) && !allowed(0x1Au, {0xD0u}));
+    set_up();
+    {
+        const uint8_t overwrite[2] = {0xA0u, 0x01u};
+        mt6893_i2c::Session bus(mt6893_i2c::Bus::I2c0);
+        CHECK(bus.ready() && !bus.write(0x1Au, overwrite, 2u) && logged("not sent") && g.events == 0u);
+    }
 
     /* Volume keys, with a glitch in between. */
     const auto buttons = [](uint64_t ms) { return run(mt6893_buttons::start, ms); };

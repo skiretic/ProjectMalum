@@ -6,20 +6,17 @@
  * while a finger is down, and ten times a second in any case. No interrupt: the chip's line ends at the pin interrupt
  * block, which several drivers will want and which has no driver yet.
  *
- * Set up here: the clock gates, the interrupt type of the chip's pin, a reset of the chip, and its supply if that is off or
- * too low (a regulator behind I2C5, always on in Linux). Relied on from Linux: the I2C clock source, and the bus's timing
- * (100 kHz) and pins. Without Linux mt6893_i2c::set_up_buses() has set these up; if they are missing, that is done here.
- * Only the bytes of write_allowed() are ever sent to the chip.
+ * Set up here: the interrupt type of the chip's pin, a reset of the chip, and its supply if that is off or
+ * too low (a regulator behind I2C5, always on in Linux). The bus is mt6893_i2c.cpp's, which sends the chip nothing but
+ * mt6893_touch_messages.hpp. Its timing (100 kHz) and pins come from Linux; without it set_up_buses() has set them up, and if
+ * they are missing, that is done here.
  *
  * Boot-args: malum_touch=1 turns it on, as a mouse with absolute positions and a trackpad for two and more fingers; 2 is
  * the mouse alone. malum_touch=3 reports a digitizer
  * instead: taps do not click in macOS's desktop then, and the pointer disappears. malum_rotate as for the gamepad, malum_touch_log=1 prints touches, for tests: without it none is ever
  * logged.
  *
- * Hardware facts from Linux (GPL-2.0): drivers/i2c/busses/i2c-mt65xx.c (MT8192 layout),
- * drivers/pinctrl/mediatek/mtk-eint.c, drivers/clk/mediatek/clk-mt6893-infra_ao.c and the MT6893 device tree.
- * Bus::reset() and Bus::transfer() follow i2c-mt65xx.c step by step. To be rewritten from the facts alone, or
- * replaced by mt6893_i2c.cpp. */
+ * Hardware facts from Linux (GPL-2.0): drivers/pinctrl/mediatek/mtk-eint.c and the MT6893 device tree. No code taken. */
 
 #include "mt6893_touch.hpp"
 
@@ -37,175 +34,34 @@
 namespace malum::mt6893_touch {
 namespace {
 
-using mt6893_sd::Gate;
+/* --- The chip on I2C0 ---------------------------------------------------------------------------------------------- */
 
-/* --- I2C0 --------------------------------------------------------------------------------------------------------- */
-
-constexpr uint64_t kI2cPhys = 0x11015000ULL, kDmaPhys = 0x11000080ULL;
-constexpr uint32_t kI2cInterrupt = 32u + 112u;
-constexpr Gate kGateI2c0 = {0x80u, 0x84u, 0x90u, 1u << 11};
+using Session = mt6893_i2c::Session;
+constexpr mt6893_i2c::Bus kBus = mt6893_i2c::Bus::I2c0;
+constexpr uint32_t kBusWaitMs = 1000u;
 constexpr uint32_t kBusPins = 0x490u, kBusPinsMask = 0xFFu << 16,
                    kBusPinsMode = 0x11u << 16; /* GPIO204, 205 */
 
-/* Controller, 16-bit registers */
-constexpr uint32_t kSlave = 0x04u, kIntMask = 0x08u, kIntStatus = 0x0Cu, kControl = 0x10u, kLength = 0x14u,
-                   kCount = 0x18u, kDelay = 0x1Cu, kTiming = 0x20u, kStart = 0x24u, kLowTiming = 0x2Cu,
-                   kIoConfig = 0x34u, kFifoClear = 0x38u, kDivider = 0x48u, kReset = 0x50u;
-constexpr uint32_t kTimingRegs[] = {kTiming, 0x28u,    kLowTiming, 0x30u,
-                                    0x3Cu,   kDivider, 0x90u}; /* Linux's, kept */
-constexpr uint16_t kDone = 1u << 0, kErrors = (1u << 1) | (1u << 2) | (1u << 3);
-constexpr uint16_t kAllEvents = kDone | kErrors | (1u << 4);
-/* DMA on, clock stretching, stop on a missing ACK, DMA acknowledge, asynchronous DMA */
-constexpr uint16_t kControlBase = (1u << 2) | (1u << 3) | (1u << 5) | (1u << 8) | (1u << 9);
-constexpr uint16_t kStartOne = (1u << 0) | (1u << 14);
-/* Its DMA channel, 32-bit registers */
-constexpr uint32_t kDmaIntFlag = 0x00u, kDmaEnable = 0x08u, kDmaReset = 0x0Cu, kDmaControl = 0x18u,
-                   kDmaTxAddress = 0x1Cu, kDmaRxAddress = 0x20u, kDmaTxLength = 0x24u, kDmaRxLength = 0x28u,
-                   kDmaTxHigh = 0x54u, kDmaRxHigh = 0x58u;
-constexpr uint32_t kDmaAsyncSkip = 0x14u, kDmaReceive = 1u;
-constexpr uint32_t kTransferTimeoutUs = 20000u;
-constexpr uint32_t kReceiveOffset = 64u; /* its own cache line */
+/* If nobody has set the bus up, that is done here, once. What is missing after it is an error. */
+bool prepare_bus() noexcept {
+    MmioRegion gpio;
+    if (!gpio.map(mt6893_sd::kGpioPhys, mt6893_sd::kBlockBytes)) return false;
+    const auto usable = [&gpio](bool quiet) {
+        return (gpio.rd32(kBusPins) & kBusPinsMask) == kBusPinsMode &&
+               Session(kBus, kBusWaitMs, quiet).ready();
+    };
+    if (usable(true) || (mt6893_i2c::set_up_bus(kBus) && usable(false))) return true;
+    klog("[MT6893-TOUCH] the bus cannot be used, its pins read %#x\n", gpio.rd32(kBusPins));
+    return false;
+}
 
-class Bus {
-  public:
-    bool open() noexcept {
-        MmioRegion top, gicd, gpio;
-        if (!top.map(mt6893_sd::kTopckgenPhys, mt6893_sd::kBlockBytes) ||
-            !infra_.map(mt6893_sd::kInfraAoPhys, mt6893_sd::kBlockBytes) ||
-            !gpio.map(mt6893_sd::kGpioPhys, mt6893_sd::kBlockBytes) ||
-            !gicd.map(mt6893_sd::kGicdPhys, mt6893_sd::kBlockBytes) ||
-            !i2c_.map(kI2cPhys, mt6893_sd::kBlockBytes) || !dma_.map(kDmaPhys, mt6893_sd::kI2cDmaBytes) ||
-            !buffer_.alloc(kHostPageSize, kHostPageSize) ||
-            buffer_.phys + buffer_.size_bytes > (1ULL << 36)) {
-            klog("[MT6893-TOUCH] could not map the registers\n");
-            return false;
-        }
-        /* The events are polled, but the controller also raises its interrupt, which nobody handles. */
-        gicd.wr32(mt6893_sd::gicd_disable_reg(kI2cInterrupt), mt6893_sd::gicd_bit(kI2cInterrupt));
-        if (!clocks_run(top)) return false;
-        const auto pins_right = [&gpio] { return (gpio.rd32(kBusPins) & kBusPinsMask) == kBusPinsMode; };
-        /* Nobody has set the bus up. What is missing after this is an error. */
-        if ((!pins_right() || !has_timing()) && !mt6893_i2c::set_up_bus(mt6893_i2c::Bus::I2c0)) return false;
-        const uint32_t pins = gpio.rd32(kBusPins);
-        if (!pins_right()) {
-            klog("[MT6893-TOUCH] the bus's pins have another function: %#x\n", pins);
-            return false;
-        }
-        const uint16_t high = i2c_.rd16(kTiming), low = i2c_.rd16(kLowTiming);
-        klog("[MT6893-TOUCH] found: bus timing %#x %#x, divider %#x\n", high, low, i2c_.rd16(kDivider));
-        if (!has_timing()) return false;
-        reset();
-        return true;
-    }
-
-    bool write(const uint8_t *data, uint32_t length) noexcept {
-        if (!write_allowed(data, length)) {
-            klog("[MT6893-TOUCH] BUG: a command that is not allowed was not sent\n");
-            return false;
-        }
-        volatile uint8_t *buffer = buffer_.as<volatile uint8_t>();
-        for (uint32_t i = 0u; i < length; ++i)
-            buffer[i] = data[i];
-        return transfer(false, length);
-    }
-
-    /* The chip does not take a read behind a repeated start. */
-    template <uint32_t N> bool read(const uint8_t (&reg)[2], uint8_t (&out)[N]) noexcept {
-        static_assert(N <= 32u);
-        if (!write(reg, 2u) || !transfer(true, N)) return false;
-        const volatile uint8_t *buffer = buffer_.as<const volatile uint8_t>() + kReceiveOffset;
-        for (uint32_t i = 0u; i < N; ++i)
-            out[i] = buffer[i];
-        return true;
-    }
-    uint32_t last_events() const noexcept { return events_; }
-
-  private:
-    /* The other I2C buses share this multiplexer and the DMA's gates: opening them again changes nothing. */
-    bool clocks_run(const MmioRegion &top) noexcept {
-        top.wr32(mt6893_sd::kMuxI2c.clear, mt6893_sd::kMuxI2c.gate);
-        top.wr32(mt6893_sd::kMuxI2c.update, mt6893_sd::kMuxI2c.update_bit);
-        const Gate gates[] = {mt6893_sd::kGateApDmaBus, mt6893_sd::kGateApDma, kGateI2c0};
-        for (const Gate &gate : gates)
-            infra_.wr32(gate.run, gate.bit);
-        udelay(10u);
-        for (const Gate &gate : gates)
-            if ((infra_.rd32(gate.status) & gate.bit) != 0u) {
-                klog("[MT6893-TOUCH] a clock does not start: %#x\n", infra_.rd32(gate.status));
-                return false;
-            }
-        return true;
-    }
-    /* With the clocks running. */
-    bool has_timing() const noexcept { return i2c_.rd16(kTiming) != 0u && i2c_.rd16(kLowTiming) != 0u; }
-
-    void reset() noexcept {
-        uint16_t timing[sizeof(kTimingRegs) / sizeof(kTimingRegs[0])];
-        uint32_t n = 0u;
-        for (const uint32_t reg : kTimingRegs)
-            timing[n++] = i2c_.rd16(reg);
-        i2c_.wr16(kStart, 0u);
-        i2c_.wr16(kIntStatus, i2c_.rd16(kIntStatus));
-        dma_.wr32(kDmaReset, 1u); /* warm */
-        udelay(10u);
-        dma_.wr32(kDmaReset, 0u);
-        udelay(10u);
-        dma_.wr32(kDmaReset, 6u); /* hard + handshake, with the controller's own */
-        i2c_.wr16(kReset, 0x21u);
-        udelay(10u);
-        dma_.wr32(kDmaReset, 0u);
-        i2c_.wr16(kReset, 0u);
-        n = 0u;
-        for (const uint32_t reg : kTimingRegs)
-            i2c_.wr16(reg, timing[n++]);
-        i2c_.wr16(kIoConfig, 3u); /* open drain */
-        i2c_.wr16(kControl, kControlBase);
-        i2c_.wr16(kDelay, 2u);
-    }
-
-    bool transfer(bool receive, uint32_t length) noexcept {
-        const uint64_t pa = buffer_.phys + (receive ? kReceiveOffset : 0u);
-        i2c_.wr16(kControl, kControlBase);
-        i2c_.wr16(kSlave, static_cast<uint16_t>(kChipAddress << 1 | (receive ? 1u : 0u)));
-        i2c_.wr16(kIntStatus, kAllEvents);
-        i2c_.wr16(kFifoClear, 1u);
-        i2c_.wr16(kIntMask, kAllEvents);
-        i2c_.wr16(kLength, static_cast<uint16_t>(length));
-        i2c_.wr16(kCount, 1u);
-        dma_.wr32(kDmaIntFlag, 0u);
-        dma_.wr32(kDmaControl, kDmaAsyncSkip | (receive ? kDmaReceive : 0u));
-        dma_.wr32(receive ? kDmaRxHigh : kDmaTxHigh, static_cast<uint32_t>(pa >> 32));
-        dma_.wr32(receive ? kDmaRxAddress : kDmaTxAddress, static_cast<uint32_t>(pa));
-        dma_.wr32(receive ? kDmaRxLength : kDmaTxLength, length);
-        platform::dsb_sy();
-        dma_.wr32(kDmaEnable, 1u);
-        i2c_.wr16(kStart, kStartOne);
-
-        /* A byte takes 90 us: give the core away. */
-        const uint64_t start = now_usec();
-        uint16_t events = 0u;
-        for (;;) {
-            events = i2c_.rd16(kIntStatus);
-            if ((events & (kDone | kErrors)) != 0u || now_usec() - start >= kTransferTimeoutUs) break;
-            kpi_IOSleep(1u);
-        }
-        i2c_.wr16(kIntMask, 0u);
-        i2c_.wr16(kIntStatus, events);
-        events_ = events;
-        if ((events & kErrors) != 0u || (events & kDone) == 0u) {
-            reset();
-            return false;
-        }
-        const bool stored =
-            platform::wait_us_until(1000u, 1u, [this] { return (dma_.rd32(kDmaEnable) & 1u) == 0u; });
-        platform::dsb_sy();
-        return stored || !receive;
-    }
-
-    MmioRegion infra_, i2c_, dma_;
-    platform::UncachedDmaRegion buffer_;
-    uint32_t events_ = 0u;
-};
+template <uint32_t N> bool tell(Session &bus, const uint8_t (&message)[N]) noexcept {
+    return bus.write(kChipAddress, message, N);
+}
+/* The chip does not take a read behind a repeated start. */
+template <uint32_t N> bool ask(Session &bus, const uint8_t (&reg)[2], uint8_t (&answer)[N]) noexcept {
+    return tell(bus, reg) && bus.receive(kChipAddress, answer, N);
+}
 
 /* --- The chip's reset and signal pins ------------------------------------------------------------------------------ */
 
@@ -253,7 +109,6 @@ class Pins {
 
 /* --- The thread ---------------------------------------------------------------------------------------------------- */
 
-Bus g_bus;
 Pins g_pins;
 bool g_test_source;
 IOService *g_provider;
@@ -267,12 +122,13 @@ bool start_chip() noexcept {
     for (uint32_t attempt = 0u; attempt < kAttempts; ++attempt) {
         g_pins.reset_chip();
         uint8_t code[4] = {}, version[4] = {};
-        bool ok = g_bus.write(kInfoStart, sizeof(kInfoStart));
+        Session bus(kBus, kBusWaitMs, true);
+        bool ok = tell(bus, kInfoStart);
         kpi_IOSleep(10u);
-        ok = ok && g_bus.read(kCheckRegister, code) && check_code_valid(code) &&
-             g_bus.read(kVersionRegister, version);
-        const uint32_t events = g_bus.last_events();
-        const bool left = g_bus.write(kInfoEnd, sizeof(kInfoEnd));
+        ok = ok && ask(bus, kCheckRegister, code) && check_code_valid(code) &&
+             ask(bus, kVersionRegister, version);
+        const uint32_t events = bus.last_events();
+        const bool left = tell(bus, kInfoEnd);
         kpi_IOSleep(5u);
         if (ok && left) {
             klog("[MT6893-TOUCH] chip found, firmware %02x%02x%02x%02x\n", version[3], version[2], version[1],
@@ -302,17 +158,18 @@ Look read_touch(Touches &touches) noexcept {
         bytes = take_test_touch(frame);
         if (bytes == 0u) return Look::Nothing;
     } else {
+        Session bus(kBus, kBusWaitMs, true);
         uint8_t head[kFrameBytes] = {}, more[kLongFrameBytes - kFrameBytes] = {};
-        if (!g_bus.read(kFrameRegister, head)) return Look::Error;
+        if (!ask(bus, kFrameRegister, head)) return Look::Error;
         bytes = kFrameBytes;
         if (head[6] == 0xABu && frame_bytes(head) > kFrameBytes) {
-            if (!g_bus.read(kMoreFingers, more)) return Look::Error;
+            if (!ask(bus, kMoreFingers, more)) return Look::Error;
             bytes = kLongFrameBytes;
         }
         mem_copy(frame, head, sizeof(head));
         mem_copy(frame + sizeof(head), more, sizeof(more));
         /* Invalid ones too, as the vendor's driver does. */
-        if (!g_bus.write(kAcknowledge, sizeof(kAcknowledge))) return Look::Error;
+        if (!tell(bus, kAcknowledge)) return Look::Error;
     }
     return decode_frame(frame, bytes, touches) ? Look::Frame : Look::Nothing;
 }
@@ -495,7 +352,7 @@ void drive() noexcept {
     if (!g_test_source) {
         klog("[MT6893-TOUCH] switching on I2C0\n"); /* the last line if that hangs */
         (void)mt6893_sd::supply_touchscreen();      /* if it stays off, the chip gives no answer */
-        if (!g_pins.open() || !g_bus.open() || !start_chip()) {
+        if (!g_pins.open() || !prepare_bus() || !start_chip()) {
             klog("[MT6893-TOUCH] off: the chip cannot be used\n");
             return;
         }
