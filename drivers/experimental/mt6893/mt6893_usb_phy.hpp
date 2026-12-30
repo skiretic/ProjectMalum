@@ -25,7 +25,8 @@ inline constexpr PhyField kPhyFields[] = {
     {0x36Cu, 1u << 16 | 1u << 13 | 1u << 12 | 1u << 10 | 1u << 9 | 1u << 5 | 1u << 4 | 1u << 2 | 1u << 1,
      1u << 13 | 1u << 12 | 1u << 10 | 1u << 9 | 1u << 5 | 1u << 2},
     {0x300u, 1u << 5, 1u << 5}, /* bias on */
-    /* None of the bias for a USB 3 PHY. The slew rate that Linux measures on this device; the bootloader leaves 1. */
+    /* None of the bias for a USB 3 PHY. The slew rate is what Linux measured on one device, and may differ on others; the
+     * bootloader leaves 1. */
     {0x314u, 1u << 11 | 7u << 12, 4u << 12},
     {0x320u, 3u << 8, 0u}, /* the pins are not GPIOs */
     /* Charger detection off; squelch 2, disconnect 7, VBUS comparator on. */
