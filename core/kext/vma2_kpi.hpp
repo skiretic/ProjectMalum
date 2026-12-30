@@ -1077,7 +1077,9 @@ inline uint64_t *clone_vtable(const uint64_t *src_ztv, uint32_t num_slots) noexc
     return copy + 2;
 }
 
-/* The kernel's own function in a slot of a class. kpi_vtable_* points to the table's header, two words before slot 0. */
+/* The kernel's own function in a slot of a class. kpi_vtable_* points to the table's header, two words before slot 0.
+ * Follows inherited() in Pectin's e57c197b by Cosmo (github.com/Cosmo/pectin, MIT license, licenses/pectin.txt), who
+ * found and fixed this first. */
 template <typename Fn> inline Fn inherited(const uint64_t *src_ztv, uint32_t slot) noexcept {
     return reinterpret_cast<Fn>(src_ztv[2u + slot]);
 }
