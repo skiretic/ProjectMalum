@@ -1,7 +1,7 @@
 #!/bin/bash
 # drivers/experimental/mali-g77/metal/build.sh [TEST...]: the renderer's back end for the Mali-G77 and its tests, into build/g77.
 #   desc        descriptors against the packers that Mesa generates
-#   jm          job queue, faults and resets against a model of the job manager
+#   jm          job queue, faults and resets against a model of the job manager; and jm_extra, where it also moves between any two accesses
 #   service     buffers and job queue at their edges, on a software Mali-G77
 #   compositor  the compositor's own pixel test (tests/graphics/test_mfws.c) on a software Mali-G77
 #   frame       whole desktop frames, turned and scaled onto the panel, on the same
@@ -130,7 +130,9 @@ for t; do
     simulator; cxx turn_test "$T/turn_test.cpp"
     link turn $(objects turn_test "${GPU[@]}") "${LIBS[@]}" -framework IOKit -framework CoreFoundation -framework IOSurface ;;
   health) cc health_test "$T/health_test.c" $SAN $WARN; link health $(objects health_test) ;;
-  jm) cxx g77_jm "$K/g77_jm.cpp"; cxx jm_test "$T/jm_test.cpp"; link jm $(objects g77_jm jm_test) ;;
+  jm)
+    cxx g77_jm "$K/g77_jm.cpp"
+    for f in jm jm_extra; do cxx ${f}_test "$T/${f}_test.cpp"; link $f $(objects g77_jm ${f}_test); done ;;
   service)
     simulator; cxx service_test "$T/service_test.cpp"
     link service $(objects service_test "${GPU[@]}") "${LIBS[@]}" -framework IOKit -framework CoreFoundation -framework IOSurface ;;

@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 // Job manager and MMU of the Mali-G77 behind three small interfaces, so that the same code runs in a kext
 // and against the model in jm_test.cpp. No allocation, no locks: the caller serialises the calls (in the
 // kext: a spin lock that the interrupt handler takes too).
@@ -132,9 +133,11 @@ class Gpu {
     void flush_late(bool again);
 
     u32 latest_flush_id() { return io_.read(0x38); }
-    u32 submit(Slot slot, const Job &job); // the job's number, 0 = queue full
-    unsigned queued(Slot slot) const { return slots_[slot].count; }
-    bool active(Slot slot) const { return slots_[slot].running != 0; } // as far as the interrupts have told
+    u32 submit(Slot slot, const Job &job); // the job's number, 0 = not taken
+    unsigned queued(Slot slot) const;      // jobs taken and not yet reported, those in the hardware included
+    bool active(Slot slot) const; // is one of them in the hardware, as far as is known without asking it
+    void hold(bool on);           // on: nothing new goes into the hardware; what is there goes on
+    bool idle();                  // nothing in the hardware, by our books and by the registers
 
     void set_order(u32 order) { order_ = order; }
     u32 order() const { return order_; }
@@ -145,12 +148,6 @@ class Gpu {
     };
     static constexpr u32 MostGivenUp = 3;
     const Flushes &flushes() const { return flushes_; }
-    // Nothing new goes into the hardware while it is held; what is there goes on. Then idle() comes true.
-    void hold(bool on) {
-        held_ = on;
-        if (!on && !dead_) fill();
-    }
-    bool idle(); // by the registers, too
     // The shader cores and the tiler off; the L2 stays on (erratum GPU2017-1336), so the MMU and its flushes work. False: something
     // is queued, held or being repaired, or the cores did not react; everything is as before. Jobs that come wait for get_up().
     bool lie_down();
@@ -159,10 +156,11 @@ class Gpu {
     bool lies() const { return lies_; }
     void clock_is(u32 khz) { clock_khz_ = khz, clock_at_ = io_.now_us(); } // for Early; 0: not known
 
-    void job_interrupt();
+    void job_interrupt(); // also without an interrupt: it looks for itself
     void mmu_interrupt();
     void gpu_interrupt();
-    // Once in a while with a clock: ends jobs that run longer than limit, resets a GPU that does not react.
+    // The only call with a clock, about every 10 ms while there is work. A job that runs longer than limit_us (brief: a quarter)
+    // is stopped; if it does not react within an eighth, the GPU is reset.
     void watch(u64 now_us, u64 limit_us);
     bool dead() const { return dead_; }
     bool stuck() const { return stuck_; }
@@ -201,26 +199,58 @@ class Gpu {
     } // of the last fault: before and after the answer
 
   private:
-    struct Queued {
+    void start_ready();
+    void stop_space(unsigned as);
+    bool holds_space(unsigned as) const;
+    bool no_jobs() const;
+    bool none_in_hardware() const;
+    void end_everything();
+    void recover();
+    void look_at_slots(Look &l);
+
+    // The books of a slot. Written from a specification of the hardware and of what the driver needs.
+    struct Entry {
         Job job;
-        u32 number = 0;
+        u32 number;
     };
-    struct State {
-        Queued ring[Queue];
-        unsigned head = 0, count = 0; // the first 'running' of them are in the hardware
-        unsigned running = 0;
-        u32 next_number = 1, finished = 0; // numbers complete in order
-        u64 failed = 0;                    // bit n: job 'finished - n' failed
-        u32 watched = 0;
-        u64 since_us = 0;
-        bool stopping = false;
-        bool unsure = false;       // the last job in the hardware was kept against JobState
-        unsigned nothing_seen = 0; // calls of watch() in a row
+    // How far the watch is with a job in the hardware
+    enum class Phase : uint8_t { Fresh, Runs, Told, Stopping }; // not seen yet; timed; stop sent; stop timed
+    struct Flight {
+        u64 since = 0;
+        Phase phase = Phase::Fresh;
+        bool kept = false, // JobState said that it had ended, the slot did not
+            quiet = false; // kept, and the last watch() found nothing of it
+        bool told() const { return phase >= Phase::Told; }
     };
-    bool second_runs(unsigned slot);
-    bool may_start_alone(unsigned as);
-    bool has_ended(const State &s, const Sample &x) const;
-    Sample sample(unsigned slot);
+    struct Line {
+        Entry ring[Queue] = {};
+        unsigned first = 0, count = 0; // jobs not reported yet, in the order of their numbers
+        unsigned placed = 0;           // so many of them, from the first on, are in the hardware
+        u32 last = 0;                  // the last number given
+        u64 good = ~0ull;              // results of the last 64 reported jobs, the newest in bit 0
+        Flight flight[2] = {};         // by mark
+        // The mark tells the two jobs in a slot apart: neighbors in the ring differ, as Queue is even.
+        unsigned mark(unsigned i) const { return (first + i) % 2; }
+        const Entry &at(unsigned i) const { return ring[(first + i) % Queue]; }
+        Flight &fly(unsigned i) { return flight[mark(i)]; }
+    };
+    static_assert(Queue % 2 == 0);
+    enum class Before { Waits, Good, Bad };
+    Before before(const Job &job) const;
+    bool advance(Slot slot);
+    void place(Slot slot);
+    void finish(Slot slot, u32 status);
+    void take_ends();
+    void take_failure(Slot slot, u32 bits);
+    void take_success(Slot slot, u32 bits);
+    bool second_ended(Slot slot);
+    void note_empty(Slot slot);
+    void take_back(Slot slot);
+    void order_stop(Slot slot, unsigned i);
+    void end_kept(Slot slot);
+    Sample sample(Slot slot);
+
+    bool may_start_alone(unsigned as); // kept; you call it (1.5)
     bool poll(u32 reg, u32 mask, u32 value, u32 timeout_us);
     bool command(unsigned as, u32 op);
     void switch_off(unsigned as);
@@ -228,13 +258,8 @@ class Gpu {
     void configure(unsigned as, u64 table);
     void region(unsigned as, u64 region);
     void report(unsigned as);
-    void stop_jobs(unsigned as);
     bool reset();
-    void end_all();
-    void fill();
-    void finish(Slot slot, u32 status);
     Error reset_and_power();
-    void recover();
     bool cores_on();
     bool program(unsigned as);
 
@@ -254,7 +279,7 @@ class Gpu {
     Io &io_;
     Events &events_;
     Info info_{};
-    State slots_[Slots];
+    Line lines_[Slots] = {};
     u64 roots_[16] = {};
     u32 resets_ = 0;
     u32 fault_mask_ = ~0u; // what MmuMask holds while the GPU runs
