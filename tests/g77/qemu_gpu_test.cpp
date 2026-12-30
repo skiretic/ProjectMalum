@@ -32,6 +32,7 @@ int main() {
     static Memory memory(64);
     static Test gpu(memory);
     gpu.first_job_lost = false;
+    gpu.tell(0xf00, 15u << 16);
     for (u32 reg : {0x1a0, 0x180, 0x190}) gpu.tell(reg, reg == 0x180 ? 0x660067 : 1);
     PageTable tables[2];
     const u64 at[] = {Picture, Kernel};

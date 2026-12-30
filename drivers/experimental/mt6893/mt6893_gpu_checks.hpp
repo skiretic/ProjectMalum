@@ -28,6 +28,24 @@ inline void write_value_job(volatile uint32_t *job, uint32_t what, uint64_t addr
     job[12] = value;
 }
 
+/* A line for a reset with the power-up after it, and one more if it failed. log: like Env's. */
+template <class Log>
+void log_bring_up(const Log &log, const char *what, const g77::Gpu::BringUp &b) noexcept {
+    constexpr const char *kFailures[] = {"nothing", "no part to switch on", "no reset", "L2", "cores",
+                                         "tiler",   "a part went off again"};
+    const auto &r = b.reset, &p = b.power, &bad = r.fine() ? p : r;
+    const auto us = [](uint64_t t) { return static_cast<uint32_t>(t < ~0u ? t : ~0u); };
+    log("%s: %s, us: reset %u, settling %u, L2 %u, cores %u, tiler %u; ready right after the reset: "
+        "L2 %#x, cores %#x, tiler %#x\n",
+        what, r.needed_hard_reset ? "HARD" : "soft",
+        us(r.needed_hard_reset ? r.waits.hard_reset : r.waits.soft_reset), us(p.waits.settle), us(p.waits.l2),
+        us(p.waits.cores), us(p.waits.tiler), r.ready_after_reset.l2, r.ready_after_reset.cores,
+        r.ready_after_reset.tiler);
+    if (!bad.fine())
+        log("%s FAILED: %s, register %#x reads %#x\n", what, kFailures[static_cast<unsigned>(bad.failure)],
+            bad.last_offset, bad.last_value);
+}
+
 template <class Env> class Checks final : public g77::Events {
   public:
     constexpr Checks(Env &env, g77::Gpu &gpu) : env_(env), gpu_(gpu) {}
@@ -37,9 +55,16 @@ template <class Env> class Checks final : public g77::Events {
         const g77::Info &i = gpu_.info();
         env_.log("GPU %#x, MMU %#x, address spaces %#x, slots %#x, L2 %#x, cores %#x, tiler %#x\n", i.id,
                  i.mmu_features, i.as_present, i.js_present, i.l2, i.shader, i.tiler);
+        /* step 6 starts the GPU ten times more */
+        if (!told_ || e != g77::Gpu::Error::None) {
+            told_ = true;
+            tell("first reset", gpu_.first_bring_up());
+            tell("last reset", gpu_.last_bring_up());
+        }
         if (e != g77::Gpu::Error::None) {
-            constexpr const char *kNames[] = {"none",      "another GPU", "no reset", "L2 off",
-                                              "cores off", "tiler off",   "MMU",      "halted"};
+            constexpr const char *kNames[] = {
+                "none",      "another GPU", "no reset", "L2 off",   "cores off",
+                "tiler off", "MMU",         "halted",   "no parts", "a part went off again"};
             env_.log("reset FAILED: %s\n", kNames[static_cast<unsigned>(e)]);
             return false;
         }
@@ -140,6 +165,7 @@ template <class Env> class Checks final : public g77::Events {
         const bool freed = watched(next);
         env_.log("reset after an unanswered fault: %u resets, GPU %s, the slot is %s\n",
                  gpu_.resets() - resets, gpu_.stuck() ? "STUCK" : "answers", freed ? "free" : "BLOCKED");
+        if (gpu_.resets() != resets) tell("last reset", gpu_.last_bring_up());
         look("after the reset");
         if (!freed || gpu_.dead() || gpu_.resets() != resets + 1) {
             env_.log("reset after a fault FAILED\n");
@@ -161,6 +187,10 @@ template <class Env> class Checks final : public g77::Events {
 
   private:
     static constexpr uint32_t kHangUs = 500000;
+    bool told_ = false;
+    void tell(const char *what, const g77::Gpu::BringUp &b) noexcept {
+        log_bring_up([this](auto... a) { env_.log(a...); }, what, b);
+    }
     void print_look(const char *when, const g77::Gpu::Look &l) noexcept {
         env_.log("%s: MMU raw %#x masked %#x mask %#x, space busy %#x config %#x, fault %#x at %#llx\n", when,
                  l.mmu_raw, l.mmu_masked, l.mmu_mask, l.as_status, l.config, l.fault_status, l.fault_address);
@@ -205,6 +235,7 @@ template <class Env> class Checks final : public g77::Events {
         const bool freed = watched(next);
         env_.log("the watch: %u resets, GPU %s, the slot is %s\n", gpu_.resets() - resets,
                  gpu_.stuck() ? "STUCK" : "answers", freed ? "FREE" : "still blocked");
+        if (gpu_.resets() != resets) tell("last reset", gpu_.last_bring_up());
         look("after the watch");
         if (freed && !gpu_.dead()) env_.log("jobs after that: %s\n", jobs(16) ? "good" : "FAILED");
     }

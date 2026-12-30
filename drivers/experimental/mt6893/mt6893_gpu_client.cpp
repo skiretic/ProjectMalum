@@ -12,6 +12,7 @@
 
 #include "mt6893_gpu_client.hpp"
 #include "mt6893_clock.hpp"
+#include "mt6893_gpu_checks.hpp"
 #include "mt6893_gpu_clock.hpp"
 #include "mt6893_load_log.hpp"
 #include "mt6893_safety.hpp"
@@ -194,6 +195,10 @@ const char *name_of(u64 owner) noexcept {
     return "?";
 }
 
+[[gnu::cold, gnu::noinline]] void tell_reset(const g77::Gpu::BringUp &b) noexcept {
+    mt6893_gpu::log_bring_up([](auto... a) { klog(a...); }, "[MT6893-GPU] last reset", b);
+}
+
 /* Takes ended jobs back, tells who waits for them, and looks after a GPU that hangs. */
 void worker(void *) noexcept {
     for (;;) {
@@ -207,10 +212,13 @@ void worker(void *) noexcept {
                                    g->hardware.simulated ? kJobLimitUs * kSimulatedSlower : kJobLimitUs);
             const u32 resets = g->hardware.gpu->resets();
             const bool stuck = g->hardware.gpu->stuck();
+            g77::Gpu::BringUp done;
+            if (resets != g->resets_told) done = g->hardware.gpu->last_bring_up();
             g->memory.unlock_gpu();
             if (resets != g->resets_told) {
                 klog("[MT6893-GPU] reset %u because of a hang%s\n", resets,
                      stuck ? ": the GPU did NOT react. Its memory is kept" : "");
+                tell_reset(done);
                 g->resets_told = resets;
             }
             if (g->service.work_to_collect()) {
@@ -252,10 +260,12 @@ void worker(void *) noexcept {
                 g->given_up = true;
                 g->memory.lock_gpu();
                 const bool quiet = g->hardware.gpu->halt();
+                const g77::Gpu::BringUp off = g->hardware.gpu->last_bring_up();
                 g->memory.unlock_gpu();
                 klog("[MT6893-GPU] %s, the GPU is %s\n",
                      g->hardware.tests_only ? "tests STOPPED" : "GIVEN UP, the CPU draws",
                      quiet ? "reset and off" : "STILL RUNNING");
+                tell_reset(off);
                 g->service.collect();
                 kpi_IOLockWakeup(g->lock, g, false);
             }

@@ -14,6 +14,8 @@ inline int error_limit = 20;
 inline bool go_on = false; /* a macOS in QEMU: without its GPU everything would look like a hang */
 #define CHECK(c, ...) do { if (!(c)) { errors++; if (errors <= error_limit + 1) { printf("%s:%d: %s ", __FILE_NAME__, __LINE__, #c); printf("" __VA_ARGS__); puts(""); } if (errors > error_limit && !go_on) exit(1); } } while (0)
 
+#include "model_power.h"
+
 namespace g77 {
 struct Memory : TableMemory {
     virtual ~Memory() = default; // cpu: what the CPU wrote, ram: what the GPU sees
@@ -48,6 +50,8 @@ struct Model : Io {
     u32 raw = 0, state = 0, mmu_raw = 0, gpu_raw = 0, reads = 0, writes = 0;
     unsigned resets = 0;
     u64 us = 0, executed = 0;
+    u32 cores = 0x660067;
+    PowerModel power{us}; // when a reset is over and the parts are ready
     // A job whose access has no translation waits, also after a hard stop, and an update with the same tables does not end it:
     // seen on the device on 2026-12-27. It ends when its address space is switched off or the GPU is reset. The update looks
     // the address up again; it is not known if that is reported ('repeats').
@@ -82,16 +86,18 @@ struct Model : Io {
     bool caches_stuck = false, cores_stuck = false; // no answer; a reset mends the cores
     unsigned rests = 0;
     bool late_report = false; // a stopped job faults once more just before it ends
-    bool first_job_lost = true, reset_fails = false, slow_start = false;
+    bool first_job_lost = true, &reset_fails = power.fails, slow_start = false;
     explicit Model(Memory &memory) : m(memory) {}
 
     u32 read(u32 reg) override {
         reads++;
+        power.access(reg);
         switch (reg) {
+        case 0x140: return power.ready(PowerModel::Cores); case 0x150: return power.ready(PowerModel::Tiler); case 0x160: return power.ready(PowerModel::L2);
         case 0x000: return 0x90800010; case 0x014: return 0x2830; case 0x018: return 0xff; case 0x01c: return 7;
-        case 0x100: return 0x660067; case 0x110: return 1; case 0x120: return 1; case 0x020: return gpu_raw;
+        case 0x100: return cores; case 0x110: return 1; case 0x120: return 1; case 0x020: return gpu_raw | power.event();
         case 0x1000: return raw | raw_stuck; case 0x1010: return state; case 0x2000: return mmu_raw;
-        case 0x02c: return gpu_raw & r[0x028]; case 0x100c: return raw & r[0x1008]; case 0x200c: return mmu_raw & r[0x2008]; }
+        case 0x02c: return (gpu_raw | power.event()) & r[0x028]; case 0x100c: return raw & r[0x1008]; case 0x200c: return mmu_raw & r[0x2008]; }
         if (mmu_busy && reg >= 0x2400 && reg < 0x2800 && (reg & 0x3f) == 0x28) return 1;
         if (reg >= 0x2400 && reg < 0x2800 && (reg & 0x3f) == 0x28) return waits((reg - 0x2400) / 0x40);
         for (unsigned n = 0; n < Slots; n++) {
@@ -104,14 +110,14 @@ struct Model : Io {
     }
     void write(u32 reg, u32 v) override {
         writes++;
+        power.access(reg);
         if (reg == 0x030) {
             if (v == 8) { // clean and invalidate the caches
-                CHECK(r[0x160]);
+                CHECK(power.ready(PowerModel::L2));
                 if (!caches_stuck) gpu_raw |= 1u << 17;
                 return;
             }
-            CHECK(v == 1 || v == 2);
-            if (reset_fails) return;
+            if (!power.command(v, r[0x028], r[0x1008], r[0x2008])) return;
             for (auto &x : s) resets_while_waiting += x.active && x.faulted;
             locking = 0;
             for (auto &x : s) x = S{};
@@ -119,19 +125,24 @@ struct Model : Io {
             mmu_busy = cores_stuck = false; offs_ignored = 0;
             r.clear(); tlb.clear(); translations_dropped(); raw = state = mmu_raw = 0;
             for (auto &a : as) a = As{};
-            gpu_raw |= 1 << 8; resets++;
+            if (power.opens_masks) r[0x028] = r[0x1008] = r[0x2008] = ~0u;
+            resets++;
             return;
         }
-        if (reg == 0x024) { gpu_raw &= ~v; return; }
-        if (reg == 0x1a0) { r[0x160] = v; return; }
-        if (reg == 0x180) { CHECK(r[0x160]); if (!cores_stuck) r[0x140] = v; return; }
-        if (reg == 0x190) { CHECK(r[0x160]); r[0x150] = v; return; }
+        if (reg == 0x024) { gpu_raw &= ~v; power.clear(v); return; }
+        if (reg == 0x1a0) {
+            CHECK(!r[0x028] && !r[0x1008] && !r[0x2008], "interrupts on during the power-up");
+            CHECK(!(gpu_raw & (0x81 | 1u << 17)), "old events left");
+            return power.on(PowerModel::L2, v, r[0x304] == 31);
+        }
+        if (reg == 0x180) return power.on(PowerModel::Cores, cores_stuck ? 0 : v, r[0xf04] == 1u << 29);
+        if (reg == 0x190) return power.on(PowerModel::Tiler, v, true);
         if (reg == 0x1c0) {
             for (auto &x : s) CHECK(!x.active && !x.pending, "cores off under a job");
-            rests++, r[0x140] = 0;
+            rests++, power.off(PowerModel::Cores);
             return;
         }
-        if (reg == 0x1d0) { r[0x150] = 0; return; }
+        if (reg == 0x1d0) return power.off(PowerModel::Tiler);
         if (reg == 0x1004) {
             raw &= ~v;
             for (unsigned n = 0; n < Slots; n++)
@@ -152,7 +163,7 @@ struct Model : Io {
                 unflushed += !(flushed & bit);
                 flushed = 0;
             }
-            if (o == 0x60) { CHECK(r[0x140] == 0x660067 && r[0x150] == 1 && r[0x160] == 1); s[n].pending = v == 1; if (v == 1 && !s[n].active && !loading[n].on && !(slow_start && rand() % 2)) step(n); return; }
+            if (o == 0x60) { CHECK(power.ready(PowerModel::Cores) == 0x660067 && power.ready(PowerModel::Tiler) == 1 && power.ready(PowerModel::L2) == 1 && r[0xf00] == 15u << 16); s[n].pending = v == 1; if (v == 1 && !s[n].active && !loading[n].on && !(slow_start && rand() % 2)) step(n); return; }
             if (o == 0x20) {
                 CHECK(v == 5 || v == 7);
                 if (s[n].active && (s[n].config >> 11 & 1) == (v == 7) && !s[n].stuck) { if (s[n].walking) s[n].stop = true; else end(n, 4); }

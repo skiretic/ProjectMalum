@@ -104,6 +104,104 @@ struct Rig {
     }
 };
 
+// The reset and the power-up with signs that come late, wrongly or never.
+struct Bare { // a GPU that nobody has started
+    Memory m{64};
+    Model g{m};
+    Log log;
+    Gpu gpu{g, log};
+    PowerModel &p = g.power;
+    bool parts() { return p.ready(PowerModel::L2) == 1 && p.ready(PowerModel::Cores) == 0x660067 && p.ready(PowerModel::Tiler) == 1; }
+    bool off() { return !g.r[0x028] && !g.r[0x1008] && !g.r[0x2008]; } // no interrupt
+};
+static void bring_ups() {
+    using Error = Gpu::Error;
+    using bring_up::Failure;
+    {   // everything as usual, with leftovers
+        Bare b;
+        b.g.gpu_raw = 0x81 | 1u << 17;
+        CHECK(b.gpu.start() == Error::None && b.parts() && !b.gpu.dead() && !b.gpu.stuck() && b.p.soft == 2 && !b.p.hard);
+        CHECK(b.g.r[0x028] == 0x81 && b.g.r[0x1008] == 0x30003 && b.g.r[0x2008] == ~0u && !(b.g.gpu_raw & 0x81));
+        const auto &one = b.gpu.first_bring_up(), &two = b.gpu.last_bring_up();
+        for (const auto *u : {&one, &two}) {
+            const auto &w = u->power.waits;
+            CHECK(u->reset.fine() && u->power.fine() && !u->reset.needed_hard_reset);
+            CHECK(u->reset.waits.soft_reset >= 23 && u->reset.waits.soft_reset < 27 && w.l2 >= 11 && w.l2 < 15 && w.cores >= 9 && w.cores < 13 && w.tiler >= 5 && w.tiler < 9);
+        }
+        // the first one found everything off, the second one what the first had left, for the moment that this model gives it
+        CHECK(!one.reset.ready_after_reset.l2 && !two.reset.ready_after_reset.l2);
+        b.p.stale_us = 5;
+        CHECK(b.gpu.start() == Error::None && b.parts());
+        CHECK(two.reset.ready_after_reset.l2 == 1 && two.reset.ready_after_reset.cores == 0x660067 && two.reset.ready_after_reset.tiler == 1 && two.power.waits.settle >= 4);
+        CHECK(one.reset.ready_after_reset.l2 == 1);
+        CHECK(b.gpu.halt() && b.off() && b.gpu.last_bring_up().reset.fine() && b.gpu.last_bring_up().power.last_offset == 0); // a reset alone
+    }
+    {   // as late as it may be
+        Bare b;
+        b.p.soft_us = 9900, b.p.on_us[0] = b.p.on_us[1] = b.p.on_us[2] = 4900;
+        CHECK(b.gpu.start() == Error::None && b.parts() && !b.p.hard);
+    }
+    {   // a reset that opens the masks: PowerModel::on() and the end look at them
+        Bare b;
+        b.p.opens_masks = true;
+        CHECK(b.gpu.start() == Error::None && b.parts() && b.g.r[0x028] == 0x81);
+        CHECK(b.gpu.halt() && b.off());
+    }
+    {   // only the hard reset
+        Bare b;
+        b.p.soft_fails = true;
+        CHECK(b.gpu.start() == Error::None && b.parts() && !b.gpu.stuck() && b.p.soft == 2 && b.p.hard == 2);
+        CHECK(b.gpu.first_bring_up().reset.needed_hard_reset && b.gpu.last_bring_up().reset.needed_hard_reset);
+    }
+    {   // none: no request for power, no second try, and the GPU may still write
+        Bare b;
+        b.p.fails = true;
+        const u32 writes = b.g.writes;
+        CHECK(b.gpu.start() == Error::Reset && b.gpu.stuck() && b.gpu.dead() && b.p.soft == 1 && b.p.hard == 1 && b.g.us < 25000 && b.g.writes - writes < 10);
+        CHECK(b.gpu.first_bring_up().reset.failure == Failure::reset && b.gpu.last_bring_up().reset.failure == Failure::reset);
+        CHECK(!b.gpu.halt());
+        b.p.fails = false, b.gpu.allow_start();
+        CHECK(b.gpu.start() == Error::None && !b.gpu.stuck() && b.parts());
+    }
+    const struct { PowerModel::Part part; u32 bits; Error error; } bad[] = {
+        {PowerModel::L2, 1, Error::L2}, {PowerModel::Cores, 0x660067, Error::Shader}, {PowerModel::Cores, 0x400000, Error::Shader}, {PowerModel::Tiler, 1, Error::Tiler}};
+    for (const auto &x : bad) { // a part that never comes: reset, so nothing writes, and off for the CPU
+        Bare b;
+        b.p.never[x.part] = x.bits;
+        CHECK(b.gpu.start() == x.error && !b.gpu.stuck() && b.gpu.dead() && b.off() && b.g.us < 8000 && b.p.soft == 1);
+        CHECK(!b.gpu.first_bring_up().power.fine() && b.gpu.halt());
+        b.p.never[x.part] = 0, b.gpu.allow_start();
+        CHECK(b.gpu.start() == Error::None && b.parts());
+    }
+    for (int part : {0, 1, 2}) { // ready once, and gone again
+        Bare b;
+        b.p.lose = part;
+        CHECK(b.gpu.start() == Error::LostAgain && !b.gpu.stuck() && b.gpu.dead() && b.off(), "part %d", part);
+    }
+    {
+        Bare b;
+        b.g.cores = 0;
+        CHECK(b.gpu.start() == Error::NoParts && b.gpu.dead() && b.off());
+    }
+    for (int kind = 0; kind < 4; kind++) { // a hang, and then: a good reset, a hard one, cores that do not come, no reset
+        auto r = std::make_unique<Rig>();
+        CHECK(r->gpu.submit(Vertex, {.chain = r->job(0, 1, 126, 0, 0)}) == 1);
+        CHECK(r->gpu.submit(Vertex, {.chain = r->job(0, 2, G77_JOB_WRITE_VALUE, 0x77, Rig::VA + 0x80000)}) == 2);
+        CHECK(r->gpu.submit(Vertex, {.chain = r->job(0, 3, G77_JOB_WRITE_VALUE, 0x78, Rig::VA + 0x80004)}) == 3);
+        r->run();
+        PowerModel &p = r->g.power;
+        p.soft_fails = kind == 1, p.never[0] = kind == 2 ? 1 : 0, p.fails = kind == 3;
+        const u64 us = r->g.us;
+        for (u64 t = 0; t < 2000000; t += 100000) r->gpu.watch(t + 9000000000ull, 500000);
+        r->run();
+        CHECK(r->gpu.resets() == 1 && r->gpu.dead() == (kind > 1) && r->gpu.stuck() == (kind == 3) && r->g.us - us < 35000);
+        CHECK(r->log.jobs.size() == 3 && !r->gpu.queued(Vertex) && r->log.jobs[0].status == Terminated);
+        CHECK((r->log.jobs[2].status == Done) == (kind < 2) && (r->result(0, 0x80004) == 0x78) == (kind < 2));
+        CHECK(r->gpu.last_bring_up().reset.needed_hard_reset == (kind & 1) && r->gpu.last_bring_up().power.fine() == (kind != 2));
+        CHECK(r->gpu.halt() == (kind != 3));
+    }
+}
+
 static void simple() {
     auto r = std::make_unique<Rig>();
     CHECK(r->g.resets == 2);
@@ -488,6 +586,7 @@ static u64 random_run(unsigned seed, int count, unsigned gap = 0, u32 order = 0)
 
 int main() {
     tables();
+    bring_ups();
     simple();
     rests();
     orders();

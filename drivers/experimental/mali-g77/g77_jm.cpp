@@ -2,7 +2,10 @@
  * Hardware facts of the job slots from: Panfrost for FreeBSD, panfrost_regs.h (BSD-2-Clause); Mesa (MIT); Linux's panfrost
  * (GPL-2.0), as plain facts in a written specification; measured on the device. The slots' code was written from that
  * specification alone, without the driver it replaces or another one at hand. No code taken.
- * Hardware facts of the reset, the power and the MMU from: Linux's panfrost (GPL-2.0) and panthor (GPL-2.0 or MIT). */
+ * Hardware facts of the MMU from: Linux's panthor_mmu.c and panthor_regs.h (GPL-2.0 or MIT). Of the reset, the power and the settings
+ * in g77_reset.hpp from: panthor_regs.h and panthor_gpu.c (GPL-2.0 or MIT), Panfrost for FreeBSD, and Linux's panfrost (GPL-2.0) for the
+ * hard reset's number and two settings, as plain facts in a specification, from which alone it was written. Measured on the device:
+ * the second reset, and how a page fault ends. */
 #include "g77_jm.hpp"
 
 namespace g77 {
@@ -21,15 +24,10 @@ enum : u32 {
     L2Present = 0x120,
     ShaderReady = 0x140,
     TilerReady = 0x150,
-    L2Ready = 0x160,
     ShaderOn = 0x180,
     TilerOn = 0x190,
-    L2On = 0x1a0,
     ShaderOff = 0x1c0,
     TilerOff = 0x1d0,
-    CoherencyEnable = 0x304,
-    JmConfig = 0xf00,
-    ShaderConfig = 0xf04,
     JobRaw = 0x1000,
     JobClear = 0x1004,
     JobMask = 0x1008,
@@ -39,10 +37,7 @@ enum : u32 {
     MmuMask = 0x2008,
 };
 enum : u32 {
-    SoftReset = 1,
-    HardReset = 2,
     CleanInvalidate = 8,
-    ResetDone = 1u << 8,
     CachesDone = 1u << 17,
     GpuFaults = 1u << 0 | 1u << 7
 };
@@ -225,30 +220,28 @@ bool Gpu::poll(u32 reg, u32 mask, u32 value, u32 timeout_us) {
     }
 }
 G77_RARE bool Gpu::reset() {
-    io_.write(GpuMask, 0);
-    io_.write(JobMask, 0);
-    io_.write(MmuMask, 0);
-    io_.write(GpuClear, ResetDone);
-    io_.write(GpuCommand, SoftReset);
-    stuck_ = !poll(GpuRaw, ResetDone, ResetDone, 10000);
-    if (stuck_) {
-        io_.write(GpuCommand, HardReset);
-        stuck_ = !poll(GpuRaw, ResetDone, ResetDone, 10000);
-    }
+    last_ = {};
+    last_.reset = bring_up::reset(io_);
+    stuck_ = !last_.reset.fine();
     return !stuck_;
 }
 G77_RARE Gpu::Error Gpu::reset_and_power() {
     if (!reset()) return Error::Reset;
-    io_.write(GpuClear, ~0u);
-    io_.write(CoherencyEnable, 31);    // no snooping on this SoC
-    io_.write(ShaderConfig, 1u << 29); // TTRX_2968, TTRX_3162
-    io_.write(JmConfig, 0xf << 16);    // vertices per IDVS group
-    io_.write(L2On, info_.l2);
-    if (!poll(L2Ready, info_.l2, info_.l2, 20000)) return Error::L2;
-    io_.write(ShaderOn, info_.shader);
-    if (!poll(ShaderReady, info_.shader, info_.shader, 20000)) return Error::Shader;
-    io_.write(TilerOn, info_.tiler);
-    if (!poll(TilerReady, info_.tiler, info_.tiler, 20000)) return Error::Tiler;
+    last_.power = bring_up::power_up(io_, {.cores = info_.shader, .tiler = info_.tiler, .l2 = info_.l2});
+    switch (last_.power.failure) {
+    case bring_up::Failure::none:
+        break;
+    case bring_up::Failure::l2:
+        return Error::L2;
+    case bring_up::Failure::cores:
+        return Error::Shader;
+    case bring_up::Failure::tiler:
+        return Error::Tiler;
+    case bring_up::Failure::mask_refused:
+        return Error::NoParts;
+    default:
+        return Error::LostAgain;
+    }
     lies_ = false;
     for (unsigned as = 0; as < 16; as++)
         if (info_.as_present >> as & 1 && !program(as)) return Error::Mmu;
@@ -269,10 +262,12 @@ G77_RARE Gpu::Error Gpu::start() {
     info_.l2 = io_.read(L2Present);
     info_.shader = io_.read(ShaderPresent);
     info_.tiler = io_.read(TilerPresent);
-    if (Error e = reset_and_power(); e != Error::None) return e;
+    Error e = reset_and_power();
+    first_ = last_;
+    if (e != Error::None) return e;
     // Seen on this chip under Linux: the first job after the first power-up is taken and never runs, and
     // runs after a second reset.
-    if (Error e = reset_and_power(); e != Error::None) return e;
+    if (e = reset_and_power(); e != Error::None) return e;
     dead_ = false;
     return Error::None;
 }

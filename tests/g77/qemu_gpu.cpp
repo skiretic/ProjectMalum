@@ -38,6 +38,7 @@ struct Guest : Memory {
 // takes away memory that a queued job uses.
 struct Hardware : SoftGpu {
     using SoftGpu::SoftGpu;
+    const bool no_clock = (power.at_once(), true); // the kext's waits do not come here
     std::mutex lock;
     bool drawing = false;
     std::vector<std::pair<u32, u32>> later;

@@ -6,6 +6,8 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#include "g77_reset.hpp"
+
 namespace g77 {
 using u16 = uint16_t;
 using u32 = uint32_t;
@@ -15,7 +17,7 @@ struct Io {
     virtual u32 read(u32 reg) = 0;
     virtual void write(u32 reg, u32 value) = 0;
     virtual void delay_us(u32 us) = 0;
-    virtual u64 now_us() { return 0; } // for Gpu::Ends only
+    virtual u64 now_us() { return 0; } // for reports only
 
   protected:
     ~Io() = default;
@@ -101,7 +103,7 @@ enum Order : u32 {
 class Gpu {
   public:
     static constexpr unsigned Queue = 64;
-    enum class Error { None, WrongGpu, Reset, L2, Shader, Tiler, Mmu, Halted };
+    enum class Error { None, WrongGpu, Reset, L2, Shader, Tiler, Mmu, Halted, NoParts, LostAgain };
 
     constexpr Gpu(Io &io, Events &events) : io_(io), events_(events) {}
 
@@ -165,6 +167,12 @@ class Gpu {
     bool dead() const { return dead_; }
     bool stuck() const { return stuck_; }
     u32 resets() const { return resets_; }
+    // What a reset and the power-up after it came to, and how long each wait took. power stays empty if there was none.
+    struct BringUp {
+        bring_up::Result reset{}, power{};
+    };
+    const BringUp &first_bring_up() const { return first_; } // of the two in the last start()
+    const BringUp &last_bring_up() const { return last_; }
     // Is a job ever taken for done while it still runs? Then its own interrupt comes later and finds nothing to end.
     struct Ends {
         u32 both = 0; // interrupts that ended two jobs of a slot at once, as JobState says
@@ -270,6 +278,7 @@ class Gpu {
         unsigned as, step;
         bool active, update_due;
     } flush_{};
+    BringUp first_{}, last_{};
     Look fault_looks_[2] = {};
     Ends ends_[Slots];
     Flushes flushes_{};

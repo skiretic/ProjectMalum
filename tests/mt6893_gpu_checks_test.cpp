@@ -17,13 +17,15 @@ using namespace g77;
 using namespace malum::mt6893_gpu;
 
 static int g_failures = 0;
-#define CHECK(cond)                                                                                          \
+#define CHECK(cond, ...)                                                                                     \
     do {                                                                                                     \
         if (!(cond)) {                                                                                       \
             std::fprintf(stderr, "FAIL %s:%d: %s\n", __FILE__, __LINE__, #cond);                             \
             ++g_failures;                                                                                    \
         }                                                                                                    \
     } while (0)
+
+#include "g77/model_power.h"
 
 enum class Break {
     None,
@@ -36,7 +38,12 @@ enum class Break {
     NoTimestamp,
     OtherGpu,
     MmuStuck,
-    FaultStays
+    FaultStays,
+    HardOnly,
+    NoL2,
+    NoCore,
+    NoTiler,
+    PartLost
 };
 
 struct Memory final : TableMemory {
@@ -62,15 +69,31 @@ struct Model final : Io {
     u64 root = 0, clock = 1000000;
     u32 job_raw = 0, job_state = 0, mmu_raw = 0, gpu_raw = 0;
     unsigned resets = 0;
+    PowerModel power{clock};
 
-    Model(Memory &m, Break b) : memory(m), broken(b) {}
+    Model(Memory &m, Break b) : memory(m), broken(b) {
+        power.fails = b == Break::NoReset;
+        power.soft_fails = b == Break::HardOnly;
+        power.never[PowerModel::L2] = b == Break::NoL2;
+        power.never[PowerModel::Cores] = b == Break::NoCore ? 0x20 : 0;
+        power.never[PowerModel::Tiler] = b == Break::NoTiler;
+        if (b == Break::PartLost) power.lose = PowerModel::Tiler;
+    }
     void delay_us(u32 us) override { clock += us; }
+    u64 now_us() override { return clock; }
     bool line(unsigned i) {
         return i == 0 ? gpu_raw & r[0x28] : i == 1 ? mmu_raw & r[0x2008] : job_raw & r[0x1008];
     }
 
     u32 read(u32 reg) override {
+        power.access(reg);
         switch (reg) {
+        case 0x140:
+            return power.ready(PowerModel::Cores);
+        case 0x150:
+            return power.ready(PowerModel::Tiler);
+        case 0x160:
+            return power.ready(PowerModel::L2);
         case 0x000:
             return broken == Break::OtherGpu ? 0x70930000 : 0x90800010;
         case 0x018:
@@ -78,7 +101,7 @@ struct Model final : Io {
         case 0x01C:
             return 7;
         case 0x020:
-            return gpu_raw;
+            return gpu_raw | power.event();
         case 0x100:
             return 0x660067;
         case 0x110:
@@ -100,20 +123,26 @@ struct Model final : Io {
         return r[reg];
     }
     void write(u32 reg, u32 v) override {
+        power.access(reg);
         if (reg == 0x030) {
-            if (broken == Break::NoReset) return;
+            if (!power.command(v, r[0x28], r[0x1008], r[0x2008])) return;
             r.clear();
             slot = {};
             job_raw = job_state = mmu_raw = 0;
             root = 0;
-            gpu_raw = 1 << 8;
+            gpu_raw = 0;
             ++resets;
         } else if (reg == 0x024) {
             gpu_raw &= ~v;
-        } else if (reg == 0x1A0 || reg == 0x180 || reg == 0x190) {
-            r[reg - 0x40] = v;
+            power.clear(v);
+        } else if (reg == 0x1A0) {
+            power.on(PowerModel::L2, v, r[0x304] == 31);
+        } else if (reg == 0x180) {
+            power.on(PowerModel::Cores, v, r[0xF04] == 1u << 29);
+        } else if (reg == 0x190) {
+            power.on(PowerModel::Tiler, v, true);
         } else if (reg == 0x1C0 || reg == 0x1D0) {
-            r[reg - 0x80] = 0;
+            power.off(reg == 0x1C0 ? PowerModel::Cores : PowerModel::Tiler);
         } else if (reg == 0x1004) {
             job_raw &= ~v;
             job_state = slot.active << 1 | slot.waiting << 17;
@@ -255,6 +284,15 @@ static int run(Break b, std::string *text = nullptr) {
 int main() {
     std::string text;
     CHECK(run(Break::None, &text) == 6);
+    const auto count = [&](const char *what) {
+        int n = 0;
+        for (size_t at = 0; (at = text.find(what, at)) != std::string::npos; ++at)
+            ++n;
+        return n;
+    };
+    /* the start's two, once, and the one on purpose at the end */
+    CHECK(count("first reset: soft, us: reset 24, settling 0, L2 12, cores 10, tiler 6;") == 1);
+    CHECK(count("last reset: soft, us: reset 24, settling 0, L2 12, cores 10, tiler 6;") == 2);
     if (g_failures) std::fputs(text.c_str(), stderr);
     const struct {
         Break what;
@@ -262,13 +300,27 @@ int main() {
     } broken[] = {{Break::NoReset, 2},       {Break::OtherGpu, 2},      {Break::MmuStuck, 2},
                   {Break::FirstJobsLost, 3}, {Break::NoWrite, 3},       {Break::NoTimestamp, 6},
                   {Break::NoInterrupt, 4},   {Break::NoFaultReport, 5}, {Break::WrongAddress, 5},
-                  {Break::FaultStays, 5}};
+                  {Break::FaultStays, 5},    {Break::HardOnly, 6},      {Break::NoL2, 2},
+                  {Break::NoCore, 2},        {Break::NoTiler, 2},       {Break::PartLost, 2}};
     for (const auto &b : broken) {
         const int last = run(b.what, &text);
         if (last != b.last)
             std::fprintf(stderr, "break %d: step %d\n%s", static_cast<int>(b.what), last, text.c_str());
         CHECK(last == b.last);
-        CHECK(text.find("FAILED") != std::string::npos || b.what == Break::NoTimestamp);
+        CHECK(text.find("FAILED") != std::string::npos || b.what == Break::NoTimestamp ||
+              b.what == Break::HardOnly);
+        const struct {
+            Break what;
+            const char *says;
+        } lines[] = {{Break::NoReset, "HARD, us: reset 10000, settling 0, L2 0, cores 0, tiler 0;"},
+                     {Break::HardOnly, "HARD, us: reset 42, settling 0, L2 12,"},
+                     {Break::NoReset, "FAILED: no reset, register 0x20 reads 0"},
+                     {Break::NoL2, "FAILED: L2, register 0x160 reads 0"},
+                     {Break::NoCore, "FAILED: cores, register 0x140 reads 0x660047"},
+                     {Break::NoTiler, "FAILED: tiler, register 0x150 reads 0"},
+                     {Break::PartLost, "FAILED: a part went off again, register 0x150 reads 0"}};
+        for (const auto &l : lines)
+            CHECK(l.what != b.what || text.find(l.says) != std::string::npos);
         /* the step goes on as far as the reset, and says that it frees the slot */
         if (b.what == Break::FaultStays || b.what == Break::NoFaultReport) {
             CHECK(text.find("the watch: 1 resets, GPU answers, the slot is FREE") != std::string::npos);
