@@ -730,6 +730,8 @@ MALUM_COMMAND_ERRORS("render command encoder")
 }
 - (void)rvStoreVisibility {
     if (_failed || !_nvis) return;
+    /* Passes before this one, also held back ones, still read what was there. */
+    mfrp_wait_cpu(_visBuf->_boHandle, 0);
     uint8_t *base = (uint8_t *)rv_buf_cpu(_visBuf);
     if (!base) {
         [self rvFail:"the visibilityResultBuffer has no memory the CPU can write"];
