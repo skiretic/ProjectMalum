@@ -965,10 +965,28 @@ void SoftGpu::vertex_job(u64 job, u32 *status) {
         CHECK((j[5] >> 16) == (j[4] >> 16) - 1, "tiler jobs wait for one another");
         CHECK((j[4] >> 16) != 1, "a chain begins with the tiler context %llx of another: list %llu, %u bytes", context, list, t[40]);
     }
-    const u64 packets = addr(h, 2) + used, size = ((u64)total * packet + 63) & ~63ull;
+    // This model keeps one packet for every index. The hardware takes other amounts, only partly known (mfv9_heap.h). G77_HEAP_MODEL=worst
+    // takes as much as was measured there for points: 300 bytes for a vertex without indices, 790 for an index that was not among the
+    // 32 before it (which ones the hardware remembers is a guess). G77_HEAP_SILENT: a full heap loses the draw, and the job ends well.
+    static const bool worst = getenv("G77_HEAP_MODEL") && !strcmp(getenv("G77_HEAP_MODEL"), "worst"), silent = getenv("G77_HEAP_SILENT");
+    const u64 packets = addr(h, 2) + used, start = used;
+    u64 size = ((u64)total * packet + 63) & ~63ull;
+    if (worst) {
+        u64 fresh = 0;
+        for (unsigned i = 0; type && i < count; i++) fresh += std::find(index.begin() + (i < 32 ? 0 : i - 32), index.begin() + i, index[i]) == index.begin() + i;
+        size = std::max(size, ((type ? fresh * 790 : count * 300ull) * instances + 63) & ~63ull);
+    }
     used += size;
     heap_peak = std::max(heap_peak, used);
-    if (used > h[1]) { *status = 0x60; return; } // out of memory
+    if (worst || used > h[1]) // what no packet lies in is written, too
+        for (u64 at = start; at < std::min<u64>(used, h[1]); at += 4096) put(addr(h, 2) + at, &worst, 1);
+    if (used > h[1]) {
+        heaps_full++;
+        if (!silent) { *status = 0x60; return; } // out of memory
+        const u32 end = h[1];
+        put(context, &list, 8), put(context + 160, &end, 4);
+        return;
+    }
     put(context, &list, 8);
     const u32 mark = (u32)used;
     put(context + 160, &mark, 4);

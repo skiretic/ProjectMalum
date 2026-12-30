@@ -17,7 +17,7 @@ struct SoftGpu : Model {
 
     // counted since the start
     u64 vertices = 0, groups = 0, primitives = 0, quads = 0, pixels = 0, tiles_loaded = 0, tiles_stored = 0, tiles_visited = 0, instructions = 0;
-    u64 heap_peak = 0;
+    u64 heap_peak = 0, heaps_full = 0;
     enum { MaxThreads = 8 };
     // that draw; the result is the same with any number
     unsigned threads = getenv("G77_THREADS") ? (unsigned)atoi(getenv("G77_THREADS")) : 1;

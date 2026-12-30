@@ -208,7 +208,16 @@ void Host::progress(bool all) {
 
 namespace {
 constexpr u64 Owner = 1;
-u64 most_open, most_open_at, waits;
+u64 most_open, most_open_at, waits, refusals, most_memory;
+// HOST_MEMORY=MiB: so much for all buffers. HOST_LARGEST=MiB: no larger one, as if memory was in pieces.
+bool no_memory(u64 bytes) {
+    static const u64 all = getenv("HOST_MEMORY") ? strtoull(getenv("HOST_MEMORY"), nullptr, 0) << 20 : ~0ull;
+    static const u64 one = getenv("HOST_LARGEST") ? strtoull(getenv("HOST_LARGEST"), nullptr, 0) << 20 : ~0ull;
+    const u64 now = host().memory.live_bytes + bytes;
+    if (bytes > one || now > all) return refusals++, true;
+    most_memory = std::max(most_memory, now);
+    return false;
+}
 kern_return_t code(Result r) {
     switch (r) {
     case Result::Ok: return kIOReturnSuccess;
@@ -238,7 +247,7 @@ kern_return_t call(uint32_t method, const uint64_t *in, uint32_t nin, const void
     }
     case MALUM_CREATE_BUFFER: {
         if (host_refuse > 0) return host_refuse--, kIOReturnNoMemory;
-        const Result r = h.service.create(in[0], Owner, handle, va);
+        const Result r = no_memory(in[0]) ? Result::NoMemory : h.service.create(in[0], Owner, handle, va);
         if (r != Result::Ok) return code(r);
         out[0] = handle, out[1] = va, out[2] = h.service.pages(handle, Owner)->bytes;
         *nout = 3;
@@ -340,11 +349,12 @@ void host_report() {
     Host &h = host();
     printf("caches: %llu MiB cleaned by the kernel, %llu MiB in the program, for %llu jobs, up to %llu of them open (job %llu), %llu waits for the newest one\n", h.memory.synced_bytes >> 20, h.memory.cleaned_here >> 20,
            h.service.status(0).completed, most_open, most_open_at, waits);
+    printf("memory: up to %llu MiB, %llu refusals\n", most_memory >> 20, refusals);
     if (getenv("G77_CLEANS")) // the kernel's cleaning by the size of the buffer, each before or after a job
         for (auto &[what, n] : h.memory.cleans) printf("cleaned: %8llu bytes%s, %llu times\n", what.first, what.second ? " of a surface" : "", n);
     printf("software GPU: %llu threadgroups, %llu vertices, %llu triangles, %llu quads, %llu pixels written, tiles: %llu visited, %llu loaded, %llu stored; "
-           "heap up to %llu KiB; %llu NIR instructions; %d complaints\n",
+           "heap up to %llu KiB, %llu times full; %llu NIR instructions; %d complaints\n",
            h.soft.groups, h.soft.vertices, h.soft.primitives, h.soft.quads, h.soft.pixels, h.soft.tiles_visited, h.soft.tiles_loaded, h.soft.tiles_stored,
-           h.soft.heap_peak >> 10, h.soft.instructions, errors);
+           h.soft.heap_peak >> 10, h.soft.heaps_full, h.soft.instructions, errors);
 }
 __attribute__((destructor)) static void report() { host_report(); fflush(stdout); if (errors) _exit(1); }
