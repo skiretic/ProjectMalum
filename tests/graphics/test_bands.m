@@ -99,6 +99,25 @@ static void direct_spans(void) {
     assert(moved > 100000);
 }
 
+/* A sampler that enlarges with "nearest" and shrinks with "linear", and the other way round. */
+static void mixed_filters(void) {
+    static uint32_t two[2] = {0xff000000u, 0xffffffffu}, to[16];
+    for (int kind = 1; kind <= 2; ++kind)
+        for (int wide = 0; wide < 2; ++wide) {
+            RvRaster R = {.dst = (uint8_t *)to, .dstPitch = 64, .dstLen = 64, .dstW = 16, .dstH = 1, .dstPf = 80, .clipX1 = 16,
+                          .clipY1 = 1, .wmask = 15, .fs = RV_FS_TEX, .hasT0 = 1};
+            R.t0 = (RvTex){.base = (const uint8_t *)two, .pitch = 8, .len = 8, .w = 2, .h = 1, .pf = 80, .normalized = 1, .linear = 1,
+                           .nearest = kind};
+            const float x = wide ? 16 : 1.5f; /* pixels for two texels */
+            const RvVert a = {0, 0, 0, 0, 0, 0, 1, 1, 1, 1}, b = {2 * x, 0, 2, 0, 0, 0, 1, 1, 1, 1}, c = {0, 2, 0, 0, 0, 0, 1, 1, 1, 1};
+            memset(to, 0, sizeof(to));
+            rv_raster_tri(&R, &a, &b, &c);
+            const uint32_t between = wide ? to[7] & 255 : to[0] & 255; /* 0 without a filter */
+            assert((between == 0) == (wide == (kind == 1)));
+            assert(R.t0.linear == 1); /* for the next triangle */
+        }
+}
+
 static void blur_names(void) {
     assert(rv_narrow_blur_kind("narrow_blur_7_frag_lph") == RV_BLUR_PAIRS + 2);
     assert(rv_narrow_blur_kind("narrow_blur_15_frag_lph") == RV_BLUR_PAIRS + 4);
@@ -112,6 +131,7 @@ int main(void) {
     conversions();
     direct_spans();
     blur_names();
+    mixed_filters();
     for (size_t i = 0; i < sizeof(gTex); ++i) gTex[i] = (uint8_t)rand();
     unsigned large = 0;
     for (int n = 0; n < 400; ++n) {
@@ -154,6 +174,6 @@ int main(void) {
     RvRaster R = {.dst = gA, .dstLen = sizeof(gA)};
     const RvTex inside = {.base = gA + 100, .len = 50}, outside = {.base = gB, .len = sizeof(gB)};
     assert(rv_reads_target(&R, &inside, 1) && !rv_reads_target(&R, &inside, 0) && !rv_reads_target(&R, &outside, 1));
-    puts("PASS triangles in bands, direct spans, and the names of the blurs");
+    puts("PASS triangles in bands, direct spans and filters");
     return 0;
 }

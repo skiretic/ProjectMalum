@@ -16,7 +16,7 @@ static double instructions(void) {
     return proc_pid_rusage(getpid(), RUSAGE_INFO_V4, (rusage_info_t *)&r) ? 0 : r.ri_instructions / 1e6;
 }
 /* The scenes, and how many values may be off by more than 4 of 255, of 1,572,864, and unlike this Mac's in every mirror */
-static const struct { int scene, few; } all_scenes[] = {{0, 0}, {1, 0}, {2, 0}, {3, 0}, {4, 0}, {5, 0}, {6, 0}, {7, 0}, {8, 0}, {10, 0}, {11, 0}, {22, 60}};
+static const struct { int scene, few; } all_scenes[] = {{0, 0}, {1, 0}, {2, 0}, {3, 0}, {4, 0}, {5, 0}, {6, 0}, {7, 0}, {8, 0}, {10, 0}, {11, 0}, {14, 0}, {22, 60}};
 enum { ALL = sizeof(all_scenes) / sizeof(all_scenes[0]) };
 int main(int argc, char **argv) {
     setvbuf(stdout, NULL, _IOLBF, 0), setprogname("WindowServer"); /* the CPU draws for no other program */

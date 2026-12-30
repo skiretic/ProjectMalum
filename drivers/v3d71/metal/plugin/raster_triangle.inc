@@ -1,5 +1,13 @@
 /* CPU rasteriser: one triangle.
  * Part of MalumV3DMetal.m, which is compiled as a whole. */
+/* A sampler that enlarges with another filter than it shrinks with (Core Animation's for the magnificationFilter
+ * "nearest"): the one for this many texels from pixel to pixel. */
+static void rv_pick_filter(RvTex *t, float dux, float duy, float dvx, float dvy) {
+    const float w = t->normalized ? (float)t->w : 1.0f, h = t->normalized ? (float)t->h : 1.0f;
+    const float x = dux * dux * w * w + dvx * dvx * h * h, y = duy * duy * w * w + dvy * dvy * h * h;
+    t->linear = ((x > y ? x : y) <= 1.0002f) != (t->nearest == 1);
+}
+
 /* Rasterise the rows [fromRow, toRow) of one triangle (window coordinates) into R->dst. Rows do not depend on each other. */
 static void rv_raster_rows(RvRaster *R, const RvVert *a, const RvVert *b, const RvVert *c, int fromRow,
                            int toRow) {
@@ -75,6 +83,10 @@ static void rv_raster_rows(RvRaster *R, const RvVert *a, const RvVert *b, const 
     const uint32_t noAlpha = R->fs == RV_FS_QC && R->qcIn0 == RV_IN_XRG ? 0xff000000u : 0u;
     uint16_t halves[256];
     if (plainPicture && R->t0.pf != 115u) rv_half_table(halves);
+
+    const int linear0 = R->t0.linear, linear1 = R->t1.linear;
+    if (R->hasT0 && R->t0.nearest) rv_pick_filter(&R->t0, du0x, du0y, dv0x, dv0y);
+    if (R->hasT1 && R->t1.nearest) rv_pick_filter(&R->t1, du1x, du1y, dv1x, dv1y);
 
     for (int py = y0; py <= y1; ++py) {
         float yc = (float)py + 0.5f;
@@ -616,6 +628,8 @@ static void rv_raster_rows(RvRaster *R, const RvVert *a, const RvVert *b, const 
             }
         }
     }
+    R->t0.linear = linear0;
+    R->t1.linear = linear1;
 }
 
 /* A large triangle is drawn by all cores, in bands of rows: on the MT6893 one A55 took 140 ms for a picture. */
