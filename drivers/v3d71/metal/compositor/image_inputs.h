@@ -67,7 +67,25 @@ static inline int rv_input_for_function(unsigned function) {
  * A clamp to the source rectangle makes no difference to it as long as the vertices stay on the picture
  * (rv_reads_outside); a radial or conic gradient ("Crd") and the repeated
  * middle of a control ("Ctl") would become something else. */
-enum { RV_COORD_NONE = 0, RV_COORD_CLAMP = 5 };
+enum { RV_COORD_NONE = 0, RV_COORD_RADIAL = 1, RV_COORD_CONIC = 2, RV_COORD_CLAMP = 5 };
+/* RV_COORD_RADIAL or RV_COORD_CONIC if the token names nothing else, otherwise RV_COORD_NONE */
+static inline int rv_input_gradient(const char *token) {
+    if (token[0] != 'C' || (token[1] && token[2] && token[3] && token[3] != '_')) return RV_COORD_NONE;
+    if (token[1] == 'r' && token[2] == 'd') return RV_COORD_RADIAL;
+    if (token[1] == 'c' && token[2] == 'n') return RV_COORD_CONIC;
+    return RV_COORD_NONE;
+}
+/* Where a gradient's row of colors is read, for coordinates around its center */
+static inline void rv_gradient_coordinates(int kind, float *u, float *v) {
+    if (kind == RV_COORD_RADIAL)
+        *u = __builtin_sqrtf(*u * *u + *v * *v);
+    else if (kind == RV_COORD_CONIC) {
+        const float turn = __builtin_atan2f(*v, -*u) * 0.15915494f;
+        *u = turn < 0.0f ? turn + 1.0f : turn;
+    } else
+        return;
+    *v = 0.5f;
+}
 static inline int rv_input_moves(const char *token) {
     for (; *token && *token != '_'; ++token)
         if (token[0] == 'C' && token[1] >= 'a' && token[1] <= 'z' && !(token[1] == 'c' && token[2] == 'l'))

@@ -127,6 +127,7 @@ static inline uint32_t rv_sample(const RvTex *t, float u, float v);
 /* Stage-0 SDF sample for the float path: analytic rectangle SDFs, a raw RGBA16Float SDF texture,
  * or a texture-encoded SDF decoded with Uniform.image_arg[0] (dfr: from rgb, dfa: distance from alpha). */
 static void rv_sdf_sample(const RvRaster *R, float u, float v, float sd[4]) {
+    if (R->gradient) rv_gradient_coordinates(R->gradient, &u, &v);
     if (R->qcIn0 == RV_IN_RSD || R->qcIn0 == RV_IN_SCD) {
         rv_sdf_image(R->qcIn0, u, v, R->stArg[0], sd);
         return;
@@ -177,6 +178,7 @@ static void rv_sample_h4(const RvTex *T, float u, float v, float o[4]) {
             float w = (i ? fx : 1.0f - fx) * (j ? fy : 1.0f - fy);
             if (w == 0.0f) continue;
             int x = x0 + i, y = y0 + j;
+            if (T->around) x = x < 0 ? x + T->w : (x >= T->w ? x - T->w : x);
             x = x < 0 ? 0 : (x >= T->w ? T->w - 1 : x);
             y = y < 0 ? 0 : (y >= T->h ? T->h - 1 : y);
             size_t off = (size_t)y * T->pitch + (size_t)x * 8u;
@@ -412,6 +414,7 @@ static inline uint32_t rv_second(const RvTex *t, uint32_t c) {
 }
 static inline uint32_t rv_qc_input(const RvRaster *R, int in, const RvTex *t, int hasT, float u, float v,
                                    float pu, float pv, int stage, uint32_t dpx) {
+    if (R->gradient && stage == 0) rv_gradient_coordinates(R->gradient, &u, &v);
     switch (in) {
     case RV_IN_DST:
         return dpx;
@@ -515,6 +518,7 @@ static void fragment_input(const RvRaster *r, int slot, float u, float v, float 
         for (int i = 0; i < 4; ++i)
             out[i] = dst[i];
     } else if (present && t->pf == 115u && (input == RV_IN_SRC || input == RV_IN_ALP)) {
+        if (r->gradient && slot == 0) rv_gradient_coordinates(r->gradient, &u, &v);
         rv_sample_h4(t, u, v, out);
         if (input != RV_IN_SRC) out[0] = out[1] = out[2] = out[3];
     } else {

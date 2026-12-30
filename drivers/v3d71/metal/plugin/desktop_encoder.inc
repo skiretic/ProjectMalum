@@ -1079,6 +1079,7 @@ static BOOL rv_reads_outside(const RvVert *v, const uint8_t *ok, NSUInteger n, M
             if (fcl > 41) R.cclamp = fc[41] & 1u;
             if (fcl > 43 && R.dstPf == 115u) R.unbounded = fc[43] & 1u;
             R.plusD = blend == RV_BF_PLUSD;
+            if (fc[1] == RV_COORD_RADIAL || fc[1] == RV_COORD_CONIC) R.gradient = fc[1];
             R.blendFn = R.plusD ? RV_BF_NONE : blend;
             int in0 = -1, in1 = -1;
             for (int k = 0; k < 2; ++k) {
@@ -1222,6 +1223,7 @@ static BOOL rv_reads_outside(const RvVert *v, const uint8_t *ok, NSUInteger n, M
                                                                                        : RV_FS_COLOR;
         R.fs = gfs;
     } else if (R.fs == RV_FS_QC) {
+        R.gradient = pso->_rvGradient;
         R.qcOp = pso->_rvQcOp;
         R.qcIn0 = pso->_rvQcIn0;
         R.qcIn1 = pso->_rvQcIn1;
@@ -1322,8 +1324,9 @@ static BOOL rv_reads_outside(const RvVert *v, const uint8_t *ok, NSUInteger n, M
         int need1 = (R.qcOp != RV_OP_IMG || R.texFn == RV_TF_MIX) && RV_IN_TEXTURED(R.qcIn1);
         if (need0) {
             R.hasT0 = rv_tex_from(&R.t0, tex0, _fragSamp[s0Slot]);
+            R.t0.around = R.gradient == RV_COORD_CONIC;
             if (R.t0.mip && (pso->_rvMipFour & 1u)) R.t0.mip = MFWS_MIP_FOUR;
-            if (R.hasT0 && R.t0.normalized < 0) R.t0.normalized = (tcMax <= 1.5f) ? 1 : 0;
+            if (R.hasT0 && R.t0.normalized < 0) R.t0.normalized = (R.gradient || tcMax <= 1.5f) ? 1 : 0;
         }
         if (need1) {
             R.hasT1 = rv_tex_from(&R.t1, tex1, _fragSamp[s1Slot]);

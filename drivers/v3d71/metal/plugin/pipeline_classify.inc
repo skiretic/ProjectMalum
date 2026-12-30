@@ -600,6 +600,13 @@ static void malum_rv_classify(MalumV3DRenderPipelineState *pso) {
                      * image's colour program: _rvDraw takes it from the function constants (videocolor) */
                     int modOk = (k >= 3) && (k == 3 || (r[3] >= 'A' && r[3] <= 'Z'));
                     if (modOk && !rv_input_moves(r + 3)) code = rv_input_for_name(r);
+#if defined(MALUM_CPU_METAL) && !defined(MALUM_G77_METAL)
+                    /* without a GPU nothing else would draw it */
+                    if (modOk && nIn == 0 && rv_input_gradient(r + 3)) {
+                        code = rv_input_for_name(r);
+                        pso->_rvGradient = (uint8_t)rv_input_gradient(r + 3);
+                    }
+#endif
                     if (code == RV_IN_NONE) bad = 1;
                     if (nIn < 2) ins[nIn] = code;
                     if (nIn == 0 && k >= 6 && malum_has_prefix(r + 3, "Ccl")) pso->_rvClamps = 1;
@@ -696,6 +703,8 @@ static void malum_rv_classify(MalumV3DRenderPipelineState *pso) {
                 else if (qop == RV_OP_VCM)
                     fs = RV_FS_QC;
                 else if (pso->_rvTexFn)
+                    fs = RV_FS_QC;
+                else if (pso->_rvGradient)
                     fs = RV_FS_QC;
                 else if (qop == RV_OP_IMG && nIn == 1 && ins[0] == RV_IN_SRC)
                     fs = RV_FS_TEX;

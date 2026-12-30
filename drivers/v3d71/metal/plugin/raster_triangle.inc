@@ -67,8 +67,9 @@ static void rv_raster_rows(RvRaster *R, const RvVert *a, const RvVert *b, const 
     const int plainHalf = R->dstPf == 115u && R->wmask == 15u && !R->plusD && !R->needDst && !R->blendFn &&
                           !R->dstAlpha && constColor && (!R->blendOn || rv_source_over(R));
     const int plainPicture =
-        plainHalf && whiteColor && R->hasT0 && (R->t0.pf == 80u || R->t0.pf == 81u || R->t0.pf == 115u) &&
-        !R->t0.alphaOnly && !R->t0.alpha && !R->cprog[0] &&
+        plainHalf && whiteColor && R->hasT0 && !R->gradient &&
+        (R->t0.pf == 80u || R->t0.pf == 81u || R->t0.pf == 115u) && !R->t0.alphaOnly && !R->t0.alpha &&
+        !R->cprog[0] &&
         (R->fs == RV_FS_TEX || (R->fs == RV_FS_QC && R->qcOp == RV_OP_IMG && R->texFn == RV_TF_NONE &&
                                 (R->qcIn0 == RV_IN_SRC || (R->qcIn0 == RV_IN_XRG && R->t0.pf != 115u))));
     const uint32_t noAlpha = R->fs == RV_FS_QC && R->qcIn0 == RV_IN_XRG ? 0xff000000u : 0u;

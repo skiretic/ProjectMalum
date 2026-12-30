@@ -108,6 +108,7 @@ typedef struct {
     int linear;     /* bilinear filtering */
     int nearest; /* not bilinear after all where the picture is 1: enlarged, 2: made smaller (GPU path only) */
     int alphaOnly;  /* use only .a, broadcast */
+    int around;     /* after the last column comes the first, as in a conic gradient */
     int mip;        /* MFWS_MIP_*: how smaller levels are used (GPU path only) */
 } RvTex;
 
@@ -153,6 +154,7 @@ typedef struct {
         [2]; /* videocolor: QuartzCore colour program of stage image 0, 1: 5 bits per opcode, first in bits 0-4 */
     const float
         *cparams[2];    /* ... its numbers (fragment buffer 4, 7 float4 per opcode), used during the draw */
+    int gradient; /* RV_COORD_RADIAL or RV_COORD_CONIC: how t0's coordinates become a place in its row */
     int cclamp;         /* ... fc_clamp_color: saturate after it */
     float stArg[2][12]; /* per-stage image parameters: Uniform.image_arg[3*stage .. 3*stage+2] */
     float blurOff[16];  /* RV_FS_BLUR: float2 off[8] (DownsampleBlurUniforms / NarrowBlurUniforms @0) */
@@ -281,6 +283,7 @@ static int rv_fetch_attr(const uint8_t *p, const uint8_t *end, NSUInteger fmt, f
 
 /* Read one texel as BGRA8 (premultiplied as stored), clamp-to-edge. */
 static inline uint32_t rv_texel(const RvTex *t, int x, int y) {
+    if (t->around) x = x < 0 ? x + t->w : (x >= t->w ? x - t->w : x);
     if (x < 0)
         x = 0;
     else if (x >= t->w)
