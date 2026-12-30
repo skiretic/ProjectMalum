@@ -155,6 +155,12 @@ FIELD_USES = (
     ("__ZN12IODMACommand7prepareEyybb", 0x3941D6A9, "ldrb w9, [x21, #117]: fCheckAddressing"),
     ("__ZN12IODMACommand7prepareEyybb", 0xF9405AA0, "ldr x0, [x21, #176]: fCopyMD"),
     ("__ZN12IODMACommand11synchronizeEj", 0x3901F695, "strb w21, [x20, #125]: fForceDoubleBuffer"),
+    # genIOVMSegments, behind the symbol before it, and what it needs only with a mapper
+    ("__ZN12IODMACommand8transferEjyPvy", 0xA9462F0A, "ldp x10, x11, [x24, #96]: fPreparedOffset, fPreparedLength"),
+    ("__ZN12IODMACommand8transferEjyPvy", 0xF940830B, "ldr x11, [x24, #256]: fNextOffset"),
+    ("__ZN12IODMACommand8transferEjyPvy", 0xF9402289, "ldr x9, [x20, #64]: fMapper"),
+    ("__ZN32AppleUSBHostControllerDMACommand19setMemoryDescriptorEPK18IOMemoryDescriptorb", 0xF9004676,
+     "str x22, [x19, #136]: the original behind the stack's own copy"),
     ("__ZN18IOUSBHostHIDDevice27readInterruptPipeAsyncGatedEv", 0xF9407C08, "ldr x8, [x0, #248]: the interrupt pipe"),
     ("__ZN18IOUSBHostHIDDevice27readInterruptPipeAsyncGatedEv", 0xF9408668, "ldr x8, [x19, #264]: the input buffer"),
     ("__ZN18IOUSBHostHIDDevice21interruptReadCompleteEPvij", 0xF9408660, "ldr x0, [x19, #264]: the input buffer"),

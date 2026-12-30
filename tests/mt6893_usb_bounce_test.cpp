@@ -84,7 +84,9 @@ struct Kernel {
         auto *b = static_cast<Command *>(command);
         ++prepared;
         const uint64_t bytes = length ? length : *reinterpret_cast<uint64_t *>(b->state + 64);
-        ++*reinterpret_cast<uint32_t *>(b->bytes + 104);
+        if (++*reinterpret_cast<uint32_t *>(b->bytes + 104) != 1u) /* again: only the same part */
+            return offset == prepared_offset(b) && bytes == *reinterpret_cast<uint64_t *>(b->state + 104) ? 0
+                                                                                                          : 9;
         b->set(b->state, 96u, offset);
         b->set(b->state, 104u, bytes);
         if (result == 0 && b->state[117] && b->state[125]) { /* as the kernel: both, or no copy buffer */
@@ -93,11 +95,27 @@ struct Kernel {
         }
         return result;
     }
-    void copy_out(void *command) {
-        auto *b = static_cast<Command *>(command);
-        for (uint64_t i = 0; i < copy.length[0]; ++i)
-            memory.write(copy.pa[0] + i, memory.read(address(*reinterpret_cast<void **>(b->bytes + 72), i)));
+    static uint64_t prepared_offset(Command *b) { return *reinterpret_cast<uint64_t *>(b->state + 96); }
+    /* genIOVMSegments(): both the original and the copy buffer from the prepared offset on */
+    uint64_t device_address(Command *b, uint64_t at) {
+        void *copied = *reinterpret_cast<void **>(b->state + 176);
+        return address(copied ? copied : *reinterpret_cast<void **>(b->bytes + 72), prepared_offset(b) + at);
     }
+    /* The original from the prepared offset on, the copy buffer from its start. */
+    int synchronize(void *command, uint32_t options) {
+        auto *b = static_cast<Command *>(command);
+        for (uint64_t i = 0; i < copy.length[0]; ++i) {
+            const uint64_t original =
+                address(*reinterpret_cast<void **>(b->bytes + 72), prepared_offset(b) + i);
+            if (options == kDirectionOut)
+                memory.write(copy.pa[0] + i, memory.read(original));
+            else
+                memory.write(original, memory.read(copy.pa[0] + i));
+        }
+        return 0;
+    }
+    void copy_out(void *command) { synchronize(command, kDirectionOut); }
+    void drop(void *md, uint64_t length) { memory.clean(static_cast<Descriptor *>(md)->pa[0], length, true); }
     void store(void *md, uint64_t length) {
         memory.clean(static_cast<Descriptor *>(md)->pa[0], length, false);
     }
@@ -122,47 +140,52 @@ static int test_predicate() {
     return 0;
 }
 
-/* One 8-byte report at 0x4008. The CPU writes to the bytes before and after it while the device writes `received`. */
-static int transfer(bool protect, uint32_t received, bool &intact) {
+/* An 8-byte report at 0x4008, in a buffer that begins `offset` bytes before it. The CPU writes to the bytes before and after it
+ * while the device writes `received`. */
+static int transfer(bool protect, uint64_t offset, uint32_t received, bool &intact) {
     static Memory m;
     m = Memory{};
     Kernel k{m};
-    Descriptor report = {{0x4008u, 0u}, {8u, 0u}, kDirectionIn};
-    Command c(&report, 8u);
-    for (uint32_t i = 0; i < 64u; ++i)
-        m.write(0x4000u + i, 0x11u);
+    Descriptor buffer = {{0x4008u - offset, 0u}, {offset + 0x40u, 0u}, kDirectionIn};
+    Command c(&buffer, offset + 0x40u);
+    for (uint32_t i = 0; i < 0x100u; ++i)
+        m.write(0x3FC0u + i, 0x11u);
     if (protect)
-        CHECK(prepare_command(k, &c, 0u, 0u, false) == 0);
+        CHECK(prepare_command(k, &c, offset, 8u, false) == 0);
     else
-        CHECK(k.prepare(&c, 0u, 0u, false) == 0);
-    CHECK(k.prepared == 1 && c.state[117] == 0u && c.state[125] == 0u);
+        CHECK(k.prepare(&c, offset, 8u, false) == 0);
+    CHECK(k.prepared == 1 && k.warned == 0 && c.state[117] == 0u && c.state[125] == 0u);
     const DmaCommand d{&c};
     CHECK((d.copy() != nullptr) == protect);
-    auto *target = protect ? &k.copy : &report;
-    m.clean(target->pa[0], 8u, true);
+    if (!protect) m.clean(0x4008u, 8u, true);
+    if (protect) CHECK(prepare_command(k, &c, offset, 8u, false) == 0); /* again, as it was */
+    const uint64_t target = k.device_address(&c, 0u);
+    CHECK(target == (protect ? k.copy.pa[0] : 0x4008u));
 
     m.write(0x4007u, 0x22u);
     m.write(0x4010u, 0x33u);
     for (uint32_t i = 0; i < received; ++i)
-        m.ram[target->pa[0] + i] = static_cast<uint8_t>(0xA0u + i);
-    if (protect)
-        (void)m.read(target->pa[0]); /* the cache fetched a line of the copy buffer by itself, too late */
-
-    m.clean(target->pa[0], 8u, true);
-    if (protect)
-        for (uint32_t i = 0; i < 8u; ++i)
-            m.write(report.pa[0] + i, m.read(target->pa[0] + i));
-    intact = m.read(0x4007u) == 0x22u && m.read(0x4010u) == 0x33u;
+        m.ram[k.device_address(&c, i)] = static_cast<uint8_t>(0xA0u + i);
+    if (protect) {
+        (void)m.read(target); /* the cache fetched a line of the copy buffer by itself, too late */
+        CHECK(synchronize_command(k, &c, kDirectionIn) == 0);
+        CHECK(k.device_address(&c, 0u) == target);
+    } else {
+        m.clean(target, 8u, true);
+    }
+    intact = m.read(0x4007u) == 0x22u && m.read(0x4010u) == 0x33u && m.read(0x3FFFu) == 0x11u;
     for (uint32_t i = 0; i < 8u; ++i)
         intact = intact && m.read(0x4008u + i) == (i < received ? 0xA0u + i : 0x11u);
     return 0;
 }
 
 static int test_transfer() {
-    bool intact = true;
-    CHECK(transfer(false, 8u, intact) == 0 && !intact); /* the bug: the model shows it */
-    CHECK(transfer(true, 8u, intact) == 0 && intact);
-    CHECK(transfer(true, 3u, intact) == 0 && intact); /* short packet: the rest keeps its value */
+    for (const uint64_t offset : {0u, 8u, 0x1008u}) {
+        bool intact = true;
+        CHECK(transfer(false, offset, 8u, intact) == 0 && !intact); /* the bug: the model shows it */
+        CHECK(transfer(true, offset, 8u, intact) == 0 && intact);
+        CHECK(transfer(true, offset, 3u, intact) == 0 && intact); /* short packet: the rest keeps its value */
+    }
     return 0;
 }
 
@@ -176,10 +199,14 @@ static int test_left_alone() {
         CHECK(prepare_command(k, &c, 0u, 0u, true) == 0 && k.prepared == 1 && !DmaCommand{&c}.copy());
     }
     Kernel k{m};
-    Command nested(&in, 0x80u), part(&in, 0x80u), iterate(&in, 0x80u), failed(&in, 0x80u);
+    Command nested(&in, 0x80u), mapped(&in, 0x80u), own(&in, 0x80u), iterate(&in, 0x80u), failed(&in, 0x80u);
     nested.bytes[104] = 1u; /* already prepared */
+    nested.set(nested.state, 104u, uint64_t{0x80u});
     CHECK(prepare_command(k, &nested, 0u, 0u, true) == 0 && !DmaCommand{&nested}.copy());
-    CHECK(prepare_command(k, &part, 8u, 8u, true) == 0 && !DmaCommand{&part}.copy() && k.warned == 1);
+    mapped.set(mapped.bytes, 64u, &in); /* the kernel then needs the field that would hold the offset */
+    CHECK(prepare_command(k, &mapped, 8u, 8u, true) == 0 && !DmaCommand{&mapped}.copy() && k.warned == 1);
+    own.set(own.bytes, 136u, &in); /* the USB stack copies this one itself */
+    CHECK(prepare_command(k, &own, 8u, 8u, true) == 0 && !DmaCommand{&own}.copy() && k.warned == 1);
     iterate.state[118] = 1u;
     CHECK(prepare_command(k, &iterate, 0u, 0u, true) == 0 && !DmaCommand{&iterate}.copy());
     k.result = 5;
@@ -189,8 +216,23 @@ static int test_left_alone() {
     return 0;
 }
 
+/* A command is used again: an old offset does not count for the next transfer, also if the kernel makes the copy buffer. */
+static int test_next_transfer() {
+    static Memory m;
+    Kernel k{m};
+    Descriptor in = {{0x4000u, 0u}, {0x100u, 0u}, 1u};
+    Command c(&in, 0x100u);
+    CHECK(prepare_command(k, &c, 8u, 8u, false) == 0 && Kernel::prepared_offset(&c) == 0u);
+    c.bytes[104] = 0u; /* complete() */
+    c.set(c.state, 176u, static_cast<void *>(nullptr));
+    CHECK(prepare_command(k, &c, 0x40u, 0x40u, false) == 0 && Kernel::prepared_offset(&c) == 0x40u);
+    c.set(c.state, 176u, &k.copy);
+    CHECK(prepare_command(k, &c, 0x40u, 0x40u, false) == 0 && Kernel::prepared_offset(&c) == 0x40u);
+    return 0;
+}
+
 int main() {
-    if (test_predicate() || test_transfer() || test_left_alone()) return 1;
+    if (test_predicate() || test_transfer() || test_left_alone() || test_next_transfer()) return 1;
     std::puts("mt6893 usb copy buffers: ok");
     return 0;
 }

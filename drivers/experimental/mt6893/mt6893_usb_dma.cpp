@@ -102,6 +102,12 @@ struct Kernel {
     static void store(void *md, uint64_t length) noexcept {
         malum_apple_usb_incoherent_io(md, kIOMemoryIncoherentIOStore, 0u, length);
     }
+    static void drop(void *md, uint64_t length) noexcept {
+        malum_apple_usb_incoherent_io(md, kIOMemoryIncoherentIOFlush, 0u, length);
+    }
+    static IOReturn synchronize(void *command, uint32_t options) noexcept {
+        return malum_mt6893_dma_synchronize(command, options);
+    }
     static void unprotected(uint64_t offset, uint64_t length) noexcept {
         static uint32_t s_seen;
         if (__atomic_fetch_add(&s_seen, 1u, __ATOMIC_RELAXED) == 0u)
@@ -169,12 +175,9 @@ extern "C" MALUM_HOOK IOReturn malum_mt6893_usb_prepare(void *command, uint64_t 
     return prepare_command(kernel, command, offset, length, synchronize);
 }
 
-/* IODMACommand::synchronize(In) copies the data back: drop what the cache may have fetched meanwhile. */
 extern "C" MALUM_HOOK IOReturn malum_mt6893_usb_synchronize(void *command, uint32_t options) {
-    const DmaCommand c{command};
-    if ((options & 3u) == kDirectionIn && c.active() != 0u && c.copy())
-        malum_apple_usb_incoherent_io(c.copy(), kIOMemoryIncoherentIOFlush, 0u, c.prepared_length());
-    return malum_mt6893_dma_synchronize(command, options);
+    Kernel kernel;
+    return synchronize_command(kernel, command, options);
 }
 
 /* AppleUSBHostControllerDMACommand::createCopyBuffer: whole pages, so that no line is shared again. */
