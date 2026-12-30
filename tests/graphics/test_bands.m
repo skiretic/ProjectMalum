@@ -99,10 +99,19 @@ static void direct_spans(void) {
     assert(moved > 100000);
 }
 
+static void blur_names(void) {
+    assert(rv_narrow_blur_kind("narrow_blur_7_frag_lph") == RV_BLUR_PAIRS + 2);
+    assert(rv_narrow_blur_kind("narrow_blur_15_frag_lph") == RV_BLUR_PAIRS + 4);
+    assert(rv_narrow_blur_kind("narrow_blur_27_frag_lph") == RV_BLUR_PAIRS + 7);
+    assert(!rv_narrow_blur_kind("narrow_blur_15_compute") && !rv_narrow_blur_kind("narrow_blur_31_frag_lph"));
+    assert(!rv_narrow_blur_kind("narrow_blur__frag_lph") && !rv_narrow_blur_kind("downsample_4_frag_lph"));
+}
+
 int main(void) {
     srand(1);
     conversions();
     direct_spans();
+    blur_names();
     for (size_t i = 0; i < sizeof(gTex); ++i) gTex[i] = (uint8_t)rand();
     unsigned large = 0;
     for (int n = 0; n < 400; ++n) {
@@ -145,6 +154,6 @@ int main(void) {
     RvRaster R = {.dst = gA, .dstLen = sizeof(gA)};
     const RvTex inside = {.base = gA + 100, .len = 50}, outside = {.base = gB, .len = sizeof(gB)};
     assert(rv_reads_target(&R, &inside, 1) && !rv_reads_target(&R, &inside, 0) && !rv_reads_target(&R, &outside, 1));
-    puts("PASS triangles in bands and direct spans");
+    puts("PASS triangles in bands, direct spans, and the names of the blurs");
     return 0;
 }

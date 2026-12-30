@@ -561,6 +561,15 @@ static void malum_rv_classify(MalumV3DRenderPipelineState *pso) {
             pso->_rvBlurKind = RV_BLUR_DSB4;
         else
             pso->_rvBlurKind = RV_BLUR_DS4;
+#if defined(MALUM_CPU_METAL) && !defined(MALUM_G77_METAL)
+    } else if (strcmp(vn, "downsample_blur_vert_lph") == 0 && pso->_rvVdValid && rv_narrow_blur_kind(fn)) {
+        /* the shadow of a layer, blurred across and then down; without a GPU nothing else would draw it */
+        vs = RV_VS_QC_SPC;
+        qc = 1;
+        pso->_rvTexMatrix = 1;
+        pso->_rvBlurTaps = 1;
+        pso->_rvBlurKind = rv_narrow_blur_kind(fn);
+#endif
     } else if ((strcmp(vn, "sdf_filter_vert_lph") == 0 || strcmp(vn, "variable_blur_vert_lph") == 0) &&
                malum_has_prefix(fn, "glass_background") && pso->_rvVdValid && !sNoGlass) {
         /* Liquid Glass platter (Dock, tooltips, menu bar, popovers):

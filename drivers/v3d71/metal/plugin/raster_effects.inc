@@ -341,8 +341,8 @@ static uint32_t rv_vblur_pixel(const RvRaster *R, float u0, float v0, float u1, 
     return rv_pack_f4(c[2] * fade * e, c[1] * fade * e, c[0] * fade * e, c[3] * fade);
 }
 
-/* downsample_{4,6,8}_frag_lph / single_pass_blur_3_lph: multi-tap bilinear weighted average
- * (normalized tc0 + off[k]), optional divide-by-alpha (single_pass_blur_3), then rgb *= edr_scale. */
+/* downsample_{4,6,8}_frag_lph / single_pass_blur_3_lph / narrow_blur_N_frag_lph: multi-tap bilinear weighted average
+ * (normalized tc0 + off[k]), optional divide-by-alpha (the last two), then rgb *= edr_scale. */
 static uint32_t rv_blur_pixel(const RvRaster *R, float u0, float v0) {
     float c[4] = {0.0f, 0.0f, 0.0f, 0.0f};
     int taps = R->blurTaps;

@@ -87,8 +87,27 @@ enum {
  *   DS6    sum_k w[k] (S(uv + off[k]) + S(uv - off[k])), k < 3
  *   DS8    1/16 sum_k S(uv + (+-off[k].x, +-off[k].y)), k < 4 (16 taps, no weights)
  *   DSB2   w[0] S(uv) + sum_k w[k+1] (S(uv + off[k]) + S(uv - off[k])), k < 3
- *   DSB4   w[0] S(uv) + sum_k w[k+1] (S(uv + off[k]) + S(uv - off[k])), k < 6 */
-enum { RV_BLUR_DS4 = 0, RV_BLUR_NARROW3, RV_BLUR_DS6, RV_BLUR_DS8, RV_BLUR_DSB2, RV_BLUR_DSB4 };
+ *   DSB4   w[0] S(uv) + sum_k w[k+1] (S(uv + off[k]) + S(uv - off[k])), k < 6
+ *   PAIRS + n  sum_k w[k] (S(uv + off[k]) + S(uv - off[k])), k < n; optional divide by alpha. narrow_blur_N, a layer's
+ *              shadow: n = (N + 1) / 4 */
+enum {
+    RV_BLUR_DS4 = 0,
+    RV_BLUR_NARROW3,
+    RV_BLUR_DS6,
+    RV_BLUR_DS8,
+    RV_BLUR_DSB2,
+    RV_BLUR_DSB4,
+    RV_BLUR_PAIRS = 16
+};
+/* RV_BLUR_PAIRS + n for "narrow_blur_7_frag_lph" to "narrow_blur_27_frag_lph", otherwise 0 */
+static inline int rv_narrow_blur_kind(const char *name) {
+    static const char first[] = "narrow_blur_", last[] = "_frag_lph";
+    if (strncmp(name, first, sizeof(first) - 1)) return 0;
+    int n = 0;
+    for (name += sizeof(first) - 1; *name >= '0' && *name <= '9' && n < 100; ++name)
+        n = 10 * n + (*name - '0');
+    return !strcmp(name, last) && n >= 7 && n <= 27 && n % 4 == 3 ? RV_BLUR_PAIRS + (n + 1) / 4 : 0;
+}
 
 typedef struct {
     float x, y;           /* window coordinates (pixels, y down) */

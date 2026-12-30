@@ -1483,15 +1483,20 @@ static BOOL rv_reads_outside(const RvVert *v, const uint8_t *ok, NSUInteger n, M
             bu = (const uint8_t *)_fbufs[1]->_contents + _foffs[1];
             bl = _fbufs[1]->_length - _foffs[1];
         }
-        const int kind = pso->_rvBlurKind;
+        const int kind = pso->_rvBlurKind, pairs = kind > RV_BLUR_PAIRS ? kind - RV_BLUR_PAIRS : 0;
         /* DownsampleBlurUniforms: off @0, w @64 (80 bytes); NarrowBlurUniforms adds divide_alpha @80 (88 bytes) */
-        int bOk = R.hasT0 && bu && bl >= (kind == RV_BLUR_NARROW3 ? 82u : 80u) && !rv_off_word("blur");
+        int bOk =
+            R.hasT0 && bu && bl >= (kind == RV_BLUR_NARROW3 || pairs ? 82u : 80u) && !rv_off_word("blur");
         if (bOk) {
             /* read only the fields the real shader reads (unused offsets/weights are often uninitialised) */
             float off[16], w[8];
-            const int nOff = kind == RV_BLUR_DS6 || kind == RV_BLUR_DSB2 ? 3 : kind == RV_BLUR_DSB4 ? 6 : 4;
+            const int nOff = pairs                                         ? pairs
+                             : kind == RV_BLUR_DS6 || kind == RV_BLUR_DSB2 ? 3
+                             : kind == RV_BLUR_DSB4                        ? 6
+                                                                           : 4;
             const int wOff = 64;
-            const int nW = kind == RV_BLUR_DS8       ? 0
+            const int nW = pairs                     ? pairs
+                           : kind == RV_BLUR_DS8     ? 0
                            : kind == RV_BLUR_NARROW3 ? 1
                            : kind == RV_BLUR_DS6     ? 3
                            : kind == RV_BLUR_DSB2    ? 4
@@ -1524,11 +1529,11 @@ static BOOL rv_reads_outside(const RvVert *v, const uint8_t *ok, NSUInteger n, M
                 }
             } else {
                 R.blurTaps = nOff;
-                R.blurSym = kind == RV_BLUR_DS6 ? 1 : kind == RV_BLUR_DS8 ? 2 : 0;
+                R.blurSym = kind == RV_BLUR_DS6 || pairs ? 1 : kind == RV_BLUR_DS8 ? 2 : 0;
                 memcpy(R.blurOff, off, (size_t)nOff * 8);
                 for (int k = 0; k < nOff; ++k)
                     R.blurW[k] = kind == RV_BLUR_DS8 ? 0.0625f : kind == RV_BLUR_NARROW3 ? w[0] : w[k];
-                if (kind == RV_BLUR_NARROW3) {
+                if (kind == RV_BLUR_NARROW3 || pairs) {
                     uint16_t h;
                     memcpy(&h, bu + 80, 2);
                     R.blurDivA = (rv_half_to_float(h) != 0.0f);

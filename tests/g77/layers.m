@@ -20,7 +20,7 @@ static unsigned long host_jobs(void) { return 0; }
 unsigned host_service(void);
 unsigned long host_jobs(void);
 #endif
-enum { W = 1024, H = 512, SCENES = 22 };
+enum { W = 1024, H = 512, SCENES = 23 };
 /* Core Animation draws in other steps for a GPU of Apple's: glass; the outline of a shape, which the GPU then draws itself
  * instead of taking a picture of it from the CPU (up to 62 off along the edge); all layers in one pass with more targets.
  * For a comparison of the drawing alone, this Mac's GPU gives it the plug-in's answers. APPLES=1: its own. */
@@ -158,6 +158,20 @@ static CALayer *scene(int n, double at) {
         root.sublayerTransform = far;
         break;
     }
+    case 22: // shadows of all sizes, of the layer's shape, of a path and of a picture
+        l.hidden = YES;
+        for (int i = 0; i < 10; i++) {
+            static const double radius[] = {1, 2, 3, 5, 8, 12, 18, 26, 40, 9};
+            const CGRect b = CGRectMake(0, 0, 110, 120);
+            CALayer *s = [CALayer layer];
+            s.frame = CGRectMake(50 + i % 5 * 200 + at, 60 + i / 5 * 240 + at, 110, 120), s.shadowOpacity = .8, s.shadowRadius = radius[i], s.shadowOffset = CGSizeMake(i % 3 * 3, -4);
+            if (i == 9) s.contents = (id)ring();
+            else s.backgroundColor = grey(.9, 1), s.cornerRadius = i * 5;
+            if (i % 3 == 1) s.shadowPath = CGPathCreateWithRoundedRect(b, 20, 20, NULL);
+            if (i % 3 == 2) s.shadowPath = CGPathCreateWithEllipseInRect(b, NULL), s.shadowColor = CGColorCreateSRGB(.6, 0, 0, 1);
+            [root addSublayer:s];
+        }
+        break;
     case 15: case 16: // blend functions beyond Porter-Duff, first drawn with QuartzCore's general shader
         l.hidden = YES;
         for (int i = 0; i < 6; i++) {
@@ -196,7 +210,7 @@ static CALayer *scene(int n, double at) {
     }
     return root;
 }
-static const char *names[] = {"round", "continuous", "border", "clip", "clip continuous", "one corner", "nine parts", "shadow", "clip in a group", "see-through", "boxes", "boxes and a frame", "glass", "five of glass", "many pictures", "plus lighter", "plus darker", "shapes and gradients", "distance fields", "filled distance fields", "tilted cards", "tilted round cards"};
+static const char *names[] = {"round", "continuous", "border", "clip", "clip continuous", "one corner", "nine parts", "shadow", "clip in a group", "see-through", "boxes", "boxes and a frame", "glass", "five of glass", "many pictures", "plus lighter", "plus darker", "shapes and gradients", "distance fields", "filled distance fields", "tilted cards", "tilted round cards", "shadows"};
 static void draw_as(id<MTLDevice> d, int n, double at, uint8_t *to, int mirror) { // 1: left to right, 2: top to bottom, 3: both
     id<MTLCommandQueue> q = [d newCommandQueue];
     MTLTextureDescriptor *t = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatBGRA8Unorm width:W height:H mipmapped:NO];
