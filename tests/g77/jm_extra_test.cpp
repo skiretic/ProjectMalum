@@ -207,6 +207,73 @@ static void mixed_spaces() {
     CHECK(q->is(0, Vertex, 1, 0x58) && q->is(1, Vertex, 2, Done) && q->begun(2) == 1 && !q->gpu.resets());
 }
 
+// A waiting job is taken back just as it moves up.
+static void take_back_or_not() {
+    for (int late : {0, 1}) { // 1: the good end of the job before it shows only a little later
+        auto r = rig();
+        r->gpu.submit(Vertex, r->good(1, 1)), r->gpu.submit(Vertex, r->kind(2, Hang, 0)), r->gpu.submit(Fragment, r->faulty(3, 0));
+        r->g.step(0);
+        u32 raw = 0;
+        bool moved = false;
+        r->g.hook = [&](bool w, u32 reg, u32) {
+            if (moved || !w || reg != 0x18e0) return;
+            moved = true;
+            r->g.step(1);
+            if (late) raw = r->g.raw & 2, r->g.raw &= ~2u;
+            r->g.step(1);
+        };
+        r->gpu.stop_space(0);
+        r->g.hook = nullptr;
+        CHECK(moved && r->gpu.lines_[Vertex].placed == 2 && r->gpu.holds_space(0) && !r->g.s[1].active); // the stop has hit it
+        r->g.raw |= raw;
+        r->run();
+        for (u64 t = 0; t < 4000; t += 100) r->gpu.watch(t, 800), r->run();
+        CHECK(r->jobs.size() == 3 && r->begun(1) == 1 && r->begun(2) == 1 && !r->gpu.resets());
+        for (auto &e : r->jobs) CHECK(e.status == (e.slot == Vertex && e.number == 1 ? Done : Terminated));
+    }
+    // It does not move up, but the slot still shows an older job with the same mark, for longer than the driver waits.
+    auto r = rig();
+    r->g.gap = 1;
+    r->gpu.submit(Vertex, r->good(1, 1)), r->run();
+    r->gpu.submit(Vertex, r->good(2, 1)), r->gpu.submit(Vertex, r->good(3, 0));
+    CHECK(r->g.loading[1].on && r->g.s[1].pending);
+    r->g.loading[1].until = r->g.us + 100;
+    r->gpu.stop_space(0);
+    CHECK(!r->g.s[1].pending && r->gpu.lines_[Vertex].placed == 1 && !r->gpu.holds_space(0));
+    r->run();
+    CHECK(r->is(0, Vertex, 1, Done) && r->is(1, Vertex, 2, Done) && r->is(2, Vertex, 3, Done) && r->jobs.size() == 3);
+    CHECK(r->begun(2) == 1 && r->begun(3) == 1 && r->result(0, Rig::Out + 12) == 3 && !r->gpu.resets());
+    // nothing waits: no register is touched
+    const u32 used = r->g.reads + r->g.writes;
+    r->gpu.stop_space(0);
+    CHECK(r->g.reads + r->g.writes == used);
+}
+
+// JobState runs ahead of the slot: the second job ends between the looks. Counted, but reported at once.
+static void early_looks() {
+    for (u32 order : {0u, (u32)AskSlot})
+        for (unsigned look : {1u, 2u}) { // the job is over from this look on
+            auto r = rig();
+            r->gpu.set_order(order);
+            r->gpu.submit(Vertex, r->good(1)), r->gpu.submit(Vertex, r->good(2));
+            r->g.step(1), r->g.step(1);
+            unsigned looks = 0;
+            r->g.hook = [&](bool w, u32 reg, u32) {
+                if (!w && reg == 0x1010) r->g.state = 0;
+                if (!w && reg == 0x18a4 && looks++ == look) r->g.step(1);
+            };
+            r->gpu.job_interrupt();
+            const auto &e = r->gpu.ends(Vertex);
+            const auto &x = r->gpu.last_early();
+            CHECK(looks == 3 && r->jobs.size() == 2 && r->is(1, Vertex, 2, Done) && r->result(0, Rig::Out + 8) == 2);
+            CHECK(e.both == 1 && e.early == 1 && !e.kept && x.number == 2 && x.looks == 3);
+            CHECK(x.at[look - 1].status == 8 && x.at[look].status == 0 && x.at[2].status == 0);
+            r->g.hook = nullptr;
+            r->gpu.submit(Vertex, r->good(3)), r->run();
+            CHECK(r->is(2, Vertex, 3, Done) && r->result(0, Rig::Out + 12) == 3 && !e.lost);
+        }
+}
+
 // 4. A reset ends the current job; none runs twice, also if the first had ended and nobody had noticed.
 static void reset_runs_none_twice() {
     for (int ended : {0, 1, 2}) {
@@ -413,7 +480,7 @@ static u64 fuzz(unsigned seed, int count) {
     std::vector<bool> ok[2] = {{false}, {false}};
     const u32 orders[] = {0, 0, AskSlot, OneVertexJob, Alone, FlushAll};
     r->gpu.set_order(orders[seed % 6]);
-    if (r->gpu.order() == AskSlot) r->g.gap = seed / 6 % 3; // JobState shows nothing during a takeover
+    r->g.gap = seed / 6 % 3; // JobState shows nothing during a takeover
     r->g.late_bit = seed / 3 & 1, r->g.late_report = seed & 8, r->g.repeats = seed & 16;
     const int trouble = seed / 2 % 4;
     r->look = [&](const Rig::Entry &e) {
@@ -475,6 +542,7 @@ int main(int argc, char **argv) {
     const unsigned seeds = argc > 1 ? atoi(argv[1]) : 1200, from = argc > 2 ? atoi(argv[2]) : 0;
     struct { const char *name; void (*run)(); } tests[] = {
         {"stop_hits_nobody_else", stop_hits_nobody_else}, {"wrap", wrap}, {"mixed_spaces", mixed_spaces},
+        {"take_back_or_not", take_back_or_not}, {"early_looks", early_looks},
         {"reset_runs_none_twice", reset_runs_none_twice}, {"bus_error", bus_error}, {"flags", flags},
         {"second_ends", second_ends}, {"queue", queue}, {"times", times}};
     go_on = true;

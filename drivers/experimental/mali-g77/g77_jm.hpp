@@ -91,7 +91,7 @@ enum Order : u32 {
     OneVertexJob = 1, // the vertex slot holds one job, not two
     VertexWaits =
         2,       // a vertex job starts only after the fragment jobs that were sent before (g77_service.cpp)
-    AskSlot = 4, // the slot's registers, not JobState alone, say that the second of two jobs has ended
+    AskSlot = 4, // no effect any more: the slot's registers always say if the second of two jobs has ended
     ClockWhenIdle = 8, // the clock changes only while no job is in the hardware (mt6893_gpu.cpp)
     FlushAll =
         16, // Alone, and before each job all of its address space is flushed from the MMU and the GPU's caches
@@ -170,8 +170,9 @@ class Gpu {
         u32 both = 0; // interrupts that ended two jobs of a slot at once, as JobState says
         u32 empty =
             0; // that ended none. 0 rules it out; a job that ends between the clear and the read of JobState gives one, too
-        u32 early = 0; // of 'both': the slot's registers say that the second job had not ended
-        u32 kept = 0;  // of 'early', with AskSlot: it was not taken for done
+        u32 early =
+            0; // of 'both': in one of three looks the slot's registers say that the second job had not ended
+        u32 kept = 0;  // of 'early': the last look says so, too, and it was not taken for done
         u32 lost = 0;  // of 'kept': it ended without an interrupt, so watch() ended it. Must stay 0
         u64 both_at = 0, longest_us = 0; // from a 'both' to the next 'empty'
     };

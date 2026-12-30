@@ -572,43 +572,46 @@ void Gpu::note_empty(Slot slot) {
     if (us > ends.longest_us) ends.longest_us = us;
     ends.both_at = 0;
 }
-// JobState shows an empty slot where two jobs were. Has the second one ended well, too?
+// JobState shows an empty slot where two jobs were. Has the second one ended well, too? The slot's last look decides.
 bool Gpu::second_ended(Slot slot) {
     const Line &l = lines_[slot];
     Ends &ends = ends_[slot];
     ends.both++;
     ends.both_at = io_.now_us();
     Sample at[3];
+    bool agrees = false, early = false;
     for (u32 i = 0; i < 3; i++) {
         if (i) io_.delay_us(i); // after 0, 1 and 3 us
-        at[i] = sample(slot);
+        const Sample x = at[i] = sample(slot);
+        agrees = ended_well(x.status) && !x.next && (x.config >> MarkBit & 1) == l.mark(1);
+        early |= !agrees;
     }
-    const Sample &x = at[2];
     // It may have failed after the raw bits were read. The status shows that before the failure bit does [DEV].
     // It stays in the books then, and its own interrupt ends it.
     const u32 raw = io_.read(JobRaw);
-    if ((!ended_well(x.status) && x.status != Active) || raw & bad_bit(slot)) return false;
-    if (ended_well(x.status) && !x.next && (x.config >> MarkBit & 1) == l.mark(1)) {
-        // It ended only after the clear? Its bit goes with it, or the slot's next job would be taken for done.
-        if (raw & good_bit(slot)) {
-            io_.write(JobClear, good_bit(slot));
-            note_empty(slot);
-        }
-        return true;
+    if ((!ended_well(at[2].status) && at[2].status != Active) || raw & bad_bit(slot)) return false;
+    if (early) {
+        ends.early++;
+        early_ = {.slot = slot,
+                  .number = l.at(1).number,
+                  .first_chain = (u32)l.at(0).job.chain,
+                  .chain = (u32)l.at(1).job.chain,
+                  .clock_khz = clock_khz_,
+                  .looks = 3,
+                  .clock_us = io_.now_us() - clock_at_,
+                  .at = {at[0], at[1], at[2]}};
     }
-    ends.early++;
-    early_ = {.slot = slot,
-              .number = l.at(1).number,
-              .first_chain = (u32)l.at(0).job.chain,
-              .chain = (u32)l.at(1).job.chain,
-              .clock_khz = clock_khz_,
-              .looks = 3,
-              .clock_us = io_.now_us() - clock_at_,
-              .at = {at[0], at[1], at[2]}};
-    if (!(order_ & AskSlot)) return true;
-    ends.kept++;
-    lines_[slot].fly(1).kept = true;
-    return false;
+    if (!agrees) {
+        ends.kept++;
+        lines_[slot].fly(1).kept = true;
+        return false;
+    }
+    // It ended only after the clear? Its bit goes with it, or the slot's next job would be taken for done.
+    if (raw & good_bit(slot)) {
+        io_.write(JobClear, good_bit(slot));
+        note_empty(slot);
+    }
+    return true;
 }
 // Only good ends, one or two: there is one bit for both [DEV].
 void Gpu::take_success(Slot slot, u32 bits) {
@@ -724,12 +727,17 @@ G77_RARE void Gpu::take_back(Slot slot) {
     Line &l = lines_[slot];
     if (l.placed < 2 || !io_.read(slot_reg(slot, NextCommand))) return;
     io_.write(slot_reg(slot, NextCommand), SlotNone);
-    // Moved up just before the write? Then the first one has ended well, and the slot shows the mark of the second,
-    // perhaps a moment later (suspected, never seen: see Ends).
-    if (io_.read(JobRaw) & good_bit(slot)) {
+    // Moved up just before the write? Then the slot shows its mark. An older job can have had that mark too, and the slot may
+    // show it for a moment while it takes over the first one (suspected, never seen: see Ends). So wait until something
+    // runs, and ask for the address as well, or for the first one's good end, which may show late.
+    Sample x = sample(slot);
+    if (x.status != Active) {
         io_.delay_us(3);
-        if ((io_.read(slot_reg(slot, SlotConfig)) >> MarkBit & 1) == l.mark(1)) return;
+        x = sample(slot);
     }
+    if ((x.config >> MarkBit & 1) == l.mark(1) &&
+        (x.head == (u32)l.at(1).job.chain || io_.read(JobRaw) & good_bit(slot)))
+        return;
     l.placed = 1;
 }
 // Only an order, and only for this job: if another one is the current one by now, nothing happens [GPL].
@@ -763,7 +771,7 @@ void Gpu::gpu_interrupt() {
 }
 
 // ---- the watch -----------------------------------------------------------------------------------------
-// A kept job (AskSlot) that is alone: if its interrupt does not come, two quiet looks in a row end it.
+// A kept job (second_ended) that is alone: if its interrupt does not come, two quiet looks in a row end it.
 G77_RARE void Gpu::end_kept(Slot slot) {
     Flight &f = lines_[slot].fly(0);
     // The interrupt bits last: an end between the reads shows there.
