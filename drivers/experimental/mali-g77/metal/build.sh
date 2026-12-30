@@ -125,7 +125,10 @@ for t; do
       clang -arch arm64 -fno-objc-arc -g -w -I"$M/include" -o "$O/angle" "$T/angle.m" "$O/libourdevice.dylib" "$O/libhostgpu.dylib" -Wl,-rpath,"$O" -Wl,-rpath,/Applications/Firefox.app/Contents/MacOS -framework Foundation -framework Metal
       clang -arch arm64 -fno-objc-arc -g -w -I"$M/include" -o "$O/aquarium" "$T/aquarium.m" "$O/libourdevice.dylib" "$O/libhostgpu.dylib" -Wl,-rpath,"$O" -framework Foundation -framework ImageIO -framework CoreGraphics -framework Metal
       clang -arch arm64 -fno-objc-arc -O1 -w -DDEVICE -mmacosx-version-min=15.0 -I"$M/include" -o "$O/aquarium-device" "$T/aquarium.m" "$O/libourdevice.dylib" -Wl,-rpath,@executable_path -framework Foundation -framework ImageIO -framework CoreGraphics -framework IOKit -framework Metal
-      clang -arch arm64 -fno-objc-arc -g -w -o "$O/maps" "$T/maps.m" "$O/libourdevice.dylib" "$O/libhostgpu.dylib" -Wl,-rpath,"$O" -framework AppKit -framework MapKit -framework CoreLocation -framework IOKit -framework Metal ) ;;
+      clang -arch arm64 -fno-objc-arc -g -w -o "$O/maps" "$T/maps.m" "$O/libourdevice.dylib" "$O/libhostgpu.dylib" -Wl,-rpath,"$O" -framework AppKit -framework MapKit -framework CoreLocation -framework IOKit -framework Metal
+      # Apple's OpenGL: opengl PLUGIN.bundle list|draw|answers|families, and opengl-device list|draw|window
+      clang -arch arm64 -fno-objc-arc -g -w -o "$O/opengl" "$T/opengl.m" "$O/libourdevice.dylib" "$O/libhostgpu.dylib" -Wl,-rpath,"$O" -framework AppKit -framework QuartzCore -framework OpenGL -framework Metal
+      clang -arch arm64 -fno-objc-arc -O1 -w -DDEVICE -mmacosx-version-min=15.0 -o "$O/opengl-device" "$T/opengl.m" -framework AppKit -framework QuartzCore -framework OpenGL -framework Metal ) ;;
   programs) # which program draws with the GPU: gpu_programs.h
     clang -Wall -Wextra -Werror $SAN -I"$MM" "$T/programs_test.c" -o "$O/programs"; "$O/programs" ;;
   cache)
