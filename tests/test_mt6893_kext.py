@@ -385,6 +385,10 @@ class TestMt6893Kext(unittest.TestCase):
             subprocess.run([sys.executable, str(KEXT / "gen_vma2_kpi.py"), "--synthetic", "--out-dir", td], check=True, capture_output=True)
             self.run_cpp("mt6893_gpu_clock_run_test.cpp", Path(td))
 
+    def test_gpu_reset(self) -> None:
+        self.run_cpp("g77_reset_test.cpp", args=("directed",))
+        self.run_cpp("g77_reset_test.cpp", args=("sweep", "0", "1"))
+
     def test_gpu_checks_against_model(self) -> None:
         self.run_cpp("mt6893_gpu_checks_test.cpp")
 
