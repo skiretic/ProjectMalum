@@ -107,7 +107,8 @@ int main(int argc, char **argv) { setbuf(stdout, NULL); @autoreleasepool {
   [(id<MTLCommandBuffer>)cb addScheduledHandler:^(id<MTLCommandBuffer> c) { schedValue = e.signaledValue; schedPresents = d0->presents; }];
   CHECK(e.signaledValue == 100 && d0->presents == 0, "nothing signalled or presented before commit");
   [(id<MTLCommandBuffer>)cb commit];
-  CHECK(e.signaledValue == 200, "encodeSignalEvent value visible after commit (200)");
+  [(id<MTLCommandBuffer>)cb waitUntilCompleted]; // with a handler it completes on another thread
+  CHECK(e.signaledValue == 200, "encodeSignalEvent value visible once it has completed (200)");
   CHECK(d0->presents == 1 && d1->atTimes == 1 && d2->afterMins == 1 && d1->lastT == 1.5 && d2->lastT == 0.25, "presentDrawable / atTime: / afterMinimumDuration: map to present / presentAtTime: / presentAfterMinimumDuration:");
   CHECK(schedPresents == 1 && schedValue == 200, "drawables presented before scheduled handlers run");
   CHECK([(id<MTLCommandBuffer>)cb status] == MTLCommandBufferStatusCompleted, "status Completed (%lu)", (unsigned long)[(id<MTLCommandBuffer>)cb status]);

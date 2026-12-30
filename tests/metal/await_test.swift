@@ -64,7 +64,9 @@ do { // the scheduled one is before the completed handlers
     b.cb.addScheduledHandler { _ in log.add("S1") }
     b.cb.commit()
     check(ends(done), "scheduled() comes back after the commit")
-    check(log.text == "S1 scheduled H1", "after the scheduled handlers, before a completed handler ends: \(log.text)")
+    check(log.text == "S1 scheduled", "after the scheduled handlers, before a completed handler ends: \(log.text)")
+    b.cb.waitUntilCompleted()
+    check(log.text == "S1 scheduled H1", "which waitUntilCompleted() waits for: \(log.text)")
 }
 do { // completed long ago
     let b = plain(), log = Log()
