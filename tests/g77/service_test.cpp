@@ -289,6 +289,7 @@ void order_of_pictures() {
     for (int i = 0; i < 2; i++) {
         CHECK(h.memory.allocate(16384, memory[i]));
         ((HostMemory::Block *)memory[i].object)->users = 2;
+        memory[i].surface = &memory[i];
         CHECK(h.service.adopt(memory[i], Mine, drawn[i], va) == Result::Ok && h.service.adopt(memory[i], Panel, shown[i], va) == Result::Ok);
     }
     const Job j = null_jobs(2);
@@ -299,30 +300,58 @@ void order_of_pictures() {
         if (mark) q.flags |= MALUM_JOB_MARKS_READS;
         CHECK(h.service.submit(q, Mine, n) == Result::Ok);
     };
-    const auto show = [&](int i) {
+    // As mt6893_display.cpp does it: WindowServer's swap; some time later the panel's job; when that has ended the surface is free.
+    const auto swap = [&](int i) { return h.service.hand_over(&memory[i]); };
+    const auto panel_job = [&](int i) {
         MalumQueuedCsd q = {};
         q.csd.cfg[0] = panel.code_va, q.bo_count = 3, q.bo_handles[0] = panel.code, q.bo_handles[1] = panel.data, q.bo_handles[2] = shown[i];
         CHECK(h.service.submit(q, Panel, n, shown[i]) == Result::Ok);
     };
-    const auto counted = [&](u64 pictures, u64 early, u64 late) {
+    const auto all_end = [&] {
         for (unsigned t = 0; h.service.busy() && t < 200; t++) clock_runs(1);
+        CHECK(!h.service.busy());
+    };
+    const auto counted = [&](u64 pictures, u64 early, u64 late, u64 again) {
+        all_end();
         const auto o = h.service.order();
-        CHECK(!h.service.busy() && o.pictures == pictures && o.early == early && o.late == late, "%llu pictures, %llu early, %llu late", o.pictures, o.early, o.late);
+        CHECK(o.pictures == pictures && o.early == early && o.late == late && o.again == again, "%llu pictures, %llu early, %llu late, %llu again", o.pictures, o.early, o.late, o.again);
     };
     CHECK(panel.run(panel.data_va, 1, n) == Result::Ok);
-    draw(drawn[0]), draw(drawn[0]), show(0), draw(drawn[1]), draw(drawn[1]), show(1); // the next picture is drawn meanwhile
-    counted(2, 0, 0);
-    draw(drawn[0]), draw(drawn[1], MALUM_JOB_READS), show(0); // the old picture may be drawn into again, and the new one read
-    counted(3, 0, 0);
-    draw(drawn[0]), draw(drawn[1]); // this is what must not happen
-    counted(3, 0, 1);
-    show(1);
-    counted(4, 0, 1);
+    draw(drawn[0]), draw(drawn[0]);
+    u64 has = swap(0);
+    panel_job(0), draw(drawn[1]), draw(drawn[1]), all_end(), h.service.let_go(has); // the next picture is drawn meanwhile
+    has = swap(1), panel_job(1), all_end(), h.service.let_go(has);
+    counted(2, 0, 0, 0);
+    draw(drawn[0]), draw(drawn[1], MALUM_JOB_READS); // the old picture may be drawn into again, and the new one read
+    has = swap(0), panel_job(0), all_end(), h.service.let_go(has);
+    counted(3, 0, 0, 0);
+    // WindowServer takes the surface that was shown last, as it is free again. The panel has its copy.
+    draw(drawn[0]), draw(drawn[1]);
+    has = swap(0), panel_job(0), all_end(), h.service.let_go(has);
+    counted(4, 0, 0, 1);
+    // Two surfaces and a display that is busy: the next picture waits for a panel buffer, and the one before it is free.
+    draw(drawn[1]);
+    has = swap(1), draw(drawn[0]), panel_job(1), all_end(), h.service.let_go(has);
+    counted(5, 0, 0, 1);
+    // This is what must not happen: a picture is drawn into between its swap and its panel job...
+    has = swap(0), draw(drawn[0]), panel_job(0), all_end(), h.service.let_go(has);
+    counted(6, 0, 1, 1);
+    // ... or while the panel's job reads it.
+    has = swap(1), panel_job(1), draw(drawn[1]), all_end(), h.service.let_go(has);
+    counted(7, 0, 2, 1);
+    // Also when the CPU copies it, and nobody sends a panel job; and a job that ends only after the display let go of it.
+    has = swap(0), draw(drawn[0]), h.service.let_go(has);
+    counted(7, 0, 3, 1);
+    // Many pictures later the old entries are gone, and an unknown number does no harm.
+    for (int i = 0; i < 20; i++) has = swap(i % 2), h.service.let_go(has);
+    h.service.let_go(has - 8), h.service.let_go(has + 1), h.service.let_go(0);
+    draw(drawn[0]);
+    counted(7, 0, 3, 1);
     // The panel's job waits for a drawing job that hangs, until that is stopped.
     g77_job_header((u32 *)(cpu(j.handle, Mine) + 128), 125, 1, 0, 0, 0, 0);
     CHECK(h.service.sync(j.handle, Mine, 0, 0) == Result::Ok);
-    draw(drawn[0]), show(0);
-    counted(5, 0, 1);
+    draw(drawn[0]), has = swap(0), panel_job(0), all_end(), h.service.let_go(has);
+    counted(8, 0, 3, 1);
     h.service.owner_gone(Mine), h.service.owner_gone(Panel);
     h.service.desktop(Mine);
 }

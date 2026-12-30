@@ -274,6 +274,48 @@ void test_gaps() {
     CHECK(are(2u, 3u, 1u, 3u) && s.flips == 11u);
 }
 
+// When was each swap on the glass? Times are the ends of frames, 100 apart; a swap is shown by the frame after its picture was copied.
+void test_swap_times() {
+    struct Shown {
+        uint32_t id;
+        uint64_t time;
+    };
+    using Times = SwapTimes<Shown>;
+    Times::Entry list[Times::kMost];
+    Times t{list, 0u};
+    Shown s{};
+    CHECK(!t.frame_ended(100u) && !t.ready() && !t.take(s)); // a still screen: nothing to tell
+    t.add({1u, 0u}, true);
+    CHECK(!t.frame_ended(200u) && !t.ready()); // the GPU still copies the picture: this frame does not show it
+    t.copied();
+    CHECK(!t.ready() && t.frame_ended(300u) && t.ready());
+    CHECK(!t.frame_ended(400u)); // told late, but with the right time
+    t.add({2u, 0u}, true);
+    CHECK(t.take(s) && s.id == 1u && s.time == 300u && !t.take(s));
+    t.add({3u, 0u}, false); // the pointer moves meanwhile: shown at once, told in turn
+    CHECK(t.frame_ended(500u) && !t.take(s));
+    t.copied();
+    CHECK(t.frame_ended(600u) && t.take(s) && s.id == 2u && s.time == 600u && t.take(s) && s.id == 3u && s.time == 500u && !t.take(s));
+    // One picture for each frame, copied in the middle of it, told one frame late: the times have the display's own pace.
+    uint64_t last = 0u;
+    for (uint32_t i = 0u; i < 100u; ++i) {
+        t.add({10u + i, 0u}, true);
+        t.copied();
+        CHECK(t.frame_ended(1000u + i * 100u));
+        if (!i) continue;
+        CHECK(t.take(s) && s.id == 9u + i && (!last || s.time == last + 100u));
+        last = s.time;
+    }
+    CHECK(t.take(s) && s.id == 109u && !t.count);
+    // The display is off: the oldest are forgotten, the others stay in order.
+    for (uint32_t i = 1u; i <= Times::kMost + 5u; ++i)
+        t.add({i, 0u}, false);
+    CHECK(t.count == Times::kMost && t.frame_ended(20000u));
+    for (uint32_t i = 6u; i <= Times::kMost + 5u; ++i)
+        CHECK(t.take(s) && s.id == i && s.time == 20000u);
+    CHECK(!t.take(s));
+}
+
 void test_scanout() {
     Model m;
     Scanout<Model> s;
@@ -413,6 +455,7 @@ int main() {
     test_last_picture(false);
     test_last_picture(true);
     test_gaps();
+    test_swap_times();
     test_scanout();
     std::puts("mt6893 display: PASS");
 }

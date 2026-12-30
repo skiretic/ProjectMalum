@@ -17,6 +17,7 @@ struct Pages { // wired memory
     void *object = nullptr;
     u64 bytes = 0;
     bool cpu_mapped = false; // a cacheable mapping exists: the caches need care
+    const void *surface = nullptr; // whose memory it is, if it is a surface's: the same one, the same memory
 };
 struct Platform : TableMemory {
     virtual bool allocate(u64 bytes, Pages &out) = 0; // zeroed, and clean in memory
@@ -65,10 +66,15 @@ class Service : public Events {
     Result submit(const MalumQueuedCl &job, u64 owner, u64 &number);
     // cfg[0]: the first job of a compute chain. picture: the handle of a desktop picture that it brings onto the panel.
     Result submit(const MalumQueuedCsd &job, u64 owner, u64 &number, u32 picture = 0);
+    // The display has a picture from its swap until it has copied it: hand_over() at the swap, let_go() with the number that
+    // returned, before WindowServer may draw into the surface again.
+    u64 hand_over(const void *surface);
+    void let_go(u64 number);
     // Is a picture whole when it goes onto the panel? early: drawing jobs sent before its panel job that had not ended when that
-    // did. late: jobs that wrote into a picture, sent after its panel job and before that of the next picture.
+    // did. late: jobs that wrote into a picture while the display had it. Both must stay 0. again: jobs that wrote into the newest
+    // picture after the display had let go of it. That is WindowServer's right: a free surface may be the next one, too.
     struct Order {
-        u64 pictures, early, late;
+        u64 pictures, early, late, again;
     };
     Order order() const;
 
@@ -196,9 +202,10 @@ class Service : public Events {
     u32 last_[Slots] =
         {}; // what submit() of the GPU returned: the slots do not wait for one another by themselves
     struct Shown {
-        u64 number, memory; // the panel job; where the picture begins
-    } shown_[8] = {};       // the newest is pictures_ % 8
-    u64 pictures_ = 0, late_ = 0;
+        const void *surface;
+        u64 from, to; // the last jobs sent before the display got it and before it let go of it
+    } shown_[8] = {}; // the newest is handed_ % 8
+    u64 handed_ = 0, pictures_ = 0, late_ = 0, again_ = 0;
     u64 submitted_ = 0, completed_ = 0, failed_last_ = 0, failed_ = 0, desktop_failed_ = 0;
     struct {
         u64 address;

@@ -418,7 +418,7 @@ IOReturn import_surface(void *self, uint32_t id, u32 &handle, u32 &va, u64 &byte
     *block = {memory, map, surface,
               map ? reinterpret_cast<uint8_t *>(kpi_IOMemoryMap_getVirtualAddress(map)) : nullptr};
     bytes = kpi_IOMemoryDescriptor_getLength(memory) & ~u64{4095};
-    const g77::Pages pages{block, bytes, true};
+    const g77::Pages pages{block, bytes, true, surface};
     g77::Result r = g77::Result::NoMemory;
     if (block->at) r = g->service.adopt(pages, owner(self), handle, va);
     if (r != g77::Result::Ok && r != g77::Result::Offline) g->memory.release(pages);
@@ -808,14 +808,16 @@ void report_load(uint64_t us, uint64_t pictures) noexcept {
     klog("[MT6893-GPU] %s\n", t.get());
     load_log::keep(t.get());
     report_ends();
-    if (const auto o = g->service.order(); o.pictures) { /* since the start; both must stay 0 */
+    if (const auto o = g->service.order(); o.pictures) { /* since the start; the first two must stay 0 */
         load_log::Text line;
         line.word("order: pictures ");
         line.number(o.pictures);
         line.word(", drawing jobs still running when the panel's job ended ");
         line.number(o.early);
-        line.word(", jobs that drew into a picture after its panel job was sent ");
+        line.word(", jobs that drew into a picture while the display had it ");
         line.number(o.late);
+        line.word("; into the last one again after that ");
+        line.number(o.again); /* harmless: the panel has its own copy by then */
         klog("[MT6893-GPU] %s\n", line.get());
         load_log::keep(line.get());
     }
@@ -1025,7 +1027,7 @@ bool turn_adopt(IOMemoryDescriptor *memory, IOSurface *surface, u32 &handle, u32
     }
     *block = {memory, nullptr, surface, nullptr};
     bytes = kpi_IOMemoryDescriptor_getLength(memory) & ~u64{4095};
-    const g77::Pages pages{block, bytes, false};
+    const g77::Pages pages{block, bytes, false, surface};
     const g77::Result r = g->service.adopt(pages, Turner::kOwner, handle, va);
     if (r != g77::Result::Ok && r != g77::Result::Offline) g->memory.release(pages);
     return r == g77::Result::Ok;
@@ -1079,6 +1081,17 @@ bool can_turn() noexcept {
         t.state = wanted ? Turner::Fresh : Turner::Off;
     }
     return t.state == Turner::Fresh || t.state == Turner::Ready;
+}
+
+uint64_t hand_over(const void *surface) noexcept {
+    if (!surface || !__atomic_load_n(&g, __ATOMIC_ACQUIRE)) return 0u;
+    const Locked l;
+    return g->service.hand_over(surface);
+}
+void let_go(uint64_t number) noexcept {
+    if (!number) return;
+    const Locked l;
+    g->service.let_go(number);
 }
 
 bool turn(const TurnRequest &r, uint64_t &handed_over) noexcept {
