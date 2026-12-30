@@ -437,6 +437,7 @@ static void texture(struct mf_job *job, const struct mf_texture_binding *b, uint
         g77_sampler_state(sm, wrap[b->wrap_s < 5 ? b->wrap_s : 1], wrap[b->wrap_t < 5 ? b->wrap_t : 1],
                           b->min_linear, b->mag_linear, b->border == 2, b->border >= 1, !b->texels);
         if (levels > 1) g77_sampler_levels(sm, b->mip_filter == 2, b->min_lod, b->max_lod);
+        if (b->max_aniso > 1) g77_sampler_anisotropic(sm, b->max_aniso);
     }
     mf_job_add_bo(job, x->bo);
 }

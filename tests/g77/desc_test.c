@@ -120,6 +120,9 @@ static void fields(void) {
     for (int l = 0; l < 2; l++) { NEW(s, 8); pan_cast_and_pack(ref, SAMPLER, c) { c.mipmap_mode = l ? MALI_MIPMAP_MODE_TRILINEAR : MALI_MIPMAP_MODE_NEAREST;
         c.minimum_lod = 1.5; c.maximum_lod = 15.99609375; }
       g77_sampler(s, G77_WRAP_CLAMP, 1, 1); g77_sampler_levels(s, l, 0x180, 0xfff); same("sampler of levels", s, ref, 32); }
+    for (int l = 0; l < 2; l++) for (int n = 2; n <= 16; n++) { NEW(s, 8); pan_cast_and_pack(ref, SAMPLER, c) { c.mipmap_mode = l ? MALI_MIPMAP_MODE_PERFORMANCE_TRILINEAR : MALI_MIPMAP_MODE_NEAREST;
+        c.maximum_lod = 15.99609375; c.maximum_anisotropy = n; c.lod_algorithm = MALI_LOD_ALGORITHM_ANISOTROPIC; }
+      g77_sampler(s, G77_WRAP_CLAMP, 1, 1); g77_sampler_levels(s, l, 0, 0xfff); g77_sampler_anisotropic(s, n); same("anisotropic sampler", s, ref, 32); }
     { NEW(p, 8); pan_cast_and_pack(ref, GENERIC_PLANE, c) { c.clump_ordering = MALI_CLUMP_ORDERING_LINEAR; c.clump_format = MALI_CLUMP_FORMAT_RAW32;
         c.size = 2048 * 256; c.pointer = 0x43000000; c.row_stride = 2048; }
       g77_plane_linear(p, 0x43000000, 2048, 256, 2); same("plane", p, ref, 32); }

@@ -486,6 +486,14 @@ static inline void g77_sampler_levels(g77_u32 *w, int linear, unsigned min_lod, 
     g77_bits(w, 1, 16, 13, max_lod);
 }
 
+/* After g77_sampler_levels(): up to n (2..16) samples along the longer axis of a pixel. Between two levels then the faster of the
+ * two ways, as Mesa has it. */
+static inline void g77_sampler_anisotropic(g77_u32 *w, unsigned n) {
+    if (w[0] >> 30 == 3) w[0] = (w[0] & ~(3u << 30)) | 2u << 30;
+    g77_bits(w, 2, 16, 5, n - 1);
+    g77_bits(w, 2, 24, 2, 3);
+}
+
 /* ---- blending: 16 bytes per target. Equations: rgb | alpha << 12 | write mask << 28 ------------------ */
 #define G77_BLEND_REPLACE 0xf0122122u
 #define G77_BLEND_PREMULTIPLIED_OVER 0xf0d32d32u

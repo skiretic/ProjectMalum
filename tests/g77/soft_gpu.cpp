@@ -572,14 +572,22 @@ inline void Stage::fill_texture(nx_env &e) {
         const u32 levels = bits(t, 2, 16, 5) + 1, W0 = bits(t, 1, 0, 16) + 1, H0 = bits(t, 1, 16, 16) + 1;
         if (levels > 1 && layer) return false;
         if (!fetch && (!s.descriptor(sampler, sm, 32) || bits(sm, 0, 0, 4) != 1)) return false;
+        u32 along = 1;
+        float axis[2] = {0, 0};
         if (computed) { // from the quad's coordinates
             const float *q = uv - 2 * lane;
             const float tw = bits(sm, 0, 25, 1) ? W0 : 1, th = bits(sm, 0, 25, 1) ? H0 : 1;
             const float ax = (q[2] - q[0]) * tw, ay = (q[3] - q[1]) * th, bx = (q[4] - q[0]) * tw, by = (q[5] - q[1]) * th;
-            lod += 0.5f * std::log2(std::max(ax * ax + ay * ay, bx * bx + by * by));
+            const float a = ax * ax + ay * ay, b = bx * bx + by * by, large = std::max(a, b), small = std::min(a, b);
+            if (bits(sm, 2, 24, 2) == 3 && !cube && std::isfinite(large) && large > 0) { // anisotropic: along the longer axis of the pixel
+                along = std::clamp(std::ceil(std::sqrt(large / std::max(small, 1e-12f)) - 0.01f), 1.0f, bits(sm, 2, 16, 5) + 1.0f);
+                const int to = a >= b ? 2 : 4;
+                axis[0] = q[to] - q[0], axis[1] = q[to + 1] - q[1];
+            }
+            lod += 0.5f * std::log2(large) - std::log2((float)along);
         }
         if (levels > 1 && !fetch) lod = std::min(std::max(lod, bits(sm, 1, 0, 13) / 256.0f), bits(sm, 1, 16, 13) / 256.0f);
-        const bool trilinear = levels > 1 && !fetch && bits(sm, 0, 30, 2) == 3;
+        const bool trilinear = levels > 1 && !fetch && bits(sm, 0, 30, 2) >= 2;
         const float at = std::isfinite(lod) ? std::clamp(lod, 0.0f, float(std::min(levels - 1, bits(t, 3, 16, 13) >> 8))) : 0;
         const u32 first = levels == 1 ? 0 : trilinear || fetch ? (u32)at : (u32)std::ceil(at - 0.5f);
         const float between = trilinear ? std::floor((at - first) * 256) / 256 : 0;
@@ -665,11 +673,19 @@ inline void Stage::fill_texture(nx_env &e) {
         return true;
         };
         u32 w[4], more[4];
-        if (!sample(first, w)) return false;
-        if (between > 0 && first + 1 < levels) {
-            if (!sample(first + 1, more)) return false;
-            for (int i = 0; i < 4; i++) w[i] = as_u32(as_float(w[i]) * (1 - between) + as_float(more[i]) * between);
+        const float *const middle = uv;
+        float sum[4] = {};
+        for (u32 k = 0; k < along; k++) {
+            const float away = (k + 0.5f) / along - 0.5f, there[2] = {along > 1 ? middle[0] + away * axis[0] : 0, along > 1 ? middle[1] + away * axis[1] : 0};
+            if (along > 1) uv = there;
+            if (!sample(first, w)) return false;
+            if (between > 0 && first + 1 < levels) {
+                if (!sample(first + 1, more)) return false;
+                for (int i = 0; i < 4; i++) w[i] = as_u32(as_float(w[i]) * (1 - between) + as_float(more[i]) * between);
+            }
+            for (int i = 0; along > 1 && i < 4; i++) sum[i] += as_float(w[i]) / along;
         }
+        if (along > 1) memcpy(w, sum, 16);
         const bool whole = bits(pl, 0, 4, 4) != 4 && Format(bits(t, 0, 10, 22) >> 12 & 255).integer();
         for (int i = 0; i < 4; i++) {
             const u32 c = bits(t, 2, 3 * i, 3);
