@@ -1008,7 +1008,8 @@ static int rp_draw(struct mfrp_pass *ps, const struct mfrp_draw_state *st, const
          * and its parts share vertices. An even number of them, or triangles turn around. */
         static const uint8_t unit[] = {1, 2, 1, 3, 2}, shared[] = {0, 0, 1, 0, 2};
         const unsigned kind = dr->primitive < 5 ? dr->primitive : 0, both = shared[kind];
-        if (both && (dr->indexed || !p->vs.read_only)) why = "a strip with indices";
+        if (both && (dr->indexed || !p->vs.read_only))
+            why = dr->indexed ? "a strip with indices" : "a strip whose vertex function writes memory";
         const uint64_t fit = (uint64_t)((double)dr->vertex_count * (double)room / (double)need);
         uint32_t most = fit < dr->vertex_count ? (uint32_t)fit : dr->vertex_count / 2;
         most = most > both ? (most - both) / unit[kind] * unit[kind] : 0; /* new ones in a part */

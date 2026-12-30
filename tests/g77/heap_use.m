@@ -29,7 +29,8 @@ static NSString *const src = @"#include <metal_stdlib>\nusing namespace metal;\n
     " T o;float2 p=float2(i%w,i/w)/float(w-1);o.at=float4(q.xy+p*q.zw,.5,1);o.c=c*(.6+.4*r(i/7));return o;}\n"
     "struct P{float4 at[[position]];float4 c;float size[[point_size]];};\n"
     "vertex P points(uint i[[vertex_id]],uint n[[instance_id]]){P o;o.at=float4(r(i*2+n*977)*2-1,r(i*2+1+n*977)*2-1,.5,1);o.c=float4(r(i+5),r(i+9),r(i/3),.5);o.size=1;return o;}\n"
-    "vertex T strip(uint i[[vertex_id]]){T o;float t=float(i/2)/3000.;o.at=float4(sin(t*40.)*t+(i&1)*.03,cos(t*40.)*t+(i&1)*.02,.5,1);o.c=float4(r(i),t-floor(t),1-t*.2,.5);return o;}\n"
+    /* a band that winds outwards, of triangles that all cover some pixels: one that is missing or turned around shows */
+    "vertex T strip(uint i[[vertex_id]]){T o;float t=float(i/2)/6000.,k=(t+float(i&1)*.12)*.9,a=t*50.;o.at=float4(cos(a)*k,sin(a)*k,.5,1);o.c=float4(r(i),t,1-t*.2,.5);return o;}\n"
     "fragment float4 fv(V v[[stage_in]]){return float4((v.a+v.b+v.c+v.d+v.e+v.f*.1+v.g).xyz*.25,.5);}\n"
     "fragment float4 ft(T v[[stage_in]]){return v.c;}\n"
     "fragment float4 fp(P v[[stage_in]]){return v.c;}\n";
@@ -64,7 +65,7 @@ static id<MTLBuffer> corners, places, indices16, grid, shuffled, ordered;
 static id<MTLRenderPipelineState> many, slow, mesh, points, strip;
 enum { CORNERS = 180, INDICES = 606, INSTANCES = 504, W = 60, GRID = (W - 1) * (W - 1) * 6 };
 static void prepare(void) {
-    corners = buffer(CORNERS * 8), places = buffer(4096 * 24), indices16 = buffer(INDICES * 2), grid = buffer(GRID * 2), shuffled = buffer(400000 * 2), ordered = buffer(400000 * 2);
+    corners = buffer(CORNERS * 8), places = buffer(4096 * 24), indices16 = buffer(INDICES * 2), grid = buffer(GRID * 2), shuffled = buffer(400000 * 2), ordered = buffer(30000 * 2);
     float *f = corners.contents;
     for (int i = 0; i < CORNERS * 2; i++) f[i] = unit() * 2 - 1;
     f = places.contents;
@@ -76,7 +77,7 @@ static void prepare(void) {
     x = shuffled.contents;
     for (int i = 0; i < 400000; i++) x[i] = (uint16_t)next();
     x = ordered.contents;
-    for (int i = 0; i < 400000; i++) x[i] = (uint16_t)(i % 6000 == 5999 ? 0xffff : i % 6000);
+    for (int i = 0; i < 30000; i++) x[i] = (uint16_t)(i % 5999 == 5998 ? 0xffff : i % 5999); /* a strip that begins again at an odd place */
     many = pipeline(@"many", @"fv", 1), slow = pipeline(@"many", @"fv", 3), mesh = pipeline(@"mesh", @"ft", 0), points = pipeline(@"points", @"fp", 0), strip = pipeline(@"strip", @"ft", 0);
 }
 static void instanced(id<MTLRenderCommandEncoder> e, id<MTLRenderPipelineState> p, NSUInteger n, NSUInteger first) {
@@ -103,11 +104,11 @@ static void draw(int s, id<MTLRenderCommandEncoder> e) {
         break;
     case 2: [e setRenderPipelineState:points], [e drawPrimitives:MTLPrimitiveTypePoint vertexStart:5 vertexCount:400000]; break;
     case 3: [e setRenderPipelineState:points], [e drawIndexedPrimitives:MTLPrimitiveTypePoint indexCount:400000 indexType:MTLIndexTypeUInt16 indexBuffer:shuffled indexBufferOffset:0]; break;
-    case 4: [e setRenderPipelineState:strip], [e setCullMode:MTLCullModeBack], [e drawPrimitives:MTLPrimitiveTypeTriangleStrip vertexStart:0 vertexCount:200001]; break;
-    case 5: [e setRenderPipelineState:strip], [e drawPrimitives:MTLPrimitiveTypeLineStrip vertexStart:1 vertexCount:100001]; break;
+    case 4: [e setRenderPipelineState:strip], [e setCullMode:MTLCullModeFront], [e drawPrimitives:MTLPrimitiveTypeTriangleStrip vertexStart:0 vertexCount:12001]; break;
+    case 5: [e setRenderPipelineState:strip], [e drawPrimitives:MTLPrimitiveTypeLineStrip vertexStart:1 vertexCount:12001]; break;
     case 6: meshes(e, 7, 1), instanced(e, many, INSTANCES, 0), meshes(e, 9, .7f); break;
     case 7: instanced(e, slow, INSTANCES, 0); break;
-    case 8: [e setRenderPipelineState:strip], [e drawIndexedPrimitives:MTLPrimitiveTypeTriangleStrip indexCount:400000 indexType:MTLIndexTypeUInt16 indexBuffer:ordered indexBufferOffset:0]; break;
+    case 8: [e setRenderPipelineState:strip], [e setCullMode:MTLCullModeFront], [e drawIndexedPrimitives:MTLPrimitiveTypeTriangleStrip indexCount:30000 indexType:MTLIndexTypeUInt16 indexBuffer:ordered indexBufferOffset:0]; break;
     }
 }
 int main(int argc, char **argv) {
