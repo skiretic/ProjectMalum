@@ -108,10 +108,14 @@ bool g_stuck_charger; /* the second one takes no value */
 struct Lvts {
     bool dead;      /* does not answer at all */
     uint32_t count; /* of its oscillator, 0: a broken one */
+    std::map<uint32_t, uint32_t> odd; /* sensors that count differently */
     uint32_t connect;
+    uint32_t stays; /* a register that takes no value, 0: none */
+    uint64_t since; /* when it began to measure */
     std::map<uint32_t, uint32_t> analog;
 };
 std::map<uint64_t, Lvts> g_lvts;
+uint32_t g_limit_writes, g_heat_resets;
 int32_t g_cool_sensor; /* its fuse value is another chip's: -1 none */
 
 constexpr uint32_t kCharger2 = 3u << 16 | 0x1Au << 8;
@@ -144,7 +148,12 @@ void lvts_write(uint64_t pa, uint32_t v) {
     const uint32_t off = static_cast<uint32_t>(pa - base);
     Lvts &l = g_lvts[base];
     CHECK(off == 0xE4u || (reg(base + 0xE4u) & 1u));
-    reg(pa) = v;
+    if (off >= 0xC0u && off < 0xD0u) ++g_limit_writes;
+    if (off == 0u && (v & 15u)) l.since = g_now_us;
+    if (l.stays == 0u || off != l.stays) reg(pa) = v;
+    /* The chip's own reset: a sensor that isn't measured reads 0, and that is hotter than any limit. */
+    const uint32_t shield = reg(base + 0xC0u) & 0xFFFFu, limit = reg(base + 0xCCu);
+    if (limit != 0u && shield < limit && !(reg(base) & 15u)) ++g_heat_resets;
     if (off != 0x50u) return;
     CHECK((v & 1u << 24) && !(reg(base) & 15u)); /* never while it measures */
     if (l.dead) return;
@@ -154,7 +163,9 @@ void lvts_write(uint64_t pa, uint32_t v) {
     else if (v == 0x8502FC55u && l.connect == 1u)
         reg(base + 0x4Cu) = 0x81u + static_cast<uint32_t>(number);
     else if (v == 0x81020000u)
-        reg(base + 0xB0u) = l.analog[3u] == 2u ? l.count | 1u << 28 : 0u;
+        reg(base + 0xB0u) =
+            l.analog[3u] != 2u ? 0u
+                               : (l.odd.count(l.analog[0x0Du]) ? l.odd[l.analog[0x0Du]] : l.count) | 1u << 28;
     else {
         CHECK((v & 0xFFFF0000u) == 0x81030000u && (reg(base + 0x4Cu) & 0x80u));
         l.analog[v >> 8 & 0xFFu] = v & 0xFFu;
@@ -213,6 +224,7 @@ uint32_t read(uint64_t pa) {
         if (pa < base || pa >= base + 0x400u) continue;
         CHECK(!stopped(0x90u, 1u << 10));
         const uint32_t off = static_cast<uint32_t>(pa - base) & 0xFFu;
+        if (g_cold) CHECK(off == 0xE4u || (reg((pa & ~0xFFULL) + 0xE4u) & 1u)); /* could hang */
         if (off < 0x90u || off >= 0xA0u) return reg(pa);
         if (g_lvts_dead) return 0u;
         if (!g_lvts_frozen) ++g_noise;
@@ -226,8 +238,10 @@ uint32_t read(uint64_t pa) {
             Lvts &l = g_lvts[at];
             const uint32_t i = (off - 0x90u) / 4u, right = clock_of(n) * gain(first + i) >> 14;
             if (!(reg(at) >> i & 1u) || !(reg(at) & 1u << 9) || l.dead) return 0u;
-            CHECK(reg(at + 0x40u) == 0x13121110u && reg(at + 0x48u) == 0x300u && reg(at + 0x38u) == 0x492u &&
-                  reg(at + 4u) == 0x10000Cu && reg(at + 8u) == 0x10001u && reg(at + 0x0Cu) == 0u);
+            CHECK(g_now_us - l.since >= 2000u); /* until then it could be a result from before */
+            CHECK(l.stays != 0u ||
+                  (reg(at + 0x40u) == 0x13121110u && reg(at + 0x48u) == 0x300u && reg(at + 0x38u) == 0x492u &&
+                   reg(at + 4u) == 0x10000Cu && reg(at + 8u) == 0x10001u && reg(at + 0x0Cu) == 0u));
             CHECK(l.analog[0x0Du] == 0x10u && l.analog[6u] == 0xB8u && l.analog[8u] == 0xF1u &&
                   l.analog[7u] == 0xA6u);
             const bool other = static_cast<int32_t>(first + i) == g_cool_sensor;
@@ -425,6 +439,7 @@ void reset(const std::string &args = "") {
     g_log.clear();
     g_cold = false;
     g_cool_sensor = -1;
+    g_limit_writes = g_heat_resets = 0u;
     g_lvts.clear();
     safety::g = {};
     mt6893_i2c::g_state = {};
@@ -446,7 +461,7 @@ void reset_cold(const std::string &args = "") {
             (safety::kLvts[i].cpu ? safety::kLvtsCpuPhys : safety::kLvtsSocPhys) + safety::kLvts[i].offset;
         for (uint32_t off = 0u; off < 0x100u; off += 4u)
             reg(base + off) = 0u;
-        g_lvts[base] = {false, clock_of(i), 0u, {}};
+        g_lvts[base] = {false, clock_of(i), {}, 0u, 0u, 0u, {}};
     }
     reg(0x11008E00u) = 0x1Fu;
     reg(kGpio + 0x490u) = 0x33000022u;
@@ -818,9 +833,42 @@ static void without_linux() {
     /* An oscillator that counts wrong: the factory's count. */
     model::reset_cold();
     model::hand_over_fuses(40u);
-    model::g_lvts[safety::kLvtsCpuPhys].count = 0u;
-    model::g_lvts[safety::kLvtsSocPhys + 0x300u].count = 3500u;
-    CHECK(!model::run(120u) && model::duty() == 77u && logged("7 of 7 controllers, 5 sensors"));
+    model::g_lvts[safety::kLvtsCpuPhys].odd[1u] = 0u;
+    model::g_lvts[safety::kLvtsSocPhys + 0x300u].odd = {{0u, 3500u}, {2u, 3500u}};
+    CHECK(!model::run(120u) && model::duty() == 77u && logged("7 of 7 controllers, 3 sensors"));
+    CHECK(model::reg(0x11278058u) == model::clock_of(0u) * model::gain(1u) >> 14);
+
+    /* If that is so for all sensors of a controller, perhaps nothing answered: they count as missing. */
+    for (const bool cpu : {false, true}) {
+        model::reset_cold();
+        model::hand_over_fuses(40u);
+        const uint64_t base = cpu ? safety::kLvtsCpuPhys : safety::kLvtsSocPhys + 0x300u;
+        model::g_lvts[base].count = cpu ? 0u : 3500u;
+        CHECK(!model::run(120u) && model::duty() == (cpu ? 255u : 77u) && logged("6 of 7 controllers") &&
+              logged(cpu ? "controller 0 NOT USED" : "controller 6 NOT USED") && !(model::reg(base) & 15u));
+    }
+
+    /* What is found is logged before anything is written. The clock of the first two runs already. */
+    CHECK(logged("as found: reset unit") && logged("as found: sensor controller 2 has no clock"));
+    model::reset_cold();
+    model::hand_over_fuses(40u);
+    model::reg(0x10007030u) = 0x40001u;
+    model::reg(0x10007034u) = 0x40000u;
+    for (const uint32_t offset : {0u, 0x100u})
+        model::reg(safety::kLvtsCpuPhys + offset + 0xE4u) = 1u;
+    CHECK(!model::run(120u) && model::duty() == 77u && logged("as found: reset unit 0x40001 0x40000") &&
+          !logged("sensor controller 1 has no clock") && logged("sensor controller 2 has no clock"));
+    CHECK(logged("as found: sensor controller 6: interrupts 0, protection 0, limits 0 0 0 (0: none)\n"));
+    CHECK(model::g_limit_writes == 0u && !logged("NOT USED") && !logged(", not 0x"));
+
+    /* A setting that does not read back is only logged, a clock that stays off is the end of it. */
+    model::reset_cold();
+    model::hand_over_fuses(40u);
+    model::g_lvts[safety::kLvtsSocPhys + 0x200u].stays = 0x38u;
+    model::g_lvts[safety::kLvtsSocPhys + 0x300u].stays = 0xE4u;
+    CHECK(!model::run(120u) && model::duty() == 77u &&
+          logged("controller 6 NOT USED: its clock does not run"));
+    CHECK(logged("sensor controller 5: 0x38 reads 0, not 0x492") && logged("6 of 7 controllers"));
 
     /* A controller of the CPU that is dead: full speed. One of the modem: no matter. */
     for (const bool cpu : {false, true}) {

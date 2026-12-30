@@ -6,7 +6,7 @@
  * Hardware facts from Linux (GPL-2.0): drivers/thermal/mediatek/lvts_thermal.c with its MT6893 part by wuer2023,
  * drivers/iio/adc/mt6577_auxadc.c, drivers/iio/adc/mt6359-auxadc.c, drivers/clk/mediatek/clk-mt6893-infra_ao.c, the
  * MT6893 device tree and MediaTek's MT6359 gauge driver, which is not in mainline. Battery and resistor values are
- * the Retroid Pocket 4 Pro's. clock_count() follows lvts_thermal.c. To be rewritten with mt6893_lvts.hpp. */
+ * the Retroid Pocket 4 Pro's. */
 
 #include <stddef.h>
 #include <stdint.h>
@@ -264,13 +264,6 @@ inline const char *read_fuses(const uint8_t *p, uint32_t size, uint32_t crc, Fus
     }
     out = f;
     return nullptr;
-}
-
-/* The count that the controller measures now is used unless it is more than 6.1 % from the factory's. */
-inline constexpr uint32_t clock_count(uint32_t measured, uint32_t factory) noexcept {
-    const uint32_t high = measured > factory ? measured : factory,
-                   low = measured > factory ? factory : measured;
-    return low == 0u || static_cast<uint64_t>(high) * 1000u / low > 1061u ? factory : measured;
 }
 
 } // namespace malum::mt6893_safety

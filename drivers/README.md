@@ -357,7 +357,7 @@ what has run on the device since December 29, and what hasn't:
 | 5 V for a USB device without a supply | see [USB](#usb) | **doesn't work yet**, only run against a model |
 
 A start without Linux, from the first bootloader, has no record from Linux, and nobody has set up the sensors. `loader.c` then passes the
-fuse values from the bootloader's device tree (`boards/experimental/retroid-pocket-4-pro/boot/fuses.h`), and the kext sets the sensors up itself (`mt6893_lvts.hpp`) and
+fuse values from the bootloader's device tree (`boards/experimental/retroid-pocket-4-pro/boot/fuses.h`), and the kext sets the sensors up itself (`mt6893_sensor_start.hpp`) and
 compares each with the board's sensor. The fan starts at full speed and slows down once the sensors are trusted. If the
 values are missing or damaged, it stays at full speed and only the board's sensor watches. The I2C buses get their timing from
 `set_up_buses()`. The drivers ask `mt6893_safety::without_linux()` whether to do what Linux else has done; `malum_no_linux=1` has them do it
