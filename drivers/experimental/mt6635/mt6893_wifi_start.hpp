@@ -4,6 +4,8 @@
  *
  * SPDX-License-Identifier: BSD-3-Clause AND MIT
  * The order follows MediaTek's gen4m driver (soc3_0.c, fw_dl.c), used under its BSD licence: licenses/mediatek-bsd.txt.
+ * The values in set_scheduler() are facts from gen4m's hal_dmashdl_soc3_0.h (GPL-2.0), from a written description; no code
+ * taken.
  *
  * The chip has no protection against a wrong order: a second load into a running firmware ends in a dead processor, so
  * start() always begins with the processor off. The caller holds the subsystem's lock. */

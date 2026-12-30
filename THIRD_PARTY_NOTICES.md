@@ -226,13 +226,32 @@ so anyone who shares one must follow those terms.
 ## MediaTek Wi-Fi interface (`drivers/experimental/mt6635/mt6893_wifi_*.hpp`)
 
 The MT6893's Wi-Fi driver is our own code. Structure layouts, command numbers, ring numbers and the order of the DMA start
-come from two MediaTek sources, whose notices ship with this repository:
+come from MediaTek sources. The notices of the first two ship with this repository:
 
 - Linux's `drivers/net/wireless/mediatek/mt76` (`mt76_connac_mcu.{c,h}`, `mt76_connac2_mac.h`, `mt7921/mac.c`), copyright MediaTek Inc.,
   [BSD-3-Clause-Clear](licenses/mediatek-bsd-clear.txt).
-- MediaTek's gen4m driver (`soc3_0.c`, `hal_pdma.c`, `hif_pdma.h`, `nic_cmd_event.h`, `nic_rxd_v2.c`, `scan_fsm.c`,
-  `nic_txd_v2.c`, `nic_rx.h`, `rlm_domain.c`, `wlan_lib.c`, `wlan_oid.c`, `privacy.c`),
-  copyright MediaTek Inc., dual licensed; used here under its [BSD licence](licenses/mediatek-bsd.txt).
+- MediaTek's gen4m driver (`soc3_0.c`, `fw_dl.c`, `hal_pdma.c`, `hif_pdma.h`, `nic_cmd_event.h`, `nic_init_cmd_event.h`,
+  `nic_rxd_v2.c`, `scan_fsm.c`, `nic_txd_v2.c`, `nic_rx.h`, `rlm_domain.c`, `wlan_lib.c`, `wlan_oid.c`, `privacy.c`, `cnm.c`,
+  `que_mgt.h`), copyright MediaTek Inc., dual licensed; used here under its [BSD licence](licenses/mediatek-bsd.txt).
+- Two more headers of gen4m, for facts only (numbers, positions and values); no code was taken from them. The driver was
+  written from a description of them:
+  - `wsys_cmd_handler_fw.h`, which has a proprietary MediaTek notice in this device's kernel: the layouts of station record,
+    BSS information, key, "connected", channel grant, the end of the scan request, link quality, "station ready" and "remove
+    station", and the command and event numbers that mt76 does not have.
+  - `hal_dmashdl_soc3_0.h` (GPL-2.0): the values of the DMA scheduler in `mt6893_wifi_start.hpp`.
+
+An earlier version of this notice left out these two headers and named `nic_cmd_event.h` for the layouts.
+
+The facts from `wsys_cmd_handler_fw.h` are also in public files whose own notice offers a BSD licence. We found these files
+after the driver was written, and compared the positions, command numbers and event numbers that it uses with them:
+
+- `include/wsys_cmd_handler_fw.h`, copyright (c) 2017 MediaTek Inc., "GPL-2.0 OR BSD-3-Clause", in Motorola's
+  [gen4-mt79xx driver](https://github.com/MotorolaMobilityLLC/vendor-mediatek-kernel_modules-connectivity-wlan-core-gen4-mt79xx/blob/7f93dfc5b08fda5d9cd600451d0401b6fe3030da/include/wsys_cmd_handler_fw.h):
+  all of them except the length of the scan request, which is larger there.
+- `include/nic_cmd_event.h`, copyright 2016 MediaTek Inc., GPLv2 or BSD, in Khadas's
+  [MT7663 driver](https://github.com/khadas/android_vendor_wifi_driver_mtk_drivers_mt7663u/blob/39ef77a543ccff05b71c8c023ffe2830d66421a5/include/nic_cmd_event.h):
+  the scan request with the same length, and all the rest except the number of receive streams in the BSS information, the
+  beamforming entry and the length of the station record, and the size of one entry of link quality.
 
 No firmware is included. The driver reads the files that the owner of a device supplies.
 
