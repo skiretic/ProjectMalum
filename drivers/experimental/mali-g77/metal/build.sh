@@ -12,8 +12,9 @@
 #   turn        the display driver's shader (drivers/experimental/mt6893/mt6893_turn_shader.h) is what its source gives, and its job turns a picture right
 #   host        the plug-in itself, loaded into a program of this Mac, on the software Mali-G77: RenderBox draws with it as with
 #               this Mac's GPU, and IconServices makes app icons; Core Image, Core Animation, OpenGL ES. build/g77/host/renderbox MalumG77Metal.bundle [FOLDER]
+#   trouble     jobs that fault or hang on purpose while others use the GPU (tests/g77/trouble.m), for this Mac and for the device
 #   qemu        the software Mali-G77 as the GPU of a macOS in QEMU (tests/g77/qemu_gpu.cpp), without sanitizers
-# Without a name, all but the last three. Builds only; run them from build/g77. SAN= builds without sanitizers.
+# Without a name, all but the last four. Builds only; run them from build/g77. SAN= builds without sanitizers.
 # Needs build_valkyrie.sh first.
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/../../../.." && pwd)"
@@ -156,6 +157,11 @@ for t; do
       link triangles $(objects test_triangles "${BACKEND[@]}" "${GPU[@]}") "${LIBS[@]}" -framework IOKit -framework CoreFoundation -framework IOSurface
       link device-triangles $(objects test_triangles "${BACKEND[@]}") "${LIBS[@]}" -framework IOKit -framework CoreFoundation -framework IOSurface
       codesign -f -s - "$O/device-triangles" ); done_backend= ;;
+  trouble) # jobs that fault or hang on purpose, next to others that must not suffer: trouble-device is for macOS with malum_gpu=7
+    simulator; cc trouble "$T/trouble.m" $SAN $WARN
+    link trouble $(objects trouble "${GPU[@]}") "${LIBS[@]}" -framework IOKit -framework CoreFoundation -framework IOSurface -framework Foundation -framework Metal
+    clang -arch arm64 -fno-objc-arc -O1 -Wall -Wextra -mmacosx-version-min=15.0 -I"$G" -I"$ROOT/drivers/v3d71" -o "$O/trouble-device" "$T/trouble.m" -framework Foundation -framework Metal -framework IOKit
+    codesign -f -s - "$O/trouble-device" ;;
   device)
     ( SAN= ; backend; for f in frame compositor; do
       if [ $f = frame ]; then s="$T/frame.c"; else s="$ROOT/tests/graphics/test_mfws.c"; fi
