@@ -102,11 +102,30 @@ static void rv_app_tex(struct mfcs_texture *mt, id obj, struct rv_mirror_set *mi
     }
 }
 
+/* Whether the texture's bytes are in memory, not in the CPU's cache only: then a job that samples it needs no cleaning. If they
+ * may not be, they are written out here. Only for memory that nobody but this plug-in writes to; each place that does calls
+ * rv_tex_mark_cpu_wrote() after it. A write that comes meanwhile has a new number, and its own cleaning. */
+static uint8_t rv_tex_lines_out(MalumV3DTexture *t) {
+#ifdef MALUM_G77_METAL
+    if (!rv_texture_clean() || !rv_owned_texture(t) || !rv_tex_own_memory(t)) return 0;
+    MalumV3DTexture *r = rv_tex_root(t);
+    const uint32_t written = __atomic_load_n(&r->_linesWritten, __ATOMIC_ACQUIRE);
+    if (__atomic_load_n(&r->_linesOut, __ATOMIC_ACQUIRE) == written + 1) return 1;
+    mf_iokit_clean_lines((const void *)(uintptr_t)r->_ownedBoMap,
+                         r->_allocationBytes ? r->_allocationBytes : r->_bytesLen);
+    __atomic_store_n(&r->_linesOut, written + 1, __ATOMIC_RELEASE);
+    return 1;
+#else
+    (void)t;
+    return 0;
+#endif
+}
 /* Attachment setup needs the full image pitch for locating stencil. */
 static void rv_app_shader_tex(struct mfcs_texture *mt, id obj, struct rv_mirror_set *mir) {
     rv_app_tex(mt, obj, mir);
     if (!obj || !malum_is_cls(obj, "MalumV3DTexture")) return; /* the slot is empty now */
     rv_bind_plane(mt, rv_tex_root(obj)->_pixelFormat);
+    mt->lines_out = rv_tex_lines_out(obj);
 }
 
 /* Only an owned 2D allocation has a complete write history. Both Metal

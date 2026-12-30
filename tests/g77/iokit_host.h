@@ -9,7 +9,7 @@
 
 bool watch_caches();
 struct HostMemory : g77::Memory, g77::Platform { // TableMemory twice: Platform's is forwarded
-    struct Block { std::vector<uint8_t> ram, shadow; uint8_t *cpu; g77::u64 bytes; g77::u64 pa; void *surface = nullptr; unsigned users = 1; bool cleaned_here = false; };
+    struct Block { std::vector<uint8_t> ram, shadow; uint8_t *cpu; g77::u64 bytes; g77::u64 pa; void *surface = nullptr; unsigned users = 1; bool cleaned_here = false, texture = false; g77::u64 clean_by = 0, other_by = 0; }; // the last jobs that called it clean, and that did not
     bool import(unsigned id, g77::Pages &out); // an IOSurface; for coherent memory
     std::map<g77::u64, std::unique_ptr<Block>> blocks; // by physical address
     g77::u64 next = 0x800000000ull, live_bytes = 0, synced_bytes = 0, cleaned_here = 0;
@@ -58,6 +58,7 @@ struct Host {
     unsigned seed = 1;
     Host();
     bool step(unsigned slot);
+    void named(const g77::u32 *handles, g77::u32 count, g77::u32 flags, g77::u64 job); // which buffers it calls clean
     void progress_to(g77::u64 number); // until that job is done, and no further
     void progress(bool all); // the hardware goes on; all: until nothing is left
 };

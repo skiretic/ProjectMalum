@@ -10,6 +10,9 @@
 
 using namespace g77;
 int errors;
+extern "C" int host_refuse, host_texture;
+int host_refuse;  // so many of the next buffers get no memory
+int host_texture; // the next buffers are textures: never cleaned yet, and watched with G77_CACHE
 
 // ---- memory: pages lie scattered, the GPU sees 'ram', the CPU its cache ----------------------------------
 namespace {
@@ -41,6 +44,7 @@ bool HostMemory::allocate(u64 bytes, Pages &out) {
     memset(b->cpu, 0, bytes);
     b->pa = next;
     next += (bytes + (4u << 20)) & ~(u64)((2u << 20) - 1);
+    if (host_texture && watch_caches()) b->cleaned_here = b->texture = true, memset(b->shadow.data(), 0xa5, bytes - 4096); // not the last page, which holds padding
     out = {b.get(), bytes, false};
     live_bytes += bytes;
     blocks[b->pa] = std::move(b);
@@ -94,7 +98,7 @@ void HostMemory::clean_invalidate(const Pages &p, u64 offset, u64 bytes) {
 }
 
 // G77_CACHE=1, for a finished plug-in (coherent memory): which bytes of a buffer that the program called clean never
-// left the cache. Only buffers that the program cleans itself; what the GPU has written there is not known here.
+// left the cache. Only buffers that the program cleans itself, and textures of a test that says so (host_texture); what the GPU has written there is not known here.
 bool watch_caches() {
     static const bool on = getenv("G77_CACHE");
     return on;
@@ -149,12 +153,20 @@ static int late() {
     static const int ms = getenv("G77_LATE") ? atoi(getenv("G77_LATE")) : 0;
     return ms;
 }
+void Host::named(const u32 *handles, u32 count, u32 flags, u64 job) {
+    const u32 marks = (flags & MALUM_JOB_MARKS_CLEAN ? MALUM_JOB_CLEAN : 0) | (flags & MALUM_JOB_MARKS_READS ? MALUM_JOB_READS : 0);
+    for (u32 i = 0; watch_caches() && i < count; i++)
+        if (Pages *p = service.pages(handles[i] & ~marks, 1)) (handles[i] & marks & MALUM_JOB_CLEAN ? ((HostMemory::Block *)p->object)->clean_by : ((HostMemory::Block *)p->object)->other_by) = job;
+}
 bool Host::step(unsigned slot) {
     if (!watch_caches()) return soft.step(slot);
     std::vector<std::pair<HostMemory::Block *, std::vector<uint8_t>>> before; // what the GPU writes is in memory
     for (auto &[pa, b] : memory.blocks)
         if (b->cleaned_here) before.push_back({b.get(), {b->cpu, b->cpu + b->bytes}});
     const bool moved = soft.step(slot);
+    for (auto &[b, old] : before) // the CPU may have old lines of what a job writes, and nobody drops them after a job that calls it clean
+        if (const u64 done = service.status(0).completed; b->texture && b->clean_by > done && b->other_by <= done && memcmp(b->cpu, old.data(), b->bytes))
+            printf("UNCLEAN job %llu or before: wrote into a texture that it called clean\n", b->clean_by), b->clean_by = 0;
     for (auto &[b, old] : before)
         for (u64 i = 0; i < b->bytes; i += 64)
             if (memcmp(b->cpu + i, old.data() + i, 64)) memcpy(b->shadow.data() + i, b->cpu + i, 64);
@@ -225,6 +237,7 @@ kern_return_t call(uint32_t method, const uint64_t *in, uint32_t nin, const void
         return kIOReturnSuccess;
     }
     case MALUM_CREATE_BUFFER: {
+        if (host_refuse > 0) return host_refuse--, kIOReturnNoMemory;
         const Result r = h.service.create(in[0], Owner, handle, va);
         if (r != Result::Ok) return code(r);
         out[0] = handle, out[1] = va, out[2] = h.service.pages(handle, Owner)->bytes;
@@ -255,6 +268,7 @@ kern_return_t call(uint32_t method, const uint64_t *in, uint32_t nin, const void
             if (q.bo_handles[i] & MALUM_JOB_CLEAN)
                 if (Pages *p = h.service.pages(q.bo_handles[i] & ~(MALUM_JOB_CLEAN | MALUM_JOB_READS), Owner)) h.memory.look_for_unclean(*p, h.service.status(0).submitted + 1);
         const Result r = h.service.submit(q, Owner, number);
+        if (r == Result::Ok) h.named(q.bo_handles, q.bo_count, q.flags, number);
         h.progress(false);
         if (r != Result::Ok) return code(r);
         if (const u64 open = number - h.service.status(0).completed; open > most_open) most_open = open, most_open_at = number;
@@ -265,6 +279,7 @@ kern_return_t call(uint32_t method, const uint64_t *in, uint32_t nin, const void
     case MALUM_SUBMIT_CSD2: {
         CHECK(isn == sizeof(MalumQueuedCsd));
         const Result r = h.service.submit(*(const MalumQueuedCsd *)is, Owner, number);
+        if (const auto *c = (const MalumQueuedCsd *)is; r == Result::Ok) h.named(c->bo_handles, c->bo_count, 0, number);
         h.progress(false);
         if (r != Result::Ok) return code(r);
         out[0] = number;

@@ -45,6 +45,8 @@ struct mf_bo {
     bool shared_read;   /* render wrapper only, all bindings proven read-only on an owned BO */
     bool binning;    /* render wrapper only: a vertex stage reads it, while the job before may still render */
     bool gpu_writes; /* wrapper of a queued compute job only: the job stores to it */
+    uint8_t
+        lines; /* render wrapper only: every binding said lines_out (1), one did not (2), none is a texture (0) */
     /* compute binding only: the job uses no other bytes of the BO through it (GPU address; 0 bytes: unknown) */
     uint32_t touch_va, touch_bytes;
     /* memory that only the CPU fills and only the GPU reads: the job reads nothing after these first bytes. Then they

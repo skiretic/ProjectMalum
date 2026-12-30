@@ -101,6 +101,8 @@
     float _hdrWhite; // nits of 1.0 in an HDR display's buffer (BGR10A2)
     uint8_t _cpuDirty;
     uint8_t _gpuNeedsCpuSync;
+    /* on root: writes of the CPU, and one more than there were when all lines were in memory (rv_tex_lines_out) */
+    uint32_t _linesWritten, _linesOut;
     uint32_t _lastIosurfSeed;
     uint64_t _contentGen;
     /* 8-bit Y'CbCr storage (pixel formats 240/241/501/562 and 500/502/503, see rv_ycc_describe):
@@ -364,10 +366,13 @@ static inline void rv_surface_clean_check(MalumV3DTexture *r) {
         gRvCpuWrote[i].gen > r->_contentGen)
         ++gRvOtherWrote;
 }
-static inline void rv_tex_mark_cpu_wrote(MalumV3DTexture *t) {
+static uint8_t rv_tex_lines_out(MalumV3DTexture *t);
+/* The caller cleans the lines that it wrote. */
+static inline void rv_tex_note_cpu_wrote(MalumV3DTexture *t) {
     MalumV3DTexture *r = rv_tex_root(t);
     if (!r) return;
     r->_cpuDirty = 1;
+    __atomic_fetch_add(&r->_linesWritten, 1, __ATOMIC_ACQ_REL);
     r->_gpuNeedsCpuSync = 0;
     r->_uifDirty = 1;
     if (t != r) t->_uifDirty = 1;
@@ -378,6 +383,11 @@ static inline void rv_tex_mark_cpu_wrote(MalumV3DTexture *t) {
     rv_tex_damage_all(r);
     /* the surface's other textures have generations of their own (WindowServer tracks damage instead) */
     if (!gIsWindowServer) mfcs_surface_written(rv_surface_alias(r));
+}
+static inline void rv_tex_mark_cpu_wrote(MalumV3DTexture *t) {
+    rv_tex_note_cpu_wrote(t);
+    /* at once: a pass that is recorded already may have been told that nothing is left in the caches */
+    (void)rv_tex_lines_out(t);
 }
 /* a draw whose rectangles the caller reports to rv_sd_draw(). Without 'bump' the GPU is still
  * drawing (a queued pass): the caller moves the seed once it is done (rv_tex_seed_done). */

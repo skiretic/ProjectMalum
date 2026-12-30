@@ -384,6 +384,8 @@ static void transfer_texture(MalumV3DTexture *t, MTLRegion region, NSUInteger le
         mfrp_wait_cpu(rv_tex_memory(root), 1);
     }
     const uint8_t wasDirty = root->_cpuDirty;
+    const uint32_t written = __atomic_load_n(&root->_linesWritten, __ATOMIC_ACQUIRE);
+    const BOOL allOut = written + 1 == __atomic_load_n(&root->_linesOut, __ATOMIC_ACQUIRE);
     if (input) {
         rv_tex_sync_for_cpu(t);
         if (plane)
@@ -391,7 +393,7 @@ static void transfer_texture(MalumV3DTexture *t, MTLRegion region, NSUInteger le
         else
             malum_copy_rows(plan, pixels, plan.texture, input, plan.host);
         if (!level && !box.z && box.depth == 1) t->_srcKind |= 1;
-        rv_tex_mark_cpu_wrote(t);
+        rv_tex_note_cpu_wrote(t);
     }
     // A CPU read consumes GPU writes. A CPU upload publishes its own writes.
     if (root->_boHandle && root->_conn) {
@@ -428,6 +430,9 @@ static void transfer_texture(MalumV3DTexture *t, MTLRegion region, NSUInteger le
          * synced byte span so the next TFU/render job does not re-clean the entire BO. */
         if (input && (!wasDirty || !usedRange || (syncOff == 0 && syncLen == layout.capacity)))
             root->_cpuDirty = 0;
+        /* This write is in memory, and so was all before it. If another one came in between, the numbers differ. */
+        if (input && (allOut || !usedRange))
+            __atomic_store_n(&root->_linesOut, written + 2, __ATOMIC_RELEASE);
     }
     if (output && plane)
         rv_tex_plane_transfer(t, plane, level, box, plan.host, output, YES);

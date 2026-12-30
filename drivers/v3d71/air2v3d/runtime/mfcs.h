@@ -101,6 +101,8 @@ struct mfcs_texture {
     uint8_t gpu_clean;    /* 1 = no CPU writes since last V3D write/sync (skip pre-sync) */
     uint8_t no_post_sync; /* 1 = caller won't read on CPU next (skip post-sync on write) */
     uint8_t owned_bo;     /* texture or view backed by one owned allocation */
+    uint8_t
+        lines_out; /* render stages: what the CPU wrote there is in memory. A job that only reads it needs no cleaning */
     uint32_t surface_id;  /* includes views of imported storage */
     uint32_t alias;       /* as in struct mfcs_buffer */
 };

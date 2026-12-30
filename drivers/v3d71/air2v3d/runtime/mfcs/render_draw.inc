@@ -71,6 +71,8 @@ static int rp_bind_stage(struct mfrp_pass *ps, const struct mfrp_pipeline *p, co
         ubos[tex_base + t] = rp_wrap_use(ps, bt->handle, bt->va, tex_byte_span(bt), bt->gpu_clean != 0, true,
                                          bt->owned_bo && st->read_only, copied & (1u << t));
         if (ubos[tex_base + t] && bt->alias) ubos[tex_base + t]->alias = bt->alias;
+        if (ubos[tex_base + t] && ubos[tex_base + t]->lines != 2)
+            ubos[tex_base + t]->lines = bt->lines_out ? 1 : 2;
         if (ubos[tex_base + t] && tex_base == RP_UBO_VS_TEX) ubos[tex_base + t]->binning = true;
         if (ubos[tex_base + t] && bt->surface_id) ubos[tex_base + t]->surface_id = bt->surface_id;
         offs[tex_base + t] = bt->offset;

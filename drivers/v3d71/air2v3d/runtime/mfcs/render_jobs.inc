@@ -1000,16 +1000,20 @@ static bool rp_fold_locked(struct mfrp_pass *ps) {
  * that stores anywhere, by whatever way it got the address, may have reached all of them. Otherwise only targets are
  * written, and they are wrapped like every other use of client memory: one handle stands for all buffers of a heap
  * and all textures in a buffer, and each use of it must be a proven read of an allocation with no other handle. What
- * is not client memory stays as it is. */
+ * is not client memory stays as it is.
+ * If the CPU has also cleaned all that it wrote there (lines_out), such a buffer needs nothing before the job either. */
 static void rp_mark_reads(const struct mfrp_pass *ps, struct mf_submit_cl *sub) {
     memset(sub->bo_reads_mask, 0, sizeof(sub->bo_reads_mask));
     if (ps->writes_memory || !mf_iokit_cleans_reads()) return;
+    const bool takes_clean = mf_iokit_takes_clean(g_kio_used);
     for (uint32_t i = 0; i < sub->bo_handle_count; i++) {
-        bool found = false, reads = true;
+        bool found = false, reads = true, out = true;
         for (const struct rp_chunk *c = ps->wraps; c && reads; c = c->next)
             for (uint32_t b = 0; b < c->used; ++b)
-                if (c->bo[b].handle == sub->bo_handles[i]) found = true, reads &= c->bo[b].shared_read;
+                if (c->bo[b].handle == sub->bo_handles[i])
+                    found = true, reads &= c->bo[b].shared_read, out &= c->bo[b].lines == 1;
         if (found && reads) mf_bo_mark(sub->bo_reads_mask, i);
+        if (found && reads && out && takes_clean) mf_bo_mark(sub->bo_nosync_mask, i);
     }
 }
 
