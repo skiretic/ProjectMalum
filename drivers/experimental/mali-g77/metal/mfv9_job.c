@@ -554,13 +554,14 @@ static void depth_state(const struct mf_job *job, const struct mf_draw *d, const
     const struct g77_depth_state s = {
         .function = depth ? d->depth_func : 7,
         .write = depth && d->depth_write,
-        .from_shader = depth && fs->late & A2M_WRITES_DEPTH,
+        /* also where no depth is tested or kept: the GPU waits for what the shader sends, and never ends */
+        .from_shader = (fs->late & A2M_WRITES_DEPTH) != 0,
         .bias = bias,
         .bias_units = bias ? d->depth_bias_units : 0,
         .bias_slope = bias ? d->depth_bias_factor : 0,
         .bias_clamp = bias ? d->depth_bias_limit : 0,
         .stencil = stencil,
-        .stencil_from_shader = stencil && fs->late & A2M_WRITES_STENCIL,
+        .stencil_from_shader = (fs->late & A2M_WRITES_STENCIL) != 0,
         .front = stencil_face(&d->stencil_front),
         .back = stencil_face(d->stencil_two_sided ? &d->stencil_back : &d->stencil_front)};
     g77_depth_state(w, &s);

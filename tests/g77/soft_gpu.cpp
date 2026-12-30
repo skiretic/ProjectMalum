@@ -324,6 +324,7 @@ struct FragmentStage : Stage {
     float slope = 0, unit = 0, emitted_z[NX_QUAD] = {};
     u32 emitted_s[NX_QUAD] = {};
     u64 count_at = 0, counted = 0; // samples that passed
+    bool unannounced = false; // the shader gave depth or stencil, and the descriptor does not say so: the hardware waits forever
     bool counts_late() const { return kill == 3 || update == 3; }
     u32 count(u32 which, bool late) { if (count_at && late == counts_late()) counted += (u32)__builtin_popcount(which); return which; }
     void load_depth(const u32 *dcd, bool clips) {
@@ -394,6 +395,7 @@ struct FragmentStage : Stage {
         };
         e.emit = [](void *c, unsigned lane, uint32_t which, const float *z, const uint32_t *stencil) -> uint32_t {
             FragmentStage &s = *(FragmentStage *)c;
+            if ((z && bits(s.ds, 4, 25, 2) != 3) || (stencil && !bits(s.ds, 0, 30, 1))) s.unannounced = true;
             if (z) s.emitted_z[lane] = *z;
             if (stencil) s.emitted_s[lane] = *stencil;
             return s.count(!s.zs ? which : s.tests(lane, which, true), true);
@@ -1148,6 +1150,7 @@ void SoftGpu::fragment_job(u64 job, u32 *status) {
         for (unsigned l = 0; l < NX_QUAD; l++) e.pixel_x[l] = s.x + (l & 1), e.pixel_y[l] = s.y + (l >> 1);
         worker().quads++;
         CHECK(nx_run(s.p, &e, live), "%s", s.error);
+        CHECK(!s.unannounced, "%s emits depth or stencil, and the descriptor does not say so: the job hangs", nx_name(s.p));
         if (s.zs && (s.kill == 3 || s.update == 3) && !nx_discards(s.p)) CHECK(s.tested == live, "%s has no late test", nx_name(s.p));
     };
     const auto run = [&](FragmentStage &s, nx_env &e) {
