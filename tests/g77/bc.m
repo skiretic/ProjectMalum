@@ -296,7 +296,7 @@ static float allowed(const struct format *f, float want, int strict) {
     default: return f->srgb ? .003f : .6f / 255;
     }
 }
-struct sum { long texels, wrong; double worst; int told, strict; };
+struct sum { long texels, wrong; double worst; int told, strict, ours; };
 static void compare(struct sum *s, const struct format *f, const float *got, const float *want, int n, float more, const char *where) {
     if (!got || !want) { s->wrong++; return; }
     for (int i = 0; i < n; i++, s->texels++) {
@@ -304,7 +304,7 @@ static void compare(struct sum *s, const struct format *f, const float *got, con
         for (int c = 0; c < 4; c++) {
             const float a = allowed(f, want[4 * i + c], s->strict) + more, off = fabsf(got[4 * i + c] - want[4 * i + c]);
             if (!(off <= a)) bad = 1;
-            if (s->strict && got[4 * i + c] == 0 && signbit(got[4 * i + c])) bad = 1; /* a block never gives minus zero */
+            if (s->ours && got[4 * i + c] == 0 && signbit(got[4 * i + c])) bad = 1; /* our shader code never gives minus zero; a texture unit may */
             if (off / a > s->worst) s->worst = off / a;
         }
         s->wrong += bad;
@@ -340,7 +340,7 @@ static int one_format(struct gpu *ours, struct gpu *apple, const struct format *
         {MTLTextureType2DArray, 4, 4, 2, 3}, {MTLTextureType2DArray, 13, 9, 3, 4}, {MTLTextureTypeCube, 16, 16, 6, 5}, {MTLTextureTypeCube, 6, 6, 6, 3}, {MTLTextureTypeCubeArray, 6, 6, 12, 3}, {MTLTextureType3D, 10, 6, 5, 4},
     };
     struct sum unit = {}, code = {}, mixed = {}, against = {};
-    unit.strict = code.strict = apple != NULL;
+    unit.strict = code.strict = code.ours = apple != NULL;
     int bad = 0;
     char where[160];
     for (int k = 0; k < (int)(sizeof(shapes) / sizeof(shapes[0])); k++) @autoreleasepool {
