@@ -6,9 +6,9 @@
 #include <stdint.h>
 
 #include "malum_platform.hpp"
-#include "mt6893_audio_capture.hpp"
 #include "mt6893_audio_hw.hpp"
 #include "mt6893_audio_path.hpp"
+#include "mt6893_audio_recording.hpp"
 #include "mt6893_i2c.hpp"
 #include "mt6893_pmic.hpp"
 #include "mt6893_safety.hpp"
@@ -109,7 +109,10 @@ struct Kernel {
 constinit Kernel g_kernel;
 constinit Front<Kernel> g_front(g_kernel);
 constinit Path<Kernel> g_path(g_kernel, g_front);
-constinit Capture<Kernel> g_capture(g_kernel, g_front);
+constinit Recording<Kernel> g_recording(g_kernel, g_front);
+/* One lock for playback, recording, the plug detection and what they share, held from the first access of an operation to its last.
+ * All of them read, change and write the same registers: 0x010 of the front end has the bits of both streams, and the power chip's
+ * clocks and supplies serve both. Outside of it are only position(), which reads, and mute(), which writes the gain field whole. */
 uint32_t g_taken = 0u;
 bool g_open = false, g_microphone = false,
      g_ended = false; /* the last atomic: no start after the halt has begun */
@@ -180,6 +183,27 @@ void take_tuning(IORegistryEntry *from) noexcept {
     kpi_OSObject_release(property);
 }
 
+/* The link's meter at each phase, 0 to 42, a digit each, '-' without an answer. The second picture is with the clock as recording
+ * uses it. Where the digit changes, the sender's edge passes the receiver's. */
+void log_link(const mt6893_microphone::Lanes &link) noexcept {
+    const auto line = [](const char *which, uint32_t lane, const mt6893_lanes::Lane &numbers) {
+        char text[mt6893_lanes::steps + 1] = {};
+        for (int i = 0; i < mt6893_lanes::steps; ++i)
+            text[i] = numbers.number[i] <= 15u ? "0123456789abcdef"[numbers.number[i]] : '-';
+        klog("[MT6893-AUDIO] the link, %s, lane %u: %s\n", which, lane, text);
+    };
+    line("plain clock", 0u, link.plain.lane0);
+    line("plain clock", 1u, link.plain.lane1);
+    line("inverted clock", 0u, link.inverted.lane0);
+    line("inverted clock", 1u, link.inverted.lane1);
+    klog("[MT6893-AUDIO] the link: the pictures %s, old results %u and %u; the choice: %s, phases %u and %u, "
+         "room %u\n",
+         link.differ ? "differ" : "are alike", link.stale_plain, link.stale_inverted,
+         link.choice.measured ? "yes" : "no", link.choice.phase0, link.choice.phase1, link.choice.room);
+    klog("[MT6893-AUDIO] the microphone's lanes: phases %u and %u, clock %s\n", link.used.phase0,
+         link.used.phase1, link.used.measured ? "inverted" : "plain");
+}
+
 void forget(Stream stream) noexcept {
     __atomic_store_n(&ring_of(stream).phys, 0u, __ATOMIC_RELEASE);
 }
@@ -231,10 +255,11 @@ bool open() noexcept {
     log_state_found();
     g_open = g_path.open();
     if (!g_open) return false;
-    g_microphone = g_capture.open(); /* playing goes on without it */
-    if (const Link &link = g_capture.link(); link.measured)
-        klog("[MT6893-AUDIO] the microphone's lanes: phases %u and %u, counts %u and %u\n", link.phase[0],
-             link.phase[1], link.count[0], link.count[1]);
+    uint32_t choice = 0u; /* 1: record with the phases farthest from a change, not with the fixed ones */
+    if (!kpi_PE_parse_boot_argn("malum_audio_phases", &choice, sizeof(choice))) choice = 0u;
+    g_recording.phases_by_choice(choice == 1u);
+    g_microphone = g_recording.open(); /* playing goes on without it */
+    if (g_microphone) log_link(g_recording.link());
     return true;
 }
 
@@ -259,7 +284,8 @@ bool has_microphone() noexcept {
 bool start(Stream stream, uint64_t phys, uint32_t bytes) noexcept {
     Turn turn;
     if (!g_open || __atomic_load_n(&g_ended, __ATOMIC_ACQUIRE)) return false;
-    if (stream == Stream::Speakers ? !g_path.start(phys, bytes) : !g_capture.start(phys, bytes)) return false;
+    if (stream == Stream::Speakers ? !g_path.start(phys, bytes) : !g_recording.start(phys, bytes))
+        return false;
     if (stream == Stream::Speakers) log_start();
     ring_of(stream).bytes = bytes;
     __atomic_store_n(&ring_of(stream).phys, phys, __ATOMIC_RELEASE);
@@ -279,10 +305,10 @@ bool position(Stream stream, uint32_t &at) noexcept {
 
 bool tick(Stream stream, bool *stopped) noexcept {
     Turn turn;
-    const bool runs = stream == Stream::Speakers ? g_path.running() : g_capture.running();
+    const bool runs = stream == Stream::Speakers ? g_path.running() : g_recording.running();
     if (stopped) *stopped = !runs;
     if (!runs) return false;
-    const bool good = stream == Stream::Speakers ? g_path.tick() : g_capture.tick();
+    const bool good = stream == Stream::Speakers ? g_path.tick() : g_recording.tick();
     if (!good) forget(stream);
     return good;
 }
@@ -292,7 +318,7 @@ void stop(Stream stream) noexcept {
     if (stream == Stream::Speakers)
         g_path.stop();
     else
-        g_capture.stop();
+        g_recording.stop();
     forget(stream); /* last: until here mute() may be needed */
 }
 
@@ -391,7 +417,7 @@ bool quiesce(uint32_t wait_ms) noexcept {
     Turn turn(wait_ms);
     if (!turn) return false;
     g_path.quick_stop();
-    g_capture.quick_stop();
+    g_recording.quick_stop();
     forget(Stream::Speakers);
     forget(Stream::Microphone);
     return true;

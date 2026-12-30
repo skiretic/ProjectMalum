@@ -27,7 +27,7 @@ static void fresh_audio(const char *args, const std::string &property) {
     hw::g_kernel.notes = nullptr;
     std::construct_at(&hw::g_front, hw::g_kernel);
     std::construct_at(&hw::g_path, hw::g_kernel, hw::g_front);
-    std::construct_at(&hw::g_capture, hw::g_kernel, hw::g_front);
+    std::construct_at(&hw::g_recording, hw::g_kernel, hw::g_front);
     hw::g_kernel.jack = mt6893_audio::jack::Mode::Follow;
     hw::g_kernel.word = mt6893_audio::kDl1Word32;
     hw::g_kernel.other_word = hw::g_kernel.louder = hw::g_kernel.speaker_test = hw::g_kernel.at_desktop =
@@ -74,7 +74,7 @@ static void audio_driver() {
     hw::rest();
     CHECK(model::g_pmic[0x2588u] == 0x3000u);
     /* The microphone, alone and beside the speakers. */
-    CHECK(hw::has_microphone() && logged("phases 1 and 1, counts 3 and 3"));
+    CHECK(hw::has_microphone() && logged("phases 0 and 0, clock inverted"));
     CHECK(hw::start(kIn, kPhysIn, kRing) && hw::position(kIn, at) && !hw::position(kOut, at) && off());
     CHECK((model::g_pmic[0x2508u] & 0x77C7u) == 0x5443u);
     CHECK(hw::start(kOut, kPhys, kRing) && hw::position(kOut, at) && !off());

@@ -63,7 +63,7 @@ inline constexpr AfeWrite kUplinkFilter[] = {/* high-pass, 35 Hz */
                                              {0x298u, 0x3FB80000u},
                                              {0x29Cu, 0x3FB80000u},
                                              {0x2A0u, 0x0000C048u}};
-/* The link's receiver: FIFO, protocol, and how the two lanes are aligned (mt6893_audio_capture.hpp measures it). */
+/* The link's receiver: FIFO, protocol, and how the two lanes are aligned (mt6893_microphone.hpp measures it). */
 inline constexpr uint32_t kReceiver = 0xE40u, kReceiverOff = 0x38u, kReceiverOn = 0x39u;
 inline constexpr uint32_t kLink = 0xE00u, kLinkProtocol2 = 0x00010000u, kLinkCalibrated = 1u << 31;
 inline constexpr uint32_t kLinkDelay = 0xE28u, kLinkDelayMask = 0xF100u;
@@ -171,9 +171,11 @@ inline constexpr bool afe_write_allowed(uint32_t reg, uint32_t value) noexcept {
     case kVul12Format:
     case kVul12Start:
     case kVul12End:
-    case kReceiver:
-    case kLinkDelay:
         return true;
+    case kReceiver: /* its FIFO on or off, nothing else */
+        return (value & 0xFFu) == kReceiverOff || (value & 0xFFu) == kReceiverOn;
+    case kLinkDelay: /* by no cycle, or by some, and for which lane */
+        return (value & kLinkDelayMask) != 0x0100u;
     default:
         for (const AfeWrite &w : kUplinkFilter)
             if (w.reg == reg) return value == w.value;

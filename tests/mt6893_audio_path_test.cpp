@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-/* Host test of playback and recording on the MT6893: mt6893_audio_path.hpp and mt6893_audio_capture.hpp against a model of the AFE, its clocks and pins, the codec in
+/* Host test of playback and recording on the MT6893: mt6893_audio_path.hpp and mt6893_audio_recording.hpp against a model of the AFE, its clocks and pins, the codec in
  * the power chip and the two speaker amplifiers. The model is built from the same register facts as the driver, so it
  * checks order, limits and error handling, not those facts. After every single access it looks for what must never be.
  *
@@ -15,9 +15,9 @@
 #include <vector>
 
 #define MALUM_HOST_TEST 1
-#include "mt6893_audio_capture.hpp"
 #include "mt6893_audio_jack_sim.hpp"
 #include "mt6893_audio_path.hpp"
+#include "mt6893_audio_recording.hpp"
 #include "mt6893_pmic.hpp"
 
 using namespace malum;
@@ -49,6 +49,12 @@ constexpr Expected kPlaying[] = {
     {0x258A, 0xFFFF, 0x7703}, {0x2590, 0xFFFF, 0x0000}, {0x259A, 0xFFFF, 0xF200}, {0x259C, 0xFFFF, 0x0087},
     {0x259E, 0x0380, 0x0080}, {0x25A0, 0x01C3, 0x0000}, {0x25A2, 0x0011, 0x0001}, {0x25A4, 0x0015, 0x0015},
     {0x2608, 0xFFFF, 0x0000}, {0x00D8, 0x0FFF, 0x0249}, {0x00DE, 0x0007, 0x0001}};
+/* While it records. */
+constexpr Expected kRecording[] = {
+    {0x2508, 0x77C7, 0x5443}, {0x2526, 0xFFFF, 0x0021}, {0x238E, 0x0003, 0x0001}, {0x2388, 0x0001, 0x0001},
+    {0x2396, 0x00BD, 0x0000}, {0x23E8, 0xFF00, 0x3900}, {0x2512, 0x007F, 0x0021}, {0x23E0, 0xFFF7, 0x2061},
+    {0x23CA, 0xFFFF, 0x0210}, {0x23FA, 0x000F, 0x0000}, {0x2524, 0xFFFF, 0x0004}, {0x00DE, 0x0E00, 0x0200},
+    {0x00E4, 0x003F, 0x0009}};
 /* The plug detection, set up: without that its answer means nothing. */
 constexpr Expected kDetecting[] = {{0x268A, 0x1443, 0x0040}, {0x268C, 0xFFFF, 0x0067},
                                    {0x2528, 0x3074, 0x3004}, {0x252C, 0x188F, 0x008F},
@@ -153,7 +159,7 @@ struct Model {
         CHECK((r(Block::Topckgen, 0x80) & 0x83000000u) == 0u);
     }
     void recording_intact() {
-        for (const CodecWrite &w : codec::kUplinkRunning)
+        for (const Expected &w : kRecording)
             CHECK((codec[w.reg] & w.mask) == w.value);
         CHECK((codec[0x230C] & 6u) == 0u && codec[0x2536] == 1u && (codec[0x25A2] & 0x10u) == 0u);
         CHECK((codec[0x07A8] & 0x2000u) != 0u && (codec[0x23E4] & kLoop) == 0u);
@@ -1235,17 +1241,18 @@ static void microphone_off(Model &m) {
 static void records() {
     Model m;
     Player path(m);
-    Capture<Model> mic(m, path.front());
+    Recording<Model> mic(m, path.front());
     CHECK(!mic.start(kRing, kRingBytes) && path.open() && mic.open());
-    CHECK(mic.link().measured && mic.link().phase[0] == 1u && mic.link().phase[1] == 0u &&
-          mic.link().count[0] == 3u && mic.link().delay() == 0u);
+    CHECK(mic.link().used.measured && mic.link().used.phase0 == 0u && mic.link().used.phase1 == 0u);
+    CHECK(mic.link().plain.lane0.number[1] == 3u && mic.link().plain.lane0.number[2] == 4u &&
+          mic.link().plain.lane1.number[1] == 4u && mic.link().plain.lane1.number[42] == 4u);
     asleep(m);
     codec_off(m);
     microphone_off(m);
     for (int round = 0; round < 3; ++round) {
         const uint64_t before = m.now;
         CHECK(mic.start(kRing, kRingBytes) && !mic.start(kRing, kRingBytes) && m.now - before < 10000u);
-        CHECK(m.codec[0x23E4] == 1u && (m.r(Block::Afe, kLink) & kLinkCalibrated) != 0u);
+        CHECK(m.codec[0x23E4] == 0u && (m.r(Block::Afe, kLink) & kLinkCalibrated) != 0u);
         m.recording = true;
         uint32_t at = 0, last = 0;
         for (int i = 0; i < 100; ++i) {
@@ -1264,33 +1271,57 @@ static void records() {
     CHECK(!mic.failed() && m.log.empty() && m.ons == 0u);
 }
 
-/* The lanes' phases, as they were measured on several boots, and as they never should be. */
+/* The link's phases: 0 and 0 with the inverted clock, unless the choice is asked for and the meter sees that clock. Whatever the pictures
+ * say, recording goes on. */
 static void link() {
-    for (uint32_t a = 1; a < kPhases + 2u; ++a)
-        for (uint32_t b : {1u, 2u, 20u, 42u, 43u})
-            for (uint32_t ahead = 0; ahead < 3; ++ahead) {
-                Model m;
-                m.edge[0] = a;
-                m.edge[1] = b;
-                m.cycles[ahead % 2] += ahead;
-                Player path(m);
-                Capture<Model> mic(m, path.front());
-                CHECK(path.open() && mic.open());
-                const Link &l = mic.link();
-                CHECK(l.measured == (a < kPhases && b < kPhases));
-                if (l.measured) CHECK(l.phase[0] == a - 1u && l.phase[1] == b - 1u);
-                if (l.measured)
-                    CHECK(l.delay() == (ahead == 0u ? 0u : ahead == 1u ? 1u << 12 | 1u << 8 : 2u << 12));
-                if (!l.measured) CHECK(l.phases() == 0u && !m.log.empty());
-                CHECK(mic.start(kRing, kRingBytes)); /* it may still do without */
-                CHECK(((m.r(Block::Afe, kLink) & kLinkCalibrated) != 0u) == l.measured);
-                mic.stop();
-            }
+    for (const bool choice : {false, true})
+        for (const uint32_t shift :
+             {0u, 5u, 20u}) /* how far the inverted clock moves the edges. 0: the meter does not see it */
+            for (uint32_t a = 1; a < 46u; ++a)
+                for (uint32_t b : {1u, 2u, 20u, 42u, 43u})
+                    for (uint32_t ahead = 0; ahead < 2; ++ahead) {
+                        Model m;
+                        m.edge[0] = a;
+                        m.edge[1] = b;
+                        m.shift = shift;
+                        m.cycles[1] += ahead;
+                        Player path(m);
+                        Recording<Model> mic(m, path.front());
+                        mic.phases_by_choice(choice);
+                        CHECK(path.open() && mic.open());
+                        const auto &l = mic.link();
+                        CHECK(l.plain.lane0.number[0] == 3u && l.plain.lane1.number[0] == 3u + ahead);
+                        CHECK(l.differ == (shift != 0u && (a < 43u || b < 43u)));
+                        const bool chosen = choice && l.differ;
+                        if (chosen)
+                            CHECK(l.used.measured == l.choice.measured && l.used.phase0 == l.choice.phase0 &&
+                                  l.used.phase1 == l.choice.phase1);
+                        else
+                            CHECK(l.used.measured == (ahead == 0u) && l.used.phase0 == 0u &&
+                                  l.used.phase1 == 0u);
+                        if (l.choice.measured &&
+                            l.differ) { /* far from the edge that the second picture shows */
+                            const auto far = [&](uint32_t phase, uint32_t edge) {
+                                return phase + 2u <= edge + shift || phase >= edge + shift + 1u;
+                            };
+                            CHECK(l.choice.room >= 2u && far(l.choice.phase0, a) && far(l.choice.phase1, b));
+                        }
+                        CHECK(mic.start(kRing, kRingBytes));
+                        CHECK(m.codec[0x23E4] == (l.used.phase1 << 8 | l.used.phase0));
+                        CHECK(((m.r(Block::Afe, kLink) & kLinkCalibrated) != 0u) == l.used.measured);
+                        CHECK((m.r(Block::Afe, kLinkDelay) & kLinkDelayMask) ==
+                              (l.used.measured ? l.used.alignment : 0u));
+                        mic.stop();
+                        microphone_off(m);
+                    }
     Model m;
     m.silent_lanes = 2u;
     Player path(m);
-    Capture<Model> mic(m, path.front());
-    CHECK(path.open() && mic.open() && !mic.link().measured);
+    Recording<Model> mic(m, path.front());
+    CHECK(path.open() && mic.open() && !mic.link().used.measured &&
+          m.logged("not measured, going on with 0"));
+    CHECK(mic.start(kRing, kRingBytes) && (m.r(Block::Afe, kLink) & kLinkCalibrated) == 0u);
+    mic.stop();
     asleep(m);
 }
 
@@ -1299,7 +1330,7 @@ static void together() {
     for (uint32_t order = 0; order < 256; ++order) {
         Model m;
         Player path(m);
-        Capture<Model> mic(m, path.front());
+        Recording<Model> mic(m, path.front());
         CHECK(path.open() && mic.open());
         for (uint32_t step = 0; step < 8; ++step) {
             if (order >> step & 1u) {
@@ -1342,7 +1373,7 @@ static void microphone_faults() {
         for (uint32_t at = 1;; ++at) {
             Model m;
             Player path(m);
-            Capture<Model> mic(m, path.front());
+            Recording<Model> mic(m, path.front());
             CHECK(path.open());
             if (!playing) { /* also while it is measured */
                 m.fault = Fault::Pmic;
@@ -1353,6 +1384,7 @@ static void microphone_faults() {
                 CHECK(!mic.start(kRing, kRingBytes));
                 continue;
             }
+            const uint32_t opened = m.ops;
             if (playing) {
                 CHECK(path.start(kRing, kRingBytes));
                 m.fault = Fault::Pmic;
@@ -1364,6 +1396,7 @@ static void microphone_faults() {
                 CHECK(mic.failed() && !mic.running());
             }
             mic.stop();
+            const bool struck = m.ops >= m.fault_at;
             m.fault = Fault::None;
             if (playing) CHECK(speaking(m, path, 80) >= 20u);
             CHECK(mic.start(kRing + 0x100000u, kRingBytes)); /* it was one hiccup */
@@ -1372,14 +1405,16 @@ static void microphone_faults() {
             path.stop();
             path.rest();
             asleep(m);
-            if (started && at > 500u) break;
+            if (!struck) break;
+            if (!playing && at > 100u && m.fault_at + 100u < opened)
+                at += 6u; /* the measurement is long, and each step of it alike */
         }
         CHECK(stopped > 40u);
     }
     for (const uint32_t after : {0u, 3000u, 50000u}) {
         Model m;
         Player path(m);
-        Capture<Model> mic(m, path.front());
+        Recording<Model> mic(m, path.front());
         CHECK(path.open() && mic.open() && mic.start(kRing, kRingBytes));
         m.fault = Fault::Standstill;
         m.fault_at = static_cast<uint32_t>(m.now) + after;
@@ -1392,7 +1427,7 @@ static void microphone_faults() {
     }
     Model m; /* a halt */
     Player path(m);
-    Capture<Model> mic(m, path.front());
+    Recording<Model> mic(m, path.front());
     CHECK(path.open() && mic.open() && mic.start(kRing, kRingBytes));
     mic.quick_stop();
     CHECK(!mic.running() && (m.r(Block::Afe, kAfeStreams) & kVul12On) == 0u);

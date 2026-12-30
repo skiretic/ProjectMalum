@@ -169,7 +169,7 @@ inline constexpr bool audio_write(uint16_t reg, uint16_t mask, uint16_t value) n
                    (mask == 0x0060u || fields_allow(kAudioFields, reg, mask & 0xFF9Fu, value & 0xFF9Fu));
         break;
     case 0x2526u: /* the microphone's supply, 1.9 V */
-        return (whole && one_of(0u, 0x0020u, 0x0021u)) || mask == 0x0001u; /* mt6893_audio_capture.hpp: the switch alone */
+        return whole && one_of(0u, 0x0020u, 0x0021u);
     case 0x2588u: /* headphone buffer. The converters and their second supply alike; an input only while everything behind it is on */
         return whole && (value & 0xF000u) == 0x3000u && alike(0u, 2u, 3u) &&
                ((value & 0x0F00u) == 0u || (value & 0x0FFFu) == 0x0AFFu);

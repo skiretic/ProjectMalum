@@ -293,7 +293,8 @@ uint32_t read(uint64_t pa) {
         const bool asked = (reg(safety::kAuxadcPhys + 4u) & 1u) != 0u;
         return asked && !g_adc_dead ? static_cast<uint32_t>(g_board_raw) | 1u << 12 : 0u;
     }
-    if (pa == kAfe + 0x384u) { /* where VUL12 writes */
+    if (pa == kAfe + 0x380u) return reg(kAfe + 0x378u); /* its upper half */
+    if (pa == kAfe + 0x384u) {                          /* where VUL12 writes */
         const bool runs = (reg(kAfe + 0x10u) & 0x80000001u) == 0x80000001u && (reg(kAfe) & 0x01000004u) == 0u;
         const uint32_t start = reg(kAfe + 0x37Cu), size = reg(kAfe + 0x38Cu) + 1u - start;
         return runs ? start + static_cast<uint32_t>(g_now_us * 48u / 125u / 64u * 64u % size) : 0u;

@@ -30,14 +30,6 @@ template <class Hw> class Front {
     }
     void gates(uint32_t bits, bool stop) noexcept { change(Block::Afe, kAfeGates, bits, stop ? bits : 0u); }
 
-    auto put() noexcept {
-        return [this](uint16_t reg, uint16_t mask, uint16_t value, uint32_t wait_us) noexcept {
-            const bool good = hw_.pmic(reg, mask, value);
-            if (wait_us != 0u) hw_.wait_us(wait_us);
-            return good;
-        };
-    }
-
     /* Clocks, domain and the general part. False, with the reason logged: nothing of the AFE has been touched. */
     bool wake(uint32_t user) noexcept {
         if (!clocks() || !domain()) return false;
