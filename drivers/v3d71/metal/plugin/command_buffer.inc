@@ -2051,6 +2051,10 @@ static void rv_load_log(MalumV3DCommandBuffer *cb) {
         usleep(100u);
     }
 }
+/* AppleMetalOpenGLRenderer: work that others wait for, which is committed right after it */
+- (void)commitAndHold {
+    [self commit];
+}
 - (void)waitUntilCompleted {
     if (t_rvOverlapHandlers != self) rv_sent_let_on();
     if (_rvCompletedGroup) {

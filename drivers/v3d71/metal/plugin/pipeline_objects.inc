@@ -219,6 +219,8 @@ static int rv_cs_selftest(const char *fn) {
                   !strcmp(fn, "cs_fill_u32") || !strcmp(fn, "malum_cs_fill") || !strcmp(fn, "fill_u32"));
 }
 @implementation MalumV3DComputePipelineState
+/* A pipeline can't be renamed in Metal. AppleMetalOpenGLRenderer does it, for its own log. */
+- (void)setLabel:(NSString *)label { (void)label; }
 - (uint64_t)globalTraceObjectID {
     return (uint64_t)(uintptr_t)self;
 }
@@ -327,6 +329,8 @@ static uint8_t *argument_field(MalumV3DArgumentEncoder *encoder, NSUInteger inde
 @end
 
 @implementation MalumV3DRenderPipelineState
+/* A pipeline can't be renamed in Metal. AppleMetalOpenGLRenderer does it, for its own log. */
+- (void)setLabel:(NSString *)label { (void)label; }
 - (uint64_t)globalTraceObjectID {
     return (uint64_t)(uintptr_t)self;
 }
@@ -356,6 +360,21 @@ static uint8_t *argument_field(MalumV3DArgumentEncoder *encoder, NSUInteger inde
 @end
 
 @implementation MalumV3DDepthStencilState
+/* AppleMetalOpenGLRenderer asks what a state does with the depth buffer. */
+- (BOOL)readsDepth {
+    return _depthCompare != 7 /* always */ && _depthCompare != 0 /* never */;
+}
+- (BOOL)writesDepth {
+    return _depthWrite ? YES : NO;
+}
+- (BOOL)readsStencil {
+    return _stencilEnabled ? YES : NO;
+}
+- (BOOL)writesStencil {
+    for (int f = 0; f < 2 && _stencilEnabled; ++f)
+        if (_st[f][5] && (_st[f][1] || _st[f][2] || _st[f][3])) return YES;
+    return NO;
+}
 - (uint64_t)globalTraceObjectID {
     return (uint64_t)(uintptr_t)self;
 }

@@ -10,7 +10,6 @@
  *   loader refuses on this device unless their header is retagged (metallib_retag.h). */
 #include "metallib_retag.h"
 #include "gpu_programs.h"
-#include "opengl.h"
 static BOOL rv_is_sim_metal_host(void) {
     static int sIs = -1;
     int is = __atomic_load_n(&sIs, __ATOMIC_RELAXED);
@@ -43,6 +42,12 @@ static BOOL rv_find_webgl_caller(const void *ra) {
         if (strcmp(name, kNames[i]) == 0) return YES;
     return NO;
 }
+/* The code calling is Apple's OpenGL, which draws with Metal. */
+static BOOL rv_find_opengl_caller(const void *ra) {
+    MalumDlInfo di;
+    const char *name = ra && dladdr(ra, &di) && di.dli_fname ? strrchr(di.dli_fname, '/') : NULL;
+    return name && !strcmp(name, "/AppleMetalOpenGLRenderer") ? YES : NO;
+}
 /* ANGLE asks before every draw, and dladdr() searches all symbols of its library: 17 ms in each picture of a page with
  * 600 draws. The answer for an address stays the same, so it is kept, with the address in one word: whoever finds
  * another address there looks again. */
@@ -62,6 +67,11 @@ static BOOL rv_caller_is_webgl(const void *ra) {
     static struct rv_callers callers;
     return rv_known_caller(&callers, ra, rv_find_webgl_caller);
 }
+static BOOL rv_caller_is_opengl(const void *ra) {
+    static struct rv_callers callers;
+    return rv_known_caller(&callers, ra, rv_find_opengl_caller);
+}
+static int gOpenGL; /* AppleMetalOpenGLRenderer has asked for its family */
 static BOOL rv_find_metal_caller(const void *ra) {
     MalumDlInfo di;
     const char *name = ra && dladdr(ra, &di) && di.dli_fname ? strrchr(di.dli_fname, '/') : NULL;
@@ -598,6 +608,18 @@ static BOOL rv_bc_textures(void) {
      * applications get Common1 only. Indirect draws and
      * dispatches themselves work (read at execution time) */
     if (family == 3001) return YES;
+    /* AppleMetalOpenGLRenderer ends the program on a GPU of a maker it does not know that is not in Apple5 or Apple7
+     * either, and takes the limits of one of Apple's GPUs from this. Only its own code gets the answer: this device has
+     * not all of what the family promises. "glfam" in malum_off: NO, as before.
+     * Ported from Pectin (github.com/Cosmo/pectin, 0235b232) by Cosmo; MIT license. */
+    if (family == 1007 && rv_caller_is_opengl(__builtin_return_address(0)) && !rv_off("glfam")) {
+        __atomic_store_n(&gOpenGL, 1, __ATOMIC_RELAXED);
+        return YES;
+    }
+    /* It asks Metal how large the blocks of a BC format are, and Metal says 0 for a GPU that is not in Mac1. */
+    if (family == 2001 && __atomic_load_n(&gOpenGL, __ATOMIC_RELAXED) &&
+        rv_asks_metal((void *const *)__builtin_frame_address(0), rv_caller_is_opengl))
+        return YES;
     /* MetalKit's texture loader asks Metal about the pixel format, and Metal calls every BC format invalid on a GPU that is not in Mac1:
      * "not valid on this device". */
     if (family == 2001 && rv_bc_textures() &&
@@ -1403,6 +1425,16 @@ static void rv_rp_desc_state(struct mfrp_pipeline_desc *d, id desc) {
     d->sample_count = (uint32_t)rv_msg_u(desc, @selector(rasterSampleCount), 1);
     d->alpha_to_coverage = rv_msg_u(desc, @selector(isAlphaToCoverageEnabled), 0) ? 1 : 0;
     d->alpha_to_one = rv_msg_u(desc, @selector(isAlphaToOneEnabled), 0) ? 1 : 0;
+    if (rv_msg_u(desc, @selector(openGLModeEnabled), 0)) {
+        /* Ported from Pectin (github.com/Cosmo/pectin, 0235b232) by Cosmo; MIT license. */
+        d->opengl = 1;
+        if (rv_msg_u(desc, @selector(isLogicOperationEnabled), 0))
+            d->logic_op = (uint8_t)(1 + (rv_msg_u(desc, @selector(logicOperation), 2) & 15));
+        const float part = [desc sampleCoverage];
+        uint32_t covered = part >= 1 ? 15 : part > 0 ? (1u << (int)(part * 4 + 0.5f)) - 1 : 0;
+        if (rv_msg_u(desc, @selector(sampleCoverageInvert), 0)) covered ^= 15;
+        d->sample_mask = (uint8_t)(rv_msg_u(desc, @selector(sampleMask), 15) & covered);
+    }
     d->depth_format = (uint32_t)rv_msg_u(desc, @selector(depthAttachmentPixelFormat), 0);
     d->stencil_format = (uint32_t)rv_msg_u(desc, @selector(stencilAttachmentPixelFormat), 0);
     d->topology_class = (uint8_t)rv_msg_u(desc, @selector(inputPrimitiveTopology), 0);
@@ -1515,8 +1547,8 @@ static id rv_new_air_render_pipeline(MalumV3DMTLDevice *dev, id desc, NSError **
     NSString *vn = vf ? rv_msg_o(vf, @selector(name)) : nil, *fn = ff ? rv_msg_o(ff, @selector(name)) : nil;
     d.vs_name = vn ? [vn UTF8String] : "-";
     d.fs_name = fn ? [fn UTF8String] : "-";
-    id vbc = vf ? rv_msg_o(vf, @selector(bitcodeData)) : nil;
-    id fbc = ff ? rv_msg_o(ff, @selector(bitcodeData)) : nil;
+    id vbc = vf ? rv_function_air(vf) : nil;
+    id fbc = ff ? rv_function_air(ff) : nil;
     d.vs_bitcode = vbc ? [vbc bytes] : NULL;
     d.vs_size = vbc ? [vbc length] : 0;
     d.fs_bitcode = fbc ? [fbc bytes] : NULL;
@@ -2659,8 +2691,5 @@ static const char *rv_cs_desc_refusal(id desc) {
     ae->_device = self;
     return ae;
 }
-- (id)newFunctionWithGLIR:(void *)ir functionType:(NSUInteger)ft { (void)ir; (void)ft; return [[self newDefaultLibrary] newFunctionWithName:nil]; }
-- (id)newFunctionWithGLCoreIR:(void *)ir functionType:(NSUInteger)ft { (void)ir; (void)ft; return [[self newDefaultLibrary] newFunctionWithName:nil]; }
-- (id)newFunctionWithGLESIR:(void *)ir functionType:(NSUInteger)ft { (void)ir; (void)ft; return [[self newDefaultLibrary] newFunctionWithName:nil]; }
 - (id)newFunctionWithIR:(void *)ir { (void)ir; return [[self newDefaultLibrary] newFunctionWithName:nil]; }
 @end

@@ -21,6 +21,24 @@
 - (int)setOwnerWithIdentity:(uint32_t)identity {
     return rv_set_owner(identity);
 }
+/* Whether the GPU is done with it: AppleMetalOpenGLRenderer then writes with replaceRegion:, else through a buffer.
+ * Ported from Pectin (github.com/Cosmo/pectin, 0235b232) by Cosmo; MIT license. */
+- (BOOL)isComplete {
+    return !mfrp_resource_busy(_boHandle) && !mfrp_resource_busy(_csMirH);
+}
+- (BOOL)isWriteComplete {
+    return [self isComplete];
+}
+/* The swizzle as Metal packs it. OpenGL makes a view when it wants another one. */
+- (uint32_t)swizzleKey {
+    static uint32_t (*pack)(uint32_t);
+    if (!pack) pack = (uint32_t(*)(uint32_t))dlsym((void *)-2, "MTLTextureSwizzleChannelsToKey");
+    return pack ? pack(_rvSwizzle ? _rvSwizzle : RV_SWIZZLE_IDENTITY) : 0;
+}
+- (void)waitUntilComplete {
+    if (_boHandle) mfrp_wait_resource(_boHandle);
+    if (_csMirH) mfrp_wait_resource(_csMirH);
+}
 - (void)dealloc {
     if (_viewOf) {
         /* a view owns only its registration, label and kernel mirror; the storage is the root's */

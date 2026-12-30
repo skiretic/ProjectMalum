@@ -214,7 +214,7 @@ static void reflect_vertex_buffers(id descriptor, uint32_t attributes, id list) 
 
 // Append the function's own bindings to the list. NO if its AIR can't be read.
 static BOOL reflect_function(id function, id descriptor, id list) {
-    id bitcode = [function respondsToSelector:@selector(bitcodeData)] ? [function bitcodeData] : nil;
+    id bitcode = rv_function_air(function); /* OpenGL's functions have no AIR of their own */
     if (!bitcode) return NO;
     char why[160] = "";
     NSString *name = [function name];

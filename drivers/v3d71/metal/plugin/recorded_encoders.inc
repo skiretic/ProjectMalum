@@ -394,9 +394,46 @@ static void rv_rec_play(MalumV3DRecEncoder *r, id to) {
     if (pn && (strcmp(pn, mine) == 0 || strcmp(pn, "MTLCommandEncoder") == 0)) return YES;
     return [super conformsToProtocol:aProtocol];
 }
+/* What AppleMetalOpenGLRenderer asks of an encoder besides. */
+- (id)commandBuffer {
+    return _cb;
+}
+- (void)enableNullBufferBinds:(BOOL)on {
+    (void)on; /* a kernel may always go without a buffer here */
+}
+- (void)setCommandDataCorruptModeSPI:(NSUInteger)mode {
+    (void)mode;
+}
+/* glBlitFramebuffer from the targets with samples that this encoder draws to. The pass begins when the encoder's work
+ * runs, so its descriptor can still take them; the store action follows by itself. */
+static void rv_rec_resolve(MalumV3DRecEncoder *r, id attachment, id texture, NSUInteger slice, NSUInteger plane,
+                           NSUInteger level) {
+    if (r->_kind != 2 || !attachment) return;
+    void (*number)(id, SEL, NSUInteger) = (void (*)(id, SEL, NSUInteger))objc_msgSend;
+    ((void (*)(id, SEL, id))objc_msgSend)(attachment, @selector(setResolveTexture:), texture);
+    number(attachment, @selector(setResolveSlice:), slice);
+    number(attachment, @selector(setResolveDepthPlane:), plane);
+    number(attachment, @selector(setResolveLevel:), level);
+}
+- (void)setColorResolveTexture:(id)t slice:(NSUInteger)s depthPlane:(NSUInteger)p level:(NSUInteger)l atIndex:(NSUInteger)i {
+    id all = _desc ? ((id(*)(id, SEL))objc_msgSend)(_desc, @selector(colorAttachments)) : nil;
+    rv_rec_resolve(self, all && i < 8 ? ((id(*)(id, SEL, NSUInteger))objc_msgSend)(all, @selector(objectAtIndexedSubscript:), i) : nil, t, s, p, l);
+}
+- (void)setDepthResolveTexture:(id)t slice:(NSUInteger)s depthPlane:(NSUInteger)p level:(NSUInteger)l {
+    rv_rec_resolve(self, _desc ? ((id(*)(id, SEL))objc_msgSend)(_desc, @selector(depthAttachment)) : nil, t, s, p, l);
+}
+- (void)setStencilResolveTexture:(id)t slice:(NSUInteger)s depthPlane:(NSUInteger)p level:(NSUInteger)l {
+    rv_rec_resolve(self, _desc ? ((id(*)(id, SEL))objc_msgSend)(_desc, @selector(stencilAttachment)) : nil, t, s, p, l);
+}
 - (BOOL)respondsToSelector:(SEL)sel {
     /* (not "super": the methods below are those of all kinds) */
     Class c = rv_rec_real_class(_kind);
+    if (sel == @selector(commandBuffer) || (_kind == 1 && sel == @selector(enableNullBufferBinds:))) return YES;
+    if (_kind == 2 && (sel == @selector(setColorResolveTexture:slice:depthPlane:level:atIndex:) ||
+                       sel == @selector(setDepthResolveTexture:slice:depthPlane:level:) ||
+                       sel == @selector(setStencilResolveTexture:slice:depthPlane:level:) ||
+                       sel == @selector(setCommandDataCorruptModeSPI:)))
+        return YES;
     return (c && [(id)c instancesRespondToSelector:sel]) || [NSObject instancesRespondToSelector:sel];
 }
 - (id)methodSignatureForSelector:(SEL)sel {

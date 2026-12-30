@@ -175,6 +175,17 @@ static int rv_set_owner(uint32_t identity) {
     return identity ? 0 : (int)0xE00002C2u;
 }
 @implementation MalumV3DBuffer
+/* Whether the GPU is done with it. As in Pectin (github.com/Cosmo/pectin, 0235b232) by Cosmo; MIT license. */
+- (BOOL)isComplete {
+    return !mfrp_resource_busy(_boHandle) && !mfrp_resource_busy(_mirHandle);
+}
+- (BOOL)isWriteComplete {
+    return [self isComplete];
+}
+- (void)waitUntilComplete {
+    if (_boHandle) mfrp_wait_resource(_boHandle);
+    if (_mirHandle) mfrp_wait_resource(_mirHandle);
+}
 - (uint64_t)globalTraceObjectID {
     return (uint64_t)(uintptr_t)self;
 }

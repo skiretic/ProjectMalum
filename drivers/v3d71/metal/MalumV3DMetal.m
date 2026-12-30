@@ -12,6 +12,7 @@
 #include "plugin/raster_effects.inc"
 #include "plugin/raster_glass.inc"
 #include "plugin/raster_triangle.inc"
+#include "opengl.h"
 #include "plugin/reflection.inc"
 #include "plugin/pipeline_classify.inc"
 #include "plugin/buffers.inc"
