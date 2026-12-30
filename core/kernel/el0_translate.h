@@ -541,14 +541,14 @@ static inline int ldraa_plain(uint32_t w, uint32_t *out) {
 
 /* The caller supplies the aligned 16 KiB direct-map alias containing the fault.
  * FNV-1a over bytes inside __text even on the two partial pages. A match only
- * vetoes writes to this page, regardless of the fault offset or dyld slide. */
+ * vetoes writes to this page, regardless of the fault offset or dyld slide. The table has the lower 32 bits. */
 static inline int corecrypto_page(const volatile uint32_t *page) {
     const volatile uint8_t *sample = (const volatile uint8_t *)page + CORECRYPTO_SAMPLE_OFFSET;
     uint64_t hash = 0xcbf29ce484222325ULL;
     for (uint32_t i = 0; i < CORECRYPTO_SAMPLE_SIZE; ++i)
         hash = (hash ^ sample[i]) * 0x100000001b3ULL;
     for (uint32_t i = 0; i < sizeof(corecrypto_samples) / sizeof(corecrypto_samples[0]); ++i)
-        if (hash == corecrypto_samples[i]) return 1;
+        if ((uint32_t)hash == corecrypto_samples[i]) return 1;
     return 0;
 }
 

@@ -8,6 +8,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import source_tree  # noqa: E402
@@ -76,17 +77,27 @@ class TestTranslation(unittest.TestCase):
 
     def test_header_has_every_build(self):
         header = (XLATE / "corecrypto_pages.h").read_text()
-        values = re.findall(r"0x([0-9a-f]{16})ULL", header)
+        values = re.findall(r"0x([0-9a-f]{8})u", header)
         self.assertEqual(len(values), len(set(values)))
         self.assertEqual(re.findall(r"/\* (\w+) \*/", header), [build.name for build in pages.BUILDS])
         self.assertEqual(len(values), 71)  # 36 pages each, one of them the same in both
+
+    def test_shim_fits_with_both_compilers(self):
+        """GCC's shim is 2 KiB larger than clang's and fills its room, so a build with one says nothing about the other."""
+        for tools, program in (("gnu", "aarch64-linux-gnu-gcc"), ("clang", "clang")):
+            with self.subTest(tools=tools), tempfile.TemporaryDirectory() as td:
+                if not shutil.which(program):
+                    self.skipTest(f"{program} not installed")
+                with mock.patch.dict(os.environ, MALUM_TOOLS=tools):
+                    shim, _ = inject_el1_shim.compile_shim(Path(td))  # raises if it is too large
+                self.assertGreater(len(shim), 20000)
 
     @unittest.skipUnless(shutil.which("aarch64-linux-gnu-gcc"), "aarch64 cross gcc not installed")
     def test_shim_leaves_live_simd_alone(self):
         """Issue #36: XNU reloads Q0-Q31 from the saved context on ERET, so the shim must not
         read or write live V registers (or open CPACR_EL1 to do so). Only malum_fp_lanes (fcma_fp.S) may, on
         operands from memory; test_el1_simd.py checks that it puts back what it uses."""
-        with tempfile.TemporaryDirectory() as td:
+        with tempfile.TemporaryDirectory() as td, mock.patch.dict(os.environ, MALUM_TOOLS="gnu"):  # only GCC's way leaves an ELF
             inject_el1_shim.compile_shim(Path(td))
             dis = subprocess.run(
                 ["aarch64-linux-gnu-objdump", "-d", str(Path(td) / "malum_el1_shim.elf")],
@@ -118,7 +129,7 @@ class TestTranslation(unittest.TestCase):
 
     @unittest.skipUnless(os.getenv("MALUM_DYLD_01"), "set MALUM_DYLD_01 to the .01 subcaches, with : between them")
     def test_local_caches(self):
-        header = {int(v, 16) for v in re.findall(r"0x([0-9a-f]{16})ULL", (XLATE / "corecrypto_pages.h").read_text())}
+        header = {int(v, 16) for v in re.findall(r"0x([0-9a-f]{8})u", (XLATE / "corecrypto_pages.h").read_text())}
         for cache in map(Path, os.environ["MALUM_DYLD_01"].split(":")):
             build, data = pages.read_pages(cache)
             with self.subTest(build=build.name):
