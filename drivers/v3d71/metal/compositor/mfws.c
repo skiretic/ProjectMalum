@@ -998,6 +998,11 @@ static nir_def *footprint(nir_builder *b, nir_def *a) {
     return nir_fsqrt(b, nir_fadd(b, nir_fmul(b, dx, dx), nir_fmul(b, dy, dy)));
 }
 
+/* Metal's fwidth, the width of an edge in QuartzCore's shaders: on a slanted edge more than the footprint */
+static nir_def *fwidth(nir_builder *b, nir_def *a) {
+    return nir_fadd(b, nir_fabs(b, nir_ddx(b, a)), nir_fabs(b, nir_ddy(b, a)));
+}
+
 /* rv_supercircle_field of supercircle.h, parameters in st[s][0..1] */
 static nir_def *supercircle_field(nir_builder *b, nir_def *u, nir_def *v, unsigned s) {
     nir_def *zero = nir_imm_float(b, 0.0f), *one = nir_imm_float(b, 1.0f);
@@ -1021,14 +1026,9 @@ static nir_def *supercircle_field(nir_builder *b, nir_def *u, nir_def *v, unsign
 
 /* rv_supercircle_coverage */
 static nir_def *supercircle_coverage(nir_builder *b, nir_def *u, nir_def *v, unsigned s) {
-    nir_def *r = nir_fsqrt(b, nir_fadd(b, nir_fmul(b, u, u), nir_fmul(b, v, v)));
-    nir_def *pu = footprint(b, u);
-    nir_def *step =
-        nir_fadd(b, nir_fmul(b, nir_fabs(b, u), pu), nir_fmul(b, nir_fabs(b, v), footprint(b, v)));
-    step =
-        nir_bcsel(b, nir_fgt_imm(b, r, 0.0), nir_fdiv(b, step, nir_fmax(b, r, nir_imm_float(b, 1e-9f))), pu);
-    step = nir_fmax(b, step, nir_imm_float(b, 1e-4f));
-    return nir_fsat(b, nir_fsub(b, nir_imm_float(b, 0.5f), nir_fdiv(b, supercircle_field(b, u, v, s), step)));
+    nir_def *field = supercircle_field(b, u, v, s);
+    nir_def *step = nir_fmax(b, fwidth(b, field), nir_imm_float(b, 1e-4f));
+    return nir_fsat(b, nir_fsub(b, nir_imm_float(b, 0.5f), nir_fdiv(b, field, step)));
 }
 
 /* rv_rr_gaussian: analytic rounded-rect shadow coverage, K = st[s][0..6] */
@@ -1393,12 +1393,11 @@ static nir_def *stage_input(nir_builder *b, uint64_t key, unsigned s, nir_def *u
     case MFWS_IN_CIR: {
         nir_def *r = nir_fsqrt(b, nir_fadd(b, nir_fmul(b, u, u), nir_fmul(b, v, v)));
         /* fwidth(r), as on an M1's pixels: the edge is wider along the diagonals */
-        nir_def *p = nir_fadd(b, nir_fabs(b, nir_ddx(b, r)), nir_fabs(b, nir_ddy(b, r)));
-        return splat(b, edge_cov(b, nir_fsub(b, one, r), p));
+        return splat(b, edge_cov(b, nir_fsub(b, one, r), fwidth(b, r)));
     }
     case MFWS_IN_SQR: {
-        nir_def *cu = edge_cov(b, nir_fsub(b, one, nir_fabs(b, u)), footprint(b, u));
-        nir_def *cv = edge_cov(b, nir_fsub(b, one, nir_fabs(b, v)), footprint(b, v));
+        nir_def *cu = edge_cov(b, nir_fsub(b, one, nir_fabs(b, u)), fwidth(b, u));
+        nir_def *cv = edge_cov(b, nir_fsub(b, one, nir_fabs(b, v)), fwidth(b, v));
         return splat(b, nir_fmul(b, cu, cv));
     }
     case MFWS_IN_RRG:

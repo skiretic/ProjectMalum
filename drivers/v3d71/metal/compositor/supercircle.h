@@ -18,12 +18,14 @@ static inline float rv_supercircle_field(float u, float v, const float *arg) {
     return full + (circle - full) * k - 1.0f;
 }
 
-/* Coverage of a pixel; pu and pv are the steps of u and v from one pixel to the next. */
+/* Coverage of a pixel; pu and pv are the steps of u and v from one pixel to the next. The edge is as wide as the field
+ * changes from pixel to pixel in x and in y, added (Metal's fwidth). */
 static inline float rv_supercircle_coverage(float u, float v, float pu, float pv, const float *arg) {
-    const float r = __builtin_sqrtf(u * u + v * v);
-    float step = r > 0.0f ? (__builtin_fabsf(u) * pu + __builtin_fabsf(v) * pv) / r : pu;
+    const float field = rv_supercircle_field(u, v, arg);
+    float step = __builtin_fabsf(rv_supercircle_field(u + pu, v, arg) - field) +
+                 __builtin_fabsf(rv_supercircle_field(u, v + pv, arg) - field);
     if (step < 1e-4f) step = 1e-4f;
-    const float c = 0.5f - rv_supercircle_field(u, v, arg) / step;
+    const float c = 0.5f - field / step;
     return c < 0.0f ? 0.0f : (c > 1.0f ? 1.0f : c);
 }
 
