@@ -1,7 +1,11 @@
 // SPDX-License-Identifier: MIT
 /* Host test for the NVMe driver's MSI-X interrupt. It compiles the driver's own queue, wait, reset and MSI-X functions
- * (cut out of the .cpp file by test_nvme_irq.py) with real threads against a model controller, which answers I/O
- * commands late and out of order, and raises the interrupt only as the driver has set it up. */
+ * (cut out of the .cpp file by test_nvme_irq.py) with several threads against a model controller, which answers I/O
+ * commands late and out of order, and raises the interrupt only as the driver has set it up.
+ *
+ * The threads and the clock are virtual (virtual_threads.hpp): how often the driver sleeps or finds its interrupt
+ * missing depends on microseconds, and a busy machine takes the CPU away for longer. One case runs with real threads
+ * as well, for races, and there only the answers count. */
 #include <atomic>
 #include <chrono>
 #include <condition_variable>
@@ -18,6 +22,7 @@
 #include "nvme_msix.hpp"
 #include "nvme_tail_chunk.hpp"
 #include "rp1_msi.hpp"
+#include "virtual_threads.hpp"
 
 namespace rp1 = malum::rp1;
 namespace msix = malum::nvme::msix;
@@ -39,7 +44,9 @@ const char *g_case = "";
     } while (0)
 
 /* ---- The kernel ---- */
+VirtualThreads *g_virtual = nullptr; /* not set: real threads */
 uint64_t now_ns() {
+    if (g_virtual) return g_virtual->now_ns();
     return static_cast<uint64_t>(std::chrono::nanoseconds(Clock::now().time_since_epoch()).count());
 }
 uint64_t now_usec() {
@@ -58,6 +65,10 @@ std::list<Waiter *> g_queue;
 thread_local Waiter t_waiter;
 
 int kpi_assert_wait_deadline(void *event, int, uint64_t deadline) {
+    if (g_virtual) {
+        g_virtual->prepare(event, deadline);
+        return kThreadWaiting;
+    }
     std::lock_guard held(g_queue_lock);
     t_waiter.event = event;
     t_waiter.deadline = deadline;
@@ -66,6 +77,10 @@ int kpi_assert_wait_deadline(void *event, int, uint64_t deadline) {
     return kThreadWaiting;
 }
 int kpi_thread_block(void *) {
+    if (g_virtual) {
+        (void)g_virtual->block();
+        return 0;
+    }
     std::unique_lock held(g_queue_lock);
     const auto until = Clock::time_point(std::chrono::nanoseconds(t_waiter.deadline));
     t_waiter.cv.wait_until(held, until, [] { return t_waiter.woken; });
@@ -73,6 +88,10 @@ int kpi_thread_block(void *) {
     return 0;
 }
 int kpi_thread_wakeup_prim(void *event, bool one, int) {
+    if (g_virtual) {
+        g_virtual->wake(event, one);
+        return 0;
+    }
     std::lock_guard held(g_queue_lock);
     for (Waiter *w : g_queue) {
         if (w->event != event || w->woken) continue;
@@ -92,8 +111,16 @@ void kpi_nanoseconds_to_absolutetime(uint64_t ns, uint64_t *t) {
 struct IOLock {
     std::mutex m;
 };
+void give_way() {
+    if (g_virtual)
+        g_virtual->sleep_ns(1000u);
+    else
+        std::this_thread::yield();
+}
 void kpi_IOLockLock(IOLock *l) {
-    l->m.lock();
+    if (!g_virtual) return l->m.lock();
+    while (!l->m.try_lock()) /* during a reset the owner waits for the drive */
+        give_way();
 }
 void kpi_IOLockUnlock(IOLock *l) {
     l->m.unlock();
@@ -109,7 +136,7 @@ void mem_zero(void *to, size_t n) {
 std::atomic<uint64_t> g_pauses; /* how often a thread looked again instead of sleeping */
 void pause_io() {
     ++g_pauses;
-    std::this_thread::yield();
+    give_way();
 }
 
 std::mutex g_simple;
@@ -137,7 +164,7 @@ struct IOService;
 namespace platform {
 struct ScopedIoLock {
     IOLock *l;
-    explicit ScopedIoLock(IOLock *lock) : l(lock) { l->m.lock(); }
+    explicit ScopedIoLock(IOLock *lock) : l(lock) { kpi_IOLockLock(l); }
     ~ScopedIoLock() { l->m.unlock(); }
 };
 struct UncachedDmaRegion {
@@ -169,7 +196,7 @@ template <typename P> bool wait_us_until(uint64_t us, uint32_t, P &&done) {
     const uint64_t start = now_usec();
     while (!done()) {
         if (now_usec() - start >= us) return false;
-        std::this_thread::yield();
+        give_way();
     }
     return true;
 }
@@ -201,6 +228,7 @@ struct Drive {
     std::vector<Pending> pending;
     bool stop = false;
     std::thread worker;
+    size_t virtual_worker = 0;
 
     Drive() {
         config[0x04 / 4] = 0x00100406u; /* capability list, INTx off, bus master */
@@ -208,14 +236,20 @@ struct Drive {
         config[0x40 / 4] = 0x00007001u; /* power management, then MSI-X */
         config[kCap / 4] = 0x001F0011u;
         config[kCap / 4 + 1] = kTable;
-        worker = std::thread([this] { run(); });
+        if (g_virtual)
+            virtual_worker = g_virtual->start([this] { run(); });
+        else
+            worker = std::thread([this] { run(); });
     }
     ~Drive() {
         {
             std::lock_guard held(m);
             stop = true;
         }
-        worker.join();
+        if (g_virtual)
+            g_virtual->join(virtual_worker);
+        else
+            worker.join();
     }
     bool msix() const { return (config[kCap / 4] >> 30) == 2u; }
     void message() { /* m held */
@@ -391,13 +425,34 @@ void Drive::run() {
                 if (io_interrupts) message();
             }
         }
-        std::this_thread::sleep_for(std::chrono::microseconds(20));
+        if (g_virtual)
+            g_virtual->sleep_ns(20000u);
+        else
+            std::this_thread::sleep_for(std::chrono::microseconds(20));
     }
 }
 
 /* ---- The cases ---- */
 IOLock g_lock;
 NvmeDriver g_drv;
+
+/* Threads of a case, real or virtual. */
+struct Threads {
+    std::vector<std::thread> real;
+    std::vector<size_t> numbers;
+    void start(std::function<void()> body) {
+        if (g_virtual)
+            numbers.push_back(g_virtual->start(std::move(body)));
+        else
+            real.emplace_back(std::move(body));
+    }
+    void join() {
+        for (size_t n : numbers)
+            g_virtual->join(n);
+        for (auto &t : real)
+            t.join();
+    }
+};
 
 struct Rig {
     Drive drive;
@@ -444,17 +499,16 @@ struct Rig {
         return result;
     }
     void load(unsigned threads, unsigned each) {
-        std::vector<std::thread> all;
+        Threads all;
         for (unsigned t = 0; t < threads; ++t) {
-            all.emplace_back([&, t] {
+            all.start([&, t, each] {
                 for (unsigned n = 0; n < each; ++n) {
                     const uint32_t lba = t * 1000u + n;
                     CHECK(read(lba) == ((lba & 1u) ? 0 : 1));
                 }
             });
         }
-        for (auto &t : all)
-            t.join();
+        all.join();
         CHECK(!d.needs_reset && d.io.in_flight() == 0u && d.io_pollers == 0u);
     }
 };
@@ -476,6 +530,17 @@ void test_interrupt(uint64_t polled) {
     /* More callers than there are slots. */
     r.load(80, 10);
     CHECK(g_irq.enabled() && r.drive.resets == 0u);
+}
+
+/* Sleeps, pauses and even a working interrupt depend on the machine here: with three naps in a row that ran out
+ * just before the message came, the driver polls. The answers have to be right all the same. */
+void test_real_threads() {
+    Rig r("interrupt, real threads", true);
+    CHECK(r.start_msix());
+    r.load(6, 100);
+    CHECK(r.drive.messages == 601u);
+    r.load(80, 10);
+    CHECK(r.drive.resets == 0u);
 }
 
 void test_never_arrives() {
@@ -502,12 +567,11 @@ void test_reset(bool survives) {
         std::lock_guard held(r.drive.m);
         r.drive.hung = true;
     }
-    std::vector<std::thread> all;
+    Threads all;
     const uint64_t start = now_usec();
     for (unsigned t = 0; t < 5; ++t)
-        all.emplace_back([&, t] { CHECK(r.read(t * 2u, 100000u) == -1); });
-    for (auto &t : all)
-        t.join();
+        all.start([&, t] { CHECK(r.read(t * 2u, 100000u) == -1); });
+    all.join();
     CHECK(now_usec() - start < 2000000u && r.drive.resets == 1u && r.d.online);
     CHECK(r.d.msix == survives && g_irq.enabled() == survives && r.drive.msix() == survives);
     r.load(4, 30);
@@ -626,14 +690,20 @@ void test_mip1() {
 int main() {
     test_table();
     test_mip1();
-    test_interrupt(test_polling());
-    test_never_arrives();
-    test_goes_missing();
-    test_reset(true);
-    test_reset(false);
-    test_stale_answer();
-    test_offline(true);
-    test_offline(false);
+    {
+        VirtualThreads threads;
+        g_virtual = &threads;
+        test_interrupt(test_polling());
+        test_never_arrives();
+        test_goes_missing();
+        test_reset(true);
+        test_reset(false);
+        test_stale_answer();
+        test_offline(true);
+        test_offline(false);
+        g_virtual = nullptr;
+    }
+    test_real_threads();
     if (g_failures) return 1;
     std::puts("nvme interrupt: OK");
     return 0;

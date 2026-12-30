@@ -36,6 +36,7 @@
 #include "nvme_tail_chunk.hpp"
 #include "quiesce_policy.hpp"
 #include "rp1_msi.hpp"
+#include "virtual_threads.hpp"
 
 namespace hmb = malum::nvme::hmb;
 namespace msix = malum::nvme::msix;
@@ -78,7 +79,9 @@ const char *g_case = "";
         }                                                                                                    \
     } while (0)
 
+VirtualThreads *g_virtual = nullptr; /* set: threads and clock are virtual */
 uint64_t now_usec() {
+    if (g_virtual) return g_virtual->now_ns() / 1000u;
     return static_cast<uint64_t>(
         std::chrono::duration_cast<std::chrono::microseconds>(Clock::now().time_since_epoch()).count());
 }
@@ -111,18 +114,30 @@ constexpr int kThreadWaiting = -1;
 constexpr int kThreadAwakened = 0;
 
 void kpi_clock_get_uptime(uint64_t *out) noexcept {
+    if (g_virtual) {
+        *out = g_virtual->now_ns();
+        return;
+    }
     *out = static_cast<uint64_t>(
         std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now().time_since_epoch()).count());
 }
 void kpi_nanoseconds_to_absolutetime(uint64_t ns, uint64_t *abs_out) noexcept {
     *abs_out = ns;
 }
-int kpi_assert_wait_deadline(void *, int, uint64_t deadline) noexcept {
+int kpi_assert_wait_deadline(void *event, int, uint64_t deadline) noexcept {
+    if (g_virtual) {
+        g_virtual->prepare(event, deadline);
+        return kThreadWaiting;
+    }
     t_prepared_gen = g_sleep_gen.load(std::memory_order_acquire);
     t_deadline_ns = deadline;
     return kThreadWaiting;
 }
 int kpi_thread_block(void *) noexcept {
+    if (g_virtual) {
+        (void)g_virtual->block();
+        return kThreadAwakened;
+    }
     std::unique_lock<std::mutex> ul(g_sleep_m);
     const uint64_t gen = t_prepared_gen;
     uint64_t now_ns = 0ULL;
@@ -133,7 +148,11 @@ int kpi_thread_block(void *) noexcept {
     }
     return kThreadAwakened;
 }
-int kpi_thread_wakeup_prim(void *, bool, int) noexcept {
+int kpi_thread_wakeup_prim(void *event, bool one, int) noexcept {
+    if (g_virtual) {
+        g_virtual->wake(event, one);
+        return 0;
+    }
     {
         std::lock_guard<std::mutex> lg(g_sleep_m);
         g_sleep_gen.fetch_add(1ULL, std::memory_order_release);
@@ -861,7 +880,18 @@ void test_explicit_overrides_and_invalid_options() {
     teardown_driver();
 }
 
-void audit_fairness_arm(const char *label, const std::map<std::string, uint32_t> &args, bool expect_pace) {
+void pause_us(uint32_t us) {
+    if (g_virtual)
+        g_virtual->sleep_ns(us * 1000ULL);
+    else
+        std::this_thread::sleep_for(std::chrono::microseconds(us));
+}
+
+/* In virtual time (virtual_threads.hpp) for 160 ms, where the counts and the longest wait don't depend on how busy
+ * the machine is. Or with real threads for races, until each has done its share; how long that takes says nothing,
+ * and one that never gets there is found by the time limit in the .py. */
+void audit_fairness_arm(const char *label, const std::map<std::string, uint32_t> &args, bool expect_pace,
+                        bool in_virtual_time) {
     g_case = label;
     CHECK(boot_with(args, true));
     NvmeDriver &d = *g_nvme;
@@ -879,12 +909,15 @@ void audit_fairness_arm(const char *label, const std::map<std::string, uint32_t>
     std::atomic<bool> stop{false};
     std::atomic<uint64_t> fg_done{0}, bg1_done{0}, bg2_done{0}, fl_done{0}, bulk_done{0};
     std::atomic<uint64_t> max_bg_wait_us{0};
+    std::unique_ptr<VirtualThreads> threads;
+    if (in_virtual_time) threads = std::make_unique<VirtualThreads>();
+    g_virtual = threads.get();
 
     auto run_fg = [&]() {
         while (!stop.load(std::memory_order_acquire)) {
             int s = acquire_slot(d, tail::SlotClass::FgSmallRead, false);
             if (s < 0) break;
-            std::this_thread::sleep_for(std::chrono::microseconds(120));
+            pause_us(120);
             release_slot(d, s);
             fg_done.fetch_add(1ULL, std::memory_order_relaxed);
         }
@@ -898,7 +931,7 @@ void audit_fairness_arm(const char *label, const std::map<std::string, uint32_t>
             while (wait_us > prev && !max_bg_wait_us.compare_exchange_weak(prev, wait_us)) {
             }
             if (s < 0) break;
-            std::this_thread::sleep_for(std::chrono::microseconds(200));
+            pause_us(200);
             release_slot(d, s, 256u * 1024u);
             cnt.fetch_add(1ULL, std::memory_order_relaxed);
         }
@@ -907,25 +940,42 @@ void audit_fairness_arm(const char *label, const std::map<std::string, uint32_t>
         while (!stop.load(std::memory_order_acquire)) {
             int s = acquire_slot(d, tail::SlotClass::FgPriority, false);
             if (s < 0) break;
-            std::this_thread::sleep_for(std::chrono::microseconds(80));
+            pause_us(80);
             release_slot(d, s);
             fl_done.fetch_add(1ULL, std::memory_order_relaxed);
-            std::this_thread::sleep_for(std::chrono::milliseconds(4));
+            pause_us(4000);
         }
     };
     auto run_bulk = [&]() {
         while (!stop.load(std::memory_order_acquire)) {
             int s = acquire_slot(d, tail::SlotClass::Bulk, false);
             if (s < 0) break;
-            std::this_thread::sleep_for(std::chrono::microseconds(150));
+            pause_us(150);
             release_slot(d, s);
             bulk_done.fetch_add(1ULL, std::memory_order_relaxed);
         }
     };
 
-    std::thread t_fg1(run_fg), t_fg2(run_fg), t_bg1(run_bg, std::ref(bg1_done)),
-        t_bg2(run_bg, std::ref(bg2_done)), t_fl(run_flush), t_bulk(run_bulk);
-    std::this_thread::sleep_for(std::chrono::milliseconds(160));
+    const std::function<void()> bodies[] = {
+        run_fg, run_fg, [&] { run_bg(bg1_done); }, [&] { run_bg(bg2_done); }, run_flush, run_bulk};
+    std::vector<std::thread> real;
+    std::vector<size_t> numbers;
+    for (const auto &body : bodies) {
+        if (g_virtual)
+            numbers.push_back(g_virtual->start(body));
+        else
+            real.emplace_back(body);
+    }
+    const auto all_done = [&] {
+        return fg_done.load() > 20ULL && bg1_done.load() > 10ULL && bg2_done.load() > 10ULL &&
+               fl_done.load() > 5ULL && bulk_done.load() > 20ULL;
+    };
+    if (g_virtual) {
+        pause_us(160000);
+    } else {
+        while (!all_done())
+            pause_us(200);
+    }
     stop.store(true, std::memory_order_release);
     /* Exercise mid-flight offline wakeup under contention. */
     {
@@ -933,26 +983,27 @@ void audit_fairness_arm(const char *label, const std::map<std::string, uint32_t>
         __atomic_store_n(&d.online, false, __ATOMIC_RELEASE);
         wake_offline_waiters_locked(d);
     }
-    t_fg1.join();
-    t_fg2.join();
-    t_bg1.join();
-    t_bg2.join();
-    t_fl.join();
-    t_bulk.join();
+    for (size_t n : numbers)
+        g_virtual->join(n);
+    for (auto &t : real)
+        t.join();
+    g_virtual = nullptr;
 
     CHECK(fg_done.load() > 20ULL);
     CHECK(bg1_done.load() > 10ULL);
     CHECK(bg2_done.load() > 10ULL);
     CHECK(fl_done.load() > 5ULL);
     CHECK(bulk_done.load() > 20ULL);
-    CHECK(max_bg_wait_us.load() < 16700ULL);
-    if (!expect_pace) {
+    if (in_virtual_time) {
+        CHECK(max_bg_wait_us.load() < 16700ULL);
+        CHECK((d.tail_bg_paced != 0ULL) == expect_pace);
+    } else if (!expect_pace) {
         CHECK(d.tail_bg_paced == 0ULL);
     }
     std::printf(
-        "fairness[%s]: fg=%llu bg1=%llu bg2=%llu fl=%llu bulk=%llu max_bg_wait_us=%llu "
+        "fairness[%s, %s time]: fg=%llu bg1=%llu bg2=%llu fl=%llu bulk=%llu max_bg_wait_us=%llu "
         "throt=%llu paced=%llu promo=%llu\n",
-        label, static_cast<unsigned long long>(fg_done.load()),
+        label, in_virtual_time ? "virtual" : "real", static_cast<unsigned long long>(fg_done.load()),
         static_cast<unsigned long long>(bg1_done.load()), static_cast<unsigned long long>(bg2_done.load()),
         static_cast<unsigned long long>(fl_done.load()), static_cast<unsigned long long>(bulk_done.load()),
         static_cast<unsigned long long>(max_bg_wait_us.load()),
@@ -962,19 +1013,19 @@ void audit_fairness_arm(const char *label, const std::map<std::string, uint32_t>
     teardown_driver();
 }
 
-void test_fairness_all_three_arms() {
+void test_fairness_all_three_arms(bool in_virtual_time) {
     audit_fairness_arm("arm1_pace0", {{"malum_nvme_bg_chunk_kb", 256u}, {"malum_nvme_lowqd_spin_us", 1u}},
-                       false);
+                       false, in_virtual_time);
     audit_fairness_arm(
         "arm2_pace80",
         {{"malum_nvme_bg_chunk_kb", 256u}, {"malum_nvme_lowqd_spin_us", 1u}, {"malum_nvme_bg_pace_us", 80u}},
-        true);
+        true, in_virtual_time);
     audit_fairness_arm("arm3_pace0_zgrace",
                        {{"malum_nvme_bg_chunk_kb", 256u},
                         {"malum_nvme_lowqd_spin_us", 1u},
                         {"malum_nvme_fg_reserve", 0u},
                         {"malum_nvme_fg_grace_us", 0u}},
-                       false);
+                       false, in_virtual_time);
 }
 #endif
 
@@ -989,7 +1040,8 @@ int main() {
     test_disabled_and_default();
     test_pace0_and_pace80_and_arm3_defaults();
     test_explicit_overrides_and_invalid_options();
-    test_fairness_all_three_arms();
+    test_fairness_all_three_arms(true);
+    test_fairness_all_three_arms(false);
     if (g_failures.load() != 0) return 1;
     std::printf("nvme_by_tail_config_init: OK\n");
 #endif
