@@ -64,16 +64,15 @@ static void rv_set_cleaning(void) {
     mfcs_set_cleaning(!rv_off_word("cleanrange"), !rv_off_word("cleanread"));
 }
 /* Applications: a sampled texture is cleaned once after the CPU wrote to it, not before each job (rv_tex_lines_out).
- * MALUM_TEXTURE_CLEAN=1 in the environment, or in diagnostic builds "texclean" in malum_on, turns that on;
- * "texclean" in malum_off turns it off. */
+ * MALUM_TEXTURE_CLEAN=0 in the environment, or "texclean" in malum_off: before each job, as it was. */
 static BOOL rv_texture_clean(void) {
     static int wanted = -1;
     if (gIsWindowServer) return NO;
     if (wanted < 0) {
         const char *e = getenv("MALUM_TEXTURE_CLEAN");
-        wanted = e && e[0] == '1';
+        wanted = !(e && e[0] == '0');
     }
-    return (wanted || rv_on_word("texclean")) && !rv_off_word("texclean");
+    return wanted && !rv_off_word("texclean");
 }
 /* "mergestat" in malum_on: at a commit, at most once a second, what passmerge did so far. */
 static void rv_merge_log(void) {

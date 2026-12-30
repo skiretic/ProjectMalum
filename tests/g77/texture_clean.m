@@ -1,6 +1,6 @@
 /* texture_clean: textures that jobs sample while the CPU, kernels, blits and passes write to them now and then.
  *   texture_clean PLUGIN.bundle|- OUT [REFERENCE]     writes all pictures to OUT and compares them with those of another run, bit for bit
- * With MALUM_TEXTURE_CLEAN=1 the plug-in writes a texture out of the CPU's caches once and tells the kernel to leave it alone. With G77_CACHE=1 and a plug-in with
+ * Without MALUM_TEXTURE_CLEAN=0 the plug-in writes a texture out of the CPU's caches once and tells the kernel to leave it alone. With G77_CACHE=1 and a plug-in with
  * diagnostics the software GPU looks at each job: UNCLEAN is a line that was still in the cache.
  * SPDX-License-Identifier: MIT */
 #import <Foundation/Foundation.h>
