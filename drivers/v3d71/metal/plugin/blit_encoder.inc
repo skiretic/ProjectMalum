@@ -321,8 +321,8 @@ MALUM_COMMAND_ERRORS("blit command encoder")
         done = YES;
         for (NSUInteger k = 0; k < sz.depth && done; ++k) {
             const NSUInteger si = rv_img_of(src, ss, so, k), di = rv_img_of(dst, ds, do_, k);
-            done = rv_blit_tex_rows(_cb, src, sl, so.x, si * rv_lvl_h(src, sl) + so.y, dst, dl, do_.x,
-                                    di * rv_lvl_h(dst, dl) + do_.y, w, h, why, sizeof(why));
+            done = rv_blit_tex_rows(_cb, src, sl, so.x, si * rv_img_h(src, sl) + so.y, dst, dl, do_.x,
+                                    di * rv_img_h(dst, dl) + do_.y, w, h, why, sizeof(why));
         }
         if (done && dl == 0) {
             dst->_srcKind |= 4;
@@ -413,13 +413,13 @@ MALUM_COMMAND_ERRORS("blit command encoder")
                 NSUInteger dOff = 0, dPitch = 0;
                 int dHost = 0;
                 MalumV3DBuffer *dm =
-                    rv_tex_mem(dst, plane, dl, do_.x, di * rv_lvl_h(dst, dl) + do_.y, rowBytes, rows, YES,
+                    rv_tex_mem(dst, plane, dl, do_.x, di * rv_img_h(dst, dl) + do_.y, rowBytes, rows, YES,
                                &dOff, &dPitch, &dHost, why, sizeof(why));
                 if (dm) {
                     const BOOL done = rv_blit_copy_rows(_cb, dm, dOff, dPitch, src, srcOff + k * sbpi, pitch,
                                                         rowBytes, rows, why, sizeof(why));
                     if (done)
-                        rv_tex_stencil_store(dst, plane, dl, do_.x, di * rv_lvl_h(dst, dl) + do_.y, rowBytes,
+                        rv_tex_stencil_store(dst, plane, dl, do_.x, di * rv_img_h(dst, dl) + do_.y, rowBytes,
                                              rows, dm, dPitch);
                     rv_blit_tex_wrote(dst, dHost, done);
                     if (done && dl == 0) dst->_srcKind |= 2;
@@ -497,7 +497,7 @@ MALUM_COMMAND_ERRORS("blit command encoder")
                 const NSUInteger si = rv_img_of(src, ss, so, k);
                 NSUInteger sOff = 0, sPitch = 0;
                 int sHost = 0;
-                MalumV3DBuffer *sm = rv_tex_mem(src, plane, sl, so.x, si * rv_lvl_h(src, sl) + so.y, rowBytes,
+                MalumV3DBuffer *sm = rv_tex_mem(src, plane, sl, so.x, si * rv_img_h(src, sl) + so.y, rowBytes,
                                                 rows, NO, &sOff, &sPitch, &sHost, why, sizeof(why));
                 if (sm) {
                     (void)rv_blit_copy_rows(_cb, dst, dstOff + k * dbpi, pitch, sm, sOff, sPitch, rowBytes,

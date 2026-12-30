@@ -473,6 +473,11 @@ static BOOL rv_tex_tfu_image(MalumV3DTexture *t, MalumTfuImage *img) {
 static NSUInteger rv_lvl_h(MalumV3DTexture *t, NSUInteger level) {
     return t->_height >> level ? t->_height >> level : 1;
 }
+/* Pixels from one image of a level to the next in the count of rows that rv_tex_mem takes: whole blocks */
+static NSUInteger rv_img_h(MalumV3DTexture *t, NSUInteger level) {
+    const NSUInteger side = malum_block_side(t->_pixelFormat);
+    return malum_blocks(rv_lvl_h(t, level), side) * side;
+}
 static void rv_tex_io_refused(MalumV3DTexture *t, const char *what, MTLRegion r, NSUInteger level,
                               NSUInteger slice) {
     static int sLogs = 0;

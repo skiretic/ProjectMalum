@@ -410,7 +410,19 @@ static void rv_hdr_videos_on_gpu(void) {
 - (BOOL)areRasterOrderGroupsSupported { return NO; }
 - (BOOL)areProgrammableSamplePositionsSupported { return NO; }
 - (BOOL)areBarycentricCoordsSupported { return NO; }
-- (BOOL)isBCTextureCompressionSupported { return NO; }
+/* "bc" in malum_off: no BC textures, as before (diagnostic builds) */
+static BOOL rv_bc_textures(void) {
+    return malum_compressed_supported(130) && !rv_off_word("bc");
+}
+- (BOOL)isBCTextureCompressionSupported {
+    return rv_bc_textures();
+}
+- (BOOL)supportsBCTextureCompression {
+    return rv_bc_textures();
+}
+- (BOOL)supports3DBCTextures {
+    return rv_bc_textures();
+}
 - (NSUInteger)location { return 0; }
 - (NSUInteger)locationNumber { return 0; }
 - (uint64_t)maxTransferRate { return 0; }
@@ -501,7 +513,7 @@ static void rv_hdr_videos_on_gpu(void) {
     return MFCS_MAX_THREADGROUP_MEMORY;
 }
 - (BOOL)supportsFamily:(NSInteger)family {
-    /* Mac1/Mac2 imply BC texture compression (none here: isBCTextureCompressionSupported NO),
+    /* Mac1/Mac2 imply BC texture compression (only on the Mali: isBCTextureCompressionSupported),
      * Common2 and Common3 more than this device has (indirect command buffers):
      * applications get Common1 only. Indirect draws and
      * dispatches themselves work (read at execution time) */
@@ -530,7 +542,7 @@ static void rv_hdr_videos_on_gpu(void) {
     /* WebKit has no WebGL without Mac2, and asks for nothing between that and none. Of what the family
      * promises, WebKit's two callers use: 4x multisampling, instancing with base vertex and instance,
      * texture swizzles, non-uniform dispatches, passes without attachments, argument buffers of
-     * uniform blocks, occlusion queries (all here); block compressed textures (asked separately: NO); and what is not
+     * uniform blocks, occlusion queries (all here); block compressed textures (asked separately); and what is not
      * here and ends the command buffer with an error: more than four colour attachments.
      * Everybody else, CoreGraphics and QuartzCore in the same process included, keeps
      * the answer of this device. "webglfam" in malum_off: no WebGL, as before. */
@@ -653,6 +665,7 @@ static void rv_iosurface_refused(uint32_t sid, const char *why) {
 }
 static BOOL rv_pf_known(NSUInteger pf, BOOL iosurface) {
     /* 2-plane formats: only over an IOSurface, whose planes they read */
+    if (malum_is_bc(pf) && !rv_bc_textures()) return NO;
     if (malum_block_side(pf) > 1) return !iosurface && malum_compressed_supported(pf);
     if (pf >= 505u && pf <= 507u) return iosurface && gIsWindowServer;
     if (pf == 543u) return iosurface; /* 'x420', raw values: for compute (HDRProcessing) */
@@ -754,7 +767,9 @@ static const char *rv_tex_desc_refusal(id desc, BOOL iosurface, char *buf, size_
         snprintf(buf, n, "sample count %lu for a type %lu texture", (unsigned long)sc, (unsigned long)tt);
     else if (tt == 4u && lv > 1u)
         snprintf(buf, n, "a 4x texture with %lu mipmap levels", (unsigned long)lv);
-    else if (malum_block_side(pf) > 1 && kind != RV_TEX_2D)
+    else if (malum_is_bc(pf) && (kind == RV_TEX_1D || kind == RV_TEX_1D_ARRAY || kind == RV_TEX_2D_MS))
+        snprintf(buf, n, "a %s texture of a compressed format (Metal has none)", rv_kind_name((uint8_t)kind));
+    else if (malum_block_side(pf) > 1 && !malum_is_bc(pf) && kind != RV_TEX_2D)
         snprintf(buf, n, "ASTC sampling requires a 2D texture");
     else if (kind < 0)
         snprintf(buf, n, "texture type %lu is not supported", (unsigned long)tt);
@@ -982,13 +997,35 @@ static BOOL rv_target_too_large(id desc) {
            (rv_msg_u(desc, @selector(usage), 0) & 4u /* MTLTextureUsageRenderTarget */) &&
            !rv_tex_desc_refusal(desc, YES, why, sizeof(why)) && rv_tex_size_refusal(desc, why, sizeof(why));
 }
+static BOOL rv_dict_get_u64(id dict, NSString *key, unsigned long long *v) {
+    id n = dict ? [dict objectForKey:key] : nil;
+    if (!n || ![n respondsToSelector:@selector(unsignedLongLongValue)]) return NO;
+    *v = [n unsignedLongLongValue];
+    return YES;
+}
+/* Blocks in an IOSurface: only in one that -newSharedTextureWithDescriptor: made for them, its "pixels" are the blocks. Apple's
+ * GPUs take no other one either. */
+static BOOL rv_surface_of_blocks(id desc, void *surface) {
+    const NSUInteger pf = desc ? [desc pixelFormat] : 0;
+    unsigned long long made = 0;
+    if (!malum_is_bc(pf)) return NO;
+    id props = (id)IOSurfaceCopyValue(surface, (void *)@"CreationProperties");
+    const BOOL ok = rv_dict_get_u64(props, @"kMetalTexturePixelFormat", &made) &&
+                    malum_same_blocks(made, pf) && IOSurfaceGetPlaneCount(surface) == 0 &&
+                    IOSurfaceGetWidth(surface) == malum_blocks([desc width], 4) &&
+                    IOSurfaceGetHeight(surface) == malum_blocks([desc height], 4) &&
+                    IOSurfaceGetBytesPerRow(surface) >= malum_blocks([desc width], 4) * malum_bpp(pf);
+    if (props) CFRelease(props);
+    return ok;
+}
 - (id)newTextureWithDescriptor:(id)desc iosurface:(void *)iosurface plane:(NSUInteger)plane {
     if (!iosurface) return nil;
+    const BOOL ofBlocks = rv_surface_of_blocks(desc, iosurface);
     const int x420 = desc && [desc pixelFormat] == 505u && plane == 0 &&
                      IOSurfaceGetPixelFormat(iosurface) == 0x78343230u &&
                      IOSurfaceGetPlaneCount(iosurface) == 2;
     const BOOL tooLarge = rv_target_too_large(desc);
-    if (desc && !rv_tex_desc_ok(desc, YES, "IOSurface texture") && !tooLarge) return nil;
+    if (desc && !rv_tex_desc_ok(desc, !ofBlocks, "IOSurface texture") && !tooLarge) return nil;
     if (x420 && gIsWindowServer) {
         static int logged;
         if (!__atomic_exchange_n(&logged, 1, __ATOMIC_RELAXED))
@@ -1039,6 +1076,7 @@ static BOOL rv_target_too_large(id desc) {
         rv_iosurface_refused(sid, "invalid x420 plane layout or extent");
         return nil;
     }
+    if (ofBlocks) sw = [desc width], sh = [desc height];
     if (!base || !sw || !sh) {
         IOSurfaceUnlock(iosurface, lockOpts, NULL);
         CFRelease(iosurface);
@@ -1117,12 +1155,6 @@ static void rv_dict_set_u64(id dict, NSString *key, unsigned long long v) {
     [dict setObject:n forKey:key];
     [n release];
 }
-static BOOL rv_dict_get_u64(id dict, NSString *key, unsigned long long *v) {
-    id n = dict ? [dict objectForKey:key] : nil;
-    if (!n || ![n respondsToSelector:@selector(unsignedLongLongValue)]) return NO;
-    *v = [n unsignedLongLongValue];
-    return YES;
-}
 static void rv_shared_texture_refused(const char *what, const char *why) {
     static int sLogs = 0;
     if (sLogs >= 16) return;
@@ -1133,23 +1165,29 @@ static void rv_shared_texture_refused(const char *what, const char *why) {
 }
 - (id)newSharedTextureWithDescriptor:(id)desc {
     static const char kWhat[] = "newSharedTextureWithDescriptor:";
-    if (!desc || !rv_tex_desc_ok(desc, YES, kWhat)) return nil;
-    const NSUInteger pf = [desc pixelFormat], w = [desc width], h = [desc height];
+    const NSUInteger pf = desc ? [desc pixelFormat] : 0, w = desc ? [desc width] : 0,
+                     h = desc ? [desc height] : 0;
+    const BOOL blocks = malum_is_bc(pf);
+    if (!desc || !rv_tex_desc_ok(desc, !blocks, kWhat)) return nil;
+    if (blocks && rv_msg_u(desc, @selector(textureType), 2) != 2) {
+        rv_shared_texture_refused(kWhat, "only 2D textures of a compressed format can be shared");
+        return nil;
+    }
     const size_t bpp = malum_bpp(pf);
     if (rv_msg_u(desc, @selector(mipmapLevelCount), 1) != 1 ||
         rv_msg_u(desc, @selector(sampleCount), 1) != 1) {
         rv_shared_texture_refused(kWhat, "only one mipmap level and one sample can be shared");
         return nil;
     }
-    if (!w || !h || !bpp || malum_block_side(pf) > 1 || (pf >= 500u && pf <= 551u)) {
+    if (!w || !h || !bpp || (!blocks && malum_block_side(pf) > 1) || (pf >= 500u && pf <= 551u)) {
         rv_shared_texture_refused(kWhat, "pixel format has no single-plane IOSurface layout");
         return nil;
     }
     id dictCls = objc_getClass("NSMutableDictionary");
     id props = dictCls ? [[dictCls alloc] init] : nil;
     if (!props) return nil;
-    rv_dict_set_u64(props, @"IOSurfaceWidth", w);
-    rv_dict_set_u64(props, @"IOSurfaceHeight", h);
+    rv_dict_set_u64(props, @"IOSurfaceWidth", blocks ? malum_blocks(w, 4) : w);
+    rv_dict_set_u64(props, @"IOSurfaceHeight", blocks ? malum_blocks(h, 4) : h);
     rv_dict_set_u64(props, @"IOSurfaceBytesPerElement", bpp);
     rv_dict_set_u64(props, @"kMetalRegistryID", [self registryID]);
     rv_dict_set_u64(props, @"kMetalTexturePixelFormat", pf);
@@ -1989,11 +2027,28 @@ static void malum_warn_stub_library(void) {
 - (NSUInteger)maxComputeThreadgroupMemoryAlignmentBytes {
     return 16;
 }
+/* the memory of a texture in a BC format, as -newTextureWithDescriptor: lays it out */
+static NSUInteger rv_bc_bytes(id desc) {
+    const NSUInteger pf = [desc pixelFormat], w = [desc width] ?: 1, h = [desc height] ?: 1;
+    const NSUInteger levels = rv_msg_u(desc, @selector(mipmapLevelCount), 1) ?: 1;
+    const NSUInteger depth = rv_msg_u(desc, @selector(depth), 1) ?: 1,
+                     length = rv_msg_u(desc, @selector(arrayLength), 1) ?: 1;
+    const int kind = rv_mtl_kind(rv_msg_u(desc, @selector(textureType), 2));
+    const NSUInteger faces = kind == RV_TEX_CUBE || kind == RV_TEX_CUBE_ARRAY ? 6 : 1;
+    NSUInteger all = 0;
+    for (NSUInteger l = 0; l < levels && l < RV_MAX_LEVELS; ++l) {
+        const NSUInteger images = kind == RV_TEX_3D ? (depth >> l ?: 1) : length * faces;
+        all += ((malum_blocks(w >> l ?: 1, 4) * malum_bpp(pf) + 63) & ~63UL) * malum_blocks(h >> l ?: 1, 4) *
+               images;
+    }
+    return all;
+}
 - (MTLSizeAndAlign)heapTextureSizeAndAlignWithDescriptor:(id)desc {
     NSUInteger w = desc ? [desc width] : 256;
     NSUInteger h = desc ? [desc height] : 256;
     if (!w) w = 1; if (!h) h = 1;
     NSUInteger sz = (((w * 4) + 63) & ~63UL) * h;
+    if (desc && malum_is_bc([desc pixelFormat])) sz = rv_bc_bytes(desc);
     MTLSizeAndAlign r = { sz ? sz : 4096, 64 };
     return r;
 }

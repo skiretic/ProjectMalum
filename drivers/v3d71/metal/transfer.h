@@ -24,10 +24,12 @@ typedef struct {
     size_t offset, bytes, rows, planes;
 } MalumTransfer;
 
-// A partial block is valid only at the end of the mip. Validate texel
-// bounds before rounding the copy up to full blocks.
+// A partial block is valid only at the end of the mip, where the region may
+// also end with the whole block: Metal takes 4x4 texels of a level of 1x1.
+// Validate texel bounds before rounding the copy up to full blocks.
 static inline int malum_block_range(size_t origin, size_t extent, size_t limit, size_t side) {
-    return origin < limit && extent && extent <= limit - origin && origin % side == 0 &&
+    return origin < limit && extent && origin % side == 0 &&
+           extent <= malum_blocks(limit - origin, side) * side &&
            (extent % side == 0 || extent == limit - origin);
 }
 

@@ -93,6 +93,41 @@ int main(void) {
             out = _compile_and_run(src, extra_flags=[f"-I{REPO}"])
             assert "pixels_ok" in out
 
+    def test_bc_formats_on_the_mali(self):
+        code = r"""
+#include <assert.h>
+#include <stdio.h>
+#include "drivers/v3d71/metal/transfer.h"
+
+int main(void) {
+    int n = 0;
+    for (size_t f = 0; f < 600; f++) {
+        const bool bc = (f >= 130 && f <= 135) || (f >= 140 && f <= 143) || (f >= 150 && f <= 153);
+        assert(malum_is_bc(f) == bc);
+        assert(malum_compressed_supported(f) == (bc || f == 194 || f == 212));
+        if (bc) assert(malum_block_side(f) == 4 && malum_bpp(f) == (f < 132 || f == 140 || f == 141 ? 8 : 16));
+        n += bc;
+    }
+    assert(n == 14);
+    /* views: only the other form of the same kind */
+    assert(malum_same_blocks(130, 131) && malum_same_blocks(140, 141) && malum_same_blocks(151, 150) && malum_same_blocks(152, 153));
+    assert(!malum_same_blocks(152, 134) && !malum_same_blocks(131, 132) && !malum_same_blocks(152, 123) && !malum_same_blocks(153, 212));
+    assert(malum_same_blocks(194, 212));
+    /* a region ends with the level, or with the last block of it; it begins at a block */
+    assert(malum_block_range(0, 10, 10, 4) && malum_block_range(0, 12, 10, 4) && malum_block_range(8, 2, 10, 4) && malum_block_range(8, 4, 10, 4));
+    assert(malum_block_range(0, 1, 1, 4) && malum_block_range(0, 4, 1, 4) && malum_block_range(0, 8, 10, 4));
+    assert(!malum_block_range(0, 16, 10, 4) && !malum_block_range(0, 11, 10, 4) && !malum_block_range(2, 4, 10, 4) && !malum_block_range(0, 3, 10, 4));
+    assert(!malum_block_range(12, 4, 10, 4) && !malum_block_range(0, 0, 10, 4) && !malum_block_range(4, (size_t)-4, 10, 4));
+    printf("bc_ok\n");
+    return 0;
+}
+"""
+        with tempfile.TemporaryDirectory() as td:
+            src = pathlib.Path(td) / "test_bc.c"
+            src.write_text(code, encoding="utf-8")
+            out = _compile_and_run(src, extra_flags=[f"-I{REPO}", "-DMALUM_G77_METAL=1"])
+            assert "bc_ok" in out
+
     def test_eight_color_targets_and_opengl_bundle_gate(self):
         mfv3d = (REPO / "drivers/v3d71/metal/v3d/mfv3d.h").read_text(encoding="utf-8")
         mfcs = (REPO / "drivers/v3d71/air2v3d/runtime/mfcs.h").read_text(encoding="utf-8")

@@ -40,10 +40,25 @@ static inline void malum_block_dims(size_t format, size_t *bw, size_t *bh) {
     *bh = 1;
 }
 
-/* Compressed pixel formats wired end-to-end through mfcs/formats.inc, texture_tmu.inc, and mfv3d_job.c.
- * Currently only MTLPixelFormatASTC_8x8_sRGB (194) and MTLPixelFormatASTC_8x8_LDR (212). */
+/* BC1 to BC7 */
+static inline bool malum_is_bc(size_t format) {
+    return (format >= 130 && format <= 135) || (format >= 140 && format <= 143) ||
+           (format >= 150 && format <= 153);
+}
+
+/* Compressed pixel formats wired end-to-end through mfcs/formats.inc, texture_tmu.inc, and mfv3d_job.c or mfv9_job.c:
+ * MTLPixelFormatASTC_8x8_sRGB (194) and MTLPixelFormatASTC_8x8_LDR (212), and on the Mali the BC formats. */
 static inline bool malum_compressed_supported(size_t format) {
+#ifdef MALUM_G77_METAL
+    if (malum_is_bc(format)) return true;
+#endif
     return format == 194 || format == 212;
+}
+
+/* May a view of a compressed texture have the other format? BC: the two forms of one kind, sRGB or not, with or without a sign,
+ * as on Apple's GPUs. */
+static inline bool malum_same_blocks(size_t a, size_t b) {
+    return malum_is_bc(a) || malum_is_bc(b) ? a >> 1 == b >> 1 : true;
 }
 
 static inline size_t malum_block_side(size_t format) {

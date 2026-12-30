@@ -181,7 +181,9 @@
     else if (rv_swz_norm(sw) == 0xffffffffu)
         why = "swizzle channel value above 5 (not a MTLTextureSwizzle)";
     else if (malum_block_side(pf) != malum_block_side(root->_pixelFormat) ||
-             (malum_block_side(pf) > 1 && (!malum_compressed_supported(pf) || vk != RV_TEX_2D)))
+             (malum_block_side(pf) > 1 &&
+              (!malum_compressed_supported(pf) || !malum_same_blocks(pf, root->_pixelFormat) ||
+               (vk != RV_TEX_2D && !malum_is_bc(pf)))))
         why = "incompatible compressed texture view";
     else if (pf != 261u ? malum_bpp(pf) != malum_bpp(root->_pixelFormat) /* X32_Stencil8: its stencil */
                         : root->_pixelFormat != 260u)
@@ -216,8 +218,9 @@
     if (!haveLevel) return nil;
     /* the view's first slice in the root; its images follow on every level as in the root */
     const NSUInteger absSlice = _rvKind == RV_TEX_3D ? 0 : _rvBaseSlice + sl.location;
-    basePtr += absSlice * basePitch * baseH;
-    const NSUInteger baseOff = (absBase == 0 ? 0 : root->_rvLvlOff[absBase]) + absSlice * basePitch * baseH;
+    const NSUInteger side = malum_block_side(pf), sliceOff = absSlice * basePitch * malum_blocks(baseH, side);
+    basePtr += sliceOff;
+    const NSUInteger baseOff = (absBase == 0 ? 0 : root->_rvLvlOff[absBase]) + sliceOff;
     MalumV3DTexture *v = [[MalumV3DTexture alloc] init];
     v->_viewOf = [root retain];
     v->_device = root->_device;
@@ -227,7 +230,7 @@
     v->_width = baseW;
     v->_height = baseH;
     v->_pitch = basePitch;
-    v->_bytesLen = basePitch * malum_blocks(baseH, malum_block_side(pf));
+    v->_bytesLen = basePitch * malum_blocks(baseH, side);
     v->_contents = basePtr;
     v->_iosurface = root->_iosurface;
     v->_ioLockOpts = root->_ioLockOpts;
@@ -251,7 +254,8 @@
     v->_rvLvlPitch[0] = basePitch;
     for (NSUInteger l = 1; l < lv.length && l < RV_MAX_LEVELS; ++l) {
         const NSUInteger rl = absBase + l, rh = root->_height >> rl ? root->_height >> rl : 1;
-        v->_rvLvlOff[l] = root->_rvLvlOff[rl] + absSlice * root->_rvLvlPitch[rl] * rh - baseOff;
+        v->_rvLvlOff[l] =
+            root->_rvLvlOff[rl] + absSlice * root->_rvLvlPitch[rl] * malum_blocks(rh, side) - baseOff;
         v->_rvLvlPitch[l] = root->_rvLvlPitch[rl];
     }
     v->_rvKind = (uint8_t)vk;
