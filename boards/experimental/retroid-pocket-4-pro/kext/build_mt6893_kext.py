@@ -113,6 +113,8 @@ WATCH_HOOKS = (
     ("kpi_AppleUSBHostControllerDMACommand_createCopyBuffer",
      "__ZN32AppleUSBHostControllerDMACommand16createCopyBufferEjy", "malum_mt6893_usb_copy_buffer_hook",
      0xFFFFFE00071F0900),
+    ("kpi_IOSurface_lockSurface", "__ZN9IOSurface11lockSurfaceEjPj", "malum_mt6893_surface_lock_hook",
+     0xFFFFFE00071F4100),
 )
 # Called, not hooked.
 ROOT_DOMAIN = "__ZN14IOPMrootDomain"

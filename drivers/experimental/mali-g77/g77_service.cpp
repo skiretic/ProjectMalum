@@ -176,7 +176,7 @@ Result Service::insert(const Pages &pages, Space &s, bool adopted, u32 &handle, 
         lost_++;
         return Result::Offline;
     }
-    buffers_[index] = {pages, s.owner, va, 0, number, true, false, adopted, !stuck};
+    buffers_[index] = {pages, s.owner, va, 0, number, 0, 0, true, false, adopted, !stuck};
     s.buffers++;
     foreign_buffers_ += !s.desktop;
     u32 at = live_++;
@@ -205,6 +205,8 @@ Result Service::adopt(const Pages &pages, u64 owner, u32 &handle, u32 &va) {
 void Service::remove(u32 index) {
     Buffer &b = buffers_[index];
     Space &s = spaces_[b.space];
+    // Others may read the surface later, and what is known of its writer goes with this buffer.
+    if (b.written) platform_.clean_invalidate(b.pages, 0, b.pages.bytes);
     if (b.mapped) s.table.unmap(b.va, b.pages.bytes);
     // before the pages belong to somebody else
     if (!b.mapped || flush(s, b.va, b.pages.bytes))
@@ -315,6 +317,7 @@ Result Service::render(const MalumClJob &cl, const u32 *handles, u32 count, u32 
     Work *w;
     if (const Result r = begin(handles, count, flags, owner, w); r != Result::Ok) return r;
     number = ++submitted_;
+    will_use(*w, 0);
     w->draws = true;
     GpuLock l(platform_);
     const bool brief = !spaces_[w->space].desktop;
@@ -358,6 +361,7 @@ Result Service::submit(const MalumQueuedCsd &q, u64 owner, u64 &number, u32 pict
     Work *w;
     if (const Result r = begin(q.bo_handles, q.bo_count, 0, owner, w); r != Result::Ok) return r;
     number = ++submitted_;
+    will_use(*w, picture);
     w->shows = picture && find(picture, owner);
     pictures_ += w->shows;
     GpuLock l(platform_);
@@ -477,6 +481,48 @@ void Service::drawn_late(const Work &w) {
         }
     }
     again_ += newest && writes(newest->surface);
+}
+// picture: the one that a panel job shows. It has no marks, but only reads that.
+void Service::will_use(const Work &w, u32 picture) {
+    if (!spaces_[w.space].lock) return;
+    for (u32 i = 0; i < w.count; i++) {
+        const u32 handle = w.handles[i] & ~w.marks;
+        Buffer &b = buffers_[handle - 1];
+        if (!b.pages.surface) continue;
+        b.used = w.number;
+        if (!(w.handles[i] & w.marks & MALUM_JOB_READS) && handle != picture) b.written = w.number;
+    }
+}
+Result Service::relies_on_lock(u64 owner) {
+    Space *s = space(owner, true);
+    if (!s) return Result::NoMemory;
+    s->lock = true;
+    return Result::Ok;
+}
+u64 Service::newest(const void *surface, u64 Buffer::*which) const {
+    u64 job = 0;
+    for (u32 i = 0; surface && i < live_; i++) {
+        const Buffer &b = buffers_[order_[i]];
+        if (b.pages.surface == surface && b.*which > job) job = b.*which;
+    }
+    return job;
+}
+u64 Service::writer(const void *surface) const {
+    return newest(surface, &Buffer::written);
+}
+u64 Service::user(const void *surface) const {
+    return newest(surface, &Buffer::used);
+}
+void Service::to_cpu(const void *surface) {
+    bool forgotten = false;
+    for (u32 i = 0; surface && i < live_; i++) {
+        Buffer &b = buffers_[order_[i]];
+        if (b.pages.surface != surface || !b.written) continue;
+        // the same memory for all who have it
+        if (!forgotten) platform_.clean_invalidate(b.pages, 0, b.pages.bytes);
+        forgotten = true;
+        if (b.written <= completed_) b.written = 0; // a newer job may still write
+    }
 }
 Service::Order Service::order() const {
     GpuLock l(platform_);

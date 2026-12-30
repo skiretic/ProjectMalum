@@ -379,6 +379,40 @@ void order_of_pictures() {
     CHECK(h.service.sync(j.handle, Mine, 0, 0) == Result::Ok);
     draw(drawn[0]), has = swap(0), panel_job(0), all_end(), h.service.let_go(has);
     counted(8, 0, 3, 1);
+    // a CPU that locks a surface waits for the newest job that writes into it, not for one that reads it. The caches forget the
+    // surface also when that job has ended before anybody asked, once, and when the writer's buffer goes away.
+    const auto cleaned = [&](auto &&what) { const u64 b = h.memory.synced_bytes; what(); return h.memory.synced_bytes - b; };
+    const u32 clean = MALUM_JOB_CLEAN;
+    const auto quiet = [&](u32 picture, u32 mark) { // as the plug-in does it: no maintenance by the kernel
+        MalumQueuedCl q = render(j, true);
+        q.bo_handles[0] |= clean, q.bo_handles[q.bo_count++] = picture | clean | mark;
+        q.flags |= MALUM_JOB_MARKS_READS | MALUM_JOB_MARKS_CLEAN;
+        CHECK(h.service.submit(q, Mine, n) == Result::Ok);
+    };
+    // An owner that never said that it relies on the lock: all that was drawn until here, and the panel's job. Nobody waits for those.
+    draw(drawn[0]), quiet(drawn[1], 0), panel_job(0);
+    CHECK(!h.service.writer(&memory[0]) && !h.service.user(&memory[0]) && !h.service.writer(&memory[1]) && !h.service.user(&memory[1]));
+    all_end();
+    CHECK(h.service.relies_on_lock(Mine) == Result::Ok);
+    panel_job(0); // still not
+    CHECK(!h.service.user(&memory[0]));
+    CHECK(h.service.relies_on_lock(Panel) == Result::Ok);
+    panel_job(0); // only reads the picture
+    CHECK(h.service.user(&memory[0]) == n && !h.service.writer(&memory[0]));
+    all_end();
+    h.service.to_cpu(&memory[0]), h.service.to_cpu(&memory[1]);
+    CHECK(!h.service.writer(&memory[0]) && !h.service.writer(&memory[1]) && !h.service.writer(nullptr));
+    CHECK(cleaned([&] { quiet(drawn[0], 0); }) == 0);
+    const u64 writes = n;
+    quiet(drawn[0], MALUM_JOB_READS), quiet(drawn[1], 0);
+    CHECK(h.service.writer(&memory[0]) == writes && h.service.writer(&memory[1]) == n);
+    CHECK(h.service.user(&memory[0]) == writes + 1 && h.service.user(&memory[1]) == n && !h.service.user(nullptr));
+    CHECK(cleaned([&] { h.service.to_cpu(&memory[1]); }) == 16384 && h.service.writer(&memory[1]) == n); // it still draws
+    CHECK(cleaned(all_end) == 0);
+    CHECK(h.service.writer(&memory[0]) == writes && h.service.status(writes).done);
+    CHECK(cleaned([&] { h.service.to_cpu(&memory[0]), h.service.to_cpu(&memory[0]); }) == 16384 && !h.service.writer(&memory[0]));
+    CHECK(cleaned([&] { CHECK(h.service.destroy(drawn[1], Mine) == Result::Ok); }) == 16384 && !h.service.writer(&memory[1]));
+    h.service.to_cpu(&h), h.service.to_cpu(nullptr);
     h.service.owner_gone(Mine), h.service.owner_gone(Panel);
     h.service.desktop(Mine);
 }

@@ -110,6 +110,10 @@ enum { MALUM_WAIT_RELEASE = 1 };
 // kIOReturnNotFound to MALUM_SYNC_BUFFER with four inputs.
 // A render job can name up to MALUM_JOB_BUFFERS_LONG buffers (MalumQueuedClLong, same request) where the kernel answers
 // kIOReturnNotFound to MALUM_SYNC_BUFFER with five inputs.
+// With six inputs a client says, before its first job, that it relies on IOSurfaceLock: where the answer is the same, a lock from then
+// on waits for this client's jobs that write into the surface. Jobs of clients that never said so are not waited for. The plug-in's own locks,
+// with which the CPU touches no pixel, have this among their options; other kernels do not look at it.
+#define MALUM_LOCK_NO_PIXELS (1u << 30)
 enum {
     MALUM_JOB_BUFFERS = 64,
     MALUM_JOB_BUFFERS_LONG = 512,

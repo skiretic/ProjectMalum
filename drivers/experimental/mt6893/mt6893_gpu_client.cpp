@@ -425,6 +425,19 @@ IOReturn import_surface(void *self, uint32_t id, u32 &handle, u32 &va, u64 &byte
     return code(r);
 }
 
+/* malum_lock_waits: 0 leaves IOSurfaceLock as macOS has it, to compare. */
+bool lock_waits() noexcept {
+    static int known; /* 1: yes, 2: no */
+    int k = __atomic_load_n(&known, __ATOMIC_RELAXED);
+    if (!k) {
+        uint32_t wanted = 1;
+        if (!kpi_PE_parse_boot_argn("malum_lock_waits", &wanted, sizeof(wanted))) wanted = 1;
+        k = wanted ? 1 : 2;
+        __atomic_store_n(&known, k, __ATOMIC_RELAXED);
+    }
+    return k == 1;
+}
+
 /* The lock is held on entry and on return. */
 IOReturn wait(u64 number, u64 us, g77::Service::Status &status) noexcept {
     if (us > kLongestWaitUs) us = kLongestWaitUs;
@@ -532,6 +545,12 @@ IOReturn client_method(void *self, uint32_t method, IOExternalMethodArguments *a
         const bool range = count == 3u;
         if (count == 4u) return kIOReturnNotFound; /* MALUM_JOB_MARKS_CLEAN is known here */
         if (count == 5u) return kIOReturnNotFound; /* and so is MalumQueuedClLong */
+        if (count == 6u) { /* the program relies on a surface's lock that waits for its jobs (surface_lock) */
+            if (!lock_waits()) return kIOReturnBadArgument;
+            const Locked l;
+            return g->service.relies_on_lock(owner(self)) == g77::Result::Ok ? kIOReturnNotFound
+                                                                             : kIOReturnBadArgument;
+        }
         if ((count != 1u && !range) || in[0] > UINT32_MAX || (range && !in[2])) return kIOReturnBadArgument;
         const Locked l;
         return code(
@@ -1167,4 +1186,57 @@ void turn_idle() noexcept {
         }
 }
 
+/* Before the CPU gets a surface with the options of IOSurfaceLock: as Apple's drivers have it (measured on a Mac), one
+ * that reads waits for the jobs that write there, one that writes also for those that read. One that does not want
+ * to wait (AvoidSync) is refused while a job writes. The plug-in marks its own locks, with which the CPU touches no
+ * pixel: they pass. Jobs count only if their program has said that it relies on this (relies_on_lock), so with an
+ * older plug-in every lock is as it was. False: refused.
+ *
+ * Every wait ends: a job that fails or hangs is ended by the worker, which wakes all who wait, and so does a GPU that is
+ * given up; and there is a limit. The sleep gives g->lock up, and the callers of lockSurface hold no other lock here. */
+constexpr uint32_t kLockReads = 1u, kLockAvoidSync = 2u;
+bool surface_lock(IOSurface *surface, uint32_t options) noexcept {
+    if (options & MALUM_LOCK_NO_PIXELS || !__atomic_load_n(&g, __ATOMIC_ACQUIRE) || !lock_waits()) return true;
+    const Locked l;
+    const u64 writer = g->service.writer(surface);
+    g77::Service::Status status = g->service.status(writer);
+    if (options & kLockAvoidSync && writer && !status.done) return false;
+    const u64 number = options & kLockReads ? writer : g->service.user(surface);
+    if (number && wait(number, kLongestWaitUs, status) != kIOReturnSuccess && !status.done) {
+        static uint32_t told;
+        if (told++ < 8u)
+            klog("[MT6893-GPU] a surface's lock did not get job %llu's end, %llu have ended\n", number,
+                 status.completed);
+    }
+    if (writer) g->service.to_cpu(surface);
+    return true;
+}
+
 } // namespace malum::mt6893_gpu
+
+/* IOSurface::lockSurface(options, seed) begins here. A program that passes a picture on once its command buffer is
+ * scheduled, not completed, may count on it that a lock waits for the GPU. malum_lock_waits=0: as without this. */
+extern "C" __attribute__((used, visibility("hidden"))) bool malum_mt6893_surface_lock(malum::IOSurface *surface,
+                                                                                      uint32_t options) {
+    return malum::mt6893_gpu::surface_lock(surface, options);
+}
+static_assert(MALUM_LOCK_NO_PIXELS == 1u << 30);
+extern "C" __attribute__((naked, used, section(".text.malum_hooks"))) void malum_mt6893_surface_lock_hook() {
+    __asm__("sub  sp, sp, #48\n"
+            "stp  x29, x30, [sp, #32]\n"
+            "add  x29, sp, #32\n"
+            "stp  x0, x1, [sp]\n"
+            "str  x2, [sp, #16]\n"
+            "bl   malum_mt6893_surface_lock\n"
+            "mov  w9, w0\n"
+            "ldr  x2, [sp, #16]\n"
+            "ldp  x0, x1, [sp]\n"
+            "ldp  x29, x30, [sp, #32]\n"
+            "add  sp, sp, #48\n"
+            "tbz  w9, #0, 1f\n"
+            "and  w1, w1, #0xbfffffff\n" /* without MALUM_LOCK_NO_PIXELS */
+            "b    kpi_IOSurface_lockSurface + 4\n"
+            "1: mov w0, #0x2cc\n" /* kIOReturnCannotLock */
+            "movk w0, #0xe000, lsl #16\n"
+            "ret\n");
+}

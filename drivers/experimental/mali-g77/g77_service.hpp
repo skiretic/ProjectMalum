@@ -78,6 +78,17 @@ class Service : public Events {
         u64 pictures, early, late, again;
     };
     Order order() const;
+    // The newest job that may have written into this surface since the CPU's caches last forgot it; 0: none. A CPU that wants to look at
+    // it waits for that job, which may have ended long ago, and then calls to_cpu: the job may have said that its maintenance is
+    // somebody else's, and nobody else knows of all who read the surface.
+    //
+    // Both know only the jobs of owners who have said, before their first one, that they rely on it. For all others nothing changes: an older
+    // plug-in tells of a picture when the GPU is done, and takes locks of its own that are not meant to wait.
+    Result relies_on_lock(u64 owner);
+    u64 writer(const void *surface) const;
+    // The newest job that names it at all. A CPU that wants to write waits for that one: what the job reads must not change.
+    u64 user(const void *surface) const;
+    void to_cpu(const void *surface);
 
     struct Status {
         u64 submitted, completed, failed_last;
@@ -152,6 +163,7 @@ class Service : public Events {
         u64 owner, used;                 // used: when it last had a job, by job number
         u32 as, buffers, jobs, failures; // as: None while it is not in the hardware
         bool live, leaving, desktop;     // leaving: its owner has gone, but jobs still run
+        bool lock;                       // relies_on_lock
     };
     bool flush(const Space &s, u64 va, u64 bytes,
                bool new_only = false); // false: the GPU may still reach the memory
@@ -165,8 +177,13 @@ class Service : public Events {
         u64 owner;
         u32 va;
         u32 uses, space;
+        u64 written; // a surface: the last job that may write into it, until the CPU's caches have forgotten it (to_cpu)
+        u64 used;    // a surface: the last job that names it
         bool live, dying, adopted, mapped;
     };
+    struct Work;
+    void will_use(const Work &w, u32 picture);
+    u64 newest(const void *surface, u64 Buffer::*which) const;
     struct Work {
         u64 number;
         u32 count, handles[MALUM_JOB_BUFFERS_LONG], left; // left: hardware jobs that have not ended
