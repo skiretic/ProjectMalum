@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: MIT
 """Print what the first stage wrote down at the last start, with the registers of a --record build. In Linux on the device, as root."""
 import mmap
 import os

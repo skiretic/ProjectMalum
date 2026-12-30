@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: MIT
 """Host tests of what puts the first stage in front of Linux (boards/experimental/retroid-pocket-4-pro/boot/start/pack_stage1.py)."""
 import gzip
 import random

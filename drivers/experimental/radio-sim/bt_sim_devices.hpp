@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 #pragma once
 /* The two devices that the simulated controller hears, from L2CAP upwards: a classic keyboard and a Low Energy battery
  * sensor. They are strict where real ones are, so that a fault of the port or the driver shows. No kernel calls. */

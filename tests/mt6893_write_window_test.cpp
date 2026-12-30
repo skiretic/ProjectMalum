@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 /* Host unit test of the write protection: the boot-arg, the search for the partition, and the last check on a command. */
 #include <cstdio>
 #include <functional>

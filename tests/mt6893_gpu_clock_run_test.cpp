@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 /* Host test of the tests in mt6893_gpu_clock.cpp: the file itself with a GPU, sensors, programs and a time that are made up here.
  * Whatever goes wrong, and whenever: the test ends its load, holds the programs back, asks for 350 MHz, and then for the restart. That
  * the clock and the watchdog do it is not tested here; for the clock see mt6893_gpu_power_test.cpp. */

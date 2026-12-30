@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 /* The file with the reports: its text, and the thread that writes it, on a file system of this test. */
 #undef NDEBUG
 #include <cassert>

@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 #pragma once
 /* A Bluetooth controller that exists only here, for macOS without a chip: it answers HCI as Vol 4 Part E of the Core
  * specification lists it, hears two devices, and connects and pairs them. No kernel calls: tests/bt_port_driver.cpp uses it on the host. */

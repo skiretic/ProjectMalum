@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 #pragma once
 /* What to do about the temperatures and the battery of the Retroid Pocket 4 Pro: decisions only, no hardware, so that
  * tests/mt6893_safety_test.cpp can check them on a Mac.

@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 #include "radio_journal.hpp"
 #include "ufs_journal.hpp"
 #include "vma2_kpi.hpp"

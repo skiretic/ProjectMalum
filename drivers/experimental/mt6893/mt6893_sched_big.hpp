@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 #pragma once
 /* Which cores the kernel's scheduler tries first (mt6893_sched_big.cpp). The code in the kernel is boards/experimental/retroid-pocket-4-pro/boot/sched_big.c;
  * here is only when it applies. */

@@ -1,8 +1,8 @@
+// SPDX-License-Identifier: BSD-3-Clause AND MIT
 #pragma once
 /* The commands that turn an association into a connection in the MT6893's Wi-Fi firmware: channel, station record, BSS,
  * WMM, keys. Only encoding and decoding.
  *
- * SPDX-License-Identifier: BSD-3-Clause AND MIT
  * Channel request, WMM, cipher numbers and the use of the key table from MediaTek's gen4m driver (nic_cmd_event.h, cnm.c,
  * que_mgt.h, privacy.c), used under its BSD licence: licenses/mediatek-bsd.txt.
  * Channel grant, station record, BSS with its channel part, "connected" and key come from gen4m's wsys_cmd_handler_fw.h,

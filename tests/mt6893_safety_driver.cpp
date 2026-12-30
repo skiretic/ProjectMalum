@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 /* Host test of the MT6893 safety driver. The real mt6893_safety.cpp, mt6893_shutdown.cpp, mt6893_pmic.cpp and mt6893_i2c.cpp
  * run against a model of the clock gates, pins, PWM, both kinds of temperature sensor, the power chip behind its wrapper,
  * and I2C3 and I2C7 with the second charger and the amplifiers. The model is built from the same register facts as the

@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 /* Host test of mt6893_usb_phy.hpp: which bits of the PHY and of the power chip are written, and when nothing is. */
 #include <cstdio>
 #include <map>

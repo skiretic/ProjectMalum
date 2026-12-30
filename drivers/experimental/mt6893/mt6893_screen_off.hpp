@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 #pragma once
 /* What rests while macOS has the display switched off (mt6893_screen_off.cpp). Everything stays as it is without malum_screen_off. */
 

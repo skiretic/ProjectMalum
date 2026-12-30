@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 /* Host test of USB Power Delivery. The real mt6893_pd.cpp, mt6893_charge.cpp and mt6893_port_power.cpp run together, each in its
  * own thread, one at a time, against a model of the MT6360's charger, its USB-C controller and a supply. The rules are checked at
  * every ms: never more current than agreed or offered, 9 V only when the charger's input stands them, never a request for

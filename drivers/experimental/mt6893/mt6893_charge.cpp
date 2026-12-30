@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 /* Supply and battery of the Retroid Pocket 4 Pro: how much the MT6360 charger may take from the USB-C port, and a battery that
  * macOS can show. mt6893_charge_policy.hpp decides, and has the reasons.
  *

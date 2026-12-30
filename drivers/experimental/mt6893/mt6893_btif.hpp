@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 #pragma once
 /* BTIF, the serial link inside the MT6893 between macOS's processors and the Bluetooth firmware, and the HCI packets on it.
  *

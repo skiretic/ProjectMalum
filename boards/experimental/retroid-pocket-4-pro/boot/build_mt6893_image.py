@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: MIT
 """Build the macOS 27.3.1 disk of the MediaTek MT6893 port (Retroid Pocket 4 Pro) on a Mac.
 
 usage: build_mt6893_image.py images IPSW --rootfs-dir DIR [--fetch-key]

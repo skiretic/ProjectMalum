@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 #pragma once
 /* HID devices for the built-in controls: subclass instances of IOHIDDevice, to which Apple's HID family attaches its
  * event drivers. The donor is the ROCK 5B port's, by Sven Guenther (pull request 57 of Project Malum). */

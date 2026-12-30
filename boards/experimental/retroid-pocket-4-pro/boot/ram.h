@@ -1,4 +1,6 @@
-/* Which of the MT6893's memory macOS gets: everything from RAM_BASE to RAM_END but these holes. The kernel expects its
+/* SPDX-License-Identifier: MIT
+ *
+ * Which of the MT6893's memory macOS gets: everything from RAM_BASE to RAM_END but these holes. The kernel expects its
  * memory in one piece, so ram.c keeps it out of them. In 16 KiB pages, sorted. pack.py reads the list from this file.
  *
  * The holes are what the bootloader reserves in Linux's device tree (/reserved-memory), and a megabyte of our own. Linux's

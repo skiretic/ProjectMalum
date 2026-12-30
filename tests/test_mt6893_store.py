@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: MIT
 """Host tests of the partition with macOS kernel images: the tool that writes it, and the C code that reads it at a start."""
 from __future__ import annotations
 

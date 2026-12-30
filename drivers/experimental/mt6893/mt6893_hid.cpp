@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 /* HID devices for the built-in controls (mt6893_hid.hpp). */
 
 #include "mt6893_hid.hpp"

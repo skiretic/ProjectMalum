@@ -1,4 +1,6 @@
-/* The first stage's entry. The bootloader starts the Linux image in front of it, whose first instruction leads here:
+/* SPDX-License-Identifier: MIT
+ *
+ * The first stage's entry. The bootloader starts the Linux image in front of it, whose first instruction leads here:
  * EL1, MMU and data cache off, x0 = device tree. Runs at any address that is a multiple of 4 KiB.
  * With the MMU off all memory is of the Device type: pack_stage1.py refuses the instructions that abort there. */
     .section .text.head, "ax"

@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 #pragma once
 /* The MT6893's display: mt6893_display.cpp owns the overlays, mt6893_iomfb.cpp gives them to WindowServer. */
 #include "mt6893_display_proto.hpp"

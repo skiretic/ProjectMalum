@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: MIT
 """Print the console that loader.c and the macOS kernel left in RAM. Run on the device as root, or give it a dump."""
 import mmap
 import os

@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 /* Runs what the loader does at a start on a dump of the console and its page: FILE holds 0x2000e0000 to 0x200100000. */
 #include <stdio.h>
 #include <stdlib.h>

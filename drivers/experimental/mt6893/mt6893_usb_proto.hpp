@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 #pragma once
 /* Pure, host-testable register helpers of the MT6893 USB port (mt6893_usb.cpp).
  *

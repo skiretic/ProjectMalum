@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 /* Host test of boards/experimental/retroid-pocket-4-pro/boot/fan.h: mt6893_fan_test "COMMAND LINE" DUTY checks what the fan gets, and that it never runs
  * at another speed on the way there. */
 #include <stdint.h>

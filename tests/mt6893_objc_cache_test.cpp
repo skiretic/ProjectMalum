@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 /* Host tests of the check for half-read method cache entries. Arguments: message-send pages of a shared cache. */
 #include <cstdint>
 #include <cstdio>

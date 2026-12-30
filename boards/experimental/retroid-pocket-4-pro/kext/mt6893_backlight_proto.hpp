@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 #pragma once
 /* The Retroid Pocket 4 Pro's backlight: the MT6893's display PWM on GPIO40, and the brightness that macOS sees of it.
  * Without the kernel, for tests/mt6893_backlight_test.cpp.

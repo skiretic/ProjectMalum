@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: MIT
 """Power cuts for a disk that QEMU's blklogwrites driver logged: what macOS would find after a reset at a random moment.
 
 The device keeps what it stored before the last finished flush, and what a write with forced unit access stored. Of later

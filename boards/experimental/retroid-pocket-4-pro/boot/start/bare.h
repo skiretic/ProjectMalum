@@ -1,4 +1,6 @@
-/* What the first stage (stage1.c) gets from the kernel extension's drivers without a kernel (bare.cpp). */
+/* SPDX-License-Identifier: MIT
+ *
+ * What the first stage (stage1.c) gets from the kernel extension's drivers without a kernel (bare.cpp). */
 #ifndef MT6893_BARE_H
 #define MT6893_BARE_H
 #include <stdint.h>

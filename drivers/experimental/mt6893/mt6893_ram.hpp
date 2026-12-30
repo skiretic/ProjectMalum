@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 #pragma once
 /* The pieces of memory that macOS has on the MT6893, and a test of them: mt6893_ram.cpp. */
 

@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 /* Host tests of the constants that replace 24 MHz in Apple's audio libraries. */
 #include <cstdint>
 #include <cstdio>

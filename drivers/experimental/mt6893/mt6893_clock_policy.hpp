@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 #pragma once
 /* How fast the CPU of the Retroid Pocket 4 Pro may run: decisions only, no hardware, so that tests/mt6893_clock_test.cpp can
  * check them on a Mac.

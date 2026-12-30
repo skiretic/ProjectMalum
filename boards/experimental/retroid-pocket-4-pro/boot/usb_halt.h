@@ -1,4 +1,6 @@
-/* Part of loader.c, separate for tests/mt6893_loader_test.c. Needs REG, ticks, puts_, put and hex.
+/* SPDX-License-Identifier: MIT
+ *
+ * Part of loader.c, separate for tests/mt6893_loader_test.c. Needs REG, ticks, puts_, put and hex.
  *
  * Linux leaves its USB host controller running over kexec: its driver has no shutdown. It would go on writing events
  * and data into memory that is about to be the kernel's. Halt it, whether macOS drives the port or not. Only that: no

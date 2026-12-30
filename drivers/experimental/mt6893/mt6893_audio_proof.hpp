@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 #pragma once
 /* Does a tone really go through the chip? The front end and the codec show the samples that pass them. This looks at them while
  * a tone plays, and compares the loudest with what it should be. In Linux on the handheld, with a tone that was heard, both

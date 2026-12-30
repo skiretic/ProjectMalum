@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 /* The kernel extension's SD, I2C and power chip drivers without a kernel: MMU off, one core, no interrupts. The drivers are the
  * very same files. Here are the few kernel calls that they need, and what the first stage asks of them (bare.h).
  * Physical addresses are used as they are, and with the MMU off nothing is cached: all memory is of the Device type. There the

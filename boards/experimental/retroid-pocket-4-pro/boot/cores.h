@@ -1,4 +1,6 @@
-/* The page about the CPU cores, behind the RAM console: what the loader chose, then one record for each core, which the
+/* SPDX-License-Identifier: MIT
+ *
+ * The page about the CPU cores, behind the RAM console: what the loader chose, then one record for each core, which the
  * core fills in itself before it enters the kernel. Shared by the loader (cores.c), the code in the kernelcache
  * (secondary.c) and read_log.py, which has its own copy of the offsets. All accesses are 64 bits wide.
  *

@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 // boards/experimental/retroid-pocket-4-pro/boot/ram.c against a model of the kernel around it, and the arithmetic of mt6893_ram.hpp.
 #include <cstdint>
 #include <cstdio>

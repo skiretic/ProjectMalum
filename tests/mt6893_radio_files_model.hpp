@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 /* Made-up firmware and calibration files in the formats of the real ones. */
 #pragma once
 #include "mt6893_connsys_cold_model.hpp"

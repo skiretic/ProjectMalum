@@ -1,4 +1,6 @@
-/* The partition that holds macOS kernel images, and the choice between macOS and Linux at a start. Shared by the program
+/* SPDX-License-Identifier: MIT
+ *
+ * The partition that holds macOS kernel images, and the choice between macOS and Linux at a start. Shared by the program
  * that Linux's early start-up runs (start.c) and by the first stage that the bootloader runs. No library, no allocation.
  * image_store.py has its own copy of the layout. Little endian, sectors of 512 bytes, counted from the partition's start:
  *

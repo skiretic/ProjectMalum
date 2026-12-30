@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 /* The host behind the simulated access points: just enough IPv4 for an address and a ping. */
 #include "wifi_sim_ap.hpp"
 

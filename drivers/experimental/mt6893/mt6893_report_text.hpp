@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 #pragma once
 /* The file with the reports: text only, no kernel calls (tests/mt6893_report_text_test.cpp). The page that they come from is
  * boards/experimental/retroid-pocket-4-pro/boot/crash_report.h. */

@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 #pragma once
 /* Power of the MT6893's radio subsystem, shared by Wi-Fi and Bluetooth: rails, pins, conn_infra, the MT6635 radio chip.
  *

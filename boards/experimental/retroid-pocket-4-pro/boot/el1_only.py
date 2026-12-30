@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: MIT
 """Make an injected 26C91 kernelcache run without an EL2 stub, with its serial console in RAM.
 
 usage: el1_only.py IN OUT   (IN: inject_el1_shim.py --mpidr-16bit output)

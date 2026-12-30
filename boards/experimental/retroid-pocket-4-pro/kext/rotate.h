@@ -1,4 +1,6 @@
-/* Copies rectangles of a landscape picture to a portrait panel that is mounted turned: pixel (x, y) of the picture goes
+/* SPDX-License-Identifier: MIT
+ *
+ * Copies rectangles of a landscape picture to a portrait panel that is mounted turned: pixel (x, y) of the picture goes
  * to pixel (height - 1 - y, x) of the panel. 32 bits per pixel. No state, no floating point, no library calls: used by
  * the loader, by the kernel's console (screen.c), and usable from a driver. */
 #ifndef MT6893_ROTATE_H

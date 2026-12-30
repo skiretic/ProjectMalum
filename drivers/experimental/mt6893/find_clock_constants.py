@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: MIT
 """Print the tables of mt6893_clock24.hpp for a dyld shared cache: the pages of the audio libraries that hold 24000000.0 or
 1 / 24000000.0, and the page of libswift_Concurrency that turns a sleep's deadline into ticks. Look at what the libraries of a new macOS version do with these constants before using it."""
 from __future__ import annotations

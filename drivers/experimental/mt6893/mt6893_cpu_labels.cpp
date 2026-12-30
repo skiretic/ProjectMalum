@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 /* The kind of each core, on the cpu nodes of the I/O Registry, where programs such as iStat Menus look for it. Without it they
  * show no cores at all.
  *

@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 /* Big cores first for what the user looks at: see mt6893_sched_big.hpp.
  *
  * With the kernel as it is, a thread stays where it is or goes to the idle core with the lowest number, and that is a small one: the

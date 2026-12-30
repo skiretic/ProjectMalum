@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 #pragma once
 /* A RadioDevice without hardware: a few made-up networks in range, among them ones that fail in the ways real ones do.
  * It follows the rules of wifi_radio.hpp strictly, also where a real chip would forgive: frames encrypted with a wrong

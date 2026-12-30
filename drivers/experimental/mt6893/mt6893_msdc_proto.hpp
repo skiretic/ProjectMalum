@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 #pragma once
 /* Pure, host-testable MT6893 MSDC1 (microSD) helpers: register map, command word, clock divider, DMA descriptors.
  *

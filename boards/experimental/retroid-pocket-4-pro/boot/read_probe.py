@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: MIT
 """Read the log that el1_probe.S left in RAM. Run on the device as root after it has restarted."""
 import mmap
 import os

@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: MIT
 """The MT6893's display logic: turned geometry, damage, WindowServer's swap record, page flips and the pointer layer."""
 import shutil
 import subprocess

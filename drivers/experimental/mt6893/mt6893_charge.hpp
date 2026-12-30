@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 #pragma once
 /* The supply of the Retroid Pocket 4 Pro and its battery's level (mt6893_charge.cpp). */
 

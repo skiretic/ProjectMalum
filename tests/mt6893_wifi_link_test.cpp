@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 /* The MT6893's connection code between the driver's own join and handshake code above it and, below it, a model of the
  * chip, its firmware and the air, with the simulated access points of wifi_sim_ap.cpp at the other end. */
 #include <functional>

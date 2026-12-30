@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 #pragma once
 /* First test of the MT6893's Bluetooth: switch the radio subsystem off, whoever left it on, start Bluetooth from nothing, ask
  * for its version, look whether it has this device's address and keeps it over a reset (macOS resets it before each use),

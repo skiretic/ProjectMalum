@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 #pragma once
 /* Pure, host-testable storage layout and write protection of the MT6893 microSD driver. The card may hold another
  * system, so macOS gets one partition of it, the outer partition. That one contains a complete disk of its own, the

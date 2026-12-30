@@ -1,7 +1,7 @@
+// SPDX-License-Identifier: BSD-3-Clause AND MIT
 #pragma once
 /* What the MT6893's Wi-Fi firmware has to be told after each start, before it can scan and connect.
  *
- * SPDX-License-Identifier: BSD-3-Clause AND MIT
  * The order and payloads follow MediaTek's gen4m (wlan_lib.c), used under its BSD licence: licenses/mediatek-bsd.txt. */
 
 #include "mt6893_radio_files.hpp"

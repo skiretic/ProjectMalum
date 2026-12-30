@@ -1,4 +1,6 @@
-/* Which cores the kernel's scheduler tries first (sched_big.c). Decisions only: tests/mt6893_sched_big_test.cpp checks them on a Mac.
+/* SPDX-License-Identifier: MIT
+ *
+ * Which cores the kernel's scheduler tries first (sched_big.c). Decisions only: tests/mt6893_sched_big_test.cpp checks them on a Mac.
  *
  * The kernel has one set of cores and takes them for equal. choose_processor() still has two masks for each set, though, that
  * nothing sets: idle cores to try first, and idle cores to leave while another one is idle. Neither makes a thread wait, and both

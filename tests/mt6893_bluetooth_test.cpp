@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 /* Host test of the MT6893's Bluetooth: the shared start next to Wi-Fi, the serial link's DMA, HCI packets, failures. */
 #include "mt6893_bluetooth_radio.hpp"
 #include "mt6893_bluetooth_test.hpp"

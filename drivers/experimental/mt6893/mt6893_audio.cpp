@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 /* Audio of the MT6893 (Retroid Pocket 4 Pro) for CoreAudio: an IOAudioDevice with two engines, the speakers and the
  * microphone. They are separate so that playing music does not switch the microphone on.
  *

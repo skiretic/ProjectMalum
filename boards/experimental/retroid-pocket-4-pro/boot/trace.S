@@ -1,4 +1,6 @@
-/* Diagnostic build only (el1_only.py --trace): records of the first kernel exceptions, panics and a few marks, for
+/* SPDX-License-Identifier: MIT
+ *
+ * Diagnostic build only (el1_only.py --trace): records of the first kernel exceptions, panics and a few marks, for
  * the time before the console works. 64 bytes each in the unused driver data region, cleaned to memory at once so
  * that the loader's second core can copy them out. The first 128 are kept; with --trace-calls or --trace-last the last 128. Uses TPIDR_EL0 and TPIDRRO_EL0 as scratch: user space breaks. */
 #define TRACE_AT 56                     /* where the next record goes, less 64. malum_el1_shim.c reads the words before it */

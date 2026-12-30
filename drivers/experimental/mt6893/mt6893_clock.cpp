@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 /* The CPU clocks of the Retroid Pocket 4 Pro.
  *
  * A small processor in the chip (MCUPM) sets clocks and voltages. Linux started it and gave it the table that Linux uses

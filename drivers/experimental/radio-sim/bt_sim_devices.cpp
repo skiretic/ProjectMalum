@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 #include "bt_sim_devices.hpp"
 
 #include "hot_memory.hpp"

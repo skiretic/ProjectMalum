@@ -1,4 +1,6 @@
-/* The kernel's console on a panel that is mounted turned (pack.py --screen console). XNU's text painter cannot turn its
+/* SPDX-License-Identifier: MIT
+ *
+ * The kernel's console on a panel that is mounted turned (pack.py --screen console). XNU's text painter cannot turn its
  * output, so it draws into a landscape picture in cacheable RAM, and this copies what changed to the panel.
  *
  * Everything happens in vcputc_options, between its lock and its unlock: when a character has been printed, it is on the

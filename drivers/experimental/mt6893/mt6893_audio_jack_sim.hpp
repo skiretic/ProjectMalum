@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 #pragma once
 /* The power chip's plug detection as the handheld showed it on 2026-12-27, for malum_audio_sim=1 and the host tests. The low
  * byte of its state register was 0xFF until the first plug, 0x2001 with it in, 0x2003 with it out again: bits 1 and 0 follow the

@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 /* The accelerator service that WindowServer looks for before it draws anything. Metal loads the plug-in that is named
  * in its properties (MalumCpuMetal, drivers/experimental/mali-g77/metal/build_cpu_metal.py), which draws on the CPU into IOSurfaces. So there
  * is no GPU work here at all: this only says who we are, and that finished pictures come through SwapSubmit

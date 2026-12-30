@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 #pragma once
 /* The load of the clock's test: a job that keeps the cores' arithmetic busy and whose results are known (tests/g77/turn_shader.c). */
 #include "mt6893_turn.hpp"

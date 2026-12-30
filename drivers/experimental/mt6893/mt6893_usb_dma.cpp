@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 /* DMA of the MT6893's USB controller for Apple's USB stack. It addresses all of RAM one to one but does not snoop
  * the caches, which Apple's driver and this kernel's cache maintenance (a bare dsb) take for granted. As in
  * docs/APPLE-USB-STACK.md, "Cache coherency": the controller's own structures become uncached, and data buffers are

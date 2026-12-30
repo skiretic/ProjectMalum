@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: BSD-3-Clause-Clear AND BSD-3-Clause AND MIT
 #pragma once
 /* The private files of the MT6893's radios: firmware and this device's calibration data. They are neither in
  * this repository nor in the kext. boards/experimental/retroid-pocket-4-pro/boot/pack.py --radio-files packs them into an image, and the loader puts them
@@ -5,7 +6,6 @@
  *
  * Everything here checks what it reads: a damaged package must end in a message, not in the radio's processor.
  *
- * SPDX-License-Identifier: BSD-3-Clause-Clear AND BSD-3-Clause AND MIT
  * Firmware formats from Linux's mt76 (mt76_connac_mcu.h, licenses/mediatek-bsd-clear.txt) and MediaTek's gen4m (fw_dl.h,
  * CFG_Wifi_File.h; under its BSD licence, licenses/mediatek-bsd.txt). */
 

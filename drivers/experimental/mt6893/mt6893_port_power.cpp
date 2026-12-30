@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 /* 5 V out of the USB-C port of the Retroid Pocket 4 Pro, from the MT6360's boost converter, for a USB device without a supply of
  * its own. mt6893_port_power.hpp decides, and has the reasons.
  *

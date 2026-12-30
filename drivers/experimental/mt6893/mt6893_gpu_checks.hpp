@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 #pragma once
 /* The checks behind malum_gpu=3 to 6: reset, a job, its interrupt, and recovery from a page fault. The same code runs
  * on the device (mt6893_gpu.cpp) and against a model of the job manager (tests/mt6893_gpu_checks_test.cpp).

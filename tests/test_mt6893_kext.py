@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: MIT
 """Host tests of the MT6893 (Retroid Pocket 4 Pro) kext: encodings, the microSD driver against a model of the
 hardware, the freestanding build and the kernelcache hook."""
 from __future__ import annotations

@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 #pragma once
 /* A connection to an access point over the MT6893's Wi-Fi: RadioLink for macOS's side of the driver.
  *

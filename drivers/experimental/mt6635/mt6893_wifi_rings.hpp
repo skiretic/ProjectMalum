@@ -1,8 +1,8 @@
+// SPDX-License-Identifier: BSD-3-Clause AND MIT
 #pragma once
 /* The rings between the MT6893's Wi-Fi firmware and the driver: descriptors and buffers in kDmaMemory, the start and
  * stop of the two DMA engines.
  *
- * SPDX-License-Identifier: BSD-3-Clause AND MIT
  * Ring numbers, the order of the start and the prefetch windows follow MediaTek's gen4m driver (soc3_0.c, hal_pdma.c,
  * hif_pdma.h), used under its BSD licence: licenses/mediatek-bsd.txt.
  *

@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 #pragma once
 /* The MT6893's I2C controllers, one owner for each bus (mt6893_i2c.cpp).
  *

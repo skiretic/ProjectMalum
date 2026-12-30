@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 #pragma once
 /* Why the last run of macOS ended badly, into a file on macOS's own disk (mt6893_report.cpp). */
 

@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 #include "wifi_sim_radio.hpp"
 
 #include "vma2_kpi.hpp"

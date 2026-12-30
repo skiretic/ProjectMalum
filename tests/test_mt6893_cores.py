@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: MIT
 """Host tests of the MT6893 port's multi-core code: the choice of a clock, and what reaches the kernelcache."""
 from __future__ import annotations
 

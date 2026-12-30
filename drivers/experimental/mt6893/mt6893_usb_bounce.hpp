@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 #pragma once
 /* Input buffers that share a cache line with something else, for mt6893_usb_dma.cpp. Host-testable.
  *

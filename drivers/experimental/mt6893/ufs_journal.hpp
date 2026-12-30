@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 #pragma once
 /* The UFS driver's lines with a number and a checksum. The device's console is read from memory after a reset, which turns
  * over single bits in it. With malum_ufs_log=1 each line is printed a second time at once, as "[U] NNN text ~CRC", and all

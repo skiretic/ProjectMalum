@@ -1,4 +1,6 @@
-/* See rotate.h. The panel is written in strips of 16 pixels, one 64-byte line of each panel row after the other, which
+/* SPDX-License-Identifier: MIT
+ *
+ * See rotate.h. The panel is written in strips of 16 pixels, one 64-byte line of each panel row after the other, which
  * reads 16 rows of the picture side by side. */
 #include "rotate.h"
 

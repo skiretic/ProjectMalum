@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 #pragma once
 /* The Mali-G77's clock: mt6893_gpu_clock.cpp decides, mt6893_gpu.cpp changes it. */
 #include <stdint.h>

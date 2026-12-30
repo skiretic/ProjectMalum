@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 #pragma once
 /* Host-testable power, clock and supply control of the MT6893's Mali-G77 (mt6893_gpu.cpp).
  *

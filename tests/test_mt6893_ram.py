@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: MIT
 """The MT6893's memory: what macOS gets, what it must not get, and the code in the kernel that keeps it out."""
 from __future__ import annotations
 

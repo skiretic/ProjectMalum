@@ -126,7 +126,7 @@ static void words(FILE *f, const char *name, const void *data, size_t bytes) {
 int main(int argc, char **argv) {
     FILE *f = argc == 2 ? fopen(argv[1], "w") : NULL;
     if (!f) return 2;
-    fprintf(f, "// Written by tests/g77/turn_shader.c (drivers/experimental/mali-g77/metal/build.sh turn). Do not edit.\n#pragma once\n#include <stdint.h>\n\n"
+    fprintf(f, "// SPDX-License-Identifier: MIT\n// Written by tests/g77/turn_shader.c (drivers/experimental/mali-g77/metal/build.sh turn). Do not edit.\n#pragma once\n#include <stdint.h>\n\n"
                "namespace malum::mt6893_turn {\n\n"
                "struct Program {\n    const uint32_t *code;\n    uint32_t code_bytes;\n"
                "    const uint32_t *nir; /* the same for the software GPU of the tests, which runs no machine code */\n    uint32_t nir_bytes;\n"

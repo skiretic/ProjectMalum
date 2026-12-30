@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 #pragma once
 /* The simulated controller below macOS's Bluetooth port, for a kext built with --sim-bt. */
 namespace malum::bt::sim {

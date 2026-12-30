@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 /* 9 V from the USB-C port of the Retroid Pocket 4 Pro, by USB Power Delivery. mt6893_pd_proto.hpp decides, and has the reasons.
  *
  * 5 V at 2.5 A lose too much on the way through a dock and its cable; 9 V at 2 A do not. The boot-arg malum_pd=1 switches this on,

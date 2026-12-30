@@ -1,4 +1,6 @@
-/* How fast the fan starts, for boards/experimental/retroid-pocket-4-pro/boot/loader.c and mt6893_safety.cpp: quiet only if thermal_handover.py in
+/* SPDX-License-Identifier: MIT
+ *
+ * How fast the fan starts, for boards/experimental/retroid-pocket-4-pro/boot/loader.c and mt6893_safety.cpp: quiet only if thermal_handover.py in
  * Linux passed a whole record with a calibration and temperatures that say that everything is cool, or else full. Plain C. */
 #ifndef MT6893_FAN_START_H
 #define MT6893_FAN_START_H

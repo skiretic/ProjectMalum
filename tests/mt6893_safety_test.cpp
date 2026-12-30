@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 /* Host test of the MT6893 safety rules and conversions: mt6893_safety_proto.hpp, mt6893_safety_policy.hpp and the lists of
  * what may be written over I2C and to the power chip. */
 #include <cstdio>

@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 #pragma once
 /* Commands to the MT6893's Wi-Fi firmware and what comes back: answers, events, frames. One thread at a time. */
 

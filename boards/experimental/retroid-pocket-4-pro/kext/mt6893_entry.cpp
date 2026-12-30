@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 /* Retroid Pocket 4 Pro (MediaTek MT6893) kext entry point, called in place of bsd_init's _IOFindBSDRoot. */
 
 #include <stddef.h>

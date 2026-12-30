@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 /* Host test of the MT6893 radio code against mt6893_connsys_model.hpp. */
 #include "mt6893_connsys_model.hpp"
 #include "mt6893_wifi_takeover.hpp"

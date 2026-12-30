@@ -1,4 +1,6 @@
-/* EL1 probe for the MT6893 (Retroid Pocket 4 Pro). Started from Linux with kexec, MMU off.
+/* SPDX-License-Identifier: MIT
+ *
+ * EL1 probe for the MT6893 (Retroid Pocket 4 Pro). Started from Linux with kexec, MMU off.
  * Records what EL1 may do under the vendor hypervisor, then resets through the watchdog block.
  * Log: three copies, because DRAM can lose bits over the reset. read_probe.py decodes it.
  * Entry: u64 id | state << 32 (1 = started, 2 = finished), u64 value, u64 ESR_EL1 (0 = no exception). */

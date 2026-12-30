@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 #pragma once
 /* Registers of the MT6893's audio front end (AFE), with the clocks, the power domain and the pins that belong
  * to it, and the limits of what may be written to the AFE. Without anything of the kernel.

@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 /* Apple's USB host stack (AppleUSBXHCIPCI) on the MT6893's USB port, a MediaTek xHCI controller with one USB 2.0
  * port. The design is docs/APPLE-USB-STACK.md's: Virtualization's PCIe bridge finds an emulated PCI function whose
  * BAR is the controller, and the hooks of apple_usb_patches.py end up here. The DMA hooks are in

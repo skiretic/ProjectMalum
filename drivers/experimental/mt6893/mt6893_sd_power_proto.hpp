@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 #pragma once
 /* Pure, host-testable MT6893 clock, pin and card power helpers for the microSD slot (mt6893_sd_power.cpp).
  *

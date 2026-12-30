@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 #pragma once
 /* Which step the Mali's clock should have (mt6893_gpu_clock.cpp): decisions only, so that tests/mt6893_gpu_clock_test.cpp can check them. */
 

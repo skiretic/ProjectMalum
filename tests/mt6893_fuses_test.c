@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 /* Host test of boards/experimental/retroid-pocket-4-pro/boot/fuses.h: reads a device tree from stdin, writes what pass_fuses() left in the page. */
 #include <stdint.h>
 #include <stdio.h>

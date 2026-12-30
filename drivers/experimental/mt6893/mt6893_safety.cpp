@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 /* Fan, temperatures and battery of the Retroid Pocket 4 Pro. The decisions are in mt6893_safety_policy.hpp.
  *
  * Linux's shutdown, which kexec runs, stops the fan and cuts its power. loader.c turns it on again (mt6893_fan_start.h), and

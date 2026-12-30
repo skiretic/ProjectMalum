@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 #pragma once
 /* The hands-on audio test, malum_audio_test=N: plays and records through the driver itself, without CoreAudio, so that the
  * small restore environment is enough. It says on the panel what to do and logs what it measured. What was heard, only the

@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: MIT
 """Play the Retroid Pocket 4 Pro's gamepad to macOS in QEMU: not a unit test.
 
 usage: mt6893_pad_feed.py SOCKET [touch], for an image of pack.py --target qemu --pad-test --extra-args

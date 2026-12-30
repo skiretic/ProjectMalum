@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: MIT
 """The partition with macOS kernel images that start_macos and the first stage read (layout: store.h).
 
   image_store.py format FILE|DEVICE --partition NUMBER     erase it and make it empty; the next start stays Linux

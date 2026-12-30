@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 /* Host test of boards/experimental/retroid-pocket-4-pro/boot/clock_memory.h: reads a device tree from stdin, and writes the clock
  * firmware's memory, filled with a whole table before, as forget_old_table() left it. */
 #include <stdint.h>

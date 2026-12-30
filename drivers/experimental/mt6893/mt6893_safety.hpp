@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 #pragma once
 /* Fan, temperature and battery watch of the Retroid Pocket 4 Pro (mt6893_safety.cpp). */
 

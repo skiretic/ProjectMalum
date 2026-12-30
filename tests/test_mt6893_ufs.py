@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: MIT
 """Host tests of the UFS driver: the controller core against a model of controller and device, the write window, and the
 macOS part against a model of the kernel."""
 from __future__ import annotations

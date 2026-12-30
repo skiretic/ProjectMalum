@@ -1,4 +1,6 @@
-/* The kernel's scheduler and the two kinds of cores: see sched_big.h. Called by the stubs in cave.S, all with interrupts off and with the
+/* SPDX-License-Identifier: MIT
+ *
+ * The kernel's scheduler and the two kinds of cores: see sched_big.h. Called by the stubs in cave.S, all with interrupts off and with the
  * set of cores locked, as the kernel does it. Takes no lock and calls nothing. */
 #include "sched_big.h"
 

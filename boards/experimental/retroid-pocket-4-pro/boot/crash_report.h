@@ -1,4 +1,6 @@
-/* What is left of a run of macOS that did not end well: why, and the last lines of its console.
+/* SPDX-License-Identifier: MIT
+ *
+ * What is left of a run of macOS that did not end well: why, and the last lines of its console.
  *
  * The RAM console (ramlog.h) survives a reset, but the loader clears it for the next run. So the loader calls cr_take()
  * first, which keeps the reason and the last lines in a page of their own. In macOS, mt6893_report.cpp then writes them to a

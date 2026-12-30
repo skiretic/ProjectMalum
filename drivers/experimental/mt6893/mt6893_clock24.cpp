@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 /* Gives Apple's audio libraries and Swift's sleep the machine's own timer frequency (mt6893_clock24.hpp says why), and
  * objc_msgSend a check for half-read cache entries (mt6893_objc_cache.hpp).
  *

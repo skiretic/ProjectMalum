@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 /* Clocks, pins and card power of the MT6893 microSD slot, for a kernel started from Linux with kexec.
  *
  * Linux's orderly shutdown (which kexec runs) deselects the card, switches off both of its supplies (MT6360 LDO5

@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 #pragma once
 /* What playback and recording share on the MT6893: the audio front end's clocks, power domain and pins, its general part and
  * the way to the codec. Each direction says when it needs them; they go off when neither does.

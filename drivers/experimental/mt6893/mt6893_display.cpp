@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 /* The MT6893's overlays: turns WindowServer's landscape pictures into the hidden one of two panel buffers, flips when a
  * frame has ended, and moves the pointer on its own layer. mt6893_display_proto.hpp has the logic and the registers.
  *

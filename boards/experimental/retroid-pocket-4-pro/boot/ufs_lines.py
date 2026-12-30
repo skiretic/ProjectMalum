@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: MIT
 """ufs_lines.py LOG: the UFS driver's lines from a log of read_log.py, for an image with malum_ufs_log=1. The memory that the
 log was in turns over single bits at a reset. Each line is there up to four times with a number and a CRC-32
 (drivers/experimental/mt6893/ufs_journal.hpp). Prints every line of which a copy is good, or has one wrong bit, which the CRC-32 finds.

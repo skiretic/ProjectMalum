@@ -1,4 +1,6 @@
-/* Sizes in pixels and bytes. The panel is mounted turned; the kernel draws a landscape picture in RAM. pack.py has its
+/* SPDX-License-Identifier: MIT
+ *
+ * Sizes in pixels and bytes. The panel is mounted turned; the kernel draws a landscape picture in RAM. pack.py has its
  * own copy of the sizes in bytes. */
 #define PANEL_WIDTH 750
 #define PANEL_HEIGHT 1334

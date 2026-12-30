@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 #pragma once
 /* Apple's audio libraries are built for a 24 MHz timer, as in all of Apple's machines: they turn ticks into seconds with
  * the doubles 24000000.0 and 1 / 24000000.0 and never ask how fast the timer is. mt6893_clock24.cpp gives those

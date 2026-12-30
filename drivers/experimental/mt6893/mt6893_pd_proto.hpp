@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 #pragma once
 /* USB Power Delivery for the Retroid Pocket 4 Pro as a sink (mt6893_pd.cpp): messages and decisions only, no hardware, so that
  * tests/mt6893_pd_test.cpp can check them on a Mac. From the public specification, revision 2.0, chapters 6 and 8: that is what

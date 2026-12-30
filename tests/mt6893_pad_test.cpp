@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 /* Host unit test of the Retroid Pocket 4 Pro's gamepad: frames with lost and damaged bytes, the mapping, and the
  * directions for every orientation of the picture. Frames are written out by hand or built here, apart from the code. */
 #include <cstdint>

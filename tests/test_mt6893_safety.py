@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: MIT
 """Host tests of the MT6893 safety layer: its rules, its driver against a model of the hardware, the calibration record that
 Linux makes and the loader passes on, and the numbers that several files share."""
 from __future__ import annotations

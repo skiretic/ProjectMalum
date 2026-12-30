@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 #pragma once
 /* The kext's access to the MT6893's radio subsystem: the Bus of mt6893_connsys.hpp and mt6893_connsys_power.hpp.
  *

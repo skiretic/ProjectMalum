@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 #pragma once
 /* Notices a desktop that stands still for good, and brings it back (mt6893_unfreeze.cpp). */
 

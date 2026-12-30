@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: MIT
 """Print why the last run of macOS ended, and the last lines of its console. In Linux on the device, as root, or give it a dump of
 0x2000e0000 to 0x200100000. crash_report.h has the rules and the layout; this is its twin for Linux.
 

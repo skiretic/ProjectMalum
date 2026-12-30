@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 #pragma once
 /* Pure, host-testable facts and conversions for mt6893_safety.cpp: temperature sensors, fan, battery gauge, and the
  * calibration that Linux hands over.

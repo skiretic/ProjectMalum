@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 #pragma once
 /* The hands-on audio test, in place of the audio device. */
 #include <stdint.h>

@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 #pragma once
 /* Which cores are the small ones, for programs that show the cores (mt6893_cpu_labels.cpp). */
 

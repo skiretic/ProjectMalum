@@ -1,4 +1,6 @@
-/* The clock firmware's memory keeps its content over a warm restart, often but not always, while the first bootloader loads
+/* SPDX-License-Identifier: MIT
+ *
+ * The clock firmware's memory keeps its content over a warm restart, often but not always, while the first bootloader loads
  * the firmware itself anew. What is there may then be the table of the system before, and the new firmware knows nothing
  * of it. Clearing its guard words shows that to cores.c and to the kext's mt6893_clock_start.cpp.
  *

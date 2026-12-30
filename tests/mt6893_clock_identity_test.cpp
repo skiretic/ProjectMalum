@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 /* mt6893_clock_identity.cpp against a clock manager that is only its fields: when it makes an identity up, and when not. */
 #include "../drivers/experimental/mt6893/mt6893_clock_identity.cpp"
 

@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 /* When the desktop counts as standing still, and above all when not. Then the driver around it, on a model of the kernel. */
 #undef NDEBUG
 #include <array>

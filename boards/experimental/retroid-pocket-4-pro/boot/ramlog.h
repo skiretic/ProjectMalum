@@ -1,4 +1,6 @@
-/* The page of the RAM console: byte offsets of 64-bit fields, then text. Written by loader.c and cave.S, read by
+/* SPDX-License-Identifier: MIT
+ *
+ * The page of the RAM console: byte offsets of 64-bit fields, then text. Written by loader.c and cave.S, read by
  * read_log.py, which has its own copy of the offsets. Times are CNTVCT_EL0 values. */
 #define RL_MAGIC 0x00
 #define RL_COUNT 0x08 /* bytes written, also those that no longer fit */

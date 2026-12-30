@@ -1,7 +1,7 @@
+// SPDX-License-Identifier: BSD-3-Clause-Clear AND BSD-3-Clause AND MIT
 #pragma once
 /* Sending data frames through the MT6893's Wi-Fi: descriptors, and who owns which frame buffer.
  *
- * SPDX-License-Identifier: BSD-3-Clause-Clear AND BSD-3-Clause AND MIT
  * Layouts from Linux's mt76 (mt76_connac2_mac.h, licenses/mediatek-bsd-clear.txt) and MediaTek's gen4m (nic_txd_v2.c,
  * hal_pdma.c, nic_rx.h, used under its BSD licence, licenses/mediatek-bsd.txt).
  *

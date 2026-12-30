@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 /* The MT6893's Wi-Fi as a RadioDevice for macOS's side of the driver (wifi_native_*). Only in a kext that was built with
  * build_mt6893_kext.py --wifi, and only with malum_wifi=1.
  *

@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 #pragma once
 /* The scans of mt6893_wifi_link.hpp, which includes this file. */
 

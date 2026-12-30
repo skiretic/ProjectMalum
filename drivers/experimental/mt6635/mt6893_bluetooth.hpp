@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 #pragma once
 /* Bluetooth on the MT6893: start its processor in the radio subsystem that it shares with Wi-Fi, load the firmware, and
  * carry HCI packets. The Bluetooth stack above it is macOS's.

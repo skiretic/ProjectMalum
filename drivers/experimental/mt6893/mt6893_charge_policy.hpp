@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 #pragma once
 /* How much the Retroid Pocket 4 Pro may take from its USB-C port: decisions only, no hardware, so that
  * tests/mt6893_charge_test.cpp can check them on a Mac.

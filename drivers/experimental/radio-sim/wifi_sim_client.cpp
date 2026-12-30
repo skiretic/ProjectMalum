@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 /* A client for the Wi-Fi interface inside the kernel, for systems without airportd. Its requests take airportd's way from
  * the point where Apple's user client has checked the entitlement: apple80211RouteExternal() under the command gate.
  * From there on it is all Apple's code: request handlers, scan and join managers, and our interface below. Pings go

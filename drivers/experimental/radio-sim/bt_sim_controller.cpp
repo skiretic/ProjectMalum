@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 #include "bt_sim_controller.hpp"
 
 #include "bt_packets.hpp"

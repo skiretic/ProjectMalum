@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 #pragma once
 /* objc_msgSend on cores without FEAT_LSE2. The runtime writes an entry of a class's method cache, {function, selector},
  * with one STP and objc_msgSend reads it with one LDP. Every Apple chip does both in one piece; the Cortex-A55 and A78 do not

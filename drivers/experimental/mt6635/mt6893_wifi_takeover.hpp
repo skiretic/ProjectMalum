@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 #pragma once
 /* First test of the MT6893's Wi-Fi: talk to the firmware that Linux started, with our own rings. Listens only, never
  * sends on the air, and ends with the DMA stopped. The log has numbers of networks, no names and no addresses. */

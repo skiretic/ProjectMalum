@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 #pragma once
 /* The CPU's clocks (mt6893_clock.cpp). */
 

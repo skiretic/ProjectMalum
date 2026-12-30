@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 #pragma once
 /* The Retroid Pocket 4 Pro's power key: decisions only, no hardware, so that tests/mt6893_power_key_test.cpp can check them. */
 

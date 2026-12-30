@@ -1,4 +1,6 @@
-/* The chip's fuse values, for loader.c. The first bootloader puts them in its device tree, /chosen/atag,devinfo: a count of
+/* SPDX-License-Identifier: MIT
+ *
+ * The chip's fuse values, for loader.c. The first bootloader puts them in its device tree, /chosen/atag,devinfo: a count of
  * words, then the words, little endian. A tree from Linux's kexec does not have them; then thermal_handover.py's record
  * does the job. The kext needs them to set up the temperature sensors (mt6893_safety_proto.hpp, read_fuses()), checks them,
  * and erases them. They belong to one device: nothing here prints them. The host test is tests/mt6893_fuses_test.c. */

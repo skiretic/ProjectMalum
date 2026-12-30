@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 /* Host test of boards/experimental/retroid-pocket-4-pro/kext/rotate.c against a pixel by pixel copy. With an argument, times a full screen. */
 #include <stdio.h>
 #include <stdlib.h>

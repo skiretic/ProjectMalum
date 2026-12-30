@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 #pragma once
 /* A hands-on input test that leads the user step by step on the panel: the steps, when one is done, and large
  * letters. Pure and host-testable; mt6893_guide.cpp prints and has the clock. */

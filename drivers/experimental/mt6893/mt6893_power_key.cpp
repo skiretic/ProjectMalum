@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 /* The Retroid Pocket 4 Pro's power key as a HID device. It is behind the MT6359 power chip, whose status register says whether it is
  * held; a thread looks at that every 40 ms. Nothing is written: the chip's own answer to a long press, which cuts the power, stays.
  *

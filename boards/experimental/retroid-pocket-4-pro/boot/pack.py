@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: MIT
 """Pack an EL1-only 26C91 kernel and its boot data into an arm64 Image that Linux starts with kexec.
 
 usage: pack.py --kernel KC --trustcache TC... [--ramdisk RD | --root system] [--target mt6893|qemu|qemu-disk|qemu-ufs] --out IMAGE

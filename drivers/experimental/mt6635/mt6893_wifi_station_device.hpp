@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 #pragma once
 /* The MT6893's Wi-Fi from no power to a RadioLink that can scan and join, and back. Used by the kext's RadioDevice and by
  * the tests. */

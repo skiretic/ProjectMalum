@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 /* The Retroid Pocket 4 Pro's built-in gamepad as a mouse and a keyboard for macOS.
  *
  * A microcontroller sends the state of all controls over UART1. The interrupt handler empties the UART's FIFO into a

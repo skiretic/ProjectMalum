@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 /* What the cores were busy with: see mt6893_load_log.hpp.
  *
  * Every 17 to 23 ms a thread interrupts each other core for a moment. The core notes process and thread that it was running. Its

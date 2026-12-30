@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 #pragma once
 /* The MT6893's scanout as mt6893_display.cpp drives it: a landscape desktop on a panel that is mounted turned, two
  * buffers to flip between, and a cursor on an overlay layer of its own. No kernel calls: tests/mt6893_display_test.cpp

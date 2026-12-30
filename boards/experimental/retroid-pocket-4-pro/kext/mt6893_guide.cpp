@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 /* The hands-on input test: prints what to press in large letters and what arrived (mt6893_guide_proto.hpp).
  *
  * Only with malum_input_guide=1, keyboard and gamepad, or 2, volume keys, touchscreen

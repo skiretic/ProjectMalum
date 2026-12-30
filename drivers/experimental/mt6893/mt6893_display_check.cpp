@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 /* A test of the display without WindowServer: boot-arg malum_display_test=SECONDS. Shows a landscape picture (arrow up,
  * red top left, green top right, blue low left, white low right), then
  *   1. redraws all of it as fast as it can, 2. moves a yellow box, 3. moves only the pointer,

@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 #pragma once
 /* What the MT6893's USB 2.0 PHY needs after a start without Linux: its supplies and its settings (mt6893_usb.cpp). Pure, so
  * that tests/mt6893_usb_phy_test.cpp can check it on a Mac.

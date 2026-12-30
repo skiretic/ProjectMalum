@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 /* Writes the report that the loader has kept in memory (crash_report.h) to a file, when macOS runs again.
  *
  * Nothing here runs in a panic, and no disk is written past the file system: it is an ordinary file on the volume that macOS

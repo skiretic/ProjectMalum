@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: MIT
 """Print the kernel command line argument that tells macOS how to read the chip's temperature sensors. Run on the device in
 Linux, right before kexec:
 

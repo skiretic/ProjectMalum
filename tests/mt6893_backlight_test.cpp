@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 /* Host unit test of the MT6893 handheld's backlight: levels, numbers, and which registers are written when. */
 #include <bit>
 #include <cmath>

@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 #pragma once
 /* Written by find_clock_code.py for macOS 27.3.1 (26C91): the places in Apple's audio code that have the 24 MHz timer in their
  * instructions, as numbers or as the ratio 125 / 3 nanoseconds a tick. mt6893_clock24.hpp uses it. */

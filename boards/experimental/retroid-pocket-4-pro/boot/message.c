@@ -1,4 +1,6 @@
-/* The EL1 shim's messages (malum_el1_shim.c), which the EL2 stub prints on other targets. cave.S calls this for HVC
+/* SPDX-License-Identifier: MIT
+ *
+ * The EL1 shim's messages (malum_el1_shim.c), which the EL2 stub prints on other targets. cave.S calls this for HVC
  * 0x7777xxxx with every register saved. The result goes to the RAM console, and so to read_log.py.
  * Nothing is static data: only .text of this file reaches the kernelcache, so the state is in the console's page. */
 #include <stdint.h>

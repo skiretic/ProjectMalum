@@ -1,4 +1,6 @@
-/* Linux Image header and entry of the MT6893 loader. kexec starts it at EL1 with the MMU off. */
+/* SPDX-License-Identifier: MIT
+ *
+ * Linux Image header and entry of the MT6893 loader. kexec starts it at EL1 with the MMU off. */
     .section .text.head, "ax"
     .global _start, dcache_line, enter_kernel
 _start:

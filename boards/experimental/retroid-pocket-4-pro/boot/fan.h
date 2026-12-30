@@ -1,4 +1,6 @@
-/* The fan, for loader.c. Its host test is tests/mt6893_fan_test.c. */
+/* SPDX-License-Identifier: MIT
+ *
+ * The fan, for loader.c. Its host test is tests/mt6893_fan_test.c. */
 #include "../kext/mt6893_fan_start.h"
 
 static int hex_digit(uint8_t c) {

@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 /* Host test of the MT6893's cold start: power, firmware files, calibration, loading, failures, power-off.
  * With a directory as argument also parses the real files of a device; it prints no contents. */
 #include <fstream>

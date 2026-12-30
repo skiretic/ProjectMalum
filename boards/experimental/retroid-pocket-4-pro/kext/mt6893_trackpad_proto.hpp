@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 #pragma once
 /* Pure, host-testable parts of the touchscreen's second HID device: a trackpad for two and more fingers.
  *

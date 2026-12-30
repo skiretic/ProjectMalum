@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 /* What the charger driver does against heat, against the model of mt6893_charge_test.cpp, which includes this. */
 #pragma once
 

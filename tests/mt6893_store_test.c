@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 /* Host test of boards/experimental/retroid-pocket-4-pro/boot/start/store.h, driven by test_mt6893_store.py:
  *   DISK PARTITION                    find the partition, print state and images, and check the images
  *   choose STANDARD ONCE TRIES LAST   print the choice, then once and tries of the next state and whether it is written */

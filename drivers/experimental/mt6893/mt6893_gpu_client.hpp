@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 #pragma once
 /* The accelerator that WindowServer draws through once the Mali-G77 runs: mt6893_gpu_client.cpp. */
 #include "g77_jm.hpp"

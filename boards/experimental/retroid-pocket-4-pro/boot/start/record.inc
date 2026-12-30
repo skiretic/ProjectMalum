@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 /* What the bootloader leaves: registers of USB, power, clocks, pins, card, UFS and display, as "address value" lines in the log. Only reads. A
  * block whose clock is off hangs the bus when it is read, so its gates are looked at first and a stopped block is left out.
  * Each group is named before it is read: if one hangs, the watchdog resets, and the last line tells which. A data abort ends only

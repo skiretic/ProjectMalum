@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 #pragma once
 /* malum_load_log=SECONDS: what the cores were busy with, as one line every so many seconds (mt6893_load_log.cpp).
  *

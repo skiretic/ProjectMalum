@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 /* The MT6893's radio subsystem in the kext: the private files that the loader left in memory, and the first tests.
  *
  * Boot argument malum_connsys: absent or 0 leaves the subsystem alone, 1 reads its state, 2 also takes it from the

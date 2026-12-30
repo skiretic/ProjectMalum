@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 #pragma once
 /* What a join says about itself in the log: each step once, so that the last line shows where it ended. No names, keys or
  * whole addresses. The number of lines per join is bounded, because an access point can repeat its frames for ever. */

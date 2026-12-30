@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 // Host test of drivers/experimental/mt6893/mt6893_display_proto.hpp: geometry, damage, the swap record, and page flips and the cursor
 // layer against a model of the MT6893's overlays that scans a frame out of memory, as the panel would show it.
 #include <algorithm>

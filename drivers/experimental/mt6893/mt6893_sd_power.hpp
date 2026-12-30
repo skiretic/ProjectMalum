@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 #pragma once
 /* Clocks, pins and card power of the MT6893 microSD slot (mt6893_sd_power.cpp). Not thread-safe: the MSDC driver
  * calls all of this under its own lock. */

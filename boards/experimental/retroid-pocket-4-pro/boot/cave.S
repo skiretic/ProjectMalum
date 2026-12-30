@@ -1,4 +1,6 @@
-/* EL1-only support code, linked into the add-on slot of the kernelcache by el1_only.py.
+/* SPDX-License-Identifier: MIT
+ *
+ * EL1-only support code, linked into the add-on slot of the kernelcache by el1_only.py.
  * The vendor hypervisor keeps EL2, so nothing below the kernel can answer its HVC calls. */
 #include "ramlog.h"
 #include "ram.h"

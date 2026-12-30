@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 #pragma once
 /* Whether something is plugged into the 3.5 mm jack. The jack and the speakers' amplifiers hang on the same headphone buffer
  * of the MT6359, and nothing in the hardware switches the speakers off for headphones: mt6893_audio_path.hpp does, by

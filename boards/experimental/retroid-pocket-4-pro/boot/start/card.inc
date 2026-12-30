@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 /* The card for the first stage, with the kernel extension's driver. Included by bare.cpp and, with the chip model behind the
  * driver, by tests/mt6893_sd_driver.cpp. Before it: bare.h, store.h, the driver files, g_bounce and g_descriptors, and
  * dma_address(), the address that the controller sees. */

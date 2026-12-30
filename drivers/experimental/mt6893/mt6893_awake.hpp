@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 #pragma once
 /* No sleep on the Retroid Pocket 4 Pro for now (mt6893_awake.cpp). */
 

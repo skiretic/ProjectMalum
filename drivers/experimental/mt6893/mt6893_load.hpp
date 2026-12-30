@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 #pragma once
 /* A test of the heat protection: malum_load=SECONDS keeps every core busy (mt6893_load.cpp). */
 

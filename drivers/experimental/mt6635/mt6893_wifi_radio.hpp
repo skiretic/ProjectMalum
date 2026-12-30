@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 #pragma once
 /* The MT6893's Wi-Fi interface for macOS: mt6893_wifi_radio.cpp. */
 

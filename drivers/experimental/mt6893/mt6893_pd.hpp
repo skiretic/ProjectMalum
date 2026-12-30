@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 #pragma once
 /* USB Power Delivery for the Retroid Pocket 4 Pro (mt6893_pd.cpp): 9 V from a supply that has them. */
 

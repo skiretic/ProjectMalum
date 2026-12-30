@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 #pragma once
 /* The playback half of the MT6359's audio codec: the order in which its parts go on and off. Every write goes through `put`
  * (register, mask, value, microseconds to wait afterwards), which returns false if it failed; mt6893_pmic.hpp lists

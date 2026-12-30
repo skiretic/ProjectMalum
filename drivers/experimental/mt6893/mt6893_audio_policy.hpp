@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 #pragma once
 /* Calculations of the MT6893 audio driver, without anything of the kernel: tests/mt6893_audio_test.cpp runs them. */
 

@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 /* The Retroid Pocket 4 Pro with its display switched off by macOS, but awake: the Mac's own sleep is not used (mt6893_awake.cpp).
  *
  * Ten seconds after the display went off, the parts that malum_screen_off names rest. Radio, storage, charging, the watchdog and the

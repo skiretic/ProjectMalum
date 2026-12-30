@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 /* Says which memory macOS has, and tests it: malum_ram_test=1 all that it can get, a larger number that many MiB.
  *
  * The memory has holes (boards/experimental/retroid-pocket-4-pro/boot/ram.h). pack.py writes the pieces between them into /chosen, malum-ram: address

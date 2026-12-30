@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 /* Received data frames as the MT6893 stores them, for tests. */
 #pragma once
 #include "mt6893_connsys_model.hpp"

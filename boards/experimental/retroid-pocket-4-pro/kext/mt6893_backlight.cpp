@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 /* The Retroid Pocket 4 Pro's backlight for macOS (mt6893_backlight_proto.hpp): the slider in System Settings and Control
  * Center, the brightness keys of keyboards, dark while the display sleeps. macOS keeps the level over a restart itself.
  *

@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: MIT
 """Host tests of the report about a run that did not end well: crash_report.h, as the loader uses it, against crash_report.py."""
 import random
 import struct

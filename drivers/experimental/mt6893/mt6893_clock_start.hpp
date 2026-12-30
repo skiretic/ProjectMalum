@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 #pragma once
 /* Starts the CPU clock firmware when nobody did before: only after a start without Linux (mt6893_clock_start.cpp).
  * Sources of the table and of the bus's rows: mt6893_clock_start.cpp. */

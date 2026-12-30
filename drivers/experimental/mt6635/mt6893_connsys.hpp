@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 #pragma once
 /* The MT6893's radio subsystem as the driver finds it: is it on, who has it, and how to silence its DMA.
  *

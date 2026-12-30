@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 /* Watches the desktop. mt6893_unfreeze_policy.hpp decides, and says why; here is what it sees and what it can do.
  *
  * It is a thread of the kernel, so it goes on when WindowServer, launchd or the GPU does not. If the kernel itself

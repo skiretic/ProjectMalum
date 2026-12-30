@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 #pragma once
 /* Orderly stop of the Retroid Pocket 4 Pro (mt6893_shutdown.cpp). */
 

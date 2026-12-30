@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 /* The Retroid Pocket 4 Pro's volume keys, on the MT6893's keypad block, as a HID device (mt6893_touch_proto.hpp).
  *
  * A thread looks at them every 20 ms. Linux leaves the block scanning; if it does not run, it is started. The power key

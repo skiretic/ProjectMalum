@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 #pragma once
 /* What an access point says about itself in beacons and answers, what both sides can do, and our association request.
  *

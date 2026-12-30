@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 /* Host test of mt6893_gpu_clock_policy.hpp: which clock the Mali gets by load and heat, and when a test has to end. */
 #include <climits>
 #include <cstdio>

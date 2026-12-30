@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 #pragma once
 /* When the parts of mt6893_screen_off.hpp rest: decisions only, no hardware, so that tests/mt6893_screen_off_test.cpp can check them. */
 

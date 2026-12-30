@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 /* Halt, restart and emergency power off on the MT6893.
  *
  * inject_el1_shim.py replaces halt_all_cpus(), the last step of every halt and restart, with a PSCI call, and

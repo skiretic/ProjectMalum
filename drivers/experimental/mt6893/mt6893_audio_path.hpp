@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 #pragma once
 /* Playback on the MT6893, from the ring in memory to the two speaker amplifiers:
  *

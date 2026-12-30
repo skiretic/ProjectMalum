@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: MIT
 # The Retroid Pocket 4 Pro: MediaTek Dimensity 1100 (MT6893), Mali-G77, MT6635 radio. docs/BOARDS.md explains the fields.
 # kext/build_mt6893_kext.py builds the kernel extension from this file. Its options (--wifi, --bluetooth and the simulated radios)
 # add the files that it lists itself. boot/pack.py makes the image.

@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 /* Host unit test of the MT6893 microSD and USB encodings: command words, clock divider, DMA descriptors, clock and
  * supply helpers, USB roles and the plan of periodic endpoints. The expected numbers are worked out by hand from the register layout, not taken from the code. */
 #include <algorithm>

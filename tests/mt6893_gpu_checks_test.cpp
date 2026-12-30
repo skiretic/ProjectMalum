@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 /* Host test of g77_jm.cpp and mt6893_gpu_checks.hpp against a model of the Mali-G77's job manager and MMU. The model
  * is written from the same register description as the driver: it shows that the two agree, not that the description
  * is right. It also breaks the GPU in ways that each check has to notice. */

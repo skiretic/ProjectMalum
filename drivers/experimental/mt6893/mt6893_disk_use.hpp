@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 #pragma once
 /* What the storage drivers count for the load report (mt6893_load_log.hpp). Index 0 is reading, 1 writing. */
 

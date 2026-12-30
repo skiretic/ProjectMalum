@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 /* malum_audio_test=1 to 9: the hands-on audio test (mt6893_audio_steps.hpp) on the real hardware, or with malum_audio_sim=1
  * on none, to look at its text and timing in QEMU. There is no audio device for CoreAudio then. At its end the machine
  * restarts. */

@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 #pragma once
 /* From received data frames to what macOS gets: Ethernet frames, in order, each once, and only authentic ones.
  *

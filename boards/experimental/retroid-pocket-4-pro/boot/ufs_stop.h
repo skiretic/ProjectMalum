@@ -1,4 +1,6 @@
-/* Part of loader.c, separate for tests/mt6893_ufs_stop_test.c. Needs REG, puts_, put and hex.
+/* SPDX-License-Identifier: MIT
+ *
+ * Part of loader.c, separate for tests/mt6893_ufs_stop_test.c. Needs REG, puts_, put and hex.
  *
  * If Linux keeps the UFS link up over kexec (drivers/README.md), its controller still has Linux's request lists. End
  * what is in them before the kernel is copied over their memory: a request in progress would write into the kernel, or

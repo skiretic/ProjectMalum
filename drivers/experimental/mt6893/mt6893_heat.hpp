@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 #pragma once
 /* macOS's heat warning (mt6893_heat.cpp). Off without malum_heat_warning=1. */
 

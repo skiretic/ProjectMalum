@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 /* A model of the MT6893's radio subsystem for host tests: what it does with register accesses, DMA and commands, and
  * which accesses the real one would not survive. Violations are counted in `bad` and printed. */
 #pragma once

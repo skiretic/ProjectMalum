@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 /* What the kernel does with instructions that the Cortex-A55 and Cortex-A78 do not have (trap_census.hpp). Both are ARMv8.2
  * cores without FEAT_FlagM, JSCVT, FRINTTS, LRCPC2, SHA3 and PAC, so both need the same.
  *

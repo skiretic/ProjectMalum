@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 #pragma once
 /* Pure, host-testable parts of the Retroid Pocket 4 Pro's touchscreen and volume keys (mt6893_touch.cpp,
  * mt6893_buttons.cpp): the chip's commands and frames, what a finger does, the HID reports, the key register.

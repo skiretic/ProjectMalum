@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 /* I2C controllers of the MT6893 (mt6893_i2c.hpp), polled, with their AP DMA channels.
  *
  * Set up here: the clock gates. The interrupt of the bus is turned off in the GIC.

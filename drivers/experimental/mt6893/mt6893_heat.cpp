@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 /* Tells macOS how hot the Retroid Pocket 4 Pro is, so that programs can do less (ProcessInfo.thermalState).
  *
  * On a Mac Apple's AppleSMCSensorDispatcher reads the key mTPL from the SMC once a second, and thermalmonitord takes it from there. The

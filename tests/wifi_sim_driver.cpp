@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 /* The simulated radio with the driver's own join, handshake and key code on top, against a clock that moves with every
  * look at it and with every sleep. */
 #include "vma2_kpi.hpp"

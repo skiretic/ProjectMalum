@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 #pragma once
 /* 5 V out of the Retroid Pocket 4 Pro's USB-C port, for a device without a supply of its own (mt6893_port_power.cpp). Decisions
  * only, no hardware, so that tests/mt6893_port_power_test.cpp can check them on a Mac.

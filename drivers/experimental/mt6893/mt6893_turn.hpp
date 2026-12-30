@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 #pragma once
 /* One small job of the Mali-G77 that turns WindowServer's landscape picture (half floats or bytes) onto the upright panel. The CPU neither
  * reads the picture nor writes the panel. The code is in mt6893_turn_shader.h, made by tests/g77/turn_shader.c. No kernel calls:

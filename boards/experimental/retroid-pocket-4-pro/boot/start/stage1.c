@@ -1,4 +1,6 @@
-/* The first stage: started by the bootloader in front of Linux's kernel in the same boot image, it starts macOS from the
+/* SPDX-License-Identifier: MIT
+ *
+ * The first stage: started by the bootloader in front of Linux's kernel in the same boot image, it starts macOS from the
  * card (store.h) or goes on with that Linux as if it had never been there. Linux is the answer to every problem: no card, a
  * damaged table, state or image, a processor exception, and a first stage that did not come to an end the last time.
  * The watchdog runs all the time.

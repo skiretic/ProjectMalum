@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 #pragma once
 /* The real speakers, headphones and microphone of the MT6893 (mt6893_audio_hw.cpp). One caller at a time, from a thread that may sleep, except where
  * noted. */

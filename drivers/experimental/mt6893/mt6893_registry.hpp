@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 #pragma once
 /* Our drivers start in the hook before the root device is looked for, while macOS still connects the nodes of the
  * device tree on other threads. IOService::registerService() does nothing but print "not registry member" if the

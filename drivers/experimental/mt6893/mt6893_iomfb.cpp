@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 /* The Retroid Pocket 4 Pro's display for WindowServer: an IOMobileFramebufferLegacy with one mode, 1334x750 at 60 Hz.
  *
  * The user client answers IOMobileFramebuffer.framework's external methods, the way the ROCK 5B port's (pull request 57 of Project Malum) and

@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 #pragma once
 /* Registers of the MT6893's radio subsystem ("connsys": conn_infra, the Wi-Fi and the Bluetooth part) that this port
  * uses. Physical addresses, 32-bit accesses. An access to 0x18000000..0x18ffffff may hang the bus unless the subsystem

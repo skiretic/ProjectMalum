@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 #pragma once
 /* ORIENTATION: how the picture stands on the panel, the one place for it, for the gamepad and the touchscreen.
  *

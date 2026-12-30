@@ -1,7 +1,7 @@
+// SPDX-License-Identifier: BSD-3-Clause AND MIT
 #pragma once
 /* Which channels a country allows, and how loud: for macOS, and as the MT6893's Wi-Fi firmware wants to be told.
  *
- * SPDX-License-Identifier: BSD-3-Clause AND MIT
  * Payloads from MediaTek's gen4m driver (rlm_domain.c, nic_cmd_event.h), used under its BSD licence:
  * licenses/mediatek-bsd.txt. The channel groups and limits are ours.
  *

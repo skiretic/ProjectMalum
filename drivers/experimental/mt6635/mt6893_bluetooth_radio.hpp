@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 #pragma once
 /* The MT6893's Bluetooth behind HciRadio, for macOS's serial port (bt_hci_port.cpp).
  *

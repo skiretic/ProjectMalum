@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 /* The clock of the Mali-G77, once the accelerator runs. mt6893_gpu.cpp leaves it at 350 MHz.
  *
  *   malum_gpu_clock=1   it follows the load, 350 to 836 MHz, and the heat (mt6893_gpu_clock_policy.hpp)

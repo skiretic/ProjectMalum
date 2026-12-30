@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 #pragma once
 /* What macOS is told about the heat of the Retroid Pocket 4 Pro: decisions only, no hardware, so that tests/mt6893_heat_test.cpp can check
  * them. Nothing here cools anything: clocks, fan and power off are decided by mt6893_clock_policy.hpp, mt6893_gpu_clock_policy.hpp and

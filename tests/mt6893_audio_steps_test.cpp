@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 /* Host test of the hands-on audio test: plays every script against a front end that reads the ring at its own pace, on a
  * machine whose console is slow, and looks at each sample that comes out. */
 #include <algorithm>

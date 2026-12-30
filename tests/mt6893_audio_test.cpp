@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 /* Host tests of the MT6893 audio driver's calculations. */
 #include <algorithm>
 #include <cmath>

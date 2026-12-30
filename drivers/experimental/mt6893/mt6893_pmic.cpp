@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 /* Access to the MT6359 power chip (mt6893_pmic.hpp) through the application processor's port of the wrapper's arbiter.
  * The bootloader sets the wrapper up and Linux leaves it running; nothing here changes its setup.
  *

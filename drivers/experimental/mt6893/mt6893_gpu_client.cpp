@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 /* The accelerator service of the Mali-G77 and its user client: the requests of v3d_jobs.h, answered by g77_service.
  * Metal loads the plug-in that the properties name (MalumG77Metal, drivers/experimental/mali-g77/metal/build_g77_metal.py). Pictures go to the
  * display through SwapSubmit (mt6893_iomfb.cpp), as with the CPU plug-in's service (mt6893_accel.cpp); only one of the

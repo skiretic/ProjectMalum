@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 // Written by tests/g77/turn_shader.c (drivers/experimental/mali-g77/metal/build.sh turn). Do not edit.
 #pragma once
 #include <stdint.h>

@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 /* The audio driver and the amplifiers' lock against the model of mt6893_safety_driver.cpp, which includes this. */
 #pragma once
 

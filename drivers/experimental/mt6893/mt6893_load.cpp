@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 /* Keeps every core of the Retroid Pocket 4 Pro busy for a while, to see whether fan, safety layer and clocks hold the
  * temperature, and whether the cores still count right.
  *

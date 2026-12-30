@@ -1,4 +1,6 @@
-/* The loader's part in running several cores: which ones, and at what clock. See cores.h.
+/* SPDX-License-Identifier: MIT
+ *
+ * The loader's part in running several cores: which ones, and at what clock. See cores.h.
  * From the kernel command line that Linux gives kexec, instead of what pack.py was told:
  *   macos.cpus=MASK     hexadecimal, one bit for each core. The core that runs this is always in.
  *   macos.mhz=A[,B[,C]] the highest clock for the A55, A78 and fast A78 clusters. 0 leaves a cluster as it is. */

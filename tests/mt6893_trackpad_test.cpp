@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 /* Host unit test of the MT6893 handheld's trackpad for two and more fingers: its reports, and which touches go to it. */
 #include <cstdio>
 #include <cstdlib>

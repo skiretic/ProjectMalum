@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: MIT
 """Tests of the MT6893 disk image: the 4096-byte GPT, the refusal to touch other disks, and what the SD driver says."""
 from __future__ import annotations
 

@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 /* MT6893 MSDC1 microSD driver and IOBlockStorageDevice service for macOS 27.3.1, written from register facts
  * (mt6893_msdc_proto.hpp).
  *

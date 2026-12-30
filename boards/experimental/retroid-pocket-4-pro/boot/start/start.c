@@ -1,4 +1,6 @@
-/* start_macos ROOT DISK PARTITION MODULE: from Linux's early start-up, before it mounts its own system: offer macOS, load its
+/* SPDX-License-Identifier: MIT
+ *
+ * start_macos ROOT DISK PARTITION MODULE: from Linux's early start-up, before it mounts its own system: offer macOS, load its
  * image from the partition with that number (store.h), check it, and start it with kexec. In every other case the program just
  * ends, and the start of Linux goes on. It ends by itself after LIMIT_S seconds if something hangs.
  *

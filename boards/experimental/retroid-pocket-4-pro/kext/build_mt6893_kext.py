@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: MIT
 """Build and inject the freestanding C++20 MediaTek MT6893 (Retroid Pocket 4 Pro) kext into macOS 27.3.1 vma2.
 
 usage: build_mt6893_kext.py --kc-ref VMA2 --kc-in INJECTED --kc-out OUT, or --compile-only [--synthetic-kpi]

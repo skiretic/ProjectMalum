@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 #pragma once
 /* Sets up the temperature sensors in the chip (LVTS) after a start without Linux. After Linux they go on measuring, and
  * nothing here runs. The first bootloader does not use them, and there is no reset: the chip's own controllers might read

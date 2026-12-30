@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 /* kern.hv_vmm_present: 1 for nearly everybody, because this macOS is the one for virtual machines. A program that would
  * leave our hardware alone for that reason is told 0:
  * - corebrightnessd, if the backlight's driver runs. In a virtual machine it leaves the brightness to the host.

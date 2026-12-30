@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 /* A clock identity for a machine without an Ethernet interface.
  *
  * Apple's IOTimeSyncClockManager builds the identity of the "TimeSync time" clock from the first three bytes of an Ethernet

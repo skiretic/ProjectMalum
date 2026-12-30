@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 /* The clock firmware's start on the Retroid Pocket 4 Pro, when macOS comes right after the bootloader.
  *
  * The first bootloader loads the firmware (MCUPM) and lets it run, but without a table it changes no clock: the A55 stay at

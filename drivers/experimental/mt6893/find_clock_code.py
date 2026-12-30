@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: MIT
 """Print drivers/experimental/mt6893/mt6893_clock24_code.hpp for a dyld shared cache and programs of the same macOS: the instructions in the
 audio libraries that hold the 24 MHz timer as numbers. Three forms, made by the compiler:
 
@@ -160,7 +161,8 @@ def find_program(program: Path) -> list[tuple[str, int, int, list[int]]]:
 
 
 def header(table: list[tuple[str, int, int, list[int]]], version: str) -> str:
-    out = [f"""#pragma once
+    out = [f"""// SPDX-License-Identifier: MIT
+#pragma once
 /* Written by find_clock_code.py for {version}: the places in Apple's audio code that have the 24 MHz timer in their
  * instructions, as numbers or as the ratio 125 / 3 nanoseconds a tick. mt6893_clock24.hpp uses it. */
 

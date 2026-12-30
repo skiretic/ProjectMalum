@@ -1,4 +1,6 @@
-/* Between loader.c and cores.c. */
+/* SPDX-License-Identifier: MIT
+ *
+ * Between loader.c and cores.c. */
 #include <stdint.h>
 
 struct cores_config {                /* from pack.py */

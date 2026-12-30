@@ -1,8 +1,8 @@
+// SPDX-License-Identifier: BSD-3-Clause-Clear AND BSD-3-Clause AND MIT
 #pragma once
 /* What the MT6893's Wi-Fi firmware and hardware put in front of commands, events and received frames, and some payloads.
  * Only encoding and decoding: no hardware access. Everything received is untrusted: all lengths are checked.
  *
- * SPDX-License-Identifier: BSD-3-Clause-Clear AND BSD-3-Clause AND MIT
  * Headers, received frames and most of the scan request from Linux's mt76 (mt76_connac_mcu.h, mt76_connac2_mac.h;
  * licenses/mediatek-bsd-clear.txt) and MediaTek's gen4m (nic_cmd_event.h, nic_init_cmd_event.h, nic_rxd_v2.c; under its
  * BSD licence, licenses/mediatek-bsd.txt). The end of the scan request, and the command and event numbers that mt76 does

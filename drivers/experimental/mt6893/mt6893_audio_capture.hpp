@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 #pragma once
 /* Recording on the MT6893, from the built-in microphone to the ring in memory:
  *

@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 #pragma once
 /* The touchscreen (mt6893_touch.cpp) and the volume keys (mt6893_buttons.cpp). */
 #include <stdint.h>

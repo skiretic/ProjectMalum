@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 /* Host test of the charger driver. The real mt6893_charge.cpp runs against a model of the MT6360's charger, its USB-C
  * controller, a supply and the battery. Every write is checked where it arrives: never while the boost is on, never above
  * what the supply offers, 1.5 A or 2.5 A with malum_charge=3, nothing but the three registers. */

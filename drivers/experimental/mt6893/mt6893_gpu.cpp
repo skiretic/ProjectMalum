@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 /* Bring-up of the MT6893's Mali-G77 MC9, in steps that a boot argument selects. Off without it.
  *
  *   malum_gpu=1  print the state that Linux left; reads only

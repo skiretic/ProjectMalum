@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 #pragma once
 /* When does the desktop stand still for good, and what to do then? No kernel calls: tests/mt6893_unfreeze_test.cpp.
  *

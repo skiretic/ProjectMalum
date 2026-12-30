@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: MIT
 """Host tests of the watch over the desktop (drivers/experimental/mt6893/mt6893_unfreeze.cpp)."""
 import subprocess
 import sys

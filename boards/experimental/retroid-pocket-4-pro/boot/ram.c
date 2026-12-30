@@ -1,4 +1,6 @@
-/* Keeps the kernel out of the holes in its memory (ram.h). Four places in the kernel are changed, see el1_only.py:
+/* SPDX-License-Identifier: MIT
+ *
+ * Keeps the kernel out of the holes in its memory (ram.h). Four places in the kernel are changed, see el1_only.py:
  *
  * - arm_vm_physmap_slide() maps all of the kernel's memory, cacheable. ram_map() stands before the function that it calls
  *   and leaves the holes out. No other cacheable mapping of them is ever made, so no core reads ahead into them.

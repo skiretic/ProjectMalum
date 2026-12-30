@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 /* Host unit test of the hands-on input test's steps and large letters. With an argument, prints all banners. */
 #include <cstdio>
 #include <cstdlib>

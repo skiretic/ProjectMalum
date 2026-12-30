@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: MIT
 """Build the first stage and put it into the boot image of the Linux that is on the device, in front of that Linux.
 
   pack_stage1.py --boot-image boot_a.img --partition NUMBER -o new.img     what the bootloader starts

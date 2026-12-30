@@ -1,4 +1,6 @@
-/* The cores after the first one. In place of an EL2 stub, cave.S calls core_on() for the kernel's PSCI CPU_ON, and the
+/* SPDX-License-Identifier: MIT
+ *
+ * The cores after the first one. In place of an EL2 stub, cave.S calls core_on() for the kernel's PSCI CPU_ON, and the
  * firmware starts the new core in cave.S's core_entry, which calls core_main() and then goes to the kernel's own entry
  * for secondary cores. Only .text of this file reaches the kernelcache: no static data. */
 #include "cores.h"

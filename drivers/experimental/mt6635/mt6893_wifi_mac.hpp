@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 #pragma once
 /* What the MT6893's side has to do below RadioLink.
  *

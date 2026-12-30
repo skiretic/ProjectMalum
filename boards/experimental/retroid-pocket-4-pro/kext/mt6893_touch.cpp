@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 /* The Retroid Pocket 4 Pro's touchscreen for macOS: a HID pointer for one finger (mt6893_touch_proto.hpp), a trackpad for
  * more (mt6893_trackpad_proto.hpp).
  *

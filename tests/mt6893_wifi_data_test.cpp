@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 /* Host test of the MT6893's data path: sending with tokens against the chip model, and everything that a received frame
  * goes through until macOS gets it. */
 #include "mt6893_air.hpp"

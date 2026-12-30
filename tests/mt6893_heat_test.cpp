@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 /* Host test of what macOS is told about the MT6893 handheld's heat. */
 #include <cstdio>
 #include <cstdlib>

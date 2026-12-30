@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 #pragma once
 /* Builds the GPT of a test card. Its own CRC and field writes, so that it does not share a mistake with the driver. */
 #include <cstdint>

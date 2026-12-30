@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: MIT
 """The copy of a landscape picture to the MT6893's portrait panel: corners, partial rectangles, odd sizes, clipping, and
 where pack.py puts the picture."""
 import re

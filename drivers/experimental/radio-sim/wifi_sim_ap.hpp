@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 #pragma once
 /* A made-up access point for one station: authentication, association, the 4-way handshake, new group keys, and a small
  * host behind it. The other end of what wifi_native_sae.cpp and wifi_native_wpa2.cpp do. For tests and for bringing up

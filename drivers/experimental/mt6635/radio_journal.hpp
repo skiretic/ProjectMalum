@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 #pragma once
 /* The radio's lines once more, at the end of the log. The device keeps the first 64 and the last 16 KiB of the console
  * in memory, and a whole start of macOS prints more than that, much of it statistics of Apple's Wi-Fi: a join would be

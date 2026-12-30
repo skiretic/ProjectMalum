@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 /* Host test of mt6893_usb_bounce.hpp: USB input next to other data, against a model of a write-back cache that the
  * device does not snoop, and of the parts of IODMACommand that the code relies on. */
 #include <cstdio>

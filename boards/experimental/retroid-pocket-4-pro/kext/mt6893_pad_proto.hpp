@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 #pragma once
 /* Pure, host-testable parts of the Retroid Pocket 4 Pro's gamepad (mt6893_pad.cpp): the UART's bit rate, the frames
  * of the pad's microcontroller, and what its controls do in macOS.

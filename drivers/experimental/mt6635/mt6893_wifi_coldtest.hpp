@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 #pragma once
 /* Second test of the MT6893's Wi-Fi: switch the subsystem off, whoever left it on, and start it from nothing: rails, radio
  * chip, firmware, calibration, a scan that only listens, off again. `rounds` times. */

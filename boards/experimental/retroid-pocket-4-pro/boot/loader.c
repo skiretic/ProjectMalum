@@ -1,4 +1,6 @@
-/* Puts the macOS kernel, device tree, trust cache, boot_args and RAM disk where they belong and starts the kernel.
+/* SPDX-License-Identifier: MIT
+ *
+ * Puts the macOS kernel, device tree, trust cache, boot_args and RAM disk where they belong and starts the kernel.
  * Runs from the kexec image, MMU and caches off. Its messages open the RAM console that the kernel continues. */
 #include <stdint.h>
 #include "loader.h"

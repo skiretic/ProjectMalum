@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 /* mt6893_audio.cpp itself, on the real drivers below it and the model of mt6893_safety_driver.cpp: a program plays at full scale through one
  * volume control, headphones go in and out, and at every moment the level at the headphone buffer's output is worked out from the ring
  * where the DMA reads, the gain field and the buffer's gain. */

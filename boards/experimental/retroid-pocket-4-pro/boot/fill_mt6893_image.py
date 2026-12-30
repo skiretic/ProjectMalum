@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: MIT
 """Fill the volumes that build_mt6893_image.py made. It needs root, only because the files belong to root and others.
 
 Run the command that `build_mt6893_image.py attach` prints. As root this script runs hdiutil info and diskutil info
