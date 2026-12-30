@@ -619,8 +619,11 @@ struct mfrp_merge_stats {
     uint64_t fresh, missed;        /* begun without loading the target; loading one that was not kept */
     uint64_t copies, copies_saved; /* texture copies made, and written by the pass itself */
     uint64_t jobs, px, px_loaded, compute; /* render jobs, their pixels and those loaded; dispatches */
+    uint64_t finds, looked; /* how often a pass looked for a buffer among its own, and at how many of them */
     uint64_t run[MFRP_RUN_REASONS], alone[MFRP_ALONE_REASONS];
 };
+/* 1: a pass looks at one of its buffers after the other, not into its table (mfcs/pass_buffers.inc). For comparisons */
+void mfrp_set_search(int on);
 void mfrp_merge_stats(struct mfrp_merge_stats *out);
 const char *mfrp_run_reason_name(unsigned reason);
 const char *mfrp_alone_reason_name(unsigned reason);

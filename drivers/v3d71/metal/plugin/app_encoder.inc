@@ -511,6 +511,7 @@ MALUM_COMMAND_ERRORS("render command encoder")
          * v2 FIFO queue; drain any pending async blit TFU2 on this command buffer first. */
         if (!async) rv_cb_wait_tfu(cb);
         rv_merge_set();
+        rv_set_search();
         rv_set_cleaning();
         /* the pass before on the same target may go on (passmerge) */
         err[0] = 0;

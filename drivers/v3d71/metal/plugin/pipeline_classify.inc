@@ -74,6 +74,16 @@ static BOOL rv_texture_clean(void) {
     }
     return wanted && !rv_off_word("texclean");
 }
+/* A pass finds its buffers by a table. MALUM_PASS_TABLE=0 in the environment, or "passtable" in malum_off: it looks at
+ * one after the other, as it was. */
+static void rv_set_search(void) {
+    static int search = -1;
+    if (search < 0) {
+        const char *e = getenv("MALUM_PASS_TABLE");
+        search = e && e[0] == '0';
+    }
+    mfrp_set_search(search || rv_off_word("passtable"));
+}
 /* "mergestat" in malum_on: at a commit, at most once a second, what passmerge did so far. */
 static void rv_merge_log(void) {
     static double last;
@@ -82,15 +92,16 @@ static void rv_merge_log(void) {
     last = now;
     struct mfrp_merge_stats s;
     mfrp_merge_stats(&s);
-    char b[700];
+    char b[800];
     size_t n = (size_t)snprintf(
         b, sizeof(b),
         "mergestat %s: passes %llu kept %llu joined %llu fresh %llu missed %llu, jobs %llu, px %llu loaded "
-        "%llu, copies %llu saved %llu, compute %llu; run:",
+        "%llu, copies %llu saved %llu, compute %llu, buffers found %llu looked at %llu; run:",
         getprogname(), (unsigned long long)s.passes, (unsigned long long)s.kept, (unsigned long long)s.joined,
         (unsigned long long)s.fresh, (unsigned long long)s.missed, (unsigned long long)s.jobs,
         (unsigned long long)s.px, (unsigned long long)s.px_loaded, (unsigned long long)s.copies,
-        (unsigned long long)s.copies_saved, (unsigned long long)s.compute);
+        (unsigned long long)s.copies_saved, (unsigned long long)s.compute,
+        (unsigned long long)s.finds, (unsigned long long)s.looked);
     for (unsigned i = 0; i < MFRP_RUN_REASONS && n < sizeof(b); ++i)
         n += (size_t)snprintf(b + n, sizeof(b) - n, " %s %llu", mfrp_run_reason_name(i),
                               (unsigned long long)s.run[i]);

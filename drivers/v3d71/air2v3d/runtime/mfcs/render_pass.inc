@@ -2,11 +2,7 @@
  * Part of mfcs.c, which is compiled as a whole. */
 /* ---- passes ---------------------------------------------------------------- */
 
-struct rp_chunk {
-    struct rp_chunk *next;
-    uint32_t used, cap;
-    struct mf_bo bo[];
-};
+#include "pass_buffers.inc"
 
 struct mfrp_pass {
     struct mfrp_output output;
@@ -150,6 +146,7 @@ static struct mfrp_pass *kept[RP_MAX_KEPT];
 static _Atomic unsigned kept_count;
 static int g_rp_merge;
 static struct mfrp_merge_stats g_merge;
+static int g_rp_search; /* mfrp_set_search */
 static struct mf_job_pool *g_rp_pools[RP_POOL_SLOTS];
 static bool g_rp_pool_busy[RP_POOL_SLOTS];
 

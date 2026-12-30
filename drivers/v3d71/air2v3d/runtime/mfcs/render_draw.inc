@@ -1152,6 +1152,10 @@ void mfrp_set_merge(int flags) {
     __atomic_store_n(&g_rp_merge, flags, __ATOMIC_RELAXED);
 }
 
+void mfrp_set_search(int on) {
+    __atomic_store_n(&g_rp_search, on, __ATOMIC_RELAXED);
+}
+
 void mfrp_merge_stats(struct mfrp_merge_stats *out) {
     pthread_mutex_lock(&g_lock);
     *out = g_merge;

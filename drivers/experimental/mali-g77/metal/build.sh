@@ -2,6 +2,7 @@
 # drivers/experimental/mali-g77/metal/build.sh [TEST...]: the renderer's back end for the Mali-G77 and its tests, into build/g77.
 #   desc        descriptors against the packers that Mesa generates
 #   jm          job queue, faults and resets against a model of the job manager; and jm_extra, where it also moves between any two accesses
+#   passbufs    how a pass finds its buffers (mfcs/pass_buffers.inc); "passbufs search", as it was before the table, has to fail
 #   service     buffers and job queue at their edges, on a software Mali-G77
 #   compositor  the compositor's own pixel test (tests/graphics/test_mfws.c) on a software Mali-G77
 #   frame       whole desktop frames, turned and scaled onto the panel, on the same
@@ -80,7 +81,7 @@ air() { # options: Metal functions from AIR, and the LLVM that reads them
   AIR_LIBS=("-L$("$LLVM_CONFIG" --libdir)" $("$LLVM_CONFIG" --link-static --libs core bitreader ipo instcombine scalaropts transformutils analysis target))
 }
 AIR=(air2nir air_stitch air_reflect mfcs mfcs_zstd_stubs air2nir_passes)
-[ $# -gt 0 ] || set -- desc cache health jm service turn compositor frame
+[ $# -gt 0 ] || set -- desc cache health passbufs jm service turn compositor frame
 done_backend=
 for t; do
   case $t in
@@ -106,10 +107,11 @@ for t; do
       for f in "$T"/soft_gpu.cpp "$T"/iokit_host.cpp "$K"/g77_jm.cpp "$K"/g77_service.cpp; do cxx "$(basename "$f" .cpp)" "$f" "${D[@]}" -O3; done
       cc host_shim "$T/host_shim.c"
       link libhostgpu.dylib -dynamiclib -install_name @rpath/libhostgpu.dylib $(objects host_shim "${GPU[@]}") "${LIBS[@]}" -framework IOKit -framework CoreFoundation -framework IOSurface
-      for f in renderbox icons coreimage layers depth16 commits rewrite choose queue_order split_queue levels texture_clean scheduled handler_order one_layer pack anisotropic depth_output; do clang -arch arm64 -fno-objc-arc -g -w -o "$O/$f" "$T/$f.m" "$O/libhostgpu.dylib" -Wl,-rpath,"$O" -framework AppKit -framework CoreImage -framework QuartzCore -framework IOSurface -framework Metal; done
+      for f in renderbox icons coreimage layers depth16 commits rewrite choose queue_order split_queue levels texture_clean scheduled handler_order one_layer pack anisotropic depth_output many_buffers; do clang -arch arm64 -fno-objc-arc -g -w -o "$O/$f" "$T/$f.m" "$O/libhostgpu.dylib" -Wl,-rpath,"$O" -framework AppKit -framework CoreImage -framework QuartzCore -framework IOSurface -framework Metal; done
       clang -arch arm64 -fno-objc-arc -g -w -o "$O/targets" "$T/targets.m" "$O/libhostgpu.dylib" -Wl,-rpath,"$O" -framework AppKit -framework SceneKit -framework Metal
       clang -arch arm64 -fno-objc-arc -g -w -o "$O/edges" "$T/edges.m" "$O/libhostgpu.dylib" -Wl,-rpath,"$O" -framework AppKit -framework SceneKit -framework Metal
       clang -arch arm64 -fno-objc-arc -O1 -w -DDEVICE -mmacosx-version-min=15.0 -o "$O/rewrite-device" "$T/rewrite.m" -framework IOKit -framework Metal -framework Foundation
+      clang -arch arm64 -fno-objc-arc -O1 -w -DDEVICE -mmacosx-version-min=15.0 -o "$O/many_buffers-device" "$T/many_buffers.m" -framework IOKit -framework Metal -framework Foundation
       clang -arch arm64 -fno-objc-arc -O1 -w -DDEVICE -mmacosx-version-min=15.0 -o "$O/edges-device" "$T/edges.m" -framework AppKit -framework SceneKit -framework IOKit -framework Metal
       clang -arch arm64 -fobjc-arc -O1 -Wall -Wextra -mmacosx-version-min=15.0 -o "$O/presented-device" "$T/presented.m" -framework AppKit -framework QuartzCore -framework Metal
       # OpenGL ES, through the ANGLE of a browser on this Mac: angle FOLDER PLUGIN.bundle
@@ -130,6 +132,8 @@ for t; do
     cmp "$O/turn_shader.h" "$MT/mt6893_turn_shader.h" || { echo "another shader: copy $O/turn_shader.h over the kept one if that is wanted"; [ -n "${G77_NEW_TURN:-}" ] && cp "$O/turn_shader.h" "$MT/mt6893_turn_shader.h"; }
     simulator; cxx turn_test "$T/turn_test.cpp"
     link turn $(objects turn_test "${GPU[@]}") "${LIBS[@]}" -framework IOKit -framework CoreFoundation -framework IOSurface ;;
+  passbufs)
+    clang -std=gnu11 -O1 -Wall -Wextra -Werror $SAN -I"$ROOT/drivers/v3d71/air2v3d/runtime" -I"$MM/v3d" "$T/pass_buffers_test.c" -o "$O/passbufs"; "$O/passbufs" ;;
   health) cc health_test "$T/health_test.c" $SAN $WARN; link health $(objects health_test) ;;
   jm)
     cxx g77_jm "$K/g77_jm.cpp"

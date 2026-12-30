@@ -202,30 +202,22 @@ static void rp_wrap_used(const struct mfrp_pass *ps, struct mf_bo *bo, bool copi
 
 static struct mf_bo *rp_wrap_use(struct mfrp_pass *ps, uint32_t handle, uint32_t va, uint32_t size,
                                  bool no_sync, bool no_post_sync, bool shared_read, bool copied) {
-    if (!ps->wraps || ps->wraps->used == ps->wraps->cap) {
-        const uint32_t cap = 128;
-        struct rp_chunk *c = calloc(1, sizeof(*c) + cap * sizeof(struct mf_bo));
-        if (!c) return NULL;
-        c->cap = cap;
-        c->next = ps->wraps;
-        ps->wraps = c;
+    struct mf_bo *bo =
+        rp_chunk_find(ps->wraps, handle, va, __atomic_load_n(&g_rp_search, __ATOMIC_RELAXED), &g_merge.looked);
+    g_merge.finds++;
+    if (bo) {
+        // A target or any unclassified binding wins in either order.
+        bo->shared_read &= shared_read;
+        if (!no_sync) bo->no_sync = false;
+        if (!no_post_sync) bo->no_post_sync = false;
+        if (size && size != ~0u && (bo->size == ~0u || size > bo->size)) bo->size = size;
+        if (bo == ps->rts[0].surf.bo) ps->reads_target = true;
+        rp_wrap_used(ps, bo, copied);
+        return bo;
     }
-    /* one wrapper per client BO: the job's BO list stays short */
-    for (struct rp_chunk *c = ps->wraps; c; c = c->next)
-        for (uint32_t i = 0; i < c->used; i++)
-            if (c->bo[i].handle == handle &&
-                c->bo[i].offset == va) { /* (buffers of a heap share its handle) */
-                // A target or any unclassified binding wins in either order.
-                c->bo[i].shared_read &= shared_read;
-                if (!no_sync) c->bo[i].no_sync = false;
-                if (!no_post_sync) c->bo[i].no_post_sync = false;
-                if (size && size != ~0u && (c->bo[i].size == ~0u || size > c->bo[i].size))
-                    c->bo[i].size = size;
-                if (&c->bo[i] == ps->rts[0].surf.bo) ps->reads_target = true;
-                rp_wrap_used(ps, &c->bo[i], copied);
-                return &c->bo[i];
-            }
-    struct mf_bo *bo = wrap_bo_ex(&ps->wraps->bo[ps->wraps->used++], handle, va, size, no_sync, no_post_sync);
+    bo = rp_chunk_add(&ps->wraps, handle, va);
+    if (!bo) return NULL;
+    wrap_bo_ex(bo, handle, va, size, no_sync, no_post_sync);
     bo->shared_read = shared_read;
     bo->copied = copied;
     bo->part = ps->part;
