@@ -1507,6 +1507,13 @@ static void cuts() {
     /* The simulations. */
     begin("malum_safety_sim=9");
     CHECK(model::run(60u) && was_cut("CUTTING THE POWER NOW") && since() > 20000u && since() < 22700u);
+    begin("malum_safety_sim=12"); /* the same, and nothing but the cut can end it that soon */
+    CHECK(model::run(60u) && was_cut("CUTTING THE POWER NOW") && since() > 20000u && since() < 22700u);
+    begin("malum_safety_sim=12 malum_safety_sim_s=150", false,
+          false); /* the orderly stop is not even tried */
+    CHECK(model::run(200u) && was_cut("CUTTING THE POWER NOW") && since() > 150000u && since() < 152700u);
+    begin("malum_safety_sim=9 malum_safety_sim_s=5000");
+    CHECK(model::run(950u) && since() > 900000u && since() < 902700u); /* not later than that */
     begin("malum_safety_sim=10");
     CHECK(!model::run(60u) && model::g_halts == 0u);
     begin("malum_safety_sim=11");

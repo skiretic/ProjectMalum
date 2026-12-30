@@ -17,10 +17,11 @@
  * malum_safety_c=95 and malum_safety_mv=3500 change the two limits, malum_safety_log=10 logs the
  * temperatures every 10 seconds for the whole run. malum_no_linux=1, for tests, has the drivers set up after Linux what else they
  * set up only after the first bootloader (without_linux()); the sensors stay as Linux left them. malum_safety_sim=N pretends a fault, 20 seconds
- * after the start: 1 a hot chip, 2 an empty battery, 3 no temperature sensors, 4 no battery voltage, 5 a hot chip and an
- * orderly stop that hangs, 6 the thread stops, 7 a chip that heats by 50 C a second while the clocks are up, 8 no more
- * readings of the chip, 9 a chip that heats as fast whatever is asked for, 10 one reading of 125 C every second, 11 like 9 up
- * to 106 C, and then no more readings. The fan and the power off are real.
+ * after the start, or malum_safety_sim_s=SECONDS after it (900 at most): 1 a hot chip, 2 an empty battery, 3 no temperature sensors, 4 no
+ * battery voltage, 5 a hot chip and an orderly stop that hangs, 6 the thread stops, 7 a chip that heats by 50 C a second while the
+ * clocks are up, 8 no more readings of the chip, 9 a chip that heats as fast whatever is asked for, 10 one reading of 125 C every
+ * second, 11 like 9 up to 106 C, and then no more readings, 12 like 9 and an orderly stop that hangs, so that only the cut at 112 C
+ * is quick. The fan and the power off are real.
  *
  * Sources of the hardware facts: mt6893_safety_proto.hpp. */
 
@@ -55,7 +56,7 @@ constexpr uint32_t kBusEveryMs = 10000u; /* second charger, and amplifiers that 
 constexpr uint32_t kBusSlowestMs = 600000u;
 constexpr uint32_t kFrozenMs = 20000u;    /* the last digit always moves */
 constexpr uint32_t kFrozenFastMs = 2000u; /* the same with the clocks up */
-constexpr uint32_t kSimAtMs = 20000u;
+constexpr uint32_t kSimAtS = 20u, kSimLatestS = 900u;
 constexpr uint32_t kFirstRoundMs = 5u;
 constexpr int32_t kTooCoolMc = 20000;    /* below what Linux read */
 constexpr int32_t kBelowBoardMc = 10000; /* no part of a running chip is that much cooler than the board */
@@ -72,7 +73,8 @@ enum Sim : uint32_t {
     kSimLost,
     kSimDeaf,
     kSimJumps,
-    kSimHotLost
+    kSimHotLost,
+    kSimDeafHang
 };
 
 enum : uint32_t { kNotAsked, kAsking, kAnswered };
@@ -116,6 +118,7 @@ struct State {
     const ClockDriver *clocks; /* atomic */
     int32_t sim_mc;
     uint32_t sim_ms;
+    uint32_t sim_at_ms;
 } g;
 
 uint64_t counter() noexcept {
@@ -624,12 +627,12 @@ Sample measure(uint32_t now, bool up, bool fast, bool slow) noexcept {
         s.mv = 3900;
         s.ma = -500;
     }
-    if (now < kSimAtMs) {
+    if (now < g.sim_at_ms) {
         g.sim_mc = 45000;
         g.sim_ms = now;
         return s;
     }
-    const auto after = static_cast<int32_t>(now - kSimAtMs);
+    const auto after = static_cast<int32_t>(now - g.sim_at_ms);
     switch (g.sim) {
     case kSimHot:
     case kSimHang:
@@ -651,6 +654,7 @@ Sample measure(uint32_t now, bool up, bool fast, bool slow) noexcept {
         break;
     }
     case kSimDeaf:
+    case kSimDeafHang:
         s.soc_mc = after > 1600 ? 125000 : 45000 + after * 50;
         break;
     case kSimHotLost:
@@ -741,7 +745,7 @@ void watch(void *) {
     Stop reported = Stop::None;
     for (;;) {
         const auto now = static_cast<uint32_t>((now_usec() - start) / 1000u);
-        if (g.sim == kSimThread && now >= kSimAtMs) {
+        if (g.sim == kSimThread && now >= g.sim_at_ms) {
             klog("[MT6893-SAFETY] simulated: the thread stops at %u s\n", now / 1000u);
             return;
         }
@@ -801,7 +805,8 @@ void watch(void *) {
                 klog("[MT6893-SAFETY] WOULD POWER OFF: %s (malum_safety=2)\n", stop_name(d.stop));
             if (g.mode == 2u && __atomic_load_n(&g.stops_end_run, __ATOMIC_ACQUIRE)) end_run(0u);
             if (g.mode != 2u) {
-                mt6893_shutdown::power_off(stop_name(d.stop), grace_ms(d.stop), g.sim != kSimHang);
+                mt6893_shutdown::power_off(stop_name(d.stop), grace_ms(d.stop),
+                                           g.sim != kSimHang && g.sim != kSimDeafHang);
                 mt6893_shutdown::check_deadline();
             }
         }
@@ -1057,6 +1062,8 @@ void start() noexcept {
     if (!know_start() && !has_node("/arm-io/mt6893-safety-sim")) return;
     g.mode = argument("malum_safety", 1u);
     g.sim = argument("malum_safety_sim", kSimNone);
+    const uint32_t sim_s = argument("malum_safety_sim_s", kSimAtS);
+    g.sim_at_ms = 1000u * (sim_s < kSimLatestS ? sim_s : kSimLatestS);
     g.charger2 = -2;
     g.fan_max = kDutyFull;
     const uint32_t percent = argument("malum_fan_max", 100u);
