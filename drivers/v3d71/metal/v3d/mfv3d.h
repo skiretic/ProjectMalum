@@ -665,7 +665,10 @@ struct mf_job {
     uint32_t planes_next;
     struct mf_bo *count_bo;   /* mf_job_count_samples() (Mali) */
     uint32_t count_offset;
-    char why[80]; /* why mf_job_draw returned false, if it says so (Mali) */
+    char why[128];         /* why mf_job_draw returned false, if it says so (Mali) */
+    uint64_t heap_count;   /* Mali: as heap_used, before what was learnt from earlier jobs */
+    uint32_t heap_refused; /* Mali: after mf_job_heap(), a size that there was no memory for, 0: none */
+    bool heap_asked;       /* the kernel said so just now, not some time ago */
     /* union of the draws' clip windows; with 'render_bbox_only' the RCL only
     * covers supertiles touching it (the rest of the target is not loaded or
     * stored, so it keeps its memory contents - right for MF_LOAD_LOAD) */
@@ -800,6 +803,9 @@ struct mf_job_pool {
     struct mf_bo *bcl, *rcl, *indirect, *tile_alloc, *tile_state;
     uint32_t tiles;                   /* tile count the tile BOs are sized for */
     uint32_t bcl_size, indirect_size; /* control-list sizes (0 = 64 KiB / 256 KiB) */
+    /* Mali, of the last job: counted for the heap, draws, its descriptor in 'rcl'; and of the last heap_quiet ones the most needed */
+    uint64_t heap_count, heap_need;
+    uint32_t heap_draws, heap_words, heap_quiet;
 };
 bool mf_job_begin_pooled(struct mf_device *dev, struct mf_job *job, struct mf_job_pool *pool,
                          const struct mf_surface *color, enum mf_load_action load,
@@ -847,6 +853,7 @@ struct mf_texture_binding {
 
 struct mf_draw {
     const struct mf_render_pipeline *pipeline;
+    uint64_t heap_count;        /* mf_draw_heap(), if that is known already */
     struct mf_vertex_buffer vb; /* all attributes interleaved in one buffer */
     uint32_t attr_offsets[MF_MAX_ATTRS];
     uint32_t first_vertex, vertex_count;
@@ -1024,6 +1031,12 @@ void mf_job_count_samples(struct mf_job *job, struct mf_bo *bo, uint32_t offset)
  * the shaders' uniform streams reference, spill memory, vertex and index
  * buffers that are not in the list yet. */
 uint32_t mf_job_draw_new_bos(const struct mf_job *job, const struct mf_draw *draw);
+/* Mali. mf_draw_heap: what a draw counts in the tiler's heap. mf_job_heap: makes the job's heap larger if need be and returns the room
+ * in it, which is less than 'count' if that failed (heap_refused says at what size, 0: there are no such heaps). 'less': then it
+ * has at least got the largest that there is memory for. mf_heap_ask_again: memory has become free. */
+uint64_t mf_draw_heap(const struct mf_draw *draw);
+uint64_t mf_job_heap(struct mf_job *job, uint64_t count, bool less);
+void mf_heap_ask_again(void);
 
 /* Finish BCL + RCL and fill the submit descriptor (does not submit). */
 bool mf_job_end(struct mf_job *job, struct mf_submit_cl *submit);

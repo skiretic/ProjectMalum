@@ -442,10 +442,31 @@ static bool rp_binds_target(const struct mfrp_pass *ps, const struct mfrp_pipeli
     return false;
 }
 
-/* stencil_bit: -1, or the bit of the fragment function's [[stencil]] this draw writes */
-static int rp_draw(struct mfrp_pass *ps, const struct mfrp_draw_state *st, const struct mfrp_draw *dr,
-                   int stencil_bit, char *err, size_t err_size) {
+#ifdef MALUM_G77_METAL
+/* Room in the job's tiler heap for this draw. When there is no memory for a heap of that size: what this program keeps for reuse
+ * goes, then the draw gets a job of its own, then the largest heap there is. Less than d->heap_count: the draw must be cut.
+ * False: failed. */
+static bool rp_heap_locked(struct mfrp_pass *ps, const struct mf_draw *d, uint64_t *room, char *err,
+                           size_t err_size) {
+    *room = mf_job_heap(&ps->job, d->heap_count, false);
+    if (*room >= d->heap_count) return true;
+    if (ps->job.heap_refused && ps->job.heap_asked && rp_reclaim_locked()) {
+        mf_heap_ask_again();
+        *room = mf_job_heap(&ps->job, d->heap_count, false);
+        if (*room >= d->heap_count) return true;
+    }
+    if (ps->job.draw_count && !rp_split(ps, MF_RP_LIST, err, err_size)) return false;
+    *room = mf_job_heap(&ps->job, d->heap_count, true);
+    return true;
+}
+#endif
+
+/* stencil_bit: -1, or the bit of the fragment function's [[stencil]] this draw writes. Returns -1 if the draw is too large for one
+ * tiler heap: nothing is drawn yet, it counts 'need' and a job has 'room'. */
+static int rp_draw_whole(struct mfrp_pass *ps, const struct mfrp_draw_state *st, const struct mfrp_draw *dr,
+                         int stencil_bit, uint64_t *need, uint64_t *room, char *err, size_t err_size) {
     err[0] = 0;
+    (void)need, (void)room;
     struct mfrp_pipeline *p = st->pipeline;
     if (!ps || !p) {
         snprintf(err, err_size, "draw without a pass or pipeline");
@@ -824,6 +845,9 @@ static int rp_draw(struct mfrp_pass *ps, const struct mfrp_draw_state *st, const
     * finished job's copies. */
     uint32_t pre_split_new_bos = 0;
     bool pre_split_new_bos_valid = false;
+#ifdef MALUM_G77_METAL
+    d.heap_count = mf_draw_heap(&d);
+#endif
     {
         const uint32_t budget = mf_job_bos(ps->job.dev) - (ps->has_depth && !ps->zs[0].surf.bo) -
                                 (ps->has_stencil && !ps->zs[1].surf.bo) - (ps->count_entry != 0);
@@ -840,6 +864,16 @@ static int rp_draw(struct mfrp_pass *ps, const struct mfrp_draw_state *st, const
         }
     }
 #ifdef MALUM_G77_METAL
+    {
+        const uint32_t jobs = ps->njobs;
+        if (!rp_heap_locked(ps, &d, room, err, err_size)) goto out_free;
+        if (ps->njobs != jobs) pre_split_new_bos_valid = false;
+        if (*room < d.heap_count) {
+            *need = d.heap_count;
+            ret = -1;
+            goto out_free;
+        }
+    }
     struct mf_surface direct[MFCS_MAX_TEXTURES]; /* until mf_job_draw() */
 #endif
     for (uint32_t u = 0; u < v->nunits; u++) {
@@ -942,6 +976,62 @@ out:
     }
     pthread_mutex_unlock(&g_lock);
     return ret;
+}
+
+/* A draw that no heap is large enough for, or that there is no memory for, in parts. Each finds its own job. */
+static int rp_draw(struct mfrp_pass *ps, const struct mfrp_draw_state *st, const struct mfrp_draw *dr,
+                   int stencil_bit, char *err, size_t err_size) {
+    uint64_t need = 0, room = 0;
+    const int ret = rp_draw_whole(ps, st, dr, stencil_bit, &need, &room, err, err_size);
+    if (ret >= 0) return ret;
+    const struct mfrp_pipeline *p = st->pipeline;
+    struct mfrp_draw part = *dr;
+    const char *why = NULL;
+    if (dr->instance_count > 1) {
+        /* An attribute that steps every few instances counts them from the first one of the draw. */
+        for (unsigned i = 0; i < p->nattrs; i++) {
+            const unsigned bi = p->attr_buf[i];
+            if (p->layout[bi].step_function == 0 ||
+                (p->layout[bi].step_function == 2 && p->layout[bi].step_rate > 1))
+                why = "an attribute does not step with every instance";
+        }
+        const uint64_t each = (need + dr->instance_count - 1) / dr->instance_count;
+        uint32_t most = room / each < dr->instance_count ? (uint32_t)(room / each) : dr->instance_count / 2;
+        if (!most) most = 1;
+        for (uint32_t at = 0; !why && at < dr->instance_count; at += most) {
+            part.base_instance = dr->base_instance + at;
+            part.instance_count = dr->instance_count - at < most ? dr->instance_count - at : most;
+            if (!rp_draw(ps, st, &part, stencil_bit, err, err_size)) return 0;
+        }
+    } else {
+        /* points, lines, line strips, triangles, triangle strips. A strip begins again at certain indices, so only without them,
+         * and its parts share vertices. An even number of them, or triangles turn around. */
+        static const uint8_t unit[] = {1, 2, 1, 3, 2}, shared[] = {0, 0, 1, 0, 2};
+        const unsigned kind = dr->primitive < 5 ? dr->primitive : 0, both = shared[kind];
+        if (both && (dr->indexed || !p->vs.read_only)) why = "a strip with indices";
+        const uint64_t fit = (uint64_t)((double)dr->vertex_count * (double)room / (double)need);
+        uint32_t most = fit < dr->vertex_count ? (uint32_t)fit : dr->vertex_count / 2;
+        most = most > both ? (most - both) / unit[kind] * unit[kind] : 0; /* new ones in a part */
+        if (!most) why = "too little even for a part";
+        for (uint32_t at = 0; !why && at + both < dr->vertex_count; at += most) {
+            const uint32_t left = dr->vertex_count - at;
+            part.vertex_start = dr->vertex_start + at;
+            part.vertex_count = left < most + both ? left : most + both;
+            if (!rp_draw(ps, st, &part, stencil_bit, err, err_size)) return 0;
+        }
+    }
+    if (!why) return 1;
+    snprintf(err, err_size,
+             "%s: draw encoding failed: a tiler heap of %llu MB for %u vertices, %u instances, there is one "
+             "of %llu MB, and the "
+             "draw cannot be cut: %s",
+             p->name, (unsigned long long)(need >> 19), dr->vertex_count, dr->instance_count,
+             (unsigned long long)(room >> 19), why);
+    pthread_mutex_lock(&g_lock);
+    ps->failed = true;
+    logf_("mfrp: draw failed: %s", err);
+    pthread_mutex_unlock(&g_lock);
+    return 0;
 }
 
 /* A fragment function with a [[stencil]] output (WebGL's blit of depth and stencil). What is drawn is

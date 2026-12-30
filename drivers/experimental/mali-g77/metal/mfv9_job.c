@@ -8,9 +8,11 @@
  *   rcl       tiler context, framebuffer, fragment job, the draw that loads tiles
  * Memory that is not drawn on is left alone: a tile is loaded and stored only if a primitive touches it. */
 #include "mfv9_private.h"
+#include "mfv9_heap.h"
 #include "mfv3d_iokit.h"
 
 #include <math.h>
+#include <pthread.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -19,12 +21,8 @@ enum {
     DRAWS_BYTES = 128 * 1024, /* 341 draws */
     INDIRECT_BYTES = 512 * 1024,
     RCL_BYTES = 8 * 1024,
-    HEAP_BYTES = 2 * 1024 * 1024,  /* tile lists, positions and varyings; half of it is counted on */
-    HEAP_MOST = 128 * 1024 * 1024, /* for a job with a large draw */
-    HEAP_SHARED = 32 * 1024 *
-        1024, /* so much of it is for several draws. The next one goes to another job: heaps stay
-                                     * with the pool, which has one for every job in flight */
-    HEAP_CHUNK = 2 * 1024 * 1024,
+    HEAP_CHUNK = MFV9_HEAP_CHUNK,
+    HEAP_QUIET = 120, /* so many jobs in a row that need little, and a large heap goes */
 };
 
 /* ---- the tiler's heap ------------------------------------------------------------------------------
@@ -43,6 +41,125 @@ static struct mf_bo *heap_create(struct mf_device *dev, uint32_t bytes, bool map
     if (!bo || heap_bytes(bo) >= bytes) return bo;
     mf_bo_destroy(dev, bo);
     return mf_bo_create_ex(dev, bytes + HEAP_CHUNK, "tiler heap", map);
+}
+
+/* A heap that is watched has a marked line every 32 KiB. The next job of the pool looks which ones are gone. */
+static pthread_mutex_t learnt_lock = PTHREAD_MUTEX_INITIALIZER;
+static struct mfv9_heap_learnt learnt;
+static _Atomic uint32_t heap_factor = MFV9_HEAP_ONE;
+
+static enum mfv9_heap_mode heap_mode(void) {
+    static _Atomic int known = -1;
+    if (known < 0) {
+        const char *s = getenv("MALUM_HEAP");
+        known = !s                    ? MFV9_HEAP_PLAIN
+                : !strcmp(s, "old")   ? MFV9_HEAP_OLD
+                : !strcmp(s, "watch") ? MFV9_HEAP_WATCH
+                : !strcmp(s, "learn") ? MFV9_HEAP_LEARN
+                                      : MFV9_HEAP_PLAIN;
+    }
+    return (enum mfv9_heap_mode)known;
+}
+static bool heap_watched(void) {
+    return heap_mode() >= MFV9_HEAP_WATCH && !mf_poison_heaps;
+}
+static void clean_line(const void *at) { /* and forget it: the next look sees what the GPU wrote */
+    __asm__ volatile("dc civac, %0" ::"r"(at));
+}
+/* Marks the lines whose mark is gone, and returns how many bytes they stand for. 'low' and 'high': without a gap from the
+ * beginning and from the end. */
+static uint32_t heap_marks(struct mf_bo *bo, uint32_t *low, uint32_t *high) {
+    uint8_t *heap = (uint8_t *)bo->map + (heap_at(bo) - bo->offset);
+    const uint32_t n = heap_bytes(bo) / MFV9_HEAP_MARK;
+    uint32_t gone = 0, last = 0;
+    *low = n;
+    for (uint32_t i = 0; i < n; i++)
+        clean_line(heap + i * MFV9_HEAP_MARK);
+    __asm__ volatile("dsb sy" ::: "memory");
+    for (uint32_t i = 0; i < n; i++) {
+        volatile uint32_t *w = (volatile uint32_t *)(heap + i * MFV9_HEAP_MARK);
+        bool same = true;
+        for (uint32_t k = 0; k < 16; k++)
+            same = same && w[k] == (0x7fc3a500u ^ (i << 4 | k));
+        if (same) {
+            if (*low == n) *low = i;
+            last = i + 1;
+            continue;
+        }
+        gone++;
+        for (uint32_t k = 0; k < 16; k++)
+            w[k] = 0x7fc3a500u ^ (i << 4 | k);
+        clean_line(heap + i * MFV9_HEAP_MARK);
+    }
+    __asm__ volatile("dsb sy" ::: "memory");
+    *high = (n - last) * MFV9_HEAP_MARK;
+    *low *= MFV9_HEAP_MARK;
+    return gone * MFV9_HEAP_MARK;
+}
+static struct mf_bo *heap_new(struct mf_device *dev, uint32_t bytes) {
+    if (!heap_watched()) return heap_create(dev, bytes, false);
+    struct mf_bo *bo = heap_create(dev, bytes, true);
+    if (bo && bo->map) {
+        uint32_t low, high;
+        bo->no_sync = true, bo->used = 64; /* cleaned here */
+        heap_marks(bo, &low, &high);
+    }
+    return bo;
+}
+/* The pool's last job is done: what has it used? */
+static void heap_look(struct mf_job_pool *pool) {
+    struct mf_bo *bo = pool->tile_alloc;
+    const uint64_t count = pool->heap_count;
+    pool->heap_count = 0;
+    if (!count || !bo || !bo->map || !heap_watched()) return;
+    uint32_t low, high;
+    const uint32_t bytes = heap_bytes(bo), used = heap_marks(bo, &low, &high);
+    pthread_mutex_lock(&learnt_lock);
+    static uint32_t jobs;
+    const uint32_t n = ++jobs, full = learnt.full;
+    mfv9_heap_saw(&learnt, count, used, bytes);
+    if (heap_mode() == MFV9_HEAP_LEARN) heap_factor = mfv9_heap_factor(&learnt);
+    const struct mfv9_heap_learnt l = learnt;
+    const uint32_t factor = heap_factor;
+    pthread_mutex_unlock(&learnt_lock);
+    if (l.full != full)
+        fprintf(stderr,
+                "malum heap: FULL: %u of %u KiB used, %u draws, %llu KiB counted: a picture may lack parts\n",
+                used >> 10, bytes >> 10, pool->heap_draws, (unsigned long long)(count >> 10));
+    if (n > 200 && n % 64 && count < 1u << 20) return;
+    fprintf(stderr,
+            "malum heap: job %u, %u draws, %llu KiB counted, %u of %u KiB used, %u from the beginning, %u "
+            "from the end; "
+            "most %u/256, factor %u/256, full %u\n",
+            n, pool->heap_draws, (unsigned long long)(count >> 10), used >> 10, bytes >> 10, low >> 10,
+            high >> 10, l.most, factor, l.full);
+    if (n > 8 || !pool->rcl || !pool->rcl->map) return;
+    /* what the hardware has left in the descriptors: the heap's, and the tiler context's address and state */
+    const uint8_t *at = (const uint8_t *)pool->rcl->map + pool->heap_words;
+    for (uint32_t i = 0; i < 5; i++)
+        clean_line(at + 64 * i);
+    __asm__ volatile("dsb sy" ::: "memory");
+    const uint32_t *w = (const uint32_t *)at, *t = w + 16;
+    fprintf(stderr, "malum heap: heap at %08x:", heap_at(bo));
+    for (uint32_t i = 0; i < G77_HEAP_WORDS; i++)
+        fprintf(stderr, " %08x", w[i]);
+    fprintf(stderr, "; tiler:");
+    for (uint32_t i = 0; i < G77_TILER_WORDS; i++)
+        if (i < 8 || i >= 32) fprintf(stderr, " %08x", t[i]);
+    fprintf(stderr, "\n");
+}
+/* A heap that one large draw needed does not stay for good. */
+static void heap_shrink(struct mf_device *dev, struct mf_job_pool *pool) {
+    if (!pool->tile_alloc || heap_mode() == MFV9_HEAP_OLD) return;
+    const uint32_t want = mfv9_heap_size(pool->heap_need);
+    if (!want || want > heap_bytes(pool->tile_alloc) / 4) {
+        pool->heap_quiet = pool->heap_need = 0;
+        return;
+    }
+    if (++pool->heap_quiet < HEAP_QUIET) return;
+    struct mf_bo *bo = heap_new(dev, want);
+    if (bo) mf_bo_destroy(dev, pool->tile_alloc), pool->tile_alloc = bo;
+    pool->heap_quiet = pool->heap_need = 0;
 }
 
 /* ---- memory --------------------------------------------------------------------------------------- */
@@ -181,7 +298,9 @@ static bool begin(struct mf_job *job, struct mf_job_pool *pool) {
         pool->indirect =
             mf_bo_create(dev, pool->indirect_size ? pool->indirect_size : INDIRECT_BYTES, "indirect");
     if (!pool->rcl) pool->rcl = mf_bo_create(dev, RCL_BYTES, "fragment");
-    if (!pool->tile_alloc) pool->tile_alloc = heap_create(dev, HEAP_BYTES, false);
+    heap_look(pool);
+    heap_shrink(dev, pool);
+    if (!pool->tile_alloc) pool->tile_alloc = heap_new(dev, MFV9_HEAP_LEAST);
     job->bcl_bo = pool->bcl;
     job->indirect_bo = pool->indirect;
     job->rcl_bo = pool->rcl;
@@ -191,6 +310,7 @@ static bool begin(struct mf_job *job, struct mf_job_pool *pool) {
     cl_init(&job->bcl, job, job->bcl_bo);
     cl_init(&job->rcl, job, job->rcl_bo);
     cl_init(&job->indirect, job, job->indirect_bo);
+    if (heap_factor < MFV9_HEAP_ONE) job->heap_used = MFV9_HEAP_BASE;
     mf_job_add_bo(job, job->tile_alloc);
     for (uint32_t i = 0; i < mfv9_targets(job); i++)
         if (mfv9_target(job, i)->bo) mf_job_add_bo(job, mfv9_target(job, i)->bo);
@@ -272,13 +392,14 @@ void mf_job_destroy(struct mf_job *job) {
     job->bcl_bo = job->rcl_bo = job->indirect_bo = job->tile_alloc = NULL;
 }
 
-static uint64_t heap_of(const struct mf_draw *d) {
-    /* what the hardware keeps of the vertices, and 16 bytes a primitive for the tile lists */
-    return (uint64_t)d->vertex_count * (d->instance_count ? d->instance_count : 1) *
-           (mfv9_program(&d->pipeline->vs)->varying_bytes + 32);
+uint64_t mf_draw_heap(const struct mf_draw *d) {
+    if (d->heap_count) return d->heap_count;
+    return mfv9_heap_scaled(mfv9_heap_count(heap_mode(), d->index_bo != NULL, d->vertex_count,
+                                            d->instance_count, mfv9_program(&d->pipeline->vs)->varying_bytes),
+                            heap_factor);
 }
 bool mfv9_heap_full(const struct mf_job *job, const struct mf_draw *d) {
-    return job->draw_count && job->heap_used + heap_of(d) > HEAP_SHARED;
+    return job->draw_count && job->heap_used + mf_draw_heap(d) > MFV9_HEAP_SHARED;
 }
 bool mf_job_has_room(const struct mf_job *job, uint32_t bcl_bytes, uint32_t indirect_bytes) {
     return !job->failed && (!job->draw_count || job->heap_used < heap_bytes(job->tile_alloc) / 2) &&
@@ -597,13 +718,9 @@ static void depth_state(const struct mf_job *job, const struct mf_draw *d, const
     if (fs->late & ~A2M_PER_SAMPLE) g->opaque = 0;
 }
 
-/* A larger heap for a job that is not submitted yet: only its end says where the heap is. */
-static bool more_heap(struct mf_job *job, uint64_t need) {
-    uint32_t bytes = HEAP_BYTES;
-    while (bytes / 2 < need && bytes < HEAP_MOST) /* 2, 4, 8, 16, 32, 48, 64, 96, 128 MB */
-        bytes += bytes < 32 << 20 ? bytes : bytes < 64 << 20 ? 16 << 20 : 32 << 20;
-    struct mf_bo *old = job->tile_alloc;
-    struct mf_bo *bo = bytes / 2 < need ? NULL : heap_create(job->dev, bytes, false);
+/* Another heap for a job that is not submitted yet: only its end says where the heap is. */
+static bool change_heap(struct mf_job *job, uint32_t bytes) {
+    struct mf_bo *old = job->tile_alloc, *bo = heap_new(job->dev, bytes);
     if (!bo) return false;
     for (uint32_t i = 0; i < job->bo_count; i++)
         if (job->bos[i] == old) job->bos[i] = bo;
@@ -615,6 +732,29 @@ static bool more_heap(struct mf_job *job, uint64_t need) {
     if (job->pool) job->pool->tile_alloc = bo;
     mf_bo_destroy(job->dev, old);
     return true;
+}
+/* A size that the kernel had no memory for is not asked for again soon: it would try hard each time. */
+static _Atomic uint32_t refused_bytes;
+static _Atomic uint64_t refused_until;
+void mf_heap_ask_again(void) {
+    refused_bytes = 0;
+}
+uint64_t mf_job_heap(struct mf_job *job, uint64_t count, bool less) {
+    const uint32_t have = heap_bytes(job->tile_alloc);
+    job->heap_refused = 0;
+    if (have / 2 >= job->heap_used + count) return have / 2 - job->heap_used;
+    uint32_t bytes = mfv9_heap_size(job->heap_used + count);
+    if (!bytes && less) bytes = 2 * MFV9_HEAP_SHARED; /* parts of a draw */
+    for (; bytes > have; bytes = mfv9_heap_smaller(bytes)) {
+        const bool known = refused_bytes && bytes >= refused_bytes && mf_perf_now_ns() < refused_until;
+        if (!known) {
+            if (change_heap(job, bytes)) return heap_bytes(job->tile_alloc) / 2 - job->heap_used;
+            refused_bytes = bytes, refused_until = mf_perf_now_ns() + 5000000000ull;
+        }
+        if (!job->heap_refused) job->heap_refused = bytes, job->heap_asked = !known;
+        if (!less) break;
+    }
+    return have / 2 > job->heap_used ? have / 2 - job->heap_used : 0;
 }
 #define REFUSE(...) return snprintf(job->why, sizeof(job->why), __VA_ARGS__), false
 
@@ -655,10 +795,14 @@ bool mf_job_draw(struct mf_job *job, const struct mf_draw *d) {
     }
     if (d->discard) x0 = y0 = 0, x1 = y1 = 1;
     const uint32_t instances = d->instance_count ? d->instance_count : 1;
-    const uint64_t heap = heap_of(d);
-    if (job->heap_used + heap > heap_bytes(job->tile_alloc) / 2 && !more_heap(job, job->heap_used + heap))
-        REFUSE("%u vertices, %u instances, %llu bytes of tile lists", d->vertex_count, instances,
-               (unsigned long long)heap);
+    const uint64_t heap = mf_draw_heap(d);
+    if (mf_job_heap(job, heap, false) < heap) {
+        if (job->heap_refused)
+            REFUSE("no memory for a tiler heap of %u MB (%u vertices, %u instances)", job->heap_refused >> 20,
+                   d->vertex_count, instances);
+        REFUSE("%u vertices, %u instances need a tiler heap of %llu MB, the largest has %u", d->vertex_count,
+               instances, (unsigned long long)((2 * (job->heap_used + heap)) >> 20), MFV9_HEAP_MOST >> 20);
+    }
     job->draw_count++;
     if (x0 >= x1 || y0 >= y1 || !d->vertex_count) return true;
 
@@ -786,6 +930,8 @@ bool mf_job_draw(struct mf_job *job, const struct mf_draw *d) {
         g.varying.shader = vp->varying_program_va;
     }
     job->heap_used += heap;
+    job->heap_count +=
+        mfv9_heap_count(heap_mode(), d->index_bo != NULL, d->vertex_count, instances, vp->varying_bytes);
     mf_job_add_bo(job, vs->bo);
     mf_job_add_bo(job, fs->bo);
     uint32_t *j = take(&job->bcl, G77_MALLOC_VERTEX_WORDS * 4, G77_JOB_ALIGN, &va);
@@ -809,8 +955,7 @@ static bool same_target(const struct mf_surface *a, const struct mf_surface *b) 
 }
 
 bool mf_job_append(struct mf_job *dst, const struct mf_job *src) {
-    if (dst->failed || src->failed || dst->general || src->general ||
-        dst->heap_used + src->heap_used > heap_bytes(dst->tile_alloc) / 2 || dst->color1_store ||
+    if (dst->failed || src->failed || dst->general || src->general || dst->color1_store ||
         (dst->has_color1 && !dst->color1_out) || (src->has_color1 != dst->has_color1) ||
         !same_target(&dst->color, &src->color))
         return false;
@@ -824,7 +969,9 @@ bool mf_job_append(struct mf_job *dst, const struct mf_job *src) {
         bool have = bo == src->bcl_bo || bo == src->rcl_bo || bo == src->tile_alloc;
         if (!have && mfv9_job_find(dst, bo) < 0) fresh[nfresh++] = bo;
     }
-    if (dst->bo_count + nfresh > mf_job_bos(dst->dev) || !mf_job_has_room(dst, bytes + 1024, 4096))
+    if (dst->bo_count + nfresh > mf_job_bos(dst->dev) || !mf_job_has_room(dst, bytes + 1024, 4096) ||
+        dst->heap_used + src->heap_used > MFV9_HEAP_SHARED ||
+        mf_job_heap(dst, src->heap_used, false) < src->heap_used)
         return false;
     for (uint32_t i = 0; i < src->bo_count;
          i++) { /* known ones: a CPU write either job knows of, the larger size */
@@ -856,6 +1003,7 @@ bool mf_job_append(struct mf_job *dst, const struct mf_job *src) {
     }
     dst->draw_count += src->draw_count;
     dst->heap_used += src->heap_used;
+    dst->heap_count += src->heap_count;
     return true;
 }
 
@@ -1240,6 +1388,12 @@ bool mf_job_end(struct mf_job *job, struct mf_submit_cl *submit) {
     submit->bcl_end = submit->bcl_start + draws * size;
     submit->qma = heap_at(job->tile_alloc);
     submit->qms = heap_bytes(job->tile_alloc);
+    if (job->pool) { /* for the next job that takes it: heap_look(), heap_shrink() */
+        job->pool->heap_count = draws ? job->heap_count : 0;
+        job->pool->heap_draws = draws;
+        job->pool->heap_words = draws ? heap - job->rcl_bo->offset : 0;
+        if (job->heap_used > job->pool->heap_need) job->pool->heap_need = job->heap_used;
+    }
 
     /* This memory belongs to the job alone. What the hardware writes in it (a job's status, the tiler's state) nobody reads. */
     job->bcl_bo->used = draws ? draws * size : 64;
