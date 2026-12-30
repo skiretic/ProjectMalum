@@ -56,6 +56,11 @@ void keep_jack_notes(jack::Notes *notes) noexcept;
 void rest() noexcept;
 /* In a panic: the gain field to 0, so that a ring that repeats is not heard. One register write, from any context. */
 void mute() noexcept;
+/* For the safety layer's thread, once a second: if a stream runs and tick() has not come for kSilentMs, the gain field goes to 0, since
+ * the ring repeats by itself. The driver finds that when it goes on, and ends the stream; the next start is as always. Waits for nobody. */
+inline constexpr uint32_t kSilentMs = 1000u;
+void check_alive() noexcept;
+uint32_t alone_ms() noexcept; /* the longest time after which it had to, 0: never */
 /* For a halt: ends the DMA. False: not within the time. */
 bool quiesce(uint32_t wait_ms) noexcept;
 

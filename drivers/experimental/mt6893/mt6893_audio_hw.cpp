@@ -117,6 +117,8 @@ constinit Recording<Kernel> g_recording(g_kernel, g_front);
 uint32_t g_taken = 0u;
 bool g_open = false, g_microphone = false,
      g_ended = false; /* the last atomic: no start after the halt has begun */
+uint64_t g_looked_us = 0u; /* atomic: the speakers' last start() or tick() that came to its end */
+uint32_t g_alone_ms = 0u;  /* atomic */
 bool Kernel::ending() const noexcept {
     return __atomic_load_n(&g_ended, __ATOMIC_ACQUIRE);
 }
@@ -287,6 +289,7 @@ bool start(Stream stream, uint64_t phys, uint32_t bytes) noexcept {
     if (stream == Stream::Speakers ? !g_path.start(phys, bytes) : !g_recording.start(phys, bytes))
         return false;
     if (stream == Stream::Speakers) log_start();
+    if (stream == Stream::Speakers) __atomic_store_n(&g_looked_us, now_usec(), __ATOMIC_RELEASE);
     ring_of(stream).bytes = bytes;
     __atomic_store_n(&ring_of(stream).phys, phys, __ATOMIC_RELEASE);
     return true;
@@ -310,6 +313,7 @@ bool tick(Stream stream, bool *stopped) noexcept {
     if (!runs) return false;
     const bool good = stream == Stream::Speakers ? g_path.tick() : g_recording.tick();
     if (!good) forget(stream);
+    if (stream == Stream::Speakers) __atomic_store_n(&g_looked_us, now_usec(), __ATOMIC_RELEASE);
     return good;
 }
 
@@ -421,6 +425,22 @@ bool quiesce(uint32_t wait_ms) noexcept {
     forget(Stream::Speakers);
     forget(Stream::Microphone);
     return true;
+}
+
+void check_alive() noexcept {
+    if (__atomic_load_n(&ring_of(Stream::Speakers).phys, __ATOMIC_ACQUIRE) == 0u) return;
+    const uint64_t looked = __atomic_load_n(&g_looked_us, __ATOMIC_ACQUIRE), now = now_usec();
+    if (now < looked + kSilentMs * 1000ull) return;
+    g_kernel.write(Block::Afe, kGain, 0u);
+    __atomic_store_n(&g_looked_us, now, __ATOMIC_RELEASE); /* again after kSilentMs */
+    const uint32_t ms = static_cast<uint32_t>((now - looked) / 1000u);
+    if (ms > alone_ms()) __atomic_store_n(&g_alone_ms, ms, __ATOMIC_RELEASE);
+    klog("[MT6893-AUDIO] NOBODY LOOKS AFTER THE SOUND for %u ms: the gain field to 0, it reads %#x\n", ms,
+         g_kernel.read(Block::Afe, kGain));
+}
+
+uint32_t alone_ms() noexcept {
+    return __atomic_load_n(&g_alone_ms, __ATOMIC_ACQUIRE);
 }
 
 void mute() noexcept {

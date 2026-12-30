@@ -124,6 +124,7 @@ uint32_t g_cap = 0u;
 bool g_headphones = false; /* and nothing else, malum_audio_jack=3 */
 bool g_loud = false;       /* as loud as in Android, malum_audio_loud=1 */
 bool g_real = false;       /* malum_audio=1 */
+uint32_t g_stall_ms = 0u;  /* malum_audio_stall: a test, stands still for so long in the 8th loop */
 bool g_sim_plug = false;   /* malum_audio_sim=2: headphones come and go every 10 s */
 constexpr uint32_t kRestMs = 5000u;
 constexpr uint32_t kFrameBytes = 8u; /* of the hardware: two channels, also for the one microphone */
@@ -204,6 +205,7 @@ void publish(engine &e) noexcept {
     }
     if (!e.input) put("MalumAudioVolumeWord", __atomic_load_n(&e.volume, __ATOMIC_RELAXED));
     if (e.input || !g_real) return;
+    put("MalumAudioAloneMs", hw::alone_ms());
     put("MalumAudioHeadphones", e.real && hw::headphones());
     put("MalumAudioPlug", static_cast<uint32_t>(hw::plug())); /* 0 empty, 1 plugged, 2 not clear */
     constexpr const char *kChip[3] = {"MalumAudioChipLeft", "MalumAudioChipRight", "MalumAudioChipOut"};
@@ -307,6 +309,12 @@ bool watch_chip(engine &e) noexcept {
 }
 
 void tick_real(engine &e) noexcept {
+    if (g_stall_ms != 0u && !e.input && e.loops == 8u) {
+        klog("[MT6893-AUDIO] TEST: standing still for %u ms\n", g_stall_ms);
+        const uint32_t ms = g_stall_ms;
+        g_stall_ms = 0u;
+        kpi_IOSleep(ms);
+    }
     uint32_t bytes = 0u;
     const uint32_t start = __atomic_load_n(&e.starts, __ATOMIC_ACQUIRE);
     const uint64_t now = kpi_mach_absolute_time();
@@ -854,6 +862,8 @@ bool register_service() noexcept {
         g_loud = kpi_PE_parse_boot_argn("malum_audio_loud", &loud, sizeof(loud)) && loud == 1u;
         g_sim_plug = simulate == 2u && !g_headphones;
     }
+    if (!kpi_PE_parse_boot_argn("malum_audio_stall", &g_stall_ms, sizeof(g_stall_ms)) || g_stall_ms > 5000u)
+        g_stall_ms = 0u;
     g_cap = output_cap(range(), wanted, lower);
     uint32_t number = 0u;
     if (kpi_PE_parse_boot_argn("malum_audio_test", &number, sizeof(number)) && number != 0u)

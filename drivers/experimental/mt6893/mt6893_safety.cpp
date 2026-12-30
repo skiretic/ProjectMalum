@@ -29,6 +29,7 @@
 
 #include "../../../boards/experimental/retroid-pocket-4-pro/boot/ramlog.h"
 #include "malum_platform.hpp"
+#include "mt6893_audio_hw.hpp"
 #include "mt6893_fan_start.h"
 #include "mt6893_heat_stop.hpp"
 #include "mt6893_i2c.hpp"
@@ -761,6 +762,7 @@ void watch(void *) {
             bus_at = now + bus_every;
         }
         mt6893_port_power::check_alive(fast ? kFastMs : 500u);
+        mt6893_audio::hw::check_alive();
         Sample s = measure(now, up, fast, slow);
         s.test_duty = fan_test(now_usec(), test_silent);
         s.still_fast = clocks && clocks->still_fast && clocks->still_fast();

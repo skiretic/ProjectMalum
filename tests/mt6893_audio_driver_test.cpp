@@ -535,6 +535,41 @@ void real_faults() {
     }
 }
 
+/* The driver's thread stands still while the ring plays on: the safety layer's thread ends the sound, and the next start is as always. */
+void nobody_looks() {
+    Player p(kLoudArgs);
+    const uint32_t &field = model::reg(model::kAfe + 0x10Cu);
+    hw::check_alive(); /* nothing plays */
+    p.start();
+    p.run(300);
+    CHECK(field != 0u && p.now() > kNone);
+    for (int i = 0; i < 300; ++i) { /* no harm while it works */
+        p.run(1);
+        if (i % 100 == 0) hw::check_alive();
+    }
+    kpi_IOSleep(900u);
+    hw::check_alive(); /* late, but not lost */
+    CHECK(field != 0u && !logged("NOBODY LOOKS"));
+    kpi_IOSleep(200u);
+    hw::check_alive();
+    CHECK(field == 0u && p.now() == kNone && logged("NOBODY LOOKS"));
+    timer_fired(sim::object<OSObject>(0), p.e->timer); /* it goes on, and finds that */
+    CHECK(p.e->failures == 1u && !p.e->real && logged("off until the next start"));
+    p.stop();
+    p.start();
+    p.run(300);
+    CHECK(field != 0u && p.now() > kNone);
+    p.stop();
+    model::g_log.clear();
+    kpi_IOSleep(3000u);
+    hw::check_alive(); /* stopped in order */
+    CHECK(!logged("NOBODY LOOKS"));
+    p.start();
+    hw::check_alive(); /* before the first tick, long after the last one */
+    CHECK(!logged("NOBODY LOOKS") && hw::alone_ms() == 1100u);
+    p.stop();
+}
+
 /* A program that asks late still gets nothing from the time in which the microphone's supply comes up, and the driver notes
  * what the chip delivered after it. */
 void microphone_start() {
@@ -679,6 +714,7 @@ int main(int count, char **names) {
     if (only.empty() || only == "8") real_faults();
     if (only.empty() || only == "9") own_levels();
     if (only.empty() || only == "10") microphone_start();
+    if (only.empty() || only == "11") nobody_looks();
     if (g_failures == 0) std::puts("mt6893 audio driver: ok");
     return g_failures != 0;
 }

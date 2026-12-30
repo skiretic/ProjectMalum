@@ -602,6 +602,7 @@ table of the device's unit, and checks that nothing outside macOS's partition ch
 | `malum_audio_test` | `0` | `1` to `9`: the hands-on test instead of the audio device, with `malum_audio=1`, or `malum_audio_sim=1` to look at its text only. See below. |
 | `malum_audio_word` | `2` | How the front end reads the ring: `1` 24 bits at the top of a word, `2` 32 bits, as Linux does on the handheld, where that was heard. |
 | `malum_audio_phases` | `0` | `1`: record with the phases that the measurement of the microphone's lanes suggests, not with 0 and 0. For comparing on the device. |
+| `malum_audio_stall` | `0` | A test: the driver's thread stands still for that many milliseconds, 5000 at most, in its 8th loop. The sound has to end by itself then. |
 | `malum_audio_sim` | `0` | `1`: the speakers and the microphone appear, simulated. `2`: also headphones that come and go every 10 s while something plays, to see the volume follow. |
 | `malum_audio_loud` | `0` | `1`: headphones as loud as in stock Android at its highest, with `malum_audio_jack=3` or `1`. The speakers are not changed by it. |
 | `malum_audio_cap` | `65536`, in a hands-on test `8000` | A lower limit for the samples, out of 65536 of full scale. Only `malum_audio_test=8` takes more than `8000` of the tests: there the gain field is the limit. |

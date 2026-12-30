@@ -58,6 +58,17 @@ static void audio_driver() {
     constexpr auto kOut = hw::Stream::Speakers, kIn = hw::Stream::Microphone;
     uint32_t at = 0u;
 
+    /* Nobody calls tick() any more, and the ring plays on: the watching thread ends that, once a second. */
+    fresh();
+    CHECK(hw::open() && hw::start(kOut, kPhys, kRing));
+    for (int i = 0; i < 20; ++i) {
+        kpi_IOSleep(10u);
+        CHECK(hw::tick(kOut));
+    }
+    CHECK(model::reg(model::kAfe + 0x10Cu) != 0u && !model::run(3u));
+    CHECK(model::reg(model::kAfe + 0x10Cu) == 0u && logged("NOBODY LOOKS AFTER THE SOUND"));
+    hw::stop(kOut);
+
     fresh();
     model::g_pmic[0x2588u] = 0x3AFFu;
     CHECK(hw::open() && !hw::position(kOut, at) && off());
