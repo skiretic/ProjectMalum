@@ -168,7 +168,7 @@ struct check {
 bool mf_check_on;
 static void (*g_check_say)(const char *);
 static pthread_mutex_t g_check_lock = PTHREAD_MUTEX_INITIALIZER;
-static struct check *g_checks;
+static struct check *g_jobchecks;
 static uint64_t g_check_jobs, g_check_bytes, g_check_bad, g_check_told_ns, g_check_ram, g_check_ram_bad;
 
 /* Under g_check_lock. True: the memory is as it was. */
@@ -225,11 +225,11 @@ void mf_check_set(bool on, void (*say)(const char *)) {
     pthread_mutex_lock(&g_check_lock);
     g_check_say = say;
     mf_check_on = on;
-    for (struct check *c = on ? NULL : g_checks, *n; c; c = n) {
+    for (struct check *c = on ? NULL : g_jobchecks, *n; c; c = n) {
         n = c->next;
         free(c);
     }
-    if (!on) g_checks = NULL;
+    if (!on) g_jobchecks = NULL;
     const uint64_t now = mf_perf_now_ns();
     if (on && now - g_check_told_ns > 5000000000ull) {
         g_check_told_ns = now;
@@ -256,14 +256,14 @@ void mf_check_range(uint64_t id, const char *kind, const void *map, uint64_t lo,
                         .thread = pthread_self()};
     memcpy(c->copy, c->at, c->bytes);
     pthread_mutex_lock(&g_check_lock);
-    c->next = g_checks;
-    g_checks = c;
+    c->next = g_jobchecks;
+    g_jobchecks = c;
     pthread_mutex_unlock(&g_check_lock);
 }
 void mf_check_fold(uint64_t id) {
     if (!mf_check_on) return;
     pthread_mutex_lock(&g_check_lock);
-    for (struct check *c = g_checks; c; c = c->next)
+    for (struct check *c = g_jobchecks; c; c = c->next)
         if (!c->seq && !c->batch && pthread_equal(c->thread, pthread_self())) c->batch = id;
     pthread_mutex_unlock(&g_check_lock);
 }
@@ -271,7 +271,7 @@ void mf_check_sent(uint64_t id, uint64_t seq) {
     if (!mf_check_on) return;
     pthread_mutex_lock(&g_check_lock);
     g_check_jobs++;
-    for (struct check *c = g_checks; c; c = c->next)
+    for (struct check *c = g_jobchecks; c; c = c->next)
         if (!c->seq && c->batch == id && (id || pthread_equal(c->thread, pthread_self()))) {
             c->seq = seq;
             check_compare(c, "before it was sent");
@@ -282,7 +282,7 @@ void mf_check_sent(uint64_t id, uint64_t seq) {
 static void check_done(uint64_t done) {
     if (!mf_check_on) return;
     pthread_mutex_lock(&g_check_lock);
-    for (struct check **p = &g_checks, *c; (c = *p);) {
+    for (struct check **p = &g_jobchecks, *c; (c = *p);) {
         if (!c->seq || c->seq > done) {
             p = &c->next;
             continue;
