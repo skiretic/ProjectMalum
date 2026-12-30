@@ -331,7 +331,7 @@ what has run on the device since December 29, and what hasn't:
 | Part | What the driver does | On the device |
 |---|---|---|
 | Sensors and fan | sets the sensors up with the chip's fuse values | works |
-| CPU | starts the clock firmware with the chip maker's standard voltages, 1050 mV at most | works, up to 2.0 and 2.6 GHz. With all cores busy for two minutes about 1.6 GHz (A55) and 1.6 to 1.7 GHz (A78), since the chip gets hot. Each chip has values in its fuses that allow lower voltages, and with those it holds 1.8 and 2.0 GHz. **That code isn't published yet.** Not checked: wrong results over hours at the top clock |
+| CPU | starts the clock firmware with the chip maker's standard voltages, 1050 mV at most | works, up to 2.0 and 2.6 GHz. With all cores busy for two minutes 1625 MHz (A55), 1624 and 1745 MHz (A78), with the chip at 76 to 80 C. Each chip has values in its fuses that allow lower voltages. With those it holds 1800, 1985 and 2032 MHz at 72 to 75 C. **That code isn't published yet.** Not checked: wrong results over hours at the top clock |
 | Internal storage | always starts the link anew | works |
 | USB | resets the controllers, sets up the port | hub, keyboard and mouse work |
 | Touchscreen | sets up its bus, switches its supply on | works. The fix for a supply left in its low-power mode hasn't been tried there |

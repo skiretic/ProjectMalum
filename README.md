@@ -14,7 +14,7 @@ State of 29 December 2026.
 |---|---|
 | Desktop | ✅ Runs from the internal storage. A test page in Safari scrolls at 60 pictures per second. |
 | Graphics | ✅ Every program can use the GPU: Safari and Chrome with WebGL, Maps, iStat Menus. A heavy WebGL page, the well-known aquarium, runs at about 21 pictures per second. |
-| CPU | ✅ All eight cores (4x Cortex-A55, 4x Cortex-A78), up to 2.0 and 2.6 GHz. Started without Debian and with all eight busy, they hold only about 1.6 to 1.7 GHz: the code for this chip's lower voltages, which gets 1.8 and 2.0, isn't published yet. |
+| CPU | ✅ All eight cores (4x Cortex-A55, 4x Cortex-A78), up to 2.0 and 2.6 GHz. Started without Debian and with all eight busy, they hold only about 1.6 to 1.7 GHz, at 76 to 80 C: the code for this chip's lower voltages, which gets 1.8 and 2.0, isn't published yet. |
 | Memory | ✅ 7.7 of 8 GB |
 | Screen, buttons, stick | ✅ Landscape, with a brightness slider. The screen turns off when it's idle. The power key can wake it, an option that's off by default. |
 | Touch | ✅ Multitouch: scroll, pinch, turn, right click, three and four fingers |

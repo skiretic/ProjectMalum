@@ -88,6 +88,8 @@ After a broadcast TLBI and its DSB, a store of another core may still go to the 
 and 2441007 for the A55, both present in our revisions, r1p0 and r2p0. So `el1_only.py` puts Arm's workaround into every kernel: a second
 TLBI and DSB after the first, for all 21 places. `pack.py` refuses a kernel where one is missing.
 Kernels made before December 29, 2026, don't have it: make them again.
+On the device it has started and run for a short time that day, with the desktop, Wi-Fi and the GPU, and without a fault. The WebGL aquarium was as fast as
+before (one run each). It hasn't been through a long run, and all earlier runs that this file tells of were without it.
 
 A small processor (MCUPM) sets clocks and voltages. Linux gives it a table and then only writes a row number for each
 cluster; both stay over kexec. `pack.py --mhz A55[,A78[,PRIME]]`, or `macos.mhz=`, asks for the fastest row that is not above
