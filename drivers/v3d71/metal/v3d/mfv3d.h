@@ -713,12 +713,14 @@ struct mf_job {
     uint32_t st_w, st_h;   /* supertile size kept from the full frame (0: chosen by the frame) */
     uint32_t win_x, win_y; /* the corner, once applied */
     uint64_t heap_used;    /* Mali: vertices and tile lists of the draws so far, about */
+#ifndef MALUM_G77_METAL    /* 9 KB for each job, and there is no BCL */
     struct mf_job_clip {
         uint32_t clip_at, vp_at; /* CLIP_WINDOW and VIEWPORT_OFFSET offsets in the BCL */
         uint16_t x0, y0, x1, y1;
         float tx, ty;
     } clips[MF_MAX_WINDOW_DRAWS];
     struct mf_bcl_state_cache bcl_cache;
+#endif
 };
 
 /* General render pass: colour targets 'rts[0..nrt-1]' (empty slots allowed)

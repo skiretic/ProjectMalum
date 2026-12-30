@@ -196,10 +196,15 @@ static bool begin(struct mf_job *job, struct mf_job_pool *pool) {
         if (mfv9_target(job, i)->bo) mf_job_add_bo(job, mfv9_target(job, i)->bo);
     return true;
 }
+/* All but the list of buffers: it is read only up to bo_count. WindowServer begins thousands of jobs a second. */
+static void job_clear(struct mf_job *job) {
+    memset(job, 0, offsetof(struct mf_job, bos));
+    memset(&job->bo_count, 0, sizeof(*job) - offsetof(struct mf_job, bo_count));
+}
 bool mf_job_begin_pooled_mrt(struct mf_device *dev, struct mf_job *job, struct mf_job_pool *pool,
                              const struct mf_surface *color0, const struct mf_surface *color1,
                              enum mf_load_action load, const float clear_color[4]) {
-    memset(job, 0, sizeof(*job));
+    job_clear(job);
     job->dev = dev;
     if (!color0 || !target_fits(color0) || (color1 && !target_fits(color1))) return false;
     job->color = *color0;
@@ -212,7 +217,7 @@ bool mf_job_begin_pooled_mrt(struct mf_device *dev, struct mf_job *job, struct m
 bool mf_job_begin_targets_layers(struct mf_device *dev, struct mf_job *job, struct mf_job_pool *pool,
                                  const struct mf_rt_target *rts, uint32_t nrt, uint32_t width,
                                  uint32_t height, uint32_t samples, uint32_t layers) {
-    memset(job, 0, sizeof(*job));
+    job_clear(job);
     job->dev = dev;
     if ((samples != 1 && samples != 4) || layers > 1 || nrt > MF_MAX_RTS || !width || !height) return false;
     for (uint32_t i = 0; i < nrt; i++) {
@@ -1064,7 +1069,11 @@ static bool is_target(const struct mf_job *job, const struct mf_bo *bo) {
     return false;
 }
 bool mf_job_end(struct mf_job *job, struct mf_submit_cl *submit) {
-    memset(submit, 0, sizeof(*submit));
+    /* the lists are filled, and read, up to bo_handle_count */
+    memset(submit, 0, offsetof(struct mf_submit_cl, bo_handles));
+    memset(&submit->bo_handle_count, 0,
+           offsetof(struct mf_submit_cl, bo_filled) - offsetof(struct mf_submit_cl, bo_handle_count));
+    submit->prefer_userspace_sync = false;
     if (job->failed) return false;
     bool averages = false;
     for (uint32_t i = 0; job->general && i < job->nrt; i++)
@@ -1222,7 +1231,9 @@ bool mf_job_end(struct mf_job *job, struct mf_submit_cl *submit) {
         const bool mapped = b->map || b->client_mapped;
         submit->bo_handles[i] = b->handle;
         submit->bo_bytes[i] = (uint32_t)bytes;
-        if (b->used && b->map) submit->bo_filled[i] = b->map, submit->bo_used[i] = b->used;
+        const bool filled = b->used && b->map;
+        submit->bo_filled[i] = filled ? b->map : NULL;
+        submit->bo_used[i] = filled ? b->used : 0;
         if (b->no_sync) {
             mf_bo_mark(submit->bo_nosync_mask, i);
             /* Only here, where it changes no maintenance: the driver uses it to see who draws into a picture on the panel. */
