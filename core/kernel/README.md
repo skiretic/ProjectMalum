@@ -148,17 +148,21 @@ The check and the native mode follow Pectin (ef7a2d3, 039e2a3, d31ba9e, adf68d7)
 Compilers for macOS take the processor for an M1 and use `LDAPUR`, `LDAPURS` and `STLUR` (FEAT_LRCPC2) for atomic members of a class, and `EOR3` and
 `BCAX` (FEAT_SHA3) for two exclusive-ors in a row. No single instruction of the A76 does the same, so they stay emulated. `flagm_fast.S` does that
 in the exception vector, 4 to 6 times as fast as through XNU, with the same steps as the C shim: `AT S1E0R` or `S1E0W` at the user's address, then `LDAR` or
-`STLR` at the page's direct-map address. What is unaligned, unmapped or not allowed still goes to the C shim. `tests/test_flagm_fast.py` compares both in
-QEMU, and `insncheck/rcpc2_faults.c` tries the faults on the machine and measures. Code of x86 programs that was translated ahead of time brings its own `CFINV` and
-`RMIF`; what `flagm_veneer.h` puts in their place is checked against the instructions in QEMU (`tests/flagm_veneer_diff.c`) and on
-the machine by `insncheck/veneers.c`.
+`STLR` at the page's direct-map address. What is unaligned, unmapped, not allowed or not write-back memory still goes to the C shim. `tests/test_flagm_fast.py` compares both in
+QEMU, and `insncheck/rcpc2_faults.c` tries the faults on the machine and measures.
+
+Code of x86 programs that was translated ahead of time brings its own `CFINV` and `RMIF`. They trap each time: nothing takes their place
+in memory that a program can write, because one instruction cannot do the same, and a branch to code that can is wrong as soon as the
+program moves, shares or changes its code. `tests/test_code_change.py` has these cases. Two `CFINV` in a row, which such code has, take one trap:
+the vector looks at the next instruction each time.
 
 ## Loads with pointer authentication
 
 `LDRAA` and `LDRAB` do not belong to the substitutions that the shim makes in a whole page at once: their pattern has only 8 fixed bits, and
 data between the code could match. So each one is replaced when it traps for the first time (`ldraa_site_rewrite()`), by the `LDR` or `LDUR` that
-does the same without the authentication (`ldraa_plain()`). Offsets that do not fit into those stay emulated on every
-execution. libc++abi's `dynamic_cast` runs two to four of them for each class it looks at; before this they made more than a fifth of the
+does the same without the authentication (`ldraa_plain()`). A program can jump to data as well, so only those in the shared
+cache are replaced that follow the `LDR` of their base register (`ldraa_in_library()`). The others, and offsets that do not
+fit, stay emulated on every execution. libc++abi's `dynamic_cast` runs two to four of them for each class it looks at; before this they made more than a fifth of the
 time of SuperTuxKart with OpenGL.
 
 ## Preserving the userspace corecrypto self-test on 26B131
@@ -206,6 +210,20 @@ Tested on one 8 GB Pi 5, original userspace test, same 26B131 SD install. At `15
 passes, an integrity failure and a panic. With the kernel from `27ec006` all 23 tests passed, including
 `fipspost_post_integrity`. The test returned true and launchd reported `Early boot complete`. It only proves the
 startup check passed on that boot.
+
+## Booting in QEMU
+
+After steps 1 and 2 above (extract with `--ramdisk`, translate, inject the EL1 shim; no kext build is needed),
+boot the translated kernel and the APFS restore ramdisk on QEMU virt (`-cpu cortex-a76`, EL2, GICv3):
+
+```bash
+python3 boards/raspberry-pi-5/boot/boot_vma2_qemu.py                  # serial log in build/work/qemu_boot.log
+python3 boards/raspberry-pi-5/boot/boot_vma2_qemu.py --interactive    # serial console on this terminal; Ctrl-A X quits
+```
+
+It reaches the single-user shell (`localhost:/ root#`) with four CPUs and Apple's `AppleARMGICv3`. The
+memory layout, TrustCache container and ramdisk properties are `malum_pack.py`'s; only the peripherals
+(PL011, PL031, GICv3, 62.5 MHz timer) are QEMU's. Needs `qemu-system-aarch64` (tested with QEMU 10.0).
 
 ## Booting from Raspberry Pi OS with tryboot
 
@@ -285,8 +303,8 @@ Data, Preboot and VM volumes added, and the SystemOS and AppOS cryptexes in `Pre
   isn't on the list: launchd ignores a disable for it, and it runs as long as the kext's NVRAM controller is on
   ([why](../../docs/DAEMON-DIET.md#labels-launchd-wont-disable)). Re-enable one with
   `launchctl enable system/<label>` or `launchctl enable gui/501/<label>`; the labels are `IDLE_DAEMONS` and `IDLE_AGENTS` in `build_nvme_image.py`.
-- disables `WallpaperAgent` (uid 501), leaving WindowServer's plain background: its wallpaper extensions
-  time out without a user keybag, so any wallpaper choice falls back to the 8 MB Golden Gate still.
+- leaves `WallpaperAgent` on: without it the desktop is black and no picture can be set
+  ([#109](https://github.com/Cam396/ProjectMalum/issues/109)).
 - turns off automatic download and install of macOS updates and Rapid Security Responses, and their badge on
   System Settings (`SOFTWARE_UPDATE`): they replace the kernel and cryptexes Malum boots with. Security fixes to
   macOS itself therefore don't arrive on their own; they come with a new Malum image. XProtect and Gatekeeper
@@ -313,7 +331,7 @@ Data, Preboot and VM volumes added, and the SystemOS and AppOS cryptexes in `Pre
   root unless the kernel was packed with `--root-dev system`.
 - with `--account PLIST`, `--kcpassword FILE` and `--user-ssh-key KEY`, adds a pre-made administrator
   (`malum_install.py` writes these files; see `macos_account.py`). The account also gets a still-image
-  wallpaper choice (used if `WallpaperAgent` is re-enabled) and disabled overrides for `AppSSODaemon` and
+  wallpaper choice instead of the default Aerial video, and disabled overrides for `AppSSODaemon` and
   its `ScreenTimeAgent`, which crash-loop without a SEP.
 
 Install the matching firmware and tryboot files as described above before the first NVMe boot.
@@ -370,7 +388,6 @@ Some differences are expected and are not emulation bugs:
 
 - **LDRAA/LDRAB:** the test's base register is not a signed pointer, so real hardware fails the authentication and faults, while a translation that drops the authentication performs the load.
 - **XPACI/XPACD:** real hardware clears the PAC field; a core without pointer authentication leaves the value alone.
-- **Unaligned LDAPUR/STLUR that cross a 16-byte boundary:** Apple cores raise an alignment fault (SIGBUS); an emulation that splits the access does not. Inside 16 bytes both are atomic (`lse2_emulate.h`).
 - **Instructions nothing handles** (SIGILL on the system under test): a gap rather than a wrong result. Whether it matters depends on whether shipped code uses the instruction.
 
 Anything reported as `values` for an instruction the shim emulates is a wrong result delivered to the application.

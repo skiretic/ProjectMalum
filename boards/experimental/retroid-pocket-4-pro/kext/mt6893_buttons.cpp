@@ -7,6 +7,7 @@
 
 #include "mt6893_guide.hpp"
 #include "mt6893_hid.hpp"
+#include "mt6893_screen_off.hpp"
 #include "mt6893_touch.hpp"
 #include "mt6893_touch_proto.hpp"
 
@@ -19,7 +20,7 @@ constexpr uint64_t kKeypadPhys = 0x10010000ULL;
 constexpr size_t kKeypadBytes = 0x1000u;
 constexpr uint32_t kKeys = 0x04u, kDebounce = 0x18u, kEnable = 0x24u; /* 16-bit registers */
 constexpr uint16_t kDebounceTicks = 0x400u;                           /* of 32 kHz */
-constexpr uint32_t kStepMs = 20u, kFirstScanMs = 50u;
+constexpr uint32_t kStepMs = 20u, kRestStepMs = 40u, kFirstScanMs = 50u;
 
 bool g_test_source;
 IOService *g_provider;
@@ -52,7 +53,7 @@ void thread(void *) noexcept {
     VolumeKeys volume;
     uint8_t last = 0u;
     for (;;) {
-        kpi_IOSleep(kStepMs);
+        kpi_IOSleep(mt6893_screen_off::poll_ms(kStepMs, kRestStepMs)); /* two looks make a key */
         const uint8_t report = volume.update(g_test_source ? test_keys() : g_keypad.rd16(kKeys));
         if (report == last) continue;
         last = report;

@@ -23,7 +23,7 @@
 #include "xhci_rp1.hpp"
 #include "malum_v3d_service.hpp"
 #include "netdisk.hpp"
-#include "nvme_bcm2712.hpp"
+#include "nvme_drive.hpp"
 #include "header_rp1.hpp"
 #include "pcie2_diag_log.hpp"
 #include "pwrbtn_bcm2712.hpp"
@@ -39,52 +39,9 @@
 #include "usb_storage_rp1.hpp"
 #include "v3d71_hw.hpp"
 #include "vc_mailbox.hpp"
+#include "watchdog_bcm2712.hpp"
 #include "led_bcm2712.hpp"
 #include "vma2_kpi.hpp"
-
-/* -mstrict-align (build_malum_kext.py) makes clang call these for struct copies and initializers it
- * cannot prove aligned. Volatile byte access keeps clang from turning the loops back into calls. */
-extern "C" void *memcpy(void *dst, const void *src, size_t n) {
-    auto *d = static_cast<volatile uint8_t *>(dst);
-    const auto *s = static_cast<const volatile uint8_t *>(src);
-    for (size_t i = 0; i < n; ++i)
-        d[i] = s[i];
-    return dst;
-}
-
-extern "C" void *memset(void *dst, int c, size_t n) {
-    auto *d = static_cast<volatile uint8_t *>(dst);
-    for (size_t i = 0; i < n; ++i)
-        d[i] = static_cast<uint8_t>(c);
-    return dst;
-}
-
-/* Darwin ARM64 variadic ABI trampoline:
- *   x0 = fmt, x1 = const uint64_t *args, x2 = count
- * Places args[0..count-1] sequentially at [sp + 0..], 16-byte aligned, then calls kpi_IOLog. */
-__asm__(".text\n"
-        ".balign 4\n"
-        ".global malum_darwin_iolog_tramp\n"
-        "malum_darwin_iolog_tramp:\n"
-        "  stp x29, x30, [sp, #-16]!\n"
-        "  mov x29, sp\n"
-        "  cbz x2, 2f\n"
-        "  lsl x3, x2, #3\n"
-        "  add x3, x3, #15\n"
-        "  and x3, x3, #~15\n"
-        "  sub sp, sp, x3\n"
-        "  mov x4, #0\n"
-        "1:\n"
-        "  ldr x5, [x1, x4, lsl #3]\n"
-        "  str x5, [sp, x4, lsl #3]\n"
-        "  add x4, x4, #1\n"
-        "  cmp x4, x2\n"
-        "  b.lo 1b\n"
-        "2:\n"
-        "  bl kpi_IOLog\n"
-        "  mov sp, x29\n"
-        "  ldp x29, x30, [sp], #16\n"
-        "  ret\n");
 
 /* The platform device already exists at bsd_init. Replace only the public
  * OSString. The device tree and the platform UUID keep their original values. */
@@ -354,15 +311,21 @@ extern "C" int malum_pi5_before_find_bsd_root(char *rootName, unsigned int rootN
     }
     const int status = kpi_IOFindBSDRoot(rootName, rootNameSize, rootDev, flags);
     if (s_pi5_active) {
+        uint64_t root_id = 0u;
         if (rootName && rootNameSize) {
-            const uint64_t root_id = malum::bootdev::root_resolved(rootName);
+            root_id = malum::bootdev::root_resolved(rootName);
             if (status == 0) malum::bootdev::publish_boot_uuid(root_id);
         }
-        malum::usb_stor::root_device_resolved();
-        malum::sdhci::root_device_resolved();
-        malum::nvme::root_device_resolved();
-        malum::netdisk::root_device_resolved();
+        malum::bootdev::publish_other_disks(root_id, []() {
+            malum::usb_stor::root_device_resolved();
+            malum::sdhci::root_device_resolved();
+            malum::nvme::root_device_resolved();
+            malum::netdisk::root_device_resolved();
+        });
         if (status == 0 && rootName && rootNameSize) malum::nvram::root_device_resolved(rootName);
+        /* Not earlier: a freeze before this would come at every start, and the Pi would restart forever instead of
+         * showing where it stopped. */
+        if (status == 0) malum::watchdog::start();
     }
     return status;
 }

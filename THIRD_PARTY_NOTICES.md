@@ -99,8 +99,8 @@ who also suggested keeping NVRAM on the FAT partition. The store itself (`nvram_
 `core/kext/nvme_msix.hpp`, the MIP1 wiring in `rp1_msi.hpp` and `rp1_interrupts.hpp`, and the `/arm-io/nvme-msi`
 node in `boards/raspberry-pi-5/boot/malum_pack.py` are ported from
 [Pectin b4afe8d](https://github.com/Cosmo/pectin/commit/b4afe8d39e1a793d5db9cbe1bb34adf363bde7c8) by Cosmo, under
-the [MIT license](licenses/pectin.txt). Keeping the queues in write-combined memory (`malum_platform.hpp`,
-`nvme_bcm2712.cpp`) follows
+the [MIT license](licenses/pectin.txt). Keeping the queues in write-combined memory (`platform_helpers.hpp`,
+`nvme_drive_code.hpp`) follows
 [Pectin 4174ba3](https://github.com/Cosmo/pectin/commit/4174ba3b) by Cosmo, under the same license.
 
 ## Pi 5 system counter
@@ -113,6 +113,13 @@ source tree. Distribute `malum-24mhz-notices.txt` alongside `malum-24mhz.bin`.
 It includes the [TF-A BSD-3-Clause license](boards/raspberry-pi-5/boot/rpi5/tf-a.txt),
 [runtime notices](boards/raspberry-pi-5/boot/rpi5/tf-a-runtime.txt), [LLVM license](licenses/llvm.txt)
 and both projects' MIT notices.
+
+## RK3588 device addresses
+
+The addresses of the devices in `drivers/experimental/rk3588/malum_platform.hpp` and
+`drivers/experimental/rk3588/boot/rk3588_boot_data.py` (and the UART's in `rk3588_uart.h`) are those of Linux's
+`rk3588-base.dtsi` and `rk3588-extra.dtsi`, Copyright (c) 2021 Rockchip Electronics Co., Ltd., which are
+"GPL-2.0+ OR MIT" and used here under the [MIT license](drivers/experimental/rk3588/rockchip.txt).
 
 ## Raspberry Pi icons
 

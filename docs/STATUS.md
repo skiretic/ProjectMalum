@@ -60,8 +60,9 @@ Please [open an issue](https://github.com/Cam396/ProjectMalum/issues/new) and te
 
 macOS runs from an NVMe drive. We test with one: a Samsung PM991 (512 GB) on a PCIe HAT at Gen 3. It reads large files at 880 MB/s
 and writes them at 826 MB/s. [All numbers](PERFORMANCE.md#nvme). In our tests the kernel comes over the network and macOS from the
-drive. Starting from the drive alone has worked for one person, on a Compute Module 5 with a WD SN520 (128 GB). Tell us how it goes
-for you.
+drive. Starting from the drive alone has worked for three people: on a Compute Module 5 with a WD SN520 (128 GB), and on two Pi 5
+([one](https://github.com/Cam396/ProjectMalum/issues/65) with a Samsung MZVLW128HEGR and an image from another builder, [one](https://github.com/Cam396/ProjectMalum/issues/62) with a Samsung MZ9LQ256HBJD).
+Tell us how it goes for you.
 
 Malum starts the link at Gen 2. `dtparam=pciex1_gen=3` in `config.txt` allows Gen 3. Raspberry Pi doesn't certify the
 Pi 5 for it, and some adapters and cables don't work at that speed, so have a backup. If the firmware has already started
@@ -107,9 +108,12 @@ Do you have another drive? [Tell us](https://github.com/Cam396/ProjectMalum/issu
   drawn at all. We measured both on a Pi with a test page in Safari; v0.3.3 has the same code.
 - Metal fragment shaders that write directly to a buffer or a texture are refused, so what an app draws with them is
   missing. Normal drawing isn't affected.
-- Keep only one drive with Malum in the Pi. With two, for example an SD card and an NVMe drive, macOS can mix them up: in
-  our tests it once stopped with a kernel panic while starting (`mount-phase-1`), and once used the key storage of the
-  other drive. Take one of them out.
+- Keep only one drive with Malum in the Pi. With two, for example an SD card and an NVMe drive, v0.3.6 and older mix them
+  up: macOS takes the volumes with its keys from the drive that showed up last, which usually isn't the one it started
+  from. In our tests it once stopped with a kernel panic while starting (`mount-phase-1`), and twice used the key storage
+  of the other drive. The kernel now shows macOS the second drive only after the first one is mounted. On a Pi that
+  starts from NVMe, with a second Malum on the SD card, everything came from the right drive in three starts. Starting
+  from the card with the NVMe drive in isn't tested yet. What counts is the version on the drive you start from.
 - An "XProtect is damaged" alert shows up on the desktop. You can dismiss it.
 - The first boot after setup is slow on an SD card while Spotlight indexes and caches get built. Later boots are
   much faster. `sudo mdutil -a -i off` helps.

@@ -151,6 +151,12 @@ class Gpu {
         if (!on && !dead_) fill();
     }
     bool idle();                                                           // by the registers, too
+    // The shader cores and the tiler off; the L2 stays on (erratum GPU2017-1336), so the MMU and its flushes work. False: something
+    // is queued, held or being repaired, or the cores did not react; everything is as before. Jobs that come wait for get_up().
+    bool lie_down();
+    // Before the next job. If the cores do not come, watch() resets the GPU, and the jobs run after that.
+    void get_up();
+    bool lies() const { return lies_; }
     void clock_is(u32 khz) { clock_khz_ = khz, clock_at_ = io_.now_us(); } // for Early; 0: not known
 
     void job_interrupt();
@@ -229,6 +235,7 @@ class Gpu {
     void finish(Slot slot, u32 status);
     Error reset_and_power();
     void recover();
+    bool cores_on();
     bool program(unsigned as);
 
     struct {
@@ -243,7 +250,7 @@ class Gpu {
     Early early_{};
     u32 order_ = 0, clock_khz_ = 0;
     u64 clock_at_ = 0;
-    bool held_ = false;
+    bool held_ = false, lies_ = false;
     Io &io_;
     Events &events_;
     Info info_{};

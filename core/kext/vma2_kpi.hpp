@@ -28,8 +28,8 @@ inline constexpr IOReturn kIOReturnBadArgument = static_cast<IOReturn>(0xe00002c
 inline constexpr IOReturn kIOReturnExclusiveAccess = static_cast<IOReturn>(0xe00002c5U);
 inline constexpr IOReturn kIOReturnUnsupported = static_cast<IOReturn>(0xe00002c7U);
 inline constexpr IOReturn kIOReturnIOError = static_cast<IOReturn>(0xe00002caU);
-inline constexpr IOReturn kIOReturnLockedWrite = static_cast<IOReturn>(0xe00002d3U);
 inline constexpr IOReturn kIOReturnNotWritable = static_cast<IOReturn>(0xe00002cfU); /* EROFS */
+inline constexpr IOReturn kIOReturnLockedWrite = static_cast<IOReturn>(0xe00002c4U);
 inline constexpr IOReturn kIOReturnNotReady = static_cast<IOReturn>(0xe00002d8U);
 inline constexpr IOReturn kIOReturnOffline = static_cast<IOReturn>(0xe00002d9U);
 inline constexpr IOReturn kIOReturnNotOpen = static_cast<IOReturn>(0xe00002cdU);
@@ -252,6 +252,7 @@ malum::IOReturn kpi_IOService_unregisterInterrupt(malum::IOService *self, int so
 char *kpi_PE_boot_args(void);
 int kpi_PE_parse_boot_argn(const char *arg_string, void *arg_ptr, int max_len);
 void kpi_clock_get_uptime(uint64_t *result);
+void kpi_clock_get_calendar_microtime(unsigned long *secs, uint32_t *microsecs);
 void kpi_read_random(void *buffer, uint32_t bytes);
 void kpi_absolutetime_to_nanoseconds(uint64_t abstime, uint64_t *result);
 uint64_t kpi_mach_absolute_time(void);
@@ -403,10 +404,6 @@ int kpi_copyin(uint64_t uaddr, void *kaddr, size_t nbytes);
 void *kpi_get_task_map(malum::task_t task);
 malum::task_t kpi_current_task(void);
 int32_t kpi_proc_selfpid(void);
-int kpi_mach_vm_allocate(void *map, uint64_t *address, uint64_t size, int flags);
-int kpi_mach_vm_deallocate(void *map, uint64_t address, uint64_t size);
-int kpi_mach_vm_protect(void *map, uint64_t address, uint64_t size, int set_maximum, int protection);
-int kpi_vm_map_wire(void *map, uint64_t start, uint64_t end, int access, int user_wire);
 /* flavor and info: mach/vm_region.h; the region at or after *address. A kern_return_t, 0 for success. */
 int kpi_mach_vm_region(void *map, uint64_t *address, uint64_t *size, int flavor, void *info, uint32_t *count,
                        void **object_name);
@@ -533,6 +530,8 @@ malum::errno_t kpi_ifnet_set_addrlen(malum::ifnet_t interface, uint8_t addrlen);
 malum::errno_t kpi_ifnet_set_hdrlen(malum::ifnet_t interface, uint8_t hdrlen);
 malum::errno_t kpi_ifnet_set_baudrate(malum::ifnet_t interface, uint64_t baudrate);
 malum::errno_t kpi_ifnet_set_lladdr(malum::ifnet_t interface, const void *lladdr, size_t lladdr_len);
+malum::errno_t kpi_ifnet_stat_increment(malum::ifnet_t interface,
+                                        const malum::ifnet_stat_increment_param *counts);
 malum::errno_t kpi_ifnet_stat_increment_out(malum::ifnet_t interface, uint64_t packets_out,
                                             uint64_t bytes_out, uint64_t errors_out);
 malum::errno_t kpi_ifnet_link_status_report(malum::ifnet_t interface, const void *buffer, size_t buffer_len);
@@ -1076,6 +1075,11 @@ inline uint64_t *clone_vtable(const uint64_t *src_ztv, uint32_t num_slots) noexc
     for (size_t i = 0; i < words; ++i)
         copy[i] = src_ztv[i];
     return copy + 2;
+}
+
+/* The kernel's own function in a slot of a class. kpi_vtable_* points to the table's header, two words before slot 0. */
+template <typename Fn> inline Fn inherited(const uint64_t *src_ztv, uint32_t slot) noexcept {
+    return reinterpret_cast<Fn>(src_ztv[2u + slot]);
 }
 
 template <typename Fn> inline void set_vslot(uint64_t *vptr, uint32_t slot, Fn fn) noexcept {

@@ -32,18 +32,33 @@ struct Range {
         return max_db - static_cast<int32_t>(static_cast<int64_t>(steps) * 24660375 / 1000);
     }
 };
-/* What the volume starts at, and the most until something has been heard: Range has them for its only output, or for each of two. */
+/* The volume's first position, and the most that is taken over while it is not known for whom it was meant: Volumes. */
 struct Place {
-    uint32_t start, first;
+    uint32_t start, most;
 };
 /* The speakers with a jack beside them. The samples may be full scale, the limit is the gain field (kGainFieldSpeakers): there is one limit
- * at a time, and tenths_at_amplifiers() tells what comes out. The top is -10.3 dB at the amplifiers, the start 18 dB below it, which a user
- * could just hear, and before anything has been heard it is at most -16.3 dB, which was "not very loud". */
-inline constexpr Range kSpeakers = {65536u, 176u, 128u, 32768u, 0};
-/* The headphones then have a position of their own. Their top is -28.3 dB, with malum_audio_loud=1 Android's. */
-inline constexpr Place kPlug = {127u, 8000u}, kPlugLoud = {55u, 358u};
+ * at a time, and tenths_at_amplifiers() tells what comes out. The top is -3.3 dB at the amplifiers. */
+inline constexpr Range kSpeakers = {65536u, 176u, 88u, 9742u, 0};
+/* Their curve. macOS shows (position / 176) squared, so 88, 124, 152 and 176 are 25, 50, 75 and 100 %: -19.9, -13.1, -7.8 and -3.3 dB at the
+ * amplifiers, where a user could hear -28.3 dB barely and found -22.2 dB not very loud. A step is 0.19 dB from 88 on and 0.28 dB below. The
+ * control's dB, which it shares with the headphones, are only right for them. */
+inline constexpr uint32_t speakers_curve(uint32_t v) noexcept {
+    if (v == 0u || v > kSpeakers.steps) return 0u;
+    const uint32_t at = v >= 88u ? 22528u + 128u * v : 33792u - 192u * (88u - v), part = at & 255u;
+    const uint32_t low = calc::volume_gain(at >> 8);
+    return part == 0u ? low : low + ((calc::volume_gain((at >> 8) + 1u) - low) * part >> 8);
+}
+inline constexpr uint32_t speakers_gain(uint32_t v, uint32_t cap) noexcept {
+    return static_cast<uint32_t>(
+        static_cast<uint64_t>(speakers_curve(v)) * (cap < kSpeakers.top ? cap : kSpeakers.top) >> 16);
+}
+/* Until it is known better, the speakers get at most -10.3 dB, their top for a long time. */
+inline constexpr Place kPlace = {kSpeakers.start, 139u};
+/* The headphones have a position of their own. Their top is -28.3 dB, which a user called not that loud at all, with malum_audio_loud=1
+ * Android's, -1.3 dB. Both start at -37.4 dB, Linux's level for them, and get at most -28.3 dB until it is known better. */
+inline constexpr Place kPlug = {152u, 176u}, kPlugLoud = {80u, 104u};
 inline constexpr Place place_of(bool headphones, bool loud) noexcept {
-    return !headphones ? Place{kSpeakers.start, kSpeakers.first} : loud ? kPlugLoud : kPlug;
+    return !headphones ? kPlace : loud ? kPlugLoud : kPlug;
 }
 /* Headphones, only while no amplifier can be switched on (jack::Mode::Headphones). The top is Linux's level after its start. A user wore
  * them at 8000 ("not that loud at all"): macOS's slider gives that in its middle, and there it starts. A louder volume that macOS
@@ -74,55 +89,107 @@ inline constexpr bool allowed(const Range &r, uint32_t gain, bool heard) noexcep
 }
 
 /* The volumes of speakers and headphones, which share one control. Ears come first: what may have been meant for the speakers never becomes
- * the headphones' volume. Which output is in use is only known while a stream runs and the jack's answer is clear. */
+ * the headphones' volume. macOS sets the volume that it remembers, whosever it was, when it starts and when coreaudiod starts again, and
+ * nothing tells that from the user's hand. Each output keeps its position from one stream to the next. Only the first sound since the start
+ * of macOS begins at Place::start, and half a second later it rises to the position, within a second. */
 class Volumes {
   public:
-    /* So many ticks of sound that really came out: 2 s, longer than a finger that is still on the slider when the plug goes in. */
-    static constexpr uint32_t kHeardTicks = 200u;
+    /* So many ticks of sound that really came out, of however many streams: 2 s, longer than a finger that is still on the slider when the
+     * plug goes in. */
+    static constexpr uint32_t kHeardTicks = 200u, kFirstTicks = 50u;
+    enum class Jack : uint32_t { Empty, Plugged, Unclear };
 
     void begin(bool loud, uint32_t cap) noexcept {
         *this = {};
         cap_ = cap;
         for (uint32_t i = 0u; i < 2u; ++i) {
-            position_[i] = place_of(i != 0u, loud).start;
-            first_[i] = place_of(i != 0u, loud).first;
+            place_[i] = place_of(i != 0u, loud);
+            position_[i] = limit_[i] = place_[i].start;
         }
+        proven_ = place_[1].most;
     }
-    /* At every start and every change of the output, and when the jack is clear again without one. The control must then show position(). */
-    void use(bool headphones) noexcept {
+    /* At every start, and with `changed` when the plug has gone in or out. The control must then show position(). */
+    void use(bool headphones, bool changed) noexcept {
+        if (changed || headphones != this->headphones()) heard_ = 0u;
         output_ = headphones ? 1u : 0u;
-        heard_ = 0u;
         shown_ = false;
     }
     void shown(bool yes) noexcept { shown_ = yes; }
+    /* At every tick with sound. */
     void sounds() noexcept {
         if (heard_ < kHeardTicks) ++heard_;
-        if (output_ == 0u && heard_ == kHeardTicks) speakers_heard_ = true;
+        if (first_[output_] < kFirstTicks)
+            ++first_[output_];
+        else if (limit_[output_] < kSpeakers.steps)
+            ++limit_[output_];
+        if (output_ != 0u && limit_[1] >= position_[1] && at_ < kHeardTicks && ++at_ == kHeardTicks &&
+            position_[1] > proven_)
+            proven_ = position_[1];
     }
-    /* The user, or macOS, moves the control. `sure`: a stream runs, and the jack says the same as headphones(). False: refused. */
+    /* The user, or macOS, moves the control while a stream runs. `sure`: the jack says the same as headphones(). False: refused, or not all
+     * of it; the control must show position(). */
     bool take(uint32_t value, bool sure) noexcept {
         if (value > kSpeakers.steps) return false;
-        const uint32_t g = gain_of(value);
         if (!sure || output_ == 0u) {
-            if (g > first_[0] && !speakers_heard_ && g > gain_of(position_[0])) return false;
-            position_[0] = value; /* louder is for the speakers alone, quieter for both */
-            if (!sure && value < position_[1]) position_[1] = value;
+            if (!sure && value < position_[1])
+                headphones_to(value); /* louder is for the speakers alone, quieter for both */
+            const bool all = speakers_to(value);
             if (output_ != 0u) shown_ = value == position_[1]; /* the slider may show the speakers' now */
-            return true;
+            return all;
         }
-        if (value > position_[1] && (!shown_ || (heard_ < kHeardTicks && g > first_[1]))) return false;
-        position_[1] = value;
+        if (value > position_[1] && (!shown_ || heard_ < kHeardTicks)) return false;
+        headphones_to(value);
         shown_ = true;
         return true;
     }
+    /* The same while nothing plays, with what the jack says at that moment. */
+    bool take_idle(uint32_t value, Jack jack) noexcept {
+        if (value > kSpeakers.steps) return false;
+        if (jack == Jack::Empty) {
+            if (output_ != 0u) use(false, true);
+            return speakers_to(value);
+        }
+        if (jack == Jack::Unclear) {
+            /* Before the first sound it may be the headphones' own from before: they get at most Place::most of it. */
+            if (first_[0] == 0u && first_[1] == 0u && value > position_[1])
+                headphones_to(value < place_[1].most ? value : place_[1].most);
+            return take(value, false);
+        }
+        if (output_ == 0u) { /* it was moved from where the speakers are */
+            use(true, true);
+            return false;
+        }
+        /* No louder than they have been for two seconds: that was what the listener wanted. More only while something plays. */
+        const uint32_t to = value <= position_[1] || value <= proven_ ? value
+                            : proven_ > position_[1]                  ? proven_
+                                                                      : position_[1];
+        if (to > position_[1] && !shown_) return false;
+        headphones_to(to);
+        shown_ = to == value;
+        return shown_;
+    }
     bool headphones() const noexcept { return output_ != 0u; }
     uint32_t position() const noexcept { return position_[output_]; }
-    uint32_t gain() const noexcept { return gain_of(position()); }
+    uint32_t gain() const noexcept {
+        const uint32_t at = position() < limit_[output_] ? position() : limit_[output_];
+        return output_ == 0u ? speakers_gain(at, cap_) : output_gain(kHeadphonesLoud, at, false, cap_);
+    }
 
   private:
-    uint32_t gain_of(uint32_t value) const noexcept { return output_gain(kSpeakers, value, false, cap_); }
-    uint32_t position_[2] = {}, first_[2] = {}, output_ = 0u, heard_ = 0u, cap_ = 0u;
-    bool speakers_heard_ = false, shown_ = false;
+    bool speakers_to(uint32_t value) noexcept {
+        const bool all = limit_[0] >= kSpeakers.steps || value <= place_[0].most;
+        position_[0] = all ? value : place_[0].most;
+        return all;
+    }
+    void headphones_to(uint32_t value) noexcept {
+        if (value > position_[1]) at_ = 0u;
+        position_[1] = value;
+    }
+    Place place_[2] = {};
+    uint32_t position_[2] = {}, limit_[2] = {}, first_[2] = {}; /* limit_: rises after the first sound */
+    uint32_t output_ = 0u, heard_ = 0u, cap_ = 0u;
+    uint32_t proven_ = 0u, at_ = 0u; /* the loudest that the headphones have played at for kHeardTicks */
+    bool shown_ = false;
 };
 
 /* A mix may exceed full scale and would then pass the gain too loud: the last word on every sample. `limit`, of 65536, is the gain,
@@ -266,12 +333,14 @@ class HighPass {
 };
 
 /* Peaks are limited sample by sample, heat is not a matter of peaks: when the mean square over about a second is more than
- * a quarter of the square of the peak limit (-6 dB), the volume goes down by 3 dB a second, and comes back slowly. At the amplifiers
- * that is -16.3 dB, less than loud music at the level that the handheld's owner uses in Linux. A guess all the same: nothing says what
- * these speakers stand. */
+ * an eighth of the square of the peak limit (-9 dB), the volume goes down by 3 dB a second, and comes back slowly. At the amplifiers
+ * that is -12.3 dB. Linux has no such limit: there loud music (about -9 dB, an estimate) has played at this level for hours, low tones
+ * included, which are gone here before this measures. So music and games stay as they are, and a steady tone at full scale (-3 dB) goes
+ * down by 6 dB. A guess all the same: nothing says what these speakers stand. */
 class AverageLimit {
   public:
     static constexpr uint32_t kFull = 65536u;
+    static constexpr uint64_t kPart = 8u;
     uint32_t factor() const noexcept { return factor_; }
     void reset() noexcept { *this = {}; }
     /* `sum`: squares of `count` samples of 24 bits after the volume, all channels; `frames`: how long that is. */
@@ -282,7 +351,7 @@ class AverageLimit {
         mean_ = static_cast<uint64_t>(was + (now - was) / static_cast<int64_t>(kRateHz) * frames);
         const uint64_t top = static_cast<uint64_t>(cap < kSpeakers.top ? cap : kSpeakers.top)
                              << (kSampleBits - 17u);
-        if (mean_ > top * top / 4u) {
+        if (mean_ > top * top / kPart) {
             factor_ -= static_cast<uint32_t>(static_cast<uint64_t>(factor_) * 3u * frames / (10u * kRateHz));
         } else {
             const uint32_t more = factor_ + factor_ / 8u * frames / kRateHz + 1u;

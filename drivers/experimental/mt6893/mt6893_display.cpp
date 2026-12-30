@@ -28,13 +28,6 @@ constexpr uint32_t kPollUs = 1000u;
 constexpr uint32_t kLastPitch = kWidth * 4u;
 constexpr uint32_t kBgra = 0x42475241u, kRgba16f = 0x52476841u; /* 'BGRA', 'RGhA' */
 
-struct Told {
-    Shown swap;
-    bool waits_for_copy; /* else it is on the glass with the next frame */
-    uint64_t time;       /* end of the frame before the one that shows it, 0: not yet */
-};
-constexpr uint32_t kTold = 32u;
-
 struct State {
     KernelWait wait;
     MmioRegion regs;
@@ -48,15 +41,15 @@ struct State {
     IOLock *cursor_lock; /* move_cursor() is not reentrant */
     MmioRegion ram_log;  /* the once-a-second look at the display in cave.S, taken over */
     bool simulated, interrupt, started;
+    FrameRest rest;
 
     Picture picture; /* handed over, not copied yet; release != nullptr: there is one */
     bool copying;
     uint32_t picture_id;
     Damage missed[kBuffers];
     bool whole_next; /* nothing of the desktop is on the panel yet */
-    Told *told;      /* kTold of them */
-    uint32_t told_count;
-    uint64_t frame_time;
+    SwapTimes<Shown> times;
+    uint64_t told, untold; /* swaps whose time WindowServer got, and did not ask for or not take */
     uint64_t pictures, whole, pixels, moves, shapes, late, same, compare_us, turn_us, by_gpu, hand_us, gpu_us;
     uint32_t report_s; /* malum_display_stats=SECONDS: print the load that often */
     uint32_t events;   /* changes with everything a thread may wait for */
@@ -108,15 +101,16 @@ template <class Ready> bool wait_for(uint32_t limit_us, Ready ready) noexcept {
     }
 }
 
+/* Something needs the end of a frame. */
+void frames_needed_locked() noexcept {
+    if (g.rest.needed()) g_scanout.interrupt_on();
+}
+
 /* A frame has ended: interrupt context, or frame_thread(). True: somebody has to know. A still screen wakes nobody. */
 bool frame_end_locked() noexcept {
-    g.frame_time = absolute_now();
+    const uint64_t now = absolute_now();
     bool news = g_scanout.commit() || !g.started;
-    for (uint32_t i = 0u; i < g.told_count; ++i)
-        if (!g.told[i].waits_for_copy && !g.told[i].time) {
-            g.told[i].time = g.frame_time;
-            news = true;
-        }
+    news = g.times.frame_ended(now) || news;
     if (news) changed_locked();
     return news;
 }
@@ -223,14 +217,9 @@ void tell_shown() noexcept {
         Shown swap;
         {
             Guard guard;
-            if (!g.told_count || !g.told[0].time) return;
-            swap = g.told[0].swap;
-            swap.time = g.told[0].time;
-            --g.told_count;
-            for (uint32_t i = 0u; i < g.told_count; ++i)
-                g.told[i] = g.told[i + 1u];
+            if (!g.times.take(swap)) return;
         }
-        g.shown(swap);
+        ++(g.shown(swap) ? g.told : g.untold);
     }
 }
 
@@ -260,8 +249,8 @@ void report_load() noexcept {
     }
     klog("[MT6893-DISP] %llu refreshes; pictures shown 1 refresh after the one before: %llu, 2: %llu, 3: "
          "%llu, 4 or more: "
-         "%llu\n",
-         refreshes, gap[0], gap[1], gap[2], gap[3]);
+         "%llu; WindowServer knows the time of %llu swaps, not of %llu\n",
+         refreshes, gap[0], gap[1], gap[2], gap[3], g.told, g.untold);
     load_log::Text t;
     const auto add = [&t](const char *what, uint64_t value) {
         t.word(what);
@@ -298,11 +287,16 @@ void report_load() noexcept {
 
 /* The picture is copied: swaps up to it are on the glass with the next frame, and show() may return. */
 void finish_locked() noexcept {
-    for (uint32_t i = 0u; i < g.told_count; ++i)
-        g.told[i].waits_for_copy = false;
+    g.times.copied();
     ++g.pictures;
     g.copying = false;
     changed_locked();
+}
+
+/* Before the surface is WindowServer's again. */
+void give_back(const Picture &p) noexcept {
+    mt6893_gpu::let_go(p.handed_over);
+    p.release(p.surface, p.mapping);
 }
 
 /* A buffer to draw into. While both are in use, one is on screen and the other waits for the end of the frame. */
@@ -320,6 +314,7 @@ int32_t take_buffer() noexcept {
 int32_t turn_by_gpu(const Picture &p) noexcept {
     if (!p.map || !one_to_one(p) || !mt6893_gpu::can_turn()) return -1;
     const int32_t buffer = take_buffer();
+    tell_shown(); /* a frame may have ended meanwhile, and the GPU takes a while */
     const uint64_t started = now_usec();
     uint64_t handed_over = started;
     const uint32_t texel = p.format == kBgra ? 4u : 8u;
@@ -342,9 +337,16 @@ void copier(void *) noexcept {
     (void)make_current_thread_realtime(kFrameUs, 8000u);
     uint64_t frames = 0u;
     for (;;) {
-        const bool work =
-            wait_for(10u * kLateUs, [] { return g.copying || (g.told_count && g.told[0].time); });
-        if (!work && g.interrupt && g_scanout.frames == frames) {
+        const bool work = wait_for(10u * kLateUs, [] { return g.copying || g.times.ready(); });
+        auto look = FrameRest::Look::Nothing;
+        if (g.interrupt) {
+            Guard guard;
+            const bool idle =
+                !g_scanout.on && !g_scanout.on_next && g_scanout.next < 0 && !g.copying && !g.times.count;
+            look = g.rest.look(!work, g_scanout.frames != frames, idle);
+            if (look == FrameRest::Look::SwitchOff) g_scanout.interrupt_off();
+        }
+        if (look == FrameRest::Look::Stopped) {
             g.interrupt = false;
             klog("[MT6893-DISP] the frame interrupt has stopped: polling\n");
             (void)kpi_IOCreateThread(frame_thread, nullptr);
@@ -358,7 +360,7 @@ void copier(void *) noexcept {
             if (!g.copying) continue;
         }
         if (const int32_t buffer = turn_by_gpu(g.picture); buffer >= 0) {
-            g.picture.release(g.picture.surface, g.picture.mapping);
+            give_back(g.picture);
             {
                 Guard guard;
                 g_scanout.flip(buffer);
@@ -377,7 +379,7 @@ void copier(void *) noexcept {
                                     g.picture.image.pitch * g.picture.image.height);
             changed = take_over(g.picture);
         }
-        g.picture.release(g.picture.surface, g.picture.mapping);
+        give_back(g.picture);
         const uint64_t compared = now_usec();
         g.compare_us += compared - started;
         const bool same = !changed.count && !g.whole_next;
@@ -408,13 +410,10 @@ void copier(void *) noexcept {
     }
 }
 
+/* WindowServer wants to know when this swap is on the glass: that takes the end of a frame. */
 void remember_locked(const Shown &swap, bool waits_for_copy) noexcept {
-    if (g.told_count == kTold) { /* nobody is told for a while (display off): drop the oldest */
-        --g.told_count;
-        for (uint32_t i = 0u; i < g.told_count; ++i)
-            g.told[i] = g.told[i + 1u];
-    }
-    g.told[g.told_count++] = Told{swap, waits_for_copy, 0u};
+    frames_needed_locked();
+    g.times.add(swap, waits_for_copy);
 }
 
 bool node_words(IORegistryEntry *entry, const char *name, uint64_t *out, uint32_t count) noexcept {
@@ -489,9 +488,10 @@ bool start(ShownFn shown) noexcept {
     g.last.table = table;
     g.shape = static_cast<CursorPicture *>(kpi_IOMallocData(sizeof(CursorPicture)));
     g.cursor_lock = kpi_IOLockAlloc();
-    g.told = static_cast<Told *>(kpi_IOMallocData(kTold * sizeof(Told)));
+    g.times.list = static_cast<SwapTimes<Shown>::Entry *>(
+        kpi_IOMallocData(SwapTimes<Shown>::kMost * sizeof(SwapTimes<Shown>::Entry)));
     if (!g.panel || !g.last.pixels || !g.last.halves || !table || !g.line || !g.shape || !g.cursor_lock ||
-        !g.told) {
+        !g.times.list) {
         klog("[MT6893-DISP] off: no memory\n");
         return false;
     }
@@ -545,9 +545,11 @@ bool can_show(const Picture &p) noexcept {
            p.image.height <= 8192u;
 }
 
-IOReturn show(const Picture &picture, const Shown &swap) noexcept {
+IOReturn show(const Picture &given, const Shown &swap) noexcept {
+    Picture picture = given;
+    picture.handed_over = mt6893_gpu::hand_over(picture.surface);
     if (!g.started || !can_show(picture)) {
-        picture.release(picture.surface, picture.mapping);
+        give_back(picture);
         return g.started ? kIOReturnUnsupported : kIOReturnNotReady;
     }
     const auto take = [&] {
@@ -560,7 +562,7 @@ IOReturn show(const Picture &picture, const Shown &swap) noexcept {
         return true;
     };
     if (!wait_for(1000000u, take)) {
-        picture.release(picture.surface, picture.mapping);
+        give_back(picture);
         return kIOReturnBusy;
     }
     wake();
@@ -621,6 +623,20 @@ void set_power(bool on) noexcept {
     if (!g.started) return;
     Guard guard;
     g_scanout.on_next = on;
+    frames_needed_locked();
+}
+
+void rest(bool allowed) noexcept {
+    if (!g.started) return;
+    Guard guard;
+    g.rest.allow(allowed);
+    if (!allowed) frames_needed_locked();
+}
+
+bool is_on() noexcept {
+    if (!g.started) return true;
+    Guard guard;
+    return g_scanout.on_next;
 }
 
 Statistics statistics() noexcept {
@@ -631,11 +647,21 @@ Statistics statistics() noexcept {
         g.interrupt};
 }
 
+Life life() noexcept {
+    Guard guard;
+    return {g_scanout.frames, g.pictures, g_scanout.on_next, g.copying, g_scanout.cursor_next.visible};
+}
+
+bool running() noexcept {
+    return g.started;
+}
+
 void show_console() noexcept {
     if (!g.started) return;
     Guard guard;
     g_scanout.cursor_next.visible = false;
     if (g_scanout.next < 0) g_scanout.flip(kConsoleBuffer);
+    frames_needed_locked();
 }
 
 } // namespace malum::mt6893_display

@@ -79,6 +79,8 @@ struct Model : Io {
     // How jobs were started: next to another one, or without a flush of their whole address space since the last start
     unsigned together = 0, unflushed = 0;
     u32 flushed = 0;
+    bool caches_stuck = false, cores_stuck = false; // no answer; a reset mends the cores
+    unsigned rests = 0;
     bool late_report = false; // a stopped job faults once more just before it ends
     bool first_job_lost = true, reset_fails = false, slow_start = false;
     explicit Model(Memory &memory) : m(memory) {}
@@ -103,13 +105,18 @@ struct Model : Io {
     void write(u32 reg, u32 v) override {
         writes++;
         if (reg == 0x030) {
+            if (v == 8) { // clean and invalidate the caches
+                CHECK(r[0x160]);
+                if (!caches_stuck) gpu_raw |= 1u << 17;
+                return;
+            }
             CHECK(v == 1 || v == 2);
             if (reset_fails) return;
             for (auto &x : s) resets_while_waiting += x.active && x.faulted;
             locking = 0;
             for (auto &x : s) x = S{};
             for (auto &l : loading) l = {};
-            mmu_busy = false; offs_ignored = 0;
+            mmu_busy = cores_stuck = false; offs_ignored = 0;
             r.clear(); tlb.clear(); translations_dropped(); raw = state = mmu_raw = 0;
             for (auto &a : as) a = As{};
             gpu_raw |= 1 << 8; resets++;
@@ -117,9 +124,13 @@ struct Model : Io {
         }
         if (reg == 0x024) { gpu_raw &= ~v; return; }
         if (reg == 0x1a0) { r[0x160] = v; return; }
-        if (reg == 0x180) { CHECK(r[0x160]); r[0x140] = v; return; }
+        if (reg == 0x180) { CHECK(r[0x160]); if (!cores_stuck) r[0x140] = v; return; }
         if (reg == 0x190) { CHECK(r[0x160]); r[0x150] = v; return; }
-        if (reg == 0x1c0) { r[0x140] = 0; return; }
+        if (reg == 0x1c0) {
+            for (auto &x : s) CHECK(!x.active && !x.pending, "cores off under a job");
+            rests++, r[0x140] = 0;
+            return;
+        }
         if (reg == 0x1d0) { r[0x150] = 0; return; }
         if (reg == 0x1004) {
             raw &= ~v;

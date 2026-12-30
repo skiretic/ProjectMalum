@@ -1,0 +1,15 @@
+# The parts of Malum that make the Orange Pi 5 Plus's kernel. docs/BOARDS.md explains the fields.
+name = "Orange Pi 5 Plus"
+owner = "MordorMinion"
+drivers = ["experimental/rk3588"]
+boot = "u-boot"
+
+sources = [
+    "boot_device_rk3588.cpp",
+    "nvme_rk3588.cpp",
+    "nvme_smart_uc.cpp",
+    "osmetaclass_lock.cpp",
+    "kext_runtime.cpp",
+    "rk3588_entry.cpp",
+    "orange_pi_5_plus_entry.cpp",
+]

@@ -271,6 +271,47 @@ static void simple() {
 }
 
 // malum_gpu_order, and a slot that shows nothing while it takes over the next job.
+// The cores off between jobs. The model checks that no job starts without them, and that they do not go off under one.
+static void rests() {
+    auto r = std::make_unique<Rig>();
+    const u32 out = 0x80000;
+    const auto job = [&](u32 i) { return r->gpu.submit(Vertex, {.chain = r->job(0, i, G77_JOB_WRITE_VALUE, i, Rig::VA + out + 4 * i)}); };
+    for (u32 i = 1; i <= 200; i++) {
+        CHECK(r->gpu.lie_down() && r->gpu.lies() && !r->gpu.lie_down());
+        CHECK(!r->g.read(0x140) && !r->g.read(0x150) && r->g.read(0x160)); // the L2 stays
+        CHECK(job(i) == i);
+        r->run();
+        r->gpu.hold(true), r->gpu.hold(false); // a change of the clock starts nothing either
+        r->gpu.watch(i * 1000000ull, 500000);
+        CHECK(r->log.jobs.size() == i - 1 && r->gpu.queued(Vertex) == 1);
+        CHECK(r->gpu.flush(0, Rig::VA, 4096)); // memory comes and goes meanwhile
+        r->gpu.get_up();
+        CHECK(!r->gpu.lies() && !r->gpu.lie_down()); // not under a job
+        r->run();
+        CHECK(r->log.jobs.size() == i && r->log.jobs.back().status == Done && r->result(0, out + 4 * i) == i);
+    }
+    CHECK(r->g.rests == 200 && r->g.resets == 2);
+    r->gpu.hold(true);
+    CHECK(!r->gpu.lie_down());
+    r->gpu.hold(false);
+    r->g.caches_stuck = true; // they do not say that they are clean: the cores stay
+    CHECK(!r->gpu.lie_down() && r->g.rests == 200 && r->g.read(0x140));
+    r->g.caches_stuck = false;
+    CHECK(r->gpu.lie_down());
+    r->g.cores_stuck = true; // they do not come: a reset, and the job that waits runs after it
+    CHECK(job(201) == 201);
+    r->gpu.get_up();
+    CHECK(r->gpu.lies() && r->log.jobs.size() == 200);
+    r->gpu.watch(300000000, 500000);
+    CHECK(!r->gpu.lies() && r->g.resets == 3 && r->gpu.resets() == 1);
+    r->run();
+    CHECK(r->log.jobs.size() == 201 && r->log.jobs.back().status == Done && r->result(0, out + 4 * 201) == 201);
+    CHECK(r->gpu.lie_down()); // macOS stops meanwhile
+    CHECK(job(202) == 202 && r->gpu.halt());
+    r->gpu.get_up();
+    CHECK(!r->g.read(0x140) && !r->gpu.queued(Vertex) && r->log.jobs.back().status != Done);
+}
+
 static void orders() {
     const u32 out = 0x80000;
     for (unsigned gap : {1u, 2u})
@@ -415,7 +456,7 @@ static u64 random_run(unsigned seed, int count, unsigned gap = 0, u32 order = 0)
             left--;
         } break;
         case 3: case 4: r->g.step(0); break;
-        case 5: r->g.step(1); break;
+        case 5: r->g.step(1); if (seed & 32) { if (r->gpu.lies()) r->gpu.get_up(); else (void)r->gpu.lie_down(); } break;
         case 6: if (r->gpu.idle() && order) r->gpu.hold(rand() % 2); else r->gpu.hold(false);
             if (r->g.raw && rand() % 2) r->gpu.job_interrupt(); break;
         case 7: if (r->g.mmu_raw && rand() % 2) r->gpu.mmu_interrupt(); {
@@ -448,6 +489,7 @@ static u64 random_run(unsigned seed, int count, unsigned gap = 0, u32 order = 0)
 int main() {
     tables();
     simple();
+    rests();
     orders();
     u64 jobs = 0;
     for (unsigned seed = 0; seed < 400; seed++) jobs += random_run(seed, 500);

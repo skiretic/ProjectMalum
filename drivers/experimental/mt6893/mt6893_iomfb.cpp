@@ -14,6 +14,8 @@
 #include "mt6893_gpu_client.hpp"
 #include "mt6893_hid.hpp"
 #include "mt6893_registry.hpp"
+#include "mt6893_screen_off.hpp"
+#include "mt6893_unfreeze.hpp"
 #include "v3d_service_class.hpp"
 
 namespace malum::mt6893_iomfb {
@@ -41,6 +43,7 @@ struct Client {
     task_t task;
     IOLock *lock;
     bool closed;
+    int32_t pid; /* mt6893_unfreeze::opened() */
     display::SwapReceipts swaps;
     uint32_t surfaces[4];
 };
@@ -165,6 +168,7 @@ IOReturn submit(void *self, const void *record, uint32_t bytes) noexcept {
     disp::Swap swap;
     if (!disp::Swap::read(record, bytes, kSwapLayout, swap)) return kIOReturnBadArgument;
     if (!c.swaps.claim(swap.id)) return kIOReturnNotReady;
+    if (c.pid) mt6893_unfreeze::swapped();
     mt6893_backlight::set(swap.brightness);
     const disp::Shown told{swap.id, swap.requested, 0u, self};
     bool will_tell = false;
@@ -225,19 +229,22 @@ IOReturn submit(void *self, const void *record, uint32_t bytes) noexcept {
 
 /* ---- notifications ---- */
 
-/* QuartzCore sets the phase of its own display clock by these. */
-void swap_shown(const disp::Shown &swap) noexcept {
-    if (!g_notify->info_wanted(0u)) return;
+/* QuartzCore sets the phase of its own display clock by these, and a program's drawables get their presentedTime from them. */
+bool swap_shown(const disp::Shown &swap) noexcept {
+    if (!g_notify->info_wanted(0u)) return false;
+    bool told = false;
     kpi_IOLockLock(g_notify_lock);
     g_notify->for_frame_info(0u, swap.client, [&](hotplug::NotifyClient<void> &to) {
         uint64_t a[frameinfo::kMaxArgs];
         const uint32_t n =
             frameinfo::message(a, to.info.tags, swap.id, swap.time, to.info.last, swap.requested);
         if (swap.time > to.info.last) to.info.last = swap.time;
-        (void)kpi_IOUserClient_sendAsyncResult64WithOptions(to.info.ref, kIOReturnSuccess, a, n,
-                                                            1u /* kIOUserNotifyOptionCanDrop */);
+        told = kpi_IOUserClient_sendAsyncResult64WithOptions(to.info.ref, kIOReturnSuccess, a, n,
+                                                             1u /* kIOUserNotifyOptionCanDrop */) ==
+               kIOReturnSuccess;
     });
     kpi_IOLockUnlock(g_notify_lock);
+    return told;
 }
 
 void forget_client(void *self) noexcept {
@@ -284,6 +291,7 @@ bool client_init(void *self, task_t task, void *security, uint32_t type, OSDicti
     Client &c = *client(self);
     c.task = task;
     c.lock = kpi_IOLockAlloc();
+    if (c.lock) c.pid = mt6893_unfreeze::opened();
     return c.lock != nullptr;
 }
 
@@ -291,12 +299,14 @@ IOReturn client_close(void *self) noexcept {
     Client &c = *client(self);
     if (c.lock) {
         kpi_IOLockLock(c.lock);
+        if (!c.closed) mt6893_unfreeze::closed(c.pid);
         c.closed = true;
         c.swaps.cancel_all();
         kpi_IOLockUnlock(c.lock);
     }
     forget_client(self);
     disp::set_power(true);
+    mt6893_screen_off::screen(true);
     (void)kpi_IOService_terminate(static_cast<IOService *>(self), 0u);
     return kIOReturnSuccess;
 }
@@ -360,6 +370,7 @@ IOReturn call(void *self, uint32_t method, const Arguments &x) noexcept {
         if (!x.in(1u)) return kIOReturnBadArgument;
         disp::set_power(x.scalar(0u) != 0u);
         mt6893_backlight::set_power(x.scalar(0u) != 0u);
+        mt6893_screen_off::screen(x.scalar(0u) != 0u);
         return kIOReturnSuccess;
     case 17u: /* set_gamma_table: kept, not applied */
         if (!x.a->structureInput || x.a->structureInputSize != kGammaBytes) return kIOReturnBadArgument;

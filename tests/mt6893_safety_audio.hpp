@@ -33,7 +33,7 @@ static void fresh_audio(const char *args, const std::string &property) {
         false;
     mt6893_i2c::g_held = false;
     hw::g_kernel.field_wall = mt6893_audio::kGainFieldMax;
-    mt6893_pmic::g_loud_headphones = false;
+    mt6893_pmic::g_loud_headphones = mt6893_pmic::g_loud_speakers = false;
     model::g_jack = mt6893_audio::jack::SimChip();
     hw::g_taken = 0u;
     hw::g_open = hw::g_microphone = hw::g_ended = false;
@@ -67,7 +67,7 @@ static void audio_driver() {
         kpi_IOSleep(10u);
         CHECK(hw::tick(kOut));
     }
-    CHECK(model::reg(model::kAfe + 0x10Cu) == 63311u << 16 && (model::g_pmic[0x260Cu] & 31u) == 18u);
+    CHECK(model::reg(model::kAfe + 0x10Cu) == 63311u << 16 && model::g_pmic[0x260Cu] == (11u << 7 | 11u));
     hw::stop(kOut);
     CHECK(off() && !hw::position(kOut, at) && model::reg(model::kAfe + 0x10Cu) == 0u);
     hw::rest();
@@ -82,6 +82,8 @@ static void audio_driver() {
         CHECK(hw::tick(kOut) && hw::tick(kIn));
     }
     hw::stop(kIn);
+    bool stopped = false; /* a tick that comes too late: no failure, for either */
+    CHECK(!hw::tick(kIn, &stopped) && stopped && hw::tick(kOut, &stopped) && !stopped);
     CHECK(!hw::position(kIn, at) && (model::g_pmic[0x2508u] & 0x1007u) == 0u && model::g_pmic[0x2526u] == 0u);
     kpi_IOSleep(10u);
     CHECK(hw::tick(kOut) && !hw::headphones() && !off());
@@ -125,7 +127,8 @@ static void audio_driver() {
     CHECK(hw::open() && hw::start(kOut, kPhys, kRing) && (model::reg(model::kAfe + 0x4Cu) & 0x13u) == 0x11u);
     CHECK(safety::amplifiers_off(200u, true) && off());
     hw::stop(kOut);
-    CHECK(!hw::start(kOut, kPhys, kRing) && off() && logged("an amplifier did not take its settings"));
+    CHECK(!hw::start(kOut, kPhys, kRing) && off() && logged("an amplifier did not take its settings") &&
+          logged("the left amplifier is silent: register 0x"));
     /* Headphones only: also without settings in the image, and if there are any, they are not taken. */
     for (const bool there : {false, true}) {
         fresh("malum_audio_jack=3");
@@ -203,7 +206,7 @@ static void audio_driver() {
             for (int i = 0; i < ticks; ++i) {
                 kpi_IOSleep(10u);
                 CHECK(hw::tick(kOut));
-                if (!off()) CHECK(level() < -10.2 && !mt6893_i2c::amplifiers_forbidden());
+                if (!off()) CHECK(level() < -3.2 && !mt6893_i2c::amplifiers_forbidden());
                 most = std::max(most, level());
                 if (plugged)
                     CHECK(off() && !mt6893_i2c::Session(mt6893_i2c::Bus::I2c7, 10u).write(0x58u, none, 2u));
@@ -215,15 +218,14 @@ static void audio_driver() {
             model::g_jack.plug(false);
             kpi_IOSleep(500u);
             CHECK(hw::start(kOut, kPhys, kRing) && !hw::headphones());
-            CHECK(std::abs(play(false, 100) + 10.3) < 0.05 && !off());
+            CHECK(std::abs(play(false, 100) + 3.3) < 0.05 && !off());
             model::g_jack.plug(true);
             CHECK(std::abs(play(true, 100) - (loud ? -1.3 : -28.3)) < 0.05 && hw::headphones());
             CHECK(mt6893_i2c::amplifiers_forbidden() == loud);
             model::g_jack.plug(false);
-            CHECK(std::abs(play(false, 200) - (loud ? -1.3 : -10.3)) <
-                  0.05); /* first still the headphones' */
-            CHECK(!off() && !hw::headphones() && std::abs(level() + 10.3) < 0.05);
-            CHECK(!mt6893_i2c::amplifiers_forbidden() && model::g_pmic[0x260Cu] == (18u << 7 | 18u));
+            CHECK(std::abs(play(false, 200) - (loud ? -1.3 : -3.3)) < 0.05); /* first still the headphones' */
+            CHECK(!off() && !hw::headphones() && std::abs(level() + 3.3) < 0.05);
+            CHECK(!mt6893_i2c::amplifiers_forbidden() && model::g_pmic[0x260Cu] == (11u << 7 | 11u));
             CHECK(!mt6893_pmic::Session(10u).update(0x260Cu, 0x0F9Fu, 9u << 7 | 9u));
             model::g_jack.plug(true);
             (void)play(true, 100);
@@ -236,7 +238,7 @@ static void audio_driver() {
         (void)mt6893_pmic::end_loud_headphones();
         CHECK(mt6893_i2c::amplifiers_forbidden());
     }
-    /* -10.3 dB is the speakers' most, whoever asks for more, without any malum_audio_cap: at the gain field, at the headphone buffer and for
+    /* -3.3 dB is the speakers' most, whoever asks for more, without any malum_audio_cap: at the gain field, at the headphone buffer and for
      * an amplifier that is to go on beside a loud buffer. Also with a cap above full scale, and at every tick around a plug that goes out. */
     for (const char *args : {"", "malum_audio_loud=1", "malum_audio_loud=1 malum_audio_cap=4294967295"}) {
         fresh(args);
@@ -249,14 +251,14 @@ static void audio_driver() {
                 hw::g_kernel.write(mt6893_audio::Block::Afe, 0x10Cu, more << 16);
             CHECK(field() == before && before <= 63311u);
             if (!off()) { /* they are on: the buffer goes no higher, bit by bit or whole */
-                for (uint32_t index = 0u; index < 18u; ++index)
+                for (uint32_t index = 0u; index < 11u; ++index)
                     for (const uint16_t mask :
                          {uint16_t{0x0F9Fu}, uint16_t{0xFFFFu}, uint16_t{0x1Fu}, uint16_t{0xF80u}})
                         CHECK(!mt6893_pmic::Session(10u).update(
                             0x260Cu, mask, static_cast<uint16_t>((index << 7 | index) & mask)));
-                CHECK(buffer() == was && (was & 31u) >= 18u && (was >> 7 & 31u) >= 18u);
+                CHECK(buffer() == was && was == (11u << 7 | 11u));
             } else if ((was & 31u) <
-                       18u) { /* the buffer is loud: they do not go on, and are not given free */
+                       11u) { /* the buffer is loud: they do not go on, and are not given free */
                 const uint8_t on[2] = {1u, mt6893_i2c::kAmplifierOn};
                 for (const uint8_t address : mt6893_i2c::kAmplifiers)
                     CHECK(!mt6893_i2c::Session(mt6893_i2c::Bus::I2c7, 10u).write(address, on, 2u));
@@ -272,7 +274,7 @@ static void audio_driver() {
             if (i % 300 == 100) CHECK(off() && field() == 0u); /* the first look after the plug */
             refused();
         }
-        CHECK(!off() && field() == 63311u && (buffer() & 31u) == 18u);
+        CHECK(!off() && field() == 63311u && (buffer() & 31u) == 11u);
     }
     /* The bus is held by somebody for good: no waiting for ever, no sound. */
     fresh();

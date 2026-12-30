@@ -18,6 +18,10 @@ struct Drains {
     uint64_t longest_us;
 };
 Drains drains() noexcept;
+/* The shader cores off until get_up(), if no job is queued. Jobs that come meanwhile wait. For the thread that changes the clock: it is told
+ * of each job by clock_wake(). */
+bool lie_down() noexcept;
+void get_up() noexcept;
 Fault check_clock() noexcept; /* reads only */
 /* What the registers say now; all 0 for a simulated GPU. */
 struct ClockReading {

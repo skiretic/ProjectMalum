@@ -2,6 +2,8 @@
  * Runs from the kexec image, MMU and caches off. Its messages open the RAM console that the kernel continues. */
 #include <stdint.h>
 #include "loader.h"
+#include "cores.h"
+#include "crash_report.h"
 #include "ramlog.h"
 #include "../kext/rotate.h"
 #include "screen.h"
@@ -112,11 +114,6 @@ static void quiet_gic(void) {
 #endif
 
 #ifdef XHCI_PA
-static uint64_t ticks(void) {
-    uint64_t now;
-    __asm__ volatile("isb\n mrs %0, cntvct_el0" : "=r"(now));
-    return now;
-}
 #include "usb_halt.h"
 #endif
 
@@ -178,7 +175,8 @@ const uint8_t *command_line(uint64_t fdt, const char *key) {
     if (!fdt || fdt & 7 || *(const uint32_t *)fdt != 0xedfe0dd0) return 0;
     const uint32_t size = __builtin_bswap32(((const uint32_t *)fdt)[1]);
     if (size > 0x200000 || size < 0x200) return 0;
-    for (const uint8_t *const end = p + size - length - 1; p < end; ++p) {
+    /* Up to the last byte: the kernel's kexec packs the tree, with the name of the property that it added last at the end. */
+    for (const uint8_t *const end = p + size - length - 1; p <= end; ++p) {
         uint32_t n = 0;
         while (n < length && p[n] == key[n])
             ++n;
@@ -188,8 +186,11 @@ const uint8_t *command_line(uint64_t fdt, const char *key) {
 }
 
 #include "fan.h"
-#ifdef FAN
+#if defined(FAN) || defined(FROM_BOOTLOADER)
 #include "fuses.h"
+#endif
+#ifdef FROM_BOOTLOADER
+#include "clock_memory.h"
 #endif
 
 /* "macos.thermal=" is a record from thermal_handover.py, in hexadecimal. The kext checks it (mt6893_safety_proto.hpp);
@@ -333,6 +334,8 @@ void loader_main(uint64_t base, uint64_t fdt) {
     uint64_t start;
     __asm__ volatile("isb\n mrs %0, cntvct_el0" : "=r"(start));
     clean_invalidate(LOG_PA, LOG_SIZE);
+    clean_invalidate(CR_PA, CR_SIZE);
+    const uint32_t last_end = cr_take((cr_bytes)LOG_PA, LOG_SIZE - RL_TEXT, (cr_bytes)CR_PA);
     for (uint64_t i = 0; i < LOG_SIZE; i += 8)
         FIELD(i) = 0;
     FIELD(RL_SIZE) = LOG_SIZE - RL_TEXT;
@@ -356,6 +359,11 @@ void loader_main(uint64_t base, uint64_t fdt) {
     hex(freq);
     put('\n');
     if (el >> 2 != 1) stop("not at EL1");
+    if (last_end != CR_GOOD) {
+        puts_("[loader] the last run did not end well: ");
+        puts_(cr_cause(last_end));
+        put('\n');
+    }
 #ifdef FAN
     start_fan(fdt);
 #endif
@@ -413,6 +421,9 @@ void loader_main(uint64_t base, uint64_t fdt) {
 #ifdef GICD_PA
     quiet_gic();
 #endif
+#ifdef FROM_BOOTLOADER
+    forget_old_table(fdt, payload.cores.sram);
+#endif
     set_up_cores(fdt, &payload.cores, freq);
 #ifdef TRACE_PA
     start_monitor();
@@ -425,6 +436,7 @@ void loader_main(uint64_t base, uint64_t fdt) {
         FIELD(RL_START) = start;
         FIELD(RL_HZ) = freq;
         FIELD(RL_LAST) = start + (payload.run_s - WDT_S) * freq;
+        cr_set((cr_bytes)CR_PA, CR_LIMIT, FIELD(RL_LAST));
         FIELD(RL_TEST) = payload.test;
         FIELD(RL_TEST_AT) = start + payload.test_s * freq;
         FIELD(RL_WDT_PA) = WDT_PA;

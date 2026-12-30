@@ -5,7 +5,9 @@
  * board is warm, at 57 C or without readings the input too, and both come back to what they were. If the supply is unplugged
  * while its limit is low, that follows the next one, 1.5 A and what it was before at most. With a contract for more than 5 V
  * only the battery's current goes down against heat, with 2 and 3 too. 2 lets the input go up
- * to what the supply offers, 2.5 A at most. 3 also lets the battery take up to 1.5 A, as Linux does. malum_charge_sim=1
+ * to what the supply offers, 1.5 A at most, and lowers the voltage at which the charger takes no more to Linux's 4.4 V. 3 allows 2.5 A
+ * from a supply that offers 3 A, and also lets the battery take up to 1.5 A, both as Linux does, the second while the other charger is
+ * known to be off. malum_charge_sim=1
  * to 6 is a made-up charger for QEMU: a good supply, a weak one, one that comes and goes, none, one that the charger
  * loses for 3 s in every 7, plugs in both ways.
  * malum_port=1 with any of them: once the supply that Linux left has gone, the port is made ready for a plug either way
@@ -14,7 +16,7 @@
  * malum_battery=1 with any of them shows macOS a battery. Then macOS uses its settings for laptops, which sleep after a minute
  * without input: only with mt6893_awake.cpp.
  *
- * Written are the input limit, the battery's current and, with malum_port, three registers of the USB-C controller;
+ * Written are the input limit and its floor, the battery's current and, with malum_port, three registers of the USB-C controller;
  * mt6893_i2c.hpp lets nothing else through. The boost converter, the voltage and the second charger are never written, and
  * nothing is while the port gives power. */
 
@@ -26,6 +28,7 @@
 #include "mt6893_charge.hpp"
 #include "mt6893_charge_policy.hpp"
 #include "mt6893_i2c.hpp"
+#include "mt6893_pd.hpp"
 #include "mt6893_registry.hpp"
 #include "mt6893_safety.hpp"
 #include "vma2_kpi.hpp"
@@ -192,10 +195,11 @@ template <class AnyBus> bool look_at(AnyBus &bus, Look &l) noexcept {
 /* Down before up, and the supply's side before the battery's. The battery's goes down even if the supply's was refused. A limit
  * that is already below the lowest one stays, except that a new supply gets that much. */
 template <class AnyBus> bool apply(AnyBus &bus, const Look &l, const Decision &d) noexcept {
-    bool ok = true;
+    bool ok = d.floor_mv == 0 || floor_mv(l.floor) == d.floor_mv ||
+              bus.write(kFloorReg, with_floor(l.floor, d.floor_mv));
     const bool heat = d.why == Why::Hot || d.why == Why::Blind;
     if (d.input_ma != 0 && input_ma(l.input) != d.input_ma && !(heat && input_ma(l.input) < d.input_ma))
-        ok = bus.write(kInputReg, with_input(l.input, d.input_ma));
+        ok = bus.write(kInputReg, with_input(l.input, d.input_ma)) && ok;
     if ((ok || d.current_ma < current_ma(l.current)) && d.current_ma != 0 &&
         current_ma(l.current) != d.current_ma &&
         !(d.current_ma == kLeastMa && current_ma(l.current) < kLeastMa))
@@ -224,8 +228,12 @@ void print(const char *what, const Look &l, const Decision &d, const mt6893_safe
          "%d mV %d mA, about %u %%, board %d (%x %x %x %x %x %x %x %x, %x %x %x, %x)\n",
          what, name(d.why), input_ma(l.input), d.input_ma != 0 ? d.input_ma : input_ma(l.input),
          current_ma(l.current), d.current_ma != 0 ? d.current_ma : current_ma(l.current), offered_ma(l.pins),
-         (l.listens & 1u) != 0u ? " or by contract" : "", r.mv, r.ma, percent, r.board_mc, l.boost, l.select,
-         l.input, l.voltage, l.floor, l.current, l.watchdog, l.events, l.pins, l.power, l.listens, g.state);
+         l.talk == Talk::Nine     ? ", agreed 9 V"
+         : l.talk == Talk::Five   ? ", agreed 5 V"
+         : (l.listens & 1u) != 0u ? " or by contract"
+                                  : "",
+         r.mv, r.ma, percent, r.board_mc, l.boost, l.select, l.input, l.voltage, l.floor, l.current,
+         l.watchdog, l.events, l.pins, l.power, l.listens, g.state);
 }
 
 /* The battery in macOS: percent, and whether a supply is there. */
@@ -259,13 +267,13 @@ void tell_macos(const Gauge &gauge, const Shown &shown, bool first) noexcept {
 }
 
 void run(void *) noexcept {
-    Policy policy(g.mode >= 3u, g.port != 0u ? kMostPlainMa : kMostInputMa);
+    Policy policy(g.mode >= 3u);
     HeatOnly heat_only;
     bool refused = false, was_warm = false; /* refused: the charger did not keep what was written */
     uint32_t refused_at = 0u;
     Port port;
-    bool ours = false,
-         blinked = false; /* with malum_port: Linux's supply is gone; one short look found no voltage */
+    bool ours = g.port != 0u && mt6893_safety::from_bootloader(), /* there never was a contract of Linux's */
+        blinked = false; /* with malum_port: Linux's supply is gone; one short look found no voltage */
     uint32_t port_failed = 0u;
     Gauge gauge;
     Shown shown;
@@ -275,7 +283,7 @@ void run(void *) noexcept {
     uint32_t log_at = 0u, battery_at = 0u, wrong = 0u, failed = 0u;
     Why printed = Why::Hold;
     int32_t printed_ma = -1;
-    bool told = false, supply_told = false;
+    bool told = false, supply_told = false, told_sink = false;
     while (__atomic_load_n(&g.stopping, __ATOMIC_ACQUIRE) == 0u) {
         const auto now = static_cast<uint32_t>((now_usec() - start) / 1000u);
         const mt6893_safety::Reading r = mt6893_safety::last_reading();
@@ -283,6 +291,7 @@ void run(void *) noexcept {
         Look l;
         l.now_ms = now;
         l.heat_ok = fresh && r.soc_ok && r.board_ok;
+        l.alone = g.sim != 0u || mt6893_safety::second_charger_off();
         l.board_mc = r.board_mc;
         l.chip_mc = r.soc_mc;
         Decision d, todo;
@@ -290,6 +299,15 @@ void run(void *) noexcept {
         const bool waits = refused && now - refused_at < kRefusedMs;
         const bool wrote = with_bus(kWaitMs, [&](auto &bus) {
             l.ok = look_at(bus, l);
+            const mt6893_pd::Agreed agreed = mt6893_pd::agreed(); /* changes only with the bus held */
+            l.talk = agreed.talk;
+            l.talk_ma = agreed.ma;
+            const uint8_t pins = l.pins, power = l.power;
+            if (l.ok && ours) as_sink(l, g.role);
+            if (l.ok && !told_sink && (pins != l.pins || power != l.power)) {
+                told_sink = true;
+                klog("[MT6893-CHARGE] the port says %x %x: we are the sink\n", pins, power);
+            }
             const Look real = l;
             if (blinked)
                 l.power &= static_cast<uint8_t>(~(1u << 2)); /* gone and back: another one, perhaps */
@@ -421,7 +439,7 @@ bool quiesce(uint32_t wait_ms) noexcept {
             !bus.read(kCharger, kFloorReg, floor) || !bus.read(kCharger, kCurrentReg, current))
             return false;
         if ((boost & 1u) != 0u) return true;
-        const bool stays = by_contract(floor);
+        const bool stays = by_contract(floor) && !mt6893_pd::enabled();
         const bool less =
             stays || input_ma(input) <= kLeastMa || bus.write(kInputReg, with_input(input, kLeastMa));
         const bool ok = (g.asked < 2u || current_ma(current) <= kLeastMa ||
@@ -442,7 +460,7 @@ void start() noexcept {
     klog("[MT6893-CHARGE] %s%s%s\n",
          g.mode == 1u   ? "only reading, and less for the battery when the board is warm"
          : g.mode == 2u ? "the input follows the supply"
-                        : "the input follows the supply, the battery may take more",
+                        : "the input follows the supply, 2500 mA at most, the battery may take more",
          g.port != 0u ? "; after Linux's supply the port and the input limit are ours" : "",
          g.sim != 0u ? ", SIMULATED" : "");
     if (argument("malum_battery", 0u) == 1u && mt6893_awake::hold()) publish_battery();

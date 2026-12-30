@@ -7,6 +7,8 @@ finds at boot):
   - 0x00080000 : Pi 5 EEPROM loads kernel_2712.img (~78 MiB, ends < 0x05000000)
   - 0x06000000 : VideoCore Property Mailbox request/response buffer (144 B)
   - 0x06001000 : Stage-1 EL2 4 KiB L1 identity page table (1 GiB blocks, torn down before EL2 entry)
+  - 0x20000000 : how many kernel panics in a row (12 B, panic_restart.h says why here). Leave it alone: it has to
+                 survive the restart and the next run of macOS
   - 0x40080000 : vma2_el2_pi5.bin (9.6 KiB, HCR_EL2.VM=0 pure-EL1 boot stub)
   - 0x42FE4000 : PHYS_BASE & External TrustCache (23.3 KiB, < segLOWEST!)
   - 0x43004000 : vma2_arm64_e.img (81.67 MB static arm64e->v8.2 + 3.2 KiB EL1 (e)/GICv2 shim)
@@ -57,6 +59,7 @@ STAGE1_DRAM_GIB_COUNT = 16
 STAGE1_MMIO_GIB_START = 64
 STAGE1_MMIO_GIB_COUNT = 64
 INITRD_STAGE_PA = 0x08000000  # Optional 358 MiB initramfs staging (if used)
+PANIC_NOTE_PA   = 0x20000000  # panic_restart.h
 CONSOLE_UART_PA = {"rp1": 0x1c00030000, "debug": 0x107d001000}  # RP1 UART0 (GPIO14/15), J14 debug UART
 ARM_IO_BASE     = 0x1000000000
 VC_MBOX_PA      = 0x107c013880
@@ -109,6 +112,24 @@ def add_bt_uart_node(dt: DeviceTree) -> None:
         "reg": Property("reg", struct.pack("<QQ", 0x7d50c000, 0x20)),
         "interrupt-parent": Property("interrupt-parent", gic_phandle),
         "interrupts": Property("interrupts", struct.pack("<II", 276 + 32, 1)),
+    }
+    dt.children.setdefault("/device-tree/arm-io", []).append(path)
+    dt.children[path] = []
+
+
+def add_watchdog_node(dt: DeviceTree) -> None:
+    """The interrupt that feeds the hardware watchdog: system timer 7c003000, channel 3, GIC SPI 67, level-high."""
+    path = "/device-tree/arm-io/watchdog"
+    gic_phandle = dt.get("/device-tree/arm-io/gic", "AAPL,phandle")
+    if path in dt.nodes or len(gic_phandle) != 4 or not any(gic_phandle):
+        raise ValueError("unexpected watchdog node or invalid GIC phandle")
+    # /arm-io maps 0x10_0000_0000 upwards.
+    dt.nodes[path] = {
+        "name": Property("name", b"watchdog\x00"),
+        "compatible": Property("compatible", b"malum,pi5-watchdog\x00"),
+        "reg": Property("reg", struct.pack("<QQQQ", 0x7d200000, 0x28, 0x7c003000, 0x1c)),
+        "interrupt-parent": Property("interrupt-parent", gic_phandle),
+        "interrupts": Property("interrupts", struct.pack("<II", 67 + 32, 1)),
     }
     dt.children.setdefault("/device-tree/arm-io", []).append(path)
     dt.children[path] = []
@@ -186,6 +207,25 @@ def drop_product_util(dt: DeviceTree) -> bool:
         pending.extend(dt.children.pop(current, ()))
         del dt.nodes[current]
     return True
+
+
+def unwrap_trustcache(raw_tc: bytes) -> bytes:
+    """Return the raw TrustCache v1/v2 payload of a raw or IM4P-wrapped TrustCache file."""
+    if len(raw_tc) >= 4 and struct.unpack_from("<I", raw_tc, 0)[0] in (1, 2):
+        return raw_tc
+    if raw_tc[:1] == b"\x30":
+        def _tlv(b, o):
+            t = b[o]; o += 1; length = b[o]; o += 1
+            if length & 0x80:
+                nb = length & 0x7f; length = int.from_bytes(b[o:o+nb], "big"); o += nb
+            return t, o, o + length
+        _, pos, end = _tlv(raw_tc, 0)
+        elems = []
+        while pos < end:
+            t, vs, ve = _tlv(raw_tc, pos); elems.append((t, raw_tc[vs:ve])); pos = ve
+        assert len(elems) >= 4 and elems[0][1] == b"IM4P" and elems[3][0] == 0x04
+        return elems[3][1]
+    return raw_tc
 
 
 DEBUG_ACK_PS = 1_000_000_000_000  # 1 s
@@ -610,23 +650,6 @@ def main():
     for line in dt.resolve_placeholders():
         print(f"[PI5-M27] DT placeholder {line}")
 
-    def _unwrap_tc(raw_tc: bytes) -> bytes:
-        if len(raw_tc) >= 4 and struct.unpack_from("<I", raw_tc, 0)[0] in (1, 2):
-            return raw_tc
-        if raw_tc[:1] == b"\x30":
-            def _tlv(b, o):
-                t = b[o]; o += 1; length = b[o]; o += 1
-                if length & 0x80:
-                    nb = length & 0x7f; length = int.from_bytes(b[o:o+nb], "big"); o += nb
-                return t, o, o + length
-            _, pos, end = _tlv(raw_tc, 0)
-            elems = []
-            while pos < end:
-                t, vs, ve = _tlv(raw_tc, pos); elems.append((t, raw_tc[vs:ve])); pos = ve
-            assert len(elems) >= 4 and elems[0][1] == b"IM4P" and elems[3][0] == 0x04
-            return elems[3][1]
-        return raw_tc
-
     def _macho_cdhashes(bin_path: Path) -> list:
         b = bin_path.read_bytes()
         magic = struct.unpack_from("<I", b, 0)[0]
@@ -670,7 +693,7 @@ def main():
         return hashes
 
     if args.trustcaches:
-        mods = [_unwrap_tc(Path(p.strip()).read_bytes()) for p in args.trustcaches.split(",") if p.strip()]
+        mods = [unwrap_trustcache(Path(p.strip()).read_bytes()) for p in args.trustcaches.split(",") if p.strip()]
         # Merge all TrustCache v2 entry tables into ONE sorted Module 0 so XNU loads 100%
         # of entries (XNU skips external module indices >= 2 as engineering trustcaches).
         versions = [struct.unpack_from("<I", m, 0)[0] if len(m) >= 24 else None for m in mods]
@@ -721,13 +744,15 @@ def main():
             tc_blob = struct.pack(f"<I{len(mods)}I", len(mods), *offs) + bytes(body)
             print(f"[PI5-M27] Packed {len(mods)} TrustCache modules ({len(tc_blob):,} B)")
     elif args.trustcache is not None:
-        raw_tc = _unwrap_tc(args.trustcache.read_bytes())
+        raw_tc = unwrap_trustcache(args.trustcache.read_bytes())
         tc_blob = struct.pack("<II", 1, 8) + raw_tc if (len(raw_tc) >= 4 and struct.unpack_from("<I", raw_tc, 0)[0] in (1, 2)) else raw_tc
     else:
         tc_blob = TC_IMG.read_bytes()
     assert len(tc_blob) <= (KC_PA - TC_PA), f"TrustCache too large: {len(tc_blob)}"
     kc_blob = KC_IMG.read_bytes()
     rd_sz = RD_IMG.stat().st_size if args.with_ramdisk else 0
+    if INITRD_STAGE_PA + rd_sz > PANIC_NOTE_PA:
+        raise SystemExit(f"The ramdisk ends above {PANIC_NOTE_PA:#x}, where the EL2 stub counts kernel panics")
     top_kd = (((RD_PA + rd_sz) if rd_sz else (BA_PA + 0x10000)) + 0x3fffff) & ~0x3fffff
     if top_kd + 0x1000000 > panic_pa:
         raise SystemExit(f"Boot payloads end at {top_kd:#x}, too close to the panic region at {panic_pa:#x}")
@@ -837,6 +862,7 @@ def main():
     dt.children.setdefault("/device-tree/arm-io", []).append(wifi_path)
     dt.children[wifi_path] = []
     add_bt_uart_node(dt)
+    add_watchdog_node(dt)
     dt.put("/device-tree/chosen", "pi5-wifi-firmware", bytes(radio_firmware.WIFI_DESC_BYTES))
     dt.put("/device-tree/chosen", "pi5-bluetooth-hcd", bytes(radio_firmware.HCD_DESC_BYTES))
 
@@ -905,7 +931,8 @@ def main():
     # -engineering_sample_hide_status: stock XNU then reports hw.engineering_sample = 0 instead of 1 (the
     # vma2 /chosen says certificate-production-status 0). Only that sysctl reads it; Geekbench Browser
     # drops results from machines that report 1.
-    parts = ["debug=0x14e", "serial=3", "-v", "-noprogressonce", "keepsyms=1", "-vm_compressor_wk_sw",
+    # debug: without DB_NMI (0x4). With it, and SIP off, XNU stays in a panic until the power goes.
+    parts = ["debug=0x14a", "serial=3", "-v", "-noprogressonce", "keepsyms=1", "-vm_compressor_wk_sw",
              "-engineering_sample_hide_status"]
     if args.cpus != 4:
         parts.append(f"cpus={args.cpus}")

@@ -128,9 +128,17 @@ inline constexpr uint32_t battery_percent(int32_t mv, int32_t ma) noexcept {
     return 100u;
 }
 
-/* Second charger (SGM41513), read only. */
+/* Second charger (SGM41513): only ever switched off. Registers 0x09 and 0x0E would lose what they hold when read. */
 inline constexpr uint8_t kCharger2Control = 0x01u;
 inline constexpr uint8_t kCharger2On = 1u << 4;
+inline constexpr uint8_t kCharger2Converter = 1u << 5; /* gives 5 V to the port */
+inline constexpr uint8_t kCharger2Restart = 1u << 6;   /* restarts its watchdog */
+inline constexpr uint8_t kCharger2Timer = 0x05u, kCharger2Watchdog = 3u << 4;
+inline constexpr uint8_t kCharger2Part = 0x0Bu, kCharger2PartMask = 0x78u;
+/* 0 is this device's, 1 the same chip with another start value. */
+inline constexpr bool charger2_known(uint8_t part) noexcept {
+    return (part & kCharger2PartMask) <= 1u << 3;
+}
 inline constexpr uint8_t kCharger2Status = 0x08u;
 inline constexpr uint8_t kCharger2Charging = 3u << 3; /* 0: not charging */
 
@@ -211,6 +219,7 @@ inline constexpr bool near_usual(uint32_t value, uint32_t usual) noexcept {
 
 struct Fuses {
     uint32_t golden;
+    uint32_t chip; /* which class of the MT6893: word 30 */
     uint32_t gain[kSensors];
     uint32_t clock[kControllers];
 };
@@ -228,6 +237,8 @@ inline const char *read_fuses(const uint8_t *p, uint32_t size, uint32_t crc, Fus
     };
     Fuses f = {};
     f.golden = p[fuse_byte(3u)];
+    for (uint32_t b = 0u; b < 4u; ++b)
+        f.chip |= static_cast<uint32_t>(p[4u * (1u + 30u) + b]) << 8u * b;
     if (f.golden == 0u || f.golden > kGoldenMax) return "the temperature is out of range";
     for (uint32_t i = 0u; i < kSensors; ++i) {
         f.gain[i] = three(4u + 4u * i, 5u + 4u * i, 6u + 4u * i);

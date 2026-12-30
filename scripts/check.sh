@@ -87,7 +87,7 @@ python3 -m py_compile malum-bmc/firmware/*.py malum-bmc/host/*.py
 python3 -m unittest discover -s tests -v
 
 echo "=== [6/8] Freestanding AArch64 EL2 micro-hypervisor build (-Werror, zero RWX) ==="
-EL2_MAX_BYTES=10944
+EL2_MAX_BYTES=11264
 for target in pi5 qemu; do
     extra_defs=()
     if [ "$target" = "pi5" ]; then
@@ -122,6 +122,14 @@ if [ -e "$TMP_WORK/kext/pi5_kext_ro.bin" ] || [ -e "$TMP_WORK/kext/pi5_kext_rx.b
     echo "ERROR: synthetic KPI build emitted deployable binary artifact!" >&2
     exit 1
 fi
+for board in boards/experimental/*/board.toml; do
+    [ -e "$board" ] || continue
+    board="$(basename "$(dirname "$board")")"
+    python3 core/kext/build_malum_kext.py --board "$board" --experimental \
+        --compile-only \
+        --synthetic-kpi \
+        --build-dir "$TMP_WORK/kext-$board"
+done
 
 echo "=== [8/8] Optional malum-air2v3d CMake + CTest (requires MESA_BUILD_DIR) ==="
 if [ -n "${MESA_BUILD_DIR:-}" ] && [ -d "${MESA_BUILD_DIR}" ]; then

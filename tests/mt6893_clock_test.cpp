@@ -44,6 +44,23 @@ struct FakeMmio {
 #define MmioRegion FakeMmio
 #include "../drivers/experimental/mt6893/mt6893_clock.cpp"
 void malum::mt6893_backlight::panicked() noexcept {}
+/* Linux has started the firmware. Without Linux: mt6893_clock_start_test.cpp. */
+namespace malum::mt6893_clock_start {
+Outcome outcome() noexcept {
+    return Outcome::NotOurs;
+}
+const char *why() noexcept {
+    return nullptr;
+}
+uint32_t most_steps() noexcept {
+    return 0u;
+}
+void print_shared_supply() noexcept {}
+const char *wrong_supplies(bool) noexcept {
+    CHECK(!"Linux's table is the limit");
+    return nullptr;
+}
+} // namespace malum::mt6893_clock_start
 #include "mt6893_load.hpp"
 
 using namespace malum;

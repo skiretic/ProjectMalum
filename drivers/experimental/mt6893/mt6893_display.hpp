@@ -20,15 +20,16 @@ struct Picture {
     void *surface = nullptr, *mapping = nullptr;
     bool own_view =
         false; /* cached, while others write the memory past the cache: drop its lines before reading */
+    uint64_t handed_over = 0u; /* show()'s: mt6893_gpu::hand_over() */
 };
 
-/* A swap that is on the glass since `time` (absolute time). Called on the driver's thread. */
+/* A swap that is on the glass since `time` (absolute time). Called on the driver's thread. True: its client was told. */
 struct Shown {
     uint32_t id;
     uint64_t requested, time;
     const void *client; /* only to compare, it may be gone */
 };
-using ShownFn = void (*)(const Shown &);
+using ShownFn = bool (*)(const Shown &);
 
 struct Statistics {
     uint64_t frames, flips, underflows, pictures, pixels_turned, cursor_moves, cursor_shapes, late_flips;
@@ -51,7 +52,18 @@ void hide_cursor(const Shown &swap) noexcept;
 /* A swap that changes nothing on this display is shown with the next frame. */
 void nothing_new(const Shown &swap) noexcept;
 void set_power(bool on) noexcept;
+/* While the display is off and nobody waits for a frame, no interrupt at the end of each one. Whatever needs one again, set_power() too,
+ * switches it on by itself. Does not wait. */
+void rest(bool allowed) noexcept;
+bool is_on() noexcept; /* what macOS asked for last; true without this driver */
 Statistics statistics() noexcept;
+/* For mt6893_unfreeze.cpp. `waiting`: a picture was handed over and is not in a panel buffer yet. */
+struct Life {
+    uint64_t frames, pictures;
+    bool on, waiting, pointer;
+};
+Life life() noexcept;
+bool running() noexcept; /* start() has succeeded */
 /* The text console again, until the next picture. */
 void show_console() noexcept;
 /* malum_display_test=SECONDS: mt6893_display_check.cpp */

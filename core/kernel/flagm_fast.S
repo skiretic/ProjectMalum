@@ -40,7 +40,8 @@
 // context it reloads on the way out, which is why the C shim must not touch live V registers.
 //
 // LDAPUR and STLUR go to the page's direct-map address after an AT S1E0R or S1E0W of the user's, as in the C shim. What is
-// not aligned, not mapped or not allowed goes to the C shim, which makes the data abort of it.
+// not aligned, not mapped or not allowed goes to the C shim, which makes the data abort of it. So does memory that is not
+// write-back, for example a graphics buffer: the direct map is cached, and may only be used for memory that is, too.
 //
 // Clobbers nothing: x0-x7 (and on the FP path x8-x17 and x30) are spilled below SP_EL1 and restored. Runs
 // with every exception masked, as the vector leaves it. Reads XNU's phystokv() data the way a76_cache.S
@@ -59,6 +60,8 @@
 .equ THREAD_TRANSLATED_OFF, 0x120
 .equ THREAD_BOUND_PROCESSOR_OFF, 0x270
 .equ FP_FAST_WREG, 2
+.equ FRAME, 80                               // x0-x7, the instruction's direct-map address, unused
+.equ FRAME_INSN, 64
 .equ FP_FRAME, 112                          // v[2], x8-x17, x30, the instruction
 
 // x4 = phystokv(x3): ptov_table {pa, va, len} x 8 (len 0 ends it), then gPhysBase/gVirtBase bounded by
@@ -99,7 +102,7 @@
 
 .global flagm_fast_entry
 flagm_fast_entry:
-    stp     x0, x1, [sp, #-64]!
+    stp     x0, x1, [sp, #-FRAME]!
     mrs     x0, esr_el1
     lsr     w0, w0, #26
     cbnz    w0, .Lxnu_x01
@@ -139,6 +142,7 @@ flagm_fast_entry:
     bfxil   x3, x2, #0, #12                 // x3 = pa
 
     PHYSTOKV
+    str     x4, [sp, #FRAME_INSN]
     ldr     w4, [x4]                        // the instruction
 
     // x1 = SPSR_EL1 (NZCV in bits 31:28), x2 = ELR_EL1, x3 = pa, w4 = instruction. Free: x0, x5, x6, x7.
@@ -218,7 +222,20 @@ flagm_fast_entry:
     tbnz    x5, #0, .Lfp
     b       .Lxnu
 
-.Lcfinv:                                    // C = NOT C
+// CFINV: C = NOT C. Translators of x86 code write two in a row: one turns the carry round after a comparison, the next one before a
+// condition that wants it as it was. Together they do nothing, so one trap does for both. The second is read anew each time,
+// and nothing is written: the program may change, move or share its code as it likes.
+.Lcfinv:
+    mvn     w5, w2                          // the last word of 4 KiB: the next one is on another page
+    tst     w5, #0xffc
+    b.eq    1f
+    ldr     x5, [sp, #FRAME_INSN]
+    ldr     w5, [x5, #4]
+    cmp     w5, w4
+    b.ne    1f
+    add     x2, x2, #4
+    b       .Ldone
+1:
     eor     x1, x1, #(1 << 29)
     b       .Ldone
 
@@ -289,7 +306,7 @@ flagm_fast_entry:
     ldp     x2, x3, [sp, #16]
     ldp     x4, x5, [sp, #32]
     ldp     x6, x7, [sp, #48]
-    ldp     x0, x1, [sp], #64
+    ldp     x0, x1, [sp], #FRAME
     eret
     dsb     nsh
     isb
@@ -299,7 +316,7 @@ flagm_fast_entry:
     ldp     x4, x5, [sp, #32]
     ldp     x6, x7, [sp, #48]
 .Lxnu_x01:
-    ldp     x0, x1, [sp], #64
+    ldp     x0, x1, [sp], #FRAME
     b       flagm_xnu_el0_sync
 
 // FRINT32Z Dd, Dn. Each site in a program's own code goes to the C shim and the kext once: they put a SCVTF there
@@ -474,6 +491,9 @@ flagm_fast_entry:
     isb
     mrs     x3, par_el1
     tbnz    x3, #0, .Lxnu
+    lsr     x0, x3, #56                     // PAR_EL1.ATTR: normal write-back, as the direct map has it?
+    cmp     x0, #0xff
+    b.ne    .Lxnu
     and     x3, x3, #0x0000fffffffff000
     bfxil   x3, x2, #0, #12
     PHYSTOKV

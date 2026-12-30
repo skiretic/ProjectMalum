@@ -265,7 +265,7 @@ IOReturn closeClient(void *client) {
 }
 void destroy(void *client) {
     reclaim(client);
-    auto base = reinterpret_cast<void (*)(void *)>(kpi_vtable_IOUserClient[2 + kpi::kSlotDtorD1]);
+    auto base = inherited<void (*)(void *)>(kpi_vtable_IOUserClient, kpi::kSlotDtorD1);
     base(client);
     kpi_IOFreeData(client, board->clientBytes);
 }

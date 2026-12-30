@@ -40,7 +40,8 @@ struct Run {
     Policy policy;
     uint32_t now = 1000u;
     Decision last;
-    explicit Run(const Limits &l = {}, uint32_t start = 1000u, uint32_t duty = kDutyFull, uint32_t busy = kDutyFull)
+    explicit Run(const Limits &l = {}, uint32_t start = 1000u, uint32_t duty = kDutyFull,
+                 uint32_t busy = kDutyFull)
         : policy(l, duty, busy), now(start) {}
     /* Seconds until it stops, or -1. */
     double go(double seconds, const std::function<void(Sample &, double)> &change = {}) {
@@ -79,7 +80,8 @@ static void clocks_up() {
 
 /* The quieter fan with the clocks up. */
 static void busy_fan() {
-    CHECK(duty_of(30u) == 77u && duty_of(1u) == 77u && duty_of(40u) == 102u && duty_of(100u) == 255u && duty_of(900u) == 255u);
+    CHECK(duty_of(30u) == 77u && duty_of(1u) == 77u && duty_of(40u) == 102u && duty_of(100u) == 255u &&
+          duty_of(900u) == 255u);
     const uint32_t busy = duty_of(50u);
     uint32_t before = 0u;
     for (int32_t mc = -40000; mc < 120000; mc += 100) { /* never slower when warmer */
@@ -111,7 +113,8 @@ static void busy_fan() {
             change(t);
             r.go(0.1, with);
             if (r.last.duty == last) continue;
-            CHECK((r.last.duty > last ? r.last.duty - last : last - r.last.duty) <= kBusyStep && r.now - changed >= 4900u);
+            CHECK((r.last.duty > last ? r.last.duty - last : last - r.last.duty) <= kBusyStep &&
+                  r.now - changed >= 4900u);
             last = r.last.duty, changed = r.now, ++changes;
         }
     };
@@ -166,7 +169,8 @@ static void busy_fan() {
     CHECK(lost.last.duty == kDutyQuiet);
     lost.go(60.0, [&](Sample &s, double t) { with(s, t), s.given_up = true; });
     CHECK(lost.last.duty == kDutyQuiet);
-    lost.go(0.1, [&](Sample &s, double t) { with(s, t), s.given_up = s.still_fast = true, s.test_duty = busy; });
+    lost.go(0.1,
+            [&](Sample &s, double t) { with(s, t), s.given_up = s.still_fast = true, s.test_duty = busy; });
     CHECK(lost.last.duty == 255u);
     /* The board's sensor hangs: noticed by its value, and by the chip if that stays warm. */
     Run stuck({}, 1000u, kDutyFull, busy);
@@ -181,7 +185,9 @@ static void busy_fan() {
     board = 38041;
     stuck.go(120.0, with);
     CHECK(stuck.last.duty == kDutyQuiet);
-    const auto noisy = [&](Sample &s, double t) { with(s, t), s.board_mc += static_cast<int32_t>(t) % 2 * 41; };
+    const auto noisy = [&](Sample &s, double t) {
+        with(s, t), s.board_mc += static_cast<int32_t>(t) % 2 * 41;
+    };
     Run warm({}, 1000u, kDutyFull, busy);
     warm.go(600.0, noisy);
     CHECK(warm.last.duty == kDutyQuiet);
@@ -509,34 +515,52 @@ static void battery() {
 }
 
 /* Every possible one or two byte write to every address: the amplifiers can be written, and only off, and of the
- * main charger the input limit and the battery's current, and three registers of the USB-C controller (mt6893_charge_test.cpp has the
+ * main charger the input limit, its floor and the battery's current, and three registers of the USB-C controller; the second charger only off (mt6893_charge_test.cpp has the
  * values). */
 static void permissions() {
     using malum::mt6893_i2c::Bus;
     using malum::mt6893_i2c::write_allowed;
     uint32_t allowed = 0u;
-    for (const Bus bus : {Bus::I2c3, Bus::I2c5, Bus::I2c7})
+    for (const Bus bus : {Bus::I2c3, Bus::I2c5, Bus::I2c7, Bus::I2c0})
         for (uint32_t address = 0u; address < 128u; ++address)
             for (uint32_t reg = 0u; reg < 256u; ++reg)
                 for (uint32_t value = 0u; value < 256u; ++value) {
                     const uint8_t data[4] = {static_cast<uint8_t>(reg), static_cast<uint8_t>(value), 0u, 0u};
                     for (uint32_t length = 1u; length <= 3u; ++length) {
                         if (!write_allowed(bus, static_cast<uint8_t>(address), data, length)) continue;
+                        /* USB Power Delivery: mt6893_pd_test.cpp has these. 0x2F = 0 and a sink's or a source's resistors are older. */
+                        if (bus == Bus::I2c5 &&
+                            ((address == 0x34u && length == 2u &&
+                              malum::mt6893_pd::charger_write_allowed(data[0], data[1])) ||
+                             (address == 0x4Eu && malum::mt6893_pd::port_write_allowed(data, length) &&
+                              !(reg == 0x2Fu && value == 0u) && !(reg == 0x1Au && value != 0x0Fu))))
+                            continue;
                         ++allowed;
                         if (bus == Bus::I2c5 && address == 0x34u && length == 2u &&
-                            (reg == 0x13u || reg == 0x17u))
+                            (reg == 0x13u || reg == 0x17u ||
+                             (reg == 0x16u && (value == 0x0Bu || value == 0x4Fu)) ||
+                             (reg == 0x11u && value == 0u) || (reg == 0x1Au && (value & 15u) == 0u) ||
+                             (reg == 0x1Du && (value == 0x52u || value == 0xD2u))))
                             continue;
                         if (bus == Bus::I2c5 && address == 0x4Eu && length == 2u &&
-                            (reg == 0x1Au || reg == 0x1Cu || reg == 0x2Fu))
+                            (reg == 0x1Au || reg == 0x1Cu || reg == 0x2Fu ||
+                             (reg == 0x8Fu && value == 0x7Au)))
+                            continue;
+                        if (bus == Bus::I2c3 && address == 0x1Au && length == 2u &&
+                            ((reg == 1u && (value & 0x7Eu) == 0x0Au) ||
+                             (reg == 5u && (value == 0x87u || value == 0x8Fu))))
                             continue;
                         CHECK(bus == Bus::I2c7 && (address == 0x58u || address == 0x5Au) && reg == 1u &&
                               value == 0u);
                     }
-                    if (write_allowed(bus, static_cast<uint8_t>(address), data, 4u)) /* the card's supplies */
+                    if (write_allowed(bus, static_cast<uint8_t>(address), data,
+                                      4u)) /* the card's supplies, the touchscreen's */
                         CHECK(bus == Bus::I2c5 && address == 0x64u &&
-                              (reg == 5u || reg == 11u || (reg == 9u && (value == 0xD0u || value == 0x40u))));
+                              (reg == 5u || reg == 11u || (reg == 9u && (value == 0xD0u || value == 0x40u)) ||
+                               (reg == 0x11u && (value & 0x4Fu) == 0x40u) ||
+                               (reg == 0x15u && value == 0x8Au)));
                 }
-    CHECK(allowed == 2u + 41u * 2u + 11u * 4u + 3u);
+    CHECK(allowed == 2u + 41u * 2u + 2u + 11u * 4u + 4u + 19u + 5u + 2u);
 
     using pmic_allowed = bool (*)(uint16_t, uint16_t, uint16_t) noexcept;
     constexpr pmic_allowed pmic = malum::mt6893_pmic::write_allowed;
@@ -575,7 +599,9 @@ static void permissions() {
         {0x258Cu, 0xFFFFu, 0xF133u, false}, {0x2590u, 0xFFFFu, 0u, false},
         {0x259Cu, 0xFFFFu, 0u, false},      {0x259Cu, 0xFFFFu, 0x0087u, false},
         {0x259Eu, 0x0380u, 0x0080u, false}, {0x25A0u, 0x00C3u, 0u, false},
-        {0x25A0u, 0x0100u, 0u, true},       {0x2608u, 0xFFFFu, 0u, false}};
+        {0x25A0u, 0x0100u, 0u, true},       {0x2608u, 0xFFFFu, 0u, false},
+        {0x1D08u, 0x0001u, 0x0001u, false}, {0x1C64u, 0x0001u, 0x0001u, false}, /* USB PHY */
+        {0x1C40u, 0x0001u, 0x0001u, false}};
     const auto values = [&](uint32_t reg, uint32_t mask, std::initializer_list<uint32_t> list) {
         for (const uint32_t value : list)
             entries.push_back({reg, mask, value, false});

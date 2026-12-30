@@ -350,11 +350,8 @@ Result Service::submit(const MalumQueuedCsd &q, u64 owner, u64 &number, u32 pict
     Work *w;
     if (const Result r = begin(q.bo_handles, q.bo_count, 0, owner, w); r != Result::Ok) return r;
     number = ++submitted_;
-    if (const Buffer *b = picture ? find(picture, owner) : nullptr) {
-        u64 bytes = 0;
-        w->shows = true;
-        shown_[++pictures_ % 8] = {number, platform_.segment(b->pages, 0, &bytes)};
-    }
+    w->shows = picture && find(picture, owner);
+    pictures_ += w->shows;
     GpuLock l(platform_);
     w->left = 1;
     // A kernel may read what was drawn before.
@@ -446,23 +443,36 @@ bool Service::gone(u64 owner, u32 n, Gone &out) const {
     }
     return false;
 }
+u64 Service::hand_over(const void *surface) {
+    shown_[++handed_ % 8] = {surface, submitted_, ~0ull};
+    return handed_;
+}
+void Service::let_go(u64 number) {
+    if (number && number <= handed_ && handed_ - number < 8) shown_[number % 8].to = submitted_;
+}
 void Service::drawn_late(const Work &w) {
-    const Shown *shown = nullptr; // the newest before this job
-    for (const Shown &s : shown_)
-        if (s.number && s.number < w.number && (!shown || s.number > shown->number)) shown = &s;
-    for (u32 i = 0; shown && i < w.count; i++) {
-        const Buffer &b = buffers_[(w.handles[i] & ~w.marks) - 1];
-        u64 bytes = 0;
-        if (!b.adopted || w.handles[i] & w.marks & MALUM_JOB_READS ||
-            platform_.segment(b.pages, 0, &bytes) != shown->memory)
-            continue;
-        late_++;
-        return;
+    const auto writes = [&](const void *surface) {
+        for (u32 i = 0; surface && i < w.count; i++)
+            if (!(w.handles[i] & w.marks & MALUM_JOB_READS) &&
+                buffers_[(w.handles[i] & ~w.marks) - 1].pages.surface == surface)
+                return true;
+        return false;
+    };
+    const Shown *newest = nullptr; // before this job
+    for (u64 n = handed_; n && handed_ - n < 8; n--) {
+        const Shown &s = shown_[n % 8];
+        if (s.from >= w.number) continue;
+        if (!newest) newest = &s;
+        if (w.number <= s.to && writes(s.surface)) {
+            late_++;
+            return;
+        }
     }
+    again_ += newest && writes(newest->surface);
 }
 Service::Order Service::order() const {
     GpuLock l(platform_);
-    return {pictures_, early_, late_};
+    return {pictures_, early_, late_, again_};
 }
 void Service::finish(Work &w) {
     if (w.draws) drawn_late(w);

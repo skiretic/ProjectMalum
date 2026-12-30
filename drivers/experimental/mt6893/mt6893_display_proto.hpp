@@ -242,6 +242,56 @@ struct Cursor {
     }
 };
 
+/* When did each swap reach the glass? WindowServer is told, and passes it on to the program as its drawable's presentedTime.
+ * A picture is on the glass once it is copied and a frame has ended since: the next frame shows it. A swap that only moves the
+ * pointer, or changes nothing, waits for the end of the frame alone. Swaps are told in their order. No lock here. */
+template <typename Shown> struct SwapTimes {
+    static constexpr uint32_t kMost = 32u;
+    struct Entry {
+        Shown swap;
+        bool waits_for_copy;
+        uint64_t time; /* end of the frame before the one that shows it, 0: not yet */
+    };
+    Entry *list; /* kMost of them */
+    uint32_t count;
+
+    void add(const Shown &swap, bool waits_for_copy) noexcept {
+        if (count == kMost) remove_first(); /* nobody is told for a while (display off) */
+        list[count++] = Entry{swap, waits_for_copy, 0u};
+    }
+    /* Whatever came so far is in the buffer that the next frame shows. */
+    void copied() noexcept {
+        for (uint32_t i = 0u; i < count; ++i)
+            list[i].waits_for_copy = false;
+    }
+    /* True: there is something to tell. */
+    bool frame_ended(uint64_t now) noexcept {
+        bool news = false;
+        for (uint32_t i = 0u; i < count; ++i)
+            if (!list[i].waits_for_copy && !list[i].time) {
+                list[i].time = now;
+                news = true;
+            }
+        return news;
+    }
+    bool ready() const noexcept { return count && list[0].time; }
+    /* The oldest that is on the glass, with its time. */
+    bool take(Shown &out) noexcept {
+        if (!ready()) return false;
+        out = list[0].swap;
+        out.time = list[0].time;
+        remove_first();
+        return true;
+    }
+
+  private:
+    void remove_first() noexcept {
+        --count;
+        for (uint32_t i = 0u; i < count; ++i)
+            list[i] = list[i + 1u];
+    }
+};
+
 inline constexpr uint32_t kGaps = 4u;
 
 /* Not locked: the caller holds one lock, which the interrupt handler takes too. */
@@ -354,6 +404,37 @@ template <typename Regs> struct Scanout {
         hw->wr32(kRdma0 + kRdmaIntEnable, 0u);
         hw->wr32(kRdma0 + kRdmaIntStatus, 0u);
     }
+};
+
+/* When the interrupt at the end of each frame may be off: with the display off, until somebody needs a frame. */
+class FrameRest {
+  public:
+    void allow(bool allowed) noexcept { allowed_ = allowed; }
+    /* Somebody does. True: switch it on. */
+    bool needed() noexcept {
+        const bool on = resting_;
+        resting_ = false;
+        return on;
+    }
+    enum class Look { Nothing, Stopped, SwitchOff };
+    /* Each time that the copier has waited. `quiet`: for its whole time, with nothing to do. `frames`: some ended meanwhile. `idle`: the
+     * display is off, what macOS last wanted is in the registers, and nobody waits to be told. A frame that did not come is a fault only
+     * if the interrupt was on for the whole wait. */
+    Look look(bool quiet, bool frames, bool idle) noexcept {
+        const bool rested = rested_;
+        Look result = Look::Nothing;
+        if (quiet && !rested && !frames) {
+            result = Look::Stopped;
+        } else if (quiet && allowed_ && idle && !resting_) {
+            resting_ = true;
+            result = Look::SwitchOff;
+        }
+        rested_ = resting_;
+        return result;
+    }
+
+  private:
+    bool allowed_ = false, resting_ = false, rested_ = false;
 };
 
 /* ---- WindowServer's swap ---- */

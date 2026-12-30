@@ -39,7 +39,7 @@ static void unplugged_while_hot() {
         g_dead = look >= 40u && look < 43u;
     });
     run();
-    CHECK(limit() == 2500 && current() == 1500);
+    CHECK(limit() == 1500 && current() == 1500);
     /* In the minute after refused writes. */
     reset("malum_charge=1", true);
     started();
@@ -66,12 +66,12 @@ static void nine_volts() {
                 g_fresh = !hot || !blind;
                 if (look < 20u) CHECK(g_writes == 0u);
                 if (look > 27u && look < 60u) CHECK(current() == 500);
-                CHECK(limit() == 2500);
+                CHECK(limit() == 1500);
             });
             run();
             CHECK(current() == 1500 && g_writes == 2u);
             const bool more = std::strcmp(args, "malum_charge=1") != 0;
-            CHECK(chg::quiesce(200u) && limit() == 2500 && current() == (more ? 500 : 1500));
+            CHECK(chg::quiesce(200u) && limit() == 1500 && current() == (more ? 500 : 1500));
         }
     /* What is not known otherwise either is left alone. */
     reset("malum_charge=1", true);
@@ -105,7 +105,7 @@ static void heat_flaps() {
         if (look > 28u && look < 140u) CHECK(limit() == 500 && current() == 500);
     });
     run();
-    CHECK(limit() == 2500 && current() == 1500 && g_writes == 4u);
+    CHECK(limit() == 1500 && current() == 1500 && g_writes == 4u);
     /* The chip: 92 C is not cool yet, and the five readings below 90 C have to come one after the other. */
     reset("malum_charge=1", true);
     started();
@@ -116,7 +116,7 @@ static void heat_flaps() {
                            : look < 120u ? (look % 4u == 0u ? 91000 : 88000)
                                          : 89000;
         if (look > 27u && look < 120u) CHECK(limit() == 500 && current() == 500);
-        if (look > 127u) CHECK(limit() == 2500 && current() == 1500);
+        if (look > 127u) CHECK(limit() == 1500 && current() == 1500);
     });
     run();
     /* More than this driver ever writes: down against heat, and back to its own most. */
@@ -127,7 +127,7 @@ static void heat_flaps() {
     started();
     go(100u, [](uint32_t look) { g_reading.board_mc = look >= 20u && look < 40u ? 58000 : 40000; });
     run();
-    CHECK(limit() == 2500 && current() == 1500);
+    CHECK(limit() == 1500 && current() == 1500);
 }
 
 /* The input's limit cannot be written, the battery's can. */
@@ -137,7 +137,7 @@ static void one_refused() {
     started();
     go(100u, [](uint32_t look) {
         if (look >= 20u) g_fresh = false;
-        if (look > 28u) CHECK(limit() == 2500 && current() == 500);
+        if (look > 28u) CHECK(limit() == 1500 && current() == 500);
     });
     run();
     CHECK(g_writes == 5u && logged("only reading from now on")); /* that is not hidden by the battery's */

@@ -126,6 +126,11 @@ EXTRA_KPI = (
     ("kpi_IOService_getPMRootDomain", "__ZN9IOService15getPMRootDomainEv", 0xFFFFFE00071F2800),
     ("kpi_IOPMrootDomain_createPMAssertion", ROOT_DOMAIN + "17createPMAssertionEyjP9IOServicePKc", 0xFFFFFE00071F2880),
     ("kpi_IOPMrootDomain_getPMAssertionLevel", ROOT_DOMAIN + "19getPMAssertionLevelEy", 0xFFFFFE00071F2900),
+    ("kpi_proc_signal", "_proc_signal", 0xFFFFFE00071F2980),
+    ("kpi_get_system_inshutdown", "_get_system_inshutdown", 0xFFFFFE00071F29C0),
+    # Files, for mt6893_report.cpp
+    *((f"kpi_{name}", f"_{name}", 0xFFFFFE00071F2A00 + i * 0x80) for i, name in enumerate((
+        "vnode_open", "vnode_close", "vnode_isreg", "vn_rdwr", "vfs_context_create", "vfs_context_rele", "vfs_context_ucred"))),
     *((f"kpi_IOPMPowerSource_{name}", f"{POWER_SOURCE}{len(name)}{name}E{args}", 0xFFFFFE00071F2000 + i * 0x80)
       for i, (name, args) in enumerate((
           ("powerSource", "v"), ("setExternalConnected", "b"), ("setExternalChargeCapable", "b"),
@@ -156,6 +161,8 @@ FIELD_USES = (
     (CLOCK_MANAGER + "23findTimeSyncTimeClockIDEv", 0x3902EE68, "strb w8, [x19, #187]: there is an identity"),
     (CLOCK_MANAGER + "24updateTranslationServiceEv", 0xF9407C00, "ldr x0, [x0, #248]: the lock"),
     (CLOCK_MANAGER + "5startEP9IOService", 0xF940A268, "ldr x8, [x19, #320]: the translation service"),
+    # mt6893_heat.cpp
+    ("__ZN24AppleSMCSensorDispatcher26readTemperatureKeysFromSMCEv", 0xD2811511, "mov x17, #2216: slot 277, smcReadKeyWithSMC"),
 )
 # Apple's functions that apple_usb_patches.py replaces and that a machine with PCIe of its own still needs.
 PCI = "__ZN24AppleVirtualPlatformPCIE"

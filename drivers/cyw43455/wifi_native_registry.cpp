@@ -204,7 +204,7 @@ void toggle_all_queues(bool enable) noexcept {
 IOReturn station_enable(void *self, unsigned flags) noexcept {
     using EnableFn = IOReturn (*)(void *, unsigned);
     const auto rc =
-        reinterpret_cast<EnableFn>(kpi_vtable_IO80211InfraProtocol[kpi::kSlotWifiStaEnable])(self, flags);
+        inherited<EnableFn>(kpi_vtable_IO80211InfraProtocol, kpi::kSlotWifiStaEnable)(self, flags);
     if (rc == kIOReturnSuccess) {
         toggle_all_queues(true);
         if (registry.endpoint) {
@@ -224,8 +224,7 @@ IOReturn station_enable(void *self, unsigned flags) noexcept {
 IOReturn station_disable(void *self, unsigned flags) noexcept {
     using DisableFn = IOReturn (*)(void *, unsigned);
     toggle_all_queues(false);
-    return reinterpret_cast<DisableFn>(kpi_vtable_IO80211InfraProtocol[kpi::kSlotWifiStaDisable])(self,
-                                                                                                  flags);
+    return inherited<DisableFn>(kpi_vtable_IO80211InfraProtocol, kpi::kSlotWifiStaDisable)(self, flags);
 }
 
 bool start_capture_stream(void *stream, CCPipe *pipe) noexcept {

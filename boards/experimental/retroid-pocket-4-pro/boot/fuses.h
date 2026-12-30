@@ -56,7 +56,7 @@ static const uint8_t *find_fuses(uint64_t fdt, uint32_t *length) {
     return 0;
 }
 
-static void pass_fuses(uint64_t fdt, uint64_t to) {
+__attribute__((unused)) /* without the fan */ static void pass_fuses(uint64_t fdt, uint64_t to) {
     uint32_t n = 0, crc = ~0u;
     const uint8_t *const from = find_fuses(fdt, &n);
     if (!from) {

@@ -20,6 +20,7 @@ at EL1, and flashes nothing.
 | `usb_halt.h` | Part of `loader.c`: stops the USB host controller that Linux leaves running |
 | `ramlog.h` | Layout of the RAM console page, with the watchdog's and the display's state |
 | `read_log.py` | Prints the RAM console after the watchdog has brought Linux back |
+| `crash_report.h`, `crash_report.py` | Why a run ended badly, and its last lines: what the loader keeps for the next macOS, and the same for Linux |
 | `thermal_handover.py` | Runs in Linux: prints the argument that passes the temperature sensors' calibration to macOS |
 | `fuses.h` | Part of `loader.c`: passes the chip's fuse values on when the first bootloader starts it without Linux |
 | `start/store.h`, `start/image_store.py` | The partition that holds kernel images and the choice what to start, and the tool that fills it |
@@ -80,6 +81,11 @@ cluster; both stay over kexec. `pack.py --mhz A55[,A78[,PRIME]]`, or `macos.mhz=
 the given clock. No other clock or voltage is ever requested, and without the option nothing is written. The loader prints
 the firmware's state and the measured clock in any case.
 
+Without Linux there is no table, and the loader leaves the clocks alone: `NOT USABLE` in its log is right then. With
+`malum_cpu=1` the kext starts the firmware itself and then asks for the clocks of `--mhz`, 1400 MHz at most. After a warm
+restart an old table may still be there, which the new firmware knows nothing of: an image made with `--from-bootloader`
+clears its guard words, unless something says that a Linux ran since the reset.
+
 Nothing slows the cores down on that way: keep it to about 1350 MHz. Eight busy cores at the top rows can heat the chip
 above 82 C in about a second. Faster clocks are for `malum_cpu=1` ([malum-kext](../../../../drivers/README.md)), which starts
 from these rows and falls back to them.
@@ -114,6 +120,22 @@ blue bottom left, yellow bottom right. `--screen off` does not touch the display
 its memory.
 `--backlight LEVEL` (0 to 255) sets the brightness in the loader; without it, it stays as it was. `--from-bootloader` is for a
 start without Linux before it (not run yet).
+
+## After a panic, a hang or a freeze
+
+The RAM console survives a reset, but the loader clears it for the next run. If the last run did not end well, the loader first
+keeps the reason and the last lines in 16 KiB of their own, at 0x2000f8000. macOS then writes them to
+`/Library/Logs/Malum-crash-reports.txt`, the newest report first, at most 96 KiB. A kernel that panics writes to no disk. If Linux
+starts next, `sudo python3 crash_report.py` prints the same, before macOS runs again and after.
+
+The reasons: a kernel panic, a power off by the safety layer, a restart because the desktop stood still (`malum_unfreeze`), the
+run limit, the watchdog after its thread or all threads stopped, or a reset before the kernel had set up the watchdog. A power cut
+leaves nothing.
+
+A line is kept only if it begins with a known word. Lines of the radios, the keyboard and other programs are left out, and
+addresses of radios and what follows words like "ssid" or "password" are removed. `read_log.py` prints everything: do not publish that.
+
+If macOS ends badly while it writes the file, it does not try that report again. `malum_report=0` writes no file.
 
 ## Starting from a disk
 
