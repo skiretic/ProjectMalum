@@ -32,7 +32,7 @@ class Writer {
         while (n != 0u)
             character(text[--n]);
     }
-    /* Unix time as 2026-12-29 22:45:34 UTC. */
+    /* Unix time as 2026-12-29 22:45:34 UTC. The date: civil_from_days by Howard Hinnant, public domain. */
     void time(uint64_t t) noexcept {
         const uint64_t days = t / 86400u + 719468u, era = days / 146097u, of_era = days % 146097u;
         const uint64_t year =

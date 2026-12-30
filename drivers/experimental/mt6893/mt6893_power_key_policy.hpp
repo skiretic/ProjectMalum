@@ -5,7 +5,8 @@
 
 namespace malum::mt6893_power_key {
 
-/* MT6359's TOPSTATUS, as Linux's mtk-pmic-keys driver reads it: bit 1 is the key's level, 0 while it is pressed. */
+/* MT6359's TOPSTATUS, as Linux's drivers/input/keyboard/mtk-pmic-keys.c (GPL-2.0) reads it: bit 1 is the key's level, 0 while it is
+ * pressed. */
 inline constexpr uint16_t kStatus = 0x002Au, kReleased = 1u << 1;
 
 /* A tap lasts at least 60 ms or so: no poll may be longer than that. */

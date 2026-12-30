@@ -10,8 +10,12 @@
  * The voltages are the chip maker's, the same for every chip of this class. Boot-arg: malum_cpu_mv=900 is the highest one that a
  * row may have.
  *
- * Nothing here writes to a power chip. Up to the message "start" every doubt ends it, with the clocks as they were. The
- * addresses, the order and the answers are what was seen on the device in some 60 starts of Linux. */
+ * Nothing here writes to a power chip. Up to the message "start" every doubt ends it, with the clocks as they were. The order and the
+ * answers were also seen on the device, in some 60 starts of Linux.
+ *
+ * Hardware facts from Linux (GPL-2.0): our own driver for this firmware, mediatek-cpufreq-mcupm.c, which is not in mainline and
+ * follows the chip maker's mtk_cpufreq_hybrid.c (messages, memory layout, the table of clocks and voltages, the bus's rows);
+ * drivers/spmi/spmi-mtk-pmif.c, include/linux/regulator/mt6315-regulator.h, include/linux/mfd/mt6359p/registers.h. No code taken. */
 
 #include <stddef.h>
 #include <stdint.h>
