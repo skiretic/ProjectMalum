@@ -35,6 +35,8 @@ uint64_t g_plugged_us, g_now_us, g_on_us, g_wrong_us;
 uint8_t g_chip[256], g_port[256];
 bool g_dead, g_held, g_no_linux, g_pretends, g_weak, g_deaf, g_chip_stops;
 bool g_blind_port, g_blind_charger; /* that chip never reports a voltage */
+bool
+    g_bare; /* the port controller never says "we are the sink", as on the device after a start without Linux. reset() leaves it */
 uint8_t g_power_set, g_power_clear; /* other bits of the port's power state */
 uint32_t g_lost_writes;             /* the next ones do not arrive */
 uint64_t g_kicked_us;
@@ -79,7 +81,7 @@ void refresh() {
         if (g_plug == Plug::DeviceWithChip) two = 1u;
     } else if (g_plug == Plug::Source || g_plug == Plug::Cable)
         one = (g_port[0x1A] & 3u) == 2u ? 1u : 0u;
-    g_port[0x1D] = static_cast<uint8_t>((source ? 0u : 0x10u) | two << 2 | one);
+    g_port[0x1D] = static_cast<uint8_t>((source || g_bare ? 0u : 0x10u) | two << 2 | one);
     if (g_port[0x8F] != 0x7Au) g_port[0x1D] = 0u; /* asleep */
     /* Two voltages, or 5 V for nobody: at most until the next look or two. */
     if (boost() && (outside() || !is_device()) &&
@@ -261,7 +263,8 @@ static bool logged(const char *text) {
 /* When it runs at all. */
 static void who_decides() {
     for (const auto &[args, no_linux, runs] :
-         {std::tuple{"", true, true}, std::tuple{"", false, false}, std::tuple{"malum_usb_5v=1", false, true},
+         {std::tuple{"", true, false}, std::tuple{"", false, false},
+          std::tuple{"malum_usb_5v=1", false, true}, std::tuple{"malum_usb_5v=1", true, true},
           std::tuple{"malum_usb_5v=0", true, false}, std::tuple{"malum_usb_5v=2", true, false}}) {
         reset(args, no_linux);
         pp::start();
@@ -273,7 +276,7 @@ static void who_decides() {
         pp::start();
         CHECK((g_thread != nullptr) == asked);
     }
-    reset("");
+    reset("malum_usb_5v=1");
     g_dead = true;
     pp::start();
     CHECK(g_thread == nullptr && logged("does not answer"));
@@ -298,13 +301,13 @@ static void waking() {
     }
     for (const auto &[mode, control] :
          {std::pair{0x5A, 0x68}, std::pair{0x52, 0x60}, std::pair{0x7A, 0x68}}) {
-        reset("");
+        reset("malum_usb_5v=1");
         g_port[0x8F] = static_cast<uint8_t>(mode);
         g_port[0x1C] = static_cast<uint8_t>(control);
         run(20000u);
         CHECK(g_wakes == 0u && g_ons == 0u && logged("left as they are") && logged("unknown settings"));
     }
-    reset(""); /* what is written does not arrive */
+    reset("malum_usb_5v=1"); /* what is written does not arrive */
     plug(Plug::Device);
     g_lost_writes = 1u;
     run(30000u);
@@ -313,7 +316,7 @@ static void waking() {
 
 static void devices() {
     for (const Plug p : {Plug::Device, Plug::DeviceTurned, Plug::DeviceWithChip}) {
-        reset("");
+        reset("malum_usb_5v=1");
         plug(p); /* there from the start */
         run(20000u);
         CHECK(boost() && g_ons == 1u && g_on_us > 5000000u + 2000000u && g_on_us < 5000000u + 7000000u &&
@@ -326,7 +329,7 @@ static void devices() {
         CHECK(!boost() && g_ons == 1u);
     }
     /* In and out again and again. */
-    reset("");
+    reset("malum_usb_5v=1");
     uint32_t looks_on = 0u;
     run(120000u, [&](uint32_t ms) {
         const bool in = ms % 12000u >= 4000u;
@@ -353,13 +356,13 @@ static void devices() {
 
 static void sources() {
     for (const Plug p : {Plug::Source, Plug::Cable, Plug::Hub}) {
-        reset(""); /* there from the start: nothing is written at all */
+        reset("malum_usb_5v=1"); /* there from the start: nothing is written at all */
         plug(p);
         g_port[0x1A] = p == Plug::Source ? 0x0Eu : 0x0Bu;
         run(60000u);
         CHECK(g_ons == 0u && g_writes == 0u);
         for (uint32_t at = 5000u; at < 7300u; at += 7u) { /* at any moment, also while we ask */
-            reset("");
+            reset("malum_usb_5v=1");
             run(12000u, [&](uint32_t ms) {
                 if (ms == at) plug(p);
             });
@@ -367,7 +370,7 @@ static void sources() {
         }
         if (p == Plug::Hub) continue; /* from one device to the next within 200 ms cannot be told */
         for (uint32_t at = 9000u; at < 9300u; at += 7u) { /* right after a device */
-            reset("");
+            reset("malum_usb_5v=1");
             plug(Plug::Device);
             run(20000u, [&](uint32_t ms) {
                 if (ms == at) CHECK(boost());
@@ -378,14 +381,14 @@ static void sources() {
     }
     /* The two chips disagree: one of them is enough. The hub looks like a device, so nothing else keeps the 5 V off. */
     for (const bool port : {false, true}) {
-        reset("");
+        reset("malum_usb_5v=1");
         plug(Plug::Hub);
         g_plugged_us = 0u; /* its voltage is there from the start */
         (port ? g_blind_port : g_blind_charger) = true;
         run(30000u);
         CHECK(g_ons == 0u && g_writes == 0u && logged("the port has a voltage"));
     }
-    reset("");
+    reset("malum_usb_5v=1");
     plug(Plug::Debug);
     run(20000u);
     CHECK(g_ons == 0u);
@@ -411,14 +414,14 @@ static void doubts() {
         {"battery is low", [] { g_mv = 0; }},
     };
     for (const auto &[text, change] : cases) {
-        reset("");
+        reset("malum_usb_5v=1");
         plug(Plug::Device);
         change();
         run(30000u);
         CHECK(g_ons == 0u && g_writes == 0u && logged(text));
     }
     /* The battery goes down while a device is there. */
-    reset("");
+    reset("malum_usb_5v=1");
     plug(Plug::Device);
     run(40000u, [](uint32_t ms) {
         if (ms == 10000u) CHECK(boost());
@@ -430,7 +433,7 @@ static void doubts() {
     CHECK(!boost() && g_ons == 1u);
     /* Overloaded: no voltage arrives, the chip switches off, or it does not keep what is written. A few tries. */
     for (const uint32_t what : {0u, 1u, 2u}) {
-        reset("");
+        reset("malum_usb_5v=1");
         plug(Plug::Device);
         g_weak = what == 0u;
         g_deaf = what == 2u;
@@ -442,14 +445,14 @@ static void doubts() {
     /* A cut-off some time after each start: the count goes on, up to a minute; then there is a limit in all. */
     for (const auto &[after_ms, times] :
          {std::pair{800u, 5u}, std::pair{3000u, 5u}, std::pair{61000u, 10u}}) {
-        reset("");
+        reset("malum_usb_5v=1");
         plug(Plug::Device);
         run(1200000u,
             [after = after_ms](uint32_t) { g_chip_stops = boost() && g_now_us - g_on_us > after * 1000u; });
         CHECK(!boost() && g_ons == times && logged("given up"));
     }
     /* A device that comes and goes within a second. */
-    reset("");
+    reset("malum_usb_5v=1");
     run(600000u, [](uint32_t) {
         if (boost() && g_now_us - g_on_us > 900000u)
             plug(Plug::None);
@@ -458,7 +461,7 @@ static void doubts() {
     });
     CHECK(!boost() && g_ons == 10u && logged("gone already") && logged("given up"));
     /* The port reports a fault: off, and it has to be gone before another try. */
-    reset("");
+    reset("malum_usb_5v=1");
     plug(Plug::Device);
     run(60000u, [](uint32_t ms) {
         if (ms == 10000u) CHECK(boost());
@@ -467,7 +470,7 @@ static void doubts() {
     });
     CHECK(!boost() && g_ons == 1u && logged("at the port") && logged("reports too much"));
     /* The chips fall silent: off as soon as they answer. */
-    reset("");
+    reset("malum_usb_5v=1");
     plug(Plug::Device);
     run(30000u, [](uint32_t ms) {
         if (ms == 10000u) g_dead = true;
@@ -487,7 +490,7 @@ static void nobody_left() {
         }
     };
     const auto on = [] {
-        reset("");
+        reset("malum_usb_5v=1");
         plug(Plug::Device);
         run(60000u);
         CHECK(boost());
@@ -523,7 +526,7 @@ static void nobody_left() {
     CHECK(pp::quiesce(50u, true) && !boost() && g_log.empty());
     /* A stop while the port asks: a charger has to find us afterwards. */
     for (const uint32_t at : {3000u, 20000u}) {
-        reset("");
+        reset("malum_usb_5v=1");
         uint32_t end = 0u;
         run(at + 3000u, [&](uint32_t ms) {
             if (ms > at && end == 0u && g_port[0x1A] == 0x05u) {
@@ -560,7 +563,7 @@ static void both_chips() {
 static void anything() {
     for (uint32_t seed = 1u; seed <= 60u; ++seed) {
         std::mt19937 random(seed);
-        reset("");
+        reset("malum_usb_5v=1");
         uint32_t next = 0u;
         run(120000u, [&](uint32_t ms) {
             if (ms < next) return;
@@ -574,12 +577,15 @@ static void anything() {
 int main() {
     who_decides();
     waking();
-    devices();
-    sources();
-    doubts();
-    nobody_left();
     both_chips();
-    anything();
+    for (const bool bare : {false, true}) {
+        g_bare = bare;
+        devices();
+        sources();
+        doubts();
+        nobody_left();
+        anything();
+    }
     if (g_failures == 0) std::puts("mt6893_port_power_test: ok");
     return g_failures != 0;
 }

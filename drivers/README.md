@@ -384,11 +384,11 @@ the bus until it ends. The speaker amplifiers are switched off at the start and 
 
 The USB-C port works as a USB 2.0 host with Apple's `AppleUSBXHCIPCI`, which finds the controller behind an emulated PCIe
 bridge, as in the [Apple USB stack](../docs/APPLE-USB-STACK.md) of the Pi 5. On the device a high-speed hub and a full-speed
-keyboard and mouse behind it work. Not tried: USB disks and isochronous devices. The kext puts the port in the host role. Its 5 V stay as Linux left them: on if a device was attached. After a start without Linux, or with
+keyboard and mouse behind it work. Not tried: USB disks and isochronous devices. The kext puts the port in the host role. Its 5 V stay as Linux left them: on if a device was attached. With
 `malum_usb_5v=1`, `mt6893_port_power.cpp` switches them on for a device without a supply: only if the port had no voltage for two
 seconds and one CC pin shows a device's resistor. They go off within a quarter of a second when that is gone, and at every stop. After five failures in a row, or ten in all, they stay off until the next start. The charger's own watchdog runs meanwhile, for a panic or a hang; whether it really switches them off has not been tried. A cable or hub that
 gives power is never fed. **Don't plug a charger into a hub that the device feeds: the driver can't tell.** All of this has only run against a
-model. On the device it can't switch on yet: with nothing plugged in the port controller never reports the state that the driver waits for. After a start without Linux it also resets both controllers, switches on what supplies of the PHY are off,
+model, so it is off by default. After a start without Linux it also resets both controllers, switches on what supplies of the PHY are off,
 and gives the PHY Linux's settings (`mt6893_usb_phy.hpp`); that works on the device. After Linux it only counts what differs, which
 should be nothing.
 
@@ -592,7 +592,7 @@ table of the device's unit, and checks that nothing outside macOS's partition ch
 | `malum_load` | `0` | Test only: keeps every core busy with integers and vectors for so many seconds, 900 at most, 20 s after the start, and logs temperatures, fan and measured clocks every 5 s. Needs `malum_safety=1` with the whole fan, and ends by itself at 95 C, below 3.50 V, at a wrong result or a wrong clock. `malum_load_threads`: `8`. `malum_load_plan` with `malum_cpu`: `1` one cluster after the other at its top for 60 s, `2` up until something says no further, `3` up for the whole time, `4` all three in one run of about eleven minutes. |
 | `malum_safety_c`, `malum_safety_mv` | `105`, `3450` | The chip's limit in C (70 to 110) and the battery's in mV (3350 to 3800). At 112 C the power is cut at once, without an orderly stop: two readings in a row, 100 ms apart. Also if the chip was over its limit, or its cores cannot be slowed down, and there has been no reading for a second. |
 | `malum_safety_log` | `60` | Seconds between two log lines with temperatures, fan and battery. In the first minute 10 at most. |
-| `malum_usb_5v` | `1` without Linux, else `0` | MT6893: `1` gives 5 V to a USB device without a supply of its own, never while a cable or a hub gives power, and not below 3.6 V of the battery. `0` never. **It can't switch on yet on the device**, see [USB](#usb). |
+| `malum_usb_5v` | `0` | MT6893: `1` gives 5 V to a USB device without a supply of its own, never while a cable or a hub gives power, and not below 3.6 V of the battery. Not tried on the device yet, see [USB](#usb). |
 | `malum_no_linux` | `0` | MT6893, for tests: `1` has the drivers do after Linux what they else do only after the first bootloader: set up the I2C buses, start the UFS link anew, reset the USB controllers and set up their PHY. Not the 5 V for a USB device: that takes `malum_usb_5v=1`. The sensors stay as Linux left them. |
 | `malum_safety_sim` | `0` | Pretends a fault 20 s after the start, for tests: `1` hot chip, `2` empty battery, `3` no temperature sensors, `4` no battery voltage, `5` hot chip and an orderly stop that hangs, `6` the thread stops, `7` a chip that heats by 50 C a second while the clocks are up (`clocks_up()`) and cools by 10 when not, `8` no more readings of the chip, `9` a chip that heats as fast whatever is asked for, `10` one reading of 125 C every second, `11` 106 C and then no more readings. **The power off is real.** |
 | `malum_usb` | on | `0` leaves the USB controller alone. `poll` raises its interrupt from a thread, `noplan` leaves out the schedule of interrupt endpoints, both for tests. |

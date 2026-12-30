@@ -2,8 +2,8 @@
 /* 5 V out of the USB-C port of the Retroid Pocket 4 Pro, from the MT6360's boost converter, for a USB device without a supply of
  * its own. mt6893_port_power.hpp decides, and has the reasons.
  *
- * After a start without Linux it is on; after Linux it does nothing, as Linux's own choice stays. malum_usb_5v=1 has it on after
- * Linux too, malum_usb_5v=0 never; malum_no_linux=1 does not switch it on. 5 V that somebody else has switched on are left alone.
+ * Only with malum_usb_5v=1, whoever started before: nobody has tried it on the device yet. 5 V that somebody else has switched on are
+ * left alone. In any case the port controller is woken after a start without Linux.
  *
  * They go off at every stop, also at an emergency one. If this driver's thread hangs, the safety layer's thread switches them off; if
  * all of macOS does, only the charger's own watchdog is left, and nobody has tried that one.
@@ -180,10 +180,8 @@ void check_alive(uint32_t wait_ms) noexcept {
 
 void start() noexcept {
     if (mt6893_safety::without_linux()) wake_port();
-    int value = -1;
-    if (!kpi_PE_parse_boot_argn("malum_usb_5v", &value, sizeof(value)))
-        value = mt6893_safety::from_bootloader() ? 1 : 0;
-    if (value != 1) return;
+    int value = 0;
+    if (!kpi_PE_parse_boot_argn("malum_usb_5v", &value, sizeof(value)) || value != 1) return;
     uint8_t volts = 0u, limit = 0u;
     {
         Bus bus(mt6893_i2c::Bus::I2c5, 1000u);

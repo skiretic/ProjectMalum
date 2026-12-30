@@ -125,8 +125,7 @@ inline constexpr const char *forbidden(const Look &l) noexcept {
 }
 
 /* After a start without Linux it first wakes the port controller, whatever malum_usb_5v says: the charger's driver needs it too, for
- * what a supply offers. Else it does nothing after Linux, which decides about the 5 V itself, unless malum_usb_5v=1; never with malum_usb_5v=0. The boot-arg
- * malum_no_linux=1 alone does not count as a start without Linux here. */
+ * what a supply offers. The 5 V only with malum_usb_5v=1: nobody has tried them on the device yet. */
 void start() noexcept;
 /* 5 V off if this driver has switched them on, and the port shows a sink's resistor again. Waits at most `wait_ms` for the bus.
  * `quiet`: without a log line, for whoever must not wait for the console. */
@@ -204,7 +203,10 @@ class Source {
             known_ = false; /* two seconds with this, too */
             return {Boost::Leave, false, next, 100u, nullptr};
         }
-        if (l.pins != 0x10u) {
+        /* Empty. "We are the sink" is missing if nobody has told the controller to look for a connection: after a start without Linux
+         * it shows 00 with nothing plugged in, seen on the device (as_sink() has the same). That it is awake and watches the
+         * voltage is known by now: forbidden() has looked. */
+        if (l.pins != 0x10u && !(l.pins == 0u && l.role == kRoleBoth)) {
             why_ = "the port controller does not look at its pins";
             known_ = false;
             return {Boost::Leave, false, {}, 500u, why_};
