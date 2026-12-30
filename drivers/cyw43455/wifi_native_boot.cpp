@@ -897,6 +897,7 @@ void publish_counters(NativeStation &station) noexcept {
     while (station.restarts.take(now_usec())) {
         klog("[MALUM-WIFI-NATIVE] %s the radio (attempt %u of %u)\n", what, station.restarts.used(),
              malum::radio::RestartBudget::kMaxRestarts);
+        ++station.counters.start_tries;
         station.device.stop();
         if (bring_up(station)) return true;
     }

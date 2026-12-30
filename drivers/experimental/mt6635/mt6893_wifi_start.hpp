@@ -129,6 +129,9 @@ template <class Bus> class WifiStart {
     /* The DMA engines may run, also in the middle of start(). */
     bool uses_dma() const noexcept { return __atomic_load_n(&owned_, __ATOMIC_ACQUIRE); }
 
+    /* For a test on the device: the next starts do not get the chip from its processor, as once after Linux. */
+    void refuse(uint32_t starts) noexcept { refused_ = starts; }
+
     /* Power, firmware, rings. On failure Wi-Fi is off again. */
     bool start(const WifiFiles &files, bool interrupts,
                Calibration calibration = Calibration::Required) noexcept {
@@ -180,6 +183,10 @@ template <class Bus> class WifiStart {
             /* Nothing sleeps until the chip is ours. One start on the device waited for it in vain. */
             const Awake<Bus> awake(power_, Radio::Wifi);
             if (!awake) return "wake-up for ownership";
+            if (refused_ != 0u) {
+                --refused_;
+                return "ownership, refused by malum_wifi_refuse";
+            }
             if (!Subsystem<Bus>(bus_).own()) {
                 MT6893_RADIO_LOG(bus_, "its processor reads %#x\n", bus_.rd(kIdleLoop));
                 return "ownership";
@@ -340,6 +347,7 @@ template <class Bus> class WifiStart {
     mt6893_connsys::StartClocks<Bus> clocks_;
     Mcu<Bus> &mcu_;
     bool running_ = false, owned_ = false, calibrated_ = false;
+    uint32_t refused_ = 0u;
     Calibration calibration_ = Calibration::Required;
 };
 

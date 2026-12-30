@@ -33,6 +33,8 @@ template <class Bus> class StationDevice {
         return ok;
     }
 
+    void refuse(uint32_t starts) noexcept { start_.refuse(starts); }
+
     /* False: some of it stays on. */
     bool stop() noexcept {
         link_.halt();

@@ -173,6 +173,18 @@ static int ownership() {
         m.power.switch_off(Radio::Bluetooth);
         CHECK(m.chip.all_off() && !m.chip.bad);
     }
+    { /* malum_wifi_refuse: the same on purpose. The chip is off after each try, and after the last one all is as always */
+        Machine m;
+        m.wifi.refuse(2);
+        for (int i = 0; i < 2; ++i) {
+            CHECK(!m.wifi.start(m.files, false) && !m.chip.bad && m.chip.all_off() &&
+                  m.chip.calibrations == 0);
+            CHECK(m.chip.text.find("ownership, refused by malum_wifi_refuse") != std::string::npos);
+        }
+        CHECK(m.wifi.start(m.files, false) && !m.chip.bad && m.chip.rested >= 500000 &&
+              m.chip.calibrations == 1);
+        CHECK(m.wifi.stop() && m.chip.all_off() && m.wifi.start(m.files, false));
+    }
     return 0;
 }
 

@@ -46,6 +46,7 @@ class Radio final : public RadioDevice {
         kpi_IOLockUnlock(power_lock_);
         if (!off) klog("[MT6893-WIFI] some of the radio STAYS ON\n");
     }
+    void refuse(uint32_t starts) noexcept { device_.refuse(starts); }
     void dispose() noexcept override;
     bool can_try_again() const noexcept override { return true; }
 
@@ -95,6 +96,10 @@ bool register_wifi(KernelBus &bus, mt6893_connsys::Power<KernelBus> &power, IOLo
     void *const memory = kpi_IOMallocData(sizeof(Radio));
     if (!rest_lock || !memory) return false;
     auto *const radio = new (memory) Radio(bus, power, power_lock, rest_lock, files);
+    /* For a test of the further tries: so many starts fail, at most 3 of the 3. */
+    uint32_t refuse = 0u;
+    if (kpi_PE_parse_boot_argn("malum_wifi_refuse", &refuse, sizeof(refuse)) && refuse <= 3u)
+        radio->refuse(refuse);
     __atomic_store_n(&g_radio, radio, __ATOMIC_RELEASE);
     const native::StationOptions options{false, true, false, false, true};
     const bool ok = native::start_native_station(*radio, options);
