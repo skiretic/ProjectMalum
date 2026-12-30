@@ -3,6 +3,7 @@
 #include <stdint.h>
 #include "loader.h"
 #include "cores.h"
+#include "crash_report.h"
 #include "ramlog.h"
 #include "../kext/rotate.h"
 #include "screen.h"
@@ -333,6 +334,8 @@ void loader_main(uint64_t base, uint64_t fdt) {
     uint64_t start;
     __asm__ volatile("isb\n mrs %0, cntvct_el0" : "=r"(start));
     clean_invalidate(LOG_PA, LOG_SIZE);
+    clean_invalidate(CR_PA, CR_SIZE);
+    const uint32_t last_end = cr_take((cr_bytes)LOG_PA, LOG_SIZE - RL_TEXT, (cr_bytes)CR_PA);
     for (uint64_t i = 0; i < LOG_SIZE; i += 8)
         FIELD(i) = 0;
     FIELD(RL_SIZE) = LOG_SIZE - RL_TEXT;
@@ -356,6 +359,11 @@ void loader_main(uint64_t base, uint64_t fdt) {
     hex(freq);
     put('\n');
     if (el >> 2 != 1) stop("not at EL1");
+    if (last_end != CR_GOOD) {
+        puts_("[loader] the last run did not end well: ");
+        puts_(cr_cause(last_end));
+        put('\n');
+    }
 #ifdef FAN
     start_fan(fdt);
 #endif
@@ -428,6 +436,7 @@ void loader_main(uint64_t base, uint64_t fdt) {
         FIELD(RL_START) = start;
         FIELD(RL_HZ) = freq;
         FIELD(RL_LAST) = start + (payload.run_s - WDT_S) * freq;
+        cr_set((cr_bytes)CR_PA, CR_LIMIT, FIELD(RL_LAST));
         FIELD(RL_TEST) = payload.test;
         FIELD(RL_TEST_AT) = start + payload.test_s * freq;
         FIELD(RL_WDT_PA) = WDT_PA;

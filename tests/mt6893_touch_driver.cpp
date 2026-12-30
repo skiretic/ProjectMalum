@@ -41,6 +41,9 @@ struct FakeMmio {
 };
 } // namespace malum
 #define MmioRegion FakeMmio
+namespace malum::mt6893_unfreeze {
+void pointer_to(uint32_t, uint32_t) noexcept {}
+} // namespace malum::mt6893_unfreeze
 #include "../boards/experimental/retroid-pocket-4-pro/kext/mt6893_touch.cpp"
 
 #include "../boards/experimental/retroid-pocket-4-pro/kext/mt6893_buttons.cpp"

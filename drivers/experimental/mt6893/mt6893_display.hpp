@@ -57,6 +57,13 @@ void set_power(bool on) noexcept;
 void rest(bool allowed) noexcept;
 bool is_on() noexcept; /* what macOS asked for last; true without this driver */
 Statistics statistics() noexcept;
+/* For mt6893_unfreeze.cpp. `waiting`: a picture was handed over and is not in a panel buffer yet. */
+struct Life {
+    uint64_t frames, pictures;
+    bool on, waiting, pointer;
+};
+Life life() noexcept;
+bool running() noexcept; /* start() has succeeded */
 /* The text console again, until the next picture. */
 void show_console() noexcept;
 /* malum_display_test=SECONDS: mt6893_display_check.cpp */
