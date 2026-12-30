@@ -291,8 +291,9 @@ class Policy {
             return {Why::Talks, 0, 0};
         }
         if (there && !supply && (l.power & 1u) != 0u) {
-            /* Not so much again from this one. */
-            if (!dropped_) ceiling_ma_ = least(asked_ - 2 * kStepMa);
+            /* Not so much again from this one. With the least it was not too much: a new plug, which the charger has 0.12 s after
+             * the port. */
+            if (!dropped_ && asked_ > kLeastMa) ceiling_ma_ = least(asked_ - 2 * kStepMa);
             restart(l.now_ms);
             dropped_ms_ = l.now_ms;
             dropped_ = true;
