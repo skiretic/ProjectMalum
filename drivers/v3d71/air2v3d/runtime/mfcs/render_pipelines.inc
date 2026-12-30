@@ -14,6 +14,7 @@ struct rp_variant {
     struct mf_render_pipeline rp;
     struct rp_unit units[MF_MAX_DRAW_TEXTURES]; /* fragment TMU units */
     uint32_t nunits, tex32;
+    uint32_t memory_used; /* fragment textures that the shader loads from memory itself (bit: slot) */
     uint32_t mip_used; /* mip table slots the stages read (RP_MIP_TABLE): fragment t, vertex 16 + t */
     uint32_t serial;
     enum rp_variant_state state;

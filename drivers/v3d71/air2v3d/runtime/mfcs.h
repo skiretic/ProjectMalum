@@ -667,6 +667,16 @@ void mfrp_set_bin_window(int on);
 /* CPU cache maintenance, on by default: "ranges" for the bytes a copy uses instead of the whole buffers; "reads" none
  * after a job for the buffers it cannot write. */
 void mfcs_set_cleaning(int ranges, int reads);
+/* Mali: textures that are sampled again and again get a copy in tiles, which the GPU makes (mfcs/tiled_textures.inc). 0, as at
+ * the start: none. Only with mfrp_set_async. */
+enum { MFRP_TILED = 1, MFRP_TILED_AFBC = 2 /* compressed, where the format allows it */ };
+void mfrp_set_tiled(int mode);
+struct mfrp_tiled_stats {
+    uint64_t copies, bytes;    /* there now */
+    uint64_t made, made_bytes; /* since the start */
+    uint64_t used;             /* bindings that a draw took from a copy */
+};
+void mfrp_tiled_stats(struct mfrp_tiled_stats *out);
 /* For the plug-in's own copies ('app' 0) and didModifyRange: (1): the lines with 'bytes' bytes at GPU address 'va',
  * 0 bytes: all of the buffer. */
 void mfcs_clean(uint32_t conn, uint32_t handle, uint32_t va, uint32_t bytes, int app);

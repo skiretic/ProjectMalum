@@ -53,6 +53,9 @@ static void shadow_cache_remove_at_locked(uint32_t idx) {
 }
 
 static void shadow_cache_clear_locked(void) {
+#ifdef MALUM_G77_METAL
+    if (g_ok) rp_tiled_purge_locked(true);
+#endif
     for (uint32_t i = 0; i < g_shadow_cache_n; i++) {
         struct shadow_cache_ent *ent = g_shadow_cache[i];
         if (!ent) continue;
@@ -75,6 +78,9 @@ static void shadow_cache_clear_locked(void) {
 
 static void shadow_cache_invalidate_locked(uint32_t handle, uint32_t sid) {
     if (!handle && !sid) return;
+#ifdef MALUM_G77_METAL
+    if (handle) rp_tiled_forget_locked(handle);
+#endif
     /* a pass that is kept back made copies too: a later part of it makes its own */
     for (unsigned k = 0; k < kept_count; k++)
         for (uint32_t i = 0; i < kept[k]->nshadow; i++)
@@ -209,6 +215,9 @@ static bool rp_reclaim_locked(void) {
             i++;
         }
     }
+#ifdef MALUM_G77_METAL
+    any |= rp_tiled_purge_locked(true);
+#endif
     while (g_rp_bo_pool_n) {
         struct mf_bo *b = g_rp_bo_pool[--g_rp_bo_pool_n];
         g_rp_bo_pool[g_rp_bo_pool_n] = NULL;

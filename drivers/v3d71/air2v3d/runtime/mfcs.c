@@ -78,6 +78,7 @@ _Static_assert(PARAM_GRID == MF_AIR_GRID_PARAM_OFF && CS_PARAM_BYTES <= MF_AIR_G
 #include "mfcs/render_background.inc"
 #include "mfcs/render_pass.inc"
 #include "mfcs/shadow_cache.inc"
+#include "mfcs/tiled_textures.inc"
 #include "mfcs/frame_log.inc"
 #include "mfcs/render_jobs.inc"
 #include "mfcs/render_draw.inc"

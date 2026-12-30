@@ -30,6 +30,7 @@ struct lower_ctx {
     /* render stages: levels past 0 of texture slot t come from mip table slot
     * mip_slot_base + t of the parameter block (RP_MIP_TABLE); *mip_used gets its bit */
     uint32_t *mip_used;
+    uint32_t *memory_used; /* gets the bits of the slots that tex_mem_load() reads; NULL: nobody asks */
     unsigned mip_slot_base;
     uint32_t ib_w, ib_h; /* compute explicit imageblock size (0 = none) */
     uint32_t local[3];   /* compute logical workgroup size (0 = unspecified) */
@@ -41,6 +42,7 @@ struct lower_ctx {
 
 static nir_def *tex_mem_load(nir_builder *b, const struct lower_ctx *lc, unsigned ncomp, unsigned t,
                              nir_def *addr, unsigned align) {
+    if (lc->memory_used) *lc->memory_used |= 1u << t;
     if (lc->ubo)
         return nir_load_ubo(b, ncomp, 32, nir_imm_int(b, (int)(lc->tex_mem_base + t)), addr,
                             .align_mul = align, .align_offset = 0, .range_base = 0, .range = ~0u);

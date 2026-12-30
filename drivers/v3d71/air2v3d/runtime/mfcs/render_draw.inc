@@ -905,6 +905,11 @@ static int rp_draw_whole(struct mfrp_pass *ps, const struct mfrp_draw_state *st,
         direct[u].levels = bt_eff.levels, direct[u].cube = bt->kind == MFCS_TEX_CUBE;
         direct[u].layers = bt->kind == MFCS_TEX_2D_ARRAY ? bt->layers : 0;
         direct[u].level_at = bt->level_offset, direct[u].level_stride = bt->level_pitch;
+        /* With a copy, the job names the texture's own memory only if the shader loads from that as well: the kernel
+         * cleans the CPU's caches of all that a job names. */
+        if (tb->surface && p->fs.read_only && !ps->writes_memory && rp_tiled(ps, bt, &direct[u]) &&
+            !(v->memory_used >> un->tex & 1))
+            ubos[RP_UBO_FS_TEX + un->tex] = NULL;
 #else
         tb->surface = rp_shadow(ps, &bt_eff, mf, err, err_size);
 #endif

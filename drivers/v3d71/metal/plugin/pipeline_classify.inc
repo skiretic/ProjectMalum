@@ -85,6 +85,29 @@ static int rv_bc_wanted(void) {
     }
     return wanted;
 }
+/* Mali: copies of sampled textures in tiles (mfcs/tiled_textures.inc), for applications only. MALUM_TILED in the
+ * environment: 0 none, as without it; 1 tiles; 3 compressed where the format allows it. In diagnostic builds "tiled" in
+ * malum_off turns them off, and "tiled" or "afbc" in malum_on turns them on. */
+static void rv_set_tiled(void) {
+    static int wanted = -1;
+    if (gIsWindowServer) return;
+    if (wanted < 0) {
+        const char *e = getenv("MALUM_TILED");
+        wanted = !e ? 0 : e[0] == '1' ? MFRP_TILED : e[0] == '3' ? MFRP_TILED | MFRP_TILED_AFBC : 0;
+    }
+    const int on = rv_on_word("afbc")    ? MFRP_TILED | MFRP_TILED_AFBC
+                   : rv_on_word("tiled") ? MFRP_TILED
+                                         : wanted;
+    mfrp_set_tiled(rv_off_word("tiled") ? 0 : on);
+    static int told;
+    struct mfrp_tiled_stats now;
+    if (!on || told) return;
+    mfrp_tiled_stats(&now);
+    if (!now.used) return;
+    told = 1;
+    malum_public_log(on & MFRP_TILED_AFBC ? "sampled textures: compressed copies in use"
+                                          : "sampled textures: copies in tiles in use");
+}
 /* A pass finds its buffers by a table. MALUM_PASS_TABLE=0 in the environment, or "passtable" in malum_off: it looks at
  * one after the other, as it was. */
 static void rv_set_search(void) {

@@ -513,6 +513,7 @@ MALUM_COMMAND_ERRORS("render command encoder")
         rv_merge_set();
         rv_set_search();
         rv_set_cleaning();
+        rv_set_tiled();
 #ifdef MALUM_G77_METAL
         rv_set_bc();
 #endif

@@ -282,6 +282,7 @@ static bool rp_compile_variant(struct mfrp_pipeline *p, struct rp_variant *v) {
                            .nunits = &v->nunits,
                            .tex32 = &v->tex32,
                            .mip_used = &v->mip_used,
+                           .memory_used = &v->memory_used,
                            .mip_slot_base = 0,
                            .tmu_forbidden_mask = key->raster_fragment_mask,
                            .tex_mem_base = RP_UBO_FS_TEX,

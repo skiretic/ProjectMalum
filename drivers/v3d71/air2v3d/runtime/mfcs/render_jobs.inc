@@ -30,6 +30,9 @@ static void rp_release_shadows_locked(struct mfrp_pass *ps) {
         }
     }
     ps->nshadow = ps->nshadow_copied = ps->old_shadows = 0;
+#ifdef MALUM_G77_METAL
+    rp_tiled_release_locked(ps);
+#endif
 }
 
 /* A pass keeps the pipelines of its draws, whatever the application or the desktop does with theirs: a job names its
@@ -1165,6 +1168,9 @@ static bool rp_queue_part_locked(struct mfrp_pass *ps, struct mf_submit_cl *sub)
     part->nshadow = ps->nshadow;
     ps->nshadow = ps->nshadow_copied = ps->old_shadows = 0;
     ps->copy_receipt = 0; /* the part retires after the copies */
+#ifdef MALUM_G77_METAL
+    rp_tiled_hand_over_locked(ps, part);
+#endif
     part->pool = ps->pool;
     ps->pool = next;
     part->whole = ps;
