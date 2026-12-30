@@ -68,6 +68,9 @@ struct mf_iokit;
 bool mf_iokit_takes_clean(struct mf_iokit *k);
 uint32_t mf_iokit_job_bos(struct mf_iokit *k); /* most buffers of a render job */
 void mf_iokit_clean_lines(const void *at, size_t bytes);
+/* the same in two steps, for several buffers: push each, then one barrier */
+void mf_iokit_push_lines(const void *at, size_t bytes);
+void mf_iokit_lines_done(void);
 /* who asks, for the frame log */
 enum mf_clean_caller {
     MF_CLEAN_RENDER,

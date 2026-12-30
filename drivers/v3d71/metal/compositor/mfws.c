@@ -2682,7 +2682,16 @@ static void submit_other_locked(char why) {
 /* What the batch has put into its slot's buffers: only that is cleaned before the job. */
 static void slot_filled(const struct batch *b) {
     struct sub_slot *sl = &g_slots[b->slot];
-    const uint32_t in[] = {COMPACT_BYTES, b->vb_used, b->upload_sm_used, b->upload_lg_used};
+    /* the shared page from its start to the last byte in use: vertices, then parameters, then uploads */
+    const uint32_t params =
+        b->param_used < COMPACT_UPLOAD - COMPACT_PARAMS ? b->param_used : COMPACT_UPLOAD - COMPACT_PARAMS;
+    const uint32_t uploads = b->upload_sm_used < COMPACT_BYTES - COMPACT_UPLOAD
+                                 ? b->upload_sm_used
+                                 : COMPACT_BYTES - COMPACT_UPLOAD;
+    const uint32_t page = uploads  ? COMPACT_UPLOAD + uploads
+                          : params ? COMPACT_PARAMS + params
+                                   : (b->vb_used < COMPACT_PARAMS ? b->vb_used : COMPACT_PARAMS);
+    const uint32_t in[] = {page, b->vb_used, b->upload_sm_used, b->upload_lg_used};
     struct mf_bo *const bo[] = {sl->compact, sl->vb, sl->upload_sm, sl->upload_lg};
     for (unsigned i = 0; i < 4; i++)
         if (bo[i]) bo[i]->used = in[i] ? in[i] : 64;

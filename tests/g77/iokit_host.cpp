@@ -5,6 +5,8 @@
 #include <IOKit/IOKitLib.h>
 #include <IOSurface/IOSurfaceRef.h>
 #include <cstring>
+#include <utility>
+#include <vector>
 
 using namespace g77;
 int errors;
@@ -289,7 +291,10 @@ extern "C" {
 unsigned long host_jobs(void) { std::lock_guard l(host().lock); return host().service.status(0).submitted; }
 void host_coherent(void) { host().memory.coherent = true; }
 void host_clean_lines(const void *at, size_t bytes) { if (watch_caches()) { std::lock_guard l(host().lock); host().memory.clean_here(at, bytes); } } // from the plug-in
-void mf_iokit_clean_lines(const void *at, size_t bytes) { host().memory.clean_here(at, bytes); }
+// Lines that were pushed count as cleaned only at the barrier: a job without one fails the picture.
+static thread_local std::vector<std::pair<const void *, size_t>> pushed;
+void mf_iokit_push_lines(const void *at, size_t bytes) { pushed.emplace_back(at, bytes); }
+void mf_iokit_lines_done(void) { for (auto &[at, bytes] : pushed) host().memory.clean_here(at, bytes); pushed.clear(); }
 kern_return_t IOConnectCallMethod(mach_port_t, uint32_t m, const uint64_t *in, uint32_t nin, const void *is, size_t isn, uint64_t *out,
                                   uint32_t *nout, void *os, size_t *osn) { return call(m, in, nin, is, isn, out, nout, os, osn); }
 kern_return_t IOConnectCallScalarMethod(mach_port_t, uint32_t m, const uint64_t *in, uint32_t nin, uint64_t *out, uint32_t *nout) {

@@ -439,15 +439,22 @@ __attribute__((constructor)) static void find_simulator(void) {
     g_clean_told = (void (*)(const void *, size_t))dlsym(RTLD_DEFAULT, "host_clean_lines");
 }
 #endif
-/* No kernel call: a program may clean what it has mapped. The lines stay valid, for the next job in this memory. */
-__attribute__((weak)) void mf_iokit_clean_lines(const void *at,
-                                                size_t bytes) { /* weak: tests on the host have theirs */
+/* No kernel call: a program may clean what it has mapped. The lines stay valid, for the next job in this memory.
+ * What was pushed is in memory only after mf_iokit_lines_done(): one barrier serves all buffers of a job. */
+__attribute__((weak)) void mf_iokit_push_lines(const void *at,
+                                               size_t bytes) { /* weak: tests on the host have theirs */
 #if MALUM_GRAPHICS_DIAGNOSTICS
     if (g_clean_told) g_clean_told(at, bytes);
 #endif
     for (uintptr_t p = (uintptr_t)at & ~(uintptr_t)63, end = (uintptr_t)at + bytes; p < end; p += 64)
         __asm__ volatile("dc cvac, %0" ::"r"(p));
+}
+__attribute__((weak)) void mf_iokit_lines_done(void) {
     __asm__ volatile("dsb sy" ::: "memory");
+}
+void mf_iokit_clean_lines(const void *at, size_t bytes) {
+    mf_iokit_push_lines(at, bytes);
+    mf_iokit_lines_done();
 }
 
 bool mf_iokit_cleans_reads(void) {
@@ -797,13 +804,15 @@ uint64_t mf_iokit_submit_cl_async(struct mf_iokit *k, const struct mf_submit_cl 
     sync_marked(k, s->bo_handles, s->bo_bytes, s->bo_handle_count, s->bo_nosync_mask);
     if (mf_iokit_takes_clean(k)) {
         r2.flags = MALUM_JOB_CACHE_SYNC | MALUM_JOB_MARKS_READS | MALUM_JOB_MARKS_CLEAN;
+        bool pushed = false;
         for (uint32_t i = 0; i < s->bo_handle_count; i++) {
             const bool clean = mf_bo_marked(s->bo_nosync_mask, i);
-            if (s->bo_filled[i] && !clean) mf_iokit_clean_lines(s->bo_filled[i], s->bo_used[i]);
+            if (s->bo_filled[i] && !clean) mf_iokit_push_lines(s->bo_filled[i], s->bo_used[i]), pushed = true;
             /* both can be true: the kernel counts who writes into a picture that is on the panel */
             r2.bo_handles[i] = s->bo_handles[i] | (s->bo_filled[i] || clean ? MALUM_JOB_CLEAN : 0) |
                                (mf_bo_marked(s->bo_reads_mask, i) ? MALUM_JOB_READS : 0);
         }
+        if (pushed) mf_iokit_lines_done(); /* before the kernel hears of the job */
     } else if (s->prefer_userspace_sync) {
         /* Pre-sync only the non-nosync BOs (skipping pre-synced large textures like big_cache);
        * still pass the full bo_handles[] list so the kernel pins every BO during execution. */
