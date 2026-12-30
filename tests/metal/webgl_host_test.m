@@ -172,6 +172,8 @@ static kern_return_t request(uint32_t method, const uint64_t *in, uint32_t nin, 
         let_go((uint32_t)in[0]);
         return KERN_SUCCESS;
     case MALUM_SYNC_BUFFER: {
+        /* as the Pi's kernel: more inputs ask for what only the Mali's has (v3d_jobs.h) */
+        if (nin != 1 && nin != 3) return kIOReturnBadArgument;
         if (in[0] >= BUFFERS || !gBuf[in[0]].mem) return kIOReturnNotFound;
         uint64_t first = 0, count = gBuf[in[0]].size;
         if (nin == 3 && !malum_sync_range(gBuf[in[0]].va, gBuf[in[0]].size, in[1], in[2], &first, &count))
