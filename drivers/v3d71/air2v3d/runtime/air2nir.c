@@ -4436,6 +4436,24 @@ static void emit_call(struct ctx *c, LLVMValueRef inst) {
         nir_def *f = a[0]->bit_size == 16 ? nir_f2f32(b, a[0]) : a[0];
         nir_def *u = nir_format_float_to_unorm(b, nir_trim_vector(b, f, 3), bits565);
         d = nir_u2u16(b, nir_format_pack_uint(b, u, bits565, 3));
+    } else if (starts(name, "air.pack.unorm.rgb10a2.")) {
+        static const unsigned bits1010102[4] = {10, 10, 10, 2};
+        nir_def *f = a[0]->bit_size == 16 ? nir_f2f32(b, a[0]) : a[0];
+        d = nir_format_pack_uint(b, nir_format_float_to_unorm(b, f, bits1010102), bits1010102, 4);
+    } else if (starts(name, "air.unpack.unorm.rgb10a2.") || starts(name, "air.unpack.unorm.rgb565.")) {
+        /* the order of the packing functions: x in the lowest bits */
+        static const unsigned sizes[2][4] = {{10, 10, 10, 2}, {5, 6, 5}};
+        const bool small = strstr(name, "rgb565");
+        nir_def *u = nir_format_unpack_uint(b, nir_u2u32(b, a[0]), sizes[small], small ? 3 : 4);
+        d = nir_format_unorm_to_float(b, u, sizes[small]);
+        if (result_bits(LLVMTypeOf(inst)) == 16) d = nir_f2f16(b, d);
+    } else if (starts(name, "air.pack.unorm2x16.") || starts(name, "air.pack.snorm2x16.")) {
+        nir_def *f = a[0]->bit_size == 16 ? nir_f2f32(b, a[0]) : a[0];
+        d = name[9] == 'u' ? nir_pack_unorm_2x16(b, f) : nir_pack_snorm_2x16(b, f);
+    } else if (starts(name, "air.unpack.unorm2x16.") || starts(name, "air.unpack.snorm2x16.")) {
+        nir_def *u = nir_u2u32(b, a[0]);
+        d = name[11] == 'u' ? nir_unpack_unorm_2x16(b, u) : nir_unpack_snorm_2x16(b, u);
+        if (result_bits(LLVMTypeOf(inst)) == 16) d = nir_f2f16(b, d);
     } else if (starts(name, "air.pack.snorm4x8."))
         d = nir_pack_snorm_4x8(b, a[0]->bit_size == 16 ? nir_f2f32(b, a[0]) : a[0]);
     else if (starts(name, "air.unpack.snorm4x8.")) {
