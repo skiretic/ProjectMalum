@@ -1,11 +1,18 @@
 # MediaTek MT6893 (Retroid Pocket 4 Pro)
 
-Experimental. macOS 27.3.1 (26C91) boots to its restore environment on the device, with its console on the panel and in
-RAM. With the [kext](../../../../drivers/README.md#mt6893) it also reads the microSD card and takes input from a USB
-keyboard. The hardware watchdog ends each run and brings Linux back.
+Experimental. The full macOS 27.3.1 (26C91) runs on the device with its desktop, from the internal storage, on all eight cores.
+The [kext](../../../../drivers/README.md#mt6893) has the drivers. A run ends at its time limit, and Linux comes back.
 
-The vendor hypervisor keeps EL2, so Linux on the device runs at EL1. This port starts the kernel from Linux with kexec,
-at EL1, and flashes nothing.
+The vendor hypervisor keeps EL2, so Linux on the device runs at EL1, and so does macOS. There are two ways to start it:
+
+- from a running Linux with kexec. That flashes nothing.
+- without Linux: the bootloader starts a small first stage, and that reads macOS's image from the microSD card. The first stage has to be
+  flashed into the boot partition. Linux stays the default. This works on my device since December 29.
+
+I have one device. Nothing here has been tried on another one.
+
+**Important:** the A78 cores need a workaround for an erratum (4193791), and you only get it with `el1_only.py --repeat-tlbi`. The option is off by
+default: the build command below sets it, my own images ran without it until now. See [Cores and clocks](#cores-and-clocks).
 
 | File | What it does |
 |---|---|
@@ -25,7 +32,7 @@ at EL1, and flashes nothing.
 | `fuses.h` | Part of `loader.c`: passes the chip's fuse values on when the first bootloader starts it without Linux |
 | `start/store.h`, `start/image_store.py` | The partition that holds kernel images and the choice what to start, and the tool that fills it |
 | `start/start.c` | `start_macos`: starts macOS from that partition out of Linux's early start-up, with kexec |
-| `start/stage1.c`, `stage1.S`, `bare.cpp`, `card.inc`, `pack_stage1.py` | The first stage: does the same without Linux, started by the bootloader. **Never run on the device** |
+| `start/stage1.c`, `stage1.S`, `bare.cpp`, `card.inc`, `pack_stage1.py` | The first stage: does the same without Linux, started by the bootloader. Has started Linux and macOS on the device |
 | `start/read_note.py` | Prints in Linux what the first stage wrote down |
 | `start/record.inc` | Its `--record` build: writes down the registers that the bootloader leaves, then starts Linux |
 | `trace.S` | `--trace` build: early exceptions, panics and calls, copied out by a second core. Breaks user space |
@@ -36,15 +43,20 @@ at EL1, and flashes nothing.
 |---|---|
 | QEMU, Cortex-A55, EL1, no EL2 stub, one core, restore RAM disk | Reaches Apple's restore environment in user space |
 | QEMU, two to eight cores | The same. Also with a QEMU changed to number its cores as this chip does (MPIDR 0x100 apart), to take PSCI calls by SMC and to mix Cortex-A55 and A78 |
-| Device: more than one core, clocks | **Not tried yet** |
+| Device: full macOS | Desktop from the internal storage. The longest run was two hours, started from Linux, with lower CPU clocks and a dark screen |
+| Device: cores and clocks | All eight cores, up to 2.0 and 2.6 GHz. **Without `--repeat-tlbi`**: the workaround has never run on the device |
+| Device: start without Linux | Works, several starts on one evening: desktop, Wi-Fi, USB, touch, sound and charging, and an orderly restart into Linux |
+| Device: first stage | Linux by default, macOS when it was chosen for one start. Only in QEMU: Vol-Down, a damaged image, a card that doesn't answer |
+| Device: `start_macos` | Not tried |
+| Device: crash report | After orderly ends it says so. A report after a real panic, hang or freeze hasn't been seen yet |
 | Device: probe | Works. 16 KB pages, PSCI through SMC |
 | Device: loader | Works. Copies and checks 466 MB, enters the kernel |
-| Device: kernel | Boots to Apple's restore environment in user space, from the RAM disk, on one core |
+| Device: restore environment | Reached in user space, from the RAM disk |
 | Device: watchdog | A healthy run lasts until its limit (300 s: reset at 299 s). A hang with interrupts on and a panic, both made on purpose at 40 s, reset 31 s after the last restart |
 | Device: clock | macOS starts with the time that Linux passed, some seconds behind. It is not kept over a run |
 | Device: screen | The kernel's console text is on the panel, seen by eye and photographed, in portrait. The panel kept getting new frames until the reset |
-| Device: landscape | Not tried yet. In QEMU the panel's memory is the turned picture, pixel by pixel, also after a panic and a hang |
-| Device: USB | Apple's xHCI driver runs the port, with interrupts. A hub and a full-speed keyboard behind it enumerate, and key presses reach Apple's HID driver. USB disks have not been tried |
+| Device: landscape | Works, console and desktop. After a panic and a hang it was only checked in QEMU |
+| Device: USB | Apple's xHCI driver runs the port, with interrupts. A hub with a keyboard and a mouse works, also after the hub was pulled and put back. USB disks have not been tried |
 | `--trace` build | Works on the device. In QEMU it runs until launchd fails, as expected |
 
 What the device needs and QEMU's machine, without EL3 and started cleanly, does not show:
@@ -74,7 +86,16 @@ The kernel has one scheduler for all cores and does not know that they differ: `
 left out, and a thread can land on a slow or a fast core. Putting it in would not help: this kernel makes one cluster of all
 cores, and with two kinds in it `hw.perflevel` is wrong. `drivers/experimental/mt6893/mt6893_cpu_labels.cpp` adds it later, for programs.
 `sched_big.h` gives threads a preference for one kind of core, once the driver asks for it with `malum_sched_big`. The A78 needs broadcast TLB invalidations done twice (Arm
-erratum 4193791): build with `el1_only.py --repeat-tlbi` before using cores 4 to 7.
+erratum 4193791): an access may still use an old translation after a broadcast invalidation has completed, which could show as rare memory
+corruption or crashes. `el1_only.py --repeat-tlbi` does it for the kernel's 21 places:
+
+```bash
+python3 boards/experimental/retroid-pocket-4-pro/boot/el1_only.py --repeat-tlbi KC_IN KC_OUT
+```
+
+**It is off by default, and nothing warns you:** `pack.py` takes a kernel without it for cores 4 to 7, too. All my runs on the device so far were
+without it. I haven't seen a fault that I can blame on it, but that proves nothing. What the option costs isn't measured. Until it is the
+default, set it for every image that uses cores 4 to 7.
 
 A small processor (MCUPM) sets clocks and voltages. Linux gives it a table and then only writes a row number for each
 cluster; both stay over kexec. `pack.py --mhz A55[,A78[,PRIME]]`, or `macos.mhz=`, asks for the fastest row that is not above
@@ -86,7 +107,7 @@ Without Linux there is no table, and the loader leaves the clocks alone: `NOT US
 restart an old table may still be there, which the new firmware knows nothing of: an image made with `--from-bootloader`
 clears its guard words, unless something says that a Linux ran since the reset.
 
-Nothing slows the cores down on that way: keep it to about 1350 MHz. Eight busy cores at the top rows can heat the chip
+Nothing slows the cores down with `--mhz` alone: keep it to about 1350 MHz. Eight busy cores at the top rows can heat the chip
 above 82 C in about a second. Faster clocks are for `malum_cpu=1` ([malum-kext](../../../../drivers/README.md)), which starts
 from these rows and falls back to them.
 
@@ -119,7 +140,7 @@ bottom. `--screen pattern` leaves up a landscape test picture: an arrow that poi
 blue bottom left, yellow bottom right. `--screen off` does not touch the display. QEMU has the same picture and panel in
 its memory.
 `--backlight LEVEL` (0 to 255) sets the brightness in the loader; without it, it stays as it was. `--from-bootloader` is for a
-start without Linux before it (not run yet).
+start without Linux before it. The bootloader leaves the panel lit, so without `--backlight` it stays at full brightness.
 
 ## After a panic, a hang or a freeze
 
@@ -142,8 +163,8 @@ If macOS ends badly while it writes the file, it does not try that report again.
 `boards/experimental/retroid-pocket-4-pro/boot/build_mt6893_image.py` and `fill_mt6893_image.py` build the disk of a full macOS 27.3.1 on a Mac: 48 GiB with
 4096-byte blocks, first the iSC container, then the main one. The disk is meant to lie inside one partition of the
 card (drivers/README.md). `pack.py --root system` starts from its volume with the System role, whatever number it gets.
-Give all trust caches of the OS image and the cryptexes at once, they are merged. Not run with the full system yet; the restore
-environment boots from such a disk in QEMU.
+Give all trust caches of the OS image and the cryptexes at once, they are merged. The full system runs from such a disk on the device, on
+the internal storage.
 
 ```bash
 python3 boards/experimental/retroid-pocket-4-pro/boot/pack.py --target qemu-disk --timer-hz 13000000 --root system --kernel KC --trustcache OS.trustcache \
@@ -188,9 +209,15 @@ There are two ways to use it:
 `start_macos` needs a Linux kernel with `CONFIG_KEXEC_FILE`.
 
 Tested in QEMU, with a small stand-in for macOS: both ways start it with the right arguments, and every failure above ends in Linux,
-except the watchdog's reset. The card was a disk image, or memory for the first stage. The first stage's card code runs only against
-the chip model of the kext's tests. Nothing of this has run on the device, and macOS after a start without Linux needs drivers
-for what Linux sets up now.
+except the watchdog's reset.
+
+On the device I have only run the first stage. It starts Linux by default and macOS when that was chosen for one start, and it reads the card with the
+kext's drivers. Not seen on the device: holding Vol-Down, a damaged image, a card that doesn't answer, macOS as the standard, a restart from macOS back into
+macOS. I now use a newer first stage that shows the choice on the screen; it isn't in this branch yet.
+
+An image for it needs `pack.py --from-bootloader`. The drivers then set up what Linux used to: see
+[Without Linux](../../../../drivers/README.md#without-linux). **Flashing the boot partition can leave you with a device that doesn't start.** Keep a copy
+of it and know your way back first.
 
 ## Build
 
@@ -198,7 +225,7 @@ After `extract_ipsw.py --ramdisk` and `malum_xlate.py` (see [malum-xlate](../../
 
 ```bash
 python3 core/kernel/inject_el1_shim.py --mpidr-16bit --kc-out build/work/vma2_mt.img
-python3 boards/experimental/retroid-pocket-4-pro/boot/el1_only.py build/work/vma2_mt.img build/work/vma2_mt_el1.img
+python3 boards/experimental/retroid-pocket-4-pro/boot/el1_only.py --repeat-tlbi build/work/vma2_mt.img build/work/vma2_mt_el1.img
 python3 boards/experimental/retroid-pocket-4-pro/boot/pack.py --kernel build/work/vma2_mt_el1.img --trustcache TRUSTCACHE \
   --ramdisk RAMDISK --out build/work/macos-mt6893.img      # --target qemu for QEMU's virt machine, 8 GB of RAM
 ```

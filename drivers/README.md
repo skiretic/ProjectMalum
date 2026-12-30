@@ -198,8 +198,10 @@ python3 core/kext/build_malum_kext.py \
 
 ## MT6893
 
-macOS starts from a running Linux with kexec. Build on the output of `inject_el1_shim.py`, then run
-`boards/experimental/retroid-pocket-4-pro/boot/el1_only.py` on the result:
+macOS starts from a running Linux with kexec, or without Linux from a first stage ([boot](../boards/experimental/retroid-pocket-4-pro/boot/README.md)).
+"On the device" always means my one Retroid Pocket 4 Pro. Build on the output of `inject_el1_shim.py`, then run
+`boards/experimental/retroid-pocket-4-pro/boot/el1_only.py` on the result, with `--repeat-tlbi` if cores 4 to 7 are used
+([why](../boards/experimental/retroid-pocket-4-pro/boot/README.md#cores-and-clocks)):
 
 ```sh
 python3 boards/experimental/retroid-pocket-4-pro/kext/build_mt6893_kext.py --kc-ref build/work/vma2_arm64.img \
@@ -213,7 +215,7 @@ touches no register. The kext leaves the first 16 KiB of its RW region to the ri
 The microSD driver works on the device: 4-bit High Speed at 48 MHz, 23 MB/s for reads, or DDR50, 44 MB/s for reads and 16 MB/s for writes. A test version also ran SDR104 at 192 MHz: up to 87 MB/s
 for reads and 35 MB/s for writes, and its write test passed. Checksums of
 ranges from the first to the last block match Linux's, and macOS finds the card's partitions. The write test has passed three times, once in DDR50, and Linux
-found nothing changed outside its window in the parts of the card that were compared. The nested disk has not been used on the device yet.
+found nothing changed outside its window in the parts of the card that were compared. macOS's desktop has run from the nested disk on the device.
 
 macOS shares the card with Linux. It gets one partition of the card, of type `E6A24632-D35E-4B1C-AB80-D920F695FDF8`, which holds a complete
 disk of its own: a GPT and APFS containers, in 4096-byte blocks. The driver shows macOS this nested disk and nothing else, so whatever
@@ -233,7 +235,7 @@ and bus timing, the function, pulls and drive strength of GPIO51 to 56 and the I
 ### Gamepad, touchscreen and volume keys
 
 The built-in gamepad is a mouse and a keyboard. On the device all buttons, the D-pad and both sticks arrive, 125 reports a
-second and none damaged. Nothing has used them in the desktop yet. `pack.py` adds the node `/arm-io/mt6893-pad` for the handheld.
+second and none damaged. In the desktop the pointer, scrolling and the clicks work. `pack.py` adds the node `/arm-io/mt6893-pad` for the handheld.
 
 | Control | macOS |
 |---|---|
@@ -250,8 +252,7 @@ portrait picture. `malum_pad=1` turns the driver on. `malum_pad_log=1` prints wh
 `malum_input_guide=2` does the same for the volume keys, the touchscreen and the pad's directions.
 The drivers that it tests must be turned on as well. To play them to macOS in QEMU, pack with `--target qemu --pad-test` and see `tests/mt6893_pad_feed.py`.
 
-The touchscreen, a Hynitron CST3xx on I2C0, is a pointer for one finger and a trackpad for more. One finger works on the device; more
-than one is tested only against a model of the chip and its bus, and in QEMU with frames made for the test. A tap clicks,
+The touchscreen, a Hynitron CST3xx on I2C0, is a pointer for one finger and a trackpad for more. Both work on the device. A tap clicks,
 moving the finger drags, resting it for 0.6 s is a secondary click. A tap within 0.4 s and 5.8 mm of the last one
 clicks at the same place, because macOS counts no double click otherwise. The driver polls: it looks at the chip's signal every 8 ms
 and uses the bus only if there is one, while a finger is down, and ten times a second. It resets the chip and sends it nothing but
@@ -278,6 +279,7 @@ display sleeps, and only then, the backlight is off.
 
 The volume keys are a consumer control device, polled on the keypad block (`malum_buttons=1` turns them on, `malum_buttons_log=1` prints them). The power
 key is behind the power chip, whose status register is read every 40 ms with `malum_power_key=1` or `2` (`mt6893_power_key.cpp`).
+It is off by default. With `1` it has woken the screen on the device; `2` has not been tried there.
 
 ### MT6893 display
 
@@ -298,8 +300,9 @@ goes to the other buffer and cannot be seen; the RAM log still has it. In QEMU t
 
 ## Fan, temperature, battery and power off
 
-Seen on the device, in one run: all sensors, the battery's readings, the fan's quiet start and the amplifiers switched off.
-Host tests and QEMU only: every stop, the power off itself and the fan at higher speeds. `mt6893_safety.cpp` starts before everything else and
+Seen on the device: all sensors, the battery's readings, the fan at all speeds and the amplifiers switched off. With
+simulated faults also: the power off of a chip that is too hot, the one without working sensors, the forced one when the stop hangs, and the watchdog's reset
+when the thread stops. No real fault has caused any of them, and the rule for 112 C came later. The other rows of the table ran only in host tests and QEMU. `mt6893_safety.cpp` starts before everything else and
 watches once a second, four times a second when it is hot. `mt6893_safety_policy.hpp` has the rules, without hardware:
 
 | What happens | What it does |
@@ -321,12 +324,29 @@ switches them off at once, and only the next boot can switch them on again. The 
 restart. A driver with DMA of its own adds its stop function to `stop_devices()`. With a cable plugged in, the power chip starts
 the device again.
 
+### Without Linux
+
+Linux used to set up a lot before macOS started. After a start from the bootloader the drivers do that themselves, and after Linux they leave it alone. This is
+what has run on the device since December 29, and what hasn't:
+
+| Part | What the driver does | On the device |
+|---|---|---|
+| Sensors and fan | sets the sensors up with the chip's fuse values | works |
+| CPU | starts the clock firmware with the chip maker's standard voltages, 1050 mV at most | works, up to 2.0 and 2.6 GHz. With all cores busy for two minutes about 1.6 GHz (A55) and 1.6 to 1.7 GHz (A78), since the chip gets hot. Each chip has values in its fuses that allow lower voltages, and with those it holds 1.8 and 2.0 GHz. **That code isn't published yet.** Not checked: wrong results over hours at the top clock |
+| Internal storage | always starts the link anew | works |
+| USB | resets the controllers, sets up the port | hub, keyboard and mouse work |
+| Touchscreen | sets up its bus, switches its supply on | works. The fix for a supply left in its low-power mode hasn't been tried there |
+| Charging | wakes the USB-C port controller, takes our own resistor as the sign of a supply | works |
+| Second charger | switches it off, since it would charge further than this battery should be | not seen: it was already off |
+| Sound | switches the audio block's power on if it is off | sound works. Not seen: that the block was off before |
+| 5 V for a USB device without a supply | see [USB](#usb) | **doesn't work yet**, only run against a model |
+
 A start without Linux, from the first bootloader, has no record from Linux, and nobody has set up the sensors. `loader.c` then passes the
 fuse values from the bootloader's device tree (`boards/experimental/retroid-pocket-4-pro/boot/fuses.h`), and the kext sets the sensors up itself (`mt6893_lvts.hpp`) and
 compares each with the board's sensor. The fan starts at full speed and slows down once the sensors are trusted. If the
 values are missing or damaged, it stays at full speed and only the board's sensor watches. The I2C buses get their timing from
 `set_up_buses()`. The drivers ask `mt6893_safety::without_linux()` whether to do what Linux else has done; `malum_no_linux=1` has them do it
-after Linux too, for tests. None of this has run on the device yet, only against a model.
+after Linux too, for tests.
 
 There is no sensor in the battery. How much the main charger takes from the USB-C port stays as Linux or the bootloader left it
 (1.5 A or 0.5 A), unless `malum_charge=2` or `3` lets `mt6893_charge.cpp` raise it to what the supply can hold: 1.5 A at most with `2`, 2.5 A
@@ -340,8 +360,8 @@ until the supply has been unplugged once.
 them, else its 5 V with the current that it names. It is off by default. `mt6893_pd_proto.hpp` holds the decisions and the list of
 messages that may be sent. After a start without Linux a supply that is already plugged in has stopped asking, so the port opens its
 pins for a second, which is an unplugged cable for the supply: the voltage goes away and comes back, and with it a hub's devices.
-On the device it got 9 V from one hub, and with it eight
-busy cores no longer drain the battery. No other supply has been tried. `mt6893_i2c.hpp` and `mt6893_pmic.hpp` list
+On the device it got 9 V from one 60 W charger behind one hub, also after replugging. With eight busy cores the battery then gained 0.4 A instead of losing 0.1 A.
+Not tried: another charger, a charger without the hub, a battery that is far from full, and what the bootloader does if macOS crashes while 9 V are agreed. `mt6893_i2c.hpp` and `mt6893_pmic.hpp` list
 everything that may be written over I2C and to the power chip, and are the only way to these buses: open a `Session`, which holds
 the bus until it ends. The speaker amplifiers are switched off at the start and read back.
 
@@ -349,13 +369,12 @@ the bus until it ends. The speaker amplifiers are switched off at the start and 
 
 The USB-C port works as a USB 2.0 host with Apple's `AppleUSBXHCIPCI`, which finds the controller behind an emulated PCIe
 bridge, as in the [Apple USB stack](../docs/APPLE-USB-STACK.md) of the Pi 5. On the device a high-speed hub and a full-speed
-keyboard behind it enumerate, and key presses arrive. Not tried: USB disks, isochronous devices, more than one device
-behind the hub. The kext puts the port in the host role. Its 5 V stay as Linux left them: on if a device was attached. After a start without Linux, or with
+keyboard and mouse behind it work. Not tried: USB disks and isochronous devices. The kext puts the port in the host role. Its 5 V stay as Linux left them: on if a device was attached. After a start without Linux, or with
 `malum_usb_5v=1`, `mt6893_port_power.cpp` switches them on for a device without a supply: only if the port had no voltage for two
 seconds and one CC pin shows a device's resistor. They go off within a quarter of a second when that is gone, and at every stop. After five failures in a row, or ten in all, they stay off until the next start. The charger's own watchdog runs meanwhile, for a panic or a hang; whether it really switches them off has not been tried. A cable or hub that
-gives power is never fed; a hub that gets its own supply only while it is being fed cannot be told. This has only run against a
-model. After a start without Linux it also resets both controllers, switches on what supplies of the PHY are off,
-and gives the PHY Linux's settings (`mt6893_usb_phy.hpp`); that has only run against a model. After Linux it only counts what differs, which
+gives power is never fed. **Don't plug a charger into a hub that the device feeds: the driver can't tell.** All of this has only run against a
+model. On the device it can't switch on yet: with nothing plugged in the port controller never reports the state that the driver waits for. After a start without Linux it also resets both controllers, switches on what supplies of the PHY are off,
+and gives the PHY Linux's settings (`mt6893_usb_phy.hpp`); that works on the device. After Linux it only counts what differs, which
 should be nothing.
 
 - This controller needs a schedule for every interrupt and isochronous endpoint, in two reserved words of the endpoint
@@ -376,18 +395,19 @@ audio front end, its digital gain, the MT6359's codec and headphone buffer (`mt6
 The amplifiers do not protect the speakers, and at this path's usual settings they rattle. So there are several limits, one behind the other:
 
 - samples: at most the volume's own gain, also for a mix above full scale. The speakers and the headphones each keep their own position of the
-  volume control (`Volumes` in `mt6893_audio_policy.hpp`), and the slider moves when a plug goes in or out. The speakers start at -28 dB, the
-  headphones at -47 dB. What may have been meant for the speakers never becomes the headphones' level: louder counts for the headphones only while
+  volume control (`Volumes` in `mt6893_audio_policy.hpp`), and the slider moves when a plug goes in or out. The speakers have a louder curve of their
+  own, the headphones start at -37.4 dB. What may have been meant for the speakers never becomes the headphones' level: louder counts for the headphones only while
   they play and have been heard for 2 s, so not while nothing plays, since the plug is only watched during a stream. The slider then
   goes back when the sound starts. After a change nothing is heard until new samples have come and what the ring held before has been played
-  (0.4 s), and then the sound rises from silence. The speakers take no more than -16 dB until they have been heard. The chip's own peaks are compared with the gain 100 times a second, 5 % more ends the sound. Every start fades in over 50 ms. For the speakers nothing passes below 300 Hz, and a loud sound that lasts is turned down;
+  (0.4 s), and then the sound rises from silence. The speakers take no more than -10.3 dB until they have been heard. The chip's own peaks are compared with the gain 100 times a second, 5 % more ends the sound. Every start fades in over 50 ms. For the speakers nothing passes below 300 Hz, and a loud sound that lasts is turned down;
 - the front end's monitors, read 100 times a second: if they show more than the limit, the sound ends. `ioreg -r -c MalumMT6893AudioEngine` has their peaks since the last second
   (`MalumAudioChipLeft`, `Right`, `Out`; 8388608 would be full scale) and the plug (`MalumAudioPlug`: 1 plugged in);
 - the front end's gain field and the headphone buffer. They also hold when the CPU no longer runs. Together they are the loudest there is:
-  -10.3 dB for the speakers (63311 and -10 dB), -28.3 dB for headphones (8000 and -10 dB), or with `malum_audio_loud=1` -1.3 dB, stock Android's (63311
-  and -1 dB). The buffer goes above -10 dB only while the amplifiers are locked off, and they are free again only after it has been read back as
+  -3.3 dB for the speakers (63311 and -3 dB), -28.3 dB for headphones (8000 and -10 dB), or with `malum_audio_loud=1` -1.3 dB, stock Android's (63311
+  and -1 dB). For headphones the buffer goes above -10 dB only while the amplifiers are locked off, and they are free again only after it has been read back as
   low (`mt6893_pmic::end_loud_headphones()`); with `malum_audio_jack=3` they are locked until the next boot. On this handheld the speakers were "not
-  very loud" at -16 dB, its owner has used -3.3 dB in Linux for hours, and they rattle at Android's +3.7 dB. Not in the hands-on tests;
+  very loud" at -16 dB. At -3.3 dB they sounded loud and clean in a listening test, up to the top of the slider, and I have used that level in Linux for hours. At
+  Android's +3.7 dB they rattle. Not in the hands-on tests;
 - the amplifiers' own settings. They are the vendor's data and not in this repository: `pack.py --speaker-tuning FILE` takes them from a private
   file, and only the one with the known hash counts, in `pack.py` and in the kext;
 - the amplifiers are the last thing that goes on, after everything before them has been read back, and the first that goes off. Any
@@ -464,12 +484,13 @@ On by itself on cores with neither FEAT_LSE2 nor pointer authentication; it reco
 
 Give `pack.py` the `usb.json` from the build directory with `--usb`, or USB stays off.
 
-The Wi-Fi driver runs on the device, at 2.4 and 5 GHz. `--wifi` builds it into the kext and `malum_wifi=1` turns
+The Wi-Fi driver runs on the device, at 2.4 and 5 GHz. Switched off and on in macOS, it was back in its network by itself after 1 to 2 s (three times in
+one run, off for 10, 10 and 60 s). Not tried: longer off, system sleep, another access point, a network that stays away. `--wifi` builds it into the kext and `malum_wifi=1` turns
 it on; the image needs `--radio-files`. It starts the radio from nothing, then scans and joins open, WPA2 and WPA3 networks with
 802.11n and ac, up to 80 MHz and two streams. Not there: 802.11ax, 160 MHz, LDPC, power saving, roaming, noise level, interrupts (it polls). Transmit
 power is limited to 16 dBm or less (`mt6893_wifi_country.hpp`).
 
-The Bluetooth driver has started the firmware on the device, but not yet under macOS. `--bluetooth` builds it and the port `/dev/cu.BLTH` into the kext, `malum_bluetooth=1` turns it on, and the
+The Bluetooth driver works on the device for sound, with Wi-Fi in use. Calls, keyboards and gamepads are not tested. `--bluetooth` builds it and the port `/dev/cu.BLTH` into the kext, `malum_bluetooth=1` turns it on, and the
 image needs `--radio-files`. `mt6893_bluetooth.hpp` starts the firmware, `mt6893_btif.hpp` is the serial link to it, polled; Wi-Fi and Bluetooth share the
 power code and work together in one kext (`--wifi --bluetooth`). Wi-Fi starts first,
 so that a Bluetooth that fails finds it running and leaves it alone; one that dies three times in a row is given up until the next start. macOS encodes the sound
@@ -481,8 +502,8 @@ lacks three settings that macOS insists on at the start (0x0C2C, 0x0C3C, 0x0C5B)
 (`wifi_sim_*`): open, WPA2, WPA3 and hidden networks, and some that fail on purpose. Their password is `malum-simulated`, and the host
 behind them, 10.77.0.1, answers ARP, ping and DHCP. `mt6893_wifi_mac.hpp` lists what the driver for the real radio has to do.
 
-The UFS driver (`ufs_core.hpp`, `mt6893_ufs.cpp`) has read the device's unit on the link that Linux left and on one it started itself, and passed one short write test (19 MiB) in `userdata`. macOS itself has only run from UFS in QEMU so far: there the
-full macOS 27.3.1 starts from a UFS disk and writes to it. It is off unless `malum_ufs=1`. The internal storage also holds the machine's firmware, so:
+The UFS driver (`ufs_core.hpp`, `mt6893_ufs.cpp`) has read the device's unit on the link that Linux left and on one it started itself, and passed one short write test (19 MiB) in `userdata`. The full macOS 27.3.1 runs from it on the device
+and writes to it. It is off unless `malum_ufs=1`. The internal storage also holds the machine's firmware, so:
 
 - `build_mt6893_kext.py` builds it read-only: `ufs_guard.hpp` then lets nothing pass but reads, and no boot-arg changes that. Only
   `--ufs-writes`, for QEMU, builds a driver that can write, and `pack.py` refuses to put it into a device image.
@@ -533,25 +554,26 @@ table of the device's unit, and checks that nothing outside macOS's partition ch
 | `malum_safety` | `1` | `pack.py` puts it into every image for the device, and with it the safety layer and the loader's part of it, the fan: `--safety on` (default), `night` or `none`. `1`: on. `0`: no watching, the fan stays at full speed, the amplifiers are still switched off. `2`: watch and control the fan, but only report what would switch the power off. |
 | `malum_fan_busy` | `70` | Percent, 30 to 100: the fan at full load, while the clocks follow the load. It follows the board's temperature: 30 % when cool, this speed from 44 to 51.5 C, the whole fan from 53 C. Also the whole fan when the chip reaches 85 C, stays above 82 C for minutes, when the clocks do not come down as asked, when the board's reading does not move for 5 minutes, and 3 s after a sensor has gone silent (5 s if a sensor of the chip repeats itself; the clocks go down at once). No effect with `malum_fan_max` below 100. The board gets up to 2 C warmer than with the whole fan: use it with `malum_charge`, which then gives the battery less current. A root program can set the fan for a measurement (`MALUM_FAN_TEST`): if it dies, the whole fan runs from 10 s later for 10 minutes, then these rules apply again. |
 | `malum_fan_max` | `100` | Percent, 30 or more: the fan never runs faster, **not even when it is hot or a sensor fails**. For short tests; `pack.py --fan-max` sets it for the loader too. |
-| `malum_cpu` | `0` | `1` lets the cores' clocks go up, `mt6893_clock.cpp`. Every 2 s one row of the table that Linux gave the clock firmware, below 70 C. From 80 C one row down with every reading (100 ms), from 85 C the rows that the loader asked for, from 90 C the slowest ones. Above 3 A one row down a second. Also back to the loader's rows at 21 C, below 3.60 V, above 5 A, without a fresh reading, before a power off and in a panic. The fan follows `malum_fan_busy` meanwhile. Needs `malum_safety=1` with the whole fan. After a start without Linux it first starts the clock firmware, `mt6893_clock_start.cpp`, with the chip maker's table; whatever is in doubt leaves the bootloader's clocks and says why (`[MT6893-CPU]`). A fault after the firmware has started leaves the slowest rows until a restart. **That part has only run against a model.** `2` pretends, for QEMU. |
-| `malum_charge` | `0` | MT6893: `1` reads the charger once a second, logs changes, and writes only against heat: from 45 C at the board the battery gets 500 mA at most, until 42 C; from 57 C, or without temperatures for 5 s, the input is 500 mA too, until 55 C, or until five good temperature readings in a row. Then both are what they were before. If the charger itself says that it is hot, the same for a minute from then on. A supply that is plugged in after one was pulled while its limit was low gets what its CC pin offers, 1.5 A and the old limit at most. With a contract for more than 5 V only the battery's current goes down, in every mode. `2` also lets the input limit follow the supply, up to 1.5 A. `3` also lets the battery take up to 1.5 A, while the board is below 45 C and the second charger is known to be off; else 500 mA. `malum_charge_sim`, for QEMU: `1` a good supply, `2` a weak one, `3` one that comes and goes, `4` none, `5` one that the charger loses again and again while its voltage stays, `6` plugs of three sizes both ways up, some pulled at a bad moment. |
-| `malum_port` | `0` | MT6893, with `malum_charge`: `1` makes the USB-C port ready for a new plug, either way up, once the supply that Linux left has been unplugged, and lets the input limit follow the new source: what its CC pin offers, 1.5 A at most, 0.5 A if it says nothing. No USB Power Delivery. **Not tried on the device.** |
+| `malum_cpu` | `0` | `1` lets the cores' clocks go up, `mt6893_clock.cpp`. Every 2 s one row of the table that Linux gave the clock firmware, below 70 C. From 80 C one row down with every reading (100 ms), from 85 C the rows that the loader asked for, from 90 C the slowest ones. Above 3 A one row down a second. Also back to the loader's rows at 21 C, below 3.60 V, above 5 A, without a fresh reading, before a power off and in a panic. The fan follows `malum_fan_busy` meanwhile. Needs `malum_safety=1` with the whole fan. After a start without Linux it first starts the clock firmware, `mt6893_clock_start.cpp`, with the chip maker's table; whatever is in doubt leaves the bootloader's clocks and says why (`[MT6893-CPU]`). A fault after the firmware has started leaves the slowest rows until a restart. That works on the device. `2` pretends, for QEMU. |
+| `malum_charge` | `0` | MT6893: `1` reads the charger once a second, logs changes, and writes only against heat: from 45 C at the board the battery gets 500 mA at most, until 42 C; from 57 C, or without temperatures for 5 s, the input is 500 mA too, until 55 C, or until five good temperature readings in a row. Then both are what they were before. If the charger itself says that it is hot, the same for a minute from then on. A supply that is plugged in after one was pulled while its limit was low gets what its CC pin offers, 1.5 A and the old limit at most. With a contract for more than 5 V only the battery's current goes down, in every mode. `2` also lets the input limit follow the supply, up to 1.5 A. `3` goes up to 2.5 A if the source offers 3 A, and also lets the battery take up to 1.5 A, while the board is below 45 C and the second charger is known to be off; else 500 mA. `malum_charge_sim`, for QEMU: `1` a good supply, `2` a weak one, `3` one that comes and goes, `4` none, `5` one that the charger loses again and again while its voltage stays, `6` plugs of three sizes both ways up, some pulled at a bad moment. |
+| `malum_port` | `0` | MT6893, with `malum_charge`: `1` makes the USB-C port ready for a new plug, either way up, once the supply that Linux left has been unplugged, and lets the input limit follow the new source: what its CC pin offers, 1.5 A at most (2.5 A with `malum_charge=3`), 0.5 A if it says nothing. USB Power Delivery is `malum_pd`. Works on the device, with a hub and with a charger plugged in directly. |
+| `malum_pd` | `0` | MT6893, only with `malum_charge=3`: `1` asks a supply for 9 V by USB Power Delivery, 2 A at most, and never for another voltage. Before a halt or restart the port goes back to 5 V. After a start from Linux the supply has to be unplugged once first. Works on the device with one charger behind one hub. |
 | `malum_battery` | `0` | MT6893, with `malum_charge`: `1` shows macOS a battery with percent and supply. macOS then uses its settings for laptops, with a sleep after a minute without input; `malum_sleep` prevents it. |
 | `malum_sleep` | `0` | MT6893: the system does not sleep, whatever the settings say, since no driver has a way back yet. The display alone may. `1` allows it, for tests. |
 | `malum_cpu_labels` | `1` | MT6893: marks the cpu nodes of the I/O Registry as small (`E`) or big (`P`) cores, with their L2 sizes, for programs that show each core. The kernel schedules as before, and `hw.perflevel` does not change. `0`: no labels. `malum_cpu_first_big=N`, for QEMU: core `N` is the first big one, instead of 4. |
 | `malum_cpu_first_big` | `4` | Test only, for QEMU, which has one kind of core: the number of the first core that counts as big, for `malum_cpu_labels` and `malum_load_log`. Not for the device, whose cores 4 to 7 are the big ones. |
 | `malum_sched_big` | `0` | MT6893: which cores the kernel tries first when a thread wakes up or moves. `0`: they are all equal to it, and it mostly takes the idle one with the lowest number, a small one. `1`: threads with a priority of 46 and more (the program in front, WindowServer, audio) go to an idle big core, also when they already run on a small one: at the end of their time slice, about 10 ms. What is below 31 goes to an idle small one. If there is no such core, any idle one is taken: nothing waits for a kind of core. `2`: big ones first from priority 31 on, which is ordinary work. `3` and `4`: as `1` and `2`, and a big core that becomes idle asks a small one for such a thread: all cores share one queue, so a small one may take a thread before the big core that was woken for it. From 80 C until it is below 75 C no thread prefers a big core. Kernel threads, real-time threads and those bound to a core are left alone. Needs a kernel from this version's `el1_only.py`. With `malum_load_log` it reports how many threads it moved, how often a small one was faster, and how often a big one asked. On the device `1` brought scrolling in Safari from 20.7 to 26.9 pictures per second; `2` to `4` have not been measured. |
 | `malum_cpu_mhz` | `2600` | The fastest clock for any cluster. The A55 end at 2000. After a start without Linux the first rows keep to it, too. |
-| `malum_cpu_mv` | `900` | Only after a start without Linux: no row whose supply is higher in the chip maker's table, 850 to 1050. The bus shares the A55's supply, and its row, which the firmware picks, keeps to the same limit. `900` ends at 1525, 1855 and 1938 MHz with the bus at 1092 instead of 1700, `1050` is the whole table. After Linux, which lowers the voltages for the single chip, Linux's table is the limit. |
+| `malum_cpu_mv` | `1050` | Only after a start without Linux: no row whose supply is higher in the chip maker's table, 850 to 1050. The bus shares the A55's supply, and its row, which the firmware picks, keeps to the same limit. `900` ends at 1525, 1855 and 1938 MHz with the bus at 1092 instead of 1700, `1050` is the whole table. After Linux, which lowers the voltages for the single chip, Linux's table is the limit. |
 | `malum_load` | `0` | Test only: keeps every core busy with integers and vectors for so many seconds, 900 at most, 20 s after the start, and logs temperatures, fan and measured clocks every 5 s. Needs `malum_safety=1` with the whole fan, and ends by itself at 95 C, below 3.50 V, at a wrong result or a wrong clock. `malum_load_threads`: `8`. `malum_load_plan` with `malum_cpu`: `1` one cluster after the other at its top for 60 s, `2` up until something says no further, `3` up for the whole time, `4` all three in one run of about eleven minutes. |
 | `malum_safety_c`, `malum_safety_mv` | `105`, `3450` | The chip's limit in C (70 to 110) and the battery's in mV (3350 to 3800). At 112 C the power is cut at once, without an orderly stop: two readings in a row, 100 ms apart. Also if the chip was over its limit, or its cores cannot be slowed down, and there has been no reading for a second. |
 | `malum_safety_log` | `60` | Seconds between two log lines with temperatures, fan and battery. In the first minute 10 at most. |
-| `malum_usb_5v` | `1` without Linux, else `0` | MT6893: `1` gives 5 V to a USB device without a supply of its own, never while a cable or a hub gives power, and not below 3.6 V of the battery. `0` never. **Not tried on the device.** |
+| `malum_usb_5v` | `1` without Linux, else `0` | MT6893: `1` gives 5 V to a USB device without a supply of its own, never while a cable or a hub gives power, and not below 3.6 V of the battery. `0` never. **It can't switch on yet on the device**, see [USB](#usb). |
 | `malum_no_linux` | `0` | MT6893, for tests: `1` has the drivers do after Linux what they else do only after the first bootloader: set up the I2C buses, start the UFS link anew, reset the USB controllers and set up their PHY. Not the 5 V for a USB device: that takes `malum_usb_5v=1`. The sensors stay as Linux left them. |
 | `malum_safety_sim` | `0` | Pretends a fault 20 s after the start, for tests: `1` hot chip, `2` empty battery, `3` no temperature sensors, `4` no battery voltage, `5` hot chip and an orderly stop that hangs, `6` the thread stops, `7` a chip that heats by 50 C a second while the clocks are up (`clocks_up()`) and cools by 10 when not, `8` no more readings of the chip, `9` a chip that heats as fast whatever is asked for, `10` one reading of 125 C every second, `11` 106 C and then no more readings. **The power off is real.** |
 | `malum_usb` | on | `0` leaves the USB controller alone. `poll` raises its interrupt from a thread, `noplan` leaves out the schedule of interrupt endpoints, both for tests. |
 | `malum_pci` | `0` | `1`: the PCIe bridge is the machine's own, not the one emulated for USB. `pack.py --target qemu-disk` sets it. |
-| `malum_audio` | `0` | `1`: the device's speakers, headphones and microphone, only with `malum_safety=1`, and with `pack.py --speaker-tuning` unless `malum_audio_jack=3`. Headphones and microphone have worked on the device, the speakers in the hands-on test. |
+| `malum_audio` | `0` | `1`: the device's speakers, headphones and microphone, only with `malum_safety=1`, and with `pack.py --speaker-tuning` unless `malum_audio_jack=3`. Speakers, headphones and microphone work on the device. |
 | `malum_audio_jack` | `1` | `3`: headphones only. The speakers never go on, the image needs no speaker settings, and without a plug there is no sound. The other values are for tests of the plug detection. `2`: changes of its registers are logged with their time while something plays, and the speakers never go on. `0`: it is not used, and **the speakers play even with headphones plugged in**. |
 | `malum_audio_test` | `0` | `1` to `9`: the hands-on test instead of the audio device, with `malum_audio=1`, or `malum_audio_sim=1` to look at its text only. See below. |
 | `malum_audio_word` | `2` | How the front end reads the ring: `1` 24 bits at the top of a word, `2` 32 bits, as Linux does on the handheld, where that was heard. |
@@ -562,8 +584,8 @@ table of the device's unit, and checks that nothing outside macOS's partition ch
 | `malum_objc_tear` | `1` | `0`: leaves `objc_msgSend` as it is, to compare. |
 | `malum_usb_keys` | `0` | `1` asks for key presses on the console 45 seconds after USB starts, for 70 seconds, and prints the first 80 changes of the input reports, so also what is typed. Without it they are only counted. |
 | `malum_radio_log` | `0` | `N`: prints the newest lines of the Wi-Fi and Bluetooth drivers (5 KiB) again every `N` seconds, at least 5. The device keeps only the start and the last 16 KiB of the console; with 15 one complete copy is among those. For tests. |
-| `malum_report` | `1` | MT6893: after a run that ended in a panic, a hang or a freeze, write why and its last lines to `/Library/Logs/Malum-crash-reports.txt`. `0`: no file. See [After a panic, a hang or a freeze](../boards/experimental/retroid-pocket-4-pro/boot/README.md#after-a-panic-a-hang-or-a-freeze). |
-| `malum_unfreeze` | `0` | MT6893: watches for a desktop that stands still for good while the kernel goes on. `1`: only a log line. `2`: ends WindowServer, which logs the user out, and restarts the Mac if that does not help, at most twice in a row. A picture that merely does not change is no sign: a picture has to be stuck for 20 s, or somebody has to move the visible pointer for 20 s without an answer, or the display's frames have to stop for 15 s, or WindowServer has to be gone for 2 min. |
+| `malum_report` | `1` | MT6893: after a run that ended in a panic, a hang or a freeze, write why and its last lines to `/Library/Logs/Malum-crash-reports.txt`. `0`: no file. See [After a panic, a hang or a freeze](../boards/experimental/retroid-pocket-4-pro/boot/README.md#after-a-panic-a-hang-or-a-freeze). A report after a real panic or hang has not been seen on the device yet. |
+| `malum_unfreeze` | `0` | MT6893: watches for a desktop that stands still for good while the kernel goes on. `1`: only a log line. `2`: ends WindowServer, which logs the user out, and restarts the Mac if that does not help, at most twice in a row. A picture that merely does not change is no sign: a picture has to be stuck for 20 s, or somebody has to move the visible pointer for 20 s without an answer, or the display's frames have to stop for 15 s, or WindowServer has to be gone for 2 min. On the device `1` started and gave no false alarm in a run of six minutes. `2` and the pretended faults haven't run there. |
 | `malum_unfreeze_sim` | `0` | MT6893, for tests of that: pretends a fault a minute after WindowServer has come. `1`: no picture gets onto the panel, `2`: no answer to the pointer, `3`: no more frames, `4`: as `1`, and the new WindowServer shows nothing. |
 | `malum_load_log` | `0` | MT6893: `N` prints every `N` seconds, at least 5, how busy each core was, the kernel, the five busiest processes and all others, WindowServer's busiest thread, chip temperature and fan (100 is one whole core); then how busy the microSD card was, what it read and wrote, how long requests waited, and paging. A third line has the report in short, with the clocks as the hardware reports them, the internal storage's requests with their average and longest wait, and how WindowServer's draws were done. A fourth says where threads ran, by kind: in % of a core, how much of it on small cores, and how often a big core was idle or doing low-priority work at that moment. After every second report and at the end, the whole run is printed again in at most 48 such lines (`[H]`, with a line that explains them; a longer run gets two or more reports in each), then the newest 10 lines (`[L]`). |
 | `malum_ram_test` | `0` | MT6893: `1` tests nearly all memory, a larger number that many MiB, before the root disk is looked for, and prints how much of each piece it reached (`mt6893_ram.cpp`). About a minute. |
@@ -590,8 +612,8 @@ table of the device's unit, and checks that nothing outside macOS's partition ch
 | `malum_gpu_order` | `0` | With `malum_gpu=7`, to find out why parts of a picture are missing; the bits add up. `1`: the vertex slot holds one job instead of two. `2`: a vertex job waits for the pixel jobs that were sent before it. `4`: the slot's registers decide, not the job state alone, whether the second of two jobs has ended. `8`: with `malum_gpu_clock=1`, the clock changes only while no job is in the hardware. `16`: one job at a time in the whole GPU, and before each one all of its address space is flushed from the MMU and the GPU's caches; slow, and the log says how often. `32`: one job at a time without that flush. Whatever it is, the log has a line `job ends`, and up to eight lines `EARLY END` with the clock of that moment. |
 | `malum_gpu_failures` | `0` | With `malum_gpu=7`: after so many failed jobs the GPU stays off until the next start and the CPU draws. `0`: the plug-in alone decides, and tries the GPU again after a pause. |
 | `malum_buttons` | `0` | `1` turns on the volume keys. |
-| `malum_heat_warning` | `0` | `1`: macOS is told when the chip or the board is so hot that the clocks go down (fair) or stay down (serious), and programs see it as `ProcessInfo.thermalState`. `pack.py` adds the device tree node that Apple's driver starts on when this is in `--extra-args`; set anywhere else it does nothing. No SMC appears in the registry, and the clocks, the fan and the power off do not depend on it (`mt6893_heat.cpp`). |
-| `malum_screen_off` | `0` | MT6893: what rests from ten seconds after macOS has switched the display off until it comes on again or the power key is pressed; the numbers add up. `1`: the CPU stays at its start rows (with `malum_cpu=1`), unless almost a whole core has work for three seconds. `2`: touchscreen and volume keys are read less often. `4`: no interrupt at the end of each frame. `8`: the Mali's shader cores and tiler are off between jobs, its L2 stays on (with `malum_gpu_clock=1`). `16`: nothing rests, but the log says what the battery gave in the dark, as it does with the others: to compare with. Radio, storage, charging, watchdog and the heat protection go on, and macOS does not sleep (`mt6893_screen_off.cpp`). |
+| `malum_heat_warning` | `0` | `1`: macOS is told when the chip or the board is so hot that the clocks go down (fair) or stay down (serious), and programs see it as `ProcessInfo.thermalState`. `pack.py` adds the device tree node that Apple's driver starts on when this is in `--extra-args`; set anywhere else it does nothing. No SMC appears in the registry, and the clocks, the fan and the power off do not depend on it (`mt6893_heat.cpp`). Whether a program is told under load has not been checked on the device. |
+| `malum_screen_off` | `0` | MT6893: what rests from ten seconds after macOS has switched the display off until it comes on again or the power key is pressed; the numbers add up. `1`: the CPU stays at its start rows (with `malum_cpu=1`), unless almost a whole core has work for three seconds. `2`: touchscreen and volume keys are read less often. `4`: no interrupt at the end of each frame. `8`: the Mali's shader cores and tiler are off between jobs, its L2 stays on (with `malum_gpu_clock=1`). `16`: nothing rests, but the log says what the battery gave in the dark, as it does with the others: to compare with. Radio, storage, charging, watchdog and the heat protection go on, and macOS does not sleep (`mt6893_screen_off.cpp`). **Only run in QEMU**, which cannot show what it saves. |
 | `malum_power_key` | `0` | `1`: the power key wakes the screen, and does nothing while it is on. `2`: macOS gets every press as a Mac's power key and decides what it means. The power chip's own answer to a long press, which cuts the power, stays in both. |
 | `malum_backlight` | `1` | `0` leaves the panel's brightness as the loader set it: no slider, no brightness keys, and the panel stays lit while the display sleeps. |
 | `malum_backlight_min` | `8` | The slider's lower end, 1 to 60 of 255. |

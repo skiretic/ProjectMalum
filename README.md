@@ -4,7 +4,7 @@
 
 It's based on [Project Malum](https://github.com/Cam396/ProjectMalum) by Cam396, which runs macOS on a Raspberry Pi 5. Malum gets Apple's kernel to run on a chip that isn't Apple's. This fork adds what the handheld needs: start-up code and drivers for its chip.
 
-> **It's an experiment, and there is nothing to install yet.** No download, no installer, and it needs a Debian system on the handheld to start from. The code is here to read and follow.
+> **It's an experiment, and there is nothing to install yet.** No download and no installer. The code is here to read and follow. I test on one device, my own.
 
 ## How far it is
 
@@ -14,21 +14,21 @@ State of 29 December 2026.
 |---|---|
 | Desktop | ✅ Runs from the internal storage. A test page in Safari scrolls at 60 pictures per second. |
 | Graphics | ✅ Every program can use the GPU: Safari and Chrome with WebGL, Maps, iStat Menus. A heavy WebGL page, the well-known aquarium, runs at about 21 pictures per second. |
-| CPU | ✅ All eight cores (4x Cortex-A55, 4x Cortex-A78), up to 2.0 and 2.6 GHz. The big cores run slower when all eight are busy. |
+| CPU | ✅ All eight cores (4x Cortex-A55, 4x Cortex-A78), up to 2.0 and 2.6 GHz. Started without Debian and with all eight busy, they hold only about 1.6 to 1.7 GHz: the code for this chip's lower voltages, which gets 1.8 and 2.0, isn't published yet. A workaround for a fault in the big cores is written, but off by default, and hasn't run on the device yet ([details](boards/experimental/retroid-pocket-4-pro/boot/README.md#cores-and-clocks)). |
 | Memory | ✅ 7.7 of 8 GB |
-| Screen, buttons, stick | ✅ Landscape, with a brightness slider. The screen turns off when it's idle. |
+| Screen, buttons, stick | ✅ Landscape, with a brightness slider. The screen turns off when it's idle. The power key can wake it, an option that's off by default. |
 | Touch | ✅ Multitouch: scroll, pinch, turn, right click, three and four fingers |
-| Wi-Fi | ✅ 2.4 and 5 GHz |
+| Wi-Fi | ✅ 2.4 and 5 GHz. Switched off and on, it's back by itself after 1 to 2 seconds. |
 | Bluetooth | 🟡 Sound works, with Wi-Fi in use. Calls, keyboards and gamepads aren't tested. |
 | Headphones, microphone | ✅ |
-| Speakers | 🟡 They play in a test. How they sound in everyday use isn't checked yet. |
-| Battery | ✅ Shown in the menu bar. A charger works through a USB hub or plugged in directly. Under full load the battery still drains slowly. |
+| Speakers | ✅ Loud and clean in a listening test, up to full volume |
+| Battery | ✅ Shown in the menu bar. A charger works through a USB hub or plugged in directly. At 5 V it still drains slowly under full load. With 9 V (USB Power Delivery, off by default) it charged under full load; tried with one charger and one hub. |
 | USB | ✅ Hub, keyboard and mouse |
 | Storage | ✅ Internal storage (UFS) and microSD. The card's fastest mode, SDR104, passed its tests with reads at 87 MB/s. It's still an option that's off by default. |
 | Overheating protection | ✅ Charging also slows down when the handheld is warm. |
 | Fan | ✅ Quiet when the handheld is cool, 70 % under full load, and full speed only when it gets too warm. In a 20-minute run with all cores busy, 70 % was as fast as 100 %, and the board got less than 1 °C warmer. |
-| System sleep | ❌ Only the screen sleeps |
-| Starting without Debian | ❌ Not yet |
+| System sleep | ❌ Only the screen sleeps. Saving more power while it's off is written, but has only run in an emulator. |
+| Starting without Debian | 🟡 Works on my device: the bootloader starts a small first stage, and that starts macOS from the microSD card's image. Debian stays the default. It has to be flashed, and there are no instructions for that yet. USB devices without their own power don't work this way yet. |
 | Installer | ❌ Not yet |
 
 **Fixed this week**, all three in the graphics driver:
