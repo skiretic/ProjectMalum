@@ -4461,7 +4461,8 @@ static void emit_call(struct ctx *c, LLVMValueRef inst) {
         if (result_bits(LLVMTypeOf(inst)) == 16) d = nir_f2f16(b, d);
     } else if (!strcmp(name, "air.extract_bits.u.i32")) {
         d = nir_ubitfield_extract(b, a[0], a[1], a[2]);
-    } else if (starts(name, "air.reverse_bits.")) {
+    } else if (starts(name, "air.reverse_bits.") || starts(name, "llvm.bitreverse.")) {
+        /* the second where LLVM finds that code swaps halves, pairs and single bits by hand */
         if (a[0]->bit_size == 32) {
             d = nir_bitfield_reverse(b, a[0]);
         } else if (a[0]->bit_size == 16) {
@@ -4478,11 +4479,15 @@ static void emit_call(struct ctx *c, LLVMValueRef inst) {
         nir_def *sh = nir_iand_imm(b, a[1], (int64_t)(bits - 1));
         nir_def *rsh = nir_iand_imm(b, nir_ineg(b, sh), (int64_t)(bits - 1));
         d = nir_ior(b, nir_ishl(b, a[0], sh), nir_ushr(b, a[0], rsh));
-    } else if (starts(name, "air.ctz."))
+    } else if (starts(name, "llvm.bswap.") && a[0]->bit_size == 32) {
+        nir_def *x = nir_ior(b, nir_ishl_imm(b, nir_iand_imm(b, a[0], 0xff00ff), 8),
+                             nir_iand_imm(b, nir_ushr_imm(b, a[0], 8), 0xff00ff));
+        d = nir_ior(b, nir_ishl_imm(b, x, 16), nir_ushr_imm(b, x, 16));
+    } else if (starts(name, "air.ctz.") || starts(name, "llvm.cttz."))
         d = bit_scan(b, a[0], 't');
-    else if (starts(name, "air.clz."))
+    else if (starts(name, "air.clz.") || starts(name, "llvm.ctlz."))
         d = bit_scan(b, a[0], 'l');
-    else if (starts(name, "air.popcount."))
+    else if (starts(name, "air.popcount.") || starts(name, "llvm.ctpop."))
         d = bit_scan(b, a[0], 'p');
     else if (starts(name, "air.floor."))
         d = nir_ffloor(b, a[0]);

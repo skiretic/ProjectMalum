@@ -1,4 +1,4 @@
-/* Metal's functions that pack and unpack small numbers, on this Mac's GPU and on ours: pack PLUGIN.bundle */
+/* Metal's functions that pack and unpack small numbers, and code that LLVM turns into functions for bits, on this Mac's GPU and on ours: pack PLUGIN.bundle */
 #import <Foundation/Foundation.h>
 #import <Metal/Metal.h>
 #include <mach/mach.h>
@@ -11,7 +11,12 @@ static const struct { const char *name, *code; int halves; } functions[] = {
 #define UNPACK(n, a, c) {"unpack_" n "_to_float", "float" c " v = unpack_" n "_to_float(" a "); o[i] = as_type<uint4>(float4(v" }, {"unpack_" n "_to_half", "half" c " v = unpack_" n "_to_half(" a "); o[i] = as_type<uint4>(float4(float" c "(v)", 1}
     UNPACK("unorm4x8", "u[i]", "4"), UNPACK("snorm4x8", "u[i]", "4"), UNPACK("unorm2x16", "u[i]", "2"), UNPACK("snorm2x16", "u[i]", "2"), UNPACK("unorm10a2", "u[i]", "4"), UNPACK("unorm565", "ushort(u[i])", "3"),
 #define PACK(n, s) {"pack_float_to_" n, "o[i] = uint4(pack_float_to_" n "(f[i]" s "), uint3(0"}, {"pack_half_to_" n, "o[i] = uint4(pack_half_to_" n "(half4(f[i])" s "), uint3(0", 1}
-    PACK("unorm4x8", ""), PACK("snorm4x8", ""), PACK("unorm2x16", ".xy"), PACK("snorm2x16", ".xy"), PACK("unorm10a2", ""), PACK("unorm565", ".xyz")};
+    PACK("unorm4x8", ""), PACK("snorm4x8", ""), PACK("unorm2x16", ".xy"), PACK("snorm2x16", ".xy"), PACK("unorm10a2", ""), PACK("unorm565", ".xyz"),
+#define BITS(n, x) {"bits: " n, "uint x = u[i]; " x " o[i] = uint4(x, uint3(0"}
+    BITS("reversed by hand", "x = x << 16 | x >> 16; x = (x & 0x55555555u) << 1 | (x & 0xaaaaaaaau) >> 1; x = (x & 0x33333333u) << 2 | (x & 0xccccccccu) >> 2; x = (x & 0x0f0f0f0fu) << 4 | (x & 0xf0f0f0f0u) >> 4; x = (x & 0x00ff00ffu) << 8 | (x & 0xff00ff00u) >> 8;"),
+    BITS("bytes swapped by hand", "x = x << 24 | (x & 0xff00u) << 8 | (x >> 8 & 0xff00u) | x >> 24;"),
+    BITS("counted by hand", "uint n = 0, y = x & 0xffff; while (y) { y &= y - 1; n++; } x = n;"),
+    BITS("reversed", "x = reverse_bits(x);"), BITS("zeros", "x = clz(x) << 16 | ctz(x) << 8 | popcount(x);")};
 static int run(id<MTLDevice> d, int k, const uint32_t *u, const float *f, uint32_t *out) {
     NSError *e = nil;
     const char *c = functions[k].code, *rest = strstr(functions[k].name, "565_") ? ", 0));" : strstr(functions[k].name, "2x16_") ? ", 0, 0));" : "));";
@@ -47,6 +52,7 @@ int main(int argc, char **argv) {
              * halves to 16 bits by what a half cannot tell apart, as Apple multiplies in halves. */
             for (int i = 0; ok && i < N * 4; i++) {
                 if (unpacks) w += fabsf(((float *)a)[i] - ((float *)o)[i]) > (functions[k].halves ? 1e-3f : 1e-6f);
+                else if (functions[k].name[0] == 'b') w += a[i] != o[i];
                 else if (a[i] != o[i]) {
                     static const int sizes[6][4] = {{8, 8, 8, 8}, {8, 8, 8, 8}, {16, 16}, {16, 16}, {10, 10, 10, 2}, {5, 6, 5}};
                     const int *s = sizes[(k - 12) / 2];
