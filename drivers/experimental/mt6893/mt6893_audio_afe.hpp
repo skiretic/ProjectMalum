@@ -74,9 +74,9 @@ inline constexpr bool afe_write_loud(uint32_t reg, uint32_t value) noexcept {
     return reg == kGain && (value & 0xFFFFu) == 0u && (value >> 16) <= kGainFieldLoud;
 }
 
-/* The speakers in macOS, with full-scale samples and the headphone buffer at -10 dB: -10.3 dB at the amplifiers' input, the loudest they get.
- * On this handheld -16 dB was "not very loud" (12-27), -3.3 dB is what its owner has used in Linux for hours, and at +3.7 dB,
- * Android's, they rattle. The next step would be -3.3 dB, the buffer at -3 dB; AverageLimit then needs another look, too. */
+/* The speakers in macOS, with full-scale samples and the headphone buffer at kGainSpeakers, -3 dB: -3.3 dB at the amplifiers' input, the
+ * loudest they get. On this handheld -10.3 dB was clean, but a little quiet, -3.3 dB is what its owner has used in Linux for hours, and at
+ * +3.7 dB, Android's, they rattle. */
 inline constexpr uint32_t kGainFieldSpeakers = 63311u;
 inline constexpr bool afe_write_speakers(uint32_t reg, uint32_t value) noexcept {
     return reg == kGain && (value & 0xFFFFu) == 0u && (value >> 16) <= kGainFieldSpeakers;

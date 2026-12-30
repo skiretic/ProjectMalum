@@ -13,7 +13,7 @@
 namespace malum::mt6893_pmic {
 namespace {
 
-bool g_loud_headphones = false; /* atomic */
+bool g_loud_headphones = false, g_loud_speakers = false; /* atomic */
 
 constexpr uint64_t kWrapPhys = 0x10026000ULL;
 constexpr uint32_t kCommand = 0xC80u;
@@ -67,6 +67,10 @@ bool allow_loud_headphones() noexcept {
     return locked;
 }
 
+void allow_loud_speakers() noexcept {
+    __atomic_store_n(&g_loud_speakers, true, __ATOMIC_RELEASE);
+}
+
 bool end_loud_headphones() noexcept {
     __atomic_store_n(&g_loud_headphones, false,
                      __ATOMIC_RELEASE); /* first: from here on the gain cannot go up again */
@@ -93,7 +97,8 @@ bool Session::update_from(uint16_t expected, uint16_t reg, uint16_t mask, uint16
 }
 bool Session::change(const uint16_t *expected, uint16_t reg, uint16_t mask, uint16_t value) noexcept {
     if (!write_allowed(reg, mask, value) &&
-        !(__atomic_load_n(&g_loud_headphones, __ATOMIC_ACQUIRE) && loud_headphones_write(reg, mask, value))) {
+        !(__atomic_load_n(&g_loud_headphones, __ATOMIC_ACQUIRE) && loud_headphones_write(reg, mask, value)) &&
+        !(__atomic_load_n(&g_loud_speakers, __ATOMIC_ACQUIRE) && loud_speakers_write(reg, mask, value))) {
         klog("[MT6893-PMIC] BUG: write to %#x, bits %#x = %#x, not sent\n", reg, mask, value);
         return false;
     }

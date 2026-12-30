@@ -65,19 +65,38 @@ static void gains() {
     const auto out = [](uint32_t gain, uint32_t field, uint32_t step) {
         return 20 * std::log10(gain / 65536.0 * field / 65536.0) + 8.0 - step;
     };
-    const auto gain = [](uint32_t v) { return output_gain(kSpeakers, v, false, 65536); };
-    CHECK(std::abs(out(gain(176), kGainFieldSpeakers, kGainInUse) + 10.3) < 0.05);
-    CHECK(std::abs(out(gain(place_of(false, true).start), kGainFieldSpeakers, kGainInUse) + 28.3) < 0.2);
-    CHECK(std::abs(out(place_of(false, true).first, kGainFieldSpeakers, kGainInUse) + 16.3) < 0.1);
+    const auto gain = [](uint32_t v) { return output_gain(kHeadphonesLoud, v, false, 65536); };
+    const auto speakers = [&](uint32_t v) {
+        return out(speakers_gain(v, 65536), kGainFieldSpeakers, kGainSpeakers);
+    };
+    /* 25, 50, 75 and 100 % of macOS's slider. A user hears -28.3 dB barely, and -22.2 dB is not very loud. */
+    CHECK(std::abs(speakers(176) + 3.3) < 0.05 && std::abs(speakers(152) + 7.8) < 0.1);
+    CHECK(std::abs(speakers(124) + 13.1) < 0.1 && std::abs(speakers(88) + 19.9) < 0.1);
+    CHECK(speakers_gain(88, 65536) <= kSpeakers.first && speakers(place_of(false, true).most) < -10.2);
+    for (uint32_t v = 1; v <= 176; ++v) {
+        CHECK(speakers_gain(v, 65536) > speakers_gain(v - 1, 65536) && speakers_gain(v, 65536) <= 65536);
+        CHECK(speakers_gain(v, 100) <= 100 && speakers_gain(v, 0) == 0 &&
+              speakers_gain(v, ~0u) == speakers_gain(v, 65536));
+        if (v > 1) CHECK(speakers(v) - speakers(v - 1) < 0.35);
+        CHECK(speakers(v) >
+              out(gain(v), kGainFieldSpeakers, kGainInUse) + 6.9); /* louder than it was, everywhere */
+    }
+    CHECK(speakers_gain(0, 65536) == 0 && speakers_gain(177, 65536) == 0 && speakers_gain(~0u, 65536) == 0);
+    for (const double slider : {0.25, 0.5, 0.75, 1.0}) {
+        const uint32_t v = uint32_t(std::lround(176 * std::sqrt(slider)));
+        std::printf("slider at %3.0f %% (%u): speakers %.1f dB, before %.1f; headphones %.1f\n", 100 * slider,
+                    v, speakers(v), out(gain(v), kGainFieldSpeakers, kGainInUse),
+                    out(gain(v), kGainFieldLoud, kGainLoud));
+    }
     CHECK(std::abs(out(gain(176), kGainFieldLoud, kGainLoud) + 1.3) < 0.05);
     for (const bool loud :
          {false, true}) { /* never louder on the ears than the headphones alone would start */
         const Place p = place_of(true, loud);
         const double start = out(gain(p.start), loud ? kGainFieldLoud : kGainFieldMax,
                                  loud ? kGainLoud : kGainInUse),
-                     first =
-                         out(p.first, loud ? kGainFieldLoud : kGainFieldMax, loud ? kGainLoud : kGainInUse);
-        CHECK(start > -47.3 && start < -46.4 && first < -46.5 && gain(p.start) <= p.first);
+                     most = out(gain(p.most), loud ? kGainFieldLoud : kGainFieldMax,
+                                loud ? kGainLoud : kGainInUse);
+        CHECK(std::abs(start + 37.4) < 0.2 && std::abs(most + 28.35) < 0.1);
     }
 
     /* As loud as in Android: the start and the most before anything is heard are, in front of the jack, what they are without it. */
@@ -88,6 +107,81 @@ static void gains() {
     CHECK(quiet <= kHeadphonesLoud.first && db(kHeadphonesLoud.first) + more <= db(kHeardLevel) + 0.01);
     CHECK(output_gain(kHeadphonesLoud, kHeadphonesLoud.start + 1, false, 65536) > kHeadphonesLoud.first);
     CHECK(!allowed(kHeadphonesLoud, 65536, false) && allowed(kHeadphonesLoud, 65536, true));
+}
+
+/* Who gets which volume, whoever sets it. */
+static void volumes() {
+    using Jack = Volumes::Jack;
+    const auto play = [](Volumes &v, int ticks) {
+        while (ticks-- > 0)
+            v.sounds();
+    };
+    const auto fresh = [] {
+        Volumes v;
+        v.begin(true, 65536);
+        return v;
+    };
+    const auto on = [](Volumes &v, bool headphones) {
+        v.use(headphones, false);
+        v.shown(true);
+    };
+    const uint32_t start = speakers_gain(88, 65536), quiet = output_gain(kHeadphonesLoud, 80, false, 65536);
+    for (uint32_t remembered = 0; remembered <= 176;
+         ++remembered) { /* by macOS, from before this start or this version */
+        Volumes v = fresh();
+        CHECK(v.take_idle(remembered, Jack::Unclear) == (remembered <= 139));
+        CHECK(v.position() == std::min(remembered, 139u));
+        Volumes ears = v;
+        on(v, false);
+        CHECK(v.gain() == speakers_gain(std::min(remembered, 88u), 65536) && v.gain() <= start);
+        uint32_t last = v.gain();
+        for (int i = 0; i < 150; ++i) { /* up in small steps */
+            play(v, 1);
+            CHECK(v.gain() >= last && v.gain() <= last * 1.05 + 1);
+            last = v.gain();
+        }
+        CHECK(last == speakers_gain(std::min(remembered, 139u), 65536));
+        on(ears, true);
+        CHECK(ears.position() <= 104 && ears.gain() <= quiet);
+        play(ears, 200);
+        CHECK(ears.gain() <= output_gain(kHeadphonesLoud, 104, false, 65536));
+    }
+    { /* short sounds, each a stream of its own, and the slider moved between them */
+        Volumes v = fresh();
+        on(v, true);
+        CHECK(!v.take(150, true)); /* the plug has just gone in */
+        for (int i = 0; i < 7; ++i) {
+            play(v, 30);
+            on(v, true);
+        }
+        CHECK(v.take_idle(100, Jack::Plugged) && v.position() == 100);
+        on(v, true);
+        CHECK(v.gain() == output_gain(kHeadphonesLoud, 100, false, 65536)); /* at once, and kept */
+        CHECK(!v.take_idle(150, Jack::Plugged) && v.position() == 104);     /* never been that loud */
+        v.shown(true);
+        CHECK(v.take(150, true) && v.position() == 150);
+        play(v, 199);
+        CHECK(v.take(120, true) && !v.take_idle(150, Jack::Plugged) && v.position() == 120);
+        v.shown(true);
+        CHECK(v.take(150, true));
+        play(v, 200);
+        CHECK(v.take_idle(90, Jack::Plugged) && v.take_idle(150, Jack::Plugged) && v.position() == 150);
+        CHECK(!v.take_idle(176, Jack::Plugged) && v.position() == 150);
+    }
+    { /* loud speakers, and coreaudiod starts again with their volume while the plug is in, or before it is */
+        Volumes v = fresh();
+        on(v, false);
+        play(v, 300);
+        CHECK(v.take(176, true) && v.gain() == 65536);
+        CHECK(!v.take_idle(176, Jack::Plugged) && v.headphones() && v.position() == 80);
+        v.shown(true);
+        CHECK(!v.take_idle(176, Jack::Plugged) && v.position() <= 104);
+        CHECK(v.take_idle(176, Jack::Empty) && !v.headphones() && v.gain() == 65536);
+        CHECK(v.take_idle(170, Jack::Unclear) && v.position() == 170);
+        on(v, true);
+        CHECK(v.position() <= 104);
+        CHECK(!v.take(176, true));
+    }
 }
 
 static void ramp() {
@@ -272,7 +366,7 @@ static void average_limit() {
         for (int i = 0; i < s * 48000 / 512; ++i)
             a.add(square * 1024u, 1024u, 512u, 65536u);
     };
-    seconds(20, top * top / 5); /* just below: untouched */
+    seconds(60, top * top / 9); /* just below, louder than most music (-9.5 dB): untouched */
     CHECK(a.factor() == AverageLimit::kFull);
     seconds(3, top * top); /* a square wave at the limit */
     CHECK(a.factor() < AverageLimit::kFull * 6 / 10);
@@ -280,6 +374,17 @@ static void average_limit() {
     CHECK(a.factor() < AverageLimit::kFull / 50);
     seconds(60, 0);
     CHECK(a.factor() == AverageLimit::kFull);
+    /* With the volume behind it, as in the driver: a steady tone at full scale ends at -12.3 dB at the amplifiers, a square wave, too. */
+    for (const uint64_t part : {2u, 1u}) {
+        AverageLimit t;
+        double level = 0;
+        for (int i = 0; i < 30 * 48000 / 512; ++i) {
+            const uint64_t f = t.factor(), square = (top * f >> 16) * (top * f >> 16) / part;
+            t.add(square * 1024u, 1024u, 512u, 65536u);
+            level = 10 * std::log10(double(square) / double(top * top)) - 3.3;
+        }
+        CHECK(level < -11.8 && level > -13.5);
+    }
     a.add(~0ull, 0u, 0u, 65536u);
     a.add(top * top * 8192u, 8192u, ~0u, ~0u);
     CHECK(a.factor() <= AverageLimit::kFull);
@@ -293,6 +398,7 @@ int main() {
     average_limit();
     rt();
     gains();
+    volumes();
     ramp();
     output();
     input();

@@ -205,6 +205,7 @@ bool open() noexcept {
     if (!kpi_PE_parse_boot_argn("malum_audio_test", &test, sizeof(test))) test = 0u;
     g_kernel.speaker_test = test == 8u && g_kernel.jack == jack::Mode::Follow;
     g_kernel.at_desktop = test == 0u && g_kernel.jack == jack::Mode::Follow;
+    if (g_kernel.at_desktop) mt6893_pmic::allow_loud_speakers();
     if (loud == 1u && g_kernel.at_desktop)
         g_kernel.louder = true; /* only while a plug is in: Path::plug_gain() */
     if (loud == 1u && test == 0u &&
@@ -255,8 +256,11 @@ bool position(Stream stream, uint32_t &at) noexcept {
     return true;
 }
 
-bool tick(Stream stream) noexcept {
+bool tick(Stream stream, bool *stopped) noexcept {
     Turn turn;
+    const bool runs = stream == Stream::Speakers ? g_path.running() : g_capture.running();
+    if (stopped) *stopped = !runs;
+    if (!runs) return false;
     const bool good = stream == Stream::Speakers ? g_path.tick() : g_capture.tick();
     if (!good) forget(stream);
     return good;
@@ -295,6 +299,12 @@ bool headphones_only() noexcept {
 
 jack::State plug() noexcept {
     return g_path.plug();
+}
+
+jack::State glance_at_jack() noexcept {
+    Turn turn;
+    if (!g_open || __atomic_load_n(&g_ended, __ATOMIC_ACQUIRE)) return jack::State::Unknown;
+    return g_path.glance();
 }
 
 bool look_at_jack() noexcept {

@@ -16,6 +16,8 @@ inline constexpr uint16_t kCodecSupplyState = 0x1C9Eu;
 inline constexpr uint32_t kGainOff = 31u, kGainQuiet = 30u, kGainInUse = 18u;
 inline constexpr uint32_t kGainLoud =
     9u; /* -1 dB, stock Android's for a headset. Never while an amplifier can go on. */
+inline constexpr uint32_t kGainSpeakers =
+    11u; /* -3 dB, only for the speakers in macOS. Headphones never get it. */
 
 inline constexpr uint16_t both(uint32_t index) noexcept {
     return static_cast<uint16_t>(index << 7 | index);

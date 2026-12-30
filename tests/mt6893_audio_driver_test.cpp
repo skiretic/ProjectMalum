@@ -10,6 +10,8 @@
 
 static void (*g_in_clip)();      /* runs while a clip is under way */
 static void (*g_during_start)(); /* runs when the slider is set */
+static void (
+    *g_in_tick)(); /* runs when a tick has begun and looks at the time: what other threads do there */
 #undef cpu_cache_clean_inv
 #define cpu_cache_clean_inv(va, len) ((void)(va), (void)(len), g_in_clip ? g_in_clip() : (void)0)
 #include "../drivers/experimental/mt6893/mt6893_audio.cpp"
@@ -20,6 +22,7 @@ alignas(16) uint8_t g_objects[8][kBytes];
 int32_t g_shown;                /* where the slider is */
 bool g_slider_is_stuck = false; /* hardwareValueChanged() has no effect */
 using Handler = IOReturn (*)(OSObject *, IOAudioControl *, int32_t, int32_t);
+uint32_t g_timeout; /* of the driver's timer, ms. 0: none */
 Handler g_moved;
 OSObject *g_target;
 template <class T> T *object(int i) {
@@ -38,6 +41,10 @@ bool slide(int32_t value) {
 uint32_t kpi_max_rt_quantum, kpi_min_rt_quantum;
 extern "C" {
 uint64_t kpi_mach_absolute_time() {
+    if (auto run = g_in_tick) {
+        g_in_tick = nullptr;
+        run();
+    }
     return model::g_now_us;
 }
 void kpi_nanoseconds_to_absolutetime(uint64_t ns, uint64_t *t) {
@@ -107,10 +114,13 @@ IOTimerEventSource *kpi_IOTimerEventSource_create(uint32_t, OSObject *,
                                                   void (*)(OSObject *, IOTimerEventSource *)) {
     return sim::object<IOTimerEventSource>(6);
 }
-IOReturn kpi_IOTimerEventSource_setTimeoutMS(IOTimerEventSource *, uint32_t) {
+IOReturn kpi_IOTimerEventSource_setTimeoutMS(IOTimerEventSource *, uint32_t ms) {
+    sim::g_timeout = ms;
     return 0;
 }
-void kpi_IOTimerEventSource_cancelTimeout(IOTimerEventSource *) {}
+void kpi_IOTimerEventSource_cancelTimeout(IOTimerEventSource *) {
+    sim::g_timeout = 0;
+}
 IOReturn kpi_IOWorkLoop_addEventSource(IOWorkLoop *, IOEventSource *) {
     return 0;
 }
@@ -256,7 +266,7 @@ struct Player {
         if (std::abs((level) - (db)) > 0.6) std::printf("  %s is %.1f dB, not %.1f\n", #level, level, db);   \
         CHECK(std::abs((level) - (db)) <= 0.6);                                                              \
     } while (0)
-constexpr double kQuiet = -46.8, kSpeakersStart = -28.3;
+constexpr double kQuiet = -37.4, kSpeakersStart = -19.9;
 const char *const kLoudArgs = "malum_audio_loud=1";
 
 /* 1: headphones, stop, unplug, louder for the speakers, and the next plug still gets the headphones' own level. */
@@ -274,8 +284,8 @@ void slider_without_sound() {
         if (start_between) {
             p.start();
             p.run(300);
-            CHECK(p.most[1] == kNone); /* there it counts; 176 was too much before they had been heard */
-            NEAR(p.most[0], -23.8);
+            CHECK(p.most[1] == kNone); /* there it counts; more was too much before they had been heard */
+            NEAR(p.most[0], -10.3);
             p.plug(true);
             p.forget();
             p.run(300);
@@ -285,7 +295,7 @@ void slider_without_sound() {
             p.run(300);
         }
         NEAR(p.most[1], kQuiet);
-        CHECK(sim::g_shown == 55);
+        CHECK(sim::g_shown == 80);
         p.stop();
     }
     { /* the half second after a plug has gone out while it plays */
@@ -414,16 +424,16 @@ void out_and_in_again() {
     p.plug(true);
     p.start();
     p.run(300);
-    CHECK(sim::slide(80));
+    CHECK(sim::slide(100));
     p.run(20);
     model::g_pmic_dead = true;
     p.run(1);
     model::g_pmic_dead = false;
     for (int i = 0; i < 100; ++i) {
         p.run(1);
-        CHECK(p.now() > -38.5); /* no gap */
+        CHECK(p.now() > -31.0); /* no gap */
     }
-    CHECK(sim::g_shown == 80);
+    CHECK(sim::g_shown == 100);
     p.stop();
 }
 
@@ -470,19 +480,76 @@ void clip_across_a_start() {
     p.stop();
 }
 
+/* 7: a tick has begun when another thread stops the stream, and waits until that has faded out (12-29: with headphones, 65 ms). That is no
+ * failure. Nor is it one if the next stream has begun by then, and that one goes on. */
+void stop_during_a_tick() {
+    for (const bool plugged : {false, true})
+        for (const bool again : {false, true}) {
+            Player p(kLoudArgs);
+            p.plug(plugged);
+            p.start();
+            p.run(100);
+            model::g_log.clear();
+            g_player = &p;
+            static bool starts;
+            starts = again;
+            g_in_tick = [] {
+                g_player->stop();
+                if (starts) g_player->start();
+            };
+            timer_fired(sim::object<OSObject>(0), p.e->timer);
+            CHECK(g_in_tick == nullptr);
+            CHECK(p.e->failures == 0u && !logged("off until the next start") && p.e->real == again);
+            CHECK(sim::g_timeout == (again ? kTickMs : kRestMs)); /* the codec stays on for the next sound */
+            if (!again) p.start();
+            p.run(100);
+            CHECK(p.e->failures == 0u && p.most[plugged ? 1 : 0] > -40.0 && p.most[plugged ? 0 : 1] == kNone);
+            p.stop();
+        }
+}
+
+/* 8: a real fault still ends the sound until the next start, once, and the log says what was wrong. */
+void real_faults() {
+    for (const int fault : {0, 1}) {
+        Player p(kLoudArgs);
+        p.start();
+        p.run(100);
+        model::g_log.clear();
+        const uint32_t reg = fault == 0 ? 0x10Cu : 0x10u;
+        if (fault == 0)
+            model::reg(model::kAfe + reg) = 0x1234u << 16;
+        else
+            model::reg(model::kAfe + reg) &= ~0x10u; /* the stream stands still */
+        for (int i = 0; i < 20; ++i) {
+            kpi_IOSleep(10u);
+            timer_fired(sim::object<OSObject>(0), p.e->timer);
+        }
+        CHECK(p.e->failures == 1u && !p.e->real && hw::headphones());
+        CHECK(model::g_chip[7u << 16 | 0x58u << 8 | 1u] == 0u &&
+              model::g_chip[7u << 16 | 0x5Au << 8 | 1u] == 0u);
+        CHECK(logged("off until the next start"));
+        CHECK(fault == 0 ? logged("the gain field is not as written: register 0x10c reads 0x12340000")
+                         : logged("the stream stands still: register 0x"));
+        CHECK(engine_stop(p.e->object) == kIOReturnSuccess);
+    }
+}
+
 /* Both keep their own level, the user can change both, and a start is not cut off. */
 void own_levels() {
     Player p(kLoudArgs);
-    CHECK(sim::g_shown == 128 && !sim::slide(176)); /* a remembered volume before anything has been heard */
+    CHECK(sim::g_shown == 88 && !sim::slide(176) &&
+          sim::g_shown == 139); /* a remembered volume before anything has been heard */
     p.start();
     p.run(15);
     CHECK(p.first_sound >= 0 && p.first_sound < 8); /* short sounds, too, come at once */
-    p.run(285);
+    p.run(25);
     NEAR(p.most[0], kSpeakersStart);
+    p.run(260);
+    NEAR(p.most[0], -10.3);
     CHECK(sim::slide(176));
     p.forget();
     p.run(20);
-    NEAR(p.most[0], -10.3);
+    NEAR(p.most[0], -3.3);
     p.plug(true);
     p.forget();
     p.run(1);
@@ -495,21 +562,21 @@ void own_levels() {
         CHECK(p.now() >= last - 0.6 || p.now() == kNone);
         last = std::max(last, p.now());
     }
-    NEAR(last, kQuiet);
-    CHECK(sim::slide(100)); /* heard for two seconds: now louder is what the listener wants */
+    NEAR(last, -28.4);      /* what macOS remembered, but no more */
+    CHECK(sim::slide(110)); /* heard for two seconds: now louder is what the listener wants */
     p.forget();
     p.run(20);
-    NEAR(p.most[1], -29.9);
+    NEAR(p.most[1], -26.1);
     p.plug(false);
     p.run(200);
     CHECK(!hw::headphones() && sim::g_shown == 176);
     p.plug(true);
     p.forget();
     p.run(200);
-    NEAR(p.most[1], -29.9); /* their own, kept */
-    CHECK(sim::g_shown == 100);
+    NEAR(p.most[1], -26.1); /* their own, kept */
+    CHECK(sim::g_shown == 110);
     p.stop();
-    CHECK(sim::slide(60)); /* quieter without a stream counts for both */
+    CHECK(sim::slide(60)); /* without a stream, too */
     p.start();
     p.run(100);
     CHECK(sim::g_shown == 60);
@@ -527,6 +594,39 @@ void own_levels() {
     p.run(20);
     NEAR(p.most[1], -44.9);
     p.stop();
+    /* Short sounds with the slider moved between them: the headphones follow, from one stream to the next. */
+    Player h(kLoudArgs);
+    h.plug(true);
+    for (int i = 0; i < 12; ++i) {
+        h.start();
+        h.run(40);
+        h.stop();
+    }
+    NEAR(h.most[1], kQuiet);
+    CHECK(sim::slide(100) && !sim::slide(176) && sim::g_shown == 104 && sim::slide(100));
+    h.start();
+    h.run(40);
+    NEAR(h.most[1], -29.9);
+    CHECK(sim::slide(150)); /* louder than ever while it plays */
+    h.forget();
+    h.run(250);
+    NEAR(h.most[1], -11.1);
+    h.stop();
+    kpi_IOSleep(6000u);
+    h.start();
+    h.run(40);
+    NEAR(h.most[1], -11.1);
+    CHECK(sim::g_shown == 150);
+    h.stop();
+    /* The plug is out, and coreaudiod or a hand sets the speakers' volume while nothing plays; it is in again for the next sound. */
+    h.plug(false);
+    kpi_IOSleep(500u);
+    (void)sim::slide(176);
+    h.plug(true);
+    h.start();
+    h.run(100);
+    CHECK(h.most[1] < -10.5);
+    h.stop();
     /* Without the argument the headphones have 27 dB less, and start as loud. */
     Player q("");
     q.plug(true);
@@ -544,7 +644,9 @@ int main(int count, char **names) {
     if (only.empty() || only == "4") clip_held_up();
     if (only.empty() || only == "5") out_and_in_again();
     if (only.empty() || only == "6") clip_across_a_start();
-    if (only.empty() || only == "7") own_levels();
+    if (only.empty() || only == "7") stop_during_a_tick();
+    if (only.empty() || only == "8") real_faults();
+    if (only.empty() || only == "9") own_levels();
     if (g_failures == 0) std::puts("mt6893 audio driver: ok");
     return g_failures != 0;
 }

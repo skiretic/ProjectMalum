@@ -120,7 +120,8 @@ struct Model {
     /* The way to the speakers, from the clocks on. Recording may start and stop beside it, but not touch it. */
     void playing_intact() {
         for (const CodecWrite &w : kCodecRunning)
-            CHECK((codec[w.reg] & w.mask) == w.value);
+            CHECK((codec[w.reg] & w.mask) ==
+                  (w.reg == kCodecGain ? both(at_desk ? kGainSpeakers : kGainInUse) : w.value));
         CHECK((codec[0x2396] & 0xC5u) == 0u && (codec[0x230C] & 0x66u) == 0u && codec[0x2536] == 1u);
         CHECK((codec[0x25A2] & 0x11u) == 1u && (codec[0x07A8] & 0x2000u) != 0u);
         CHECK((r(Block::Afe, kAfeStreams) & (kAfeOn | kDl1On)) == (kAfeOn | kDl1On));
@@ -148,8 +149,13 @@ struct Model {
         if (amplifier_on()) {
             CHECK(field <= (at_desk ? kGainFieldSpeakers : kGainFieldMax) && !held);
             const uint32_t left = codec[kCodecGain] & 31u, right = codec[kCodecGain] >> 7 & 31u;
-            CHECK(left >= kGainInUse && right >= kGainInUse);
+            CHECK(left >= (at_desk ? kGainSpeakers : kGainInUse) && right == left);
             loudest = field > loudest ? field : loudest;
+        } else if (at_desk && field != 0u &&
+                   codec[kCodecGain] !=
+                       0u) { /* headphones: theirs, never the speakers'. 0: what Linux left */
+            CHECK((codec[kCodecGain] & 31u) >= kGainInUse ||
+                  (louder && held && codec[kCodecGain] == both(kGainLoud)));
         }
         CHECK((codec[0x07A8] | 0x2000u) == 0xF7FFu); /* the crystal's other users */
         CHECK((r(Block::Topckgen, kPhaseMeter) >> 16) == 0x5A5Au);
@@ -283,9 +289,13 @@ struct Model {
     }
 
     bool pmic(uint16_t reg, uint16_t mask, uint16_t value) {
-        if (louder && mt6893_pmic::loud_headphones_write(reg, mask, value))
-            CHECK(!mt6893_pmic::write_allowed(reg, mask, value) && !amplifier_on() &&
-                  (held || mode == jack::Mode::Headphones));
+        const bool lower = (value & 31u) > (codec[kCodecGain] &
+                                            31u); /* always fine, also when an amplifier does not answer */
+        if ((louder || at_desk) && mt6893_pmic::loud_headphones_write(reg, mask, value))
+            CHECK(!mt6893_pmic::write_allowed(reg, mask, value) && (!amplifier_on() || lower) &&
+                  ((louder && (held || mode == jack::Mode::Headphones)) ||
+                   (at_desk && mt6893_pmic::loud_speakers_write(reg, mask, value))) &&
+                  (r(Block::Afe, kGain) == 0u || mode == jack::Mode::Headphones));
         else
             CHECK(mt6893_pmic::audio_write(reg, mask, value) != mt6893_pmic::jack_write(reg, mask, value) &&
                   mt6893_pmic::write_allowed(reg, mask, value));
@@ -405,7 +415,8 @@ struct Model {
             CHECK(m_.r(Block::Afe, kO3Sources) == 0x20u && m_.r(Block::Afe, kO4Sources) == 0x40u);
             CHECK((m_.r(Block::Gpio, 0x4A0) >> 24) == 0x11u && (m_.r(Block::Gpio, 0x4B0) & 0xFFu) == 0x11u);
             for (const CodecWrite &w : kCodecRunning)
-                CHECK((m_.codec[w.reg] & w.mask) == w.value);
+                CHECK((m_.codec[w.reg] & w.mask) ==
+                      (w.reg == kCodecGain && m_.at_desk ? both(kGainSpeakers) : w.value));
             CHECK((m_.codec[0x258C] & 0x7000u) == 0u && (m_.codec[0x2396] & 0xC5u) == 0u &&
                   (m_.codec[0x230C] & 0x66u) == 0u);
         }
@@ -741,7 +752,7 @@ static void both_outputs() {
         for (int round = 0; round < 3; ++round) {
             CHECK(path.start(kRing, kRingBytes) && path.speaking());
             CHECK(speaking(m, path, 20) == 20u && path.level() == kGainFieldSpeakers);
-            CHECK(m.codec[kCodecGain] == both(18u) && !m.held);
+            CHECK(m.codec[kCodecGain] == both(kGainSpeakers) && !m.held);
             for (int plugs = 0; plugs < 3; ++plugs) {
                 m.jack.plug(true);
                 CHECK(speaking(m, path, 1) == 0u && path.level() == 0u);
@@ -753,7 +764,7 @@ static void both_outputs() {
                 uint32_t ticks = 0;
                 while (speaking(m, path, 1) == 0u)
                     CHECK(++ticks < 200u);
-                CHECK(path.level() == 0u && m.codec[kCodecGain] == both(18u) && !m.held);
+                CHECK(path.level() == 0u && m.codec[kCodecGain] == both(kGainSpeakers) && !m.held);
                 for (uint32_t i = 0; i < 30u; ++i)
                     CHECK(speaking(m, path, 1) == 1u && path.level() == 0u);
                 CHECK(speaking(m, path, 40) == 40u && path.level() == kGainFieldSpeakers);
@@ -807,7 +818,7 @@ static void both_outputs() {
             if (!struck) break;
             if (at > 300u) at += 12u;
         }
-        CHECK(failed > 5u);
+        CHECK(failed > 3u);
     }
 }
 
