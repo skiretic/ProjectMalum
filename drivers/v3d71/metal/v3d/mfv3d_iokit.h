@@ -66,6 +66,7 @@ bool mf_iokit_cleans_reads(void);
  * has to wait for the one before it. */
 struct mf_iokit;
 bool mf_iokit_takes_clean(struct mf_iokit *k);
+uint32_t mf_iokit_job_bos(struct mf_iokit *k); /* most buffers of a render job */
 void mf_iokit_clean_lines(const void *at, size_t bytes);
 /* who asks, for the frame log */
 enum mf_clean_caller {
@@ -109,6 +110,7 @@ bool mf_iokit_finish_cl(struct mf_iokit *k, const struct mf_submit_cl *s, uint64
  * is done. A difference: the CPU wrote there too early. mf_check_range notes memory of the compositor's batch
  * 'id', or of the pass that this thread is ending (0), which goes with a batch (mf_check_fold) or as a job of its own
  * (mf_check_sent, 0). 'say' gets a line for each difference, and now and then how much was compared. */
+extern bool mf_iokit_long_jobs; /* false: 64 buffers for a render job at most ("longjobs" in malum_off) */
 extern bool
     mf_iokit_user_clean; /* false: the kernel cleans all that a job uses, nobody here does ("userclean" in malum_off) */
 /* For tests: memory that no job uses any more is filled with NaNs and cleaned to RAM. A job that reads what an earlier one left there

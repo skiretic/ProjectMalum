@@ -59,7 +59,7 @@ static bool add(struct mf_submit_csd *s, const struct mf_bo *bo, bool written) {
             return true;
         }
     const uint32_t i = s->bo_handle_count;
-    if (i >= MF_MAX_JOB_BOS || i >= 64) return false;
+    if (i >= MF_JOB_BOS) return false;
     s->bo_handles[i] = bo->handle;
     s->bo_touch[i] = (struct mf_touch){bo->touch_va, bo->touch_bytes};
     s->bo_bytes[i] = bo->size != ~0u ? bo->size : 0;

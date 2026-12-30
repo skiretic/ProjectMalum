@@ -1043,7 +1043,7 @@ test_clearfold_synctrack(uint32_t conn, struct mf_offline *off)
          fails++;
          continue;
       }
-      mask_bit[k] = (uint32_t)((off->cl[nb].bo_nosync_mask >> idx) & 1u);
+      mask_bit[k] = (uint32_t)((mf_bo_marked(off->cl[nb].bo_nosync_mask, idx)) & 1u);
    }
    if (mask_bit[0] != 0 || mask_bit[1] != 1 || mask_bit[2] != 0) {
       printf("FAIL synctrack: no-sync bits %u %u %u (want 0 1 0)\n", mask_bit[0], mask_bit[1], mask_bit[2]);
@@ -1436,7 +1436,7 @@ check_draw_dependencies(void)
 {
    struct mf_bo produced = { .handle = 37 };
    struct mf_submit_cl next = { .bo_handles = { 12, 37 }, .bo_handle_count = 2,
-                                .prefer_userspace_sync = true, .bo_nosync_mask = 2 };
+                                .prefer_userspace_sync = true, .bo_nosync_mask = { 2 } };
    if (!mf_render_needs_wait(&next, &produced, true)) return false;
    if (mf_render_needs_wait(&next, &produced, false)) return false;
    produced.no_post_sync = true;

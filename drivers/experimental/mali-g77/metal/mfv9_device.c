@@ -12,8 +12,10 @@
 bool mf_device_init(struct mf_device *dev, const struct mf_backend_ops *ops, void *backend) {
     *dev = (struct mf_device){.ops = ops, .backend = backend};
     glsl_type_singleton_init_or_ref();
-    if (ops == &mf_iokit_ops)
+    if (ops == &mf_iokit_ops) {
         mfv9_keep_nir = ((struct mf_iokit *)backend)->info.hub_ident1 == MALUM_G77_SIMULATED;
+        dev->job_bos = mf_iokit_job_bos(backend);
+    }
     return true;
 }
 /* Only the V3D compiler tries several strategies for a large shader. */

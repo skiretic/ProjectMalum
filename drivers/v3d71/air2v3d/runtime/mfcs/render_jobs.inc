@@ -998,14 +998,14 @@ static bool rp_fold_locked(struct mfrp_pass *ps) {
  * and all textures in a buffer, and each use of it must be a proven read of an allocation with no other handle. What
  * is not client memory stays as it is. */
 static void rp_mark_reads(const struct mfrp_pass *ps, struct mf_submit_cl *sub) {
-    sub->bo_reads_mask = 0;
+    memset(sub->bo_reads_mask, 0, sizeof(sub->bo_reads_mask));
     if (ps->writes_memory || !mf_iokit_cleans_reads()) return;
-    for (uint32_t i = 0; i < sub->bo_handle_count && i < 64; i++) {
+    for (uint32_t i = 0; i < sub->bo_handle_count; i++) {
         bool found = false, reads = true;
         for (const struct rp_chunk *c = ps->wraps; c && reads; c = c->next)
             for (uint32_t b = 0; b < c->used; ++b)
                 if (c->bo[b].handle == sub->bo_handles[i]) found = true, reads &= c->bo[b].shared_read;
-        if (found && reads) sub->bo_reads_mask |= 1ull << i;
+        if (found && reads) mf_bo_mark(sub->bo_reads_mask, i);
     }
 }
 
@@ -1026,7 +1026,7 @@ static bool rp_submit_render(struct mfrp_pass *ps, struct mf_submit_cl *sub, boo
     // keeps its binning from overlapping the previous render). Only a job that
     // syncs from user space here, before it is queued, still waits.
     const bool ordered =
-        rp_ordered() && !sub->prefer_userspace_sync && sub->bo_handle_count <= MALUM_JOB_BUFFERS;
+        rp_ordered() && !sub->prefer_userspace_sync && sub->bo_handle_count <= mf_job_bos(ps->job.dev);
     {
         MF_WAIT_SCOPE(MF_WAIT_RP_RESOURCE);
         for (const struct rp_chunk *c = ps->wraps; c && in_flight_count && !ordered; c = c->next)
@@ -1035,7 +1035,7 @@ static bool rp_submit_render(struct mfrp_pass *ps, struct mf_submit_cl *sub, boo
                                        c->bo[b].surface_id, c->bo[b].alias);
     }
     /* The same two cases for jobs the compositor queued (rp_foreign_wait). */
-    if (sub->bo_handle_count > MALUM_JOB_BUFFERS)
+    if (sub->bo_handle_count > mf_job_bos(ps->job.dev))
         rp_foreign_wait(NULL); /* runs as a v1 job */
     else if (sub->prefer_userspace_sync)
         rp_foreign_wait(sub);
@@ -1112,7 +1112,7 @@ static bool rp_split_queues(const struct mfrp_pass *ps, enum mf_rp_end reason) {
 /* Queues the encoded job as a part of the pass, which gets another pool for the next one. The kernel runs the jobs'
  * pixels one after the other. False: it is not queued, and the pass is as before. */
 static bool rp_queue_part_locked(struct mfrp_pass *ps, struct mf_submit_cl *sub) {
-    if (sub->prefer_userspace_sync || sub->bo_handle_count > MALUM_JOB_BUFFERS) return false;
+    if (sub->prefer_userspace_sync || sub->bo_handle_count > mf_job_bos(ps->job.dev)) return false;
     struct mf_job_pool *next = rp_pool_get(ps->pool->bcl_size == 0);
     if (!next) return false;
     struct mfrp_pass *part = rp_pass_new_locked();

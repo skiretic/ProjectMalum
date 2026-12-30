@@ -92,7 +92,7 @@ static void rv_merge_log(void) {
 extern void mfws_submit_pending(void);
 extern void mfws_flush_before_pass(void);
 extern void mfws_wait_queued(const struct mf_submit_cl *next);
-extern bool mf_iokit_seq_cache, mf_iokit_wait_room, mf_iokit_user_clean, mf_iokit_job_ahead,
+extern bool mf_iokit_seq_cache, mf_iokit_wait_room, mf_iokit_user_clean, mf_iokit_long_jobs, mf_iokit_job_ahead,
     mf_iokit_buffers_wait, mf_check_on; /* mfv3d_iokit.h */
 extern void mf_check_set(bool on, void (*say)(const char *));
 extern int mf_iokit_marked;
@@ -183,6 +183,7 @@ static void rv_ws_queue_depth(void) {
     mf_iokit_wait_room = !rv_off_word("queueroom");
 #ifdef MALUM_G77_METAL
     mf_iokit_user_clean = !rv_off_word("userclean");
+    mf_iokit_long_jobs = !rv_off_word("longjobs");
     mf_iokit_flush_between = rv_on_word("flushahead"); /* each job is waited for as well */
     mf_iokit_job_ahead = !rv_off_word("jobahead") && !mf_iokit_flush_between;
 #endif

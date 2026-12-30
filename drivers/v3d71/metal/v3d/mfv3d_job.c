@@ -42,7 +42,7 @@ uint8_t *mf_cl_reserve(struct mf_cl *cl, uint32_t bytes) {
 void mf_job_add_bo(struct mf_job *job, struct mf_bo *bo) {
     for (uint32_t i = 0; i < job->bo_count; i++)
         if (job->bos[i] == bo || (bo->handle && job->bos[i]->handle == bo->handle)) return;
-    if (job->bo_count >= MF_MAX_JOB_BOS) {
+    if (job->bo_count >= MF_JOB_BOS) {
         job->failed = true;
         return;
     }
@@ -2229,7 +2229,7 @@ bool mf_job_copy_rt0(struct mf_job *job, const struct mf_surface *dst) {
         job->render_bbox_only || !rt->surf.bo || !rt->store || rt->load == MF_LOAD_LOAD ||
         dst->tiling == MF_TILING_RASTER || !dst->bo || dst->format != rt->surf.format ||
         dst->width != rt->surf.width || dst->height != rt->surf.height || dst->width != job->width ||
-        dst->height != job->height || job->bo_count >= MF_MAX_JOB_BOS)
+        dst->height != job->height || job->bo_count >= MF_JOB_BOS)
         return false;
     mf_job_add_bo(job, dst->bo);
     job->rt0_copy = *dst;
@@ -2597,7 +2597,7 @@ bool mf_job_append(struct mf_job *dst, const struct mf_job *src) {
             continue;
         if (!in_job(dst, bo, &have)) fresh[nfresh++] = bo;
     }
-    if (dst->bo_count + nfresh > MF_MAX_JOB_BOS || !mf_job_has_room(dst, bytes + 1024, 4096)) return false;
+    if (dst->bo_count + nfresh > MF_JOB_BOS || !mf_job_has_room(dst, bytes + 1024, 4096)) return false;
     for (uint32_t i = 0; i < src->bo_count; i++) {
         struct mf_bo *have, *bo = src->bos[i];
         if (bo == src->bcl_bo || bo == src->rcl_bo || bo == src->tile_alloc || bo == src->tile_state)
@@ -3157,8 +3157,8 @@ bool mf_job_end(struct mf_job *job, struct mf_submit_cl *submit) {
         submit->bo_handles[i] = b->handle;
         const uint64_t bsz = (b->size && b->size != ~0u) ? (uint64_t)b->size : 0;
         const bool mapped = b->map != NULL || b->client_mapped;
-        if (b->no_sync && i < 64) {
-            submit->bo_nosync_mask |= 1ull << i;
+        if (b->no_sync) {
+            mf_bo_mark(submit->bo_nosync_mask, i);
             if (mapped) cl_skip_bytes += bsz;
             /* Only bypass kernel v2 K_V2_FLAG_CACHE_SYNC when a large CPU-mapped
           * pre-synced / GPU-clean BO (e.g. mfws_big_cache or GPU-clean target/tex)
@@ -3220,7 +3220,7 @@ static void csd_add_bo(struct mf_submit_csd *sub, struct mf_bo *bo, bool writabl
             return;
         }
     }
-    if (sub->bo_handle_count < MF_MAX_JOB_BOS) {
+    if (sub->bo_handle_count < MF_JOB_BOS) {
         const uint32_t idx = sub->bo_handle_count++;
         sub->bo_handles[idx] = bo->handle;
         sub->bo_touch[idx] = (struct mf_touch){bo->touch_va, bo->touch_bytes};
@@ -3310,7 +3310,7 @@ bool mf_compute_run(struct mf_device *dev, const struct mf_compute_dispatch *dis
 
     struct mf_submit_csd sub;
     memset(&sub, 0, sizeof(sub));
-    struct mf_bo *csd_bos[MF_MAX_JOB_BOS];
+    struct mf_bo *csd_bos[MF_JOB_BOS];
     memset(csd_bos, 0, sizeof(csd_bos));
     csd_add_bo(&sub, p->cs.bo, false, csd_bos);
     csd_add_bo(&sub, unif_bo, false, csd_bos);

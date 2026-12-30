@@ -21,7 +21,7 @@ enum {
     RCL_BYTES = 8 * 1024,
     HEAP_BYTES = 2 * 1024 * 1024,  /* tile lists, positions and varyings; half of it is counted on */
     HEAP_MOST = 128 * 1024 * 1024, /* for a job with a large draw */
-    HEAP_SHARED = 16 * 1024 *
+    HEAP_SHARED = 32 * 1024 *
         1024, /* so much of it is for several draws. The next one goes to another job: heaps stay
                                      * with the pool, which has one for every job in flight */
     HEAP_CHUNK = 2 * 1024 * 1024,
@@ -65,17 +65,40 @@ static uint32_t *take(struct mf_cl *cl, uint32_t bytes, uint32_t align, uint32_t
     return p;
 }
 
+/* The place of a buffer in the job's list; two records with one handle are one buffer. '*slot': where in the table it is, or
+ * would be. The table has twice as many places as the list, so there is always a free one. */
+static int find_bo(const struct mf_job *job, const struct mf_bo *bo, uint32_t *slot) {
+    const uint32_t mask = sizeof(job->bo_places) / sizeof(job->bo_places[0]) - 1;
+    uint32_t h = (bo->handle ? bo->handle : (uint32_t)((uintptr_t)bo >> 4)) * 0x9e3779b1u >> 16;
+    for (;; h++) {
+        const uint32_t at = job->bo_places[h & mask];
+        *slot = h & mask;
+        if (!at) return -1;
+        const struct mf_bo *have = job->bos[at - 1];
+        if (have == bo || (bo->handle && have->handle == bo->handle)) return (int)at - 1;
+    }
+}
+int mfv9_job_find(const struct mf_job *job, const struct mf_bo *bo) {
+    uint32_t slot;
+    return find_bo(job, bo, &slot);
+}
+static void append_bo(struct mf_job *job, struct mf_bo *bo) {
+    uint32_t slot;
+    if (find_bo(job, bo, &slot) < 0) job->bo_places[slot] = (uint16_t)(job->bo_count + 1);
+    job->bos[job->bo_count++] = bo;
+}
+
 void mf_job_add_bo(struct mf_job *job, struct mf_bo *bo) {
-    for (uint32_t i = 0; i < job->bo_count; i++)
-        if (job->bos[i] == bo || (bo->handle && job->bos[i]->handle == bo->handle)) {
-            if (!bo->no_sync) job->bos[i]->no_sync = false;
-            return;
-        }
-    if (job->bo_count >= MF_MAX_JOB_BOS) {
+    const int have = mfv9_job_find(job, bo);
+    if (have >= 0) {
+        if (!bo->no_sync) job->bos[have]->no_sync = false;
+        return;
+    }
+    if (job->bo_count >= mf_job_bos(job->dev)) {
         job->failed = true;
         return;
     }
-    job->bos[job->bo_count++] = bo;
+    append_bo(job, bo);
 }
 
 static void cl_init(struct mf_cl *cl, struct mf_job *job, struct mf_bo *bo) {
@@ -525,13 +548,17 @@ static void depth_state(const struct mf_job *job, const struct mf_draw *d, const
 /* A larger heap for a job that is not submitted yet: only its end says where the heap is. */
 static bool more_heap(struct mf_job *job, uint64_t need) {
     uint32_t bytes = HEAP_BYTES;
-    while (bytes / 2 < need && bytes < HEAP_MOST)
-        bytes *= 2;
+    while (bytes / 2 < need && bytes < HEAP_MOST) /* 2, 4, 8, 16, 32, 48, 64, 96, 128 MB */
+        bytes += bytes < 32 << 20 ? bytes : bytes < 64 << 20 ? 16 << 20 : 32 << 20;
     struct mf_bo *old = job->tile_alloc;
     struct mf_bo *bo = bytes / 2 < need ? NULL : heap_create(job->dev, bytes, false);
     if (!bo) return false;
     for (uint32_t i = 0; i < job->bo_count; i++)
         if (job->bos[i] == old) job->bos[i] = bo;
+    const uint32_t count = job->bo_count;
+    memset(job->bo_places, 0, sizeof(job->bo_places));
+    for (job->bo_count = 0; job->bo_count < count;)
+        append_bo(job, job->bos[job->bo_count]);
     job->tile_alloc = bo;
     if (job->pool) job->pool->tile_alloc = bo;
     mf_bo_destroy(job->dev, old);
@@ -739,24 +766,21 @@ bool mf_job_append(struct mf_job *dst, const struct mf_job *src) {
     for (uint32_t i = 0; i < src->bo_count; i++) {
         struct mf_bo *bo = src->bos[i];
         bool have = bo == src->bcl_bo || bo == src->rcl_bo || bo == src->tile_alloc;
-        for (uint32_t k = 0; k < dst->bo_count && !have; k++)
-            have = dst->bos[k] == bo || (bo->handle && dst->bos[k]->handle == bo->handle);
-        if (!have) fresh[nfresh++] = bo;
+        if (!have && mfv9_job_find(dst, bo) < 0) fresh[nfresh++] = bo;
     }
-    if (dst->bo_count + nfresh > MF_MAX_JOB_BOS || !mf_job_has_room(dst, bytes + 1024, 4096)) return false;
+    if (dst->bo_count + nfresh > mf_job_bos(dst->dev) || !mf_job_has_room(dst, bytes + 1024, 4096)) return false;
     for (uint32_t i = 0; i < src->bo_count;
          i++) { /* known ones: a CPU write either job knows of, the larger size */
         struct mf_bo *bo = src->bos[i];
         if (bo == src->bcl_bo || bo == src->rcl_bo || bo == src->tile_alloc) continue;
-        for (uint32_t k = 0; k < dst->bo_count; k++) {
-            struct mf_bo *have = dst->bos[k];
-            if (have != bo && !(bo->handle && have->handle == bo->handle)) continue;
-            if (!bo->no_sync) have->no_sync = false;
-            if (bo->size != ~0u && (have->size == ~0u || bo->size > have->size)) have->size = bo->size;
-        }
+        const int k = mfv9_job_find(dst, bo);
+        if (k < 0) continue;
+        struct mf_bo *have = dst->bos[k];
+        if (!bo->no_sync) have->no_sync = false;
+        if (bo->size != ~0u && (have->size == ~0u || bo->size > have->size)) have->size = bo->size;
     }
     for (uint32_t i = 0; i < nfresh; i++)
-        dst->bos[dst->bo_count++] = fresh[i];
+        append_bo(dst, fresh[i]);
     if (bytes) {
         uint32_t va;
         uint32_t *to = take(&dst->bcl, bytes, G77_JOB_ALIGN, &va);
@@ -1171,9 +1195,9 @@ bool mf_job_end(struct mf_job *job, struct mf_submit_cl *submit) {
         submit->bo_bytes[i] = (uint32_t)bytes;
         if (b->used && b->map) submit->bo_filled[i] = b->map, submit->bo_used[i] = b->used;
         if (b->no_sync) {
-            submit->bo_nosync_mask |= 1ull << i;
+            mf_bo_mark(submit->bo_nosync_mask, i);
             /* Only here, where it changes no maintenance: the driver uses it to see who draws into a picture on the panel. */
-            if (!is_target(job, b)) submit->bo_reads_mask |= 1ull << i;
+            if (!is_target(job, b)) mf_bo_mark(submit->bo_reads_mask, i);
             if (mapped) skipped += bytes;
             if (mapped && !marks && !b->used && b->size >= 65536u && b->size != ~0u)
                 submit->prefer_userspace_sync = true;

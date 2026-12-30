@@ -241,10 +241,13 @@ kern_return_t call(uint32_t method, const uint64_t *in, uint32_t nin, const void
     case MALUM_RELEASE_BUFFER: return code(h.service.destroy((u32)in[0], Owner));
     case MALUM_SYNC_BUFFER:
         if (nin == 4) return getenv("G77_OLD_KERNEL") ? kIOReturnBadArgument : kIOReturnNotFound;
+        if (nin == 5) return getenv("G77_OLD_KERNEL") || getenv("G77_SHORT_JOBS") ? kIOReturnBadArgument : kIOReturnNotFound;
         return code(h.service.sync((u32)in[0], Owner, nin == 3 ? in[1] : 0, nin == 3 ? in[2] : 0));
     case MALUM_SUBMIT_CL2: {
-        CHECK(isn == sizeof(MalumQueuedCl));
-        const MalumQueuedCl &q = *(const MalumQueuedCl *)is;
+        MalumQueuedClLong q; // a short request fills its beginning
+        CHECK(isn == sizeof(MalumQueuedCl) || (isn > sizeof(MalumQueuedCl) && isn <= sizeof q && !getenv("G77_SHORT_JOBS")));
+        memcpy(&q, is, isn);
+        CHECK(isn == sizeof(MalumQueuedCl) ? q.bo_count <= MALUM_JOB_BUFFERS : isn == offsetof(MalumQueuedClLong, bo_handles) + 4 * q.bo_count);
         for (u32 i = 0; watch_caches() && q.flags & MALUM_JOB_MARKS_CLEAN && i < q.bo_count; i++)
             if (q.bo_handles[i] & MALUM_JOB_CLEAN)
                 if (Pages *p = h.service.pages(q.bo_handles[i] & ~(MALUM_JOB_CLEAN | MALUM_JOB_READS), Owner)) h.memory.look_for_unclean(*p, h.service.status(0).submitted + 1);

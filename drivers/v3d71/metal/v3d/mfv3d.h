@@ -62,7 +62,9 @@ struct mf_bo {
 
 /* Mirrors struct drm_v3d_submit_cl (Linux include/uapi/drm/v3d_drm.h) so the
  * kernel interface can follow the Linux uAPI one-to-one. */
-#define MF_MAX_JOB_BOS 64
+#define MF_JOB_BOS 64      /* what every kernel takes */
+#define MF_MAX_JOB_BOS 512 /* room in the lists; a device's jobs take mf_job_bos() of them */
+#define MF_BO_MASK (MF_MAX_JOB_BOS / 64)
 /* Vertex attributes of a draw, and buffers they come from. One buffer per attribute: ANGLE gives each WebGL attribute a
  * Metal buffer index of its own. */
 #ifdef MALUM_G77_METAL
@@ -84,16 +86,23 @@ struct mf_submit_cl {
     uint32_t flags;
     uint32_t bo_handles[MF_MAX_JOB_BOS];
     uint32_t bo_handle_count;
-    uint64_t bo_nosync_mask;
-    uint64_t bo_reads_mask;     /* the job cannot write these: no cache maintenance after it. 0: not known */
+    uint64_t bo_nosync_mask[MF_BO_MASK];
+    uint64_t bo_reads_mask
+        [MF_BO_MASK]; /* the job cannot write these: no cache maintenance after it. 0: not known */
     const void *bo_filled[MF_MAX_JOB_BOS]; /* mf_bo.used: that memory, NULL: not known */
     uint32_t bo_used[MF_MAX_JOB_BOS];
     uint32_t bo_bytes[MF_MAX_JOB_BOS]; /* sizes, 0: not known (mf_iokit_marked) */
-    bool prefer_userspace_sync; /* v2: bypass K_V2_FLAG_CACHE_SYNC for large mapped no_sync BOs */
+    bool prefer_userspace_sync;        /* v2: bypass K_V2_FLAG_CACHE_SYNC for large mapped no_sync BOs */
 };
 
 static inline bool mf_skip_pre_sync(uint64_t mask, uint32_t index) {
     return index < 64 && (mask & (1ull << index));
+}
+static inline bool mf_bo_marked(const uint64_t *mask, uint32_t index) {
+    return mask[index / 64] >> index % 64 & 1;
+}
+static inline void mf_bo_mark(uint64_t *mask, uint32_t index) {
+    mask[index / 64] |= 1ull << index % 64;
 }
 
 /* Fixed desktop draws use slot-local vertex streams. Shared surfaces
@@ -104,8 +113,7 @@ static inline bool mf_render_needs_wait(const struct mf_submit_cl *next, const s
     if (!next->prefer_userspace_sync) return false;
     for (uint32_t i = 0; i < next->bo_handle_count; ++i) {
         if (next->bo_handles[i] != written->handle) continue;
-        if ((userspace_post && !written->no_post_sync) || !mf_skip_pre_sync(next->bo_nosync_mask, i))
-            return true;
+        if ((userspace_post && !written->no_post_sync) || !mf_bo_marked(next->bo_nosync_mask, i)) return true;
     }
     return false;
 }
@@ -123,12 +131,12 @@ struct mf_submit_tfu {
 struct mf_submit_csd {
     uint32_t cfg[7];
     uint32_t cfg7;
-    uint32_t bo_handles[MF_MAX_JOB_BOS];
+    uint32_t bo_handles[MF_JOB_BOS];
     uint32_t bo_handle_count;
     uint64_t bo_pre_nosync_mask;
     uint64_t bo_post_nosync_mask;
-    struct mf_touch bo_touch[MF_MAX_JOB_BOS]; /* cache maintenance of these bytes only (0 bytes: all) */
-    uint32_t bo_bytes[MF_MAX_JOB_BOS];        /* as in mf_submit_cl */
+    struct mf_touch bo_touch[MF_JOB_BOS]; /* cache maintenance of these bytes only (0 bytes: all) */
+    uint32_t bo_bytes[MF_JOB_BOS];        /* as in mf_submit_cl */
 };
 
 struct mf_backend_ops {
@@ -153,6 +161,7 @@ struct mf_device {
     const struct v3d_compiler *compiler;
     const struct mf_backend_ops *ops;
     void *backend;
+    uint32_t job_bos;                     /* most buffers of a render job, 0: MF_JOB_BOS */
     bool has_draw_index_record;           /* 2712D0 / V3D 7.1.10+ shader record layout */
     struct mf_shader_cache *shader_cache; /* compiled programs (mfv3d_shader.c) */
     struct mf_bo *csd_unif_bo;            /* reusable grow-only CSD uniform/state scratch BO */
@@ -162,6 +171,9 @@ struct mf_device {
 };
 
 bool mf_device_init(struct mf_device *dev, const struct mf_backend_ops *ops, void *backend);
+static inline uint32_t mf_job_bos(const struct mf_device *dev) {
+    return dev && dev->job_bos ? dev->job_bos : MF_JOB_BOS;
+}
 void mf_device_finish(struct mf_device *dev);
 /* Extra threads that may compile one large shader (default 0). Set it before the first compile. */
 void mf_device_set_strategy_threads(struct mf_device *dev, unsigned n);
@@ -202,11 +214,11 @@ uint32_t mf_shader_threads(const struct mf_shader *sh);
 /* A render pipeline = coordinate shader + vertex shader + fragment shader. */
 struct mf_render_pipeline {
     struct mf_shader cs, vs, fs;
-    uint32_t num_vattrs;          /* vertex attribute slots used */
+    uint32_t num_vattrs;                    /* vertex attribute slots used */
     uint8_t vattr_components[MF_MAX_ATTRS]; /* component count of each attribute in memory */
-    bool blend_enable;            /* premultiplied src-over when true */
-    bool rt_uint;                 /* FS writes a uint to an R32_UINT target */
-    bool vs_borrowed;             /* cs/vs belong to another pipeline (mf_pipeline_borrow_vs) */
+    bool blend_enable;                      /* premultiplied src-over when true */
+    bool rt_uint;                           /* FS writes a uint to an R32_UINT target */
+    bool vs_borrowed;                       /* cs/vs belong to another pipeline (mf_pipeline_borrow_vs) */
     /* register spilling: per-thread scratch the shaders address through
     * QUNIFORM_SPILL_* (v3dv_pipeline.c pipeline_check_spill_size) */
     struct mf_bo *spill_bo;
@@ -612,6 +624,9 @@ struct mf_job {
     struct mf_bo *bcl_bo, *rcl_bo, *indirect_bo, *tile_alloc, *tile_state;
     struct mf_bo *bos[MF_MAX_JOB_BOS];
     uint32_t bo_count;
+#ifdef MALUM_G77_METAL
+    uint16_t bo_places[2 * MF_MAX_JOB_BOS]; /* where in 'bos' (+ 1), by handle: mfv9_job_find() */
+#endif
 
     struct mf_surface color;  /* RT0 */
     struct mf_surface color1; /* optional RT1 (when has_color1) */
@@ -634,7 +649,7 @@ struct mf_job {
     uint32_t tile_w, tile_h, draw_tiles_x, draw_tiles_y;
     uint32_t draw_count;
     bool failed;
-    bool pooled; /* per-job BOs belong to a struct mf_job_pool */
+    bool pooled;              /* per-job BOs belong to a struct mf_job_pool */
     struct mf_job_pool *pool; /* that one (Mali) */
     struct mf_bo *count_bo;   /* mf_job_count_samples() (Mali) */
     uint32_t count_offset;

@@ -820,7 +820,7 @@ static int rp_draw(struct mfrp_pass *ps, const struct mfrp_draw_state *st, const
     uint32_t pre_split_new_bos = 0;
     bool pre_split_new_bos_valid = false;
     {
-        const uint32_t budget = MF_MAX_JOB_BOS - (ps->has_depth && !ps->zs[0].surf.bo) -
+        const uint32_t budget = mf_job_bos(ps->job.dev) - (ps->has_depth && !ps->zs[0].surf.bo) -
                                 (ps->has_stencil && !ps->zs[1].surf.bo) - (ps->count_entry != 0);
         if (ps->job.draw_count) {
             pre_split_new_bos = mf_job_draw_new_bos(&ps->job, &d);
@@ -884,12 +884,12 @@ static int rp_draw(struct mfrp_pass *ps, const struct mfrp_draw_state *st, const
         goto out_free;
     }
     /* Skip the second O(N) BO scan when rp_split() did not fire and even the upper bound
-     * (pre_split_new_bos + v->nunits texture BOs) fits comfortably within MF_MAX_JOB_BOS. */
-    if (!pre_split_new_bos_valid || ps->job.bo_count + pre_split_new_bos + v->nunits > MF_MAX_JOB_BOS) {
+     * (pre_split_new_bos + v->nunits texture BOs) fits comfortably within a job. */
+    if (!pre_split_new_bos_valid || ps->job.bo_count + pre_split_new_bos + v->nunits > mf_job_bos(ps->job.dev)) {
         const uint32_t nb = mf_job_draw_new_bos(&ps->job, &d);
-        if (ps->job.bo_count + nb > MF_MAX_JOB_BOS) {
+        if (ps->job.bo_count + nb > mf_job_bos(ps->job.dev)) {
             snprintf(err, err_size, "%s: one draw references %u buffers; a V3D job takes at most %u", p->name,
-                     ps->job.bo_count + nb, MF_MAX_JOB_BOS);
+                     ps->job.bo_count + nb, mf_job_bos(ps->job.dev));
             goto out_free;
         }
     }
@@ -1135,7 +1135,7 @@ int mfrp_pass_set_color_store(struct mfrp_pass *ps, unsigned index, uint8_t stor
 /* Limits for another part: a job that outgrows its lists or its buffer table ends in the middle
  * of a pass, which costs more than a job of its own. */
 #define RP_KEEP_DRAWS 512u
-#define RP_KEEP_BOS (MF_MAX_JOB_BOS * 5u / 8u)
+#define RP_KEEP_BOS (MF_JOB_BOS * 5u / 8u)
 #define RP_KEEP_SHADOWS (RP_MAX_SHADOWS / 2u)
 #define RP_KEEP_ARENAS 16u
 #define RP_KEEP_SHADOW_BYTES (32u << 20)

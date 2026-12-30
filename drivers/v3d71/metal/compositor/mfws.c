@@ -211,14 +211,14 @@ static struct draw_streams draw_streams(uint32_t vertex_bytes, uint32_t param_by
 // handles. Count those only near the submission limit.
 static bool draw_fits(uint32_t vertex_bytes, uint32_t param_bytes) {
     const struct mf_job *job = &g_batch.job;
-    if (job->bo_count + DRAW_MAX_BUFFERS <= MF_MAX_JOB_BOS) return true;
+    if (job->bo_count + DRAW_MAX_BUFFERS <= mf_job_bos(job->dev)) return true;
     const struct draw_streams streams = draw_streams(vertex_bytes, param_bytes);
     bool vertex = true, params = streams.params != streams.vertex;
     for (unsigned i = 0; i < job->bo_count; ++i) {
         if (job->bos[i] == streams.vertex) vertex = false;
         if (job->bos[i] == streams.params) params = false;
     }
-    return job->bo_count + 5 + vertex + params <= MF_MAX_JOB_BOS;
+    return job->bo_count + 5 + vertex + params <= mf_job_bos(job->dev);
 }
 
 static struct {

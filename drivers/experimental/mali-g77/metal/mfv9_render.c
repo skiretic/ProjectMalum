@@ -128,9 +128,7 @@ uint32_t mf_job_draw_new_bos(const struct mf_job *job, const struct mf_draw *d) 
         bool have = !all[i];
         for (uint32_t k = 0; k < i && !have; k++)
             have = all[k] && (all[k] == all[i] || (all[i]->handle && all[k]->handle == all[i]->handle));
-        for (uint32_t k = 0; k < job->bo_count && !have; k++)
-            have = job->bos[k] == all[i] || (all[i]->handle && job->bos[k]->handle == all[i]->handle);
-        fresh += !have;
+        fresh += !have && mfv9_job_find(job, all[i]) < 0;
     }
     /* the stacks; and what mf_job_end() adds: three shaders for a tile's beginning and end, and where the averages go */
     uint32_t more = 4;

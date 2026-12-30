@@ -38,7 +38,7 @@ static uint8_t *memory(const struct mf_submit_cl *s, uint32_t address, bool list
         if (address < bo->offset || address >= bo->offset + bo->size) continue;
         bool in_job = !listed;
         for (uint32_t k = 0; k < s->bo_handle_count; k++)
-            if (s->bo_handles[k] == bo->handle && !(s->bo_nosync_mask >> k & 1)) in_job = true;
+            if (s->bo_handles[k] == bo->handle && !mf_bo_marked(s->bo_nosync_mask, k)) in_job = true;
         return in_job && bo->map ? (uint8_t *)bo->map + (address - bo->offset) : NULL;
     }
     return NULL;

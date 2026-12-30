@@ -43,6 +43,8 @@ bool mfv9_grown(struct mf_device *dev, struct mf_bo **bo, uint32_t bytes, const 
 /* a color as the tile buffer's clear value, for the formats that are kept as in memory */
 void mfv9_clear_bits(enum mf_format f, const double c[4], uint32_t w[4]);
 
+int mfv9_job_find(const struct mf_job *job, const struct mf_bo *bo); /* -1: not in its list */
+
 struct mfv9_format {
     bool ok, raw; /* raw: the shader reads and writes integers, no blending */
     bool srgb;
