@@ -77,6 +77,8 @@ static struct mfrp_pass *rp_pass_new_locked(void) {
     return ps;
 }
 static void rp_pass_free_locked(struct mfrp_pass *ps) {
+    while (ps->parts) /* they use its memory. A pass that is itself retired has none left: they are older */
+        rp_retire_locked();
     /* A pass that fails or is dropped after queueing a copy: the shadow goes
      * back to the pool, or is sampled by an unqueued compute job, only once
      * the copy is done. */
@@ -89,10 +91,11 @@ static void rp_pass_free_locked(struct mfrp_pass *ps) {
     if (ps->pool) rp_pool_put(ps->pool);
     for (uint32_t i = 0; i < ps->narena; i++)
         rp_bo_give_locked(ps->arena[i]);
-    for (struct rp_chunk *c = ps->wraps, *n; c; c = n) {
+    for (struct rp_chunk *c = ps->whole ? NULL : ps->wraps, *n; c; c = n) {
         n = c->next;
         free(c);
     }
+    if (ps->whole) ps->whole->parts--;
     rp_unpin_locked(ps);
     free(ps->counters);
     free(ps->counts);
@@ -1011,6 +1014,9 @@ static void rp_mark_reads(const struct mfrp_pass *ps, struct mf_submit_cl *sub) 
  * 'last': the pass ends with this job. Only that one can be queued: a queued pass is freed when its job is
  * done, and after a job between two draws the encoder goes on with it. */
 static bool rp_submit_render(struct mfrp_pass *ps, struct mf_submit_cl *sub, bool last) {
+    /* A vertex stage may store what the parts before still read. */
+    while (ps->parts && ps->writes_memory)
+        rp_retire_locked();
     rp_mark_reads(ps, sub);
     // All client allocations are in wraps. Recheck here because another
     // encoder can submit between two draws. Job-private allocations remain
@@ -1043,6 +1049,7 @@ static bool rp_submit_render(struct mfrp_pass *ps, struct mf_submit_cl *sub, boo
     for (uint32_t i = 0; i < ps->nrt; i++)
         resolves |= ps->rts[i].resolve.bo != NULL;
     const bool may_queue = simple || (__atomic_load_n(&g_rp_queue_targets, __ATOMIC_RELAXED) && !resolves);
+    const bool one_job = ps->njobs == 1 || ps->split_ticket; /* or it goes behind the others in the queue */
 #else
     const char *sync_3d_env = getenv("MALUM_SYNC_3D");
     const bool sync_3d = sync_3d_env && sync_3d_env[0] && sync_3d_env[0] != '0';
@@ -1051,9 +1058,10 @@ static bool rp_submit_render(struct mfrp_pass *ps, struct mf_submit_cl *sub, boo
      * in ps->wraps (with exclusive write synchronization in rp_wait_storage_locked) and
      * retained until rp_retire_locked -> rp_pass_free_locked completes. */
     const bool may_queue = ps->nrt == 1 && (!is_3d_or_msaa || !sync_3d) && ps->layers == 1;
+    const bool one_job = ps->njobs == 1;
 #endif
     rp_mark_store(ps, true);
-    if (last && ps->ticket && g_kio_used && g_kio_used->queued_compute && tracked && ps->njobs == 1 &&
+    if (last && ps->ticket && g_kio_used && g_kio_used->queued_compute && tracked && one_job &&
         !ps->ncounters && may_queue) {
         rp_room_locked();
         ps->receipt = mf_iokit_submit_cl_async(g_kio_used, sub, &ps->post_sync);
@@ -1081,6 +1089,70 @@ static bool rp_submit_render(struct mfrp_pass *ps, struct mf_submit_cl *sub, boo
 void mfrp_pass_set_prepare_split(struct mfrp_pass *ps, void (*prepare)(void *), void *ctx) {
     ps->prepare_split = prepare;
     ps->prepare_ctx = ctx;
+}
+
+void mfrp_pass_queue_splits(struct mfrp_pass *ps, struct mfrp_ticket *ticket, const unsigned long *copies) {
+    ps->split_ticket = ticket;
+    ps->split_copies = copies;
+}
+
+/* May the job that ends here stay in the queue? The next one only goes on drawing: nobody asked for a barrier, no shader
+ * stores, and the CPU neither reads counters nor fills copies of host memory in between. */
+static bool rp_split_queues(const struct mfrp_pass *ps, enum mf_rp_end reason) {
+#ifdef MALUM_G77_METAL
+    return ps->split_ticket && reason != MF_RP_BARRIER && !*ps->split_copies && !ps->part && ps->layers == 1 &&
+           !ps->writes_memory && !ps->ncounters && !ps->count_entry && !ps->fold && rp_ordered() && g_kio_used &&
+           g_kio_used->queued_compute;
+#else
+    (void)ps, (void)reason;
+    return false;
+#endif
+}
+
+/* Queues the encoded job as a part of the pass, which gets another pool for the next one. The kernel runs the jobs'
+ * pixels one after the other. False: it is not queued, and the pass is as before. */
+static bool rp_queue_part_locked(struct mfrp_pass *ps, struct mf_submit_cl *sub) {
+    if (sub->prefer_userspace_sync || sub->bo_handle_count > MALUM_JOB_BUFFERS) return false;
+    struct mf_job_pool *next = rp_pool_get(ps->pool->bcl_size == 0);
+    if (!next) return false;
+    struct mfrp_pass *part = rp_pass_new_locked();
+    if (!part) {
+        rp_pool_put(next);
+        return false;
+    }
+    rp_mark_reads(ps, sub);
+    rp_room_locked();
+    rp_mark_store(ps, true);
+    part->receipt = mf_iokit_submit_cl_async(g_kio_used, sub, &part->post_sync);
+    if (!part->receipt) {
+        rp_mark_store(ps, false);
+        rp_pool_put(next);
+        rp_pass_free_locked(part);
+        return false;
+    }
+    rp_check_memory(ps);
+    mf_check_sent(0, part->receipt);
+    part->submitted = *sub;
+    part->ticket = ps->split_ticket;
+    part->output = ps->output;
+    part->width = ps->width, part->height = ps->height;
+    part->samples = ps->samples, part->layers = ps->layers;
+    memcpy(part->rts, ps->rts, sizeof(part->rts));
+    part->nrt = ps->nrt;
+    part->zs_on = ps->zs_on;
+    memcpy(part->zs, ps->zs, sizeof(part->zs));
+    part->njobs = 2; /* not a whole pass */
+    part->wraps = ps->wraps;
+    memcpy(part->shadow, ps->shadow, ps->nshadow * sizeof(ps->shadow[0]));
+    part->nshadow = ps->nshadow;
+    ps->nshadow = ps->nshadow_copied = ps->old_shadows = 0;
+    ps->copy_receipt = 0; /* the part retires after the copies */
+    part->pool = ps->pool;
+    ps->pool = next;
+    part->whole = ps;
+    ps->parts++;
+    rp_queued_locked(part);
+    return true;
 }
 
 /* Preserve colour, depth and stencil across jobs in the same pass.
@@ -1125,7 +1197,8 @@ static int rp_split(struct mfrp_pass *ps, enum mf_rp_end reason, char *err, size
     const uint32_t draws = ps->job.draw_count, bos = ps->job.bo_count;
     /* A capacity split can execute inside mfrp_draw, before endEncoding.
     * A texture's source may itself be a mirror, so prepare before TFU. */
-    if (ps->prepare_split) {
+    const bool queues = rp_split_queues(ps, reason);
+    if (ps->prepare_split && !queues) {
         /* A split can upload host mirrors before the usual end-of-pass
        * dependency check. This callback runs with the backend locked. */
         rp_drain_locked();
@@ -1140,7 +1213,8 @@ static int rp_split(struct mfrp_pass *ps, enum mf_rp_end reason, char *err, size
         snprintf(err, err_size, "render job encoding failed (%u BOs)", bos);
         return 0;
     }
-    if (!rp_submit_render(ps, &sub, false)) {
+    const bool queued = queues && rp_queue_part_locked(ps, &sub);
+    if (!queued && !rp_submit_render(ps, &sub, false)) {
         char why[300];
         snprintf(err, err_size, "render job submit failed (kr 0x%x%s)", rp_last_kr(),
                  rp_wait_why(why, sizeof(why)));
@@ -1150,7 +1224,7 @@ static int rp_split(struct mfrp_pass *ps, enum mf_rp_end reason, char *err, size
     if (mf_perf_tracing() && g_kio_used)
         mf_perf_trace("X%u/d%u/s%u,%u:%u/%u", (unsigned)reason, draws, ps->job.perf_st_emit,
                       ps->job.perf_st_grid, g_kio_used->census_us, g_kio_used->census_bin_us);
-    ps->gpu_us += rp_last_job_us();
+    if (!queued) ps->gpu_us += rp_last_job_us();
     ps->draws_done += draws;
     /* Invalidate cached shadows of any colour target this job wrote: a split job stores every
     * target, whatever the pass's own store action (before, only targets the pass stores at
@@ -1159,10 +1233,10 @@ static int rp_split(struct mfrp_pass *ps, enum mf_rp_end reason, char *err, size
         if (ps->rts[i].surf.bo)
             shadow_cache_invalidate_locked(ps->rts[i].surf.bo->handle, rp_target_sid(ps, ps->rts[i].surf.bo));
     rp_zs_invalidate(ps);
-    /* the job has finished (submissions are synchronous): release shadow pins / uncached BOs */
+    /* the job has finished, or a queued one has taken them: release shadow pins / uncached BOs */
     rp_release_shadows_locked(ps);
-    logf_("mfrp: pass %ux%u split: job %u ran %u draws, %u BOs", ps->width, ps->height, ps->njobs, draws,
-          bos);
+    logf_("mfrp: pass %ux%u split: job %u %s %u draws, %u BOs", ps->width, ps->height, ps->njobs,
+          queued ? "queued with" : "ran", draws, bos);
     ps->param_ubo_dirty = true;
     ps->last_param_ubo_bo = NULL;
     memset(ps->setbytes_cache, 0, sizeof(ps->setbytes_cache));

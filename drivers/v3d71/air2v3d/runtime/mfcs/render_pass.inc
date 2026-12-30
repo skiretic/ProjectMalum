@@ -88,6 +88,12 @@ struct mfrp_pass {
     uint32_t barriers; /* jobs ended by mfrp_pass_barrier */
     void (*prepare_split)(void *);
     void *prepare_ctx;
+    /* mfrp_pass_queue_splits. A queued part of a pass is an entry of in_flight of its own. It owns its job's memory
+     * (pool) and texture copies; the rest it shares with the pass, 'whole', which is freed after it. */
+    struct mfrp_ticket *split_ticket;
+    const unsigned long *split_copies;
+    struct mfrp_pass *whole;
+    uint32_t parts; /* queued ones, not yet retired */
     /* These refer to pass-owned arena uploads or client BO wrappers, never
     * caller setBytes pointers. The mirrors themselves are resolved at submit. */
     struct rp_qc_bounds {

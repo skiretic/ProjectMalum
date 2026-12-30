@@ -466,6 +466,10 @@ void mfrp_track_output(struct mfrp_pass *pass, struct mfrp_output output);
  * the backend mutex held. The callback must not re-enter this backend. The
  * caller owns ctx through pass end/abort and prepares the final job itself. */
 void mfrp_pass_set_prepare_split(struct mfrp_pass *pass, void (*prepare)(void *), void *ctx);
+/* A job that ends between two draws (too many buffers) may stay queued, and the encoder goes on. Its failure is the
+ * ticket's. For a command buffer that is committed: the CPU leaves alone what it uses. '*copies' counts the copies of host
+ * memory that prepare(ctx) keeps: with any, such a job is waited for. Both outlive the pass. */
+void mfrp_pass_queue_splits(struct mfrp_pass *pass, struct mfrp_ticket *ticket, const unsigned long *copies);
 /* Called after WS mirrors are uploaded, immediately before pass end. Only narrows
  * the supertile range when verified positions or a scissor bound every draw. */
 typedef const void *(*mfrp_ws_lookup)(void *ctx, uint32_t handle, uint32_t va, size_t *size);

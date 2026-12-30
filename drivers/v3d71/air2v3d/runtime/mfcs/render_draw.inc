@@ -1454,6 +1454,14 @@ int mfrp_pass_end_mip(struct mfrp_pass *ps, const struct mfcs_texture *root, uin
                               g_kio_used->census_us, g_kio_used->census_bin_us);
         }
     }
+    if (!ps->receipt && ps->parts) { /* the caller looks at the memory now, and at 'ok' alone */
+        while (ps->parts)
+            rp_retire_locked();
+        if (ok && __atomic_load_n(&ps->split_ticket->failed, __ATOMIC_ACQUIRE)) {
+            snprintf(err, err_size, "an earlier job of the render pass failed");
+            ok = 0;
+        }
+    }
     logf_("mfrp: pass %ux%u, %u draws in %u job(s), %u BOs in the last: %s (%llu us)", ps->width, ps->height,
           ps->draws_done + ps->job.draw_count, ps->njobs, ps->job.bo_count, ok ? "done" : err,
           (unsigned long long)ps->gpu_us);

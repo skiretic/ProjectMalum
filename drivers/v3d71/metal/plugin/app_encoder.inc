@@ -498,6 +498,10 @@ MALUM_COMMAND_ERRORS("render command encoder")
         _pass = cb && !gIsWindowServer ? mfrp_pass_resume(&pd, &cb->_renderTicket) : NULL;
         if (!_pass) _pass = mfrp_pass_begin(&pd, err, sizeof(err));
         if (_pass) mfrp_pass_set_prepare_split(_pass, rv_mirror_prepare_render, &_mir);
+        /* splitqueue: in a committed command buffer, the jobs of a pass with too many buffers for one stay queued.
+         * "splitqueue" in malum_off: each is waited for. */
+        if (_pass && async && !gIsWindowServer && cb && (cb->_rvRecord || cb->_rvDefer) && !rv_off("splitqueue"))
+            mfrp_pass_queue_splits(_pass, &cb->_renderTicket, &_mir.n);
         if (!_pass) {
             char m[400];
             snprintf(m, sizeof(m), "render pass: %s", err);
