@@ -12,6 +12,7 @@
 #include "malum_platform.hpp"
 #include "mt6893_charge_policy.hpp"
 #include "mt6893_i2c.hpp"
+#include "mt6893_pd.hpp"
 #include "mt6893_port_power.hpp"
 #include "mt6893_safety.hpp"
 #include "vma2_kpi.hpp"
@@ -63,6 +64,7 @@ void look_at(Bus &bus, Look &l) noexcept {
                                        {kCharger, mt6893_charge::kEventsReg, &Look::events},
                                        {kPort, mt6893_charge::kPowerReg, &Look::power}};
     l.ok = bus.ready();
+    l.talks = mt6893_pd::active(); /* changes only with the bus held */
     for (const Register &r : kRegisters)
         l.ok = l.ok && bus.read(r.chip, r.reg, &(l.*r.to), 1u);
 }
@@ -81,7 +83,7 @@ bool switch_on(Bus &bus, const Look &l) noexcept {
     if (!write(bus, kCharger, kWatchdogReg, kWatchdogOn)) return false;
     Look again;
     look_at(bus, again);
-    return again.ok && !powered(again) && write(bus, kCharger, kBoostReg, 1u);
+    return again.ok && !powered(again) && !again.talks && write(bus, kCharger, kBoostReg, 1u);
 }
 bool switch_off(Bus &bus) noexcept {
     if (!write(bus, kCharger, kBoostReg, 0u) || !write(bus, kCharger, kWatchdogReg, kWatchdogOff))

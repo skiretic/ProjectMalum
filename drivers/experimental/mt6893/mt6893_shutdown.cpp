@@ -14,6 +14,7 @@
 #include "mt6893_charge.hpp"
 #include "mt6893_i2c.hpp"
 #include "mt6893_load_log.hpp"
+#include "mt6893_pd.hpp"
 #include "mt6893_port_power.hpp"
 #include "mt6893_safety.hpp"
 #include "mt6893_shutdown.hpp"
@@ -125,6 +126,7 @@ void stop_devices() noexcept {
         klog("[MT6893-STOP] THE PORT'S 5 V STAY ON\n");
     const bool gpu = step([] { return mt6893_gpu::quiesce(500u); });
     if (!step([] { return mt6893_audio::quiesce(1000u); })) klog("[MT6893-STOP] AUDIO'S DMA DOES NOT STOP\n");
+    if (!step([] { return mt6893_pd::quiesce(1500u); })) klog("[MT6893-STOP] THE SUPPLY MAY STAY AT 9 V\n");
     if (!step([] { return mt6893_charge::quiesce(200u); })) klog("[MT6893-STOP] the input limit STAYS UP\n");
     const bool touch = step([] { return mt6893_touch::quiesce(200u); });
     klog("[MT6893-STOP] microSD %s, UFS %s, USB %s, GPU %s, amplifiers %s, touchscreen %s, after %llu ms\n",
@@ -169,6 +171,7 @@ void cut_power(const char *why) noexcept {
     g_cut_why = why;
     (void)kpi_IOCreateThread(last_words, nullptr);
     (void)mt6893_port_power::quiesce(50u, true); /* they would stay on without us */
+    mt6893_pd::back_to_five(50u);
     kpi_IOSleep(kLastWordsMs);
     kpi_halt_all_cpus(0);
 }

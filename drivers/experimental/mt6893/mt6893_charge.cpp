@@ -28,6 +28,7 @@
 #include "mt6893_charge.hpp"
 #include "mt6893_charge_policy.hpp"
 #include "mt6893_i2c.hpp"
+#include "mt6893_pd.hpp"
 #include "mt6893_registry.hpp"
 #include "mt6893_safety.hpp"
 #include "vma2_kpi.hpp"
@@ -227,8 +228,12 @@ void print(const char *what, const Look &l, const Decision &d, const mt6893_safe
          "%d mV %d mA, about %u %%, board %d (%x %x %x %x %x %x %x %x, %x %x %x, %x)\n",
          what, name(d.why), input_ma(l.input), d.input_ma != 0 ? d.input_ma : input_ma(l.input),
          current_ma(l.current), d.current_ma != 0 ? d.current_ma : current_ma(l.current), offered_ma(l.pins),
-         (l.listens & 1u) != 0u ? " or by contract" : "", r.mv, r.ma, percent, r.board_mc, l.boost, l.select,
-         l.input, l.voltage, l.floor, l.current, l.watchdog, l.events, l.pins, l.power, l.listens, g.state);
+         l.talk == Talk::Nine     ? ", agreed 9 V"
+         : l.talk == Talk::Five   ? ", agreed 5 V"
+         : (l.listens & 1u) != 0u ? " or by contract"
+                                  : "",
+         r.mv, r.ma, percent, r.board_mc, l.boost, l.select, l.input, l.voltage, l.floor, l.current,
+         l.watchdog, l.events, l.pins, l.power, l.listens, g.state);
 }
 
 /* The battery in macOS: percent, and whether a supply is there. */
@@ -294,6 +299,9 @@ void run(void *) noexcept {
         const bool waits = refused && now - refused_at < kRefusedMs;
         const bool wrote = with_bus(kWaitMs, [&](auto &bus) {
             l.ok = look_at(bus, l);
+            const mt6893_pd::Agreed agreed = mt6893_pd::agreed(); /* changes only with the bus held */
+            l.talk = agreed.talk;
+            l.talk_ma = agreed.ma;
             const uint8_t pins = l.pins, power = l.power;
             if (l.ok && ours) as_sink(l, g.role);
             if (l.ok && !told_sink && (pins != l.pins || power != l.power)) {
@@ -431,7 +439,7 @@ bool quiesce(uint32_t wait_ms) noexcept {
             !bus.read(kCharger, kFloorReg, floor) || !bus.read(kCharger, kCurrentReg, current))
             return false;
         if ((boost & 1u) != 0u) return true;
-        const bool stays = by_contract(floor);
+        const bool stays = by_contract(floor) && !mt6893_pd::enabled();
         const bool less =
             stays || input_ma(input) <= kLeastMa || bus.write(kInputReg, with_input(input, kLeastMa));
         const bool ok = (g.asked < 2u || current_ma(current) <= kLeastMa ||

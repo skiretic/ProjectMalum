@@ -329,11 +329,19 @@ values are missing or damaged, it stays at full speed and only the board's senso
 after Linux too, for tests. None of this has run on the device yet, only against a model.
 
 There is no sensor in the battery. How much the main charger takes from the USB-C port stays as Linux or the bootloader left it
-(1.5 A or 0.5 A), unless `malum_charge=2` or `3` lets `mt6893_charge.cpp` raise it to what the supply offers, 1.5 A at most. It goes
-back to 0.5 A when the supply goes, when the board or the chip is hot, when readings are missing, and before every stop; a step down
-when the supply's voltage sags. While the port gives power nothing is written, and the charge voltage never is. The second
-charger is switched off if it is on, as the bootloader leaves it, and then stays off. macOS does not speak USB Power Delivery: after a start from Linux the limit that it found is the most,
-until the supply has been unplugged once. **Only run against a model so far.** `mt6893_i2c.hpp` and `mt6893_pmic.hpp` list
+(1.5 A or 0.5 A), unless `malum_charge=2` or `3` lets `mt6893_charge.cpp` raise it to what the supply can hold: 1.5 A at most with `2`, 2.5 A
+with `3` from a source that offers 3 A. If the voltage falls to the charger's floor, the limit goes back until it is just above, and stays. It goes
+back to 0.5 A when the supply goes, when the board or the chip is hot, when readings are missing, and before every stop.
+While the port gives power nothing is written, and the charge voltage never is. The second
+charger is switched off if it is on, as the bootloader leaves it, and then stays off. After a start from Linux the limit that it found is the most,
+until the supply has been unplugged once.
+
+`malum_pd=1`, only with `malum_charge=3`, speaks USB Power Delivery (`mt6893_pd.cpp`): 9 V at 2 A at most from a supply that has
+them, else its 5 V with the current that it names. It is off by default. `mt6893_pd_proto.hpp` holds the decisions and the list of
+messages that may be sent. After a start without Linux a supply that is already plugged in has stopped asking, so the port opens its
+pins for a second, which is an unplugged cable for the supply: the voltage goes away and comes back, and with it a hub's devices.
+**The driver has not had a contract on the device yet.** The same registers and messages, sent from Linux by a script, got 9 V
+from a hub. `mt6893_i2c.hpp` and `mt6893_pmic.hpp` list
 everything that may be written over I2C and to the power chip, and are the only way to these buses: open a `Session`, which holds
 the bus until it ends. The speaker amplifiers are switched off at the start and read back.
 

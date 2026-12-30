@@ -526,6 +526,12 @@ bool quiesce(uint32_t) noexcept {
     return true;
 }
 } // namespace malum::mt6893_charge
+namespace malum::mt6893_pd { /* mt6893_pd_test.cpp runs the real one */
+bool quiesce(uint32_t) noexcept {
+    return true;
+}
+void back_to_five(uint32_t) noexcept {}
+} // namespace malum::mt6893_pd
 namespace malum::mt6893_touch {
 bool quiesce(uint32_t) noexcept {
     return true;

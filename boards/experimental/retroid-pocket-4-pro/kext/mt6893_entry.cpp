@@ -6,6 +6,7 @@
 #include "bt_sim.hpp"
 #include "mt6893_awake.hpp"
 #include "mt6893_charge.hpp"
+#include "mt6893_pd.hpp"
 #include "mt6893_port_power.hpp"
 #include "mt6893_clock.hpp"
 #include "mt6893_clock_start.hpp"
@@ -166,6 +167,7 @@ extern "C" int malum_mt6893_before_find_bsd_root(char *rootName, unsigned int ro
         malum::mt6893_cpu_labels::publish();
         malum::mt6893_sched_big::start();
         (void)malum::mt6893_awake::hold();
+        malum::mt6893_pd::start(); /* before the two that ask it */
         malum::mt6893_charge::start();
         malum::mt6893_port_power::start();
         malum::mt6893_heat::start();

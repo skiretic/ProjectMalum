@@ -72,6 +72,7 @@ struct Look {
     uint8_t boost = 0u, volts = 0u, watchdog = 0u, events = 0u;                       /* the charger */
     uint8_t role = 0u, control = 0u, pins = 0u, power = 0u, fault = 0u, listens = 0u; /* the port */
     bool battery = false; /* has enough for this */
+    bool talks = false;   /* mt6893_pd.cpp has a supply there, which may be without a voltage for a moment */
     uint32_t now_ms = 0u;
 };
 
@@ -105,6 +106,7 @@ inline constexpr bool device(uint8_t pins) noexcept {
 /* Why there must not be 5 V now, or null. */
 inline constexpr const char *forbidden(const Look &l) noexcept {
     if (powered(l)) return "the port has a voltage";
+    if (l.talks) return "a supply is plugged in, and the port talks to it";
     if ((l.boost & 1u) != 0u) return "somebody else gives 5 V";
     if (l.boost != 0u) return "charger register 0x11 HAS UNKNOWN BITS, the first number here; it has to be 0";
     if ((l.power & 1u << 3) == 0u || (l.power & (1u << 4 | 1u << 6)) != 0u)
