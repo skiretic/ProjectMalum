@@ -38,7 +38,8 @@ enum class Failure : uint8_t {
     pll,
     power_switch,
     sram,   // the SRAM of an island does not report itself on
-    island, // the control of an island is not as it should be
+    island, // the control of an island is not as it should be, or a
+            // switch has opened again before the end of the reset
     bus,
     settings, // a setting does not read back
 };
@@ -49,7 +50,8 @@ struct Result {
     int8_t island;   // 0 to 6, or -1 if it is not about an island
     uint32_t offset; // the register that `value` was read from
     uint32_t value;  // its last value; for a refused rate, the rate
-    // The longest wait for the sign of an SRAM, for the log. 0 if none.
+    // The longest wait for the sign of an SRAM, for the log. 0 if none. From
+    // the request or the end of the reset, whichever came later.
     uint32_t sram_us;
 };
 
@@ -168,7 +170,22 @@ template <class Hardware> bool closed(Hardware &hw, uint32_t reg, int island) {
     return (hw.read(Area::power, reg) & closed_bit(island)) != 0;
 }
 
-// Is this island on, by all of its signs? Reads only.
+// May the reset of this island end? Both switches closed, no isolation, the
+// clock on. Reads only, and says nothing about the SRAM.
+template <class Hardware> Result judge_ready(Hardware &hw, int island) {
+    constexpr uint32_t signs[] = {first_closed, second_closed};
+    for (uint32_t reg : signs) {
+        const uint32_t value = hw.read(Area::power, reg);
+        if (!(value & closed_bit(island))) return failed(Failure::island, island, reg, value);
+    }
+    const uint32_t control = hw.read(Area::power, control_of(island));
+    if (control & (isolated | clock_stopped))
+        return failed(Failure::island, island, control_of(island), control);
+    return all_fine;
+}
+
+// Is this island on, by all of its signs? The one of the SRAM comes last: it
+// is judged only if the control shows that the reset has ended. Reads only.
 template <class Hardware> Result judge_island(Hardware &hw, int island) {
     constexpr uint32_t signs[] = {first_closed, second_closed};
     for (uint32_t reg : signs) {
@@ -230,11 +247,20 @@ Result switch_on(Hardware &hw, IslandControl<Hardware> &control, int island, uin
     control.lower(island, isolated);
     control.lower(island, clock_stopped);
 
-    // The SRAM before the end of the reset, so that the logic wakes up with
-    // its memory in place. This is also the order that has run here.
+    // The reset ends only if a read shows that all is as asked for. An island
+    // in reset may keep the sign of its SRAM forever, so nothing up to here
+    // looks at it.
+    if (const Result ready = judge_ready(hw, island); !ready.fine) return ready;
+    control.raise(island, out_of_reset);
+    uint32_t last = hw.read(Area::power, control_of(island));
+    if ((last & (out_of_reset | isolated | clock_stopped)) != out_of_reset)
+        return failed(Failure::island, island, control_of(island), last);
+
+    // The SRAM after the end of the reset: only then its sign means something.
+    // An island left by an earlier failure may have been asked already; then
+    // this writes nothing, and the time counts from the end of the reset.
     control.lower(island, sram_off);
     const uint64_t from = hw.now_us();
-    uint32_t last = 0;
     const bool sram_on = wait_until(hw, sram_limit, [&] {
         last = hw.read(Area::power, control_of(island));
         return !(last & sram_is_off);
@@ -242,10 +268,6 @@ Result switch_on(Hardware &hw, IslandControl<Hardware> &control, int island, uin
     const uint64_t took = hw.now_us() - from;
     if (took > sram_us) sram_us = took > 0xFFFFFFFF ? 0xFFFFFFFF : static_cast<uint32_t>(took);
     if (!sram_on) return failed(Failure::sram, island, control_of(island), last);
-
-    // The reset ends only if isolation and clock really are as asked for.
-    if (last & (isolated | clock_stopped)) return failed(Failure::island, island, control_of(island), last);
-    control.raise(island, out_of_reset);
     return judge_island(hw, island);
 }
 

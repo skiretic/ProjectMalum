@@ -35,6 +35,9 @@ struct Quirks {
     uint64_t first_time = 10 * us, second_time = 10 * us, sram_time = 10 * us;
     uint64_t pll_power_time = 20 * us, bus_time = 2 * us;
     int slow_island = -1; // the three times only count for this one
+    // The islands whose SRAM gives its sign while the reset still holds. On
+    // the device 0 does and 1 does not; 2 to 6 are not known.
+    uint32_t sign_in_reset = 1u << 0;
     bool value_reads_31 = false;
     bool value_sticks = false; // the PLL takes no value
     bool run_sticks = false;   // nor the order to run
@@ -140,11 +143,18 @@ struct Model {
         return t + time;
     }
 
+    // Is this SRAM on its way? It needs the request and, as the device showed,
+    // the end of the reset: until then the sign stays at "off" for good.
+    bool sram_comes(int i, uint32_t control) const {
+        return !(control & 0x100) && ((control & 1) || (q.sign_in_reset >> i & 1));
+    }
+
     void release_hung() {
-        for (auto &i : island) {
+        for (int n = 0; n < 7; ++n) {
+            Island &i = island[n];
             if ((i.control & 4) && i.first_at == never) i.first_at = t;
             if ((i.control & 8) && i.second_at == never) i.second_at = t;
-            if (!(i.control & 0x100) && i.sram_at == never) i.sram_at = t;
+            if (sram_comes(n, i.control) && i.sram_at == never) i.sram_at = t;
         }
         if ((power & 1) && pll_power_at == never) pll_power_at = t;
         for (int i = 0; i < 4; ++i)
@@ -275,7 +285,7 @@ struct Model {
             isl.second_at = due(q.second_time, i);
             if (i == q.first_opens) isl.first_at = never;
         }
-        if (changed & 0x100 & ~now) isl.sram_at = due(q.sram_time, i);
+        if (sram_comes(i, now) && !sram_comes(i, isl.control)) isl.sram_at = due(q.sram_time, i);
         isl.control = now;
     }
 
@@ -396,6 +406,41 @@ void expect_silence(const Model &m, uint64_t limit) {
     check(m.t - m.last_write <= 2 * limit, "gave up too late");
 }
 
+// The model against the device, without the code under test. The values are
+// those of the control register, bit 12 aside.
+void model_like_device() {
+    auto put = [](Model &m, int i, uint32_t value) {
+        m.write(Area::power, 0x308 + 4 * static_cast<uint32_t>(i), value);
+        m.wait_us(50);
+    };
+    auto get = [](Model &m, int i) { return m.read(Area::power, 0x308 + 4 * static_cast<uint32_t>(i)); };
+
+    current_case = "the model: started like the seven islands that came on";
+    Model good;
+    good.write(Area::power, 0x000, 0x0B160001);
+    for (int i = 0; i < 7; ++i) {
+        put(good, i, 0x11E);
+        put(good, i, 0x00C);
+        put(good, i, 0x00D);
+        good.wait_us(30000);
+        check(get(good, i) == 0xD, "not on");
+    }
+
+    current_case = "the model: no sign in reset, December 30";
+    Model bad;
+    bad.write(Area::power, 0x000, 0x0B160001);
+    put(bad, 0, 0x11E);
+    put(bad, 0, 0x00C);
+    check(get(bad, 0) == 0xC, "island 0 gives its sign in reset");
+    put(bad, 0, 0x00D);
+    put(bad, 1, 0x11E);
+    put(bad, 1, 0x00C);
+    bad.wait_us(34000);
+    check(get(bad, 1) == 0x100C, "island 1 does not read as on the device");
+    put(bad, 1, 0x00D);
+    check(get(bad, 1) == 0xD, "the sign does not come after the reset");
+}
+
 void whole_starts() {
     current_case = "all off, PLL at another rate";
     Model m;
@@ -404,6 +449,26 @@ void whole_starts() {
     expect_settings(m);
     for (int i = 0; i < 7; ++i)
         check(m.control(i) == 0xD, "an island does not read 0xD");
+
+    current_case = "the sign in reset: from none, from all";
+    for (uint32_t which : {0u, 0x7Fu}) {
+        Model any;
+        any.q.sign_in_reset = which;
+        expect_power(any);
+    }
+
+    current_case = "as a start left it that gave up in reset";
+    for (int i = 0; i < 7; ++i) {
+        Model left;
+        for (int k = 0; k < i; ++k)
+            left.island_on(k);
+        left.q.sign_in_reset = 0;
+        left.island[i].control = 0xC;
+        left.island[i].first_at = left.island[i].second_at = 0;
+        check(left.control(i) == 0x100C, "the model does not read as on the device");
+        expect_power(left);
+    }
+
     current_case = "each operation again";
     m.writes = 0;
     expect_pll(m);
@@ -591,7 +656,7 @@ void island_cases() {
                     if (way >> b & 1) isl.control |= bits[b];
                 if (isl.control & 4) isl.first_at = late ? 700 * us : 0;
                 if (isl.control & 8) isl.second_at = late ? 300 * us : 0;
-                if (!(isl.control & 0x100)) isl.sram_at = late ? 900 * us : 0;
+                if (m.sram_comes(half, isl.control)) isl.sram_at = late ? 900 * us : 0;
                 if (kind & 4) m.held[2] = bus_ours[2];
                 expect_power(m);
                 for (int i = 0; i < 7; ++i)
@@ -644,7 +709,7 @@ void island_cases() {
             const Result r = expect_failure(m, power_up(m), Failure::sram, i);
             check(r.offset == 0x308u + 4 * i && (r.value & 0x1000), "wrong result");
             expect_silence(m, 30000 * us);
-            check(!(m.island[i].control & 1), "the reset ended without SRAM");
+            check(m.island[i].control & 1, "gave up on the SRAM with the reset still on");
             check((m.island[i].control & 0xC) == 0xC, "a switch went off again");
         }
         current_case = "a switch that never closes";
@@ -869,6 +934,7 @@ void away_cases() {
 } // namespace
 
 int main() {
+    model_like_device();
     whole_starts();
     pll_cases();
     island_cases();
