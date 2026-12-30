@@ -7,7 +7,7 @@ The vendor hypervisor keeps EL2, so Linux on the device runs at EL1, and so does
 
 - from a running Linux with kexec. That flashes nothing.
 - without Linux: the bootloader starts a small first stage, and that reads macOS's image from the microSD card. The first stage has to be
-  flashed into the boot partition. Linux stays the default. This works on my device since December 29.
+  flashed into the boot partition. Linux stays the default. This works on my device.
 
 I have one device. Nothing here has been tried on another one.
 
@@ -87,8 +87,7 @@ cores, and with two kinds in it `hw.perflevel` is wrong. `drivers/experimental/m
 After a broadcast TLBI and its DSB, a store of another core may still go to the old page: Arm's errata 4193791 for the A78 (CVE-2025-10263)
 and 2441007 for the A55, both present in our revisions, r1p0 and r2p0. So `el1_only.py` puts Arm's workaround into every kernel: a second
 TLBI and DSB after the first, for all 21 places. `pack.py` refuses a kernel where one is missing.
-Kernels made before December 29, 2026, don't have it: make them again.
-On the device it has started and run for a short time that day, with the desktop, Wi-Fi and the GPU, and without a fault. The WebGL aquarium was as fast as
+On the device it has started and run for a short time, with the desktop, Wi-Fi and the GPU, and without a fault. The WebGL aquarium was as fast as
 before (one run each). It hasn't been through a long run, and all earlier runs that this file tells of were without it.
 
 A small processor (MCUPM) sets clocks and voltages. Linux gives it a table and then only writes a row number for each
@@ -207,7 +206,7 @@ except the watchdog's reset.
 
 On the device I have only run the first stage. It starts Linux by default and macOS when that was chosen for one start, and it reads the card with the
 kext's drivers. Not seen on the device: holding Vol-Down, a damaged image, a card that doesn't answer, macOS as the standard, a restart from macOS back into
-macOS. I now use a newer first stage that shows the choice on the screen; it isn't in this branch yet.
+macOS.
 
 An image for it needs `pack.py --from-bootloader`. The drivers then set up what Linux used to: see
 [Without Linux](../../../../drivers/README.md#without-linux). **Flashing the boot partition can leave you with a device that doesn't start.** Keep a copy

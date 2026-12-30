@@ -95,7 +95,7 @@ void reset(const char *args, bool no_linux = true) {
     g_chip[0x15] = 25u << 2; /* 5.05 V */
     g_chip[0x1A] = 0x5Bu;    /* 2.4 A or so */
     g_chip[0x1D] = 0x52u;
-    /* As the bootloader leaves it, recorded 2026-12-29; or as Linux does after a sink, one pin. */
+    /* As the bootloader leaves it; or as Linux does after a sink, one pin. */
     g_port[0x1A] = no_linux ? 0x0Au : 0x0Eu;
     g_port[0x1C] = no_linux ? 0x68u : 0x70u;
     g_port[0x8F] = no_linux ? 0x52u : 0x7Au;

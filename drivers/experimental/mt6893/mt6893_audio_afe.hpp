@@ -35,7 +35,7 @@ inline constexpr uint32_t kAllConnections24 = 0x048u, kAllConnections24b = 0x994
 inline constexpr uint32_t kDl1Format = 0x04Cu;
 inline constexpr uint32_t kDl1FormatMask = 0x0F000113u, kDl1FormatValue = 10u << 24; /* 48 kHz, stereo */
 /* The ring has 24 bits at the top of a 32-bit word. Two settings fit: 24 bits at the top, or a 32-bit sample. Which one
- * DL1 plays: Linux uses the second, and that was heard on the handheld (12-27). With the first nothing was heard. */
+ * DL1 plays: Linux uses the second, and that is heard. With the first nothing is. */
 inline constexpr uint32_t kDl1WordTop = 0x11u, kDl1Word32 = 0x02u;
 inline constexpr uint32_t kDl1StartHigh = 0x050u, kDl1Start = 0x054u, kDl1EndHigh = 0x060u, kDl1End = 0x064u;
 inline constexpr uint32_t kDl1Position = 0x05Cu;
@@ -82,16 +82,16 @@ inline constexpr bool afe_write_loud(uint32_t reg, uint32_t value) noexcept {
     return reg == kGain && (value & 0xFFFFu) == 0u && (value >> 16) <= kGainFieldLoud;
 }
 
-/* The speakers in macOS, with full-scale samples and the headphone buffer at kGainSpeakers, -3 dB: -3.3 dB at the amplifiers' input, the
- * loudest they get. On this handheld -10.3 dB was clean, but a little quiet, -3.3 dB is what its owner has used in Linux for hours, and at
- * +3.7 dB, Android's, they rattle. */
+/* The speakers in macOS, with full-scale samples and the headphone buffer at kGainSpeakers, -3 dB: -3.3 dB at the
+ * amplifiers' input, the loudest they get. By ear -10.3 dB is clean, but a little quiet, -3.3 dB has done no harm in
+ * hours of use, and at +3.7 dB, Android's, they rattle. */
 inline constexpr uint32_t kGainFieldSpeakers = 63311u;
 inline constexpr bool afe_write_speakers(uint32_t reg, uint32_t value) noexcept {
     return reg == kGain && (value & 0xFFFFu) == 0u && (value >> 16) <= kGainFieldSpeakers;
 }
 
 /* Only for the hands-on test of the speakers: how far the field may go in each of its parts. With full-scale samples and the headphone
- * buffer at -10 dB that is -28.3, -22.2 and -16.0 dB at the amplifiers' input. In Linux a user called -10.3 dB too loud. */
+ * buffer at -10 dB that is -28.3, -22.2 and -16.0 dB at the amplifiers' input. */
 inline constexpr uint32_t kTestWalls[] = {kGainFieldMax, 16000u, 32768u};
 inline constexpr bool afe_write_test(uint32_t reg, uint32_t value, uint32_t wall) noexcept {
     bool known = false;

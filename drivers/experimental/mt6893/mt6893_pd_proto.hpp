@@ -7,8 +7,8 @@
  * It asks for a fixed 9 V, 2 A at most, or stays with the source's 5 V. Never anything else: a dock offers 20 V in the same
  * list. While nothing is agreed, and during every change, the charger takes 500 mA with its floor at 4.4 V. 9 V count only
  * once the charger itself has held a floor of 7.8 V. Whatever goes wrong ends in our pins opened for a second: for the source that is
- * the same as an unplugged cable, and it begins again with 5 V. Not with a hard reset at first: tried on the device with a hub that
- * also supplies the power (2026-12-29), the hub took its voltage away after one and then waited as a sink, for ever. It gives
+ * the same as an unplugged cable, and it begins again with 5 V. Not with a hard reset at first: tried with a hub that
+ * also supplies the power, the hub took its voltage away after one and then waited as a sink, for ever. It gives
  * power again once it has seen a source's resistor for a moment, which works without any voltage from us. So that is done, too,
  * if the voltage stays away after a reset.
  *
@@ -38,7 +38,7 @@ inline constexpr uint8_t kSendMessage = 0x30u, kSendReset = 0x05u; /* three retr
 inline constexpr uint8_t kAsDevice = 0x02u, kAsHost = 0x0Au;
 /* It watches the port for too much voltage and current, by limits for 5 V. Linux's driver runs with this off. */
 inline constexpr uint8_t kFaultsOff = 0x06u, kFaultsOn = 0x00u;
-/* The receiver's settings as this device's Linux has them (recorded 2026-12-29). */
+/* The receiver's settings as Linux has them on this device. */
 struct Setting {
     uint8_t reg, value;
     bool stays; /* the chip changes the low bits of 0xCE by itself while messages come in */

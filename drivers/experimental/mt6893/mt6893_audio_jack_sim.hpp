@@ -1,11 +1,11 @@
 // SPDX-License-Identifier: MIT
 #pragma once
-/* The power chip's plug detection as the handheld showed it on 2026-12-27, for malum_audio_sim=1 and the host tests. The low
- * byte of its state register was 0xFF until the first plug, 0x2001 with it in, 0x2003 with it out again: bits 1 and 0 follow the
- * contact, and bits 7 and 6 keep the first change until somebody acknowledges it. AsSeen does what the second run showed: after
- * that the register says 0xFF, the new change waits in 0x26AC, and nothing moves, whatever is plugged in, until the
- * detection is set up again. The others are guesses that the driver has to be safe with, too. Blind: no set-up after the first
- * one helps, and the waiting change is the only sign of it. */
+/* The power chip's plug detection as the device shows it, for malum_audio_sim=1 and the host tests. The low byte of
+ * its state register was 0xFF until the first plug, 0x2001 with it in, 0x2003 with it out again: bits 1 and 0 follow
+ * the contact, and bits 7 and 6 keep the first change until somebody acknowledges it. AsSeen does what the device
+ * does then: the register says 0xFF, the new change waits in 0x26AC, and nothing moves, whatever is plugged in, until
+ * the detection is set up again. The others are guesses that the driver has to be safe with, too. Blind: no set-up
+ * after the first one helps, and the waiting change is the only sign of it. */
 
 #include <stdint.h>
 

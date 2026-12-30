@@ -163,8 +163,8 @@ inline constexpr Step kAllHeadphones[] = {
     {"PLUG IN", "THREE", Do::Look, 20u, 0u, kBoth, kPlugged},
 };
 /* With malum_audio_cap=65536: here the gain field alone limits the sound. At the amplifiers' input the tones have -34, -28, -22 and, only
- * after "clean" has been said with the plug, which must switch the speakers off, too, -16 dB. From Linux at the same levels a user heard
- * (12-27): -28 perhaps, "so low"; -22 "not very loud". The microphone listens. */
+ * after "clean" has been said with the plug, which must switch the speakers off, too, -16 dB. -28 is hard to hear and
+ * -22 is not loud. The microphone listens. */
 inline constexpr auto kAnyJack = jack::State::Unknown;
 inline constexpr Step kAllSpeakers[] = {
     {"NOTHING IN", "THE JACK", Do::Plug, 60u, 0u, kBoth, kEmpty},
@@ -203,7 +203,7 @@ inline constexpr bool kSpeakersAreSafe = [] {
 static_assert(kSpeakersAreSafe, "never above -22 dB before the user has said clean, and never above -16 dB");
 
 /* Is anything heard at all? The listener answers with the plug, first near the ear and never louder on it than was needed there.
- * With malum_audio_cap=8000: from the level that nobody heard on the handheld to four times that. */
+ * With malum_audio_cap=8000: from a level that is not heard on this device to four times that. */
 inline constexpr Step kHearing[] = {
     {"PLUG IN", "NOT ON EARS", Do::Plug, 60u, 0u, kBoth, kPlugged},
     {"ANY CLICK", "NOT ON EARS", Do::Play, 4u, 0u, kBoth, kPlugged, true},

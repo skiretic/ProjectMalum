@@ -19,7 +19,7 @@ inline constexpr uint32_t kOffsetFrames = 1024u;
 inline constexpr uint32_t kSampleBits = 24u; /* at the top of a 32-bit word */
 
 /* The hands-on tests: no sample above 8000 / 65536 of full scale (-18.3 dB), except in the speakers' test, where the gain field is the
- * only limit. Together with the field's own 8000 and the buffer's -10 dB it is -46.6 dB, and nobody hears the speakers (12-27). */
+ * only limit. Together with the field's own 8000 and the buffer's -10 dB it is -46.6 dB, and the speakers are not heard. */
 inline constexpr uint32_t kTestCap = 8000u;
 
 /* What an output may do. Volume 0 is silence; the others are the upper steps of calc::volume_gain(), 0.376 dB each. */
@@ -53,16 +53,16 @@ inline constexpr uint32_t speakers_gain(uint32_t v, uint32_t cap) noexcept {
     return static_cast<uint32_t>(
         static_cast<uint64_t>(speakers_curve(v)) * (cap < kSpeakers.top ? cap : kSpeakers.top) >> 16);
 }
-/* Until it is known better, the speakers get at most -10.3 dB, their top for a long time. */
+/* Until it is known better, the speakers get at most -10.3 dB. */
 inline constexpr Place kPlace = {kSpeakers.start, 139u};
-/* The headphones have a position of their own. Their top is -28.3 dB, which a user called not that loud at all, with malum_audio_loud=1
+/* The headphones have a position of their own. Their top is -28.3 dB, which is not loud, with malum_audio_loud=1
  * Android's, -1.3 dB. Both start at -37.4 dB, Linux's level for them, and get at most -28.3 dB until it is known better. */
 inline constexpr Place kPlug = {152u, 176u}, kPlugLoud = {80u, 104u};
 inline constexpr Place place_of(bool headphones, bool loud) noexcept {
     return !headphones ? kPlace : loud ? kPlugLoud : kPlug;
 }
-/* Headphones, only while no amplifier can be switched on (jack::Mode::Headphones). The top is Linux's level after its start. A user wore
- * them at 8000 ("not that loud at all"): macOS's slider gives that in its middle, and there it starts. A louder volume that macOS
+/* Headphones, only while no amplifier can be switched on (jack::Mode::Headphones). The top is Linux's level after its start. 8000 is
+ * not loud: macOS's slider gives that in its middle, and there it starts. A louder volume that macOS
  * remembers is refused, see allowed(). */
 inline constexpr uint32_t kHeardLevel = 8000u;
 inline constexpr Range kHeadphones = {65536u, 160u, 111u, kHeardLevel, 0};
@@ -160,7 +160,7 @@ class Volumes {
             use(true, true);
             return false;
         }
-        /* No louder than they have been for two seconds: that was what the listener wanted. More only while something plays. */
+        /* No louder than they have been for two seconds. More only while something plays. */
         const uint32_t to = value <= position_[1] || value <= proven_ ? value
                             : proven_ > position_[1]                  ? proven_
                                                                       : position_[1];
@@ -333,11 +333,12 @@ class HighPass {
     int64_t x1_ = 0, x2_ = 0, y1_ = 0, y2_ = 0, rest_ = 0;
 };
 
-/* Peaks are limited sample by sample, heat is not a matter of peaks: when the mean square over about a second is more than
- * an eighth of the square of the peak limit (-9 dB), the volume goes down by 3 dB a second, and comes back slowly. At the amplifiers
- * that is -12.3 dB. Linux has no such limit: there loud music (about -9 dB, an estimate) has played at this level for hours, low tones
- * included, which are gone here before this measures. So music and games stay as they are, and a steady tone at full scale (-3 dB) goes
- * down by 6 dB. A guess all the same: nothing says what these speakers stand. */
+/* Peaks are limited sample by sample, heat is not a matter of peaks: when the mean square over about a second is more
+ * than an eighth of the square of the peak limit (-9 dB), the volume goes down by 3 dB a second, and comes back
+ * slowly. At the amplifiers that is -12.3 dB. Linux has no such limit, and loud music (about -9 dB, an estimate) does
+ * no harm there at this level. Low tones are gone here before this measures. So music and games stay as they are, and
+ * a steady tone at full scale (-3 dB) goes down by 6 dB. A guess all the same: nothing says what these speakers
+ * stand. */
 class AverageLimit {
   public:
     static constexpr uint32_t kFull = 65536u;

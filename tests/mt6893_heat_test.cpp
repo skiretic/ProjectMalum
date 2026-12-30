@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-/* Host test of what macOS is told about the MT6893 handheld's heat. */
+/* Host test of what macOS is told about the Retroid Pocket 4 Pro's heat. */
 #include <cstdio>
 #include <cstdlib>
 

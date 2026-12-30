@@ -3,7 +3,7 @@
  *
  * A small processor in the chip (MCUPM) sets clocks and voltages. Linux started it and gave it the table that Linux uses
  * itself; both stay over kexec. A request is the number of a row in that table, one word for each cluster, and this file
- * never writes anything else. So no clock and no voltage can result that Linux does not use on this very device.
+ * never writes anything else. So no clock and no voltage can result that Linux does not use on the same device.
  * After a start without Linux mt6893_clock_start.cpp has given it the chip maker's table, and only the rows up to its
  * voltage limit are asked for.
  *

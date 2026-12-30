@@ -37,7 +37,7 @@ inline constexpr uint8_t kFaultReg = 0x1Fu;   /* of the port controller; bits st
 inline constexpr uint8_t kRoleSource = 0x05u; /* a source's resistor on both pins, 0.5 A */
 inline constexpr uint8_t kFaults = 1u << 2 | 1u << 3; /* too much voltage, too much current */
 /* The first bootloader leaves the port controller in its shipping mode, which sees a voltage but not what is plugged in, and with
- * a load on the port (recorded 2026-12-29: 0x8F = 0x52, 0x1C = 0x68, and no state of the pins). Linux's driver ends both at its start. */
+ * a load on the port (0x8F = 0x52, 0x1C = 0x68, and no state of the pins). Linux's driver ends both at its start. */
 inline constexpr uint8_t kModeReg = 0x8Fu, kModeAsleep = 0x52u, kModeAwake = 0x7Au, kControlAsleep = 0x68u;
 
 inline constexpr int32_t boost_mv(uint8_t reg) noexcept {

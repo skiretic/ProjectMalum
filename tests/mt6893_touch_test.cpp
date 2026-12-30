@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-/* Host unit test of the MT6893 handheld's touch frames, one-finger gestures, touch reports and volume keys. */
+/* Host unit test of the Retroid Pocket 4 Pro's touch frames, one-finger gestures, touch reports and volume keys. */
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>

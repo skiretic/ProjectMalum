@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-/* Host unit test of the MT6893 handheld's power key: which presses count, and what macOS gets. */
+/* Host unit test of the Retroid Pocket 4 Pro's power key: which presses count, and what macOS gets. */
 #include <cstdio>
 #include <cstdlib>
 #include <vector>

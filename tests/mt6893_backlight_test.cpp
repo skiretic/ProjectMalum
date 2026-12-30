@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-/* Host unit test of the MT6893 handheld's backlight: levels, numbers, and which registers are written when. */
+/* Host unit test of the Retroid Pocket 4 Pro's backlight: levels, numbers, and which registers are written when. */
 #include <bit>
 #include <cmath>
 #include <cstdio>

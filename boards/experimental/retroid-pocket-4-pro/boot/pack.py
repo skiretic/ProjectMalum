@@ -207,7 +207,7 @@ RADIO_FILES = ("soc3_0_ram_wmmcu_1a_1_hdr.bin", "soc3_0_ram_wifi_1a_1_hdr.bin", 
 
 
 def radio_package(directory: Path) -> bytes:
-    """The firmware and calibration files of the owner's device in one block. What is missing is left
+    """The firmware and calibration files of one's own device in one block. What is missing is left
     out, and the kext says what it lacks."""
     found = []
     for kind, name in enumerate(RADIO_FILES, 1):

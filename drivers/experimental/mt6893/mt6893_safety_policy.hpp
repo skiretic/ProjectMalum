@@ -96,7 +96,7 @@ inline constexpr int32_t kChargingMa = 50;
 inline constexpr uint32_t kBatterySamples = 10u;
 inline constexpr uint32_t kBatteryEveryMs = 900u;
 
-/* Fan duty, 0 to 255. The board's curve is the one that the owner's Linux uses for long work. */
+/* Fan duty, 0 to 255. The board's curve is the one that Linux uses on this board for long work. */
 inline constexpr uint32_t kDutyFull = FAN_FULL;
 inline constexpr uint32_t kDutyQuiet = FAN_QUIET;
 inline constexpr uint32_t kDutyDownStep = 25u;

@@ -76,7 +76,7 @@ struct OSMetaClass {
 } // namespace malum
 
 namespace model {
-constexpr uint64_t kRam = 0x1C0000000ULL; /* above 4 GiB, as on the handheld */
+constexpr uint64_t kRam = 0x1C0000000ULL; /* above 4 GiB, as on the device */
 constexpr size_t kRamBytes = 0x100000u;
 alignas(16384) uint8_t g_ram[kRamBytes]; /* as the CPU sees it, through its cache */
 uint8_t g_dram[kRamBytes];               /* as devices see it */
@@ -724,7 +724,7 @@ void reset() {
     g_card = {};
     g_offers_1v8 = g_offers_ddr = true;
     g_offers_sdr104 = false;
-    g_fast_delays = 0xFFFFFC00u; /* as measured on the handheld */
+    g_fast_delays = 0xFFFFFC00u; /* as measured on the device */
     g_fast_answers = 0xFFFFFC3Fu;
     g_fast_bad_after = g_fast_bad_for = 0u;
     g_silent_fast_only = g_pads_stuck = false;
@@ -2296,7 +2296,7 @@ void test_touch_supply() {
     CHECK(supply_touchscreen() && model::g_ldo_writes == 2u && model::g_ldo[kLdo2Control] == 0x44u &&
           model::g_ldo[kLdo2Voltage] == 0x8Au && model::g_now_us - began >= 100000u);
     CHECK(model::g_ldo[kLdo3Control] == 0u && model::g_ldo[kLdo5Control] == 0u);
-    start(0x80u, 0x40u); /* as the bootloader leaves it, recorded 2026-12-29 */
+    start(0x80u, 0x40u); /* as the bootloader leaves it */
     CHECK(supply_touchscreen() && model::g_ldo[kLdo2Control] == 0xC4u);
     for (const uint8_t control : {0x01u, 0x4Cu}) { /* a bit that nobody knows */
         start(control, 0x40u);

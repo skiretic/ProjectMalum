@@ -702,7 +702,7 @@ static void quiet_start() {
         (adc ? model::g_adc_dead : model::g_lvts_dead) = true;
         CHECK(!model::run(3u) && model::duty() == 255u);
     }
-    /* malum_fan_max, for tests at night: no failure at all makes it louder. */
+    /* malum_fan_max, for tests: no failure at all makes it louder. */
     for (const int what : {0, 1, 2, 3, 4}) {
         model::reset("malum_fan_max=40 malum_safety=2");
         if (what != 0) model::hand_over(40u, what == 1 ? 80000 : 47000, 41000);
@@ -1068,7 +1068,7 @@ static void clocks() {
     CHECK(!model::run(1u) && model::duty() == 255u);
     g_fast_rows = g_given_up = false;
     for (const char *args : {"malum_fan_busy=50 malum_fan_max=40", "malum_fan_max=40"}) {
-        begin(args); /* a night: its own limit, as before */
+        begin(args); /* its own limit, as before */
         safety::clocks_up(true);
         CHECK(!model::run(1u) && model::duty() == 102u);
         for (const int32_t raw : {1700, 1225, 1090}) { /* below 40 C, 50 C, above 53 C */

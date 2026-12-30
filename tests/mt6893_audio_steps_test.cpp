@@ -422,7 +422,7 @@ static void in_one_go() {
     for (const Model::Heard &h : nobody.heard)
         CHECK(h.left == 0 && h.right == 0);
     CHECK(!nobody.muted && nobody.number - 1 == 1);
-    /* As on the handheld: plugs are missed until a set-up. Every sound comes, and the end tells it. */
+    /* As on the device: plugs are missed until a set-up. Every sound comes, and the end tells it. */
     Model deaf;
     deaf.hears = Model::Hears::Deaf;
     play(deaf, 7u);

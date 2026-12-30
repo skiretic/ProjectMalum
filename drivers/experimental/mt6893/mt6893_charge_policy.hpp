@@ -5,7 +5,7 @@
  *
  * The MT6360 limits the input. The bootloader leaves it at 500 mA, less than macOS needs under load, and the battery drains
  * with a supply plugged in. Up to 1.5 A are allowed here if the source offers them, and with malum_charge=3 up to 2.5 A from one
- * that offers 3 A, as in the owner's Linux: there 1.5 A did not carry eight busy cores, and 2.5 A did. The
+ * that offers 3 A, as Linux does on this board: there 1.5 A did not carry eight busy cores, and 2.5 A did. The
  * battery's side stays within 1.5 A and 4.35 V, and the second charger stays off.
  *
  * That resistor may promise too much: a hub shows its own, whatever the supply behind it gives. A supply or a cable that cannot hold so

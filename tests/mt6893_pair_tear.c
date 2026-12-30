@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: MIT */
-/* Does a core without FEAT_LSE2 tear a load or a store of two registers? For Linux on the handheld, not part of the suite.
+/* Does a core without FEAT_LSE2 tear a load or a store of two registers? For Linux on the device, not part of the suite.
  *
  * objc_msgSend reads {function, selector} with one LDP while the runtime writes it with one STP, and trusts both to be
  * atomic. Here one core writes {n, n} with n going up, another reads. Two different halves are a torn access:

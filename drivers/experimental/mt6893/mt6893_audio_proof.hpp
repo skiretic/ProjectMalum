@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 #pragma once
 /* Does a tone really go through the chip? The front end and the codec show the samples that pass them. This looks at them while
- * a tone plays, and compares the loudest with what it should be. In Linux on the handheld, with a tone that was heard, both
+ * a tone plays, and compares the loudest with what it should be. In Linux, with a tone that was heard, both
  * agreed to a thousandth. It ends at the codec's input: that the headphone buffer is on is only read back, and what comes out
  * of the jack, only an ear knows. */
 
@@ -128,7 +128,7 @@ class Proof {
                 last_.right, last_.out, last_.data, last_.fifo, last_.link);
     }
 
-    /* All that counts, in one line: the middle of a long log is lost on the handheld, its end is not. */
+    /* All that counts, in one line: the middle of a long log is lost on the device, its end is not. */
     template <class Out>
     void sum_up(Out &out, uint32_t step, uint32_t level, const char *missing) const noexcept {
         out.say("AUDIO TEST PROOF: step %u at %u: peak %u, %u, after the gain %u; codec %u, %u; %s\n", step,
@@ -154,7 +154,7 @@ class Proof {
     bool codec_ = true;
 };
 
-/* Every register of this path as Linux had it on the handheld (12-27) while its stream ran and was heard afterwards. */
+/* Every register of this path as Linux has it on the device while its stream runs and is heard. */
 struct Known {
     uint32_t reg, linux;
 };

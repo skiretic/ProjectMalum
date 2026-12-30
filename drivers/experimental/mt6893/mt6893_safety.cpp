@@ -821,7 +821,7 @@ void start() noexcept {
              g.fan_max);
     }
     const uint32_t busy = argument("malum_fan_busy", 0u);
-    /* With a lower limit of its own, as at night, the fan stays at that, as before. */
+    /* With a lower limit of its own (pack.py --safety night), the fan stays at that, as before. */
     g.fan_busy = g.fan_max < kDutyFull ? kDutyFull : busy == 0u ? kBusyDuty : duty_of(busy);
     klog("[MT6893-SAFETY] fan with the clocks up: %u/255 at full load, the whole fan near a limit\n",
          g.fan_busy);

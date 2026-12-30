@@ -599,7 +599,7 @@ bool calm_sdr104() noexcept {
 }
 
 /* The card is at 1.8 V, with 4 data lines, at 25 MHz. Clock, drive strength and the search for the delays are those of
- * the write test that passed on the handheld on 2026-12-28, but the blocks that are read are others. The first delays do
+ * the write test (malum_sd_write_test), but the blocks that are read are others. The first delays do
  * not work there, so all are tried. */
 bool use_sdr104() noexcept {
     const uint32_t blocks = kMaxChunkBlocks;
@@ -1290,7 +1290,7 @@ bool ensure_meta() noexcept {
     return true;
 }
 
-/* boards/experimental/retroid-pocket-4-pro/boot/pack.py describes the slot only for the handheld. Elsewhere (QEMU) the driver's fixed addresses
+/* boards/experimental/retroid-pocket-4-pro/boot/pack.py describes the slot only for the device. Elsewhere (QEMU) the driver's fixed addresses
  * belong to other devices or to none, and touching them can abort. */
 #define MT6893_SD_NODE "/arm-io/mt6893-msdc1"
 bool on_mt6893() noexcept {

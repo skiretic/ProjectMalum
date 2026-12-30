@@ -60,7 +60,7 @@ inline constexpr bool parse_guid(const char *text, uint32_t len, Guid &out) noex
 }
 
 /* The partition type of the outer partition, E6A24632-D35E-4B1C-AB80-D920F695FDF8. It is ours alone, so no system mounts it, and
- * neither Debian's partition nor any other can be chosen by mistake. */
+ * no other system's partition can be chosen by mistake. */
 inline constexpr uint8_t kOuterType[16] = {0x32, 0x46, 0xA2, 0xE6, 0x5E, 0xD3, 0x1C, 0x4B,
                                            0xAB, 0x80, 0xD9, 0x20, 0xF6, 0x95, 0xFD, 0xF8};
 

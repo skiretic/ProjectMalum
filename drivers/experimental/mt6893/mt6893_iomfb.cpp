@@ -702,7 +702,7 @@ bool register_classes() noexcept {
 } // namespace
 
 /* QEMU only, malum_display_race: 1 takes the display's node out of the registry for a second, as macOS may still have
- * to connect it on the handheld; 2 does so without waiting for it below, which was the fault. */
+ * to connect it on the device; 2 does so without waiting for it below, which was the fault. */
 int race_test(IOService *node) noexcept {
     int race = 0;
     if (!kpi_PE_parse_boot_argn("malum_display_race", &race, sizeof(race)) || race <= 0) return 0;

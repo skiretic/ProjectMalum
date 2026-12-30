@@ -6,12 +6,12 @@
  * the plug's kind (a headset's microphone and buttons) are not used.
  *
  * The state register holds the answer twice. Bits 1 and 0 follow the contact. Bits 7 and 6 are the debounced answer, and
- * they stay at the first change until somebody acknowledges it: on the handheld, five plugs pulled out after that did not
+ * they stay at the first change until somebody acknowledges it: pulling the plug out after that does not
  * move them. So "empty" is only what both say, and if they differ for a while, Watch sets the detection up again.
  *
  * To acknowledge the change alone is not enough: the answer goes back to "empty", but that is a new change, which waits in
- * kInterrupt, and until the next set-up nothing moves any more, not even bits 1 and 0. On the handheld two plugs that
- * went in after that were not seen for 45 s each, and a set-up showed the third at once. So "empty" also counts only while
+ * kInterrupt, and until the next set-up nothing moves any more, not even bits 1 and 0. A plug that
+ * goes in after that is only seen after a new set-up. So "empty" also counts only while
  * no change waits, and each start of a stream that may use the speakers begins with a set-up.
  *
  * Registers and the set-up in kSetUp are from Linux's sound/soc/codecs/mt6359-accdet.c (GPL-2.0), through a written

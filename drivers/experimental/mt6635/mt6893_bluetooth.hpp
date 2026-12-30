@@ -128,7 +128,7 @@ template <class Bus> class Bluetooth {
         {0x18001610u, 4u, 7u}, {0x18001610u, 0u, 3u}, {0x18001614u, 4u, 7u}, {0x18001614u, 0u, 3u}};
 
     /* Its log and its memory dump come as data for links that do not exist, and its answers as events that macOS would
-     * take for another maker's (P: btmtk.c). */
+     * take for another maker's (Linux's btmtk.c). */
     static bool firmware_talk(Bytes p) noexcept {
         const uint32_t link = mt6893_wifi::le16(p.data + 1);
         if (p.data[0] == 2u) return link == 0x05FFu || link == 0x05FEu || link == 0xFC6Fu;

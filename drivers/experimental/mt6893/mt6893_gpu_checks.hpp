@@ -71,8 +71,8 @@ template <class Env> class Checks final : public g77::Events {
         return true;
     }
 
-    /* Only the end of the two jobs counts. The chip's time source for the GPU may be off: the device showed 0 on
-     * 2026-12-27, after 16 good jobs. Drawing does not need it. */
+    /* Only the end of the two jobs counts. The chip's time source for the GPU may be off: the device has shown 0
+     * after 16 good jobs. Drawing does not need it. */
     bool timestamp() noexcept {
         uint32_t status = 0;
         uint64_t stamp[2] = {}, at[2] = {};

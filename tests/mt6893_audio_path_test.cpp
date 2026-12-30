@@ -991,7 +991,7 @@ static void plug_detection() {
     }
 }
 
-/* The detection keeps its first answer, as on the handheld, until it is acknowledged or set up again. */
+/* The detection keeps its first answer, as on the device, until it is acknowledged or set up again. */
 static void old_answers() {
     CHECK(jack::state_of(0x00FF) == jack::State::Empty && jack::state_of(0x2001) == jack::State::Plugged);
     CHECK(jack::state_of(0x2009) == jack::State::Plugged && jack::state_of(0x2003) == jack::State::Unknown);
@@ -1025,7 +1025,7 @@ static void old_answers() {
         path.rest();
         codec_off(m);
     }
-    { /* The log of 2026-12-27: the first plug is acknowledged while the detection runs, and the second is not seen. The
+    { /* As seen on the device: the first plug is acknowledged while the detection runs, and the second is not seen. The
        * waiting change tells it while something plays, and the next start sees the plug. */
         Model m;
         Player path(m);

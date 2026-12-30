@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: MIT
-"""A UFS unit for QEMU, laid out like the handheld's: a GPT whose first partition lies below the first usable block, firmware
+"""A UFS unit for QEMU, laid out like the device's: a GPT whose first partition lies below the first usable block, firmware
 partitions full of known data, and one partition of our own type for macOS. Nothing in it comes from a real device.
 
 usage: ufs_test_disk.py create DISK [--nested IMAGE] [--window-mib N] [--scratch | --userdata]

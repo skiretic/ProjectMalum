@@ -14,7 +14,7 @@
  * (mt6893_orientation.hpp), malum_pad_log=1 prints what is pressed, for tests: without it no input is ever
  * logged.
  *
- * pack.py describes the pad for the handheld. For QEMU, pack.py --pad-test describes a PL011 instead, to which the
+ * pack.py describes the pad for the device. For QEMU, pack.py --pad-test describes a PL011 instead, to which the
  * host can send frames: tests/mt6893_pad_feed.py.
  *
  * Hardware facts from Linux (GPL-2.0): drivers/tty/serial/8250/8250_mtk.c,

@@ -2,8 +2,8 @@
 #pragma once
 /* Our drivers start in the hook before the root device is looked for, while macOS still connects the nodes of the
  * device tree on other threads. IOService::registerService() does nothing but print "not registry member" if the
- * providers above a service do not lead to the root yet: then nobody ever finds that service (a start without a
- * display on the handheld, 2026-12-27). */
+ * providers above a service do not lead to the root yet: then nobody ever finds that service (seen as a
+ * start without a display). */
 #include "vma2_kpi.hpp"
 
 namespace malum::registry {

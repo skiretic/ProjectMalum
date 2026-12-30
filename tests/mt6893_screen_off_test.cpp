@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-/* Host test of what rests while the MT6893 handheld's screen is off: the rules, and mt6893_screen_off.cpp itself in a world with a time
+/* Host test of what rests while the Retroid Pocket 4 Pro's screen is off: the rules, and mt6893_screen_off.cpp itself in a world with a time
  * that is made up here. Whatever happens in which order: once the screen is on, or somebody wants it, nothing rests. */
 #include <csetjmp>
 #include <cstdio>
