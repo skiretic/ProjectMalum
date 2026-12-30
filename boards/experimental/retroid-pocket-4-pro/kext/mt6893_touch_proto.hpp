@@ -17,30 +17,15 @@
 #include <stdint.h>
 
 #include "mt6893_orientation.hpp"
+#include "mt6893_touch_messages.hpp"
 
 namespace malum::mt6893_touch {
 
 using namespace mt6893_orientation;
 
-inline constexpr uint8_t kChipAddress = 0x1Au;
-inline constexpr uint8_t kInfoStart[] = {0xD1u, 0x01u}, kInfoEnd[] = {0xD1u, 0x09u};
-inline constexpr uint8_t kCheckRegister[] = {0xD1u, 0xFCu}, kVersionRegister[] = {0xD2u, 0x08u};
-inline constexpr uint8_t kFrameRegister[] = {0xD0u, 0x00u}, kMoreFingers[] = {0xD0u, 0x07u},
-                         kAcknowledge[] = {0xD0u, 0x00u, 0xABu};
 inline constexpr uint32_t kFrameBytes = 7u, kMaxFingers = 5u,
                           kLongFrameBytes = kFrameBytes + 5u * (kMaxFingers - 1u) + 1u;
 
-/* All that is ever sent to the chip. Its firmware can be overwritten over the same wires, with commands from A0 on. */
-inline constexpr bool write_allowed(const uint8_t *data, uint32_t length) noexcept {
-    const auto is = [&](const uint8_t *allowed, uint32_t bytes) {
-        if (length != bytes) return false;
-        for (uint32_t i = 0u; i < bytes; ++i)
-            if (data[i] != allowed[i]) return false;
-        return true;
-    };
-    return is(kInfoStart, 2u) || is(kInfoEnd, 2u) || is(kCheckRegister, 2u) || is(kVersionRegister, 2u) ||
-           is(kFrameRegister, 2u) || is(kMoreFingers, 2u) || is(kAcknowledge, 3u);
-}
 inline constexpr bool check_code_valid(const uint8_t (&reply)[4]) noexcept {
     return reply[2] == 0xCAu && reply[3] == 0xCAu;
 }

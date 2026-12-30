@@ -1,14 +1,17 @@
 // SPDX-License-Identifier: MIT
-/* I2C controllers of the MT6893 (mt6893_i2c.hpp), polled, with their AP DMA channels.
+/* The I2C buses of the MT6893 (mt6893_i2c.hpp): their clocks, pins and timing, who may use them and what may be written.
+ * mt6893_twowire.hpp has the transactions, polled, with the AP DMA channel of each bus.
  *
  * Set up here: the clock gates. The interrupt of the bus is turned off in the GIC.
  * After a start without Linux, set_up_buses() also sets the timing, and the function and pulls of the pins of I2C0 and I2C3.
  * Relied on from Linux otherwise: MAINPLL, the I2C clock source, the bus timing, and the function and pulls of the pins. A bus that
  * Linux never used has no timing and is refused.
  *
- * Hardware facts from Linux (GPL-2.0): drivers/i2c/busses/i2c-mt65xx.c (MT8192 layout),
- * drivers/clk/mediatek/clk-mt6893-infra_ao.c, clk-mt6893-imp_iic_wrap.c and the MT6893 device tree. reset() and
- * transfer() follow i2c-mt65xx.c step by step. To be rewritten from the facts alone. */
+ * Boot-args, for the first runs of mt6893_twowire.hpp on the device: malum_i2c_strict=1 makes a read fail if its DMA channel stays
+ * busy. Without it the bytes are taken as they lie in memory, and only counted. malum_i2c_log=1 prints the counts.
+ *
+ * Hardware facts from Linux (GPL-2.0): drivers/i2c/busses/i2c-mt65xx.c (the timing for 100 and 400 kHz),
+ * drivers/clk/mediatek/clk-mt6893-infra_ao.c, clk-mt6893-imp_iic_wrap.c and the MT6893 device tree. No code taken. */
 
 #include <stddef.h>
 #include <stdint.h>
@@ -16,58 +19,31 @@
 #include "malum_platform.hpp"
 #include "mt6893_i2c.hpp"
 #include "mt6893_sd_power_proto.hpp"
+#include "mt6893_twowire.hpp"
+
+namespace malum::mt6893_i2c {
+struct Room {
+    void *at;
+};
+} // namespace malum::mt6893_i2c
+/* Like the one in <new>, which only the host tests have, but with a type of its own. */
+inline void *operator new(size_t, malum::mt6893_i2c::Room room) noexcept {
+    return room.at;
+}
 
 namespace malum::mt6893_i2c {
 namespace {
 
 using namespace mt6893_sd; /* clock gate, multiplexer and GIC helpers */
 
-/* I2C controller, 16-bit registers */
-constexpr uint32_t kI2cSlave = 0x04u;
-constexpr uint32_t kI2cIntMask = 0x08u;
-constexpr uint32_t kI2cIntStatus = 0x0Cu;
-constexpr uint32_t kI2cControl = 0x10u;
-constexpr uint32_t kI2cLength = 0x14u;
-constexpr uint32_t kI2cCount = 0x18u;
-constexpr uint32_t kI2cDelay = 0x1Cu;
-constexpr uint32_t kI2cTiming = 0x20u;
-constexpr uint32_t kI2cStart = 0x24u;
-constexpr uint32_t kI2cLowTiming = 0x2Cu;
-constexpr uint32_t kI2cIoConfig = 0x34u;
-constexpr uint32_t kI2cFifoClear = 0x38u;
-constexpr uint32_t kI2cReadLength = 0x44u;
-constexpr uint32_t kI2cReset = 0x50u;
-/* TIMING, EXT_CONF, LTIMING, HS, SDA_TIMING, CLOCK_DIV, SCL_MIS_COMP_POINT: Linux's values, kept over a reset */
-constexpr uint32_t kI2cTimingRegs[] = {kI2cTiming, 0x28u, kI2cLowTiming, 0x30u, 0x3Cu, 0x48u, 0x90u};
+using mt6893_twowire::Errand;
+using mt6893_twowire::Verdict;
 
-constexpr uint16_t kI2cDone = 1u << 0;
-constexpr uint16_t kI2cErrors = (1u << 1) | (1u << 2) | (1u << 3); /* no ACK, no high-speed ACK, lost bus */
-constexpr uint16_t kI2cRestartSeen = 1u << 4;
-constexpr uint16_t kI2cAllEvents = kI2cDone | kI2cErrors | kI2cRestartSeen;
-/* DMA on, clock stretching, stop on a missing ACK, DMA acknowledge, asynchronous DMA */
-constexpr uint16_t kI2cControlBase = (1u << 2) | (1u << 3) | (1u << 5) | (1u << 8) | (1u << 9);
-constexpr uint16_t kI2cRepeatedStart = 1u << 1;
-constexpr uint16_t kI2cDirectionChange = 1u << 4;
-constexpr uint16_t kI2cStartWrite = (1u << 0) | (1u << 14);
-constexpr uint16_t kI2cStartWriteRead = 1u << 0;
+/* set_up_bus() writes them; otherwise they are only read, to see whether anybody has set the bus up. */
+constexpr uint32_t kHighTime = 0x20u, kLowTime = 0x2Cu;
+constexpr uint32_t kTimingRegs[] = {kHighTime, 0x28u, kLowTime, 0x30u, 0x3Cu, 0x48u, 0x90u};
 
-/* Its AP DMA channel, 32-bit registers */
-constexpr uint32_t kDmaIntFlag = 0x00u;
-constexpr uint32_t kDmaEnable = 0x08u;
-constexpr uint32_t kDmaReset = 0x0Cu;
-constexpr uint32_t kDmaControl = 0x18u;
-constexpr uint32_t kDmaTxAddress = 0x1Cu;
-constexpr uint32_t kDmaRxAddress = 0x20u;
-constexpr uint32_t kDmaTxLength = 0x24u;
-constexpr uint32_t kDmaRxLength = 0x28u;
-constexpr uint32_t kDmaTxHigh = 0x54u;
-constexpr uint32_t kDmaRxHigh = 0x58u;
-constexpr uint32_t kDmaAsyncSkip = 0x14u;
-constexpr uint32_t kDmaDirectionChange = 0x200u;
-
-constexpr uint32_t kI2cTimeoutUs = 20000u;
-constexpr size_t kRxOffset = 64u; /* its own cache line */
-constexpr uint32_t kMaxBytes = 16u;
+constexpr uint32_t kLongest = 16u; /* a write, or a read behind a register number */
 
 /* The second gate block of some buses, 1 = stopped. Linux opens it for I2C3, as well as the one in infracfg_ao. For I2C0 Linux
  * leaves it as the bootloader did, which is not known to be open. */
@@ -82,6 +58,7 @@ struct Info {
     uint64_t wrap_phys; /* 0: none */
     uint32_t wrap_bit;
     uint32_t khz; /* as in Linux's device tree */
+    bool sleeps;  /* its only user may give the processor away during a transaction */
 };
 constexpr Info kInfo[kBuses] = {
     {"I2C3",
@@ -91,9 +68,10 @@ constexpr Info kInfo[kBuses] = {
      32u + 115u,
      0x11CB2000ULL,
      1u << 0,
-     100u},
-    {"I2C5", kI2c5Phys, kI2c5DmaPhys, kGateI2c5, kI2c5Interrupt, 0u, 0u, 400u},
-    {"I2C7", 0x11D03000ULL, 0x11000600ULL, {0xC0u, 0xC4u, 0xC8u, 1u << 22}, 32u + 119u, 0u, 0u, 100u},
+     100u,
+     false},
+    {"I2C5", kI2c5Phys, kI2c5DmaPhys, kGateI2c5, kI2c5Interrupt, 0u, 0u, 400u, false},
+    {"I2C7", 0x11D03000ULL, 0x11000600ULL, {0xC0u, 0xC4u, 0xC8u, 1u << 22}, 32u + 119u, 0u, 0u, 100u, false},
     /* At 400 kHz the touchscreen does not answer reliably. */
     {"I2C0",
      0x11015000ULL,
@@ -102,7 +80,27 @@ constexpr Info kInfo[kBuses] = {
      32u + 112u,
      0x11008000ULL,
      1u << 0,
-     100u},
+     100u,
+     true},
+};
+
+struct Time {
+    static uint64_t now_us() noexcept { return now_usec(); }
+    static void spin_us(uint32_t us) noexcept { udelay(us); }
+    static void sleep_ms(uint32_t ms) noexcept { kpi_IOSleep(ms); }
+    static void barrier() noexcept { platform::dsb_sy(); }
+} g_time;
+using Wire = mt6893_twowire::Bus<MmioRegion, MmioRegion, Time>;
+
+/* What no log of the old driver tells, since the start of the system. */
+struct Counts {
+    uint32_t errands, failed;
+    uint32_t not_stored;  /* reads behind a register number whose channel stayed busy */
+    uint32_t still_going; /* good errands after which the controller's start bit was still set */
+    uint32_t in_reset;    /* good errands after which the channel's reset register was not 0 */
+    uint32_t slowest_us;
+    uint64_t total_us;
+    uint16_t events; /* all that good errands have ended with */
 };
 
 struct State {
@@ -112,6 +110,10 @@ struct State {
         bool quiet; /* belongs to the session */
         MmioRegion regs, dma, wrap;
         platform::UncachedDmaRegion buffer;
+        Wire *wire; /* lives in `room` from the first session on */
+        alignas(Wire) uint8_t room[sizeof(Wire)];
+        bool strict, log;
+        Counts counts;
     } bus[kBuses];
     uint32_t mapping;
 } constinit g_state{}; /* nothing in the kernel runs constructors */
@@ -152,84 +154,97 @@ bool disable_interrupt(const Info &info) noexcept {
     return off;
 }
 
-void reset(State::Channel &c) noexcept {
-    uint16_t timing[sizeof(kI2cTimingRegs) / sizeof(kI2cTimingRegs[0])];
-    size_t n = 0u;
-    for (const uint32_t reg : kI2cTimingRegs)
-        timing[n++] = c.regs.rd16(reg);
-
-    c.regs.wr16(kI2cStart, 0u);
-    c.regs.wr16(kI2cIntStatus, c.regs.rd16(kI2cIntStatus));
-    c.dma.wr32(kDmaReset, 1u); /* warm */
-    udelay(10u);
-    c.dma.wr32(kDmaReset, 0u);
-    udelay(10u);
-    c.dma.wr32(kDmaReset, 6u); /* hard + handshake, with the controller's own */
-    c.regs.wr16(kI2cReset, 0x21u);
-    udelay(10u);
-    c.dma.wr32(kDmaReset, 0u);
-    c.regs.wr16(kI2cReset, 0u);
-
-    n = 0u;
-    for (const uint32_t reg : kI2cTimingRegs)
-        c.regs.wr16(reg, timing[n++]);
-    c.regs.wr16(kI2cIoConfig, 3u); /* open drain */
-    c.regs.wr16(kI2cControl, kI2cControlBase);
-    c.regs.wr16(kI2cDelay, 2u);
+const char *name_of(Verdict verdict) noexcept {
+    switch (verdict) {
+    case Verdict::Done:
+        return "done";
+    case Verdict::Malformed:
+        return "malformed";
+    case Verdict::NoReply:
+        return "no reply";
+    case Verdict::LostBus:
+        return "bus lost";
+    case Verdict::TimedOut:
+        return "timed out";
+    case Verdict::NotStored:
+        return "not stored";
+    }
+    return "?";
 }
 
-/* One write of tx_len bytes, followed by a read of rx_len bytes in the same transaction if rx_len is not 0. */
-bool transfer(uint32_t bus, uint8_t address, uint32_t tx_len, uint32_t rx_len) noexcept {
+bool power_of_ten(uint32_t n) noexcept {
+    while (n >= 10u && n % 10u == 0u)
+        n /= 10u;
+    return n == 1u;
+}
+
+void count(uint32_t bus, const Errand &errand, Verdict verdict, uint64_t took_us) noexcept {
     State::Channel &c = g_state.bus[bus];
-    MmioRegion &i2c = c.regs, &dma = c.dma;
-    const bool read = rx_len != 0u;
-    const uint64_t tx_pa = c.buffer.phys;
-    const uint64_t rx_pa = c.buffer.phys + kRxOffset;
-
-    i2c.wr16(kI2cControl, kI2cControlBase | (read ? kI2cRepeatedStart | kI2cDirectionChange : 0u));
-    i2c.wr16(kI2cSlave, static_cast<uint16_t>(address << 1));
-    i2c.wr16(kI2cIntStatus, kI2cAllEvents);
-    i2c.wr16(kI2cFifoClear, 1u);
-    i2c.wr16(kI2cIntMask, kI2cAllEvents); /* polled: start() has disabled it in the GIC */
-    i2c.wr16(kI2cLength, static_cast<uint16_t>(tx_len));
-    if (read) i2c.wr16(kI2cReadLength, static_cast<uint16_t>(rx_len));
-    i2c.wr16(kI2cCount, read ? 2u : 1u);
-
-    dma.wr32(kDmaIntFlag, 0u);
-    dma.wr32(kDmaControl, kDmaAsyncSkip | (read ? kDmaDirectionChange : 0u));
-    dma.wr32(kDmaTxHigh, static_cast<uint32_t>(tx_pa >> 32));
-    dma.wr32(kDmaTxAddress, static_cast<uint32_t>(tx_pa));
-    dma.wr32(kDmaTxLength, tx_len);
-    if (read) {
-        dma.wr32(kDmaRxHigh, static_cast<uint32_t>(rx_pa >> 32));
-        dma.wr32(kDmaRxAddress, static_cast<uint32_t>(rx_pa));
-        dma.wr32(kDmaRxLength, rx_len);
+    Counts &n = c.counts;
+    ++n.errands;
+    n.total_us += took_us;
+    if (took_us > n.slowest_us) n.slowest_us = static_cast<uint32_t>(took_us);
+    if (verdict == Verdict::Done) {
+        n.events |= c.wire->last_events();
+    } else if (verdict == Verdict::NotStored && errand.out_count != 0u) {
+        if (power_of_ten(++n.not_stored))
+            klog("[MT6893-I2C] %s: the DMA channel stayed busy after a read from %#x, %u so far\n",
+                 kInfo[bus].name, errand.chip, n.not_stored);
+    } else {
+        ++n.failed;
     }
-    platform::dsb_sy();
-    dma.wr32(kDmaEnable, 1u);
-    i2c.wr16(kI2cStart, read ? kI2cStartWriteRead : kI2cStartWrite);
+    if (!c.log) return;
+    if (verdict == Verdict::Done) {
+        n.still_going += c.regs.rd16(0x24u) & 1u;
+        n.in_reset += c.dma.rd32(0x0Cu) != 0u;
+    }
+    if (n.errands >= 10u && power_of_ten(n.errands)) {
+        klog("[MT6893-I2C] %s: %u errands, %u failed, %u not stored, %u us each, slowest %u\n",
+             kInfo[bus].name, n.errands, n.failed, n.not_stored,
+             static_cast<uint32_t>(n.total_us / n.errands), n.slowest_us);
+        klog("[MT6893-I2C] %s, good ones: events %#x, start bit left %u, channel in reset %u\n",
+             kInfo[bus].name, n.events, n.still_going, n.in_reset);
+    }
+}
 
-    uint16_t events = 0u;
-    const auto over = [&] {
-        events = i2c.rd16(kI2cIntStatus);
-        return (events & (kI2cDone | kI2cErrors)) != 0u;
-    };
-    /* Once more: the thread may have been away for all of the time. */
-    const bool ended = platform::wait_us_until(kI2cTimeoutUs, 10u, over) || over();
-    i2c.wr16(kI2cIntMask, 0u);
-    i2c.wr16(kI2cIntStatus, events);
-    if (ended && (events & kI2cErrors) == 0u) {
-        /* The controller is done once the last byte is on the bus; give the DMA time to store it. Not an error if the
-         * enable bit stays set: a checksum, or reading back what was written, decides. */
-        (void)platform::wait_us_until(1000u, 1u, [&] { return (dma.rd32(kDmaEnable) & 1u) == 0u; });
-        platform::dsb_sy();
+/* With the bus held and ready. */
+bool carry(uint32_t bus, Errand errand) noexcept {
+    State::Channel &c = g_state.bus[bus];
+    errand.may_sleep = kInfo[bus].sleeps;
+    const uint64_t begin = now_usec();
+    const Verdict verdict = c.wire->carry_out(errand);
+    count(bus, errand, verdict, now_usec() - begin);
+    if (verdict == Verdict::Done) return true;
+    if (verdict == Verdict::NotStored && errand.out_count != 0u && !c.strict) {
+        /* The bus was fine, and nobody has looked yet whether the channel always ends: a checksum, or reading back what
+         * was written, decides. This goes once the counts have shown that it does. */
+        const volatile uint8_t *stored =
+            c.buffer.as<const volatile uint8_t>() + mt6893_twowire::kCacheLine; /* where the class has them */
+        for (size_t i = 0u; i < errand.in_count; ++i)
+            errand.in[i] = stored[i];
         return true;
     }
     if (!c.quiet)
-        klog("[MT6893-I2C] %s transfer to %#x failed: events %#x, DMA %#x\n", kInfo[bus].name, address,
-             events, dma.rd32(kDmaEnable));
-    reset(c);
+        klog("[MT6893-I2C] %s transfer to %#x failed: %s, events %#x\n", kInfo[bus].name, errand.chip,
+             name_of(verdict), c.wire->last_events());
     return false;
+}
+
+bool asked_for(const char *name) noexcept {
+    int value = 0;
+    return kpi_PE_parse_boot_argn(name, &value, sizeof(value)) != 0 && value == 1;
+}
+
+/* With its clocks running. */
+bool wake(State::Channel &c) noexcept {
+    if (c.wire) return true;
+    Wire *wire = new (Room{c.room})
+        Wire(c.regs, c.dma, g_time, {c.buffer.as<volatile uint8_t>(), c.buffer.phys, c.buffer.size_bytes});
+    if (!wire->make_idle()) return false;
+    c.strict = asked_for("malum_i2c_strict");
+    c.log = asked_for("malum_i2c_log");
+    c.wire = wire;
+    return true;
 }
 
 bool map(State::Channel &c, const Info &info) noexcept {
@@ -267,25 +282,28 @@ bool start(uint32_t bus) noexcept {
     const Info &info = kInfo[bus];
     State::Channel &c = g_state.bus[bus];
     if (!map(c, info) || !disable_interrupt(info)) return false;
-    open_clocks(c, info);
+    /* Nobody stops them again. So the multiplexer that all buses share is left alone from the second session on: another bus
+     * may be in a transaction. */
+    if (!c.wire || !clocks_run(c, info)) open_clocks(c, info);
     const bool runs = clocks_run(c, info);
-    const uint16_t high = runs ? c.regs.rd16(kI2cTiming) : 0u;
-    const uint16_t low = runs ? c.regs.rd16(kI2cLowTiming) : 0u;
+    const uint16_t high = runs ? c.regs.rd16(kHighTime) : 0u;
+    const uint16_t low = runs ? c.regs.rd16(kLowTime) : 0u;
     if (high == 0u || low == 0u) {
         if (!c.quiet)
             klog("[MT6893-I2C] %s is not usable: timing %#x/%#x, gates %#x %#x\n", info.name, high, low,
                  g_state.infra.rd32(info.gate.status), g_state.infra.rd32(kGateApDma.status));
         return false;
     }
-    reset(c);
-    return true;
+    if (wake(c)) return true;
+    if (!c.quiet) klog("[MT6893-I2C] %s is not usable: its DMA channel does not stop\n", info.name);
+    return false;
 }
 
 /* What Linux's search gives for 100 and 400 kHz from 124.8 MHz / 5. If the bootloader left the source at the 26 MHz crystal, the
- * bus is only slower. In the order of kI2cTimingRegs. */
+ * bus is only slower. In the order of kTimingRegs. */
 constexpr uint16_t kI2cStandard[] = {0x013Bu, 0x7E01u, 0x007Fu, 0u, 0x1013u, 0u, 0u};
 constexpr uint16_t kI2cFast[] = {0x001Bu, 0x1201u, 0x0023u, 0u, 0x100Au, 0u, 0u};
-static_assert(sizeof(kI2cStandard) / sizeof(uint16_t) == sizeof(kI2cTimingRegs) / sizeof(uint32_t));
+static_assert(sizeof(kI2cStandard) / sizeof(uint16_t) == sizeof(kTimingRegs) / sizeof(uint32_t));
 static_assert(sizeof(kI2cFast) == sizeof(kI2cStandard));
 
 /* Clock and data: function 1, pull-up of the third strength, 1 mA, as in Linux's device tree. */
@@ -336,7 +354,7 @@ bool set_up_bus(Bus which) noexcept {
     ok = ok && clocks_run(c, info);
     const uint16_t *value = info.khz == 400u ? kI2cFast : kI2cStandard;
     if (ok)
-        for (const uint32_t reg : kI2cTimingRegs)
+        for (const uint32_t reg : kTimingRegs)
             c.regs.wr16(reg, *value++);
     klog("[MT6893-I2C] %s set up for %u kHz: %s\n", info.name, info.khz,
          ok ? "ok" : "ITS CLOCK DOES NOT RUN");
@@ -387,7 +405,7 @@ Session::~Session() noexcept {
 }
 
 bool Session::write(uint8_t address, const uint8_t *data, uint32_t length) noexcept {
-    if (!ready_ || length == 0u || length > kMaxBytes) return false;
+    if (!ready_ || length == 0u || length > kLongest) return false;
     const Bus bus = static_cast<Bus>(bus_);
     const uint8_t *tuning = __atomic_load_n(&g_tuned, __ATOMIC_ACQUIRE) ? g_tuning : nullptr;
     if (!write_allowed(bus, address, data, length) && bus == Bus::I2c7 && amplifiers_forbidden()) {
@@ -407,23 +425,25 @@ bool Session::write(uint8_t address, const uint8_t *data, uint32_t length) noexc
         klog("[MT6893-I2C] BUG: amplifier %#x is to go on without its settings\n", address);
         return false;
     }
-    volatile uint8_t *buffer = g_state.bus[bus_].buffer.as<volatile uint8_t>();
-    for (uint32_t i = 0u; i < length; ++i)
-        buffer[i] = data[i];
-    if (!transfer(bus_, address, length, 0u)) return false;
+    if (!carry(bus_, {.chip = address, .out = data, .out_count = length})) return false;
     if (bus == Bus::I2c7) note_amplifier(address, data);
     return true;
 }
 
 bool Session::read(uint8_t address, uint8_t reg, uint8_t *data, uint32_t length) noexcept {
-    if (!ready_ || length == 0u || length > kMaxBytes) return false;
-    volatile uint8_t *buffer = g_state.bus[bus_].buffer.as<volatile uint8_t>();
-    buffer[0] = reg;
-    if (!transfer(bus_, address, 1u, length)) return false;
-    for (uint32_t i = 0u; i < length; ++i)
-        data[i] = buffer[kRxOffset + i];
+    if (!ready_ || length == 0u || length > kLongest) return false;
+    if (!carry(bus_, {.chip = address, .out = &reg, .out_count = 1u, .in = data, .in_count = length}))
+        return false;
     if (static_cast<Bus>(bus_) == Bus::I2c5 && length == 1u) empty_.read(address, reg, data[0]);
     return true;
+}
+
+bool Session::receive(uint8_t address, uint8_t *data, uint32_t length) noexcept {
+    return ready_ && carry(bus_, {.chip = address, .in = data, .in_count = length});
+}
+
+uint32_t Session::last_events() const noexcept {
+    return ready_ ? g_state.bus[bus_].wire->last_events() : 0u;
 }
 
 } // namespace malum::mt6893_i2c

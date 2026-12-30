@@ -247,6 +247,8 @@ void charger_transfer() {
         g_bytes[address << 8 | tx[0]] = tx[1];
     g_plain[i2c + 0x0Cu] |= 1u;
 }
+bool g_channel_dead;  /* no reset ends it */
+bool g_channel_stays; /* the DMA channel is still busy after a joined read */
 bool g_cold_bus; /* never used by Linux: the timing is the first stage's */
 void i2c_start() {
     using namespace power;
@@ -256,9 +258,10 @@ void i2c_start() {
     CHECK(g_plain[i2c + 0x20u] == (g_cold_bus ? 0x1Bu : 0x1234u) &&
           g_plain[i2c + 0x2Cu] == (g_cold_bus ? 0x23u : 0x77u)); /* the timing survives resets */
     CHECK(g_plain[dma + 0x08u] == 1u);
+    g_plain[i2c + 0x24u] = 0u; /* over at once */
     CHECK(malum::mt6893_i2c::g_state.bus[1].taken == 1u); /* the USB port's driver uses the bus, too */
     ++g_i2c_transfers;
-    g_plain[dma + 0x08u] = 0u;
+    if (!g_channel_stays || (g_plain[i2c + 0x10u] & 0x10u) == 0u) g_plain[dma + 0x08u] = 0u;
     uint32_t &events = g_plain[i2c + 0x0Cu];
     if (g_i2c_errors) {
         --g_i2c_errors;
@@ -684,6 +687,10 @@ void write(uint64_t pa, uint32_t v) {
     }
     g_plain[pa] = v;
     if (pa == kI2c5Phys + 0x24u && (v & 1u)) i2c_start();
+    if (pa == kI2c5DmaPhys + 0x0Cu && (v & 3u)) {
+        if (!g_channel_dead) g_plain[kI2c5DmaPhys + 0x08u] = 0u;
+        if (v & 1u) g_plain[pa] = 0u;
+    }
 }
 
 /* What an orderly Linux shutdown leaves behind: gates closed, supplies off, signalling still set to 1.8 V. */
@@ -2279,6 +2286,47 @@ void test_five_volts() {
     model::reset();
 }
 
+/* What the first runs on the device are to count, and what a read does whose channel stays busy. */
+void test_bus_counts() {
+    using malum::mt6893_i2c::Session;
+    for (const bool strict : {false, true}) {
+        model::reset();
+        model::g_boot_args = strict ? "malum_i2c_log=1 malum_i2c_strict=1" : "malum_i2c_log=1";
+        model::g_bytes = {{0x6812u, uint8_t{0x5Au}}};
+        Session bus(malum::mt6893_i2c::Bus::I2c5);
+        uint8_t value = 0u;
+        for (uint32_t i = 0u; i < 10u; ++i)
+            CHECK(bus.read(0x34u, 0x12u, &value, 1u) && value == 0x5Au);
+        CHECK(logged("I2C5: 10 errands, 0 failed, 0 not stored") &&
+              logged("good ones: events 0x1, start bit left 0, channel in reset 0"));
+        CHECK(!logged("stayed busy"));
+        model::g_channel_stays = true;
+        value = 0u;
+        CHECK(bus.read(0x34u, 0x12u, &value, 1u) == !strict && value == (strict ? 0u : 0x5Au));
+        CHECK(logged("stayed busy after a read from 0x34, 1 so far"));
+        CHECK(logged("failed: not stored") == strict);
+        model::g_channel_stays = false;
+        value = 0u;
+        CHECK(bus.read(0x34u, 0x12u, &value, 1u) && value == 0x5Au);
+    }
+    model::reset();
+    model::g_bytes = {{0x6812u, uint8_t{0x5Au}}};
+    uint8_t bytes[33] = {};
+    Session bus(malum::mt6893_i2c::Bus::I2c5);
+    const uint32_t transfers = model::g_i2c_transfers;
+    CHECK(!bus.read(0x34u, 0x12u, bytes, 0u) && !bus.read(0x34u, 0x12u, bytes, 17u));
+    CHECK(!bus.receive(0x34u, bytes, 33u) && !bus.receive(0x34u, bytes, 0u));
+    CHECK(model::g_i2c_transfers == transfers && !logged("errands")); /* silent by default */
+    /* A channel that somebody left running and that nothing stops: no session, and nothing is sent. */
+    model::reset();
+    model::g_plain[power::kI2c5DmaPhys + 0x08u] = 1u;
+    model::g_channel_dead = true;
+    CHECK(!Session(malum::mt6893_i2c::Bus::I2c5).ready() && logged("its DMA channel does not stop"));
+    model::g_channel_dead = false;
+    CHECK(Session(malum::mt6893_i2c::Bus::I2c5).ready() && model::g_i2c_transfers == transfers);
+    model::reset();
+}
+
 void test_touch_supply() {
     using namespace power;
     const auto start = [](uint8_t control, uint8_t volts) {
@@ -2325,6 +2373,7 @@ int main() {
     test_first_stage();
     test_touch_supply();
     test_five_volts();
+    test_bus_counts();
     test_quiesce();
     test_start_and_read();
     test_requests_are_checked();

@@ -389,7 +389,11 @@ static void what_may_be_written() {
                                                    (reg == 5u && (value == 0x87u || value == 0x8Fu)));
                 CHECK(malum::mt6893_i2c::write_allowed(Bus::I2c3, c, data, 2u) == off);
                 CHECK(!malum::mt6893_i2c::write_allowed(Bus::I2c3, c, data, 3u));
-                CHECK(!malum::mt6893_i2c::write_allowed(Bus::I2c0, c, data, 2u));
+                /* The touchscreen: its registers' numbers, and the information mode on and off. */
+                const uint32_t both = reg << 8 | value;
+                const bool touch = chip == 0x1Au && (both == 0xD000u || both == 0xD007u || both == 0xD101u ||
+                                                     both == 0xD109u || both == 0xD1FCu || both == 0xD208u);
+                CHECK(malum::mt6893_i2c::write_allowed(Bus::I2c0, c, data, 2u) == touch);
             }
     CHECK(chg::input_ma(0xC2u) == 2500 && chg::input_ma(0x22u) == 500 && chg::input_ma(0x72u) == 1500);
     CHECK(chg::current_ma(0x38u) == 1500 && chg::voltage_mv(0x5Au) == 4350 && chg::floor_mv(0x0Bu) == 4400);

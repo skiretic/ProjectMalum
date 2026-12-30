@@ -517,7 +517,7 @@ static void battery() {
 
 /* Every possible one or two byte write to every address: the amplifiers can be written, and only off, and of the
  * main charger the input limit, its floor and the battery's current, and three registers of the USB-C controller; the second charger only off (mt6893_charge_test.cpp has the
- * values). */
+ * values); the touchscreen its registers' numbers, never a command from A0 on. */
 static void permissions() {
     using malum::mt6893_i2c::Bus;
     using malum::mt6893_i2c::write_allowed;
@@ -551,6 +551,8 @@ static void permissions() {
                             ((reg == 1u && (value & 0x7Eu) == 0x0Au) ||
                              (reg == 5u && (value == 0x87u || value == 0x8Fu))))
                             continue;
+                        if (bus == Bus::I2c0 && address == 0x1Au && length == 2u && reg >= 0xD0u && reg <= 0xD2u)
+                            continue;
                         CHECK(bus == Bus::I2c7 && (address == 0x58u || address == 0x5Au) && reg == 1u &&
                               value == 0u);
                     }
@@ -561,7 +563,7 @@ static void permissions() {
                                (reg == 0x11u && (value & 0x4Fu) == 0x40u) ||
                                (reg == 0x15u && value == 0x8Au)));
                 }
-    CHECK(allowed == 2u + 41u * 2u + 2u + 11u * 4u + 4u + 19u + 5u + 2u);
+    CHECK(allowed == 2u + 41u * 2u + 2u + 11u * 4u + 4u + 19u + 5u + 2u + 6u);
 
     using pmic_allowed = bool (*)(uint16_t, uint16_t, uint16_t) noexcept;
     constexpr pmic_allowed pmic = malum::mt6893_pmic::write_allowed;

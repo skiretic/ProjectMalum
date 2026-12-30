@@ -11,9 +11,9 @@
  * (mt6893_charge_policy.hpp) and the 5 V for the port (mt6893_port_power.hpp), and of the USB-C controller a few values of three
  * registers, and the messages of USB Power Delivery (mt6893_pd_proto.hpp); the second charger can only be switched off. The
  * speaker amplifiers have a second list, amplifier_write(), for the audio driver, and a lock: after forbid_amplifiers() they
- * can only be switched off.
+ * can only be switched off. The touchscreen, alone on I2C0, has its seven messages (mt6893_touch_messages.hpp).
  *
- * Sources of the hardware facts: mt6893_i2c.cpp. */
+ * The transactions are mt6893_twowire.hpp's. Sources of the hardware facts: there and in mt6893_i2c.cpp. */
 
 #include <stddef.h>
 #include <stdint.h>
@@ -21,10 +21,10 @@
 #include "mt6893_charge_policy.hpp"
 #include "mt6893_pd_proto.hpp"
 #include "mt6893_port_power.hpp"
+#include "mt6893_touch_messages.hpp"
 
 namespace malum::mt6893_i2c {
 
-/* I2C0 is the touchscreen's, whose driver has a way of its own to it (mt6893_touch.cpp): here it is only set up. */
 enum class Bus : uint32_t { I2c3, I2c5, I2c7, I2c0 };
 inline constexpr uint32_t kBuses = 4u;
 
@@ -53,6 +53,8 @@ inline constexpr bool write_allowed(Bus bus, uint8_t address, const uint8_t *dat
         return address == kSecondCharger && length == 2u &&
                ((data[0] == 0x01u && (data[1] & 0x7Eu) == 0x0Au) ||
                 (data[0] == 0x05u && (data[1] | 0x08u) == 0x8Fu));
+    if (bus == Bus::I2c0)
+        return address == mt6893_touch::kChipAddress && mt6893_touch::write_allowed(data, length);
     if (bus == Bus::I2c7) /* off, always. amplifier_write() has the rest. */
         return (address == kAmplifiers[0] || address == kAmplifiers[1]) && length == 2u &&
                data[0] == kAmplifierControl && data[1] == 0u;
@@ -108,8 +110,8 @@ bool amplifiers_forbidden() noexcept; /* either of the two */
 class Session {
   public:
     static constexpr uint32_t kForever = ~0u;
-    /* Waits at most `wait_ms` for the bus, then starts its clocks and resets its controller. `quiet`: failures are not
-     * logged, for a caller that polls and logs the first one itself. */
+    /* Waits at most `wait_ms` for the bus, then starts its clocks. The first session of a bus also brings its controller to
+     * rest. `quiet`: failures are not logged, for a caller that polls and logs the first one itself. */
     explicit Session(Bus bus, uint32_t wait_ms = kForever, bool quiet = false) noexcept;
     ~Session() noexcept;
     Session(const Session &) = delete;
@@ -119,6 +121,10 @@ class Session {
     bool write(uint8_t address, const uint8_t *data, uint32_t length) noexcept;
     /* Write the register number, then read `length` bytes in the same transaction. */
     bool read(uint8_t address, uint8_t reg, uint8_t *data, uint32_t length) noexcept;
+    /* Read up to 32 bytes in a transaction of their own, from where the chip stands after an earlier write. */
+    bool receive(uint8_t address, uint8_t *data, uint32_t length) noexcept;
+    /* The controller's events at the end of the last transaction, for a message. */
+    uint32_t last_events() const noexcept;
 
   private:
     mt6893_port_power::Empty empty_; /* see there: without it the port's 5 V do not go on */

@@ -175,7 +175,7 @@ void i2c_start(uint32_t bus, uint64_t i2c, uint64_t dma) {
     if (g_cold && bus == 3u) CHECK((reg(kGpio + 0x440u) & 0xFFu) == 0x11u && reg(0x11EA00B0u) == 0xAF0Fu);
     const uint8_t *tx = g_ram + (reg(dma + 0x1Cu) - static_cast<uint32_t>(kRam));
     const uint32_t key = bus << 16 | address << 8 | tx[0];
-    reg(dma + 0x08u) = 0u;
+    reg(dma + 0x08u) = reg(i2c + 0x24u) = 0u; /* over at once */
     if (g_no_ack) {
         reg(i2c + 0x0Cu) |= 2u;
         return;
