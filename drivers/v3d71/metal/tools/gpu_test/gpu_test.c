@@ -518,7 +518,7 @@ int main(int argc, char **argv) {
     pthread_create(&wd, NULL, watchdog, NULL);
 
     struct mf_iokit kio;
-    struct mf_offline off;
+    static struct mf_offline off;
     struct mf_device dev;
     memset(&kio, 0, sizeof(kio));
     if (g_offline) {

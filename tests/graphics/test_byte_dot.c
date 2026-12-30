@@ -55,7 +55,7 @@ static bool check(enum variation variant, bool left, bool right)
 // cannot share an instruction with a dot that needs the previous mode.
 static bool schedule(void)
 {
-    struct mf_offline gpu;
+    static struct mf_offline gpu;
     struct mf_device d;
     mf_offline_init(&gpu);
     if (!mf_device_init(&d, &mf_offline_ops, &gpu)) return false;

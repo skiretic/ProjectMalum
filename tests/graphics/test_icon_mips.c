@@ -191,7 +191,7 @@ static void compare(const struct expected *e, struct mf_bo *target, struct mf_bo
 }
 
 int main(void) {
-    struct mf_offline backend;
+    static struct mf_offline backend;
     mf_offline_init(&backend);
     if (!mfws_init_backend(&mf_offline_ops, &backend, NULL, NULL)) return 1;
     struct mf_bo *target = mf_bo_create(&g_dev, 256 * 1024, "target");

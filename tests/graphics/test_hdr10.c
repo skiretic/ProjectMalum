@@ -99,7 +99,7 @@ static struct mfws_draw draw(int op, struct mfws_surface src, struct mfws_surfac
 int main(int argc, char **argv) {
     const int hw = argc > 1 && !strcmp(argv[1], "--hw");
     static struct mf_device dev;
-    struct mf_offline off;
+    static struct mf_offline off;
     struct mf_iokit kio;
     uint32_t conn = 0;
     if (hw) {

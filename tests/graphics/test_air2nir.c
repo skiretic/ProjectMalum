@@ -232,7 +232,7 @@ main(int argc, char **argv)
    mkdir(outdir, 0755);
    char path[1024];
 
-   struct mf_offline backend;
+   static struct mf_offline backend;
    mf_offline_init(&backend);
    struct mf_device dev;
    if (!mf_device_init(&dev, &mf_offline_ops, &backend))

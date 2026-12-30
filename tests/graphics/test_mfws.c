@@ -1459,7 +1459,7 @@ main(int argc, char **argv)
    const int hw = argc > 1 && !strcmp(argv[1], "--hw");
    if (!hw && argc != 1 && !(argc == 3 && (!strcmp(argv[1], "--cold") || !strcmp(argv[1], "--warm"))))
       return 2;
-   struct mf_offline off;
+   static struct mf_offline off;
    struct mf_iokit kio;
    uint32_t conn = 0;
    if (hw) {
