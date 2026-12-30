@@ -503,7 +503,19 @@ template <class Hw> class Path {
     /* Everything in front of the amplifiers is what it should be. */
     bool codec_checked(bool tell = false) noexcept {
         mt6359_playback::Finding wrong = {};
-        if (codec_.index() == step_ && codec_.check(wrong)) return true;
+        /* Its end of the link, too: with a pin at another function it would play whatever arrives there. */
+        const auto pins = [&](uint16_t reg, uint16_t mask, uint16_t value) noexcept {
+            uint16_t now = 0u;
+            const bool answered = hw_.pmic_read(reg, now);
+            wrong = {};
+            wrong.address = reg;
+            wrong.value = now;
+            wrong.answered = answered;
+            return answered && (now & mask) == value;
+        };
+        if (codec_.index() == step_ && codec_.check(wrong) && pins(0x00D8u, 0x0FFFu, 0x0249u) &&
+            pins(0x00DEu, 0x0007u, 0x0001u))
+            return true;
         if (tell)
             hw_.say(wrong.answered ? "the codec is not as written" : "the codec does not answer",
                     wrong.address, wrong.value);

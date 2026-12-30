@@ -301,7 +301,9 @@ uint32_t read(uint64_t pa) {
     }
     if (pa == 0x10000330u) { /* the link's phases */
         const uint32_t phase = g_pmic[0x23E4u] & 0x7Fu;
-        return (reg(0x1000032Cu) & 1u) != 0u ? 0x30000033u + (phase >= 2u ? 0x11u : 0u) : 0u;
+        /* The inverted clock moves the edge, so there is something to choose from. */
+        const uint32_t edge = (reg(kAfe + 0xE00u) & 1u << 31) != 0u ? 22u : 2u;
+        return (reg(0x1000032Cu) & 1u) != 0u ? 0x30000033u + (phase >= edge ? 0x11u : 0u) : 0u;
     }
     if (pa == kAfe + 0x5Cu) { /* where DL1 reads */
         const uint32_t start = reg(kAfe + 0x54u), size = reg(kAfe + 0x64u) + 1u - start;
@@ -332,6 +334,8 @@ void pmic_command(uint32_t command) {
             g_pmic[0x1088u] = static_cast<uint16_t>(0x8000u | (g_mv * 32768 / 6300 + 1));
         if (r == 0x1108u && v == 0u) g_pmic[0x1088u] = 0u;
         if (r == 0x1C9Au) g_pmic[0x1C9Eu] = v;
+        if (r == 0x00DAu || r == 0x00E0u || r == 0x00E6u) g_pmic[r - 2u] |= v; /* pins: set, clear */
+        if (r == 0x00DCu || r == 0x00E2u || r == 0x00E8u) g_pmic[r - 4u] &= static_cast<uint16_t>(~v);
         g_jack.written(static_cast<uint16_t>(r), v);
         return;
     }

@@ -75,7 +75,7 @@ static void audio_driver() {
     hw::rest();
     CHECK(model::g_pmic[0x2588u] == 0x3000u);
     /* The microphone, alone and beside the speakers. */
-    CHECK(hw::has_microphone() && logged("phases 0 and 0, clock inverted"));
+    CHECK(hw::has_microphone() && logged("the pictures differ") && logged("phases 0 and 0, clock inverted"));
     CHECK(hw::start(kIn, kPhysIn, kRing) && hw::position(kIn, at) && !hw::position(kOut, at) && off());
     CHECK((model::g_pmic[0x2508u] & 0x77C7u) == 0x5443u);
     CHECK(hw::start(kOut, kPhys, kRing) && hw::position(kOut, at) && !off());
@@ -103,6 +103,15 @@ static void audio_driver() {
         CHECK(hw::tick(kOut) && off());
     }
     hw::stop(kOut);
+    /* The measured phases only for who asks. */
+    fresh("malum_audio_phases=1");
+    CHECK(hw::open() && logged("the pictures differ") && !logged("phases 0 and 0, clock"));
+    fresh("malum_audio_phases=2");
+    CHECK(hw::open() && logged("phases 0 and 0, clock inverted"));
+    /* The louder permission switches the amplifiers off itself, whoever asks. */
+    fresh("malum_audio_loud=1");
+    CHECK(hw::open() && hw::start(kOut, kPhys, kRing) && !off());
+    CHECK(hw::g_kernel.loud_plug(true) && off() && mt6893_i2c::amplifiers_forbidden());
     fresh();
     CHECK(hw::open());
     /* A halt while it plays and records: off for good, and no DMA. */
@@ -136,7 +145,8 @@ static void audio_driver() {
         fresh("malum_audio_jack=3");
         if (!there) g_tuning_property = nullptr;
         CHECK(hw::open() && hw::headphones_only() && !hw::g_kernel.have_tuning);
-        CHECK(logged("headphones only: no speaker settings are taken"));
+        CHECK(logged("headphones only: the amplifiers are locked off until the next boot") &&
+              mt6893_i2c::amplifiers_forbidden());
         CHECK(hw::start(kOut, kPhys, kRing));
         for (int i = 0; i < 300; ++i) {
             kpi_IOSleep(10u);
@@ -159,7 +169,8 @@ static void audio_driver() {
         const bool loud = args == std::string("malum_audio_jack=3 malum_audio_loud=1"),
                    both = args ==
                           std::string("malum_audio_loud=1"); /* with speakers: only while the plug is in */
-        CHECK(hw::open() && hw::loud() == (loud || both) && mt6893_i2c::amplifiers_forbidden() == loud);
+        CHECK(hw::open() && hw::loud() == (loud || both) &&
+              mt6893_i2c::amplifiers_forbidden() == hw::headphones_only());
         CHECK(mt6893_pmic::Session(10u).update(0x260Cu, 0x0F9Fu, 9u << 7 | 9u) == loud);
         CHECK(!mt6893_pmic::Session(10u).update(0x260Cu, 0x0F9Fu, 8u << 7 | 8u));
         model::g_jack.plug(true);

@@ -227,9 +227,12 @@ bool open() noexcept {
             klog("[MT6893-AUDIO] the speaker settings of the image are not the known ones\n");
             return false;
         }
-    } else {
-        klog("[MT6893-AUDIO] headphones only: no speaker settings are taken, nothing can switch the "
-             "amplifiers on\n");
+    } else { /* the lock first: from here on nothing can switch a speaker on */
+        mt6893_i2c::forbid_amplifiers();
+        klog("[MT6893-AUDIO] headphones only: %s\n",
+             mt6893_i2c::amplifiers_forbidden() && !g_kernel.have_tuning
+                 ? "the amplifiers are locked off until the next boot, and their settings are not taken"
+                 : "THE AMPLIFIERS ARE NOT LOCKED");
     }
     uint32_t loud = 0u, test = 0u;
     if (!kpi_PE_parse_boot_argn("malum_audio_loud", &loud, sizeof(loud))) loud = 0u;
@@ -239,11 +242,7 @@ bool open() noexcept {
     if (g_kernel.at_desktop) mt6893_pmic::allow_loud_speakers();
     if (loud == 1u && g_kernel.at_desktop)
         g_kernel.louder = true; /* only while a plug is in: Path::plug_gain() */
-    if (loud == 1u && test == 0u &&
-        headphones_only()) { /* the lock first: from here on nothing can switch a speaker on */
-        mt6893_i2c::forbid_amplifiers();
-        g_kernel.louder = mt6893_pmic::allow_loud_headphones();
-    }
+    if (loud == 1u && test == 0u && headphones_only()) g_kernel.louder = mt6893_pmic::allow_loud_headphones();
     uint32_t word = 1u;
     if (kpi_PE_parse_boot_argn("malum_audio_word", &word, sizeof(word)) && word == 1u)
         g_kernel.word = kDl1WordTop;
