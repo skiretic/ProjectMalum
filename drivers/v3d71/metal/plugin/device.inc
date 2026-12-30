@@ -228,6 +228,42 @@ static void rv_fill_limits(id device) {
     }
 }
 
+#ifdef MALUM_CPU_METAL
+/* Core Image has a renderer for the CPU, but on Apple silicon -[CIContext initWithOptions:] gives no context at all when
+ * there is no Metal device: Maps then puts the picture it didn't get into a cache and ends itself. Two of the questions
+ * that the method asks next get another answer here, so that it goes on, and has the CPU's renderer where it wants
+ * OpenGL's. That also helps the very first context, whose question for a device brought this plug-in into the process. */
+static uintptr_t gRvContextInit;                  /* where -initWithOptions: begins */
+static BOOL rv_ci_other_gpu(id self, SEL asked) { /* +isOpenCLAvailable */
+    (void)self;
+    (void)asked;
+    /* only for that method: others would go and use OpenCL */
+    return ((uintptr_t)__builtin_return_address(0) & 0x7fffffffffull) - gRvContextInit < 4096u;
+}
+static void *rv_ci_cpu_context(id self, SEL asked, id options) { /* +internalGLContextWithOptions: */
+    (void)asked;
+    return ((void *(*)(id, SEL, id))objc_msgSend)(self, sel_registerName("internalSWContextWithOptions:"),
+                                                  options);
+}
+static void rv_core_image_on_cpu(void) {
+    static int done;
+    id cls = objc_getClass("CIContext");
+    if (!cls || __atomic_exchange_n(&done, 1, __ATOMIC_ACQ_REL)) return;
+    id meta = (id)object_getClass(cls);
+    void *init = class_getInstanceMethod(cls, sel_registerName("initWithOptions:"));
+    void *other = class_getInstanceMethod(meta, sel_registerName("isOpenCLAvailable"));
+    void *gl = class_getInstanceMethod(meta, sel_registerName("internalGLContextWithOptions:"));
+    if (!init || !other || !gl ||
+        !class_getInstanceMethod(meta, sel_registerName("internalSWContextWithOptions:"))) {
+        malum_public_log("Core Image has changed: no pictures from it without a GPU");
+        return;
+    }
+    gRvContextInit = (uintptr_t)method_getImplementation(init) & 0x7fffffffffull;
+    method_setImplementation(gl, (void *)rv_ci_cpu_context);
+    method_setImplementation(other, (void *)rv_ci_other_gpu);
+}
+#endif
+
 @implementation MalumV3DMTLDevice
 - (uint64_t)globalTraceObjectID {
     return (uint64_t)(uintptr_t)self;
@@ -291,10 +327,14 @@ static void rv_hdr_videos_on_gpu(void) {
         /* Apps can opt out with MALUM_NO_METAL_APP.
          * Do NOT call [self release] before [super init], as -[_MTLDevice dealloc] calls dispatch_release() on NULL ivars. */
 #ifdef MALUM_G77_METAL
-        if (!rv_g77_serves(prog, port)) return nil;
+        if (!rv_g77_serves(prog, port)) {
+            rv_core_image_on_cpu();
+            return nil;
+        }
 #elif defined(MALUM_CPU_METAL)
-        /* Without a device, macOS draws with Core Graphics and CoreImage on the CPU. With one that has no pipelines,
+        /* Without a device, macOS draws with Core Graphics on the CPU. With one that has no pipelines,
          * MetalPerformanceShaders aborts the process: iconservicesagent did, and every app had a blank icon. */
+        rv_core_image_on_cpu();
         return nil;
 #endif
         if (getenv("MALUM_NO_METAL_APP")) return nil;
