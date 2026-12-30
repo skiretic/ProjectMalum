@@ -291,7 +291,7 @@ enum class CmdMode {
     kRejectLinkDown, /* CQE completion after PCIe link drop (CSTS=0xFFFFFFFF) */
     kTimeout,        /* no CQE -> submit_sync_cmd times out and sets needs_reset */
     kStaleCid,       /* CQE arrives with mismatched CID -> sets needs_reset */
-    kTimeoutDelayed, /* no CQE in time; background thread writes scratch_dma + late CQE later */
+    kTimeoutDelayed, /* no CQE in time; once the driver has given up, a thread writes scratch_dma + late CQE */
 };
 
 struct MockHw {
@@ -315,6 +315,7 @@ struct MockHw {
     uint32_t hmb_cmds = 0u;
     uint64_t last_smart_prp1 = 0u;
 
+    std::atomic<bool> gave_up{false}; /* a wait of the driver ran out */
     std::atomic<bool> delayed_write_ran{false};
     std::thread delayed_thread;
 
@@ -412,7 +413,10 @@ template <typename Pred> bool wait_us_until(uint64_t timeout_us, uint32_t, Pred 
     const uint64_t start = now_usec();
     for (;;) {
         if (pred()) return true;
-        if (now_usec() - start >= cap) return false;
+        if (now_usec() - start >= cap) {
+            g_hw->gave_up.store(true, std::memory_order_release);
+            return false;
+        }
         std::this_thread::sleep_for(std::chrono::microseconds(50));
     }
 }
@@ -569,7 +573,9 @@ void MmioRegion::wr32(uint32_t off, uint32_t v) const {
                 const uint16_t cid = c.cid;
                 MockHw *hw_ptr = g_hw;
                 g_hw->delayed_thread = std::thread([hw_ptr, prp1, cid]() {
-                    std::this_thread::sleep_for(std::chrono::milliseconds(20));
+                    /* Not after a time: on a busy machine the answer could still come before the driver looks. */
+                    while (!hw_ptr->gave_up.load(std::memory_order_acquire))
+                        std::this_thread::yield();
                     auto *dst = reinterpret_cast<uint8_t *>(prp1);
                     for (uint32_t i = 0u; i < 512u; ++i)
                         dst[i] = 0xE7u;
