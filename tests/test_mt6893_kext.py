@@ -323,6 +323,31 @@ class TestMt6893Kext(unittest.TestCase):
             with self.assertRaises(RuntimeError):
                 mt.find_halt_restart(bad, symbols)
 
+    def test_cpu_accounting_is_found(self) -> None:
+        def function(argument: int, *rest: bytes) -> bytes:
+            return struct.pack("<2I", mt.PACIBSP, argument) + b"".join(rest) + struct.pack("<I", 0xD65F03C0)
+
+        def stores(name: str) -> bytes:
+            words = mt.ACCOUNTING[name][1]
+            return struct.pack(f"<{len(words)}I", *words)
+
+        task = function(0xAA0103F5, stores("kpi_fill_taskprocinfo"))
+        thread = function(0xAA0303F9, mt.THREAD_BY_ID, stores("kpi_fill_taskthreadinfo"))
+        tid = struct.pack("<2I", 0xD503245F, mt.THREAD_TID)
+        symbols = {"_thread_tid": mt.VIRT_BASE + 0x40}
+        good = bytes(0x40) + tid + bytes(0x38) + task + thread
+        self.assertEqual(mt.find_accounting(good, symbols), {"kpi_fill_taskprocinfo": mt.VIRT_BASE + 0x80,
+                                                             "kpi_fill_taskthreadinfo": mt.VIRT_BASE + 0x80 + len(task)})
+        start = bytes(0x80)
+        for bad in (start + task + thread,                                      # another thread_tid()
+                    good + task, good + thread,                                 # twice
+                    good[:0x80] + task, good[:0x80] + thread,                   # not there
+                    good.replace(task, task[:4] + task[8:]),                    # the structure comes from elsewhere
+                    good.replace(mt.THREAD_BY_ID, b""),                         # looks for the thread in another way
+                    good.replace(struct.pack("<I", 0xA90106A0), struct.pack("<I", 0xA90206A0))):  # another field
+            with self.assertRaises(RuntimeError):
+                mt.find_accounting(bad, symbols)
+
     def test_usb_json_must_fit_the_kernel(self) -> None:
         source = (KEXT / "mt6893_usb.cpp").read_text()
         self.assertIn("kMsiTyper = 0x80000000u | (1000u << 16) | 8u;", source)

@@ -2,7 +2,10 @@
  *
  * Every 17 to 23 ms a thread interrupts each other core for a moment. The core notes process and thread that it was running. Its
  * own core is left out in that round: it would only find itself. The kernel waits for a core that still owes an answer, and panics
- * in the end: so only a running core is asked, and not again before it has answered. */
+ * in the end: so only a running core is asked, and not again before it has answered.
+ *
+ * What was noted is looked up in the kernel's accounting right away, about every two seconds and at the end of a period, with the
+ * two functions that answer proc_pidinfo(). A program that ends loses at most what it used since the last look, to 'others'. */
 
 #include "mt6893_load_log.hpp"
 
@@ -17,20 +20,40 @@ namespace malum::mt6893_gpu {
 uint32_t clock_khz() noexcept;
 }
 
+/* Of <sys/proc_info.h>. build_mt6893_kext.py finds the functions, which are not exported, and checks what they store where. */
+struct proc_taskinfo {
+    uint64_t virtual_size, resident_size, user, system; /* the times in ticks of mach_absolute_time() */
+    uint64_t rest[8];
+};
+static_assert(sizeof(proc_taskinfo) == 96);
+struct proc_threadinfo {
+    uint64_t user, system; /* nanoseconds */
+    uint32_t rest[8];
+    char name[64];
+};
+static_assert(sizeof(proc_threadinfo) == 112);
+extern malum::task_t kpi_kernel_task;
+extern "C" malum::task_t kpi_proc_task(void *proc);
+extern "C" void kpi_fill_taskprocinfo(malum::task_t task, proc_taskinfo *info);
+/* 0: found. With by_id, `thread` is what thread_tid() returns. */
+extern "C" int kpi_fill_taskthreadinfo(malum::task_t task, uint64_t thread, bool by_id, proc_threadinfo *info,
+                                       void *vnode, uint32_t *vnode_id);
+
 namespace malum::load_log {
 namespace {
 
-constexpr uint32_t kRoom = 256u; /* processes, or threads of one */
-constexpr uint32_t kSecondsMin = 5u, kRepeatEvery = 2u, kSettleMs = 20u,
-                   kClockEvery = 25u; /* rounds: about twice a second */
+constexpr uint32_t kSecondsMin = 5u, kRepeatEvery = 2u, kClockEvery = 25u, /* rounds: about twice a second */
+    kReadEvery = 100u;
 constexpr uint32_t kKindRoom = 8u;
 static_assert(kKinds <= kKindRoom);
 constexpr int kCpuBasic = 1,
               kCpuLoad = 2; /* PROCESSOR_BASIC_INFO; PROCESSOR_CPU_LOAD_INFO: user, system, idle, nice */
 
 struct State {
-    Core cores[2][kCores]; /* one is being filled, the other one read */
-    Share processes[kRoom], threads[kRoom];
+    Core cores[2][kCores];  /* one is being filled, the other one read */
+    Accounts accounts;      /* only the observing thread's */
+    uint32_t noted[kCores]; /* rows of the filling side that have an account */
+    uint64_t accounts_us;   /* when the period began */
     uint32_t busy[kCores], idle[kCores];
     char kept[kKept][kLineBytes];
     History history;
@@ -75,9 +98,7 @@ void answer(void *arg) {
     Core &core = s->cores[side][cpu];
     void *const thread = kpi_current_thread(), *const processor = kpi_cpu_to_processor(cpu);
     Kind kind = kIdle;
-    if (processor && thread == idle_thread(processor)) {
-        ++core.total;
-    } else {
+    if (!processor || thread != idle_thread(processor)) { /* idle: nothing to look up */
         const int32_t pid = kpi_proc_pid(kpi_current_proc());
         core.add(pid, kpi_thread_tid(thread));
         kind = kind_of(pid, base_priority(thread));
@@ -130,44 +151,74 @@ void read_ticks(State &s, Report &r) noexcept {
     }
 }
 
-bool is_window_server(const char *name) noexcept {
-    constexpr char kName[] = "WindowServer";
-    for (uint32_t i = 0u; i < sizeof(kName); ++i)
-        if (name[i] != kName[i]) return false;
+/* False: there is no such process any more, or no such thread. */
+bool cpu_time(task_t task, uint64_t thread, uint64_t &ns) noexcept {
+    if (thread != 0u) {
+        proc_threadinfo info = {};
+        if (kpi_fill_taskthreadinfo(task, thread, true, &info, nullptr, nullptr) != 0) return false;
+        ns = info.user + info.system;
+        return true;
+    }
+    proc_taskinfo info = {};
+    kpi_fill_taskprocinfo(task, &info);
+    kpi_absolutetime_to_nanoseconds(info.user + info.system, &ns);
     return true;
 }
 
-void report(State &s, const Core *cores) noexcept {
-    Report r = {};
-    r.seconds = static_cast<uint32_t>(now_usec() / 1000000u);
-    r.cores = s.count;
-    read_ticks(s, r);
-    const uint32_t n = add_up(cores, s.count, s.processes, kRoom);
-    for (uint32_t i = 0u; i < n; ++i) {
-        const Share &p = s.processes[i];
-        if (p.key == 0u) {
-            r.kernel = p.tenths;
-            if (add_up(cores, s.count, s.threads, kRoom, 0) != 0u) r.kernel_thread = s.threads[0].tenths;
-            continue;
-        }
-        char name[20] = {};
-        const int pid = static_cast<int>(p.key);
-        if (r.tops < kTop || r.window_server == 0u) kpi_proc_name(pid, name, sizeof(name) - 1);
-        if (r.tops < kTop && p.tenths != 0u) {
-            auto &top = r.top[r.tops++];
-            mem_copy(top.name, name[0] ? name : "(ended)", name[0] ? sizeof(name) : sizeof("(ended)"));
-            top.tenths = p.tenths;
-        } else {
-            r.others += p.tenths;
-        }
-        if (r.window_server == 0u && is_window_server(name)) {
-            r.window_server = p.tenths;
-            const uint32_t threads = add_up(cores, s.count, s.threads, kRoom, pid);
-            if (threads != 0u) r.busiest_thread = s.threads[0].tenths;
-            while (r.busy_threads < threads && s.threads[r.busy_threads].tenths >= 100u)
-                ++r.busy_threads;
+void look_up(Account &a) noexcept {
+    uint64_t ns = 0u;
+    if (a.pid == 0) {
+        if (cpu_time(kpi_kernel_task, a.thread, ns))
+            a.reading(ns);
+        else
+            a.ended = true;
+        return;
+    }
+    void *const proc = kpi_proc_find(a.pid); /* not one that has ended */
+    const task_t task = proc ? kpi_proc_task(proc) : nullptr;
+    if (task && cpu_time(task, a.thread, ns))
+        a.reading(ns);
+    else
+        a.ended = true;
+    if (proc) (void)kpi_proc_rele(proc);
+    if (task && a.thread == 0u) kpi_proc_name(a.pid, a.name, sizeof(a.name) - 1);
+}
+
+/* An account for everybody whom the cores have met since the last time. Threads only of the kernel and WindowServer. */
+void look_up_new(State &s) noexcept {
+    const Core *cores = s.cores[s.filling];
+    for (uint32_t c = 0u; c < s.count; ++c) {
+        const uint32_t used = __atomic_load_n(&cores[c].used, __ATOMIC_ACQUIRE);
+        for (uint32_t &i = s.noted[c]; i < used; ++i) {
+            const Core::Row &row = cores[c].rows[i];
+            Account *process = s.accounts.find(row.pid, 0u);
+            if (process && !process->read) look_up(*process);
+            if (row.pid != 0 && (!process || !is_window_server(process->name))) continue;
+            Account *thread = s.accounts.find(row.pid, row.thread);
+            if (thread && !thread->read) look_up(*thread);
         }
     }
+}
+
+/* The kernel is always there: this thread is one of its own, and with a single core nobody is ever asked. */
+void look_up_all(State &s, bool threads) noexcept {
+    (void)s.accounts.find(0, 0u);
+    for (uint32_t i = 0u; i < s.accounts.used; ++i) {
+        Account &a = s.accounts.rows[i];
+        if (!a.ended && (threads || a.thread == 0u)) look_up(a);
+    }
+}
+
+void report(State &s) noexcept {
+    Report r = {};
+    look_up_all(s, true);
+    const uint64_t us = now_usec();
+    r.seconds = static_cast<uint32_t>(us / 1000000u);
+    r.cores = s.count;
+    read_ticks(s, r);
+    fill(r, s.accounts, us - s.accounts_us);
+    s.accounts.next();
+    s.accounts_us = us;
     const auto heat = mt6893_safety::last_reading();
     if (heat.soc_ok) {
         r.chip_mc = heat.soc_mc;
@@ -313,12 +364,16 @@ void observe(void *arg) {
     auto &s = *static_cast<State *>(arg);
     Report ignored = {};
     read_ticks(s, ignored);
+    look_up_all(s, false);
+    s.accounts_us = now_usec();
     report_storage(s, true);
     mem_zero(&s.brief, sizeof(s.brief));
     for (uint32_t reports = 1u;; ++reports) {
         const uint64_t end = now_usec() + s.period * 1000000ull;
         for (uint32_t round = 0u; now_usec() < end; ++round) {
             look_at_places(s);
+            look_up_new(s);
+            if (round % kReadEvery == kReadEvery - 1u) look_up_all(s, false);
             const int self = kpi_cpu_number(); /* a move to another core right now costs one answer */
             for (uint32_t i = 0u; i < s.count; ++i)
                 if (static_cast<int>(i) != self) ask(s, i);
@@ -328,8 +383,8 @@ void observe(void *arg) {
         const uint32_t side = s.filling;
         mem_zero(s.cores[side ^ 1u], sizeof(s.cores[0]));
         __atomic_store_n(&s.filling, side ^ 1u, __ATOMIC_RELEASE);
-        kpi_IOSleep(kSettleMs); /* the last answers of the old side */
-        report(s, s.cores[side]);
+        mem_zero(s.noted, sizeof(s.noted));
+        report(s);
         report_storage(s, false);
         Text places;
         write(s.places, places);
@@ -379,7 +434,7 @@ void print_kept() noexcept {
     if (s) {
         Text places;
         write(s->all_places, places);
-        klog("[H] %% of a core, all of the run: %s\n", places.get());
+        klog("[H] where threads ran, all of the run: %s\n", places.get());
         print_moves("[H]");
     }
     for (uint32_t i = 0u; s && i < s->history.used && i < kHistory; ++i) {

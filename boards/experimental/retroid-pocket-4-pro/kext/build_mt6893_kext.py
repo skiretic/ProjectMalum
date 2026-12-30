@@ -128,6 +128,7 @@ EXTRA_KPI = (
     ("kpi_IOPMrootDomain_getPMAssertionLevel", ROOT_DOMAIN + "19getPMAssertionLevelEy", 0xFFFFFE00071F2900),
     ("kpi_proc_signal", "_proc_signal", 0xFFFFFE00071F2980),
     ("kpi_get_system_inshutdown", "_get_system_inshutdown", 0xFFFFFE00071F29C0),
+    ("kpi_proc_task", "_proc_task", 0xFFFFFE00071F29E0),  # mt6893_load_log.cpp
     # Files, for mt6893_report.cpp
     *((f"kpi_{name}", f"_{name}", 0xFFFFFE00071F2A00 + i * 0x80) for i, name in enumerate((
         "vnode_open", "vnode_close", "vnode_isreg", "vn_rdwr", "vfs_context_create", "vfs_context_rele", "vfs_context_ucred"))),
@@ -223,6 +224,41 @@ THREAD_PRIORITIES = struct.pack("<6I", 0x79C3CA88, 0xB90026C8,   # ldrsh w8, [x2
                                 0x79C3D688, 0xB9002EC8)          # ldrsh w8, [x20, #490]; str w8, [x22, #44]
 
 
+# CPU time for mt6893_load_log.cpp: the functions behind proc_pidinfo(), known by where they store the times in their public
+# structures (<sys/proc_info.h>). Each: the instructions that must be there once, in their order, and the one that brings the
+# structure's address from its argument.
+ACCOUNTING = {
+    "kpi_fill_taskprocinfo": (0xAA0103F5,            # mov x21, x1
+                              (0xCB160008, 0xCB170029, 0xA90226A8,   # sub; sub; stp x8, x9, [x21, #32]: pti_threads_user, _system
+                               0xA90106A0)),                         # stp x0, x1, [x21, #16]: pti_total_user, pti_total_system
+    "kpi_fill_taskthreadinfo": (0xAA0303F9,          # mov x25, x3
+                                (0x69402BE9, 0x9B287D29, 0x52807D0B, 0x9B2B2549,   # seconds * 1000000000 + microseconds * 1000
+                                 0x694133EA, 0x9B287D48, 0x9B2B218A, 0xAA1903E8,   # the same; mov x8, x25
+                                 0xA9002B29)),       # stp x9, x10, [x25]: pth_user_time, pth_system_time
+}
+# In the second one, how it looks for the thread: with a third argument by thread::thread_id, the field of thread_tid().
+THREAD_BY_ID = struct.pack("<7I", 0x7100005F, 0x52802709, 0x52809C0A, 0x9A891149, 0xF8696A8A, 0xEB01015F, 0x540000C0)
+THREAD_TID = 0xF9427000  # ldr x0, [x0, #1248]
+
+
+def find_accounting(ref: bytes, symbols: dict[str, int]) -> dict[str, int]:
+    found = {}
+    for name, (argument, stores) in ACCOUNTING.items():
+        code = struct.pack(f"<{len(stores)}I", *stores)
+        at = ref.find(code)
+        if at < 0 or at % 4 or ref.find(code, at + 4) >= 0:
+            raise RuntimeError(f"the kernel's {name[4:]} is not the known one")
+        start = ref.rfind(struct.pack("<I", PACIBSP), max(at - 0x400, 0), at)
+        body = ref[start:at] if start >= 0 and start % 4 == 0 else b""
+        if struct.pack("<I", argument) not in body or name.endswith("threadinfo") and THREAD_BY_ID not in body:
+            raise RuntimeError(f"{name[4:]} does not start or look for its thread in the known way")
+        found[name] = VIRT_BASE + start
+    tid = symbols["_thread_tid"] - VIRT_BASE
+    if struct.pack("<I", THREAD_TID) not in ref[tid:tid + 16]:
+        raise RuntimeError("thread_tid() is not the known one")
+    return found
+
+
 def check_thread_priorities(ref: bytes) -> None:
     if ref.count(THREAD_PRIORITIES) != 1:
         raise RuntimeError("struct thread is not the known one")
@@ -283,12 +319,14 @@ def build(out: Path, kc_ref: Path | None, *, parts: tuple[str, ...] = (),
         ref = kc_ref.read_bytes()
         check_thread_priorities(ref)
         unexported = find_unexported(ref) | find_rt_limits(ref) | {HALT_RESTART: find_halt_restart(ref, ref_symbols)}
+        unexported |= find_accounting(ref, ref_symbols)
         unexported["kpi_IOSurface_cache_mode_stored"] = find_cache_mode_store(ref, ref_symbols) + 4
         unexported[PANIC] = find_panic_trap(ref, ref_symbols["_panic"])
     else:
         unexported = {f[0]: f[3] for f in FOUND_BY_STRINGS} | {n: 0xFFFFFE00071F3000 + 4 * i for i, n in enumerate(RT_LIMITS)}
         unexported["kpi_IOSurface_cache_mode_stored"] = 0xFFFFFE00071F4000
         unexported[HALT_RESTART] = 0xFFFFFE00071F3F00
+        unexported |= {name: 0xFFFFFE00071F3E00 + 0x80 * i for i, name in enumerate(ACCOUNTING)}
         unexported[PANIC] = 0xFFFFFE00071F1100
     text += "".join(f"PROVIDE({name} = {va:#x});\n" for name, va in unexported.items())
     region = f"  . = {RW_VA:#x};\n"

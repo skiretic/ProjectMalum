@@ -1,9 +1,11 @@
 #pragma once
 /* malum_load_log=SECONDS: what the cores were busy with, as one line every so many seconds (mt6893_load_log.cpp).
  *
- * The kernel exports no CPU time of a process. So every core is asked about 50 times a second what it runs at that moment, and
- * a process gets its share of the answers. How busy a core was comes from the kernel's own ticks. This part has no kernel
- * calls: tests/load_log_test.cpp. */
+ * CPU time of processes and threads is the kernel's own accounting, the one that top shows. About 50 times a second every core
+ * is asked what it runs at that moment, only to learn which processes and threads there are to look up: the number of such
+ * answers is no measure of CPU time. The kernel wakes threads with timers together, so the asking thread meets those that wake
+ * up often far more than their share. How busy a core was comes from the kernel's ticks. This part has no kernel calls:
+ * tests/load_log_test.cpp. */
 
 #include <stddef.h>
 #include <stdint.h>
@@ -12,73 +14,84 @@
 
 namespace malum::load_log {
 
-inline constexpr uint32_t kCores = 8u, kRows = 256u, kTop = 5u, kLineBytes = 256u;
+inline constexpr uint32_t kCores = 8u, kRows = 256u, kAccounts = 768u, kTop = 5u, kLineBytes = 256u;
 /* Printed at the end, together within the 16 KiB that the device keeps of it. */
 inline constexpr uint32_t kKept = 10u, kHistory = 48u;
 
-/* The answers of one core in one period. Only this core writes, with interrupts off. */
+/* Whom one core ran in one period. Only this core writes, with interrupts off; the observing thread reads meanwhile. */
 struct Core {
     struct Row {
         uint64_t thread;
         int32_t pid;
-        uint32_t count;
     } rows[kRows];
-    uint32_t used, total;
+    uint32_t used; /* atomic: rows below it do not change any more */
 
     void add(int32_t pid, uint64_t thread) noexcept {
-        ++total;
-        for (uint32_t i = 0u; i < used; ++i)
-            if (rows[i].thread == thread && rows[i].pid == pid) {
-                ++rows[i].count;
-                return;
-            }
-        if (used < kRows) rows[used++] = {thread, pid, 1u}; /* else it is only in the total */
+        const uint32_t n = used;
+        for (uint32_t i = 0u; i < n; ++i)
+            if (rows[i].thread == thread && rows[i].pid == pid) return;
+        if (n == kRows) return; /* what it uses is in Report::others */
+        rows[n] = {thread, pid};
+        __atomic_store_n(&used, n + 1u, __ATOMIC_RELEASE);
+    }
+};
+
+/* The CPU time of one process, or of one thread. */
+struct Account {
+    uint64_t thread; /* 0: the process */
+    uint64_t last;   /* nanoseconds, the newest reading */
+    uint64_t used;   /* in this period */
+    int32_t pid;     /* the kernel is 0 */
+    bool read, ended;
+    char name[20];
+
+    /* The first reading only says where to start: what was used before belongs to no known period. A smaller one than before is
+     * a new program in the same process, or a new process with the old number: all of it is new. */
+    void reading(uint64_t ns) noexcept {
+        if (read) used += ns >= last ? ns - last : ns;
+        last = ns;
+        read = true;
     }
 };
 
 /* A share in tenths of a percent of one core: 1000 is one whole core, a process with two busy threads can have 2000. */
-struct Share {
-    uint64_t key;
-    uint32_t tenths;
-};
-
-inline constexpr int32_t kProcesses = -1;
-
-/* Adds up by process, or the threads of one process. The kernel is process 0; an idle core is only in the total. Sorted, the
- * largest first. Returns how many there are. */
-inline uint32_t add_up(const Core *cores, uint32_t n, Share *out, uint32_t room,
-                       int32_t threads_of = kProcesses) noexcept {
-    uint32_t used = 0u;
-    for (uint32_t c = 0u; c < n; ++c) {
-        const Core &core = cores[c];
-        if (core.total == 0u) continue;
-        for (uint32_t i = 0u; i < core.used; ++i) {
-            const Core::Row &row = core.rows[i];
-            if (threads_of != kProcesses && row.pid != threads_of) continue;
-            const uint64_t key =
-                threads_of != kProcesses ? row.thread : static_cast<uint64_t>(static_cast<uint32_t>(row.pid));
-            /* In millionths first, so that many small ones do not vanish. */
-            const uint32_t part = static_cast<uint32_t>(row.count * 1000000ull / core.total);
-            uint32_t at = 0u;
-            while (at < used && out[at].key != key)
-                ++at;
-            if (at == used) {
-                if (used == room) continue;
-                out[used++] = {key, 0u};
-            }
-            out[at].tenths += part;
-        }
-    }
-    for (uint32_t i = 0u; i < used; ++i)
-        out[i].tenths = (out[i].tenths + 500u) / 1000u;
-    for (uint32_t i = 1u; i < used; ++i)
-        for (uint32_t k = i; k > 0u && out[k].tenths > out[k - 1u].tenths; --k) {
-            const Share s = out[k];
-            out[k] = out[k - 1u];
-            out[k - 1u] = s;
-        }
-    return used;
+inline constexpr uint32_t share(uint64_t ns, uint64_t period_us) noexcept {
+    return period_us == 0u ? 0u : static_cast<uint32_t>((ns + period_us / 2u) / period_us);
 }
+
+struct Accounts {
+    Account rows[kAccounts];
+    uint32_t used;
+
+    /* The account, or a new one without a reading; nullptr when there is no room. */
+    Account *find(int32_t pid, uint64_t thread) noexcept {
+        for (uint32_t i = 0u; i < used; ++i)
+            if (rows[i].pid == pid && rows[i].thread == thread && !rows[i].ended) return &rows[i];
+        if (used == kAccounts) return nullptr;
+        rows[used] = {};
+        rows[used].pid = pid;
+        rows[used].thread = thread;
+        return &rows[used++];
+    }
+    /* The busiest one that `wanted` accepts. */
+    template <class F> const Account *busiest(F wanted) const noexcept {
+        const Account *best = nullptr;
+        for (uint32_t i = 0u; i < used; ++i)
+            if (wanted(rows[i]) && (!best || rows[i].used > best->used)) best = &rows[i];
+        return best;
+    }
+    /* A new period. Who ended goes; when it gets full, also who used nothing: it is found again when it runs. */
+    void next() noexcept {
+        const bool full = used > kAccounts / 4u * 3u;
+        uint32_t kept = 0u;
+        for (uint32_t i = 0u; i < used; ++i) {
+            if (rows[i].ended || (full && rows[i].used == 0u)) continue;
+            if (kept != i) rows[kept] = rows[i];
+            rows[kept++].used = 0u;
+        }
+        used = kept;
+    }
+};
 
 /* Tenths of a percent from ticks: user and system against idle. */
 inline constexpr uint32_t busy_tenths(uint32_t busy, uint32_t idle) noexcept {
@@ -132,7 +145,8 @@ inline constexpr Kind kind_of(int32_t pid, int32_t base_priority) noexcept {
                                  : kBackground;
 }
 
-/* Where threads run, while the kernel takes all cores for equal: counts of answers. */
+/* Where threads run, while the kernel takes all cores for equal: counts of answers. Threads that wake up often are met too often,
+ * so these numbers only compare small with big cores; for CPU time there is Accounts. */
 struct Places {
     uint64_t rounds;
     uint64_t on[kKinds][2]; /* on a small, on a big core */
@@ -198,7 +212,7 @@ inline void write(const Places &p, Text &t) noexcept {
     }
     t.word("; ");
     t.number(p.rounds);
-    t.word(" looks");
+    t.word(" looks, not CPU time");
 }
 
 struct Report {
@@ -209,12 +223,66 @@ struct Report {
         char name[20];
         uint32_t tenths;
     } top[kTop];
-    uint32_t tops, others; /* tenths of all the rest */
+    uint32_t tops, others; /* tenths of all that the cores did besides */
     uint32_t window_server, busiest_thread,
         busy_threads; /* tenths; threads with a tenth of a core and more */
     int32_t chip_mc;  /* 0: unknown */
     uint32_t fan;     /* of 255 */
 };
+
+inline bool is_window_server(const char *name) noexcept {
+    constexpr char kName[] = "WindowServer";
+    for (uint32_t i = 0u; i < sizeof(kName); ++i)
+        if (name[i] != kName[i]) return false;
+    return true;
+}
+
+/* The shares of a period, after Report::busy. */
+inline void fill(Report &r, const Accounts &a, uint64_t period_us) noexcept {
+    const Account *top[kTop] = {}, *server = nullptr;
+    uint64_t known = 0u; /* nanoseconds */
+    for (r.tops = 0u; r.tops < kTop; ++r.tops) {
+        const Account *next = a.busiest([&](const Account &x) {
+            for (uint32_t i = 0u; i < r.tops; ++i)
+                if (top[i] == &x) return false;
+            return x.thread == 0u && x.pid != 0 && share(x.used, period_us) != 0u;
+        });
+        if (!next) break;
+        top[r.tops] = next;
+        auto &to = r.top[r.tops];
+        for (uint32_t i = 0u; i < sizeof(to.name); ++i)
+            to.name[i] = next->name[i];
+        to.tenths = share(next->used, period_us);
+        known += next->used;
+    }
+    for (uint32_t i = 0u; i < a.used; ++i) {
+        const Account &x = a.rows[i];
+        if (x.thread != 0u) continue;
+        if (x.pid == 0) {
+            r.kernel = share(x.used, period_us);
+            known += x.used;
+        } else if (is_window_server(x.name) && (!server || x.used > server->used)) {
+            server = &x;
+        }
+    }
+    if (const Account *t = a.busiest([](const Account &x) { return x.thread != 0u && x.pid == 0; }))
+        r.kernel_thread = share(t->used, period_us);
+    if (server) {
+        r.window_server = share(server->used, period_us);
+        for (uint32_t i = 0u; i < a.used; ++i) {
+            if (a.rows[i].thread == 0u || a.rows[i].pid != server->pid) continue;
+            const uint32_t tenths = share(a.rows[i].used, period_us);
+            if (tenths > r.busiest_thread) r.busiest_thread = tenths;
+            r.busy_threads += tenths >= 100u;
+        }
+    }
+    /* All that the cores did and nobody above: other processes, ended ones, and interrupts, if the kernel counts them so. */
+    uint32_t all = 0u;
+    for (uint32_t i = 0u; i < r.cores && i < kCores; ++i)
+        all += r.busy[i];
+    const uint32_t named = share(known, period_us);
+    r.others = all > named ? all - named : 0u;
+}
 
 inline void write(const Report &r, Text &t) noexcept {
     t.word("t=");
