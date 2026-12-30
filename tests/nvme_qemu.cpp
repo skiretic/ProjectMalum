@@ -914,8 +914,14 @@ struct Worker {
         uint64_t moved = 0u;
         for (uint32_t u = 0; u < units; u += 4096u) {
             const uint32_t n = units - u < 4096u ? units - u : 4096u;
-            if (request(false, first + from + u, n, at, Kind::General, moved) != kIOReturnSuccess)
+            const IOReturn st = request(false, first + from + u, n, at, Kind::General, moved);
+            if (st != kIOReturnSuccess) {
+                /* It is one of the drive's lost requests like any other. While the drive is online it would leave
+                 * open what the disk holds, and later reads would look wrong. */
+                CHECK(!is_online(), uint64_t(uint32_t(st)), first + from + u, n);
+                ++w().n[Failed];
                 return false;
+            }
             for (uint32_t k = 0; k < n; ++k) {
                 uint32_t &want = g_expected[id][from + u + k];
                 if (holds(at + k * kUnit, first + from + u + k, generation)) {
