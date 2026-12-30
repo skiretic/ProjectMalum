@@ -24,6 +24,9 @@ class TestUfs(unittest.TestCase):
     def test_core(self) -> None:
         self.run_cpp("ufs_core_test.cpp")
 
+    def test_start_of_the_link(self) -> None:
+        self.run_cpp("mt6893_flashlink_test.cpp")
+
     def test_window(self) -> None:
         self.run_cpp("ufs_window_test.cpp")
 
