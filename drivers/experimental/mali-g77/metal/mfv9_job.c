@@ -54,6 +54,7 @@ static enum mfv9_heap_mode heap_mode(void) {
         const char *s = getenv("MALUM_HEAP");
         known = !s                    ? MFV9_HEAP_PLAIN
                 : !strcmp(s, "old")   ? MFV9_HEAP_OLD
+                : !strcmp(s, "whole") ? MFV9_HEAP_OLD /* and rp_draw() cuts nothing */
                 : !strcmp(s, "watch") ? MFV9_HEAP_WATCH
                 : !strcmp(s, "learn") ? MFV9_HEAP_LEARN
                                       : MFV9_HEAP_PLAIN;

@@ -30,7 +30,8 @@ enum {
 
 enum mfv9_heap_mode {
     MFV9_HEAP_PLAIN,
-    MFV9_HEAP_OLD, /* MALUM_HEAP=old: vertices without indices cost no more than others, and a heap never shrinks */
+    MFV9_HEAP_OLD, /* MALUM_HEAP=old: vertices without indices cost no more than others, and a heap never shrinks.
+                    * =whole: the same, and a draw that is too large is refused, not cut */
     MFV9_HEAP_WATCH, /* =watch: heaps have marks, and stderr says what was used */
     MFV9_HEAP_LEARN, /* =learn: and draws are counted by that */
 };

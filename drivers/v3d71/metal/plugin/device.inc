@@ -410,9 +410,9 @@ static void rv_hdr_videos_on_gpu(void) {
 - (BOOL)areRasterOrderGroupsSupported { return NO; }
 - (BOOL)areProgrammableSamplePositionsSupported { return NO; }
 - (BOOL)areBarycentricCoordsSupported { return NO; }
-/* "bc" in malum_off: no BC textures, as before (diagnostic builds) */
+/* None with MALUM_BC=0, and with "bc" in malum_off (diagnostic builds). */
 static BOOL rv_bc_textures(void) {
-    return malum_compressed_supported(130) && !rv_off_word("bc");
+    return malum_compressed_supported(130) && rv_bc_wanted() != RV_BC_NONE && !rv_off_word("bc");
 }
 - (BOOL)isBCTextureCompressionSupported {
     return rv_bc_textures();

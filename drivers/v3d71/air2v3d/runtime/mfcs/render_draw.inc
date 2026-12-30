@@ -986,8 +986,14 @@ static int rp_draw(struct mfrp_pass *ps, const struct mfrp_draw_state *st, const
     if (ret >= 0) return ret;
     const struct mfrp_pipeline *p = st->pipeline;
     struct mfrp_draw part = *dr;
-    const char *why = NULL;
-    if (dr->instance_count > 1) {
+    static _Atomic int whole = -1; /* MALUM_HEAP=whole: such a draw is refused, as before */
+    if (whole < 0) {
+        const char *s = getenv("MALUM_HEAP");
+        whole = s && !strcmp(s, "whole");
+    }
+    const char *why = whole ? "MALUM_HEAP=whole" : NULL;
+    if (why) {
+    } else if (dr->instance_count > 1) {
         /* An attribute that steps every few instances counts them from the first one of the draw. */
         for (unsigned i = 0; i < p->nattrs; i++) {
             const unsigned bi = p->attr_buf[i];

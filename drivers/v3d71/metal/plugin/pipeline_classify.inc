@@ -74,6 +74,16 @@ static BOOL rv_texture_clean(void) {
     }
     return wanted && !rv_off_word("texclean");
 }
+/* Mali: BC textures. MALUM_BC in the environment: 0 none; shaders: the plug-in's shaders decode the blocks, not the texture unit. */
+enum { RV_BC_NONE, RV_BC_SHADERS, RV_BC_UNIT };
+static int rv_bc_wanted(void) {
+    static int wanted = -1;
+    if (wanted < 0) {
+        const char *e = getenv("MALUM_BC");
+        wanted = !e ? RV_BC_UNIT : !strcmp(e, "0") ? RV_BC_NONE : !strcmp(e, "shaders") ? RV_BC_SHADERS : RV_BC_UNIT;
+    }
+    return wanted;
+}
 /* A pass finds its buffers by a table. MALUM_PASS_TABLE=0 in the environment, or "passtable" in malum_off: it looks at
  * one after the other, as it was. */
 static void rv_set_search(void) {
@@ -117,6 +127,9 @@ extern void mfws_wait_queued(const struct mf_submit_cl *next);
 extern bool mfrp_sample_levels; /* the texture unit takes textures with levels */
 #ifdef MALUM_G77_METAL
 extern bool mfrp_sample_bc; /* and those in BC blocks; else shaders decode them */
+static void rv_set_bc(void) {
+    mfrp_sample_bc = !rv_off_word("bcunit") && rv_bc_wanted() != RV_BC_SHADERS;
+}
 #endif
 extern bool mfrp_draw_constants; /* what a draw's constants are is known when it is encoded */
 extern bool mf_iokit_seq_cache, mf_iokit_wait_room, mf_iokit_user_clean, mf_iokit_long_jobs, mf_iokit_job_ahead,
@@ -214,7 +227,7 @@ static void rv_ws_queue_depth(void) {
     mfrp_draw_constants = !rv_off_word("constants");
     mfrp_sample_levels = !rv_off_word("levels");
 #ifdef MALUM_G77_METAL
-    mfrp_sample_bc = !rv_off_word("bcunit");
+    rv_set_bc();
 #endif
     mf_iokit_flush_between = rv_on_word("flushahead"); /* each job is waited for as well */
     mf_iokit_job_ahead = !rv_off_word("jobahead") && !mf_iokit_flush_between;
