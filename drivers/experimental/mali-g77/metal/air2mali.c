@@ -83,7 +83,10 @@ static bool lower_fixed_inputs(nir_builder *b, nir_intrinsic_instr *in, void *da
         }
         break;
     case VARYING_SLOT_PNTC:
+        /* air2nir.c expects V3D's, whose y grows upward. Here it grows downward, as Metal's does: the framebuffer's
+         * "origin max Y" is off. */
         v = nir_load_point_coord(b);
+        v = nir_vec2(b, nir_channel(b, v, 0), nir_fsub_imm(b, 1.0, nir_channel(b, v, 1)));
         break;
     default:
         return false;
