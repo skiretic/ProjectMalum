@@ -371,11 +371,12 @@ static void rv_rec_play(MalumV3DRecEncoder *r, id to) {
 - (NSUInteger)dispatchType {
     return _dispType;
 }
+/* 32 if the pass gives none, as from the encoder that does the work */
 - (NSUInteger)tileWidth {
-    return rv_msg_u(_desc, @selector(tileWidth), 0);
+    return rv_msg_u(_desc, @selector(tileWidth), 0) ?: 32u;
 }
 - (NSUInteger)tileHeight {
-    return rv_msg_u(_desc, @selector(tileHeight), 0);
+    return rv_msg_u(_desc, @selector(tileHeight), 0) ?: 32u;
 }
 - (NSString *)label {
     return _label;

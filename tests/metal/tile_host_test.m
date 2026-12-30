@@ -53,6 +53,15 @@ int main(int argc, char **argv) { setbuf(stdout, NULL); @autoreleasepool {
   id<MTLRenderCommandEncoder> se = [pe renderCommandEncoder];
   CHECK(se.tileWidth == 16 && se.tileHeight == 16, "the same from a parallel encoder's (%lux%lu)", (unsigned long)se.tileWidth, (unsigned long)se.tileHeight);
   [se endEncoding]; [pe endEncoding];
+  rp.tileWidth = rp.tileHeight = 0;
+  id<MTLRenderCommandEncoder> ne = [[q commandBuffer] renderCommandEncoderWithDescriptor:rp];
+  CHECK(ne.tileWidth == 32 && ne.tileHeight == 32, "a pass without a tile size: 32x32, as on a Mac (%lux%lu)", (unsigned long)ne.tileWidth, (unsigned long)ne.tileHeight);
+  [ne endEncoding];
+  pe = [[q commandBuffer] parallelRenderCommandEncoderWithDescriptor:rp];
+  se = [pe renderCommandEncoder];
+  CHECK(se.tileWidth == 32 && se.tileHeight == 32, "the same from a parallel encoder's (%lux%lu)", (unsigned long)se.tileWidth, (unsigned long)se.tileHeight);
+  [se endEncoding]; [pe endEncoding];
+  rp.tileWidth = 16; rp.tileHeight = 16;
   const uint16_t off[2] = { 1, 2 };
   [re setTileBytes:off length:4 atIndex:9];
   [re setTileTexture:rt atIndex:0];
