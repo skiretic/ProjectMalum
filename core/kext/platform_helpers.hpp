@@ -53,8 +53,10 @@ template <typename Pred>
 inline bool wait_us_until(uint64_t timeout_us, uint32_t step_us, Pred &&pred) noexcept {
     const uint64_t start = now_usec();
     while (true) {
+        /* The clock first: a thread that lost the CPU past the limit still sees that the device is done. */
+        const bool late = (now_usec() - start) >= timeout_us;
         if (pred()) return true;
-        if ((now_usec() - start) >= timeout_us) return false;
+        if (late) return false;
         if (step_us > 0u) {
             kpi_IODelay(step_us);
         } else {
