@@ -116,7 +116,7 @@ static void heap_look(struct mf_job_pool *pool) {
     const uint32_t bytes = heap_bytes(bo), used = heap_marks(bo, &low, &high);
     pthread_mutex_lock(&learnt_lock);
     static uint32_t jobs;
-    const uint32_t n = ++jobs, full = learnt.full;
+    const uint32_t n = ++jobs, full = learnt.full, most = learnt.most;
     mfv9_heap_saw(&learnt, count, used, bytes);
     if (heap_mode() == MFV9_HEAP_LEARN) heap_factor = mfv9_heap_factor(&learnt);
     const struct mfv9_heap_learnt l = learnt;
@@ -126,7 +126,7 @@ static void heap_look(struct mf_job_pool *pool) {
         fprintf(stderr,
                 "malum heap: FULL: %u of %u KiB used, %u draws, %llu KiB counted: a picture may lack parts\n",
                 used >> 10, bytes >> 10, pool->heap_draws, (unsigned long long)(count >> 10));
-    if (n > 200 && n % 64 && count < 1u << 20) return;
+    if (n > 200 && n % 64 && l.most == most) return; /* a game has hundreds of jobs a second */
     fprintf(stderr,
             "malum heap: job %u, %u draws, %llu KiB counted, %u of %u KiB used, %u from the beginning, %u "
             "from the end; "
