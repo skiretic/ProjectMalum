@@ -492,6 +492,9 @@ struct mf_surface {
     enum mf_format format;
     uint32_t levels; /* mip levels the TMU may sample (0 or 1: level 0 only); the
                                    * smaller levels sit below level 0 as mf_miptree_layout puts them */
+    const uint32_t *level_at, *level_stride; /* raster textures with levels (Mali): each one's place in bo and
+                                              * bytes per row, until mf_job_draw() */
+    bool cube; /* six of them, each one's rows behind those of the one before (Mali) */
 };
 
 /* A sampled mip chain laid out as the TMU walks it from level 0 (v3dv_image.c:

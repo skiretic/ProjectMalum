@@ -318,7 +318,7 @@ static void rp_scan_tmu(nir_shader *s, uint32_t *tex_ok, uint32_t *smp_ok,
                 }
                 if (t->op == nir_texop_txs) continue; /* size queries read the parameter block */
                 const bool ok = (sampled || t->op == nir_texop_txf) && !t->is_array && !t->is_shadow &&
-                                t->sampler_dim == GLSL_SAMPLER_DIM_2D && t->dest_type == nir_type_float32 &&
+                                tmu_dim(t) && t->dest_type == nir_type_float32 &&
                                 nir_tex_instr_src_index(t, nir_tex_src_offset) < 0 &&
                                 nir_tex_instr_src_index(t, nir_tex_src_min_lod) < 0;
                 if (!ok) {

@@ -516,15 +516,26 @@ int mfrp_can_join(struct mfrp_pipeline *p) {
     return ok;
 }
 
+bool mfrp_sample_levels = true; /* "levels" in malum_off, for the Mali */
 #ifdef MALUM_G77_METAL
-/* The Mali's texture unit reads the texture's own memory. It takes one level, from an address and with rows in steps of 64
- * bytes; the shader reads other textures itself. */
+/* The Mali's texture unit reads the texture's own memory. It takes levels at addresses and with rows in steps of 64 bytes;
+ * the shader reads other textures itself. */
+static bool rp_levels_fit(const struct mfcs_texture *x) {
+    uint32_t odd = 0;
+    for (uint32_t l = 1; l < x->levels && l < MFCS_MAX_LEVELS; l++)
+        odd |= (uint32_t)(x->va + x->level_offset[l]) | x->level_pitch[l] |
+               (x->level_pitch[l] && x->level_offset[l] > x->offset ? 0 : 1);
+    return !(odd % 64) && x->levels <= MFCS_MAX_LEVELS && mfrp_sample_levels;
+}
 static uint32_t rp_not_sampled(const struct mfrp_pipeline *p, const struct mfrp_stage_bindings *b) {
     uint32_t mask = 0;
     for (unsigned t = 0; t < MFCS_MAX_TEXTURES; t++) {
         const struct mfcs_texture *x = &b->textures[t];
-        if ((p->fs.tex_mask & (1u << t)) && (x->levels > 1 || x->layers > 1 || x->kind != MFCS_TEX_2D ||
-                                             (x->va + x->offset) % 64 || x->pitch % 64))
+        if ((p->fs.tex_mask & (1u << t)) &&
+            ((x->kind == MFCS_TEX_CUBE ? x->layers != 6 || x->width != x->height || !mfrp_sample_levels
+                                      : x->layers > 1 || x->kind != MFCS_TEX_2D) ||
+             (x->va + x->offset) % 64 || x->pitch % 64 ||
+             (x->levels > 1 && !rp_levels_fit(x))))
             mask |= 1u << t;
     }
     return mask;

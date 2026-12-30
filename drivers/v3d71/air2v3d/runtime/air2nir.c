@@ -2488,7 +2488,9 @@ static nir_def *sample_tex_grad(struct ctx *c, LLVMValueRef call, const char *na
     if (dy->bit_size == 16) dy = nir_f2f32(b, dy);
     if (min_lod->bit_size == 16) min_lod = nir_f2f32(b, min_lod);
     if (di.is_array) coord = append_coord_layer(b, coord, layer, true);
-    nir_tex_instr *t = nir_tex_instr_create(b->shader, has_off ? 5 : 4);
+    const nir_scalar least = nir_scalar_resolved(min_lod, 0);
+    const bool no_min = nir_scalar_is_const(least) && !(nir_scalar_as_float(least) > 0.0);
+    nir_tex_instr *t = nir_tex_instr_create(b->shader, 3 + !no_min + has_off);
     t->op = nir_texop_txd;
     t->sampler_dim = di.glsl_dim;
     t->is_array = di.is_array;
@@ -2499,8 +2501,8 @@ static nir_def *sample_tex_grad(struct ctx *c, LLVMValueRef call, const char *na
     t->src[0] = nir_tex_src_for_ssa(nir_tex_src_coord, coord);
     t->src[1] = nir_tex_src_for_ssa(nir_tex_src_ddx, dx);
     t->src[2] = nir_tex_src_for_ssa(nir_tex_src_ddy, dy);
-    t->src[3] = nir_tex_src_for_ssa(nir_tex_src_min_lod, min_lod);
-    if (has_off) t->src[4] = nir_tex_src_for_ssa(nir_tex_src_offset, getd(c, offset));
+    if (!no_min) t->src[3] = nir_tex_src_for_ssa(nir_tex_src_min_lod, min_lod);
+    if (has_off) t->src[3 + !no_min] = nir_tex_src_for_ssa(nir_tex_src_offset, getd(c, offset));
     if (c->failed) return NULL;
     nir_def_init(&t->instr, &t->def, 4, 32);
     nir_builder_instr_insert(b, &t->instr);

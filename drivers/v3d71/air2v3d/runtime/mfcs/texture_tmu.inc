@@ -249,6 +249,14 @@ static void tmu_round_subtexel(nir_builder *b, nir_tex_instr *t, const struct sa
     nir_src_rewrite(&t->src[ci].src, nir_vec(b, c, coord->num_components));
 }
 
+/* V3D's copies are 2D only. */
+static bool tmu_dim(const nir_tex_instr *t) {
+#ifdef MALUM_G77_METAL
+    if (t->sampler_dim == GLSL_SAMPLER_DIM_CUBE) return t->op != nir_texop_txf;
+#endif
+    return t->sampler_dim == GLSL_SAMPLER_DIM_2D;
+}
+
 /* Hand a texture read to the TMU: assign the combined unit, scale pixel
  * coordinates of unnormalised samplers. false = use the memory path. */
 static bool rp_tmu_try(nir_builder *b, struct lower_ctx *lc, nir_tex_instr *t, const struct fmt_desc *f,
@@ -258,7 +266,7 @@ static bool rp_tmu_try(nir_builder *b, struct lower_ctx *lc, nir_tex_instr *t, c
     uint8_t sw[4];
     bool is32;
     if (!tmu_format(f, &mf, sw, &is32)) return false;
-    if (t->is_array || t->is_shadow || t->sampler_dim != GLSL_SAMPLER_DIM_2D ||
+    if (t->is_array || t->is_shadow || !tmu_dim(t) ||
         t->dest_type != nir_type_float32)
         return false;
     const bool sampled =
@@ -308,6 +316,17 @@ static bool rp_tmu_try(nir_builder *b, struct lower_ctx *lc, nir_tex_instr *t, c
     t->texture_index = u;
     t->sampler_index = u;
     if (t->op == nir_texop_txf) t->backend_flags = u;
+#ifdef MALUM_G77_METAL
+    /* With Apple's level (cube_rho2), and within the sampler's limits: with gradients of its own the Mali does not look at those
+     * (levels.m on the chip: "2 only" read every level, 99 % of the pixels off). */
+    if (t->op == nir_texop_txd) {
+        nir_def *lod = implicit_lod(b, lc, t, slot, s, t->src[nir_tex_instr_src_index(t, nir_tex_src_coord)].src.ssa, false);
+        nir_tex_instr_remove_src(t, nir_tex_instr_src_index(t, nir_tex_src_ddx));
+        nir_tex_instr_remove_src(t, nir_tex_instr_src_index(t, nir_tex_src_ddy));
+        nir_tex_instr_add_src(t, nir_tex_src_lod, lod);
+        t->op = nir_texop_txl;
+    }
+#endif
     if (sampled) tmu_quantise_lod(b, t, s);
 #ifdef MALUM_G77_METAL
     /* The Mali rounds as Apple's GPUs do: with the correction every texture of tests/g77/levels.m was further off on the

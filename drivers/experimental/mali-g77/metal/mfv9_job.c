@@ -383,20 +383,36 @@ static bool environment(struct draw_state *s, struct g77_shader_env *e, const st
     return true;
 }
 
+/* The size of a client's memory is that of the texture in it, wherever that begins, and other things can be bound there. */
 static uint32_t bytes_behind(const struct mf_bo *bo, uint32_t at) {
-    return bo->size == ~0u ? 1u << 30 : bo->size > at ? bo->size - at : 0;
+    return bo->size == ~0u || bo->client_mapped ? 1u << 30 : bo->size > at ? bo->size - at : 0;
 }
 
+static uint32_t levels_of(const struct mf_surface *x) {
+    return x && x->levels > 1 && x->level_at ? x->levels : 1;
+}
+static uint32_t planes_of(const struct mf_surface *x) {
+    return levels_of(x) * (x && x->cube ? 6 : 1);
+}
 static void texture(struct mf_job *job, const struct mf_texture_binding *b, uint32_t *tx, uint32_t *pl,
                     uint32_t pl_va, uint32_t *sm) {
     const struct mf_surface *x = b->surface;
     const struct mfv9_format f = mfv9_format(x->format);
     if (!f.ok || x->tiling != MF_TILING_RASTER) job->failed = true;
-    if (f.astc8)
-        g77_plane_astc8(pl, x->bo->offset + x->offset, x->stride, (x->height + 7) / 8, !f.srgb);
-    else
-        g77_plane_linear(pl, x->bo->offset + x->offset, x->stride, x->height, f.clump);
+    const uint32_t levels = levels_of(x);
+    for (uint32_t i = 0; i < planes_of(x); i++, pl += 8) {
+        const uint32_t l = i % levels, stride = l ? x->level_stride[l] : x->stride,
+                       height = x->height >> l ? x->height >> l : 1,
+                       rows = f.astc8 ? (height + 7) / 8 : height,
+                       at = x->bo->offset + (l ? x->level_at[l] : x->offset) + i / levels * stride * rows;
+        if (f.astc8)
+            g77_plane_astc8(pl, at, stride, rows, !f.srgb);
+        else
+            g77_plane_linear(pl, at, stride, rows, f.clump);
+    }
     g77_texture_2d(tx, x->width, x->height, f.texture, pl_va);
+    if (levels > 1) g77_texture_levels(tx, levels);
+    if (x->cube) g77_texture_cube(tx);
     if (b->swizzle_explicit) { /* MTLTextureSwizzle: zero, one, red .. alpha */
         static const uint8_t channel[] = {4, 5, 0, 1, 2, 3};
         uint32_t s = 0;
@@ -411,6 +427,7 @@ static void texture(struct mf_job *job, const struct mf_texture_binding *b, uint
                                        G77_WRAP_MIRROR_ONCE};
         g77_sampler_state(sm, wrap[b->wrap_s < 5 ? b->wrap_s : 1], wrap[b->wrap_t < 5 ? b->wrap_t : 1],
                           b->min_linear, b->mag_linear, b->border == 2, b->border >= 1, !b->texels);
+        if (levels > 1) g77_sampler_levels(sm, b->mip_filter == 2, b->min_lod, b->max_lod);
     }
     mf_job_add_bo(job, x->bo);
 }
@@ -456,10 +473,13 @@ static uint64_t resources(struct mf_job *job, const struct mf_draw *d) {
     uint32_t textures = 0, samplers = 0, planes;
     if (d->num_textures) {
         uint32_t *tx = take(&job->indirect, d->num_textures * 32, 64, &textures);
-        uint32_t *pl = take(&job->indirect, d->num_textures * 32, 64, &planes);
-        uint32_t *sm = take(&job->indirect, d->num_textures * 32, 64, &samplers);
+        uint32_t count = 0;
         for (uint32_t i = 0; i < d->num_textures; i++)
-            texture(job, &d->textures[i], tx + 8 * i, pl + 8 * i, planes + 32 * i, sm + 8 * i);
+            count += planes_of(d->textures[i].surface);
+        uint32_t *pl = take(&job->indirect, count * 32, 64, &planes);
+        uint32_t *sm = take(&job->indirect, d->num_textures * 32, 64, &samplers);
+        for (uint32_t i = 0, l = 0; i < d->num_textures; l += planes_of(d->textures[i++].surface))
+            texture(job, &d->textures[i], tx + 8 * i, pl + 8 * l, planes + 32 * l, sm + 8 * i);
     }
     uint32_t *t = take(&job->indirect, A2M_TABLE_SLOTS * 16, 64, &table);
     if (d->num_textures) {
@@ -768,7 +788,8 @@ bool mf_job_append(struct mf_job *dst, const struct mf_job *src) {
         bool have = bo == src->bcl_bo || bo == src->rcl_bo || bo == src->tile_alloc;
         if (!have && mfv9_job_find(dst, bo) < 0) fresh[nfresh++] = bo;
     }
-    if (dst->bo_count + nfresh > mf_job_bos(dst->dev) || !mf_job_has_room(dst, bytes + 1024, 4096)) return false;
+    if (dst->bo_count + nfresh > mf_job_bos(dst->dev) || !mf_job_has_room(dst, bytes + 1024, 4096))
+        return false;
     for (uint32_t i = 0; i < src->bo_count;
          i++) { /* known ones: a CPU write either job knows of, the larger size */
         struct mf_bo *bo = src->bos[i];

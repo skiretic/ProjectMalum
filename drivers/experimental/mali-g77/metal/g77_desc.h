@@ -410,6 +410,15 @@ static inline void g77_texture_2d(g77_u32 *w, unsigned width, unsigned height, u
     g77_bits(w, 2, 0, 12, G77_SWIZZLE_RGBA);
     g77_addr(w, 4, plane);
 }
+/* six planes for each level: the levels of +X, those of -X, +Y, -Y, +Z, -Z */
+static inline void g77_texture_cube(g77_u32 *w) {
+    w[0] &= ~(7u << 4);
+}
+/* 'n' levels: as many planes at 'plane', the largest first */
+static inline void g77_texture_levels(g77_u32 *w, unsigned n) {
+    g77_bits(w, 2, 16, 5, n - 1);
+    g77_bits(w, 3, 16, 13, (n - 1) << 8);
+}
 /* 'n' pictures one behind the other: as many planes at 'plane' */
 static inline void g77_texture_layers(g77_u32 *w, unsigned n) {
     g77_bits(w, 6, 0, 16, n - 1);
@@ -468,6 +477,13 @@ static inline void g77_sampler_state(g77_u32 *w, unsigned wrap_s, unsigned wrap_
     g77_bits(w, 0, 28, 1, !mag_linear);
     if (white) g77_float(w, 4, 1.0f), g77_float(w, 5, 1.0f), g77_float(w, 6, 1.0f);
     if (opaque) g77_float(w, 7, 1.0f);
+}
+
+/* between two levels: 'linear' or the nearest one. The limits are in 1/256 of a level */
+static inline void g77_sampler_levels(g77_u32 *w, int linear, unsigned min_lod, unsigned max_lod) {
+    g77_bits(w, 0, 30, 2, linear ? 3 : 0);
+    g77_bits(w, 1, 0, 13, min_lod);
+    g77_bits(w, 1, 16, 13, max_lod);
 }
 
 /* ---- blending: 16 bytes per target. Equations: rgb | alpha << 12 | write mask << 28 ------------------ */

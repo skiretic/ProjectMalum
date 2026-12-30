@@ -532,25 +532,64 @@ static const uint8_t *astc_pixel(const uint8_t block[16], bool srgb, unsigned x,
     return k.pixels + 32 * y + 4 * x;
 }
 
-// Textures, for every kind of shader. The simulated ones have one level.
+// Textures, for every kind of shader. The simulated ones have no levels in arrays.
 inline void Stage::fill_texture(nx_env &e) {
     e.texture_size = [](void *c, uint32_t texture, uint32_t size[2]) {
         u32 t[8];
-        if (!((Stage *)c)->descriptor(texture, t, 32) || bits(t, 0, 0, 4) != 2 || bits(t, 0, 4, 3) != 2) return false;
+        if (!((Stage *)c)->descriptor(texture, t, 32) || bits(t, 0, 0, 4) != 2 || bits(t, 0, 4, 3) % 2) return false;
         size[0] = bits(t, 1, 0, 16) + 1, size[1] = bits(t, 1, 16, 16) + 1;
         return true;
     };
     e.texture = [](void *c, unsigned lane, uint32_t texture, uint32_t sampler, bool fetch, bool computed, float lod, const float *uv, const int32_t *xy, uint32_t layer, uint32_t out[4]) {
         Stage &s = *(Stage *)c;
         u32 t[8], pl[8], sm[8];
-        if (!s.descriptor(texture, t, 32) || bits(t, 0, 0, 4) != 2 || bits(t, 0, 4, 3) != 2) return false;
+        if (!s.descriptor(texture, t, 32) || bits(t, 0, 0, 4) != 2 || bits(t, 0, 4, 3) % 2) return false;
+        float flat[8]; // a cube: the face is in the upper bits of the first coordinate, which are those of any number from 0 to 1
+        const bool cube = !bits(t, 0, 4, 3);
+        u32 face = 0;
+        if (cube) {
+            u32 word[4];
+            const float *q = uv - 2 * lane;
+            for (int l = 0; l < 4; l++) {
+                memcpy(&word[l], &q[2 * l], 4);
+                u32 low = word[l] & 0x1fffffff;
+                if (low) low |= 1u << 29;
+                if (low == 1u << 29) low = 0;
+                flat[2 * l] = as_float(low), flat[2 * l + 1] = q[2 * l + 1];
+            }
+            face = word[lane] >> 29;
+            for (int l = 1; l < 4; l++) // of two faces: no difference
+                if (word[l] >> 29 != word[0] >> 29) flat[2 * l] = flat[0], flat[2 * l + 1] = flat[1];
+            u32 own = word[lane] & 0x1fffffff;
+            static thread_local float mine[8];
+            memcpy(mine, flat, sizeof(mine));
+            if (computed && (word[1] >> 29 != word[0] >> 29 || word[2] >> 29 != word[0] >> 29)) lod = -100;
+            mine[2 * lane] = own ? as_float(own | 1u << 29) : 0, mine[2 * lane + 1] = q[2 * lane + 1];
+            uv = mine + 2 * lane;
+            if (face > 5 || layer) return false;
+        }
         layer = std::min(layer, bits(t, 6, 0, 16)); // the last one
-        s.g.get(addr(t, 4) + 32 * layer, pl, 32);
+        const u32 levels = bits(t, 2, 16, 5) + 1, W0 = bits(t, 1, 0, 16) + 1, H0 = bits(t, 1, 16, 16) + 1;
+        if (levels > 1 && layer) return false;
+        if (!fetch && (!s.descriptor(sampler, sm, 32) || bits(sm, 0, 0, 4) != 1)) return false;
+        if (computed) { // from the quad's coordinates
+            const float *q = uv - 2 * lane;
+            const float tw = bits(sm, 0, 25, 1) ? W0 : 1, th = bits(sm, 0, 25, 1) ? H0 : 1;
+            const float ax = (q[2] - q[0]) * tw, ay = (q[3] - q[1]) * th, bx = (q[4] - q[0]) * tw, by = (q[5] - q[1]) * th;
+            lod += 0.5f * std::log2(std::max(ax * ax + ay * ay, bx * bx + by * by));
+        }
+        if (levels > 1 && !fetch) lod = std::min(std::max(lod, bits(sm, 1, 0, 13) / 256.0f), bits(sm, 1, 16, 13) / 256.0f);
+        const bool trilinear = levels > 1 && !fetch && bits(sm, 0, 30, 2) == 3;
+        const float at = std::isfinite(lod) ? std::clamp(lod, 0.0f, float(std::min(levels - 1, bits(t, 3, 16, 13) >> 8))) : 0;
+        const u32 first = levels == 1 ? 0 : trilinear || fetch ? (u32)at : (u32)std::ceil(at - 0.5f);
+        const float between = trilinear ? std::floor((at - first) * 256) / 256 : 0;
+        const auto sample = [&](const u32 level, u32 *w) {
+        s.g.get(addr(t, 4) + 32 * (layer + face * levels + level), pl, 32);
         if (bits(pl, 0, 0, 4) != 10 || bits(pl, 0, 8, 4) != 2) return false;
-        const u32 format = bits(t, 0, 10, 22), W = bits(t, 1, 0, 16) + 1, H = bits(t, 1, 16, 16) + 1, order = format & 0xfff;
+        const u32 format = bits(t, 0, 10, 22), W = std::max(W0 >> level, 1u), H = std::max(H0 >> level, 1u), order = format & 0xfff;
         const Format type(format >> 12 & 255);
         const bool srgb = format >> 20 & 1;
-        const u64 base = addr(pl, 2);
+        const u64 base = addr(pl, 2), base_ = base;
         const bool astc = bits(pl, 0, 4, 4) == 4; // the format is that of the decoded pixels
         const u32 bytes = astc ? 16 : type.bytes();
         if (astc) CHECK((format >> 12 & 255) == (srgb ? 187u : 223u) && bits(pl, 0, 24, 8) == (4u << 2 | 4u << 5 | (srgb ? 0 : 2)) && !(base & 63) && !(pl[4] & 63) && pl[4] >= (W + 7) / 8 * 16 && pl[1] >= pl[4] * ((H + 7) / 8), "plane of ASTC blocks: %08x", pl[0]);
@@ -559,6 +598,21 @@ inline void Stage::fill_texture(nx_env &e) {
         const bool integer = !astc && type.integer();
         u32 edge[4] = {0, 0, 0, 0};
         const auto texel = [&](int x, int y, u32 *w) {
+            u64 base = base_;
+            if (cube && (x < 0 || y < 0 || x >= (int)W || y >= (int)H)) { // of the face next to this one; at a corner, of one of the two
+                if ((x < 0 || x >= (int)W) && (y < 0 || y >= (int)H)) y = std::clamp(y, 0, (int)H - 1);
+                const float a = (2 * x + 1.0f) / W - 1, b = (2 * y + 1.0f) / H - 1;
+                const float all[6][3] = {{1, -b, -a}, {-1, -b, a}, {a, 1, b}, {a, -1, -b}, {a, -b, 1}, {-a, -b, -1}}, *v = all[face];
+                const int i = std::fabs(v[0]) > 1 ? 0 : std::fabs(v[1]) > 1 ? 1 : 2;
+                // the coordinate that is beyond the edge is the larger one now
+                const float m = std::fabs(v[i]);
+                const u32 to = 2 * i + (v[i] < 0);
+                const float s1[6] = {-v[2], v[2], v[0], v[0], v[0], -v[0]}, t1[6] = {-v[1], -v[1], v[2], -v[2], -v[1], -v[1]};
+                x = std::clamp(int((s1[to] / m + 1) / 2 * W), 0, (int)W - 1), y = std::clamp(int((t1[to] / m + 1) / 2 * H), 0, (int)H - 1);
+                u32 other[8];
+                s.g.get(addr(t, 4) + 32 * (to * levels + level), other, 32);
+                base = addr(other, 2);
+            }
             if (x < 0 || y < 0 || x >= (int)W || y >= (int)H) { memcpy(w, edge, 16); return; }
             uint8_t b[16];
             if (astc) {
@@ -572,11 +626,9 @@ inline void Stage::fill_texture(nx_env &e) {
             if (order & 4) std::swap(w[0], w[2]);
             if (srgb) for (int i = 0; i < 3; i++) w[i] = as_u32(to_linear(as_float(w[i])));
         };
-        u32 w[4];
         if (fetch) {
             texel(xy[0], xy[1], w);
         } else {
-            if (!s.descriptor(sampler, sm, 32) || bits(sm, 0, 0, 4) != 1) return false;
             memcpy(edge, sm + 4, 16);
             float u = uv[0], v = uv[1];
             if (bits(sm, 0, 25, 1)) u *= W, v *= H;
@@ -589,13 +641,7 @@ inline void Stage::fill_texture(nx_env &e) {
                 default: return std::clamp(i, 0, n - 1);
                 }
             };
-            const u32 mu = bits(sm, 0, 16, 4), mv = bits(sm, 0, 12, 4);
-            if (computed) { // from the quad's coordinates
-                const float *q = uv - 2 * lane;
-                const float tw = bits(sm, 0, 25, 1) ? W : 1, th = bits(sm, 0, 25, 1) ? H : 1;
-                const float ax = (q[2] - q[0]) * tw, ay = (q[3] - q[1]) * th, bx = (q[4] - q[0]) * tw, by = (q[5] - q[1]) * th;
-                lod += 0.5f * std::log2(std::max(ax * ax + ay * ay, bx * bx + by * by));
-            }
+            const u32 mu = cube ? G77_WRAP_BORDER : bits(sm, 0, 16, 4), mv = cube ? G77_WRAP_BORDER : bits(sm, 0, 12, 4);
             const bool nearest = bits(sm, 0, lod > 0 ? 27 : 28, 1);
             if (!std::isfinite(u) || !std::isfinite(v)) u = v = 0;
             u = std::clamp(u, -1e8f, 1e8f), v = std::clamp(v, -1e8f, 1e8f);
@@ -616,9 +662,18 @@ inline void Stage::fill_texture(nx_env &e) {
                 memcpy(w, f, 16);
             }
         }
+        return true;
+        };
+        u32 w[4], more[4];
+        if (!sample(first, w)) return false;
+        if (between > 0 && first + 1 < levels) {
+            if (!sample(first + 1, more)) return false;
+            for (int i = 0; i < 4; i++) w[i] = as_u32(as_float(w[i]) * (1 - between) + as_float(more[i]) * between);
+        }
+        const bool whole = bits(pl, 0, 4, 4) != 4 && Format(bits(t, 0, 10, 22) >> 12 & 255).integer();
         for (int i = 0; i < 4; i++) {
             const u32 c = bits(t, 2, 3 * i, 3);
-            out[i] = c < 4 ? w[c] : c == 4 ? 0 : integer ? 1 : as_u32(1.0f);
+            out[i] = c < 4 ? w[c] : c == 4 ? 0 : whole ? 1 : as_u32(1.0f);
         }
         return true;
     };

@@ -968,12 +968,15 @@ static const struct sampler_key *smp_key(struct lower_ctx *lc, unsigned s) {
 
 /* A cube's rho squared, in texels. The derivatives are the direction's, taken to the face of this pixel: those of cube_face's
  * coordinates are wrong in a quad that lies on two faces, which then read the smallest level, a dotted line along the cube's edges. */
-static nir_def *cube_rho2(nir_builder *b, nir_def *coord, nir_def *size) {
+/* 'given': the shader's own gradients. Apple's GPUs take what they have along the face, and do not count that a step
+ * towards or away from the face moves the place on it too (4096 random samples: level within 0.1 of this always, with
+ * the other term for a quarter of them). */
+static nir_def *cube_rho2(nir_builder *b, nir_def *coord, nir_def *ddx, nir_def *ddy, nir_def *size, bool given) {
     nir_def *p = nir_trim_vector(b, coord, 3), *a = nir_fabs(b, p);
     nir_def *ax = nir_channel(b, a, 0), *ay = nir_channel(b, a, 1), *az = nir_channel(b, a, 2);
     nir_def *on_x = nir_iand(b, nir_fge(b, ax, ay), nir_fge(b, ax, az)), *on_y = nir_fge(b, ay, az);
     static const unsigned yzx[3] = {1, 2, 0}, xzy[3] = {0, 2, 1};
-    nir_def *v[3] = {p, nir_ddx(b, p), nir_ddy(b, p)}; /* each: the two along the face, then the largest */
+    nir_def *v[3] = {p, ddx, ddy}; /* each: the two along the face, then the largest */
     for (int i = 0; i < 3; i++)
         v[i] = nir_bcsel(b, on_x, nir_swizzle(b, v[i], yzx, 3),
                          nir_bcsel(b, on_y, nir_swizzle(b, v[i], xzy, 3), v[i]));
@@ -981,32 +984,35 @@ static nir_def *cube_rho2(nir_builder *b, nir_def *coord, nir_def *size) {
             *at = nir_fmul(b, nir_trim_vector(b, v[0], 2), over);
     nir_def *scale = nir_fmul(b, nir_fmul_imm(b, size, 0.5), over), *rho2[2]; /* a face goes from -1 to 1 */
     for (int i = 0; i < 2; i++) {
-        nir_def *d = nir_fmul(
-            b, nir_fsub(b, nir_trim_vector(b, v[i + 1], 2), nir_fmul(b, at, nir_channel(b, v[i + 1], 2))),
-            scale);
+        nir_def *d = nir_trim_vector(b, v[i + 1], 2);
+        if (!given) d = nir_fsub(b, d, nir_fmul(b, at, nir_channel(b, v[i + 1], 2)));
+        d = nir_fmul(b, d, scale);
         rho2[i] = nir_fdot(b, d, d);
     }
     return nir_fmax(b, rho2[0], rho2[1]);
 }
 
-/* The implicit LOD of a fragment function's sample: log2 of the larger footprint (texels per
+/* The LOD of a sample with gradients, or the implicit one of a fragment function's: log2 of the larger footprint (texels per
  * pixel along x or y; cubes: on the face the direction selects) */
 static nir_def *implicit_lod(nir_builder *b, const struct lower_ctx *lc, const nir_tex_instr *tex, unsigned t,
                              const struct sampler_key *s, nir_def *coord, bool is_1d) {
     nir_def *size = nir_u2f32(b, param(b, PARAM_TEX + 16 * (lc->tex_param_base + t), 2));
-    nir_def *uv, *scale;
+    nir_def *scale;
+    const int xi = nir_tex_instr_src_index(tex, nir_tex_src_ddx), yi = nir_tex_instr_src_index(tex, nir_tex_src_ddy);
+    const unsigned n = is_1d ? 1 : tex->sampler_dim == GLSL_SAMPLER_DIM_CUBE || tex->sampler_dim == GLSL_SAMPLER_DIM_3D ? 3 : 2;
+    nir_def *place = nir_trim_vector(b, coord, n);
+    nir_def *gx = xi >= 0 ? nir_trim_vector(b, tex->src[xi].src.ssa, n) : nir_ddx(b, place),
+            *gy = yi >= 0 ? nir_trim_vector(b, tex->src[yi].src.ssa, n) : nir_ddy(b, place);
     if (tex->sampler_dim == GLSL_SAMPLER_DIM_CUBE) {
-        return nir_fmul_imm(b, nir_flog2(b, cube_rho2(b, coord, size)), 0.5);
+        return nir_fmul_imm(b, nir_flog2(b, cube_rho2(b, coord, gx, gy, size, xi >= 0)), 0.5);
     } else if (tex->sampler_dim == GLSL_SAMPLER_DIM_3D) {
-        uv = nir_trim_vector(b, coord, 3);
         nir_def *dd = nir_u2f32(b, tex_layers(b, lc, t, true, NULL));
         scale = s->normalized ? nir_vec3(b, nir_channel(b, size, 0), nir_channel(b, size, 1), dd)
                               : nir_imm_vec3(b, 1.0f, 1.0f, 1.0f);
     } else {
-        uv = is_1d ? nir_channel(b, coord, 0) : nir_trim_vector(b, coord, 2);
         scale = s->normalized ? (is_1d ? nir_channel(b, size, 0) : size) : nir_imm_floatN_t(b, 1.0, 32);
     }
-    nir_def *dx = nir_fmul(b, nir_ddx(b, uv), scale), *dy = nir_fmul(b, nir_ddy(b, uv), scale);
+    nir_def *dx = nir_fmul(b, gx, scale), *dy = nir_fmul(b, gy, scale);
     nir_def *rho2 = nir_fmax(b, nir_fdot(b, dx, dx), nir_fdot(b, dy, dy));
     return nir_fmul_imm(b, nir_flog2(b, rho2), 0.5);
 }
@@ -1043,6 +1049,8 @@ static nir_def *sample_filtered(nir_builder *b, const struct lower_ctx *lc, cons
     nir_def *lod = NULL; /* NULL: LOD 0 */
     if (tex->op == nir_texop_txl && li >= 0)
         lod = tex->src[li].src.ssa;
+    else if (tex->op == nir_texop_txd)
+        lod = implicit_lod(b, lc, tex, t, s, coord, is_1d);
     else if (b->shader->info.stage == MESA_SHADER_FRAGMENT &&
              (tex->op == nir_texop_tex || tex->op == nir_texop_txb))
         lod = implicit_lod(b, lc, tex, t, s, coord, is_1d);

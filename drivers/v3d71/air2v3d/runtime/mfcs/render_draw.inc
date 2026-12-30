@@ -863,6 +863,8 @@ static int rp_draw(struct mfrp_pass *ps, const struct mfrp_draw_state *st, const
         const uint32_t copies = ps->nshadow;
 #ifdef MALUM_G77_METAL
         tb->surface = rp_texture(ps, &bt_eff, mf, &direct[u], err, err_size);
+        direct[u].levels = bt_eff.levels, direct[u].cube = bt->kind == MFCS_TEX_CUBE;
+        direct[u].level_at = bt->level_offset, direct[u].level_stride = bt->level_pitch;
 #else
         tb->surface = rp_shadow(ps, &bt_eff, mf, err, err_size);
 #endif

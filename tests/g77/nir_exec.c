@@ -281,6 +281,19 @@ static void intrinsic(struct run *r, nir_intrinsic_instr *in, uint32_t mask) {
     case nir_intrinsic_load_sample_mask_in: FOR_LANES(mask) put(r, &in->def, l, &e->raster[l]); break;
     case nir_intrinsic_load_sample_id: FOR_LANES(mask) put(r, &in->def, l, &e->sample); break;
     case nir_intrinsic_load_sample_centroid_pan: FOR_LANES(mask) { w[0] = 0; put(r, &in->def, l, w); } break;
+    case nir_intrinsic_cubeface_pan: FOR_LANES(mask) {
+        const float v[3] = {f32(r, in->src[0], 0, l), f32(r, in->src[1], 0, l), f32(r, in->src[2], 0, l)}, a[3] = {fabsf(v[0]), fabsf(v[1]), fabsf(v[2])};
+        const unsigned i = a[0] >= a[1] && a[0] >= a[2] ? 0 : a[1] >= a[2] ? 1 : 2;
+        memcpy(w, &a[i], 4), w[1] = (2 * i + signbit(v[i])) << 29;
+        put(r, &in->def, l, w);
+    } break;
+    case nir_intrinsic_cube_ssel_pan: case nir_intrinsic_cube_tsel_pan: FOR_LANES(mask) { /* z x face; y z face */
+        const float a = f32(r, in->src[0], 0, l), b = f32(r, in->src[1], 0, l);
+        const unsigned face = u32(r, in->src[2], 0, l) >> 29;
+        const float s[6] = {-a, a, b, b, b, -b}, t[6] = {-a, -a, b, -b, -a, -a};
+        memcpy(w, in->intrinsic == nir_intrinsic_cube_ssel_pan ? &s[face] : &t[face], 4);
+        put(r, &in->def, l, w);
+    } break;
     case nir_intrinsic_atest_pan:
         FOR_LANES(mask) {
             w[0] = u32(r, in->src[0], 0, l);
@@ -446,10 +459,10 @@ static void texture(struct run *r, nir_tex_instr *t, uint32_t mask) {
     const bool wide = t->backend_flags & 1; /* two full handles; otherwise both in one word */
     int at = nir_tex_instr_src_index(t, nir_tex_src_backend1);
     if (at < 0) at = nir_tex_instr_src_index(t, nir_tex_src_coord);
-    if (th < 0 || at < 0 || (t->sampler_dim != GLSL_SAMPLER_DIM_2D && t->sampler_dim != GLSL_SAMPLER_DIM_RECT) || (t->is_array && t->op != nir_texop_txf) || t->is_shadow ||
+    if (th < 0 || at < 0 || (t->sampler_dim != GLSL_SAMPLER_DIM_2D && t->sampler_dim != GLSL_SAMPLER_DIM_RECT && t->sampler_dim != GLSL_SAMPLER_DIM_CUBE) || (t->is_array && t->op != nir_texop_txf) || t->is_shadow ||
         (t->op != nir_texop_tex && t->op != nir_texop_txl && t->op != nir_texop_txf && t->op != nir_texop_txb &&
          t->op != nir_texop_txd && t->op != nir_texop_gradient_pan) ||
-        (t->backend_flags & 0xc) /* offsets, comparisons */ || (t->backend_flags >> 1 & 1) != t->is_array)
+        (t->backend_flags & (t->op == nir_texop_txf ? 0x8 : 0xc)) /* offsets, comparisons */ || (t->backend_flags >> 1 & 1) != t->is_array)
     {
         static char what[96];
         snprintf(what, sizeof(what), "texture operation %d, dimension %d%s%s, flags %#x, sources %d %d", t->op, t->sampler_dim,
@@ -473,8 +486,12 @@ static void texture(struct run *r, nir_tex_instr *t, uint32_t mask) {
                 const float (*q)[2] = (const float (*)[2])all + (l & ~3u);
                 for (unsigned c = 0; c < 2; c++) d[2 * c] = q[1][c] - q[0][c], d[2 * c + 1] = q[2][c] - q[0][c];
             }
+            float x, y;
+            if (t->sampler_dim == GLSL_SAMPLER_DIM_CUBE) { /* the direction's, x and y in turn; the rest is in the second word: not modelled */
+                return fail(r, "unknown", "gradient on a cube");
+            }
             for (unsigned c = 0; c < 4; c++) d[c] *= (float)size[c / 2];
-            const float x = d[0] * d[0] + d[2] * d[2], y = d[1] * d[1] + d[3] * d[3];
+            x = d[0] * d[0] + d[2] * d[2], y = d[1] * d[1] + d[3] * d[3];
             const float level = 0.5f * log2f(x > y ? x : y) * 256;
             g[0] = (uint16_t)(int16_t)(level > 32767 ? 32767 : level > -32768 ? level : -32768);
             put(r, &t->def, l, g);
@@ -482,7 +499,9 @@ static void texture(struct run *r, nir_tex_instr *t, uint32_t mask) {
         }
         const unsigned lod_mode = t->backend_flags >> 4 & 7; /* BI_VA_LOD_MODE_* */
         /* behind the coordinates: the level or what is added to it, in 1/256 */
-        const float lod = (t->op == nir_texop_txb || t->op == nir_texop_txl || t->op == nir_texop_txd) && nir_src_num_components(t->src[at].src) > 2
+        const float lod = t->op == nir_texop_txf && t->backend_flags & 4 ? (float)(u32(r, t->src[at].src, t->is_array ? 3 : 2, l) >> 24)
+                          : t->op == nir_texop_txf ? (float)(wide ? 0 : u32(r, t->src[th].src, 1, l) >> 12 & 15)
+                          : (t->op == nir_texop_txb || t->op == nir_texop_txl || t->op == nir_texop_txd) && nir_src_num_components(t->src[at].src) > 2
                               ? (int16_t)u32(r, t->src[at].src, 2, l) / 256.0f : 0;
         if (!r->e->texture(r->e->ctx, l & 3, h, sampler, t->op == nir_texop_txf, lod_mode == 1 || lod_mode == 3, lod, uv, xy, t->is_array ? u32(r, t->src[at].src, 2, l) : 0, w))
             return fail(r, "fault,", "texture");
