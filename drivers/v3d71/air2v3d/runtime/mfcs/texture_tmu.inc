@@ -73,6 +73,18 @@ static int tmu_format(const struct fmt_desc *f, enum mf_format *mf, uint8_t sw[4
         *is32 = true;
         s = r;
         break;
+#ifdef MALUM_G77_METAL
+    case F_BC: {
+        static const uint8_t bc[7][2] = {
+            {MF_FORMAT_BC1, MF_FORMAT_BC1_SRGB},  {MF_FORMAT_BC2, MF_FORMAT_BC2_SRGB},
+            {MF_FORMAT_BC3, MF_FORMAT_BC3_SRGB},  {MF_FORMAT_BC4, MF_FORMAT_BC4_SNORM},
+            {MF_FORMAT_BC5, MF_FORMAT_BC5_SNORM}, {MF_FORMAT_BC6H, MF_FORMAT_BC6H_SIGNED},
+            {MF_FORMAT_BC7, MF_FORMAT_BC7_SRGB}};
+        *mf = (enum mf_format)bc[f->nc - 1][f->srgb || f->sgn];
+        s = f->nc == 4 ? r : f->nc == 5 ? rg : f->nc == 6 ? rgb : rgba;
+        break;
+    }
+#endif
     default:
         return 0;
     }
@@ -468,7 +480,7 @@ static bool lower_instr(nir_builder *b, nir_instr *instr, void *data) {
                 y = is_1d ? y : nir_imin(b, nir_imax(b, y, nir_imm_int(b, 0)), nir_iadd_imm(b, h, -1));
                 if (layer)
                     base_off = layer_off(
-                        b, base_off,
+                        b, f, base_off,
                         nir_umin(b, layer, nir_iadd_imm(b, tex_layers(b, lc, slot, is_3d, lod), -1)), h,
                         pitch);
                 res = nir_bcsel(b, in, fetch_at(b, lc, f, slot, x, y, w, pitch, base_off),

@@ -519,6 +519,7 @@ int mfrp_can_join(struct mfrp_pipeline *p) {
 bool mfrp_draw_constants = true; /* "constants" in malum_off, for the Mali */
 bool mfrp_sample_levels = true; /* "levels" in malum_off, for the Mali */
 #ifdef MALUM_G77_METAL
+bool mfrp_sample_bc = true; /* "bcunit" in malum_off: shaders decode BC blocks */
 /* The Mali's texture unit reads the texture's own memory. It takes levels at addresses and with rows in steps of 64 bytes;
  * the shader reads other textures itself. */
 static bool rp_levels_fit(const struct mfcs_texture *x) {
@@ -538,6 +539,7 @@ static uint32_t rp_not_sampled(const struct mfrp_pipeline *p, const struct mfrp_
                   ? (x->layers ? x->layers : 1) * (x->levels ? x->levels : 1) > MF_MAX_PLANES
                   : x->layers > 1 || x->kind != MFCS_TEX_2D) ||
              (x->va + x->offset) % 64 || x->pitch % 64 ||
+             (!mfrp_sample_bc && fmt_is_bc(fmt_lookup(x->pixel_format))) ||
              (x->levels > 1 && !rp_levels_fit(x))))
             mask |= 1u << t;
     }

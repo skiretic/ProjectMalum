@@ -399,7 +399,7 @@ struct cs_shadow_ref {
 
 static uint32_t tex_byte_span(const struct mfcs_texture *bt) {
     const struct fmt_desc *fmt = fmt_lookup(bt->pixel_format);
-    const uint32_t side = fmt && fmt->id == F_ASTC_8X8 ? 8 : 1;
+    const uint32_t side = fmt_side(fmt);
     const uint32_t ly0 = bt->layers > 1 ? bt->layers : 1;
     /* a 4x multisample texture has twice as many rows as pixels (V3D's sample layout) */
     uint32_t span = bt->pitch * ((bt->height + side - 1) / side) * ly0 * (bt->kind == MFCS_TEX_2D_MS ? 2 : 1);
@@ -622,8 +622,9 @@ int mfcs_dispatch(struct mfcs_pipeline *p, struct mfcs_bindings *bind, const uin
                      bt->pixel_format);
             return 0;
         }
-        if (f && f->id == F_ASTC_8X8 && (p->tex_write_mask & (1u << t))) {
-            snprintf(err, err_size, "%s: texture %u (ASTC) cannot be written", p->name, t);
+        if (fmt_side(f) > 1 && (p->tex_write_mask & (1u << t))) {
+            snprintf(err, err_size, "%s: texture %u (format %u, compressed) cannot be written", p->name, t,
+                     bt->pixel_format);
             return 0;
         }
         if (fmt_is_subsampled(f) && (p->tex_write_mask & (1u << t))) {

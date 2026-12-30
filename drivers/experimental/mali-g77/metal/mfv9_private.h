@@ -63,7 +63,8 @@ struct mfv9_format {
     uint32_t tile_format; /* conversion for blending and LD_TILE */
     uint32_t texture;     /* pixel format of a texture on the same memory */
     uint32_t clump;       /* its plane's */
-    uint32_t cpp;
+    uint32_t cpp;         /* bytes of a pixel, or of a block of side x side pixels */
+    uint32_t side;
 };
 struct mfv9_format mfv9_format(enum mf_format f);
 /* of a vertex attribute (enum mf_attr_type) */

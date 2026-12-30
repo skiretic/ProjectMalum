@@ -13,6 +13,8 @@ enum { NX_LANES = 16, NX_QUAD = 4 };
 
 /* 8x8 pixels of ASTC, as RGBA bytes */
 void nx_astc8(const uint8_t block[16], bool srgb, uint8_t pixels[256]);
+/* one pixel of a BC block; 'which' is the plane's clump format, sRGB values stay encoded. false: no such format */
+bool nx_bc(uint32_t which, const uint8_t *block, unsigned x, unsigned y, float rgba[4]);
 
 /* What surrounds the shader. Memory accesses return false when they fault. */
 struct nx_env {

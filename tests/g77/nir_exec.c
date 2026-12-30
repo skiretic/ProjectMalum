@@ -602,3 +602,11 @@ bool nx_run(struct nx_program *p, struct nx_env *e, uint32_t live) {
 void nx_astc8(const uint8_t block[16], bool srgb, uint8_t pixels[256]) {
     _mesa_unpack_astc_2d_ldr(pixels, 32, block, 16, 8, 8, srgb ? PIPE_FORMAT_ASTC_8x8_SRGB : PIPE_FORMAT_ASTC_8x8);
 }
+
+bool nx_bc(uint32_t which, const uint8_t *block, unsigned x, unsigned y, float rgba[4]) {
+    static const enum pipe_format formats[] = {PIPE_FORMAT_DXT1_RGBA, PIPE_FORMAT_DXT3_RGBA, PIPE_FORMAT_DXT5_RGBA, PIPE_FORMAT_RGTC1_UNORM,
+        PIPE_FORMAT_RGTC1_SNORM, PIPE_FORMAT_RGTC2_UNORM, PIPE_FORMAT_RGTC2_SNORM, PIPE_FORMAT_BPTC_RGB_UFLOAT, PIPE_FORMAT_BPTC_RGB_FLOAT, PIPE_FORMAT_BPTC_RGBA_UNORM};
+    if (which < 48 || which - 48 >= sizeof(formats) / sizeof(formats[0])) return false;
+    util_format_fetch_rgba_func(formats[which - 48])(rgba, block, x, y);
+    return true;
+}

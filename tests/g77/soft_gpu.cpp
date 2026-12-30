@@ -600,12 +600,16 @@ inline void Stage::fill_texture(nx_env &e) {
         const bool srgb = format >> 20 & 1;
         const u64 base = addr(pl, 2), base_ = base;
         const bool astc = bits(pl, 0, 4, 4) == 4; // the format is that of the decoded pixels
-        const u32 bytes = astc ? 16 : type.bytes();
+        const u32 clump = bits(pl, 0, 24, 8), bc = !astc && clump >= 48 && clump < 58 ? clump : 0; // BC1 to BC7: also in the plane
+        const u32 bytes = astc ? 16 : bc ? (bc == 48 || bc == 51 || bc == 52 ? 8 : 16) : type.bytes();
+        static const uint8_t decoded[] = {187, 187, 187, 164, 100, 172, 108, 223, 223, 187};
+        if (bc) CHECK((format >> 12 & 255) == decoded[bc - 48] && (!srgb || decoded[bc - 48] == 187) && !(base & 63) && !(pl[4] & 63) && pl[4] >= (W + 3) / 4 * bytes && pl[1] >= pl[4] * ((H + 3) / 4),
+            "plane of BC blocks: %08x, format %x, %ux%u, row %u, size %u", pl[0], format, W, H, pl[4], pl[1]);
         if (astc) CHECK((format >> 12 & 255) == (srgb ? 187u : 223u) && bits(pl, 0, 24, 8) == (4u << 2 | 4u << 5 | (srgb ? 0 : 2)) && !(base & 63) && !(pl[4] & 63) && pl[4] >= (W + 7) / 8 * 16 && pl[1] >= pl[4] * ((H + 7) / 8), "plane of ASTC blocks: %08x", pl[0]);
         if (!bytes || (bytes & (bytes - 1)) || (order != 0 && order != 4 && order != 16 && order != 20 && order != 240)) return false;
         CHECK(bits(t, 2, 12, 1) == astc, "texel interleave with plane %08x", pl[0]);
-        if (!astc) CHECK(1u << bits(pl, 0, 24, 8) == bytes && !(base & 63) && !(pl[4] & 63), "plane of %u-byte pixels: %08x, format %x, %ux%u, at %llx, row %u", bytes, pl[0], format, W, H, base, pl[4]);
-        const bool integer = !astc && type.integer();
+        if (!astc && !bc) CHECK(1u << bits(pl, 0, 24, 8) == bytes && !(base & 63) && !(pl[4] & 63), "plane of %u-byte pixels: %08x, format %x, %ux%u, at %llx, row %u", bytes, pl[0], format, W, H, base, pl[4]);
+        const bool integer = !astc && !bc && type.integer();
         u32 edge[4] = {0, 0, 0, 0};
         const auto texel = [&](int x, int y, u32 *w) {
             u64 base = base_;
@@ -629,6 +633,11 @@ inline void Stage::fill_texture(nx_env &e) {
                 s.g.get(base + (u64)(y / 8) * pl[4] + (u64)(x / 8) * 16, b, 16);
                 const uint8_t *p = astc_pixel(b, srgb, x & 7, y & 7);
                 for (int i = 0; i < 4; i++) w[i] = as_u32(p[i] / 255.0f);
+            } else if (bc) {
+                float p[4];
+                s.g.get(base + (u64)(y / 4) * pl[4] + (u64)(x / 4) * bytes, b, bytes);
+                CHECK(nx_bc(bc, b, x & 3, y & 3, p), "BC format %u", bc);
+                for (int i = 0; i < 4; i++) w[i] = as_u32(p[i]);
             } else {
                 s.g.get(base + (u64)y * pl[4] + (u64)x * bytes, b, bytes);
                 type.read(b, w);

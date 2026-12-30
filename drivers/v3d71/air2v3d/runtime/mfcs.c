@@ -21,6 +21,7 @@
 #include <string.h>
 
 #include "air2nir.h"
+#include "air_bc.h"
 #include "mfv3d.h"
 #include "mfv3d_iokit.h"
 #include "mfws.h"

@@ -550,7 +550,7 @@ static void texture(struct mf_job *job, const struct mf_texture_binding *b, uint
     for (uint32_t i = 0; pl && i < planes_of(x); i++, pl += 8) {
         const uint32_t l = i % levels, stride = l ? x->level_stride[l] : x->stride,
                        height = x->height >> l ? x->height >> l : 1,
-                       rows = f.astc8 ? (height + 7) / 8 : height,
+                       rows = f.ok ? (height + f.side - 1) / f.side : height,
                        at = x->bo->offset + (l ? x->level_at[l] : x->offset) + i / levels * stride * rows;
         if (f.astc8)
             g77_plane_astc8(pl, at, stride, rows, !f.srgb);

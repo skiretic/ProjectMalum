@@ -66,6 +66,34 @@ static enum pipe_format pipe_format(enum mf_format f) {
         return PIPE_FORMAT_ASTC_8x8_SRGB;
     case MF_FORMAT_RGB9E5:
         return PIPE_FORMAT_R9G9B9E5_FLOAT;
+    case MF_FORMAT_BC1:
+        return PIPE_FORMAT_DXT1_RGBA;
+    case MF_FORMAT_BC1_SRGB:
+        return PIPE_FORMAT_DXT1_SRGBA;
+    case MF_FORMAT_BC2:
+        return PIPE_FORMAT_DXT3_RGBA;
+    case MF_FORMAT_BC2_SRGB:
+        return PIPE_FORMAT_DXT3_SRGBA;
+    case MF_FORMAT_BC3:
+        return PIPE_FORMAT_DXT5_RGBA;
+    case MF_FORMAT_BC3_SRGB:
+        return PIPE_FORMAT_DXT5_SRGBA;
+    case MF_FORMAT_BC4:
+        return PIPE_FORMAT_RGTC1_UNORM;
+    case MF_FORMAT_BC4_SNORM:
+        return PIPE_FORMAT_RGTC1_SNORM;
+    case MF_FORMAT_BC5:
+        return PIPE_FORMAT_RGTC2_UNORM;
+    case MF_FORMAT_BC5_SNORM:
+        return PIPE_FORMAT_RGTC2_SNORM;
+    case MF_FORMAT_BC6H:
+        return PIPE_FORMAT_BPTC_RGB_UFLOAT;
+    case MF_FORMAT_BC6H_SIGNED:
+        return PIPE_FORMAT_BPTC_RGB_FLOAT;
+    case MF_FORMAT_BC7:
+        return PIPE_FORMAT_BPTC_RGBA_UNORM;
+    case MF_FORMAT_BC7_SRGB:
+        return PIPE_FORMAT_BPTC_SRGBA;
 #define X(name, type, bits, cpp, image, pipe)                                                                \
     case MF_FORMAT_##name:                                                                                   \
         return PIPE_FORMAT_##pipe;
@@ -82,6 +110,39 @@ uint32_t mf_format_cpp(enum mf_format f) {
     return util_format_get_blocksize(pipe_format(f));
 }
 
+/* The plane of a texture in BC blocks says which ones; its pixel format is that of the texels. As Mesa has it (MIT):
+ * special_clump_formats in src/panfrost/lib/pan_texture.c. 0: no such format */
+static uint32_t bc_clump(enum mf_format f) {
+    switch (f) {
+    case MF_FORMAT_BC1:
+    case MF_FORMAT_BC1_SRGB:
+        return MALI_CLUMP_FORMAT_BC1_UNORM;
+    case MF_FORMAT_BC2:
+    case MF_FORMAT_BC2_SRGB:
+        return MALI_CLUMP_FORMAT_BC2_UNORM;
+    case MF_FORMAT_BC3:
+    case MF_FORMAT_BC3_SRGB:
+        return MALI_CLUMP_FORMAT_BC3_UNORM;
+    case MF_FORMAT_BC4:
+        return MALI_CLUMP_FORMAT_BC4_UNORM;
+    case MF_FORMAT_BC4_SNORM:
+        return MALI_CLUMP_FORMAT_BC4_SNORM;
+    case MF_FORMAT_BC5:
+        return MALI_CLUMP_FORMAT_BC5_UNORM;
+    case MF_FORMAT_BC5_SNORM:
+        return MALI_CLUMP_FORMAT_BC5_SNORM;
+    case MF_FORMAT_BC6H:
+        return MALI_CLUMP_FORMAT_BC6H_UF16;
+    case MF_FORMAT_BC6H_SIGNED:
+        return MALI_CLUMP_FORMAT_BC6H_SF16;
+    case MF_FORMAT_BC7:
+    case MF_FORMAT_BC7_SRGB:
+        return MALI_CLUMP_FORMAT_BC7_UNORM;
+    default:
+        return 0;
+    }
+}
+
 struct mfv9_format mfv9_format(enum mf_format f) {
     const enum pipe_format p = pipe_format(f);
     struct mfv9_format out = {0};
@@ -89,12 +150,15 @@ struct mfv9_format mfv9_format(enum mf_format f) {
     const struct util_format_description *d = util_format_description(p);
     const struct pan_blendable_format *b = GENX(pan_blendable_format_from_pipe_format)(p);
     out.ok = true;
-    out.no_target = f == MF_FORMAT_RGB9E5;
+    out.no_target = f == MF_FORMAT_RGB9E5 || bc_clump(f);
+    out.side = d->block.height;
     out.srgb = util_format_is_srgb(p);
     out.astc8 = f == MF_FORMAT_ASTC_8X8 || f == MF_FORMAT_ASTC_8X8_SRGB;
     out.swizzle = G77_SWIZZLE_RGBA;
     out.cpp = d->block.bits / 8;
     out.texture = GENX(pan_format_from_pipe_format)(p)->hw;
+    out.clump = bc_clump(f);
+    if (out.clump) return out;
     out.clump = util_logbase2(out.cpp); /* RAW8, 16, 32, 64, 128 */
     if (b->internal) {
         out.internal = b->internal;

@@ -34,13 +34,16 @@ enum fmt_id {
     F_SNORM,     /* fmt_desc.nc signed normalised channels of .bits bits */
     F_RGB10A2UI, /* MTLPixelFormatRGB10A2Uint */
     F_STENCIL,   /* a UIF S8 plane (mfcs_bind_stencil_plane); its row pitch is tex_row()'s; read-only */
+#ifdef MALUM_G77_METAL
+    F_BC, /* blocks of 4x4 texels, .bpp bytes each; .nc: which (1 to 7), .sgn: with a sign. Read-only */
+#endif
     F_COUNT
 };
 
 struct fmt_desc {
     uint32_t mtl;
     uint8_t id, bpp, srgb, has_alpha;
-    uint8_t nc, bits, sgn; /* F_INT, F_SNORM */
+    uint8_t nc, bits, sgn; /* F_INT, F_SNORM, F_BC */
 };
 
 static const struct fmt_desc k_formats[] = {
@@ -100,7 +103,36 @@ static const struct fmt_desc k_formats[] = {
     {62, F_SNORM, 4, 0, 0, 2, 16, 1},
     {112, F_SNORM, 8, 0, 1, 4, 16, 1},
     {543, F_X420, 2, 0, 0},
+#ifdef MALUM_G77_METAL
+    {130, F_BC, 8, 0, 1, 1},
+    {131, F_BC, 8, 1, 1, 1},
+    {132, F_BC, 16, 0, 1, 2},
+    {133, F_BC, 16, 1, 1, 2},
+    {134, F_BC, 16, 0, 1, 3},
+    {135, F_BC, 16, 1, 1, 3},
+    {140, F_BC, 8, 0, 0, 4},
+    {141, F_BC, 8, 0, 0, 4, 0, 1},
+    {142, F_BC, 16, 0, 0, 5},
+    {143, F_BC, 16, 0, 0, 5, 0, 1},
+    {150, F_BC, 16, 0, 0, 6, 0, 1},
+    {151, F_BC, 16, 0, 0, 6},
+    {152, F_BC, 16, 0, 1, 7},
+    {153, F_BC, 16, 1, 1, 7},
+#endif
 };
+
+static bool fmt_is_bc(const struct fmt_desc *f) {
+#ifdef MALUM_G77_METAL
+    return f && f->id == F_BC;
+#else
+    (void)f;
+    return false;
+#endif
+}
+/* pixels along each side of what .bpp counts */
+static uint32_t fmt_side(const struct fmt_desc *f) {
+    return f && f->id == F_ASTC_8X8 ? 8 : fmt_is_bc(f) ? 4 : 1;
+}
 
 static bool fmt_is_subsampled(const struct fmt_desc *f) {
     return f && (f->id == F_GBGR422 || f->id == F_BGRG422 || f->id == F_X420);

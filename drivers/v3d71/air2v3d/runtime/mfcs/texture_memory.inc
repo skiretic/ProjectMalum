@@ -197,6 +197,13 @@ static nir_def *fetch_at(nir_builder *b, const struct lower_ctx *lc, const struc
                          nir_def *x, nir_def *y, nir_def *w_tex, nir_def *pitch, nir_def *base_off) {
     if (f->id == F_X420) return fetch_x420(b, lc, t, x, y, pitch);
     if (fmt_is_subsampled(f)) return fetch_422(b, lc, f, t, x, y, w_tex, pitch, base_off);
+#ifdef MALUM_G77_METAL
+    nir_def *in_x = NULL, *in_y = NULL; /* the texel in its block */
+    if (f->id == F_BC) {
+        in_x = nir_iand_imm(b, x, 3), in_y = nir_iand_imm(b, y, 3);
+        x = nir_ushr_imm(b, x, 2), y = nir_ushr_imm(b, y, 2);
+    }
+#endif
     nir_def *addr = f->id == F_STENCIL ? stencil_address(b, x, y, pitch)
                                        : nir_iadd(b, nir_imul(b, y, pitch), nir_imul_imm(b, x, f->bpp));
     if (base_off && !def_is_const_zero(base_off)) addr = nir_iadd(b, base_off, addr);
@@ -209,7 +216,7 @@ static nir_def *fetch_at(nir_builder *b, const struct lower_ctx *lc, const struc
     } else if (f->bpp == 8) {
         v2 = tex_mem_load(b, lc, 2, t, addr, 8);
     } else {
-        v4 = tex_mem_load(b, lc, 4, t, addr, 16);
+        v4 = tex_mem_load(b, lc, 4, t, addr, fmt_is_bc(f) ? 8 : 16);
     }
     nir_def *r;
     switch (f->id) {
@@ -349,6 +356,11 @@ static nir_def *fetch_at(nir_builder *b, const struct lower_ctx *lc, const struc
         r = nir_vec(b, c, 4);
         break;
     }
+#ifdef MALUM_G77_METAL
+    case F_BC:
+        r = mf_bc_texel(b, f->nc, f->sgn, v2 ? v2 : v4, in_x, in_y);
+        break;
+#endif
     default:
         r = nir_imm_vec4(b, 0, 0, 0, 0);
         break;
@@ -404,6 +416,10 @@ static unsigned fmt_channels(const struct fmt_desc *f) {
         return 2;
     case F_SNORM:
         return f->nc;
+#ifdef MALUM_G77_METAL
+    case F_BC:
+        return f->nc == 4 ? 1 : f->nc == 5 ? 2 : 4;
+#endif
     default:
         return 4;
     }
@@ -479,9 +495,11 @@ static nir_def *tex_layers(nir_builder *b, const struct lower_ctx *lc, unsigned 
     return n;
 }
 
-/* byte offset of image 'layer' of a level (h rows of 'pitch' bytes each) */
-static nir_def *layer_off(nir_builder *b, nir_def *base_off, nir_def *layer, nir_def *h, nir_def *pitch) {
+/* byte offset of image 'layer' of a level ('h' pixels high, rows 'pitch' bytes apart) */
+static nir_def *layer_off(nir_builder *b, const struct fmt_desc *f, nir_def *base_off, nir_def *layer,
+                          nir_def *h, nir_def *pitch) {
     if (!layer) return base_off;
+    if (fmt_is_bc(f)) h = nir_ushr_imm(b, nir_iadd_imm(b, h, 3), 2); /* rows of blocks */
     return nir_iadd(b, base_off, nir_imul(b, layer, nir_imul(b, h, pitch)));
 }
 
@@ -511,7 +529,7 @@ static nir_def *sample_level(nir_builder *b, const struct lower_ctx *lc, const s
     nir_def *mp = mip_param(b, lc, t, lod_i);
     nir_def *w = nir_channel(b, mp, 0), *h = is_1d ? nir_imm_int(b, 1) : nir_channel(b, mp, 1);
     nir_def *pitch = nir_channel(b, mp, 2), *base_off = nir_channel(b, mp, 3);
-    base_off = layer_off(b, base_off, layer, nir_channel(b, mp, 1), pitch);
+    base_off = layer_off(b, f, base_off, layer, nir_channel(b, mp, 1), pitch);
     nir_def *u = nir_channel(b, coord, 0);
     nir_def *v = is_1d ? nir_imm_float(b, 0.5f) : nir_channel(b, coord, 1);
     if (s->normalized) {
@@ -603,7 +621,8 @@ static void cube_face(nir_builder *b, nir_def *x, nir_def *y, nir_def *z, nir_de
 static nir_def *cube_fetch(nir_builder *b, const struct lower_ctx *lc, const struct fmt_desc *f, unsigned t,
                            nir_def *face, nir_def *x, nir_def *y, nir_def *n, nir_def *pitch,
                            nir_def *base_off) {
-    return tex_compare(b, lc, fetch_at(b, lc, f, t, x, y, n, pitch, layer_off(b, base_off, face, n, pitch)));
+    return tex_compare(b, lc,
+                       fetch_at(b, lc, f, t, x, y, n, pitch, layer_off(b, f, base_off, face, n, pitch)));
 }
 
 /* Texel (x, y) of face 'face' where x or y may be one texel off the face (bilinear taps): Apple
@@ -687,7 +706,7 @@ static nir_def *sample_cube(nir_builder *b, const struct lower_ctx *lc, const st
     nir_def *mp = mip_param(b, lc, t, lod_i);
     nir_def *n = nir_channel(b, mp, 0), *pitch = nir_channel(b, mp, 2);
     /* a cube array's cube: its six faces from image 'first' (6 * index) on */
-    nir_def *base_off = layer_off(b, nir_channel(b, mp, 3), first, n, pitch);
+    nir_def *base_off = layer_off(b, f, nir_channel(b, mp, 3), first, n, pitch);
     nir_def *face, *s, *tt;
     cube_face(b, nir_channel(b, coord, 0), nir_channel(b, coord, 1), nir_channel(b, coord, 2), &face, &s,
               &tt);
@@ -739,7 +758,7 @@ static nir_def *gather_cube(nir_builder *b, const struct lower_ctx *lc, const ni
                             const struct fmt_desc *f, unsigned t, nir_def *coord) {
     nir_def *mp = mip_param(b, lc, t, NULL);
     nir_def *n = nir_channel(b, mp, 0), *pitch = nir_channel(b, mp, 2);
-    nir_def *base_off = layer_off(b, nir_channel(b, mp, 3), cube_first(b, lc, tex, t, coord), n, pitch);
+    nir_def *base_off = layer_off(b, f, nir_channel(b, mp, 3), cube_first(b, lc, tex, t, coord), n, pitch);
     nir_def *face, *s, *tt;
     cube_face(b, nir_channel(b, coord, 0), nir_channel(b, coord, 1), nir_channel(b, coord, 2), &face, &s,
               &tt);
@@ -777,7 +796,7 @@ static nir_def *gather_2d(nir_builder *b, const struct lower_ctx *lc, const nir_
                           nir_def *off) {
     nir_def *mp = mip_param(b, lc, t, NULL);
     nir_def *w = nir_channel(b, mp, 0), *h = nir_channel(b, mp, 1), *pitch = nir_channel(b, mp, 2);
-    nir_def *base_off = layer_off(b, nir_channel(b, mp, 3), sample_layer(b, lc, tex, t, coord), h, pitch);
+    nir_def *base_off = layer_off(b, f, nir_channel(b, mp, 3), sample_layer(b, lc, tex, t, coord), h, pitch);
     nir_def *u = nir_channel(b, coord, 0), *v = nir_channel(b, coord, 1);
     if (s->normalized) {
         u = nir_fmul(b, u, nir_u2f32(b, w));
@@ -949,7 +968,7 @@ static void store_texel(nir_builder *b, const struct lower_ctx *lc, const struct
     nir_push_if(b, in);
     nir_def *addr = nir_iadd(b, nir_imul(b, y, nir_channel(b, pr, 2)), nir_imul_imm(b, x, f->bpp));
     nir_def *base_off =
-        layer_off(b, nir_channel(b, pr, 3), layer, nir_channel(b, pr, 1), nir_channel(b, pr, 2));
+        layer_off(b, f, nir_channel(b, pr, 3), layer, nir_channel(b, pr, 1), nir_channel(b, pr, 2));
     if (!def_is_const_zero(base_off)) addr = nir_iadd(b, base_off, addr);
     nir_def *idx = nir_imm_int(b, MFCS_TEX_SSBO_BASE + (int)t);
     store_texel_at(b, f, idx, addr, val);

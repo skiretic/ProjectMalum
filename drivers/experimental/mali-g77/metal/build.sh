@@ -77,11 +77,11 @@ simulator() {
 air() { # options: Metal functions from AIR, and the LLVM that reads them
   LLVM_CONFIG="${LLVM_CONFIG:-/opt/homebrew/opt/llvm/bin/llvm-config}"
   local a="$ROOT/drivers/v3d71/air2v3d/runtime" i; i="$("$LLVM_CONFIG" --includedir)"
-  for f in air2nir air_stitch air_reflect mfcs mfcs_zstd_stubs; do cc $f "$a/$f.c" -w -I"$i" -DMALUM_G77_METAL "$@"; done
+  for f in air2nir air_bc air_stitch air_reflect mfcs mfcs_zstd_stubs; do cc $f "$a/$f.c" -w -I"$i" -DMALUM_G77_METAL "$@"; done
   clang++ -arch arm64 -std=c++17 -fno-rtti -fno-exceptions -DNDEBUG -O2 "$@" -I"$i" -c "$a/air2nir_passes.cpp" -o "$O/obj/air2nir_passes.o"
   AIR_LIBS=("-L$("$LLVM_CONFIG" --libdir)" $("$LLVM_CONFIG" --link-static --libs core bitreader ipo instcombine scalaropts transformutils analysis target))
 }
-AIR=(air2nir air_stitch air_reflect mfcs mfcs_zstd_stubs air2nir_passes)
+AIR=(air2nir air_bc air_stitch air_reflect mfcs mfcs_zstd_stubs air2nir_passes)
 [ $# -gt 0 ] || set -- desc cache health heap passbufs jm service turn compositor frame
 done_backend=
 for t; do

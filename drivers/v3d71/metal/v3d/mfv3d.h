@@ -396,6 +396,15 @@ enum mf_format {
 #define X(name, ...) MF_FORMAT_##name,
     MF_PLAIN_TARGETS(X)
 #undef X
+    /* only on the Mali */
+    MF_FORMAT_BC4,
+    MF_FORMAT_BC4_SNORM,
+    MF_FORMAT_BC5,
+    MF_FORMAT_BC5_SNORM,
+    MF_FORMAT_BC6H,
+    MF_FORMAT_BC6H_SIGNED,
+    MF_FORMAT_BC7,
+    MF_FORMAT_BC7_SRGB,
 };
 
 /* Bytes per stored element (one block for compressed textures). */
