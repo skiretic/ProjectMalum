@@ -274,6 +274,7 @@ Result Service::begin(const u32 *handles, u32 count, u32 flags, u64 owner, Work 
         if (!find(handles[i] & ~marked, owner)) return Result::NotFound;
     if (!enter(*s)) return Result::Busy;
     s->jobs++;
+    cleaned_.jobs++;
     s->used = submitted_ + 1;
     foreign_jobs_ += !s->desktop;
     w = &work_[(submitted_ + 1) % Depth];
@@ -292,8 +293,13 @@ Result Service::begin(const u32 *handles, u32 count, u32 flags, u64 owner, Work 
         w->handles[i] = handles[i];
         Buffer &b = buffers_[(handles[i] & ~marked) - 1];
         b.uses++;
-        if (w->sync && b.pages.cpu_mapped && !(handles[i] & marked & MALUM_JOB_CLEAN))
-            platform_.clean_invalidate(b.pages, 0, b.pages.bytes);
+        if (!w->sync || !b.pages.cpu_mapped) continue;
+        if (handles[i] & marked & MALUM_JOB_CLEAN) {
+            cleaned_.spared += b.pages.bytes;
+            continue;
+        }
+        cleaned_.before += b.pages.bytes;
+        platform_.clean_invalidate(b.pages, 0, b.pages.bytes);
     }
     return Result::Ok;
 }
@@ -545,8 +551,10 @@ void Service::finish(Work &w) {
         const u32 handle = w.handles[i] & ~w.marks;
         Buffer &b = buffers_[handle - 1];
         // The CPU may have read lines ahead while the GPU wrote: they go before anybody looks.
-        if (w.sync && b.pages.cpu_mapped && !(w.handles[i] & w.marks))
+        if (w.sync && b.pages.cpu_mapped && !(w.handles[i] & w.marks)) {
+            cleaned_.after += b.pages.bytes;
             platform_.clean_invalidate(b.pages, 0, b.pages.bytes);
+        }
         if (!--b.uses && b.dying) remove(handle - 1);
     }
     s.jobs--;

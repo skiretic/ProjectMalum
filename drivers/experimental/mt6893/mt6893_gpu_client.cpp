@@ -121,8 +121,11 @@ struct Memory final : g77::Platform {
         *bytes = length & ~u64{4095};
         return pa;
     }
+    uint64_t cleaning_us = 0; /* since the start; under the client lock, like every call that cleans */
     void clean_invalidate(const g77::Pages &pages, u64 offset, u64 bytes) override {
+        const uint64_t begin = now_usec();
         cpu_cache_clean_inv(static_cast<Block *>(pages.object)->at + offset, bytes);
+        cleaning_us += now_usec() - begin;
     }
     void lock_gpu() override {
         const bool held = spin->lock();
@@ -152,6 +155,12 @@ struct Accelerator {
         bool vertex, fragment;
     } load{}; /* under the GPU's lock */
     u64 jobs_told = 0, failed_told = 0;
+    /* Programs' calls that queue a job, since the last report; under the lock. wait_us: for the lock */
+    struct {
+        u64 calls, us, wait_us, cleaning_us;
+    } queued{};
+    g77::Service::Cleaned cleaned_told = {};
+    u64 cleaning_told = 0;
     u32 early_told = 0, early_lines = 0;
     struct {
         u64 owner;
@@ -470,13 +479,19 @@ IOReturn submit(void *self, IOExternalMethodArguments &a, uint32_t bytes = sizeo
     u64 number = 0;
     g77::Result r = g77::Result::Offline;
     bool wake = false;
+    const uint64_t called = now_usec();
     {
         const Locked l;
+        const uint64_t entered = now_usec(), cleaning = g->memory.cleaning_us;
         const bool idle = !g->service.busy();
         if (!g->stopping) r = g->service.submit(record, owner(self), number);
         /* A worker that knows of an unfinished job looks after the queue by itself: at its end, and every 10 ms. Woken for
          * each job, it would only take the lock that the program needs for its next one. */
         wake = idle || !g->hardware.interrupts || g->service.work_to_collect();
+        ++g->queued.calls;
+        g->queued.us += now_usec() - called;
+        g->queued.wait_us += entered - called;
+        g->queued.cleaning_us += g->memory.cleaning_us - cleaning;
     }
     if (r != g77::Result::Ok) return code(r);
     if (wake) g->wake.signal();
@@ -818,6 +833,32 @@ static void report_ends() noexcept {
          e.at[1].next, e.at[2].status, e.at[2].head, e.at[2].config, e.at[2].next);
 }
 
+/* What the CPU's caches cost: for the calls that queue a job, and for all jobs of this time. */
+static void report_cleaning() noexcept {
+    const auto now = g->service.cleaned();
+    const auto &then = g->cleaned_told;
+    const u64 calls = g->queued.calls ? g->queued.calls : 1u;
+    load_log::Text t;
+    const auto add = [&t](const char *what, u64 value) {
+        t.word(what);
+        t.number(value);
+    };
+    add("caches: calls that queue a job ", g->queued.calls);
+    add(", ns for each ", g->queued.us * 1000u / calls);
+    add(", of that cleaning ", g->queued.cleaning_us * 1000u / calls);
+    add(", waiting for the lock ", g->queued.wait_us * 1000u / calls);
+    add("; jobs ", now.jobs - then.jobs);
+    add(", KiB cleaned before them ", (now.before - then.before) >> 10);
+    add(", after ", (now.after - then.after) >> 10);
+    add(", spared ", (now.spared - then.spared) >> 10);
+    add(", ms cleaning in all ", (g->memory.cleaning_us - g->cleaning_told) / 1000u);
+    klog("[MT6893-GPU] %s\n", t.get());
+    load_log::keep(t.get());
+    g->cleaned_told = now;
+    g->cleaning_told = g->memory.cleaning_us;
+    g->queued = {};
+}
+
 void report_load(uint64_t us, uint64_t pictures) noexcept {
     if (!__atomic_load_n(&g, __ATOMIC_ACQUIRE) || !us) return;
     const Locked l;
@@ -845,6 +886,7 @@ void report_load(uint64_t us, uint64_t pictures) noexcept {
     add(", longest ", load.longest_us);
     klog("[MT6893-GPU] %s\n", t.get());
     load_log::keep(t.get());
+    report_cleaning();
     report_ends();
     if (const auto o = g->service.order(); o.pictures) { /* since the start; the first two must stay 0 */
         load_log::Text line;

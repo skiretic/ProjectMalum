@@ -402,7 +402,11 @@ void order_of_pictures() {
     all_end();
     h.service.to_cpu(&memory[0]), h.service.to_cpu(&memory[1]);
     CHECK(!h.service.writer(&memory[0]) && !h.service.writer(&memory[1]) && !h.service.writer(nullptr));
+    const auto before = h.service.cleaned();
     CHECK(cleaned([&] { quiet(drawn[0], 0); }) == 0);
+    // what the driver reports: nothing cleaned, all of it spared; without marks as many bytes as the caches saw
+    const auto spared = h.service.cleaned();
+    CHECK(spared.jobs == before.jobs + 1 && spared.before == before.before && spared.after == before.after && spared.spared > before.spared);
     const u64 writes = n;
     quiet(drawn[0], MALUM_JOB_READS), quiet(drawn[1], 0);
     CHECK(h.service.writer(&memory[0]) == writes && h.service.writer(&memory[1]) == n);

@@ -126,6 +126,12 @@ class Service : public Events {
         return any;
     }
     u64 failed() const { return failed_; }                 // jobs since the start
+    // Since the start: jobs taken, and the bytes over which the CPU's caches were cleaned for them. spared: not cleaned before a
+    // job, because the program said that nothing is left in the caches.
+    struct Cleaned {
+        u64 jobs, before, after, spared;
+    };
+    const Cleaned &cleaned() const { return cleaned_; }
     u64 desktop_failed() const { return desktop_failed_; } // the desktop's, by their own fault
     u32 spaces() const { return live_spaces_; }
     u32 moves() const { return moves_; } // how often an address space was taken from one owner for another
@@ -210,6 +216,7 @@ class Service : public Events {
     Gpu &gpu_;
     Platform &platform_;
     Tables tables_{platform_};
+    Cleaned cleaned_ = {};
     Space spaces_[Spaces] = {};
     Space *in_[Hardware] = {};    // by hardware address space
     u64 desktops_[Desktops] = {}; // WindowServer opens several, the display driver has one
