@@ -10,6 +10,8 @@
 
 static void (*g_in_clip)();      /* runs while a clip is under way */
 static void (*g_during_start)(); /* runs when the slider is set */
+static void (
+    *g_in_tick)(); /* runs when a tick has begun and looks at the time: what other threads do there */
 #undef cpu_cache_clean_inv
 #define cpu_cache_clean_inv(va, len) ((void)(va), (void)(len), g_in_clip ? g_in_clip() : (void)0)
 #include "../drivers/experimental/mt6893/mt6893_audio.cpp"
@@ -20,6 +22,7 @@ alignas(16) uint8_t g_objects[8][kBytes];
 int32_t g_shown;                /* where the slider is */
 bool g_slider_is_stuck = false; /* hardwareValueChanged() has no effect */
 using Handler = IOReturn (*)(OSObject *, IOAudioControl *, int32_t, int32_t);
+uint32_t g_timeout; /* of the driver's timer, ms. 0: none */
 Handler g_moved;
 OSObject *g_target;
 template <class T> T *object(int i) {
@@ -38,6 +41,10 @@ bool slide(int32_t value) {
 uint32_t kpi_max_rt_quantum, kpi_min_rt_quantum;
 extern "C" {
 uint64_t kpi_mach_absolute_time() {
+    if (auto run = g_in_tick) {
+        g_in_tick = nullptr;
+        run();
+    }
     return model::g_now_us;
 }
 void kpi_nanoseconds_to_absolutetime(uint64_t ns, uint64_t *t) {
@@ -107,10 +114,13 @@ IOTimerEventSource *kpi_IOTimerEventSource_create(uint32_t, OSObject *,
                                                   void (*)(OSObject *, IOTimerEventSource *)) {
     return sim::object<IOTimerEventSource>(6);
 }
-IOReturn kpi_IOTimerEventSource_setTimeoutMS(IOTimerEventSource *, uint32_t) {
+IOReturn kpi_IOTimerEventSource_setTimeoutMS(IOTimerEventSource *, uint32_t ms) {
+    sim::g_timeout = ms;
     return 0;
 }
-void kpi_IOTimerEventSource_cancelTimeout(IOTimerEventSource *) {}
+void kpi_IOTimerEventSource_cancelTimeout(IOTimerEventSource *) {
+    sim::g_timeout = 0;
+}
 IOReturn kpi_IOWorkLoop_addEventSource(IOWorkLoop *, IOEventSource *) {
     return 0;
 }
@@ -470,6 +480,60 @@ void clip_across_a_start() {
     p.stop();
 }
 
+/* 7: a tick has begun when another thread stops the stream, and waits until that has faded out (12-29: with headphones, 65 ms). That is no
+ * failure. Nor is it one if the next stream has begun by then, and that one goes on. */
+void stop_during_a_tick() {
+    for (const bool plugged : {false, true})
+        for (const bool again : {false, true}) {
+            Player p(kLoudArgs);
+            p.plug(plugged);
+            p.start();
+            p.run(100);
+            model::g_log.clear();
+            g_player = &p;
+            static bool starts;
+            starts = again;
+            g_in_tick = [] {
+                g_player->stop();
+                if (starts) g_player->start();
+            };
+            timer_fired(sim::object<OSObject>(0), p.e->timer);
+            CHECK(g_in_tick == nullptr);
+            CHECK(p.e->failures == 0u && !logged("off until the next start") && p.e->real == again);
+            CHECK(sim::g_timeout == (again ? kTickMs : kRestMs)); /* the codec stays on for the next sound */
+            if (!again) p.start();
+            p.run(100);
+            CHECK(p.e->failures == 0u && p.most[plugged ? 1 : 0] > -40.0 && p.most[plugged ? 0 : 1] == kNone);
+            p.stop();
+        }
+}
+
+/* 8: a real fault still ends the sound until the next start, once, and the log says what was wrong. */
+void real_faults() {
+    for (const int fault : {0, 1}) {
+        Player p(kLoudArgs);
+        p.start();
+        p.run(100);
+        model::g_log.clear();
+        const uint32_t reg = fault == 0 ? 0x10Cu : 0x10u;
+        if (fault == 0)
+            model::reg(model::kAfe + reg) = 0x1234u << 16;
+        else
+            model::reg(model::kAfe + reg) &= ~0x10u; /* the stream stands still */
+        for (int i = 0; i < 20; ++i) {
+            kpi_IOSleep(10u);
+            timer_fired(sim::object<OSObject>(0), p.e->timer);
+        }
+        CHECK(p.e->failures == 1u && !p.e->real && hw::headphones());
+        CHECK(model::g_chip[7u << 16 | 0x58u << 8 | 1u] == 0u &&
+              model::g_chip[7u << 16 | 0x5Au << 8 | 1u] == 0u);
+        CHECK(logged("off until the next start"));
+        CHECK(fault == 0 ? logged("the gain field is not as written: register 0x10c reads 0x12340000")
+                         : logged("the stream stands still: register 0x"));
+        CHECK(engine_stop(p.e->object) == kIOReturnSuccess);
+    }
+}
+
 /* Both keep their own level, the user can change both, and a start is not cut off. */
 void own_levels() {
     Player p(kLoudArgs);
@@ -580,7 +644,9 @@ int main(int count, char **names) {
     if (only.empty() || only == "4") clip_held_up();
     if (only.empty() || only == "5") out_and_in_again();
     if (only.empty() || only == "6") clip_across_a_start();
-    if (only.empty() || only == "7") own_levels();
+    if (only.empty() || only == "7") stop_during_a_tick();
+    if (only.empty() || only == "8") real_faults();
+    if (only.empty() || only == "9") own_levels();
     if (g_failures == 0) std::puts("mt6893 audio driver: ok");
     return g_failures != 0;
 }

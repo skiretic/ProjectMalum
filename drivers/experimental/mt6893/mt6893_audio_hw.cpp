@@ -256,8 +256,11 @@ bool position(Stream stream, uint32_t &at) noexcept {
     return true;
 }
 
-bool tick(Stream stream) noexcept {
+bool tick(Stream stream, bool *stopped) noexcept {
     Turn turn;
+    const bool runs = stream == Stream::Speakers ? g_path.running() : g_capture.running();
+    if (stopped) *stopped = !runs;
+    if (!runs) return false;
     const bool good = stream == Stream::Speakers ? g_path.tick() : g_capture.tick();
     if (!good) forget(stream);
     return good;

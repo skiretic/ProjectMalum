@@ -272,7 +272,8 @@ void keep_time_without(engine &e) noexcept {
     e.begun = now > ticks ? now - ticks : 0u;
     __atomic_store_n(&e.real, false, __ATOMIC_RELEASE);
     if (e.input) silence(e, 0u, kRingFrames);
-    klog("[MT6893-AUDIO] %s: off until the next start\n", e.name);
+    klog("[MT6893-AUDIO] %s: failed at %u of %u frames, off until the next start\n", e.name, e.seen,
+         kRingFrames);
 }
 
 /* What passes the chip, in 24 bits. More than the volume's gain cannot come from this driver: then the sound ends. */
@@ -295,6 +296,7 @@ bool watch_chip(engine &e) noexcept {
 
 void tick_real(engine &e) noexcept {
     uint32_t bytes = 0u;
+    const uint32_t start = __atomic_load_n(&e.starts, __ATOMIC_ACQUIRE);
     const uint64_t now = kpi_mach_absolute_time();
     const bool known = hw::position(stream_of(e), bytes);
     if (known) {
@@ -315,9 +317,14 @@ void tick_real(engine &e) noexcept {
         if (at < before && e.loops % 4u == 0u) publish(e);
     }
     if (!e.input && !watch_chip(e)) return;
-    if (!hw::tick(stream_of(e)))
-        keep_time_without(e);
-    else if (!e.input)
+    /* A stop fades the sound out, about 60 ms, and this waits for it. Then nothing has failed: engine_stop() has done it all. */
+    bool stopped = false;
+    if (!hw::tick(stream_of(e), &stopped)) {
+        if (!stopped ||
+            (__atomic_load_n(&e.active, __ATOMIC_ACQUIRE) &&
+             __atomic_load_n(&e.starts, __ATOMIC_ACQUIRE) == start)) /* a halt, not a new stream */
+            keep_time_without(e);
+    } else if (!e.input)
         watch_output(e, hw::headphones(), hw::audible());
 }
 
@@ -347,7 +354,9 @@ void timer_fired(OSObject *owner, IOTimerEventSource *timer) noexcept {
         return;
     }
     tick(*e);
-    (void)kpi_IOTimerEventSource_setTimeoutMS(timer, kTickMs);
+    /* Stopped meanwhile: the timer is then for hw::rest(), much later. */
+    if (__atomic_load_n(&e->active, __ATOMIC_ACQUIRE))
+        (void)kpi_IOTimerEventSource_setTimeoutMS(timer, kTickMs);
 }
 
 IOReturn need_timer(engine &e) noexcept {
@@ -414,7 +423,7 @@ IOReturn engine_start(void *self) noexcept {
     }
     uint64_t stamp = e->begun;
     kpi_IOAudioEngine_takeTimeStamp(self, false, &stamp);
-    ++e->starts;
+    __atomic_store_n(&e->starts, e->starts + 1u, __ATOMIC_RELEASE);
     __atomic_store_n(&e->active, true, __ATOMIC_RELEASE);
     const IOReturn rc = kpi_IOTimerEventSource_setTimeoutMS(e->timer, kTickMs);
     if (rc != kIOReturnSuccess) __atomic_store_n(&e->active, false, __ATOMIC_RELEASE);

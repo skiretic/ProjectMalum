@@ -47,6 +47,7 @@ inline constexpr uint32_t kMostChanges = 10u, kForgetTicks = 600u;
 inline constexpr uint32_t kOtherTicks = 40u;
 /* So many ticks in a row may the buffer's gain not go down from the speakers' to the headphones'. */
 inline constexpr uint32_t kMostLate = 100u;
+inline constexpr uint32_t kNoRegister = ~0u;
 
 template <class Hw> class Path {
   public:
@@ -126,10 +127,11 @@ template <class Hw> class Path {
         const bool good = position(at) && at != last_;
         last_ = at;
         still_ = good ? 0u : still_ + 1u;
-        if (still_ >= 3u) return give_up("the stream stands still");
+        if (still_ >= 3u) return give_up("the stream stands still", kDl1Position, front_.read(kDl1Position));
         if (level_ > top()) gain(top()); /* the test has gone down, in silence */
         if (!follow_jack()) return false;
-        if (front_.read(kGain) != level_ << 16) return give_up("the gain field is not as written");
+        if (const uint32_t now = front_.read(kGain); now != level_ << 16)
+            return give_up("the gain field is not as written", kGain, now);
         return true;
     }
 
@@ -306,20 +308,24 @@ template <class Hw> class Path {
         front_.write(kGain, level_ << 16);
     }
 
-    bool fail(const char *why) noexcept {
-        hw_.say(why);
+    /* With the register that was wrong, and what it said, if it was one. */
+    bool fail(const char *why, uint32_t reg = kNoRegister, uint32_t value = 0u) noexcept {
+        if (reg == kNoRegister)
+            hw_.say(why);
+        else
+            hw_.say(why, reg, value);
         failed_ = true;
         return false;
     }
     /* After an error, from any point of start() on. */
-    bool give_up(const char *why) noexcept {
+    bool give_up(const char *why, uint32_t reg = kNoRegister, uint32_t value = 0u) noexcept {
         cut_sound();
         (void)codec::cut(front_.put(), front_.codec_shared(kPlay));
         codec_on_ = false;
         buffer_is_off();
         front_.codec_used(kPlay, false);
         rest_afe();
-        return fail(why);
+        return fail(why, reg, value);
     }
 
     void cut_sound() noexcept {
@@ -427,45 +433,59 @@ template <class Hw> class Path {
     }
 
     /* Everything in front of the amplifiers is what it should be. */
-    bool codec_checked() noexcept {
+    bool codec_checked(bool tell = false) noexcept {
         for (const CodecWrite &w : kCodecRunning) {
             uint16_t now = 0u;
             const uint16_t value = w.reg == kCodecGain ? both(step_) : w.value;
-            if (!hw_.pmic_read(w.reg, now) || (now & w.mask) != value) return false;
+            const bool answers = hw_.pmic_read(w.reg, now);
+            if (answers && (now & w.mask) == value) continue;
+            if (tell)
+                hw_.say(answers ? "the codec is not as written" : "the codec does not answer", w.reg, now);
+            return false;
         }
         return true;
     }
     bool checked() noexcept {
-        if (!codec_checked()) {
-            hw_.say("the codec is not as written");
-            return false;
-        }
-        if (front_.read(kGain) != 0u || front_.read(kDownlink) != (kDownlinkValue | 1u)) {
-            hw_.say("the AFE is not as written");
-            return false;
-        }
-        return true;
+        if (!codec_checked(true)) return false;
+        const uint32_t field = front_.read(kGain), link = front_.read(kDownlink);
+        if (field != 0u) hw_.say("the AFE is not as written", kGain, field);
+        if (link != (kDownlinkValue | 1u)) hw_.say("the AFE is not as written", kDownlink, link);
+        return field == 0u && link == (kDownlinkValue | 1u);
     }
 
     /* Load the settings with the amplifier off. */
     bool load(uint8_t address, const uint8_t *tuning) noexcept {
         typename Hw::Amplifier chip(hw_, address);
         uint8_t now = 0u;
-        if (!chip.read(0x00u, now) || now != kAmplifierId) return false;
-        if (!chip.write(mt6893_i2c::kAmplifierControl, 0u) ||
-            !chip.read(mt6893_i2c::kAmplifierControl, now) || now != 0u)
+        /* What it said, never what it should have said: those are the maker's settings. */
+        const auto wrong = [&](uint8_t reg, bool answers) noexcept {
+            hw_.say(address == mt6893_i2c::kAmplifiers[0]
+                        ? answers ? "the left amplifier" : "the left amplifier is silent"
+                    : answers ? "the right amplifier"
+                              : "the right amplifier is silent",
+                    reg, now);
             return false;
+        };
+        if (bool answers = chip.read(0x00u, now); !answers || now != kAmplifierId)
+            return wrong(0x00u, answers);
+        if (!chip.write(mt6893_i2c::kAmplifierControl, 0u))
+            return wrong(mt6893_i2c::kAmplifierControl, false);
+        if (bool answers = chip.read(mt6893_i2c::kAmplifierControl, now); !answers || now != 0u)
+            return wrong(mt6893_i2c::kAmplifierControl, answers);
         uint8_t wanted[0x0Bu] = {}; /* the first registers: limits of voltage, power and gain */
         uint32_t written = 1u << mt6893_i2c::kAmplifierControl;
         for (uint32_t i = 0u; i + 2u < mt6893_i2c::kTuningPairs; ++i) {
             const uint8_t reg = tuning[2u * i], value = tuning[2u * i + 1u];
-            if (reg == mt6893_i2c::kAmplifierControl || !chip.write(reg, value)) return false;
+            if (reg == mt6893_i2c::kAmplifierControl || !chip.write(reg, value)) return wrong(reg, false);
             if (reg >= sizeof(wanted)) continue;
             wanted[reg] = value;
             written |= 1u << reg;
         }
-        for (uint8_t reg = 1u; reg < sizeof(wanted); ++reg)
-            if ((written >> reg & 1u) != 0u && (!chip.read(reg, now) || now != wanted[reg])) return false;
+        for (uint8_t reg = 1u; reg < sizeof(wanted); ++reg) {
+            if ((written >> reg & 1u) == 0u) continue;
+            if (bool answers = chip.read(reg, now); !answers || now != wanted[reg])
+                return wrong(reg, answers);
+        }
         return true;
     }
     bool switch_on(uint8_t address, const uint8_t *tuning) noexcept {

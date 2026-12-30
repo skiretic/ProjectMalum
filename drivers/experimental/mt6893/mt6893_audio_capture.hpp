@@ -166,7 +166,7 @@ template <class Hw> class Capture {
         for (const CodecWrite &w : codec::kUplinkRunning) {
             uint16_t now = 0u;
             if (!hw_.pmic_read(w.reg, now) || (now & w.mask) != w.value)
-                return give_up("the microphone is not as written");
+                return give_up("the microphone is not as written", w.reg, now);
         }
         return true;
     }
@@ -187,7 +187,8 @@ template <class Hw> class Capture {
         const bool good = position(at) && at != last_;
         last_ = at;
         still_ = good ? 0u : still_ + 1u;
-        return still_ < 3u || give_up("the microphone's stream stands still");
+        return still_ < 3u ||
+               give_up("the microphone's stream stands still", kVul12Position, front_.read(kVul12Position));
     }
 
     void stop() noexcept {
@@ -207,16 +208,19 @@ template <class Hw> class Capture {
     const Link &link() const noexcept { return link_; }
 
   private:
-    bool fail(const char *why) noexcept {
-        hw_.say(why);
+    bool fail(const char *why, uint32_t reg = ~0u, uint32_t value = 0u) noexcept {
+        if (reg == ~0u)
+            hw_.say(why);
+        else
+            hw_.say(why, reg, value);
         failed_ = true;
         return false;
     }
-    bool give_up(const char *why) noexcept {
+    bool give_up(const char *why, uint32_t reg = ~0u, uint32_t value = 0u) noexcept {
         stop_stream();
         (void)codec_off();
         rest_afe();
-        return fail(why);
+        return fail(why, reg, value);
     }
     void stop_stream() noexcept {
         front_.write(kAfeStreams, front_.read(kAfeStreams) & ~kVul12On);

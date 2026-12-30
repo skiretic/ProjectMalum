@@ -82,6 +82,8 @@ static void audio_driver() {
         CHECK(hw::tick(kOut) && hw::tick(kIn));
     }
     hw::stop(kIn);
+    bool stopped = false; /* a tick that comes too late: no failure, for either */
+    CHECK(!hw::tick(kIn, &stopped) && stopped && hw::tick(kOut, &stopped) && !stopped);
     CHECK(!hw::position(kIn, at) && (model::g_pmic[0x2508u] & 0x1007u) == 0u && model::g_pmic[0x2526u] == 0u);
     kpi_IOSleep(10u);
     CHECK(hw::tick(kOut) && !hw::headphones() && !off());
@@ -125,7 +127,8 @@ static void audio_driver() {
     CHECK(hw::open() && hw::start(kOut, kPhys, kRing) && (model::reg(model::kAfe + 0x4Cu) & 0x13u) == 0x11u);
     CHECK(safety::amplifiers_off(200u, true) && off());
     hw::stop(kOut);
-    CHECK(!hw::start(kOut, kPhys, kRing) && off() && logged("an amplifier did not take its settings"));
+    CHECK(!hw::start(kOut, kPhys, kRing) && off() && logged("an amplifier did not take its settings") &&
+          logged("the left amplifier is silent: register 0x"));
     /* Headphones only: also without settings in the image, and if there are any, they are not taken. */
     for (const bool there : {false, true}) {
         fresh("malum_audio_jack=3");

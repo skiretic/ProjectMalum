@@ -19,8 +19,9 @@ bool has_microphone() noexcept; /* after open() */
 bool start(Stream stream, uint64_t phys, uint32_t bytes) noexcept;
 /* Byte offset in the ring. May be called at any time and from any thread. */
 bool position(Stream stream, uint32_t &at) noexcept;
-/* Every 10 ms while it runs. False: it has failed and is off. */
-bool tick(Stream stream) noexcept;
+/* Every 10 ms while it runs. False: it has failed and is off, or, with `stopped`, it was not running: another thread has stopped it while
+ * this one was waiting for its turn, which is no failure. */
+bool tick(Stream stream, bool *stopped = nullptr) noexcept;
 void stop(Stream stream) noexcept;
 /* The sound goes to the headphones, or nowhere: the speakers are off. */
 bool headphones() noexcept;
