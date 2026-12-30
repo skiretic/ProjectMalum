@@ -126,12 +126,44 @@ static void blur_names(void) {
     assert(!rv_narrow_blur_kind("narrow_blur__frag_lph") && !rv_narrow_blur_kind("downsample_4_frag_lph"));
 }
 
+/* A rectangle in perspective: each pixel shows the place that a line from the eye through it meets, and the diagonal between
+ * its two triangles is not seen. */
+static void perspective(void) {
+    static uint32_t picture[256 * 256], to[200 * 200];
+    for (int i = 0; i < 256 * 256; ++i) picture[i] = 0xff000000u | (uint32_t)(i % 256) << 16 | (uint32_t)(i / 256) << 8;
+    RvRaster R = {.dst = (uint8_t *)to, .dstPitch = 800, .dstLen = sizeof(to), .dstW = 200, .dstH = 200, .dstPf = 80, .clipX1 = 200,
+                  .clipY1 = 200, .wmask = 15, .fs = RV_FS_TEX, .hasT0 = 1};
+    R.t0 = (RvTex){.base = (const uint8_t *)picture, .pitch = 1024, .len = sizeof(picture), .w = 256, .h = 256, .pf = 80, .normalized = 1};
+    for (int coloured = 0; coloured < 2; ++coloured) {
+        RvVert v[4];
+        for (int k = 0; k < 4; ++k) { /* turned about the vertical: x from -1 to 1 is 1 + x / 2 away */
+            const float x = k & 1 ? 1 : -1, y = k & 2 ? 1 : -1, w = 1 + x / 2;
+            v[k] = (RvVert){100 + 45 * x / w, 100 + 45 * y / w, k & 1, k >> 1, 0, 0, 1, 1, 1, 1, w};
+            if (coloured) v[k].r = (float)(k & 1), v[k].g = (float)(k >> 1), v[k].b = 0;
+        }
+        if (coloured) R.fs = RV_FS_COLOR;
+        memset(to, 0, sizeof(to));
+        rv_raster_tri(&R, &v[0], &v[1], &v[2]);
+        rv_raster_tri(&R, &v[2], &v[1], &v[3]);
+        int seen = 0;
+        for (int i = 0; i < 200 * 200; ++i) {
+            if (!to[i]) continue;
+            const float X = (i % 200 + .5f - 100) / 45, x = X / (1 - X / 2), y = (i / 200 + .5f - 100) / 45 * (1 + x / 2);
+            const float r = (x + 1) * 128 - (float)(to[i] >> 16 & 255), g = (y + 1) * 128 - (float)(to[i] >> 8 & 255);
+            assert(r > -1.1f && r < 2.1f && g > -1.1f && g < 2.1f);
+            ++seen;
+        }
+        assert(seen > 10000);
+    }
+}
+
 int main(void) {
     srand(1);
     conversions();
     direct_spans();
     blur_names();
     mixed_filters();
+    perspective();
     for (size_t i = 0; i < sizeof(gTex); ++i) gTex[i] = (uint8_t)rand();
     unsigned large = 0;
     for (int n = 0; n < 400; ++n) {
@@ -174,6 +206,6 @@ int main(void) {
     RvRaster R = {.dst = gA, .dstLen = sizeof(gA)};
     const RvTex inside = {.base = gA + 100, .len = 50}, outside = {.base = gB, .len = sizeof(gB)};
     assert(rv_reads_target(&R, &inside, 1) && !rv_reads_target(&R, &inside, 0) && !rv_reads_target(&R, &outside, 1));
-    puts("PASS triangles in bands, direct spans and filters");
+    puts("PASS triangles in bands, direct spans, perspective and filters");
     return 0;
 }

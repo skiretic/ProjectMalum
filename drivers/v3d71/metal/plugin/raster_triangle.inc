@@ -8,9 +8,82 @@ static void rv_pick_filter(RvTex *t, float dux, float duy, float dvx, float dvy)
     t->linear = ((x > y ? x : y) <= 1.0002f) != (t->nearest == 1);
 }
 
-/* Rasterise the rows [fromRow, toRow) of one triangle (window coordinates) into R->dst. Rows do not depend on each other. */
-static void rv_raster_rows(RvRaster *R, const RvVert *a, const RvVert *b, const RvVert *c, int fromRow,
-                           int toRow) {
+/* A triangle of a layer that is tilted in perspective: not a value itself runs straight over the screen, but the value
+ * divided by w. */
+typedef struct {
+    float at, dx, dy; /* value / w at the first vertex, and its change from pixel to pixel */
+} RvPlane;
+static RvPlane rv_plane(const RvVert *a, const RvVert *b, const RvVert *c, float inv, float va, float vb,
+                        float vc) {
+    const float e1 = vb - va, e2 = vc - va;
+    return (RvPlane){va, (e1 * (c->y - a->y) - e2 * (b->y - a->y)) * inv,
+                     (e2 * (b->x - a->x) - e1 * (c->x - a->x)) * inv};
+}
+/* The value at a point relative to the first vertex, and how it changes there */
+static inline float rv_plane_value(const RvPlane *p, const RvPlane *q, float fx, float fy, float w, float *dx,
+                                   float *dy) {
+    const float v = (p->at + p->dx * fx + p->dy * fy) * w;
+    *dx = (p->dx - v * q->dx) * w;
+    *dy = (p->dy - v * q->dy) * w;
+    return v;
+}
+
+/* The pixels of row yc whose centers are inside, by the top-left rule. 0: none */
+static int rv_row(const RvRaster *R, const RvVert *const V[3], float yc, int *from, int *to) {
+    int px0, px1;
+    float xl = -1e30f, xr = 1e30f;
+    int lInc = 1, rInc = 0, empty = 0;
+    for (int k = 0; k < 3; ++k) {
+        const RvVert *p = V[k], *q = V[(k + 1) % 3];
+        float dx = q->x - p->x, dy = q->y - p->y;
+        /* inside: E = dx*(yc - p.y) - dy*(x - p.x) >= 0 */
+        float Ac = -dy, Cc = dx * (yc - p->y) + dy * p->x;
+        int topLeft = (dy < 0.0f) || (dy == 0.0f && dx > 0.0f);
+        if (Ac == 0.0f) {
+            if (Cc < 0.0f || (Cc == 0.0f && !topLeft)) {
+                empty = 1;
+                break;
+            }
+        } else {
+            float t = rv_edge_x(p->x, p->y, q->x, q->y, yc);
+            if (Ac > 0.0f) {
+                if (t > xl) {
+                    xl = t;
+                    lInc = topLeft;
+                }
+            } else {
+                if (t < xr) {
+                    xr = t;
+                    rInc = topLeft;
+                }
+            }
+        }
+    }
+    if (empty) return 0;
+    if (xl < -1e29f)
+        px0 = R->clipX0;
+    else {
+        float f = xl - 0.5f;
+        px0 = lInc ? (int)rv_ceilf(f) : (int)rv_floorf(f) + 1;
+    }
+    if (xr > 1e29f)
+        px1 = R->clipX1 - 1;
+    else {
+        float f = xr - 0.5f;
+        px1 = rInc ? (int)rv_floorf(f) : (int)rv_ceilf(f) - 1;
+    }
+    if (px0 < R->clipX0) px0 = R->clipX0;
+    if (px1 > R->clipX1 - 1) px1 = R->clipX1 - 1;
+    *from = px0;
+    *to = px1;
+    return px0 <= px1;
+}
+
+/* Rasterise the rows [fromRow, toRow) of one triangle (window coordinates) into R->dst. Rows do not depend on each other.
+ * tilted: the layer is in perspective. A constant for the compiler, which leaves that part out for the flat ones. */
+static inline __attribute__((always_inline)) void rv_raster_any(RvRaster *R, const RvVert *a, const RvVert *b,
+                                                                const RvVert *c, int fromRow, int toRow,
+                                                                const int tilted) {
     float area = (b->x - a->x) * (c->y - a->y) - (c->x - a->x) * (b->y - a->y);
     if (!(area > 1e-6f || area < -1e-6f) || !rv_isfinite(area)) return;
     if (area < 0.0f) {
@@ -84,57 +157,38 @@ static void rv_raster_rows(RvRaster *R, const RvVert *a, const RvVert *b, const 
     uint16_t halves[256];
     if (plainPicture && R->t0.pf != 115u) rv_half_table(halves);
 
+    RvPlane plane[9];
+    if (tilted) {
+        const float wa = 1.0f / a->w, wb = 1.0f / b->w, wc = 1.0f / c->w;
+        const float values[9][3] = {{1, 1, 1},
+                                    {a->u0, b->u0, c->u0},
+                                    {a->v0, b->v0, c->v0},
+                                    {a->u1, b->u1, c->u1},
+                                    {a->v1, b->v1, c->v1},
+                                    {a->r, b->r, c->r},
+                                    {a->g, b->g, c->g},
+                                    {a->b, b->b, c->b},
+                                    {a->a, b->a, c->a}};
+        for (int k = 0; k < 9; ++k)
+            plane[k] = rv_plane(a, b, c, inv, values[k][0] * wa, values[k][1] * wb, values[k][2] * wc);
+        t0Fast = 0;
+    }
     const int linear0 = R->t0.linear, linear1 = R->t1.linear;
     if (R->hasT0 && R->t0.nearest) rv_pick_filter(&R->t0, du0x, du0y, dv0x, dv0y);
     if (R->hasT1 && R->t1.nearest) rv_pick_filter(&R->t1, du1x, du1y, dv1x, dv1y);
 
-    for (int py = y0; py <= y1; ++py) {
-        float yc = (float)py + 0.5f;
-        float xl = -1e30f, xr = 1e30f;
-        int lInc = 1, rInc = 0, empty = 0;
-        for (int k = 0; k < 3; ++k) {
-            const RvVert *p = V[k], *q = V[(k + 1) % 3];
-            float dx = q->x - p->x, dy = q->y - p->y;
-            /* inside: E = dx*(yc - p.y) - dy*(x - p.x) >= 0 */
-            float Ac = -dy, Cc = dx * (yc - p->y) + dy * p->x;
-            int topLeft = (dy < 0.0f) || (dy == 0.0f && dx > 0.0f);
-            if (Ac == 0.0f) {
-                if (Cc < 0.0f || (Cc == 0.0f && !topLeft)) {
-                    empty = 1;
-                    break;
-                }
-            } else {
-                float t = rv_edge_x(p->x, p->y, q->x, q->y, yc);
-                if (Ac > 0.0f) {
-                    if (t > xl) {
-                        xl = t;
-                        lInc = topLeft;
-                    }
-                } else {
-                    if (t < xr) {
-                        xr = t;
-                        rInc = topLeft;
-                    }
-                }
+    /* A flat triangle goes row by row, a tilted one pixel by pixel. */
+    for (int py = y0 - 1, px0 = 0, px1 = -1, last = -1;;) {
+        if (px1 >= last) { /* the next row */
+            if (++py > y1) break;
+            if (!rv_row(R, V, (float)py + 0.5f, &px0, &last)) {
+                px1 = last;
+                continue;
             }
-        }
-        if (empty) continue;
-        int px0, px1;
-        if (xl < -1e29f)
-            px0 = R->clipX0;
-        else {
-            float f = xl - 0.5f;
-            px0 = lInc ? (int)rv_ceilf(f) : (int)rv_floorf(f) + 1;
-        }
-        if (xr > 1e29f)
-            px1 = R->clipX1 - 1;
-        else {
-            float f = xr - 0.5f;
-            px1 = rInc ? (int)rv_floorf(f) : (int)rv_ceilf(f) - 1;
-        }
-        if (px0 < R->clipX0) px0 = R->clipX0;
-        if (px1 > R->clipX1 - 1) px1 = R->clipX1 - 1;
-        if (px0 > px1) continue;
+            px1 = tilted ? px0 : last;
+        } else
+            px0 = ++px1;
+        const float yc = (float)py + 0.5f;
         size_t rowOff = (size_t)py * R->dstPitch;
         NSUInteger dbpp = malum_bpp(R->dstPf);
         if (rowOff + (size_t)(px1 + 1) * dbpp > R->dstLen) continue;
@@ -150,6 +204,20 @@ static void rv_raster_rows(RvRaster *R, const RvVert *a, const RvVert *b, const 
             cg += dgx * fx + dgy * fy;
             cb += dbx * fx + dby * fy;
             ca += dax * fx + day * fy;
+        }
+        if (tilted) {
+            const float w = 1.0f / (plane[0].at + plane[0].dx * fx + plane[0].dy * fy);
+            float *const to[8][3] = {{&u0, &du0x, &du0y}, {&v0, &dv0x, &dv0y}, {&u1, &du1x, &du1y},
+                                     {&v1, &dv1x, &dv1y}, {&cr, &drx, &dry},   {&cg, &dgx, &dgy},
+                                     {&cb, &dbx, &dby},   {&ca, &dax, &day}};
+            for (int k = 0; k < (constColor ? 4 : 8); ++k)
+                *to[k][0] = rv_plane_value(&plane[k + 1], &plane[0], fx, fy, w, to[k][1], to[k][2]);
+            pu0 = __builtin_sqrtf(du0x * du0x + du0y * du0y);
+            pv0 = __builtin_sqrtf(dv0x * dv0x + dv0y * dv0y);
+            pu1 = __builtin_sqrtf(du1x * du1x + du1y * du1y);
+            pv1 = __builtin_sqrtf(dv1x * dv1x + dv1y * dv1y);
+            if (R->hasT0 && R->t0.nearest) rv_pick_filter(&R->t0, du0x, du0y, dv0x, dv0y);
+            if (R->hasT1 && R->t1.nearest) rv_pick_filter(&R->t1, du1x, du1y, dv1x, dv1y);
         }
         int fastBgra = (R->dstPf == 80u || R->dstPf == 81u) && R->wmask == 15u && !R->plusD && !R->needDst &&
                        !R->blendFn;
@@ -630,6 +698,18 @@ static void rv_raster_rows(RvRaster *R, const RvVert *a, const RvVert *b, const 
     }
     R->t0.linear = linear0;
     R->t1.linear = linear1;
+}
+
+static __attribute__((noinline)) void rv_raster_tilted(RvRaster *R, const RvVert *a, const RvVert *b,
+                                                       const RvVert *c, int fromRow, int toRow) {
+    rv_raster_any(R, a, b, c, fromRow, toRow, 1);
+}
+static void rv_raster_rows(RvRaster *R, const RvVert *a, const RvVert *b, const RvVert *c, int fromRow,
+                           int toRow) {
+    if (a->w == b->w && a->w == c->w)
+        rv_raster_any(R, a, b, c, fromRow, toRow, 0);
+    else
+        rv_raster_tilted(R, a, b, c, fromRow, toRow);
 }
 
 /* A large triangle is drawn by all cores, in bands of rows: on the MT6893 one A55 took 140 ms for a picture. */
