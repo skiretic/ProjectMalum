@@ -184,6 +184,10 @@ static CALayer *scene(int n, double at) {
             if (i & 4) s.contents = (id)icon(i), s.magnificationFilter = i & 1 ? kCAFilterNearest : kCAFilterLinear;
             t.frame = CGRectMake(90, 60, 60, 50), t.backgroundColor = CGColorCreateSRGB(.8, .2, .1, 1), [s addSublayer:t];
             s.transform = CATransform3DMakeRotation(.3 + i * .7, 0, 0, 1);
+            if ((i & 5) == 5) { // "nearest": no pixel closer than .01 texel to where the picture's color changes. There either texel is right, and rounding decides
+                s.position = CGPointMake(s.position.x + .3, s.position.y + .1);
+                s.transform = CATransform3DMakeRotation(atan2(3, 4), 0, 0, 1);
+            }
             [root addSublayer:s];
         }
         break;
