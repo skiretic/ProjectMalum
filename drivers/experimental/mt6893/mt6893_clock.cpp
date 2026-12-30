@@ -112,9 +112,12 @@ const char *look(uint32_t now_ms) noexcept {
         if ((g.clusters >> c & 1u) == 0u) continue;
         const uint32_t row = get(g.asked[c]);
         if (g.sram.rd32(CLOCK_TABLE(c) + 4u * row) != g.table.word[c][row]) return "the table has changed";
-        if (g.sram.rd32(CLOCK_WANTED(c)) != row) return "somebody else asks for clocks";
-        if (g.governor.settled_ms(now_ms) >= kAnswerMs && g.sram.rd32(CLOCK_NOW(c)) != row)
-            return "the firmware does not follow";
+        const bool others = g.sram.rd32(CLOCK_WANTED(c)) != row;
+        const bool late = g.governor.settled_ms(now_ms) >= kAnswerMs && g.sram.rd32(CLOCK_NOW(c)) != row;
+        /* to_start_rows() may have come in between, from another thread: then the request is new, and the firmware has had no time
+         * for it. It sets g.latched before it asks, so whoever sees its request sees that, too. */
+        if ((others || late) && get(g.latched) == 0u)
+            return others ? "somebody else asks for clocks" : "the firmware does not follow";
     }
     return nullptr;
 }

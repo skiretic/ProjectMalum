@@ -23,6 +23,7 @@ static int g_failures = 0;
 namespace model {
 std::map<uint64_t, uint32_t> g_regs;
 std::function<void(uint64_t, uint32_t)> g_write;
+std::function<void()> g_read; /* right before each 32-bit read */
 void write(uint64_t pa, uint32_t v) {
     g_regs[pa] = v;
     if (g_write) g_write(pa, v);
@@ -37,7 +38,10 @@ struct FakeMmio {
         base = pa;
         return true;
     }
-    uint32_t rd32(uint32_t off) const { return model::g_regs[base + off]; }
+    uint32_t rd32(uint32_t off) const {
+        if (model::g_read) model::g_read();
+        return model::g_regs[base + off];
+    }
     uint64_t rd64(uint32_t off) const { return rd32(off) | static_cast<uint64_t>(rd32(off + 4u)) << 32; }
     void wr32(uint32_t off, uint32_t v) const { model::write(base + off, v); }
     void wr64(uint32_t off, uint64_t v) const { model::note(base + off, v); }
@@ -123,6 +127,7 @@ void reset(uint32_t mask = 0xFFu) {
     g_thread = nullptr;
     g_every = nullptr;
     g_in_reading = nullptr;
+    g_read = nullptr;
     clk::g = {};
     put64(CORES_PA + 8u * CH_MAGIC, CORES_MAGIC);
     put64(CORES_PA + 8u * CH_MASK, mask);
@@ -561,6 +566,29 @@ static void driver() {
         run_thread([&] { return false; });
         CHECK(noted() == CORE_ROWS(clk::g.start[0], clk::g.start[1], clk::g.start[2], 1u));
     }
+
+    /* A restart takes them back right before any of the reads of one look, long after the last change, and the firmware needs
+     * its time to follow. That is no fault of the firmware's. */
+    uint32_t reads = 0u;
+    for (uint32_t at = 0u; at <= reads; ++at) { /* 0: only counts them */
+        reset();
+        clk::start();
+        run_thread([&] { return g_now_us < 40000000u; });
+        CHECK(are(0u, 0u, 0u) && clk::state().at_top);
+        uint32_t n = 0u;
+        g_read = [&] {
+            if (++n != at) return;
+            g_read = nullptr;
+            g_write = nullptr; /* asked for, and not there yet */
+            clk::to_start_rows();
+        };
+        run_thread([] { return false; });
+        g_read = nullptr;
+        if (at == 0u) reads = n;
+        CHECK(g_log.find("GIVES UP") == std::string::npos);
+        CHECK(at == 0u || (are(6u, 10u, 11u) && !clk::state().runs));
+    }
+    CHECK(reads >= 14u); /* five guard words, and three for each cluster */
 
     /* Without a firmware: the same decisions, no write. */
     reset();
