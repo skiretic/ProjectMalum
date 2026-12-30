@@ -298,6 +298,15 @@ static void fail(const char *what, uint32_t insn, uint64_t got, uint64_t want) {
     }
 }
 
+/* 1: the low halves are numbers as JavaScript has them, whole or not, from 0.5 to 2^32, or +0.0 */
+static int script_numbers;
+static uint64_t script_number(void) {
+    const uint64_t r = rnd(), e = rnd() % 33u;
+    if (rnd() % 16u == 0u) return 0;
+    const uint64_t bits = (r & 1ull << 63) | (1022u + e) << 52 | (r & 0x000fffffffffffffull);
+    return e != 0u && (rnd() & 1u) ? bits & ~((1ull << (53u - e)) - 1u) : bits;
+}
+
 /* where LDAPUR and STLUR read and write, from the middle of user_data */
 static uint32_t data_offset;
 
@@ -313,7 +322,7 @@ static void run_case(uint32_t insn, uint64_t spsr_extra, int want_fast) {
         in.x[i] = k == 0 ? 0 : k == 1 ? (rnd() & 0x1ffff) : rnd();
     }
     for (int i = 0; i < 32; ++i) {
-        in.q[i][0] = rnd_f64();
+        in.q[i][0] = script_numbers ? script_number() : rnd_f64();
         in.q[i][1] = rnd_f64();
     }
     const int memory = (insn & 0x3f200c00u) == 0x19000000u;
@@ -426,6 +435,14 @@ static void every_fp(int want_fast, int random_cases) {
     for (int k = 0; k < random_cases; ++k)
         run_case(fp_word((uint32_t)(rnd() % 3), (uint32_t)(rnd() & 31), (uint32_t)(rnd() & 31), 0), 0,
                  want_fast);
+}
+
+/* FJCVTZS from every register to every register, with the numbers that flagm_fast.S converts itself. */
+static void every_fjcvtzs(int want_fast) {
+    script_numbers = 1;
+    for (uint32_t k = 0; k < 4096u; ++k)
+        run_case(0x1e7e0000u | (k & 1023u), 0, want_fast);
+    script_numbers = 0;
 }
 
 /* the allocated forms: opc | size << 2 */
@@ -615,6 +632,7 @@ void harness_main(void) {
     /* No kext ABI: everything goes to XNU. */
     every_flagm(0);
     every_fp(0, 200);
+    every_fjcvtzs(0);
     every_rcpc2(0);
     every_eor3(0);
     /* The ABI, fast path on: everything is handled in the vector. */
@@ -622,6 +640,7 @@ void harness_main(void) {
     flagm_trap_abi.flags = FLAG_FAST;
     every_flagm(1);
     every_fp(1, 3000);
+    every_fjcvtzs(1);
     for (int k = 0; k < 8; ++k) {
         every_rcpc2(1);
         every_eor3(1);
@@ -653,11 +672,13 @@ void harness_main(void) {
      * EL0 only: EL0 has no FP access to emulate, so XNU too. */
     harness_cpacr = CPACR_FP_OFF;
     every_fp(0, 200);
+    every_fjcvtzs(0);
     run_case(0xd500401fu, 0, 1);
     every_eor3(0);
     every_rcpc2(1);
     harness_cpacr = CPACR_FP_EL1_ONLY;
     every_fp(0, 20);
+    every_fjcvtzs(0);
     harness_cpacr = CPACR_FP_ON;
     /* Gates. */
     flagm_trap_abi.flags = 0;
@@ -703,11 +724,13 @@ void harness_main(void) {
     const uint64_t pa = (uint64_t)(uintptr_t)user_code;
     run_case(0xd500401fu, 0, 0);
     every_fp(1, 300);
+    every_fjcvtzs(1);
     kept_table[kept_slot(pa)] = pa; /* without the tag bit: not a hit */
     run_case(0xd500401fu, 0, 0);
     kept_table[kept_slot(pa)] = pa | 1u;
     every_flagm(1);
     every_fp(1, 300);
+    every_fjcvtzs(1);
     kept_table[kept_slot(pa) ^ 1] = pa | 1u; /* the wrong slot */
     kept_table[kept_slot(pa)] = 0;
     run_case(0xd500401fu, 0, 0);

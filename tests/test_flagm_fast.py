@@ -6,6 +6,7 @@ like the Pi): every FlagM encoding through the fast path and through the XNU sta
 preservation, and each condition that must send a trap on to XNU."""
 from __future__ import annotations
 
+import platform
 import re
 import shutil
 import struct
@@ -146,8 +147,10 @@ class TestInstall(unittest.TestCase):
         with tempfile.TemporaryDirectory() as td:
             _, shim_syms = m.compile_shim(Path(td))
             code, syms = m.link_flagm_fast(Path(td), shim_syms)
+            raw = Path(td) / "code"
+            raw.write_bytes(code[:code.index(struct.pack("<Q", 0x32534E4350415254))])  # .Lmagic, the first of the constants at the end
             dis = subprocess.run(
-                ["aarch64-linux-gnu-objdump", "-d", str(Path(td) / "flagm_fast.elf")],
+                ["aarch64-linux-gnu-objdump", "-D", "-b", "binary", "-m", "aarch64", str(raw)],
                 capture_output=True, text=True, check=True,
             ).stdout
             with self.assertRaises(RuntimeError):
@@ -155,21 +158,32 @@ class TestInstall(unittest.TestCase):
         self.assertLessEqual(len(code), m.FLAGM_FAST_SLOT)
         self.assertEqual(syms["flagm_fast_entry"], m.FLAGM_FAST_VA)
         words = struct.unpack(f"<{len(code) // 4}I", code)
-        self.assertEqual(words[0], 0xA9BC07E0)  # stp x0, x1, [sp, #-64]!: SP_EL1 is restored before XNU's stub
+        self.assertEqual(words[0], 0xA9BB07E0)  # stp x0, x1, [sp, #-80]!: SP_EL1 is restored before XNU's stub
         targets = {m.branch_target(m.FLAGM_FAST_VA + 4 * i, w) for i, w in enumerate(words)} - {None}
         outside = {t for t in targets if not m.FLAGM_FAST_VA <= t < m.FLAGM_FAST_VA + len(code)}
         self.assertEqual(outside, {m.XNU_EL0_SYNC_STUB_VA, shim_syms["flagm_fp_regs"]})
         self.assertIn(0xD69F03E0, words)  # eret
-        # Live FP state: only the Vn store and Vd load tables (one q register each) and FPSR/FPCR reads plus
+        # Live FP state: only the Vn store and Vd load tables (one q register each), FJCVTZS's reads of Dn, and FPSR/FPCR reads plus
         # the FPSR update, all after reading CPACR_EL1, which is never written.
         insns = [ln.split("\t", 2)[2].split("//")[0].strip() for ln in dis.splitlines()
                  if re.match(r"\s*[0-9a-f]+:\t[0-9a-f]{8} \t", ln)]
         fp = [i for i in insns if re.search(r"\b[qvdsbh]\d{1,2}\b", i)]
-        self.assertEqual(sorted({re.sub(r"q\d+", "qN", i) for i in fp}), ["ldr\tqN, [x7]", "str\tqN, [x7]"])
-        self.assertEqual(len(fp), 64)
+        self.assertEqual(sorted({re.sub(r"\b([qd])\d+", r"\1N", i) for i in fp}), ["fmov\tx5, dN", "ldr\tqN, [x7]", "str\tqN, [x7]"])
+        self.assertEqual(len(fp), 96)
         self.assertEqual({i for i in insns if "cpacr_el1" in i}, {"mrs\tx0, cpacr_el1"})
         self.assertLess(insns.index("mrs\tx0, cpacr_el1"), min(insns.index(i) for i in fp))
         self.assertEqual([i for i in insns if re.search(r"\bmsr\t(fpcr|cpacr_el1)", i)], [])
+
+
+@unittest.skipUnless(sys.platform == "darwin" and platform.machine() == "arm64", "needs a processor with FJCVTZS: an Arm Mac")
+class TestFjcvtzs(unittest.TestCase):
+    def test_against_the_instruction(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            exe = Path(td) / "fjcvtzs_fast_test"
+            subprocess.run(["clang", "-O2", "-Wall", "-Wextra", "-Werror", f"-I{XLATE / 'flagm_fast.S'}".rsplit("/", 1)[0],
+                            str(TESTS / "fjcvtzs_fast_test.c"), str(TESTS / "fjcvtzs_fast_test.S"), "-o", str(exe)], check=True)
+            out = subprocess.run([str(exe)], capture_output=True, text=True)
+        self.assertEqual(out.returncode, 0, out.stdout)
 
 
 # The Pi 5's core, and the MT6893's two. The virt machine has no Cortex-A78: an A76 has the same instructions, and says here that

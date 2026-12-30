@@ -46,6 +46,8 @@
 // Clobbers nothing: x0-x7 (and on the FP path x8-x17 and x30) are spilled below SP_EL1 and restored. Runs
 // with every exception masked, as the vector leaves it. Reads XNU's phystokv() data the way a76_cache.S
 // does.
+#include "fjcvtzs_fast.h"
+
 .text
 .balign 4
 
@@ -150,7 +152,7 @@ flagm_fast_entry:
     and     w5, w4, #0xfffffc00
     mov     w6, #0x1e7e0000
     cmp     w5, w6
-    b.eq    .Lfp
+    b.eq    .Lfjcvtzs
     mov     w6, #0x1e680000                 // FRINT32Z Dd, Dn
     orr     w6, w6, #0x4000
     cmp     w5, w6
@@ -350,7 +352,41 @@ flagm_fast_entry:
     adds    x6, x6, x5
     b.cs    .Lxnu
     str     x6, [x7]
-// FJCVTZS / FRINT<32|64><Z|X> / an estimate marker. w4 = instruction.
+    b       .Lfp
+
+// FJCVTZS Wd, Dn. A JavaScript engine runs it for each number that it makes an integer, and nearly all of them are small: done
+// here without the C function and what has to be saved for it. x1 = SPSR, x2 = ELR, w4 = instruction.
+.Lfjcvtzs:
+    mrs     x0, cpacr_el1
+    ubfx    x0, x0, #20, #2
+    cmp     x0, #3
+    b.ne    .Lxnu
+    ubfx    w5, w4, #5, #5
+    adr     x6, .Ldgettab
+    add     x6, x6, x5, lsl #3
+    adr     x0, 1f
+    br      x6
+.Ldgettab:
+.irp n, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31
+    fmov    x5, d\n
+    br      x0
+.endr
+1:
+    FJCVTZS_USUAL .Lfp
+    cbnz    x6, 2f
+    mrs     x0, fpsr
+    tbnz    x0, #4, 2f                      // IXC is set already
+    orr     x0, x0, #(1 << 4)
+    msr     fpsr, x0
+2:
+    and     x1, x1, #~0xf0000000
+    orr     x1, x1, x6, lsl #30             // NZCV = 0Z00
+    mov     x5, x3
+    and     w6, w4, #31
+    adr     x0, .Ldone
+    b       .Lwritereg
+
+// FRINT<32|64><Z|X> / an estimate marker / an unusual FJCVTZS. w4 = instruction.
 .Lfp:
     mrs     x0, cpacr_el1
     ubfx    x0, x0, #20, #2
