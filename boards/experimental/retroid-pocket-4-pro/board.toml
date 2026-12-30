@@ -88,6 +88,7 @@ sources = [
     "g77_service.cpp",
     "mt6893_gpu.cpp",
     "mt6893_gpu_client.cpp",
+    "mt6893_gl_surface.cpp",
     "mt6893_gpu_clock.cpp",
 ]
 
@@ -150,6 +151,7 @@ small = [
     "mt6893_vmm.cpp",
     "mt6893_gpu.cpp",
     "mt6893_gpu_client.cpp",
+    "mt6893_gl_surface.cpp",
     "mt6893_gpu_clock.cpp",
 ]
 
@@ -165,6 +167,7 @@ far_bss = [
     "mt6893_display.cpp",
     "mt6893_iomfb.cpp",
     "mt6893_gpu_client.cpp",
+    "mt6893_gl_surface.cpp",
     "mt6893_gpu_clock.cpp",
     "mt6893_accel.cpp",
     "mt6893_connsys.cpp",

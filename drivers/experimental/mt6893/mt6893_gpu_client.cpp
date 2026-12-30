@@ -12,6 +12,7 @@
 
 #include "mt6893_gpu_client.hpp"
 #include "mt6893_clock.hpp"
+#include "mt6893_gl_client.hpp"
 #include "mt6893_gpu_checks.hpp"
 #include "mt6893_gpu_clock.hpp"
 #include "mt6893_load_log.hpp"
@@ -687,8 +688,21 @@ IOReturn client_method(void *self, uint32_t method, IOExternalMethodArguments *a
     }
 }
 
+/* malum_gpu_gl=1: programs that use Apple's OpenGL draw with the GPU. 0, or not given: with the CPU. */
+bool opengl() noexcept {
+    static const bool on = [] {
+        uint64_t wanted = 0u;
+        return kpi_PE_parse_boot_argn("malum_gpu_gl", &wanted, sizeof(wanted)) && wanted == 1u &&
+               !g->hardware.tests_only && mt6893_gl::surface_client_ready();
+    }();
+    return on;
+}
+
 IOReturn new_client5(void *self, task_t task, void *security, uint32_t type, OSDictionary *properties,
                      IOUserClient **reply) noexcept {
+    if (task && type == mt6893_gl::kClientType && opengl())
+        return mt6893_gl::open_surface_client(static_cast<IOService *>(self), task, security, type, properties,
+                                              reply);
     if (!task || type != 0u) return kIOReturnBadArgument;
     if (g->hardware.tests_only) {
         char name[32]{};
@@ -781,6 +795,9 @@ IOService *publish() noexcept {
     if (!g->hardware.tests_only) {
         kpi_IORegistryEntry_setPropStr(service, "MetalPluginName", "MalumG77Metal");
         kpi_IORegistryEntry_setPropStr(service, "MetalPluginClassName", "MalumV3DMTLDevice");
+        /* Apple's OpenGL that draws with Metal. Without the name OpenGL finds no GPU here, and Apple's own CPU renderer
+         * draws. OpenCL looks at it too. As in Pectin (github.com/Cosmo/pectin, 0235b232) by Cosmo; MIT license. */
+        if (opengl()) kpi_IORegistryEntry_setPropStr(service, "IOGLBundleName", "AppleMetalOpenGLRenderer");
     }
     kpi_IORegistryEntry_setPropU64(service, "IOAccelRevision", 2u, 32u);
     kpi_IORegistryEntry_setPropU64(service, "IOAcceleratorTypes", 1u, 32u);

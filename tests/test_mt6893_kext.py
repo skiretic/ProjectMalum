@@ -425,6 +425,43 @@ class TestMt6893Kext(unittest.TestCase):
     def test_load_log(self) -> None:
         self.run_cpp("load_log_test.cpp")
 
+    def test_user_clients_open_and_close(self) -> None:
+        """The kernel asks an open client for its class's name, and gets it."""
+        with tempfile.TemporaryDirectory() as td:
+            subprocess.run([sys.executable, str(KEXT / "gen_vma2_kpi.py"), "--synthetic", "--out-dir", td], check=True, capture_output=True)
+            self.run_cpp("mt6893_client_class_test.cpp", Path(td))
+
+    def test_classes_are_made_inside_a_module_load(self) -> None:
+        """A class made outside preModLoad() and postModLoad() keeps a name that panics the kernel when it is asked for."""
+        found = 0
+        for source in sorted((ROOT / "drivers/experimental/mt6893").glob("*.cpp")):
+            loading = False
+            for number, line in enumerate(source.read_text().splitlines(), 1):
+                if "kpi_OSMetaClass_preModLoad(" in line:
+                    loading = True
+                if re.search(r"\.init\([^;]*&kpi_gMetaClass_|\.init\([^;]*\.as_meta\(\)", line):
+                    found += 1
+                    self.assertTrue(loading, f"{source.name}:{number}: {line.strip()}")
+                if "kpi_OSMetaClass_postModLoad(" in line:
+                    loading = False
+        self.assertGreaterEqual(found, 15)
+
+    def test_gl_surfaces(self) -> None:
+        """OpenGL's window surfaces and their pictures"""
+        with tempfile.TemporaryDirectory() as td:
+            self.run_cpp("mt6893_gl_surface_test.cpp", Path(td))
+
+    def test_opengl_only_when_asked(self) -> None:
+        """Apple's OpenGL renderer ends its program if the plug-in doesn't say Apple7 to it, so the kernel names it only
+        with malum_gpu_gl=1, and next to a plug-in that says so, to it alone (tests/g77/opengl.m families)"""
+        kernel = (ROOT / "drivers/experimental/mt6893/mt6893_gpu_client.cpp").read_text(encoding="utf-8")
+        plugin = (ROOT / "drivers/v3d71/metal/plugin/device.inc").read_text(encoding="utf-8")
+        named = [line for line in kernel.splitlines() if '"IOGLBundleName"' in line]
+        self.assertEqual(len(named), 1)
+        self.assertIn("if (opengl())", named[0])
+        self.assertIn('kpi_PE_parse_boot_argn("malum_gpu_gl"', kernel)
+        self.assertRegex(plugin, r"1007[^;]*rv_caller_is_opengl\(")
+
     def test_driver_against_model(self) -> None:
         with tempfile.TemporaryDirectory() as td:
             subprocess.run([sys.executable, str(KEXT / "gen_vma2_kpi.py"), "--out-dir", td, "--synthetic"], check=True)
