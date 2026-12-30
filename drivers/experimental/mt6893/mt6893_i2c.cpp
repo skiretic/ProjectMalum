@@ -208,10 +208,12 @@ bool transfer(uint32_t bus, uint8_t address, uint32_t tx_len, uint32_t rx_len) n
     i2c.wr16(kI2cStart, read ? kI2cStartWriteRead : kI2cStartWrite);
 
     uint16_t events = 0u;
-    const bool ended = platform::wait_us_until(kI2cTimeoutUs, 10u, [&] {
+    const auto over = [&] {
         events = i2c.rd16(kI2cIntStatus);
         return (events & (kI2cDone | kI2cErrors)) != 0u;
-    });
+    };
+    /* Once more: the thread may have been away for all of the time. */
+    const bool ended = platform::wait_us_until(kI2cTimeoutUs, 10u, over) || over();
     i2c.wr16(kI2cIntMask, 0u);
     i2c.wr16(kI2cIntStatus, events);
     if (ended && (events & kI2cErrors) == 0u) {
