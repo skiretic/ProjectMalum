@@ -6,7 +6,7 @@
 
 #include "compiler/nir/nir_builder.h"
 
-/* 'kind': 1 to 5 for BC1 to BC5. 'is_signed': the snorm forms of BC4 and BC5. 'block': its 2 (BC1, BC4) or 4 words.
+/* 'kind': 1 to 7 for BC1 to BC7. 'is_signed': the snorm forms of BC4 and BC5, BC6H with a sign. 'block': its 2 (BC1, BC4) or 4 words.
  * 'x', 'y': the texel in the block, 0 to 3. The result has 4 channels; sRGB values stay encoded. */
 nir_def *mf_bc_texel(nir_builder *b, unsigned kind, bool is_signed, nir_def *block, nir_def *x, nir_def *y);
 
