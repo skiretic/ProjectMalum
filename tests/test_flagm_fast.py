@@ -186,6 +186,33 @@ class TestFjcvtzs(unittest.TestCase):
         self.assertEqual(out.returncode, 0, out.stdout)
 
 
+@unittest.skipUnless(sys.platform == "darwin" and platform.machine() == "arm64", "needs an Arm Mac")
+class TestLoadProgram(unittest.TestCase):
+    """fjcvtzs_load.c is for a Mac without FJCVTZS. Here it runs on the instruction itself, which must be right, and it must
+    find each kind of mistake."""
+    def test_finds_mistakes_only(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            exe = Path(td) / "fjcvtzs_load"
+            subprocess.run(["clang", "-O2", "-Wall", "-Wextra", "-Werror", "-arch", "arm64", "-mcpu=cortex-a76", "-mmacosx-version-min=14",
+                            str(TESTS / "fjcvtzs_load.c"), str(TESTS / "fjcvtzs_load.S"), "-o", str(exe)], check=True)
+            good = subprocess.run([str(exe), "2", "8"], capture_output=True, text=True, timeout=60)
+            self.assertEqual(good.returncode, 0, good.stdout)
+            self.assertEqual(len(re.findall(r"^thread +\d+: .* wrong 0;", good.stdout, re.M)), 8, good.stdout)
+            names = re.search(r"kMistakes\[\] = \{(.*?)\}", (TESTS / "fjcvtzs_load.c").read_text(), re.S).group(1)
+            mistakes = re.findall(r'"([^"]+)"', names)[1:]
+            self.assertGreater(len(mistakes), 10)
+            # Where the wrong line must be: Wd is any general register.
+            where = {"wd": "x", "high": "x", "x": "x", "x0": "x[0-7] ", "q": "q-low", "q-high": "q-high", "fpcr": "fpcr", "z": "nzcv", "nzcv": "nzcv"}
+            for mistake in mistakes:
+                with self.subTest(mistake=mistake):
+                    bad = subprocess.run([str(exe), "10", "4", mistake], capture_output=True, text=True, timeout=60)
+                    self.assertEqual(bad.returncode, 1, bad.stdout)
+                    self.assertIn(f"planted: {mistake}\n", bad.stdout)
+                    wrong = re.findall(r"^-> (.*)$", bad.stdout, re.M)
+                    self.assertEqual(len([w for w in wrong if not w.startswith("x18")]), 1, bad.stdout)
+                    self.assertRegex(wrong[-1] if wrong[0].startswith("x18") else wrong[0], "^" + where.get(mistake, "fpsr"))
+
+
 # The Pi 5's core, and the MT6893's two. The virt machine has no Cortex-A78: an A76 has the same instructions, and says here that
 # it is one.
 CPUS = ("cortex-a76", "cortex-a55", "cortex-a76,midr=0x411fd410")
