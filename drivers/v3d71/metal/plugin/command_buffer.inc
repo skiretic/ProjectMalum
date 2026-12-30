@@ -1514,10 +1514,13 @@ static void rv_load_log(MalumV3DCommandBuffer *cb) {
     const BOOL queue =
         later || (rv_ws_commit_queue() && gDev.displayDirectedSwaps && _presentTex && !_cpuWrotePresent);
     const BOOL folded = queue || (gIsWindowServer && __atomic_load_n(&_renderTicket.held, __ATOMIC_ACQUIRE));
-    const BOOL appAsync = !gIsWindowServer && !rv_cb_inner(self) && !rv_app_sync_commit() && !defers &&
-                          !_cpuWrotePresent && !gDisplay.cpu[0] &&
-                          (__atomic_load_n(&_renderTicket.outstanding, __ATOMIC_ACQUIRE) != 0 ||
-                           __atomic_load_n(&_renderTicket.kept, __ATOMIC_ACQUIRE) != 0);
+    /* Handlers, too: they may wait for what this thread does after -commit, or for a lock it holds, so they never run
+     * here, even if all the work is done (tests/g77/handler_thread.m). */
+    const BOOL appAsync =
+        !gIsWindowServer && !rv_cb_inner(self) && !rv_app_sync_commit() && !defers && !_cpuWrotePresent &&
+        !gDisplay.cpu[0] &&
+        (_scheduled.n || _completed.n || __atomic_load_n(&_renderTicket.outstanding, __ATOMIC_ACQUIRE) != 0 ||
+         __atomic_load_n(&_renderTicket.kept, __ATOMIC_ACQUIRE) != 0);
     if (appAsync) {
         /* Stage-2 async -commit: kick off any passmerge-kept passes now without stalling;
          * rv_app_overlap_finish will retire the ticket, present drawables, and run handlers. */
@@ -2049,8 +2052,9 @@ static void rv_load_log(MalumV3DCommandBuffer *cb) {
     while (_rvDefer && t_rvOverlapHandlers != self && __atomic_load_n(&_status, __ATOMIC_ACQUIRE) >= 2 &&
            __atomic_load_n(&_status, __ATOMIC_ACQUIRE) < 4)
         usleep(100u);
-    while (rv_overlap_waits(&_rvOverlap, t_rvOverlapHandlers == self))
-        usleep(100u);
+    /* short at first: without work for the GPU it is only the other thread's turn that is waited for */
+    for (unsigned n = 0; rv_overlap_waits(&_rvOverlap, t_rvOverlapHandlers == self); ++n)
+        usleep(n < 20u ? 5u : 100u);
     malum_flush_deferred_done();
 }
 /* Swift's "await commandBuffer.scheduled()" and "await commandBuffer.completed()" */
