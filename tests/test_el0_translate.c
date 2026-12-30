@@ -194,8 +194,7 @@ int main(void) {
     /* Each input page must remain unchanged, including any code outside __text, unless the caller says the
      * integrity test is off; then it gets exactly the ordinary full-page rewrite modelled below. */
     static uint32_t allowed[4096];
-    for (size_t i = 0; i < sizeof(corecrypto_samples) / sizeof(corecrypto_samples[0]); ++i) {
-        CHECK(fread(page, sizeof(page), 1, stdin) == 1);
+    while (fread(page, sizeof(page), 1, stdin) == 1) { /* one build's pages; the table can have several builds */
         memcpy(allowed, page, sizeof(page));
         CHECK(tier1_rewrite_page(page, 0) == -1);
         CHECK(!memcmp(allowed, page, sizeof(page)));
@@ -213,6 +212,6 @@ int main(void) {
         CHECK(!memcmp(allowed, page, sizeof(page)));
         CHECK(fwrite(page, sizeof(page), 1, stdout) == 1);
     }
-    CHECK(getchar() == EOF && !ferror(stdin));
+    CHECK(feof(stdin) && !ferror(stdin));
     return 0;
 }

@@ -169,7 +169,7 @@ time of SuperTuxKart with OpenGL.
 
 With the original `cc_fips_test` on an SD install, rewriting instructions in `libcorecrypto.dylib` changes
 bytes that its startup HMAC covers. The Pi 5 reported `fipspost_post_integrity: -74` and panicked after the
-process exited. The EL1 shim, still experimental, now emulates Tier 1 substitutions on the 36 aligned 16 KiB
+process exited (26B131). The EL1 shim, still experimental, now emulates Tier 1 substitutions on the 36 aligned 16 KiB
 pages that overlap `__TEXT,__text`, including faults outside that section on the first or last page. Other
 writable pages still go through the existing rewrite path.
 
@@ -194,17 +194,18 @@ writes zero for decoded MOV-from-XZR substitutions. On the emulation path, unsup
 illegal-instruction handler. None of this touches the separate kernel integrity bypass in `malum_xlate.py` or
 the NVMe installer's replacement of `cc_fips_test`. It doesn't give you FIPS certification.
 
-The build uses checked-in fingerprints. To regenerate them, you need the arm64e `.01` subcache from the 26B131
-OS cryptex. The generator checks the SHA-256 of the whole page span before it writes anything.
+The build uses checked-in fingerprints, for 26B131 (27.2.1) and 26C91 (27.3.1) in one table. The library was built anew
+in between: 35 of its 36 pages differ, so the older table alone would leave them unprotected. To regenerate the header, you need the
+arm64e `.01` subcache from the OS cryptex of both builds. The generator checks the SHA-256 of the whole page span before it writes anything.
 
 ```bash
-export MALUM_DYLD_01=/path/to/dyld_shared_cache_arm64e.01
-python3 core/kernel/corecrypto_pages.py "$MALUM_DYLD_01" | cmp - core/kernel/corecrypto_pages.h
-python3 tests/test_el0_translate.py -v
+python3 core/kernel/corecrypto_pages.py 26B131/dyld_shared_cache_arm64e.01 26C91/dyld_shared_cache_arm64e.01 | cmp - core/kernel/corecrypto_pages.h
+MALUM_DYLD_01=26B131/dyld_shared_cache_arm64e.01:26C91/dyld_shared_cache_arm64e.01 python3 tests/test_el0_translate.py -v
 ```
 
-Without that file the host test uses synthetic pages. Given the real subcache it also compares every byte,
-checks the stored HMAC and reproduces the mismatch the old exhaustive page scan caused.
+Without these files the host test uses synthetic pages. Given one or both it also compares every byte,
+checks the stored HMAC and reproduces the mismatch the old exhaustive page scan caused. What `fips_mode` does in 26C91's
+library has not been read, and the original `cc_fips_test` has not been run with it.
 
 Tested on one 8 GB Pi 5, original userspace test, same 26B131 SD install. At `154584f` the J14 log showed 22
 passes, an integrity failure and a panic. With the kernel from `27ec006` all 23 tests passed, including

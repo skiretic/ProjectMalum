@@ -1,4 +1,4 @@
-"""EL0 translation tests, with optional verification against a local 26B131 subcache."""
+"""EL0 translation tests, with optional verification against local subcaches of 26B131 and 26C91."""
 import hmac
 import os
 from pathlib import Path
@@ -26,7 +26,7 @@ class TestTranslation(unittest.TestCase):
                 includes = [f"-I{work}"]
                 for header in ("el0_translate.h", "flagm_emulate.h", "nep_emulate.h"):
                     shutil.copy(XLATE / header, work)
-                (work / "corecrypto_pages.h").write_text(pages.render_header(data))
+                (work / "corecrypto_pages.h").write_text(pages.render_header({pages.BUILDS[0]: data}))
             exe = work / "el0_translate"
             subprocess.run([
                 "cc", "-std=c11", "-Wall", "-Wextra", "-Werror", "-O2", "-DNDEBUG",
@@ -44,7 +44,7 @@ class TestTranslation(unittest.TestCase):
         return bytes(result)
 
     def test_synthetic_pages(self):
-        data = bytearray(pages.SPAN)
+        data = bytearray(pages.BUILDS[0].span)
         for start in range(0, len(data), pages.PAGE_SIZE):
             data[start + pages.SAMPLE_OFFSET] = start // pages.PAGE_SIZE
             for offset in (0, 0x3004, pages.PAGE_SIZE - 4):
@@ -64,13 +64,22 @@ class TestTranslation(unittest.TestCase):
     def test_reject_wrong_input(self):
         with tempfile.TemporaryDirectory() as td:
             cache = Path(td) / "cache"
-            for length in (pages.FIRST_PAGE + pages.SPAN - 1, pages.FIRST_PAGE + pages.SPAN):
-                with cache.open("wb") as file:
-                    file.truncate(length)
-                with self.assertRaises(ValueError):
-                    pages.read_pages(cache)
-        with self.assertRaises(ValueError):
-            pages.render_header(bytes(pages.SPAN))
+            for build in pages.BUILDS:
+                for length in (build.first_page + build.span - 1, build.first_page + build.span):
+                    with cache.open("wb") as file:
+                        file.truncate(length)
+                    with self.assertRaises(ValueError):
+                        pages.read_pages(cache)
+        for build in pages.BUILDS:
+            with self.assertRaises(ValueError):
+                pages.render_header({build: bytes(build.span)})
+
+    def test_header_has_every_build(self):
+        header = (XLATE / "corecrypto_pages.h").read_text()
+        values = re.findall(r"0x([0-9a-f]{16})ULL", header)
+        self.assertEqual(len(values), len(set(values)))
+        self.assertEqual(re.findall(r"/\* (\w+) \*/", header), [build.name for build in pages.BUILDS])
+        self.assertEqual(len(values), 71)  # 36 pages each, one of them the same in both
 
     @unittest.skipUnless(shutil.which("aarch64-linux-gnu-gcc"), "aarch64 cross gcc not installed")
     def test_shim_leaves_live_simd_alone(self):
@@ -107,18 +116,20 @@ class TestTranslation(unittest.TestCase):
         # XNU reserves x18 as the platform register (the kext gets -ffixed-x18 for the same reason).
         self.assertEqual([line for line in insns if re.search(r"\b[xw]18\b", line)], [])
 
-    @unittest.skipUnless(os.getenv("MALUM_DYLD_01"), "set MALUM_DYLD_01 to the 26B131 .01 subcache")
-    def test_26b131(self):
-        cache = Path(os.environ["MALUM_DYLD_01"])
-        data = pages.read_pages(cache)
-        self.assertEqual(pages.render_header(data), (XLATE / "corecrypto_pages.h").read_text())
-        old = self.exercise(data, synthetic=False)
-        text = slice(pages.TEXT_START - pages.FIRST_PAGE, pages.TEXT_END - pages.FIRST_PAGE)
-        with cache.open("rb") as file:
-            file.seek(0x47BA000 + 0xB35C8)  # libcorecrypto __TEXT,__fips_hmacs
-            expected = file.read(32)
-        self.assertEqual(hmac.digest(bytes(1), data[text], "sha256"), expected)
-        self.assertNotEqual(hmac.digest(bytes(1), old[text], "sha256"), expected)
+    @unittest.skipUnless(os.getenv("MALUM_DYLD_01"), "set MALUM_DYLD_01 to the .01 subcaches, with : between them")
+    def test_local_caches(self):
+        header = {int(v, 16) for v in re.findall(r"0x([0-9a-f]{16})ULL", (XLATE / "corecrypto_pages.h").read_text())}
+        for cache in map(Path, os.environ["MALUM_DYLD_01"].split(":")):
+            build, data = pages.read_pages(cache)
+            with self.subTest(build=build.name):
+                self.assertEqual(set(pages.fingerprints(build, data)) - header, set())
+                old = self.exercise(data, synthetic=False)
+                text = slice(build.text_start - build.first_page, build.text_end - build.first_page)
+                with cache.open("rb") as file:
+                    file.seek(build.hmacs)
+                    expected = file.read(32)
+                self.assertEqual(hmac.digest(bytes(1), data[text], "sha256"), expected)
+                self.assertNotEqual(hmac.digest(bytes(1), old[text], "sha256"), expected)
 
 
 if __name__ == "__main__":
