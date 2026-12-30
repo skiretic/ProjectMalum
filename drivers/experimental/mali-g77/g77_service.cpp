@@ -257,7 +257,7 @@ Result Service::begin(const u32 *handles, u32 count, u32 flags, u64 owner, Work 
         GpuLock l(platform_);
         if (gpu_.dead()) return Result::Offline;
     }
-    if (count > MALUM_JOB_BUFFERS ||
+    if (count > MALUM_JOB_BUFFERS_LONG ||
         flags & ~(u32)(MALUM_JOB_CACHE_SYNC | MALUM_JOB_MARKS_READS | MALUM_JOB_MARKS_CLEAN))
         return Result::BadArgument;
     if (submitted_ - completed_ >= Depth) return Result::Busy;
@@ -297,15 +297,23 @@ Result Service::begin(const u32 *handles, u32 count, u32 flags, u64 owner, Work 
 }
 
 Result Service::submit(const MalumQueuedCl &q, u64 owner, u64 &number) {
-    if (!q.cl.rcl_start || (q.cl.bcl_start | q.cl.rcl_start) & 127) return Result::BadArgument;
-    const bool draws = q.cl.bcl_end > q.cl.bcl_start;
+    if (q.bo_count > MALUM_JOB_BUFFERS) return Result::BadArgument;
+    return render(q.cl, q.bo_handles, q.bo_count, q.flags, owner, number);
+}
+Result Service::submit(const MalumQueuedClLong &q, u64 owner, u64 &number) {
+    return render(q.cl, q.bo_handles, q.bo_count, q.flags, owner, number);
+}
+Result Service::render(const MalumClJob &cl, const u32 *handles, u32 count, u32 flags, u64 owner,
+                       u64 &number) {
+    if (!cl.rcl_start || (cl.bcl_start | cl.rcl_start) & 127) return Result::BadArgument;
+    const bool draws = cl.bcl_end > cl.bcl_start;
     // both hardware queues must take it: half a job is worse than none
     {
         GpuLock l(platform_); // nobody else submits, so what is free now stays free
         if (gpu_.queued(Vertex) == Gpu::Queue || gpu_.queued(Fragment) == Gpu::Queue) return Result::Busy;
     }
     Work *w;
-    if (const Result r = begin(q.bo_handles, q.bo_count, q.flags, owner, w); r != Result::Ok) return r;
+    if (const Result r = begin(handles, count, flags, owner, w); r != Result::Ok) return r;
     number = ++submitted_;
     w->draws = true;
     GpuLock l(platform_);
@@ -315,7 +323,7 @@ Result Service::submit(const MalumQueuedCl &q, u64 owner, u64 &number) {
     // A GPU that has died since then takes nothing: the work is over, and has failed.
     u32 vertex = 0;
     const u32 before = gpu_.order() & VertexWaits ? last_[Fragment] : 0;
-    if (draws && !(vertex = gpu_.submit(Vertex, {.chain = q.cl.bcl_start,
+    if (draws && !(vertex = gpu_.submit(Vertex, {.chain = cl.bcl_start,
                                                  .as = (uint8_t)w->as,
                                                  .after_slot = Fragment,
                                                  .after = before,
@@ -327,7 +335,7 @@ Result Service::submit(const MalumQueuedCl &q, u64 owner, u64 &number) {
     } else {
         if (vertex) last_[Vertex] = vertex;
         // Without draws it still comes after the kernels that were sent before.
-        const u32 fragment = gpu_.submit(Fragment, {.chain = q.cl.rcl_start,
+        const u32 fragment = gpu_.submit(Fragment, {.chain = cl.rcl_start,
                                                     .as = (uint8_t)w->as,
                                                     .after_slot = Vertex,
                                                     .after = last_[Vertex],
@@ -342,7 +350,7 @@ Result Service::submit(const MalumQueuedCl &q, u64 owner, u64 &number) {
     return Result::Ok;
 }
 Result Service::submit(const MalumQueuedCsd &q, u64 owner, u64 &number, u32 picture) {
-    if (!q.csd.cfg[0] || q.csd.cfg[0] & 127) return Result::BadArgument;
+    if (!q.csd.cfg[0] || q.csd.cfg[0] & 127 || q.bo_count > MALUM_JOB_BUFFERS) return Result::BadArgument;
     {
         GpuLock l(platform_);
         if (gpu_.queued(Vertex) == Gpu::Queue) return Result::Busy;

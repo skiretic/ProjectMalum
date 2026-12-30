@@ -43,7 +43,34 @@ void owners() {
     CHECK(h.service.submit(q, Mine, number) == Result::BadArgument);
     q = render(j, true), q.bo_count = MALUM_JOB_BUFFERS + 1;
     CHECK(h.service.submit(q, Mine, number) == Result::BadArgument);
+    MalumQueuedCsd c = {.csd = {.cfg = {0x1000}}, .bo_count = MALUM_JOB_BUFFERS + 1};
+    CHECK(h.service.submit(c, Mine, number) == Result::BadArgument);
     CHECK(h.service.destroy(j.handle, Mine) == Result::Ok);
+}
+
+// More buffers than a short request has room for: all of them stay until the job has ended.
+void long_job() {
+    const Job j = null_jobs(2);
+    static MalumQueuedClLong q_long;
+    q_long = {.cl = render(j, true).cl, .bo_count = MALUM_JOB_BUFFERS_LONG};
+    u64 number = 0;
+    u32 va = 0;
+    q_long.bo_handles[0] = j.handle;
+    for (u32 i = 1; i < MALUM_JOB_BUFFERS_LONG; i++)
+        CHECK(h.service.create(4096, Mine, q_long.bo_handles[i], va) == Result::Ok);
+    const u32 last = q_long.bo_handles[MALUM_JOB_BUFFERS_LONG - 1], before = h.service.buffers();
+    q_long.bo_count++;
+    CHECK(h.service.submit(q_long, Mine, number) == Result::BadArgument);
+    q_long.bo_count--;
+    q_long.bo_handles[300] ^= 0x100000;
+    CHECK(h.service.submit(q_long, Mine, number) == Result::NotFound);
+    q_long.bo_handles[300] ^= 0x100000;
+    CHECK(h.service.submit(q_long, Mine, number) == Result::Ok);
+    CHECK(h.service.destroy(last, Mine) == Result::Ok && h.service.buffers() == before);
+    h.progress(true);
+    CHECK(h.service.buffers() == before - 1);
+    for (u32 i = 0; i + 1 < MALUM_JOB_BUFFERS_LONG; i++)
+        CHECK(h.service.destroy(q_long.bo_handles[i], Mine) == Result::Ok);
 }
 
 // malum_gpu_order=2: the vertex job of a pass waits for the pixel job of the one before.
@@ -489,6 +516,7 @@ void takes_all_buffers() {
 
 int main() {
     owners();
+    long_job();
     vertex_waits();
     released_under_a_job();
     full_queue();

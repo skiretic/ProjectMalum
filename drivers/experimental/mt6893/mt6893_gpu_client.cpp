@@ -443,12 +443,12 @@ IOReturn wait(u64 number, u64 us, g77::Service::Status &status) noexcept {
     }
 }
 
-template <class Record> IOReturn submit(void *self, IOExternalMethodArguments &a) noexcept {
-    if (!a.structureInput || a.structureInputSize != sizeof(Record) || !a.scalarOutput ||
-        a.scalarOutputCount < 1u)
+template <class Record>
+IOReturn submit(void *self, IOExternalMethodArguments &a, uint32_t bytes = sizeof(Record)) noexcept {
+    if (!a.structureInput || a.structureInputSize != bytes || !a.scalarOutput || a.scalarOutputCount < 1u)
         return kIOReturnBadArgument;
     Record record;
-    mem_copy(&record, a.structureInput, sizeof(record));
+    mem_copy(&record, a.structureInput, bytes);
     u64 number = 0;
     g77::Result r = g77::Result::Offline;
     bool wake = false;
@@ -466,6 +466,17 @@ template <class Record> IOReturn submit(void *self, IOExternalMethodArguments &a
     a.scalarOutput[0] = number;
     a.scalarOutputCount = 1u;
     return kIOReturnSuccess;
+}
+
+/* More than MALUM_JOB_BUFFERS buffers: only as many handles as there are. */
+IOReturn submit_long(void *self, IOExternalMethodArguments &a) noexcept {
+    MalumQueuedCl head; /* up to and with bo_count the same */
+    mem_copy(&head, a.structureInput, sizeof(head));
+    if (head.bo_count <= MALUM_JOB_BUFFERS || head.bo_count > MALUM_JOB_BUFFERS_LONG)
+        return kIOReturnBadArgument;
+    return submit<MalumQueuedClLong>(
+        self, a,
+        static_cast<uint32_t>(__builtin_offsetof(MalumQueuedClLong, bo_handles)) + 4u * head.bo_count);
 }
 
 IOReturn answer_buffer(IOExternalMethodArguments &a, u32 handle, u32 va, u64 bytes) noexcept {
@@ -520,13 +531,16 @@ IOReturn client_method(void *self, uint32_t method, IOExternalMethodArguments *a
     case MALUM_SYNC_BUFFER: {
         const bool range = count == 3u;
         if (count == 4u) return kIOReturnNotFound; /* MALUM_JOB_MARKS_CLEAN is known here */
+        if (count == 5u) return kIOReturnNotFound; /* and so is MalumQueuedClLong */
         if ((count != 1u && !range) || in[0] > UINT32_MAX || (range && !in[2])) return kIOReturnBadArgument;
         const Locked l;
         return code(
             g->service.sync(static_cast<u32>(in[0]), owner(self), range ? in[1] : 0u, range ? in[2] : 0u));
     }
     case MALUM_SUBMIT_CL2:
-        return submit<MalumQueuedCl>(self, a);
+        return a.structureInput && a.structureInputSize > sizeof(MalumQueuedCl)
+                   ? submit_long(self, a)
+                   : submit<MalumQueuedCl>(self, a);
     case MALUM_SUBMIT_CSD2:
         return submit<MalumQueuedCsd>(self, a);
     case MALUM_WAIT_SEQNO:

@@ -64,6 +64,7 @@ class Service : public Events {
     u32 lost() const { return lost_; } // buffers whose memory is kept for good, because the GPU did not reset
 
     Result submit(const MalumQueuedCl &job, u64 owner, u64 &number);
+    Result submit(const MalumQueuedClLong &job, u64 owner, u64 &number);
     // cfg[0]: the first job of a compute chain. picture: the handle of a desktop picture that it brings onto the panel.
     Result submit(const MalumQueuedCsd &job, u64 owner, u64 &number, u32 picture = 0);
     // The display has a picture from its swap until it has copied it: hand_over() at the swap, let_go() with the number that
@@ -168,7 +169,7 @@ class Service : public Events {
     };
     struct Work {
         u64 number;
-        u32 count, handles[MALUM_JOB_BUFFERS], left; // left: hardware jobs that have not ended
+        u32 count, handles[MALUM_JOB_BUFFERS_LONG], left; // left: hardware jobs that have not ended
         u32 space, as;
         u32 status;
         bool sync;
@@ -185,6 +186,7 @@ class Service : public Events {
                (flags & MALUM_JOB_MARKS_CLEAN ? MALUM_JOB_CLEAN : 0);
     }
     Result begin(const u32 *handles, u32 count, u32 flags, u64 owner, Work *&w);
+    Result render(const MalumClJob &cl, const u32 *handles, u32 count, u32 flags, u64 owner, u64 &number);
     void explain(const Work &w); // why it failed, for the log
     void finish(Work &w);
 

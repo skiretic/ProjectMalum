@@ -108,8 +108,11 @@ enum { MALUM_WAIT_RELEASE = 1 };
 // MALUM_JOB_MARKS_CLEAN (render jobs): MALUM_JOB_CLEAN is set in the handles of buffers that need no maintenance at all:
 // the client has cleaned what it wrote, and nobody reads there what the job writes. Kernels that know the flag answer
 // kIOReturnNotFound to MALUM_SYNC_BUFFER with four inputs.
+// A render job can name up to MALUM_JOB_BUFFERS_LONG buffers (MalumQueuedClLong, same request) where the kernel answers
+// kIOReturnNotFound to MALUM_SYNC_BUFFER with five inputs.
 enum {
     MALUM_JOB_BUFFERS = 64,
+    MALUM_JOB_BUFFERS_LONG = 512,
     MALUM_JOB_CACHE_SYNC = 1,
     MALUM_JOB_MARKS_READS = 2,
     MALUM_JOB_MARKS_CLEAN = 4
@@ -201,6 +204,11 @@ typedef struct {
     MalumClJob cl;
     uint32_t flags, bo_count, bo_handles[MALUM_JOB_BUFFERS];
 } MalumQueuedCl;
+
+typedef struct {
+    MalumClJob cl;
+    uint32_t flags, bo_count, bo_handles[MALUM_JOB_BUFFERS_LONG];
+} MalumQueuedClLong; // the start is the same, and only bo_count handles need be sent
 
 typedef struct {
     MalumTfuJob tfu;
@@ -305,6 +313,7 @@ MALUM_JOB_LAYOUT(MalumCsdJob, 32, cfg7, 28);
 MALUM_JOB_LAYOUT(MalumClBatch, 180, pre_sync_handles, 36);
 MALUM_JOB_LAYOUT(MalumClBatch, 180, post_sync_handles, 164);
 MALUM_JOB_LAYOUT(MalumQueuedCl, 292, bo_handles, 36);
+MALUM_JOB_LAYOUT(MalumQueuedClLong, 2084, bo_handles, 36);
 MALUM_JOB_LAYOUT(MalumQueuedTfu, 312, bo_handles, 56);
 MALUM_JOB_LAYOUT(MalumQueuedCsd, 292, bo_handles, 36);
 #undef MALUM_JOB_LAYOUT
