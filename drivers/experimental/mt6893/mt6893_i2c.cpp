@@ -114,7 +114,7 @@ struct State {
         platform::UncachedDmaRegion buffer;
     } bus[kBuses];
     uint32_t mapping;
-} g_state;
+} constinit g_state{}; /* nothing in the kernel runs constructors */
 uint8_t g_tuning[kTuningBytes];
 bool g_tuned, g_forbidden, g_held; /* atomic */
 uint64_t g_loaded[2]; /* which pairs each amplifier has taken since its last "off", under the bus's lock */

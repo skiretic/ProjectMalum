@@ -52,7 +52,7 @@ struct Driver {
     uint64_t alive_us;         /* atomic */
     uint32_t why, at_top, settled_ms;
     Governor governor;
-} g;
+} constinit g{}; /* nothing in the kernel runs constructors */
 
 template <class T> T get(const T &v) noexcept {
     return __atomic_load_n(&v, __ATOMIC_ACQUIRE);
