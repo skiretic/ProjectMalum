@@ -101,6 +101,15 @@ class TestMt6893Kext(unittest.TestCase):
     def test_audio_path_against_model(self) -> None:
         self.run_cpp("mt6893_audio_path_test.cpp")
 
+    def test_audio_codec_against_models(self) -> None:
+        self.run_cpp("mt6359_playback_test.cpp")
+        self.run_cpp("mt6359_plug_test.cpp")
+        self.run_cpp("mt6893_lanes_test.cpp")
+        self.run_cpp("mt6893_microphone_test.cpp")
+
+    def test_audio_power_island(self) -> None:
+        self.run_cpp("mt6893_audio_island_test.cpp")
+
     def test_audio_steps(self) -> None:
         self.run_cpp("mt6893_audio_steps_test.cpp")
 
