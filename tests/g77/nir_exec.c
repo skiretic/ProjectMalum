@@ -459,7 +459,7 @@ static void texture(struct run *r, nir_tex_instr *t, uint32_t mask) {
     const bool wide = t->backend_flags & 1; /* two full handles; otherwise both in one word */
     int at = nir_tex_instr_src_index(t, nir_tex_src_backend1);
     if (at < 0) at = nir_tex_instr_src_index(t, nir_tex_src_coord);
-    if (th < 0 || at < 0 || (t->sampler_dim != GLSL_SAMPLER_DIM_2D && t->sampler_dim != GLSL_SAMPLER_DIM_RECT && t->sampler_dim != GLSL_SAMPLER_DIM_CUBE) || (t->is_array && t->op != nir_texop_txf) || t->is_shadow ||
+    if (th < 0 || at < 0 || (t->sampler_dim != GLSL_SAMPLER_DIM_2D && t->sampler_dim != GLSL_SAMPLER_DIM_RECT && t->sampler_dim != GLSL_SAMPLER_DIM_CUBE) || (t->is_array && t->sampler_dim == GLSL_SAMPLER_DIM_CUBE) || t->is_shadow ||
         (t->op != nir_texop_tex && t->op != nir_texop_txl && t->op != nir_texop_txf && t->op != nir_texop_txb &&
          t->op != nir_texop_txd && t->op != nir_texop_gradient_pan) ||
         (t->backend_flags & (t->op == nir_texop_txf ? 0x8 : 0xc)) /* offsets, comparisons */ || (t->backend_flags >> 1 & 1) != t->is_array)
@@ -498,12 +498,15 @@ static void texture(struct run *r, nir_tex_instr *t, uint32_t mask) {
             continue;
         }
         const unsigned lod_mode = t->backend_flags >> 4 & 7; /* BI_VA_LOD_MODE_* */
-        /* behind the coordinates: the level or what is added to it, in 1/256 */
+        /* behind the coordinates and the picture of an array: the level or what is added to it, in 1/256 */
         const float lod = t->op == nir_texop_txf && t->backend_flags & 4 ? (float)(u32(r, t->src[at].src, t->is_array ? 3 : 2, l) >> 24)
                           : t->op == nir_texop_txf ? (float)(wide ? 0 : u32(r, t->src[th].src, 1, l) >> 12 & 15)
-                          : (t->op == nir_texop_txb || t->op == nir_texop_txl || t->op == nir_texop_txd) && nir_src_num_components(t->src[at].src) > 2
-                              ? (int16_t)u32(r, t->src[at].src, 2, l) / 256.0f : 0;
-        if (!r->e->texture(r->e->ctx, l & 3, h, sampler, t->op == nir_texop_txf, lod_mode == 1 || lod_mode == 3, lod, uv, xy, t->is_array ? u32(r, t->src[at].src, 2, l) : 0, w))
+                          : (t->op == nir_texop_txb || t->op == nir_texop_txl || t->op == nir_texop_txd) && nir_src_num_components(t->src[at].src) > 2 + t->is_array
+                              ? (int16_t)u32(r, t->src[at].src, 2 + t->is_array, l) / 256.0f : 0;
+        /* a sampled array's picture comes as a float, as Mesa hands it over */
+        const float picture = t->is_array && t->op != nir_texop_txf ? f32(r, t->src[at].src, 2, l) : 0;
+        const uint32_t layer = !t->is_array ? 0 : t->op == nir_texop_txf ? u32(r, t->src[at].src, 2, l) : picture > 0 ? (uint32_t)rintf(fminf(picture, 65535)) : 0;
+        if (!r->e->texture(r->e->ctx, l & 3, h, sampler, t->op == nir_texop_txf, lod_mode == 1 || lod_mode == 3, lod, uv, xy, layer, w))
             return fail(r, "fault,", "texture");
         put(r, &t->def, l, w);
     }

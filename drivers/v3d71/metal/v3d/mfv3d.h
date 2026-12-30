@@ -482,6 +482,7 @@ struct mf_stencil_face {
     uint8_t ref;
 };
 
+#define MF_MAX_PLANES 128 /* levels times pictures of an array that a draw may sample (Mali) */
 struct mf_surface {
     struct mf_bo *bo;
     uint32_t offset; /* byte offset of level 0 in bo */
@@ -495,6 +496,7 @@ struct mf_surface {
     const uint32_t *level_at, *level_stride; /* raster textures with levels (Mali): each one's place in bo and
                                               * bytes per row, until mf_job_draw() */
     bool cube; /* six of them, each one's rows behind those of the one before (Mali) */
+    uint32_t layers; /* so many of them, in the same way (0 or 1: no array) (Mali) */
 };
 
 /* A sampled mip chain laid out as the TMU walks it from level 0 (v3dv_image.c:
@@ -654,6 +656,11 @@ struct mf_job {
     bool failed;
     bool pooled;              /* per-job BOs belong to a struct mf_job_pool */
     struct mf_job_pool *pool; /* that one (Mali) */
+    struct {
+        struct mf_surface of;
+        uint32_t level1, va; /* where its second level begins, and its planes */
+    } planes[16]; /* of the last textures with many of them, for the next draws (Mali) */
+    uint32_t planes_next;
     struct mf_bo *count_bo;   /* mf_job_count_samples() (Mali) */
     uint32_t count_offset;
     char why[80]; /* why mf_job_draw returned false, if it says so (Mali) */

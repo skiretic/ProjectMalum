@@ -401,7 +401,24 @@ static uint32_t levels_of(const struct mf_surface *x) {
     return x && x->levels > 1 && x->level_at ? x->levels : 1;
 }
 static uint32_t planes_of(const struct mf_surface *x) {
-    return levels_of(x) * (x && x->cube ? 6 : 1);
+    return levels_of(x) * (x && x->cube ? 6 : x && x->layers > 1 ? x->layers : 1);
+}
+/* The planes of a texture that an earlier draw of this job had, too: arrays have up to 128, 4 KB, and games draw hundreds of times with
+ * the same ones. 0: none, and 'at' is where they will be. */
+static uint32_t known_planes(struct mf_job *job, const struct mf_surface *x, uint32_t at) {
+    const uint32_t level1 = levels_of(x) > 1 ? x->level_at[1] : 0;
+    const uint32_t kept = sizeof(job->planes) / sizeof(job->planes[0]);
+    for (uint32_t i = 0; i < kept; i++) {
+        const struct mf_surface *y = &job->planes[i].of;
+        if (job->planes[i].va && y->bo == x->bo && y->offset == x->offset && y->width == x->width &&
+            y->height == x->height && y->stride == x->stride && y->format == x->format &&
+            levels_of(y) == levels_of(x) && y->layers == x->layers && y->cube == x->cube &&
+            job->planes[i].level1 == level1)
+            return job->planes[i].va;
+    }
+    const uint32_t n = job->planes_next++ % kept;
+    job->planes[n].of = *x, job->planes[n].level1 = level1, job->planes[n].va = at;
+    return 0;
 }
 static void texture(struct mf_job *job, const struct mf_texture_binding *b, uint32_t *tx, uint32_t *pl,
                     uint32_t pl_va, uint32_t *sm) {
@@ -409,7 +426,7 @@ static void texture(struct mf_job *job, const struct mf_texture_binding *b, uint
     const struct mfv9_format f = mfv9_format(x->format);
     if (!f.ok || x->tiling != MF_TILING_RASTER) job->failed = true;
     const uint32_t levels = levels_of(x);
-    for (uint32_t i = 0; i < planes_of(x); i++, pl += 8) {
+    for (uint32_t i = 0; pl && i < planes_of(x); i++, pl += 8) {
         const uint32_t l = i % levels, stride = l ? x->level_stride[l] : x->stride,
                        height = x->height >> l ? x->height >> l : 1,
                        rows = f.astc8 ? (height + 7) / 8 : height,
@@ -422,6 +439,7 @@ static void texture(struct mf_job *job, const struct mf_texture_binding *b, uint
     g77_texture_2d(tx, x->width, x->height, f.texture, pl_va);
     if (levels > 1) g77_texture_levels(tx, levels);
     if (x->cube) g77_texture_cube(tx);
+    if (x->layers > 1) g77_texture_layers(tx, x->layers);
     if (b->swizzle_explicit) { /* MTLTextureSwizzle: zero, one, red .. alpha */
         static const uint8_t channel[] = {4, 5, 0, 1, 2, 3};
         uint32_t s = 0;
@@ -483,13 +501,15 @@ static uint64_t resources(struct mf_job *job, const struct mf_draw *d) {
     uint32_t textures = 0, samplers = 0, planes;
     if (d->num_textures) {
         uint32_t *tx = take(&job->indirect, d->num_textures * 32, 64, &textures);
-        uint32_t count = 0;
-        for (uint32_t i = 0; i < d->num_textures; i++)
-            count += planes_of(d->textures[i].surface);
-        uint32_t *pl = take(&job->indirect, count * 32, 64, &planes);
         uint32_t *sm = take(&job->indirect, d->num_textures * 32, 64, &samplers);
-        for (uint32_t i = 0, l = 0; i < d->num_textures; l += planes_of(d->textures[i++].surface))
-            texture(job, &d->textures[i], tx + 8 * i, pl + 8 * l, planes + 32 * l, sm + 8 * i);
+        for (uint32_t i = 0; i < d->num_textures; i++) {
+            const struct mf_surface *x = d->textures[i].surface;
+            const uint32_t n = planes_of(x), next = job->indirect.bo->offset + ((offset(&job->indirect) + 63) & ~63u);
+            uint32_t *pl = NULL;
+            if (n < 16 || !(planes = known_planes(job, x, next))) pl = take(&job->indirect, n * 32, 64, &planes);
+            if (job->failed) return 0;
+            texture(job, &d->textures[i], tx + 8 * i, pl, planes, sm + 8 * i);
+        }
     }
     uint32_t *t = take(&job->indirect, A2M_TABLE_SLOTS * 16, 64, &table);
     if (d->num_textures) {

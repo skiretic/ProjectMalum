@@ -256,6 +256,16 @@ static bool tmu_dim(const nir_tex_instr *t) {
 #endif
     return t->sampler_dim == GLSL_SAMPLER_DIM_2D;
 }
+/* 2D arrays only on the Mali, and there not every one (rp_not_sampled). read() beyond the last picture gives 0, the texture unit would
+ * give the last one. */
+static bool tmu_array(const nir_tex_instr *t) {
+#ifdef MALUM_G77_METAL
+    return t->sampler_dim == GLSL_SAMPLER_DIM_2D && t->op != nir_texop_txf;
+#else
+    (void)t;
+    return false;
+#endif
+}
 
 /* Hand a texture read to the TMU: assign the combined unit, scale pixel
  * coordinates of unnormalised samplers. false = use the memory path. */
@@ -266,7 +276,7 @@ static bool rp_tmu_try(nir_builder *b, struct lower_ctx *lc, nir_tex_instr *t, c
     uint8_t sw[4];
     bool is32;
     if (!tmu_format(f, &mf, sw, &is32)) return false;
-    if (t->is_array || t->is_shadow || !tmu_dim(t) ||
+    if ((t->is_array && !tmu_array(t)) || t->is_shadow || !tmu_dim(t) ||
         t->dest_type != nir_type_float32)
         return false;
     const bool sampled =

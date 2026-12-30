@@ -572,7 +572,6 @@ inline void Stage::fill_texture(nx_env &e) {
         }
         layer = std::min(layer, bits(t, 6, 0, 16)); // the last one
         const u32 levels = bits(t, 2, 16, 5) + 1, W0 = bits(t, 1, 0, 16) + 1, H0 = bits(t, 1, 16, 16) + 1;
-        if (levels > 1 && layer) return false;
         if (!fetch && (!s.descriptor(sampler, sm, 32) || bits(sm, 0, 0, 4) != 1)) return false;
         u32 along = 1;
         float axis[2] = {0, 0};
@@ -594,7 +593,7 @@ inline void Stage::fill_texture(nx_env &e) {
         const u32 first = levels == 1 ? 0 : trilinear || fetch ? (u32)at : (u32)std::ceil(at - 0.5f);
         const float between = trilinear ? std::floor((at - first) * 256) / 256 : 0;
         const auto sample = [&](const u32 level, u32 *w) {
-        s.g.get(addr(t, 4) + 32 * (layer + face * levels + level), pl, 32);
+        s.g.get(addr(t, 4) + 32 * ((cube ? face : layer) * levels + level), pl, 32);
         if (bits(pl, 0, 0, 4) != 10 || bits(pl, 0, 8, 4) != 2) return false;
         const u32 format = bits(t, 0, 10, 22), W = std::max(W0 >> level, 1u), H = std::max(H0 >> level, 1u), order = format & 0xfff;
         const Format type(format >> 12 & 255);

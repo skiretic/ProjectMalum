@@ -639,7 +639,11 @@ static void rp_zs_invalidate(const struct mfrp_pass *ps) {
 /* indirect-list space a draw needs left over: its records, and at the job's end the generic
  * tile list of every layer (a layered pass: one per layer, under 256 bytes each) */
 static uint32_t rp_indirect_room(const struct mfrp_pass *ps) {
+#ifdef MALUM_G77_METAL
+    return 32 * 1024 + MFCS_MAX_TEXTURES * MF_MAX_PLANES * 32u; /* every texture with all of its planes */
+#else
     return 64 * 1024 + (ps->layers > 1 ? ps->layers * 256u : 0u);
+#endif
 }
 
 static bool rp_merges(void) {
