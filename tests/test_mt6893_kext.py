@@ -53,6 +53,10 @@ class TestMt6893Kext(unittest.TestCase):
     def test_encodings(self) -> None:
         self.run_cpp("mt6893_proto_test.cpp")
 
+    def test_two_wire_bus_and_sampling_delay(self) -> None:
+        self.run_cpp("mt6893_twowire_test.cpp")
+        self.run_cpp("mt6893_sampling_test.cpp")
+
     def test_write_window(self) -> None:
         self.run_cpp("mt6893_write_window_test.cpp")
 
