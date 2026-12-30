@@ -1452,6 +1452,16 @@ check_draw_dependencies(void)
 int
 main(int argc, char **argv)
 {
+   struct mf_perf_counters none;
+   mf_perf_on = false; /* as in a release: nothing is counted, and no clock is read for it */
+   mf_perf_record_job(100, 100, MF_LOAD_LOAD);
+   mf_perf_record_kcall(MF_PERF_K_WAIT, 1000, 0);
+   mf_perf_take_reset(&none);
+   if (none.jobs || none.k_waits || mf_perf_stamp()) {
+      fprintf(stderr, "FAIL counters that are off\n");
+      return 1;
+   }
+   mf_perf_on = true;
    if (!check_draw_dependencies()) {
       fprintf(stderr, "FAIL desktop draw dependencies\n");
       return 1;

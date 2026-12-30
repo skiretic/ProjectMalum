@@ -119,6 +119,10 @@ void mf_bo_destroy(struct mf_device *dev, struct mf_bo *bo) {
 
 static pthread_mutex_t g_perf_lock = PTHREAD_MUTEX_INITIALIZER;
 static struct mf_perf_counters g_perf;
+#if !defined(MALUM_GRAPHICS_DIAGNOSTICS)
+#define MALUM_GRAPHICS_DIAGNOSTICS 0
+#endif
+bool mf_perf_on = MALUM_GRAPHICS_DIAGNOSTICS;
 
 uint64_t mf_perf_now_ns(void) {
 #ifdef CLOCK_UPTIME_RAW
@@ -130,7 +134,9 @@ uint64_t mf_perf_now_ns(void) {
 #endif
 }
 
+/* Only the frame log of a diagnostics build reads these. Each call takes a lock, a dozen times for a job. */
 void mf_perf_record_setup(uint64_t air_ns, uint64_t variant_ns) {
+    if (!mf_perf_on) return;
     pthread_mutex_lock(&g_perf_lock);
     g_perf.air_ns += air_ns;
     g_perf.variant_ns += variant_ns;
@@ -139,6 +145,7 @@ void mf_perf_record_setup(uint64_t air_ns, uint64_t variant_ns) {
 
 void mf_perf_record_compile(uint64_t compiler_ns, uint64_t total_ns, bool cached, bool disk_hit,
                             bool disk_attempt) {
+    if (!mf_perf_on) return;
     pthread_mutex_lock(&g_perf_lock);
     g_perf.compiler_ns += compiler_ns;
     g_perf.cache_ns += total_ns - compiler_ns;
@@ -150,6 +157,7 @@ void mf_perf_record_compile(uint64_t compiler_ns, uint64_t total_ns, bool cached
 }
 
 void mf_perf_record_store(void) {
+    if (!mf_perf_on) return;
     pthread_mutex_lock(&g_perf_lock);
     g_perf.stored++;
     pthread_mutex_unlock(&g_perf_lock);
@@ -157,6 +165,7 @@ void mf_perf_record_store(void) {
 
 void mfcs_perf_scanout(uint64_t acquire_ns, int slot, int fresh, int full, int fused, int same_source,
                        int other_slot, int lost, int remapped) {
+    if (!mf_perf_on) return;
     pthread_mutex_lock(&g_perf_lock);
     g_perf.acquire_ns += acquire_ns;
     g_perf.direct += slot >= 0;
@@ -173,6 +182,7 @@ void mfcs_perf_scanout(uint64_t acquire_ns, int slot, int fresh, int full, int f
 }
 
 void mf_perf_record_csd(uint64_t ns, const char *name) {
+    if (!mf_perf_on) return;
     mf_perf_trace("C%s:%llu", name ? name : "?", (unsigned long long)(ns / 1000u));
     pthread_mutex_lock(&g_perf_lock);
     g_perf.csd_ns += ns;
@@ -185,6 +195,7 @@ void mf_perf_record_csd(uint64_t ns, const char *name) {
 }
 
 void mf_perf_record_shadow_tfu(uint64_t ns) {
+    if (!mf_perf_on) return;
     mf_perf_trace("T%llu", (unsigned long long)(ns / 1000u));
     pthread_mutex_lock(&g_perf_lock);
     g_perf.shadow_tfu_ns += ns;
@@ -192,12 +203,14 @@ void mf_perf_record_shadow_tfu(uint64_t ns) {
 }
 
 void mf_perf_record_shadow_hit(void) {
+    if (!mf_perf_on) return;
     pthread_mutex_lock(&g_perf_lock);
     g_perf.shadow_hits++;
     pthread_mutex_unlock(&g_perf_lock);
 }
 
 void mf_perf_record_shadow_miss(void) {
+    if (!mf_perf_on) return;
     pthread_mutex_lock(&g_perf_lock);
     g_perf.shadow_misses++;
     pthread_mutex_unlock(&g_perf_lock);
@@ -211,6 +224,7 @@ void mf_perf_record_mfrp(uint64_t ns, const struct mf_job *job, enum mf_rp_end r
         const enum mf_load_action load = job->general ? job->rt[0].load : job->load;
         mf_jobstat_add(MF_JOB_PASS, px, load == MF_LOAD_LOAD ? px : 0);
     }
+    if (!mf_perf_on) return;
     pthread_mutex_lock(&g_perf_lock);
     g_perf.mfrp_ns += ns;
     g_perf.mfrp_passes++;
@@ -237,6 +251,7 @@ void mf_perf_record_mfrp(uint64_t ns, const struct mf_job *job, enum mf_rp_end r
 }
 
 void mf_perf_record_mfws(uint64_t ns) {
+    if (!mf_perf_on) return;
     pthread_mutex_lock(&g_perf_lock);
     g_perf.mfws_ns += ns;
     g_perf.mfws_flushes++;
@@ -245,6 +260,7 @@ void mf_perf_record_mfws(uint64_t ns) {
 
 void mf_perf_record_sync(uint64_t ns, uint64_t synced_bytes, uint64_t skipped_bytes, uint32_t calls,
                          uint32_t skipped) {
+    if (!mf_perf_on) return;
     pthread_mutex_lock(&g_perf_lock);
     g_perf.sync_ns += ns;
     g_perf.sync_bytes += synced_bytes;
@@ -255,6 +271,7 @@ void mf_perf_record_sync(uint64_t ns, uint64_t synced_bytes, uint64_t skipped_by
 }
 
 void mf_perf_record_kcall(enum mf_perf_kcall kind, uint64_t ns, uint64_t gpu_us) {
+    if (!mf_perf_on) return;
     pthread_mutex_lock(&g_perf_lock);
     switch (kind) {
     case MF_PERF_K_CL_SUBMIT:
@@ -288,6 +305,7 @@ void mf_perf_record_kcall(enum mf_perf_kcall kind, uint64_t ns, uint64_t gpu_us)
 }
 
 void mf_perf_record_job_latency(uint64_t ns) {
+    if (!mf_perf_on) return;
     pthread_mutex_lock(&g_perf_lock);
     g_perf.job_lat_ns += ns;
     g_perf.job_lats++;
@@ -295,6 +313,7 @@ void mf_perf_record_job_latency(uint64_t ns) {
 }
 
 void mf_perf_record_flush(uintptr_t caller, uint64_t ns, bool had_work) {
+    if (!mf_perf_on) return;
     const unsigned nt = sizeof(g_perf.flush_top) / sizeof(g_perf.flush_top[0]);
     pthread_mutex_lock(&g_perf_lock);
     g_perf.flush_calls++;
@@ -319,6 +338,7 @@ void mf_perf_record_flush(uintptr_t caller, uint64_t ns, bool had_work) {
 
 void mf_perf_record_job(uint64_t target_px, uint64_t render_px, int load_action) {
     mf_jobstat_add(MF_JOB_HAND, render_px, load_action == MF_LOAD_LOAD ? render_px : 0);
+    if (!mf_perf_on) return;
     pthread_mutex_lock(&g_perf_lock);
     g_perf.jobs++;
     g_perf.jobs_target_px += target_px;

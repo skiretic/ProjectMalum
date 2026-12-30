@@ -5455,6 +5455,7 @@ test_depth_random(const char *dir)
 int
 main(int argc, char **argv)
 {
+   mf_perf_on = true;
    int ai = 1;
    const char *cache_dir = NULL;
    for (;;) {

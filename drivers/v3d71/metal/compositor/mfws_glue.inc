@@ -650,13 +650,14 @@ static BOOL rv_gpu_try(MalumV3DTexture *dstTex, const RvRaster *R, const RvVert 
         ++gRvStatDraws;
         rv_cs_mark(dstTex->_contents, 0);
         rv_tex_mark_gpu_drew(dstTex, gIsWindowServer ? 1 : 0);
-        rv_gpu_note(RVG_OK, 0, rv_gpu_area(R, verts, vok, cnt));
+        if (MALUM_GRAPHICS_DIAGNOSTICS)
+            rv_gpu_note(RVG_OK, 0, rv_gpu_area(R, verts, vok, cnt)); /* for the log */
         return YES;
     }
     reason = RVG_DECLINED;
 cpu:
     if (rv_trace_on()) RV_LOG("  cpu draw: %s %x", kRvgName[reason], detail);
-    rv_gpu_note(reason, detail, rv_gpu_area(R, verts, vok, cnt));
+    if (MALUM_GRAPHICS_DIAGNOSTICS) rv_gpu_note(reason, detail, rv_gpu_area(R, verts, vok, cnt));
     mfws_flush();   /* the CPU is about to write: pending GPU work lands first */
     return NO;
 }

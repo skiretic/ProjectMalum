@@ -1181,6 +1181,12 @@ void mf_perf_record_job_latency(uint64_t ns);
 void mf_perf_record_flush(uintptr_t caller, uint64_t ns, bool had_work);
 
 uint64_t mf_perf_now_ns(void);
+/* The counters below are kept: in a diagnostics build, whose frame log reads them, and in tests that set this first. */
+extern bool mf_perf_on;
+/* the time where only the counters want it */
+static inline uint64_t mf_perf_stamp(void) {
+    return mf_perf_on ? mf_perf_now_ns() : 0;
+}
 void mf_perf_record_setup(uint64_t air_ns, uint64_t variant_ns);
 void mf_perf_record_compile(uint64_t compiler_ns, uint64_t total_ns, bool cached, bool disk_hit,
                             bool disk_attempt);

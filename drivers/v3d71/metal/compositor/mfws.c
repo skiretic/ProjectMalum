@@ -2536,9 +2536,9 @@ static void wait_slot_locked(int idx) {
     sl->pending = false;
     sl->used_big_cache = false;
     struct mf_iokit *kio = (struct mf_iokit *)g_dev.backend;
-    uint64_t t0 = now_us();
+    const uint64_t t0 = mf_perf_stamp();
     bool ok = mf_iokit_wait_seqno(kio, sl->seqno);
-    if (ok && sl->submit_ns) mf_perf_record_job_latency(mf_perf_now_ns() - sl->submit_ns);
+    if (ok && sl->submit_ns) mf_perf_record_job_latency(mf_perf_stamp() - sl->submit_ns);
     if (ok && sl->need_post_sync) {
         if (sl->dst_bo.no_post_sync)
             mf_perf_record_sync(0, 0, sl->dst_bo.size, 0, 1);
@@ -2546,7 +2546,7 @@ static void wait_slot_locked(int idx) {
             ok = mf_iokit_cache_sync(kio, &sl->dst_bo);
     }
     pub_set(idx, 0, NULL);
-    uint64_t dt = now_us() - t0;
+    const uint64_t dt = (mf_perf_stamp() - t0) / 1000u;
     g_stats.submit_us += dt;
     g_stats.wait_us += dt;
     if (ok) g_done_ids[sl->batch % 128] = sl->batch;
@@ -2726,7 +2726,7 @@ static bool submit_batch_locked(bool wait_all) {
                 break;
             }
     }
-    const uint64_t perf_t0 = had_work ? mf_perf_now_ns() : 0;
+    const uint64_t perf_t0 = had_work ? mf_perf_stamp() : 0;
     if (g_batch.active) {
         const bool used_big = g_batch.used_big;
         batch_close_locked();
@@ -2772,10 +2772,10 @@ static bool submit_batch_locked(bool wait_all) {
                         }
                     }
                     if (!g_dead) {
-                        uint64_t t0 = now_us();
+                        const uint64_t t0 = mf_perf_stamp();
                         bool need_post = false;
                         uint64_t seq = mf_iokit_submit_cl_async(kio, &sub, &need_post);
-                        uint64_t dt = now_us() - t0;
+                        const uint64_t dt = (mf_perf_stamp() - t0) / 1000u;
                         g_stats.submit_us += dt;
                         g_stats.sub_us += dt;
                         g_stats.batches++;
@@ -2813,7 +2813,7 @@ static bool submit_batch_locked(bool wait_all) {
                             sl->draws = g_batch.draws;
                             sl->w = g_batch.dst.width;
                             sl->h = g_batch.dst.height;
-                            sl->submit_ns = mf_perf_now_ns();
+                            sl->submit_ns = mf_perf_stamp();
                             sl->ops = g_batch.ops;
                             sl->ntex = g_batch.nforeign;
                             sl->upl_kb = (g_batch.upload_sm_used + g_batch.upload_lg_used) / 1024u;
@@ -2847,9 +2847,9 @@ static bool submit_batch_locked(bool wait_all) {
                         }
                     }
                 } else {
-                    uint64_t t0 = now_us();
+                    const uint64_t t0 = mf_perf_stamp();
                     bool ok = g_dev.ops->submit_cl(g_dev.backend, &sub);
-                    uint64_t dt = now_us() - t0;
+                    const uint64_t dt = (mf_perf_stamp() - t0) / 1000u;
                     g_stats.submit_us += dt;
                     g_stats.sub_us += dt;
                     g_stats.batches++;
@@ -2867,7 +2867,7 @@ static bool submit_batch_locked(bool wait_all) {
         }
     }
     if (wait_all) wait_all_locked();
-    if (had_work) mf_perf_record_mfws(mf_perf_now_ns() - perf_t0);
+    if (had_work) mf_perf_record_mfws(mf_perf_stamp() - perf_t0);
     return had_work;
 }
 

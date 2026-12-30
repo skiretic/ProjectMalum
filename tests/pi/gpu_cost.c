@@ -481,6 +481,7 @@ static void tables(void) {
 
 int main(int argc, char **argv) {
     setvbuf(stdout, NULL, _IOLBF, 0);
+    mf_perf_on = true;
     if (!mf_iokit_open(&g_kio, stdout) || !mf_device_init(&g_dev, &mf_iokit_ops, &g_kio) ||
         !mfws_init_backend(&mf_iokit_ops, &g_kio, NULL, NULL)) {
         printf("no V3D\n");

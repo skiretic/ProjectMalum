@@ -302,26 +302,36 @@ static void check_done(uint64_t done) {
 #include "gpu_health.h"
 static pthread_mutex_t g_health_lock = PTHREAD_MUTEX_INITIALIZER;
 static struct gpu_health g_health; /* of the process: all its parts use one GPU */
-bool mf_iokit_force_off;           /* for tests */
+/* There is something to look at behind the lock: jobs failed, or the GPU is off. Asked for each draw. */
+static bool g_health_matters;
+static void health_changed(void) { /* with the lock */
+    __atomic_store_n(&g_health_matters, g_health.off || g_health.gone || g_health.on_trial, __ATOMIC_RELEASE);
+}
+bool mf_iokit_force_off; /* for tests */
 bool mf_iokit_gpu_off(void) {
     if (mf_iokit_force_off) return true;
+    if (!__atomic_load_n(&g_health_matters, __ATOMIC_ACQUIRE)) return false;
     pthread_mutex_lock(&g_health_lock);
     const bool off = gpu_health_off(&g_health, mf_perf_now_ns());
+    health_changed();
     pthread_mutex_unlock(&g_health_lock);
     return off;
 }
 static void note_job(uint64_t seqno, bool worked) {
+    if (worked && !__atomic_load_n(&g_health_matters, __ATOMIC_ACQUIRE)) return;
     pthread_mutex_lock(&g_health_lock);
     if (worked)
         gpu_health_worked(&g_health);
     else
         (void)gpu_health_failed(&g_health, seqno, mf_perf_now_ns());
+    health_changed();
     pthread_mutex_unlock(&g_health_lock);
 }
 static void note_refused(kern_return_t kr) {
     if (kr != kIOReturnOffline) return;
     pthread_mutex_lock(&g_health_lock);
     g_health.gone = true;
+    health_changed();
     pthread_mutex_unlock(&g_health_lock);
 }
 #else
@@ -672,7 +682,7 @@ void mf_iokit_before_buffers(uint32_t conn) {
 }
 static kern_return_t submit_queued(struct mf_iokit *k, uint32_t method, const void *request, size_t bytes,
                                    uint64_t *seqno) {
-    const uint64_t start = mf_perf_now_ns();
+    uint64_t start = 0; /* of the wait for room */
     if (mf_iokit_gpu_off()) return kIOReturnOffline;
     for (unsigned attempt = 0;; attempt++) {
         uint32_t oc = 1;
@@ -689,8 +699,9 @@ static kern_return_t submit_queued(struct mf_iokit *k, uint32_t method, const vo
         if (kr != kIOReturnBusy) return kr;
         mf_perf_record_kcall(MF_PERF_K_BUSY, 0, 0);
         if (mf_iokit_wait_room) {
-            if (mf_perf_now_ns() - start >= (uint64_t)k->wait_timeout_us * 1000u || !wait_for_room(k))
-                return kr;
+            const uint64_t now = mf_perf_now_ns();
+            if (!start) start = now;
+            if (now - start >= (uint64_t)k->wait_timeout_us * 1000u || !wait_for_room(k)) return kr;
         } else {
             if (attempt || !k->last_seqno) return kr;
             MF_WAIT_SCOPE(MF_WAIT_QUEUE_FULL);
@@ -833,9 +844,9 @@ uint64_t mf_iokit_submit_cl_async(struct mf_iokit *k, const struct mf_submit_cl 
     }
     const bool census = census_drain(k);
     uint64_t seq = 0;
-    const uint64_t t0 = mf_perf_now_ns();
+    const uint64_t t0 = mf_perf_stamp();
     const kern_return_t kr = submit_queued(k, MALUM_SUBMIT_CL2, &r2, bytes, &seq);
-    mf_perf_record_kcall(MF_PERF_K_CL_SUBMIT, mf_perf_now_ns() - t0, 0);
+    mf_perf_record_kcall(MF_PERF_K_CL_SUBMIT, mf_perf_stamp() - t0, 0);
     if (kr != KERN_SUCCESS || !seq) {
         k->last_kr = kr;
         return 0;

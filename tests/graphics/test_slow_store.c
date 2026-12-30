@@ -345,6 +345,7 @@ static void check_two(const char *self, const char *path, unsigned built)
 
 int main(int argc, char **argv)
 {
+   mf_perf_on = true;
    alarm(120); /* whatever waits for the disk here would wait forever */
    test_thread = pthread_self();
    mf_offline_init(&gpu);
