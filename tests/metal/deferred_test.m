@@ -49,23 +49,22 @@ int main(int argc, char **argv) { setbuf(stdout, NULL); @autoreleasepool {
   id<MTLSharedEvent> sev = [dev newSharedEvent];
   NSMutableArray *order = [NSMutableArray array];
 
-  // 1. a reached wait: work runs at encoding, as before
+  // 1. a reached wait: the work is recorded and runs in -commit
   id<MTLCommandBuffer> c0 = [q commandBuffer];
   [c0 encodeWaitForEvent:ev value:0];
   id<MTLBlitCommandEncoder> e0 = [c0 blitCommandEncoder];
-  CHECK(strcmp(class_getName([(id)e0 class]), "MalumV3DBlitCommandEncoder") == 0, "reached wait: real blit encoder (%s)", class_getName([(id)e0 class]));
+  CHECK(strcmp(class_getName([(id)e0 class]), "MalumV3DRecEncoder") == 0, "reached wait: recording encoder (%s)", class_getName([(id)e0 class]));
   tcopy(e0, V, 1 * 16, A, 0, 4);
   [e0 endEncoding];
-  CHECK(a[0] == 1, "reached wait: work ran at -endEncoding");
+  CHECK(a[0] == 0, "reached wait: nothing ran before -commit");
   [c0 commit];
-  CHECK(c0.status == MTLCommandBufferStatusCompleted, "reached wait: Completed at commit");
+  CHECK(a[0] == 1 && c0.status == MTLCommandBufferStatusCompleted, "reached wait: work ran in -commit, Completed");
 
   // 2. unreached wait: recorded, runs after the CPU signals
   id<MTLCommandBuffer> c1 = [q commandBuffer];
   id<MTLBlitCommandEncoder> pre = [c1 blitCommandEncoder];
   tcopy(pre, V, 7 * 16, A, 8, 4);
   [pre endEncoding];
-  CHECK(a[8] == 7, "work before the wait ran at encoding");
   [c1 encodeWaitForEvent:ev value:1];
   id<MTLBlitCommandEncoder> e1 = [c1 blitCommandEncoder];
   CHECK(strcmp(class_getName([(id)e1 class]), "MalumV3DRecEncoder") == 0, "after an unreached wait: recording encoder (%s)", class_getName([(id)e1 class]));
@@ -80,7 +79,9 @@ int main(int argc, char **argv) { setbuf(stdout, NULL); @autoreleasepool {
   [c1 addScheduledHandler:^(id<MTLCommandBuffer> c) { c1Sched = 1; }];
   [c1 addCompletedHandler:^(id<MTLCommandBuffer> c) { c1Done = 1; @synchronized (order) { [order addObject:@"c1"]; } }];
   CHECK(a[0] == 1, "recorded work did not run at encoding");
+  CHECK(a[8] == 0, "nor did the work before the wait");
   [c1 commit];
+  CHECK(a[8] == 7, "work before the wait ran in -commit");
   CHECK(c1.status == MTLCommandBufferStatusCommitted && a[0] == 1 && !c1Done && sev.signaledValue == 0, "committed, waiting: status Committed, nothing ran, no signal");
 
   // 3. a later command buffer of the queue waits its turn (also one with no work: a fence)
@@ -100,9 +101,8 @@ int main(int argc, char **argv) { setbuf(stdout, NULL); @autoreleasepool {
   id<MTLCommandQueue> q2 = [dev newCommandQueue];
   id<MTLCommandBuffer> o1 = [q2 commandBuffer];
   id<MTLBlitCommandEncoder> oe = [o1 blitCommandEncoder];
-  CHECK(strcmp(class_getName([(id)oe class]), "MalumV3DBlitCommandEncoder") == 0, "another queue runs at once");
   tcopy(oe, V, 9 * 16, B, 16, 1); [oe endEncoding]; [o1 commit];
-  CHECK(bb[16] == 9 && o1.status == MTLCommandBufferStatusCompleted, "another queue's work done");
+  CHECK(bb[16] == 9 && o1.status == MTLCommandBufferStatusCompleted, "another queue's work ran at once");
 
   dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 30 * NSEC_PER_MSEC), dispatch_get_global_queue(0, 0), ^{ ev.signaledValue = 1; });
   [c3 waitUntilCompleted];
@@ -113,11 +113,11 @@ int main(int argc, char **argv) { setbuf(stdout, NULL); @autoreleasepool {
   CHECK([order isEqual:(@[@"c1", @"c2", @"c3"])], "completion order c1 c2 c3 (%s)", [[order componentsJoinedByString:@","] UTF8String]);
   CHECK(!c1.error, "no error");
 
-  // 4. after the queue drained, command buffers run at encoding again
+  // 4. after the queue drained, command buffers run in -commit again
   id<MTLCommandBuffer> c4 = [q commandBuffer];
   id<MTLBlitCommandEncoder> e4 = [c4 blitCommandEncoder];
-  CHECK(strcmp(class_getName([(id)e4 class]), "MalumV3DBlitCommandEncoder") == 0, "drained queue: real encoder again");
-  [e4 endEncoding]; [c4 commit];
+  tcopy(e4, V, 4 * 16, B, 17, 1); [e4 endEncoding]; [c4 commit];
+  CHECK(bb[17] == 4 && c4.status == MTLCommandBufferStatusCompleted, "drained queue: work runs in -commit again");
 
   // 5. wait after a signal in the same command buffer; shared event signalled through a listener
   id<MTLCommandBuffer> c5 = [q commandBuffer];
@@ -183,8 +183,8 @@ int main(int argc, char **argv) { setbuf(stdout, NULL); @autoreleasepool {
   }
   id<MTLCommandBuffer> c9 = [q commandBuffer];
   id<MTLBlitCommandEncoder> e9 = [c9 blitCommandEncoder];
-  CHECK(strcmp(class_getName([(id)e9 class]), "MalumV3DBlitCommandEncoder") == 0, "dropped uncommitted recorder releases the queue");
-  [e9 endEncoding]; [c9 commit];
+  tcopy(e9, V, 8 * 16, B, 18, 1); [e9 endEncoding]; [c9 commit];
+  CHECK(bb[18] == 8 && c9.status == MTLCommandBufferStatusCompleted, "dropped uncommitted recorder releases the queue");
   CFRelease(s1); CFRelease(s2);
   // 9. the plug-in's own copy needs V3D: without it, Error with the reason, nothing copied on the CPU
   id<MTLCommandBuffer> c10 = [q commandBuffer];

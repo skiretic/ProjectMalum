@@ -232,20 +232,21 @@ static uint8_t *must(uint32_t b) {
 static uint32_t size_of(uint32_t b) {
     return (uint32_t)gBuffer[b].length;
 }
-/* buffers of work that is encoded and not finished. A program may not touch those with the CPU; the stand-in runs every
- * job where it is encoded, so there the test does it all the same, and finds more. */
+/* buffers of work that is encoded and not finished. A program may not touch those with the CPU. With
+ * MALUM_BEFORE_COMMIT the stand-in runs every job where it is encoded, so there the test does it all the same,
+ * and finds more. */
 static uint32_t gBusy;
+static bool at_encoding(void) {
+    return getenv("MALUM_BEFORE_COMMIT") != NULL;
+}
 static void uses(uint32_t b) {
     gBusy |= b == 5 || b == 6 ? 3u << 5 : 1u << b;
 }
 static uint32_t cpu_buffer(void) {
     uint32_t b = any(ALL);
-#ifdef CACHE_REAL
-    if ((gBusy | 1u << 7) == (1u << ALL) - 1) return ALL;
-    while (b == 7 || (gBusy >> b & 1))
-#else
-    while (b == 7)
-#endif
+    const uint32_t busy = 1u << 7 | (at_encoding() ? 0 : gBusy);
+    if (busy == (1u << ALL) - 1) return ALL;
+    while (busy >> b & 1)
         b = any(ALL);
     return b;
 }
@@ -277,7 +278,8 @@ static void cpu_read(uint32_t b, uint32_t at, uint32_t n, uint32_t seed, uint32_
 }
 static void copy(id<MTLCommandBuffer> cb) {
     id<MTLBlitCommandEncoder> e = [cb blitCommandEncoder];
-    for (uint32_t k = 1 + any(4); k; k--) {
+    /* the stand-in does all it expects of dispatches at the first one, so there may be no second */
+    for (uint32_t k = at_encoding() ? 1 + any(4) : 1; k; k--) {
         const uint32_t s = any(ALL), d = any(ALL);
         uint32_t from = any(size_of(s)), to = any(size_of(d)), n;
         const bool even = any(2); /* the TFU takes these, the kernel the others */
@@ -403,6 +405,10 @@ int main(int argc, char **argv) {
                 uint32_t painted = 0, paint = 0;
                 for (uint32_t step = 0; step < steps; step++) {
                     const uint32_t what = any(20);
+                    if (what >= 6 && what < 16 && !at_encoding()) { /* one encoder in each command buffer */
+                        [cb commit];
+                        cb = [q commandBuffer];
+                    }
                     if (what < 6) {
                         cpu_write();
                     } else if (what < 11) {

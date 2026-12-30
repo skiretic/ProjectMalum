@@ -100,6 +100,12 @@ mkdir -p surface; cp surface_size_test surface/WindowServer
 SIMHOST="caps/SimMetalHost (Malum Test: render-server)" # CoreSimulator's service name pattern
 cp sim_host_test "$SIMHOST"
 failed=0
+# Tests that look into an encoder while they encode: with MALUM_BEFORE_COMMIT they get the one that does the work, not one that records
+encoder() {
+    local name="$1"
+    shift
+    run "$name" env MALUM_BEFORE_COMMIT=1 "$@"
+}
 run() {
     local name="$1" log
     shift
@@ -112,7 +118,9 @@ run() {
         failed=1
     fi
 }
-for t in bundle_host_test texture_bindings inline_data layer_caps_test ycc2p_ivars deferred_test ws_fn_test mip_host_test cs_honest_test fill_host_test copy_host_test tile_host_test ws_air_host_test swz_host_test tt_host_test ms_host_test lay_host_test blitall_host_test smp_host_test vis_host_test vst_host_test par_host_test bar_host_test p3_host_test p4_host_test sim_host_test surface_size_test lifetime_host_test; do run $t ./$t "$B"; done
+for t in bundle_host_test texture_bindings inline_data layer_caps_test ycc2p_ivars deferred_test ws_fn_test mip_host_test cs_honest_test fill_host_test copy_host_test tile_host_test ws_air_host_test swz_host_test tt_host_test ms_host_test lay_host_test blitall_host_test par_host_test p4_host_test surface_size_test lifetime_host_test; do run $t ./$t "$B"; done
+for t in smp_host_test vis_host_test vst_host_test bar_host_test p3_host_test sim_host_test; do encoder $t ./$t "$B"; done
+encoder tile_host_encoder ./tile_host_test "$B"
 run await ./await_test "$B" "$principal"
 run surfuse_app ./surfuse_host_test "$B" app
 run surfuse_ws ./surfuse/WindowServer "$B" ws
@@ -122,8 +130,8 @@ run surface_size_ws ./surface/WindowServer "$B"
 run caps_app ./caps_host_test "$B"
 run caps_ws ./caps/WindowServer "$B"
 run caps_isa ./caps/iconservicesagent "$B"
-run sim_metal_host "./$SIMHOST" "$B"
-run webgl ./webgl_host_test "$B"
+encoder sim_metal_host "./$SIMHOST" "$B"
+encoder webgl ./webgl_host_test "$B"
 run web_jobs_async_vs_sync web_jobs_async_vs_sync
 if [[ "${MALUM_GRAPHICS_DIAGNOSTICS:-0}" == "1" ]]; then
     run web_jobs_merge_equiv web_jobs_merge_equiv
@@ -133,6 +141,7 @@ fi
 run two_targets ./targets/WindowServer "$B"
 run ycbcr_targets ./ycbcr/WindowServer "$B" "$ROOT/drivers/v3d71/air2v3d/runtime/mfcs_ycbcr.metal"
 run cache cache
+MALUM_BEFORE_COMMIT=1 run cache_before_commit cache
 run minecraft ./minecraft_host_test "$B"
 run spritekit ./spritekit_host_test "$B"
 run heap_alias ./heap_alias_host_test "$B"
