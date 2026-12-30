@@ -32,4 +32,5 @@
 #include "plugin/recorded_encoders.inc"
 #include "plugin/command_buffer.inc"
 #include "plugin/command_queue.inc"
+#include "plugin/gl_drawable.inc"
 #include "plugin/device.inc"

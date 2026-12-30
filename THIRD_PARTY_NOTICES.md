@@ -26,6 +26,14 @@ inside the signed bundle. The fixed shader recipes and manifest come from the sa
 pectin revision. The bundled AIR headers were generated from pectin's Metal kernels
 by [mip_air_gen.m](tests/graphics/mfcs/mip_air_gen.m).
 
+### OpenGL's windows
+
+`drivers/experimental/mt6893/mt6893_gl_surface.cpp` and `.hpp`, `tests/mt6893_gl_surface_test.cpp` and
+`drivers/v3d71/metal/plugin/gl_drawable.inc` are copied from
+[MordorMinion's fork of this project](https://github.com/MordorMinion/ProjectMalum), commit 2270dbcf
+(`accel_surface.*`, `accel_surface_driver.cpp` and `gldrawable.m` there), and adapted. They are under the
+same [MIT license](LICENSE).
+
 ### Mali-G77 back end
 
 `drivers/experimental/mali-g77/metal/` compiles shaders with the Valhall compiler of

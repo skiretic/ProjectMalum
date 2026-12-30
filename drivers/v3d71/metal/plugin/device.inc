@@ -426,6 +426,12 @@ static void rv_hdr_videos_on_gpu(void) {
 - (void)_setAcceleratorService:(id)svc { gDev.accelService = svc; }
 - (id)_acceleratorService { return gDev.accelService; }
 - (mach_port_t)acceleratorPort { return gDev.accelPort; }
+/* For OpenGL's windows (gl_drawable.inc) */
+- (id)newGLDrawable {
+    MalumGLDrawable *made = [[MalumGLDrawable alloc] init];
+    if (made) made->_accelerator = gDev.accelPort;
+    return made;
+}
 - (void)_purgeDevice { }
 - (id)compiler {
     static MalumV3DCompiler *sCompiler = nil;
