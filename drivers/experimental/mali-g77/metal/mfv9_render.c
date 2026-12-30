@@ -124,15 +124,17 @@ uint32_t mf_job_draw_new_bos(const struct mf_job *job, const struct mf_draw *d) 
     all[n++] = d->index_bo;
     all[n++] = d->pipeline->vs.bo;
     all[n++] = d->pipeline->fs.bo;
+    /* the stacks; and what mf_job_end() adds: three shaders for a tile's beginning and end, and where the averages go */
+    uint32_t more = 4;
+    for (uint32_t i = 0; job->general && i < job->nrt; i++)
+        more += job->rt[i].resolve.bo != NULL;
+    /* Far from full: the caller only asks whether they fit, together with its copies of textures. No need to look for each. */
+    if (job->bo_count + n + more + 2 * MF_MAX_DRAW_TEXTURES + 8 <= mf_job_bos(job->dev)) return n + more;
     for (uint32_t i = 0; i < n; i++) {
         bool have = !all[i];
         for (uint32_t k = 0; k < i && !have; k++)
             have = all[k] && (all[k] == all[i] || (all[i]->handle && all[k]->handle == all[i]->handle));
         fresh += !have && mfv9_job_find(job, all[i]) < 0;
     }
-    /* the stacks; and what mf_job_end() adds: three shaders for a tile's beginning and end, and where the averages go */
-    uint32_t more = 4;
-    for (uint32_t i = 0; job->general && i < job->nrt; i++)
-        more += job->rt[i].resolve.bo != NULL;
     return fresh + more;
 }
