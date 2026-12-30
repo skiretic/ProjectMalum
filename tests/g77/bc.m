@@ -6,6 +6,7 @@
  * offsets). The blocks come in five ways and are read back in two. MALUM_BC=shaders in the environment: only our shader code reads them. */
 #import <Foundation/Foundation.h>
 #import <Metal/Metal.h>
+#import <MetalKit/MetalKit.h>
 #include <math.h>
 #include "../../drivers/v3d71/air2v3d/runtime/bc67.h"
 #include <mach/mach.h>
@@ -476,6 +477,33 @@ static int one_format(struct gpu *ours, struct gpu *apple, const struct format *
     return !ok;
 }
 
+/* MetalKit's texture loader takes the blocks from a KTX file, all levels */
+static int loader(id<MTLDevice> d) {
+    static const struct { const char *name; uint32_t gl; } kinds[] = {{"BC1", 0x83f1}, {"BC2", 0x83f2}, {"BC3", 0x83f3}, {"BC4", 0x8dbb}, {"BC4 signed", 0x8dbc}, {"BC5", 0x8dbd}, {"BC5 signed", 0x8dbe}, {"BC6H signed", 0x8e8e}, {"BC6H", 0x8e8f}, {"BC7", 0x8e8c}, {"BC7 sRGB", 0x8e8d}};
+    MTKTextureLoader *from = [[MTKTextureLoader alloc] initWithDevice:d];
+    const struct shape s = {MTLTextureType2D, 64, 32, 1, 7};
+    int bad = 0;
+    for (int k = 0; k < (int)(sizeof(kinds) / sizeof(kinds[0])); k++) @autoreleasepool {
+        const struct format *f = formats;
+        while (strcmp(f->name, kinds[k].name)) f++;
+        uint8_t *all = source(f, &s);
+        const uint32_t head[] = {0x58544bab, 0xbb313120, 0x0a1a0a0d, 0x04030201, 0, 1, 0, kinds[k].gl, 0x1908, s.w, s.h, 0, 0, 1, s.levels, 0};
+        NSMutableData *file = [NSMutableData dataWithBytes:head length:sizeof(head)];
+        for (int l = 0; l < s.levels; l++) {
+            const uint32_t n = level_bytes(f, &s, l);
+            [file appendBytes:&n length:4], [file appendBytes:image_at(f, &s, all, l, 0) length:n];
+        }
+        NSError *e = nil;
+        id<MTLTexture> t = [from newTextureWithData:file options:@{MTKTextureLoaderOptionTextureStorageMode : @(MTLStorageModeShared)} error:&e];
+        if (!t) bad++, printf("  %s: %s\n", f->name, e.localizedDescription.UTF8String);
+        else if (t.pixelFormat != f->f || t.width != 64 || t.height != 32 || t.mipmapLevelCount != 7) bad++, printf("  %s: format %lu, %lux%lu, %lu levels\n", f->name, (unsigned long)t.pixelFormat, (unsigned long)t.width, (unsigned long)t.height, (unsigned long)t.mipmapLevelCount);
+        else bad += read_back(d, [d newCommandQueue], t, f, &s, all, 1);
+        free(all);
+    }
+    printf("MetalKit's texture loader: %s\n", bad ? "FAILED" : "PASSED");
+    return bad;
+}
+
 /* what is asked before, and what Metal has not */
 static int answers(id<MTLDevice> d) {
     int bad = 0;
@@ -516,6 +544,12 @@ int main(int argc, char **argv) {
         apple = &mac;
 #endif
         if (!only) bad += answers(d);
+        if (!only || !strcmp(only, "loader")) {
+#ifndef DEVICE
+            if (loader(mac.d)) printf("(that was this Mac's own GPU: the test is wrong)\n"), bad++;
+#endif
+            bad += loader(d);
+        }
         for (int i = 0; i < FORMATS; i++) if (!only || !strcmp(only, formats[i].name)) @autoreleasepool { bad += one_format(&ours, apple, &formats[i]); }
         printf("%s\n", bad ? "FAILED" : "ALL PASSED");
     }

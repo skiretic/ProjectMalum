@@ -46,15 +46,48 @@ static BOOL rv_find_webgl_caller(const void *ra) {
 /* ANGLE asks before every draw, and dladdr() searches all symbols of its library: 17 ms in each picture of a page with
  * 600 draws. The answer for an address stays the same, so it is kept, with the address in one word: whoever finds
  * another address there looks again. */
-static BOOL rv_caller_is_webgl(const void *ra) {
-    static uint64_t sKnown[64]; /* address << 1 | answer, 0: none */
+struct rv_callers {
+    uint64_t known[64]; /* address << 1 | answer, 0: none */
+};
+static BOOL rv_known_caller(struct rv_callers *callers, const void *ra, BOOL (*find)(const void *)) {
     const uint64_t a = (uint64_t)(uintptr_t)ra;
-    uint64_t *const slot = &sKnown[(a >> 2 ^ a >> 8) % 64];
+    uint64_t *const slot = &callers->known[(a >> 2 ^ a >> 8) % 64];
     const uint64_t known = __atomic_load_n(slot, __ATOMIC_RELAXED);
     if (a && known >> 1 == a) return known & 1 ? YES : NO;
-    const BOOL is = rv_find_webgl_caller(ra);
+    const BOOL is = find(ra);
     __atomic_store_n(slot, a << 1 | (is ? 1 : 0), __ATOMIC_RELAXED);
     return is;
+}
+static BOOL rv_caller_is_webgl(const void *ra) {
+    static struct rv_callers callers;
+    return rv_known_caller(&callers, ra, rv_find_webgl_caller);
+}
+static BOOL rv_find_metal_caller(const void *ra) {
+    MalumDlInfo di;
+    const char *name = ra && dladdr(ra, &di) && di.dli_fname ? strrchr(di.dli_fname, '/') : NULL;
+    return name && !strcmp(name, "/Metal") ? YES : NO;
+}
+static BOOL rv_find_metalkit_caller(const void *ra) {
+    MalumDlInfo di;
+    const char *name = ra && dladdr(ra, &di) && di.dli_fname ? strrchr(di.dli_fname, '/') : NULL;
+    return name && !strcmp(name, "/MetalKit") ? YES : NO;
+}
+static BOOL rv_caller_is_metalkit(const void *ra) {
+    static struct rv_callers callers;
+    return rv_known_caller(&callers, ra, rv_find_metalkit_caller);
+}
+/* Whether Metal's own code asks because a certain library called it: MTLPixelFormatGetInfoForDevice. 'frame': the
+ * frame record of the method that Metal called. */
+static BOOL rv_asks_metal(void *const *frame, BOOL (*library)(const void *)) {
+    static struct rv_callers callers;
+    for (int i = 0; frame && i < 5; ++i) {
+        const void *ra = (const void *)((uintptr_t)frame[1] & 0x7fffffffffffull); /* without its signature */
+        if (!rv_known_caller(&callers, ra, rv_find_metal_caller)) return i && library(ra);
+        void *const *next = (void *const *)frame[0];
+        if (next <= frame) break;
+        frame = next;
+    }
+    return NO;
 }
 static void rv_sim_host_note(void) {
     static int sLogged = 0;
@@ -518,6 +551,11 @@ static BOOL rv_bc_textures(void) {
      * applications get Common1 only. Indirect draws and
      * dispatches themselves work (read at execution time) */
     if (family == 3001) return YES;
+    /* MetalKit's texture loader asks Metal about the pixel format, and Metal calls every BC format invalid on a GPU that is not in Mac1:
+     * "not valid on this device". */
+    if (family == 2001 && rv_bc_textures() &&
+        rv_asks_metal((void *const *)__builtin_frame_address(0), rv_caller_is_metalkit))
+        return YES;
     /* The iOS Simulator's Metal host asks for Apple1 to Apple8 (1001-1008) and gives up on the
      * host GPU unless one of them is supported; Apple1-Apple7 is the set the simulator was
      * brought up with on this device. Its other capability queries get the usual answers. */
