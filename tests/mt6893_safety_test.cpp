@@ -588,17 +588,16 @@ static void permissions() {
         {0x1F9Cu, 0x0F00u, 0x0D00u, false}, {0x0032u, 0x3FF0u, 0x3FF0u, false},
         {0x003Cu, 0xFFFFu, 0x8888u, false}, /* audio codec */
         {0x003Eu, 0xFFFFu, 0x8888u, false}, {0x0040u, 0x00FFu, 0x0088u, false},
-        {0x0088u, 0x0E00u, 0u, false},      {0x00DAu, 0xFFFFu, 0x0249u, false},
-        {0x00DCu, 0xFFFFu, 0x0FFEu, false}, {0x00DCu, 0xFFFFu, 0x0FF8u, false},
-        {0x00E0u, 0xFFFFu, 0x0001u, false}, {0x00E2u, 0xFFFFu, 0x0006u, false},
+        {0x0088u, 0x0E00u, 0u, false},
+
         {0x07A8u, 0x2000u, 0u, true},       {0x1C9Au, 0x0001u, 0x0001u, false},
         {0x2388u, 0x0001u, 0u, true},       {0x238Au, 0x0001u, 0u, true},
         {0x2394u, 0x0003u, 0u, false},      {0x239Au, 0xFFFFu, 0xCBA0u, false},
-        {0x239Au, 0xFFFFu, 0xCBA1u, false}, {0x239Eu, 0x0002u, 0u, true},
-        {0x24DEu, 0xFFFFu, 0xC800u, false}, {0x24DEu, 0xFFFFu, 0xC801u, false},
-        {0x2536u, 0x0001u, 0u, true},       {0x2536u, 0x0002u, 0u, false},
-        {0x2588u, 0x3000u, 0x3000u, false}, {0x2588u, 0x0F00u, 0u, false},
-        {0x258Cu, 0x7000u, 0u, true},       {0x258Cu, 0x0100u, 0u, true},
+        {0x239Au, 0xFFFFu, 0xCBA1u, false}, {0x24DEu, 0xFFFFu, 0xC800u, false},
+        {0x24DEu, 0xFFFFu, 0xC801u, false}, {0x2536u, 0x0001u, 0u, true},
+        {0x2536u, 0x0002u, 0u, false},      {0x2536u, 0x0003u, 0x0001u, false},
+
+        {0x258Cu, 0x7000u, 0u, true},       {0x258Cu, 0x0100u, 0u, false},
         {0x258Cu, 0xFFFFu, 0xF133u, false}, {0x2590u, 0xFFFFu, 0u, false},
         {0x259Cu, 0xFFFFu, 0u, false},      {0x259Cu, 0xFFFFu, 0x0087u, false},
         {0x259Eu, 0x0380u, 0x0080u, false}, {0x25A0u, 0x00C3u, 0u, false},
@@ -609,91 +608,126 @@ static void permissions() {
         for (const uint32_t value : list)
             entries.push_back({reg, mask, value, false});
     };
-    values(0x239Eu, 0xFFFDu, {0u, 1u, 4u, 9u});
-    values(0x2588u, 0xFFFFu, {0x3000u, 0x30C0u, 0x30F0u, 0x30FFu, 0x32FFu, 0x3AFFu});
-    values(0x258Au, 0xFFFFu, {0u, 0x0Cu, 0x3Cu, 0xFCu, 0x77CFu, 0x77C3u, 0x7703u});
-    values(0x259Au, 0xFFFFu, {0x0C00u, 0x0E00u, 0x0E01u, 0x0C01u, 0x0201u});
+    /* The modulator is written as a whole, with bit 2 at 0: no write can leave an old bit in it. */
+    values(0x239Eu, 0xFFFFu, {0u, 2u, 3u, 0xBu});
+    values(0x2588u, 0xFFFFu, {0x3000u, 0x30C0u, 0x30F0u, 0x30FFu, 0x3AFFu});
+    values(0x258Au, 0xFFFFu, {0u, 0x3Cu, 0xFCu, 0x77CFu, 0x77C3u, 0x7703u});
+    /* The main stage's loop fades in beside its helper, which leaves last. 0 at rest: nothing is held on. Bit 0 is never set. */
+    values(0x259Au, 0xFFFFu, {0u, 0x0C00u, 0xF200u});
     for (uint32_t n = 0u; n < 16u; ++n)
-        values(0x259Au, 0xFFFFu, {0x0200u + n * 0x1000u});
-    for (uint32_t n = 0u; n < 64u; ++n)
-        values(0x258Au, 0xFFFFu, {0x00FFu + n / 8u * 0x1000u + n % 8u * 0x0100u});
+        values(0x259Au, 0xFFFFu, {0x0E00u + n * 0x1000u});
+    for (uint32_t n = 0u; n < 8u; ++n) /* both sides of the main stage in one write, a step at a time */
+        values(0x258Au, 0xFFFFu, {0x00FFu + n * 0x1100u});
     for (uint32_t index = 18u; index < 32u; ++index) /* 0 would be the loudest */
         for (const uint32_t mask : {0x0F9Fu, 0xFFFFu})
             values(0x260Cu, mask, {index * 129u});
-    const std::pair<uint32_t, uint32_t> any_bits[] = {
-        {0x230Cu, 0x66u}, {0x2396u, 0xFDu}, {0x25A2u, 0x11u}, {0x25A4u, 0x15u}};
-    for (const auto &[reg, bits] : any_bits)
-        for (uint32_t mask = 1u; mask < 0x100u; ++mask)
-            if ((mask & ~bits) == 0u) entries.push_back({reg, mask, 0u, true});
+    /* Clocks, digital power and regulators: only the groups that belong together, recording's, playback's and the shared one. */
+    values(0x230Cu, 0x0006u, {0u, 0x0006u});
+    values(0x230Cu, 0x0066u, {0u, 0x0066u});
+    values(0x230Cu, 0x0020u, {0x0020u});
+    values(0x230Cu, 0x0040u, {0x0040u});
+    values(0x230Cu, 0x0060u, {0x0060u});
+    values(0x2396u, 0x00C5u, {0u, 0x00C5u});
+    values(0x2396u, 0x00BDu, {0u});
+    values(0x2396u, 0x0038u, {0x0038u});
+    values(0x2396u, 0x0040u, {0x0040u});
+    values(0x2396u, 0x0085u, {0x0085u});
+    for (const uint32_t bit : {0x0001u, 0x0010u}) {
+        values(0x25A2u, bit, {0u, bit});
+        values(0x25A4u, bit, {bit});
+    }
+    values(0x25A4u, 0x0004u, {0x0004u});
+    values(0x25A4u, 0x0005u, {0u});
+    values(0x25A4u, 0x0010u, {0u});
+    /* Pins, with registers that set and clear: only the function "audio" is set. All of one direction are cleared, or, so that a pin that
+     * is right does not move, only the bits that are wrong. */
+    const auto some = [&](uint32_t reg, uint32_t bits) {
+        for (uint32_t v = bits; v != 0u; v = (v - 1u) & bits)
+            values(reg, 0xFFFFu, {v});
+    };
+    some(0x00DAu, 0x0249u);
+    some(0x00DCu, 0x0DB6u);
+    values(0x00DCu, 0xFFFFu, {0x0FFEu, 0x0FF8u});
+    values(0x00E0u, 0xFFFFu, {0x0001u, 0x0200u});
+    some(0x00E2u, 0x0006u);
+    some(0x00E2u, 0x0C00u);
+    values(0x00E2u, 0xFFFFu, {0x0E00u});
+    some(0x00E6u, 0x0009u);
+    some(0x00E8u, 0x0036u);
+    values(0x00E8u, 0xFFFFu, {0x003Fu});
     /* The microphone. */
-    for (const auto &[reg, mask, value] :
-         std::initializer_list<std::array<uint32_t, 3>>{{0x0088u, 0xE000u, 0u},
-                                                        {0x008Eu, 0x0003u, 0u},
-                                                        {0x00E0u, 0xFFFFu, 0x0200u},
-                                                        {0x00E2u, 0xFFFFu, 0x0E00u},
-                                                        {0x00E6u, 0xFFFFu, 0x0009u},
-                                                        {0x00E8u, 0xFFFFu, 0x003Fu},
-                                                        {0x238Eu, 0x0002u, 0u},
-                                                        {0x23CAu, 0xFFFFu, 0x0210u},
-                                                        {0x23E0u, 0xFFF7u, 0x2060u},
-                                                        {0x23E0u, 0xFFF7u, 0x2061u},
-                                                        {0x23E0u, 0xFFF7u, 0x2062u},
-                                                        {0x23E2u, 0xFFFFu, 0x0100u},
-                                                        {0x23E8u, 0xFF00u, 0x3000u},
-                                                        {0x23E8u, 0xFF00u, 0x3800u},
-                                                        {0x23E8u, 0xFF00u, 0x3900u},
-                                                        {0x23FAu, 0x000Fu, 0u},
-                                                        {0x2508u, 0x00C0u, 0x0040u},
-                                                        {0x2508u, 0x6000u, 0x4000u},
-                                                        {0x2508u, 0x0700u, 0x0400u},
-                                                        {0x2512u, 0x0018u, 0u},
-                                                        {0x2512u, 0x0006u, 0u},
-                                                        {0x2512u, 0x0060u, 0u},
-                                                        {0x2512u, 0x0060u, 0x0020u},
-                                                        {0x2524u, 0xFFFFu, 0x0004u},
-                                                        {0x2526u, 0xFFFFu, 0u},
-                                                        {0x2526u, 0xFFFFu, 0x0020u},
-                                                        /* The jack. */
-                                                        {0x24E2u, 0x0001u, 0x0001u},
-                                                        {0x2528u, 0x3070u, 0u},
-                                                        {0x2528u, 0x3004u, 0x3004u},
-                                                        {0x252Cu, 0x008Fu, 0x008Fu},
-                                                        {0x252Eu, 0xFFFFu, 0u},
-                                                        {0x2530u, 0x0004u, 0x0004u},
-                                                        {0x2532u, 0x0100u, 0x0100u},
-                                                        {0x2532u, 0x0003u, 0x0003u},
-                                                        {0x268Au, 0x1000u, 0u},
-                                                        {0x2334u, 0xFFFFu, 0x0060u},
-                                                        {0x26ACu, 0x0500u, 0x0500u},
-                                                        {0x26ACu, 0x0500u, 0u},
-                                                        {0x268Au, 0x0001u, 0u},
-                                                        {0x268Au, 0x0400u, 0u},
-                                                        {0x252Cu, 0x1800u, 0u},
-                                                        {0x268Cu, 0xFFFFu, 0x0067u},
-                                                        {0x268Eu, 0xFFFFu, 0x04FFu},
-                                                        {0x2690u, 0xFFFFu, 0x04FFu},
-                                                        {0x2692u, 0xFFFFu, 0x81F0u},
-                                                        {0x2694u, 0xFFFFu, 0x0041u},
-                                                        {0x2698u, 0xFFFFu, 0x0800u},
-                                                        {0x269Au, 0xFFFFu, 0x0800u},
-                                                        {0x269Eu, 0xFFFFu, 0x0020u},
-                                                        {0x26A0u, 0xFFFFu, 0x0044u},
-                                                        {0x26A4u, 0xF0FFu, 0x5035u},
-                                                        {0x26A6u, 0xFFFFu, 0x000Eu},
-                                                        {0x26ACu, 0x7000u, 0x1000u},
-                                                        {0x26AEu, 0xFFFFu, 0x0027u},
-                                                        {0x26B0u, 0xFFFFu, 0x0100u}})
+    for (
+        const auto &[reg, mask, value] : std::initializer_list<std::array<uint32_t, 3>>{
+            {0x0088u, 0xE000u, 0u},
+            {0x008Eu, 0x0003u, 0u},
+
+            /* on and off, with "no digital microphone" in the same write */
+            {0x238Eu, 0x0003u, 0u},
+            {0x238Eu, 0x0003u, 0x0001u},
+            {0x23CAu, 0xFFFFu, 0x0210u},
+
+            /* the divider only while the generator rests without power, then power, then the generator */
+            {0x23E0u, 0xFFF7u, 0x2062u},
+            {0x23E0u, 0x0003u, 0x0002u},
+            {0x23E0u, 0x0002u, 0u},
+            {0x23E0u, 0x0002u, 0x0002u},
+            {0x23E0u, 0x0001u, 0u},
+            {0x23E0u, 0x0001u, 0x0001u},
+            {0x23E2u, 0xFFFFu, 0x0100u},
+            {0x23E8u, 0xFF00u, 0x3000u},
+            {0x23E8u, 0xFF00u, 0x3800u},
+            {0x23E8u, 0xFF00u, 0x3900u},
+            {0x23E8u, 0x0100u, 0u}, /* off: the FIFO before its clock */
+            {0x23FAu, 0x000Fu, 0u},
+            /* source, gain and preamp in one write, without power and then with the quick charge; all off in one */
+            {0x2508u, 0x77C0u, 0x4440u},
+            {0x2508u, 0x77C7u, 0x4444u},
+            {0x2508u, 0x1007u, 0u},
+            {0x2508u, 1u, 1u},
+            {0x2508u, 2u, 2u},
+            {0x2508u, 4u, 0u},
+            {0x2508u, 0x1000u, 0x1000u},
+
+            {0x2512u, 0x007Fu, 0u}, /* the divider with everything else off */
+            {0x2512u, 0x0060u, 0u},
+            {0x2512u, 0x0060u, 0x0020u},
+            {0x2524u, 0xFFFFu, 0x0004u},
+            {0x2526u, 0xFFFFu, 0u},
+            {0x2526u, 0xFFFFu, 0x0020u},
+            {0x2526u, 0xFFFFu, 0x0021u}, /* voltage first, then on */
+            /* The jack. */
+            {0x24E2u, 0x0001u, 0x0001u},
+            /* these settings in one write each, while the detection is off */
+            {0x2528u, 0x3074u, 0x3004u},
+
+            {0x252Cu, 0x188Fu, 0x008Fu},
+            {0x252Eu, 0xFFFFu, 0u},
+            {0x2530u, 0x0004u, 0x0004u},
+            {0x2532u, 0x0103u, 0x0103u},
+
+            {0x268Au, 0x1441u, 0u},
+            {0x268Au, 0x0040u, 0x0040u},
+            {0x2334u, 0xFFFFu, 0x0060u},
+            {0x26ACu, 0x0500u, 0x0500u},
+            {0x26ACu, 0x0500u, 0u},
+
+            {0x268Cu, 0xFFFFu, 0x0067u},
+            {0x268Eu, 0xFFFFu, 0x04FFu},
+            {0x2690u, 0xFFFFu, 0x04FFu},
+            {0x2692u, 0xFFFFu, 0x81F0u},
+            {0x2694u, 0xFFFFu, 0x0041u},
+            {0x2698u, 0xFFFFu, 0x0800u},
+            {0x269Au, 0xFFFFu, 0x0800u},
+            {0x269Eu, 0xFFFFu, 0x0020u},
+            {0x26A0u, 0xFFFFu, 0x0044u},
+            {0x26A4u, 0xF0FFu, 0x5035u},
+            {0x26A6u, 0xFFFFu, 0x000Eu},
+            {0x26ACu, 0x7000u, 0x1000u},
+            {0x26AEu, 0xFFFFu, 0x0027u},
+            {0x26B0u, 0xFFFFu, 0x0100u}})
         entries.push_back({reg, mask, value, false});
-    for (const auto &[reg, mask] : std::initializer_list<std::array<uint32_t, 2>>{{0x238Eu, 1u},
-                                                                                  {0x2508u, 1u},
-                                                                                  {0x2508u, 2u},
-                                                                                  {0x2508u, 4u},
-                                                                                  {0x2508u, 0x1000u},
-                                                                                  {0x2512u, 1u},
-                                                                                  {0x2526u, 1u},
-                                                                                  {0x2320u, 2u},
-                                                                                  {0x268Au, 0x40u},
-                                                                                  {0x268Au, 2u}})
+    for (const auto &[reg, mask] :
+         std::initializer_list<std::array<uint32_t, 2>>{{0x2512u, 1u}, {0x2320u, 2u}, {0x268Au, 2u}})
         entries.push_back({reg, mask, 0u, true});
     /* Two phases, with and without the test pattern on each lane: too many for a list, so `value` is 0 here. */
     constexpr uint32_t kPhases = 0x23E4u;
@@ -704,7 +738,10 @@ static void permissions() {
     const auto expected = [&](uint32_t reg, uint32_t mask, uint32_t value) {
         const auto at = listed.find(reg);
         if (at == listed.end()) return false;
-        if (reg == kPhases) return mask == 0xFFFFu && value % 128u < 43u && value / 256u % 128u < 43u;
+        if (reg == kPhases) { /* the pattern only on both lanes, at the same phase */
+            const uint32_t a = value % 256u, b = value / 256u;
+            return mask == 0xFFFFu && a % 128u < 43u && b % 128u < 43u && (a < 128u ? b < 128u : a == b);
+        }
         for (const Entry &e : at->second)
             if (e.mask == mask && (e.any_value ? (value & ~mask) == 0u : value == e.value)) return true;
         return false;
@@ -715,8 +752,13 @@ static void permissions() {
     /* Every register and mask of one bit or of all bits; then every mask, and every value, of the listed registers. */
     uint32_t wrong = 0u;
     const auto check = [&](uint32_t reg, uint32_t mask, uint32_t value) {
-        wrong += pmic(static_cast<uint16_t>(reg), static_cast<uint16_t>(mask),
-                      static_cast<uint16_t>(value)) != expected(reg, mask, value);
+        const bool may = expected(reg, mask, value);
+        if (pmic(static_cast<uint16_t>(reg), static_cast<uint16_t>(mask), static_cast<uint16_t>(value)) ==
+            may)
+            return;
+        if (++wrong < 10u)
+            std::printf("%04x mask %04x value %04x: %s\n", reg, mask, value,
+                        may ? "refused" : "too much is allowed");
     };
     for (uint32_t reg = 0u; reg < 0x10000u; ++reg)
         for (const uint16_t value : kValues) {
@@ -735,6 +777,11 @@ static void permissions() {
                 check(reg, mask, x);
         }
     }
+    /* And every entry of the driver's own lists, whatever its address and mask. */
+    for (const auto &w : malum::mt6893_pmic::kAudioWrites)
+        check(w.reg, w.mask, w.value);
+    for (const auto &w : malum::mt6893_pmic::kJackWrites)
+        check(w.reg, w.mask, w.value);
     CHECK(wrong == 0u);
     CHECK(!pmic(0x0D0Au, 0u, 0u) && !pmic(0x0D0Au, 0xFFFFu, 0u) && !pmic(0x0D0Au, 1u, 8u));
     for (uint32_t value = 0u; value < 0x10000u; ++value) /* the GPU's memories: one voltage */

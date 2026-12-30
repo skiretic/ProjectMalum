@@ -862,7 +862,7 @@ static void lists() {
             CHECK(!passes(0x2394, mask, v & mask) || (v & mask) == 0u); /* no test tone */
     CHECK(passes(0x1C9A, 1, 1) && !passes(0x1C9A, 1, 0));
     /* No part of a field by itself, even with the right value: the rest of it could stand at anything. */
-    CHECK(passes(0x2508, 0x07C0, 0x0440) && !passes(0x2508, 0x0040, 0x0040) &&
+    CHECK(passes(0x2508, 0x77C0, 0x4440) && !passes(0x2508, 0x0040, 0x0040) &&
           !passes(0x2508, 0x0400, 0x0400));
     CHECK(!passes(0x259E, 0x0080, 0x0080) && !passes(0x268C, 0x0067, 0x0067) &&
           !passes(0x26AC, 0x1000, 0x1000));
