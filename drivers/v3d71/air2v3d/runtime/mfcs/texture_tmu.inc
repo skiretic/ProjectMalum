@@ -309,7 +309,13 @@ static bool rp_tmu_try(nir_builder *b, struct lower_ctx *lc, nir_tex_instr *t, c
     t->sampler_index = u;
     if (t->op == nir_texop_txf) t->backend_flags = u;
     if (sampled) tmu_quantise_lod(b, t, s);
+#ifdef MALUM_G77_METAL
+    /* The Mali rounds as Apple's GPUs do: with the correction every texture of tests/g77/levels.m was further off on the
+     * chip than without (8-bit linear: 0.063 of 255 steps on average, 0.033 without). */
+    (void)tmu_round_subtexel;
+#else
     if (sampled && s->min_linear && s->mag_linear) tmu_round_subtexel(b, t, s);
+#endif
     return true;
 }
 
