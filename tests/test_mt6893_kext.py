@@ -265,6 +265,18 @@ class TestMt6893Kext(unittest.TestCase):
             with self.assertRaises(RuntimeError):
                 mt.find_panic_trap(wrong, panic)
 
+    def test_radio_power(self) -> None:
+        self.run_cpp("mt6893_radio_power_test.cpp")
+
+    @unittest.skipUnless(sys.platform == "darwin", "needs clang's thread sanitizer")
+    def test_radio_power_in_two_threads(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            exe = Path(td) / "threads"
+            subprocess.run(["clang++", "-std=c++20", "-Wall", "-Wextra", "-Werror", "-O1", "-g", "-fsanitize=thread",
+                            f"-I{ROOT / 'drivers/experimental/mt6635'}", str(ROOT / "tests/mt6893_radio_power_threads.cpp"),
+                            "-o", str(exe)], check=True)
+            subprocess.run([str(exe)], check=True)
+
     def test_radio_against_model(self) -> None:
         self.run_cpp("mt6893_connsys_test.cpp")
         self.run_cpp("mt6893_radio_start_test.cpp")
