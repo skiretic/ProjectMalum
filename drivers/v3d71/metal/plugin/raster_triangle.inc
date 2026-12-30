@@ -8,6 +8,20 @@ static void rv_pick_filter(RvTex *t, float dux, float duy, float dvx, float dvy)
     t->linear = ((x > y ? x : y) <= 1.0002f) != (t->nearest == 1);
 }
 
+/* The texels of a row that shows one for each pixel, from its first to its last; otherwise NULL */
+static const uint8_t *rv_row_texels(const RvTex *T, float u, float v, float du, float dv, int n) {
+    const float w = T->normalized ? (float)T->w : 1.0f, h = T->normalized ? (float)T->h : 1.0f;
+    const float s = u * w, t = v * h, s1 = s + du * w * (float)(n - 1), t1 = t + dv * h * (float)(n - 1);
+    const float sf = rv_floorf(s), tf = rv_floorf(t), at = T->linear ? 0.02f : 0.49f;
+    const size_t bpp = T->pf == 115u ? 8u : 4u;
+    if (__builtin_fabsf(s - sf - 0.5f) < at && __builtin_fabsf(t - tf - 0.5f) < at &&
+        __builtin_fabsf(s1 - (sf + (float)n - 0.5f)) < at && __builtin_fabsf(t1 - t) < 0.02f && sf >= 0.0f &&
+        tf >= 0.0f && sf + (float)n <= (float)T->w && tf < (float)T->h &&
+        (size_t)tf * T->pitch + ((size_t)sf + (size_t)n) * bpp <= T->len)
+        return T->base + (size_t)tf * T->pitch + (size_t)sf * bpp;
+    return NULL;
+}
+
 /* A triangle of a layer that is tilted in perspective: not a value itself runs straight over the screen, but the value
  * divided by w. */
 typedef struct {
@@ -156,15 +170,25 @@ static inline __attribute__((always_inline)) void rv_raster_any(RvRaster *R, con
     /* Nothing but the picture or the colour itself, and at most "over" as blending, into an RGBA16Float target. */
     const int plainHalf = R->dstPf == 115u && R->wmask == 15u && !R->plusD && !R->needDst && !R->blendFn &&
                           !R->dstAlpha && constColor && (!R->blendOn || rv_source_over(R));
+    const int picture = plainHalf && whiteColor && R->hasT0 && !R->gradient &&
+                        (R->t0.pf == 80u || R->t0.pf == 81u || R->t0.pf == 115u) && !R->t0.alphaOnly &&
+                        !R->t0.alpha && !R->cprog[0];
     const int plainPicture =
-        plainHalf && whiteColor && R->hasT0 && !R->gradient &&
-        (R->t0.pf == 80u || R->t0.pf == 81u || R->t0.pf == 115u) && !R->t0.alphaOnly && !R->t0.alpha &&
-        !R->cprog[0] &&
+        picture &&
         (R->fs == RV_FS_TEX || (R->fs == RV_FS_QC && R->qcOp == RV_OP_IMG && R->texFn == RV_TF_NONE &&
                                 (R->qcIn0 == RV_IN_SRC || (R->qcIn0 == RV_IN_XRG && R->t0.pf != 115u))));
+    /* The picture inside a shape with a soft edge: a window with round corners */
+    const int cutPicture = picture && R->fs == RV_FS_QC && R->qcOp == RV_OP_MUA && R->texFn == RV_TF_NONE &&
+                           !R->cprog[1] &&
+                           (R->qcIn0 == RV_IN_SRC || (R->qcIn0 == RV_IN_XRG && R->t0.pf != 115u)) &&
+                           (R->qcIn1 == RV_IN_CIR || R->qcIn1 == RV_IN_SQR || R->qcIn1 == RV_IN_SUP);
+    /* The colour inside such a shape */
+    const int plainShape = plainHalf && R->fs == RV_FS_QC && R->qcOp == RV_OP_IMG && R->texFn == RV_TF_NONE &&
+                           !R->gradient && !R->cprog[0] &&
+                           (R->qcIn0 == RV_IN_CIR || R->qcIn0 == RV_IN_SQR || R->qcIn0 == RV_IN_SUP);
     const uint32_t noAlpha = R->fs == RV_FS_QC && R->qcIn0 == RV_IN_XRG ? 0xff000000u : 0u;
     uint16_t halves[256];
-    if (plainPicture && R->t0.pf != 115u) rv_half_table(halves);
+    int halvesThere = R->t0.pf == 115u; /* not needed then */
 
     RvPlane plane[9];
     if (tilted) {
@@ -378,26 +402,76 @@ static inline __attribute__((always_inline)) void rv_raster_any(RvRaster *R, con
                     memcpy(d + (size_t)i * 8u, &colour, 8);
             continue;
         }
-        if (plainPicture) {
-            /* one texel per pixel, from the first to the last one of this row? */
-            const float w = R->t0.normalized ? (float)R->t0.w : 1.0f,
-                        h = R->t0.normalized ? (float)R->t0.h : 1.0f;
-            const float s = u0 * w, t = v0 * h, s1 = s + du0x * w * (float)(n - 1),
-                        t1 = t + dv0x * h * (float)(n - 1);
-            const float sf = rv_floorf(s), tf = rv_floorf(t), at = R->t0.linear ? 0.02f : 0.49f;
-            const size_t bpp = R->t0.pf == 115u ? 8u : 4u;
-            if (__builtin_fabsf(s - sf - 0.5f) < at && __builtin_fabsf(t - tf - 0.5f) < at &&
-                __builtin_fabsf(s1 - (sf + (float)n - 0.5f)) < at && __builtin_fabsf(t1 - t) < 0.02f &&
-                sf >= 0.0f && tf >= 0.0f && sf + (float)n <= (float)R->t0.w && tf < (float)R->t0.h &&
-                (size_t)tf * R->t0.pitch + ((size_t)sf + (size_t)n) * bpp <= R->t0.len) {
-                const uint8_t *from = R->t0.base + (size_t)tf * R->t0.pitch + (size_t)sf * bpp;
-                uint8_t *to = row + (size_t)px0 * 8u;
-                if (bpp == 8u)
-                    rv_span_half_to_half(to, from, n, R->blendOn);
-                else
-                    rv_span_bgra_to_half(to, from, n, R->blendOn, noAlpha, halves);
-                continue;
+        if (plainShape) {
+            const rv_half4 colour = {(__fp16)rv_satf(a->r), (__fp16)rv_satf(a->g), (__fp16)rv_satf(a->b),
+                                     (__fp16)rv_satf(a->a)};
+            uint8_t *d = row + (size_t)px0 * 8u;
+#define RV_COVER(I)                                                                                          \
+    (rv_qc_input(R, R->qcIn0, &R->t0, R->hasT0, u0 + (float)(I) * du0x, v0 + (float)(I) * dv0x, pu0, pv0, 0, \
+                 0u) >>                                                                                      \
+     24)
+            for (int i = 0, m; i < n; i += m) {
+                m = n - i < 16 ? n - i : 16;
+                /* all of a line is inside if both of its ends are: these shapes have no dents */
+                if (RV_COVER(i) == 255u && RV_COVER(i + m - 1) == 255u) {
+                    if (R->blendOn && colour.w < 1)
+                        rv_span_solid_over_half(d + (size_t)i * 8u, colour, m);
+                    else
+                        for (int k = i; k < i + m; ++k)
+                            memcpy(d + (size_t)k * 8u, &colour, 8);
+                } else {
+                    for (int k = i; k < i + m; ++k)
+                        rv_cover_half(d + (size_t)k * 8u, colour, RV_COVER(k), R->blendOn);
+                }
             }
+#undef RV_COVER
+            continue;
+        }
+        const uint8_t *from =
+            plainPicture || cutPicture ? rv_row_texels(&R->t0, u0, v0, du0x, dv0x, n) : NULL;
+        if (from && !halvesThere) {
+            rv_half_table(halves);
+            halvesThere = 1;
+        }
+        if (from && plainPicture) {
+            uint8_t *to = row + (size_t)px0 * 8u;
+            if (R->t0.pf == 115u)
+                rv_span_half_to_half(to, from, n, R->blendOn);
+            else
+                rv_span_bgra_to_half(to, from, n, R->blendOn, noAlpha, halves);
+            continue;
+        }
+        if (from) { /* cutPicture */
+            const size_t bpp = R->t0.pf == 115u ? 8u : 4u;
+            uint8_t *to = row + (size_t)px0 * 8u;
+#define RV_COVER(I)                                                                                          \
+    (rv_qc_input(R, R->qcIn1, &R->t1, R->hasT1, u1 + (float)(I) * du1x, v1 + (float)(I) * dv1x, pu1, pv1, 1, \
+                 0u) >>                                                                                      \
+     24)
+            for (int i = 0, m; i < n; i += m) {
+                m = n - i < 16 ? n - i : 16;
+                if (RV_COVER(i) == 255u && RV_COVER(i + m - 1) == 255u) {
+                    if (bpp == 8u)
+                        rv_span_half_to_half(to + (size_t)i * 8u, from + (size_t)i * 8u, m, R->blendOn);
+                    else
+                        rv_span_bgra_to_half(to + (size_t)i * 8u, from + (size_t)i * 4u, m, R->blendOn,
+                                             noAlpha, halves);
+                    continue;
+                }
+                for (int k = i; k < i + m; ++k) {
+                    rv_half4 texel;
+                    if (bpp == 8u)
+                        memcpy(&texel, from + (size_t)k * 8u, 8);
+                    else {
+                        uint32_t c;
+                        memcpy(&c, from + (size_t)k * 4u, 4);
+                        texel = rv_half4_of_bgra(c | noAlpha, halves);
+                    }
+                    rv_cover_half(to + (size_t)k * 8u, texel, RV_COVER(k), R->blendOn);
+                }
+            }
+            continue;
+#undef RV_COVER
         }
         if (R->fs == RV_FS_COLOR && constColor && fastBgra) {
             uint32_t *d = (uint32_t *)row + px0;
@@ -405,7 +479,7 @@ static inline __attribute__((always_inline)) void rv_raster_any(RvRaster *R, con
                 for (int i = 0; i < n; ++i)
                     d[i] = solid;
             } else {
-                for (int i = 0; i < n; ++i)
+                for (int i = rv_source_over(R) ? rv_span_solid_over_bgra(d, solid, n) : 0; i < n; ++i)
                     d[i] = rv_blend(R, solid, d[i]);
             }
             continue;
@@ -423,7 +497,7 @@ static inline __attribute__((always_inline)) void rv_raster_any(RvRaster *R, con
                 if (!R->blendOn) {
                     memcpy(d, srow, (size_t)n * 4u);
                 } else if (rv_source_over(R)) {
-                    for (int i = 0; i < n; ++i) {
+                    for (int i = rv_span_bgra_over_bgra(d, srow, n); i < n; ++i) {
                         uint32_t sp = srow[i];
                         if ((sp >> 24) == 255u)
                             d[i] = sp;

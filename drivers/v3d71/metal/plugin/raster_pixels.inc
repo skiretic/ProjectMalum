@@ -316,10 +316,11 @@ static inline uint32_t rv_texel(const RvTex *t, int x, int y) {
     else if (y >= t->h)
         y = t->h - 1;
     size_t off = (size_t)y * t->pitch;
-    NSUInteger bpp = malum_bpp(t->pf);
-    if (off + (size_t)(x + 1) * bpp > t->len) return 0u;
     const uint8_t *row = t->base + off;
-    if (t->pf == 80u || t->pf == 81u) return ((const uint32_t *)row)[x];
+    if (t->pf == 80u || t->pf == 81u)
+        return off + (size_t)(x + 1) * 4u > t->len ? 0u : ((const uint32_t *)row)[x];
+    NSUInteger bpp = t->pf == 115u ? 8u : malum_bpp(t->pf);
+    if (off + (size_t)(x + 1) * bpp > t->len) return 0u;
     if (t->pf == 115u && !t->alpha) return rv_half_read(row + (size_t)x * 8u);
     const uint8_t *aRow = NULL;
     if (t->alpha) {

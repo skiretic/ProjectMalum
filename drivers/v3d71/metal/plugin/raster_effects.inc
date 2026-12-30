@@ -168,6 +168,18 @@ static void rv_sample_h4(const RvTex *T, float u, float v, float o[4]) {
     float s = (T->normalized ? u * (float)T->w : u) - 0.5f, t = (T->normalized ? v * (float)T->h : v) - 0.5f;
     int x0 = (int)rv_floorf(s), y0 = (int)rv_floorf(t);
     float fx = s - (float)x0, fy = t - (float)y0;
+    if (T->linear && x0 >= 0 && y0 >= 0 && x0 + 1 < T->w && y0 + 1 < T->h &&
+        (size_t)(y0 + 1) * T->pitch + (size_t)(x0 + 2) * 8u <= T->len) { /* all four texels are there */
+        const uint8_t *p = T->base + (size_t)y0 * T->pitch + (size_t)x0 * 8u;
+        const float16x8_t a = vreinterpretq_f16_u8(vld1q_u8(p)),
+                          b = vreinterpretq_f16_u8(vld1q_u8(p + T->pitch));
+        const float32x4_t left = vmlaq_n_f32(vmulq_n_f32(vcvt_f32_f16(vget_low_f16(a)), 1.0f - fy),
+                                             vcvt_f32_f16(vget_low_f16(b)), fy);
+        const float32x4_t right =
+            vmlaq_n_f32(vmulq_n_f32(vcvt_high_f32_f16(a), 1.0f - fy), vcvt_high_f32_f16(b), fy);
+        vst1q_f32(o, vmlaq_n_f32(vmulq_n_f32(left, 1.0f - fx), right, fx));
+        return;
+    }
     if (!T->linear) {
         fx = fy = 0.0f;
         x0 = (int)rv_floorf(s + 0.5f);

@@ -91,3 +91,41 @@ static inline void rv_span_solid_over_half(uint8_t *to, rv_half4 s, int n) {
         memcpy(to, &d, 8);
     }
 }
+
+/* The same with a pixel's cover, 0 to 255, as the shapes of rv_qc_input have it */
+static inline void rv_cover_half(uint8_t *to, rv_half4 s, uint32_t cover, int over) {
+    s *= (__fp16)((float)cover * (1.0f / 255.0f));
+    if (over) {
+        rv_half4 d;
+        memcpy(&d, to, 8);
+        s = rv_half4_over(s, d);
+    }
+    memcpy(to, &s, 8);
+}
+
+/* "Over" for eight BGRA pixels, with rv_blend's rounding: s + (d * (255 - alpha of s) + 127) / 255 */
+static inline uint8x8x4_t rv_over_bgra8(uint8x8x4_t s, uint8x8x4_t d) {
+    const uint8x8_t keep = vmvn_u8(s.val[3]);
+    for (int c = 0; c < 4; ++c) {
+        const uint16x8_t v = vaddq_u16(vmull_u8(d.val[c], keep), vdupq_n_u16(127));
+        /* v / 255 for every v below 65535 */
+        s.val[c] = vqadd_u8(s.val[c], vshrn_n_u16(vaddq_u16(vsraq_n_u16(v, v, 8), vdupq_n_u16(1)), 8));
+    }
+    return s;
+}
+/* How many of the n pixels are done; the caller does the few that are left. */
+static inline int rv_span_solid_over_bgra(uint32_t *to, uint32_t color, int n) {
+    const uint8x8x4_t s = {{vdup_n_u8((uint8_t)color), vdup_n_u8((uint8_t)(color >> 8)),
+                            vdup_n_u8((uint8_t)(color >> 16)), vdup_n_u8((uint8_t)(color >> 24))}};
+    int i = 0;
+    for (; i + 8 <= n; i += 8)
+        vst4_u8((uint8_t *)(to + i), rv_over_bgra8(s, vld4_u8((const uint8_t *)(to + i))));
+    return i;
+}
+static inline int rv_span_bgra_over_bgra(uint32_t *to, const uint32_t *from, int n) {
+    int i = 0;
+    for (; i + 8 <= n; i += 8)
+        vst4_u8((uint8_t *)(to + i),
+                rv_over_bgra8(vld4_u8((const uint8_t *)(from + i)), vld4_u8((const uint8_t *)(to + i))));
+    return i;
+}

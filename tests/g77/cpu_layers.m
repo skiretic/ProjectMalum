@@ -17,6 +17,26 @@ static double instructions(void) {
 }
 /* The scenes, and how many values may be off by more than 4 of 255, of 1,572,864, and unlike this Mac's in every mirror */
 static const struct { int scene, few; } all_scenes[] = {{0, 0}, {1, 0}, {2, 0}, {3, 0}, {4, 0}, {5, 0}, {6, 0}, {7, 0}, {8, 0}, {10, 0}, {11, 0}, {14, 0}, {20, 0}, {21, 0}, {22, 60}, {23, 10}};
+/* The whole picture again and again with one renderer, half floats like the display's */
+static void time_scene(id<MTLDevice> d, int n, int rounds) {
+    id<MTLCommandQueue> q = [d newCommandQueue];
+    MTLTextureDescriptor *t = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatRGBA16Float width:W height:H mipmapped:NO];
+    t.usage = MTLTextureUsageRenderTarget | MTLTextureUsageShaderRead, t.storageMode = MTLStorageModeShared;
+    CARenderer *r = [CARenderer rendererWithMTLTexture:[d newTextureWithDescriptor:t] options:@{kCARendererMetalCommandQueue : q}];
+    [CATransaction begin], [CATransaction setDisableActions:YES];
+    r.layer = scene(n, .5), r.bounds = CGRectMake(0, 0, W, H);
+    [CATransaction commit], [CATransaction flush];
+    double least = 1e9, work = 1e9;
+    for (int i = 0; i < rounds; i++) @autoreleasepool {
+        const double t0 = CACurrentMediaTime(), before = instructions();
+        [r beginFrameAtTime:CACurrentMediaTime() timeStamp:NULL], [r addUpdateRect:r.bounds], [r render], [r endFrame];
+        id<MTLCommandBuffer> c = [q commandBuffer];
+        [c commit], [c waitUntilCompleted];
+        least = MIN(least, CACurrentMediaTime() - t0), work = MIN(work, instructions() - before);
+        if (i < 3) usleep(100000); /* until the specialized shaders are there */
+    }
+    printf("%s: %.2f ms, %.1f million instructions\n", names[n], least * 1e3, work);
+}
 enum { ALL = sizeof(all_scenes) / sizeof(all_scenes[0]) };
 /* A known difference (#222): the straight edges of a border are not yet as wide as Metal's fwidth makes them. Its size today is the
  * limit, so anything worse still fails. This goes when the edges are right. */
@@ -35,12 +55,7 @@ int main(int argc, char **argv) {
             int few = 0;
             for (int i = 0; i < ALL; i++) if (all_scenes[i].scene == n) few = all_scenes[i].few;
             if (getenv("TIME")) {
-                double least = 1e9, work = 1e9;
-                for (int i = 0; i < atoi(getenv("TIME")); i++) @autoreleasepool {
-                    const double t = CACurrentMediaTime(), before = instructions();
-                    draw(ours, n, .5, y), least = MIN(least, CACurrentMediaTime() - t), work = MIN(work, instructions() - before);
-                }
-                printf("%s: %.2f ms, %.1f million instructions\n", names[n], least * 1e3, work);
+                time_scene(ours, n, atoi(getenv("TIME")));
                 continue;
             }
             for (int half = 0; half < 2; half++) {

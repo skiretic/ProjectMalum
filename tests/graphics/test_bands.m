@@ -169,6 +169,24 @@ static void turned_edges(void) {
     assert(got >= 190 && got <= 192);
 }
 
+/* Eight pixels at once give what rv_blend gives for one, also if a colour is brighter than its alpha allows. */
+static void over_in_eights(void) {
+    static uint32_t from[1024], was[1024], one[1024], all[1024];
+    RvRaster R = {.blendOn = 1, .sRGB = 1, .dRGB = 5, .sA = 1, .dA = 5};
+    for (int n = 0; n < 300; ++n) {
+        for (int i = 0; i < 1024; ++i) from[i] = (uint32_t)rand() * 2u ^ (uint32_t)rand(), was[i] = (uint32_t)rand() * 2u ^ (uint32_t)rand();
+        const int count = rand() % 1024;
+        memcpy(one, was, sizeof(was)), memcpy(all, was, sizeof(was));
+        for (int i = 0; i < count; ++i) one[i] = rv_blend(&R, from[i], was[i]);
+        for (int i = rv_span_bgra_over_bgra(all, from, count); i < count; ++i) all[i] = rv_blend(&R, from[i], was[i]);
+        assert(!memcmp(one, all, sizeof(one)));
+        memcpy(one, was, sizeof(was)), memcpy(all, was, sizeof(was));
+        for (int i = 0; i < count; ++i) one[i] = rv_blend(&R, from[0], was[i]);
+        for (int i = rv_span_solid_over_bgra(all, from[0], count); i < count; ++i) all[i] = rv_blend(&R, from[0], was[i]);
+        assert(!memcmp(one, all, sizeof(one)));
+    }
+}
+
 int main(void) {
     srand(1);
     conversions();
@@ -177,6 +195,7 @@ int main(void) {
     mixed_filters();
     perspective();
     turned_edges();
+    over_in_eights();
     for (size_t i = 0; i < sizeof(gTex); ++i) gTex[i] = (uint8_t)rand();
     unsigned large = 0;
     for (int n = 0; n < 400; ++n) {

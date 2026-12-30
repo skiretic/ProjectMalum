@@ -74,6 +74,7 @@ static inline size_t malum_blocks(size_t extent, size_t side) {
 // CPU row access for the Metal plug-in. The format is the numeric
 // MTLPixelFormat. The YCbCr widths describe plane zero only.
 static inline size_t malum_bpp(size_t format) {
+    if (format == 80 || format == 115) return format == 80 ? 4 : 8; /* most pixels, and this runs for each one */
     if ((format >= 10 && format <= 14) || format == 1 || format == 253 || format == 500 || format == 502 ||
         format == 503)
         return 1;
