@@ -157,6 +157,18 @@ static void perspective(void) {
     }
 }
 
+/* The edge of a square that is turned by 45 degrees is as wide as Metal's fwidth, |du/dx| + |du/dy|. */
+static void turned_edges(void) {
+    static uint32_t to[64 * 64];
+    RvRaster R = {.dst = (uint8_t *)to, .dstPitch = 256, .dstLen = sizeof(to), .dstW = 64, .dstH = 64, .dstPf = 80, .clipX1 = 64,
+                  .clipY1 = 64, .wmask = 15, .fs = RV_FS_QC, .qcOp = RV_OP_IMG, .qcIn0 = RV_IN_SQR};
+    /* u = (x + y - 0.5) / 40, so 39.5 / 40 at the middle of pixel 20, 19: a quarter of a step inside */
+    const RvVert a = {0, 0, -0.5f / 40, 0, 0, 0, 1, 1, 1, 1}, b = {64, 0, 63.5f / 40, 0, 0, 0, 1, 1, 1, 1}, c = {0, 64, 63.5f / 40, 0, 0, 0, 1, 1, 1, 1};
+    rv_raster_tri(&R, &a, &b, &c);
+    const int got = (int)(to[19 * 64 + 20] & 255);
+    assert(got >= 190 && got <= 192);
+}
+
 int main(void) {
     srand(1);
     conversions();
@@ -164,6 +176,7 @@ int main(void) {
     blur_names();
     mixed_filters();
     perspective();
+    turned_edges();
     for (size_t i = 0; i < sizeof(gTex); ++i) gTex[i] = (uint8_t)rand();
     unsigned large = 0;
     for (int n = 0; n < 400; ++n) {
@@ -206,6 +219,6 @@ int main(void) {
     RvRaster R = {.dst = gA, .dstLen = sizeof(gA)};
     const RvTex inside = {.base = gA + 100, .len = 50}, outside = {.base = gB, .len = sizeof(gB)};
     assert(rv_reads_target(&R, &inside, 1) && !rv_reads_target(&R, &inside, 0) && !rv_reads_target(&R, &outside, 1));
-    puts("PASS triangles in bands, direct spans, perspective and filters");
+    puts("PASS triangles in bands, direct spans, perspective, turned edges and filters");
     return 0;
 }

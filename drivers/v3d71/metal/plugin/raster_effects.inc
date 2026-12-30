@@ -412,9 +412,30 @@ static float rv_rim_field(const RvRaster *R, float u, float v) {
 static inline uint32_t rv_second(const RvTex *t, uint32_t c) {
     return (t->pf == 30u || t->pf == 31u ? c >> 24 : c >> 8) & 0xffu;
 }
+/* How much an edge changes from pixel to pixel is Metal's fwidth: the change to the right and the change down, added.
+ * The steps pu and pv say that where u and v change in one direction each. Where the layer is turned: the steps that come
+ * to the same for the edge of a square, or for a circle at u, v. */
+static void rv_turned_steps(const float *slope, int in, float u, float v, float *pu, float *pv) {
+    const float sum = __builtin_fabsf(u) + __builtin_fabsf(v);
+    if (in != RV_IN_CIR) {
+        *pu = __builtin_fabsf(slope[0]) + __builtin_fabsf(slope[1]);
+        *pv = __builtin_fabsf(slope[2]) + __builtin_fabsf(slope[3]);
+    } else if (sum > 0.0f)
+        *pu = *pv =
+            (__builtin_fabsf(u * slope[0] + v * slope[2]) + __builtin_fabsf(u * slope[1] + v * slope[3])) /
+            sum;
+}
+/* The same for rv_supercircle_coverage */
+static float rv_turned_corner(const float *slope, float u, float v, const float *arg) {
+    const float field = rv_supercircle_field(u, v, arg);
+    const float step = __builtin_fabsf(rv_supercircle_field(u + slope[0], v + slope[2], arg) - field) +
+                       __builtin_fabsf(rv_supercircle_field(u + slope[1], v + slope[3], arg) - field);
+    return rv_satf(0.5f - field / (step > 1e-4f ? step : 1e-4f));
+}
 static inline uint32_t rv_qc_input(const RvRaster *R, int in, const RvTex *t, int hasT, float u, float v,
                                    float pu, float pv, int stage, uint32_t dpx) {
     if (R->gradient && stage == 0) rv_gradient_coordinates(R->gradient, &u, &v);
+    if (R->turned[stage & 1] && !RV_IN_TEXTURED(in)) rv_turned_steps(R->slope[stage & 1], in, u, v, &pu, &pv);
     switch (in) {
     case RV_IN_DST:
         return dpx;
@@ -424,6 +445,8 @@ static inline uint32_t rv_qc_input(const RvRaster *R, int in, const RvTex *t, in
         return rv_cov_bgra(rv_rr_gaussian(u, v, R->stArg[stage & 1]));
     case RV_IN_SUP:
     case RV_IN_SCF:
+        if (R->turned[stage & 1])
+            return rv_cov_bgra(rv_turned_corner(R->slope[stage & 1], u, v, R->stArg[stage & 1]));
         return rv_cov_bgra(rv_supercircle_coverage(u, v, pu, pv, R->stArg[stage & 1]));
     case RV_IN_REF:
         return rv_cov_bgra(rv_satf(

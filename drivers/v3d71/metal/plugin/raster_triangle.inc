@@ -28,6 +28,15 @@ static inline float rv_plane_value(const RvPlane *p, const RvPlane *q, float fx,
     return v;
 }
 
+/* For the edges that rv_qc_input draws */
+static inline void rv_set_slope(RvRaster *R, int stage, float dux, float duy, float dvx, float dvy) {
+    R->turned[stage] = (dux != 0.0f && duy != 0.0f) || (dvx != 0.0f && dvy != 0.0f);
+    R->slope[stage][0] = dux;
+    R->slope[stage][1] = duy;
+    R->slope[stage][2] = dvx;
+    R->slope[stage][3] = dvy;
+}
+
 /* The pixels of row yc whose centers are inside, by the top-left rule. 0: none */
 static int rv_row(const RvRaster *R, const RvVert *const V[3], float yc, int *from, int *to) {
     int px0, px1;
@@ -176,6 +185,8 @@ static inline __attribute__((always_inline)) void rv_raster_any(RvRaster *R, con
     const int linear0 = R->t0.linear, linear1 = R->t1.linear;
     if (R->hasT0 && R->t0.nearest) rv_pick_filter(&R->t0, du0x, du0y, dv0x, dv0y);
     if (R->hasT1 && R->t1.nearest) rv_pick_filter(&R->t1, du1x, du1y, dv1x, dv1y);
+    rv_set_slope(R, 0, du0x, du0y, dv0x, dv0y);
+    rv_set_slope(R, 1, du1x, du1y, dv1x, dv1y);
 
     /* A flat triangle goes row by row, a tilted one pixel by pixel. */
     for (int py = y0 - 1, px0 = 0, px1 = -1, last = -1;;) {
@@ -218,6 +229,8 @@ static inline __attribute__((always_inline)) void rv_raster_any(RvRaster *R, con
             pv1 = __builtin_sqrtf(dv1x * dv1x + dv1y * dv1y);
             if (R->hasT0 && R->t0.nearest) rv_pick_filter(&R->t0, du0x, du0y, dv0x, dv0y);
             if (R->hasT1 && R->t1.nearest) rv_pick_filter(&R->t1, du1x, du1y, dv1x, dv1y);
+            rv_set_slope(R, 0, du0x, du0y, dv0x, dv0y);
+            rv_set_slope(R, 1, du1x, du1y, dv1x, dv1y);
         }
         int fastBgra = (R->dstPf == 80u || R->dstPf == 81u) && R->wmask == 15u && !R->plusD && !R->needDst &&
                        !R->blendFn;

@@ -188,6 +188,10 @@ typedef struct {
     float
         glassMlc;  /* RV_FS_GLASS_TEX: GlassBackgroundUniformsExt face_color_matrix_max_luma_complement @16 */
     int glassCmOk; /* RV_FS_GLASS_TEX: 1 if glassCm/glassOp decoded validly */
+    /* The coordinates of image 0 and 1 where they run across the pixels (a turned or tilted layer), otherwise turned is
+     * 0: u from pixel to pixel to the right and down, then v */
+    int turned[2];
+    float slope[2][4];
     uint64_t pixels;
 } RvRaster;
 

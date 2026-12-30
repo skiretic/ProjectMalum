@@ -20,7 +20,7 @@ static unsigned long host_jobs(void) { return 0; }
 unsigned host_service(void);
 unsigned long host_jobs(void);
 #endif
-enum { W = 1024, H = 512, SCENES = 23 };
+enum { W = 1024, H = 512, SCENES = 24 };
 /* Core Animation draws in other steps for a GPU of Apple's: glass; the outline of a shape, which the GPU then draws itself
  * instead of taking a picture of it from the CPU (up to 62 off along the edge); all layers in one pass with more targets.
  * For a comparison of the drawing alone, this Mac's GPU gives it the plug-in's answers. APPLES=1: its own. */
@@ -49,6 +49,7 @@ static CGImageRef ring(void) { // a frame to be stretched in nine parts
     CGContextAddPath(c, CGPathCreateWithRoundedRect(CGRectMake(.5, .5, 40, 40), 18, 18, NULL)), CGContextStrokePath(c);
     return CGBitmapContextCreateImage(c);
 }
+static CGImageRef icon(int i);
 static CALayer *scene(int n, double at) {
     CALayer *root = [CALayer layer], *l = [CALayer layer];
     root.frame = CGRectMake(0, 0, W, H), root.backgroundColor = CGColorCreateSRGB(.2, .35, .5, 1);
@@ -172,6 +173,19 @@ static CALayer *scene(int n, double at) {
             [root addSublayer:s];
         }
         break;
+    case 23: // flat layers, turned: their edges and corners run across the pixels
+        l.hidden = YES;
+        for (int i = 0; i < 8; i++) {
+            CALayer *s = [CALayer layer], *t = [CALayer layer];
+            s.bounds = CGRectMake(0, 0, 150, 110), s.position = CGPointMake(130 + i % 4 * 250 + at, 130 + i / 4 * 250), s.backgroundColor = grey(.8, 1);
+            if (i & 1) s.cornerRadius = 25;
+            if (i & 2) s.cornerCurve = kCACornerCurveContinuous, s.masksToBounds = YES;
+            if (i & 4) s.contents = (id)icon(i), s.magnificationFilter = i & 1 ? kCAFilterNearest : kCAFilterLinear;
+            t.frame = CGRectMake(90, 60, 60, 50), t.backgroundColor = CGColorCreateSRGB(.8, .2, .1, 1), [s addSublayer:t];
+            s.transform = CATransform3DMakeRotation(.3 + i * .7, 0, 0, 1);
+            [root addSublayer:s];
+        }
+        break;
     case 15: case 16: // blend functions beyond Porter-Duff, first drawn with QuartzCore's general shader
         l.hidden = YES;
         for (int i = 0; i < 6; i++) {
@@ -210,7 +224,7 @@ static CALayer *scene(int n, double at) {
     }
     return root;
 }
-static const char *names[] = {"round", "continuous", "border", "clip", "clip continuous", "one corner", "nine parts", "shadow", "clip in a group", "see-through", "boxes", "boxes and a frame", "glass", "five of glass", "many pictures", "plus lighter", "plus darker", "shapes and gradients", "distance fields", "filled distance fields", "tilted cards", "tilted round cards", "shadows"};
+static const char *names[] = {"round", "continuous", "border", "clip", "clip continuous", "one corner", "nine parts", "shadow", "clip in a group", "see-through", "boxes", "boxes and a frame", "glass", "five of glass", "many pictures", "plus lighter", "plus darker", "shapes and gradients", "distance fields", "filled distance fields", "tilted cards", "tilted round cards", "shadows", "turned"};
 static void draw_as(id<MTLDevice> d, int n, double at, uint8_t *to, int mirror) { // 1: left to right, 2: top to bottom, 3: both
     id<MTLCommandQueue> q = [d newCommandQueue];
     MTLTextureDescriptor *t = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatBGRA8Unorm width:W height:H mipmapped:NO];
