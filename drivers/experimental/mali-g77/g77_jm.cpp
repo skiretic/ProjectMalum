@@ -506,7 +506,7 @@ void Gpu::place(Slot slot) {
     Line &l = lines_[slot];
     const Job &job = l.at(l.placed).job;
     // The GPU does not snoop: without the flushes it reads old data, and the CPU and the display do [DEV]
-    u32 config = job.as | l.mark(l.placed) << MarkBit | ThreadPriority;
+    u32 config = job.as | l.mark(l.placed) << MarkBit | (order_ & NoPriority ? 0 : ThreadPriority);
     if (!job.keep_caches_before) config |= CleanInvalidateBefore;
     if (!job.keep_caches_after) config |= CleanInvalidateAfter;
     if (job.flush_id) config |= SkipFlushSinceId;

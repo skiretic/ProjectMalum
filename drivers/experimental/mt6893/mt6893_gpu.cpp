@@ -375,8 +375,10 @@ bool publish() noexcept {
     });
     uint32_t failures = 0;
     if (!kpi_PE_parse_boot_argn("malum_gpu_failures", &failures, sizeof(failures))) failures = 0;
+    uint32_t fault = 0;
+    if (!kpi_PE_parse_boot_argn("malum_gpu_desktop_fault", &fault, sizeof(fault))) fault = 0;
     return start_accelerator({&g->gpu, &g->env.kernel, g->env.interrupts, g->io.simulated,
-                              g_display ? failures : 1u, !g_display, poll_gpu},
+                              g_display ? failures : 1u, !g_display, fault, poll_gpu},
                              g->events.to);
 }
 

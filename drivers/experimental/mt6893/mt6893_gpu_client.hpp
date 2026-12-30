@@ -15,6 +15,8 @@ struct ClientHardware {
     uint32_t
         failures;    /* so many failed jobs switch the GPU off until the next start; 0: any number is fine */
     bool tests_only; /* no display: for root's test programs, and no Metal plug-in is named */
+    uint32_t desktop_fault; /* a test: so many seconds after the start four of the desktop's jobs fail, and four more two
+                               minutes later; 0: never */
     void (*poll)();  /* handles what the GPU reports; called with the lock held */
 };
 

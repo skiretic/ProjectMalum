@@ -140,6 +140,9 @@ struct Memory final : g77::Platform {
     void sleep_ms() override { kpi_IOSleep(1); }
 };
 
+constexpr u64 kTurnOwner = 1; /* owners, no addresses of clients */
+[[maybe_unused]] constexpr u64 kTester = 2;
+
 struct Accelerator {
     ClientHardware hardware;
     Memory memory;
@@ -162,7 +165,7 @@ struct Accelerator {
     } queued{};
     g77::Service::Cleaned cleaned_told = {};
     u64 cleaning_told = 0;
-    u32 early_told = 0, early_lines = 0;
+    u32 early_told = 0, early_lines = 0, faults_made = 0;
     struct {
         u64 owner;
         char name[20];
@@ -250,6 +253,12 @@ void worker(void *) noexcept {
                     if (*name) name++;
                 }
                 g->failure_told = last;
+            }
+            if (const u64 at = g->hardware.desktop_fault;
+                at && g->faults_made < 2u && now_usec() / 1000000u >= at + 120u * g->faults_made) {
+                ++g->faults_made;
+                klog("[MT6893-GPU] TEST: the desktop's next 4 jobs fail on purpose, round %u\n", g->faults_made);
+                g->service.spoil_desktop(4u, kTurnOwner);
             }
             /* Test programs never hang the GPU or let a job fail on purpose: nothing runs after the first one. A display
              * that has seen too many goes on with the CPU: the plug-in is told Offline from now on. */
@@ -831,6 +840,13 @@ static void report_ends() noexcept {
         klog("[MT6893-GPU] order %u: all flushed before %u jobs, given up %u, longest %llu us\n", order,
              f.done, f.given_up, f.longest_us);
     }
+    if (const u32 order = g->hardware.gpu->order(); order & g77::PriorityInTurns) {
+        klog("[MT6893-GPU] TEST: the numbers above are with priority %u, now it is %u\n",
+             order & g77::NoPriority ? 0u : 8u, order & g77::NoPriority ? 8u : 0u);
+        g->memory.lock_gpu();
+        g->hardware.gpu->set_order(order ^ g77::NoPriority);
+        g->memory.unlock_gpu();
+    }
     const u32 early = ends[g77::Vertex].early + ends[g77::Fragment].early;
     if (early == g->early_told || g->early_lines >= 8u) return;
     g->early_told = early;
@@ -992,10 +1008,6 @@ uint64_t busy_us(bool &working) noexcept {
     g->memory.unlock_gpu();
     return us;
 }
-namespace {
-constexpr u64 kTurnOwner = 1; /* owners, no addresses of clients */
-[[maybe_unused]] constexpr u64 kTester = 2;
-} // namespace
 #ifndef MALUM_WIFI /* the tests, see mt6893_gpu_clock.cpp */
 bool test_buffer(uint64_t bytes, TestBuffer &out, bool desktop) noexcept {
     const Locked l;

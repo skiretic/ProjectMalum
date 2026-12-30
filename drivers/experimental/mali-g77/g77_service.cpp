@@ -51,6 +51,11 @@ bool Service::is_desktop(u64 owner) const {
         if (d == owner) return true;
     return false;
 }
+bool Service::spoiled(u64 owner) {
+    if (!spoil_ || owner == spared_ || !is_desktop(owner)) return false;
+    spoil_--;
+    return true;
+}
 Service::Space *Service::space(u64 owner, bool create) {
     Space *empty = nullptr;
     if (create)
@@ -306,6 +311,8 @@ Result Service::begin(const u32 *handles, u32 count, u32 flags, u64 owner, Work 
     return Result::Ok;
 }
 
+static constexpr u64 Nowhere = 0x5a0000000000ull; // all buffers are below 4 GiB
+
 Result Service::submit(const MalumQueuedCl &q, u64 owner, u64 &number) {
     if (q.bo_count > MALUM_JOB_BUFFERS) return Result::BadArgument;
     return render(q.cl, q.bo_handles, q.bo_count, q.flags, owner, number);
@@ -327,6 +334,7 @@ Result Service::render(const MalumClJob &cl, const u32 *handles, u32 count, u32 
     number = ++submitted_;
     will_use(*w, 0);
     w->draws = true;
+    const bool spoil = spoiled(owner);
     GpuLock l(platform_);
     const bool brief = !spaces_[w->space].desktop;
     // Set first: a job can end inside of submit(), when the one it waits for has failed.
@@ -334,7 +342,7 @@ Result Service::render(const MalumClJob &cl, const u32 *handles, u32 count, u32 
     // A GPU that has died since then takes nothing: the work is over, and has failed.
     u32 vertex = 0;
     const u32 before = gpu_.order() & VertexWaits ? last_[Fragment] : 0;
-    if (draws && !(vertex = gpu_.submit(Vertex, {.chain = cl.bcl_start,
+    if (draws && !(vertex = gpu_.submit(Vertex, {.chain = spoil ? Nowhere : cl.bcl_start,
                                                  .as = (uint8_t)w->as,
                                                  .after_slot = Fragment,
                                                  .after = before,
@@ -346,7 +354,7 @@ Result Service::render(const MalumClJob &cl, const u32 *handles, u32 count, u32 
     } else {
         if (vertex) last_[Vertex] = vertex;
         // Without draws it still comes after the kernels that were sent before.
-        const u32 fragment = gpu_.submit(Fragment, {.chain = cl.rcl_start,
+        const u32 fragment = gpu_.submit(Fragment, {.chain = spoil ? Nowhere : cl.rcl_start,
                                                     .as = (uint8_t)w->as,
                                                     .after_slot = Vertex,
                                                     .after = last_[Vertex],
@@ -372,10 +380,11 @@ Result Service::submit(const MalumQueuedCsd &q, u64 owner, u64 &number, u32 pict
     will_use(*w, picture);
     w->shows = picture && find(picture, owner);
     pictures_ += w->shows;
+    const bool spoil = spoiled(owner);
     GpuLock l(platform_);
     w->left = 1;
     // A kernel may read what was drawn before.
-    const u32 kernel = gpu_.submit(Vertex, {.chain = q.csd.cfg[0],
+    const u32 kernel = gpu_.submit(Vertex, {.chain = spoil ? Nowhere : q.csd.cfg[0],
                                             .as = (uint8_t)w->as,
                                             .after_slot = Fragment,
                                             .after = last_[Fragment],

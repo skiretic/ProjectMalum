@@ -553,6 +553,30 @@ void takes_all_buffers() {
     h.service.desktop(Mine);
 }
 
+// malum_gpu_desktop_fault: so many of the desktop's jobs fail, no other's and not the display driver's, and then it goes on.
+void spoiled_desktop() {
+    constexpr u64 Display = 77;
+    h.service.desktop(Display);
+    Program desktop(Mine), other(Other), display(Display);
+    const u64 failed = h.service.desktop_failed(), all = h.service.failed();
+    const u32 resets = h.gpu.resets();
+    h.service.spoil_desktop(4, Display);
+    u64 n, seen = 0;
+    for (u32 i = 1; i <= 6; i++) {
+        CHECK(other.run(other.data_va, 100 + i, n) == Result::Ok && display.run(display.data_va, 200 + i, n) == Result::Ok);
+        const u32 before = desktop.value();
+        CHECK(desktop.run(desktop.data_va, i, n) == Result::Ok);
+        h.progress(true);
+        Service::Failure f{};
+        CHECK(h.service.status(n).done && h.service.status(n).failed == (i <= 4) && desktop.value() == (i <= 4 ? before : i));
+        CHECK(i > 4 || (h.service.failure(n, f) && f.has_address && f.address >> 32));
+        seen += i <= 4;
+        CHECK(other.value() == 100 + i && display.value() == 200 + i);
+    }
+    CHECK(seen == 4 && !h.service.spoil_left() && h.service.desktop_failed() == failed + 4 && h.service.failed() == all + 4 && h.gpu.resets() == resets);
+    h.service.owner_gone(Display), h.service.owner_gone(Other);
+}
+
 int main() {
     owners();
     long_job();
@@ -563,6 +587,7 @@ int main() {
     h.service.owner_gone(Mine), h.service.owner_gone(Other);
     h.service.desktop(Mine);
     apart();
+    spoiled_desktop();
     more_than_the_hardware_has();
     order_of_pictures();
     takes_all_buffers();

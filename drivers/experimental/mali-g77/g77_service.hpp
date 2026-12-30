@@ -133,6 +133,9 @@ class Service : public Events {
         u64 jobs, before, after, spared;
     };
     const Cleaned &cleaned() const { return cleaned_; }
+    // A test: the desktop's next jobs point to an address without memory and fail. Not those of `except`, the display driver.
+    void spoil_desktop(u32 jobs, u64 except) { spoil_ = jobs, spared_ = except; }
+    u32 spoil_left() const { return spoil_; }
     u64 desktop_failed() const { return desktop_failed_; } // the desktop's, by their own fault
     u32 spaces() const { return live_spaces_; }
     u32 moves() const { return moves_; } // how often an address space was taken from one owner for another
@@ -179,6 +182,7 @@ class Service : public Events {
     bool leave(Space &s); // out of it; false: the GPU may still use its table
     void drop(Space &s);  // if nothing needs it any more
     bool is_desktop(u64 owner) const;
+    bool spoiled(u64 owner);
     struct Buffer {
         Pages pages;
         u64 owner;
@@ -224,7 +228,8 @@ class Service : public Events {
     u32 live_spaces_ = 0, moves_ = 0, foreign_buffers_ = 0, foreign_jobs_ = 0; // foreign: not the desktop's
     Buffer buffers_[Buffers] = {};
     u16 order_[Buffers] = {}; // live buffers by space, then by address
-    u32 live_ = 0, lost_ = 0;
+    u32 live_ = 0, lost_ = 0, spoil_ = 0;
+    u64 spared_ = 0;
     Work work_[Depth] = {}; // work number n is in entry n % Depth
     u32 last_[Slots] =
         {}; // what submit() of the GPU returned: the slots do not wait for one another by themselves

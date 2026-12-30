@@ -99,6 +99,8 @@ enum Order : u32 {
     FlushAll =
         16, // Alone, and before each job all of its address space is flushed from the MMU and the GPU's caches
     Alone = 32, // a job starts only when no other is in the hardware: what FlushAll does without its flush
+    NoPriority = 64,       // jobs with thread priority 0, not 8
+    PriorityInTurns = 128, // NoPriority changes with every load report (mt6893_gpu_client.cpp)
 };
 
 class Gpu {

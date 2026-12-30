@@ -513,6 +513,21 @@ static void orders() {
     }
 }
 
+// malum_gpu_order=64: the priority in the slot's configuration, and nothing else, is another one.
+static void priority() {
+    u32 config[2];
+    for (u32 low : {0u, 1u}) {
+        auto r = std::make_unique<Rig>();
+        r->run();
+        r->gpu.set_order(low ? (u32)NoPriority : 0u);
+        CHECK(r->gpu.submit(Vertex, {.chain = r->job(0, 1, G77_JOB_WRITE_VALUE, 1, Rig::VA + 0x80004)}) == 1);
+        r->g.step(1);
+        config[low] = r->g.read(0x1818 + 0x80);
+        r->run();
+        CHECK(r->log.jobs.size() == 1 && r->log.jobs[0].status == Done && r->result(0, 0x80004) == 1);
+    }
+    CHECK(config[0] == (config[1] | 8 << 16) && !(config[1] >> 16 & 15), "%#x %#x", config[0], config[1]);
+}
 // Any order of submits, GPU progress, late interrupts, faults and hangs.
 static u64 too_early; // jobs that were reported as done before they had written their value
 static u64 random_run(unsigned seed, int count, unsigned gap = 0, u32 order = 0) {
@@ -591,6 +606,7 @@ int main() {
     simple();
     rests();
     orders();
+    priority();
     u64 jobs = 0;
     for (unsigned seed = 0; seed < 400; seed++) jobs += random_run(seed, 500);
     CHECK(!too_early);
