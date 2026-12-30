@@ -121,7 +121,7 @@ bool g_contract, g_resetting, g_acknowledged;
  * until it has seen a source's resistor. */
 bool g_waits_as_sink;
 uint32_t g_opens, g_lose_every, g_transfers; /* 0: no transfer is lost */
-uint64_t g_source_us;
+uint64_t g_source_us, g_voltage_us;          /* 0: no voltage */
 int32_t g_agreed_mv, g_agreed_ma, g_highest_mv;
 uint64_t g_request_by_us; /* 0: none awaited */
 uint64_t g_floor_wrong_us, g_two_us, g_open_us;
@@ -315,7 +315,12 @@ void refresh() {
     const int32_t mv = g_mv != 0 ? g_mv : boost() ? 5050 : 0;
     const int32_t at_charger = mv - (limit() < 3000 ? limit() : 3000) / 5; /* 200 mOhm */
     const int32_t most = (int32_t[]){5500, 6500, 11000, 14500}[g_chip[0x61] >> 5 & 3u];
-    const bool good = mv > 4000 && mv < most;
+    /* Seen on the device: the charger has a new supply 0.12 s after the port. */
+    if (mv <= 4000)
+        g_voltage_us = 0u;
+    else if (g_voltage_us == 0u)
+        g_voltage_us = g_us;
+    const bool good = mv > 4000 && mv < most && g_us - g_voltage_us >= 120000u;
     g_chip[0xE0] =
         static_cast<uint8_t>((good ? 0x80u : 0u) | (good && at_charger < floor_now() ? 0x40u : 0u));
     g_port[0x1E] = static_cast<uint8_t>(0x08u | (mv > 4000 ? 4u : 0u));
@@ -411,6 +416,7 @@ void reset(const char *scene, const char *more = "", bool bare = true) {
     g_plugged = g_contract = g_resetting = g_acknowledged = g_held = g_dead = g_deaf_floor = g_deaf_ovp =
         false;
     g_waits_as_sink = false;
+    g_voltage_us = 0u;
     g_opens = g_lose_every = g_transfers = 0u;
     g_mv = g_highest_mv = g_agreed_mv = g_agreed_ma = 0;
     g_lists = g_hard_resets = g_resets_by_us = g_requests = g_accepts = g_dr_accepts = g_rejects = g_caps =
@@ -857,6 +863,7 @@ static void surprises() {
     g_plugged = true;
     g_mv = 5000;
     g_contract = false;
+    go(200u); /* it has been there for long */
     start();
     go(20000u);
     CHECK(g_requests == 0u && g_hard_resets == 0u && g_port[0x2F] == 0x21u && limit() == 1500);
