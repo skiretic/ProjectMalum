@@ -76,8 +76,8 @@ static void fields(void) {
       same("framebuffer pointer", &tag, &p, 4); }
     { NEW(h, 8); pan_cast_and_pack(ref, TILER_HEAP, c) { c.size = 64 << 20; c.base = c.bottom = 0x10000000; c.top = 0x14000000; }
       g77_tiler_heap(h, 0x10000000, 64 << 20); same("tiler heap", h, ref, 32); }
-    { NEW(t, 48); pan_cast_and_pack(ref, TILER_CONTEXT, c) { c.hierarchy_mask = 0x28; c.fb_width = 750; c.fb_height = 1334; c.heap = 0x20000040; c.first_provoking_vertex = true; }
-      g77_tiler(t, 750, 1334, 0x28, 0x20000040, 0); same("tiler context", t, ref, 192); }
+    for (int last = 0; last < 2; last++) { NEW(t, 48); pan_cast_and_pack(ref, TILER_CONTEXT, c) { c.hierarchy_mask = 0x28; c.fb_width = 750; c.fb_height = 1334; c.heap = 0x20000040; c.first_provoking_vertex = !last; }
+      g77_tiler(t, 750, 1334, 0x28, 0x20000040, 0, last); same("tiler context", t, ref, 192); }
     for (int s = 1; s <= 4; s++) { NEW(p, 8);
       pan_cast_and_pack(ref, SHADER_PROGRAM, c) { c.stage = s > 3 ? 3 : s; if (s == 3) c.vertex_warp_limit = MALI_WARP_LIMIT_HALF; if (s == 2) { c.fragment_coverage_bitmask_type = MALI_COVERAGE_BITMASK_TYPE_GL; c.requires_helper_threads = true; }
         c.register_allocation = s == 1 ? MALI_SHADER_REGISTER_ALLOCATION_64_PER_THREAD : MALI_SHADER_REGISTER_ALLOCATION_32_PER_THREAD;
@@ -172,7 +172,7 @@ static void fields(void) {
       g77_no_depth(z); same("depth", z, ref, 32); }
     for (int v = 0; v < 4; v++) { NEW(j, 96); const int o = v & 1, cull = v >> 1;
       const struct g77_draw d = {.restart = cull, .cull_front = cull && o, .cull_back = cull && !o, .front_ccw = cull, .mode = G77_TRIANGLES, .first = 4, .vertices = 6, .instances = 2, .index_type = o ? 2 : 0, .base_vertex = -3,
-        .indices = o ? 0x44000000 : 0, .varying_bytes = 24, .x0 = 1, .y0 = 2, .x1 = 749, .y1 = 1333, .tiler = 0x45000040, .depth_stencil = 0x46000020,
+        .indices = o ? 0x44000000 : 0, .varying_bytes = 24, .x0 = 1, .y0 = 2, .x1 = 749, .y1 = 1333, .tiler = 0x45000040, .depth_stencil = 0x46000020, .z1 = 1,
         .blend = 0x47000010, .targets = 1 + o, .opaque = o, .kill = G77_AS_IT_LIKES, .update = G77_AS_IT_LIKES, .position = env, .varying = env, .fragment = env};
       pan_section_pack(ref, MALLOC_VERTEX_JOB, PRIMITIVE, c) { c.draw_mode = MALI_DRAW_MODE_TRIANGLES; c.primitive_restart = cull && o; c.index_type = o ? MALI_INDEX_TYPE_UINT16 : 0; c.secondary_shader = true; c.base_vertex_offset = o ? -3 : 4; c.index_count = 6; }
       pan_section_pack(ref, MALLOC_VERTEX_JOB, INSTANCE_COUNT, c) { c.count = 2; }
@@ -248,8 +248,28 @@ static void fields(void) {
         c.internal_format = k ? G77_INTERNAL_RGBA16F : G77_INTERNAL_RGBA8; c.writeback_format = k ? G77_COLOR_RGBA16F : G77_COLOR_RGBA8; c.writeback_block_format = MALI_BLOCK_FORMAT_LINEAR; c.swizzle = G77_SWIZZLE_RGBA;
         c.writeback_msaa = v ? MALI_MSAA_AVERAGE : MALI_MSAA_LAYERED; c.writeback_buffer.base = t[k].base; c.writeback_buffer.row_stride = t[k].row_stride; c.writeback_buffer.surface_stride = t[k].surface_stride; }
       g77_framebuffer(f, &g); same("framebuffer with 4 samples", f, ref, 320); }
+    { NEW(f, 64); /* OpenGL: the last vertex provokes */
+      const struct g77_target t = {.base = 0x7e7a0000, .row_stride = 3008, .internal = G77_INTERNAL_RGBA8, .writeback = G77_COLOR_RGBA8, .swizzle = G77_SWIZZLE_RGBA, .tile_bytes_per_pixel = 4};
+      struct g77_framebuffer g = {.width = 750, .height = 1334, .x1 = 749, .y1 = 1333, .target_count = 1, .targets = &t};
+      g77_framebuffer(ref, &g), g.provoking_last = 1, g77_framebuffer(f, &g);
+      struct mali_framebuffer_parameters_packed first = {0}, last = {0};
+      pan_pack(&first, FRAMEBUFFER_PARAMETERS, c) { c.width = 750; c.height = 1334; c.effective_tile_size = 256; c.render_target_count = 1; c.first_provoking_vertex = true; }
+      pan_pack(&last, FRAMEBUFFER_PARAMETERS, c) { c.width = 750; c.height = 1334; c.effective_tile_size = 256; c.render_target_count = 1; c.first_provoking_vertex = false; }
+      for (int i = 0; i < 16; i++) ref[i] ^= ((uint32_t *)&first)[i] ^ ((uint32_t *)&last)[i];
+      same("framebuffer whose last vertex provokes", f, ref, 256); }
+    { NEW(j, 96); /* what OpenGL changes in a draw: the width of lines, near and far, samples that are left alone */
+      const struct g77_draw plain = {.mode = G77_LINES, .vertices = 2, .instances = 1, .z1 = 1, .position = env, .fragment = env};
+      struct g77_draw d = plain; d.size = 2.5f, d.z0 = 0.25f, d.z1 = 0.75f, d.samples4 = 1, d.samples_off = 5;
+      g77_malloc_vertex(ref, &plain); g77_malloc_vertex(j, &d);
+      struct mali_primitive_size_packed size; struct mali_dcd_flags_0_packed flags; struct mali_dcd_flags_1_packed samples;
+      pan_pack(&size, PRIMITIVE_SIZE, c) { c.fixed_sized = 2.5f; }
+      pan_pack(&flags, DCD_FLAGS_0, c) { c.allow_forward_pixel_to_be_killed = true; c.aligned_line_ends = c.multisample_enable = c.shader_modifies_coverage = true; }
+      pan_pack(&samples, DCD_FLAGS_1, c) { c.sample_mask = 0xaaaa; }
+      memcpy(ref + 28, &size, 8), memcpy(ref + 32, &flags, 4), memcpy(ref + 33, &samples, 4);
+      const float near_far[2] = {0.25f, 0.75f}; memcpy(ref + 38, near_far, 8);
+      same("draw with OpenGL's settings", j, ref, 384); }
     { NEW(t, 48); pan_cast_and_pack(ref, TILER_CONTEXT, c) { c.hierarchy_mask = 0x28; c.sample_pattern = MALI_SAMPLE_PATTERN_ROTATED_4X_GRID; c.fb_width = 750; c.fb_height = 1334; c.heap = 0x20000040; c.first_provoking_vertex = true; }
-      g77_tiler(t, 750, 1334, 0x28, 0x20000040, 1); same("tiler context with 4 samples", t, ref, 192); }
+      g77_tiler(t, 750, 1334, 0x28, 0x20000040, 1, 0); same("tiler context with 4 samples", t, ref, 192); }
     { NEW(t, 8); pan_cast_and_pack(ref, TEXTURE, c) { c.dimension = MALI_TEXTURE_DIMENSION_2D; c.format = G77_FORMAT_RGBA8; c.width = 512; c.height = 256; c.swizzle = G77_SWIZZLE_RGBA; c.array_size = 4; c.surfaces = 0x42000020; }
       g77_texture_2d(t, 512, 256, G77_FORMAT_RGBA8, 0x42000020); g77_texture_layers(t, 4); same("texture of 4 layers", t, ref, 32); }
     { NEW(j, 96); /* what 4 samples change in a draw */
