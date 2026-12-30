@@ -76,6 +76,7 @@ struct Kernel {
     }
     uint32_t wall() noexcept { return field_wall; }
     bool ending() const noexcept;
+    uint64_t now_us() const noexcept { return now_usec(); }
     void wait_us(uint32_t us) noexcept {
         if (us >= 500u)
             kpi_IOSleep((us + 999u) / 1000u);
@@ -166,8 +167,8 @@ void log_state_found() noexcept {
          v[4], v[5]);
     klog("[MT6893-AUDIO] found: jack 2528=%x 252c=%x 268a=%x 26bc=%x\n", v[6], v[7], v[8], v[9]);
     klog("[MT6893-AUDIO] found: domain %x %x %x, protection %x, gates %x %x, clocks %x %x\n",
-         g_kernel.read(Block::Spm, kDomainState1), g_kernel.read(Block::Spm, kDomainState2),
-         g_kernel.read(Block::Spm, kDomainControl), g_kernel.read(Block::Infra, kBusProtection),
+         g_kernel.read(Block::Spm, 0x16Cu), g_kernel.read(Block::Spm, 0x170u),
+         g_kernel.read(Block::Spm, 0x354u), g_kernel.read(Block::Infra, 0x724u),
          g_kernel.read(Block::Infra, kAudioGates[0].state), g_kernel.read(Block::Infra, kAudioGates[1].state),
          g_kernel.read(Block::Topckgen, kAudioMuxes[0].state),
          g_kernel.read(Block::Topckgen, kAudioMuxes[1].state));

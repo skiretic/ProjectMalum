@@ -27,7 +27,7 @@
  *   bool ending();                   the machine stops and waits for this
  *   void say(const char *, uint32_t reg, uint32_t value);
  *   void say_jack(...);              mt6893_audio_jack.hpp
- *   void wait_us(uint32_t);  void say(const char *)
+ *   void wait_us(uint32_t);  uint64_t now_us();  void say(const char *)
  *
  * The codec and its headphone buffer are mt6359_playback.hpp's, the plug detection mt6359_plug.hpp's.
  *

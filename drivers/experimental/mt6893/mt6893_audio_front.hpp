@@ -1,13 +1,15 @@
 // SPDX-License-Identifier: MIT
 #pragma once
-/* What playback and recording share on the MT6893: the audio front end's clocks, power domain and pins, its general part and
+/* What playback and recording share on the MT6893: the audio front end's clocks, power island and pins, its general part and
  * the way to the codec. Each direction says when it needs them; they go off when neither does.
  *
  * `Hw` is the kernel (mt6893_audio_hw.cpp) or a model in the host tests; mt6893_audio_path.hpp lists what it must have.
  *
- * Sources of the power domain's facts: mt6893_audio_afe.hpp. */
+ * The power island of the front end is mt6893_audio_island.hpp's. Its three clocks run from the first wake() on, and nothing in this kext
+ * stops them: rest() stops only the one for the audio functions, which the island does not need. */
 
 #include "mt6893_audio_afe.hpp"
+#include "mt6893_audio_island.hpp"
 
 namespace malum::mt6893_audio {
 
@@ -30,9 +32,10 @@ template <class Hw> class Front {
     }
     void gates(uint32_t bits, bool stop) noexcept { change(Block::Afe, kAfeGates, bits, stop ? bits : 0u); }
 
-    /* Clocks, domain and the general part. False, with the reason logged: nothing of the AFE has been touched. */
+    /* Clocks, power island and the general part. False, with the reason logged: nothing of the AFE has been touched. */
     bool wake(uint32_t user) noexcept {
-        if (!clocks() || !domain()) return false;
+        if (!clocks() || !island())
+            return false; /* in this order: it switches nothing on without its clocks */
         gates(kGateAfe, false);
         if ((read(kAfeGates) & kGateAfe) != 0u) {
             hw_.say("the AFE's clock does not run");
@@ -130,49 +133,38 @@ template <class Hw> class Front {
         return true;
     }
 
-    bool domain_on() noexcept {
-        return (hw_.read(Block::Spm, kDomainState1) & hw_.read(Block::Spm, kDomainState2) & kDomainOn) !=
-                   0u &&
-               !stopped(hw_.read(Block::Spm, kDomainControl), kDomainMemoryOff | kDomainMemoryState) &&
-               !stopped(hw_.read(Block::Infra, kBusProtection), kAudioProtected);
-    }
-    template <class Done> bool wait(Done done) noexcept {
-        for (uint32_t i = 0u; i < 1000u; ++i) {
-            if (done()) return true;
-            hw_.wait_us(10u);
+    /* Linux leaves it on, and then nothing is written. The first bootloader leaves it off. Looked at each time. If it does not come, the
+     * block stays cut off from the bus, nothing touches it, and there is no sound. */
+    bool island() noexcept {
+        struct {
+            using Area = mt6893_audio_island::Area;
+            static constexpr Block of(Area area) noexcept {
+                return area == Area::power ? Block::Spm : area == Area::bus ? Block::Infra : Block::Topckgen;
+            }
+            uint32_t read(Area area, uint32_t reg) noexcept { return hw.read(of(area), reg); }
+            void write(Area area, uint32_t reg, uint32_t value) noexcept {
+                if (area != Area::clocks) hw.write(of(area), reg, value);
+            }
+            uint64_t now_us() noexcept { return hw.now_us(); }
+            void wait_us(uint32_t us) noexcept { hw.wait_us(us); }
+            Hw &hw;
+        } chip{hw_};
+        const mt6893_audio_island::Result r = mt6893_audio_island::switch_on(chip);
+        if (!r.was_on) hw_.say("the power island was off", mt6893_audio_island::detail::control, r.found);
+        if (r.fine) {
+            if (!r.was_on)
+                hw_.say("the power island is on, microseconds for its memory",
+                        mt6893_audio_island::detail::control, r.sram_us);
+            return true;
         }
+        using Failure = mt6893_audio_island::Failure;
+        hw_.say(r.failure == Failure::clock          ? "the power island: a clock does not run"
+                : r.failure == Failure::power_switch ? "the power island does not come up"
+                : r.failure == Failure::sram         ? "the power island's memory does not come up"
+                : r.failure == Failure::bus          ? "the power island stays cut off from the bus"
+                                                     : "the power island does not keep its settings",
+                r.offset, r.value);
         return false;
-    }
-    /* Linux leaves the domain on, and then nothing is written. The first bootloader may leave it off. The clocks run already.
-     * If a step gets no answer the rest is not done: the block stays cut off from the bus, and there is no sound. */
-    bool domain() noexcept {
-        if (domain_on()) return true;
-        const auto control = [this](uint32_t off, uint32_t on) {
-            change(Block::Spm, kDomainControl, off | on, on);
-        };
-        const uint32_t found = hw_.read(Block::Spm, kDomainControl);
-        hw_.say("the power domain is off, switching it on", kDomainControl, found);
-        hw_.write(Block::Spm, kSpmUnlock, kSpmUnlockValue);
-        control(0u, kDomainPower);
-        control(0u, kDomainPower2);
-        if (!wait([this] {
-                return (hw_.read(Block::Spm, kDomainState1) & hw_.read(Block::Spm, kDomainState2) &
-                        kDomainOn) != 0u;
-            }))
-            return no("the power domain does not come up");
-        control(kDomainClockOff, 0u);
-        control(kDomainIsolated, 0u);
-        control(0u, kDomainReset);
-        control(kDomainMemoryOff, 0u);
-        if (!wait([this] { return !stopped(hw_.read(Block::Spm, kDomainControl), kDomainMemoryState); }))
-            return no("the power domain's memory does not come up");
-        hw_.write(Block::Infra, kBusProtectionClear, kAudioProtected);
-        if (!wait([this] { return domain_on(); })) return no("the power domain stays cut off from the bus");
-        const uint32_t now = hw_.read(Block::Spm, kDomainControl);
-        constexpr uint32_t kAll = kDomainRunning | kDomainIsolated | kDomainClockOff;
-        if ((now & kAll) != kDomainRunning) return no("the power domain does not keep its settings");
-        hw_.say("the power domain is on", kDomainControl, now);
-        return true;
     }
 
     bool no(const char *why) noexcept {

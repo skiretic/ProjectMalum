@@ -23,6 +23,7 @@ static void fresh_audio(const char *args, const std::string &property) {
     model::reset(args);
     model::g_audio = true;
     model::reg(0x10006000u + 0x16Cu) = model::reg(0x10006000u + 0x170u) = 1u << 21;
+    model::reg(0x10006000u + 0x354u) = 0xDu;
     hw::g_kernel.have_tuning = hw::g_kernel.muted = false;
     hw::g_kernel.notes = nullptr;
     std::construct_at(&hw::g_front, hw::g_kernel);
@@ -61,7 +62,7 @@ static void audio_driver() {
     model::g_pmic[0x2588u] = 0x3AFFu;
     CHECK(hw::open() && !hw::position(kOut, at) && off());
     CHECK(logged("found: 2588=3aff 260c=0 ") && logged("26bc=ff") &&
-          logged("found: domain 200000 200000 0,"));
+          logged("found: domain 200000 200000 d,"));
     CHECK(hw::start(kOut, kPhys, kRing) && hw::position(kOut, at) && at < kRing);
     CHECK(model::g_chip[left] == 7u && model::g_chip[right] == 7u);
     for (int i = 0; i < 20; ++i) {

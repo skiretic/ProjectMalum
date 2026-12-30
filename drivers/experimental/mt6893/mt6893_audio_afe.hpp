@@ -1,14 +1,12 @@
 // SPDX-License-Identifier: MIT
 #pragma once
-/* Registers of the MT6893's audio front end (AFE), with the clocks, the power domain and the pins that belong
- * to it, and the limits of what may be written to the AFE. Without anything of the kernel.
+/* Registers of the MT6893's audio front end (AFE), with the clocks and the pins that belong to it, and the limits of what may be
+ * written to the AFE. Without anything of the kernel. mt6893_audio_island.hpp has the power island.
  *
- * Hardware facts of the front end from Linux (GPL-2.0): sound/soc/mediatek/mt8192/mt8192-reg.h and mt8192-afe-pcm.c;
- * of its clocks and pins: drivers/clk/mediatek/clk-mt6893-topckgen.c, clk-mt6893-infra_ao.c,
- * drivers/pinctrl/mediatek/pinctrl-mt6893.c; of the power domain: drivers/pmdomain/mediatek/mtk-pm-domains.c and
- * mt6893-pm-domains.h, include/linux/soc/mediatek/infracfg.h; the domain's registers and order also in Arm Trusted
- * Firmware (BSD-3-Clause): plat/mediatek/mt8192/drivers/spm/mt_spm_reg.h, plat/mediatek/drivers/mtcmos/mtcmos.c. The
- * gains named Android's are the vendor's settings. No code taken. */
+ * Hardware facts of the front end from Linux (GPL-2.0): sound/soc/mediatek/mt8192/mt8192-reg.h and mt8192-afe-pcm.c; the addresses and
+ * the bits of the DMA channels also from Sound Open Firmware (BSD-3-Clause), src/platform/mt8186/include/platform/mt8186-afe-regs.h, for a
+ * sister chip; of its clocks and pins: drivers/clk/mediatek/clk-mt6893-topckgen.c, clk-mt6893-infra_ao.c,
+ * drivers/pinctrl/mediatek/pinctrl-mt6893.c. The gains named Android's are the vendor's settings. No code taken. */
 
 #include <stdint.h>
 
@@ -197,18 +195,6 @@ struct ClockMux {
 inline constexpr uint32_t kMuxUpdate = 0x008u;
 inline constexpr ClockMux kAudioSel = {0x080u, 0x084u, 0x088u, 3u << 24, 1u << 31, 1u << 0};
 inline constexpr ClockMux kAudioMuxes[] = {{0x090u, 0x094u, 0x098u, 3u << 0, 1u << 7, 1u << 1}, kAudioSel};
-
-/* The power domain. Touching the AFE while it is off may hang the bus. */
-inline constexpr uint32_t kDomainState1 = 0x16Cu, kDomainState2 = 0x170u, kDomainOn = 1u << 21;
-inline constexpr uint32_t kDomainControl = 0x354u;
-inline constexpr uint32_t kDomainMemoryOff = 1u << 8, kDomainMemoryState = 1u << 12;
-inline constexpr uint32_t kBusProtection = 0x724u, kBusProtectionClear = 0x718u, kAudioProtected = 1u << 4;
-/* Its control register, as Linux switches it on: power, second power, clock no longer stopped, no longer isolated, out of
- * reset. The register reads kDomainRunning while Linux plays. */
-inline constexpr uint32_t kDomainReset = 1u << 0, kDomainIsolated = 1u << 1, kDomainPower = 1u << 2,
-                          kDomainPower2 = 1u << 3, kDomainClockOff = 1u << 4;
-inline constexpr uint32_t kDomainRunning = kDomainReset | kDomainPower | kDomainPower2;
-inline constexpr uint32_t kSpmUnlock = 0x000u, kSpmUnlockValue = 0xB16u << 16 | 1u;
 
 /* Pins 214 to 219 of the link to the power chip: clock, sync, two lanes out, two lanes in. Function 1; set and clear
  * registers at +4, +8. `pull_bits`: which of them are pulled down while they are off. */

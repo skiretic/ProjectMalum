@@ -105,8 +105,8 @@ struct Model {
         r(Block::Infra, 0x94) = r(Block::Infra, 0xAC) = ~0u;
         r(Block::Topckgen, 0x80) = 0x83000000u;
         r(Block::Topckgen, 0x90) = 0x00000081u;
-        r(Block::Spm, kDomainState1) = r(Block::Spm, kDomainState2) = kDomainOn;
-        r(Block::Spm, kDomainControl) = kDomainRunning;
+        r(Block::Spm, 0x16C) = r(Block::Spm, 0x170) = kIslandSign;
+        r(Block::Spm, 0x354) = kIslandOn;
         r(Block::Afe, kAfeGates) = kGateAfe | kGateDownlink | kGateUplink;
         r(Block::Afe, kAfeStreams) = kAfeOn | kDl1On | kVul12On; /* what Linux leaves, too */
         r(Block::Topckgen, kPhaseMeter) = 0x5A5A0000u;
@@ -133,11 +133,15 @@ struct Model {
         return (fault == once && ops == fault_at) || (fault == for_good && ops >= fault_at);
     }
 
-    bool domain_ready() {
-        return (r(Block::Spm, kDomainState1) & r(Block::Spm, kDomainState2) & kDomainOn) != 0u &&
-               (r(Block::Spm, kDomainControl) & (kDomainMemoryOff | kDomainMemoryState | kDomainIsolated)) ==
-                   0u &&
-               (r(Block::Infra, kBusProtection) & kAudioProtected) == 0u;
+    static constexpr uint32_t kIslandSign = 1u << 21, kIslandOn = 0xDu, kIslandHeld = 1u << 4;
+    bool island_ready() {
+        return (r(Block::Spm, 0x16C) & r(Block::Spm, 0x170) & kIslandSign) != 0u &&
+               (r(Block::Spm, 0x354) & 0x111Fu) == kIslandOn && (r(Block::Infra, 0x724) & kIslandHeld) == 0u;
+    }
+    /* The three clocks of the island. The mux of the audio functions, 0x80, is not one of them. */
+    bool island_clocks() {
+        return (r(Block::Infra, 0x94) & 1u << 25) == 0u && (r(Block::Infra, 0xAC) & 1u << 4) == 0u &&
+               (r(Block::Topckgen, 0x90) & 1u << 7) == 0u;
     }
     bool afe_runs() { return (r(Block::Afe, kAfeGates) & kGateAfe) == 0u; }
     bool amplifier_on() const {
@@ -225,7 +229,7 @@ struct Model {
 
     uint32_t read(Block b, uint32_t reg) {
         if (b == Block::Afe) {
-            CHECK(domain_ready());
+            CHECK(island_ready() && island_clocks());
             CHECK(reg == kAfeGates || afe_runs());
             if (reg == kDl1Position) {
                 if (fault == Fault::Standstill && now >= fault_at) return r(b, kDl1Start) + 128u;
@@ -245,7 +249,7 @@ struct Model {
     void write(Block b, uint32_t reg, uint32_t v) {
         ++ops;
         if (b == Block::Afe) {
-            CHECK(domain_ready() && (reg == kAfeGates || afe_runs()));
+            CHECK(island_ready() && island_clocks() && (reg == kAfeGates || afe_runs()));
             CHECK(afe_write_allowed(reg, v) || (louder && afe_write_loud(reg, v)) ||
                   (at_desk && afe_write_speakers(reg, v)));
             if (reg == kAfeStreams && (v & ~r(b, reg) & kVul12On)) {
@@ -260,11 +264,11 @@ struct Model {
         }
         if (b == Block::Infra) {
             CHECK((reg == 0x8C && v == 1u << 25) || (reg == 0xA8 && v == 1u << 4) ||
-                  (reg == kBusProtectionClear && v == kAudioProtected && domain_steps == 7u));
-            if (reg != kBusProtectionClear)
+                  (reg == 0x718 && v == kIslandHeld && (r(Block::Spm, 0x354) & 0x111Fu) == kIslandOn));
+            if (reg != 0x718)
                 r(b, reg == 0x8C ? 0x94 : 0xAC) &= ~v;
-            else if (domain_deaf != 3u)
-                r(b, kBusProtection) &= ~v;
+            else if (island_deaf != 3u)
+                r(b, 0x724) &= ~v;
         } else if (b == Block::Topckgen) {
             if (reg == 0x88 || reg == 0x98)
                 r(b, reg - 8) &= ~v;
@@ -282,41 +286,42 @@ struct Model {
                 r(b, reg - kPinClear) &= ~v;
             CHECK((r(b, 0x4A0) & 0x00FFFFFFu) == 0x00345678u); /* other pins */
         } else {
-            if (b == Block::Spm) return domain_write(reg, v);
+            if (b == Block::Spm) return island_write(reg, v);
             r(b, reg) = v;
         }
         watch();
     }
 
-    /* The audio block's power domain, off after the first bootloader: one bit at a time, in Linux's order, with its clocks
-     * running, and never while it is on. */
-    uint32_t domain_steps = 7u, domain_deaf = 0u; /* 1: no power, 2: no memory, 3: stays protected */
+    /* The audio block's power island, off after the first bootloader. Whatever the order, what has to be true before a step is: the clocks
+     * run; both switches have closed before the isolation ends; that has ended and the clock is on before the reset ends. Nothing goes
+     * back toward off, and nothing is written while the island is on. */
+    uint32_t island_deaf = 0u, island_writes = 0u; /* 1: no power, 2: no memory, 3: stays held back */
     bool unlocked = false;
-    void domain_off() {
-        r(Block::Spm, kDomainState1) = r(Block::Spm, kDomainState2) = 0xFFFFFFFFu & ~kDomainOn;
-        r(Block::Spm, kDomainControl) =
-            kDomainIsolated | kDomainClockOff | kDomainMemoryOff | kDomainMemoryState;
-        r(Block::Infra, kBusProtection) = 3u | kAudioProtected;
-        domain_steps = 0u;
+    void island_off(bool held_back) {
+        r(Block::Spm, 0x16C) = r(Block::Spm, 0x170) = 0xFFFFFFFFu & ~kIslandSign;
+        r(Block::Spm, 0x354) = 0x1112u;
+        r(Block::Infra, 0x724) = 3u | (held_back ? kIslandHeld : 0u);
     }
-    void domain_write(uint32_t reg, uint32_t v) {
-        if (reg == kSpmUnlock) {
+    void island_write(uint32_t reg, uint32_t v) {
+        CHECK(island_clocks() && !island_ready());
+        ++island_writes;
+        if (reg == 0u) {
             CHECK(v == 0x0B160001u);
             unlocked = true;
             return;
         }
-        constexpr uint32_t kStep[] = {kDomainPower,    kDomainPower2, kDomainClockOff,
-                                      kDomainIsolated, kDomainReset,  kDomainMemoryOff};
-        CHECK(reg == kDomainControl && unlocked && domain_steps < 6u);
-        CHECK((r(Block::Infra, 0x94) & 1u << 25) == 0u && (r(Block::Infra, 0xAC) & 1u << 4) == 0u);
-        uint32_t &control = r(Block::Spm, kDomainControl);
-        CHECK((v ^ control) == kStep[domain_steps]);
+        uint32_t &control = r(Block::Spm, 0x354);
+        const uint32_t up = v & ~control, down = control & ~v;
+        CHECK(reg == 0x354u && unlocked && (up & ~0x0Du) == 0u && (down & ~0x0112u) == 0u);
+        const bool powered = (r(Block::Spm, 0x16C) & r(Block::Spm, 0x170) & kIslandSign) != 0u;
+        CHECK((down & 2u) == 0u || powered);
+        CHECK((up & 1u) == 0u || (powered && (control & 0x12u) == 0u));
         control = v;
-        if (++domain_steps == 2u && domain_deaf != 1u)
-            r(Block::Spm, kDomainState1) |= kDomainOn, r(Block::Spm, kDomainState2) |= kDomainOn;
-        if (domain_steps < 6u) return;
-        domain_steps = 7u;
-        if (domain_deaf != 2u) control &= ~kDomainMemoryState;
+        if (island_deaf != 1u) {
+            if ((control & 4u) != 0u) r(Block::Spm, 0x16C) |= kIslandSign;
+            if ((control & 8u) != 0u) r(Block::Spm, 0x170) |= kIslandSign;
+        }
+        if ((control & 0x100u) == 0u && powered && island_deaf != 2u) control &= ~0x1000u;
     }
 
     bool pmic(uint16_t reg, uint16_t mask, uint16_t value) {
@@ -402,6 +407,7 @@ struct Model {
     std::function<bool()> ends = [] { return false; };
     bool ending() { return ends(); }
     void wait_us(uint32_t us) { now += us; }
+    uint64_t now_us() const { return now; }
     void say(const char *what) { log += std::string(what) + "\n"; }
     void say(const char *what, uint32_t reg, uint32_t value) {
         char line[160];
@@ -543,31 +549,38 @@ static void refuses() {
         CHECK(path.open() && !path.start(kRing, kRingBytes) && m.ons == 0u);
         asleep(m);
     }
-    { /* after Linux the domain is on: the model has no write to it then, see domain_write() */
+    { /* after Linux the island is on, and nothing is written to it, however often somebody asks */
         Model m;
         Player path(m);
-        CHECK(path.open() && path.start(kRing, kRingBytes) && !m.unlocked && !m.logged("power domain"));
+        CHECK(path.open() && path.start(kRing, kRingBytes) && m.island_writes == 0u &&
+              !m.logged("power island"));
     }
-    { /* the domain is off: switched on first */
+    for (const bool held_back : {false, true}) { /* the island is off: switched on first, once */
         Model m;
-        m.domain_off();
+        m.island_off(held_back);
         Player path(m);
-        CHECK(path.open() && path.start(kRing, kRingBytes) && m.domain_steps == 7u && m.domain_ready());
-        CHECK(m.logged("the power domain is off") && m.logged("the power domain is on: 0x354 0xd"));
+        CHECK(path.open() && path.start(kRing, kRingBytes) && m.island_ready());
+        CHECK(m.logged("the power island was off: 0x354 0x1112") && m.logged("the power island is on"));
+        const uint32_t writes = m.island_writes;
+        path.stop();
+        path.rest();
+        CHECK(path.start(kRing, kRingBytes) && m.island_writes == writes);
     }
-    /* A step gets no answer: an end within 50 ms, and not one access to the AFE, which the model would refuse. */
-    for (uint32_t deaf = 1u; deaf <= 3u; ++deaf) {
-        Model m;
-        m.domain_off();
-        m.domain_deaf = deaf;
-        Player path(m);
-        const uint64_t before = m.now;
-        CHECK(!path.open() && m.now - before < 50000u && !m.logged("the power domain is on"));
-        CHECK((m.r(Block::Infra, kBusProtection) & kAudioProtected) != 0u);
-        CHECK(m.logged(deaf == 1u   ? "does not come up"
-                       : deaf == 2u ? "memory does not come up"
-                                    : "stays cut off from the bus"));
-    }
+    /* A step gets no answer: an end within 100 ms, and not one access to the AFE, which the model would refuse. */
+    for (const bool held_back : {false, true})
+        for (uint32_t deaf = 1u; deaf <= 3u; ++deaf) {
+            if (deaf == 3u && !held_back) continue;
+            Model m;
+            m.island_off(held_back);
+            m.island_deaf = deaf;
+            Player path(m);
+            const uint64_t before = m.now;
+            CHECK(!path.open() && m.now - before < 100000u && !m.logged("the power island is on"));
+            CHECK(((m.r(Block::Infra, 0x724) & Model::kIslandHeld) != 0u) == held_back);
+            CHECK(m.logged(deaf == 1u   ? "does not come up"
+                           : deaf == 2u ? "memory does not come up"
+                                        : "stays cut off from the bus"));
+        }
     { /* another chip, or none, on the bus */
         Model m;
         m.chips[1].regs[0] = 0x75u;
