@@ -16,7 +16,7 @@ namespace g77 {
 struct Pages { // wired memory
     void *object = nullptr;
     u64 bytes = 0;
-    bool cpu_mapped = false; // a cacheable mapping exists: the caches need care
+    bool cpu_mapped = false;       // a cacheable mapping exists: the caches need care
     const void *surface = nullptr; // whose memory it is, if it is a surface's: the same one, the same memory
 };
 struct Platform : TableMemory {

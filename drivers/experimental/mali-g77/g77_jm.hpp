@@ -150,7 +150,7 @@ class Gpu {
         held_ = on;
         if (!on && !dead_) fill();
     }
-    bool idle();                                                           // by the registers, too
+    bool idle(); // by the registers, too
     // The shader cores and the tiler off; the L2 stays on (erratum GPU2017-1336), so the MMU and its flushes work. False: something
     // is queued, held or being repaired, or the cores did not react; everything is as before. Jobs that come wait for get_up().
     bool lie_down();

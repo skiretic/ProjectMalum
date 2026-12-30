@@ -67,7 +67,8 @@ def main() -> int:
             input=Path(name).read_bytes(), capture_output=True,
         )
         if result.returncode != 0:
-            print(result.stderr.decode(errors="replace"), file=sys.stderr)
+            # clang-format 23 says <stdin> for a file that it reads from there, older ones the assumed name
+            print(result.stderr.decode(errors="replace").replace("<stdin>:", f"{shown}:"), file=sys.stderr)
             failed = True
         else:
             print(f"[FMT] PASS {name} ({', '.join(spans)})")
