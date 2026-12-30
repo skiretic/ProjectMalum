@@ -120,7 +120,7 @@ static void fields(void) {
       g77_texture_2d(t, 512, 256, G77_FORMAT_RGBA8, 0x42000020); g77_texture_levels(t, 10); same("texture of 10 levels", t, ref, 32); }
     { NEW(t, 8); pan_cast_and_pack(ref, TEXTURE, c) { c.dimension = MALI_TEXTURE_DIMENSION_2D; c.format = MALI_RGBA8_UNORM << 12; c.texel_interleave = true;
         c.width = 512; c.height = 256; c.swizzle = G77_SWIZZLE_RGBA; c.surfaces = 0x42000020; }
-      g77_texture_2d(t, 512, 256, G77_FORMAT_RGBA8, 0x42000020); g77_texture_interleaved(t); same("texture of blocks", t, ref, 32); }
+      g77_texture_2d(t, 512, 256, G77_FORMAT_RGBA8, 0x42000020); g77_texture_interleaved(t); same("texture of blocks or tiles", t, ref, 32); }
     for (int l = 0; l < 2; l++) { NEW(s, 8); pan_cast_and_pack(ref, SAMPLER, c) { c.mipmap_mode = l ? MALI_MIPMAP_MODE_TRILINEAR : MALI_MIPMAP_MODE_NEAREST;
         c.minimum_lod = 1.5; c.maximum_lod = 15.99609375; }
       g77_sampler(s, G77_WRAP_CLAMP, 1, 1); g77_sampler_levels(s, l, 0x180, 0xfff); same("sampler of levels", s, ref, 32); }
@@ -130,6 +130,25 @@ static void fields(void) {
     { NEW(p, 8); pan_cast_and_pack(ref, GENERIC_PLANE, c) { c.clump_ordering = MALI_CLUMP_ORDERING_LINEAR; c.clump_format = MALI_CLUMP_FORMAT_RAW32;
         c.size = 2048 * 256; c.pointer = 0x43000000; c.row_stride = 2048; }
       g77_plane_linear(p, 0x43000000, 2048, 256, 2); same("plane", p, ref, 32); }
+    { NEW(p, 8); pan_cast_and_pack(ref, GENERIC_PLANE, c) { c.clump_ordering = MALI_CLUMP_ORDERING_TILED_U_INTERLEAVED; c.clump_format = MALI_CLUMP_FORMAT_RAW32;
+        c.size = 32768 * 16; c.pointer = 0x43000000; c.row_stride = 32768; }
+      g77_plane_tiles(p, 0x43000000, 32768, 16, 2); same("plane of tiles", p, ref, 32); }
+    for (int v = 0; v < 2; v++) { NEW(p, 8); pan_cast_and_pack(ref, AFBC_PLANE, c) { c.superblock_size = MALI_AFBC_SUPERBLOCK_SIZE_16X16; c.ytr = v; c.prefetch = true;
+        c.compression_mode = v ? MALI_AFBC_COMPRESSION_MODE_R8G8B8A8 : MALI_AFBC_COMPRESSION_MODE_R8; c.size = 0x44000; c.pointer = 0x43000080; c.header_row_stride = 256; c.header_slice_size = 4096; }
+      g77_plane_afbc(p, 0x43000080, 256, 4096, 0x44000, &(struct g77_afbc){.mode = v ? G77_AFBC_RGBA8 : G77_AFBC_R8, .ytr = v}); same("AFBC plane", p, ref, 32); }
+    { const int modes[4][2] = {{G77_AFBC_R8, MALI_AFBC_COMPRESSION_MODE_R8}, {G77_AFBC_RG8, MALI_AFBC_COMPRESSION_MODE_R8G8}, {G77_AFBC_RGBA8, MALI_AFBC_COMPRESSION_MODE_R8G8B8A8}, {G77_AFBC_RGB10A2, MALI_AFBC_COMPRESSION_MODE_R10G10B10A2}};
+      for (int i = 0; i < 4; i++) same("AFBC mode", &modes[i][0], &modes[i][1], 4); }
+    for (int v = 0; v < 3; v++) { NEW(f, 48); /* targets in tiles; compressed, with and without YTR */
+      const struct g77_target t = {.base = 0x7e7a0080, .row_stride = v ? 1024 : 65536, .layout = v ? G77_AFBC : G77_TILES, .afbc = {.mode = G77_AFBC_RGBA8, .body = 0x4000, .ytr = v == 2},
+        .internal = G77_INTERNAL_RGBA8, .writeback = G77_COLOR_RGBA8, .swizzle = G77_SWIZZLE_RGBA, .tile_bytes_per_pixel = 4, .all_tiles = 1};
+      struct g77_target plain = t; plain.layout = G77_LINEAR;
+      struct g77_framebuffer g = {.width = 1024, .height = 256, .x1 = 1023, .y1 = 255, .pre_frame_dcds = 0x7000000, .preload = 2, .target_count = 1, .targets = &plain};
+      g77_framebuffer(ref, &g); memset(ref + 32, 0, 64);
+      if (v) pan_cast_and_pack(ref + 32, AFBC_RGB_RENDER_TARGET, c) { c.write_enable = c.clean_tile_write_enable = true; c.internal_format = G77_INTERNAL_RGBA8; c.writeback_format = G77_COLOR_RGBA8;
+          c.writeback_block_format = MALI_BLOCK_FORMAT_AFBC; c.swizzle = G77_SWIZZLE_RGBA; c.yuv_transform = v == 2; c.compression_mode = MALI_AFBC_COMPRESSION_MODE_R8G8B8A8; c.header = t.base; c.row_stride = 1024; c.body_offset = 0x4000; }
+      else pan_cast_and_pack(ref + 32, RGB_RENDER_TARGET, c) { c.write_enable = c.clean_tile_write_enable = true; c.internal_format = G77_INTERNAL_RGBA8; c.writeback_format = G77_COLOR_RGBA8;
+          c.writeback_block_format = MALI_BLOCK_FORMAT_TILED_U_INTERLEAVED; c.swizzle = G77_SWIZZLE_RGBA; c.writeback_buffer.base = t.base; c.writeback_buffer.row_stride = 65536; }
+      g.targets = &t; g77_framebuffer(f, &g); same(v ? "AFBC target" : "target in tiles", f, ref, 192); }
     for (int v = 0; v < 2; v++) { NEW(p, 8); pan_cast_and_pack(ref, ASTC_2D_PLANE, c) { c.clump_ordering = MALI_CLUMP_ORDERING_LINEAR; c.decode_wide = v; c.block_width = c.block_height = MALI_ASTC_2D_DIMENSION_8;
         c.size = 1024 * 64; c.pointer = 0x43000000; c.row_stride = 1024; }
       g77_plane_astc8(p, 0x43000000, 1024, 64, v); same("plane of 8x8 ASTC", p, ref, 32); }

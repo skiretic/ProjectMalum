@@ -152,9 +152,25 @@ enum {
 };
 enum { G77_SWIZZLE_RGBA = 0 | 1 << 3 | 2 << 6 | 3 << 9, G77_SWIZZLE_BGRA = 2 | 1 << 3 | 0 << 6 | 3 << 9 };
 
+/* how pixels lie in memory */
+enum {
+    G77_LINEAR = 0,
+    G77_TILES = 1, /* 16x16 pixels in a tile, tiles in rows: 'row stride' is that of a row of tiles */
+    G77_AFBC =
+        2 /* compressed blocks of 16x16 pixels: 16 bytes of header for each, and their contents behind */
+};
+/* AFBC compression modes (Mesa's v9.xml) */
+enum { G77_AFBC_R8 = 0, G77_AFBC_RG8 = 3, G77_AFBC_RGBA8 = 10, G77_AFBC_RGB10A2 = 11 };
+struct g77_afbc {
+    unsigned mode, body; /* body: from the headers to the contents */
+    int ytr;             /* red, green and blue are kept as brightness and differences, without loss */
+};
+
 struct g77_target {
-    g77_u64 base;        /* linear, 64-byte aligned */
-    unsigned row_stride; /* 64-byte aligned */
+    g77_u64 base;        /* 64-byte aligned; AFBC: 128 */
+    unsigned row_stride; /* 64-byte aligned; AFBC: of the headers, 16-byte aligned */
+    unsigned layout;     /* G77_LINEAR, or for one sample per pixel one of the others */
+    struct g77_afbc afbc;
     unsigned internal, writeback, swizzle, srgb;
     unsigned tile_bytes_per_pixel; /* of the internal format */
     int clear;
@@ -269,7 +285,11 @@ static inline g77_u32 g77_framebuffer(g77_u32 *w, const struct g77_framebuffer *
         g77_bits(t, 0, 26, 6, c->internal);
         g77_bits(t, 1, 0, 1, !c->discard);
         g77_bits(t, 1, 3, 5, c->writeback);
-        g77_bits(t, 1, 8, 4, 2); /* linear */
+        g77_bits(t, 1, 8, 4, c->layout == G77_TILES ? 1 : c->layout == G77_AFBC ? 12 : 2);
+        if (c->layout == G77_AFBC) {
+            g77_bits(t, 2, 0, 1, c->afbc.ytr != 0);
+            g77_bits(t, 2, 10, 6, c->afbc.mode);
+        }
         if (f->samples4)
             g77_bits(t, 1, 12, 2,
                      c->surface_stride ? G77_WRITE_EACH
@@ -281,7 +301,7 @@ static inline g77_u32 g77_framebuffer(g77_u32 *w, const struct g77_framebuffer *
                  (c->clear || c->all_tiles) && !c->discard); /* tiles without a primitive are written too */
         g77_addr(t, 8, c->base);
         g77_bits(t, 10, 0, 32, c->row_stride);
-        g77_bits(t, 11, 0, 32, c->surface_stride);
+        g77_bits(t, 11, 0, 32, c->layout == G77_AFBC ? c->afbc.body : c->surface_stride);
         if (c->clear)
             for (unsigned i = 0; i < 4; i++)
                 t[12 + i] = c->clear_color[i];
@@ -412,7 +432,7 @@ static inline void g77_texture_2d(g77_u32 *w, unsigned width, unsigned height, u
     g77_bits(w, 2, 0, 12, G77_SWIZZLE_RGBA);
     g77_addr(w, 4, plane);
 }
-/* Its pixels don't lie in rows one by one: compressed blocks, also with their blocks in rows. As Mesa sets it.
+/* Its pixels don't lie in rows one by one: tiles, AFBC, and compressed blocks, these also with their blocks in rows. As Mesa sets it.
  * Without it the MT6893 spreads each BC block over 8x2 pixels. */
 static inline void g77_texture_interleaved(g77_u32 *w) {
     g77_bits(w, 2, 12, 1, 1);
@@ -452,6 +472,26 @@ static inline void g77_plane_linear(g77_u32 *w, g77_u64 address, unsigned row_st
     g77_bits(w, 1, 0, 32, row_stride * height);
     g77_addr(w, 2, address);
     g77_bits(w, 4, 0, 32, row_stride);
+}
+/* the same pixels in tiles; 'rows': of tiles, 'row_stride' bytes from one to the next */
+static inline void g77_plane_tiles(g77_u32 *w, g77_u64 address, unsigned row_stride, unsigned rows,
+                                   unsigned clump_format) {
+    g77_plane_linear(w, address, row_stride, rows, clump_format);
+    w[0] &= ~(15u << 8);
+    g77_bits(w, 0, 8, 4, 1);
+}
+/* AFBC: 'header_bytes' of headers, all in all 'bytes' */
+static inline void g77_plane_afbc(g77_u32 *w, g77_u64 address, unsigned row_stride, unsigned header_bytes,
+                                  unsigned bytes, const struct g77_afbc *a) {
+    g77_bits(w, 0, 0, 4, 10);
+    g77_bits(w, 0, 4, 4, 6); /* AFBC, blocks of 16x16 (0) */
+    g77_bits(w, 0, 16, 1, a->ytr != 0);
+    g77_bits(w, 0, 20, 1, 1); /* prefetch, as Mesa does */
+    g77_bits(w, 0, 26, 6, a->mode);
+    g77_bits(w, 1, 0, 32, bytes);
+    g77_addr(w, 2, address);
+    g77_bits(w, 4, 0, 32, row_stride);
+    g77_bits(w, 5, 0, 32, header_bytes);
 }
 enum {
     G77_WRAP_REPEAT = 8,

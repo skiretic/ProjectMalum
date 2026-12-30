@@ -98,7 +98,22 @@ struct Format {
     }
 };
 
+// Pixels in tiles of 16x16: where one is in its tile. As Mesa's pan_tiling.c, but bit by bit.
+static u32 in_tile(u32 x, u32 y) {
+    u32 at = 0;
+    for (int i = 0; i < 4; i++) at |= ((x ^ y) >> i & 1) << 2 * i | (y >> i & 1) << (2 * i + 1);
+    return at;
+}
+// AFBC here: the places and headers of the real thing, but the pixels of a block lie behind its header's offset uncompressed, and the
+// header tells how they were written. So the model finds a reader and a writer that disagree; what the hardware compresses, it can't tell.
+static std::atomic<uint64_t> soft_gpu_planes[3]; // quads read from rows, tiles, AFBC
+extern "C" uint64_t host_plane_reads(int kind) { return soft_gpu_planes[kind]; }
+struct Afbc { u32 offset, cpp, mode, mark; };
+static u32 afbc_mark(bool ytr) { return 0xafbc0000u | ytr; }
+static u32 afbc_cpp(u32 mode) { return mode == 0 ? 1 : mode == 3 ? 2 : mode == 10 || mode == 11 ? 4 : 0; }
 struct Target {
+    u32 layout = 2, body = 0, mode = 0; // 1: tiles, 2: rows, 12: AFBC
+    bool ytr = false;
     u32 internal, writeback, swizzle, stride, clear[4];
     u64 base;
     bool store, clean_store, srgb;
@@ -595,14 +610,15 @@ inline void Stage::fill_texture(nx_env &e) {
         const u32 first = levels == 1 ? 0 : trilinear || fetch ? (u32)at : (u32)std::ceil(at - 0.5f);
         const float between = trilinear ? std::floor((at - first) * 256) / 256 : 0;
         const auto sample = [&](const u32 level, u32 *w) {
-        s.g.get(addr(t, 4) + 32 * ((cube ? face : layer) * levels + level), pl, 32);
-        if (bits(pl, 0, 0, 4) != 10 || bits(pl, 0, 8, 4) != 2) return false;
+            s.g.get(addr(t, 4) + 32 * ((cube ? face : layer) * levels + level), pl, 32);
+            const bool afbc = bits(pl, 0, 4, 4) == 6, tiles = !afbc && bits(pl, 0, 8, 4) == 1;
+            if (bits(pl, 0, 0, 4) != 10 || (!afbc && !tiles && bits(pl, 0, 8, 4) != 2)) return false;
         const u32 format = bits(t, 0, 10, 22), W = std::max(W0 >> level, 1u), H = std::max(H0 >> level, 1u), order = format & 0xfff;
         const Format type(format >> 12 & 255);
         const bool srgb = format >> 20 & 1;
         const u64 base = addr(pl, 2), base_ = base;
         const bool astc = bits(pl, 0, 4, 4) == 4; // the format is that of the decoded pixels
-        const u32 clump = bits(pl, 0, 24, 8), bc = !astc && clump >= 48 && clump < 58 ? clump : 0; // BC1 to BC7: also in the plane
+        const u32 clump = bits(pl, 0, 24, 8), bc = !astc && !afbc && clump >= 48 && clump < 58 ? clump : 0; // BC1 to BC7: also in the plane
         const u32 bytes = astc ? 16 : bc ? (bc == 48 || bc == 51 || bc == 52 ? 8 : 16) : type.bytes();
         static const uint8_t decoded[] = {187, 187, 187, 164, 100, 172, 108, 223, 223, 187};
         if (bc) CHECK((format >> 12 & 255) == decoded[bc - 48] && (!srgb || decoded[bc - 48] == 187) && !(base & 63) && !(pl[4] & 63) && pl[4] >= (W + 3) / 4 * bytes && pl[1] >= pl[4] * ((H + 3) / 4),
@@ -610,8 +626,11 @@ inline void Stage::fill_texture(nx_env &e) {
         if (astc) CHECK((format >> 12 & 255) == (srgb ? 187u : 223u) && bits(pl, 0, 24, 8) == (4u << 2 | 4u << 5 | (srgb ? 0 : 2)) && !(base & 63) && !(pl[4] & 63) && pl[4] >= (W + 7) / 8 * 16 && pl[1] >= pl[4] * ((H + 7) / 8), "plane of ASTC blocks: %08x", pl[0]);
         if (!bytes || (bytes & (bytes - 1)) || (order != 0 && order != 4 && order != 16 && order != 20 && order != 240)) return false;
         const bool interleaved = bits(t, 2, 12, 1);
-        if (!bc) CHECK(interleaved == astc, "texel interleave %d with plane %08x", interleaved, pl[0]);
-        if (!astc && !bc) CHECK(1u << bits(pl, 0, 24, 8) == bytes && !(base & 63) && !(pl[4] & 63), "plane of %u-byte pixels: %08x, format %x, %ux%u, at %llx, row %u", bytes, pl[0], format, W, H, base, pl[4]);
+        if (!bc) CHECK(interleaved == (astc || afbc || tiles), "texel interleave %d with plane %08x", interleaved, pl[0]);
+        soft_gpu_planes[afbc ? 2 : tiles].fetch_add(1, std::memory_order_relaxed);
+        if (tiles) CHECK(!astc && !bc && pl[4] >= (W + 15) / 16 * 256 * bytes && pl[1] >= pl[4] * ((H + 15) / 16), "plane of tiles: %ux%u, %u bytes a pixel, %u a row, %u in all", W, H, bytes, pl[4], pl[1]);
+        if (afbc) CHECK(!bits(pl, 0, 8, 8) && !bits(pl, 0, 17, 3) && afbc_cpp(bits(pl, 0, 26, 6)) == bytes && !(base & 127) && !(pl[4] & 15) && pl[4] >= (W + 15) / 16 * 16 && pl[5] >= pl[4] * ((H + 15) / 16) && pl[1] >= pl[5], "AFBC plane: %08x, %ux%u, %u a row, %u of headers", pl[0], W, H, pl[4], pl[5]);
+        else if (!astc && !bc) CHECK(1u << bits(pl, 0, 24, 8) == bytes && !(base & 63) && !(pl[4] & 63), "plane of %u-byte pixels: %08x, format %x, %ux%u, at %llx, row %u", bytes, pl[0], format, W, H, base, pl[4]);
         const bool integer = !astc && !bc && type.integer();
         u32 edge[4] = {0, 0, 0, 0};
         const auto texel = [&](int x, int y, u32 *w) {
@@ -649,7 +668,13 @@ inline void Stage::fill_texture(nx_env &e) {
                 CHECK(nx_bc(bc, b, in_x, in_y, p), "BC format %u", bc);
                 for (int i = 0; i < 4; i++) w[i] = as_u32(p[i]);
             } else {
-                s.g.get(base + (u64)y * pl[4] + (u64)x * bytes, b, bytes);
+                if (tiles) s.g.get(base + (u64)(y / 16) * pl[4] + ((u64)(x / 16) * 256 + in_tile(x & 15, y & 15)) * bytes, b, bytes);
+                else if (afbc) {
+                    Afbc h;
+                    s.g.get(base + (u64)(y / 16) * pl[4] + (u64)(x / 16) * 16, &h, 16);
+                    CHECK(h.mark == afbc_mark(bits(pl, 0, 16, 1)) && h.mode == bits(pl, 0, 26, 6) && h.cpp == bytes && h.offset >= pl[5] && h.offset + 256 * bytes <= pl[1], "AFBC header of pixel %d, %d: %x %x %x %x", x, y, h.offset, h.cpp, h.mode, h.mark);
+                    s.g.get(base + h.offset + (u64)((y & 15) * 16 + (x & 15)) * bytes, b, bytes);
+                } else s.g.get(base + (u64)y * pl[4] + (u64)x * bytes, b, bytes);
                 type.read(b, w);
             }
             if (order & 4) std::swap(w[0], w[2]);
@@ -1110,10 +1135,17 @@ void SoftGpu::fragment_job(u64 job, u32 *status) {
         x.base = addr(t, 8), x.store = t[1] & 1, x.clean_store = t[1] >> 31;
         memcpy(x.clear, t + 12, 16);
         CHECK(bits(t, 0, 4, 12) << 4 == bytes, "place in the tile buffer");
-        CHECK(!((x.base | x.stride) & 63), "linear target %llx, stride %u", x.base, x.stride);
+        x.layout = bits(t, 1, 8, 4);
+        CHECK(x.layout == 1 || x.layout == 2 || x.layout == 12, "layout of a target: %u", x.layout);
+        if (x.layout == 12) {
+            x.body = t[11], x.mode = bits(t, 2, 10, 6), x.ytr = t[2] & 1, t[11] = 0;
+            CHECK(S == 1 && !(x.base & 127) && !(x.stride & 15) && x.stride >= (W + 15) / 16 * 16 && !(x.body & 127) && x.body >= x.stride * ((H + 15) / 16) && !(t[2] & 0x3fe) && !(t[2] >> 16) && !t[3], "AFBC target %llx, row %u, body %u, %08x", x.base, x.stride, x.body, t[2]);
+        } else CHECK(!((x.base | x.stride) & 63) && !t[2] && !t[3], "target %llx, stride %u", x.base, x.stride);
         CHECK(x.cpp(), "internal format %u with %u", x.internal, x.writeback);
         x.srgb = bits(t, 1, 14, 1);
-        CHECK(bits(t, 1, 8, 4) == 2);
+        if (x.layout == 1) CHECK(S == 1 && x.stride >= (W + 15) / 16 * 256 * x.cpp(), "tiled target: row %u", x.stride);
+        if (x.layout == 12) CHECK(afbc_cpp(x.mode) == x.cpp() && (x.unorm() || x.raw()) && !(x.mode == 11) == (x.internal != 2), "AFBC mode %u of a target of format %u", x.mode, x.internal);
+        if (x.layout != 2) CHECK(!bx0 && !by0 && bx1 == W - 1 && by1 == H - 1 && x.clean_store, "blocks that are written in part");
         const u32 how = bits(t, 1, 12, 2);
         CHECK(S == 1 ? !how && !t[11] : (how == 1 && !t[11] && !x.raw() && !(x.internal >= 16 && x.internal <= 20) /* it would average the bits of floats */) || (how == 0 && !t[11] && bits(f, 0, 6, 3)) || (how == 3 && t[11] >= x.stride && !(t[11] & 63)), "samples of a target: %u, %u apart", how, t[11]);
         x.each = how == 3 ? t[11] : 0, x.average = how == 1, x.one = how == 0;
@@ -1467,6 +1499,16 @@ void SoftGpu::fragment_job(u64 job, u32 *status) {
                         else if (x.internal <= 18)
                             for (u32 k = 0; k < x.cpp() / 2; k++) { const uint16_t q = float_to_half(as_float(w[k])); memcpy(o + 2 * k, &q, 2); }
                         else memcpy(o, w, x.cpp());
+                    }
+                    if (x.layout == 1) {
+                        for (u32 px = x0; px <= x1; px++) put(x.base + (u64)ty * x.stride + ((u64)tx * 256 + in_tile(px & 15, y & 15)) * x.cpp(), row + (px - x0) * x.cpp(), x.cpp());
+                        continue;
+                    }
+                    if (x.layout == 12) {
+                        const Afbc h = {x.body + (ty * (x.stride / 16) + tx) * 256 * x.cpp(), x.cpp(), x.mode, afbc_mark(x.ytr)};
+                        put(x.base + (u64)ty * x.stride + tx * 16, &h, 16);
+                        put(x.base + h.offset + (u64)(y & 15) * 16 * x.cpp(), row, (size_t)(x1 - x0 + 1) * x.cpp());
+                        continue;
                     }
                     put(x.base + (u64)smp * x.each + (u64)y * x.stride + (u64)x0 * x.cpp(), row, (size_t)(x1 - x0 + 1) * x.cpp());
                 }
