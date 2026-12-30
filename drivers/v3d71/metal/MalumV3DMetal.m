@@ -13,6 +13,7 @@
 #include "plugin/raster_glass.inc"
 #include "plugin/raster_triangle.inc"
 #include "opengl.h"
+#include "bc_blocks.h"
 #include "plugin/reflection.inc"
 #include "plugin/pipeline_classify.inc"
 #include "plugin/buffers.inc"

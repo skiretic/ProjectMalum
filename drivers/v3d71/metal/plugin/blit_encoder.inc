@@ -388,9 +388,10 @@ MALUM_COMMAND_ERRORS("blit command encoder")
     } else if (dst->_rvKind == RV_TEX_2D_MS) {
         snprintf(why, sizeof(why), "a copy from a buffer to a 4x texture (Metal has none)");
     } else if (!rv_tex_region_why(dst, ds, dl, do_, sz, "destination", why, sizeof(why))) {
-        const NSUInteger side = malum_block_side(dst->_pixelFormat);
+        const NSUInteger side = dst->_glBlocks ? 4 : malum_block_side(dst->_pixelFormat);
         const int plane = rv_tex_plane(dst, opts);
-        const NSUInteger rowBytes = malum_blocks(sz.width, side) * rv_plane_bpp(dst, plane);
+        const NSUInteger rowBytes = malum_blocks(sz.width, side) * (dst->_glBlocks ? malum_bc_bytes(dst->_glBlocks)
+                                                                                    : rv_plane_bpp(dst, plane));
         const NSUInteger rows = malum_blocks(sz.height, side);
         const NSUInteger pitch = sbpr ? sbpr : rowBytes;
         if (pitch < rowBytes) {
@@ -407,6 +408,12 @@ MALUM_COMMAND_ERRORS("blit command encoder")
                      "source rows %lu+%lux%lu (%lu bytes apart, %lu images) are outside the %lu-byte buffer",
                      (unsigned long)srcOff, (unsigned long)rows, (unsigned long)rowBytes,
                      (unsigned long)pitch, (unsigned long)sz.depth, (unsigned long)src->_length);
+        } else if (dst->_glBlocks) {
+            const uint8_t *blocks = rv_buf_cpu(src);
+            if (!blocks)
+                snprintf(why, sizeof(why), "BC blocks that the CPU can't read");
+            else
+                rv_gl_blocks(dst, (MTLRegion){do_, sz}, dl, ds, blocks + srcOff, pitch, sbpi);
         } else {
             for (NSUInteger k = 0; k < sz.depth && !why[0]; ++k) {
                 const NSUInteger di = rv_img_of(dst, ds, do_, k);

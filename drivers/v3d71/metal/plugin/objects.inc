@@ -136,6 +136,9 @@
     uint8_t _rvBoMissed;
     uint64_t _rvBoRetryNs;
     void *_rvHostMem;
+    /* The block format (BC1 to BC5) that an OpenGL program asked for, 0: none. _pixelFormat is that of its texels, which
+     * this texture holds: the CPU decodes what is written (rv_gl_blocks). */
+    uint8_t _glBlocks;
 }
 - (NSUInteger)width;
 - (NSUInteger)height;

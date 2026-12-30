@@ -74,8 +74,8 @@ static BOOL rv_texture_clean(void) {
     }
     return wanted && !rv_off_word("texclean");
 }
-/* Mali: BC textures. MALUM_BC in the environment: 0 none; shaders: the plug-in's shaders decode the blocks; anything else, and
- * without it: the texture unit does. */
+/* Mali: BC textures. MALUM_BC in the environment: 0 none, and OpenGL's are decoded by the CPU; shaders: the plug-in's
+ * shaders decode the blocks; anything else, and without it: the texture unit does. */
 enum { RV_BC_NONE, RV_BC_SHADERS, RV_BC_UNIT };
 static int rv_bc_wanted(void) {
     static int wanted = -1;

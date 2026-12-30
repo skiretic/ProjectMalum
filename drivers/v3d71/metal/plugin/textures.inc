@@ -172,6 +172,8 @@
                      slices:(NSRange)sl
                     swizzle:(uint32_t)sw {
     MalumV3DTexture *root = _viewOf ? _viewOf : self;
+    const uint8_t blocks = _glBlocks && malum_bc_texels(pf) ? (uint8_t)pf : 0;
+    if (blocks) pf = malum_bc_texels(pf);
     const NSUInteger selfLevels = _rvLevels > 1 ? _rvLevels : 1;
     const NSUInteger rootLevels = root->_rvLevels > 1 ? root->_rvLevels : 1;
     const NSUInteger absBase = _rvBaseLevel + lv.location;
@@ -262,6 +264,7 @@
     v->_offY = root->_offY;
     v->_hasOffOrigin = root->_hasOffOrigin;
     v->_pixelFormat = pf;
+    v->_glBlocks = blocks;
     v->_rvSwizzle = rv_swz_norm(sw);
     rv_ycc_describe(v);
     if (absBase == 0 && absSlice == 0) rv_second_plane(v, root->_ioPlane);
@@ -338,7 +341,7 @@
     if (_rvKind == RV_TEX_CUBE_ARRAY) return _rvImgs >= 6 ? _rvImgs / 6 : 1; /* cubes */
     return (_rvKind == RV_TEX_1D_ARRAY || _rvKind == RV_TEX_2D_ARRAY) && _rvImgs ? _rvImgs : 1;
 }
-- (NSUInteger)pixelFormat { return _pixelFormat; }
+- (NSUInteger)pixelFormat { return _glBlocks ? _glBlocks : _pixelFormat; }
 - (NSUInteger)textureType {
     if (_rvTexels) return 9; /* MTLTextureTypeTextureBuffer */
     return rv_kind_mtl(_rvKind);
@@ -462,18 +465,37 @@ static void transfer_texture(MalumV3DTexture *t, MTLRegion region, NSUInteger le
         malum_copy_rows(plan, output, plan.host, pixels, plan.texture);
 }
 
+/* Blocks for a texture that holds their texels (_glBlocks). */
+static void rv_gl_blocks(MalumV3DTexture *t, MTLRegion region, NSUInteger level, NSUInteger slice,
+                         const void *src, NSUInteger row, NSUInteger image) {
+    const NSUInteger pitch = region.size.width * malum_bpp(t->_pixelFormat);
+    if (!src || !pitch || !region.size.height || region.size.width > 16384 || region.size.height > 16384)
+        return;
+    uint8_t *texels = malloc(pitch * region.size.height);
+    MTLRegion one = region;
+    one.size.depth = 1;
+    if (!row) row = malum_blocks(region.size.width, 4) * malum_bc_bytes(t->_glBlocks);
+    for (NSUInteger z = 0; texels && z < region.size.depth; ++z, ++one.origin.z) {
+        malum_bc_decode(t->_glBlocks, (const uint8_t *)src + z * image, row, region.size.width,
+                        region.size.height, texels, pitch);
+        transfer_texture(t, one, level, slice, (MalumStrides){pitch, 0}, texels, NULL);
+    }
+    free(texels);
+}
 - (void)replaceRegion:(MTLRegion)region
           mipmapLevel:(NSUInteger)level
                 slice:(NSUInteger)slice
             withBytes:(const void *)src
           bytesPerRow:(NSUInteger)row
         bytesPerImage:(NSUInteger)image {
+    if (_glBlocks) return rv_gl_blocks(self, region, level, slice, src, row, image);
     transfer_texture(self, region, level, slice, (MalumStrides){row, image}, src, NULL);
 }
 - (void)replaceRegion:(MTLRegion)region
           mipmapLevel:(NSUInteger)level
             withBytes:(const void *)src
           bytesPerRow:(NSUInteger)row {
+    if (_glBlocks) return rv_gl_blocks(self, region, level, 0, src, row, 0);
     transfer_texture(self, region, level, 0, (MalumStrides){row, 0}, src, NULL);
 }
 - (void)getBytes:(void *)dst
@@ -482,12 +504,14 @@ static void transfer_texture(MalumV3DTexture *t, MTLRegion region, NSUInteger le
        fromRegion:(MTLRegion)region
       mipmapLevel:(NSUInteger)level
             slice:(NSUInteger)slice {
+    if (_glBlocks) return rv_tex_io_refused(self, "getBytes of BC blocks", region, level, 0);
     transfer_texture(self, region, level, slice, (MalumStrides){row, image}, NULL, dst);
 }
 - (void)getBytes:(void *)dst
      bytesPerRow:(NSUInteger)row
       fromRegion:(MTLRegion)region
      mipmapLevel:(NSUInteger)level {
+    if (_glBlocks) return rv_tex_io_refused(self, "getBytes of BC blocks", region, level, 0);
     transfer_texture(self, region, level, 0, (MalumStrides){row, 0}, NULL, dst);
 }
 @end

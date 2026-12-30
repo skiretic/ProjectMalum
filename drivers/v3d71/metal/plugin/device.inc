@@ -947,6 +947,18 @@ static BOOL rv_tex_desc_ok(id desc, BOOL iosurface, const char *what) {
 }
 - (id)newTextureWithDescriptor:(id)desc {
     NSUInteger w = 256, h = 256, pf = 80;
+    /* OpenGL programs count on BC1 to BC5, whatever this device says. Without BC textures they get the texels. */
+    if (desc && !rv_bc_textures() && malum_bc_texels([desc pixelFormat]) &&
+        rv_caller_is_opengl(__builtin_return_address(0))) {
+        const NSUInteger blocks = [desc pixelFormat];
+        id texels = [desc copy];
+        [texels setPixelFormat:malum_bc_texels(blocks)];
+        MalumV3DTexture *made = (MalumV3DTexture *)[self newTextureWithDescriptor:texels];
+        [texels release];
+        if (made) made->_glBlocks = (uint8_t)blocks;
+        if (made && made->_viewOf) made->_viewOf->_glBlocks = (uint8_t)blocks;
+        return made;
+    }
     if (desc && !rv_tex_desc_ok(desc, NO, "newTextureWithDescriptor:")) return nil;
     if (desc) {
         w = [desc width];
