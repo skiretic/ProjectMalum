@@ -90,7 +90,7 @@ uint8_t g_chip[256], g_port[256];
 bool g_held, g_dead, g_deaf_floor, g_deaf_ovp;
 int32_t g_board_mc;
 bool g_bare;
-std::string g_log, g_args;
+std::string g_log, g_args, g_always;
 
 /* The supply */
 struct Supply {
@@ -124,6 +124,7 @@ bool g_contract, g_resetting, g_acknowledged;
  * until it has seen a source's resistor. */
 bool g_waits_as_sink;
 uint32_t g_opens, g_lose_every, g_transfers; /* 0: no transfer is lost */
+uint32_t g_pd_transfers;                     /* by the thread of mt6893_pd.cpp */
 uint64_t g_source_us, g_voltage_us;          /* 0: no voltage */
 int32_t g_agreed_mv, g_agreed_ma, g_highest_mv;
 uint64_t g_request_by_us; /* 0: none awaited */
@@ -432,11 +433,12 @@ void reset(const char *scene, const char *more = "", bool bare = true) {
     g_bare = bare;
     g_slow_us = 150u;
     g_log.clear();
-    g_args = std::string(" malum_charge=3 malum_port=1 malum_pd=1 ") + more + " ";
+    g_args = std::string(" malum_charge=3 malum_port=1 malum_pd=1 ") + g_always + more + " ";
     chg::g = {};
     pd::g_enabled = pd::g_stopping = pd::g_talk = pd::g_ma = pd::g_active = pd::g_lines = 0u;
     pd::g_sink = {};
     pd::g_prepared = pd::g_eleven = pd::g_owed = false;
+    pd::g_calm = false;
     pp::g_started = pp::g_stopping = pp::g_ours = pp::g_asking = 0u;
     pp::g_alive_us = 0u;
     refresh();
@@ -460,6 +462,7 @@ Session::~Session() noexcept {
 bool Session::read(uint8_t address, uint8_t reg, uint8_t *data, uint32_t length) noexcept {
     CHECK(length != 0u && length <= 16u && (address == 0x34u || address == 0x4Eu));
     g_us += g_slow_us;
+    g_pd_transfers += t_me && t_me->fn == pd::run;
     refresh();
     if (g_dead || (g_lose_every != 0u && ++g_transfers % g_lose_every == 0u)) return false;
     std::memcpy(data, (address == 0x34u ? g_chip : g_port) + reg, length);
@@ -879,6 +882,51 @@ static void surprises() {
     CHECK(at_nine());
 }
 
+/* While 9 V are there, most looks are one transfer. A supply still gets its answers in time: surprises(), any_moment(). */
+static void few_transfers() {
+    for (const uint32_t mv : {9000u, 5000u}) {
+        reset(mv == 9000u ? "transfers at 9 V" : "transfers at 5 V by contract");
+        g_slow_us = 32u; /* measured */
+        start();
+        go(3000u);
+        Supply s;
+        if (mv == 5000u) s.list = {five(3000)};
+        plug(s);
+        go(20000u);
+        CHECK(g_mv == static_cast<int32_t>(mv) && g_contract);
+        const uint32_t before = g_pd_transfers;
+        go(10000u);
+        const uint32_t n = g_pd_transfers - before;
+        CHECK(n >= 900u && n <= 2200u); /* it was 5000 to 6000 */
+    }
+}
+
+/* A plug pulled at 9 V, and a supply with only 5 V, 500 mA there at once, sooner than a hand can do it and before the driver has
+ * noticed. Until the new one has offered something the charger takes at most 500 mA, or nothing, behind its floor of 7.8 V. */
+static void swapped() {
+    for (uint32_t away = 0u; away < 150u; away += 7u) {
+        reset(("another supply after " + std::to_string(away) + " ms").c_str());
+        start();
+        go(2500u);
+        plug({});
+        go(20000u + away % 50u);
+        CHECK(at_nine());
+        unplug();
+        go(away);
+        Supply weak;
+        weak.list = {five(500)};
+        plug(weak);
+        ++g_round;
+        voltage_on();
+        go(20000u, [](uint32_t) {
+            CHECK(g_mv > 5000 || floor_now() > 5000 || limit() <= 500 ||
+                  pd::agreed().talk == chg::Talk::None);
+            CHECK(!g_contract || g_agreed_mv != 5000 || floor_now() > 5000 || limit() <= 500);
+        });
+        CHECK(g_mv == 5000 && floor_now() == 4400 && limit() >= 500);
+    }
+}
+
 /* Pulled at any moment, and plugged in again after any time. */
 static void any_moment() {
     for (uint32_t at = 0u; at < 1400u; at += at < 700u ? 3u : 37u) {
@@ -1027,6 +1075,8 @@ int main() {
     lists();
     bad_supplies();
     surprises();
+    few_transfers();
+    swapped();
     any_moment();
     stops();
     if (const char *seed = std::getenv("SEED")) {
@@ -1035,6 +1085,10 @@ int main() {
     }
     const char *const seeds = std::getenv("SEEDS");
     chaos(seeds ? static_cast<uint32_t>(std::atoi(seeds)) : 250u);
+    /* Without 5 V for devices on the port, whose driver then looks at nothing: the times are others. */
+    g_always = "malum_usb_5v=0 ";
+    surprises();
+    chaos(seeds ? static_cast<uint32_t>(std::atoi(seeds)) : 60u);
     end();
     if (g_failures == 0) std::puts("ok");
     return g_failures != 0;

@@ -5,7 +5,8 @@
  * only together with malum_charge=3. Without it nothing here runs, and the port does not acknowledge any message.
  *
  * The port controller sends the acknowledgments by itself, and has to be asked for messages: a source waits 24 ms for a request, and
- * the thread looks every 3 ms while it waits for something, else every 10.
+ * the thread looks every 3 ms while it waits for something, else every 10. While a contract holds and all is well, most of these
+ * looks are only for messages: each of the six transfers of a whole look keeps a core busy for about 32 us.
  *
  * If all of macOS stops, the 9 V stay, as the source hears nothing else. The charger goes on by itself within its own
  * limits: 2 A from the supply, 7.8 V as its floor, 1.5 A and 4.35 V for the battery.
@@ -30,6 +31,7 @@ using charge::kPort;
 using Bus = mt6893_i2c::Session;
 
 constexpr uint32_t kMostLines = 200u, kStopStepMs = 3u;
+constexpr uint32_t kWholeLookMs = 50u; /* a pulled plug takes this and two looks more */
 
 uint32_t g_enabled, g_stopping;  /* atomic */
 uint32_t g_talk, g_ma, g_active; /* atomic, written only with the bus held */
@@ -39,6 +41,8 @@ uint8_t g_too_much;
 bool g_owed;               /* an end that did not arrive at the chips */
 bool g_prepared, g_eleven; /* the chips are set up for this; the charger's input stands 9 V */
 uint32_t g_lines;
+bool g_calm;         /* at the last whole look a contract held, and nothing was to be done */
+uint32_t g_whole_ms; /* when that was */
 
 uint32_t now_ms() noexcept {
     return static_cast<uint32_t>(now_usec() / 1000u);
@@ -183,10 +187,23 @@ void say(uint32_t now, const Look &l, const Step &s, bool ok) noexcept {
     klog("[MT6893-PD] t=%u ms: %s%s (%d mA, alerts %x, header %x, pin %u)\n", now, s.news ? s.news : "",
          ok ? "" : " NOT WRITTEN", g_sink.ma(), l.alerts, l.received.header, l.pin);
 }
+/* Nothing but the messages has to be looked at. An answer that did not come counts as one that needs the whole look. */
+bool only_messages(Bus &bus, uint32_t now) noexcept {
+    if (!g_calm || now - g_whole_ms >= kWholeLookMs) return false;
+    uint8_t alerts[2] = {};
+    return bus.read(kPort, kAlertReg, alerts, sizeof(alerts)) &&
+           ((alerts[0] | alerts[1] << 8) & kAlerts) == 0;
+}
+bool calm(const Look &l, const Step &s) noexcept {
+    const charge::Talk talk = g_sink.talk();
+    return l.ok && l.voltage && l.pin != 0u && l.ours && l.alerts == 0u && s.send == Send::Nothing &&
+           !g_owed && (talk == charge::Talk::Five || (talk == charge::Talk::Nine && l.held));
+}
 /* One look and what follows from it. `down`: only 5 V from now on. */
 uint32_t turn(Bus &bus, bool down) noexcept {
     Look l;
     l.now_ms = now_ms();
+    if (!down && only_messages(bus, l.now_ms)) return 10u;
     look_at(bus, l);
     Step s = g_sink.step(l);
     if (g_owed && l.ok && l.ours && !g_sink.active())
@@ -211,6 +228,8 @@ uint32_t turn(Bus &bus, bool down) noexcept {
         if (last.end && !sent) g_owed = true;
         say(l.now_ms, l, last, sent);
     }
+    g_calm = ok && calm(l, s);
+    g_whole_ms = l.now_ms;
     publish();
     return s.next_ms;
 }

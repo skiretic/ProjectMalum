@@ -510,7 +510,8 @@ class Sink {
     }
     Step detach(const char *why) noexcept {
         state_ = State::Off;
-        fresh_ = false; /* until the voltage has been away */
+        /* Until the voltage has been away. If it is, this look may be the last one before the next plug. */
+        fresh_ = gone_ >= kGoneLooks;
         nine_ = false;
         Step s = sink_pins();
         s.low = s.end = true;
