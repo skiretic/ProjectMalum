@@ -327,14 +327,14 @@ class TestWifiNative(unittest.TestCase):
         self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
 
     def test_no_slot_is_counted_from_the_header(self) -> None:
-        """kpi_vtable_* points to the header of a method table: a slot is found with inherited(), or in a copy of the table."""
-        found = []
-        for source in [*KEXT.glob("*.cpp"), *KEXT.glob("*.hpp")]:
-            code = " ".join(source.read_text(encoding="utf-8").split())
-            for index in re.findall(r"\bkpi_vtable_\w+\s*\[([^\]]*)\]", code):
-                if "Slot" in index and not index.startswith("2"):
-                    found.append(f"{source.name}: {index}")
-        self.assertEqual(found, [])
+        """kpi_vtable_* points to the header of a method table, two words: a slot is found with inherited(), or as [2 + slot]."""
+        wrong = []
+        for folder in ("core", "drivers", "boards"):
+            for source in sorted((REPO_ROOT / folder).rglob("*.[ch]pp")):
+                for index in re.findall(r"\bkpi_vtable_\w+\s*\[([^\]]+)\]", source.read_text(encoding="utf-8")):
+                    if re.search(r"Slot|^\s*\d+u?\s*$", index) and not re.match(r"\s*2u?\s*\+", index):
+                        wrong.append(f"{source.relative_to(REPO_ROOT)}: [{index}]")
+        self.assertEqual(wrong, [])
 
     def test_defer_bsd_attach_checks_ioreturn(self) -> None:
         kpi_hdr = (KEXT / "vma2_kpi.hpp").read_text()
