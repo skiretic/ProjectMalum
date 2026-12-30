@@ -516,6 +516,7 @@ int mfrp_can_join(struct mfrp_pipeline *p) {
     return ok;
 }
 
+bool mfrp_draw_constants = true; /* "constants" in malum_off, for the Mali */
 bool mfrp_sample_levels = true; /* "levels" in malum_off, for the Mali */
 #ifdef MALUM_G77_METAL
 /* The Mali's texture unit reads the texture's own memory. It takes levels at addresses and with rows in steps of 64 bytes;

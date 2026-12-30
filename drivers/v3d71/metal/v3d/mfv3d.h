@@ -902,6 +902,7 @@ struct mf_draw {
     struct mf_bo *const *ubos;
     const uint32_t *ubo_offsets;
     uint32_t ubo_count;
+    uint32_t fixed[3]; /* mask of 'ubos': mapped, and nothing writes what the draw reads there after this */
     bool has_blend_color;
     float blend_color[4];
 };

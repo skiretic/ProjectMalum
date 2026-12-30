@@ -348,8 +348,12 @@ static bool environment(struct draw_state *s, struct g77_shader_env *e, const st
         for (uint32_t i = 0; i < p->fau_words; i++) {
             if (!(p->fau_from_buffer[i / 32] >> i % 32 & 1)) continue;
             const uint32_t buffer = p->fau[i] >> 16, at = p->fau[i] & 0xffff;
-            const struct mf_bo *bo = buffer < 8 && !s->draw->ubos ? s->draw->ubo_bo[buffer] : NULL;
-            const uint32_t place = bo ? s->draw->ubo_offset[buffer] + at : 0;
+            const struct mf_draw *d = s->draw;
+            const bool list = d->ubos != NULL;
+            const struct mf_bo *bo = buffer >= (list ? d->ubo_count : 8) ? NULL
+                                     : list                              ? d->ubos[buffer]
+                                                                         : d->ubo_bo[buffer];
+            const uint32_t place = bo ? (list ? d->ubo_offsets[buffer] : d->ubo_offset[buffer]) + at : 0;
             if (!bo || !bo->map) return false; /* compiled for a buffer the CPU writes */
             w[i] = 0;
             if (place + 4 <= bo->size) memcpy(&w[i], (const uint8_t *)bo->map + place, 4);
@@ -677,9 +681,13 @@ bool mf_job_draw(struct mf_job *job, const struct mf_draw *d) {
         eq[i].off = i >= mfv9_program(&p->fs)->targets || !b.mask;
         opaque = opaque && eq[i].opaque && !eq[i].off;
     }
-    if (blends) fs = mfv9_blend_variant(job->dev, fs, blends, in_shader);
+    struct a2m_buffers fixed;
+    _Static_assert(sizeof(fixed) == sizeof(d->fixed), "the same mask");
+    memcpy(&fixed, d->fixed, sizeof(fixed));
+    fs = mfv9_variant(job->dev, fs, blends, in_shader, d->ubos ? &fixed : NULL);
+    const struct mf_shader *vs = mfv9_variant(job->dev, &p->vs, 0, NULL, d->ubos ? &fixed : NULL);
     if (!fs) REFUSE("no shader for this blending");
-    const struct mfv9_program *vp = mfv9_program(&p->vs), *fp = mfv9_program(fs);
+    const struct mfv9_program *vp = mfv9_program(vs), *fp = mfv9_program(fs);
     blend = take(&job->indirect, (targets ? targets : 1) * 16, 16, &blend_va);
     if (!targets) g77_blend_off(blend);
     for (uint32_t i = 0; i < targets; i++) {
@@ -743,14 +751,14 @@ bool mf_job_draw(struct mf_job *job, const struct mf_draw *d) {
         g.indices = d->index_bo->offset + d->index_offset + (uint64_t)d->first_vertex * size;
         mf_job_add_bo(job, d->index_bo);
     }
-    if (!environment(&s, &g.position, &p->vs, false) || !environment(&s, &g.fragment, fs, false))
+    if (!environment(&s, &g.position, vs, false) || !environment(&s, &g.fragment, fs, false))
         return false;
     if (vp->varying_bytes) {
         g.varying = g.position;
         g.varying.shader = vp->varying_program_va;
     }
     job->heap_used += heap;
-    mf_job_add_bo(job, p->vs.bo);
+    mf_job_add_bo(job, vs->bo);
     mf_job_add_bo(job, fs->bo);
     uint32_t *j = take(&job->bcl, G77_MALLOC_VERTEX_WORDS * 4, G77_JOB_ALIGN, &va);
     g77_malloc_vertex(j, &g);

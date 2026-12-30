@@ -5,11 +5,12 @@
 static int rp_bind_stage(struct mfrp_pass *ps, const struct mfrp_pipeline *p, const struct rp_stage *st,
                          const struct mfrp_stage_bindings *b, unsigned stage_idx, unsigned buf_base,
                          unsigned tex_base, uint32_t copied, struct mf_bo **ubos, uint32_t *offs,
-                         const char *what, char *err, size_t err_size) {
+                         uint32_t *fixed, const char *what, char *err, size_t err_size) {
     for (unsigned i = 0; i < MFCS_MAX_BUFFERS; i++) {
         if (!(st->info.buffer_mask & (1u << i))) continue;
         const struct mfcs_buffer *bb = &b->buffers[i];
         if (bb->bytes && bb->bytes_len) {
+            fixed[(buf_base + i) / 32] |= 1u << (buf_base + i) % 32;
             if (bb->bytes_gen && stage_idx < 2 && ps->setbytes_cache[stage_idx][i].bo &&
                 ps->setbytes_cache[stage_idx][i].gen == bb->bytes_gen &&
                 ps->setbytes_cache[stage_idx][i].bytes == bb->bytes &&
@@ -622,17 +623,19 @@ static int rp_draw(struct mfrp_pass *ps, const struct mfrp_draw_state *st, const
 #ifdef MALUM_G77_METAL
     copied = 0;
 #endif
-    if (!rp_bind_stage(ps, p, &p->vs, &st->vs, 0, 0, RP_UBO_VS_TEX, 0, ubos, offs, "vertex", err, err_size) ||
-        !rp_bind_stage(ps, p, &p->fs, &st->fs, 1, RP_UBO_FS_BUF, RP_UBO_FS_TEX, copied, ubos, offs,
-                       "fragment", err, err_size))
-        goto out_free;
-
     struct mf_draw d;
     memset(&d, 0, sizeof(d));
+    d.fixed[MFCS_PARAM_UBO / 32] = 1u << MFCS_PARAM_UBO % 32; /* written above */
+    if (!rp_bind_stage(ps, p, &p->vs, &st->vs, 0, 0, RP_UBO_VS_TEX, 0, ubos, offs, d.fixed, "vertex", err, err_size) ||
+        !rp_bind_stage(ps, p, &p->fs, &st->fs, 1, RP_UBO_FS_BUF, RP_UBO_FS_TEX, copied, ubos, offs,
+                       d.fixed, "fragment", err, err_size))
+        goto out_free;
+
     d.pipeline = &v->rp;
     d.ubos = ubos;
     d.ubo_offsets = offs;
     d.ubo_count = RP_NUM_UBOS;
+    if (!mfrp_draw_constants) memset(d.fixed, 0, sizeof(d.fixed));
     if (g_log) {
         char tl[256];
         size_t n = 0;

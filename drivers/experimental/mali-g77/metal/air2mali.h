@@ -49,6 +49,11 @@ enum a2m_late { /* why a fragment shader's depth and stencil test must wait for 
                 A2M_PER_SAMPLE = 8, /* no reason to wait: it runs once for each sample */
 };
 
+#define A2M_BUFFERS 96 /* the most that a stage names */
+struct a2m_buffers {
+    uint32_t mask[A2M_BUFFERS / 32];
+};
+
 struct a2m_program {
     uint8_t *code;
     uint32_t size;
@@ -79,7 +84,7 @@ struct a2m_program {
 bool a2m_compile(struct nir_shader *nir, struct pan_varying_layout *varyings, uint32_t push_buffers,
                  struct a2m_program *out, char *err, size_t err_size);
 struct a2m_options {
-    uint32_t push_buffers;
+    struct a2m_buffers push_buffers;
     uint32_t raw_targets; /* mask: framebuffer fetch reads these as integers */
     bool samples4;        /* for passes with 4 samples per pixel */
     bool preload;         /* runs before a tile's primitives: no ATEST */

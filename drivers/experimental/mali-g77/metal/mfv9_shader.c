@@ -208,9 +208,11 @@ static void key_of(struct mfv9_cache_key *k, nir_shader *s, const struct pan_var
     nir_serialize(&b, s, true);
     mfv9_cache_key(k, "program");
     mfv9_cache_key_add(k, b.data, b.size);
-    const uint32_t options[] = {s->info.stage, o->push_buffers, o->raw_targets, o->preload, b.out_of_memory};
+    const uint32_t options[] = {s->info.stage, o->push_buffers.mask[0], o->raw_targets, o->preload, b.out_of_memory};
     blob_finish(&b);
     mfv9_cache_key_add(k, options, sizeof(options));
+    if (o->push_buffers.mask[1] | o->push_buffers.mask[2])
+        mfv9_cache_key_add(k, &o->push_buffers, sizeof(o->push_buffers));
     if (o->samples4) mfv9_cache_key_add(k, "samples 4", 9); /* the others keep the key they had */
     if (varyings && s->info.stage != MESA_SHADER_VERTEX) mfv9_cache_key_add(k, varyings, sizeof(*varyings));
     const nir_lower_blend_options *blend = o->blend;
@@ -311,6 +313,7 @@ static bool build_for(struct mf_device *dev, nir_shader *s, struct pan_varying_l
                            : g->p.stage == MESA_SHADER_COMPUTE ? G77_STAGE_COMPUTE
                                                                : G77_STAGE_VERTEX;
     uint32_t *d = (uint32_t *)((uint8_t *)bo->map + descriptors);
+    g->points_wanted = points;
     g->points = points && g->p.triangles_offset; /* the code is there twice; the first writes a size */
     g77_program(
         d, &(struct g77_program){.binary = bo->offset + (g->points ? 0 : g->p.triangles_offset),
@@ -367,8 +370,40 @@ void mf_shader_destroy(struct mf_device *dev, struct mf_shader *sh) {
 
 /* The compositor's parameters (uniform buffer 1) are written before the draw is encoded and not after, so
  * they can go into the draw's constants. Nothing is known about other shaders' buffers. */
-static uint32_t push_buffers(const nir_shader *s) {
-    return s->info.name && !strncmp(s->info.name, "mfws", 4) ? 1u << 1 : 0;
+static struct a2m_buffers push_buffers(const nir_shader *s) {
+    return (struct a2m_buffers){{s->info.name && !strncmp(s->info.name, "mfws", 4) ? 1u << 1 : 0}};
+}
+
+/* the buffers that 's' reads at fixed places; a draw may know what is there (mf_draw.fixed) */
+static struct a2m_buffers constants_of(nir_shader *s) {
+    struct a2m_buffers m = {0};
+    if (push_buffers(s).mask[0]) return m;
+    nir_foreach_function_impl(impl, s) nir_foreach_block(block, impl) nir_foreach_instr(i, block) {
+        if (i->type != nir_instr_type_intrinsic) continue;
+        const nir_intrinsic_instr *in = nir_instr_as_intrinsic(i);
+        if (in->intrinsic != nir_intrinsic_load_ubo || !nir_src_is_const(in->src[0]) ||
+            !nir_src_is_const(in->src[1]))
+            continue;
+        const uint32_t n = nir_src_as_uint(in->src[0]);
+        if (n < A2M_BUFFERS) m.mask[n / 32] |= 1u << n % 32;
+    }
+    return m;
+}
+
+/* a vertex shader, with what its variants need; consumes 's' */
+static bool build_vertex(struct mf_device *dev, nir_shader *s, struct pan_varying_layout *l, bool points,
+                         struct mf_shader *out, FILE *log) {
+    nir_shader *source = nir_shader_clone(NULL, s);
+    if (!build_for(dev, s, l, &(struct a2m_options){.push_buffers = push_buffers(s)}, points, out, log)) {
+        ralloc_free(source);
+        return false;
+    }
+    struct mfv9_program *g = mfv9_program(out);
+    g->constants = constants_of(source);
+    g->source = source;
+    g->varyings = malloc(sizeof(*l));
+    if (g->varyings) *g->varyings = *l;
+    return true;
 }
 
 static uint32_t raw_targets(const enum mf_format *f, uint32_t n) {
@@ -390,6 +425,7 @@ static bool build_fragment(struct mf_device *dev, nir_shader *fs, struct pan_var
         return false;
     }
     struct mfv9_program *g = mfv9_program(out);
+    g->constants = constants_of(source);
     g->source = source;
     g->varyings = l;
     g->targets = nrt;
@@ -410,7 +446,7 @@ static bool compile(struct mf_device *dev, nir_shader *vs, nir_shader *fs, uint3
     if (!l) goto fail;
     nir_shader *v = vs;
     vs = NULL;
-    if (!build(dev, v, l, &(struct a2m_options){.push_buffers = push_buffers(v)}, &out->vs, log)) goto fail;
+    if (!build_vertex(dev, v, l, false, &out->vs, log)) goto fail;
     nir_shader *f = fs;
     fs = NULL;
     if (!build_fragment(dev, f, l, formats, nrt, false, &out->fs, log)) goto fail;
@@ -511,7 +547,7 @@ bool mf_pipeline_compile_vs_with_cs(struct mf_device *dev, nir_shader *vs, struc
     waiting->source = NULL;
     out->fs.prog_data = NULL;
     struct pan_varying_layout *l = calloc(1, sizeof(*l));
-    bool ok = l && build_for(dev, vs, l, &(struct a2m_options){0}, waiting->points, &out->vs, log);
+    bool ok = l && build_vertex(dev, vs, l, waiting->points, &out->vs, log);
     if (!l) ralloc_free(vs);
     if (ok)
         ok = build_fragment(dev, fs, l, waiting->formats, waiting->targets, waiting->samples4, &out->fs, log);
@@ -663,11 +699,17 @@ bool mfv9_blend_equation(const struct mfv9_blend *b, bool is_float, uint32_t *eq
     return true;
 }
 
-/* 'which': the targets that the shader blends, each as its entry of 'all' says */
-const struct mf_shader *mfv9_blend_variant(struct mf_device *dev, const struct mf_shader *fs, uint32_t which,
-                                           const struct mfv9_blend *all) {
+/* The shader for a draw. 'which': the targets that the shader blends, each as its entry of 'all' says. 'fixed': buffers whose
+ * contents do not change any more, so constants from them come with the draw, without a load; NULL: none. */
+const struct mf_shader *mfv9_variant(struct mf_device *dev, const struct mf_shader *fs, uint32_t which,
+                                     const struct mfv9_blend *all, const struct a2m_buffers *fixed) {
     struct mfv9_program *g = mfv9_program(fs);
     uint32_t key[MF_MAX_RTS] = {0};
+    struct a2m_buffers constants = {0};
+    uint32_t any = 0;
+    for (uint32_t i = 0; fixed && g->source && i < A2M_BUFFERS / 32; i++)
+        any |= constants.mask[i] = g->constants.mask[i] & fixed->mask[i];
+    if (!which && !any) return fs;
     if (!g->source) return NULL;
     for (uint32_t i = 0; i < MF_MAX_RTS; i++) {
         const struct mfv9_blend *b = &all[i];
@@ -677,9 +719,16 @@ const struct mf_shader *mfv9_blend_variant(struct mf_device *dev, const struct m
                  b->src[1] << 14 | b->dst[1] << 18 | b->mask << 22;
     }
     struct mf_shader *found = NULL;
+    uint32_t others = 0;
     pthread_mutex_lock(&g_lock);
-    for (struct mfv9_variant *v = g->variants; v && !found; v = v->next)
-        if (!memcmp(v->key, key, sizeof(key))) found = &v->sh;
+    for (struct mfv9_variant *v = g->variants; v && !found; v = v->next, others++)
+        if (!memcmp(v->key, key, sizeof(key)) && !memcmp(&v->constants, &constants, sizeof(constants)))
+            found = &v->sh;
+    /* Compiling takes a few ms: not for a shader that is hardly used, and not again and again. */
+    if (!found && any && ((g->draws++ < MFV9_DRAWS_BEFORE_VARIANT && !mfv9_edge("variantnow")) || others >= 8)) {
+        pthread_mutex_unlock(&g_lock);
+        return which ? mfv9_variant(dev, fs, which, all, NULL) : fs;
+    }
     if (!found) {
         nir_lower_blend_options o = {0};
         for (uint32_t i = 0; i < MF_MAX_RTS; i++) {
@@ -698,17 +747,30 @@ const struct mf_shader *mfv9_blend_variant(struct mf_device *dev, const struct m
         }
         struct mfv9_variant *v = calloc(1, sizeof(*v));
         nir_shader *s = nir_shader_clone(NULL, g->source);
-        const struct a2m_options a = {.push_buffers = push_buffers(s),
+        struct pan_varying_layout layout = {0};
+        const bool vertex = g->p.stage == MESA_SHADER_VERTEX;
+        if (g->varyings) layout = *g->varyings;
+        const struct a2m_options a = {.push_buffers = any ? constants : push_buffers(s),
                                       .raw_targets = raw_targets(g->formats, g->targets),
                                       .samples4 = g->samples4,
-                                      .blend = &o};
-        if (v && build(dev, s, g->varyings, &a, &v->sh, stderr)) {
+                                      .blend = which ? &o : NULL};
+        if (!v)
+            ralloc_free(s);
+        else if (build_for(dev, s, vertex ? &layout : g->varyings, &a, g->points_wanted, &v->sh, stderr)) {
             memcpy(v->key, key, sizeof(key));
+            v->constants = constants;
             v->next = g->variants;
             g->variants = v;
             found = &v->sh;
+            if (vertex && memcmp(&layout, g->varyings, sizeof(layout))) /* cannot be: the outputs are the same */
+                g->constants = (struct a2m_buffers){0}, found = NULL;
         } else {
             free(v);
+        }
+        if (!found && any) { /* it does without */
+            g->constants = (struct a2m_buffers){0};
+            pthread_mutex_unlock(&g_lock);
+            return which ? mfv9_variant(dev, fs, which, all, NULL) : fs;
         }
     }
     pthread_mutex_unlock(&g_lock);

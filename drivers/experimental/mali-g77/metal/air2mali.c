@@ -239,13 +239,12 @@ static bool lower_sysvals(nir_builder *b, nir_intrinsic_instr *in, void *data) {
 
 /* Constants read at fixed places of buffers in 'push' go to the FAU. A buffer's words keep their order
  * there, so a load of several stays one load. */
-#define PUSH_BUFFERS 32
 #define PUSH_BUFFER_WORDS 256
 struct push {
-    uint32_t buffers;
+    struct a2m_buffers buffers;
     unsigned base, used;
-    BITSET_DECLARE(read[PUSH_BUFFERS], PUSH_BUFFER_WORDS);
-    uint8_t at[PUSH_BUFFERS][PUSH_BUFFER_WORDS];
+    BITSET_DECLARE(read[A2M_BUFFERS], PUSH_BUFFER_WORDS);
+    uint8_t at[A2M_BUFFERS][PUSH_BUFFER_WORDS];
 };
 
 static bool push_candidate(const struct push *p, nir_intrinsic_instr *in, unsigned *buffer, unsigned *word) {
@@ -254,8 +253,8 @@ static bool push_candidate(const struct push *p, nir_intrinsic_instr *in, unsign
     const uint32_t h = nir_src_as_uint(in->src[0]), offset = nir_src_as_uint(in->src[1]);
     *buffer = pan_res_handle_get_index(h);
     *word = offset / 4;
-    return pan_res_handle_get_table(h) == A2M_TABLE_BUFFER && *buffer < PUSH_BUFFERS &&
-           (p->buffers >> *buffer & 1) && offset % 4 == 0 &&
+    return pan_res_handle_get_table(h) == A2M_TABLE_BUFFER && *buffer < A2M_BUFFERS &&
+           (p->buffers.mask[*buffer / 32] >> *buffer % 32 & 1) && offset % 4 == 0 &&
            *word + in->def.num_components <= PUSH_BUFFER_WORDS;
 }
 
@@ -318,13 +317,12 @@ static const char *unit_name(const struct valhall_stats *v) {
 
 bool a2m_compile(nir_shader *s, struct pan_varying_layout *varyings, uint32_t push_buffers,
                  struct a2m_program *out, char *err, size_t err_size) {
-    return a2m_compile_ex(s, varyings, &(struct a2m_options){.push_buffers = push_buffers}, out, err,
+    return a2m_compile_ex(s, varyings, &(struct a2m_options){.push_buffers.mask[0] = push_buffers}, out, err,
                           err_size);
 }
 
 bool a2m_compile_ex(nir_shader *s, struct pan_varying_layout *varyings, const struct a2m_options *o,
                     struct a2m_program *out, char *err, size_t err_size) {
-    const uint32_t push_buffers = o->push_buffers;
     memset(out, 0, sizeof(*out));
     const struct pan_model *model = g77_model();
     if (!model) {
@@ -403,10 +401,11 @@ bool a2m_compile_ex(nir_shader *s, struct pan_varying_layout *varyings, const st
     /* leave a few for the compiler's own constants */
     enum { PUSH_LIMIT = 96 };
     struct push *push = calloc(1, sizeof(*push));
-    push->buffers = push_buffers;
+    push->buffers = o->push_buffers;
     unsigned next = out->sysval_words;
-    if (push_buffers) nir_shader_intrinsics_pass(s, push_collect, nir_metadata_all, push);
-    for (unsigned buf = 0; buf < PUSH_BUFFERS; buf++) {
+    if (o->push_buffers.mask[0] | o->push_buffers.mask[1] | o->push_buffers.mask[2])
+        nir_shader_intrinsics_pass(s, push_collect, nir_metadata_all, push);
+    for (unsigned buf = 0; buf < A2M_BUFFERS; buf++) {
         unsigned w;
         BITSET_FOREACH_SET(w, push->read[buf], PUSH_BUFFER_WORDS) {
             if (next >= PUSH_LIMIT) break;

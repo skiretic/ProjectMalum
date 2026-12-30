@@ -138,7 +138,7 @@ int main(int argc, char **argv) {
         blob_init(&nir);
         struct a2m_program p;
         char err[256] = "";
-        const struct a2m_options o = {.push_buffers = 1, .final_nir = keep, .ctx = &nir};
+        const struct a2m_options o = {.push_buffers.mask[0] = 1, .final_nir = keep, .ctx = &nir};
         if (!a2m_compile_ex(n == 2 ? burn() : shader(n == 1), NULL, &o, &p, err, sizeof(err)) || p.tls_size || p.wls_size || p.fau_words > 16) {
             fprintf(stderr, "%s: tls %u, wls %u, fau %u\n", err, p.tls_size, p.wls_size, p.fau_words);
             return 1;

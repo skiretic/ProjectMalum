@@ -13,16 +13,20 @@ struct mfv9_program {
     struct a2m_program p;
     uint32_t program_va, varying_program_va; /* descriptors; the second: 0 = no varyings */
     uint32_t varying_bytes;                  /* vertex: per vertex */
+    bool points_wanted;
     bool points;                             /* vertex: for points, whose size it writes */
     /* fragment */
     enum mf_format formats[MF_MAX_RTS];
     uint32_t targets;
     bool samples4, alpha_to_coverage;
-    struct nir_shader *source;           /* for variants that blend in the shader */
-    struct pan_varying_layout *varyings; /* of the vertex shader it is linked to */
+    struct nir_shader *source;           /* for the variants: blending in the shader, constants */
+    struct pan_varying_layout *varyings; /* of the vertex shader it is linked to; a vertex shader: its own, with 'source' */
+    struct a2m_buffers constants;        /* it reads them at fixed places */
+    uint32_t draws;                      /* that could have used a variant with constants, before there was one */
     struct mfv9_variant {
         struct mfv9_variant *next;
         uint32_t key[MF_MAX_RTS];
+        struct a2m_buffers constants;
         struct mf_shader sh;
     } *variants;
 };
@@ -34,6 +38,7 @@ enum {
     MFV9_CORES = 23,          /* of the G77 MC9: the highest core number + 1 (shader-present 0x660067) */
     MFV9_CORE_THREADS = 1024, /* that one core runs at once */
     MFV9_MAX_STACK = 4096,    /* per thread */
+    MFV9_DRAWS_BEFORE_VARIANT = 64,
 };
 /* The memory for threads of 'bytes' each, named in the storage descriptor. Kernels and fragment work of a device never
  * run at the same time (g77_service.cpp), so they share one. NULL: no memory. */
@@ -88,8 +93,9 @@ struct mfv9_blend {
     uint8_t mask;
     bool enable;
 };
-const struct mf_shader *mfv9_blend_variant(struct mf_device *dev, const struct mf_shader *fs, uint32_t which,
-                                           const struct mfv9_blend *all);
+const struct mf_shader *mfv9_variant(struct mf_device *dev, const struct mf_shader *fs, uint32_t which,
+                                           const struct mfv9_blend *all,
+                                     const struct a2m_buffers *fixed);
 /* the equation word, false: not in hardware */
 bool mfv9_blend_equation(const struct mfv9_blend *b, bool is_float, uint32_t *equation, bool *reads,
                          bool *opaque);
