@@ -13,11 +13,22 @@ static inline void malum_tex_unlock(void) {
     os_unfair_lock_unlock(&gTexLock);
 }
 
-static inline BOOL malum_is_cls(id obj, const char *clsName) {
+/* Is it an object of that class? By name, as a process may hold two copies of the plug-in. Asked several times for each
+ * draw, so every place that asks keeps the class that had the name. */
+static inline BOOL malum_is_cls_kept(id obj, const char *clsName, void **known) {
     if (!obj) return NO;
+    void *cls = (void *)object_getClass(obj);
+    if (cls == __atomic_load_n(known, __ATOMIC_RELAXED)) return YES;
     const char *cn = object_getClassName(obj);
-    return cn && strcmp(cn, clsName) == 0;
+    if (!cn || strcmp(cn, clsName) != 0) return NO;
+    __atomic_store_n(known, cls, __ATOMIC_RELAXED);
+    return YES;
 }
+#define malum_is_cls(obj, clsName) /* a literal: "" does not compile with anything else */                   \
+    ({                                                                                                       \
+        static void *known_;                                                                                 \
+        malum_is_cls_kept((id)(obj), "" clsName, &known_);                                                   \
+    })
 static int rv_off_word(const char *word);
 /* surfuse: WindowServer's commit can return while the GPU still has to read a window's or video's surface.
  * Such a surface counts as in use until the command buffer has completed, or its pool could give it back to the
@@ -96,8 +107,14 @@ static double rv_host_seconds(void) {
     }
     return (double)mach_absolute_time() * scale;
 }
-static inline void malum_assign_retained(id *slot, id obj, const char *clsName) {
-    id valid = (obj && (!clsName || malum_is_cls(obj, clsName))) ? [obj retain] : nil;
+/* takes the object if it is of that class, else nil */
+#define malum_assign_retained(slot, obj, clsName)                                                            \
+    ({                                                                                                       \
+        id obj_ = (id)(obj);                                                                                 \
+        malum_put_retained(slot, malum_is_cls(obj_, clsName) ? obj_ : nil);                                  \
+    })
+static inline void malum_put_retained(id *slot, id obj) {
+    id valid = [obj retain];
     id old = *slot;
     *slot = valid;
     if (old) [old release];

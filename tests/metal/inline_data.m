@@ -17,8 +17,14 @@ int main(int argc, char **argv) {
         assert(argc == 2 && dlopen(argv[1], RTLD_NOW));
         id<MTLRenderCommandEncoder> pass = class_createInstance(objc_getClass("MalumV3DRenderCommandEncoder"), 0);
         uint8_t bytes[4096];
-        MalumInlineData *v = slots(pass, "_vertexData");
-        MalumInlineData *f = slots(pass, "_fragmentData");
+        /* as -renderCommandEncoderWithDescriptor: does; with bytes that an earlier owner left there */
+        MalumInlineData *v = malum_inline_slots(8 + 12), *f = v + 8;
+        for (unsigned i = 0; i < 20; ++i) {
+            assert(!malum_inline_bytes(&v[i]) && !v[i].capacity && !v[i].large);
+            memset(v[i].local, 0xa5, sizeof(v[i].local));
+        }
+        *(MalumInlineData **)slots(pass, "_vertexData") = v;
+        *(MalumInlineData **)slots(pass, "_fragmentData") = f;
         const size_t lengths[] = {512, 513, 3552, 736, 4096, 8, 513};
         for (unsigned step = 0; step < sizeof(lengths) / sizeof(*lengths); ++step) {
             const size_t n = lengths[step];

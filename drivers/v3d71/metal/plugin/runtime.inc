@@ -127,6 +127,7 @@ struct objc_method_description {
 extern id objc_getClass(const char *name);
 extern const char *sel_getName(SEL sel);
 extern const char *object_getClassName(id obj);
+extern Class object_getClass(id object);
 extern void *class_getInstanceMethod(id cls, SEL sel);
 extern int sysctlbyname(const char *name, void *oldp, size_t *oldlenp, void *newp, size_t newlen);
 extern void *method_getImplementation(void *m);

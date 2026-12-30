@@ -872,7 +872,7 @@ static void rv_app_tex(struct mfcs_texture *mt, id obj, struct rv_mirror_set *mi
     MalumV3DBuffer *_fbufs[16];
     NSUInteger _foffs[16];
     MalumEncoderTextures _textures;
-    MalumInlineData _vertexData[8], _fragmentData[12];
+    MalumInlineData *_vertexData, *_fragmentData; /* 8 and 12 of them, one allocation */
     MTLViewport _vp;
     BOOL _hasVp;
     MTLScissorRect _scissor;

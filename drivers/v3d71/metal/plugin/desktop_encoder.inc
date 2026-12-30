@@ -1759,10 +1759,11 @@ static BOOL rv_reads_outside(const RvVert *v, const uint8_t *ok, NSUInteger n, M
     if (_dss) [_dss release];
     for (int i = 0; i < 16; ++i) {
         if (_vbufs[i]) [_vbufs[i] release];
-        if (i < 8) free(_vertexData[i].large);
+        if (i < 8 && _vertexData) free(_vertexData[i].large);
         if (_fbufs[i]) [_fbufs[i] release];
-        if (i < 12) free(_fragmentData[i].large);
+        if (i < 12 && _fragmentData) free(_fragmentData[i].large);
     }
+    free(_vertexData);
     malum_release_textures(&_textures);
     for (int i = 0; i < 16; ++i)
         if (_fragSamp[i]) [_fragSamp[i] release];
@@ -1866,7 +1867,7 @@ RV_TILE_SETTERS
 - (void)setVertexBytes:(const void *)bytes length:(NSUInteger)len atIndex:(NSUInteger)idx {
     if (idx < 8 && bytes && len) {
         malum_inline_copy(&_vertexData[idx], bytes, len);
-        malum_assign_retained((id *)&_vbufs[idx], nil, NULL);
+        malum_put_retained((id *)&_vbufs[idx], nil);
     }
 }
 - (void)setFragmentBuffer:(MalumV3DBuffer *)buf offset:(NSUInteger)off atIndex:(NSUInteger)idx {
@@ -1883,7 +1884,7 @@ RV_TILE_SETTERS
 - (void)setFragmentBytes:(const void *)bytes length:(NSUInteger)len atIndex:(NSUInteger)idx {
     if (idx < 12 && bytes && len) {
         malum_inline_copy(&_fragmentData[idx], bytes, len);
-        malum_assign_retained((id *)&_fbufs[idx], nil, NULL);
+        malum_put_retained((id *)&_fbufs[idx], nil);
     }
 }
 - (void)setFragmentTexture:(id)texture atIndex:(NSUInteger)slot {

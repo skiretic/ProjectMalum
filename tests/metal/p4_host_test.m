@@ -16,6 +16,7 @@
 #import <objc/runtime.h>
 #import <objc/message.h>
 #include <dlfcn.h>
+#include "../../drivers/v3d71/metal/encoder/inline_data.h"
 #pragma clang diagnostic ignored "-Wdeprecated-declarations"
 @interface NSObject (MalumDevice)
 - (instancetype)initWithAcceleratorPort:(uint32_t)port;
@@ -149,6 +150,13 @@ int main(int argc, char **argv) { setbuf(stdout, NULL); @autoreleasepool {
     // encoder directly, giving it the same retained attachment as WindowServer.
     Class cls = objc_getClass("MalumV3DRenderCommandEncoder");
     id<MTLRenderCommandEncoder> enc = class_createInstance(cls, 0);
+    MalumInlineData *slots = malum_inline_slots(8 + 12); // as -renderCommandEncoderWithDescriptor: does
+    const char *names[] = {"_vertexData", "_fragmentData"};
+    for (int k = 0; k < 2; k++) {
+      Ivar at = class_getInstanceVariable(cls, names[k]);
+      if (!at || !slots) return 2;
+      *(MalumInlineData **)((uint8_t *)(__bridge void *)enc + ivar_getOffset(at)) = slots + 8 * k;
+    }
     Ivar attachment = class_getInstanceVariable(cls, "_colorTex");
     if (!attachment || !rt) return 2;
     object_setIvar(enc, attachment, (__bridge id)CFBridgingRetain(rt));

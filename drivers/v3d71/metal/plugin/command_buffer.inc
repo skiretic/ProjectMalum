@@ -253,6 +253,12 @@ static BOOL rv_ws_more_targets(MalumV3DRenderCommandEncoder *e, id atts) {
                                                              descriptor:desc] autorelease];
     }
     MalumV3DRenderCommandEncoder *e = [[MalumV3DRenderCommandEncoder alloc] init];
+    e->_vertexData = malum_inline_slots(8 + 12);
+    if (!e->_vertexData) {
+        [e release];
+        return nil;
+    }
+    e->_fragmentData = e->_vertexData + 8;
     e->_cb = self;
     e->_tileW = (uint32_t)rv_msg_u(desc, @selector(tileWidth), 0);
     e->_tileH = (uint32_t)rv_msg_u(desc, @selector(tileHeight), 0);
