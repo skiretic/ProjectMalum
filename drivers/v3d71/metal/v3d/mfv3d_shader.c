@@ -687,15 +687,18 @@ static void dir_read_locked(struct mf_shader_cache *sc) {
 static bool dir_ready(struct mf_shader_cache *sc, const char *dir) {
     enum dir_state state = dir_look(dir);
     if (state != DIR_MISSING) return state == DIR_USABLE;
+    /* What was in the one before is gone. That is forgotten before there is a directory again: whoever finds one must not
+     * find the old names with it. */
+    pthread_mutex_lock(&sc->lock);
+    if (sc->dir && !strcmp(dir, sc->dir)) sc->name_count = 0;
+    pthread_mutex_unlock(&sc->lock);
     /* another process may be faster */
     if (mkdir(dir, 0700) == 0 || errno == EEXIST) state = dir_look(dir);
+    if (state == DIR_USABLE) return true;
     pthread_mutex_lock(&sc->lock);
-    if (state != DIR_USABLE)
-        dir_give_up_locked(sc, dir);
-    else if (sc->dir && !strcmp(dir, sc->dir))
-        sc->name_count = 0; /* what was in the one before is gone */
+    dir_give_up_locked(sc, dir);
     pthread_mutex_unlock(&sc->lock);
-    return state == DIR_USABLE;
+    return false;
 }
 
 static bool start_writer_locked(struct mf_shader_cache *sc);
@@ -1092,6 +1095,13 @@ static bool air_path(struct mf_device *dev, const uint8_t digest[32], char path[
     char *dir = dir_with_locked(sc, key);
     pthread_mutex_unlock(&sc->lock);
     bool ok = dir && strlen(dir) + BLAKE3_HEX_LEN + 1 < 1024 && dir_look(dir) == DIR_USABLE;
+    if (ok) { /* the writer may have made the directory anew since the name was found: is it still known? */
+        pthread_mutex_lock(&sc->lock);
+        char *now = dir_with_locked(sc, key);
+        pthread_mutex_unlock(&sc->lock);
+        ok = now && !strcmp(now, dir);
+        free(now);
+    }
     if (ok) entry_path(dir, key, path, 1024);
     free(dir);
     return ok;

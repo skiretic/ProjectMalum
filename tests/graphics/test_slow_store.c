@@ -86,6 +86,7 @@ int close(int fd)
 }
 
 static atomic_uint mkdirs;
+static bool linger, made; /* mkdir() has made the directory, and doesn't come back yet */
 static int meet_out = -1, meet_in = -1; /* where the other process that creates the directory is met */
 int mkdir(const char *path, mode_t mode)
 {
@@ -94,7 +95,25 @@ int mkdir(const char *path, mode_t mode)
    disk_wait();
    char c = 0;
    if (meet_out >= 0) CHECK(write(meet_out, &c, 1) == 1 && read(meet_in, &c, 1) == 1);
-   return mkdirat(AT_FDCWD, path, mode);
+   const int rc = mkdirat(AT_FDCWD, path, mode);
+   pthread_mutex_lock(&disk);
+   made = true;
+   pthread_cond_broadcast(&disk_changed);
+   while (linger) pthread_cond_wait(&disk_changed, &disk);
+   pthread_mutex_unlock(&disk);
+   return rc;
+}
+
+/* the test's thread looks at the directory: with during_look something happens right before that */
+static void (*during_look)(void);
+int lstat(const char *path, struct stat *st)
+{
+   if (pthread_equal(pthread_self(), test_thread) && during_look) {
+      void (*const happens)(void) = during_look;
+      during_look = NULL;
+      happens();
+   }
+   return fstatat(AT_FDCWD, path, st, AT_SYMLINK_NOFOLLOW);
 }
 
 /* the test itself may look at any time */
@@ -293,6 +312,50 @@ static void check_removed(const char *path)
    remove_store(path);
 }
 
+static uint8_t made_with[32] = { 0, 6 };
+static void make_again(void)
+{
+   mf_air_cache_write(&g_dev, made_with, "again", 5);
+   mf_shader_cache_flush(&g_dev);
+}
+
+/* It vanishes and is made anew while somebody asks for an entry that went with it: after the directory is there and
+ * before the writer goes on, or between the look for the entry's name and the look for the directory. */
+static void check_made_anew(const char *path)
+{
+   uint8_t before[32] = { 0, 5 };
+   for (unsigned in_the_look = 0; in_the_look < 2; ++in_the_look) {
+      size_t n = 0;
+      before[2] = made_with[2] = in_the_look;
+      mf_air_cache_write(&g_dev, before, "before", 6);
+      mf_shader_cache_flush(&g_dev);
+      remove_store(path);
+      missed = mkdirs = 0;
+      if (in_the_look) {
+         during_look = make_again;
+         CHECK(!mf_air_cache_read(&g_dev, before, &n) && !during_look);
+      } else {
+         pthread_mutex_lock(&disk);
+         linger = true, made = false;
+         pthread_mutex_unlock(&disk);
+         mf_air_cache_write(&g_dev, made_with, "again", 5);
+         pthread_mutex_lock(&disk);
+         while (!made) pthread_cond_wait(&disk_changed, &disk);
+         pthread_mutex_unlock(&disk);
+         CHECK(!mf_air_cache_read(&g_dev, before, &n));
+         pthread_mutex_lock(&disk);
+         linger = false;
+         pthread_cond_broadcast(&disk_changed);
+         pthread_mutex_unlock(&disk);
+         mf_shader_cache_flush(&g_dev);
+      }
+      CHECK(mkdirs == 1 && !missed);
+      void *back = mf_air_cache_read(&g_dev, made_with, &n);
+      CHECK(back && n == 5 && !memcmp(back, "again", 5));
+      free(back);
+   }
+}
+
 /* It can't be created, or it isn't private: shaders are built and used, nothing is stored and nothing tried again. */
 static void check_unusable(const char *path, unsigned tries, unsigned built)
 {
@@ -431,6 +494,7 @@ int main(int argc, char **argv)
    char path[sizeof(dir) + 16];
    snprintf(path, sizeof(path), "%s/store", dir);
    check_missing(path, built);
+   check_made_anew(path);
    check_removed(path);
    check_two(argv[0], path, built);
    snprintf(path, sizeof(path), "%s/none/store", dir);
