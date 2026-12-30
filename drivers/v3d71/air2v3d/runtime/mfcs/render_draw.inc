@@ -1464,6 +1464,7 @@ struct mfrp_pass *mfrp_pass_resume(const struct mfrp_pass_desc *d, const struct 
         break;
     }
     if (plain && !ps) g_merge.missed++;
+    if (ps) rp_open_locked(ps);
     pthread_mutex_unlock(&g_lock);
     return ps;
 }
@@ -1478,6 +1479,7 @@ int mfrp_pass_end_mip(struct mfrp_pass *ps, const struct mfcs_texture *root, uin
     if (gpu_us) *gpu_us = 0;
     if (!ps) return 0;
     pthread_mutex_lock(&g_lock);
+    rp_close_locked(ps);
     int ok = 1;
     struct mf_submit_cl sub;
     const bool folds = rp_can_fold(ps);

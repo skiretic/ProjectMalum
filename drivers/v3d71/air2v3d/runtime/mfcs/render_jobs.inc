@@ -77,6 +77,7 @@ static struct mfrp_pass *rp_pass_new_locked(void) {
     return ps;
 }
 static void rp_pass_free_locked(struct mfrp_pass *ps) {
+    rp_close_locked(ps);
     while (ps->parts) /* they use its memory. A pass that is itself retired has none left: they are older */
         rp_retire_locked();
     /* A pass that fails or is dropped after queueing a copy: the shadow goes
@@ -666,6 +667,8 @@ static bool rp_job_begin(struct mfrp_pass *ps) {
         rp_reclaim_locked())
         begun = mf_job_begin_targets_layers(&g_dev, &ps->job, ps->pool, rts, ps->nrt, ps->width, ps->height,
                                             ps->samples, ps->layers);
+    if (!begun && (!ps->pool->bcl || !ps->pool->indirect || !ps->pool->rcl || !ps->pool->tile_alloc))
+        g_rp_no_memory = true;
 #endif
     if (!begun) return false;
     bool all_load = true;
@@ -1264,7 +1267,25 @@ static int rp_split(struct mfrp_pass *ps, enum mf_rp_end reason, char *err, size
     return 1;
 }
 
+static struct mfrp_pass *rp_pass_begin_locked(const struct mfrp_pass_desc *d, char *err, size_t err_size);
+
 struct mfrp_pass *mfrp_pass_begin(const struct mfrp_pass_desc *d, char *err, size_t err_size) {
+    struct timespec until;
+    clock_gettime(CLOCK_REALTIME, &until);
+    until.tv_sec++;
+    pthread_mutex_lock(&g_lock);
+    struct mfrp_pass *ps;
+    do {
+        g_rp_no_memory = false;
+        ps = rp_pass_begin_locked(d, err, err_size);
+    } while (!ps && g_rp_no_memory && rp_wait_for_memory_locked(&until));
+    if (ps) rp_open_locked(ps);
+    pthread_mutex_unlock(&g_lock);
+    if (!ps) logf_("mfrp: pass refused: %s", err);
+    return ps;
+}
+
+static struct mfrp_pass *rp_pass_begin_locked(const struct mfrp_pass_desc *d, char *err, size_t err_size) {
     err[0] = 0;
     if (!g_ok) {
         snprintf(err, err_size, "GPU back end not initialised");
@@ -1287,11 +1308,9 @@ struct mfrp_pass *mfrp_pass_begin(const struct mfrp_pass_desc *d, char *err, siz
     struct mf_rt_target rts[MFRP_MAX_RTS];
     memset(rts, 0, sizeof(rts));
     uint32_t nrt = 0;
-    pthread_mutex_lock(&g_lock);
     struct mfrp_pass *ps = rp_pass_new_locked();
     if (!ps) {
         snprintf(err, err_size, "out of memory");
-        pthread_mutex_unlock(&g_lock);
         return NULL;
     }
     ps->samples = samples;
@@ -1427,19 +1446,17 @@ struct mfrp_pass *mfrp_pass_begin(const struct mfrp_pass_desc *d, char *err, siz
                 d->width, d->height, i, a->pixel_format, a->width, a->height, a->pitch, a->offset, a->handle,
                 a->va, a->load, a->store);
     }
-    pthread_mutex_unlock(&g_lock);
     return ps;
 
 fail:
     rp_pass_free_locked(ps);
-    pthread_mutex_unlock(&g_lock);
-    logf_("mfrp: pass refused: %s", err);
     return NULL;
 }
 
 void mfrp_pass_abort(struct mfrp_pass *ps) {
     if (!ps) return;
     pthread_mutex_lock(&g_lock);
+    rp_close_locked(ps);
     if (ps->part && ps->njobs == 1) {
         /* The parts before were complete. The draws since are part of the job by now: they run
          * as well, from the buffers they were recorded with. */

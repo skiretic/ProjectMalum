@@ -150,6 +150,41 @@ static int g_rp_search; /* mfrp_set_search */
 static struct mf_job_pool *g_rp_pools[RP_POOL_SLOTS];
 static bool g_rp_pool_busy[RP_POOL_SLOTS];
 
+/* The passes being encoded, each with the thread that began it. Their memory comes free when they have ended and run. */
+static struct {
+    struct mfrp_pass *ps;
+    pthread_t by;
+} g_rp_open[RP_POOL_SLOTS];
+static uint64_t g_rp_closed;
+static pthread_cond_t g_rp_closed_cond = PTHREAD_COND_INITIALIZER;
+static void rp_open_locked(struct mfrp_pass *ps) {
+    for (unsigned i = 0; i < RP_POOL_SLOTS; i++)
+        if (!g_rp_open[i].ps) {
+            g_rp_open[i].ps = ps, g_rp_open[i].by = pthread_self();
+            return;
+        }
+}
+static void rp_close_locked(const struct mfrp_pass *ps) {
+    for (unsigned i = 0; i < RP_POOL_SLOTS; i++)
+        if (g_rp_open[i].ps == ps) {
+            g_rp_open[i].ps = NULL, g_rp_closed++;
+            pthread_cond_broadcast(&g_rp_closed_cond);
+        }
+}
+/* There was no memory for a pass, and what had been submitted is finished already (rp_reclaim_locked). If another thread
+ * is still encoding a pass, waits until one has ended: then it is worth asking again. Not for this thread's own passes,
+ * which cannot end meanwhile. Two threads may wait for each other, so not beyond 'until'. */
+static bool rp_wait_for_memory_locked(const struct timespec *until) {
+    const uint64_t closed = g_rp_closed;
+    while (closed == g_rp_closed) {
+        bool others = false;
+        for (unsigned i = 0; i < RP_POOL_SLOTS; i++)
+            others |= g_rp_open[i].ps && !pthread_equal(g_rp_open[i].by, pthread_self());
+        if (!others || pthread_cond_timedwait(&g_rp_closed_cond, &g_lock, until)) return false;
+    }
+    return true;
+}
+
 /* A capacity break stores the current attachment and reloads it. Keep
  * layered, MSAA, depth/stencil and multiple-target apps on the large
  * lists to minimize intermediate stores. */
@@ -209,6 +244,7 @@ static struct mf_bo *g_rp_bo_pool[RP_BO_POOL_MAX];
 static uint32_t g_rp_bo_pool_n = 0;
 static uint64_t g_rp_bo_pool_bytes = 0;
 static bool rp_reclaim_locked(void);
+static bool g_rp_no_memory; /* the pass being begun got none: rp_wait_for_memory_locked */
 
 static struct mf_bo *rp_bo_take_locked(uint32_t size, bool need_map, const char *tag) {
     uint32_t best = RP_BO_POOL_MAX;
@@ -239,6 +275,7 @@ static struct mf_bo *rp_bo_take_locked(uint32_t size, bool need_map, const char 
     }
     struct mf_bo *bo = mf_bo_create_ex(&g_dev, size, tag, need_map);
     if (!bo && rp_reclaim_locked()) bo = mf_bo_create_ex(&g_dev, size, tag, need_map);
+    if (!bo) g_rp_no_memory = true;
     return bo;
 }
 
