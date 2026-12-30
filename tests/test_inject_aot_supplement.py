@@ -59,10 +59,10 @@ class TestAotSupplement(unittest.TestCase):
             self.run_patch(kc)
         kc = self.image()
         ij.wr32(kc, self.site + 4, 0xD503201F)
-        with self.assertRaisesRegex(RuntimeError, "not the 26B131"):
+        with self.assertRaisesRegex(RuntimeError, r"is not the 26[A-Z]\d+ function"):
             self.run_patch(kc)
         kc = self.image(fn_va=self.fn + 0x40)  # the strings are used by a function somewhere else
-        with self.assertRaisesRegex(RuntimeError, "not the 26B131"):
+        with self.assertRaisesRegex(RuntimeError, r"is not the 26[A-Z]\d+ function"):
             self.run_patch(kc)
 
 
