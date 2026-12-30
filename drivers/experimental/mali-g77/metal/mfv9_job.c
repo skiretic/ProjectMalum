@@ -525,7 +525,7 @@ static uint32_t bytes_behind(const struct mf_bo *bo, uint32_t at) {
 }
 
 static uint32_t levels_of(const struct mf_surface *x) {
-    return x && x->levels > 1 && x->level_at ? x->levels : 1;
+    return x && x->levels > 1 && (x->level_at || x->planes) ? x->levels : 1;
 }
 static uint32_t planes_of(const struct mf_surface *x) {
     return levels_of(x) * (x && x->cube ? 6 : x && x->layers > 1 ? x->layers : 1);
@@ -533,14 +533,14 @@ static uint32_t planes_of(const struct mf_surface *x) {
 /* The planes of a texture that an earlier draw of this job had, too: arrays have up to 128, 4 KB, and games draw hundreds of times with
  * the same ones. 0: none, and 'at' is where they will be. */
 static uint32_t known_planes(struct mf_job *job, const struct mf_surface *x, uint32_t at) {
-    const uint32_t level1 = levels_of(x) > 1 ? x->level_at[1] : 0;
+    const uint32_t level1 = levels_of(x) > 1 && !x->planes ? x->level_at[1] : 0;
     const uint32_t kept = sizeof(job->planes) / sizeof(job->planes[0]);
     for (uint32_t i = 0; i < kept; i++) {
         const struct mf_surface *y = &job->planes[i].of;
         if (job->planes[i].va && y->bo == x->bo && y->offset == x->offset && y->width == x->width &&
             y->height == x->height && y->stride == x->stride && y->format == x->format &&
             levels_of(y) == levels_of(x) && y->layers == x->layers && y->cube == x->cube &&
-            job->planes[i].level1 == level1)
+            y->planes == x->planes && job->planes[i].level1 == level1)
             return job->planes[i].va;
     }
     const uint32_t n = job->planes_next++ % kept;
@@ -551,9 +551,14 @@ static void texture(struct mf_job *job, const struct mf_texture_binding *b, uint
                     uint32_t pl_va, uint32_t *sm) {
     const struct mf_surface *x = b->surface;
     const struct mfv9_format f = mfv9_format(x->format);
-    if (!f.ok || x->tiling != MF_TILING_RASTER) job->failed = true;
     const uint32_t levels = levels_of(x);
-    for (uint32_t i = 0; pl && i < planes_of(x); i++, pl += 8) {
+    if (!f.ok || (x->tiling != MF_TILING_RASTER && (!x->planes || levels > x->plane_levels)))
+        job->failed = true;
+    for (uint32_t i = 0; pl && i < planes_of(x) && !job->failed; i++, pl += 8) {
+        if (x->planes) {
+            memcpy(pl, x->planes + 8 * (i / levels * x->plane_levels + i % levels), 32);
+            continue;
+        }
         const uint32_t l = i % levels, stride = l ? x->level_stride[l] : x->stride,
                        height = x->height >> l ? x->height >> l : 1,
                        rows = f.ok ? (height + f.side - 1) / f.side : height,
@@ -564,7 +569,7 @@ static void texture(struct mf_job *job, const struct mf_texture_binding *b, uint
             g77_plane_linear(pl, at, stride, rows, f.clump);
     }
     g77_texture_2d(tx, x->width, x->height, f.texture, pl_va);
-    if (f.side > 1) g77_texture_interleaved(tx);
+    if (f.side > 1 || x->tiling != MF_TILING_RASTER) g77_texture_interleaved(tx);
     if (levels > 1) g77_texture_levels(tx, levels);
     if (x->cube) g77_texture_cube(tx);
     if (x->layers > 1) g77_texture_layers(tx, x->layers);

@@ -36,6 +36,8 @@ description of the v9 descriptors, and its test compares both.
 Parts of the back end follow Malum's V3D back end and compositor (`drivers/v3d71/metal/v3d/`,
 `drivers/v3d71/metal/compositor/`), by Cosmo for [Pectin](licenses/pectin.txt) and cam396 for [Malum](LICENSE), both MIT.
 The files say so.
+`mfv9_tiled.c` there follows Mesa's `src/panfrost/lib` (`pan_mod.c`, `pan_afbc.h`, `pan_desc.c`, `pan_texture.c`;
+MIT; Alyssa Rosenzweig, Collabora, Ltd.) in how tiled and compressed textures lie in memory.
 
 ### Generated AIR headers in `drivers/v3d71/air2v3d/runtime/`
 

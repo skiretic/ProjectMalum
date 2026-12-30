@@ -9,6 +9,7 @@
 #   compositor  the compositor's own pixel test (tests/graphics/test_mfws.c) on a software Mali-G77
 #   frame       whole desktop frames, turned and scaled onto the panel, on the same
 #   kernels     Metal kernels and drawing from AIR (tests/graphics/test_mfcs.c) on the same; needs LLVM
+#   tiled       copies of textures in tiles (mfv9_tiled.c) against Mesa's layouts, on the same; "tiled break": with deliberate faults
 #   plugin      the back end for MalumG77Metal.bundle (build_g77_metal.py): libg77.a, and plugin.libs with what it needs.
 #               With VALKYRIE_BUILD of build_valkyrie.sh PLUGIN=1
 #   device      compositor and frame as programs for a macOS whose kext runs with malum_gpu=7: for root, without display
@@ -58,11 +59,11 @@ COMPILER="${G77_COMPILER_ID:-$COMPILER}"
 objects() { local f; for f; do echo "$O/obj/$f.o"; done; }
 link() { local out="$O/$1"; shift; clang++ -arch arm64 $SAN -o "$out" "$@" -lz -lexpat -Wl,-dead_strip; }
 
-BACKEND=(mfv9_cache mfv9_shader mfv9_compute mfv9_render mfv9_job mfv9_device mfv9_present air2mali v3d_device iokit mfws pan_blend offline)
+BACKEND=(mfv9_cache mfv9_shader mfv9_compute mfv9_render mfv9_tiled mfv9_job mfv9_device mfv9_present air2mali v3d_device iokit mfws pan_blend offline)
 GPU=(nir_exec soft_gpu iokit_host g77_jm g77_service)
 backend() { # options
   local f SAN="$SAN $* -DMFV9_COMPILER_ID='\"$COMPILER\"'"
-  for f in cache shader compute render job device present; do cc mfv9_$f "$G/mfv9_$f.c" $SAN $WARN; done
+  for f in cache shader compute render tiled job device present; do cc mfv9_$f "$G/mfv9_$f.c" $SAN $WARN; done
   cc air2mali "$G/air2mali.c" $SAN $WARN -Wno-unused-function
   # buffers and statistics are the V3D device's
   cc v3d_device "$MM/v3d/mfv3d_device.c" $SAN -w
@@ -83,7 +84,7 @@ air() { # options: Metal functions from AIR, and the LLVM that reads them
   AIR_LIBS=("-L$("$LLVM_CONFIG" --libdir)" $("$LLVM_CONFIG" --link-static --libs core bitreader ipo instcombine scalaropts transformutils analysis target))
 }
 AIR=(air2nir air_bc air_stitch air_reflect mfcs mfcs_zstd_stubs air2nir_passes)
-[ $# -gt 0 ] || set -- desc cache health heap passbufs jm service turn compositor frame
+[ $# -gt 0 ] || set -- desc cache health heap passbufs jm service turn compositor frame tiled
 done_backend=
 for t; do
   case $t in
@@ -153,6 +154,11 @@ for t; do
     if [ $t = frame ]; then s="$T/frame.c"; else s="$ROOT/tests/graphics/test_mfws.c"; fi
     cc "test_$t" "$s" $SAN -w -I"$ROOT/tests/graphics"
     link $t $(objects "test_$t" "${BACKEND[@]}" "${GPU[@]}") "${LIBS[@]}" -framework IOKit -framework CoreFoundation -framework IOSurface ;;
+  tiled)
+    [ -n "$done_backend" ] || { backend; simulator; }; done_backend=1
+    cc tiled_test "$T/tiled_test.c" $SAN $WARN
+    for f in layout props util; do cc pan_$f "$M/src/panfrost/lib/pan_$f.c" -w; done
+    link tiled $(objects tiled_test pan_layout pan_props pan_util "${BACKEND[@]}" "${GPU[@]}") "${LIBS[@]}" -framework IOKit -framework CoreFoundation -framework IOSurface ;;
   kernels)
     [ -n "$done_backend" ] || { backend; simulator; }; done_backend=1
     air $SAN; cc test_mfcs "$ROOT/tests/graphics/test_mfcs.c" $SAN -w -I"$ROOT/tests/graphics"

@@ -312,7 +312,10 @@ enum mf_tiling {
     /* smaller mip levels (v3d_setup_plane_slices): sampled only, never render targets */
     MF_TILING_LINEARTILE,
     MF_TILING_UBLINEAR_1,
-    MF_TILING_UBLINEAR_2
+    MF_TILING_UBLINEAR_2,
+    /* copies of textures on Mali, sampled only (mfv9_tiled.h): 'stride' is from one face to the next */
+    MF_TILING_MALI,
+    MF_TILING_MALI_AFBC
 };
 
 /* Render targets that need nothing but their description (v3dvx_formats.c): name, the tile buffer's
@@ -508,6 +511,9 @@ struct mf_surface {
                                               * bytes per row, until mf_job_draw() */
     bool cube; /* six of them, each one's rows behind those of the one before (Mali) */
     uint32_t layers; /* so many of them, in the same way (0 or 1: no array) (Mali) */
+    /* MF_TILING_MALI and _AFBC: the descriptors of 'plane_levels' levels of each face, made once with the copy */
+    const uint32_t *planes;
+    uint32_t plane_levels;
 };
 
 /* A sampled mip chain laid out as the TMU walks it from level 0 (v3dv_image.c:
