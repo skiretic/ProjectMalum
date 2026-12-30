@@ -199,7 +199,8 @@ extern "C" int vol_down(void) {
            (keypad.rd16(0x04u) & 2u) == 0u;
 }
 
-/* The MT6359's clock: seconds, minutes, hours, day, weekday, month, year since 1900. */
+/* The MT6359's clock: seconds, minutes, hours, day, weekday, month, year since 1900. Registers from Linux's
+ * include/linux/mfd/mt6397/rtc.h (GPL-2.0), no code taken. The days are days_from_civil by Howard Hinnant, public domain. */
 extern "C" uint64_t clock_chip(void) {
     mt6893_pmic::Session chip(100u);
     uint16_t v[7] = {}, again = 0u;

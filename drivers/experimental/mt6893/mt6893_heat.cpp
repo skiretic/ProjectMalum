@@ -7,8 +7,8 @@
  *
  * It is never registered as a service. So nobody who looks for an SMC finds one, no more than without this file: not powerd, systemstats
  * or powerexperienced, which would read and write keys about battery, fan and sleep, and not Apple's drivers for an SMC's chargers.
- * Nothing can be written. The Raspberry Pi's counterpart (smc_pi5.cpp) is a whole SMC with a fan; the way to the heat warning is Pectin's
- * (github.com/Cosmo/pectin, a51b16f4, MIT).
+ * Nothing can be written. The Raspberry Pi's counterpart (smc_pi5.cpp) is a whole SMC with a fan; the way to the heat warning is from Pectin's
+ * a51b16f4 (github.com/Cosmo/pectin) by Cosmo, MIT: licenses/pectin.txt.
  *
  * Boot-arg: malum_heat_warning=1. */
 

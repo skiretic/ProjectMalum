@@ -1,5 +1,7 @@
 /* gicv3_ns_dispatch.h — Non-Secure GICv3 (GICD_CTLR.DS == 0) sleh_irq dispatch state machine.
  *
+ * By Sven Guenther (0x6e3078, MIT), from his port to the Radxa ROCK 5B (pull requests 57 and 73 of Project Malum).
+ *
  * Shared between malum_el1_shim.c (freestanding EL1) and host unit tests.
  *
  * Contract (EOImode == 0: ICC_EOIR1_EL1 performs both priority drop and deactivation):

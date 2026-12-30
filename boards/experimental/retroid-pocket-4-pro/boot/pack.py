@@ -1,5 +1,8 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: MIT
+# The device tree's entries, the boot arguments and ROOT_MATCH_SYSTEM follow Malum's
+# boards/raspberry-pi-5/boot/malum_pack.py (cam396 and Jeff Geerling, MIT), the interrupt controller's entries the
+# ROCK 5B port's malum_pack_rk3588.py by Sven Guenther (0x6e3078, MIT).
 """Pack an EL1-only 26C91 kernel and its boot data into an arm64 Image that Linux starts with kexec.
 
 usage: pack.py --kernel KC --trustcache TC... [--ramdisk RD | --root system] [--target mt6893|qemu|qemu-disk|qemu-ufs] --out IMAGE
@@ -46,6 +49,7 @@ LAYOUTS = {"all": (RAM["RAM_BASE"], RAM["RAM_END"] - RAM["RAM_BASE"], 0x5E000000
            "small": (0x140F04000, 0xB8000000, 0x1F8000000)}
 
 
+# From the ROCK 5B port's malum_pack_rk3588.py (pull request 57 of Project Malum) by Sven Guenther (0x6e3078, MIT).
 def parse_macho_vm_span(kc: bytes) -> int:
     """Return the exact VM span (max(vmaddr + vmsize) - KC_VIRT) from Mach-O LC_SEGMENT_64."""
     if len(kc) < 32:
@@ -363,7 +367,9 @@ def device_tree(raw: bytes, t: Target, cores: int, tc_size: int, rd_size: int, r
         dt.children[io].append(path)
         dt.set(path, "name", path.rsplit("/", 1)[1].encode() + b"\0")
         dt.set(path, "compatible", b"malum,mt6893-safety\0")
-    if heat:  # malum_heat_warning=1, drivers/experimental/mt6893/mt6893_heat.cpp. As on a Mac: starts Apple's driver that reads this key
+    # malum_heat_warning=1, drivers/experimental/mt6893/mt6893_heat.cpp. As on a Mac: starts Apple's driver that reads this key. The node is
+    # that of Pectin's a51b16f4 by Cosmo (MIT, licenses/pectin.txt).
+    if heat:
         path = io + "/smc-tempsensor"
         dt.nodes[path], dt.children[path] = {}, []
         dt.children[io].append(path)

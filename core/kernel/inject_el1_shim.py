@@ -83,6 +83,7 @@ PL011_UART_HOOKS: tuple[tuple[int, tuple[int, ...], str], ...] = (
      "malum_dw8250_init"),
 )
 
+# --mpidr-16bit and the table of console functions above are by Sven Guenther (0x6e3078, MIT; pull requests 57 and 73 of Project Malum).
 # 26C91 LowResetVectorBase secondary CPU lookup (0xfffffe0009f08410..0xfffffe0009f08418):
 # Stock vma2 masks MPIDR_EL1 with #0xff (Aff0 only), while ml_get_cpu_number, pe_fiq_init, and
 # AppleARMGICv3 all mask with #0xffff (Aff1:Aff0). On MT=1 multi-cluster SoCs

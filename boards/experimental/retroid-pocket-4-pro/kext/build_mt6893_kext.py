@@ -1,5 +1,7 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: MIT
+# After Malum's core/kext/build_malum_kext.py (cam396, MIT) and the ROCK 5B port's build_rk3588_kext.py (pull request
+# 57 of Project Malum) by Sven Guenther (0x6e3078, MIT).
 """Build and inject the freestanding C++20 MediaTek MT6893 (Retroid Pocket 4 Pro) kext into macOS 27.3.1 vma2.
 
 usage: build_mt6893_kext.py --kc-ref VMA2 --kc-in INJECTED --kc-out OUT, or --compile-only [--synthetic-kpi]

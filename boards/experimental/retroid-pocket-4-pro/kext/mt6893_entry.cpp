@@ -29,7 +29,8 @@
 #include "vma2_kpi.hpp"
 #include "wifi_sim.hpp"
 
-/* The compiler calls these for structure copies and clears. */
+/* The compiler calls these for structure copies and clears. They and the way to IOLog() below are Malum's (cam396, MIT), today in
+ * core/kext/kext_runtime.cpp there. */
 extern "C" void *memcpy(void *dst, const void *src, size_t n) {
     auto *d = static_cast<volatile uint8_t *>(dst);
     const auto *s = static_cast<const volatile uint8_t *>(src);

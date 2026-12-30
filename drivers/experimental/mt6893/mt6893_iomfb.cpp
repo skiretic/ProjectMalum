@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: MIT
 /* The Retroid Pocket 4 Pro's display for WindowServer: an IOMobileFramebufferLegacy with one mode, 1334x750 at 60 Hz.
  *
- * The user client answers IOMobileFramebuffer.framework's external methods, the way the ROCK 5B port's (pull request 57 of Project Malum) and
- * display_bcm2712.cpp do. WindowServer draws the desktop and hands it over in SwapSubmit; the pointer comes in the same
- * record as a layer of its own. mt6893_display.cpp shows both. Sizes and places in Apple's classes and in the swap
+ * The user client answers IOMobileFramebuffer.framework's external methods, the way the ROCK 5B port's rk3588_hdmi_iomfb.cpp
+ * (pull request 57 of Project Malum) by Sven Guenther (0x6e3078, MIT) and Malum's drivers/bcm2712/display_bcm2712.cpp (cam396, MIT) do.
+ * WindowServer draws the desktop and hands it over in SwapSubmit; the pointer comes in the same record as a layer of its own. mt6893_display.cpp shows both. Sizes and places in Apple's classes and in the swap
  * record are those of the kernel that this is built for (kernel_layout.py). */
 
 #include "display_frame_info.hpp"

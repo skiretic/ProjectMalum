@@ -114,6 +114,23 @@ It includes the [TF-A BSD-3-Clause license](boards/raspberry-pi-5/boot/rpi5/tf-a
 [runtime notices](boards/raspberry-pi-5/boot/rpi5/tf-a-runtime.txt), [LLVM license](licenses/llvm.txt)
 and both projects' MIT notices.
 
+## Retroid Pocket 4 Pro port
+
+These files of the port to the Retroid Pocket 4 Pro (MediaTek MT6893) contain code of others. Each says so at its top or at the place.
+
+- From [Pectin](https://github.com/Cosmo/pectin) by Cosmo, under the [MIT license](licenses/pectin.txt): the DMA care, interrupts and
+  handover of Apple's USB stack ([0fdb947](https://github.com/Cosmo/pectin/commit/0fdb947d10ba7e3ba42275db20cd4b72d81f9c59), pull request
+  19), which came through Malum's `drivers/rp1/apple_usb.cpp` into `mt6893_usb.cpp` and `mt6893_usb_dma.cpp`; and the way to the heat
+  warning with its levels and marks ([a51b16f](https://github.com/Cosmo/pectin/commit/a51b16f45cdbe68e5132426ac0cd643e8c4a7cd1)) in
+  `mt6893_heat.cpp`, `mt6893_heat_policy.hpp` and `boot/pack.py`.
+- From the [port to the Radxa ROCK 5B](https://github.com/Cam396/ProjectMalum/pull/57) by Sven Guenther (0x6e3078), MIT: parts of the
+  disk services (`mt6893_msdc.cpp`, `mt6893_ufs.cpp`), the display's and the accelerator's services (`mt6893_iomfb.cpp`,
+  `mt6893_accel.cpp`, `mt6893_gpu_client.cpp`), the HID devices (`mt6893_hid.cpp`), the USB hooks, `boot/pack.py`,
+  `boot/build_mt6893_image.py` and `kext/build_mt6893_kext.py`. In `core/`: `gicv3_ns_dispatch.h` and the non-secure GICv3 in
+  `malum_el1_shim.c`, `trustcache_merge.py`, `usb_single_interrupter.py`, `sd_csd.hpp`, and in `inject_el1_shim.py` the 16-bit MPIDR
+  and the table of the console's functions.
+- The calculation with dates in `mt6893_report_text.hpp` and `boot/start/bare.cpp` is by Howard Hinnant, public domain.
+
 ## RK3588 device addresses
 
 The addresses of the devices in `drivers/experimental/rk3588/malum_platform.hpp` and

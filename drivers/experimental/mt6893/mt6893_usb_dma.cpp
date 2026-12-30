@@ -3,7 +3,12 @@
  * the caches, which Apple's driver and this kernel's cache maintenance (a bare dsb) take for granted. As in
  * docs/APPLE-USB-STACK.md, "Cache coherency": the controller's own structures become uncached, and data buffers are
  * cleaned before and invalidated after each transfer. Input buffers that share a cache line with something else are
- * replaced for the transfer (mt6893_usb_bounce.hpp). */
+ * replaced for the transfer (mt6893_usb_bounce.hpp).
+ *
+ * About half of this is from Malum's drivers/rp1/apple_usb.cpp (cam396, MIT): the hooks of IODMACommand and of the
+ * USB stack's buffers, and the cache care behind them. That file's DMA part follows Pectin's pull request 19
+ * (github.com/Cosmo/pectin, 0fdb947) by Cosmo, MIT: licenses/pectin.txt. The ROCK 5B port (pull request 57 of Project
+ * Malum) by Sven Guenther (0x6e3078, MIT) has the same hooks and was used as well. */
 
 #include <stddef.h>
 #include <stdint.h>

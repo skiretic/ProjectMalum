@@ -26,7 +26,10 @@
  * disks that macOS finds on the card. It is for a comparison with another system and writes nothing.
  *
  * All controller state belongs to g_ctl.lock. Nothing here runs in interrupt context.
- */
+ *
+ * The disk service (the subclass of IOBlockStorageDevice, its registration and the test of the root device) is after
+ * Malum's drivers/bcm2712/sdhci_bcm2712.cpp (cam396, MIT) and the ROCK 5B port's rk3588_dwmmc.cpp (pull request 57 of
+ * Project Malum) by Sven Guenther (0x6e3078, MIT). */
 
 #include <stddef.h>
 #include <stdint.h>

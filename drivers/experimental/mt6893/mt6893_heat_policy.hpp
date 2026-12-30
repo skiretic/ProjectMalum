@@ -2,7 +2,10 @@
 #pragma once
 /* What macOS is told about the heat of the Retroid Pocket 4 Pro: decisions only, no hardware, so that tests/mt6893_heat_test.cpp can check
  * them. Nothing here cools anything: clocks, fan and power off are decided by mt6893_clock_policy.hpp, mt6893_gpu_clock_policy.hpp and
- * mt6893_safety_policy.hpp, which do not know that this exists. */
+ * mt6893_safety_policy.hpp, which do not know that this exists.
+ *
+ * The levels and the marks at 80 and 85 C are after Pectin's a51b16f4 (github.com/Cosmo/pectin) by Cosmo, MIT:
+ * licenses/pectin.txt. The times, the way back and the board's marks are ours. */
 
 #include <stdint.h>
 

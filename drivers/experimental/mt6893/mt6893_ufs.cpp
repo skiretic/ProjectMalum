@@ -20,7 +20,11 @@
  * g->lock guards the core and the requests' states. Callers submit and return; one thread, the collector, is woken by the
  * interrupt, takes what is finished and calls the completions without the lock. A completion may start the next request
  * right there, so a collector that finds no free slot collects instead of sleeping. The handler only turns the interrupt
- * off. */
+ * off.
+ *
+ * The disk service (the subclass of IOBlockStorageDevice and its registration) is after mt6893_msdc.cpp, and with it
+ * after Malum's drivers/bcm2712/sdhci_bcm2712.cpp (cam396, MIT) and the ROCK 5B port's rk3588_dwmmc.cpp (pull request
+ * 57 of Project Malum) by Sven Guenther (0x6e3078, MIT). */
 
 #include <stddef.h>
 #include <stdint.h>

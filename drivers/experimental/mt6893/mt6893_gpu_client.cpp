@@ -4,7 +4,11 @@
  * display through SwapSubmit (mt6893_iomfb.cpp), as with the CPU plug-in's service (mt6893_accel.cpp); only one of the
  * two services is published.
  *
- * All clients share one GPU address space, so only WindowServer and root get past the questions about the device. */
+ * All clients share one GPU address space, so only WindowServer and root get past the questions about the device.
+ *
+ * The service, its user client and the way they are published are after Malum's drivers/v3d71/malum_v3d_service.cpp
+ * (cam396, MIT) and the ROCK 5B port's rk3588_gpu_sw.cpp (pull request 57 of Project Malum) by Sven Guenther
+ * (0x6e3078, MIT). */
 
 #include "mt6893_gpu_client.hpp"
 #include "mt6893_clock.hpp"

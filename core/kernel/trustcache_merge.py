@@ -4,6 +4,8 @@ XNU ignores external TrustCache module indices >= 2 (treating them as engineerin
 so booting full macOS 27.3.1 (OS + SystemOS Cryptex + AppOS Cryptex + tools) requires merging
 all entries into a single sorted TrustCache v2 module with constraint_category cleared to 0.
 """
+# By Sven Guenther (0x6e3078, MIT), from his port to the Radxa ROCK 5B (pull request 57 of Project Malum). Only
+# unwrap_trustcache() is the MT6893 port's.
 from __future__ import annotations
 
 import hashlib

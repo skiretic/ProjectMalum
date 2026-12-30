@@ -4,7 +4,8 @@
  *
  * With the boot argument malum_audio=1 they are the device's own (mt6893_audio_hw.hpp). With malum_audio_sim=1 both are a
  * simulation: the position comes from the system clock, output ends in memory and the microphone hears a sine. Without
- * either nothing here runs. The IOAudioFamily part follows hdmi_audio_engine.cpp. */
+ * either nothing here runs. The IOAudioFamily part follows Malum's
+ * drivers/bcm2712/hdmi_audio_engine.cpp (MIT). */
 
 #include <stddef.h>
 #include <stdint.h>

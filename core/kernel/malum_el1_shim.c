@@ -716,6 +716,7 @@ uint32_t flagm_fp_regs(uint32_t w, uint64_t v[2], uint32_t fpcr) {
  * XNU globals populated by pe_fiq_init:
  *   g_gicd_va @ 0xfffffe000ace9098 (reg[0])
  *   g_gicc_va @ 0xfffffe000ace90a0 (reg[1] = GICC on GICv2, GICR on GICv3)
+ * The part for a non-secure GICv3 is by Sven Guenther (0x6e3078, MIT; pull requests 57 and 73 of Project Malum).
  */
 #ifndef VMA2_GICD_VA_PTR /* tests/early_irq_qemu.c has its own */
 #define VMA2_GICD_VA_PTR 0xfffffe000ace9098ULL

@@ -1,5 +1,8 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: MIT
+# The steps and their commands follow Malum's boards/raspberry-pi-5/installer/build_nvme_image.py (MIT), which follows
+# Pectin's tools by Cosmo (THIRD_PARTY_NOTICES.md, "Pectin installer"), and the ROCK 5B port's
+# build_rk3588_sd_image.py (pull request 57 of Project Malum) by Sven Guenther (0x6e3078, MIT).
 """Build the macOS 27.3.1 disk of the MediaTek MT6893 port (Retroid Pocket 4 Pro) on a Mac.
 
 usage: build_mt6893_image.py images IPSW --rootfs-dir DIR [--fetch-key]

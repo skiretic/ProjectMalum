@@ -22,7 +22,12 @@
  * bridge to Apple's code.
  *
  * The reset is from Linux's drivers/usb/mtu3/mtu3_plat.c, the supplies' 960 us from drivers/regulator/mt6359-regulator.c (both GPL-2.0).
- * No code taken. */
+ * No code taken.
+ *
+ * The hooks, the emulated configuration space and the look for a halted controller are from Malum's
+ * drivers/rp1/apple_usb.cpp (cam396, MIT), whose interrupts and handover follow Pectin's pull request 19
+ * (github.com/Cosmo/pectin, 0fdb947) by Cosmo, MIT: licenses/pectin.txt. The ROCK 5B port's rk3588_apple_usb.cpp
+ * (pull request 57 of Project Malum) was used as well; it is by Sven Guenther (0x6e3078, MIT). */
 
 #include <stddef.h>
 #include <stdint.h>
