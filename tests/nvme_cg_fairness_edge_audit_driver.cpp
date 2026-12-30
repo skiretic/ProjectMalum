@@ -5,7 +5,9 @@
  *   2. Promoted younger BgWrite must yield to older waiting BgWrite.
  *   3. Admitting the oldest waiter must preserve the next-oldest waiter's exact timestamp.
  *   4. Controller pace reset must not corrupt active intrusive wait lists.
- *   5. Real-thread multi-BG-writer stress, FG-saturation promotion order, and offline wakes.
+ *   5. Multi-BG-writer stress and FG-saturation promotion order. In virtual time (virtual_threads.hpp) for all that
+ *      is about time or order, and with real threads for races, where only the work done counts.
+ *   6. Offline wakes with real threads.
  */
 
 #include <atomic>
@@ -19,6 +21,7 @@
 
 #include "nvme_io_slots.hpp"
 #include "nvme_tail_chunk.hpp"
+#include "virtual_threads.hpp"
 
 namespace slots = malum::nvme::slots;
 namespace tail = malum::nvme::tail;
@@ -44,8 +47,11 @@ const char *g_case = "";
 
 std::atomic<bool> g_use_fake_clock{false};
 std::atomic<uint64_t> g_fake_now_us{100000ULL};
+VirtualThreads *g_virtual = nullptr; /* set: threads and clock are virtual */
+uint64_t g_preempt_ns = 0ULL; /* a virtual thread may lose the CPU this long before it takes the lock */
 
 uint64_t now_usec() noexcept {
+    if (g_virtual) return g_virtual->now_ns() / 1000u;
     if (g_use_fake_clock.load(std::memory_order_acquire)) {
         return g_fake_now_us.load(std::memory_order_acquire);
     }
@@ -57,7 +63,8 @@ struct IOLock {
     std::mutex m;
 };
 void kpi_IOLockLock(IOLock *l) noexcept {
-    l->m.lock();
+    if (g_virtual) g_virtual->maybe_preempt(g_preempt_ns);
+    l->m.lock(); /* a virtual thread never sleeps with it, so there it is free */
 }
 void kpi_IOLockUnlock(IOLock *l) noexcept {
     l->m.unlock();
@@ -80,6 +87,10 @@ thread_local uint64_t t_prepared_gen = 0ULL;
 thread_local uint64_t t_deadline_ns = 0ULL;
 
 void kpi_clock_get_uptime(uint64_t *out) noexcept {
+    if (g_virtual) {
+        *out = g_virtual->now_ns();
+        return;
+    }
     if (g_use_fake_clock.load(std::memory_order_acquire)) {
         *out = g_fake_now_us.load(std::memory_order_acquire) * 1000ULL;
         return;
@@ -90,12 +101,20 @@ void kpi_clock_get_uptime(uint64_t *out) noexcept {
 void kpi_nanoseconds_to_absolutetime(uint64_t ns, uint64_t *abs_out) noexcept {
     *abs_out = ns;
 }
-int kpi_assert_wait_deadline(void *, int, uint64_t deadline) noexcept {
+int kpi_assert_wait_deadline(void *event, int, uint64_t deadline) noexcept {
+    if (g_virtual) {
+        g_virtual->prepare(event, deadline);
+        return kThreadWaiting;
+    }
     t_prepared_gen = g_sleep_gen.load(std::memory_order_acquire);
     t_deadline_ns = deadline;
     return kThreadWaiting;
 }
 int kpi_thread_block(void *) noexcept {
+    if (g_virtual) {
+        (void)g_virtual->block();
+        return kThreadAwakened;
+    }
     std::unique_lock<std::mutex> ul(g_sleep_m);
     const uint64_t gen = t_prepared_gen;
     uint64_t now_ns = 0ULL;
@@ -106,11 +125,15 @@ int kpi_thread_block(void *) noexcept {
     }
     return kThreadAwakened;
 }
-int kpi_thread_wakeup_prim(void *, bool one_thread, int) noexcept {
+int kpi_thread_wakeup_prim(void *event, bool one_thread, int) noexcept {
     if (one_thread)
         g_wake_one_calls.fetch_add(1ULL, std::memory_order_relaxed);
     else
         g_wake_all_calls.fetch_add(1ULL, std::memory_order_relaxed);
+    if (g_virtual) {
+        g_virtual->wake(event, one_thread);
+        return 0;
+    }
     {
         std::lock_guard<std::mutex> lg(g_sleep_m);
         g_sleep_gen.fetch_add(1ULL, std::memory_order_release);
@@ -362,122 +385,215 @@ void test_fake_clock_oldest_preserved_after_admission() {
     g_use_fake_clock.store(false, std::memory_order_release);
 }
 
-void test_real_thread_multi_bg_and_saturation_order() {
-    g_case = "real_thread_multi_bg_and_saturation";
-    g_use_fake_clock.store(false, std::memory_order_release);
+void pause_us(uint32_t us) {
+    if (g_virtual)
+        g_virtual->sleep_ns(us * 1000ULL);
+    else
+        std::this_thread::sleep_for(std::chrono::microseconds(us));
+}
 
-    // Part A: 4 BG writers + 2 FG + 1 Bulk + 1 Flush for 160 ms
-    {
-        IOLock lk;
-        NvmeDriver d;
-        init_driver(d, lk);
-        std::atomic<bool> stop{false};
-        std::atomic<uint64_t> max_bg_wait_us{0ULL};
-        std::atomic<uint64_t> bg_cnt[4]{{0}, {0}, {0}, {0}};
-        auto rec = [&](uint64_t w) {
-            uint64_t cur = max_bg_wait_us.load(std::memory_order_relaxed);
-            while (w > cur && !max_bg_wait_us.compare_exchange_weak(cur, w, std::memory_order_relaxed)) {
-            }
-        };
+/* Real threads, or virtual ones. */
+struct Threads {
+    std::vector<std::thread> real;
+    std::vector<size_t> numbers;
+    template <typename F> void start(F body) {
+        if (g_virtual)
+            numbers.push_back(g_virtual->start(body));
+        else
+            real.emplace_back(body);
+    }
+    void join() {
+        for (auto n : numbers)
+            g_virtual->join(n);
+        for (auto &t : real)
+            t.join();
+    }
+};
 
-        std::vector<std::thread> ts;
-        for (int f = 0; f < 2; ++f) {
-            ts.emplace_back([&]() {
-                while (!stop.load(std::memory_order_acquire)) {
-                    int s = acquire_slot(d, tail::SlotClass::FgSmallRead, false);
-                    if (s < 0) break;
-                    std::this_thread::sleep_for(std::chrono::microseconds(60));
-                    release_slot(d, s, 4096u);
-                }
-            });
+struct Mixed {
+    uint64_t admitted[4];
+    uint64_t max_wait_us;
+    uint64_t overtaken; /* a BG writer got in although an older one was due (virtual threads only) */
+};
+
+/* 4 BG writers + 2 FG + 1 Bulk + 1 Flush: in virtual time for 160 ms, else until every BG writer got in 30 times.
+ * How long that takes depends on the machine. One that never gets in is found by the time limit in the .py. */
+Mixed run_mixed() {
+    IOLock lk;
+    NvmeDriver d;
+    init_driver(d, lk);
+    std::atomic<bool> stop{false};
+    std::atomic<uint64_t> max_bg_wait_us{0ULL}, overtaken{0ULL};
+    std::atomic<uint64_t> bg_cnt[4]{{0}, {0}, {0}, {0}};
+    auto rec = [&](uint64_t w) {
+        uint64_t cur = max_bg_wait_us.load(std::memory_order_relaxed);
+        while (w > cur && !max_bg_wait_us.compare_exchange_weak(cur, w, std::memory_order_relaxed)) {
         }
-        ts.emplace_back([&]() {
+    };
+
+    Threads ts;
+    for (int f = 0; f < 2; ++f) {
+        ts.start([&]() {
             while (!stop.load(std::memory_order_acquire)) {
-                int s = acquire_slot(d, tail::SlotClass::FgPriority, false);
+                int s = acquire_slot(d, tail::SlotClass::FgSmallRead, false);
                 if (s < 0) break;
-                std::this_thread::sleep_for(std::chrono::microseconds(100));
-                release_slot(d, s, 0u);
-                std::this_thread::sleep_for(std::chrono::microseconds(300));
+                pause_us(60);
+                release_slot(d, s, 4096u);
             }
         });
-        ts.emplace_back([&]() {
+    }
+    ts.start([&]() {
+        while (!stop.load(std::memory_order_acquire)) {
+            int s = acquire_slot(d, tail::SlotClass::FgPriority, false);
+            if (s < 0) break;
+            pause_us(100);
+            release_slot(d, s, 0u);
+            pause_us(300);
+        }
+    });
+    ts.start([&]() {
+        while (!stop.load(std::memory_order_acquire)) {
+            int s = acquire_slot(d, tail::SlotClass::Bulk, false);
+            if (s < 0) break;
+            pause_us(120);
+            release_slot(d, s, 256u * 1024u);
+        }
+    });
+    for (int b = 0; b < 4; ++b) {
+        ts.start([&, b]() {
             while (!stop.load(std::memory_order_acquire)) {
-                int s = acquire_slot(d, tail::SlotClass::Bulk, false);
+                uint64_t t0 = now_usec();
+                int s = acquire_slot(d, tail::SlotClass::BgWrite, true);
                 if (s < 0) break;
-                std::this_thread::sleep_for(std::chrono::microseconds(120));
+                const uint64_t now = now_usec();
+                if (g_virtual) { /* no other thread has run since this one got in */
+                    const tail::BgWaitNode *older = d.tail_pace.bg_write_wait_head;
+                    if (older && older->wait_start_us < t0 &&
+                        now - older->wait_start_us >= tail::bg_fair_yield_us(d.tail_cfg) &&
+                        tail::fg_read_active(d.tail_cfg, tail_state_locked(d, now)))
+                        ++overtaken;
+                }
+                rec(now - t0);
+                bg_cnt[b].fetch_add(1ULL, std::memory_order_relaxed);
+                pause_us(250);
                 release_slot(d, s, 256u * 1024u);
             }
         });
-        for (int b = 0; b < 4; ++b) {
-            ts.emplace_back([&, b]() {
-                while (!stop.load(std::memory_order_acquire)) {
-                    uint64_t t0 = now_usec();
-                    int s = acquire_slot(d, tail::SlotClass::BgWrite, true);
-                    if (s < 0) break;
-                    rec(now_usec() - t0);
-                    bg_cnt[b].fetch_add(1ULL, std::memory_order_relaxed);
-                    std::this_thread::sleep_for(std::chrono::microseconds(250));
-                    release_slot(d, s, 256u * 1024u);
-                }
-            });
-        }
-        std::this_thread::sleep_for(std::chrono::milliseconds(160));
-        stop.store(true, std::memory_order_release);
-        for (auto &t : ts)
-            t.join();
-
-        for (int b = 0; b < 4; ++b)
-            CHECK(bg_cnt[b].load() >= 30ULL);
-        CHECK(d.tail_bg_waiters == 0u && d.tail_bg_other_waiters == 0u);
-        CHECK(d.tail_pace.bg_write_wait_head == nullptr && d.tail_pace.bg_other_wait_head == nullptr);
-        CHECK(d.tail_oldest_bg_wait_us == 0ULL);
-        std::printf("  CG_4BG_MIXED: cnt=%llu/%llu/%llu/%llu max_wait_us=%llu\n",
-                    (unsigned long long)bg_cnt[0].load(), (unsigned long long)bg_cnt[1].load(),
-                    (unsigned long long)bg_cnt[2].load(), (unsigned long long)bg_cnt[3].load(),
-                    (unsigned long long)max_bg_wait_us.load());
     }
+    if (g_virtual) {
+        pause_us(160000);
+    } else {
+        for (auto &c : bg_cnt)
+            while (c.load(std::memory_order_relaxed) < 30ULL)
+                pause_us(200);
+    }
+    stop.store(true, std::memory_order_release);
+    ts.join();
 
-    // Part B: FG-reserve saturation (55 FG slots held -> free_slots == 8 == fg_reserve)
-    // with 3 staggered BG writers (B1 @ 0ms, B2 @ 2ms, B3 @ 4ms): B1 must promote first!
-    {
-        IOLock lk;
-        NvmeDriver d;
-        init_driver(d, lk);
-        std::vector<int> fg_held;
-        for (int i = 0; i < 55; ++i) {
-            int s = try_acquire_slot(d, tail::SlotClass::FgSmallRead, false);
+    CHECK(d.tail_bg_waiters == 0u && d.tail_bg_other_waiters == 0u);
+    CHECK(d.tail_pace.bg_write_wait_head == nullptr && d.tail_pace.bg_other_wait_head == nullptr);
+    CHECK(d.tail_oldest_bg_wait_us == 0ULL);
+    return {{bg_cnt[0].load(), bg_cnt[1].load(), bg_cnt[2].load(), bg_cnt[3].load()},
+            max_bg_wait_us.load(),
+            overtaken.load()};
+}
+
+struct Saturated {
+    int first;
+    uint64_t wait_us[3];
+    uint64_t promoted;
+};
+
+/* FG-reserve saturation (55 FG slots held -> free_slots == 8 == fg_reserve)
+ * with 3 staggered BG writers (B1 @ 0ms, B2 @ 2ms, B3 @ 4ms). */
+Saturated run_saturated() {
+    IOLock lk;
+    NvmeDriver d;
+    init_driver(d, lk);
+    std::vector<int> fg_held;
+    for (int i = 0; i < 55; ++i) {
+        int s = try_acquire_slot(d, tail::SlotClass::FgSmallRead, false);
+        CHECK(s >= 0);
+        fg_held.push_back(s);
+    }
+    std::atomic<int> first_admitted{-1};
+    std::atomic<uint64_t> wait_us[3]{{0}, {0}, {0}};
+    Threads bg;
+    for (int idx = 0; idx < 3; ++idx) {
+        bg.start([&, idx]() {
+            if (idx > 0) pause_us(static_cast<uint32_t>(idx) * 2000u);
+            uint64_t t0 = now_usec();
+            int s = acquire_slot(d, tail::SlotClass::BgWrite, true);
             CHECK(s >= 0);
-            fg_held.push_back(s);
-        }
-        std::atomic<int> first_admitted{-1};
-        std::atomic<uint64_t> wait_us[3]{{0}, {0}, {0}};
-        std::vector<std::thread> bg;
-        for (int idx = 0; idx < 3; ++idx) {
-            bg.emplace_back([&, idx]() {
-                if (idx > 0) std::this_thread::sleep_for(std::chrono::milliseconds(idx * 2));
-                uint64_t t0 = now_usec();
-                int s = acquire_slot(d, tail::SlotClass::BgWrite, true);
-                if (s >= 0) {
-                    int expected = -1;
-                    first_admitted.compare_exchange_strong(expected, idx, std::memory_order_acq_rel);
-                    wait_us[idx].store(now_usec() - t0, std::memory_order_relaxed);
-                    std::this_thread::sleep_for(std::chrono::microseconds(300));
-                    release_slot(d, s, 256u * 1024u);
-                }
-            });
-        }
-        for (auto &t : bg)
-            t.join();
-        for (int s : fg_held)
-            release_slot(d, s, 4096u);
-
-        CHECK(first_admitted.load() == 0);
-        CHECK(wait_us[0].load() >= 9000ULL && wait_us[0].load() < 16700ULL);
-        CHECK(d.tail_pace.bg_write_wait_head == nullptr && d.tail_oldest_bg_wait_us == 0ULL);
-        std::printf("  CG_FG_SAT_ORDER: first=%d waits_us=%llu/%llu/%llu promo=%llu\n", first_admitted.load(),
-                    (unsigned long long)wait_us[0].load(), (unsigned long long)wait_us[1].load(),
-                    (unsigned long long)wait_us[2].load(), (unsigned long long)d.tail_bg_promoted);
+            if (s >= 0) {
+                int expected = -1;
+                first_admitted.compare_exchange_strong(expected, idx, std::memory_order_acq_rel);
+                wait_us[idx].store(now_usec() - t0, std::memory_order_relaxed);
+                pause_us(300);
+                release_slot(d, s, 256u * 1024u);
+            }
+        });
     }
+    bg.join();
+    for (int s : fg_held)
+        release_slot(d, s, 4096u);
+    CHECK(d.tail_pace.bg_write_wait_head == nullptr && d.tail_oldest_bg_wait_us == 0ULL);
+    return {
+        first_admitted.load(), {wait_us[0].load(), wait_us[1].load(), wait_us[2].load()}, d.tail_bg_promoted};
+}
+
+void test_virtual_time_multi_bg_and_saturation_order() {
+    g_case = "virtual_time_multi_bg_and_saturation";
+    g_use_fake_clock.store(false, std::memory_order_release);
+    /* How late threads run: hardly, as on an idle machine, up to 5 ms, as on one with too much to do. There the
+     * driver can't keep its times, but the order must be right all the same. */
+    for (uint64_t late_us : {0ULL, 50ULL, 1000ULL, 5000ULL}) {
+        uint64_t least = ~0ULL, longest = 0ULL;
+        for (uint64_t seed = 1; seed <= 10; ++seed) {
+            Mixed m;
+            Saturated s;
+            {
+                VirtualThreads threads(seed, late_us * 1000u);
+                g_virtual = &threads;
+                g_preempt_ns = late_us * 100u;
+                m = run_mixed();
+                g_virtual = nullptr;
+            }
+            {
+                VirtualThreads threads(seed, late_us * 1000u);
+                g_virtual = &threads;
+                s = run_saturated();
+                g_virtual = nullptr;
+            }
+            CHECK(m.overtaken == 0ULL);
+            for (uint64_t n : m.admitted)
+                if (n < least) least = n;
+            if (m.max_wait_us > longest) longest = m.max_wait_us;
+            if (late_us <= 50u) {
+                for (uint64_t n : m.admitted)
+                    CHECK(n >= 30ULL);
+                CHECK(m.max_wait_us < 16700ULL);
+                CHECK(s.first == 0); /* B1 must promote first! */
+                CHECK(s.wait_us[0] >= 9000ULL && s.wait_us[0] < 16700ULL);
+            }
+        }
+        std::printf("  CG_VIRTUAL late=%lluus: least=%llu max_wait_us=%llu\n", (unsigned long long)late_us,
+                    (unsigned long long)least, (unsigned long long)longest);
+    }
+}
+
+void test_real_thread_multi_bg_and_saturation() {
+    g_case = "real_thread_multi_bg_and_saturation";
+    g_use_fake_clock.store(false, std::memory_order_release);
+    const Mixed m = run_mixed();
+    std::printf("  CG_4BG_MIXED: cnt=%llu/%llu/%llu/%llu max_wait_us=%llu\n",
+                (unsigned long long)m.admitted[0], (unsigned long long)m.admitted[1],
+                (unsigned long long)m.admitted[2], (unsigned long long)m.admitted[3],
+                (unsigned long long)m.max_wait_us);
+    const Saturated s = run_saturated();
+    std::printf("  CG_FG_SAT_ORDER: first=%d waits_us=%llu/%llu/%llu promo=%llu\n", s.first,
+                (unsigned long long)s.wait_us[0], (unsigned long long)s.wait_us[1],
+                (unsigned long long)s.wait_us[2], (unsigned long long)s.promoted);
 }
 
 void test_real_thread_offline_wake_mixed_waiters() {
@@ -541,7 +657,8 @@ int main() {
     test_fake_clock_sleeping_bulk_does_not_false_gate_bg_write();
     test_fake_clock_promoted_younger_yields_to_older_bg_write();
     test_fake_clock_oldest_preserved_after_admission();
-    test_real_thread_multi_bg_and_saturation_order();
+    test_virtual_time_multi_bg_and_saturation_order();
+    test_real_thread_multi_bg_and_saturation();
     test_real_thread_offline_wake_mixed_waiters();
     if (g_failures.load() != 0) {
         std::fprintf(stderr, "nvme_cg_fairness_edge_audit: %d FAILURES\n", g_failures.load());
