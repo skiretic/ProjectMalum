@@ -27,6 +27,8 @@ namespace slots = malum::nvme::slots;
 namespace lowqd = malum::nvme::lowqd;
 namespace tail = malum::nvme::tail;
 
+#include "virtual_threads.hpp"
+
 namespace {
 using Clock = std::chrono::steady_clock;
 
@@ -41,7 +43,10 @@ const char *g_case = "";
     } while (0)
 
 /* ---- Kernel stand-in (mirrors tests/nvme_irq_driver.cpp) ---- */
+VirtualThreads *g_virtual = nullptr; /* set: threads and clock are virtual */
+uint64_t g_preempt_ns = 0; /* the waiting thread may lose the CPU this long at each step to its sleep */
 uint64_t now_ns() {
+    if (g_virtual) return g_virtual->now_ns();
     return static_cast<uint64_t>(std::chrono::nanoseconds(Clock::now().time_since_epoch()).count());
 }
 uint64_t now_usec() {
@@ -59,7 +64,19 @@ std::mutex g_queue_lock;
 std::list<Waiter *> g_queue;
 thread_local Waiter t_waiter;
 
+/* I/O commands that the drive has got, and those of which it has told the driver, its interrupt handler included. A
+ * wait that runs out although the drive had told of every command has lost its wake-up. That holds however slow the
+ * machine is; with only one command at a time there is nothing else to wait for. */
+std::atomic<unsigned> g_submitted{0}, g_told{0}, g_lost{0};
+void wait_ran_out() {
+    if (g_told.load() == g_submitted.load()) ++g_lost;
+}
+
 int kpi_assert_wait_deadline(void *event, int, uint64_t deadline) {
+    if (g_virtual) {
+        g_virtual->prepare(event, deadline);
+        return kThreadWaiting;
+    }
     std::lock_guard held(g_queue_lock);
     t_waiter.event = event;
     t_waiter.deadline = deadline;
@@ -68,13 +85,21 @@ int kpi_assert_wait_deadline(void *event, int, uint64_t deadline) {
     return kThreadWaiting;
 }
 int kpi_thread_block(void *) {
+    if (g_virtual) {
+        if (!g_virtual->block()) wait_ran_out();
+        return 0;
+    }
     std::unique_lock held(g_queue_lock);
     const auto until = Clock::time_point(std::chrono::nanoseconds(t_waiter.deadline));
-    t_waiter.cv.wait_until(held, until, [] { return t_waiter.woken; });
+    if (!t_waiter.cv.wait_until(held, until, [] { return t_waiter.woken; })) wait_ran_out();
     g_queue.remove(&t_waiter);
     return 0;
 }
 int kpi_thread_wakeup_prim(void *event, bool one, int) {
+    if (g_virtual) {
+        g_virtual->wake(event, one);
+        return 0;
+    }
     std::lock_guard held(g_queue_lock);
     for (Waiter *w : g_queue) {
         if (w->event != event || w->woken) continue;
@@ -111,16 +136,30 @@ void mem_zero(void *to, size_t n) {
 std::atomic<uint64_t> g_pauses{0};
 void pause_io() {
     ++g_pauses;
-    std::this_thread::yield();
+    if (g_virtual)
+        g_virtual->sleep_ns(1000u);
+    else
+        std::this_thread::yield();
+}
+
+/* The waiting thread may lose the CPU here, so that the interrupt comes at every point of its way to sleep. Not the
+ * drive's thread: it holds the drive's lock. */
+thread_local bool t_waits_for_drive = false;
+void lose_cpu() {
+    if (g_virtual && t_waits_for_drive) g_virtual->maybe_preempt(g_preempt_ns);
 }
 
 std::mutex g_simple;
 struct KernelWait {
     bool init() { return true; }
-    uint64_t now_us() const { return now_usec(); }
+    uint64_t now_us() const {
+        lose_cpu();
+        return now_usec();
+    }
     void pause(uint64_t) const { pause_io(); }
     static bool may_sleep() { return true; }
     int lock() {
+        lose_cpu();
         g_simple.lock();
         return 0;
     }
@@ -165,13 +204,17 @@ void dsb_sy() {
     dsb_st();
 }
 void dsb_ld() {
+    lose_cpu();
     dsb_st();
 }
 template <typename P> bool wait_us_until(uint64_t us, uint32_t, P &&done) {
     const uint64_t start = now_usec();
     while (!done()) {
         if (now_usec() - start >= us) return false;
-        std::this_thread::yield();
+        if (g_virtual)
+            g_virtual->sleep_ns(1000u);
+        else
+            std::this_thread::yield();
     }
     return true;
 }
@@ -190,7 +233,6 @@ struct Drive {
     uint8_t admin_phase = 1, io_phase = 1;
     bool silent = false;
     bool hung = false;
-    bool hot_poll = false;
     unsigned delay_us = 60;
     std::atomic<unsigned> messages{0}, resets{0};
     struct Pending {
@@ -198,8 +240,10 @@ struct Drive {
         uint64_t due;
     };
     std::vector<Pending> pending;
+    unsigned posted = 0;
     bool stop = false;
     std::thread worker;
+    size_t virtual_worker = 0;
 
     Drive() {
         config[0x04 / 4] = 0x00100406u;
@@ -207,21 +251,33 @@ struct Drive {
         config[0x40 / 4] = 0x00007001u;
         config[kCap / 4] = 0x001F0011u;
         config[kCap / 4 + 1] = kTable;
-        worker = std::thread([this] { run(); });
+        g_submitted = g_told = g_lost = 0u;
+        if (g_virtual)
+            virtual_worker = g_virtual->start([this] { run(); });
+        else
+            worker = std::thread([this] { run(); });
     }
     ~Drive() {
         {
             std::lock_guard held(m);
             stop = true;
         }
+        wake_worker();
+        if (g_virtual)
+            g_virtual->join(virtual_worker);
+        else
+            worker.join();
+    }
+    void wake_worker() {
         cv.notify_all();
-        worker.join();
+        if (g_virtual) g_virtual->wake(this, false);
     }
     bool msix() const { return (config[kCap / 4] >> 30) == 2u; }
     void message() {
         if (silent || !msix() || (table[3] & 1u)) return;
         ++messages;
         nvme_interrupt(nullptr, nullptr, nullptr, 0);
+        g_told = posted;
     }
     void run();
     uint32_t rd32(uint32_t off);
@@ -329,8 +385,9 @@ void Drive::wr32(uint32_t off, uint32_t v) {
             const auto &c = reinterpret_cast<NvmeSqe *>(iosq)[io_tail];
             const unsigned dly = c.cdw15 ? c.cdw15 : delay_us;
             pending.push_back({c.cid, now_usec() + dly});
+            ++g_submitted;
         }
-        cv.notify_one();
+        wake_worker();
     }
 }
 void Drive::admin() {
@@ -353,16 +410,17 @@ void Drive::admin() {
 }
 void Drive::run() {
     for (;;) {
-        bool has_pending = false;
+        uint64_t next_us = 0;
         {
             std::unique_lock held(m);
-            if (pending.empty() && !stop && !hot_poll)
-                cv.wait(held, [this] { return stop || !pending.empty() || hot_poll; });
+            if (!g_virtual && pending.empty() && !stop)
+                cv.wait(held, [this] { return stop || !pending.empty(); });
             if (stop) return;
             const uint64_t now = now_usec();
-            bool posted = false;
+            const unsigned before = posted;
             for (auto it = pending.begin(); !hung && it != pending.end();) {
                 if (it->due > now) {
+                    if (!next_us || it->due < next_us) next_us = it->due;
                     ++it;
                     continue;
                 }
@@ -372,16 +430,19 @@ void Drive::run() {
                     io_cq = 0u;
                     io_phase ^= 1u;
                 }
-                posted = true;
+                ++posted;
                 it = pending.erase(it);
             }
-            if (posted && io_interrupts) message();
-            has_pending = !pending.empty() && !hung;
+            if (posted != before && io_interrupts) message();
         }
-        if (has_pending || hot_poll)
+        if (g_virtual) {
+            g_virtual->prepare(this, next_us ? next_us * 1000u : VirtualThreads::kForever);
+            (void)g_virtual->block();
+        } else if (next_us) {
             std::this_thread::yield();
-        else
+        } else {
             std::this_thread::sleep_for(std::chrono::microseconds(20));
+        }
     }
 }
 
@@ -536,9 +597,25 @@ void test_predictive_admission_and_hol_cpu_savings() {
     CHECK(resumed_spin);
 }
 
-/* ---- 2. Live multi-threaded await_io / MSI-X / wake-race / timeout / early-yield tests ---- */
+/* ---- 2. await_io / MSI-X / wake-race / timeout / early-yield tests with the drive in a thread of its own. What
+ * depends on microseconds is in virtual time: with real threads, a drive of 200 us is done before the driver ever
+ * looks if the machine takes the CPU away for that long, and then there is no sleep to see. ---- */
+struct Virtual {
+    VirtualThreads threads;
+    explicit Virtual(uint64_t seed = 1u, uint64_t preempt_ns = 0u) : threads(seed) {
+        g_virtual = &threads;
+        g_preempt_ns = preempt_ns;
+        t_waits_for_drive = true;
+    }
+    ~Virtual() {
+        t_waits_for_drive = false;
+        g_virtual = nullptr;
+    }
+};
+
 void test_live_modes_and_early_yield() {
     g_case = "live_modes_and_early_yield";
+    Virtual time;
     Drive drive;
     g_drive = &drive;
     IOLock lock;
@@ -568,7 +645,7 @@ void test_live_modes_and_early_yield() {
         CHECK(await_io(d, slot, 500000ULL, 4096ULL));
         release_slot(d, slot);
     }
-    CHECK(g_irq.stats().sleeps >= sleeps_ey + 5u);
+    CHECK(g_irq.stats().sleeps == sleeps_ey + 5u);
     CHECK(g_pauses.load() == pauses_before); /* ZERO busy-spin pauses! */
     CHECK(d.lowqd_spin.early_yields == 5u);
 
@@ -577,9 +654,7 @@ void test_live_modes_and_early_yield() {
     {
         std::lock_guard held(drive.m);
         drive.delay_us = 35u;
-        drive.hot_poll = true;
     }
-    drive.cv.notify_one();
     const uint64_t spun1 = g_irq.stats().spun;
     for (int iter = 0; iter < 8; ++iter) {
         slot = acquire_slot(d);
@@ -587,12 +662,8 @@ void test_live_modes_and_early_yield() {
         CHECK(await_io(d, slot, 500000ULL, 4096ULL));
         release_slot(d, slot);
     }
-    {
-        std::lock_guard held(drive.m);
-        drive.hot_poll = false;
-    }
-    CHECK(g_irq.stats().spun >= spun1 + 5u);
-    CHECK(d.lowqd_spin.hits >= 5u);
+    CHECK(g_irq.stats().spun == spun1 + 8u);
+    CHECK(d.lowqd_spin.hits == 8u);
 
     /* Slow 500us read (> 110 + 100 us severe miss) triggers immediate 1-miss backoff to 0 us early yield */
     d.lowqd_spin.configure(110u);
@@ -616,18 +687,21 @@ void test_live_modes_and_early_yield() {
     g_drive = nullptr;
 }
 
-void test_wake_race_boundary() {
-    g_case = "wake_race_boundary";
+/* Sweeps delays around the 60 us spin->sleep boundary and the 0 us early-yield boundary: no wake-up may be lost.
+ * Returns the slowest command, in microseconds. */
+uint64_t sweep_wake_races() {
     Drive drive;
     g_drive = &drive;
     IOLock lock;
     NvmeDriver d{};
     init_driver(d, lock, 60u);
-
-    /* Sweep delays around 60us spin->sleep boundary + 0us early-yield boundary: 0 lost wakeups. */
-    uint64_t max_op_us = 0u;
-    for (int iter = 0; iter < 200; ++iter) {
-        drive.delay_us = static_cast<unsigned>(45 + (iter % 50));
+    uint64_t slowest = 0u;
+    for (int iter = 0; iter < 300; ++iter) {
+        if (iter == 200) d.lowqd_spin.configure(1u);
+        {
+            std::lock_guard held(drive.m);
+            drive.delay_us = static_cast<unsigned>(iter < 200 ? 45 + iter % 50 : iter % 40);
+        }
         const uint64_t t0 = now_usec();
         int slot = acquire_slot(d);
         CHECK(slot >= 0);
@@ -637,32 +711,28 @@ void test_wake_race_boundary() {
         CHECK(await_io(d, slot, 500000ULL, 4096ULL));
         release_slot(d, slot);
         const uint64_t dt = now_usec() - t0;
-        if (dt > max_op_us) max_op_us = dt;
+        if (dt > slowest) slowest = dt;
     }
-    CHECK(max_op_us < 8000ULL);
-
-    /* Also stress 0us early-yield wake-race boundary (delays 0..40us) for 100 ops */
-    d.lowqd_spin.configure(1u);
-    uint64_t max_ey_us = 0u;
-    for (int iter = 0; iter < 100; ++iter) {
-        drive.delay_us = static_cast<unsigned>(iter % 40);
-        const uint64_t t0 = now_usec();
-        int slot = acquire_slot(d);
-        CHECK(slot >= 0);
-        NvmeSqe cmd{};
-        cmd.opc = kIoRead;
-        CHECK(issue_io(d, slot, cmd));
-        CHECK(await_io(d, slot, 500000ULL, 4096ULL));
-        release_slot(d, slot);
-        const uint64_t dt = now_usec() - t0;
-        if (dt > max_ey_us) max_ey_us = dt;
-    }
-    CHECK(max_ey_us < 8000ULL);
+    CHECK(g_lost.load() == 0u);
+    if (g_virtual) CHECK(g_irq.enabled()); /* real threads: three interrupts that come late also end that */
     g_drive = nullptr;
+    return slowest;
+}
+
+void test_wake_race_boundary() {
+    g_case = "wake_race_boundary, virtual time";
+    for (uint64_t seed = 1; seed <= 20; ++seed) {
+        Virtual time(seed, 20000u);
+        CHECK(sweep_wake_races() < 8000ULL); /* a lost wake-up costs a nap of 10 ms */
+    }
+    /* Real threads can meet at places where virtual ones don't. How long a command takes says nothing here. */
+    g_case = "wake_race_boundary, real threads";
+    (void)sweep_wake_races();
 }
 
 void test_poll_budget_cap_and_timeout_reset() {
     g_case = "poll_budget_and_timeout_reset";
+    Virtual time;
     Drive drive;
     g_drive = &drive;
     IOLock lock;
