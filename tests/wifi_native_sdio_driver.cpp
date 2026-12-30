@@ -33,7 +33,7 @@ namespace {
 
 void native_availability_and_card_capabilities() {
     constexpr uint32_t powered_on = 0xe0821803;
-    constexpr uint32_t offline = 0xe00002d9;
+    constexpr uint32_t offline = 0xe00002d7;
     uint8_t event[native::kDriverAvailabilityBytes];
     std::memset(event, 0x5a, sizeof(event));
     native::write_driver_availability(event, true, powered_on);

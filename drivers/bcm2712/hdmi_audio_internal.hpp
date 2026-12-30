@@ -222,7 +222,7 @@ inline constexpr uint64_t kProbeSpinNs = 750000ULL; /* T_probe = 750 µs (spec 1
 inline constexpr uint32_t kProbeRateFactor = 4u;
 
 /* IOAudioEngine startEngine returns kIOReturnOffline = 0xe00002d7 on hardware start failure
- * (spec 13.4 step 4: note vma2_kpi.hpp's kIOReturnOffline alias is 0xe00002d9 = NotAttached). */
+ * (spec 13.4 step 4). */
 inline constexpr int32_t kOfflineReturn = static_cast<int32_t>(0xe00002d7U);
 
 /* kIOReturnNoResources = 0xe00002be per IOKit/IOReturn.h (spec 13.4 step 2: null engine work
