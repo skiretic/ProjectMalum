@@ -85,7 +85,7 @@ PARTS = {
     "sim_bt": ("-DMALUM_BT_SIM", SIM_BT_SOURCES),
 }
 VMM_HOOK = "malum_mt6893_vmm_hook"
-ENTRY = "malum_mt6893_before_find_bsd_root"
+ENTRY = BOARD.entry
 MSI_FRAME = "malum_apple_usb_msi_frame"
 HALT_HOOK = "malum_halt_hook"
 HALT_RESTART, HALT_RESTART_HOOK, PACIBSP = "kpi_PEHaltRestartInternal", "malum_mt6893_halt_restart_hook", 0xD503237F
@@ -195,9 +195,8 @@ RW_VA, RW_MAX = KEXT_RW_VA + TRACE_RING_BYTES, KEXT_RW_MAX - TRACE_RING_BYTES
 FAR_BSS_SOURCES = (*BOARD.far_bss, "wifi_native_registry.cpp")
 # Code in RX2: the radios, with everything that only one of the parts needs. RX is nearly full.
 FAR_TEXT_SOURCES = (*BOARD.far_text, *(name for name, _ in WIFI_SOURCES), "mt6893_wifi_radio.cpp")
-# Cortex-A55 and Cortex-A78: code for the A55 runs on both.
 CXXFLAGS = (
-    "--target=aarch64-none-elf", "-mcpu=cortex-a55", "-std=c++20", "-ffreestanding", "-nostdinc++", "-nostdlib",
+    "--target=aarch64-none-elf", f"-mcpu={BOARD.cpu}", "-std=c++20", "-ffreestanding", "-nostdinc++", "-nostdlib",
     "-ffixed-x18", "-fno-unroll-loops", "-ffunction-sections", "-fdata-sections", "-mgeneral-regs-only",
     "-fno-omit-frame-pointer", "-mstrict-align", "-fno-pic", "-fno-pie", "-fno-exceptions", "-fno-rtti",
     "-fno-stack-protector", "-fno-threadsafe-statics", "-fno-use-cxa-atexit", "-fno-builtin", "-Wall", "-Wextra",
@@ -297,6 +296,35 @@ def find_halt_restart(ref: bytes, symbols: dict[str, int]) -> int:
     return target
 
 
+def kernel_addresses(kc_ref: Path | None) -> dict[str, int]:
+    """What the kext uses of the kernel and gen_vma2_kpi.py does not give; made-up addresses without a kernelcache.
+    build_malum_kext.py calls this too (board.toml, addresses)."""
+    symbols = [(name, symbol, synthetic) for name, symbol, _, synthetic in WATCH_HOOKS] + [*EXTRA_KPI]
+    if not kc_ref:
+        return {
+            **{name: synthetic for name, _, synthetic in symbols},
+            **{name: 0xFFFFFE00071F1000 + 0x100 * i for i, name in enumerate(HOOKED_BODIES)},
+            **{f[0]: f[3] for f in FOUND_BY_STRINGS},
+            **{name: 0xFFFFFE00071F3000 + 4 * i for i, name in enumerate(RT_LIMITS)},
+            "kpi_IOSurface_cache_mode_stored": 0xFFFFFE00071F4000,
+            HALT_RESTART: 0xFFFFFE00071F3F00,
+            **{name: 0xFFFFFE00071F3E00 + 0x80 * i for i, name in enumerate(ACCOUNTING)},
+            PANIC: 0xFFFFFE00071F1100,
+        }
+    ref, ref_symbols = kc_ref.read_bytes(), gen_vma2_kpi.load_symbols(kc_ref)[0]
+    check_thread_priorities(ref)
+    return {
+        **{name: ref_symbols[symbol] for name, symbol, _ in symbols},
+        **{name: ref_symbols[symbol] + 4 for name, symbol in HOOKED_BODIES.items()},
+        **find_unexported(ref),
+        **find_rt_limits(ref),
+        HALT_RESTART: find_halt_restart(ref, ref_symbols),
+        **find_accounting(ref, ref_symbols),
+        "kpi_IOSurface_cache_mode_stored": find_cache_mode_store(ref, ref_symbols) + 4,
+        PANIC: find_panic_trap(ref, ref_symbols["_panic"]),
+    }
+
+
 def build(out: Path, kc_ref: Path | None, *, parts: tuple[str, ...] = (),
           defines: tuple[str, ...] = ()) -> tuple[bytes, bytes, bytes, bytes, bytes, dict[str, int]]:
     """Compile and link; without kc_ref against synthetic KPI addresses. Returns RO, RX, RX2, RW, the
@@ -314,26 +342,9 @@ def build(out: Path, kc_ref: Path | None, *, parts: tuple[str, ...] = (),
         objs.append(str(obj))
     script = out / "mt6893_kext.ld"
     text = generate_linker_script(out / "vma2_kpi_addrs.ld", rw_va=RW_VA, far_sources=FAR_TEXT_SOURCES,
-                                  far_bss_sources=FAR_BSS_SOURCES)
+                                  far_bss_sources=FAR_BSS_SOURCES, entry=ENTRY)
     ref_symbols = gen_vma2_kpi.load_symbols(kc_ref)[0] if kc_ref else {}
-    text += "".join(f"PROVIDE({name} = {ref_symbols[symbol] if kc_ref else synthetic:#x});\n"
-                    for name, symbol, synthetic in [(n, s, a) for n, s, _, a in WATCH_HOOKS] + [*EXTRA_KPI])
-    text += "".join(f"PROVIDE({name} = {ref_symbols[symbol] + 4 if kc_ref else 0xFFFFFE00071F1000 + 0x100 * i:#x});\n"
-                    for i, (name, symbol) in enumerate(HOOKED_BODIES.items()))
-    if kc_ref:
-        ref = kc_ref.read_bytes()
-        check_thread_priorities(ref)
-        unexported = find_unexported(ref) | find_rt_limits(ref) | {HALT_RESTART: find_halt_restart(ref, ref_symbols)}
-        unexported |= find_accounting(ref, ref_symbols)
-        unexported["kpi_IOSurface_cache_mode_stored"] = find_cache_mode_store(ref, ref_symbols) + 4
-        unexported[PANIC] = find_panic_trap(ref, ref_symbols["_panic"])
-    else:
-        unexported = {f[0]: f[3] for f in FOUND_BY_STRINGS} | {n: 0xFFFFFE00071F3000 + 4 * i for i, n in enumerate(RT_LIMITS)}
-        unexported["kpi_IOSurface_cache_mode_stored"] = 0xFFFFFE00071F4000
-        unexported[HALT_RESTART] = 0xFFFFFE00071F3F00
-        unexported |= {name: 0xFFFFFE00071F3E00 + 0x80 * i for i, name in enumerate(ACCOUNTING)}
-        unexported[PANIC] = 0xFFFFFE00071F1100
-    text += "".join(f"PROVIDE({name} = {va:#x});\n" for name, va in unexported.items())
+    text += "".join(f"PROVIDE({name} = {va:#x});\n" for name, va in kernel_addresses(kc_ref).items())
     region = f"  . = {RW_VA:#x};\n"
     if text.count(region) != 1:
         raise RuntimeError("the linker script has no single place for RW")
@@ -341,10 +352,9 @@ def build(out: Path, kc_ref: Path | None, *, parts: tuple[str, ...] = (),
     if "wifi" in parts or "sim_wifi" in parts:
         text += "".join(f"PROVIDE({name} = {ref_symbols[symbol] if kc_ref else 0xFFFFFE00071F2000 + 0x100 * i:#x});\n"
                         for i, (name, symbol) in enumerate(SIM_WIFI_SYMBOLS.items()))
-    script.write_text(text.replace("ENTRY(malum_pi5_before_find_bsd_root)", f"ENTRY({ENTRY})"))
+    script.write_text(text)
     elf = out / "mt6893_kext.elf"
-    roots = (ENTRY, MSI_FRAME, HALT_HOOK, VALIDATE_HOOK, HALT_RESTART_HOOK, CACHE_MODE_HOOK, PANIC_HOOK,
-             VMM_HOOK)
+    roots = (ENTRY, *BOARD.hooks)
     # --icf=safe: functions with the same code are there once, but not those whose address somebody takes. For the space.
     subprocess.run(["ld.lld", "-T", str(script), "--gc-sections", "--icf=safe", "-z", "max-page-size=16384", *[f"--undefined={root}" for root in roots],
                     *objs, "-o", str(elf)], check=True)

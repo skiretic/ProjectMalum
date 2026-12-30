@@ -16,6 +16,20 @@ drivers = [
     "rp1",
 ]
 
+# Cortex-A55 and Cortex-A78: code for the A55 runs on both.
+cpu = "cortex-a55"
+entry = "malum_mt6893_before_find_bsd_root"
+hooks = [
+    "malum_apple_usb_msi_frame",
+    "malum_halt_hook",
+    "malum_mt6893_cs_validate_hook",
+    "malum_mt6893_halt_restart_hook",
+    "mt6893_iosurface_cache_mode",
+    "malum_mt6893_panic_hook",
+    "malum_mt6893_vmm_hook",
+]
+addresses = "build_mt6893_kext.py"
+
 # In link order.
 sources = [
     "osmetaclass_lock.cpp",

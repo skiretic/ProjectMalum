@@ -412,6 +412,18 @@ class TestMt6893Kext(unittest.TestCase):
                 mt.main(["--compile-only", "--synthetic-kpi", "--build-dir", td, *option])
                 self.assertEqual([p.name for p in Path(td).iterdir() if p.suffix in (".elf", ".bin")], [])
 
+    def test_common_builder_makes_the_same_objects(self) -> None:
+        """core/kext/build_malum_kext.py, which scripts/check.sh runs for every board."""
+        with tempfile.TemporaryDirectory() as td:
+            mt.build(Path(td) / "own", None)
+            for tools in ("gnu", "clang"):
+                subprocess.run([sys.executable, str(ROOT / "core/kext/build_malum_kext.py"), "--board", mt.BOARD.folder.name,
+                                "--experimental", "--compile-only", "--synthetic-kpi", "--build-dir", f"{td}/{tools}"],
+                               check=True, capture_output=True, env={**os.environ, "MALUM_TOOLS": tools})
+                own, common = ({p.name: p.read_bytes() for p in (Path(td) / d).glob("*.o")} for d in ("own", tools))
+                self.assertEqual(sorted(own), sorted(common))
+                self.assertEqual([name for name in own if own[name] != common[name]], [])
+
     def test_kext_never_uses_x18(self) -> None:
         """XNU reserves x18 and may change it in an interrupt."""
         objdump = shutil.which("llvm-objdump")
