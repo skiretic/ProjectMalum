@@ -1,8 +1,8 @@
+/* SPDX-License-Identifier: MIT */
 /* The buffers of a pass (drivers/v3d71/air2v3d/runtime/mfcs/pass_buffers.inc): the table finds the same ones as looking at all of them, in
  * passes of every size, also when buffers share a handle or an address, and it looks at few on the way.
  *   pass_buffers           PASSED or FAILED
- *   pass_buffers search    without the table, as it was: has to end with FAILED
- * SPDX-License-Identifier: MIT */
+ *   pass_buffers search    without the table, as it was: has to end with FAILED */
 #include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>

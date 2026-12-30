@@ -1,10 +1,10 @@
+/* SPDX-License-Identifier: MIT */
 /* many_buffers: a native Metal program that draws like a 3D scene, for minutes. Each object has its own vertices, indices and constants, and one
  * of 24 textures with levels; depth, blending, one pass of 1024x1024 for a picture, three pictures under way at most, nothing on the screen.
  *   many_buffers PLUGIN.bundle|- SECONDS [OBJECTS [LINE]]     OBJECTS: 500 if not given, 1000 at most. LINE: a line for so many seconds, 30 if not given
  * Prints pictures a second, the program's processor time for one, and that of the thread that encodes. The scene repeats after 32 pictures; one that
  * isn't what it was the first time is WRONG. Exit code 1: one was, or a command buffer failed.
- * MALUM_PASS_TABLE=0: a pass looks for its buffers one after the other, as before mfcs/pass_buffers.inc.
- * SPDX-License-Identifier: MIT */
+ * MALUM_PASS_TABLE=0: a pass looks for its buffers one after the other, as before mfcs/pass_buffers.inc. */
 #import <Foundation/Foundation.h>
 #import <Metal/Metal.h>
 #include <dispatch/dispatch.h>

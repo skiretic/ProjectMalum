@@ -9,10 +9,12 @@
  * Hardware facts from Linux (GPL-2.0): drivers/clk/mediatek/clk-mt6893-pg.c (its GPU islands begun by CtaNgH),
  * clk-mt6893-{topckgen,apmixedsys,infra_ao}.c and clk-pll.c, drivers/gpu/drm/panfrost/panfrost_device.c,
  * drivers/spmi/spmi-mtk-pmif.c, drivers/soc/mediatek/mtk-pmic-wrap.c, the mt6315 and mt6359 drivers in
- * drivers/regulator, and the MT6893 device tree; the order of the islands and supplies, bus protection, MFG
- * configuration and time stamp from the vendor's kernel (GPL-2.0); the operating point and the state after Linux from
- * measurements on the device.
+ * drivers/regulator, and the MT6893 device tree; the order of the islands, bus protection, MFG configuration and time stamp
+ * from the vendor's kernel (GPL-2.0); the operating point and the state after Linux from measurements on the device.
  * island_on(), release_bus() and configure() follow these sources step by step. To be rewritten from the facts alone.
+ *
+ * The order in which the supplies go on, the GPU's before its SRAM's, is the one in that panfrost_device.c. Another
+ * vendor's MT6893 kernel switches the SRAM's on first. Not tried here: both were on already at every start in our logs.
  */
 
 #include <stddef.h>
