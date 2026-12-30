@@ -67,6 +67,21 @@ What the device needs and QEMU's machine, without EL3 and started cleanly, does 
 - The device tree may only describe the redistributors that exist, 8 of them.
 - Some private interrupts are always asserted. Only the timer's is enabled.
 
+## What not to do
+
+Each of these cost time on this device.
+
+- **Don't read all registers of the power chip**, for example through Linux's regmap debugfs. Linux reset within a minute. Read single registers from a list.
+- **Don't write to memory that belongs to the firmware**, also not from Linux. The device reset itself about a minute after test marks in three
+  reserved areas. Reading them did no harm.
+- **Don't touch a block whose clock is off.** The access can hang the bus, and only the watchdog ends that.
+- **No atomic instructions while the MMU is off.** They end in a bus error. QEMU doesn't show that.
+- **No framebuffer with rows that aren't a multiple of 16 bytes.** The kernel panics early.
+- **Don't take `malum_safety=2` for silence.** It only turns the protection into messages. For a run without sound, `malum_audio=0` is needed as well.
+- **A script has to stop when a build fails.** One test ran with the old kernel and looked like a result.
+- **A test that passes says nothing about what it doesn't measure.** A headphone test and a speaker test passed all of their steps, and both were
+  silent. Measure the level in the chip or with the microphone.
+
 ## Cores and clocks
 
 The chip has four Cortex-A55 (cores 0 to 3) and four Cortex-A78 (4 to 6, and 7 with a larger cache). macOS starts on
