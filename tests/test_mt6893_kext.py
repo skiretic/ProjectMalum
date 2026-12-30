@@ -59,6 +59,7 @@ class TestMt6893Kext(unittest.TestCase):
 
     def test_start_of_sensors_and_gpu(self) -> None:
         self.run_cpp("mt6893_sensor_start_test.cpp")
+        self.run_cpp("mt6893_heat_stop_test.cpp")
         self.run_cpp("mt6893_gpu_start_test.cpp")
 
     def test_write_window(self) -> None:

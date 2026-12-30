@@ -30,6 +30,7 @@
 #include "../../../boards/experimental/retroid-pocket-4-pro/boot/ramlog.h"
 #include "malum_platform.hpp"
 #include "mt6893_fan_start.h"
+#include "mt6893_heat_stop.hpp"
 #include "mt6893_i2c.hpp"
 #include "mt6893_pmic.hpp"
 #include "mt6893_port_power.hpp"
@@ -77,7 +78,7 @@ enum : uint32_t { kNotAsked, kAsking, kAnswered };
 
 struct State {
     bool real; /* false: QEMU, no hardware at all */
-    MmioRegion top, infra, gpio, pwm, lvts_cpu, lvts_soc, auxadc, log;
+    MmioRegion top, infra, gpio, pwm, lvts_cpu, lvts_soc, auxadc, log, reset_unit;
     Handover linux_values;
     Fuses fuses; /* after a start without Linux, until the sensors are set up */
     uint32_t
@@ -91,6 +92,9 @@ struct State {
     bool compared;
     uint32_t raw_sum, raw_same_since;
     uint32_t sensors_on; /* bit per sensor, for the log */
+    uint32_t
+        left_alone; /* bit per controller: nobody could set it up or disarm it, so its readings are not believed */
+    uint32_t armed;      /* bit per controller: resets the chip by itself (malum_heat_reset=1) */
     uint64_t run_end;    /* RL_LAST as loader.c set it, 0: the watchdog is not restarted */
     uint32_t mode, sim;
     bool stops_end_run; /* atomic */
@@ -230,7 +234,9 @@ bool read_soc(uint32_t now, bool fast, int32_t (&mc)[kSensors], int32_t &hottest
     hottest = kUnknownMc;
     for (const LvtsController &c : kLvts) {
         const MmioRegion &r = c.cpu ? g.lvts_cpu : g.lvts_soc;
-        const uint32_t on = (r.rd32(c.offset + kLvtsClock) & 1u) != 0u ? r.rd32(c.offset + kLvtsEnable) : 0u;
+        const bool used =
+            (g.left_alone >> (&c - kLvts) & 1u) == 0u && (r.rd32(c.offset + kLvtsClock) & 1u) != 0u;
+        const uint32_t on = used ? r.rd32(c.offset + kLvtsEnable) : 0u;
         for (uint32_t i = 0u; i < c.sensors; ++i, ++index) {
             mc[index] = kUnknownMc;
             if ((on & (1u << i)) == 0u || r.rd32(c.offset + kLvtsScale + 4u * i) == 0u) continue;
@@ -380,6 +386,190 @@ void check_second_charger(uint32_t wait_ms) noexcept {
     __atomic_store_n(&g.charger2, state, __ATOMIC_RELEASE);
 }
 
+/* One controller of the sensors, for mt6893_sensor_start.hpp and mt6893_heat_stop.hpp. */
+struct Controller {
+    const MmioRegion &block;
+    uint32_t base;
+    uint32_t rd32(uint32_t offset) const noexcept { return block.rd32(base + offset); }
+    void wr32(uint32_t offset, uint32_t value) const noexcept { block.wr32(base + offset, value); }
+    uint64_t now_us() const noexcept { return now_usec(); }
+    void spin_us(uint32_t us) const noexcept { udelay(us); }
+    void sleep_ms(uint32_t ms) const noexcept { kpi_IOSleep(ms); }
+    uint32_t reset_rd(uint32_t offset) const noexcept { return g.reset_unit.rd32(offset); }
+    void reset_wr(uint32_t offset, uint32_t value) const noexcept { g.reset_unit.wr32(offset, value); }
+    bool clock_runs() const noexcept { return (rd32(kLvtsClock) & 1u) != 0u; }
+};
+Controller controller(uint32_t i) noexcept {
+    return {kLvts[i].cpu ? g.lvts_cpu : g.lvts_soc, kLvts[i].offset};
+}
+
+/* The chip's own reset on overheating (mt6893_heat_stop.hpp), the last net below the limits of this file. Off without
+ * malum_heat_reset. It has to be disarmed before the sensors change, before another system starts and before sleep: a sensor
+ * that isn't measured reads 0, and that is hotter than any limit. */
+namespace heat_reset {
+constexpr uint32_t kInterrupts = 0x0Cu, kChoice = 0xC0u, kLimits[] = {0xC4u, 0xC8u, 0xCCu};
+constexpr uint32_t kMap = 0x40u, kStages = 0x10u, kStage3 = 1u << 31, kOffset = 0xFFFFu;
+constexpr uint32_t kShield = 0x3FFFu;   /* added to a reading: far colder than any limit */
+constexpr uint32_t kTenDegrees = 649u;  /* in units of a reading */
+constexpr uint32_t kHeatBit = 1u << 18; /* in both registers of the reset unit */
+constexpr int32_t kLimitMc = 117000;
+constexpr uint32_t kCpuAndGpu[] = {0u, 1u, 2u, 4u}; /* controllers; the first sensor of each */
+constexpr uint32_t kUnitListens = 0x30u, kUnitInterrupts = 0x34u;
+
+/* A limit in degrees: the number itself would tell this chip's calibration. */
+int32_t limit_c(uint32_t limit) noexcept {
+    return limit == 0u ? 0 : lvts_mc(limit, g.linux_values.golden) / 1000;
+}
+void log_unit() noexcept {
+    klog("[MT6893-SAFETY] as found: reset unit %#x %#x\n", g.reset_unit.rd32(kUnitListens),
+         g.reset_unit.rd32(kUnitInterrupts));
+}
+/* What an earlier program has set. */
+struct Found {
+    uint32_t measured, map, scale[4], interrupts, choice, limits[3];
+    bool any() const noexcept { return (choice | limits[0] | limits[1] | limits[2]) != 0u; }
+};
+/* Reads only. The controller's clock has to run. */
+Found look(const Controller &c) noexcept {
+    Found f{c.rd32(kLvtsEnable), c.rd32(kMap), {}, c.rd32(kInterrupts), c.rd32(kChoice), {}};
+    for (uint32_t n = 0u; n < 4u; ++n)
+        f.scale[n] = c.rd32(kLvtsScale + 4u * n);
+    for (uint32_t n = 0u; n < 3u; ++n)
+        f.limits[n] = c.rd32(kLimits[n]);
+    return f;
+}
+void log_found(uint32_t i, const Found &f) noexcept {
+    klog("[MT6893-SAFETY] as found: sensor controller %u: measures %#x, interrupts %#x, protection %#x, "
+         "limits %d %d %d "
+         "(0: none)%s\n",
+         i, f.measured, f.interrupts, f.choice, limit_c(f.limits[0]), limit_c(f.limits[1]),
+         limit_c(f.limits[2]),
+         ((f.limits[0] | f.limits[1] | f.limits[2]) >> 16) != 0u ? ", and higher bits" : "");
+}
+/* From any state. False: this controller's readings are not to be believed. */
+bool disarm(uint32_t i) noexcept {
+    const Controller c = controller(i);
+    if (mt6893_heat_stop::disarm(c, nullptr)) return true;
+    g.left_alone |= 1u << i;
+    klog("[MT6893-SAFETY] heat reset: controller %u CAN'T BE DISARMED, its sensors are not used. The reset "
+         "unit may be "
+         "deaf for the others, too (%#x %#x)\n",
+         i, g.reset_unit.rd32(kUnitListens), g.reset_unit.rd32(kUnitInterrupts));
+    return false;
+}
+/* Null if the limits that were found mean the same with the sensors as they are set up now, or why not. */
+const char *still_right(const Controller &c, const Found &f) noexcept {
+    const uint32_t kind = f.choice >> 16 & 3u, one = 1u << (f.choice >> 18 & 3u), now = c.rd32(kLvtsEnable);
+    if (kind == 3u) return "nobody knows what it compares";
+    const uint32_t compared = kind == 2u ? one : 15u; /* the mean and the maximum are made of all four */
+    if (((now ^ f.measured) & compared) != 0u || (now & compared) == 0u || c.rd32(kMap) != f.map)
+        return "other sensors are measured now";
+    for (uint32_t n = 0u; n < 4u; ++n) {
+        if ((now & compared & 1u << n) == 0u) continue;
+        const uint32_t scale = c.rd32(kLvtsScale + 4u * n), reading = c.rd32(kLvtsReading + 4u * n);
+        const uint32_t apart = scale > f.scale[n] ? scale - f.scale[n] : f.scale[n] - scale;
+        if (100u * apart > scale) return "with the new scale it means another temperature";
+        if ((reading & kLvtsValid) == 0u) return "a reading is missing";
+        if ((reading & 0xFFFFu) + (f.choice & kOffset) < (f.limits[2] & 0xFFFFu) + kTenDegrees)
+            return "the limit is less than 10 degrees away";
+    }
+    return nullptr;
+}
+bool write_back(const Controller &c, const Found &f) noexcept {
+    const auto stays = [&](uint32_t choice) {
+        const Found now = look(c);
+        return now.choice == choice && now.limits[0] == f.limits[0] && now.limits[1] == f.limits[1] &&
+               now.limits[2] == f.limits[2];
+    };
+    const uint32_t shield = (f.choice & ~kOffset) | kShield;
+    c.wr32(kChoice, shield);
+    for (uint32_t n = 0u; n < 3u; ++n)
+        c.wr32(kLimits[n], f.limits[n]);
+    if ((f.interrupts & kStage3) != 0u)
+        c.wr32(kInterrupts, c.rd32(kInterrupts) | kStage3); /* part of it for some */
+    if (!stays(shield)) return false;
+    c.wr32(kStages, kStage3);
+    kpi_IOSleep(kFirstRoundMs);
+    if ((c.rd32(kStages) & kStage3) != 0u) return false;
+    c.wr32(kChoice, f.choice);
+    return stays(f.choice);
+}
+/* The chip had this protection before the set-up of the sensors, and gets it back right after it. */
+void put_back(uint32_t i, const Controller &c, const Found &f) noexcept {
+    kpi_IOSleep(kFirstRoundMs); /* until the readings are new ones */
+    const char *why = still_right(c, f);
+    if (!why && !write_back(c, f)) {
+        why = "it does not stay";
+        (void)disarm(i);
+    }
+    klog("[MT6893-SAFETY] heat reset: controller %u was armed at %d C before: %s%s\n", i,
+         limit_c(f.limits[2]),
+         why ? "NOT PUT BACK, the chip protects itself less now: " : "put back as found", why ? why : "");
+}
+/* What arm() or rehearse() said. False: end here. */
+bool log_result(uint32_t i, const char *what, const mt6893_heat_stop::Result &r) noexcept {
+    klog("[MT6893-SAFETY] heat reset: controller %u %s: %s%s\n", i, what, r.good ? "good" : "FAILED, ",
+         r.failure);
+    if (r.clean) return true;
+    g.left_alone |= 1u << i;
+    klog("[MT6893-SAFETY] heat reset: controller %u could not be put back, its sensors are not used. The "
+         "reset unit may "
+         "be deaf for the others, too\n",
+         i);
+    return false;
+}
+/* malum_heat_reset=1 arms, 2 rehearses on the first controller, 3 on all seven. Called when the sensors have just agreed with the
+ * board's, before the first reading is published: it takes a second for each sensor, and until then no clock is up. */
+void sensors_trusted() noexcept {
+    const uint32_t wanted = argument("malum_heat_reset", 0u);
+    if (wanted == 0u || wanted > 3u || g.linux_values.golden == 0u) return;
+    if (!clock_runs(kClockLvts)) return;
+    log_unit();
+    /* From the first arm() on, the reset unit listens to all of them. */
+    bool all = g.left_alone == 0u;
+    for (uint32_t i = 0u; i < kControllers; ++i)
+        if ((g.left_alone >> i & 1u) == 0u) all = disarm(i) && all;
+    if (!all) {
+        klog("[MT6893-SAFETY] heat reset: NOT ARMED, not every controller is disarmed\n");
+        return;
+    }
+    if (wanted == 1u) {
+        for (const uint32_t i : kCpuAndGpu) {
+            const Controller c = controller(i);
+            const auto r = mt6893_heat_stop::arm(c, 0u, g.linux_values.golden, kLimitMc, true);
+            if (r.good) g.armed |= 1u << i;
+            if (!log_result(i, "armed at 117 C", r)) break;
+        }
+        klog("[MT6893-SAFETY] heat reset: armed controllers %#x\n", g.armed);
+        return;
+    }
+    /* The firmware would get an interrupt that nobody asked for. */
+    if ((g.reset_unit.rd32(kUnitInterrupts) & kHeatBit) != 0u) {
+        klog("[MT6893-SAFETY] heat reset: NOT REHEARSED, the reset unit is set to interrupt\n");
+        return;
+    }
+    for (uint32_t i = 0u; i < (wanted == 2u ? 1u : kControllers); ++i) {
+        const Controller c = controller(i);
+        if (!log_result(i, "rehearsed", mt6893_heat_stop::rehearse(c, 0u, g.linux_values.golden))) break;
+    }
+    log_unit();
+}
+/* Once a minute. One that has lost its setting is taken out. */
+void check() noexcept {
+    for (uint32_t i = 0u; i < kControllers; ++i) {
+        if ((g.armed >> i & 1u) == 0u) continue;
+        const Controller c = controller(i);
+        if (clock_runs(kClockLvts) &&
+            mt6893_heat_stop::still_armed(c, 0u,
+                                          mt6893_heat_stop::threshold_for(g.linux_values.golden, kLimitMc)))
+            continue;
+        g.armed &= ~(1u << i);
+        klog("[MT6893-SAFETY] heat reset: controller %u IS NOT ARMED ANY MORE\n", i);
+        (void)disarm(i);
+    }
+}
+} // namespace heat_reset
+
 /* Readings that Linux's values contradict mean that the calibration does not belong to this start. Only "too cool" is
  * in doubt; anything hotter is believed. */
 void compare_with_linux(const int32_t (&mc)[kSensors], const Sample &s) noexcept {
@@ -400,7 +590,7 @@ void compare_with_linux(const int32_t (&mc)[kSensors], const Sample &s) noexcept
     }
     if (g.linux_values.board_mc != kUnknownMc)
         klog("[MT6893-SAFETY] board: Linux %d, now %d\n", g.linux_values.board_mc, s.board_mc);
-    if (!why) return;
+    if (!why) return heat_reset::sensors_trusted();
     g.suspect = true;
     klog("[MT6893-SAFETY] calibration not used: %s\n", why);
 }
@@ -544,7 +734,7 @@ void watch(void *) {
     __atomic_store_n(&g.start_us, start, __ATOMIC_RELEASE);
     const uint32_t log_s = argument("malum_safety_log", 0u);
     const uint32_t log_every = log_s == 0u || log_s > 60u ? kLogEveryMs : 1000u * log_s;
-    uint32_t log_at = 0u, bus_at = 0u, bus_every = kBusEveryMs, slow_at = 0u;
+    uint32_t log_at = 0u, bus_at = 0u, bus_every = kBusEveryMs, slow_at = 0u, armed_at = 0u;
     Sample known; /* with the last board and battery */
     bool forced = false, soon = false, test_silent = false;
     Stop reported = Stop::None;
@@ -595,6 +785,10 @@ void watch(void *) {
         publish(s, d, fan_ok);
         if (s.soc_ok) mt6893_sched_big::heat(s.soc_mc);
         if (clocks && !clocks->check(now_usec())) clocks_up(false);
+        if (g.armed != 0u && now >= armed_at) {
+            heat_reset::check();
+            armed_at = now + kLogEveryMs;
+        }
         if (now >= log_at || d.fan_forced != forced || d.stop != reported) {
             print(s, d, now / 1000u);
             if (now >= log_at) log_at = now + (now < 60000u && log_every > 10000u ? 10000u : log_every);
@@ -618,7 +812,7 @@ bool map_all() noexcept {
     return g.top.map(FAN_TOPCKGEN_PA, kBlock) && g.infra.map(FAN_INFRA_PA, kBlock) &&
            g.gpio.map(FAN_GPIO_PA, kBlock) && g.pwm.map(FAN_PWM_PA, kBlock) &&
            g.lvts_cpu.map(kLvtsCpuPhys, kBlock) && g.lvts_soc.map(kLvtsSocPhys, kBlock) &&
-           g.auxadc.map(kAuxadcPhys, kBlock);
+           g.auxadc.map(kAuxadcPhys, kBlock) && g.reset_unit.map(kResetUnitPhys, kBlock);
 }
 
 /* The same for the fuse values, which only a start without Linux has. */
@@ -651,45 +845,6 @@ void take_fuses(const MmioRegion &page) noexcept {
         g.cpu_fuses[i] = g.fuses.cpu[i];
 }
 
-/* One controller of the sensors, for mt6893_sensor_start.hpp. */
-struct Controller {
-    const MmioRegion &block;
-    uint32_t base;
-    uint32_t rd32(uint32_t offset) const noexcept { return block.rd32(base + offset); }
-    void wr32(uint32_t offset, uint32_t value) const noexcept { block.wr32(base + offset, value); }
-    uint64_t now_us() const noexcept { return now_usec(); }
-    void spin_us(uint32_t us) const noexcept { udelay(us); }
-    bool clock_runs() const noexcept { return (rd32(kLvtsClock) & 1u) != 0u; }
-};
-Controller controller(uint32_t i) noexcept {
-    return {kLvts[i].cpu ? g.lvts_cpu : g.lvts_soc, kLvts[i].offset};
-}
-
-/* The chip's own reset on overheating: only looked at here. */
-namespace heat_reset {
-constexpr uint32_t kInterrupts = 0x0Cu, kChoice = 0xC0u, kLimits[] = {0xC4u, 0xC8u, 0xCCu};
-constexpr uint32_t kUnitListens = 0x30u, kUnitInterrupts = 0x34u;
-
-/* A limit in degrees: the number itself would tell this chip's calibration. */
-int32_t limit_c(uint32_t limit) noexcept {
-    return limit == 0u ? 0 : lvts_mc(limit, g.linux_values.golden) / 1000;
-}
-void log_unit() noexcept {
-    MmioRegion unit;
-    if (unit.map(kResetUnitPhys, kBlock))
-        klog("[MT6893-SAFETY] as found: reset unit %#x %#x\n", unit.rd32(kUnitListens),
-             unit.rd32(kUnitInterrupts));
-}
-/* Reads only. The controller's clock has to run. */
-void log_found(uint32_t i, const Controller &c) noexcept {
-    const uint32_t limits[] = {c.rd32(kLimits[0]), c.rd32(kLimits[1]), c.rd32(kLimits[2])};
-    klog("[MT6893-SAFETY] as found: sensor controller %u: interrupts %#x, protection %#x, limits %d %d %d "
-         "(0: none)%s\n",
-         i, c.rd32(kInterrupts), c.rd32(kChoice), limit_c(limits[0]), limit_c(limits[1]), limit_c(limits[2]),
-         ((limits[0] | limits[1] | limits[2]) >> 16) != 0u ? ", and higher bits" : "");
-}
-} // namespace heat_reset
-
 /* Settings that do not read back are only logged: whether each of them can be read is not known. */
 void log_settings(uint32_t i, const Controller &c) noexcept {
     namespace start = mt6893_sensor_start::detail;
@@ -706,19 +861,29 @@ void log_settings(uint32_t i, const Controller &c) noexcept {
 /* Null, or why this controller is not used. It is then not measuring, and read_soc() counts its sensors as missing. */
 const char *set_up_controller(uint32_t i, uint32_t first, uint32_t &replaced) noexcept {
     const Controller c = controller(i);
-    if (!c.clock_runs()) {
+    const bool stood = !c.clock_runs();
+    if (stood) {
         c.wr32(kLvtsClock, 1u);
         if (!c.clock_runs()) return "its clock does not run";
-        heat_reset::log_found(i, c);
     }
+    const heat_reset::Found found = heat_reset::look(c);
+    if (stood) heat_reset::log_found(i, found);
+    /* Only if there is something to take away: a sensor that isn't measured for a moment would reset the chip. */
+    if (found.any() && !heat_reset::disarm(i)) return "it could not be disarmed";
     const auto result =
         mt6893_sensor_start::start_measuring(c, kLvts[i].sensors, g.fuses.gain + first, g.fuses.clock[i]);
     replaced += result.factory_counts;
-    if (!result.ready) return result.failure;
-    if (result.factory_counts == kLvts[i].sensors) { /* perhaps nothing answered at all */
+    const char *why = result.ready ? nullptr : result.failure;
+    if (!why && result.factory_counts == kLvts[i].sensors) { /* perhaps nothing answered at all */
         c.wr32(kLvtsEnable, 0u);
-        return "none of its own counts can be right";
+        why = "none of its own counts can be right";
     }
+    if (found.any() && !why) heat_reset::put_back(i, c, found);
+    if (found.any() && why)
+        klog("[MT6893-SAFETY] heat reset: controller %u was armed before and can't be now, the chip protects "
+             "itself less\n",
+             i);
+    if (why) return why;
     log_settings(i, c);
     return nullptr;
 }
@@ -730,7 +895,7 @@ void set_up_sensors() noexcept {
         heat_reset::log_unit();
         for (uint32_t i = 0u; i < kControllers; ++i)
             if (const Controller c = controller(i); c.clock_runs())
-                heat_reset::log_found(i, c);
+                heat_reset::log_found(i, heat_reset::look(c));
             else
                 klog("[MT6893-SAFETY] as found: sensor controller %u has no clock\n", i);
         for (uint32_t i = 0u; i < kControllers; first += kLvts[i++].sensors)

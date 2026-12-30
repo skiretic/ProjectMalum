@@ -55,6 +55,7 @@ struct FakeMmio {
 } // namespace malum
 #define MALUM_HOST_TEST 1
 #define MmioRegion FakeMmio
+#define udelay ::kpi_IODelay /* the model's time, not this computer's */
 #define cpu_cache_clean_inv(va, len) ((void)(va), (void)(len))
 #include "../drivers/experimental/mt6893/mt6893_i2c.cpp"
 #include "../drivers/experimental/mt6893/mt6893_pmic.cpp"
@@ -112,10 +113,15 @@ struct Lvts {
     uint32_t connect;
     uint32_t stays; /* a register that takes no value, 0: none */
     uint64_t since; /* when it began to measure */
+    uint64_t told;  /* when the last command was written */
     std::map<uint32_t, uint32_t> analog;
 };
 std::map<uint64_t, Lvts> g_lvts;
-uint32_t g_limit_writes, g_heat_resets;
+uint32_t g_heat_resets, g_limit_writes;
+bool g_comparing;                  /* the hardware itself reads */
+bool g_limit_bends;                /* never quite right, but it can be taken away */
+uint64_t g_limit_sticks;           /* this controller takes one limit, not quite right, and never another */
+std::map<uint64_t, bool> g_stage3; /* a controller has seen its limit */
 int32_t g_cool_sensor; /* its fuse value is another chip's: -1 none */
 
 constexpr uint32_t kCharger2 = 3u << 16 | 0x1Au << 8;
@@ -139,22 +145,47 @@ int32_t controller(uint64_t pa, uint32_t &first) {
     }
     return -1;
 }
+/* The chip's own reset: compares the reading with the limit, from every state that is left between two writes. A sensor that isn't
+ * measured reads 0, and that is hotter than any limit. True: too hot. */
+bool compare_heat(uint64_t base) {
+    const uint32_t choice = reg(base + 0xC0u), limit = reg(base + 0xCCu), sensor = choice >> 18 & 3u;
+    if (limit == 0u) return false;
+    const bool listens = (reg(0x10007030u) & 1u << 18) && !(reg(0x10007034u) & 1u << 18);
+    CHECK(!listens || (choice >> 16 & 3u) == 2u || (choice & 0xFFFFu) >= limit); /* only one chosen sensor */
+    g_comparing = true;
+    const uint32_t reading = (reg(base) >> sensor & 1u) ? read(base + 0x90u + 4u * sensor) & 0xFFFFu : 0u;
+    g_comparing = false;
+    if (reading + (choice & 0xFFFFu) >= limit) return false;
+    g_stage3[base] = true;
+    if (listens) ++g_heat_resets;
+    return true;
+}
 void lvts_write(uint64_t pa, uint32_t v) {
     uint32_t first = 0u;
     const int32_t number = controller(pa, first);
-    CHECK(g_cold && number >= 0 && !(reg(0x10001090u) & 1u << 10));
-    if (number < 0) return;
     const uint64_t base = pa & ~0xFFULL;
     const uint32_t off = static_cast<uint32_t>(pa - base);
+    const bool own_reset = off == 0x0Cu || off == 0x10u || (off >= 0xC0u && off < 0xD0u);
+    /* After Linux nothing but the chip's own reset is ever changed, and that only if it was asked for. */
+    CHECK((g_cold || (own_reset && g_args.find("malum_heat_reset=") != std::string::npos)) && number >= 0 &&
+          !(reg(0x10001090u) & 1u << 10));
+    if (number < 0) return;
     Lvts &l = g_lvts[base];
     CHECK(off == 0xE4u || (reg(base + 0xE4u) & 1u));
-    if (off >= 0xC0u && off < 0xD0u) ++g_limit_writes;
     if (off == 0u && (v & 15u)) l.since = g_now_us;
-    if (l.stays == 0u || off != l.stays) reg(pa) = v;
-    /* The chip's own reset: a sensor that isn't measured reads 0, and that is hotter than any limit. */
-    const uint32_t shield = reg(base + 0xC0u) & 0xFFFFu, limit = reg(base + 0xCCu);
-    if (limit != 0u && shield < limit && !(reg(base) & 15u)) ++g_heat_resets;
+    if (off == 0x10u || (off >= 0xC0u && off < 0xD0u)) ++g_limit_writes;
+    if (off == 0x10u) {
+        CHECK(v == 1u << 31);
+        g_stage3[base] = false;
+    } else if (l.stays == 0u || off != l.stays) {
+        reg(pa) = v;
+    }
+    if (g_limit_sticks == base && off == 0xCCu && v != 0u)
+        reg(pa) = v - 1u, l.stays = g_limit_bends ? 0u : off;
+    (void)compare_heat(base);
     if (off != 0x50u) return;
+    CHECK(g_now_us - l.told >= 5u); /* it holds one command */
+    l.told = g_now_us;
     CHECK((v & 1u << 24) && !(reg(base) & 15u)); /* never while it measures */
     if (l.dead) return;
     reg(pa) = v & ~(1u << 24);
@@ -225,6 +256,10 @@ uint32_t read(uint64_t pa) {
         CHECK(!stopped(0x90u, 1u << 10));
         const uint32_t off = static_cast<uint32_t>(pa - base) & 0xFFu;
         if (g_cold) CHECK(off == 0xE4u || (reg((pa & ~0xFFULL) + 0xE4u) & 1u)); /* could hang */
+        if (off == 0x10u) {
+            (void)compare_heat(pa & ~0xFFULL);
+            return g_stage3[pa & ~0xFFULL] ? 1u << 31 : 0u;
+        }
         if (off < 0x90u || off >= 0xA0u) return reg(pa);
         if (g_lvts_dead) return 0u;
         if (!g_lvts_frozen) ++g_noise;
@@ -238,12 +273,14 @@ uint32_t read(uint64_t pa) {
             Lvts &l = g_lvts[at];
             const uint32_t i = (off - 0x90u) / 4u, right = clock_of(n) * gain(first + i) >> 14;
             if (!(reg(at) >> i & 1u) || !(reg(at) & 1u << 9) || l.dead) return 0u;
-            CHECK(g_now_us - l.since >= 2000u); /* until then it could be a result from before */
-            CHECK(l.stays != 0u ||
-                  (reg(at + 0x40u) == 0x13121110u && reg(at + 0x48u) == 0x300u && reg(at + 0x38u) == 0x492u &&
-                   reg(at + 4u) == 0x10000Cu && reg(at + 8u) == 0x10001u && reg(at + 0x0Cu) == 0u));
-            CHECK(l.analog[0x0Du] == 0x10u && l.analog[6u] == 0xB8u && l.analog[8u] == 0xF1u &&
-                  l.analog[7u] == 0xA6u);
+            if (!g_comparing) {                     /* what software reads */
+                CHECK(g_now_us - l.since >= 2000u); /* until then it could be a result from before */
+                CHECK(l.stays != 0u || (reg(at + 0x40u) == 0x13121110u && reg(at + 0x48u) == 0x300u &&
+                                        reg(at + 0x38u) == 0x492u && reg(at + 4u) == 0x10000Cu &&
+                                        reg(at + 8u) == 0x10001u && (reg(at + 0x0Cu) & ~(1u << 31)) == 0u));
+                CHECK(l.analog[0x0Du] == 0x10u && l.analog[6u] == 0xB8u && l.analog[8u] == 0xF1u &&
+                      l.analog[7u] == 0xA6u);
+            }
             const bool other = static_cast<int32_t>(first + i) == g_cool_sensor;
             return static_cast<uint32_t>(raw * reg(at + 0x54u + 4u * i) / right * (other ? 110 : 100) / 100 +
                                          g_noise % 3u) |
@@ -322,6 +359,14 @@ void write(uint64_t pa, uint32_t v) {
     }
     if (pa >= 0x0C000180u && pa < 0x0C000200u) { /* interrupt disable registers */
         reg(pa) &= ~v;
+        return;
+    }
+    if (pa == 0x10007030u || pa == 0x10007034u) {
+        CHECK(v >> 24 == (pa == 0x10007030u ? 0x33u : 0x44u)); /* its key */
+        CHECK(((v ^ reg(pa)) & 0xFBFFFFu) == 0u);
+        reg(pa) = v & 0xFFFFFFu;
+        for (const safety::LvtsController &c : safety::kLvts)
+            (void)compare_heat((c.cpu ? safety::kLvtsCpuPhys : safety::kLvtsSocPhys) + c.offset);
         return;
     }
     reg(pa) = v;
@@ -439,7 +484,10 @@ void reset(const std::string &args = "") {
     g_log.clear();
     g_cold = false;
     g_cool_sensor = -1;
-    g_limit_writes = g_heat_resets = 0u;
+    g_heat_resets = g_limit_writes = 0u;
+    g_limit_sticks = 0u;
+    g_limit_bends = false;
+    g_stage3.clear();
     g_lvts.clear();
     safety::g = {};
     mt6893_i2c::g_state = {};
@@ -461,7 +509,7 @@ void reset_cold(const std::string &args = "") {
             (safety::kLvts[i].cpu ? safety::kLvtsCpuPhys : safety::kLvtsSocPhys) + safety::kLvts[i].offset;
         for (uint32_t off = 0u; off < 0x100u; off += 4u)
             reg(base + off) = 0u;
-        g_lvts[base] = {false, clock_of(i), {}, 0u, 0u, 0u, {}};
+        g_lvts[base] = {false, clock_of(i), {}, 0u, 0u, 0u, 0u, {}};
     }
     reg(0x11008E00u) = 0x1Fu;
     reg(kGpio + 0x490u) = 0x33000022u;
@@ -836,7 +884,8 @@ static void without_linux() {
     model::g_lvts[safety::kLvtsCpuPhys].odd[1u] = 0u;
     model::g_lvts[safety::kLvtsSocPhys + 0x300u].odd = {{0u, 3500u}, {2u, 3500u}};
     CHECK(!model::run(120u) && model::duty() == 77u && logged("7 of 7 controllers, 3 sensors"));
-    CHECK(model::reg(0x11278058u) == model::clock_of(0u) * model::gain(1u) >> 14);
+    CHECK(model::reg(0x11278058u) == model::clock_of(0u) * model::gain(1u) >> 14 &&
+          model::reg(0x1100B354u) == model::clock_of(6u) * model::gain(14u) >> 14);
 
     /* If that is so for all sensors of a controller, perhaps nothing answered: they count as missing. */
     for (const bool cpu : {false, true}) {
@@ -858,8 +907,91 @@ static void without_linux() {
         model::reg(safety::kLvtsCpuPhys + offset + 0xE4u) = 1u;
     CHECK(!model::run(120u) && model::duty() == 77u && logged("as found: reset unit 0x40001 0x40000") &&
           !logged("sensor controller 1 has no clock") && logged("sensor controller 2 has no clock"));
-    CHECK(logged("as found: sensor controller 6: interrupts 0, protection 0, limits 0 0 0 (0: none)\n"));
-    CHECK(model::g_limit_writes == 0u && !logged("NOT USED") && !logged(", not 0x"));
+    CHECK(logged(
+        "as found: sensor controller 6: measures 0, interrupts 0, protection 0, limits 0 0 0 (0: none)\n"));
+    CHECK(!logged("NOT USED") && !logged(", not 0x"));
+
+    /* Nothing was set: none of the registers of the chip's own reset is written. */
+    CHECK(model::g_limit_writes == 0u);
+
+    /* The chip's own reset, armed by whoever ran before: off only while the sensors are set up, then as it was. The number itself is
+     * this chip's secret. */
+    const uint64_t armed = safety::kLvtsCpuPhys + 0x100u;
+    const auto arm_before = [&](uint32_t choice) {
+        model::reset_cold();
+        model::hand_over_fuses(40u);
+        model::reg(armed + 0xE4u) = 1u;
+        model::reg(armed) = 0x203u;
+        model::reg(armed + 0x40u) = 0x13121110u;
+        for (uint32_t n = 0u; n < 2u; ++n)
+            model::reg(armed + 0x54u + 4u * n) = (model::clock_of(1u) * model::gain(2u + n) >> 14) + 8u;
+        model::reg(armed + 0x0Cu) = 1u << 31 | 0x10u;
+        model::reg(armed + 0xC0u) = choice;
+        model::reg(armed + 0xC4u) = 9000u;
+        model::reg(armed + 0xCCu) = 10089u;
+        model::reg(0x10007030u) = 0x40001u;
+    };
+    const auto is_back = [&](uint32_t choice) {
+        return model::reg(armed + 0xC0u) == choice && model::reg(armed + 0xC4u) == 9000u &&
+               model::reg(armed + 0xC8u) == 0u && model::reg(armed + 0xCCu) == 10089u &&
+               model::reg(armed + 0x0Cu) == 1u << 31 && model::reg(0x10007030u) == 0x40001u;
+    };
+    for (const uint32_t choice : {0x20000u, 0x60000u}) {
+        arm_before(choice);
+        CHECK(!model::run(120u) && model::duty() == 77u && logged("7 of 7 controllers") &&
+              model::g_heat_resets == 0u);
+        CHECK(logged("controller 1 was armed at 117 C before: put back as found") && is_back(choice) &&
+              model::g_log.find("10089") == std::string::npos && safety::g.armed == 0u);
+        CHECK(model::g_log.find("as found: sensor controller 1") < model::g_log.find("was armed at"));
+        /* and it works */
+        model::g_soc_mc = 116000;
+        CHECK(!model::compare_heat(armed));
+        model::g_soc_mc = 118000;
+        CHECK(model::compare_heat(armed) && model::g_heat_resets == 1u);
+    }
+    /* It would mean something else now, or could go off at once: not put back, and the log says so. */
+    const std::pair<const char *, std::function<void()>> other[] = {
+        {"another temperature", [&] { model::reg(armed + 0x54u) = 5000u; }},
+        {"another temperature", [&] { model::reg(armed + 0x54u) = 0u; }},
+        {"other sensors are measured now", [&] { model::reg(armed) = 0x202u; }},
+        {"other sensors are measured now", [&] { model::reg(armed + 0x40u) = 0x13121011u; }},
+        {"nobody knows what it compares",
+         [&] { model::reg(0x10007030u) = 1u, model::reg(armed + 0xC0u) = 0x30000u; }},
+        {"less than 10 degrees away",
+         [&] { model::reg(armed + 0xCCu) = 14300u, model::reg(0x10007030u) = 1u; }},
+    };
+    for (const auto &[why, change] : other) {
+        arm_before(0x20000u);
+        change();
+        CHECK(!model::run(120u) && model::duty() == 77u && logged("7 of 7 controllers") &&
+              model::g_heat_resets == 0u);
+        CHECK(logged("NOT PUT BACK, the chip protects itself less now: ") && logged(why));
+        for (const uint32_t offset : {0xC0u, 0xC4u, 0xC8u, 0xCCu})
+            CHECK(model::reg(armed + offset) == 0u);
+    }
+    /* The limit does not go back in. */
+    arm_before(0x20000u);
+    model::g_limit_sticks = armed;
+    CHECK(!model::run(120u) && model::g_heat_resets == 0u && logged("NOT PUT BACK") &&
+          logged("it does not stay"));
+    arm_before(0x20000u);
+    model::g_limit_sticks = armed;
+    model::g_limit_bends = true;
+    CHECK(!model::run(120u) && model::duty() == 77u && model::g_heat_resets == 0u &&
+          logged("it does not stay") && model::reg(armed + 0xC0u) == 0u && model::reg(armed + 0xCCu) == 0u);
+    /* Its sensors can't be set up. */
+    arm_before(0x20000u);
+    model::g_lvts[armed].dead = true;
+    CHECK(!model::run(120u) && model::duty() == 255u && model::g_heat_resets == 0u &&
+          logged("was armed before and can't be now"));
+
+    /* One that stays armed: it goes on measuring, since stopping it could set it off, and nobody believes it. */
+    arm_before(0x20000u);
+    model::g_lvts[armed].stays = 0xCCu;
+    CHECK(!model::run(120u) && model::duty() == 255u && logged("controller 1 CAN'T BE DISARMED") &&
+          logged("controller 1 NOT USED: it could not be disarmed") && logged("6 of 7 controllers"));
+    CHECK(model::reg(armed) == 0x203u && model::g_heat_resets == 0u && !(safety::g.sensors_on & 0xCu) &&
+          model::reg(0x10007030u) == 1u);
 
     /* A setting that does not read back is only logged, a clock that stays off is the end of it. */
     model::reset_cold();
@@ -921,6 +1053,102 @@ static void without_linux() {
           model::reg(page + 16u) == 0u);
     CHECK(!safety::from_bootloader() && safety::chip_class() == 0u);
     CHECK(!logged("I2C3 set up")); /* the buses, too */
+}
+
+/* malum_heat_reset: the chip's own reset, last net below the limits here. */
+static void own_reset() {
+    const auto has = [](const char *text) { return model::g_log.find(text) != std::string::npos; };
+    constexpr uint64_t kUnit = 0x10007030u, kOther = 0x10007034u;
+    const auto base = [](uint32_t i) {
+        return (safety::kLvts[i].cpu ? safety::kLvtsCpuPhys : safety::kLvtsSocPhys) + safety::kLvts[i].offset;
+    };
+    const auto prepare = [&](bool cold, const char *args) {
+        if (cold) {
+            model::reset_cold(args);
+            model::hand_over_fuses(40u);
+        } else {
+            model::reset(args);
+            model::hand_over(40u, 47000, 42000);
+            for (uint32_t i = 0u; i < safety::kControllers; ++i)
+                model::reg(base(i) + 0x0Cu) = 0x1234u; /* Linux's own */
+        }
+        model::reg(kUnit) = 0x40001u;
+        model::reg(kOther) = 0x2u;
+    };
+    const auto all_off = [&] {
+        for (uint32_t i = 0u; i < safety::kControllers; ++i)
+            for (const uint32_t offset : {0xC0u, 0xC4u, 0xC8u, 0xCCu})
+                if (model::reg(base(i) + offset) != 0u) return false;
+        return true;
+    };
+    for (const bool cold : {false, true}) {
+        /* Not asked for, or a number that means nothing. */
+        for (const char *args : {"", "malum_heat_reset=0", "malum_heat_reset=4"}) {
+            prepare(cold, args);
+            CHECK(!model::run(120u) && model::duty() == 77u && all_off() && safety::g.armed == 0u &&
+                  model::g_log.find("heat reset:") == std::string::npos && model::reg(kUnit) == 0x40001u);
+        }
+        /* Armed, also if the unit did not listen before. The software's own limits come first. */
+        for (const uint32_t unit : {0x40001u, 1u}) {
+            prepare(cold, "malum_heat_reset=1");
+            model::reg(kUnit) = unit;
+            model::reg(kOther) = unit == 1u ? 0x40002u : 2u;
+            CHECK(!model::run(200u) && model::duty() == 77u && logged("heat reset: armed controllers 0x17") &&
+                  safety::g.armed == 0x17u && !has("IS NOT ARMED"));
+            for (uint32_t i = 0u; i < safety::kControllers; ++i) {
+                const bool is = (0x17u >> i & 1u) != 0u;
+                CHECK(model::reg(base(i) + 0xC0u) == (is ? 0x20000u : 0u) &&
+                      model::reg(base(i) + 0xCCu) == (is ? 10089u : 0u) &&
+                      model::reg(base(i) + 0x0Cu) == (cold ? 0u : 0x1234u));
+            }
+            CHECK(model::reg(kUnit) == 0x40001u && model::reg(kOther) == 2u && !has("10089"));
+            model::g_soc_mc = 111000;
+            CHECK(model::run(5u) && logged("the chip is too hot") && model::g_heat_resets == 0u);
+        }
+        /* One loses its limit later. */
+        prepare(cold, "malum_heat_reset=1");
+        CHECK(!model::run(30u) && safety::g.armed == 0x17u);
+        model::g_every = [&] {
+            if (model::g_now_us > 65000000u) model::reg(base(2u) + 0xCCu) = 0u;
+        };
+        CHECK(!model::run(200u) && logged("controller 2 IS NOT ARMED ANY MORE") && safety::g.armed == 0x13u &&
+              model::reg(base(2u) + 0xC0u) == 0u && model::duty() == 77u);
+        /* The sensors don't agree with the board's. */
+        prepare(cold, "malum_heat_reset=1");
+        model::g_soc_mc = 25000;
+        CHECK(!model::run(60u) && logged("calibration not used") && all_off() && safety::g.armed == 0u);
+        /* One controller can't be disarmed: none is armed, and its sensors don't count. */
+        prepare(cold, "malum_heat_reset=1");
+        model::reg(base(6u) + 0xE4u) = 1u;
+        model::reg(base(6u)) = 0x207u;
+        model::reg(base(6u) + 0xC4u) = 5u;
+        model::g_lvts[base(6u)].stays = 0xC4u;
+        CHECK(!model::run(60u) && logged("controller 6 CAN'T BE DISARMED") &&
+              logged("NOT ARMED, not every controller") && safety::g.armed == 0u && model::reg(kUnit) == 1u &&
+              (safety::g.sensors_on >> 14) == 0u);
+        /* Rehearsals change nothing that lasts. */
+        for (const char *args : {"malum_heat_reset=2", "malum_heat_reset=3"}) {
+            prepare(cold, args);
+            const bool every = args[17] == '3';
+            CHECK(!model::run(120u) && model::duty() == 77u && all_off() && safety::g.armed == 0u &&
+                  logged("controller 0 rehearsed: good") && model::g_heat_resets == 0u);
+            CHECK(has("controller 6 rehearsed: good") == every && !has("FAILED") &&
+                  model::reg(kUnit) == 0x40001u && model::reg(kOther) == 2u);
+            /* With the firmware's interrupt on, not at all. */
+            prepare(cold, args);
+            model::reg(kOther) = 0x40002u;
+            CHECK(!model::run(60u) && logged("NOT REHEARSED") && !has("rehearsed:") && all_off() &&
+                  model::reg(kUnit) == 0x40001u && model::reg(kOther) == 0x40002u);
+        }
+    }
+    /* A limit that doesn't stay, and then can't be put back: the end of it, and its sensors don't count. */
+    prepare(false, "malum_heat_reset=1");
+    model::g_limit_sticks = base(1u);
+    CHECK(!model::run(60u) && logged("controller 1 armed at 117 C: FAILED") &&
+          logged("controller 1 could not be put back") &&
+          logged("controller 0 IS NOT ARMED ANY MORE") && /* the unit is deaf now */
+          safety::g.armed == 0u && safety::g.left_alone == 2u && model::duty() == 255u &&
+          model::g_heat_resets == 0u);
 }
 
 static void faults() {
@@ -1456,6 +1684,7 @@ int main() {
     quiet_start();
     calibration();
     without_linux();
+    own_reset();
     faults();
     clocks();
     cuts();
