@@ -62,6 +62,27 @@ inline constexpr bool radio_write(uint16_t reg, uint16_t mask, uint16_t value) n
     }
 }
 
+/* One field of a register. `Only`: it takes this value and is written as a whole, so that no part of it can be left at something
+ * else. `Free`: its bits are switches, each may be 0 or 1. Registers that are written as a whole have a mask of 0xFFFF. */
+struct Field {
+    enum Kind : uint8_t { Only, Free };
+    uint16_t reg, bits;
+    Kind kind;
+    uint16_t value = 0u;
+};
+/* Every bit of `mask` belongs to a field of that register, and each field gets what it may get. */
+template <uint32_t n>
+inline constexpr bool fields_allow(const Field (&fields)[n], uint16_t reg, uint16_t mask,
+                                   uint16_t value) noexcept {
+    uint16_t left = mask;
+    for (const Field &f : fields) {
+        if (f.reg != reg || (mask & f.bits) == 0u) continue;
+        if (f.kind == Field::Only && ((mask & f.bits) != f.bits || (value & f.bits) != f.value)) return false;
+        left = static_cast<uint16_t>(left & ~f.bits);
+    }
+    return left == 0u && mask != 0u;
+}
+
 /* mt6893_audio_codec.hpp and mt6893_audio_capture.hpp: the audio codec. mt6893_audio_jack.hpp has a list of its own. A field that has only one safe value takes only that. */
 inline constexpr bool audio_write(uint16_t reg, uint16_t mask, uint16_t value) noexcept {
     const bool whole = mask == 0xFFFFu;
@@ -191,59 +212,48 @@ inline constexpr bool loud_speakers_write(uint16_t reg, uint16_t mask, uint16_t 
 /* Once, by the audio driver, and never in its hands-on tests. */
 void allow_loud_speakers() noexcept;
 
-/* mt6893_audio_jack.hpp: exactly its sequences. */
+/* mt6359_plug.hpp: the plug detection. By address. */
+inline constexpr Field kJackFields[] = {
+    {0x2320u, 0x0002u, Field::Free},          /* its reset, none of the others */
+    {0x2334u, 0xFFFFu, Field::Only, 0x0060u}, /* writing 1 clears: only the detection's own two interrupts */
+    {0x24E2u, 0x0001u, Field::Only, 0x0001u},
+    /* The voltage on the contact. Bit 0 would supply a headset's microphone: it has no line here. */
+    {0x2528u, 0x0004u, Field::Only, 0x0004u},
+    {0x2528u, 0x0070u, Field::Only},
+    {0x2528u, 0x3000u, Field::Only, 0x3000u},
+    {0x252Cu, 0x000Fu, Field::Only, 0x000Fu},
+    {0x252Cu, 0x0080u, Field::Only, 0x0080u},
+    {0x252Cu, 0x0800u, Field::Only},
+    {0x252Cu, 0x1000u, Field::Only},
+    {0x252Eu, 0xFFFFu, Field::Only},
+    {0x2530u, 0x0004u, Field::Only, 0x0004u},
+    {0x2532u, 0x0003u, Field::Only, 0x0003u},
+    {0x2532u, 0x0100u, Field::Only, 0x0100u},
+    {0x268Au, 0x0042u,
+     Field::Free}, /* on, and the state machine's reset. Kind of the plug and water: stay off */
+    {0x268Au, 0x0001u, Field::Only},
+    {0x268Au, 0x0400u, Field::Only},
+    {0x268Au, 0x1000u, Field::Only},
+    {0x268Cu, 0xFFFFu, Field::Only, 0x0067u},
+    {0x268Eu, 0xFFFFu, Field::Only, 0x04FFu},
+    {0x2690u, 0xFFFFu, Field::Only, 0x04FFu},
+    {0x2692u, 0xFFFFu, Field::Only, 0x81F0u},
+    {0x2694u, 0xFFFFu, Field::Only, 0x0041u},
+    {0x2698u, 0xFFFFu, Field::Only, 0x0800u},
+    {0x269Au, 0xFFFFu, Field::Only, 0x0800u},
+    {0x269Eu, 0xFFFFu, Field::Only, 0x0020u},
+    {0x26A0u, 0xFFFFu, Field::Only, 0x0044u},
+    {0x26A4u, 0x000Fu, Field::Only, 0x0005u},
+    {0x26A4u, 0x00F0u, Field::Only, 0x0030u},
+    {0x26A4u, 0xF000u, Field::Only, 0x5000u},
+    {0x26A6u, 0xFFFFu, Field::Only, 0x000Eu},
+    {0x26ACu, 0x0500u, Field::Free}, /* acknowledge */
+    {0x26ACu, 0x7000u, Field::Only, 0x1000u},
+    {0x26AEu, 0xFFFFu, Field::Only, 0x0027u},
+    {0x26B0u, 0xFFFFu, Field::Only, 0x0100u},
+};
 inline constexpr bool jack_write(uint16_t reg, uint16_t mask, uint16_t value) noexcept {
-    const bool whole = mask == 0xFFFFu;
-    switch (reg) {
-    case 0x2320u:
-        return mask == 0x0002u;
-    case 0x2334u: /* writing 1 clears: only the detection's own two interrupts */
-        return whole && value == 0x0060u;
-    case 0x24E2u:
-        return mask == 0x0001u && value == 0x0001u;
-    case 0x2528u: /* the voltage on the contact. The same register would supply a headset's microphone. */
-        return (mask == 0x3070u && value == 0u) || (mask == 0x3004u && value == 0x3004u);
-    case 0x252Cu:
-        return (mask == 0x008Fu && value == 0x008Fu) || (mask == 0x1800u && value == 0u);
-    case 0x252Eu:
-        return whole && value == 0u;
-    case 0x2530u:
-        return mask == 0x0004u && value == 0x0004u;
-    case 0x2532u:
-        return (mask == 0x0100u && value == 0x0100u) || (mask == 0x0003u && value == 0x0003u);
-    case 0x268Au:
-        return mask == 0x0002u || mask == 0x0040u ||
-               ((mask == 0x0001u || mask == 0x0400u || mask == 0x1000u) && value == 0u);
-    case 0x268Cu:
-        return whole && value == 0x0067u;
-    case 0x268Eu:
-    case 0x2690u:
-        return whole && value == 0x04FFu;
-    case 0x2692u:
-        return whole && value == 0x81F0u;
-    case 0x2694u:
-        return whole && value == 0x0041u;
-    case 0x2698u:
-    case 0x269Au:
-        return whole && value == 0x0800u;
-    case 0x269Eu:
-        return whole && value == 0x0020u;
-    case 0x26A0u:
-        return whole && value == 0x0044u;
-    case 0x26A4u:
-        return mask == 0xF0FFu && value == 0x5035u;
-    case 0x26A6u:
-        return whole && value == 0x000Eu;
-    case 0x26ACu:
-        return (mask == 0x7000u && value == 0x1000u) ||
-               (mask == 0x0500u && (value == 0x0500u || value == 0u));
-    case 0x26AEu:
-        return whole && value == 0x0027u;
-    case 0x26B0u:
-        return whole && value == 0x0100u;
-    default:
-        return false;
-    }
+    return fields_allow(kJackFields, reg, mask, value);
 }
 
 /* mt6893_usb_phy.hpp: the supplies of the USB PHY, on, never off. */

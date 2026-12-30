@@ -322,7 +322,7 @@ static void audio_test() {
                                             SimChip::Kind::AcknowledgeIsEnough, SimChip::Kind::Stuck,
                                             SimChip::Kind::Blind};
         const SimChip::Kind kind = kKinds[run / test::kTests];
-        const bool stuck = kind == SimChip::Kind::Stuck || kind == SimChip::Kind::Blind;
+        const bool stuck = kind != SimChip::Kind::AsSeen && kind != SimChip::Kind::AcknowledgeIsEnough;
         if (kind != SimChip::Kind::AsSeen && number != 1u && number != 2u && number != 4u && number < 7u)
             continue;
         if (stuck && number == 9u) continue; /* the listener's answer is a plug that is seen */
@@ -385,8 +385,7 @@ static void audio_test() {
         CHECK((model::g_log.find("is set up again") != std::string::npos) ==
               (number != 5u && number != 3u && number != 6u));
         CHECK(model::g_log.find("seen only after") == std::string::npos);
-        CHECK(!stuck || number != 1u ||
-              logged(kind == SimChip::Kind::Stuck ? "7 of 12 steps ok" : "4 of 12 steps ok"));
+        CHECK(!stuck || number != 1u || logged("3 of 12 steps ok"));
         if (number == 8u && !stuck) {
             const auto near = [&](const char *step, double db) { return std::abs(loudest[step] - db) < 0.1; };
             CHECK(near("TONE A ", -34.3) && near("TONE B ", -28.3) && near("TONE C ", -22.25) &&

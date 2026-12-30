@@ -435,7 +435,7 @@ round until the watchdog resets, half a minute or more: at its start a panic set
 All gains add up (`tenths_at_amplifiers()`): the first speakers' test had 8000 twice, -46.6 dB, and nobody heard it.
 
 The headphones hang on the same buffer as the speakers' amplifiers, and nothing in the hardware switches between them. The driver sets up the
-MT6359's plug detection (`mt6893_audio_jack.hpp`) and looks at it at every tick, 100 times a second, while it plays. Plugged, unclear or unreadable:
+MT6359's plug detection (`mt6359_plug.hpp`) and looks at it at every tick, 100 times a second, while it plays. Plugged, unclear or unreadable:
 the amplifiers go off at once, and the sound comes back from 0, with the low tones that the speakers do not get. They go on again
 when the jack has been empty for half a second. If they do not go off, everything does. After ten changes in a
 short time they stay off until the next start. The detection is read back at every start, and counts as unclear if it is not as it was set up. On the handheld the chip
