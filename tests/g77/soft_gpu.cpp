@@ -607,7 +607,8 @@ inline void Stage::fill_texture(nx_env &e) {
             "plane of BC blocks: %08x, format %x, %ux%u, row %u, size %u", pl[0], format, W, H, pl[4], pl[1]);
         if (astc) CHECK((format >> 12 & 255) == (srgb ? 187u : 223u) && bits(pl, 0, 24, 8) == (4u << 2 | 4u << 5 | (srgb ? 0 : 2)) && !(base & 63) && !(pl[4] & 63) && pl[4] >= (W + 7) / 8 * 16 && pl[1] >= pl[4] * ((H + 7) / 8), "plane of ASTC blocks: %08x", pl[0]);
         if (!bytes || (bytes & (bytes - 1)) || (order != 0 && order != 4 && order != 16 && order != 20 && order != 240)) return false;
-        CHECK(bits(t, 2, 12, 1) == astc, "texel interleave with plane %08x", pl[0]);
+        const bool interleaved = bits(t, 2, 12, 1);
+        if (!bc) CHECK(interleaved == astc, "texel interleave %d with plane %08x", interleaved, pl[0]);
         if (!astc && !bc) CHECK(1u << bits(pl, 0, 24, 8) == bytes && !(base & 63) && !(pl[4] & 63), "plane of %u-byte pixels: %08x, format %x, %ux%u, at %llx, row %u", bytes, pl[0], format, W, H, base, pl[4]);
         const bool integer = !astc && !bc && type.integer();
         u32 edge[4] = {0, 0, 0, 0};
@@ -635,8 +636,15 @@ inline void Stage::fill_texture(nx_env &e) {
                 for (int i = 0; i < 4; i++) w[i] = as_u32(p[i] / 255.0f);
             } else if (bc) {
                 float p[4];
-                s.g.get(base + (u64)(y / 4) * pl[4] + (u64)(x / 4) * bytes, b, bytes);
-                CHECK(nx_bc(bc, b, x & 3, y & 3, p), "BC format %u", bc);
+                u32 in_x = x & 3, in_y = y & 3;
+                u64 at = (u64)(y / 4) * pl[4] + (u64)(x / 4) * bytes;
+                if (!interleaved) { // measured on the MT6893 with BC1, 2, 3, 5 and 7: a block covers 8x2 pixels, its texels in Z order
+                    const u32 n = (y & 1) * 8 + (x & 7);
+                    in_x = (n & 1) | (n >> 1 & 2), in_y = (n >> 1 & 1) | (n >> 2 & 2);
+                    at = (u64)(y / 2) * pl[4] + (u64)(x / 8) * bytes;
+                }
+                if (at + bytes <= pl[1]) s.g.get(base + at, b, bytes); else memset(b, 0, 16);
+                CHECK(nx_bc(bc, b, in_x, in_y, p), "BC format %u", bc);
                 for (int i = 0; i < 4; i++) w[i] = as_u32(p[i]);
             } else {
                 s.g.get(base + (u64)y * pl[4] + (u64)x * bytes, b, bytes);

@@ -410,7 +410,8 @@ static inline void g77_texture_2d(g77_u32 *w, unsigned width, unsigned height, u
     g77_bits(w, 2, 0, 12, G77_SWIZZLE_RGBA);
     g77_addr(w, 4, plane);
 }
-/* Its pixels don't lie in rows one by one: compressed blocks, also with their blocks in rows. As Mesa sets it. */
+/* Its pixels don't lie in rows one by one: compressed blocks, also with their blocks in rows. As Mesa sets it.
+ * Without it the MT6893 spreads each BC block over 8x2 pixels. */
 static inline void g77_texture_interleaved(g77_u32 *w) {
     g77_bits(w, 2, 12, 1, 1);
 }

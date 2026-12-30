@@ -1,14 +1,18 @@
 // SPDX-License-Identifier: MIT
 /* BC1 to BC7 textures on our plug-in, against what the format's description gives and against this Mac's GPU: bc PLUGIN.bundle [FORMAT]
- * With -DDEVICE, for the device's macOS: bc-device [FORMAT], the system's GPU against the known values only.
+ * With -DDEVICE, for the device's macOS: bc-device [PLUGIN.bundle] [FORMAT], the system's GPU, or one through that plug-in, against the
+ * known values only.
  * Every texel of every level and slice is read by the texture unit (fragment functions) and by our shader code (kernels, vertex functions, gather,
- * offsets). The blocks come in five ways and are read back in two. */
+ * offsets). The blocks come in five ways and are read back in two. MALUM_BC=shaders in the environment: only our shader code reads them. */
 #import <Foundation/Foundation.h>
 #import <Metal/Metal.h>
 #include <math.h>
 #include "../../drivers/v3d71/air2v3d/runtime/bc67.h"
-#ifndef DEVICE
 #include <mach/mach.h>
+#ifdef DEVICE
+#include <IOKit/IOKitLib.h>
+static mach_port_t host_service(void) { return IOServiceGetMatchingService(0, IOServiceMatching("IOAccelerator")); }
+#else
 mach_port_t host_service(void);
 #endif
 @interface NSObject (Plugin)
@@ -495,7 +499,9 @@ int main(int argc, char **argv) {
     setvbuf(stdout, NULL, _IOLBF, 0), setenv("MALUM_G77_APP", "1", 0);
     @autoreleasepool {
 #ifdef DEVICE
-        id<MTLDevice> d = MTLCreateSystemDefaultDevice();
+        NSBundle *b = argc > 1 && strstr(argv[1], ".bundle") ? [NSBundle bundleWithPath:@(argv[1])] : nil;
+        if (b) argc--, argv++;
+        id<MTLDevice> d = !b ? MTLCreateSystemDefaultDevice() : [b load] ? [[b.principalClass alloc] initWithAcceleratorPort:host_service()] : nil;
         const char *only = argc > 1 ? argv[1] : NULL;
 #else
         NSBundle *b = [NSBundle bundleWithPath:@(argc > 1 ? argv[1] : "")];
