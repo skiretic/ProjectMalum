@@ -371,6 +371,12 @@ static void rv_rec_play(MalumV3DRecEncoder *r, id to) {
 - (NSUInteger)dispatchType {
     return _dispType;
 }
+- (NSUInteger)tileWidth {
+    return rv_msg_u(_desc, @selector(tileWidth), 0);
+}
+- (NSUInteger)tileHeight {
+    return rv_msg_u(_desc, @selector(tileHeight), 0);
+}
 - (NSString *)label {
     return _label;
 }
@@ -851,6 +857,7 @@ static id rv_rec_make(MalumV3DCommandBuffer *cb, int kind, id desc) {
     MalumV3DRecEncoder *r = [[MalumV3DRecEncoder alloc] init];
     r->_cb = _cb;
     r->_kind = 2;
+    r->_desc = [_desc retain]; /* for its -tileWidth and -tileHeight */
     os_unfair_lock_lock(&_lock);
     BOOL ok = !_ended && rv_rec_grow((void ***)&_subs, &_nsub, &_capSub);
     if (ok) _subs[_nsub++] = r;

@@ -49,6 +49,10 @@ int main(int argc, char **argv) { setbuf(stdout, NULL); @autoreleasepool {
   id<MTLRenderCommandEncoder> re = [c renderCommandEncoderWithDescriptor:rp];
   CHECK([re respondsToSelector:@selector(dispatchThreadsPerTile:)] && re.tileWidth == 16 && re.tileHeight == 16,
         "render encoder: tile size from the descriptor (%lux%lu)", (unsigned long)re.tileWidth, (unsigned long)re.tileHeight);
+  id<MTLParallelRenderCommandEncoder> pe = [[q commandBuffer] parallelRenderCommandEncoderWithDescriptor:rp];
+  id<MTLRenderCommandEncoder> se = [pe renderCommandEncoder];
+  CHECK(se.tileWidth == 16 && se.tileHeight == 16, "the same from a parallel encoder's (%lux%lu)", (unsigned long)se.tileWidth, (unsigned long)se.tileHeight);
+  [se endEncoding]; [pe endEncoding];
   const uint16_t off[2] = { 1, 2 };
   [re setTileBytes:off length:4 atIndex:9];
   [re setTileTexture:rt atIndex:0];
