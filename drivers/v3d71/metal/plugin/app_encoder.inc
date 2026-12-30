@@ -395,6 +395,7 @@ MALUM_COMMAND_ERRORS("render command encoder")
      * (rv_app_note_draw, rv_mirror_upload_ranged). WindowServer has its own (mirrange). */
     _mir.ranged = !gIsWindowServer && !rv_off_word("apprange");
     _st.depth_compare = 7;
+    _st.flip_point_coord = rv_msg_u(desc, @selector(pointCoordYFlipEnabled), 0) ? 1 : 0; /* OpenGL */
     _st.vs.tex_gen = 1;
     _st.fs.tex_gen = 1;
     for (int f = 0; f < 2; ++f) {
@@ -472,11 +473,19 @@ MALUM_COMMAND_ERRORS("render command encoder")
      * 4x positions are fixed), counter sample buffers (the device has no counter sets) */
     if (!bad && rv_msg_o(desc, @selector(rasterizationRateMap)))
         bad = "rasterizationRateMap: variable rasterization rate is not supported on V3D";
-    if (!bad && [desc respondsToSelector:@selector(getSamplePositions:count:)] &&
-        ((NSUInteger(*)(id, SEL, void *, NSUInteger))objc_msgSend)(desc, @selector(getSamplePositions:count:),
-                                                                   NULL, 0))
-        bad = "setSamplePositions:count: custom sample positions are not supported on V3D (programmable "
-              "sample positions: NO)";
+    if (!bad && [desc respondsToSelector:@selector(getSamplePositions:count:)]) {
+        /* AppleMetalOpenGLRenderer names them always. As in Pectin (github.com/Cosmo/pectin, 0235b232) by Cosmo, MIT
+         * license: those that the hardware has are fine. */
+        NSUInteger (*get)(id, SEL, void *, NSUInteger) =
+            (NSUInteger(*)(id, SEL, void *, NSUInteger))objc_msgSend;
+        static const float fixed[4][2] = {{.375f, .125f}, {.875f, .375f}, {.125f, .625f}, {.625f, .875f}};
+        float asked[4][2];
+        const NSUInteger n = get(desc, @selector(getSamplePositions:count:), NULL, 0);
+        if (n && (n != 4 || get(desc, @selector(getSamplePositions:count:), asked, 4) != 4 ||
+                  memcmp(asked, fixed, sizeof(fixed))))
+            bad = "setSamplePositions:count: custom sample positions are not supported on V3D (programmable "
+                  "sample positions: NO)";
+    }
     {
         id sba = bad ? nil : rv_msg_o(desc, @selector(sampleBufferAttachments));
         for (NSUInteger i = 0; sba && i < 4 && !bad; ++i) {
@@ -662,6 +671,26 @@ MALUM_COMMAND_ERRORS("render command encoder")
 }
 - (void)setTriangleFillMode:(NSUInteger)m {
     _st.fill_lines = m == 1;
+    _st.fill_points = m == 2;
+}
+/* AppleMetalOpenGLRenderer's settings. Ported from Pectin (github.com/Cosmo/pectin, 0235b232) by Cosmo; MIT license. */
+- (void)setLineWidth:(float)w {
+    _st.line_width = w;
+}
+/* A quad has cleared it, says OpenGL. That is a hint for Apple's GPUs. */
+- (void)setDepthCleared {
+}
+- (void)setStencilCleared {
+}
+- (void)setPointSize:(float)s {
+    _st.point_size = s;
+}
+- (void)setProvokingVertexMode:(NSUInteger)m {
+    _st.provoking_last = m == 1;
+}
+- (void)setPrimitiveRestartEnabled:(BOOL)on index:(NSUInteger)index {
+    _st.restart = on ? 2 : 1;
+    _st.restart_index = (uint32_t)index;
 }
 - (void)setDepthClipMode:(NSUInteger)m {
     _st.depth_clamp = m == 1 ? 1 : 0;
@@ -1338,6 +1367,9 @@ struct rv_indirect_texture {
         dr.index.va = bva;
         dr.index.offset = (uint32_t)ibo;
         dr.index.size = ibo < b->_length ? (uint32_t)(b->_length - ibo) : 0;
+        /* the CPU reads them to draw edges or corners, or for another restart index: rp_own_indices */
+        if ((_st.fill_lines || _st.fill_points || _st.restart == 2) && ibo < b->_length && rv_buf_cpu(b))
+            dr.index.contents = (const uint8_t *)b->_contents + ibo;
     }
     [self rvDraw:&dr index:ibuf];
 }

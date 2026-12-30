@@ -290,6 +290,10 @@ struct mfrp_pipeline_desc {
     uint32_t depth_format, stencil_format; /* MTLPixelFormat, 0 = none */
     uint32_t sample_count; /* rasterSampleCount: 1, or 4 for 4x multisampled passes (V3D has no other) */
     uint8_t alpha_to_coverage, alpha_to_one; /* alphaToCoverageEnabled, alphaToOneEnabled */
+    /* OpenGL's (openGLModeEnabled), as in Pectin 0235b232 (Cosmo, MIT). 0: as in Metal */
+    uint8_t opengl;        /* depth in clip space is -1 to 1, and the next two count */
+    uint8_t logic_op;      /* MTLLogicOperation + 1, 0 = none */
+    uint8_t sample_mask;   /* sampleMask and sampleCoverage: a bit for each of 4 samples that is written */
     /* rasterizationEnabled; 0: the vertex function runs for its stores, the fragment function is ignored */
     uint8_t rasterization_enabled;
     uint8_t has_vertex_desc;
@@ -416,6 +420,13 @@ struct mfrp_draw_state {
     float depth_bias, depth_slope;
     uint8_t depth_clamp;
     uint8_t fill_lines; /* MTLTriangleFillModeLines */
+    /* OpenGL's settings, as in Pectin 0235b232 (Cosmo, MIT). 0: as in Metal */
+    uint8_t fill_points;      /* triangles are drawn as their corners */
+    uint8_t provoking_last;   /* [[flat]] values come from the last vertex */
+    uint8_t restart;          /* 1: no index restarts a primitive, 2: restart_index does, in every kind of primitive */
+    uint32_t restart_index;
+    uint8_t flip_point_coord; /* [[point_coord]] begins at the lower left corner */
+    float line_width, point_size; /* in pixels, 0: 1; the second for functions that give no [[point_size]] */
     /* setDepthBias:slopeScale:clamp:'s clamp: the offset is limited to [0, clamp] for a positive
     * clamp, [clamp, 0] for a negative one; 0 does not clamp */
     float depth_bias_clamp;

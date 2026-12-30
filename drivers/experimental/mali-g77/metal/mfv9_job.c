@@ -935,9 +935,11 @@ bool mf_job_draw(struct mf_job *job, const struct mf_draw *d) {
                d->wireframe, d->prim_type, d->num_textures, p->num_vattrs);
 
     /* pixels it can touch */
-    uint32_t x0 = clip(floorf(d->vp_x), job->width), y0 = clip(floorf(d->vp_y), job->height);
-    uint32_t x1 = clip(ceilf(d->vp_x + d->vp_w), job->width),
-             y1 = clip(ceilf(d->vp_y + d->vp_h), job->height);
+    const float right = d->vp_x + d->vp_w, bottom = d->vp_y + d->vp_h; /* OpenGL's viewports are upside down */
+    uint32_t x0 = clip(floorf(fminf(d->vp_x, right)), job->width),
+             y0 = clip(floorf(fminf(d->vp_y, bottom)), job->height);
+    uint32_t x1 = clip(ceilf(fmaxf(d->vp_x, right)), job->width),
+             y1 = clip(ceilf(fmaxf(d->vp_y, bottom)), job->height);
     if (d->has_scissor) {
         if (d->sc_x0 > x0) x0 = d->sc_x0;
         if (d->sc_y0 > y0) y0 = d->sc_y0;
@@ -956,6 +958,8 @@ bool mf_job_draw(struct mf_job *job, const struct mf_draw *d) {
     }
     job->draw_count++;
     if (x0 >= x1 || y0 >= y1 || !d->vertex_count) return true;
+    if (!offset(&job->bcl)) job->provoking_last = d->provoking_last;
+    if (job->provoking_last != d->provoking_last) REFUSE("two provoking vertices in a job");
 
     /* blending, and the shader that goes with it */
     const struct mf_shader *fs = &p->fs;
@@ -991,8 +995,9 @@ bool mf_job_draw(struct mf_job *job, const struct mf_draw *d) {
                                     .mask = d->rt[i].write_mask,
                                     .enable = d->rt[i].blend && !f.raw};
         if (f.raw && d->rt && b.mask) b.mask = 15; /* its bits are the shader's business */
+        if (d->logic_op && d->logic_op != 3 /* copy */ && !f.raw) b.logic_op = d->logic_op, b.enable = false;
         const bool is_float = f.internal == G77_INTERNAL_RGBA16F;
-        if ((f.bits && !f.raw && b.mask && (b.enable || b.mask != 15)) ||
+        if ((f.bits && !f.raw && b.mask && (b.enable || b.logic_op || b.mask != 15)) ||
             !mfv9_blend_equation(&b, is_float, &eq[i].equation, &eq[i].reads, &eq[i].opaque)) {
             in_shader[i] = b;
             if (b.mask && i < mfv9_program(&p->fs)->targets) blends |= 1u << i;
@@ -1036,6 +1041,7 @@ bool mf_job_draw(struct mf_job *job, const struct mf_draw *d) {
     }
     s.storage = va;
     uint32_t *depth_words = take(&job->indirect, 32, 32, &depth);
+    const float near = 2 * d->vp_zmin - d->vp_zmax;
     struct g77_draw g = {
         .mode = point                                ? G77_POINTS
                 : d->prim_type == MF_PRIM_LINES      ? G77_LINES
@@ -1051,6 +1057,10 @@ bool mf_job_draw(struct mf_job *job, const struct mf_draw *d) {
         .front_ccw = d->front_ccw,
         .varying_bytes = vp->varying_bytes,
         .point_size = point && vp->points,
+        .size = point ? d->point_size : line ? d->line_width : 0,
+        .samples_off = d->samples_off,
+        .z0 = d->opengl_depth ? fmaxf(fminf(near, d->vp_zmax), 0) : 0,
+        .z1 = d->opengl_depth ? fminf(fmaxf(near, d->vp_zmax), 1) : 1,
         .x0 = x0,
         .y0 = y0,
         .x1 = x1 - 1,
@@ -1416,7 +1426,7 @@ bool mf_job_end(struct mf_job *job, struct mf_submit_cl *submit) {
         g77_tiler_heap(take(&job->rcl, G77_HEAP_WORDS * 4, 64, &heap), heap_at(job->tile_alloc),
                        heap_bytes(job->tile_alloc));
         g77_tiler(take(&job->rcl, G77_TILER_WORDS * 4, 64, &tiler), job->width, job->height, 0xff, heap,
-                  job->msaa);
+                  job->msaa, job->provoking_last);
     }
     g77_sample_table(take(&job->rcl, 256, 64, &samples), job->msaa);
     struct g77_target t[MF_MAX_RTS] = {0};
@@ -1514,6 +1524,7 @@ bool mf_job_end(struct mf_job *job, struct mf_submit_cl *submit) {
                                                       : 1,
         .depth = job->has_zs ? &zs : NULL,
         .samples4 = job->msaa,
+        .provoking_last = job->provoking_last,
         .targets = t,
         .target_count = targets ? targets : 1};
     const uint32_t tag = g77_framebuffer(

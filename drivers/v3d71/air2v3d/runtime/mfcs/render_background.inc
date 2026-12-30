@@ -318,8 +318,8 @@ static void rp_share_key(const struct mfrp_pipeline_desc *d, struct rp_keybuf *k
     RP_KB(k, d->depth_format);
     RP_KB(k, d->stencil_format);
     RP_KB(k, d->sample_count);
-    const uint8_t f[5] = {d->alpha_to_coverage, d->alpha_to_one, d->rasterization_enabled, d->has_vertex_desc,
-                          d->topology_class};
+    const uint8_t f[8] = {d->alpha_to_coverage, d->alpha_to_one, d->rasterization_enabled, d->has_vertex_desc,
+                          d->topology_class,    d->opengl,       d->logic_op,              d->sample_mask};
     RP_KB(k, f);
     for (unsigned i = 0; i < MFRP_MAX_ATTRS; i++) {
         RP_KB(k, d->attr[i].format);

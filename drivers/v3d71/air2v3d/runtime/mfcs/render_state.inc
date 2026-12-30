@@ -59,6 +59,22 @@ static void rp_lower_point_size(nir_shader *vs) {
     nir_progress(true, impl, nir_metadata_control_flow);
 }
 
+/* [[point_coord]] with its origin at the lower left corner (the pass's pointCoordYFlipEnabled).
+ * Ported from Pectin (github.com/Cosmo/pectin, 0235b232) by Cosmo; MIT license. */
+static bool rp_flip_point_coord(nir_builder *b, nir_intrinsic_instr *in, void *data) {
+    (void)data;
+    if (in->intrinsic != nir_intrinsic_load_deref) return false;
+    const nir_variable *var = nir_intrinsic_get_var(in, 0);
+    if (!var || var->data.mode != nir_var_shader_in || var->data.location != VARYING_SLOT_PNTC ||
+        in->def.num_components != 2)
+        return false;
+    b->cursor = nir_after_instr(&in->instr);
+    nir_def *flipped =
+        nir_vec2(b, nir_channel(b, &in->def, 0), nir_fsub_imm(b, 1.0, nir_channel(b, &in->def, 1)));
+    nir_def_rewrite_uses_after(&in->def, flipped);
+    return true;
+}
+
 #define RP_ARENA_SIZE (256u << 10)
 #define RP_NUM_SMP (MFCS_MAX_SAMPLERS + MF_AIR_MAX_INLINE_SAMPLERS)
 #define RP_ZERO_BYTES (16u << 10)
@@ -636,7 +652,7 @@ struct rp_key {
     * the draw's primitives, which the layer geometry shader takes in; 0: no geometry shader */
     uint8_t layer_prim;
     /* a point draw whose vertex function writes [[point_size]] or whose fragment function reads
-    * [[point_coord]]: rp_lower_point_size, FS compiled with is_points */
+    * [[point_coord]]: rp_lower_point_size, FS compiled with is_points; 2 with rp_flip_point_coord */
     uint8_t points;
     uint8_t stencil_bit; /* the draws that write a [[stencil]] output's bits (rp_lower_stencil) */
     uint32_t raster_fragment_mask;

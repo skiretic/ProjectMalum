@@ -680,6 +680,7 @@ struct mf_job {
     uint32_t planes_next;
     struct mf_bo *count_bo;   /* mf_job_count_samples() (Mali) */
     uint32_t count_offset;
+    bool provoking_last;   /* struct mf_draw (Mali) */
     char why[128];         /* why mf_job_draw returned false, if it says so (Mali) */
     uint64_t heap_count;   /* Mali: as heap_used, before what was learnt from earlier jobs */
     uint32_t heap_refused; /* Mali: after mf_job_heap(), a size that there was no memory for, 0: none */
@@ -920,6 +921,12 @@ struct mf_draw {
     uint8_t index_type;         /* enum mf_index_type (0 = U16, 1 = U32, 2 = U8) */
     bool primitive_restart;     /* all-ones index restarts the strip (Metal: always on for strips) */
     bool provoking_first;       /* [[flat]] values come from the first vertex (Metal) instead of the last */
+#ifdef MALUM_G77_METAL
+    bool provoking_last; /* the last vertex. All draws of a job have the same: mf_job_draw_new_bos() */
+    bool opengl_depth;   /* clip space is -1 to 1, mapped by zmin + z * (zmax - zmin): near is 2 * zmin - zmax */
+    uint8_t logic_op;    /* MTLLogicOperation + 1, 0: none */
+    uint8_t samples_off; /* a bit for each of 4 samples that is left as it is */
+#endif
     int32_t base_vertex;
     uint32_t instance_count; /* 0 or 1 -> single instance; > 1 -> instanced */
     uint32_t first_instance;

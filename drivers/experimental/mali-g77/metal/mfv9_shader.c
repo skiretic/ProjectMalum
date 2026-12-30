@@ -749,6 +749,7 @@ static enum pipe_blend_func function(uint8_t f) {
 
 bool mfv9_blend_equation(const struct mfv9_blend *b, bool is_float, uint32_t *equation, bool *reads,
                          bool *opaque) {
+    if (b->logic_op) return false;
     const struct pan_blend_equation e = {
         .blend_enable = b->enable,
         .is_float = is_float,
@@ -786,7 +787,7 @@ const struct mf_shader *mfv9_variant(struct mf_device *dev, const struct mf_shad
         if (!(which >> i & 1)) continue;
         if (i >= g->targets || mfv9_format(g->formats[i]).raw) return NULL;
         key[i] = 1u << 31 | b->func[0] | b->src[0] << 3 | b->dst[0] << 7 | b->func[1] << 11 |
-                 b->src[1] << 14 | b->dst[1] << 18 | b->mask << 22;
+                 b->src[1] << 14 | b->dst[1] << 18 | b->mask << 22 | (uint32_t)b->logic_op << 26;
     }
     struct mf_shader *found = NULL;
     uint32_t others = 0;
@@ -810,6 +811,17 @@ const struct mf_shader *mfv9_variant(struct mf_device *dev, const struct mf_shad
                                  ? PIPE_FORMAT_R16G16B16A16_FLOAT
                                  : PIPE_FORMAT_R8G8B8A8_UNORM; /* what is clamped */
             o.rt[i].colormask = b->mask;
+            if (b->logic_op) { /* all targets have the same */
+                static const uint8_t op[] = {
+                    PIPE_LOGICOP_COPY,        PIPE_LOGICOP_CLEAR,        PIPE_LOGICOP_SET,
+                    PIPE_LOGICOP_COPY,        PIPE_LOGICOP_COPY_INVERTED, PIPE_LOGICOP_NOOP,
+                    PIPE_LOGICOP_INVERT,      PIPE_LOGICOP_AND,          PIPE_LOGICOP_NAND,
+                    PIPE_LOGICOP_OR,          PIPE_LOGICOP_NOR,          PIPE_LOGICOP_XOR,
+                    PIPE_LOGICOP_EQUIV,       PIPE_LOGICOP_AND_REVERSE,  PIPE_LOGICOP_AND_INVERTED,
+                    PIPE_LOGICOP_OR_REVERSE,  PIPE_LOGICOP_OR_INVERTED};
+                o.logicop_enable = true;
+                o.logicop_func = op[b->logic_op < ARRAY_SIZE(op) ? b->logic_op : 0];
+            }
             o.rt[i].rgb =
                 (nir_lower_blend_channel){function(b->func[0]), factor(b->src[0]), factor(b->dst[0])};
             o.rt[i].alpha =

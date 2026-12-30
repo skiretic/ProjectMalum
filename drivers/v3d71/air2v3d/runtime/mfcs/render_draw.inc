@@ -443,6 +443,76 @@ static bool rp_binds_target(const struct mfrp_pass *ps, const struct mfrp_pipeli
 }
 
 #ifdef MALUM_G77_METAL
+/* The hardware draws no triangles as their edges or corners, and restarts a primitive only at the largest index. Those
+ * draws get a list of indices of their own, made of what the CPU has written to theirs. */
+static int rp_own_indices(struct mfrp_pass *ps, const struct mfrp_draw_state *st, const struct mfrp_draw *dr,
+                          struct mf_draw *d, char *err, size_t err_size) {
+    const bool triangles = d->prim_type == MF_PRIM_TRIANGLES || d->prim_type == MF_PRIM_TRIANGLE_STRIP;
+    const bool edges = st->fill_lines && triangles, corners = st->fill_points && triangles;
+    d->wireframe = false;
+    const uint32_t top = d->index_type == MF_INDEX_U32 ? 0xffffffffu : 0xffffu;
+    const bool other = d->index_bo && st->restart == 2 && st->restart_index != top;
+    if (!edges && !corners && !other) return 1;
+    const uint8_t *from = d->index_bo ? dr->index.contents : NULL;
+    const uint32_t size = d->index_type == MF_INDEX_U32 ? 4 : 2, n = d->vertex_count;
+    if (d->index_bo &&
+        (!from || ((uint64_t)d->first_vertex + n) * size > dr->index.size || n > UINT32_MAX / 32)) {
+        snprintf(err, err_size, "indices that the CPU can't read, for %s", other ? "another restart index" : "edges");
+        return 0;
+    }
+    if (n > 1u << 24) {
+        snprintf(err, err_size, "%u vertices as edges", n);
+        return 0;
+    }
+    const bool strip = d->prim_type == MF_PRIM_TRIANGLE_STRIP;
+    const uint32_t each = edges ? 6 : 3;
+    const uint32_t most = !edges && !corners ? n : strip ? n * each : n / 3 * each;
+    struct mf_bo *bo;
+    uint32_t off, count = 0;
+    uint32_t *to = rp_alloc(ps, most ? most * 4 : 4, &bo, &off);
+    if (!to) {
+        snprintf(err, err_size, "out of upload memory");
+        return 0;
+    }
+    const uint32_t none = !d->index_bo || !d->primitive_restart ? 0 : other ? st->restart_index : top;
+    uint32_t v[3], have = 0;
+    for (uint32_t i = 0; i < n; i++) {
+        uint32_t x = d->first_vertex + i;
+        if (from && size == 4) memcpy(&x, from + 4ull * x, 4);
+        else if (from) {
+            uint16_t half;
+            memcpy(&half, from + 2ull * x, 2);
+            x = half;
+        }
+        const bool ends = d->index_bo && d->primitive_restart && x == none;
+        if (!edges && !corners) {
+            to[count++] = ends ? 0xffffffffu : x;
+            continue;
+        }
+        if (ends) {
+            have = 0;
+            continue;
+        }
+        v[have++] = x;
+        if (have < 3) continue;
+        const uint32_t line[6] = {v[0], v[1], v[1], v[2], v[2], v[0]};
+        memcpy(to + count, edges ? line : v, each * 4);
+        count += each;
+        have = strip ? 2 : 0;
+        if (strip) v[0] = v[1], v[1] = v[2];
+    }
+    if (edges || corners) {
+        d->prim_type = edges ? MF_PRIM_LINES : MF_PRIM_POINTS;
+        d->primitive_restart = false;
+    }
+    d->index_bo = bo;
+    d->index_offset = off;
+    d->index_buffer_size = count * 4;
+    d->index_type = MF_INDEX_U32;
+    d->first_vertex = 0;
+    d->vertex_count = count;
+    return 1;
+}
 /* Room in the job's tiler heap for this draw. When there is no memory for a heap of that size: what this program keeps for reuse
  * goes, then the draw gets a job of its own, then the largest heap there is. Less than d->heap_count: the draw must be cut.
  * False: failed. */
@@ -519,7 +589,10 @@ static int rp_draw_whole(struct mfrp_pass *ps, const struct mfrp_draw_state *st,
                               : prim == MF_PRIM_TRIANGLE_STRIP ? MF_GS_PRIM_TRIANGLE_STRIP
                                                                : MF_GS_PRIM_TRIANGLES);
     key.stencil_bit = stencil_bit >= 0;
-    key.points = prim == MF_PRIM_POINTS && (p->vs.info.writes_point_size || p->fs.info.reads_point_coord);
+    key.points = (prim == MF_PRIM_POINTS || (st->fill_points && prim != MF_PRIM_LINES && prim != MF_PRIM_LINE_STRIP)) &&
+                         (p->vs.info.writes_point_size || p->fs.info.reads_point_coord)
+                     ? 1 + (st->flip_point_coord && p->fs.info.reads_point_coord)
+                     : 0;
     /* the draw's own sampler state (TMU units take it from here) */
     struct sampler_key fs_smp_full[RP_NUM_SMP];
     memcpy(fs_smp_full, key.fs_smp, sizeof(fs_smp_full));
@@ -774,7 +847,15 @@ static int rp_draw_whole(struct mfrp_pass *ps, const struct mfrp_draw_state *st,
     d.instance_count = dr->instance_count;
     d.first_instance = dr->base_instance;
     d.base_vertex = dr->base_vertex;
-    d.provoking_first = true; /* Metal: the first vertex of a primitive provides [[flat]] values */
+    d.provoking_first = !st->provoking_last; /* Metal: the first vertex of a primitive provides [[flat]] values */
+    d.line_width = st->line_width;
+    d.point_size = st->point_size;
+#ifdef MALUM_G77_METAL
+    d.provoking_last = st->provoking_last;
+    d.opengl_depth = p->opengl;
+    d.logic_op = p->logic_op;
+    d.samples_off = p->samples_off;
+#endif
     if (dr->indexed) {
         if (!dr->index.handle) {
             snprintf(err, err_size, "%s: index buffer has no GPU memory", p->name);
@@ -785,8 +866,11 @@ static int rp_draw_whole(struct mfrp_pass *ps, const struct mfrp_draw_state *st,
         d.index_buffer_size = dr->index.size;
         d.index_type = dr->index_type == 1 ? MF_INDEX_U32 : MF_INDEX_U16;
         /* Metal restarts line and triangle strips at index 0xFFFF / 0xFFFFFFFF */
-        d.primitive_restart = dr->primitive == 2 || dr->primitive == 4;
+        d.primitive_restart = st->restart ? st->restart == 2 : dr->primitive == 2 || dr->primitive == 4;
     }
+#ifdef MALUM_G77_METAL
+    if (!rp_own_indices(ps, st, dr, &d, err, err_size)) goto out_free;
+#endif
     /* vertex attributes: Metal buffer slot -> vertex buffer slot (main + extra) */
     {
         int slot_buf[MF_MAX_VBS];
@@ -1025,6 +1109,7 @@ static int rp_draw(struct mfrp_pass *ps, const struct mfrp_draw_state *st, const
         const unsigned kind = dr->primitive < 5 ? dr->primitive : 0, both = shared[kind];
         if (both && (dr->indexed || !p->vs.read_only))
             why = dr->indexed ? "a strip with indices" : "a strip whose vertex function writes memory";
+        if (dr->indexed && st->restart == 2) why = "an index that begins primitives again"; /* OpenGL: in lists, too */
         const uint64_t fit = (uint64_t)((double)dr->vertex_count * (double)room / (double)need);
         uint32_t most = fit < dr->vertex_count ? (uint32_t)fit : dr->vertex_count / 2;
         most = most > both ? (most - both) / unit[kind] * unit[kind] : 0; /* new ones in a part */

@@ -133,6 +133,7 @@ struct mf_rect mf_job_touched(const struct mf_job *job) {
 }
 uint32_t mf_job_draw_new_bos(const struct mf_job *job, const struct mf_draw *d) {
     if (mfv9_heap_full(job, d)) return MF_MAX_JOB_BOS + 1; /* no room, as with too many buffers */
+    if (job->draw_count && job->provoking_last != d->provoking_last) return MF_MAX_JOB_BOS + 1; /* one for a job */
     const struct mf_bo *all[128 + MF_MAX_VBS + 2 * MF_MAX_DRAW_TEXTURES];
     uint32_t n = 0, fresh = 0;
     for (uint32_t i = 0; i < (d->ubos ? d->ubo_count : 8) && i < 96; i++)

@@ -16,6 +16,7 @@ unsigned long host_jobs(void);
 #endif
 @interface NSObject (Plugin)
 - (id)initWithAcceleratorPort:(mach_port_t)port;
+- (void)setPrimitiveRestartEnabled:(BOOL)on index:(NSUInteger)index; /* Metal's own, for OpenGL */
 @end
 enum { SIDE = 256 };
 /* seven outputs of 16 bytes, as in the draw of SuperTuxKart that was refused; blending and the order of draws show in the picture */
@@ -94,8 +95,8 @@ static void meshes(id<MTLRenderCommandEncoder> e, int n, float size) {
         [e drawIndexedPrimitives:MTLPrimitiveTypeTriangle indexCount:GRID indexType:MTLIndexTypeUInt16 indexBuffer:grid indexBufferOffset:0];
     }
 }
-static const char *const scenes[] = {"kart", "pass", "points", "shuffled", "strip", "linestrip", "between", "slowstep", "indexstrip"};
-enum { SCENES = 9, CUTS = 7 /* the draws of those before can be cut */ };
+static const char *const scenes[] = {"kart", "pass", "points", "shuffled", "strip", "linestrip", "between", "slowstep", "indexstrip", "restartlist"};
+enum { SCENES = 10, CUTS = 7 /* the draws of those before can be cut */ };
 static void draw(int s, id<MTLRenderCommandEncoder> e) {
     switch (s) {
     case 0: instanced(e, many, INSTANCES, 3); break; /* 606 indices, 504 instances */
@@ -108,6 +109,10 @@ static void draw(int s, id<MTLRenderCommandEncoder> e) {
     case 5: [e setRenderPipelineState:strip], [e drawPrimitives:MTLPrimitiveTypeLineStrip vertexStart:1 vertexCount:12001]; break;
     case 6: meshes(e, 7, 1), instanced(e, many, INSTANCES, 0), meshes(e, 9, .7f); break;
     case 7: instanced(e, slow, INSTANCES, 0); break;
+    case 9: /* triangles that an index begins again, after a number that is no multiple of 3 */
+        [(id)e setPrimitiveRestartEnabled:YES index:0xffff];
+        [e setRenderPipelineState:strip], [e drawIndexedPrimitives:MTLPrimitiveTypeTriangle indexCount:29997 indexType:MTLIndexTypeUInt16 indexBuffer:ordered indexBufferOffset:2]; /* or the cut would be at a good place by chance */
+        break;
     case 8: [e setRenderPipelineState:strip], [e setCullMode:MTLCullModeFront], [e drawIndexedPrimitives:MTLPrimitiveTypeTriangleStrip indexCount:30000 indexType:MTLIndexTypeUInt16 indexBuffer:ordered indexBufferOffset:0]; break;
     }
 }

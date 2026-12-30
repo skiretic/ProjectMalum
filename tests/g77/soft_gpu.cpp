@@ -338,6 +338,9 @@ struct FragmentStage : Stage {
     Depth *zs = nullptr;
     u32 ds[8] = {}, kill = 2, update = 2, tested = 0;
     bool clip = false, front = true;
+    int provokes = 0;
+    float z0 = 0, z1 = 1; // near and far
+    u32 written = 15;     // samples
     float slope = 0, unit = 0, emitted_z[NX_QUAD] = {};
     u32 emitted_s[NX_QUAD] = {};
     u64 count_at = 0, counted = 0; // samples that passed
@@ -347,6 +350,9 @@ struct FragmentStage : Stage {
     void load_depth(const u32 *dcd, bool clips) {
         g.get(addr(dcd, 10), ds, 32);
         kill = bits(dcd, 0, 2, 2), update = bits(dcd, 0, 4, 2), clip = clips;
+        z0 = as_float(dcd[6]), z1 = as_float(dcd[7]), written = dcd[1] & 15;
+        CHECK((dcd[1] & 0xffff) == written * 0x1111 && (written == 15 || (samples == 4 && bits(dcd, 0, 20, 1) && !(dcd[0] & 1))), "samples that are not written: %x", dcd[1]);
+        CHECK(z0 <= z1 && z0 >= 0 && z1 <= 1, "depth %f to %f", z0, z1);
         CHECK(bits(ds, 0, 0, 4) == 7 && addr(dcd, 10) % 32 == 0 && kill != 1 && update != 1, "depth descriptor");
         const u32 how = bits(dcd, 0, 14, 2);
         CHECK((how == 3 || !how) && !how == !addr(dcd, 14) && !(addr(dcd, 14) & 63), "samples are counted: %u, at %llx", how, addr(dcd, 14));
@@ -395,7 +401,8 @@ struct FragmentStage : Stage {
     // before the shader: what is left of 'cover'
     void early() {
         for (unsigned l = 0; l < NX_QUAD; l++) {
-            if (clip) for (unsigned k = 0; k < samples; k++) if (cover[l] >> k & 1) { const float v = depth(l, k); if (v < 0 || v > 1) cover[l] &= ~(1u << k); }
+            if (clip) for (unsigned k = 0; k < samples; k++) if (cover[l] >> k & 1) { const float v = depth(l, k); if (v < z0 || v > z1) cover[l] &= ~(1u << k); }
+            cover[l] &= written;
             if (kill != 3) cover[l] = tests(l, cover[l], update != 3);
         }
     }
@@ -468,7 +475,7 @@ struct FragmentStage : Stage {
             FragmentStage &s = *(FragmentStage *)c;
             float *out = (float *)to;
             if (offset % 4 || offset / 4 + n > s.varyings[0].size()) return false;
-            if (flat) { memcpy(out, s.varyings[0].data() + offset / 4, 4 * n); return true; }
+            if (flat) { memcpy(out, s.varyings[s.provokes].data() + offset / 4, 4 * n); return true; }
             const auto b = s.at_place(lane, place, where);
             const double q = b[0] * s.w[0] + b[1] * s.w[1] + b[2] * s.w[2];
             for (u32 i = 0; i < n; i++) {
@@ -968,7 +975,7 @@ void SoftGpu::vertex_job(u64 job, u32 *status) {
     const unsigned mode = j[8] & 255, count = j[11], packet = j[13] & 0xffff, attributes = j[13] >> 16;
     const bool varying = bits(j, 8, 18, 1);
     const bool line = g77_is_line(mode), point = mode == G77_POINTS, sized = bits(j, 8, 11, 2);
-    CHECK(!sized ? as_float(j[28]) == 1 : point && bits(j, 8, 11, 2) == 2 && !addr(j, 28), "point size %08x", j[28]);
+    CHECK(!sized ? point || line ? as_float(j[28]) > 0 : as_float(j[28]) == 1 : point && bits(j, 8, 11, 2) == 2 && !addr(j, 28), "point size %08x", j[28]);
     CHECK(!point || !bits(j, 32, 17, 2), "a point may not be culled");
     CHECK(mode == G77_TRIANGLES || mode == G77_TRIANGLE_STRIP || line || point, "draw mode %u", mode);
     CHECK(!line || (!bits(j, 8, 15, 1) && bits(j, 32, 13, 1) && !bits(j, 32, 17, 2)), "a line may not be rotated or culled, and its ends are aligned");
@@ -1057,31 +1064,24 @@ void SoftGpu::vertex_job(u64 job, u32 *status) {
     instructions += nx_instructions, nx_instructions = 0;
     auto &out = lists[list];
     const unsigned n = point ? count : mode == G77_TRIANGLES ? count / 3 : mode == G77_LINES ? count / 2 : mode == G77_LINE_STRIP ? (count ? count - 1 : 0) : count > 2 ? count - 2 : 0;
-    CHECK(!restart || mode == G77_TRIANGLE_STRIP || mode == G77_LINE_STRIP);
-    for (unsigned instance = 0, i = 0, strip = 0; instance < instances; ++i >= n ? instance++, i = 0, strip = 0 : 0) {
-        if (!n) break;
-        unsigned v[3] = {3 * i, 3 * i + 1, 3 * i + 2};
-        if (line) {
-            v[0] = mode == G77_LINES ? 2 * i : i, v[1] = v[2] = v[0] + 1;
-            if (ends(v[0]) || ends(v[1])) continue;
+    const unsigned corners = point ? 1 : line ? 2 : 3, step = mode == G77_TRIANGLE_STRIP || mode == G77_LINE_STRIP ? 1 : corners;
+    const bool first = bits(t, 2, 18, 1); // which corner provokes
+    for (unsigned instance = 0; instance < instances; instance++)
+        for (unsigned i = 0, strip = 0; i + corners <= count;) {
+            unsigned end = corners;
+            while (end && !ends(i + end - 1)) end--;
+            if (end) { i += end, strip = i; continue; } // the next one starts here
+            const unsigned odd = mode == G77_TRIANGLE_STRIP ? (i - strip) & 1 : 0; // the first vertex stays, the way around, too
+            const unsigned v[3] = {i, corners > 1 ? i + 1 + odd : i, corners > 2 ? i + 2 - odd : corners > 1 ? i + 1 : i};
+            Primitive p = {.dcd = job + 128, .x0 = j[26] & 0xffff, .y0 = j[26] >> 16, .x1 = j[27] & 0xffff, .y1 = j[27] >> 16, .varyings = varying, .stride = packet, .line = line};
+            for (unsigned k = 0; k < 3; k++) p.packet[k] = packets + (u64)(instance * count + v[k]) * packet;
+            if (point) p.point = sized ? sizes[instance * count + i] : as_float(j[28]);
+            if (line) p.width = as_float(j[28]);
+            CHECK(!point || p.point >= 1, "a point of size %f", p.point);
+            p.provokes = first ? 0 : odd ? 1 : (int)corners - 1;
+            out.push_back(p);
+            i += step;
         }
-        if (point) v[0] = v[1] = v[2] = i;
-        if (mode == G77_TRIANGLE_STRIP) {
-            if (ends(i) || ends(i + 1) || ends(i + 2)) {
-                if (ends(i + 2)) strip = i + 3; // the next one starts here
-                else if (ends(i + 1)) strip = i + 2;
-                else strip = i + 1;
-                continue;
-            }
-            const unsigned odd = (i - strip) & 1; // the first vertex stays, the way around, too
-            v[0] = i, v[1] = i + 1 + odd, v[2] = i + 2 - odd;
-        }
-        Primitive p = {.dcd = job + 128, .x0 = j[26] & 0xffff, .y0 = j[26] >> 16, .x1 = j[27] & 0xffff, .y1 = j[27] >> 16, .varyings = varying, .stride = packet, .line = line};
-        for (unsigned k = 0; k < 3; k++) p.packet[k] = packets + (u64)(instance * count + v[k]) * packet;
-        if (point) p.point = sized ? sizes[instance * count + i] : 1;
-        CHECK(!point || p.point >= 1, "a point of size %f", p.point);
-        out.push_back(p);
-    }
     primitives += n * instances;
 }
 
@@ -1115,6 +1115,7 @@ void SoftGpu::fragment_job(u64 job, u32 *status) {
     get(fbd, f, sizeof(f));
     const bool extension = tagged >> 1 & 1;
     CHECK((tagged & 1) && extension == bits(f, 12, 21, 1) && !(j[9] >> 31), "framebuffer pointer %llx", tagged);
+    CHECK(!addr(f, 14) || bits(f, 11, 14, 1) == (get<u32>(addr(f, 14) + 8) >> 18 & 1), "the provoking vertex is another in the tiler");
     CHECK(bits(f, 11, 19, 4) + 1 == count, "number of targets");
     const u32 W = bits(f, 8, 0, 16) + 1, H = bits(f, 8, 16, 16) + 1, tile = 1u << bits(f, 11, 9, 4);
     const u32 bx0 = bits(f, 9, 0, 16), by0 = bits(f, 9, 16, 16), bx1 = bits(f, 10, 0, 16), by1 = bits(f, 10, 16, 16);
@@ -1330,6 +1331,7 @@ void SoftGpu::fragment_job(u64 job, u32 *status) {
                 open = p.dcd;
             }
             float pos[3][4];
+            s.provokes = p.provokes;
             for (int k = 0; k < 3; k++) {
                 get(p.packet[k], pos[k], 16);
                 s.w[k] = pos[k][3], s.z[k] = pos[k][2];
@@ -1349,7 +1351,7 @@ void SoftGpu::fragment_job(u64 job, u32 *status) {
             }
             if (!finite) continue;
             int64_t area = (X[1] - X[0]) * (Y[2] - Y[0]) - (X[2] - X[0]) * (Y[1] - Y[0]);
-            // a line is a pixel wide: one in each column, or row, that it goes through the middle of; its last end is not there
+            // a line has 'width' pixels in each column, or row, that it goes through the middle of; its last end is not there
             const int64_t DX = X[1] - X[0], DY = Y[1] - Y[0];
             const bool flat = llabs(DX) >= llabs(DY);
             if (p.line) area = DX || DY ? -1 : 0;
@@ -1377,7 +1379,11 @@ void SoftGpu::fragment_job(u64 job, u32 *status) {
                 s.unit = std::ldexp(1.0f, exponent - 1 - 23);
             }
             area *= sign;
-            const int64_t around = std::llrint(p.point * 128); // half its size
+            const int64_t around = std::llrint((p.line ? p.width : p.point) * 128); // half its size
+            const auto in_line = [&](double at, int64_t pixel) {
+                const int64_t wide = std::max<int64_t>(1, std::llrint(p.width)), from = (int64_t)std::floor(at / 256 - (double)(wide - 1) / 2);
+                return pixel >= from && pixel < from + wide;
+            };
             int64_t lx = std::max(p.x0, tx0 * 16), ly = std::max(p.y0, ty0 * 16), hx = std::min({p.x1, W - 1, tx1 * 16 + 15}), hy = std::min({p.y1, H - 1, ty1 * 16 + 15});
             if (!corner_behind) {
                 lx = std::max<int64_t>(lx, (std::min({X[0], X[1], X[2]}) - 128 - around) >> 8), ly = std::max<int64_t>(ly, (std::min({Y[0], Y[1], Y[2]}) - 128 - around) >> 8);
@@ -1414,7 +1420,7 @@ void SoftGpu::fragment_job(u64 job, u32 *status) {
                         } else if (p.line) {
                             const double t = flat ? (double)(sx - X[0]) / DX : (double)(sy - Y[0]) / DY;
                             const double at = flat ? Y[0] + t * DY : X[0] + t * DX;
-                            in = in && t >= 0 && t < 1 && (int64_t)std::floor(at / 256) == (flat ? py : px);
+                            in = in && t >= 0 && t < 1 && in_line(at, flat ? py : px);
                             s.bary[l][0] = 1 - t, s.bary[l][1] = t, s.bary[l][2] = 0;
                         } else for (int k = 0; k < 3; k++) {
                             const int a = (k + 1) % 3, b = (k + 2) % 3;

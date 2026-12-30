@@ -35,6 +35,8 @@ struct mfrp_pipeline {
     uint32_t samples;
     struct mf_fs_ms ms;
     bool discard;           /* rasterizationEnabled NO */
+    bool opengl;            /* and the next two: struct mfrp_pipeline_desc */
+    uint8_t logic_op, samples_off;
     uint8_t topology_class; /* mfrp_pipeline_desc.topology_class */
     /* vertex attribute records, in attribute-location order */
     uint32_t nattrs;
@@ -975,6 +977,17 @@ struct mfrp_pipeline *mfrp_pipeline_create(const struct mfrp_pipeline_desc *d, c
     p->ms.msaa = p->samples == 4;
     p->topology_class = d->topology_class;
     p->discard = !d->rasterization_enabled;
+#ifdef MALUM_G77_METAL
+    p->opengl = d->opengl;
+    p->logic_op = d->logic_op;
+    p->samples_off = d->opengl && p->samples == 4 ? ~d->sample_mask & 15 : 0;
+#else
+    if (d->opengl) {
+        snprintf(err, err_size, "OpenGL's pipelines are only for the Mali");
+        free(p);
+        return NULL;
+    }
+#endif
     p->ms.alpha_to_coverage = p->ms.msaa && d->alpha_to_coverage;
     p->ms.alpha_to_one = d->alpha_to_one != 0;
     for (unsigned i = 0; i < MFRP_MAX_RTS; i++) {

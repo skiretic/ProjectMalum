@@ -250,6 +250,8 @@ static bool rp_compile_variant(struct mfrp_pipeline *p, struct rp_variant *v) {
               key->config_size, (unsigned long long)(rp_now_us() - t0));
     }
     NIR_PASS(_, fs, nir_lower_returns);
+    if (key->points == 2)
+        NIR_PASS(_, fs, nir_shader_intrinsics_pass, rp_flip_point_coord, nir_metadata_control_flow, NULL);
     bool valued = false;
     for (unsigned i = 0; i < sizeof(key->fs_values); i++)
         valued |= key->fs_values[i] != 0;

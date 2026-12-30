@@ -95,6 +95,7 @@ struct mfv9_blend {
     uint8_t func[2], src[2], dst[2]; /* rgb, alpha; V3D_BLEND_* numbers as in struct mf_draw */
     uint8_t mask;
     bool enable;
+    uint8_t logic_op; /* MTLLogicOperation + 1, instead of blending. 0: none */
 };
 const struct mf_shader *mfv9_variant(struct mf_device *dev, const struct mf_shader *fs, uint32_t which,
                                            const struct mfv9_blend *all,

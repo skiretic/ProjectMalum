@@ -204,6 +204,7 @@ struct g77_framebuffer {
     const struct g77_target *targets;     /* 1..8: a pass without colours has one that is not stored */
     unsigned target_count;
     int samples4; /* 4 samples per pixel, else one */
+    int provoking_last; /* as g77_tiler() has it */
 };
 /* 64 words, 64-byte aligned: one sample, in the middle of the pixel; or 4, where Metal has them, in 1/256 */
 static inline void g77_sample_table(g77_u32 *w, int samples4) {
@@ -240,7 +241,7 @@ static inline g77_u32 g77_framebuffer(g77_u32 *w, const struct g77_framebuffer *
     if (f->samples4) g77_bits(w, 11, 0, 3, 2), g77_bits(w, 11, 3, 3, G77_SAMPLES_ROTATED_4);
     g77_bits(w, 11, 6, 3, 2); /* tie break */
     g77_bits(w, 11, 9, 4, g77_log2(tile));
-    g77_bits(w, 11, 14, 1, 1); /* first vertex provokes, as for the tiler */
+    g77_bits(w, 11, 14, 1, !f->provoking_last); /* first vertex provokes, as for the tiler */
     g77_bits(w, 11, 19, 4, f->target_count - 1);
     g77_bits(w, 11, 24, 8, (tile * bytes + 1023) >> 10);
     g77_bits(w, 12, 16, 2,
@@ -323,10 +324,10 @@ static inline void g77_tiler_heap(g77_u32 *w, g77_u64 base, g77_u32 size) { /* 2
     g77_addr(w, 6, base + size);
 }
 static inline void g77_tiler(g77_u32 *w, unsigned width, unsigned height, unsigned hierarchy, g77_u64 heap,
-                             int samples4) {
+                             int samples4, int provoking_last) {
     g77_bits(w, 2, 0, 13, hierarchy);
     if (samples4) g77_bits(w, 2, 13, 3, G77_SAMPLES_ROTATED_4);
-    g77_bits(w, 2, 18, 1, 1); /* first vertex provokes */
+    g77_bits(w, 2, 18, 1, !provoking_last); /* first vertex provokes */
     g77_bits(w, 3, 0, 16, width - 1);
     g77_bits(w, 3, 16, 16, height - 1);
     g77_addr(w, 6, heap);
@@ -626,7 +627,10 @@ struct g77_draw {
     int base_vertex;
     g77_u64 indices;
     unsigned varying_bytes;  /* 0: position only */
-    int point_size;          /* the position shader writes one for each point; else they are a pixel wide */
+    int point_size;          /* the position shader writes one for each point, else: */
+    float size;              /* of points, or the width of lines, in pixels. 0: 1 */
+    float z0, z1;            /* near and far, unless no_depth_clip */
+    unsigned samples_off;    /* a bit for each of 4 samples that is not written */
     unsigned x0, y0, x1, y1; /* scissor, inclusive */
     g77_u64 tiler, depth_stencil, blend;
     unsigned targets; /* blend descriptors */
@@ -664,11 +668,11 @@ static inline void g77_malloc_vertex(g77_u32 *job, const struct g77_draw *d) {
     g77_bits(job, 26, 16, 16, d->y0);
     g77_bits(job, 27, 0, 16, d->x1);
     g77_bits(job, 27, 16, 16, d->y1);
-    if (!d->point_size) g77_float(job, 28, 1.0f);
+    if (!d->point_size) g77_float(job, 28, d->size > 0 ? d->size : 1.0f);
     g77_addr(job, 30, d->indices);
 
     g77_u32 *w = job + 32;
-    const int part = d->discards || d->alpha_to_coverage; /* some of what is covered may stay as it was */
+    const int part = d->discards || d->alpha_to_coverage || d->samples_off; /* some of what is covered may stay as it was */
     g77_bits(w, 0, 0, 1, d->opaque && !part);
     g77_bits(w, 0, 1, 1, !d->keep);
     g77_bits(w, 0, 2, 2, d->kill);
@@ -682,10 +686,11 @@ static inline void g77_malloc_vertex(g77_u32 *job, const struct g77_draw *d) {
     g77_bits(w, 0, 19, 1, d->samples4 != 0);
     g77_bits(w, 0, 20, 1, part);
     g77_bits(w, 0, 22, 1, d->alpha_to_coverage != 0);
-    g77_bits(w, 1, 0, 16, 0xffff);
+    g77_bits(w, 1, 0, 16, 0xffff & ~(d->samples_off * 0x1111));
     g77_bits(w, 1, 16, 8, (1u << d->targets) - 1);
     g77_bits(w, 2, 0, 1, 1); /* vertex packets */
-    g77_float(w, 7, 1.0f);
+    g77_float(w, 6, d->z0);
+    g77_float(w, 7, d->z1);
     g77_addr(w, 10, d->depth_stencil);
     g77_bits(w, 12, 0, 4, d->targets);
     g77_addr(w, 12, d->blend);
