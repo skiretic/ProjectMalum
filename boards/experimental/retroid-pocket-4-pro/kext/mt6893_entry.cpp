@@ -12,10 +12,13 @@
 #include "mt6893_cpu_labels.hpp"
 #include "mt6893_sched_big.hpp"
 #include "mt6893_guide.hpp"
+#include "mt6893_heat.hpp"
 #include "mt6893_load.hpp"
 #include "mt6893_load_log.hpp"
+#include "mt6893_power_key.hpp"
 #include "mt6893_ram.hpp"
 #include "mt6893_safety.hpp"
+#include "mt6893_screen_off.hpp"
 #include "mt6893_touch.hpp"
 #include "mt6893_traps.hpp"
 #include "nvram_controller.hpp"
@@ -155,14 +158,17 @@ extern "C" int malum_mt6893_before_find_bsd_root(char *rootName, unsigned int ro
         malum::mt6893_pad::start();
         malum::mt6893_touch::start();
         malum::mt6893_buttons::start();
+        malum::mt6893_power_key::start();
         if (display) malum::mt6893_backlight::start();
         malum::mt6893_guide::start();
         malum::mt6893_clock::start();
+        malum::mt6893_screen_off::start();
         malum::mt6893_cpu_labels::publish();
         malum::mt6893_sched_big::start();
         (void)malum::mt6893_awake::hold();
         malum::mt6893_charge::start();
         malum::mt6893_port_power::start();
+        malum::mt6893_heat::start();
         malum::mt6893_load::start();
         malum::load_log::start();
 #ifdef MALUM_WIFI_SIM

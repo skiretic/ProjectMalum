@@ -16,6 +16,7 @@
 #include "mt6893_gpu_clock.hpp"
 #include "mt6893_gpu_clock_policy.hpp"
 #include "mt6893_safety.hpp"
+#include "mt6893_screen_off.hpp"
 
 namespace malum::mt6893_gpu {
 namespace {
@@ -90,7 +91,7 @@ bool known(const mt6893_safety::Reading &r) noexcept {
 void follow(void *) {
     Governor governor;
     HeatLimit heat(static_cast<int32_t>(argument("malum_safety_c", 105u)) * 1000);
-    uint32_t limit = kTopStep, reading_at = ~0u, quiet = 0u, ms_at[kStepCount] = {}, changes = 0u;
+    uint32_t limit = kTopStep, reading_at = ~0u, quiet = 0u, ms_at[kStepCount] = {}, changes = 0u, rests = 0u;
     bool working = false;
     uint64_t seen = now_usec(), busy = busy_us(working), told = seen, looked = 0u;
     const auto to = [&](uint32_t step) {
@@ -105,7 +106,15 @@ void follow(void *) {
             if (!to(0u)) return kpi_IOExitThread();
             store(g_asleep, 1u);
             __atomic_thread_fence(__ATOMIC_SEQ_CST);
-            if (busy_us(working) == busy && !working) (void)g_wake.sleep(ticket, 2000000u);
+            if (busy_us(working) == busy && !working) {
+                /* A job that lie_down() did not see in the queue finds g_asleep set and signals. */
+                const bool lies = mt6893_screen_off::rests(mt6893_screen_off::kGpu) && lie_down();
+                do {
+                    (void)g_wake.sleep(ticket, 2000000u);
+                } while (lies && !halting() && g_wake.ticket() == ticket);
+                if (lies) get_up();
+                rests += lies;
+            }
             store(g_asleep, 0u);
             quiet = 0u;
             seen = now_usec();
@@ -138,6 +147,7 @@ void follow(void *) {
                 klog("[MT6893-GPU] clock: kept idle for %u changes since the start, not in time %u, longest "
                      "%llu us\n",
                      d.count, d.late, d.longest_us);
+            if (rests) klog("[MT6893-GPU] cores: off %u times since the start\n", rests);
             mem_zero(ms_at, sizeof(ms_at));
             changes = 0u;
         }

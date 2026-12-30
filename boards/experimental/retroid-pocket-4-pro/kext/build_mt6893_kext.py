@@ -156,6 +156,8 @@ FIELD_USES = (
     (CLOCK_MANAGER + "23findTimeSyncTimeClockIDEv", 0x3902EE68, "strb w8, [x19, #187]: there is an identity"),
     (CLOCK_MANAGER + "24updateTranslationServiceEv", 0xF9407C00, "ldr x0, [x0, #248]: the lock"),
     (CLOCK_MANAGER + "5startEP9IOService", 0xF940A268, "ldr x8, [x19, #320]: the translation service"),
+    # mt6893_heat.cpp
+    ("__ZN24AppleSMCSensorDispatcher26readTemperatureKeysFromSMCEv", 0xD2811511, "mov x17, #2216: slot 277, smcReadKeyWithSMC"),
 )
 # Apple's functions that apple_usb_patches.py replaces and that a machine with PCIe of its own still needs.
 PCI = "__ZN24AppleVirtualPlatformPCIE"

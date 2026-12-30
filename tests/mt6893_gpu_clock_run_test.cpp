@@ -43,6 +43,10 @@ struct World {
          programs_stop = false;
     std::function<void(mt6893_safety::Reading &)> reading;
     bool wrong() const { return us >= wrong_at; }
+    /* following the load, with a GPU that works from job_at on for a second, and then nevermore */
+    bool idle = false, lies = false;
+    uint64_t job_at = ~0ull, job_ran = 0, until = 0;
+    uint32_t downs = 0, ups = 0;
 } w;
 
 /* one turn takes 5 s */
@@ -87,8 +91,15 @@ IOSimpleLock *kpi_IOSimpleLockAlloc(void) { return reinterpret_cast<IOSimpleLock
 void kpi_IOSimpleLockLock(IOSimpleLock *) {}
 void kpi_IOSimpleLockUnlock(IOSimpleLock *) {}
 bool kpi_ml_set_interrupts_enabled(bool) { return true; }
-int kpi_assert_wait_deadline(void *, uint32_t, uint64_t) { return 0; }
-int kpi_thread_block(void (*)(void *, int)) { return 0; }
+int kpi_assert_wait_deadline(void *, uint32_t, uint64_t t) { return w.until = t / 1000, w.idle ? -1 : 0; } /* THREAD_WAITING */
+int kpi_thread_block(void (*)(void *, int)) {
+    for (const uint32_t ticket = g_wake.ticket(); w.us < w.until && g_wake.ticket() == ticket; w.us += 1000)
+        if (w.us >= w.job_at && !w.job_ran && g_asleep) {
+            if (!w.lies) w.job_ran = w.us; /* it runs at once */
+            clock_wake();
+        }
+    return 0;
+}
 int kpi_thread_wakeup_prim(void *, bool, int) { return 0; }
 void malum_darwin_iolog_tramp(const char *text, const uint64_t *, size_t) {
     if (std::getenv("SHOW")) std::printf("%s: %s", g_case, text);
@@ -133,7 +144,21 @@ Cycles read_cycles(bool) noexcept {
     at = w.us;
     return {cycles, w.us};
 }
-uint64_t busy_us(bool &working) noexcept { return working = true, w.us; }
+uint64_t busy_us(bool &working) noexcept {
+    if (!w.idle) return working = true, w.us;
+    working = w.job_ran && w.us < w.job_ran + 1000000;
+    return !w.job_ran ? 0 : working ? w.us - w.job_ran : 1000000;
+}
+bool lie_down() noexcept {
+    CHECK(!w.lies);
+    ++w.downs;
+    return w.lies = true;
+}
+void get_up() noexcept {
+    CHECK(w.lies);
+    ++w.ups, w.lies = false;
+    if (w.us >= w.job_at && !w.job_ran) w.job_ran = w.us;
+}
 bool test_buffer(uint64_t bytes, TestBuffer &b, bool desktop) noexcept {
     static uint32_t handle;
     b = {++handle, handle << 24, static_cast<uint8_t *>(kpi_IOMallocData(bytes)), desktop ? 1u : 2u};
@@ -284,6 +309,14 @@ int main() {
     CHECK(w.highest == kTopStep && w.step == 0);
     (void)run(1, 0, [] { w.no_change = true; });
     CHECK(w.step == 0 && w.us < 60000000);
+    g_case = "cores off in the dark";
+    for (const bool dark : {false, true}) {
+        mt6893_screen_off::g_resting = dark ? mt6893_screen_off::kGpu : 0u;
+        (void)run(1, ~0ull, [] { w.idle = true, w.job_at = 30000000; });
+        CHECK(!w.lies && w.downs == w.ups && w.downs == (dark ? 2u : 0u)); /* until the job, and after it */
+        CHECK(w.job_ran >= 30000000 && w.job_ran < 30010000);
+    }
+    mt6893_screen_off::g_resting = 0u;
     if (!g_failures) std::puts("mt6893_gpu_clock_run: passed");
     return g_failures != 0;
 }

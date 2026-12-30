@@ -526,6 +526,15 @@ Fault set_clock_step(uint32_t step) noexcept {
     __atomic_store_n(&g->changing, 0u, __ATOMIC_SEQ_CST);
     return f;
 }
+bool lie_down() noexcept {
+    return !halting() && g->env.locked([] { return g->gpu.lie_down(); });
+}
+void get_up() noexcept {
+    (void)g->env.locked([] {
+        g->gpu.get_up();
+        return 0;
+    });
+}
 Fault check_clock() noexcept {
     return g->io.simulated ? Fault::None : Power<SocBus>(g->soc).check_step(clock_step());
 }

@@ -406,6 +406,37 @@ template <typename Regs> struct Scanout {
     }
 };
 
+/* When the interrupt at the end of each frame may be off: with the display off, until somebody needs a frame. */
+class FrameRest {
+  public:
+    void allow(bool allowed) noexcept { allowed_ = allowed; }
+    /* Somebody does. True: switch it on. */
+    bool needed() noexcept {
+        const bool on = resting_;
+        resting_ = false;
+        return on;
+    }
+    enum class Look { Nothing, Stopped, SwitchOff };
+    /* Each time that the copier has waited. `quiet`: for its whole time, with nothing to do. `frames`: some ended meanwhile. `idle`: the
+     * display is off, what macOS last wanted is in the registers, and nobody waits to be told. A frame that did not come is a fault only
+     * if the interrupt was on for the whole wait. */
+    Look look(bool quiet, bool frames, bool idle) noexcept {
+        const bool rested = rested_;
+        Look result = Look::Nothing;
+        if (quiet && !rested && !frames) {
+            result = Look::Stopped;
+        } else if (quiet && allowed_ && idle && !resting_) {
+            resting_ = true;
+            result = Look::SwitchOff;
+        }
+        rested_ = resting_;
+        return result;
+    }
+
+  private:
+    bool allowed_ = false, resting_ = false, rested_ = false;
+};
+
 /* ---- WindowServer's swap ---- */
 
 /* Where the fields of the swap record are: kpi::kSwap* from the kernel that the kext is built for. */

@@ -446,7 +446,32 @@ void test_scanout() {
 
 } // namespace
 
+static void test_frame_rest() {
+    using Look = FrameRest::Look;
+    FrameRest r;
+    CHECK(r.look(true, true, true) == Look::Nothing); /* not allowed */
+    CHECK(r.look(true, false, true) == Look::Stopped);
+    r.allow(true);
+    CHECK(r.look(false, true, true) == Look::Nothing); /* there was work */
+    CHECK(r.look(true, true, false) == Look::Nothing); /* the display is on, or somebody waits */
+    CHECK(!r.needed());
+    CHECK(r.look(true, false, true) == Look::Stopped); /* a dead interrupt is found before it is switched off */
+    CHECK(r.look(true, true, true) == Look::SwitchOff);
+    CHECK(r.look(true, false, true) == Look::Nothing); /* no frames now, and that is no fault */
+    CHECK(r.look(true, false, true) == Look::Nothing);
+    CHECK(r.needed() && !r.needed());                   /* on again, once */
+    CHECK(r.look(true, false, false) == Look::Nothing); /* it was off for a part of this wait */
+    CHECK(r.look(true, false, false) == Look::Stopped); /* and for none of this one */
+    CHECK(r.look(true, true, true) == Look::SwitchOff);
+    CHECK(r.needed());
+    CHECK(r.look(true, true, true) == Look::SwitchOff); /* off, on and off again within a wait */
+    r.allow(false);
+    CHECK(r.needed());
+    CHECK(r.look(true, true, true) == Look::Nothing);
+}
+
 int main() {
+    test_frame_rest();
     test_geometry();
     test_damage();
     test_swap_record();

@@ -277,7 +277,7 @@ was never measured: the scale is chosen so that macOS's first 150 nits are level
 display sleeps, and only then, the backlight is off.
 
 The volume keys are a consumer control device, polled on the keypad block (`malum_buttons=1` turns them on, `malum_buttons_log=1` prints them). The power
-key is not read: it is behind the power chip.
+key is behind the power chip, whose status register is read every 40 ms with `malum_power_key=1` or `2` (`mt6893_power_key.cpp`).
 
 ### MT6893 display
 
@@ -579,11 +579,14 @@ table of the device's unit, and checks that nothing outside macOS's partition ch
 | `malum_gpu_order` | `0` | With `malum_gpu=7`, to find out why parts of a picture are missing; the bits add up. `1`: the vertex slot holds one job instead of two. `2`: a vertex job waits for the pixel jobs that were sent before it. `4`: the slot's registers decide, not the job state alone, whether the second of two jobs has ended. `8`: with `malum_gpu_clock=1`, the clock changes only while no job is in the hardware. `16`: one job at a time in the whole GPU, and before each one all of its address space is flushed from the MMU and the GPU's caches; slow, and the log says how often. `32`: one job at a time without that flush. Whatever it is, the log has a line `job ends`, and up to eight lines `EARLY END` with the clock of that moment. |
 | `malum_gpu_failures` | `0` | With `malum_gpu=7`: after so many failed jobs the GPU stays off until the next start and the CPU draws. `0`: the plug-in alone decides, and tries the GPU again after a pause. |
 | `malum_buttons` | `0` | `1` turns on the volume keys. |
+| `malum_heat_warning` | `0` | `1`: macOS is told when the chip or the board is so hot that the clocks go down (fair) or stay down (serious), and programs see it as `ProcessInfo.thermalState`. `pack.py` adds the device tree node that Apple's driver starts on when this is in `--extra-args`; set anywhere else it does nothing. No SMC appears in the registry, and the clocks, the fan and the power off do not depend on it (`mt6893_heat.cpp`). |
+| `malum_screen_off` | `0` | MT6893: what rests from ten seconds after macOS has switched the display off until it comes on again or the power key is pressed; the numbers add up. `1`: the CPU stays at its start rows (with `malum_cpu=1`), unless almost a whole core has work for three seconds. `2`: touchscreen and volume keys are read less often. `4`: no interrupt at the end of each frame. `8`: the Mali's shader cores and tiler are off between jobs, its L2 stays on (with `malum_gpu_clock=1`). `16`: nothing rests, but the log says what the battery gave in the dark, as it does with the others: to compare with. Radio, storage, charging, watchdog and the heat protection go on, and macOS does not sleep (`mt6893_screen_off.cpp`). |
+| `malum_power_key` | `0` | `1`: the power key wakes the screen, and does nothing while it is on. `2`: macOS gets every press as a Mac's power key and decides what it means. The power chip's own answer to a long press, which cuts the power, stays in both. |
 | `malum_backlight` | `1` | `0` leaves the panel's brightness as the loader set it: no slider, no brightness keys, and the panel stays lit while the display sleeps. |
 | `malum_backlight_min` | `8` | The slider's lower end, 1 to 60 of 255. |
 | `malum_backlight_log` | `0` | `1` prints every change of the brightness with the registers. |
 | `malum_rotate` | `0` | How far the picture is turned against landscape, for the gamepad and the touchscreen: `90` is the panel's own portrait picture. |
-| `malum_pad_log`, `malum_touch_log`, `malum_buttons_log` | `0` | `1` prints what is pressed or touched, for tests. |
+| `malum_pad_log`, `malum_touch_log`, `malum_buttons_log`, `malum_power_key_log` | `0` | `1` prints what is pressed or touched, for tests. |
 | `malum_input_guide` | `0` | `1` leads through a test of a USB keyboard and the gamepad on the panel, `2` of volume keys, touchscreen and the pad's directions. |
 | `malum_sd_write` | — | The unique GUID of the outer partition (`lsblk -o NAME,PARTUUID`): macOS sees only the disk nested in it, and may write it. |
 | `malum_sd_read` | — | The same disk, read-only. Without either argument macOS sees the whole card, read-only. |

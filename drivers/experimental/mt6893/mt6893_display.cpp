@@ -41,6 +41,7 @@ struct State {
     IOLock *cursor_lock; /* move_cursor() is not reentrant */
     MmioRegion ram_log;  /* the once-a-second look at the display in cave.S, taken over */
     bool simulated, interrupt, started;
+    FrameRest rest;
 
     Picture picture; /* handed over, not copied yet; release != nullptr: there is one */
     bool copying;
@@ -98,6 +99,11 @@ template <class Ready> bool wait_for(uint32_t limit_us, Ready ready) noexcept {
         if (!same) wake(); /* it happened before prepare(): do not sleep through it */
         if (waiting) g.wait.block();
     }
+}
+
+/* Something needs the end of a frame. */
+void frames_needed_locked() noexcept {
+    if (g.rest.needed()) g_scanout.interrupt_on();
 }
 
 /* A frame has ended: interrupt context, or frame_thread(). True: somebody has to know. A still screen wakes nobody. */
@@ -332,7 +338,15 @@ void copier(void *) noexcept {
     uint64_t frames = 0u;
     for (;;) {
         const bool work = wait_for(10u * kLateUs, [] { return g.copying || g.times.ready(); });
-        if (!work && g.interrupt && g_scanout.frames == frames) {
+        auto look = FrameRest::Look::Nothing;
+        if (g.interrupt) {
+            Guard guard;
+            const bool idle =
+                !g_scanout.on && !g_scanout.on_next && g_scanout.next < 0 && !g.copying && !g.times.count;
+            look = g.rest.look(!work, g_scanout.frames != frames, idle);
+            if (look == FrameRest::Look::SwitchOff) g_scanout.interrupt_off();
+        }
+        if (look == FrameRest::Look::Stopped) {
             g.interrupt = false;
             klog("[MT6893-DISP] the frame interrupt has stopped: polling\n");
             (void)kpi_IOCreateThread(frame_thread, nullptr);
@@ -394,6 +408,12 @@ void copier(void *) noexcept {
         }
         wake();
     }
+}
+
+/* WindowServer wants to know when this swap is on the glass: that takes the end of a frame. */
+void remember_locked(const Shown &swap, bool waits_for_copy) noexcept {
+    frames_needed_locked();
+    g.times.add(swap, waits_for_copy);
 }
 
 bool node_words(IORegistryEntry *entry, const char *name, uint64_t *out, uint32_t count) noexcept {
@@ -537,7 +557,7 @@ IOReturn show(const Picture &given, const Shown &swap) noexcept {
         g.picture = picture;
         if (!picture.has_dirty) ++g.whole;
         g.copying = true;
-        g.times.add(swap, true);
+        remember_locked(swap, true);
         changed_locked();
         return true;
     };
@@ -580,7 +600,7 @@ IOReturn move_cursor(const display::scanout::Image &image, const SwapLayer &laye
         Guard guard;
         g_scanout.cursor_next = c;
         ++(drawn == CursorPicture::changed ? g.shapes : g.moves);
-        g.times.add(swap, false);
+        remember_locked(swap, false);
     }
     kpi_IOLockUnlock(g.cursor_lock);
     return result;
@@ -590,19 +610,33 @@ void hide_cursor(const Shown &swap) noexcept {
     if (!g.started) return;
     Guard guard;
     g_scanout.cursor_next.visible = false;
-    g.times.add(swap, false);
+    remember_locked(swap, false);
 }
 
 void nothing_new(const Shown &swap) noexcept {
     if (!g.started) return;
     Guard guard;
-    g.times.add(swap, false);
+    remember_locked(swap, false);
 }
 
 void set_power(bool on) noexcept {
     if (!g.started) return;
     Guard guard;
     g_scanout.on_next = on;
+    frames_needed_locked();
+}
+
+void rest(bool allowed) noexcept {
+    if (!g.started) return;
+    Guard guard;
+    g.rest.allow(allowed);
+    if (!allowed) frames_needed_locked();
+}
+
+bool is_on() noexcept {
+    if (!g.started) return true;
+    Guard guard;
+    return g_scanout.on_next;
 }
 
 Statistics statistics() noexcept {
@@ -618,6 +652,7 @@ void show_console() noexcept {
     Guard guard;
     g_scanout.cursor_next.visible = false;
     if (g_scanout.next < 0) g_scanout.flip(kConsoleBuffer);
+    frames_needed_locked();
 }
 
 } // namespace malum::mt6893_display
