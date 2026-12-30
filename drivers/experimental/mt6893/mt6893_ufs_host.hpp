@@ -5,7 +5,7 @@
  * The driver continues on the link that Linux left (HS gear 4, 2 lanes) if it can, and changes no clock, reset, PHY or link
  * setting then. Linux's normal kexec path does not leave one: it powers the device down, stops the controller and gates
  * its clocks, and an access would then hang the bus. So the clocks are looked at first, and nothing is touched if one is
- * off. mt6893_ufs_power.hpp can start all of it anew, but only in a build and with a boot-arg that ask for it.
+ * off. mt6893_flashlink.hpp can start all of it anew, but only in a build and with a boot-arg that ask for it.
  *
  * Hardware facts from Linux (GPL-2.0): drivers/clk/mediatek/clk-mt6893-infra_ao.c, clk-mt6893-topckgen.c,
  * drivers/ufs/host/ufs-mediatek.h, ufs-mediatek-sip.h. No code taken. */

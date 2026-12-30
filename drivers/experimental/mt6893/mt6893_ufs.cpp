@@ -13,7 +13,7 @@
  * Boot-args: malum_ufs=1 turns the driver on. malum_ufs_irq=0 polls. malum_ufs_check=LBA:COUNT,... (blocks of the unit)
  * reads these ranges and prints their CRC-32. malum_ufs_bench=MIB measures reads. malum_ufs_write_test=N writes a pattern
  * into a partition named MALUM-SCRATCH and shows macOS no disk. malum_ufs_cold=1 lets the driver start the MT6893's link
- * itself (mt6893_ufs_power.hpp), when Linux left none, after a fatal error, and always after the first bootloader, whose link is in
+ * itself (mt6893_flashlink.hpp), when Linux left none, after a fatal error, and always after the first bootloader, whose link is in
  * an unknown state; malum_ufs_gear=N limits its gear, 0 is slow.
  * Not in the read-only build. malum_ufs_log=1 prints every line again with a checksum (ufs_journal.hpp).
  *
@@ -932,11 +932,11 @@ void take_names(const uint8_t *inquiry) noexcept {
     take(g->revision, 32u, 4u);
 }
 
-bool start_unit() noexcept {
+bool start_unit(bool anew) noexcept {
     g->collector = kpi_current_thread(); /* until the thread runs */
     platform::ScopedIoLock guard(g->lock);
     uint8_t inquiry[kInquiryBytes] = {};
-    if (!g->core.start() || !g->core.identify(inquiry)) {
+    if (!g->core.start(anew) || !g->core.identify(inquiry)) {
         klog("[UFS] no disk: %s\n", g->core.why);
         return false;
     }
@@ -1003,19 +1003,22 @@ bool register_service() noexcept {
     if (cold && !host.restart) klog("[UFS] this build does not start a link\n");
     /* What the bootloader's link has for a gear, and what it left in the lists, is not known. */
     const bool foreign = !generic && mt6893_safety::without_linux();
-    if (!generic && (!host.link_from_linux() || foreign)) {
+    const bool anew = !generic && (!host.link_from_linux() || foreign);
+    if (anew) {
         if (foreign && !host.restart)
             klog(
                 "[UFS] off: after the bootloader the link has to start anew, which needs malum_ufs_cold=1\n");
         if (!host.restart) return false;
         klog("[UFS] starting the link anew%s\n", foreign ? ", whatever the bootloader left" : "");
         host.nap(50u); /* for the console, see show_state() */
-        if (!host.power_on()) {
+        const bool clocks = host.open_clocks();
+        if (clocks) host.show("as it was left (enable, status)");
+        if (!clocks || !g->core.wake()) {
             klog("[UFS] no disk: the UFS host does not wake up\n");
             return false;
         }
     }
-    if (!start_unit()) return false;
+    if (!start_unit(anew)) return false;
     check_ranges();
     bench();
     const uint32_t run = mt6893_msdc::test_run_argument(kpi_PE_boot_args(), "malum_ufs_write_test");

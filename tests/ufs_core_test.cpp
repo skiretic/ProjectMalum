@@ -40,10 +40,12 @@ struct TestHost {
                pa - g_model->ram_base <= ufsmodel::Model::kRamBytes - n;
     }
     bool can_restart() { return g_can_restart; }
-    bool reset() { return true; }
+    /* the model without a chip around it */
+    bool standard() const { return true; }
+    uint32_t rd_around(malum::mt6893_flashlink::Area, uint32_t) { std::abort(); }
+    void wr_around(malum::mt6893_flashlink::Area, uint32_t, uint32_t) { std::abort(); }
+    uint64_t firmware(uint32_t, uint32_t, uint32_t) { std::abort(); }
     uint32_t gear() { return 0; }
-    template <class L> bool before_link(L &) { return true; }
-    template <class L> void after_link(L &) {}
     void show(const char *) {}
     void note(const char *t, uint64_t a, uint64_t b) {
         g_log += std::string(t) + " " + std::to_string(a) + " " + std::to_string(b) + "\n";
@@ -484,6 +486,20 @@ static void faults() {
         const int a = r.send(false, 9, 2, kData + 0x10000);
         r.m.hce_stuck = true;
         CHECK(r.finish(a) == -1 && r.c.stuck && r.c.dead);
+    }
+    { /* it stops once, but not a second time, in the middle of the new start: the requests are not with it any more, so
+       * they end with an error, and nothing else is tried */
+        Rig r;
+        CHECK(r.up());
+        r.m.fault = [&](const uint8_t *u) {
+            if (u[0] == 0 && r.m.starts == 1) {
+                r.m.hce_stuck = true;
+                return Fault::Drop;
+            }
+            return u[16] == 0x28 ? Fault::Fatal : Fault::None;
+        };
+        CHECK(r.io(false, 9, 2) == 0 && r.c.stuck && r.c.dead && r.m.starts == 1 && r.c.acquire() == -1);
+        r.clean();
     }
     { /* a failed flush means that the data may be gone */
         Rig r;

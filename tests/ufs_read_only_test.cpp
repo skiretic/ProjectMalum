@@ -176,10 +176,12 @@ struct TestHost {
     void sync() {}
     bool is_ram(uint64_t, uint64_t) const { return true; }
     bool can_restart() { return true; } /* even then */
-    bool reset() { return true; }
+    /* the model without a chip around it */
+    bool standard() const { return true; }
+    uint32_t rd_around(malum::mt6893_flashlink::Area, uint32_t) { std::abort(); }
+    void wr_around(malum::mt6893_flashlink::Area, uint32_t, uint32_t) { std::abort(); }
+    uint64_t firmware(uint32_t, uint32_t, uint32_t) { std::abort(); }
     uint32_t gear() { return 0; }
-    template <class L> bool before_link(L &) { return true; }
-    template <class L> void after_link(L &) {}
     void show(const char *) {}
     void note(const char *, uint64_t, uint64_t) {}
 };

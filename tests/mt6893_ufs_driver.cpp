@@ -771,11 +771,12 @@ const std::vector<std::function<void(ufsmodel::Chip &)>> kNoLink = {
         ChipRig r;
         change(r.chip);
         CHECK(r.start(kCold) && r.m.starts == 1 && r.m.gear_changes == 1 && logged("gear 4/4, lanes 2/2"));
-        CHECK(logged("before the resets (enable, status): 0 0") &&
-              logged("after the resets (enable, status): 0 ") &&
+        CHECK(logged("as it was left (enable, status): ") && logged("resetting the device: 0x1 0x4") &&
               logged("with the link (enable, status): 0x1 0x10f") &&
               logged("  reference clock, link: 0x3 0x20000001") && !logged("failed start"));
-        CHECK(r.reads(77) && r.reads(65534) && r.m.attr[0xD0A6] == 0xD && r.m.attr[0xD0A1] == 0);
+        /* no deep stall, and the optional clock saving is as the reset left it */
+        CHECK(r.reads(77) && r.reads(65534) && r.m.attr[0xD0A6] == 0 && r.m.attr[0xD0A1] == 0x20);
+        CHECK(drv::g->core.refused == 0); /* it asks for nothing that is not on the list */
         r.clean();
         ChipRig q; /* not asked for */
         change(q.chip);
@@ -845,7 +846,7 @@ const std::vector<std::function<void(ufsmodel::Chip &)>> kNoLink = {
         r.chip.after_shutdown();
         (low ? r.chip.refuses_reset_low : r.chip.refuses_reset_high) = true;
         CHECK(!r.start(kCold) && r.m.starts == 0 && r.m.commands == 0 && logged("firmware refused") &&
-              !logged("accepted the device's reset") && !logged("after the resets"));
+              logged("(operation, answer): 0x2 0xfffffffffffffffe") && !logged("with the link"));
         r.clean();
     }
     { /* the link needs a few tries */
@@ -855,19 +856,33 @@ const std::vector<std::function<void(ufsmodel::Chip &)>> kNoLink = {
         CHECK(r.start(kCold) && r.m.starts == 4 && r.reads(5));
         r.clean();
     }
+    /* fDeviceInit is set or read without an answer: asked again, but a third time without one, or 3 s, and it starts over */
+    for (const auto &[opcode, times, starts] :
+         {std::tuple<uint8_t, uint32_t, uint32_t>{6, 2, 1}, {6, 3, 2}, {5, 1, 1}, {5, 3, 2}}) {
+        ChipRig r;
+        r.chip.after_shutdown();
+        uint32_t left = times;
+        r.m.fault = [&, asked = opcode](const uint8_t *u) {
+            return u[0] == 0x16 && u[12] == asked && left && left-- ? Fault::Drop : Fault::None;
+        };
+        CHECK(r.start(kCold) && r.reads(5) && r.m.starts == starts);
+        r.clean();
+    }
     { /* or never comes up */
         ChipRig r;
         r.chip.after_shutdown();
         r.m.no_link = true;
-        CHECK(!r.start(kCold) && logged("the link does not start") && r.m.starts == 4 && r.m.hce == 0 &&
-              logged("after the failed start (enable, status): 0x1 "));
+        CHECK(!r.start(kCold) && logged("link does not start") && r.m.starts == 4 && r.m.hce == 0 &&
+              logged("  registers (enable, status): 0x1 ") &&
+              logged("after the failed start (enable, status): 0 "));
         r.clean();
     }
     {
         ChipRig r;
         r.chip.after_shutdown();
         r.chip.no_ref = true;
-        CHECK(!r.start(kCold) && r.m.starts == 0 && r.chip.ref_off_calls == 1);
+        CHECK(!r.start(kCold) && r.m.starts == 0 && r.chip.ref_off_calls == 2); /* before and after */
+        CHECK(!r.chip.pin && logged("does not wake up"));                       /* the device is left alone */
         r.clean();
     }
     { /* the clock does not start: nothing behind it is touched */
@@ -1001,6 +1016,18 @@ const std::vector<std::function<void(ufsmodel::Chip &)>> kNoLink = {
         CHECK(logged("failed too often") && r.m.hce == 0 && whole(in, 5, 1) == kIOReturnIOError);
         CHECK(r.m.starts == 4);
         r.clean();
+    }
+    { /* gear 4 did not work at the start, so a restart does not try it again */
+        ChipRig q;
+        q.chip.after_shutdown();
+        q.m.good_gear = 2;
+        CHECK(q.start(kCold) && q.m.starts == 2);
+        bool once = true;
+        q.m.fault = [&](const uint8_t *u) {
+            return u[16] == 0x28 && std::exchange(once, false) ? Fault::LinkLost : Fault::None;
+        };
+        CHECK(q.reads(5) && q.m.starts == 3 && q.m.attr[0x1583] == 2);
+        q.clean();
     }
     ChipRig r; /* requests that fail every time: they end, and so does the link */
     CHECK(r.start(kCold));

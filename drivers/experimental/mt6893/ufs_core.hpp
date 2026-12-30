@@ -7,17 +7,17 @@
  * finished requests, sends others again and recovers from errors.
  *
  * Host: rd(offset), wr(offset, value), now_us(), pause(us), nap(ms), sync() (a full barrier for normal and device memory),
- * is_ram(address, bytes) (whether the device may read and write there), can_restart() (whether a cold start works on this machine) and note(text, a, b) (a line in the log). For a cold start:
- * reset() (with the controller off: resets the device and gets the controller ready to be enabled), before_link(core) and
- * after_link(core) (settings of this controller, with link_get() and link_set()), and gear() (the highest high-speed gear
- * to use, 0 to stay in the slow mode that a link startup gives).
+ * is_ram(address, bytes) (whether the device may read and write there), can_restart() (whether a cold start works on this
+ * machine) and note(text, a, b) (a line in the log). For a cold start, which mt6893_flashlink.hpp does: standard() (no
+ * vendor's parts around the controller), rd_around(area, offset), wr_around(area, offset, value), firmware(operation, a, b),
+ * show(text) (registers in the log) and gear() (the highest high-speed gear to use, 0 to stay in the slow mode).
  *
  * The device has a volatile write cache. If it is reset while that may hold data which was reported as written, this data
  * may be gone, and nobody but this driver knows: then writes and flushes fail from there on (writes_lost).
  *
- * cold_start_steps() and change_gear() follow the order of Linux's drivers/ufs/core/ufshcd.c (GPL-2.0-or-later). To
- * be rewritten from the facts alone. Registers and layouts: ufs_proto.hpp. */
+ * Registers and layouts: ufs_proto.hpp. */
 
+#include "mt6893_flashlink.hpp"
 #include "ufs_guard.hpp"
 
 namespace malum::ufs {
@@ -81,21 +81,29 @@ template <class Host> class Controller {
         descriptors_ = descriptors;
     }
 
-    /* Continue on the link that somebody else started, or start it anew if this machine can. */
-    bool start() noexcept {
+    /* Continue on the link that somebody else started, or start it anew if this machine can, or if `anew` in any case. */
+    bool start(bool anew = false) noexcept {
         const uint32_t cap = host.rd(kRegCap);
         const uint32_t n = cap_slots(cap);
         if (cap == 0u || cap == ~0u || n < 2u) return fail("the controller does not answer");
         if ((cap & kCap64Bit) == 0u && ((list_.phys | descriptors_.phys) >> 32) != 0u)
             return fail("the controller has no 64-bit addresses");
         slot_count = n - 1u;
-        if ((host.rd(kRegHce) & 1u) != 0u && (host.rd(kRegHcs) & kHcsDevicePresent) != 0u) {
+        if (!anew && (host.rd(kRegHce) & 1u) != 0u && (host.rd(kRegHcs) & kHcsDevicePresent) != 0u) {
             if (stop_lists() && begin()) return true;
             host.note("the running link cannot be used", host.rd(kRegHcs), host.rd(kRegTrlDoorbell));
         }
         if (!cold_start_allowed(host.can_restart()))
             return disable() ? fail("no running link to take over") : fail("cannot stop it");
-        return cold_start();
+        return start_anew();
+    }
+
+    /* PHY and reference clock ready, before start() resets the device for the first time: if they do not come, it is left
+     * alone. A controller that is still on goes without, since its link has both. */
+    bool wake() noexcept {
+        if (!cold_start_allowed(host.can_restart())) return false;
+        Port port{*this};
+        return (host.rd(kRegHce) & 1u) != 0u || mt6893_flashlink::FlashLink<Port>{port}.surroundings_ready();
     }
 
     /* Find the one unit with the data: the largest that is not a boot unit. */
@@ -150,10 +158,6 @@ template <class Host> class Controller {
         uint32_t value = 0u;
         return uic(kUicGet, id << 16, 0u, &value) ? value : ~0u;
     }
-
-    /* Only for before_link() and after_link(). */
-    bool link_get(uint32_t id, uint32_t &value) noexcept { return uic(kUicGet, id << 16, 0u, &value); }
-    bool link_set(uint32_t id, uint32_t value) noexcept { return uic(kUicSet, id << 16, value, nullptr); }
 
     /* A slot for the caller, or -1. */
     int acquire() noexcept {
@@ -523,7 +527,7 @@ template <class Host> class Controller {
             }
             /* The device reports its reset once, to the first command. Requests must not see it: it would look like a
              * second one, after writes that came back since. */
-            if (cold_start() && (policy.unit == kNoUnit || unit_ready(policy.unit))) {
+            if (start_anew() && (policy.unit == kNoUnit || unit_ready(policy.unit))) {
                 host.note("the link was started again, resets", resets, 0u);
                 return;
             }
@@ -589,87 +593,105 @@ template <class Host> class Controller {
         return o == Outcome::Ok || fail("the unit does not become ready");
     }
 
-    /* Everything from the device's reset on, several times if need be. */
-    bool cold_start() noexcept {
-        if (!cold_start_allowed(host.can_restart())) return fail("this build does not start a link");
-        limit_gear();
-        policy.cold_start = true;
-        bool ok = false;
-        for (uint32_t i = 0u; i < 4u && !ok; ++i) {
-            if (!disable()) {
-                (void)fail("the controller cannot be stopped");
-                break;
-            }
-            const uint32_t gear = gear_;
-            ok = cold_start_steps();
-            if (!ok) host.note(why, host.rd(kRegHcs), gear);
-            host.show(ok ? "with the link (enable, status)" : "after the failed start (enable, status)");
+    /* What mt6893_flashlink.hpp is given. Its requests and link commands go through ring() and uic() like all others, so the
+     * guard sees every one. A standard controller (QEMU's) has nothing around it: there the vendor's registers, resets, PHY
+     * and firmware are only pretended, and no attribute is set. */
+    class Port {
+      public:
+        using Area = mt6893_flashlink::Area;
+        explicit Port(Controller &core) noexcept : c_(core) {}
+
+        uint32_t read(Area area, uint32_t offset) noexcept {
+            if (is_standard(area, offset)) return c_.host.rd(offset);
+            if (c_.host.standard()) return area == Area::controller ? kClockRuns : 0u;
+            return c_.host.rd_around(area, offset);
         }
-        policy.cold_start = false;
-        if (!ok) (void)disable();
-        return ok;
-    }
-    bool cold_start_steps() noexcept {
-        if (!host.reset()) return fail("the controller's surroundings are not ready");
-        host.wr(kRegHce, 1u);
-        host.nap(1u); /* until then the old value may still be there */
-        if (!wait(100000u, [&] { return (host.rd(kRegHce) & 1u) != 0u; }))
-            return fail("the controller does not start");
-        host.wr(kRegAhit, 0u);
-        if (!host.before_link(*this)) return fail("the controller does not take the link's settings");
-        if (!uic(kUicLinkStartup, 0u, 0u, nullptr) || (host.rd(kRegHcs) & kHcsDevicePresent) == 0u)
-            return fail("the link does not start");
-        host.after_link(*this);
-        (void)host.rd(kRegUecPa); /* the startup itself counts as a line reset */
-        host.wr(kRegIs, host.rd(kRegIs));
-        if (!begin()) return false;
-        if (run(query_upiu(own(), Query::SetFlag, kFlagDeviceInit, 0u), Direction::None, 0u, 0u) !=
-            Outcome::Ok)
-            return fail("fDeviceInit cannot be set");
-        const bool started = wait(3000000u, [&] {
-            uint8_t r[kUpiuBytes];
-            if (run(query_upiu(own(), Query::ReadFlag, kFlagDeviceInit, 0u), Direction::None, 0u, 0u) !=
-                Outcome::Ok)
-                return false;
-            get_words(r, descriptor(own()) + kResponseOffset, sizeof(r));
-            return r[23] == 0u;
-        });
-        if (!started) return fail("the device does not finish its start");
-        if (gear_ == 0u || (change_gear() && answers())) return true;
-        gear_ /= 2u; /* the link's state is unknown now, so start again for the next lower one */
-        return fail("the link does not change its gear");
+        void write(Area area, uint32_t offset, uint32_t value) noexcept {
+            if (is_standard(area, offset))
+                c_.host.wr(offset, value);
+            else if (!c_.host.standard())
+                c_.host.wr_around(area, offset, value);
+        }
+        uint64_t firmware(uint32_t operation, uint32_t a, uint32_t b) noexcept {
+            const uint64_t answer = c_.host.standard() ? 0u : c_.host.firmware(operation, a, b);
+            if (answer != 0u)
+                c_.host.note("a firmware call was refused (operation, answer)", operation, answer);
+            return answer;
+        }
+
+        bool own_attribute(uint32_t number, uint32_t &value) noexcept {
+            value = 0u;
+            if (c_.host.standard()) return true;
+            const bool ok = c_.uic(kUicGet, number << 16, 0u, &value);
+            if (number == kPaLocalVersion) c_.host.note("version of this end (answered, value)", ok, value);
+            return ok;
+        }
+        bool device_attribute(uint32_t number, uint32_t &value) noexcept {
+            return c_.uic(kUicPeerGet, number << 16, 0u, &value);
+        }
+        bool set_own_attribute(uint32_t number, uint32_t value) noexcept {
+            return c_.host.standard() || c_.uic(kUicSet, number << 16, value, nullptr);
+        }
+        bool start_link() noexcept { return c_.uic(kUicLinkStartup, 0u, 0u, nullptr); }
+
+        bool open_lists() noexcept { return c_.begin(); }
+        bool device_replies() noexcept { return c_.answers(); }
+        bool ask_device_to_start() noexcept {
+            uint8_t ignored = 0u;
+            return c_.start_flag(Query::SetFlag, ignored);
+        }
+        bool device_still_starting(bool &yes) noexcept {
+            uint8_t flag = 1u;
+            const bool answered = c_.start_flag(Query::ReadFlag, flag);
+            yes = flag != 0u;
+            return answered;
+        }
+
+        uint64_t now_us() noexcept { return c_.host.now_us(); }
+        void spin_us(uint32_t us) noexcept { c_.host.pause(us); }
+        void sleep_ms(uint32_t ms) noexcept { c_.host.nap(ms); }
+        /* Said before the device's reset, once between the link's start and the change of speed, and after a failure: the
+         * moments at which the registers are worth a look. */
+        void say(const char *text, uint32_t a, uint32_t b) noexcept {
+            c_.host.note(text, a, b);
+            c_.host.show("  registers (enable, status)");
+        }
+
+      private:
+        static constexpr uint32_t kVendorRegisters = 0x100u, kClockRuns = 3u;
+        static constexpr bool is_standard(Area area, uint32_t offset) noexcept {
+            return area == Area::controller && offset < kVendorRegisters;
+        }
+        Controller &c_;
+    };
+
+    /* fDeviceInit, the only flag that the guard lets anyone set. Without a good answer the same question goes out again,
+     * which does no harm. */
+    bool start_flag(Query what, uint8_t &value) noexcept {
+        for (uint32_t tries = 3u; tries != 0u; --tries) {
+            if (run(query_upiu(own(), what, kFlagDeviceInit, 0u), Direction::None, 0u, 0u) != Outcome::Ok)
+                continue;
+            uint8_t last[4]; /* bytes 20 to 23 of the answer; the flag is in the last one */
+            get_words(last, descriptor(own()) + kResponseOffset + 20u, sizeof(last));
+            value = last[3];
+            return true;
+        }
+        return false;
     }
 
-    /* From the slow mode after the link's startup to high speed. */
-    bool change_gear() noexcept {
-        uint32_t rx = 0u, tx = 0u, rx_lanes = 0u, tx_lanes = 0u, version = 0u;
-        if (!link_get(kPaMaxRxHsGear, rx) || !uic(kUicPeerGet, kPaMaxRxHsGear << 16, 0u, &tx) ||
-            !link_get(kPaConnectedRxLanes, rx_lanes) || !link_get(kPaConnectedTxLanes, tx_lanes))
-            return false;
-        host.note("highest gears (receive, send)", rx, tx);
-        host.note("  lanes", rx_lanes, tx_lanes);
-        if (rx > gear_) rx = gear_;
-        if (tx > gear_) tx = gear_;
-        /* The guard refuses a gear or a number of lanes that does not exist. */
-        const bool set = link_set(kPaRxGear, rx) && link_set(kPaActiveRxLanes, rx_lanes) &&
-                         link_set(kPaRxTermination, 1u) && link_set(kPaTxGear, tx) &&
-                         link_set(kPaActiveTxLanes, tx_lanes) && link_set(kPaTxTermination, 1u) &&
-                         link_set(kPaHsSeries, kSeriesB);
-        if (!set) return false;
-        /* Older controllers do not have it. */
-        const bool adapt = link_get(kPaLocalVersion, version) && (version & 0xFu) >= kVersion18 && tx >= 4u;
-        if (!link_set(kPaTxHsAdapt, adapt ? kAdaptInitial : kAdaptNone) && adapt) return false;
-        for (uint32_t i = 0u; i < 6u; ++i)
-            if (!link_set(kPaPowerModeData + i, kLinkTimeouts[i % 3u])) return false;
-        for (uint32_t i = 0u; i < 3u; ++i)
-            if (!link_set(kDmeLocalTimeouts + i, kLinkTimeouts[i])) return false;
-        host.wr(kRegIs, kIsPowerMode);
-        if (!link_set(kPaPowerMode, kFastMode)) return false;
-        if (!wait(500000u, [&] { return (host.rd(kRegIs) & kIsPowerMode) != 0u; })) return false;
-        host.wr(kRegIs, kIsPowerMode);
-        const uint32_t hcs = host.rd(kRegHcs);
-        host.note("gear change (gear, host status)", tx, hcs);
-        return (hcs & kHcsPowerMode) == kPowerModeOk;
+    /* Resets the device and brings everything up, with lower gears if need be. The next start uses the limit that this one
+     * ended with. */
+    bool start_anew() noexcept {
+        if (!cold_start_allowed(host.can_restart())) return fail("this build does not start a link");
+        limit_gear();
+        Port port{*this};
+        policy.cold_start = true;
+        const mt6893_flashlink::Result result = mt6893_flashlink::FlashLink<Port>{port}.start_fresh(gear_);
+        policy.cold_start = false;
+        gear_ = result.next_limit;
+        if (result.controller_stuck) stuck = dead = true; /* it knows the lists, which stay where they are */
+        host.show(result.up ? "with the link (enable, status)" : "after the failed start (enable, status)");
+        return result.up || fail(result.trouble);
     }
 
     /* The only place that writes the command register. */

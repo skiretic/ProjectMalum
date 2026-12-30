@@ -5,7 +5,7 @@
  * than the chip may be: a register behind a stopped clock, a closed reset or without its memory's supply is a failure,
  * and the controller may be enabled only once everything before it was done.
  *
- * Hardware facts: sources in drivers/experimental/mt6893/mt6893_ufs_power.hpp and mt6893_ufs_host.hpp. */
+ * Hardware facts: sources in drivers/experimental/mt6893/mt6893_flashlink.hpp and mt6893_ufs_host.hpp. */
 #include "ufs_model.hpp"
 
 namespace ufsmodel {
@@ -170,8 +170,6 @@ struct Chip {
         ++changes;
         ++calls;
         if (service != 0xC2000276ULL) m.complain("firmware service");
-        /* As this machine's firmware: it does not know the SRAM and M-PHY operations. */
-        if ((op == 0x20 && a == 1 && b == 0) || (op == 0x100 && a == 1 && b == 0)) return kRefused;
         if (op == 0x02 && b == 0 && (a == 0 ? refuses_reset_low : a == 1 && refuses_reset_high))
             return kRefused;
         if (op == 0x02 && a <= 1 && b == 0) {

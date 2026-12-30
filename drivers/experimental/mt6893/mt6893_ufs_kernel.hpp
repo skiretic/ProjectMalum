@@ -30,6 +30,7 @@ struct KernelHost {
     void sync() const noexcept { platform::dsb_sy(); }
     bool is_ram(uint64_t phys, uint64_t bytes) const noexcept { return mt6893_usb::dma_in_ram(phys, bytes); }
     bool can_restart() const noexcept { return restart; }
+    bool standard() const noexcept { return generic; }
     void note(const char *text, uint64_t a, uint64_t b) const noexcept {
         klog("[UFS] %s: %#llx %#llx\n", text, a, b);
     }
@@ -61,25 +62,25 @@ struct KernelHost {
         return x0;
 #endif
     }
-    bool power_on() noexcept { return mt6893_ufs::power_on(*this); }
-    bool reset() noexcept { return generic || reset_all(*this); }
+    /* The vendor's part of the controller, the resets and the PHY, for mt6893_flashlink.hpp */
+    using Area = mt6893_flashlink::Area;
+    static constexpr Block block_of(Area area) noexcept {
+        return area == Area::resets ? Block::Infracfg : area == Area::phy ? Block::Phy : Block::Ufs;
+    }
+    uint32_t rd_around(Area area, uint32_t off) const noexcept { return rd(block_of(area), off); }
+    void wr_around(Area area, uint32_t off, uint32_t v) const noexcept { wr(block_of(area), off, v); }
+    bool open_clocks() noexcept { return start_clocks(*this); }
     uint32_t gear() const noexcept { return generic ? 0u : max_gear; }
-    template <class Link> bool before_link(Link &link) noexcept {
-        return generic || mt6893_ufs::before_link(link);
-    }
-    template <class Link> void after_link(Link &link) noexcept {
-        if (!generic) mt6893_ufs::after_link(link);
-    }
     void show(const char *when) noexcept {
         if (!generic) show_state(*this, when);
     }
 #else
     /* No code that could change anything around the controller. ufs_guard.hpp refuses the cold start before these. */
-    bool power_on() const noexcept { return false; }
-    bool reset() const noexcept { return false; }
+    uint32_t rd_around(mt6893_flashlink::Area, uint32_t) const noexcept { return 0u; }
+    void wr_around(mt6893_flashlink::Area, uint32_t, uint32_t) const noexcept {}
+    uint64_t firmware(uint64_t, uint64_t, uint64_t) const noexcept { return ~0ULL; }
+    bool open_clocks() const noexcept { return false; }
     uint32_t gear() const noexcept { return 0u; }
-    template <class Link> bool before_link(Link &) const noexcept { return false; }
-    template <class Link> void after_link(Link &) const noexcept {}
     void show(const char *) const noexcept {}
 #endif
 
