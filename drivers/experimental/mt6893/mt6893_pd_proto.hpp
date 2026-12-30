@@ -12,7 +12,11 @@
  * if the voltage stays away after a reset.
  *
  * We never give power, so a power role swap is refused. We are the USB host, so a data role swap is accepted if it makes us
- * the host, and refused otherwise. */
+ * the host, and refused otherwise.
+ *
+ * Hardware facts of the chip from Linux (GPL-2.0): drivers/usb/typec/tcpm/tcpci_mt6360.c (0x82, 0x86, 0xCE, 0xCF),
+ * drivers/power/supply/mt6360_charger.c (0x61). The port controller's standard registers are those of the USB Type-C Port Controller
+ * Interface specification. No code taken. */
 
 #include <stdint.h>
 

@@ -14,7 +14,11 @@
  *
  * What a source offers is the resistor on its CC pin, but only as long as there is no USB Power Delivery contract: then that
  * resistor only says who may talk. Without mt6893_pd.cpp macOS does not speak Power Delivery and cannot know the contract. So the limit that Linux
- * found under its contract is the most until the supply has been away once. */
+ * found under its contract is the most until the supply has been away once.
+ *
+ * Hardware facts from Linux (GPL-2.0): drivers/power/supply/mt6360_charger.c (0x11 to 0x17, 0x4A), drivers/mfd/mt6360-core.c (the bits of
+ * 0xE0, by its list of events), drivers/usb/typec/tcpm/tcpci_mt6360.c with our tree's changes (0x1C = 0x70); the port controller's
+ * standard registers are those of the USB Type-C Port Controller Interface specification. The limits are this device's. No code taken. */
 
 #include <stdint.h>
 

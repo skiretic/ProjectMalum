@@ -10,7 +10,11 @@
  *
  * If all of macOS stops, in a panic or a hang, nobody switches them off. So the charger's own watchdog runs while they are on, as in
  * stock Android (en_otg_wdt in its device tree). NOT KNOWN: after how long it ends, whether it then switches the 5 V off, and whether
- * writing its register again restarts it. If that does not, the 5 V go off by themselves, which counts as a failure. */
+ * writing its register again restarts it. If that does not, the 5 V go off by themselves, which counts as a failure.
+ *
+ * Hardware facts from Linux (GPL-2.0): drivers/power/supply/mt6360_charger.c (0x11, 0x15, 0x1A), drivers/usb/typec/tcpm/tcpci_mt6360.c
+ * with our tree's changes (0x8F = 0x7A, 0x1C = 0x70). The port controller's standard registers are those of the USB Type-C Port
+ * Controller Interface specification. The watchdog's two values are from the first bootloader's log. No code taken. */
 
 #include <stdint.h>
 

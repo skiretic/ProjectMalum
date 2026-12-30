@@ -128,7 +128,8 @@ inline constexpr uint32_t battery_percent(int32_t mv, int32_t ma) noexcept {
     return 100u;
 }
 
-/* Second charger (SGM41513): only ever switched off. Registers 0x09 and 0x0E would lose what they hold when read. */
+/* Second charger (SGM41513): only ever switched off. Registers 0x09 and 0x0E would lose what they hold when read.
+ * Register facts from SG Micro's SGM41513 data sheet, through our own Linux driver rp4pro-sgm41513.c (GPL-2.0). No code taken. */
 inline constexpr uint8_t kCharger2Control = 0x01u;
 inline constexpr uint8_t kCharger2On = 1u << 4;
 inline constexpr uint8_t kCharger2Converter = 1u << 5; /* gives 5 V to the port */

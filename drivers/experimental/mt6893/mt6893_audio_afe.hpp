@@ -1,6 +1,10 @@
 #pragma once
 /* Registers of the MT6893's audio front end (AFE), with the clocks, the power domain and the pins that belong
- * to it, and the limits of what may be written to the AFE. Without anything of the kernel. */
+ * to it, and the limits of what may be written to the AFE. Without anything of the kernel.
+ *
+ * Hardware facts of the power domain from Linux (GPL-2.0): drivers/pmdomain/mediatek/mtk-pm-domains.c and mt6893-pm-domains.h,
+ * include/linux/soc/mediatek/infracfg.h; the registers and the order also in Arm Trusted Firmware (BSD-3-Clause):
+ * plat/mediatek/mt8192/drivers/spm/mt_spm_reg.h, plat/mediatek/drivers/mtcmos/mtcmos.c. No code taken. */
 
 #include <stdint.h>
 

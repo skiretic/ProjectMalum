@@ -7,7 +7,9 @@
  * the thread looks every 3 ms while it waits for something, else every 10.
  *
  * If all of macOS stops, the 9 V stay, as the source hears nothing else. The charger goes on by itself within its own
- * limits: 2 A from the supply, 7.8 V as its floor, 1.5 A and 4.35 V for the battery. */
+ * limits: 2 A from the supply, 7.8 V as its floor, 1.5 A and 4.35 V for the battery.
+ *
+ * Sources of the hardware facts: mt6893_pd_proto.hpp. */
 
 #include <stdint.h>
 

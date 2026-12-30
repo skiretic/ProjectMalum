@@ -5,7 +5,9 @@
  * Linux too, malum_usb_5v=0 never; malum_no_linux=1 does not switch it on. 5 V that somebody else has switched on are left alone.
  *
  * They go off at every stop, also at an emergency one. If this driver's thread hangs, the safety layer's thread switches them off; if
- * all of macOS does, only the charger's own watchdog is left, and nobody has tried that one. */
+ * all of macOS does, only the charger's own watchdog is left, and nobody has tried that one.
+ *
+ * Sources of the hardware facts: mt6893_port_power.hpp. */
 
 #include <stdint.h>
 

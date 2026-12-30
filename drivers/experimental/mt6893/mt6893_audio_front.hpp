@@ -2,7 +2,9 @@
 /* What playback and recording share on the MT6893: the audio front end's clocks, power domain and pins, its general part and
  * the way to the codec. Each direction says when it needs them; they go off when neither does.
  *
- * `Hw` is the kernel (mt6893_audio_hw.cpp) or a model in the host tests; mt6893_audio_path.hpp lists what it must have. */
+ * `Hw` is the kernel (mt6893_audio_hw.cpp) or a model in the host tests; mt6893_audio_path.hpp lists what it must have.
+ *
+ * Sources of the power domain's facts: mt6893_audio_afe.hpp. */
 
 #include "mt6893_audio_afe.hpp"
 #include "mt6893_audio_codec.hpp"

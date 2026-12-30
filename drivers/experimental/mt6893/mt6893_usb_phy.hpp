@@ -2,10 +2,13 @@
 /* What the MT6893's USB 2.0 PHY needs after a start without Linux: its supplies and its settings (mt6893_usb.cpp). Pure, so
  * that tests/mt6893_usb_phy_test.cpp can check it on a Mac.
  *
- * Register facts from Linux: phy-mtk-tphy.c (0xB04 is its U3D_USB30_PHYA_REG1, bit 29 RG_SSUSB_VUSB09_ON), for the supplies
- * include/linux/mfd/mt6359p/registers.h (MT6359P_LDO_VUSB, _VA12 and _VA09, each _CON0 and _MON), and our device tree. The first bootloader has used the port
- * itself and leaves the PHY as a device's. One value is the chip's own and stays as it is found: the bias current, which
- * the PHY loads from its fuses at each start. */
+ * Register facts from Linux (GPL-2.0): drivers/phy/mediatek/phy-mtk-tphy.c. Not in mainline, but from a patch for another device with
+ * this chip, after the vendor's mtk-phy-asic.h: 0xB04 (U3D_USB30_PHYA_REG1, bit 29 RG_SSUSB_VUSB09_ON) and the forced session, bits 10,
+ * 12 and 13 of 0x36C. Supplies: include/linux/mfd/mt6359p/registers.h (MT6359P_LDO_VUSB, _VA12 and _VA09, each _CON0 and _MON).
+ * Eye and disconnect level: that device's tree. No code taken.
+ *
+ * The first bootloader has used the port itself and leaves the PHY as a device's. One value is the chip's own and stays as it is
+ * found: the bias current, which the PHY loads from its fuses at each start. */
 
 #include <stddef.h>
 #include <stdint.h>

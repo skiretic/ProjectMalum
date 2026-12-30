@@ -18,7 +18,10 @@
  * and shows the input reports.
  *
  * pack.py sets malum_pci=1 for a machine with a PCIe host of its own, QEMU's with a disk: the hooks then leave the
- * bridge to Apple's code. */
+ * bridge to Apple's code.
+ *
+ * The reset is from Linux's drivers/usb/mtu3/mtu3_plat.c, the supplies' 960 us from drivers/regulator/mt6359-regulator.c (both GPL-2.0).
+ * No code taken. */
 
 #include <stddef.h>
 #include <stdint.h>

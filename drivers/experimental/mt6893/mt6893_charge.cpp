@@ -18,7 +18,9 @@
  *
  * Written are the input limit and its floor, the battery's current and, with malum_port, three registers of the USB-C controller;
  * mt6893_i2c.hpp lets nothing else through. The boost converter, the voltage and the second charger are never written, and
- * nothing is while the port gives power. */
+ * nothing is while the port gives power.
+ *
+ * Sources of the hardware facts: mt6893_charge_policy.hpp. */
 
 #include <stddef.h>
 #include <stdint.h>
