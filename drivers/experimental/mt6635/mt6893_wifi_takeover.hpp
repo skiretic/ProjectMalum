@@ -8,8 +8,8 @@
 namespace malum::mt6893_wifi {
 
 /* malum_connsys=N: each step includes the ones before, up to Scan. ColdStart is
- * mt6893_wifi_coldtest.hpp, Bluetooth mt6893_bluetooth_test.hpp. */
-enum class Depth : uint8_t { Off, Look, StopDma, Ask, Scan, ColdStart, Bluetooth };
+ * mt6893_wifi_coldtest.hpp, Bluetooth mt6893_bluetooth_test.hpp, Power mt6893_powertest.hpp. */
+enum class Depth : uint8_t { Off, Look, StopDma, Ask, Scan, ColdStart, Bluetooth, Power };
 
 /* 2.4 GHz 1 to 13, and the 5 GHz channels up to 165: 38 channels. */
 inline constexpr ScanChannel kListenTo[] = {

@@ -4,12 +4,15 @@
  * Boot argument malum_connsys: absent or 0 leaves the subsystem alone, 1 reads its state, 2 also takes it from the
  * firmware and stops its DMA, 3 also asks the running firmware what it can do, 4 also listens for networks. 5 is another
  * test: it switches the subsystem off and starts it from nothing, malum_connsys_rounds times (default 1). 6 does the same
- * with Bluetooth. Both need pack.py --radio-files. malum_wifi=1 and malum_bluetooth=1 are no tests but macOS's Wi-Fi
- * interface and Bluetooth port; they need the files too, and a kext built with --wifi or --bluetooth. Needs the device tree node of boards/experimental/retroid-pocket-4-pro/boot/pack.py. A test runs once, in a
- * thread of its own, so a slow chip does not hold up the start. */
+ * with Bluetooth. Both need pack.py --radio-files. 7 starts only what both radios share, without firmware, reads it back and
+ * switches it off again. malum_wifi=1 and malum_bluetooth=1 are no tests but macOS's Wi-Fi interface and Bluetooth port; they
+ * need the files too, and a kext built with --wifi or --bluetooth. Needs the device tree node of
+ * boards/experimental/retroid-pocket-4-pro/boot/pack.py. A test runs once, in a thread of its own, so a slow chip does not
+ * hold up the start. */
 
 #include "mt6893_connsys_kernel.hpp"
 #include "mt6893_bluetooth_test.hpp"
+#include "mt6893_powertest.hpp"
 #include "mt6893_wifi_coldtest.hpp"
 #ifdef MALUM_WIFI
 #include "mt6893_wifi_radio.hpp"
@@ -102,6 +105,11 @@ void test_thread(void *argument) noexcept {
     } else if (depth == Depth::Bluetooth) {
         if (auto *const test = make<mt6893_bluetooth::StartTest<KernelBus>>(g_bus)) {
             (void)test->run(g_files.bluetooth, rounds);
+            kpi_IOFreeData(test, sizeof(*test));
+        }
+    } else if (depth == Depth::Power) {
+        if (auto *const test = make<PowerTest<KernelBus>>(g_bus)) {
+            (void)test->run(rounds);
             kpi_IOFreeData(test, sizeof(*test));
         }
     } else if (auto *const test = make<mt6893_wifi::Takeover<KernelBus>>(g_bus)) {
@@ -207,7 +215,7 @@ void start() noexcept {
     const char *const no_files = take_files(node);
     if (no_files) klog("[MT6893-CONNSYS] radio files: %s\n", no_files);
     kpi_OSObject_release(reinterpret_cast<const OSObject *>(node));
-    if (depth > static_cast<uint32_t>(Depth::Bluetooth)) {
+    if (depth > static_cast<uint32_t>(Depth::Power)) {
         klog("[MT6893-CONNSYS] off: malum_connsys=%u is not known\n", depth);
         return;
     }

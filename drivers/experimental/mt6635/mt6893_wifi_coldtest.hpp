@@ -29,14 +29,11 @@ template <class Bus> class ColdTest {
             if (!off) MT6893_RADIO_LOG(bus_, "it did not go off: no further round\n");
             if (!ok || !off) break;
             ++good;
-            bus_.ms(kRestMs);
         }
         return ended(good, rounds);
     }
 
   private:
-    static constexpr uint32_t kRestMs = mt6893_connsys::kOffMs;
-
     bool take_address(const WifiFiles &files) noexcept {
         uint8_t address[6];
         const bool known = choose_address(files.data, survey_.able(), address);

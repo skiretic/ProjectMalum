@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: BSD-3-Clause AND MIT
 #pragma once
-/* From a radio subsystem with power (mt6893_connsys_power.hpp) to a running Wi-Fi firmware: the processor's ROM additions, the
+/* From a radio subsystem with power (mt6893_radio_power.hpp) to a running Wi-Fi firmware: the processor's ROM additions, the
  * patch, the radio's calibration, the main firmware; and back.
  *
  * The order follows MediaTek's gen4m driver (soc3_0.c, fw_dl.c), used under its BSD license: licenses/mediatek-bsd.txt.
@@ -10,7 +10,7 @@
  * The chip has no protection against a wrong order: a second load into a running firmware ends in a dead processor, so
  * start() always begins with the processor off. The caller holds the subsystem's lock. */
 
-#include "mt6893_connsys_power.hpp"
+#include "mt6893_connsys_shared.hpp"
 #include "mt6893_radio_files.hpp"
 #include "mt6893_wifi_mcu.hpp"
 
@@ -120,7 +120,8 @@ enum class Calibration : uint8_t { Required, Observed };
 template <class Bus> class WifiStart {
   public:
     using Power = mt6893_connsys::Power<Bus>;
-    WifiStart(Bus &bus, Power &power, Mcu<Bus> &mcu) noexcept : bus_(bus), power_(power), mcu_(mcu) {}
+    WifiStart(Bus &bus, Power &power, Mcu<Bus> &mcu) noexcept
+        : bus_(bus), power_(power), clocks_(bus, power), mcu_(mcu) {}
 
     bool running() const noexcept { return running_; }
     /* The last start had a good calibration. */
@@ -150,10 +151,10 @@ template <class Bus> class WifiStart {
     }
 
     /* Also after a crash: every wait is bounded, and what does not answer is switched off anyway. False: some of it
-     * stays on. */
+     * stays on, and the next call tries again. */
     bool stop() noexcept {
         running_ = false;
-        if (!power_.has(Radio::Wifi)) return true;
+        if (!power_.has(Radio::Wifi)) return power_.switch_off(Radio::Wifi);
         if (owned_) (void)mcu_.rings().stop();
         __atomic_store_n(&owned_, false, __ATOMIC_RELEASE);
         processor_off();
@@ -210,7 +211,7 @@ template <class Bus> class WifiStart {
         const Awake<Bus> awake(power_, Radio::Wifi);
         if (!awake) return "wake-up";
         change(bus_, 0x18000010u, 1u, 0u);
-        if (!power_.bus_clocks(true)) return "bus clocks";
+        if (!clocks_.take()) return "bus clocks";
         const char *failed = nullptr;
         bus_.wr(0x18000000u, (bus_.rd(0x18000000u) & 0xFF7Fu) | 0x57460080u);
         if (!poll(bus_, 10u, 500u, [&] { return (bus_.rd(0x180602CCu) & bit(2)) != 0u; }))
@@ -236,8 +237,8 @@ template <class Bus> class WifiStart {
             change(bus_, 0x18000010u, 1u, 1u);
             if (!poll(bus_, 100u, 1000u, [&] { return bus_.rd(kIdleLoop) == 0x1D1Eu; })) failed = "idle loop";
         }
-        bus_.wr(mt6893_connsys::kHangDetector, mt6893_connsys::kHangDetectorValue);
-        (void)power_.bus_clocks(false);
+        bus_.wr(mt6893_radio_power::kBusWatchAddress, mt6893_radio_power::kBusWatchValue);
+        clocks_.give_back();
         return failed;
     }
 
@@ -245,6 +246,7 @@ template <class Bus> class WifiStart {
         {
             const Awake<Bus> awake(power_, Radio::Wifi);
             if (awake) {
+                (void)clocks_.settle();
                 change(bus_, 0x1800F004u, 1u, 1u);
                 for (const uint32_t at : kGates) {
                     change(bus_, at, 1u, 1u);
@@ -258,7 +260,7 @@ template <class Bus> class WifiStart {
                 change(bus_, 0x1800F004u, 1u, 0u);
                 change(bus_, 0x18001C14u, 1u, 1u);
                 change(bus_, 0x18001C14u, 1u, 0u);
-                (void)power_.clock_vote(mt6893_connsys::kWifiFirmwareVote, false);
+                take_back_vote(bus_, power_, mt6893_radio_power::kVoteWifi);
             }
         }
     }
@@ -335,6 +337,7 @@ template <class Bus> class WifiStart {
     static constexpr uint32_t kGates[2] = {0x18001620u, 0x18001624u};
     Bus &bus_;
     Power &power_;
+    mt6893_connsys::StartClocks<Bus> clocks_;
     Mcu<Bus> &mcu_;
     bool running_ = false, owned_ = false, calibrated_ = false;
     Calibration calibration_ = Calibration::Required;

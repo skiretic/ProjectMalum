@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 #pragma once
-/* The kext's access to the MT6893's radio subsystem: the Bus of mt6893_connsys.hpp and mt6893_connsys_power.hpp.
+/* The kext's access to the MT6893's radio subsystem: the Bus of mt6893_connsys.hpp and mt6893_radio_power.hpp.
  *
  * Both memory ranges lie outside macOS's RAM. They are mapped as device memory: no cache, no speculative reads, and only
  * aligned accesses. */
@@ -9,7 +9,7 @@
 #include <stdint.h>
 
 #include "malum_platform.hpp"
-#include "mt6893_connsys_power.hpp"
+#include "mt6893_connsys_shared.hpp"
 #include "mt6893_pmic.hpp"
 #include "vma2_kpi.hpp"
 

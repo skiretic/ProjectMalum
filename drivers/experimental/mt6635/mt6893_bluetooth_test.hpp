@@ -21,7 +21,6 @@ template <class Bus> class StartTest {
             ok = bluetooth_.start(files, on_packet, this) && ask_version() && ask_address(files);
             ok = bluetooth_.stop() && ok;
             if (ok) ++good;
-            bus_.ms(kOffMs);
         }
         MT6893_RADIO_LOG(bus_, "end: %s, %u of %u Bluetooth starts\n", good == rounds ? "PASSED" : "FAILED",
                          good, rounds);

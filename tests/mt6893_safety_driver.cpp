@@ -1664,7 +1664,7 @@ void gpu_supply() {
     CHECK(model::g_pmic[0x1B48u] == 0x0A28u && model::g_pmic[0x1F08u] == 0x0A01u);
 }
 
-/* The radios' supplies (mt6893_connsys_power.hpp): whole words only to the registers that set and clear bits. */
+/* The radios' supplies (mt6893_radio_power.hpp): whole words only to the registers that set and clear bits. */
 void radio_supplies() {
     model::reset();
     model::g_pmic[0x1BEAu] = 0x8000u;

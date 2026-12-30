@@ -14,6 +14,8 @@
 using namespace malum::mt6893_bluetooth;
 using namespace malum::mt6893_radio;
 using model::Buffer;
+using model::kVcn33a;
+using model::kVcn33b;
 
 #define CHECK(cond)                                                                                          \
     do {                                                                                                     \
@@ -110,6 +112,7 @@ struct BtChip : model::ColdChip {
             regs[at] = value;
             if (!run) return;
             ++bt_starts;
+            firmware_is_busy(0);
             if (!bt_open() || !stores.empty() || (regs[0x18003008] >> 20 & 3) != 3) wrong("Bluetooth's processor started too early", at);
             for (const MemoryImage &i : images)
                 if (std::memcmp(&firmware_memory[i.offset], i.body.data, i.body.count)) wrong("Bluetooth's firmware missing", i.offset);
@@ -254,6 +257,29 @@ static int starts() {
         shown = n.chip.text;
         CHECK((order & 2 ? n.wifi.stop() : n.bt->stop()) && n.chip.all_off() && !n.chip.bad);
     }
+    return 0;
+}
+
+/* As leftovers() in mt6893_radio_start_test.cpp, for this radio, with Wi-Fi's share of the power on. */
+static int leftovers() {
+    Machine m;
+    const auto plls = [&] { return m.chip.regs[0x18003008] >> 20 & 3; };
+    CHECK(m.power.switch_on(Radio::Wifi));
+    m.chip.busy_semaphore = 20;
+    m.chip.busy_us = 9000;
+    CHECK(m.start() && plls() == 0 && m.chip.regs[0x1800F000] == 0x32C8001C && m.bt->stop());
+    m.chip.busy_us = 20000;
+    CHECK(m.start() && plls() == 3 && m.chip.text.find("start clocks STAY ON") != std::string::npos);
+    m.chip.busy_semaphore = -1;
+    m.chip.ms(20);
+    m.chip.regs[0x18052830] |= 1u << 5;
+    m.chip.regs[0x18001900] |= 2;
+    CHECK(m.bt->stop() && plls() == 0 && !m.chip.regs[0x18052830] && !(m.chip.regs[0x18001900] & 2) && m.chip.on && !m.chip.bad);
+    CHECK(m.power.switch_off(Radio::Wifi) && m.start());
+    m.chip.dead_after = 0;
+    CHECK(!m.bt->stop() && !m.chip.all_off());
+    m.chip.dead_after = -1;
+    CHECK(m.bt->stop() && m.chip.all_off() && !m.chip.bad);
     return 0;
 }
 
@@ -484,4 +510,4 @@ static int real(const std::string &directory) {
     return 0;
 }
 
-int main(int argc, char **argv) { return starts() || failures() || traffic() || kext_test() || device() || (argc > 1 && real(argv[1])); }
+int main(int argc, char **argv) { return starts() || leftovers() || failures() || traffic() || kext_test() || device() || (argc > 1 && real(argv[1])); }

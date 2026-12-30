@@ -28,7 +28,7 @@ inline constexpr bool gpu_write(uint16_t reg, uint16_t mask, uint16_t value) noe
            (reg == 0x1F08u && mask == 0x0001u && value == 0x0001u);   /* on, never off */
 }
 
-/* mt6893_connsys_power.hpp: the four supplies of Wi-Fi and Bluetooth. Their set and clear registers act on the written
+/* mt6893_radio_power.hpp: the four supplies of Wi-Fi and Bluetooth. Their set and clear registers act on the written
  * ones, so they take only whole words: a read-modify-write would act on the bits that were read, too. */
 inline constexpr bool radio_write(uint16_t reg, uint16_t mask, uint16_t value) noexcept {
     const bool whole = mask == 0xFFFFu;

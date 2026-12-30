@@ -9,7 +9,7 @@
  * the firmware's download also in drivers/bluetooth/btmtk.c and btmtk.h (ISC). No code taken. */
 
 #include "mt6893_btif.hpp"
-#include "mt6893_connsys_power.hpp"
+#include "mt6893_connsys_shared.hpp"
 #include "mt6893_radio_files.hpp"
 
 namespace malum::mt6893_bluetooth {
@@ -50,7 +50,7 @@ template <class Bus> class Bluetooth {
     using Power = mt6893_connsys::Power<Bus>;
     using Deliver = PacketReader::Deliver;
 
-    Bluetooth(Bus &bus, Power &power) noexcept : bus_(bus), power_(power), link_(bus) {}
+    Bluetooth(Bus &bus, Power &power) noexcept : bus_(bus), power_(power), clocks_(bus, power), link_(bus) {}
 
     /* Afterwards the firmware takes HCI commands. `deliver` gets every packet from it, out of service(). */
     bool start(const Files &files, Deliver deliver, void *context) noexcept {
@@ -72,9 +72,9 @@ template <class Bus> class Bluetooth {
         return false;
     }
 
-    /* Also after a crash. False: some of it stays on. */
+    /* Also after a crash. False: some of it stays on, and the next call tries again. */
     bool stop() noexcept {
-        if (!power_.has(kRadio)) return true;
+        if (!power_.has(kRadio)) return power_.switch_off(kRadio);
         if (running_) {
             uint8_t answer[16];
             (void)ask(kOff, sizeof(kOff), 0xE4u, answer, sizeof(answer), 1000u);
@@ -184,7 +184,7 @@ template <class Bus> class Bluetooth {
         const Awake<Bus> awake(power_, kRadio);
         if (!awake) return "wake-up";
         change(bus_, 0x18000014u, 1u, 0u);
-        if (!power_.bus_clocks(true)) return "bus clocks";
+        if (!clocks_.take()) return "bus clocks";
         const char *const failed = power_up();
         if (!failed) {
             change(bus_, 0x18800100u, bit(31), 0u);
@@ -192,9 +192,9 @@ template <class Bus> class Bluetooth {
             change(bus_, 0x1800001Cu, 1u, 0u);
             change(bus_, 0x18000014u, 1u, 1u);
         }
-        (void)power_.bus_clocks(false);
+        clocks_.give_back();
         if (failed) return failed;
-        bus_.wr(kHangDetector, kHangDetectorValue);
+        bus_.wr(mt6893_radio_power::kBusWatchAddress, mt6893_radio_power::kBusWatchValue);
         return wait(0x1880016Cu, ~0u, 0x1D1Eu, 100u, 5000u) ? nullptr : "idle loop";
     }
     const char *power_up() noexcept {
@@ -217,6 +217,7 @@ template <class Bus> class Bluetooth {
     void processor_off() noexcept {
         const Awake<Bus> awake(power_, kRadio);
         if (!awake) return;
+        (void)clocks_.settle();
         for (unsigned i = 4u; i-- != 0u;) {
             const Gate &g = kGates[i];
             change(bus_, g.at, bit(g.open), bit(g.open));
@@ -225,7 +226,7 @@ template <class Bus> class Bluetooth {
         }
         change(bus_, 0x18001874u, 1u, 0u);
         change(bus_, 0x18000014u, 1u, 0u);
-        (void)power_.clock_vote(kBluetoothFirmwareVote, false);
+        take_back_vote(bus_, power_, mt6893_radio_power::kVoteBluetooth);
         change(bus_, 0x1800001Cu, 1u, 0u);
         change(bus_, 0x18001C18u, 1u, 1u);
         for (unsigned b = 0u; b < 4u; ++b)
@@ -309,6 +310,7 @@ template <class Bus> class Bluetooth {
 
     Bus &bus_;
     Power &power_;
+    StartClocks<Bus> clocks_;
     SerialLink<Bus> link_;
     PacketReader reader_;
     Deliver deliver_ = nullptr;

@@ -5,6 +5,7 @@
 #include <iterator>
 #include <memory>
 
+#include "mt6893_powertest.hpp"
 #include "mt6893_radio_files_model.hpp"
 #include "mt6893_wifi_coldtest.hpp"
 
@@ -135,11 +136,13 @@ static int starts() {
     m.power.switch_off(Radio::Bluetooth);
     CHECK(m.chip.all_off() && !m.chip.bad);
 
+    CHECK(m.chip.adjustments == 21);
+
     /* A chip that hangs: nothing inside it is touched, and the next start works. */
     CHECK(m.wifi.start(m.files, false));
     m.chip.bus_closes = false;
     m.wifi.abandon();
-    CHECK(!m.chip.on && !m.chip.bad && text.find("bus did not close") != std::string::npos);
+    CHECK(!m.chip.on && !m.chip.bad && text.find("the way for requests did not close") != std::string::npos);
     CHECK(m.mcu.service(8) == 0 && !m.chip.bad);
     m.chip.bus_closes = true;
     m.power.force_off();
@@ -164,8 +167,8 @@ static int ownership() {
             CHECK(!m.wifi.start(m.files, false) && !m.chip.bad && m.power.on() == bluetooth && m.chip.all_off() == !bluetooth);
         }
         m.chip.gives_own = true;
-        const auto off = m.chip.now;
-        CHECK(m.wifi.start(m.files, false) && !m.chip.bad && (bluetooth || m.chip.now - off > 500000));
+        CHECK(m.wifi.start(m.files, false) && !m.chip.bad && (bluetooth || (m.chip.rested >= 500000 && m.chip.rested < 520000)));
+        CHECK(m.chip.regs[0x1800F000] == 0x32C8001C);
         m.wifi.stop();
         m.power.switch_off(Radio::Bluetooth);
         CHECK(m.chip.all_off() && !m.chip.bad);
@@ -186,16 +189,16 @@ static int failures() {
     };
 #define FAILS(change, message)                                                                               \
     if (fails([](Machine & m) { change; }, message)) return 1
-    FAILS(m.chip.pmic = false, "does not answer");
-    FAILS(m.chip.regs[kRailMode] = 0, "does not follow the clock request");
-    FAILS(m.chip.power_good = false, "first power switch");
-    FAILS(m.chip.bus_opens = false, "bus, receive side");
-    FAILS(m.chip.id_good = false, "conn_infra's id");
-    FAILS(m.chip.radio_good = false, "unknown radio chip");
-    FAILS(m.chip.top[0x02C] = 0x66358A10, "unknown radio chip");
-    FAILS(m.chip.stuck_semaphore = 11, "semaphore 11");
-    FAILS(m.chip.stuck_semaphore = 19, "semaphore 19");
-    FAILS(m.chip.stuck_semaphore = 20, "bus clocks");
+    FAILS(m.chip.pmic = false, "refused: no answer from the power chip");
+    FAILS(m.chip.regs[kRailMode] = 0, "refused: the supplies don't follow the hardware");
+    FAILS(m.chip.power_good = false, "failed at: first power switch");
+    FAILS(m.chip.bus_opens = false, "failed at: way for answers");
+    FAILS(m.chip.id_good = false, "failed at: number of the subsystem");
+    FAILS(m.chip.radio_good = false, "radio chip 00000000 is not supported");
+    FAILS(m.chip.top[0x02C] = 0x66358A10, "radio chip 66358a10 is not supported");
+    FAILS(m.chip.stuck_semaphore = 11, "failed at: number of the radio chip");
+    FAILS(m.chip.stuck_semaphore = 19, "failed at: notes");
+    FAILS(m.chip.stuck_semaphore = 20, "failed at: adjustment of the front end");
     FAILS(m.chip.idle_loop = false, "idle loop");
     FAILS(m.chip.gives_own = false, "ownership");
     FAILS(m.chip.window_works = false, "patch, read back");
@@ -206,14 +209,14 @@ static int failures() {
     FAILS(m.chip.calibration_magic ^= 1, "answer of another form");
     FAILS(m.chip.firmware_status = 1, "firmware refused");
     FAILS(m.chip.firmware_starts = false, "firmware not ready");
-    FAILS(m.chip.voltage_sticks = false, "keeps the voltage code");
+    FAILS(m.chip.voltage_sticks = false, "failed at: voltage of B");
     /* What is not as expected is not touched at all. */
     for (int i = 0; i < 4; ++i) {
         Machine m;
         if (i < 2) m.chip.pmic_regs[kVs2Voltage] = i ? 0x36 : 0x2B;
         if (i >= 2) m.chip.pmic_regs[i == 2 ? kVcn33a.control : kVcn33b.control] = 1;
         const auto before = m.chip.pmic_regs;
-        CHECK(!m.wifi.start(m.files, true) && m.chip.text.find("not touched") != std::string::npos && !m.chip.bad);
+        CHECK(!m.wifi.start(m.files, true) && m.chip.text.find("start refused") != std::string::npos && !m.chip.bad);
         for (const auto &[reg, value] : before) CHECK(m.chip.pmic_regs[reg] == value);
     }
     {
@@ -225,7 +228,7 @@ static int failures() {
         CHECK(m.wifi.start(m.files, true));
         m.chip.dead_after = 0;
         CHECK(!m.wifi.stop() && m.chip.text.find("does not take") != std::string::npos && !m.wifi.start(m.files, true));
-        CHECK(m.chip.text.find("did not go off the last time") != std::string::npos && !m.chip.bad);
+        CHECK(m.chip.text.find("refused: something stays on") != std::string::npos && !m.chip.bad);
         m.chip.dead_after = -1;
         CHECK(m.wifi.start(m.files, true) && m.wifi.stop() && m.chip.all_off() && !m.chip.bad);
     }
@@ -239,7 +242,7 @@ static int failures() {
         Machine m; /* conn_infra keeps its power */
         CHECK(m.wifi.start(m.files, true));
         m.chip.powers_down = false;
-        CHECK(!m.wifi.stop() && m.chip.text.find("STAYS ON") != std::string::npos && !m.chip.bad);
+        CHECK(!m.wifi.stop() && m.chip.text.find("the common part stayed on") != std::string::npos && !m.chip.bad);
     }
     {
         Machine m; /* somebody closed the gates: nothing inside is touched any more */
@@ -257,6 +260,98 @@ static int failures() {
         CHECK(listed(r.control, 1, 0) == common && listed(static_cast<uint16_t>(r.enable_set + 2), 0xFFFF, bits) == !common);
         CHECK(!r.voltage || listed(r.voltage, r.voltage_mask, r.voltage_code));
         CHECK(!listed(r.state, 1, 1) && !listed(kVs2Voltage, kVs2Mask, 0x35));
+    }
+    /* What the power code may ask for and what the power chip's driver lets through is the same, both ways. */
+    using namespace malum::mt6893_radio_power;
+    const auto asked = [](uint32_t reg, uint32_t mask, uint32_t value) {
+        for (const auto &e : detail::kPmicBits)
+            if (e.reg == reg && e.mask == mask && e.value == value) return true;
+        for (const auto &e : detail::kPmicWords)
+            if (mask == 0xFFFF && e.reg == reg && e.value == value) return true;
+        return false;
+    };
+    for (uint32_t reg = 0x1BD0; reg < 0x2040; reg += 2)
+        for (const uint32_t mask : {0x0001u, 0x0002u, 0x0003u, 0x0F00u, 0x000Fu, 0x0F0Fu, 0xFFFFu})
+            for (uint32_t value = 0; value <= mask; value += mask == 0xFFFF || mask == 0x0F0F ? 0x10 : 1)
+                if (!(value & ~mask))
+                    CHECK(asked(reg, mask, value) == listed(static_cast<uint16_t>(reg), static_cast<uint16_t>(mask), static_cast<uint16_t>(value)));
+    return 0;
+}
+
+/* What the radios owe each other: clocks and votes that the firmware's locks kept, and supplies that stayed on. */
+static int leftovers() {
+    const auto plls = [](Machine &m) { return m.chip.regs[0x18003008] >> 20 & 3; };
+    for (const bool bluetooth : {false, true}) {
+        Machine m; /* the firmware has the clocks' lock for a moment: they are given back all the same */
+        if (bluetooth) CHECK2(m, m.power.switch_on(Radio::Bluetooth));
+        m.chip.busy_semaphore = 20;
+        m.chip.busy_us = 9000;
+        CHECK2(m, m.wifi.start(m.files, false) && !m.chip.bad && plls(m) == 0);
+        CHECK2(m, m.chip.text.find("STAY ON") == std::string::npos);
+        CHECK2(m, m.wifi.stop());
+        /* For longer: Wi-Fi runs, and the clocks go off with it, although Bluetooth goes on. */
+        m.chip.busy_us = 100000;
+        CHECK2(m, m.wifi.start(m.files, false) && !m.chip.bad && plls(m) == 3);
+        CHECK2(m, m.chip.text.find("start clocks STAY ON") != std::string::npos);
+        CHECK2(m, m.wifi.stop() && m.chip.on == bluetooth && plls(m) == 0 && !m.chip.bad);
+        /* Still not when Wi-Fi stops: at its next start. */
+        CHECK2(m, m.wifi.start(m.files, false) && plls(m) == 3);
+        m.chip.stuck_semaphore = 20, m.chip.stuck_until = 0;
+        CHECK2(m, m.wifi.stop() && !m.chip.bad);
+        m.chip.stuck_semaphore = m.chip.busy_semaphore = -1;
+        CHECK2(m, plls(m) == (bluetooth ? 3u : 0u));
+        CHECK2(m, m.wifi.start(m.files, false) && plls(m) == 0 && m.wifi.stop() && m.power.switch_off(Radio::Bluetooth) && m.chip.all_off());
+        CHECK2(m, !m.chip.bad);
+    }
+    {
+        Machine m; /* the subsystem goes off as a whole while clocks are owed: nothing is owed any more */
+        m.chip.busy_semaphore = 20;
+        m.chip.busy_us = 100000;
+        CHECK2(m, m.power.switch_on(Radio::Bluetooth) && m.wifi.start(m.files, false) && plls(m) == 3);
+        CHECK2(m, m.wifi.abandon() && m.chip.all_off() && plls(m) == 0);
+        m.chip.busy_semaphore = m.chip.stuck_semaphore = -1;
+        CHECK2(m, m.wifi.start(m.files, false) && plls(m) == 0 && m.wifi.stop() && m.chip.all_off() && !m.chip.bad);
+    }
+    for (const uint32_t ms : {9u, 1000u}) {
+        Machine m; /* the dead firmware's vote for the radio chip's clock */
+        CHECK2(m, m.power.switch_on(Radio::Bluetooth) && m.wifi.start(m.files, false));
+        m.chip.regs[0x18052830] |= 1u << 6;
+        m.chip.regs[0x18001900] |= 2;
+        m.chip.stuck_semaphore = 19, m.chip.stuck_until = m.chip.now + ms * 1000;
+        const bool off = m.wifi.stop(), short_time = ms == 9;
+        CHECK2(m, off == short_time && m.chip.on && !m.chip.bad && !m.power.has(Radio::Wifi));
+        CHECK2(m, (m.chip.text.find("vote 6 for the radio chip's clock STAYS") == std::string::npos) == short_time);
+        if (short_time) CHECK2(m, !m.chip.regs[0x18052830] && !(m.chip.regs[0x18001900] & 2) && m.chip.regs[0x18052834] == 1);
+        m.chip.stuck_semaphore = -1, m.chip.stuck_until = 0;
+        CHECK2(m, m.wifi.stop() && m.chip.regs[0x18052834] == 1 && m.chip.regs[0x18005038] == 0x74E03F75); /* the second try */
+        CHECK2(m, m.power.switch_off(Radio::Bluetooth) && m.chip.all_off() && !m.chip.bad);
+    }
+    {
+        Machine m; /* a supply that stayed on goes off with the next stop, not only with the next start */
+        CHECK2(m, m.wifi.start(m.files, false));
+        m.chip.dead_after = 0;
+        CHECK2(m, !m.wifi.stop() && !m.wifi.stop() && !m.chip.all_off());
+        m.chip.dead_after = -1;
+        CHECK2(m, m.wifi.stop() && m.chip.all_off() && !m.chip.bad);
+        CHECK2(m, m.wifi.start(m.files, false));
+        m.chip.rail_stays = true; /* its switch is off, but something else holds it */
+        CHECK2(m, !m.wifi.stop() && m.chip.text.find("supply A stayed on") != std::string::npos && !m.wifi.start(m.files, false));
+        m.chip.rail_stays = false;
+        CHECK2(m, m.wifi.start(m.files, false) && m.wifi.stop() && m.chip.all_off() && !m.chip.bad);
+    }
+    for (const bool stops : {true, false}) {
+        Machine m; /* what Linux left goes off, unless its DMA may still write */
+        m.chip.left_by_linux();
+        m.chip.ms(10); /* it has run for a while */
+        m.chip.dma_stops = stops;
+        CHECK2(m, switch_off_linux(m.chip, m.power) == stops && m.chip.all_off() == stops && m.chip.on == !stops && !m.chip.bad);
+    }
+    for (int writes = 0; writes < 40; ++writes) {
+        Machine m; /* the power chip fails in the middle of a start and comes back: 50 ms without power first (the model looks) */
+        m.chip.dead_after = writes;
+        const bool ok = m.wifi.start(m.files, false);
+        m.chip.dead_after = -1;
+        CHECK2(m, (ok || m.wifi.start(m.files, false)) && m.wifi.stop() && m.chip.all_off() && !m.chip.bad);
     }
     return 0;
 }
@@ -293,7 +388,7 @@ static int cold_test() {
         m.chip.on_air.push_back(model::Chip::air(6, 120, model::Chip::beacon(bssid, 6)));
         auto test = std::make_unique<ColdTest<ColdChip>>(m.chip);
         CHECK(test->run(m.files, 3) && !m.chip.bad && m.chip.all_off());
-        CHECK(text.find("rail states: VCN13 0 VCN18 0 VCN33 0 0") != std::string::npos);
+        CHECK(text.find("supplies after going off: A 0, B 0, C 0, D 0") != std::string::npos);
         CHECK(m.chip.starts == 3 && m.chip.data_parts == 3 * 12 && m.chip.channel_lists == 6 && m.chip.power_tables == 6);
         CHECK(text.find("PASSED, 3 of 3 cold starts") != std::string::npos);
     }
@@ -323,6 +418,87 @@ static int cold_test() {
     auto stuck = std::make_unique<ColdTest<ColdChip>>(n.chip);
     CHECK(!stuck->run(n.files, 3) && n.chip.starts == 1 && !n.chip.bad);
     CHECK(n.chip.text.find("no further round") != std::string::npos && n.chip.text.find("cold start 2") == std::string::npos);
+    return 0;
+}
+
+/* What the subsystem and the radio chip hold with Wi-Fi alone: as the driver's first power code left them on this model.
+ * That code ran on the device until mt6893_radio_power.hpp replaced it. Addresses below 0x1000 are the radio chip's. */
+static constexpr std::pair<uint32_t, uint32_t> kSettled[] = {
+    {0x18060124, 0x00000000}, {0x18060184, 0x00000E00}, {0x180601A4, 0x00000001}, {0x180601A8, 0x00000000}, {0x180601C4, 0x00008FB0},
+    {0x180601D4, 0x00001000}, {0x180601D8, 0x00001000}, {0x180601DC, 0x00001000}, {0x18000008, 0x00000000}, {0x18000038, 0x00000000},
+    {0x1800003C, 0x000000FF}, {0x18000050, 0x00000000}, {0x18000054, 0x00000001}, {0x18000090, 0x00000006}, {0x18001000, 0x20010101},
+    {0x180010F0, 0x0000001B}, {0x18001834, 0x00000070}, {0x18001838, 0x00000000}, {0x1800183C, 0x02080706}, {0x18001840, 0x00000000},
+    {0x18001844, 0x02080706}, {0x18001848, 0x00000000}, {0x1800184C, 0x02080706}, {0x18001850, 0x00000000}, {0x18001854, 0x02080706},
+    {0x18001860, 0x00001201}, {0x18001900, 0x00000001}, {0x18001A00, 0x10000000}, {0x18001B00, 0x00000000}, {0x18001C00, 0x00043FF1},
+    {0x18002004, 0x00030000}, {0x18002018, 0x50305A00}, {0x18003000, 0x00000000}, {0x18003004, 0x0000004F}, {0x18003008, 0x00000000},
+    {0x18003010, 0x00000000}, {0x18003018, 0x144B0160}, {0x18003040, 0x10990C13}, {0x18003058, 0xCD258051}, {0x18003078, 0xC5258251},
+    {0x18003094, 0xC5258251}, {0x180030F4, 0x03140521}, {0x18003100, 0x10990C13}, {0x1800400C, 0x00000000}, {0x1800F000, 0x32C8001C},
+    {0x18052800, 0x66358A11}, {0x18052830, 0x00000000}, {0x18052834, 0x00000008}, {0x18052838, 0x00000003}, {0x18005004, 0x00000008},
+    {0x18005008, 0x04000000}, {0x1800500C, 0x00000000}, {0x18005010, 0x0000A03C}, {0x18005014, 0x0000A03C}, {0x18005018, 0x0000AA18},
+    {0x1800501C, 0x0000AA18}, {0x18005020, 0x0000A0C8}, {0x18005024, 0x0000AA00}, {0x18005028, 0x0000A0B4}, {0x1800502C, 0x0000A34C},
+    {0x18005030, 0x00000000}, {0x18005034, 0x00000000}, {0x18005038, 0x74E0FFF5}, {0x1800503C, 0x76E8FFF5}, {0x18005040, 0x00000000},
+    {0x18005044, 0xFFFFFFFF}, {0x18005048, 0x00000019}, {0x1800504C, 0x00010400}, {0x18005050, 0x57400000}, {0x18005054, 0x57400000},
+    {0x18005058, 0x44E0FFF5}, {0x1800505C, 0x44E0FFF5}, {0x18005060, 0x00000001}, {0x18005064, 0x00000000}, {0x18005068, 0x00040019},
+    {0x1800506C, 0x00410440}, {0x18005070, 0x0AF40A04}, {0x18005074, 0x00A00090}, {0x18005078, 0x009C008C}, {0x1800507C, 0x00000A08},
+    {0x18005080, 0x00000094}, {0x18005084, 0x0000002C}, {0x18005088, 0x0AFC0A0C}, {0x1800508C, 0x000000F0}, {0x18005090, 0x000000F4},
+    {0x18005094, 0x000000FC}, {0x18005098, 0x000000F8}, {0x2C, 0x66358A11}, {0x64, 0x00007700}, {0x70, 0x00000005},
+    {0xBC, 0x00000021}, {0x380, 0x000E8002}, {0x384, 0x00002008}, {0x390, 0x000E8002}, {0x394, 0x00002008},
+    {0xA18, 0xF6E8FFF5}, {0xA1C, 0x55555FFF},
+};
+/* The same with Bluetooth, alone and next to Wi-Fi. */
+static uint32_t settled(uint32_t at, uint32_t wifi, bool bt, bool alone) {
+    switch (at) {
+    case 0x18000008: return bt ? 0x42540080 : wifi;
+    case 0x18052834: return (bt ? 1 : 0) | (alone ? 0 : 8);
+    case 0x18005038: return alone ? 0x74E03F75 : wifi;
+    case 0x1800503C: return alone ? 0x76E83F75 : wifi;
+    case 0x18005058:
+    case 0x1800505C: return alone ? 0x44E03F75 : wifi;
+    case 0xA18: return alone ? 0xF6E83F75 : wifi;
+    case 0xA1C: return alone ? 0x75FF5F7F : wifi;
+    default: return wifi;
+    }
+}
+
+/* Only the shared part, without firmware. */
+static int power_test() {
+    for (const bool linux : {false, true}) {
+        Machine m;
+        const std::string &text = m.chip.text;
+        if (linux) m.chip.left_by_linux();
+        auto test = std::make_unique<PowerTest<ColdChip>>(m.chip);
+        CHECK(test->run(12) && !m.chip.bad && m.chip.all_off() && m.chip.starts == 0 && m.chip.commands.empty());
+        CHECK(text.find("PASSED, 12 of 12 power rounds") != std::string::npos && text.find("numbers: subsystem 0x20010101, radio chip 0x66358a11") != std::string::npos);
+        CHECK(text.find("18001834=00000070") != std::string::npos && text.find("18005038=74e03f75") != std::string::npos && text.find("18005038=74e0fff5") != std::string::npos);
+        CHECK(text.find("supplies on: 1.8 V 3 1, 1.3 V 3 1 voltage 400, 3.3 V 0 1 voltage d05, 3.3 V Wi-Fi 0 1 voltage d05, VS2 35") != std::string::npos);
+        CHECK(text.find("supplies off: 1.8 V 2 0, 1.3 V 2 0 voltage 400, 3.3 V 0 0 voltage d05") != std::string::npos);
+        CHECK(text.find("pin 180 on: use 1, output 1, level 1") != std::string::npos && text.find("pin 180 off: use 0, output 0, level 0") != std::string::npos);
+        CHECK(text.find("off: use 0, output 1") == std::string::npos);
+        CHECK(text.find("power 3 of 12: Wi-Fi joins") != std::string::npos && text.find("power 6 of 12: Bluetooth joins") != std::string::npos);
+        for (const char *const secret : {"ab00b5", "18052804", "18052808", "18001818", "00000034=", "00000038=", "00000134="}) CHECK(text.find(secret) == std::string::npos);
+    }
+    for (int kind = 0; kind < 3; ++kind) { /* every setting, for Wi-Fi, for Bluetooth, for both */
+        Machine m;
+        const bool bt = kind != 0, wifi = kind != 1;
+        CHECK2(m, (!bt || m.power.switch_on(Radio::Bluetooth)) && (!wifi || m.power.switch_on(Radio::Wifi)));
+        CHECK2(m, !m.chip.regs[0x18050010] && !m.chip.regs[0x18053FFC]); /* the notes are cleared */
+        for (const auto &[at, value] : kSettled) {
+            if (at == kWakeWifi || at == 0x180601A8 || at == 0x18005008) continue; /* asked for only while somebody looks; not a setting */
+            const uint32_t is = at < 0x1000 ? m.chip.top[at] : at == kInfraId ? kInfraIdValue : m.chip.regs[at], want = settled(at, value, bt, bt && !wifi);
+            /* The word keeps its key in the model, not in the chip. */
+            if (at == 0x18000008 ? (is & 0x80) != (want & 0x80) : is != want) std::fprintf(stderr, "%#x holds %#x, not %#x\n", at, is, want);
+            CHECK2(m, at == 0x18000008 ? (is & 0x80) == (want & 0x80) : is == want);
+        }
+    }
+    Machine m; /* a failure ends it, with everything off */
+    m.chip.id_good = false;
+    auto test = std::make_unique<PowerTest<ColdChip>>(m.chip);
+    CHECK2(m, !test->run(3) && m.chip.all_off() && !m.chip.bad && m.chip.text.find("FAILED, 0 of 3") != std::string::npos);
+    CHECK2(m, m.chip.text.find("power 2 of 3") == std::string::npos);
+    Machine n; /* what does not go off is tried again and said */
+    n.chip.rail_stays = true;
+    auto stuck = std::make_unique<PowerTest<ColdChip>>(n.chip);
+    CHECK2(n, !stuck->run(3) && !n.chip.bad && n.chip.text.find("some of it STAYS ON") != std::string::npos);
     return 0;
 }
 
@@ -396,5 +572,5 @@ static int packed(const std::string &path) {
 
 int main(int argc, char **argv) {
     if (argc == 3) return packed(argv[2]);
-    return formats() || starts() || ownership() || failures() || address() || cold_test() || countries() || (argc > 1 && real_files(argv[1]));
+    return formats() || starts() || ownership() || failures() || leftovers() || address() || cold_test() || power_test() || countries() || (argc > 1 && real_files(argv[1]));
 }

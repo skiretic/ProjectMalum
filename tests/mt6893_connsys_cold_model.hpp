@@ -2,7 +2,7 @@
 /* mt6893_connsys_model.hpp's chip from the state without power: rails, power switches, bus gates, semaphores, the radio
  * chip behind its serial link, the Wi-Fi processor and its loader.
  *
- * Hardware facts: sources in drivers/experimental/mt6635/mt6893_connsys_power.hpp and mt6893_wifi_start.hpp. */
+ * Hardware facts: sources in drivers/experimental/mt6635/mt6893_radio_power.hpp and mt6893_wifi_start.hpp. */
 #pragma once
 #include "mt6893_pmic.hpp"
 #include "mt6893_connsys_model.hpp"
@@ -11,6 +11,19 @@
 namespace model {
 using namespace malum::mt6893_radio;
 
+/* The radios' supplies in the power chip. The clear registers are 2 after the set registers. */
+struct Rail {
+    uint16_t control, state, enable_set, mode_set;
+    uint16_t voltage, voltage_mask, voltage_code; /* 0: fixed */
+};
+inline constexpr Rail kVcn18 = {0x1C2E, 0x1C32, 0x1C36, 0x1C3C, 0, 0, 0};
+inline constexpr Rail kVcn13 = {0x1C1C, 0x1C20, 0x1C24, 0x1C2A, 0x202E, 0x0F0F, 0x0400};
+inline constexpr Rail kVcn33a = {0x1BE2, 0x1BE6, 0x1BEA, 0x1BF0, 0x1F98, 0x0F00, 0x0D00}; /* both radios */
+inline constexpr Rail kVcn33b = {0x1C08, 0x1C0C, 0x1C10, 0x1C16, 0x1F9C, 0x0F00, 0x0D00}; /* Wi-Fi */
+inline constexpr uint16_t kCommonBits = 0xF0, kRailABits = 0x60, kRailBBits = 0x40;
+inline constexpr uint16_t kVs2Voltage = 0x18B4, kVs2Mask = 0x7F;
+inline constexpr uint32_t kRadioChipId = 0x66358A11;
+
 struct ColdChip : Chip {
     /* What a test may break. */
     bool pmic = true, power_good = true, bus_opens = true, bus_closes = true, id_good = true, radio_good = true;
@@ -18,13 +31,18 @@ struct ColdChip : Chip {
     uint8_t patch_status = 0, calibration_status = 0, firmware_status = 0;
     uint32_t calibration_magic = 0x556789AA;
     int stuck_semaphore = -1;
+    uint64_t stuck_until = 0; /* 0: for good */
+    int busy_semaphore = -1;  /* the firmware takes this one when it starts, for so long: */
+    uint32_t busy_us = 0;
     unsigned fail_start = 0, fail_off = 0; /* the start that hangs; the one that cannot be switched off */
 
     bool voltage_sticks = true;
     int lost_writes = 0;    /* the power chip refuses this many */
     int dead_after = -1;    /* and all after this many */
     bool powers_down = true;
+    bool rail_stays = false; /* VCN18 stays on although its switch is off */
     uint64_t rail_on_at[2] = {}; /* VCN18, VCN13 */
+    uint64_t rail_off_at = 0, rested = 0; /* the last pause without power */
     std::map<uint16_t, uint16_t> pmic_regs;
     std::vector<uint8_t> firmware_memory = std::vector<uint8_t>(kFirmwareMemoryBytes);
     std::map<uint32_t, uint32_t> top;       /* registers of the radio chip */
@@ -71,6 +89,8 @@ struct ColdChip : Chip {
         power_changed();
         key = false;
         released_at = 0;
+        pin_out = pin_high = true;
+        regs[0x10005050] = regs[0x10005150] = 1u << 20;
         regs[0x18001860] = 1;
         regs[kWifiReady] = 3;
         for (uint32_t dma : kDmaEngines) regs[dma + kDmaControl] = 0x5820D075 | kTxBusy;
@@ -78,6 +98,10 @@ struct ColdChip : Chip {
 
     bool pmic_read(uint16_t reg, uint16_t &value) {
         value = pmic_regs[reg];
+        for (const Rail &r : {kVcn18, kVcn13})
+            if (reg == r.state) value = rail(r) || (r.control == kVcn18.control && rail_stays);
+        for (const Rail &r : {kVcn33a, kVcn33b}) /* the hardware switches them */
+            if (reg == r.state) value = permitted(r) && on;
         return pmic;
     }
     bool takes_write() {
@@ -97,11 +121,15 @@ struct ColdChip : Chip {
         for (int i : {0, 1}) {
             const Rail &r = i ? kVcn13 : kVcn18;
             if (reg != r.control || !(mask & value & 1)) continue;
+            if (!i && rail_off_at) rested = now_us() - rail_off_at;
+            if (!i && rail_off_at && rested < 50000) wrong("on again without a pause", reg);
             if (i && (!rail(kVcn18) || now_us() - rail_on_at[0] < 240)) wrong("VCN13 before VCN18 is steady", reg);
             if (i && pmic_regs[r.voltage] != 0x0400) wrong("VCN13 with another voltage", reg);
             rail_on_at[i] = now_us();
         }
+        if ((reg == kVcn18.control || reg == kVcn13.control) && pmic_regs[reg] & mask & ~value & 1) rail_off_at = now_us();
         pmic_regs[reg] = static_cast<uint16_t>((pmic_regs[reg] & ~mask) | (value & mask));
+        pin_180();
         return true;
     }
     bool pmic_write(uint16_t reg, uint16_t value) {
@@ -119,11 +147,43 @@ struct ColdChip : Chip {
     bool rail(const Rail &r) { return pmic_regs[r.control] & 1; }
     bool permitted(const Rail &r) { return (pmic_regs[r.enable_set] & 0x7FFF) != 0; }
 
+    /* Pin 180 tells the radio chip its crystal when its reset ends, and must not feed a chip without supply. */
+    bool pin_out = false, pin_high = false;
+    bool pin_free() { return !(regs[0x10005460] >> 16 & 7); }
+    void pin_180() {
+        if (pin_free() && pin_out && pin_high && !(rail(kVcn18) && rail(kVcn13))) wrong("pin 180 feeds a chip without supply", 0x10005460);
+    }
+    /* What the front end needs while it adjusts itself, and what must still be as it was after power-on. */
+    void adjustment(uint32_t value) {
+        const std::pair<uint32_t, uint32_t> set[] = {{0x18003010, 0}, {0x18003018, 0x144B0160}, {0x18003040, 0x10990C13}, {0x18003058, 0xCD258051},
+                                                     {0x18003078, 0xC5258251}, {0x18003094, 0xC5258251}, {0x18003100, 0x10990C13}};
+        for (const auto &[at, want] : set)
+            if (regs[at] != want) wrong("adjustment without its setting", at);
+        for (uint32_t at : {0x380u, 0x390u})
+            if (top[at] != 0x000E8002) wrong("adjustment with a regulator on", at);
+        if (top[0x070] != 0x80000000) wrong("adjustment with the lines connected", 0x070);
+        for (uint32_t at : {0x18003004u, 0x180030F4u, 0x18001834u, 0x1800183Cu, 0x18001844u, 0x1800184Cu, 0x18001854u, 0x18001C00u, 0x18001A00u})
+            if (const auto it = power_on().find(at); regs[at] != (it == power_on().end() ? 0 : it->second)) wrong("changed before the adjustment", at);
+        if (permitted(kVcn33a) || permitted(kVcn33b)) wrong("3.3 V permitted before the adjustment", 0);
+        if (value >> 17 & 0x1F && (regs[0x18003008] >> 20 & 3) != 3) wrong("adjustment without its PLLs", 0x18003000);
+        if (value >> 17 & 0x1F) ++adjustments;
+    }
+    unsigned adjustments = 0;
+
     /* Everything is as before the first start. */
     bool all_off() {
         return !on && !rail(kVcn18) && !rail(kVcn13) && !permitted(kVcn33a) && !permitted(kVcn33b) &&
-               regs[0x10005450] == 0x2222 && regs[0x10005460] == 0x30000000 && !(regs[kHostClock] & 1) &&
+               regs[0x10005450] == 0x2222 && regs[0x10005460] == 0x30000000 && !pin_out && !pin_high && !(regs[kHostClock] & 1) &&
                (regs[0x10006304] & 0x1F) == 0x12 && (regs[0x10007018] & 0x200);
+    }
+
+    /* Made up: what must become 0 is not 0 after power-on. */
+    static const std::map<uint32_t, uint32_t> &power_on() {
+        static const std::map<uint32_t, uint32_t> values = {
+            {0x18060124, 1}, {0x18000038, 0xFF}, {0x18000050, 1}, {0x18001834, 1}, {0x18001838, 0x8000}, {0x18001840, 0x8000}, {0x18001848, 0x8000},
+            {0x18001850, 0x8000}, {0x18001A00, 0x800000}, {0x18001B00, 7}, {0x1800400C, 0x80FF}, {0x18003010, 1},
+            {0x18005030, 1}, {0x18005034, 1}, {0x18005040, 1}, {0x18005064, 1}, {0x18052838, 9}, {0x18050010, 9}, {0x18053FFC, 9}};
+        return values;
     }
 
     bool key = false;
@@ -150,6 +210,7 @@ struct ColdChip : Chip {
         left_over.clear();
         own_at = idle_at = ready_at = calibrated_at = 0;
         regs[kWifiOwn] = 4;
+        for (const auto &[at, value] : power_on()) regs[at] = value;
         std::memset(semaphore, 0, sizeof(semaphore));
     }
 
@@ -179,6 +240,7 @@ struct ColdChip : Chip {
             if (!allowed(at)) return kDeadRead;
             now += 1;
             const unsigned n = (at - 0x18072000) / 4;
+            if (stuck_until && now >= stuck_until) stuck_semaphore = -1, stuck_until = 0;
             if (static_cast<int>(n) == stuck_semaphore || semaphore[n]) return 0;
             semaphore[n] = true;
             return 1;
@@ -194,7 +256,7 @@ struct ColdChip : Chip {
     bool wifi_bus() { return wifi_power() && !(regs[0x18001620] & 9) && !(regs[0x18001624] & 9); }
 
     void wr(uint32_t at, uint32_t value) {
-        static const uint32_t shared[] = {0x10006000, 0x10006304, 0x1020E504, 0x10005054, 0x10005154, 0x10005450, 0x10005460,
+        static const uint32_t shared[] = {0x10006000, 0x10006304, 0x1020E504, 0x10005054, 0x10005058, 0x10005154, 0x10005158, 0x10005450, 0x10005460,
                                           0x11EA0000, 0x11EA0054, 0x11EA0058, 0x11EA0074, 0x11EA0078};
         now += 1;
         if (at < 0x18000000) {
@@ -215,17 +277,30 @@ struct ColdChip : Chip {
                 if (!known) return wrong("write to a shared block", at);
                 if (at == 0x10006000) key = (value & 0xFFFF0001) == 0x0B160001;
                 if (at == 0x10006304 && !key) return wrong("power switch without the key", at);
+                if (at >= 0x10005054 && at <= 0x10005158) {
+                    if (value != 1u << 20) wrong("a pin that is not ours", at);
+                    (at < 0x10005100 ? pin_out : pin_high) = (at & 0xF) == 4;
+                    regs[0x10005050] = pin_out ? 1u << 20 : 0, regs[0x10005150] = pin_high ? 1u << 20 : 0;
+                    return pin_180();
+                }
                 regs[at] = value;
+                if (at == 0x10005460) pin_180();
             }
             return power_changed();
         }
         if (!allowed(at)) return;
         if (at >= 0x18072200 && at < 0x18072280) return void(semaphore[(at - 0x18072200) / 4] = false);
+        if (at == 0x18001900 && value & 1 && !(regs[at] & 1) && !(pin_free() && pin_out && pin_high))
+            wrong("the radio chip cannot see which crystal it has", at);
+        if (at == 0x18003000 && value) adjustment(value);
+        if (at == 0x18003008 && !semaphore[20]) wrong("the PLLs without their semaphore", at);
+        if ((at == 0x18052830 || at == 0x18052834) && !semaphore[19]) wrong("a shared word without its semaphore", at);
         if (at == 0x18004054) {
             if (!semaphore[11]) wrong("serial link without its semaphore", at);
             const uint32_t target = regs[0x18004050];
             if (target >> 12 == 0xB) regs[0x18004058] = radio_good ? top[target & 0xFFF] : 0;
             else if (target >> 12 == 0xA) {
+                if (top[0x02C] != kRadioChipId) wrong("write to an unknown radio chip", target);
                 top[target & 0xFFF] = value;
                 if ((target & 0xFFF) == 0x108 && value & 1u << 30) top[0x108] = (value & ~(1u << 30)) | 1u << 29;
             } else wrong("serial link command", target);
@@ -253,6 +328,7 @@ struct ColdChip : Chip {
             for (const MemoryImage &r : roms)
                 if (std::memcmp(&firmware_memory[r.offset], r.body.data, r.body.count)) wrong("ROM addition missing", r.offset);
             if (idle_loop && starts != fail_start) idle_at = now + 5000;
+            firmware_is_busy(5000);
             return;
         }
         if (at >= 0x18500000 && at < 0x18510000) {
@@ -270,6 +346,10 @@ struct ColdChip : Chip {
         if (at - kFirmwareMemory >= kFirmwareMemoryBytes) return Chip::to_memory(at, from, bytes);
         if (at % 4 || bytes > kFirmwareMemoryBytes - (at - kFirmwareMemory)) return wrong("firmware memory", at);
         std::memcpy(&firmware_memory[at - kFirmwareMemory], from, bytes);
+    }
+
+    void firmware_is_busy(uint32_t from_us) {
+        if (busy_semaphore >= 0) stuck_semaphore = busy_semaphore, stuck_until = now + from_us + busy_us;
     }
 
     static Buffer loader_event(uint8_t id, uint8_t sequence, const Buffer &payload) {
