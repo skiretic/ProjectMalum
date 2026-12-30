@@ -1,6 +1,6 @@
 /* Host test of the charger driver. The real mt6893_charge.cpp runs against a model of the MT6360's charger, its USB-C
  * controller, a supply and the battery. Every write is checked where it arrives: never while the boost is on, never above
- * what the supply offers or 1.5 A, nothing but the two registers. */
+ * what the supply offers, 1.5 A or 2.5 A with malum_charge=3, nothing but the three registers. */
 #include <csetjmp>
 #include <cstdio>
 #include <cstring>
@@ -37,6 +37,7 @@ int32_t g_offer, g_really;         /* mA: by the resistor, and before the voltag
 int32_t g_contract;                /* 0: none */
 int32_t g_least_seen, g_most_seen; /* of the input limit */
 int32_t g_need = 3000;             /* what device and battery would take */
+int32_t g_cable;                   /* mOhm from a supply of 5.1 V to the charger; 0: g_really counts */
 uint32_t g_writes;
 safety::Reading g_reading;
 bool g_fresh;
@@ -59,10 +60,19 @@ int32_t limit() {
 int32_t current() {
     return chg::current_ma(g_chip[0x17]);
 }
+/* What keeps the voltage at the floor. */
+int32_t held() {
+    return g_cable != 0 ? (5100 - chg::floor_mv(g_chip[0x16])) * 1000 / g_cable : g_really;
+}
+int32_t most_input() {
+    return g_args.find(" malum_charge=3 ") == std::string::npos ? 1500
+           : g_offer >= 3000 || g_contract > 1500               ? 2500
+                                                                : 1500;
+}
 void refresh_port() {
     const bool there = g_plugged || g_boost;
     g_chip[0x11] = g_boost ? 1u : 0u;
-    const bool sags = g_plugged && !g_boost && (g_need < limit() ? g_need : limit()) > g_really;
+    const bool sags = g_plugged && !g_boost && (g_need < limit() ? g_need : limit()) > held();
     g_chip[0xE0] = static_cast<uint8_t>((there && !g_lost ? 0x80u : 0u) | (sags ? 0x40u : 0u) |
                                         (g_chip_hot ? 0x10u : 0u));
     g_port[0x1E] = static_cast<uint8_t>((there ? 0x0Cu : 0u) | (g_plugged && !g_boost ? 1u : 0u));
@@ -105,6 +115,7 @@ void reset(const char *args, bool linux_first = false) {
     g_offer = g_really = 3000;
     g_contract = linux_first ? 1500 : 0;
     g_need = 3000;
+    g_cable = 0;
     g_writes = 0u;
     g_now_us = 5000000u;
     g_log.clear();
@@ -181,12 +192,15 @@ bool Session::write(uint8_t address, const uint8_t *data, uint32_t length) noexc
         if (g_after_port_write) g_after_port_write();
         return true;
     }
-    CHECK(address == 0x34u && length == 2u && (data[0] == 0x13u || data[0] == 0x17u) && !g_boost);
+    CHECK(address == 0x34u && length == 2u && (data[0] == 0x13u || data[0] == 0x16u || data[0] == 0x17u) &&
+          !g_boost);
     if (g_dead) return false;
     ++g_writes;
-    if (data[0] == 0x13u) {
+    if (data[0] == 0x16u) {
+        CHECK(data[1] == 0x0Bu && g_args.find(" malum_charge=1 ") == std::string::npos);
+    } else if (data[0] == 0x13u) {
         const int32_t to = chg::input_ma(data[1]);
-        CHECK(to >= 500 && to <= 1500 && !chg::by_contract(g_chip[0x16]));
+        CHECK(to >= 500 && to <= most_input() && !chg::by_contract(g_chip[0x16]));
         const int32_t offer = g_ports && g_offer > 1500 ? 1500 : g_offer;
         const int32_t most = g_contract != 0 ? g_contract : offer;
         CHECK(!g_plugged || to <= (most < 500 ? 500 : most) || to < limit());
@@ -319,6 +333,10 @@ static void what_may_be_written() {
                 if (!malum::mt6893_i2c::write_allowed(Bus::I2c5, static_cast<uint8_t>(chip), data, 2u))
                     continue;
                 ++allowed;
+                if (chip == 0x34u && reg == 0x16u) {
+                    CHECK(value == 0x0Bu);
+                    continue;
+                }
                 if (chip == 0x34u && reg != 0x13u &&
                     reg != 0x17u) { /* the port's 5 V, for mt6893_port_power.cpp */
                     CHECK((reg == 0x11u && value == 0u) || (reg == 0x1Au && (value & 15u) == 0u) ||
@@ -333,10 +351,10 @@ static void what_may_be_written() {
                     continue;
                 }
                 CHECK(chip == 0x34u && (reg == 0x13u || reg == 0x17u));
-                CHECK(reg != 0x13u || (value >= 0x20u && value <= 0x73u && (value & 1u) == 0u));
+                CHECK(reg != 0x13u || (value >= 0x20u && value <= 0xC3u && (value & 1u) == 0u));
                 CHECK(reg != 0x17u || (value >= 0x10u && value <= 0x3Bu));
             }
-    CHECK(allowed == 21u * 2u + 11u * 4u + 1u + 16u + 2u + 5u);
+    CHECK(allowed == 41u * 2u + 1u + 11u * 4u + 1u + 16u + 2u + 5u);
     const uint8_t two[3] = {0x13u, 0x22u, 0u};
     CHECK(!malum::mt6893_i2c::write_allowed(Bus::I2c5, 0x34u, two, 3u));
     /* The second charger: off, and its watchdog off. */
@@ -417,7 +435,7 @@ static void supplies() {
     started();
     go(60u, [](uint32_t) { CHECK(current() == 500 || limit() >= 1500); });
     run();
-    CHECK(limit() == 1500 && current() == 1500);
+    CHECK(limit() == 2500 && current() == 1500);
     /* Not while the second charger may be on: 500 mA, also if Linux left more. */
     for (const bool linux_first : {false, true}) {
         reset("malum_charge=3", linux_first);
@@ -430,7 +448,7 @@ static void supplies() {
             if (look == 90u) g_alone = false;
         });
         run();
-        CHECK(limit() == 1500 && current() == 500);
+        CHECK(limit() == (linux_first ? 1500 : 2500) && current() == 500);
     }
     /* Less on offer, or nothing said. */
     for (const auto &[offer, most] : {std::pair{1500, 1500}, std::pair{500, 500}, std::pair{0, 500}}) {
@@ -448,7 +466,7 @@ static void supplies() {
     started();
     go(90u);
     run();
-    CHECK(limit() == 1500 && g_writes == 0u);
+    CHECK(limit() == 1500 && g_writes == 1u);
 
     /* That was the old supply's. The next one says nothing. */
     reset("malum_charge=2");
@@ -461,14 +479,42 @@ static void supplies() {
     });
     run();
     CHECK(limit() == 500);
-    /* It says 3 A and gives 1.2: found, left in peace for a minute, tried again. */
-    reset("malum_charge=2");
-    g_really = 1200;
+    /* It says 3 A and holds less, by its cable or by itself: found within a minute, then nothing swings. One small step every ten
+     * minutes, and back at once. */
+    for (const int32_t cable : {0, 460, 700})
+        for (const char *args : {"malum_charge=2", "malum_charge=3 malum_port=1"}) {
+            reset(args);
+            g_cable = cable;
+            g_really = 1200;
+            started();
+            uint32_t above = 0u;
+            go(3000u, [&](uint32_t look) {
+                if (look < 60u) return;
+                CHECK(limit() <= held() + 100 && (limit() > held() - 100 || limit() == most_input()));
+                above += limit() > held();
+            });
+            run();
+            CHECK(chg::floor_mv(g_chip[0x16]) == 4400 && logged("can hold") == (held() < most_input()) &&
+                  above <= 24u);
+        }
+    /* Not even the least: that much every supply has to give. */
+    reset("malum_charge=3");
+    g_really = 300;
     started();
-    uint32_t above = 0u;
-    go(600u, [&](uint32_t) { above += limit() > 1200; });
+    go(300u);
     run();
-    CHECK(limit() <= 1250 && limit() >= 1000 && above < 90u && logged("sags"));
+    CHECK(limit() == 500);
+    /* Lost once at 2.5 A: 2 A from then on, and one step more every ten minutes. */
+    reset("malum_charge=3");
+    started();
+    go(2000u, [](uint32_t look) {
+        g_lost = look == 60u;
+        if (look == 59u) CHECK(limit() == 2500);
+        if (look > 62u && look < 600u) CHECK(limit() <= 2000);
+        if (look == 700u) CHECK(limit() == 2250);
+    });
+    run();
+    CHECK(limit() == 2500);
 
     /* Pulled and plugged in again, now with less behind it. */
     reset("malum_charge=2");
@@ -501,6 +547,14 @@ static void after_linux() {
     go(300u);
     run();
     CHECK(limit() == 1500 && current() == 1500 && g_writes == 1u);
+    /* With 3 that is what our Linux takes: kept, with nothing written. */
+    reset("malum_charge=3", true);
+    g_contract = 2500;
+    g_chip[0x13] = 0xC2u;
+    started();
+    go(300u);
+    run();
+    CHECK(limit() == 2500 && current() == 1500 && g_writes == 0u);
     /* 1.5 A of it: kept, with nothing written. */
     reset("malum_charge=2", true);
     g_contract = 1500;
@@ -591,14 +645,14 @@ static void trouble() {
             if (which == 0 && look > 100u && look < 120u) CHECK(limit() == 500);
         });
         run();
-        CHECK(limit() == 1500 && logged("too hot"));
+        CHECK(limit() == 2500 && logged("too hot"));
     }
     /* Hot once, and then a load that keeps the board at 53 C: the supply is used again, the battery still gets little. */
     reset("malum_charge=3");
     started();
     go(200u, [](uint32_t look) { g_reading.board_mc = look < 50u ? 40000 : look < 60u ? 57000 : 53000; });
     run();
-    CHECK(limit() == 1500 && current() == 500);
+    CHECK(limit() == 2500 && current() == 500);
     /* malum_charge=1 with Linux's supply: nothing is written but against heat, and all comes back. */
     reset("malum_charge=1", true);
     g_contract = 1500;
@@ -731,7 +785,7 @@ static void trouble() {
         if (look == 60u) g_reading.board_mc = 52000;
     });
     run();
-    CHECK(limit() == 1500 && current() == 500);
+    CHECK(limit() == 2500 && current() == 500);
 
     /* Temperatures that are missing: a moment is nothing, longer is. */
     reset("malum_charge=2", true);
@@ -764,7 +818,7 @@ static void trouble() {
     started();
     go(60u);
     run();
-    CHECK(logged("DOES NOT KEEP") && g_writes == 3u);
+    CHECK(logged("DOES NOT KEEP") && g_writes <= 6u);
     /* Things that were set otherwise are not ours. */
     for (const auto &[reg, value] : {std::pair{0x12, 0x13}, std::pair{0x13, 0x23}, std::pair{0x14, 0x60},
                                      std::pair{0x16, 0x00}, std::pair{0x1D, 0xD2}, std::pair{0x13, 0xFE}}) {
@@ -780,7 +834,7 @@ static void trouble() {
     started();
     go(60u);
     run();
-    CHECK(limit() == 1500 && chg::quiesce(200u) && limit() == 500 && current() == 500);
+    CHECK(limit() == 2500 && chg::quiesce(200u) && limit() == 500 && current() == 500);
     g_writes = 0u;
     g_every = nullptr;
     g_thread(nullptr); /* ends at once */

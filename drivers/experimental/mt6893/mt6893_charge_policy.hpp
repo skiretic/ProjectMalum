@@ -3,8 +3,14 @@
  * tests/mt6893_charge_test.cpp can check them on a Mac.
  *
  * The MT6360 limits the input. The bootloader leaves it at 500 mA, less than macOS needs under load, and the battery drains
- * with a supply plugged in. Up to 1.5 A are allowed here, if the source offers them, as in the owner's Linux. The
+ * with a supply plugged in. Up to 1.5 A are allowed here if the source offers them, and with malum_charge=3 up to 2.5 A from one
+ * that offers 3 A, as in the owner's Linux: there 1.5 A did not carry eight busy cores, and 2.5 A did. The
  * battery's side stays within 1.5 A and 4.35 V, and the second charger stays off.
+ *
+ * That resistor may promise too much: a hub shows its own, whatever the supply behind it gives. A supply or a cable that cannot hold so
+ * much falls to the charger's floor, where the charger takes no more. So the limit climbs until the floor is reached, goes back in
+ * small steps until it is just above, and stays there. One more step is tried every ten minutes. The floor is Linux's, 4.4 V; the
+ * bootloader's is 4.5.
  *
  * What a source offers is the resistor on its CC pin, but only as long as there is no USB Power Delivery contract: then that
  * resistor only says who may talk. macOS does not speak Power Delivery and cannot know the contract. So the limit that Linux
@@ -58,13 +64,19 @@ inline constexpr bool by_contract(uint8_t floor) noexcept {
     return floor_mv(floor) > 4600;
 }
 
-inline constexpr int32_t kLeastMa = 500;        /* what every supply has to give; the bootloader's value */
-inline constexpr int32_t kMostInputMa = 1500;   /* Linux's, whatever is offered or was found */
+inline constexpr int32_t kLeastMa = 500;      /* what every supply has to give; the bootloader's value */
+inline constexpr int32_t kMostInputMa = 1500; /* whatever is offered or was found */
+inline constexpr int32_t kMoreInputMa =
+    2500; /* Linux's from a source that offers 3 A, only with malum_charge=3 */
+inline constexpr int32_t kFloorMv = 4400;       /* Linux's */
 inline constexpr int32_t kMostCurrentMa = 1500; /* Linux's and Android's */
 inline constexpr int32_t kMostVoltageMv = 4350;
 
 inline constexpr uint8_t with_input(uint8_t reg, int32_t ma) noexcept {
     return static_cast<uint8_t>(((ma - 100) / 50) << 2 | (reg & 3));
+}
+inline constexpr uint8_t with_floor(uint8_t reg, int32_t mv) noexcept {
+    return static_cast<uint8_t>((mv - 3900) / 100 << 1 | (reg & 1));
 }
 inline constexpr uint8_t with_current(uint8_t reg, int32_t ma) noexcept {
     return static_cast<uint8_t>(((ma - 100) / 100) << 2 | (reg & 3));
@@ -72,7 +84,8 @@ inline constexpr uint8_t with_current(uint8_t reg, int32_t ma) noexcept {
 /* For the owner of the bus: nothing else in the charger is ever written, whoever asks. */
 inline constexpr bool write_allowed(uint8_t reg, uint8_t value) noexcept {
     if (reg == kInputReg)
-        return input_ma(value) >= kLeastMa && input_ma(value) <= kMostInputMa && (value & 1u) == 0u;
+        return input_ma(value) >= kLeastMa && input_ma(value) <= kMoreInputMa && (value & 1u) == 0u;
+    if (reg == kFloorReg) return value == with_floor(1u, kFloorMv);
     if (reg == kCurrentReg) return current_ma(value) >= kLeastMa && current_ma(value) <= kMostCurrentMa;
     return false;
 }
@@ -80,8 +93,9 @@ inline constexpr bool write_allowed(uint8_t reg, uint8_t value) noexcept {
 inline constexpr uint32_t kStepMs = 2000u; /* one step up, then look at the supply */
 inline constexpr int32_t kStepMa = 250;
 inline constexpr uint32_t kSteadyMs = 10000u; /* a new supply: after its own resets for an unanswered offer */
-inline constexpr uint32_t kSagLooks = 3u;     /* one after the other */
-inline constexpr uint32_t kTryAgainMs = 60000u;
+inline constexpr uint32_t kFloorLooks = 3u;   /* one after the other */
+inline constexpr int32_t kSmallStepMa = 100;  /* back from the floor, and when trying again */
+inline constexpr uint32_t kTryAgainMs = 600000u;
 inline constexpr uint32_t kBlindMs = 5000u;
 /* The battery has no sensor. The board was at 52 C at most in Linux, with 2.5 A and every core busy. */
 /* Hot: little from the supply too, so the battery drains under load. That ends 2 C lower, as full load alone can keep the board
@@ -108,7 +122,7 @@ enum class Why : uint32_t {
     Up,
     Hold,
     Top,
-    Sags,
+    Floor,
     Hot,
     New,
     NoOffer,
@@ -127,8 +141,8 @@ inline constexpr const char *name(Why why) noexcept {
         return "waiting";
     case Why::Top:
         return "all that is offered";
-    case Why::Sags:
-        return "the supply's voltage sags";
+    case Why::Floor:
+        return "all that the supply can hold without falling to the floor";
     case Why::Hot:
         return "too hot";
     case Why::New:
@@ -175,6 +189,7 @@ struct Decision {
     Why why = Why::Hold;
     /* What the registers should have. 0: leave them alone. */
     int32_t input_ma = 0, current_ma = 0;
+    int32_t floor_mv = 0;
 };
 
 /* What the temperatures ask for, whatever the supply does. One look a second. */
@@ -215,9 +230,11 @@ class Heat {
 
 class Policy {
   public:
-    /* `charge_more`: also the battery's current, up to kMostCurrentMa, but only kLeastMa while the second charger may charge it, too.
-     * Otherwise it is only ever lowered. */
-    explicit Policy(bool charge_more = false) noexcept : charge_more_(charge_more) {}
+    /* `charge_more`: up to kMoreInputMa from the supply, and also the battery's current, up to kMostCurrentMa, but only kLeastMa
+     * while the second charger may charge it, too. Otherwise that is only ever lowered. */
+    explicit Policy(bool charge_more = false) noexcept
+        : charge_more_(charge_more), most_ma_(charge_more ? kMoreInputMa : kMostInputMa),
+          ceiling_ma_(most_ma_) {}
 
     Decision step(const Look &l) noexcept {
         if (!l.ok) {
@@ -252,15 +269,16 @@ class Policy {
             known_ = true;
             /* Who listens may have a contract, and only its limit is known. */
             contract_ = there && (l.listens & 1u) != 0u;
-            found_ma_ = there ? at_most(now_input, kMostInputMa) : 0;
+            found_ma_ = there ? at_most(now_input, most_ma_) : 0;
             found_current_ma_ = at_most(now_current, kMostCurrentMa);
-            asked_ = at_most(now_input, kMostInputMa);
+            asked_ = at_most(now_input, most_ma_);
             since_ms_ = l.now_ms;
         }
         if (there && !supply && (l.power & 1u) != 0u) {
             /* Not so much again from this one. */
             if (!dropped_) ceiling_ma_ = least(asked_ - 2 * kStepMa);
             restart(l.now_ms);
+            dropped_ms_ = l.now_ms;
             dropped_ = true;
             return {Why::Drops, kLeastMa, kLeastMa};
         }
@@ -269,8 +287,12 @@ class Policy {
             restart(l.now_ms);
             contract_ = false;
             found_ma_ = 0;
-            ceiling_ma_ = kMostInputMa;
+            ceiling_ma_ = most_ma_;
             return {Why::NoSupply, kLeastMa, kLeastMa};
+        }
+        if (ceiling_ma_ < most_ma_ && l.now_ms - dropped_ms_ >= kTryAgainMs) {
+            ceiling_ma_ = at_most(ceiling_ma_ + kStepMa, most_ma_);
+            dropped_ms_ = l.now_ms;
         }
         const int32_t offer = offered_ma(l.pins);
         if (!contract_ && offer != offer_) {
@@ -281,9 +303,9 @@ class Policy {
                 if (asked_ > offer) asked_ = least(offer);
             }
         }
-        const int32_t top = at_most(
-            contract_ ? found_ma_ : least(at_most(offer > found_ma_ ? offer : found_ma_, kMostInputMa)),
-            ceiling_ma_);
+        const int32_t top =
+            at_most(contract_ ? found_ma_ : least(at_most(offer > found_ma_ ? offer : found_ma_, most_ma_)),
+                    ceiling_ma_);
         if (asked_ > top) asked_ = least(top);
 
         if (heat_.hot()) {
@@ -292,24 +314,28 @@ class Policy {
             return {l.heat_ok && !heat_.lost() ? Why::Hot : Why::Blind, asked_, kLeastMa};
         }
         if (!l.heat_ok) return {Why::Blind, 0, 0}; /* for a moment: everything stays as it is */
-        /* The chip holds the supply at the floor by itself. This only leaves a supply that cannot give so much in peace. */
-        sags_ = (l.events & 1u << 6) != 0u ? sags_ + 1u : 0u;
-        if (sags_ >= kSagLooks) {
-            sags_ = 0u;
-            asked_ = least(asked_ - kStepMa);
-            sagged_ms_ = moved_ms_ = l.now_ms;
-            sagged_ = true;
+        floor_looks_ = (l.events & 1u << 6) != 0u ? floor_looks_ + 1u : 0u;
+        if (floor_looks_ >= kFloorLooks && asked_ > kLeastMa) {
+            floor_looks_ = 0u;
+            asked_ = least(asked_ - kSmallStepMa);
+            found_ms_ = l.now_ms;
+            settled_ = weak_ = true;
         }
-        if (sagged_ && l.now_ms - sagged_ms_ >= kTryAgainMs) sagged_ = false;
+        if (settled_ && l.now_ms - found_ms_ >= kTryAgainMs) settled_ = false;
         Decision d;
-        d.why = sagged_ ? Why::Sags : asked_ < top ? Why::Hold : top > kLeastMa ? Why::Top : Why::NoOffer;
+        d.why = settled_ ? Why::Floor : asked_ < top ? Why::Hold : top > kLeastMa ? Why::Top : Why::NoOffer;
         if (l.now_ms - since_ms_ < kSteadyMs && !first_supply_)
             d.why = Why::New;
-        else if (!sagged_ && sags_ == 0u && asked_ < top && l.now_ms - moved_ms_ >= kStepMs) {
-            asked_ = at_most(asked_ + kStepMa, top);
+        else if (!settled_ && floor_looks_ == 0u && asked_ < top && l.now_ms - moved_ms_ >= kStepMs) {
+            asked_ = at_most(asked_ + (weak_ ? kSmallStepMa : kStepMa), top);
             moved_ms_ = l.now_ms;
+            if (weak_) { /* one, and then the same time again */
+                found_ms_ = l.now_ms;
+                settled_ = true;
+            }
             d.why = Why::Up;
         }
+        d.floor_mv = kFloorMv;
         d.input_ma = asked_;
         d.current_ma = battery(now_current);
         return d;
@@ -323,8 +349,8 @@ class Policy {
     void restart(uint32_t now) noexcept {
         asked_ = kLeastMa;
         since_ms_ = moved_ms_ = now;
-        sags_ = 0u;
-        sagged_ = first_supply_ = false;
+        floor_looks_ = 0u;
+        settled_ = weak_ = first_supply_ = false;
         offer_ = 0;
     }
     /* More for the battery only while the input can carry it, and not into a warm one. */
@@ -337,11 +363,12 @@ class Policy {
 
     Heat heat_;
     bool charge_more_, alone_ = false;
-    bool started_ = false, known_ = false, ours_ = false, contract_ = false, sagged_ = false;
+    int32_t most_ma_, ceiling_ma_;
+    bool started_ = false, known_ = false, ours_ = false, contract_ = false, settled_ = false, weak_ = false;
     bool first_supply_ = true, dropped_ = false; /* there since before the start: nothing to wait for */
-    uint32_t seen_ms_ = 0u, since_ms_ = 0u, moved_ms_ = 0u, sagged_ms_ = 0u, sags_ = 0u;
-    int32_t ceiling_ma_ = kMostInputMa, found_ma_ = 0, found_current_ma_ = kLeastMa, asked_ = kLeastMa,
-            offer_ = 0;
+    uint32_t seen_ms_ = 0u, since_ms_ = 0u, moved_ms_ = 0u, found_ms_ = 0u, dropped_ms_ = 0u,
+             floor_looks_ = 0u;
+    int32_t found_ma_ = 0, found_current_ma_ = kLeastMa, asked_ = kLeastMa, offer_ = 0;
 };
 
 /* What malum_charge=1 writes, which otherwise only reads: at most kLeastMa for the battery when the board is warm, and from the
@@ -357,7 +384,7 @@ class HeatOnly {
         if (!ours && gone && input_.before != 0) next_ma_ = input_.before;
         /* The last: the charger was silent for so long that it may be another supply. */
         if (ours || gone || (!l.ok && d.input_ma != 0)) input_ = {};
-        Decision out = {d.why, ours || next_ma_ != 0 ? d.input_ma : 0, 0};
+        Decision out = {d.why, ours || next_ma_ != 0 ? d.input_ma : 0, 0, 0};
         if (!ours && out.input_ma > next_ma_) out.input_ma = next_ma_;
         if (!l.ok || gone || d.why == Why::Drops || d.why == Why::NotOurs) return out;
         if (!ours && next_ma_ == 0 && d.why != Why::Contract)

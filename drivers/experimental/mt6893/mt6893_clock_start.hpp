@@ -64,8 +64,8 @@ inline constexpr uint32_t bus_row(uint32_t line, uint32_t column, uint32_t most)
     return row;
 }
 
-/* In mV, malum_cpu_mv. No row above it is asked for, and the bus gets none. The default is less than Linux's own fastest rows get. */
-inline constexpr uint32_t kUsualMv = 900u, kLeastMv = 850u, kMostMv = 1050u;
+/* In mV, malum_cpu_mv. No row above it is asked for, and the bus gets none. The default is the maker's own limit. */
+inline constexpr uint32_t kLeastMv = 850u, kMostMv = 1050u;
 
 enum class Outcome : uint8_t {
     NotOurs, /* Linux was here, or nobody asked for clocks: nothing was touched */
