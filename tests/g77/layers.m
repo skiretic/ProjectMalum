@@ -29,9 +29,14 @@ static bool for_ca(void *caller) {
     Dl_info from = {0};
     return dladdr(caller, &from) && from.dli_fname && strstr(from.dli_fname, "QuartzCore");
 }
-static BOOL (*family)(id, SEL, NSInteger);
-static BOOL as_ours(id d, SEL c, NSInteger f) { return for_ca(__builtin_return_address(0)) ? f == MTLGPUFamilyCommon1 : family(d, c, f); }
+static BOOL (*family)(id, SEL, NSInteger), (*ours_family)(id, SEL, NSInteger);
+/* MAC_SAYS=1004, OURS_SAYS=1004: one of the two, or both, say that they are in that family, too. With 1004 (Apple4) Core Animation draws glass
+ * another way. Its edge is then up to 15 of 255 different, on this Mac's GPU as on ours, and the two are equal if both say it or neither. */
+static BOOL says(const char *who, NSInteger f) { return getenv(who) && atoi(getenv(who)) == f; }
+static BOOL ours_too(id d, SEL c, NSInteger f) { return (for_ca(__builtin_return_address(0)) && says("OURS_SAYS", f)) || ours_family(d, c, f); }
+static BOOL as_ours(id d, SEL c, NSInteger f) { return for_ca(__builtin_return_address(0)) ? f == MTLGPUFamilyCommon1 || says("MAC_SAYS", f) : family(d, c, f); }
 static void same_answers(id<MTLDevice> mac, id<MTLDevice> ours) {
+    if (getenv("OURS_SAYS")) ours_family = (void *)method_setImplementation(class_getInstanceMethod(object_getClass(ours), @selector(supportsFamily:)), (IMP)ours_too);
     Method m = class_getInstanceMethod(object_getClass(mac), @selector(supportsFamily:));
     family = (void *)method_setImplementation(m, (IMP)as_ours);
     for (NSString *name in @[ @"supportsMemorylessRenderTargets", @"supportsTileShaders", @"supportsNativeHardwareFP16", @"supportsSIMDGroup", @"supportsSIMDReduction", @"supportsYCBCRFormats12", @"supportsYCBCRPackedFormats12", @"supportsExtendedXR10Formats" ]) {
@@ -348,12 +353,56 @@ static void run(id<MTLDevice> d, int n, int rounds) {
         sleep(1);
     }
 }
+/* PANE=x: a pane of glass like the Dock's, 70x480 (or WIDE) at that x, in half floats, on a Mac with "Reduce motion" off and a display of scale 1, as the
+ * handheld: only then the glass bends the light at its edge. NSGlassTintAmount comes from the command line. A whole run starts this for itself. */
+static double one(id s, SEL c) { return 1; }
+static BOOL no(id s, SEL c) { return NO; }
+static void dock_pane(id<MTLDevice> d, double x, uint8_t *to) {
+    id<MTLCommandQueue> q = [d newCommandQueue];
+    MTLTextureDescriptor *t = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatRGBA16Float width:FW height:FH mipmapped:NO];
+    t.usage = MTLTextureUsageRenderTarget | MTLTextureUsageShaderRead, t.storageMode = MTLStorageModeShared;
+    id<MTLTexture> out = [d newTextureWithDescriptor:t];
+    CARenderer *r = [CARenderer rendererWithMTLTexture:out options:@{kCARendererMetalCommandQueue : q}];
+    static NSMutableArray *keep;
+    if (!keep) [NSApplication sharedApplication], keep = [NSMutableArray new];
+    [CATransaction begin], [CATransaction setDisableActions:YES];
+    CALayer *root = [CALayer layer];
+    root.frame = CGRectMake(0, 0, FW, FH), root.backgroundColor = CGColorCreateSRGB(.2, .35, .5, 1);
+    for (int i = 0; i < 21; i++) { // the desktop's picture; the same around the pane, wherever that is
+        CALayer *s = [CALayer layer];
+        s.frame = CGRectMake(x - 1100 + (i - 10 - (int)(x - 1100) / 64) * 64 + 640, (i + 50 - (int)(x - 1100) / 64) % 5 * 30, 40, 600), s.backgroundColor = CGColorCreateSRGB(.5 + i % 3 / 8., .4 + i % 5 / 12., .3, 1), [root addSublayer:s];
+    }
+    const NSRect f = NSMakeRect(x, 100, getenv("WIDE") ? atof(getenv("WIDE")) : 70, 480);
+    NSWindow *w = [[NSWindow alloc] initWithContentRect:NSMakeRect(0, 0, W, H) styleMask:0 backing:NSBackingStoreBuffered defer:YES];
+    NSView *g = [[NSClassFromString(@"NSGlassEffectView") alloc] initWithFrame:f];
+    [g setValue:@18 forKey:@"cornerRadius"], [g setValue:[[NSView alloc] initWithFrame:g.bounds] forKey:@"contentView"];
+    w.contentView.wantsLayer = YES, [w.contentView addSubview:g], [w.contentView layoutSubtreeIfNeeded], [w displayIfNeeded], [keep addObject:w];
+    CALayer *l = g.layer;
+    [l removeFromSuperlayer], l.frame = f, [root addSublayer:l];
+    r.layer = root, r.bounds = CGRectMake(0, 0, FW, FH);
+    [CATransaction commit], [CATransaction flush];
+    for (int i = 0; i < 40; i++) [r beginFrameAtTime:CACurrentMediaTime() timeStamp:NULL], [r addUpdateRect:r.bounds], [r render], [r endFrame], usleep(50000); // until the made-to-measure shaders are there
+    id<MTLCommandBuffer> c = [q commandBuffer];
+    [c commit], [c waitUntilCompleted];
+    __fp16 *h = malloc(FW * FH * 8);
+    [out getBytes:h bytesPerRow:FW * 8 fromRegion:MTLRegionMake2D(0, 0, FW, FH) mipmapLevel:0];
+    for (size_t k = 0; k < FW * FH * 4; k++) to[(k & ~3ul) + (k % 4 < 3 ? 2 - k % 4 : 3)] = MAX(0, MIN(1, h[k])) * 255 + .5;
+    free(h);
+}
 static void save_(const char *folder, NSString *name, uint8_t *p, int w, int h) {
     CGContextRef c = CGBitmapContextCreate(p, w, h, 8, w * 4, CGColorSpaceCreateWithName(kCGColorSpaceSRGB), kCGImageAlphaNoneSkipFirst | kCGBitmapByteOrder32Little);
     NSBitmapImageRep *r = [[NSBitmapImageRep alloc] initWithCGImage:CGBitmapContextCreateImage(c)];
     [[r representationUsingType:NSBitmapImageFileTypePNG properties:@{}] writeToFile:[NSString stringWithFormat:@"%s/%@.png", folder, name] atomically:NO];
 }
 static void save(const char *folder, NSString *name, uint8_t *p) { save_(folder, name, p, W, H); }
+static bool other(int argc, char **argv, NSDictionary *with) {
+    NSTask *t = [NSTask new];
+    NSMutableDictionary *e = [NSProcessInfo.processInfo.environment mutableCopy];
+    [e addEntriesFromDictionary:with], t.environment = e, t.launchPath = @(argv[0]);
+    t.arguments = argc > 2 ? @[ @(argv[1]), @(argv[2]), @"-NSGlassTintAmount", @"0.5" ] : @[ @(argv[1]), @"-NSGlassTintAmount", @"0.5" ];
+    [t launch], [t waitUntilExit];
+    return t.terminationStatus != 0;
+}
 int main(int argc, char **argv) {
     setvbuf(stdout, NULL, _IOLBF, 0), setenv("MALUM_G77_APP", "1", 1);
     if (getenv("PROG")) setprogname(getenv("PROG")); /* PROG=WindowServer: its way through the plug-in; a few corner pixels are up to 19 off there */
@@ -371,6 +420,7 @@ int main(int argc, char **argv) {
         int bad = 0;
         if (getenv("FRAMES")) {
             const int count = atoi(getenv("FRAMES"));
+            if (!getenv("APPLES")) same_answers(MTLCreateSystemDefaultDevice(), ours);
             uint8_t *a = malloc((size_t)count * FW * FH * 4), *b = malloc((size_t)count * FW * FH * 4);
             frames(MTLCreateSystemDefaultDevice(), count, a);
             const int threads = getenv("THREADS") ? atoi(getenv("THREADS")) : 1; // the others draw the same, as a screenshot does beside the display
@@ -393,6 +443,24 @@ int main(int argc, char **argv) {
             printf("%d of %d pictures wrong, %lu jobs\n", bad, count, host_jobs());
             return bad != 0;
         }
+        if (getenv("PANE")) {
+            for (Class c in @[ NSWindow.class, NSScreen.class ]) method_setImplementation(class_getInstanceMethod(c, @selector(backingScaleFactor)), (IMP)one);
+            method_setImplementation(class_getInstanceMethod(object_getClass(NSWorkspace.sharedWorkspace), @selector(accessibilityDisplayShouldReduceMotion)), (IMP)no);
+            same_answers(MTLCreateSystemDefaultDevice(), ours);
+            uint8_t *m = malloc(FW * FH * 4), *o = malloc(FW * FH * 4);
+            const double at = atof(getenv("PANE"));
+            dock_pane(MTLCreateSystemDefaultDevice(), at, m), dock_pane(ours, at, o);
+            unsigned n = 0, most = 0, x0 = FW, x1 = 0;
+            for (int i = 0; i < FW * FH * 4; i++) {
+                const unsigned v = abs(m[i] - o[i]), px = i / 4 % FW;
+                if (i % 4 == 3) continue;
+                most = MAX(most, v);
+                if (v > 4) n++, x0 = MIN(x0, px), x1 = MAX(x1, px);
+            }
+            printf("the Dock's pane at %g: %lu jobs, %u values off by more than 4, at most %u, in columns %u to %u%s\n", at, host_jobs(), n, most, n ? x0 : 0, x1, n ? "  WRONG" : "");
+            if (n && argc > 2 && *argv[2] != '-') save_(argv[2], @"pane-mac", m, FW, FH), save_(argv[2], @"pane-ours", o, FW, FH);
+            return n != 0;
+        }
         if (getenv("RUN")) { for (int n = 12; n < 14; n++) run(getenv("MAC") ? MTLCreateSystemDefaultDevice() : ours, n, atoi(getenv("RUN"))); return 0; }
         if (!getenv("APPLES")) same_answers(MTLCreateSystemDefaultDevice(), ours);
         for (int n = getenv("FROM") ? atoi(getenv("FROM")) : 0; n < (getenv("TO") ? atoi(getenv("TO")) + 1 : SCENES); n++)
@@ -412,8 +480,14 @@ int main(int argc, char **argv) {
                 printf("%s at %.1f: %lu jobs, %u values off by more than 4, at most %u", names[n], at, host_jobs() - before, off, most);
                 if (off) printf(", in %u,%u to %u,%u, %u of them also from every mirror", x0, y0, x1, y1, wrong);
                 puts(good ? "" : "  WRONG");
-                if (argc > 2) save(argv[2], [NSString stringWithFormat:@"%d-%g-mac", n, at], x), save(argv[2], [NSString stringWithFormat:@"%d-%g-ours", n, at], y);
+                if (argc > 2 && *argv[2] != '-') save(argv[2], [NSString stringWithFormat:@"%d-%g-mac", n, at], x), save(argv[2], [NSString stringWithFormat:@"%d-%g-ours", n, at], y);
             }
+        if (!getenv("FROM") && !getenv("TO") && !getenv("APPLES")) { // in programs of their own, which have other settings
+            bad += other(argc, argv, @{@"PANE" : @"1100"});
+            /* The compositor's own way to draw a border: WindowServer takes it only until Core Animation's shader is ready, so now and then */
+            const char *as = getenv("PROG");
+            if (as && !strcmp(as, "WindowServer")) bad += other(argc, argv, @{@"FROM" : @"2", @"TO" : @"2", @"MALUM_WS_AIR" : @"0"});
+        }
         printf("Core Animation: %s\n", bad ? "FAILED" : "PASSED");
         return bad != 0;
     }
