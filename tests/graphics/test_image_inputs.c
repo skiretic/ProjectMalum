@@ -32,6 +32,7 @@ int main(void) {
         assert(input != RV_IN_NONE && input != RV_IN_SRC && RV_IN_TEXTURED(input) && !RV_IN_HAS_ARG(input));
     }
     assert(RV_IN_TEXTURED(RV_IN_DFR) && RV_IN_HAS_ARG(RV_IN_DFR) && RV_IN_HAS_ARG(RV_IN_RRG));
+    assert(RV_IN_UNEVEN(rv_input_for_function(15)) && RV_IN_UNEVEN(rv_input_for_function(16)) && RV_IN_HAS_ARG(RV_IN_UES));
     assert(!RV_IN_TEXTURED(RV_IN_NONE) && !RV_IN_TEXTURED(rv_input_for_function(8)) &&
            !RV_IN_TEXTURED(RV_IN_DST));
     puts("PASS QuartzCore image functions by number and by name");

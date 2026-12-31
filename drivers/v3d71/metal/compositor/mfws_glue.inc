@@ -501,6 +501,10 @@ static BOOL rv_gpu_try(MalumV3DTexture *dstTex, const RvRaster *R, const RvVert 
                 if (d.in[1] < 0) { reason = RVG_QCIN; detail = 0x100u | (uint32_t)R->qcIn1; goto cpu; }
             }
             memcpy(d.st, R->stArg, sizeof(d.st));
+            if (R->gradient == RV_COORD_CLAMP && (d.in[0] == MFWS_IN_CIR || d.in[0] == MFWS_IN_SUP)) { /* a corner of a mask */
+                d.in[0] = d.in[0] == MFWS_IN_CIR ? MFWS_IN_CIR_HELD : MFWS_IN_SUP_HELD;
+                memcpy(d.st[0] + 4, R->within, sizeof(R->within));
+            }
             if (d.op == MFWS_OP_BVC || d.op == MFWS_OP_VCM) {
                 memcpy(d.vcm, R->vcm, sizeof(d.vcm));
                 d.vcm_p[0] = R->vcmP0; d.vcm_p[1] = R->vcmP1;

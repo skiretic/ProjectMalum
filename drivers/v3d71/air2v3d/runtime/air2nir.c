@@ -4253,8 +4253,8 @@ static bool calls(LLVMValueRef inst, const char *function) {
     return n > strlen(function) && !memcmp(name, function, strlen(function));
 }
 
-/* fma(x, 1 / d, c / d): where x lies between two values that are d apart, as QuartzCore writes it before it clamps to 0..1.
- * Its glass gives twice the same value, so d is 0: infinity plus NaN, which clamps to 0 with Metal. NIR would make
+/* fma(x, 1 / d, c / d): where x lies between two values that are d apart, before it is clamped to 0..1.
+ * If they are the same, d is 0: infinity plus NaN, which clamps to 0 with Metal. NIR would make
  * (x + c) * (1 / d) of it, or 0 of c / d where it knows that c is 0: infinity, which clamps to 1. */
 static bool places_in_range(LLVMValueRef fma) {
     if (!calls(fma, "air.fma.") && !calls(fma, "air.fast_fma.")) return false;

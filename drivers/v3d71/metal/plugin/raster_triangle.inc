@@ -22,6 +22,20 @@ static const uint8_t *rv_row_texels(const RvTex *T, float u, float v, float du, 
     return NULL;
 }
 
+static inline int rv_copies(const RvTex *t) {
+    return !t->alpha && !t->around && (t->pf == 80u || t->pf == 81u || t->pf == 115u);
+}
+/* malum_byte_half for each byte. Threads that need it first at the same time all write the same. */
+static const uint16_t *rv_halves(void) {
+    static uint16_t table[256];
+    static int there;
+    if (!__atomic_load_n(&there, __ATOMIC_ACQUIRE)) {
+        rv_half_table(table);
+        __atomic_store_n(&there, 1, __ATOMIC_RELEASE);
+    }
+    return table;
+}
+
 /* A triangle of a layer that is tilted in perspective: not a value itself runs straight over the screen, but the value
  * divided by w. */
 typedef struct {
@@ -42,13 +56,16 @@ static inline float rv_plane_value(const RvPlane *p, const RvPlane *q, float fx,
     return v;
 }
 
-/* For the edges that rv_qc_input draws */
-static inline void rv_set_slope(RvRaster *R, int stage, float dux, float duy, float dvx, float dvy) {
+/* For the edges that rv_qc_input draws. u, v: at the point x, y */
+static inline void rv_set_slope(RvRaster *R, int stage, float dux, float duy, float dvx, float dvy, float u, float v,
+                                float x, float y) {
     R->turned[stage] = (dux != 0.0f && duy != 0.0f) || (dvx != 0.0f && dvy != 0.0f);
     R->slope[stage][0] = dux;
     R->slope[stage][1] = duy;
     R->slope[stage][2] = dvx;
     R->slope[stage][3] = dvy;
+    R->first[stage][0] = u + dux * (0.5f - x) + duy * (0.5f - y);
+    R->first[stage][1] = v + dvx * (0.5f - x) + dvy * (0.5f - y);
 }
 
 /* The pixels of row yc whose centers are inside, by the top-left rule. 0: none */
@@ -187,8 +204,9 @@ static inline __attribute__((always_inline)) void rv_raster_any(RvRaster *R, con
                            !R->gradient && !R->cprog[0] &&
                            (R->qcIn0 == RV_IN_CIR || R->qcIn0 == RV_IN_SQR || R->qcIn0 == RV_IN_SUP);
     const uint32_t noAlpha = R->fs == RV_FS_QC && R->qcIn0 == RV_IN_XRG ? 0xff000000u : 0u;
-    uint16_t halves[256];
-    int halvesThere = R->t0.pf == 115u; /* not needed then */
+    const uint16_t *const halves = rv_halves();
+    /* Whole rows at once for what has no shorter way below */
+    const int runs = !tilted && rv_run_can(R);
 
     RvPlane plane[9];
     if (tilted) {
@@ -209,8 +227,8 @@ static inline __attribute__((always_inline)) void rv_raster_any(RvRaster *R, con
     const int linear0 = R->t0.linear, linear1 = R->t1.linear;
     if (R->hasT0 && R->t0.nearest) rv_pick_filter(&R->t0, du0x, du0y, dv0x, dv0y);
     if (R->hasT1 && R->t1.nearest) rv_pick_filter(&R->t1, du1x, du1y, dv1x, dv1y);
-    rv_set_slope(R, 0, du0x, du0y, dv0x, dv0y);
-    rv_set_slope(R, 1, du1x, du1y, dv1x, dv1y);
+    rv_set_slope(R, 0, du0x, du0y, dv0x, dv0y, a->u0, a->v0, a->x, a->y);
+    rv_set_slope(R, 1, du1x, du1y, dv1x, dv1y, a->u1, a->v1, a->x, a->y);
 
     /* A flat triangle goes row by row, a tilted one pixel by pixel. */
     for (int py = y0 - 1, px0 = 0, px1 = -1, last = -1;;) {
@@ -253,8 +271,8 @@ static inline __attribute__((always_inline)) void rv_raster_any(RvRaster *R, con
             pv1 = __builtin_sqrtf(dv1x * dv1x + dv1y * dv1y);
             if (R->hasT0 && R->t0.nearest) rv_pick_filter(&R->t0, du0x, du0y, dv0x, dv0y);
             if (R->hasT1 && R->t1.nearest) rv_pick_filter(&R->t1, du1x, du1y, dv1x, dv1y);
-            rv_set_slope(R, 0, du0x, du0y, dv0x, dv0y);
-            rv_set_slope(R, 1, du1x, du1y, dv1x, dv1y);
+            rv_set_slope(R, 0, du0x, du0y, dv0x, dv0y, u0, v0, (float)px0 + 0.5f, yc);
+            rv_set_slope(R, 1, du1x, du1y, dv1x, dv1y, u1, v1, (float)px0 + 0.5f, yc);
         }
         int fastBgra = (R->dstPf == 80u || R->dstPf == 81u) && R->wmask == 15u && !R->plusD && !R->needDst &&
                        !R->blendFn;
@@ -300,16 +318,8 @@ static inline __attribute__((always_inline)) void rv_raster_any(RvRaster *R, con
             continue;
         }
         if (R->fs == RV_FS_GLASS_WHOLE) {
-            const float place[2][3][2] = {{{u0, v0}, {du0x, dv0x}, {du0y, dv0y}},
-                                          {{u1, v1}, {du1x, dv1x}, {du1y, dv1y}}};
-            const int first = R->glass->parts & RV_GLASS_DRAWN ? 0 : 1; /* the shape's coordinates */
-            float from[3][4];
-            for (int k = 0; k < 3; ++k)
-                for (int c = 0; c < 2; ++c) {
-                    from[k][c] = place[first][k][c];
-                    from[k][2 + c] = place[!first][k][c];
-                }
-            rv_glass_row(R, row, px0, n, py, from[0], from[1], from[2]);
+            const float at[4] = {u0, v0, u1, v1}, right[4] = {du0x, dv0x, du1x, dv1x}, down[4] = {du0y, dv0y, du1y, dv1y};
+            rv_glass_row(R, row, px0, n, py, at, right, down);
             continue;
         }
         if (R->sdfPath) {
@@ -345,37 +355,17 @@ static inline __attribute__((always_inline)) void rv_raster_any(RvRaster *R, con
                     rv_dst_write(R, row, px, py, out);
                     continue;
                 }
-                rv_sdf_sample(R, u0, v0, sd);
                 float c4[4];
                 if (R->texFn == RV_TF_KFH) {
-                    const float *H = R->hk;
-                    const float at = rv_kfh_depth(H, sd), depth = H[0] > H[5] ? H[0] : H[5];
-                    const float gap = at < 0.0f ? -at : at - depth;
-                    if (gap > 2.0f * fwS) {
-                        /* no light here, nor in the next pixels: the distance changes by no more than its step */
-                        const float room = R->fieldStep > 0.0f ? (gap - 2.0f * fwS) / R->fieldStep : 0.0f;
-                        const int more = room < (float)(n - i - 1) ? (int)room : n - i - 1;
-                        i += more;
-                        u0 += du0x * (float)more;
-                        v0 += dv0x * (float)more;
-                        continue;
-                    }
-                    /* Metal's fwidth compares within squares of 2 x 2 pixels */
-                    const float sx = px & 1 ? -1.0f : 1.0f, sy = py & 1 ? -1.0f : 1.0f;
-                    float beside[4], below[4];
-                    rv_sdf_sample(R, u0 + sx * du0x, v0 + sx * dv0x, beside);
-                    rv_sdf_sample(R, u0 + sy * du0y, v0 + sy * dv0y, below);
-                    if (!rv_kfh(H, sd,
-                                __builtin_fabsf(rv_kfh_depth(H, beside) - at) +
-                                    __builtin_fabsf(rv_kfh_depth(H, below) - at),
-                                c4))
-                        continue;
+                    const float right[2] = {du0x, dv0x}, down[2] = {du0y, dv0y};
+                    if (!rv_kfh(R, px, py, u0, v0, right, down, c4)) continue;
                     uint32_t dpx = rv_dst_read(R, row, px, py);
                     uint32_t out = rv_blend(R, rv_pack_premul(c4), dpx);
                     if (R->wmask != 15u) out = rv_apply_wmask(R->wmask, out, dpx);
                     rv_dst_write(R, row, px, py, out);
                     continue;
                 }
+                rv_sdf_sample(R, u0, v0, sd);
                 if (R->texFn == RV_TF_RIM) {
                     float fw = fwS; /* distance in texcoord units: unit gradient */
                     float cov = rv_sdf_rim(sd[0], fw, R->hk[0], R->hk[1] != 0.0f);
@@ -471,10 +461,6 @@ static inline __attribute__((always_inline)) void rv_raster_any(RvRaster *R, con
         }
         const uint8_t *from =
             plainPicture || cutPicture ? rv_row_texels(&R->t0, u0, v0, du0x, dv0x, n) : NULL;
-        if (from && !halvesThere) {
-            rv_half_table(halves);
-            halvesThere = 1;
-        }
         if (from && plainPicture) {
             uint8_t *to = row + (size_t)px0 * 8u;
             if (R->t0.pf == 115u)
@@ -552,6 +538,16 @@ static inline __attribute__((always_inline)) void rv_raster_any(RvRaster *R, con
                 }
                 continue;
             }
+        }
+        if (runs) {
+            RvRunRow w = {{{u0, v0, du0x, dv0x, pu0, pv0, NULL}, {u1, v1, du1x, dv1x, pu1, pv1, NULL}},
+                          {cr, cg, cb, ca},
+                          {drx, dgx, dbx, dax},
+                          constColor};
+            if (R->hasT0 && !R->gradient && rv_copies(&R->t0)) w.at[0].from = rv_row_texels(&R->t0, u0, v0, du0x, dv0x, n);
+            if (R->hasT1 && rv_copies(&R->t1)) w.at[1].from = rv_row_texels(&R->t1, u1, v1, du1x, dv1x, n);
+            rv_run_row(R, row + (size_t)px0 * dbpp, n, &w);
+            continue;
         }
         for (int i = 0; i < n; ++i) {
             int px = px0 + i;
@@ -841,7 +837,8 @@ static void rv_raster_rows(RvRaster *R, const RvVert *a, const RvVert *b, const 
         rv_raster_tilted(R, a, b, c, fromRow, toRow);
 }
 
-/* A large triangle is drawn by all cores, in bands of rows: on the MT6893 one A55 took 140 ms for a picture. */
+/* A large draw is done by all cores, in bands of rows: on the MT6893 one A55 took 140 ms for a picture. All of a draw's
+ * triangles at once, as the two of a rectangle share their rows, and each time the cores have to be called costs time. */
 enum { RV_BAND_ROWS = 16, RV_BANDS_FROM_PIXELS = 8192 };
 #ifndef __DISPATCH_QUEUE__ /* a test has the SDK's */
 extern void dispatch_apply_f(size_t n, void *queue, void *context, void (*work)(void *, size_t));
@@ -849,17 +846,23 @@ extern void dispatch_apply_f(size_t n, void *queue, void *context, void (*work)(
 
 struct rv_bands {
     const RvRaster *R;
-    const RvVert *a, *b, *c;
-    int row;
+    const RvVert *v;
+    const uint8_t *ok; /* which vertices are there; NULL: all */
+    size_t count;
+    int strip, row, rows;
     uint64_t pixels;
 };
+static inline int rv_there(const struct rv_bands *s, size_t k) {
+    return !s->ok || (s->ok[k] && s->ok[k + 1] && s->ok[k + 2]);
+}
 
 static void rv_raster_band(void *context, size_t i) {
     struct rv_bands *s = (struct rv_bands *)context;
     RvRaster R = *s->R; /* only `pixels` changes while it draws */
     R.pixels = 0;
-    const int row = s->row + (int)i * RV_BAND_ROWS;
-    rv_raster_rows(&R, s->a, s->b, s->c, row, row + RV_BAND_ROWS);
+    const int row = s->row + (int)i * s->rows;
+    for (size_t k = 0; k + 2 < s->count; k += s->strip ? 1 : 3)
+        if (rv_there(s, k)) rv_raster_rows(&R, &s->v[k], &s->v[k + 1], &s->v[k + 2], row, row + s->rows);
     __atomic_fetch_add(&s->pixels, R.pixels, __ATOMIC_RELAXED);
 }
 
@@ -868,21 +871,48 @@ static int rv_reads_target(const RvRaster *R, const RvTex *t, int has) {
     return has && t->base < R->dst + R->dstLen && R->dst < t->base + t->len;
 }
 
-static void rv_raster_tri(RvRaster *R, const RvVert *a, const RvVert *b, const RvVert *c) {
-    const float ax = rv_clampf(a->x, R->clipX0, R->clipX1), ay = rv_clampf(a->y, R->clipY0, R->clipY1);
-    const float bx = rv_clampf(b->x, R->clipX0, R->clipX1), by = rv_clampf(b->y, R->clipY0, R->clipY1);
-    const float cx = rv_clampf(c->x, R->clipX0, R->clipX1), cy = rv_clampf(c->y, R->clipY0, R->clipY1);
-    const float x0 = __builtin_fminf(ax, __builtin_fminf(bx, cx)),
-                x1 = __builtin_fmaxf(ax, __builtin_fmaxf(bx, cx));
-    const float y0 = __builtin_fminf(ay, __builtin_fminf(by, cy)),
-                y1 = __builtin_fmaxf(ay, __builtin_fmaxf(by, cy));
-    const int first = (int)rv_floorf(y0), rows = (int)rv_ceilf(y1) + 1 - first;
-    if ((x1 - x0) * (y1 - y0) < 2.0f * RV_BANDS_FROM_PIXELS || rows < 2 * RV_BAND_ROWS ||
-        rv_reads_target(R, &R->t0, R->hasT0) || rv_reads_target(R, &R->t1, R->hasT1)) {
-        rv_raster_rows(R, a, b, c, R->clipY0, R->clipY1);
-        return;
+/* What a pixel costs, about, a plain one being 1 */
+static int rv_pixel_cost(const RvRaster *R) {
+    switch (R->fs) {
+    case RV_FS_COLOR:
+    case RV_FS_TEX:
+        return 1;
+    case RV_FS_QC:
+        return R->sdfPath ? 4 : R->qcOp == RV_OP_IMG && R->texFn == RV_TF_NONE ? 1 : 2;
+    default:
+        return 8; /* blurs and glass */
     }
-    struct rv_bands s = {R, a, b, c, first, 0};
-    dispatch_apply_f((size_t)((rows + RV_BAND_ROWS - 1) / RV_BAND_ROWS), NULL, &s, rv_raster_band);
+}
+
+/* Triangles one after the other, or a strip. Returns how many there are. */
+static uint32_t rv_raster_draw(RvRaster *R, const RvVert *v, const uint8_t *ok, size_t count, int strip) {
+    struct rv_bands s = {R, v, ok, count, strip, 0, 0, 0};
+    float cost = 0.0f, top = 1e30f, bottom = -1e30f;
+    uint32_t triangles = 0;
+    for (size_t k = 0; k + 2 < count; k += strip ? 1 : 3) {
+        if (!rv_there(&s, k)) continue;
+        float x0 = 1e30f, x1 = -1e30f, y0 = 1e30f, y1 = -1e30f;
+        for (int i = 0; i < 3; ++i) {
+            const float x = rv_clampf(v[k + i].x, R->clipX0, R->clipX1), y = rv_clampf(v[k + i].y, R->clipY0, R->clipY1);
+            x0 = __builtin_fminf(x0, x), x1 = __builtin_fmaxf(x1, x);
+            y0 = __builtin_fminf(y0, y), y1 = __builtin_fmaxf(y1, y);
+        }
+        ++triangles;
+        cost += 0.5f * (x1 - x0) * (y1 - y0) * (float)rv_pixel_cost(R);
+        top = __builtin_fminf(top, y0), bottom = __builtin_fmaxf(bottom, y1);
+    }
+    if (!triangles) return 0;
+    s.row = (int)rv_floorf(top);
+    const int rows = (int)rv_ceilf(bottom) + 1 - s.row;
+    /* A draw that costs much for its size gets lower bands, so that no core waits long for the last one. */
+    s.rows = rows / 24 < 4 ? 4 : rows / 24 > RV_BAND_ROWS ? RV_BAND_ROWS : rows / 24;
+    if (!(cost >= (float)RV_BANDS_FROM_PIXELS) || rows < 2 * s.rows || rv_reads_target(R, &R->t0, R->hasT0) ||
+        rv_reads_target(R, &R->t1, R->hasT1)) {
+        for (size_t k = 0; k + 2 < count; k += strip ? 1 : 3)
+            if (rv_there(&s, k)) rv_raster_rows(R, &v[k], &v[k + 1], &v[k + 2], R->clipY0, R->clipY1);
+        return triangles;
+    }
+    dispatch_apply_f((size_t)((rows + s.rows - 1) / s.rows), NULL, &s, rv_raster_band);
     R->pixels += s.pixels;
+    return triangles;
 }

@@ -5,7 +5,7 @@
 int main(void) {
     uint8_t config[40] = {0};
     assert(!fragment_requires_air(NULL, 0));
-    const uint8_t shapes[] = {11, 18, 21};
+    const uint8_t shapes[] = {11, 15, 16, 18, 21};
     for (unsigned i = 0; i < sizeof(shapes); ++i) {
         config[0] = config[16] = shapes[i];
         config[36] = 0;

@@ -97,9 +97,11 @@ enum {
     MFWS_IN_SAR,     /* t.grab */
     MFWS_IN_ARA,     /* t.abgr */
     MFWS_IN_ARX,     /* (t.abg, 1) */
-    MFWS_IN_SUP,     /* supercircle_image coverage, params st[s][0..1] (supercircle.h) */
-    MFWS_IN_SCF,     /* supercircle_field_image: the same, or the field for MFWS_OP_SDF_RIM */
-    MFWS_IN_SCD,     /* supercircle_sdf_image: as MFWS_IN_RSD, params st[s][0..10] (supercircle.h) */
+    MFWS_IN_SUP,     /* coverage of a corner with continuous curvature (supercircle.h) */
+    MFWS_IN_SCF,     /* the same, or the field for MFWS_OP_SDF_RIM */
+    MFWS_IN_SCD,     /* as MFWS_IN_RSD, with such corners (supercircle.h) */
+    MFWS_IN_CIR_HELD, /* CIR with u, v held within the rectangle st[s][4..7] (left, top, right, bottom) */
+    MFWS_IN_SUP_HELD, /* SUP in the same way */
     MFWS_IN_COUNT
 };
 /* Surface formats, decoded like the stand-in's malum_read_px_bgra_a */

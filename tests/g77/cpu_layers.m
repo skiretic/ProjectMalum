@@ -23,7 +23,7 @@ static double instructions(void) {
     return proc_pid_rusage(getpid(), RUSAGE_INFO_V4, (rusage_info_t *)&r) ? 0 : r.ri_instructions / 1e6;
 }
 /* The scenes, and how many values may be off by more than 4 of 255, of 1,572,864, and unlike this Mac's in every mirror */
-static const struct { int scene, few; } all_scenes[] = {{0, 0}, {1, 0}, {2, 0}, {3, 0}, {4, 0}, {5, 0}, {6, 0}, {7, 0}, {8, 0}, {10, 0}, {11, 0}, {12, 30}, {13, 30}, {14, 0}, {15, 0}, {16, 0}, {18, 20}, {19, 20}, {20, 0}, {21, 0}, {22, 60}, {23, 10}};
+static const struct { int scene, few; } all_scenes[] = {{0, 0}, {1, 0}, {2, 0}, {3, 0}, {4, 0}, {5, 0}, {6, 0}, {7, 0}, {8, 0}, {10, 0}, {11, 0}, {12, 30}, {13, 30}, {14, 0}, {15, 0}, {16, 0}, {18, 20}, {19, 20}, {20, 0}, {21, 0}, {22, 60}, {23, 10}, {24, 0}};
 /* As on the display: half floats, and not the renderer's first picture. That one comes from the shader that does everything;
  * the specialized ones, which follow a little later, take other ways through the plug-in. */
 static void draw_later(id<MTLDevice> d, int n, uint8_t *to) {

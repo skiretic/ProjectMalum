@@ -1,68 +1,29 @@
 #pragma once
 
-/* Input functions 11 "sup" and 18 "scf" of QuartzCore's shaders: a rounded corner whose curvature starts gently
- * (CALayer.cornerCurve continuous). u, v run from -1 to 1 over the corner's square; image_arg[0].xy says for each
- * side how short its straight part is: 0 the full curve, 1 almost a circle.
- * Returns the distance from the edge, negative inside. */
+/* A corner with continuous curvature (CALayer.cornerCurve). NOT WRITTEN YET: until then the corner is square.
+ * arg: the image's twelve floats as Core Animation passes them (RvRaster.stArg, st[] in mfws.c). u, v: the coordinates at the
+ * middle of a pixel. mfws.c has the same functions for the GPU. */
+
+/* RV_IN_SUP, RV_IN_SCF. Below 0 inside the shape, 0 on its edge, above 0 outside. */
 static inline float rv_supercircle_field(float u, float v, const float *arg) {
     const float x = __builtin_fabsf(u), y = __builtin_fabsf(v);
-    const float big = x > y ? x : y, t = big == 0.0f ? 0.0f : (x < y ? x : y) / big;
-    const float bulge =
-        t * t * ((((3.15601f - 0.926054f * t) * t - 3.64122f) * t + 1.26803f) * t + 0.268531f);
-    const float full = __builtin_sqrtf(x * x + y * y) + 1.0f - 1.0f / (1.0f - bulge);
-    float cx = 1.528665f * x - 0.528665f, cy = 1.528665f * y - 0.528665f;
-    if (cx < 0.0f) cx = 0.0f;
-    if (cy < 0.0f) cy = 0.0f;
-    const float circle = 0.6541656f * __builtin_sqrtf(cx * cx + cy * cy) + 0.3458344f;
-    const float k = y > x ? arg[0] : arg[1];
-    return full + (circle - full) * k - 1.0f;
+    (void)arg;
+    return (x > y ? x : y) - 1.0f;
 }
 
-/* Coverage of a pixel; pu and pv are the steps of u and v from one pixel to the next. The edge is as wide as the field
- * changes from pixel to pixel in x and in y, added (Metal's fwidth). */
+/* How much of a pixel is covered, 0 to 1. pu, pv: the change of u and v from one pixel to the next. */
 static inline float rv_supercircle_coverage(float u, float v, float pu, float pv, const float *arg) {
-    const float field = rv_supercircle_field(u, v, arg);
-    float step = __builtin_fabsf(rv_supercircle_field(u + pu, v, arg) - field) +
-                 __builtin_fabsf(rv_supercircle_field(u, v + pv, arg) - field);
-    if (step < 1e-4f) step = 1e-4f;
-    const float c = 0.5f - field / step;
-    return c < 0.0f ? 0.0f : (c > 1.0f ? 1.0f : c);
+    (void)pu;
+    (void)pv;
+    return rv_supercircle_field(u, v, arg) < 0.0f ? 1.0f : 0.0f;
 }
 
-/* supercircle_sdf_image, function 21 "scd": the same shape as a distance field for a whole rectangle. x, y: from its
- * middle, not negative. shape: half width, half height. style: straightness for x and y, and the corner's radius.
- * out: distance in the units of x (negative inside) and the direction outwards. */
-static inline void rv_supercircle_sdf(float x, float y, const float *shape, const float *style,
-                                      float out[3]) {
-    const float kx = style[0], ky = style[1], radius = __builtin_fabsf(style[2]);
-    const float corner = 1.528665f * radius; /* the length of the side that the curve takes */
-    const float round = corner + (radius - corner) * (kx > ky ? kx : ky);
-    const float nx = x - shape[0] + round, ny = y - shape[1] + round;
-    const float inside = nx > ny ? nx : ny;
-    out[0] = inside < 0.0f ? inside : 0.0f;
-    if (corner > 0.0f) {
-        float u = (x - shape[0] + corner) / corner, v = (y - shape[1] + corner) / corner;
-        if (u < 0.0f) u = 0.0f;
-        if (v < 0.0f) v = 0.0f;
-        const float big = u > v ? u : v, t = big == 0.0f ? 0.0f : (u < v ? u : v) / big;
-        const float length = __builtin_sqrtf(u * u + v * v);
-        const float bulge = t * t * (length < 1.0f ? length : 1.0f) *
-                            ((((3.15601f - 0.926054f * t) * t - 3.64122f) * t + 1.26803f) * t + 0.268531f);
-        const float full = length + 1.0f - 1.0f / (1.0f - bulge);
-        float cx = 1.528665f * u - 0.528665f, cy = 1.528665f * v - 0.528665f;
-        if (cx < 0.0f) cx = 0.0f;
-        if (cy < 0.0f) cy = 0.0f;
-        const float circle = 0.6541656f * __builtin_sqrtf(cx * cx + cy * cy) + 0.3458344f;
-        const float side = v > u ? 1.0f : -1.0f;
-        float w = 0.5f - side + side * t; /* near the diagonal both sides count */
-        w = w < 0.0f ? 0.0f : (w > 1.0f ? 1.0f : w);
-        const float k = kx + (ky - kx) * w;
-        out[0] += corner * (full + (circle - full) * k - 1.0f);
-    } else if (inside > 0.0f) {
-        out[0] = inside;
-    }
-    const float mx = nx > 0.0f ? nx : 0.0f, my = ny > 0.0f ? ny : 0.0f;
-    const float length = __builtin_sqrtf(mx * mx + my * my);
-    out[1] = length > 0.0f ? mx / length : (nx > ny ? 1.0f : 0.0f);
-    out[2] = length > 0.0f ? my / length : (nx > ny ? 0.0f : 1.0f);
+/* RV_IN_SCD: a whole rectangle with such corners. out: the distance from its edge in the units of u, negative inside; the
+ * direction in x and y; 1. That is what rv_sdf_image gives for RV_IN_RSD, a rectangle without corners. */
+static inline void rv_supercircle_sdf(float u, float v, const float *arg, float out[4]) {
+    const float x = __builtin_fabsf(u) - arg[0], y = __builtin_fabsf(v) - arg[1];
+    out[0] = x > y ? x : y;
+    out[1] = x > y ? (u < 0.0f ? -1.0f : 1.0f) : 0.0f;
+    out[2] = x > y ? 0.0f : (v < 0.0f ? -1.0f : 1.0f);
+    out[3] = 1.0f;
 }

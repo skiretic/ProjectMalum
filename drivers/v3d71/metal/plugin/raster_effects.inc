@@ -27,8 +27,11 @@ static void rv_sdf_direction(float u, float v, const float *A, const float edge[
 }
 /* Rectangle half extents and normal roundness in A0, normal transform in A1.
  * Output (distance, transformed normal.xy, 1). */
-/* The same with continuous corners: straightness and radius in A2. */
 static void rv_sdf_image(int in, float u, float v, const float *A, float o[4]) {
+    if (in == RV_IN_SCD) {
+        rv_supercircle_sdf(u, v, A, o);
+        return;
+    }
     float ax = u < 0.0f ? -u : u, ay = v < 0.0f ? -v : v;
     float sx = u >= 0.0f ? 1.0f : -1.0f, sy = v >= 0.0f ? 1.0f : -1.0f;
     float r[3];
@@ -36,7 +39,6 @@ static void rv_sdf_image(int in, float u, float v, const float *A, float o[4]) {
     r[0] = qx > qy ? qx : qy;
     r[1] = qx > qy ? 1.0f : 0.0f;
     r[2] = qx > qy ? 0.0f : 1.0f;
-    if (in == RV_IN_SCD) rv_supercircle_sdf(ax, ay, A, A + 8, r);
     const float edge[2] = {r[1] * sx, r[2] * sy};
     o[0] = r[0];
     rv_sdf_direction(u, v, A, edge, o + 1);
@@ -126,27 +128,6 @@ static int rv_dkf(const float *U, const float *sdf, float fwScale, float o[4]) {
     return 1;
 }
 
-/* sdf_key_fill_highlight (texture function 67, "kfh"): two bands like those above, each with a color, a depth and a
- * direction of its own. U = half4[6]:
- *   U0 = (W0, T0, k0, key.x)  U1 = (key.y, W1, T1, k1)  U2 = (fill.x, fill.y, soft, offset)
- *   U3 = (normalScale, -)     U4 = key colour           U5 = fill colour */
-static float rv_kfh_depth(const float *U, const float *sdf) {
-    const float n = __builtin_sqrtf(sdf[1] * sdf[1] + sdf[2] * sdf[2]);
-    return (-sdf[0] - U[11]) * (U[12] != 0.0f && n > 1e-6f ? 1.0f / n : 1.0f);
-}
-static int rv_kfh(const float *U, const float *sdf, float fw, float o[4]) {
-    const float n = __builtin_sqrtf(sdf[1] * sdf[1] + sdf[2] * sdf[2]), inv = n > 1e-6f ? 1.0f / n : 0.0f;
-    const float L = rv_kfh_depth(U, sdf);
-    if (fw < 1e-4f) fw = 1e-4f;
-    const float key = rv_dkf_band(L, fw, U[0], (U[3] * sdf[1] + U[4] * sdf[2]) * inv, U[1], U[10]);
-    const float fill = rv_dkf_band(L, fw, U[5], (U[8] * sdf[1] + U[9] * sdf[2]) * inv, U[6], U[10]);
-    if (key + fill < 1e-4f || L < -5.0f) return 0;
-    const float dk = 1.0f + U[2] * (1.0f - key), df = 1.0f + U[7] * (1.0f - fill);
-    for (int c = 0; c < 4; ++c)
-        o[c] = key / (dk > 1e-4f ? dk : 1e-4f) * U[16 + c] + fill / (df > 1e-4f ? df : 1e-4f) * U[20 + c];
-    return 1;
-}
-
 static inline float rv_clampf(float v, float low, float high) {
     return v < low ? low : v > high ? high : v;
 }
@@ -196,6 +177,15 @@ static void rv_sdf_sample(const RvRaster *R, float u, float v, float sd[4]) {
         sd[2] = t[2];
         sd[3] = t[3];
     }
+}
+
+/* RV_TF_KFH: the light on the edges of glass (CASDFKeyFillHighlightEffect). NOT WRITTEN YET: until then there is none.
+ * x, y: the pixel; u, v: its place in image 0, and right and down, the change of that from pixel to pixel. rv_sdf_sample reads
+ * the image there. R->hk: the draw's 28 half floats at byte 208 of fragment buffer 1. o: premultiplied red, green, blue, alpha,
+ * which is blended with rv_blend. Returns 0 if nothing is drawn. */
+static int rv_kfh(const RvRaster *R, int x, int y, float u, float v, const float right[2], const float down[2], float o[4]) {
+    (void)R, (void)x, (void)y, (void)u, (void)v, (void)right, (void)down, (void)o;
+    return 0;
 }
 
 /* Bilinear fetch of an RGBA16Float texel quad as raw floats (SDF textures). */
@@ -390,14 +380,19 @@ static uint32_t rv_vblur_pixel(const RvRaster *R, float u0, float v0, float u1, 
     return rv_pack_f4(c[2] * fade * e, c[1] * fade * e, c[0] * fade * e, c[3] * fade);
 }
 
-/* Outside the picture there is nothing: how much of a filtered place lies inside. The rest of it repeats the edge. */
-static float rv_part_inside(float u, int size) {
-    const float s = u * (float)size, left = s + 0.5f, right = (float)size - s + 0.5f;
-    return rv_satf(left < right ? left : right);
+/* narrow_blur_N_frag_lph, the pass that blurs the shadow of a layer. NOT WRITTEN YET: until then the picture stays sharp.
+ * u, v: the place in the picture R->t0, 0 to 1. R->blurNarrow: N. R->blurBytes: the draw's fragment buffer 1. The result is
+ * premultiplied BGRA (rv_pack_f4), as from rv_blur_pixel. */
+static uint32_t rv_narrow_blur_pixel(const RvRaster *R, float u, float v) {
+    return rv_sample(&R->t0, u, v);
 }
-/* downsample_{4,6,8}_frag_lph / single_pass_blur_3_lph / narrow_blur_N_frag_lph: multi-tap bilinear weighted average
- * (normalized tc0 + off[k]), optional divide-by-alpha (the last two), then rgb *= edr_scale. */
+static uint32_t rv_glass_level_pixel(const RvRaster *R, float u, float v);
+
+/* downsample_{4,6,8}_frag_lph / single_pass_blur_3_lph: multi-tap bilinear weighted average
+ * (normalized tc0 + off[k]), optional divide-by-alpha (single_pass_blur_3), then rgb *= edr_scale. */
 static uint32_t rv_blur_pixel(const RvRaster *R, float u0, float v0) {
+    if (R->blurNarrow) return rv_narrow_blur_pixel(R, u0, v0);
+    if (R->blurLevel) return rv_glass_level_pixel(R, u0, v0);
     float c[4] = {0.0f, 0.0f, 0.0f, 0.0f};
     int taps = R->blurTaps;
     if (taps > 8) taps = 8;
@@ -411,11 +406,6 @@ static uint32_t rv_blur_pixel(const RvRaster *R, float u0, float v0) {
         float sx = (R->blurSym == 1 ? sg == 1 : sg >= 2) ? -1.0f : 1.0f;
         float sy = (R->blurSym == 1 ? sg == 1 : (sg & 1)) ? -1.0f : 1.0f;
         float su = u0 + sx * R->blurOff[2 * tk], sv = v0 + sy * R->blurOff[2 * tk + 1];
-        if (R->blurHeld) {
-            su = rv_clampf(su, R->within[0], R->within[2]);
-            sv = rv_clampf(sv, R->within[1], R->within[3]);
-        }
-        if (R->blurZero) w *= rv_part_inside(su, R->t0.w) * rv_part_inside(sv, R->t0.h);
         if (isH4) {
             float t[4];
             rv_sample_h4(&R->t0, su, sv, t);
@@ -484,15 +474,45 @@ static void rv_turned_steps(const float *slope, int in, float u, float v, float 
             (__builtin_fabsf(u * slope[0] + v * slope[2]) + __builtin_fabsf(u * slope[1] + v * slope[3])) /
             sum;
 }
-/* The same for rv_supercircle_coverage */
+/* rv_supercircle_coverage for a turned layer. slope: u from pixel to pixel to the right and down, then v. NOT WRITTEN YET. */
 static float rv_turned_corner(const float *slope, float u, float v, const float *arg) {
-    const float field = rv_supercircle_field(u, v, arg);
-    const float step = __builtin_fabsf(rv_supercircle_field(u + slope[0], v + slope[2], arg) - field) +
-                       __builtin_fabsf(rv_supercircle_field(u + slope[1], v + slope[3], arg) - field);
-    return rv_satf(0.5f - field / (step > 1e-4f ? step : 1e-4f));
+    return rv_supercircle_coverage(u, v, __builtin_fabsf(slope[0]) + __builtin_fabsf(slope[1]),
+                                   __builtin_fabsf(slope[2]) + __builtin_fabsf(slope[3]), arg);
+}
+/* From the pixel at u, v to the others that Metal's fwidth compares it with: in its row and in its column of a square of 2 x 2
+ * pixels. Where in the square it is follows from the coordinates at the target's first pixel. */
+static void rv_beside(const RvRaster *R, int stage, float u, float v, float beside[4]) {
+    const float *s = R->slope[stage], a = u - R->first[stage][0], b = v - R->first[stage][1];
+    const float area = s[0] * s[3] - s[1] * s[2];
+    const float x = area != 0.0f ? (a * s[3] - b * s[1]) / area : 0.0f;
+    const float y = area != 0.0f ? (b * s[0] - a * s[2]) / area : 0.0f;
+    const int known = __builtin_fabsf(x) < 1e6f && __builtin_fabsf(y) < 1e6f;
+    const float right = known && ((int)rv_floorf(x + 0.5f) & 1) ? -1.0f : 1.0f;
+    const float below = known && ((int)rv_floorf(y + 0.5f) & 1) ? -1.0f : 1.0f;
+    beside[0] = right * s[0], beside[1] = right * s[2];
+    beside[2] = below * s[1], beside[3] = below * s[3];
+}
+/* A quarter of a circle whose coordinates are held within a rectangle. They stand still beyond its sides, so along these the
+ * shape changes less from pixel to pixel than its slope says. A continuous corner held in the same way is NOT WRITTEN YET. */
+static float rv_held_corner(const RvRaster *R, int in, float u, float v) {
+    if (in != RV_IN_CIR) {
+        rv_place(R, &u, &v);
+        return rv_turned_corner(R->slope[0], u, v, R->stArg[0]);
+    }
+    float beside[4], field[3];
+    rv_beside(R, 0, u, v, beside);
+    for (int k = 0; k < 3; ++k) {
+        float x = k ? u + beside[2 * k - 2] : u, y = k ? v + beside[2 * k - 1] : v;
+        rv_place(R, &x, &y);
+        field[k] = __builtin_sqrtf(x * x + y * y) - 1.0f;
+    }
+    const float step = __builtin_fabsf(field[1] - field[0]) + __builtin_fabsf(field[2] - field[0]);
+    return rv_satf(0.5f - field[0] / (step > 1e-6f ? step : 1e-6f));
 }
 static inline uint32_t rv_qc_input(const RvRaster *R, int in, const RvTex *t, int hasT, float u, float v,
                                    float pu, float pv, int stage, uint32_t dpx) {
+    if (R->gradient == RV_COORD_CLAMP && stage == 0 && (in == RV_IN_CIR || in == RV_IN_SUP))
+        return rv_cov_bgra(rv_held_corner(R, in, u, v));
     if (R->gradient && stage == 0) rv_place(R, &u, &v);
     if (R->turned[stage & 1] && !RV_IN_TEXTURED(in)) rv_turned_steps(R->slope[stage & 1], in, u, v, &pu, &pv);
     switch (in) {
@@ -507,6 +527,12 @@ static inline uint32_t rv_qc_input(const RvRaster *R, int in, const RvTex *t, in
         if (R->turned[stage & 1])
             return rv_cov_bgra(rv_turned_corner(R->slope[stage & 1], u, v, R->stArg[stage & 1]));
         return rv_cov_bgra(rv_supercircle_coverage(u, v, pu, pv, R->stArg[stage & 1]));
+    case RV_IN_UEC:
+    case RV_IN_UES: {
+        float beside[4];
+        rv_beside(R, stage & 1, u, v, beside);
+        return rv_cov_bgra(rv_uneven_coverage(in == RV_IN_UES, R->stArg[stage & 1], u, v, beside));
+    }
     case RV_IN_REF:
         return rv_cov_bgra(rv_satf(
             0.5f - rv_rect_field(u, v) / (pu > pv ? (pu > 1e-4f ? pu : 1e-4f) : (pv > 1e-4f ? pv : 1e-4f))));

@@ -576,7 +576,7 @@ static void malum_rv_classify(MalumV3DRenderPipelineState *pso) {
     pso->_rvAlone = alone;
     pso->_rvTexMatrix = pso->_rvQcOp = pso->_rvQcIn0 = pso->_rvQcIn1 = 0;
     pso->_rvMipFour = pso->_rvGradient = pso->_rvClamps = 0;
-    pso->_rvGlassTint = pso->_rvGlassParts = pso->_rvPlusD = pso->_rvTexFn = pso->_rvBlendFn = 0;
+    pso->_rvGlassTint = pso->_rvPlusD = pso->_rvTexFn = pso->_rvBlendFn = 0;
     pso->_rvFloatOut = pso->_rvIgnoreColor = pso->_rvBlurTaps = pso->_rvBlurKind = 0;
     const char *vn = pso->_vertName ? [pso->_vertName UTF8String] : NULL;
     const char *fn = pso->_fragName ? [pso->_fragName UTF8String] : NULL;
@@ -634,7 +634,7 @@ static void malum_rv_classify(MalumV3DRenderPipelineState *pso) {
             pso->_rvBlurKind = RV_BLUR_DS4;
     } else if (alone && strcmp(vn, "downsample_blur_vert_lph") == 0 && pso->_rvVdValid &&
                rv_narrow_blur_kind(fn)) {
-        /* the shadow of a layer, blurred across and then down; without a GPU nothing else would draw it */
+        /* the shadow of a layer; without a GPU nothing else would draw it */
         vs = RV_VS_QC_SPC;
         qc = 1;
         pso->_rvTexMatrix = 1;
@@ -648,14 +648,13 @@ static void malum_rv_classify(MalumV3DRenderPipelineState *pso) {
         qc = 1;
         pso->_rvTexMatrix = 1;
         pso->_rvBlurTaps = 1;
-        pso->_rvBlurKind = RV_BLUR_MIP;
+        pso->_rvBlurKind = RV_BLUR_LEVEL;
     } else if (alone && (strcmp(vn, "sdf_filter_vert_lph") == 0 || strcmp(vn, "variable_blur_vert_lph") == 0) &&
                malum_has_prefix(fn, "glass_background_") && pso->_rvVdValid && !sNoGlass) {
         vs = RV_VS_QC_SPC;
         qc = 1;
         pso->_rvTexMatrix = strcmp(vn, "sdf_filter_vert_lph") != 0;
         pso->_rvGlassTint = 4;
-        pso->_rvGlassParts = rv_glass_parts(fn);
     } else if ((strcmp(vn, "sdf_filter_vert_lph") == 0 || strcmp(vn, "variable_blur_vert_lph") == 0) &&
                malum_has_prefix(fn, "glass_background") && pso->_rvVdValid && !sNoGlass) {
         /* Liquid Glass platter (Dock, tooltips, menu bar, popovers):
@@ -712,6 +711,7 @@ static void malum_rv_classify(MalumV3DRenderPipelineState *pso) {
                         code = rv_input_for_name(r);
                         pso->_rvGradient = (uint8_t)rv_input_gradient(r + 3);
                     }
+                    if (RV_IN_UNEVEN(code) && !alone) code = RV_IN_NONE; /* a working GPU runs the shader itself */
                     if (code == RV_IN_NONE) bad = 1;
                     if (nIn < 2) ins[nIn] = code;
                     if (nIn == 0 && k >= 6 && malum_has_prefix(r + 3, "Ccl")) pso->_rvClamps = 1;

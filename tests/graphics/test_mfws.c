@@ -320,6 +320,22 @@ ref_input(int in, const struct rtex *t, float u, float v, float pu, float pv, fl
    case MFWS_IN_SQR: k = ref_edge(1.0f - fabsf(u), pu) * ref_edge(1.0f - fabsf(v), pv); break;
    case MFWS_IN_DST: memcpy(c, g_ref_dst, 16); return;
    case MFWS_IN_RRG: k = ref_rrg(u, v, g_ref_st); break;
+   case MFWS_IN_SUP_HELD: {
+      const float *h = g_ref_st + 4;
+      k = rv_supercircle_coverage(fminf(fmaxf(u, h[0]), h[2]), fminf(fmaxf(v, h[1]), h[3]), pu, pv, g_ref_st);
+      break;
+   }
+   case MFWS_IN_CIR_HELD: {
+      /* the pixel, and those before it in x and in y */
+      const float *h = g_ref_st + 4;
+      float f[3];
+      for (int i = 0; i < 3; i++) {
+         float x = fminf(fmaxf(i == 1 ? u - pu : u, h[0]), h[2]), y = fminf(fmaxf(i == 2 ? v - pv : v, h[1]), h[3]);
+         f[i] = sqrtf(x * x + y * y) - 1.0f;
+      }
+      k = ref_satf(0.5f - f[0] / fmaxf(fabsf(f[1] - f[0]) + fabsf(f[2] - f[0]), 1e-4f));
+      break;
+   }
    case MFWS_IN_SUP: case MFWS_IN_SCF: k = rv_supercircle_coverage(u, v, pu, pv, g_ref_st); break;
    case MFWS_IN_RSD: {
       float a = fabsf(u) - g_ref_st[0], b = fabsf(v) - g_ref_st[1];
@@ -327,8 +343,8 @@ ref_input(int in, const struct rtex *t, float u, float v, float pu, float pv, fl
       break;
    }
    case MFWS_IN_SCD: {
-      float o[3];
-      rv_supercircle_sdf(fabsf(u), fabsf(v), g_ref_st, g_ref_st + 8, o);
+      float o[4];
+      rv_supercircle_sdf(u, v, g_ref_st, o);
       k = ref_satf(0.5f - o[0]);
       break;
    }
@@ -392,13 +408,16 @@ struct rdraw {
 static void
 ref_sdf_image_in(int in, float u, float v, const float *A, float o[4])
 {
+   if (in == MFWS_IN_SCD) {
+      rv_supercircle_sdf(u, v, A, o);
+      return;
+   }
    float ax = fabsf(u), ay = fabsf(v);
    float sx = u >= 0.0f ? 1.0f : -1.0f, sy = v >= 0.0f ? 1.0f : -1.0f;
    float r[3];
    float qx = ax - A[0], qy = ay - A[1];
    r[0] = qx > qy ? qx : qy;
    r[1] = qx > qy ? 1.0f : 0.0f; r[2] = qx > qy ? 0.0f : 1.0f;
-   if (in == MFWS_IN_SCD) rv_supercircle_sdf(ax, ay, A, A + 8, r);
    float n1x = r[1] * sx, n1y = r[2] * sy;
    float n2x = u, n2y = A[1] != 0.0f ? A[0] * v / A[1] : v;
    float l2 = n2x * n2x + n2y * n2y;
@@ -1850,6 +1869,11 @@ main(int argc, char **argv)
                  .st = { { .1f, -.2f, .3f, -.1f, .05f, 1.2f, .3f } } } },
       { "SUP", { RECT(430, 310, 48, 48), .uv = { { -1.2f, -1.2f, 1.2f, 1.2f } }, .col = { .3f, .6f, .1f, .8f },
                  .op = MFWS_OP_IMG, .in = { MFWS_IN_SUP }, .blend = 1, .st = { { .25f, .6f } } } },
+      /* a corner of a mask that is smaller than its piece */
+      { "CIR held", { RECT(380, 340, 40, 40), .uv = { { -1, -1, .6f, .6f } }, .col = { .3f, .6f, .1f, .8f },
+                      .op = MFWS_OP_IMG, .in = { MFWS_IN_CIR_HELD }, .blend = 1, .st = { { 0, 0, 0, 0, -1, -1, 0, 0 } } } },
+      { "SUP held", { RECT(380, 390, 40, 40), .uv = { { -1, -1, 1, 1 } }, .col = { .3f, .6f, .1f, .8f },
+                      .op = MFWS_OP_IMG, .in = { MFWS_IN_SUP_HELD }, .blend = 1, .st = { { .25f, .6f, 0, 0, -1, -1, 0, 0 } } } },
       { "MUA wht/SCF", { RECT(490, 310, 48, 48), .uv = { { 0, 0, 1, 1 }, { 1.1f, 0, 0, 1.1f } },
                          .col = { 1, .5f, 0, 1 }, .op = MFWS_OP_MUA, .in = { MFWS_IN_WHT, MFWS_IN_SCF }, .blend = 1,
                          .st = { { 0 }, { 0, 0 } } } },

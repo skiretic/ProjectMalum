@@ -10,7 +10,10 @@
 #import <Metal/Metal.h>
 #import <QuartzCore/QuartzCore.h>
 #import <dlfcn.h>
+#import <objc/message.h>
 #import <objc/runtime.h>
+/* ROUND=1: round corners wherever a scene has continuous ones, to look at the rest */
+#define SMOOTH (getenv("ROUND") ? kCACornerCurveCircular : kCACornerCurveContinuous)
 @interface NSObject (Device)
 - (id)initWithAcceleratorPort:(mach_port_t)port;
 @end
@@ -21,7 +24,7 @@ static unsigned long host_jobs(void) { return 0; }
 unsigned host_service(void);
 unsigned long host_jobs(void);
 #endif
-enum { W = 1024, H = 512, SCENES = 24 };
+enum { W = 1024, H = 512, SCENES = 25 };
 /* Core Animation draws in other steps for a GPU of Apple's: glass; the outline of a shape, which the GPU then draws itself
  * instead of taking a picture of it from the CPU (up to 62 off along the edge); all layers in one pass with more targets.
  * For a comparison of the drawing alone, this Mac's GPU gives it the plug-in's answers. APPLES=1: its own. */
@@ -66,20 +69,20 @@ static CALayer *scene(int n, double at) {
     in.frame = CGRectMake(120, 0, 150, 160), in.backgroundColor = grey(.3, 1);
     switch (n) {
     case 0: break;
-    case 1: l.cornerCurve = kCACornerCurveContinuous; break;
-    case 2: l.cornerCurve = kCACornerCurveContinuous, l.borderWidth = 1, l.borderColor = grey(1, .4); break;
+    case 1: l.cornerCurve = SMOOTH; break;
+    case 2: l.cornerCurve = SMOOTH, l.borderWidth = 1, l.borderColor = grey(1, .4); break;
     case 3: l.masksToBounds = YES, [l addSublayer:in]; break;
-    case 4: l.masksToBounds = YES, l.cornerCurve = kCACornerCurveContinuous, [l addSublayer:in]; break;
-    case 5: l.maskedCorners = kCALayerMaxXMaxYCorner, l.masksToBounds = YES, l.cornerCurve = kCACornerCurveContinuous, [l addSublayer:in]; break;
+    case 4: l.masksToBounds = YES, l.cornerCurve = SMOOTH, [l addSublayer:in]; break;
+    case 5: l.maskedCorners = kCALayerMaxXMaxYCorner, l.masksToBounds = YES, l.cornerCurve = SMOOTH, [l addSublayer:in]; break;
     case 6: l.cornerRadius = 0, l.contents = (id)ring(), l.contentsCenter = CGRectMake(20 / 41., 20 / 41., 1 / 41., 1 / 41.); break;
     case 7: l.shadowOpacity = .7, l.shadowRadius = 9, l.shadowOffset = CGSizeMake(0, -4); break;
-    case 8: l.masksToBounds = YES, l.opacity = .6, l.cornerCurve = kCACornerCurveContinuous, [l addSublayer:in]; break;
+    case 8: l.masksToBounds = YES, l.opacity = .6, l.cornerCurve = SMOOTH, [l addSublayer:in]; break;
     case 10: case 11: // System Settings' boxes: a thin white over dark, in a window with round corners
-        l.frame = CGRectMake(96 + at, 40 + at, 741, 440), l.masksToBounds = n == 10, l.cornerCurve = kCACornerCurveContinuous, l.borderWidth = n - 10, l.borderColor = grey(1, .1);
+        l.frame = CGRectMake(96 + at, 40 + at, 741, 440), l.masksToBounds = n == 10, l.cornerCurve = SMOOTH, l.borderWidth = n - 10, l.borderColor = grey(1, .1);
         for (int i = 0; i < 4; i++) {
             CALayer *box = [CALayer layer];
             box.frame = CGRectMake(253, 12 + i * 107, 468, 97), box.backgroundColor = grey(1, .04), box.cornerRadius = i < 2 ? 16 : 18;
-            box.cornerCurve = i & 1 ? kCACornerCurveContinuous : kCACornerCurveCircular;
+            box.cornerCurve = i & 1 ? SMOOTH : kCACornerCurveCircular;
             [l addSublayer:box];
         }
         break;
@@ -114,7 +117,7 @@ static CALayer *scene(int n, double at) {
                 s = [CALayer layer], s.contents = (id)ring();
             s.frame = CGRectMake(15 + i % 8 * 125 + at, 20 + i / 8 * 160, 110, 140);
             if (i / 8 == 1) s.shadowOpacity = .8, s.shadowColor = red, s.shadowRadius = 8, s.opacity = .9;
-            if (i / 8 == 2) s.masksToBounds = YES, s.cornerRadius = 30, s.cornerCurve = kCACornerCurveContinuous, s.borderWidth = 2, s.borderColor = blue;
+            if (i / 8 == 2) s.masksToBounds = YES, s.cornerRadius = 30, s.cornerCurve = SMOOTH, s.borderWidth = 2, s.borderColor = blue;
             [root addSublayer:s];
         }
         break;
@@ -126,8 +129,7 @@ static CALayer *scene(int n, double at) {
             id e = [NSClassFromString(@"CASDFKeyFillHighlightEffect") new];
             for (NSString *k in @[ @"key", @"fill" ]) {
                 const double s = [k isEqual:@"key"] ? 1 : .6;
-                /* Not the whole amount: with 1 Core Animation divides the cover of a pixel by itself, so a trace of it is white, and
-                 * rounding decides about the pixels where it ends. */
+                /* Not the whole amount: with 1, rounding decides about the pixels where the light ends. */
                 [e setValue:@(3 * s) forKey:[k stringByAppendingString:@"Height"]], [e setValue:@(.8 * s) forKey:[k stringByAppendingString:@"Amount"]];
                 [e setValue:@(M_PI / 4 * (s == 1 ? 1 : 5)) forKey:[k stringByAppendingString:@"Angle"]], [e setValue:@(M_PI / 2) forKey:[k stringByAppendingString:@"Spread"]];
                 [e setValue:(id)grey(1, s) forKey:[k stringByAppendingString:@"Color"]];
@@ -137,7 +139,7 @@ static CALayer *scene(int n, double at) {
             for (int k = 0; k <= i / 3; k++) {
                 CALayer *s = [NSClassFromString(@"CASDFElementLayer") layer];
                 s.frame = i < 3 ? CGRectMake(10, 10, 280, 180) : CGRectMake(10 + k * 130, 20 + k * 40, 140, 110);
-                s.cornerRadius = 40, s.cornerCurve = i % 3 ? kCACornerCurveContinuous : kCACornerCurveCircular;
+                s.cornerRadius = 40, s.cornerCurve = i % 3 ? SMOOTH : kCACornerCurveCircular;
                 if (i % 3 == 2) s.cornerRadius = i < 3 ? 90 : 55;
                 [f addSublayer:s];
             }
@@ -185,7 +187,7 @@ static CALayer *scene(int n, double at) {
             CALayer *s = [CALayer layer], *t = [CALayer layer];
             s.bounds = CGRectMake(0, 0, 150, 110), s.position = CGPointMake(130 + i % 4 * 250 + at, 130 + i / 4 * 250), s.backgroundColor = grey(.8, 1);
             if (i & 1) s.cornerRadius = 25;
-            if (i & 2) s.cornerCurve = kCACornerCurveContinuous, s.masksToBounds = YES;
+            if (i & 2) s.cornerCurve = SMOOTH, s.masksToBounds = YES;
             if (i & 4) s.contents = (id)icon(i), s.magnificationFilter = i & 1 ? kCAFilterNearest : kCAFilterLinear;
             t.frame = CGRectMake(90, 60, 60, 50), t.backgroundColor = CGColorCreateSRGB(.8, .2, .1, 1), [s addSublayer:t];
             s.transform = CATransform3DMakeRotation(.3 + i * .7, 0, 0, 1);
@@ -193,6 +195,21 @@ static CALayer *scene(int n, double at) {
                 s.position = CGPointMake(s.position.x + .3, s.position.y + .1);
                 s.transform = CATransform3DMakeRotation(atan2(3, 4), 0, 0, 1);
             }
+            [root addSublayer:s];
+        }
+        break;
+    case 24: // corners with a radius of their own each, also oval ones; the last four are masks, as the side panel of Maps probably has one
+        l.hidden = YES;
+        for (int i = 0; i < 8; i++) {
+            typedef struct { CGSize at[4]; } Radii;
+            CALayer *s = [CALayer layer], *t = [CALayer layer];
+            const double a = i & 1 ? 24 : 40, b = i & 1 ? 12 : 40, c = i & 2 ? 8 : a;
+            s.frame = CGRectMake(20 + i % 4 * 250 + at, 20 + i / 4 * 245 + at, 220, 200), s.backgroundColor = CGColorCreateSRGB(.8, .75, .7, i & 1 ? .8 : 1);
+            if ([s respondsToSelector:@selector(setCornerRadii:)])
+                ((void (*)(id, SEL, Radii))objc_msgSend)(s, @selector(setCornerRadii:), (Radii){{{a, b}, {c, c}, {a, a}, {c, b}}});
+            if (i & 1) s.cornerCurve = SMOOTH;
+            if (i & 4) s.masksToBounds = YES, t.frame = CGRectMake(110, 0, 110, 200), t.backgroundColor = CGColorCreateSRGB(.1, .4, .6, 1), [s addSublayer:t];
+            else s.borderWidth = i > 1 ? 3 : 0, s.borderColor = CGColorCreateSRGB(.1, .1, .5, .7), s.shadowOpacity = i < 2 ? .6 : 0, s.shadowRadius = 6;
             [root addSublayer:s];
         }
         break;
@@ -230,11 +247,11 @@ static CALayer *scene(int n, double at) {
         }
         break;
     }
-    case 9: l.backgroundColor = grey(1, .05), l.cornerCurve = kCACornerCurveContinuous; break;
+    case 9: l.backgroundColor = grey(1, .05), l.cornerCurve = SMOOTH; break;
     }
     return root;
 }
-static const char *names[] = {"round", "continuous", "border", "clip", "clip continuous", "one corner", "nine parts", "shadow", "clip in a group", "see-through", "boxes", "boxes and a frame", "glass", "five of glass", "many pictures", "plus lighter", "plus darker", "shapes and gradients", "distance fields", "filled distance fields", "tilted cards", "tilted round cards", "shadows", "turned"};
+static const char *names[] = {"round", "continuous", "border", "clip", "clip continuous", "one corner", "nine parts", "shadow", "clip in a group", "see-through", "boxes", "boxes and a frame", "glass", "five of glass", "many pictures", "plus lighter", "plus darker", "shapes and gradients", "distance fields", "filled distance fields", "tilted cards", "tilted round cards", "shadows", "turned", "uneven corners"};
 static void draw_as(id<MTLDevice> d, int n, double at, uint8_t *to, int mirror) { // 1: left to right, 2: top to bottom, 3: both
     id<MTLCommandQueue> q = [d newCommandQueue];
     MTLTextureDescriptor *t = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatBGRA8Unorm width:W height:H mipmapped:NO];
@@ -290,7 +307,7 @@ static void frames(id<MTLDevice> d, int count, uint8_t *to) {
     CARenderer *r = [CARenderer rendererWithMTLTexture:x[0] options:@{kCARendererMetalCommandQueue : q}];
     [CATransaction begin], [CATransaction setDisableActions:YES];
     CALayer *l = scene(getenv("GLASS") ? 13 : 9, 0), *dock = [CALayer layer];
-    dock.frame = CGRectMake(1200, 20, 80, 470), dock.backgroundColor = grey(1, .3), dock.cornerRadius = 20, dock.cornerCurve = kCACornerCurveContinuous;
+    dock.frame = CGRectMake(1200, 20, 80, 470), dock.backgroundColor = grey(1, .3), dock.cornerRadius = 20, dock.cornerCurve = SMOOTH;
     [l addSublayer:dock];
     for (int i = 0; i < 9; i++) {
         CALayer *s = [CALayer layer];

@@ -44,8 +44,35 @@ static inline void rv_half_table(uint16_t table[256]) {
         table[c] = malum_byte_half((uint8_t)c);
 }
 
+/* Eight pixels are turned at once if all of them are opaque, which most are; malum_byte_half cuts off, this rounds. */
 static inline void rv_span_bgra_to_half(uint8_t *to, const uint8_t *from, int n, int over, uint32_t set,
                                         const uint16_t table[256]) {
+    static const uint8_t order[16] = {2, 1, 0, 3, 6, 5, 4, 7, 10, 9, 8, 11, 14, 13, 12, 15}; /* red first */
+    const uint8x16_t turn = vld1q_u8(order);
+    const uint32x4_t with = vdupq_n_u32(set);
+    const __fp16 unit = (__fp16)(1.0f / 255.0f);
+    for (; n >= 8; n -= 8, to += 64, from += 32) {
+        const uint8x16_t a = vreinterpretq_u8_u32(vorrq_u32(vreinterpretq_u32_u8(vld1q_u8(from)), with));
+        const uint8x16_t b = vreinterpretq_u8_u32(vorrq_u32(vreinterpretq_u32_u8(vld1q_u8(from + 16)), with));
+        const uint32x4_t least = vandq_u32(vreinterpretq_u32_u8(a), vreinterpretq_u32_u8(b));
+        if (over && vminvq_u32(least) < 0xff000000u) {
+            const uint32x4_t any = vorrq_u32(vreinterpretq_u32_u8(a), vreinterpretq_u32_u8(b));
+            if (vmaxvq_u32(any) == 0u) continue;
+            for (int k = 0; k < 4; ++k) {
+                const uint8x16_t c = vqtbl1q_u8(k < 2 ? a : b, turn);
+                const float16x8_t s = vmulq_n_f16(vcvtq_f16_u16(k & 1 ? vmovl_high_u8(c) : vmovl_u8(vget_low_u8(c))), unit);
+                const float16x8_t d = vreinterpretq_f16_u8(vld1q_u8(to + 16 * k));
+                const float16x8_t alpha = vcombine_f16(vdup_laneq_f16(s, 3), vdup_laneq_f16(s, 7));
+                vst1q_u8(to + 16 * k, vreinterpretq_u8_f16(vaddq_f16(s, vfmsq_f16(d, d, alpha))));
+            }
+            continue;
+        }
+        const uint8x16_t c = vqtbl1q_u8(a, turn), d = vqtbl1q_u8(b, turn);
+        vst1q_u8(to, vreinterpretq_u8_f16(vmulq_n_f16(vcvtq_f16_u16(vmovl_u8(vget_low_u8(c))), unit)));
+        vst1q_u8(to + 16, vreinterpretq_u8_f16(vmulq_n_f16(vcvtq_f16_u16(vmovl_high_u8(c)), unit)));
+        vst1q_u8(to + 32, vreinterpretq_u8_f16(vmulq_n_f16(vcvtq_f16_u16(vmovl_u8(vget_low_u8(d))), unit)));
+        vst1q_u8(to + 48, vreinterpretq_u8_f16(vmulq_n_f16(vcvtq_f16_u16(vmovl_high_u8(d)), unit)));
+    }
     for (int i = 0; i < n; ++i, to += 8, from += 4) {
         uint32_t c;
         memcpy(&c, from, 4);

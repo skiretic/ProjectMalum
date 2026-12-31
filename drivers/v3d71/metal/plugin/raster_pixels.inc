@@ -38,7 +38,7 @@ enum {
     RV_FS_BLUR = 10, /* downsample_N_frag_lph / single_pass_blur_3_lph multi-tap blur */
     RV_FS_GLASS_TEX =
         11, /* Liquid Glass with SDF texture (t1) + blurred backdrop (t0), e.g. glass_background_cr_lph */
-    RV_FS_GLASS_WHOLE = 12, /* both, as QuartzCore draws them (raster_glass.inc) */
+    RV_FS_GLASS_WHOLE = 12, /* both, without a GPU (raster_glass.inc) */
 };
 /* QuartzCore texture-stage ops ("T<op>") and inputs ("_I<in>") */
 /* RV_OP_PNC "pnc" (14): colour * in0.a * (1 - in1.a)          (window shadow outside the window shape)
@@ -73,13 +73,14 @@ enum {
     RV_TF_S1A = 10 /* (generic 12): vertex colour * (1 - in0.a) */,
     RV_TF_CM3NB = 11 /* "c33" (generic 18): color_matrix_3x3 without bias or vertex alpha */,
     RV_TF_CM4 = 13, /* premultiplied RGBA with bias */
-    RV_TF_KFH = 14, /* "kfh" (generic 67): sdf_key_fill_highlight - the bright edges of glass */
+    RV_TF_KFH = 14, /* "kfh" (generic 67): the bright edges of glass (rv_kfh) */
     RV_TF_DFF = 12  /* "dff" (generic 60): ShaderUtils::sdf_fill - antialiased SDF solid fill */
 };
 #include "fragment_blend.h"
 #include "fragment_inputs.h"
 #include "image_inputs.h"
 #include "supercircle.h"
+#include "uneven_corners.h"
 #include "triangle_edge.h"
 #include "half_span.h"
 /* QuartzCore blur/downsample fragment shaders (DownsampleBlurUniforms {float2 off[8]; half4 w[2]} /
@@ -90,9 +91,8 @@ enum {
  *   DS8    1/16 sum_k S(uv + (+-off[k].x, +-off[k].y)), k < 4 (16 taps, no weights)
  *   DSB2   w[0] S(uv) + sum_k w[k+1] (S(uv + off[k]) + S(uv - off[k])), k < 3
  *   DSB4   w[0] S(uv) + sum_k w[k+1] (S(uv + off[k]) + S(uv - off[k])), k < 6
- *   PAIRS + n  sum_k w[k] (S(uv + off[k]) + S(uv - off[k])), k < n; optional divide by alpha. narrow_blur_N, a layer's
- *              shadow: n = (N + 1) / 4
- *   MIP    the next level of glass' copy of what is behind it: 13 places around uv, nothing outside the picture */
+ *   LEVEL      the next level of glass' copy of what is behind it: rv_glass_level_pixel
+ *   NARROW + N a layer's shadow: rv_narrow_blur_pixel */
 enum {
     RV_BLUR_DS4 = 0,
     RV_BLUR_NARROW3,
@@ -100,17 +100,17 @@ enum {
     RV_BLUR_DS8,
     RV_BLUR_DSB2,
     RV_BLUR_DSB4,
-    RV_BLUR_MIP,
-    RV_BLUR_PAIRS = 16
+    RV_BLUR_LEVEL,
+    RV_BLUR_NARROW = 16
 };
-/* RV_BLUR_PAIRS + n for "narrow_blur_7_frag_lph" to "narrow_blur_27_frag_lph", otherwise 0 */
+/* RV_BLUR_NARROW + N for "narrow_blur_N_frag_lph", otherwise 0 */
 static inline int rv_narrow_blur_kind(const char *name) {
     static const char first[] = "narrow_blur_", last[] = "_frag_lph";
     if (strncmp(name, first, sizeof(first) - 1)) return 0;
     int n = 0;
     for (name += sizeof(first) - 1; *name >= '0' && *name <= '9' && n < 100; ++name)
         n = 10 * n + (*name - '0');
-    return !strcmp(name, last) && n >= 7 && n <= 27 && n % 4 == 3 ? RV_BLUR_PAIRS + (n + 1) / 4 : 0;
+    return !strcmp(name, last) && n > 0 && n < 100 ? RV_BLUR_NARROW + n : 0;
 }
 
 typedef struct {
@@ -178,7 +178,7 @@ typedef struct {
     const float
         *cparams[2];    /* ... its numbers (fragment buffer 4, 7 float4 per opcode), used during the draw */
     int gradient; /* RV_COORD_*: how t0's coordinates become a place in its row, or are held within a rectangle */
-    float within[4]; /* RV_COORD_CLAMP, blurHeld: left, top, right, bottom */
+    float within[4]; /* RV_COORD_CLAMP: left, top, right, bottom */
     int cclamp;         /* ... fc_clamp_color: saturate after it */
     float stArg[2][12]; /* per-stage image parameters: Uniform.image_arg[3*stage .. 3*stage+2] */
     float blurOff[16];  /* RV_FS_BLUR: float2 off[8] (DownsampleBlurUniforms / NarrowBlurUniforms @0) */
@@ -197,9 +197,13 @@ typedef struct {
      * 0: u from pixel to pixel to the right and down, then v */
     int turned[2];
     float slope[2][4];
-    float fieldStep; /* RV_TF_KFH: the distance changes by at most this from pixel to pixel; 0: not known */
+    float first[2][2]; /* u and v at the target's first pixel, for rv_beside */
     const struct RvGlass *glass; /* RV_FS_GLASS_WHOLE */
-    int blurHeld, blurZero; /* RV_BLUR_MIP: places are held in 'within'; there is nothing outside the picture */
+    int runs; /* rv_run_can may choose the vector way; not beside a working GPU, whose pictures stay as they are */
+    int blurNarrow, blurLevel; /* N of narrow_blur_N; whether it is RV_BLUR_LEVEL */
+    const uint8_t *blurBytes;  /* for these two: fragment buffer 1, and the name of the fragment function */
+    size_t blurLength;
+    const char *blurName;
     uint64_t pixels;
 } RvRaster;
 

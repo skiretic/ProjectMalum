@@ -57,6 +57,8 @@ static inline int fragment_requires_air(const uint8_t *config, size_t length) {
     for (unsigned i = 0; i < config[36] && i < 2; ++i) {
         switch (config[16 * i]) {
         case 11: /* continuous corner coverage */
+        case 15: /* a corner radius for each corner */
+        case 16: /* the same with continuous curvature */
         case 18: /* distance field */
         case 21: /* distance and normal */
             return 1;
