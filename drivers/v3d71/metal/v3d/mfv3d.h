@@ -53,6 +53,7 @@ struct mf_bo {
      * alone are cleaned, before the job, and nothing after it. 0: not known */
     uint32_t used;
     char name[32];
+    uint32_t end;        /* wrapped client buffer: there is no memory from this byte on; 0 or ~0: not known */
     uint32_t surface_id; /* IOSurface aliases can have distinct GPU handles. */
     uint32_t alias;      /* the IOSurface behind it, in any process; 0: none */
     /* Render wrappers only, for passes that are kept back (mfrp_pass_resume). */

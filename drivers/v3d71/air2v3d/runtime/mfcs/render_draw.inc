@@ -70,6 +70,8 @@ static int rp_bind_stage(struct mfrp_pass *ps, const struct mfrp_pipeline *p, co
        * Any CPU-dirty alias still overrides no_sync in rp_wrap_ex. */
         ubos[tex_base + t] = rp_wrap_use(ps, bt->handle, bt->va, tex_byte_span(bt), bt->gpu_clean != 0, true,
                                          bt->owned_bo && st->read_only, copied & (1u << t));
+        if (ubos[tex_base + t])
+            ubos[tex_base + t]->end = ~0u; /* a texture may lie behind the buffers known here */
         if (ubos[tex_base + t] && bt->alias) ubos[tex_base + t]->alias = bt->alias;
         if (ubos[tex_base + t] && ubos[tex_base + t]->lines != 2)
             ubos[tex_base + t]->lines = bt->lines_out ? 1 : 2;

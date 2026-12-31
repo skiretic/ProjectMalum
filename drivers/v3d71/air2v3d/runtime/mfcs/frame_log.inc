@@ -232,6 +232,11 @@ static struct mf_bo *rp_wrap_ex(struct mfrp_pass *ps, uint32_t handle, uint32_t 
 static struct mf_bo *rp_wrap_buffer(struct mfrp_pass *ps, const struct mfcs_buffer *b, bool read_only) {
     struct mf_bo *bo =
         rp_wrap_ex(ps, b->handle, b->va, ~0u, b->kept_clean && read_only, false, b->owned_bo && read_only);
+    if (bo && b->size && b->handle &&
+        bo->end != ~0u) { /* whole pages: what is behind it in its last one stays readable */
+        const uint64_t end = ((uint64_t)b->offset + b->size + 4095u) & ~4095ull;
+        if (end > bo->end) bo->end = end < ~0u ? (uint32_t)end : ~0u;
+    }
     if (bo && b->surface_id) bo->surface_id = b->surface_id;
     if (bo && b->alias) bo->alias = b->alias;
     return bo;

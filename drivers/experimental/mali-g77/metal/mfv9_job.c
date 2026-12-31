@@ -635,8 +635,12 @@ static bool environment(struct draw_state *s, struct g77_shader_env *e, const st
     return true;
 }
 
-/* The size of a client's memory is that of the texture in it, wherever that begins, and other things can be bound there. */
+/* The size of a client's memory is that of the texture in it, wherever that begins, and other things can be bound there. Where the client's
+ * buffer ends is known all the same, and it has to be said: the hardware shades vertices in groups of four neighbouring numbers, also those
+ * that no index names. Behind the last vertex of a full buffer it reads up to three more. Behind the size given here it gets zeros; behind
+ * the memory, with a larger size, a fault, and the job is lost. */
 static uint32_t bytes_behind(const struct mf_bo *bo, uint32_t at) {
+    if (bo->end && bo->end != ~0u) return bo->end > at ? bo->end - at : 0;
     return bo->size == ~0u || bo->client_mapped ? 1u << 30 : bo->size > at ? bo->size - at : 0;
 }
 
