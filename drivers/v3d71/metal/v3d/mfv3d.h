@@ -821,6 +821,7 @@ struct mf_job_pool {
     /* Mali, of the last job: counted for the heap, draws, its descriptor in 'rcl'; and of the last heap_quiet ones the most needed */
     uint64_t heap_count, heap_need;
     uint32_t heap_draws, heap_words, heap_quiet;
+    struct mf_bo *heap_own; /* Mali: its small heap, while 'tile_alloc' is a borrowed one */
 };
 bool mf_job_begin_pooled(struct mf_device *dev, struct mf_job *job, struct mf_job_pool *pool,
                          const struct mf_surface *color, enum mf_load_action load,
@@ -1052,6 +1053,12 @@ uint32_t mf_job_draw_new_bos(const struct mf_job *job, const struct mf_draw *dra
 uint64_t mf_draw_heap(const struct mf_draw *draw);
 uint64_t mf_job_heap(struct mf_job *job, uint64_t count, bool less);
 void mf_heap_ask_again(void);
+/* Mali. Large heaps are shared by the pools. mf_job_pool_rest: the pool's job has ended, so another one can have the heap;
+ * mf_heaps_give_back: those that no job uses go back to the kernel, returns their bytes. */
+void mf_job_pool_rest(struct mf_device *dev, struct mf_job_pool *pool);
+uint64_t mf_heaps_give_back(struct mf_device *dev);
+/* Mali. The job needs a large heap, none is free and there are many: worth waiting for a job that has one, if any runs. */
+bool mf_heap_wait_for(const struct mf_job *job, uint64_t count);
 
 /* Finish BCL + RCL and fill the submit descriptor (does not submit). */
 bool mf_job_end(struct mf_job *job, struct mf_submit_cl *submit);

@@ -236,6 +236,9 @@ static bool rp_reclaim_locked(void) {
         free(p);
         g_rp_pools[i] = NULL;
     }
+#ifdef MALUM_G77_METAL
+    freed += mf_heaps_give_back(&g_dev);
+#endif
     __atomic_add_fetch(&g_rp_reclaims, 1u, __ATOMIC_RELAXED);
     __atomic_add_fetch(&g_rp_reclaimed_bytes, freed, __ATOMIC_RELAXED);
     return any || freed;

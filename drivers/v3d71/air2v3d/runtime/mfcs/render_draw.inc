@@ -448,8 +448,12 @@ static bool rp_binds_target(const struct mfrp_pass *ps, const struct mfrp_pipeli
  * False: failed. */
 static bool rp_heap_locked(struct mfrp_pass *ps, const struct mf_draw *d, uint64_t *room, char *err,
                            size_t err_size) {
-    *room = mf_job_heap(&ps->job, d->heap_count, false);
-    if (*room >= d->heap_count) return true;
+    do {
+        while (in_flight_count && mf_heap_wait_for(&ps->job, d->heap_count))
+            rp_retire_locked();
+        *room = mf_job_heap(&ps->job, d->heap_count, false);
+        if (*room >= d->heap_count) return true;
+    } while (in_flight_count && mf_heap_wait_for(&ps->job, d->heap_count)); /* the kernel had none */
     if (ps->job.heap_refused && ps->job.heap_asked && rp_reclaim_locked()) {
         mf_heap_ask_again();
         *room = mf_job_heap(&ps->job, d->heap_count, false);

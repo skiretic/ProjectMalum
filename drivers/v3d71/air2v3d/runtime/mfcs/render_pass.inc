@@ -242,6 +242,9 @@ static struct mf_job_pool *rp_pool_get(bool compact) {
 }
 
 static void rp_pool_put(struct mf_job_pool *pool) {
+#ifdef MALUM_G77_METAL
+    mf_job_pool_rest(&g_dev, pool);
+#endif
     for (unsigned i = 0; i < RP_POOL_SLOTS; i++)
         if (g_rp_pools[i] == pool) g_rp_pool_busy[i] = false;
 }

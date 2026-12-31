@@ -209,7 +209,7 @@ void Host::progress(bool all) {
 
 namespace {
 constexpr u64 Owner = 1;
-u64 most_open, most_open_at, waits, refusals, most_memory;
+u64 most_open, most_open_at, waits, refusals, most_memory, made, made_large;
 // HOST_MEMORY=MiB: so much for all buffers. HOST_LARGEST=MiB: no larger one, as if memory was in pieces.
 bool no_memory(u64 bytes) {
     static const u64 all = getenv("HOST_MEMORY") ? strtoull(getenv("HOST_MEMORY"), nullptr, 0) << 20 : ~0ull;
@@ -217,6 +217,10 @@ bool no_memory(u64 bytes) {
     const u64 now = host().memory.live_bytes + bytes;
     if (bytes > one || now > all) return refusals++, true;
     most_memory = std::max(most_memory, now);
+    made += bytes, made_large += bytes >= 32u << 20;
+    // HOST_ALLOCATE=US: microseconds for each MiB, as a kernel that has little free memory
+    static const useconds_t slow = getenv("HOST_ALLOCATE") ? (useconds_t)atoi(getenv("HOST_ALLOCATE")) : 0;
+    if (slow) usleep((useconds_t)(slow * (bytes >> 20)));
     return false;
 }
 kern_return_t code(Result r) {
@@ -313,6 +317,8 @@ kern_return_t call(uint32_t method, const uint64_t *in, uint32_t nin, const void
 } // namespace
 
 extern "C" {
+// what the kernel has made since the start: bytes, and buffers of 32 MiB and more; and what there is now
+void host_made(unsigned long out[3]) { std::lock_guard l(host().lock); out[0] = made, out[1] = made_large, out[2] = host().memory.live_bytes; }
 unsigned long host_jobs(void) { std::lock_guard l(host().lock); return host().service.status(0).submitted; }
 void host_coherent(void) { host().memory.coherent = true; }
 void host_clean_lines(const void *at, size_t bytes) { if (watch_caches()) { std::lock_guard l(host().lock); host().memory.clean_here(at, bytes); } } // from the plug-in

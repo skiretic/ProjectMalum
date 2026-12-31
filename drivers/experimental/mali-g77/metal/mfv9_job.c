@@ -42,6 +42,9 @@ static uint32_t heap_bytes(const struct mf_bo *bo) {
     return bo->size > before ? (bo->size - before) & ~(uint32_t)(HEAP_CHUNK - 1) : 0;
 }
 static struct mf_bo *heap_create(struct mf_device *dev, uint32_t bytes, bool map) {
+    /* One that isn't the smallest is asked for with a chunk more at once: making it, clearing it and giving it back only to learn where it lies
+     * takes as long as the heap itself. */
+    if (bytes > MFV9_HEAP_LEAST) return mf_bo_create_ex(dev, bytes + HEAP_CHUNK, "tiler heap", map);
     struct mf_bo *bo = mf_bo_create_ex(dev, bytes, "tiler heap", map);
     if (!bo || heap_bytes(bo) >= bytes) return bo;
     mf_bo_destroy(dev, bo);
@@ -154,6 +157,117 @@ static void heap_look(struct mf_job_pool *pool) {
         if (i < 8 || i >= 32) fprintf(stderr, " %08x", t[i]);
     fprintf(stderr, "\n");
 }
+
+/* A heap of more than HEAP_OWN belongs to nobody. A job that needs one borrows it from the shelf, and it goes back when the job has ended
+ * (mf_job_pool_rest), for whichever job is the next. Before, each pool grew its own, through every size up to the one it needed: for one
+ * full pass the kernel made and cleared over 300 MB, once for every pool, and again after some quiet pictures. MALUM_HEAP=own: as before. */
+enum {
+    HEAP_OWN = 8 << 20, /* the next size is 16 MB. A small one can have a chunk more than was asked for */
+    HEAP_SHELF = 8,
+};
+#define HEAP_TOTAL (256u << 20) /* of large heaps: beyond that a job waits for one instead */
+#define HEAP_REFUSED_NS 30000000000ull
+#define HEAP_IDLE_NS 20000000000ull /* so long without a use, and one goes back to the kernel */
+static pthread_mutex_t shelf_lock = PTHREAD_MUTEX_INITIALIZER;
+static struct {
+    struct mf_bo *bo;
+    uint64_t since;
+} shelf[HEAP_SHELF];
+static _Atomic uint32_t shelf_count;
+static _Atomic uint64_t large_total; /* bytes, on the shelf or not */
+/* Where the kernel refused one, those there are have to do for a while. Asking each time costs all that is kept for reuse. */
+static _Atomic uint64_t large_limit = HEAP_TOTAL, large_limit_until;
+static uint64_t heap_limit(void) {
+    if (large_limit != HEAP_TOTAL && mf_perf_now_ns() > large_limit_until) large_limit = HEAP_TOTAL;
+    return large_limit;
+}
+static bool heap_lent(void) {
+    static _Atomic int known = -1;
+    if (known < 0) {
+        const char *s = getenv("MALUM_HEAP");
+        known = !s || (strcmp(s, "own") && strcmp(s, "old") && strcmp(s, "whole"));
+    }
+    return known && !mf_poison_heaps;
+}
+static bool heap_is_large(const struct mf_bo *bo) {
+    return bo && heap_bytes(bo) > HEAP_OWN + HEAP_CHUNK;
+}
+static void heap_drop(struct mf_device *dev, struct mf_bo *bo) {
+    if (heap_lent() && heap_is_large(bo)) large_total -= bo->size;
+    mf_bo_destroy(dev, bo);
+}
+/* The smallest one that has 'bytes'. */
+static struct mf_bo *shelf_take(uint32_t bytes) {
+    if (!shelf_count) return NULL;
+    struct mf_bo *bo = NULL;
+    pthread_mutex_lock(&shelf_lock);
+    unsigned best = HEAP_SHELF;
+    for (unsigned i = 0; i < HEAP_SHELF; i++)
+        if (shelf[i].bo && heap_bytes(shelf[i].bo) >= bytes &&
+            (best == HEAP_SHELF || heap_bytes(shelf[i].bo) < heap_bytes(shelf[best].bo)))
+            best = i;
+    if (best < HEAP_SHELF) bo = shelf[best].bo, shelf[best].bo = NULL, shelf_count--;
+    pthread_mutex_unlock(&shelf_lock);
+    return bo;
+}
+static void shelf_put(struct mf_device *dev, struct mf_bo *bo) {
+    pthread_mutex_lock(&shelf_lock);
+    unsigned at = 0;
+    for (unsigned i = 0; i < HEAP_SHELF && shelf[at].bo; i++)
+        if (!shelf[i].bo || shelf[i].since < shelf[at].since) at = i;
+    struct mf_bo *old = shelf[at].bo;
+    shelf[at].bo = bo, shelf[at].since = mf_perf_now_ns();
+    shelf_count += !old;
+    pthread_mutex_unlock(&shelf_lock);
+    if (old) heap_drop(dev, old);
+}
+/* Those without a use for HEAP_IDLE_NS, or all. */
+static uint64_t shelf_clear(struct mf_device *dev, bool all) {
+    if (!shelf_count) return 0;
+    const uint64_t now = mf_perf_now_ns();
+    uint64_t freed = 0;
+    for (unsigned i = 0; i < HEAP_SHELF; i++) {
+        pthread_mutex_lock(&shelf_lock);
+        struct mf_bo *bo = shelf[i].bo;
+        if (bo && (all || now - shelf[i].since > HEAP_IDLE_NS))
+            shelf[i].bo = NULL, shelf_count--;
+        else
+            bo = NULL;
+        pthread_mutex_unlock(&shelf_lock);
+        if (!bo) continue;
+        freed += bo->size;
+        heap_drop(dev, bo);
+    }
+    return freed;
+}
+uint64_t mf_heaps_give_back(struct mf_device *dev) {
+    return shelf_clear(dev, true);
+}
+/* For a job of a pool. 'more' false: only one that is there already. */
+static struct mf_bo *heap_borrow(struct mf_device *dev, uint32_t bytes, bool more) {
+    struct mf_bo *bo = shelf_take(bytes);
+    if (bo || !more) return bo;
+    /* few sizes, so that they fit each other */
+    const uint32_t size = bytes <= 32u << 20 ? 32u << 20 : bytes <= 64u << 20 ? 64u << 20 : bytes;
+    if (large_total + size > heap_limit()) shelf_clear(dev, true); /* those there are too small */
+    bo = heap_new(dev, size);
+    if (!bo && size > bytes) bo = heap_new(dev, bytes);
+    if (bo)
+        large_total += bo->size;
+    else if (large_total) {
+        large_limit_until = mf_perf_now_ns() + HEAP_REFUSED_NS;
+        large_limit = large_total;
+    }
+    return bo;
+}
+/* The pool's last job has ended. */
+void mf_job_pool_rest(struct mf_device *dev, struct mf_job_pool *pool) {
+    if (!heap_lent() || !heap_is_large(pool->tile_alloc)) return;
+    heap_look(pool);
+    shelf_put(dev, pool->tile_alloc);
+    pool->tile_alloc = pool->heap_own, pool->heap_own = NULL;
+}
+
 /* A heap that one large draw needed does not stay for good. */
 static void heap_shrink(struct mf_device *dev, struct mf_job_pool *pool) {
     if (!pool->tile_alloc || heap_mode() == MFV9_HEAP_OLD) return;
@@ -305,7 +419,10 @@ static bool begin(struct mf_job *job, struct mf_job_pool *pool) {
             mf_bo_create(dev, pool->indirect_size ? pool->indirect_size : INDIRECT_BYTES, "indirect");
     if (!pool->rcl) pool->rcl = mf_bo_create(dev, RCL_BYTES, "fragment");
     heap_look(pool);
-    heap_shrink(dev, pool);
+    if (heap_lent())
+        mf_job_pool_rest(dev, pool), shelf_clear(dev, false);
+    else
+        heap_shrink(dev, pool);
     if (!pool->tile_alloc) pool->tile_alloc = heap_new(dev, MFV9_HEAP_LEAST);
     job->bcl_bo = pool->bcl;
     job->indirect_bo = pool->indirect;
@@ -384,15 +501,14 @@ void mf_job_pool_finish(struct mf_device *dev, struct mf_job_pool *pool) {
     mf_bo_destroy(dev, pool->bcl);
     mf_bo_destroy(dev, pool->rcl);
     mf_bo_destroy(dev, pool->indirect);
-    mf_bo_destroy(dev, pool->tile_alloc);
+    heap_drop(dev, pool->tile_alloc);
+    mf_bo_destroy(dev, pool->heap_own);
     memset(pool, 0, sizeof(*pool));
 }
 void mf_job_destroy(struct mf_job *job) {
     if (!job->pooled) {
-        struct mf_job_pool own = {.bcl = job->bcl_bo,
-                                  .rcl = job->rcl_bo,
-                                  .indirect = job->indirect_bo,
-                                  .tile_alloc = job->tile_alloc};
+        struct mf_job_pool own = {.bcl = job->bcl_bo, .rcl = job->rcl_bo, .indirect = job->indirect_bo};
+        mf_bo_destroy(job->dev, job->tile_alloc); /* never a borrowed one */
         mf_job_pool_finish(job->dev, &own);
     }
     job->bcl_bo = job->rcl_bo = job->indirect_bo = job->tile_alloc = NULL;
@@ -730,8 +846,16 @@ static void depth_state(const struct mf_job *job, const struct mf_draw *d, const
 }
 
 /* Another heap for a job that is not submitted yet: only its end says where the heap is. */
-static bool change_heap(struct mf_job *job, uint32_t bytes) {
-    struct mf_bo *old = job->tile_alloc, *bo = heap_new(job->dev, bytes);
+static bool change_heap(struct mf_job *job, uint32_t bytes, bool more) {
+    const bool lent = job->pool && heap_lent() && bytes > HEAP_OWN;
+    struct mf_bo *old = job->tile_alloc, *bo = NULL;
+    if (lent)
+        bo = heap_borrow(job->dev, bytes, more);
+    else if (more) {
+        /* the pool keeps it: one step, not two */
+        if (job->pool && heap_lent()) bo = heap_new(job->dev, HEAP_OWN);
+        if (!bo) bo = heap_new(job->dev, bytes);
+    }
     if (!bo) return false;
     for (uint32_t i = 0; i < job->bo_count; i++)
         if (job->bos[i] == old) job->bos[i] = bo;
@@ -741,7 +865,12 @@ static bool change_heap(struct mf_job *job, uint32_t bytes) {
         append_bo(job, job->bos[job->bo_count]);
     job->tile_alloc = bo;
     if (job->pool) job->pool->tile_alloc = bo;
-    mf_bo_destroy(job->dev, old);
+    if (!lent)
+        mf_bo_destroy(job->dev, old);
+    else if (heap_is_large(old))
+        shelf_put(job->dev, old); /* this job has not run, so nobody uses it */
+    else
+        job->pool->heap_own = old;
     return true;
 }
 /* A size that the kernel had no memory for is not asked for again soon: it would try hard each time. */
@@ -749,6 +878,17 @@ static _Atomic uint32_t refused_bytes;
 static _Atomic uint64_t refused_until;
 void mf_heap_ask_again(void) {
     refused_bytes = 0;
+}
+bool mf_heap_wait_for(const struct mf_job *job, uint64_t count) {
+    const uint32_t bytes = mfv9_heap_size(job->heap_used + count);
+    if (!job->pool || !heap_lent() || bytes <= HEAP_OWN || bytes <= heap_bytes(job->tile_alloc)) return false;
+    bool there = false;
+    uint64_t idle = 0;
+    pthread_mutex_lock(&shelf_lock);
+    for (unsigned i = 0; i < HEAP_SHELF; i++)
+        if (shelf[i].bo) there |= heap_bytes(shelf[i].bo) >= bytes, idle += shelf[i].bo->size;
+    pthread_mutex_unlock(&shelf_lock);
+    return !there && large_total - idle + bytes > heap_limit();
 }
 uint64_t mf_job_heap(struct mf_job *job, uint64_t count, bool less) {
     const uint32_t have = heap_bytes(job->tile_alloc);
@@ -758,8 +898,8 @@ uint64_t mf_job_heap(struct mf_job *job, uint64_t count, bool less) {
     if (!bytes && less) bytes = 2 * MFV9_HEAP_SHARED; /* parts of a draw */
     for (; bytes > have; bytes = mfv9_heap_smaller(bytes)) {
         const bool known = refused_bytes && bytes >= refused_bytes && mf_perf_now_ns() < refused_until;
+        if (change_heap(job, bytes, !known)) return heap_bytes(job->tile_alloc) / 2 - job->heap_used;
         if (!known) {
-            if (change_heap(job, bytes)) return heap_bytes(job->tile_alloc) / 2 - job->heap_used;
             refused_bytes = bytes, refused_until = mf_perf_now_ns() + 5000000000ull;
         }
         if (!job->heap_refused) job->heap_refused = bytes, job->heap_asked = !known;
