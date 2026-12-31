@@ -1339,7 +1339,7 @@ static BOOL rv_reads_outside(const RvVert *v, const uint8_t *ok, NSUInteger n, M
     }
 #if defined(MALUM_CPU_METAL) && !defined(MALUM_G77_METAL)
     /* rv_reads_outside: there is no GPU to run the shader itself, so the rectangle is applied here */
-    if (_readsOutside && R.fs == RV_FS_QC && !R.gradient) {
+    if (_readsOutside && (R.fs == RV_FS_QC || R.fs == RV_FS_TEX || R.fs == RV_FS_TEX_ALPHA) && !R.gradient) {
         const uint8_t *from = _fragmentData[1].length ? malum_inline_bytes(&_fragmentData[1]) : NULL;
         NSUInteger length = _fragmentData[1].length;
         if (!from && _fbufs[1] && _fbufs[1]->_contents && _foffs[1] < _fbufs[1]->_length) {
@@ -1349,6 +1349,12 @@ static BOOL rv_reads_outside(const RvVert *v, const uint8_t *ok, NSUInteger n, M
         if (from && length >= 208) {
             memcpy(R.within, from + 192, sizeof(R.within)); /* Uniform.coord_arg */
             if (R.within[0] <= R.within[2] && R.within[1] <= R.within[3]) R.gradient = RV_COORD_CLAMP;
+        }
+        /* The specialized shader of a plain picture has a shorter way (RV_FS_TEX), which knows no rectangle. */
+        if (R.gradient && R.fs != RV_FS_QC) {
+            R.qcIn0 = R.fs == RV_FS_TEX ? RV_IN_SRC : RV_IN_ALP;
+            R.qcOp = RV_OP_IMG;
+            R.fs = RV_FS_QC;
         }
     }
 #endif

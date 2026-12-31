@@ -27,12 +27,17 @@ static void draw_later(id<MTLDevice> d, int n, uint8_t *to) {
     CARenderer *r = [CARenderer rendererWithMTLTexture:x options:@{kCARendererMetalCommandQueue : q}];
     [CATransaction begin], [CATransaction setDisableActions:YES];
     r.layer = scene(n, .5), r.bounds = CGRectMake(0, 0, W, H);
+    CGColorRef behind = CGColorRetain(r.layer.backgroundColor);
     [CATransaction commit], [CATransaction flush];
     for (int i = 0; i < 4; i++) @autoreleasepool {
         [r beginFrameAtTime:CACurrentMediaTime() timeStamp:NULL], [r addUpdateRect:r.bounds], [r render], [r endFrame];
         id<MTLCommandBuffer> c = [q commandBuffer];
         [c commit], [c waitUntilCompleted];
         if (i < 3) usleep(100000);
+        /* What is behind glass changes and comes back: otherwise the glass keeps the copy of it from the first picture. */
+        [CATransaction begin], [CATransaction setDisableActions:YES];
+        r.layer.backgroundColor = i < 2 ? CGColorCreateSRGB(.2, .35, .6, 1) : behind;
+        [CATransaction commit], [CATransaction flush];
     }
     static __fp16 h[W * H * 4];
     [x getBytes:h bytesPerRow:W * 8 fromRegion:MTLRegionMake2D(0, 0, W, H) mipmapLevel:0];
