@@ -199,7 +199,9 @@ static float rv_lamp(const float *lamp, float falloff, const float sd[4], float 
     if (facing <= 0.0f || most <= 0.0f) return 0.0f;
     float light = rv_satf(facing / most) * rv_satf(1.0f - falloff + falloff * depth) * rv_satf(sd[3]);
     light *= rv_satf(0.5f - d / step) * rv_satf(0.5f + (d + height) / step);
-    if (light <= 1e-6f) return 0.0f; /* rounding, which an amount of 1 would make full light */
+    /* Rounding, which an amount of 1 would make full light. Our choice: over 20 cases with amounts from .9 to 1 each limit from 1e-7
+     * to 3e-6 leaves the same 143 values more than 4 of 255 off, none at all 195, and 1e-3 398. */
+    if (light <= 1e-6f) return 0.0f;
     const float bent = lamp[2] * (1.0f - light) + 1.0f; /* Schlick: bias */
     return bent > 0.0f ? rv_satf(light / bent) : 1.0f;
 }
@@ -239,7 +241,7 @@ static void rv_sample_h4(const RvTex *T, float u, float v, float o[4]) {
     if (!T->base || (T->pf != 115u && T->pf != 113u && T->pf != 114u) || T->w <= 0 || T->h <= 0) return;
     float s = (T->normalized ? u * (float)T->w : u) - 0.5f, t = (T->normalized ? v * (float)T->h : v) - 0.5f;
     int x0 = (int)rv_floorf(s), y0 = (int)rv_floorf(t);
-    /* 256 steps from texel to texel, as on a GPU: right on a texel, rounding mustn't bring in a trace of the next one. In a
+    /* 256 steps from texel to texel, as an M1 Pro has them (gpu_steps.m): right on a texel, rounding mustn't bring in a trace of the next one. In a
      * picture of distances that one can be empty, with the distance 0 of an edge. */
     float fx = rv_floorf((s - (float)x0) * 256.0f + 0.5f) * (1.0f / 256.0f);
     float fy = rv_floorf((t - (float)y0) * 256.0f + 0.5f) * (1.0f / 256.0f);
@@ -434,7 +436,7 @@ static uint32_t rv_vblur_pixel(const RvRaster *R, float u0, float v0, float u1, 
  * Measured on a Mac's GPU: the weights in use add up to 0.5, so each place is read on both sides; weights put behind the first
  * (N + 1) / 4 change nothing for N 7, 11, 15, 19, 23 and 27; fragment buffer 6 multiplies the colors, not alpha. 126 passes in
  * 8 bits, 965,958 pixels, are at most 1 of 255 off. The 256 steps from texel to texel are less sure: without them the largest
- * error is 0.86 instead of 0.82. */
+ * error is 0.86 instead of 0.82; but an M1 Pro has them in a shader of our own (gpu_steps.m). */
 enum { RV_SHADOW_PLACES = 8, RV_SHADOW_BYTES = 80 };
 typedef struct {
     int count;
@@ -589,11 +591,9 @@ static void rv_beside(const RvRaster *R, int stage, float u, float v, float besi
     beside[0] = right * s[0], beside[1] = right * s[2];
     beside[2] = below * s[1], beside[3] = below * s[3];
 }
-/* A continuous corner that is turned or small: with the change that fwidth sees, from the pixel to the two beside it. In a
- * small corner that isn't the slope at the pixel's middle, from which rv_supercircle_coverage works it out: for radii of 4 and
- * less that was up to 7.5 of 255 off, this is 0.9 off, for radii of 1 to 8 at three places each (corner_shape.m). */
-enum { RV_SMALL_CORNER = 8 };
-static inline int rv_corner_small(float pu, float pv) { return pu + pv > 2.0f / (RV_SMALL_CORNER * RV_CORNER_REACH); }
+/* A continuous corner, with the change that fwidth sees, from the pixel to the two beside it. The slope at the pixel's middle, from
+ * which rv_supercircle_coverage works it out, was up to 4.1 of 255 off a Mac's pictures, this is at most 1.5 off: 18 radii from 5
+ * to 100 at four places each, not turned (corner_shape.m). It costs 1 % more in cpu_desktop. */
 static float rv_near_corner(const RvRaster *R, int stage, float u, float v) {
     const float *s = R->slope[stage], *arg = R->stArg[stage];
     if (rv_corner_inside(u, v, __builtin_fabsf(s[0]) + __builtin_fabsf(s[1]) + __builtin_fabsf(s[2]) + __builtin_fabsf(s[3]))) return 1.0f;
@@ -632,8 +632,7 @@ static inline uint32_t rv_qc_input(const RvRaster *R, int in, const RvTex *t, in
         return rv_cov_bgra(rv_rr_gaussian(u, v, R->stArg[stage & 1]));
     case RV_IN_SUP:
     case RV_IN_SCF:
-        if (R->turned[stage & 1] || rv_corner_small(pu, pv)) return rv_cov_bgra(rv_near_corner(R, stage & 1, u, v));
-        return rv_cov_bgra(rv_supercircle_coverage(u, v, pu, pv, R->stArg[stage & 1]));
+        return rv_cov_bgra(rv_near_corner(R, stage & 1, u, v));
     case RV_IN_UEC:
     case RV_IN_UES: {
         float beside[4];

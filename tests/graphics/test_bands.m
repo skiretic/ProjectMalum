@@ -211,7 +211,6 @@ static void small_corners(void) {
         RvRaster R = {0};
         R.slope[0][0] = right ? step : -step, R.slope[0][3] = -step;
         R.first[0][0] = right ? 1 - 20 * step : 1 + 8 * step, R.first[0][1] = 1 + 8 * step;
-        assert(rv_corner_small(step, step));
         for (int y = 0; y < 3; ++y)
             for (int x = 0; x < 4; ++x) {
                 const float u = R.first[0][0] + R.slope[0][0] * (float)(x + (right ? 17 : 8)), v = 1 - step * (float)y;

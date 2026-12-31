@@ -65,8 +65,10 @@ static inline float rv_supercircle_field(float u, float v, const float *arg) {
     return field;
 }
 
-/* Is a pixel far enough inside to be covered as a whole? The edge is nowhere nearer than 1, and the field changes by at most
- * 1.05 times what u and v do. */
+/* Is a pixel far enough inside to be covered as a whole? The edge is nowhere nearer than 1. How fast the field changes depends on the
+ * place: worked out from the formula, by at most 1.05 times what u and v do beyond 1, 1.08 from 0.8 on, 1.28 at 0.4, and without
+ * limit towards the middle, where the edge is far away. So 0.53 isn't a bound for each place; it was tried: with the change to the
+ * pixels beside, this never said so of a pixel that is covered less (a million places, 25 pairs of arg, 9 steps from .001 to 1). */
 static inline int rv_corner_inside(float u, float v, float steps) {
     const float room = 1.0f - 0.53f * steps - 0.5f * RV_CORNER_LEAST_STEP;
     return room > 0.0f && u * u + v * v < room * room;
