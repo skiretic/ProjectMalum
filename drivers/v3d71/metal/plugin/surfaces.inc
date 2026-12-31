@@ -311,23 +311,31 @@ static void malum_note_present_reject(MalumV3DTexture *t, const char *where) {
 }
 
 static uint32_t rv_tex_reback(MalumV3DTexture *tex);
+/* Threads that need a surface's texture for the first time at once: one of them has it mapped. Each mapping is a buffer in the kernel, and
+ * only the last one's handle was kept (tests/g77/surface_imports.m). */
+static rv_lock_t gRvImportLock;
 static inline uint32_t malum_tex_ensure_gpu_va(MalumV3DTexture *tex) {
     if (!tex) return 0u;
-    if (tex->_gpuVa) return tex->_gpuVa;
+    uint32_t va = __atomic_load_n(&tex->_gpuVa, __ATOMIC_ACQUIRE); /* set after the handle */
+    if (va) return va;
     if (tex->_viewOf) {
-        tex->_gpuVa = malum_tex_ensure_gpu_va(tex->_viewOf);
+        va = malum_tex_ensure_gpu_va(tex->_viewOf);
         tex->_boHandle = tex->_viewOf->_boHandle;
-        return tex->_gpuVa;
+        __atomic_store_n(&tex->_gpuVa, va, __ATOMIC_RELEASE);
+        return va;
     }
     if (tex->_rvTooLarge) return 0;
     if (tex->_iosurface && gDev.conn) {
-        uint32_t sid = IOSurfaceGetID(tex->_iosurface);
-        uint32_t h = 0, va = 0;
-        if (sid && malum_import(gDev.conn, sid, &h, &va)) {
+        const uint32_t sid = IOSurfaceGetID(tex->_iosurface);
+        uint32_t h = 0;
+        os_unfair_lock_lock(&gRvImportLock);
+        va = tex->_gpuVa;
+        if (!va && sid && malum_import(gDev.conn, sid, &h, &va)) {
             tex->_boHandle = h;
-            tex->_gpuVa = va;
-            return va;
+            __atomic_store_n(&tex->_gpuVa, va, __ATOMIC_RELEASE);
         }
+        os_unfair_lock_unlock(&gRvImportLock);
+        if (va) return va;
     }
     /* made in host memory because the kernel refused its BO: ask again */
     if (tex->_rvBoMissed) return rv_tex_reback(tex);
