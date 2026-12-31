@@ -183,13 +183,54 @@ static void rv_sdf_sample(const RvRaster *R, float u, float v, float sd[4]) {
     }
 }
 
-/* RV_TF_KFH: the light on the edges of glass (CASDFKeyFillHighlightEffect). NOT WRITTEN YET: until then there is none.
- * x, y: the pixel; u, v: its place in image 0, and right and down, the change of that from pixel to pixel. rv_sdf_sample reads
- * the image there. R->hk: the draw's 28 half floats at byte 208 of fragment buffer 1. o: premultiplied red, green, blue, alpha,
- * which is blended with rv_blend. Returns 0 if nothing is drawn. */
-static int rv_kfh(const RvRaster *R, int x, int y, float u, float v, const float right[2], const float down[2], float o[4]) {
-    (void)R, (void)x, (void)y, (void)u, (void)v, (void)right, (void)down, (void)o;
-    return 0;
+/* RV_TF_KFH: the light on the edges of glass (CASDFKeyFillHighlightEffect): two lamps, each with a height, the depth from the
+ * edge to which it shines in. R->hk for the first one: [0] height, [1] cosine of half its spread, [2] 1 / amount - 2, [3] and [4]
+ * where it stands, [16..19] its premultiplied color; for the second [5..9] and [20..23]; for both [10] how much the light falls
+ * off towards the inside. Found by changing one property at a time and looking at the bytes and at a Mac's pictures (ca_draws
+ * edges): of 52 cases in half floats 49 have no value more than 4 of 255 off.
+ * x, y: the pixel; u, v: its place in image 0, and right and down, the change of that from pixel to pixel. o: premultiplied red,
+ * green, blue, alpha. Returns 0 if nothing is drawn. */
+static float rv_lamp(const float *lamp, float falloff, const float sd[4], float step) {
+    const float height = lamp[0], d = sd[0];
+    /* 1 at the edge, 0 at the height; without a height there is only what is outside of the edge */
+    const float depth = height > 0.0f ? rv_satf(1.0f + d / height) : d > 0.0f ? 1.0f : 0.0f;
+    if (depth <= 0.0f) return 0.0f;
+    const float facing = sd[1] * lamp[3] + sd[2] * lamp[4] - lamp[1], most = 1.0f - lamp[1];
+    if (facing <= 0.0f || most <= 0.0f) return 0.0f;
+    float light = rv_satf(facing / most) * rv_satf(1.0f - falloff + falloff * depth) * rv_satf(sd[3]);
+    light *= rv_satf(0.5f - d / step) * rv_satf(0.5f + (d + height) / step);
+    if (light <= 0.0f) return 0.0f;
+    const float bent = lamp[2] * (1.0f - light) + 1.0f; /* Schlick: bias */
+    return bent > 0.0f ? rv_satf(light / bent) : 1.0f;
+}
+static int rv_kfh(const RvRaster *R, int x, int y, float u, float v, const float right[2],
+                  const float down[2], float o[4]) {
+    const float *k = R->hk, high = __builtin_fmaxf(k[0], k[5]);
+    float sd[4], beside[4], below[4];
+    rv_sdf_sample(R, u, v, sd);
+    if (sd[3] <= 0.0f || !(sd[0] > -high) || R->dark == 3) return 0;
+    if (sd[1] * k[3] + sd[2] * k[4] <= k[1] && sd[1] * k[8] + sd[2] * k[9] <= k[6])
+        return 0; /* turned away from both */
+    /* How much the distance changes across the pixel is Metal's fwidth, from the pixels beside and below in a square of 2 x 2.
+     * It matters only near the edge and near the ends of the lamps' light. */
+    const float a = x & 1 ? -1.0f : 1.0f, b = y & 1 ? -1.0f : 1.0f;
+    const int read = R->qcIn0 == RV_IN_SRC && R->t0.normalized;
+    const float w = read ? (float)R->t0.w : 1.0f, h = read ? (float)R->t0.h : 1.0f;
+    const float reach = (__builtin_fabsf(right[0]) + __builtin_fabsf(down[0])) * w +
+                        (__builtin_fabsf(right[1]) + __builtin_fabsf(down[1])) * h;
+    float step = reach;
+    if (sd[0] > -reach || __builtin_fabsf(sd[0] + k[0]) < reach || __builtin_fabsf(sd[0] + k[5]) < reach) {
+        rv_sdf_sample(R, u + a * right[0], v + a * right[1], beside);
+        rv_sdf_sample(R, u + b * down[0], v + b * down[1], below);
+        step = __builtin_fabsf(beside[0] - sd[0]) + __builtin_fabsf(below[0] - sd[0]);
+    }
+    step = __builtin_fmaxf(step, 1e-6f); /* then a pixel right on the edge is half covered */
+    const float one = R->dark & 1 ? 0.0f : rv_lamp(k, k[10], sd, step),
+                two = R->dark & 2 ? 0.0f : rv_lamp(k + 5, k[10], sd, step);
+    if (one <= 0.0f && two <= 0.0f) return 0;
+    for (int c = 0; c < 4; ++c)
+        o[c] = one * k[16 + c] + two * k[20 + c];
+    return 1;
 }
 
 /* Bilinear fetch of an RGBA16Float texel quad as raw floats (SDF textures). */

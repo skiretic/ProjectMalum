@@ -157,6 +157,7 @@ typedef struct {
     float bvcm[20], bvcmP0, bvcmP1;
     int bvcmValid; /* RV_BF_VCM matrix (Uniform blend_arg @96, halfs) */
     float hk[28];  /* Uniform union @208 as half4[7] (RV_TF_DKF parameters) */
+    int dark;      /* RV_TF_KFH: 1 if the first lamp's amount is 0, 2 for the second's (hk[2], hk[7] are infinite then) */
     int tfArgOk;   /* tfArg came from the uniform (else a per-function identity) */
     float sdfK;    /* Uniform blend_arg[0].x (RV_BF_SDFU smoothing width) */
     int sdfPath;   /* 1 = float SDF path: stage 0 yields (distance, nx, ny, 1) in float */

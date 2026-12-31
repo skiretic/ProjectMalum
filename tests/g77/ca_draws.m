@@ -3,7 +3,7 @@
  * GROUP: corners, blends, shadows, glass or edges. A case differs from the group's first one in the properties it names. For each draw
  * of the last picture: the names of the two functions, the vertices as they are fetched, and the bytes of each buffer, also
  * read as float and as half. "diff" of two cases shows what a property changes. Without CASE it lists the cases.
- * HALF=1: drawn into half floats, as for a display; then SAVE's own copy of the whole picture stays black.
+ * HALF=1: drawn into half floats, as for a display; SAVE then stores the whole picture as raw half floats.
  * SAVE=FOLDER: the picture as raw BGRA8, 512 x 384, and as PNG; and for each pass the pictures that it reads and draws, with
  * all their levels, as raw rows (the text says size and format).
  * The plug-in only answers Core Animation's questions about the GPU, as in cpu_layers.m; it draws nothing here.
@@ -118,6 +118,16 @@ for (NSString *n in [@"multiplyBlendMode screenBlendMode overlayBlendMode darken
         SET(@"cornerRadius=0", s.cornerRadius = 0);
         SET(@"cornerRadius=80", s.cornerRadius = 80);
         SET(@"two shapes", s.frame = CGRectMake(20, 20, 140, 110); CALayer *t = [NSClassFromString(@"CASDFElementLayer") layer]; t.frame = CGRectMake(130, 70, 140, 110), t.cornerRadius = 50, [f addSublayer:t]);
+        /* any numbers together: CHANGE="keySpread=3 fillSpread=3", COLORS="1,0,0,1 1,1,1,.5" (key, fill), AT="x,y,width,height,radius" of the shape, SCALE=.5, TWO=1 */
+        SET(@"changed", for (NSString *c in [@(getenv("CHANGE") ?: "") componentsSeparatedByString:@" "]) {
+                NSArray *kv = [c componentsSeparatedByString:@"="];
+                if (kv.count == 2) [thing setValue:@([kv[1] doubleValue]) forKey:kv[0]];
+            }
+            double q[8]; if (getenv("COLORS") && sscanf(getenv("COLORS"), "%lf,%lf,%lf,%lf %lf,%lf,%lf,%lf", q, q + 1, q + 2, q + 3, q + 4, q + 5, q + 6, q + 7) == 8)
+                [thing setValue:(id)CGColorCreateSRGB(q[0], q[1], q[2], q[3]) forKey:@"keyColor"], [thing setValue:(id)CGColorCreateSRGB(q[4], q[5], q[6], q[7]) forKey:@"fillColor"];
+            if (getenv("AT") && sscanf(getenv("AT"), "%lf,%lf,%lf,%lf,%lf", q, q + 1, q + 2, q + 3, q + 4) == 5) s.frame = CGRectMake(q[0], q[1], q[2], q[3]), s.cornerRadius = q[4];
+            if (getenv("TWO")) { s.frame = CGRectMake(20, 20, 140, 110); CALayer *t = [NSClassFromString(@"CASDFElementLayer") layer]; t.frame = CGRectMake(130, 70, 140, 110), t.cornerRadius = 50, [f addSublayer:t]; }
+            if (getenv("SCALE")) f.anchorPoint = CGPointZero, f.position = CGPointMake(40, 40), f.transform = CATransform3DMakeScale(atof(getenv("SCALE")), atof(getenv("SCALE")), 1));
         /* every property that the class has, for more cases */
         if (getenv("PROPERTIES")) {
             unsigned n = 0;
@@ -138,6 +148,8 @@ for (NSString *n in [@"multiplyBlendMode screenBlendMode overlayBlendMode darken
         w.appearance = [NSAppearance appearanceNamed:NSAppearanceNameAqua];
         for (NSNumber *r in @[ @0, @20, @80, @110 ]) SET(([NSString stringWithFormat:@"cornerRadius=%@", r]), [thing setValue:r forKey:@"cornerRadius"]);
         SET(@"width=200", [thing setFrame:NSMakeRect(90, 80, 200, 220)]);
+        SET(@"over the corner", [thing setFrame:NSMakeRect(-100, -90, 320, 220)]);
+        SET(@"at the edge", [thing setFrame:NSMakeRect(0, 0, 320, 220)]);
         SET(@"height=40", [thing setFrame:NSMakeRect(90, 80, 320, 40)]);
         SET(@"uneven corners"); /* below */
         SET(@"dark", ((NSView *)thing).window.appearance = [NSAppearance appearanceNamed:NSAppearanceNameDarkAqua]);
@@ -160,6 +172,12 @@ for (NSString *n in [@"multiplyBlendMode screenBlendMode overlayBlendMode darken
     return root;
 }
 
+/* ROUND=1: circular corners in every layer, also in those that a glass view makes itself */
+static void circular(CALayer *l) {
+    l.cornerCurve = kCACornerCurveCircular;
+    for (CALayer *k in l.sublayers) circular(k);
+}
+
 /* ---- what is recorded: the encoder's calls of the last picture ---- */
 static BOOL on;
 static const char *folder;
@@ -168,6 +186,7 @@ typedef struct { const void *bytes; id buffer; NSUInteger offset, length; } Boun
 static Bound fragment_[31], vertex_[31];
 static uint8_t inline_[62][4096];
 static id<MTLTexture> textures_[16];
+static id samplers_[16];
 static id<MTLRenderPipelineState> state_;
 static id<MTLCommandBuffer> now_;
 static MTLRenderPassDescriptor *pass_;
@@ -251,6 +270,52 @@ static void other_bytes(id<MTLRenderCommandEncoder> e) {
     for (int i = 0; only && i < 8; i++) if (i != atoi(only)) b.weight[i] = 0;
     [e setFragmentBytes:&b length:sizeof(b) atIndex:1];
 }
+/* Other numbers or another picture for a pass, before this Mac's GPU draws it: what does each of them do?
+ * POKE="glass_background 1/88:f:3 1/208:h:.5 9/0:f:1": for draws whose name has that word, buffer 1, byte 88, a float; a half.
+ * READS=FILE: picture 0 comes from FILE: rows of 4 floats, level after level, WIDTHxHEIGHTxLEVELS in SIZE. */
+static id<MTLRenderCommandEncoder> enc_;
+/* SKIP=WORD: the last picture without the draws whose name has that word */
+static BOOL skip_(void) { return on && getenv("SKIP") && [objc_getAssociatedObject(state_, &name_key) containsString:@(getenv("SKIP"))]; }
+static void poke_(void) {
+    NSArray *w = [@(getenv("POKE") ?: "") componentsSeparatedByString:@" "];
+    if (!on || !w.count || ![w[0] length] || ![objc_getAssociatedObject(state_, &name_key) containsString:w[0]]) return;
+    for (NSUInteger k = 1; k < w.count; k++) {
+        int i, at;
+        char kind;
+        double v;
+        if (sscanf([w[k] UTF8String], "%d/%d:%c:%lf", &i, &at, &kind, &v) != 4) continue;
+        Bound *b = &fragment_[i];
+        const float f = v;
+        const __fp16 h = v;
+        const uint8_t c = v;
+        uint8_t *to = b->bytes ? (uint8_t *)b->bytes : b->buffer ? (uint8_t *)[b->buffer contents] + b->offset : NULL;
+        if (!to) { printf("nothing to change in %d\n", i); continue; }
+        kind == 'f' ? memcpy(to + at, &f, 4) : kind == 'h' ? memcpy(to + at, &h, 2) : memcpy(to + at, &c, 1);
+        if (b->bytes) { NSData *d = [NSData dataWithBytes:b->bytes length:b->length]; [enc_ setFragmentBytes:d.bytes length:d.length atIndex:i]; }
+    }
+    if (getenv("READS")) {
+        static NSMutableDictionary *known;
+        if (!known) known = [NSMutableDictionary new];
+        NSString *file = @(getenv("READS"));
+        id<MTLTexture> t = known[file];
+        int tw = 64, th = 64, levels = 2;
+        sscanf(getenv("SIZE") ?: "", "%dx%dx%d", &tw, &th, &levels);
+        if (!t) {
+            MTLTextureDescriptor *d = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatRGBA32Float width:tw height:th mipmapped:levels > 1];
+            d.mipmapLevelCount = levels, d.storageMode = MTLStorageModeShared, d.pixelFormat = MTLPixelFormatRGBA16Float;
+            t = [[enc_ device] newTextureWithDescriptor:d];
+            const float *f = [NSData dataWithContentsOfFile:@(getenv("READS"))].bytes;
+            for (int l = 0; l < levels; l++) {
+                const int w_ = MAX(1, tw >> l), h_ = MAX(1, th >> l);
+                __fp16 *h = malloc(w_ * h_ * 8);
+                for (int n = 0; n < w_ * h_ * 4; n++) h[n] = *f++;
+                [t replaceRegion:MTLRegionMake2D(0, 0, w_, h_) mipmapLevel:l withBytes:h bytesPerRow:w_ * 8], free(h);
+            }
+            known[file] = t;
+        }
+        [enc_ setFragmentTexture:t atIndex:3];
+    }
+}
 static void drawn(NSUInteger type, NSUInteger first, NSUInteger count, id<MTLBuffer> indices, NSUInteger offset, BOOL wide) {
     if (!on) return;
     printf("pass %d draw %d: %s, primitive %lu, %lu vertices\n", pass_number, draw_number++, [objc_getAssociatedObject(state_, &name_key) UTF8String] ?: "?", (unsigned long)type, (unsigned long)count);
@@ -275,6 +340,7 @@ static void drawn(NSUInteger type, NSUInteger first, NSUInteger count, id<MTLBuf
         puts("");
     }
     for (int i = 0; i < 16; i++) if (textures_[i]) printf("  fragment texture %d: picture %d, %lu x %lu, %lu levels, format %lu%s\n", i, number(textures_[i]), (unsigned long)textures_[i].width, (unsigned long)textures_[i].height, (unsigned long)textures_[i].mipmapLevelCount, (unsigned long)textures_[i].pixelFormat, textures_[i].parentTexture ? ", a view" : "");
+    if (getenv("SAMPLERS")) for (int i = 0; i < 16; i++) if (samplers_[i]) printf("  sampler %d: %s\n", i, [objc_getAssociatedObject(samplers_[i], &name_key) UTF8String] ?: "?");
     for (int i = 0; i < 31; i++) {
         NSUInteger n = 0;
         const uint8_t *p = at_(&vertex_[i], &n);
@@ -285,7 +351,7 @@ static void drawn(NSUInteger type, NSUInteger first, NSUInteger count, id<MTLBuf
     for (int i = 0; i < 31; i++) {
         NSUInteger n = 0;
         const uint8_t *p = at_(&fragment_[i], &n);
-        if (p) bytes_("fragment buffer", i, p, i == 1 ? MIN(n, 272) : MIN(n, 128)); /* the next draw's come after that */
+        if (p) bytes_("fragment buffer", i, p, i == 1 ? MIN(n, getenv("MORE") ? 512 : 272) : MIN(n, 128)); /* the next draw's come after that */
         if (p && i == 1 && getenv("TABLE") && [objc_getAssociatedObject(state_, &name_key) hasSuffix:@"_Isup"]) corner_(p, first, count, indices, offset, wide, d);
     }
 }
@@ -331,12 +397,15 @@ static void take(id<MTLDevice> d) {
     TAKE(c, "setVertexBufferOffset:atIndex:", void, (id, SEL, NSUInteger, NSUInteger), WITH(^(id o, NSUInteger n, NSUInteger i) { vertex_[i].offset = n, own(o, s, n, i); }))
     TAKE(c, "setFragmentBuffers:offsets:withRange:", void, (id, SEL, const id *, const NSUInteger *, NSRange), WITH(^(id o, const id *x, const NSUInteger *n, NSRange r) { for (NSUInteger k = 0; k < r.length; k++) fragment_[r.location + k] = (Bound){NULL, x[k], n[k], 0}; own(o, s, x, n, r); }))
     TAKE(c, "setVertexBuffers:offsets:withRange:", void, (id, SEL, const id *, const NSUInteger *, NSRange), WITH(^(id o, const id *x, const NSUInteger *n, NSRange r) { for (NSUInteger k = 0; k < r.length; k++) vertex_[r.location + k] = (Bound){NULL, x[k], n[k], 0}; own(o, s, x, n, r); }))
+    TAKE(c, "setFragmentSamplerState:atIndex:", void, (id, SEL, id, NSUInteger), WITH(^(id o, id x, NSUInteger i) { if (i < 16) samplers_[i] = x; own(o, s, x, i); }))
+    TAKE(c, "setFragmentSamplerState:lodMinClamp:lodMaxClamp:atIndex:", void, (id, SEL, id, float, float, NSUInteger), WITH(^(id o, id x, float low, float high, NSUInteger i) { if (i < 16) samplers_[i] = x; if (on) printf("sampler %d with levels %g to %g\n", (int)i, low, high); own(o, s, x, low, high, i); }))
+    TAKE(c, "setFragmentSamplerStates:withRange:", void, (id, SEL, const id *, NSRange), WITH(^(id o, const id *x, NSRange r) { for (NSUInteger k = 0; k < r.length; k++) if (r.location + k < 16) samplers_[r.location + k] = x[k]; own(o, s, x, r); }))
     TAKE(c, "setFragmentTexture:atIndex:", void, (id, SEL, id, NSUInteger), WITH(^(id o, id x, NSUInteger i) { if (i < 16) textures_[i] = x; if (on && x) [read_ addObject:x]; own(o, s, x, i); }))
     TAKE(c, "setFragmentTextures:withRange:", void, (id, SEL, const id *, NSRange), WITH(^(id o, const id *x, NSRange r) { for (NSUInteger k = 0; k < r.length; k++) { if (r.location + k < 16) textures_[r.location + k] = x[k]; if (on && x[k]) [read_ addObject:x[k]]; } own(o, s, x, r); }))
-    TAKE(c, "drawPrimitives:vertexStart:vertexCount:", void, (id, SEL, NSUInteger, NSUInteger, NSUInteger), WITH(^(id o, NSUInteger y, NSUInteger f, NSUInteger n) { other_bytes(o), drawn(y, f, n, nil, 0, NO), own(o, s, y, f, n); }))
-    TAKE(c, "drawPrimitives:vertexStart:vertexCount:instanceCount:", void, (id, SEL, NSUInteger, NSUInteger, NSUInteger, NSUInteger), WITH(^(id o, NSUInteger y, NSUInteger f, NSUInteger n, NSUInteger k) { other_bytes(o), drawn(y, f, n, nil, 0, NO), own(o, s, y, f, n, k); }))
-    TAKE(c, "drawIndexedPrimitives:indexCount:indexType:indexBuffer:indexBufferOffset:", void, (id, SEL, NSUInteger, NSUInteger, NSUInteger, id, NSUInteger), WITH(^(id o, NSUInteger y, NSUInteger n, NSUInteger w, id x, NSUInteger f) { other_bytes(o), drawn(y, 0, n, x, f, w == 1), own(o, s, y, n, w, x, f); }))
-    TAKE(c, "drawIndexedPrimitives:indexCount:indexType:indexBuffer:indexBufferOffset:instanceCount:", void, (id, SEL, NSUInteger, NSUInteger, NSUInteger, id, NSUInteger, NSUInteger), WITH(^(id o, NSUInteger y, NSUInteger n, NSUInteger w, id x, NSUInteger f, NSUInteger k) { other_bytes(o), drawn(y, 0, n, x, f, w == 1), own(o, s, y, n, w, x, f, k); }))
+    TAKE(c, "drawPrimitives:vertexStart:vertexCount:", void, (id, SEL, NSUInteger, NSUInteger, NSUInteger), WITH(^(id o, NSUInteger y, NSUInteger f, NSUInteger n) { if (skip_()) return; other_bytes(o), enc_ = o, poke_(), drawn(y, f, n, nil, 0, NO), own(o, s, y, f, n); }))
+    TAKE(c, "drawPrimitives:vertexStart:vertexCount:instanceCount:", void, (id, SEL, NSUInteger, NSUInteger, NSUInteger, NSUInteger), WITH(^(id o, NSUInteger y, NSUInteger f, NSUInteger n, NSUInteger k) { if (skip_()) return; other_bytes(o), enc_ = o, poke_(), drawn(y, f, n, nil, 0, NO), own(o, s, y, f, n, k); }))
+    TAKE(c, "drawIndexedPrimitives:indexCount:indexType:indexBuffer:indexBufferOffset:", void, (id, SEL, NSUInteger, NSUInteger, NSUInteger, id, NSUInteger), WITH(^(id o, NSUInteger y, NSUInteger n, NSUInteger w, id x, NSUInteger f) { if (skip_()) return; other_bytes(o), enc_ = o, poke_(), drawn(y, 0, n, x, f, w == 1), own(o, s, y, n, w, x, f); }))
+    TAKE(c, "drawIndexedPrimitives:indexCount:indexType:indexBuffer:indexBufferOffset:instanceCount:", void, (id, SEL, NSUInteger, NSUInteger, NSUInteger, id, NSUInteger, NSUInteger), WITH(^(id o, NSUInteger y, NSUInteger n, NSUInteger w, id x, NSUInteger f, NSUInteger k) { if (skip_()) return; other_bytes(o), enc_ = o, poke_(), drawn(y, 0, n, x, f, w == 1), own(o, s, y, n, w, x, f, k); }))
     TAKE(c, "endEncoding", void, (id, SEL), WITH(^(id o) {
         own(o, s);
         if (!on || !folder || !now_) return;
@@ -361,6 +430,11 @@ static void take(id<MTLDevice> d) {
         objc_setAssociatedObject(p_, &layout_key, [x.vertexDescriptor copy], OBJC_ASSOCIATION_RETAIN);
     };
     note = [note copy];
+    TAKE(c, "newSamplerStateWithDescriptor:", id, (id, SEL, id), WITH(^id(id o, MTLSamplerDescriptor *x) {
+        id m = own(o, s, x);
+        if (m) objc_setAssociatedObject(m, &name_key, [NSString stringWithFormat:@"filters %d %d, levels %d from %g to %g, address %d %d, normalized %d", (int)x.minFilter, (int)x.magFilter, (int)x.mipFilter, x.lodMinClamp, x.lodMaxClamp, (int)x.sAddressMode, (int)x.tAddressMode, x.normalizedCoordinates], OBJC_ASSOCIATION_RETAIN);
+        return m;
+    }))
     TAKE(c, "newRenderPipelineStateWithDescriptor:error:", id, (id, SEL, id, NSError **), WITH(^id(id o, id x, NSError **r) { id p_ = own(o, s, x, r); note(p_, x); return p_; }))
     TAKE(c, "newRenderPipelineStateWithDescriptor:options:reflection:error:", id, (id, SEL, id, NSUInteger, id *, NSError **), WITH(^id(id o, id x, NSUInteger n, id *f, NSError **r) { id p_ = own(o, s, x, n, f, r); note(p_, x); return p_; }))
     TAKE(c, "newRenderPipelineStateWithDescriptor:completionHandler:", void, (id, SEL, id, id), WITH(^(id o, id x, void (^done)(id, NSError *)) { MTLRenderPipelineDescriptor *y = [x copy]; own(o, s, x, [^(id p_, NSError *r) { note(p_, y), done(p_, r); } copy]); }))
@@ -386,8 +460,9 @@ int main(int argc, char **argv) {
         [CATransaction commit];
         if (argc < 4) return 0;
         if (which < 0) return puts("no such case"), 2;
+        if (getenv("OURS")) mac = ours; /* OURS=1: the plug-in draws, nothing is recorded; for a comparison */
         id<MTLCommandQueue> q = [mac newCommandQueue];
-        MTLTextureDescriptor *t = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:getenv("HALF") ? MTLPixelFormatRGBA16Float : MTLPixelFormatBGRA8Unorm width:RW height:RH mipmapped:NO];
+        MTLTextureDescriptor *t = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:getenv("HALF") ? MTLPixelFormatRGBA16Float : MTLPixelFormatBGRA8Unorm width:RW height:RH mipmapped:NO]; /* HALF=1: exact colors */
         t.usage = MTLTextureUsageRenderTarget | MTLTextureUsageShaderRead, t.storageMode = MTLStorageModeShared;
         id<MTLTexture> x = [mac newTextureWithDescriptor:t];
         CARenderer *r = [CARenderer rendererWithMTLTexture:x options:@{kCARendererMetalCommandQueue : q}];
@@ -396,8 +471,9 @@ int main(int argc, char **argv) {
         r.layer = root, r.bounds = CGRectMake(0, 0, RW, RH);
         [CATransaction commit], [CATransaction flush];
         CGColorRef behind = CGColorRetain(root.backgroundColor);
-        for (int i = 0; i < 6; i++) @autoreleasepool {
-            on = i == 5; /* by then the specialized shaders are there */
+        const int last = getenv("STILL") ? 11 : 5; /* STILL=1: later, when the shape comes from a picture of its own */
+        for (int i = 0; i <= last; i++) @autoreleasepool {
+            on = i == last; /* by then the specialized shaders are there */
             [r beginFrameAtTime:CACurrentMediaTime() timeStamp:NULL], [r addUpdateRect:r.bounds], [r render], [r endFrame];
             id<MTLCommandBuffer> c = [q commandBuffer];
             [c commit], [c waitUntilCompleted];
@@ -407,14 +483,51 @@ int main(int argc, char **argv) {
             root.backgroundColor = i % 2 ? behind : CGColorCreateSRGB(.2, .35, .6, 1);
             if (i % 2) for (CALayer *l in root.sublayers) l.shadowRadius += .001;
             else if (i) for (CALayer *l in root.sublayers) l.shadowRadius -= .001;
-            if (i == 4) root.backgroundColor = behind;
+            if (i == last - 1) root.backgroundColor = behind;
+            if (getenv("ROUND")) circular(root);
             [CATransaction commit], [CATransaction flush];
+        }
+        /* SWEEP=FILE: many of these in one go, a line "FILE for READS|POKE" each; the pictures follow each other in FILE.out, half floats */
+        if (getenv("SWEEP")) {
+            NSArray *lines = [[NSString stringWithContentsOfFile:@(getenv("SWEEP")) encoding:4 error:nil] componentsSeparatedByString:@"\n"];
+            FILE *f = fopen([[@(getenv("SWEEP")) stringByAppendingString:@".out"] UTF8String], "wb");
+            static uint8_t p[RW * RH * 8];
+            int k = 0;
+            for (NSString *l in lines) @autoreleasepool {
+                NSArray *w = [l componentsSeparatedByString:@"|"];
+                if (w.count != 2) continue;
+                [w[0] length] ? setenv("READS", [w[0] UTF8String], 1) : unsetenv("READS"), setenv("POKE", [w[1] UTF8String], 1);
+                [CATransaction begin], [CATransaction setDisableActions:YES];
+                /* after six pictures the shape comes from a picture of its own, and another function draws the pane: STILL=1 */
+                if (!getenv("STILL") && k % 4 == 0) root = group(argv[2], which), r.layer = root;
+                for (CALayer *s_ in root.sublayers) s_.shadowRadius += k % 2 ? .001 : -.001;
+                static CALayer *all; /* a hardly visible change everywhere, so that everything is drawn again */
+                if (all.superlayer != root) all = [CALayer layer], all.frame = root.bounds, [root insertSublayer:all atIndex:0];
+                all.backgroundColor = CGColorCreateSRGB(k % 2 ? 1 : 0, 0, 0, 1e-6);
+                k++;
+                [CATransaction commit], [CATransaction flush];
+                on = YES;
+                [r beginFrameAtTime:CACurrentMediaTime() timeStamp:NULL], [r addUpdateRect:r.bounds], [r render], [r endFrame];
+                on = NO;
+                id<MTLCommandBuffer> c = [q commandBuffer];
+                [c commit], [c waitUntilCompleted];
+                [x getBytes:p bytesPerRow:RW * 8 fromRegion:MTLRegionMake2D(0, 0, RW, RH) mipmapLevel:0], fwrite(p, sizeof(p), 1, f);
+            }
+            fclose(f);
+            return 0;
         }
         if (getenv("TABLE")) {
             static uint8_t p[RW * RH * 4];
             [x getBytes:p bytesPerRow:RW * 4 fromRegion:MTLRegionMake2D(0, 0, RW, RH) mipmapLevel:0], table(p);
         }
-        if (folder) {
+        if (folder && getenv("HALF")) {
+            static uint8_t p[RW * RH * 8];
+            [x getBytes:p bytesPerRow:RW * 8 fromRegion:MTLRegionMake2D(0, 0, RW, RH) mipmapLevel:0];
+            NSString *at = [NSString stringWithFormat:@"%s/%s-%@", folder, argv[2], [@(argv[3]) stringByReplacingOccurrencesOfString:@" " withString:@"_"]];
+            [[NSFileManager defaultManager] createDirectoryAtPath:at withIntermediateDirectories:YES attributes:nil error:nil];
+            [[NSData dataWithBytes:p length:sizeof(p)] writeToFile:[at stringByAppendingString:@"/picture-512x384-format115.raw"] atomically:NO];
+            for (NSArray *c in copies) [[NSData dataWithBytes:[c[0] contents] length:[c[0] length]] writeToFile:[at stringByAppendingFormat:@"/%@", c[1]] atomically:NO];
+        } else if (folder) {
             static uint8_t p[RW * RH * 4];
             if (!getenv("HALF")) [x getBytes:p bytesPerRow:RW * 4 fromRegion:MTLRegionMake2D(0, 0, RW, RH) mipmapLevel:0];
             NSString *at = [NSString stringWithFormat:@"%s/%s-%@", folder, argv[2], [@(argv[3]) stringByReplacingOccurrencesOfString:@" " withString:@"_"]];

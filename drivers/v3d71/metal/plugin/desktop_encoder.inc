@@ -1033,6 +1033,7 @@ static BOOL rv_coordinate_limits(MalumV3DRenderCommandEncoder *enc, float to[4])
                     float value = rv_half_to_float(h);
                     if (k < 20 && !rv_isfinite(value)) matrixAvailable = 0;
                     R.hk[k] = rv_isfinite(value) ? value : 0;
+                    if ((k == 2 || k == 7) && value > 1e30f) R.dark |= k == 2 ? 1 : 2; /* for rv_kfh */
                 }
             }
         }
@@ -1587,6 +1588,17 @@ static BOOL rv_coordinate_limits(MalumV3DRenderCommandEncoder *enc, float to[4])
                     memcpy(&h, bu + 80, 2);
                     R.blurDivA = (rv_half_to_float(h) != 0.0f);
                 }
+            }
+        }
+        if (bOk && R.blurLevel && bl >= 4) { /* the first number says which level is read */
+            float from;
+            memcpy(&from, bu, sizeof(from));
+            uint8_t *lp = NULL;
+            NSUInteger lpitch = 0, lw = 0, lh = 0;
+            if (from >= 1.0f && from < 32.0f && malum_tex_level(tex0, (NSUInteger)from, &lp, &lpitch, &lw, &lh)) {
+                const size_t before = (size_t)(lp - R.t0.base);
+                R.t0.len = before < R.t0.len ? R.t0.len - before : 0;
+                R.t0.base = lp, R.t0.pitch = lpitch, R.t0.w = (int)lw, R.t0.h = (int)lh;
             }
         }
         R.blurEdr = 1.0f;
