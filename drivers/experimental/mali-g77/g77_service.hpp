@@ -121,6 +121,11 @@ class Service : public Events {
     void collect();
     bool work_to_collect() const;
     bool busy() const { return completed_ < submitted_; }
+    // The GPU takes no more jobs until the next start: it was halted, or did not come back from a reset.
+    bool given_up() {
+        const GpuLock l(platform_);
+        return gpu_.dead();
+    }
     // Under the spin lock: has a whole job ended since the last call? If not, a look at the queue finds nothing new.
     bool ended() {
         const bool any = ended_;

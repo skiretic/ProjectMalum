@@ -130,7 +130,8 @@ static id rv_addon_device(const char *symbol, mach_port_t port) {
 /* Which applications get a device: every one that gpu-programs.txt does not send to the CPU (gpu_programs.h), if the
  * kext lets it in (malum_gpu_apps=1: three programs, 2: all). Without one, macOS draws with Core Graphics and CoreImage.
  * A device that cannot do anything is worse than none: MetalPerformanceShaders aborts the process (iconservicesagent did
- * with the CPU plug-in's device). So the first buffer is tried here. */
+ * with the CPU plug-in's device). So the first buffer is tried here, and a GPU that was given up counts as none: it still
+ * has memory for WindowServer, which draws there with the CPU, but does no job for anybody. */
 static int rv_program_rule(const char *program) {
     char text[8192];
     const int fd = open(MALUM_GPU_PROGRAMS, 0 /* O_RDONLY */);
@@ -149,6 +150,12 @@ static BOOL rv_g77_serves(const char *program, mach_port_t port) {
     }
     mach_port_t conn = 0;
     if (IOServiceOpen(port, mach_task_self(), 0, &conn) != KERN_SUCCESS) return NO;
+    MalumGpuInfo info;
+    if (malum_probe_gpu(conn, &info) && info.hub_ident2 == MALUM_G77_GIVEN_UP) {
+        IOServiceClose(conn);
+        malum_public_log("the GPU was given up: this application draws with the CPU");
+        return NO;
+    }
     uint64_t buffer[3] = {0, 0, 0};
     const BOOL works = rv_create_bo(conn, 4096, buffer);
     if (works)

@@ -557,6 +557,8 @@ IOReturn client_method(void *self, uint32_t method, IOExternalMethodArguments *a
         info->board_rev = MALUM_BOARD_G77;
         info->hub_ident0 = g->hardware.gpu->info().id;
         info->hub_ident1 = g->hardware.simulated ? uint32_t{MALUM_G77_SIMULATED} : 0u;
+        const Locked l;
+        info->hub_ident2 = g->service.given_up() ? uint32_t{MALUM_G77_GIVEN_UP} : 0u;
         a.structureOutputSize = sizeof(*info);
         return kIOReturnSuccess;
     }

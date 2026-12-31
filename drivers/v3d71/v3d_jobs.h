@@ -154,8 +154,9 @@ static inline int malum_disjoint_jobs(const uint32_t *a, uint32_t na, const uint
 
 // board_rev in MalumGpuInfo where there is no V3D (its fields are all zero). MALUM_BOARD_G77: a Mali-G77 behind these
 // requests, whose job chains take the place of the control lists; hub_ident0 is its ID, and hub_ident1 is
-// MALUM_G77_SIMULATED for the software GPU of tests/g77.
-enum { MALUM_BOARD_G77 = 0x9080, MALUM_G77_SIMULATED = 0x53494d };
+// MALUM_G77_SIMULATED for the software GPU of tests/g77. hub_ident2 is MALUM_G77_GIVEN_UP once the driver takes no more
+// jobs until the next start, from anybody, and 0 before: also while a program or WindowServer leaves the GPU alone for a time.
+enum { MALUM_BOARD_G77 = 0x9080, MALUM_G77_SIMULATED = 0x53494d, MALUM_G77_GIVEN_UP = 0x474f4e45 };
 
 // True when cand can safely pre-clean its BOs while cur's RCL is about to run:
 // no BO written by cur (bit clear in cur_reads) may appear in cand's BO list.

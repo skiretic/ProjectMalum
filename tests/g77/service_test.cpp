@@ -166,6 +166,7 @@ void dies_in_submit() {
             CHECK(s.done && s.failed && s.failed_last == number && !h.service.busy());
         }
         h.memory.during_sync = nullptr;
+        CHECK(h.service.given_up());
         CHECK(h.service.submit(render(j, true), Mine, number) == Result::Offline);
         CHECK(h.service.destroy(j.handle, Mine) == Result::Ok);
         h.memory.lock_gpu();
@@ -173,6 +174,7 @@ void dies_in_submit() {
         h.gpu.allow_start();
         CHECK(h.gpu.start() == Gpu::Error::None);
         h.memory.unlock_gpu();
+        CHECK(!h.service.given_up());
     }
     released_under_a_job(); // and it works again
 }
@@ -249,7 +251,7 @@ void apart() {
     CHECK(b.run(0, 0, nb, 126) == Result::Ok && a.run(a.data_va + 8, 13, na) == Result::Ok);
     h.progress(true);
     clock_runs(4);
-    CHECK(h.gpu.resets() == resets + 1 && h.service.status(nb).failed);
+    CHECK(h.gpu.resets() == resets + 1 && h.service.status(nb).failed && !h.service.given_up());
     CHECK(h.service.status(na).done && !h.service.status(na).failed && a.value(8) == 13 && h.service.desktop_failed() == failed);
     // it goes while its job runs: the memory stays until the job has ended
     b.run(b.data_va, 44, nb);
@@ -587,7 +589,7 @@ void spoiled_desktop() {
         seen += i <= 4;
         CHECK(other.value() == 100 + i && display.value() == 200 + i);
     }
-    CHECK(seen == 4 && !h.service.spoil_left() && h.service.desktop_failed() == failed + 4 && h.service.failed() == all + 4 && h.gpu.resets() == resets);
+    CHECK(seen == 4 && !h.service.spoil_left() && h.service.desktop_failed() == failed + 4 && h.service.failed() == all + 4 && h.gpu.resets() == resets && !h.service.given_up());
     h.service.owner_gone(Display), h.service.owner_gone(Other);
 }
 

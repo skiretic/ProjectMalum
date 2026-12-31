@@ -235,6 +235,7 @@ kern_return_t code(Result r) {
     default: return kIOReturnUnsupported;
     }
 }
+unsigned long refused;
 // The job after so many others gets an address without memory, as in malum_gpu_desktop_fault: the GPU says that it has failed.
 void maybe_spoil() {
     if (spoil_after != ~0u && !spoil_after--) host().service.spoil_desktop(1, 0);
@@ -251,7 +252,7 @@ kern_return_t call(uint32_t method, const uint64_t *in, uint32_t nin, const void
     case MALUM_GPU_INFO: {
         if (!os || *osn < sizeof(MalumGpuInfo)) return kIOReturnBadArgument;
         MalumGpuInfo i = {};
-        i.board_rev = MALUM_BOARD_G77, i.hub_ident1 = MALUM_G77_SIMULATED;
+        i.board_rev = MALUM_BOARD_G77, i.hub_ident1 = MALUM_G77_SIMULATED, i.hub_ident2 = h.service.given_up() ? MALUM_G77_GIVEN_UP : 0;
         memcpy(os, &i, sizeof(i));
         return kIOReturnSuccess;
     }
@@ -288,6 +289,7 @@ kern_return_t call(uint32_t method, const uint64_t *in, uint32_t nin, const void
                 if (Pages *p = h.service.pages(q.bo_handles[i] & ~(MALUM_JOB_CLEAN | MALUM_JOB_READS), Owner)) h.memory.look_for_unclean(*p, h.service.status(0).submitted + 1);
         maybe_spoil();
         const Result r = h.service.submit(q, Owner, number);
+        refused += r == Result::Offline;
         if (r == Result::Ok) h.named(q.bo_handles, q.bo_count, q.flags, number);
         h.progress(false);
         if (r != Result::Ok) return code(r);
@@ -300,6 +302,7 @@ kern_return_t call(uint32_t method, const uint64_t *in, uint32_t nin, const void
         CHECK(isn == sizeof(MalumQueuedCsd));
         maybe_spoil();
         const Result r = h.service.submit(*(const MalumQueuedCsd *)is, Owner, number);
+        refused += r == Result::Offline;
         if (const auto *c = (const MalumQueuedCsd *)is; r == Result::Ok) h.named(c->bo_handles, c->bo_count, 0, number);
         h.progress(false);
         if (r != Result::Ok) return code(r);
@@ -327,6 +330,14 @@ extern "C" {
 // what the kernel has made since the start: bytes, and buffers of 32 MiB and more; and what there is now
 void host_made(unsigned long out[3]) { std::lock_guard l(host().lock); out[0] = made, out[1] = made_large, out[2] = host().memory.live_bytes; }
 unsigned long host_jobs(void) { std::lock_guard l(host().lock); return host().service.status(0).submitted; }
+// As the kext does it after too many failed jobs of the desktop.
+void host_give_up(void) {
+    Host &h = host();
+    std::lock_guard l(h.lock);
+    h.memory.lock_gpu(), h.gpu.halt(), h.memory.unlock_gpu(), h.service.collect();
+}
+// Jobs that a program sent after that.
+unsigned long host_refused(void) { std::lock_guard l(host().lock); return refused; }
 void host_spoil(unsigned after) { std::lock_guard l(host().lock); spoil_after = after; }
 void host_coherent(void) { host().memory.coherent = true; }
 void host_clean_lines(const void *at, size_t bytes) { if (watch_caches()) { std::lock_guard l(host().lock); host().memory.clean_here(at, bytes); } } // from the plug-in
