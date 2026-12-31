@@ -186,7 +186,7 @@ struct Program {
     u64 owner;
     u32 code, code_va, data, data_va;
     explicit Program(u64 o) : owner(o) {
-        CHECK(h.service.create(4096, owner, code, code_va) == Result::Ok && h.service.create(16384, owner, data, data_va) == Result::Ok);
+        CHECK(h.service.create(4096, owner, code, code_va) == Result::Ok && h.service.create(16384, owner, data, data_va, malum_buffer_kind("vertices")) == Result::Ok);
         h.service.pages(code, owner)->cpu_mapped = h.service.pages(data, owner)->cpu_mapped = true;
     }
     // one job of its own kind: writes 'value' to 'to', or hangs
@@ -238,6 +238,11 @@ void apart() {
     Service::Failure f{};
     CHECK(h.service.status(nb).failed && h.service.failure(nb, f) && f.has_address && f.address == va);
     CHECK(f.owner == Other && f.near_va && f.near_va + f.near_bytes <= va && f.near_bytes && !f.gone_bytes); // its own last buffer, not the desktop's
+    // and what the program calls it, and that the GPU wanted to write
+    char kind[9];
+    CHECK(!strcmp(malum_buffer_kind_name(f.near_kind, kind), "vertices"), "%s", kind);
+    CHECK(f.access == 3, "%u", f.access);
+    CHECK(!strcmp(malum_buffer_kind_name(malum_buffer_kind("longer than eight"), kind), "longer t") && !strcmp(malum_buffer_kind_name('a' | 7 << 8, kind), "a?") && !strcmp(malum_buffer_kind_name(0, kind), "unknown"));
     // a job that uses a buffer after it went away: the report says so
     u32 brief, brief_va;
     CHECK(h.service.create(4096, Other, brief, brief_va) == Result::Ok && h.service.destroy(brief, Other) == Result::Ok);

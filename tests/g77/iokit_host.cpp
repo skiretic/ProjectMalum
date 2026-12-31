@@ -141,6 +141,7 @@ Host::Host() {
     CHECK(gpu.start() == Gpu::Error::None);
     memory.unlock_gpu();
     CHECK(service.start());
+    if (getenv("G77_GUARD")) service.guard = (u32)atoi(getenv("G77_GUARD")) << 10; // KiB without memory behind each buffer
     if (!getenv("G77_FOREIGN")) service.desktop(1); // else an ordinary program, with its limits
 }
 Host &host() {
@@ -177,13 +178,13 @@ bool Host::step(unsigned slot) {
 void Host::progress_to(u64 number) {
     for (unsigned idle = 0; idle < 4;) {
         service.collect();
-        if (service.status(number).done) return;
+        if (service.status(number).done) return tell_failure();
         bool moved = step(1); // draws and kernels before the pictures
         memory.lock_gpu();
         if (soft.raw) gpu.job_interrupt(), moved = true;
         memory.unlock_gpu();
         service.collect();
-        if (service.status(number).done) return;
+        if (service.status(number).done) return tell_failure();
         moved |= step(0);
         memory.lock_gpu();
         if (soft.mmu_raw) gpu.mmu_interrupt(), moved = true;
@@ -192,6 +193,15 @@ void Host::progress_to(u64 number) {
         idle = moved ? 0 : idle + 1;
     }
     service.collect();
+}
+// what the kext's log says of a failed job (mt6893_gpu_client.cpp)
+void Host::tell_failure() {
+    Service::Failure f;
+    const u64 last = service.status(0).failed_last;
+    if (last == failure_told || !service.failure(last, f)) return;
+    failure_told = last;
+    char kind[9];
+    printf("job %llu FAILED: status %#x, address %#llx (%s); buffer before it: %#llx, %llu bytes, \"%s\"%s\n", f.number, f.status, f.has_address ? f.address : 0, malum_access_name(f.access), f.near_va, f.near_bytes, malum_buffer_kind_name(f.near_kind, kind), f.near_named ? ", of this job" : "");
 }
 void Host::progress(bool all) {
     if (!all && late()) return service.collect();
@@ -206,6 +216,7 @@ void Host::progress(bool all) {
         if (all && !moved) break;
     }
     service.collect();
+    tell_failure();
 }
 
 namespace {
@@ -257,8 +268,9 @@ kern_return_t call(uint32_t method, const uint64_t *in, uint32_t nin, const void
         return kIOReturnSuccess;
     }
     case MALUM_CREATE_BUFFER: {
+        if (nin == 2 && getenv("G77_OLD_KERNEL")) return kIOReturnBadArgument;
         if (host_refuse > 0) return host_refuse--, kIOReturnNoMemory;
-        const Result r = no_memory(in[0]) ? Result::NoMemory : h.service.create(in[0], Owner, handle, va);
+        const Result r = no_memory(in[0]) ? Result::NoMemory : h.service.create(in[0], Owner, handle, va, nin == 2 ? in[1] : 0);
         if (r != Result::Ok) return code(r);
         out[0] = handle, out[1] = va, out[2] = h.service.pages(handle, Owner)->bytes;
         *nout = 3;
@@ -329,6 +341,7 @@ kern_return_t call(uint32_t method, const uint64_t *in, uint32_t nin, const void
 extern "C" {
 // what the kernel has made since the start: bytes, and buffers of 32 MiB and more; and what there is now
 void host_made(unsigned long out[3]) { std::lock_guard l(host().lock); out[0] = made, out[1] = made_large, out[2] = host().memory.live_bytes; }
+unsigned long long host_failed(void) { std::lock_guard l(host().lock); return host().service.failed(); }
 unsigned long host_jobs(void) { std::lock_guard l(host().lock); return host().service.status(0).submitted; }
 // As the kext does it after too many failed jobs of the desktop.
 void host_give_up(void) {
@@ -394,9 +407,9 @@ void host_report() {
     printf("memory: up to %llu MiB, %llu refusals\n", most_memory >> 20, refusals);
     if (getenv("G77_CLEANS")) // the kernel's cleaning by the size of the buffer, each before or after a job
         for (auto &[what, n] : h.memory.cleans) printf("cleaned: %8llu bytes%s, %llu times\n", what.first, what.second ? " of a surface" : "", n);
-    printf("software GPU: %llu threadgroups, %llu vertices, %llu triangles, %llu quads, %llu pixels written, tiles: %llu visited, %llu loaded, %llu stored; "
+    printf("software GPU: %llu threadgroups, %llu vertices and %llu beside them, %llu triangles, %llu quads, %llu pixels written, tiles: %llu visited, %llu loaded, %llu stored; "
            "heap up to %llu KiB, %llu times full; %llu NIR instructions; %d complaints\n",
-           h.soft.groups, h.soft.vertices, h.soft.primitives, h.soft.quads, h.soft.pixels, h.soft.tiles_visited, h.soft.tiles_loaded, h.soft.tiles_stored,
+           h.soft.groups, h.soft.vertices, h.soft.extra_vertices, h.soft.primitives, h.soft.quads, h.soft.pixels, h.soft.tiles_visited, h.soft.tiles_loaded, h.soft.tiles_stored,
            h.soft.heap_peak >> 10, h.soft.heaps_full, h.soft.instructions, errors);
 }
 __attribute__((destructor)) static void report() { host_report(); fflush(stdout); if (errors) _exit(1); }

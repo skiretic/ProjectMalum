@@ -234,10 +234,10 @@ struct Model : Io {
         if (status == 1) raw |= 1u << n;
         else { raw |= 0x10000u << n; s[n].halted = true; }
     }
-    void fault(unsigned n, u64 va) {
+    void fault(unsigned n, u64 va, bool write = false) {
         const unsigned a = s[n].config & 15;
         s[n].faulted = s[n].walking = true, s[n].at = va; // the job waits for the translation
-        r[0x2400 + a * 0x40 + 0x1c] = 0x2c3; r[0x2400 + a * 0x40 + 0x20] = (u32)va; r[0x2400 + a * 0x40 + 0x24] = va >> 32;
+        r[0x2400 + a * 0x40 + 0x1c] = write ? 0x3c3 : 0x2c3; r[0x2400 + a * 0x40 + 0x20] = (u32)va; r[0x2400 + a * 0x40 + 0x24] = va >> 32;
         mmu_raw |= 1u << a;
     }
     // One thing happens in a slot: a waiting job starts, or the running chain runs to its end.
@@ -268,7 +268,7 @@ struct Model : Io {
             if (type == G77_JOB_WRITE_VALUE) {
                 const u64 to = j[8] | (u64)j[9] << 32;
                 u32 *p = (u32 *)translate(a, to, true);
-                if (!p) { fault(n, to); return true; }
+                if (!p) { fault(n, to, true); return true; }
                 *p = j[12];
             } else if (u32 status = 0; shade(a, va, type, &status, &bad)) {
                 if (x.stuck) return true;

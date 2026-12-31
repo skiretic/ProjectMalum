@@ -1061,6 +1061,33 @@ void SoftGpu::vertex_job(u64 job, u32 *status) {
             }
             if (live) CHECK(nx_run(s.p, &e, live), "%s", s.error);
         }
+        // Index-driven vertex shading takes vertices in groups of four neighbouring index values: where one is used, the others are
+        // shaded, too, and read their attributes (Arm GPU Best Practices, "index-driven vertex shading"; Arm advises to pad vertex
+        // data for that). Nobody gets their results. G77_GROUPS=0: only the vertices that are used.
+        static const bool grouped = !getenv("G77_GROUPS") || atoi(getenv("G77_GROUPS"));
+        if (!grouped) continue;
+        std::vector<u32> used;
+        for (unsigned i = 0; i < count; i++) if (!ends(i)) used.push_back(index[i]);
+        std::sort(used.begin(), used.end());
+        used.erase(std::unique(used.begin(), used.end()), used.end());
+        std::vector<u32> more;
+        for (size_t i = 0; i < used.size(); i++) {
+            if (i && used[i] / 4 == used[i - 1] / 4) continue;
+            for (u32 k = used[i] & ~3u, n = 0; n < 4; n++, k++) if (!std::binary_search(used.begin(), used.end(), k)) more.push_back(k);
+        }
+        s.sizes = nullptr;
+        e.vertex_out = [](void *, bool, uint32_t, uint32_t, const void *, uint32_t) { return true; };
+        e.store = [](void *, uint64_t, const void *, uint32_t) { return true; };
+        for (unsigned n = 0; n < instances; n++)
+            for (size_t v = 0; v < more.size(); v += NX_LANES) {
+                u32 live = 0;
+                for (unsigned l = 0; l < NX_LANES; l++) {
+                    e.vertex[l] = j[9] + more[std::min(v + l, more.size() - 1)], e.instance[l] = n, e.packet[l] = 0;
+                    live |= (u32)(v + l < more.size()) << l;
+                }
+                CHECK(nx_run(s.p, &e, live), "%s", s.error);
+                extra_vertices += (u64)__builtin_popcount(live);
+            }
     }
     vertices += total;
     instructions += nx_instructions, nx_instructions = 0;

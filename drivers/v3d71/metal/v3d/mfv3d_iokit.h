@@ -133,6 +133,8 @@ void mf_marked_tell(void (*say)(const char *), uint64_t others);
  * for that ("bufwait" in malum_on) */
 extern bool mf_iokit_buffers_wait;
 void mf_iokit_before_buffers(uint32_t conn);
+/* MALUM_CREATE_BUFFER, with what the buffer is for where the kernel takes that (malum_buffer_kind). Returns a kern_return_t. */
+int mf_iokit_create(uint32_t conn, uint64_t bytes, const char *kind, uint64_t out[3], uint32_t *count);
 extern bool mf_check_on;
 void mf_check_set(bool on, void (*say)(const char *));
 void mf_check_range(uint64_t id, const char *kind, const void *map, uint64_t lo, uint64_t hi);

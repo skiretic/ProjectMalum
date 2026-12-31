@@ -61,6 +61,8 @@ struct Host {
     bool step(unsigned slot);
     void named(const g77::u32 *handles, g77::u32 count, g77::u32 flags, g77::u64 job); // which buffers it calls clean
     void progress_to(g77::u64 number); // until that job is done, and no further
+    void tell_failure();
+    g77::u64 failure_told = 0;
     void progress(bool all); // the hardware goes on; all: until nothing is left
 };
 Host &host();

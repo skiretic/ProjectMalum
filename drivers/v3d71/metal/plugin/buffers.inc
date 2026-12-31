@@ -28,7 +28,12 @@ static rv_lock_t gRvMapLock;
 static void rv_heap_release_range(MalumV3DHeap *h, NSUInteger off);
 /* MALUM_CREATE_BUFFER. When the kernel refuses, this process gives back the GPU memory it only
  * keeps for reuse (mfrp_reclaim: shadow copies, pooled scratch, idle job pools) and asks again. */
-static BOOL rv_create_bo(mach_port_t conn, uint64_t bytes, uint64_t out3[3]) {
+#ifdef MALUM_G77_METAL
+extern int mf_iokit_create(uint32_t conn, uint64_t bytes, const char *kind, uint64_t out[3],
+                           uint32_t *count); /* mfv3d_iokit.h */
+#endif
+/* kind: what it is for, eight letters; the kernel names it when a job reads behind it */
+static BOOL rv_create_bo(mach_port_t conn, uint64_t bytes, const char *kind, uint64_t out3[3]) {
     for (int attempt = 0;; ++attempt) {
         uint64_t in1 = bytes;
         uint32_t oc = 3;
@@ -39,7 +44,12 @@ static BOOL rv_create_bo(mach_port_t conn, uint64_t bytes, uint64_t out3[3]) {
         kern_return_t kr;
         {
             MF_STALL(MF_STALL_ALLOCATE, bytes);
+#ifdef MALUM_G77_METAL
+            kr = mf_iokit_create(conn, in1, kind, out3, &oc);
+#else
+            (void)kind;
             kr = IOConnectCallScalarMethod(conn, MALUM_CREATE_BUFFER, &in1, 1, out3, &oc);
+#endif
         }
         if (kr == KERN_SUCCESS && out3[0]) return YES;
         if (attempt || !mfrp_reclaim()) return NO;
@@ -62,7 +72,7 @@ static uint32_t rv_tex_reback(MalumV3DTexture *t) {
     t->_rvBoRetryNs = now + 100000000ull;
     const NSUInteger bytes = t->_allocationBytes ? t->_allocationBytes : 4096u;
     uint64_t out3[3];
-    if (rv_create_bo(gDev.conn, bytes, out3)) {
+    if (rv_create_bo(gDev.conn, bytes, "texture", out3)) {
         mach_vm_address_t addr = 0;
         mach_vm_size_t sz = 0;
         if (IOConnectMapMemory64(gDev.conn, (uint32_t)out3[0], mach_task_self(), &addr, &sz,
@@ -204,7 +214,7 @@ static int rv_set_owner(uint32_t identity) {
     _device = dev; _conn = conn; _length = len ? len : 4096;
     if (gDev.useHwBo && _conn) {
         uint64_t out3[3] = {0, 0, 0};
-        if (rv_create_bo(_conn, _length, out3)) {
+        if (rv_create_bo(_conn, _length, "buffer", out3)) {
             _boHandle = (uint32_t)out3[0]; _gpuVa = (uint32_t)out3[1];
             if (noMap && _boHandle && _gpuVa) {
                 _rvNoMap = YES;
@@ -466,7 +476,7 @@ static BOOL rv_buf_gpu(MalumV3DBuffer *b, uint32_t *handle, uint32_t *va) {
          * a CoreImage kernel - needs the mirror as much as an application's buffer does */
         if (!b->_mirHandle && (gDev.useHwBo || gDev.isWindowServer) && gDev.conn) {
             uint64_t out3[3] = {0, 0, 0};
-            if (rv_create_bo(gDev.conn, b->_length, out3)) {
+            if (rv_create_bo(gDev.conn, b->_length, "mirror", out3)) {
                 mach_vm_address_t addr = 0;
                 mach_vm_size_t sz = 0;
                 if (IOConnectMapMemory64(gDev.conn, (uint32_t)out3[0], mach_task_self(), &addr, &sz,

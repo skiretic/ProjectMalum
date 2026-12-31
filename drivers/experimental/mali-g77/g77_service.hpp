@@ -50,11 +50,14 @@ class Service : public Events {
         8; // an owner with so many failed jobs gets no more; the desktop's are counted only
 
     Service(Gpu &gpu, Platform &platform) : gpu_(gpu), platform_(platform) {}
+    // Unmapped memory between buffers: a shader that runs past the end faults instead of reading the next one. Tests take more.
+    u32 guard = 4096;
     bool start(); // the GPU has started
     void stop();
     void desktop(u64 owner); // before its first buffer
 
-    Result create(u64 bytes, u64 owner, u32 &handle, u32 &va);
+    // kind: what the program calls it (malum_buffer_kind), only for the log. 0: it has not said.
+    Result create(u64 bytes, u64 owner, u32 &handle, u32 &va, u64 kind = 0);
     // Memory of somebody else (a surface). Offline: the GPU may still reach it, so it must never be given back.
     Result adopt(const Pages &pages, u64 owner, u32 &handle, u32 &va);
     Result destroy(u32 handle, u64 owner);
@@ -108,6 +111,8 @@ class Service : public Events {
         bool desktop;    // one of its clients
         // the address was in a buffer that went away: how many jobs had been submitted since. 0 bytes: it was not.
         u64 gone_va, gone_bytes, gone_jobs;
+        u64 near_kind; // what the program calls the one before the address
+        u32 access;    // what the GPU wanted there: 1 instructions, 2 to read, 3 to write; 0: something else
     };
     // The buffers of an owner that went away last, the newest first; false: no more.
     struct Gone {
@@ -197,6 +202,7 @@ class Service : public Events {
         u64 written; // a surface: the last job that may write into it, until the CPU's caches have forgotten it (to_cpu)
         u64 used;    // a surface: the last job that names it
         bool live, dying, adopted, mapped;
+        u64 kind;
     };
     struct Work;
     void will_use(const Work &w, u32 picture);
@@ -211,7 +217,7 @@ class Service : public Events {
         bool draws, shows; // a drawing job; a picture's panel job
     };
     void drawn_late(const Work &w);
-    Result insert(const Pages &pages, Space &s, bool adopted, u32 &handle, u32 &va);
+    Result insert(const Pages &pages, Space &s, bool adopted, u32 &handle, u32 &va, u64 kind);
     void remove(u32 index);
     Buffer *find(u32 handle, u64 owner);
     u32 place(u32 space, u64 bytes) const;
@@ -248,6 +254,7 @@ class Service : public Events {
     struct {
         u64 address;
         bool seen;
+        u32 status;
     } faults_[Hardware] = {}; // from here on: under the spin lock, as is Work's left and status
     u64 early_ = 0;
     bool ended_ = false;

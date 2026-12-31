@@ -48,6 +48,32 @@ TAKE(IOConnectCallMethod); TAKE(IOConnectCallScalarMethod); TAKE(IOConnectCallSt
 TAKE(IOConnectUnmapMemory64); TAKE(IOServiceOpen); TAKE(IOServiceClose); TAKE(IOObjectRelease);
 TAKE(IORegistryEntryGetRegistryEntryID); TAKE(IORegistryEntryCreateCFProperty);
 
+/* HOST_OFF="word word": what a diagnostic plug-in reads in /private/tmp/malum_off, for this program alone. HOST_ON: the same for malum_on */
+#include <fcntl.h>
+#include <stdarg.h>
+#include <stdio.h>
+#include <unistd.h>
+static const char *words(const char *path) {
+    return !strcmp(path, "/private/tmp/malum_off") ? getenv("HOST_OFF") : !strcmp(path, "/private/tmp/malum_on") ? getenv("HOST_ON") : NULL;
+}
+static int words_file(const char *text) {
+    int p[2];
+    if (pipe(p)) return -1;
+    write(p[1], text, strlen(text)), close(p[1]);
+    return p[0];
+}
+static int my_open(const char *path, int flags, ...) {
+    va_list a;
+    va_start(a, flags);
+    const int mode = flags & O_CREAT ? va_arg(a, int) : 0;
+    va_end(a);
+    return path && words(path) ? words_file(words(path)) : open(path, flags, mode);
+}
+static FILE *my_fopen(const char *path, const char *mode) {
+    return path && words(path) ? fdopen(words_file(words(path)), mode) : fopen(path, mode);
+}
+TAKE(open); TAKE(fopen);
+
 /* errors in the unified log, with the strings that it keeps private */
 #include <dlfcn.h>
 #include <os/log.h>

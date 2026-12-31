@@ -167,7 +167,7 @@ static BOOL rv_g77_serves(const char *program, mach_port_t port) {
         return NO;
     }
     uint64_t buffer[3] = {0, 0, 0};
-    const BOOL works = rv_create_bo(conn, 4096, buffer);
+    const BOOL works = rv_create_bo(conn, 4096, "probe", buffer);
     if (works)
         IOConnectCallScalarMethod(conn, malum_request(conn, MALUM_RELEASE_BUFFER), buffer, 1, NULL, NULL);
     IOServiceClose(conn);
@@ -1070,7 +1070,7 @@ static BOOL rv_tex_desc_ok(id desc, BOOL iosurface, const char *what) {
            h >= 8 && bytes <= 40u * 1024u * 1024u)));
     if (wantHwBo && gDev.conn) {
         uint64_t out3[3] = {0, 0, 0};
-        if (rv_create_bo(gDev.conn, bytes, out3)) {
+        if (rv_create_bo(gDev.conn, bytes, "texture", out3)) {
             tex->_boHandle = (uint32_t)out3[0];
             tex->_gpuVa = (uint32_t)out3[1];
             mach_vm_address_t addr = 0;

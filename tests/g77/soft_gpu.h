@@ -17,7 +17,7 @@ struct SoftGpu : Model {
     void translations_dropped() override { for (auto &w : workers_) memset(w.cache, 0, sizeof(w.cache)); }
 
     // counted since the start
-    u64 vertices = 0, groups = 0, primitives = 0, quads = 0, pixels = 0, tiles_loaded = 0, tiles_stored = 0, tiles_visited = 0, instructions = 0;
+    u64 vertices = 0, extra_vertices = 0, groups = 0, primitives = 0, quads = 0, pixels = 0, tiles_loaded = 0, tiles_stored = 0, tiles_visited = 0, instructions = 0;
     u64 heap_peak = 0, heaps_full = 0;
     enum { MaxThreads = 8 };
     // that draw; the result is the same with any number

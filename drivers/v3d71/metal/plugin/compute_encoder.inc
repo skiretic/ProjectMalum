@@ -35,7 +35,7 @@ static BOOL rv_cs_tex_mirror(struct mfcs_texture *mt, MalumV3DTexture *t) {
     if (!len || len > t->_bytesLen) return NO;
     if (!t->_csMirH) {
         uint64_t out3[3] = {0, 0, 0};
-        if (!rv_create_bo(gDev.conn, len, out3)) return NO;
+        if (!rv_create_bo(gDev.conn, len, "texcopy", out3)) return NO;
         mach_vm_address_t addr = 0;
         mach_vm_size_t sz = 0;
         if (IOConnectMapMemory64(gDev.conn, (uint32_t)out3[0], mach_task_self(), &addr, &sz,

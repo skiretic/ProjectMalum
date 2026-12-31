@@ -72,6 +72,26 @@ static inline uint32_t malum_plain_method(uint32_t method) {
     }
 }
 
+// What a buffer is for, as eight letters in a number, the first one lowest. The Mali driver takes it as a second input of
+// MALUM_CREATE_BUFFER and says it when a job reads behind the buffer. Kernels without it answer kIOReturnBadArgument.
+static inline uint64_t malum_buffer_kind(const char *name) {
+    uint64_t kind = 0;
+    for (unsigned i = 0; name && i < 8 && name[i]; i++)
+        kind |= (uint64_t)(uint8_t)name[i] << 8 * i;
+    return kind;
+}
+static inline const char *malum_buffer_kind_name(uint64_t kind, char name[9]) {
+    for (unsigned i = 0; i < 9; i++) {
+        const uint8_t c = i < 8 ? (uint8_t)(kind >> 8 * i) : 0;
+        name[i] = (char)(!c ? 0 : c >= ' ' && c < 127 ? c : '?');
+    }
+    return name[0] ? name : "unknown";
+}
+// What the GPU wanted at an address that it did not get.
+static inline const char *malum_access_name(unsigned access) {
+    return access == 1 ? "instructions" : access == 2 ? "read" : access == 3 ? "write" : "access";
+}
+
 // Memory types of the scanout buffers: MALUM_FB_PRIMARY + index. Buffer 0 is the framebuffer,
 // buffer 1 the first driver buffer; 2 and 3 exist with malum_scanout_buffers=3 or 4.
 // The second display has the same buffers from MALUM_FB_SECOND on.

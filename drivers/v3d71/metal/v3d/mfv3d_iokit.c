@@ -492,13 +492,30 @@ uint32_t mf_iokit_clean(uint32_t conn, uint32_t handle, uint32_t va, uint32_t by
     return (uint32_t)kr;
 }
 
+int mf_iokit_create(uint32_t conn, uint64_t bytes, const char *kind, uint64_t out[3], uint32_t *count) {
+#ifdef MALUM_G77_METAL
+    static _Atomic bool plain; /* an older kernel takes no kind */
+    if (kind && !plain) {
+        const uint64_t in[2] = {bytes, malum_buffer_kind(kind)};
+        uint32_t n = *count;
+        const kern_return_t kr = IOConnectCallScalarMethod(conn, MALUM_CREATE_BUFFER, in, 2, out, &n);
+        if (kr != kIOReturnBadArgument) return *count = n, kr;
+        const kern_return_t again =
+            IOConnectCallScalarMethod(conn, MALUM_CREATE_BUFFER, &bytes, 1, out, count);
+        if (again == KERN_SUCCESS) plain = true;
+        return again;
+    }
+#endif
+    (void)kind;
+    return IOConnectCallScalarMethod(conn, MALUM_CREATE_BUFFER, &bytes, 1, out, count);
+}
+
 static bool io_bo_alloc_ex(void *ctx, uint32_t size, const char *name, bool need_map, struct mf_bo *out) {
     struct mf_iokit *k = ctx;
-    (void)name;
-    uint64_t in = size, o[3] = {0};
+    uint64_t o[3] = {0};
     uint32_t oc = 3;
     mf_iokit_before_buffers(k->conn);
-    kern_return_t kr = IOConnectCallScalarMethod(k->conn, MALUM_CREATE_BUFFER, &in, 1, o, &oc);
+    kern_return_t kr = mf_iokit_create(k->conn, size, name, o, &oc);
     if (kr != KERN_SUCCESS || oc < 3 || !o[0] || o[1] > 0xffffffffull) {
         k->last_kr = kr;
         return false;

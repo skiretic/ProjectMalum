@@ -8,8 +8,6 @@ constexpr u32 PageSize = 4096;
 // Buffers live below 4 GiB: the records carry 32-bit addresses. Shader code must not touch a 4 GiB
 // boundary nor cross a 16 MiB one, so no buffer below 16 MiB does.
 constexpr u64 First = 0x02000000, End = 0xfe000000, CodeSpan = 0x01000000;
-// An unmapped page between buffers: a shader that runs past the end faults instead of reading the next one.
-constexpr u32 Guard = PageSize;
 } // namespace
 
 bool Service::start() {
@@ -142,13 +140,13 @@ u32 Service::place(u32 space, u64 bytes) const {
     for (u32 i = 0; i < live_; i++) {
         const Buffer &b = buffers_[order_[i]];
         if (b.space != space) continue;
-        if (at + bytes + Guard <= b.va) return (u32)at;
-        at = fit(b.va + b.pages.bytes + Guard);
+        if (at + bytes + guard <= b.va) return (u32)at;
+        at = fit(b.va + b.pages.bytes + guard);
     }
     return at + bytes <= End ? (u32)at : 0;
 }
 
-Result Service::insert(const Pages &pages, Space &s, bool adopted, u32 &handle, u32 &va) {
+Result Service::insert(const Pages &pages, Space &s, bool adopted, u32 &handle, u32 &va, u64 kind) {
     if (!s.desktop &&
         foreign_buffers_ >= Buffers - DesktopBuffers - (s.buffers >= OthersBuffers ? OthersBuffers : 0))
         return Result::NoMemory;
@@ -183,7 +181,7 @@ Result Service::insert(const Pages &pages, Space &s, bool adopted, u32 &handle, 
         lost_++;
         return Result::Offline;
     }
-    buffers_[index] = {pages, s.owner, va, 0, number, 0, 0, true, false, adopted, !stuck};
+    buffers_[index] = {pages, s.owner, va, 0, number, 0, 0, true, false, adopted, !stuck, kind};
     s.buffers++;
     foreign_buffers_ += !s.desktop;
     u32 at = live_++;
@@ -194,20 +192,20 @@ Result Service::insert(const Pages &pages, Space &s, bool adopted, u32 &handle, 
     handle = index + 1;
     return Result::Ok;
 }
-Result Service::create(u64 bytes, u64 owner, u32 &handle, u32 &va) {
+Result Service::create(u64 bytes, u64 owner, u32 &handle, u32 &va, u64 kind) {
     if (!bytes || bytes > End - First) return Result::BadArgument;
     Space *s = space(owner, true);
     if (!s) return Result::NoMemory;
     Pages p;
     if (!platform_.allocate((bytes + PageSize - 1) & ~(u64)(PageSize - 1), p)) return Result::NoMemory;
-    const Result r = insert(p, *s, false, handle, va);
+    const Result r = insert(p, *s, false, handle, va, kind);
     if (r != Result::Ok && r != Result::Offline) platform_.release(p);
     return r;
 }
 Result Service::adopt(const Pages &pages, u64 owner, u32 &handle, u32 &va) {
     if (!pages.bytes || pages.bytes % PageSize) return Result::BadArgument;
     Space *s = space(owner, true);
-    return s ? insert(pages, *s, true, handle, va) : Result::NoMemory;
+    return s ? insert(pages, *s, true, handle, va, malum_buffer_kind("surface")) : Result::NoMemory;
 }
 void Service::remove(u32 index) {
     Buffer &b = buffers_[index];
@@ -398,8 +396,8 @@ Result Service::submit(const MalumQueuedCsd &q, u64 owner, u64 &number, u32 pict
     return Result::Ok;
 }
 
-void Service::mmu_fault(unsigned as, u32, u64 address) {
-    faults_[as % Hardware] = {address, true};
+void Service::mmu_fault(unsigned as, u32 status, u64 address) {
+    faults_[as % Hardware] = {address, true, status};
 }
 void Service::job_finished(Slot slot, u32, void *cookie, u32 status) {
     Work &w = *static_cast<Work *>(cookie);
@@ -419,10 +417,12 @@ void Service::job_finished(Slot slot, u32, void *cookie, u32 status) {
                                           0,
                                           0,
                                           false,
-                                         false,
+                                          false,
                                           0,
                                           0,
-                                          0};
+                                          0,
+                                          0,
+                                          fault ? seen.status >> 8 & 3 : 0};
         seen.seen = false;
     }
     ended_ |= !--w.left;
@@ -451,7 +451,7 @@ void Service::explain(const Work &w) {
     for (u32 i = 0; i < live_ && f.has_address; i++) {
         const Buffer &b = buffers_[order_[i]];
         if (b.space == w.space && b.va <= f.address)
-            near = order_[i] + 1u, f.near_va = b.va, f.near_bytes = b.pages.bytes;
+            near = order_[i] + 1u, f.near_va = b.va, f.near_bytes = b.pages.bytes, f.near_kind = b.kind;
     }
     for (u32 k = 0; k < w.count; k++)
         f.near_named |= near && (w.handles[k] & ~w.marks) == near;

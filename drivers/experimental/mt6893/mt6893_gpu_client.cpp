@@ -242,10 +242,13 @@ void worker(void *) noexcept {
             const u64 last = g->service.status(0).failed_last;
             g77::Service::Failure f;
             if (last != g->failure_told && g->service.failure(last, f)) {
-                klog("[MT6893-GPU] job %llu FAILED: %s, status %#x, address %#llx, of %s; buffer before it: "
-                     "%#llx, %llu bytes%s\n",
+                char kind[9];
+                klog("[MT6893-GPU] job %llu FAILED: %s, status %#x, address %#llx (%s), of %s; buffer before "
+                     "it: "
+                     "%#llx, %llu bytes, \"%s\"%s\n",
                      f.number, malum_fail_name(f.reason), f.status, f.has_address ? f.address : 0u,
-                     name_of(f), f.near_va, f.near_bytes, f.near_named ? ", of this job" : "");
+                     malum_access_name(f.access), name_of(f), f.near_va, f.near_bytes,
+                     malum_buffer_kind_name(f.near_kind, kind), f.near_named ? ", of this job" : "");
                 if (f.gone_bytes)
                     klog("[MT6893-GPU] job %llu: the address was in a buffer that went away %llu jobs "
                          "before: %#llx, %llu bytes\n",
@@ -572,10 +575,11 @@ IOReturn client_method(void *self, uint32_t method, IOExternalMethodArguments *a
     if (method != MALUM_QUERY_QUEUE && !client(self).allowed) return kIOReturnNotPrivileged;
     switch (method) {
     case MALUM_CREATE_BUFFER: {
-        if (count != 1u || !a.scalarOutput || a.scalarOutputCount < 3u) return kIOReturnBadArgument;
+        if ((count != 1u && count != 2u) || !a.scalarOutput || a.scalarOutputCount < 3u)
+            return kIOReturnBadArgument;
         u32 handle = 0, va = 0;
         const Locked l;
-        const g77::Result r = g->service.create(in[0], owner(self), handle, va);
+        const g77::Result r = g->service.create(in[0], owner(self), handle, va, count == 2u ? in[1] : 0u);
         if (r != g77::Result::Ok) return code(r);
         return answer_buffer(a, handle, va, g->service.pages(handle, owner(self))->bytes);
     }
@@ -986,10 +990,15 @@ void report_load(uint64_t us, uint64_t pictures) noexcept {
         line.word(malum_fail_name(f.what.reason));
         put(", status 0x", f.what.status, true);
         put(", address 0x", f.what.has_address ? f.what.address : 0u, true);
+        line.word(" ");
+        line.word(malum_access_name(f.what.access));
         line.word(", of ");
         line.word(f.name);
         put("; buffer before it 0x", f.what.near_va, true);
         put(", bytes ", f.what.near_bytes, false);
+        char kind[9];
+        line.word(", ");
+        line.word(malum_buffer_kind_name(f.what.near_kind, kind));
         if (f.what.near_named) line.word(", of this job");
         put("; gone 0x", f.what.gone_va, true);
         put(", jobs before ", f.what.gone_jobs, false);
