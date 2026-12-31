@@ -411,7 +411,7 @@ static void rp_unref(struct mfrp_pipeline *p) {
     const bool last = --p->refs == 0;
     pthread_mutex_unlock(&p->lock);
     if (!last) return;
-    pthread_mutex_lock(&g_lock);
+    rp_lock();
     rp_destroy_locked(p);
     pthread_mutex_unlock(&g_lock);
 }
@@ -931,6 +931,7 @@ static struct mfrp_pipeline *rp_deferred_create(struct mfrp_pipeline *p, const s
                                                 char *err, size_t err_size);
 
 struct mfrp_pipeline *mfrp_pipeline_create(const struct mfrp_pipeline_desc *d, char *err, size_t err_size) {
+    MF_STALL(MF_STALL_COMPILE, 0);
     err[0] = 0;
     if (!g_ok) {
         snprintf(err, err_size, "GPU back end not initialised");
@@ -1067,7 +1068,7 @@ struct mfrp_pipeline *mfrp_pipeline_create(const struct mfrp_pipeline_desc *d, c
 
 fail:
     logf_("mfrp: pipeline %s+%s refused: %s", d->vs_name, rp_fs_name(d), err);
-    pthread_mutex_lock(&g_lock);
+    rp_lock();
     rp_destroy_locked(p);
     pthread_mutex_unlock(&g_lock);
     return NULL;

@@ -211,7 +211,7 @@ static void rp_drain_locked(void) {
 void mfrp_desktop_barrier(void) {
     if (!in_flight_count && !held_count && !kept_count) return;
     MF_WAIT_SCOPE(MF_WAIT_RP_BARRIER);
-    pthread_mutex_lock(&g_lock);
+    rp_lock();
     rp_drain_locked();
     pthread_mutex_unlock(&g_lock);
 }
@@ -219,13 +219,13 @@ void mfrp_desktop_barrier(void) {
 void mfrp_draw_barrier(void) {
     if (!in_flight_count && !kept_count) return;
     MF_WAIT_SCOPE(MF_WAIT_RP_BARRIER);
-    pthread_mutex_lock(&g_lock);
+    rp_lock();
     rp_drain_queued_locked();
     pthread_mutex_unlock(&g_lock);
 }
 
 void mfrp_set_fold(const struct mfrp_fold_ops *ops) {
-    pthread_mutex_lock(&g_lock);
+    rp_lock();
     rp_drain_locked();
     g_fold = ops ? *ops : (struct mfrp_fold_ops){0};
     pthread_mutex_unlock(&g_lock);
@@ -328,7 +328,7 @@ static void rp_run_users_locked(uint32_t handle, uint64_t lo, uint64_t hi, enum 
 
 int mfrp_range_busy(uint32_t handle, uint64_t lo, uint64_t hi) {
     if (!handle || (!in_flight_count && !held_count && !kept_count)) return 0;
-    pthread_mutex_lock(&g_lock);
+    rp_lock();
     int busy = 0;
     for (unsigned i = 0; i < kept_count && !busy; ++i)
         busy = rp_pass_reads(kept[i], handle, lo, hi);
@@ -343,7 +343,7 @@ int mfrp_range_busy(uint32_t handle, uint64_t lo, uint64_t hi) {
 void mfrp_wait_range(uint32_t handle, uint64_t lo, uint64_t hi) {
     if (!handle || (!in_flight_count && !held_count && !kept_count)) return;
     MF_WAIT_SCOPE(MF_WAIT_RP_RESOURCE);
-    pthread_mutex_lock(&g_lock);
+    rp_lock();
     rp_run_users_locked(handle, lo, hi, MFRP_RUN_CPU);
     for (unsigned i = in_flight_count; i; --i)
         if (rp_pass_reads(in_flight[i - 1], handle, lo, hi)) {
@@ -372,7 +372,7 @@ static void rp_wait_submitted_locked(uint32_t handle) {
 
 void mfrp_wait_resource(uint32_t handle) {
     if (!handle || (!in_flight_count && !held_count && !kept_count)) return;
-    pthread_mutex_lock(&g_lock);
+    rp_lock();
     rp_run_users_locked(handle, 0, UINT64_MAX, MFRP_RUN_CPU);
     rp_wait_submitted_locked(handle);
     pthread_mutex_unlock(&g_lock);
@@ -380,7 +380,7 @@ void mfrp_wait_resource(uint32_t handle) {
 
 void mfrp_wait_cpu(uint32_t handle, int reads_stay) {
     if (!handle || (!in_flight_count && !held_count && !kept_count)) return;
-    pthread_mutex_lock(&g_lock);
+    rp_lock();
     for (unsigned i = 0; i < kept_count;) {
         struct mfrp_pass *ps = kept[i];
         const bool target = ps->rts[0].surf.bo->handle == handle; /* all it writes */
@@ -402,7 +402,7 @@ void mfrp_wait_cpu(uint32_t handle, int reads_stay) {
 void mfrp_wait_draw(uint32_t handle) {
     if (!handle || (!in_flight_count && !kept_count)) return;
     MF_WAIT_SCOPE(MF_WAIT_RP_RESOURCE);
-    pthread_mutex_lock(&g_lock);
+    rp_lock();
     rp_run_users_locked(handle, 0, UINT64_MAX, MFRP_RUN_CPU);
     rp_wait_handle_locked(handle);
     pthread_mutex_unlock(&g_lock);
@@ -410,7 +410,7 @@ void mfrp_wait_draw(uint32_t handle) {
 
 int mfrp_resource_busy(uint32_t handle) {
     if (!handle || (!in_flight_count && !held_count && !kept_count)) return 0;
-    pthread_mutex_lock(&g_lock);
+    rp_lock();
     int busy = 0;
     for (unsigned i = 0; i < kept_count && !busy; ++i)
         busy = rp_pass_uses(kept[i], handle);
@@ -425,7 +425,7 @@ int mfrp_resource_busy(uint32_t handle) {
 void mfrp_wait_queued_access(uint32_t handle, uint32_t sid, int presync) {
     if ((!handle && !sid) || (!in_flight_count && !kept_count)) return;
     MF_WAIT_SCOPE(MF_WAIT_RP_RESOURCE);
-    pthread_mutex_lock(&g_lock);
+    rp_lock();
     rp_run_all_kept_locked(MFRP_RUN_COMPUTE); /* the job this is for goes behind all of them */
     for (unsigned i = in_flight_count; i; --i) {
         const struct mfrp_pass *ps = in_flight[i - 1];
@@ -454,7 +454,7 @@ void mfrp_enqueue(struct mfrp_pass *pass, struct mfrp_ticket *ticket) {
  * completion, so Stage-2 async -commit can kick off GPU work before returning to the caller. */
 void mfrp_flush_kept(struct mfrp_ticket *ticket) {
     if (!ticket || !__atomic_load_n(&ticket->kept, __ATOMIC_ACQUIRE)) return;
-    pthread_mutex_lock(&g_lock);
+    rp_lock();
     for (unsigned i = 0; i < kept_count;)
         if (kept[i]->ticket == ticket)
             (void)rp_run_kept_locked(i, MFRP_RUN_FINISH, NULL);
@@ -469,7 +469,7 @@ int mfrp_finish(struct mfrp_ticket *ticket) {
         __atomic_load_n(&ticket->outstanding, __ATOMIC_ACQUIRE) ||
         __atomic_load_n(&ticket->held, __ATOMIC_ACQUIRE)) {
         MF_WAIT_SCOPE(MF_WAIT_RP_FINISH);
-        pthread_mutex_lock(&g_lock);
+        rp_lock();
         for (unsigned i = 0; i < kept_count;)
             if (kept[i]->ticket == ticket)
                 (void)rp_run_kept_locked(i, MFRP_RUN_FINISH, NULL);
@@ -1277,9 +1277,10 @@ static struct mfrp_pass *rp_pass_begin_locked(const struct mfrp_pass_desc *d, ch
 
 struct mfrp_pass *mfrp_pass_begin(const struct mfrp_pass_desc *d, char *err, size_t err_size) {
     struct timespec until;
+    mf_stall_picture(d->color[0].alias);
     clock_gettime(CLOCK_REALTIME, &until);
     until.tv_sec++;
-    pthread_mutex_lock(&g_lock);
+    rp_lock();
     struct mfrp_pass *ps;
     do {
         g_rp_no_memory = false;
@@ -1461,7 +1462,7 @@ fail:
 
 void mfrp_pass_abort(struct mfrp_pass *ps) {
     if (!ps) return;
-    pthread_mutex_lock(&g_lock);
+    rp_lock();
     rp_close_locked(ps);
     if (ps->part && ps->njobs == 1) {
         /* The parts before were complete. The draws since are part of the job by now: they run

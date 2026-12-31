@@ -1218,6 +1218,7 @@ void mf_perf_record_job_latency(uint64_t ns);
 void mf_perf_record_flush(uintptr_t caller, uint64_t ns, bool had_work);
 
 uint64_t mf_perf_now_ns(void);
+#include "stall_log.h"
 /* The counters below are kept: in a diagnostics build, whose frame log reads them, and in tests that set this first. */
 extern bool mf_perf_on;
 /* the time where only the counters want it */

@@ -185,6 +185,7 @@ static void rp_close_locked(const struct mfrp_pass *ps) {
  * is still encoding a pass, waits until one has ended: then it is worth asking again. Not for this thread's own passes,
  * which cannot end meanwhile. Two threads may wait for each other, so not beyond 'until'. */
 static bool rp_wait_for_memory_locked(const struct timespec *until) {
+    MF_STALL(MF_STALL_OTHERS, 0);
     const uint64_t closed = g_rp_closed;
     while (closed == g_rp_closed) {
         bool others = false;

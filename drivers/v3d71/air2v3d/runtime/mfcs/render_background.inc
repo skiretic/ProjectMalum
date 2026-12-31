@@ -250,6 +250,7 @@ static void rp_run_translate(struct mfrp_pipeline *p) {
 /* mfrp_draw on a deferred pipeline: translated first (taken over if it is waiting, waited for if
  * a compile thread is at it). */
 static bool rp_ensure_translated(struct mfrp_pipeline *p, char *err, size_t err_size) {
+    MF_STALL(MF_STALL_COMPILE, 0);
     pthread_mutex_lock(&p->lock);
     for (;;) {
         if (p->xlate == RP_X_DONE) break;
@@ -376,7 +377,7 @@ static struct mfrp_pipeline *rp_deferred_create(struct mfrp_pipeline *p, const s
         !(p->ddesc = malloc(sizeof(*p->ddesc)))) {
         snprintf(err, err_size, k.oom || p->ddesc == NULL ? "out of memory" : "function name too long");
         free(k.b);
-        pthread_mutex_lock(&g_lock);
+        rp_lock();
         rp_destroy_locked(p);
         pthread_mutex_unlock(&g_lock);
         return NULL;
@@ -392,7 +393,7 @@ static struct mfrp_pipeline *rp_deferred_create(struct mfrp_pipeline *p, const s
         pthread_mutex_unlock(&q->lock);
         pthread_mutex_unlock(&g_rp_share_lock);
         free(k.b);
-        pthread_mutex_lock(&g_lock);
+        rp_lock();
         rp_destroy_locked(p);
         pthread_mutex_unlock(&g_lock);
         return q;

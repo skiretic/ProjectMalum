@@ -36,9 +36,12 @@ static BOOL rv_create_bo(mach_port_t conn, uint64_t bytes, uint64_t out3[3]) {
 #ifdef MALUM_G77_METAL
         mf_iokit_before_buffers(conn);
 #endif
-        if (IOConnectCallScalarMethod(conn, MALUM_CREATE_BUFFER, &in1, 1, out3, &oc) == KERN_SUCCESS &&
-            out3[0])
-            return YES;
+        kern_return_t kr;
+        {
+            MF_STALL(MF_STALL_ALLOCATE, bytes);
+            kr = IOConnectCallScalarMethod(conn, MALUM_CREATE_BUFFER, &in1, 1, out3, &oc);
+        }
+        if (kr == KERN_SUCCESS && out3[0]) return YES;
         if (attempt || !mfrp_reclaim()) return NO;
     }
 }

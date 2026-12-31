@@ -202,6 +202,7 @@ static void shadow_cache_unpin_locked(struct shadow_cache_ent *ent) {
  * are destroyed. Returns whether anything was given back. Other processes' caches stay theirs. */
 static uint64_t g_rp_reclaims, g_rp_reclaimed_bytes;
 static bool rp_reclaim_locked(void) {
+    MF_STALL(MF_STALL_RECLAIM, 0);
     uint64_t freed = 0; /* pooled and job-pool bytes (shadows go through the pool) */
     bool any = in_flight_count != 0 || kept_count != 0;
     rp_run_all_kept_locked(MFRP_RUN_MEMORY);
@@ -453,14 +454,14 @@ static void shadow_ref_release_locked(struct cs_shadow_ref *ref) {
 
 void mfcs_surface_written(uint32_t surface) {
     if (!surface) return;
-    pthread_mutex_lock(&g_lock);
+    rp_lock();
     shadow_cache_invalidate_locked(0, surface);
     pthread_mutex_unlock(&g_lock);
 }
 
 void mfcs_invalidate_bo(uint32_t handle) {
     if (!handle) return;
-    pthread_mutex_lock(&g_lock);
+    rp_lock();
     rp_wait_handle_locked(handle);
     shadow_cache_invalidate_locked(handle, 0);
     pthread_mutex_unlock(&g_lock);

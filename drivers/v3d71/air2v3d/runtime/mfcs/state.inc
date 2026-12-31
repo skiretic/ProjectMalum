@@ -3,6 +3,11 @@
 /* ---- state -------------------------------------------------------------- */
 
 static pthread_mutex_t g_lock = PTHREAD_MUTEX_INITIALIZER;
+static void rp_lock(void) {
+    if (!pthread_mutex_trylock(&g_lock)) return;
+    MF_STALL(MF_STALL_LOCK, 0);
+    pthread_mutex_lock(&g_lock);
+}
 /* Optional serialization mutex for AIR -> NIR (LLVM) frontend translation.
  * mf_air_to_nir_linked() creates/disposes a per-call LLVMContext, uses _Thread_local
  * t_int64, and builds stack-local LLVM PassManagers, so workers translate in parallel
@@ -112,7 +117,7 @@ static bool finish_init_locked(void) {
 }
 
 int mfcs_set_shader_cache_dir(const char *dir) {
-    pthread_mutex_lock(&g_lock);
+    rp_lock();
     const int ok = g_ok && mf_device_set_shader_cache_dir(&g_dev, dir);
     pthread_mutex_unlock(&g_lock);
     return ok;
@@ -154,7 +159,7 @@ static void open_log_locked(void) {
 }
 
 int mfcs_init(uint32_t conn) {
-    pthread_mutex_lock(&g_lock);
+    rp_lock();
     if (!g_inited) {
         g_inited = true;
         open_log_locked();
@@ -172,7 +177,7 @@ int mfcs_init(uint32_t conn) {
 static void shadow_cache_clear_locked(void);
 
 int mfcs_init_backend(const struct mf_backend_ops *ops, void *backend) {
-    pthread_mutex_lock(&g_lock);
+    rp_lock();
     rp_drain_locked();
     shadow_cache_clear_locked();
     g_inited = true;

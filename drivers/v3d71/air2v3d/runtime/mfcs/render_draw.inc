@@ -528,7 +528,7 @@ static int rp_draw_whole(struct mfrp_pass *ps, const struct mfrp_draw_state *st,
     int ret = 0;
     struct rp_variant *v = rp_values_variant(p, st, &key);
     if (!v) v = rp_get_variant(p, &key, err, err_size);
-    pthread_mutex_lock(&g_lock);
+    rp_lock();
     if (!v) goto out;
     if (!rp_pin(ps, p)) {
         snprintf(err, err_size, "%s: out of memory", p->name);
@@ -1039,7 +1039,7 @@ static int rp_draw(struct mfrp_pass *ps, const struct mfrp_draw_state *st, const
              "draw cannot be cut: %s",
              p->name, (unsigned long long)(need >> 19), dr->vertex_count, dr->instance_count,
              (unsigned long long)(room >> 19), why);
-    pthread_mutex_lock(&g_lock);
+    rp_lock();
     ps->failed = true;
     logf_("mfrp: draw failed: %s", err);
     pthread_mutex_unlock(&g_lock);
@@ -1192,7 +1192,7 @@ int mfrp_pass_barrier(struct mfrp_pass *ps, char *err, size_t err_size) {
         snprintf(err, err_size, "barrier outside a render pass");
         return 0;
     }
-    pthread_mutex_lock(&g_lock);
+    rp_lock();
     int ok = !ps->failed;
     if (!ok) snprintf(err, err_size, "barrier in a render pass that has failed");
     /* nothing drawn in this job since the last one: nothing to make visible */
@@ -1224,7 +1224,7 @@ int mfrp_pass_set_color_store(struct mfrp_pass *ps, unsigned index, uint8_t stor
         snprintf(err, err_size, "colour attachment %u: multisample resolve without a resolve texture", index);
         return 0;
     }
-    pthread_mutex_lock(&g_lock);
+    rp_lock();
     /* the pass's targets (later jobs) and its current job (stores are emitted at mf_job_end) */
     ps->rts[index].store = store != 0;
     if (resolve)
@@ -1259,7 +1259,7 @@ void mfrp_set_search(int on) {
 }
 
 void mfrp_merge_stats(struct mfrp_merge_stats *out) {
-    pthread_mutex_lock(&g_lock);
+    rp_lock();
     *out = g_merge;
     pthread_mutex_unlock(&g_lock);
     struct mf_waitstat w;
@@ -1430,7 +1430,7 @@ static bool rp_full(const struct mfrp_pass *ps) {
 
 struct mfrp_pass *mfrp_pass_resume(const struct mfrp_pass_desc *d, const struct mfrp_ticket *ticket) {
     const struct mfrp_attachment *a = &d->color[0];
-    pthread_mutex_lock(&g_lock);
+    rp_lock();
     struct mfrp_pass *ps = NULL;
     bool known = false;
     const enum mf_format f = a->pixel_format ? rp_rt_format(a->pixel_format, &known) : 0;
@@ -1483,7 +1483,7 @@ int mfrp_pass_end_mip(struct mfrp_pass *ps, const struct mfcs_texture *root, uin
     err[0] = 0;
     if (gpu_us) *gpu_us = 0;
     if (!ps) return 0;
-    pthread_mutex_lock(&g_lock);
+    rp_lock();
     rp_close_locked(ps);
     int ok = 1;
     struct mf_submit_cl sub;

@@ -425,7 +425,7 @@ struct mfcs_pipeline *mfcs_pipeline_create_raw(const void *bitcode, size_t size,
 
 void mfcs_pipeline_destroy(struct mfcs_pipeline *p) {
     if (!p) return;
-    pthread_mutex_lock(&g_lock);
+    rp_lock();
     rp_drain_queued_locked(); /* a queued dispatch runs its code */
     for (struct variant *v = p->variants, *n; v; v = n) {
         n = v->next;

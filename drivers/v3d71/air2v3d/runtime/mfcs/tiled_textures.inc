@@ -120,6 +120,7 @@ static struct tiled_copy *tiled_make(struct mfrp_pass *ps, const struct tiled_te
     if (g_tiled_stats.bytes + bytes > TILED_MAX_BYTES &&
         (!rp_tiled_purge_locked(false) || g_tiled_stats.bytes + bytes > TILED_MAX_BYTES))
         return NULL;
+    MF_STALL(MF_STALL_TILES, bytes);
     /* 't' was sampled just now, so it is still there. Below, a new buffer may cost it (rp_reclaim_locked): it is not used again. */
     const uint32_t levels = t->levels, count = levels * (t->cube ? 6 : 1);
     struct mf_surface from = {.bo = rows,
@@ -249,13 +250,13 @@ static bool rp_tiled(struct mfrp_pass *ps, const struct mfcs_texture *bt, struct
 
 void mfrp_set_tiled(int mode) {
     if (__atomic_load_n(&g_tiled_mode, __ATOMIC_RELAXED) == mode) return;
-    pthread_mutex_lock(&g_lock);
+    rp_lock();
     __atomic_store_n(&g_tiled_mode, mode, __ATOMIC_RELAXED);
     rp_tiled_purge_locked(true); /* those of passes that still run go with them */
     pthread_mutex_unlock(&g_lock);
 }
 void mfrp_tiled_stats(struct mfrp_tiled_stats *out) {
-    pthread_mutex_lock(&g_lock);
+    rp_lock();
     *out = g_tiled_stats;
     pthread_mutex_unlock(&g_lock);
 }

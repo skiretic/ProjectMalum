@@ -696,7 +696,7 @@ int mfcs_dispatch(struct mfcs_pipeline *p, struct mfcs_bindings *bind, const uin
         wg[i] = tgs[i] * (key.coarsened ? 1 : tpg[i] / key.local[i]);
     struct cs_box box[8];
     /* Compiling can take seconds: other threads draw meanwhile, and what was drawn before is on its way. */
-    pthread_mutex_lock(&g_lock);
+    rp_lock();
     rp_run_all_kept_locked(MFRP_RUN_COMPUTE);
     pthread_mutex_unlock(&g_lock);
     pthread_mutex_lock(&p->compile_lock);
@@ -707,7 +707,7 @@ int mfcs_dispatch(struct mfcs_pipeline *p, struct mfcs_bindings *bind, const uin
         return 0;
     }
 
-    pthread_mutex_lock(&g_lock);
+    rp_lock();
     rp_run_all_kept_locked(MFRP_RUN_COMPUTE);
     /* queued copies (bind->queue_behind): the job runs after them; until it has, the copies'
      * memory stays where it is (the last one's seqno) */

@@ -89,6 +89,7 @@ struct mf_bo *mf_bo_create_ex(struct mf_device *dev, uint32_t size, const char *
     struct mf_bo *bo = calloc(1, sizeof(*bo));
     if (!bo) return NULL;
     size = (size + 4095u) & ~4095u;
+    MF_STALL(MF_STALL_ALLOCATE, size);
     pthread_mutex_lock(&g_bo_lock);
     const bool ok = dev->ops->bo_alloc_ex ? dev->ops->bo_alloc_ex(dev->backend, size, name, need_map, bo)
                                           : dev->ops->bo_alloc(dev->backend, size, name, bo);
@@ -107,6 +108,7 @@ struct mf_bo *mf_bo_create(struct mf_device *dev, uint32_t size, const char *nam
 
 void mf_bo_destroy(struct mf_device *dev, struct mf_bo *bo) {
     if (!bo) return;
+    MF_STALL(MF_STALL_FREE, bo->size);
     pthread_mutex_lock(&g_bo_lock);
     dev->ops->bo_free(dev->backend, bo);
     pthread_mutex_unlock(&g_bo_lock);
@@ -132,6 +134,90 @@ uint64_t mf_perf_now_ns(void) {
     clock_gettime(CLOCK_MONOTONIC, &ts);
     return (uint64_t)ts.tv_sec * 1000000000ull + (uint64_t)ts.tv_nsec;
 #endif
+}
+
+/* ---- MALUM_STALLS (stall_log.h) ---- */
+int mf_stall_ms = -1;
+static _Thread_local struct mf_stall *stall_top;
+struct stall_sum {
+    uint64_t ns[MF_STALL_KINDS], bytes[MF_STALL_KINDS];
+    uint32_t n[MF_STALL_KINDS];
+};
+static _Thread_local struct stall_sum stall_call; /* the outermost call of this thread */
+static _Thread_local uint64_t stall_mine; /* in all calls of this thread since the last picture it ended */
+static pthread_mutex_t stall_lock = PTHREAD_MUTEX_INITIALIZER;
+static struct stall_sum stall_all;
+static uint64_t stall_since;
+static uint32_t stall_surface;
+
+static void stall_say(const char *what, uint64_t now, uint64_t took, const struct stall_sum *s,
+                      uint64_t mine) {
+    static const char *const names[] = {"compile", "allocate", "free",  "reclaim", "others",
+                                        "tiles",   "queue",    "clean", "gpu",     "lock"};
+    char line[512];
+    size_t at = (size_t)snprintf(line, sizeof(line), "malum stall: at %.3f s %s %llu ms:", now / 1e9, what,
+                                 (unsigned long long)(took / 1000000u));
+    for (unsigned k = 0; k < MF_STALL_KINDS && at < sizeof(line) - 80; k++) {
+        if (s->ns[k] < 500000u) continue;
+        at += (size_t)snprintf(line + at, sizeof(line) - at, " %s %llu (%u", names[k],
+                               (unsigned long long)((s->ns[k] + 500000u) / 1000000u), s->n[k]);
+        if (s->bytes[k])
+            at += (size_t)snprintf(line + at, sizeof(line) - at, ", %llu MB",
+                                   (unsigned long long)(s->bytes[k] >> 20));
+        at += (size_t)snprintf(line + at, sizeof(line) - at, ")");
+    }
+    if (mine)
+        snprintf(line + at, sizeof(line) - at, "; this thread %llu", (unsigned long long)(mine / 1000000u));
+    fprintf(stderr, "%s\n", line);
+}
+static bool stall_wanted(void) {
+    if (mf_stall_ms < 0) {
+        const char *e = getenv("MALUM_STALLS");
+        mf_stall_ms = e && atoi(e) > 0 ? atoi(e) : 0;
+    }
+    return mf_stall_ms != 0;
+}
+void mf_stall_begin(struct mf_stall *s, enum mf_stall_kind kind, uint64_t bytes) {
+    if (!stall_wanted()) return;
+    *s = (struct mf_stall){.outer = stall_top, .kind = kind, .bytes = bytes, .begin = mf_perf_now_ns()};
+    stall_top = s;
+}
+void mf_stall_end(struct mf_stall *s) {
+    const uint64_t now = mf_perf_now_ns(), took = now - s->begin;
+    stall_call.ns[s->kind] += took > s->inner ? took - s->inner : 0;
+    stall_call.bytes[s->kind] += s->bytes;
+    stall_call.n[s->kind]++;
+    stall_top = s->outer;
+    if (stall_top) {
+        stall_top->inner += took;
+        return;
+    }
+    stall_mine += took;
+    pthread_mutex_lock(&stall_lock);
+    for (unsigned k = 0; k < MF_STALL_KINDS; k++) {
+        stall_all.ns[k] += stall_call.ns[k];
+        stall_all.bytes[k] += stall_call.bytes[k];
+        stall_all.n[k] += stall_call.n[k];
+    }
+    pthread_mutex_unlock(&stall_lock);
+    if (took >= (uint64_t)mf_stall_ms * 1000000u) stall_say("call", now, took, &stall_call, 0);
+    memset(&stall_call, 0, sizeof(stall_call));
+}
+void mf_stall_picture(uint32_t surface) {
+    if (!mf_stall_ms || !surface || !stall_wanted()) return;
+    const uint64_t now = mf_perf_now_ns();
+    pthread_mutex_lock(&stall_lock);
+    const bool next = surface != stall_surface;
+    const uint64_t took = next && stall_since ? now - stall_since : 0;
+    const struct stall_sum sum = stall_all;
+    if (next) {
+        stall_surface = surface, stall_since = now;
+        memset(&stall_all, 0, sizeof(stall_all));
+    }
+    pthread_mutex_unlock(&stall_lock);
+    if (!next) return;
+    if (took >= (uint64_t)mf_stall_ms * 1000000u) stall_say("picture", now, took, &sum, stall_mine);
+    stall_mine = 0;
 }
 
 /* Only the frame log of a diagnostics build reads these. Each call takes a lock, a dozen times for a job. */

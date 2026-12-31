@@ -343,6 +343,7 @@ static bool build_for(struct mf_device *dev, nir_shader *s, struct pan_varying_l
         o.final_nir = keep_final;
         o.ctx = &final;
     }
+    MF_STALL(MF_STALL_COMPILE, 0);
     const uint64_t t0 = mf_perf_now_ns();
     struct mfv9_cache_key key;
     /* nir_builder marks every shader as Mesa's own; for those Mesa leaves out the second copy without the point size.

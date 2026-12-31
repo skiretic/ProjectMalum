@@ -350,6 +350,7 @@ static bool v2_wait(struct mf_iokit *k, uint64_t seqno) {
     uint64_t in[3] = {seqno, k->wait_timeout_us, MALUM_WAIT_RELEASE}, out[5] = {0};
     uint32_t no = 5;
     if (seq_known(seqno)) return true;
+    MF_STALL(MF_STALL_GPU, 0);
     const uint64_t t0 = mf_perf_now_ns();
     kern_return_t kr =
         IOConnectCallScalarMethod(k->conn, MALUM_WAIT_SEQNO, in, k->queued_compute ? 3 : 2, out, &no);
@@ -479,6 +480,7 @@ void mf_clean_totals(struct mf_clean_total out[MF_CLEAN_CALLERS]) {
 }
 uint32_t mf_iokit_clean(uint32_t conn, uint32_t handle, uint32_t va, uint32_t bytes,
                         enum mf_clean_caller who) {
+    MF_STALL(MF_STALL_CLEAN, bytes);
     const uint64_t t0 = mf_perf_now_ns(), in[3] = {handle, va, bytes};
     const bool range = bytes && __atomic_load_n(&g_clean_ranges, __ATOMIC_RELAXED) && clean_kernel(conn);
     kern_return_t kr = IOConnectCallScalarMethod(conn, MALUM_SYNC_BUFFER, in, range ? 3 : 1, NULL, NULL);
@@ -643,6 +645,7 @@ static bool wait_for_room(struct mf_iokit *k) {
     if (IOConnectCallScalarMethod(k->conn, MALUM_QUERY_QUEUE, NULL, 0, q, &n) != KERN_SUCCESS || n < 2)
         return false;
     if (q[1] <= q[0]) return true;
+    MF_STALL(MF_STALL_GPU, 0);
     const uint64_t in[2] = {q[0] + (q[1] - q[0] + 1) / 2, k->wait_timeout_us}, t0 = mf_perf_now_ns();
     uint64_t out[5];
     uint32_t no = 5;
@@ -684,6 +687,7 @@ static kern_return_t submit_queued(struct mf_iokit *k, uint32_t method, const vo
                                    uint64_t *seqno) {
     uint64_t start = 0; /* of the wait for room */
     if (mf_iokit_gpu_off()) return kIOReturnOffline;
+    MF_STALL(MF_STALL_QUEUE, 0);
     for (unsigned attempt = 0;; attempt++) {
         uint32_t oc = 1;
         *seqno = 0;
