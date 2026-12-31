@@ -129,3 +129,25 @@ static void gl_number(id to, NSString *key, uint64_t v) {
     return _mode;
 }
 @end
+
+/* The size and the kind of pixels of a window's surface. OpenGL asks the device for it when a view is drawn whose window isn't on the
+ * screen. 0 when it went well; else OpenGL keeps the kind that it has. */
+static int gl_surface_mode(mach_port_t accelerator, uint32_t surface, uint64_t *mode, uint32_t *width,
+                           uint32_t *height) {
+    mach_port_t connect = 0;
+    kern_return_t result = IOServiceOpen(accelerator, mach_task_self(), GL_CLIENT, &connect);
+    if (result != KERN_SUCCESS) return result;
+    const uint64_t which[2] = {surface, 0};
+    uint64_t shape[3] = {0};
+    uint32_t count = 3;
+    result = IOConnectCallScalarMethod(connect, GL_SET_ID_MODE, which, 2, NULL, NULL);
+    if (result == KERN_SUCCESS)
+        result = IOConnectCallScalarMethod(connect, GL_GET_SHAPE, NULL, 0, shape, &count);
+    IOServiceClose(connect);
+    if (result != KERN_SUCCESS) return result;
+    if (!(shape[2] & 15)) return GL_NOT_READY; /* nobody has said it yet */
+    if (width) *width = (uint32_t)shape[0];
+    if (height) *height = (uint32_t)shape[1];
+    if (mode) *mode = shape[2];
+    return KERN_SUCCESS;
+}

@@ -412,7 +412,7 @@ static NSArray *objects(id<MTLDevice> d) {
 static bool needless(const char *name) {
     static const char *const all[] = {
         /* it asks if there is an answer first */
-        "getSurfaceMode:width:height:forId:", "gpuCoreCount", "canGenerateMipmapLevels", "generateMipmapLevel:slice:",
+        "gpuCoreCount", "canGenerateMipmapLevels", "generateMipmapLevel:slice:",
         /* only for a GPU whose entry in its table says so, and Apple7's doesn't. Scene 18 has the tessellation, 5 the samples. */
         "setViewportTransformEnabled:", "drawPatches:patchStart:patchCount:patchIndexBuffer:patchIndexBufferOffset:instanceCount:baseInstance:",
         "setTessellationFactorBuffer:offset:instanceStride:", "setColorResolveTexture:slice:depthPlane:level:yInvert:atIndex:",

@@ -432,6 +432,12 @@ static void rv_hdr_videos_on_gpu(void) {
     if (made) made->_accelerator = gDev.accelPort;
     return made;
 }
+- (int)getSurfaceMode:(uint64_t *)mode
+                width:(uint32_t *)width
+               height:(uint32_t *)height
+                forId:(uint32_t)surface {
+    return gl_surface_mode(gDev.accelPort, surface, mode, width, height);
+}
 - (void)_purgeDevice { }
 - (id)compiler {
     static MalumV3DCompiler *sCompiler = nil;
