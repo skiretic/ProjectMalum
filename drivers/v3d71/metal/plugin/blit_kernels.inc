@@ -441,6 +441,7 @@ static BOOL rv_blit_tex_rows(MalumV3DCommandBuffer *cb, MalumV3DTexture *src, NS
             snprintf(why, sizeof(why), "range %lu+%lu is outside the %lu-byte buffer",
                      (unsigned long)range.location, (unsigned long)range.length, (unsigned long)buf->_length);
         } else {
+            rv_buf_rewritten(buf, range.location, range.length);
             MalumV3DComputePipelineState *pso =
                 rv_builtin_pipeline(RV_BUILTIN_FILL, buf->_device, why, sizeof(why));
             if (pso) {

@@ -149,6 +149,22 @@ static void *rv_buf_cpu(MalumV3DBuffer *b) {
     rv_heap_unlock(&gRvMapLock);
     return b->_contents;
 }
+/* mfrp_draw.index_order: for the indices from 'lo' to 'hi' of a buffer that the CPU doesn't map */
+static uint64_t gRvIndexOrder;
+static uint64_t rv_buf_index_order(MalumV3DBuffer *b, NSUInteger lo, NSUInteger hi) {
+    if (!b->_idxOrder) {
+        b->_idxOrder = __atomic_add_fetch(&gRvIndexOrder, 1, __ATOMIC_RELAXED);
+        b->_idxLo = lo;
+        b->_idxHi = hi;
+    }
+    if (lo < b->_idxLo) b->_idxLo = lo;
+    if (hi > b->_idxHi) b->_idxHi = hi;
+    return b->_idxOrder;
+}
+/* a copy writes there: what is known about indices in that part is out of date */
+static void rv_buf_rewritten(MalumV3DBuffer *b, NSUInteger at, NSUInteger bytes) {
+    if (b->_idxOrder && at < b->_idxHi && at + bytes > b->_idxLo) b->_idxOrder = 0;
+}
 extern BOOL class_addMethod(id cls, SEL name, void *imp, const char *types);
 @interface NSObject (MalumResolve)
 + (BOOL)resolveInstanceMethod:(SEL)sel;

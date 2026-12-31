@@ -221,7 +221,7 @@ void Host::progress(bool all) {
 
 namespace {
 constexpr u64 Owner = 1;
-u64 most_open, most_open_at, waits, refusals, most_memory, made, made_large;
+u64 most_open, most_open_at, waits, waits_all, refusals, most_memory, made, made_large;
 // HOST_MEMORY=MiB: so much for all buffers. HOST_LARGEST=MiB: no larger one, as if memory was in pieces.
 bool no_memory(u64 bytes) {
     static const u64 all = getenv("HOST_MEMORY") ? strtoull(getenv("HOST_MEMORY"), nullptr, 0) << 20 : ~0ull;
@@ -324,6 +324,7 @@ kern_return_t call(uint32_t method, const uint64_t *in, uint32_t nin, const void
     }
     case MALUM_WAIT_SEQNO: case MALUM_QUERY_QUEUE: {
         if (method == MALUM_WAIT_SEQNO && nin && in[0] == h.service.status(0).submitted && !h.service.status(in[0]).done) waits++;
+        if (method == MALUM_WAIT_SEQNO && nin && !h.service.status(in[0]).done) waits_all++;
         if (method == MALUM_WAIT_SEQNO) late() && nin && in[0] <= h.service.status(0).submitted ? h.progress_to(in[0]) : h.progress(true);
         const Service::Status s = h.service.status(nin ? in[0] : 0);
         Service::Failure f;
@@ -346,6 +347,7 @@ extern "C" {
 // what the kernel has made since the start: bytes, and buffers of 32 MiB and more; and what there is now
 void host_made(unsigned long out[3]) { std::lock_guard l(host().lock); out[0] = made, out[1] = made_large, out[2] = host().memory.live_bytes; }
 unsigned long long host_failed(void) { std::lock_guard l(host().lock); return host().service.failed(); }
+unsigned long host_waits(void) { std::lock_guard l(host().lock); return waits_all; } // for a job that had not ended
 unsigned long host_jobs(void) { std::lock_guard l(host().lock); return host().service.status(0).submitted; }
 // As the kext does it after too many failed jobs of the desktop.
 void host_give_up(void) {

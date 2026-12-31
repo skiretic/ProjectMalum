@@ -150,6 +150,7 @@ MALUM_COMMAND_ERRORS("blit command encoder")
                  (unsigned long)dstOff, (unsigned long)size, (unsigned long)dst->_length);
     } else {
         mfws_flush();
+        rv_buf_rewritten(dst, dstOff, size);
         if (src->_boHandle && dst->_boHandle && src->_gpuVa && dst->_gpuVa) {
             const uint32_t from = src->_gpuVa + (uint32_t)srcOff, to = dst->_gpuVa + (uint32_t)dstOff;
             const uint32_t pixels = (uint32_t)(size >> 2);
@@ -502,6 +503,7 @@ MALUM_COMMAND_ERRORS("blit command encoder")
                 (unsigned long)dstOff, (unsigned long)rows, (unsigned long)rowBytes, (unsigned long)pitch,
                 (unsigned long)sz.depth, (unsigned long)dst->_length);
         } else {
+            rv_buf_rewritten(dst, dstOff, (sz.depth - 1) * dbpi + (rows - 1) * pitch + rowBytes);
             for (NSUInteger k = 0; k < sz.depth && !why[0]; ++k) {
                 const NSUInteger si = rv_img_of(src, ss, so, k);
                 NSUInteger sOff = 0, sPitch = 0;

@@ -537,14 +537,35 @@ static bool rp_heap_locked(struct mfrp_pass *ps, const struct mf_draw *d, uint64
 }
 
 /* Indices in bad order need more than twice what a draw counts otherwise (mfv9_heap.h). Where the CPU can read them, a
- * look tells. Where it can't, counting all such draws high would cost games more jobs. So a large draw of either kind runs
- * alone once, with exactly the heap that it counts, and the CPU waits for it. If that is too little, nothing has been
- * drawn: it is drawn again, and counts for the worst order from then on. What came out is remembered by buffer and range.
+ * look at them tells, in every picture. Where it can't, counting all such draws high would cost games more jobs, and mapping the
+ * buffer would have the kernel clean it for every job from then on. So such a large draw runs alone once, with no more heap than it
+ * counts, and the CPU waits for it. If that is too little, nothing has been drawn: it is drawn again, and counts for the worst order
+ * from then on. What came out holds for these indices and this size of outputs with any number of instances, which changes from
+ * picture to picture with what is in view. A game that makes new buffers all the time must not wait for each: so many at once, then
+ * one in RP_TRY_EVERY; the others count high until it is their turn.
  * The kernel takes no more jobs of a program after 8 failed ones, and 4 within a minute turn the GPU off, so after two such
- * failures these draws aren't tried any more but counted high. MALUM_HEAP=guess: neither tried nor counted high. */
-enum { RP_HEAP_KNOWN = 512, RP_HEAP_LOSSES = 2 };
-static uint64_t g_heap_known[RP_HEAP_KNOWN]; /* bit 0: it needs more */
-static uint32_t g_heap_losses;
+ * failures no draw is tried any more. MALUM_HEAP=guess: neither tried nor counted high. */
+enum { RP_HEAP_KNOWN = 4096, RP_HEAP_NEAR = 16, RP_HEAP_LOSSES = 2, RP_TRY_AT_ONCE = 32 };
+#define RP_TRY_EVERY 50000000ull /* ns */
+static uint64_t g_heap_known[RP_HEAP_KNOWN]; /* bit 0: it needs more; 0: free */
+static uint32_t g_heap_losses, g_heap_next;
+static uint64_t g_heap_try_at;
+
+static uint64_t *rp_heap_find(uint64_t key) {
+    for (uint32_t i = 0; i < RP_HEAP_NEAR; i++) {
+        uint64_t *e = &g_heap_known[((key >> 2) + i) % RP_HEAP_KNOWN];
+        if (!*e || (*e | 1) == (key | 1)) return e;
+    }
+    return NULL;
+}
+static bool rp_heap_may_try(void) {
+    const uint64_t now = mf_perf_now_ns();
+    if (g_heap_losses >= RP_HEAP_LOSSES) return false;
+    if (g_heap_try_at < now) g_heap_try_at = now;
+    if (g_heap_try_at - now >= RP_TRY_AT_ONCE * RP_TRY_EVERY) return false;
+    g_heap_try_at += RP_TRY_EVERY;
+    return true;
+}
 
 /* Counts the draw. Returns its key if it has to be tried, else 0. 'given': its index buffer, unless rp_own_indices made another. */
 static uint64_t rp_count_heap(const struct mfrp_pass *ps, const struct mfrp_pipeline *p,
@@ -566,22 +587,19 @@ static uint64_t rp_count_heap(const struct mfrp_pass *ps, const struct mfrp_pipe
     const uint64_t more = mf_draw_heap_order(d, from);
     if (more <= least) return 0;
     if (from) d->heap_count = more;
-    if (guess || d->index_bo != given) return 0;
-    uint64_t key = d->index_bo->handle;
-    const uint64_t what[] = {d->index_offset + at, d->vertex_count, d->instance_count,
-                             least * 2 + (size == 4)}; /* 'least': the size of its vertices, too */
-    for (unsigned i = 0; i < 4; i++)
+    if (guess || from) return 0;
+    uint64_t key = dr->index_order ? dr->index_order : (uint64_t)d->index_bo->handle << 32;
+    const uint64_t outputs = least / ((uint64_t)d->vertex_count * d->instance_count);
+    const uint64_t what[] = {d->index_offset + at, d->vertex_count, outputs * 2 + (size == 4)};
+    for (unsigned i = 0; i < 3; i++)
         key = (key ^ what[i]) * 0x9e3779b97f4a7c15ull, key ^= key >> 29;
     key = (key | 2) & ~1ull;
-    const uint64_t known = g_heap_known[(key >> 2) % RP_HEAP_KNOWN];
-    if (known == key) return 0;
+    const uint64_t *known = rp_heap_find(key);
+    if (known && *known == key) return 0;
     const bool can = !ps->part && !ps->fold && ps->layers == 1 && !ps->writes_memory && !ps->ncounters &&
                      !ps->count_entry && p->vs.read_only && p->fs.read_only;
-    if (known != (key | 1) && can && g_heap_losses < RP_HEAP_LOSSES) return key;
-    if (known == (key | 1) && from)
-        d->heap_count = 2 * more; /* a look was not enough */
-    else
-        d->heap_count = more;
+    if (!(known && *known) && can && rp_heap_may_try()) return key;
+    d->heap_count = more;
     return 0;
 }
 /* Runs the job with only that draw in it. 0: failed, 1: it is drawn, -2: it has to be drawn again. */
@@ -591,7 +609,9 @@ static int rp_try_heap(struct mfrp_pass *ps, uint64_t key, char *err, size_t err
     const bool full = ps->trial == 2;
     ps->trial = 0;
     if (!ok) return 0;
-    g_heap_known[(key >> 2) % RP_HEAP_KNOWN] = key | full;
+    uint64_t *e = rp_heap_find(key);
+    if (!e) e = &g_heap_known[((key >> 2) + g_heap_next++ % RP_HEAP_NEAR) % RP_HEAP_KNOWN];
+    *e = key | full;
     g_heap_losses += full;
     return full ? -2 : 1;
 }

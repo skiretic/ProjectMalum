@@ -31,6 +31,9 @@
     NSUInteger _rvHeapOff;
     BOOL _rvNoMap, _rvAliasable;
     BOOL _rvPrivate; /* what -storageMode says */
+    /* what the CPU can't read of it was drawn as indices from _idxLo to _idxHi; mfrp_draw.index_order */
+    uint64_t _idxOrder;
+    NSUInteger _idxLo, _idxHi;
 }
 - (instancetype)initWithDevice:(MalumV3DMTLDevice *)dev conn:(mach_port_t)conn length:(NSUInteger)len;
 - (instancetype)initWithDevice:(MalumV3DMTLDevice *)dev

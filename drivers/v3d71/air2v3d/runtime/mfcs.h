@@ -463,6 +463,7 @@ struct mfrp_draw {
     uint8_t indexed;
     uint8_t index_type;       /* MTLIndexType: 0 uint16, 1 uint32 */
     struct mfcs_buffer index; /* index buffer (handle/va/offset) */
+    uint64_t index_order;     /* another number once other indices were copied there, 0: not known */
     int32_t base_vertex;
 };
 

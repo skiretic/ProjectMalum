@@ -1372,6 +1372,8 @@ struct rv_indirect_texture {
             dr.index.contents = (const uint8_t *)b->_contents + ibo;
         else if (ibo < b->_length && b->_contents) /* a look at their order, not worth a wait: rp_count_heap */
             dr.index.contents = (const uint8_t *)b->_contents + ibo;
+        else
+            dr.index_order = rv_buf_index_order(b, ibo, ibo + ic * (it == 1 ? 4u : 2u));
     }
     [self rvDraw:&dr index:ibuf];
 }
