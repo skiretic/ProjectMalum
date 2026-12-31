@@ -154,6 +154,8 @@ for (NSString *n in [@"multiplyBlendMode screenBlendMode overlayBlendMode darken
         SET(@"uneven corners"); /* below */
         SET(@"dark", ((NSView *)thing).window.appearance = [NSAppearance appearanceNamed:NSAppearanceNameDarkAqua]);
         SET(@"tintColor=blue", [thing setValue:[NSColor colorWithSRGBRed:0 green:.3 blue:1 alpha:.6] forKey:@"tintColor"]);
+        /* the kinds of glass that the system uses itself; 2 looks like the Dock's */
+        for (int k = 0; k < 24; k++) SET(([NSString stringWithFormat:@"variant=%d", k]), if ([thing respondsToSelector:@selector(set_variant:)]) ((void (*)(id, SEL, NSInteger))objc_msgSend)(thing, @selector(set_variant:), k));
         SET(@"style=1", [thing setValue:@1 forKey:@"style"]);
         SET(@"behind=grey", half.backgroundColor = grey(.5, 1), root.backgroundColor = grey(.5, 1), line.hidden = dot.hidden = YES);
         SET(@"behind=dot", half.hidden = line.hidden = YES);
@@ -478,6 +480,13 @@ int main(int argc, char **argv) {
     @autoreleasepool {
         if (argc < 3) return puts("ca_draws PLUGIN.bundle corners|blends|shadows|edges|glass [CASE]"), 2;
         setprogname("WindowServer");
+        if (getenv("BENDS")) { /* BENDS=1: a display of scale 1 and "Reduce motion" off, as in dock_pane: only then glass bends the light at its edge */
+            for (Class c in @[ NSWindow.class, NSScreen.class ]) method_setImplementation(class_getInstanceMethod(c, @selector(backingScaleFactor)), (IMP)one);
+            [NSApplication sharedApplication];
+            method_setImplementation(class_getInstanceMethod(object_getClass(NSWorkspace.sharedWorkspace), @selector(accessibilityDisplayShouldReduceMotion)), (IMP)no);
+        }
+        /* TINT=.5: the setting for tinted glass. With it glass is blurred twice, and both are seen */
+        if (getenv("TINT")) [NSUserDefaults.standardUserDefaults setVolatileDomain:@{@"NSGlassTintAmount" : @(atof(getenv("TINT")))} forName:NSArgumentDomain];
         NSBundle *b = [NSBundle bundleWithPath:@(argv[1])];
         id<MTLDevice> mac = MTLCreateSystemDefaultDevice(), ours = [b load] ? [[b.principalClass alloc] initWithAcceleratorPort:cpu_service()] : nil;
         if (!ours || !mac) return puts("no plug-in"), 2;

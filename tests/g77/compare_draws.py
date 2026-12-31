@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: MIT
 """Glass and its edges from the plug-in's CPU part beside this Mac's GPU, in half floats:
-compare_draws.py FOLDER PLUGIN.bundle [glass] [turned] [blends] [edges]. FOLDER holds ca_draws (built as its comment says).
+compare_draws.py FOLDER PLUGIN.bundle [glass] [system] [turned] [blends] [edges]. FOLDER holds ca_draws (built as its comment says).
 A line for each case: the largest difference in 1/255 and how many of the 786432 values differ by more than 2 and 4.
 Exit code 1 if a case is worse than what is known (LIMITS).
 On a busy machine Core Animation now and then draws a pane in another way, with this Mac's GPU too, and then the two sides are in
@@ -13,7 +13,7 @@ import subprocess
 import sys
 
 folder, plugin, *what = sys.argv[1:]
-what = what or ["glass", "turned", "blends", "edges"]
+what = what or ["glass", "system", "turned", "blends", "edges"]
 # Known: a turned pane whose shape comes from a picture (STILL) at its outermost pixels; a square corner's diagonal, where both sides are
 # equally near and rounding decides; a light of nearly 0 at the amount .99; "diffuseHeightScale=3" is another function, not written.
 LIMITS = {"turned": 4, "turned STILL": 13, "cornerRadius=0": 80, "keyAmount=.99": 6, "diffuseHeightScale=3": 53}
@@ -57,6 +57,13 @@ for still in ({}, {"STILL": "1"}):
             compare("glass", c, **still)
         for c in ("first", "cornerRadius=110"):
             compare("glass", c, ROUND="1", **still)
+    if "system" in what:  # as on a display of scale 1 with "Reduce motion" off and the setting for tinted glass; 2 is the Dock's kind
+        for c in ("first", "dark", "style=1", "uneven corners", "cornerRadius=0", "cornerRadius=110", "height=40", "over the corner",
+                  "variant=2", "variant=4", "variant=5", "variant=16"):
+            compare("glass", c, BENDS="1", TINT=".5", **still)
+            if c in ("first", "dark", "variant=2", "variant=4"):
+                compare("glass", c, TINT=".5", **still)
+                compare("glass", c, limit, BENDS="1", TINT=".5", TURNED=".3", **still)
     if "turned" in what:
         for t in (".3", ".02", ".785", ".3,.6", "2.2", "-.9", "3.6"):
             for c in ("first", "dark", "style=1", "uneven corners"): # Core Animation takes a picture for the uneven ones early

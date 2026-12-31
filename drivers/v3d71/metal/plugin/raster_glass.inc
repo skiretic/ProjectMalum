@@ -2,7 +2,7 @@
 /* CPU rasteriser: glass, for a desktop without a GPU: what a pane does with the picture behind it, and the pass that prepares
  * that picture. Found from pictures that a Mac's GPU made (ca_draws glass) while single bytes of the draw's buffers were changed
  * (POKE) or another picture was put behind the pane (READS). Over a whole pane, 70941 places in half floats, the largest error is
- * 0.32 of 255, dark 0.32, with style 1 0.46.
+ * 0.32 of 255, dark 0.32, with style 1 0.46; the system's own kinds (ca_draws glass variant=2, BENDS=1 TINT=.5) at most 0.84.
  * Part of MalumV3DMetal.m, which is compiled as a whole. */
 
 enum { RV_GLASS_LEVELS = 12, RV_GLASS_TEXELS = 160 };
@@ -25,9 +25,14 @@ typedef struct RvGlass {
     float shape[12]; /* as rv_sdf_image takes it; [2] says which: 4 one radius, 5 four, below 0 what is around the pane */
     float round;     /* nothing is round further than this from the end of a side */
     RvTex field;     /* the shape's picture */
-    int from;        /* the sharper one of the two levels that are mixed, */
-    float mix;       /* how much of the next one, */
-    float aside;     /* and how far from the pixel's place the two samples are taken, in texels of level 0 */
+    struct RvGlassBlur {
+        int from;    /* the sharper one of the two levels that are mixed, */
+        float mix;   /* how much of the next one, */
+        float aside; /* and how far from the pixel's place the two samples are taken, in texels of level 0 */
+    } blur[2];
+    int blurs;             /* 2: the picture is blurred twice, and mixed for each of red, green and blue: */
+    float lighter, darker; /* how much of the second one, where that is lighter and where it is darker */
+    float bend, slope, into[4]; /* near the edge the picture is read from further in: how far, and over what depth */
     float32x4_t col[4]; /* red, green and blue to red, green and blue, and what is added */
     float dim, dimmed;  /* how much bright places behind the pane are darkened, and how much of that is mixed in */
     float most, scale;  /* the brightest color, and the display's scale for it */
@@ -73,24 +78,33 @@ static float32x4_t rv_glass_bilinear_or_none(NSUInteger pf, const RvGlassLevel *
                                                rv_level_read_or_none(pf, l, i + 1, j + 1), x & 255);
     return rv_glass_between(above, below, y & 255);
 }
-/* The blurred picture at one place: two samples on a diagonal, each from two levels */
-static float32x4_t rv_glass_blurred(const RvGlass *g, float u, float v) {
-    const float du = g->aside / (float)g->level[0].w, dv = g->aside / (float)g->level[0].h;
+/* The blurred picture at one place: two samples on a diagonal, or one, each from two levels */
+static float32x4_t rv_glass_once_blurred(const RvGlass *g, const struct RvGlassBlur *b, float u, float v) {
+    const float du = b->aside / (float)g->level[0].w, dv = b->aside / (float)g->level[0].h;
     float32x4_t sum = vdupq_n_f32(0.0f);
-    for (int k = 0; k < (g->mix > 0.0f ? 2 : 1); ++k) {
-        const RvGlassLevel *l = &g->level[g->from + k];
-        const float32x4_t both = vaddq_f32(rv_glass_bilinear(g->pf, l, u + du, v + dv),
-                                           rv_glass_bilinear(g->pf, l, u - du, v - dv));
-        sum = vfmaq_n_f32(sum, both, 0.5f * (k ? g->mix : 1.0f - g->mix));
+    for (int k = 0; k < (b->mix > 0.0f ? 2 : 1); ++k) {
+        const RvGlassLevel *l = &g->level[b->from + k];
+        float32x4_t both = rv_glass_bilinear(g->pf, l, u + du, v + dv);
+        both = vaddq_f32(both, b->aside != 0.0f ? rv_glass_bilinear(g->pf, l, u - du, v - dv) : both);
+        sum = vfmaq_n_f32(sum, both, 0.5f * (k ? b->mix : 1.0f - b->mix));
     }
     return sum;
 }
-
-/* ---- the pane's color ---- */
 static inline float32x4_t rv_glass_plain(float32x4_t c) { /* not premultiplied */
     const float a = vgetq_lane_f32(c, 3);
     return a >= 0.999f || a <= 0.0f ? c : vmulq_n_f32(c, 1.0f / a);
 }
+static inline float32x4_t rv_glass_two(const RvGlass *g, float32x4_t a, float32x4_t b) {
+    const float32x4_t more = vbslq_f32(vcgtq_f32(b, a), vdupq_n_f32(g->lighter), vdupq_n_f32(g->darker));
+    return vfmaq_f32(a, vsubq_f32(b, a), more);
+}
+/* Not premultiplied. du, dv: how much further in the first one is read */
+static float32x4_t rv_glass_blurred(const RvGlass *g, float u, float v, float du, float dv) {
+    const float32x4_t c = rv_glass_plain(rv_glass_once_blurred(g, &g->blur[0], u + du, v + dv));
+    return g->blurs < 2 ? c : rv_glass_two(g, c, rv_glass_plain(rv_glass_once_blurred(g, &g->blur[1], u, v)));
+}
+
+/* ---- the pane's color ---- */
 static inline float32x4_t rv_glass_color(const RvGlass *g, float32x4_t c) {
     if (g->dim != 0.0f) { /* the brighter, the darker, and a little more colorful with it */
         /* Rec. 709's weights: with those of Rec. 601 a dark pane is 6.1 of 255 off instead of 0.32. 0.3: 0.27 and 0.33 give 0.61.
@@ -137,12 +151,24 @@ static inline float rv_pane_line_lamp(const RvGlass *g, float facing, float cove
     const float light = most > 0.0f ? rv_satf((facing - g->line[3]) / most) * covered : 0.0f;
     return light <= 0.0f ? 0.0f : light / (1.0f + g->line[4] * (1.0f - light));
 }
+/* How much further in the picture is read for a pixel with this shape: like the edge of a lens whose section is a circle */
+static inline void rv_glass_further(const RvGlass *g, const float sd[4], float to[2]) {
+    const float at = g->bend == 0.0f ? 0.0f : sd[0] >= 0.0f ? 1.0f : rv_satf(1.0f + sd[0] * g->slope);
+    const float by = at > 0.0f ? g->bend * (1.0f - __builtin_sqrtf(1.0f - at * at)) : 0.0f;
+    to[0] = (g->into[0] * sd[1] + g->into[2] * sd[2]) * by, to[1] = (g->into[1] * sd[1] + g->into[3] * sd[2]) * by;
+}
 /* A pixel at the edge, or outside. u, v: its place in image 0; s, t: in the shape */
 static void rv_glass_edge(const RvRaster *R, const RvGlass *g, uint8_t *row, int x, int y, float u, float v,
-                          float s, float t, const float right[2], const float down[2]) {
+                          float s, float t, const float right[2], const float down[2], float deep) {
     float sd[4], beside[4], below[4];
     rv_glass_shape(g, s, t, sd);
     if (sd[3] <= 0.0f) return;
+    if (sd[0] < deep && sd[3] >= 1.0f && (!R->blendOn || rv_source_over(R))) { /* only bent */
+        float in[2];
+        rv_glass_further(g, sd, in);
+        rv_glass_write(R, g, row, x, y, rv_glass_color(g, rv_glass_blurred(g, u, v, in[0], in[1])));
+        return;
+    }
     const float a = x & 1 ? -1.0f : 1.0f,
                 b = y & 1 ? -1.0f : 1.0f; /* Metal's fwidth, in a square of 2 x 2 pixels */
     rv_glass_shape(g, s + a * right[0], t + a * right[1], beside);
@@ -158,8 +184,12 @@ static void rv_glass_edge(const RvRaster *R, const RvGlass *g, uint8_t *row, int
     }
     const float alpha = line + (1.0f - line) * inside;
     if (alpha <= 0.0f) return;
-    float32x4_t c =
-        inside > 0.0f ? rv_glass_color(g, rv_glass_plain(rv_glass_blurred(g, u, v))) : vdupq_n_f32(0.0f);
+    float32x4_t c = vdupq_n_f32(0.0f);
+    if (inside > 0.0f) {
+        float in[2];
+        rv_glass_further(g, sd, in);
+        c = rv_glass_color(g, rv_glass_blurred(g, u, v, in[0], in[1]));
+    }
     if (alpha < 1.0f || line > 0.0f) {
         /* The line lies on the sharp picture, or on the pane where that is darker (lighter, if the line is light). */
         const float32x4_t sharp = rv_glass_plain(rv_glass_bilinear(g->pf, &g->level[0], u, v)),
@@ -217,7 +247,7 @@ static int rv_glass_setup(const RvRaster *R, RvGlass *g) {
         g->field.linear = 1;
     }
     g->pf = R->t0.pf;
-    __fp16 h[74];
+    __fp16 h[77];
     memcpy(h, b + first + 80, sizeof(h)); /* the matrix, and from h[40] on the rest */
     const __fp16 *k = h + 40;
     for (int c = 0; c < 4; ++c)
@@ -232,18 +262,38 @@ static int rv_glass_setup(const RvRaster *R, RvGlass *g) {
     __fp16 scale = 1;
     if (g->bytes[6] && g->length[6] >= sizeof(scale)) memcpy(&scale, g->bytes[6], sizeof(scale));
     g->scale = scale > 0 && scale < 64 ? (float)scale : 1.0f;
-    /* The blur is a place between the levels. Measured with levels that are flat, each of another color, at 768 radii up to 4 and
-     * 11 more up to 40: the place always was a whole 64th (an M1 Pro rounds it down, also for a shader of our own, gpu_steps.m).
-     * log2(c + b r^p), fitted to where the 64 steps begin, gave c 1, b 0.5, p 1 below a radius of 2 and c 0, b 1, p 1 from 2 to 4;
-     * 11 of the 768 are one 64th off, right at a step. log2(r) alone, log2(1 + r / 2) everywhere, r / 2 below 2 or log2(1 + r)
-     * give another 64th at 259 to 766 of them.
-     * A quarter of the level aside: with noise for the levels, 18 radii, at most 0.78 of 255 off; 0.24 and 0.26 of it 1.8 and 1.9. */
-    const float blur = k[33] > 0 && rv_isfinite((float)k[33]) ? (float)k[33] : 0.0f;
-    float at = blur < 2.0f ? __builtin_log2f(1.0f + 0.5f * blur) : __builtin_log2f(blur);
-    g->aside = 0.25f * at;
-    at = rv_floorf(at * 64.0f) * (1.0f / 64.0f);
-    g->from = at < (float)(g->levels - 1) ? (int)at : g->levels - 1;
-    g->mix = g->from + 1 < g->levels ? at - (float)g->from : 0.0f;
+    /* The picture behind is blurred twice, and each blur is a place between the levels. The first has the radius in the float at 40 (of the
+     * numbers after the shape) times the half at 160, and is one sample; the second has that in the half at 226 and is two samples, a quarter
+     * of the level aside, and is there only if byte 21 of buffer 9 says so. Of the second one h(232) is taken, of the rest h(228) where it is
+     * lighter and h(230) where it is darker, for red, green and blue alone: 29 sets of these three with flat levels, exact to 0.001.
+     * With "NSGlassTintAmount" not set h(232) is 1, so only the second is seen.
+     * The place between the levels: at 768 radii up to 4 and 11 more up to 40 it always was a whole 64th (an M1 Pro rounds it down, also for
+     * a shader of our own, gpu_steps.m). log2(c + b r^p), fitted to where the 64 steps begin, gave c 1, b 0.5, p 1 below a radius of 2 and
+     * c 0, b 1, p 1 from 2 to 4; 11 of the 768 are one 64th off, right at a step.
+     * A quarter: with noise for the levels, 18 radii, at most 0.78 of 255 off; 0.24 and 0.26 of the level 1.8 and 1.9. */
+    float ramp[12];
+    memcpy(ramp, b + first, sizeof(ramp));
+    const float radius[2] = {ramp[10] * k[0], k[33]};
+    const int twice = g->bytes[9] && g->length[9] >= 22 && g->bytes[9][21];
+    for (int i = 0; i < 2; ++i) {
+        const float blur = radius[i] > 0 && rv_isfinite(radius[i]) ? radius[i] : 0.0f;
+        const float at = blur < 2.0f ? __builtin_log2f(1.0f + 0.5f * blur) : __builtin_log2f(blur);
+        const float held = rv_floorf(at * 64.0f) * (1.0f / 64.0f);
+        struct RvGlassBlur *to = &g->blur[i];
+        to->aside = i ? 0.25f * at : 0.0f;
+        to->from = held < (float)(g->levels - 1) ? (int)held : g->levels - 1;
+        to->mix = to->from + 1 < g->levels ? held - (float)to->from : 0.0f;
+    }
+    g->lighter = k[36] + (1.0f - k[36]) * k[34], g->darker = k[36] + (1.0f - k[36]) * k[35];
+    g->blurs = twice && (g->lighter != 0.0f || g->darker != 0.0f) ? 2 : 1;
+    if (g->blurs == 2 && g->lighter == 1.0f && g->darker == 1.0f) g->blur[0] = g->blur[1], g->blurs = 1, g->bend = 0.0f;
+    /* Within 1 / f(20) of the edge the first blur is read from further in, by f(16) times 1 - sqrt(1 - x x), x from 0 there to 1 at the edge;
+     * the matrix f(0) makes places in the picture of it. Seen with a picture of places behind the pane: at most 0.1 pixel off, with 5 pairs of
+     * numbers. The second blur isn't: with it read there as well a pane was up to 40 of 255 off, without 0.5.
+     * An infinite slope: no pixel inside is that near to the edge. */
+    g->slope = ramp[5] > 0.0f ? ramp[5] : 0.0f;
+    g->bend = rv_isfinite(ramp[4]) && g->slope > 0.0f && rv_isfinite(g->slope) ? ramp[4] : 0.0f;
+    memcpy(g->into, ramp, sizeof(g->into));
     return 1;
 }
 
@@ -259,17 +309,23 @@ rv_glass_mixed(const float32x4_t lines[4][RV_GLASS_TEXELS], int at[4], const int
     }
     return c;
 }
+typedef struct {
+    float32x4_t lines[4][RV_GLASS_TEXELS];
+    int at[4], step[4], count, solid;
+} RvGlassLines;
 static inline __attribute__((always_inline)) void
-rv_glass_pixels(const RvGlass *shared, uint8_t *row, int x, int n,
-                const float32x4_t lines[4][RV_GLASS_TEXELS], int from[4], const int by[4], const int halves) {
+rv_glass_pixels(const RvGlass *shared, uint8_t *row, int x, int n, const RvGlassLines *one, const RvGlassLines *two,
+                const int count, const int halves) {
     const RvGlass g = *shared;
-    int at[4] = {from[0], from[1], from[2], from[3]};
-    const int step[4] = {by[0], by[1], by[2], by[3]};
+    int at[4], more[4], step[4], stride[4];
+    memcpy(at, one->at, sizeof(at)), memcpy(step, one->step, sizeof(step));
+    if (two) memcpy(more, two->at, sizeof(more)), memcpy(stride, two->step, sizeof(stride));
     const float32x4_t most = vdupq_n_f32(halves ? g.most : g.most * g.scale > 1.0f ? 1.0f / g.scale : g.most);
     const float32x4_t scale = vdupq_n_f32(halves ? g.scale : g.scale * 255.0f);
     for (int k = 0; k < n; ++k) {
-        float32x4_t c =
-            vmulq_f32(vminq_f32(rv_glass_color(&g, rv_glass_mixed(lines, at, step, 4)), most), scale);
+        float32x4_t c = rv_glass_mixed(one->lines, at, step, count);
+        if (two) c = rv_glass_two(&g, c, rv_glass_mixed(two->lines, more, stride, 4));
+        c = vmulq_f32(vminq_f32(rv_glass_color(&g, c), most), scale);
         if (halves)
             vst1_f16((__fp16 *)(void *)(row + (size_t)(x + k) * 8u),
                      vcvt_f16_f32(vsetq_lane_f32(1.0f, c, 3)));
@@ -281,58 +337,102 @@ rv_glass_pixels(const RvGlass *shared, uint8_t *row, int x, int n,
     }
 }
 
-/* The inside of a pane, where a row of pixels reads one row of places: the lines of texels above and below are mixed once. */
-static void rv_pane_middle_row(const RvRaster *R, const RvGlass *g, uint8_t *row, int x, int n, int y, float u,
-                            float v, float du) {
-    const float su = g->aside / (float)g->level[0].w, sv = g->aside / (float)g->level[0].h;
-    const int count = g->mix > 0.0f ? 4 : 2;
-    float32x4_t lines[4][RV_GLASS_TEXELS];
-    int at[4], step[4];
-    float last = 0.0f;
-    for (int i = 0; i < 4; ++i) /* 16 bits after the point, so that the end of the row is right as well */
-        last = __builtin_fmaxf(last,
-                               __builtin_fabsf(du) * (float)g->level[g->from + (i < count ? i >> 1 : 0)].w);
+/* How many pixels one set of lines of texels is good for */
+static int rv_glass_fit(const RvGlass *g, const struct RvGlassBlur *b, int n, float du) {
+    const float last = __builtin_fabsf(du) * (float)g->level[b->from].w;
     /* No more than 512 pixels at once: the steps are rounded, and that must not add up to a hundredth of a texel. */
     const int all = n < 512 ? n : 512;
-    const int fit =
-        last * (float)all < (float)(RV_GLASS_TEXELS - 4) ? all : (int)((float)(RV_GLASS_TEXELS - 4) / last);
+    return last * (float)all < (float)(RV_GLASS_TEXELS - 4) ? all : (int)((float)(RV_GLASS_TEXELS - 4) / last);
+}
+/* The texels that m pixels of a row need for one of the blurs, mixed from the lines above and below */
+static inline __attribute__((always_inline)) void
+rv_glass_lines(const RvGlass *g, const struct RvGlassBlur *b, int m, float u, float v, float du, RvGlassLines *to) {
+    const NSUInteger pf = g->pf;
+    const float su = b->aside / (float)g->level[0].w, sv = b->aside / (float)g->level[0].h;
+    float32x4_t least = vdupq_n_f32(1.0f); /* its last lane: the picture's alpha */
+    const int taps = b == &g->blur[0] && b->aside == 0.0f ? 1 : 2; /* two samples in the same place are one */
+    to->count = taps == 1 || (b->mix <= 0.0f && g->blurs < 2) ? 2 : 4;
+    for (int i = 0; i < to->count; ++i) { /* places with 16 bits after the point, so that the end of the row is right as well */
+        const int next = i >= taps; /* the second level; without one it is the first again and counts nothing */
+        const RvGlassLevel *l = &g->level[b->from + (b->mix > 0.0f && next)];
+        const float side = taps == 2 && i & 1 ? -1.0f : 1.0f, weight = (next ? b->mix : 1.0f - b->mix) / (float)taps;
+        const float begin = (u + side * su) * (float)l->w - 0.5f, change = du * (float)l->w;
+        const float end = begin + change * (float)(m - 1);
+        const int lowest = (int)rv_floorf(__builtin_fminf(begin, end) - 0.01f),
+                  highest = (int)rv_floorf(__builtin_fmaxf(begin, end) + 0.01f) + 1;
+        const int j = rv_texel_256ths(v + side * sv, l->h);
+        for (int k = lowest; k <= highest && k - lowest < RV_GLASS_TEXELS; ++k) {
+            const float32x4_t c = rv_glass_between(rv_level_read(pf, l, k, j >> 8),
+                                                   rv_level_read(pf, l, k, (j >> 8) + 1), j & 255);
+            least = vminq_f32(least, vdupq_laneq_f32(c, 3));
+            to->lines[i][k - lowest] = vmulq_n_f32(c, weight);
+        }
+        to->at[i] = (int)((begin - (float)lowest) * 65536.0f + 128.0f),
+        to->step[i] = (int)rv_floorf(change * 65536.0f + 0.5f);
+    }
+    to->solid = vminvq_f32(least) >= 0.999f;
+}
+/* The inside of a pane, where a row of pixels reads one row of places: the lines of texels above and below are mixed once.
+ * in: how much further in the first blur is read, the same for all of them. */
+static void rv_pane_middle_row(const RvRaster *R, const RvGlass *g, uint8_t *row, int x, int n, int y, float u,
+                            float v, float du, const float in[2]) {
+    int fit = rv_glass_fit(g, &g->blur[0], n, du);
+    if (g->blurs > 1) {
+        const int other = rv_glass_fit(g, &g->blur[1], n, du);
+        fit = other < fit ? other : fit;
+    }
     if (fit < 1) {
         for (int i = 0; i < n; ++i)
-            rv_glass_write(R, g, row, x + i, y,
-                           rv_glass_color(g, rv_glass_plain(rv_glass_blurred(g, u + du * (float)i, v))));
+            rv_glass_write(R, g, row, x + i, y, rv_glass_color(g, rv_glass_blurred(g, u + du * (float)i, v, in[0], in[1])));
         return;
     }
+    const int bytes = R->wmask == 15u && (R->dstPf == 80u || R->dstPf == 81u);
+    const int halves = R->wmask == 15u && R->dstPf == 115u && !R->dstAlpha;
     for (; n > 0; n -= fit, x += fit, u += du * (float)fit) {
         const int m = n < fit ? n : fit;
-        float32x4_t least = vdupq_n_f32(1.0f); /* its last lane: the picture's alpha */
-        for (int i = 0; i < count; ++i) {
-            const RvGlassLevel *l = &g->level[g->from + (i >> 1)];
-            const float side = i & 1 ? -1.0f : 1.0f, weight = 0.5f * (i >> 1 ? g->mix : 1.0f - g->mix);
-            const float begin = (u + side * su) * (float)l->w - 0.5f, change = du * (float)l->w;
-            const float end = begin + change * (float)(m - 1);
-            const int lowest = (int)rv_floorf(__builtin_fminf(begin, end) - 0.01f),
-                      highest = (int)rv_floorf(__builtin_fmaxf(begin, end) + 0.01f) + 1;
-            const int j = rv_texel_256ths(v + side * sv, l->h);
-            for (int k = lowest; k <= highest && k - lowest < RV_GLASS_TEXELS; ++k) {
-                const float32x4_t c = rv_glass_between(rv_level_read(g->pf, l, k, j >> 8),
-                                                       rv_level_read(g->pf, l, k, (j >> 8) + 1), j & 255);
-                least = vminq_f32(least, vdupq_laneq_f32(c, 3));
-                lines[i][k - lowest] = vmulq_n_f32(c, weight);
+        RvGlassLines one, two;
+        rv_glass_lines(g, &g->blur[0], m, u + in[0], v + in[1], du, &one);
+        if (g->blurs > 1) rv_glass_lines(g, &g->blur[1], m, u, v, du, &two);
+        if ((halves || bytes) && one.solid && (g->blurs < 2 || two.solid)) { /* the usual ones, without a question for each pixel */
+            if (g->blurs > 1)
+                halves ? rv_glass_pixels(g, row, x, m, &one, &two, 2, 1) : rv_glass_pixels(g, row, x, m, &one, &two, 2, 0);
+            else if (one.count == 4)
+                halves ? rv_glass_pixels(g, row, x, m, &one, NULL, 4, 1) : rv_glass_pixels(g, row, x, m, &one, NULL, 4, 0);
+            else
+                halves ? rv_glass_pixels(g, row, x, m, &one, NULL, 2, 1) : rv_glass_pixels(g, row, x, m, &one, NULL, 2, 0);
+        } else
+            for (int k = 0; k < m; ++k) {
+                float32x4_t c = rv_glass_plain(rv_glass_mixed(one.lines, one.at, one.step, one.count));
+                if (g->blurs > 1) c = rv_glass_two(g, c, rv_glass_plain(rv_glass_mixed(two.lines, two.at, two.step, two.count)));
+                rv_glass_write(R, g, row, x + k, y, rv_glass_color(g, c));
             }
-            at[i] = (int)((begin - (float)lowest) * 65536.0f + 128.0f),
-            step[i] = (int)rv_floorf(change * 65536.0f + 0.5f);
-        }
-        const int solid = vminvq_f32(least) >= 0.999f,
-                  bytes = R->wmask == 15u && (R->dstPf == 80u || R->dstPf == 81u);
-        const int halves = R->wmask == 15u && R->dstPf == 115u && !R->dstAlpha;
-        if (count == 4 && solid && (halves || bytes)) /* the usual ones, without a question for each pixel */
-            halves ? rv_glass_pixels(g, row, x, m, lines, at, step, 1)
-                   : rv_glass_pixels(g, row, x, m, lines, at, step, 0);
-        else
-            for (int k = 0; k < m; ++k)
-                rv_glass_write(R, g, row, x + k, y,
-                               rv_glass_color(g, rv_glass_plain(rv_glass_mixed(lines, at, step, count))));
     }
+}
+
+/* How many of the next n pixels of a row have the same distance and direction as the first, as far as that is easily said */
+static int rv_glass_alike(const RvGlass *g, float s, float t, float ds, float dt, int n) {
+    if (dt != 0.0f || ds == 0.0f) return 0;
+    if (g->computed) { /* between the corners, and nearer to the upper or lower side than to the others */
+        const float into = g->shape[1] - __builtin_fabsf(t);
+        if (into < 0.0f) return 0;
+        const float half = g->shape[0] - (into > g->round ? into : g->round) - 1.0f;
+        if (__builtin_fabsf(s) >= half) return 0;
+        const int run = (int)(((ds > 0.0f ? half : -half) - s) / ds);
+        return run < n ? run : n;
+    }
+    const RvTex *f = &g->field; /* the texels of both rows that are read */
+    const float at = s * (float)f->w - 0.5f, step = ds * (float)f->w;
+    const int j = (int)rv_floorf(t * (float)f->h - 0.5f);
+    const int k = (int)rv_floorf(at);
+    if (step <= 0.0f || k < 0 || k >= f->w || j < 0 || j + 1 >= f->h || (size_t)(j + 2) * f->pitch > f->len) return 0;
+    const uint64_t *a = (const uint64_t *)(const void *)(f->base + (size_t)j * f->pitch),
+                   *b = (const uint64_t *)(const void *)((const uint8_t *)a + f->pitch);
+    const uint64_t above = a[k], below = b[k];
+    int last = k;
+    while (last + 1 < f->w && a[last + 1] == above && b[last + 1] == below && (float)last < at + step * (float)n + 1.0f)
+        ++last;
+    const int run = (int)(((float)last - at) / step);
+    return run < n ? run : n;
 }
 
 /* n pixels of row y from x on, all inside the drawn triangle; row: the target's bytes of that row. Rows come from several
@@ -348,7 +448,9 @@ static void rv_glass_row(const RvRaster *R, uint8_t *row, int x, int n, int y, c
     const float wide = g->computed ? 1.0f : (float)g->field.w, high = g->computed ? 1.0f : (float)g->field.h;
     const float reach = (__builtin_fabsf(ds) + __builtin_fabsf(down[q])) * wide +
                         (__builtin_fabsf(dt) + __builtin_fabsf(down[q + 1])) * high;
-    const float end = g->line[5] + g->line[2], deep = -(end > 0.0f ? end : 0.0f) - 0.5f * reach;
+    const float end = g->line[5] + g->line[2], bent = g->bend != 0.0f ? 1.0f / g->slope : 0.0f;
+    const float deep = -(end > bent ? end : bent) - 0.5f * reach;
+    const float flat = -(end > 0.0f ? end : 0.0f) - 0.5f * reach; /* further in than this it is opaque and has no line, but may be bent */
     const float far = (g->line[5] < 0.0f ? -g->line[5] : 0.0f) + 0.5f * reach;
     const int level = dv == 0.0f;
     const __fp16 *field = NULL; /* this row of the shape's picture */
@@ -360,10 +462,24 @@ static void rv_glass_row(const RvRaster *R, uint8_t *row, int x, int n, int y, c
     if (R->blendOn && !rv_source_over(R)) { /* then an opaque pixel isn't just written */
         for (int i = 0; i < n; ++i)
             rv_glass_edge(R, g, row, x + i, y, u + du * (float)i, v + dv * (float)i, s + ds * (float)i,
-                          t + dt * (float)i, right + q, down + q);
+                          t + dt * (float)i, right + q, down + q, -1e9f);
         return;
     }
+    static const float none[2] = {0.0f, 0.0f};
     for (int i = 0; i < n;) {
+        if (bent > 0.0f && level) { /* along a straight side all pixels of a row are bent alike */
+            float sd[4], in[2];
+            rv_glass_shape(g, s + ds * (float)i, t, sd);
+            const int same = sd[0] < flat && sd[0] >= deep && sd[3] >= 1.0f
+                                 ? rv_glass_alike(g, s + ds * (float)i, t, ds, dt, n - i)
+                                 : 0;
+            if (same > 7) {
+                rv_glass_further(g, sd, in);
+                rv_pane_middle_row(R, g, row, x + i, same, y, u + du * (float)i, v, du, in);
+                i += same;
+                continue;
+            }
+        }
         /* how many pixels from here on are deep inside */
         int run = 0, out = 0;
         if (g->computed && dt == 0.0f && ds != 0.0f) {
@@ -403,17 +519,16 @@ static void rv_glass_row(const RvRaster *R, uint8_t *row, int x, int n, int y, c
         }
         if (run > 0) {
             if (level)
-                rv_pane_middle_row(R, g, row, x + i, run, y, u + du * (float)i, v, du);
+                rv_pane_middle_row(R, g, row, x + i, run, y, u + du * (float)i, v, du, none);
             else
                 for (int k = i; k < i + run; ++k)
                     rv_glass_write(R, g, row, x + k, y,
-                                   rv_glass_color(g, rv_glass_plain(rv_glass_blurred(g, u + du * (float)k,
-                                                                                     v + dv * (float)k))));
+                                   rv_glass_color(g, rv_glass_blurred(g, u + du * (float)k, v + dv * (float)k, 0.0f, 0.0f)));
             i += run;
         } else {
             if (!out)
                 rv_glass_edge(R, g, row, x + i, y, u + du * (float)i, v + dv * (float)i, s + ds * (float)i,
-                              t + dt * (float)i, right + q, down + q);
+                              t + dt * (float)i, right + q, down + q, flat);
             ++i;
         }
     }
