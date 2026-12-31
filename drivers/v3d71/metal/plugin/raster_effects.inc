@@ -239,7 +239,10 @@ static void rv_sample_h4(const RvTex *T, float u, float v, float o[4]) {
     if (!T->base || (T->pf != 115u && T->pf != 113u && T->pf != 114u) || T->w <= 0 || T->h <= 0) return;
     float s = (T->normalized ? u * (float)T->w : u) - 0.5f, t = (T->normalized ? v * (float)T->h : v) - 0.5f;
     int x0 = (int)rv_floorf(s), y0 = (int)rv_floorf(t);
-    float fx = s - (float)x0, fy = t - (float)y0;
+    /* 256 steps from texel to texel, as on a GPU: right on a texel, rounding mustn't bring in a trace of the next one. In a
+     * picture of distances that one can be empty, with the distance 0 of an edge. */
+    float fx = rv_floorf((s - (float)x0) * 256.0f + 0.5f) * (1.0f / 256.0f);
+    float fy = rv_floorf((t - (float)y0) * 256.0f + 0.5f) * (1.0f / 256.0f);
     if (T->linear && x0 >= 0 && y0 >= 0 && x0 + 1 < T->w && y0 + 1 < T->h &&
         (size_t)(y0 + 1) * T->pitch + (size_t)(x0 + 2) * 8u <= T->len) { /* all four texels are there */
         const uint8_t *p = T->base + (size_t)y0 * T->pitch + (size_t)x0 * 8u;

@@ -1797,6 +1797,12 @@ static BOOL rv_coordinate_limits(MalumV3DRenderCommandEncoder *enc, float to[4])
     rv_tex_sync_for_cpu(_colorTex);
     rv_tex_sync_for_cpu(tex0);
     rv_tex_sync_for_cpu(tex1);
+    /* A GPU knows 256 places between two pixels. Without that, rounding in the matrices (143.500031 for 143.5) decides which
+     * pixels belong to a layer whose sides run through the middles of pixels. */
+    for (NSUInteger k = 0; k < cnt; ++k) {
+        verts[k].x = rv_floorf(verts[k].x * 256.0f + 0.5f) * (1.0f / 256.0f);
+        verts[k].y = rv_floorf(verts[k].y * 256.0f + 0.5f) * (1.0f / 256.0f);
+    }
     const uint32_t tris =
         R.clipX0 < R.clipX1 && R.clipY0 < R.clipY1 ? rv_raster_draw(&R, verts, vok, cnt, pt != 3u) : 0u;
     if (R.sat && __atomic_load_n(&gRvSatMisses, __ATOMIC_RELAXED)) {
