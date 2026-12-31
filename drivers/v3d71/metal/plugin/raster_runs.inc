@@ -238,7 +238,35 @@ static void rv_run_picture(const RvRaster *R, int stage, int in, float u, float 
     }
 }
 
-/* ---- shapes: how much of each pixel they cover, as in rv_qc_input. Not yet RV_IN_SUP, which goes pixel by pixel. ---- */
+/* ---- shapes: how much of each pixel they cover, as in rv_qc_input ---- */
+/* rv_supercircle_coverage for four pixels, in the same steps */
+static inline float32x4_t rv_corner4(const float *K, float32x4_t x, float32x4_t y, float pu, float pv) {
+    const float32x4_t zero = vdupq_n_f32(0), one = vdupq_n_f32(1);
+    const uint32x4_t upper = vcltq_f32(x, y);
+    const float32x4_t low = vminq_f32(x, y), high = vmaxq_f32(x, y);
+    const float32x4_t far = vsqrtq_f32(vfmaq_f32(vmulq_f32(x, x), y, y));
+    const float32x4_t over = vdivq_f32(one, vmaxq_f32(high, vdupq_n_f32(1e-9f))), t = vmulq_f32(low, over);
+    float32x4_t p = vfmaq_n_f32(vdupq_n_f32(RV_CORNER_5), t, RV_CORNER_6);
+    float32x4_t d = vfmaq_n_f32(vdupq_n_f32(5 * RV_CORNER_5), t, 6 * RV_CORNER_6);
+    p = vfmaq_f32(vdupq_n_f32(RV_CORNER_4), p, t), d = vfmaq_f32(vdupq_n_f32(4 * RV_CORNER_4), d, t);
+    p = vfmaq_f32(vdupq_n_f32(RV_CORNER_3), p, t), d = vfmaq_f32(vdupq_n_f32(3 * RV_CORNER_3), d, t);
+    p = vfmaq_f32(vdupq_n_f32(RV_CORNER_2), p, t), d = vfmaq_f32(vdupq_n_f32(2 * RV_CORNER_2), d, t);
+    const float32x4_t edge = vdivq_f32(one, vfmaq_f32(one, p, vmulq_f32(t, t)));
+    const float32x4_t turn = vmulq_f32(vmulq_f32(d, t), vmulq_f32(vmulq_f32(edge, edge), over));
+    const float32x4_t per = vdivq_f32(one, vmaxq_f32(far, vdupq_n_f32(1e-9f)));
+    float32x4_t field = vsubq_f32(far, edge);
+    float32x4_t a = vfmaq_f32(turn, low, per), b = vfmsq_f32(vmulq_f32(high, per), t, turn);
+    if (K[0] > 0.0f || K[1] > 0.0f) {
+        const float32x4_t part = vbslq_f32(upper, vdupq_n_f32(K[0]), vdupq_n_f32(K[1])), middle = vdupq_n_f32(RV_CORNER_MIDDLE);
+        const float32x4_t ca = vmaxq_f32(vsubq_f32(low, middle), zero), cb = vmaxq_f32(vsubq_f32(high, middle), zero);
+        const float32x4_t r = vsqrtq_f32(vfmaq_f32(vmulq_f32(ca, ca), cb, cb)), pr = vdivq_f32(one, vmaxq_f32(r, vdupq_n_f32(1e-9f)));
+        field = vfmaq_f32(field, vsubq_f32(vsubq_f32(r, vdupq_n_f32(RV_CORNER_ROUND)), field), part);
+        a = vfmaq_f32(a, vfmsq_f32(vmulq_f32(ca, pr), a, one), part), b = vfmaq_f32(b, vfmsq_f32(vmulq_f32(cb, pr), b, one), part);
+    }
+    a = vabsq_f32(a), b = vabsq_f32(b);
+    const float32x4_t step = vfmaq_n_f32(vmulq_n_f32(vbslq_f32(upper, a, b), pu), vbslq_f32(upper, b, a), pv);
+    return rv_sat4(vsubq_f32(vdupq_n_f32(0.5f), vdivq_f32(field, vmaxq_f32(step, vdupq_n_f32(RV_CORNER_LEAST_STEP)))));
+}
 static inline float32x4_t rv_cover4(int in, const float *K, float32x4_t u, float32x4_t v, float pu, float pv) {
     const float32x4_t zero = vdupq_n_f32(0), one = vdupq_n_f32(1), half = vdupq_n_f32(0.5f);
     const float32x4_t x = vabsq_f32(u), y = vabsq_f32(v);
@@ -250,6 +278,7 @@ static inline float32x4_t rv_cover4(int in, const float *K, float32x4_t u, float
         const float32x4_t a = rv_sat4(vfmaq_n_f32(half, vsubq_f32(one, x), 1.0f / pu));
         return vmulq_f32(a, rv_sat4(vfmaq_n_f32(half, vsubq_f32(one, y), 1.0f / pv)));
     }
+    if (in == RV_IN_SUP) return rv_corner4(K, x, y, pu, pv);
     const float32x4_t r = vsqrtq_f32(vfmaq_f32(vmulq_f32(x, x), y, y));
     const uint32x4_t there = vcgtq_f32(r, zero);
     const float32x4_t slope = vdivq_f32(vfmaq_n_f32(vmulq_n_f32(x, pu), y, pv), vbslq_f32(there, r, one));
@@ -260,13 +289,13 @@ static inline float32x4_t rv_cover4(int in, const float *K, float32x4_t u, float
     return zero;
 }
 static inline int rv_run_held(const RvRaster *R, int stage, int in) {
-    return !stage && R->gradient == RV_COORD_CLAMP && in == RV_IN_CIR;
+    return !stage && R->gradient == RV_COORD_CLAMP && (in == RV_IN_CIR || in == RV_IN_SUP);
 }
 static inline int rv_run_shape(const RvRaster *R, int stage, int in, float pu, float pv) {
     if (rv_run_held(R, stage, in)) return !R->turned[stage];
     if (RV_IN_UNEVEN(in)) return !(R->gradient && !stage);
     return !R->turned[stage] && !(R->gradient && !stage) &&
-           (in == RV_IN_CIR || in == RV_IN_REF ||
+           (in == RV_IN_CIR || in == RV_IN_SUP || in == RV_IN_REF ||
             (in == RV_IN_SQR && pu > 1e-9f && pv > 1e-9f));
 }
 static void rv_run_cover(const RvRaster *R, int stage, int in, float u, float v, float du, float dv, float pu, float pv, int n,
@@ -289,6 +318,36 @@ static void rv_run_cover(const RvRaster *R, int stage, int in, float u, float v,
             c[i] = 1.0f;
         for (int i = n; i < (n + 7) / 8 * 8; ++i)
             c[i] = 0.0f;
+        for (int i = 0; i < n; i += 8)
+            to[i / 8] = vcombine_f16(vcvt_f16_f32(vld1q_f32(c + i)), vcvt_f16_f32(vld1q_f32(c + i + 4)));
+        return;
+    }
+    if (in == RV_IN_SUP) {
+        /* From both ends only as far as to the inside, as this shape has no dents either. The pixels before that are done whole
+         * fours at a time, and rv_corner_inside says in a few steps that a line is all inside. */
+        int first = 0, last = (n - 1) / 4;
+        float c[RV_RUN];
+        const float end = (float)(n - 1);
+        if (rv_corner_inside(u, v, pu + pv) && rv_corner_inside(u + du * end, v + dv * end, pu + pv)) {
+            for (int i = 0; i < n; i += 8)
+                to[i / 8] = vdupq_n_f16(1);
+            return;
+        }
+        for (int i = 0; i < (n + 7) / 8 * 2; ++i)
+            vst1q_f32(c + 4 * i, vdupq_n_f32(1));
+        if (rv_corner_small(pu, pv)) {
+            for (int i = 0; i < n; ++i)
+                c[i] = rv_near_corner(R, stage, u + du * (float)i, v + dv * (float)i);
+            last = -1;
+        }
+        for (int more = 1; more && first <= last; ++first) {
+            const float32x4_t q = rv_cover4(in, K, rv_ramp(u, du, 4 * first), rv_ramp(v, dv, 4 * first), pu, pv);
+            vst1q_f32(c + 4 * first, q), more = vgetq_lane_f32(q, 3) < 1.0f;
+        }
+        for (int more = 1; more && last >= first; --last) {
+            const float32x4_t q = rv_cover4(in, K, rv_ramp(u, du, 4 * last), rv_ramp(v, dv, 4 * last), pu, pv);
+            vst1q_f32(c + 4 * last, q), more = vgetq_lane_f32(q, 0) < 1.0f;
+        }
         for (int i = 0; i < n; i += 8)
             to[i / 8] = vcombine_f16(vcvt_f16_f32(vld1q_f32(c + i)), vcvt_f16_f32(vld1q_f32(c + i + 4)));
         return;

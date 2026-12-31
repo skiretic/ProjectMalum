@@ -194,7 +194,8 @@ enum {
     MFWS_BLEND_CDG = 5 /* ColorDodge premultiplied ("Bcdg") */,
     MFWS_BLEND_SDFU = 6 /* ShaderUtils::sdf_union smooth min ("Bdfu", MFWS_OP_SDF_OUT only) */,
     MFWS_BLEND_DRK = 7 /* UberShader Darken premultiplied ("Bdrk", blend_function 30) */,
-    MFWS_BLEND_ADC = 8 /* peak-limited addition ("Badc", blend_function 61) */
+    MFWS_BLEND_ADC = 8 /* peak-limited addition ("Badc", blend_function 61) */,
+    MFWS_BLEND_LTN = 9 /* the lighter color ("Bltn", blend_function 31) */
 };
 
 /* How a texture's smaller levels are used (mfws_surface.mip) */

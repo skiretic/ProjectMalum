@@ -359,7 +359,7 @@ static BOOL rv_gpu_try(MalumV3DTexture *dstTex, const RvRaster *R, const RvVert 
     int texUse[2] = { 0, 0 };
 
     if (!mfws_enabled() || !gDev.conn) { reason = RVG_OFF; goto cpu; }
-    if (R->blendFn != RV_BF_NONE && R->blendFn != RV_BF_VCM && R->blendFn != RV_BF_CDG && R->blendFn != RV_BF_DRK && R->blendFn != RV_BF_ADC &&
+    if (R->blendFn != RV_BF_NONE && R->blendFn != RV_BF_VCM && R->blendFn != RV_BF_CDG && R->blendFn != RV_BF_DRK && R->blendFn != RV_BF_ADC && R->blendFn != RV_BF_LTN &&
         !(R->sdfPath && R->floatOut && R->blendFn == RV_BF_SDFU)) {
         reason = RVG_CPUONLY_BLENDFN; detail = (uint32_t)R->blendFn; goto cpu;
     }
@@ -531,7 +531,7 @@ static BOOL rv_gpu_try(MalumV3DTexture *dstTex, const RvRaster *R, const RvVert 
     /* in-shader QuartzCore blends that saturate only alpha keep RGB unclamped on unbounded-range targets */
     d.unbounded = R->hdr || videoRange ||
                   (R->unbounded && (R->blendFn == RV_BF_VCM || R->blendFn == RV_BF_DRK ||
-                                    R->blendFn == RV_BF_ADC || R->texFn == RV_TF_CM4));
+                                    R->blendFn == RV_BF_ADC || R->blendFn == RV_BF_LTN || R->texFn == RV_TF_CM4));
     /* blend (same precedence as rv_raster_tri: SDFU/floatOut -> RV_BF_VCM -> RV_BF_CDG -> RV_BF_DRK -> plusD -> fixed-function state) */
     if (d.op == MFWS_OP_SDF_OUT) {
         d.blend = (R->blendFn == RV_BF_SDFU) ? MFWS_BLEND_SDFU : MFWS_BLEND_NONE;
@@ -544,6 +544,8 @@ static BOOL rv_gpu_try(MalumV3DTexture *dstTex, const RvRaster *R, const RvVert 
         d.blend = MFWS_BLEND_CDG;
     } else if (R->blendFn == RV_BF_DRK) {
         d.blend = MFWS_BLEND_DRK;
+    } else if (R->blendFn == RV_BF_LTN) {
+        d.blend = MFWS_BLEND_LTN;
     } else if (R->blendFn == RV_BF_ADC) {
         d.blend = MFWS_BLEND_ADC;
     } else if (R->plusD) {

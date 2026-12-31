@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: MIT */
 /* What Core Animation passes with its draws, and what this Mac's GPU makes of them: ca_draws PLUGIN.bundle GROUP [CASE] > text.
- * GROUP: corners, shadows, glass or edges. A case differs from the group's first one in the properties it names. For each draw
+ * GROUP: corners, blends, shadows, glass or edges. A case differs from the group's first one in the properties it names. For each draw
  * of the last picture: the names of the two functions, the vertices as they are fetched, and the bytes of each buffer, also
  * read as float and as half. "diff" of two cases shows what a property changes. Without CASE it lists the cases.
  * SAVE=FOLDER: the picture as raw BGRA8, 512 x 384, and as PNG; and for each pass the pictures that it reads and draws, with
@@ -50,6 +50,21 @@ static CALayer *group(const char *g, int which) {
                 f.frame = CGRectMake(40, 40, 200, 160), s.frame = f.bounds, s.cornerRadius = r.doubleValue, s.cornerCurve = kCACornerCurveContinuous;
                 id e = [NSClassFromString(@"CASDFFillEffect") new]; [e setValue:(id)CGColorCreateSRGB(1, 1, 1, 1) forKey:@"color"], [f setValue:e forKey:@"effect"];
                 [f addSublayer:s], [root addSublayer:f]);
+        for (NSString *c in @[ kCACornerCurveContinuous, kCACornerCurveCircular ])
+            for (NSString *r in @[ @"10,20,30,40", @"80,50,70,40" ])
+                SET(([NSString stringWithFormat:@"field,%@,cornerRadii=%@", c, r]), [l removeFromSuperlayer];
+                    CALayer *f = [NSClassFromString(@"CASDFLayer") layer], *s = [NSClassFromString(@"CASDFElementLayer") layer];
+                    f.frame = CGRectMake(40, 40, 200, 160), s.frame = f.bounds, s.cornerCurve = c;
+                    NSArray *n = [r componentsSeparatedByString:@","]; Radii at; for (int k = 0; k < 4; k++) at.at[k].width = at.at[k].height = [n[k] doubleValue];
+                    ((void (*)(id, SEL, Radii))objc_msgSend)(s, @selector(setCornerRadii:), at);
+                    id e = [NSClassFromString(@"CASDFFillEffect") new]; [e setValue:(id)CGColorCreateSRGB(1, 1, 1, 1) forKey:@"color"], [f setValue:e forKey:@"effect"];
+                    [f addSublayer:s], [root addSublayer:f]);
+    } else if (!strcmp(g, "blends")) {
+        /* a small round fill over two colors, with the names that compositingFilter knows */
+        CALayer *half = [CALayer layer], *l = thing = [CALayer layer];
+        half.frame = CGRectMake(0, 0, 60, RH), half.backgroundColor = CGColorCreateSRGB(.2, .5, .8, 1), root.backgroundColor = CGColorCreateSRGB(.6, .3, .1, 1), [root addSublayer:half];
+        l.frame = CGRectMake(40, 40, 40, 40), l.cornerRadius = 20, l.backgroundColor = CGColorCreateSRGB(.5, .4, .3, .5), [root addSublayer:l];
+for (NSString *n in [@"multiplyBlendMode screenBlendMode overlayBlendMode darkenBlendMode lightenBlendMode colorDodgeBlendMode colorBurnBlendMode softLightBlendMode hardLightBlendMode differenceBlendMode exclusionBlendMode subtractBlendMode divideBlendMode linearBurnBlendMode linearDodgeBlendMode linearLightBlendMode pinLightBlendMode vividLightBlendMode hueBlendMode saturationBlendMode colorBlendMode luminosityBlendMode normalBlendMode darkerColorBlendMode lighterColorBlendMode lightenSourceOver darkenSourceOver dodgeSourceOver maximum minimum multiply plusL plusD sourceAtop xor" componentsSeparatedByString:@" "]) SET(n, l.compositingFilter = n);
     } else if (!strcmp(g, "shadows")) {
         CALayer *l = thing = [CALayer layer];
         l.frame = CGRectMake(150, 120, 160, 120), l.backgroundColor = grey(1, 1), root.backgroundColor = grey(1, 1);
@@ -111,6 +126,7 @@ static CALayer *group(const char *g, int which) {
         for (NSNumber *r in @[ @0, @20, @80, @110 ]) SET(([NSString stringWithFormat:@"cornerRadius=%@", r]), [thing setValue:r forKey:@"cornerRadius"]);
         SET(@"width=200", [thing setFrame:NSMakeRect(90, 80, 200, 220)]);
         SET(@"height=40", [thing setFrame:NSMakeRect(90, 80, 320, 40)]);
+        SET(@"uneven corners"); /* below */
         SET(@"dark", ((NSView *)thing).window.appearance = [NSAppearance appearanceNamed:NSAppearanceNameDarkAqua]);
         SET(@"tintColor=blue", [thing setValue:[NSColor colorWithSRGBRed:0 green:.3 blue:1 alpha:.6] forKey:@"tintColor"]);
         SET(@"style=1", [thing setValue:@1 forKey:@"style"]);
@@ -123,6 +139,7 @@ static CALayer *group(const char *g, int which) {
         const CGRect at = NSRectToCGRect(v.frame);
         CALayer *gl = v.layer;
         [gl removeFromSuperlayer], gl.frame = at, [root addSublayer:gl];
+        if (which >= 0 && [names_[which] isEqual:@"uneven corners"]) uneven(gl);
         return root;
     } else
         return NULL;
@@ -317,9 +334,10 @@ static void take(id<MTLDevice> d) {
     TAKE(c, "newRenderPipelineStateWithDescriptor:options:completionHandler:", void, (id, SEL, id, NSUInteger, id), WITH(^(id o, id x, NSUInteger n, void (^done)(id, id, NSError *)) { MTLRenderPipelineDescriptor *y = [x copy]; own(o, s, x, n, [^(id p_, id f, NSError *r) { note(p_, y), done(p_, f, r); } copy]); }))
 }
 
+#ifndef PARTS_ONLY /* corner_shape.m */
 int main(int argc, char **argv) {
     @autoreleasepool {
-        if (argc < 3) return puts("ca_draws PLUGIN.bundle corners|shadows|edges|glass [CASE]"), 2;
+        if (argc < 3) return puts("ca_draws PLUGIN.bundle corners|blends|shadows|edges|glass [CASE]"), 2;
         setprogname("WindowServer");
         NSBundle *b = [NSBundle bundleWithPath:@(argv[1])];
         id<MTLDevice> mac = MTLCreateSystemDefaultDevice(), ours = [b load] ? [[b.principalClass alloc] initWithAcceleratorPort:cpu_service()] : nil;
@@ -375,3 +393,4 @@ int main(int argc, char **argv) {
         return pass_number == 0;
     }
 }
+#endif

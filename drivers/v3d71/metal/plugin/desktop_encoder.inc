@@ -1105,7 +1105,7 @@ static BOOL rv_coordinate_limits(MalumV3DRenderCommandEncoder *enc, float to[4])
             int in0 = -1, in1 = -1;
             for (int k = 0; k < 2; ++k) {
                 const int input = rv_input_for_function(fc[k * 16]);
-                const int m = input == RV_IN_NONE || (RV_IN_UNEVEN(input) && !alone) ? -1 : input;
+                const int m = input == RV_IN_NONE || (RV_IN_ALONE(input) && !alone) ? -1 : input;
                 if (k == 0)
                     in0 = m;
                 else
@@ -1298,7 +1298,7 @@ static BOOL rv_coordinate_limits(MalumV3DRenderCommandEncoder *enc, float to[4])
      * merged with sdf_union) or turned into glass rim highlights (dkf). */
     if (R.fs == RV_FS_QC && R.qcOp == RV_OP_IMG) {
         int sdfIn =
-            (R.qcIn0 == RV_IN_RSD || R.qcIn0 == RV_IN_SCD || R.qcIn0 == RV_IN_DFR || R.qcIn0 == RV_IN_DFA);
+            (RV_IN_DISTANCE(R.qcIn0) || R.qcIn0 == RV_IN_DFR || R.qcIn0 == RV_IN_DFA);
         int srcF = (R.qcIn0 == RV_IN_SRC && tex0 && tex0->_pixelFormat == 115u);
         if ((R.texFn == RV_TF_DKF || R.texFn == RV_TF_DFF || R.texFn == RV_TF_KFH) && (sdfIn || srcF)) {
             R.sdfPath = 1;

@@ -711,7 +711,7 @@ static void malum_rv_classify(MalumV3DRenderPipelineState *pso) {
                         code = rv_input_for_name(r);
                         pso->_rvGradient = (uint8_t)rv_input_gradient(r + 3);
                     }
-                    if (RV_IN_UNEVEN(code) && !alone) code = RV_IN_NONE; /* a working GPU runs the shader itself */
+                    if (RV_IN_ALONE(code) && !alone) code = RV_IN_NONE; /* a working GPU runs the shader itself */
                     if (code == RV_IN_NONE) bad = 1;
                     if (nIn < 2) ins[nIn] = code;
                     if (nIn == 0 && k >= 6 && malum_has_prefix(r + 3, "Ccl")) pso->_rvClamps = 1;

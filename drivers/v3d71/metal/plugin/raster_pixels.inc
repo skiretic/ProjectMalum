@@ -698,6 +698,20 @@ static uint32_t rv_blend_drk(uint32_t s, uint32_t d) {
     return out | ((oa > 255u ? 255u : oa) << 24);
 }
 
+/* RV_BF_LTN in bytes: lighten_extended */
+static uint32_t rv_blend_ltn(uint32_t s, uint32_t d) {
+    const uint32_t sa = s >> 24, da = d >> 24;
+    if (sa == 0u) return d;
+    if (da == 0u) return s;
+    uint32_t out = (sa + da - (sa * da + 127u) / 255u) << 24;
+    for (int at = 0; at < 24; at += 8) {
+        const uint32_t sc = (s >> at) & 255u, dc = (d >> at) & 255u, a = sc * da, b = dc * sa;
+        const uint32_t v = (sc * (255u - da) + dc * (255u - sa) + (a > b ? a : b) + 127u) / 255u;
+        out |= (v > 255u ? 255u : v) << at;
+    }
+    return out;
+}
+
 static inline uint32_t rv_apply_wmask(uint8_t wm, uint32_t out, uint32_t dst) {
     if ((wm & 15u) == 15u) return out;
     uint32_t keep = 0u;

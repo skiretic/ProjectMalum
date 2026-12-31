@@ -14,6 +14,7 @@
 #include "mfv3d.h"
 #include "mfv3d_iokit.h"
 #include "mip_level.h"
+#include "supercircle.h"
 #include "../switch_file.h"
 
 #include "compiler/nir/nir.h"
@@ -493,7 +494,7 @@ _Static_assert(CPROG_BYTES <= PARAM_STRIDE, "PARAM_STRIDE too small for a colour
 _Static_assert(sizeof(struct draw_params) <= PARAM_STRIDE, "PARAM_STRIDE too small");
 
 /* Shader-side blend (SB_HW: the TLB blends, or nothing) */
-enum { SB_HW = 0, SB_REPLACE, SB_SOVER, SB_STATE, SB_PLUSD, SB_VCM, SB_CDG, SB_SDFU, SB_DRK, SB_ADC };
+enum { SB_HW = 0, SB_REPLACE, SB_SOVER, SB_STATE, SB_PLUSD, SB_VCM, SB_CDG, SB_SDFU, SB_DRK, SB_ADC, SB_LTN };
 
 /* 64-bit pipeline key:
  *   op 5 | in0 5 | in1 5 | fmt0 4 | lin0 1 | fmt1 4 | lin1 1 | hw blend 1 | xr10 target 1 |
@@ -1003,16 +1004,38 @@ static nir_def *fwidth(nir_builder *b, nir_def *a) {
     return nir_fadd(b, nir_fabs(b, nir_ddx(b, a)), nir_fabs(b, nir_ddy(b, a)));
 }
 
-/* The three functions of supercircle.h for the GPU, NOT WRITTEN YET: until then the corner is square. The image's twelve
- * floats are in st[s]. */
+/* The three functions of supercircle.h for the GPU, in the same steps. The image's twelve floats are in st[s]. */
+static nir_def *corner_length(nir_builder *b, nir_def *x, nir_def *y) {
+    return nir_fsqrt(b, nir_fadd(b, nir_fmul(b, x, x), nir_fmul(b, y, y)));
+}
+static nir_def *corner_bulge(nir_builder *b, nir_def *t) {
+    nir_def *p = nir_fadd_imm(b, nir_fmul_imm(b, t, RV_CORNER_6), RV_CORNER_5);
+    p = nir_fadd_imm(b, nir_fmul(b, p, t), RV_CORNER_4);
+    p = nir_fadd_imm(b, nir_fmul(b, p, t), RV_CORNER_3);
+    p = nir_fadd_imm(b, nir_fmul(b, p, t), RV_CORNER_2);
+    return nir_fmul(b, p, nir_fmul(b, t, t));
+}
+/* As much of the circle's field as part says, instead of field; x and y are at least 0 */
+static nir_def *corner_round(nir_builder *b, nir_def *field, nir_def *x, nir_def *y, nir_def *part) {
+    nir_def *zero = nir_imm_float(b, 0.0f);
+    nir_def *cx = nir_fmax(b, nir_fadd_imm(b, x, -RV_CORNER_MIDDLE), zero);
+    nir_def *cy = nir_fmax(b, nir_fadd_imm(b, y, -RV_CORNER_MIDDLE), zero);
+    nir_def *circle = nir_fadd_imm(b, corner_length(b, cx, cy), -RV_CORNER_ROUND);
+    return nir_fadd(b, field, nir_fmul(b, nir_fsub(b, circle, field), part));
+}
 static nir_def *supercircle_field(nir_builder *b, nir_def *u, nir_def *v, unsigned s) {
-    (void)s;
-    return nir_fadd_imm(b, nir_fmax(b, nir_fabs(b, u), nir_fabs(b, v)), -1.0);
+    nir_def *a = ubo_load(b, 2, 1, nir_imm_int(b, POFF(st) + (int)s * 48));
+    nir_def *x = nir_fabs(b, u), *y = nir_fabs(b, v);
+    nir_def *high = nir_fmax(b, nir_fmax(b, x, y), nir_imm_float(b, 1e-9f)), *one = nir_imm_float(b, 1.0f);
+    nir_def *edge = nir_fdiv(b, one, nir_fadd_imm(b, corner_bulge(b, nir_fdiv(b, nir_fmin(b, x, y), high)), 1.0));
+    nir_def *part = nir_bcsel(b, nir_flt(b, x, y), nir_channel(b, a, 0), nir_channel(b, a, 1));
+    return corner_round(b, nir_fsub(b, corner_length(b, x, y), edge), x, y, part);
 }
 
 static nir_def *supercircle_coverage(nir_builder *b, nir_def *u, nir_def *v, unsigned s) {
-    return nir_bcsel(b, nir_flt_imm(b, supercircle_field(b, u, v, s), 0.0), nir_imm_float(b, 1.0f),
-                     nir_imm_float(b, 0.0f));
+    nir_def *field = supercircle_field(b, u, v, s);
+    nir_def *step = nir_fmax(b, fwidth(b, field), nir_imm_float(b, RV_CORNER_LEAST_STEP));
+    return nir_fsat(b, nir_fsub(b, nir_imm_float(b, 0.5f), nir_fdiv(b, field, step)));
 }
 
 /* rv_rr_gaussian: analytic rounded-rect shadow coverage, K = st[s][0..6] */
@@ -1046,13 +1069,51 @@ static nir_def *rr_gaussian(nir_builder *b, nir_def *u, nir_def *v, unsigned s) 
 
 /* Distance, direction in x and y, 1 */
 static nir_def *supercircle_sdf(nir_builder *b, nir_def *u, nir_def *v, unsigned s) {
-    nir_def *a = ubo_load(b, 2, 1, nir_imm_int(b, POFF(st) + (int)s * 48));
-    nir_def *zero = nir_imm_float(b, 0.0f), *one = nir_imm_float(b, 1.0f), *back = nir_imm_float(b, -1.0f);
-    nir_def *x = nir_fsub(b, nir_fabs(b, u), nir_channel(b, a, 0));
-    nir_def *y = nir_fsub(b, nir_fabs(b, v), nir_channel(b, a, 1)), *wide = nir_flt(b, y, x);
-    return nir_vec4(b, nir_fmax(b, x, y),
-                    nir_bcsel(b, wide, nir_bcsel(b, nir_flt_imm(b, u, 0.0), back, one), zero),
-                    nir_bcsel(b, wide, zero, nir_bcsel(b, nir_flt_imm(b, v, 0.0), back, one)), one);
+    const int at = POFF(st) + (int)s * 48;
+    nir_def *a0 = ubo_load(b, 4, 1, nir_imm_int(b, at)), *a1 = ubo_load(b, 4, 1, nir_imm_int(b, at + 16));
+    nir_def *a2 = ubo_load(b, 4, 1, nir_imm_int(b, at + 32));
+    nir_def *zero = nir_imm_float(b, 0.0f), *one = nir_imm_float(b, 1.0f);
+    nir_def *half_w = nir_channel(b, a0, 0), *half_h = nir_channel(b, a0, 1);
+    nir_def *round_x = nir_channel(b, a2, 0), *round_y = nir_channel(b, a2, 1);
+    nir_def *reach = nir_fmax(b, nir_fmul_imm(b, nir_channel(b, a2, 2), RV_CORNER_REACH), nir_imm_float(b, 1e-6f));
+    nir_def *x = nir_fadd_imm(b, nir_fdiv(b, nir_fsub(b, nir_fabs(b, u), half_w), reach), 1.0);
+    nir_def *y = nir_fadd_imm(b, nir_fdiv(b, nir_fsub(b, nir_fabs(b, v), half_h), reach), 1.0);
+    nir_def *wide = nir_flt(b, y, x);
+    nir_def *px = nir_fmax(b, x, zero), *py = nir_fmax(b, y, zero), *high = nir_fmax(b, x, y);
+    nir_def *middle = nir_fmul_imm(b, nir_fmax(b, round_x, round_y), RV_CORNER_MIDDLE);
+
+    /* the distance */
+    nir_def *far = corner_length(b, px, py);
+    nir_def *t = nir_fdiv(b, nir_fmin(b, px, py), nir_fmax(b, nir_fmax(b, px, py), nir_imm_float(b, 1e-9f)));
+    nir_def *own = nir_bcsel(b, wide, round_y, round_x), *other = nir_bcsel(b, wide, round_x, round_y);
+    nir_def *part = nir_fadd(b, own, nir_fmul(b, nir_fsub(b, other, own), nir_fmax(b, nir_fadd_imm(b, t, -0.5), zero)));
+    nir_def *bulge = nir_fmul(b, corner_bulge(b, t), nir_fmin(b, far, one));
+    nir_def *field = nir_fsub(b, far, nir_fdiv(b, one, nir_fadd_imm(b, bulge, 1.0)));
+    field = corner_round(b, field, px, py, part);
+    field = nir_fadd(b, field, nir_fmin(b, nir_fsub(b, high, middle), zero));
+
+    /* the direction */
+    nir_def *nx = nir_fmax(b, nir_fsub(b, x, middle), zero), *ny = nir_fmax(b, nir_fsub(b, y, middle), zero);
+    nir_def *length = corner_length(b, nx, ny), *there = nir_flt(b, zero, length);
+    nir_def *per = nir_fdiv(b, one, nir_bcsel(b, there, length, one));
+    nx = nir_bcsel(b, there, nir_fmul(b, nx, per), nir_bcsel(b, wide, one, zero));
+    ny = nir_bcsel(b, there, nir_fmul(b, ny, per), nir_bcsel(b, wide, zero, one));
+    nx = nir_bcsel(b, nir_flt(b, u, zero), nir_fneg(b, nx), nx);
+    ny = nir_bcsel(b, nir_flt(b, v, zero), nir_fneg(b, ny), ny);
+    /* some of it from the middle */
+    nir_def *some = nir_channel(b, a0, 3), *mixed = nir_fneu(b, some, zero), *tall = nir_fneu(b, half_h, zero);
+    nir_def *my = nir_bcsel(b, tall, nir_fdiv(b, nir_fmul(b, half_w, v), nir_bcsel(b, tall, half_h, one)), v);
+    length = corner_length(b, u, my);
+    per = nir_fdiv(b, one, nir_bcsel(b, nir_flt(b, zero, length), length, one));
+    nir_def *ox = nir_fadd(b, nx, nir_fmul(b, nir_fsub(b, nir_fmul(b, u, per), nx), some));
+    nir_def *oy = nir_fadd(b, ny, nir_fmul(b, nir_fsub(b, nir_fmul(b, my, per), ny), some));
+    length = corner_length(b, ox, oy);
+    per = nir_fdiv(b, one, nir_bcsel(b, nir_flt(b, zero, length), length, one));
+    nx = nir_bcsel(b, mixed, nir_fmul(b, ox, per), nx);
+    ny = nir_bcsel(b, mixed, nir_fmul(b, oy, per), ny);
+    return nir_vec4(b, nir_fmul(b, field, reach),
+                    nir_fadd(b, nir_fmul(b, nir_channel(b, a1, 0), nx), nir_fmul(b, nir_channel(b, a1, 1), ny)),
+                    nir_fadd(b, nir_fmul(b, nir_channel(b, a1, 2), nx), nir_fmul(b, nir_channel(b, a1, 3), ny)), one);
 }
 
 /* Signed distance and normal for a rectangle, or one with continuous corners (rv_sdf_image). */
@@ -1593,12 +1654,13 @@ static nir_def *shader_blend(nir_builder *b, unsigned sb, nir_def *s, nir_def *d
         return with_alpha(b, nir_fmin(b, nir_channels(b, sum, 7), limit),
                           nir_fsat(b, nir_channel(b, sum, 3)));
     }
-    case SB_DRK: {
-        /* UberShader Darken (blend_function 30, "Bdrk"), premultiplied:
-       * rgb = min(s Da, d Sa) + s (1 - Da) + d (1 - Sa); a = sat(Sa + Da - Sa Da) */
+    case SB_DRK:
+    case SB_LTN: {
+        /* UberShader Darken and Lighten (blend_function 30 "Bdrk", 31 "Bltn"), premultiplied:
+       * rgb = min or max(s Da, d Sa) + s (1 - Da) + d (1 - Sa); a = sat(Sa + Da - Sa Da) */
         nir_def *srgb = nir_channels(b, s, 0x7), *drgb = nir_channels(b, d, 0x7);
-        nir_def *m = nir_fmin(b, nir_fmul(b, srgb, nir_vec3(b, da, da, da)),
-                              nir_fmul(b, drgb, nir_vec3(b, sa, sa, sa)));
+        nir_def *sm = nir_fmul(b, srgb, nir_vec3(b, da, da, da)), *dm = nir_fmul(b, drgb, nir_vec3(b, sa, sa, sa));
+        nir_def *m = sb == SB_LTN ? nir_fmax(b, sm, dm) : nir_fmin(b, sm, dm);
         nir_def *rgb = nir_fadd(
             b, m,
             nir_fadd(b, nir_fmul(b, srgb, nir_fsub(b, one, da)), nir_fmul(b, drgb, nir_fsub(b, one, sa))));
@@ -3864,7 +3926,7 @@ static int draw_locked(const struct mfws_draw *d) {
     const struct mfws_surface *level0 = d->tex;
     d = pick_levels(d, &at_level, pick);
     struct stage_draw n;
-    if (!normalise(d, &n) || d->blend < MFWS_BLEND_NONE || d->blend > MFWS_BLEND_ADC)
+    if (!normalise(d, &n) || d->blend < MFWS_BLEND_NONE || d->blend > MFWS_BLEND_LTN)
         return decline("normalise/blend", d);
     const int ntex = n.ntex;
     const int dfmt = d->dst.fmt;
@@ -3979,7 +4041,7 @@ static int draw_locked(const struct mfws_draw *d) {
             if (st[k] > ((k % 3) == 2 ? 4 : 10)) return 0;
     if (xr || (f16 && d->blend != MFWS_BLEND_NONE)) {
         static const int map[] = {SB_REPLACE, SB_SOVER, SB_STATE, SB_PLUSD, SB_VCM,
-                                  SB_CDG,     SB_SDFU,  SB_DRK,   SB_ADC};
+                                  SB_CDG,     SB_SDFU,  SB_DRK,   SB_ADC, SB_LTN};
         sb = map[d->blend];
     } else if (f16) {
         sb = SB_HW;
@@ -3992,6 +4054,8 @@ static int draw_locked(const struct mfws_draw *d) {
         sb = SB_CDG;
     } else if (d->blend == MFWS_BLEND_DRK) {
         sb = SB_DRK;
+    } else if (d->blend == MFWS_BLEND_LTN) {
+        sb = SB_LTN;
     } else if (d->blend == MFWS_BLEND_ADC) {
         sb = SB_ADC;
     } else if (d->blend == MFWS_BLEND_STATE) {

@@ -51,6 +51,24 @@ int main(void) {
     for (int y = 0; y < 20; ++y)
         for (int x = 0; x < 30; ++x)
             assert(rv_uneven_coverage(0, thick, (x + 0.5f - 12) / 6, (y + 0.5f - 12) / -4, beside) == 0);
+    /* The distance field of 200 x 160: distance and direction at some pixels, as a Mac draws them in half floats (corner_shape.m) */
+    static const struct {
+        float radii[4];
+        struct {
+            int x, y;
+            float distance, dx, dy;
+        } seen[8];
+    } fields[] = {
+        {{-80, -50, -70, -20}, {{12, 150, 17.5938f, -0.697266f, 0.716309f}, {40, 120, -22.4688f, -0.702637f, 0.711426f}, {150, 155, -3.92773f, 0.266113f, 0.963867f}, {196, 130, 1.02344f, 0.861816f, 0.507324f}, {190, 12, 13.4688f, 0.719727f, -0.694336f}, {120, 30, -29.9062f, 0.214966f, -0.976562f}, {3, 2, 4.05469f, -0.694336f, -0.719727f}, {60, 75, -57.7812f, -0.853027f, 0.521973f}}},
+        {{80, 50, 70, 20}, {{12, 150, 17.5938f, -0.691406f, 0.722168f}, {40, 120, -23.4219f, -0.698242f, 0.71582f}, {150, 155, -4.49609f, 0.0109863f, 1}, {196, 130, 0.818359f, 0.915039f, 0.40332f}, {190, 12, 13.4688f, 0.724609f, -0.688965f}, {120, 30, -30.4844f, 0, -1}, {3, 2, 4.05469f, -0.686035f, -0.727539f}, {60, 75, -60.5f, -1, 0}}}};
+    for (int n = 0; n < 2; ++n)
+        for (int i = 0; i < 8; ++i) {
+            const float *r = fields[n].radii, arg[12] = {WIDE / 2, HIGH / 2, 5, 0, 1, 0, 0, 1, r[0], r[1], r[2], r[3]};
+            float out[4];
+            rv_uneven_sdf(fields[n].seen[i].x + 0.5f - WIDE / 2, fields[n].seen[i].y + 0.5f - HIGH / 2, arg, out);
+            assert(fabsf(out[0] - fields[n].seen[i].distance) < 0.004f + 0.001f * fabsf(out[0]) && out[3] == 1);
+            assert(fabsf(out[1] - fields[n].seen[i].dx) < 0.002f && fabsf(out[2] - fields[n].seen[i].dy) < 0.002f);
+        }
     puts("PASS rectangle with a radius for each corner");
     return 0;
 }

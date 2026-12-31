@@ -61,6 +61,7 @@ static inline int fragment_requires_air(const uint8_t *config, size_t length) {
         case 16: /* the same with continuous curvature */
         case 18: /* distance field */
         case 21: /* distance and normal */
+        case 22: /* the same with a corner radius for each corner */
             return 1;
         }
     }

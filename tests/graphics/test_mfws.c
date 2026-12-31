@@ -830,11 +830,12 @@ ref_draw(uint32_t *img, int pitch_px, int fmt, const struct rdraw *r)
             }
          } else if (r->blend == MFWS_BLEND_ADC) {
             for (int i = 0; i < 4; i++) o[i] = ref_satf((__fp16)((__fp16)src[i] + d[i]));
-         } else if (r->blend == MFWS_BLEND_DRK) {
-            /* UberShader Darken: min(s Da, d Sa) + s (1 - Da) + d (1 - Sa); a = Sa + Da - Sa Da */
+         } else if (r->blend == MFWS_BLEND_DRK || r->blend == MFWS_BLEND_LTN) {
+            /* UberShader Darken: min(s Da, d Sa) + s (1 - Da) + d (1 - Sa); a = Sa + Da - Sa Da. Lighten: max */
             const float sa = src[3], da = d[3];
+            float (*const pick)(float, float) = r->blend == MFWS_BLEND_LTN ? fmaxf : fminf;
             for (int i = 0; i < 3; i++)
-               o[i] = ref_satf(fminf(src[i] * da, d[i] * sa) + src[i] * (1.0f - da) + d[i] * (1.0f - sa));
+               o[i] = ref_satf(pick(src[i] * da, d[i] * sa) + src[i] * (1.0f - da) + d[i] * (1.0f - sa));
             o[3] = ref_satf(sa + da - sa * da);
          } else if (r->blend == MFWS_BLEND_CDG) {
             const float sa = src[3], da = d[3], invS = 1.0f - sa, invD = 1.0f - da, sa2 = sa * sa;
@@ -2000,6 +2001,8 @@ main(int argc, char **argv)
                          .in = { MFWS_IN_WHT }, .blend = MFWS_BLEND_ADC } },
       { "Bdrk colour", { RECT(160, 32, 64, 64), .col = { .3f, .5f, .1f, .6f }, .op = MFWS_OP_IMG,
                          .in = { MFWS_IN_WHT }, .blend = MFWS_BLEND_DRK } },
+      { "Bltn colour", { RECT(160, 96, 64, 64), .col = { .3f, .5f, .1f, .6f }, .op = MFWS_OP_IMG,
+                         .in = { MFWS_IN_WHT }, .blend = MFWS_BLEND_LTN } },
    };
    const int nw2 = (int)(sizeof(w2) / sizeof(w2[0]));
    for (int i = 0; i < nw2; i++) {

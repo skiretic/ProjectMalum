@@ -24,7 +24,7 @@ static unsigned long host_jobs(void) { return 0; }
 unsigned host_service(void);
 unsigned long host_jobs(void);
 #endif
-enum { W = 1024, H = 512, SCENES = 25 };
+enum { W = 1024, H = 512, SCENES = 28 };
 /* Core Animation draws in other steps for a GPU of Apple's: glass; the outline of a shape, which the GPU then draws itself
  * instead of taking a picture of it from the CPU (up to 62 off along the edge); all layers in one pass with more targets.
  * For a comparison of the drawing alone, this Mac's GPU gives it the plug-in's answers. APPLES=1: its own. */
@@ -59,6 +59,19 @@ static CGImageRef ring(void) { // a frame to be stretched in nine parts
     return CGBitmapContextCreateImage(c);
 }
 static CGImageRef icon(int i);
+/* The shape of a glass view with another radius for one corner, and a second shape beside it: then Core Animation draws the
+ * distances into a texture first, as for Maps' side panel */
+static void uneven(CALayer *l) {
+    typedef struct { CGSize at[4]; } Radii;
+    if ([l isKindOfClass:NSClassFromString(@"CASDFElementLayer")] && [l respondsToSelector:@selector(setCornerRadii:)]) {
+        ((void (*)(id, SEL, Radii))objc_msgSend)(l, @selector(setCornerRadii:), (Radii){{{26, 26}, {26, 26}, {8, 8}, {26, 26}}});
+        CALayer *more = [NSClassFromString(@"CASDFElementLayer") layer];
+        more.frame = CGRectMake(l.frame.size.width - 40, 100, 90, 90), more.cornerRadius = 26, more.cornerCurve = kCACornerCurveContinuous;
+        [l.superlayer addSublayer:more];
+        return;
+    }
+    for (CALayer *s in l.sublayers) uneven(s);
+}
 static CALayer *scene(int n, double at) {
     CALayer *root = [CALayer layer], *l = [CALayer layer];
     root.frame = CGRectMake(0, 0, W, H), root.backgroundColor = CGColorCreateSRGB(.2, .35, .5, 1);
@@ -213,6 +226,27 @@ static CALayer *scene(int n, double at) {
             [root addSublayer:s];
         }
         break;
+    case 25: // distance fields whose corners have a radius of their own each: Maps' side panel is glass of this shape (#242)
+        l.hidden = YES;
+        for (int i = 0; i < 6; i++) {
+            typedef struct { CGSize at[4]; } Radii;
+            const double a = 26, b = i % 3 == 1 ? 60 : 8;
+            CALayer *f = [NSClassFromString(@"CASDFLayer") layer], *s = [NSClassFromString(@"CASDFElementLayer") layer];
+            f.frame = CGRectMake(20 + i % 3 * 330 + at, 20 + i / 3 * 240, 300, 200);
+            id e = [NSClassFromString(i < 3 ? @"CASDFFillEffect" : @"CASDFKeyFillHighlightEffect") new];
+            if (i < 3) [e setValue:(id)CGColorCreateSRGB(1, .4, .1, .6) forKey:@"color"];
+            else for (NSString *k in @[ @"key", @"fill" ]) {
+                [e setValue:@6 forKey:[k stringByAppendingString:@"Height"]], [e setValue:@.8 forKey:[k stringByAppendingString:@"Amount"]];
+                [e setValue:@(M_PI / 4 * ([k isEqual:@"key"] ? 1 : 5)) forKey:[k stringByAppendingString:@"Angle"]], [e setValue:@(M_PI / 2) forKey:[k stringByAppendingString:@"Spread"]];
+                [e setValue:(id)grey(1, 1) forKey:[k stringByAppendingString:@"Color"]];
+            }
+            [f setValue:e forKey:@"effect"];
+            s.frame = CGRectMake(10, 10, 280, 180), s.cornerCurve = i % 3 == 2 ? kCACornerCurveCircular : kCACornerCurveContinuous;
+            if ([s respondsToSelector:@selector(setCornerRadii:)])
+                ((void (*)(id, SEL, Radii))objc_msgSend)(s, @selector(setCornerRadii:), (Radii){{{a, a}, {a, a}, {b, b}, {a, a}}});
+            [f addSublayer:s], [root addSublayer:f];
+        }
+        break;
     case 15: case 16: // blend functions beyond Porter-Duff, first drawn with QuartzCore's general shader
         l.hidden = YES;
         for (int i = 0; i < 6; i++) {
@@ -223,7 +257,22 @@ static CALayer *scene(int n, double at) {
             [root addSublayer:s];
         }
         break;
-    case 12: case 13: { // Apple's glass over stripes: one panel, or a panel, a bar and three buttons
+    case 27: // the lighter of two colors, as 15 and 16, and as small round fills; the last ones see-through
+        l.hidden = YES;
+        for (int i = 0; i < 4; i++) {
+            CALayer *s = [CALayer layer];
+            s.frame = CGRectMake(i * 256, 0, 256, H), s.backgroundColor = CGColorCreateSRGB(i & 1 ? .7 : .1, i & 2 ? .6 : .2, i ? .3 : .9, 1), [root addSublayer:s];
+        }
+        for (int i = 0; i < 18; i++) {
+            CALayer *s = [CALayer layer];
+            s.frame = i < 6 ? CGRectMake(20 + i * 160 + at, 60, 140, 60) : CGRectMake(20 + (i - 6) * 84 + at, 200 + i % 3 * 60 + at, 8 + i * 3, 8 + i * 3);
+            s.backgroundColor = CGColorCreateSRGB(i % 3 / 2., i % 4 / 3., i % 5 / 4., i < 12 ? 1 : .5), s.cornerRadius = i < 6 ? 0 : 4 + i * 1.5;
+            if (i < 6) s.contents = (id)ring(), s.backgroundColor = CGColorCreateSRGB(.3, .5, .2, .6);
+            if (i % 6) s.contentsCenter = CGRectMake(20 / 41., 20 / 41., 1 / 41., 1 / 41.);
+            s.compositingFilter = @"lightenBlendMode", [root addSublayer:s];
+        }
+        break;
+    case 12: case 13: case 26: { // Apple's glass over stripes: one panel, or a panel, a bar and three buttons; 26: as 12, one corner with a radius of its own (#242)
         l.hidden = YES;
         for (int i = 0; i < 24; i++) {
             CALayer *s = [CALayer layer];
@@ -233,7 +282,7 @@ static CALayer *scene(int n, double at) {
         static NSMutableArray *keep;
         if (!keep) [NSApplication sharedApplication], keep = [NSMutableArray new];
         const NSRect f[] = {{{60 + at, 60 + at}, {320, 300}}, {{420, 40}, {540, 90}}, {{440, 200}, {60, 60}}, {{520, 200}, {60, 60}}, {{620, 200}, {200, 36}}};
-        for (int i = 0; i < (n == 12 ? 1 : 5); i++) {
+        for (int i = 0; i < (n == 13 ? 5 : 1); i++) {
             NSWindow *w = [[NSWindow alloc] initWithContentRect:NSMakeRect(0, 0, W, H) styleMask:0 backing:NSBackingStoreBuffered defer:YES];
             NSView *g = [[NSClassFromString(@"NSGlassEffectView") alloc] initWithFrame:f[i]];
             if (!g) { puts("no glass view"); break; }
@@ -244,6 +293,7 @@ static CALayer *scene(int n, double at) {
             [keep addObject:w];
             CALayer *gl = g.layer;
             [gl removeFromSuperlayer], gl.frame = f[i], [root addSublayer:gl];
+            if (n == 26) uneven(gl);
         }
         break;
     }
@@ -251,7 +301,7 @@ static CALayer *scene(int n, double at) {
     }
     return root;
 }
-static const char *names[] = {"round", "continuous", "border", "clip", "clip continuous", "one corner", "nine parts", "shadow", "clip in a group", "see-through", "boxes", "boxes and a frame", "glass", "five of glass", "many pictures", "plus lighter", "plus darker", "shapes and gradients", "distance fields", "filled distance fields", "tilted cards", "tilted round cards", "shadows", "turned", "uneven corners"};
+static const char *names[] = {"round", "continuous", "border", "clip", "clip continuous", "one corner", "nine parts", "shadow", "clip in a group", "see-through", "boxes", "boxes and a frame", "glass", "five of glass", "many pictures", "plus lighter", "plus darker", "shapes and gradients", "distance fields", "filled distance fields", "tilted cards", "tilted round cards", "shadows", "turned", "uneven corners", "uneven distance fields", "uneven glass", "lighten"};
 static void draw_as(id<MTLDevice> d, int n, double at, uint8_t *to, int mirror) { // 1: left to right, 2: top to bottom, 3: both
     id<MTLCommandQueue> q = [d newCommandQueue];
     MTLTextureDescriptor *t = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatBGRA8Unorm width:W height:H mipmapped:NO];
@@ -492,7 +542,9 @@ int main(int argc, char **argv) {
                         if (v > 4) off++, x0 = MIN(x0, px), x1 = MAX(x1, px), y0 = MIN(y0, py), y1 = MAX(y1, py);
                     }
                 const unsigned wrong = off ? in_no_mirror(MTLCreateSystemDefaultDevice(), n, at, x, y) : 0;
-                const bool good = !wrong && host_jobs() > before;
+                /* 26: at 0.5 the middles of its two shapes are middles of pixels. All sides are equally near there, and rounding
+                 * decides which way the glass bends: two pixels. */
+                const bool good = wrong <= (n == 26 ? 6 : 0) && host_jobs() > before;
                 bad += !good;
                 printf("%s at %.1f: %lu jobs, %u values off by more than 4, at most %u", names[n], at, host_jobs() - before, off, most);
                 if (off) printf(", in %u,%u to %u,%u, %u of them also from every mirror", x0, y0, x1, y1, wrong);

@@ -292,7 +292,7 @@ static inline __attribute__((always_inline)) void rv_raster_any(RvRaster *R, con
             }
             continue;
         }
-        if (R->blendFn == RV_BF_ADC && R->unbounded && R->dstPf == 115u && R->texFn == RV_TF_NONE &&
+        if ((R->blendFn == RV_BF_ADC || R->blendFn == RV_BF_LTN) && R->unbounded && R->dstPf == 115u && R->texFn == RV_TF_NONE &&
             (R->fs == RV_FS_COLOR ||
              (R->fs == RV_FS_QC && (R->qcOp == RV_OP_IMG || R->qcOp == RV_OP_MUA || R->qcOp == RV_OP_M1A)))) {
             for (int i = 0; i < n; ++i) {
@@ -312,7 +312,10 @@ static inline __attribute__((always_inline)) void rv_raster_any(RvRaster *R, con
                 }
                 for (int c = 0; c < 4; ++c)
                     src[c] = (__fp16)(src[c] * tint[c]) * weight;
-                add_extended(d, src, R->wmask);
+                if (R->blendFn == RV_BF_LTN)
+                    lighten_extended(d, src, R->wmask);
+                else
+                    add_extended(d, src, R->wmask);
                 memcpy(pixel, d, sizeof(d));
             }
             continue;
@@ -395,6 +398,7 @@ static inline __attribute__((always_inline)) void rv_raster_any(RvRaster *R, con
                     uint32_t out = R->blendFn == RV_BF_VCM   ? rv_vcm_sover(R, src, dpx)
                                    : R->blendFn == RV_BF_ADC ? add_channels(src, dpx)
                                    : R->blendFn == RV_BF_DRK ? rv_blend_drk(src, dpx)
+                                   : R->blendFn == RV_BF_LTN ? rv_blend_ltn(src, dpx)
                                                              : rv_blend(R, src, dpx);
                     if (R->wmask != 15u) out = rv_apply_wmask(R->wmask, out, dpx);
                     rv_dst_write(R, row, px, py, out);
@@ -804,6 +808,7 @@ static inline __attribute__((always_inline)) void rv_raster_any(RvRaster *R, con
             uint32_t out = R->blendFn == RV_BF_VCM   ? rv_vcm_sover(R, src, dpx)
                            : R->blendFn == RV_BF_CDG ? rv_blend_cdg(src, dpx)
                            : R->blendFn == RV_BF_DRK ? rv_blend_drk(src, dpx)
+                           : R->blendFn == RV_BF_LTN ? rv_blend_ltn(src, dpx)
                            : R->blendFn == RV_BF_ADC ? add_channels(src, dpx)
                            : R->plusD                ? rv_blend_plusd(src, dpx)
                                                      : rv_blend(R, src, dpx);

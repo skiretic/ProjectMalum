@@ -201,6 +201,25 @@ static void over_in_eights(void) {
 /* Runs of pixels against one pixel after the other: pictures of all kinds, masks, shapes, functions and ways to blend. The old way
  * rounds to 8 bits after each step, so a few steps of 255 between them are right. */
 /* numbers of its own: the same draws in each run, others with SEED=n */
+/* The upper corners of a layer of 12 x 12 at 8.5, 8.5 with continuous corners of radius 2, as a Mac's GPU covers them in half
+ * floats (corner_shape w=12 h=12 r=2 x=8.5 y=8.5 n=256). They differ, as they lie otherwise in the squares of 2 x 2 pixels. */
+static void small_corners(void) {
+    static const float seen[2][3][4] = {{{0, 0.325f, 0.4734f, 0.4995f}, {0.325f, 0.8516f, 1, 1}, {0.4734f, 1, 1, 1}},   /* x 8 to 11 */
+                                        {{0.4995f, 0.4773f, 0.2646f, 0}, {1, 1, 0.9585f, 0.3401f}, {1, 1, 1, 0.4724f}}}; /* x 17 to 20 */
+    const float step = 1.0f / (2 * RV_CORNER_REACH);
+    for (int right = 0; right < 2; ++right) {
+        RvRaster R = {0};
+        R.slope[0][0] = right ? step : -step, R.slope[0][3] = -step;
+        R.first[0][0] = right ? 1 - 20 * step : 1 + 8 * step, R.first[0][1] = 1 + 8 * step;
+        assert(rv_corner_small(step, step));
+        for (int y = 0; y < 3; ++y)
+            for (int x = 0; x < 4; ++x) {
+                const float u = R.first[0][0] + R.slope[0][0] * (float)(x + (right ? 17 : 8)), v = 1 - step * (float)y;
+                assert(__builtin_fabsf(rv_near_corner(&R, 0, u, v) - seen[right][y][x]) < 0.003f);
+            }
+    }
+}
+
 static uint32_t gChance = 1;
 static int chance(void) {
     gChance ^= gChance << 13, gChance ^= gChance >> 17, gChance ^= gChance << 5;
@@ -348,6 +367,7 @@ int main(void) {
     mixed_filters();
     perspective();
     turned_edges();
+    small_corners();
     over_in_eights();
     for (size_t i = 0; i < sizeof(gTex); ++i) gTex[i] = (uint8_t)rand();
     unsigned large = 0;

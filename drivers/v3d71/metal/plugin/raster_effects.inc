@@ -32,6 +32,10 @@ static void rv_sdf_image(int in, float u, float v, const float *A, float o[4]) {
         rv_supercircle_sdf(u, v, A, o);
         return;
     }
+    if (in == RV_IN_USD) {
+        rv_uneven_sdf(u, v, A, o);
+        return;
+    }
     float ax = u < 0.0f ? -u : u, ay = v < 0.0f ? -v : v;
     float sx = u >= 0.0f ? 1.0f : -1.0f, sy = v >= 0.0f ? 1.0f : -1.0f;
     float r[3];
@@ -146,7 +150,7 @@ static inline uint32_t rv_sample(const RvTex *t, float u, float v);
  * or a texture-encoded SDF decoded with Uniform.image_arg[0] (dfr: from rgb, dfa: distance from alpha). */
 static void rv_sdf_sample(const RvRaster *R, float u, float v, float sd[4]) {
     if (R->gradient) rv_place(R, &u, &v);
-    if (R->qcIn0 == RV_IN_RSD || R->qcIn0 == RV_IN_SCD) {
+    if (RV_IN_DISTANCE(R->qcIn0)) {
         rv_sdf_image(R->qcIn0, u, v, R->stArg[0], sd);
         return;
     }
@@ -474,11 +478,6 @@ static void rv_turned_steps(const float *slope, int in, float u, float v, float 
             (__builtin_fabsf(u * slope[0] + v * slope[2]) + __builtin_fabsf(u * slope[1] + v * slope[3])) /
             sum;
 }
-/* rv_supercircle_coverage for a turned layer. slope: u from pixel to pixel to the right and down, then v. NOT WRITTEN YET. */
-static float rv_turned_corner(const float *slope, float u, float v, const float *arg) {
-    return rv_supercircle_coverage(u, v, __builtin_fabsf(slope[0]) + __builtin_fabsf(slope[1]),
-                                   __builtin_fabsf(slope[2]) + __builtin_fabsf(slope[3]), arg);
-}
 /* From the pixel at u, v to the others that Metal's fwidth compares it with: in its row and in its column of a square of 2 x 2
  * pixels. Where in the square it is follows from the coordinates at the target's first pixel. */
 static void rv_beside(const RvRaster *R, int stage, float u, float v, float beside[4]) {
@@ -492,21 +491,32 @@ static void rv_beside(const RvRaster *R, int stage, float u, float v, float besi
     beside[0] = right * s[0], beside[1] = right * s[2];
     beside[2] = below * s[1], beside[3] = below * s[3];
 }
-/* A quarter of a circle whose coordinates are held within a rectangle. They stand still beyond its sides, so along these the
- * shape changes less from pixel to pixel than its slope says. A continuous corner held in the same way is NOT WRITTEN YET. */
+/* A continuous corner that is turned or small: with the change that fwidth sees, from the pixel to the two beside it. In a
+ * small corner that isn't the slope at the pixel's middle, from which rv_supercircle_coverage works it out: for radii of 4 and
+ * less that was up to 7.5 of 255 off, this is 0.9 off, for radii of 1 to 8 at three places each (corner_shape.m). */
+enum { RV_SMALL_CORNER = 8 };
+static inline int rv_corner_small(float pu, float pv) { return pu + pv > 2.0f / (RV_SMALL_CORNER * RV_CORNER_REACH); }
+static float rv_near_corner(const RvRaster *R, int stage, float u, float v) {
+    const float *s = R->slope[stage], *arg = R->stArg[stage];
+    if (rv_corner_inside(u, v, __builtin_fabsf(s[0]) + __builtin_fabsf(s[1]) + __builtin_fabsf(s[2]) + __builtin_fabsf(s[3]))) return 1.0f;
+    float beside[4];
+    rv_beside(R, stage, u, v, beside);
+    const float field = rv_supercircle_field(u, v, arg);
+    return rv_corner_edge(field, __builtin_fabsf(rv_supercircle_field(u + beside[0], v + beside[1], arg) - field) +
+                                     __builtin_fabsf(rv_supercircle_field(u + beside[2], v + beside[3], arg) - field));
+}
+/* A corner, round or with continuous curvature, whose coordinates are held within a rectangle. They stand still beyond its
+ * sides, so along these the shape changes less from pixel to pixel than its slope says. */
 static float rv_held_corner(const RvRaster *R, int in, float u, float v) {
-    if (in != RV_IN_CIR) {
-        rv_place(R, &u, &v);
-        return rv_turned_corner(R->slope[0], u, v, R->stArg[0]);
-    }
     float beside[4], field[3];
     rv_beside(R, 0, u, v, beside);
     for (int k = 0; k < 3; ++k) {
         float x = k ? u + beside[2 * k - 2] : u, y = k ? v + beside[2 * k - 1] : v;
         rv_place(R, &x, &y);
-        field[k] = __builtin_sqrtf(x * x + y * y) - 1.0f;
+        field[k] = in == RV_IN_CIR ? __builtin_sqrtf(x * x + y * y) - 1.0f : rv_supercircle_field(x, y, R->stArg[0]);
     }
     const float step = __builtin_fabsf(field[1] - field[0]) + __builtin_fabsf(field[2] - field[0]);
+    if (in != RV_IN_CIR) return rv_corner_edge(field[0], step);
     return rv_satf(0.5f - field[0] / (step > 1e-6f ? step : 1e-6f));
 }
 static inline uint32_t rv_qc_input(const RvRaster *R, int in, const RvTex *t, int hasT, float u, float v,
@@ -524,8 +534,7 @@ static inline uint32_t rv_qc_input(const RvRaster *R, int in, const RvTex *t, in
         return rv_cov_bgra(rv_rr_gaussian(u, v, R->stArg[stage & 1]));
     case RV_IN_SUP:
     case RV_IN_SCF:
-        if (R->turned[stage & 1])
-            return rv_cov_bgra(rv_turned_corner(R->slope[stage & 1], u, v, R->stArg[stage & 1]));
+        if (R->turned[stage & 1] || rv_corner_small(pu, pv)) return rv_cov_bgra(rv_near_corner(R, stage & 1, u, v));
         return rv_cov_bgra(rv_supercircle_coverage(u, v, pu, pv, R->stArg[stage & 1]));
     case RV_IN_UEC:
     case RV_IN_UES: {
@@ -540,6 +549,7 @@ static inline uint32_t rv_qc_input(const RvRaster *R, int in, const RvTex *t, in
     case RV_IN_DFA:
         return t && hasT ? rv_sample(t, u, v) : 0u;
     case RV_IN_SCD:
+    case RV_IN_USD:
     case RV_IN_RSD: {
         float o[4];
         rv_sdf_image(in, u, v, R->stArg[stage & 1], o);
