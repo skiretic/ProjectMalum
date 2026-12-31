@@ -3745,9 +3745,9 @@ static void snap_trace(const struct mf_snapshot *plan, const struct mf_rect *r, 
     mf_perf_trace("S%c/n%u/p%u%s", how, plan->supertiles, plan->pitch, s);
 }
 
-/* On the Mali the copy got old pixels: icons stood in the glass of the Dock (#222). Until that is repaired and has been seen
- * to be right on the device, the picture's job ends there again. mfws_force_merge and "tilesnap" in malum_on
- * (diagnostics) turn it on for tests. */
+/* Off on the Mali: with it icons stood in the glass of the Dock (#222), without it none did. One mistake in the copy is repaired
+ * (mf_job_end(), all_tiles); whether it is the one behind that isn't known. So the picture's job ends there again.
+ * mfws_force_merge and "tilesnap" in malum_on (diagnostics) turn it on for tests. */
 #ifdef MALUM_G77_METAL
 static bool g_tilesnap;
 #else
