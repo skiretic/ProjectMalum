@@ -71,9 +71,6 @@ static void time_scene(id<MTLDevice> d, int n, int rounds) {
     printf("%s: %.2f ms, %.1f million instructions\n", names[n], least * 1e3, work);
 }
 enum { ALL = sizeof(all_scenes) / sizeof(all_scenes[0]) };
-/* A known difference (#222): the straight edges of a border are not yet as wide as Metal's fwidth makes them. Its size today is the
- * limit, so anything worse still fails. This goes when the edges are right. */
-static const struct { const char *scene; int few, most; } known = {"border", 36, 9};
 #ifdef GPU
 extern int host_failing;
 /* With the same renderer each time, as in WindowServer: its pipelines are older than the change */
@@ -162,9 +159,8 @@ int main(int argc, char **argv) {
                 }
                 const int wrong = off ? in_no_mirror(mac, n, half * .5, x, y) : 0;
                 const BOOL picture = high - low > 20; /* there is one at all */
-                const BOOL as_known = wrong > few && !strcmp(names[n], known.scene) && wrong <= known.few && most <= known.most;
-                const BOOL ok = picture && (wrong <= few || as_known);
-                bad += !ok, printf("%s %s at %g: %d values off by more than 4, at most %d; %d of them unlike every mirror (allowed %d)\n", !ok ? "FAIL" : as_known ? "known difference (#222)," : "ok  ", names[n], half * .5, off, most, wrong, few);
+                const BOOL ok = picture && wrong <= few;
+                bad += !ok, printf("%s %s at %g: %d values off by more than 4, at most %d; %d of them unlike every mirror (allowed %d)\n", ok ? "ok  " : "FAIL", names[n], half * .5, off, most, wrong, few);
                 if (getenv("SAVE")) save(getenv("SAVE"), [NSString stringWithFormat:@"%d-%d-mac", n, half], x), save(getenv("SAVE"), [NSString stringWithFormat:@"%d-%d-ours", n, half], y);
             }
         }
