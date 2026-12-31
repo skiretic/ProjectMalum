@@ -173,6 +173,17 @@ enum rv_rec_code {
     RV_REC_CSAMPLER,
     RV_REC_GROUPS,
     RV_REC_THREADS,
+    RV_REC_FILL_MODE,
+    RV_REC_LINE_WIDTH,
+    RV_REC_PROVOKING,
+    RV_REC_RESTART,
+    RV_REC_DEPTH_CLIP,
+    RV_REC_DEPTH_BIAS,
+    RV_REC_BLEND_COLOR,
+    RV_REC_STENCIL_REFS,
+    RV_REC_COLOR_STORE,
+    RV_REC_DEPTH_STORE,
+    RV_REC_STENCIL_STORE,
 };
 /* Room for the arguments of one more call; NULL: not recorded, with the reason kept. */
 static uint64_t *rv_rec_put(MalumV3DRecEncoder *r, enum rv_rec_code code, unsigned objects,
@@ -338,27 +349,78 @@ static void rv_rec_play(MalumV3DRecEncoder *r, id to) {
         case RV_REC_THREADS:
             [c dispatchThreads:(MTLSize){w[0], w[1], w[2]} threadsPerThreadgroup:(MTLSize){w[3], w[4], w[5]}];
             break;
+        case RV_REC_FILL_MODE:
+            [e setTriangleFillMode:w[0]];
+            break;
+        case RV_REC_LINE_WIDTH:
+            memcpy(f, w, sizeof(f));
+            [e setLineWidth:f[0]];
+            break;
+        case RV_REC_PROVOKING:
+            [e setProvokingVertexMode:w[0]];
+            break;
+        case RV_REC_RESTART:
+            [e setPrimitiveRestartEnabled:w[0] != 0 index:w[1]];
+            break;
+        case RV_REC_DEPTH_CLIP:
+            [e setDepthClipMode:w[0]];
+            break;
+        case RV_REC_DEPTH_BIAS: {
+            float v[4];
+            memcpy(v, w, sizeof(v));
+            [e setDepthBias:v[0] slopeScale:v[1] clamp:v[2]];
+            break;
+        }
+        case RV_REC_BLEND_COLOR: {
+            float v[4];
+            memcpy(v, w, sizeof(v));
+            [e setBlendColorRed:v[0] green:v[1] blue:v[2] alpha:v[3]];
+            break;
+        }
+        case RV_REC_STENCIL_REFS:
+            [e setStencilFrontReferenceValue:(uint32_t)w[0] backReferenceValue:(uint32_t)w[1]];
+            break;
+        case RV_REC_COLOR_STORE:
+            [e setColorStoreAction:w[0] atIndex:w[1]];
+            break;
+        case RV_REC_DEPTH_STORE:
+            [e setDepthStoreAction:w[0]];
+            break;
+        case RV_REC_STENCIL_STORE:
+            [e setStencilStoreAction:w[0]];
+            break;
         }
     }
 #undef RV_O
 }
 
+/* What the recording holds goes. Once it has been played nobody needs it, but the encoder itself can live on: it is autoreleased,
+ * and a program in C++ that draws with Apple's OpenGL has no autorelease pool around its frames. Then each texture and buffer that
+ * was ever bound stayed until the program ended. (tests/g77/opengl.m memory) */
+static void rv_rec_forget(MalumV3DRecEncoder *r) {
+    for (NSUInteger at = 0; at < r->_nops; at += 1 + (NSUInteger)(r->_ops[at] >> 32))
+        for (unsigned objects = (unsigned)(r->_ops[at] >> 16) & 0xffff, i = 0; objects; objects >>= 1, ++i)
+            if (objects & 1) [(id)(uintptr_t)r->_ops[at + 1 + i] release];
+    free(r->_ops);
+    for (NSUInteger i = 0; i < r->_ninv; ++i)
+        [r->_inv[i] release];
+    for (NSUInteger i = 0; i < r->_nids; ++i) {
+        if (r->_merged) rv_rec_forget((MalumV3DRecEncoder *)r->_ids[i]);
+        [r->_ids[i] release];
+    }
+    for (NSUInteger i = 0; i < r->_nmem; ++i)
+        free(r->_mem[i]);
+    free(r->_inv);
+    free(r->_ids);
+    free(r->_mem);
+    if (r->_desc) [r->_desc release];
+    r->_ops = NULL, r->_inv = NULL, r->_ids = NULL, r->_mem = NULL, r->_desc = nil;
+    r->_nops = r->_capOps = r->_ninv = r->_capInv = r->_nids = r->_capIds = r->_nmem = r->_capMem = 0;
+}
+
 @implementation MalumV3DRecEncoder
 - (void)dealloc {
-    for (NSUInteger at = 0; at < _nops; at += 1 + (NSUInteger)(_ops[at] >> 32))
-        for (unsigned objects = (unsigned)(_ops[at] >> 16) & 0xffff, i = 0; objects; objects >>= 1, ++i)
-            if (objects & 1) [(id)(uintptr_t)_ops[at + 1 + i] release];
-    free(_ops);
-    for (NSUInteger i = 0; i < _ninv; ++i)
-        [_inv[i] release];
-    for (NSUInteger i = 0; i < _nids; ++i)
-        [_ids[i] release];
-    for (NSUInteger i = 0; i < _nmem; ++i)
-        free(_mem[i]);
-    free(_inv);
-    free(_ids);
-    free(_mem);
-    if (_desc) [_desc release];
+    rv_rec_forget(self);
     if (_label) [_label release];
     [super dealloc];
 }
@@ -509,18 +571,35 @@ static void rv_rec_resolve(MalumV3DRecEncoder *r, id attachment, id texture, NSU
         }
         [inv setArgument:&cp atIndex:(NSInteger)i];
     }
-    /* retainArguments keeps the target too. That is this encoder, which would then hold itself and everything it recorded for
-     * good; the replay names its own target. */
-    [inv setTarget:nil];
-    [inv retainArguments];
+    /* An invocation of our own, which goes when we let it go. The runtime's is autoreleased; if it kept its arguments, and the encoder
+     * that it is played on, it would do so for as long as it lives (rv_rec_forget). */
     if (!rv_rec_grow((void ***)&_inv, &_ninv, &_capInv)) {
         [self rvRecFail:"deferred command buffer: out of memory"];
         return;
     }
+    NSInvocation *own = nil;
+    @autoreleasepool {
+        own = [[(id)objc_getClass("NSInvocation") invocationWithMethodSignature:sig] retain];
+    }
+    if (!own) {
+        [self rvRecFail:"deferred command buffer: out of memory"];
+        return;
+    }
+    [own setSelector:sel];
+    for (NSUInteger i = 2; i < n; ++i) {
+        uint64_t value[64] = {
+            0}; /* the largest arguments of Metal are a viewport and a region, of six words */
+        [inv getArgument:value atIndex:(NSInteger)i];
+        [own setArgument:value atIndex:(NSInteger)i];
+    }
+    [own retainArguments]; /* it has no target: the replay names it */
     uint64_t *w = rv_rec_put(self, RV_REC_CALL, 0, 1);
-    if (!w) return;
+    if (!w) {
+        [own release];
+        return;
+    }
     w[0] = _ninv;
-    _inv[_ninv++] = [inv retain];
+    _inv[_ninv++] = own;
 }
 #define RV_REC(code, objects, ...)                                                                           \
     do {                                                                                                     \
@@ -662,6 +741,47 @@ static void rv_rec_resolve(MalumV3DRecEncoder *r, id attachment, id texture, NSU
 }
 - (void)dispatchThreads:(MTLSize)g threadsPerThreadgroup:(MTLSize)t {
     RV_REC(RV_REC_THREADS, 0, g.width, g.height, g.depth, t.width, t.height, t.depth);
+}
+/* What Apple's OpenGL sets for each pass, and much of it for each draw. An invocation is 700 bytes, too, which stay until the program
+ * ends if it has no autorelease pool. As the encoder that does the work, only the first viewport and scissor rectangle. */
+- (void)setViewports:(const MTLViewport *)v count:(NSUInteger)n {
+    if (v && n) [self setViewport:v[0]];
+}
+- (void)setScissorRects:(const MTLScissorRect *)r count:(NSUInteger)n {
+    if (r && n) [self setScissorRect:r[0]];
+}
+- (void)setTriangleFillMode:(NSUInteger)m {
+    RV_REC(RV_REC_FILL_MODE, 0, m);
+}
+- (void)setLineWidth:(float)v {
+    RV_REC(RV_REC_LINE_WIDTH, 0, rv_rec_floats(v, 0));
+}
+- (void)setProvokingVertexMode:(NSUInteger)m {
+    RV_REC(RV_REC_PROVOKING, 0, m);
+}
+- (void)setPrimitiveRestartEnabled:(BOOL)on index:(NSUInteger)i {
+    RV_REC(RV_REC_RESTART, 0, on != NO, i);
+}
+- (void)setDepthClipMode:(NSUInteger)m {
+    RV_REC(RV_REC_DEPTH_CLIP, 0, m);
+}
+- (void)setDepthBias:(float)b slopeScale:(float)k clamp:(float)c {
+    RV_REC(RV_REC_DEPTH_BIAS, 0, rv_rec_floats(b, k), rv_rec_floats(c, 0));
+}
+- (void)setBlendColorRed:(float)r green:(float)g blue:(float)b alpha:(float)a {
+    RV_REC(RV_REC_BLEND_COLOR, 0, rv_rec_floats(r, g), rv_rec_floats(b, a));
+}
+- (void)setStencilFrontReferenceValue:(uint32_t)f backReferenceValue:(uint32_t)b {
+    RV_REC(RV_REC_STENCIL_REFS, 0, f, b);
+}
+- (void)setColorStoreAction:(NSUInteger)a atIndex:(NSUInteger)i {
+    RV_REC(RV_REC_COLOR_STORE, 0, a, i);
+}
+- (void)setDepthStoreAction:(NSUInteger)a {
+    RV_REC(RV_REC_DEPTH_STORE, 0, a);
+}
+- (void)setStencilStoreAction:(NSUInteger)a {
+    RV_REC(RV_REC_STENCIL_STORE, 0, a);
 }
 /* nothing to do, as in the encoders themselves */
 - (void)pushDebugGroup:(NSString *)s {
@@ -969,7 +1089,8 @@ static id rv_rec_make(MalumV3DCommandBuffer *cb, int kind, id desc) {
     MalumV3DRecEncoder *m = [[MalumV3DRecEncoder alloc] init];
     m->_cb = _cb;
     m->_kind = 2;
-    m->_desc = _desc ? [_desc retain] : nil;
+    m->_desc = _desc; /* nobody needs it here any more */
+    _desc = nil;
     m->_ended = YES;
     if (_err[0]) [m rvRecFail:_err];
     m->_merged = YES;
@@ -1166,6 +1287,7 @@ static BOOL rv_cb_encoders(MalumV3DCommandBuffer *cb, MalumV3DCommandQueue *q) {
     mfrp_flush_kept(&cb->_renderTicket); /* sent, not waited for: the next one's work goes behind it */
     rv_q_work_end(q, outer);
     for (int i = first; i < cb->_rvPc; ++i) {
+        rv_rec_forget((MalumV3DRecEncoder *)cb->_rvOps[i].obj);
         [cb->_rvOps[i].obj release];
         cb->_rvOps[i].obj = nil;
     }

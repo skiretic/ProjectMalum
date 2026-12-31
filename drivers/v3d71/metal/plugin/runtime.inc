@@ -265,6 +265,8 @@ static int gMalumTraceCount = 0;
 - (const char *)getArgumentTypeAtIndex:(NSUInteger)idx;
 @end
 @interface NSInvocation (MalumRec)
++ (id)invocationWithMethodSignature:(id)sig;
+- (void)setSelector:(SEL)sel;
 - (void)retainArguments;
 - (void)getArgument:(void *)loc atIndex:(NSInteger)idx;
 - (void)setArgument:(void *)loc atIndex:(NSInteger)idx;

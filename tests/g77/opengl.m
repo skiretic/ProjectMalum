@@ -5,6 +5,8 @@
  *   opengl window [SECONDS] [vsync] a window with 2000 cubes for so long, 10 s if not given; prints frames a second (needs the session of a user)
  *   opengl PLUGIN.bundle answers    on a Mac: every message that the renderer knows and an object of Apple's GPU answers, ours answers too
  *   opengl PLUGIN.bundle families   the GPU families that a program which isn't Apple's OpenGL is told; must be FAMILIES (as before OpenGL came)
+ *   opengl PLUGIN.bundle memory [FRAMES]  what a game does in each frame; the GPU memory that is in use must not grow (90 or more; G77_IDLE=1: no pictures). ONLY=n: one kind of work. POOL=1: an
+ *                                   autorelease pool for each frame, which a program in C++ doesn't have
  *   opengl PLUGIN.bundle points     [[point_coord]] in a Metal program, on this Mac's GPU and on ours
  * Exit: 0 right, 1 wrong pixels or an error, 3 no renderer that uses the GPU.
  * On a Mac: opengl PLUGIN.bundle list|draw: with the plug-in on the simulated GPU in place of this Mac's. ONLY=n: one scene; MAC=1: this Mac's own GPU. */
@@ -12,6 +14,8 @@
 #import <AppKit/AppKit.h>
 #import <Metal/Metal.h>
 #include <OpenGL/OpenGL.h>
+#include <OpenGL/CGLIOSurface.h>
+#include <IOSurface/IOSurface.h>
 #include <OpenGL/CGLRenderers.h>
 #include <OpenGL/gl3.h>
 #include <OpenGL/gl3ext.h>
@@ -32,6 +36,8 @@ OLD(DECLARE)
 #ifndef DEVICE
 unsigned host_service(void);
 unsigned long host_jobs(void);
+void host_live(uint64_t *bytes, unsigned *buffers);
+void host_sizes(void);
 extern id<MTLDevice> our_device;
 @interface NSObject (Device)
 - (id)initWithAcceleratorPort:(mach_port_t)port;
@@ -472,6 +478,121 @@ static int points(void) {
     }
     return bad;
 }
+/* What the GPU's memory holds: with MAC=1 as this Mac's driver counts it. */
+static void live(uint64_t *bytes, unsigned *buffers) {
+    if (our_device) return host_live(bytes, buffers);
+    static id<MTLDevice> own;
+    if (!own) own = MTLCreateSystemDefaultDevice();
+    *bytes = own.currentAllocatedSize, *buffers = 0;
+}
+/* A game's frame, each part by itself or all together. The buffers and textures stay the same: only what is in them changes. */
+static const char *works[] = {"glBufferData", "glBufferSubData", "glMapBufferRange", "uniform block", "texture buffer", "glTexSubImage2D", "framebuffers", "many draws", "new textures", "mipmaps", "buffers that change size", "new buffers", "new framebuffers", "glTexImage2D", "a window's surfaces"};
+enum { WORKS = sizeof(works) / sizeof(*works), VERTICES = 3000, SIDE = 128 };
+static void work(int n, int frame, const GLuint *b, const GLuint *t, const GLuint *f, const GLuint *p, const float *v) {
+    static uint8_t texels[SIDE * SIDE * 4];
+    glBindFramebuffer(GL_FRAMEBUFFER, f[0]), glViewport(0, 0, W, H), glUseProgram(p[0]), glActiveTexture(GL_TEXTURE0), glBindBuffer(GL_ARRAY_BUFFER, b[0]);
+    for (int i = 0; i < SIDE; i++) texels[4 * i + frame % 4] = frame;
+    switch (n) {
+    case 0: for (int i = 0; i < 6; i++) glBufferData(GL_ARRAY_BUFFER, VERTICES * 32, v, GL_STREAM_DRAW), glDrawArrays(GL_TRIANGLES, 0, 30); break;
+    case 1: for (int i = 0; i < 6; i++) glBufferSubData(GL_ARRAY_BUFFER, 0, VERTICES * 32, v), glDrawArrays(GL_TRIANGLES, 0, 30); break;
+    case 2:
+        for (int i = 0; i < 6; i++) {
+            void *to = glMapBufferRange(GL_ARRAY_BUFFER, 0, VERTICES * 32, GL_MAP_WRITE_BIT | GL_MAP_UNSYNCHRONIZED_BIT | GL_MAP_INVALIDATE_BUFFER_BIT);
+            if (to) memcpy(to, v, VERTICES * 32);
+            glUnmapBuffer(GL_ARRAY_BUFFER), glDrawArrays(GL_TRIANGLES, 0, 30);
+        }
+        break;
+    case 3: glUseProgram(p[1]), glBindBuffer(GL_UNIFORM_BUFFER, b[1]), glBindBufferBase(GL_UNIFORM_BUFFER, 0, b[1]); for (int i = 0; i < 6; i++) glBufferSubData(GL_UNIFORM_BUFFER, 0, 16384, texels), glDrawArrays(GL_TRIANGLES, 0, 3); break;
+    case 4: glUseProgram(p[2]), glBindBuffer(GL_TEXTURE_BUFFER, b[2]), glBindTexture(GL_TEXTURE_BUFFER, t[2]); for (int i = 0; i < 3; i++) glBufferSubData(GL_TEXTURE_BUFFER, 0, 65536, texels), glDrawArrays(GL_TRIANGLES, 0, 3); break;
+    case 5: glUseProgram(p[3]), glBindTexture(GL_TEXTURE_2D, t[0]); for (int i = 0; i < 4; i++) glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, SIDE, SIDE, GL_RGBA, GL_UNSIGNED_BYTE, texels), glDrawArrays(GL_TRIANGLES, 0, 3); break;
+    case 6:
+        for (int i = 0; i < 6; i++) glBindFramebuffer(GL_FRAMEBUFFER, f[i & 1]), glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT), glDrawArrays(GL_TRIANGLES, 0, 3);
+        glUseProgram(p[3]), glBindFramebuffer(GL_FRAMEBUFFER, f[0]), glBindTexture(GL_TEXTURE_2D, t[1]), glDrawArrays(GL_TRIANGLES, 0, 3);
+        break;
+    case 7: for (int i = 0; i < 300; i++) set("move", i * .001, 0, 0, 0), glDrawArrays(GL_TRIANGLES, i % 100 * 3, 3); break;
+    case 8: {
+        GLuint x;
+        glUseProgram(p[3]), glGenTextures(1, &x), glBindTexture(GL_TEXTURE_2D, x), glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, SIDE, SIDE, 0, GL_RGBA, GL_UNSIGNED_BYTE, texels);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST), glDrawArrays(GL_TRIANGLES, 0, 3), glDeleteTextures(1, &x);
+        break;
+    }
+    case 10: for (int i = 0; i < 3; i++) glBufferData(GL_ARRAY_BUFFER, 960 + (frame * 7 + i) % 97 * 1920, v, GL_STREAM_DRAW), glDrawArrays(GL_TRIANGLES, 0, 30); glBufferData(GL_ARRAY_BUFFER, VERTICES * 32, v, GL_STREAM_DRAW); break;
+    case 11: {
+        GLuint x[2];
+        glGenVertexArrays(1, x), glBindVertexArray(x[0]), glGenBuffers(1, x + 1), glBindBuffer(GL_ARRAY_BUFFER, x[1]), glBufferData(GL_ARRAY_BUFFER, VERTICES * 32, v, GL_STREAM_DRAW);
+        for (int i = 0; i < 2; i++) glEnableVertexAttribArray(i), glVertexAttribPointer(i, 4, GL_FLOAT, 0, 32, (void *)(16L * i));
+        glDrawArrays(GL_TRIANGLES, 0, 30), glDeleteBuffers(1, x + 1), glDeleteVertexArrays(1, x), glBindVertexArray(b[3]);
+        break;
+    }
+    case 12: {
+        GLuint x[3];
+        glGenFramebuffers(1, x), glGenTextures(2, x + 1), glBindFramebuffer(GL_FRAMEBUFFER, x[0]);
+        for (int i = 1; i < 3; i++) {
+            glBindTexture(GL_TEXTURE_2D, x[i]), glTexImage2D(GL_TEXTURE_2D, 0, i == 1 ? GL_RGBA8 : GL_DEPTH_COMPONENT24, SIDE, SIDE, 0, i == 1 ? GL_RGBA : GL_DEPTH_COMPONENT, i == 1 ? GL_UNSIGNED_BYTE : GL_UNSIGNED_INT, NULL);
+            glFramebufferTexture2D(GL_FRAMEBUFFER, i == 1 ? GL_COLOR_ATTACHMENT0 : GL_DEPTH_ATTACHMENT, GL_TEXTURE_2D, x[i], 0);
+        }
+        glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT), glDrawArrays(GL_TRIANGLES, 0, 3), glBindFramebuffer(GL_FRAMEBUFFER, f[0]), glDeleteFramebuffers(1, x), glDeleteTextures(2, x + 1);
+        break;
+    }
+    case 13: glUseProgram(p[3]), glBindTexture(GL_TEXTURE_2D, t[3]), glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, SIDE, SIDE, 0, GL_RGBA, GL_UNSIGNED_BYTE, texels), glDrawArrays(GL_TRIANGLES, 0, 3); break;
+    case 14: { /* two surfaces in turn, each time through a new texture, as OpenGL gets its window's picture */
+        static IOSurfaceRef both[2];
+        GLuint x[2];
+        if (!both[frame & 1]) both[frame & 1] = IOSurfaceCreate((CFDictionaryRef)@{@"IOSurfaceWidth": @(W), @"IOSurfaceHeight": @(H), @"IOSurfaceBytesPerElement": @4, @"IOSurfacePixelFormat": @(0x42475241)});
+        glGenTextures(1, x), glBindTexture(GL_TEXTURE_RECTANGLE, x[0]), CGLTexImageIOSurface2D(CGLGetCurrentContext(), GL_TEXTURE_RECTANGLE, GL_RGBA, W, H, GL_BGRA, GL_UNSIGNED_INT_8_8_8_8_REV, both[frame & 1], 0);
+        glGenFramebuffers(1, x + 1), glBindFramebuffer(GL_FRAMEBUFFER, x[1]), glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_RECTANGLE, x[0], 0);
+        glClear(GL_COLOR_BUFFER_BIT), glDrawArrays(GL_TRIANGLES, 0, 3), glBindFramebuffer(GL_FRAMEBUFFER, f[0]), glDeleteFramebuffers(1, x + 1), glDeleteTextures(1, x);
+        break;
+    }
+    case 9: glUseProgram(p[3]), glBindTexture(GL_TEXTURE_2D, t[0]), glGenerateMipmap(GL_TEXTURE_2D), glDrawArrays(GL_TRIANGLES, 0, 3); break;
+    }
+}
+static int memory(int frames) {
+    static float v[VERTICES * 8];
+    for (int i = 0; i < VERTICES; i++) memcpy(v + 8 * i, tri + i % 6 * 8, 32);
+    int bad = 0;
+    CGLContextObj c = context(0, kCGLOGLPVersion_GL4_Core);
+    if (!c) return printf("no context\n"), 3;
+    say("ours");
+    GLuint b[4], t[4], f[2], z[2], p[4];
+    vertices(v, sizeof(v)), glGetIntegerv(GL_VERTEX_ARRAY_BINDING, (GLint *)&b[3]), glGetIntegerv(GL_ARRAY_BUFFER_BINDING, (GLint *)&b[0]);
+    b[1] = buffer(GL_UNIFORM_BUFFER, NULL, 16384), b[2] = buffer(GL_TEXTURE_BUFFER, NULL, 65536);
+    p[0] = program(plain_v, plain_f);
+    p[1] = program(plain_v, GL4 "in vec4 k; layout(std140) uniform U { vec4 u[1024]; }; out vec4 o; void main() { o = k + u[int(k.x * 9.)]; }"), glUniformBlockBinding(p[1], glGetUniformBlockIndex(p[1], "U"), 0);
+    p[2] = program(plain_v, GL4 "in vec4 k; uniform samplerBuffer s; out vec4 o; void main() { o = k + texelFetch(s, int(k.x * 9.)); }");
+    p[3] = program(plain_v, picture_f), set("by", 1, 1, 1, 0);
+    t[0] = texture(GL_RGBA8, SIDE, SIDE, NULL), glGenerateMipmap(GL_TEXTURE_2D), glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST_MIPMAP_NEAREST), t[1] = texture(GL_RGBA8, W, H, NULL), t[3] = texture(GL_RGBA8, SIDE, SIDE, NULL);
+    glGenTextures(1, &t[2]), glBindTexture(GL_TEXTURE_BUFFER, t[2]), glTexBuffer(GL_TEXTURE_BUFFER, GL_RGBA32F, b[2]);
+    const GLuint colors[2] = {texture(GL_RGBA8, W, H, NULL), t[1]};
+    glGenFramebuffers(2, f), glGenRenderbuffers(2, z), glEnable(GL_DEPTH_TEST);
+    for (int i = 0; i < 2; i++) {
+        glBindFramebuffer(GL_FRAMEBUFFER, f[i]), glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, colors[i], 0);
+        glBindRenderbuffer(GL_RENDERBUFFER, z[i]), glRenderbufferStorage(GL_RENDERBUFFER, GL_DEPTH24_STENCIL8, W, H), glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_DEPTH_STENCIL_ATTACHMENT, GL_RENDERBUFFER, z[i]);
+        if (glCheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE) return printf("no framebuffer\n"), 1;
+    }
+    for (int n = 0; n <= WORKS; n++) { /* the last one: all of them */
+        if (getenv("ONLY") && atoi(getenv("ONLY")) != n) continue;
+        uint64_t bytes = 0, early = 0;
+        unsigned buffers = 0, before = 0;
+        printf("%2d %-16s", n, n < WORKS ? works[n] : "everything");
+        for (int i = 1; i <= frames; i++) {
+            NSAutoreleasePool *pool = getenv("POOL") ? [NSAutoreleasePool new] : nil;
+            for (int k = 0; k < WORKS; k++)
+                if (k == n || n == WORKS) work(k, i, b, t, f, p, v);
+            glFlush(), [pool drain];
+            if (i == frames / 3) glFinish(), live(&early, &before);
+            if (i % MAX(frames / 6, 1) == 0) live(&bytes, &buffers), printf(" %llu KiB in %u,", bytes >> 10, buffers);
+        }
+        glFinish(), live(&bytes, &buffers);
+        const GLenum e = glGetError();
+        const long long more = (long long)bytes - (long long)early; /* over two thirds of the frames */
+        /* one buffer kept in each frame is at least 60 more. Bytes say less: a job that overlaps another has 13 MiB of lists of its own */
+        const bool good = !e && more < 40 << 20 && (int)(buffers - before) < 32;
+        printf(" at the end %lld KiB and %d buffers more%s\n", more >> 10, (int)(buffers - before), e ? ", an OpenGL error  WRONG" : good ? "" : "  WRONG"), bad += !good;
+        if (!good && our_device) host_sizes();
+    }
+    return bad != 0;
+}
 #endif
 static double now(void) { return CACurrentMediaTime(); }
 static int window(double seconds, bool vsync) {
@@ -540,6 +661,7 @@ int main(int argc, char **argv) {
         else if (!strcmp(what, "answers")) r = answers();
         else if (!strcmp(what, "families")) r = families();
         else if (!strcmp(what, "points")) r = points();
+        else if (!strcmp(what, "memory")) r = memory(argc > 2 ? atoi(argv[2]) : 180);
 #endif
         printf("%s: %s\n", what, r == 0 ? "PASSED" : r == 3 ? "NO GPU RENDERER" : "FAILED");
 #ifndef DEVICE

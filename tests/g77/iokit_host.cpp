@@ -58,7 +58,7 @@ void HostMemory::release(const Pages &p) {
     if (--b->users) return; // adopted more than once
     if (b->surface) IOSurfaceUnlock((IOSurfaceRef)b->surface, 0, nullptr), CFRelease(b->surface);
     else ::free(b->cpu);
-    live_bytes -= b->bytes;
+    if (!b->surface) live_bytes -= b->bytes;
     blocks.erase(b->pa);
 }
 bool HostMemory::import(unsigned id, Pages &out) {
@@ -339,6 +339,14 @@ void host_give_up(void) {
 // Jobs that a program sent after that.
 unsigned long host_refused(void) { std::lock_guard l(host().lock); return refused; }
 void host_spoil(unsigned after) { std::lock_guard l(host().lock); spoil_after = after; }
+// What the program's buffers take now, and of which sizes they are.
+void host_live(uint64_t *bytes, unsigned *buffers) { std::lock_guard l(host().lock); *bytes = host().memory.live_bytes, *buffers = host().service.buffers(); }
+void host_sizes(void) {
+    std::lock_guard l(host().lock);
+    std::map<u64, unsigned> sizes;
+    for (auto &[pa, b] : host().memory.blocks) sizes[b->bytes]++;
+    for (auto &[bytes, n] : sizes) printf("    %u of %llu KiB\n", n, bytes >> 10);
+}
 void host_coherent(void) { host().memory.coherent = true; }
 void host_clean_lines(const void *at, size_t bytes) { if (watch_caches()) { std::lock_guard l(host().lock); host().memory.clean_here(at, bytes); } } // from the plug-in
 // Lines that were pushed count as cleaned only at the barrier: a job without one fails the picture.
