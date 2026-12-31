@@ -260,12 +260,55 @@ frame(const char *dir, const char *name, int w, int h, int half)
    if (g_bad == before) printf("%s: PASS\n", name);
 }
 
+/* A part of the unfinished picture is copied to another surface, as for the glass of a Dock. The picture's job goes on, and a small
+ * job draws its part once more into memory for such copies (tilesnap). Memory holds the last one there, with an icon; the
+ * new one has been drawn on in part only. What the copy reads has to come from the picture everywhere. */
+extern int mfws_force_merge;
+static void
+part_copied(void)
+{
+   enum { w = 1344, h = 752, n = 128, x0 = 160, y0 = 96 };
+   struct mf_bo *pic = make(w * 8 * h, "picture16"), *to = make(n * 4 * n, "part");
+   const int before = g_bad;
+   for (int merge = 0; merge < 2; merge++) {
+      mfws_force_merge = merge;
+      struct mfws_surface big = surf(pic, w, h, w * 8, 8), from, part = surf(to, n, n, n * 4, 4);
+      big.fmt = MFWS_FMT_RGBA16F; from = big; from.fmt = MFWS_FMT_RGBA16F_RAW;
+      uint32_t *whole = g_ref = calloc(w * h, 4), *copy = calloc(n * n, 4);
+      const struct rtex r = { (const uint8_t *)whole, w, h, w * 4, MFWS_FMT_BGRA8, 0, 0 };
+      const struct rdraw d = { .x1 = n, .y1 = n, .uv = { { x0, y0, x0 + n, y0 + n } }, .col = { 1, 1, 1, 1 }, .op = MFWS_OP_IMG, .t = { &r } };
+      memset(pic->map, 0, w * 8 * h);
+      for (int step = 0; step < 2; step++) {
+         g_dst = big; g_w = w; g_h = h; memcpy(g_clip, (int[4]){ 0, 0, w, h }, sizeof(g_clip));
+         image(0, 0, w, h, NULL, NULL, 0, MFWS_BLEND_NONE, .2f, .5f, .3f, 1);
+         if (!step) image(x0, y0, x0 + n, y0 + n, NULL, NULL, 0, MFWS_BLEND_NONE, 1, .1f, .1f, 1); /* an icon */
+         else {
+            mfws_flush(); /* the background is in memory, and the next job draws in one corner */
+            image(x0, y0, x0 + 40, y0 + 40, NULL, NULL, 0, MFWS_BLEND_NONE, .2f, .4f, .8f, 1);
+         }
+         g_dst = part; g_ref = copy; g_w = g_h = n; memcpy(g_clip, (int[4]){ 0, 0, n, n }, sizeof(g_clip));
+         both(&d, &from);
+         g_dst = big; g_ref = whole; g_w = w; g_h = h; memcpy(g_clip, (int[4]){ 0, 0, w, h }, sizeof(g_clip));
+         image(x0 + 60, y0 + 60, x0 + 90, y0 + 90, NULL, NULL, 0, MFWS_BLEND_NONE, 0, 0, 0, 1); /* the picture goes on */
+         mfws_flush();
+         int wrong = 0;
+         for (int y = 0; y < n; y++) for (int x = 0; x < n; x++) wrong += differs(&((uint32_t *)to->map)[y * n + x], copy[y * n + x], 2, "copy", x, y);
+         printf("a part copied, %s, %s: %d of %d wrong\n", merge ? "the picture's job stays open" : "after the picture's job", step ? "drawn on in part" : "with an icon", wrong, n * n);
+      }
+      free(whole); free(copy);
+   }
+   mfws_force_merge = -1;
+   mf_bo_destroy(&g_dev, to); mf_bo_destroy(&g_dev, pic);
+   if (g_bad == before) puts("a part copied: PASS");
+}
+
 int
 main(int argc, char **argv)
 {
    const char *dir = argc > 1 ? argv[1] : NULL;
    if (!mf_iokit_open(&g_kio, stdout) || !mf_device_init(&g_dev, &mf_iokit_ops, &g_kio) || !mfv9_present_init(&g_present, &g_dev)) return 2;
    pictures();
+   part_copied();
    frame(dir, "1334x750", 1334, 750, 0);
    frame(dir, "2000x1124", 2000, 1124, 0);
    frame(dir, "1334x750-half", 1334, 750, 1);

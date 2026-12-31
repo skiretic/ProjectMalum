@@ -1302,6 +1302,8 @@ bool mf_job_end(struct mf_job *job, struct mf_submit_cl *submit) {
         } else if (job->msaa) {
             t[i].row_stride = to->stride / 2, t[i].surface_stride = to->stride / 2 * to->height;
         }
+        /* A snapshot: tiles that no draw touches have to be copied as well. In its memory is an older one. */
+        if (!i && job->has_store_to) t[i].all_tiles = 1;
         double c[4];
         for (int k = 0; k < 4; k++)
             c[k] = rt ? load == MF_LOAD_CLEAR ? rt->clear[k] : 0 : job->clear_color[k];
@@ -1322,7 +1324,7 @@ bool mf_job_end(struct mf_job *job, struct mf_submit_cl *submit) {
     /* A tile without primitives is written with both or neither. If one has a new value, the old one of the other
      * must be there. */
     const bool all_tiles =
-        (averages && loaded) ||
+        (averages && loaded) || (job->has_store_to && loaded) ||
         (zs_cleared(job) && ((load_z && job->zs[0].store) || (load_s && job->zs[1].store)));
     if (ours || all_tiles || (draws && (loaded || load_z || load_s)))
         dcd = take(&job->rcl, 3 * G77_DRAW_WORDS * 4, 128, &dcds);
