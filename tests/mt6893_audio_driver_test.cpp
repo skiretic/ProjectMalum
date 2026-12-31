@@ -535,6 +535,128 @@ void real_faults() {
     }
 }
 
+/* 12: what the chip's filter makes of the samples is no fault, at any volume and with the plug going in and out. */
+using Mix = std::vector<float>;
+Mix worst_mix() { /* 66 samples that all add up between the two in the middle, again and again */
+    Mix mix(2u * kRingFrames);
+    for (uint32_t i = 0; i < kRingFrames; ++i)
+        mix[2u * i] = mix[2u * i + 1u] =
+            static_cast<uint32_t>(std::fabs(i % 96u - 32.5)) % 2u == 0u ? 1.0f : -1.0f;
+    return mix;
+}
+Mix music_mix() { /* a tone with beats of noise, a little over full scale: a finished recording */
+    Mix mix(2u * kRingFrames);
+    uint32_t x = 1u;
+    for (uint32_t i = 0; i < kRingFrames; ++i) {
+        x = x * 1664525u + 1013904223u;
+        const double noise = static_cast<int32_t>(x) * 0x1p-31, beat = std::exp(-(i % 3072u) / 1500.0);
+        const double v = 0.35 * std::sin(2 * M_PI * i / 96.0) + noise * beat;
+        mix[2u * i] = mix[2u * i + 1u] = static_cast<float>(std::clamp(v, -0.98, 0.98));
+    }
+    return mix;
+}
+/* The largest after the gain, as a part of what the limit of the samples gives there. */
+double after_the_gain(const Player &p) {
+    const double field = model::reg(model::kAfe + 0x10Cu) >> 16, most = p.e->gain;
+    return field == 0.0 || most < kSilence ? 0.0 : std::abs(model::after_gain()) / (most * field / 512.0);
+}
+double run_unevenly(Player &p,
+                    int n) { /* a timer is never exact: so all places between the samples come up */
+    double largest = 0.0;
+    while (n-- > 0) {
+        model::g_now_us += 7u;
+        p.run(1); /* the sound must not end */
+        if (p.now() > kNone) largest = std::max(largest, after_the_gain(p));
+    }
+    return largest;
+}
+void peaks_between_samples() {
+    for (const bool music : {false, true})
+        for (const char *args : {kLoudArgs, ""})
+            for (const int32_t volume : {56, 88, 124, 152, 176}) {
+                Player p(args);
+                p.start();
+                p.run(300);
+                CHECK(sim::slide(volume));
+                p.run(120); /* until nothing louder is in the ring or remembered */
+                p.mix = music ? music_mix() : worst_mix();
+                run_unevenly(p, 60);
+                const double speakers = run_unevenly(p, 300);
+                double headphones = 0.0;
+                for (int i = 0; i < 2; ++i) {
+                    p.plug(true);
+                    run_unevenly(p, 100);
+                    CHECK(hw::headphones());
+                    headphones = std::max(headphones, run_unevenly(p, 300));
+                    p.plug(false);
+                    run_unevenly(p, 200);
+                    CHECK(!hw::headphones());
+                }
+                /* It was really there: more than the 5 % that a low tone may have, and never more than the room. */
+                for (const double part : {speakers, headphones})
+                    CHECK(part > (music ? 1.2 : 3.2) && part < kRoomFilter / 100.0);
+                CHECK(p.e->failures == 0u);
+                p.stop();
+            }
+}
+
+/* 13: a real fault ends the sound at the next look, whatever is played: samples that are too loud for the volume, and a gain field that does
+ * nothing. */
+void too_loud() {
+    enum Fault { FullScale, Louder, StageOpen };
+    for (const Fault fault : {FullScale, Louder, StageOpen})
+        for (const bool plugged : {false, true})
+            for (const int32_t volume : {56, 88, 124}) {
+                /* Without the argument the headphones' field is 18 dB down; that is the one that has something to hold back. */
+                if (fault == StageOpen && !plugged) continue;
+                Player p(fault == StageOpen ? "" : kLoudArgs);
+                p.plug(plugged);
+                p.start();
+                p.run(300);
+                (void)sim::slide(volume);
+                p.run(120);
+                const uint32_t most = p.e->gain;
+                CHECK(most != 0u && most < 32768u && p.e->failures == 0u);
+                model::g_log.clear();
+                if (fault == StageOpen)
+                    model::g_gain_stage_open = true;
+                else /* a tenth more is enough: before the gain there is no filter */
+                    for (uint32_t i = 0; i < 2u * kRingFrames; ++i)
+                        p.e->ring[i] =
+                            static_cast<int32_t>(fault == FullScale ? 0x7FFFFF00u : (most << 15) / 10u * 11u);
+                kpi_IOSleep(10u);
+                tick(*p.e);
+                model::g_gain_stage_open = false;
+                CHECK(p.e->failures == 1u && !p.e->real && logged("louder than"));
+                CHECK((model::reg(model::kAfe + 0x10u) & 0x10u) == 0u &&
+                      model::reg(model::kAfe + 0x10Cu) == 0u);
+                CHECK(model::g_chip[7u << 16 | 0x58u << 8 | 1u] == 0u &&
+                      model::g_chip[7u << 16 | 0x5Au << 8 | 1u] == 0u);
+                p.stop();
+            }
+    /* After the gain alone, with samples that are right: 3.4 times is the filter, 3.6 times is not. */
+    for (const uint32_t level : {1000u, 10000u, 30000u})
+        for (const uint32_t field : {8000u, 63311u})
+            for (const int sign : {1, -1}) {
+                const auto at = [&](double part) {
+                    const auto out = static_cast<int32_t>(sign * part * level * field / 512.0);
+                    Reading r = {};
+                    r.left = level << 15;
+                    r.right = 0u - r.left;
+                    r.out = static_cast<uint32_t>(out) & 0xFFFFFFFu;
+                    r.gain = field;
+                    return r;
+                };
+                CHECK(!louder_than(at(3.4), level, kRoomFilter) && louder_than(at(3.6), level, kRoomFilter));
+                CHECK(!louder_than(at(1.0), level) && louder_than(at(1.1), level)); /* a tone of a test */
+                for (const bool left : {true, false}) {
+                    Reading r = at(1.0);
+                    (left ? r.left : r.right) = (level << 15) / 100u * 106u;
+                    CHECK(louder_than(r, level, kRoomFilter));
+                }
+            }
+}
+
 /* The driver's thread stands still while the ring plays on: the safety layer's thread ends the sound, and the next start is as always. */
 void nobody_looks() {
     Player p(kLoudArgs);
@@ -715,6 +837,8 @@ int main(int count, char **names) {
     if (only.empty() || only == "9") own_levels();
     if (only.empty() || only == "10") microphone_start();
     if (only.empty() || only == "11") nobody_looks();
+    if (only.empty() || only == "12") peaks_between_samples();
+    if (only.empty() || only == "13") too_loud();
     if (g_failures == 0) std::puts("mt6893 audio driver: ok");
     return g_failures != 0;
 }

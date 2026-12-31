@@ -250,6 +250,30 @@ int32_t playing(uint32_t side) {
         std::memcpy(&word, g_ram + (at - kRam) + 4u * side, sizeof(word));
     return word;
 }
+/* The left side after the gain field, as the chip's filter draws it between the samples: sin(x) / x over kReach samples to either side,
+ * at this very moment. The chip shows it kReach samples late; here it is early, for the driver silences what has been played. */
+constexpr int kReach = 33;
+bool g_gain_stage_open = false; /* a fault: the field reads as written, and does nothing */
+int32_t after_gain() {
+    const uint32_t start = reg(kAfe + 0x54u), size = reg(kAfe + 0x64u) + 1u - start,
+                   offset = read(kAfe + 0x5Cu) - start;
+    const uint64_t ring = uint64_t{reg(kAfe + 0x50u)} << 32 | start;
+    if ((reg(kAfe + 0x4Cu) & 0x13u) != 2u || offset >= size || ring < kRam ||
+        ring + size > kRam + sizeof(g_ram))
+        return 0;
+    const double part = static_cast<double>(g_now_us * 48u % 1000u) / 1000.0;
+    double sum = 0.0, all = 0.0;
+    for (int k = 0; k < 2 * kReach; ++k) {
+        const double x = M_PI * (k - (kReach - 1) - part), h = x == 0.0 ? 1.0 : std::sin(x) / x;
+        int32_t word = 0;
+        std::memcpy(&word, g_ram + (ring - kRam) + (offset + 8u * static_cast<uint32_t>(k)) % size,
+                    sizeof(word));
+        sum += h * word;
+        all += h;
+    }
+    const uint32_t field = g_gain_stage_open ? 65536u : reg(kAfe + 0x10Cu) >> 16;
+    return static_cast<int32_t>(std::lround(sum / all / 256.0 * field / 65536.0));
+}
 
 uint32_t read(uint64_t pa) {
     if (g_gate_read && pa == kInfra + FAN_GATE_STATUS) std::exchange(g_gate_read, nullptr)();
@@ -315,8 +339,7 @@ uint32_t read(uint64_t pa) {
     }
     if (pa == kAfe + 0xBC8u) return static_cast<uint32_t>(playing(0u));
     if (pa == kAfe + 0xBC4u) return static_cast<uint32_t>(playing(1u));
-    if (pa == kAfe + 0xC64u)
-        return static_cast<uint32_t>(int64_t{playing(0u)} * (reg(kAfe + 0x10Cu) >> 16) >> 24) & 0xFFFFFFFu;
+    if (pa == kAfe + 0xC64u) return static_cast<uint32_t>(after_gain()) & 0xFFFFFFFu;
     if (pa == kWrap + 0xCA8u) return 1u << 15 | (g_pmic_dead ? 2u : g_wait_value) << 1;
     return reg(pa);
 }

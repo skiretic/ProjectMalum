@@ -290,7 +290,8 @@ void keep_time_without(engine &e) noexcept {
          kRingFrames);
 }
 
-/* What passes the chip, in 24 bits. More than the volume's gain cannot come from this driver: then the sound ends. */
+/* What passes the chip, in 24 bits. Samples above the volume's gain cannot come from this driver, nor more after the gain field than the
+ * chip's filter makes of them: then the sound ends. */
 bool watch_chip(engine &e) noexcept {
     Reading r = {};
     const uint32_t most = e.loudest.tick();
@@ -301,7 +302,7 @@ bool watch_chip(engine &e) noexcept {
         const uint32_t size = static_cast<uint32_t>(now[i] < 0 ? -now[i] : now[i]);
         if (size > e.chip[i]) e.chip[i] = size;
     }
-    if (!louder_than(r, most)) return true;
+    if (!louder_than(r, most, kRoomFilter)) return true;
     klog("[MT6893-AUDIO] louder than %u: %x %x %x\n", most, r.left, r.right, r.out);
     hw::stop(stream_of(e));
     keep_time_without(e);

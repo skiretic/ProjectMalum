@@ -25,10 +25,20 @@ struct Reading {
 /* Before anybody listens to it: is what the front end has louder than `level` of 65536 allows? `r` needs only the monitors and
  * the gain. Silence may be this far from 0: */
 inline constexpr uint32_t kSilence = 32u;
-inline constexpr bool louder_than(const Reading &r, uint32_t level) noexcept {
+/* How much more than the samples' limit is let through, in percent of it. Before the gain the monitors show the samples themselves, and
+ * after it a low tone is as large as they are: 5 % is for rounding. */
+inline constexpr uint32_t kRoomSamples = 105u;
+/* Any other sound is larger after the gain: the chip's filter draws the curve through the samples, and between two of them that goes
+ * higher than both. Music that is limited sample by sample does it by 2 dB. The monitor shows a sample about 33 samples late, so the filter
+ * reaches no further than that to either side, and the most that 66 samples at the limit can add up to in one is 3.44 times the limit
+ * (sin(x) / x, cut off there; with softer ends less). 10.9 dB. */
+inline constexpr uint32_t kRoomFilter = 350u;
+inline constexpr bool louder_than(const Reading &r, uint32_t level,
+                                  uint32_t room_after = kRoomSamples) noexcept {
     const auto size = [](int32_t v) { return v < 0 ? -int64_t{v} : int64_t{v}; };
     const int64_t most = level < kSilence ? kSilence : level;
-    const int64_t before = (most << 15) * 105 / 100, after = most * int64_t{r.gain} / 512 * 105 / 100 + 2;
+    const int64_t before = (most << 15) * kRoomSamples / 100,
+                  after = most * int64_t{r.gain} / 512 * room_after / 100 + 2;
     return size(static_cast<int32_t>(r.left)) > before || size(static_cast<int32_t>(r.right)) > before ||
            size(static_cast<int32_t>(r.out << 4) >> 4) > after;
 }
