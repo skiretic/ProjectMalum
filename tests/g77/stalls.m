@@ -91,7 +91,12 @@ int main(int argc, char **argv) {
         NSBundle *b = [NSBundle bundleWithPath:@(argv[1])];
         id<MTLDevice> d = [b load] ? [[b.principalClass alloc] initWithAcceleratorPort:host_service()] : nil;
         if (!d) return puts("no plug-in"), 2;
-        if (argc > 2 && !strcmp(argv[2], "tiles")) return tiles(d, argc > 3 ? atoi(argv[3]) : 0);
+        if (argc > 2 && !strcmp(argv[2], "tiles")) {
+#ifndef DEVICE
+            setenv("HOST_FREE", "1000", 0); /* or it depends on the Mac: with less than 256 MB free there are no copies */
+#endif
+            return tiles(d, argc > 3 ? atoi(argv[3]) : 0);
+        }
         NSError *e = nil;
         id<MTLLibrary> lib = [d newLibraryWithSource:src options:nil error:&e];
         if (!lib) return printf("no library: %s\n", e.description.UTF8String), 2;
