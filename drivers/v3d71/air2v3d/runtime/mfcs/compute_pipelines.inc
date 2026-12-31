@@ -268,11 +268,12 @@ struct cs_disk_entry {
 /* Deterministic disk-cache digest for a compute AIR->NIR translation, mirroring rp_disk_key().
  * Linked functions are excluded; mf_air_cache_read/write fold in the binary LC_UUID and devinfo. */
 static bool cs_disk_key(const void *bitcode, size_t size, const char *name,
-                        const struct mf_air_constants *constants, unsigned linked_count, uint8_t digest[32]) {
+                        const struct mf_air_constants *constants, unsigned linked_count, bool opencl,
+                        uint8_t digest[32]) {
     if (!bitcode || !size || !name || !name[0] || linked_count) return false;
     struct mesa_blake3 b;
     _mesa_blake3_init(&b);
-    _mesa_blake3_update(&b, "CS-NIR-1", 8);
+    _mesa_blake3_update(&b, opencl ? "CL-NIR-1" : "CS-NIR-1", 8);
     const uint32_t name_len = (uint32_t)strlen(name);
     _mesa_blake3_update(&b, &name_len, sizeof(name_len));
     _mesa_blake3_update(&b, name, name_len);
@@ -331,10 +332,10 @@ static void cs_disk_write(const struct mfcs_pipeline *p, const uint8_t digest[32
     blob_finish(&packed);
 }
 
-struct mfcs_pipeline *mfcs_pipeline_create_linked(const void *bitcode, size_t size, const char *name,
-                                                  const struct mf_air_constants *constants,
-                                                  const struct mfrp_linked_function *linked,
-                                                  unsigned linked_count, char *err, size_t err_size) {
+static struct mfcs_pipeline *pipeline_create(const void *bitcode, size_t size, const char *name,
+                                             const struct mf_air_constants *constants,
+                                             const struct mfrp_linked_function *linked, unsigned linked_count,
+                                             bool opencl, char *err, size_t err_size) {
     err[0] = 0;
     if (!g_ok) {
         snprintf(err, err_size, "mfcs: GPU back end not initialised");
@@ -359,7 +360,7 @@ struct mfcs_pipeline *mfcs_pipeline_create_linked(const void *bitcode, size_t si
         return NULL;
     }
     uint8_t digest[32];
-    const bool cacheable = cs_disk_key(bitcode, size, name, constants, linked_count, digest);
+    const bool cacheable = cs_disk_key(bitcode, size, name, constants, linked_count, opencl, digest);
     const bool hit = cacheable && cs_disk_read(p, digest);
     if (!hit) {
         struct mf_air_varyings vary;
@@ -368,8 +369,8 @@ struct mfcs_pipeline *mfcs_pipeline_create_linked(const void *bitcode, size_t si
         if (serial) pthread_mutex_lock(&g_front_lock);
         const uint64_t translate_start = mf_perf_now_ns();
         p->tmpl = mf_air_to_nir_linked(&g_dev, bitcode, size, name, constants,
-                                       (const struct mf_air_linked_function *)linked, linked_count, &vary,
-                                       &p->info, err, err_size);
+                                       (const struct mf_air_linked_function *)linked, linked_count, opencl,
+                                       &vary, &p->info, err, err_size);
         mf_perf_record_setup(mf_perf_now_ns() - translate_start, 0);
         if (serial) pthread_mutex_unlock(&g_front_lock);
     } else {
@@ -396,6 +397,18 @@ struct mfcs_pipeline *mfcs_pipeline_create_linked(const void *bitcode, size_t si
           p->tex_query_mask, p->smp_mask, p->info.inline_sampler_count,
           p->retile_ok ? "re-tileable" : "fixed threadgroup shape");
     return p;
+}
+
+struct mfcs_pipeline *mfcs_pipeline_create_linked(const void *bitcode, size_t size, const char *name,
+                                                  const struct mf_air_constants *constants,
+                                                  const struct mfrp_linked_function *linked,
+                                                  unsigned linked_count, char *err, size_t err_size) {
+    return pipeline_create(bitcode, size, name, constants, linked, linked_count, false, err, err_size);
+}
+
+struct mfcs_pipeline *mfcs_pipeline_create_opencl(const void *bitcode, size_t size, const char *name,
+                                                  char *err, size_t err_size) {
+    return pipeline_create(bitcode, size, name, NULL, NULL, 0, true, err, err_size);
 }
 
 struct mfcs_pipeline *mfcs_pipeline_create_fc(const void *bitcode, size_t size, const char *name,

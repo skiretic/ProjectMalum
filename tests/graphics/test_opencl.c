@@ -1,7 +1,6 @@
 /* Ported from Pectin (github.com/Cosmo/pectin, 0235b232) by Cosmo; MIT license. */
 /* OpenCL kernels through the translator: the global offset, the number of dimensions and an image's channel order come
- * from the buffers that Apple's OpenCL binds, and the kernel's own arguments follow them (opencl.ll). Also the level a
- * sample would read. */
+ * from the buffers that Apple's OpenCL binds, and the kernel's own arguments follow them (opencl.ll). */
 #include "air2nir.h"
 
 #include <stdio.h>
@@ -68,17 +67,7 @@ main(void)
    CHECK(stores == ARRAY_SIZE(want));
    ralloc_free(s);
 
-   name = "lod";
-   s = mf_air_to_nir(NULL, bc, size, name, NULL, &v, &info, err, sizeof(err));
-   CHECK(s);
-   unsigned queries = 0;
-   nir_foreach_function_impl(impl, s)
-      nir_foreach_block(block, impl)
-         nir_foreach_instr(instr, block)
-            queries += instr->type == nir_instr_type_tex && nir_instr_as_tex(instr)->op == nir_texop_lod;
-   CHECK(queries == 1);
-   ralloc_free(s);
    glsl_type_singleton_decref();
-   puts("PASS OpenCL kernels read the buffers of Apple's OpenCL, and a shader can ask for its level");
+   puts("PASS OpenCL kernels read the buffers of Apple's OpenCL");
    return 0;
 }

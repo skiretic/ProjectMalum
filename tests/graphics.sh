@@ -103,6 +103,12 @@ xcrun clang $CFLAGS -mmacosx-version-min="$(sw_vers -productVersion)" -Wl,-dead_
     libdiagnostics.a "$out/lib/libmalum_mesa.a" "$out/obj/mfcs_zstd_stubs.o" -L"$("$llvm_config" --libdir)" \
     "${llvm_libs[@]}" "${libs[@]}" -framework IOKit
 ./config
+"$("$llvm_config" --bindir)/llvm-as" "$root/tests/graphics/air-unit/opencl.ll" -o opencl.bc
+xcrun clang $CFLAGS -mmacosx-version-min="$(sw_vers -productVersion)" -Wl,-dead_strip \
+    "$root/tests/graphics/test_opencl.c" -o opencl "$out/lib/libair2nir.a" "$out/lib/libmfv3d.a" \
+    libdiagnostics.a "$out/lib/libmalum_mesa.a" "$out/obj/mfcs_zstd_stubs.o" -L"$("$llvm_config" --libdir)" \
+    "${llvm_libs[@]}" "${libs[@]}" -framework IOKit
+./opencl
 "$("$llvm_config" --bindir)/llvm-as" "$root/tests/graphics/air-unit/indirect.ll" -o indirect.bc
 xcrun clang $CFLAGS -mmacosx-version-min="$(sw_vers -productVersion)" -Wl,-dead_strip \
     "$root/tests/graphics/test_indirect.c" -o indirect "$out/lib/libair2nir.a" "$out/lib/libmfv3d.a" \

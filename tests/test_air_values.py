@@ -61,6 +61,7 @@ class AirValuesTest(unittest.TestCase):
             flags += ["-isystem", include]
         units = (
             (cc, "-std=gnu11", runtime / "air2nir.c"),
+            (cc, "-std=gnu11", runtime / "air_math.c"),
             (cxx, "-std=c++20", runtime / "air2nir_passes.cpp"),
             (cc, "-std=gnu11", ROOT / "tests" / "graphics" / "test_air_values.c"),
         )

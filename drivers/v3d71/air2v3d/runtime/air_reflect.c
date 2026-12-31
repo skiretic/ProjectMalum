@@ -178,9 +178,10 @@ static void describe_input(struct reflection *r, LLVMValueRef node) {
         if (b.index < 32) r->r.attributes |= 1u << b.index;
         return;
     }
-    if (!strcmp(kind, "air.buffer") || !strcmp(kind, "air.indirect_buffer")) {
+    b.by_value = !strcmp(kind, "air.constant");
+    if (!strcmp(kind, "air.buffer") || b.by_value || !strcmp(kind, "air.indirect_buffer")) {
         b.kind = space == 3 ? MF_AIR_THREADGROUP_MEMORY : MF_AIR_BUFFER;
-        b.constant = space == 2;
+        b.constant = space == 2 || b.by_value;
         if (b.constant && b.align < 4) b.align = 4; /* the least offset alignment of a constant buffer */
         describe_value(r, &b.type, type, fields, 0);
     } else if (!strcmp(kind, "air.texture")) {

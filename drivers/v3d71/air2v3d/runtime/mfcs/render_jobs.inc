@@ -1508,7 +1508,7 @@ static int rp_stage_key(const struct mfrp_pipeline *p, const struct rp_stage *st
             return 0;
         }
         const char *want = NULL;
-        if (!tex_kind_ok(st->info.texture_dim[t], bt->kind, &want)) {
+        if (!tex_kind_ok(st->info.texture_dim[t], bt, &want)) {
             snprintf(err, err_size, "%s: %s texture %u is a %s texture, the function takes a %s texture",
                      p->name, what, t, tex_kind_name(bt->kind), want);
             return 0;

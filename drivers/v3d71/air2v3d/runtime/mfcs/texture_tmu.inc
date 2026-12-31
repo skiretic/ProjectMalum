@@ -96,7 +96,7 @@ static int tmu_format(const struct fmt_desc *f, enum mf_format *mf, uint8_t sw[4
  * 0 for none (0 or the identity), 0xffffffff for an invalid one (a channel value above 5). */
 /* Is a texture of type 'kind' (MFCS_TEX_*) what a function argument of type 'dim' (MF_AIR_TEX_*)
  * takes? Metal requires the types to match; anything else is refused, not read as something else. */
-static bool tex_kind_ok(uint8_t dim, uint8_t kind, const char **want) {
+static bool tex_kind_ok(uint8_t dim, const struct mfcs_texture *tex, const char **want) {
     static const char *names[] = {"2D", "1D",   "1D array",       "2D array",
                                   "3D", "cube", "2D multisample", "cube array"};
     uint8_t k;
@@ -131,7 +131,11 @@ static bool tex_kind_ok(uint8_t dim, uint8_t kind, const char **want) {
         break;
     }
     *want = names[k];
-    return kind == k;
+    /* OpenCL's 1D images are 2D textures one row high */
+    if (tex->height == 1 && ((k == MFCS_TEX_1D && tex->kind == MFCS_TEX_2D) ||
+                             (k == MFCS_TEX_1D_ARRAY && tex->kind == MFCS_TEX_2D_ARRAY)))
+        return true;
+    return tex->kind == k;
 }
 
 static const char *tex_kind_name(uint8_t kind) {

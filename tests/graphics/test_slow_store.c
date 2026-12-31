@@ -19,13 +19,13 @@
 #include "mfv3d_offline.h"
 
 static struct nir_shader *translate_unlocked(struct mf_device *dev, const void *bitcode, size_t size, const char *name,
-                                    const void *constants, const void *linked, unsigned linked_count,
+                                    const void *constants, const void *linked, unsigned linked_count, bool opencl,
                                     void *varyings, void *info, char *err, size_t err_size);
 static bool compile_unlocked(struct mf_device *dev, nir_shader *s, uint32_t tex32, struct mf_compute_pipeline *out,
                     FILE *log);
 #include "air2nir.h"
-#define mf_air_to_nir_linked(dev, bc, size, name, fc, linked, n, vary, info, err, err_size)                  \
-   translate_unlocked(dev, bc, size, name, fc, linked, n, vary, info, err, err_size)
+#define mf_air_to_nir_linked(dev, bc, size, name, fc, linked, n, opencl, vary, info, err, err_size)          \
+   translate_unlocked(dev, bc, size, name, fc, linked, n, opencl, vary, info, err, err_size)
 #define mf_compute_compile compile_unlocked
 #include "mfcs.c"
 #undef mf_compute_compile
@@ -150,11 +150,11 @@ static void check_unlocked(void)
 }
 
 static struct nir_shader *translate_unlocked(struct mf_device *dev, const void *bitcode, size_t size, const char *name,
-                                    const void *constants, const void *linked, unsigned linked_count,
+                                    const void *constants, const void *linked, unsigned linked_count, bool opencl,
                                     void *varyings, void *info, char *err, size_t err_size)
 {
    check_unlocked();
-   return mf_air_to_nir_linked(dev, bitcode, size, name, constants, linked, linked_count, varyings, info, err,
+   return mf_air_to_nir_linked(dev, bitcode, size, name, constants, linked, linked_count, opencl, varyings, info, err,
                                err_size);
 }
 

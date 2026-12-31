@@ -1402,6 +1402,17 @@ RV_ARG_ENCODER_FORM(1)
 RV_ARG_ENCODER_FORM(2)
 RV_ARG_ENCODER_FORM(3)
 RV_ARG_ENCODER_FORM(4)
+/* -[MTLFunction reflectionWithOptions:] asks a Metal back-end compiler, too, and there is none (MalumV3DCompiler).
+ * Apple's OpenCL reads a kernel's arguments from it; without them it takes no argument (CL_INVALID_ARG_INDEX). For a
+ * function of this device it comes from the AIR. From Pectin (github.com/Cosmo/pectin, 0235b232) by Cosmo; MIT license. */
+typedef id (*RvFunctionReflection)(id, SEL, NSUInteger);
+static RvFunctionReflection gRvFunctionReflection;
+static id rv_function_reflection(id fn, SEL sel, NSUInteger options) {
+    id reflection = nil;
+    if (!(options & RV_STITCHING_REFLECTION) && malum_is_cls([fn device], "MalumV3DMTLDevice"))
+        reflection = reflect_arguments(fn);
+    return reflection ? reflection : gRvFunctionReflection(fn, sel, options);
+}
 /* before the first library, so before the first function */
 static void rv_take_arg_encoders(void) {
     static int sLock = 0, sDone = 0;
@@ -1416,6 +1427,11 @@ static void rv_take_arg_encoders(void) {
         if (!m) continue;
         gRvArgEncoderNext[i] = (RvNewArgEncoder)method_getImplementation(m);
         method_setImplementation(m, forms[i]);
+    }
+    void *m = cls ? class_getInstanceMethod(cls, sel_registerName("reflectionWithOptions:")) : NULL;
+    if (m) {
+        gRvFunctionReflection = (RvFunctionReflection)method_getImplementation(m);
+        method_setImplementation(m, (void *)rv_function_reflection);
     }
     __atomic_store_n(&sDone, 1, __ATOMIC_RELEASE);
     rv_heap_unlock(&sLock);
@@ -1665,6 +1681,10 @@ static id rv_new_air_render_pipeline(MalumV3DMTLDevice *dev, id desc, NSError **
 
 /* 'desc' (nil from -newComputePipelineStateWithFunction:): its linkedFunctions are linked in,
  * its label and maxTotalThreadsPerThreadgroup kept */
+/* a compute pipeline of Apple's OpenCL */
+static BOOL rv_opencl(id desc) {
+    return rv_msg_u(desc, @selector(openCLModeEnabled), 0) != 0;
+}
 static id rv_new_air_compute_pipeline(MalumV3DMTLDevice *dev, id fn, id desc, NSError **err) {
     char msg[384];
     NSString *nm = [fn respondsToSelector:@selector(name)] ? [fn name] : nil;
@@ -1698,7 +1718,9 @@ static id rv_new_air_compute_pipeline(MalumV3DMTLDevice *dev, id fn, id desc, NS
     } else {
         char emsg[320];
         struct mfcs_pipeline *mp =
-            mfcs_pipeline_create_linked(bytes, len, name, NULL, linked, nlinked, emsg, sizeof(emsg));
+            rv_opencl(desc)
+                ? mfcs_pipeline_create_opencl(bytes, len, name, emsg, sizeof(emsg))
+                : mfcs_pipeline_create_linked(bytes, len, name, NULL, linked, nlinked, emsg, sizeof(emsg));
         if (mp && mfcs_pipeline_tile_rt_mask(mp)) {
             mfcs_pipeline_destroy(mp);
             mp = NULL;
@@ -2236,7 +2258,7 @@ static NSUInteger rv_bc_bytes(id desc) {
 }
 - (id)newComputePipelineStateWithFunction:(id)fn options:(NSUInteger)opts reflection:(id *)refl error:(NSError **)err {
     id pso = [self newComputePipelineStateWithFunction:fn error:err];
-    if (refl) *refl = pso ? reflect_compute_pipeline(fn, opts) : nil;
+    if (refl) *refl = pso ? reflect_compute_pipeline(fn, opts, NO) : nil;
     return pso;
 }
 /* A buffer over an IOSurface's memory (shared with every process that has the surface): the
@@ -2676,7 +2698,7 @@ static const char *rv_cs_desc_refusal(id desc) {
 }
 - (id)newComputePipelineStateWithDescriptor:(id)desc options:(NSUInteger)opts reflection:(id *)refl error:(NSError **)err {
     id pso = [self rvNewCSWithDescriptor:desc error:err];
-    if (refl) *refl = pso ? reflect_compute_pipeline(malum_cs_desc_fn(desc), opts) : nil;
+    if (refl) *refl = pso ? reflect_compute_pipeline(malum_cs_desc_fn(desc), opts, rv_opencl(desc)) : nil;
     return pso;
 }
 - (void)newComputePipelineStateWithDescriptor:(id)desc completionHandler:(void (^)(id, NSError *))handler {

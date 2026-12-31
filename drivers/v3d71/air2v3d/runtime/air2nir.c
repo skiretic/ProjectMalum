@@ -3,6 +3,7 @@
  * AIR 2.9 bitcode as-is) and Mesa's nir_builder. */
 #include "air2nir.h"
 #include "air2nir_choice.h"
+#include "air_math.h"
 
 #include <math.h>
 #include <stdarg.h>
@@ -152,6 +153,7 @@ struct ctx {
     } s32_pub[16];
     nir_def *tile_pos, *tile_ti; /* tile_thread() */
     struct aval null_tex;        /* texture operand that is a null pointer (get_tex) */
+    bool opencl;                 /* an OpenCL kernel: see mf_air_to_nir_linked */
 };
 
 static struct priv_ptrs *priv_ptrs_of(struct ctx *c, const struct aval *p) {
@@ -340,6 +342,12 @@ static bool lower_int64(nir_shader *s) {
         nir_def_replace(u, nir_imm_zero(&b, u->num_components, 64));
     }
     NIR_PASS(_, s, nir_lower_all_phis_to_scalar);
+    /* all of them: Mesa's options for the Mali leave out the addition, which its compiler has. What comes after this
+     * takes 32 bits only. */
+    const nir_shader_compiler_options *const own = s->options;
+    nir_shader_compiler_options every = *own;
+    every.lower_int64_options = ~0;
+    s->options = &every;
     bool progress = true;
     for (unsigned i = 0; progress && i < 16; i++) {
         progress = false;
@@ -351,6 +359,7 @@ static bool lower_int64(nir_shader *s) {
         NIR_PASS(progress, s, nir_opt_copy_prop);
         NIR_PASS(progress, s, nir_opt_dce);
     }
+    s->options = own;
     bool left = false;
     nir_foreach_function_impl(impl, s) nir_foreach_block(block, impl) nir_foreach_instr(instr, block)
         nir_foreach_def(instr, def_is_64, &left);
@@ -916,7 +925,7 @@ static void bind_args(struct ctx *c, LLVMValueRef fn, LLVMValueRef args_md) {
              !strcmp(kind, "air.texture") || !strcmp(kind, "air.sampler") || !strcmp(kind, "air.imageblock")))
             c->s32_uniform_args |= 1ull << argi; /* (a buffer argument: its address) */
         int li = md_find(ops, n, "air.location_index");
-        const unsigned loc = li >= 0 ? (unsigned)md_int(ops[li + 1], 0) : 0;
+        unsigned loc = li >= 0 ? (unsigned)md_int(ops[li + 1], 0) : 0;
         const bool unused = md_find(ops, n, "air.arg_unused") >= 0;
 
         if (!strcmp(kind, "air.vertex_input")) {
@@ -944,7 +953,8 @@ static void bind_args(struct ctx *c, LLVMValueRef fn, LLVMValueRef args_md) {
             a->argbuf = ops[si + 1];
             c->info->buffer_mask |= 1u << loc;
             c->info->buffer_size[loc] = 0;
-        } else if (!strcmp(kind, "air.buffer")) {
+        } else if (!strcmp(kind, "air.buffer") || (c->opencl && !strcmp(kind, "air.constant"))) {
+            /* air.constant: an argument of OpenCL C that is not a pointer */
             int as = md_find(ops, n, "air.address_space");
             /* older AIR (e.g. the iOS Simulator's runtime libraries) leaves air.address_space
              * out; the pointer type carries the same address space */
@@ -957,6 +967,13 @@ static void bind_args(struct ctx *c, LLVMValueRef fn, LLVMValueRef args_md) {
           * vertex function without a result writes (transform feedback: nothing is rasterized, so
           * V3D runs it once a vertex, not once to bin and once to draw);
           * threadgroup buffers (addrspace 3) map to compute shared memory. */
+            if (c->opencl && space != 3) {
+                loc += MF_AIR_CL_ARGUMENTS;
+                if (loc >= MF_AIR_IB_PARAM_UBO) {
+                    fail(c, "more than %u buffer arguments", MF_AIR_IB_PARAM_UBO - MF_AIR_CL_ARGUMENTS);
+                    return;
+                }
+            }
             if (space == 3) {
                 if (b->shader->info.stage != MESA_SHADER_COMPUTE) {
                     fail(c, "threadgroup buffer argument outside compute shader");
@@ -2825,35 +2842,6 @@ static nir_def *imageblock_pixel_offset(struct ctx *c, nir_def *x, nir_def *y) {
     return c->ib_base_const ? nir_iadd(b, off, &c->ib_base_const->def) : off;
 }
 
-/* Code run only where 'cond' holds, in either CFG mode: an if in structured NIR, else (one
- * nir_block per LLVM block, before nir_lower_goto_ifs) a block of its own that jumps to a join
- * block, as the float atomic's compare-and-swap loop does. cond_end continues after it. */
-static nir_block *cond_begin(struct ctx *c, nir_def *cond) {
-    nir_builder *b = &c->b;
-    if (b->impl->structured) {
-        nir_push_if(b, cond);
-        return NULL;
-    }
-    nir_block *then_blk = nir_block_create(b->impl), *join = nir_block_create(b->impl);
-    exec_list_push_tail(&b->impl->body, &then_blk->cf_node.node);
-    then_blk->cf_node.parent = &b->impl->cf_node;
-    exec_list_push_tail(&b->impl->body, &join->cf_node.node);
-    join->cf_node.parent = &b->impl->cf_node;
-    nir_goto_if(b, then_blk, cond, join);
-    b->cursor = nir_after_block(then_blk);
-    return join;
-}
-
-static void cond_end(struct ctx *c, nir_block *join) {
-    nir_builder *b = &c->b;
-    if (!join) {
-        nir_pop_if(b, NULL);
-        return;
-    }
-    nir_goto(b, join);
-    b->cursor = nir_after_block(join);
-}
-
 static bool emit_imageblock_call(struct ctx *c, LLVMValueRef inst, const char *name, unsigned nargs) {
     nir_builder *b = &c->b;
     const bool tile_load = starts(name, "air.load.implicit_imageblock.");
@@ -2932,12 +2920,12 @@ static bool emit_imageblock_call(struct ctx *c, LLVMValueRef inst, const char *n
             set_def(c, inst, res);
         } else {
             if (val->bit_size != 32) val = nir_f2f32(b, val);
-            nir_block *join = cond_begin(c, inside);
+            nir_block *join = mf_if_begin(b, inside);
             nir_image_store(b, nir_imm_int(b, slot), nir_pad_vec4(b, pos), nir_imm_int(b, 0),
                             nir_pad_vec4(b, val), nir_imm_int(b, 0), .image_dim = GLSL_SAMPLER_DIM_2D,
                             .image_array = false, .format = PIPE_FORMAT_R32G32B32A32_FLOAT,
                             .src_type = nir_type_float32);
-            cond_end(c, join);
+            mf_if_end(b, join);
             if (slot + 1 > b->shader->info.num_images) b->shader->info.num_images = slot + 1;
             b->shader->info.writes_memory = true;
         }
@@ -3823,6 +3811,227 @@ static nir_def *deriv(nir_builder *b, nir_def *v, bool y) {
     return nir_f2f16(b, y ? nir_ddy(b, w) : nir_ddx(b, w));
 }
 
+/* A 32-bit word of one of the buffers Apple's OpenCL binds next to the kernel's arguments. */
+static nir_def *opencl_word(struct ctx *c, unsigned buffer, unsigned n, nir_def *offset) {
+    c->info->buffer_mask |= 1u << buffer;
+    return nir_load_ubo(&c->b, n, 32, nir_imm_int(&c->b, (int)buffer), offset, .align_mul = 4,
+                        .align_offset = 0, .range_base = 0, .range = ~0u);
+}
+
+/* A device, threadgroup, thread-private or constant pointer moved by 'bytes', 'count' values of 'n' x 'bits' bits
+ * read there. The pieces are at most four components. */
+static nir_def *load_elements(struct ctx *c, const struct aval *ptr, nir_def *bytes, unsigned n,
+                              unsigned bits) {
+    nir_def *out[NIR_MAX_VEC_COMPONENTS];
+    if (bits == 64) {
+        for (unsigned i = 0; i < n; i++) {
+            struct aval p = *ptr;
+            p.offset = nir_iadd_imm(&c->b, nir_iadd(&c->b, ptr->offset, bytes), i * 8);
+            nir_def *v = load_ptr(c, &p, 2, 32, 4);
+            out[i] = nir_pack_64_2x32_split(&c->b, nir_channel(&c->b, v, 0), nir_channel(&c->b, v, 1));
+        }
+        return nir_vec(&c->b, out, n);
+    }
+    for (unsigned i = 0; i < n; i += 4) {
+        struct aval p = *ptr;
+        p.offset = nir_iadd_imm(&c->b, nir_iadd(&c->b, ptr->offset, bytes), i * bits / 8);
+        const unsigned m = n - i < 4 ? n - i : 4;
+        nir_def *v = load_ptr(c, &p, m, bits, bits / 8);
+        for (unsigned k = 0; k < m; k++)
+            out[i + k] = nir_channel(&c->b, v, k);
+    }
+    return nir_vec(&c->b, out, n);
+}
+
+static void store_elements(struct ctx *c, const struct aval *ptr, nir_def *bytes, nir_def *v) {
+    const unsigned n = v->num_components, size = v->bit_size / 8;
+    if (size == 8) {
+        for (unsigned i = 0; i < n; i++) {
+            struct aval p = *ptr;
+            nir_def *q = nir_channel(&c->b, v, i);
+            p.offset = nir_iadd_imm(&c->b, nir_iadd(&c->b, ptr->offset, bytes), i * 8);
+            store_ptr(
+                c, &p,
+                nir_vec2(&c->b, nir_unpack_64_2x32_split_x(&c->b, q), nir_unpack_64_2x32_split_y(&c->b, q)),
+                4);
+        }
+        return;
+    }
+    for (unsigned i = 0; i < n; i += 4) {
+        struct aval p = *ptr;
+        p.offset = nir_iadd_imm(&c->b, nir_iadd(&c->b, ptr->offset, bytes), i * size);
+        store_ptr(c, &p, nir_channels(&c->b, v, nir_component_mask(n - i < 4 ? n - i : 4) << i), size);
+    }
+}
+
+/* OpenCL C's vloadn, vstoren, vload_half, async_work_group_copy and their relatives */
+static bool emit_opencl_memory(struct ctx *c, LLVMValueRef inst, const char *name, unsigned nargs) {
+    nir_builder *b = &c->b;
+    const bool load = starts(name, "air.vload"), store = starts(name, "air.vstore");
+    if (load || store) {
+        const char *form = name + (load ? 9 : 10);
+        const bool half = starts(form, "_half.") || starts(form, "a_half.");
+        nir_def *v = store ? getd(c, LLVMGetOperand(inst, 0)) : NULL;
+        nir_def *index = getd(c, LLVMGetOperand(inst, store));
+        struct aval *ptr = get(c, LLVMGetOperand(inst, store + 1));
+        unsigned n, bits;
+        bool f;
+        if (c->failed) return true;
+        if (!is_mem_ptr(ptr) ||
+            !type_shape(LLVMTypeOf(store ? LLVMGetOperand(inst, 0) : inst), &n, &bits, &f)) {
+            fail(c, "%s with an unsupported pointer", name);
+            return true;
+        }
+        if (half) bits = 16;
+        /* vloada_half3 steps over four halves, vload3 over three values */
+        const unsigned step = (form[0] == 'a' && n == 3 ? 4 : n) * bits / 8;
+        nir_def *at = nir_imul_imm(b, nir_u2u32(b, index), step);
+        if (load) {
+            nir_def *r = load_elements(c, ptr, at, n, bits);
+            set_def(c, inst, half ? nir_f2f32(b, r) : r);
+            return true;
+        }
+        if (half) {
+            const char *round = strstr(name, ".rt");
+            v = mf_air_round_half(b, v, round ? round[3] : 'e');
+        }
+        store_elements(c, ptr, at, v);
+        return true;
+    }
+    if (starts(name, "air.async_wg_")) {
+        /* air.async_wg_copy(to, from, count, event), air.async_wg_strided_copy(to, from, count, stride, event): the
+       * work-items share the copy, and it is complete after the barrier of air.wait_wg_events */
+        struct aval *to = get(c, LLVMGetOperand(inst, 0)), *from = get(c, LLVMGetOperand(inst, 1));
+        nir_def *count = getd(c, LLVMGetOperand(inst, 2));
+        const bool strided = starts(name, "air.async_wg_strided_copy.");
+        nir_def *stride = strided ? getd(c, LLVMGetOperand(inst, 3)) : NULL;
+        /* .p<space><type> of each side; three-component vectors are copied as four */
+        const char *type = strstr(name, "copy.p");
+        unsigned n = 1, bits = 0;
+        if (c->failed) return true;
+        if (!type ||
+            (sscanf(type + 7, "v%u%*c%u", &n, &bits) != 2 &&
+             (n = 1, sscanf(type + 7, "%*c%u", &bits) != 1)) ||
+            !is_mem_ptr(to) || !is_mem_ptr(from)) {
+            fail(c, "%s not supported", name);
+            return true;
+        }
+        n = n == 3 ? 4 : n;
+        const unsigned size = n * bits / 8;
+        if (bits == 64) {
+            n *= 2;
+            bits = 32;
+        }
+        if (n > NIR_MAX_VEC_COMPONENTS) {
+            fail(c, "%s not supported", name);
+            return true;
+        }
+        nir_def *wg = nir_load_workgroup_size(b);
+        nir_def *step =
+            nir_imul(b, nir_imul(b, nir_channel(b, wg, 0), nir_channel(b, wg, 1)), nir_channel(b, wg, 2));
+        count = nir_u2u32(b, count);
+        nir_variable *iv =
+            nir_local_variable_create(nir_shader_get_entrypoint(b->shader), glsl_uint_type(), "copied");
+        nir_store_var(b, iv, nir_load_local_invocation_index(b), 1);
+        struct mf_loop loop = mf_loop_begin(b);
+        nir_def *i = nir_load_var(b, iv);
+        mf_loop_break_if(b, &loop, nir_uge(b, i, count));
+        nir_def *packed = nir_imul_imm(b, i, size);
+        nir_def *spread = stride ? nir_imul(b, packed, nir_u2u32(b, stride)) : packed;
+        const bool gather = from->kind != AV_PTR_SHARED; /* the stride is the device side's */
+        nir_def *v = load_elements(c, from, gather ? spread : packed, n, bits);
+        store_elements(c, to, gather ? packed : spread, v);
+        nir_store_var(b, iv, nir_iadd(b, i, step), 1);
+        mf_loop_end(b, &loop);
+        set_def(c, inst, nir_imm_int(b, 0)); /* the event: only air.wait_wg_events takes it */
+        return true;
+    }
+    if (!strcmp(name, "air.get_null_wg_event")) {
+        set_def(c, inst, nir_imm_int(b, 0));
+        return true;
+    }
+    if (!strcmp(name, "air.wait_wg_events")) {
+        nir_barrier(b, .execution_scope = SCOPE_WORKGROUP, .memory_scope = SCOPE_WORKGROUP,
+                    .memory_semantics = NIR_MEMORY_ACQ_REL,
+                    .memory_modes = nir_var_mem_shared | nir_var_mem_ssbo);
+        return true;
+    }
+    return false;
+}
+
+/* get_global_id(d) and the other work-item functions of OpenCL C. A dimension past the third reads 1 for
+ * sizes and 0 for the rest. */
+static bool emit_opencl_call(struct ctx *c, LLVMValueRef inst, const char *name, unsigned nargs) {
+    nir_builder *b = &c->b;
+    if (!c->opencl) return false;
+    if (!strcmp(name, "air.get_work_dim.i32")) {
+        set_def(c, inst, opencl_word(c, MF_AIR_CL_RANGE, 1, nir_imm_int(b, 12)));
+        return true;
+    }
+    nir_def *v = NULL;
+    bool size = false;
+    if (!strcmp(name, "air.get_global_id.i32") || !strcmp(name, "air.get_global_offset.i32")) {
+        v = opencl_word(c, MF_AIR_CL_RANGE, 3, nir_imm_int(b, 0));
+        if (name[15] == 'i') v = nir_iadd(b, nir_load_global_invocation_id(b, 32), v);
+    } else if (!strcmp(name, "air.get_local_id.i32")) {
+        v = nir_load_local_invocation_id(b);
+    } else if (!strcmp(name, "air.get_group_id.i32")) {
+        v = nir_load_workgroup_id(b);
+    } else if (!strcmp(name, "air.get_global_size.i32")) {
+        v = load_dispatch_param(b, MF_AIR_GRID_PARAM_OFF);
+        size = true;
+    } else if (!strcmp(name, "air.get_local_size.i32")) {
+        v = nir_load_workgroup_size(b);
+        size = true;
+    } else if (!strcmp(name, "air.get_num_groups.i32")) {
+        v = nir_load_num_workgroups(b);
+        size = true;
+    }
+    if (v) {
+        nir_def *d = nargs == 1 ? getd(c, LLVMGetOperand(inst, 0)) : NULL;
+        if (!d) return true;
+        set_def(c, inst,
+                nir_bcsel(b, nir_ult_imm(b, d, 3),
+                          nir_vector_extract(b, v, nir_umin(b, d, nir_imm_int(b, 2))), nir_imm_int(b, size)));
+        return true;
+    }
+    if (starts(name, "air.get_channel_order_") || starts(name, "air.get_channel_data_type_")) {
+        struct aval *tex = nargs ? get(c, LLVMGetOperand(inst, 0)) : NULL;
+        if (!tex || tex->kind != AV_TEXTURE || tex->res == ~0u) {
+            fail(c, "%s of a texture that is not an argument", name);
+            return true;
+        }
+        const bool order = name[16] == 'o';
+        set_def(c, inst, opencl_word(c, MF_AIR_CL_IMAGES, 1, nir_imm_int(b, 8 * tex->res + (order ? 4 : 0))));
+        return true;
+    }
+    if (!strcmp(name, "printf")) {
+        /* Unlike Apple: what a kernel prints is dropped, and printf says that it failed. */
+        set_def(c, inst, nir_imm_int(b, -1));
+        return true;
+    }
+    if (emit_opencl_memory(c, inst, name, nargs)) return true;
+    if (starts(name, "air.shuffle.") || starts(name, "air.shuffle2.")) {
+        /* component i is component mask[i] of the one or two vectors, modulo their length */
+        nir_def *v0 = getd(c, LLVMGetOperand(inst, 0)),
+                *v1 = nargs == 3 ? getd(c, LLVMGetOperand(inst, 1)) : NULL;
+        nir_def *mask = getd(c, LLVMGetOperand(inst, nargs - 1));
+        if (c->failed) return true;
+        const unsigned n = v0->num_components == 3 ? 4 : v0->num_components;
+        nir_def *out[NIR_MAX_VEC_COMPONENTS];
+        for (unsigned i = 0; i < mask->num_components; i++) {
+            nir_def *m = nir_u2u32(b, nir_channel(b, mask, i)), *k = nir_iand_imm(b, m, n - 1);
+            out[i] = nir_vector_extract(b, v0, k);
+            if (v1)
+                out[i] = nir_bcsel(b, nir_ine_imm(b, nir_iand_imm(b, m, n), 0), nir_vector_extract(b, v1, k),
+                                   out[i]);
+        }
+        set_def(c, inst, nir_vec(b, out, mask->num_components));
+        return true;
+    }
+    return false;
+}
+
 /* Lower air.atomic.{global,local}.* intrinsics to V3D 7.1 TMU atomics
  * (ssbo_atomic / shared_atomic). Float atomic add is lowered via a CAS loop
  * over cmpxchg because V3D TMU atomics are integer-only. */
@@ -4330,6 +4539,13 @@ static void emit_call(struct ctx *c, LLVMValueRef inst) {
         return;
     }
     if (emit_imageblock_call(c, inst, name, nargs)) return;
+    if (starts(name, "air.atomic.fence")) {
+        nir_barrier(b, .execution_scope = SCOPE_NONE, .memory_scope = SCOPE_WORKGROUP,
+                    .memory_semantics = NIR_MEMORY_ACQ_REL,
+                    .memory_modes = nir_var_mem_shared | nir_var_mem_ssbo);
+        return;
+    }
+    if (starts(name, "llvm.prefetch.")) return;
     if (starts(name, "air.wg.barrier")) {
         nir_barrier(b, .execution_scope = SCOPE_WORKGROUP, .memory_scope = SCOPE_WORKGROUP,
                     .memory_semantics = NIR_MEMORY_ACQ_REL,
@@ -4344,6 +4560,7 @@ static void emit_call(struct ctx *c, LLVMValueRef inst) {
         starts(name, "llvm.experimental.noalias.scope.decl"))
         return;
     if (emit_mem_intrinsic(c, inst, name)) return;
+    if (emit_opencl_call(c, inst, name, nargs)) return;
     if (emit_atomic_call(c, inst, name, nargs)) return;
     if ((starts(name, "air.sincos.") || starts(name, "air.fast_sincos.")) && nargs == 2) {
         /* T sincos(T x, thread T *cosval): sin returned, cos stored through pointer */
@@ -4354,8 +4571,10 @@ static void emit_call(struct ctx *c, LLVMValueRef inst) {
             fail(c, "sincos with an unsupported cosine pointer");
             return;
         }
-        if (cp->kind != AV_NULL_PTR) store_ptr(c, cp, nir_fcos(b, x), 0);
-        set_def(c, inst, nir_fsin(b, x));
+        const bool precise = c->opencl && starts(name, "air.sincos.");
+        if (cp->kind != AV_NULL_PTR)
+            store_ptr(c, cp, precise ? mf_air_precise_math(b, "cos", &x, 1) : nir_fcos(b, x), 0);
+        set_def(c, inst, precise ? mf_air_precise_math(b, "sin", &x, 1) : nir_fsin(b, x));
         return;
     }
     if ((starts(name, "air.frexp.") || starts(name, "air.fast_frexp.")) && nargs == 2) {
@@ -4387,18 +4606,53 @@ static void emit_call(struct ctx *c, LLVMValueRef inst) {
         set_def(c, inst, nir_fsub(b, x, tr));
         return;
     }
+    if (starts(name, "air.lgamma_r.") || starts(name, "air.remquo.")) {
+        /* the second result goes through the last argument */
+        nir_def *x = getd(c, LLVMGetOperand(inst, 0)),
+                *y = nargs == 3 ? getd(c, LLVMGetOperand(inst, 1)) : NULL;
+        struct aval *out = get(c, LLVMGetOperand(inst, nargs - 1));
+        if (c->failed) return;
+        if (!is_mem_ptr(out)) {
+            fail(c, "%s with an unsupported pointer", name);
+            return;
+        }
+        nir_def *second, *r;
+        if (y) {
+            r = mf_air_remainder(b, x, y, &second);
+        } else {
+            r = mf_air_math(b, "lgamma", &x, 1, false);
+            second = mf_air_gamma_sign(b, x);
+        }
+        store_ptr(c, out, second, 0);
+        set_def(c, inst, r);
+        return;
+    }
     nir_def *a[4] = {0};
     for (unsigned i = 0; i < nargs && i < 4; i++)
         a[i] = getd(c, LLVMGetOperand(inst, i));
     if (c->failed) return;
     nir_def *d = NULL;
+    /* air.<function>[.s|.u].<type> */
+    char op[32] = "";
+    const char *type = starts(name, "air.") ? strchr(name + 4, '.') : NULL;
+    if (type && type - name - 4 < (ptrdiff_t)sizeof(op))
+        snprintf(op, sizeof(op), "%.*s", (int)(type - name - 4), name + 4);
+    if (c->opencl && nargs && (d = mf_air_precise_math(b, op, a, nargs))) {
+        set_def(c, inst, d);
+        return;
+    }
     /* Test before normalising the intrinsic name. Regular air.sqrt and
     * vector roots retain the existing lowering. */
     const bool compared_fast_root = !strcmp(name, "air.fast_sqrt.f32") && sqrt_feeds_compare(inst);
     char nbuf[96];
-    if (starts(name, "air.fast_")) {
+    if (starts(name, "air.fast_") || starts(name, "air.half_")) {
         snprintf(nbuf, sizeof(nbuf), "air.%s", name + 9);
         name = nbuf;
+        memmove(op, op + 5, sizeof(op) - 5);
+    } else if (starts(name, "air.native_")) {
+        snprintf(nbuf, sizeof(nbuf), "air.%s", name + 11);
+        name = nbuf;
+        memmove(op, op + 7, sizeof(op) - 7);
     }
     if (starts(name, "air.convert.") && strlen(name) > 16) {
         /* air.convert.<dk>.<dtype>.<sk>.<stype> */
@@ -4407,6 +4661,18 @@ static void emit_call(struct ctx *c, LLVMValueRef inst) {
         const char sk = q ? q[1] : 0;
         if ((dk == 'f' || dk == 's' || dk == 'u') && (sk == 'f' || sk == 's' || sk == 'u')) {
             const unsigned bits = result_bits(LLVMTypeOf(inst));
+            if (c->opencl && dk != 'f') { /* these have a rounding direction and can clamp */
+                const char *round = strstr(name, ".rt");
+                const bool sat = strstr(name, ".sat") != NULL;
+                if (sk != 'f' && sat) {
+                    set_def(c, inst, mf_air_int_sat(b, a[0], sk == 's', dk == 's', bits));
+                    return;
+                }
+                if (sk == 'f' && a[0]->bit_size == 32 && ((round && round[3] != 'z') || sat)) {
+                    set_def(c, inst, mf_air_float_to_int(b, a[0], round ? round[3] : 'z', dk == 's', bits));
+                    return;
+                }
+            }
             const bool narrow = sk == 'f' && dk != 'f' && (bits == 8 || bits == 16);
             set_def(c, inst, narrow ? narrow_int(b, a[0], dk, bits) : convert(b, a[0], sk, dk, bits));
             return;
@@ -4504,7 +4770,7 @@ static void emit_call(struct ctx *c, LLVMValueRef inst) {
     } else if (starts(name, "air.rotate.")) {
         /* Metal rotate(v, i): bitwise rotate left by (i mod bit_size) */
         const unsigned bits = a[0]->bit_size;
-        nir_def *sh = nir_iand_imm(b, a[1], (int64_t)(bits - 1));
+        nir_def *sh = nir_iand_imm(b, shift_count(b, a[1]), (int64_t)(bits - 1));
         nir_def *rsh = nir_iand_imm(b, nir_ineg(b, sh), (int64_t)(bits - 1));
         d = nir_ior(b, nir_ishl(b, a[0], sh), nir_ushr(b, a[0], rsh));
     } else if (starts(name, "llvm.bswap.") && a[0]->bit_size == 32) {
@@ -4551,6 +4817,8 @@ static void emit_call(struct ctx *c, LLVMValueRef inst) {
         d = nir_fexp2(b, a[0]);
     else if (starts(name, "air.ldexp."))
         d = nir_ldexp(b, a[0], nir_i2i32(b, a[1]));
+    else if (c->opencl && starts(name, "air.pow."))
+        d = mf_air_math(b, "pow", a, 2, false);
     else if (starts(name, "air.pow."))
         d = metal_pow(b, a[0], a[1]);
     else if (starts(name, "air.powr."))
@@ -4647,22 +4915,6 @@ static void emit_call(struct ctx *c, LLVMValueRef inst) {
         const unsigned n =
             LLVMGetTypeKind(LLVMTypeOf(inst)) == LLVMVectorTypeKind ? LLVMGetVectorSize(LLVMTypeOf(inst)) : 1;
         d = nir_imm_zero(b, n, result_bits(LLVMTypeOf(inst)));
-    } else if (starts(name, "air.mul_hi.")) {
-        const unsigned bs = a[0]->bit_size;
-        const bool sg = name[11] == 's';
-        if (bs == 32)
-            d = sg ? nir_imul_high(b, a[0], a[1]) : nir_umul_high(b, a[0], a[1]);
-        else if (bs < 32)
-            d = nir_u2uN(b,
-                         nir_ushr_imm(b,
-                                      sg ? nir_imul(b, nir_i2i32(b, a[0]), nir_i2i32(b, a[1]))
-                                         : nir_imul(b, nir_u2u32(b, a[0]), nir_u2u32(b, a[1])),
-                                      bs),
-                         bs);
-        else {
-            fail(c, "AIR intrinsic %s not supported yet", name);
-            return;
-        }
     } else if (starts(name, "llvm.fshl.") || starts(name, "llvm.fshr."))
         d = air_funnel_shift(b, name[8] == 'l', a[0], a[1], a[2]);
     else if (starts(name, "llvm.usub.sat."))
@@ -4737,8 +4989,11 @@ static void emit_call(struct ctx *c, LLVMValueRef inst) {
         fail(c, "call to non-inlined function %.60s", name);
         return;
     } else {
-        fail(c, "AIR intrinsic %s not supported yet", name);
-        return;
+        d = *op ? mf_air_math(b, op, a, nargs, starts(strchr(name + 4, '.'), ".s.")) : NULL;
+        if (!d) {
+            fail(c, "AIR intrinsic %s not supported yet", name);
+            return;
+        }
     }
     set_def(c, inst, d);
 }
@@ -6162,7 +6417,8 @@ static bool unresolved_calls(struct ctx *c) {
 struct nir_shader *mf_air_to_nir(struct mf_device *dev, const void *bitcode, size_t size, const char *name,
                                  const struct mf_air_constants *constants, struct mf_air_varyings *varyings,
                                  struct mf_air_info *info, char *err, size_t err_size) {
-    return mf_air_to_nir_linked(dev, bitcode, size, name, constants, NULL, 0, varyings, info, err, err_size);
+    return mf_air_to_nir_linked(dev, bitcode, size, name, constants, NULL, 0, false, varyings, info, err,
+                                err_size);
 }
 
 /* A private array read or written at a run-time index in the list? */
@@ -6265,11 +6521,12 @@ static void unroll_private_array_loops(nir_shader *s) {
 struct nir_shader *mf_air_to_nir_linked(struct mf_device *dev, const void *bitcode, size_t size,
                                         const char *name, const struct mf_air_constants *constants,
                                         const struct mf_air_linked_function *linked, unsigned linked_count,
-                                        struct mf_air_varyings *varyings, struct mf_air_info *info, char *err,
-                                        size_t err_size) {
+                                        bool opencl, struct mf_air_varyings *varyings,
+                                        struct mf_air_info *info, char *err, size_t err_size) {
     struct ctx c;
     memset(&c, 0, sizeof(c));
     memset(info, 0, sizeof(*info));
+    c.opencl = opencl;
     c.vary = varyings;
     c.info = info;
     c.err = err;

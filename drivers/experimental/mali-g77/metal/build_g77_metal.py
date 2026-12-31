@@ -16,7 +16,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[4] / "drivers/v3d71/meta
 import build_malum_metal as base  # noqa: E402
 
 NAME = "MalumG77Metal"
-AIR = ("air2nir.o", "air_bc.o", "air_stitch.o", "air_reflect.o", "mfcs.o", "air2nir_passes.o")
+AIR = ("air2nir.o", "air_math.o", "air_bc.o", "air_stitch.o", "air_reflect.o", "mfcs.o", "air2nir_passes.o")
 
 
 def main() -> None:

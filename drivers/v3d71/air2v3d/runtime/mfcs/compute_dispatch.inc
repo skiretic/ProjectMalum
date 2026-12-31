@@ -651,7 +651,7 @@ int mfcs_dispatch(struct mfcs_pipeline *p, struct mfcs_bindings *bind, const uin
             }
         }
         const char *want = NULL;
-        if (!tex_kind_ok(p->info.texture_dim[t], bt->kind, &want)) {
+        if (!tex_kind_ok(p->info.texture_dim[t], bt, &want)) {
             snprintf(err, err_size, "%s: texture %u is a %s texture, the kernel takes a %s texture", p->name,
                      t, tex_kind_name(bt->kind), want);
             return 0;

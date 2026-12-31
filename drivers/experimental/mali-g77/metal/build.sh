@@ -79,11 +79,11 @@ simulator() {
 air() { # options: Metal functions from AIR, and the LLVM that reads them
   LLVM_CONFIG="${LLVM_CONFIG:-/opt/homebrew/opt/llvm/bin/llvm-config}"
   local a="$ROOT/drivers/v3d71/air2v3d/runtime" i; i="$("$LLVM_CONFIG" --includedir)"
-  for f in air2nir air_bc air_stitch air_reflect mfcs mfcs_zstd_stubs; do cc $f "$a/$f.c" -w -I"$i" -DMALUM_G77_METAL "$@"; done
+  for f in air2nir air_math air_bc air_stitch air_reflect mfcs mfcs_zstd_stubs; do cc $f "$a/$f.c" -w -I"$i" -DMALUM_G77_METAL "$@"; done
   clang++ -arch arm64 -std=c++17 -fno-rtti -fno-exceptions -DNDEBUG -O2 "$@" -I"$i" -c "$a/air2nir_passes.cpp" -o "$O/obj/air2nir_passes.o"
   AIR_LIBS=("-L$("$LLVM_CONFIG" --libdir)" $("$LLVM_CONFIG" --link-static --libs core bitreader ipo instcombine scalaropts transformutils analysis target))
 }
-AIR=(air2nir air_bc air_stitch air_reflect mfcs mfcs_zstd_stubs air2nir_passes)
+AIR=(air2nir air_math air_bc air_stitch air_reflect mfcs mfcs_zstd_stubs air2nir_passes)
 [ $# -gt 0 ] || set -- desc cache health heap passbufs jm service turn compositor frame tiled
 done_backend=
 for t; do
@@ -129,7 +129,10 @@ for t; do
       clang -arch arm64 -fno-objc-arc -g -w -o "$O/maps" "$T/maps.m" "$O/libourdevice.dylib" "$O/libhostgpu.dylib" -Wl,-rpath,"$O" -framework AppKit -framework MapKit -framework CoreLocation -framework IOKit -framework Metal
       # Apple's OpenGL: opengl PLUGIN.bundle list|draw|answers|families, and opengl-device list|draw|window
       clang -arch arm64 -fno-objc-arc -g -w -o "$O/opengl" "$T/opengl.m" "$O/libourdevice.dylib" "$O/libhostgpu.dylib" -Wl,-rpath,"$O" -framework AppKit -framework QuartzCore -framework OpenGL -framework IOSurface -framework Metal
-      clang -arch arm64 -fno-objc-arc -O1 -w -DDEVICE -mmacosx-version-min=15.0 -o "$O/opengl-device" "$T/opengl.m" -framework AppKit -framework QuartzCore -framework OpenGL -framework Metal ) ;;
+      clang -arch arm64 -fno-objc-arc -O1 -w -DDEVICE -mmacosx-version-min=15.0 -o "$O/opengl-device" "$T/opengl.m" -framework AppKit -framework QuartzCore -framework OpenGL -framework Metal
+      # Apple's OpenCL: opencl PLUGIN.bundle, and opencl-device
+      clang -arch arm64 -fno-objc-arc -g -w -o "$O/opencl" "$T/opencl.m" "$O/libourdevice.dylib" "$O/libhostgpu.dylib" -Wl,-rpath,"$O" -framework Foundation -framework OpenCL -framework Metal
+      clang -arch arm64 -fno-objc-arc -O1 -w -DDEVICE -mmacosx-version-min=15.0 -o "$O/opencl-device" "$T/opencl.m" -framework Foundation -framework OpenCL -framework Metal ) ;;
   programs) # which program draws with the GPU: gpu_programs.h
     clang -Wall -Wextra -Werror $SAN -I"$MM" "$T/programs_test.c" -o "$O/programs"; "$O/programs" ;;
   cache)
