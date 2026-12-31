@@ -200,11 +200,11 @@ static void fields(void) {
       pan_pack(&near_far, PRIMITIVE, c) { c.draw_mode = MALI_DRAW_MODE_TRIANGLES; c.low_depth_cull = c.high_depth_cull = false; c.index_count = 3; }
       same("no near and far planes", j + 8, &near_far, 4); }
     for (int v = 0; v < 4; v++) { NEW(z, 8); const int o = v & 1, two = v >> 1; /* depth and stencil of a draw */
-      const struct g77_depth_state d = {.function = 1 + v, .write = o, .from_shader = two, .bias = o, .bias_units = o ? 2 : 0, .bias_slope = o ? 1.5f : 0, .bias_clamp = o ? 0.25f : 0,
+      const struct g77_depth_state d = {.function = 1 + v, .write = o, .from_shader = two, .no_clip = v == 1, .bias = o, .bias_units = o ? 2 : 0, .bias_slope = o ? 1.5f : 0, .bias_clamp = o ? 0.25f : 0,
         .stencil = 1, .stencil_from_shader = two,
         .front = {4, G77_STENCIL_REPLACE, G77_STENCIL_INVERT, G77_STENCIL_INCREMENT, 0x12, 0x34, 0x56},
         .back = {6, G77_STENCIL_ZERO, G77_STENCIL_DECREMENT_WRAP, G77_STENCIL_DECREMENT, 0x9a, 0xbc, 0xde}};
-      pan_cast_and_pack(ref, DEPTH_STENCIL, c) { c.depth_function = 1 + v; c.depth_write_enable = o; c.depth_source = two ? MALI_DEPTH_SOURCE_SHADER : MALI_DEPTH_SOURCE_FIXED_FUNCTION;
+      pan_cast_and_pack(ref, DEPTH_STENCIL, c) { c.depth_function = 1 + v; c.depth_write_enable = o; c.depth_cull_enable = v != 1; c.depth_clamp_mode = v == 1 ? MALI_DEPTH_CLAMP_MODE_BOUNDS : MALI_DEPTH_CLAMP_MODE_0_1; c.depth_source = two ? MALI_DEPTH_SOURCE_SHADER : MALI_DEPTH_SOURCE_FIXED_FUNCTION;
         c.depth_bias_enable = o; c.depth_units = o ? 2 : 0; c.depth_factor = o ? 1.5f : 0; c.depth_bias_clamp = o ? 0.25f : 0; c.stencil_test_enable = true; c.stencil_from_shader = two;
         c.front_compare_function = MALI_FUNC_GREATER; c.front_stencil_fail = MALI_STENCIL_OP_REPLACE; c.front_depth_fail = MALI_STENCIL_OP_INVERT; c.front_depth_pass = MALI_STENCIL_OP_INCR_SAT;
         c.front_write_mask = 0x12; c.front_value_mask = 0x34; c.front_reference_value = 0x56;

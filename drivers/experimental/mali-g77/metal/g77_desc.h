@@ -587,6 +587,7 @@ enum {
 struct g77_depth_state {
     unsigned function; /* 0 never, 1 less, 2 equal, 3 at most, 4 greater, 5 not equal, 6 at least, 7 always */
     int write, from_shader;
+    int no_clip; /* as g77_draw.no_depth_clip: then the depth is clamped to the draw's z0 and z1 */
     int bias;
     float bias_units, bias_slope, bias_clamp;
     int stencil, stencil_from_shader;
@@ -607,8 +608,9 @@ static inline void g77_depth_state(g77_u32 *w, const struct g77_depth_state *d) 
     g77_bits(w, 0, 30, 1, d->stencil_from_shader != 0);
     g77_bits(w, 0, 31, 1, d->stencil != 0);
     w[4] = 0;
-    g77_bits(w, 4, 22, 1, 1);
-    g77_bits(w, 4, 23, 2, 1); /* clamp to 0..1 */
+    /* The job's near and far bits are about whole primitives, this one is about each pixel. */
+    g77_bits(w, 4, 22, 1, !d->no_clip);
+    g77_bits(w, 4, 23, 2, d->no_clip ? 2 : 1); /* clamp to z0..z1, or to 0..1 */
     g77_bits(w, 4, 25, 2, d->from_shader ? 3 : 2);
     g77_bits(w, 4, 27, 1, d->write != 0);
     g77_bits(w, 4, 28, 1, d->bias != 0);
@@ -629,7 +631,7 @@ struct g77_draw {
     unsigned varying_bytes;  /* 0: position only */
     int point_size;          /* the position shader writes one for each point, else: */
     float size;              /* of points, or the width of lines, in pixels. 0: 1 */
-    float z0, z1;            /* near and far, unless no_depth_clip */
+    float z0, z1;            /* near and far; with no_depth_clip what the depth is clamped to */
     unsigned samples_off;    /* a bit for each of 4 samples that is not written */
     unsigned x0, y0, x1, y1; /* scissor, inclusive */
     g77_u64 tiler, depth_stencil, blend;

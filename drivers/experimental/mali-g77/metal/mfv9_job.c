@@ -825,6 +825,7 @@ static void depth_state(const struct mf_job *job, const struct mf_draw *d, const
         .write = depth && d->depth_write,
         /* also where no depth is tested or kept: the GPU waits for what the shader sends, and never ends */
         .from_shader = (fs->late & A2M_WRITES_DEPTH) != 0,
+        .no_clip = d->depth_clamp,
         .bias = bias,
         .bias_units = bias ? d->depth_bias_units : 0,
         .bias_slope = bias ? d->depth_bias_factor : 0,
@@ -1041,7 +1042,10 @@ bool mf_job_draw(struct mf_job *job, const struct mf_draw *d) {
     }
     s.storage = va;
     uint32_t *depth_words = take(&job->indirect, 32, 32, &depth);
-    const float near = 2 * d->vp_zmin - d->vp_zmax;
+    const float far = d->vp_zmin == 0 && d->vp_zmax == 0 ? 1.0f : d->vp_zmax; /* as in environment() */
+    const float near = d->opengl_depth ? 2 * d->vp_zmin - far : d->vp_zmin;
+    /* All depths of such a range are the same, but for the rounding: nothing can be told to be outside. */
+    const bool flat = !d->depth_clamp && fabsf(far - near) < 37.7e-6f;
     struct g77_draw g = {
         .mode = point                                ? G77_POINTS
                 : d->prim_type == MF_PRIM_LINES      ? G77_LINES
@@ -1059,8 +1063,8 @@ bool mf_job_draw(struct mf_job *job, const struct mf_draw *d) {
         .point_size = point && vp->points,
         .size = point ? d->point_size : line ? d->line_width : 0,
         .samples_off = d->samples_off,
-        .z0 = d->opengl_depth ? fmaxf(fminf(near, d->vp_zmax), 0) : 0,
-        .z1 = d->opengl_depth ? fminf(fmaxf(near, d->vp_zmax), 1) : 1,
+        .z0 = flat ? 0 : fmaxf(fminf(near, far), 0),
+        .z1 = flat ? 1 : fminf(fmaxf(near, far), 1),
         .x0 = x0,
         .y0 = y0,
         .x1 = x1 - 1,

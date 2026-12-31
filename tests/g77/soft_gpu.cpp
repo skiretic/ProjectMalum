@@ -347,9 +347,11 @@ struct FragmentStage : Stage {
     bool unannounced = false; // the shader gave depth or stencil, and the descriptor does not say so: the hardware waits forever
     bool counts_late() const { return kill == 3 || update == 3; }
     u32 count(u32 which, bool late) { if (count_at && late == counts_late()) counted += (u32)__builtin_popcount(which); return which; }
-    void load_depth(const u32 *dcd, bool clips) {
+    // near and far: of a draw, not of what fills the tiles. The chip drops pixels by the depth descriptor, whatever the job says (seen on the G77, 2026-12-31).
+    void load_depth(const u32 *dcd, bool near_far) {
         g.get(addr(dcd, 10), ds, 32);
-        kill = bits(dcd, 0, 2, 2), update = bits(dcd, 0, 4, 2), clip = clips;
+        kill = bits(dcd, 0, 2, 2), update = bits(dcd, 0, 4, 2), clip = near_far && bits(ds, 4, 22, 1);
+        CHECK(bits(ds, 4, 23, 2) == 1 || bits(ds, 4, 23, 2) == 2, "depth is clamped to %u", bits(ds, 4, 23, 2));
         z0 = as_float(dcd[6]), z1 = as_float(dcd[7]), written = dcd[1] & 15;
         CHECK((dcd[1] & 0xffff) == written * 0x1111 && (written == 15 || (samples == 4 && bits(dcd, 0, 20, 1) && !(dcd[0] & 1))), "samples that are not written: %x", dcd[1]);
         CHECK(z0 <= z1 && z0 >= 0 && z1 <= 1, "depth %f to %f", z0, z1);
@@ -379,7 +381,7 @@ struct FragmentStage : Stage {
     bool test(unsigned lane, unsigned smp, bool write) {
         const size_t at = ((size_t)(y + (lane >> 1)) * zs->width + x + (lane & 1)) * samples + smp;
         float z = bits(ds, 4, 25, 2) == 3 ? emitted_z[lane] : depth(lane, smp);
-        z = std::clamp(z, 0.0f, 1.0f);
+        z = bits(ds, 4, 23, 2) == 2 ? std::clamp(z, z0, z1) : std::clamp(z, 0.0f, 1.0f);
         const bool depth_ok = compare(ds[4] >> 29, z, zs->z[at]);
         uint8_t &s = zs->s[at];
         if (ds[0] >> 31) {
@@ -1325,7 +1327,8 @@ void SoftGpu::fragment_job(u64 job, u32 *status) {
                 s.load_blends(d);
                 s.front_ccw = bits(d, 0, 16, 1), s.cull_front = bits(d, 0, 17, 1), s.cull_back = bits(d, 0, 18, 1);
                 s.zs = has_depth ? &depth : nullptr;
-                s.load_depth(d, has_depth && (get<u32>(p.dcd - 128 + 32) >> 16 & 3) == 3); // word 8 of the job
+                s.load_depth(d, has_depth);
+                CHECK((get<u32>(p.dcd - 128 + 32) >> 16 & 3) == (bits(s.ds, 4, 22, 1) ? 3 : 0), "the job and its depth descriptor differ about near and far"); // word 8 of the job
                 s.fill_fragment(e);
                 s.fill_depth(e);
                 open = p.dcd;
