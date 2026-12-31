@@ -269,7 +269,8 @@ void message(uint32_t to) {
 }
 
 uint32_t read(uint64_t pa) {
-    if (pa < kPage || pa >= kPage + 0x1000u) ++g_accesses;
+    /* The cores' page and the crash report's are RAM. */
+    if ((pa < kPage || pa >= kPage + 0x1000u) && (pa < CR_PA || pa >= CR_PA + CR_SIZE)) ++g_accesses;
     if (pa == kBells + 0x150u) return fw.busy ? 3u : 0u;
     if (pa == kBells + 0x078u) {
         for (uint32_t to = 0u; to < 2u; ++to)
