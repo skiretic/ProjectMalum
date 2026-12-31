@@ -3745,6 +3745,22 @@ static void snap_trace(const struct mf_snapshot *plan, const struct mf_rect *r, 
     mf_perf_trace("S%c/n%u/p%u%s", how, plan->supertiles, plan->pitch, s);
 }
 
+/* On the Mali the copy got old pixels: icons stood in the glass of the Dock (#222). Until that is repaired and has been seen
+ * to be right on the device, the picture's job ends there again. mfws_force_merge and "tilesnap" in malum_on
+ * (diagnostics) turn it on for tests. */
+#ifdef MALUM_G77_METAL
+static bool g_tilesnap;
+#else
+static bool g_tilesnap = true;
+#endif
+void mfws_set_tilesnap(int on) {
+    __atomic_store_n(&g_tilesnap, on != 0, __ATOMIC_RELAXED);
+}
+static bool snapshots(void) {
+    if (mfws_force_merge < 0 && !__atomic_load_n(&g_tilesnap, __ATOMIC_RELAXED)) return false;
+    return merging("offreorder") && merging("tilesnap");
+}
+
 static struct snap snapshot_locked(const struct mfws_draw *d, const struct stage_draw *n) {
     struct snap none = {0}, use = {0};
     struct mf_rect r[SNAP_MAX_TRIANGLES];
@@ -3753,7 +3769,7 @@ static struct snap snapshot_locked(const struct mfws_draw *d, const struct stage
         large_target(&d->dst))
         return none;
     struct batch *pic = snap_source(&g_batch, &d->tex[0]) ? g_cur : other_batch();
-    if (!snap_source(pic, &d->tex[0]) || !merging("offreorder") || !merging("tilesnap") ||
+    if (!snap_source(pic, &d->tex[0]) || !snapshots() ||
         batch_writes(pic, d->dst.handle, d->dst.surface_id) ||
         batch_reads(pic, d->dst.handle, d->dst.surface_id) || pic->job.color1_store ||
         (g_pclear.active &&
