@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: MIT
 """Glass and its edges from the plug-in's CPU part beside this Mac's GPU, in half floats:
-compare_draws.py FOLDER PLUGIN.bundle [glass] [system] [turned] [blends] [edges]. FOLDER holds ca_draws (built as its comment says).
+compare_draws.py FOLDER PLUGIN.bundle [glass] [system] [turned] [blends] [materials] [edges]. FOLDER holds ca_draws (built as its comment says).
 A line for each case: the largest difference in 1/255 and how many of the 786432 values differ by more than 2 and 4.
 Exit code 1 if a case is worse than what is known (LIMITS).
 On a busy machine Core Animation now and then draws a pane in another way, with this Mac's GPU too, and then the two sides are in
@@ -13,7 +13,7 @@ import subprocess
 import sys
 
 folder, plugin, *what = sys.argv[1:]
-what = what or ["glass", "system", "turned", "blends", "edges"]
+what = what or ["glass", "system", "turned", "blends", "materials", "edges"]
 # Known: a turned pane whose shape comes from a picture (STILL) at its outermost pixels; a square corner's diagonal, where both sides are
 # equally near and rounding decides; a light of nearly 0 at the amount .99; "diffuseHeightScale=3" is another function, not written.
 LIMITS = {"turned": 4, "turned STILL": 13, "cornerRadius=0": 80, "keyAmount=.99": 6, "diffuseHeightScale=3": 53}
@@ -74,6 +74,11 @@ for still in ({}, {"STILL": "1"}):
                 compare("glass", "first", MASK=m, **turned, **still)
             for b in ("1 1", "1 0", "7 5", "8 1", "0 4"):
                 compare("glass", "first", BLEND=b, **turned, **still)
+if "materials" in what:  # at most 6.9, on the outermost pixels of a disk of 8 pixels
+    names = subprocess.run([f"{folder}/ca_draws", plugin, "materials"], capture_output=True, text=True).stdout.split("\n")
+    for c in names:
+        if c:
+            compare("materials", c, 8)
 if "edges" in what:
     names = subprocess.run([f"{folder}/ca_draws", plugin, "edges"], capture_output=True, text=True).stdout.split("\n")
     for c in names:

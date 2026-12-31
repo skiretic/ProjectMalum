@@ -436,14 +436,17 @@ static uint32_t rv_vblur_pixel(const RvRaster *R, float u0, float v0, float u1, 
  * Measured on a Mac's GPU: the weights in use add up to 0.5, so each place is read on both sides; weights put behind the first
  * (N + 1) / 4 change nothing for N 7, 11, 15, 19, 23 and 27; fragment buffer 6 multiplies the colors, not alpha. 126 passes in
  * 8 bits, 965,958 pixels, are at most 1 of 255 off. The 256 steps from texel to texel are less sure: without them the largest
- * error is 0.86 instead of 0.82; but an M1 Pro has them in a shader of our own (gpu_steps.m). */
+ * error is 0.86 instead of 0.82; but an M1 Pro has them in a shader of our own (gpu_steps.m).
+ * If the half float at byte 80 isn't 0, the sum is divided by its alpha. It is 1 in the last pass of a blur with "inputNormalizeEdges", as
+ * materials have it, whose picture ends beside what is seen (ca_draws materials): there 0 gives what a blur without that gives,
+ * and 0.5, 1, 2 and -1 all give the same. */
 enum { RV_SHADOW_PLACES = 8, RV_SHADOW_BYTES = 80 };
 typedef struct {
-    int count;
+    int count, whole; /* whole: divided by alpha */
     float at[RV_SHADOW_PLACES][2], weight[RV_SHADOW_PLACES];
 } RvShadowTaps;
 static int rv_shadow_taps(const RvRaster *R, RvShadowTaps *to) {
-    to->count = 0;
+    to->count = to->whole = 0;
     if (!R->blurBytes || R->blurLength < RV_SHADOW_BYTES) return 0;
     const int count = (R->blurNarrow + 1) / 4;
     to->count = count < RV_SHADOW_PLACES ? count : RV_SHADOW_PLACES;
@@ -452,6 +455,11 @@ static int rv_shadow_taps(const RvRaster *R, RvShadowTaps *to) {
         uint16_t half;
         memcpy(&half, R->blurBytes + sizeof(to->at) + 2 * (size_t)i, 2);
         to->weight[i] = rv_half_to_float(half);
+    }
+    if (R->blurLength >= RV_SHADOW_BYTES + 2) {
+        uint16_t half;
+        memcpy(&half, R->blurBytes + RV_SHADOW_BYTES, 2);
+        to->whole = (half & 0x7fffu) != 0;
     }
     return to->count;
 }
@@ -487,8 +495,8 @@ static uint32_t rv_narrow_blur_pixel(const RvRaster *R, float u, float v) {
         for (int c = 0; c < 4; ++c)
             sum[c] += (a[c] + b[c]) * taps.weight[i];
     }
-    const float e = R->blurEdr;
-    return rv_pack_f4(sum[2] * e, sum[1] * e, sum[0] * e, sum[3]);
+    const float e = taps.whole && sum[3] > 0.0f ? R->blurEdr / sum[3] : R->blurEdr;
+    return rv_pack_f4(sum[2] * e, sum[1] * e, sum[0] * e, taps.whole && sum[3] > 0.0f ? 1.0f : sum[3]);
 }
 static uint32_t rv_glass_level_pixel(const RvRaster *R, float u, float v);
 

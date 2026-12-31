@@ -24,7 +24,7 @@ static unsigned long host_jobs(void) { return 0; }
 unsigned host_service(void);
 unsigned long host_jobs(void);
 #endif
-enum { W = 1024, H = 512, SCENES = 28 };
+enum { W = 1024, H = 512, SCENES = 29 };
 /* Core Animation draws in other steps for a GPU of Apple's: glass; the outline of a shape, which the GPU then draws itself
  * instead of taking a picture of it from the CPU (up to 62 off along the edge); all layers in one pass with more targets.
  * For a comparison of the drawing alone, this Mac's GPU gives it the plug-in's answers. APPLES=1: its own. */
@@ -71,6 +71,31 @@ static void uneven(CALayer *l) {
         return;
     }
     for (CALayer *s in l.sublayers) uneven(s);
+}
+/* The system's materials, dark or light, in a round view: a blurred copy of what is behind, one color over it, and one that only makes it lighter (or
+ * darker). SwiftUI's (.thinMaterial, as Maps has under its "..." buttons) are round layers side by side, the color in the first one; UIKit's
+ * (UIBlurEffect) lie in one that is round. Read from the layers that both make: a hosting view, a UIVisualEffectView in a Catalyst program */
+static CALayer *material(CGRect at, bool swift, double saturate, double tint, double alpha, double limit) {
+    const double radius = MIN(at.size.width, at.size.height) / 2;
+    CALayer *whole = [CALayer layer], *back = [NSClassFromString(@"CABackdropLayer") layer], *color = [CALayer layer], *last = [CALayer layer];
+    whole.frame = at, back.frame = color.frame = last.frame = whole.bounds, back.masksToBounds = YES;
+    NSMutableArray *filters = [NSMutableArray new];
+    for (NSString *n in swift ? @[ @"colorSaturate", @"gaussianBlur" ] : @[ @"sdrNormalize", @"gaussianBlur", @"colorSaturate" ]) {
+        id f = [NSClassFromString(@"CAFilter") performSelector:@selector(filterWithType:) withObject:n];
+        if (!f) continue;
+        if ([n isEqual:@"gaussianBlur"]) [f setValue:swift ? @60 : @30 forKey:@"inputRadius"], [f setValue:@YES forKey:@"inputNormalizeEdges"];
+        if ([n isEqual:@"colorSaturate"]) [f setValue:@(saturate) forKey:@"inputAmount"];
+        [filters addObject:f];
+    }
+    back.filters = filters, [back setValue:swift ? @.25 : @.125 forKey:@"scale"];
+    CALayer *under = swift ? back : color;
+    under.backgroundColor = CGColorCreateSRGB(tint, tint, tint, alpha);
+    last.backgroundColor = CGColorCreateSRGB(limit, limit, limit, 1), last.compositingFilter = tint < .5 ? @"lightenBlendMode" : @"darkenBlendMode";
+    if (swift) back.cornerRadius = last.cornerRadius = radius, last.masksToBounds = YES, [whole setValue:@NO forKey:@"allowsGroupBlending"]; // the last one blends with all that is behind
+    else whole.cornerRadius = radius, whole.masksToBounds = YES;
+    [whole addSublayer:back], [whole addSublayer:last];
+    if (!swift) [whole insertSublayer:color below:last];
+    return whole;
 }
 static CALayer *scene(int n, double at) {
     CALayer *root = [CALayer layer], *l = [CALayer layer];
@@ -272,6 +297,22 @@ static CALayer *scene(int n, double at) {
             s.compositingFilter = @"lightenBlendMode", [root addSublayer:s];
         }
         break;
+    case 28: { // small round materials over a photo with bright and dark parts (#247)
+        l.hidden = YES;
+        uint32_t *px = malloc(W * H * 4);
+        for (int y = 0; y < H; y++) for (int x = 0; x < W; x++) {
+            const bool bright = (x / 37 + y / 23 + (x + 2 * y) / 71) % 2;
+            const int more = (x * 7 + y * 13) % 23;
+            px[y * W + x] = 0xff000000u | (bright ? 205 + more : 30 + more) << 16 | (bright ? 195 + more : 18 + x * 60 / W) << 8 | (bright ? 170 + y * 60 / H : 10 + more);
+        }
+        CGContextRef c = CGBitmapContextCreate(px, W, H, 8, W * 4, CGColorSpaceCreateWithName(kCGColorSpaceSRGB), kCGImageAlphaNoneSkipFirst | kCGBitmapByteOrder32Little);
+        root.contents = (id)CGBitmapContextCreateImage(c);
+        static const double kinds[][5] = {{1, 1.8, .1569, .5, .095}, {1, 1.9, .9646, .48, .96}, {0, 2, .1569, .6, .11}, {0, 2, .9646, .6, .945}};
+        static const int sizes[] = {22, 14, 30, 48, 90, 22, 22};
+        for (int i = 0, x = 20; i < 7; x += sizes[i++] + 45) for (int k = 0; k < 4; k++)
+            [root addSublayer:material(CGRectMake(x + (i == 5) * 7 + at, 15 + k * 125 + i * 3, sizes[i] * (i == 6 ? 3 : 1), sizes[i]), kinds[k][0], kinds[k][1], kinds[k][2], kinds[k][3], kinds[k][4])];
+        break;
+    }
     case 12: case 13: case 26: { // Apple's glass over stripes: one panel, or a panel, a bar and three buttons; 26: as 12, one corner with a radius of its own (#242)
         l.hidden = YES;
         for (int i = 0; i < 24; i++) {
@@ -301,7 +342,7 @@ static CALayer *scene(int n, double at) {
     }
     return root;
 }
-static const char *names[] = {"round", "continuous", "border", "clip", "clip continuous", "one corner", "nine parts", "shadow", "clip in a group", "see-through", "boxes", "boxes and a frame", "glass", "five of glass", "many pictures", "plus lighter", "plus darker", "shapes and gradients", "distance fields", "filled distance fields", "tilted cards", "tilted round cards", "shadows", "turned", "uneven corners", "uneven distance fields", "uneven glass", "lighten"};
+static const char *names[] = {"round", "continuous", "border", "clip", "clip continuous", "one corner", "nine parts", "shadow", "clip in a group", "see-through", "boxes", "boxes and a frame", "glass", "five of glass", "many pictures", "plus lighter", "plus darker", "shapes and gradients", "distance fields", "filled distance fields", "tilted cards", "tilted round cards", "shadows", "turned", "uneven corners", "uneven distance fields", "uneven glass", "lighten", "small materials"};
 static void draw_as(id<MTLDevice> d, int n, double at, uint8_t *to, int mirror) { // 1: left to right, 2: top to bottom, 3: both
     id<MTLCommandQueue> q = [d newCommandQueue];
     MTLTextureDescriptor *t = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatBGRA8Unorm width:W height:H mipmapped:NO];
@@ -544,7 +585,9 @@ int main(int argc, char **argv) {
                 const unsigned wrong = off ? in_no_mirror(MTLCreateSystemDefaultDevice(), n, at, x, y) : 0;
                 /* 26: at 0.5 the middles of its two shapes are middles of pixels. All sides are equally near there, and rounding
                  * decides which way the glass bends: two pixels. */
-                const bool good = wrong <= (n == 26 ? 6 : 0) && host_jobs() > before;
+                /* 28: the blurred pictures have an alpha of a few 255ths, and it is divided out: each GPU's rounding shows, on this Mac's and the
+                 * Mali's up to 12. Without the division it is 107. */
+                const bool good = (n == 28 ? most <= 15 : wrong <= (n == 26 ? 6 : 0)) && host_jobs() > before;
                 bad += !good;
                 printf("%s at %.1f: %lu jobs, %u values off by more than 4, at most %u", names[n], at, host_jobs() - before, off, most);
                 if (off) printf(", in %u,%u to %u,%u, %u of them also from every mirror", x0, y0, x1, y1, wrong);

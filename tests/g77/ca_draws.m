@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: MIT */
 /* What Core Animation passes with its draws, and what this Mac's GPU makes of them: ca_draws PLUGIN.bundle GROUP [CASE] > text.
- * GROUP: corners, blends, shadows, glass or edges. A case differs from the group's first one in the properties it names. For each draw
+ * GROUP: corners, blends, shadows, materials, glass or edges. A case differs from the group's first one in the properties it names. For each draw
  * of the last picture: the names of the two functions, the vertices as they are fetched, and the bytes of each buffer, also
  * read as float and as half. "diff" of two cases shows what a property changes. Without CASE it lists the cases.
  * HALF=1: drawn into half floats, as for a display; SAVE then stores the whole picture as raw half floats.
@@ -92,6 +92,23 @@ for (NSString *n in [@"multiplyBlendMode screenBlendMode overlayBlendMode darken
         SET(@"rounded", l.contents = nil, l.backgroundColor = grey(1, 1), l.cornerRadius = 24);
         /* a picture whose colors and alpha are by chance, for what the passes do with each of them */
         for (NSNumber *r in @[ @1, @3, @6, @10, @14, @20, @40 ]) SET(([NSString stringWithFormat:@"noise,shadowRadius=%@", r]), l.contents = (id)noise(), l.magnificationFilter = kCAFilterNearest, l.shadowRadius = r.doubleValue);
+    } else if (!strcmp(g, "materials")) {
+        /* a small round material of UIKit's, over a white and a colorful half with noise at the border */
+        CALayer *half = [CALayer layer], *some = [CALayer layer];
+        half.frame = CGRectMake(RW / 2, 0, RW / 2, RH), half.backgroundColor = grey(1, 1), root.backgroundColor = CGColorCreateSRGB(.2, .35, .1, 1), [root addSublayer:half];
+        some.frame = CGRectMake(RW / 2 - 60, 60, 120, 120), some.contents = (id)noise(), some.magnificationFilter = kCAFilterNearest, [root addSublayer:some];
+        CALayer *l = thing = material(CGRectMake(RW / 2 - 9, 100, 22, 22), true, 1.8, .1569, .5, .095), *back = l.sublayers[0], *last = l.sublayers[1];
+        [root addSublayer:l];
+        SET(@"blur alone", [last removeFromSuperlayer], back.backgroundColor = NULL, back.filters = @[ back.filters[1] ]);
+        for (NSNumber *r in @[ @2, @5, @10, @20, @40, @100 ])
+            SET(([NSString stringWithFormat:@"blur alone, inputRadius=%@", r]), [last removeFromSuperlayer], back.backgroundColor = NULL, [back.filters[1] setValue:r forKey:@"inputRadius"], back.filters = @[ back.filters[1] ]);
+        SET(@"not normalized", [last removeFromSuperlayer], back.backgroundColor = NULL, [back.filters[1] setValue:@NO forKey:@"inputNormalizeEdges"], back.filters = @[ back.filters[1] ]);
+        SET(@"light", [l removeFromSuperlayer], [root addSublayer:material(l.frame, true, 1.9, .9646, .48, .96)]);
+        SET(@"UIKit", [l removeFromSuperlayer], [root addSublayer:material(l.frame, false, 2, .1569, .6, .11)]);
+        SET(@"UIKit, light", [l removeFromSuperlayer], [root addSublayer:material(l.frame, false, 2, .9646, .6, .945)]);
+        for (NSNumber *z in @[ @8, @14, @30, @48, @90, @200 ])
+            SET(([NSString stringWithFormat:@"size=%@", z]), const double d = z.doubleValue; [l removeFromSuperlayer], [root addSublayer:material(CGRectMake(RW / 2 - d / 2 + 2, 100, d, d), true, 1.8, .1569, .5, .095)]);
+        SET(@"x=60", l.position = CGPointMake(60, 111));
     } else if (!strcmp(g, "edges")) {
         CALayer *f = [NSClassFromString(@"CASDFLayer") layer], *s = [NSClassFromString(@"CASDFElementLayer") layer];
         f.frame = CGRectMake(40, 40, 300, 200), s.frame = CGRectMake(20, 20, 260, 160), s.cornerRadius = 50, s.cornerCurve = kCACornerCurveCircular;
@@ -478,7 +495,7 @@ static void other_blends(id<MTLDevice> device) {
 #ifndef PARTS_ONLY /* corner_shape.m */
 int main(int argc, char **argv) {
     @autoreleasepool {
-        if (argc < 3) return puts("ca_draws PLUGIN.bundle corners|blends|shadows|edges|glass [CASE]"), 2;
+        if (argc < 3) return puts("ca_draws PLUGIN.bundle corners|blends|shadows|materials|edges|glass [CASE]"), 2;
         setprogname("WindowServer");
         if (getenv("BENDS")) { /* BENDS=1: a display of scale 1 and "Reduce motion" off, as in dock_pane: only then glass bends the light at its edge */
             for (Class c in @[ NSWindow.class, NSScreen.class ]) method_setImplementation(class_getInstanceMethod(c, @selector(backingScaleFactor)), (IMP)one);

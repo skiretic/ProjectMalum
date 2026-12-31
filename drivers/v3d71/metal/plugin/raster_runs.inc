@@ -511,7 +511,13 @@ static int rv_run_blur(const RvRaster *R, const RvStage *s, int n, RvRun *to) {
     const int swap = t->pf == 80u || t->pf == 81u;
     const __fp16 alpha = half ? 1 : (__fp16)(1.0f / 255.0f), color = (__fp16)((half ? 1.0f : 1.0f / 255.0f) * R->blurEdr);
     for (int i = 0; i < count; ++i) {
-        const float16x8x4_t p = vld4q_f16((const __fp16 *)(sum + i * 8));
+        float16x8x4_t p = vld4q_f16((const __fp16 *)(sum + i * 8));
+        if (taps.whole) {
+            const uint16x8_t some = vcgtq_f16(p.val[3], vdupq_n_f16(0));
+            const float16x8_t a = vbslq_f16(some, vdivq_f16(vdupq_n_f16(half ? 1 : 255), p.val[3]), vdupq_n_f16(1));
+            for (int c = 0; c < 4; ++c)
+                p.val[c] = vmulq_f16(p.val[c], a);
+        }
         to->p[i] = (rv_px){{rv_sat8(vmulq_n_f16(p.val[swap ? 2 : 0], color)), rv_sat8(vmulq_n_f16(p.val[1], color)),
                             rv_sat8(vmulq_n_f16(p.val[swap ? 0 : 2], color)), rv_sat8(vmulq_n_f16(p.val[3], alpha))}};
     }
