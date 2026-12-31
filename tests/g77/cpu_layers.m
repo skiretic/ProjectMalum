@@ -16,7 +16,28 @@ static double instructions(void) {
     return proc_pid_rusage(getpid(), RUSAGE_INFO_V4, (rusage_info_t *)&r) ? 0 : r.ri_instructions / 1e6;
 }
 /* The scenes, and how many values may be off by more than 4 of 255, of 1,572,864, and unlike this Mac's in every mirror */
-static const struct { int scene, few; } all_scenes[] = {{0, 0}, {1, 0}, {2, 0}, {3, 0}, {4, 0}, {5, 0}, {6, 0}, {7, 0}, {8, 0}, {10, 0}, {11, 0}, {14, 0}, {20, 0}, {21, 0}, {22, 60}, {23, 10}};
+static const struct { int scene, few; } all_scenes[] = {{0, 0}, {1, 0}, {2, 0}, {3, 0}, {4, 0}, {5, 0}, {6, 0}, {7, 0}, {8, 0}, {10, 0}, {11, 0}, {14, 0}, {15, 0}, {16, 0}, {20, 0}, {21, 0}, {22, 60}, {23, 10}};
+/* As on the display: half floats, and not the renderer's first picture. That one comes from the shader that does everything;
+ * the specialized ones, which follow a little later, take other ways through the plug-in. */
+static void draw_later(id<MTLDevice> d, int n, uint8_t *to) {
+    id<MTLCommandQueue> q = [d newCommandQueue];
+    MTLTextureDescriptor *t = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatRGBA16Float width:W height:H mipmapped:NO];
+    t.usage = MTLTextureUsageRenderTarget | MTLTextureUsageShaderRead, t.storageMode = MTLStorageModeShared;
+    id<MTLTexture> x = [d newTextureWithDescriptor:t];
+    CARenderer *r = [CARenderer rendererWithMTLTexture:x options:@{kCARendererMetalCommandQueue : q}];
+    [CATransaction begin], [CATransaction setDisableActions:YES];
+    r.layer = scene(n, .5), r.bounds = CGRectMake(0, 0, W, H);
+    [CATransaction commit], [CATransaction flush];
+    for (int i = 0; i < 4; i++) @autoreleasepool {
+        [r beginFrameAtTime:CACurrentMediaTime() timeStamp:NULL], [r addUpdateRect:r.bounds], [r render], [r endFrame];
+        id<MTLCommandBuffer> c = [q commandBuffer];
+        [c commit], [c waitUntilCompleted];
+        if (i < 3) usleep(100000);
+    }
+    static __fp16 h[W * H * 4];
+    [x getBytes:h bytesPerRow:W * 8 fromRegion:MTLRegionMake2D(0, 0, W, H) mipmapLevel:0];
+    for (int i = 0; i < W * H * 4; i++) to[(i & ~3) + (i % 4 < 3 ? 2 - i % 4 : 3)] = MAX(0, MIN(1, h[i])) * 255 + .5;
+}
 /* The whole picture again and again with one renderer, half floats like the display's */
 static void time_scene(id<MTLDevice> d, int n, int rounds) {
     id<MTLCommandQueue> q = [d newCommandQueue];
@@ -59,7 +80,8 @@ int main(int argc, char **argv) {
                 continue;
             }
             for (int half = 0; half < 2; half++) {
-                draw(mac, n, half * .5, x), draw(ours, n, half * .5, y);
+                if (half) draw_later(mac, n, x), draw_later(ours, n, y);
+                else draw(mac, n, 0, x), draw(ours, n, 0, y);
                 int off = 0, most = 0, low = 255, high = 0;
                 for (int i = 0; i < W * H * 4; i++) {
                     if (i % 4 == 3) continue;

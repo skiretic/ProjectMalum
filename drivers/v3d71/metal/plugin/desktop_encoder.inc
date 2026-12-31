@@ -1090,6 +1090,15 @@ static BOOL rv_reads_outside(const RvVert *v, const uint8_t *ok, NSUInteger n, M
                 else
                     in1 = m;
             }
+#if defined(MALUM_CPU_METAL) && !defined(MALUM_G77_METAL)
+            if (bfn == 12) { /* "plus lighter": both are added; without a GPU nothing else would draw it */
+                okBlend = 1;
+                if (!pso->_rvBlend) {
+                    R.blendOn = R.sRGB = R.dRGB = R.sA = R.dA = 1;
+                    R.opRGB = R.opA = 0;
+                }
+            }
+#endif
             if (sRvDbgAll) {
                 char hex[2 * 48 + 1];
                 for (unsigned i = 0; i < 48; ++i)
