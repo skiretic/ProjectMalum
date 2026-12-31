@@ -406,11 +406,45 @@ static void check_two(const char *self, const char *path, unsigned built)
    remove_store(path);
 }
 
+/* What the test made, however it ended: the store's files, and those of the store that is in it for some checks. */
+static void remove_leftovers(const char *path)
+{
+   DIR *d = opendir(path);
+   if (!d) return;
+   for (struct dirent *e; (e = readdir(d));) {
+      if (!strcmp(e->d_name, ".") || !strcmp(e->d_name, "..")) continue;
+      if (unlinkat(dirfd(d), e->d_name, 0) == 0 || path != dir) continue;
+      char in[sizeof(dir) + 16];
+      snprintf(in, sizeof(in), "%s/%.12s", dir, e->d_name);
+      remove_leftovers(in);
+   }
+   closedir(d);
+   rmdir(path);
+}
+
+/* The test runs in a child, so that its directory goes away also after a failed check, a crash or the alarm. */
+static int run_and_clean_up(void)
+{
+   CHECK(mkdtemp(dir));
+   const pid_t child = fork();
+   if (!child) return -1;
+   int status = 0;
+   const bool ended = child > 0 && waitpid(child, &status, 0) == child;
+   remove_leftovers(dir);
+   CHECK(ended);
+   if (WIFSIGNALED(status)) fprintf(stderr, "FAIL slow store: ended by signal %d\n", WTERMSIG(status));
+   return WIFEXITED(status) ? WEXITSTATUS(status) : 1;
+}
+
 int main(int argc, char **argv)
 {
+   test_thread = pthread_self();
+   if (argc == 1) {
+      const int result = run_and_clean_up();
+      if (result >= 0) return result;
+   }
    mf_perf_on = true;
    alarm(120); /* whatever waits for the disk here would wait forever */
-   test_thread = pthread_self();
    mf_offline_init(&gpu);
    CHECK(mfcs_init_backend(&mf_offline_ops, &gpu));
    FILE *f = fopen("grid_size.bc", "rb");
@@ -437,7 +471,6 @@ int main(int argc, char **argv)
       wait_held();
       kill(getpid(), SIGKILL);
    }
-   CHECK(mkdtemp(dir));
    check_kill(argv[0]);
 
    /* all of it while the first file is stuck, from two threads */
