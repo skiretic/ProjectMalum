@@ -299,6 +299,20 @@ void more_than_the_hardware_has() {
         CHECK(all[0].run(0x1000, 1, n) == Result::Ok);
         h.progress(true);
     }
+    // More of them at once than there is room for reasons: each has failed, for whoever asks, the first one, too.
+    u64 bad;
+    Service::Failure why;
+    CHECK(all[2].run(0x1000, 1, bad) == Result::Ok);
+    for (unsigned i = 1; i < Service::OwnerDepth; i++) CHECK(all[2].again(n) == Result::Ok);
+    h.progress(true);
+    for (unsigned i = 0; i < Service::OwnerDepth; i++) CHECK(h.service.status(bad + i).done && h.service.status(bad + i).failed, "%u", i);
+    CHECK(h.service.failure(n, why) && why.owner == all[2].owner && !why.desktop && !h.service.status(bad - Service::OwnerFailures - 1).failed);
+    CHECK(desktop.run(0x1000, 1, n) == Result::Ok);
+    h.progress(true);
+    CHECK(h.service.status(n).failed && h.service.failure(n, why) && why.desktop);
+    CHECK(desktop.run(desktop.data_va, 78, n) == Result::Ok);
+    h.progress(true);
+    CHECK(!h.service.status(n).failed && desktop.value() == 78);
     CHECK(all[0].run(all[0].data_va, 1, n) == Result::Offline && all[1].run(all[1].data_va, 1, n) == Result::Ok);
     h.progress(true);
     for (Program &p : all) h.service.owner_gone(p.owner);

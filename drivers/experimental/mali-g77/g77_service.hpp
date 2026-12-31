@@ -105,6 +105,7 @@ class Service : public Events {
         // was taken back: 0 bytes: none.
         u64 owner, near_va, near_bytes;
         bool near_named; // by the job
+        bool desktop;    // one of its clients
         // the address was in a buffer that went away: how many jobs had been submitted since. 0 bytes: it was not.
         u64 gone_va, gone_bytes, gone_jobs;
     };
@@ -245,7 +246,9 @@ class Service : public Events {
     } faults_[Hardware] = {}; // from here on: under the spin lock, as is Work's left and status
     u64 early_ = 0;
     bool ended_ = false;
-    Failure failures_[8] = {};
+    Failure failures_[8] = {}; // why; that a job has failed is known for the last Remembered ones
+    static constexpr u32 Remembered = 1024;
+    uint8_t ended_badly_[Remembered / 8] = {}; // a bit for each job, by its number
     Gone gone_[256] = {};
     u32 gone_next_ = 0;
     u32 failure_next_ = 0;

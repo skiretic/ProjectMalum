@@ -419,6 +419,7 @@ void Service::job_finished(Slot slot, u32, void *cookie, u32 status) {
                                           0,
                                           0,
                                           false,
+                                         false,
                                           0,
                                           0,
                                           0};
@@ -445,6 +446,7 @@ void Service::explain(const Work &w) {
     Failure f;
     if (!failure(w.number, f)) return;
     f.owner = spaces_[w.space].owner;
+    f.desktop = spaces_[w.space].desktop;
     u32 near = 0; // its handle
     for (u32 i = 0; i < live_ && f.has_address; i++) {
         const Buffer &b = buffers_[order_[i]];
@@ -548,6 +550,9 @@ Service::Order Service::order() const {
 void Service::finish(Work &w) {
     if (w.draws) drawn_late(w);
     completed_++;
+    uint8_t &bits = ended_badly_[w.number % Remembered / 8];
+    const uint8_t bit = 1u << w.number % 8;
+    bits = w.status != Done ? bits | bit : bits & ~bit;
     if (w.status != Done) {
         failed_last_ = w.number;
         failed_++;
@@ -574,7 +579,12 @@ void Service::finish(Work &w) {
 }
 Service::Status Service::status(u64 number) const {
     Failure ignored;
-    return {submitted_, completed_, failed_last_, number <= completed_, failure(number, ignored)};
+    // More jobs than failures_ has room for can fail at once, when the GPU is given up: whoever asks for the first of them must
+    // not hear that it went well.
+    const bool ended = number && number <= completed_ && completed_ - number < Remembered;
+    return {submitted_, completed_, failed_last_, number <= completed_,
+            ended ? (ended_badly_[number % Remembered / 8] >> number % 8 & 1) != 0
+                  : failure(number, ignored)};
 }
 bool Service::failure(u64 number, Failure &out) const {
     GpuLock l(platform_);

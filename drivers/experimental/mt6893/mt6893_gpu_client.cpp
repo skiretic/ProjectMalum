@@ -198,6 +198,12 @@ const char *name_of(u64 owner) noexcept {
     return "?";
 }
 
+/* WindowServer's clients are older than the last 32, so their names are gone when it matters. */
+const char *name_of(const g77::Service::Failure &f) noexcept {
+    const char *name = name_of(f.owner);
+    return *name == '?' && f.desktop ? "the desktop" : name;
+}
+
 [[gnu::cold, gnu::noinline]] void tell_reset(const g77::Gpu::BringUp &b) noexcept {
     mt6893_gpu::log_bring_up([](auto... a) { klog(a...); }, "[MT6893-GPU] last reset", b);
 }
@@ -235,7 +241,7 @@ void worker(void *) noexcept {
                 klog("[MT6893-GPU] job %llu FAILED: %s, status %#x, address %#llx, of %s; buffer before it: "
                      "%#llx, %llu bytes%s\n",
                      f.number, malum_fail_name(f.reason), f.status, f.has_address ? f.address : 0u,
-                     name_of(f.owner), f.near_va, f.near_bytes, f.near_named ? ", of this job" : "");
+                     name_of(f), f.near_va, f.near_bytes, f.near_named ? ", of this job" : "");
                 if (f.gone_bytes)
                     klog("[MT6893-GPU] job %llu: the address was in a buffer that went away %llu jobs "
                          "before: %#llx, %llu bytes\n",
@@ -247,7 +253,7 @@ void worker(void *) noexcept {
                 auto &kept = g->failures[g->failure_count++ % 3u];
                 kept.what = f;
                 kept.seconds = static_cast<u32>(now_usec() / 1000000u);
-                const char *name = name_of(f.owner);
+                const char *name = name_of(f);
                 for (uint32_t i = 0; i < sizeof(kept.name); i++) {
                     kept.name[i] = i + 1u < sizeof(kept.name) ? *name : '\0';
                     if (*name) name++;
