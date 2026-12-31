@@ -24,7 +24,9 @@ static bool gone(uint32_t m) {
 SIM(kern_return_t, IOConnectCallMethod, mach_port_t c, uint32_t m, const uint64_t *in, uint32_t nin, const void *is, size_t isn, uint64_t *out, uint32_t *nout, void *os, size_t *osn) {
     if (c == CONNECTION && gone(m)) return kIOReturnOffline;
     return (c == CONNECTION ? sim_IOConnectCallMethod : IOConnectCallMethod)(c, m, in, nin, is, isn, out, nout, os, osn); }
+int host_failing; /* set by a program: every job that is waited for has failed, as long as it is set */
 SIM(kern_return_t, IOConnectCallScalarMethod, mach_port_t c, uint32_t m, const uint64_t *in, uint32_t nin, uint64_t *out, uint32_t *nout) {
+    if (c == CONNECTION && host_failing && malum_plain_method(m) == MALUM_WAIT_SEQNO) return sim_IOConnectCallScalarMethod(c, m, in, nin, out, nout), kIOReturnIOError;
     return (c == CONNECTION ? sim_IOConnectCallScalarMethod : IOConnectCallScalarMethod)(c, m, in, nin, out, nout); }
 SIM(kern_return_t, IOConnectCallStructMethod, mach_port_t c, uint32_t m, const void *is, size_t isn, void *os, size_t *osn) {
     return (c == CONNECTION ? sim_IOConnectCallStructMethod : IOConnectCallStructMethod)(c, m, is, isn, os, osn); }

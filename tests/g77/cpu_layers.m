@@ -2,10 +2,17 @@
 /* The scenes of layers.m as MalumCpuMetal.bundle draws them, against this Mac's GPU: cpu_layers PLUGIN.bundle [SCENE...].
  * SAVE=FOLDER: both pictures of each scene as PNG. TIME=20: no comparison, but how long a picture of each
  * scene takes, the best of 20, and how many instructions, which other programs on the machine hardly change.
+ * With -DGPU and libhostgpu.dylib of build.sh host instead of libcpushim.dylib it takes MalumG77Metal.bundle on the simulated
+ * GPU. HOST_GONE=0: that is given up at the first job, and the CPU has to draw the same. BACK=1: no job works for a while,
+ * twice, and the GPU comes back after each pause (2 minutes).
  * clang -dynamiclib -framework IOKit -install_name @rpath/libcpushim.dylib -o libcpushim.dylib tests/g77/cpu_shim.c
  * clang -w -fno-objc-arc -o cpu_layers tests/g77/cpu_layers.m libcpushim.dylib -Wl,-rpath,. -framework AppKit \
  *     -framework IOSurface -framework Metal -framework QuartzCore */
+#ifdef GPU
+#define cpu_service host_service
+#else
 #define ALONE
+#endif
 #define main layers_main
 #include "layers.m"
 #undef main
@@ -67,6 +74,62 @@ enum { ALL = sizeof(all_scenes) / sizeof(all_scenes[0]) };
 /* A known difference (#222): the straight edges of a border are not yet as wide as Metal's fwidth makes them. Its size today is the
  * limit, so anything worse still fails. This goes when the edges are right. */
 static const struct { const char *scene; int few, most; } known = {"border", 36, 9};
+#ifdef GPU
+extern int host_failing;
+/* With the same renderer each time, as in WindowServer: its pipelines are older than the change */
+static void draw_same(id<MTLDevice> d, int n, uint8_t *to) {
+    static id<MTLCommandQueue> q;
+    static id<MTLTexture> x;
+    static CARenderer *r;
+    if (!r) {
+        q = [d newCommandQueue];
+        MTLTextureDescriptor *t = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatBGRA8Unorm width:W height:H mipmapped:NO];
+        t.usage = MTLTextureUsageRenderTarget | MTLTextureUsageShaderRead, t.storageMode = MTLStorageModeShared;
+        x = [d newTextureWithDescriptor:t], r = [[CARenderer rendererWithMTLTexture:x options:@{kCARendererMetalCommandQueue : q}] retain];
+    }
+    [CATransaction begin], [CATransaction setDisableActions:YES];
+    r.layer = scene(n, 0), r.bounds = CGRectMake(0, 0, W, H);
+    [CATransaction commit], [CATransaction flush];
+    [r beginFrameAtTime:CACurrentMediaTime() timeStamp:NULL], [r addUpdateRect:r.bounds], [r render], [r endFrame];
+    id<MTLCommandBuffer> c = [q commandBuffer];
+    [c commit], [c waitUntilCompleted];
+    [x getBytes:to bytesPerRow:W * 4 fromRegion:MTLRegionMake2D(0, 0, W, H) mipmapLevel:0];
+}
+/* How many values are off by more than 4 and unlike this Mac's in every mirror; jobs: how many the GPU did for it */
+static int off_now(id<MTLDevice> mac, id<MTLDevice> ours, int n, unsigned long *jobs) {
+    static uint8_t x[W * H * 4], y[W * H * 4];
+    const unsigned long before = host_jobs();
+    draw(mac, n, 0, x), draw_same(ours, n, y), *jobs = host_jobs() - before;
+    return in_no_mirror(mac, n, 0, x, y);
+}
+static int back_and_forth(id<MTLDevice> mac, id<MTLDevice> ours) {
+    static const int scenes[] = {13, 12, 7, 15, 18};
+    unsigned long jobs;
+    int bad = 0;
+    for (int round = 0; round < 3; round++) {
+        if (round) { /* until the GPU is off, which costs a few pictures, then with working jobs again */
+            host_failing = 1;
+            int tries = 0;
+            do off_now(mac, ours, 13, &jobs); while (jobs && ++tries < 20);
+            host_failing = 0;
+            for (int k = 0; k < 5; k++) {
+                const int off = off_now(mac, ours, scenes[k], &jobs);
+                const BOOL ok = off <= 30 && !jobs;
+                bad += !ok, printf("%s round %d, GPU off: %s, %d values wrong, %lu jobs\n", ok ? "ok  " : "FAIL", round, names[scenes[k]], off, jobs);
+            }
+            const double t0 = CACurrentMediaTime(); /* the first pause takes 30 s, the next one 60 */
+            do sleep(1), off_now(mac, ours, 13, &jobs); while (!jobs && CACurrentMediaTime() - t0 < 100);
+            printf("back after %.0f s\n", CACurrentMediaTime() - t0);
+        }
+        for (int k = 0; k < 5; k++) {
+            const int off = off_now(mac, ours, scenes[k], &jobs);
+            const BOOL ok = off <= 30 && jobs;
+            bad += !ok, printf("%s round %d, GPU on: %s, %d values wrong, %lu jobs\n", ok ? "ok  " : "FAIL", round, names[scenes[k]], off, jobs);
+        }
+    }
+    return bad;
+}
+#endif
 int main(int argc, char **argv) {
     setvbuf(stdout, NULL, _IOLBF, 0), setprogname("WindowServer"); /* the CPU draws for no other program */
     @autoreleasepool {
@@ -76,6 +139,10 @@ int main(int argc, char **argv) {
         if (!ours || !mac) return puts("no plug-in"), 2;
         same_answers(mac, ours);
         int bad = 0;
+#ifdef GPU
+        if (getenv("BACK")) return bad = back_and_forth(mac, ours), printf("cpu_layers, back and forth: %s\n", bad ? "FAILED" : "PASSED"), bad != 0;
+        if (getenv("HOST_GONE")) draw(ours, 0, 0, y); /* the picture whose job is refused is lost */
+#endif
         for (int k = 0; k < (argc > 2 ? argc - 2 : ALL); k++) @autoreleasepool {
             const int n = argc > 2 ? atoi(argv[k + 2]) : all_scenes[k].scene;
             int few = 0;
