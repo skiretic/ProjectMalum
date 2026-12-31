@@ -131,6 +131,9 @@ static void rp_mark_store(const struct mfrp_pass *ps, bool ok) {
 static void rp_retire_locked(void) {
     struct mfrp_pass *ps = in_flight[0];
     bool ok = mf_iokit_finish_cl(g_kio_used, &ps->submitted, ps->receipt, ps->post_sync);
+#ifdef MALUM_G77_METAL
+    ok &= rp_tiled_filled_locked(ps);
+#endif
     /* Ordered, what converted the picture since then was queued behind the pass and has its result. */
     if (!ok || !rp_fold_ordered()) rp_mark_store(ps, ok);
     if (!ok) {
@@ -1101,6 +1104,9 @@ static bool rp_submit_render(struct mfrp_pass *ps, struct mf_submit_cl *sub, boo
         return true;
     }
     bool ok = g_dev.ops->submit_cl(g_dev.backend, sub);
+#ifdef MALUM_G77_METAL
+    ok = ok && rp_tiled_filled_locked(ps);
+#endif
     if (ok) ps->copy_receipt = 0; /* the job ran after the copies */
     if (ok) rp_add_counts(ps);
     rp_mark_store(ps, ok);

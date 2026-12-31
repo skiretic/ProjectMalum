@@ -28,7 +28,9 @@ enum {
 
 struct tiled_copy {
     struct mf_surface surf;
-    uint32_t users; /* passes, and the texture's entry */
+    uint32_t users;   /* passes, and the texture's entry */
+    uint64_t receipt; /* of the job that fills it, until a pass that comes after it is done */
+    bool failed;      /* that job has: what is in here isn't the texture */
     uint32_t planes[];
 };
 struct tiled_texture {
@@ -123,6 +125,18 @@ static void rp_tiled_release_locked(struct mfrp_pass *ps) {
     ps->ntiled = ps->cap_tiled = 0;
     ps->tiled_pass = 0;
 }
+/* The job of 'ps' is done. False: one that filled a copy it sampled is not, so the picture is wrong. The kernel does not say so by itself:
+ * the pass's own job ended well. The next draw that samples the texture takes its rows again (rp_tiled). */
+static bool rp_tiled_filled_locked(struct mfrp_pass *ps) {
+    bool ok = true;
+    for (uint32_t i = 0; i < ps->ntiled; i++) {
+        struct tiled_copy *c = ps->tiled[i];
+        if (c->receipt && !mf_iokit_wait_seqno(g_kio_used, c->receipt)) c->failed = true;
+        c->receipt = 0;
+        ok &= !c->failed;
+    }
+    return ok;
+}
 static void rp_tiled_hand_over_locked(struct mfrp_pass *ps, struct mfrp_pass *to) {
     to->tiled = ps->tiled, to->ntiled = ps->ntiled, to->cap_tiled = ps->cap_tiled;
     ps->tiled = NULL, ps->ntiled = ps->cap_tiled = 0;
@@ -187,6 +201,7 @@ static struct tiled_copy *tiled_make(struct mfrp_pass *ps, const struct tiled_te
         tiled_release(c);
         return NULL;
     }
+    c->receipt = receipt;
     ps->copy_receipt = receipt; /* until the pass's own job is behind it in the queue */
     const uint64_t least = now - TILED_BURST * 1000000000ull / TILED_RATE;
     if (g_tiled_next < least) g_tiled_next = least;
@@ -245,6 +260,10 @@ static bool rp_tiled(struct mfrp_pass *ps, const struct mfcs_texture *bt, struct
     if (t->gen != bt->gen) {
         tiled_drop(t);
         t->gen = bt->gen, t->uses = 0, t->pass = 0;
+    }
+    if (t->copy && t->copy->failed) {
+        tiled_drop(t);
+        t->uses = -TILED_BACK_OFF;
     }
     if (!ps->tiled_pass) ps->tiled_pass = ++g_tiled_pass;
     if (t->pass != ps->tiled_pass) { /* the first draw of this pass that samples it */

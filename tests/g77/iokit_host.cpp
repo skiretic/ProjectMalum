@@ -12,6 +12,7 @@
 using namespace g77;
 int errors;
 extern "C" int host_refuse, host_texture;
+static unsigned spoil_after = ~0u; // host_spoil
 int host_refuse;  // so many of the next buffers get no memory
 int host_texture; // the next buffers are textures: never cleaned yet, and watched with G77_CACHE
 
@@ -234,6 +235,10 @@ kern_return_t code(Result r) {
     default: return kIOReturnUnsupported;
     }
 }
+// The job after so many others gets an address without memory, as in malum_gpu_desktop_fault: the GPU says that it has failed.
+void maybe_spoil() {
+    if (spoil_after != ~0u && !spoil_after--) host().service.spoil_desktop(1, 0);
+}
 kern_return_t call(uint32_t method, const uint64_t *in, uint32_t nin, const void *is, size_t isn, uint64_t *out, uint32_t *nout,
                    void *os, size_t *osn) {
     Host &h = host();
@@ -281,6 +286,7 @@ kern_return_t call(uint32_t method, const uint64_t *in, uint32_t nin, const void
         for (u32 i = 0; watch_caches() && q.flags & MALUM_JOB_MARKS_CLEAN && i < q.bo_count; i++)
             if (q.bo_handles[i] & MALUM_JOB_CLEAN)
                 if (Pages *p = h.service.pages(q.bo_handles[i] & ~(MALUM_JOB_CLEAN | MALUM_JOB_READS), Owner)) h.memory.look_for_unclean(*p, h.service.status(0).submitted + 1);
+        maybe_spoil();
         const Result r = h.service.submit(q, Owner, number);
         if (r == Result::Ok) h.named(q.bo_handles, q.bo_count, q.flags, number);
         h.progress(false);
@@ -292,6 +298,7 @@ kern_return_t call(uint32_t method, const uint64_t *in, uint32_t nin, const void
     }
     case MALUM_SUBMIT_CSD2: {
         CHECK(isn == sizeof(MalumQueuedCsd));
+        maybe_spoil();
         const Result r = h.service.submit(*(const MalumQueuedCsd *)is, Owner, number);
         if (const auto *c = (const MalumQueuedCsd *)is; r == Result::Ok) h.named(c->bo_handles, c->bo_count, 0, number);
         h.progress(false);
@@ -320,6 +327,7 @@ extern "C" {
 // what the kernel has made since the start: bytes, and buffers of 32 MiB and more; and what there is now
 void host_made(unsigned long out[3]) { std::lock_guard l(host().lock); out[0] = made, out[1] = made_large, out[2] = host().memory.live_bytes; }
 unsigned long host_jobs(void) { std::lock_guard l(host().lock); return host().service.status(0).submitted; }
+void host_spoil(unsigned after) { std::lock_guard l(host().lock); spoil_after = after; }
 void host_coherent(void) { host().memory.coherent = true; }
 void host_clean_lines(const void *at, size_t bytes) { if (watch_caches()) { std::lock_guard l(host().lock); host().memory.clean_here(at, bytes); } } // from the plug-in
 // Lines that were pushed count as cleaned only at the barrier: a job without one fails the picture.
