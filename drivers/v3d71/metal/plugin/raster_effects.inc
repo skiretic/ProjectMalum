@@ -384,11 +384,65 @@ static uint32_t rv_vblur_pixel(const RvRaster *R, float u0, float v0, float u1, 
     return rv_pack_f4(c[2] * fade * e, c[1] * fade * e, c[0] * fade * e, c[3] * fade);
 }
 
-/* narrow_blur_N_frag_lph, the pass that blurs the shadow of a layer. NOT WRITTEN YET: until then the picture stays sharp.
- * u, v: the place in the picture R->t0, 0 to 1. R->blurNarrow: N. R->blurBytes: the draw's fragment buffer 1. The result is
- * premultiplied BGRA (rv_pack_f4), as from rv_blur_pixel. */
+/* narrow_blur_N_frag_lph, the pass that blurs the shadow of a layer in one direction. (N + 1) / 4 places on each side of the
+ * pixel are read bilinearly, so that each stands for two texels of a filter N wide. Fragment buffer 1 has eight places (u and v
+ * as floats, from the pixel) and from byte 64 on eight weights (half floats); those after the first (N + 1) / 4 aren't used.
+ * Measured on a Mac's GPU: the weights in use add up to 0.5, so each place is read on both sides; weights put behind the first
+ * (N + 1) / 4 change nothing for N 7, 11, 15, 19, 23 and 27; fragment buffer 6 multiplies the colors, not alpha. 126 passes in
+ * 8 bits, 965,958 pixels, are at most 1 of 255 off. The 256 steps from texel to texel are less sure: without them the largest
+ * error is 0.86 instead of 0.82. */
+enum { RV_SHADOW_PLACES = 8, RV_SHADOW_BYTES = 80 };
+typedef struct {
+    int count;
+    float at[RV_SHADOW_PLACES][2], weight[RV_SHADOW_PLACES];
+} RvShadowTaps;
+static int rv_shadow_taps(const RvRaster *R, RvShadowTaps *to) {
+    to->count = 0;
+    if (!R->blurBytes || R->blurLength < RV_SHADOW_BYTES) return 0;
+    const int count = (R->blurNarrow + 1) / 4;
+    to->count = count < RV_SHADOW_PLACES ? count : RV_SHADOW_PLACES;
+    memcpy(to->at, R->blurBytes, sizeof(to->at));
+    for (int i = 0; i < to->count; ++i) {
+        uint16_t half;
+        memcpy(&half, R->blurBytes + sizeof(to->at) + 2 * (size_t)i, 2);
+        to->weight[i] = rv_half_to_float(half);
+    }
+    return to->count;
+}
+/* A place in the picture as red, green, blue, alpha. rv_sample rounds down to 8 bits, which up to 14 of them would add up. */
+static void rv_shadow_read(const RvTex *t, float u, float v, float o[4]) {
+    if (t->pf == 115u || t->pf == 113u || t->pf == 114u) {
+        rv_sample_h4(t, u, v, o);
+        return;
+    }
+    const float shift = t->linear ? 0.5f : 0.0f;
+    const float x = (t->normalized ? u * (float)t->w : u) - shift, y = (t->normalized ? v * (float)t->h : v) - shift;
+    const float x0 = rv_floorf(x), y0 = rv_floorf(y);
+    const float fx = t->linear ? rv_floorf((x - x0) * 256.0f + 0.5f) * (1.0f / 256.0f) : 0.0f;
+    const float fy = t->linear ? rv_floorf((y - y0) * 256.0f + 0.5f) * (1.0f / 256.0f) : 0.0f;
+    o[0] = o[1] = o[2] = o[3] = 0.0f;
+    for (int k = 0; k < 4; ++k) {
+        const float part = (k & 1 ? fx : 1.0f - fx) * (k & 2 ? fy : 1.0f - fy) * (1.0f / 255.0f);
+        if (part == 0.0f) continue;
+        const uint32_t c = rv_texel(t, (int)x0 + (k & 1), (int)y0 + (k >> 1));
+        for (int j = 0; j < 4; ++j)
+            o[j] += part * (float)((c >> (j == 3 ? 24 : 16 - 8 * j)) & 255u);
+    }
+}
+/* u, v: the place in the picture R->t0, 0 to 1. Premultiplied BGRA (rv_pack_f4), as from rv_blur_pixel. */
 static uint32_t rv_narrow_blur_pixel(const RvRaster *R, float u, float v) {
-    return rv_sample(&R->t0, u, v);
+    RvShadowTaps taps;
+    if (!rv_shadow_taps(R, &taps)) return rv_sample(&R->t0, u, v);
+    float sum[4] = {0};
+    for (int i = 0; i < taps.count; ++i) {
+        float a[4], b[4];
+        rv_shadow_read(&R->t0, u + taps.at[i][0], v + taps.at[i][1], a);
+        rv_shadow_read(&R->t0, u - taps.at[i][0], v - taps.at[i][1], b);
+        for (int c = 0; c < 4; ++c)
+            sum[c] += (a[c] + b[c]) * taps.weight[i];
+    }
+    const float e = R->blurEdr;
+    return rv_pack_f4(sum[2] * e, sum[1] * e, sum[0] * e, sum[3]);
 }
 static uint32_t rv_glass_level_pixel(const RvRaster *R, float u, float v);
 

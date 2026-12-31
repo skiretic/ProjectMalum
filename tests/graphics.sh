@@ -23,6 +23,9 @@ xcrun clang -fno-objc-arc -O1 -Wall -Werror -fsanitize=undefined,address -I"$roo
 xcrun clang -fno-objc-arc -O2 -Wall -Wno-unused-function -Werror -DMALUM_CPU_METAL=1 -I"$root/drivers/v3d71/metal" \
     -I"$root/drivers/v3d71/metal/compositor" "$root/tests/graphics/test_bands.m" -framework Foundation -o bands
 ./bands
+xcrun clang -fno-objc-arc -O1 -Wall -Wno-unused-function -Wno-undefined-internal -Werror -fsanitize=undefined,address -DMALUM_CPU_METAL=1 -I"$root/drivers/v3d71/metal" \
+    -I"$root/drivers/v3d71/metal/compositor" "$root/tests/graphics/test_shadow_blur.m" -framework Foundation -o shadow_blur
+./shadow_blur
 xcrun clang -std=c11 -O2 -Wall -Werror -fno-builtin -fsanitize=undefined,address \
     "$root/tests/graphics/test_scanout.c" -o scanout
 ./scanout

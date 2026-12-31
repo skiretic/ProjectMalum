@@ -426,11 +426,132 @@ static void rv_run_mask(const RvRaster *R, int stage, int in, const RvStage *s, 
         to[i] = all.p[i].c[3];
 }
 
-/* ---- blurs: rv_blur_pixel for a run of n pixels from the place s on. NOT WRITTEN YET. Returns 0 if it has to be done pixel by
- * pixel. ---- */
+/* ---- blurs: rv_blur_pixel for a run of n pixels from the place s on. Returns 0 if it has to be done pixel by pixel. ---- */
+/* A layer's shadow is blurred along rows or along columns, a texel for each pixel and from the middle of a texel. So the places
+ * that rv_narrow_blur_pixel reads are the same parts of the same texels for the whole run: a filter with a weight for each
+ * texel, the same on both sides. */
+enum { RV_SHADOW_REACH = 16 };
+/* The weights of the texel itself and of those on each side. Returns how far it reaches, or -1 if that isn't the way of it. */
+static int rv_shadow_filter(const RvShadowTaps *taps, int down, float size, float *weight) {
+    int reach = 0;
+    for (int i = 0; i <= RV_SHADOW_REACH; ++i)
+        weight[i] = 0.0f;
+    for (int i = 0; i < taps->count; ++i) {
+        const float place = __builtin_fabsf(taps->at[i][down] * size);
+        if (!(place < (float)(RV_SHADOW_REACH - 1))) return -1;
+        const int from = (int)place;
+        const float part = rv_floorf((place - (float)from) * 256.0f + 0.5f) * (1.0f / 256.0f);
+        weight[from] += taps->weight[i] * (1.0f - part);
+        weight[from + 1] += taps->weight[i] * part;
+        if (from + 1 > reach) reach = from + 1;
+    }
+    weight[0] *= 2.0f; /* read from both sides */
+    return reach;
+}
+/* count texels: the sum of weight times the texels step bytes before and after each. The bytes of a picture count 0 to 255. */
+static inline void rv_shadow_sum(const uint8_t *from, ptrdiff_t step, const ptrdiff_t *up, const ptrdiff_t *down, const float *weight,
+                                 int reach, int half, int count, float16x4_t *to) {
+    const size_t size = half ? 8u : 4u;
+    for (int i = 0; i < count; i += 4) {
+        const uint8_t *p = from + (size_t)i * size;
+        float16x8_t a, b;
+        if (half)
+            a = vld1q_f16((const __fp16 *)p), b = vld1q_f16((const __fp16 *)(p + 16));
+        else {
+            const uint8x16_t c = vld1q_u8(p);
+            a = vcvtq_f16_u16(vmovl_u8(vget_low_u8(c))), b = vcvtq_f16_u16(vmovl_high_u8(c));
+        }
+        a = vmulq_n_f16(a, (__fp16)weight[0]), b = vmulq_n_f16(b, (__fp16)weight[0]);
+        for (int k = 1; k <= reach; ++k) {
+            const uint8_t *one = p + (up ? up[k] : -k * step), *other = p + (down ? down[k] : k * step);
+            const __fp16 w = (__fp16)weight[k];
+            if (half) {
+                a = vfmaq_n_f16(a, vaddq_f16(vld1q_f16((const __fp16 *)one), vld1q_f16((const __fp16 *)other)), w);
+                b = vfmaq_n_f16(b, vaddq_f16(vld1q_f16((const __fp16 *)(one + 16)), vld1q_f16((const __fp16 *)(other + 16))), w);
+            } else {
+                const uint8x16_t x = vld1q_u8(one), y = vld1q_u8(other);
+                a = vfmaq_n_f16(a, vcvtq_f16_u16(vaddl_u8(vget_low_u8(x), vget_low_u8(y))), w);
+                b = vfmaq_n_f16(b, vcvtq_f16_u16(vaddl_high_u8(x, y)), w);
+            }
+        }
+        to[i] = vget_low_f16(a), to[i + 1] = vget_high_f16(a);
+        to[i + 2] = vget_low_f16(b), to[i + 3] = vget_high_f16(b);
+    }
+}
+/* n texels of a row from the column first on; the edge goes on outside */
+static void rv_shadow_row(const uint8_t *row, int w, int size, int first, int n, uint8_t *to) {
+    int i = 0;
+    for (; i < n && first + i < 0; ++i)
+        memcpy(to + (size_t)(i * size), row, (size_t)size);
+    const int inside = first + n < w ? n : w - first;
+    if (inside > i) memcpy(to + (size_t)(i * size), row + (size_t)((first + i) * size), (size_t)((inside - i) * size)), i = inside;
+    for (; i < n; ++i)
+        memcpy(to + (size_t)(i * size), row + (size_t)((w - 1) * size), (size_t)size);
+}
 static int rv_run_blur(const RvRaster *R, const RvStage *s, int n, RvRun *to) {
-    (void)R, (void)s, (void)n, (void)to;
-    return 0;
+    const RvTex *t = &R->t0;
+    const int size = rv_run_bytes(t), half = size == 8, w = t->w, h = t->h;
+    RvShadowTaps taps;
+    if (!R->blurNarrow || (size != 4 && size != 8) || !t->linear || t->around || t->alphaOnly || !t->normalized || n < 1 || n > RV_RUN) return 0;
+    if (s->dv != 0.0f || (size_t)(h - 1) * t->pitch + (size_t)w * (size_t)size > t->len || !rv_shadow_taps(R, &taps)) return 0;
+    /* from the middle of a texel to the middle of the next: nearer than the 256 steps of a filter can tell */
+    const float x = s->u * (float)w - 0.5f, y = s->v * (float)h - 0.5f, last = x + s->du * (float)w * (float)(n - 1);
+    if (!(x > -1e5f && x < 1e5f && y > -1e5f && y < 1e5f)) return 0;
+    const float column = rv_floorf(x + 0.5f), line = rv_floorf(y + 0.5f), near = 1.0f / 512.0f;
+    if (__builtin_fabsf(x - column) > near || __builtin_fabsf(y - line) > near || !(__builtin_fabsf(last - column - (float)(n - 1)) <= near)) return 0;
+    int across = 1, down = 1;
+    for (int i = 0; i < taps.count; ++i) {
+        across &= __builtin_fabsf(taps.at[i][1] * (float)h) <= near;
+        down &= __builtin_fabsf(taps.at[i][0] * (float)w) <= near;
+    }
+    if (!across && !down) return 0;
+    float weight[RV_SHADOW_REACH + 1];
+    const int reach = rv_shadow_filter(&taps, !across, (float)(across ? w : h), weight);
+    if (reach < 0) return 0;
+    const int first = (int)column, row = (int)line, middle = row < 0 ? 0 : row < h ? row : h - 1, count = (n + 7) / 8;
+    float16x4_t sum[RV_RUN];
+    if (across) {
+        const uint8_t *from = t->base + (size_t)middle * t->pitch + (ptrdiff_t)(first - reach) * size;
+        uint8_t whole[(RV_RUN + 2 * RV_SHADOW_REACH) * 8];
+        if (first < reach || first + count * 8 + reach > w) {
+            rv_shadow_row(t->base + (size_t)middle * t->pitch, w, size, first - reach, count * 8 + 2 * reach, whole);
+            from = whole;
+        }
+        rv_shadow_sum(from + (size_t)(reach * size), size, NULL, NULL, weight, reach, half, count * 8, sum);
+    } else {
+        /* beside the picture each pixel is as the one on its edge */
+        const int left = first < 0 ? 0 : first < w ? first : w - 1, right = first + n - 1 < 0 ? 0 : first + n - 1 < w ? first + n - 1 : w - 1;
+        const int wide = right - left + 1, skip = left - first;
+        float16x4_t inside[RV_RUN];
+        ptrdiff_t above[RV_SHADOW_REACH + 1], below[RV_SHADOW_REACH + 1];
+        const uint8_t *from = t->base + (size_t)middle * t->pitch + (size_t)(left * size);
+        uint8_t copy[(2 * RV_SHADOW_REACH + 1) * RV_RUN * 8];
+        const int block = (wide + 3) / 4 * 4, room = left + block <= w;
+        for (int k = 0; k <= reach; ++k) {
+            const int a = row - k < 0 ? 0 : row - k < h ? row - k : h - 1, b = row + k < 0 ? 0 : row + k < h ? row + k : h - 1;
+            if (room)
+                above[k] = (ptrdiff_t)(a - middle) * (ptrdiff_t)t->pitch, below[k] = (ptrdiff_t)(b - middle) * (ptrdiff_t)t->pitch;
+            else { /* four at a time would go beyond the end of the row */
+                above[k] = (ptrdiff_t)(2 * k) * RV_RUN * 8, below[k] = k ? above[k] - RV_RUN * 8 : 0;
+                rv_shadow_row(t->base + (size_t)a * t->pitch, w, size, left, block, copy + above[k]);
+                if (k) rv_shadow_row(t->base + (size_t)b * t->pitch, w, size, left, block, copy + below[k]);
+            }
+        }
+        const int straight = skip == 0 && wide == n && block <= count * 8;
+        rv_shadow_sum(room ? from : copy, 0, above, below, weight, reach, half, block, straight ? sum : inside);
+        for (int i = straight ? n : 0; i < count * 8; ++i) {
+            const int k = i - skip;
+            sum[i] = straight ? sum[n - 1] : inside[k < 0 ? 0 : k < wide ? k : wide - 1];
+        }
+    }
+    const int swap = t->pf == 80u || t->pf == 81u;
+    const __fp16 alpha = half ? 1 : (__fp16)(1.0f / 255.0f), color = (__fp16)((half ? 1.0f : 1.0f / 255.0f) * R->blurEdr);
+    for (int i = 0; i < count; ++i) {
+        const float16x8x4_t p = vld4q_f16((const __fp16 *)(sum + i * 8));
+        to->p[i] = (rv_px){{rv_sat8(vmulq_n_f16(p.val[swap ? 2 : 0], color)), rv_sat8(vmulq_n_f16(p.val[1], color)),
+                            rv_sat8(vmulq_n_f16(p.val[swap ? 0 : 2], color)), rv_sat8(vmulq_n_f16(p.val[3], alpha))}};
+    }
+    return 1;
 }
 
 /* ---- functions of colors, as rv_texfn and rv_vcm_m ---- */

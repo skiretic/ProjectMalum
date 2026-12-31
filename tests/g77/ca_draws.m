@@ -3,6 +3,7 @@
  * GROUP: corners, blends, shadows, glass or edges. A case differs from the group's first one in the properties it names. For each draw
  * of the last picture: the names of the two functions, the vertices as they are fetched, and the bytes of each buffer, also
  * read as float and as half. "diff" of two cases shows what a property changes. Without CASE it lists the cases.
+ * HALF=1: drawn into half floats, as for a display; then SAVE's own copy of the whole picture stays black.
  * SAVE=FOLDER: the picture as raw BGRA8, 512 x 384, and as PNG; and for each pass the pictures that it reads and draws, with
  * all their levels, as raw rows (the text says size and format).
  * The plug-in only answers Core Animation's questions about the GPU, as in cpu_layers.m; it draws nothing here.
@@ -20,6 +21,16 @@ typedef void (^Change)(CALayer *root, id thing);
 static NSMutableArray *names_, *changes;
 static void add(NSString *name, Change c) { [names_ addObject:name], [changes addObject:[c copy]]; }
 #define SET(NAME, ...) add(NAME, ^(CALayer *root, id thing) { CALayer *l = thing; (void)l; __VA_ARGS__; })
+static CGImageRef noise(void) {
+    enum { N = 40 };
+    uint32_t *px = malloc(N * N * 4), at = 1;
+    for (int k = 0; k < N * N; k++) {
+        at = at * 1103515245u + 12345u;
+        const uint32_t a = at >> 16 & 255;
+        px[k] = a << 24 | (at >> 8 & 255) * a / 255 << 16 | (at >> 20 & 255) * a / 255 << 8 | (at >> 12 & 255) * a / 255;
+    }
+    return CGBitmapContextCreateImage(CGBitmapContextCreate(px, N, N, 8, N * 4, CGColorSpaceCreateWithName(kCGColorSpaceSRGB), kCGImageAlphaPremultipliedFirst | kCGBitmapByteOrder32Little));
+}
 static CALayer *group(const char *g, int which) {
     names_ = [NSMutableArray new], changes = [NSMutableArray new];
     CALayer *root = [CALayer layer];
@@ -79,6 +90,8 @@ for (NSString *n in [@"multiplyBlendMode screenBlendMode overlayBlendMode darken
         SET(@"path=ellipse", l.shadowPath = CGPathCreateWithEllipseInRect(l.bounds, NULL));
         SET(@"path=rectangle", l.shadowPath = CGPathCreateWithRect(CGRectMake(0, 0, 160, 120), NULL));
         SET(@"rounded", l.contents = nil, l.backgroundColor = grey(1, 1), l.cornerRadius = 24);
+        /* a picture whose colors and alpha are by chance, for what the passes do with each of them */
+        for (NSNumber *r in @[ @1, @3, @6, @10, @14, @20, @40 ]) SET(([NSString stringWithFormat:@"noise,shadowRadius=%@", r]), l.contents = (id)noise(), l.magnificationFilter = kCAFilterNearest, l.shadowRadius = r.doubleValue);
     } else if (!strcmp(g, "edges")) {
         CALayer *f = [NSClassFromString(@"CASDFLayer") layer], *s = [NSClassFromString(@"CASDFElementLayer") layer];
         f.frame = CGRectMake(40, 40, 300, 200), s.frame = CGRectMake(20, 20, 260, 160), s.cornerRadius = 50, s.cornerCurve = kCACornerCurveCircular;
@@ -218,6 +231,26 @@ static void table(const uint8_t *picture) {
         }
     }
 }
+/* Other bytes for the passes that blur a shadow. EDR=2: that half float in fragment buffer 6. MORE=1: weights of 1/4 after the last one
+ * of fragment buffer 1, and places 3 texels of 64 away. ONLY=2: weights of 0 but for the one with that number. */
+static void other_bytes(id<MTLRenderCommandEncoder> e) {
+    if (!on || !strstr([objc_getAssociatedObject(state_, &name_key) UTF8String] ?: "", "narrow_blur_")) return;
+    const char *edr = getenv("EDR"), *more = getenv("MORE"), *only = getenv("ONLY");
+    if (edr) {
+        const __fp16 v[8] = {atof(edr)};
+        [e setFragmentBytes:v length:sizeof(v) atIndex:6];
+    }
+    NSUInteger n = 0;
+    const uint8_t *was = at_(&fragment_[1], &n);
+    if ((!more && !only) || !was || n < 80) return;
+    struct { float at[8][2]; __fp16 weight[8]; uint8_t rest[192]; } b = {0};
+    memcpy(&b, was, MIN(n, sizeof(b)));
+    int used = 0;
+    while (used < 8 && b.weight[used]) used++;
+    for (int i = used; more && i < 8; i++) b.at[i][0] = b.at[i][1] = 3 / 64.f, b.weight[i] = .25;
+    for (int i = 0; only && i < 8; i++) if (i != atoi(only)) b.weight[i] = 0;
+    [e setFragmentBytes:&b length:sizeof(b) atIndex:1];
+}
 static void drawn(NSUInteger type, NSUInteger first, NSUInteger count, id<MTLBuffer> indices, NSUInteger offset, BOOL wide) {
     if (!on) return;
     printf("pass %d draw %d: %s, primitive %lu, %lu vertices\n", pass_number, draw_number++, [objc_getAssociatedObject(state_, &name_key) UTF8String] ?: "?", (unsigned long)type, (unsigned long)count);
@@ -300,10 +333,10 @@ static void take(id<MTLDevice> d) {
     TAKE(c, "setVertexBuffers:offsets:withRange:", void, (id, SEL, const id *, const NSUInteger *, NSRange), WITH(^(id o, const id *x, const NSUInteger *n, NSRange r) { for (NSUInteger k = 0; k < r.length; k++) vertex_[r.location + k] = (Bound){NULL, x[k], n[k], 0}; own(o, s, x, n, r); }))
     TAKE(c, "setFragmentTexture:atIndex:", void, (id, SEL, id, NSUInteger), WITH(^(id o, id x, NSUInteger i) { if (i < 16) textures_[i] = x; if (on && x) [read_ addObject:x]; own(o, s, x, i); }))
     TAKE(c, "setFragmentTextures:withRange:", void, (id, SEL, const id *, NSRange), WITH(^(id o, const id *x, NSRange r) { for (NSUInteger k = 0; k < r.length; k++) { if (r.location + k < 16) textures_[r.location + k] = x[k]; if (on && x[k]) [read_ addObject:x[k]]; } own(o, s, x, r); }))
-    TAKE(c, "drawPrimitives:vertexStart:vertexCount:", void, (id, SEL, NSUInteger, NSUInteger, NSUInteger), WITH(^(id o, NSUInteger y, NSUInteger f, NSUInteger n) { drawn(y, f, n, nil, 0, NO), own(o, s, y, f, n); }))
-    TAKE(c, "drawPrimitives:vertexStart:vertexCount:instanceCount:", void, (id, SEL, NSUInteger, NSUInteger, NSUInteger, NSUInteger), WITH(^(id o, NSUInteger y, NSUInteger f, NSUInteger n, NSUInteger k) { drawn(y, f, n, nil, 0, NO), own(o, s, y, f, n, k); }))
-    TAKE(c, "drawIndexedPrimitives:indexCount:indexType:indexBuffer:indexBufferOffset:", void, (id, SEL, NSUInteger, NSUInteger, NSUInteger, id, NSUInteger), WITH(^(id o, NSUInteger y, NSUInteger n, NSUInteger w, id x, NSUInteger f) { drawn(y, 0, n, x, f, w == 1), own(o, s, y, n, w, x, f); }))
-    TAKE(c, "drawIndexedPrimitives:indexCount:indexType:indexBuffer:indexBufferOffset:instanceCount:", void, (id, SEL, NSUInteger, NSUInteger, NSUInteger, id, NSUInteger, NSUInteger), WITH(^(id o, NSUInteger y, NSUInteger n, NSUInteger w, id x, NSUInteger f, NSUInteger k) { drawn(y, 0, n, x, f, w == 1), own(o, s, y, n, w, x, f, k); }))
+    TAKE(c, "drawPrimitives:vertexStart:vertexCount:", void, (id, SEL, NSUInteger, NSUInteger, NSUInteger), WITH(^(id o, NSUInteger y, NSUInteger f, NSUInteger n) { other_bytes(o), drawn(y, f, n, nil, 0, NO), own(o, s, y, f, n); }))
+    TAKE(c, "drawPrimitives:vertexStart:vertexCount:instanceCount:", void, (id, SEL, NSUInteger, NSUInteger, NSUInteger, NSUInteger), WITH(^(id o, NSUInteger y, NSUInteger f, NSUInteger n, NSUInteger k) { other_bytes(o), drawn(y, f, n, nil, 0, NO), own(o, s, y, f, n, k); }))
+    TAKE(c, "drawIndexedPrimitives:indexCount:indexType:indexBuffer:indexBufferOffset:", void, (id, SEL, NSUInteger, NSUInteger, NSUInteger, id, NSUInteger), WITH(^(id o, NSUInteger y, NSUInteger n, NSUInteger w, id x, NSUInteger f) { other_bytes(o), drawn(y, 0, n, x, f, w == 1), own(o, s, y, n, w, x, f); }))
+    TAKE(c, "drawIndexedPrimitives:indexCount:indexType:indexBuffer:indexBufferOffset:instanceCount:", void, (id, SEL, NSUInteger, NSUInteger, NSUInteger, id, NSUInteger, NSUInteger), WITH(^(id o, NSUInteger y, NSUInteger n, NSUInteger w, id x, NSUInteger f, NSUInteger k) { other_bytes(o), drawn(y, 0, n, x, f, w == 1), own(o, s, y, n, w, x, f, k); }))
     TAKE(c, "endEncoding", void, (id, SEL), WITH(^(id o) {
         own(o, s);
         if (!on || !folder || !now_) return;
@@ -354,7 +387,7 @@ int main(int argc, char **argv) {
         if (argc < 4) return 0;
         if (which < 0) return puts("no such case"), 2;
         id<MTLCommandQueue> q = [mac newCommandQueue];
-        MTLTextureDescriptor *t = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatBGRA8Unorm width:RW height:RH mipmapped:NO];
+        MTLTextureDescriptor *t = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:getenv("HALF") ? MTLPixelFormatRGBA16Float : MTLPixelFormatBGRA8Unorm width:RW height:RH mipmapped:NO];
         t.usage = MTLTextureUsageRenderTarget | MTLTextureUsageShaderRead, t.storageMode = MTLStorageModeShared;
         id<MTLTexture> x = [mac newTextureWithDescriptor:t];
         CARenderer *r = [CARenderer rendererWithMTLTexture:x options:@{kCARendererMetalCommandQueue : q}];
@@ -383,7 +416,7 @@ int main(int argc, char **argv) {
         }
         if (folder) {
             static uint8_t p[RW * RH * 4];
-            [x getBytes:p bytesPerRow:RW * 4 fromRegion:MTLRegionMake2D(0, 0, RW, RH) mipmapLevel:0];
+            if (!getenv("HALF")) [x getBytes:p bytesPerRow:RW * 4 fromRegion:MTLRegionMake2D(0, 0, RW, RH) mipmapLevel:0];
             NSString *at = [NSString stringWithFormat:@"%s/%s-%@", folder, argv[2], [@(argv[3]) stringByReplacingOccurrencesOfString:@" " withString:@"_"]];
             [[NSFileManager defaultManager] createDirectoryAtPath:at withIntermediateDirectories:YES attributes:nil error:nil];
             [[NSData dataWithBytes:p length:sizeof(p)] writeToFile:[at stringByAppendingString:@"/picture-512x384-format80.raw"] atomically:NO];
