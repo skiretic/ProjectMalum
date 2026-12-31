@@ -4037,6 +4037,34 @@ static bool sqrt_feeds_compare(LLVMValueRef root) {
     return false;
 }
 
+static bool calls(LLVMValueRef inst, const char *function) {
+    size_t n = 0;
+    LLVMValueRef f = LLVMIsACallInst(inst) ? LLVMGetCalledValue(inst) : NULL;
+    const char *name = f ? LLVMGetValueName2(f, &n) : "";
+    return n > strlen(function) && !memcmp(name, function, strlen(function));
+}
+
+/* fma(x, 1 / d, c / d): where x lies between two values that are d apart, as QuartzCore writes it before it clamps to 0..1.
+ * Its glass gives twice the same value, so d is 0: infinity plus NaN, which clamps to 0 with Metal. NIR would make
+ * (x + c) * (1 / d) of it, or 0 of c / d where it knows that c is 0: infinity, which clamps to 1. */
+static bool places_in_range(LLVMValueRef fma) {
+    if (!calls(fma, "air.fma.") && !calls(fma, "air.fast_fma.")) return false;
+    LLVMValueRef scale = LLVMGetOperand(fma, 1), offset = LLVMGetOperand(fma, 2);
+    return LLVMIsABinaryOperator(scale) && LLVMGetInstructionOpcode(scale) == LLVMFDiv &&
+           LLVMIsABinaryOperator(offset) && LLVMGetInstructionOpcode(offset) == LLVMFDiv &&
+           LLVMGetOperand(scale, 1) == LLVMGetOperand(offset, 1);
+}
+
+/* that fma, its two divisions, and the clamp: of a value that can only be NaN, NIR makes 1 if NaN doesn't count */
+static bool keeps_range_nan(LLVMValueRef inst) {
+    if (calls(inst, "air.saturate.") || calls(inst, "air.fast_saturate."))
+        return places_in_range(LLVMGetOperand(inst, 0));
+    if (LLVMGetInstructionOpcode(inst) != LLVMFDiv) return places_in_range(inst);
+    for (LLVMUseRef u = LLVMGetFirstUse(inst); u; u = LLVMGetNextUse(u))
+        if (places_in_range(LLVMGetUser(u))) return true;
+    return false;
+}
+
 static nir_def *copy_sign(nir_builder *b, nir_def *mag, nir_def *sgn) {
     return nir_ior(b, nir_iand_imm(b, mag, 0x7fffffff), nir_iand_imm(b, sgn, 0x80000000ll));
 }
@@ -4855,7 +4883,7 @@ static uint32_t fp_math(LLVMValueRef inst) {
 
 static void emit_inst(struct ctx *c, LLVMValueRef inst, struct outputs *outs) {
     nir_builder *b = &c->b;
-    b->fp_math_ctrl = fp_math(inst);
+    b->fp_math_ctrl = keeps_range_nan(inst) ? nir_fp_no_fast_math : fp_math(inst);
     const LLVMOpcode op = LLVMGetInstructionOpcode(inst);
     c->info->instructions++;
 #define OPD(i) getd(c, LLVMGetOperand(inst, i))
