@@ -30,6 +30,7 @@
     MalumV3DHeap *_rvHeap;
     NSUInteger _rvHeapOff;
     BOOL _rvNoMap, _rvAliasable;
+    BOOL _rvPrivate; /* what -storageMode says */
 }
 - (instancetype)initWithDevice:(MalumV3DMTLDevice *)dev conn:(mach_port_t)conn length:(NSUInteger)len;
 - (instancetype)initWithDevice:(MalumV3DMTLDevice *)dev

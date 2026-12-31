@@ -353,7 +353,12 @@ static int rv_set_owner(uint32_t identity) {
     rv_heap_release_range(_rvHeap, _rvHeapOff);
 }
 - (NSUInteger)allocatedSize { return _length; }
-- (NSUInteger)storageMode { return 0; }
+/* Private if the program asked for that, else shared. All of our memory can be shared, but Apple's OpenGL has a pool of buffers for each
+ * mode, and gives a buffer back to the one that its mode names: a private one that said "shared" was never used again. The draw that
+ * shows a window's picture needs one each time, so after some 5,000 pictures the kernel gave out no more (tests/g77/opengl.m shown). */
+- (NSUInteger)storageMode {
+    return _rvPrivate ? 2 : 0;
+}
 - (NSUInteger)cpuCacheMode { return 0; }
 - (NSUInteger)hazardTrackingMode {
     return 2; /* tracked: the default of a resource outside a heap */

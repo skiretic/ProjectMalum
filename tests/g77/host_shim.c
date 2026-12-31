@@ -9,6 +9,7 @@
 #include <sys/sysctl.h>
 #define SERVICE 0x6893
 #define CONNECTION 0x77
+#define WINDOWS 0x78 /* the client for OpenGL's window surfaces */
 #define TAKE(name) __attribute__((used, section("__DATA,__interpose"))) static const struct { const void *mine, *theirs; } take_##name = {(const void *)my_##name, (const void *)name}
 #define SIM(ret, name, ...) ret sim_##name(__VA_ARGS__); static ret my_##name(__VA_ARGS__)
 unsigned host_service(void) { return SERVICE; }
@@ -27,7 +28,7 @@ SIM(kern_return_t, IOConnectCallMethod, mach_port_t c, uint32_t m, const uint64_
 int host_failing; /* set by a program: every job that is waited for has failed, as long as it is set */
 SIM(kern_return_t, IOConnectCallScalarMethod, mach_port_t c, uint32_t m, const uint64_t *in, uint32_t nin, uint64_t *out, uint32_t *nout) {
     if (c == CONNECTION && host_failing && malum_plain_method(m) == MALUM_WAIT_SEQNO) return sim_IOConnectCallScalarMethod(c, m, in, nin, out, nout), kIOReturnIOError;
-    return (c == CONNECTION ? sim_IOConnectCallScalarMethod : IOConnectCallScalarMethod)(c, m, in, nin, out, nout); }
+    return (c == CONNECTION || c == WINDOWS ? sim_IOConnectCallScalarMethod : IOConnectCallScalarMethod)(c, m, in, nin, out, nout); }
 SIM(kern_return_t, IOConnectCallStructMethod, mach_port_t c, uint32_t m, const void *is, size_t isn, void *os, size_t *osn) {
     return (c == CONNECTION ? sim_IOConnectCallStructMethod : IOConnectCallStructMethod)(c, m, is, isn, os, osn); }
 SIM(kern_return_t, IOConnectMapMemory64, io_connect_t c, uint32_t t, task_port_t k, mach_vm_address_t *at, mach_vm_size_t *n, IOOptionBits o) {
@@ -36,7 +37,7 @@ SIM(kern_return_t, IOConnectUnmapMemory64, io_connect_t c, uint32_t t, task_port
     return (c == CONNECTION ? sim_IOConnectUnmapMemory64 : IOConnectUnmapMemory64)(c, t, k, at); }
 SIM(kern_return_t, IOServiceOpen, io_service_t s, task_port_t k, uint32_t t, io_connect_t *c) {
     return (s == SERVICE ? sim_IOServiceOpen : IOServiceOpen)(s, k, t, c); }
-SIM(kern_return_t, IOServiceClose, io_connect_t c) { return c == CONNECTION ? KERN_SUCCESS : IOServiceClose(c); }
+SIM(kern_return_t, IOServiceClose, io_connect_t c) { return c == CONNECTION || c == WINDOWS ? KERN_SUCCESS : IOServiceClose(c); }
 SIM(kern_return_t, IOObjectRelease, io_object_t o) { return o == SERVICE || o == CONNECTION ? KERN_SUCCESS : IOObjectRelease(o); }
 static kern_return_t my_IORegistryEntryGetRegistryEntryID(io_registry_entry_t e, uint64_t *id) {
     if (e != SERVICE) return IORegistryEntryGetRegistryEntryID(e, id);

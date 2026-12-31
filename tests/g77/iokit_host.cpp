@@ -355,7 +355,15 @@ void mf_iokit_push_lines(const void *at, size_t bytes) { pushed.emplace_back(at,
 void mf_iokit_lines_done(void) { for (auto &[at, bytes] : pushed) host().memory.clean_here(at, bytes); pushed.clear(); }
 kern_return_t IOConnectCallMethod(mach_port_t, uint32_t m, const uint64_t *in, uint32_t nin, const void *is, size_t isn, uint64_t *out,
                                   uint32_t *nout, void *os, size_t *osn) { return call(m, in, nin, is, isn, out, nout, os, osn); }
-kern_return_t IOConnectCallScalarMethod(mach_port_t, uint32_t m, const uint64_t *in, uint32_t nin, uint64_t *out, uint32_t *nout) {
+int host_no_windows; // a program sets it: the kernel doesn't know the window
+// The client for OpenGL's window surfaces (mt6893_gl_surface.cpp): one window of 640x480, and nobody shows its pictures.
+constexpr mach_port_t Windows = 0x78;
+kern_return_t IOConnectCallScalarMethod(mach_port_t c, uint32_t m, const uint64_t *in, uint32_t nin, uint64_t *out, uint32_t *nout) {
+    if (c == Windows) {
+        if (host_no_windows) return kIOReturnNotFound;
+        if (m == 100) out[0] = 640, out[1] = 480, out[2] = 4;
+        return m == 7 || m == 100 || m == 101 ? kIOReturnSuccess : kIOReturnUnsupported;
+    }
     uint32_t none = 0;
     return call(m, in, nin, nullptr, 0, out, nout ? nout : &none, nullptr, nullptr);
 }
@@ -374,7 +382,7 @@ kern_return_t IOConnectMapMemory64(io_connect_t, uint32_t type, task_port_t, mac
 }
 kern_return_t IOConnectUnmapMemory64(io_connect_t, uint32_t, task_port_t, mach_vm_address_t) { return kIOReturnSuccess; }
 io_service_t IOServiceGetMatchingService(mach_port_t, CFDictionaryRef d) { if (d) CFRelease(d); return 0x6893; }
-kern_return_t IOServiceOpen(io_service_t, task_port_t, uint32_t, io_connect_t *c) { *c = 0x77; return kIOReturnSuccess; }
+kern_return_t IOServiceOpen(io_service_t, task_port_t, uint32_t type, io_connect_t *c) { *c = type == 0x20 ? Windows : 0x77; return kIOReturnSuccess; }
 kern_return_t IOServiceClose(io_connect_t) { return kIOReturnSuccess; }
 kern_return_t IOObjectRelease(io_object_t) { return kIOReturnSuccess; }
 }

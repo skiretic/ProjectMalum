@@ -2,11 +2,13 @@
 /* Apple's OpenGL on our Metal device (AppleMetalOpenGLRenderer), against Apple's own software renderer in the same process.
  *   opengl list                     every renderer that OpenGL offers here, and which one a program gets that asks for none
  *   opengl draw [FOLDER]            scenes into framebuffer objects, no window; FOLDER: raw pictures, RGBA, 256 x 256
- *   opengl window [SECONDS] [vsync] a window with 2000 cubes for so long, 10 s if not given; prints frames a second (needs the session of a user)
+ *   opengl window [SECONDS] [vsync] a window with 2000 cubes for so long, 10 s if not given; prints frames a second (needs the session of a user). Fails if a command buffer does, or if buffers or
+ *                                   addresses of the GPU are used up little by little (more than 64 buffers, for which it needs a few hundred pictures)
  *   opengl PLUGIN.bundle answers    on a Mac: every message that the renderer knows and an object of Apple's GPU answers, ours answers too
  *   opengl PLUGIN.bundle families   the GPU families that a program which isn't Apple's OpenGL is told; must be FAMILIES (as before OpenGL came)
  *   opengl PLUGIN.bundle memory [FRAMES]  what a game does in each frame; the GPU memory that is in use must not grow (90 or more; G77_IDLE=1: no pictures). ONLY=n: one kind of work. POOL=1: an
  *                                   autorelease pool for each frame, which a program in C++ doesn't have
+ *   opengl PLUGIN.bundle shown [FRAMES]   the same for pictures that a window shows, without a window
  *   opengl PLUGIN.bundle points     [[point_coord]] in a Metal program, on this Mac's GPU and on ours
  * Exit: 0 right, 1 wrong pixels or an error, 3 no renderer that uses the GPU.
  * On a Mac: opengl PLUGIN.bundle list|draw: with the plug-in on the simulated GPU in place of this Mac's. ONLY=n: one scene; MAC=1: this Mac's own GPU. */
@@ -95,6 +97,13 @@ static GLuint texture(GLenum format, int w, int h, const void *from) {
     glGenTextures(1, &t), glBindTexture(GL_TEXTURE_2D, t), glTexImage2D(GL_TEXTURE_2D, 0, format, w, h, 0, GL_RGBA, GL_UNSIGNED_BYTE, from);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST), glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
     return t;
+}
+/* The kernel gives a buffer the lowest addresses where it fits, so those of a large one say how far the others reach. */
+static uint64_t reach(id<MTLDevice> d) {
+    id<MTLBuffer> b = [d newBufferWithLength:16 << 20 options:MTLResourceStorageModeShared];
+    const uint64_t at = b.gpuAddress;
+    [b release];
+    return at;
 }
 static uint8_t noise[1 << 16];
 static uint32_t dots[64];
@@ -486,7 +495,7 @@ static void live(uint64_t *bytes, unsigned *buffers) {
     *bytes = own.currentAllocatedSize, *buffers = 0;
 }
 /* A game's frame, each part by itself or all together. The buffers and textures stay the same: only what is in them changes. */
-static const char *works[] = {"glBufferData", "glBufferSubData", "glMapBufferRange", "uniform block", "texture buffer", "glTexSubImage2D", "framebuffers", "many draws", "new textures", "mipmaps", "buffers that change size", "new buffers", "new framebuffers", "glTexImage2D", "a window's surfaces"};
+static const char *works[] = {"glBufferData", "glBufferSubData", "glMapBufferRange", "uniform block", "texture buffer", "glTexSubImage2D", "framebuffers", "many draws", "new textures", "mipmaps", "buffers that change size", "new buffers", "new framebuffers", "glTexImage2D", "a window's surfaces", "a window"};
 enum { WORKS = sizeof(works) / sizeof(*works), VERTICES = 3000, SIDE = 128 };
 static void work(int n, int frame, const GLuint *b, const GLuint *t, const GLuint *f, const GLuint *p, const float *v) {
     static uint8_t texels[SIDE * SIDE * 4];
@@ -544,6 +553,21 @@ static void work(int n, int frame, const GLuint *b, const GLuint *t, const GLuin
         glClear(GL_COLOR_BUFFER_BIT), glDrawArrays(GL_TRIANGLES, 0, 3), glBindFramebuffer(GL_FRAMEBUFFER, f[0]), glDeleteFramebuffers(1, x + 1), glDeleteTextures(1, x);
         break;
     }
+    case 15: { /* the pictures of "window": 2,000 cubes, each with a uniform of its own */
+        static IOSurfaceRef both[2];
+        static GLuint x[2], g[2], d;
+        for (int i = 0; i < 2 && !d; i++) {
+            both[i] = IOSurfaceCreate((CFDictionaryRef)@{@"IOSurfaceWidth": @(W), @"IOSurfaceHeight": @(H), @"IOSurfaceBytesPerElement": @4, @"IOSurfacePixelFormat": @(0x42475241)});
+            glGenTextures(1, x + i), glBindTexture(GL_TEXTURE_RECTANGLE, x[i]), CGLTexImageIOSurface2D(CGLGetCurrentContext(), GL_TEXTURE_RECTANGLE, GL_RGBA, W, H, GL_BGRA, GL_UNSIGNED_INT_8_8_8_8_REV, both[i], 0);
+            glGenFramebuffers(1, g + i), glBindFramebuffer(GL_FRAMEBUFFER, g[i]), glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_RECTANGLE, x[i], 0);
+            if (i) glGenRenderbuffers(1, &d);
+        }
+        glUseProgram(p[3]), glBindFramebuffer(GL_FRAMEBUFFER, g[frame & 1]), glClear(GL_COLOR_BUFFER_BIT);
+        const GLint by = glGetUniformLocation(p[3], "by");
+        for (int i = 0; i < 2000; i++) glUniform4f(by, 1, 1, i / 2000.f, 0), glDrawArrays(GL_TRIANGLES, 0, 36);
+        glUniform4f(by, 1, 1, 1, 0), glEnable(GL_SCISSOR_TEST), glScissor(4, 4, 8, 8), glClear(GL_COLOR_BUFFER_BIT), glDisable(GL_SCISSOR_TEST), glBindFramebuffer(GL_FRAMEBUFFER, f[0]);
+        break;
+    }
     case 9: glUseProgram(p[3]), glBindTexture(GL_TEXTURE_2D, t[0]), glGenerateMipmap(GL_TEXTURE_2D), glDrawArrays(GL_TRIANGLES, 0, 3); break;
     }
 }
@@ -581,7 +605,7 @@ static int memory(int frames) {
                 if (k == n || n == WORKS) work(k, i, b, t, f, p, v);
             glFlush(), [pool drain];
             if (i == frames / 3) glFinish(), live(&early, &before);
-            if (i % MAX(frames / 6, 1) == 0) live(&bytes, &buffers), printf(" %llu KiB in %u,", bytes >> 10, buffers);
+            if (i % MAX(frames / 6, 1) == 0) live(&bytes, &buffers), printf(" %llu KiB in %u at %llu,", bytes >> 10, buffers, our_device ? reach(our_device) >> 20 : 0);
         }
         glFinish(), live(&bytes, &buffers);
         const GLenum e = glGetError();
@@ -594,6 +618,83 @@ static int memory(int frames) {
     return bad != 0;
 }
 #endif
+/* Buffers that are there: a driver gives out only so many, and a small one is hardly seen in the addresses. */
+static _Atomic int there;
+static IMP made, gone;
+static id buffer_made(id self, SEL c, NSUInteger n, NSUInteger options) {
+    id b = ((id (*)(id, SEL, NSUInteger, NSUInteger))made)(self, c, n, options);
+    there += b != nil;
+    return b;
+}
+static void buffer_gone(id self, SEL c) { there--, ((void (*)(id, SEL))gone)(self, c); }
+static id<MTLDevice> our_gpu(void) {
+#ifndef DEVICE
+    if (our_device) return our_device;
+#endif
+    return MTLCreateSystemDefaultDevice();
+}
+/* Command buffers that failed. Apple's OpenGL writes a line about each to the log, and the program never hears of it. */
+static _Atomic unsigned sent, failures;
+static IMP commit;
+static void counted(id self, SEL c) {
+    [self addCompletedHandler:^(id<MTLCommandBuffer> b) {
+        if (b.status == MTLCommandBufferStatusError && !failures++) printf("window: the first error, command buffer %u: %s\n", sent, b.error.localizedDescription.UTF8String);
+    }];
+    sent++, ((void (*)(id, SEL))commit)(self, c);
+}
+static void count_failures(id<MTLDevice> d) {
+    id<MTLCommandQueue> q = [d newCommandQueue];
+    Method m = class_getInstanceMethod(object_getClass([q commandBuffer]), @selector(commit));
+    commit = method_getImplementation(m), method_setImplementation(m, (IMP)counted);
+    id<MTLBuffer> b = [d newBufferWithLength:16 options:0];
+    m = class_getInstanceMethod(object_getClass(b), sel_registerName("dealloc"));
+    [b release];
+    gone = method_getImplementation(m), method_setImplementation(m, (IMP)buffer_gone);
+    m = class_getInstanceMethod(object_getClass(d), @selector(newBufferWithLength:options:));
+    made = method_getImplementation(m), method_setImplementation(m, (IMP)buffer_made);
+    [q release];
+}
+#ifndef DEVICE
+/* What a window's OpenGL draws into and shows, without a window: AppKit's surface of a view. Counts what the kernel has given out. */
+@interface NSObject (Surface)
+- (void)setSize:(CGSize)size;
+- (BOOL)attachCGLContext:(CGLContextObj)c;
+- (void)flushRect:(CGRect)r;
+@end
+extern int host_no_windows;
+static int shown(int frames) {
+    [NSApplication sharedApplication];
+    NSOpenGLPixelFormatAttribute a[] = {NSOpenGLPFADoubleBuffer, NSOpenGLPFAOpenGLProfile, NSOpenGLProfileVersion4_1Core, NSOpenGLPFAColorSize, 24, NSOpenGLPFADepthSize, 24, 0};
+    NSOpenGLPixelFormat *p = [[NSOpenGLPixelFormat alloc] initWithAttributes:a];
+    NSOpenGLContext *o = p ? [[NSOpenGLContext alloc] initWithFormat:p shareContext:nil] : nil;
+    CGLContextObj c = o.CGLContextObj;
+    if (!c) return printf("no context\n"), 3;
+    [o makeCurrentContext], say("shown");
+    NSObject *s = [[objc_getClass("NSCGLSurface") alloc] init];
+    [s setSize:CGSizeMake(640, 480)];
+    host_no_windows = 1; /* refused is all right, but OpenGL asks our device something then */
+    const BOOL refused = ![s attachCGLContext:c];
+    host_no_windows = 0;
+    if (!refused) return printf("shown: there is a surface that the kernel doesn't know\n"), 1;
+    const BOOL attached = [s attachCGLContext:c];
+    if (!attached || glCheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE) return printf("shown: no surface, attached %d\n", attached), 1;
+    count_failures(our_device);
+    program(plain_v, plain_f), vertices(tri, sizeof(tri)), glEnable(GL_DEPTH_TEST);
+    uint64_t bytes = 0, early = 0;
+    unsigned buffers = 0, before = 0;
+    for (int i = 1; i <= frames; i++) {
+        glViewport(0, 0, 640, 480), glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT), glDrawArrays(GL_TRIANGLES, 0, 6);
+        [s flushRect:CGRectMake(0, 0, 640, 480)];
+        if (i == frames / 3) glFinish(), live(&early, &before);
+        if (i % MAX(frames / 6, 1) == 0) live(&bytes, &buffers), printf("shown: picture %d, %llu KiB in %u buffers, addresses up to %llu MiB\n", i, bytes >> 10, buffers, reach(our_device) >> 20);
+    }
+    glFinish(), live(&bytes, &buffers);
+    const int more = (int)(buffers - before);
+    printf("shown: %d buffers more over two thirds of %d pictures, %u of %u command buffers failed%s\n", more, frames, failures, sent, more >= 32 || failures ? "  WRONG" : "");
+    if (more >= 32) host_sizes();
+    return more >= 32 || failures || glGetError();
+}
+#endif
 static double now(void) { return CACurrentMediaTime(); }
 static int window(double seconds, bool vsync) {
     enum { CUBES = 2000 };
@@ -603,7 +704,13 @@ static int window(double seconds, bool vsync) {
     NSWindow *w = [[NSWindow alloc] initWithContentRect:NSMakeRect(60, 60, 640, 480) styleMask:NSWindowStyleMaskTitled backing:NSBackingStoreBuffered defer:NO];
     NSOpenGLView *v = f && w ? [[NSOpenGLView alloc] initWithFrame:NSMakeRect(0, 0, 640, 480) pixelFormat:f] : nil;
     if (!v) return printf("no window or no pixel format\n"), 1;
-    w.title = @"OpenGL", w.contentView = v, [w orderFrontRegardless], [NSApp finishLaunching];
+    w.title = @"OpenGL", w.contentView = v;
+    [w orderFrontRegardless], [NSApp finishLaunching];
+    const id<MTLDevice> gpu = our_gpu();
+    const unsigned long every = getenv("EVERY") ? atol(getenv("EVERY")) : 500;
+    uint64_t first = 0, last_at = 0;
+    int had = 0;
+    count_failures(gpu);
     [v.openGLContext makeCurrentContext], say("window");
     [v.openGLContext setValues:&(GLint){vsync} forParameter:NSOpenGLContextParameterSwapInterval];
     static float box[36 * 8];
@@ -628,12 +735,21 @@ static int window(double seconds, bool vsync) {
         if (frames == 5) glReadPixels(8, 8, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, mid);
         [v.openGLContext flushBuffer];
         if (glGetError()) return printf("window: an OpenGL error in picture %lu\n", frames), 1;
+        if (frames % every == every / 10) {
+            last_at = reach(gpu);
+            if (!first) first = last_at, had = there;
+            printf("window: picture %lu, %d buffers since the first one, the GPU's addresses are used up to %llu MiB, %u of %u command buffers failed\n", frames, there, last_at >> 20, failures, sent);
+        }
     }
     const double took = now() - begin;
     const bool right = abs(mid[0] - 255) < 3 && abs(mid[1] - 128) < 3 && abs(mid[2] - 64) < 3;
     printf("window: %lu pictures of %d cubes in %.1f s, %.1f a second, the longest wait %.0f ms, the corner is %s\n", frames, CUBES, took, frames / took, longest * 1e3, right ? "right" : "WRONG");
-    [w orderOut:nil];
-    return !right;
+    [w orderOut:nil], glFinish();
+    last_at = reach(gpu);
+    const bool grows = !last_at || last_at > first + (64 << 20) || there > had + 64;
+    printf("window: %u of %u command buffers failed, %d buffers more than after the first %lu pictures, addresses used up to %llu MiB then and %llu at the end%s\n", failures, sent, there - had, every / 10, first >> 20,
+           last_at >> 20, failures || grows ? "  WRONG" : "");
+    return !right || failures || grows;
 }
 int main(int argc, char **argv) {
     setvbuf(stdout, NULL, _IOLBF, 0);
@@ -661,6 +777,7 @@ int main(int argc, char **argv) {
         else if (!strcmp(what, "answers")) r = answers();
         else if (!strcmp(what, "families")) r = families();
         else if (!strcmp(what, "points")) r = points();
+        else if (!strcmp(what, "shown")) r = shown(argc > 2 ? atoi(argv[2]) : 180);
         else if (!strcmp(what, "memory")) r = memory(argc > 2 ? atoi(argv[2]) : 180);
 #endif
         printf("%s: %s\n", what, r == 0 ? "PASSED" : r == 3 ? "NO GPU RENDERER" : "FAILED");

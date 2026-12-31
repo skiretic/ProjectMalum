@@ -715,10 +715,13 @@ static BOOL rv_bc_textures(void) {
 }
 - (id)newBufferWithLength:(NSUInteger)length options:(NSUInteger)options {
     /* private storage (2 << 4): the app gets no pointer, so the CPU maps it only if the driver needs to */
-    return [[MalumV3DBuffer alloc] initWithDevice:self
-                                             conn:gDev.conn
-                                           length:length
-                                            noMap:!gIsWindowServer && (options & 0xF0u) == 0x20u];
+    const BOOL private = !gIsWindowServer && (options & 0xF0u) == 0x20u;
+    MalumV3DBuffer *b = [[MalumV3DBuffer alloc] initWithDevice:self
+                                                          conn:gDev.conn
+                                                        length:length
+                                                         noMap:private];
+    if (b) b->_rvPrivate = private;
+    return b;
 }
 - (id)newBufferWithBytes:(const void *)ptr length:(NSUInteger)length options:(NSUInteger)options {
     MalumV3DBuffer *b = [self newBufferWithLength:length options:options];
