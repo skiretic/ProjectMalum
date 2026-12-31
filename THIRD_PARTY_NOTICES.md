@@ -33,6 +33,9 @@ by [mip_air_gen.m](tests/graphics/mfcs/mip_air_gen.m).
 [Mesa licenses](licenses/mesa.txt), pinned as the submodule `third_party/valkyrie`.
 The descriptor encoder `drivers/experimental/mali-g77/metal/g77_desc.h` was written from Mesa's
 description of the v9 descriptors, and its test compares both.
+Parts of the back end follow Malum's V3D back end and compositor (`drivers/v3d71/metal/v3d/`,
+`drivers/v3d71/metal/compositor/`), by Cosmo for [Pectin](licenses/pectin.txt) and cam396 for [Malum](LICENSE), both MIT.
+The files say so.
 
 ### Generated AIR headers in `drivers/v3d71/air2v3d/runtime/`
 
