@@ -6,6 +6,25 @@
  * with the smooth union blend ("Bdfu"); a later pass turns the SDF into rim highlights ("Tdkf").
  * Distances are in texcoord units (QuartzCore passes pixel-sized texcoords), negative inside. */
 
+/* The direction outwards: the edge's, or by A[3] the one from the middle, then turned by A1 */
+static void rv_sdf_direction(float u, float v, const float *A, const float edge[2], float o[2]) {
+    float n2x = u, n2y = A[1] != 0.0f ? A[0] * v / A[1] : v;
+    float l2 = n2x * n2x + n2y * n2y;
+    if (l2 > 0.0f) {
+        l2 = 1.0f / __builtin_sqrtf(l2);
+        n2x *= l2;
+        n2y *= l2;
+    }
+    float nx = edge[0] + (n2x - edge[0]) * A[3], ny = edge[1] + (n2y - edge[1]) * A[3];
+    float ln = nx * nx + ny * ny;
+    if (ln > 0.0f) {
+        ln = 1.0f / __builtin_sqrtf(ln);
+        nx *= ln;
+        ny *= ln;
+    }
+    o[0] = A[4] * nx + A[5] * ny;
+    o[1] = A[6] * nx + A[7] * ny;
+}
 /* Rectangle half extents and normal roundness in A0, normal transform in A1.
  * Output (distance, transformed normal.xy, 1). */
 /* The same with continuous corners: straightness and radius in A2. */
@@ -18,24 +37,9 @@ static void rv_sdf_image(int in, float u, float v, const float *A, float o[4]) {
     r[1] = qx > qy ? 1.0f : 0.0f;
     r[2] = qx > qy ? 0.0f : 1.0f;
     if (in == RV_IN_SCD) rv_supercircle_sdf(ax, ay, A, A + 8, r);
-    float n1x = r[1] * sx, n1y = r[2] * sy;
-    float n2x = u, n2y = A[1] != 0.0f ? A[0] * v / A[1] : v;
-    float l2 = n2x * n2x + n2y * n2y;
-    if (l2 > 0.0f) {
-        l2 = 1.0f / __builtin_sqrtf(l2);
-        n2x *= l2;
-        n2y *= l2;
-    }
-    float nx = n1x + (n2x - n1x) * A[3], ny = n1y + (n2y - n1y) * A[3];
-    float ln = nx * nx + ny * ny;
-    if (ln > 0.0f) {
-        ln = 1.0f / __builtin_sqrtf(ln);
-        nx *= ln;
-        ny *= ln;
-    }
+    const float edge[2] = {r[1] * sx, r[2] * sy};
     o[0] = r[0];
-    o[1] = A[4] * nx + A[5] * ny;
-    o[2] = A[6] * nx + A[7] * ny;
+    rv_sdf_direction(u, v, A, edge, o + 1);
     o[3] = 1.0f;
 }
 
@@ -122,12 +126,24 @@ static int rv_dkf(const float *U, const float *sdf, float fwScale, float o[4]) {
     return 1;
 }
 
+static inline float rv_clampf(float v, float low, float high) {
+    return v < low ? low : v > high ? high : v;
+}
+/* Where image 0 is read: in a gradient's row of colors, or held inside a rectangle */
+static inline void rv_place(const RvRaster *R, float *u, float *v) {
+    if (R->gradient == RV_COORD_CLAMP) {
+        *u = rv_clampf(*u, R->within[0], R->within[2]);
+        *v = rv_clampf(*v, R->within[1], R->within[3]);
+    } else {
+        rv_gradient_coordinates(R->gradient, u, v);
+    }
+}
 static void rv_sample_h4(const RvTex *T, float u, float v, float o[4]);
 static inline uint32_t rv_sample(const RvTex *t, float u, float v);
 /* Stage-0 SDF sample for the float path: analytic rectangle SDFs, a raw RGBA16Float SDF texture,
  * or a texture-encoded SDF decoded with Uniform.image_arg[0] (dfr: from rgb, dfa: distance from alpha). */
 static void rv_sdf_sample(const RvRaster *R, float u, float v, float sd[4]) {
-    if (R->gradient) rv_gradient_coordinates(R->gradient, &u, &v);
+    if (R->gradient) rv_place(R, &u, &v);
     if (R->qcIn0 == RV_IN_RSD || R->qcIn0 == RV_IN_SCD) {
         rv_sdf_image(R->qcIn0, u, v, R->stArg[0], sd);
         return;
@@ -353,6 +369,11 @@ static uint32_t rv_vblur_pixel(const RvRaster *R, float u0, float v0, float u1, 
     return rv_pack_f4(c[2] * fade * e, c[1] * fade * e, c[0] * fade * e, c[3] * fade);
 }
 
+/* Outside the picture there is nothing: how much of a filtered place lies inside. The rest of it repeats the edge. */
+static float rv_part_inside(float u, int size) {
+    const float s = u * (float)size, left = s + 0.5f, right = (float)size - s + 0.5f;
+    return rv_satf(left < right ? left : right);
+}
 /* downsample_{4,6,8}_frag_lph / single_pass_blur_3_lph / narrow_blur_N_frag_lph: multi-tap bilinear weighted average
  * (normalized tc0 + off[k]), optional divide-by-alpha (the last two), then rgb *= edr_scale. */
 static uint32_t rv_blur_pixel(const RvRaster *R, float u0, float v0) {
@@ -369,6 +390,11 @@ static uint32_t rv_blur_pixel(const RvRaster *R, float u0, float v0) {
         float sx = (R->blurSym == 1 ? sg == 1 : sg >= 2) ? -1.0f : 1.0f;
         float sy = (R->blurSym == 1 ? sg == 1 : (sg & 1)) ? -1.0f : 1.0f;
         float su = u0 + sx * R->blurOff[2 * tk], sv = v0 + sy * R->blurOff[2 * tk + 1];
+        if (R->blurHeld) {
+            su = rv_clampf(su, R->within[0], R->within[2]);
+            sv = rv_clampf(sv, R->within[1], R->within[3]);
+        }
+        if (R->blurZero) w *= rv_part_inside(su, R->t0.w) * rv_part_inside(sv, R->t0.h);
         if (isH4) {
             float t[4];
             rv_sample_h4(&R->t0, su, sv, t);
@@ -446,7 +472,7 @@ static float rv_turned_corner(const float *slope, float u, float v, const float 
 }
 static inline uint32_t rv_qc_input(const RvRaster *R, int in, const RvTex *t, int hasT, float u, float v,
                                    float pu, float pv, int stage, uint32_t dpx) {
-    if (R->gradient && stage == 0) rv_gradient_coordinates(R->gradient, &u, &v);
+    if (R->gradient && stage == 0) rv_place(R, &u, &v);
     if (R->turned[stage & 1] && !RV_IN_TEXTURED(in)) rv_turned_steps(R->slope[stage & 1], in, u, v, &pu, &pv);
     switch (in) {
     case RV_IN_DST:
@@ -553,7 +579,7 @@ static void fragment_input(const RvRaster *r, int slot, float u, float v, float 
         for (int i = 0; i < 4; ++i)
             out[i] = dst[i];
     } else if (present && t->pf == 115u && (input == RV_IN_SRC || input == RV_IN_ALP)) {
-        if (r->gradient && slot == 0) rv_gradient_coordinates(r->gradient, &u, &v);
+        if (r->gradient && slot == 0) rv_place(r, &u, &v);
         rv_sample_h4(t, u, v, out);
         if (input != RV_IN_SRC) out[0] = out[1] = out[2] = out[3];
     } else {

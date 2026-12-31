@@ -802,6 +802,8 @@ static BOOL rv_reads_outside(const RvVert *v, const uint8_t *ok, NSUInteger n, M
     /* ---- raster state ---- */
     RvRaster R;
     memset(&R, 0, sizeof(R));
+    RvGlass glass;
+    memset(&glass, 0, sizeof(glass));
     R.dst = (uint8_t *)_colorTex->_contents;
     R.dstPitch = _colorTex->_pitch;
     R.dstLen = _colorTex->_bytesLen;
@@ -1306,7 +1308,7 @@ static BOOL rv_reads_outside(const RvVert *v, const uint8_t *ok, NSUInteger n, M
                      R.fs == RV_FS_SHADOW_ALPHA || R.fs == RV_FS_VBLUR || R.fs == RV_FS_BLUR ||
                      (R.fs == RV_FS_QC && RV_IN_TEXTURED(R.qcIn0)));
         int uses1 =
-            (R.fs == RV_FS_TEX_MASK || R.fs == RV_FS_GLASS_TEX ||
+            (R.fs == RV_FS_TEX_MASK || R.fs == RV_FS_GLASS_TEX || R.fs == RV_FS_GLASS_WHOLE ||
              (R.fs == RV_FS_QC && (R.qcOp != RV_OP_IMG || R.texFn == RV_TF_MIX) && RV_IN_TEXTURED(R.qcIn1)));
         /* a draw that reads the destination must not post-process storage we never filled (e.g. a
          * colour matrix over an un-run blur): it would mark the garbage as valid */
@@ -1328,6 +1330,21 @@ static BOOL rv_reads_outside(const RvVert *v, const uint8_t *ok, NSUInteger n, M
             return YES;
         }
     }
+#if defined(MALUM_CPU_METAL) && !defined(MALUM_G77_METAL)
+    /* rv_reads_outside: there is no GPU to run the shader itself, so the rectangle is applied here */
+    if (_readsOutside && R.fs == RV_FS_QC && !R.gradient) {
+        const uint8_t *from = _fragmentData[1].length ? malum_inline_bytes(&_fragmentData[1]) : NULL;
+        NSUInteger length = _fragmentData[1].length;
+        if (!from && _fbufs[1] && _fbufs[1]->_contents && _foffs[1] < _fbufs[1]->_length) {
+            from = (const uint8_t *)_fbufs[1]->_contents + _foffs[1];
+            length = _fbufs[1]->_length - _foffs[1];
+        }
+        if (from && length >= 208) {
+            memcpy(R.within, from + 192, sizeof(R.within)); /* Uniform.coord_arg */
+            if (R.within[0] <= R.within[2] && R.within[1] <= R.within[3]) R.gradient = RV_COORD_CLAMP;
+        }
+    }
+#endif
     if (R.fs == RV_FS_QC) {
         int need0 = RV_IN_TEXTURED(R.qcIn0);
         int need1 = (R.qcOp != RV_OP_IMG || R.texFn == RV_TF_MIX) && RV_IN_TEXTURED(R.qcIn1);
@@ -1335,7 +1352,7 @@ static BOOL rv_reads_outside(const RvVert *v, const uint8_t *ok, NSUInteger n, M
             R.hasT0 = rv_tex_from(&R.t0, tex0, _fragSamp[s0Slot]);
             R.t0.around = R.gradient == RV_COORD_CONIC;
             if (R.t0.mip && (pso->_rvMipFour & 1u)) R.t0.mip = MFWS_MIP_FOUR;
-            if (R.hasT0 && R.t0.normalized < 0) R.t0.normalized = (R.gradient || tcMax <= 1.5f) ? 1 : 0;
+            if (R.hasT0 && R.t0.normalized < 0) R.t0.normalized = ((R.gradient && R.gradient != RV_COORD_CLAMP) || tcMax <= 1.5f) ? 1 : 0;
         }
         if (need1) {
             R.hasT1 = rv_tex_from(&R.t1, tex1, _fragSamp[s1Slot]);
@@ -1492,11 +1509,43 @@ static BOOL rv_reads_outside(const RvVert *v, const uint8_t *ok, NSUInteger n, M
             bu = (const uint8_t *)_fbufs[1]->_contents + _foffs[1];
             bl = _fbufs[1]->_length - _foffs[1];
         }
+        const int mip = pso->_rvBlurKind == RV_BLUR_MIP;
         const int kind = pso->_rvBlurKind, pairs = kind > RV_BLUR_PAIRS ? kind - RV_BLUR_PAIRS : 0;
         /* DownsampleBlurUniforms: off @0, w @64 (80 bytes); NarrowBlurUniforms adds divide_alpha @80 (88 bytes) */
         int bOk =
-            R.hasT0 && bu && bl >= (kind == RV_BLUR_NARROW3 || pairs ? 82u : 80u) && !rv_off_word("blur");
-        if (bOk) {
+            R.hasT0 && bu && bl >= (mip ? 12u : kind == RV_BLUR_NARROW3 || pairs ? 82u : 80u) && !rv_off_word("blur");
+        if (bOk && mip) {
+            /* { float level, stepX, stepY; float4 held at 16 }: 13 places, given here as pairs around the middle */
+            static const float places[7][3] = {{0, 0, 0.0527345f},           {1, 0, 0.0902099f},
+                                               {0, 1, 0.0902099f},           {1, 1, 0.0770874f},
+                                               {1, -1, 0.0770874f},          {2, 0, 0.0563354f},
+                                               {0, 2, 0.0563354f}};
+            float u[8] = {0};
+            memcpy(u, bu, bl < sizeof(u) ? bl : sizeof(u));
+            uint8_t *lp = NULL;
+            NSUInteger lpitch = 0, lw = 0, lh = 0;
+            const int held = rv_name_has([pso->_fragName UTF8String], "_clamp_");
+            bOk = (!held || bl >= sizeof(u)) && rv_isfinite(u[1]) && rv_isfinite(u[2]) && (held || (u[0] >= 0.0f && u[0] < 16.0f)) &&
+                  malum_tex_level(tex0, held ? 0 : (NSUInteger)(u[0] + 0.5f), &lp, &lpitch, &lw, &lh);
+            if (bOk) {
+                R.t0.base = lp;
+                R.t0.pitch = lpitch;
+                R.t0.len = lpitch * lh;
+                R.t0.w = (int)lw;
+                R.t0.h = (int)lh;
+                R.t0.linear = 1;
+                R.t0.nearest = 0;
+                R.blurTaps = 7;
+                R.blurSym = R.blurZero = 1;
+                for (int k = 0; k < 7; ++k) {
+                    R.blurOff[2 * k] = 1.960086f * places[k][0] * u[1];
+                    R.blurOff[2 * k + 1] = 1.960086f * places[k][1] * u[2];
+                    R.blurW[k] = places[k][2];
+                }
+                R.blurHeld = held;
+                memcpy(R.within, u + 4, sizeof(R.within));
+            }
+        } else if (bOk) {
             /* read only the fields the real shader reads (unused offsets/weights are often uninitialised) */
             float off[16], w[8];
             const int nOff = pairs                                         ? pairs
@@ -1570,6 +1619,61 @@ static BOOL rv_reads_outside(const RvVert *v, const uint8_t *ok, NSUInteger n, M
             rv_note_skip(pso, "(blur)", _colorTex->_width, _colorTex->_height);
             return YES;
         }
+    } else if (R.fs == RV_FS_GLASS_WHOLE) {
+        const uint8_t *from[10] = {NULL};
+        NSUInteger length[10] = {0};
+        for (int k = 1; k < 10; ++k) {
+            if (_fragmentData[k].length) {
+                from[k] = malum_inline_bytes(&_fragmentData[k]);
+                length[k] = _fragmentData[k].length;
+            } else if (_fbufs[k] && _fbufs[k]->_contents && _foffs[k] < _fbufs[k]->_length) {
+                from[k] = (const uint8_t *)_fbufs[k]->_contents + _foffs[k];
+                length[k] = _fbufs[k]->_length - _foffs[k];
+            }
+        }
+        glass.parts = pso->_rvGlassParts;
+        const int drawn = glass.parts & RV_GLASS_DRAWN;
+        R.hasT0 = rv_tex_from(&R.t0, tex0, NULL);
+        R.hasT1 = !drawn && rv_tex_from(&R.t1, tex1, NULL);
+        R.t1.normalized = R.t1.linear = 1;
+        glass.half = R.t0.pf == 115u;
+        glass.swap = R.t0.pf == 80u || R.t0.pf == 81u;
+        rv_tex_sync_for_cpu(tex0);
+        rv_tex_sync_for_cpu(tex1);
+        while (R.hasT0 && (glass.half || glass.swap || R.t0.pf == 70u || R.t0.pf == 71u) &&
+               glass.levels < RV_GLASS_LEVELS) {
+            uint8_t *lp = NULL;
+            NSUInteger lpitch = 0, lw = 0, lh = 0;
+            if (!malum_tex_level(tex0, (NSUInteger)glass.levels, &lp, &lpitch, &lw, &lh)) break;
+            glass.level[glass.levels++] = (RvGlassLevel){lp, lpitch, (int)lw, (int)lh};
+        }
+        float edr = 1.0f;
+        if (from[6] && length[6] >= 2) {
+            edr = rv_glass_half(from[6], 0);
+            if (!rv_isfinite(edr) || edr <= 0.0f || edr >= 16.0f) edr = 1.0f;
+        }
+        const float step = rv_glass_step(verts, vok, cnt, pt != 3u, !drawn, drawn ? 1.0f : (float)R.t1.w,
+                                         drawn ? 1.0f : (float)R.t1.h) *
+                           (drawn ? 1.0f : rv_glass_texel_step(&R.t1));
+        if ((!drawn && !R.hasT1) || !rv_glass_setup(&glass, from[1], length[1], from[9], length[9], edr, step)) {
+            if (rv_trace_on())
+                RV_LOG("  glass refused: parts=%d levels=%d pf=%lu shape=%d bytes=%lu,%lu blur=%g shadow=%g", glass.parts,
+                       glass.levels, (unsigned long)R.t0.pf, R.hasT1, (unsigned long)length[1], (unsigned long)length[9],
+                       glass.blur, glass.shadowScale);
+            if (verts != stackVerts) free(verts);
+            if (vok != stackOk) free(vok);
+            ++gRvStatSkips;
+            rv_note_skip(pso, "(glass)", _colorTex->_width, _colorTex->_height);
+            return YES;
+        }
+        R.glass = &glass;
+        if (rv_trace_on())
+            RV_LOG("  glass parts=%d mode=%d levels=%d %dx%d deep=%g far=%g step=%g lod=%g blur=%g bend=%g,%g face=%g "
+                   "luma=%g shadow=%g ring=%g light=%g fill=%d,%g,%g,%g,%g tone=%g",
+                   glass.parts, glass.mode, glass.levels, glass.level[0].w, glass.level[0].h, glass.deep, glass.far,
+                   glass.step, glass.deepLod, glass.blur, glass.bend[0][0], glass.bendPart, glass.facePart, glass.luma,
+                   glass.shadowPart, glass.ringPart, glass.lightDepth, glass.fill,
+                   glass.fillLod, glass.fillLight, glass.fillDark, glass.fillAll, glass.tonePart);
     } else if (R.fs == RV_FS_GLASS_TEX) {
         R.hasT1 = rv_tex_from(&R.t1, tex1, _fragSamp[s1Slot]);
         if (!R.hasT1) {

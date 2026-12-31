@@ -299,6 +299,19 @@ static inline __attribute__((always_inline)) void rv_raster_any(RvRaster *R, con
             }
             continue;
         }
+        if (R->fs == RV_FS_GLASS_WHOLE) {
+            const float place[2][3][2] = {{{u0, v0}, {du0x, dv0x}, {du0y, dv0y}},
+                                          {{u1, v1}, {du1x, dv1x}, {du1y, dv1y}}};
+            const int first = R->glass->parts & RV_GLASS_DRAWN ? 0 : 1; /* the shape's coordinates */
+            float from[3][4];
+            for (int k = 0; k < 3; ++k)
+                for (int c = 0; c < 2; ++c) {
+                    from[k][c] = place[first][k][c];
+                    from[k][2 + c] = place[!first][k][c];
+                }
+            rv_glass_row(R, row, px0, n, py, from[0], from[1], from[2]);
+            continue;
+        }
         if (R->sdfPath) {
             /* float SDF path (spec: rv_sdf_image, rv_sample_h4, rv_sdf_union, rv_dkf) */
             float sw = 1.0f, sh = 1.0f;
@@ -824,10 +837,6 @@ static void rv_raster_band(void *context, size_t i) {
 /* A picture that is drawn into while it is read: the order of the rows then matters. */
 static int rv_reads_target(const RvRaster *R, const RvTex *t, int has) {
     return has && t->base < R->dst + R->dstLen && R->dst < t->base + t->len;
-}
-
-static float rv_clampf(float v, int low, int high) {
-    return v > (float)low ? (v < (float)high ? v : (float)high) : (float)low; /* not a number: low */
 }
 
 static void rv_raster_tri(RvRaster *R, const RvVert *a, const RvVert *b, const RvVert *c) {

@@ -576,7 +576,8 @@ struct RvFcVal {
     uint8_t _rvMipFour; /* bit s: stage image s has the filter "Fmb" (MFWS_MIP_FOUR) */
     uint8_t _rvGradient; /* RV_COORD_RADIAL or RV_COORD_CONIC: stage image 0 is a gradient's row of colors */
     uint8_t _rvClamps;  /* stage image 0 is clamped to a rectangle ("Ccl") */
-    int _rvGlassTint;   /* 1 fixed tint, 2 analytic shape, 3 texture-backed shape */
+    int _rvGlassTint;   /* 1 fixed tint, 2 analytic shape, 3 texture-backed shape, 4 as QuartzCore draws it */
+    int _rvGlassParts;  /* RV_GLASS_* */
     int _rvPlusD;       /* "Bpld" in the fragment name: plus-darker blend done in the shader */
     int _rvTexFn;       /* RV_TF_*: extra texture-stage function ("Tmpc" luminance curve, ...) */
     int _rvBlendFn;     /* RV_BF_*: in-shader blend ("Bvcm" vibrant colour matrix of the destination) */

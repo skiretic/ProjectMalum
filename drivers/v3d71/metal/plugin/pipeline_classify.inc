@@ -509,6 +509,8 @@ static const char *rv_fs_name(int fs) {
         return "glass";
     case RV_FS_GLASS_TEX:
         return "glass-tex";
+    case RV_FS_GLASS_WHOLE:
+        return "glass-whole";
     case RV_FS_VBLUR:
         return "vblur";
     case RV_FS_BLUR:
@@ -625,6 +627,22 @@ static void malum_rv_classify(MalumV3DRenderPipelineState *pso) {
         pso->_rvTexMatrix = 1;
         pso->_rvBlurTaps = 1;
         pso->_rvBlurKind = rv_narrow_blur_kind(fn);
+    } else if (strcmp(vn, "downsample_blur_vert_lph") == 0 && pso->_rvVdValid &&
+               (strcmp(fn, "variable_blur_downsample_frag_lph") == 0 ||
+                strcmp(fn, "variable_blur_clamp_downsample_frag_lph") == 0)) {
+        /* what is behind glass, from level to level */
+        vs = RV_VS_QC_SPC;
+        qc = 1;
+        pso->_rvTexMatrix = 1;
+        pso->_rvBlurTaps = 1;
+        pso->_rvBlurKind = RV_BLUR_MIP;
+    } else if ((strcmp(vn, "sdf_filter_vert_lph") == 0 || strcmp(vn, "variable_blur_vert_lph") == 0) &&
+               malum_has_prefix(fn, "glass_background_") && pso->_rvVdValid && !sNoGlass) {
+        vs = RV_VS_QC_SPC;
+        qc = 1;
+        pso->_rvTexMatrix = strcmp(vn, "sdf_filter_vert_lph") != 0;
+        pso->_rvGlassTint = 4;
+        pso->_rvGlassParts = rv_glass_parts(fn);
 #endif
     } else if ((strcmp(vn, "sdf_filter_vert_lph") == 0 || strcmp(vn, "variable_blur_vert_lph") == 0) &&
                malum_has_prefix(fn, "glass_background") && pso->_rvVdValid && !sNoGlass) {
@@ -652,7 +670,8 @@ static void malum_rv_classify(MalumV3DRenderPipelineState *pso) {
             fs = RV_FS_VBLUR;
         } else if (malum_has_prefix(fn, "glass_") && rv_contains(fn, "background") && !sNoGlass) {
             /* Analytic SDF glass -> RV_FS_GLASS; texture-backed SDF glass -> RV_FS_GLASS_TEX. */
-            fs = (pso->_rvGlassTint == 3)   ? RV_FS_GLASS_TEX
+            fs = (pso->_rvGlassTint == 4)   ? RV_FS_GLASS_WHOLE
+                 : (pso->_rvGlassTint == 3) ? RV_FS_GLASS_TEX
                  : (pso->_rvGlassTint == 2) ? RV_FS_GLASS
                                             : RV_FS_COLOR;
             if (!pso->_rvGlassTint) pso->_rvGlassTint = 1;

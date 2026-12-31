@@ -10,6 +10,7 @@
 #include "vblur_window.h"
 #include "plugin/raster_pixels.inc"
 #include "plugin/raster_effects.inc"
+#include "plugin/raster_glass.inc"
 #include "plugin/raster_triangle.inc"
 
 enum { kW = 640, kH = 400, kTex = 256 };
