@@ -1180,6 +1180,13 @@ static BOOL rv_reads_outside(const RvVert *v, const uint8_t *ok, NSUInteger n, M
                 R.qcOp = RV_OP_IMG;
                 R.qcIn0 = in0;
                 R.texFn = RV_TF_DKF;
+#if defined(MALUM_CPU_METAL) && !defined(MALUM_G77_METAL)
+            } else if (tfn == 67 && nimg == 1 && in0 >= 0) {
+                gfs = RV_FS_QC;
+                R.qcOp = RV_OP_IMG;
+                R.qcIn0 = in0;
+                R.texFn = RV_TF_KFH;
+#endif
             } else if (tfn == 60 && nimg == 1 && in0 >= 0) {
                 gfs = RV_FS_QC;
                 R.qcOp = RV_OP_IMG;
@@ -1278,7 +1285,7 @@ static BOOL rv_reads_outside(const RvVert *v, const uint8_t *ok, NSUInteger n, M
         int sdfIn =
             (R.qcIn0 == RV_IN_RSD || R.qcIn0 == RV_IN_SCD || R.qcIn0 == RV_IN_DFR || R.qcIn0 == RV_IN_DFA);
         int srcF = (R.qcIn0 == RV_IN_SRC && tex0 && tex0->_pixelFormat == 115u);
-        if ((R.texFn == RV_TF_DKF || R.texFn == RV_TF_DFF) && (sdfIn || srcF)) {
+        if ((R.texFn == RV_TF_DKF || R.texFn == RV_TF_DFF || R.texFn == RV_TF_KFH) && (sdfIn || srcF)) {
             R.sdfPath = 1;
         } else if (R.texFn == RV_TF_RIM && (R.qcIn0 == RV_IN_REF || R.qcIn0 == RV_IN_SCF || sdfIn || srcF)) {
             R.sdfPath = 1;
@@ -1740,6 +1747,18 @@ static BOOL rv_reads_outside(const RvVert *v, const uint8_t *ok, NSUInteger n, M
                    R.glassCm[4], R.glassCm[5], R.glassCm[6], R.glassCm[7], R.glassCm[8], R.glassCm[9],
                    R.glassCm[10], R.glassCm[11]);
     }
+
+#if defined(MALUM_CPU_METAL) && !defined(MALUM_G77_METAL)
+    if (R.sdfPath && R.texFn == RV_TF_KFH && R.hk[12] == 0.0f) { /* normals of length 1 */
+        const int drawn = R.qcIn0 == RV_IN_RSD || R.qcIn0 == RV_IN_SCD, texels = !drawn && R.t0.normalized;
+        if (drawn || (R.qcIn0 == RV_IN_SRC && R.hasT0 && R.t0.pf == 115u)) {
+            rv_tex_sync_for_cpu(drawn ? NULL : tex0);
+            R.fieldStep = 1.05f * rv_glass_step(verts, vok, cnt, pt != 3u, 0, texels ? (float)R.t0.w : 1.0f,
+                                                texels ? (float)R.t0.h : 1.0f) *
+                          (drawn ? 1.0f : rv_glass_texel_step(&R.t0));
+        }
+    }
+#endif
 
     /* Timg (tfn=1) and Tc33 (tfn=18) ignore vertex colour in QuartzCore's UberShader (only Tcim multiplies
      * by vertex colour). Normalise verts to white before rv_gpu_try so BOTH GPU (mfws) and CPU match. */

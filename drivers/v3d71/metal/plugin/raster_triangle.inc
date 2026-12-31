@@ -346,6 +346,36 @@ static inline __attribute__((always_inline)) void rv_raster_any(RvRaster *R, con
                     continue;
                 }
                 rv_sdf_sample(R, u0, v0, sd);
+                float c4[4];
+                if (R->texFn == RV_TF_KFH) {
+                    const float *H = R->hk;
+                    const float at = rv_kfh_depth(H, sd), depth = H[0] > H[5] ? H[0] : H[5];
+                    const float gap = at < 0.0f ? -at : at - depth;
+                    if (gap > 2.0f * fwS) {
+                        /* no light here, nor in the next pixels: the distance changes by no more than its step */
+                        const float room = R->fieldStep > 0.0f ? (gap - 2.0f * fwS) / R->fieldStep : 0.0f;
+                        const int more = room < (float)(n - i - 1) ? (int)room : n - i - 1;
+                        i += more;
+                        u0 += du0x * (float)more;
+                        v0 += dv0x * (float)more;
+                        continue;
+                    }
+                    /* Metal's fwidth compares within squares of 2 x 2 pixels */
+                    const float sx = px & 1 ? -1.0f : 1.0f, sy = py & 1 ? -1.0f : 1.0f;
+                    float beside[4], below[4];
+                    rv_sdf_sample(R, u0 + sx * du0x, v0 + sx * dv0x, beside);
+                    rv_sdf_sample(R, u0 + sy * du0y, v0 + sy * dv0y, below);
+                    if (!rv_kfh(H, sd,
+                                __builtin_fabsf(rv_kfh_depth(H, beside) - at) +
+                                    __builtin_fabsf(rv_kfh_depth(H, below) - at),
+                                c4))
+                        continue;
+                    uint32_t dpx = rv_dst_read(R, row, px, py);
+                    uint32_t out = rv_blend(R, rv_pack_premul(c4), dpx);
+                    if (R->wmask != 15u) out = rv_apply_wmask(R->wmask, out, dpx);
+                    rv_dst_write(R, row, px, py, out);
+                    continue;
+                }
                 if (R->texFn == RV_TF_RIM) {
                     float fw = fwS; /* distance in texcoord units: unit gradient */
                     float cov = rv_sdf_rim(sd[0], fw, R->hk[0], R->hk[1] != 0.0f);
@@ -393,7 +423,6 @@ static inline __attribute__((always_inline)) void rv_raster_any(RvRaster *R, con
                         if (R->wmask & (8u >> c)) hp[c] = rv_float_to_half(o[c]);
                     continue;
                 }
-                float c4[4];
                 if (!rv_dkf(R->hk, sd, fwS, c4)) continue; /* discard_fragment */
                 uint32_t src = rv_pack_premul(c4);
                 uint32_t dpx = rv_dst_read(R, row, px, py);

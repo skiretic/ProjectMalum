@@ -73,6 +73,7 @@ enum {
     RV_TF_S1A = 10 /* (generic 12): vertex colour * (1 - in0.a) */,
     RV_TF_CM3NB = 11 /* "c33" (generic 18): color_matrix_3x3 without bias or vertex alpha */,
     RV_TF_CM4 = 13, /* premultiplied RGBA with bias */
+    RV_TF_KFH = 14, /* "kfh" (generic 67): sdf_key_fill_highlight - the bright edges of glass */
     RV_TF_DFF = 12  /* "dff" (generic 60): ShaderUtils::sdf_fill - antialiased SDF solid fill */
 };
 #include "fragment_blend.h"
@@ -196,6 +197,7 @@ typedef struct {
      * 0: u from pixel to pixel to the right and down, then v */
     int turned[2];
     float slope[2][4];
+    float fieldStep; /* RV_TF_KFH: the distance changes by at most this from pixel to pixel; 0: not known */
     const struct RvGlass *glass; /* RV_FS_GLASS_WHOLE */
     int blurHeld, blurZero; /* RV_BLUR_MIP: places are held in 'within'; there is nothing outside the picture */
     uint64_t pixels;

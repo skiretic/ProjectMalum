@@ -763,6 +763,12 @@ static void malum_rv_classify(MalumV3DRenderPipelineState *pso) {
                 qop = RV_OP_IMG;
                 pso->_rvTexFn = RV_TF_DKF;
             } /* glass rim highlight */
+#if defined(MALUM_CPU_METAL) && !defined(MALUM_G77_METAL)
+            else if (!strcmp(op, "kfh")) {
+                qop = RV_OP_IMG;
+                pso->_rvTexFn = RV_TF_KFH;
+            }
+#endif
             else if (!strcmp(op, "dff")) {
                 qop = RV_OP_IMG;
                 pso->_rvTexFn = RV_TF_DFF;

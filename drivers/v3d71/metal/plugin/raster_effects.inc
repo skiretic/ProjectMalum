@@ -126,6 +126,27 @@ static int rv_dkf(const float *U, const float *sdf, float fwScale, float o[4]) {
     return 1;
 }
 
+/* sdf_key_fill_highlight (texture function 67, "kfh"): two bands like those above, each with a color, a depth and a
+ * direction of its own. U = half4[6]:
+ *   U0 = (W0, T0, k0, key.x)  U1 = (key.y, W1, T1, k1)  U2 = (fill.x, fill.y, soft, offset)
+ *   U3 = (normalScale, -)     U4 = key colour           U5 = fill colour */
+static float rv_kfh_depth(const float *U, const float *sdf) {
+    const float n = __builtin_sqrtf(sdf[1] * sdf[1] + sdf[2] * sdf[2]);
+    return (-sdf[0] - U[11]) * (U[12] != 0.0f && n > 1e-6f ? 1.0f / n : 1.0f);
+}
+static int rv_kfh(const float *U, const float *sdf, float fw, float o[4]) {
+    const float n = __builtin_sqrtf(sdf[1] * sdf[1] + sdf[2] * sdf[2]), inv = n > 1e-6f ? 1.0f / n : 0.0f;
+    const float L = rv_kfh_depth(U, sdf);
+    if (fw < 1e-4f) fw = 1e-4f;
+    const float key = rv_dkf_band(L, fw, U[0], (U[3] * sdf[1] + U[4] * sdf[2]) * inv, U[1], U[10]);
+    const float fill = rv_dkf_band(L, fw, U[5], (U[8] * sdf[1] + U[9] * sdf[2]) * inv, U[6], U[10]);
+    if (key + fill < 1e-4f || L < -5.0f) return 0;
+    const float dk = 1.0f + U[2] * (1.0f - key), df = 1.0f + U[7] * (1.0f - fill);
+    for (int c = 0; c < 4; ++c)
+        o[c] = key / (dk > 1e-4f ? dk : 1e-4f) * U[16 + c] + fill / (df > 1e-4f ? df : 1e-4f) * U[20 + c];
+    return 1;
+}
+
 static inline float rv_clampf(float v, float low, float high) {
     return v < low ? low : v > high ? high : v;
 }
