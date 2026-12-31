@@ -177,6 +177,13 @@ static int rv_gpu_off(void) {
 #else
 #define rv_gpu_off() (0)
 #endif
+/* Only the CPU draws for WindowServer: always, or as long as the GPU is off. What the shaders would do otherwise, all of
+ * QuartzCore's glass for example, is then left to _rvDraw. */
+#if defined(MALUM_CPU_METAL) && !defined(MALUM_G77_METAL)
+#define rv_cpu_alone() (1)
+#else
+#define rv_cpu_alone() (gIsWindowServer && rv_gpu_off())
+#endif
 extern void mf_waitstat_frame(const char *path); /* mfv3d.h: wait statistics, written once a second */
 /* WindowServer's GPU work all goes through the kernel's one in-order queue (uAPI v2): the
  * compositor's jobs (mfws), the AIR render passes (mfrp) and their texture copies. A job queued
@@ -565,6 +572,12 @@ static int rv_qc_frag_grammar(const char *fn, int *hasT, int *blend) {
  * mask alpha), "_I<in>" texture inputs ("alp" = alpha-only), "Xg..." = generic (config-buffer) shader,
  * no "T" = vertex colour only. Effects we cannot reproduce (glass, backdrop blur, rims) are skipped. */
 static void malum_rv_classify(MalumV3DRenderPipelineState *pso) {
+    const int alone = rv_cpu_alone();
+    pso->_rvAlone = alone;
+    pso->_rvTexMatrix = pso->_rvQcOp = pso->_rvQcIn0 = pso->_rvQcIn1 = 0;
+    pso->_rvMipFour = pso->_rvGradient = pso->_rvClamps = 0;
+    pso->_rvGlassTint = pso->_rvGlassParts = pso->_rvPlusD = pso->_rvTexFn = pso->_rvBlendFn = 0;
+    pso->_rvFloatOut = pso->_rvIgnoreColor = pso->_rvBlurTaps = pso->_rvBlurKind = 0;
     const char *vn = pso->_vertName ? [pso->_vertName UTF8String] : NULL;
     const char *fn = pso->_fragName ? [pso->_fragName UTF8String] : NULL;
     if (!vn) vn = "";
@@ -619,15 +632,15 @@ static void malum_rv_classify(MalumV3DRenderPipelineState *pso) {
             pso->_rvBlurKind = RV_BLUR_DSB4;
         else
             pso->_rvBlurKind = RV_BLUR_DS4;
-#if defined(MALUM_CPU_METAL) && !defined(MALUM_G77_METAL)
-    } else if (strcmp(vn, "downsample_blur_vert_lph") == 0 && pso->_rvVdValid && rv_narrow_blur_kind(fn)) {
+    } else if (alone && strcmp(vn, "downsample_blur_vert_lph") == 0 && pso->_rvVdValid &&
+               rv_narrow_blur_kind(fn)) {
         /* the shadow of a layer, blurred across and then down; without a GPU nothing else would draw it */
         vs = RV_VS_QC_SPC;
         qc = 1;
         pso->_rvTexMatrix = 1;
         pso->_rvBlurTaps = 1;
         pso->_rvBlurKind = rv_narrow_blur_kind(fn);
-    } else if (strcmp(vn, "downsample_blur_vert_lph") == 0 && pso->_rvVdValid &&
+    } else if (alone && strcmp(vn, "downsample_blur_vert_lph") == 0 && pso->_rvVdValid &&
                (strcmp(fn, "variable_blur_downsample_frag_lph") == 0 ||
                 strcmp(fn, "variable_blur_clamp_downsample_frag_lph") == 0)) {
         /* what is behind glass, from level to level */
@@ -636,14 +649,13 @@ static void malum_rv_classify(MalumV3DRenderPipelineState *pso) {
         pso->_rvTexMatrix = 1;
         pso->_rvBlurTaps = 1;
         pso->_rvBlurKind = RV_BLUR_MIP;
-    } else if ((strcmp(vn, "sdf_filter_vert_lph") == 0 || strcmp(vn, "variable_blur_vert_lph") == 0) &&
+    } else if (alone && (strcmp(vn, "sdf_filter_vert_lph") == 0 || strcmp(vn, "variable_blur_vert_lph") == 0) &&
                malum_has_prefix(fn, "glass_background_") && pso->_rvVdValid && !sNoGlass) {
         vs = RV_VS_QC_SPC;
         qc = 1;
         pso->_rvTexMatrix = strcmp(vn, "sdf_filter_vert_lph") != 0;
         pso->_rvGlassTint = 4;
         pso->_rvGlassParts = rv_glass_parts(fn);
-#endif
     } else if ((strcmp(vn, "sdf_filter_vert_lph") == 0 || strcmp(vn, "variable_blur_vert_lph") == 0) &&
                malum_has_prefix(fn, "glass_background") && pso->_rvVdValid && !sNoGlass) {
         /* Liquid Glass platter (Dock, tooltips, menu bar, popovers):
@@ -695,13 +707,11 @@ static void malum_rv_classify(MalumV3DRenderPipelineState *pso) {
                      * image's colour program: _rvDraw takes it from the function constants (videocolor) */
                     int modOk = (k >= 3) && (k == 3 || (r[3] >= 'A' && r[3] <= 'Z'));
                     if (modOk && !rv_input_moves(r + 3)) code = rv_input_for_name(r);
-#if defined(MALUM_CPU_METAL) && !defined(MALUM_G77_METAL)
                     /* without a GPU nothing else would draw it */
-                    if (modOk && nIn == 0 && rv_input_gradient(r + 3)) {
+                    if (alone && modOk && nIn == 0 && rv_input_gradient(r + 3)) {
                         code = rv_input_for_name(r);
                         pso->_rvGradient = (uint8_t)rv_input_gradient(r + 3);
                     }
-#endif
                     if (code == RV_IN_NONE) bad = 1;
                     if (nIn < 2) ins[nIn] = code;
                     if (nIn == 0 && k >= 6 && malum_has_prefix(r + 3, "Ccl")) pso->_rvClamps = 1;
@@ -763,12 +773,10 @@ static void malum_rv_classify(MalumV3DRenderPipelineState *pso) {
                 qop = RV_OP_IMG;
                 pso->_rvTexFn = RV_TF_DKF;
             } /* glass rim highlight */
-#if defined(MALUM_CPU_METAL) && !defined(MALUM_G77_METAL)
-            else if (!strcmp(op, "kfh")) {
+            else if (alone && !strcmp(op, "kfh")) {
                 qop = RV_OP_IMG;
                 pso->_rvTexFn = RV_TF_KFH;
             }
-#endif
             else if (!strcmp(op, "dff")) {
                 qop = RV_OP_IMG;
                 pso->_rvTexFn = RV_TF_DFF;

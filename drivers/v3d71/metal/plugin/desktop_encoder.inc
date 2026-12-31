@@ -214,6 +214,9 @@ static BOOL rv_reads_outside(const RvVert *v, const uint8_t *ok, NSUInteger n, M
         rv_ycc_before_draw(self, pso);
         _yccWrote = YES;
     }
+    /* The GPU went off or came back: a pipeline made before is sorted anew. */
+    const int alone = rv_cpu_alone();
+    if (pso && pso->_rvAlone != alone) malum_rv_classify(pso);
     if (gRvForceLegacy < 0) gRvForceLegacy = getenv("MALUM_WS_LEGACY_COMPOSITE") ? 1 : 0;
     /* Generic pipelines share a descriptor. Resolve their image functions per draw,
      * before choosing a renderer. The specialized path already rejects unknown inputs. */
@@ -1092,15 +1095,13 @@ static BOOL rv_reads_outside(const RvVert *v, const uint8_t *ok, NSUInteger n, M
                 else
                     in1 = m;
             }
-#if defined(MALUM_CPU_METAL) && !defined(MALUM_G77_METAL)
-            if (bfn == 12) { /* "plus lighter": both are added; without a GPU nothing else would draw it */
+            if (alone && bfn == 12) { /* "plus lighter": both are added; without a GPU nothing else would draw it */
                 okBlend = 1;
                 if (!pso->_rvBlend) {
                     R.blendOn = R.sRGB = R.dRGB = R.sA = R.dA = 1;
                     R.opRGB = R.opA = 0;
                 }
             }
-#endif
             if (sRvDbgAll) {
                 char hex[2 * 48 + 1];
                 for (unsigned i = 0; i < 48; ++i)
@@ -1180,13 +1181,11 @@ static BOOL rv_reads_outside(const RvVert *v, const uint8_t *ok, NSUInteger n, M
                 R.qcOp = RV_OP_IMG;
                 R.qcIn0 = in0;
                 R.texFn = RV_TF_DKF;
-#if defined(MALUM_CPU_METAL) && !defined(MALUM_G77_METAL)
-            } else if (tfn == 67 && nimg == 1 && in0 >= 0) {
+            } else if (alone && tfn == 67 && nimg == 1 && in0 >= 0) {
                 gfs = RV_FS_QC;
                 R.qcOp = RV_OP_IMG;
                 R.qcIn0 = in0;
                 R.texFn = RV_TF_KFH;
-#endif
             } else if (tfn == 60 && nimg == 1 && in0 >= 0) {
                 gfs = RV_FS_QC;
                 R.qcOp = RV_OP_IMG;
@@ -1337,9 +1336,8 @@ static BOOL rv_reads_outside(const RvVert *v, const uint8_t *ok, NSUInteger n, M
             return YES;
         }
     }
-#if defined(MALUM_CPU_METAL) && !defined(MALUM_G77_METAL)
     /* rv_reads_outside: there is no GPU to run the shader itself, so the rectangle is applied here */
-    if (_readsOutside && (R.fs == RV_FS_QC || R.fs == RV_FS_TEX || R.fs == RV_FS_TEX_ALPHA) && !R.gradient) {
+    if (alone && _readsOutside && (R.fs == RV_FS_QC || R.fs == RV_FS_TEX || R.fs == RV_FS_TEX_ALPHA) && !R.gradient) {
         const uint8_t *from = _fragmentData[1].length ? malum_inline_bytes(&_fragmentData[1]) : NULL;
         NSUInteger length = _fragmentData[1].length;
         if (!from && _fbufs[1] && _fbufs[1]->_contents && _foffs[1] < _fbufs[1]->_length) {
@@ -1357,7 +1355,6 @@ static BOOL rv_reads_outside(const RvVert *v, const uint8_t *ok, NSUInteger n, M
             R.fs = RV_FS_QC;
         }
     }
-#endif
     if (R.fs == RV_FS_QC) {
         int need0 = RV_IN_TEXTURED(R.qcIn0);
         int need1 = (R.qcOp != RV_OP_IMG || R.texFn == RV_TF_MIX) && RV_IN_TEXTURED(R.qcIn1);
@@ -1754,7 +1751,6 @@ static BOOL rv_reads_outside(const RvVert *v, const uint8_t *ok, NSUInteger n, M
                    R.glassCm[10], R.glassCm[11]);
     }
 
-#if defined(MALUM_CPU_METAL) && !defined(MALUM_G77_METAL)
     if (R.sdfPath && R.texFn == RV_TF_KFH && R.hk[12] == 0.0f) { /* normals of length 1 */
         const int drawn = R.qcIn0 == RV_IN_RSD || R.qcIn0 == RV_IN_SCD, texels = !drawn && R.t0.normalized;
         if (drawn || (R.qcIn0 == RV_IN_SRC && R.hasT0 && R.t0.pf == 115u)) {
@@ -1764,7 +1760,6 @@ static BOOL rv_reads_outside(const RvVert *v, const uint8_t *ok, NSUInteger n, M
                           (drawn ? 1.0f : rv_glass_texel_step(&R.t0));
         }
     }
-#endif
 
     /* Timg (tfn=1) and Tc33 (tfn=18) ignore vertex colour in QuartzCore's UberShader (only Tcim multiplies
      * by vertex colour). Normalise verts to white before rv_gpu_try so BOTH GPU (mfws) and CPU match. */

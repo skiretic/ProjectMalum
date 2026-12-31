@@ -578,6 +578,7 @@ struct RvFcVal {
     uint8_t _rvClamps;  /* stage image 0 is clamped to a rectangle ("Ccl") */
     int _rvGlassTint;   /* 1 fixed tint, 2 analytic shape, 3 texture-backed shape, 4 as QuartzCore draws it */
     int _rvGlassParts;  /* RV_GLASS_* */
+    int _rvAlone;       /* these were found out for drawing without a GPU (rv_cpu_alone) */
     int _rvPlusD;       /* "Bpld" in the fragment name: plus-darker blend done in the shader */
     int _rvTexFn;       /* RV_TF_*: extra texture-stage function ("Tmpc" luminance curve, ...) */
     int _rvBlendFn;     /* RV_BF_*: in-shader blend ("Bvcm" vibrant colour matrix of the destination) */
