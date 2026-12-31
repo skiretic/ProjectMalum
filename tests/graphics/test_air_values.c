@@ -2,8 +2,8 @@
  * that merely compiles can get wrong.
  *
  * Usage: test_air_values AIRDIR
- *   AIRDIR holds values.bc, odd_vectors.bc, varyings.bc, fc_float.bc, safe_math.bc and
- *   short_layout.bc, assembled from the .ll of the same name in tests/graphics/air-unit.
+ *   AIRDIR holds values.bc, odd_vectors.bc, varyings.bc, fc_float.bc, safe_math.bc,
+ *   place_between.bc and short_layout.bc, assembled from the .ll of the same name in tests/graphics/air-unit.
  *
  * Each kernel is translated and optimised with the V3D options while its input is still unknown, as
  * in the driver. The input loads are then replaced by constants and NIR's constant folding evaluates
@@ -867,6 +867,38 @@ static size_t read_module(const char *dir, const char *name, uint8_t *bc, size_t
     return size;
 }
 
+/* smoothstep(a, b, x) is t * t * (3 - 2 * t) with t = clamp((x - a) / (b - a), 0, 1), and clamp is fmin(fmax()), which leave a
+ * NaN out. As fma(x, 1 / (b - a), -a / (b - a)) it is infinity minus infinity where a and b are the same, or 0 times infinity
+ * or 0 / 0 where x or a is 0: a NaN each time, so t is 0. Distances are at least 0. */
+static void check_place(const void *bc, size_t bc_size) {
+    static const float inputs[][3] = {/* x, a, b */
+                                      {5, 2, 2},       {2, 2, 2},     {1, 2, 2},         {0, 2, 2},
+                                      {0.25f, 0, 0},   {0, 0, 0},     {1e-3f, 0, 0},     {300, 0, 0},
+                                      {0.5f, 0, 2},    {2, 0, 2},     {3, 0, 2},         {0, 0, 2},
+                                      {3, 2, 6},       {2, 2, 6},     {7, 2, 6},         {1, 2, 6},
+                                      {3, 6, 2},       {7, 6, 2},     {0.125f, 0, 0.5f}, {40, 8, 72}};
+    for (unsigned k = 0; k < sizeof(inputs) / sizeof(inputs[0]); k++)
+        for (unsigned from_zero = 0; from_zero < 2; from_zero++) {
+            if (from_zero && inputs[k][1] != 0) continue;
+            const char *name = from_zero ? "place_from_zero" : "place";
+            volatile float x = inputs[k][0], a = inputs[k][1], d = inputs[k][2] - inputs[k][1];
+            volatile float scale = 1 / d, offset = -a / d;
+            const float t = fminf(fmaxf(fmaf(x, scale, offset), 0), 1), want[2] = {t, t * t * (3 - 2 * t)};
+            float out[2] = {-1, -1};
+            if (!evaluate(bc, bc_size, name, (const uint8_t *)inputs[k], 12, (uint8_t *)out, sizeof(out))) {
+                failures++;
+                return;
+            }
+            const bool same = inputs[k][1] == inputs[k][2];
+            for (unsigned i = 0; i < 2; i++) {
+                if (same ? out[i] == 0 && want[i] == 0 : fabsf(out[i] - want[i]) <= 1e-6f) continue;
+                fprintf(stderr, "FAIL %s: %g between %g and %g: %s = %g, want %g\n", name, x, a, inputs[k][2],
+                        i ? "smoothstep" : "place", out[i], want[i]);
+                failures++;
+            }
+        }
+}
+
 /* safe_math.ll: what IEEE 754 says, and Apple's GPU in its safe math mode (measured on an M1 with macOS 27) */
 static void check_safe_math(const void *bc, size_t bc_size) {
     static const char *const ops[12] = {"x * 0", "x - x",    "x / x",        "(x + y) - y",
@@ -994,6 +1026,8 @@ int main(int argc, char **argv) {
     check_predicates(bc, size);
     size = read_module(argv[1], "safe_math", bc, sizeof(bc));
     check_safe_math(bc, size);
+    size = read_module(argv[1], "place_between", bc, sizeof(bc));
+    check_place(bc, size);
     size = read_module(argv[1], "short_layout", bc, sizeof(bc));
     check_short_layout(bc, size);
 
