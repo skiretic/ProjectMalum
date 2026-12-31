@@ -22,7 +22,8 @@ typedef struct RvGlass {
     /* from here on: found out by rv_glass_setup */
     NSUInteger pf;   /* image 0 */
     int computed;    /* the shape is computed from shape[]; otherwise it comes from image 1 */
-    float shape[12]; /* as rv_sdf_image takes it */
+    float shape[12]; /* as rv_sdf_image takes it; [2] says which: 4 one radius, 5 four, below 0 what is around the pane */
+    float round;     /* nothing is round further than this from the end of a side */
     RvTex field;     /* the shape's picture */
     int from;        /* the sharper one of the two levels that are mixed, */
     float mix;       /* how much of the next one, */
@@ -124,10 +125,8 @@ static inline void rv_glass_shape(const RvGlass *g, float s, float t, float sd[4
         rv_sample_h4(&g->field, s, t, sd);
         return;
     }
-    /* A continuous corner begins 1.53 radii before the end of the side; there is nothing round between the corners. */
-    const float round = 1.6f * g->shape[10];
-    const int corner = __builtin_fabsf(s) > g->shape[0] - round && __builtin_fabsf(t) > g->shape[1] - round;
-    rv_sdf_image(corner ? RV_IN_SCD : RV_IN_RSD, s, t, g->shape, sd);
+    const int corner = __builtin_fabsf(s) > g->shape[0] - g->round && __builtin_fabsf(t) > g->shape[1] - g->round;
+    rv_sdf_image(!corner ? RV_IN_RSD : g->shape[2] == 5.0f ? RV_IN_USD : RV_IN_SCD, s, t, g->shape, sd);
 }
 /* One of the two lights on the line, from opposite sides. facing: cosine to the direction */
 static inline float rv_glass_light(const RvGlass *g, float facing, float covered) {
@@ -201,9 +200,15 @@ static int rv_glass_setup(const RvRaster *R, RvGlass *g) {
     const uint8_t *b = g->bytes[1];
     const size_t first = g->computed ? 48 : 0; /* the numbers of the shape come before the others */
     if (g->levels <= 0 || !b || g->length[1] < first + 240) return 0;
-    if (g->computed)
+    if (g->computed) {
         memcpy(g->shape, b, sizeof(g->shape));
-    else {
+        /* A draw for what is around the pane: poked to -4 or -20 in the pane's own draws, those left nothing either. */
+        if (g->shape[2] < 0.0f) return 0;
+        float largest = __builtin_fabsf(g->shape[10]);
+        for (int k = 8; k < 12 && g->shape[2] == 5.0f; ++k)
+            largest = __builtin_fmaxf(largest, __builtin_fabsf(g->shape[k]));
+        g->round = 1.6f * largest; /* a continuous corner begins 1.53 radii before the end of the side */
+    } else {
         if (!R->hasT1 || R->t1.pf != 115u) return 0;
         g->field = R->t1;
         g->field.linear = 1;
@@ -344,12 +349,18 @@ static void rv_glass_row(const RvRaster *R, uint8_t *row, int x, int n, int y, c
         if (k >= 0 && k < g->field.h && (size_t)(k + 1) * g->field.pitch <= g->field.len)
             field = (const __fp16 *)(const void *)(g->field.base + (size_t)k * g->field.pitch);
     }
+    if (R->blendOn && !rv_source_over(R)) { /* then an opaque pixel isn't just written */
+        for (int i = 0; i < n; ++i)
+            rv_glass_edge(R, g, row, x + i, y, u + du * (float)i, v + dv * (float)i, s + ds * (float)i,
+                          t + dt * (float)i, right + q, down + q);
+        return;
+    }
     for (int i = 0; i < n;) {
         /* how many pixels from here on are deep inside */
         int run = 0, out = 0;
         if (g->computed && dt == 0.0f && ds != 0.0f) {
             /* a circle within the corner, beginning a little before it, is a safe border */
-            const float round = 1.6f * g->shape[10], over = __builtin_fabsf(t) - (g->shape[1] - round);
+            const float round = g->round, over = __builtin_fabsf(t) - (g->shape[1] - round);
             float half = g->shape[0] + deep;
             if (__builtin_fabsf(t) > g->shape[1] + deep)
                 half = -1.0f;

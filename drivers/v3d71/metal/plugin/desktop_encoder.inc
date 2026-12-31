@@ -862,7 +862,7 @@ static BOOL rv_coordinate_limits(MalumV3DRenderCommandEncoder *enc, float to[4])
     R.sA = pso->_rvSrcA;
     R.dA = pso->_rvDstA;
     R.opA = pso->_rvOpA;
-    if (pso->_rvGlassTint) {
+    if (pso->_rvGlassTint && pso->_rvGlassTint != 4) {
         R.blendOn = 1;
         R.sRGB = 1;
         R.dRGB = 5;

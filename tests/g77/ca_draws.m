@@ -164,6 +164,8 @@ for (NSString *n in [@"multiplyBlendMode screenBlendMode overlayBlendMode darken
         const CGRect at = NSRectToCGRect(v.frame);
         CALayer *gl = v.layer;
         [gl removeFromSuperlayer], gl.frame = at, [root addSublayer:gl];
+        double by[2] = {0, 1}; /* TURNED=.3 or .3,2: the pane isn't parallel to the pixels, and larger */
+        if (getenv("TURNED") && sscanf(getenv("TURNED"), "%lf,%lf", by, by + 1)) gl.transform = CATransform3DScale(CATransform3DMakeRotation(by[0], 0, 0, 1), by[1], by[1], 1);
         if (which >= 0 && [names_[which] isEqual:@"uneven corners"]) uneven(gl);
         return root;
     } else
@@ -441,6 +443,28 @@ static void take(id<MTLDevice> d) {
     TAKE(c, "newRenderPipelineStateWithDescriptor:options:completionHandler:", void, (id, SEL, id, NSUInteger, id), WITH(^(id o, id x, NSUInteger n, void (^done)(id, id, NSError *)) { MTLRenderPipelineDescriptor *y = [x copy]; own(o, s, x, n, [^(id p_, id f, NSError *r) { note(p_, y), done(p_, f, r); } copy]); }))
 }
 
+/* MASK=7: the draws of a pane write only these channels (MTLColorWriteMask). BLEND="1 1": with these factors for source and target
+ * (MTLBlendFactor) instead of "over". For both GPUs, as no layer is known to ask for it. */
+static id other_blend_(MTLRenderPipelineDescriptor *x) {
+    if (![x.fragmentFunction.name hasPrefix:@"glass_background"]) return x;
+    x = [x copy];
+    int s = 0, d = 0;
+    if (getenv("MASK")) x.colorAttachments[0].writeMask = atoi(getenv("MASK"));
+    if (getenv("BLEND") && sscanf(getenv("BLEND"), "%d %d", &s, &d) == 2) {
+        MTLRenderPipelineColorAttachmentDescriptor *c = x.colorAttachments[0];
+        c.blendingEnabled = YES, c.sourceRGBBlendFactor = c.sourceAlphaBlendFactor = s, c.destinationRGBBlendFactor = c.destinationAlphaBlendFactor = d;
+    }
+    return x;
+}
+static void other_blends(id<MTLDevice> device) {
+    if (!getenv("MASK") && !getenv("BLEND")) return;
+    Class c = object_getClass(device);
+    TAKE(c, "newRenderPipelineStateWithDescriptor:error:", id, (id, SEL, id, NSError **), WITH(^id(id o, id x, NSError **r) { return own(o, s, other_blend_(x), r); }))
+    TAKE(c, "newRenderPipelineStateWithDescriptor:options:reflection:error:", id, (id, SEL, id, NSUInteger, id *, NSError **), WITH(^id(id o, id x, NSUInteger n, id *f, NSError **r) { return own(o, s, other_blend_(x), n, f, r); }))
+    TAKE(c, "newRenderPipelineStateWithDescriptor:completionHandler:", void, (id, SEL, id, id), WITH(^(id o, id x, id done) { own(o, s, other_blend_(x), done); }))
+    TAKE(c, "newRenderPipelineStateWithDescriptor:options:completionHandler:", void, (id, SEL, id, NSUInteger, id), WITH(^(id o, id x, NSUInteger n, id done) { own(o, s, other_blend_(x), n, done); }))
+}
+
 #ifndef PARTS_ONLY /* corner_shape.m */
 int main(int argc, char **argv) {
     @autoreleasepool {
@@ -449,7 +473,7 @@ int main(int argc, char **argv) {
         NSBundle *b = [NSBundle bundleWithPath:@(argv[1])];
         id<MTLDevice> mac = MTLCreateSystemDefaultDevice(), ours = [b load] ? [[b.principalClass alloc] initWithAcceleratorPort:cpu_service()] : nil;
         if (!ours || !mac) return puts("no plug-in"), 2;
-        same_answers(mac, ours), copies = [NSMutableArray new], read_ = [NSMutableOrderedSet new], numbers = [NSMutableOrderedSet new], folder = getenv("SAVE"), take(mac);
+        same_answers(mac, ours), copies = [NSMutableArray new], read_ = [NSMutableOrderedSet new], numbers = [NSMutableOrderedSet new], folder = getenv("SAVE"), other_blends(mac), other_blends(ours), take(mac);
         [CATransaction begin], [CATransaction setDisableActions:YES];
         int which = -1;
         if (!group(argv[2], -1)) return 2;

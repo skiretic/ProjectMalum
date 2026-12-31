@@ -199,7 +199,7 @@ static float rv_lamp(const float *lamp, float falloff, const float sd[4], float 
     if (facing <= 0.0f || most <= 0.0f) return 0.0f;
     float light = rv_satf(facing / most) * rv_satf(1.0f - falloff + falloff * depth) * rv_satf(sd[3]);
     light *= rv_satf(0.5f - d / step) * rv_satf(0.5f + (d + height) / step);
-    if (light <= 0.0f) return 0.0f;
+    if (light <= 1e-6f) return 0.0f; /* rounding, which an amount of 1 would make full light */
     const float bent = lamp[2] * (1.0f - light) + 1.0f; /* Schlick: bias */
     return bent > 0.0f ? rv_satf(light / bent) : 1.0f;
 }
