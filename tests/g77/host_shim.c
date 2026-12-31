@@ -5,6 +5,8 @@
 #include <IOKit/IOKitLib.h>
 #include <stdbool.h>
 #include <stdlib.h>
+#include <string.h>
+#include <sys/sysctl.h>
 #define SERVICE 0x6893
 #define CONNECTION 0x77
 #define TAKE(name) __attribute__((used, section("__DATA,__interpose"))) static const struct { const void *mine, *theirs; } take_##name = {(const void *)my_##name, (const void *)name}
@@ -67,3 +69,16 @@ static void print_log(const void *caller, const char *format, const uint8_t *b, 
         name(d, l, t, f, b, n); } \
     TAKE(name)
 LOG(_os_log_impl); LOG(_os_log_error_impl); LOG(_os_log_fault_impl);
+/* HOST_FREE=MiB: so much memory is free in the system */
+static int my_sysctlbyname(const char *name, void *out, size_t *n, void *in, size_t inn) {
+    const char *mb = getenv("HOST_FREE");
+    const int r = sysctlbyname(name, out, n, in, inn);
+    if (!mb || r || !out || strcmp(name, "vm.page_free_count")) return r;
+    uint64_t size = 0;
+    size_t m = sizeof(size);
+    sysctlbyname("vm.pagesize", &size, &m, NULL, 0);
+    const uint32_t pages = size ? (uint32_t)((strtoull(mb, NULL, 0) << 20) / size) : 0;
+    memcpy(out, &pages, sizeof(pages));
+    return 0;
+}
+TAKE(sysctlbyname);

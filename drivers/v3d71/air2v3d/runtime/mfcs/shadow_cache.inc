@@ -218,6 +218,7 @@ static bool rp_reclaim_locked(void) {
     }
 #ifdef MALUM_G77_METAL
     any |= rp_tiled_purge_locked(true);
+    rp_tiled_short_locked();
 #endif
     while (g_rp_bo_pool_n) {
         struct mf_bo *b = g_rp_bo_pool[--g_rp_bo_pool_n];

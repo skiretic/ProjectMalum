@@ -112,15 +112,16 @@ struct mfrp_pass {
     uint64_t *counts, *counts_out;
     uint32_t cap_counts, ncounts_out;
 #ifdef MALUM_G77_METAL
-    /* tiled_textures.inc: the copies that its draws sample; its number there, 0: none yet; what it has copied */
+    /* tiled_textures.inc: the copies that its draws sample; its number there, 0: none yet */
     struct tiled_copy **tiled;
-    uint32_t ntiled, cap_tiled, tiled_bytes;
+    uint32_t ntiled, cap_tiled;
     uint64_t tiled_pass;
 #endif
 };
 #ifdef MALUM_G77_METAL
 static void rp_tiled_forget_locked(uint32_t handle);
 static bool rp_tiled_purge_locked(bool all);
+static void rp_tiled_short_locked(void);
 #endif
 
 /* job pools (control lists, tile state) reused across passes */

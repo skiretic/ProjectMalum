@@ -18,10 +18,13 @@ enum {
     TILED_IDLE = 256,       /* passes without a use, after which another texture may have the room */
     TILED_SMALLEST = 16384, /* bytes: less than that stays in the GPU's caches anyway */
 };
-#define TILED_MAX_BYTES (192u << 20)
-#define TILED_PASS_BYTES                                                                                     \
-    (8u                                                                                                      \
-     << 20) /* that one pass copies, or a single larger texture: loading a level must not stop the picture */
+/* A copy is new memory, which the kernel has to find and clear, and a job. When a level begins, all of its textures are due within a few
+ * pictures, so they get their copies one after the other: TILED_BURST at once, then TILED_RATE. None while memory is short. */
+#define TILED_MAX_BYTES (96u << 20)
+#define TILED_BURST (4u << 20)
+#define TILED_RATE (64u << 20)              /* bytes a second */
+#define TILED_FREE_BYTES (256u << 20)       /* so much has to stay free in the whole system */
+#define TILED_SHORT_NS (10 * 1000000000ull) /* after the kernel refused a buffer */
 
 struct tiled_copy {
     struct mf_surface surf;
@@ -44,6 +47,24 @@ static uint32_t g_tiled_count;
 static uint64_t g_tiled_pass;
 static int g_tiled_mode;
 static struct mfrp_tiled_stats g_tiled_stats;
+static uint64_t g_tiled_next;  /* no copy before that time */
+static uint64_t g_tiled_short; /* memory is short until then */
+
+/* The system's free memory, looked at ten times a second. Where that isn't allowed, only the kernel's refusals count. */
+static bool tiled_memory(uint64_t now, uint32_t bytes) {
+    static uint64_t looked, free_bytes = ~0ull;
+    if (now < g_tiled_short) return false;
+    if (!looked || now - looked > 100000000u) {
+        uint64_t pages = 0, size = 0;
+        size_t n = sizeof(pages), m = sizeof(size);
+        looked = now;
+        free_bytes = !sysctlbyname("vm.page_free_count", &pages, &n, NULL, 0) &&
+                             !sysctlbyname("vm.pagesize", &size, &m, NULL, 0)
+                         ? pages * size
+                         : ~0ull;
+    }
+    return free_bytes >= (uint64_t)TILED_FREE_BYTES + bytes;
+}
 
 static struct tiled_texture **tiled_bucket(uint32_t handle) {
     return &g_tiled[(handle * 0x9e3779b1u >> 16) % TILED_BUCKETS];
@@ -73,6 +94,9 @@ static void rp_tiled_forget_locked(uint32_t handle) {
         g_tiled_count--;
     }
 }
+static void rp_tiled_short_locked(void) {
+    g_tiled_short = mf_perf_now_ns() + TILED_SHORT_NS;
+}
 /* What no pass uses: all of it, or what nobody has sampled for a while. */
 static bool rp_tiled_purge_locked(bool all) {
     const uint32_t before = g_tiled_count;
@@ -96,12 +120,12 @@ static void rp_tiled_release_locked(struct mfrp_pass *ps) {
         tiled_release(ps->tiled[i]);
     free(ps->tiled);
     ps->tiled = NULL;
-    ps->ntiled = ps->cap_tiled = ps->tiled_bytes = 0;
+    ps->ntiled = ps->cap_tiled = 0;
     ps->tiled_pass = 0;
 }
 static void rp_tiled_hand_over_locked(struct mfrp_pass *ps, struct mfrp_pass *to) {
     to->tiled = ps->tiled, to->ntiled = ps->ntiled, to->cap_tiled = ps->cap_tiled;
-    ps->tiled = NULL, ps->ntiled = ps->cap_tiled = ps->tiled_bytes = 0;
+    ps->tiled = NULL, ps->ntiled = ps->cap_tiled = 0;
     ps->tiled_pass = 0;
 }
 
@@ -113,7 +137,8 @@ static struct tiled_copy *tiled_make(struct mfrp_pass *ps, const struct tiled_te
     if (to.tiling == MF_TILING_RASTER) return NULL;
     const uint32_t bytes = mfv9_tiled_layout(&to);
     if (!bytes || bytes > TILED_MAX_BYTES / 2) return NULL;
-    if (ps->tiled_bytes && ps->tiled_bytes + bytes > TILED_PASS_BYTES) {
+    const uint64_t now = mf_perf_now_ns();
+    if (now < g_tiled_next || !tiled_memory(now, bytes)) {
         *later = true;
         return NULL;
     }
@@ -163,7 +188,9 @@ static struct tiled_copy *tiled_make(struct mfrp_pass *ps, const struct tiled_te
         return NULL;
     }
     ps->copy_receipt = receipt; /* until the pass's own job is behind it in the queue */
-    ps->tiled_bytes += bytes;
+    const uint64_t least = now - TILED_BURST * 1000000000ull / TILED_RATE;
+    if (g_tiled_next < least) g_tiled_next = least;
+    g_tiled_next += bytes * 1000000000ull / TILED_RATE;
     g_tiled_stats.made++;
     g_tiled_stats.made_bytes += bytes;
     return c;

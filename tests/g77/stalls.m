@@ -2,6 +2,8 @@
 /* stalls: what a program draws again and again must not cost new memory again and again. As in SuperTuxKart with high graphics: several passes
  * a picture, and now and then, when much comes into view, a few pictures whose last pass fills several tiler heaps of 64 MB.
  *   stalls PLUGIN.bundle [TIMES]
+ *   stalls PLUGIN.bundle tiles MB      40 textures of 5 MB come into view at once. With MALUM_TILED=1 or 3: their copies come little by little, and there
+ *                                      are none with HOST_FREE=100, the MiB that the system says are free. MB: at least so much is copied
  * With HOST_MEMORY=MiB and HOST_ALLOCATE=US on the software GPU (iokit_host.cpp), and MALUM_STALLS=MS, which writes what took long. */
 #import <Foundation/Foundation.h>
 #import <IOSurface/IOSurface.h>
@@ -29,6 +31,57 @@ static double now(void) {
     if (!t.denom) mach_timebase_info(&t);
     return mach_absolute_time() * (double)t.numer / t.denom / 1e6;
 }
+static int tiles(id<MTLDevice> d, int least) {
+    enum { TEXTURES = 40, N = 1024, PICTURES = 150 };
+    static NSString *const text = @"#include <metal_stdlib>\nusing namespace metal;struct V{float4 at[[position]];float2 p;};\n"
+        "vertex V v(uint i[[vertex_id]]){V o;float2 p=float2(i&1,i>>1)*2;o.at=float4(p*2-1,0,1);o.p=p;return o;}\n"
+        "fragment float4 f(V in[[stage_in]],texture2d<float> t[[texture(0)]]){constexpr sampler s(filter::linear,mip_filter::linear);return t.sample(s,in.p);}\n";
+    NSError *e = nil;
+    id<MTLLibrary> lib = [d newLibraryWithSource:text options:nil error:&e];
+    MTLRenderPipelineDescriptor *p = [MTLRenderPipelineDescriptor new];
+    p.vertexFunction = [lib newFunctionWithName:@"v"], p.fragmentFunction = [lib newFunctionWithName:@"f"], p.colorAttachments[0].pixelFormat = MTLPixelFormatRGBA8Unorm;
+    id<MTLRenderPipelineState> state = lib ? [d newRenderPipelineStateWithDescriptor:p error:&e] : nil;
+    if (!state) return printf("no pipeline: %s\n", e.description.UTF8String), 2;
+    MTLTextureDescriptor *t = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatRGBA8Unorm width:N height:N mipmapped:YES];
+    t.usage = MTLTextureUsageShaderRead, t.storageMode = MTLStorageModeShared;
+    id<MTLTexture> from[TEXTURES];
+    NSMutableData *pixels = [NSMutableData dataWithLength:N * N * 4];
+    for (int i = 0; i < TEXTURES; i++) {
+        from[i] = [d newTextureWithDescriptor:t];
+        memset(pixels.mutableBytes, i * 6, pixels.length);
+        for (NSUInteger l = 0; l < t.mipmapLevelCount; l++) [from[i] replaceRegion:MTLRegionMake2D(0, 0, N >> l, N >> l) mipmapLevel:l withBytes:pixels.bytes bytesPerRow:(N >> l) * 4];
+    }
+    MTLTextureDescriptor *small = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatRGBA8Unorm width:16 height:16 mipmapped:NO];
+    small.usage = MTLTextureUsageRenderTarget;
+    id<MTLTexture> to = [d newTextureWithDescriptor:small];
+    id<MTLCommandQueue> q = [d newCommandQueue];
+    unsigned long before[3], after[3], start[3], most = 0;
+    host_made(start);
+    int failed = 0;
+    double largest = 0; /* MB more than the rate and one texture allow */
+    const double t0 = now();
+    for (int i = 0; i < PICTURES; i++) @autoreleasepool {
+        host_made(before);
+        id<MTLCommandBuffer> cb = [q commandBuffer];
+        MTLRenderPassDescriptor *r = [MTLRenderPassDescriptor renderPassDescriptor];
+        r.colorAttachments[0].texture = to, r.colorAttachments[0].loadAction = MTLLoadActionClear, r.colorAttachments[0].storeAction = MTLStoreActionStore;
+        id<MTLRenderCommandEncoder> c = [cb renderCommandEncoderWithDescriptor:r];
+        [c setRenderPipelineState:state];
+        for (int k = 0; k < TEXTURES; k++) [c setFragmentTexture:from[k] atIndex:0], [c drawPrimitives:MTLPrimitiveTypeTriangleStrip vertexStart:0 vertexCount:3];
+        [c endEncoding], [cb commit], [cb waitUntilCompleted];
+        failed += cb.status != MTLCommandBufferStatusCompleted;
+        host_made(after);
+        if (i && after[0] - before[0] > most) most = after[0] - before[0];
+        const double over = (double)(after[0] - start[0]) / 1048576 - (now() - t0) / 1000 * 64;
+        if (over > largest) largest = over;
+        usleep(10000);
+    }
+    const unsigned long all = (after[0] - start[0]) >> 20;
+    /* the first pictures also need what every pass does */
+    const int bad = failed || all < (unsigned long)least || all > 130 || (!least && all > 24) || largest > 36;
+    printf("stalls: %s, %lu MB of new memory in %.1f s, at most %lu MB in a picture, %.0f MB ahead of 64 MB a second, %d failed\n", bad ? "FAILED" : "PASSED", all, (now() - t0) / 1000, most >> 20, largest, failed);
+    return bad;
+}
 int main(int argc, char **argv) {
     setvbuf(stdout, NULL, _IOLBF, 0), setenv("MALUM_G77_APP", "1", 0);
     if (argc < 2) return puts("stalls PLUGIN.bundle [TIMES]"), 2;
@@ -38,6 +91,7 @@ int main(int argc, char **argv) {
         NSBundle *b = [NSBundle bundleWithPath:@(argv[1])];
         id<MTLDevice> d = [b load] ? [[b.principalClass alloc] initWithAcceleratorPort:host_service()] : nil;
         if (!d) return puts("no plug-in"), 2;
+        if (argc > 2 && !strcmp(argv[2], "tiles")) return tiles(d, argc > 3 ? atoi(argv[3]) : 0);
         NSError *e = nil;
         id<MTLLibrary> lib = [d newLibraryWithSource:src options:nil error:&e];
         if (!lib) return printf("no library: %s\n", e.description.UTF8String), 2;
