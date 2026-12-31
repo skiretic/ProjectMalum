@@ -112,6 +112,7 @@ inline constexpr uint8_t kLdo5Voltage = 0x0Fu; /* 7 bits, and every code is with
 inline constexpr uint8_t kLdoEnable = 0x40u;
 inline constexpr uint8_t kLdoControlBits = 0x70u; /* enable and operating mode */
 inline constexpr uint8_t kLdoIsOn = 0x04u;
+inline constexpr uint8_t kLdoBySoftware = 0x80u; /* without it enable and mode have no effect */
 inline constexpr uint8_t kLdo3At3v3 = 0xD0u;
 inline constexpr uint8_t kLdo3At1v8 = 0x40u; /* as Linux sets it */
 /* The touchscreen's supply, 2.8 V. The bootloader leaves its voltage at 1.8 V; Linux raises it. */

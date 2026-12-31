@@ -215,7 +215,8 @@ void ldo_apply(uint8_t r, uint8_t v) {
         CHECK(v == power::kLdo3At1v8 && g_card.switching == 2u);
     }
     g_ldo[r] = v;
-    if (r == power::kLdo2Control) g_ldo[r] = g_ldo2_dead || (v & 0x30u) != 0u ? v & ~4u : (v & 0x40u) >> 4 | (v & ~4u);
+    if (r == power::kLdo2Control) /* as on the device: only with bit 7, in the normal mode */
+        g_ldo[r] = static_cast<uint8_t>((v & ~4u) | (!g_ldo2_dead && (v & 0xF0u) == 0xC0u ? 4u : 0u));
     if (r == power::kLdo3Control || r == power::kLdo5Control) {
         g_ldo[r] = static_cast<uint8_t>((v & ~4u) | ((v & 0x40u) ? 4u : 0u));
         if (before && !card_powered()) {
@@ -2341,7 +2342,7 @@ void test_touch_supply() {
     }
     start(0x30u, 0x40u); /* off, in the mode with the least power, and at 1.8 V: the voltage first */
     const uint64_t began = model::g_now_us;
-    CHECK(supply_touchscreen() && model::g_ldo_writes == 2u && model::g_ldo[kLdo2Control] == 0x44u &&
+    CHECK(supply_touchscreen() && model::g_ldo_writes == 2u && model::g_ldo[kLdo2Control] == 0xC4u &&
           model::g_ldo[kLdo2Voltage] == 0x8Au && model::g_now_us - began >= 100000u);
     CHECK(model::g_ldo[kLdo3Control] == 0u && model::g_ldo[kLdo5Control] == 0u);
     start(0x80u, 0x40u); /* as the bootloader leaves it */
@@ -2354,7 +2355,9 @@ void test_touch_supply() {
     start(0xC4u, 0x40u);
     CHECK(supply_touchscreen() && model::g_ldo_writes == 1u && model::g_ldo[kLdo2Voltage] == 0x8Au);
     start(0x30u, 0x8Au);
-    CHECK(supply_touchscreen() && model::g_ldo_writes == 1u && model::g_ldo[kLdo2Control] == 0x44u);
+    CHECK(supply_touchscreen() && model::g_ldo_writes == 1u && model::g_ldo[kLdo2Control] == 0xC4u);
+    start(0xB0u, 0x8Au);
+    CHECK(supply_touchscreen() && model::g_ldo[kLdo2Control] == 0xC4u);
 
     start(0x30u, 0x40u);
     model::g_ldo2_dead = true;

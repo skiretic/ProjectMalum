@@ -218,9 +218,11 @@ bool supply_touchscreen() noexcept {
         klog("[MT6893-SD] the touchscreen's supply was %s, voltage %#x: 2.8 V and on\n", on ? "on" : "off",
              volts);
         if (!right && !ldo_write(bus, kLdo2Voltage, kLdo2At2v8, 0xFFu)) return false;
-        /* The normal mode, bits 5:4 = 0, as after the bootloader and in Linux: from the one with the least power it did not come up. */
-        const uint8_t wanted = static_cast<uint8_t>((control & ~(kLdoIsOn | kLdoControlBits)) | kLdoEnable);
-        if (!on && !ldo_write(bus, kLdo2Control, wanted, kLdoControlBits)) return false;
+        /* As after the bootloader and in Linux: the normal mode, bits 5:4 = 0, and bit 7. With bit 7 clear the supply
+         * stays off although it is enabled (seen on the device with 0x40). */
+        const uint8_t wanted =
+            static_cast<uint8_t>((control & ~(kLdoIsOn | kLdoControlBits)) | kLdoBySoftware | kLdoEnable);
+        if (!on && !ldo_write(bus, kLdo2Control, wanted, kLdoBySoftware | kLdoControlBits)) return false;
         kpi_IOSleep(kSupplyOnMs);
         if (!ldo_read(bus, kLdo2Control, control) || (control & kLdoIsOn) == 0u) {
             klog("[MT6893-SD] the touchscreen's supply did not come up: %#x\n", control);

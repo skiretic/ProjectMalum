@@ -8,6 +8,7 @@ import sys
 from pathlib import Path
 
 LOG_PA, LOG_SIZE, TRACE_SIZE, LOG_MAGIC = 0x2000E0000, 0x14000, 0x4000, 0x474F4C3339383654
+ROWS_AT = 0x18118  # crash_report.h, CR_ROWS
 CORES_AT, CORES_SIZE, CORES_MAGIC = 0x1D000, 0x900, 0x5345524F43383654  # cores.h
 WINDOW = 0x20000
 if len(sys.argv) > 1:
@@ -49,12 +50,18 @@ print(f"--- EL1 shim: {rewritten} code pages rewritten, {unknown} unknown instru
 if unknown:
     print("--- unknown:", *(f"{insn:#010x}" for insn in struct.unpack_from("<12I", raw, 0xC0) if insn))
 
+
+
+def print_rows(rows: int) -> None:
+    print(f"--- clocks: last asked for rows {rows & 0xFF}, {rows >> 8 & 0xFF}, {rows >> 16 & 0xFF}"
+          + (", back at the start rows for good" if rows >> 24 & 1 else ""))
+
+
 if len(raw) >= CORES_AT + CORES_SIZE and (struct.unpack_from("<Q", raw, CORES_AT)[0] ^ CORES_MAGIC).bit_count() <= 4:
     _, _, _, shift, mask, _, mhz, boot = struct.unpack_from("<8Q", raw, CORES_AT)
     print(f"--- cores: mask {mask:#x}, started by core {boot}, MHz limits {mhz & 0xFFFF},{mhz >> 16 & 0xFFFF},{mhz >> 32 & 0xFFFF}")
     if (rows := struct.unpack_from("<Q", raw, CORES_AT + 80)[0]) >> 63:  # CH_ROWS
-        print(f"--- clocks: last asked for rows {rows & 0xFF}, {rows >> 8 & 0xFF}, {rows >> 16 & 0xFF}"
-              + (", back at the start rows for good" if rows >> 24 & 1 else ""))
+        print_rows(rows)
     stages = ("never arrived", "arrived", "interrupts cleared", "clock looked at", "went on to the kernel",
               "REFUSED: its counter differs from the first core's")
     names = "midr mpidr revidr ctr clidr pfr0 pfr1 isar0 isar1 mmfr0 mmfr1 mmfr2".split()
@@ -87,6 +94,8 @@ if len(raw) >= CORES_AT + CORES_SIZE and (struct.unpack_from("<Q", raw, CORES_AT
         values = {core: v[name] for core, v in ids.items()}
         if name == "midr" or name != "mpidr" and len(set(values.values())) > 1:
             print(f"---   {name}:", *(f"{core}={v:#x}" for core, v in values.items()))
+elif len(raw) >= ROWS_AT + 8 and (rows := struct.unpack_from("<Q", raw, ROWS_AT)[0]) >> 63:
+    print_rows(rows)  # the first stage has cleared the cores' page after the reset
 
 EXCEPTION = ("esr", "elr", "far", "sp", "lr", "spsr")
 KINDS = {  # trace.S and loader.c: name, fields

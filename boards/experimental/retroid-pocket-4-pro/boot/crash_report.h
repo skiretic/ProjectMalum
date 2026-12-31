@@ -32,6 +32,7 @@
     0x100 /* RL_LAST as the loader sets it: where the run limit ends the restarts of the watchdog */
 #define CR_FREEZE 0x108   /* CR_FROZEN + why (mt6893_unfreeze_policy.hpp): the desktop has stood still */
 #define CR_RESTARTS 0x110 /* how often it has restarted the Mac in a row */
+#define CR_ROWS 0x118     /* CORE_ROWS (cores.h): the first stage clears the cores' page after a reset, but not this one */
 #define CR_TEXT 0x200
 #define CR_TEXT_SIZE (CR_SIZE - CR_TEXT)
 #define CR_LINE 256u

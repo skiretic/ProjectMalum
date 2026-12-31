@@ -20,6 +20,7 @@
 #include <stdint.h>
 
 #include "../../../boards/experimental/retroid-pocket-4-pro/boot/cores.h"
+#include "../../../boards/experimental/retroid-pocket-4-pro/boot/crash_report.h"
 #include "malum_platform.hpp"
 #include "mt6893_backlight.hpp"
 #include "mt6893_clock.hpp"
@@ -41,6 +42,8 @@ constexpr uint32_t kGuard[] = {0x55AA55AAu, 0xAA55AA55u, 0x55AA55AAu, 0xAA55AA55
 
 struct Driver {
     MmioRegion sram, page; /* the page: cores.h */
+    MmioRegion kept; /* crash_report.h */
+    bool keeps;
     bool simulated;
     uint32_t clusters; /* the ones whose cores macOS runs */
     uint32_t allowed;  /* atomic */
@@ -68,7 +71,10 @@ uint32_t argument(const char *name, uint32_t fallback) noexcept {
 
 /* For read_log.py, also after a panic. */
 void note() noexcept {
-    g.page.wr64(8u * CH_ROWS, CORE_ROWS(get(g.asked[0]), get(g.asked[1]), get(g.asked[2]), get(g.latched)));
+    const uint64_t rows =
+        CORE_ROWS(get(g.asked[0]), get(g.asked[1]), get(g.asked[2]), get(g.latched));
+    g.page.wr64(8u * CH_ROWS, rows);
+    if (g.keeps) g.kept.wr64(CR_ROWS, rows);
 }
 
 void ask(uint32_t cluster, uint32_t row) noexcept {
@@ -215,6 +221,7 @@ void pretend_table() noexcept {
 const char *prepare() noexcept {
     if (!g.page.map(CORES_PA, kPageSize) || g.page.rd64(8u * CH_MAGIC) != CORES_MAGIC)
         return "the loader left no record of the cores";
+    g.keeps = g.kept.map(CR_PA, CR_SIZE) && cr_like(g.kept.rd64(CR_MAGIC), CR_MAGIC_VALUE);
     const auto cores = g.simulated ? 0xFFu : static_cast<uint32_t>(g.page.rd64(8u * CH_MASK));
     if (g.simulated) {
         pretend_table();

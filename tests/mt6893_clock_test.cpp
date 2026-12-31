@@ -97,14 +97,19 @@ void put64(uint64_t pa, uint64_t v) {
     g_regs[pa] = static_cast<uint32_t>(v);
     g_regs[pa + 4u] = static_cast<uint32_t>(v >> 32);
 }
-/* The only thing that the driver may write to the loader's page. */
+/* The only things that the driver may write to the loader's pages. */
 void note(uint64_t pa, uint64_t v) {
-    CHECK(pa == CORES_PA + 8u * CH_ROWS);
+    if (pa == CR_PA + CR_ROWS) CHECK(cr_like(g_regs[CR_PA + CR_MAGIC] | static_cast<uint64_t>(g_regs[CR_PA + CR_MAGIC + 4u]) << 32,
+                                             CR_MAGIC_VALUE)); /* not into a page that is something else */
+    else CHECK(pa == CORES_PA + 8u * CH_ROWS);
     put64(pa, v);
 }
 uint64_t noted() {
     return g_regs[CORES_PA + 8u * CH_ROWS] | static_cast<uint64_t>(g_regs[CORES_PA + 8u * CH_ROWS + 4u])
                                                  << 32;
+}
+uint64_t kept() { /* what is still there after the first stage */
+    return g_regs[CR_PA + CR_ROWS] | static_cast<uint64_t>(g_regs[CR_PA + CR_ROWS + 4u]) << 32;
 }
 safety::Reading cool() {
     safety::Reading r = {};
@@ -129,6 +134,7 @@ void reset(uint32_t mask = 0xFFu) {
     g_in_reading = nullptr;
     g_read = nullptr;
     clk::g = {};
+    put64(CR_PA + CR_MAGIC, CR_MAGIC_VALUE);
     put64(CORES_PA + 8u * CH_MAGIC, CORES_MAGIC);
     put64(CORES_PA + 8u * CH_MASK, mask);
     put64(CORES_PA + 8u * CH_CSRAM_PA, kSram);
@@ -527,7 +533,7 @@ static void driver() {
         if (g_now_us == 13900000u) CHECK(are(15u, 15u, 15u));
         return g_now_us < 16000000u;
     });
-    CHECK(are(6u, 10u, 11u) && noted() == CORE_ROWS(6u, 10u, 11u, 1u));
+    CHECK(are(6u, 10u, 11u) && noted() == CORE_ROWS(6u, 10u, 11u, 1u) && kept() == noted());
 
     /* to_start_rows() from another thread right before or after each of the 27 writes on the way up. */
     for (int at = 1; at <= 27; ++at)
@@ -607,7 +613,7 @@ static void driver() {
     const uint32_t panics = g_panics;
     malum_mt6893_panicked();
     CHECK(g_panics == panics + 1u && g_driver->given_up());
-    CHECK(are(6u, 10u, 11u) && noted() == CORE_ROWS(6u, 10u, 11u, 1u));
+    CHECK(are(6u, 10u, 11u) && noted() == CORE_ROWS(6u, 10u, 11u, 1u) && kept() == noted());
 }
 
 static void load() {
