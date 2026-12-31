@@ -29,14 +29,14 @@ typedef struct RvGlass {
     float mix;       /* how much of the next one, */
     float aside;     /* and how far from the pixel's place the two samples are taken, in texels of level 0 */
     float32x4_t col[4]; /* red, green and blue to red, green and blue, and what is added */
-    float dim;          /* how much bright places behind the pane are darkened */
+    float dim, dimmed;  /* how much bright places behind the pane are darkened, and how much of that is mixed in */
     float most, scale;  /* the brightest color, and the display's scale for it */
     float line
         [7]; /* the line around the pane: direction 0, 1, width 2, cosine 3, bend 4, place 5, strength 6 */
 } RvGlass;
 
 /* ---- the picture behind the pane ---- */
-static inline float32x4_t rv_glass_texel(NSUInteger pf, const RvGlassLevel *l, int x, int y) {
+static inline float32x4_t rv_level_read(NSUInteger pf, const RvGlassLevel *l, int x, int y) {
     x = x < 0 ? 0 : x >= l->w ? l->w - 1 : x;
     y = y < 0 ? 0 : y >= l->h ? l->h - 1 : y;
     const uint8_t *row = l->base + (size_t)y * l->pitch;
@@ -46,31 +46,31 @@ static inline float32x4_t rv_glass_texel(NSUInteger pf, const RvGlassLevel *l, i
     const uint32x4_t rgba = {c >> 16 & 255u, c >> 8 & 255u, c & 255u, c >> 24};
     return vmulq_n_f32(vcvtq_f32_u32(rgba), 1.0f / 255.0f);
 }
-/* A place between texels, in 256ths as this Mac's GPU rounds it */
-static inline int rv_glass_place(float at, int size) {
+/* A place between texels, in 256ths as an M1 Pro rounds it (gpu_steps.m) */
+static inline int rv_texel_256ths(float at, int size) {
     return (int)rv_floorf((at * (float)size - 0.5f) * 256.0f + 0.5f);
 }
 static inline float32x4_t rv_glass_between(float32x4_t a, float32x4_t b, int part) {
     return vfmaq_n_f32(a, vsubq_f32(b, a), (float)part * (1.0f / 256.0f));
 }
 static float32x4_t rv_glass_bilinear(NSUInteger pf, const RvGlassLevel *l, float u, float v) {
-    const int x = rv_glass_place(u, l->w), y = rv_glass_place(v, l->h), i = x >> 8, j = y >> 8;
+    const int x = rv_texel_256ths(u, l->w), y = rv_texel_256ths(v, l->h), i = x >> 8, j = y >> 8;
     return rv_glass_between(
-        rv_glass_between(rv_glass_texel(pf, l, i, j), rv_glass_texel(pf, l, i + 1, j), x & 255),
-        rv_glass_between(rv_glass_texel(pf, l, i, j + 1), rv_glass_texel(pf, l, i + 1, j + 1), x & 255),
+        rv_glass_between(rv_level_read(pf, l, i, j), rv_level_read(pf, l, i + 1, j), x & 255),
+        rv_glass_between(rv_level_read(pf, l, i, j + 1), rv_level_read(pf, l, i + 1, j + 1), x & 255),
         y & 255);
 }
 /* The same where there is nothing outside of the picture, not even alpha */
-static inline float32x4_t rv_glass_texel_or_none(NSUInteger pf, const RvGlassLevel *l, int x, int y) {
-    return x < 0 || y < 0 || x >= l->w || y >= l->h ? vdupq_n_f32(0.0f) : rv_glass_texel(pf, l, x, y);
+static inline float32x4_t rv_level_read_or_none(NSUInteger pf, const RvGlassLevel *l, int x, int y) {
+    return x < 0 || y < 0 || x >= l->w || y >= l->h ? vdupq_n_f32(0.0f) : rv_level_read(pf, l, x, y);
 }
 static float32x4_t rv_glass_bilinear_or_none(NSUInteger pf, const RvGlassLevel *l, float u, float v) {
-    const int x = rv_glass_place(u, l->w), y = rv_glass_place(v, l->h), i = x >> 8, j = y >> 8;
+    const int x = rv_texel_256ths(u, l->w), y = rv_texel_256ths(v, l->h), i = x >> 8, j = y >> 8;
     if (i >= 0 && j >= 0 && i + 1 < l->w && j + 1 < l->h) return rv_glass_bilinear(pf, l, u, v);
-    const float32x4_t above = rv_glass_between(rv_glass_texel_or_none(pf, l, i, j),
-                                               rv_glass_texel_or_none(pf, l, i + 1, j), x & 255);
-    const float32x4_t below = rv_glass_between(rv_glass_texel_or_none(pf, l, i, j + 1),
-                                               rv_glass_texel_or_none(pf, l, i + 1, j + 1), x & 255);
+    const float32x4_t above = rv_glass_between(rv_level_read_or_none(pf, l, i, j),
+                                               rv_level_read_or_none(pf, l, i + 1, j), x & 255);
+    const float32x4_t below = rv_glass_between(rv_level_read_or_none(pf, l, i, j + 1),
+                                               rv_level_read_or_none(pf, l, i + 1, j + 1), x & 255);
     return rv_glass_between(above, below, y & 255);
 }
 /* The blurred picture at one place: two samples on a diagonal, each from two levels */
@@ -93,11 +93,14 @@ static inline float32x4_t rv_glass_plain(float32x4_t c) { /* not premultiplied *
 }
 static inline float32x4_t rv_glass_color(const RvGlass *g, float32x4_t c) {
     if (g->dim != 0.0f) { /* the brighter, the darker, and a little more colorful with it */
-        /* Rec. 709's weights: with those of Rec. 601 a dark pane is 6.1 of 255 off instead of 0.32. 0.3: 0.27 and 0.33 give 0.61. */
+        /* Rec. 709's weights: with those of Rec. 601 a dark pane is 6.1 of 255 off instead of 0.32. 0.3: 0.27 and 0.33 give 0.61.
+         * Held in 0 to 1, and mixed in afterwards: 6 flat colors, 5 values of dim and 8 of dimmed, at most 0.23 off. With dimmed as
+         * a factor of dim it was up to 2.3 off between 0 and 1, and without the limits 103 for dim 1.6. */
         const float32x4_t weights = {0.2126f, 0.7152f, 0.0722f, 0.0f};
-        const float grey = vaddvq_f32(vmulq_f32(c, weights)), less = g->dim * grey;
+        const float grey = vaddvq_f32(vmulq_f32(c, weights)), less = rv_satf(g->dim * grey);
         const float32x4_t l = vdupq_n_f32(grey);
-        c = vmulq_n_f32(vfmaq_n_f32(l, vsubq_f32(c, l), 1.0f + 0.3f * less), 1.0f - less);
+        const float32x4_t dark = vmulq_n_f32(vfmaq_n_f32(l, vsubq_f32(c, l), 1.0f + 0.3f * less), 1.0f - less);
+        c = vfmaq_n_f32(c, vsubq_f32(dark, c), g->dimmed);
     }
     return vfmaq_laneq_f32(vfmaq_laneq_f32(vfmaq_laneq_f32(g->col[3], g->col[0], c, 0), g->col[1], c, 1),
                            g->col[2], c, 2);
@@ -129,7 +132,7 @@ static inline void rv_glass_shape(const RvGlass *g, float s, float t, float sd[4
     rv_sdf_image(!corner ? RV_IN_RSD : g->shape[2] == 5.0f ? RV_IN_USD : RV_IN_SCD, s, t, g->shape, sd);
 }
 /* One of the two lights on the line, from opposite sides. facing: cosine to the direction */
-static inline float rv_glass_light(const RvGlass *g, float facing, float covered) {
+static inline float rv_pane_line_lamp(const RvGlass *g, float facing, float covered) {
     const float most = 1.0f - g->line[3];
     const float light = most > 0.0f ? rv_satf((facing - g->line[3]) / most) * covered : 0.0f;
     return light <= 0.0f ? 0.0f : light / (1.0f + g->line[4] * (1.0f - light));
@@ -151,7 +154,7 @@ static void rv_glass_edge(const RvRaster *R, const RvGlass *g, uint8_t *row, int
     float line = 0.0f;
     if (band > 0.0f) {
         const float facing = sd[1] * g->line[0] + sd[2] * g->line[1];
-        line = rv_satf(rv_glass_light(g, facing, band) + rv_glass_light(g, -facing, band));
+        line = rv_satf(rv_pane_line_lamp(g, facing, band) + rv_pane_line_lamp(g, -facing, band));
     }
     const float alpha = line + (1.0f - line) * inside;
     if (alpha <= 0.0f) return;
@@ -224,12 +227,17 @@ static int rv_glass_setup(const RvRaster *R, RvGlass *g) {
     float extra[5] = {0, 0, 0, 1, 0};
     if (g->bytes[9] && g->length[9] >= sizeof(extra)) memcpy(extra, g->bytes[9], sizeof(extra));
     g->most = rv_isfinite(extra[3]) && extra[3] > 0.0f ? extra[3] : 1.0f;
-    g->dim = rv_isfinite(extra[4]) ? extra[4] * (float)k[11] : 0.0f;
+    g->dimmed = rv_isfinite((float)k[11]) ? (float)k[11] : 0.0f;
+    g->dim = rv_isfinite(extra[4]) && extra[4] > 0.0f && g->dimmed != 0.0f ? extra[4] : 0.0f;
     __fp16 scale = 1;
     if (g->bytes[6] && g->length[6] >= sizeof(scale)) memcpy(&scale, g->bytes[6], sizeof(scale));
     g->scale = scale > 0 && scale < 64 ? (float)scale : 1.0f;
-    /* The blur is a place between the levels, for which this Mac's GPU knows 64 steps. The first formula below a radius of 2: with
-     * the logarithm alone it is 4.1 of 255 off. A quarter of the level: a fifth and a third give 1.0 and 1.8. */
+    /* The blur is a place between the levels. Measured with levels that are flat, each of another color, at 768 radii up to 4 and
+     * 11 more up to 40: the place always was a whole 64th (an M1 Pro rounds it down, also for a shader of our own, gpu_steps.m).
+     * log2(c + b r^p), fitted to where the 64 steps begin, gave c 1, b 0.5, p 1 below a radius of 2 and c 0, b 1, p 1 from 2 to 4;
+     * 11 of the 768 are one 64th off, right at a step. log2(r) alone, log2(1 + r / 2) everywhere, r / 2 below 2 or log2(1 + r)
+     * give another 64th at 259 to 766 of them.
+     * A quarter of the level aside: with noise for the levels, 18 radii, at most 0.78 of 255 off; 0.24 and 0.26 of it 1.8 and 1.9. */
     const float blur = k[33] > 0 && rv_isfinite((float)k[33]) ? (float)k[33] : 0.0f;
     float at = blur < 2.0f ? __builtin_log2f(1.0f + 0.5f * blur) : __builtin_log2f(blur);
     g->aside = 0.25f * at;
@@ -274,7 +282,7 @@ rv_glass_pixels(const RvGlass *shared, uint8_t *row, int x, int n,
 }
 
 /* The inside of a pane, where a row of pixels reads one row of places: the lines of texels above and below are mixed once. */
-static void rv_glass_inside(const RvRaster *R, const RvGlass *g, uint8_t *row, int x, int n, int y, float u,
+static void rv_pane_middle_row(const RvRaster *R, const RvGlass *g, uint8_t *row, int x, int n, int y, float u,
                             float v, float du) {
     const float su = g->aside / (float)g->level[0].w, sv = g->aside / (float)g->level[0].h;
     const int count = g->mix > 0.0f ? 4 : 2;
@@ -304,10 +312,10 @@ static void rv_glass_inside(const RvRaster *R, const RvGlass *g, uint8_t *row, i
             const float end = begin + change * (float)(m - 1);
             const int lowest = (int)rv_floorf(__builtin_fminf(begin, end) - 0.01f),
                       highest = (int)rv_floorf(__builtin_fmaxf(begin, end) + 0.01f) + 1;
-            const int j = rv_glass_place(v + side * sv, l->h);
+            const int j = rv_texel_256ths(v + side * sv, l->h);
             for (int k = lowest; k <= highest && k - lowest < RV_GLASS_TEXELS; ++k) {
-                const float32x4_t c = rv_glass_between(rv_glass_texel(g->pf, l, k, j >> 8),
-                                                       rv_glass_texel(g->pf, l, k, (j >> 8) + 1), j & 255);
+                const float32x4_t c = rv_glass_between(rv_level_read(g->pf, l, k, j >> 8),
+                                                       rv_level_read(g->pf, l, k, (j >> 8) + 1), j & 255);
                 least = vminq_f32(least, vdupq_laneq_f32(c, 3));
                 lines[i][k - lowest] = vmulq_n_f32(c, weight);
             }
@@ -395,7 +403,7 @@ static void rv_glass_row(const RvRaster *R, uint8_t *row, int x, int n, int y, c
         }
         if (run > 0) {
             if (level)
-                rv_glass_inside(R, g, row, x + i, run, y, u + du * (float)i, v, du);
+                rv_pane_middle_row(R, g, row, x + i, run, y, u + du * (float)i, v, du);
             else
                 for (int k = i; k < i + run; ++k)
                     rv_glass_write(R, g, row, x + k, y,

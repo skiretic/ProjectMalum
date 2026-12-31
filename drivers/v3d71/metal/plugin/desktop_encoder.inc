@@ -1797,7 +1797,8 @@ static BOOL rv_coordinate_limits(MalumV3DRenderCommandEncoder *enc, float to[4])
     rv_tex_sync_for_cpu(_colorTex);
     rv_tex_sync_for_cpu(tex0);
     rv_tex_sync_for_cpu(tex1);
-    /* A GPU knows 256 places between two pixels. Without that, rounding in the matrices (143.500031 for 143.5) decides which
+    /* An M1 Pro rounds the corners of triangles to 1/256 pixel (gpu_steps.m: at 8 sides a pixel was still drawn with the side
+     * 15/8192 beyond its middle, not with 16/8192). Without that, rounding in the matrices (143.500031 for 143.5) decides which
      * pixels belong to a layer whose sides run through the middles of pixels. */
     for (NSUInteger k = 0; k < cnt; ++k) {
         verts[k].x = rv_floorf(verts[k].x * 256.0f + 0.5f) * (1.0f / 256.0f);
