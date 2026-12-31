@@ -209,8 +209,11 @@ const char *name_of(const g77::Service::Failure &f) noexcept {
     mt6893_gpu::log_bring_up([](auto... a) { klog(a...); }, "[MT6893-GPU] last reset", b);
 }
 
+bool no_more_opengl() noexcept;
+
 /* Takes ended jobs back, tells who waits for them, and looks after a GPU that hangs. */
 void worker(void *) noexcept {
+    bool gone = false;
     for (;;) {
         const uint32_t ticket = g->wake.ticket();
         bool busy = false;
@@ -286,6 +289,7 @@ void worker(void *) noexcept {
                 kpi_IOLockWakeup(g->lock, g, false);
             }
         }
+        if (!gone && g->service.given_up()) gone = no_more_opengl();
         if (busy && !g->hardware.interrupts)
             kpi_IOSleep(1);
         else
@@ -688,6 +692,8 @@ IOReturn client_method(void *self, uint32_t method, IOExternalMethodArguments *a
     }
 }
 
+constexpr char kOpenGLRenderer[] = "IOGLBundleName";
+
 /* malum_gpu_gl=1: programs that use Apple's OpenGL draw with the GPU. 0, or not given: with the CPU. */
 bool opengl() noexcept {
     static const bool on = [] {
@@ -696,6 +702,14 @@ bool opengl() noexcept {
                !g->hardware.tests_only && mt6893_gl::surface_client_ready();
     }();
     return on;
+}
+
+/* Programs get no Metal device once the GPU was given up. Apple's OpenGL renderer ends a program without one, and
+ * without its name OpenGL draws with the CPU. Programs that have loaded it keep it. False: not published yet. */
+bool no_more_opengl() noexcept {
+    IOService *service = g_live.current();
+    if (service && opengl()) kpi_IORegistryEntry_removeProp(service, kOpenGLRenderer);
+    return service != nullptr;
 }
 
 IOReturn new_client5(void *self, task_t task, void *security, uint32_t type, OSDictionary *properties,
@@ -797,7 +811,7 @@ IOService *publish() noexcept {
         kpi_IORegistryEntry_setPropStr(service, "MetalPluginClassName", "MalumV3DMTLDevice");
         /* Apple's OpenGL that draws with Metal. Without the name OpenGL finds no GPU here, and Apple's own CPU renderer
          * draws. OpenCL looks at it too. As in Pectin (github.com/Cosmo/pectin, 0235b232) by Cosmo; MIT license. */
-        if (opengl()) kpi_IORegistryEntry_setPropStr(service, "IOGLBundleName", "AppleMetalOpenGLRenderer");
+        if (opengl()) kpi_IORegistryEntry_setPropStr(service, kOpenGLRenderer, "AppleMetalOpenGLRenderer");
     }
     kpi_IORegistryEntry_setPropU64(service, "IOAccelRevision", 2u, 32u);
     kpi_IORegistryEntry_setPropU64(service, "IOAcceleratorTypes", 1u, 32u);

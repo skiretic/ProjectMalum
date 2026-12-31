@@ -352,6 +352,7 @@ bool kpi_IORegistryEntry_setPropStr(void *self, const char *key, const char *val
 bool kpi_IORegistryEntry_setPropU64(void *self, const char *key, uint64_t val, unsigned int bits);
 bool kpi_IORegistryEntry_setPropBool(void *self, const char *key, bool val);
 bool kpi_IORegistryEntry_setPropObj(void *self, const char *key, malum::OSObject *val);
+void kpi_IORegistryEntry_removeProp(void *self, const char *key);
 uint64_t kpi_IORegistryEntry_getRegistryEntryID(void *self);
 malum::IORegistryEntry *kpi_IORegistryEntry_getRegistryRoot(void);
 const malum::IORegistryPlane *kpi_IORegistryEntry_getPlane(const char *name);

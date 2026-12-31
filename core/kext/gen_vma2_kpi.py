@@ -129,6 +129,7 @@ REQUIRED_KPIS: list[tuple[str, str]] = [
     ("kpi_IORegistryEntry_setPropU64", "__ZN15IORegistryEntry11setPropertyEPKcyj"),
     ("kpi_IORegistryEntry_setPropBool", "__ZN15IORegistryEntry11setPropertyEPKcb"),
     ("kpi_IORegistryEntry_setPropObj", "__ZN15IORegistryEntry11setPropertyEPKcP8OSObject"),
+    ("kpi_IORegistryEntry_removeProp", "__ZN15IORegistryEntry14removePropertyEPKc"),
     ("kpi_IORegistryEntry_getRegistryEntryID", "__ZN15IORegistryEntry18getRegistryEntryIDEv"),
     ("kpi_IORegistryEntry_getRegistryRoot", "__ZN15IORegistryEntry15getRegistryRootEv"),
     ("kpi_IORegistryEntry_getPlane", "__ZN15IORegistryEntry8getPlaneEPKc"),

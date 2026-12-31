@@ -456,9 +456,11 @@ class TestMt6893Kext(unittest.TestCase):
         with malum_gpu_gl=1, and next to a plug-in that says so, to it alone (tests/g77/opengl.m families)"""
         kernel = (ROOT / "drivers/experimental/mt6893/mt6893_gpu_client.cpp").read_text(encoding="utf-8")
         plugin = (ROOT / "drivers/v3d71/metal/plugin/device.inc").read_text(encoding="utf-8")
-        named = [line for line in kernel.splitlines() if '"IOGLBundleName"' in line]
+        self.assertEqual(kernel.count('"IOGLBundleName"'), 1)
+        named = [line for line in kernel.splitlines() if "setPropStr(service, kOpenGLRenderer" in line]
         self.assertEqual(len(named), 1)
         self.assertIn("if (opengl())", named[0])
+        self.assertIn("removeProp(service, kOpenGLRenderer)", kernel)  # once the GPU was given up
         self.assertIn('kpi_PE_parse_boot_argn("malum_gpu_gl"', kernel)
         self.assertRegex(plugin, r"1007[^;]*rv_caller_is_opengl\(")
 
