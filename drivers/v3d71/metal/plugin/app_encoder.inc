@@ -1370,6 +1370,8 @@ struct rv_indirect_texture {
         /* the CPU reads them to draw edges or corners, or for another restart index: rp_own_indices */
         if ((_st.fill_lines || _st.fill_points || _st.restart == 2) && ibo < b->_length && rv_buf_cpu(b))
             dr.index.contents = (const uint8_t *)b->_contents + ibo;
+        else if (ibo < b->_length && b->_contents) /* a look at their order, not worth a wait: rp_count_heap */
+            dr.index.contents = (const uint8_t *)b->_contents + ibo;
     }
     [self rvDraw:&dr index:ibuf];
 }

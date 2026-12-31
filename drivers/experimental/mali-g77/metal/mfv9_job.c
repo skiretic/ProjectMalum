@@ -520,6 +520,25 @@ uint64_t mf_draw_heap(const struct mf_draw *d) {
                                             d->instance_count, mfv9_program(&d->pipeline->vs)->varying_bytes),
                             heap_factor);
 }
+/* What it counts by the order of its indices, or, if they can't be read (NULL), in the worst order. 0: no reason to ask. */
+uint64_t mf_draw_heap_order(const struct mf_draw *d, const void *indices) {
+    const enum mfv9_heap_mode mode = heap_mode();
+    if (!d->index_bo || mode == MFV9_HEAP_OLD || mode == MFV9_HEAP_LEARN ||
+        mf_draw_heap(d) < (indices ? MFV9_HEAP_LOOK : MFV9_HEAP_TRY))
+        return 0;
+    const uint32_t groups =
+        indices ? mfv9_heap_groups(indices, d->index_type == MF_INDEX_U32 ? 4 : 2, d->vertex_count) : 256;
+    return mfv9_heap_count_groups(groups, d->vertex_count, d->instance_count,
+                                  mfv9_program(&d->pipeline->vs)->varying_bytes);
+}
+void mf_job_heap_exact(struct mf_job *job) {
+    const uint64_t bytes = 2 * job->heap_used & ~(uint64_t)(HEAP_CHUNK - 1);
+    job->heap_limit = bytes > HEAP_CHUNK ? (uint32_t)bytes : HEAP_CHUNK;
+}
+static uint32_t heap_given(const struct mf_job *job) {
+    const uint32_t bytes = heap_bytes(job->tile_alloc);
+    return job->heap_limit && job->heap_limit < bytes ? job->heap_limit : bytes;
+}
 bool mfv9_heap_full(const struct mf_job *job, const struct mf_draw *d) {
     return job->draw_count && job->heap_used + mf_draw_heap(d) > MFV9_HEAP_SHARED;
 }
@@ -1432,7 +1451,7 @@ bool mf_job_end(struct mf_job *job, struct mf_submit_cl *submit) {
     uint32_t heap, tiler = 0, samples, fbd, va;
     if (draws) {
         g77_tiler_heap(take(&job->rcl, G77_HEAP_WORDS * 4, 64, &heap), heap_at(job->tile_alloc),
-                       heap_bytes(job->tile_alloc));
+                       heap_given(job));
         g77_tiler(take(&job->rcl, G77_TILER_WORDS * 4, 64, &tiler), job->width, job->height, 0xff, heap,
                   job->msaa, job->provoking_last);
     }
@@ -1559,7 +1578,7 @@ bool mf_job_end(struct mf_job *job, struct mf_submit_cl *submit) {
     submit->bcl_start = draws ? job->bcl_bo->offset : 0;
     submit->bcl_end = submit->bcl_start + draws * size;
     submit->qma = heap_at(job->tile_alloc);
-    submit->qms = heap_bytes(job->tile_alloc);
+    submit->qms = heap_given(job);
     if (job->pool) { /* for the next job that takes it: heap_look(), heap_shrink() */
         job->pool->heap_count = draws ? job->heap_count : 0;
         job->pool->heap_draws = draws;

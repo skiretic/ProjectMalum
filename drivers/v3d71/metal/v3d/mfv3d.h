@@ -686,6 +686,7 @@ struct mf_job {
     uint64_t heap_count;   /* Mali: as heap_used, before what was learnt from earlier jobs */
     uint32_t heap_refused; /* Mali: after mf_job_heap(), a size that there was no memory for, 0: none */
     bool heap_asked;       /* the kernel said so just now, not some time ago */
+    uint32_t heap_limit;   /* Mali: no more of the heap for the hardware, 0: all of it (mf_job_heap_exact) */
     /* union of the draws' clip windows; with 'render_bbox_only' the RCL only
     * covers supertiles touching it (the rest of the target is not loaded or
     * stored, so it keeps its memory contents - right for MF_LOAD_LOAD) */
@@ -1059,6 +1060,10 @@ uint32_t mf_job_draw_new_bos(const struct mf_job *job, const struct mf_draw *dra
  * in it, which is less than 'count' if that failed (heap_refused says at what size, 0: there are no such heaps). 'less': then it
  * has at least got the largest that there is memory for. mf_heap_ask_again: memory has become free. */
 uint64_t mf_draw_heap(const struct mf_draw *draw);
+/* Mali. mf_draw_heap_order: the same by the order of its indices (NULL: the CPU can't read them), 0: that doesn't matter.
+ * mf_job_heap_exact: the job runs out of its heap if its draws need more than they count. */
+uint64_t mf_draw_heap_order(const struct mf_draw *draw, const void *indices);
+void mf_job_heap_exact(struct mf_job *job);
 uint64_t mf_job_heap(struct mf_job *job, uint64_t count, bool less);
 void mf_heap_ask_again(void);
 /* Mali. Large heaps are shared by the pools. mf_job_pool_rest: the pool's job has ended, so another one can have the heap;

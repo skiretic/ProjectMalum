@@ -10,10 +10,15 @@
  * (the first two with Valkyrie, a Mesa for this chip, under Linux). A heap that is too small is not always reported: some of those
  * draws lost points in a job that ended well. So a smaller count needs a look at what was used, see 'learn'.
  *
+ * Later, on macOS with this driver (heap_parts, marks in the heap, 16 bytes of outputs): 42 bytes a point without indices, 141 for each random
+ * index, 144 with triangles. That is what the hardware is said to do (Arm GPU Best Practices, index-driven vertex shading): it shades
+ * groups of four neighbouring numbers, so a random index costs four vertices with position and outputs, and about 13 bytes of lists.
+ *
  * Counted bytes are half of what the heap must have. */
 #pragma once
 #include <stdbool.h>
 #include <stdint.h>
+#include <string.h>
 
 #define MFV9_HEAP_CHUNK (2u << 20)
 #define MFV9_HEAP_LEAST (2u << 20)
@@ -42,6 +47,42 @@ static inline uint64_t mfv9_heap_count(enum mfv9_heap_mode mode, bool indexed, u
     const uint32_t each = varying_bytes + (indexed || mode == MFV9_HEAP_OLD ? 32 : 160);
     const uint64_t n = (uint64_t)vertices * (instances ? instances : 1);
     return n > UINT64_MAX / 4096 / (each ? each : 1) ? UINT64_MAX / 4096 : n * each;
+}
+/* Indices in bad order. mfv9_heap_count() is enough as long as fewer than about every second index needs a new group of four vertices, which
+ * holds for every mesh in a sensible order. Draws that count so much or more are looked at, if the CPU can read their indices; where it
+ * can't, from MFV9_HEAP_TRY on they are tried out once (rp_draw). */
+#define MFV9_HEAP_LOOK (512u << 10)
+#define MFV9_HEAP_TRY (1u << 20)
+/* How many of 256 indices need a group that is not among the last 16: of all indices, or of 16 samples from everywhere in a long list.
+ * How many groups the hardware remembers nobody says; with fewer the answer is on the safe side. */
+static inline uint32_t mfv9_heap_groups(const void *indices, uint32_t index_bytes, uint32_t n) {
+    enum { KEPT = 16, WARM = 16, SAMPLE = 64, SAMPLES = 16 };
+    const uint32_t samples = n > SAMPLE * SAMPLES ? SAMPLES : 1, each = samples > 1 ? SAMPLE : n;
+    uint32_t seen = 0, fresh = 0;
+    for (uint32_t s = 0; s < samples; s++) {
+        const uint64_t at = samples > 1 ? (uint64_t)(n - each) * s / (samples - 1) : 0;
+        uint32_t kept[KEPT], next = 0;
+        memset(kept, 0xff, sizeof(kept));
+        for (uint32_t i = 0; i < each; i++) {
+            uint32_t x = 0;
+            memcpy(&x, (const uint8_t *)indices + (at + i) * index_bytes, index_bytes); /* little endian */
+            x >>= 2;
+            bool have = false;
+            for (uint32_t k = 0; k < KEPT; k++)
+                have |= kept[k] == x;
+            if (!have) kept[next++ % KEPT] = x;
+            if (samples > 1 && i < WARM) continue;
+            seen++, fresh += !have;
+        }
+    }
+    return seen ? (fresh * 256 + seen - 1) / seen : 0;
+}
+/* The count for so many groups in 256 indices: four vertices for each, 16 bytes of lists an index, and an eighth more. */
+static inline uint64_t mfv9_heap_count_groups(uint32_t groups, uint32_t vertices, uint32_t instances,
+                                              uint32_t varying_bytes) {
+    const uint64_t n = (uint64_t)vertices * (instances ? instances : 1);
+    const uint64_t each = (uint64_t)groups * 4 * (16 + varying_bytes) + 16 * 256; /* in 1/256 bytes */
+    return n > UINT64_MAX / 16 / each ? UINT64_MAX / 4096 : n * each / 256 * 9 / 16;
 }
 static inline uint64_t mfv9_heap_scaled(uint64_t count, uint32_t factor) {
     return (count * factor + MFV9_HEAP_ONE - 1) / MFV9_HEAP_ONE;

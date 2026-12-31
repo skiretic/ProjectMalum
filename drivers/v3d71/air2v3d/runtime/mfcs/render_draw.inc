@@ -535,10 +535,70 @@ static bool rp_heap_locked(struct mfrp_pass *ps, const struct mf_draw *d, uint64
     *room = mf_job_heap(&ps->job, d->heap_count, true);
     return true;
 }
+
+/* Indices in bad order need more than twice what a draw counts otherwise (mfv9_heap.h). Where the CPU can read them, a
+ * look tells. Where it can't, counting all such draws high would cost games more jobs. So a large draw of either kind runs
+ * alone once, with exactly the heap that it counts, and the CPU waits for it. If that is too little, nothing has been
+ * drawn: it is drawn again, and counts for the worst order from then on. What came out is remembered by buffer and range.
+ * The kernel takes no more jobs of a program after 8 failed ones, and 4 within a minute turn the GPU off, so after two such
+ * failures these draws aren't tried any more but counted high. MALUM_HEAP=guess: neither tried nor counted high. */
+enum { RP_HEAP_KNOWN = 512, RP_HEAP_LOSSES = 2 };
+static uint64_t g_heap_known[RP_HEAP_KNOWN]; /* bit 0: it needs more */
+static uint32_t g_heap_losses;
+
+/* Counts the draw. Returns its key if it has to be tried, else 0. 'given': its index buffer, unless rp_own_indices made another. */
+static uint64_t rp_count_heap(const struct mfrp_pass *ps, const struct mfrp_pipeline *p,
+                              const struct mfrp_draw *dr, const struct mf_bo *given, struct mf_draw *d) {
+    static _Atomic int guess = -1;
+    if (guess < 0) {
+        const char *s = getenv("MALUM_HEAP");
+        guess = s && !strcmp(s, "guess");
+    }
+    const uint64_t least = d->heap_count = mf_draw_heap(d);
+    if (!d->index_bo) return 0;
+    const uint32_t size = d->index_type == MF_INDEX_U32 ? 4 : 2;
+    const uint64_t at = (uint64_t)d->first_vertex * size, end = at + (uint64_t)d->vertex_count * size;
+    const uint8_t *from = NULL;
+    if (d->index_bo != given)
+        from = (const uint8_t *)d->index_bo->map + d->index_offset + at;
+    else if (dr->index.contents && end <= dr->index.size)
+        from = (const uint8_t *)dr->index.contents + at;
+    const uint64_t more = mf_draw_heap_order(d, from);
+    if (more <= least) return 0;
+    if (from) d->heap_count = more;
+    if (guess || d->index_bo != given) return 0;
+    uint64_t key = d->index_bo->handle;
+    const uint64_t what[] = {d->index_offset + at, d->vertex_count, d->instance_count,
+                             least * 2 + (size == 4)}; /* 'least': the size of its vertices, too */
+    for (unsigned i = 0; i < 4; i++)
+        key = (key ^ what[i]) * 0x9e3779b97f4a7c15ull, key ^= key >> 29;
+    key = (key | 2) & ~1ull;
+    const uint64_t known = g_heap_known[(key >> 2) % RP_HEAP_KNOWN];
+    if (known == key) return 0;
+    const bool can = !ps->part && !ps->fold && ps->layers == 1 && !ps->writes_memory && !ps->ncounters &&
+                     !ps->count_entry && p->vs.read_only && p->fs.read_only;
+    if (known != (key | 1) && can && g_heap_losses < RP_HEAP_LOSSES) return key;
+    if (known == (key | 1) && from)
+        d->heap_count = 2 * more; /* a look was not enough */
+    else
+        d->heap_count = more;
+    return 0;
+}
+/* Runs the job with only that draw in it. 0: failed, 1: it is drawn, -2: it has to be drawn again. */
+static int rp_try_heap(struct mfrp_pass *ps, uint64_t key, char *err, size_t err_size) {
+    ps->trial = 1;
+    const int ok = rp_split(ps, MF_RP_BARRIER, err, err_size);
+    const bool full = ps->trial == 2;
+    ps->trial = 0;
+    if (!ok) return 0;
+    g_heap_known[(key >> 2) % RP_HEAP_KNOWN] = key | full;
+    g_heap_losses += full;
+    return full ? -2 : 1;
+}
 #endif
 
 /* stencil_bit: -1, or the bit of the fragment function's [[stencil]] this draw writes. Returns -1 if the draw is too large for one
- * tiler heap: nothing is drawn yet, it counts 'need' and a job has 'room'. */
+ * tiler heap: nothing is drawn yet, it counts 'need' and a job has 'room'. -2: nothing is drawn yet, once more (rp_try_heap). */
 static int rp_draw_whole(struct mfrp_pass *ps, const struct mfrp_draw_state *st, const struct mfrp_draw *dr,
                          int stencil_bit, uint64_t *need, uint64_t *room, char *err, size_t err_size) {
     err[0] = 0;
@@ -871,6 +931,7 @@ static int rp_draw_whole(struct mfrp_pass *ps, const struct mfrp_draw_state *st,
         d.primitive_restart = st->restart ? st->restart == 2 : dr->primitive == 2 || dr->primitive == 4;
     }
 #ifdef MALUM_G77_METAL
+    const struct mf_bo *given = d.index_bo;
     if (!rp_own_indices(ps, st, dr, &d, err, err_size)) goto out_free;
 #endif
     /* vertex attributes: Metal buffer slot -> vertex buffer slot (main + extra) */
@@ -936,7 +997,9 @@ static int rp_draw_whole(struct mfrp_pass *ps, const struct mfrp_draw_state *st,
     uint32_t pre_split_new_bos = 0;
     bool pre_split_new_bos_valid = false;
 #ifdef MALUM_G77_METAL
-    d.heap_count = mf_draw_heap(&d);
+    const uint64_t trial = rp_count_heap(ps, p, dr, given, &d);
+    /* in a job of its own, which loads what is there: if it fails, all is as before */
+    if (trial && (ps->job.draw_count || ps->njobs == 1) && !rp_split(ps, MF_RP_LIST, err, err_size)) goto out_free;
 #endif
     {
         const uint32_t budget = mf_job_bos(ps->job.dev) - (ps->has_depth && !ps->zs[0].surf.bo) -
@@ -1040,6 +1103,13 @@ static int rp_draw_whole(struct mfrp_pass *ps, const struct mfrp_draw_state *st,
         goto out_free;
     }
     mf_job_cover(&ps->job, &ps->job.last_clip, 1, NULL, 0); /* (only with tile_cover) */
+#ifdef MALUM_G77_METAL
+    if (trial) {
+        mf_job_heap_exact(&ps->job);
+        ret = rp_try_heap(ps, trial, err, err_size);
+        goto out_free;
+    }
+#endif
     if (!p->vs.read_only || !p->fs.read_only) ps->writes_memory = true;
     if (p->qc_fixed_position && ps->job.draw_count <= ARRAY_SIZE(ps->qc) && ps->njobs == 1 &&
         (dr->primitive == 3 || dr->primitive == 4) && !dr->vertex_start && !dr->base_vertex &&
@@ -1077,7 +1147,8 @@ out:
 static int rp_draw(struct mfrp_pass *ps, const struct mfrp_draw_state *st, const struct mfrp_draw *dr,
                    int stencil_bit, char *err, size_t err_size) {
     uint64_t need = 0, room = 0;
-    const int ret = rp_draw_whole(ps, st, dr, stencil_bit, &need, &room, err, err_size);
+    int ret = rp_draw_whole(ps, st, dr, stencil_bit, &need, &room, err, err_size);
+    if (ret == -2) ret = rp_draw_whole(ps, st, dr, stencil_bit, &need, &room, err, err_size);
     if (ret >= 0) return ret;
     const struct mfrp_pipeline *p = st->pipeline;
     struct mfrp_draw part = *dr;

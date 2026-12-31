@@ -326,9 +326,13 @@ kern_return_t call(uint32_t method, const uint64_t *in, uint32_t nin, const void
         if (method == MALUM_WAIT_SEQNO && nin && in[0] == h.service.status(0).submitted && !h.service.status(in[0]).done) waits++;
         if (method == MALUM_WAIT_SEQNO) late() && nin && in[0] <= h.service.status(0).submitted ? h.progress_to(in[0]) : h.progress(true);
         const Service::Status s = h.service.status(nin ? in[0] : 0);
-        const u64 v[6] = {s.completed, s.submitted, s.failed_last, 0, 0, 0};
-        for (u32 i = 0; i < *nout && i < 6; i++) out[i] = v[i];
-        *nout = std::min<u32>(*nout, 6);
+        Service::Failure f;
+        const bool why = method == MALUM_QUERY_QUEUE && nin && h.service.failure(in[0], f); // as mt6893_gpu_client.cpp
+        const u64 v[MALUM_QUEUE_DETAIL_WORDS] = {s.completed, s.submitted, s.failed_last, 0, 0, 0,
+                                                 why ? f.reason | (f.has_address ? (u64)MALUM_FAILF_VA << 16 : 0) : 0, why ? f.address : 0};
+        const u32 most = method == MALUM_QUERY_QUEUE && nin ? (u32)MALUM_QUEUE_DETAIL_WORDS : (u32)MALUM_QUEUE_WORDS;
+        for (u32 i = 0; i < *nout && i < most; i++) out[i] = v[i];
+        *nout = std::min<u32>(*nout, most);
         if (method == MALUM_QUERY_QUEUE) return kIOReturnSuccess;
         if (!s.done) return in[0] > s.submitted ? kIOReturnBadArgument : kIOReturnTimeout;
         return s.failed ? kIOReturnIOError : kIOReturnSuccess;

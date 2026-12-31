@@ -17,6 +17,7 @@ struct mfrp_pass {
     bool writes_memory; /* a draw's shader stores */
     bool compute;       /* a queued dispatch (csasync): only 'wraps', 'arena', 'shadow' and the receipt */
     bool reads_target;  /* a draw binds the target's memory */
+    uint8_t trial;      /* Mali: 1: its job tries out what a draw needs of the tiler's heap, 2: more than it got */
     struct mf_job job;
     struct mf_job_pool *pool;
     struct mf_bo *arena[64]; /* upload BOs: parameter blocks, setBytes data */

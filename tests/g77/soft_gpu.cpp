@@ -1018,12 +1018,24 @@ void SoftGpu::vertex_job(u64 job, u32 *status) {
         CHECK((j[5] >> 16) == (j[4] >> 16) - 1, "tiler jobs wait for one another");
         CHECK((j[4] >> 16) != 1, "a chain begins with the tiler context %llx of another: list %llu, %u bytes", context, list, t[40]);
     }
-    // This model keeps one packet for every index. The hardware takes other amounts, only partly known (mfv9_heap.h). G77_HEAP_MODEL=worst
-    // takes as much as was measured there for points: 300 bytes for a vertex without indices, 790 for an index that was not among the
-    // 32 before it (which ones the hardware remembers is a guess). G77_HEAP_SILENT: a full heap loses the draw, and the job ends well.
+    // This model keeps one packet for every index, but takes as much of the heap as the hardware does, measured with heap_parts: 10 bytes a
+    // vertex for lists and its packet without indices; with indices 13 bytes, and four packets for each group of four neighbouring numbers
+    // that was not among the 32 indices before it (which ones the hardware remembers is a guess). G77_HEAP_MODEL=packets: only the packets;
+    // =worst: as measured under Linux with another driver, 300 bytes for a vertex without indices, 790 for an index that was not among
+    // the 32 before it. G77_HEAP_SILENT: a full heap loses the draw, and the job ends well.
     static const bool worst = getenv("G77_HEAP_MODEL") && !strcmp(getenv("G77_HEAP_MODEL"), "worst"), silent = getenv("G77_HEAP_SILENT");
     const u64 packets = addr(h, 2) + used, start = used;
     u64 size = ((u64)total * packet + 63) & ~63ull;
+    static const bool measured = !getenv("G77_HEAP_MODEL");
+    if (measured) {
+        u64 fresh = 0;
+        for (unsigned i = 0; type && i < count; i++) {
+            bool have = false;
+            for (unsigned k = i < 32 ? 0 : i - 32; k < i && !have; k++) have = index[k] / 4 == index[i] / 4;
+            fresh += !have;
+        }
+        size = std::max(size, ((type ? fresh * 4 * packet + count * 13ull : count * (packet + 10ull)) * instances + 63) & ~63ull);
+    }
     if (worst) {
         u64 fresh = 0;
         for (unsigned i = 0; type && i < count; i++) fresh += std::find(index.begin() + (i < 32 ? 0 : i - 32), index.begin() + i, index[i]) == index.begin() + i;
@@ -1031,7 +1043,7 @@ void SoftGpu::vertex_job(u64 job, u32 *status) {
     }
     used += size;
     heap_peak = std::max(heap_peak, used);
-    if (worst || used > h[1]) // what no packet lies in is written, too
+    if (worst || measured || used > h[1]) // what no packet lies in is written, too
         for (u64 at = start; at < std::min<u64>(used, h[1]); at += 4096) put(addr(h, 2) + at, &worst, 1);
     if (used > h[1]) {
         heaps_full++;

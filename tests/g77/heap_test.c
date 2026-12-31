@@ -6,10 +6,11 @@
 #include <stdlib.h>
 
 static int mistake, bad;
-enum { NONE, NO_INSTANCES, DIFFERENT_VERTICES, HALF, NEAR_FULL, NO_MARGIN, TOO_EARLY, LAST_NOT_MOST, NEVER_SMALLER, WRAPS, MISTAKES };
+enum { NONE, NO_INSTANCES, DIFFERENT_VERTICES, HALF, NEAR_FULL, NO_MARGIN, TOO_EARLY, LAST_NOT_MOST, NEVER_SMALLER, WRAPS, ONE_VERTEX, START_ONLY, MISTAKES };
 static const char *const names[] = {"none", "instances forgotten", "different vertices counted, not indices", "all of a heap counted on",
                                     "a full heap taken for a good one", "no margin over what was seen", "believed after one job",
-                                    "the last job counts, not the worst", "a refused size is asked for again", "32-bit count"};
+                                    "the last job counts, not the worst", "a refused size is asked for again", "32-bit count",
+                                    "one vertex for each group", "only the first indices looked at"};
 #define CHECK(x) do { if (!(x)) { bad++; if (!mistake) printf("heap_test.c:%d: %s\n", __LINE__, #x); } } while (0)
 
 static uint64_t count(enum mfv9_heap_mode m, bool indexed, uint32_t v, uint32_t i, uint32_t bytes) {
@@ -17,6 +18,10 @@ static uint64_t count(enum mfv9_heap_mode m, bool indexed, uint32_t v, uint32_t 
     if (mistake == DIFFERENT_VERTICES && indexed && v > 65536) v = 65536;
     const uint64_t n = mfv9_heap_count(m, indexed, v, i, bytes);
     return mistake == WRAPS ? (uint32_t)n : n;
+}
+static uint64_t by_order(const void *x, uint32_t bytes, uint32_t n, uint32_t instances, uint32_t out) {
+    const uint32_t groups = mfv9_heap_groups(x, bytes, mistake == START_ONLY && n > 1024 ? 1024 : n);
+    return mfv9_heap_count_groups(mistake == ONE_VERTEX ? groups / 4 : groups, n, instances, out);
 }
 static uint32_t size(uint64_t n) { return mfv9_heap_size(mistake == HALF ? n / 2 : n); }
 static void saw(struct mfv9_heap_learnt *l, uint64_t n, uint32_t used, uint32_t bytes) {
@@ -97,13 +102,45 @@ static void all(void) {
     saw(&m, n, 30u << 20, bytes);
     CHECK(factor(&m) > MFV9_HEAP_ONE);
 }
+/* the order of the indices */
+static void order(void) {
+    enum { N = 300000, W = 256 };
+    static uint16_t half[N]; static uint32_t full[N];
+    uint32_t seed = 1;
+    for (uint32_t i = 0; i < N; i++) seed = seed * 1664525u + 1013904223u, half[i] = (uint16_t)(seed >> 8), full[i] = half[i];
+    /* measured on the device: 141 bytes for a random index with 16 bytes of outputs, 144 with triangles; and twice the count is there */
+    const uint64_t random = by_order(half, 2, N, 1, 16);
+    CHECK(2 * random >= 144ull * N && 2 * random <= 180ull * N);
+    CHECK(by_order(full, 4, N, 1, 16) == random);
+    CHECK(by_order(half, 2, N, 7, 16) >= 7 * random && by_order(half, 2, N, 7, 16) <= 7 * random + 7);
+    CHECK(by_order(half, 2, 900, 1, 16) * 2 >= 144ull * 900); /* a short list */
+    CHECK(mfv9_heap_count_groups(256, 90000, 1, 112) * 2 >= 90000ull * 4 * 128);
+    CHECK(mfv9_heap_count_groups(256, ~0u, ~0u, 508) > MFV9_HEAP_MOST);
+    CHECK(!mfv9_heap_groups(half, 2, 0));
+    /* the worst order counts more than the plain rule, but never so much that a draw is cut into many parts */
+    for (uint32_t out = 0; out <= 508; out += 4) {
+        const uint64_t worst = mfv9_heap_count_groups(256, 3000, 1, out), plain = mfv9_heap_count(MFV9_HEAP_PLAIN, true, 3000, 1, out);
+        CHECK(worst > plain && worst < 5 * plain / 2);
+    }
+    /* meshes in good order count no more than before: rows of a grid, triangles that share nothing, strips */
+    for (uint32_t i = 0; i < N; i++) { static const int o[6] = {0, 1, W, 1, W + 1, W}; const uint32_t t = i / 6; full[i] = t / (W - 1) * W + t % (W - 1) + o[i % 6]; }
+    for (uint32_t out = 0; out <= 128; out += 16) CHECK(by_order(full, 4, N, 1, out) <= mfv9_heap_count(MFV9_HEAP_PLAIN, true, N, 1, out));
+    for (uint32_t i = 0; i < N; i++) full[i] = i;
+    for (uint32_t out = 0; out <= 128; out += 16) CHECK(by_order(full, 4, N, 1, out) <= mfv9_heap_count(MFV9_HEAP_PLAIN, true, N, 1, out));
+    /* a list that is only bad in its second half */
+    for (uint32_t i = N / 2; i < N; i++) full[i] = half[i];
+    CHECK(2 * by_order(full, 4, N, 1, 16) >= 144ull * N / 2);
+    for (uint32_t i = 0; i < 1024 * 4; i++) full[i] = i;
+    for (uint32_t i = 1024; i < N; i++) full[i] = half[i];
+    CHECK(2 * by_order(full, 4, N, 1, 16) >= 140ull * N);
+}
 int main(int c, char **v) {
-    if (c > 1) mistake = atoi(v[1]), all(), printf("%s: %d checks failed\n", names[mistake], bad), exit(bad != 0);
-    all();
+    if (c > 1) mistake = atoi(v[1]), all(), order(), printf("%s: %d checks failed\n", names[mistake], bad), exit(bad != 0);
+    all(), order();
     int missed = 0;
     const int real = bad;
     for (mistake = 1; mistake < MISTAKES; mistake++) {
-        bad = 0, all(), missed += !bad;
+        bad = 0, all(), order(), missed += !bad;
         if (!bad) printf("not found: %s\n", names[mistake]);
     }
     printf("heap: %s, %d of %d mistakes found\n", real || missed ? "FAILED" : "PASSED", MISTAKES - 1 - missed, MISTAKES - 1);

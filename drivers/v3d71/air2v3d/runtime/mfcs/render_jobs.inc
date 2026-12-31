@@ -1185,6 +1185,27 @@ static bool rp_queue_part_locked(struct mfrp_pass *ps, struct mf_submit_cl *sub)
     return true;
 }
 
+#ifdef MALUM_G77_METAL
+/* The job that has just failed was a trial (rp_try_heap), and the heap was too small. The kernel has no name of its own for that: the
+ * vertices failed, without an address, and at once. One that hangs is ended after two seconds. */
+static bool rp_heap_ran_out(struct mfrp_pass *ps) {
+    if (!ps->trial || !g_kio_used) return false;
+    const struct mf_wait_note *w = &g_kio_used->last_wait;
+    if (!w->seqno || w->words <= MALUM_QUEUE_DETAIL || w->waited_us > 1000000) return false;
+    const uint64_t why = w->q[MALUM_QUEUE_DETAIL];
+    if (((why & 0xff) != MALUM_FAIL_BCL_TIMEOUT && (why & 0xff) != MALUM_FAIL_BCL_OOM) ||
+        (why >> 16 & MALUM_FAILF_VA))
+        return false;
+    ps->trial = 2;
+    return true;
+}
+#else
+static bool rp_heap_ran_out(struct mfrp_pass *ps) {
+    (void)ps;
+    return false;
+}
+#endif
+
 /* Preserve colour, depth and stencil across jobs in the same pass.
  * Called with g_lock held, before the next draw makes its texture copies. */
 static int rp_split(struct mfrp_pass *ps, enum mf_rp_end reason, char *err, size_t err_size) {
@@ -1244,7 +1265,7 @@ static int rp_split(struct mfrp_pass *ps, enum mf_rp_end reason, char *err, size
         return 0;
     }
     const bool queued = queues && rp_queue_part_locked(ps, &sub);
-    if (!queued && !rp_submit_render(ps, &sub, false)) {
+    if (!queued && !rp_submit_render(ps, &sub, false) && !rp_heap_ran_out(ps)) {
         char why[300];
         snprintf(err, err_size, "render job submit failed (kr 0x%x%s)", rp_last_kr(),
                  rp_wait_why(why, sizeof(why)));
