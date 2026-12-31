@@ -179,6 +179,14 @@ static void circular(CALayer *l) {
     l.cornerCurve = kCACornerCurveCircular;
     for (CALayer *k in l.sublayers) circular(k);
 }
+/* The glass view now and then sets its own radius for all corners again: the four of "uneven corners" once more */
+static BOOL uneven_again(CALayer *l) {
+    typedef struct { CGSize at[4]; } Radii;
+    if ([l isKindOfClass:NSClassFromString(@"CASDFElementLayer")] && [l respondsToSelector:@selector(setCornerRadii:)])
+        return ((void (*)(id, SEL, Radii))objc_msgSend)(l, @selector(setCornerRadii:), (Radii){{{26, 26}, {26, 26}, {8, 8}, {26, 26}}}), YES;
+    for (CALayer *k in l.sublayers) if (uneven_again(k)) return YES;
+    return NO;
+}
 
 /* ---- what is recorded: the encoder's calls of the last picture ---- */
 static BOOL on;
@@ -509,6 +517,7 @@ int main(int argc, char **argv) {
             else if (i) for (CALayer *l in root.sublayers) l.shadowRadius -= .001;
             if (i == last - 1) root.backgroundColor = behind;
             if (getenv("ROUND")) circular(root);
+            if (!strcmp(argv[2], "glass") && [names_[which] isEqual:@"uneven corners"]) uneven_again(root);
             [CATransaction commit], [CATransaction flush];
         }
         /* SWEEP=FILE: many of these in one go, a line "FILE for READS|POKE" each; the pictures follow each other in FILE.out, half floats */

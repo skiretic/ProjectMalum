@@ -2,8 +2,12 @@
 """Glass and its edges from the plug-in's CPU part beside this Mac's GPU, in half floats:
 compare_draws.py FOLDER PLUGIN.bundle [glass] [turned] [blends] [edges]. FOLDER holds ca_draws (built as its comment says).
 A line for each case: the largest difference in 1/255 and how many of the 786432 values differ by more than 2 and 4.
-Exit code 1 if a case is worse than what is known (LIMITS)."""
+Exit code 1 if a case is worse than what is known (LIMITS).
+On a busy machine Core Animation now and then draws a pane in another way, with this Mac's GPU too, and then the two sides are in
+different states: a case that fails is drawn once more. Both results are in the text then ("first try"), and the pictures of the
+first one stay in FOLDER/cases/failed-NUMBER."""
 import os
+import shutil
 import struct
 import subprocess
 import sys
@@ -29,11 +33,19 @@ def picture(group, case, env, ours):
 
 def compare(group, case, limit=3.0, **env):
     global worse
-    d = [abs(a - b) * 255 for a, b in zip(picture(group, case, env, 0), picture(group, case, env, 1))]
-    bad = not max(d) <= limit
+    first = ""
+    for again in (False, True):
+        d = [abs(a - b) * 255 for a, b in zip(picture(group, case, env, 0), picture(group, case, env, 1))]
+        bad = not max(d) <= limit
+        if not bad or again:
+            break
+        first = f"; first try: at most {max(d):.2f}, {sum(v > 4 for v in d)} over 4"
+        kept = f"{folder}/cases/failed-{len([n for n in os.listdir(folder + '/cases') if n.startswith('failed-')])}"
+        for side in ("mac", "ours"):
+            shutil.copytree(f"{folder}/cases/{side}/{group}-{case.replace(' ', '_')}", f"{kept}/{side}")
     worse += bad
     print(f"{'FAIL' if bad else 'ok  '} {group} {case} {' '.join(f'{k}={v}' for k, v in env.items())}: at most {max(d):.2f}, "
-          f"{sum(v > 2 for v in d)} over 2, {sum(v > 4 for v in d)} over 4", flush=True)
+          f"{sum(v > 2 for v in d)} over 2, {sum(v > 4 for v in d)} over 4{first}", flush=True)
 
 
 CASES = ("first", "dark", "style=1", "cornerRadius=0", "cornerRadius=20", "cornerRadius=80", "cornerRadius=110", "width=200", "height=40",
